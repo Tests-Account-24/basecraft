@@ -353,6 +353,11 @@ pub trait Host {
     fn database_folder(&mut self) -> Option<std::path::PathBuf> {
         None
     }
+    /// SCH-05 v1.2: the other open files' windows as `(file, window)`,
+    /// for `WindowNames`.
+    fn other_windows(&mut self) -> Vec<(String, String)> {
+        Vec::new()
+    }
     /// Import Records from a folder (IO-06): [`files::Disk::folder`].
     fn folder_source(
         &mut self,
@@ -515,6 +520,11 @@ pub enum UiRequest {
     NewFile,
     OpenFile,
     CloseFile,
+    /// SCH-05 v1.2 (X10): Open File on a data source without « masqué »
+    /// opens the file's window in front; the script goes on in its own.
+    ShowFile {
+        path: std::path::PathBuf,
+    },
     /// Adjust Window.
     Adjust(Adjust),
     /// A data file step wants to write outside the database file's
@@ -955,6 +965,9 @@ pub struct Engine {
     /// SCH-08: `Get ( CustomMenuSetName )` of each menu set id, from
     /// `fmstore::menus::custom_menu_set_name` at load.
     pub menu_sets: BTreeMap<u32, String>,
+    /// SCH-08 v1.1 §2.4: the file's default set, used by layouts with
+    /// set 0 (`fmstore::menus::read_default_set`).
+    pub default_menu_set: u32,
 }
 
 /// Install OnTimer Script.
@@ -1045,6 +1058,9 @@ struct ScriptEnv<'a> {
     /// SCH-05: the files Open File opened through a data source, after
     /// this one in `DatabaseNames`.
     sources: &'a [(u32, std::path::PathBuf)],
+    /// SCH-05 v1.2: every open file's windows as `(file, window)`, this
+    /// file's first (the script's window, then the others, front first).
+    windows: Vec<(String, String)>,
 }
 
 impl engine::Env for ScriptEnv<'_> {
@@ -1082,6 +1098,22 @@ impl engine::Env for ScriptEnv<'_> {
                         .map(|s| s.to_string_lossy().into_owned())
                         .unwrap_or_default()
                 }))
+                .collect();
+            return Some(Ok(Value::text(names.join("\r"))));
+        }
+        // SCH-05 v1.2 X11: no argument, every file's windows; `""` this
+        // file's; a name, that file's.
+        if name == "WindowNames" {
+            let want = match args.first().map(Value::to_text) {
+                None => None,
+                Some(f) if f.is_empty() => self.windows.first().map(|(f, _)| f.clone()),
+                Some(f) => Some(f),
+            };
+            let names: Vec<&str> = self
+                .windows
+                .iter()
+                .filter(|(f, _)| want.as_ref().is_none_or(|w| w.eq_ignore_ascii_case(f)))
+                .map(|(_, w)| w.as_str())
                 .collect();
             return Some(Ok(Value::text(names.join("\r"))));
         }
@@ -1176,6 +1208,7 @@ impl Engine {
             host_open: false,
             host_new: None,
             menu_sets: BTreeMap::new(),
+            default_menu_set: fmstore::menus::STANDARD_SET,
         }
     }
 
@@ -1261,6 +1294,8 @@ impl Engine {
                 .filter(|s| !s.standard && s.id > fmstore::menus::STANDARD_SET)
                 .map(|s| (s.id, s.name))
                 .collect();
+            e.default_menu_set =
+                fmstore::menus::read_default_set(b).unwrap_or(fmstore::menus::STANDARD_SET);
         }
         Ok(e)
     }
@@ -1677,6 +1712,7 @@ impl Engine {
     fn eval(&mut self, host: &mut dyn Host, frame: &mut Frame, c: &Calc) -> Result<Value, u32> {
         let (table, to, record) = Self::context(host);
         let w = host.window().clone();
+        let others = host.other_windows();
         let db = host.db();
         let layout = db.layouts.iter().find(|l| l.id == w.layout);
         let total = db.table(table).map_or(0, |t| t.records.len());
@@ -1713,8 +1749,12 @@ impl Engine {
         flags.insert("scriptanimationstate", num(self.animation as usize));
         flags.insert("windowname", Value::text(&w.name));
         // SCH-08 §2.2 (CAL-32): the layout's menu set, empty for the
-        // standard set and the file default.
-        let set = layout.and_then(|l| self.menu_sets.get(&u32::try_from(l.menu_set).ok()?));
+        // standard set; set 0 is the file's default (v1.1 §2.4).
+        let set = layout.and_then(|l| {
+            let s =
+                fmstore::menus::layout_set(u32::try_from(l.menu_set).ok()?, self.default_menu_set);
+            self.menu_sets.get(&s)
+        });
         flags.insert(
             "custommenusetname",
             Value::text(set.map_or("", String::as_str)),
@@ -1806,6 +1846,12 @@ impl Engine {
         flags.insert("recordopenstate", num(state));
         flags.insert("recordopencount", num(self.open.is_some() as usize));
         let db: &Database = db;
+        let own = w.host.file_name.clone();
+        let windows = std::iter::once(&w.name)
+            .chain(self.windows.iter().rev().map(|x| &x.name))
+            .map(|n| (own.clone(), n.clone()))
+            .chain(others)
+            .collect();
         let mut env = ScriptEnv {
             locals: &mut frame.locals,
             globals: &mut self.session.globals,
@@ -1819,6 +1865,7 @@ impl Engine {
                 persistent: &self.more.persistent,
             },
             sources: &self.more.open_sources,
+            windows,
         };
         // The window's found set and sort: summary fields, GetSummary,
         // GetNthRecord.

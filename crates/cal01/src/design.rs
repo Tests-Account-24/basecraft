@@ -112,6 +112,15 @@ pub trait Design {
     fn database_names(&self) -> Vec<String>;
     /// `WindowNames`: front first.
     fn window_names(&self) -> Vec<String>;
+    /// SCH-05 v1.2: every open file's windows as `(file, window)`, the
+    /// current file's first. Default: the current file's only.
+    fn all_windows(&self) -> Vec<(String, String)> {
+        let f = self.file_name();
+        self.window_names()
+            .into_iter()
+            .map(|w| (f.clone(), w))
+            .collect()
+    }
     /// The occurrence of unqualified field names (the current layout's).
     fn context_occurrence(&self) -> Option<u32>;
     /// Base tables in creation order.
@@ -209,7 +218,20 @@ pub fn call(f: &str, args: &[String], d: Option<&dyn Design>) -> String {
     let current = file.is_empty() || same(file, &d.file_name());
     match f {
         "DatabaseNames" => return lines(d.database_names()),
+        // SCH-05 v1.2 (X11): no argument lists every file's windows, `""`
+        // the current file's, a name that file's.
+        "WindowNames" if args.is_empty() => {
+            return lines(d.all_windows().into_iter().map(|(_, w)| w));
+        }
         "WindowNames" if current => return lines(d.window_names()),
+        "WindowNames" => {
+            return lines(
+                d.all_windows()
+                    .into_iter()
+                    .filter(|(f, _)| same(f, file))
+                    .map(|(_, w)| w),
+            );
+        }
         _ if !current => return String::new(),
         _ => {}
     }
@@ -453,4 +475,72 @@ fn resolve_on(
         .into_iter()
         .find(|f| same(&f.name, field))?;
     Some((occ.id, f))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// File `M1` (window `M1`) with `M2` opened by Open File (SCH-05 X10).
+    struct Two;
+
+    impl Design for Two {
+        fn file_name(&self) -> String {
+            "M1".into()
+        }
+        fn database_names(&self) -> Vec<String> {
+            vec!["M1".into(), "M2".into()]
+        }
+        fn window_names(&self) -> Vec<String> {
+            vec!["M1".into()]
+        }
+        fn all_windows(&self) -> Vec<(String, String)> {
+            vec![("M1".into(), "M1".into()), ("M2".into(), "M2".into())]
+        }
+        fn context_occurrence(&self) -> Option<u32> {
+            None
+        }
+        fn tables(&self) -> Vec<BaseTable> {
+            vec![]
+        }
+        fn occurrences(&self) -> Vec<Occurrence> {
+            vec![]
+        }
+        fn fields(&self, _: u32) -> Vec<Field> {
+            vec![]
+        }
+        fn layouts(&self) -> Vec<Layout> {
+            vec![]
+        }
+        fn layout_objects(&self, _: u32) -> Vec<LayoutObject> {
+            vec![]
+        }
+        fn scripts(&self) -> Vec<(u32, String)> {
+            vec![]
+        }
+        fn value_lists(&self) -> Vec<(u32, String)> {
+            vec![]
+        }
+        fn value_list_items(&self, _: u32) -> Vec<String> {
+            vec![]
+        }
+        fn relationships(&self) -> Vec<Relationship> {
+            vec![]
+        }
+    }
+
+    /// SCH-05 v1.2 X11.
+    #[test]
+    fn window_names_of_files() {
+        let d: &dyn Design = &Two;
+        let w = |a: &[&str]| {
+            let a: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+            call("WindowNames", &a, Some(d))
+        };
+        assert_eq!(w(&[]), "M1\rM2");
+        assert_eq!(w(&[""]), "M1");
+        assert_eq!(w(&["M1"]), "M1");
+        assert_eq!(w(&["m2"]), "M2");
+        assert_eq!(w(&["M3"]), "");
+    }
 }

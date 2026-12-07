@@ -172,6 +172,9 @@ fn script_workspace_flow() {
     let _ = std::fs::remove_file(out);
 }
 
+/// Contacts opens on its named layout, Contact Details, unsorted (APP-02
+/// v1.1 §2.6; the old rule opened the Contact List, sorted by its
+/// OnLayoutEnter); the Contact List sorts itself when entered.
 #[test]
 fn contacts_opens_sorted() {
     let Some(mut h) = harness("Contacts") else {
@@ -179,6 +182,18 @@ fn contacts_opens_sorted() {
     };
     h.run_steps(4);
     shot(&mut h, "01_contacts_open");
+    let app = h.state_mut();
+    let d = app.doc.as_ref().unwrap();
+    assert_eq!(d.layouts[app.layout].name, "Contact Details");
+    let t = app.table().unwrap();
+    assert_ne!(app.sorted.get(&t), Some(&true));
+    let list = d
+        .layouts
+        .iter()
+        .position(|l| l.name == "Contact List")
+        .unwrap();
+    app.go_to_layout(list);
+    h.run_steps(4);
     let app = h.state_mut();
     let t = app.table().unwrap();
     assert_eq!(app.sorted.get(&t), Some(&true));

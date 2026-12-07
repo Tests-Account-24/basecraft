@@ -561,13 +561,14 @@ impl Engine {
     /// the file's folder, a variable read now, through
     /// `fmstore::runtime::resolve_paths`; none found 100, an empty
     /// variable 802, a missing source 100. The file joins `DatabaseNames`
-    /// once; as `fmstore::runtime`, every open is hidden (🔸 no window of
-    /// another file is opened by a script).
+    /// once; without « masqué » (`hidden`) the host opens its window too
+    /// ([`UiRequest::ShowFile`], SCH-05 v1.2 X10).
     pub(crate) fn open_source(
         &mut self,
         host: &mut dyn Host,
         frame: &Frame,
         id: u32,
+        hidden: bool,
     ) -> Result<Flow, u32> {
         let lines = self.more.sources.get(&id).cloned().unwrap_or_default();
         let dir = host.database_folder().unwrap_or_default();
@@ -576,9 +577,12 @@ impl Engine {
         let path = fmstore::runtime::resolve_paths(&dir, &lines, &var, &fmstore::runtime::RealFs)
             .map_err(u32::from)?;
         if !self.more.open_sources.iter().any(|(_, p)| *p == path) {
-            self.more.open_sources.push((id, path));
+            self.more.open_sources.push((id, path.clone()));
         }
-        Ok(Flow::Next)
+        if hidden {
+            return Ok(Flow::Next);
+        }
+        ui_done(UiRequest::ShowFile { path })
     }
 }
 

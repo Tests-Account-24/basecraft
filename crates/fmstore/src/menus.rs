@@ -1,4 +1,4 @@
-//! SCH-08 v1.0: custom menus (catalogue `41`) and menu sets (catalogue
+//! SCH-08 v1.1: custom menus (catalogue `41`) and menu sets (catalogue
 //! `40`), the menu bar they give, and `Get ( CustomMenuSetName )`.
 //!
 //! - [`read_menus`] / [`create_menu`] / [`add_menu_item`] /
@@ -10,7 +10,9 @@
 //! - [`name_key`]: the name index key of both catalogues.
 //! - [`menu_bar`]: the modelled bar of a set (§2.2), [`custom_menu_set_name`].
 //! - The layout's set (field 3) is [`crate::layouts::LayoutEntry::menu_set`]
-//!   and [`crate::layouts::set_layout_menu_set`].
+//!   and [`crate::layouts::set_layout_menu_set`]; 0 is the file's default
+//!   set ([`read_default_set`] / [`write_default_set`], key `40/01/18`,
+//!   v1.1 §2.4), resolved by [`layout_set`].
 //!
 //! Choices, each 🔸 or silent in the spec:
 //! - header: `01` name index, `03` keyed by the id (4 bytes), `04` = the
@@ -580,12 +582,47 @@ pub fn create_menu_set(
     Ok(id)
 }
 
+/// SCH-08 v1.1 §2.4: key `18` of the set catalogue header `40/01`, the
+/// file's default set (*Menus par défaut du fichier*) as `01` + its id.
+pub const DEFAULT_SET: u8 = 0x18;
+
+fn default_set_key() -> FullKey {
+    join(&base(MENU_SETS), &[&[HEADER], &[DEFAULT_SET]])
+}
+
+/// The file's default set; the standard set when the key is absent or
+/// unreadable (a new file has `01 01`).
+pub fn read_default_set(file: &[u8]) -> Result<u32, ScriptError> {
+    Ok(get(&items(file)?, default_set_key())
+        .and_then(|v| crate::tables::parse_id_value(v))
+        .unwrap_or(STANDARD_SET))
+}
+
+/// Sets the file's default set (the bottom pop-up of *Gérer les menus
+/// personnalisés*, M10): only key `40/01/18` changes.
+pub fn write_default_set(file: &mut Vec<u8>, set: u32, storage: Layout) -> Result<(), ScriptError> {
+    let before = items(file)?;
+    let mut m = before.clone();
+    let v = id_value(set).ok_or(TableError::NoId)?;
+    marker(&mut m, &join(&base(MENU_SETS), &[&[HEADER]]));
+    m.insert(ItemKey::value(default_set_key()), v);
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok(())
+}
+
+/// The set a layout uses: its field 3, or for 0 (*[Menus par défaut du
+/// fichier]*) the file's `default` (§2.4).
+pub fn layout_set(field3: u32, default: u32) -> u32 {
+    if field3 == 0 { default } else { field3 }
+}
+
 // ------------------------------------------------------------ semantics
 
 /// `Get ( CustomMenuSetName )` for set `set` (CAL-32): empty for the
-/// standard set and for 0 (🔸 the file default, taken as standard),
-/// else the set's name (empty when unknown).
+/// standard set, else the set's name (empty when unknown). 0 is the
+/// file's default set (SCH-08 v1.1 §2.4).
 pub fn custom_menu_set_name(file: &[u8], set: u32) -> Result<String, ScriptError> {
+    let set = layout_set(set, read_default_set(file)?);
     if set <= STANDARD_SET {
         return Ok(String::new());
     }

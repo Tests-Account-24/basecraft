@@ -1,8 +1,10 @@
-//! APP-02 v1.0: file options and file script triggers, key `18` of the
+//! APP-02 v1.1: file options and file script triggers, key `18` of the
 //! file's own root node `02` (§2.1).
 //!
 //! [`FileOptions::decode`] / [`FileOptions::encode`] round-trip the value
-//! byte for byte: the fixed groups (🔸) are kept opaque, and so are the
+//! byte for byte, except the 32-byte form (§2.6, O6): its missing
+//! OnWindowTransaction reference and field byte read as empty, and it is
+//! written back as 34 bytes. The fixed groups (🔸) are kept opaque, and so are the
 //! option bits not in §2.2 ([`Flags::other`]). A reference is `00` or a
 //! length byte, `01` and the identifier; an identifier above 255 is
 //! written big-endian in as many bytes as it needs (🔸 §5).
@@ -39,7 +41,9 @@ pub struct Flags {
     pub hide_toolbars: bool,
     /// `0400` / `0200`.
     pub text_entry: TextEntry,
-    /// `0040` « Activer le modèle »: the open layout applies.
+    /// `0040` « Activer le modèle ». Written as the dialog sets it; the
+    /// file opens on [`FileOptions::open_layout`] whether it is on or off
+    /// (§2.6, O1–O5; 🔸 what the bit changes).
     pub switch_layout: bool,
     /// `0010` set means *no* special underline.
     pub underline_questionable: bool,
@@ -116,9 +120,11 @@ pub struct FileOptions {
     pub fixed1: [u8; 2],
     pub on_first_window_open: Option<u32>,
     pub on_last_window_close: Option<u32>,
-    /// Kept when [`Flags::switch_layout`] is off.
+    /// The layout the file opens on (§2.6), with [`Flags::switch_layout`]
+    /// on or off; kept when it is off.
     pub open_layout: Option<u32>,
-    /// `00 01 00 00 00 01 00 00 02 00` (🔸).
+    /// `00 01 00 00 00 01 00 00 02 00` (🔸). Its second byte is not part
+    /// of « Activer le modèle » (§2.6).
     pub fixed2: [u8; 10],
     pub on_window_open: Option<u32>,
     pub on_window_close: Option<u32>,
@@ -190,7 +196,9 @@ fn write_ref(out: &mut Vec<u8>, id: Option<u32>) {
 }
 
 impl FileOptions {
-    /// Decodes key `02 18`; `None` when it does not follow §2.1.
+    /// Decodes key `02 18`; `None` when it does not follow §2.1. A value
+    /// that ends after the `00 64 00 01` group (the 32-byte form, §2.6)
+    /// has an empty OnWindowTransaction reference and field byte.
     pub fn decode(v: &[u8]) -> Option<Self> {
         let r = &mut &v[..];
         let lead = fixed(r)?;
@@ -208,8 +216,8 @@ impl FileOptions {
             fixed3: fixed(r)?,
             on_file_av_player_change: read_ref(r)?,
             fixed4: fixed(r)?,
-            on_window_transaction: read_ref(r)?,
-            transaction_field: r.to_vec(),
+            on_window_transaction: if r.is_empty() { None } else { read_ref(r)? },
+            transaction_field: if r.is_empty() { vec![0] } else { r.to_vec() },
         })
     }
 

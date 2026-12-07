@@ -178,18 +178,9 @@ pub fn split(
 }
 
 /// File options (APP-02 §2.1), key `02 18`, read by
-/// `fmstore::file_options`. Kept here, outside the clean crate: a value
-/// that ends after `00 64 00 01` (older files, the starter templates
-/// among them: 32 bytes) is read as if OnWindowTransaction and its field
-/// byte were there and empty.
+/// `fmstore::file_options` (the 32-byte form included, §2.6).
 pub fn file_options(bytes: &[u8]) -> Result<Option<FileOptions>, Error> {
-    let raw = fmstore::tree::lookup(bytes, &[vec![file_options::NODE]], &[file_options::KEY])?;
-    Ok(raw.and_then(|v| decode_options(&v)))
-}
-
-/// [`file_options`] on the value itself.
-pub fn decode_options(v: &[u8]) -> Option<FileOptions> {
-    FileOptions::decode(v).or_else(|| FileOptions::decode(&[v, &[0, 0]].concat()))
+    Ok(file_options::read_file_options(bytes)?)
 }
 
 /// The file triggers of `o`, in the order of the *Déclencheurs de script*
@@ -216,22 +207,6 @@ pub fn file_triggers(o: &FileOptions) -> Vec<Trigger> {
     .collect()
 }
 
-/// The layout the first window opens on: « Activer le modèle » (bit
-/// `0040`, APP-02 §2.2) and its layout reference, kept when the bit is
-/// off (A13).
-///
-/// Kept from before APP-02, outside the clean crate: the switch also
-/// needs `02` in the second byte of the 10-byte group (🔸 in the spec).
-/// The starter templates have the bit on and name layout 3 with `01`
-/// there, yet open on their first layout (Contacts' list sorts itself
-/// from its OnLayoutEnter); the one user file seen opening on its layout
-/// has `02`.
-pub fn open_layout(o: &FileOptions) -> Option<u32> {
-    (o.flags.switch_layout && o.fixed2[1] == 2)
-        .then_some(o.open_layout)
-        .flatten()
-}
-
 /// Every trigger of the file: the layouts' and objects' through
 /// `fmstore::triggers::read_triggers` (SCR-04), the file's through
 /// [`file_options`] (APP-02).
@@ -239,7 +214,8 @@ pub fn triggers(file: &File) -> Result<Triggers, Error> {
     let mut out = Triggers::default();
     if let Some(o) = file_options(file.bytes())? {
         out.file = file_triggers(&o);
-        out.open_layout = open_layout(&o);
+        // APP-02 v1.1 §2.6: the named layout, bit `0040` on or off.
+        out.open_layout = o.open_layout;
     }
     (out.layouts, out.objects) = split(fmstore::triggers::read_triggers(file.bytes())?);
     Ok(out)
@@ -255,7 +231,7 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
             .collect();
-        decode_options(&b).unwrap()
+        FileOptions::decode(&b).unwrap()
     }
 
     #[test]
@@ -273,16 +249,7 @@ mod tests {
             got,
             [(201, 3), (202, 4), (204, 5), (205, 6), (206, 7), (209, 8)]
         );
-        // A13: « Activer le modèle » off keeps the reference, no switch.
-        assert_eq!((o.open_layout, open_layout(&o)), (Some(1), None));
-        // The templates (32 bytes, no OnWindowTransaction): no triggers;
-        // bit `0040` and layout 3, but they open on their first layout.
-        let tpl = decode("0000044301010000020103000100000001000002000000000000000003e70001");
-        assert!(file_triggers(&tpl).is_empty());
-        assert_eq!((tpl.open_layout, open_layout(&tpl)), (Some(3), None));
-        // A user file: « Activer le modèle » on layout 100.
-        let user = decode("0000044304010000020164000200000001000002000000000000000000640001");
-        assert!(file_triggers(&user).is_empty());
-        assert_eq!(open_layout(&user), Some(100));
+        // A13: « Activer le modèle » off keeps the reference.
+        assert_eq!(o.open_layout, Some(1));
     }
 }

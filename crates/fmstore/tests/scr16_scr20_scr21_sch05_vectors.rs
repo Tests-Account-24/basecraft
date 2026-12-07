@@ -1,6 +1,6 @@
 //! SCR-16 §3 (W01–W08, the §2.2 storage table, the §2.3 effects),
 //! SCR-20 §3 (M01–M03), SCR-21 §3 (D01–D04, §2.4) and SCH-05 v1.1 §3
-//! (X01–X06, the §2.2 path examples, the §2.4 resolution table, the §2.3
+//! (X01–X06, v1.2 X10, the §2.2 path examples, the §2.4 resolution table, the §2.3
 //! step storage) through [`fmstore::scripts`], [`fmstore::occurrences`]
 //! and [`fmstore::runtime`] on a synthetic file: table `fnd` with a text
 //! field `t` and one record.
@@ -772,6 +772,7 @@ fn sch05_sources() {
             captured(open_file(vlx, true)),
             captured(open_file(varp, true)),
             captured(open_file(macp, true)),
+            captured(open_file(multi, false)),
         ],
     );
     let mut rt = ok(Runtime::new(f, lay(), T));
@@ -782,12 +783,30 @@ fn sch05_sources() {
     ]));
     let e = run(&mut rt, ids[0]);
     let (db, wn) = (rt.database_names().join(","), names(&rt));
-    t.check("X01", e == 0 && db == "ds,dsx" && wn == "ds", || {
-        format!("{e} {db} {wn}")
-    });
+    let hidden = rt.other_windows().is_empty();
+    t.check(
+        "X01",
+        e == 0 && db == "ds,dsx" && wn == "ds" && hidden,
+        || format!("{e} {db} {wn}"),
+    );
     let e = run(&mut rt, ids[1]);
     let db = rt.database_names().join(",");
     t.check("X02", e == 0 && db == "ds", || format!("{e} {db}"));
+    // v1.2 X10/X11: « masqué » off: a window `dsx`, the script's window
+    // stays `ds` (the `WindowNames` argument rules are cal01's).
+    let e = run(&mut rt, ids[5]);
+    let ow = rt.other_windows();
+    t.check(
+        "X10 window opened, script stays",
+        e == 0 && names(&rt) == "ds" && ow == [("dsx".to_string(), "dsx".to_string())],
+        || format!("{e} {} {ow:?}", names(&rt)),
+    );
+    let e = run(&mut rt, ids[1]);
+    t.check(
+        "X10 Close File removes the window",
+        e == 0 && rt.other_windows().is_empty(),
+        || format!("{e}"),
+    );
     let e = run(&mut rt, ids[2]);
     t.check("X03", e == 100 && rt.open_files.is_empty(), || {
         format!("{e}")

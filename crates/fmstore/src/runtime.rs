@@ -84,7 +84,7 @@
 //! `02 18`, read by [`Runtime::new`]). Every triggered script runs at once
 //! with an empty parameter, nested: the running script's frames,
 //! transaction, error capture and last error are put aside and come back
-//! after it. [`Runtime::open_file`] applies the open layout (bit `0040`)
+//! after it. [`Runtime::open_file`] applies the open layout (bit `0040` on or off)
 //! and runs OnFirstWindowOpen then OnWindowOpen; [`Runtime::close_file`]
 //! runs OnWindowClose for each window, front first, then
 //! OnLastWindowClose before the last one goes; New Window runs
@@ -810,8 +810,9 @@ pub type CheckReference = Box<dyn FnMut(&Path, bool) -> Result<(), u16>>;
 pub struct OpenFile {
     pub source: u32,
     pub path: PathBuf,
-    /// Opened hidden: no window (🔸 every open is, no window of another
-    /// file is modelled).
+    /// Opened hidden: no window. Else one window, named after the file,
+    /// in front of this file's (SCH-05 v1.2 X10), listed by
+    /// [`Runtime::other_windows`]; the script stays in its own window.
     pub hidden: bool,
 }
 
@@ -1500,14 +1501,11 @@ impl Runtime {
         Ok(())
     }
 
-    /// Opening the file: the open layout when « Activer le modèle » is on
-    /// (its error is returned), then OnFirstWindowOpen and OnWindowOpen.
+    /// Opening the file: the open layout, with « Activer le modèle » on or
+    /// off (APP-02 v1.1 §2.6; its error is returned), then
+    /// OnFirstWindowOpen and OnWindowOpen.
     pub fn open_file(&mut self, calc: &mut dyn Calc) -> Result<u16, RecordError> {
-        let layout = self
-            .file_options
-            .as_ref()
-            .filter(|o| o.flags.switch_layout)
-            .and_then(|o| o.open_layout);
+        let layout = self.file_options.as_ref().and_then(|o| o.open_layout);
         let code = match layout {
             Some(l) => self.enter_layout(l)?,
             None => 0,
@@ -3014,6 +3012,16 @@ impl Runtime {
             .collect()
     }
 
+    /// SCH-05 v1.2: the windows of the other open files as `(file,
+    /// window)`, in opening order: one per file not opened hidden.
+    pub fn other_windows(&self) -> Vec<(String, String)> {
+        self.open_files
+            .iter()
+            .filter(|f| !f.hidden)
+            .map(|f| (stem(&f.path), stem(&f.path)))
+            .collect()
+    }
+
     /// The file of data source `id` (SCH-05 §2.4): [`resolve_paths`] on
     /// its lines from this file's folder. A missing source: 100.
     pub fn resolve_source(&self, id: u32) -> Result<PathBuf, u16> {
@@ -3037,8 +3045,9 @@ impl Runtime {
         source_candidates(self.folder(), lines, ext, &var)
     }
 
-    /// Open File on source `id`: the file joins `DatabaseNames` (not
-    /// `WindowNames`); already open: nothing.
+    /// Open File on source `id`: the file joins `DatabaseNames`, and
+    /// unless `hidden` gets a window ([`Runtime::other_windows`]); the
+    /// script's window stays current. Already open: nothing.
     pub fn open_source(&mut self, id: u32, hidden: bool) -> u16 {
         match self.resolve_source(id) {
             Ok(path) => {

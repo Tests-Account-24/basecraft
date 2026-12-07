@@ -16,6 +16,9 @@
 //! others are stored only (§5: their effects were not observed).
 //! BaseCraft's own: the layout units, the theme, « Same as system » for
 //! the language, the dictionary, favourites, `in_place_saves` (STO-05).
+//! APP-03 v1.1 §2.7: the English labels of « Font smoothing style » and
+//! of the Schema tab are the Claris help's; the smoothing choices keep
+//! BaseCraft's own English (🔸 not in the help).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -32,7 +35,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Preferences…" => "Réglages…",
         "Preferences" => "Réglages",
         "General" => "Général",
-        "Layout" => "Schéma",
+        "Schema" => "Schéma",
         "Memory" => "Mémoire",
         "Plug-ins" => "Plug-ins",
         "Permitted" => "Autorisés",
@@ -51,13 +54,13 @@ pub fn t(key: &'static str) -> &'static str {
         "Save layout changes automatically (do not ask)" => {
             "Enregistrer automatiquement les modifications de modèle (sans confirmation)"
         }
-        "Update layout when schema changes" => {
+        "Update layouts when the schema changes" => {
             "Mettre à jour le modèle en cas de modification du schéma"
         }
         "Add newly defined fields to current layout" => {
             "Ajouter toutes les nouvelles rubriques au modèle actif"
         }
-        "Save changes to layout view as default for all users:" => {
+        "Save layout view changes as the default for all users:" => {
             "Enregistrer les modifications de la vue du modèle en tant que vue par défaut pour tous les utilisateurs :"
         }
         "Ask" => "Demander",
@@ -439,7 +442,7 @@ impl App {
             let o = wpf::origin(ui);
             let names = [
                 t("General"),
-                t("Layout"),
+                t("Schema"),
                 t("Memory"),
                 t("Plug-ins"),
                 t("Permitted"),
@@ -624,7 +627,7 @@ impl App {
                         (
                             126.0,
                             "update_layout",
-                            "Update layout when schema changes",
+                            "Update layouts when the schema changes",
                             33.0,
                         ),
                         (
@@ -636,7 +639,7 @@ impl App {
                     ] {
                         flag(ui, p, y, key, t(label), x);
                     }
-                    let caption = t("Save changes to layout view as default for all users:");
+                    let caption = t("Save layout view changes as the default for all users:");
                     wpf::text(ui, o, 33.0, 176.0, caption, INK);
                     let views = [("ask", t("Ask")), ("yes", t("Yes")), ("no", t("No"))];
                     let now = p.value("view_changes").to_string();

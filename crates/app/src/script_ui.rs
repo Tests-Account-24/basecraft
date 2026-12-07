@@ -167,6 +167,19 @@ impl App {
             UiRequest::NewFile => self.after_run(After::New),
             UiRequest::OpenFile => self.after_run(After::Open),
             UiRequest::CloseFile => self.after_run(After::Close),
+            // SCH-05 v1.2 X10: the file's window opens in front; the script
+            // goes on in this file's window.
+            UiRequest::ShowFile { path } => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if !self.others.iter().chain([&*self]).any(|a| a.is_file(path)) {
+                    let mut a = App::default();
+                    a.load_path(path);
+                    self.others.push(a);
+                }
+                #[cfg(target_arch = "wasm32")]
+                let _ = path;
+                Some(Answer::Continue)
+            }
             UiRequest::ConfirmFile { path } => self.confirm_file(ctx, path),
             // Insert from URL: the window stays live while the request
             // runs on its thread; the script goes on once it has answered.
