@@ -591,6 +591,19 @@ mod tests {
         assert_eq!(db.security().cloned(), before);
     }
 
+    /// SEC-01 v1.5 L28: on a writable file, without the « manage
+    /// accounts » privilege, Delete Account gives 9 even for an unknown
+    /// name; with full access an unknown name gives 212.
+    #[test]
+    fn v15_delete_account_privilege_before_name() {
+        let f = protected();
+        let mut db = Database::load_as(&f, "ro", "test123").unwrap();
+        assert_eq!(db.delete_account("nope"), Err(PRIVILEGES));
+        assert_eq!(db.delete_account("clerk"), Err(PRIVILEGES));
+        let mut db = Database::load_as(&f, "Admin", "test123").unwrap();
+        assert_eq!(db.delete_account("nope"), Err(NO_ACCOUNT));
+    }
+
     /// SEC-01 v1.3 L23: an account added now has key `0A` in local time
     /// (the engine's clock: calc's offset from UTC).
     #[test]

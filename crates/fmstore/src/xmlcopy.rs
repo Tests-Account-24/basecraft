@@ -919,7 +919,7 @@ impl Ctx<'_> {
                             |x| self.field_ref(x, d.second.occurrence, d.second.field, None),
                         );
                     }
-                    let related = d.options & valuelists::RELATED != 0;
+                    let related = d.second_options & valuelists::RELATED != 0;
                     x.el("ShowRelated", at!["value" => tf(related)], |x| {
                         if related {
                             self.tor(x, d.related_from);

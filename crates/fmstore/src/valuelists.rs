@@ -1,10 +1,9 @@
-//! SCH-06 v1.2: value lists, their catalog `21`, and `ValueListItems`,
+//! SCH-06 v1.3: value lists, their catalog `21`, and `ValueListItems`,
 //! `ValueListNames`, `ValueListIDs`.
 //!
 //! - [`VlDef`]: the definition `02` (§2.2): source type, option bits
-//!   (v1.2: the second-field options in byte 2, related values in byte
-//!   1), the three reference pairs, the other file's list id and the
-//!   optional re-sort block.
+//!   (v1.3: all three in byte 2, byte 1 `00`), the three reference
+//!   pairs, the other file's list id and the optional re-sort block.
 //! - Custom values (v1.2, V32): empty lines are kept at the start and
 //!   between values; empty lines at the end are dropped when a list is
 //!   written ([`create_value_list`]) and not returned ([`items_of`]). The 🔸 constant bytes are kept as read, so every
@@ -58,8 +57,8 @@ pub const CUSTOM: u8 = 0x00;
 pub const FIELD: u8 = 0x01;
 /// Source type `02`: a value list of another file.
 pub const EXTERNAL: u8 = 0x02;
-/// Option bit of byte 1: « Inclure uniquement les valeurs liées à partir
-/// de » (🔸 v1.2: kept in byte 1 until re-observed).
+/// Option bit of byte 2 (v1.3): « Inclure uniquement les valeurs liées à
+/// partir de ».
 pub const RELATED: u8 = 0x01;
 /// Option bit of byte 2 (v1.2): sort by the second field.
 pub const BY_SECOND: u8 = 0x02;
@@ -131,10 +130,9 @@ fn take_pair(r: &[u8]) -> Option<(FieldRef, [u8; 2], &[u8])> {
 pub struct VlDef {
     /// [`CUSTOM`], [`FIELD`] or [`EXTERNAL`].
     pub kind: u8,
-    /// Byte 1: [`RELATED`] (🔸 v1.2: kept in byte 1 until re-observed);
-    /// other bits kept as read.
+    /// Byte 1: `00` in every list FileMaker writes (v1.3); kept as read.
     pub options: u8,
-    /// Byte 2 (v1.2 correction): [`BY_SECOND`] | [`SECOND_ONLY`]. These
+    /// Byte 2 (v1.3): [`RELATED`] | [`BY_SECOND`] | [`SECOND_ONLY`]. These
     /// bits in byte 1 are ignored, as FileMaker ignores them (V31).
     pub second_options: u8,
     pub first: FieldRef,
@@ -597,7 +595,7 @@ fn field_items(f: &dyn ValueListFile, d: &VlDef) -> Vec<String> {
         return Vec::new();
     };
     let all = f.records(d.first.occurrence);
-    let recs: Vec<RecordId> = if d.options & RELATED != 0 {
+    let recs: Vec<RecordId> = if d.second_options & RELATED != 0 {
         let rel: BTreeSet<RecordId> = f
             .related(d.related_from, d.first.occurrence)
             .into_iter()

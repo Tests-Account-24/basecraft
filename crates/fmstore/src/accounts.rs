@@ -93,6 +93,17 @@ pub const MISMATCH: &str = "Les mots de passe indiqués dans les champs “Nouve
 /// §2.4: the forced change dialog's title and text.
 pub const CHANGE_TITLE: &str = "Modifier mot de passe";
 pub const CHANGE_TEXT: &str = "Vous devez modifier le mot de passe de votre compte FileMaker avant d'ouvrir ce fichier.  Veuillez entrer votre ancien mot de passe une fois et votre nouveau mot de passe deux fois.";
+/// v1.5 (L29): the text of *Modifier mot de passe*'s dialog in a script.
+pub const CHANGE_STEP_TEXT: &str = "Ces rubriques vous permettent de modifier le mot de passe de votre compte FileMaker. Veuillez entrer votre ancien mot de passe une fois et votre nouveau mot de passe deux fois.";
+/// v1.5 (L29): its labels: account name (read-only), old password, new
+/// password, *Qualité*, confirmation.
+pub const CHANGE_LABELS: [&str; 5] = [
+    "Nom de compte :",
+    "Ancien mot de passe :",
+    "Nouveau mot de passe :",
+    "Qualité :",
+    "Confirmation du mot de passe :",
+];
 /// §2.3: the guest button (only while `[Invité]` is active).
 pub const GUEST_BUTTON: &str = "Se connecter en tant qu'invité";
 
