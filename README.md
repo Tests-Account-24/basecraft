@@ -89,8 +89,8 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 | M8 Import/export, print, security… | 12 | 70 % | print and PDF output never compared; 69 of 300 error codes raised |
 
 The clean-room rework (below) is a second, separate measure: how much of the
-code is re-derived from black-box specifications. 127 of 131 milestones are
-specified, and 126 are already integrated (fully or in part) into the engine.
+code is re-derived from black-box specifications. 128 of 131 milestones are
+specified, and 127 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -231,6 +231,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-30 Session and account Get functions | ✅ v1.1 | ✅ `cal01`: G01–G07, G10–G12, G14, G15, G19, G20 | ✅ `engine`, `script`, `calc` through `cal01`'s rules: the name as typed, `[Guest]`, account types, English standard set names, sorted keywords, [Full Access] inside full-access scripts but not their sub-scripts, days left by 24-hour periods (-1 without expiry), empty session id and group, PersistentID from the machine's SMBIOS UUID; 212 for the guest by name |
 | CAL-31 / 35 / 39 Get functions | ✅ v1.2 | ✅ `cal01` | 🟡 partial: `calc` through `cal01` with the machine's values (clock, folders, system, free disk space, cache file numbered per file opening); FileLocaleElements is cal01's; FileName/Path/Size only in scripts and the Data Viewer |
 | LAY-02 Layout objects | ✅ v1.9 | ✅ `fmstore` | 🟡 reading (object block, stacking order, records, texts and styled texts, names, calculations, tab order) through `fmstore`; adding, moving, resizing and deleting objects, texts, names, the field index, `0A`, `08` and the tab order written by `fmstore` (a new object's record is built on a prototype by `fmp12`, 🔸 its other fields; paragraph runs still `fmp12`) |
+| IO-05 ODBC import | ✅ v1.0 | ✅ `fmstore` | 🟡 File › Import Records › ODBC Data Source… (data source list, account, SQL query builder, mapping without preview), the Import Records step (802 / 1408, credentials as literals, its line) and `basecraft-cli import --odbc-dsn`; values converted by column type (`engine::odbc`). The step's clipboard XML is `fmstore::odbcimport` but not yet on the clipboard |
 
 The specs found 3 bugs in the old date code, and integration found cases the
 specs had missed. These were sent back to the analyst, without the expected
@@ -263,7 +264,17 @@ On the system clipboard:
 ## ODBC import
 
 File › Import Records › ODBC Data Source… reads the rows of an SQL query from a
-data source name (DSN) of the system's ODBC driver manager. Windows builds always
+data source name (DSN) of the system's ODBC driver manager, as FileMaker does
+(IO-05): the data source list (name and driver), the account, then the SQL query
+builder (SELECT, WHERE and ORDER BY tabs, or the query typed), then the field
+mapping, where the source fields are the result's column labels. Numbers take the
+file's decimal separator, typed dates, times and timestamps become the file's,
+text going into a date, time or timestamp field is read as typed entry (kept as
+text when it cannot be), NULL is empty. The Import Records step with an ODBC
+source runs without its dialog: 802 when the data source cannot be opened, 1408
+when the driver rejects the query; a query with no row leaves an empty found set.
+The step keeps the user name and password as calculation text, so in clear, as
+FileMaker does. Windows builds always
 have it (odbc32 ships with Windows). Linux and macOS builds leave it out by
 default, so they keep running without the driver manager; to have it, install
 unixODBC and build with the `odbc` feature:

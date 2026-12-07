@@ -36,11 +36,12 @@ pub const FOLDER: u16 = 2;
 pub const XML: u16 = 4;
 pub const ODBC: u16 = 5;
 /// FileMaker's error codes: XSL transformation, ODBC client driver
-/// initialization (no ODBC in this build), ODBC extended error. XML
-/// sources: IO-03's 717 / 718 ([`fmstore::xmlimport`]).
+/// initialization (no ODBC in this build), and IO-05's query rejected by
+/// the driver (a data source that cannot be opened: 802). XML sources:
+/// IO-03's 717 / 718 ([`fmstore::xmlimport`]).
 pub const XSL_ERROR: u32 = 720;
-pub const ODBC_UNAVAILABLE: u32 = 1400;
-pub const ODBC_ERROR: u32 = 1408;
+pub const ODBC_UNAVAILABLE: u32 = engine::odbc::NOT_IN_BUILD as u32;
+pub const ODBC_ERROR: u32 = fmstore::odbcimport::QUERY_ERROR as u32;
 
 /// Import options byte (root key 132, byte 6); IO-04's bits from fmstore.
 pub mod import_opt {
@@ -361,7 +362,8 @@ impl Engine {
             let format = Format::from_name(&path).unwrap_or(Format::Tab);
             if format == Format::Xml {
                 let rows = engine::import::xml_rows(&bytes?).map_err(|e| u32::from(e.code()))?;
-                return self.import_rows(host, Some(&spec), rows, format, true, Default::default());
+                let src = (format, false);
+                return self.import_rows(host, Some(&spec), rows, src, true, Default::default());
             }
             let o = engine::import::Options {
                 format,
@@ -373,7 +375,8 @@ impl Engine {
             let before = spec.field_name_row.unwrap_or(0) as usize;
             rows.drain(..before.min(rows.len()));
             let names = spec.field_name_row.is_some();
-            self.import_rows(host, Some(&spec), rows, format, names, Default::default())
+            let src = (format, false);
+            self.import_rows(host, Some(&spec), rows, src, names, Default::default())
         })())
     }
 
@@ -402,8 +405,8 @@ impl Engine {
             return None;
         }
         Some(src.and_then(|src| {
-            let flow =
-                self.import_rows(host, Some(&spec), src.rows, Format::Tab, true, src.pictures)?;
+            let tab = (Format::Tab, false);
+            let flow = self.import_rows(host, Some(&spec), src.rows, tab, true, src.pictures)?;
             match src.skipped {
                 0 => Ok(flow),
                 _ => Err(u32::from(fmstore::folderimport::SKIPPED)),
@@ -460,8 +463,9 @@ impl Engine {
                 ..
             } => ImportSource::Odbc {
                 dsn,
-                user,
-                password,
+                // IO-05 §2.6: typed credentials are kept as literals.
+                user: fmstore::odbcimport::unliteral(&user),
+                password: Secret(fmstore::odbcimport::unliteral(&password.0)),
                 sql: match query {
                     Some(q) => q,
                     None => loc(self, Some(Loc::Calc(0)))?.unwrap_or_default(),
@@ -484,6 +488,7 @@ impl Engine {
             Err(e) => return Some(Err(e)),
         };
         let verify = s.options & VERIFY_SSL != 0;
+        let odbc = matches!(src, ImportSource::Odbc { .. });
         let rows = match src {
             ImportSource::Xml { xml, xsl } => (|| {
                 let text = |b: Vec<u8>| engine::charset::decode(&b, engine::charset::Charset::Utf8);
@@ -506,8 +511,11 @@ impl Engine {
                 password,
                 sql,
             } => {
+                // IO-05 §2.6: 802 for a data source that cannot be
+                // opened, 1408 for a query the driver rejects.
                 let loc = host.db().locale.clone();
-                engine::odbc::query(&dsn, &user, &password.0, &sql, &loc).map_err(|_| ODBC_ERROR)
+                engine::odbc::query(&dsn, &user, &password.0, &sql, &loc)
+                    .map_err(|(code, _)| u32::from(code))
             }
         };
         Some(match rows {
@@ -520,7 +528,7 @@ impl Engine {
                     host,
                     spec.as_ref(),
                     rows,
-                    Format::Xml,
+                    (Format::Xml, odbc),
                     true,
                     Default::default(),
                 )
@@ -531,15 +539,17 @@ impl Engine {
     /// Imports `rows` with the stored mapping, or (none stored) into the
     /// current table by field names. IO-03: a stored "match field names"
     /// maps a source with a names row by name. `pictures`: a folder's.
+    /// `source`: the rows' format, and whether they come from ODBC.
     fn import_rows(
         &mut self,
         host: &mut dyn Host,
         spec: Option<&ImportSpec>,
         rows: Vec<Vec<String>>,
-        format: Format,
+        source: (Format, bool),
         first_row_names: bool,
         pictures: std::collections::BTreeMap<usize, (String, Vec<u8>)>,
     ) -> Result<Flow, u32> {
+        let (format, odbc) = source;
         self.commit(host)?;
         let (table, layout_to, _) = Self::context(host);
         let auto_enter = self.auto_enter();
@@ -596,7 +606,11 @@ impl Engine {
                 }
             }
         };
-        let opts = engine::import::Options { pictures, ..opts };
+        let opts = engine::import::Options {
+            pictures,
+            odbc,
+            ..opts
+        };
         let found = if tid == table {
             host.window().found.clone()
         } else {
