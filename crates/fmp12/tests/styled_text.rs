@@ -86,6 +86,22 @@ fn runs_decode() {
     assert!(cut[1].0.starts_with("<<"));
 }
 
+/// LAY-02 v1.11 X13–X14: italic 2, underline 4, bold + italic 3 are
+/// drawn; a higher bit (8) is not drawn.
+#[test]
+fn face_bits() {
+    for (stored, drawn) in [
+        (2, face::ITALIC),
+        (4, face::UNDERLINE),
+        (3, face::BOLD | face::ITALIC),
+        (8, 0),
+        (0x4005, face::BOLD | face::UNDERLINE),
+    ] {
+        let b = block(&[(0, 0)], &[cs(0x10, 0, stored, 12, [0, 0, 0, 255])]);
+        assert_eq!(char_runs(&b)[0].1.face, Some(drawn), "{stored:#06x}");
+    }
+}
+
 #[test]
 fn paragraph_alignment() {
     let text = "Left\rCenter\rRight";

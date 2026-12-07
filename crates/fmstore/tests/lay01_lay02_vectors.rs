@@ -12,13 +12,13 @@ use std::collections::BTreeMap;
 use fmstore::header::Header;
 use fmstore::layouts::{
     Block, Bounds, CharStyle, DISPLAY_CALENDAR, DISPLAY_CHECKBOX, DISPLAY_DROPDOWN, DISPLAY_EDIT,
-    DISPLAY_POPUP, DISPLAY_RADIO, FACE_BOLD, IN_PORTAL, Kind, NewKind, NewObject, OBJ_BUTTON,
-    OBJ_FIELD, OBJ_FLAGS, OBJ_LINE, OBJ_PORTAL, OBJ_RECTANGLE, OBJ_TEXT, ObjectEdit, PART_BODY,
-    Part, Place, STYLE_ALL, StyledText, TreeNode, Value, add_object, button_record, create_layout,
-    create_layout_folder, create_layout_separator, delete_objects, edit_objects, field_record,
-    layout_number, portal_record, read_layout_header, read_layout_list, read_layout_tree,
-    read_layouts, read_objects, read_themes, set_layout_theme, set_layout_width, set_object_bounds,
-    set_parts, shape_record, text_record,
+    DISPLAY_POPUP, DISPLAY_RADIO, FACE_BOLD, FACE_ITALIC, FACE_UNDERLINE, IN_PORTAL, Kind, NewKind,
+    NewObject, OBJ_BUTTON, OBJ_FIELD, OBJ_FLAGS, OBJ_LINE, OBJ_PORTAL, OBJ_RECTANGLE, OBJ_TEXT,
+    ObjectEdit, PART_BODY, Part, Place, STYLE_ALL, StyledText, TreeNode, Value, add_object,
+    button_record, create_layout, create_layout_folder, create_layout_separator, delete_objects,
+    edit_objects, field_record, layout_number, portal_record, read_layout_header, read_layout_list,
+    read_layout_tree, read_layouts, read_objects, read_themes, set_layout_theme, set_layout_width,
+    set_object_bounds, set_parts, shape_record, text_record,
 };
 use fmstore::scripts::{Calc, FieldRef, GoTo, ObjRef, SortEntry, go_to_record, perform_script};
 use fmstore::stream::FullKey;
@@ -1182,6 +1182,9 @@ fn spatial(f: &[u8]) -> Result<Vec<(String, String)>, String> {
         .collect())
 }
 
+/// LAY-02 v1.11 §2.10: a new field's `0D` (213 bytes).
+const FIELD_0D: &str = "000c0100000020ac00000000000000000000202f002cdd0000000002004f0075006900000000000000000000004e006f006e0000000000000000000000000101002f030106080000000000000000000000000000000000200000000000000000000000000000002000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000009f00000100003a00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000500";
+
 /// X04–X06, Y06: a field named `cn 2` pasted at 264, 591 as object `2B`,
 /// moved to 100, 300, then deleted.
 fn x04_x06() -> R {
@@ -1189,19 +1192,6 @@ fn x04_x06() -> R {
     let mut f = cp(42)?;
     let before = spatial(&f)?;
     check(before.len() == 8, || format!("8 fields: {before:?}"))?;
-    // v1.10: fields 05 and 07 hold the layout's 213-byte format block.
-    let mut fmt = vec![0x00, 0x0C, 0x01, 0x00];
-    fmt.resize(213, 0);
-    fmt[212] = 0x05;
-    let mut items = e(scan_items(&f))?;
-    for id in ["05", "07"] {
-        items.push((
-            ItemKey::value(p(&format!("04/05/01/05/{id}/0D"))),
-            fmt.clone(),
-        ));
-    }
-    items.sort_by(|a, b| a.0.cmp(&b.0));
-    f = e(build_items(Header::new(0x1000), &items, l))?;
     let o = NewObject {
         name: Some("cn 2".into()),
         ..NewObject::from(field_record(
@@ -1221,8 +1211,12 @@ fn x04_x06() -> R {
     is(&f, "04/05/01/08/123D136D020A1207000000", Some("01 2B"))?;
     is(&f, "04/05/01/05/2B/10", Some("39 34 7A 68"))?;
     is(&f, "04/05/01/05/2B/8A/04", Some("0000"))?;
-    // v1.10: the other fields' format block; no `07`, no `D9`.
-    is(&f, "04/05/01/05/2B/0D", Some(&x(&fmt)))?;
+    // v1.11: the §2.10 format block, byte for byte as on X04's fields
+    // `05`, `07` and `2B`; no `07`, no `D9`.
+    check(FIELD_0D.len() == 426, || "426 digits".into())?;
+    for id in ["05", "07", "2B"] {
+        is(&f, &format!("04/05/01/05/{id}/0D"), Some(FIELD_0D))?;
+    }
     is(&f, "04/05/01/05/2B/07", None)?;
     is(&f, "04/05/01/05/2B/D9", None)?;
     check(
@@ -1546,11 +1540,12 @@ fn x05_merge() -> R {
             && r[3..].iter().all(Option::is_none),
         || format!("{r:?}"),
     )?;
-    // A delete closes the order up; the hand-set ones keep theirs.
+    // A delete closes the order up; the others keep their `07`, gap
+    // included (v1.11, X17).
     e(delete_objects(&mut f, 1, &[2], WHO, l))?;
     let r = ranks(&f)?;
     check(
-        r[..2] == [Some("0001".to_string()), Some("0002".into())]
+        r[..2] == [Some("0001".to_string()), Some("0003".into())]
             && r[2..].iter().all(Option::is_none),
         || format!("{r:?}"),
     )
@@ -1636,9 +1631,7 @@ fn x11() -> R {
     ))?;
     let inner = field_record(b(5.0, 5.0, 25.0, 100.0), fr(6), DISPLAY_EDIT, None);
     let pf = e(add_object(&mut f, 1, inner, Place::Portal(portal), WHO, l))?;
-    let mut ins = vec![bt, bar, tc, wv];
-    ins.extend(&segs);
-    for id in ins {
+    for id in [bt, bar, tc, wv] {
         let k = spatial_of(&f, id)?.ok_or(format!("{id} not in 0A"))?;
         check(k.ends_with(&format!("{:04X}", id - 1)), || {
             format!("{id}: {k}")
@@ -1650,7 +1643,11 @@ fn x11() -> R {
         &format!("04/05/01/0A/0190000A{:04X}", bt - 1),
         Some(v.as_str()),
     )?;
-    for id in [txt, rect, line, portal, pf, panels[0]] {
+    // v1.11: a button bar's segments are not in it.
+    for id in [txt, rect, line, portal, pf, panels[0]]
+        .into_iter()
+        .chain(segs)
+    {
         check(spatial_of(&f, id)?.is_none(), || format!("{id} in 0A"))?;
     }
     // A move rewrites a button's key; a delete removes it.
@@ -1720,6 +1717,121 @@ fn x12() -> R {
     check(spatial(&f)?.len() == 8, || format!("{:?}", spatial(&f)))
 }
 
+// ------------------------------------------------------------ LAY-02 v1.11
+
+/// X13–X14: `AB`, B with face 2 / 4 / 3, then each bit from 8 to 16384:
+/// style 1's face is stored as given, mask `7FB7`, and read back.
+fn x13_x14() -> R {
+    let faces = [FACE_ITALIC, FACE_UNDERLINE, FACE_BOLD | FACE_ITALIC]
+        .into_iter()
+        .chain((3..15).map(|b| 1u16 << b));
+    for face in faces {
+        let s = StyledText {
+            text: "AB".into(),
+            runs: vec![(0, 0), (1, 1)],
+            styles: vec![
+                CharStyle::new(0, 0, 0, 16, GREY),
+                CharStyle::new(STYLE_ALL, 0, face, 16, GREY),
+            ],
+        };
+        let (f, id) = styled(&s)?;
+        let runs = val(&f, &format!("04/05/01/05/{id:02X}/01/FF/01"))?.ok_or("FF/01")?;
+        check(x(&runs[53..59]) == format!("7FB70000{face:04X}"), || {
+            format!("{face:04X}: {}", x(&runs))
+        })?;
+    }
+    Ok(())
+}
+
+/// X15–X17 on `CP` with the hand-set order of X09: a field pasted, a
+/// button bar drawn (🔸 a web viewer and a slide control likewise), the
+/// field moved to the top, then object 5 (`07` = 2) deleted.
+fn x15_x17() -> R {
+    let l = lay();
+    let mut f = cp(8)?;
+    let order = [7, 5, 2, 1, 3, 4, 6, 8];
+    e(fmstore::layouts::set_tab_order(&mut f, 1, &order, WHO, l))?;
+    let hand = ranks(&f)?;
+    // X15: appended to `15`, no `07`, the others' `07` unchanged.
+    let r = field_record(b(264.0, 591.0, 286.0, 791.0), fr(7), DISPLAY_EDIT, None);
+    let fd = e(add_object(&mut f, 1, r, Place::Auto, WHO, l))?;
+    let v = |id: u32| format!("000201{id:02X}0000000001");
+    is(&f, "04/05/01/15/0009", Some(&v(fd)))?;
+    is(&f, &format!("04/05/01/05/{fd:02X}/07"), None)?;
+    check(ranks(&f)?[..8] == hand[..], || "07 changed".into())?;
+    // X16: the bar appended, without `07`; its segments are not in `15`.
+    let steps = [
+        go_to_record(GoTo::First),
+        go_to_record(GoTo::First),
+        go_to_record(GoTo::First),
+    ];
+    let (bar, segs) = e(fmstore::layouts::add_button_bar(
+        &mut f,
+        1,
+        b(400.0, 10.0, 440.0, 310.0),
+        &steps,
+        Place::Auto,
+        WHO,
+        l,
+    ))?;
+    is(&f, "04/05/01/15/000A", Some(&v(bar)))?;
+    is(&f, &format!("04/05/01/05/{bar:02X}/07"), None)?;
+    let o = e(read_objects(&f, 1))?;
+    check(
+        o.tab_order.len() == 10 && segs.iter().all(|s| !o.tab_order.contains(s)),
+        || format!("{:?}", o.tab_order),
+    )?;
+    let wv = e(fmstore::layouts::add_web_viewer(
+        &mut f,
+        1,
+        b(450.0, 10.0, 500.0, 310.0),
+        e(fmstore::layouts::text_calc("x"))?,
+        Place::Auto,
+        WHO,
+        l,
+    ))?;
+    let (sc, _) = e(fmstore::layouts::add_slide_control(
+        &mut f,
+        1,
+        b(510.0, 10.0, 600.0, 310.0),
+        2,
+        Place::Auto,
+        WHO,
+        l,
+    ))?;
+    is(&f, "04/05/01/15/000B", Some(&v(wv)))?;
+    is(&f, "04/05/01/15/000C", Some(&v(sc)))?;
+    let r = ranks(&f)?;
+    check(
+        r[..8] == hand[..] && r[8..].iter().all(Option::is_none),
+        || format!("{r:?}"),
+    )?;
+    // X17: moved to the top: no object with `07` is left behind it.
+    let before = e(read_objects(&f, 1))?.tab_order;
+    e(set_object_bounds(
+        &mut f,
+        1,
+        fd,
+        b(112.0, 591.0, 134.0, 791.0),
+        WHO,
+        l,
+    ))?;
+    let o = e(read_objects(&f, 1))?;
+    check(o.tab_order == before, || format!("{:?}", o.tab_order))?;
+    // X17: 5 (`07` = 2) deleted: `15` closes up, the `07` keep the gap.
+    e(delete_objects(&mut f, 1, &[5], WHO, l))?;
+    let o = e(read_objects(&f, 1))?;
+    let want: Vec<u32> = before.iter().copied().filter(|&i| i != 5).collect();
+    check(o.tab_order == want, || format!("{:?}", o.tab_order))?;
+    is(&f, "04/05/01/15/000B", Some(&v(sc)))?;
+    is(&f, "04/05/01/15/000C", None)?;
+    let r: Vec<String> = ranks(&f)?.into_iter().flatten().collect();
+    check(
+        r == ["0001", "0003", "0004", "0005", "0006", "0007", "0008"],
+        || format!("{r:?}"),
+    )
+}
+
 vectors!(LAY02V19:
     x04_x06 = "X04–X06, Y06",
     x08_y07 = "X08, Y07",
@@ -1730,6 +1842,8 @@ vectors!(LAY02V19:
     x05_merge = "v1.10 X05 with hand-set objects",
     x11 = "v1.10 X11",
     x12 = "v1.10 X12",
+    x13_x14 = "v1.11 X13–X14",
+    x15_x17 = "v1.11 X15–X17",
 );
 
 #[test]

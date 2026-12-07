@@ -1434,17 +1434,25 @@ fn lay03_content() {
     let mut fails = vec![];
     for (format, raw, want) in &cases {
         let mut f = nav.f.clone();
-        if let Some(raw) = raw {
-            let k = |n: u32| ok(key_number(n).ok_or("key"));
-            let key = ItemKey::value(vec![
-                vec![0x04],
-                vec![0x05],
-                k(nav.p),
-                vec![0x05],
-                k(nav.obj["fn"]),
-                vec![0x0D],
-            ]);
-            ok(fmstore::update::put(&mut f, key, raw.clone(), lay()));
+        let k = |n: u32| ok(key_number(n).ok_or("key"));
+        let key = ItemKey::value(vec![
+            vec![0x04],
+            vec![0x05],
+            k(nav.p),
+            vec![0x05],
+            k(nav.obj["fn"]),
+            vec![0x0D],
+        ]);
+        match raw {
+            Some(raw) => {
+                ok(fmstore::update::put(&mut f, key, raw.clone(), lay()));
+            }
+            // A field object without `0D` (LAY-02 v1.11 writes one on new
+            // fields, so it is removed here).
+            None if format.is_none() => {
+                ok(fmstore::update::delete(&mut f, &key, lay()));
+            }
+            None => {}
         }
         let def = ScriptDef {
             name: "L3".into(),
