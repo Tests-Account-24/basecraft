@@ -330,3 +330,64 @@ fn password_vectors() {
         assert_ne!(security::password_hash("test", &d[1..11])[..], d[11..31]);
     }
 }
+
+/// SEC-01 v1.3 L22: a new account takes the last number used + 1, so a
+/// deleted account's number is not given again, in memory and in the
+/// file (`fmstore::accounts::create_account` numbers it the same way).
+#[test]
+fn sec01_v13_account_numbers() {
+    let file = blank();
+    let s = Security::load(&file).unwrap();
+    let mut new = s.clone();
+    let a = new.add_account(Account::new("a", "x", 3));
+    let b = new.add_account(Account::new("b", "x", 3));
+    assert_eq!((a, b), (3, 4));
+    let f2 = fmp12::File::from_bytes(security::save(&file, &admin_of(&s), &new).unwrap()).unwrap();
+    let s2 = Security::load(&f2).unwrap();
+    let mut gone = s2.clone();
+    gone.accounts.retain(|x| x.id != b);
+    let f3 = fmp12::File::from_bytes(security::save(&f2, &admin_of(&s2), &gone).unwrap()).unwrap();
+    let s3 = Security::load(&f3).unwrap();
+    let mut more = s3.clone();
+    let c = more.add_account(Account::new("c", "x", 3));
+    assert_eq!(c, 5);
+    let f4 = fmp12::File::from_bytes(security::save(&f3, &admin_of(&s3), &more).unwrap()).unwrap();
+    assert!(Security::check(&f4).unwrap().is_empty());
+    assert_eq!(
+        Security::load(&f4).unwrap().account_named("c").unwrap().id,
+        5
+    );
+}
+
+/// SEC-01 v1.3 L24: with "change every 30 days", the login refuses (211)
+/// a password set 30 calendar days ago even late that day (less than
+/// 30 × 24 h), and accepts one set 29 calendar days ago at midnight.
+#[test]
+fn sec01_v13_expiry_by_calendar_days() {
+    let s = Security::load(&blank()).unwrap();
+    let mut new = s.clone();
+    let mut px = new.sets[2].clone();
+    px.name = "PX".into();
+    px.expire_days = 30;
+    let px = new.add_set(px);
+    new.add_account(Account::new("k5", "", px));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let today = now.div_euclid(86_400);
+    let at = |stamp: security::Stamp| {
+        let mut s = new.clone();
+        s.accounts
+            .iter_mut()
+            .find(|a| a.name == "k5")
+            .unwrap()
+            .stamp = stamp;
+        s.login("k5", "").map(|_| ())
+    };
+    let late = security::Stamp::at((today - 30) * 86_400 + 86_399, 0);
+    assert_eq!(at(late), Err(security::LoginError::MustChange));
+    assert_eq!(security::LoginError::MustChange.code(), 211);
+    let early = security::Stamp::at((today - 29) * 86_400, 0);
+    assert_eq!(at(early), Ok(()));
+}

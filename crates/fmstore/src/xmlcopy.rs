@@ -907,8 +907,8 @@ impl Ctx<'_> {
                     x.el(
                         "PrimaryField",
                         at![
-                            "show" => tf(d.options & valuelists::SECOND_ONLY == 0),
-                            "sort" => tf(d.options & valuelists::BY_SECOND == 0),
+                            "show" => tf(d.second_options & valuelists::SECOND_ONLY == 0),
+                            "sort" => tf(d.second_options & valuelists::BY_SECOND == 0),
                         ],
                         |x| self.field_ref(x, d.first.occurrence, d.first.field, None),
                     );

@@ -622,6 +622,11 @@ enum Pending {
     },
     /// Delete Record's confirmation (button 1 deletes).
     DeleteRecord,
+    /// Change Password's dialog (button 1 changes it, SEC-01 v1.4 L27).
+    ChangePassword {
+        old: String,
+        new: String,
+    },
     /// Delete All Records / Truncate Table confirmation (button 1 deletes).
     Delete {
         table: u32,
@@ -1573,6 +1578,10 @@ impl Engine {
                         }
                     }
                 }
+                self.complete(run, host, Flow::Next, err);
+            }
+            (Pending::ChangePassword { old, new }, a) => {
+                let err = Self::answer_change_password(host, &a, &old, &new);
                 self.complete(run, host, Flow::Next, err);
             }
             (p @ (Pending::Delete { .. } | Pending::DeleteRecord), a) => {
@@ -2645,6 +2654,9 @@ impl Engine {
             (_, id::FREEZE_WINDOW) => host.freeze(),
             (_, id::REFRESH_WINDOW) => host.refresh(),
             (_, id::BEEP) => host.beep(),
+            (_, accounts::CHANGE_PASSWORD) if s.options & io::NO_DIALOG == 0 => {
+                return self.change_password_dialog(host, frame, s);
+            }
             (
                 _,
                 accounts::CHANGE_PASSWORD

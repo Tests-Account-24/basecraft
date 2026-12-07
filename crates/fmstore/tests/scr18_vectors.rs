@@ -423,11 +423,11 @@ fn scr18_vectors() {
     ro.add("acc_t2", 3, false);
     ro.read_only = true;
     let before = ro.clone();
-    let codes: Vec<u16> = [
-        AccountAction::Add {
-            set: 3,
-            change_on_next_login: false,
-        },
+    let add = AccountAction::Add {
+        set: 3,
+        change_on_next_login: false,
+    };
+    let mut codes: Vec<u16> = [
         AccountAction::Delete,
         AccountAction::ResetPassword {
             change_on_next_login: false,
@@ -439,10 +439,22 @@ fn scr18_vectors() {
     .iter()
     .map(|a| fmstore::accountsteps::run(a, Some("acc_t2"), &mut ro))
     .collect();
+    codes.push(fmstore::accountsteps::run(&add, Some("zz1"), &mut ro));
     t.check(
         "L20 read-only file: 6 each, unchanged",
         codes == [6; 6] && ro == before,
         || format!("{codes:?}"),
+    );
+    // SEC-01 v1.4 L26: 6 is the last check: Add Account with an empty
+    // name gives 5, Delete Account of an absent name 212.
+    let l26 = [
+        fmstore::accountsteps::run(&add, Some(""), &mut ro),
+        fmstore::accountsteps::run(&AccountAction::Delete, Some("zz1"), &mut ro),
+    ];
+    t.check(
+        "L26 read-only file: 5, 212 before 6",
+        l26 == [5, 212] && ro == before,
+        || format!("{l26:?}"),
     );
     t.check(
         "L20 Re-Login still runs",

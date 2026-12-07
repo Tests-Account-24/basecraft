@@ -118,10 +118,10 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | STO-03a Page instruction stream | ✅ v1.1 | ✅ `fmstore`: 37 vectors | 🟡 `fmp12` reading |
 | STO-03b Key order and lookup | ✅ v1.0 | ✅ `fmstore`: 23 vectors + multi-level tests | 🟡 `fmp12` reading |
 | STO-03c What FileMaker accepts and writes | ✅ v1.0 | ✅ `fmstore`: 42 vectors + random updates | ✅ `fmp12` writer |
-| STO-04 Value encodings | ✅ v1.0 | ✅ `fmstore`: 83 vectors | 🟡 `fmp12` text (one-character CJK texts kept) |
+| STO-04 Value encodings | ✅ v1.2 | ✅ `fmstore`: 83 vectors + E37–E39 | 🟡 `fmp12` text (one-character CJK texts kept); repetition keys of fields from 128 through `fmstore` |
 | SCH-01 Tables | ✅ v1.0 | ✅ `fmstore`: 69 vectors | 🟡 reading, Manage Database's create / rename / delete (occurrence, layout and default fields kept in `fmp12`) |
 | SCH-02 Fields | ✅ v1.0 | ✅ `fmstore`: 65 vectors | 🟡 reading; create, rename, delete, type change between text / number / date / time / timestamp (kind changes, type index key kept in `fmp12`) |
-| REC-01 Record storage | ✅ v1.2 | ✅ `fmstore`: 16 vectors + V09–V29 | 🟡 reading through `fmstore::records` (compared on 71 010 records); record set and counter written by `fmstore` (record nodes kept in `fmp12`) |
+| REC-01 Record storage | ✅ v1.3 | ✅ `fmstore`: 16 vectors + V09–V31 | 🟡 reading through `fmstore::records` (compared on 71 010 records); record set, counter and `FC` (no cap at 255) in REC-01's form; ids from 16 512 in the 3-byte form (older `C0 xx` ids still read, legacy); record nodes kept in `fmp12` |
 | REC-03a Index structure and keys | ✅ v1.0 | ✅ `fmstore`: 29 vectors | 🟡 text keys |
 | SCH-03 Field options | ✅ v1.1 | ✅ `fmstore`: 237 checks | 🟡 reading; option words, side keys and auto-enter lists written by `set_options` (bits outside SCH-03 and calculations' `FF00` / `FF01` kept in `fmp12`) |
 | REC-03b Index upkeep | ✅ v1.0 | ✅ `fmstore`: 15 checks | ✅ record saves |
@@ -137,7 +137,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | FND-04 Record sort | ✅ v1.0 | ✅ `fmfind`: 73 vectors | ✅ `engine` |
 | FND-03 Related finds | ✅ v1.0 | ✅ `fmfind`: 41 vectors | ✅ `engine` |
 | FND-05 Found sets | ✅ v1.0 | ✅ `fmfind`: 34 vectors | ✅ `engine` |
-| SCH-06 Value lists | ✅ v1.1 | ✅ `fmstore`: 35 vectors | 🟡 reading, creating, `ValueListItems` through `fmstore` (rename, change, delete kept in `fmp12`) |
+| SCH-06 Value lists | ✅ v1.2 | ✅ `fmstore`: 35 vectors + V30–V32 | 🟡 reading, creating, `ValueListItems` through `fmstore`: second-field options in byte 2, custom lists' empty lines kept (rename, change, delete kept in `fmp12`) |
 | SCH-07 Custom functions | ✅ v1.0 | ✅ `fmstore` + `fmformula` + `cal01` | 🟡 `fmp12` reading |
 | REC-06 Serials and UUIDs | ✅ v1.3 | ✅ `fmstore` + `cal01` | ✅ `engine` (creation, commit, duplicate, `0C` on save), app, scripts, `Get ( UUID )`; v1.3 `Length` of a text serial in a number field not yet (needs cal01's number to keep its typed text) |
 | REC-02 Global fields | ✅ v1.3 | ✅ `fmstore` + `fmfind` | ✅ `t/08` read and written by `fmstore`, no record opening, unstored calculations, relationships (a typed global on field exit), finds; « Ne pas évaluer… » honoured in every context |
@@ -216,7 +216,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | IO-08 FileMaker clipboard formats | ✅ v1.0 | ✅ `fmstore` | 🟡 partial (no Manage Database or Manage Value Lists dialog yet): Copy / Paste in Manage Custom Functions, the Script Workspace and Layout mode go through `fmstore::clipboard`; on Windows BaseCraft ↔ FileMaker copy/paste works through the registered `Mac-XM??` formats (see [Clipboard](#clipboard)) |
 | PLG-01 Plug-in envelope | ✅ v1.0 | ✅ `fmstore` | — |
 | PLG-02 Plug-in installation | ✅ v1.1 | ✅ `fmstore`, `cal01` | — |
-| SEC-01 Accounts and authentication | ✅ v1.2 | ✅ `fmstore`: 7 password vectors, 7 `0A` vectors, RFC HMAC/PBKDF2 vectors, I01–I06 (tag `04`, verifier tail), L12–L21 and a write round trip | ✅ accounts read, checked and written through `fmstore::accounts` (verifier with or without its tail, tag `04`, the guest's own verifier); login dialog with the guest button, 4 attempts (wrong old passwords in the change dialog count), forced-change dialog; account steps give 6 on a read-only file. The old account writer is deleted. Refused, not guessed: 128 accounts or more, files without a seed (`02/05` ≤ 10) |
+| SEC-01 Accounts and authentication | ✅ v1.4 | ✅ `fmstore`: 7 password vectors, 7 `0A` vectors, RFC HMAC/PBKDF2 vectors, I01–I06 (tag `04`, verifier tail), L12–L26 and a write round trip | ✅ accounts read, checked and written through `fmstore::accounts` (verifier with or without its tail, tag `04`, the guest's own verifier, numbers never reused, `0A` in local time); login dialog with the guest button, 4 attempts (wrong old passwords in the change dialog count), forced-change dialog, expiry by calendar days; Re-Login to an inactive account gives 210; account steps give 6 on a read-only file, as their last check; Change Password's dialog (Cancel 1). The old account writer is deleted. Refused, not guessed: 128 accounts or more, files without a seed (`02/05` ≤ 10) |
 | SEC-02 Privilege sets (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
 | SEC-06 File access protection (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
 | REC-05 On-disk indexes | ✅ v1.2 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key; multi-line texts keyed once per line by fmstore) |
@@ -225,8 +225,8 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | IO-01 Text import and export | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: `engine` tab, CSV and merge export and import (not character sets or step options) |
 | SCR-12 / 19 Editing and spelling steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Set Selection's range, Cut, Copy, Clear and Paste on the selection (`editsteps`), Undo/Redo's action |
 | CAL-40 Custom function evaluation | ✅ v1.0 | ✅ `cal01` | ✅ custom functions on cal01's evaluator through `calc`; parse cache |
-| CAL-30 Session and account Get functions | ✅ v1.0 | ✅ `cal01`: G01–G07, G10–G12, G14, G15 | ✅ `engine`, `script`, `calc` through `cal01`'s rules: the name as typed, `[Guest]`, account types, English standard set names, sorted keywords, [Full Access] inside full-access scripts, days left (-1 without expiry), empty session id and group, PersistentID; 212 for the guest by name |
-| CAL-31 / 35 / 39 Get functions | ✅ v1.1 | ✅ `cal01` | 🟡 partial: `calc` through `cal01` with the machine's values (clock, folders, system, free disk space, cache file); FileLocaleElements is cal01's; FileName/Path/Size only in scripts and the Data Viewer |
+| CAL-30 Session and account Get functions | ✅ v1.1 | ✅ `cal01`: G01–G07, G10–G12, G14, G15, G19, G20 | ✅ `engine`, `script`, `calc` through `cal01`'s rules: the name as typed, `[Guest]`, account types, English standard set names, sorted keywords, [Full Access] inside full-access scripts but not their sub-scripts, days left by 24-hour periods (-1 without expiry), empty session id and group, PersistentID from the machine's SMBIOS UUID; 212 for the guest by name |
+| CAL-31 / 35 / 39 Get functions | ✅ v1.2 | ✅ `cal01` | 🟡 partial: `calc` through `cal01` with the machine's values (clock, folders, system, free disk space, cache file numbered per file opening); FileLocaleElements is cal01's; FileName/Path/Size only in scripts and the Data Viewer |
 | LAY-02 Layout objects | ✅ v1.5 | ✅ `fmstore` | — |
 
 The specs found 3 bugs in the old date code, and integration found cases the

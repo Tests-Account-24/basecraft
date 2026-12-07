@@ -1,9 +1,13 @@
-//! SCH-06 v1.0: value lists, their catalog `21`, and `ValueListItems`,
+//! SCH-06 v1.2: value lists, their catalog `21`, and `ValueListItems`,
 //! `ValueListNames`, `ValueListIDs`.
 //!
-//! - [`VlDef`]: the definition `02` (§2.2): source type, option bits,
-//!   the three reference pairs, the other file's list id and the optional
-//!   re-sort block. The 🔸 constant bytes are kept as read, so every
+//! - [`VlDef`]: the definition `02` (§2.2): source type, option bits
+//!   (v1.2: the second-field options in byte 2, related values in byte
+//!   1), the three reference pairs, the other file's list id and the
+//!   optional re-sort block.
+//! - Custom values (v1.2, V32): empty lines are kept at the start and
+//!   between values; empty lines at the end are dropped when a list is
+//!   written ([`create_value_list`]) and not returned ([`items_of`]). The 🔸 constant bytes are kept as read, so every
 //!   definition parsed re-encodes byte for byte (a definition that would
 //!   not is refused by [`VlDef::parse`]).
 //! - [`read_value_lists`] / [`read_value_list_header`]: the entries
@@ -54,11 +58,12 @@ pub const CUSTOM: u8 = 0x00;
 pub const FIELD: u8 = 0x01;
 /// Source type `02`: a value list of another file.
 pub const EXTERNAL: u8 = 0x02;
-/// Option bit: « Inclure uniquement les valeurs liées à partir de ».
+/// Option bit of byte 1: « Inclure uniquement les valeurs liées à partir
+/// de » (🔸 v1.2: kept in byte 1 until re-observed).
 pub const RELATED: u8 = 0x01;
-/// Option bit: sort by the second field.
+/// Option bit of byte 2 (v1.2): sort by the second field.
 pub const BY_SECOND: u8 = 0x02;
-/// Option bit: « Afficher uniq. les valeurs de la 2e rub. ».
+/// Option bit of byte 2 (v1.2): « Afficher uniq. les valeurs de la 2e rub. ».
 pub const SECOND_ONLY: u8 = 0x04;
 /// The 22 bytes before the re-sort language (🔸 constant).
 pub const RESORT_BLOCK: [u8; 22] = [
@@ -126,11 +131,12 @@ fn take_pair(r: &[u8]) -> Option<(FieldRef, [u8; 2], &[u8])> {
 pub struct VlDef {
     /// [`CUSTOM`], [`FIELD`] or [`EXTERNAL`].
     pub kind: u8,
-    /// [`RELATED`] | [`BY_SECOND`] | [`SECOND_ONLY`].
+    /// Byte 1: [`RELATED`] (🔸 v1.2: kept in byte 1 until re-observed);
+    /// other bits kept as read.
     pub options: u8,
-    /// Byte 2: always `00` in FileMaker Pro 26 (v1.1); kept opaque on
-    /// a round-trip and never read as options (🔸 older files).
-    pub reserved: u8,
+    /// Byte 2 (v1.2 correction): [`BY_SECOND`] | [`SECOND_ONLY`]. These
+    /// bits in byte 1 are ignored, as FileMaker ignores them (V31).
+    pub second_options: u8,
     pub first: FieldRef,
     /// [`SEP`].
     pub sep1: [u8; 2],
@@ -155,7 +161,7 @@ impl VlDef {
         Self {
             kind,
             options: 0,
-            reserved: 0,
+            second_options: 0,
             first: FieldRef::default(),
             sep1: SEP,
             second: FieldRef::default(),
@@ -188,7 +194,7 @@ impl VlDef {
     /// Reads `02`; `None` when it is not in the §2.2 form or would not
     /// re-encode to the same bytes.
     pub fn parse(v: &[u8]) -> Option<Self> {
-        let (&[kind, options, reserved], r) = v.split_first_chunk::<3>()?;
+        let (&[kind, options, second_options], r) = v.split_first_chunk::<3>()?;
         let (first, sep1, r) = take_pair(r)?;
         let (second, sep2, r) = take_pair(r)?;
         let (related_from, r) = take_lp(r)?;
@@ -209,7 +215,7 @@ impl VlDef {
         let d = Self {
             kind,
             options,
-            reserved,
+            second_options,
             first,
             sep1,
             second,
@@ -225,7 +231,7 @@ impl VlDef {
 
     /// The stored bytes; `None` when an id has no key form.
     pub fn encode(&self) -> Option<Vec<u8>> {
-        let mut out = vec![self.kind, self.options, self.reserved];
+        let mut out = vec![self.kind, self.options, self.second_options];
         for (r, sep) in [(self.first, self.sep1), (self.second, self.sep2)] {
             out.extend(lp(r.occurrence)?);
             out.extend(lp(r.field)?);
@@ -244,7 +250,7 @@ impl VlDef {
 
     /// Grouped and ordered by the second field (bit `02`, or `04`).
     pub fn by_second(&self) -> bool {
-        self.options & (BY_SECOND | SECOND_ONLY) != 0 && !self.second.is_none()
+        self.second_options & (BY_SECOND | SECOND_ONLY) != 0 && !self.second.is_none()
     }
 }
 
@@ -425,11 +431,22 @@ pub fn create_value_list(
     m.entry(ItemKey::value(join(&h, &[&[FLAG]])))
         .or_insert_with(|| vec![1]);
     m.insert(ItemKey::value(join(&e, &[&[DEF]])), def_bytes);
+    let values = custom_lines(values);
     if def.kind == CUSTOM && !values.is_empty() {
         set_text(&mut m, &join(&e, &[&[VALUES]]), &values.join("\r"))?;
     }
     commit(file, &before, &m, layout)?;
     Ok(id)
+}
+
+/// The lines of a custom list as saved (v1.2, V32): empty lines at the
+/// start and between values kept, empty lines at the end dropped.
+pub fn custom_lines<S: AsRef<str>>(values: &[S]) -> &[S] {
+    let n = values
+        .iter()
+        .rposition(|v| !v.as_ref().is_empty())
+        .map_or(0, |i| i + 1);
+    &values[..n]
 }
 
 // ------------------------------------------------------------ semantics
@@ -506,7 +523,8 @@ pub fn items_of(f: &dyn ValueListFile, l: &ValueList, depth: u8) -> Vec<String> 
         return Vec::new();
     };
     match d.kind {
-        CUSTOM => l.values.clone(),
+        // V32: every stored line, empty ones included (none at the end).
+        CUSTOM => custom_lines(&l.values).to_vec(),
         // A depth cap against lists of files that refer back.
         EXTERNAL if depth < 8 => f
             .source(d.data_source)

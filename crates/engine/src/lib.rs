@@ -373,7 +373,7 @@ impl Database {
     /// A protected file gives [`fmp12::Error::LoginRequired`]: open it with
     /// [`Database::load_as`].
     pub fn load(file: &fmp12::File) -> Result<Self, fmp12::Error> {
-        let sec = fmp12::security::Security::load(file)?;
+        let sec = crate::access::load_security(file)?;
         if sec.accounts.is_empty() {
             return Self::load_with(file, None);
         }
@@ -1500,10 +1500,7 @@ impl Database {
         let Some(l) = lists.get(&id) else {
             return Vec::new();
         };
-        let mut items = fmstore::valuelists::items_of(&view, l, 0);
-        // Kept from BaseCraft: empty lines of a custom list are not offered.
-        items.retain(|v| !v.is_empty());
-        items
+        fmstore::valuelists::items_of(&view, l, 0)
     }
 
     /// What fields showing value list `id` display for their stored values
@@ -3228,8 +3225,9 @@ impl fmstore::valuelists::ValueListFile for ValueListView<'_> {
                         VlDef::new(CUSTOM),
                         text.split('\r').map(String::from).collect(),
                     ),
-                    // The options as `fmp12::valuelists` reads them (byte 1
-                    // or 2, SCH-06 conflict); the ids are the engine's.
+                    // The options as `fmp12::valuelists` reads them (SCH-06
+                    // v1.2: related in byte 1, the second field's in byte
+                    // 2); the ids are the engine's.
                     Source::Field {
                         to,
                         field,
@@ -3239,8 +3237,8 @@ impl fmstore::valuelists::ValueListFile for ValueListView<'_> {
                         related_from,
                     } => (
                         VlDef {
-                            options: related_from.map_or(0, |_| RELATED)
-                                | if *sort_by_second { BY_SECOND } else { 0 }
+                            options: related_from.map_or(0, |_| RELATED),
+                            second_options: if *sort_by_second { BY_SECOND } else { 0 }
                                 | if *second_only { SECOND_ONLY } else { 0 },
                             second: second.map(r).unwrap_or_default(),
                             related_from: related_from.unwrap_or(0),

@@ -2095,7 +2095,8 @@ impl Editor {
         self.set(node.clone(), 2, crate::valuelists::definition(source));
         self.remove_kv(&node, 3);
         if let Source::Custom(values) = source {
-            self.set(node.clone(), 3, encode_text(values));
+            // SCH-06 v1.2 (V32): empty lines at the end are dropped.
+            self.set(node.clone(), 3, encode_text(values.trim_end_matches('\r')));
         }
         self.set(node.clone(), 16, encode_text(name));
         let tp = Self::value_lists_cat().sub(6);

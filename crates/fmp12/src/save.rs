@@ -21,8 +21,10 @@ pub fn path_elem(n: u32) -> Vec<u8> {
 }
 
 /// A record id (or any key number) read from a path element: the key
-/// number of STO-04 §2.5, else [`crate::path_int`] (the 2-byte `C0 xx`
-/// spelling BaseCraft wrote for ids from 16 512 before).
+/// number of STO-04 §2.5 (REC-01 v1.3: `C00000` = 16 512), which
+/// [`path_elem`] writes. Legacy, outside REC-01: else [`crate::path_int`],
+/// the 2-byte `C0 xx` spelling older BaseCraft wrote for ids from 16 512,
+/// read as long as files it wrote may hold it.
 pub fn key_int(b: &[u8]) -> Option<u32> {
     fmstore::tables::parse_key_number(b).or_else(|| crate::path_int(b))
 }
@@ -230,6 +232,20 @@ pub fn counter_value(n: u32) -> Vec<u8> {
 /// is no key number.
 pub fn read_counter(v: &[u8]) -> Option<u32> {
     fmstore::tables::parse_id_value(v).or_else(|| u32::try_from(read_len_int(v)?).ok())
+}
+
+/// A record's `FC` (key 252), REC-01 v1.3 §2.4: a length byte, then the
+/// modification count's key number (`02 80AC` = 300).
+fn mod_count_value(n: u32) -> Vec<u8> {
+    fmstore::tables::id_value(n).unwrap_or_else(|| vec![3, 0xFF, 0xFF, 0xFF])
+}
+
+/// Inverse of [`mod_count_value`]; also the legacy form older BaseCraft
+/// wrote ([`schema::legacy_mod_count`]).
+fn read_mod_count(v: &[u8]) -> u32 {
+    fmstore::tables::parse_id_value(v)
+        .or_else(|| schema::legacy_mod_count(v))
+        .unwrap_or(0)
 }
 
 /// Highest record id a table has ever used (`[T]` key 0; FileMaker never
@@ -534,7 +550,7 @@ fn save_edits(
                 kept
             };
             if count > 0 {
-                entries.push(kv(rec.clone(), 252, len_int(count as u64)));
+                entries.push(kv(rec.clone(), 252, mod_count_value(count)));
             }
         }
     }
@@ -597,7 +613,7 @@ fn save_in_place(
                     _ => None,
                 });
                 if int == Some(252) {
-                    count = read_len_int(&v).unwrap_or(0) as u32;
+                    count = read_mod_count(&v);
                 }
                 // Other non-field keys of an edited record stay.
                 let meta = int.is_some_and(|k| k != 252)
@@ -625,7 +641,7 @@ fn save_in_place(
                 false => kept,
             };
             if count > 0 {
-                put(&kv(rec, 252, len_int(count as u64)), &mut ch)?;
+                put(&kv(rec, 252, mod_count_value(count)), &mut ch)?;
             }
         }
         // Change counter, last record id, the table's and records' nodes.

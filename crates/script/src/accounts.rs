@@ -55,6 +55,43 @@ impl Engine {
         })
     }
 
+    /// Change Password with its dialog (SEC-01 v1.4 L27): the dialog is
+    /// shown first, whatever the file; its answer is
+    /// [`Engine::answer_change_password`].
+    pub(crate) fn change_password_dialog(
+        &mut self,
+        host: &mut dyn Host,
+        frame: &mut Frame,
+        s: &Step,
+    ) -> Result<crate::Flow, u32> {
+        let old = self.param_text(host, frame, s, 0)?;
+        let new = self.param_text(host, frame, s, 1)?;
+        let d = crate::Dialog {
+            title: fmstore::accounts::CHANGE_TITLE.into(),
+            buttons: vec!["OK".into(), "Annuler".into()],
+            ..Default::default()
+        };
+        Ok(crate::Flow::Suspend(
+            crate::Suspend::Dialog(d),
+            crate::Pending::ChangePassword { old, new },
+        ))
+    }
+
+    /// The dialog's answer: Cancel returns 1; OK changes the password with
+    /// the step's values (on a read-only file 6, with no alert).
+    pub(crate) fn answer_change_password(
+        host: &mut dyn Host,
+        answer: &crate::Answer,
+        old: &str,
+        new: &str,
+    ) -> u32 {
+        match answer {
+            crate::Answer::Dialog(d) if d.button != 1 => crate::error::USER_CANCELED,
+            crate::Answer::Cancel => crate::error::USER_CANCELED,
+            _ => host.db().change_password(old, new).err().unwrap_or(0),
+        }
+    }
+
     /// Runs an account step.
     pub(crate) fn account_step(
         &mut self,
@@ -236,5 +273,135 @@ mod tests {
         e.full_access.insert(1);
         let out = e.perform(&mut h, 1, None).result.to_text();
         assert_eq!(out, format!("k5|[Read-Only Access]|[Full Access]|{full}"));
+    }
+
+    /// CAL-30 v1.1 G21: full access is not passed on through Perform
+    /// Script: a sub-script and its sub-script run with the account's own
+    /// set; back in the full-access script it is [Full Access] again.
+    #[test]
+    fn full_access_not_passed_to_subscripts() {
+        let blank =
+            fmp12::File::from_bytes(include_bytes!("../../fmp12/assets/blank.fmp12").to_vec())
+                .unwrap();
+        let s = Security::load(&blank).unwrap();
+        let mut new = s.clone();
+        new.add_account(fmp12::security::Account::new("k5", "", 3));
+        let admin = s.login("Admin", "").unwrap();
+        let f =
+            fmp12::File::from_bytes(fmp12::security::save(&blank, &admin, &new).unwrap()).unwrap();
+        let db = Database::load_as(&f, "k5", "").unwrap();
+        let layout = db.layouts.first().map_or(0, |l| l.id);
+        let win = Window::new(&db, layout);
+        let names = crate::text::Names {
+            db: &db,
+            scripts: &[],
+        };
+        let exit = |src: &str| Step {
+            id: crate::id::EXIT_SCRIPT,
+            enabled: true,
+            params: crate::StepParams::ExitScript(Some(names.compile(src).unwrap())),
+            ..Default::default()
+        };
+        let perform = |script: u32| Step {
+            id: crate::id::PERFORM_SCRIPT,
+            enabled: true,
+            params: crate::StepParams::PerformScript {
+                script: Some(script),
+                parameter: None,
+            },
+            ..Default::default()
+        };
+        let back = "Get ( ScriptResult ) & \"|\" & Get ( CurrentPrivilegeSetName )";
+        let script = |id: u32, steps: Vec<Step>| Script {
+            id,
+            name: format!("S{id}"),
+            options: 8,
+            steps,
+        };
+        let scripts = vec![
+            script(1, vec![perform(2), exit(back)]),
+            script(2, vec![perform(3), exit(back)]),
+            script(3, vec![exit("Get ( CurrentPrivilegeSetName )")]),
+        ];
+        let mut h = H {
+            db,
+            win,
+            errors: Vec::new(),
+        };
+        let mut e = Engine::new(scripts);
+        e.full_access.insert(1);
+        let out = e.perform(&mut h, 1, None).result.to_text();
+        assert_eq!(out, "[Read-Only Access]|[Read-Only Access]|[Full Access]");
+    }
+
+    /// SEC-01 v1.4 L27: Change Password with its dialog on a read-only
+    /// file: the dialog is shown; Cancel returns 1; OK with a valid new
+    /// password returns 6, with no alert, and changes nothing. Without the
+    /// dialog it returns 6 (L20).
+    #[test]
+    fn change_password_dialog_on_read_only_file() {
+        struct Answering {
+            h: H,
+            button: usize,
+            shown: Vec<String>,
+        }
+        impl Host for Answering {
+            fn db(&mut self) -> &mut Database {
+                &mut self.h.db
+            }
+            fn window(&mut self) -> &mut Window {
+                &mut self.h.win
+            }
+            fn error(&mut self, s: &Step, code: u32) -> bool {
+                self.h.error(s, code)
+            }
+            fn dialog(&mut self, d: &crate::Dialog) -> crate::DialogAnswer {
+                self.shown.push(d.title.clone());
+                crate::DialogAnswer {
+                    button: self.button,
+                    inputs: Vec::new(),
+                }
+            }
+        }
+        let blank =
+            fmp12::File::from_bytes(include_bytes!("../../fmp12/assets/blank.fmp12").to_vec())
+                .unwrap();
+        let mut db = Database::load(&blank).unwrap();
+        db.access.read_only = true;
+        let before = db.security().cloned();
+        let layout = db.layouts.first().map_or(0, |l| l.id);
+        let win = Window::new(&db, layout);
+        let mut a = Answering {
+            h: H {
+                db,
+                win,
+                errors: Vec::new(),
+            },
+            button: 2,
+            shown: Vec::new(),
+        };
+        let with_dialog = step(CHANGE_PASSWORD, "", Some("new1"), 0, false);
+        let mut without = with_dialog.clone();
+        without.options |= crate::io::NO_DIALOG;
+        let mut e = Engine::new(vec![Script {
+            id: 1,
+            name: "cp".into(),
+            options: 8,
+            steps: vec![with_dialog],
+        }]);
+        e.perform(&mut a, 1, None);
+        a.button = 1;
+        e.perform(&mut a, 1, None);
+        let mut e2 = Engine::new(vec![Script {
+            id: 1,
+            name: "cp".into(),
+            options: 8,
+            steps: vec![without],
+        }]);
+        e2.perform(&mut a, 1, None);
+        assert_eq!(a.shown, [fmstore::accounts::CHANGE_TITLE; 2]);
+        assert_eq!(a.h.errors, [1, 6, 6]);
+        assert_eq!(a.h.db.security().cloned(), before);
+        assert_eq!(a.h.db.session().unwrap().account_name(), "Admin");
     }
 }

@@ -1,4 +1,4 @@
-//! REC-01 v1.2: record identifiers, the existence bitmap, creation order,
+//! REC-01 v1.3: record identifiers, the existence bitmap, creation order,
 //! `FC`, create / duplicate / delete, and global values; and keeping the
 //! field indexes (REC-03a, [`crate::index`]) in step.
 //!
@@ -18,7 +18,8 @@
 //!   gives the words from id 0.
 //! - [`record_ids`]: the nodes of `t/05` in id order, which is the creation
 //!   order and the unsorted order.
-//! - `FC` = `01` + `Get ( RecordModificationCount )` (1 byte, SCH-01 §2.4),
+//! - `FC` = a length byte + `Get ( RecordModificationCount )` in the
+//!   key-number form (v1.3, V30: `01 7F`, `02 80AC` = 300, no cap at 255),
 //!   absent at 0. [`update_record`] is a commit and always adds 1, even
 //!   for identical values (v1.1); entering and leaving a field without
 //!   typing is no commit, so the caller just does not call it.
@@ -441,7 +442,7 @@ pub enum RecordError {
     IdOverflow(u32),
     /// The caller marked this field global: records never hold its value.
     GlobalValue(u16),
-    /// `FC` would pass 255 (1 byte, SCH-01 §2.4).
+    /// `FC` would pass the 3-byte key numbers (🔸 REC-01 §4).
     ModCountOverflow,
     /// The counter, bitmap or `FC` is stored in a form REC-01 does not give.
     BadValue(FullKey),
@@ -461,7 +462,7 @@ impl fmt::Display for RecordError {
             Self::NoField(id) => write!(f, "no field {id}"),
             Self::IdOverflow(r) => write!(f, "record id {r} has no key number"),
             Self::GlobalValue(g) => write!(f, "field {g} is global"),
-            Self::ModCountOverflow => f.write_str("modification count above 255"),
+            Self::ModCountOverflow => f.write_str("modification count has no key number"),
             Self::BadValue(k) => write!(f, "unexpected value at {k:02X?}"),
             Self::File(e) => e.fmt(f),
             Self::Encode(e) => e.fmt(f),
@@ -634,12 +635,12 @@ pub fn read_record_of(file: &[u8], table: u32, id: u32) -> Result<Option<Record>
     Ok((!m.is_empty()).then(|| record_of(&m, &path)))
 }
 
-/// `Get ( RecordModificationCount )`: `FC` byte 2, 0 when absent.
-pub fn mod_count(rec: &Record) -> Result<u8, RecordError> {
-    match rec.other.get(&vec![vec![MOD_COUNT_KEY]]).map(Vec::as_slice) {
+/// `Get ( RecordModificationCount )`: the key number in `FC` after its
+/// length byte (v1.3: `02 80AC` = 300), 0 when absent.
+pub fn mod_count(rec: &Record) -> Result<u32, RecordError> {
+    match rec.other.get(&vec![vec![MOD_COUNT_KEY]]) {
         None => Ok(0),
-        Some(&[1, c]) => Ok(c),
-        Some(_) => Err(RecordError::BadValue(vec![vec![MOD_COUNT_KEY]])),
+        Some(v) => parse_id_value(v).ok_or(RecordError::BadValue(vec![vec![MOD_COUNT_KEY]])),
     }
 }
 
@@ -1006,8 +1007,8 @@ pub fn update_record_with(
         reps.retain(|_, t| !t.is_empty());
         !reps.is_empty()
     });
-    let next = count.checked_add(1).ok_or(RecordError::ModCountOverflow)?;
-    new.other.insert(vec![vec![MOD_COUNT_KEY]], vec![1, next]);
+    let next = id_value(count + 1).ok_or(RecordError::ModCountOverflow)?;
+    new.other.insert(vec![vec![MOD_COUNT_KEY]], next);
     reindex(&mut m, &t, id, &old, &new, &info, how.drop_weighted)?;
     commit(file, &before, &m, layout)?;
     write_record(file, &path, &new, layout)?;

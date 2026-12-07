@@ -1,5 +1,5 @@
 //! REC-08 v1.1 vectors (containers), SCH-02 v1.1 §2.8 (inline or node
-//! text) and SCH-06 v1.1 (option byte). Synthetic buffers only. Run with
+//! text) and SCH-06 v1.2 (option byte 2, empty lines). Synthetic buffers only. Run with
 //! `--nocapture` for the summary.
 #![allow(clippy::panic)]
 
@@ -762,44 +762,39 @@ fn x_scsu(s: &str) -> Vec<u8> {
     fmstore::text::encode_text(s)
 }
 
+/// SCH-06 v1.2 (correction of v1.1): the second field's options in byte
+/// 2 (V30); the same bits in byte 1 are ignored (V31).
 fn sch06(t: &mut Tally) {
     let rest = "0403D00001 020106 0001 0403D00001 020107 0001 020100 020100 020100 017A";
-    for (id, head, options, second) in [
-        ("q0", "01 00 00", 0x00, false),
-        ("q1", "01 06 00", 0x06, true),
-        ("q2", "01 02 00", 0x02, true),
-        ("q3", "01 06 00", 0x06, true),
+    for (id, head, byte2, second) in [
+        // V30: p0–p3 as FileMaker Pro 26 wrote them.
+        ("V30 p0", "01 00 00", 0x00, false),
+        ("V30 p1", "01 00 06", 0x06, true),
+        ("V30 p2", "01 00 02", 0x02, true),
+        ("V30 p3", "01 00 06", 0x06, true),
+        // V31: p1, p2 rewritten to the byte-1 form read as no option.
+        ("V31 p1", "01 06 00", 0x00, false),
+        ("V31 p2", "01 02 00", 0x00, false),
     ] {
         let b = hex(&format!("{head} {rest}"));
         let d = VlDef::parse(&b);
         t.check(
-            &format!("SCH-06 v1.1 {id}"),
+            &format!("SCH-06 v1.2 {id}"),
             d.as_ref().is_some_and(|d| {
-                d.options == options
-                    && d.reserved == 0
+                d.second_options == byte2
                     && d.by_second() == second
                     && d.encode().as_deref() == Some(&b[..])
             }),
             || format!("{d:?}"),
         );
     }
-    // Byte 2 kept as an opaque byte (🔸 older files `01 00 06`).
-    let old = hex(&format!("01 00 06 {rest}"));
-    let d = VlDef::parse(&old);
-    t.check(
-        "SCH-06 v1.1 byte 2 opaque",
-        d.as_ref().is_some_and(|d| {
-            d.options == 0 && d.reserved == 6 && d.encode().as_deref() == Some(&old[..])
-        }),
-        || format!("{d:?}"),
-    );
-    // Written lists begin `01 <options> 00`.
+    // Written lists begin `01 00 <options>`.
     let mut f = ok(build_items(Header::new(0x1000), &[], Layout::default()));
     let mut ok_all = true;
     for (i, o) in [0u8, 6, 2].into_iter().enumerate() {
         let mut d = VlDef::field(FieldRef::new(FND, 6));
         d.second = FieldRef::new(FND, 7);
-        d.options = o;
+        d.second_options = o;
         let id = ok(create_value_list(
             &mut f,
             &format!("q{i}"),
@@ -809,9 +804,52 @@ fn sch06(t: &mut Tally) {
             Layout::default(),
         ));
         ok_all &=
-            val(&f, &format!("21/05/{id:02X}/02")).map(|v| v[..3].to_vec()) == Some(vec![1, o, 0]);
+            val(&f, &format!("21/05/{id:02X}/02")).map(|v| v[..3].to_vec()) == Some(vec![1, 0, o]);
     }
-    t.check("SCH-06 v1.1 write", ok_all, || "write".into());
+    t.check("SCH-06 v1.2 write", ok_all, || "write".into());
+    // V32: a custom list typed empty, a, empty, b, empty, empty, c, empty:
+    // `03` holds `0D 61 0D 0D 62 0D 0D 0D 63`; ValueListItems gives the 7
+    // values (`¶a¶¶b¶¶¶c`, 9 characters).
+    let typed = ["", "a", "", "b", "", "", "c", ""];
+    let id = ok(create_value_list(
+        &mut f,
+        "cu",
+        &VlDef::new(fmstore::valuelists::CUSTOM),
+        &typed,
+        WHO,
+        Layout::default(),
+    ));
+    let stored = val(&f, &format!("21/05/{id:02X}/03"))
+        .map(|v| v.iter().map(|b| b ^ 0x5A).collect::<Vec<u8>>());
+    struct Lists(BTreeMap<u32, fmstore::valuelists::ValueList>);
+    impl fmstore::valuelists::ValueListFile for Lists {
+        fn value_lists(&self) -> BTreeMap<u32, fmstore::valuelists::ValueList> {
+            self.0.clone()
+        }
+        fn field(&self, _: u32, _: u32) -> Option<(DataType, fmstore::index::Lang)> {
+            None
+        }
+        fn records(&self, _: u32) -> Vec<u64> {
+            Vec::new()
+        }
+        fn value(&self, _: u32, _: u64, _: u32) -> String {
+            String::new()
+        }
+        fn related(&self, _: u32, _: u32) -> Vec<u64> {
+            Vec::new()
+        }
+    }
+    let lists = Lists(ok(read_value_lists(&f)));
+    let l = &lists.0[&id];
+    let items = fmstore::valuelists::value_list_items(&lists, "", "CU").join("\r");
+    t.check(
+        "SCH-06 v1.2 V32",
+        stored == Some(hex("0D 61 0D 0D 62 0D 0D 0D 63"))
+            && l.values.len() == 7
+            && items == "\ra\r\rb\r\r\rc"
+            && items.chars().count() == 9,
+        || format!("{stored:02X?} {:?}", l.values),
+    );
 }
 
 /// REC-08 v1.1: the marker and the name encodings (C09).

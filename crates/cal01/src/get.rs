@@ -210,10 +210,22 @@ pub fn password_days_remaining(period_days: u32, elapsed_secs: i64) -> i64 {
 }
 
 /// CAL-30 §2.5: `Get ( PersistentID )`, 32 upper-case hexadecimal digits
-/// of the host's 16-byte identifier of the installation or user (🔸 how it
-/// is made is the host's).
+/// of a 16-byte identifier ([`persistent_id_of_uuid`] makes it).
 pub fn persistent_id(id: &[u8; 16]) -> String {
     id.iter().map(|b| format!("{b:02X}")).collect()
+}
+
+/// CAL-30 v1.1 §2.5 (G20): `Get ( PersistentID )` of the machine whose
+/// SMBIOS system UUID is `uuid`: the MD5 of its 36-character text form,
+/// upper case with hyphens, encoded UTF-16BE, in upper-case hexadecimal.
+/// The host reads the UUID; 🔸 a missing one (here: empty) is not known.
+pub fn persistent_id_of_uuid(uuid: &str) -> String {
+    let text: Vec<u8> = uuid
+        .to_ascii_uppercase()
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    persistent_id(&crate::digest::md5(&text))
 }
 
 /// The `Get` parameters of [`PARAMS`], for the parser.

@@ -393,14 +393,31 @@ impl Default for Stamp {
     }
 }
 
+/// Seconds to add to UTC for the computer's local time
+/// ([`set_utc_offset`]); UTC until the application sets it.
+static UTC_OFFSET: std::sync::OnceLock<fn() -> i64> = std::sync::OnceLock::new();
+
+/// Where [`Stamp::now`] reads the local time's offset from UTC (SEC-01
+/// v1.3 L23: key `0A` is local time): the application's clock (the
+/// engine passes calc's). The first call wins.
+pub fn set_utc_offset(offset: fn() -> i64) {
+    let _ = UTC_OFFSET.set(offset);
+}
+
 impl Stamp {
-    /// Now, in UTC, to the second, keeping `flags` (microseconds).
+    /// Now, in local time ([`set_utc_offset`]), to the second, keeping
+    /// `flags` (microseconds).
     pub fn now(flags: u32) -> Stamp {
         let secs = web_time::SystemTime::now()
             .duration_since(web_time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+            .map_or(0, |d| d.as_secs() as i64);
+        Stamp::at(secs + UTC_OFFSET.get().map_or(0, |f| f()), flags)
+    }
+
+    /// The stamp `secs` seconds after 1970-01-01 00:00 (of the same clock).
+    pub fn at(secs: i64, flags: u32) -> Stamp {
         // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-        let z = (secs / 86_400) as i64 + 719_468;
+        let z = secs.div_euclid(86_400) + 719_468;
         let era = z.div_euclid(146_097);
         let doe = z - era * 146_097;
         let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
@@ -413,7 +430,7 @@ impl Stamp {
             year,
             month,
             day,
-            seconds: (secs % 86_400) as u32,
+            seconds: secs.rem_euclid(86_400) as u32,
             micros: flags,
         }
     }
@@ -556,6 +573,8 @@ pub struct Security {
     pub auto_login: Option<(String, String)>,
     /// `[2]` key 254, which the set digests mix in.
     internal_creation: [u8; 4],
+    /// The last account number used (`[23].[1].[1]` key 0, SEC-01 v1.3).
+    last_account: u32,
 }
 
 // ---------------------------------------------------------------- passwords
@@ -753,16 +772,28 @@ impl Security {
         self.login(name, new).map_err(ChangeError::Login)
     }
 
-    /// Whether the set's "change password every N days" has run out.
+    /// Whether the set's "change password every N days" has run out, by
+    /// calendar days in local time (SEC-01 v1.3 §2.6a,
+    /// `fmstore::accounts::password_expired`).
     fn expired(&self, a: &Account) -> bool {
+        self.expired_on(a, &Stamp::now(0))
+    }
+
+    fn expired_on(&self, a: &Account, today: &Stamp) -> bool {
         let days = self.set(a.privilege_set).map_or(0, |s| s.expire_days);
-        if days == 0 {
-            return false;
-        }
-        let n = Stamp::now(0);
-        let day = |s: &Stamp| s.year as i64 * 372 + s.month as i64 * 31 + s.day as i64;
-        // ponytail: calendar days approximated as 31-day months.
-        day(&n) - day(&a.stamp) >= days as i64
+        let s = &a.stamp;
+        let set = fmstore::accounts::SetTime {
+            year: s.year,
+            month: s.month,
+            day: s.day,
+            seconds: s.seconds,
+            micros: 0,
+        };
+        fmstore::accounts::password_expired(
+            &set,
+            (i32::from(today.year), today.month, today.day),
+            u32::from(days),
+        )
     }
 
     fn session(&self, a: &Account) -> Session {
@@ -810,9 +841,14 @@ impl Security {
         self.login_auto().is_none()
     }
 
-    /// Adds an account (with a new id); returns the id.
+    /// Adds an account; returns its id: the last number used (the
+    /// catalogue's header `00`) + 1, so a deleted account's number is not
+    /// used again (SEC-01 v1.3 L22, as `fmstore::accounts::create_account`
+    /// numbers it when the file is saved).
     pub fn add_account(&mut self, mut a: Account) -> u32 {
-        a.id = self.accounts.iter().map(|a| a.id).max().unwrap_or(0) + 1;
+        let max = self.accounts.iter().map(|a| a.id).max().unwrap_or(0);
+        a.id = self.last_account.max(max) + 1;
+        self.last_account = a.id;
         a.raw_name = a.name.clone();
         let id = a.id;
         self.accounts.push(a);
@@ -997,6 +1033,9 @@ fn parse(entries: &[Entry]) -> Security {
             .copy_from_slice(&[v.as_slice(), &[0; 4]].concat()[..4]);
     }
     let acc_head = header(entries, &[23, 1, 1]);
+    sec.last_account = get(&acc_head, &[], 0)
+        .and_then(|v| fmstore::tables::parse_id_value(v))
+        .unwrap_or(0);
     let login = text_at(&acc_head, &[], 16);
     if !login.is_empty() {
         sec.auto_login = Some((login, text_at(&acc_head, &[], 6)));
