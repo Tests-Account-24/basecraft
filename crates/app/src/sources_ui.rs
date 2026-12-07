@@ -155,7 +155,10 @@ impl App {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-    use fmstore::scripts::{ScriptDef, Step, close_file, create_script, open_file};
+    use fmstore::scripts::{
+        Geometry, ScriptDef, Step, Target, close_file, create_script, new_window_with, open_file,
+        select_window,
+    };
 
     use crate::App;
     use crate::ui_tests::shop_app;
@@ -200,6 +203,13 @@ mod tests {
             };
             create_script(&mut b, &def, None, fmp12::save::AUTHOR, Default::default()).unwrap()
         };
+        let calc = |t: &str| {
+            let c = fmstore::containers::text_constant(t).unwrap();
+            fmstore::scripts::Calc {
+                source: c.clone(),
+                exec: c,
+            }
+        };
         let steps = [
             ("X01", script(vec![open_file(id["multi"], true)])),
             ("X02", script(vec![close_file(id["multi"])])),
@@ -208,6 +218,17 @@ mod tests {
             ("X05", script(vec![open_file(id["mac"], true)])),
             ("rel", script(vec![open_file(id["rel"], true)])),
             ("X10", script(vec![open_file(id["multi"], false)])),
+            (
+                "new P2b",
+                script(vec![new_window_with(
+                    Some(calc("P2b")),
+                    Geometry::default(),
+                )]),
+            ),
+            (
+                "select M2",
+                script(vec![select_window(Target::named(calc("M2")))]),
+            ),
         ];
         d.file = d.file.replaced(b).unwrap();
         d.path = Some(dir.join("ds").join("ds.fmp12"));
@@ -247,18 +268,64 @@ mod tests {
         let win = app.front_name();
         assert_eq!(run(&mut app, "X10", None), 0, "X10");
         assert_eq!(eval(&mut app, "Get ( WindowName )"), win, "X10 window");
-        // X11 with the other file's window open (as `UiRequest::ShowFile`
-        // opens it; its fake file here cannot be read).
+        // X11 with the other file's window open in front (as
+        // `UiRequest::ShowFile` opens it; its fake file here cannot be read).
         let mut m2 = shop_app();
-        m2.doc.as_mut().unwrap().name = "M2".into();
+        let m2d = m2.doc.as_mut().unwrap();
+        m2d.name = "M2".into();
+        m2d.path = Some(dir.join("ds").join("dsx.fmp12"));
         m2.win.name = "M2".into();
+        m2.win.z = script::stack_stamp();
         app.others.push(m2);
-        assert_eq!(eval(&mut app, "WindowNames"), format!("{win},M2"), "X11");
-        assert_eq!(eval(&mut app, "WindowNames ( \"\" )"), win, "X11 \"\"");
+        let all = "WindowNames";
+        let mine = "WindowNames ( \"\" )";
+        let get = "Get ( WindowName )";
+        // v1.4 X13: the stacking order, front first, across files.
+        assert_eq!(eval(&mut app, all), format!("M2,{win}"), "X13 Open File");
+        assert_eq!(eval(&mut app, mine), win, "X11 \"\"");
         let own = format!("WindowNames ( \"{file}\" )");
         assert_eq!(eval(&mut app, &own), win, "X11 own");
         assert_eq!(eval(&mut app, "WindowNames ( \"M2\" )"), "M2", "X11 M2");
-        app.others.clear();
+        assert_eq!(run(&mut app, "new P2b", None), 0, "X13 New Window");
+        assert_eq!(
+            eval(&mut app, all),
+            format!("P2b,M2,{win}"),
+            "X13 New Window"
+        );
+        assert_eq!(
+            eval(&mut app, mine),
+            format!("P2b,{win}"),
+            "X13 New Window \"\""
+        );
+        assert_eq!(run(&mut app, "select M2", None), 0, "X13 Select Window");
+        assert_eq!(
+            eval(&mut app, all),
+            format!("M2,P2b,{win}"),
+            "X13 Select Window"
+        );
+        assert_eq!(
+            eval(&mut app, mine),
+            format!("P2b,{win}"),
+            "X13 Select \"\""
+        );
+        assert_eq!(eval(&mut app, get), "P2b", "X13 the script's file's window");
+        // v1.4: a calculation outside any script (a calculation field's
+        // evaluation) sees the same list.
+        crate::windows::list_files(&mut app);
+        let d = app.doc.as_ref().unwrap();
+        let v =
+            d.db.eval_source(all, 0, 0, None)
+                .to_text()
+                .replace('\r', ",");
+        assert_eq!(v, format!("M2,P2b,{win}"), "X13 calculation field");
+        // v1.3 X12: Close File closes the window Open File opened.
+        assert_eq!(run(&mut app, "X02", None), 0, "X12");
+        assert!(app.others.is_empty(), "X12 window closed");
+        assert_eq!(
+            eval(&mut app, all),
+            format!("P2b,{win}"),
+            "X12 / X13 Close File"
+        );
         assert_eq!(run(&mut app, "X02", None), 0, "X02 again");
         assert_eq!(run(&mut app, "X03", None), 100, "X03");
         assert_eq!(run(&mut app, "var", Some("")), 802, "X04");

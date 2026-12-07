@@ -600,6 +600,9 @@ pub struct Window {
     pub preview: Option<Preview>,
     /// CAL-32: style, UUID, visibility, bars, menu set, pages reached.
     pub chrome: crate::windows::Chrome,
+    /// SCH-05 v1.4: its place in the stacking order across files, higher
+    /// in front ([`Runtime::all_windows`]).
+    pub z: u64,
 }
 
 /// PRN-01 §2.2: a window in preview mode: its current page (from 1) and
@@ -641,6 +644,7 @@ impl Window {
             view: 0,
             preview: None,
             chrome: crate::windows::Chrome::default(),
+            z: 0,
         }
     }
 }
@@ -814,6 +818,8 @@ pub struct OpenFile {
     /// in front of this file's (SCH-05 v1.2 X10), listed by
     /// [`Runtime::other_windows`]; the script stays in its own window.
     pub hidden: bool,
+    /// SCH-05 v1.4: its window's place in the stacking order ([`Window::z`]).
+    pub z: u64,
 }
 
 /// `p` with `.` and `..` resolved lexically.
@@ -1777,11 +1783,8 @@ impl Runtime {
                 }
                 Err(c) => c,
             },
-            SELECT_WINDOW => match self.target(step, calc) {
-                Ok(i) => {
-                    self.bring_front(i);
-                    0
-                }
+            SELECT_WINDOW => match self.target_name(step, calc) {
+                Ok(name) => self.select(name.as_deref()),
                 Err(c) => c,
             },
             MOVE_RESIZE_WINDOW => match self.target(step, calc) {
@@ -2771,8 +2774,10 @@ impl Runtime {
     /// *Nouvelle fenêtre*: a window in front on the same record and found
     /// set, nothing open, in browse mode.
     pub fn new_window(&mut self) -> u16 {
+        let z = self.next_z();
         let w = self.window();
         let next = Window {
+            z,
             layout: w.layout,
             saved: w.saved.clone(),
             top: w.top,
@@ -2878,34 +2883,70 @@ impl Runtime {
         Ok(g)
     }
 
+    /// The step's window name: `None` for the front window.
+    fn target_name(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<Option<String>, u16> {
+        match scripts::target_of(step).name {
+            Some(f) => {
+                let v = calc.eval(&f, self)?;
+                Ok(Some(calc.text(&v)))
+            }
+            None => Ok(None),
+        }
+    }
+
     /// The index of the step's window: the front one, or the front-most
     /// of that name (🔸 compared exactly); else 112.
     fn target(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<usize, u16> {
-        let t = scripts::target_of(step);
-        let Some(f) = t.name else {
-            return Ok(self.windows.len() - 1);
-        };
-        let v = calc.eval(&f, self)?;
-        let name = calc.text(&v);
+        let name = self.target_name(step, calc)?;
         let names: Vec<String> = self.windows.iter().map(|w| self.name_of(w)).collect();
-        windowsteps::target(&names, Some(&name))
+        windowsteps::target(&names, name.as_deref())
+    }
+
+    /// The stamp of the next window brought to the front.
+    fn next_z(&self) -> u64 {
+        let w = self.windows.iter().map(|w| w.z);
+        w.chain(self.open_files.iter().map(|f| f.z))
+            .max()
+            .unwrap_or(0)
+            + 1
     }
 
     /// Window `i` comes to the front.
     fn bring_front(&mut self, i: usize) {
-        let w = self.windows.remove(i);
+        let mut w = self.windows.remove(i);
+        w.z = self.next_z();
         self.windows.push(w);
     }
 
     /// *Sélectionner fenêtre* by name, for callers: 112 when missing.
     pub fn select_window(&mut self, name: &str) -> u16 {
+        self.select(Some(name))
+    }
+
+    /// *Sélectionner fenêtre*: this file's window comes to the front; else
+    /// another file's window (SCH-05 v1.4 X13), the script staying in its
+    /// own file's front window. Neither: 112.
+    fn select(&mut self, name: Option<&str>) -> u16 {
         let names: Vec<String> = self.windows.iter().map(|w| self.name_of(w)).collect();
-        match windowsteps::target(&names, Some(name)) {
+        match windowsteps::target(&names, name) {
             Ok(i) => {
                 self.bring_front(i);
                 0
             }
-            Err(c) => c,
+            Err(c) => {
+                let z = self.next_z();
+                let n = name.map(str::to_lowercase);
+                let other = self.open_files.iter_mut().find(|f| {
+                    !f.hidden && n.as_deref() == Some(stem(&f.path).to_lowercase().as_str())
+                });
+                match other {
+                    Some(f) => {
+                        f.z = z;
+                        0
+                    }
+                    None => c,
+                }
+            }
         }
     }
 
@@ -3022,6 +3063,24 @@ impl Runtime {
             .collect()
     }
 
+    /// SCH-05 v1.4 (X13): every open file's windows as `(file, window)`,
+    /// in stacking order, front first; this file's windows without a name
+    /// are named `own`, those with an empty name left out.
+    pub fn all_windows(&self, own: &str) -> Vec<(String, String)> {
+        let mine = self.windows.iter().rev().map(|w| {
+            let n = w.name.clone().unwrap_or_else(|| own.to_string());
+            (w.z, own.to_string(), n)
+        });
+        let others = self.open_files.iter().filter(|f| !f.hidden).map(|f| {
+            let n = stem(&f.path);
+            (f.z, n.clone(), n)
+        });
+        let mut v: Vec<_> = mine.filter(|w| !w.2.is_empty()).chain(others).collect();
+        // Stable: this file's windows keep their order among equals.
+        v.sort_by_key(|w| std::cmp::Reverse(w.0));
+        v.into_iter().map(|(_, f, w)| (f, w)).collect()
+    }
+
     /// The file of data source `id` (SCH-05 §2.4): [`resolve_paths`] on
     /// its lines from this file's folder. A missing source: 100.
     pub fn resolve_source(&self, id: u32) -> Result<PathBuf, u16> {
@@ -3057,10 +3116,12 @@ impl Runtime {
                     {
                         return c;
                     }
+                    let z = self.next_z();
                     self.open_files.push(OpenFile {
                         source: id,
                         path,
                         hidden,
+                        z,
                     });
                 }
                 0

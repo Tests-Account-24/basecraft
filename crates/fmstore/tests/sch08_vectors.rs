@@ -355,7 +355,7 @@ fn sch08_vectors() {
         .map(|(k, _)| k)
         .collect();
     t.check(
-        "§2.4 M10 default set 01 02, nothing else",
+        "§2.4 M10 default set 01 02, nothing else; M11 standard: empty name",
         before == 1
             && name0.is_empty()
             && key.as_deref().map(hex).as_deref() == Some("0102")
@@ -364,7 +364,7 @@ fn sch08_vectors() {
         || format!("{before} {key:?} {changed:?}"),
     );
     t.check(
-        "§2.4 set 0 uses the default set",
+        "§2.4 M11 set 0 uses the default set",
         ok(custom_menu_set_name(&f, 0)) == "MS1"
             && layout_set(0, ms1) == ms1
             && layout_set(3, ms1) == 3,

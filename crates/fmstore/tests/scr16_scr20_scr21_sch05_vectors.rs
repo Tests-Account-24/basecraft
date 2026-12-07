@@ -1,6 +1,6 @@
 //! SCR-16 §3 (W01–W08, the §2.2 storage table, the §2.3 effects),
 //! SCR-20 §3 (M01–M03), SCR-21 §3 (D01–D04, §2.4) and SCH-05 v1.1 §3
-//! (X01–X06, v1.2 X10, the §2.2 path examples, the §2.4 resolution table, the §2.3
+//! (X01–X06, v1.2 X10, v1.3 X12, v1.4 X13, the §2.2 path examples, the §2.4 resolution table, the §2.3
 //! step storage) through [`fmstore::scripts`], [`fmstore::occurrences`]
 //! and [`fmstore::runtime`] on a synthetic file: table `fnd` with a text
 //! field `t` and one record.
@@ -773,6 +773,11 @@ fn sch05_sources() {
             captured(open_file(varp, true)),
             captured(open_file(macp, true)),
             captured(open_file(multi, false)),
+            captured(new_window_with(
+                Some(c("dsb")),
+                geo("400", "600", "50", "70"),
+            )),
+            captured(select_window(Target::named(c("dsx")))),
         ],
     );
     let mut rt = ok(Runtime::new(f, lay(), T));
@@ -801,11 +806,31 @@ fn sch05_sources() {
         e == 0 && names(&rt) == "ds" && ow == [("dsx".to_string(), "dsx".to_string())],
         || format!("{e} {} {ow:?}", names(&rt)),
     );
+    // v1.4 X13: the stacking order across files, front first; Select
+    // Window on the other file's window leaves the script in its own.
+    let stack = |rt: &Runtime| {
+        let all = rt.all_windows("ds");
+        let v: Vec<&str> = all.iter().map(|(_, w)| w.as_str()).collect();
+        v.join(",")
+    };
+    t.check("X13 after Open File", stack(&rt) == "dsx,ds", || stack(&rt));
+    let e = run(&mut rt, ids[6]);
+    t.check(
+        "X13 after New Window",
+        e == 0 && stack(&rt) == "dsb,dsx,ds" && names(&rt) == "dsb,ds",
+        || format!("{e} {}", stack(&rt)),
+    );
+    let e = run(&mut rt, ids[7]);
+    t.check(
+        "X13 after Select Window [dsx]",
+        e == 0 && stack(&rt) == "dsx,dsb,ds" && rt.name_of(rt.window()) == "dsb",
+        || format!("{e} {}", stack(&rt)),
+    );
     let e = run(&mut rt, ids[1]);
     t.check(
-        "X10 Close File removes the window",
-        e == 0 && rt.other_windows().is_empty(),
-        || format!("{e}"),
+        "X10/X12 Close File removes the window",
+        e == 0 && rt.other_windows().is_empty() && stack(&rt) == "dsb,ds",
+        || format!("{e} {}", stack(&rt)),
     );
     let e = run(&mut rt, ids[2]);
     t.check("X03", e == 100 && rt.open_files.is_empty(), || {

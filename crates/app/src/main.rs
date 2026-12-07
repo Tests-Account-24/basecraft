@@ -628,7 +628,6 @@ impl App {
     }
 
     /// Whether this window has the file at `p` open.
-    #[cfg(not(target_arch = "wasm32"))]
     fn is_file(&self, p: &std::path::Path) -> bool {
         self.doc
             .as_ref()
@@ -1246,6 +1245,8 @@ impl App {
             finds: Vec::new(),
             triggers: (!self.from_trigger).then_some(&d.triggers),
             other_windows,
+            raised: Vec::new(),
+            closed: Vec::new(),
         };
         // Step 45 works on the field history the user's typing fills.
         engine.edits = std::mem::take(&mut self.edits.undo);
@@ -1254,6 +1255,7 @@ impl App {
         self.steps_ui.disk = host.disk;
         let finds = host.finds;
         let window = host.window;
+        let (raised, closed) = (host.raised, host.closed);
         self.engine = Some(engine);
         self.view = window.view;
         (self.page, self.pages) = (window.page, window.pages);
@@ -1292,6 +1294,7 @@ impl App {
         {
             self.dirty = true;
         }
+        self.other_files_changed(&raised, &closed);
         Some(out)
     }
 
@@ -1526,6 +1529,8 @@ impl App {
                     finds: Vec::new(),
                     triggers: None,
                     other_windows,
+                    raised: Vec::new(),
+                    closed: Vec::new(),
                 };
                 self.watches
                     .iter()
@@ -2857,15 +2862,35 @@ struct AppHost<'a> {
     /// script).
     triggers: Option<&'a fmp12::triggers::Triggers>,
     /// SCH-05 v1.2: the other open files' windows ([`App::other_windows`]).
-    other_windows: Vec<(String, String)>,
+    other_windows: Vec<(String, String, u64)>,
+    /// SCH-05 v1.4: other files' windows Select Window brought forward,
+    /// and files Close File closed, for [`App::other_files_changed`].
+    raised: Vec<(String, String, u64)>,
+    closed: Vec<std::path::PathBuf>,
 }
 
 impl script::Host for AppHost<'_> {
     fn db(&mut self) -> &mut Database {
         self.db
     }
-    fn other_windows(&mut self) -> Vec<(String, String)> {
+    fn other_windows(&mut self) -> Vec<(String, String, u64)> {
         self.other_windows.clone()
+    }
+    fn raise_window(&mut self, name: &str) -> bool {
+        let w = self
+            .other_windows
+            .iter_mut()
+            .filter(|w| w.1.eq_ignore_ascii_case(name))
+            .max_by_key(|w| w.2);
+        let Some(w) = w else { return false };
+        w.2 = script::stack_stamp();
+        self.raised.push(w.clone());
+        true
+    }
+    fn close_source_file(&mut self, path: &std::path::Path) {
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+        self.other_windows.retain(|w| Some(&w.0) != name.as_ref());
+        self.closed.push(path.to_path_buf());
     }
     fn preview_pages(&mut self) -> usize {
         let w = &self.window;

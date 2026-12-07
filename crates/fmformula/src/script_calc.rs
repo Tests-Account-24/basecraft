@@ -1176,14 +1176,9 @@ impl Design for Live<'_> {
             .filter(|n| !n.is_empty())
             .collect()
     }
-    /// SCH-05 v1.2: this file's windows, then the other files' windows.
+    /// SCH-05 v1.4: every file's windows in stacking order, front first.
     fn all_windows(&self) -> Vec<(String, String)> {
-        let own = Design::file_name(self);
-        Design::window_names(self)
-            .into_iter()
-            .map(|w| (own.clone(), w))
-            .chain(self.rt.other_windows())
-            .collect()
+        self.rt.all_windows(&Design::file_name(self))
     }
     fn context_occurrence(&self) -> Option<u32> {
         Some(self.ctx)
