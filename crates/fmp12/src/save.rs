@@ -210,19 +210,6 @@ pub fn read_record_set(
     ))
 }
 
-/// The record ids of one chunk of a record set: a 1-byte single id, or a
-/// bitmap under key 0. [`read_ids`] reads a whole set.
-pub fn read_id_set(c: &crate::Chunk) -> BTreeSet<u32> {
-    match c {
-        crate::Chunk::Data([id]) => BTreeSet::from([*id as u32]),
-        crate::Chunk::Kv { key: 0, data } => fmstore::index::bitmap_ids(0, data)
-            .unwrap_or_default()
-            .into_iter()
-            .collect(),
-        _ => BTreeSet::new(),
-    }
-}
-
 /// The record ids of the set at `p13` (`[T].[13]`), the union of its
 /// entries whatever their keys.
 pub fn read_ids(file: &[u8], p13: &[Vec<u8>]) -> Result<BTreeSet<u32>, Error> {
