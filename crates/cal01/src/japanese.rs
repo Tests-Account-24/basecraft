@@ -1,4 +1,4 @@
-//! CAL-23 v1.0: the Japanese functions.
+//! CAL-23 v1.1: the Japanese functions.
 //!
 //! - Dates (§2.1): `DayNameJ`, `MonthNameJ`, `YearName` on a day serial.
 //! - Kana and width (§2.2): character by character; only what the spec
@@ -122,9 +122,10 @@ fn zenkaku_at(c: char, next: Option<char>) -> Option<(char, usize)> {
 }
 
 /// `KanaZenkaku`: half-width katakana to full width, combining a
-/// following `ﾞ` / `ﾟ`; punctuation, lone marks and ASCII unchanged.
+/// following `ﾞ` / `ﾟ`, and `･` to `・`; other punctuation, lone marks and
+/// ASCII unchanged.
 pub fn kana_zenkaku(s: &str) -> String {
-    map_halfwidth(s, |f| f, |c| c)
+    map_halfwidth(s, |f| f, |c| if c == '･' { '・' } else { c })
 }
 
 /// Half-width kana through `zenkaku_at` then `g`, other characters
@@ -179,12 +180,16 @@ pub fn katakana(s: &str) -> String {
         .collect()
 }
 
-/// `KanaHankaku`: full-width katakana and `ー` to half width, voiced and
-/// semi-voiced ones as two characters; `ヰヱ`, punctuation, full-width
-/// Latin and the ideographic space unchanged.
+/// `KanaHankaku`: full-width katakana, `ー` and `・` to half width, voiced
+/// and semi-voiced ones as two characters; `ヰヱ`, other punctuation,
+/// full-width Latin and the ideographic space unchanged.
 pub fn kana_hankaku(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
+        if c == '・' {
+            out.push('･');
+            continue;
+        }
         if let Some(h) = full_to_half(c) {
             out.push(h);
             continue;
@@ -248,8 +253,8 @@ pub fn kanji_numeral(s: &str) -> String {
 
 /// A digit `d` (0–9) in type `t`.
 fn digit(d: u8, t: i64) -> char {
-    // 🔸 陸漆捌玖 (6–9): the usual daiji, not observed.
-    const DAIJI: [char; 10] = ['〇', '壱', '弐', '参', '四', '伍', '陸', '漆', '捌', '玖'];
+    // v1.1 (J17): only 1, 2, 3 and 5 have formal forms.
+    const DAIJI: [char; 10] = ['〇', '壱', '弐', '参', '四', '伍', '六', '七', '八', '九'];
     match t {
         1 => shift('０', i64::from(d)),
         2 => KANJI[d as usize],
@@ -313,7 +318,7 @@ pub fn num_to_jtext(negative: bool, int: &str, frac: &str, sep: i64, t: i64) -> 
 }
 
 /// One group with `千百十` (`阡陌拾` in type 3), zero places skipped and,
-/// in type 2, no `一` before a place unit.
+/// in types 0–2, no leading 1 before a place unit (J16).
 fn places(group: &[u8], t: i64) -> String {
     let units: [&str; 4] = if t == 3 {
         ["", "拾", "陌", "阡"]
@@ -332,7 +337,7 @@ fn places(group: &[u8], t: i64) -> String {
             out.push(digit(d, t));
             continue;
         }
-        if !(t == 2 && d == 1 && p > 0) {
+        if !(t != 3 && d == 1 && p > 0) {
             out.push(digit(d, t));
         }
         out += units[p];
@@ -351,6 +356,13 @@ mod tests {
             "ｶﾞﾊﾟｳﾞｰヰヱ、。「」ＡＢ　ｦﾝ"
         );
         assert_eq!(kana_zenkaku("ｶﾞﾊﾟｳﾞﾞｱﾟ､｡｢｣ ｰ"), "ガパヴﾞアﾟ､｡｢｣ ー");
+        // J18, J19 (v1.1): only the middle dot changes among punctuation.
+        assert_eq!(kana_hankaku("ヴァ・ヵ"), "ｳﾞｧ･ヵ");
+        assert_eq!(kana_zenkaku("ｳﾞｧ･"), "ヴァ・");
+        assert_eq!(kana_zenkaku("ｰ･｡､｢｣"), "ー・｡､｢｣");
+        assert_eq!(kana_hankaku("ー・。、「」"), "ｰ･。、「」");
+        assert_eq!(katakana("・"), "・");
+        assert_eq!(hiragana("･"), "･");
         assert_eq!(hiragana("ヴァヵヶｳﾞ"), "ゔぁゕゖヴ");
         assert_eq!(katakana("ひらがなゔぁゕゖゝゞ"), "ヒラガナヴァヵヶヽヾ");
         assert_eq!(roman_zenkaku("~\\'\" ¥ｱ"), "～＼＇＂\u{3000}¥ｱ");

@@ -433,8 +433,13 @@ impl<'c> Eval<'c> {
                 let prefix = self.ctx.random().to_be_bytes();
                 Ok(Value::Text(crate::uuid_number(prefix, &self.uuid())))
             }
-            // CAL-39 §2.3: the file's locale as LOC-01 writes it.
-            Expr::Get("FileLocaleElements") => Ok(Value::Text(self.loc.to_json(false))),
+            // CAL-39 §2.3: the file's locale as LOC-01 writes it; v1.1
+            // (O08): `Misc.Active` is true when Use System Formats is off.
+            Expr::Get("FileLocaleElements") => {
+                let state = self.ctx.get("UseSystemFormatsState");
+                let off = !self.truth(&state)?;
+                Ok(Value::Text(self.loc.to_json(off)))
+            }
             Expr::Get(p) => Ok(crate::get::typed(p, self.ctx.get(p))),
             Expr::Unary(op, x) => {
                 let v = self.eval(x);

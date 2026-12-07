@@ -10,9 +10,9 @@ mod common;
 use cal01::Value;
 use common::Tally;
 use fmstore::accountsteps::{
-    ACCOUNT_STEPS, ADD_ACCOUNT, AccountAction, AccountStep, CHANGE_PASSWORD, DELETE_ACCOUNT,
-    ENABLE_ACCOUNT, MemAccounts, RE_LOGIN, RESET_ACCOUNT_PASSWORD, account_privilege_set_name,
-    privilege_set_ref,
+    ACCOUNT_STEPS, ADD_ACCOUNT, AccountAction, AccountStep, AccountStore, CHANGE_PASSWORD,
+    DELETE_ACCOUNT, ENABLE_ACCOUNT, MemAccounts, RE_LOGIN, RESET_ACCOUNT_PASSWORD,
+    account_privilege_set_name, privilege_set_ref,
 };
 use fmstore::header::Header;
 use fmstore::runtime::{Calc, Runtime};
@@ -415,6 +415,39 @@ fn scr18_vectors() {
         codes == [0, 0, 0]
             && acc.is_some_and(|a| a.privilege_set == 3 && !a.active && a.change_on_next_login),
         || format!("{codes:?} {acc:?}"),
+    );
+
+    // SEC-01 v1.2 L20: on a read-only file every account step but
+    // Re-Login gives 6 and changes nothing.
+    let mut ro = MemAccounts::logged_in("Admin");
+    ro.add("acc_t2", 3, false);
+    ro.read_only = true;
+    let before = ro.clone();
+    let codes: Vec<u16> = [
+        AccountAction::Add {
+            set: 3,
+            change_on_next_login: false,
+        },
+        AccountAction::Delete,
+        AccountAction::ResetPassword {
+            change_on_next_login: false,
+        },
+        AccountAction::Enable { deactivate: false },
+        AccountAction::Enable { deactivate: true },
+        AccountAction::ChangePassword,
+    ]
+    .iter()
+    .map(|a| fmstore::accountsteps::run(a, Some("acc_t2"), &mut ro))
+    .collect();
+    t.check(
+        "L20 read-only file: 6 each, unchanged",
+        codes == [6; 6] && ro == before,
+        || format!("{codes:?}"),
+    );
+    t.check(
+        "L20 Re-Login still runs",
+        fmstore::accountsteps::run(&AccountAction::ReLogin, Some("acc_t2"), &mut ro) == 0,
+        String::new,
     );
 
     t.report("SCR-18");

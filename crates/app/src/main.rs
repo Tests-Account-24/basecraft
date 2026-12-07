@@ -658,6 +658,8 @@ impl App {
                         self.disk.hold(p);
                     }
                     d.path = Some(p.to_path_buf());
+                    // SEC-01 v1.2 L20: account steps give 6.
+                    d.db.access.read_only = !writable;
                     // Container files kept in open external storage.
                     if let Some(dir) = p.parent() {
                         d.db.read_external_containers(dir);

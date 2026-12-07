@@ -334,6 +334,9 @@ pub struct Access {
     /// [`Database::save`] writes them in order, each authorized by its own
     /// session.
     pub pending: Vec<(fmp12::security::Session, fmp12::security::Security)>,
+    /// The file is read-only on disk: the account steps give 6 and write
+    /// nothing (SEC-01 v1.2 L20).
+    pub read_only: bool,
 }
 
 /// Names for decompiling calculations into `calc`-parsable source.
@@ -538,6 +541,7 @@ impl Database {
                 denied: None,
                 security: Some(fmp12::security::Security::load(file)?),
                 pending: Vec::new(),
+                read_only: false,
             },
         })
     }

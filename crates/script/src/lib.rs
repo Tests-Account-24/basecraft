@@ -1038,6 +1038,13 @@ impl engine::Env for ScriptEnv<'_> {
         callstack::set_variable(g, l, name, repetition as i64, value);
     }
     fn get(&mut self, flag: &str) -> Option<Value> {
+        // CAL-31 v1.1: the free bytes of the file's drive, read when asked.
+        if flag.eq_ignore_ascii_case("SystemStorageAvailable") {
+            let file = self.flags.get("filepath").map(Value::to_text);
+            return Some(calc::functions::storage_available(
+                file.as_deref().unwrap_or(""),
+            ));
+        }
         host_gets::get(&mut self.seen, flag)
             .or_else(|| self.flags.get(flag.to_lowercase().as_str()).cloned())
     }

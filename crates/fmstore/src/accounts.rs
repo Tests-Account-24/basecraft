@@ -1,4 +1,4 @@
-//! SEC-01 v1.1: accounts and authentication: reading, checking, writing.
+//! SEC-01 v1.2: accounts and authentication: reading, checking, writing.
 //!
 //! - [`read_accounts`]: the account records of catalogue `17/01` (§2.6):
 //!   name, verifier, password-set time and flags, privilege set,
@@ -17,19 +17,22 @@
 //!   write `06`, `0A`, `0B`, `03`, then `04` last (§2.8).
 //!
 //! The writer refuses ([`AccountError::Unsupported`]) what §4 leaves 🔸:
-//! record keys ≥ 128 (and privilege sets ≥ 128), files whose `02/05` is
-//! ≤ 10 (no file seed), and keeping a verifier without a tail. `0A` and
-//! `0B` are always written, so their deduced defaults (§2.7 parts 7–8)
-//! serve [`check_tags`] only. Activating the guest keeps its verifier
-//! (FileMaker replaces it; with what, 🔸 §4).
+//! record keys ≥ 128 (and privilege sets ≥ 128) and files whose `02/05`
+//! is ≤ 10 (no file seed). `0A` and `0B` are always written, so their
+//! deduced defaults (§2.7 parts 7–8) serve [`check_tags`] only.
+//!
+//! v1.2: a 31-byte verifier (no tail) is valid and may be written;
+//! activating the guest writes [`guest_verifier`], the verifier of its
+//! own name [`GUEST_NAME_TEXT`] (L21), which is also what its `10` node
+//! holds (`10/00`–`10/01`); new = old in the forced change is compared
+//! after NFD (L19); [`MAX_ATTEMPTS`] counts wrong passwords, inactive
+//! accounts (L16) and wrong old passwords in the change dialog (L14).
 //!
 //! Limits:
 //! - [`nfd`] decomposes Latin-1 Supplement and Latin Extended-A
 //!   (U+00C0–U+017F) only and does not reorder combining marks; a caller
 //!   with a full UAX #15 normaliser passes the NFD text (NFD is
-//!   idempotent, so it is unchanged here);
-//! - the guest name (`10/00`–`10/01`, 🔸) is read as a text node when it
-//!   decodes, else left empty.
+//!   idempotent, so it is unchanged here).
 
 use crate::stream::{EncodeError, FileError, Key};
 use crate::tables::{
@@ -62,7 +65,9 @@ pub const GUEST: u32 = 1;
 pub const INACTIVE: u32 = 1 << 19;
 /// Key `0A` micro-seconds: a password change is required (2^18).
 pub const CHANGE_REQUIRED: u32 = 1 << 18;
-/// Failed logins allowed per opening (§2.3, §2.8).
+/// Failed logins allowed per opening (§2.3, §2.8): wrong names or
+/// passwords, inactive accounts, wrong old passwords in the change dialog
+/// (v1.2). Its *Annuler* is not counted; successes do not reset the count.
 pub const MAX_ATTEMPTS: u32 = 4;
 
 /// The fixed 30-byte mask XORed over the UTF-16BE password (§2.5).
@@ -274,8 +279,8 @@ pub fn find<'a>(accounts: &'a [Account], name: &str) -> Option<&'a Account> {
         .find(|a| !a.is_guest() && a.name.to_lowercase() == n)
 }
 
-/// Why a login is refused. Both show [`REFUSED`] (🔸 the inactive
-/// account's message was not observed, §4).
+/// Why a login is refused. Both show [`REFUSED`] and count as a failure
+/// (v1.2, L16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     /// No such account, or the wrong password.
@@ -339,7 +344,8 @@ pub fn check_change(
     if !verify(account, old) {
         return Err(ChangeRefusal::WrongOld);
     }
-    if new == old {
+    // v1.2 (L19): compared after NFD.
+    if nfd(new) == nfd(old) {
         return Err(ChangeRefusal::Same);
     }
     if new != confirm {
@@ -362,7 +368,8 @@ pub fn verifier_tail(head: &[u8]) -> Option<Vec<u8>> {
     Some(v.split_off(31))
 }
 
-/// §2.5: `01` first, at least 31 bytes, and beyond 31 exactly the tail.
+/// §2.5: `01` first, at least 31 bytes, and beyond 31 exactly the tail
+/// (v1.2: none at all, 31 bytes, is valid too).
 pub fn verifier_valid(v: &[u8]) -> bool {
     v.first() == Some(&1)
         && v.len() >= 31
@@ -375,6 +382,15 @@ pub fn make_verifier(password: &str, salt: &[u8; 10]) -> Vec<u8> {
     let tail = verifier_tail(&v).unwrap_or_default();
     v.extend(tail);
     v
+}
+
+/// The guest's stored name (§2.5, §2.6): `[`, U+E002, `]`.
+pub const GUEST_NAME_TEXT: &str = "[\u{E002}]";
+
+/// The guest's verifier (v1.2, L21): the verifier of its own name, with a
+/// new salt. Never checked against a typed password.
+pub fn guest_verifier() -> Vec<u8> {
+    new_verifier(GUEST_NAME_TEXT)
 }
 
 /// [`make_verifier`] with a new random salt, from std's randomly keyed
@@ -655,19 +671,13 @@ fn finish(
     Ok(())
 }
 
-/// Whether `v` is valid and has its whole tail (31 + N bytes; N may be 0).
-fn has_tail(v: &[u8]) -> bool {
-    verifier_valid(v) && verifier_tail(v).is_some_and(|t| v.len() == 31 + t.len())
-}
-
-/// The verifier the writer accepts: valid and with its tail (§2.5).
+/// The verifier the writer accepts: a valid one, with or without its
+/// tail (§2.5, v1.2).
 fn check_verifier_form(v: &[u8]) -> Result<Vec<u8>, AccountError> {
-    if has_tail(v) {
+    if verifier_valid(v) {
         Ok(v.to_vec())
     } else {
-        Err(AccountError::Unsupported(
-            "an invalid verifier or one without a tail (§4)",
-        ))
+        Err(AccountError::Unsupported("an invalid verifier (§2.5)"))
     }
 }
 
@@ -708,7 +718,8 @@ pub fn create_account(
 
 /// Changes account `id` (§2.1, §2.4): `0A` keeps its time unless the
 /// password changes (then `now`), and carries the flags; the record's
-/// `FC…` are touched and `04` recomputed.
+/// `FC…` are touched and `04` recomputed. Activating the guest gives it
+/// [`guest_verifier`] (v1.2).
 pub fn change_account(
     file: &mut Vec<u8>,
     id: u32,
@@ -737,8 +748,9 @@ pub fn change_account(
     }
     if let Some(v) = &change.verifier {
         set_value(&mut m, &at, VERIFIER, check_verifier_form(v)?);
-    } else if old.verifier.len() == 31 && !has_tail(&old.verifier) {
-        return Err(AccountError::Unsupported("a verifier without a tail (§4)"));
+    } else if guest && change.active == Some(true) && !old.active() {
+        // v1.2 (L21): activating the guest writes its name's verifier.
+        set_value(&mut m, &at, VERIFIER, guest_verifier());
     }
     if let Some(s) = change.privilege_set {
         set_value(&mut m, &at, PRIVILEGE_SET, privilege_value(s)?);

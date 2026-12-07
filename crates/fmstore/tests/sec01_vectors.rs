@@ -491,11 +491,20 @@ fn i05_round_trip() {
     assert_eq!(add(&mut f, "k3", "", 3), Ok(5));
     assert_eq!(add(&mut f, "K1", "x", 3), Err(AccountError::Duplicate));
     assert_eq!(add(&mut f, "", "x", 3), Err(AccountError::EmptyName));
+    // v1.2 (L17): a verifier without its tail is written as it is.
     let short = &hex(P01_VERIFIER)[..31]; // N = 5, tail cut
+    let k9 = accounts::create_account(&mut f, "k9", short, 3, now(), who).unwrap();
+    let a9 = accounts::read_accounts(&f).unwrap();
+    assert_eq!(accounts::find(&a9, "k9").unwrap().verifier, short);
+    assert_eq!(accounts::check_tags(&f).unwrap(), Vec::<u32>::new());
+    accounts::delete_account(&mut f, k9, who).unwrap();
+    let bad = [&[2u8][..], &short[1..]].concat();
     assert!(matches!(
-        accounts::create_account(&mut f, "k9", short, 3, now(), who),
+        accounts::create_account(&mut f, "k8", &bad, 3, now(), who),
         Err(AccountError::Unsupported(_))
     ));
+    let guest_before = accounts::read_accounts(&f).unwrap()[0].clone();
+    assert!(!guest_before.active());
     // N = 0: 31 bytes is the whole verifier; written, then deleted.
     let zero = (0u8..=255)
         .map(|i| accounts::make_verifier("z", &[i; 10]))
@@ -548,6 +557,11 @@ fn i05_round_trip() {
     let names: Vec<&str> = a.iter().skip(1).map(|a| a.name.as_str()).collect();
     assert_eq!(names, ["Admin", "k1", "k2b"]);
     assert!(a[0].active());
+    // v1.2 (L21): activated, the guest has its own name's verifier, a new
+    // salt, and keeps its 1024-01-01 `0A` (T05).
+    assert!(accounts::verify(&a[0], accounts::GUEST_NAME_TEXT));
+    assert_ne!(a[0].verifier[1..11], guest_before.verifier[1..11]);
+    assert_eq!(a[0].set_time, Some(SetTime::guest(0)));
     let k1 = accounts::login(&a, "K1", "pw1").unwrap();
     assert!(k1.change_required() && k1.privilege_set == 2);
     assert_eq!(k1.description, "desc é");
@@ -567,4 +581,60 @@ fn i05_round_trip() {
     assert_eq!(a2[2].set_time, Some(now()));
     assert_eq!(accounts::check_tags(&f2).unwrap(), Vec::<u32>::new());
     std::fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------- v1.2
+
+/// The guest's name node (§2.5): `10/00` = `00000005 00000003`, `10/01` =
+/// SCSU `[`, define window 3 at U+E000, `82`, `]` (XOR `5A`), read as
+/// `[` U+E002 `]`; L21: its PBKDF2 input.
+#[test]
+fn v12_guest_name_and_verifier() {
+    let a = accounts::read_accounts(&blank()).unwrap();
+    assert_eq!(a[0].name, accounts::GUEST_NAME_TEXT);
+    assert_eq!(
+        accounts::password_bytes(accounts::GUEST_NAME_TEXT),
+        hex("46328C674D3C")
+    );
+    let g = accounts::guest_verifier();
+    assert!(accounts::verifier_valid(&g));
+    assert!(accounts::check_verifier(&g, accounts::GUEST_NAME_TEXT));
+}
+
+/// L17: k1's verifier cut to 31 bytes is valid; `pw2` refused, `pw1`
+/// accepted.
+#[test]
+fn l17_verifier_without_tail() {
+    let v = &hex(P01_VERIFIER)[..31];
+    assert!(accounts::verifier_valid(v));
+    assert!(accounts::check_verifier(v, "pw1"));
+    assert!(!accounts::check_verifier(v, "pw2"));
+    // Its tag is the full verifier's: the tail is not part of it.
+    assert_eq!(i01_tag(v), i01_tag(&hex(P01_VERIFIER)));
+}
+
+/// L16, L18: inactive + change required is +786 432 µs; an inactive
+/// account is refused with the right password.
+#[test]
+fn l16_l18_inactive_and_change_required() {
+    let raw = hex("0B 9FAB068005956A68975430");
+    let t = SetTime::decode(&raw).unwrap();
+    assert_eq!((t.seconds, t.micros), (84_595, INACTIVE + CHANGE_REQUIRED));
+    assert_eq!(t.micros, 786_432);
+    assert_eq!(t.encode(), raw);
+    let mut a = file_accounts();
+    a[2].set_time = Some(t);
+    assert!(!a[2].active() && a[2].change_required());
+    assert_eq!(accounts::login(&a, "k1", "pw1"), Err(Refusal::Inactive));
+}
+
+/// L19: new = old after NFD (`é` precomposed, then `e` + U+0301).
+#[test]
+fn l19_same_after_nfd() {
+    let a = &file_accounts()[4]; // k4 / é€😀
+    let new = "e\u{301}€😀";
+    assert_eq!(
+        accounts::check_change(a, "é€😀", new, new),
+        Err(ChangeRefusal::Same)
+    );
 }

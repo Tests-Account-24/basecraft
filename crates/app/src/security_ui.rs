@@ -448,6 +448,40 @@ impl App {
         }
     }
 
+    /// Shows the file the login dialog opened, from its path.
+    fn opened_from_login(&mut self, db: Database) {
+        let Some(l) = self.security.login.take() else {
+            return;
+        };
+        self.opened(l.name, db, l.file);
+        if let Some(d) = self.doc.as_mut() {
+            // SEC-01 v1.2 L20: account steps give 6 on a read-only file.
+            d.db.access.read_only = l
+                .path
+                .as_deref()
+                .and_then(|p| std::fs::metadata(p).ok())
+                .is_some_and(|m| m.permissions().readonly());
+            d.path = l.path;
+        }
+    }
+
+    /// One failed attempt of this opening (SEC-01 v1.2 §2.3: wrong name or
+    /// password, inactive account, wrong old password in the change
+    /// dialog): the alert, or after the 4th the opening ends with none.
+    fn login_failed(&mut self) {
+        let Some(l) = self.security.login.as_mut() else {
+            return;
+        };
+        l.attempts += 1;
+        l.change = None;
+        l.password.clear();
+        if l.attempts >= fmstore::accounts::MAX_ATTEMPTS {
+            self.security.login = None;
+        } else {
+            l.error = Some(wrong_password().to_string());
+        }
+    }
+
     /// The login dialog ("Open <file>", SEC-01 §2.3): account name and
     /// password checked by `fmstore::accounts` (names ignoring case, not
     /// trimmed; passwords exact), the guest button while `[Guest]` is
@@ -514,15 +548,7 @@ impl App {
             return;
         };
         match r {
-            Ok(db) => {
-                let Some(l) = self.security.login.take() else {
-                    return;
-                };
-                self.opened(l.name, db, l.file);
-                if let Some(d) = self.doc.as_mut() {
-                    d.path = l.path;
-                }
-            }
+            Ok(db) => self.opened_from_login(db),
             // A correct login whose account must change its password.
             Err(fmp12::Error::Login(security::LoginError::MustChange)) => {
                 l.password.clear();
@@ -531,15 +557,7 @@ impl App {
             }
             // Wrong name or password, or an inactive account: one alert;
             // after the 4th failure the dialog does not come back.
-            Err(fmp12::Error::Login(_)) => {
-                l.attempts += 1;
-                if l.attempts >= fmstore::accounts::MAX_ATTEMPTS {
-                    self.security.login = None;
-                    return;
-                }
-                l.error = Some(wrong_password().to_string());
-                l.password.clear();
-            }
+            Err(fmp12::Error::Login(_)) => self.login_failed(),
             Err(fmp12::Error::Security(e)) => l.error = Some(e),
             Err(e) => {
                 self.error = Some(e.to_string());
@@ -549,9 +567,11 @@ impl App {
     }
 
     /// « Modifier mot de passe » (SEC-01 §2.4): a wrong old password, or a
-    /// new one equal to it, goes back to the login dialog with its alert; a
-    /// confirmation that differs keeps the dialog; a valid change opens
-    /// the file with the new password, saved with it.
+    /// new one equal to it, goes back to the login dialog with its alert,
+    /// the wrong old password counted as a failed attempt (v1.2); *Annuler*
+    /// goes back without counting; a confirmation that differs keeps the
+    /// dialog; a valid change opens the file with the new password, saved
+    /// with it.
     fn change_password_ui(&mut self, ctx: &egui::Context) {
         let Some(l) = self.security.login.as_mut() else {
             return;
@@ -608,6 +628,7 @@ impl App {
             ),
         };
         let opened = match r {
+            Err(ChangeRefusal::WrongOld) => return self.login_failed(),
             Err(r) if r.back_to_login() => {
                 l.error = Some(message(r).to_string());
                 l.change = None;
@@ -621,15 +642,7 @@ impl App {
             Ok(()) => Database::load_changing_password(&l.file, &l.account, &c.old, &c.new),
         };
         match opened {
-            Ok(db) => {
-                let Some(l) = self.security.login.take() else {
-                    return;
-                };
-                self.opened(l.name, db, l.file);
-                if let Some(d) = self.doc.as_mut() {
-                    d.path = l.path;
-                }
-            }
+            Ok(db) => self.opened_from_login(db),
             Err(e) => c.error = Some(e.to_string()),
         }
     }

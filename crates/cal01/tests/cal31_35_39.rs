@@ -287,6 +287,16 @@ fn cal31_35_39_get() {
     assert!(fail.is_empty());
 }
 
+/// CAL-39 v1.1 O08: with Use System Formats off (state 0), `Misc.Active`
+/// of FileLocaleElements is true (state 1: false, the vector above).
+#[test]
+fn cal39_o08_misc_active() {
+    let loc = fmlocale::fr_fr();
+    let mut c = ctx(vec![("UseSystemFormatsState", t("0"))]);
+    let src = "JSONGetElement ( Get ( FileLocaleElements ) ; \"Misc.Active\" )";
+    assert_eq!(evaluate(src, loc, &mut c).text(loc), "1");
+}
+
 /// `n` in decimal as three 64-bit limbs, least significant first; `None`
 /// at 2^192 or above.
 fn limbs(n: &str) -> Option<[u64; 3]> {

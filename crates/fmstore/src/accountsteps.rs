@@ -27,6 +27,10 @@
 //! ([`privilege_set_ref`]); the written name is always the set's current
 //! one, `""` for 0.
 //!
+//! SEC-01 v1.2 (L20): on a read-only file every account step but
+//! Re-Login gives [`READ_ONLY`] and changes nothing
+//! ([`AccountStore::read_only`]).
+//!
 //! Choices (spec silent or 🔸):
 //! - 🔸 Change Password only stores and parses; running it gives 0 and
 //!   touches nothing;
@@ -70,6 +74,8 @@ pub const NAME_EXISTS: u16 = 12;
 pub const INVALID_ACCOUNT: u16 = 212;
 /// Insufficient privileges to modify the administrator account.
 pub const ADMIN_ACCOUNT: u16 = 217;
+/// The file is read-only (SEC-01 v1.2 L20).
+pub const READ_ONLY: u16 = 6;
 
 /// Flag `0002`: the option element was pasted (🔸 meaning; ignored).
 pub const OPTION_GIVEN: u16 = 0x0002;
@@ -481,6 +487,10 @@ pub trait AccountStore {
     /// The session account's privilege set; `None` without a session
     /// account (everything allowed, as before SEC-02).
     fn current_privilege_set(&self) -> Option<PrivilegeSet>;
+    /// The file is read-only: account steps give [`READ_ONLY`] (L20).
+    fn read_only(&self) -> bool {
+        false
+    }
 }
 
 /// One fictitious account of [`MemAccounts`].
@@ -501,6 +511,8 @@ pub struct MemAccounts {
     /// There are no passwords: this flag alone makes
     /// [`AccountStore::authenticate`] refuse (a « wrong password »).
     pub reject_passwords: bool,
+    /// [`AccountStore::read_only`].
+    pub read_only: bool,
 }
 
 impl MemAccounts {
@@ -573,6 +585,9 @@ impl AccountStore for MemAccounts {
     fn current_name(&self) -> String {
         self.current.clone()
     }
+    fn read_only(&self) -> bool {
+        self.read_only
+    }
     fn current_privilege_set(&self) -> Option<PrivilegeSet> {
         let a = self.get(&self.current)?;
         // An unknown set gives nothing: a new set's defaults.
@@ -581,7 +596,8 @@ impl AccountStore for MemAccounts {
 }
 
 /// *Reconnexion* (SEC-02 §2.3): 212 when the store refuses `name` with
-/// `password`, the session unchanged; else the session is `name`.
+/// `password`, the session unchanged; else the session is `name`. One
+/// attempt, no alert (SEC-01 v1.2 L15).
 pub fn relogin(name: &str, password: Option<&Calc>, store: &mut dyn AccountStore) -> u16 {
     if !store.authenticate(name, password) {
         return INVALID_ACCOUNT;
@@ -595,6 +611,9 @@ pub fn relogin(name: &str, password: Option<&Calc>, store: &mut dyn AccountStore
 /// runtime calls [`relogin`] with the step's.
 pub fn run(action: &AccountAction, name: Option<&str>, store: &mut dyn AccountStore) -> u16 {
     let name = name.unwrap_or("");
+    if store.read_only() && *action != AccountAction::ReLogin {
+        return READ_ONLY;
+    }
     match *action {
         AccountAction::Add {
             set,
