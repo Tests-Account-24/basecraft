@@ -1,4 +1,4 @@
-//! CAL-23 v1.0 §3: the Japanese functions in a ja-JP file, through the
+//! CAL-23 v1.1 §3: the Japanese functions in a ja-JP file, through the
 //! Data Viewer text. Run with `--nocapture` for the summary.
 
 use cal01::{MemoryContext, data_viewer};
@@ -192,4 +192,87 @@ fn cal23_vectors() {
         "CAL-23 vectors: {n} expressions, {cells}/16 NumToJText cells (1 unobserved), \
          {rules} rules: all passed"
     );
+}
+
+/// J16 (v1.1): separator 3, types 0, 1, 2 and 3.
+const J16: &[(i64, [&str; 4])] = &[
+    (10, ["十", "十", "十", "壱拾"]),
+    (110, ["百十", "百十", "百十", "壱陌壱拾"]),
+    (1000, ["千", "千", "千", "壱阡"]),
+    (1100, ["千百", "千百", "千百", "壱阡壱陌"]),
+    (
+        1234,
+        [
+            "千2百3十4",
+            "千２百３十４",
+            "千二百三十四",
+            "壱阡弐陌参拾四",
+        ],
+    ),
+    (10000, ["1万", "１万", "一万", "壱萬"]),
+    (
+        11111,
+        [
+            "1万千百十1",
+            "１万千百十１",
+            "一万千百十一",
+            "壱萬壱阡壱陌壱拾壱",
+        ],
+    ),
+];
+
+/// J17 (v1.1): type 3, separators 0, 1, 2 and 3.
+const J17: &[(i64, [&str; 4])] = &[
+    (
+        6789,
+        ["六七八九", "六,七八九", "六七八九", "六阡七陌八拾九"],
+    ),
+    (9, ["九", "九", "九", "九"]),
+    (
+        12345678,
+        [
+            "壱弐参四伍六七八",
+            "壱弐,参四伍,六七八",
+            "壱弐参四万伍六七八",
+            "壱阡弐陌参拾四萬伍阡六陌七拾八",
+        ],
+    ),
+    (16, ["壱六", "壱六", "壱六", "壱拾六"]),
+    (1006, ["壱〇〇六", "壱,〇〇六", "壱〇〇六", "壱阡六"]),
+];
+
+/// J18, J19 (v1.1): the middle dot, the only punctuation converted.
+const J18_19: &[(&str, &str)] = &[
+    ("KanaHankaku ( \"ヴァ・ヵ\" )", "ｳﾞｧ･ヵ"),
+    ("Code ( KanaHankaku ( \"・\" ) )", "65381"),
+    ("Code ( KanaZenkaku ( \"･\" ) )", "12539"),
+    ("KanaZenkaku ( \"ｳﾞｧ･\" )", "ヴァ・"),
+    ("KanaZenkaku ( \"ｰ･｡､｢｣\" )", "ー・｡､｢｣"),
+    ("KanaHankaku ( \"ー・。、「」\" )", "ｰ･。、「」"),
+    ("Katakana ( \"・\" )", "・"),
+    ("Hiragana ( \"･\" )", "･"),
+];
+
+#[test]
+fn cal23_v11_vectors() {
+    let ja = fmlocale::ja_jp();
+    for (n, row) in J16 {
+        for (t, want) in row.iter().enumerate() {
+            assert_eq!(
+                dv(&format!("NumToJText ( {n} ; 3 ; {t} )"), ja),
+                *want,
+                "{n} type {t}"
+            );
+        }
+    }
+    for (n, row) in J17 {
+        for (sep, want) in row.iter().enumerate() {
+            assert_eq!(
+                dv(&format!("NumToJText ( {n} ; {sep} ; 3 )"), ja),
+                *want,
+                "{n} sep {sep}"
+            );
+        }
+    }
+    check(J18_19, ja);
 }

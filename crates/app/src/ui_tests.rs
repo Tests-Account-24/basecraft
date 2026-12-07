@@ -1910,8 +1910,9 @@ fn sign_in(h: &mut Harness<'static, App>, password: &str) {
 /// that must change its password gets « Modifier mot de passe », where a
 /// wrong old password goes back to the login dialog, a confirmation that
 /// differs keeps the dialog, and a valid change opens the file.
-#[test]
-fn login_attempts_and_forced_change() {
+/// The blank file with Admin / `test123` and `carol` / `test123`, who
+/// must change her password, in its login dialog as `carol`.
+fn carol_login() -> Harness<'static, App> {
     use fmp12::security::{self, Security};
     let f =
         fmp12::File::from_bytes(include_bytes!("../../fmp12/assets/blank.fmp12").to_vec()).unwrap();
@@ -1925,14 +1926,17 @@ fn login_attempts_and_forced_change() {
         a.set_password("test123");
     }
     let bytes = security::save(&f, &admin, &new).unwrap();
-    let open = || {
-        let mut app = App::default();
-        app.open("Sec".into(), bytes.clone());
-        app.security.login.as_mut().unwrap().account = "carol".into();
-        let mut h = harness_for(app);
-        h.run_steps(2);
-        h
-    };
+    let mut app = App::default();
+    app.open("Sec".into(), bytes);
+    app.security.login.as_mut().unwrap().account = "carol".into();
+    let mut h = harness_for(app);
+    h.run_steps(2);
+    h
+}
+
+#[test]
+fn login_attempts_and_forced_change() {
+    let open = carol_login;
 
     let mut h = open();
     for _ in 0..3 {
@@ -1954,6 +1958,8 @@ fn login_attempts_and_forced_change() {
     h.get_by_label("OK").click();
     h.run_steps(2);
     h.get_by_label(security_ui::wrong_password());
+    // v1.2 (L14): a failed attempt.
+    assert_eq!(h.state().security.login.as_ref().unwrap().attempts, 1);
     // The login modal takes input again a few frames after the change
     // dialog closes; the fields are set directly from here on.
     h.state_mut().security.login.as_mut().unwrap().password = "test123".into();
@@ -1983,6 +1989,41 @@ fn login_attempts_and_forced_change() {
     set(&mut h, "test456");
     let d = h.state().doc.as_ref().expect("opened");
     assert_eq!(d.db.session().unwrap().account_name(), "carol");
+}
+
+/// SEC-01 v1.2 L14, L15: *Annuler* in the change dialog goes back to the
+/// login dialog without counting; a wrong old password counts, and the
+/// 4th failure ends the opening although each login was right.
+#[test]
+fn change_dialog_cancel_and_wrong_old_password() {
+    let mut h = carol_login();
+    let sign_in = |h: &mut Harness<'static, App>| {
+        h.state_mut().security.login.as_mut().unwrap().password = "test123".into();
+        h.run_steps(5);
+        h.get_by_label(security_ui::t("Sign In")).click();
+        h.run_steps(3);
+        assert!(h.state().security.login.as_ref().unwrap().change.is_some());
+        h.run_steps(5);
+    };
+    for _ in 0..2 {
+        sign_in(&mut h);
+        h.get_by_label(security_ui::t("Cancel")).click();
+        h.run_steps(2);
+        let l = h.state().security.login.as_ref().unwrap();
+        assert!(l.change.is_none() && l.attempts == 0);
+    }
+    for n in 1..=4 {
+        sign_in(&mut h);
+        let l = h.state_mut().security.login.as_mut().unwrap();
+        l.change.as_mut().unwrap().old = "nope".into();
+        h.run_steps(5);
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+        if n < 4 {
+            assert_eq!(h.state().security.login.as_ref().unwrap().attempts, n);
+        }
+    }
+    assert!(h.state().security.login.is_none() && h.state().doc.is_none());
 }
 
 /// The fixture `blank.fmp12` on disk.

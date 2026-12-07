@@ -206,12 +206,10 @@ impl cal01::Context for Bridge<'_> {
         v.map_or_else(|| cal01::get_default(param), |v| self.out(v))
     }
 
-    /// FileLocaleElements keeps LOC-01 §2.8's `Misc.Active`, which follows
-    /// the Use System Formats state (cal01 writes the default state's);
     /// UUIDNumber is cal01's digits as a number (CAL-39 §2.2; cal01 gives
     /// text).
     fn host_gets(&self, param: &str) -> bool {
-        matches!(param, "FileLocaleElements" | "UUIDNumber")
+        param == "UUIDNumber"
     }
 
     fn host_get(&self, param: &str) -> Result<cal01::Value, u32> {

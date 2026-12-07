@@ -626,7 +626,10 @@ impl LoginError {
             LoginError::Invalid => {
                 "The account name and password you entered do not match. Please try again."
             }
-            LoginError::Inactive => "The account is inactive.",
+            // SEC-01 v1.2 (L16): the same message as a wrong password.
+            LoginError::Inactive => {
+                "The account name and password you entered do not match. Please try again."
+            }
             LoginError::MustChange => "The password for this account must be changed.",
         }
     }

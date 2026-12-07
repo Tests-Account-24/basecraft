@@ -101,6 +101,14 @@ pub(super) fn system_get(flag: &str) -> Option<Value> {
                 .and_then(|e| e.parent().map(Path::to_path_buf)),
         ),
         "SystemDrive" => Value::text(system_drive()),
+        // CAL-31 v1.1: the user's temporary folder, and a file name made
+        // of the process ID. 🔸 The `_<n>` number (`_2` seen): BaseCraft
+        // has one cache, `_1`.
+        "CacheFilePath" => path(temporary()),
+        "CacheFileName" if cfg!(target_arch = "wasm32") => Value::empty(),
+        "CacheFileName" => Value::text(format!("FMTEMPFM{}_1.tmp", std::process::id())),
+        // Without a file (a script gives the file's drive): the system's.
+        "SystemStorageAvailable" => storage_available(""),
         "PageNumber" => Value::int(PAGE.with(|p| p.get().0) as i64),
         "PageCount" => PAGE
             .with(|p| p.get().1)
@@ -192,6 +200,63 @@ fn system_drive() -> String {
         format!("/{}/", boot_volume())
     } else {
         "/".into()
+    }
+}
+
+/// `Get ( SystemStorageAvailable )` (CAL-31 v1.1): the free bytes of the
+/// drive holding the file `file_path` (FileMaker form, `file:/C:/d/x.fmp12`),
+/// the system drive when empty or unknown; empty when it cannot be read.
+/// std has no free-space call: Windows asks PowerShell (`Get-PSDrive`),
+/// others `df -Pk`.
+// ponytail: one command per drive every 2 s (PowerShell takes ~1 s);
+// a native call would need `unsafe` or a new crate.
+pub fn storage_available(file_path: &str) -> Value {
+    static LAST: std::sync::Mutex<Option<(String, std::time::Instant, u64)>> =
+        std::sync::Mutex::new(None);
+    if cfg!(target_arch = "wasm32") {
+        return Value::empty();
+    }
+    let path = file_path.strip_prefix("file:").unwrap_or(file_path);
+    let target = if cfg!(windows) {
+        // `/C:/…` → `C`.
+        let b = path.as_bytes();
+        match b {
+            [b'/', d, b':', ..] if d.is_ascii_alphabetic() => (*d as char).to_string(),
+            _ => system_drive().get(1..2).unwrap_or("C").to_string(),
+        }
+    } else {
+        // macOS paths start with the volume name: not a real path, so `/`.
+        Path::new(path)
+            .parent()
+            .filter(|p| p.is_dir())
+            .map_or_else(|| "/".into(), |p| p.to_string_lossy().into_owned())
+    };
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((t, at, n)) = &*last
+        && *t == target
+        && at.elapsed().as_secs() < 2
+    {
+        return Value::int(*n as i64);
+    }
+    let free = if cfg!(windows) {
+        let cmd = format!("(Get-PSDrive {target}).Free");
+        command(
+            "powershell",
+            &["-NoProfile", "-NonInteractive", "-Command", &cmd],
+        )
+        .and_then(|o| o.trim().parse::<u64>().ok())
+    } else {
+        command("df", &["-Pk", &target]).and_then(|o| {
+            let kb = o.lines().nth(1)?.split_whitespace().nth(3)?;
+            kb.parse::<u64>().ok().map(|k| k * 1024)
+        })
+    };
+    match free {
+        Some(n) => {
+            *last = Some((target, std::time::Instant::now(), n));
+            Value::int(n as i64)
+        }
+        None => Value::empty(),
     }
 }
 
@@ -560,5 +625,20 @@ mod tests {
             assert!(["10.0", "11.0", "6.3"].contains(&t("SystemVersion").as_str()));
             assert!(t("SystemDrive").ends_with(":/"));
         }
+        // CAL-31 v1.1.
+        let pid = std::process::id();
+        assert_eq!(t("CacheFileName"), format!("FMTEMPFM{pid}_1.tmp"));
+        assert_eq!(t("CacheFilePath"), fm_folder(&std::env::temp_dir()));
+        let free = system_get("SystemStorageAvailable");
+        assert!(
+            matches!(&free, Some(v) if v.to_text().parse::<u64>().is_ok_and(|n| n > 0)),
+            "{free:?}"
+        );
+        let drive = if cfg!(windows) {
+            "file:/C:/x.fmp12"
+        } else {
+            "file:/x.fmp12"
+        };
+        assert!(storage_available(drive).to_text().parse::<u64>().is_ok());
     }
 }

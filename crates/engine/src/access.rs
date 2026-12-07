@@ -5,6 +5,8 @@ use fmp12::security::{self, Level, PrivilegeSet, Security, Session};
 
 use crate::{Database, Value};
 
+/// The file is read-only (SEC-01 v1.2 L20: every account step).
+pub const READ_ONLY: u32 = 6;
 /// "Command is invalid" (an empty account name).
 pub const INVALID: u32 = 5;
 /// FileMaker's "insufficient privileges".
@@ -103,8 +105,9 @@ impl Database {
         self.access.security.as_ref()
     }
 
-    /// Re-Login: another account of the file. On failure the account
-    /// logged in stays (FileMaker's 212, 210 or 211).
+    /// Re-Login: another account of the file, one attempt. On failure
+    /// the account logged in stays, with no alert (FileMaker's 212, 210 or
+    /// 211; SEC-01 v1.2 L15).
     pub fn relogin(&mut self, account: &str, password: &str) -> Result<(), u32> {
         let sec = self.access.security.as_ref().ok_or(PRIVILEGES)?;
         let s = sec.login(account, password).map_err(|e| e.code())?;
@@ -114,6 +117,7 @@ impl Database {
 
     /// Change Password of the logged-in account (206, 208, 209, 212).
     pub fn change_password(&mut self, old: &str, new: &str) -> Result<(), u32> {
+        self.writable()?;
         let name = self.session().ok_or(PRIVILEGES)?.account_name().to_string();
         let mut sec = self.access.security.clone().ok_or(PRIVILEGES)?;
         let s = sec.change_password(&name, old, new).map_err(|e| e.code())?;
@@ -125,6 +129,13 @@ impl Database {
     /// Whether the account may add, delete, reset or enable accounts of
     /// privilege set `set`: full access, or "manage accounts" for sets
     /// other than [Full Access] (FileMaker's 9 and 217).
+    fn writable(&self) -> Result<(), u32> {
+        if self.access.read_only {
+            return Err(READ_ONLY);
+        }
+        Ok(())
+    }
+
     fn may_manage(&self, set: u32) -> Result<(), u32> {
         if self.full_access() {
             return Ok(());
@@ -144,6 +155,7 @@ impl Database {
         name: &str,
         f: impl FnOnce(&mut security::Account),
     ) -> Result<(), u32> {
+        self.writable()?;
         let mut sec = self.access.security.clone().ok_or(PRIVILEGES)?;
         let a = sec.account_named(name).ok_or(NO_ACCOUNT)?;
         self.may_manage(a.privilege_set)?;
@@ -189,6 +201,7 @@ impl Database {
         set: &str,
         must_change: bool,
     ) -> Result<(), u32> {
+        self.writable()?;
         let mut sec = self.access.security.clone().ok_or(PRIVILEGES)?;
         let set = sec.set_named(set).ok_or(PRIVILEGES)?.id;
         self.may_manage(set)?;
@@ -206,6 +219,7 @@ impl Database {
 
     /// Delete Account (not the account logged in).
     pub fn delete_account(&mut self, name: &str) -> Result<(), u32> {
+        self.writable()?;
         let mut sec = self.access.security.clone().ok_or(PRIVILEGES)?;
         let a = sec.account_named(name).ok_or(NO_ACCOUNT)?;
         self.may_manage(a.privilege_set)?;
@@ -489,6 +503,31 @@ mod tests {
         let out = fmp12::File::from_bytes(db.save(&f).unwrap()).unwrap();
         assert!(Security::check(&out).unwrap().is_empty());
         assert!(Database::load_as(&out, "carol", "test456").is_ok());
+    }
+
+    /// SEC-01 v1.2: L15, Re-Login with a wrong password gives 212 and the
+    /// session keeps its account; L20, a read-only file gives 6 to every
+    /// account step and changes nothing.
+    #[test]
+    fn relogin_once_and_read_only_file() {
+        let f = protected();
+        let mut db = Database::load_as(&f, "Admin", "test123").unwrap();
+        assert_eq!(db.relogin("ro", "wrong"), Err(NO_ACCOUNT));
+        assert_eq!(db.session().unwrap().account_name(), "Admin");
+        db.access.read_only = true;
+        let before = db.security().cloned();
+        assert_eq!(
+            db.add_account("k9", "x", "[Read-Only Access]", false),
+            Err(READ_ONLY)
+        );
+        assert_eq!(db.delete_account("ro"), Err(READ_ONLY));
+        assert_eq!(db.reset_account_password("ro", "x", false), Err(READ_ONLY));
+        assert_eq!(db.enable_account("ro", true), Err(READ_ONLY));
+        assert_eq!(db.enable_account("ro", false), Err(READ_ONLY));
+        assert_eq!(db.change_password("test123", "x"), Err(READ_ONLY));
+        assert_eq!(db.security().cloned(), before);
+        assert!(db.access.pending.is_empty());
+        assert_eq!(db.relogin("ro", "test123"), Ok(()));
     }
 
     #[test]

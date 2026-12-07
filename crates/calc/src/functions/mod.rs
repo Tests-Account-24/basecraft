@@ -17,7 +17,8 @@ pub use json::to_cal01;
 pub(crate) use number::random_u64;
 pub use system::{
     APPLICATION_VERSION, fm_folder, fm_path, nic_addresses, set_application_language,
-    set_encryption_state, set_page, set_use_system_formats, use_system_formats, utc_offset_secs,
+    set_encryption_state, set_page, set_use_system_formats, storage_available, use_system_formats,
+    utc_offset_secs,
 };
 
 use crate::ast::Expr;
@@ -263,10 +264,10 @@ pub static FUNCTIONS: &[Func] = &[
     c("GetAsCSS", 1, 1),
     c("GetAsSVG", 1, 1),
     // Japanese
-    e("KanaHankaku", 1, 1, text::kana_hankaku),
+    c("KanaHankaku", 1, 1),
     c("KanaZenkaku", 1, 1),
     c("KanjiNumeral", 1, 1),
-    e("NumToJText", 3, 3, text::num_to_j_text),
+    c("NumToJText", 3, 3),
     c("YearName", 2, 2),
     c("MonthNameJ", 1, 1),
     // encryption and signatures
@@ -652,12 +653,11 @@ pub(crate) fn get_value(ctx: &mut dyn crate::Context, canonical: &str) -> Option
     if let Some(v) = ctx.get(canonical) {
         return Some(v);
     }
-    // LOC-01 §2.8: the locales' elements, `Misc.Active` from the state.
-    let state = use_system_formats();
+    // LOC-01 §2.8: the system locale's elements, `Misc.Active` from the
+    // state (FileLocaleElements is cal01's, CAL-39 v1.1).
     match canonical {
-        "FileLocaleElements" => Some(Value::text(state.file_locale_elements(ctx.locale()))),
         "SystemLocaleElements" => Some(Value::text(
-            state.system_locale_elements(ctx.system_locale()),
+            use_system_formats().system_locale_elements(ctx.system_locale()),
         )),
         _ => datetime::builtin_get(canonical),
     }
