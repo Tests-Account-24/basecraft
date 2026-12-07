@@ -1,0 +1,309 @@
+//! SEC-01 v1.0 §3: the password transform and hash (P01–P08), key `0A`
+//! (T01–T07), the matching rules (L01–L05) and the forced change (L08);
+//! RFC 2202 / RFC 6070 vectors for HMAC-SHA1 and PBKDF2-HMAC-SHA1.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use fmstore::accounts::{
+    self, Account, CHANGE_REQUIRED, ChangeRefusal, INACTIVE, MASK, Refusal, SetTime,
+};
+
+fn hex(s: &str) -> Vec<u8> {
+    let s: String = s.split_whitespace().collect();
+    (0..s.len() / 2)
+        .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
+fn verifier(salt: &str, hash: &str) -> Vec<u8> {
+    [vec![1], hex(salt), hex(hash)].concat()
+}
+
+#[test]
+fn rfc_vectors() {
+    let h = |b: &[u8]| hex(&b.iter().map(|x| format!("{x:02x}")).collect::<String>());
+    assert_eq!(
+        h(&accounts::hmac_sha1(&[0x0b; 20], b"Hi There")),
+        hex("b617318655057264e28bc0b6fb378c8ef146be00")
+    );
+    assert_eq!(
+        h(&accounts::hmac_sha1(
+            b"Jefe",
+            b"what do ya want for nothing?"
+        )),
+        hex("effcdf6ae5eb2fa2d27416d5f184df9c259a7c79")
+    );
+    assert_eq!(
+        h(&accounts::hmac_sha1(
+            &[0xaa; 80],
+            b"Test Using Larger Than Block-Size Key - Hash Key First"
+        )),
+        hex("aa4ae5e15272d00e95705637ce8a3b55ed402112")
+    );
+    for (c, len, p, s, out) in [
+        (
+            1,
+            20,
+            &b"password"[..],
+            &b"salt"[..],
+            "0c60c80f961f0e71f3a9b524af6012062fe037a6",
+        ),
+        (
+            2,
+            20,
+            b"password",
+            b"salt",
+            "ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957",
+        ),
+        (
+            4096,
+            20,
+            b"password",
+            b"salt",
+            "4b007901b765489abead49d926f721d065a429c1",
+        ),
+        (
+            4096,
+            25,
+            b"passwordPASSWORDpassword",
+            b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
+            "3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038",
+        ),
+    ] {
+        assert_eq!(accounts::pbkdf2_sha1(p, s, c, len), hex(out), "c={c}");
+    }
+}
+
+#[test]
+fn p01_p07_transform_and_hash() {
+    for (id, pw, p, salt, hash) in [
+        (
+            "P01",
+            "pw1",
+            "46196C124D50",
+            "C5BE1483125C6B06C6C4",
+            "1745B0C4E9166D3453B3BD53FD59BAA0EE9DCBA1",
+        ),
+        (
+            "P02",
+            "pw1",
+            "46196C124D50",
+            "77DBC3FDDCEEDCCD9271",
+            "29EE88A84A8650BF934FD64F0F44835E4E02F3DB",
+        ),
+        (
+            "P03",
+            "pw2",
+            "46196C124D53",
+            "C5BE1483125C6B06C6C4",
+            "634DC5B3B20CD7390ADE7346CF0AC9B8DB85D66C",
+        ),
+        (
+            "P04",
+            "Zz9",
+            "46336C1F4D58",
+            "34FAA0AF5C0CD2992ED1",
+            "CB2A77CC84771C7B927AD4D678F6BDAA9ED49F83",
+        ),
+        (
+            "P05",
+            "é€😀",
+            "460C6F646DCDB358AC2C",
+            "3CFE0DD67D5E425F9D56",
+            "FC0DAA2DE55A8FFD5E5F85460BA40655527F50A1",
+        ),
+        (
+            "P06",
+            "",
+            "",
+            "951E5E881D2E0B4C48E1",
+            "B94C43B7DF3660B87AFD71695D98129DEF1AD5D6",
+        ),
+        (
+            "P07",
+            "Xq7#mZ2$vL9@Pw4&",
+            "46316C144D566B46724120136E512E24CA4A23DCA5627134B64DF5C56D34464F",
+            "375EF441159692DF858A",
+            "D6C341A458FE5074FDB8B9BCD6FC16E26C19D7C2",
+        ),
+    ] {
+        assert_eq!(accounts::password_bytes(pw), hex(p), "{id} P");
+        assert_eq!(
+            accounts::password_hash(pw, &hex(salt)),
+            hex(hash),
+            "{id} hash"
+        );
+    }
+    // P03: pw2 against P01's verifier is refused.
+    let p01 = verifier(
+        "C5BE1483125C6B06C6C4",
+        "1745B0C4E9166D3453B3BD53FD59BAA0EE9DCBA1",
+    );
+    assert!(accounts::check_verifier(&p01, "pw1"));
+    assert!(!accounts::check_verifier(&p01, "pw2"));
+    // P05 typed decomposed gives the same P (NFD).
+    assert_eq!(
+        accounts::password_bytes("e\u{301}€😀"),
+        accounts::password_bytes("é€😀")
+    );
+}
+
+#[test]
+fn p08_mask_repeats() {
+    let pw: String = ('a'..='z')
+        .chain('A'..='Z')
+        .chain('0'..='9')
+        .chain('a'..='j')
+        .collect();
+    assert_eq!(pw.chars().count(), 72);
+    let p = accounts::password_bytes(&pw);
+    assert_eq!(p.len(), 144);
+    let plain: Vec<u8> = pw.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    for (i, (a, b)) in p.iter().zip(&plain).enumerate() {
+        assert_eq!(a ^ b, MASK[i % 30], "byte {i}");
+    }
+}
+
+#[test]
+fn p01_full_verifier() {
+    let v = hex("01 C5BE1483125C6B06C6C4 1745B0C4E9166D3453B3BD53FD59BAA0EE9DCBA1 D2FBA447FB");
+    let a = Account {
+        id: 3,
+        name: "k1".into(),
+        verifier: v,
+        ..Default::default()
+    };
+    assert!(accounts::verify(&a, "pw1"));
+    assert!(!accounts::verify(&a, "Pw1"));
+    assert!(!accounts::verify(&a, "pw1 "));
+    assert!(!accounts::verify(&a, ""));
+    // Not format 01, or too short: never matches.
+    let mut bad = a.clone();
+    bad.verifier[0] = 2;
+    assert!(!accounts::verify(&bad, "pw1"));
+    bad.verifier = vec![1; 20];
+    assert!(!accounts::verify(&bad, "pw1"));
+}
+
+#[test]
+fn t01_t07_set_time() {
+    let t = |s: &str| SetTime::decode(&hex(s)).unwrap();
+    let t01 = t("08 9FAB06 80 05 95 64 50");
+    assert_eq!(
+        (t01.year, t01.month, t01.day, t01.seconds, t01.micros),
+        (2026, 12, 6, 84_534, 0)
+    );
+    let t02 = t("0B 9FAB06 80 05 95 64 56 35 39 90");
+    assert_eq!((t02.seconds, t02.micros), (84_534, INACTIVE));
+    let t03 = t("0B 9FAB06 80 05 95 65 93 73 25 50");
+    assert_eq!((t03.seconds, t03.micros), (84_548, CHANGE_REQUIRED));
+    let t04 = t("08 900041 80 00 63 53 99");
+    assert_eq!(
+        (t04.year, t04.month, t04.day, t04.seconds, t04.micros),
+        (1024, 1, 1, 0, INACTIVE)
+    );
+    let t05 = t("05 900041 80 00");
+    assert_eq!((t05.year, t05.seconds, t05.micros), (1024, 0, 0));
+    let t06 = t("07 9FAADE 80 04 86 25");
+    assert_eq!(
+        (t06.year, t06.month, t06.day, t06.seconds),
+        (2026, 11, 30, 7_514)
+    );
+    // T07: back to T01 exactly; same date and seconds as T02 without the flag.
+    assert_eq!(SetTime { micros: 0, ..t02 }, t01);
+
+    let acc = |s: &str| Account {
+        set_time: Some(t(s)),
+        ..Default::default()
+    };
+    assert!(acc("08 9FAB06 80 05 95 64 50").active());
+    assert!(!acc("0B 9FAB06 80 05 95 64 56 35 39 90").active());
+    let c = acc("0B 9FAB06 80 05 95 65 93 73 25 50");
+    assert!(c.active() && c.change_required());
+    assert!(!acc("08 900041 80 00 63 53 99").active());
+}
+
+fn k(id: u32, name: &str, salt: &str, hash: &str) -> Account {
+    Account {
+        id,
+        name: name.into(),
+        verifier: verifier(salt, hash),
+        privilege_set: 3,
+        set_time: SetTime::decode(&hex("08 9FAB06 80 05 95 64 50")),
+        ..Default::default()
+    }
+}
+
+fn file_accounts() -> Vec<Account> {
+    vec![
+        Account {
+            id: 1,
+            name: "[Invité]".into(),
+            ..Default::default()
+        },
+        k(
+            2,
+            "Admin",
+            "951E5E881D2E0B4C48E1",
+            "B94C43B7DF3660B87AFD71695D98129DEF1AD5D6",
+        ),
+        k(
+            3,
+            "k1",
+            "C5BE1483125C6B06C6C4",
+            "1745B0C4E9166D3453B3BD53FD59BAA0EE9DCBA1",
+        ),
+        k(
+            4,
+            "k3",
+            "34FAA0AF5C0CD2992ED1",
+            "CB2A77CC84771C7B927AD4D678F6BDAA9ED49F83",
+        ),
+        k(
+            5,
+            "k4",
+            "3CFE0DD67D5E425F9D56",
+            "FC0DAA2DE55A8FFD5E5F85460BA40655527F50A1",
+        ),
+        // k5 has no password (P06's salt and hash).
+        k(
+            6,
+            "k5",
+            "951E5E881D2E0B4C48E1",
+            "B94C43B7DF3660B87AFD71695D98129DEF1AD5D6",
+        ),
+    ]
+}
+
+#[test]
+fn l01_l05_matching_rules() {
+    let a = file_accounts();
+    assert_eq!(accounts::login(&a, "K1", "pw1").unwrap().name, "k1"); // L01
+    assert_eq!(accounts::login(&a, "k1", "Pw1"), Err(Refusal::Invalid)); // L02
+    assert_eq!(accounts::login(&a, " k1", "pw1"), Err(Refusal::Invalid)); // L03
+    assert_eq!(accounts::login(&a, "k3", "Zz9 "), Err(Refusal::Invalid)); // L04
+    assert!(accounts::login(&a, "k3", "Zz9").is_ok());
+    assert!(accounts::login(&a, "k5", "").is_ok()); // L05
+    assert!(accounts::login(&a, "k4", "é€😀").is_ok());
+    // The guest is never looked up by name.
+    assert!(accounts::find(&a, "[Invité]").is_none());
+    // An inactive account is refused, even with its password.
+    let mut b = a.clone();
+    b[2].set_time = SetTime::decode(&hex("0B 9FAB06 80 05 95 64 56 35 39 90"));
+    assert_eq!(accounts::login(&b, "k1", "pw1"), Err(Refusal::Inactive));
+    assert_eq!(accounts::login(&b, "k1", "nope"), Err(Refusal::Inactive));
+}
+
+#[test]
+fn l08_forced_change() {
+    let a = &file_accounts()[2]; // k1 / pw1
+    let r = |old, new, confirm| accounts::check_change(a, old, new, confirm);
+    assert_eq!(r("pw2", "x", "x"), Err(ChangeRefusal::WrongOld));
+    assert_eq!(r("pw1", "pw1", "pw1"), Err(ChangeRefusal::Same));
+    assert_eq!(r("pw1", "new", "other"), Err(ChangeRefusal::Mismatch));
+    assert_eq!(r("pw1", "", ""), Ok(()));
+    assert!(ChangeRefusal::WrongOld.back_to_login());
+    assert!(ChangeRefusal::Same.back_to_login());
+    assert!(!ChangeRefusal::Mismatch.back_to_login());
+    assert_eq!(ChangeRefusal::WrongOld.message(), accounts::REFUSED);
+}

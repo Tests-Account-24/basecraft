@@ -45,6 +45,14 @@ impl Database {
         Self::load_with(file, Some(session))
     }
 
+    /// Opens a file as `[Guest]` (the login dialog's guest button, SEC-01
+    /// §2.3): no password; the guest account must be active.
+    pub fn load_as_guest(file: &fmp12::File) -> Result<Self, fmp12::Error> {
+        let sec = Security::load(file)?;
+        let session = sec.login_guest().map_err(fmp12::Error::Login)?;
+        Self::load_with(file, Some(session))
+    }
+
     /// Opens a file with an account that must change its password (or
     /// whose password expired): logs in with the old password and sets the
     /// new one, saved with the file.
@@ -413,6 +421,11 @@ mod tests {
         assert!(matches!(
             Database::load(&f),
             Err(fmp12::Error::LoginRequired)
+        ));
+        // [Guest] is inactive in the blank file: no guest login.
+        assert!(matches!(
+            Database::load_as_guest(&f),
+            Err(fmp12::Error::Login(security::LoginError::Inactive))
         ));
         assert!(matches!(
             Database::load_as(&f, "clerk", "wrong"),

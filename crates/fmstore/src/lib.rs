@@ -73,7 +73,10 @@
 //! - [`clipboard`]: IO-08, the FileMaker clipboard formats (copy, paste).
 //! - [`addons`]: ADD-01, add-on packages (create, install, uninstall);
 //!   [`xar`], the `.fmaddon` archive.
+//! - [`accounts`]: SEC-01, accounts and authentication (reading and
+//!   checking only: the integrity tag `04` is not known, nothing writes).
 
+pub mod accounts;
 pub mod accountsteps;
 pub mod addons;
 pub mod applang;

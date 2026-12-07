@@ -127,9 +127,17 @@ pub fn t(key: &'static str) -> &'static str {
         }
         "Confirm Full Access Login" => "Confirmer la connexion avec accès intégral",
         "Confirm new password:" => "Confirmation du mot de passe :",
-        "The new passwords do not match." => "Les nouveaux mots de passe ne correspondent pas.",
-        "The password for this account must be changed." => {
-            "Vous devez modifier le mot de passe de votre compte FileMaker avant d'ouvrir ce fichier. Veuillez entrer votre ancien mot de passe une fois et votre nouveau mot de passe deux fois."
+        "Old password:" => "Ancien mot de passe :",
+        "Change Password" => fmstore::accounts::CHANGE_TITLE,
+        "Sign In as Guest" => fmstore::accounts::GUEST_BUTTON,
+        "You must change the password of your FileMaker account before opening this file.  Enter your old password once and your new password twice." => {
+            fmstore::accounts::CHANGE_TEXT
+        }
+        "The new password must be different from the old password." => {
+            fmstore::accounts::SAME_PASSWORD
+        }
+        "The passwords in the “New password” and “Confirm password” fields do not match. Try again." => {
+            fmstore::accounts::MISMATCH
         }
         "Enter a full access account name and password to save these changes." => {
             "Saisissez le nom et le mot de passe d'un compte à accès intégral pour enregistrer ces modifications."
@@ -159,15 +167,28 @@ pub fn denied() -> &'static str {
     }
 }
 
-/// A protected file waiting for its login dialog.
+/// A protected file waiting for its login dialog (SEC-01 §2.3).
 pub struct Login {
     pub name: String,
     pub file: fmp12::File,
     pub path: Option<std::path::PathBuf>,
     pub account: String,
     pub password: String,
-    /// The account must change its password: the new one, typed twice.
-    pub change: Option<(String, String)>,
+    /// Failed logins of this opening: the 4th abandons it.
+    pub attempts: u32,
+    /// `[Guest]` is active: the dialog has the guest button.
+    pub guest: bool,
+    /// The account must change its password: « Modifier mot de passe ».
+    pub change: Option<Change>,
+    pub error: Option<String>,
+}
+
+/// The forced password change dialog (SEC-01 §2.4).
+#[derive(Default)]
+pub struct Change {
+    pub old: String,
+    pub new: String,
+    pub confirm: String,
     pub error: Option<String>,
 }
 
@@ -277,12 +298,19 @@ fn level_label(l: Level) -> &'static str {
 impl App {
     /// Opens a file that needs a login: keeps it for the login dialog.
     pub(crate) fn ask_login(&mut self, name: String, file: fmp12::File) {
+        let guest = Security::load(&file)
+            .ok()
+            .and_then(|s| s.account(fmstore::accounts::GUEST).map(|g| g.active))
+            .unwrap_or(false);
         self.security.login = Some(Login {
             name,
             file,
             path: None,
-            account: String::new(),
+            // The user name of the preferences (Get ( UserName )).
+            account: calc::functions::user_name(),
             password: String::new(),
+            attempts: 0,
+            guest,
             change: None,
             error: None,
         });
@@ -420,14 +448,23 @@ impl App {
         }
     }
 
-    /// The login dialog ("Open <file>"): FileMaker's account name and
-    /// password check; the file opens only with a matching pair.
+    /// The login dialog ("Open <file>", SEC-01 §2.3): account name and
+    /// password checked by `fmstore::accounts` (names ignoring case, not
+    /// trimmed; passwords exact), the guest button while `[Guest]` is
+    /// active, 4 failed attempts then the opening is abandoned.
     fn login_ui(&mut self, ctx: &egui::Context) {
+        if self
+            .security
+            .login
+            .as_ref()
+            .is_some_and(|l| l.change.is_some())
+        {
+            return self.change_password_ui(ctx);
+        }
         let Some(l) = self.security.login.as_mut() else {
             return;
         };
-        let mut submit = false;
-        let mut cancel = false;
+        let (mut submit, mut cancel, mut guest) = (false, false, false);
         egui::Modal::new(egui::Id::NULL.with("login")).show(ctx, |ui| {
             ui.set_max_width(420.0);
             ui.heading(format!("{} « {} »", t("Open"), l.name));
@@ -449,27 +486,19 @@ impl App {
                     submit = true;
                 }
                 ui.end_row();
-                if let Some((new, again)) = l.change.as_mut() {
-                    for (label, v, id) in [
-                        ("New password:", new, "login_new"),
-                        ("Confirm new password:", again, "login_again"),
-                    ] {
-                        let lab = ui.label(t(label));
-                        ui.add(egui::TextEdit::singleline(v).password(true).id_salt(id))
-                            .labelled_by(lab.id);
-                        ui.end_row();
-                    }
-                }
             });
             if let Some(e) = &l.error {
                 ui.colored_label(egui::Color32::RED, e);
             }
             ui.horizontal(|ui| {
-                if ui.button(t("Cancel")).clicked() {
-                    cancel = true;
+                if l.guest && ui.button(t("Sign In as Guest")).clicked() {
+                    guest = true;
                 }
                 if ui.button(t("Sign In")).clicked() {
                     submit = true;
+                }
+                if ui.button(t("Cancel")).clicked() {
+                    cancel = true;
                 }
             });
         });
@@ -477,18 +506,12 @@ impl App {
             self.security.login = None;
             return;
         }
-        if !submit {
+        let r = if guest {
+            Database::load_as_guest(&l.file)
+        } else if submit {
+            Database::load_as(&l.file, &l.account, &l.password)
+        } else {
             return;
-        }
-        let r = match &l.change {
-            Some((new, again)) if new != again => {
-                l.error = Some(t("The new passwords do not match.").to_string());
-                return;
-            }
-            Some((new, _)) => {
-                Database::load_changing_password(&l.file, &l.account, &l.password, new)
-            }
-            None => Database::load_as(&l.file, &l.account, &l.password),
         };
         match r {
             Ok(db) => {
@@ -500,22 +523,114 @@ impl App {
                     d.path = l.path;
                 }
             }
-            // FileMaker asks for a new password, then opens the file.
-            Err(fmp12::Error::Login(security::LoginError::MustChange)) if l.change.is_none() => {
-                l.change = Some(Default::default());
-                l.error = Some(t("The password for this account must be changed.").to_string());
+            // A correct login whose account must change its password.
+            Err(fmp12::Error::Login(security::LoginError::MustChange)) => {
+                l.password.clear();
+                l.error = None;
+                l.change = Some(Change::default());
             }
-            // Wrong name or password, or an inactive account: one alert.
+            // Wrong name or password, or an inactive account: one alert;
+            // after the 4th failure the dialog does not come back.
             Err(fmp12::Error::Login(_)) => {
+                l.attempts += 1;
+                if l.attempts >= fmstore::accounts::MAX_ATTEMPTS {
+                    self.security.login = None;
+                    return;
+                }
                 l.error = Some(wrong_password().to_string());
                 l.password.clear();
-                l.change = None;
             }
             Err(fmp12::Error::Security(e)) => l.error = Some(e),
             Err(e) => {
                 self.error = Some(e.to_string());
                 self.security.login = None;
             }
+        }
+    }
+
+    /// « Modifier mot de passe » (SEC-01 §2.4): a wrong old password, or a
+    /// new one equal to it, goes back to the login dialog with its alert; a
+    /// confirmation that differs keeps the dialog; a valid change opens
+    /// the file with the new password, saved with it.
+    fn change_password_ui(&mut self, ctx: &egui::Context) {
+        let Some(l) = self.security.login.as_mut() else {
+            return;
+        };
+        let Some(c) = l.change.as_mut() else { return };
+        let (mut ok, mut cancel) = (false, false);
+        egui::Modal::new(egui::Id::NULL.with("change_password")).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.heading(t("Change Password"));
+            ui.label(t("You must change the password of your FileMaker account before opening this file.  Enter your old password once and your new password twice."));
+            egui::Grid::new("change_grid").num_columns(2).show(ui, |ui| {
+                let lab = ui.label(t("Account Name:"));
+                ui.label(&l.account).labelled_by(lab.id);
+                ui.end_row();
+                for (label, v, id) in [
+                    ("Old password:", &mut c.old, "change_old"),
+                    ("New password:", &mut c.new, "change_new"),
+                    ("Confirm new password:", &mut c.confirm, "change_confirm"),
+                ] {
+                    let lab = ui.label(t(label));
+                    ui.add(egui::TextEdit::singleline(v).password(true).id_salt(id))
+                        .labelled_by(lab.id);
+                    ui.end_row();
+                }
+            });
+            if let Some(e) = &c.error {
+                ui.colored_label(egui::Color32::RED, e);
+            }
+            ui.horizontal(|ui| {
+                ok = ui.button(t("OK")).clicked();
+                cancel = ui.button(t("Cancel")).clicked();
+            });
+        });
+        if cancel {
+            l.change = None;
+            return;
+        }
+        if !ok {
+            return;
+        }
+        let account = Security::load(&l.file)
+            .ok()
+            .and_then(|s| s.account_named(&l.account).map(Account::to_store))
+            .unwrap_or_default();
+        let nfd = security::nfd;
+        let r =
+            fmstore::accounts::check_change(&account, &nfd(&c.old), &nfd(&c.new), &nfd(&c.confirm));
+        use fmstore::accounts::ChangeRefusal;
+        let message = |r: ChangeRefusal| match r {
+            ChangeRefusal::WrongOld => wrong_password(),
+            ChangeRefusal::Same => t("The new password must be different from the old password."),
+            ChangeRefusal::Mismatch => t(
+                "The passwords in the “New password” and “Confirm password” fields do not match. Try again.",
+            ),
+        };
+        let opened = match r {
+            Err(r) if r.back_to_login() => {
+                l.error = Some(message(r).to_string());
+                l.change = None;
+                return;
+            }
+            Err(r) => {
+                c.error = Some(message(r).to_string());
+                return;
+            }
+            // The new password is written by fmp12's account writer.
+            Ok(()) => Database::load_changing_password(&l.file, &l.account, &c.old, &c.new),
+        };
+        match opened {
+            Ok(db) => {
+                let Some(l) = self.security.login.take() else {
+                    return;
+                };
+                self.opened(l.name, db, l.file);
+                if let Some(d) = self.doc.as_mut() {
+                    d.path = l.path;
+                }
+            }
+            Err(e) => c.error = Some(e.to_string()),
         }
     }
 
