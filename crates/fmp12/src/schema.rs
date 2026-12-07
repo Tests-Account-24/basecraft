@@ -593,13 +593,13 @@ pub fn records(file: &File, table: &Table) -> Result<Records, Error> {
         .collect())
 }
 
+/// A record's values ([`Records`]) and its `Get ( RecordModificationCount )`.
+pub type Counted = (BTreeMap<u32, String>, u32);
+
 /// [`records`] with each record's `Get ( RecordModificationCount )`.
-pub fn records_counted(
-    file: &File,
-    table: &Table,
-) -> Result<BTreeMap<u32, (BTreeMap<u32, String>, u32)>, Error> {
+pub fn records_counted(file: &File, table: &Table) -> Result<BTreeMap<u32, Counted>, Error> {
     use fmstore::records::{group_records, scan_records};
-    type Read = Vec<(u32, (BTreeMap<u32, String>, u32))>;
+    type Read = Vec<(u32, Counted)>;
     let read = |items: Vec<fmstore::tree::Item>| -> Read {
         group_records(items)
             .into_iter()

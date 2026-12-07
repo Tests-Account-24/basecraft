@@ -605,7 +605,9 @@ pub fn scan_records(file: &[u8], table: u32) -> Result<Vec<Item>, RecordError> {
 /// key order, which is the creation order: each node's key *r* as stored
 /// and the record read as [`crate::record::read_record`] does.
 pub fn group_records(items: Vec<Item>) -> Vec<(Key, Record)> {
-    let mut out: Vec<(Key, Vec<(FullKey, Vec<u8>)>)> = Vec::new();
+    // Each record key with its values (key relative to the record).
+    type Raw = Vec<(FullKey, Vec<u8>)>;
+    let mut out: Vec<(Key, Raw)> = Vec::new();
     for (k, v) in items {
         let mut full = k.full;
         let Some(r) = full.get(2) else { continue };
