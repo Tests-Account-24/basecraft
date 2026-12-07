@@ -672,6 +672,12 @@ impl Catalog {
 pub struct Editor {
     header: Vec<u8>,
     entries: Vec<Entry>,
+    /// The records and index entries of the tables ([`is_data`]), kept
+    /// apart: no schema edit reads them, and every helper scans
+    /// `entries` whole. An edit that reaches them takes them back
+    /// ([`Editor::store`], [`Editor::remove_tree`]). Shared until
+    /// changed, so that an edit's undo copy costs nothing.
+    data: std::sync::Arc<Vec<Entry>>,
     /// Index language of new fields (the file's language, `[2]` key 13).
     language: u32,
     seed: u64,
@@ -715,15 +721,30 @@ fn part_of(path: &[Vec<u8>]) -> Option<Part> {
     }
 }
 
+/// A record's entries `[T].[5].[R]…` or an index's `[T].[1].[F].[…]…`.
+fn is_data(path: &[Vec<u8>]) -> bool {
+    match path {
+        [t, sub, rest @ ..] if !rest.is_empty() => {
+            path_int(t).is_some_and(|t| t >= 128)
+                && (sub[..] == [5] || (sub[..] == [1] && rest.len() > 1))
+        }
+        _ => false,
+    }
+}
+
 const OCCURRENCES: [u32; 3] = [3, 17, 1];
 const LAYOUTS: [u32; 2] = [4, 1];
 
 impl Editor {
     pub fn open(file: &File) -> Result<Editor, Error> {
         let language = schema::locale(file)?.language;
+        let (data, entries) = write::entries_to_rewrite(file)?
+            .into_iter()
+            .partition(|e| is_data(&e.path));
         let ed = Editor {
             header: file.bytes()[..crate::SECTOR].to_vec(),
-            entries: write::entries_to_rewrite(file)?,
+            entries,
+            data: std::sync::Arc::new(data),
             language,
             seed: file.bytes().len() as u64,
             read: Default::default(),
@@ -740,8 +761,23 @@ impl Editor {
         Ok(ed)
     }
 
+    /// [`Editor::open`] with the records and indexes among the other
+    /// entries, as before they were kept apart: the same edits must give
+    /// the same bytes (the comparison test's reference).
+    #[doc(hidden)]
+    pub fn open_whole(file: &File) -> Result<Editor, Error> {
+        let mut ed = Self::open(file)?;
+        ed.entries = write::entries_to_rewrite(file)?;
+        ed.data = Default::default();
+        Ok(ed)
+    }
+
     /// The edited file.
     pub fn finish(mut self) -> Result<Vec<u8>, Error> {
+        // Entries of one path are all on one side: the stable sort gives
+        // them back in the same order.
+        self.entries
+            .extend(std::sync::Arc::unwrap_or_clone(self.data));
         write::sort(&mut self.entries);
         write::build(&self.header, &self.entries)
     }
@@ -754,6 +790,14 @@ impl Editor {
     fn store<T>(&mut self, nodes: &[&[u32]], op: impl FnOnce(&mut Vec<u8>) -> Res<T>) -> Res<T> {
         let nodes: Vec<Vec<Vec<u8>>> = nodes.iter().map(|n| sp(n)).collect();
         let inside = |p: &[Vec<u8>]| nodes.iter().any(|n| p.starts_with(n) || n.starts_with(p));
+        if self.data.iter().any(|e| inside(&e.path)) {
+            let data = std::sync::Arc::make_mut(&mut self.data);
+            let (back, kept) = std::mem::take(data)
+                .into_iter()
+                .partition(|e| inside(&e.path));
+            *data = kept;
+            self.entries.extend::<Vec<Entry>>(back);
+        }
         let (before, mut bytes) = self.image(inside)?;
         let v = op(&mut bytes)?;
         let after = write::entries_to_rewrite(&File::from_bytes(bytes)?)?;
@@ -904,6 +948,9 @@ impl Editor {
 
     fn remove_tree(&mut self, prefix: &[Vec<u8>]) {
         self.entries.retain(|e| !e.path.starts_with(prefix));
+        if self.data.iter().any(|e| e.path.starts_with(prefix)) {
+            std::sync::Arc::make_mut(&mut self.data).retain(|e| !e.path.starts_with(prefix));
+        }
     }
 
     /// Increments a node's change counter (key 252).
@@ -1135,6 +1182,7 @@ impl Editor {
         let p = sp(&[t, 5]);
         self.entries
             .iter()
+            .chain(self.data.iter())
             .any(|e| e.path.len() > 2 && e.path.starts_with(&p))
     }
 
@@ -2199,7 +2247,7 @@ impl Editor {
             return Err(EditError::Exists(spec.name.clone()));
         }
         let new = new_field(spec, self.language)?;
-        let before = (self.header.clone(), self.entries.clone());
+        let before = (self.header.clone(), self.entries.clone(), self.data.clone());
         // SCH-02 / SCH-03: the catalog entry and its indexes, definition,
         // comment and side keys. The name is then known: a calculation may
         // refer to the field itself.
@@ -2208,7 +2256,7 @@ impl Editor {
             Ok(crate::store_id(f))
         })?;
         if let Err(e) = self.write_field(t, f, spec) {
-            (self.header, self.entries) = before;
+            (self.header, self.entries, self.data) = before;
             return Err(e);
         }
         Ok(f)
@@ -2235,10 +2283,10 @@ impl Editor {
         {
             return Err(EditError::Exists(spec.name.clone()));
         }
-        let before = (self.header.clone(), self.entries.clone());
+        let before = (self.header.clone(), self.entries.clone(), self.data.clone());
         let r = self.change_field(t, f, &old, spec);
         if r.is_err() {
-            (self.header, self.entries) = before;
+            (self.header, self.entries, self.data) = before;
         }
         r
     }

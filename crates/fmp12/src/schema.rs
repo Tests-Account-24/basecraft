@@ -636,6 +636,20 @@ pub fn record(file: &File, table: &Table, id: u32) -> Result<Option<BTreeMap<u32
     )
 }
 
+/// [`record`] for each of `ids` (those with a node), read in one batch.
+pub fn records_of(
+    file: &File,
+    table: &Table,
+    ids: &[u32],
+) -> Result<BTreeMap<u32, BTreeMap<u32, String>>, Error> {
+    let recs = fmstore::records::read_records_of(file.bytes(), table.id, ids)?;
+    Ok(ids
+        .iter()
+        .zip(recs)
+        .filter_map(|(id, rec)| Some((*id, values_of(rec?, table))))
+        .collect())
+}
+
 /// `Get ( RecordModificationCount )` of the records modified since they
 /// were created (`FC`), by record id.
 pub fn modification_counts(file: &File, table: &Table) -> Result<BTreeMap<u32, u32>, Error> {

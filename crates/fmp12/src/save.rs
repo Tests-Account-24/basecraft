@@ -391,12 +391,14 @@ pub fn save_record_changes(
             .difference(&records.keys().copied().collect())
             .copied()
             .collect();
-        for r in records.keys() {
-            let rec = [tp.clone(), vec![5], path_elem(*r)];
-            if !fmstore::tree::scan_under(file.bytes(), &rec)
-                .map_err(|e| Error::Index(e.into()))?
-                .is_empty()
-            {
+        let recs: Vec<_> = records
+            .keys()
+            .map(|r| vec![tp.clone(), vec![5], path_elem(*r)])
+            .collect();
+        let found = fmstore::tree::scan_under_each(file.bytes(), &recs)
+            .map_err(|e| Error::Index(e.into()))?;
+        for (r, items) in records.keys().zip(found) {
+            if !items.is_empty() {
                 before.insert(*r);
             }
         }
@@ -596,9 +598,13 @@ fn save_in_place(
         let (t, table) = (e.table.id, e.table);
         let tp = path_elem(t);
         let given = counts.get(&t);
-        for (r, new) in &e.records {
-            let rec = vec![tp.clone(), vec![5], path_elem(*r)];
-            let old = scan_under(b, &rec).ok()?;
+        let recs: Vec<_> = e
+            .records
+            .keys()
+            .map(|r| vec![tp.clone(), vec![5], path_elem(*r)])
+            .collect();
+        let found = fmstore::tree::scan_under_each(b, &recs).ok()?;
+        for (((r, new), rec), old) in e.records.iter().zip(recs).zip(found) {
             // A record the reader found but not under this spelling.
             if old.is_empty() == e.before.contains(r) {
                 return None;
