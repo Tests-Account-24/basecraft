@@ -1236,17 +1236,32 @@ impl Engine {
                     .collect()
             })
             .unwrap_or_default();
-        e.more.sources = fmstore::occurrences::read_sources(file.bytes())
-            .map(|m| m.into_iter().map(|(id, s)| (id, s.paths)).collect())
-            .unwrap_or_default();
-        let sets = fmstore::menus::read_menu_sets(file.bytes()).unwrap_or_default();
-        e.menu_sets = sets
-            .keys()
-            .filter_map(|&id| {
-                let name = fmstore::menus::custom_menu_set_name(file.bytes(), id).ok()?;
-                Some((id, name))
-            })
-            .collect();
+        // Each read walks the whole tree: only when the catalogue has
+        // entries (its header's key `04`, one lookup).
+        let b = file.bytes();
+        let above = |c: u8, min: u64| {
+            fmstore::tree::lookup(b, &[vec![c], vec![0x01]], &[0x04])
+                .ok()
+                .flatten()
+                .is_some_and(|v| v.iter().fold(0u64, |a, &x| a << 8 | u64::from(x)) > min)
+        };
+        if above(fmstore::occurrences::SOURCES, 0) {
+            e.more.sources = fmstore::occurrences::read_sources(b)
+                .map(|m| m.into_iter().map(|(id, s)| (id, s.paths)).collect())
+                .unwrap_or_default();
+        }
+        // Set 1 is the standard one: no name (`custom_menu_set_name`).
+        if above(
+            fmstore::menus::MENU_SETS,
+            u64::from(fmstore::menus::STANDARD_SET),
+        ) {
+            e.menu_sets = fmstore::menus::read_menu_sets(b)
+                .unwrap_or_default()
+                .into_values()
+                .filter(|s| !s.standard && s.id > fmstore::menus::STANDARD_SET)
+                .map(|s| (s.id, s.name))
+                .collect();
+        }
         Ok(e)
     }
 
