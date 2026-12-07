@@ -167,38 +167,44 @@ pub fn denied() -> &'static str {
     }
 }
 
-/// *Qualité* of a password (SEC-01 §3.4, display only): the observed
-/// values; every observed password under 12 characters is *Faible*.
-/// ponytail: the rule is 🔸 in the spec, so other passwords show nothing
-/// until it is known.
+/// *Qualité* of a password (SEC-01 §3.4, §3.4a, display only, never
+/// blocks): a rule with the spec's properties, exact formula 🔸.
+/// Classes are lower, upper, digit, other; a "change" is two neighbouring
+/// characters of different classes.
+/// - one class only, or under 12 characters: *Faible*;
+/// - fewer than 7 changes: *Faible* (changes, not length, decide);
+/// - from 15 characters, 5·changes + 10·classes + 3·length ≥ 155: *Elevée*;
+/// - otherwise *Modérée*.
+///
+/// No dictionary or repetition penalty. Matches every password §3.4 and
+/// §3.4a list (the 72-character P08 is not given, so not checked).
 pub fn quality(pw: &str) -> &'static str {
-    const MODERATE: [&str; 5] = [
-        "Xq7#mZ2$vL9@",
-        "xq7#mz2$vl9@",
-        "Xq7mZ2vL9pW4",
-        "Xq7mZ2vL9pW4kR8t",
-        "xq7#mz2$vl9@pw4&",
-    ];
-    const HIGH: [&str; 2] = ["Xq7#mZ2$vL9@Pw4", "Xq7#mZ2$vL9@Pw4&"];
-    const LOW: [&str; 4] = [
-        "Abcdefghijkl1",
-        "abcdefghijklmnopqrst",
-        "correcthorsebatterystaple",
-        "qwertyuiop12!A",
-    ];
-    match pw {
-        p if MODERATE.contains(&p) => "Modérée",
-        p if HIGH.contains(&p) => "Elevée",
-        p if LOW.contains(&p) || p.chars().count() < 12 => "Faible",
-        _ => "",
+    let class = |c: char| match c {
+        c if c.is_lowercase() => 0,
+        c if c.is_uppercase() => 1,
+        c if c.is_numeric() => 2,
+        _ => 3,
+    };
+    let cs: Vec<u8> = pw.chars().map(class).collect();
+    let len = cs.len();
+    let changes = cs.windows(2).filter(|w| w[0] != w[1]).count();
+    let classes = (0..4).filter(|k| cs.contains(k)).count();
+    if classes < 2 || len < 12 || changes < 7 {
+        "Faible"
+    } else if len >= 15 && 5 * changes + 10 * classes + 3 * len >= 155 {
+        "Elevée"
+    } else {
+        "Modérée"
     }
 }
 
 /// *Modifier mot de passe*'s dialog in a script (SEC-01 v1.5 L29): the
 /// text, *Nom de compte* (read-only), the three masked password fields
 /// pre-filled by the step (`inputs`: old, new, confirmation), *Qualité*
-/// of the new one, OK / *Annuler*. OK with a confirmation that differs
-/// gives the §2.1 alert (`Err`) and keeps the dialog.
+/// of the new one, OK / *Annuler*. v1.6 L30: OK with a confirmation that
+/// differs gives the mismatch alert (`Err`, « …“Retapez le nouveau mot de
+/// passe”… ») and keeps the dialog with its contents; a wrong old password
+/// (212) or new = old (209) closes it with no alert, the step's error.
 pub(crate) fn change_password_step_ui(
     ctx: &egui::Context,
     d: &script::Dialog,
@@ -1480,4 +1486,66 @@ fn items_grid(
                 ui.end_row();
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quality;
+
+    /// SEC-01 §3.4 and §3.4a: every listed password gets its shown value,
+    /// and the §4 properties hold.
+    #[test]
+    fn quality_on_the_spec_probes() {
+        let probes = [
+            ("pw1", "Faible"),
+            ("Abcdef1!", "Faible"),
+            ("Abcdefghijkl1", "Faible"),
+            ("abcdefghijklmnopqrst", "Faible"),
+            ("correcthorsebatterystaple", "Faible"),
+            ("Xq7#mZ2$vL9", "Faible"),
+            ("qwertyuiop12!A", "Faible"),
+            ("Xq7#mZ2$vL9@", "Modérée"),
+            ("xq7#mz2$vl9@", "Modérée"),
+            ("Xq7mZ2vL9pW4", "Modérée"),
+            ("Xq7mZ2vL9pW4kR8t", "Modérée"),
+            ("xq7#mz2$vl9@pw4&", "Modérée"),
+            ("Xq7#mZ2$vL9@Pw4", "Elevée"),
+            ("Xq7#mZ2$vL9@Pw4&", "Elevée"),
+            ("jwmvlaolftdpbgyjexhmmpcf", "Faible"),
+            ("640206797016877313228171", "Faible"),
+            ("GKFSufrdZSlB5e", "Faible"),
+            ("lsZfYcMMDk*tXP", "Modérée"),
+            ("0B26R08qzjI6", "Modérée"),
+            ("P@ssw0rd2024", "Faible"),
+            ("Ab1!Ab1!", "Faible"),
+            ("Ab1!Ab1!Ab1!", "Modérée"),
+            ("Ab1!Ab1!Ab1!Ab1!", "Elevée"),
+            ("wbbr4qmw2wxfogo4mvn4a4", "Modérée"),
+            ("tfq7xkwo886vompzom75", "Faible"),
+            ("GtSnovm14TUOizwd1iaeOV4q", "Elevée"),
+            ("mSrCGIZEGpSHqJmCiAhz", "Modérée"),
+            ("Tr0ub4dor&3", "Faible"),
+        ];
+        for (pw, want) in probes {
+            assert_eq!(quality(pw), want, "{pw}");
+        }
+        // One class only, up to 32 characters and past it: Faible.
+        for n in 1..=40 {
+            assert_eq!(quality(&"q".repeat(n)), "Faible");
+            assert_eq!(quality(&"7".repeat(n)), "Faible");
+        }
+        // Modérée only from 12 characters, Elevée only from 15.
+        let s = "Ab1!".repeat(20);
+        for n in 1..=s.len() {
+            let q = quality(&s[..n]);
+            assert!(n >= 12 || q == "Faible", "{n}");
+            assert!(n >= 15 || q != "Elevée", "{n}");
+        }
+        // No repetition penalty: a long repeat stays Elevée.
+        assert_eq!(quality(&s), "Elevée");
+        // Class changes weigh more than length: 14 characters with 9
+        // changes beat 20 with 5.
+        assert_eq!(quality("lsZfYcMMDk*tXP"), "Modérée");
+        assert_eq!(quality("tfq7xkwo886vompzom75"), "Faible");
+    }
 }

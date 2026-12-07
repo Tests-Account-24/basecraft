@@ -85,7 +85,8 @@ impl Engine {
 
     /// The dialog's answer: Cancel returns 1; OK changes the password with
     /// what the old and new fields hold (v1.5 L29; the step's values when
-    /// the answer has none), 6 on a read-only file, with no alert.
+    /// the answer has none), 6 on a read-only file, with no alert; a wrong
+    /// old password 212 and new = old 209, also with no alert (v1.6 L30).
     pub(crate) fn answer_change_password(
         host: &mut dyn Host,
         answer: &crate::Answer,

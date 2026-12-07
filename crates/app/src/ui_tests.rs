@@ -1895,6 +1895,92 @@ fn hidden_layouts_and_manage_security() {
     assert!(h.query_all_by_label("Viewers").count() >= 2);
 }
 
+/// `viewer` (password `test123`) runs Change Password [With dialog] with
+/// the step's `params` (old, new), then `$$err = Get ( LastError )`; the
+/// harness stops on the dialog.
+fn change_password_step(params: &[(u32, &str)]) -> Harness<'static, App> {
+    let mut app = App::default();
+    app.open("Sec".into(), protected_blank(false));
+    let l = app.security.login.take().unwrap();
+    let db = Database::load_as(&l.file, "viewer", "test123").unwrap();
+    app.opened(l.name, db, l.file);
+    app.trigger_queue.clear();
+    let d = app.doc.as_ref().unwrap();
+    let names = script::text::Names {
+        db: &d.db,
+        scripts: &[],
+    };
+    let mut cp = Step::new(83);
+    for (p, v) in params {
+        cp.raw_params
+            .kv
+            .insert((vec![*p, 5], 5), names.compile(v).unwrap().0);
+    }
+    let mut err = Step::new(id::SET_VARIABLE);
+    err.params = StepParams::SetVariable {
+        name: "$$err".into(),
+        value: Some(names.compile("Get ( LastError )").unwrap()),
+        repetition: None,
+    };
+    app.engine
+        .as_mut()
+        .unwrap()
+        .scripts
+        .push(fmp12::scripts::Script {
+            id: 902,
+            name: "cp".into(),
+            options: 8,
+            steps: vec![cp, err],
+        });
+    app.pending_script = Some(902);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    h
+}
+
+/// SEC-01 v1.6 L30, the step's dialog without step passwords: a
+/// confirmation that differs gives the mismatch alert and keeps the
+/// dialog with its contents (then *Annuler*: 1); a wrong old password
+/// closes it with no alert (212), new = old too (209); the password is
+/// unchanged and the session keeps its account.
+#[test]
+fn change_password_step_dialog_errors() {
+    use fmstore::accounts::MISMATCH;
+    let mut h = change_password_step(&[]);
+    let typed = ["test123", "Nx7!kq2#Lm", "Nx7!kq2#Lz"].map(String::from);
+    h.state_mut().active.as_mut().unwrap().inputs = typed.to_vec();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(h.state().messages, [(String::new(), MISMATCH.to_string())]);
+    h.get_by_label(MISMATCH);
+    assert_eq!(h.state().active.as_ref().unwrap().inputs, typed);
+    h.state_mut().messages.clear();
+    h.run_steps(2);
+    h.get_by_label("Annuler").click();
+    h.run_steps(3);
+    assert!(h.state().active.is_none());
+    assert_eq!(global(&h, "$$err").as_deref(), Some("1"));
+
+    for (old, new, code) in [
+        ("wrongold9", "newpw1", "212"),
+        ("test123", "test123", "209"),
+    ] {
+        let mut h = change_password_step(&[]);
+        h.state_mut().active.as_mut().unwrap().inputs = [old, new, new].map(String::from).to_vec();
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert!(h.state().active.is_none());
+        assert!(h.state().messages.is_empty(), "{code}");
+        assert_eq!(global(&h, "$$err").as_deref(), Some(code));
+        let db = &mut h.state_mut().doc.as_mut().unwrap().db;
+        assert_eq!(db.session().unwrap().account_name(), "viewer");
+        assert_eq!(db.relogin("viewer", "test123"), Ok(()));
+        assert_eq!(db.relogin("viewer", "newpw1"), Err(212));
+    }
+}
+
 /// SEC-01 v1.5 L29: Change Password [With dialog] with the step's old
 /// and new passwords opens pre-filled (old; new twice, masked; *Qualité*
 /// of the new one); what the fields hold at OK counts: retyped new
@@ -1904,43 +1990,8 @@ fn hidden_layouts_and_manage_security() {
 fn change_password_step_dialog_prefilled() {
     use fmstore::accounts::{CHANGE_LABELS, CHANGE_STEP_TEXT};
     for typed in [Some("typed2"), None] {
-        let mut app = App::default();
-        app.open("Sec".into(), protected_blank(false));
-        let l = app.security.login.take().unwrap();
-        let db = Database::load_as(&l.file, "viewer", "test123").unwrap();
-        app.opened(l.name, db, l.file);
-        app.trigger_queue.clear();
-        let d = app.doc.as_ref().unwrap();
-        let names = script::text::Names {
-            db: &d.db,
-            scripts: &[],
-        };
         // Change Password [With dialog], old and new from the step.
-        let mut cp = Step::new(83);
-        for (p, v) in [(128u32, "\"test123\""), (129, "\"stepNew1\"")] {
-            cp.raw_params
-                .kv
-                .insert((vec![p, 5], 5), names.compile(v).unwrap().0);
-        }
-        let mut err = Step::new(id::SET_VARIABLE);
-        err.params = StepParams::SetVariable {
-            name: "$$err".into(),
-            value: Some(names.compile("Get ( LastError )").unwrap()),
-            repetition: None,
-        };
-        app.engine
-            .as_mut()
-            .unwrap()
-            .scripts
-            .push(fmp12::scripts::Script {
-                id: 902,
-                name: "cp".into(),
-                options: 8,
-                steps: vec![cp, err],
-            });
-        app.pending_script = Some(902);
-        let mut h = harness_for(app);
-        h.run_steps(3);
+        let mut h = change_password_step(&[(128, "\"test123\""), (129, "\"stepNew1\"")]);
         shot(&mut h, "s05_change_password_step");
         assert_eq!(
             h.state().active.as_ref().unwrap().inputs,
