@@ -514,22 +514,12 @@ impl Node {
     pub(crate) fn child(&self, k: &str) -> Option<&Node> {
         self.kids.iter().find(|n| n.name == k)
     }
-    pub(crate) fn kids<'a>(&'a self, k: &'a str) -> impl Iterator<Item = &'a Node> + 'a {
-        self.kids.iter().filter(move |n| n.name == k)
-    }
     /// Depth first, `self` included.
     pub(crate) fn find(&self, k: &str) -> Option<&Node> {
         if self.name == k {
             return Some(self);
         }
         self.kids.iter().find_map(|n| n.find(k))
-    }
-    /// Depth first, `self` included: the first `k` for which `pick` holds.
-    pub(crate) fn find_where(&self, k: &str, pick: &dyn Fn(&Node) -> bool) -> Option<&Node> {
-        if self.name == k && pick(self) {
-            return Some(self);
-        }
-        self.kids.iter().find_map(|n| n.find_where(k, pick))
     }
 }
 

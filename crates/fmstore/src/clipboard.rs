@@ -39,6 +39,11 @@
 //!   name (scripts of the same paste first); If / Else positions are
 //!   recomputed. A formula the compiler refuses is retried as a comment
 //!   `/*…*/` (LOC-01 §… « pasted »), else skipped;
+//! - Import Records with an ODBC source (IO-05 v1.1) is the exception:
+//!   its whole §2.6 tree, both ways ([`crate::odbcimport::OdbcStep`]);
+//!   pasted, the table and target fields are found by name (a missing
+//!   table drops the import order, a missing field its entry) and the
+//!   credentials are compiled into parts `0001` / `0002`;
 //! - scripts: `SiriShortcutVisible` is always `False`;
 //! - layout objects: IO-07's `LayoutObject` tree named `Object`
 //!   ([`crate::xmlcopy::layout_objects`]) inside `<Layout enclosingRect…>`
@@ -68,6 +73,7 @@ use crate::fields::{
 };
 use crate::layouts::{self, Bounds, NewObject, Place, add_object, set_object_name};
 use crate::occurrences::OccDef;
+use crate::odbcimport::OdbcStep;
 use crate::options::{IndexLang, Options as FieldOptions};
 use crate::scripts::{self, Calc, FieldRef, ObjRef, Part, ScriptDef, Step};
 use crate::tables::{self, Author, Catalog, create_table, id_value, parse_id_value};
@@ -446,6 +452,11 @@ impl Src<'_> {
     }
 
     fn step(&self, w: &mut W, s: &Step) {
+        // IO-05 §2.6: Import Records from ODBC, its whole tree.
+        if let Some(o) = OdbcStep::of_step(s, |o| self.occ_name(o), |o, f| self.field_name(o, f)) {
+            w.0.push_str(&o.to_xml());
+            return;
+        }
         let name = step_name(s.code).map_or_else(|| s.code.to_string(), str::to_string);
         w.el(
             "Step",
@@ -997,9 +1008,41 @@ impl Paster<'_> {
         Ok(())
     }
 
+    /// IO-05 v1.1: an ODBC import, stored as one set up in the dialogs
+    /// (I10); the table and fields by name.
+    fn odbc_step(&mut self, e: &Element, what: &str) -> Result<Option<Step>, ClipError> {
+        let Some(mut o) = OdbcStep::from_element(e) else {
+            return Ok(None);
+        };
+        let occs = self.occurrences()?;
+        let occ = occs.entries.values().find(|x| x.name == o.table.1);
+        let fields = match occ.and_then(|x| OccDef::parse(x.link.as_deref()?)) {
+            Some(d) => Some(read_fields(self.file, d.table).map_err(file_err)?),
+            None => None,
+        };
+        if o.restore && fields.is_none() {
+            self.out.skipped.push(format!("{what}: unknown table"));
+            o.restore = false;
+        }
+        let mut calc = |t: &str| match t.is_empty() {
+            true => None,
+            false => self.compile(t, CalcSite::Step, what),
+        };
+        let (user, password) = (calc(&o.user), calc(&o.password));
+        let field = |t: &crate::odbcimport::Target| Some(fields.as_ref()?.named(&t.name)?.id);
+        let s = o.to_step(occ.map_or(0, |x| x.id), field, user, password);
+        if s.is_none() {
+            self.out.skipped.push(format!("{what}: text too long"));
+        }
+        Ok(s)
+    }
+
     fn step(&mut self, e: &Element) -> Result<Step, ClipError> {
         let code: u16 = num(e, "id").unwrap_or(0);
         let what = format!("step {}", e.attr("name").unwrap_or_default());
+        if let Some(s) = self.odbc_step(e, &what)? {
+            return Ok(s);
+        }
         let mut s = Step {
             code,
             enabled: e.attr("enable") != Some("False"),

@@ -859,6 +859,65 @@ fn io08_vectors() {
     t.report("IO-08");
 }
 
+/// IO-05 v1.1: Import Records from ODBC pasted (§2.6's XML) is stored as
+/// one set up in the dialogs (I10), and copied back as §2.6's tree.
+#[test]
+fn io05_odbc_step() {
+    use fmstore::odbcimport::{OdbcStep, Profile, unliteral};
+    let fx = fixture();
+    let mut f = fx.file.clone();
+    let xml = r#"<fmxmlsnippet type="FMObjectList"><Step enable="True" id="35" name="Importer enregistrements"><NoInteract state="True"/><DisableStepCollapsed state="False"/><Restore state="True"/><VerifySSLCertificates state="False"/><DataSourceType value="ODBCSource"/><Profile QueryType="Query" flags="1600" password="&quot;pX1&quot;" UserName="&quot;u1&quot;" dsn="BCTEST" FieldDelimiter="&#09;" IsPredefined="-1" FieldNameRow="0" DataType="ODBC"><Query>SELECT nom AS t FROM clients WHERE 1=0</Query></Profile><ImportOptions CharacterSet="Windows" KeepOriginalData="False" PreserveContainer="False" MatchFieldNames="True" AutoEnter="True" SplitRepetitions="False" method="Add"/><Table id="1065089" name="fnd"/><TargetFields><Field FieldOptions="0" map="Import" id="6" name="t"/><Field FieldOptions="0" map="DoNotImport" id="7" name="n0"/></TargetFields></Step></fmxmlsnippet>"#;
+    // CAL-42a text constants, as the application's compiler makes them.
+    let literal = |text: &str, _: CalcSite<'_>| fmstore::layouts::text_calc(&unliteral(text)).ok();
+    let target = Target::Script {
+        id: fx.s1,
+        after: None,
+    };
+    let p = ok(paste(
+        &mut f,
+        xml,
+        target,
+        Some(&literal),
+        WHO,
+        Layout::default(),
+    ));
+    assert!(p.skipped.is_empty(), "{:?}", p.skipped);
+    let steps = &ok(read_scripts(&f))[&fx.s1].steps;
+    let st = &steps[2];
+    let k86 = Profile::read(&st.raw[&0x86]).unwrap();
+    assert_eq!(
+        (k86.dsn.as_str(), k86.user.as_str(), k86.password.as_str()),
+        ("BCTEST", "\"u1\"", "\"pX1\"")
+    );
+    assert_eq!(
+        k86.query.as_deref(),
+        Some("SELECT nom AS t FROM clients WHERE 1=0")
+    );
+    let src = |n: u16| st.parts[&n].calc.as_ref().map(|c| c.source.clone());
+    assert_eq!(src(1), Some(vec![0x13, 0x02, 0x2F, 0x6B, 0x00]));
+    assert_eq!(src(2), Some(vec![0x13, 0x03, 0x2A, 0x02, 0x6B, 0x00]));
+    assert!(st.raw.contains_key(&0x84) && st.raw.contains_key(&0xF0));
+
+    // Copied: the same tree, with this file's table and field ids.
+    let (k, c) = copied(
+        &f,
+        Selection::Steps {
+            script: fx.s1,
+            positions: &[2],
+        },
+    );
+    assert_eq!(k, Kind::Steps);
+    let mut want = OdbcStep::from_xml(xml).unwrap();
+    let back = OdbcStep::from_xml(&c).unwrap();
+    let ids = field_ids(&f, fx.table, &["t", "n0"]);
+    want.table.0 = back.table.0;
+    for (t, id) in want.targets.iter_mut().zip(ids) {
+        t.id = id;
+    }
+    assert_eq!(back, want);
+    assert!(c.contains("<DataSourceType value=\"ODBCSource\"/>"));
+}
+
 /// Bytes with a correct length prefix around `xml`.
 fn encode_raw(xml: &str) -> Vec<u8> {
     let mut b = (xml.len() as u32).to_le_bytes().to_vec();

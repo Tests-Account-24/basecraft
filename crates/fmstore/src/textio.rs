@@ -755,69 +755,73 @@ pub fn transfer_of(s: &Step) -> Option<Transfer> {
                 layout_formats: layout != 0,
             }))
         }
-        IMPORT_RECORDS => {
-            let mut r = s.raw.get(&0x84)?.as_slice();
-            let occurrence = take_lp(&mut r)?;
-            let &[method, options, cs] = take(&mut r, 3)? else {
-                return None;
-            };
-            let method = match method {
-                0 => Method::Add,
-                1 => Method::Replace,
-                2 => Method::Update,
-                _ => return None,
-            };
-            let charset = match cs {
-                0 => Charset::Windows,
-                5 => Charset::Utf8,
-                _ => return None,
-            };
-            let mut mapping = vec![];
-            for _ in 0..take_u16(&mut r)? {
-                let f = take_lp(&mut r)?;
-                let m = match take(&mut r, 1)?[0] {
-                    0 => Map::Import,
-                    1 => Map::Skip,
-                    2 => Map::Match,
-                    _ => return None,
-                };
-                mapping.push((f, m));
-            }
-            let source = match format {
-                Format::FileMaker => Some(fm_source_of(k86)?),
-                _ => None,
-            };
-            let xlsx = match format {
-                Format::Xlsx => Some(xlsx_source_of(k86)?),
-                _ => None,
-            };
-            let xml_file = match format {
-                Format::Xml(_) => Some(xml_source_of(k86)?),
-                _ => None,
-            };
-            let mut auto_enter = vec![];
-            if let Some(mut r) = s.raw.get(&0xF0).map(Vec::as_slice) {
-                take(&mut r, 1)?;
-                for _ in 0..take_u16(&mut r)? {
-                    let f = take_lp(&mut r)?;
-                    auto_enter.push((f, take(&mut r, 1)?[0]));
-                }
-            }
-            Some(Transfer::Import(ImportOptions {
-                format,
-                charset,
-                occurrence,
-                method,
-                options,
-                mapping,
-                auto_enter,
-                source,
-                xlsx,
-                xml_file,
-            }))
-        }
+        IMPORT_RECORDS => import_options_of(s, format, k86).map(Transfer::Import),
         _ => None,
     }
+}
+
+/// Keys `84` / `F0` of an Import Records step, with `format` and its
+/// source from `k86`.
+pub(crate) fn import_options_of(s: &Step, format: Format, k86: &[u8]) -> Option<ImportOptions> {
+    let mut r = s.raw.get(&0x84)?.as_slice();
+    let occurrence = take_lp(&mut r)?;
+    let &[method, options, cs] = take(&mut r, 3)? else {
+        return None;
+    };
+    let method = match method {
+        0 => Method::Add,
+        1 => Method::Replace,
+        2 => Method::Update,
+        _ => return None,
+    };
+    let charset = match cs {
+        0 => Charset::Windows,
+        5 => Charset::Utf8,
+        _ => return None,
+    };
+    let mut mapping = vec![];
+    for _ in 0..take_u16(&mut r)? {
+        let f = take_lp(&mut r)?;
+        let m = match take(&mut r, 1)?[0] {
+            0 => Map::Import,
+            1 => Map::Skip,
+            2 => Map::Match,
+            _ => return None,
+        };
+        mapping.push((f, m));
+    }
+    let source = match format {
+        Format::FileMaker => Some(fm_source_of(k86)?),
+        _ => None,
+    };
+    let xlsx = match format {
+        Format::Xlsx => Some(xlsx_source_of(k86)?),
+        _ => None,
+    };
+    let xml_file = match format {
+        Format::Xml(_) => Some(xml_source_of(k86)?),
+        _ => None,
+    };
+    let mut auto_enter = vec![];
+    if let Some(mut r) = s.raw.get(&0xF0).map(Vec::as_slice) {
+        take(&mut r, 1)?;
+        for _ in 0..take_u16(&mut r)? {
+            let f = take_lp(&mut r)?;
+            auto_enter.push((f, take(&mut r, 1)?[0]));
+        }
+    }
+    Some(ImportOptions {
+        format,
+        charset,
+        occurrence,
+        method,
+        options,
+        mapping,
+        auto_enter,
+        source,
+        xlsx,
+        xml_file,
+    })
 }
 
 const VT: char = '\u{0B}';

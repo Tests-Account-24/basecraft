@@ -836,6 +836,27 @@ fn import_stored_xml_with_style_sheet() {
         // DSN "BCNoDSN", no account, query "SELECT 1".
         hex("4f444243000107181914351e0914000000000008091f161f190e7a6b"),
     );
+    // IO-05 v1.1: a step pasted through `fmstore::clipboard` (IO-01's
+    // source number, key 134 = I10's form) is an ODBC import too; with an
+    // import order its line names the table, the method and the character
+    // set (I11), and holds the whole query.
+    let q = "SELECT abcdefghijklmnopqrstuvwxyz0123456789";
+    let profile = fmstore::odbcimport::Profile {
+        dsn: "BCNoDSN".into(),
+        query: Some(q.into()),
+        ..Default::default()
+    };
+    let mut pasted = st(35, 0x80, 1, None, None, &[]);
+    pasted
+        .raw_params
+        .kv
+        .insert((vec![], 134), profile.bytes().unwrap());
+    let to = h.db().occurrences[0].id;
+    let occ = h.db().occurrences[0].name.clone();
+    let [hi, lo] = u16::try_from(to - 128).unwrap().to_be_bytes();
+    // The occurrence, Add, no option, Windows ANSI, no field.
+    let k132 = vec![4, 3, 0xD0, hi, lo, 0, 0, 0, 0, 0];
+    pasted.raw_params.kv.insert((vec![], 132), k132);
     // IO-05 §2.6: the step's line.
     let names = crate::text::Names {
         db: h.db(),
@@ -845,14 +866,18 @@ fn import_stored_xml_with_style_sheet() {
         crate::text::step_text_in(&odbc, &names, true),
         "Importer enregistrements [Avec boîte de dialogue:Non; DSN : BCNoDSN; Texte SQL : SELECT 1]"
     );
-    let code = run(&mut e, &mut h, odbc);
     assert_eq!(
-        code,
-        match engine::odbc::AVAILABLE {
-            true => u32::from(fmstore::odbcimport::DSN_ERROR),
-            false => crate::io::ODBC_UNAVAILABLE,
-        }
+        crate::text::step_text_in(&pasted, &names, true),
+        format!(
+            "Importer enregistrements [Avec boîte de dialogue:Non; Table: {occ}; DSN : BCNoDSN; Texte SQL : {q}; Ajouter; Windows ANSI]"
+        )
     );
+    let want = match engine::odbc::AVAILABLE {
+        true => u32::from(fmstore::odbcimport::DSN_ERROR),
+        false => crate::io::ODBC_UNAVAILABLE,
+    };
+    assert_eq!(run(&mut e, &mut h, odbc), want);
+    assert_eq!(run(&mut e, &mut h, pasted), want);
 }
 
 /// REC-08 v1.3 R01–R06: Insert File by reference stores `file:` +

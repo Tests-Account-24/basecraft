@@ -149,8 +149,6 @@ pub enum StoredSource {
         dsn: String,
         user: String,
         password: Secret,
-        /// Not decoded (clipboard `flags`).
-        flags: u16,
         /// The SQL text; `None`: a calculation at parameter 0.
         query: Option<String>,
     },
@@ -173,16 +171,34 @@ pub enum ImportSource {
     },
 }
 
+/// Import Records' source (bytes 22–23), or ODBC when root key 134 is an
+/// ODBC source (IO-05 v1.1: steps pasted through `fmstore::clipboard`
+/// keep IO-01's source number).
+pub fn import_kind(s: &Step) -> u16 {
+    match s.raw_params.get(&[], 134) {
+        Some(b) if b.starts_with(b"ODBC") => ODBC,
+        _ => s.arg,
+    }
+}
+
 /// The stored XML or ODBC source. Root key 134 starts with the 4-byte
 /// data type and two bytes (`00 01`), then for `XML `: the XML's kind (0
 /// none, 1 file: its display name, 2 HTTP: the URL, 3 calculation), the
 /// style sheet's kind (0 none, 1 file: a path list, 2 HTTP: the URL, 3
-/// calculation); for `ODBC`: the DSN, user name and password, a u16 of
-/// flags, the query kind (0 text: the query follows, 1 calculation).
-/// Strings are XOR 0x5A after a length of one byte, or of two bytes with
-/// the top bit set (`81 30` = 304).
+/// calculation). Strings are XOR 0x5A after a length of one byte, or of
+/// two bytes with the top bit set (`81 30` = 304). `ODBC`: IO-05 v1.1's
+/// key `86`, [`fmstore::odbcimport::Profile`] (no text query: a
+/// calculation at parameter 0).
 pub fn import_source(p: &RawParams) -> Option<StoredSource> {
     let b = p.get(&[], 134)?;
+    if let Some(o) = fmstore::odbcimport::Profile::read(&b) {
+        return Some(StoredSource::Odbc {
+            dsn: o.dsn,
+            user: o.user,
+            password: Secret(o.password),
+            query: o.query,
+        });
+    }
     let mut r = Reader(b.get(6..)?);
     fn text(r: &mut Reader) -> Option<String> {
         let mut n = r.u8()? as usize;
@@ -213,22 +229,6 @@ pub fn import_source(p: &RawParams) -> Option<StoredSource> {
                 _ => None,
             };
             Some(StoredSource::Xml { xml, xsl })
-        }
-        b"ODBC" => {
-            let (dsn, user) = (text(&mut r)?, text(&mut r)?);
-            let password = Secret(text(&mut r)?);
-            let flags = r.u16()?;
-            let query = match r.u8()? {
-                0 => Some(text(&mut r)?),
-                _ => None,
-            };
-            Some(StoredSource::Odbc {
-                dsn,
-                user,
-                password,
-                flags,
-                query,
-            })
         }
         _ => None,
     }
@@ -342,7 +342,7 @@ impl Engine {
         if s.options & NO_DIALOG == 0 {
             return None;
         }
-        if matches!(s.arg, XML | ODBC) {
+        if matches!(import_kind(s), XML | ODBC) {
             return self.import_xml_odbc(host, frame, s);
         }
         if s.arg == FOLDER {
@@ -930,13 +930,13 @@ mod tests {
                 xsl: None
             }
         );
-        // ODBC: DSN TestDSN, user tester, password test123 (stored XOR
-        // 0x5A like the other strings), flags 0, query text.
+        // ODBC (IO-05 v1.1, `fmstore::odbcimport::Profile`): DSN TestDSN,
+        // user tester, password test123 (stored XOR 0x5A like the other
+        // strings), three bytes, query text.
         let Odbc {
             dsn,
             user,
             password,
-            flags,
             query,
         } = src(
             "4f4442430001070e3f292e1e0914062e3f292e3f28072e3f292e6b686900000012091f161f190e7a3b767a387a1c0815177a2e",
@@ -945,15 +945,15 @@ mod tests {
             panic!()
         };
         assert_eq!(
-            (dsn.as_str(), user.as_str(), password.0.as_str(), flags),
-            ("TestDSN", "tester", "test123", 0)
+            (dsn.as_str(), user.as_str(), password.0.as_str()),
+            ("TestDSN", "tester", "test123")
         );
         assert_eq!(query.as_deref(), Some("SELECT a, b FROM t"));
         assert_eq!(format!("{password:?}"), "\"***\"");
-        // flags 1, query "Q"; a calculated query.
+        // Query "Q"; a calculated query.
         assert!(matches!(
             src("4f4442430001070e3f292e1e09140000000100010b"),
-            Odbc { flags: 1, query: Some(q), .. } if q == "Q"
+            Odbc { query: Some(q), .. } if q == "Q"
         ));
         assert!(matches!(
             src("4f4442430001070e3f292e1e09140000000001"),
