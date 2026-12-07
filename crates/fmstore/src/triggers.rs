@@ -18,7 +18,9 @@
 //!   browse), its file reference and tail zeros; it is written back in
 //!   the 16-byte form;
 //! - writing replaces the whole `30` node; no trigger removes it; the
-//!   layout's `FC` is touched as for any layout change.
+//!   layout's `FC` is touched as for any layout change;
+//! - LAY-01 v1.5 (Y05): writing a layout's triggers also sets its catalog
+//!   summary `04/01/07/<layout>/30` to their count (4 bytes).
 
 use std::collections::BTreeMap;
 
@@ -262,6 +264,13 @@ pub fn set_triggers(
             objects_of(m, e)?
                 .get(o)
                 .ok_or(ScriptError::Table(TableError::NotFound(o)))?;
+        } else {
+            // LAY-01 v1.5 §2.1 (Y05): the catalog summary's `30` = the
+            // number of layout triggers, 4 bytes.
+            let n =
+                u32::try_from(triggers.len()).map_err(|_| ScriptError::Malformed("triggers"))?;
+            let s = join(&[vec![4], vec![1], vec![7]], &[&knum(layout)?, &[NODE]]);
+            m.insert(ItemKey::value(s), n.to_be_bytes().to_vec());
         }
         write_at(m, &at, triggers)
     })

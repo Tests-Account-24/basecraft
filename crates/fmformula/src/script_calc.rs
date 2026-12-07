@@ -1261,14 +1261,18 @@ impl Design for Live<'_> {
         let Ok(objs) = read_objects(&self.rt.file, layout) else {
             return Vec::new();
         };
-        let order: Vec<&fmstore::layouts::Object> = if objs.stacking.is_empty() {
-            objs.objects.iter().collect()
-        } else {
-            objs.stacking
-                .iter()
-                .filter_map(|&id| objs.get(id))
-                .collect()
-        };
+        // LAY-01 v1.5: the stacking order holds the top-level objects only;
+        // objects inside containers follow in stored order.
+        let order: Vec<&fmstore::layouts::Object> = objs
+            .stacking
+            .iter()
+            .filter_map(|&id| objs.get(id))
+            .chain(
+                objs.objects
+                    .iter()
+                    .filter(|o| !objs.stacking.contains(&o.id)),
+            )
+            .collect();
         let portals = || objs.objects.iter().filter(|p| p.portal.is_some());
         let portal_of = |o: &fmstore::layouts::Object| {
             portals()

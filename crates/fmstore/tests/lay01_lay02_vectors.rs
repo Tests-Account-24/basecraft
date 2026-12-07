@@ -11,12 +11,13 @@ use std::collections::BTreeMap;
 
 use fmstore::header::Header;
 use fmstore::layouts::{
-    Block, Bounds, DISPLAY_CALENDAR, DISPLAY_CHECKBOX, DISPLAY_DROPDOWN, DISPLAY_EDIT,
-    DISPLAY_POPUP, DISPLAY_RADIO, IN_PORTAL, Kind, NewKind, NewObject, OBJ_BUTTON, OBJ_FIELD,
-    OBJ_FLAGS, OBJ_LINE, OBJ_PORTAL, OBJ_RECTANGLE, OBJ_TEXT, PART_BODY, Part, Place, TreeNode,
-    Value, add_object, button_record, create_layout, create_layout_folder, create_layout_separator,
-    field_record, layout_number, portal_record, read_layout_header, read_layout_list,
-    read_layout_tree, read_layouts, read_objects, read_themes, set_layout_theme, set_layout_width,
+    Block, Bounds, CharStyle, DISPLAY_CALENDAR, DISPLAY_CHECKBOX, DISPLAY_DROPDOWN, DISPLAY_EDIT,
+    DISPLAY_POPUP, DISPLAY_RADIO, FACE_BOLD, IN_PORTAL, Kind, NewKind, NewObject, OBJ_BUTTON,
+    OBJ_FIELD, OBJ_FLAGS, OBJ_LINE, OBJ_PORTAL, OBJ_RECTANGLE, OBJ_TEXT, ObjectEdit, PART_BODY,
+    Part, Place, STYLE_ALL, StyledText, TreeNode, Value, add_object, button_record, create_layout,
+    create_layout_folder, create_layout_separator, delete_objects, edit_objects, field_record,
+    layout_number, portal_record, read_layout_header, read_layout_list, read_layout_tree,
+    read_layouts, read_objects, read_themes, set_layout_theme, set_layout_width, set_object_bounds,
     set_parts, shape_record, text_record,
 };
 use fmstore::scripts::{Calc, FieldRef, GoTo, ObjRef, SortEntry, go_to_record, perform_script};
@@ -556,7 +557,8 @@ fn lay2() -> Result<Vec<u8>, String> {
 fn o03() -> R {
     let f = lay2()?;
     let o = e(read_objects(&f, 8))?;
-    check(o.stacking == [1, 2, 3, 4, 5, 6, 7], || {
+    // LAY-01 v1.5 §2.3: the portal's field 7 is not in the stacking order.
+    check(o.stacking == [1, 2, 3, 4, 5, 6], || {
         format!("{:?}", o.stacking)
     })?;
     let table: [(u32, u64, [f64; 4]); 7] = [
@@ -1116,6 +1118,344 @@ fn lay02_summary() {
         t.check(id, r.is_ok(), || r.err().unwrap_or_default());
     }
     t.skip("O01's other bytes: the unknown fields of fnd's records are not specified (🔸)");
-    t.skip("spatial index 0A, subtree 0D, style subfields, control style 5, 16.2/16.3.2: 🔸");
+    t.skip("subtree 0D, style subfields, control style 5, 16.2/16.3.2: 🔸");
     t.report("LAY-02 storage");
+}
+
+// ------------------------------------------------- LAY-02 v1.9 / LAY-01 v1.5
+
+fn fr(field: u32) -> FieldRef {
+    FieldRef {
+        occurrence: D1,
+        field,
+    }
+}
+
+/// A form layout `CP` (id 1) with a header 0–110 and a body 110–768,
+/// eight fields `fnd::t` in tab order (three in the header), then texts
+/// up to `last` objects in all.
+fn cp(last: u32) -> Result<Vec<u8>, String> {
+    let mut f = empty()?;
+    let l = lay();
+    let id = e(create_layout(
+        &mut f,
+        "CP",
+        D1,
+        NewKind::Form,
+        true,
+        None,
+        WHO,
+        l,
+    ))?;
+    let parts = [Part::new(1, 0.0, 110.0), Part::new(PART_BODY, 110.0, 658.0)];
+    e(set_parts(&mut f, id, &parts, WHO, l))?;
+    let mut edits = vec![];
+    for t in [10.0, 40.0, 70.0, 150.0, 180.0, 200.0, 220.0, 240.0] {
+        let r = field_record(b(t, 20.0, t + 22.0, 120.0), fr(6), DISPLAY_EDIT, None);
+        edits.push(ObjectEdit::Add(r.into(), Place::Auto));
+    }
+    for i in 8..last {
+        let t = 300.0 + f64::from(i);
+        let o = NewObject {
+            text: Some("t".into()),
+            ..NewObject::from(text_record(b(t, 400.0, t + 10.0, 420.0)))
+        };
+        edits.push(ObjectEdit::Add(o, Place::Auto));
+    }
+    e(edit_objects(&mut f, id, edits, WHO, l))?;
+    Ok(f)
+}
+
+fn part_list(f: &[u8], n: usize) -> Result<Vec<u32>, String> {
+    let ls = e(read_layouts(f))?;
+    let parts = ls.get(&1).and_then(|l| l.parts.clone()).ok_or("parts")?;
+    Ok(parts.get(n).map(|p| p.objects.clone()).unwrap_or_default())
+}
+
+/// The `0A` entries of layout 1, as (hex key, hex value).
+fn spatial(f: &[u8]) -> Result<Vec<(String, String)>, String> {
+    let at = p("04/05/01/0A");
+    Ok(e(scan_items(f))?
+        .into_iter()
+        .filter(|(k, _)| k.full.len() == at.len() + 1 && k.full.starts_with(&at))
+        .map(|(k, v)| (x(&k.full[at.len()]), x(&v)))
+        .collect())
+}
+
+/// X04–X06, Y06: a field named `cn 2` pasted at 264, 591 as object `2B`,
+/// moved to 100, 300, then deleted.
+fn x04_x06() -> R {
+    let l = lay();
+    let mut f = cp(42)?;
+    let before = spatial(&f)?;
+    check(before.len() == 8, || format!("8 fields: {before:?}"))?;
+    let o = NewObject {
+        name: Some("cn 2".into()),
+        ..NewObject::from(field_record(
+            b(264.0, 591.0, 286.0, 791.0),
+            fr(7),
+            DISPLAY_EDIT,
+            None,
+        ))
+    };
+    let id = e(add_object(&mut f, 1, o, Place::Auto, WHO, l))?;
+    check(id == 0x2B, || format!("id {id:X}"))?;
+    // X04.
+    is(&f, "04/05/01/05/00", Some("01 2B"))?;
+    is(&f, "04/05/01/0A/0108024F002A", Some("0002012B0000000001"))?;
+    is(&f, "04/05/01/15/0009", Some("0002012B0000000001"))?;
+    is(&f, "04/05/01/01/D00001/07/2B", Some(""))?;
+    is(&f, "04/05/01/08/123D136D020A1207000000", Some("01 2B"))?;
+    is(&f, "04/05/01/05/2B/10", Some("39 34 7A 68"))?;
+    is(&f, "04/05/01/05/2B/8A/04", Some("0000"))?;
+    check(
+        val(&f, "04/05/01/05/2B/D8")?.is_some_and(|v| v.len() == 16),
+        || "D8".into(),
+    )?;
+    check(part_list(&f, 1)?.last() == Some(&id), || "body list".into())?;
+    let o = e(read_objects(&f, 1))?;
+    check(o.stacking.last() == Some(&id), || "stacking".into())?;
+    check(o.tab_order.get(8) == Some(&id), || {
+        format!("{:?}", o.tab_order)
+    })?;
+    // X05, Y06: moved to 100, 300 (the header).
+    let to = b(100.0, 300.0, 120.0, 500.0);
+    e(set_object_bounds(&mut f, 1, id, to, WHO, l))?;
+    is(&f, "04/05/01/0A/0108024F002A", None)?;
+    is(&f, "04/05/01/0A/0064012C002A", Some("0002012B0000000001"))?;
+    check(spatial(&f)?.len() == 9, || "others untouched".into())?;
+    let o = e(read_objects(&f, 1))?;
+    check(o.tab_order.iter().position(|&i| i == id) == Some(3), || {
+        format!("tab order {:?}", o.tab_order)
+    })?;
+    is(&f, "04/05/01/15/0004", Some("0002012B0000000001"))?;
+    check(!part_list(&f, 1)?.contains(&id), || "left the body".into())?;
+    check(part_list(&f, 0)?.last() == Some(&id), || {
+        "joined the header".into()
+    })?;
+    // A resize alone keeps the key.
+    e(set_object_bounds(
+        &mut f,
+        1,
+        id,
+        b(100.0, 300.0, 140.0, 520.0),
+        WHO,
+        l,
+    ))?;
+    is(&f, "04/05/01/0A/0064012C002A", Some("0002012B0000000001"))?;
+    // X06: deleted.
+    e(delete_objects(&mut f, 1, &[id], WHO, l))?;
+    check(spatial(&f)? == before, || "0A".into())?;
+    is(&f, "04/05/01/08/123D136D020A1207000000", None)?;
+    is(&f, "04/05/01/05/2B/D8", None)?;
+    is(&f, "04/05/01/01/D00001/07/2B", None)?;
+    is(&f, "04/05/01/15/0009", None)?;
+    is(&f, "04/05/01/05/00", Some("01 2B"))?;
+    let o = e(read_objects(&f, 1))?;
+    check(
+        o.tab_order.len() == 8 && o.get(id).is_none() && !o.stacking.contains(&id),
+        || format!("{:?}", o.tab_order),
+    )?;
+    check(!part_list(&f, 0)?.contains(&id), || "header list".into())?;
+    // Ids are not reused.
+    let r = text_record(b(1.0, 1.0, 2.0, 2.0));
+    let t = e(add_object(&mut f, 1, r, Place::Auto, WHO, l))?;
+    check(t == 0x2C, || format!("next {t:X}"))
+}
+
+/// X08, Y07: five texts pasted at tops 804–904, below the body (768).
+fn x08_y07() -> R {
+    let l = lay();
+    let mut f = cp(37)?;
+    let before = spatial(&f)?;
+    let mut ids = vec![];
+    for i in 0..5 {
+        let t = 804.0 + 25.0 * f64::from(i);
+        let o = NewObject {
+            text: Some(format!("plain{}", i + 1)),
+            ..NewObject::from(text_record(b(t, 10.0, t + 23.0, 90.0)))
+        };
+        ids.push(e(add_object(&mut f, 1, o, Place::Auto, WHO, l))?);
+    }
+    check(ids == [0x26, 0x27, 0x28, 0x29, 0x2A], || format!("{ids:?}"))?;
+    check(spatial(&f)? == before, || "0A changed".into())?;
+    is(&f, "04/05/01/05/26/01", Some("2A 36 3B 33 34 6B"))?;
+    is(&f, "04/05/01/05/26/0D", Some("000C"))?;
+    let body = e(read_layouts(&f))?
+        .get(&1)
+        .and_then(|l| l.parts.clone())
+        .and_then(|p| p.get(1).cloned())
+        .ok_or("body")?;
+    check(body.height() == Some(817.0), || {
+        format!("{:?}", body.height())
+    })?;
+    let list = part_list(&f, 1)?;
+    check(ids.iter().all(|i| list.contains(i)), || format!("{list:?}"))
+}
+
+/// LAY-01 v1.5 Y05: three layout triggers.
+fn y05() -> R {
+    use fmstore::triggers::{
+        ON_LAYOUT_ENTER, ON_LAYOUT_KEYSTROKE, ON_RECORD_LOAD, Trigger, set_triggers,
+    };
+    let mut f = cp(8)?;
+    is(&f, "04/01/07/01/30", Some("00000000"))?;
+    let t: Vec<Trigger> = [ON_RECORD_LOAD, ON_LAYOUT_KEYSTROKE, ON_LAYOUT_ENTER]
+        .into_iter()
+        .map(|ev| Trigger::new(ev, 1, None))
+        .collect();
+    e(set_triggers(&mut f, 1, None, &t, WHO, lay()))?;
+    is(&f, "04/01/07/01/30", Some("00000003"))?;
+    is(&f, "04/05/01/30/04", Some("0003"))?;
+    // An object's triggers are not counted there.
+    e(set_triggers(&mut f, 1, Some(1), &t[..1], WHO, lay()))?;
+    is(&f, "04/01/07/01/30", Some("00000003"))?;
+    e(set_triggers(&mut f, 1, None, &[], WHO, lay()))?;
+    is(&f, "04/01/07/01/30", Some("00000000"))
+}
+
+/// Adds `s` as a text object of `CP`, reads it back; returns (file, id).
+fn styled(s: &StyledText) -> Result<(Vec<u8>, u32), String> {
+    let mut f = cp(8)?;
+    let o = NewObject {
+        styled: Some(s.clone()),
+        ..NewObject::from(text_record(b(400.0, 10.0, 420.0, 90.0)))
+    };
+    let id = e(add_object(&mut f, 1, o, Place::Auto, WHO, lay()))?;
+    let got = e(read_objects(&f, 1))?.get(id).cloned().ok_or("object")?;
+    check(
+        got.styled.as_ref() == Some(s) && got.text.as_deref() == Some(s.text.as_str()),
+        || format!("{:?}", got.styled),
+    )?;
+    Ok((f, id))
+}
+
+const GREY: [u8; 4] = [0x28, 0x28, 0x28, 0xFF];
+
+/// X01–X03: styled texts.
+fn x01_x03() -> R {
+    // X01: `AB`, B bold.
+    let s = StyledText {
+        text: "AB".into(),
+        runs: vec![(0, 0), (1, 1)],
+        styles: vec![
+            CharStyle::new(0, 0, 0, 16, GREY),
+            CharStyle::new(STYLE_ALL, 0, FACE_BOLD, 16, GREY),
+        ],
+    };
+    let (f, id) = styled(&s)?;
+    let at = format!("04/05/01/05/{id:02X}/01");
+    is(&f, &format!("{at}/00"), Some("000000020000000200000005"))?;
+    is(&f, &format!("{at}/01"), Some("1B18"))?;
+    let runs = val(&f, &format!("{at}/FF/01"))?.ok_or("FF/01")?;
+    check(runs.len() == 24 + 2 * 21, || x(&runs))?;
+    check(
+        x(&runs[..24]) == "000000020000000000000000000000010000000100000002",
+        || x(&runs),
+    )?;
+    check(x(&runs[24..34]) == "000000010000000D0000", || x(&runs))?;
+    check(x(&runs[45..59]) == "000000010000000D7FB700000001", || {
+        x(&runs)
+    })?;
+    // X02: `ABC`, B red, C 24 pt.
+    let s = StyledText {
+        text: "ABC".into(),
+        runs: vec![(0, 0), (1, 1), (2, 2)],
+        styles: vec![
+            CharStyle::new(0, 0, 0, 16, GREY),
+            CharStyle::new(STYLE_ALL, 0, 0, 16, [0xFF, 0, 0, 0xFF]),
+            CharStyle::new(STYLE_ALL, 0, 0, 24, GREY),
+        ],
+    };
+    let (f, id) = styled(&s)?;
+    let h = format!("04/05/01/05/{id:02X}/01/00");
+    is(&f, &h, Some("000000030000000300000005"))?;
+    let st = e(read_objects(&f, 1))?
+        .get(id)
+        .and_then(|o| o.styled.clone())
+        .ok_or("x02")?;
+    check(
+        st.styles.iter().map(CharStyle::size).collect::<Vec<_>>() == [16, 16, 24]
+            && st.styles[1].rgba() == [0xFF, 0, 0, 0xFF]
+            && st.styles[0].rgba() == GREY,
+        || format!("{st:?}"),
+    )?;
+    // X03: `AB`, A in Arial: one run, font 7, read as stored.
+    let s = StyledText {
+        text: "AB".into(),
+        runs: vec![(0, 0)],
+        styles: vec![CharStyle::new(STYLE_ALL, 7, 0, 16, GREY)],
+    };
+    let (f, id) = styled(&s)?;
+    let st = e(read_objects(&f, 1))?
+        .get(id)
+        .and_then(|o| o.styled.clone())
+        .ok_or("x03")?;
+    check(st.runs.len() == 1 && st.styles[0].font() == 7, || {
+        format!("{st:?}")
+    })
+}
+
+/// LAY-01 v1.5: objects inside a container are in no part list and not in
+/// the stacking order; deleting a container deletes them.
+fn containers() -> R {
+    let l = lay();
+    let mut f = cp(8)?;
+    let (c, panels) = e(fmstore::layouts::add_tab_control(
+        &mut f,
+        1,
+        b(300.0, 300.0, 470.0, 590.0),
+        &[("Un", 54), ("Deux", 71)],
+        Place::Auto,
+        WHO,
+        l,
+    ))?;
+    let r = field_record(b(89.0, 4.5, 111.0, 104.5), fr(6), DISPLAY_EDIT, None);
+    let ft = e(add_object(
+        &mut f,
+        1,
+        r,
+        Place::Container(panels[0]),
+        WHO,
+        l,
+    ))?;
+    let o = e(read_objects(&f, 1))?;
+    check(
+        o.stacking.contains(&c) && !o.stacking.contains(&panels[0]) && !o.stacking.contains(&ft),
+        || format!("{:?}", o.stacking),
+    )?;
+    let body = part_list(&f, 1)?;
+    check(body.contains(&c) && !body.contains(&ft), || {
+        format!("{body:?}")
+    })?;
+    e(delete_objects(&mut f, 1, &[c], WHO, l))?;
+    let o = e(read_objects(&f, 1))?;
+    check(
+        o.get(c).is_none() && o.get(panels[1]).is_none() && o.get(ft).is_none(),
+        || "contents left".into(),
+    )?;
+    check(spatial(&f)?.len() == 8 && o.tab_order.len() == 8, || {
+        "indexes".into()
+    })?;
+    check(!part_list(&f, 1)?.contains(&c), || "body list".into())
+}
+
+vectors!(LAY02V19:
+    x04_x06 = "X04–X06, Y06",
+    x08_y07 = "X08, Y07",
+    y05 = "Y05",
+    x01_x03 = "X01–X03",
+    containers = "v1.5 containers",
+);
+
+#[test]
+fn lay02v19_summary() {
+    let mut t = common::Tally::default();
+    for (id, f) in LAY02V19 {
+        let r = f();
+        t.check(id, r.is_ok(), || r.err().unwrap_or_default());
+    }
+    t.skip("X07 (FileMaker opening a file without an 0A entry): not testable here");
+    t.skip("0D subtree rebuilt on save, header words 6 and 7, style words 1 and 0D: 🔸");
+    t.report("LAY-02 v1.9 writing");
 }
