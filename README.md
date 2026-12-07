@@ -90,7 +90,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from black-box specifications. 126 of 131 milestones are
-specified, and 113 are already integrated (fully or in part) into the engine.
+specified, and 115 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -121,7 +121,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | STO-04 Value encodings | ✅ v1.0 | ✅ `fmstore`: 83 vectors | 🟡 `fmp12` text (one-character CJK texts kept) |
 | SCH-01 Tables | ✅ v1.0 | ✅ `fmstore`: 69 vectors | 🟡 reading, Manage Database's create / rename / delete (occurrence, layout and default fields kept in `fmp12`) |
 | SCH-02 Fields | ✅ v1.0 | ✅ `fmstore`: 65 vectors | 🟡 reading; create, rename, delete, type change between text / number / date / time / timestamp (kind changes, type index key kept in `fmp12`) |
-| REC-01 Record storage | ✅ v1.1 | ✅ `fmstore`: 16 vectors | — |
+| REC-01 Record storage | ✅ v1.2 | ✅ `fmstore`: 16 vectors + V09–V29 | 🟡 reading through `fmstore::records` (compared on 71 010 records); record set and counter written by `fmstore` (record nodes kept in `fmp12`) |
 | REC-03a Index structure and keys | ✅ v1.0 | ✅ `fmstore`: 29 vectors | 🟡 text keys |
 | SCH-03 Field options | ✅ v1.1 | ✅ `fmstore`: 237 checks | 🟡 reading; option words, side keys and auto-enter lists written by `set_options` (bits outside SCH-03 and calculations' `FF00` / `FF01` kept in `fmp12`) |
 | REC-03b Index upkeep | ✅ v1.0 | ✅ `fmstore`: 15 checks | ✅ record saves |
@@ -137,7 +137,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | FND-04 Record sort | ✅ v1.0 | ✅ `fmfind`: 73 vectors | ✅ `engine` |
 | FND-03 Related finds | ✅ v1.0 | ✅ `fmfind`: 41 vectors | ✅ `engine` |
 | FND-05 Found sets | ✅ v1.0 | ✅ `fmfind`: 34 vectors | ✅ `engine` |
-| SCH-06 Value lists | ✅ v1.0 | ✅ `fmstore`: 35 vectors | — |
+| SCH-06 Value lists | ✅ v1.1 | ✅ `fmstore`: 35 vectors | 🟡 reading, creating, `ValueListItems` through `fmstore` (rename, change, delete kept in `fmp12`) |
 | SCH-07 Custom functions | ✅ v1.0 | ✅ `fmstore` + `fmformula` + `cal01` | 🟡 `fmp12` reading |
 | REC-06 Serials and UUIDs | ✅ v1.3 | ✅ `fmstore` + `cal01` | ✅ `engine` (creation, commit, duplicate, `0C` on save), app, scripts, `Get ( UUID )`; v1.3 `Length` of a text serial in a number field not yet (needs cal01's number to keep its typed text) |
 | REC-02 Global fields | ✅ v1.3 | ✅ `fmstore` + `fmfind` | ✅ `t/08` read and written by `fmstore`, no record opening, unstored calculations, relationships (a typed global on field exit), finds; « Ne pas évaluer… » honoured in every context |

@@ -4,7 +4,7 @@
 //! around it: constructors (plain text, machine numbers) and error codes.
 
 use crate::error::{EvalError, code};
-pub use cal02::{CalcError, Context as Precision, Decimal, Number as Num};
+pub use cal02::{CalcError, Context as Precision, Decimal, Locale as NumLocale, Number as Num};
 use std::cmp::Ordering;
 
 /// The error of a failed CAL-02 operation (`?` with its code).
