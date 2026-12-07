@@ -675,6 +675,8 @@ pub struct Editor {
     /// Index language of new fields (the file's language, `[2]` key 13).
     language: u32,
     seed: u64,
+    /// The last [`Editor::tables`]: the catalog entries and what they read.
+    read: std::cell::RefCell<Option<(Vec<Entry>, Vec<schema::Table>)>>,
 }
 
 const OCCURRENCES: [u32; 3] = [3, 17, 1];
@@ -688,6 +690,7 @@ impl Editor {
             entries: write::entries_to_rewrite(file)?,
             language,
             seed: file.bytes().len() as u64,
+            read: Default::default(),
         })
     }
 
@@ -735,14 +738,29 @@ impl Editor {
     /// [`schema::tables`] (`fmstore`, SCH-01/02/03) on an image of the
     /// table catalog `[3].[16]` and the field catalogs `[T].[3]`.
     fn tables(&self) -> Result<Vec<schema::Table>, Error> {
+        let (three, sixteen) = (path_elem(3), path_elem(16));
         let inside = |p: &[Vec<u8>]| match p {
-            [a] => a == &path_elem(3) || path_int(a).is_some_and(|t| t >= 128),
-            [a, b, ..] if a == &path_elem(3) => b == &path_elem(16),
-            [a, b, ..] => b == &path_elem(3) && path_int(a).is_some_and(|t| t >= 128),
+            [a] => *a == three || path_int(a).is_some_and(|t| t >= 128),
+            [a, b, ..] if *a == three => *b == sixteen,
+            [a, b, ..] => *b == three && path_int(a).is_some_and(|t| t >= 128),
             [] => false,
         };
-        let (_, bytes) = self.image(inside)?;
-        schema::tables(&File::from_bytes(bytes)?)
+        let mut part: Vec<Entry> = self
+            .entries
+            .iter()
+            .filter(|e| inside(&e.path))
+            .cloned()
+            .collect();
+        write::sort(&mut part);
+        // The same catalogs read the same: an edit asks for them many times.
+        if let Some((was, t)) = &*self.read.borrow()
+            && *was == part
+        {
+            return Ok(t.clone());
+        }
+        let t = schema::tables(&File::from_bytes(write::build(&self.header, &part)?)?)?;
+        *self.read.borrow_mut() = Some((part, t.clone()));
+        Ok(t)
     }
 
     fn uuid(&mut self) -> Vec<u8> {
@@ -2104,7 +2122,7 @@ impl Editor {
         // SCH-02 / SCH-03: the catalog entry and its indexes, definition,
         // comment and side keys. The name is then known: a calculation may
         // refer to the field itself.
-        let f = self.store(&[&[3], &[t, 3]], |b| {
+        let f = self.store(&[&[3, 16], &[t, 3]], |b| {
             let (f, _) = fmstore::fields::create_field(b, t, &spec.name, &new, AUTHOR, storage())?;
             Ok(crate::store_id(f))
         })?;
@@ -2159,7 +2177,7 @@ impl Editor {
         {
             let ty = fmstore::fields::DataType::from_byte(type_code(spec.data_type))
                 .ok_or_else(|| EditError::Invalid("data type".into()))?;
-            self.store(&[&[3], &[t, 3], &[t, 1, f]], |b| {
+            self.store(&[&[3, 16], &[t, 3], &[t, 1, f]], |b| {
                 Ok(fmstore::fields::set_type(b, t, f, ty, storage())?)
             })?;
         }
@@ -2169,7 +2187,7 @@ impl Editor {
             return Ok(());
         }
         // SCH-02: the name and its name and type index keys.
-        self.store(&[&[3], &[t, 3]], |b| {
+        self.store(&[&[3, 16], &[t, 3]], |b| {
             fmstore::fields::rename_field(b, t, f, &spec.name, AUTHOR, storage())?;
             Ok(())
         })?;
@@ -2210,7 +2228,7 @@ impl Editor {
         }
         // SCH-02: the entry, its index entries, its `FFF0` list, its index
         // `[T].[1].[F]` and its values in every record.
-        self.store(&[&[3], &[t, 3], &[t, 5], &[t, 1, f]], |b| {
+        self.store(&[&[3, 16], &[t, 3], &[t, 5], &[t, 1, f]], |b| {
             Ok(fmstore::fields::delete_field(b, t, f, AUTHOR, storage())?)
         })?;
         // Dependencies of the field and on the field.
@@ -2577,7 +2595,7 @@ impl Editor {
         let mut words = [0; 22];
         words.copy_from_slice(&options[2..24]);
         let words = fmstore::options::Options::from_bytes(&words);
-        self.store(&[&[3], &[t, 3]], |b| {
+        self.store(&[&[3, 16], &[t, 3]], |b| {
             Ok(fmstore::fields::set_options(
                 b,
                 t,
