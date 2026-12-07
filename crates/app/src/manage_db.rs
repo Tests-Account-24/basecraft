@@ -1105,15 +1105,20 @@ impl Dialog {
     }
 
     /// Créer: the table, its occurrence and layout, and the five standard
-    /// fields.
+    /// fields when File Options asks for them.
     fn create_table(&mut self, warned: bool) {
         let name = self.table_name.trim().to_string();
         if !self.check_name(&name, Target::CreateTable, warned) {
             return;
         }
+        // APP-02 §2.2: bit `8000` of the file options (on when absent).
+        let defaults = fmp12::triggers::file_options(self.file.bytes())
+            .ok()
+            .flatten()
+            .is_none_or(|o| o.flags.default_fields);
         let made = self.edit(move |ed| {
             let (t, _, _) = ed.add_table(&name)?;
-            for f in standard_fields() {
+            for f in standard_fields().into_iter().filter(|_| defaults) {
                 ed.add_field(t, &f)?;
             }
             Ok(t)
@@ -5103,6 +5108,31 @@ mod tests {
         let db = Database::load(&file).unwrap();
         assert!(db.tables[0].field_by_name("Kept").is_some());
         let _ = std::fs::remove_file(p);
+    }
+
+    /// APP-02 §2.2 (A01, A05): bit `8000` of the file options, on in a
+    /// new file, gives a new table the standard fields; off, none.
+    #[test]
+    fn default_fields_file_option() {
+        let mut h = harness();
+        for (on, name) in [(true, "With"), (false, "Without")] {
+            let d = dlg(&mut h);
+            let mut b = d.file.bytes().to_vec();
+            let mut o = fmp12::triggers::file_options(&b).unwrap().unwrap();
+            if on {
+                assert_eq!(o.flags.word(), 0x8403, "A01");
+            }
+            o.flags.default_fields = on;
+            fmstore::file_options::write_file_options(&mut b, &o, Default::default()).unwrap();
+            d.file = d.file.replaced(b).unwrap();
+            click(&mut h, "Tables");
+            dlg(&mut h).table_name = name.into();
+            h.run_steps(1);
+            click(&mut h, l("Créer", "Create"));
+            let d = dlg(&mut h);
+            let t = d.db.table(d.table_sel.unwrap()).unwrap();
+            assert_eq!(t.fields.len(), if on { 5 } else { 0 }, "{name}");
+        }
     }
 
     /// The task's scenario: Create › Blank, a table, fields of every

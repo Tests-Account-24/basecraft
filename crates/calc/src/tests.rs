@@ -815,8 +815,8 @@ fn registry_coverage() {
     println!("partial {}: {partial:?}", partial.len());
     println!("missing: {missing:?}");
     println!("Get() flags built in: {builtin} / {}", flags.len());
-    assert_eq!(reference.len(), 234);
-    assert_eq!((implemented, partial.len()), (234, 28));
+    assert_eq!(reference.len(), 235); // with DatabaseNames, written without parentheses (SCH-05)
+    assert_eq!((implemented, partial.len()), (235, 28));
     assert_eq!(flags.len(), 138); // CAL-42b §4.2: 138 parameters
 }
 

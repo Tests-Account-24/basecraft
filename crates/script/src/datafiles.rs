@@ -77,6 +77,11 @@ pub struct State {
     pub persistent: Vec<(String, String, Value)>,
     /// The PDF being built (Create / Open PDF), SCR-23's document.
     pdf: Option<fmstore::pdfsteps::PdfDoc>,
+    /// SCH-05: the file's data sources (catalog `20`), their path lists.
+    pub sources: BTreeMap<u32, Vec<fmstore::occurrences::SourcePath>>,
+    /// SCH-05: the files Open File opened through a source (source, path):
+    /// in `DatabaseNames`, not in `WindowNames`.
+    pub open_sources: Vec<(u32, std::path::PathBuf)>,
 }
 
 /// Whether `id` is one of the steps run here.
@@ -548,6 +553,32 @@ impl Engine {
             (false, true) => Err(error::RECORD_MISSING),
             _ => Ok(Flow::Next),
         }
+    }
+}
+
+impl Engine {
+    /// Open File on data source `id` (SCH-05 §2.4): its path lines from
+    /// the file's folder, a variable read now, through
+    /// `fmstore::runtime::resolve_paths`; none found 100, an empty
+    /// variable 802, a missing source 100. The file joins `DatabaseNames`
+    /// once; as `fmstore::runtime`, every open is hidden (🔸 no window of
+    /// another file is opened by a script).
+    pub(crate) fn open_source(
+        &mut self,
+        host: &mut dyn Host,
+        frame: &Frame,
+        id: u32,
+    ) -> Result<Flow, u32> {
+        let lines = self.more.sources.get(&id).cloned().unwrap_or_default();
+        let dir = host.database_folder().unwrap_or_default();
+        let globals = &self.session.globals;
+        let var = |n: &str| variable(globals, frame, n).to_text();
+        let path = fmstore::runtime::resolve_paths(&dir, &lines, &var, &fmstore::runtime::RealFs)
+            .map_err(u32::from)?;
+        if !self.more.open_sources.iter().any(|(_, p)| *p == path) {
+            self.more.open_sources.push((id, path));
+        }
+        Ok(Flow::Next)
     }
 }
 

@@ -156,6 +156,9 @@ pub struct Setup {
     params: std::collections::BTreeMap<u16, String>,
     /// The name box has had its first focus (VIS-25: name selected).
     focused: bool,
+    /// SCH-08: the custom menu sets (id, name), read once by
+    /// `fmstore::menus`.
+    sets: Option<Vec<(u64, String)>>,
 }
 
 impl Setup {
@@ -166,6 +169,7 @@ impl Setup {
             event: EVENTS[0],
             params: Default::default(),
             focused: false,
+            sets: None,
         }
     }
 
@@ -308,17 +312,30 @@ impl Setup {
             check(ui, y, &mut l.options, bit, inverted, label);
         }
         wpf::text(ui, o, 35.0, 278.0, t("Menu Set:"), INK);
+        // SCH-08 §2.1: the standard set, the file's custom sets (read by
+        // `fmstore::menus`), then the file default.
+        let sets = self.sets.get_or_insert_with(|| {
+            let sets = fmstore::menus::read_menu_sets(doc.file.bytes()).unwrap_or_default();
+            sets.into_values()
+                .filter(|s| !s.standard)
+                .map(|s| (u64::from(s.id), s.name))
+                .collect()
+        });
         let set_name = |id: u64| match id {
             0 => t("[File Default]").to_string(),
             1 => t("[Standard FileMaker Menus]").to_string(),
-            // ponytail: custom menu sets are not decoded; their id only.
-            n => format!("{} {n}", t("Menu set")),
+            n => sets
+                .iter()
+                .find(|s| s.0 == n)
+                .map_or_else(|| format!("{} {n}", t("Menu set")), |s| s.1.clone()),
         };
-        let mut ids = vec![1, 0];
-        if l.menu_set > 1 {
-            ids.push(l.menu_set);
-        }
-        let names: Vec<(u64, String)> = ids.iter().map(|&i| (i, set_name(i))).collect();
+        let ids = std::iter::once(1)
+            .chain(sets.iter().map(|s| s.0))
+            .chain([0])
+            .chain(
+                (l.menu_set > 1 && !sets.iter().any(|s| s.0 == l.menu_set)).then_some(l.menu_set),
+            );
+        let names: Vec<(u64, String)> = ids.map(|i| (i, set_name(i))).collect();
         let items: Vec<(u64, &str, bool)> = names
             .iter()
             .map(|(i, n)| (*i, n.as_str(), *i == l.menu_set))

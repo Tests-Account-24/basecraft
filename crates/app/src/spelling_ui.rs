@@ -198,9 +198,17 @@ pub struct State {
     options_tab: usize,
     /// File Options › Open: the file's "Log in using" (shown, not edited).
     auto_login: Option<(String, String)>,
+    /// File Options: key `02 18` as read (APP-02; `None`: absent or not
+    /// read, only the underline is written then).
+    file_opts: Option<fmstore::file_options::FileOptions>,
+    /// File Options: the layouts and scripts to pick from (id, name).
+    pick: (Ids, Ids),
     /// The open file's underline option (read once).
     underline: Option<bool>,
 }
+
+/// (id, name) pairs.
+type Ids = Vec<(u32, String)>;
 
 /// What Edit › Spelling checks.
 #[derive(Clone, Copy, Debug)]
@@ -441,6 +449,15 @@ impl App {
         self.spell.auto_login = fmp12::security::Security::load(&d.file)
             .ok()
             .and_then(|s| s.auto_login);
+        self.spell.file_opts = fmp12::triggers::file_options(d.file.bytes()).ok().flatten();
+        let layouts = d.layouts.iter().map(|l| (l.id, l.name.clone())).collect();
+        let scripts = fmp12::scripts::scripts(&d.file)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| !s.is_folder() && !s.is_separator())
+            .map(|s| (s.id, s.name))
+            .collect();
+        self.spell.pick = (layouts, scripts);
     }
 
     /// The spelling dialogs while open.
@@ -843,6 +860,8 @@ impl App {
         );
         let tab = &mut self.spell.options_tab;
         let login = &self.spell.auto_login;
+        let opts = &mut self.spell.file_opts;
+        let (layouts, scripts) = &self.spell.pick;
         // VIS-38: a 479 × 448 px client area, six tabs.
         let shut = wpf::dialog(ctx, "file_options", &title, [479.0, 448.0], |ui| {
             use wpf::{INK, at};
@@ -934,25 +953,43 @@ impl App {
                             "Show sign-in fields even if OAuth or AD FS is enabled",
                             true,
                         ),
-                        (
-                            40.0,
-                            318.0,
-                            "Activer le modèle :",
-                            "Switch to layout:",
-                            false,
-                        ),
-                        (
-                            40.0,
-                            340.0,
-                            "Masquer toutes les barres d'outils",
-                            "Hide all toolbars",
-                            false,
-                        ),
                     ] {
                         wpf::check(ui, o, x, y, l(fr, en), &mut on, false);
                     }
-                    let r = at(o, [165.0, 316.0, 75.0, 22.0]);
-                    wpf::button(ui, r, l("Définir...", "Specify..."), false, false);
+                    // APP-02 §2.2: bits `0040` and `4000`, and the layout
+                    // reference (kept when the switch is off).
+                    let on = opts.is_some();
+                    let mut none = Default::default();
+                    let f = opts.as_mut().map_or(&mut none, |o| &mut o.flags);
+                    let caption = l("Activer le modèle :", "Switch to layout:");
+                    wpf::check(ui, o, 40.0, 318.0, caption, &mut f.switch_layout, on);
+                    let caption = l("Masquer toutes les barres d'outils", "Hide all toolbars");
+                    wpf::check(ui, o, 40.0, 340.0, caption, &mut f.hide_toolbars, on);
+                    let cur = opts.as_ref().and_then(|o| o.open_layout);
+                    let shown = layouts
+                        .iter()
+                        .find(|(id, _)| Some(*id) == cur)
+                        .map_or("", |(_, n)| n.as_str());
+                    let items: Vec<(u32, &str, bool)> = layouts
+                        .iter()
+                        .map(|(id, n)| (*id, n.as_str(), Some(*id) == cur))
+                        .collect();
+                    let r = at(o, [165.0, 316.0, 200.0, 22.0]);
+                    if let Some(v) = wpf::combo(ui, r, "fo_layout", shown, on, &items)
+                        && let Some(o) = opts.as_mut()
+                    {
+                        o.open_layout = Some(v);
+                    }
+                }
+                1 => {
+                    let on = opts.is_some();
+                    let mut none = Default::default();
+                    let f = opts.as_mut().map_or(&mut none, |o| &mut o.flags);
+                    let caption = l(
+                        "Ajouter des rubriques par défaut aux tables nouvellement définies",
+                        "Add default fields to newly defined tables",
+                    );
+                    wpf::check(ui, o, 24.0, 76.0, caption, &mut f.default_fields, on);
                 }
                 3 => {
                     let title = l("Orthographe", "Spelling");
@@ -971,6 +1008,96 @@ impl App {
                     );
                     if wpf::radio(ui, o, 35.0, 145.0, caption, *beep, true) {
                         *beep = true;
+                    }
+                }
+                // Text (APP-02 §2.2): smart quotes, data entry, line
+                // breaking, IME; stored only (their effect is not in the
+                // spec), the data entry choice also read on opening (LOC-01).
+                4 => {
+                    use fmstore::file_options::TextEntry;
+                    let on = opts.is_some();
+                    let mut none = Default::default();
+                    let f = opts.as_mut().map_or(&mut none, |o| &mut o.flags);
+                    let caption = l("Guillemets typographiques", "Use smart quotes");
+                    wpf::check(ui, o, 24.0, 76.0, caption, &mut f.smart_quotes, on);
+                    let title = l("Saisie de données", "Data Entry");
+                    wpf::group(ui, o, [24.0, 104.0, 435.0, 92.0], title, Color32::WHITE);
+                    for (y, e, fr, en) in [
+                        (
+                            128.0,
+                            TextEntry::System,
+                            "Toujours utiliser les paramètres système en cours",
+                            "Always use current system settings",
+                        ),
+                        (
+                            150.0,
+                            TextEntry::File,
+                            "Toujours utiliser les paramètres enregistrés du fichier",
+                            "Always use file's saved settings",
+                        ),
+                        (
+                            172.0,
+                            TextEntry::Ask,
+                            "Demander si les paramètres diffèrent",
+                            "Ask if settings differ",
+                        ),
+                    ] {
+                        if wpf::radio(ui, o, 35.0, y, l(fr, en), f.text_entry == e, on) {
+                            f.text_entry = e;
+                        }
+                    }
+                    let title = l("Saut de ligne", "Line Breaking");
+                    wpf::group(ui, o, [24.0, 208.0, 435.0, 70.0], title, Color32::WHITE);
+                    let caption = l(
+                        "Utiliser saut de ligne de type Asiatique",
+                        "Use Asian language line breaking",
+                    );
+                    wpf::check(ui, o, 35.0, 232.0, caption, &mut f.asian_line_breaking, on);
+                    let caption = l(
+                        "Utiliser saut de ligne de type Latin",
+                        "Use Roman language line breaking",
+                    );
+                    wpf::check(ui, o, 35.0, 254.0, caption, &mut f.roman_line_breaking, on);
+                    let caption = l(
+                        "Ecraser entrée en cas d'activation d'IME asiatique",
+                        "Overwrite input on Asian IME activation",
+                    );
+                    wpf::check(ui, o, 24.0, 290.0, caption, &mut f.ime_overwrite, on);
+                }
+                // Script Triggers (§2.3): one script per event, no
+                // parameter.
+                5 => {
+                    let none = l("<aucun>", "<none>");
+                    for (i, (fr, en)) in [
+                        ("SurOuverturePremiereFenetre", "OnFirstWindowOpen"),
+                        ("SurFermetureDerniereFenetre", "OnLastWindowClose"),
+                        ("SurOuvertureFenetre", "OnWindowOpen"),
+                        ("SurFermetureFenetre", "OnWindowClose"),
+                        ("SurModificationFichierAVPlayer", "OnFileAVPlayerChange"),
+                        ("SurTransactionFenetre", "OnWindowTransaction"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let y = 80.0 + 32.0 * i as f32;
+                        wpf::text(ui, o, 24.0, y + 4.0, l(fr, en), INK);
+                        let cur = opts.as_mut().and_then(|o| *trigger_slot(o, i));
+                        let items: Vec<(Option<u32>, &str, bool)> =
+                            std::iter::once((None, none, cur.is_none()))
+                                .chain(
+                                    scripts
+                                        .iter()
+                                        .map(|(id, n)| (Some(*id), n.as_str(), cur == Some(*id))),
+                                )
+                                .collect();
+                        let shown = items.iter().find(|x| x.2).map_or(none, |x| x.1);
+                        let r = at(o, [230.0, y, 220.0, 22.0]);
+                        let id = format!("fo_trigger{i}");
+                        if let Some(v) = wpf::combo(ui, r, &id, shown, opts.is_some(), &items)
+                            && let Some(o) = opts.as_mut()
+                        {
+                            *trigger_slot(o, i) = v;
+                        }
                     }
                 }
                 _ => {
@@ -999,9 +1126,29 @@ impl App {
             if let Some(d) = self.doc.as_mut() {
                 let mut b = d.file.bytes().to_vec();
                 let lay = fmstore::update::Layout::default();
-                match fmstore::file_options::write_underline_questionable(&mut b, on, lay) {
+                // APP-02: the whole of key `02 18` through
+                // `fmstore::file_options`, and the data entry choice in key
+                // `02 06` too (LOC-01); else only the underline bit.
+                let w = match self.spell.file_opts.take() {
+                    Some(mut o) => {
+                        o.flags.underline_questionable = on;
+                        // Kept outside the clean crate (`fmp12::triggers::open_layout`):
+                        // the switch also reads `02` in the 10-byte group.
+                        o.fixed2[1] = if o.flags.switch_layout { 2 } else { 1 };
+                        let e = o.flags.text_entry;
+                        fmstore::file_options::write_file_options(&mut b, &o, lay)
+                            .and_then(|_| {
+                                fmstore::file_options::set_data_entry_choice(&mut b, e, lay)
+                            })
+                            .map(|_| Some(()))
+                    }
+                    None => fmstore::file_options::write_underline_questionable(&mut b, on, lay)
+                        .map(|w| w.map(drop)),
+                };
+                match w {
                     Ok(Some(_)) => match d.file.replaced(b) {
                         Ok(f) => {
+                            d.triggers = fmp12::triggers::triggers(&f).unwrap_or_default();
                             d.file = f;
                             self.dirty = true;
                             self.spell.underline = Some(on);
@@ -1016,6 +1163,19 @@ impl App {
         if close.is_some() {
             self.spell.options = None;
         }
+    }
+}
+
+/// The script reference of File Options' trigger `i`, in the order of
+/// the *Déclencheurs de script* tab (APP-02 §2.3).
+fn trigger_slot(o: &mut fmstore::file_options::FileOptions, i: usize) -> &mut Option<u32> {
+    match i {
+        0 => &mut o.on_first_window_open,
+        1 => &mut o.on_last_window_close,
+        2 => &mut o.on_window_open,
+        3 => &mut o.on_window_close,
+        4 => &mut o.on_file_av_player_change,
+        _ => &mut o.on_window_transaction,
     }
 }
 
@@ -1202,5 +1362,60 @@ mod tests {
         assert_eq!(on(h.state()), before.map(|b| !b));
         set_main(Some(WordList::parse("bonjour\n")));
         assert_eq!(questionable("Bonjour zqx"), vec![(8..11)]);
+    }
+
+    /// APP-02 vectors through File Options' OK: each change alone from the
+    /// default (A01), read back from key `02 18` by `fmstore`; then a
+    /// trigger chosen on the Script Triggers tab reaches the open file's
+    /// triggers.
+    #[test]
+    fn file_options_dialog_vectors() {
+        use fmstore::file_options::{FileOptions, Flags, TextEntry};
+        let mut h = harness_for(notes_app("x"));
+        h.run_steps(2);
+        let mut ok = |change: &dyn Fn(&mut FileOptions)| -> u16 {
+            let app = h.state_mut();
+            app.open_file_options();
+            let o = app.spell.file_opts.as_mut().unwrap();
+            change(o);
+            app.spell.options.as_mut().unwrap().0 = o.flags.underline_questionable;
+            h.run_steps(2);
+            h.get_by_label("OK").click();
+            h.run_steps(2);
+            let d = h.state().doc.as_ref().unwrap();
+            fmstore::file_options::read_file_options(d.file.bytes())
+                .unwrap()
+                .unwrap()
+                .flags
+                .word()
+        };
+        assert_eq!(ok(&|_| {}), 0x8403, "A01");
+        // A04–A12: one change at a time.
+        type Change<'a> = (&'a str, u16, &'a dyn Fn(&mut Flags));
+        let steps: [Change; 9] = [
+            ("A04", 0x8443, &|f| f.switch_layout = true),
+            ("A05", 0x0443, &|f| f.default_fields = false),
+            ("A06", 0x0453, &|f| f.underline_questionable = false),
+            ("A07", 0x045B, &|f| f.smart_quotes = true),
+            ("A08", 0x045A, &|f| f.asian_line_breaking = false),
+            ("A09", 0x0458, &|f| f.roman_line_breaking = false),
+            ("A10", 0x045C, &|f| f.ime_overwrite = true),
+            ("A11", 0x005C, &|f| f.text_entry = TextEntry::File),
+            ("A12", 0x025C, &|f| f.text_entry = TextEntry::Ask),
+        ];
+        for (id, want, change) in steps {
+            assert_eq!(ok(&|o| change(&mut o.flags)), want, "{id}");
+        }
+        let a13 = ok(&|o| {
+            o.flags.switch_layout = false;
+            o.on_window_open = Some(7);
+        });
+        assert_eq!(a13, 0x021C, "A13");
+        let t = &h.state().doc.as_ref().unwrap().triggers;
+        assert_eq!(
+            t.file(fmp12::triggers::event::WINDOW_OPEN)
+                .map(|t| t.script),
+            Some(7)
+        );
     }
 }

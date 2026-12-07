@@ -675,6 +675,10 @@ mod tests {
     /// Words FileMaker's French UI spells like the English.
     const SAME: &[&str] = &[
         "Format",
+        // APP-03 §2.4: the cache intervals read the same.
+        "10 minutes",
+        "15 minutes",
+        "30 minutes",
         "Index",
         // VIS-61: FileMaker keeps the debugger's name in English.
         "Script Debugger",
