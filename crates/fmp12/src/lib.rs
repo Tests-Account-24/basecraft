@@ -238,6 +238,15 @@ impl File {
         Ok(f)
     }
 
+    /// [`File::replaced`] for an image with this file's schema (records or
+    /// their index entries left out): its [`schema::tables`] are carried as
+    /// [`File::with_records`] carries them, not read again.
+    pub fn same_schema(&self, bytes: Vec<u8>) -> Result<Self, Error> {
+        let mut f = self.with_records(bytes)?;
+        f.encryption = self.encryption.clone();
+        Ok(f)
+    }
+
     /// The bytes to write for a plain image saved from this file:
     /// encrypted again when this file was ([`ear::encrypt`]), else as is.
     pub fn to_disk(&self, plain: Vec<u8>) -> Result<Vec<u8>, Error> {
@@ -530,9 +539,12 @@ mod tests {
         ed.set_field(t, k, &spec).unwrap();
         let b = ed.finish().unwrap();
         let fresh = schema::tables(&File::from_bytes(b.clone()).unwrap()).unwrap();
-        let carried = a.with_records(b).unwrap();
+        let carried = a.with_records(b.clone()).unwrap();
         assert!(carried.tables.get().is_some(), "cache dropped");
         assert_eq!(schema::tables(&carried).unwrap(), fresh);
+        let same = a.same_schema(b).unwrap();
+        assert!(same.tables.get().is_some(), "cache dropped");
+        assert_eq!(schema::tables(&same).unwrap(), fresh);
         assert_eq!(fresh[0].fields[&k].indexing(), Indexing::None);
     }
 

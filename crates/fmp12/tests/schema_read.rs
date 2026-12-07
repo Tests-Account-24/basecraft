@@ -73,7 +73,13 @@ fn editor_reads_the_schema_as_the_file() {
         s3.validation.not_empty = true;
         ed.set_field(t, a, &s3).unwrap();
         assert_eq!(ed.field_spec(t, a).unwrap(), s3, "{name}");
+        // The editor's reading, kept between edits, is the edited file's.
+        let kept = ed.names().tables;
         let back = File::from_bytes(ed.finish().unwrap()).unwrap();
+        assert_eq!(kept, schema::tables(&back).unwrap(), "{name}: kept reading");
+        // An editor opened on a file already read starts from that reading.
+        let again = Editor::open(&back).unwrap();
+        assert_eq!(again.names().tables, kept, "{name}: seeded reading");
         let fc = fmstore::fields::read_fields(back.bytes(), t).unwrap();
         let x = &fc.fields[&a];
         assert_eq!(x.fb.as_deref(), Some(&[1, 1][..]), "{name}: FB");

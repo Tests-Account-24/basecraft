@@ -675,8 +675,44 @@ pub struct Editor {
     /// Index language of new fields (the file's language, `[2]` key 13).
     language: u32,
     seed: u64,
-    /// The last [`Editor::tables`]: the catalog entries and what they read.
-    read: std::cell::RefCell<Option<(Vec<Entry>, Vec<schema::Table>)>>,
+    /// The last [`Editor::tables`] and the entries it was read from.
+    read: std::cell::RefCell<Option<SchemaRead>>,
+}
+
+/// What [`Editor::tables`] read, and a fingerprint of the entries it
+/// read it from: the table catalog's and each base table's
+/// ([`Editor::fingerprints`]).
+struct SchemaRead {
+    catalog: Fingerprint,
+    parts: BTreeMap<u32, Fingerprint>,
+    tables: Vec<schema::Table>,
+}
+
+/// Entry count and the wrapping sum of their hashes: the same whatever
+/// their order in the editor.
+// ponytail: a 64-bit hash, not the entries themselves (cloning them took
+// most of an edit's time); two different catalogs read alike with odds of
+// 2^-64. Compare the entries if that ever matters.
+type Fingerprint = (usize, u64);
+
+/// Where an entry belongs for [`Editor::tables`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// `[3]` and `[3].[16]…`: the table catalog.
+    Catalog,
+    /// `[T]` and `[T].[3]…` of a base table.
+    Table(u32),
+}
+
+fn part_of(path: &[Vec<u8>]) -> Option<Part> {
+    let table = |a: &[u8]| path_int(a).filter(|t| *t >= 128).map(Part::Table);
+    match path {
+        [a] if a[..] == [3] => Some(Part::Catalog),
+        [a, b, ..] if a[..] == [3] => (b[..] == [16]).then_some(Part::Catalog),
+        [a] => table(a),
+        [a, b, ..] if b[..] == [3] => table(a),
+        _ => None,
+    }
 }
 
 const OCCURRENCES: [u32; 3] = [3, 17, 1];
@@ -685,13 +721,23 @@ const LAYOUTS: [u32; 2] = [4, 1];
 impl Editor {
     pub fn open(file: &File) -> Result<Editor, Error> {
         let language = schema::locale(file)?.language;
-        Ok(Editor {
+        let ed = Editor {
             header: file.bytes()[..crate::SECTOR].to_vec(),
             entries: write::entries_to_rewrite(file)?,
             language,
             seed: file.bytes().len() as u64,
             read: Default::default(),
-        })
+        };
+        // The file's own reading, when it has one, is the entries' reading.
+        if let Some(tables) = file.tables.get() {
+            let (catalog, parts) = ed.fingerprints();
+            *ed.read.borrow_mut() = Some(SchemaRead {
+                catalog,
+                parts,
+                tables: tables.clone(),
+            });
+        }
+        Ok(ed)
     }
 
     /// The edited file.
@@ -734,33 +780,67 @@ impl Editor {
         Ok((part, bytes))
     }
 
+    /// The fingerprints of the table catalog's entries and of each base
+    /// table's ([`part_of`]).
+    fn fingerprints(&self) -> (Fingerprint, BTreeMap<u32, Fingerprint>) {
+        use std::hash::{Hash, Hasher};
+        let mut catalog = (0, 0);
+        let mut parts: BTreeMap<u32, Fingerprint> = BTreeMap::new();
+        for e in &self.entries {
+            let fp = match part_of(&e.path) {
+                Some(Part::Catalog) => &mut catalog,
+                Some(Part::Table(t)) => parts.entry(t).or_default(),
+                None => continue,
+            };
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (&e.path, &e.item).hash(&mut h);
+            *fp = (fp.0 + 1, fp.1.wrapping_add(h.finish()));
+        }
+        (catalog, parts)
+    }
+
     /// The base tables and their fields as they are now, read by
     /// [`schema::tables`] (`fmstore`, SCH-01/02/03) on an image of the
-    /// table catalog `[3].[16]` and the field catalogs `[T].[3]`.
+    /// table catalog `[3].[16]` and the field catalogs `[T].[3]`. An edit
+    /// asks many times: a table whose entries did not change since the
+    /// last reading is not read again, nor any when the catalog did not
+    /// change either.
     fn tables(&self) -> Result<Vec<schema::Table>, Error> {
-        let (three, sixteen) = (path_elem(3), path_elem(16));
-        let inside = |p: &[Vec<u8>]| match p {
-            [a] => *a == three || path_int(a).is_some_and(|t| t >= 128),
-            [a, b, ..] if *a == three => *b == sixteen,
-            [a, b, ..] => *b == three && path_int(a).is_some_and(|t| t >= 128),
-            [] => false,
+        let (catalog, parts) = self.fingerprints();
+        // The catalog and the tables `want` accepts, read.
+        let read = |want: &dyn Fn(u32) -> bool| -> Result<Vec<schema::Table>, Error> {
+            let (_, bytes) = self.image(|p| match part_of(p) {
+                Some(Part::Catalog) => true,
+                Some(Part::Table(t)) => want(t),
+                None => false,
+            })?;
+            schema::tables(&File::from_bytes(bytes)?)
         };
-        let mut part: Vec<Entry> = self
-            .entries
-            .iter()
-            .filter(|e| inside(&e.path))
-            .cloned()
-            .collect();
-        write::sort(&mut part);
-        // The same catalogs read the same: an edit asks for them many times.
-        if let Some((was, t)) = &*self.read.borrow()
-            && *was == part
-        {
-            return Ok(t.clone());
+        let mut cache = self.read.borrow_mut();
+        match &mut *cache {
+            Some(c) if c.catalog == catalog => {
+                for t in c.tables.iter_mut() {
+                    if c.parts.get(&t.id) != parts.get(&t.id) {
+                        // The catalog lists it, so the reading has it.
+                        let id = t.id;
+                        if let Some(x) = read(&|x| x == id)?.into_iter().find(|x| x.id == id) {
+                            *t = x;
+                        }
+                    }
+                }
+                c.parts = parts;
+                Ok(c.tables.clone())
+            }
+            _ => {
+                let tables = read(&|_| true)?;
+                *cache = Some(SchemaRead {
+                    catalog,
+                    parts,
+                    tables: tables.clone(),
+                });
+                Ok(tables)
+            }
         }
-        let t = schema::tables(&File::from_bytes(write::build(&self.header, &part)?)?)?;
-        *self.read.borrow_mut() = Some((part, t.clone()));
-        Ok(t)
     }
 
     fn uuid(&mut self) -> Vec<u8> {
