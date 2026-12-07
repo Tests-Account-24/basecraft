@@ -129,11 +129,13 @@ impl Triggers {
             .find(|t| t.event == event && (t.modes == 0 || t.modes & mode_bit != 0))
     }
 
-    pub fn object(&self, layout: u32, object: u64, event: u16) -> Option<&Trigger> {
+    /// The object's trigger for `event` in a mode (SCR-04 §2.1: object
+    /// triggers have modes too, browse only by default).
+    pub fn object(&self, layout: u32, object: u64, event: u16, mode_bit: u32) -> Option<&Trigger> {
         self.objects
             .get(&(layout, object))?
             .iter()
-            .find(|t| t.event == event)
+            .find(|t| t.event == event && t.modes & mode_bit != 0)
     }
 
     pub fn file(&self, event: u16) -> Option<&Trigger> {

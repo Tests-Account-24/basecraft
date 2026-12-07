@@ -605,3 +605,56 @@ fn layouts_read_as_the_earlier_walker() {
     );
     assert!(n >= 3, "{n} files");
 }
+
+/// Layout mode's part, width, tab order and trigger edits are written by
+/// `fmstore` (LAY-01 §2.3 / §2.5, LAY-06 §2.3, SCR-04 §2.5) and read back.
+#[test]
+fn layout_edits_written_through_fmstore() {
+    use fmp12::triggers::Trigger;
+    let f = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/blank.fmp12")).unwrap();
+    let mut ls = fmp12::layouts::layouts(&f).unwrap();
+    let i = ls.iter().position(|l| l.is_layout()).unwrap();
+    let l = &mut ls[i];
+    let id = l.id;
+    l.width = 777.0;
+    let last = l.parts.len() - 1;
+    l.parts[last].height += 10.0;
+    l.parts[last].options = 2;
+    l.parts[last].every = 3;
+    l.triggers = vec![Trigger {
+        event: fmp12::triggers::event::LAYOUT_ENTER,
+        script: 1,
+        modes: fmp12::triggers::mode::BROWSE | fmp12::triggers::mode::FIND,
+        parameter: None,
+    }];
+    let want = l.clone();
+    let g = File::from_bytes(fmp12::save::save_layouts(&f, &ls).unwrap()).unwrap();
+    let back = fmp12::layouts::layouts(&g).unwrap();
+    let b = back.iter().find(|l| l.id == id).unwrap();
+    assert_eq!(b.width, 777.0);
+    assert_eq!(b.parts.len(), want.parts.len());
+    let (p, q) = (&b.parts[last], &want.parts[last]);
+    assert_eq!(
+        (p.kind, p.top, p.height, p.options, p.every),
+        (q.kind, q.top, q.height, 2, 3)
+    );
+    assert_eq!(b.triggers, want.triggers);
+    let store = fmstore::triggers::read_triggers(g.bytes()).unwrap();
+    let t = &store[&(id, None)];
+    assert_eq!((t[0].event, t[0].script, t[0].modes), (101, 1, 3));
+    // Removing it removes the node.
+    let mut again = back.clone();
+    again
+        .iter_mut()
+        .find(|l| l.id == id)
+        .unwrap()
+        .triggers
+        .clear();
+    let h = File::from_bytes(fmp12::save::save_layouts(&g, &again).unwrap()).unwrap();
+    assert!(
+        fmp12::layouts::layouts(&h)
+            .unwrap()
+            .iter()
+            .all(|l| l.triggers.is_empty())
+    );
+}

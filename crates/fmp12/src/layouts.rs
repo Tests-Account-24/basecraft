@@ -1706,68 +1706,64 @@ pub fn encode_objects(
     out.encode()
 }
 
-/// Part message (`[4].[5].[L].[3].[P]` key 2) with `new`'s top, height and
-/// style; an unchanged part keeps its exact bytes.
-pub fn patch_part(raw: &[u8], old: &Part, new: &Part) -> Vec<u8> {
-    let Some(mut m) = MsgBuf::parse(raw) else {
-        return raw.to_vec();
-    };
-    if old == new {
-        return raw.to_vec();
-    }
+/// Part `old`'s stored block (LAY-01 §2.3) with the fields `new` changes:
+/// type (1), options (2, 3), top (4), height (5), sort field (6), style
+/// (10, 🔸); the others kept.
+pub fn part_block(
+    mut b: fmstore::layouts::Block,
+    old: &Part,
+    new: &Part,
+) -> fmstore::layouts::Block {
+    use fmstore::layouts::Value;
     if old.kind != new.kind {
-        m.set(1, Field::Varint(new.kind));
-    }
-    if old.top != new.top {
-        m.set(4, Field::F64(new.top));
-    }
-    if old.height != new.height {
-        m.set(5, Field::F64(new.height));
-    }
-    if old.style_raw != new.style_raw {
-        m.set(10, Field::Bytes(new.style_raw.clone()));
+        b.set(1, Value::Int(new.kind));
     }
     if old.options != new.options {
-        m.set(2, Field::Varint(new.options));
+        b.set(2, Value::Int(new.options));
     }
     if old.every != new.every {
-        m.set(3, Field::Varint(new.every));
+        b.set(3, Value::Int(new.every));
+    }
+    if old.top != new.top {
+        b.set(4, Value::Float(new.top));
+    }
+    if old.height != new.height {
+        b.set(5, Value::Float(new.height));
     }
     if old.break_field != new.break_field {
-        match new.break_field {
-            Some((to, f)) => {
-                m.set(6, Field::Bytes(break_field_bytes(to, f)));
-                m.0.sort_by_key(|(f, _)| *f);
-            }
-            None => m.remove(6),
+        b.0.retain(|f| f.0 != 6);
+        if let Some((to, f)) = new.break_field {
+            b.set(6, Value::Bytes(break_field_bytes(to, f)));
         }
     }
-    m.encode()
+    if old.style_raw != new.style_raw {
+        b.set(10, Value::Bytes(new.style_raw.clone()));
+    }
+    b
 }
 
-/// Message of a new part, as FileMaker writes one: `{1 kind, 2 options,
-/// 3 n, 4 top, 5 height, [6 break field], 10 style, 11 alternate-row style}`.
-pub fn new_part(p: &Part) -> Vec<u8> {
-    let ty = part_style_type(p.kind);
+/// The block of a new part: LAY-01's fields 1–5 (`fmstore::layouts::Part::new`
+/// with its options), the sort field, then 🔸 BaseCraft's style fields as
+/// FileMaker writes them (10 = the style, 11 = the alternate-row style).
+pub fn new_part_block(p: &Part) -> fmstore::layouts::Block {
+    use fmstore::layouts::{Block, Value};
+    let ty = u64::from(part_style_type(p.kind));
+    let mut b = fmstore::layouts::Part::new(p.kind, p.top, p.height)
+        .with_options(p.options)
+        .with_every(p.every)
+        .block;
+    if let Some((to, f)) = p.break_field {
+        b.set(6, Value::Bytes(break_field_bytes(to, f)));
+    }
     let style = if p.style_raw.is_empty() {
-        MsgBuf(vec![(3, Field::Varint(ty as u64))]).encode()
+        Block(vec![(3, Value::Int(ty))]).encode()
     } else {
         p.style_raw.clone()
     };
+    b.set(10, Value::Bytes(style));
     let alt = if p.kind == part::BODY { 35 } else { ty };
-    let mut m = MsgBuf(vec![
-        (1, Field::Varint(p.kind)),
-        (2, Field::Varint(p.options)),
-        (3, Field::Varint(p.every)),
-        (4, Field::F64(p.top)),
-        (5, Field::F64(p.height)),
-    ]);
-    if let Some((to, f)) = p.break_field {
-        m.0.push((6, Field::Bytes(break_field_bytes(to, f))));
-    }
-    m.0.push((10, Field::Bytes(style)));
-    m.set_msg(11, &MsgBuf(vec![(3, Field::Varint(alt as u64))]));
-    m.encode()
+    b.set(11, Value::Bytes(Block(vec![(3, Value::Int(alt))]).encode()));
+    b
 }
 
 #[cfg(test)]
@@ -1789,7 +1785,7 @@ mod option_bit_tests {
     /// and a title header `0,0,0`, written and patched in fields 1–3.
     #[test]
     fn part_options_and_title_types() {
-        use super::{Msg, Part, new_part, part, patch_part};
+        use super::{Part, new_part_block, part, part_block};
         let body = Part {
             kind: part::BODY,
             options: 2,
@@ -1797,25 +1793,20 @@ mod option_bit_tests {
             height: 44.0,
             ..Default::default()
         };
-        let rb = new_part(&body);
-        let m = Msg::parse(&rb).unwrap_or_default();
-        assert_eq!(
-            (m.uint(1), m.uint(2), m.uint(3)),
-            (Some(4), Some(2), Some(5))
-        );
+        let b = new_part_block(&body);
+        assert_eq!((b.int(1), b.int(2), b.int(3)), (Some(4), Some(2), Some(5)));
         let title = Part {
             kind: part::TITLE_HEADER,
             ..Default::default()
         };
-        let raw = new_part(&title);
-        assert_eq!(Msg::parse(&raw).and_then(|m| m.uint(1)), Some(0));
+        let raw = new_part_block(&title);
+        assert_eq!(raw.int(1), Some(0));
         let footer = Part {
             kind: part::TITLE_FOOTER,
             options: 320,
             ..title.clone()
         };
-        let rf = patch_part(&raw, &title, &footer);
-        let m = Msg::parse(&rf).unwrap_or_default();
-        assert_eq!((m.uint(1), m.uint(2)), (Some(8), Some(320)));
+        let m = part_block(raw, &title, &footer);
+        assert_eq!((m.int(1), m.int(2)), (Some(8), Some(320)));
     }
 }

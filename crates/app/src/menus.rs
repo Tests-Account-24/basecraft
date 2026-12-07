@@ -1979,9 +1979,14 @@ impl App {
 
     /// Layout bar and View › Go to Layout: layout `i` (Browse, Find and
     /// Preview modes).
+    /// OnLayoutExit runs first, on the layout being left; a False result
+    /// keeps it (SCR-04 §2.3, §2.4).
     pub(crate) fn go_to_layout(&mut self, i: usize) {
         if i != self.layout && self.commit() {
-            self.fire(fmp12::triggers::event::LAYOUT_EXIT);
+            let t = self.layout_trigger(fmp12::triggers::event::LAYOUT_EXIT);
+            if !self.run_pre(t, Default::default()) {
+                return;
+            }
             self.layout = i;
             self.fire(fmp12::triggers::event::LAYOUT_ENTER);
             self.fire(fmp12::triggers::event::RECORD_LOAD);
