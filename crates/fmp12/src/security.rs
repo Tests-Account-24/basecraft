@@ -1,7 +1,8 @@
 //! Accounts (`[23].[1]`), privilege sets (`[23].[2]`) and extended
 //! privileges (`[23].[3]`): decoding, password checks, the integrity
 //! digests FileMaker checks when it opens a file, and writing
-//! (`docs/FORMAT.md` §15).
+//! (`docs/FORMAT.md` §15). Account records are written, verifiers made and
+//! their tags checked by `fmstore::accounts` (SEC-01 v1.1).
 //!
 //! Writing goes through [`save`], which takes a [`Session`]: the only way
 //! to get one is [`Security::login`] with the right password, and [`save`]
@@ -393,63 +394,6 @@ impl Default for Stamp {
 }
 
 impl Stamp {
-    /// The stored value: a byte counting the rest, the date
-    /// (`0x800000 | year << 10 | month << 6 | day`), then the seconds as a
-    /// number key: `80`, the count of integer digits, each digit + 1 as a
-    /// nibble (integer digits then six fraction digits, trailing zeros
-    /// dropped), a zero nibble when the count is odd.
-    pub fn encode(&self) -> Vec<u8> {
-        let d = 0x80_0000 | (self.year as u32) << 10 | (self.month as u32) << 6 | self.day as u32;
-        let int = if self.seconds == 0 {
-            String::new()
-        } else {
-            self.seconds.to_string()
-        };
-        let frac = format!("{:06}", self.micros);
-        let digits = format!("{int}{}", frac.trim_end_matches('0'));
-        let mut v = d.to_be_bytes()[1..].to_vec();
-        v.extend([0x80, int.len() as u8]);
-        let nib: Vec<u8> = digits.bytes().map(|c| c - b'0' + 1).collect();
-        for p in nib.chunks(2) {
-            v.push(p[0] << 4 | p.get(1).copied().unwrap_or(0));
-        }
-        let mut out = vec![v.len() as u8];
-        out.extend(v);
-        out
-    }
-
-    pub fn decode(b: &[u8]) -> Option<Stamp> {
-        let (n, v) = b.split_first()?;
-        let v = v.get(..*n as usize)?;
-        let d = u32::from_be_bytes([0, *v.first()?, *v.get(1)?, *v.get(2)?]) & 0x7F_FFFF;
-        if v.get(3) != Some(&0x80) {
-            return None;
-        }
-        let nint = *v.get(4)? as usize;
-        let mut digits = Vec::new();
-        for b in v.get(5..)? {
-            for x in [b >> 4, b & 15] {
-                if x == 0 {
-                    break;
-                }
-                digits.push(x - 1);
-            }
-        }
-        let num = |ds: &[u8]| ds.iter().fold(0u32, |a, x| a * 10 + *x as u32);
-        let frac = digits.get(nint.min(digits.len())..).unwrap_or(&[]);
-        let mut micros = num(frac.get(..frac.len().min(6)).unwrap_or(&[]));
-        for _ in frac.len()..6 {
-            micros *= 10;
-        }
-        Some(Stamp {
-            year: (d >> 10) as u16,
-            month: ((d >> 6) & 15) as u8,
-            day: (d & 63) as u8,
-            seconds: num(&digits[..nint.min(digits.len())]),
-            micros,
-        })
-    }
-
     /// Now, in UTC, to the second, keeping `flags` (microseconds).
     pub fn now(flags: u32) -> Stamp {
         let secs = web_time::SystemTime::now()
@@ -572,9 +516,10 @@ impl Account {
         }
     }
 
-    /// Sets a new password (new salt), stamped now, flags kept.
+    /// Sets a new password: a new salt and a verifier with its tail
+    /// (`fmstore::accounts::new_verifier`), stamped now, flags kept.
     pub fn set_password(&mut self, password: &str) {
-        self.password = password_data(password, &fresh_salt(self.id));
+        self.password = fmstore::accounts::new_verifier(&nfd(password));
         self.stamp = Stamp::now(self.stamp.micros);
     }
 
@@ -609,10 +554,8 @@ pub struct Security {
     /// File Options › "Log in using": account name and password (`[23].[1].[1]`
     /// keys 16 and 6); `None` when the option is off.
     pub auto_login: Option<(String, String)>,
-    /// `[2]` key 254, which the digests mix in.
+    /// `[2]` key 254, which the set digests mix in.
     internal_creation: [u8; 4],
-    /// `[23].[4].[1]` key 16, when the file version is above 10.
-    file_access_uuid: Option<Vec<u8>>,
 }
 
 // ---------------------------------------------------------------- passwords
@@ -631,24 +574,6 @@ pub fn password_hash(password: &str, salt: &[u8]) -> [u8; 20] {
     let mut out = [0; 20];
     out.copy_from_slice(&fmstore::accounts::password_hash(&nfd(password), salt));
     out
-}
-
-/// Key 06: version 1, salt, hash, then `hash[1] & 0x1f` check bytes, byte
-/// `31 + i` = byte `11 + i` XOR byte `1 + i` of the value being written.
-fn password_data(password: &str, salt: &[u8; 10]) -> Vec<u8> {
-    let mut v = vec![1];
-    v.extend(salt);
-    v.extend(password_hash(password, salt));
-    for i in 0..(v[12] & 0x1F) as usize {
-        v.push(v[11 + i] ^ v[1 + i]);
-    }
-    v
-}
-
-fn fresh_salt(seed: u32) -> [u8; 10] {
-    let mut s = [0; 10];
-    s.copy_from_slice(&fresh_uuid(seed as u64 ^ 0x5A17)[..10]);
-    s
 }
 
 // ---------------------------------------------------------------- login
@@ -1054,12 +979,6 @@ fn parse(entries: &[Entry]) -> Security {
         sec.internal_creation
             .copy_from_slice(&[v.as_slice(), &[0; 4]].concat()[..4]);
     }
-    let version = get(&file2, &[], 5).map_or(0, |v| v.iter().fold(0u32, |a, b| a << 8 | *b as u32));
-    if version > 10 {
-        sec.file_access_uuid = get(&header(entries, &[23, 4, 1]), &[], 16)
-            .filter(|u| u.len() == 16)
-            .cloned();
-    }
     let acc_head = header(entries, &[23, 1, 1]);
     let login = text_at(&acc_head, &[], 16);
     if !login.is_empty() {
@@ -1162,30 +1081,6 @@ fn md5(parts: &[&[u8]]) -> [u8; 16] {
 }
 
 impl Security {
-    /// Account key 04: MD5 of the file access catalog's UUID and `[2]`
-    /// key 254, the account's key, kind, name (UTF-16BE), the first 31
-    /// bytes of its password data, description, status and privilege set
-    /// key (each of the last two after a byte holding its length).
-    pub fn account_digest(&self, a: &Account) -> [u8; 16] {
-        let mut b = Vec::new();
-        if let Some(u) = &self.file_access_uuid {
-            b.extend(u);
-            b.extend(self.internal_creation);
-        }
-        b.extend(path_key(&path_elem(a.id)));
-        b.push(a.kind);
-        b.extend(utf16be(&a.raw_name));
-        b.extend(a.password.iter().take(31));
-        b.extend(utf16be(&a.description));
-        b.extend(path_key(&a.status().encode()).get(1..).unwrap_or(&[]));
-        b.extend(
-            path_key(&len_int(a.privilege_set as u64))
-                .get(1..)
-                .unwrap_or(&[]),
-        );
-        md5(&[&b])
-    }
-
     /// Privilege set key 04.
     pub fn set_digest(&self, s: &PrivilegeSet) -> [u8; 16] {
         let access = |b: &mut Vec<u8>, a: Option<RecordAccess>, limits: &[Option<Limit>; 4]| {
@@ -1255,10 +1150,16 @@ impl Security {
                 .get(&id)
                 .and_then(|m| get(m, &[], 4).cloned())
         };
-        for a in &sec.accounts {
-            if stored(1, a.id).as_deref() != Some(&sec.account_digest(a)[..]) {
-                bad.push(format!("account {} ({})", a.id, a.name));
+        // Accounts: SEC-01 v1.1 §2.7, `fmstore::accounts::check_tags`.
+        match fmstore::accounts::check_tags(file.bytes()) {
+            Ok(ids) => {
+                let all = fmstore::accounts::read_accounts(file.bytes())?;
+                for id in ids {
+                    let name = all.iter().find(|a| a.id == id).map(|a| localize(&a.name));
+                    bad.push(format!("account {id} ({})", name.unwrap_or_default()));
+                }
             }
+            Err(e) => bad.push(format!("accounts ({e})")),
         }
         for s in &sec.sets {
             if stored(2, s.id).as_deref() != Some(&sec.set_digest(s)[..]) {
@@ -1406,13 +1307,12 @@ fn validate(new: &Security, session: &Session) -> Result<(), SaveError> {
     Ok(())
 }
 
-/// Rebuilds `file` with the accounts, privilege sets and extended
-/// privileges of `new`, logged in as `session` (full access required).
-/// Changed and new members are rewritten with their digests (key 04),
-/// deleted ones removed with their index entries; untouched members keep
-/// their bytes. Password data comes from [`Account::new`] and
-/// [`Account::set_password`] only. (Old code kept until SEC-01 covers key
-/// 04 and the verifier tail.)
+/// Rebuilds `file` with the privilege sets and extended privileges of
+/// `new`, logged in as `session` (full access required): changed and new
+/// members are rewritten with their digests (key 04), deleted ones removed
+/// with their index entries; untouched members keep their bytes. The
+/// accounts are then written by `fmstore::accounts` ([`write_accounts`]);
+/// verifiers come from [`Account::new`] and [`Account::set_password`].
 pub fn save(file: &File, session: &Session, new: &Security) -> Result<Vec<u8>, SaveError> {
     let mut entries = write::entries_to_rewrite(file)?;
     let mut old = parse(&entries);
@@ -1420,64 +1320,6 @@ pub fn save(file: &File, session: &Session, new: &Security) -> Result<Vec<u8>, S
     authorize(&old, new, session)?;
     validate(new, session)?;
     let mut add: Vec<Entry> = Vec::new();
-
-    // Accounts.
-    let olds: BTreeMap<u32, &Account> = old.accounts.iter().map(|a| (a.id, a)).collect();
-    let ids: Vec<u32> = new.accounts.iter().map(|a| a.id).collect();
-    for o in &old.accounts {
-        if !ids.contains(&o.id) {
-            drop_member(&mut entries, 1, o.id);
-        }
-    }
-    let stamps = catalog_stamps(&entries, 1);
-    for a in &new.accounts {
-        let base = [23, 1, 5, a.id];
-        match olds.get(&a.id) {
-            Some(o) if **o == *a => continue,
-            Some(o) => {
-                drop_keys(&mut entries, &base, &[2, 3, 4, 6, 0x0A, 0x0B]);
-                if o.name != a.name && !a.is_guest() {
-                    drop_name(&mut entries, &base);
-                    add.extend(value_entries(&spelled(&base), 16, &a.name));
-                    rename_index(&mut entries, &mut add, 1, a.id, &a.name);
-                }
-            }
-            None => {
-                add.push(marker(&base));
-                add.extend(value_entries(&spelled(&base), 16, &a.name));
-                add.push(kv_entry(&base, 216, fresh_uuid(a.id as u64)));
-                add.extend(stamps.iter().map(|s| with_path(s, &base)));
-                add_index(&mut add, 1, a.id, &a.name);
-            }
-        }
-        let mut a = a.clone();
-        if a.is_guest() {
-            a.raw_name = GUEST_TEXT.to_string();
-        } else {
-            a.raw_name = a.name.clone();
-        }
-        if a.kind != 0 {
-            add.push(kv_entry(&base, 2, vec![a.kind]));
-        }
-        if !a.description.is_empty() {
-            add.extend(value_entries(&spelled(&base), 3, &a.description));
-        }
-        add.push(kv_entry(&base, 6, a.password.clone()));
-        add.push(kv_entry(&base, 0x0A, a.status().encode()));
-        add.push(kv_entry(&base, 0x0B, len_int(a.privilege_set as u64)));
-        // The digest of what is written (`new` with the stored name text).
-        let mut probe = new.clone();
-        probe.internal_creation = old.internal_creation;
-        probe.file_access_uuid = old.file_access_uuid.clone();
-        add.push(kv_entry(&base, 4, probe.account_digest(&a).to_vec()));
-    }
-    reindex(
-        &mut entries,
-        &mut add,
-        1,
-        &ids,
-        &old.accounts.iter().map(|a| a.id).collect::<Vec<_>>(),
-    );
 
     // Privilege sets.
     let olds: BTreeMap<u32, &PrivilegeSet> = old.sets.iter().map(|s| (s.id, s)).collect();
@@ -1614,7 +1456,76 @@ pub fn save(file: &File, session: &Session, new: &Security) -> Result<Vec<u8>, S
 
     entries.extend(add);
     write::sort(&mut entries);
-    Ok(write::build(&file.bytes()[..crate::SECTOR], &entries)?)
+    let mut out = write::build(&file.bytes()[..crate::SECTOR], &entries)?;
+    write_accounts(&mut out, &old, new, session)?;
+    Ok(out)
+}
+
+/// The accounts of `new` through `fmstore::accounts` (SEC-01 v1.1):
+/// deleted ones, then changed ones, then new ones, each record written
+/// with its verifier and tag `04`. What fmstore refuses (🔸 cases of
+/// SEC-01 §4) is a [`SaveError::Rule`].
+fn write_accounts(
+    out: &mut Vec<u8>,
+    old: &Security,
+    new: &Security,
+    session: &Session,
+) -> Result<(), SaveError> {
+    use fmstore::accounts::{self as store, AccountChange};
+    let who = fmstore::tables::Author {
+        user: crate::save::AUTHOR.user,
+        account: session.account_name(),
+    };
+    let e = |e: store::AccountError| SaveError::Rule(e.to_string());
+    let time = |s: &Stamp| store::SetTime {
+        year: s.year,
+        month: s.month,
+        day: s.day,
+        seconds: s.seconds,
+        micros: 0,
+    };
+    for o in &old.accounts {
+        if new.account(o.id).is_none() {
+            store::delete_account(out, o.id, who).map_err(e)?;
+        }
+    }
+    for a in &new.accounts {
+        let Some(o) = old.account(a.id) else {
+            continue;
+        };
+        if o == a {
+            continue;
+        }
+        let c = AccountChange {
+            name: (o.name != a.name && !a.is_guest()).then(|| a.name.clone()),
+            verifier: (o.password != a.password).then(|| a.password.clone()),
+            privilege_set: (o.privilege_set != a.privilege_set).then_some(a.privilege_set),
+            active: (o.active != a.active).then_some(a.active),
+            change_required: (o.must_change != a.must_change).then_some(a.must_change),
+            description: (o.description != a.description).then(|| a.description.clone()),
+        };
+        store::change_account(out, a.id, &c, time(&a.stamp), who).map_err(e)?;
+    }
+    for a in new.accounts.iter().filter(|a| old.account(a.id).is_none()) {
+        if a.kind != 0 {
+            return Err(SaveError::Rule(
+                "Only FileMaker accounts can be added.".into(),
+            ));
+        }
+        let now = time(&a.stamp);
+        let id = store::create_account(out, &a.name, &a.password, a.privilege_set, now, who)
+            .map_err(e)?;
+        let c = AccountChange {
+            active: (!a.active).then_some(false),
+            change_required: a.must_change.then_some(true),
+            description: (!a.description.is_empty()).then(|| a.description.clone()),
+            ..Default::default()
+        };
+        if c != AccountChange::default() {
+            store::change_account(out, id, &c, now, who).map_err(e)?;
+        }
+    }
+    Ok(())
 }
 
 /// Entries of a privilege set's managed keys.
@@ -1827,39 +1738,4 @@ pub fn limit(
         tokens: c.tokens,
         compiled: c.compiled,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stamps_round_trip() {
-        for hex in [
-            "089000418000635399",
-            "089f910380055217 30",
-            "079faad480043416",
-            "0a9faad4800434166353 99",
-            "0a9faad480043659373255",
-            "089faad380057834 10",
-        ] {
-            let b: Vec<u8> = (0..hex.replace(' ', "").len() / 2)
-                .map(|i| u8::from_str_radix(&hex.replace(' ', "")[2 * i..2 * i + 2], 16).unwrap())
-                .collect();
-            let s = Stamp::decode(&b).unwrap();
-            assert_eq!(s.encode(), b, "{hex} {s:?}");
-        }
-        let s = Stamp::decode(&[8, 0x90, 0, 0x41, 0x80, 0, 0x63, 0x53, 0x99]).unwrap();
-        assert_eq!(
-            (s.year, s.month, s.day, s.seconds, s.micros),
-            (1024, 1, 1, 0, 524_288)
-        );
-    }
-
-    #[test]
-    fn check_bytes() {
-        let v = password_data("test123", &[7; 10]);
-        assert_eq!(v.len(), 31 + (v[12] & 0x1F) as usize);
-        assert_eq!(&v[11..31], &password_hash("test123", &[7; 10]));
-    }
 }

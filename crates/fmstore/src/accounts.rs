@@ -1,4 +1,4 @@
-//! SEC-01 v1.0: accounts and authentication, **reading and checking only**.
+//! SEC-01 v1.1: accounts and authentication: reading, checking, writing.
 //!
 //! - [`read_accounts`]: the account records of catalogue `17/01` (§2.6):
 //!   name, verifier, password-set time and flags, privilege set,
@@ -11,9 +11,17 @@
 //! - [`sha1`] (cal01's), [`hmac_sha1`] (RFC 2104), [`pbkdf2_sha1`]
 //!   (RFC 8018).
 //!
-//! Out of scope by design: writing accounts. Key `04` (§2.7, the integrity
-//! tag) has no known formula, so FileMaker would refuse any account record
-//! written here: nothing in this module writes.
+//! - v1.1 writing: [`new_verifier`] (salt, hash, tail, §2.5),
+//!   [`verifier_valid`], [`tag`] (key `04`, §2.7), [`check_tags`], and
+//!   [`create_account`] / [`change_account`] / [`delete_account`], which
+//!   write `06`, `0A`, `0B`, `03`, then `04` last (§2.8).
+//!
+//! The writer refuses ([`AccountError::Unsupported`]) what §4 leaves 🔸:
+//! record keys ≥ 128 (and privilege sets ≥ 128), files whose `02/05` is
+//! ≤ 10 (no file seed), and keeping a verifier without a tail. `0A` and
+//! `0B` are always written, so their deduced defaults (§2.7 parts 7–8)
+//! serve [`check_tags`] only. Activating the guest keeps its verifier
+//! (FileMaker replaces it; with what, 🔸 §4).
 //!
 //! Limits:
 //! - [`nfd`] decomposes Latin-1 Supplement and Latin Extended-A
@@ -23,13 +31,25 @@
 //! - the guest name (`10/00`–`10/01`, 🔸) is read as a text node when it
 //!   decodes, else left empty.
 
-use crate::stream::{FileError, Key};
-use crate::tables::{Items, get, get_text, items_under, parse_key_number};
+use crate::stream::{EncodeError, FileError, Key};
+use crate::tables::{
+    Author, Items, TableError, add_entry, base, commit, get, get_text, id_value, items_under, join,
+    key_number, parse_key_number, remove_under, set_text, touch,
+};
+use crate::tree::{ItemKey, ItemKind};
+use crate::update::{Layout, UpdateError};
 
 /// The accounts catalogue `17/01` (§2.6).
 pub const CATALOGUE: [u8; 2] = [0x17, 0x01];
 /// `17/01/05/<n>`: account *n*.
 const ENTRIES: u8 = 0x05;
+const HEADER: u8 = 0x01;
+const NAME_INDEX: u8 = 0x01;
+const ORDER_INDEX: u8 = 0x03;
+const COUNT: u8 = 0x04;
+const EMPTY_LIST: u8 = 0x07;
+const KIND: u8 = 0x02;
+const TAG: u8 = 0x04;
 const DESCRIPTION: u8 = 0x03;
 const VERIFIER: u8 = 0x06;
 const SET_TIME: u8 = 0x0A;
@@ -111,6 +131,31 @@ impl SetTime {
             seconds: num(i).saturating_mul(10u32.pow(int.saturating_sub(i.len()) as u32)),
             micros: num(f) * 10u32.pow(6 - f.len() as u32),
         })
+    }
+
+    /// The stored form [`SetTime::decode`] reads: a length byte, the date
+    /// part, then REC-04's number key of the seconds and fraction.
+    pub fn encode(&self) -> Vec<u8> {
+        let d = 0x80_0000
+            + u32::from(self.year) * 1024
+            + u32::from(self.month) * 64
+            + u32::from(self.day);
+        let micros = u64::from(self.seconds) * 1_000_000 + u64::from(self.micros);
+        let n =
+            crate::index::number_key(&cal02::Decimal::from_digits(false, &micros.to_string(), -6));
+        let k = [&d.to_be_bytes()[1..], &n[..]].concat();
+        [vec![k.len() as u8], k].concat()
+    }
+
+    /// The guest's `0A` (§2.6): 1024-01-01 at 0 s, plus the flags.
+    pub fn guest(micros: u32) -> Self {
+        Self {
+            year: 1024,
+            month: 1,
+            day: 1,
+            seconds: 0,
+            micros,
+        }
     }
 }
 
@@ -300,6 +345,468 @@ pub fn check_change(
     if new != confirm {
         return Err(ChangeRefusal::Mismatch);
     }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- verifier (v1.1)
+
+/// The tail of a verifier whose first 31 bytes are `head` (§2.5): N =
+/// byte 12 AND `1F`; byte 31+i = byte 11+i XOR byte 1+i, in order (from
+/// i = 20 on, byte 11+i is a tail byte written before). `None` when
+/// `head` is shorter than 31 bytes.
+pub fn verifier_tail(head: &[u8]) -> Option<Vec<u8>> {
+    let mut v = head.get(..31)?.to_vec();
+    for i in 0..usize::from(v[12] & 0x1F) {
+        v.push(v[11 + i] ^ v[1 + i]);
+    }
+    Some(v.split_off(31))
+}
+
+/// §2.5: `01` first, at least 31 bytes, and beyond 31 exactly the tail.
+pub fn verifier_valid(v: &[u8]) -> bool {
+    v.first() == Some(&1)
+        && v.len() >= 31
+        && (v.len() == 31 || verifier_tail(v).is_some_and(|t| v[31..] == t[..]))
+}
+
+/// The verifier of `password` with `salt`: `01` + salt + hash + tail.
+pub fn make_verifier(password: &str, salt: &[u8; 10]) -> Vec<u8> {
+    let mut v = [&[1u8][..], salt, &password_hash(password, salt)].concat();
+    let tail = verifier_tail(&v).unwrap_or_default();
+    v.extend(tail);
+    v
+}
+
+/// [`make_verifier`] with a new random salt, from std's randomly keyed
+/// hasher (no clock: it would panic on wasm). ponytail: on targets without
+/// OS randomness the keys are fixed, so salts repeat across sessions; a
+/// CSPRNG when one is allowed as a dependency.
+pub fn new_verifier(password: &str) -> Vec<u8> {
+    use std::hash::{BuildHasher, Hasher};
+    let mut salt = [0u8; 10];
+    for (i, chunk) in salt.chunks_mut(8).enumerate() {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_usize(i);
+        chunk.copy_from_slice(&h.finish().to_be_bytes()[..chunk.len()]);
+    }
+    make_verifier(password, &salt)
+}
+
+// ---------------------------------------------------------------- tag `04` (v1.1)
+
+/// Why an account was not written. The file is then unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountError {
+    /// No account with this number.
+    NotFound(u32),
+    /// The name is empty.
+    EmptyName,
+    /// Another account has this name, ignoring case (§2.1).
+    Duplicate,
+    /// Not possible on the guest account (§2.1: no name, no password, no
+    /// change option; it cannot be deleted).
+    Guest,
+    /// A case the spec leaves 🔸 (§4): not written rather than guessed.
+    Unsupported(&'static str),
+    File(FileError),
+    Encode(EncodeError),
+    Update(UpdateError),
+}
+
+impl std::fmt::Display for AccountError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound(n) => write!(f, "no account {n}"),
+            Self::EmptyName => f.write_str("the account name is empty"),
+            Self::Duplicate => f.write_str(DUPLICATE),
+            Self::Guest => f.write_str("not possible on the guest account"),
+            Self::Unsupported(why) => write!(f, "accounts cannot be written: {why}"),
+            Self::File(e) => e.fmt(f),
+            Self::Encode(e) => e.fmt(f),
+            Self::Update(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for AccountError {}
+
+impl From<FileError> for AccountError {
+    fn from(e: FileError) -> Self {
+        Self::File(e)
+    }
+}
+impl From<EncodeError> for AccountError {
+    fn from(e: EncodeError) -> Self {
+        Self::Encode(e)
+    }
+}
+impl From<UpdateError> for AccountError {
+    fn from(e: UpdateError) -> Self {
+        Self::Update(e)
+    }
+}
+impl From<TableError> for AccountError {
+    fn from(e: TableError) -> Self {
+        match e {
+            TableError::File(e) => Self::File(e),
+            TableError::Encode(e) => Self::Encode(e),
+            TableError::Update(e) => Self::Update(e),
+            TableError::NotFound(n) => Self::NotFound(n),
+            TableError::Name(_) | TableError::NoId => Self::Unsupported("no account number left"),
+        }
+    }
+}
+
+/// §2.1: a duplicate name.
+pub const DUPLICATE: &str = "Ce nom est déjà utilisé. Veuillez indiquer un nom unique.";
+
+/// The guest's name for the tag (§2.7 part 4): `[`, U+E002, `]`.
+const GUEST_NAME: [u8; 6] = [0x00, 0x5B, 0xE0, 0x02, 0x00, 0x5D];
+/// §2.7 parts 7–8 when the key is absent (deduced 🔸).
+const NO_SET_TIME: [u8; 7] = [0x06, 0x05, 0x90, 0x00, 0x41, 0x80, 0x00];
+const NO_PRIVILEGE_SET: [u8; 3] = [0x02, 0x01, 0x00];
+
+/// The stored values of one account record that key `04` covers.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TagParts<'a> {
+    /// *n* of `17/01/05/<n>`.
+    pub id: u32,
+    /// Key `02`, absent = 0.
+    pub kind: u8,
+    /// Key `10` (ignored for the guest).
+    pub name: &'a str,
+    /// Key `06`.
+    pub verifier: &'a [u8],
+    /// Key `03`, empty when absent.
+    pub description: &'a str,
+    /// Key `0A` and key `0B`, as stored.
+    pub set_time: Option<&'a [u8]>,
+    pub privilege_set: Option<&'a [u8]>,
+}
+
+fn utf16be(s: &str) -> Vec<u8> {
+    s.encode_utf16().flat_map(u16::to_be_bytes).collect()
+}
+
+fn with_length(v: &[u8]) -> Result<Vec<u8>, AccountError> {
+    let n = u8::try_from(v.len()).map_err(|_| AccountError::Unsupported("value too long"))?;
+    Ok([&[n][..], v].concat())
+}
+
+/// The MD5 input of key `04` (§2.7): `seed` (empty when the file has none),
+/// `02 01 n`, the type, the name, the valid verifier's first 31 bytes, the
+/// description, then `0A` and `0B` each after a length byte.
+pub fn tag_input(seed: &[u8], p: &TagParts<'_>) -> Result<Vec<u8>, AccountError> {
+    let n = u8::try_from(p.id)
+        .ok()
+        .filter(|&n| n < 0x80)
+        .ok_or(AccountError::Unsupported("record key ≥ 128 (§4)"))?;
+    let mut d = seed.to_vec();
+    d.extend([0x02, 0x01, n, p.kind]);
+    if p.id == GUEST {
+        d.extend(GUEST_NAME);
+    } else {
+        d.extend(utf16be(p.name));
+    }
+    if verifier_valid(p.verifier) {
+        d.extend(&p.verifier[..31]);
+    }
+    d.extend(utf16be(p.description));
+    match p.set_time {
+        Some(v) => d.extend(with_length(v)?),
+        None => d.extend(NO_SET_TIME),
+    }
+    match p.privilege_set {
+        Some(v) => d.extend(with_length(v)?),
+        None => d.extend(NO_PRIVILEGE_SET),
+    }
+    Ok(d)
+}
+
+/// Key `04`: MD5 (fmstore's) of [`tag_input`].
+pub fn tag(seed: &[u8], p: &TagParts<'_>) -> Result<[u8; 16], AccountError> {
+    Ok(crate::containers::md5(&tag_input(seed, p)?))
+}
+
+/// The file seed (§2.7 part 1): `17/04/01` › `10` then `02` › `FE`, when
+/// `02/05` (2 bytes, big-endian) is above 10; `None` when it is not (or
+/// absent). Missing seed keys in a file that needs them are an error.
+pub fn file_seed(file: &[u8]) -> Result<Option<Vec<u8>>, AccountError> {
+    let m = items_under(file, &[vec![0x02]])?;
+    let version = get(&m, vec![vec![0x02], vec![0x05]])
+        .and_then(|v| Some(u16::from_be_bytes(v.as_slice().try_into().ok()?)));
+    if version.is_none_or(|v| v <= 10) {
+        return Ok(None);
+    }
+    let fe = get(&m, vec![vec![0x02], vec![0xFE]]).cloned();
+    let s = items_under(file, &[vec![0x17], vec![0x04], vec![0x01]])?;
+    let ten = get(&s, vec![vec![0x17], vec![0x04], vec![0x01], vec![0x10]]).cloned();
+    match (ten, fe) {
+        (Some(a), Some(b)) => Ok(Some([a, b].concat())),
+        _ => Err(AccountError::Unsupported("the file seed keys are missing")),
+    }
+}
+
+fn entry(id: u32) -> Result<Vec<Key>, AccountError> {
+    let k = key_number(id).ok_or(AccountError::NotFound(id))?;
+    Ok(vec![
+        vec![CATALOGUE[0]],
+        vec![CATALOGUE[1]],
+        vec![ENTRIES],
+        k,
+    ])
+}
+
+/// The tag of record `at` (account `id`) as it stands in `m`.
+fn record_tag(m: &Items, at: &[Key], id: u32, seed: &[u8]) -> Result<[u8; 16], AccountError> {
+    let value = |k: u8| get(m, join(at, &[&[k]]));
+    let name = get_text(m, &join(at, &[&[NAME]])).unwrap_or_default();
+    let description = get_text(m, &join(at, &[&[DESCRIPTION]])).unwrap_or_default();
+    tag(
+        seed,
+        &TagParts {
+            id,
+            kind: value(KIND).and_then(|v| v.first().copied()).unwrap_or(0),
+            name: &name,
+            verifier: value(VERIFIER).map_or(&[][..], |v| v.as_slice()),
+            description: &description,
+            set_time: value(SET_TIME).map(|v| v.as_slice()),
+            privilege_set: value(PRIVILEGE_SET).map(|v| v.as_slice()),
+        },
+    )
+}
+
+/// §2.7 for a reader: the accounts whose stored `04` differs from the
+/// recomputed tag (FileMaker would refuse the file). A record key ≥ 128
+/// is an error (🔸).
+pub fn check_tags(file: &[u8]) -> Result<Vec<u32>, AccountError> {
+    let seed = file_seed(file)?.unwrap_or_default();
+    let m = items_under(file, &base(&CATALOGUE))?;
+    let mut bad = vec![];
+    for a in accounts_in(&m) {
+        let at = entry(a.id)?;
+        let stored = get(&m, join(&at, &[&[TAG]]));
+        if stored.map(|v| v.as_slice()) != Some(&record_tag(&m, &at, a.id, &seed)?[..]) {
+            bad.push(a.id);
+        }
+    }
+    Ok(bad)
+}
+
+// ---------------------------------------------------------------- writing (v1.1)
+
+/// What [`change_account`] changes; `None` keeps the stored value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AccountChange {
+    pub name: Option<String>,
+    /// A new verifier ([`new_verifier`]), with its tail; `0A` set to now.
+    pub verifier: Option<Vec<u8>>,
+    pub privilege_set: Option<u32>,
+    pub active: Option<bool>,
+    pub change_required: Option<bool>,
+    pub description: Option<String>,
+}
+
+/// The writer's seed: refused when the file has none (🔸 §4).
+fn write_seed(file: &[u8]) -> Result<Vec<u8>, AccountError> {
+    file_seed(file)?.ok_or(AccountError::Unsupported(
+        "file without a seed (02/05 ≤ 10, §4)",
+    ))
+}
+
+fn set_value(m: &mut Items, at: &[Key], k: u8, v: Vec<u8>) {
+    m.insert(ItemKey::value(join(at, &[&[k]])), v);
+}
+
+fn privilege_value(set: u32) -> Result<Vec<u8>, AccountError> {
+    u8::try_from(set)
+        .ok()
+        .filter(|&n| n < 0x80)
+        .map(|n| vec![1, n])
+        .ok_or(AccountError::Unsupported("privilege set ≥ 128 (§4)"))
+}
+
+fn check_name(m: &Items, name: &str, except: u32) -> Result<(), AccountError> {
+    if name.is_empty() {
+        return Err(AccountError::EmptyName);
+    }
+    let n = name.to_lowercase();
+    if accounts_in(m)
+        .iter()
+        .any(|a| a.id != except && !a.is_guest() && a.name.to_lowercase() == n)
+    {
+        return Err(AccountError::Duplicate);
+    }
+    Ok(())
+}
+
+/// `04` last (§2.8), then the one write.
+fn finish(
+    file: &mut Vec<u8>,
+    before: &Items,
+    mut m: Items,
+    at: &[Key],
+    id: u32,
+    seed: &[u8],
+) -> Result<(), AccountError> {
+    let t = record_tag(&m, at, id, seed)?;
+    set_value(&mut m, at, TAG, t.to_vec());
+    commit(file, before, &m, Layout::default())?;
+    Ok(())
+}
+
+/// Whether `v` is valid and has its whole tail (31 + N bytes; N may be 0).
+fn has_tail(v: &[u8]) -> bool {
+    verifier_valid(v) && verifier_tail(v).is_some_and(|t| v.len() == 31 + t.len())
+}
+
+/// The verifier the writer accepts: valid and with its tail (§2.5).
+fn check_verifier_form(v: &[u8]) -> Result<Vec<u8>, AccountError> {
+    if has_tail(v) {
+        Ok(v.to_vec())
+    } else {
+        Err(AccountError::Unsupported(
+            "an invalid verifier or one without a tail (§4)",
+        ))
+    }
+}
+
+/// *+ Nouveau* with a name, verifier ([`new_verifier`]) and privilege set
+/// (§2.1): a FileMaker account, active, no change required, no
+/// description; `0A` is `now`. Returns its number.
+pub fn create_account(
+    file: &mut Vec<u8>,
+    name: &str,
+    verifier: &[u8],
+    privilege_set: u32,
+    now: SetTime,
+    who: Author<'_>,
+) -> Result<u32, AccountError> {
+    let seed = write_seed(file)?;
+    let cat = base(&CATALOGUE);
+    let before = items_under(file, &cat)?;
+    let mut m = before.clone();
+    check_name(&m, name, 0)?;
+    let set = privilege_value(privilege_set)?;
+    let verifier = check_verifier_form(verifier)?;
+    let (id, at) = add_entry(&mut m, &cat, GUEST, name, None, who)?;
+    if id >= 0x80 {
+        return Err(AccountError::Unsupported("record key ≥ 128 (§4)"));
+    }
+    set_value(
+        &mut m,
+        &join(&cat, &[&[HEADER], &[EMPTY_LIST]]),
+        id as u8,
+        vec![],
+    );
+    set_value(&mut m, &at, VERIFIER, verifier);
+    set_value(&mut m, &at, SET_TIME, SetTime { micros: 0, ..now }.encode());
+    set_value(&mut m, &at, PRIVILEGE_SET, set);
+    finish(file, &before, m, &at, id, &seed)?;
+    Ok(id)
+}
+
+/// Changes account `id` (§2.1, §2.4): `0A` keeps its time unless the
+/// password changes (then `now`), and carries the flags; the record's
+/// `FC…` are touched and `04` recomputed.
+pub fn change_account(
+    file: &mut Vec<u8>,
+    id: u32,
+    change: &AccountChange,
+    now: SetTime,
+    who: Author<'_>,
+) -> Result<(), AccountError> {
+    let seed = write_seed(file)?;
+    let cat = base(&CATALOGUE);
+    let before = items_under(file, &cat)?;
+    let mut m = before.clone();
+    let old = accounts_in(&m)
+        .into_iter()
+        .find(|a| a.id == id)
+        .ok_or(AccountError::NotFound(id))?;
+    let at = entry(id)?;
+    let guest = old.is_guest();
+    if guest
+        && (change.name.is_some() || change.verifier.is_some() || change.change_required.is_some())
+    {
+        return Err(AccountError::Guest);
+    }
+    if let Some(name) = change.name.as_deref().filter(|n| *n != old.name) {
+        check_name(&m, name, id)?;
+        crate::tables::rename_entry(&mut m, &cat, id, &old.name, name, who)?;
+    }
+    if let Some(v) = &change.verifier {
+        set_value(&mut m, &at, VERIFIER, check_verifier_form(v)?);
+    } else if old.verifier.len() == 31 && !has_tail(&old.verifier) {
+        return Err(AccountError::Unsupported("a verifier without a tail (§4)"));
+    }
+    if let Some(s) = change.privilege_set {
+        set_value(&mut m, &at, PRIVILEGE_SET, privilege_value(s)?);
+    }
+    if let Some(d) = &change.description {
+        set_text(&mut m, &join(&at, &[&[DESCRIPTION]]), d)?;
+    }
+    let mut micros = old.set_time.map_or(0, |t| t.micros);
+    for (on, bit) in [
+        (change.active.map(|a| !a), INACTIVE),
+        (change.change_required, CHANGE_REQUIRED),
+    ] {
+        match on {
+            Some(true) => micros |= bit,
+            Some(false) => micros &= !bit,
+            None => {}
+        }
+    }
+    let time = match old.set_time {
+        _ if change.verifier.is_some() => Some(SetTime { micros, ..now }),
+        Some(t) => (t.micros != micros).then_some(SetTime { micros, ..t }),
+        None if guest => Some(SetTime::guest(micros)),
+        None => Some(SetTime { micros, ..now }),
+    };
+    if let Some(t) = time {
+        set_value(&mut m, &at, SET_TIME, t.encode());
+    }
+    touch(&mut m, &at, who)?;
+    finish(file, &before, m, &at, id, &seed)
+}
+
+/// Deletes account `id` (not the guest): its record, its index entries,
+/// `07/<n>`, the count − 1; the header's `FC…` touched.
+pub fn delete_account(file: &mut Vec<u8>, id: u32, who: Author<'_>) -> Result<(), AccountError> {
+    if id == GUEST {
+        return Err(AccountError::Guest);
+    }
+    let cat = base(&CATALOGUE);
+    let before = items_under(file, &cat)?;
+    let mut m = before.clone();
+    if !accounts_in(&m).iter().any(|a| a.id == id) {
+        return Err(AccountError::NotFound(id));
+    }
+    let at = entry(id)?;
+    let idv = id_value(id).ok_or(AccountError::NotFound(id))?;
+    let h = join(&cat, &[&[HEADER]]);
+    for k in [NAME_INDEX, ORDER_INDEX] {
+        let ix = join(&h, &[&[k]]);
+        m.retain(|i, v| {
+            !(i.kind == ItemKind::Value
+                && i.full.len() == ix.len() + 1
+                && i.full.starts_with(&ix)
+                && *v == idv)
+        });
+    }
+    remove_under(&mut m, &at);
+    remove_under(&mut m, &join(&h, &[&[EMPTY_LIST][..], &at[3][..]]));
+    let count = get(&m, join(&h, &[&[COUNT]]))
+        .and_then(|v| Some(u32::from_be_bytes(v.as_slice().try_into().ok()?)))
+        .unwrap_or(1);
+    set_value(
+        &mut m,
+        &h,
+        COUNT,
+        count.saturating_sub(1).to_be_bytes().to_vec(),
+    );
+    touch(&mut m, &h, who)?;
+    commit(file, &before, &m, Layout::default())?;
     Ok(())
 }
 
