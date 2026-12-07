@@ -90,7 +90,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from black-box specifications. 127 of 131 milestones are
-specified, and 119 are already integrated (fully or in part) into the engine.
+specified, and 122 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -151,7 +151,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-16 Aggregate functions | ✅ v1.0 | ✅ `cal01` | 🟡 Sum, Count, Average, StDev…, List, Last on cal01; Min/Max calc's |
 | CAL-18 JSON functions | ✅ v1.3 | ✅ `cal01` | ✅ `calc` |
 | SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Omit Multiple's count, stored sort orders and find requests, Modify Last Find (`foundsteps`); Replace Field Contents' serials (`fieldsteps`); where insert steps write (`editsteps`) |
-| LAY-01 Layouts and parts | ✅ v1.2 | ✅ `fmstore` | — |
+| LAY-01 Layouts and parts | ✅ v1.2 | ✅ `fmstore` | 🟡 reading (catalogue order, entries, property block, theme, parts) through `fmstore`; parts and width written by `fmstore` (catalogue edits, menu set and print settings still `fmp12`) |
 | SCR-11 Navigation steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Go to Record's destination (`foundsteps`); Go to Layout, Portal Row, Object and Related Record rules (`navsteps`) |
 | REC-04 Number and date index keys | ✅ v1.0 | ✅ `fmstore` | 🟡 record saves (fr-FR keys) |
 | REC-08 Containers | ✅ v1.4 | ✅ `fmstore` | 🟡 record values (hex ids), new streams (PNG, JPEG, GIF, `DPI_`), key 04 MD5 and dedupe, renamed files, GetAsText of open storage, base folder from catalogue 38, `D8` on new entries, by-reference lines, GetContainerAttribute storage types |
@@ -223,14 +223,14 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | SEC-04 Secure container storage | ✅ v1.0 | ✅ `fmstore::containers`: U01, U03, U05 vectors, the repo's secure fixtures (plain and at rest), insert / share / read / release round trip | ✅ secure files found at their SEC-04 path from key `04`, encrypted and decrypted through `fmstore::containers`; the old MD5 folder scan (`secure_files`) and fmp12's AES code are deleted |
 | SEC-06 File access protection (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
 | REC-05 On-disk indexes | ✅ v1.2 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key; multi-line texts keyed once per line by fmstore) |
-| SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |
+| SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | 🟡 read and written by `fmstore`; modes checked for object triggers, OnLayoutExit before leaving (cancellable); the firing itself is still the app's and the script engine's |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
 | IO-01 Text import and export | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: `engine` tab, CSV and merge export and import (not character sets or step options) |
 | SCR-12 / 19 Editing and spelling steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Set Selection's range, Cut, Copy, Clear and Paste on the selection (`editsteps`), Undo/Redo's action |
 | CAL-40 Custom function evaluation | ✅ v1.0 | ✅ `cal01` | ✅ custom functions on cal01's evaluator through `calc`; parse cache |
 | CAL-30 Session and account Get functions | ✅ v1.1 | ✅ `cal01`: G01–G07, G10–G12, G14, G15, G19, G20 | ✅ `engine`, `script`, `calc` through `cal01`'s rules: the name as typed, `[Guest]`, account types, English standard set names, sorted keywords, [Full Access] inside full-access scripts but not their sub-scripts, days left by 24-hour periods (-1 without expiry), empty session id and group, PersistentID from the machine's SMBIOS UUID; 212 for the guest by name |
 | CAL-31 / 35 / 39 Get functions | ✅ v1.2 | ✅ `cal01` | 🟡 partial: `calc` through `cal01` with the machine's values (clock, folders, system, free disk space, cache file numbered per file opening); FileLocaleElements is cal01's; FileName/Path/Size only in scripts and the Data Viewer |
-| LAY-02 Layout objects | ✅ v1.5 | ✅ `fmstore` | — |
+| LAY-02 Layout objects | ✅ v1.5 | ✅ `fmstore` | 🟡 reading (object block, stacking order, records, texts, names, calculations, tab order) through `fmstore`; tab order written by `fmstore` (moving, resizing, deleting and new objects still `fmp12`'s writer) |
 
 The specs found 3 bugs in the old date code, and integration found cases the
 specs had missed. These were sent back to the analyst, without the expected

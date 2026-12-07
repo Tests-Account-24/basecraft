@@ -2903,7 +2903,7 @@ impl script::Host for AppHost<'_> {
             script::Mode::Preview => fmp12::triggers::mode::PREVIEW,
         };
         let found = match object {
-            Some(o) => t.object(l, o, ev),
+            Some(o) => t.object(l, o, ev, bit),
             None if ev >= 200 => t.file(ev),
             None => t.layout(l, ev, bit),
         };

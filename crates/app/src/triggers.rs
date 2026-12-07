@@ -24,19 +24,27 @@ impl App {
     pub(crate) fn layout_trigger(&self, ev: u16) -> Option<Trigger> {
         let d = self.doc.as_ref()?;
         let l = d.layouts.get(self.layout)?;
-        let bit = match self.mode() {
+        d.triggers.layout(l.id, ev, self.mode_bit()?).cloned()
+    }
+
+    /// The trigger mode bit of the current mode (SCR-04 §2.5); `None` in
+    /// Layout mode, where nothing fires.
+    fn mode_bit(&self) -> Option<u32> {
+        Some(match self.mode() {
             Mode::Find => fmp12::triggers::mode::FIND,
             Mode::Preview => fmp12::triggers::mode::PREVIEW,
             Mode::Browse => fmp12::triggers::mode::BROWSE,
             Mode::Layout => return None,
-        };
-        d.triggers.layout(l.id, ev, bit).cloned()
+        })
     }
 
+    /// The trigger of `object` for `ev` in the current mode.
     pub(crate) fn object_trigger(&self, object: u64, ev: u16) -> Option<Trigger> {
         let d = self.doc.as_ref()?;
         let l = d.layouts.get(self.layout)?;
-        d.triggers.object(l.id, object, ev).cloned()
+        d.triggers
+            .object(l.id, object, ev, self.mode_bit()?)
+            .cloned()
     }
 
     /// Queues the file's trigger for `ev` (File Options).

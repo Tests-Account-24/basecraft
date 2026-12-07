@@ -1030,6 +1030,14 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
     let mut buttons: Vec<(u32, &LayoutObject)> = Vec::new();
     // Layouts given another theme (LAY-04).
     let mut themes: Vec<(u32, u32)> = Vec::new();
+    // Written by `fmstore` once the rest is built: widths (LAY-01 §2.5),
+    // parts (§2.3), tab orders (LAY-06 §2.3) and triggers (SCR-04 §2.5).
+    let mut widths: Vec<(u32, f64)> = Vec::new();
+    let mut part_sets: Vec<(u32, Vec<fmstore::layouts::Part>)> = Vec::new();
+    let mut tab_sets: Vec<(u32, Vec<u32>)> = Vec::new();
+    let mut trigger_sets: Vec<(u32, Option<u32>, &[crate::triggers::Trigger])> = Vec::new();
+    let store_parts =
+        fmstore::layouts::read_layouts(file.bytes()).map_err(|e| Error::Layout(e.to_string()))?;
     for new in layouts {
         let Some(old) = old_all.iter().find(|l| l.id == new.id) else {
             continue;
@@ -1040,18 +1048,6 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
         let l = new.id;
         let lp = [4, 5, l];
         let own_blob = object_blob(&entries, l);
-        // Tab order [L].[21] as stored: key 128 + n → the n-th object.
-        let tab_path = [4, 5, l, 21];
-        let old_tabs: Vec<u64> = {
-            let mut v: Vec<(u32, u64)> = entries
-                .iter()
-                .filter(|e| ipath(e).as_deref() == Some(&tab_path))
-                .filter_map(entry_kv)
-                .filter_map(|(k, d)| Some((k, index_ref(&d)? as u64)))
-                .collect();
-            v.sort_unstable();
-            v.into_iter().map(|(_, id)| id).collect()
-        };
         // Prototype: same kind and type, preferably on this layout.
         let proto_of = |o: &LayoutObject| -> Option<(u32, u64, Vec<u8>)> {
             let ty = crate::theme::ObjectStyle::parse(&o.style_raw).object_type;
@@ -1332,9 +1328,9 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             });
         }
 
-        // Tab order: the object's node key 7 = `00 n`.
-        // The layout's tab order (as edited), then new fields, web viewers,
-        // slide controls and button bars, as FileMaker adds them.
+        // Tab order (`fmstore::layouts::set_tab_order`, below): the
+        // layout's (as edited), then new fields, web viewers, slide
+        // controls and button bars, as FileMaker adds them.
         let mut tabs: Vec<u64> = new
             .tab_order
             .iter()
@@ -1349,113 +1345,46 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
                 tabs.push(n.id);
             }
         }
-        if tabs != old_tabs {
-            entries.retain(|e| {
-                let p = ipath(e);
-                let in_tabs = p.as_deref() == Some(&tab_path) && e.item != [0x80];
-                let tab_key = p.as_ref().is_some_and(|p| {
-                    p.len() == 5 && p[..4] == [4, 5, l, 5] && old_tabs.contains(&(p[4] as u64))
-                }) && entry_kv(e).is_some_and(|x| x.0 == 7);
-                !in_tabs && !tab_key
-            });
-            if !entries
-                .iter()
-                .any(|e| ipath(e).as_deref() == Some(&tab_path) && e.item == [0x80])
-            {
-                add.push(marker(&tab_path));
-            }
-            for (i, id) in tabs.iter().enumerate() {
-                add.push(kv_entry(&tab_path, 129 + i as u32, object_ref(*id)));
-                add.push(kv_entry(
-                    &node(*id),
-                    7,
-                    (i as u16 + 1).to_be_bytes().to_vec(),
-                ));
-            }
+        if tabs != old.tab_order {
+            tab_sets.push((l, tabs.iter().map(|&i| i as u32).collect()));
         }
 
-        // Parts: patched in place, or the whole `[L].[3]` rewritten when
-        // parts were added, removed or reordered. Each part lists the
-        // top-level objects whose top lies in it (key 7).
-        let lists: Vec<Vec<u8>> = new
+        // Parts (`fmstore::layouts::set_parts`, below). Each part lists
+        // the top-level objects whose top lies in it (🔸 BaseCraft's rule:
+        // LAY-02 §2.6 leaves a portal's objects out). A part kept (same
+        // node and type) keeps its block, the fields changed set on it.
+        let olds_store = store_parts
+            .get(&l)
+            .and_then(|e| e.parts.clone())
+            .unwrap_or_default();
+        let parts: Vec<fmstore::layouts::Part> = new
             .parts
             .iter()
             .map(|p| {
-                let mut ids: Vec<u64> = new
+                let mut ids: Vec<u32> = new
                     .objects
                     .iter()
                     .filter(|o| o.parent.is_none())
                     .filter(|o| o.bounds.top >= p.top && o.bounds.top < p.top + p.height)
-                    .map(|o| o.id)
+                    .map(|o| o.id as u32)
                     .collect();
                 ids.sort_unstable();
-                let mut v = (ids.len() as u32).to_be_bytes().to_vec();
-                for id in ids {
-                    let r = [vec![1], path_elem(id as u32)].concat();
-                    v.push(r.len() as u8);
-                    v.extend(r);
-                }
-                v
-            })
-            .collect();
-        let same_parts = old.parts.len() == new.parts.len()
-            && old
-                .parts
-                .iter()
-                .zip(&new.parts)
-                .all(|(a, b)| (a.id, a.kind) == (b.id, b.kind));
-        let raw_parts: BTreeMap<u32, Vec<u8>> = entries
-            .iter()
-            .filter_map(|e| match (ipath(e).as_deref(), entry_kv(e)) {
-                (Some([4, 5, x, 3, p]), Some((2, d))) if *x == l => Some((*p, d)),
-                _ => None,
-            })
-            .collect();
-        let part_msg = |n: &crate::layouts::Part| -> Vec<u8> {
-            match (
-                raw_parts.get(&n.id),
-                old.parts
+                let kept = old
+                    .parts
                     .iter()
-                    .find(|o| (o.id, o.kind) == (n.id, n.kind) && n.id != 0),
-            ) {
-                (Some(raw), Some(o)) => ly::patch_part(raw, o, n),
-                _ => ly::new_part(n),
-            }
-        };
-        if same_parts {
-            for e in entries.iter_mut() {
-                let ip = ipath(e);
-                let (Some([4, 5, x, 3, p]), Some((k, d))) = (ip.as_deref(), entry_kv(e)) else {
-                    continue;
-                };
-                let Some(i) = new.parts.iter().position(|n| n.id == *p) else {
-                    continue;
-                };
-                if *x != l {
-                    continue;
+                    .find(|o| (o.id, o.kind) == (p.id, p.kind) && p.id != 0)
+                    .zip(olds_store.get((p.id as usize).wrapping_sub(1)));
+                fmstore::layouts::Part {
+                    block: match kept {
+                        Some((o, s)) => ly::part_block(s.block.clone(), o, p),
+                        None => ly::new_part_block(p),
+                    },
+                    objects: ids,
                 }
-                let out = match k {
-                    2 => part_msg(&new.parts[i]),
-                    7 => lists[i].clone(),
-                    _ => continue,
-                };
-                if out != d {
-                    e.item = write::encode(&Item::Kv { key: k, data: out });
-                }
-            }
-        } else {
-            entries.retain(|e| {
-                !matches!(ipath(e).as_deref(), Some([4, 5, x, 3, ..]) if *x == l)
-                    || e.path.len() == 4 && e.item == [0x80]
-            });
-            let pp = [4, 5, l, 3];
-            add.push(kv_entry(&pp, 0, len_int(new.parts.len() as u64)));
-            for (i, n) in new.parts.iter().enumerate() {
-                let p = [4, 5, l, 3, i as u32 + 1];
-                add.push(marker(&p));
-                add.push(kv_entry(&p, 2, part_msg(n)));
-                add.push(kv_entry(&p, 7, lists[i].clone()));
-            }
+            })
+            .collect();
+        if parts != olds_store {
+            part_sets.push((l, parts));
         }
 
         // Header (key 2 of the layout and of its catalog entry): table
@@ -1483,10 +1412,7 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             }
             let any = old.table_occurrence != new.table_occurrence
                 || old.menu_set != new.menu_set
-                || header
-                    && (old.width != new.width
-                        || old.columns != new.columns
-                        || old.margins != new.margins);
+                || header && (old.columns != new.columns || old.margins != new.margins);
             if key != 2 || !any {
                 continue;
             }
@@ -1499,9 +1425,6 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             }
             if old.menu_set != new.menu_set {
                 m.set(3, Varint(new.menu_set));
-            }
-            if header && old.width != new.width {
-                m.set(8, F64(new.width));
             }
             if header && old.columns != new.columns {
                 m.set(11, Varint(new.columns));
@@ -1537,13 +1460,17 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
                 add.push(kv_entry(&p, key, v.to_be_bytes().to_vec()));
             }
         }
+        if old.width != new.width {
+            widths.push((l, new.width));
+        }
         if old.triggers != new.triggers {
-            write_triggers(&mut entries, &mut add, &lp, &new.triggers, Some(l));
+            trigger_count(&mut entries, &mut add, l, new.triggers.len());
+            trigger_sets.push((l, None, &new.triggers));
         }
         for n in &new.objects {
             let before = olds.get(&n.id).map_or(&[][..], |o| o.triggers.as_slice());
             if before != n.triggers.as_slice() {
-                write_triggers(&mut entries, &mut add, &node(n.id), &n.triggers, None);
+                trigger_sets.push((l, Some(n.id as u32), &n.triggers));
             }
         }
         if old.name != new.name {
@@ -1585,10 +1512,24 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
     for (l, n) in buttons {
         write_button_icon(&mut out, l, n)?;
     }
+    let storage = fmstore::update::Layout::default;
+    let err = |e: fmstore::scripts::ScriptError| Error::Layout(e.to_string());
     for (l, t) in themes {
-        let storage = fmstore::update::Layout::default();
-        fmstore::layouts::set_layout_theme(&mut out, l, t, AUTHOR, storage)
-            .map_err(|e| Error::Layout(e.to_string()))?;
+        fmstore::layouts::set_layout_theme(&mut out, l, t, AUTHOR, storage()).map_err(err)?;
+    }
+    for (l, w) in widths {
+        fmstore::layouts::set_layout_width(&mut out, l, w, AUTHOR, storage()).map_err(err)?;
+    }
+    for (l, parts) in part_sets {
+        fmstore::layouts::set_parts(&mut out, l, &parts, AUTHOR, storage()).map_err(err)?;
+    }
+    for (l, ids) in tab_sets {
+        fmstore::layouts::set_tab_order(&mut out, l, &ids, AUTHOR, storage()).map_err(err)?;
+    }
+    for (l, object, ts) in trigger_sets {
+        let ts: Vec<fmstore::triggers::Trigger> = ts.iter().map(store_trigger).collect();
+        fmstore::triggers::set_triggers(&mut out, l, object, &ts, AUTHOR, storage())
+            .map_err(err)?;
     }
     Ok(out)
 }
@@ -1668,67 +1609,36 @@ fn write_chart(
     .map_err(|e| Error::Layout(e.to_string()))
 }
 
-/// Rewrites the script triggers of a layout (`owner` = `[4].[5].[L]`) or
-/// a layout object (`[4].[5].[L].[5].[obj]`): node `.[48]` key 4 = u16
-/// count, `.[48].[5].[128 + event]` (spelled `00 e`) key 1 = the record,
-/// `.[49]` = its parameter (keys 4, 5, 6 as for other calculations). The
-/// node goes when there are no triggers left. For a layout, `catalog`
-/// also sets the count FileMaker keeps in its catalog entry
+/// A trigger as `fmstore::triggers` writes it (SCR-04 §2.5): its parameter
+/// with its compiled form.
+fn store_trigger(t: &crate::triggers::Trigger) -> fmstore::triggers::Trigger {
+    let param = t.parameter.as_ref().map(|p| fmstore::scripts::Calc {
+        source: p.0.clone(),
+        exec: crate::calc::compiled(&p.0).unwrap_or_else(|_| p.0.clone()),
+    });
+    fmstore::triggers::Trigger {
+        modes: t.modes as u8,
+        ..fmstore::triggers::Trigger::new(t.event, t.script, param)
+    }
+}
+
+/// The count of a layout's triggers FileMaker keeps in its catalog entry
 /// (`[4].[1].[7].[L]` key 48, u32; object triggers are not counted there).
-fn write_triggers(
-    entries: &mut Vec<Entry>,
-    add: &mut Vec<Entry>,
-    owner: &[u32],
-    ts: &[crate::triggers::Trigger],
-    catalog: Option<u32>,
-) {
-    let n = owner.len();
-    entries.retain(|e| !ipath(e).is_some_and(|p| p.len() > n && p[..n] == *owner && p[n] == 48));
-    if let Some(l) = catalog {
-        let count = (ts.len() as u32).to_be_bytes().to_vec();
-        let mut listed = false;
-        for e in entries.iter_mut() {
-            if ipath(e).as_deref() == Some(&[4, 1, 7, l]) && entry_kv(e).is_some_and(|x| x.0 == 48)
-            {
-                listed = true;
-                e.item = write::encode(&Item::Kv {
-                    key: 48,
-                    data: count.clone(),
-                });
-            }
-        }
-        if !listed && !ts.is_empty() {
-            add.push(kv_entry(&[4, 1, 7, l], 48, count));
-        }
-    }
-    if ts.is_empty() {
-        return;
-    }
-    let node: Vec<u32> = owner.iter().copied().chain([48]).collect();
-    add.push(marker(&node));
-    add.push(kv_entry(&node, 4, (ts.len() as u16).to_be_bytes().to_vec()));
-    let list: Vec<u32> = node.iter().copied().chain([5]).collect();
-    add.push(marker(&list));
-    for t in ts {
-        // `00 e`, as FileMaker spells it (`[48].[5].[229]` = `00 65`).
-        let mut path = spelled(&list);
-        path.push(vec![(t.event >> 8) as u8 & 0x7F, t.event as u8]);
-        add.push(Entry {
-            path: path.clone(),
-            item: vec![0x80],
-        });
-        add.push(kv(path.clone(), 1, crate::triggers::encode_record(t)));
-        if let Some(p) = &t.parameter {
-            path.push(vec![49]);
-            let compiled = crate::calc::compiled(&p.0).unwrap_or_else(|_| p.0.clone());
-            add.push(Entry {
-                path: path.clone(),
-                item: vec![0x80],
+/// 🔸 Not in SCR-04 (LAY-01 §2.1 saw `30` = `00000000`): BaseCraft's own.
+fn trigger_count(entries: &mut [Entry], add: &mut Vec<Entry>, l: u32, n: usize) {
+    let count = (n as u32).to_be_bytes().to_vec();
+    let mut listed = false;
+    for e in entries.iter_mut() {
+        if ipath(e).as_deref() == Some(&[4, 1, 7, l]) && entry_kv(e).is_some_and(|x| x.0 == 48) {
+            listed = true;
+            e.item = write::encode(&Item::Kv {
+                key: 48,
+                data: count.clone(),
             });
-            add.push(kv(path.clone(), 4, vec![1, 0]));
-            add.push(kv(path.clone(), 5, p.0.clone()));
-            add.push(kv(path, 6, compiled));
         }
+    }
+    if !listed && n > 0 {
+        add.push(kv_entry(&[4, 1, 7, l], 48, count));
     }
 }
 
