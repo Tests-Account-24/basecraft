@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use crate::path_int;
 use crate::{Chunk, Error, File, int_path, store_id, text};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -507,17 +506,6 @@ pub fn value_key(raw: &[u8], table: &Table) -> Option<u32> {
     }
 }
 
-/// [`value_key`] of a record item whose 2-byte key the reader gave as the
-/// integer `key`: the top bit telling a field ≥ 128 (`81 02`) from a
-/// repetition (`01 02`) is lost, so a repetition of a repeating field wins.
-fn int_value_key(key: u32, table: &Table) -> Option<u32> {
-    if key < 0x80 {
-        return value_key(&[key as u8], table);
-    }
-    let v = key - 0x80;
-    let (hi, lo) = ((v >> 8) as u8 & 0x7F, v as u8);
-    value_key(&[hi, lo], table).or_else(|| value_key(&[hi | 0x80, lo], table))
-}
 /// The base tables and their fields, read by `fmstore`: the catalog
 /// `[3].[16]` (SCH-01) and each table's field catalog `[T].[3]` (SCH-02:
 /// name, definition, comment, next serial). The keys `fmstore` does not
@@ -595,153 +583,125 @@ fn read_tables(file: &File) -> Result<Vec<Table>, Error> {
 }
 
 /// Stored values of a table's records, as text (FileMaker stores numbers,
-/// dates, times and timestamps as text too, FORMAT.md §13). Keys of a
-/// record that are not fields of the table (e.g. 252, a modification
-/// count) are left out.
+/// dates, times and timestamps as text too, STO-04), read by
+/// `fmstore::records` (REC-01 §2.7). Keys of a record that are not values
+/// of the table's fields (`FC`, the modification count) are left out.
 pub fn records(file: &File, table: &Table) -> Result<Records, Error> {
-    Ok(raw_values(file, table)?
+    Ok(records_counted(file, table)?
         .into_iter()
-        .map(|(r, vals)| (r, vals.into_iter().map(|(f, b)| (f, text(&b))).collect()))
+        .map(|(r, (values, _))| (r, values))
         .collect())
 }
 
-/// [`records`] for record `id` alone, `None` when the file has no such
-/// record: reads only the leaves that hold it (`fmstore::tree::scan_under`).
-pub fn record(file: &File, table: &Table, id: u32) -> Result<Option<BTreeMap<u32, String>>, Error> {
-    use crate::save::path_elem;
-    let rec = [path_elem(table.id), vec![5], path_elem(id)];
-    let items =
-        fmstore::tree::scan_under(file.bytes(), &rec).map_err(|e| Error::Index(e.into()))?;
-    if items.is_empty() {
-        return Ok(None);
-    }
-    // A key as the reader's chunks give it: an integer up to 2 bytes.
-    let int = |k: &[u8]| match k {
-        [x] => Some(u32::from(*x)),
-        [_, _] => path_int(k),
-        _ => None,
+/// A record's values ([`Records`]) and its `Get ( RecordModificationCount )`.
+pub type Counted = (BTreeMap<u32, String>, u32);
+
+/// [`records`] with each record's `Get ( RecordModificationCount )`.
+pub fn records_counted(file: &File, table: &Table) -> Result<BTreeMap<u32, Counted>, Error> {
+    use fmstore::records::{group_records, scan_records};
+    type Read = Vec<(u32, Counted)>;
+    let read = |items: Vec<fmstore::tree::Item>| -> Read {
+        group_records(items)
+            .into_iter()
+            // A key number, as REC-01 stores ids. Kept from `fmp12`,
+            // outside REC-01: ids from 16 512 that BaseCraft spelled as
+            // 2-byte path integers (`C0 xx`) before writing key numbers.
+            .filter_map(|(k, rec)| {
+                let n = mod_count(&rec);
+                Some((crate::save::key_int(&k)?, (values_of(rec, table), n)))
+            })
+            .collect()
     };
-    let mut raw: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
-    for (k, v) in items {
-        if k.kind != fmstore::tree::ItemKind::Value {
-            continue;
+    let mut items = scan_records(file.bytes(), table.id)?;
+    // Large tables are read on every core: the items are cut between
+    // records (each part then holds whole records).
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    if cores < 2 || items.len() < 20_000 {
+        return Ok(read(items).into_iter().rev().collect());
+    }
+    let mut parts = Vec::new();
+    let len = items.len();
+    for k in (1..cores).rev() {
+        let mut at = (len * k / cores).min(items.len());
+        let rec = |i: usize| items[i].0.full.get(2);
+        while at > 0 && at < items.len() && rec(at) == rec(at - 1) {
+            at += 1;
         }
-        match &k.full[rec.len()..] {
-            [key] if key.len() == 3 => {
-                if let Some(f) = value_key(key, table) {
-                    raw.insert(f, v);
-                }
+        parts.push(items.split_off(at));
+    }
+    parts.push(items);
+    let mut out = BTreeMap::new();
+    std::thread::scope(|s| {
+        let runs: Vec<_> = parts.into_iter().map(|p| s.spawn(|| read(p))).collect();
+        for r in runs {
+            let part = r.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+            out.extend(part.into_iter().rev());
+        }
+    });
+    Ok(out)
+}
+
+/// [`records`] for record `id` alone, `None` when the file has no such
+/// record: reads only the leaves that hold it.
+pub fn record(file: &File, table: &Table, id: u32) -> Result<Option<BTreeMap<u32, String>>, Error> {
+    Ok(
+        fmstore::records::read_record_of(file.bytes(), table.id, id)?
+            .map(|rec| values_of(rec, table)),
+    )
+}
+
+/// `Get ( RecordModificationCount )` of the records modified since they
+/// were created (`FC`), by record id.
+pub fn modification_counts(file: &File, table: &Table) -> Result<BTreeMap<u32, u32>, Error> {
+    Ok(records_counted(file, table)?
+        .into_iter()
+        .filter(|(_, (_, n))| *n > 0)
+        .map(|(r, (_, n))| (r, n))
+        .collect())
+}
+
+/// `FC` read by `fmstore::records::mod_count` (`01` + 1 byte). Kept from
+/// `fmp12`: a longer length-prefixed count (`02 01 2C` = 300), which
+/// BaseCraft writes past 255 and REC-01 does not give.
+fn mod_count(rec: &fmstore::record::Record) -> u32 {
+    fmstore::records::mod_count(rec).map_or_else(
+        |_| {
+            rec.other
+                .get(&vec![vec![fmstore::record::MOD_COUNT_KEY]])
+                .and_then(|v| crate::save::read_len_int(v))
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0)
+        },
+        u32::from,
+    )
+}
+
+/// The values of `rec` that are values of `table`'s fields, by
+/// [`rep_key`]: a field the table has, a repetition it allows.
+fn values_of(rec: fmstore::record::Record, table: &Table) -> BTreeMap<u32, String> {
+    let mut out = BTreeMap::new();
+    for (f, reps) in rec.fields {
+        let Some(def) = table.fields.get(&u32::from(f)) else {
+            continue;
+        };
+        for (r, text) in reps {
+            // (`fmstore` reads repetitions 2 and up of fields below 128.)
+            if r == 1 || def.max_repetitions() >= r {
+                out.insert(rep_key(f.into(), r.into()), text);
             }
-            [key] if !v.is_empty() => {
-                if let Some(f) = int(key).and_then(|k| int_value_key(k, table)) {
-                    raw.insert(f, v);
-                }
-            }
-            // Long value: chunks 1…n (FORMAT.md §13).
-            [f, key] => {
-                if let (Some(f), Some(n @ 1..)) = (value_key(f, table), int(key)) {
-                    let e = raw.entry(f).or_default();
-                    if n == 1 {
-                        e.clear();
-                    }
-                    e.extend_from_slice(&v);
-                }
-            }
-            _ => {}
         }
     }
-    Ok(Some(raw.into_iter().map(|(f, b)| (f, text(&b))).collect()))
-}
-
-/// Record key 252 of table `table`'s records, by record id: the number of
-/// committed modifications, a length-prefixed big-endian integer (`01 03`
-/// = 3). Records without it have never been modified (FORMAT.md §13).
-pub fn modification_counts(file: &File, table: u32) -> Result<BTreeMap<u32, u32>, Error> {
-    let mut counts = BTreeMap::new();
-    file.walk_where(
-        |a, b| a == table && b == Some(5),
-        |path, c| {
-            // (A table occurrence element `D0 hi lo` is 3 bytes long.)
-            let ([tp, _, _], Chunk::Kv { key: 252, data }) = (path, c) else {
-                return;
-            };
-            if tp.len() > 2 {
-                return;
-            }
-            if let (Some([t, 5, _]), Some(r), Some((n, digits))) = (
-                int_path(path).as_deref(),
-                crate::save::key_int(path[2]),
-                data.split_first(),
-            ) && *t == table
-                && digits.len() == *n as usize
-                && digits.len() <= 4
-            {
-                counts.insert(r, digits.iter().fold(0u32, |a, b| a << 8 | *b as u32));
-            }
-        },
-    )?;
-    Ok(counts)
-}
-
-/// Raw values under `[T].[5].[R]`, by record id. (Global values, `[T].[8]`,
-/// are read by `fmstore::records::read_globals`, REC-02.)
-fn raw_values(file: &File, table: &Table) -> Result<BTreeMap<u32, BTreeMap<u32, Vec<u8>>>, Error> {
-    let t = table.id;
-    let mut raw: BTreeMap<u32, BTreeMap<u32, Vec<u8>>> = BTreeMap::new();
-    let want = 5;
-    file.walk_where(
-        |a, b| a == t && b == Some(want),
-        |path, c| {
-            let [tp, sub, rest @ ..] = path else {
-                return;
-            };
-            // (A table occurrence element `D0 hi lo` is 3 bytes long.)
-            if tp.len() > 2 || path_int(tp) != Some(t) || path_int(sub) != Some(want) {
-                return;
-            }
-            let (r, rest) = match rest {
-                [rec, rest @ ..] => match crate::save::key_int(rec) {
-                    Some(r) => (r, rest),
-                    None => return,
-                },
-                _ => return,
-            };
-            match (rest, c) {
-                ([], Chunk::Kv { key, data }) => {
-                    if let Some(k) = int_value_key(*key, table) {
-                        raw.entry(r).or_default().insert(k, data.to_vec());
-                    }
-                }
-                // Repetitions of fields ≥ 128: 3-byte keys (ops 10–17).
-                ([], Chunk::Data(d)) if d.len() >= 3 => {
-                    if let Some(k) = value_key(&d[..3], table) {
-                        raw.entry(r).or_default().insert(k, d[3..].to_vec());
-                    }
-                }
-                ([], Chunk::KvLong { key, data }) if key.len() == 3 => {
-                    if let Some(k) = value_key(key, table) {
-                        raw.entry(r).or_default().insert(k, data.to_vec());
-                    }
-                }
-                ([], Chunk::Marker) => {
-                    raw.entry(r).or_default();
-                }
-                // Long value: chunks 1…n, concatenated before decoding (a
-                // chunk may end inside an SCSU sequence).
-                ([f], Chunk::Kv { key, data }) if *key >= 1 => {
-                    if let Some(k) = value_key(f, table) {
-                        let e = raw.entry(r).or_default().entry(k).or_default();
-                        if *key == 1 {
-                            e.clear();
-                        }
-                        e.extend_from_slice(data);
-                    }
-                }
-                _ => {}
-            }
-        },
-    )?;
-    Ok(raw)
+    // Kept from `fmp12` (STO-04 conflict): a repetition of a field from
+    // 128 on, key `80 03 03`, which `fmstore::record` leaves raw.
+    for (k, v) in &rec.other {
+        if let [key] = k.as_slice()
+            && key.len() == 3
+            && let Some(f) = value_key(key, table)
+        {
+            out.insert(f, text(v));
+        }
+    }
+    out
 }
 
 /// Order of day, month and year in the file's date format.

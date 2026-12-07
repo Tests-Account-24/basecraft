@@ -470,13 +470,12 @@ impl Database {
             let records: Vec<Record> = if skip {
                 Vec::new()
             } else {
-                let counts = fmp12::schema::modification_counts(file, t.id)?;
-                fmp12::schema::records(file, t)?
+                fmp12::schema::records_counted(file, t)?
                     .into_iter()
-                    .map(|(id, values)| Record {
+                    .map(|(id, (values, modifications))| Record {
                         id,
                         values,
-                        modifications: counts.get(&id).copied().unwrap_or(0),
+                        modifications,
                         // FileMaker stores the results in the record.
                         calc_basis: Some(FROM_FILE),
                     })
@@ -1489,68 +1488,18 @@ impl Database {
 
     /// Like [`Database::value_list_values`]; a list of related values only
     /// takes the records related to `record` (occurrence, record index),
-    /// none without it.
+    /// none without it. SCH-06's `ValueListItems`
+    /// (`fmstore::valuelists::items_of`) over the records in memory.
     pub fn value_list_values_from(&self, id: u32, record: Option<(u32, usize)>) -> Vec<String> {
-        use fmp12::valuelists::Source;
-        let Some(vl) = self.value_lists.iter().find(|v| v.id == id) else {
+        let view = ValueListView { db: self, record };
+        let lists = fmstore::valuelists::ValueListFile::value_lists(&view);
+        let Some(l) = lists.get(&id) else {
             return Vec::new();
         };
-        match &vl.source {
-            Source::Custom(text) => text
-                .split('\r')
-                .filter(|v| !v.is_empty())
-                .map(str::to_string)
-                .collect(),
-            Source::Field {
-                to,
-                field,
-                second,
-                sort_by_second,
-                related_from,
-                ..
-            } => {
-                let Some(t) = self.table_of(*to) else {
-                    return Vec::new();
-                };
-                let records: Vec<usize> = match (related_from, record) {
-                    (None, _) => (0..t.records.len()).collect(),
-                    (Some(from), Some((rto, r))) if *from == rto => self.related(rto, r, *to),
-                    _ => Vec::new(),
-                };
-                // ponytail: the second field is read from the same record
-                // (FileMaker allows it on a related occurrence).
-                let by = second
-                    .filter(|_| *sort_by_second)
-                    .map_or(*field, |(_, f)| f);
-                // SCH-06 §4: grouped and ordered by the sort field's index
-                // key (a text field's collation key in its index
-                // language, case and accents ignored), the first created
-                // record of each group kept.
-                let lang = find::text_language(self, t.id, by);
-                let key = |r: usize| {
-                    let v = self.value(t.id, r, by);
-                    match lang {
-                        Some(l) => Ok(calc::collate::primary(l, &v.to_text())),
-                        None => Err(v),
-                    }
-                };
-                let order = |a: &Result<Vec<u8>, Value>, b: &Result<Vec<u8>, Value>| match (a, b) {
-                    (Ok(x), Ok(y)) => x.cmp(y),
-                    (Err(x), Err(y)) => calc::eval::compare(x, y),
-                    (Ok(_), Err(_)) => std::cmp::Ordering::Greater,
-                    (Err(_), Ok(_)) => std::cmp::Ordering::Less,
-                };
-                let mut v: Vec<(Result<Vec<u8>, Value>, String)> = records
-                    .iter()
-                    .map(|&r| (key(r), self.value(t.id, r, *field).to_text()))
-                    .filter(|(_, s)| !s.is_empty())
-                    .collect();
-                v.sort_by(|a, b| order(&a.0, &b.0));
-                v.dedup_by(|b, a| order(&a.0, &b.0).is_eq());
-                v.into_iter().map(|(_, s)| s).collect()
-            }
-            Source::Unknown(_) => Vec::new(),
-        }
+        let mut items = fmstore::valuelists::items_of(&view, l, 0);
+        // Kept from BaseCraft: empty lines of a custom list are not offered.
+        items.retain(|v| !v.is_empty());
+        items
     }
 
     /// What fields showing value list `id` display for their stored values
@@ -3248,6 +3197,115 @@ pub struct Invalid {
 pub enum Order {
     Ascending,
     Descending,
+}
+
+/// The database as SCH-06's `ValueListItems` reads a file
+/// (`fmstore::valuelists::ValueListFile`): occurrences and fields by the
+/// engine's ids, records by index in creation order, the related records
+/// of `record` (occurrence, record index).
+struct ValueListView<'a> {
+    db: &'a Database,
+    record: Option<(u32, usize)>,
+}
+
+impl fmstore::valuelists::ValueListFile for ValueListView<'_> {
+    fn value_lists(&self) -> BTreeMap<u32, fmstore::valuelists::ValueList> {
+        use fmp12::valuelists::Source;
+        use fmstore::valuelists::{
+            BY_SECOND, CUSTOM, FieldRef, RELATED, SECOND_ONLY, ValueList, VlDef,
+        };
+        let r = |(to, f): (u32, u32)| FieldRef::new(to, f);
+        self.db
+            .value_lists
+            .iter()
+            .filter_map(|v| {
+                let (def, values) = match &v.source {
+                    Source::Custom(text) => (
+                        VlDef::new(CUSTOM),
+                        text.split('\r').map(String::from).collect(),
+                    ),
+                    // The options as `fmp12::valuelists` reads them (byte 1
+                    // or 2, SCH-06 conflict); the ids are the engine's.
+                    Source::Field {
+                        to,
+                        field,
+                        second,
+                        second_only,
+                        sort_by_second,
+                        related_from,
+                    } => (
+                        VlDef {
+                            options: related_from.map_or(0, |_| RELATED)
+                                | if *sort_by_second { BY_SECOND } else { 0 }
+                                | if *second_only { SECOND_ONLY } else { 0 },
+                            second: second.map(r).unwrap_or_default(),
+                            related_from: related_from.unwrap_or(0),
+                            resort: VlDef::parse(&v.raw).and_then(|d| d.resort),
+                            ..VlDef::field(r((*to, *field)))
+                        },
+                        Vec::new(),
+                    ),
+                    Source::Unknown(_) => return None,
+                };
+                let list = ValueList {
+                    id: v.id,
+                    name: v.name.clone(),
+                    def: Some(def),
+                    values,
+                    uid: None,
+                    meta: Default::default(),
+                };
+                Some((v.id, list))
+            })
+            .collect()
+    }
+
+    fn field(
+        &self,
+        occurrence: u32,
+        field: u32,
+    ) -> Option<(fmstore::fields::DataType, fmstore::index::Lang)> {
+        let f = self.db.table_of(occurrence)?.field(field)?;
+        let d = f.def.definition();
+        let lang = d.options().index_lang().lang();
+        Some((
+            d.data_type()?,
+            lang.unwrap_or(fmstore::index::Lang::Default),
+        ))
+    }
+
+    fn records(&self, occurrence: u32) -> Vec<fmstore::valuelists::RecordId> {
+        let n = self.db.table_of(occurrence).map_or(0, |t| t.records.len());
+        (0..n as u64).collect()
+    }
+
+    fn value(&self, occurrence: u32, record: fmstore::valuelists::RecordId, field: u32) -> String {
+        let Some(t) = self.db.table_of(occurrence) else {
+            return String::new();
+        };
+        self.db.value(t.id, record as usize, field).to_text()
+    }
+
+    fn related(&self, from: u32, occurrence: u32) -> Vec<fmstore::valuelists::RecordId> {
+        match self.record {
+            Some((to, r)) if to == from => self
+                .db
+                .related(to, r, occurrence)
+                .into_iter()
+                .map(|r| r as u64)
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Numbers as `Value::to_text` writes them (the running locale's
+    /// decimal), dates month first (`M/D/YYYY`).
+    fn locale(&self) -> calc::num::NumLocale {
+        calc::num::NumLocale {
+            month_first: true,
+            ..calc::value::cal02_locale(calc::value::current_locale())
+        }
+    }
 }
 
 #[cfg(test)]

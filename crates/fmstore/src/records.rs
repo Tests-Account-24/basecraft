@@ -92,13 +92,13 @@ use crate::options::{AutoValue, Options, next_serial};
 use crate::postings::{
     RecordSet, add_id, grid_set, is_valid, read_table_set, remove_id, set_ids, write_table_set,
 };
-use crate::record::{MOD_COUNT_KEY, Record, field_key, record_of, write_record};
+use crate::record::{MOD_COUNT_KEY, Record, field_key, record_from, record_of, write_record};
 use crate::stream::{EncodeError, FileError, FullKey, Key};
 use crate::tables::{
     TABLES, commit, get, get_text, id_value, items, join, key_number, marker, parse_id_value,
     parse_key_number, read_catalog, remove_under, set_text,
 };
-use crate::tree::ItemKey;
+use crate::tree::{Item, ItemKey, ItemKind, scan_under};
 use crate::update::{Layout, UpdateError};
 
 /// The records' node under the table (`t/05`).
@@ -582,6 +582,56 @@ pub fn record_bitmap(file: &[u8], table: u32) -> Result<Vec<u32>, RecordError> {
 pub fn record_ids(file: &[u8], table: u32) -> Result<Vec<u32>, RecordError> {
     let t = table_key(file, table)?;
     Ok(ids(&items(file)?, &t))
+}
+
+/// Every record of `table` by id (§2.7 "Reader"): the nodes of `t/05`
+/// ([`scan_records`], [`group_records`]) whose key is a key number.
+pub fn read_records(file: &[u8], table: u32) -> Result<BTreeMap<u32, Record>, RecordError> {
+    Ok(group_records(scan_records(file, table)?)
+        .into_iter()
+        .filter_map(|(k, rec)| Some((parse_key_number(&k)?, rec)))
+        .collect())
+}
+
+/// The items under `t/05`, in key order, read from the leaves that hold
+/// them only ([`scan_under`]).
+pub fn scan_records(file: &[u8], table: u32) -> Result<Vec<Item>, RecordError> {
+    let t = key_number(table).ok_or(RecordError::NoTable(table))?;
+    let recs = join(std::slice::from_ref(&t), &[&[RECORDS]]);
+    Ok(scan_under(file, &recs)?)
+}
+
+/// The record nodes among `items` (those under `t/05`, in key order), in
+/// key order, which is the creation order: each node's key *r* as stored
+/// and the record read as [`crate::record::read_record`] does.
+pub fn group_records(items: Vec<Item>) -> Vec<(Key, Record)> {
+    // Each record key with its values (key relative to the record).
+    type Raw = Vec<(FullKey, Vec<u8>)>;
+    let mut out: Vec<(Key, Raw)> = Vec::new();
+    for (k, v) in items {
+        let mut full = k.full;
+        let Some(r) = full.get(2) else { continue };
+        if out.last().is_none_or(|(x, _)| x != r) {
+            out.push((r.clone(), Vec::new()));
+        }
+        if k.kind == ItemKind::Value
+            && full.len() > 3
+            && let Some((_, raw)) = out.last_mut()
+        {
+            raw.push((full.split_off(3), v));
+        }
+    }
+    out.into_iter()
+        .map(|(r, raw)| (r, record_from(raw)))
+        .collect()
+}
+
+/// Record `id` of `table` (`t/05/id`), `None` when it has no node; reads
+/// only the leaves that hold it.
+pub fn read_record_of(file: &[u8], table: u32, id: u32) -> Result<Option<Record>, RecordError> {
+    let path = record_path(table, id).ok_or(RecordError::NotFound(id))?;
+    let m: Items = scan_under(file, &path)?.into_iter().collect();
+    Ok((!m.is_empty()).then(|| record_of(&m, &path)))
 }
 
 /// `Get ( RecordModificationCount )`: `FC` byte 2, 0 when absent.

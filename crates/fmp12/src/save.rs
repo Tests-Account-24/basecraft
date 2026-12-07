@@ -210,19 +210,6 @@ pub fn read_record_set(
     ))
 }
 
-/// The record ids of one chunk of a record set: a 1-byte single id, or a
-/// bitmap under key 0. [`read_ids`] reads a whole set.
-pub fn read_id_set(c: &crate::Chunk) -> BTreeSet<u32> {
-    match c {
-        crate::Chunk::Data([id]) => BTreeSet::from([*id as u32]),
-        crate::Chunk::Kv { key: 0, data } => fmstore::index::bitmap_ids(0, data)
-            .unwrap_or_default()
-            .into_iter()
-            .collect(),
-        _ => BTreeSet::new(),
-    }
-}
-
 /// The record ids of the set at `p13` (`[T].[13]`), the union of its
 /// entries whatever their keys.
 pub fn read_ids(file: &[u8], p13: &[Vec<u8>]) -> Result<BTreeSet<u32>, Error> {
@@ -446,7 +433,7 @@ fn save_edits(
         let changed: BTreeSet<u32> = e.records.keys().copied().collect();
         let new = |r: &u32| e.records.get(r).and_then(Option::as_ref);
         let last = last_record_id(file, t)?.max(e.after.last().copied().unwrap_or(0));
-        let old_counts = schema::modification_counts(file, t)?;
+        let old_counts = schema::modification_counts(file, table)?;
         let given = counts.get(&t);
         let tp = path_elem(t);
         // Drop what is regenerated; keep other non-field keys of edited
@@ -1806,8 +1793,8 @@ mod tests {
             schema::records(&full, table).unwrap()
         );
         assert_eq!(
-            schema::modification_counts(&inc, t).unwrap(),
-            schema::modification_counts(&full, t).unwrap()
+            schema::modification_counts(&inc, table).unwrap(),
+            schema::modification_counts(&full, table).unwrap()
         );
         assert_eq!(last_record_id(&inc, t).unwrap(), 3001);
         for f in [name, n] {

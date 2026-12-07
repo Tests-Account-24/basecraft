@@ -208,7 +208,19 @@ pub fn leaf_items(page: &Page<'_>) -> Result<Vec<Item>, FileError> {
         page: page.number(),
         error,
     })?;
-    Ok(stream_items(&instrs))
+    // The decoded stream is not kept: its paths and values move.
+    Ok(instrs
+        .into_iter()
+        .filter_map(|i| match i.event {
+            Event::Value { key, value, .. } => {
+                let mut full = i.path;
+                full.push(key);
+                Some((ItemKey::value(full), value))
+            }
+            Event::Marker => Some((ItemKey::marker(i.path), Vec::new())),
+            _ => None,
+        })
+        .collect())
 }
 
 /// The items of a decoded leaf stream ([`leaf_items`]).

@@ -99,8 +99,10 @@ fn save_add_edit_delete_roundtrip() {
     // The record-id set, the dropped index and the unindexed field.
     let mut ids = None;
     let mut index = false;
-    f2.walk(|path, c| match fmp12::int_path(path).as_deref() {
-        Some([130, 13]) => ids = Some(save::read_id_set(c)),
+    f2.walk(|path, _| match fmp12::int_path(path).as_deref() {
+        Some([130, 13]) => {
+            ids = Some(save::read_ids(f2.bytes(), &[vec![0x80, 2], vec![13]]).unwrap())
+        }
         Some([130, 1, 1, ..]) => index = true,
         _ => {}
     })
@@ -133,7 +135,7 @@ fn modification_counts() {
     write::sort(&mut es);
     let f2 = File::from_bytes(write::build(&f1.bytes()[..fmp12::SECTOR], &es).unwrap()).unwrap();
     assert_eq!(
-        schema::modification_counts(&f2, 130).unwrap(),
+        schema::modification_counts(&f2, &schema::tables(&f2).unwrap()[0]).unwrap(),
         [(2, 3)].into()
     );
     let mut second = first;
@@ -144,7 +146,7 @@ fn modification_counts() {
         .unwrap();
     // Edited: 3 → 4 and 0 → 1; the new record has none.
     assert_eq!(
-        schema::modification_counts(&f3, 130).unwrap(),
+        schema::modification_counts(&f3, &schema::tables(&f3).unwrap()[0]).unwrap(),
         [(1, 1), (2, 4)].into()
     );
     // Counts kept by the caller (commits in the app) win when higher.
@@ -154,7 +156,7 @@ fn modification_counts() {
         File::from_bytes(save::save_records_counted(&f3, &[(130, second)].into(), &given).unwrap())
             .unwrap();
     assert_eq!(
-        schema::modification_counts(&f4, 130).unwrap(),
+        schema::modification_counts(&f4, &schema::tables(&f4).unwrap()[0]).unwrap(),
         [(1, 1), (2, 9)].into()
     );
 }
@@ -230,7 +232,8 @@ fn value_index_is_rebuilt() {
             match (head.as_deref(), path.len(), c) {
                 (Some([130, 1, 1, 0]), 5, c) if !matches!(c, fmp12::Chunk::Marker) => {
                     let k: String = path[4].iter().map(|b| format!("{b:02x}")).collect();
-                    keys.insert(k, save::read_id_set(c));
+                    let p: Vec<Vec<u8>> = path.iter().map(|x| x.to_vec()).collect();
+                    keys.insert(k, save::read_ids(f.bytes(), &p).unwrap());
                 }
                 (Some([130, 1, 1]), 3, fmp12::Chunk::Kv { key: 16, data }) => {
                     stats = Some(data.to_vec())
