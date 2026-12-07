@@ -215,15 +215,15 @@ mod native {
                 v => v.to_text().into_bytes(),
             };
             let dont_encode = s.options & uf::DONT_ENCODE_URL != 0;
-            let (resp, code) = match uf::request(&url, dont_encode, &o, &read)? {
+            let (resp, code, keep) = match uf::request(&url, dont_encode, &o, &read)? {
                 Source::File(path) => {
                     let body = std::fs::read(&path).map_err(|_| curl::CONNECTION_FAILED)?;
-                    let code = uf::status_error(200, &Default::default(), body.is_empty());
+                    let (code, keep) = uf::status_error(200, &Default::default(), body.is_empty());
                     let r = remote::http::Response {
                         body,
                         ..Default::default()
                     };
-                    (r, u32::from(code))
+                    (r, u32::from(code), keep)
                 }
                 Source::Http(r) => {
                     let verify = s.options & uf::VERIFY_SSL != 0;
@@ -237,6 +237,7 @@ mod native {
                         Some((u, h)) if u == req.url => {
                             h.join().unwrap_or_else(|_| curl::Outcome {
                                 response: None,
+                                store: false,
                                 code: curl::CONNECTION_FAILED,
                                 detail: String::new(),
                             })
@@ -261,11 +262,12 @@ mod native {
                     let Some(resp) = outcome.response else {
                         return Err(outcome.code);
                     };
-                    (resp, outcome.code)
+                    (resp, outcome.code, outcome.store)
                 }
             };
-            // §2.5: nothing is stored unless 0.
-            if code != 0 {
+            // §2.5: nothing stored after `--fail`, a redirect, an empty
+            // body; 401 and `--show-error` store the body with their code.
+            if !keep {
                 return Err(code);
             }
             let container = x.container
@@ -287,23 +289,19 @@ mod native {
                 );
                 match uf::store(&url, ct, cd, &resp.body, container) {
                     Ok(Stored::Text(t)) => Value::text(t),
-                    Ok(Stored::File { name, data }) => {
-                        let name = match x.output {
-                            Some(n) => n,
-                            None if name.is_empty() => "index.html".into(),
-                            None => name,
-                        };
-                        Value::Container(calc::value::Container {
-                            name,
-                            data,
-                            ..Default::default()
-                        })
-                    }
+                    Ok(Stored::File { name, data }) => Value::Container(calc::value::Container {
+                        name: x.output.unwrap_or(name),
+                        data,
+                        ..Default::default()
+                    }),
                     Err(c) => return Err(c.into()),
                 }
             };
             self.deliver(host, frame, s, v, s.options & uf::SELECT_ALL != 0)?;
-            Ok(Flow::Next)
+            match code {
+                0 => Ok(Flow::Next),
+                c => Err(c),
+            }
         }
 
         /// Save Records as JSONL: one line per record of the table's found

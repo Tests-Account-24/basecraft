@@ -1,4 +1,4 @@
-//! NET-03 v1.0: *Insérer depuis URL* (160). No network code: this module
+//! NET-03 v1.1: *Insérer depuis URL* (160). No network code: this module
 //! builds the request from the step and stores the reply; the host sends
 //! it (or reads the `file:` URL's file).
 //!
@@ -7,18 +7,22 @@
 //!   cURL options calculations); [`InsertFromUrl::set_options`] reads the
 //!   stored option bits (🔸 the spec gives no binary form: bytes 24–27 as
 //!   the other insert steps, `0x100` do not encode, `0x1000_0000` verify).
-//! - §2.1 [`encode_url`]: spaces and non-ASCII as UTF-8 `%XX`; with the
-//!   option off, a space is [`BAD_URL`] and nothing is sent ([`request`]).
+//! - §2.1 [`encode_url`]: spaces, non-ASCII and ``|{}"<>\^` `` as UTF-8
+//!   `%XX`; with the option off, a space is [`BAD_URL`] and nothing is
+//!   sent ([`request`]), the other characters go as typed.
 //! - §2.2 / §2.4 [`parse`] and [`request`]: the default headers
 //!   ([`DEFAULT_HEADERS`]), the supported cURL options (curl's short
 //!   aliases too); an unknown option is ignored ([`CurlOptions::rest`]).
 //! - §2.3 [`store`]: text in the reply's charset (else UTF-8, an invalid
 //!   byte U+FFFD); any reply into a container, named by
-//!   `Content-Disposition`, else the URL's last segment; binary into text
-//!   or a variable is [`NOT_TEXT`]. 🔸 « binary » is a `Content-Type` that
-//!   is not `text/*`, JSON, XML or JavaScript.
-//! - §2.5 [`status_error`]: HTTP errors are 0 unless `--fail`; a redirect
-//!   not followed and an empty body are [`NO_DATA`].
+//!   `Content-Disposition`, else [`last_segment`]; binary into text
+//!   or a variable is [`NOT_TEXT`], by the type first, then the content
+//!   ([`text_of`], v1.1 N23).
+//! - §2.5 [`status_error`] / [`status_detail`]: 401 is [`AUTH_FAILED`]
+//!   and `--show-error` makes an HTTP error [`CONNECTION_FAILED`], both
+//!   with the body stored; `--fail` is [`CONNECTION_FAILED`] with nothing
+//!   stored; a redirect not followed and an empty body are [`NO_DATA`].
+//! - §2.5 v1.1 other schemes: [`request`].
 //! - §2.6 `file:` URLs: [`Source::File`], the three forms.
 
 use crate::fmpurl::decode_bytes;
@@ -31,6 +35,10 @@ pub const INSERT_FROM_URL: u16 = 160;
 pub const COMMAND_INVALID: u16 = 5;
 /// §2.5: 302 without `--location`, 200 with an empty body.
 pub const NO_DATA: u16 = 10;
+/// §2.3 v1.1: a `text/…` body that cannot be decoded (PNG bytes).
+pub const NOT_DECODABLE: u16 = 17;
+/// §2.5 v1.1: HTTP 401 without `--fail`.
+pub const AUTH_FAILED: u16 = 1627;
 /// §2.3: a binary reply into a text field or a variable.
 pub const NOT_TEXT: u16 = 507;
 /// §2.5: `--max-time` reached.
@@ -159,7 +167,7 @@ impl InsertFromUrl {
 pub fn encode_url(url: &str) -> String {
     let mut out = String::with_capacity(url.len());
     for c in url.chars() {
-        if c == ' ' || !c.is_ascii() {
+        if c == ' ' || !c.is_ascii() || "|{}\"<>\\^`".contains(c) {
             let mut b = [0; 4];
             for x in c.encode_utf8(&mut b).bytes() {
                 out.push_str(&format!("%{x:02X}"));
@@ -206,8 +214,12 @@ pub struct CurlOptions {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Data {
-    /// `--data`: `@$var` sends the variable's value.
+    /// `--data`: `@$var` sends the variable's value without its CR and LF.
     Plain(String),
+    /// `--data-binary`: `@$var` sends the value as is.
+    Binary(String),
+    /// `--data-raw`: the text as typed.
+    Raw(String),
     /// `--data-urlencode`: `name=value`, the value percent-encoded.
     UrlEncode(String),
 }
@@ -272,6 +284,8 @@ pub fn parse(words: Vec<String>) -> CurlOptions {
                 }
             }
             "-d" | "--data" => o.data.extend(val().map(Data::Plain)),
+            "--data-binary" => o.data.extend(val().map(Data::Binary)),
+            "--data-raw" => o.data.extend(val().map(Data::Raw)),
             "--data-urlencode" => o.data.extend(val().map(Data::UrlEncode)),
             "-F" | "--form" => o.form.extend(val()),
             "-u" | "--user" => o.user = val(),
@@ -318,8 +332,13 @@ pub fn request(
         return Err(BAD_URL);
     };
     let scheme = scheme.to_ascii_lowercase();
-    if !matches!(scheme.as_str(), "http" | "https" | "file") {
-        return Err(COMMAND_INVALID);
+    match scheme.as_str() {
+        "http" | "https" | "file" => {}
+        // v1.1 N30, to a closed port; 🔸 no transport here for these, so
+        // an open port fails the same way.
+        "ftp" | "sftp" | "ldap" => return Err(CONNECTION_FAILED),
+        "smb" => return Err(BAD_URL),
+        _ => return Err(COMMAND_INVALID),
     }
     if dont_encode && url.contains(' ') {
         return Err(BAD_URL);
@@ -366,10 +385,16 @@ pub fn request(
                 b.push(b'&');
             }
             match d {
-                Data::Plain(v) => match v.strip_prefix('@').filter(|n| n.starts_with('$')) {
-                    Some(var) => b.extend(read(var)),
-                    None => b.extend(v.as_bytes()),
-                },
+                Data::Plain(v) | Data::Binary(v) => {
+                    match v.strip_prefix('@').filter(|n| n.starts_with('$')) {
+                        Some(var) if matches!(d, Data::Plain(_)) => {
+                            b.extend(read(var).into_iter().filter(|c| !b"\r\n".contains(c)))
+                        }
+                        Some(var) => b.extend(read(var)),
+                        None => b.extend(v.as_bytes()),
+                    }
+                }
+                Data::Raw(v) => b.extend(v.as_bytes()),
                 Data::UrlEncode(v) => b.extend(url_encoded(v, read).into_bytes()),
             }
         }
@@ -463,19 +488,35 @@ pub fn base64(data: &[u8]) -> String {
 
 // ---------------------------------------------------------------- §2.5
 
-/// The error of a reply with HTTP `status` (§2.5, §2.7): `--fail` and a
-/// status of 400 or more is [`CONNECTION_FAILED`]; a redirect not
-/// followed or an empty body (not `-I`) is [`NO_DATA`]; else 0. Nothing is
-/// stored unless 0.
-pub fn status_error(status: u16, o: &CurlOptions, body_empty: bool) -> u16 {
+/// The error of a reply with HTTP `status` (§2.5) and whether the body is
+/// stored: `--fail` and a status of 400 or more is [`CONNECTION_FAILED`],
+/// nothing stored; a redirect not followed or an empty body (not `-I`) is
+/// [`NO_DATA`], nothing stored; 401 is [`AUTH_FAILED`] and, with
+/// `--show-error`, another status of 400 or more [`CONNECTION_FAILED`],
+/// both stored (v1.1 N24, N26); else 0.
+pub fn status_error(status: u16, o: &CurlOptions, body_empty: bool) -> (u16, bool) {
     if o.fail && status >= 400 {
-        CONNECTION_FAILED
+        (CONNECTION_FAILED, false)
     } else if o.head {
-        0
+        (0, true)
     } else if ((300..400).contains(&status) && !o.follow) || body_empty {
-        NO_DATA
+        (NO_DATA, false)
+    } else if status == 401 {
+        (AUTH_FAILED, true)
+    } else if o.show_error && status >= 400 {
+        (CONNECTION_FAILED, true)
     } else {
-        0
+        (0, true)
+    }
+}
+
+/// `Get ( LastErrorDetail )` of an HTTP error (v1.1 N26): only with
+/// `--show-error`; curl's message with `--fail`, else `Response code: n`.
+pub fn status_detail(status: u16, o: &CurlOptions) -> String {
+    match (o.show_error && status >= 400 && status != 401, o.fail) {
+        (true, true) => format!("The requested URL returned error: {status}"),
+        (true, false) => format!("Response code: {status}"),
+        _ => String::new(),
     }
 }
 
@@ -520,29 +561,42 @@ pub fn store(
             data: body.to_vec(),
         });
     }
-    if !is_text(content_type) {
-        return Err(NOT_TEXT);
-    }
-    Ok(Stored::Text(decode_text(content_type, body)))
+    text_of(content_type, body).map(Stored::Text)
 }
 
-/// Text: no type, `text/*`, JSON (§2.3), 🔸 XML and JavaScript.
-pub fn is_text(content_type: Option<&str>) -> bool {
+/// A reply as text (v1.1 N23): the type decides first. `image/…` is
+/// [`NOT_TEXT`]; `text/…` and JSON are text, NUL kept, unless the body is
+/// not UTF-8 and has NUL bytes ([`NOT_DECODABLE`], 🔸 the boundary with
+/// U+FFFD). Otherwise (`application/octet-stream`, no type, 🔸 any other
+/// type) the content decides: a NUL byte is [`NOT_TEXT`] (🔸 NUL only).
+/// 🔸 XML and JavaScript types count as text.
+pub fn text_of(content_type: Option<&str>, body: &[u8]) -> Result<String, u16> {
     let m = content_type
         .and_then(|c| c.split(';').next())
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    m.is_empty()
-        || m.starts_with("text/")
+    let nul = body.contains(&0);
+    if m.starts_with("image/") {
+        Err(NOT_TEXT)
+    } else if m.starts_with("text/")
         || m.contains("json")
         || m.contains("xml")
         || m.contains("javascript")
+    {
+        let latin1 = is_latin1(content_type);
+        if nul && !latin1 && std::str::from_utf8(body).is_err() {
+            return Err(NOT_DECODABLE);
+        }
+        Ok(decode_text(content_type, body))
+    } else if nul {
+        Err(NOT_TEXT)
+    } else {
+        Ok(decode_text(content_type, body))
+    }
 }
 
-/// The body in the type's `charset` (ISO-8859-1), else UTF-8 with an
-/// invalid byte as U+FFFD. 🔸 other charsets are read as UTF-8.
-pub fn decode_text(content_type: Option<&str>, body: &[u8]) -> String {
+fn is_latin1(content_type: Option<&str>) -> bool {
     let cs = content_type
         .into_iter()
         .flat_map(|c| c.split(';'))
@@ -553,11 +607,19 @@ pub fn decode_text(content_type: Option<&str>, body: &[u8]) -> String {
                 .then(|| v.trim().trim_matches('"').to_ascii_lowercase())
         })
         .unwrap_or_default();
-    match cs.as_str() {
-        "iso-8859-1" | "iso8859-1" | "latin1" | "us-ascii" => {
-            body.iter().map(|&b| char::from(b)).collect()
-        }
-        _ => String::from_utf8_lossy(body).into_owned(),
+    matches!(
+        cs.as_str(),
+        "iso-8859-1" | "iso8859-1" | "latin1" | "us-ascii"
+    )
+}
+
+/// The body in the type's `charset` (ISO-8859-1), else UTF-8 with an
+/// invalid byte as U+FFFD. 🔸 other charsets are read as UTF-8.
+pub fn decode_text(content_type: Option<&str>, body: &[u8]) -> String {
+    if is_latin1(content_type) {
+        body.iter().map(|&b| char::from(b)).collect()
+    } else {
+        String::from_utf8_lossy(body).into_owned()
     }
 }
 
@@ -570,16 +632,28 @@ fn disposition_name(h: &str) -> Option<String> {
     })
 }
 
-/// The URL path's last segment, `%XX`-decoded, no extension added
-/// (empty when the path is).
+/// The container name from the URL (§2.3, v1.1 N29): the path's last
+/// segment, `%XX`-decoded, no extension added; a path ending in `/` gives
+/// its last non-empty segment, or an empty name when a query follows; no
+/// path gives the text after the authority's last `:` (the port; 🔸 the
+/// host when there is none).
 pub fn last_segment(url: &str) -> String {
-    let path = url.split(['?', '#']).next().unwrap_or("");
-    let path = match path.split_once("://") {
-        Some((_, r)) => r.split_once('/').map_or("", |x| x.1),
-        None => path.split_once(':').map_or(path, |x| x.1),
+    let url = url.split('#').next().unwrap_or("");
+    let (path, query) = url.split_once('?').map_or((url, false), |x| (x.0, true));
+    let (auth, path) = match path.split_once("://") {
+        Some((_, r)) => r.split_once('/').unwrap_or((r, "")),
+        None => ("", path.split_once(':').map_or(path, |x| x.1)),
     };
-    let last = path.rsplit('/').next().unwrap_or("");
-    String::from_utf8_lossy(&decode_bytes(last)).into_owned()
+    let auth = auth.rsplit_once('@').map_or(auth, |x| x.1);
+    let seg = if path.ends_with('/') && query {
+        ""
+    } else {
+        match path.split('/').rfind(|s| !s.is_empty()) {
+            Some(s) => s,
+            None => auth.rsplit_once(':').map_or(auth, |x| x.1),
+        }
+    };
+    String::from_utf8_lossy(&decode_bytes(seg)).into_owned()
 }
 
 #[cfg(test)]
@@ -667,8 +741,21 @@ mod tests {
             header(&r, "Content-Type"),
             ["application/x-www-form-urlencoded"]
         );
-        let r = req("http://h/", "--data @$v");
-        assert_eq!(r.body.as_deref(), Some(&b"<$v>"[..]));
+        // v1.1 N27: `--data @$d` drops CR and LF, `--data-binary` keeps
+        // them, `--data-raw` sends the text.
+        let crlf = |_: &str| b"a\r\nb\rc\nd".to_vec();
+        let body = |opts: &str| match request("http://h/", false, &parse(words(opts)), &crlf) {
+            Ok(Source::Http(r)) => r.body.unwrap(),
+            r => panic!("{r:?}"),
+        };
+        assert_eq!(body("--data @$d"), b"abcd");
+        assert_eq!(body("--data-binary @$d"), b"a\r\nb\rc\nd");
+        assert_eq!(body("--data-raw $d"), b"$d");
+        // v1.1 N28.
+        assert_eq!(
+            req("http://h/echo?q=|{}\"<>\\^`x", "").url,
+            "http://h/echo?q=%7C%7B%7D%22%3C%3E%5C%5E%60x"
+        );
         let r = req("http://h/", r#"--data-urlencode "q=a b""#);
         assert_eq!(r.body.as_deref(), Some(&b"q=a%20b"[..]));
         let r = req("http://h/", r#"--form "f=1""#);
@@ -706,12 +793,70 @@ mod tests {
         let o = CurlOptions::default();
         let fail = parse(words("--fail"));
         let follow = parse(words("--location"));
-        assert_eq!(status_error(404, &o, false), 0);
-        assert_eq!(status_error(500, &o, false), 0);
-        assert_eq!(status_error(404, &fail, false), CONNECTION_FAILED);
-        assert_eq!(status_error(302, &o, false), NO_DATA);
-        assert_eq!(status_error(200, &follow, false), 0);
-        assert_eq!(status_error(200, &o, true), NO_DATA);
+        let show = parse(words("--show-error"));
+        let both = parse(words("--fail --show-error"));
+        assert_eq!(status_error(404, &o, false), (0, true));
+        assert_eq!(status_error(500, &o, false), (0, true));
+        assert_eq!(status_error(404, &fail, false), (CONNECTION_FAILED, false));
+        assert_eq!(status_error(302, &o, false), (NO_DATA, false));
+        assert_eq!(status_error(200, &follow, false), (0, true));
+        assert_eq!(status_error(200, &o, true), (NO_DATA, false));
+        // v1.1 N24, N26.
+        assert_eq!(status_error(401, &o, false), (AUTH_FAILED, true));
+        assert_eq!(status_error(401, &fail, false), (CONNECTION_FAILED, false));
+        assert_eq!(status_error(404, &show, false), (CONNECTION_FAILED, true));
+        assert_eq!(status_detail(404, &show), "Response code: 404");
+        assert_eq!(
+            status_detail(404, &both),
+            "The requested URL returned error: 404"
+        );
+        assert_eq!(status_detail(404, &fail), "");
+        assert_eq!(status_detail(200, &show), "");
+        // v1.1 N23.
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+        let all: Vec<u8> = (0..=255).collect();
+        for (ct, body, want) in [
+            (Some("text/plain"), &b"ab\0cd"[..], Ok("ab\0cd".to_string())),
+            (Some("text/plain"), png, Err(NOT_DECODABLE)),
+            (Some("image/png"), b"hello", Err(NOT_TEXT)),
+            (Some("image/png"), png, Err(NOT_TEXT)),
+            (
+                Some("application/octet-stream"),
+                b"hello",
+                Ok("hello".into()),
+            ),
+            (Some("application/octet-stream"), &all, Err(NOT_TEXT)),
+            (None, b"hello", Ok("hello".into())),
+            (None, b"ab\0cd", Err(NOT_TEXT)),
+        ] {
+            assert_eq!(text_of(ct, body), want, "{ct:?} {body:?}");
+        }
+        // v1.1 N29.
+        for (url, name) in [
+            ("http://127.0.0.1:8765/dir/", "dir"),
+            ("http://127.0.0.1:8765/dir/?a=1", ""),
+            ("http://127.0.0.1:8765/dir/x.png", "x.png"),
+            ("http://127.0.0.1:8765", "8765"),
+        ] {
+            assert_eq!(last_segment(url), name, "{url}");
+        }
+        // v1.1 N30.
+        let none = |_: &str| Vec::new();
+        for (scheme, code) in [
+            ("ftp", CONNECTION_FAILED),
+            ("sftp", CONNECTION_FAILED),
+            ("ldap", CONNECTION_FAILED),
+            ("smb", BAD_URL),
+            ("gopher", COMMAND_INVALID),
+            ("dict", COMMAND_INVALID),
+            ("tftp", COMMAND_INVALID),
+            ("telnet", COMMAND_INVALID),
+            ("scp", COMMAND_INVALID),
+            ("foo", COMMAND_INVALID),
+        ] {
+            let u = format!("{scheme}://127.0.0.1:1/x");
+            assert_eq!(request(&u, false, &o, &none), Err(code), "{u}");
+        }
         let t = |ct, b: &[u8]| store("http://h/x", ct, None, b, false);
         assert_eq!(
             t(Some("text/plain; charset=ISO-8859-1"), b"\xE9"),

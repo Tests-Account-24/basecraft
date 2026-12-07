@@ -86,7 +86,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 | M5 Script engine | 12 | 85 % | 130 full + 28 partial of 158 runnable steps; 97 + 8 of 138 `Get` flags; 22 of 26 triggers |
 | M6 Layout mode | 10 | 75 % | 15 + 4 of 19 object types, 3 + 3 of 7 control styles |
 | M7 Write `.fmp12` | 10 | 85 % | FileMaker Pro opens the files written; saves write the open file in place, page by page, as FileMaker does (STO-05 v1.1, the default; `in_place_saves=false` in the settings file or CLI `--whole-file` writes a whole new file instead) |
-| M8 Import/export, print, security… | 12 | 70 % | print and PDF output never compared; 68 of 300 error codes raised |
+| M8 Import/export, print, security… | 12 | 70 % | print and PDF output never compared; 69 of 300 error codes raised |
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from black-box specifications. 127 of 131 milestones are
@@ -212,7 +212,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | ADD-03 Starter templates | ✅ v1.0 | — | ✅ yes: Launch Center › Create › BaseCraft's own Contacts and Tasks templates |
 | NET-06 fmp:// URLs (local) | ✅ v1.0 | ✅ `fmstore` | — |
 | NET-05 Web Viewer (local content) | ✅ v1.0 | ✅ `fmstore` | — |
-| NET-03 Insert from URL | ✅ v1.0 | ✅ `fmstore` | ✅ step 160 through `fmstore::urlfetch`: URL encoding (1630 for a space when off), FileMaker's default headers, the cURL options NET-03 tried (`--form`, `--fail` new), storage by target (charset, container names, 507 for binary into text), NET-03's error codes (HTTP errors 0 unless `--fail`, timeout 1629, unknown scheme 5), `file:` URLs |
+| NET-03 Insert from URL | ✅ v1.1 | ✅ `fmstore` | 🟡 step 160 through `fmstore::urlfetch`: URL encoding (1630 for a space when off), FileMaker's default headers, the cURL options NET-03 tried (`--form`, `--fail`, `--data-raw` new), storage by target (charset, binary by type then content: 507 / 17, container names), NET-03's error codes (401 1627, `--show-error` 1631 with the body, `--fail` 1631, timeout 1629, schemes 5 / 1630 / 1631), `file:` URLs. Gaps: header names lower case in `-D` / `-I` text; with encoding off `"<>\^`{}` go encoded |
 | CAL-38 Network and server Get functions | ✅ v1.0 | ✅ `cal01` | ✅ `calc`: local-file values from `cal01`, SystemIPAddress from the machine's list filtered by `cal01` |
 | IO-08 FileMaker clipboard formats | ✅ v1.0 | ✅ `fmstore` | 🟡 partial (no Manage Database or Manage Value Lists dialog yet): Copy / Paste in Manage Custom Functions, the Script Workspace and Layout mode go through `fmstore::clipboard`; on Windows BaseCraft ↔ FileMaker copy/paste works through the registered `Mac-XM??` formats (see [Clipboard](#clipboard)) |
 | PLG-01 Plug-in envelope | ✅ v1.0 | ✅ `fmstore` | — |

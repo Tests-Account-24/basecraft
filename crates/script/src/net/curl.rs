@@ -1,8 +1,8 @@
 //! Insert from URL's host side: sends the request `fmstore::urlfetch`
 //! builds (NET-03) and maps transport failures to its codes.
 //!
-//! Kept from before, outside NET-03 (🔸): `--data-ascii`, `--data-raw`,
-//! `--data-binary` (read as `--data`), `-b`/`--cookie`, `-e`/`--referer`,
+//! Kept from before, outside NET-03 (🔸): `--data-ascii` (read as
+//! `--data`), `-b`/`--cookie`, `-e`/`--referer`,
 //! `-k`/`--insecure`, `--connect-timeout`, `-o`/`--output` (the
 //! container's name), `-T`/`--upload-file $var` (PUT),
 //! `--location-trusted`, `--FM-return-container-variable`; a gzip or
@@ -32,7 +32,7 @@ pub fn parse(s: &str) -> (CurlOptions, Extra) {
     let words = uf::words(s)
         .into_iter()
         .map(|w| match w.as_str() {
-            "--data-ascii" | "--data-raw" | "--data-binary" => "--data".into(),
+            "--data-ascii" => "--data".into(),
             _ => w,
         })
         .collect();
@@ -97,7 +97,17 @@ pub fn request(
     let secs = |s: Option<f64>| s.filter(|s| *s > 0.0).map(Duration::from_secs_f64);
     Request {
         method,
-        url: r.url,
+        // ponytail: NET-03 v1.1 N28 sends `"<>\^`{}` as typed with
+        // encoding off, but the transport's URI parser refuses them; they
+        // go `%XX`-encoded instead (a raw HTTP writer would be needed).
+        url: r
+            .url
+            .chars()
+            .map(|c| match c {
+                '"' | '<' | '>' | '\\' | '^' | '`' | '{' | '}' => format!("%{:02X}", c as u32),
+                c => c.to_string(),
+            })
+            .collect(),
         headers,
         body,
         verify: verify && !x.insecure,
@@ -107,28 +117,28 @@ pub fn request(
     }
 }
 
-/// A response (none when the exchange failed), FileMaker's error and
-/// `Get ( LastErrorDetail )`.
+/// A response (none when the exchange failed, or when it is not to be
+/// stored), FileMaker's error and `Get ( LastErrorDetail )`.
 pub struct Outcome {
     pub response: Option<Response>,
+    /// Whether the body is stored (NET-03 §2.5: 0, 401, `--show-error`).
+    pub store: bool,
     pub code: u32,
     pub detail: String,
 }
 
 /// Sends the request: NET-03 §2.5's codes, the detail only with
-/// `--show-error` (curl's messages for a refused connection and
-/// `--fail`; 🔸 the transport's own for other failures).
+/// `--show-error` (curl's messages for a refused connection and HTTP
+/// errors; 🔸 the transport's own for other failures).
 pub fn exchange(req: &Request, o: &CurlOptions) -> Outcome {
     let start = Instant::now();
+    let mut store = false;
     let (response, code, detail) = match remote::http::send(req) {
         Ok(mut r) => {
             decompress(&mut r);
-            let code = uf::status_error(r.status, o, r.body.is_empty());
-            let d = if code == uf::CONNECTION_FAILED {
-                format!("The requested URL returned error: {}", r.status)
-            } else {
-                String::new()
-            };
+            let (code, s) = uf::status_error(r.status, o, r.body.is_empty());
+            store = s;
+            let d = uf::status_detail(r.status, o);
             (Some(r), code, d)
         }
         Err(Failure::Timeout(m)) => (None, uf::TIMEOUT, m),
@@ -146,6 +156,7 @@ pub fn exchange(req: &Request, o: &CurlOptions) -> Outcome {
     };
     Outcome {
         response,
+        store,
         code: code.into(),
         detail: if o.show_error { detail } else { String::new() },
     }
@@ -202,7 +213,7 @@ mod tests {
 
     #[test]
     fn extra_options_and_authority() {
-        let (o, x) = parse(r#"-X put --data-binary @$b -k -o f.pdf -bk=v --foo"#);
+        let (o, x) = parse(r#"-X put --data-ascii @$b -k -o f.pdf -bk=v --foo"#);
         assert_eq!(o.method.as_deref(), Some("put"));
         assert_eq!(o.data, vec![uf::Data::Plain("@$b".into())]);
         assert!(x.insecure);
