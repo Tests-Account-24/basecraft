@@ -836,17 +836,17 @@ fn import_stored_xml_with_style_sheet() {
         // DSN "BCNoDSN", no account, query "SELECT 1".
         hex("4f444243000107181914351e0914000000000008091f161f190e7a6b"),
     );
-    // IO-05 v1.1: a step pasted through `fmstore::clipboard` (IO-01's
-    // source number, key 134 = I10's form) is an ODBC import too; with an
-    // import order its line names the table, the method and the character
-    // set (I11), and holds the whole query.
-    let q = "SELECT abcdefghijklmnopqrstuvwxyz0123456789";
+    // IO-05 v1.2: a step stored by `fmstore` (source 0005, key 134 =
+    // I13's form, a query of 128 bytes or more); with an import order its
+    // line names the table, the method and the character set (I11), and
+    // holds the whole query.
+    let q = format!("SELECT {} FROM t", "a".repeat(200));
     let profile = fmstore::odbcimport::Profile {
         dsn: "BCNoDSN".into(),
-        query: Some(q.into()),
+        query: Some(q.clone()),
         ..Default::default()
     };
-    let mut pasted = st(35, 0x80, 1, None, None, &[]);
+    let mut pasted = st(35, 0x80, fmstore::odbcimport::SOURCE, None, None, &[]);
     pasted
         .raw_params
         .kv

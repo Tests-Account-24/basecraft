@@ -282,7 +282,7 @@ pub fn step_text_in(s: &Step, n: &Names, fr: bool) -> String {
     // order is set. The whole query: the Script Workspace cuts it to its
     // width.
     if s.id == 35
-        && crate::io::import_kind(s) == crate::io::ODBC
+        && s.arg == crate::io::ODBC
         && let Some(crate::io::StoredSource::Odbc { dsn, query, .. }) =
             crate::io::import_source(&s.raw_params)
     {
@@ -298,7 +298,8 @@ pub fn step_text_in(s: &Step, n: &Names, fr: bool) -> String {
             args.push(format!("{}{q}", w("SQL Text: ")));
         }
         if let Some(o) = &order {
-            // 🔸 Only « Ajouter » and « Windows ANSI » were observed.
+            // IO-05 v1.2 I14; 🔸 method 02 (*Mettre à jour*) and
+            // character-set byte 04 were not seen.
             args.push(
                 w(match o.action {
                     1 => "Replace",
@@ -308,13 +309,13 @@ pub fn step_text_in(s: &Step, n: &Names, fr: bool) -> String {
                 .into(),
             );
             args.push(
-                match o.charset {
-                    0 => "Windows ANSI",
+                w(match o.charset {
                     1 => "DOS",
                     2 => "Macintosh",
                     3 => "Unicode",
-                    _ => "UTF-8",
-                }
+                    4 | 5 => "UTF-8",
+                    _ => "Windows ANSI",
+                })
                 .into(),
             );
         }
@@ -370,6 +371,8 @@ fn label_fr(en: &'static str) -> &'static str {
         "Add" => "Ajouter",
         "Replace" => "Remplacer",
         "Update" => "Mettre à jour",
+        "DOS" => "DOS OEM",
+        "Macintosh" => "Mac Romain",
         other => other,
     }
 }

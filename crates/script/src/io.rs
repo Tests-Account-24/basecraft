@@ -34,7 +34,7 @@ pub const VERIFY_SSL: u32 = 0x1000_0000;
 /// Import Records' sources (bytes 22–23).
 pub const FOLDER: u16 = 2;
 pub const XML: u16 = 4;
-pub const ODBC: u16 = 5;
+pub const ODBC: u16 = fmstore::odbcimport::SOURCE;
 /// FileMaker's error codes: XSL transformation, ODBC client driver
 /// initialization (no ODBC in this build), and IO-05's query rejected by
 /// the driver (a data source that cannot be opened: 802). XML sources:
@@ -171,22 +171,12 @@ pub enum ImportSource {
     },
 }
 
-/// Import Records' source (bytes 22–23), or ODBC when root key 134 is an
-/// ODBC source (IO-05 v1.1: steps pasted through `fmstore::clipboard`
-/// keep IO-01's source number).
-pub fn import_kind(s: &Step) -> u16 {
-    match s.raw_params.get(&[], 134) {
-        Some(b) if b.starts_with(b"ODBC") => ODBC,
-        _ => s.arg,
-    }
-}
-
 /// The stored XML or ODBC source. Root key 134 starts with the 4-byte
 /// data type and two bytes (`00 01`), then for `XML `: the XML's kind (0
 /// none, 1 file: its display name, 2 HTTP: the URL, 3 calculation), the
 /// style sheet's kind (0 none, 1 file: a path list, 2 HTTP: the URL, 3
 /// calculation). Strings are XOR 0x5A after a length of one byte, or of
-/// two bytes with the top bit set (`81 30` = 304). `ODBC`: IO-05 v1.1's
+/// two bytes with the top bit set (`81 30` = 304). `ODBC`: IO-05 v1.2's
 /// key `86`, [`fmstore::odbcimport::Profile`] (no text query: a
 /// calculation at parameter 0).
 pub fn import_source(p: &RawParams) -> Option<StoredSource> {
@@ -342,7 +332,7 @@ impl Engine {
         if s.options & NO_DIALOG == 0 {
             return None;
         }
-        if matches!(import_kind(s), XML | ODBC) {
+        if matches!(s.arg, XML | ODBC) {
             return self.import_xml_odbc(host, frame, s);
         }
         if s.arg == FOLDER {
@@ -950,6 +940,25 @@ mod tests {
         );
         assert_eq!(query.as_deref(), Some("SELECT a, b FROM t"));
         assert_eq!(format!("{password:?}"), "\"***\"");
+        // IO-05 v1.2 I13: a query of 214 bytes (`80 D6`), written by
+        // `fmstore` and read back.
+        let long = format!("SELECT {}", "a".repeat(207));
+        let p = fmstore::odbcimport::Profile {
+            dsn: "d".repeat(130),
+            query: Some(long.clone()),
+            ..Default::default()
+        };
+        let hex: String = p
+            .bytes()
+            .unwrap()
+            .iter()
+            .map(|c| format!("{c:02x}"))
+            .collect();
+        assert!(hex.contains("06400080d6"));
+        assert!(matches!(
+            src(&hex),
+            Odbc { dsn, query: Some(q), .. } if q == long && dsn.len() == 130
+        ));
         // Query "Q"; a calculated query.
         assert!(matches!(
             src("4f4442430001070e3f292e1e09140000000100010b"),

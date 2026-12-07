@@ -392,7 +392,7 @@ impl Engine {
                 None => match self.import_source(host, frame, s) {
                     Ok(stored) => ui(UiRequest::Import {
                         dialog,
-                        source: crate::io::import_kind(s),
+                        source: s.arg,
                         stored,
                     }),
                     Err(e) => Err(e),

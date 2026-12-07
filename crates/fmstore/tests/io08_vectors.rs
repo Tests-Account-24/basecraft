@@ -916,6 +916,36 @@ fn io05_odbc_step() {
     }
     assert_eq!(back, want);
     assert!(c.contains("<DataSourceType value=\"ODBCSource\"/>"));
+    // I12: the step record.
+    assert_eq!((st.param, st.flags), (5, 0xC0A2));
+
+    // I13: a query of 128 bytes or more pastes, stores and copies back.
+    let long = format!("SELECT {} FROM clients", "a".repeat(200));
+    let mut g = fx.file.clone();
+    let xml2 = xml.replace("SELECT nom AS t FROM clients WHERE 1=0", &long);
+    let target = Target::Script {
+        id: fx.s1,
+        after: None,
+    };
+    ok(paste(
+        &mut g,
+        &xml2,
+        target,
+        Some(&literal),
+        WHO,
+        Layout::default(),
+    ));
+    let st = &ok(read_scripts(&g))[&fx.s1].steps[2];
+    let k86 = Profile::read(&st.raw[&0x86]).unwrap();
+    assert_eq!(k86.query.as_deref(), Some(long.as_str()));
+    let (_, c) = copied(
+        &g,
+        Selection::Steps {
+            script: fx.s1,
+            positions: &[2],
+        },
+    );
+    assert_eq!(OdbcStep::from_xml(&c).unwrap().query, long);
 }
 
 /// Bytes with a correct length prefix around `xml`.

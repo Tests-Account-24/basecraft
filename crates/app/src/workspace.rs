@@ -2098,7 +2098,7 @@ pub(crate) fn line_cells(t: &str) -> usize {
 /// An Import Records step's ODBC query (IO-05).
 fn odbc_query(st: &Step) -> Option<String> {
     // 35: Import Records.
-    if st.id != 35 || script::io::import_kind(st) != script::io::ODBC {
+    if st.id != 35 || st.arg != script::io::ODBC {
         return None;
     }
     match script::io::import_source(&st.raw_params)? {
@@ -2107,18 +2107,23 @@ fn odbc_query(st: &Step) -> Option<String> {
     }
 }
 
-/// IO-05 v1.1 I11: an ODBC import's line `t` in rows of `cells` character
-/// cells ([`line_cells`]: a space each side). The bracket's parts wrap one
-/// by one; the query (`q`, in `t`) is cut with « … » to fit its row. 🔸 A
-/// part that does not fit starts a new row (continued rows keep the
-/// line's indentation).
+/// IO-05 v1.1–v1.2 I11, I15: an ODBC import's line `t` in rows of
+/// `cells` character cells ([`line_cells`]: a space each side), the
+/// continued rows at the step name's column. The bracket's parts are
+/// packed in order, as many per row as fit; *DSN* and *Texte SQL* (with
+/// the query `q`, in `t`) are one part, cut with « … » at its row's end
+/// when too long. 🔸 That part starts a new row when it does not fit the
+/// rest of the current one.
 fn wrap_odbc(t: &str, q: &str, cells: usize) -> Vec<String> {
     let (Some(at), false) = (t.find(q), q.is_empty()) else {
         return vec![t.to_string()];
     };
     let (pre, post) = (&t[..at], &t[at + q.len()..]);
     let mut parts: Vec<String> = pre.split_inclusive("; ").map(str::to_string).collect();
-    let label = parts.pop().unwrap_or_default();
+    let mut label = parts.pop().unwrap_or_default();
+    if parts.last().is_some_and(|p| p.starts_with("DSN")) {
+        label = parts.pop().unwrap_or_default() + &label;
+    }
     let sep = if post.starts_with("; ") { "; " } else { "" };
     let qi = parts.len();
     parts.push(format!("{label}{q}{sep}"));
@@ -2131,9 +2136,9 @@ fn wrap_odbc(t: &str, q: &str, cells: usize) -> Vec<String> {
             rows.push(std::mem::take(&mut row));
         }
         let p = if i == qi && len(&row) + len(&p) > room {
-            let keep = room.saturating_sub(len(&row) + len(&label) + len(sep) + 1);
-            let cut: String = q.chars().take(keep).collect();
-            format!("{label}{cut}\u{2026}{sep}")
+            let keep = room.saturating_sub(len(&row) + len(sep) + 1);
+            let body: String = p.chars().take(len(&p) - len(sep)).take(keep).collect();
+            format!("{body}\u{2026}{sep}")
         } else {
             p
         };
@@ -4066,26 +4071,35 @@ mod kittests {
     /// the line wraps part by part; a short query is shown whole.
     #[test]
     fn odbc_line_by_width() {
-        let line = |q: &str| {
+        let line = |dsn: &str, q: &str| {
             format!(
-                "Importer enregistrements [Avec boîte de dialogue:Non; Table: fnd; DSN : BCTEST; Texte SQL : {q}; Ajouter; Windows ANSI]"
+                "Importer enregistrements [Avec boîte de dialogue:Non; Table: fnd; DSN : {dsn}; Texte SQL : {q}; Ajouter; Windows ANSI]"
             )
         };
         let q = "SELECT abcdefghijklmnopqrstuvwxyz0123456789";
-        let t = line(q);
+        let t = line("BCTEST", q);
         assert_eq!(super::wrap_odbc(&t, q, 400), vec![t.clone()]);
         let cut = |cells: usize, n: usize| {
             let rows = super::wrap_odbc(&t, q, cells);
             assert!(rows[1..].iter().all(|r| super::line_cells(r) <= cells));
             assert!(rows.iter().any(|r| r.starts_with("Table: ")));
-            assert!(rows.iter().any(|r| r.starts_with("Ajouter; ")));
-            rows.contains(&format!("Texte SQL : {}\u{2026}; ", &q[..n]))
+            // I15: the method and the character set share a row.
+            assert!(rows.iter().any(|r| r == "Ajouter; Windows ANSI]"));
+            rows.contains(&format!("DSN : BCTEST; Texte SQL : {}\u{2026}; ", &q[..n]))
         };
         // Narrower, fewer characters of the query.
-        assert!(cut(50, 33));
-        assert!(cut(46, 29));
+        assert!(cut(50, 19));
+        assert!(cut(46, 15));
+        // I15: a 130-character DSN is cut inside; no *Texte SQL*.
+        let dsn = "d".repeat(130);
+        let rows = super::wrap_odbc(&line(&dsn, q), q, 50);
+        assert!(
+            rows.iter()
+                .any(|r| r.starts_with("DSN : ddd") && r.ends_with("\u{2026}; "))
+        );
+        assert!(!rows.iter().any(|r| r.contains("Texte SQL")));
         let short = "SELECT nom FROM clients";
-        let rows = super::wrap_odbc(&line(short), short, 50);
+        let rows = super::wrap_odbc(&line("BCTEST", short), short, 60);
         assert!(
             rows.iter()
                 .any(|r| r.contains(&format!("Texte SQL : {short}; ")))
