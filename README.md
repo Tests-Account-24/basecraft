@@ -151,7 +151,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-16 Aggregate functions | ✅ v1.0 | ✅ `cal01` | 🟡 Sum, Count, Average, StDev…, List, Last on cal01; Min/Max calc's |
 | CAL-18 JSON functions | ✅ v1.3 | ✅ `cal01` | ✅ `calc` |
 | SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Omit Multiple's count, stored sort orders and find requests, Modify Last Find (`foundsteps`); Replace Field Contents' serials (`fieldsteps`); where insert steps write (`editsteps`) |
-| LAY-01 Layouts and parts | ✅ v1.2 | ✅ `fmstore` | 🟡 reading (catalogue order, entries, property block, theme, parts) through `fmstore`; parts and width written by `fmstore` (catalogue edits, menu set and print settings still `fmp12`) |
+| LAY-01 Layouts and parts | ✅ v1.5 | ✅ `fmstore` | 🟡 reading (catalogue order, entries, property block, theme, parts) through `fmstore`; parts, part lists, width and the layout trigger count written by `fmstore` (catalogue edits, menu set and print settings still `fmp12`) |
 | SCR-11 Navigation steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Go to Record's destination (`foundsteps`); Go to Layout, Portal Row, Object and Related Record rules (`navsteps`) |
 | REC-04 Number and date index keys | ✅ v1.0 | ✅ `fmstore` | 🟡 record saves (fr-FR keys) |
 | REC-08 Containers | ✅ v1.4 | ✅ `fmstore` | 🟡 record values (hex ids), new streams (PNG, JPEG, GIF, `DPI_`), key 04 MD5 and dedupe, renamed files, GetAsText of open storage, base folder from catalogue 38, `D8` on new entries, by-reference lines, GetContainerAttribute storage types |
@@ -230,7 +230,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-40 Custom function evaluation | ✅ v1.0 | ✅ `cal01` | ✅ custom functions on cal01's evaluator through `calc`; parse cache |
 | CAL-30 Session and account Get functions | ✅ v1.1 | ✅ `cal01`: G01–G07, G10–G12, G14, G15, G19, G20 | ✅ `engine`, `script`, `calc` through `cal01`'s rules: the name as typed, `[Guest]`, account types, English standard set names, sorted keywords, [Full Access] inside full-access scripts but not their sub-scripts, days left by 24-hour periods (-1 without expiry), empty session id and group, PersistentID from the machine's SMBIOS UUID; 212 for the guest by name |
 | CAL-31 / 35 / 39 Get functions | ✅ v1.2 | ✅ `cal01` | 🟡 partial: `calc` through `cal01` with the machine's values (clock, folders, system, free disk space, cache file numbered per file opening); FileLocaleElements is cal01's; FileName/Path/Size only in scripts and the Data Viewer |
-| LAY-02 Layout objects | ✅ v1.5 | ✅ `fmstore` | 🟡 reading (object block, stacking order, records, texts, names, calculations, tab order) through `fmstore`; tab order written by `fmstore` (moving, resizing, deleting and new objects still `fmp12`'s writer) |
+| LAY-02 Layout objects | ✅ v1.9 | ✅ `fmstore` | 🟡 reading (object block, stacking order, records, texts and styled texts, names, calculations, tab order) through `fmstore`; adding, moving, resizing and deleting objects, texts, names, the field index, `0A`, `08` and the tab order written by `fmstore` (a new object's record is built on a prototype by `fmp12`, 🔸 its other fields; paragraph runs still `fmp12`) |
 
 The specs found 3 bugs in the old date code, and integration found cases the
 specs had missed. These were sent back to the analyst, without the expected

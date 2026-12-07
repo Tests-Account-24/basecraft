@@ -510,7 +510,20 @@ impl Designer {
             .filter(|(id, _)| *id >= 128)
             .map(|(id, f)| (id as i64 - 128, f))
             .collect();
-        let next_id = layout.objects.iter().map(|o| o.id).max().unwrap_or(0) + 1;
+        // LAY-02 v1.9 §2.10: above the layout's last object id (`05/00`),
+        // as the ids of deleted objects are not reused.
+        let last = fmstore::layouts::read_objects(doc.file.bytes(), layout.id)
+            .ok()
+            .and_then(|o| o.last_id)
+            .map_or(0, u64::from);
+        let next_id = layout
+            .objects
+            .iter()
+            .map(|o| o.id)
+            .max()
+            .unwrap_or(0)
+            .max(last)
+            + 1;
         Designer {
             index,
             saved: layout.clone(),

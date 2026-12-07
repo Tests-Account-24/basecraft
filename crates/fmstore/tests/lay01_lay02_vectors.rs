@@ -1152,7 +1152,7 @@ fn cp(last: u32) -> Result<Vec<u8>, String> {
     let mut edits = vec![];
     for t in [10.0, 40.0, 70.0, 150.0, 180.0, 200.0, 220.0, 240.0] {
         let r = field_record(b(t, 20.0, t + 22.0, 120.0), fr(6), DISPLAY_EDIT, None);
-        edits.push(ObjectEdit::Add(r.into(), Place::Auto));
+        edits.push(ObjectEdit::Add(Box::new(r.into()), Place::Auto));
     }
     for i in 8..last {
         let t = 300.0 + f64::from(i);
@@ -1160,7 +1160,7 @@ fn cp(last: u32) -> Result<Vec<u8>, String> {
             text: Some("t".into()),
             ..NewObject::from(text_record(b(t, 400.0, t + 10.0, 420.0)))
         };
-        edits.push(ObjectEdit::Add(o, Place::Auto));
+        edits.push(ObjectEdit::Add(Box::new(o), Place::Auto));
     }
     e(edit_objects(&mut f, id, edits, WHO, l))?;
     Ok(f)

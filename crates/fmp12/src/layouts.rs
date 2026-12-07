@@ -713,26 +713,27 @@ fn run_list(b: &[u8]) -> Option<Vec<(usize, &[u8])>> {
         .collect()
 }
 
-/// Character runs (`.[1].[255]` key 1). A style is 13 bytes: mask (u16:
-/// 1 font, 2 size, 4 colour, 0x10 face), font id − 128, face, size, RGBA.
+/// Character runs (`.[1].[255]` key 1), read by
+/// `fmstore::layouts::StyledText::decode` (LAY-02 v1.9 §2.4). How
+/// the style is applied is BaseCraft's (🔸): mask bits 1 font, 2 size, 4
+/// colour, 0x10 face; the font id − 128; the face bits of [`face`].
 pub fn char_runs(b: &[u8]) -> Vec<(usize, CharStyle)> {
-    let be = |s: &[u8], i: usize| s.get(i..i + 2).map(|x| u16::from_be_bytes([x[0], x[1]]));
-    run_list(b)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(start, s)| {
-            let mask = be(s, 0).unwrap_or(0);
-            let on = |bit: u16| mask & bit != 0;
+    let Some(fmstore::layouts::StyledText { runs, styles, .. }) =
+        fmstore::layouts::StyledText::decode("", b)
+    else {
+        return Vec::new();
+    };
+    runs.into_iter()
+        .filter_map(|(start, i)| {
+            let s = styles.get(i as usize)?;
+            let on = |bit: u16| s.mask() & bit != 0;
             let style = CharStyle {
-                font: be(s, 2).filter(|_| on(1)).map(|f| f as u32 + 128),
-                size: be(s, 6).filter(|_| on(2)),
-                face: be(s, 4).filter(|_| on(0x10)),
-                color: s
-                    .get(8..12)
-                    .filter(|_| on(4))
-                    .and_then(|c| c.try_into().ok()),
+                font: on(1).then(|| u32::from(s.font()) + 128),
+                size: on(2).then(|| s.size()),
+                face: on(0x10).then(|| s.face()),
+                color: on(4).then(|| s.rgba()),
             };
-            (start, style)
+            Some((start as usize, style))
         })
         .collect()
 }
@@ -941,7 +942,17 @@ fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
             .text
             .clone()
             .or_else(|| x.and_then(|x| x.texts.get(&id)).cloned()),
-        text_runs: x.and_then(|x| x.runs.get(&id)).cloned().unwrap_or_default(),
+        // LAY-02 v1.9 §2.4: the character runs as `fmstore` reads them; the
+        // paragraph runs (`FF` key 2, 🔸) from [`Extra`].
+        text_runs: {
+            let raw = x.and_then(|x| x.runs.get(&id)).cloned().unwrap_or_default();
+            match &o.styled {
+                Some(s) => std::iter::once((1, s.encode_runs()))
+                    .chain(raw.into_iter().filter(|r| r.0 != 1))
+                    .collect(),
+                None => raw,
+            }
+        },
         name: o.name.clone().unwrap_or_default(),
         parent: None,
         active_child: r.int(6),
@@ -1617,17 +1628,13 @@ pub fn new_object(proto: Option<&[u8]>, o: &LayoutObject, children: &[u64]) -> V
     m.encode()
 }
 
-/// The object list message of `new`, re-encoded from the original list
-/// `blob` of `old`: field 1 = ids of the top-level objects, field 2 = the
-/// objects, front to back. Unchanged objects keep their bytes, so
-/// `encode_objects(b, l, l, …) == b`. `proto` gives a prototype message for
-/// a new object.
-pub fn encode_objects(
-    blob: &[u8],
-    old: &Layout,
-    new: &Layout,
-    proto: &dyn Fn(&LayoutObject) -> Option<Vec<u8>>,
-) -> Vec<u8> {
+/// The object list message of `new`, re-encoded from the list `blob` of
+/// `old` (the same objects: adding, deleting, moving and resizing are
+/// `fmstore`'s, LAY-02 v1.9 §2.10): each record patched where the object
+/// changed ([`patch_object`]), in `new`'s order; the other fields (the
+/// stacking order, field 1) as they are. Unchanged objects keep their
+/// bytes, so `encode_objects(b, l, l) == b`.
+pub fn encode_objects(blob: &[u8], old: &Layout, new: &Layout) -> Vec<u8> {
     let top = MsgBuf::parse(blob).unwrap_or_default();
     let raws: BTreeMap<u64, &[u8]> = top
         .0
@@ -1638,21 +1645,6 @@ pub fn encode_objects(
         })
         .collect();
     let olds: BTreeMap<u64, &LayoutObject> = old.objects.iter().map(|o| (o.id, o)).collect();
-    let alive: std::collections::BTreeSet<u64> = new.objects.iter().map(|o| o.id).collect();
-    let mut ids: Vec<u64> = top
-        .0
-        .iter()
-        .filter_map(|(f, v)| match (f, v) {
-            (1, Field::Varint(id)) if alive.contains(id) => Some(*id),
-            _ => None,
-        })
-        .collect();
-    for o in &new.objects {
-        if o.parent.is_none() && !olds.contains_key(&o.id) && !ids.contains(&o.id) {
-            ids.push(o.id);
-        }
-    }
-    let ids: Vec<(u32, Field)> = ids.into_iter().map(|i| (1, Field::Varint(i))).collect();
     let children = |l: &Layout, id: u64| -> Vec<u64> {
         let mut v: Vec<u64> = l
             .objects
@@ -1666,41 +1658,25 @@ pub fn encode_objects(
     let objects: Vec<(u32, Field)> = new
         .objects
         .iter()
-        .map(|o| {
+        .filter_map(|o| {
+            let (raw, prev) = (raws.get(&o.id)?, olds.get(&o.id)?);
             let kids = children(new, o.id);
-            let b = match (raws.get(&o.id), olds.get(&o.id)) {
-                (Some(raw), Some(prev)) => {
-                    let changed = (kids != children(old, o.id)).then_some(kids.as_slice());
-                    patch_object(raw, prev, o, changed)
-                }
-                _ => new_object(proto(o).as_deref(), o, &kids),
-            };
-            (2, Field::Bytes(b))
+            let changed = (kids != children(old, o.id)).then_some(kids.as_slice());
+            Some((2, Field::Bytes(patch_object(raw, prev, o, changed))))
         })
         .collect();
-    // Same field order as the original: ids where the first id was, objects
-    // where the first object was, other fields in place.
+    // The records where the first one was, the other fields in place.
     let mut out = MsgBuf::default();
-    let (mut ids_done, mut objs_done) = (false, false);
+    let mut done = false;
     for (f, v) in &top.0 {
-        match f {
-            1 | 2 => {
-                if !ids_done {
-                    out.0.extend(ids.iter().cloned());
-                    ids_done = true;
-                }
-                if *f == 2 && !objs_done {
-                    out.0.extend(objects.iter().cloned());
-                    objs_done = true;
-                }
-            }
-            _ => out.0.push((*f, v.clone())),
+        if *f != 2 {
+            out.0.push((*f, v.clone()));
+        } else if !done {
+            out.0.extend(objects.iter().cloned());
+            done = true;
         }
     }
-    if !ids_done {
-        out.0.extend(ids);
-    }
-    if !objs_done {
+    if !done {
         out.0.extend(objects);
     }
     out.encode()

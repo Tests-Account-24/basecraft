@@ -1,4 +1,4 @@
-//! LAY-01 v1.3 (layouts, parts, themes) and LAY-02 v1.2 (layout
+//! LAY-01 v1.5 (layouts, parts, themes) and LAY-02 v1.9 (layout
 //! objects): the catalog `04` and the theme catalog `06`.
 //!
 //! - [`Block`]: the tagged-field blocks (tag byte = number × 8 + kind;
@@ -38,16 +38,34 @@
 //!   sample;
 //! - the object block is stored whole up to 1 000 bytes, else as STO-04
 //!   slices (`07/00` = 4-byte length, 1 000-byte pieces, v1.2);
-//! - a new object: its id is one above `05/00` and every record; its
-//!   stacking entry goes after the last field-1 entry and its record at
-//!   the end; it joins the part given, or ([`Place::Auto`]) the part
-//!   whose span holds its top (the last part otherwise), unless it is
-//!   inside a portal (§2.7's portal, top 949, was in the body 264–922, so
-//!   FileMaker does not go by the top alone); a field object joins the tab
-//!   order (2-byte position from 1, value `00 02 01 <id> 00000000 01`) and
-//!   the field index; a portal its `01/<occ>/00` entry (`09`); the
-//!   record's style subfields other than 5.3 and the spatial index `0A`
-//!   are not written;
+//! - a new object (v1.9 §2.10, [`edit_objects`]): its id is one above
+//!   `05/00` and every record (🔸 or [`NewObject::id`] when above them);
+//!   a top-level object's stacking entry goes after the last field-1 entry
+//!   (LAY-01 v1.5: an object inside a portal or container has none) and
+//!   its record at the end; it joins the part given, or ([`Place::Auto`])
+//!   the part whose span holds its top (the last part below them all), and
+//!   the last part grows to its bottom (Y07; 🔸 also when only its bottom
+//!   is below); a field object joins the tab order (2-byte position from
+//!   1, value `00 02 01 <id> 00000000 01`), the field index and `0A`; a
+//!   portal its `01/<occ>/00` entry (`09`); `0D` = `000C` for a text, none
+//!   for a field (🔸 « a longer block » not given); the record's style
+//!   subfields other than 5.3 are not written;
+//! - v1.9 `0A`: the key's top and left are whole points (🔸 rounded,
+//!   clamped to 0–65 535) of the object's position on the layout (🔸 for
+//!   an object in a container, its container's offset added); a move
+//!   rewrites the entry of the object and of what it holds when they have
+//!   one (a field always); the third word wraps above 65 536 (🔸);
+//! - v1.9 moves: the part lists follow the top (Y06); the whole tab order
+//!   is re-sorted by (top, left) when the moved object or one it holds is
+//!   in it (X05; 🔸 a tab order set by hand is re-sorted too); a resize
+//!   alone changes field 4 only;
+//! - v1.9 deletes: what field 6 holds goes too (panels, segments, a
+//!   portal's first object; 🔸 a portal's other objects are the caller's);
+//!   ids left in another record's field 6 are removed; empty field-index
+//!   nodes are removed (🔸);
+//! - v1.9 §2.4: a styled text whose header's last word has bit `01` is
+//!   read whatever its other bits (🔸 words 6 and 7); written with 5, a
+//!   node text without runs with 4 (« where a plain text node has 4 »);
 //! - a button's 16.3 is read as a step: 16.3.1 code, 16.3.2 parameter
 //!   (🔸 « a small number »: Go to Record [First] had 1), 16.3.3 flags,
 //!   16.3.4 = the reference (record bytes 6–15) + 4 zeros; any other form
@@ -3103,8 +3121,9 @@ pub struct NewObject {
     /// v1.9 §2.4: `01` as a styled node (then `text` is not used).
     pub styled: Option<StyledText>,
     /// 🔸 An id chosen by the caller, kept when it is above the last id
-    /// (the ids skipped stay unused, as deleted ones do); otherwise, and by
-    /// default, the last id + 1 (§2.10).
+    /// before the [`edit_objects`] call and not taken (the ids skipped stay
+    /// unused, as deleted ones do); otherwise, and by default, the last
+    /// id + 1 (§2.10).
     pub id: Option<u32>,
 }
 
@@ -3290,7 +3309,13 @@ fn new_format(kind: u64) -> Option<Vec<u8>> {
 }
 
 /// Adds `obj` to the layout at `e` (v1.9 §2.10); returns its id.
-fn add_in(m: &mut Items, e: &[Key], obj: NewObject, place: Place) -> Result<u32, ScriptError> {
+fn add_in(
+    m: &mut Items,
+    e: &[Key],
+    obj: NewObject,
+    place: Place,
+    floor: u32,
+) -> Result<u32, ScriptError> {
     let mut record = obj.record;
     let portal = match place {
         Place::Portal(p) => Some(p),
@@ -3305,7 +3330,11 @@ fn add_in(m: &mut Items, e: &[Key], obj: NewObject, place: Place) -> Result<u32,
         .chain(objs.last_id)
         .max()
         .unwrap_or(0);
-    let new = obj.id.filter(|&i| i > last).unwrap_or(last + 1);
+    let used = |i: u32| objs.objects.iter().any(|o| o.id == i);
+    let new = obj
+        .id
+        .filter(|&i| i > floor && !used(i))
+        .unwrap_or(last + 1);
     record.set(2, Value::Int(u64::from(new)));
     if portal.is_some() {
         let f = record.int(3).unwrap_or(OBJ_FLAGS) | IN_PORTAL;
@@ -3344,9 +3373,9 @@ fn add_in(m: &mut Items, e: &[Key], obj: NewObject, place: Place) -> Result<u32,
     let on = join(&po, &[&knum(new)?]);
     marker(m, &on);
     if let Some(s) = &obj.styled {
-        put_styled(m, &join(&on, &[&[TEXT]]), s)?;
+        put_text(m, &join(&on, &[&[TEXT]]), &s.text, Some(s))?;
     } else if let Some(t) = &obj.text {
-        set_text(m, &join(&on, &[&[TEXT]]), t)?;
+        put_text(m, &join(&on, &[&[TEXT]]), t, None)?;
     }
     if let Some(f) = new_format(probe.kind) {
         m.insert(ItemKey::value(join(&on, &[&[FORMAT]])), f);
@@ -3569,7 +3598,7 @@ fn delete_in(m: &mut Items, e: &[Key], ids: &[u32]) -> Result<(), ScriptError> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ObjectEdit {
     /// [`add_object`].
-    Add(NewObject, Place),
+    Add(Box<NewObject>, Place),
     /// [`set_object_bounds`].
     Bounds(u32, Bounds),
     /// [`delete_objects`].
@@ -3587,9 +3616,18 @@ pub fn edit_objects(
 ) -> Result<Vec<u32>, ScriptError> {
     let mut added = vec![];
     edit_layout(file, id, who, storage, |m, e| {
+        // 🔸 [`NewObject::id`] is kept above the last id before this edit.
+        let o = objects_of(m, e)?;
+        let floor = o
+            .objects
+            .iter()
+            .map(|o| o.id)
+            .chain(o.last_id)
+            .max()
+            .unwrap_or(0);
         for x in edits {
             match x {
-                ObjectEdit::Add(o, p) => added.push(add_in(m, e, o, p)?),
+                ObjectEdit::Add(o, p) => added.push(add_in(m, e, *o, p, floor)?),
                 ObjectEdit::Bounds(o, b) => bounds_in(m, e, o, b)?,
                 ObjectEdit::Delete(ids) => delete_in(m, e, &ids)?,
             }
@@ -3609,7 +3647,7 @@ pub fn add_object(
     who: Author<'_>,
     storage: Storage,
 ) -> Result<u32, ScriptError> {
-    let edit = ObjectEdit::Add(obj.into(), place);
+    let edit = ObjectEdit::Add(Box::new(obj.into()), place);
     let v = edit_objects(file, id, vec![edit], who, storage)?;
     v.first().copied().ok_or(malformed("object"))
 }
@@ -3716,8 +3754,8 @@ impl StyledText {
         v
     }
 
-    /// An `FF/01` value as runs and styles.
-    pub fn decode_runs(v: &[u8]) -> Option<(Vec<(u32, u32)>, Vec<CharStyle>)> {
+    /// `text` with the runs and styles of an `FF/01` value.
+    pub fn decode(text: &str, v: &[u8]) -> Option<StyledText> {
         let mut r = v;
         let mut word = || -> Option<u32> {
             let (w, rest) = r.split_first_chunk::<4>()?;
@@ -3735,7 +3773,11 @@ impl StyledText {
             styles.push(CharStyle(*x));
             r = rest;
         }
-        r.is_empty().then_some((runs, styles))
+        r.is_empty().then(|| StyledText {
+            text: text.to_string(),
+            runs,
+            styles,
+        })
     }
 }
 
@@ -3761,35 +3803,46 @@ fn styled_at(m: &Items, at: &[Key]) -> Option<StyledText> {
             _ => break,
         }
     }
-    let (runs, styles) = StyledText::decode_runs(get(m, join(at, &[&[RUNS], &[0x01]]))?)?;
     (data.len() == len).then_some(())?;
-    Some(StyledText {
-        text: crate::text::decode_text(&data).ok()?,
-        runs,
-        styles,
-    })
+    let text = crate::text::decode_text(&data).ok()?;
+    StyledText::decode(&text, get(m, join(at, &[&[RUNS], &[0x01]]))?)
 }
 
-/// Writes `s` at `at` as a styled node: header (bytes, characters, 5),
-/// the text in 1 000-byte pieces from `01`, `FF/01` the runs.
-fn put_styled(m: &mut Items, at: &[Key], s: &StyledText) -> Result<(), ScriptError> {
+/// v1.9 §2.4: an object's text at `at`. Plain, it is the value itself
+/// when its bytes are its characters (up to 1 000, STO-04); otherwise, or
+/// with `styled` runs, a node: the 12-byte header (bytes, characters,
+/// last word 4, or 5 with runs), the text in 1 000-byte pieces from `01`,
+/// and `FF/01` the runs. The empty plain text removes it.
+fn put_text(
+    m: &mut Items,
+    at: &[Key],
+    text: &str,
+    styled: Option<&StyledText>,
+) -> Result<(), ScriptError> {
+    let b = crate::text::encode_text(text);
+    let n = crate::text::char_count(text);
+    if styled.is_none() && b.len() == n && b.len() <= crate::stream::SLICE_LEN {
+        return Ok(set_text(m, at, text)?);
+    }
     remove_under(m, at);
-    let b = crate::text::encode_text(&s.text);
     let len = u32::try_from(b.len()).map_err(|_| malformed("text"))?;
-    let chars = u32::try_from(crate::text::char_count(&s.text)).map_err(|_| malformed("text"))?;
+    let chars = u32::try_from(n).map_err(|_| malformed("text"))?;
+    let flags: u32 = if styled.is_some() { 5 } else { 4 };
     marker(m, at);
-    let h = [len.to_be_bytes(), chars.to_be_bytes(), 5u32.to_be_bytes()].concat();
+    let h = [len.to_be_bytes(), chars.to_be_bytes(), flags.to_be_bytes()].concat();
     m.insert(ItemKey::value(join(at, &[&[0]])), h);
     for (i, c) in b.chunks(crate::stream::SLICE_LEN).enumerate() {
         let k = crate::stream::slice_key(i + 1).map_err(|_| malformed("text"))?;
         m.insert(ItemKey::value(join(at, &[&k])), c.to_vec());
     }
-    insert_empty(m, join(at, &[&[RUNS], &[0x01]]), s.encode_runs());
+    if let Some(s) = styled {
+        insert_empty(m, join(at, &[&[RUNS], &[0x01]]), s.encode_runs());
+    }
     Ok(())
 }
 
-/// Replaces the text of `object` (`05/<id>/01`): plain, or the styled
-/// node of `styled` (v1.9 §2.4).
+/// Replaces the text of `object` (`05/<id>/01`): `text`, or the styled
+/// text `styled` (v1.9 §2.4, then `text` is not used).
 pub fn set_object_text(
     file: &mut Vec<u8>,
     layout: u32,
@@ -3801,9 +3854,6 @@ pub fn set_object_text(
 ) -> Result<(), ScriptError> {
     edit_layout(file, layout, who, storage, |m, e| {
         let at = join(&object_node(m, e, object)?, &[&[TEXT]]);
-        match styled {
-            Some(s) => put_styled(m, &at, s),
-            None => Ok(set_text(m, &at, text)?),
-        }
+        put_text(m, &at, styled.map_or(text, |s| &s.text), styled)
     })
 }

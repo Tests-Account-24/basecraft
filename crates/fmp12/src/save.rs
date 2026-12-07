@@ -738,9 +738,6 @@ fn table_counter(file: &File, table: u32) -> Result<u32, Error> {
     Ok(out)
 }
 
-/// Keys (key, value) copied from a prototype object node.
-type NodeKeys = Vec<(u32, Vec<u8>)>;
-
 /// Integer path of an entry, `None` if an element is not an integer.
 pub(crate) fn ipath(e: &Entry) -> Option<Vec<u32>> {
     e.path.iter().map(|p| crate::path_int(p)).collect()
@@ -847,16 +844,6 @@ pub(crate) fn fresh_uuid(seed: u64) -> Vec<u8> {
     out
 }
 
-/// Object id referenced by a layout index value `00 len 01 id …`
-/// (spatial index `[L].[10]`, tab order `[L].[21]`).
-pub(crate) fn index_ref(v: &[u8]) -> Option<u32> {
-    let n = *v.get(1)? as usize;
-    match v.get(2..2 + n)? {
-        [1 | 2, rest @ ..] => crate::path_int(rest),
-        _ => None,
-    }
-}
-
 /// The object list blob of layout `l`: key 7 of `[4].[5].[l]`, or keys 1…n
 /// of `[4].[5].[l].[7]`.
 fn object_blob(entries: &[Entry], l: u32) -> Vec<u8> {
@@ -944,10 +931,244 @@ fn condition_entries(
     out
 }
 
-/// Kinds that FileMaker lists in a layout's spatial index `[L].[10]`
-/// (fields, buttons, tab controls, button bars; not text or shapes).
-fn indexed_kind(kind: u64) -> bool {
-    matches!(kind, 1 | 10 | 11 | 13 | 14 | 16 | 18)
+/// A text object's text as `fmstore` writes it (LAY-02 v1.9 §2.4): plain
+/// (`Some(None)`), or with character runs only (`Some(Some(…))`); `None`
+/// for what stays [`text_entries`]' (🔸 paragraph runs, header words 6
+/// and 7, a style record of another length).
+fn store_text(t: &str, runs: &[(u32, Vec<u8>)]) -> Option<Option<fmstore::layouts::StyledText>> {
+    match runs {
+        [] => Some(None),
+        [(1, b)] => Some(Some(fmstore::layouts::StyledText::decode(t, b)?)),
+        _ => None,
+    }
+}
+
+/// The ids `fmstore` gives the objects added to a layout (LAY-02 v1.9
+/// §2.10, `NewObject::id`), in `order`: the app's id when above `last`
+/// and not given yet, else one above every id so far.
+fn new_ids(last: u32, order: &[u64]) -> BTreeMap<u64, u32> {
+    let floor = u64::from(last);
+    let mut top = floor;
+    let mut given = BTreeSet::new();
+    order
+        .iter()
+        .map(|&id| {
+            let n = if id > floor && !given.contains(&id) {
+                id
+            } else {
+                top + 1
+            };
+            top = top.max(n);
+            given.insert(n);
+            (id, n as u32)
+        })
+        .collect()
+}
+
+/// The layouts as `new_ids` renumbered them: object ids and the references
+/// between objects (parent, label, popover, front child, tab order).
+fn renumber(l: &mut crate::layouts::Layout, map: &BTreeMap<u64, u32>) {
+    let m = |id: &mut u64| {
+        if let Some(n) = map.get(id) {
+            *id = u64::from(*n);
+        }
+    };
+    for o in &mut l.objects {
+        m(&mut o.id);
+        for r in [
+            &mut o.parent,
+            &mut o.label_key,
+            &mut o.popover,
+            &mut o.active_child,
+            &mut o.selected,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            m(r);
+        }
+    }
+    l.tab_order.iter_mut().for_each(m);
+}
+
+/// LAY-02 v1.9 §2.10, LAY-01 v1.5 §2.3: the objects deleted, moved or
+/// resized and added in `layouts` (against `old_all`, the file's), through
+/// `fmstore::layouts::edit_objects`, one write per layout. A new object's
+/// record is built here on a prototype ([`crate::layouts::new_object`]:
+/// the fields LAY-02 leaves 🔸 are the prototype's), without its field 6,
+/// which `fmstore` fills; its text (when `fmstore` writes it, [`store_text`])
+/// and name go with it. Returns the file, the layouts with the ids as
+/// written, and the ids added per layout.
+#[allow(clippy::type_complexity)]
+fn object_edits(
+    file: &File,
+    old_all: &[crate::layouts::Layout],
+    layouts: &[crate::layouts::Layout],
+) -> Result<
+    Option<(
+        Vec<u8>,
+        Vec<crate::layouts::Layout>,
+        BTreeMap<u32, BTreeSet<u64>>,
+    )>,
+    Error,
+> {
+    use crate::layouts::LayoutObject;
+    use fmstore::layouts::{Block, Bounds, NewObject, ObjectEdit, Place};
+    let err = |e: fmstore::scripts::ScriptError| Error::Layout(e.to_string());
+    if layouts.iter().all(|new| {
+        old_all
+            .iter()
+            .find(|l| l.id == new.id)
+            .is_none_or(|old| old.objects == new.objects)
+    }) {
+        return Ok(None);
+    }
+    let mut out = file.bytes().to_vec();
+    let mut written = layouts.to_vec();
+    let mut added_ids: BTreeMap<u32, BTreeSet<u64>> = BTreeMap::new();
+    let cat = fmstore::layouts::read_layout_catalog(file.bytes()).map_err(err)?;
+    let ty = |raw: &[u8]| crate::theme::ObjectStyle::parse(raw).object_type;
+    let record = |l: u32, id: u64| {
+        cat.objects
+            .get(&l)?
+            .objects
+            .iter()
+            .find(|o| u64::from(o.id) == id)
+            .map(|o| o.record.encode())
+    };
+    // Prototype per (kind, style type): the first in the layouts' order.
+    let mut protos: BTreeMap<(u64, u32), Vec<u8>> = BTreeMap::new();
+    for l in old_all {
+        for o in cat.objects.get(&l.id).iter().flat_map(|x| &x.objects) {
+            let t = ty(o.record.bytes(5).unwrap_or_default());
+            protos
+                .entry((o.kind, t))
+                .or_insert_with(|| o.record.encode());
+        }
+    }
+    for new in &mut written {
+        let Some(old) = old_all.iter().find(|l| l.id == new.id) else {
+            continue;
+        };
+        if old.objects == new.objects {
+            continue;
+        }
+        let l = new.id;
+        let olds: BTreeMap<u64, &LayoutObject> = old.objects.iter().map(|o| (o.id, o)).collect();
+        let alive: BTreeSet<u64> = new.objects.iter().map(|o| o.id).collect();
+        let mut edits = Vec::new();
+        let deleted: Vec<u32> = old
+            .objects
+            .iter()
+            .filter(|o| !alive.contains(&o.id))
+            .map(|o| o.id as u32)
+            .collect();
+        if !deleted.is_empty() {
+            edits.push(ObjectEdit::Delete(deleted));
+        }
+        for n in &new.objects {
+            if let Some(o) = olds.get(&n.id)
+                && o.bounds != n.bounds
+            {
+                let b = &n.bounds;
+                let to = Bounds {
+                    top: b.top,
+                    left: b.left,
+                    bottom: b.bottom,
+                    right: b.right,
+                };
+                edits.push(ObjectEdit::Bounds(n.id as u32, to));
+            }
+        }
+        // New objects, a container before what it holds.
+        let mut pending: Vec<&LayoutObject> = new
+            .objects
+            .iter()
+            .filter(|o| !olds.contains_key(&o.id))
+            .collect();
+        pending.sort_by_key(|o| o.id);
+        let mut order: Vec<&LayoutObject> = Vec::new();
+        while !pending.is_empty() {
+            let waiting: BTreeSet<u64> = pending.iter().map(|o| o.id).collect();
+            let (ready, rest): (Vec<_>, Vec<_>) = pending
+                .into_iter()
+                .partition(|o| o.parent.is_none_or(|p| !waiting.contains(&p)));
+            // A cycle of parents: the rest as they are.
+            let stuck = ready.is_empty();
+            order.extend(ready);
+            pending = if stuck {
+                order.extend(rest);
+                Vec::new()
+            } else {
+                rest
+            };
+        }
+        let last = cat.objects.get(&l).map_or(0, |x| {
+            x.objects
+                .iter()
+                .map(|o| o.id)
+                .chain(x.last_id)
+                .max()
+                .unwrap_or(0)
+        });
+        let ids: Vec<u64> = order.iter().map(|o| o.id).collect();
+        let map = new_ids(last, &ids);
+        let id_of = |id: u64| map.get(&id).copied().unwrap_or(id as u32);
+        for n in &order {
+            let t = ty(&n.style_raw);
+            let proto = old
+                .objects
+                .iter()
+                .find(|x| x.kind == n.kind && ty(&x.style_raw) == t)
+                .and_then(|x| record(l, x.id))
+                .or_else(|| protos.get(&(n.kind, t)).cloned());
+            let mut kids: Vec<u64> = new
+                .objects
+                .iter()
+                .filter(|c| c.parent == Some(n.id))
+                .map(|c| u64::from(id_of(c.id)))
+                .collect();
+            kids.sort_unstable();
+            let mut r = Block::decode(&crate::layouts::new_object(proto.as_deref(), n, &kids))
+                .ok_or_else(|| Error::Layout("object record".into()))?;
+            r.0.retain(|f| f.0 != 6);
+            let place = match n.parent {
+                None => Place::Auto,
+                Some(p) => {
+                    let portal = new.objects.iter().any(|x| x.id == p && x.portal.is_some());
+                    if portal {
+                        Place::Portal(id_of(p))
+                    } else {
+                        Place::Container(id_of(p))
+                    }
+                }
+            };
+            let mut o = NewObject {
+                record: r,
+                id: Some(id_of(n.id)),
+                name: Some(n.name.clone()).filter(|s| !s.is_empty()),
+                ..NewObject::default()
+            };
+            if let Some(t) = &n.text
+                && let Some(styled) = store_text(t, &n.text_runs)
+            {
+                o.text = Some(t.clone());
+                o.styled = styled;
+                // LAY-02 §2.8: a tab panel's label, the name as a constant.
+                if n.kind == crate::layouts::kind::TAB_PANEL {
+                    o.label = Some(fmstore::layouts::text_calc(t).map_err(err)?);
+                }
+            }
+            edits.push(ObjectEdit::Add(Box::new(o), place));
+        }
+        fmstore::layouts::edit_objects(&mut out, l, edits, AUTHOR, Default::default())
+            .map_err(err)?;
+        if map.iter().any(|(a, b)| *a != u64::from(*b)) {
+            renumber(new, &map);
+        }
+        added_ids.insert(l, map.values().map(|&i| u64::from(i)).collect());
+    }
+    Ok(Some((out, written, added_ids)))
 }
 
 /// [`save_layouts`] after the button icons the layouts use are added to
@@ -978,13 +1199,13 @@ pub fn save_layouts_with_icons(
     save_layouts(&File::from_bytes(bytes)?, &layouts)
 }
 
-/// Rebuilds `file` with edited layouts. Each layout of `layouts` that
-/// differs from the file's is re-encoded: object list (patched messages,
-/// new objects built on a prototype of the same kind, deleted ones
-/// removed), per-object nodes `[4].[5].[L].[5].[obj]` (text, name, button
-/// label, UUIDs), parts, name, table occurrence, width, the last object
-/// id, and the object indexes `[L].[10]` and `[L].[21]`. Layouts not in
-/// the file are skipped (writing new layouts is not supported yet).
+/// Rebuilds `file` with edited layouts. Objects added, moved, resized and
+/// deleted go first through `fmstore` ([`object_edits`]); then each layout
+/// that differs from the file so written gets its records patched
+/// ([`crate::layouts::encode_objects`]), its per-object nodes (calculations,
+/// formats, button parameters; texts and names by `fmstore`), parts, name,
+/// table occurrence, width, tab order and triggers. Layouts not in the file
+/// are skipped (writing new layouts is not supported yet).
 pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<Vec<u8>, Error> {
     use crate::layouts::{self as ly, LayoutObject};
     let old_all = ly::layouts(file)?;
@@ -998,33 +1219,27 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
     }) {
         return Ok(file.bytes().to_vec());
     }
-    let mut entries = write::entries_to_rewrite(file)?;
-    // Prototype per (kind, style type): object message and node keys 7, 13.
-    let mut protos: BTreeMap<(u64, u32), (u32, u64, Vec<u8>)> = BTreeMap::new();
-    for l in &old_all {
-        let blob = object_blob(&entries, l.id);
-        let Some(m) = crate::pb::Msg::parse(&blob) else {
-            continue;
-        };
-        for o in m.msgs(2) {
-            let ty = crate::theme::ObjectStyle::parse(o.bytes(5).unwrap_or_default()).object_type;
-            let key = (o.uint(1).unwrap_or(0), ty);
-            protos
-                .entry(key)
-                .or_insert_with(|| (l.id, o.uint(2).unwrap_or(0), o.encode()));
+    // LAY-02 v1.9: objects added, moved, resized and deleted first, by
+    // `fmstore`; the rest compares the layouts with the file so written.
+    // Without object edits the file and its layouts are read once.
+    let rewritten: File;
+    let edited: Vec<ly::Layout>;
+    let (file, layouts, first, old_all, added_ids) = match object_edits(file, &old_all, layouts)? {
+        None => (file, layouts, None, old_all, BTreeMap::new()),
+        Some((bytes, e, added)) => {
+            rewritten = File::from_bytes(bytes)?;
+            edited = e;
+            let again = ly::layouts(&rewritten)?;
+            (&rewritten, &edited[..], Some(old_all), again, added)
         }
-    }
-    let node_keys = |entries: &[Entry], l: u32, id: u64| -> Vec<(u32, Vec<u8>)> {
-        entries
-            .iter()
-            .filter(|e| ipath(e).as_deref() == Some(&[4, 5, l, 5, id as u32]))
-            .filter_map(entry_kv)
-            // Key 13: field formatting (data formats); key 7, the tab
-            // order position, is the object's own.
-            .filter(|(k, _)| *k == 13)
-            .collect()
     };
+    let first = first.as_ref().unwrap_or(&old_all);
+    let mut entries = write::entries_to_rewrite(file)?;
     let mut renamed = Vec::new();
+    // Objects renamed and texts written by `fmstore` (LAY-02 v1.9 §2.1,
+    // §2.4): (layout, object, name or text).
+    let mut names: Vec<(u32, u32, String)> = Vec::new();
+    let mut texts: Vec<(u32, u32, String, Option<fmstore::layouts::StyledText>)> = Vec::new();
     // Charts and buttons added or changed: (layout, new, old).
     let mut charts: Vec<(u32, &LayoutObject, Option<&LayoutObject>)> = Vec::new();
     let mut buttons: Vec<(u32, &LayoutObject)> = Vec::new();
@@ -1048,48 +1263,17 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
         let l = new.id;
         let lp = [4, 5, l];
         let own_blob = object_blob(&entries, l);
-        // Prototype: same kind and type, preferably on this layout.
-        let proto_of = |o: &LayoutObject| -> Option<(u32, u64, Vec<u8>)> {
-            let ty = crate::theme::ObjectStyle::parse(&o.style_raw).object_type;
-            let same = old.objects.iter().find(|x| {
-                x.kind == o.kind && crate::theme::ObjectStyle::parse(&x.style_raw).object_type == ty
-            });
-            if let Some(x) = same {
-                let m = crate::pb::Msg::parse(&own_blob)?;
-                let raw = m.msgs(2).find(|m| m.uint(2) == Some(x.id))?.encode();
-                return Some((l, x.id, raw));
-            }
-            protos.get(&(o.kind, ty)).cloned()
-        };
         let olds: BTreeMap<u64, &LayoutObject> = old.objects.iter().map(|o| (o.id, o)).collect();
         let news: BTreeMap<u64, &LayoutObject> = new.objects.iter().map(|o| (o.id, o)).collect();
-        let deleted: BTreeSet<u64> = olds
-            .keys()
-            .filter(|i| !news.contains_key(i))
-            .copied()
-            .collect();
-        let added: Vec<&LayoutObject> = new
-            .objects
-            .iter()
-            .filter(|o| !olds.contains_key(&o.id))
-            .collect();
-        // Prototype message and node keys of each new object, read before
-        // anything changes.
-        let protos_of: BTreeMap<u64, (Vec<u8>, NodeKeys)> = added
-            .iter()
-            .filter_map(|o| {
-                let (pl, pid, raw) = proto_of(o)?;
-                Some((o.id, (raw, node_keys(&entries, pl, pid))))
-            })
-            .collect();
+        let none = BTreeSet::new();
+        let added = added_ids.get(&l).unwrap_or(&none);
         let mut add: Vec<Entry> = Vec::new();
 
-        // Object list.
+        // The records' other fields (🔸 beyond LAY-02's add, move, resize
+        // and delete: style, field, portal, button, kind fields, order).
         if old.objects != new.objects {
             let blob = &own_blob;
-            let out = ly::encode_objects(blob, old, new, &|o| {
-                protos_of.get(&o.id).map(|p| p.0.clone())
-            });
+            let out = ly::encode_objects(blob, old, new);
             if out != *blob {
                 entries.retain(|e| match (ipath(e).as_deref(), entry_kv(e)) {
                     (Some([4, 5, x]), Some((7, _))) => *x != l,
@@ -1109,8 +1293,8 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             }
         }
 
-        // Per-object nodes: removed for deleted objects, rewritten keys for
-        // edited ones, created for new ones.
+        // Per-object nodes: rewritten keys for edited objects (`fmstore`
+        // added, deleted and renamed them).
         let node = |id: u64| [4, 5, l, 5, id as u32];
         entries.retain(|e| {
             let Some(p) = ipath(e) else { return true };
@@ -1118,9 +1302,6 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
                 return true;
             }
             let id = p[4] as u64;
-            if deleted.contains(&id) {
-                return false;
-            }
             let (Some(o), Some(n)) = (olds.get(&id), news.get(&id)) else {
                 return true;
             };
@@ -1128,7 +1309,6 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             match p.len() {
                 5 => match key {
                     Some(1) => o.text == n.text,
-                    Some(16) => o.name == n.name,
                     Some(13) => o.format == n.format,
                     Some(10) if n.portal.is_some() => o.portal_sort == n.portal_sort,
                     _ => true,
@@ -1201,143 +1381,48 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             if (o.text != n.text || o.text_runs != n.text_runs)
                 && let Some(t) = &n.text
             {
-                add.extend(text_entries(&node(n.id), t, &n.text_runs));
+                match store_text(t, &n.text_runs) {
+                    Some(styled) => texts.push((l, n.id as u32, t.clone(), styled)),
+                    None => add.extend(text_entries(&node(n.id), t, &n.text_runs)),
+                }
                 if n.kind == 12 {
                     add.extend(calc_entries(n.id, &[2], &text_literal_tokens(t)));
                 }
             }
             if o.name != n.name {
-                add.push(kv_entry(&node(n.id), 16, encode_text(&n.name)));
+                names.push((l, n.id as u32, n.name.clone()));
             }
             if let Some(p) = button_params(n).filter(|p| button_params(o).as_ref() != Some(p)) {
                 add.extend(p.entries(&[4, 5, l, 5, n.id as u32, 17]));
             }
             add.extend(node_entries(n, Some(o)));
-        }
-        for n in &added {
-            add.push(marker(&node(n.id)));
-            if let Some(t) = &n.text {
-                add.extend(text_entries(&node(n.id), t, &n.text_runs));
-                if n.kind == 12 {
-                    add.extend(calc_entries(n.id, &[2], &text_literal_tokens(t)));
-                }
+            // 🔸 Key `D9` (217), not in LAY-02, as BaseCraft wrote it before.
+            if added.contains(&n.id) {
+                let seed = (l as u64) << 32 | n.id;
+                add.push(kv_entry(&node(n.id), 217, fresh_uuid(seed)));
             }
-            for (k, v) in protos_of
-                .get(&n.id)
-                .map(|p| p.1.clone())
-                .unwrap_or_default()
-            {
-                // The object's own formats replace the prototype's.
-                if k != 13 || n.format.is_none() {
-                    add.push(kv_entry(&node(n.id), k, v));
-                }
-            }
-            add.push(kv_entry(&node(n.id), 16, encode_text(&n.name)));
-            let seed = (l as u64) << 32 | n.id;
-            add.push(kv_entry(&node(n.id), 216, fresh_uuid(seed)));
-            add.push(kv_entry(&node(n.id), 217, fresh_uuid(seed)));
-            if let Some(p) = button_params(n) {
-                add.extend(p.entries(&[4, 5, l, 5, n.id as u32, 17]));
-            }
-            add.extend(node_entries(n, None));
-        }
-        // Last object id: `[4].[5].[L].[5]` key 0.
-        let max_new = new.objects.iter().map(|o| o.id).max().unwrap_or(0);
-        let mut last = 0;
-        for e in &entries {
-            if let (Some([4, 5, x, 5]), Some((0, d))) = (ipath(e).as_deref(), entry_kv(e))
-                && *x == l
-            {
-                last = read_len_int(&d).unwrap_or(0);
-            }
-        }
-        if max_new > last {
-            entries.retain(|e| {
-                !(ipath(e).as_deref() == Some(&[4, 5, l, 5])
-                    && entry_kv(e).is_some_and(|x| x.0 == 0))
-            });
-            if !entries
-                .iter()
-                .any(|e| ipath(e).as_deref() == Some(&[4, 5, l, 5]) && e.item == [0x80])
-            {
-                add.push(marker(&[4, 5, l, 5]));
-            }
-            add.push(kv_entry(&[4, 5, l, 5], 0, len_int(max_new)));
-        }
-
-        // Spatial index [L].[10]: key (top u16, left u16, id − 1 u16) of the
-        // object's absolute position; tab order [L].[21].
-        let mut index_add = Vec::new();
-        entries.retain(|e| {
-            let p = ipath(e);
-            let in_tabs = p.as_deref() == Some(&[4, 5, l, 21]);
-            let in_index = p.as_deref() == Some(&[4, 5, l, 10]);
-            if !in_tabs && !in_index || e.item.first() == Some(&0x80) {
-                return true;
-            }
-            let Ok(chunks) = crate::chunk::parse(&e.item) else {
-                return true;
-            };
-            let (key, data) = match chunks.first() {
-                Some(crate::Chunk::KvLong { key, data }) => (Some(key.to_vec()), data.to_vec()),
-                Some(crate::Chunk::Kv { data, .. }) => (None, data.to_vec()),
-                _ => return true,
-            };
-            let Some(id) = index_ref(&data).map(|x| x as u64) else {
-                return true;
-            };
-            if deleted.contains(&id) {
-                return false;
-            }
-            if let (Some(k), Some(o), Some(n)) = (key, olds.get(&id), news.get(&id))
-                && k.len() == 6
-            {
-                let (a, b) = (old.absolute(o), new.absolute(n));
-                if (a.top, a.left) != (b.top, b.left) {
-                    let at = |i: usize| u16::from_be_bytes([k[i], k[i + 1]]) as f64;
-                    let mv =
-                        |v: f64, d: f64| ((v + d).round().clamp(0.0, 65535.0) as u16).to_be_bytes();
-                    let mut nk = mv(at(0), b.top - a.top).to_vec();
-                    nk.extend(mv(at(2), b.left - a.left));
-                    nk.extend_from_slice(&k[4..]);
-                    index_add.push(Entry {
-                        path: e.path.clone(),
-                        item: write::encode(&Item::KvLong { key: nk, data }),
-                    });
-                    return false;
-                }
-            }
-            true
-        });
-        add.extend(index_add);
-        for n in added
-            .iter()
-            .filter(|n| n.parent.is_none() && indexed_kind(n.kind))
-        {
-            let b = new.absolute(n);
-            let u = |v: f64| (v.round().clamp(0.0, 65535.0) as u16).to_be_bytes();
-            let mut key = u(b.top).to_vec();
-            key.extend(u(b.left));
-            key.extend(((n.id.saturating_sub(1)) as u16).to_be_bytes());
-            add.push(Entry {
-                path: spelled(&[4, 5, l, 10]),
-                item: write::encode(&Item::KvLong {
-                    key,
-                    data: object_ref(n.id),
-                }),
-            });
         }
 
         // Tab order (`fmstore::layouts::set_tab_order`, below): the
-        // layout's (as edited), then new fields, web viewers, slide
-        // controls and button bars, as FileMaker adds them.
-        let mut tabs: Vec<u64> = new
-            .tab_order
+        // file's as `fmstore` left it (fields appended, re-sorted on a move,
+        // LAY-02 v1.9) unless the app changed it; then 🔸 new web viewers,
+        // slide controls and button bars, as BaseCraft added them before.
+        let alive = |ids: &[u64]| -> Vec<u64> {
+            ids.iter()
+                .copied()
+                .filter(|id| news.contains_key(id))
+                .collect()
+        };
+        let before = first
             .iter()
-            .copied()
-            .filter(|id| news.contains_key(id))
-            .collect();
-        for n in &added {
+            .find(|f| f.id == l)
+            .map(|f| alive(&f.tab_order));
+        let mut tabs = if before.as_deref() == Some(&alive(&new.tab_order)) {
+            old.tab_order.clone()
+        } else {
+            alive(&new.tab_order)
+        };
+        for n in new.objects.iter().filter(|n| added.contains(&n.id)) {
             let web = n
                 .external
                 .is_some_and(|e| e.0 == crate::layouts::WEB_VIEWER);
@@ -1349,26 +1434,46 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             tab_sets.push((l, tabs.iter().map(|&i| i as u32).collect()));
         }
 
-        // Parts (`fmstore::layouts::set_parts`, below). Each part lists
-        // the top-level objects whose top lies in it (🔸 BaseCraft's rule:
-        // LAY-02 §2.6 leaves a portal's objects out). A part kept (same
-        // node and type) keeps its block, the fields changed set on it.
+        // Parts (`fmstore::layouts::set_parts`, below), when the app
+        // changed them (`fmstore` keeps the lists as objects come, move and
+        // go). LAY-01 v1.5 §2.3: each part lists the objects of the
+        // stacking order whose top it holds (below the last part, the
+        // last), in that order. A part kept (same node and type) keeps its
+        // block, the fields changed set on it.
         let olds_store = store_parts
             .get(&l)
             .and_then(|e| e.parts.clone())
             .unwrap_or_default();
+        let same_parts = first
+            .iter()
+            .find(|f| f.id == l)
+            .is_some_and(|f| f.parts == new.parts);
+        let stacking = if same_parts {
+            Vec::new()
+        } else {
+            fmstore::layouts::read_objects(file.bytes(), l)
+                .map_err(|e| Error::Layout(e.to_string()))?
+                .stacking
+        };
+        let part_of = |top: f64| {
+            new.parts
+                .iter()
+                .position(|p| top < p.top + p.height)
+                .unwrap_or(new.parts.len().saturating_sub(1))
+        };
         let parts: Vec<fmstore::layouts::Part> = new
             .parts
             .iter()
-            .map(|p| {
-                let mut ids: Vec<u32> = new
-                    .objects
+            .enumerate()
+            .map(|(i, p)| {
+                let ids: Vec<u32> = stacking
                     .iter()
-                    .filter(|o| o.parent.is_none())
-                    .filter(|o| o.bounds.top >= p.top && o.bounds.top < p.top + p.height)
-                    .map(|o| o.id as u32)
+                    .copied()
+                    .filter(|id| {
+                        news.get(&u64::from(*id))
+                            .is_some_and(|o| part_of(o.bounds.top) == i)
+                    })
                     .collect();
-                ids.sort_unstable();
                 let kept = old
                     .parts
                     .iter()
@@ -1383,7 +1488,7 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
                 }
             })
             .collect();
-        if parts != olds_store {
+        if !same_parts && parts != olds_store {
             part_sets.push((l, parts));
         }
 
@@ -1464,7 +1569,6 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             widths.push((l, new.width));
         }
         if old.triggers != new.triggers {
-            trigger_count(&mut entries, &mut add, l, new.triggers.len());
             trigger_sets.push((l, None, &new.triggers));
         }
         for n in &new.objects {
@@ -1529,6 +1633,14 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
     for (l, object, ts) in trigger_sets {
         let ts: Vec<fmstore::triggers::Trigger> = ts.iter().map(store_trigger).collect();
         fmstore::triggers::set_triggers(&mut out, l, object, &ts, AUTHOR, storage())
+            .map_err(err)?;
+    }
+    for (l, o, name) in names {
+        let n = Some(name.as_str()).filter(|n| !n.is_empty());
+        fmstore::layouts::set_object_name(&mut out, l, o, n, AUTHOR, storage()).map_err(err)?;
+    }
+    for (l, o, t, styled) in texts {
+        fmstore::layouts::set_object_text(&mut out, l, o, &t, styled.as_ref(), AUTHOR, storage())
             .map_err(err)?;
     }
     Ok(out)
@@ -1620,36 +1732,6 @@ fn store_trigger(t: &crate::triggers::Trigger) -> fmstore::triggers::Trigger {
         modes: t.modes as u8,
         ..fmstore::triggers::Trigger::new(t.event, t.script, param)
     }
-}
-
-/// The count of a layout's triggers FileMaker keeps in its catalog entry
-/// (`[4].[1].[7].[L]` key 48, u32; object triggers are not counted there).
-/// 🔸 Not in SCR-04 (LAY-01 §2.1 saw `30` = `00000000`): BaseCraft's own.
-fn trigger_count(entries: &mut [Entry], add: &mut Vec<Entry>, l: u32, n: usize) {
-    let count = (n as u32).to_be_bytes().to_vec();
-    let mut listed = false;
-    for e in entries.iter_mut() {
-        if ipath(e).as_deref() == Some(&[4, 1, 7, l]) && entry_kv(e).is_some_and(|x| x.0 == 48) {
-            listed = true;
-            e.item = write::encode(&Item::Kv {
-                key: 48,
-                data: count.clone(),
-            });
-        }
-    }
-    if !listed && n > 0 {
-        add.push(kv_entry(&[4, 1, 7, l], 48, count));
-    }
-}
-
-/// Reference to a layout object in its layout's indexes: `00 len 01 id`,
-/// then `00 00 00 00 01` (spatial index `[L].[10]`, tab order `[L].[21]`).
-fn object_ref(id: u64) -> Vec<u8> {
-    let r = [vec![1], path_elem(id as u32)].concat();
-    let mut data = vec![0, r.len() as u8];
-    data.extend(r);
-    data.extend([0, 0, 0, 0, 1]);
-    data
 }
 
 #[cfg(test)]
