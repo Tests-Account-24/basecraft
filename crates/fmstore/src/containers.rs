@@ -19,6 +19,10 @@
 //! - External files (§2.5) go through a [`Disk`]: [`DirDisk`] on the file
 //!   system, [`MemDisk`] in memory.
 //!
+//! - SEC-04 v1.0, secure storage: [`insert_secure`], [`secure_path`],
+//!   [`encrypt_secure`] / [`decrypt_secure`]; [`read`], [`release`] and
+//!   [`get_as_text`] take secure entries too.
+//!
 //! Choices where the spec is silent, each marked "chosen":
 //! - (v1.3) sharing is by key `04`, [`entry_md5`] (name, kind, bytes,
 //!   size + MD5, folder): the store has no field key, so two fields of a
@@ -28,7 +32,11 @@
 //! - (v1.1) `REMO` and the remote stream's name are raw UTF-8, not XOR-5A;
 //!   `FNAM` is SCSU XOR-5A with a 2-byte *character* count;
 //! - header `08` values and `00` use the catalog id form (`01 01`);
-//! - an id above `FF` is written with all its hex digits (🔸 §5).
+//! - an id above `FF` is written with all its hex digits (🔸 §5);
+//! - SEC-04: an image keeps its image streams (`SIZE`, `DPI_`, `pngF`) as
+//!   in open storage (🔸 not observed); a secure file is decrypted to
+//!   the plain size stated in its remote stream, padding not checked
+//!   (§2.5: a damaged file gives no alert).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -75,6 +83,14 @@ pub const PNGF: [u8; 4] = *b"PNGf";
 pub const SIZE: [u8; 4] = *b"SIZE";
 pub const FNAM: [u8; 4] = *b"FNAM";
 pub const REMO: [u8; 4] = *b"REMO";
+/// SEC-04 §2.2: 32 random bytes, the first 16 the AES-128 key.
+pub const ENCR: [u8; 4] = *b"ENCR";
+/// SEC-04 §2.2: the name suffix in the remote stream (🔸 constant).
+pub const SECURE_SUFFIX: &str = "_129";
+/// SEC-04 §2.4: the fixed IV of every secure file.
+pub const SECURE_IV: [u8; 16] = [
+    0x30, 0x38, 0x30, 0x35, 0x39, 0x37, 0x46, 0x4D, 0x49, 0xA6, 0xF2, 0x44, 0x61, 0x65, 0x64, 0x72,
+];
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -485,9 +501,11 @@ pub fn streams_of(name: &str, bytes: &[u8], external: Option<(&str, &str)>) -> O
 /// Key `04` of an entry (v1.3 §2.3): the MD5 of its streams in tag
 /// order, each its tag then its bytes. An external entry's content
 /// stream counts in its embedded form, the upper-case tag followed by
-/// `content` (the file's bytes); `REMO` and the rest as stored.
+/// `content` (the file's bytes); `REMO` and the rest as stored; `ENCR`
+/// not at all (SEC-04 §2.2).
 pub fn entry_md5(streams: &Streams, content: &[u8]) -> [u8; 16] {
     let mut s: BTreeMap<[u8; 4], &[u8]> = streams.iter().map(|(t, v)| (*t, v.as_slice())).collect();
+    s.remove(&ENCR);
     if streams.contains_key(&REMO)
         && let Some(t) = content_tag(streams)
     {
@@ -521,6 +539,115 @@ pub fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
 
 /// Stream tag → bytes.
 pub type Streams = BTreeMap<[u8; 4], Vec<u8>>;
+
+// ---------------------------------------------------------------- secure storage
+
+/// P (SEC-04 §2.3): MD5(key `04` ‖ UTF-16BE `tag`) in upper-case hex;
+/// `tag` is the content tag, `FILE` for a file (an image's `PNGf`
+/// follows the same rule, chosen: 🔸 images, checked on the repo's
+/// fixture).
+pub fn secure_name(uid: &[u8], tag: [u8; 4]) -> String {
+    let d = md5(&[
+        uid,
+        &tag.into_iter().flat_map(|b| [0, b]).collect::<Vec<u8>>(),
+    ]
+    .concat());
+    d.iter().map(|b| format!("{b:02X}")).collect()
+}
+
+/// The path of a secure file under the base folder (§2.3):
+/// `Secure/P0/P1…P28/P28…P31<suffix>` with fewer folders, else
+/// `Secure/P0P1/P2P3/P4…/P12…/P20…/P28…<suffix>`.
+pub fn secure_path(uid: &[u8], tag: [u8; 4], fewer: bool, suffix: &str) -> String {
+    let p = secure_name(uid, tag);
+    if fewer {
+        format!("Secure/{}/{}/{}{suffix}", &p[..1], &p[1..29], &p[28..])
+    } else {
+        format!(
+            "Secure/{}/{}/{}/{}/{}/{}{suffix}",
+            &p[..2],
+            &p[2..4],
+            &p[4..12],
+            &p[12..20],
+            &p[20..28],
+            &p[28..]
+        )
+    }
+}
+
+/// AES-128-CBC with PKCS#7 padding, `key` = `ENCR`[0..16], the fixed IV
+/// (§2.4).
+pub fn encrypt_secure(key: &[u8], plain: &[u8]) -> Option<Vec<u8>> {
+    use aes::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
+    let mut buf = plain.to_vec();
+    buf.resize(plain.len() / 16 * 16 + 16, 0);
+    let n = cbc::Encryptor::<aes::Aes128>::new_from_slices(key.get(..16)?, &SECURE_IV)
+        .ok()?
+        .encrypt_padded::<Pkcs7>(&mut buf, plain.len())
+        .ok()?
+        .len();
+    buf.truncate(n);
+    Some(buf)
+}
+
+/// Decrypts a secure file to `size` bytes (padding not checked, chosen:
+/// a damaged file still gives bytes, §2.5).
+pub fn decrypt_secure(key: &[u8], file: &[u8], size: u64) -> Option<Vec<u8>> {
+    use aes::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::NoPadding};
+    let mut buf = file.to_vec();
+    cbc::Decryptor::<aes::Aes128>::new_from_slices(key.get(..16)?, &SECURE_IV)
+        .ok()?
+        .decrypt_padded::<NoPadding>(&mut buf)
+        .ok()?;
+    buf.truncate(usize::try_from(size).ok()?);
+    Some(buf)
+}
+
+/// A secure entry (§2.2): fewer folders, plain size, MD5 of the
+/// encrypted file, suffix, key (`ENCR`[0..16]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Secure {
+    /// The content tag (`FILE`, `PNGf`).
+    pub tag: [u8; 4],
+    pub fewer: bool,
+    pub size: u64,
+    pub md5: [u8; 16],
+    pub suffix: String,
+    pub key: Vec<u8>,
+}
+
+impl Secure {
+    /// The file's path under the base folder.
+    pub fn path(&self, uid: &[u8]) -> String {
+        secure_path(uid, self.tag, self.fewer, &self.suffix)
+    }
+}
+
+/// The secure-storage streams of an entry: `ENCR`, an 8-byte `REMO`
+/// (`09` or `01`), the remote stream.
+pub fn secure_of(e: &Entry) -> Option<Secure> {
+    let key = e.streams.get(&ENCR)?;
+    let remo = e.streams.get(&REMO).filter(|r| r.len() == 8)?;
+    let tag = content_tag(&e.streams)?;
+    let (size, md5, suffix) = parse_remote(e.streams.get(&swap_case(tag))?)?;
+    Some(Secure {
+        tag,
+        fewer: remo[0] == 0x09,
+        size,
+        md5,
+        suffix,
+        key: key.get(..16)?.to_vec(),
+    })
+}
+
+/// The path of a secure entry's file from the database's folder.
+fn secure_disk_path(m: &Items, e: &Entry) -> Option<String> {
+    Some(format!(
+        "{}{}",
+        base_folder_in(m),
+        secure_of(e)?.path(&e.uid)
+    ))
+}
 
 // ---------------------------------------------------------------- store
 
@@ -802,11 +929,53 @@ pub fn insert(
     disk: &mut dyn Disk,
     layout: Layout,
 ) -> Result<Value, ContainerError> {
+    insert_in(file, table, name, bytes, folder, None, disk, layout)
+}
+
+/// SEC-04 §2.6 writer: stores `bytes` in table `table`'s store with
+/// secure storage (`fewer` folders or all), sharing an entry with the
+/// same key `04`. A new entry gets 32 random `ENCR` bytes, `REMO` `09` /
+/// `01` + 7 zeros, the remote stream (plain size, MD5 of the encrypted
+/// file, `_129`), and its encrypted file at [`secure_path`] under the base
+/// folder.
+pub fn insert_secure(
+    file: &mut Vec<u8>,
+    table: u32,
+    name: &str,
+    bytes: &[u8],
+    fewer: bool,
+    disk: &mut dyn Disk,
+    layout: Layout,
+) -> Result<Value, ContainerError> {
+    insert_in(file, table, name, bytes, None, Some(fewer), disk, layout)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_in(
+    file: &mut Vec<u8>,
+    table: u32,
+    name: &str,
+    bytes: &[u8],
+    folder: Option<&str>,
+    secure: Option<bool>,
+    disk: &mut dyn Disk,
+    layout: Layout,
+) -> Result<Value, ContainerError> {
     let base = store_base(table)?;
     let before = tables::items(file)?;
     let mut m = before.clone();
     let mut store = read_store(&m, &base);
-    let streams = streams_of(name, bytes, folder.map(|f| (f, name))).ok_or(ContainerError::NoId)?;
+    let mut streams =
+        streams_of(name, bytes, folder.map(|f| (f, name))).ok_or(ContainerError::NoId)?;
+    if let Some(fewer) = secure {
+        // Key `04` counts the plain content and the final `REMO`; the
+        // remote stream is set below, once the file is encrypted.
+        streams = streams_of(name, bytes, Some(("", SECURE_SUFFIX))).ok_or(ContainerError::NoId)?;
+        streams.insert(
+            REMO,
+            [if fewer { 0x09 } else { 0x01 }, 0, 0, 0, 0, 0, 0, 0].to_vec(),
+        );
+    }
     // v1.3: a duplicate is found by key `04` (header `08`), the content
     // not compared (B02).
     let uid = entry_md5(&streams, bytes);
@@ -830,15 +999,32 @@ pub fn insert(
         }),
         None => name.to_string(),
     };
-    let streams = match folder {
+    let mut streams = match folder {
         Some(f) if on_disk != name => {
             streams_of(name, bytes, Some((f, &on_disk))).ok_or(ContainerError::NoId)?
         }
         _ => streams,
     };
+    let mut secure_file = None;
+    if let Some(fewer) = secure {
+        let mut key = vec![0u8; 32];
+        getrandom::fill(&mut key).map_err(|e| ContainerError::Io(e.to_string()))?;
+        let enc = encrypt_secure(&key, bytes).ok_or(ContainerError::NoId)?;
+        let tag = content_tag(&streams).unwrap_or(FILE);
+        streams.insert(
+            swap_case(tag),
+            encode_remote(bytes.len() as u64, md5(&enc), SECURE_SUFFIX),
+        );
+        streams.insert(ENCR, key);
+        let path = format!("{dir}{}", secure_path(&uid, tag, fewer, SECURE_SUFFIX));
+        secure_file = Some((path, enc));
+    }
     let id = add_entry(&mut m, &base, &mut store, streams, uid, 1)?;
     if let Some(f) = folder {
         disk.write(&disk_path(&dir, f, &on_disk), bytes)?;
+    }
+    if let Some((path, enc)) = secure_file {
+        disk.write(&path, &enc)?;
     }
     commit(file, &before, &m, layout)?;
     Ok(Value::Entry(id))
@@ -920,6 +1106,9 @@ pub fn release(
     commit(file, &before, &m, layout)?;
     if let Some((folder, name)) = remote_of(&entry).map(|(f, _, n, _)| (f, n)) {
         disk.remove(&disk_path(&base_folder_in(&m), &folder, &name))?;
+    }
+    if let Some(path) = secure_disk_path(&m, &entry) {
+        disk.remove(&path)?;
     }
     Ok(())
 }
@@ -1089,6 +1278,11 @@ pub enum Storage {
         entry: u32,
         folder: String,
     },
+    /// SEC-04: secure storage, with fewer folders or not.
+    Secure {
+        entry: u32,
+        fewer: bool,
+    },
     Reference {
         relative: String,
         absolute: String,
@@ -1171,6 +1365,20 @@ pub fn read(
         .and_then(|v| parse_fnam(v))
         .ok_or(ContainerError::BadEntry(id))?;
     let image = image_of(&e);
+    if let Some(s) = secure_of(&e) {
+        let path = secure_disk_path(&m, &e).ok_or(ContainerError::BadEntry(id))?;
+        let enc = disk.read(&path)?;
+        let bytes = decrypt_secure(&s.key, &enc, s.size).ok_or(ContainerError::Mismatch(path))?;
+        return Ok(Container {
+            storage: Storage::Secure {
+                entry: id,
+                fewer: s.fewer,
+            },
+            name,
+            image,
+            bytes,
+        });
+    }
     if let Some((folder, size, rname, hash)) = remote_of(&e) {
         let path = disk_path(&base_folder_in(&m), &folder, &rname);
         let bytes = disk.read(&path)?;
@@ -1210,7 +1418,9 @@ pub fn get_as_text(file: &[u8], table: u32, value: &Value) -> Result<String, Con
         .get(&FNAM)
         .and_then(|v| parse_fnam(v))
         .ok_or(ContainerError::BadEntry(id))?;
-    let Some((folder, _, rname, _)) = remote_of(&e) else {
+    // SEC-04 §2.5: `FILE:Secure/…_129`.
+    let secure = secure_of(&e).map(|s| (String::new(), s.path(&e.uid)));
+    let Some((folder, rname)) = secure.or_else(|| remote_of(&e).map(|(f, _, n, _)| (f, n))) else {
         return Ok(name);
     };
     let tag = content_tag(&e.streams).unwrap_or(FILE);

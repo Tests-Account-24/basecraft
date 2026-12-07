@@ -75,6 +75,7 @@
 //!   [`xar`], the `.fmaddon` archive.
 //! - [`accounts`]: SEC-01 v1.1, accounts and authentication (reading,
 //!   checking, and writing records with their verifier and tag `04`).
+//! - [`ear`]: SEC-03, encryption at rest (header, keys, pages).
 
 pub mod accounts;
 pub mod accountsteps;
@@ -85,6 +86,7 @@ pub mod clipboard;
 pub mod containers;
 pub mod copies;
 pub mod customfunctions;
+pub mod ear;
 pub mod editing;
 pub mod fields;
 pub mod file_options;
