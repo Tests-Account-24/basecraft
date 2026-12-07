@@ -62,6 +62,11 @@ psm = "=0.1.23"
 # Get ( SystemLanguage ) on Windows and macOS (the user's locale lives
 # outside the environment there). Already in the tree (egui's font provider).
 sys-locale = "0.3.2"
+# Get ( SystemStorageAvailable ): the free bytes of a path's disk, through
+# rustix / windows-sys. No features: available_space needs none. Pinned:
+# fs4 1.1 moves to windows-sys 0.101, two more packages; 1.0 uses the
+# tree's windows-sys 0.61.
+fs4 = { version = "=1.0.0", default-features = false }
 
 # Get ( CurrentDate ) etc. in local time: the JavaScript Date's offset.
 # Already in the tree (web-time and web-sys use it).

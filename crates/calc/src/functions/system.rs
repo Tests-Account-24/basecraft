@@ -228,61 +228,41 @@ fn system_drive() -> String {
     }
 }
 
+/// `Get ( SystemStorageAvailable )` in the browser: empty.
+#[cfg(target_arch = "wasm32")]
+pub fn storage_available(_file_path: &str) -> Value {
+    Value::empty()
+}
+
 /// `Get ( SystemStorageAvailable )` (CAL-31 v1.1): the free bytes of the
 /// drive holding the file `file_path` (FileMaker form, `file:/C:/d/x.fmp12`),
 /// the system drive when empty or unknown; empty when it cannot be read.
-/// std has no free-space call: Windows asks PowerShell (`Get-PSDrive`),
-/// others `df -Pk`.
-// ponytail: one command per drive every 2 s (PowerShell takes ~1 s);
-// a native call would need `unsafe` or a new crate.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn storage_available(file_path: &str) -> Value {
-    static LAST: std::sync::Mutex<Option<(String, std::time::Instant, u64)>> =
-        std::sync::Mutex::new(None);
-    if cfg!(target_arch = "wasm32") {
-        return Value::empty();
-    }
     let path = file_path.strip_prefix("file:").unwrap_or(file_path);
-    let target = if cfg!(windows) {
-        // `/C:/…` → `C`.
-        let b = path.as_bytes();
-        match b {
-            [b'/', d, b':', ..] if d.is_ascii_alphabetic() => (*d as char).to_string(),
-            _ => system_drive().get(1..2).unwrap_or("C").to_string(),
-        }
-    } else {
-        // macOS paths start with the volume name: not a real path, so `/`.
-        Path::new(path)
-            .parent()
-            .filter(|p| p.is_dir())
-            .map_or_else(|| "/".into(), |p| p.to_string_lossy().into_owned())
+    // `/C:/…` → `C:/…` (a UNC `//server/…` keeps its slashes).
+    let path = match path.as_bytes() {
+        [b'/', d, b':', ..] if cfg!(windows) && d.is_ascii_alphabetic() => &path[1..],
+        _ => path,
     };
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((t, at, n)) = &*last
-        && *t == target
-        && at.elapsed().as_secs() < 2
-    {
-        return Value::int(*n as i64);
-    }
-    let free = if cfg!(windows) {
-        let cmd = format!("(Get-PSDrive {target}).Free");
-        command(
-            "powershell",
-            &["-NoProfile", "-NonInteractive", "-Command", &cmd],
-        )
-        .and_then(|o| o.trim().parse::<u64>().ok())
-    } else {
-        command("df", &["-Pk", &target]).and_then(|o| {
-            let kb = o.lines().nth(1)?.split_whitespace().nth(3)?;
-            kb.parse::<u64>().ok().map(|k| k * 1024)
-        })
-    };
-    match free {
-        Some(n) => {
-            *last = Some((target, std::time::Instant::now(), n));
-            Value::int(n as i64)
-        }
-        None => Value::empty(),
-    }
+    // macOS paths start with the volume name, not a real folder: the root.
+    let dir = Path::new(path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+        .map_or_else(
+            || {
+                if cfg!(windows) {
+                    PathBuf::from(format!(
+                        "{}\\",
+                        env("SystemDrive").unwrap_or_else(|| "C:".into())
+                    ))
+                } else {
+                    PathBuf::from("/")
+                }
+            },
+            Path::to_path_buf,
+        );
+    fs4::available_space(dir).map_or_else(|_| Value::empty(), |n| Value::int(n as i64))
 }
 
 /// Output of a command, run once per process.
@@ -685,12 +665,10 @@ mod tests {
             matches!(&free, Some(v) if v.to_text().parse::<u64>().is_ok_and(|n| n > 0)),
             "{free:?}"
         );
-        let drive = if cfg!(windows) {
-            "file:/C:/x.fmp12"
-        } else {
-            "file:/x.fmp12"
-        };
-        assert!(storage_available(drive).to_text().parse::<u64>().is_ok());
+        // A file in the temporary folder, in FilePath's form.
+        let file = format!("file:{}", fm_path(&std::env::temp_dir().join("x.fmp12")));
+        let free = storage_available(&file).to_text();
+        assert!(free.parse::<u64>().is_ok_and(|n| n > 0), "{file}: {free}");
     }
 
     /// CAL-31 v1.2 F11: `_1` from the launch; each file opening takes the
