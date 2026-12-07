@@ -18,13 +18,16 @@
 //! bytes per page when a page holds more.
 //!
 //! Choices where the spec is silent, each marked "chosen":
-//! - the passphrase is put in NFD ([`crate::accounts::nfd`]) before
-//!   UTF-16LE (🔸 §4; files from FileMaker Server's developer tool need it);
-//! - only cipher type `02` is read and written (🔸 `01`);
+//! - the passphrase is put in NFD ([`passphrase_bytes`])
+//!   before UTF-16LE (🔸 §4; files from FileMaker Server's developer tool
+//!   need it: `TeSt Clé` typed precomposed opens one);
+//! - only cipher type `02` with byte 0x31 = `01` is read and written
+//!   (🔸 `01` and other 0x31 values are refused);
 //! - saving keeps the salt and keys of the opened file: only the IVs are
 //!   new (FileMaker rewrites pages the same way, §2.5);
-//! - the hint is cut at 99 code units (it must end with a 0 unit in its
-//!   200 bytes), the shared ID at 106 (up to 0x1FF; 🔸 maximum length).
+//! - a hint over 99 code units (it must end with a 0 unit in its 200
+//!   bytes) or a shared ID over 106 (up to 0x1FF; 🔸 maximum length) is
+//!   refused.
 
 use std::fmt;
 
@@ -44,11 +47,16 @@ pub const ENCRYPTED: u8 = 0x65;
 pub const CIPHER: usize = 0x30;
 pub const AES_256: u8 = 0x02;
 const BYTE_31: usize = 0x31;
+/// Byte 0x31 as seen (🔸 meaning; taken as the key derivation).
+const PBKDF2_SHA1: u8 = 0x01;
 const HINT: usize = 0x32;
 const HINT_LEN: usize = 200;
 const SALT: usize = 0xFA;
 const VERIFIER: usize = 0x10A;
 const SHARED_ID: usize = 0x12A;
+/// The longest hint and shared ID, in UTF-16 code units (chosen).
+const HINT_UNITS: usize = HINT_LEN / 2 - 1;
+const SHARED_ID_UNITS: usize = (FIELDS_END - SHARED_ID) / 2 - 1;
 /// End of the EAR fields: zeroed in the plain image.
 const FIELDS_END: usize = 0x200;
 
@@ -68,8 +76,10 @@ const FREE: usize = 0x0E;
 pub enum EarError {
     /// Byte 0x13 is not `65`.
     NotEncrypted,
-    /// A cipher type other than `02` (🔸 `01`).
-    Cipher(u8),
+    /// A cipher type other than `02` (🔸 `01`) or byte 0x31 not `01`.
+    Unsupported { cipher: u8, byte_31: u8 },
+    /// A hint or shared ID too long for the header.
+    TooLong(String),
     /// The verifier does not match (§2.2: no alert, the field is emptied).
     WrongPassphrase,
     /// A page whose check does not match (§2.2: the damaged-file refusal).
@@ -86,7 +96,11 @@ impl fmt::Display for EarError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotEncrypted => write!(f, "the file is not encrypted"),
-            Self::Cipher(c) => write!(f, "unsupported cipher type {c:02X}"),
+            Self::Unsupported { cipher, byte_31 } => write!(
+                f,
+                "unsupported encryption (cipher {cipher:02X}, key derivation {byte_31:02X})"
+            ),
+            Self::TooLong(s) => write!(f, "too long for the header: {s}"),
             Self::WrongPassphrase => write!(f, "wrong encryption password"),
             Self::Damaged { page } => write!(f, "page {page} is damaged"),
             Self::Short => write!(f, "the file is too short"),
@@ -126,12 +140,12 @@ fn utf16le_z(b: &[u8]) -> String {
     String::from_utf16_lossy(&units)
 }
 
-/// UTF-16LE of `s`, at most `max` code units.
-fn utf16le(s: &str, max: usize) -> Vec<u8> {
-    s.encode_utf16()
-        .take(max)
-        .flat_map(u16::to_le_bytes)
-        .collect()
+/// UTF-16LE of `s` when it has at most `max` code units.
+fn utf16le(s: &str, max: usize) -> Result<Vec<u8>, EarError> {
+    if s.encode_utf16().count() > max {
+        return Err(EarError::TooLong(s.to_string()));
+    }
+    Ok(s.encode_utf16().flat_map(u16::to_le_bytes).collect())
 }
 
 /// The header of an encrypted file; `None` when the file is not one.
@@ -149,12 +163,15 @@ pub fn read_header(file: &[u8]) -> Option<EarHeader> {
     })
 }
 
-/// The hint of an encrypted file (shown after the 3rd wrong passphrase).
+/// The hint of an encrypted file (shown after the 3rd wrong passphrase);
+/// `None` when it is empty.
 pub fn hint(file: &[u8]) -> Option<String> {
-    read_header(file).map(|h| h.hint)
+    read_header(file).map(|h| h.hint).filter(|h| !h.is_empty())
 }
 
-/// W: the passphrase in NFD (chosen), UTF-16LE.
+/// W: the passphrase in NFD (chosen), UTF-16LE. fmstore's
+/// [`crate::accounts::nfd`] covers Latin letters; a caller with a full
+/// normaliser passes NFD text, which this leaves as it is.
 pub fn passphrase_bytes(passphrase: &str) -> Vec<u8> {
     crate::accounts::nfd(passphrase)
         .encode_utf16()
@@ -255,6 +272,8 @@ impl Encryption {
     /// A new encryption: a random salt, its verifier and keys (§2.6
     /// writer).
     pub fn new(passphrase: &str, hint: &str, shared_id: &str) -> Result<Self, EarError> {
+        utf16le(hint, HINT_UNITS)?;
+        utf16le(shared_id, SHARED_ID_UNITS)?;
         let mut salt = [0; 16];
         getrandom::fill(&mut salt).map_err(|_| EarError::Random)?;
         Ok(Self {
@@ -275,8 +294,11 @@ impl Encryption {
         } else {
             EarError::NotEncrypted
         })?;
-        if h.cipher != AES_256 {
-            return Err(EarError::Cipher(h.cipher));
+        if h.cipher != AES_256 || h.byte_31 != PBKDF2_SHA1 {
+            return Err(EarError::Unsupported {
+                cipher: h.cipher,
+                byte_31: h.byte_31,
+            });
         }
         if verifier(passphrase, &h.salt) != h.verifier {
             return Err(EarError::WrongPassphrase);
@@ -297,19 +319,19 @@ impl Encryption {
     }
 
     /// Page 0 of the encrypted file from a plain page 0.
-    fn header_page(&self, plain0: &[u8]) -> Vec<u8> {
+    fn header_page(&self, plain0: &[u8]) -> Result<Vec<u8>, EarError> {
         let mut p = plain0.to_vec();
         p[CIPHER..FIELDS_END].fill(0);
         p[SIGNATURE] = ENCRYPTED;
         p[CIPHER] = AES_256;
         p[BYTE_31] = self.byte_31;
-        let h = utf16le(&self.hint, HINT_LEN / 2 - 1);
+        let h = utf16le(&self.hint, HINT_UNITS)?;
         p[HINT..HINT + h.len()].copy_from_slice(&h);
         p[SALT..SALT + 16].copy_from_slice(&self.salt);
         p[VERIFIER..VERIFIER + 32].copy_from_slice(&self.verifier);
-        let s = utf16le(&self.shared_id, (FIELDS_END - SHARED_ID) / 2 - 1);
+        let s = utf16le(&self.shared_id, SHARED_ID_UNITS)?;
         p[SHARED_ID..SHARED_ID + s.len()].copy_from_slice(&s);
-        p
+        Ok(p)
     }
 }
 
@@ -324,7 +346,9 @@ pub fn decrypt(file: &[u8], enc: &Encryption) -> Result<Vec<u8>, EarError> {
     out[SIGNATURE] = PLAIN;
     out[CIPHER..FIELDS_END].fill(0);
     for (i, page) in file[PAGE_SIZE..n * PAGE_SIZE]
-        .chunks_exact(PAGE_SIZE)
+        .as_chunks::<PAGE_SIZE>()
+        .0
+        .iter()
         .enumerate()
     {
         let number = i as u32 + 1;
@@ -342,7 +366,9 @@ fn frees(plain: &[u8]) -> impl Iterator<Item = u16> + '_ {
     plain
         .get(PAGE_SIZE..)
         .unwrap_or_default()
-        .chunks_exact(PAGE_SIZE)
+        .as_chunks::<PAGE_SIZE>()
+        .0
+        .iter()
         .map(|p| u16::from_be_bytes([p[FREE], p[FREE + 1]]))
 }
 
@@ -376,10 +402,12 @@ pub fn encrypt(plain: &[u8], enc: &Encryption) -> Result<Vec<u8>, EarError> {
     let n = plain.len() / PAGE_SIZE;
     let mut ivs = vec![0u8; n * 16];
     getrandom::fill(&mut ivs).map_err(|_| EarError::Random)?;
-    let mut out = enc.header_page(page0);
+    let mut out = enc.header_page(page0)?;
     out.reserve(n * PAGE_SIZE);
     for (i, page) in plain[PAGE_SIZE..n * PAGE_SIZE]
-        .chunks_exact(PAGE_SIZE)
+        .as_chunks::<PAGE_SIZE>()
+        .0
+        .iter()
         .enumerate()
     {
         let mut p = page[..CIPHER_LEN].to_vec();
@@ -457,7 +485,7 @@ mod tests {
             keys: keys("x", &[3; 16]),
             byte_31: 1,
         };
-        let p = enc.header_page(&[0u8; PAGE_SIZE]);
+        let p = enc.header_page(&[0u8; PAGE_SIZE]).unwrap();
         assert_eq!(p[SIGNATURE], ENCRYPTED);
         assert_eq!(p[0x30..0x32], [2, 1]);
         let h = read_header(&p).unwrap();

@@ -8,7 +8,7 @@ use fmstore::header::{Header, PAGE_SIZE};
 use fmstore::tree::{Item, ItemKey, scan_items};
 
 const FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fmp12/tests/fixtures/");
-const BLANK: &[u8] = include_bytes!("../../fmp12/assets/blank.fmp12");
+const BLANK: &[u8] = include_bytes!("../../../fmp12/assets/blank.fmp12");
 
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(format!("{FIX}{name}")).unwrap()
@@ -24,7 +24,7 @@ fn check_plain(plain: &[u8]) -> Vec<Item> {
     assert_eq!(&plain[15..20], b"HBAM7");
     assert!(plain[0x30..0x200].iter().all(|&b| b == 0));
     Header::open(plain).unwrap();
-    for p in plain[PAGE_SIZE..].chunks_exact(PAGE_SIZE) {
+    for p in plain[PAGE_SIZE..].as_chunks::<PAGE_SIZE>().0.iter() {
         assert!(usize::from(u16::from_be_bytes([p[14], p[15]])) <= 4076);
     }
     scan_items(plain).unwrap()
@@ -118,7 +118,9 @@ fn encrypts_full_pages() {
     let disk = ear::encrypt(&plain, &enc).unwrap();
     let full = |p: &[u8]| {
         p[PAGE_SIZE..]
-            .chunks_exact(PAGE_SIZE)
+            .as_chunks::<PAGE_SIZE>()
+            .0
+            .iter()
             .filter(|p| u16::from_be_bytes([p[14], p[15]]) < 32)
             .count()
     };

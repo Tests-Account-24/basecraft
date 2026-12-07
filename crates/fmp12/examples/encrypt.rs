@@ -7,7 +7,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let [input, out, password, shared] = a.as_slice() else {
         return Err("usage: encrypt <in.fmp12> <out.fmp12> <password> <shared id>".into());
     };
-    let enc = fmp12::ear::Encryption::new(password, "", shared)?;
+    let enc = fmp12::new_encryption(password, "", shared)?;
     std::fs::write(out, fmp12::ear::encrypt(&std::fs::read(input)?, &enc)?)?;
     Ok(())
 }

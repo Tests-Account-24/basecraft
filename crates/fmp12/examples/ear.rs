@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let enc = match f.encryption() {
         Some(e) => e.clone(),
-        None => fmp12::ear::Encryption::new(
+        None => fmp12::new_encryption(
             pw,
             rest.first().map_or("", String::as_str),
             rest.get(1).map_or("", String::as_str),

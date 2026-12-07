@@ -253,7 +253,7 @@ pub(crate) fn encrypt_options(p: &EncryptCopy) -> Result<fmp12::ear::Encryption,
     if p.password != p.confirm {
         return Err(t("The passwords do not match.").into());
     }
-    fmp12::ear::Encryption::new(&p.password, &p.hint, &p.shared_id).map_err(|e| e.to_string())
+    fmp12::new_encryption(&p.password, &p.hint, &p.shared_id).map_err(|e| e.to_string())
 }
 
 fn access_label(v: u8, script: bool) -> &'static str {

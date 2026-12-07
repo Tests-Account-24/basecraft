@@ -128,9 +128,9 @@ fn reads_the_fixture() {
 }
 
 /// The same values in a copy encrypted at rest (🔸 out of SEC-04's
-/// scope): the same streams and rules once the file is decrypted.
+/// scope): `REMO` flag `02` and the whole 32-byte `ENCR` as an AES-256
+/// key (chosen), the same paths and streams otherwise.
 #[test]
-#[ignore = "secure storage inside EAR: ENCR differs (🔸 SEC-04 §4)"]
 fn reads_inside_ear() {
     let dir = format!("{FIX}ear/");
     let enc = std::fs::read(format!("{dir}sec.fmp12")).unwrap();
@@ -141,19 +141,22 @@ fn reads_inside_ear() {
 /// Insert, share, read back and release on a temp copy.
 #[test]
 fn insert_round_trip() {
+    use containers::{FEWER_FOLDERS, SECURE, SECURE_AT_REST};
     let dir = format!("{FIX}plain/");
     let mut file = std::fs::read(format!("{dir}sec.fmp12")).unwrap();
     let (t, _) = entries(&file)[0];
+    assert_eq!(t, 129);
     let mut disk = MemDisk::default();
     let layout = fmstore::update::Layout::default();
-    for fewer in [true, false] {
-        let body = format!("round trip {fewer}").repeat(5);
+    for flags in [SECURE | FEWER_FOLDERS, SECURE, SECURE_AT_REST] {
+        let fewer = flags & FEWER_FOLDERS != 0;
+        let body = format!("round trip {flags}").repeat(5);
         let v = containers::insert_secure(
             &mut file,
             t,
             "r.txt",
             body.as_bytes(),
-            fewer,
+            flags,
             &mut disk,
             layout,
         )
@@ -163,7 +166,7 @@ fn insert_round_trip() {
             t,
             "r.txt",
             body.as_bytes(),
-            fewer,
+            flags,
             &mut disk,
             layout,
         )

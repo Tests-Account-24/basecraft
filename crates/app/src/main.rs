@@ -3911,7 +3911,7 @@ impl App {
             self.doc
                 .as_ref()
                 .and_then(|d| d.file.encryption())
-                .map(|e| e.shared_id()),
+                .map(|e| e.shared_id.clone()),
         );
         // Drag and drop (Preferences › Allow drag and drop): read
         // synchronously on desktop, asynchronously in the browser.

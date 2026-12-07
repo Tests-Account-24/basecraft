@@ -1,8 +1,13 @@
 //! Encryption at rest. Fixtures: BaseCraft's blank.fmp12 encrypted by
 //! FileMaker Server 26's FMDeveloperTool (`--enableEncryption`) with test
-//! passphrases: `abc` (hint "hintxyz") and "TeSt Clé" (NFD check).
+//! passphrases: `abc` (hint "hintxyz") and "TeSt Clé" (NFD check). The
+//! format itself is `fmstore::ear` (SEC-03); these are the `File` paths.
 
 use fmp12::{Error, File, schema};
+
+/// Secure container storage (SEC-04) in the same test binary.
+#[path = "ear/secure.rs"]
+mod secure;
 
 const FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/ear/");
 const BLANK: &[u8] = include_bytes!("../assets/blank.fmp12");
@@ -67,8 +72,8 @@ fn tampered_page_is_refused() {
     ));
 }
 
-/// Saving an encrypted file writes it encrypted again: same password,
-/// cipher, hint and shared id, a new salt and check value, and the same
+/// Saving an encrypted file writes it encrypted again (SEC-03 §2.5): the
+/// same header (salt, verifier, hint, shared id), new IVs, and the same
 /// content as the plain image.
 #[test]
 fn writes_encrypted_files() {
@@ -76,18 +81,14 @@ fn writes_encrypted_files() {
     let orig = std::fs::read(&path).unwrap();
     let f = File::from_encrypted_bytes(orig.clone(), "abc").unwrap();
     let enc = f.encryption().unwrap();
-    assert_eq!(enc.hint(), "hintxyz");
-    assert_eq!(enc.shared_id(), "bcshared");
-    // The header FileMaker wrote is the one a new encryption gets.
-    assert_eq!(
-        enc,
-        &fmp12::ear::Encryption::new("abc", "hintxyz", "bcshared").unwrap()
-    );
+    assert_eq!(enc.hint, "hintxyz");
+    assert_eq!(enc.shared_id, "bcshared");
     let disk = f.to_disk(f.bytes().to_vec()).unwrap();
     assert!(fmp12::ear::is_encrypted(&disk));
-    assert_eq!(disk[..250], orig[..250]);
-    assert_ne!(disk[250..266], orig[250..266], "new salt");
-    assert_eq!(disk[298..4096], orig[298..4096]);
+    assert_eq!(disk[..4096], orig[..4096]);
+    // A new encryption with the same settings: a new salt.
+    let other = fmp12::new_encryption("abc", "hintxyz", "bcshared").unwrap();
+    assert_ne!(other.salt, enc.salt);
     assert!(matches!(
         File::from_encrypted_bytes(disk.clone(), "abd"),
         Err(Error::EncryptionPassword)
@@ -123,7 +124,7 @@ fn encrypts_full_sectors() {
     }
     fmp12::write::sort(&mut es);
     let plain = fmp12::write::build(&BLANK[..4096], &es).unwrap();
-    let enc = fmp12::ear::Encryption::new("Cl\u{e9}", "", "").unwrap();
+    let enc = fmp12::new_encryption("Cl\u{e9}", "", "").unwrap();
     let disk = fmp12::ear::encrypt(&plain, &enc).unwrap();
     assert!(disk.len() >= plain.len());
     let back = File::from_encrypted_bytes(disk, "Cle\u{301}").unwrap();

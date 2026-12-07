@@ -90,7 +90,7 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from black-box specifications. 127 of 131 milestones are
-specified, and 116 are already integrated (fully or in part) into the engine.
+specified, and 118 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -218,6 +218,8 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | PLG-02 Plug-in installation | ✅ v1.1 | ✅ `fmstore`, `cal01` | — |
 | SEC-01 Accounts and authentication | ✅ v1.1 | ✅ `fmstore`: 7 password vectors, 7 `0A` vectors, RFC HMAC/PBKDF2 vectors, I01–I06 (tag `04`, verifier tail) and a write round trip | ✅ accounts read, checked and written through `fmstore::accounts` (verifier with its tail, tag `04`); login dialog with the guest button, 4 attempts, forced-change dialog. The old account writer is deleted. Refused, not guessed: 128 accounts or more, files without a seed (`02/05` ≤ 10) |
 | SEC-02 Privilege sets (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
+| SEC-03 Encryption at rest | ✅ v1.0 | ✅ `fmstore::ear`: E01–E03 vectors, the repo's three encrypted fixtures, damaged page, re-encryption and full-page round trips | ✅ every encrypted file opened, checked and saved through `fmstore::ear` (verifier, keys, HMAC-SHA256 checks, AES-256-CBC pages, 4 044-byte relayout); the old `fmp12::ear` is deleted. Saves keep the salt and draw new IVs |
+| SEC-04 Secure container storage | ✅ v1.0 | ✅ `fmstore::containers`: U01, U03, U05 vectors, the repo's secure fixtures (plain and at rest), insert / share / read / release round trip | ✅ secure files found at their SEC-04 path from key `04`, encrypted and decrypted through `fmstore::containers`; the old MD5 folder scan (`secure_files`) and fmp12's AES code are deleted |
 | SEC-06 File access protection (envelope) | ✅ v1.0 | ✅ `fmstore` | — |
 | REC-05 On-disk indexes | ✅ v1.2 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key; multi-line texts keyed once per line by fmstore) |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | — |

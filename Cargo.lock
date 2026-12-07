@@ -1776,21 +1776,14 @@ version = "0.1.0"
 name = "fmp12"
 version = "0.1.0"
 dependencies = [
- "aes",
  "cal01",
  "cal02",
- "cbc",
  "fmcollate",
  "fmformula",
  "fmlocale",
  "fmstore",
- "getrandom 0.4.3",
- "hmac",
  "icu_normalizer",
- "pbkdf2",
  "roxmltree",
- "sha1",
- "sha2",
  "web-time",
 ]
 

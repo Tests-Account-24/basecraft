@@ -698,14 +698,14 @@ impl Database {
     /// the folder `dir` of the database (FORMAT.md §13). Files that are
     /// missing, or whose size or MD5 is not the stored one (as
     /// `fmstore::containers::read` refuses them), stay unread (FileMaker
-    /// then shows the file name only). Secure storage files are found by
-    /// their MD5 and decrypted.
+    /// then shows the file name only). Secure storage files are read at
+    /// their SEC-04 path and decrypted (the stored MD5 refuses nothing,
+    /// SEC-04 §2.5).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_external_containers(&mut self, dir: &std::path::Path) {
         use fmstore::containers::{DirDisk, Disk, md5};
         let base = self.external_base(dir);
-        let disk = DirDisk(base.clone());
-        let mut secure = None;
+        let disk = DirDisk(base);
         for t in self.tables.iter_mut() {
             for s in t.containers.values_mut() {
                 let Some(x) = s.external() else { continue };
@@ -716,11 +716,9 @@ impl Database {
                         .filter(|b| b.len() as u64 == x.size && md5(b) == x.md5);
                     continue;
                 }
-                let files = secure
-                    .get_or_insert_with(|| fmp12::containers::secure_files(&base.join("Secure")));
-                s.external_data = files
-                    .get(&x.md5)
-                    .and_then(|p| std::fs::read(p).ok())
+                s.external_data = s
+                    .secure_path()
+                    .and_then(|p| disk.read(&p).ok())
                     .and_then(|b| s.decrypt_secure(&b));
             }
         }

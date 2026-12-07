@@ -2391,7 +2391,7 @@ fn encrypted_copy() {
         Err(fmp12::Error::EncryptionPassword)
     ));
     let back = fmp12::File::from_encrypted_bytes(disk, "test123").unwrap();
-    assert_eq!(back.encryption().unwrap().shared_id(), "sid42");
+    assert_eq!(back.encryption().unwrap().shared_id, "sid42");
     let db = engine::Database::load(&back).unwrap();
     let records = |db: &engine::Database| {
         db.tables
@@ -2543,7 +2543,7 @@ fn encrypted_copy_carries_external_storage() {
         let out = root.join(format!("out{keep_open}"));
         std::fs::create_dir_all(&out).unwrap();
         let target = out.join("sec.fmp12");
-        let enc = fmp12::ear::Encryption::new("test123", "", "basecraft").unwrap();
+        let enc = fmp12::new_encryption("test123", "", "basecraft").unwrap();
         let ctx = egui::Context::default();
         app.save_copy_encrypted(&ctx, Some(enc), keep_open, Some(target.clone()));
         assert!(app.error.is_none(), "{:?}", app.error);
