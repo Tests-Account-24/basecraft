@@ -226,13 +226,17 @@ Cookies (desktop app only).
 
 Desktop build only (the web build returns 3; `crates/script/src/net.rs` and `net/`): 160
 Insert from URL (in the app the request runs on its own thread and the script waits, the
-window staying responsive; the CLI and MCP wait in the step; http and https only, other protocols 1626; the cURL options `-X`, `-H`,
-`-d`, `--data-ascii`, `--data-raw`, `--data-binary`, `--data-urlencode` with `@$var`, `-I`,
-`-D $var`, `-u` (basic only), `-b`, `-A`, `-e`, `-L`, `--connect-timeout`, `-m`, `-k`, `-S`,
-`-o`, `--upload-file $var`, `--FM-return-container-variable`; the others, `--form` and
-`--cookie-jar` among them, are ignored as FileMaker ignores unsupported ones; errors as
-Claris documents them: 401 gives 1627, with `-S` 1631 and curl's message or "Response
-code: nnn", no content 10, a bad URL 1630; "With dialog" shows no dialog); 203 Execute FileMaker Data API (read with query, omit, related
+window staying responsive; the CLI and MCP wait in the step; NET-03 through
+`fmstore::urlfetch`: http, https and `file:`, other schemes 5; the default headers
+`User-Agent: FileMaker/26.0`, `Accept: */*`, `Accept-Encoding: deflate, gzip`; the cURL
+options `-X`, `-H`, `-d`, `--data-urlencode`, `-F`/`--form`, `-u` (basic), `-A`, `-I`,
+`-D $var`, `-L`, `-m`, `-f`/`--fail`, `-S`, and, kept from before, `--data-ascii`,
+`--data-raw`, `--data-binary`, `-b`, `-e`, `--connect-timeout`, `-k`, `-o`,
+`--upload-file $var`, `--FM-return-container-variable`; other options are ignored;
+errors per NET-03 §2.5: HTTP statuses 0 unless `--fail` (1631), a redirect not followed
+or an empty body 10, a timeout 1629, a refused connection 1631, a binary reply into text
+507, a space with « do not encode » 1630, detail only with `-S`; "With dialog" shows no
+dialog); 203 Execute FileMaker Data API (read with query, omit, related
 criteria, sort, offset, limit, `layout.response`, portals; metaData; create, update,
 duplicate, delete; not done: `portalData` writes, `prohibitmode`, the `modId` check: every
 record answers `"0"`; the request read as parameter 0); 225 Save Records as JSONL (both
@@ -295,17 +299,17 @@ source (a `u32` constant, `Err(n)`, `EvalError::new(n`, a validation rule's code
 heuristic: a `u32` constant that happens to equal a code counts too, and a code computed
 elsewhere would be missed.
 
-Raised (69): 0, 1, 3, 4, 5, 9, 10, 12, 14, 15, 17, 20, 100, 101, 102, 104, 105, 106, 112, 116,
+Raised (68): 0, 1, 3, 4, 5, 9, 10, 12, 14, 15, 17, 20, 100, 101, 102, 104, 105, 106, 112, 116,
 200, 201, 212, 217, 300, 400, 401, 414, 500, 501, 502, 503, 504, 505, 506, 507, 509, 511,
-719, 720, 800, 829, 833, 1200–1209, 1211, 1212, 1214, 1215, 1218, 1223, 1224, 1225, 1400, 1408, 1626, 1627,
+719, 720, 800, 829, 833, 1200–1209, 1211, 1212, 1214, 1215, 1218, 1223, 1224, 1225, 1400, 1408, 1629,
 1630, 1631, 1708, 1710.
 
-Never raised (231): -1, 2, 6, 7, 11, 13, 16, 18, 19, 21, 103, 107–111, 113–115, 117–119, 130,
+Never raised (232): -1, 2, 6, 7, 11, 13, 16, 18, 19, 21, 103, 107–111, 113–115, 117–119, 130,
 131, 202–211, 214–216, 218, 219, 301–308, 310, 402, 404–410, 412, 413, 415–418, 508, 510,
 512, 513, 600–608, 700, 706–708, 711, 714–718, 721–727, 729–736, 738, 801–817, 819–827, 830–832,
 850–853, 870–872, 875–879, 882, 883, 885–887, 892, 900, 901, 903, 905, 906, 920–923,
 951–960, 1210, 1213, 1216, 1217, 1219–1222, 1300, 1301, 1401–1407, 1409, 1413–1415, 1450, 1451,
-1501–1507, 1541–1543, 1550–1559, 1628, 1629, 1632–1635, 1638, 1700–1707, 1709, 1711–1715. Most belong to features
+1501–1507, 1541–1543, 1550–1559, 1626–1628, 1632–1635, 1638, 1700–1707, 1709, 1711–1715. Most belong to features
 BaseCraft does not have (hosting, ODBC, plug-ins, email, web, AI, Data API); the ranges that
 matter most for local files are 103–119, 202–211, 301–310, 402–418 and 508–513.
 

@@ -191,5 +191,7 @@ fn error_code_coverage() {
     // constants, which this count does not see, as is 414 (Go to Related
     // Record, `fmstore::runtime::navsteps`); 719 is no longer raised.
     // 6: account steps on a read-only file (SEC-01 v1.2 L20).
-    assert_eq!((done.len(), missing.len()), (68, 232));
+    // NET-03: Insert from URL's 1629, 1630 and 1631 are `fmstore::urlfetch`
+    // constants too (1626 and 1627 are no longer raised).
+    assert_eq!((done.len(), missing.len()), (64, 236));
 }
