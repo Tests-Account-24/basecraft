@@ -1,4 +1,4 @@
-//! IO-05 v1.0: Import Records from an ODBC data source, the parts that
+//! IO-05 v1.2: Import Records from an ODBC data source, the parts that
 //! need no driver.
 //!
 //! - [`DSN_ERROR`], [`QUERY_ERROR`]: the step's error codes (§2.6);
@@ -7,7 +7,15 @@
 //!   [`condition`], [`add_condition`], [`order_by`];
 //! - [`OdbcStep`]: the step's clipboard XML (§2.6), both ways;
 //!   [`literal`] / [`unliteral`] for its credentials, kept as
-//!   calculation text; [`shown_query`] for the step's line.
+//!   calculation text;
+//! - v1.1–v1.2 (I10, I12–I14): the stored step. [`Profile`] is key `86`
+//!   (`ODBC`, `0000`, the DSN, user name and password calculation texts,
+//!   `06 40 00`, the query; texts XOR-5A after a length of one byte below
+//!   128, else two bytes with the top bit set); [`OdbcStep::to_step`] /
+//!   [`OdbcStep::of_step`] add the step record (source [`SOURCE`], flags
+//!   [`FLAGS`]), parts `0001` / `0002` (the credentials compiled), key
+//!   `84` (table, method, `06`, character set, the mapping bytes of
+//!   [`MAP`]) and `F0` (each field's `FieldOptions`).
 //!
 //! Choices, each 🔸 or silent in the spec:
 //! - the builder's lines are joined with LF; any of CR LF, CR or LF is
@@ -18,10 +26,43 @@
 //!   `\` get a `\`;
 //! - *finit par*, *non vide*, *NOT* and *Décroissant* were not observed:
 //!   not here;
-//! - [`shown_query`] keeps the observed 33 characters.
+//! - key `86`: a text over 32 767 bytes is refused; read, the 3 bytes
+//!   before the query are not checked, and a key that ends without a
+//!   query has none (`None`);
+//! - key `84`: after the character set, the field count as two bytes (as
+//!   IO-04's `84`); the option byte is [`BY_NAME`] / [`AUTO_ENTER`] (`06`
+//!   with both); a method byte `02` is read as `Update` (🔸 *Mettre à
+//!   jour*); a character-set byte other than those of [`CHARSETS`] reads
+//!   as `Windows`;
+//! - `87` is IO-01's import step's ([`crate::textio::import_records_step`]);
+//!   *NoInteract* is [`crate::scripts::NO_DIALOG`] (cleared from
+//!   [`FLAGS`] when off); `Restore` is the presence of key `84`;
+//!   *VerifySSLCertificates* is not stored (read `False`);
+//!   `KeepOriginalData`, `PreserveContainer` and `SplitRepetitions` are
+//!   not stored (read `False`).
 
-use crate::pdfsteps::{Node, parse_xml};
-use crate::textio::xml_escape;
+use crate::scripts::{Calc, IMPORT_RECORDS, NO_DIALOG, Part, Step, length_prefixed};
+use crate::tables::parse_id_value;
+use crate::textio::{
+    AUTO_ENTER, BY_NAME, Charset, Format, ImportOptions, import_records_step, xml_escape,
+};
+use crate::xmlimport::{Element, Node, parse};
+
+/// The step record's source (bytes 22–23) for ODBC (I12).
+pub const SOURCE: u16 = 5;
+/// The step record's flags (I12); [`NO_DIALOG`] is the `0080` bit.
+pub const FLAGS: u16 = 0xC0A2;
+/// `CharacterSet` values and their key-`84` bytes (I14; `UTF-16` is not
+/// kept: written as `Windows`).
+pub const CHARSETS: [(&str, u8); 5] = [
+    ("Windows", 0),
+    ("DOS", 1),
+    ("Macintosh", 2),
+    ("Unicode", 3),
+    ("UTF-8", 5),
+];
+/// `map` values and their key-`84` bytes (I14).
+pub const MAP: [(&str, u8); 3] = [("DoNotImport", 0), ("Import", 1), ("Match", 2)];
 
 /// `Get ( LastError )` when the data source cannot be opened (I09).
 pub const DSN_ERROR: u16 = 802;
@@ -190,12 +231,112 @@ pub fn unliteral(calc: &str) -> String {
     }
 }
 
-/// The query in the step's line: its first 33 characters then `…`.
-pub fn shown_query(q: &str) -> String {
-    match q.char_indices().nth(33) {
-        Some((i, _)) => format!("{}…", &q[..i]),
-        None => q.to_string(),
+/// Key `86` of the step (I10).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Profile {
+    pub dsn: String,
+    /// Calculation text ([`literal`]).
+    pub user: String,
+    /// Calculation text, in clear.
+    pub password: String,
+    /// The SQL text; `None`: the key ends without one.
+    pub query: Option<String>,
+}
+
+/// The length (one byte below 128, else two with the top bit set: 130 =
+/// `80 82`, I13) then the text XOR-5A; `None` over 32 767 bytes.
+fn put_text(v: &mut Vec<u8>, s: &str) -> Option<()> {
+    let t = crate::text::encode_text(s);
+    match u16::try_from(t.len()).ok()? {
+        n @ 0..=0x7F => v.extend(n.to_be_bytes().get(1)),
+        n @ ..=0x7FFF => v.extend((n | 0x8000).to_be_bytes()),
+        _ => return None,
     }
+    v.extend(t);
+    Some(())
+}
+
+fn take_text(r: &mut &[u8]) -> Option<String> {
+    let (&a, mut rest) = r.split_first()?;
+    let mut n = usize::from(a);
+    if a & 0x80 != 0 {
+        let (&b, more) = rest.split_first()?;
+        n = usize::from(a & 0x7F) << 8 | usize::from(b);
+        rest = more;
+    }
+    let (t, rest) = rest.split_at_checked(n)?;
+    *r = rest;
+    crate::text::decode_text(t).ok()
+}
+
+/// The bytes between the password and the query (I13).
+const BEFORE_QUERY: [u8; 3] = [0x06, 0x40, 0x00];
+
+impl Profile {
+    /// Reads key `86`; `None` when it is not an `ODBC` source.
+    pub fn read(k86: &[u8]) -> Option<Self> {
+        let mut r = k86.strip_prefix(b"ODBC")?.get(2..)?;
+        let dsn = take_text(&mut r)?;
+        let user = take_text(&mut r)?;
+        let password = take_text(&mut r)?;
+        let query = r.get(BEFORE_QUERY.len()..).and_then(|mut q| {
+            let t = take_text(&mut q)?;
+            q.is_empty().then_some(t)
+        });
+        Some(Self {
+            dsn,
+            user,
+            password,
+            query,
+        })
+    }
+
+    /// Key `86`; `None` when a text is too long.
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        let mut v = b"ODBC\x00\x00".to_vec();
+        for t in [&self.dsn, &self.user, &self.password] {
+            put_text(&mut v, t)?;
+        }
+        v.extend(BEFORE_QUERY);
+        put_text(&mut v, self.query.as_deref().unwrap_or_default())?;
+        Some(v)
+    }
+}
+
+/// Key `84` (I14): the occurrence, method, option bits, character set,
+/// and (field, mapping byte) in order.
+type Options84 = (u32, u8, u8, u8, Vec<(u32, u8)>);
+
+fn take_id(r: &mut &[u8]) -> Option<u32> {
+    let (&n, _) = r.split_first()?;
+    let (v, rest) = r.split_at_checked(usize::from(n) + 1)?;
+    *r = rest;
+    parse_id_value(v.get(1..)?)
+}
+
+fn read_84(mut r: &[u8]) -> Option<Options84> {
+    let occurrence = take_id(&mut r)?;
+    let (h, rest) = r.split_at_checked(5)?;
+    r = rest;
+    let mut map = vec![];
+    for _ in 0..u16::from_be_bytes([h[3], h[4]]) {
+        let f = take_id(&mut r)?;
+        let (&m, rest) = r.split_first()?;
+        r = rest;
+        map.push((f, m));
+    }
+    Some((occurrence, h[0], h[1], h[2], map))
+}
+
+fn write_84(o: &Options84) -> Option<Vec<u8>> {
+    let mut v = length_prefixed(o.0)?;
+    v.extend([o.1, o.2, o.3]);
+    v.extend(u16::try_from(o.4.len()).ok()?.to_be_bytes());
+    for &(f, m) in &o.4 {
+        v.extend(length_prefixed(f)?);
+        v.push(m);
+    }
+    Some(v)
 }
 
 /// A target field of `<TargetFields>`.
@@ -288,15 +429,21 @@ impl OdbcStep {
 
     /// The first step 35 of `xml` with an ODBC source.
     pub fn from_xml(xml: &str) -> Option<Self> {
-        let root = parse_xml(xml)?;
-        let st = find_step(&root)?;
-        let on = |n: &Node, k: &str| n.attr(k) == Some("True");
-        let state = |k: &str| st.child(k).is_some_and(|n| on(n, "state"));
-        let p = st.child("Profile")?;
-        let a = |n: &Node, k: &str| n.attr(k).unwrap_or("").to_string();
-        let o = st.child("ImportOptions");
+        Self::from_element(find_step(&parse(xml).ok()?)?)
+    }
+
+    /// `st`, a `<Step>` element, when it is step 35 with an ODBC source.
+    pub fn from_element(st: &Element) -> Option<Self> {
+        if !is_odbc_step(st) {
+            return None;
+        }
+        let on = |n: &Element, k: &str| n.attr(k) == Some("True");
+        let state = |k: &str| kid(st, k).is_some_and(|n| on(n, "state"));
+        let p = kid(st, "Profile")?;
+        let a = |n: &Element, k: &str| n.attr(k).unwrap_or("").to_string();
+        let o = kid(st, "ImportOptions");
         let ob = |k: &str| o.is_some_and(|o| on(o, k));
-        let table = st.child("Table");
+        let table = kid(st, "Table");
         Some(Self {
             enabled: st.attr("enable") != Some("False"),
             no_interact: state("NoInteract"),
@@ -306,7 +453,7 @@ impl OdbcStep {
             dsn: a(p, "dsn"),
             user: a(p, "UserName"),
             password: a(p, "password"),
-            query: p.child("Query").map_or(String::new(), |q| q.text.clone()),
+            query: kid(p, "Query").map_or(String::new(), Element::text),
             charset: o.map_or(String::new(), |o| a(o, "CharacterSet")),
             method: o.map_or(String::new(), |o| a(o, "method")),
             keep_original: ob("KeepOriginalData"),
@@ -317,8 +464,8 @@ impl OdbcStep {
             table: table.map_or((0, String::new()), |t| {
                 (a(t, "id").parse().unwrap_or(0), a(t, "name"))
             }),
-            targets: st.child("TargetFields").map_or(Vec::new(), |t| {
-                t.kids("Field")
+            targets: kid(st, "TargetFields").map_or(Vec::new(), |t| {
+                t.all("Field")
                     .map(|f| Target {
                         options: a(f, "FieldOptions").parse().unwrap_or(0),
                         map: a(f, "map"),
@@ -329,12 +476,167 @@ impl OdbcStep {
             }),
         })
     }
+
+    /// Key `86` of the step.
+    pub fn profile(&self) -> Profile {
+        Profile {
+            dsn: self.dsn.clone(),
+            user: self.user.clone(),
+            password: self.password.clone(),
+            query: Some(self.query.clone()),
+        }
+    }
+
+    /// The step as stored (I10, I12–I14), as a step set up in the
+    /// dialogs: `occurrence` is the `<Table>` in this file, `field` a
+    /// target's field id there (`None`: left out), `user` / `password` the
+    /// credentials compiled (parts `0001` / `0002`). `None` when a text or
+    /// an id does not fit.
+    pub fn to_step(
+        &self,
+        occurrence: u32,
+        field: impl Fn(&Target) -> Option<u32>,
+        user: Option<Calc>,
+        password: Option<Calc>,
+    ) -> Option<Step> {
+        let targets: Vec<(u32, &Target)> = self
+            .targets
+            .iter()
+            .filter_map(|t| Some((field(t)?, t)))
+            .collect();
+        let mut auto_enter: Vec<(u32, u8)> = targets
+            .iter()
+            .map(|(f, t)| (*f, u8::try_from(t.options).unwrap_or(0)))
+            .collect();
+        auto_enter.sort_unstable();
+        // IO-01's skeleton for `F0` and `87`; `84` is written below.
+        let o = ImportOptions {
+            format: Format::Tab,
+            charset: Charset::Windows,
+            occurrence,
+            method: crate::textio::Method::Add,
+            options: 0,
+            mapping: vec![],
+            auto_enter,
+            source: None,
+            xlsx: None,
+            xml_file: None,
+        };
+        let mut s = import_records_step(vec![], &o)?;
+        s.enabled = self.enabled;
+        s.param = SOURCE;
+        s.flags = FLAGS & if self.no_interact { !0 } else { !NO_DIALOG };
+        s.raw.insert(0x86, self.profile().bytes()?);
+        let byte = |table: &[(&str, u8)], v: &str| table.iter().find(|e| e.0 == v).map(|e| e.1);
+        let k84 = (
+            occurrence,
+            u8::from(self.method == "Update"),
+            if self.match_names { BY_NAME } else { 0 }
+                | if self.auto_enter { AUTO_ENTER } else { 0 },
+            byte(&CHARSETS, &self.charset).unwrap_or(0),
+            targets
+                .iter()
+                .map(|(f, t)| (*f, byte(&MAP, &t.map).unwrap_or(0)))
+                .collect(),
+        );
+        s.raw.insert(0x84, write_84(&k84)?);
+        if !self.restore {
+            s.raw.remove(&0x84);
+            s.raw.remove(&0xF0);
+        }
+        for (n, calc) in [(1, user), (2, password)] {
+            if calc.is_some() {
+                let part = Part {
+                    calc,
+                    ..Part::default()
+                };
+                s.parts.insert(n, part);
+            }
+        }
+        Some(s)
+    }
+
+    /// A stored step with an ODBC source (key `86` `ODBC`), as copied;
+    /// `table` names an occurrence, `field` a field of an occurrence.
+    pub fn of_step(
+        s: &Step,
+        table: impl Fn(u32) -> String,
+        field: impl Fn(u32, u32) -> String,
+    ) -> Option<Self> {
+        if s.code != IMPORT_RECORDS {
+            return None;
+        }
+        let p = Profile::read(s.raw.get(&0x86)?)?;
+        let o = s.raw.get(&0x84).and_then(|k| read_84(k));
+        // `F0`: `00`, a count, then (field, option byte).
+        let mut f0 = vec![];
+        if let Some(mut r) = s.raw.get(&0xF0).and_then(|k| k.get(3..)) {
+            while let Some(f) = take_id(&mut r) {
+                let Some((&b, rest)) = r.split_first() else {
+                    break;
+                };
+                r = rest;
+                f0.push((f, u32::from(b)));
+            }
+        }
+        let name = |table: &[(&'static str, u8)], b: u8, or: &'static str| {
+            table.iter().find(|e| e.1 == b).map_or(or, |e| e.0)
+        };
+        let bits = o.as_ref().map_or(0, |o| o.2);
+        Some(Self {
+            enabled: s.enabled,
+            no_interact: s.flags & NO_DIALOG != 0,
+            collapsed: false,
+            restore: o.is_some(),
+            verify_ssl: false,
+            dsn: p.dsn,
+            user: p.user,
+            password: p.password,
+            query: p.query.unwrap_or_default(),
+            charset: name(&CHARSETS, o.as_ref().map_or(0, |o| o.3), "Windows").into(),
+            method: match o.as_ref().map_or(0, |o| o.1) {
+                0 => "Add",
+                _ => "Update",
+            }
+            .into(),
+            keep_original: false,
+            preserve_container: false,
+            match_names: bits & BY_NAME != 0,
+            auto_enter: bits & AUTO_ENTER != 0,
+            split_repetitions: false,
+            table: o.as_ref().map_or((0, String::new()), |o| (o.0, table(o.0))),
+            targets: o.as_ref().map_or(Vec::new(), |o| {
+                o.4.iter()
+                    .map(|&(f, m)| Target {
+                        options: f0.iter().find(|e| e.0 == f).map_or(0, |e| e.1),
+                        map: name(&MAP, m, "DoNotImport").into(),
+                        id: f,
+                        name: field(o.0, f),
+                    })
+                    .collect()
+            }),
+        })
+    }
 }
 
-fn find_step(n: &Node) -> Option<&Node> {
-    n.find_where("Step", &|s| {
-        s.attr("id") == Some("35")
-            && s.child("DataSourceType").and_then(|d| d.attr("value")) == Some("ODBCSource")
+fn kid<'a>(e: &'a Element, name: &'a str) -> Option<&'a Element> {
+    e.all(name).next()
+}
+
+/// Step 35 with `<DataSourceType value="ODBCSource"/>`.
+fn is_odbc_step(st: &Element) -> bool {
+    st.name == "Step"
+        && st.attr("id") == Some("35")
+        && kid(st, "DataSourceType").and_then(|d| d.attr("value")) == Some("ODBCSource")
+}
+
+fn find_step(e: &Element) -> Option<&Element> {
+    if is_odbc_step(e) {
+        return Some(e);
+    }
+    e.children.iter().find_map(|c| match c {
+        Node::El(c) => find_step(c),
+        Node::Text(_) => None,
     })
 }
 
@@ -442,14 +744,118 @@ mod tests {
         t.query = "SELECT nope FROM clients".into();
         t.dsn = "NOPE".into();
         assert_eq!(OdbcStep::from_xml(&t.to_xml()), Some(t));
-        // The step's line.
-        assert_eq!(shown_query(&s.query), "SELECT nom AS t FROM clients WHER…");
-        assert_eq!(shown_query("SELECT 1"), "SELECT 1");
         // Not an ODBC import.
         assert_eq!(
             OdbcStep::from_xml(&STEP.replace("ODBCSource", "File")),
             None
         );
+    }
+
+    /// I10: the stored step of `IEMP` (pasted XML).
+    #[test]
+    fn stored_step() {
+        let q = "SELECT nom AS t FROM clients WHERE 1=0";
+        let x = |s: &str| -> Vec<u8> { s.bytes().map(|c| c ^ 0x5A).collect() };
+        let mut k86 = b"ODBC\x00\x00".to_vec();
+        for t in ["BCTEST", "\"u1\"", "\"pX1\""] {
+            k86.push(t.len() as u8);
+            k86.extend(x(t));
+        }
+        let p = Profile {
+            dsn: "BCTEST".into(),
+            user: "\"u1\"".into(),
+            password: "\"pX1\"".into(),
+            query: Some(q.into()),
+        };
+        // I13: `06 40 00` before the query.
+        let mut k = k86.clone();
+        k.extend([0x06, 0x40, 0x00, q.len() as u8]);
+        k.extend(x(q));
+        assert_eq!(p.bytes().unwrap(), k);
+        assert_eq!(Profile::read(&k), Some(p.clone()));
+        // No query after it: not a text query.
+        let mut k = k86.clone();
+        k.extend([0, 0, 1]);
+        assert_eq!(Profile::read(&k).unwrap().query, None);
+        assert_eq!(Profile::read(b"TABS\x00\x01"), None);
+        // I13: 130-character DSN and user/password texts of 132, a query of
+        // 214: two-byte lengths with the top bit set.
+        let long = Profile {
+            dsn: "d".repeat(130),
+            user: format!("\"{}\"", "u".repeat(130)),
+            password: format!("\"{}\"", "p".repeat(130)),
+            query: Some(format!("SELECT {}", "a".repeat(207))),
+        };
+        let b = long.bytes().unwrap();
+        assert_eq!(&b[6..8], [0x80, 0x82]);
+        assert_eq!(&b[8 + 130..10 + 130], [0x80, 0x84]);
+        let at = 6 + 132 + 134 * 2;
+        assert_eq!(&b[at..at + 5], [0x06, 0x40, 0x00, 0x80, 0xD6]);
+        assert_eq!(Profile::read(&b), Some(long));
+        assert_eq!(
+            Profile {
+                query: Some("x".repeat(0x8000)),
+                ..p.clone()
+            }
+            .bytes(),
+            None
+        );
+
+        // The pasted step: parts 0001 / 0002 hold the credentials compiled
+        // (`05` = 13022F6B00, 13032A026B00).
+        let mut s = OdbcStep::from_xml(STEP).unwrap();
+        s.query = q.into();
+        let c = |t: &str| crate::layouts::text_calc(&unliteral(t)).unwrap();
+        assert_eq!(c(&s.user).source, [0x13, 0x02, 0x2F, 0x6B, 0x00]);
+        assert_eq!(c(&s.password).source, [0x13, 0x03, 0x2A, 0x02, 0x6B, 0x00]);
+        let id = |t: &Target| Some(t.id);
+        let st = s
+            .to_step(1065089, id, Some(c(&s.user)), Some(c(&s.password)))
+            .unwrap();
+        assert_eq!(st.code, IMPORT_RECORDS);
+        // I12: source 0005, flags C0A2.
+        assert_eq!((st.param, st.param2, st.flags), (5, 0x0200, 0xC0A2));
+        assert_eq!(Profile::read(&st.raw[&0x86]), Some(p));
+        // I14: `84` = the table, method 00, 06, Windows 00, then the
+        // fields with their mapping bytes (Import 01, DoNotImport 00).
+        let k84 = &st.raw[&0x84];
+        assert_eq!(k84[5..8], [0x00, 0x06, 0x00]);
+        assert_eq!(k84[10..], [2, 1, 6, 1, 2, 1, 7, 0]);
+        for (xml, cs, m) in [
+            ("Unicode", 3, "Update"),
+            ("UTF-8", 5, "Add"),
+            ("Macintosh", 2, "Add"),
+            ("DOS", 1, "Add"),
+        ] {
+            let mut v = s.clone();
+            v.charset = xml.into();
+            v.method = m.into();
+            let k = &v.to_step(1065089, id, None, None).unwrap().raw[&0x84];
+            assert_eq!((k[5], k[7]), (u8::from(m == "Update"), cs));
+        }
+        let mut v = s.clone();
+        (v.charset, v.method) = ("UTF-16".into(), "Replace".into());
+        let k = &v.to_step(1065089, id, None, None).unwrap().raw[&0x84];
+        assert_eq!((k[5], k[7]), (0, 0));
+        assert_eq!(st.parts[&1].calc, Some(c(&s.user)));
+        assert_eq!(st.parts[&2].calc, Some(c(&s.password)));
+        assert!(st.raw.contains_key(&0x84) && st.raw.contains_key(&0xF0));
+        // And copied back.
+        let back = OdbcStep::of_step(
+            &st,
+            |_| "fnd".into(),
+            |_, f| ["t", "n"][f as usize - 6].into(),
+        );
+        assert_eq!(back, Some(s.clone()));
+        // No import order: no `84` / `F0`, `Restore` off.
+        let mut s2 = s.clone();
+        s2.restore = false;
+        s2.no_interact = false;
+        let st2 = s2.to_step(1, id, None, None).unwrap();
+        assert!(!st2.raw.contains_key(&0x84) && st2.parts.is_empty());
+        assert_eq!(st2.flags & NO_DIALOG, 0);
+        let b2 = OdbcStep::of_step(&st2, |_| String::new(), |_, _| String::new()).unwrap();
+        assert!(!b2.restore && !b2.no_interact && b2.targets.is_empty());
     }
 
     #[test]

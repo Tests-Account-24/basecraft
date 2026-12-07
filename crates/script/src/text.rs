@@ -276,8 +276,11 @@ pub fn step_text_in(s: &Step, n: &Names, fr: bool) -> String {
         }),
         StepParams::None | StepParams::Other => {}
     }
-    // IO-05 §2.6: `Importer enregistrements [Avec boîte de dialogue:Non;
-    // DSN : BCTEST; Texte SQL : SELECT nom AS t FROM clients WHER…]`.
+    // IO-05 v1.1 I11: `Importer enregistrements [Avec boîte de
+    // dialogue:Non; Table: fnd; DSN : BCTEST; Texte SQL : <query>; Ajouter;
+    // Windows ANSI]`, the table, method and character set once an import
+    // order is set. The whole query: the Script Workspace cuts it to its
+    // width.
     if s.id == 35
         && s.arg == crate::io::ODBC
         && let Some(crate::io::StoredSource::Odbc { dsn, query, .. }) =
@@ -285,10 +288,36 @@ pub fn step_text_in(s: &Step, n: &Names, fr: bool) -> String {
     {
         let dialog = s.options & crate::io::NO_DIALOG == 0;
         args.push(format!("{}{}", w("With dialog: "), on(dialog)));
+        let order = crate::io::import_spec(&s.raw_params);
+        if let Some(o) = &order {
+            let t = fmp12::calc::Names::occurrence(n, o.to).unwrap_or_else(|| "?".into());
+            args.push(format!("{}{t}", w("Table: ")));
+        }
         args.push(format!("{}{dsn}", w("DSN: ")));
         if let Some(q) = query {
-            let q = fmstore::odbcimport::shown_query(&q);
             args.push(format!("{}{q}", w("SQL Text: ")));
+        }
+        if let Some(o) = &order {
+            // IO-05 v1.2 I14; 🔸 method 02 (*Mettre à jour*) and
+            // character-set byte 04 were not seen.
+            args.push(
+                w(match o.action {
+                    1 => "Replace",
+                    2 => "Update",
+                    _ => "Add",
+                })
+                .into(),
+            );
+            args.push(
+                w(match o.charset {
+                    1 => "DOS",
+                    2 => "Macintosh",
+                    3 => "Unicode",
+                    4 | 5 => "UTF-8",
+                    _ => "Windows ANSI",
+                })
+                .into(),
+            );
         }
     }
     let text = if args.is_empty() {
@@ -337,6 +366,13 @@ fn label_fr(en: &'static str) -> &'static str {
         // IO-05 §2.6.
         "DSN: " => "DSN : ",
         "SQL Text: " => "Texte SQL : ",
+        // IO-05 v1.1 I11.
+        "Table: " => "Table: ",
+        "Add" => "Ajouter",
+        "Replace" => "Remplacer",
+        "Update" => "Mettre à jour",
+        "DOS" => "DOS OEM",
+        "Macintosh" => "Mac Romain",
         other => other,
     }
 }

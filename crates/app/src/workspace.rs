@@ -471,7 +471,10 @@ impl Workspace {
         self.changed();
     }
 
-    fn step_texts(&self, names: &Names) -> Vec<(usize, String, bool, bool)> {
+    /// Each step: its indentation, its text, enabled, a comment, and an
+    /// ODBC import's query (cut to the pane's width, [`wrap_odbc`]).
+    #[allow(clippy::type_complexity)]
+    fn step_texts(&self, names: &Names) -> Vec<(usize, String, bool, bool, Option<String>)> {
         let Some(s) = self
             .selected
             .and_then(|id| self.scripts.iter().find(|s| s.id == id))
@@ -487,6 +490,7 @@ impl Workspace {
                     crate::fr_names::display(&text::step_text_in(st, names, french())),
                     st.enabled,
                     st.id == id::COMMENT,
+                    odbc_query(st),
                 )
             })
             .collect()
@@ -1568,22 +1572,38 @@ impl Workspace {
             .id_salt("ws_steps")
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
+                // IO-05 I11: an ODBC import fits the pane's width.
+                let cells = ((lines.width() - GUTTER) / ADV).max(0.0) as usize;
+                let rows: Vec<Vec<String>> = texts
+                    .iter()
+                    .map(|(indent, t, _, _, q)| match q {
+                        Some(q) => wrap_odbc(t, q, cells.saturating_sub(4 * indent)),
+                        None => vec![t.clone()],
+                    })
+                    .collect();
                 let longest = texts
                     .iter()
-                    .map(|t| t.1.chars().count() + 4 * t.0)
+                    .zip(&rows)
+                    .flat_map(|(t, r)| r.iter().map(|r| r.chars().count() + 4 * t.0))
                     .max()
                     .unwrap_or(0);
+                let total: usize = rows.iter().map(Vec::len).sum();
                 let (all, _) = ui.allocate_exact_size(
                     vec2(
                         lines.width().max(GUTTER + ADV * (longest + 4) as f32),
-                        LINE_H * (n as f32 + 1.0),
+                        LINE_H * (total as f32 + 1.0),
                     ),
                     Sense::hover(),
                 );
-                for (i, (indent, t, enabled, comment)) in texts.iter().enumerate() {
-                    let y = all.top() + LINE_H * i as f32;
+                let mut top = 0usize;
+                for (i, ((indent, t, enabled, comment, _), rows)) in
+                    texts.iter().zip(&rows).enumerate()
+                {
+                    let y = all.top() + LINE_H * top as f32;
+                    top += rows.len();
+                    let line_h = LINE_H * rows.len() as f32;
                     let line =
-                        Rect::from_min_size(egui::pos2(all.left(), y), vec2(all.width(), LINE_H));
+                        Rect::from_min_size(egui::pos2(all.left(), y), vec2(all.width(), line_h));
                     let lr = ui.interact(
                         line,
                         ui.scope_id().with(("ws_line", sel, i)),
@@ -1652,28 +1672,39 @@ impl Workspace {
                         Color32::BLACK
                     };
                     let x0 = line.left() + GUTTER + ADV * (4 * indent) as f32;
-                    let tr_ = Rect::from_min_size(
-                        egui::pos2(x0, y),
-                        vec2(ADV * line_cells(t) as f32, LINE_H),
-                    );
+                    let widest = rows.iter().map(|r| line_cells(r)).max().unwrap_or(0);
+                    let tr_ =
+                        Rect::from_min_size(egui::pos2(x0, y), vec2(ADV * widest as f32, line_h));
                     let resp = ui.interact(
                         tr_,
                         ui.scope_id().with(("ws_step", sel, i)),
                         Sense::click_and_drag(),
                     );
+                    // The whole text, whatever is shown (IO-05 I11).
                     resp.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, t)
                     });
                     crate::fonts::note(ui.ctx(), resp.id, step_font.1, 13.0);
-                    let gl = galley(ui, t, &step_font.0, ink, Some(ADV));
-                    let ty = (y + (LINE_H - gl.size().y) / 2.0).round();
-                    ui.painter().galley(egui::pos2(x0 + ADV, ty), gl, ink);
+                    // Each row's first character, in the shown text.
+                    let mut starts = vec![];
+                    let mut at = 0;
+                    for (r, row) in rows.iter().enumerate() {
+                        let gl = galley(ui, row, &step_font.0, ink, Some(ADV));
+                        let ry = y + LINE_H * r as f32;
+                        let ty = (ry + (LINE_H - gl.size().y) / 2.0).round();
+                        ui.painter().galley(egui::pos2(x0 + ADV, ty), gl, ink);
+                        starts.push(at);
+                        at += row.chars().count();
+                    }
+                    let shown = rows.concat();
                     // The options' values are links: after « : », else the
                     // whole bracketed option.
-                    for (a, b) in links(t) {
-                        let s: String = t.chars().skip(a).take(b - a).collect();
+                    for (a, b) in links(&shown) {
+                        let s: String = shown.chars().skip(a).take(b - a).collect();
+                        let r = starts.iter().rposition(|&st| st <= a).unwrap_or(0);
+                        let col = a - starts[r];
                         let r = Rect::from_min_size(
-                            egui::pos2(x0 + ADV * (a + 1) as f32, y),
+                            egui::pos2(x0 + ADV * (col + 1) as f32, y + LINE_H * r as f32),
                             vec2(ADV * (b - a) as f32, 15.0),
                         );
                         let l = ui.interact(
@@ -2062,6 +2093,59 @@ pub(crate) fn line_cells(t: &str) -> usize {
                 .is_some_and(|&x| x == '[' || x == ';')
     });
     c.len() + if whole { 1 } else { 2 }
+}
+
+/// An Import Records step's ODBC query (IO-05).
+fn odbc_query(st: &Step) -> Option<String> {
+    // 35: Import Records.
+    if st.id != 35 || st.arg != script::io::ODBC {
+        return None;
+    }
+    match script::io::import_source(&st.raw_params)? {
+        script::io::StoredSource::Odbc { query, .. } => query,
+        script::io::StoredSource::Xml { .. } => None,
+    }
+}
+
+/// IO-05 v1.1–v1.2 I11, I15: an ODBC import's line `t` in rows of
+/// `cells` character cells ([`line_cells`]: a space each side), the
+/// continued rows at the step name's column. The bracket's parts are
+/// packed in order, as many per row as fit; *DSN* and *Texte SQL* (with
+/// the query `q`, in `t`) are one part, cut with « … » at its row's end
+/// when too long. 🔸 That part starts a new row when it does not fit the
+/// rest of the current one.
+fn wrap_odbc(t: &str, q: &str, cells: usize) -> Vec<String> {
+    let (Some(at), false) = (t.find(q), q.is_empty()) else {
+        return vec![t.to_string()];
+    };
+    let (pre, post) = (&t[..at], &t[at + q.len()..]);
+    let mut parts: Vec<String> = pre.split_inclusive("; ").map(str::to_string).collect();
+    let mut label = parts.pop().unwrap_or_default();
+    if parts.last().is_some_and(|p| p.starts_with("DSN")) {
+        label = parts.pop().unwrap_or_default() + &label;
+    }
+    let sep = if post.starts_with("; ") { "; " } else { "" };
+    let qi = parts.len();
+    parts.push(format!("{label}{q}{sep}"));
+    parts.extend(post[sep.len()..].split_inclusive("; ").map(str::to_string));
+    let room = cells.saturating_sub(2);
+    let len = |s: &str| s.chars().count();
+    let (mut rows, mut row) = (Vec::new(), String::new());
+    for (i, p) in parts.into_iter().enumerate() {
+        if !row.is_empty() && len(&row) + len(&p) > room {
+            rows.push(std::mem::take(&mut row));
+        }
+        let p = if i == qi && len(&row) + len(&p) > room {
+            let keep = room.saturating_sub(len(&row) + len(sep) + 1);
+            let body: String = p.chars().take(len(&p) - len(sep)).take(keep).collect();
+            format!("{body}\u{2026}{sep}")
+        } else {
+            p
+        };
+        row.push_str(&p);
+    }
+    rows.push(row);
+    rows
 }
 
 /// The option values of a step's text that FileMaker draws as links
@@ -3980,6 +4064,45 @@ mod kittests {
         assert_eq!(
             super::line_cells("Valider enreg./requêtes [Avec boîte de dialogue:Non]"),
             54
+        );
+    }
+
+    /// IO-05 v1.1 I11: an ODBC import's query is cut by width with « … »;
+    /// the line wraps part by part; a short query is shown whole.
+    #[test]
+    fn odbc_line_by_width() {
+        let line = |dsn: &str, q: &str| {
+            format!(
+                "Importer enregistrements [Avec boîte de dialogue:Non; Table: fnd; DSN : {dsn}; Texte SQL : {q}; Ajouter; Windows ANSI]"
+            )
+        };
+        let q = "SELECT abcdefghijklmnopqrstuvwxyz0123456789";
+        let t = line("BCTEST", q);
+        assert_eq!(super::wrap_odbc(&t, q, 400), vec![t.clone()]);
+        let cut = |cells: usize, n: usize| {
+            let rows = super::wrap_odbc(&t, q, cells);
+            assert!(rows[1..].iter().all(|r| super::line_cells(r) <= cells));
+            assert!(rows.iter().any(|r| r.starts_with("Table: ")));
+            // I15: the method and the character set share a row.
+            assert!(rows.iter().any(|r| r == "Ajouter; Windows ANSI]"));
+            rows.contains(&format!("DSN : BCTEST; Texte SQL : {}\u{2026}; ", &q[..n]))
+        };
+        // Narrower, fewer characters of the query.
+        assert!(cut(50, 19));
+        assert!(cut(46, 15));
+        // I15: a 130-character DSN is cut inside; no *Texte SQL*.
+        let dsn = "d".repeat(130);
+        let rows = super::wrap_odbc(&line(&dsn, q), q, 50);
+        assert!(
+            rows.iter()
+                .any(|r| r.starts_with("DSN : ddd") && r.ends_with("\u{2026}; "))
+        );
+        assert!(!rows.iter().any(|r| r.contains("Texte SQL")));
+        let short = "SELECT nom FROM clients";
+        let rows = super::wrap_odbc(&line("BCTEST", short), short, 60);
+        assert!(
+            rows.iter()
+                .any(|r| r.contains(&format!("Texte SQL : {short}; ")))
         );
     }
 

@@ -231,7 +231,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-30 Session and account Get functions | ✅ v1.1 | ✅ `cal01`: G01–G07, G10–G12, G14, G15, G19, G20 | ✅ `engine`, `script`, `calc` through `cal01`'s rules: the name as typed, `[Guest]`, account types, English standard set names, sorted keywords, [Full Access] inside full-access scripts but not their sub-scripts, days left by 24-hour periods (-1 without expiry), empty session id and group, PersistentID from the machine's SMBIOS UUID; 212 for the guest by name |
 | CAL-31 / 35 / 39 Get functions | ✅ v1.2 | ✅ `cal01` | 🟡 partial: `calc` through `cal01` with the machine's values (clock, folders, system, free disk space, cache file numbered per file opening); FileLocaleElements is cal01's; FileName/Path/Size only in scripts and the Data Viewer |
 | LAY-02 Layout objects | ✅ v1.9 | ✅ `fmstore` | 🟡 reading (object block, stacking order, records, texts and styled texts, names, calculations, tab order) through `fmstore`; adding, moving, resizing and deleting objects, texts, names, the field index, `0A`, `08` and the tab order written by `fmstore` (a new object's record is built on a prototype by `fmp12`, 🔸 its other fields; paragraph runs still `fmp12`) |
-| IO-05 ODBC import | ✅ v1.0 | ✅ `fmstore` | 🟡 File › Import Records › ODBC Data Source… (data source list, account, SQL query builder, mapping without preview), the Import Records step (802 / 1408, credentials as literals, its line) and `basecraft-cli import --odbc-dsn`; values converted by column type (`engine::odbc`). The step's clipboard XML is `fmstore::odbcimport` but not yet on the clipboard |
+| IO-05 ODBC import | ✅ v1.2 | ✅ `fmstore` | 🟡 File › Import Records › ODBC Data Source… (data source list, account, SQL query builder, mapping without preview), the Import Records step (802 / 1408, credentials as literals) and `basecraft-cli import --odbc-dsn`; values converted by column type (`engine::odbc`). The step's stored form and its clipboard XML are `fmstore::odbcimport`: Copy and Paste in the Script Workspace carry it, a pasted step is stored like one set up in the dialogs. Its line names the table, method and character set, and its query is cut to the pane's width, the line wrapping part by part |
 
 The specs found 3 bugs in the old date code, and integration found cases the
 specs had missed. These were sent back to the analyst, without the expected
@@ -274,7 +274,8 @@ text when it cannot be), NULL is empty. The Import Records step with an ODBC
 source runs without its dialog: 802 when the data source cannot be opened, 1408
 when the driver rejects the query; a query with no row leaves an empty found set.
 The step keeps the user name and password as calculation text, so in clear, as
-FileMaker does. Windows builds always
+FileMaker does; copied, it puts FileMaker's step XML on the clipboard, and that
+XML pasted back is stored as FileMaker stores it. Windows builds always
 have it (odbc32 ships with Windows). Linux and macOS builds leave it out by
 default, so they keep running without the driver manager; to have it, install
 unixODBC and build with the `odbc` feature:
