@@ -18,6 +18,10 @@ use crate::{App, Mode, i18n};
 
 /// The folder import dialog's introduction (IO-06 §2.1).
 const FOLDER_INTRO: &str = "You can import picture and movie files or text files from a specific folder into your database.";
+/// The ODBC dialogs' longer texts (IO-05 §2.1–2.3).
+const ODBC_NOTE: &str = "(You can define additional data sources by following the procedures in each ODBC driver's documentation.)";
+const ODBC_LOGIN: &str = "Please enter your user name and password for the ODBC data source,";
+const BUILDER_INTRO: &str = "Enter a query in the SQL Query field or use the SELECT, WHERE and ORDER BY tabs to help build an SQL query.";
 
 /// UI strings of these dialogs: English keys, French as FileMaker 26's
 /// French UI writes them; other keys go to [`i18n::tr`].
@@ -194,11 +198,50 @@ pub fn t(key: &'static str) -> &'static str {
         "Use XSL style sheet" => "Utiliser une feuille de style XSL",
         "File path or HTTP URL:" => "Chemin du fichier ou URL HTTP :",
         "ODBC Data Source…" => "Source de données ODBC…",
-        "Select ODBC Data Source" => "Sélectionner une source de données ODBC",
-        "Data source:" => "Source de données :",
-        "User name:" => "Nom d'utilisateur :",
+        // IO-05 §2.1–2.3.
+        "Select ODBC Data Source" => "Sélectionner la source des données ODBC",
+        "Select one of the data sources configured on your computer." => {
+            "Sélectionnez l'une des sources de données configurées sur votre ordinateur."
+        }
+        "Data Source Name" => "Nom de la source de données",
+        "Driver" => "Pilote",
+        ODBC_NOTE => {
+            "(Vous pouvez définir des sources de données supplémentaires en suivant les procédures décrites dans la documentation de chaque pilote ODBC.)"
+        }
+        "Connect to" => "Connecter à",
+        ODBC_LOGIN => {
+            "Veuillez entrer votre nom d'utilisateur et votre mot de passe pour la source de données ODBC,"
+        }
+        "User:" => "Utilisateur :",
         "Password:" => "Mot de passe :",
-        "SQL Query:" => "Requête SQL :",
+        "Save user name and password" => "Enregistrer le nom de l'utilisateur et le mot de passe",
+        "SQL Query Builder for" => "Générateur de requête SQL pour",
+        BUILDER_INTRO => {
+            "Saisissez une requête dans la rubrique Requête SQL ou utilisez les onglets SELECT, WHERE et ORDER BY pour vous aider dans la formulation d'une requête SQL."
+        }
+        "SQL Query" => "Requête SQL",
+        "Insert into SQL Query" => "Insérer dans la requête SQL",
+        "Clear Query" => "Effacer la requête",
+        "Tables" => "Tables",
+        "Columns" => "Colonnes",
+        "Table.Column" => "Table.Colonne",
+        "Operator" => "Opérateur",
+        "Column" => "Colonne",
+        "Value" => "Valeur",
+        "contains" => "contient",
+        "begins with" => "commence par",
+        "ends with" => "finit par",
+        "between" => "entre",
+        "is empty" => "vide",
+        "is not empty" => "non vide",
+        "Show only selected columns" => "Afficher uniquement les colonnes sélectionnées",
+        "» Add »" => "» Ajouter »",
+        "Clear" => "Effacer",
+        "Add All" => "Ajouter tout",
+        "Order By" => "Trier par",
+        "Ascending" => "Croissant",
+        "Descending" => "Décroissant",
+        "Connecting…" => "Connexion…",
         "Running query…" => "Exécution de la requête…",
         "The query stopped." => "La requête s'est interrompue.",
         other => i18n::tr(other),
@@ -252,6 +295,8 @@ struct Import {
     pictures: BTreeMap<usize, (String, Vec<u8>)>,
     /// A folder import's files of the other kind (error 700 after).
     skipped_files: usize,
+    /// An ODBC query's result (IO-05 §2.4).
+    odbc: bool,
 }
 
 /// Specify XML and XSL Options: the XML source and the style sheet, each
@@ -263,27 +308,81 @@ struct XmlDialog {
     xsl: String,
 }
 
-/// ODBC Data Source: the DSN, the account, then the SQL query. The
-/// password is only passed to the driver, never kept after the query.
+/// Import Records › ODBC Data Source (IO-05 §2.1–2.3): the data source,
+/// the account, then the SQL query builder. The password is only passed
+/// to the driver; it goes with the dialog.
 #[derive(Default)]
 struct OdbcDialog {
-    dsns: Vec<String>,
+    /// The system's data sources: name and driver.
+    dsns: Vec<(String, String)>,
     dsn: String,
+    /// *Continuer…* was pressed: the account is asked.
+    login: bool,
     user: String,
     password: String,
+    /// « Enregistrer le nom de l'utilisateur et le mot de passe » (🔸 what
+    /// it keeps: nothing here).
+    save: bool,
+    /// The source's tables and their columns: the builder shows.
+    catalog: Option<Catalog>,
     sql: String,
-    /// Execute: the query running on a worker thread.
-    running: Option<Running>,
+    b: Builder,
+    /// *OK*: connecting and listing the tables on a worker thread.
+    loading: Option<Running<Catalog>>,
+    /// *Exécuter*: the query running on a worker thread.
+    running: Option<Running<Vec<Vec<String>>>>,
 }
 
-type Rows = Result<Vec<Vec<String>>, String>;
+type Catalog = Vec<(String, Vec<String>)>;
+
+/// The SQL query builder's tabs (IO-05 §2.3).
+#[derive(Default)]
+struct Builder {
+    /// 0 SELECT, 1 WHERE, 2 ORDER BY.
+    tab: u8,
+    /// SELECT: the table and the column picked.
+    table: usize,
+    column: Option<usize>,
+    /// WHERE: the column, the operator ([`OPERATORS`]), the operand.
+    lhs: (usize, usize),
+    op: usize,
+    by_column: bool,
+    rhs: (usize, usize),
+    values: (String, String),
+    or: bool,
+    only_selected: bool,
+    /// ORDER BY: the column picked, the sort list, *Décroissant*.
+    pick: Option<String>,
+    order: Vec<(String, bool)>,
+    descending: bool,
+}
+
+/// The WHERE tab's operators; `None`: not observed (IO-05 🔸), written
+/// by analogy here.
+const OPERATORS: [(&str, Option<fmstore::odbcimport::Op>); 12] = {
+    use fmstore::odbcimport::Op::*;
+    [
+        ("=", Some(Eq)),
+        ("<>", Some(Ne)),
+        ("<", Some(Lt)),
+        (">", Some(Gt)),
+        ("<=", Some(Le)),
+        (">=", Some(Ge)),
+        ("contains", Some(Contains)),
+        ("begins with", Some(BeginsWith)),
+        ("ends with", None),
+        ("between", Some(Between)),
+        ("is empty", Some(Empty)),
+        ("is not empty", None),
+    ]
+};
 
 /// A job on a worker thread (at once in the browser, which has no
 /// threads). Dropping it abandons the result; the thread may still finish.
-struct Running(std::sync::mpsc::Receiver<Rows>);
+struct Running<T>(std::sync::mpsc::Receiver<Result<T, String>>);
 
-impl Running {
-    fn start(job: impl FnOnce() -> Rows + Send + 'static) -> Self {
+impl<T: Send + 'static> Running<T> {
+    fn start(job: impl FnOnce() -> Result<T, String> + Send + 'static) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         let run = move || drop(tx.send(job()));
         // A thread that cannot start drops `tx`: `poll` reports it.
@@ -295,7 +394,7 @@ impl Running {
     }
 
     /// The result once the job is done.
-    fn poll(&self) -> Option<Rows> {
+    fn poll(&self) -> Option<Result<T, String>> {
         use std::sync::mpsc::TryRecvError;
         match self.0.try_recv() {
             Ok(r) => Some(r),
@@ -815,6 +914,7 @@ impl App {
             split: false,
             pictures,
             skipped_files: 0,
+            odbc: false,
         };
         self.arrange(&mut imp, !header);
         self.m8.import = Some(imp);
@@ -973,7 +1073,7 @@ impl App {
         match engine::odbc::data_sources() {
             Ok(dsns) => {
                 let (dsn, user, password, sql) = stored.unwrap_or_else(|| {
-                    let first = dsns.first().cloned().unwrap_or_default();
+                    let first = dsns.first().map(|d| d.0.clone()).unwrap_or_default();
                     (first, String::new(), String::new(), String::new())
                 });
                 self.m8.odbc = Some(OdbcDialog {
@@ -982,11 +1082,109 @@ impl App {
                     user,
                     password,
                     sql,
-                    running: None,
+                    ..Default::default()
                 })
             }
             Err(e) => self.error = Some(e),
         }
+    }
+
+    /// The ODBC dialogs in turn (IO-05 §2.1–2.3): « Sélectionner la
+    /// source des données ODBC », « Connecter à "<DSN>" », then the SQL
+    /// query builder; *Exécuter* runs the query and opens the field
+    /// mapping (§2.4).
+    fn odbc_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut od) = self.m8.odbc.take() else {
+            return;
+        };
+        let modal = |ui_fn: &mut dyn FnMut(&mut egui::Ui)| {
+            egui::Modal::new(egui::Id::NULL.with("m8_odbc")).show(ctx, |ui| {
+                ui.set_max_width(560.0);
+                ui_fn(ui)
+            });
+        };
+        // A job on its thread: a spinner, and Cancel back to the dialog.
+        let busy = |label: &str| {
+            let mut cancel = false;
+            modal(&mut |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(label);
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    cancel = ui.button(t("Cancel")).clicked();
+                });
+            });
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            cancel
+        };
+        if let Some(job) = &od.loading {
+            match job.poll() {
+                Some(Ok(c)) => od.catalog = Some(c),
+                Some(Err(e)) => self.error = Some(e),
+                None if busy(t("Connecting…")) => {}
+                None => {
+                    self.m8.odbc = Some(od);
+                    return;
+                }
+            }
+            od.loading = None;
+        }
+        if let Some(job) = &od.running {
+            match job.poll() {
+                Some(Ok(rows)) => {
+                    let name = od.dsn.clone();
+                    self.open_mapping(
+                        name,
+                        Format::Tab,
+                        Vec::new(),
+                        rows,
+                        true,
+                        Vec::new(),
+                        BTreeMap::new(),
+                    );
+                    if let Some(imp) = self.m8.import.as_mut() {
+                        imp.odbc = true;
+                    }
+                    return;
+                }
+                Some(Err(e)) => self.error = Some(e),
+                None if busy(t("Running query…")) => {}
+                None => {
+                    self.m8.odbc = Some(od);
+                    return;
+                }
+            }
+            od.running = None;
+        }
+        let mut done = None;
+        if od.catalog.is_some() {
+            modal(&mut |ui| done = builder_ui(ui, &mut od));
+        } else if od.login {
+            modal(&mut |ui| done = login_ui(ui, &mut od));
+        } else {
+            modal(&mut |ui| done = source_ui(ui, &mut od));
+        }
+        let Some(go) = done else {
+            self.m8.odbc = Some(od);
+            return;
+        };
+        if !go {
+            return;
+        }
+        let (dsn, user, password) = (od.dsn.clone(), od.user.clone(), od.password.clone());
+        let fail = |(code, m): engine::odbc::Failure| format!("{m} ({code})");
+        if od.catalog.is_none() {
+            od.loading = Some(Running::start(move || {
+                engine::odbc::catalog(&dsn, &user, &password).map_err(fail)
+            }));
+        } else if let Some(d) = self.doc.as_ref() {
+            let (sql, loc) = (od.sql.clone(), d.db.locale.clone());
+            od.running = Some(Running::start(move || {
+                engine::odbc::query(&dsn, &user, &password, &sql, &loc).map_err(fail)
+            }));
+        }
+        self.m8.odbc = Some(od);
     }
 
     /// A step's FileMaker path list as a path on this computer (the first
@@ -1063,111 +1261,6 @@ impl App {
                     }
                     Err(e) => self.error = Some(e),
                 }
-            }
-        }
-    }
-
-    /// ODBC Data Source: pick a DSN, the account, the SQL query; Execute
-    /// runs it and opens the field mapping (the columns' names first).
-    fn odbc_ui(&mut self, ctx: &egui::Context) {
-        let Some(mut od) = self.m8.odbc.take() else {
-            return;
-        };
-        if let Some(run) = &od.running {
-            match run.poll() {
-                Some(Ok(rows)) => {
-                    self.open_mapping(
-                        od.dsn,
-                        Format::Tab,
-                        Vec::new(),
-                        rows,
-                        true,
-                        Vec::new(),
-                        BTreeMap::new(),
-                    );
-                    return;
-                }
-                Some(Err(e)) => {
-                    self.error = Some(e);
-                    return;
-                }
-                None => {}
-            }
-            let mut cancel = false;
-            egui::Modal::new(egui::Id::NULL.with("m8_odbc")).show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(t("Running query…"));
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    cancel = ui.button(t("Cancel")).clicked();
-                });
-            });
-            if cancel {
-                // Back to the dialog; the worker may still finish, its
-                // result is dropped with the channel.
-                od.running = None;
-            }
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-            self.m8.odbc = Some(od);
-            return;
-        }
-        let mut done = None;
-        egui::Modal::new(egui::Id::NULL.with("m8_odbc")).show(ctx, |ui| {
-            ui.strong(t("Select ODBC Data Source"));
-            egui::Grid::new("m8_odbc_grid")
-                .num_columns(2)
-                .show(ui, |ui| {
-                    ui.label(t("Data source:"));
-                    egui::ComboBox::from_id_salt("m8_odbc_dsn")
-                        .selected_text(od.dsn.clone())
-                        .show_ui(ui, |ui| {
-                            for d in &od.dsns {
-                                ui.selectable_value(&mut od.dsn, d.clone(), d);
-                            }
-                        });
-                    ui.end_row();
-                    ui.label(t("User name:"));
-                    ui.text_edit_singleline(&mut od.user);
-                    ui.end_row();
-                    ui.label(t("Password:"));
-                    ui.add(egui::TextEdit::singleline(&mut od.password).password(true));
-                    ui.end_row();
-                });
-            ui.label(t("SQL Query:"));
-            ui.add(
-                egui::TextEdit::multiline(&mut od.sql)
-                    .code_editor()
-                    .desired_rows(6)
-                    .desired_width(f32::INFINITY),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                if ui.button(t("Cancel")).clicked() {
-                    done = Some(false);
-                }
-                let ok = !od.dsn.is_empty() && !od.sql.trim().is_empty();
-                if ui
-                    .add_enabled(ok, egui::Button::new(t("Execute")))
-                    .clicked()
-                {
-                    done = Some(true);
-                }
-            });
-        });
-        match done {
-            None => self.m8.odbc = Some(od),
-            Some(false) => {}
-            Some(true) => {
-                let Some(d) = self.doc.as_ref() else { return };
-                // The password leaves the dialog: the worker drops it
-                // once the driver has it.
-                let password = std::mem::take(&mut od.password);
-                let (dsn, user, sql) = (od.dsn.clone(), od.user.clone(), od.sql.clone());
-                let loc = d.db.locale.clone();
-                od.running = Some(Running::start(move || {
-                    engine::odbc::query(&dsn, &user, &password, &sql, &loc)
-                }));
-                self.m8.odbc = Some(od);
             }
         }
     }
@@ -1260,6 +1353,7 @@ impl App {
             split_repetitions: imp.split,
             pictures: imp.pictures.clone(),
             stylesheet: None,
+            odbc: imp.odbc,
         };
         let found = self.found(tb).clone();
         let Some(d) = self.doc.as_mut() else { return };
@@ -1953,8 +2047,9 @@ définitivement le contenu de la rubrique \"{name}\"?"
             let bold = [true, false];
             let s = t("Set the import order of the target fields.");
             wpf::styled(ui, at(o, [11.0, 56.0, 185.0, 65.0]), s, INK, bold);
-            // The source record shown, with its arrows.
-            let total = imp.rows.len();
+            // The source record shown, with its arrows (IO-05 §2.4: « 0 sur
+            // 0 » and greyed for ODBC).
+            let total = if imp.odbc { 0 } else { imp.rows.len() };
             for (x, w, prev) in [(11.0, 27.0, true), (36.0, 26.0, false)] {
                 let r = at(o, [x, 126.0, w, 25.0]);
                 let on = if prev {
@@ -1986,7 +2081,8 @@ définitivement le contenu de la rubrique \"{name}\"?"
                     imp.sample = if prev { imp.sample - 1 } else { imp.sample + 1 };
                 }
             }
-            let s = format!("{} {} {total}", imp.sample + 1, t("of"));
+            let shown = if total == 0 { 0 } else { imp.sample + 1 };
+            let s = format!("{shown} {} {total}", t("of"));
             wpf::text(ui, o, 72.0, 131.0, &s, INK);
             // The band: the source, the action over the arrow, the target.
             let band = at(o, [207.0, 46.0, 727.0, 104.0]);
@@ -2005,7 +2101,17 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 Stroke::new(1.0, rgb(0x8A8A8A)),
                 egui::StrokeKind::Inside,
             );
-            for i in 0..5 {
+            if imp.odbc {
+                // IO-05 §2.4: an ODBC icon (BaseCraft's own).
+                p.text(
+                    paper.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "ODBC",
+                    crate::chrome::font(9.0),
+                    rgb(0x5A6E85),
+                );
+            }
+            for i in (0..5).filter(|_| !imp.odbc) {
                 let y = paper.top() + 12.0 + 8.0 * i as f32;
                 p.hline(
                     paper.left() + 6.0..=paper.right() - 6.0,
@@ -2149,7 +2255,11 @@ définitivement le contenu de la rubrique \"{name}\"?"
             wpf::text(ui, o, 507.0, 167.0, t("Mapping"), INK);
             wpf::text(ui, o, 641.0, 167.0, t("Target fields"), INK);
             let names = imp.rows.first().cloned().unwrap_or_default();
-            let sample = imp.rows.get(imp.sample).cloned().unwrap_or_default();
+            // IO-05 §2.4: no data is previewed from ODBC.
+            let sample = match imp.odbc {
+                true => Vec::new(),
+                false => imp.rows.get(imp.sample).cloned().unwrap_or_default(),
+            };
             let mut rows =
                 ui.new_child(egui::UiBuilder::new().max_rect(at(o, [12.0, 187.0, 922.0, 178.0])));
             egui::ScrollArea::vertical()
@@ -2633,10 +2743,278 @@ fn fetch(src: &str) -> Result<Vec<u8>, String> {
 /// The character set and field delimiter of a text source at VIS-19's
 /// rectangles (capture pixels from `o`); true when one changed (the rows
 /// are then read again).
+/// The OK / Cancel row: `Some(true)` OK, `Some(false)` Cancel.
+fn ok_cancel(ui: &mut egui::Ui, ok: &str, enabled: bool) -> Option<bool> {
+    let mut done = None;
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        if ui.button(t("Cancel")).clicked() {
+            done = Some(false);
+        }
+        if ui.add_enabled(enabled, egui::Button::new(ok)).clicked() {
+            done = Some(true);
+        }
+    });
+    done
+}
+
+/// « Sélectionner la source des données ODBC » (IO-05 §2.1).
+/// *Continuer…* goes on to the account; `Some(false)`: cancelled.
+fn source_ui(ui: &mut egui::Ui, od: &mut OdbcDialog) -> Option<bool> {
+    ui.strong(t("Select ODBC Data Source"));
+    ui.label(t(
+        "Select one of the data sources configured on your computer.",
+    ));
+    egui::ScrollArea::vertical()
+        .max_height(200.0)
+        .show(ui, |ui| {
+            egui::Grid::new("m8_odbc_dsns")
+                .num_columns(2)
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong(t("Data Source Name"));
+                    ui.strong(t("Driver"));
+                    ui.end_row();
+                    for (name, driver) in &od.dsns {
+                        if ui.selectable_label(od.dsn == *name, name).clicked() {
+                            od.dsn = name.clone();
+                        }
+                        ui.label(driver);
+                        ui.end_row();
+                    }
+                });
+        });
+    ui.label(t(ODBC_NOTE));
+    let ok = od.dsns.iter().any(|d| d.0 == od.dsn);
+    match ok_cancel(ui, t("Continue…"), ok) {
+        Some(true) => {
+            od.login = true;
+            None
+        }
+        x => x,
+    }
+}
+
+/// « Connecter à "<DSN>" » (IO-05 §2.2): *OK* connects.
+fn login_ui(ui: &mut egui::Ui, od: &mut OdbcDialog) -> Option<bool> {
+    ui.strong(format!("{} \"{}\"", t("Connect to"), od.dsn));
+    ui.label(format!("{} \"{}\".", t(ODBC_LOGIN), od.dsn));
+    egui::Grid::new("m8_odbc_login")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label(t("User:"));
+            ui.text_edit_singleline(&mut od.user);
+            ui.end_row();
+            ui.label(t("Password:"));
+            ui.add(egui::TextEdit::singleline(&mut od.password).password(true));
+            ui.end_row();
+        });
+    ui.checkbox(&mut od.save, t("Save user name and password"));
+    ok_cancel(ui, "OK", true)
+}
+
+/// « Générateur de requête SQL pour "<DSN>" » (IO-05 §2.3): the SELECT,
+/// WHERE and ORDER BY tabs write into the query; *Exécuter* runs it.
+fn builder_ui(ui: &mut egui::Ui, od: &mut OdbcDialog) -> Option<bool> {
+    use fmstore::odbcimport::{self as oi, Operand};
+    let cat = od.catalog.clone().unwrap_or_default();
+    let b = &mut od.b;
+    let col = |(t, c): (usize, usize)| {
+        let (tn, cols) = cat.get(t)?;
+        Some(oi::column(tn, cols.get(c)?))
+    };
+    // Columns already in the query, as `"t"."c"`.
+    let selected: Vec<String> = cat
+        .iter()
+        .flat_map(|(tn, cs)| cs.iter().map(|c| oi::column(tn, c)))
+        .filter(|c| od.sql.contains(c.as_str()))
+        .collect();
+    ui.strong(format!("{} \"{}\"", t("SQL Query Builder for"), od.dsn));
+    ui.horizontal(|ui| {
+        for (i, n) in ["SELECT", "WHERE", "ORDER BY"].into_iter().enumerate() {
+            ui.selectable_value(&mut b.tab, i as u8, n);
+        }
+    });
+    ui.separator();
+    let tables: Vec<&str> = cat.iter().map(|x| x.0.as_str()).collect();
+    // A table and one of its columns, in two lists.
+    let pick = |ui: &mut egui::Ui, id: &str, at: &mut (usize, usize), only: bool| {
+        egui::ComboBox::from_id_salt((id, "t"))
+            .selected_text(tables.get(at.0).copied().unwrap_or(""))
+            .show_ui(ui, |ui| {
+                for (i, n) in tables.iter().enumerate() {
+                    ui.selectable_value(&mut at.0, i, *n);
+                }
+            });
+        let tn = tables.get(at.0).copied().unwrap_or("");
+        // « Afficher uniquement les colonnes sélectionnées »: those in the
+        // query.
+        let shown = |c: &String| !only || selected.contains(&oi::column(tn, c));
+        let cols = cat.get(at.0).map_or(&[][..], |x| &x.1[..]);
+        egui::ComboBox::from_id_salt((id, "c"))
+            .selected_text(cols.get(at.1).map_or("", |c| c.as_str()))
+            .show_ui(ui, |ui| {
+                for (i, n) in cols.iter().enumerate().filter(|x| shown(x.1)) {
+                    ui.selectable_value(&mut at.1, i, n);
+                }
+            });
+    };
+    let mut insert = None;
+    match b.tab {
+        0 => {
+            ui.columns(2, |c| {
+                c[0].label(t("Tables"));
+                c[1].label(t("Columns"));
+                egui::ScrollArea::vertical()
+                    .id_salt("odbc_tables")
+                    .max_height(140.0)
+                    .show(&mut c[0], |ui| {
+                        for (i, n) in tables.iter().enumerate() {
+                            if ui.selectable_value(&mut b.table, i, *n).clicked() {
+                                b.column = None;
+                            }
+                        }
+                    });
+                // IO-05 §2.3: in alphabetical order (engine::odbc::catalog).
+                let cols = cat.get(b.table).map_or(&[][..], |x| &x.1[..]);
+                egui::ScrollArea::vertical()
+                    .id_salt("odbc_cols")
+                    .max_height(140.0)
+                    .show(&mut c[1], |ui| {
+                        for (i, n) in cols.iter().enumerate() {
+                            ui.selectable_value(&mut b.column, Some(i), n);
+                        }
+                    });
+            });
+            let tc = cat
+                .get(b.table)
+                .and_then(|(tn, cs)| Some((tn, cs.get(b.column?)?)));
+            if let Some((tn, c)) = tc {
+                insert = Some(oi::add_column(&od.sql, tn, c));
+            }
+        }
+        1 => {
+            ui.horizontal(|ui| {
+                ui.label(t("Table.Column"));
+                pick(ui, "odbc_lhs", &mut b.lhs, b.only_selected);
+                ui.label(t("Operator"));
+                egui::ComboBox::from_id_salt("odbc_op")
+                    .selected_text(t(OPERATORS[b.op].0))
+                    .show_ui(ui, |ui| {
+                        for (i, o) in OPERATORS.iter().enumerate() {
+                            ui.selectable_value(&mut b.op, i, t(o.0));
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut b.by_column, true, t("Column"));
+                pick(ui, "odbc_rhs", &mut b.rhs, b.only_selected);
+            });
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut b.by_column, false, t("Value"));
+                ui.text_edit_singleline(&mut b.values.0);
+                if OPERATORS[b.op].0 == "between" {
+                    ui.text_edit_singleline(&mut b.values.1);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut b.or, false, "AND");
+                ui.radio_value(&mut b.or, true, "OR");
+            });
+            ui.checkbox(&mut b.only_selected, t("Show only selected columns"));
+            let rhs = match b.by_column {
+                true => col(b.rhs).map(Operand::Column),
+                false => Some(Operand::Values(b.values.0.clone(), b.values.1.clone())),
+            };
+            if let (Some(lhs), Some(rhs)) = (col(b.lhs), rhs) {
+                let v = match &rhs {
+                    Operand::Values(v, _) => v.replace('\'', "''"),
+                    Operand::Column(c) => c.clone(),
+                };
+                let cond = match OPERATORS[b.op] {
+                    (_, Some(op)) => oi::condition(&lhs, op, &rhs),
+                    ("ends with", None) => format!("{lhs} LIKE '%{v}'"),
+                    _ => format!("{lhs} IS NOT NULL"),
+                };
+                let joiner = if b.or { "OR" } else { "AND" };
+                insert = Some(oi::add_condition(&od.sql, &cond, joiner));
+            }
+        }
+        _ => {
+            ui.columns(2, |c| {
+                c[0].label(t("Columns"));
+                for s in &selected {
+                    c[0].selectable_value(&mut b.pick, Some(s.clone()), s);
+                }
+                c[1].label(t("Order By"));
+                for (s, desc) in &b.order {
+                    let d = if *desc { " ↓" } else { "" };
+                    c[1].label(format!("{s}{d}"));
+                }
+            });
+            ui.horizontal(|ui| {
+                let p = b.pick.clone().unwrap_or_default();
+                let added = b.order.iter().any(|o| o.0 == p);
+                let label = if added { t("Clear") } else { t("» Add »") };
+                if ui
+                    .add_enabled(b.pick.is_some(), egui::Button::new(label))
+                    .clicked()
+                {
+                    match added {
+                        true => b.order.retain(|o| o.0 != p),
+                        false => b.order.push((p, b.descending)),
+                    }
+                }
+                if ui.button(t("Add All")).clicked() {
+                    b.order = selected.iter().map(|s| (s.clone(), b.descending)).collect();
+                }
+                if ui.button(t("Clear All")).clicked() {
+                    b.order.clear();
+                }
+                ui.radio_value(&mut b.descending, false, t("Ascending"));
+                ui.radio_value(&mut b.descending, true, t("Descending"));
+            });
+            // 🔸 Décroissant was not written in IO-05's test: ` DESC` here.
+            let cols: Vec<String> = b
+                .order
+                .iter()
+                .map(|(c, d)| if *d { format!("{c} DESC") } else { c.clone() })
+                .collect();
+            insert = Some(oi::order_by(&od.sql, &cols));
+        }
+    }
+    ui.separator();
+    ui.label(t(BUILDER_INTRO));
+    ui.label(t("SQL Query"));
+    ui.add(
+        egui::TextEdit::multiline(&mut od.sql)
+            .code_editor()
+            .desired_rows(6)
+            .desired_width(f32::INFINITY),
+    );
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(
+                insert.is_some(),
+                egui::Button::new(t("Insert into SQL Query")),
+            )
+            .clicked()
+            && let Some(q) = insert
+        {
+            od.sql = q;
+        }
+        if ui.button(t("Clear Query")).clicked() {
+            od.sql.clear();
+        }
+    });
+    ok_cancel(ui, t("Execute"), !od.sql.trim().is_empty())
+}
+
 fn source_options(ui: &mut egui::Ui, o: egui::Pos2, imp: &mut Import) -> bool {
     use crate::wpf::{self, INK, at};
     use Format::{Csv, Dbf, Merge, Tab, Xml};
-    if imp.bytes.is_empty() || !matches!(imp.format, Csv | Tab | Merge | Xml | Dbf) {
+    // IO-05 §2.4: shown greyed for an ODBC source.
+    let on = !imp.odbc;
+    if on && (imp.bytes.is_empty() || !matches!(imp.format, Csv | Tab | Merge | Xml | Dbf)) {
         return false;
     }
     let before = (imp.charset, imp.delimiter);
@@ -2653,7 +3031,7 @@ fn source_options(ui: &mut egui::Ui, o: egui::Pos2, imp: &mut Import) -> bool {
         .map(|&c| (c, c.label(), c == imp.charset))
         .collect();
     let r = wpf::at(o, [233.0, 398.0, 221.0, 25.0]);
-    if let Some(c) = wpf::combo(ui, r, "imp_cs", imp.charset.label(), true, &cs) {
+    if let Some(c) = wpf::combo(ui, r, "imp_cs", imp.charset.label(), on, &cs) {
         imp.charset = c;
     }
     if matches!(imp.format, Csv | Tab) {
@@ -2683,7 +3061,7 @@ fn source_options(ui: &mut egui::Ui, o: egui::Pos2, imp: &mut Import) -> bool {
             "Preset delimiter"
         };
         let r = at(o, [27.0, 456.0, 416.0, 30.0]);
-        if wpf::radio_bare(ui, r, n, preset.is_some(), true) && preset.is_none() {
+        if wpf::radio_bare(ui, r, n, preset.is_some(), on) && preset.is_none() {
             imp.delimiter = Some(',');
         }
         let items: Vec<_> = presets
@@ -2692,13 +3070,13 @@ fn source_options(ui: &mut egui::Ui, o: egui::Pos2, imp: &mut Import) -> bool {
             .collect();
         let shown = preset.map_or(presets[0].1, |p| p.1);
         let r = at(o, [46.0, 460.0, 200.0, 21.0]);
-        if let Some(c) = wpf::combo(ui, r, "imp_delim", shown, preset.is_some(), &items) {
+        if let Some(c) = wpf::combo(ui, r, "imp_delim", shown, on && preset.is_some(), &items) {
             imp.delimiter = Some(c);
         }
         let n = if fr { "radio Autre" } else { "Other delimiter" };
         let r = at(o, [27.0, 486.0, 411.0, 24.0]);
         // Other: picked by typing its character (the box stays enabled).
-        wpf::radio_bare(ui, r, n, preset.is_none(), true);
+        wpf::radio_bare(ui, r, n, preset.is_none(), on);
         wpf::text(ui, o, 46.0, 490.0, t("Other:"), INK);
         let mut other: String = imp
             .delimiter
@@ -2711,7 +3089,7 @@ fn source_options(ui: &mut egui::Ui, o: egui::Pos2, imp: &mut Import) -> bool {
             "Other delimiter character"
         };
         let r = at(o, [86.0, 487.0, 100.0, 22.0]);
-        if wpf::text_box(ui, r, &mut other, n, true).changed()
+        if wpf::text_box(ui, r, &mut other, n, on).changed()
             && let Some(c) = other.chars().last()
         {
             imp.delimiter = Some(c);
@@ -2921,7 +3299,7 @@ mod tests {
     /// dies reports an error; an abandoned job finishes unseen.
     #[test]
     fn running_job_states() {
-        let wait_for = |run: &Running| loop {
+        let wait_for = |run: &Running<Vec<Vec<String>>>| loop {
             if let Some(r) = run.poll() {
                 break r;
             }
@@ -2938,7 +3316,7 @@ mod tests {
         let died = Running::start(|| panic!("driver crashed"));
         assert!(wait_for(&died).is_err());
         let (go, wait) = mpsc::channel::<()>();
-        drop(Running::start(move || {
+        drop(Running::<()>::start(move || {
             wait.recv().ok();
             Err("late".into())
         }));

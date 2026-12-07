@@ -514,6 +514,9 @@ impl Node {
     pub(crate) fn child(&self, k: &str) -> Option<&Node> {
         self.kids.iter().find(|n| n.name == k)
     }
+    pub(crate) fn kids<'a>(&'a self, k: &'a str) -> impl Iterator<Item = &'a Node> + 'a {
+        self.kids.iter().filter(move |n| n.name == k)
+    }
     /// Depth first, `self` included.
     pub(crate) fn find(&self, k: &str) -> Option<&Node> {
         if self.name == k {
@@ -521,10 +524,42 @@ impl Node {
         }
         self.kids.iter().find_map(|n| n.find(k))
     }
+    /// Depth first, `self` included: the first `k` for which `pick` holds.
+    pub(crate) fn find_where(&self, k: &str, pick: &dyn Fn(&Node) -> bool) -> Option<&Node> {
+        if self.name == k && pick(self) {
+            return Some(self);
+        }
+        self.kids.iter().find_map(|n| n.find_where(k, pick))
+    }
 }
 
 fn unescape(s: &str) -> String {
-    s.replace("&lt;", "<")
+    // Numeric references (`&#09;`, `&#x9;`) first.
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("&#") {
+        out.push_str(&rest[..i]);
+        let r = &rest[i + 2..];
+        let c = r.find(';').and_then(|e| {
+            let n = match r[..e].strip_prefix(['x', 'X']) {
+                Some(h) => u32::from_str_radix(h, 16).ok()?,
+                None => r[..e].parse().ok()?,
+            };
+            Some((char::from_u32(n)?, e))
+        });
+        match c {
+            Some((c, e)) => {
+                out.push(c);
+                rest = &r[e + 1..];
+            }
+            None => {
+                out.push_str("&#");
+                rest = r;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&apos;", "'")

@@ -56,6 +56,8 @@
 //! - [`pdfsteps`]: SCR-23 v1.0, the PDF script steps (Create, Open,
 //!   Append, Close, Cancel, Print PDF) and the session's PDF in memory;
 //! - [`textio`]: IO-01, text export (tab, CSV, merge) and import;
+//! - [`odbcimport`]: IO-05, Import Records from ODBC: the error codes,
+//!   numbers, the SQL query builder's text, the step's clipboard XML;
 //! - [`editing`]: SCR-12 / SCR-19, the editing and spelling steps and the
 //!   clipboard;
 //! - [`triggers`]: SCR-04 §2.5, layout and object script triggers;
@@ -105,6 +107,7 @@ pub mod locale_data;
 pub mod menus;
 pub mod merge;
 pub mod occurrences;
+pub mod odbcimport;
 pub mod options;
 pub mod pages;
 pub mod paginate;

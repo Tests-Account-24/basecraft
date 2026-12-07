@@ -675,6 +675,8 @@ mod tests {
     /// Words FileMaker's French UI spells like the English.
     const SAME: &[&str] = &[
         "Format",
+        // IO-05 §2.3: the SELECT tab's list.
+        "Tables",
         // APP-03 §2.4: the cache intervals read the same.
         "10 minutes",
         "15 minutes",

@@ -289,6 +289,9 @@ pub struct Options {
     pub pictures: BTreeMap<usize, (String, Vec<u8>)>,
     /// XML source: the XSL style sheet applied before reading (its text).
     pub stylesheet: Option<String>,
+    /// An ODBC source (IO-05 §2.5): text into a date, time or timestamp
+    /// field is read as typed entry ([`crate::odbc::entry`]).
+    pub odbc: bool,
 }
 
 /// Parses a source file with `opts`' format, character set and delimiter.
@@ -490,6 +493,11 @@ pub fn import(
                             ..Default::default()
                         };
                         db.store_value(table, f, &calc::Value::Container(c))
+                    }
+                    None if opts.odbc
+                        && matches!(dt, DataType::Date | DataType::Time | DataType::Timestamp) =>
+                    {
+                        crate::odbc::entry(p, dt, &loc)
                     }
                     None => convert(p, dt, opts.format, &loc),
                 });

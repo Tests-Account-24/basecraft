@@ -276,6 +276,21 @@ pub fn step_text_in(s: &Step, n: &Names, fr: bool) -> String {
         }),
         StepParams::None | StepParams::Other => {}
     }
+    // IO-05 §2.6: `Importer enregistrements [Avec boîte de dialogue:Non;
+    // DSN : BCTEST; Texte SQL : SELECT nom AS t FROM clients WHER…]`.
+    if s.id == 35
+        && s.arg == crate::io::ODBC
+        && let Some(crate::io::StoredSource::Odbc { dsn, query, .. }) =
+            crate::io::import_source(&s.raw_params)
+    {
+        let dialog = s.options & crate::io::NO_DIALOG == 0;
+        args.push(format!("{}{}", w("With dialog: "), on(dialog)));
+        args.push(format!("{}{dsn}", w("DSN: ")));
+        if let Some(q) = query {
+            let q = fmstore::odbcimport::shown_query(&q);
+            args.push(format!("{}{q}", w("SQL Text: ")));
+        }
+    }
     let text = if args.is_empty() {
         name
     } else if fr {
@@ -319,6 +334,9 @@ fn label_fr(en: &'static str) -> &'static str {
         "Flush cached join results" => "Vider résultats de jointure en mémoire cache",
         "Duration (seconds): " => "Durée (secondes) : ",
         "Indefinitely" => "Indéfiniment",
+        // IO-05 §2.6.
+        "DSN: " => "DSN : ",
+        "SQL Text: " => "Texte SQL : ",
         other => other,
     }
 }

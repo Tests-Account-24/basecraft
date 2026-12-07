@@ -91,7 +91,8 @@ pub fn export(d: &Doc, table: &str, o: &Opts) -> Res<Json> {
     }
 }
 
-/// `--odbc-dsn`: the query's rows (column names first).
+/// `--odbc-dsn`: the query's rows (column labels first); an error names
+/// IO-05's code (802 the data source, 1408 the query).
 fn odbc_rows(d: &Doc, dsn: &str, o: &Opts) -> Res<Vec<Vec<String>>> {
     if !engine::odbc::AVAILABLE {
         return Err(
@@ -102,6 +103,7 @@ fn odbc_rows(d: &Doc, dsn: &str, o: &Opts) -> Res<Vec<Vec<String>>> {
     let user = o.odbc_user.as_deref().unwrap_or("");
     let password = odbc_password(dsn)?;
     engine::odbc::query(dsn, user, &password, sql, &d.db.locale)
+        .map_err(|(code, m)| format!("{m} (error {code})"))
 }
 
 /// `BASECRAFT_ODBC_PASSWORD`, else a line typed at a prompt (only on a
@@ -225,6 +227,7 @@ pub fn import_file(d: &mut Doc, table: &str, source: Option<&str>, o: &Opts) -> 
         split_repetitions: o.split_repetitions,
         pictures,
         stylesheet: None,
+        odbc,
     };
     let r = import(&mut d.db, tid, &found, rows, &opts)?;
     let t = d.db.table(tid).ok_or("no table")?;

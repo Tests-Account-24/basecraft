@@ -829,18 +829,27 @@ fn import_stored_xml_with_style_sheet() {
     .unwrap();
     assert_eq!(run(&mut e, &mut h, imp.clone()), 717);
     // An ODBC source in a build without ODBC: 1400; with ODBC, a data
-    // source that does not exist: 1408.
+    // source that does not exist: 802 (IO-05 I09).
     let mut odbc = st(35, 0x80, 5, None, None, &[]);
     odbc.raw_params.kv.insert(
         (vec![], 134),
         // DSN "BCNoDSN", no account, query "SELECT 1".
         hex("4f444243000107181914351e0914000000000008091f161f190e7a6b"),
     );
+    // IO-05 §2.6: the step's line.
+    let names = crate::text::Names {
+        db: h.db(),
+        scripts: &[],
+    };
+    assert_eq!(
+        crate::text::step_text_in(&odbc, &names, true),
+        "Importer enregistrements [Avec boîte de dialogue:Non; DSN : BCNoDSN; Texte SQL : SELECT 1]"
+    );
     let code = run(&mut e, &mut h, odbc);
     assert_eq!(
         code,
         match engine::odbc::AVAILABLE {
-            true => crate::io::ODBC_ERROR,
+            true => u32::from(fmstore::odbcimport::DSN_ERROR),
             false => crate::io::ODBC_UNAVAILABLE,
         }
     );
