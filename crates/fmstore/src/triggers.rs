@@ -12,7 +12,11 @@
 //!   §2.5 tested up to 16 511) is written in the same form, one byte
 //!   longer;
 //! - bytes 5–8 (a file reference, probably) and 10–15 are kept opaque;
-//! - an entry whose `01` is not in this form is skipped when read;
+//! - an entry whose `01` is not in this form is skipped when read, except
+//!   the older form v1.3 §2.5 lets a reader accept (event, script, then
+//!   only 4 bytes): its modes are those 4 bytes as a number (`00000001`
+//!   browse), its file reference and tail zeros; it is written back in
+//!   the 16-byte form;
 //! - writing replaces the whole `30` node; no trigger removes it; the
 //!   layout's `FC` is touched as for any layout change.
 
@@ -97,6 +101,17 @@ impl Trigger {
         let (&n, r) = r.split_first()?;
         let (id, r) = r.split_at_checked(usize::from(n))?;
         let script = crate::tables::parse_id_value(id)?;
+        // v1.3 §2.5: the older form, 4 bytes after the script (🔸).
+        if let Ok(&[0, 0, 0, modes]) = <&[u8; 4]>::try_from(r) {
+            return Some(Self {
+                event: u16::from_be_bytes(*ev),
+                script,
+                file_ref: [0; 4],
+                modes,
+                tail: [0; 6],
+                param,
+            });
+        }
         let (file_ref, r) = r.split_first_chunk::<4>()?;
         let (&modes, r) = r.split_first()?;
         let tail: [u8; 6] = r.try_into().ok()?;
@@ -125,7 +140,7 @@ impl Trigger {
 /// The triggers under node `at` (`…/30`), by event.
 fn read_at(m: &Items, at: &[Key]) -> Vec<Trigger> {
     let e = join(at, &[&[ENTRIES]]);
-    m.iter()
+    crate::tables::under(m, &e)
         .filter(|(k, _)| {
             k.full.len() == e.len() + 2 && k.full.starts_with(&e) && k.full[e.len() + 1] == [VALUE]
         })
@@ -178,7 +193,14 @@ pub type Triggers = BTreeMap<(u32, Option<u32>), Vec<Trigger>>;
 /// Every layout and object trigger of the file, by (layout, object);
 /// `None` is the layout's own.
 pub fn read_triggers(file: &[u8]) -> Result<Triggers, FileError> {
-    let m = items(file)?;
+    Ok(triggers_in(&crate::tables::items_under(
+        file,
+        &[vec![crate::layouts::LAYOUTS]],
+    )?))
+}
+
+/// [`read_triggers`] over the items of `04`.
+pub(crate) fn triggers_in(m: &Items) -> Triggers {
     let n = crate::tables::parse_key_number;
     let mut out: BTreeMap<_, Vec<Trigger>> = BTreeMap::new();
     for k in m.keys() {
@@ -200,10 +222,10 @@ pub fn read_triggers(file: &[u8]) -> Result<Triggers, FileError> {
             _ => None,
         };
         if let Some(key) = at {
-            out.insert(key, read_at(&m, &f[..f.len() - 1]));
+            out.insert(key, read_at(m, &f[..f.len() - 1]));
         }
     }
-    Ok(out)
+    out
 }
 
 fn node(layout: u32, object: Option<u32>) -> Result<Vec<Key>, ScriptError> {

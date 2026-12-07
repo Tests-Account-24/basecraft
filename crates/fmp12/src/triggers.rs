@@ -154,40 +154,37 @@ fn slot(b: &[u8], i: usize) -> Option<(Option<u32>, usize)> {
     Some((id, 1 + n))
 }
 
-/// Decodes a trigger record (key 1 of `[48].[5].[n]`) with
-/// `fmstore::triggers::Trigger::decode` (SCR-04 v1.2 §2.5). A record
-/// without the four bytes after the script (15 bytes: event, script,
-/// `00 00 00 01`) is still read here: 🔸 SCR-04 v1.3 §2.5 found none in
-/// 176 files and has no older version to make one; BaseCraft's earlier
-/// reading of older files, kept.
-pub fn parse_record(b: &[u8]) -> Option<Trigger> {
-    if let Some(t) = fmstore::triggers::Trigger::decode(b, None) {
-        return Some(Trigger {
-            event: t.event,
-            script: t.script,
-            modes: u32::from(t.modes),
-            parameter: None,
-        });
+/// An `fmstore::triggers::Trigger` (SCR-04 §2.5) as the app's.
+fn of_store(t: fmstore::triggers::Trigger) -> Trigger {
+    Trigger {
+        event: t.event,
+        script: t.script,
+        modes: u32::from(t.modes),
+        parameter: t.param.map(|c| Calc(c.source)),
     }
-    let event = u16::from_be_bytes([*b.first()?, *b.get(1)?]);
-    let (script, n) = slot(b, 2)?;
-    let m = b.get(2 + n..6 + n)?;
-    Some(Trigger {
-        event,
-        script: script?,
-        modes: u32::from_be_bytes([m[0], m[1], m[2], m[3]]),
-        parameter: None,
-    })
 }
 
-/// Encodes a trigger record as FileMaker 26 writes it
-/// (`fmstore::triggers::Trigger::encode`).
-pub fn encode_record(t: &Trigger) -> Vec<u8> {
-    fmstore::triggers::Trigger {
-        modes: t.modes as u8,
-        ..fmstore::triggers::Trigger::new(t.event, t.script, None)
+/// The layout and object triggers read by `fmstore::triggers` (SCR-04),
+/// split as [`Triggers::layouts`] and [`Triggers::objects`].
+#[allow(clippy::type_complexity)]
+pub fn split(
+    all: fmstore::triggers::Triggers,
+) -> (
+    BTreeMap<u32, Vec<Trigger>>,
+    BTreeMap<(u32, u64), Vec<Trigger>>,
+) {
+    let (mut layouts, mut objects) = (BTreeMap::new(), BTreeMap::new());
+    for ((l, o), ts) in all {
+        let ts: Vec<Trigger> = ts.into_iter().map(of_store).collect();
+        if ts.is_empty() {
+            continue;
+        }
+        match o {
+            None => layouts.insert(l, ts),
+            Some(o) => objects.insert((l, u64::from(o)), ts),
+        };
     }
-    .encode()
+    (layouts, objects)
 }
 
 /// File triggers in the file options record (`[2]` key 24): u32, two
@@ -243,79 +240,28 @@ pub fn open_layout(b: &[u8]) -> Option<u32> {
     if on { layout } else { None }
 }
 
-/// Every trigger of the file.
+/// Every trigger of the file: the layouts' and objects' through
+/// `fmstore::triggers::read_triggers` (SCR-04), the file's from `[2]`.
 pub fn triggers(file: &File) -> Result<Triggers, Error> {
     let mut out = Triggers::default();
-    // (owner path, event node) → (record, parameter)
-    type Found = (Option<Trigger>, Option<Calc>);
-    let mut found: BTreeMap<(Vec<u32>, u32), Found> = BTreeMap::new();
-    // The file's triggers ([2]) and the layouts' and objects' ([4]): the
-    // only owners kept below.
     file.walk_where(
-        |a, _| a == 2 || a == 4,
+        |a, _| a == 2,
         |path, c| {
-            let Some(p) = int_path(path) else { return };
-            if p == [2]
+            if int_path(path).as_deref() == Some(&[2])
                 && let Chunk::Kv { key: 24, data } = c
             {
                 out.file = file_triggers(data);
                 out.open_layout = open_layout(data);
-                return;
-            }
-            let Some(i) = p.windows(2).rposition(|w| w == [48, 5]) else {
-                return;
-            };
-            let (owner, rest) = (p[..i].to_vec(), &p[i + 2..]);
-            match (rest, c) {
-                ([n], Chunk::Kv { key: 1, data }) => {
-                    found.entry((owner, *n)).or_default().0 = parse_record(data);
-                }
-                ([n, 49], Chunk::Kv { key: 5, data }) => {
-                    found.entry((owner, *n)).or_default().1 = Some(Calc(data.to_vec()));
-                }
-                _ => {}
             }
         },
     )?;
-    for ((owner, _), (t, param)) in found {
-        let Some(mut t) = t else { continue };
-        t.parameter = param;
-        match owner.as_slice() {
-            [4, 5, l] => out.layouts.entry(*l).or_default().push(t),
-            [4, 5, l, 5, obj] => out.objects.entry((*l, *obj as u64)).or_default().push(t),
-            _ => {}
-        }
-    }
+    (out.layouts, out.objects) = split(fmstore::triggers::read_triggers(file.bytes())?);
     Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn trigger_records() {
-        // Contacts "Contact List" (older file): OnLayoutEnter → script 3, Browse.
-        let old = [0, 0x65, 2, 1, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
-        let t = parse_record(&old).unwrap();
-        assert_eq!((t.event, t.script, t.modes), (101, 3, 1));
-        assert_eq!(event_name(t.event), Some("OnLayoutEnter"));
-        // FileMaker 26: OnObjectKeystroke → script 7, Find only.
-        let new = [0, 5, 2, 1, 7, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0];
-        let t = parse_record(&new).unwrap();
-        assert_eq!((t.event, t.script, t.modes), (5, 7, mode::FIND));
-        assert_eq!(encode_record(&t), new);
-    }
-
-    /// Script ids from 128 on take two bytes (`02 80 23` = 163), as in a
-    /// 2016 file's OnLayoutEnter.
-    #[test]
-    fn two_byte_script_id() {
-        let b = [0, 0x65, 3, 2, 0x80, 0x23, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
-        let t = parse_record(&b).unwrap();
-        assert_eq!((t.event, t.script, t.modes), (101, 163, mode::BROWSE));
-        assert_eq!(parse_record(&encode_record(&t)).unwrap().script, 163);
-    }
 
     #[test]
     fn file_trigger_slots() {

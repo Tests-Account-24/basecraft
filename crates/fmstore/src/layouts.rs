@@ -735,7 +735,7 @@ fn encode_id_list(ids: &[u32]) -> Result<Vec<u8>, ScriptError> {
 
 fn parts_of(m: &Items, e: &[Key]) -> Result<Option<Vec<Part>>, ScriptError> {
     let p = join(e, &[&[PARTS]]);
-    if !m.keys().any(|k| k.full.starts_with(&p)) {
+    if crate::tables::under(m, &p).next().is_none() {
         return Ok(None);
     }
     let n = get(m, join(&p, &[&[0]]))
@@ -785,6 +785,34 @@ pub fn read_layout_header(file: &[u8]) -> Result<LayoutHeader, ScriptError> {
 /// Every entry of `04` (layouts, folders, folder ends, separators), by id.
 pub fn read_layouts(file: &[u8]) -> Result<BTreeMap<u32, LayoutEntry>, ScriptError> {
     layouts_of(&items(file)?)
+}
+
+/// The whole catalog `04` from one reading: its header, every entry, each
+/// entry's objects (LAY-02; empty for an entry without `07`) and the
+/// layout and object triggers (SCR-04).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LayoutCatalog {
+    pub header: LayoutHeader,
+    pub entries: BTreeMap<u32, LayoutEntry>,
+    pub objects: BTreeMap<u32, LayoutObjects>,
+    pub triggers: crate::triggers::Triggers,
+}
+
+/// [`read_layout_header`], [`read_layouts`], [`read_objects`] of every
+/// entry and [`crate::triggers::read_triggers`], reading the catalog once.
+pub fn read_layout_catalog(file: &[u8]) -> Result<LayoutCatalog, ScriptError> {
+    let m = crate::tables::items_under(file, &base())?;
+    let entries = layouts_of(&m)?;
+    let objects = entries
+        .keys()
+        .map(|&id| Ok((id, objects_of(&m, &entry_path(id)?)?)))
+        .collect::<Result<_, ScriptError>>()?;
+    Ok(LayoutCatalog {
+        header: header_of(&m),
+        entries,
+        objects,
+        triggers: crate::triggers::triggers_in(&m),
+    })
 }
 
 /// The display tree: `04/01/03` in position order, folders opened by
@@ -1767,8 +1795,7 @@ pub(crate) fn objects_of(m: &Items, e: &[Key]) -> Result<LayoutObjects, ScriptEr
         })
         .collect::<Result<_, _>>()?;
     let fi = join(e, &[&[FIELD_INDEX]]);
-    let field_index = m
-        .iter()
+    let field_index = crate::tables::under(m, &fi)
         .filter(|(k, _)| {
             k.kind == ItemKind::Value && k.full.len() == fi.len() + 3 && k.full.starts_with(&fi)
         })
@@ -1783,8 +1810,7 @@ pub(crate) fn objects_of(m: &Items, e: &[Key]) -> Result<LayoutObjects, ScriptEr
         })
         .collect();
     let t = join(e, &[&[TAB_ORDER]]);
-    let mut tab_order: Vec<u32> = m
-        .iter()
+    let mut tab_order: Vec<u32> = crate::tables::under(m, &t)
         .filter(|(k, _)| {
             k.kind == ItemKind::Value && k.full.len() == t.len() + 1 && k.full.starts_with(&t)
         })

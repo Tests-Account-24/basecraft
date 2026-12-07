@@ -1717,7 +1717,11 @@ fn write_triggers(
             path: path.clone(),
             item: vec![0x80],
         });
-        add.push(kv(path.clone(), 1, crate::triggers::encode_record(t)));
+        let record = fmstore::triggers::Trigger {
+            modes: t.modes as u8,
+            ..fmstore::triggers::Trigger::new(t.event, t.script, None)
+        };
+        add.push(kv(path.clone(), 1, record.encode()));
         if let Some(p) = &t.parameter {
             path.push(vec![49]);
             let compiled = crate::calc::compiled(&p.0).unwrap_or_else(|_| p.0.clone());

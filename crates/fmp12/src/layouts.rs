@@ -19,7 +19,7 @@
 use std::collections::BTreeMap;
 
 use crate::pb::{Field, MsgBuf};
-use crate::{Chunk, Error, File, int_path, pb::Msg, text};
+use crate::{Chunk, Error, File, int_path, pb::Msg};
 
 /// Part kinds (field 1): `fmstore::layouts`' (LAY-01 v1.4 §2.6, title
 /// header 0, title footer 8).
@@ -345,14 +345,8 @@ pub struct Part {
     pub every: u64,
 }
 
-/// Part field 6: `08 len 00 <TO ref> len <path-int field>`.
-fn break_field(b: &[u8]) -> Option<(u32, u32)> {
-    let to = crate::graph::to_ref(b.get(3..7)?)?;
-    let n = *b.get(7)? as usize;
-    Some((to, crate::path_int(b.get(8..8 + n)?)?))
-}
-
-/// Inverse of [`break_field`].
+/// Part field 6 of a sub-summary, `08 len 00 <TO ref> len <path-int
+/// field>` (read by `fmstore::layouts::Part::sort_field`).
 pub fn break_field_bytes(to: u32, field: u32) -> Vec<u8> {
     let [hi, lo] = (to.saturating_sub(128) as u16).to_be_bytes();
     let f = crate::save::path_elem(field);
@@ -641,33 +635,6 @@ impl Layout {
     }
 }
 
-#[derive(Default)]
-struct Raw {
-    name: String,
-    header: Vec<u8>,
-    styles: Vec<u8>,
-    theme: u32,
-    /// Keys 241 (options) and 240 (flags).
-    options: u64,
-    flags: u64,
-    parts: BTreeMap<u32, Vec<u8>>,
-    objects: BTreeMap<u32, Vec<u8>>,
-    texts: BTreeMap<u32, String>,
-    /// Style runs of a text object: `.[1].[255]` key → bytes.
-    runs: BTreeMap<u32, Vec<(u32, Vec<u8>)>>,
-    names: BTreeMap<u32, String>,
-    /// Calculations under an object's node: sub-path → token stream (k5).
-    calcs: BTreeMap<u32, BTreeMap<Vec<u32>, Vec<u8>>>,
-    /// Keys of an object's node (7 tab order, 13 formats).
-    keys: BTreeMap<u32, BTreeMap<u32, Vec<u8>>>,
-    /// Keys of conditional formats: (object, 128 + i) → key → value.
-    conds: BTreeMap<(u32, u32), BTreeMap<u32, Vec<u8>>>,
-    /// Tab order `[L].[21]`: key → object id.
-    tabs: BTreeMap<u32, u64>,
-    /// Button step parameters: `[4].[5].[L].[5].[obj].[17]`.
-    actions: BTreeMap<u32, crate::scripts::RawParams>,
-}
-
 /// Occurrence and field id of a merge field stored by reference in a text
 /// object's `.[1]` node (the text between `<<` and `>>`), read by
 /// `fmstore::merge::decode_ref` (LAY-09 §2.3: `0003D000020106` is
@@ -836,102 +803,212 @@ pub fn paragraph_aligns(text: &str, runs: &[(usize, u8)]) -> Vec<u8> {
         .collect()
 }
 
-/// A big-endian integer of up to 8 bytes (keys 240, 241).
-fn be_u64(b: &[u8]) -> u64 {
-    b.iter().fold(0, |a, x| (a << 8) | *x as u64)
+/// What a layout holds beyond LAY-01 / LAY-02 (🔸 not in either spec),
+/// still read here: styled text, tooltips, placeholders, a button's step
+/// parameters and the layout's own named styles.
+#[derive(Default)]
+struct Extra {
+    /// Key 33.
+    styles: Vec<u8>,
+    /// Text with style runs: `.[1]` key 1, whose header (key 0) has flags
+    /// beyond STO-04's text form (4 + 1 character runs + 2 paragraph runs).
+    texts: BTreeMap<u32, String>,
+    /// Style runs of a text object: `.[1].[255]` key → bytes.
+    runs: BTreeMap<u32, Vec<(u32, Vec<u8>)>>,
+    /// Tooltip (`.[3]`) and placeholder (`.[6]`) token streams: (object,
+    /// sub-node) → key 5.
+    calcs: BTreeMap<(u32, u32), Vec<u8>>,
+    /// Button step parameters: `[4].[5].[L].[5].[obj].[17]`.
+    actions: BTreeMap<u32, crate::scripts::RawParams>,
+}
+
+fn extras(file: &File) -> Result<BTreeMap<u32, Extra>, Error> {
+    let mut raw: BTreeMap<u32, Extra> = BTreeMap::new();
+    file.walk_where(
+        |a, _| a == 4,
+        |path, c| {
+            let Some(p) = int_path(path) else { return };
+            if let [4, 5, l, 5, obj, 17, rest @ ..] = p.as_slice() {
+                let a = raw.entry(*l).or_default().actions.entry(*obj).or_default();
+                crate::scripts::add_param(a, rest, c);
+                return;
+            }
+            let Chunk::Kv { key, data } = c else { return };
+            match p.as_slice() {
+                [4, 5, l] if *key == 33 => raw.entry(*l).or_default().styles = data.to_vec(),
+                [4, 5, l, 5, obj, 1] if *key == 1 => {
+                    raw.entry(*l)
+                        .or_default()
+                        .texts
+                        .insert(*obj, crate::text(data));
+                }
+                [4, 5, l, 5, obj, sub @ (3 | 6)] if *key == 5 => {
+                    raw.entry(*l)
+                        .or_default()
+                        .calcs
+                        .entry((*obj, *sub))
+                        .or_default()
+                        .extend_from_slice(data);
+                }
+                [4, 5, l, 5, obj, 1, 255] if matches!(key, 1 | 2) => {
+                    let runs = raw.entry(*l).or_default().runs.entry(*obj).or_default();
+                    match runs.last_mut() {
+                        Some((k, v)) if k == key => v.extend_from_slice(data),
+                        _ => runs.push((*key, data.to_vec())),
+                    }
+                }
+                _ => {}
+            }
+        },
+    )?;
+    Ok(raw)
 }
 
 fn style_name(m: &Msg) -> String {
     m.str(2).unwrap_or_default().to_string()
 }
 
-fn object(m: &Msg, r: &Raw) -> LayoutObject {
-    let texts = &r.texts;
-    let b = m.msg(4).unwrap_or_default();
-    let id = m.uint(2).unwrap_or(0);
-    LayoutObject {
+/// A field of the record as a nested message (fields LAY-02 does not name).
+fn sub(o: &fmstore::layouts::Object, n: u8) -> Option<Msg<'_>> {
+    Msg::parse(o.record.bytes(n)?)
+}
+
+/// An `fmstore::layouts::Part` (LAY-01 §2.3) as the app's [`Part`]; `id` is
+/// its node `03/<n>`.
+fn part_of(id: u32, p: &fmstore::layouts::Part) -> Part {
+    let b = &p.block;
+    Part {
         id,
-        kind: m.uint(1).unwrap_or(0),
-        options: m.uint(3).unwrap_or(0),
-        bounds: Bounds {
-            top: b.f64(1).unwrap_or(0.0),
-            left: b.f64(2).unwrap_or(0.0),
-            bottom: b.f64(3).unwrap_or(0.0),
-            right: b.f64(4).unwrap_or(0.0),
-        },
-        style: m.msg(5).map(|s| style_name(&s)).unwrap_or_default(),
-        style_raw: m.bytes(5).unwrap_or_default().to_vec(),
-        field: m.msg(8).and_then(|f| f.msg(2)).map(|r| {
+        kind: p.kind().unwrap_or(0),
+        top: p.top().unwrap_or(0.0),
+        height: p.height().unwrap_or(0.0),
+        style: b
+            .bytes(10)
+            .and_then(Msg::parse)
+            .map(|s| style_name(&s))
+            .unwrap_or_default(),
+        style_raw: b.bytes(10).unwrap_or_default().to_vec(),
+        break_field: p
+            .sort_field()
+            .map(|f| (crate::store_id(f.occurrence), crate::store_id(f.field))),
+        options: p.options(),
+        every: p.every(),
+    }
+}
+
+/// An `fmstore::layouts::Object` (LAY-02) as the app's [`LayoutObject`];
+/// fields the spec does not name come from the record kept whole.
+fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
+    let id = o.id;
+    let r = &o.record;
+    let calc = |sub: u32| x.and_then(|x| x.calcs.get(&(id, sub))).cloned();
+    let src = |c: &Option<fmstore::scripts::Calc>| c.as_ref().map(|c| c.source.clone());
+    let f8 = sub(o, 8);
+    let external = sub(o, 11).map(|x| (x.uint(1).unwrap_or(0), x.uint(3).unwrap_or(0)));
+    let portal = r.block(15).map(|p| {
+        (
+            p.int(2).unwrap_or(0),
+            p.float(6).unwrap_or(1.0) as u32,
+            p.int(5).unwrap_or(1) as u32,
+        )
+    });
+    let params = || {
+        x.and_then(|x| x.actions.get(&id))
+            .cloned()
+            .unwrap_or_default()
+    };
+    LayoutObject {
+        id: u64::from(id),
+        kind: o.kind,
+        options: o.flags,
+        bounds: o.bounds.map_or_else(Bounds::default, |b| Bounds {
+            top: b.top,
+            left: b.left,
+            bottom: b.bottom,
+            right: b.right,
+        }),
+        style: sub(o, 5).map(|s| style_name(&s)).unwrap_or_default(),
+        style_raw: r.bytes(5).unwrap_or_default().to_vec(),
+        field: f8.as_ref().and_then(|f| f.msg(2)).map(|r| {
             (
                 r.uint(1).unwrap_or(0),
                 r.uint(2).unwrap_or(0),
                 r.uint(3).unwrap_or(1),
             )
         }),
-        text: u32::try_from(id).ok().and_then(|i| texts.get(&i).cloned()),
-        text_runs: u32::try_from(id)
-            .ok()
-            .and_then(|i| r.runs.get(&i).cloned())
-            .unwrap_or_default(),
-        name: u32::try_from(id)
-            .ok()
-            .and_then(|i| r.names.get(&i).cloned())
-            .unwrap_or_default(),
+        repetitions: f8.as_ref().and_then(|f| f.uint(3)).unwrap_or(0),
+        text: o
+            .text
+            .clone()
+            .or_else(|| x.and_then(|x| x.texts.get(&id)).cloned()),
+        text_runs: x.and_then(|x| x.runs.get(&id)).cloned().unwrap_or_default(),
+        name: o.name.clone().unwrap_or_default(),
         parent: None,
-        label: None,
-        display: m.msg(8).and_then(|f| f.uint(5)).unwrap_or(0),
-        value_list: m.msg(8).and_then(|f| f.uint(6)).map(|v| v as u32),
-        field_flags: m.msg(8).and_then(|f| f.uint(1)).unwrap_or(0),
-        repetitions: m.msg(8).and_then(|f| f.uint(3)).unwrap_or(0),
-        active_child: m.uint(6),
-        portal: m.msg(15).map(|p| {
-            (
-                p.uint(2).unwrap_or(0),
-                p.f64(6).unwrap_or(1.0) as u32,
-                p.uint(5).unwrap_or(1) as u32,
-            )
-        }),
-        portal_flags: m.msg(15).and_then(|p| p.uint(3)).unwrap_or(0),
-        tab: m
-            .msg(14)
-            .and_then(|t| Some((t.uint(2)? as u32, t.uint(3)? as u32))),
-        button_raw: m.bytes(16).map(<[u8]>::to_vec),
-        button: m
-            .bytes(16)
-            .and_then(|b| {
-                let params = u32::try_from(id)
-                    .ok()
-                    .and_then(|i| r.actions.get(&i).cloned())
-                    .unwrap_or_default();
-                crate::scripts::button_action(b, params)
+        active_child: r.int(6),
+        display: f8.as_ref().and_then(|f| f.uint(5)).unwrap_or(0),
+        value_list: f8.as_ref().and_then(|f| f.uint(6)).map(|v| v as u32),
+        field_flags: f8.as_ref().and_then(|f| f.uint(1)).unwrap_or(0),
+        // Tab panels keep their label in `text`.
+        label: if o.kind == kind::TAB_PANEL {
+            None
+        } else {
+            src(&o.label)
+        },
+        portal,
+        portal_flags: r.block(15).and_then(|p| p.int(3)).unwrap_or(0),
+        portal_sort: o
+            .sort
+            .iter()
+            .flatten()
+            .filter(|_| portal.is_some())
+            .map(|s| crate::graph::SortKey {
+                to: crate::store_id(s.occ),
+                field: crate::store_id(s.field),
+                // SCH-04: direction 1 is descending.
+                descending: s.direction == 1,
             })
-            .or_else(|| {
-                let params = u32::try_from(id)
-                    .ok()
-                    .and_then(|i| r.actions.get(&i).cloned())
-                    .unwrap_or_default();
-                crate::scripts::legacy_button_action(m.bytes(12)?, params)
-            }),
-        picture: m
-            .msg(10)
-            .filter(|_| m.uint(1) == Some(kind::GRAPHIC))
+            .collect(),
+        portal_filter: portal.and_then(|_| src(&o.filter)),
+        tab: o.tab.map(|(a, b)| (a as u32, b as u32)),
+        button_raw: r.bytes(16).map(<[u8]>::to_vec),
+        picture: sub(o, 10)
+            .filter(|_| o.kind == kind::GRAPHIC)
             .and_then(|g| g.uint(1))
             .map(|v| v as u32),
-        external: m
-            .msg(11)
-            .map(|x| (x.uint(1).unwrap_or(0), x.uint(3).unwrap_or(0))),
-        popover: m
-            .msg(17)
+        button: r
+            .bytes(16)
+            .and_then(|b| crate::scripts::button_action(b, params()))
+            .or_else(|| crate::scripts::legacy_button_action(r.bytes(12)?, params())),
+        tooltip: calc(3),
+        placeholder: calc(6),
+        hide: src(&o.hide),
+        format: o.format.as_deref().and_then(crate::formats::Format::parse),
+        conditions: o
+            .conditions
+            .iter()
+            .map(|c| Condition {
+                op: fmstore::layouts::Effects::decode(&c.effects).map_or(0, |e| e.operator),
+                calc: src(&c.calc),
+                value1: c.text.clone(),
+                value2: c.second.clone(),
+                format: c.effects.clone(),
+            })
+            .collect(),
+        url: external
+            .filter(|e| e.0 == WEB_VIEWER)
+            .and_then(|_| src(&o.address)),
+        external,
+        popover: sub(o, 17)
             .and_then(|x| x.uint(3))
-            .or_else(|| m.msg(18).and_then(|x| x.uint(4))),
+            .or_else(|| sub(o, 18).and_then(|x| x.uint(4))),
         flags: [18, 19, 20, 21]
             .iter()
-            .find_map(|f| m.msg(*f).and_then(|x| x.uint(1)))
+            .find_map(|f| sub(o, *f).and_then(|x| x.uint(1)))
             .unwrap_or(0),
-        selected: m.msg(21).and_then(|x| x.uint(2)),
-        label_key: m.uint(51),
+        selected: sub(o, 21).and_then(|x| x.uint(2)),
+        label_key: o.label_key().map(u64::from),
         // Buttons: field 16; popover buttons: field 17, the same numbers.
-        icon: m.msg(16).or_else(|| m.msg(17)).and_then(|b| {
+        icon: sub(o, 16).or_else(|| sub(o, 17)).and_then(|b| {
             Some(Icon {
                 picture: b.uint(4)? as u32,
                 size: b.uint(5).unwrap_or(16) as u32,
@@ -940,7 +1017,114 @@ fn object(m: &Msg, r: &Raw) -> LayoutObject {
         }),
         ..Default::default()
     }
-    .with_node(r)
+}
+
+/// The layouts, folders and separators in the catalog's display order
+/// (LAY-01 §2.1 `04/01/03`); entries missing from it follow by id. Read
+/// by `fmstore::layouts::read_layout_catalog`, plus [`Extra`].
+pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
+    let cat = fmstore::layouts::read_layout_catalog(file.bytes())
+        .map_err(|e| Error::Layout(format!("layouts: {e:?}")))?;
+    let mut extra = extras(file)?;
+    let (mut triggers, mut object_triggers) = crate::triggers::split(cat.triggers);
+    let mut out: Vec<Layout> = Vec::new();
+    for (id, e) in &cat.entries {
+        let id = *id;
+        let x = extra.remove(&id);
+        let header = e.props.as_deref().and_then(Msg::parse).unwrap_or_default();
+        let margins = header.msg(12).unwrap_or_default();
+        let objs = cat.objects.get(&id);
+        let mut objects: Vec<LayoutObject> = objs
+            .iter()
+            .flat_map(|l| &l.objects)
+            .map(|o| object_of(o, x.as_ref()))
+            .collect();
+        for o in objects.iter_mut() {
+            o.triggers = object_triggers.remove(&(id, o.id)).unwrap_or_default();
+        }
+        // Containers list their direct children (field 6, LAY-02 §2.8,
+        // and a portal's first object); layouts without such lists fall
+        // back to the geometry (🔸 BaseCraft's own).
+        let kids: BTreeMap<u64, u64> = objs
+            .iter()
+            .flat_map(|l| &l.objects)
+            .flat_map(|o| {
+                o.record.all(6).filter_map(move |v| match v {
+                    fmstore::layouts::Value::Int(c) => Some((*c, u64::from(o.id))),
+                    _ => None,
+                })
+            })
+            .collect();
+        if kids.is_empty() {
+            let top = objs
+                .iter()
+                .flat_map(|l| &l.stacking)
+                .map(|i| u64::from(*i))
+                .collect();
+            link_parents(&mut objects, &top);
+        } else {
+            for o in objects.iter_mut() {
+                o.parent = kids.get(&o.id).copied();
+            }
+        }
+        out.push(Layout {
+            id,
+            name: e.name.clone(),
+            table_occurrence: header.uint(2).unwrap_or(0),
+            width: header.f64(8).unwrap_or(0.0),
+            theme: e.theme.unwrap_or(0),
+            style_raw: header.bytes(5).unwrap_or_default().to_vec(),
+            css_raw: header.bytes(7).unwrap_or_default().to_vec(),
+            styles_raw: x.map(|x| x.styles).unwrap_or_default(),
+            parts: e
+                .parts
+                .iter()
+                .flatten()
+                .zip(1..)
+                .map(|(p, n)| part_of(n, p))
+                .collect(),
+            objects,
+            tab_order: objs
+                .iter()
+                .flat_map(|l| &l.tab_order)
+                .map(|i| u64::from(*i))
+                .collect(),
+            options: e.f1,
+            flags: e.f0,
+            menu_set: header.uint(3).unwrap_or(0),
+            columns: header.uint(11).unwrap_or(2),
+            margins: [1, 2, 3, 4].map(|f| margins.f64(f).unwrap_or(36.0)),
+            triggers: triggers.remove(&id).unwrap_or_default(),
+        });
+    }
+    let rank: BTreeMap<u32, usize> = cat
+        .header
+        .order
+        .values()
+        .enumerate()
+        .map(|(i, id)| (*id, i))
+        .collect();
+    out.sort_by_key(|l| (rank.get(&l.id).copied().unwrap_or(usize::MAX), l.id));
+    // Charts (CHT-01, CHT-02) through `fmstore::charts`.
+    for l in &mut out {
+        if !l
+            .objects
+            .iter()
+            .any(|o| o.external.is_some_and(|e| e.0 == CHART))
+        {
+            continue;
+        }
+        for c in fmstore::charts::read_charts(file.bytes(), l.id).unwrap_or_default() {
+            if let Some(o) = l
+                .objects
+                .iter_mut()
+                .find(|o| o.id == u64::from(c.object.id))
+            {
+                o.chart = Some(Box::new(c));
+            }
+        }
+    }
+    Ok(out)
 }
 
 impl LayoutObject {
@@ -963,266 +1147,6 @@ impl LayoutObject {
             .unwrap_or_default();
         paragraph_aligns(self.text.as_deref().unwrap_or(""), &runs)
     }
-
-    /// Fills what the object's node `[4].[5].[L].[5].[id]` holds.
-    fn with_node(mut self, r: &Raw) -> Self {
-        let Ok(id) = u32::try_from(self.id) else {
-            return self;
-        };
-        let calc = |sub: &[u32]| r.calcs.get(&id).and_then(|c| c.get(sub)).cloned();
-        // Tab panels keep their label in `text` (node key 1 and `.[2]`).
-        if self.kind != kind::TAB_PANEL {
-            self.label = calc(&[2]);
-        }
-        self.tooltip = calc(&[3]);
-        self.placeholder = calc(&[6]);
-        self.hide = calc(&[141]);
-        if self.portal.is_some() {
-            self.portal_filter = calc(&[37]);
-            self.portal_sort = r
-                .keys
-                .get(&id)
-                .and_then(|k| k.get(&10))
-                .and_then(|b| crate::graph::parse_sort(b))
-                .map(|s| s.0)
-                .unwrap_or_default();
-        }
-        if self.external.is_some_and(|e| e.0 == WEB_VIEWER) {
-            self.url = calc(&[128, 5]);
-        }
-        let keys = r.keys.get(&id);
-        self.format = keys
-            .and_then(|k| k.get(&13))
-            .and_then(|b| crate::formats::Format::parse(b));
-        self.conditions = r
-            .conds
-            .range((id, 0)..=(id, u32::MAX))
-            .map(|((_, i), k)| {
-                let get = |key: u32| k.get(&key).cloned().unwrap_or_default();
-                let format = get(13);
-                Condition {
-                    op: fmstore::layouts::Effects::decode(&format).map_or(0, |e| e.operator),
-                    calc: calc(&[138, *i, 5]),
-                    value1: crate::text(&get(1)),
-                    value2: crate::text(&get(6)),
-                    format,
-                }
-            })
-            .collect();
-        self
-    }
-}
-
-/// The layouts, folders and separators in the catalog's display order
-/// (`[4].[1].[3]`: 4-byte position → id); entries missing from it follow
-/// by id.
-pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
-    let mut raw: BTreeMap<u32, Raw> = BTreeMap::new();
-    let mut order: BTreeMap<Vec<u8>, u32> = BTreeMap::new();
-    file.walk_where(
-        |a, _| a == 4,
-        |path, c| {
-            if let (Chunk::KvLong { key, data }, [a, b, c3]) = (c, path)
-                && (*a, *b, *c3) == (&[4][..], &[1][..], &[3][..])
-                && let Some(id) = crate::save::read_id_ref(data)
-            {
-                order.insert(key.to_vec(), id);
-                return;
-            }
-            let Some(p) = int_path(path) else { return };
-            if let [4, 5, l, 5, obj, 17, rest @ ..] = p.as_slice() {
-                let a = raw.entry(*l).or_default().actions.entry(*obj).or_default();
-                crate::scripts::add_param(a, rest, c);
-                return;
-            }
-            let Chunk::Kv { key, data } = c else { return };
-            match p.as_slice() {
-                [4, 5, l] => {
-                    let r = raw.entry(*l).or_default();
-                    match key {
-                        16 => r.name = text(data),
-                        2 => r.header = data.to_vec(),
-                        33 => r.styles = data.to_vec(),
-                        240 => r.flags = be_u64(data),
-                        241 => r.options = be_u64(data),
-                        // `01 n`: byte count, then the theme number.
-                        11 => r.theme = data[1..].iter().fold(0, |a, b| (a << 8) | *b as u32),
-                        // Short object lists are stored inline instead of in [7].
-                        7 => {
-                            r.objects.insert(1, data.to_vec());
-                        }
-                        _ => {}
-                    }
-                }
-                [4, 5, l, 3, part] if *key == 2 => {
-                    raw.entry(*l)
-                        .or_default()
-                        .parts
-                        .insert(*part, data.to_vec());
-                }
-                [4, 5, l, 7] if *key >= 1 => {
-                    raw.entry(*l)
-                        .or_default()
-                        .objects
-                        .insert(*key, data.to_vec());
-                }
-                // A chart's two-byte sub-nodes `00 0A`, `00 0B`, `00 0D` read
-                // as the one-byte `8A`, `8B`, `8D`: `fmstore::charts` reads them.
-                [4, 5, _, 5, _, 138 | 139 | 141, ..] if path[5].len() == 2 => {}
-                // Calculations under an object's node: token stream (`crate::calc`).
-                [4, 5, l, 5, obj, sub @ ..] if *key == 5 && !sub.is_empty() => {
-                    raw.entry(*l)
-                        .or_default()
-                        .calcs
-                        .entry(*obj)
-                        .or_default()
-                        .entry(sub.to_vec())
-                        .or_default()
-                        .extend_from_slice(data);
-                }
-                // (A chart's third series name `.[00 0A].[05]` reads as `[138, 5]`.)
-                [4, 5, l, 5, obj, 138, i] if *i >= 128 => {
-                    raw.entry(*l)
-                        .or_default()
-                        .conds
-                        .entry((*obj, *i))
-                        .or_default()
-                        .insert(*key, data.to_vec());
-                }
-                [4, 5, l, 21] => {
-                    if let Some(id) = crate::save::index_ref(data) {
-                        raw.entry(*l).or_default().tabs.insert(*key, id as u64);
-                    }
-                }
-                [4, 5, l, 5, obj] if matches!(key, 7 | 10 | 13) => {
-                    raw.entry(*l)
-                        .or_default()
-                        .keys
-                        .entry(*obj)
-                        .or_default()
-                        .insert(*key, data.to_vec());
-                }
-                [4, 5, l, 5, obj] if *key == 1 => {
-                    raw.entry(*l).or_default().texts.insert(*obj, text(data));
-                }
-                // Text with merge fields or style runs: `.[1]` key 1, each
-                // `<<…>>` holding a stored reference ([`merge_ref`]); key 0 =
-                // three u32 (byte length, character count, 4 + 1 with
-                // character runs + 2 with paragraph runs, FORMAT.md §10).
-                [4, 5, l, 5, obj, 1] if *key == 1 => {
-                    raw.entry(*l).or_default().texts.insert(*obj, text(data));
-                }
-                [4, 5, l, 5, obj, 1, 255] if matches!(key, 1 | 2) => {
-                    let runs = raw.entry(*l).or_default().runs.entry(*obj).or_default();
-                    match runs.last_mut() {
-                        Some((k, v)) if k == key => v.extend_from_slice(data),
-                        _ => runs.push((*key, data.to_vec())),
-                    }
-                }
-                [4, 5, l, 5, obj] if *key == 16 && !data.is_empty() => {
-                    raw.entry(*l).or_default().names.insert(*obj, text(data));
-                }
-                _ => {}
-            }
-        },
-    )?;
-    let all = crate::triggers::triggers(file)?;
-    let (mut triggers, mut object_triggers) = (all.layouts, all.objects);
-    let mut out: Vec<Layout> = raw
-        .into_iter()
-        .map(|(id, r)| {
-            let header = Msg::parse(&r.header).unwrap_or_default();
-            let margins = header.msg(12).unwrap_or_default();
-            let parts = r
-                .parts
-                .iter()
-                .filter_map(|(id, b)| Some((*id, Msg::parse(b)?)))
-                .map(|(id, m)| Part {
-                    id,
-                    kind: m.uint(1).unwrap_or(0),
-                    top: m.f64(4).unwrap_or(0.0),
-                    height: m.f64(5).unwrap_or(0.0),
-                    style: m.msg(10).map(|s| style_name(&s)).unwrap_or_default(),
-                    style_raw: m.bytes(10).unwrap_or_default().to_vec(),
-                    break_field: m.bytes(6).and_then(break_field),
-                    options: m.uint(2).unwrap_or(0),
-                    every: m.uint(3).unwrap_or(0),
-                })
-                .collect();
-            let blob: Vec<u8> = r.objects.values().flatten().copied().collect();
-            let list = Msg::parse(&blob).unwrap_or_default();
-            let mut objects: Vec<LayoutObject> = list.msgs(2).map(|o| object(&o, &r)).collect();
-            for o in objects.iter_mut() {
-                o.triggers = object_triggers.remove(&(id, o.id)).unwrap_or_default();
-            }
-            let top = list
-                .all(1)
-                .filter_map(|v| match v {
-                    crate::pb::Value::Varint(id) => Some(*id),
-                    _ => None,
-                })
-                .collect();
-            // Containers list their direct children (repeated field 6);
-            // layouts without such lists fall back to the geometry.
-            let mut kids: BTreeMap<u64, u64> = BTreeMap::new();
-            for o in list.msgs(2) {
-                let id = o.uint(2).unwrap_or(0);
-                for v in o.all(6) {
-                    if let crate::pb::Value::Varint(c) = v {
-                        kids.insert(*c, id);
-                    }
-                }
-            }
-            if kids.is_empty() {
-                link_parents(&mut objects, &top);
-            } else {
-                for o in objects.iter_mut() {
-                    o.parent = kids.get(&o.id).copied();
-                }
-            }
-            Layout {
-                id,
-                name: r.name,
-                table_occurrence: header.uint(2).unwrap_or(0),
-                width: header.f64(8).unwrap_or(0.0),
-                theme: r.theme,
-                style_raw: header.bytes(5).unwrap_or_default().to_vec(),
-                css_raw: header.bytes(7).unwrap_or_default().to_vec(),
-                styles_raw: r.styles,
-                parts,
-                objects,
-                tab_order: r.tabs.values().copied().collect(),
-                options: r.options,
-                flags: r.flags,
-                menu_set: header.uint(3).unwrap_or(0),
-                columns: header.uint(11).unwrap_or(2),
-                margins: [1, 2, 3, 4].map(|f| margins.f64(f).unwrap_or(36.0)),
-                triggers: triggers.remove(&id).unwrap_or_default(),
-            }
-        })
-        .collect();
-    let rank: BTreeMap<u32, usize> = order.values().enumerate().map(|(i, id)| (*id, i)).collect();
-    out.sort_by_key(|l| (rank.get(&l.id).copied().unwrap_or(usize::MAX), l.id));
-    // Charts (CHT-01, CHT-02) through `fmstore::charts`.
-    for l in &mut out {
-        if !l
-            .objects
-            .iter()
-            .any(|o| o.external.is_some_and(|e| e.0 == CHART))
-        {
-            continue;
-        }
-        for c in fmstore::charts::read_charts(file.bytes(), l.id).unwrap_or_default() {
-            if let Some(o) = l
-                .objects
-                .iter_mut()
-                .find(|o| o.id == u64::from(c.object.id))
-            {
-                o.chart = Some(Box::new(c));
-            }
-        }
-    }
-    Ok(out)
 }
 
 /// Bounds message `{1 top, 2 left, 3 bottom, 4 right}` (doubles), patched
