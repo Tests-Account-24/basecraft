@@ -482,7 +482,7 @@ fn long_form_names() {
         .add_field(t, &FieldSpec::new("Name", DataType::Text))
         .unwrap();
     let file = reopen(ed.finish().unwrap());
-    // Moves every name into its long form, as FileMaker writes them.
+    // Moves every name into its node form, as FileMaker writes them.
     let mut es = fmp12::write::entries(&file).unwrap();
     for name in ["People", "Name"] {
         let inline = encode(&Item::Kv {
@@ -490,14 +490,19 @@ fn long_form_names() {
             data: encode_text(name),
         });
         let text = encode_text(name);
-        let (a, b) = text.split_at(2);
         while let Some(at) = es.iter().position(|e| e.item == inline) {
             let sub = [es.remove(at).path, vec![path_elem(16)]].concat();
             es.push(Entry {
                 path: sub.clone(),
                 item: vec![0x80],
             });
-            for (key, data) in [(1, a.to_vec()), (2, b.to_vec())] {
+            // SCH-02 §2.8: key 00 = byte length and character count.
+            let head = [
+                (text.len() as u32).to_be_bytes(),
+                (name.chars().count() as u32).to_be_bytes(),
+            ]
+            .concat();
+            for (key, data) in [(0, head), (1, text.clone())] {
                 es.push(Entry {
                     path: sub.clone(),
                     item: encode(&Item::Kv { key, data }),

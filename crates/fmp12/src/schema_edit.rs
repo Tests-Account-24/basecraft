@@ -675,6 +675,44 @@ pub struct Editor {
     /// Index language of new fields (the file's language, `[2]` key 13).
     language: u32,
     seed: u64,
+    /// The last [`Editor::tables`] and the entries it was read from.
+    read: std::cell::RefCell<Option<SchemaRead>>,
+}
+
+/// What [`Editor::tables`] read, and a fingerprint of the entries it
+/// read it from: the table catalog's and each base table's
+/// ([`Editor::fingerprints`]).
+struct SchemaRead {
+    catalog: Fingerprint,
+    parts: BTreeMap<u32, Fingerprint>,
+    tables: Vec<schema::Table>,
+}
+
+/// Entry count and the wrapping sum of their hashes: the same whatever
+/// their order in the editor.
+// ponytail: a 64-bit hash, not the entries themselves (cloning them took
+// most of an edit's time); two different catalogs read alike with odds of
+// 2^-64. Compare the entries if that ever matters.
+type Fingerprint = (usize, u64);
+
+/// Where an entry belongs for [`Editor::tables`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// `[3]` and `[3].[16]…`: the table catalog.
+    Catalog,
+    /// `[T]` and `[T].[3]…` of a base table.
+    Table(u32),
+}
+
+fn part_of(path: &[Vec<u8>]) -> Option<Part> {
+    let table = |a: &[u8]| path_int(a).filter(|t| *t >= 128).map(Part::Table);
+    match path {
+        [a] if a[..] == [3] => Some(Part::Catalog),
+        [a, b, ..] if a[..] == [3] => (b[..] == [16]).then_some(Part::Catalog),
+        [a] => table(a),
+        [a, b, ..] if b[..] == [3] => table(a),
+        _ => None,
+    }
 }
 
 const OCCURRENCES: [u32; 3] = [3, 17, 1];
@@ -683,12 +721,23 @@ const LAYOUTS: [u32; 2] = [4, 1];
 impl Editor {
     pub fn open(file: &File) -> Result<Editor, Error> {
         let language = schema::locale(file)?.language;
-        Ok(Editor {
+        let ed = Editor {
             header: file.bytes()[..crate::SECTOR].to_vec(),
             entries: write::entries_to_rewrite(file)?,
             language,
             seed: file.bytes().len() as u64,
-        })
+            read: Default::default(),
+        };
+        // The file's own reading, when it has one, is the entries' reading.
+        if let Some(tables) = file.tables.get() {
+            let (catalog, parts) = ed.fingerprints();
+            *ed.read.borrow_mut() = Some(SchemaRead {
+                catalog,
+                parts,
+                tables: tables.clone(),
+            });
+        }
+        Ok(ed)
     }
 
     /// The edited file.
@@ -705,14 +754,7 @@ impl Editor {
     fn store<T>(&mut self, nodes: &[&[u32]], op: impl FnOnce(&mut Vec<u8>) -> Res<T>) -> Res<T> {
         let nodes: Vec<Vec<Vec<u8>>> = nodes.iter().map(|n| sp(n)).collect();
         let inside = |p: &[Vec<u8>]| nodes.iter().any(|n| p.starts_with(n) || n.starts_with(p));
-        let mut before: Vec<Entry> = self
-            .entries
-            .iter()
-            .filter(|e| inside(&e.path))
-            .cloned()
-            .collect();
-        write::sort(&mut before);
-        let mut bytes = write::build(&self.header, &before)?;
+        let (before, mut bytes) = self.image(inside)?;
         let v = op(&mut bytes)?;
         let after = write::entries_to_rewrite(&File::from_bytes(bytes)?)?;
         let key = |e: &Entry| (e.path.clone(), e.item.clone());
@@ -723,6 +765,82 @@ impl Editor {
         self.entries
             .extend(after.into_iter().filter(|e| !was.contains(&key(e))));
         Ok(v)
+    }
+
+    /// The entries whose path `inside` accepts, and a file of them alone.
+    fn image(&self, inside: impl Fn(&[Vec<u8>]) -> bool) -> Result<(Vec<Entry>, Vec<u8>), Error> {
+        let mut part: Vec<Entry> = self
+            .entries
+            .iter()
+            .filter(|e| inside(&e.path))
+            .cloned()
+            .collect();
+        write::sort(&mut part);
+        let bytes = write::build(&self.header, &part)?;
+        Ok((part, bytes))
+    }
+
+    /// The fingerprints of the table catalog's entries and of each base
+    /// table's ([`part_of`]).
+    fn fingerprints(&self) -> (Fingerprint, BTreeMap<u32, Fingerprint>) {
+        use std::hash::{Hash, Hasher};
+        let mut catalog = (0, 0);
+        let mut parts: BTreeMap<u32, Fingerprint> = BTreeMap::new();
+        for e in &self.entries {
+            let fp = match part_of(&e.path) {
+                Some(Part::Catalog) => &mut catalog,
+                Some(Part::Table(t)) => parts.entry(t).or_default(),
+                None => continue,
+            };
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (&e.path, &e.item).hash(&mut h);
+            *fp = (fp.0 + 1, fp.1.wrapping_add(h.finish()));
+        }
+        (catalog, parts)
+    }
+
+    /// The base tables and their fields as they are now, read by
+    /// [`schema::tables`] (`fmstore`, SCH-01/02/03) on an image of the
+    /// table catalog `[3].[16]` and the field catalogs `[T].[3]`. An edit
+    /// asks many times: a table whose entries did not change since the
+    /// last reading is not read again, nor any when the catalog did not
+    /// change either.
+    fn tables(&self) -> Result<Vec<schema::Table>, Error> {
+        let (catalog, parts) = self.fingerprints();
+        // The catalog and the tables `want` accepts, read.
+        let read = |want: &dyn Fn(u32) -> bool| -> Result<Vec<schema::Table>, Error> {
+            let (_, bytes) = self.image(|p| match part_of(p) {
+                Some(Part::Catalog) => true,
+                Some(Part::Table(t)) => want(t),
+                None => false,
+            })?;
+            schema::tables(&File::from_bytes(bytes)?)
+        };
+        let mut cache = self.read.borrow_mut();
+        match &mut *cache {
+            Some(c) if c.catalog == catalog => {
+                for t in c.tables.iter_mut() {
+                    if c.parts.get(&t.id) != parts.get(&t.id) {
+                        // The catalog lists it, so the reading has it.
+                        let id = t.id;
+                        if let Some(x) = read(&|x| x == id)?.into_iter().find(|x| x.id == id) {
+                            *t = x;
+                        }
+                    }
+                }
+                c.parts = parts;
+                Ok(c.tables.clone())
+            }
+            _ => {
+                let tables = read(&|_| true)?;
+                *cache = Some(SchemaRead {
+                    catalog,
+                    parts,
+                    tables: tables.clone(),
+                });
+                Ok(tables)
+            }
+        }
     }
 
     fn uuid(&mut self) -> Vec<u8> {
@@ -930,14 +1048,14 @@ impl Editor {
 
     // ---- reading the schema back -----------------------------------------
 
-    /// Tables, fields and occurrences as they are now.
+    /// Tables, fields and occurrences as they are now. The tables and
+    /// fields are [`Editor::tables`]'s; none when their image cannot be
+    /// built (the edits then find no table).
     pub fn names(&self) -> FileNames {
-        let mut tables: BTreeMap<u32, schema::Table> = BTreeMap::new();
         let mut tos: BTreeMap<u32, TableOccurrence> = BTreeMap::new();
-        let mut fields: BTreeMap<(u32, u32), Field> = BTreeMap::new();
         // Names stored as long values in `[node].[16]` (keys 1…n), as in
         // FileMaker's Japanese, Korean and Chinese templates (FORMAT.md §4).
-        let mut long: BTreeMap<Vec<u32>, BTreeMap<u32, Vec<u8>>> = BTreeMap::new();
+        let mut long: BTreeMap<u32, BTreeMap<u32, Vec<u8>>> = BTreeMap::new();
         for e in &self.entries {
             let Some(p) = int_path(&e.path.iter().map(|x| x.as_slice()).collect::<Vec<_>>()) else {
                 continue;
@@ -946,18 +1064,8 @@ impl Editor {
                 continue;
             };
             match (p.as_slice(), key) {
-                ([3, 16 | 17, 5, _, 16] | [_, 3, 5, _, 16], 1..) if p[0] >= 128 || p[1] != 3 => {
-                    long.entry(p[..4].to_vec()).or_default().insert(key, data);
-                }
-                ([3, 16, 5, t], 16) => {
-                    tables
-                        .entry(*t)
-                        .or_insert_with(|| schema::Table {
-                            id: *t,
-                            name: String::new(),
-                            fields: BTreeMap::new(),
-                        })
-                        .name = crate::text(&data);
+                ([3, 17, 5, to, 16], 1..) => {
+                    long.entry(*to).or_default().insert(key, data);
                 }
                 ([3, 17, 5, to], 16 | 2) => {
                     let o = tos.entry(*to).or_insert_with(|| TableOccurrence {
@@ -970,54 +1078,19 @@ impl Editor {
                         crate::graph::read_occurrence(o, &data);
                     }
                 }
-                ([t, 3, 5, f], 16 | 2 | 7 | 8 | 9 | 11 | 12 | 24) if *t >= 128 => {
-                    let x = fields.entry((*t, *f)).or_default();
-                    match key {
-                        16 => x.name = crate::text(&data),
-                        2 => x.options = data,
-                        7 => x.value_list_raw = data,
-                        8 => x.lookup_raw = data,
-                        11 => x.lookup_constant = crate::text(&data),
-                        24 => x.message = crate::text(&data),
-                        12 => x.serial_next = crate::text(&data),
-                        _ => x.summary_raw = data,
-                    }
-                }
                 _ => {}
             }
         }
-        for (p, parts) in long {
-            let name = crate::text(&parts.into_values().flatten().collect::<Vec<u8>>());
-            match p.as_slice() {
-                [3, 16, 5, t] => {
-                    tables
-                        .entry(*t)
-                        .or_insert_with(|| schema::Table {
-                            id: *t,
-                            name: String::new(),
-                            fields: BTreeMap::new(),
-                        })
-                        .name = name
-                }
-                [3, 17, 5, to] => {
-                    tos.entry(*to)
-                        .or_insert_with(|| TableOccurrence {
-                            id: *to,
-                            ..Default::default()
-                        })
-                        .name = name
-                }
-                [t, 3, 5, f] => fields.entry((*t, *f)).or_default().name = name,
-                _ => {}
-            }
-        }
-        for ((t, f), x) in fields {
-            if let Some(tb) = tables.get_mut(&t) {
-                tb.fields.insert(f, x);
-            }
+        for (to, parts) in long {
+            tos.entry(to)
+                .or_insert_with(|| TableOccurrence {
+                    id: to,
+                    ..Default::default()
+                })
+                .name = crate::text(&parts.into_values().flatten().collect::<Vec<u8>>());
         }
         FileNames {
-            tables: tables.into_values().collect(),
+            tables: self.tables().unwrap_or_default(),
             occurrences: tos.into_values().collect(),
             custom_functions: self
                 .custom_functions()
@@ -2129,7 +2202,7 @@ impl Editor {
         // SCH-02 / SCH-03: the catalog entry and its indexes, definition,
         // comment and side keys. The name is then known: a calculation may
         // refer to the field itself.
-        let f = self.store(&[&[3], &[t, 3]], |b| {
+        let f = self.store(&[&[3, 16], &[t, 3]], |b| {
             let (f, _) = fmstore::fields::create_field(b, t, &spec.name, &new, AUTHOR, storage())?;
             Ok(crate::store_id(f))
         })?;
@@ -2152,7 +2225,8 @@ impl Editor {
         let old = tb
             .fields
             .get(&f)
-            .ok_or_else(|| EditError::NotFound(format!("field {f}")))?;
+            .ok_or_else(|| EditError::NotFound(format!("field {f}")))?
+            .clone();
         if tb
             .fields
             .iter()
@@ -2160,22 +2234,44 @@ impl Editor {
         {
             return Err(EditError::Exists(spec.name.clone()));
         }
+        let before = (self.header.clone(), self.entries.clone());
+        let r = self.change_field(t, f, &old, spec);
+        if r.is_err() {
+            (self.header, self.entries) = before;
+        }
+        r
+    }
+
+    /// [`Editor::set_field`] once checked: SCH-02's type change and rename
+    /// through `fmstore`, then [`Editor::write_field`].
+    fn change_field(&mut self, t: u32, f: u32, old: &Field, spec: &FieldSpec) -> Res<()> {
+        // SCH-02 §2.5: a standard field's type change between text, number,
+        // date, time and timestamp (definition byte 1, type index, `FB`, its
+        // index dropped). Container and kind changes stay `write_field`'s.
+        let plain = |d: DataType| !matches!(d, DataType::Container | DataType::Unknown(_));
+        if old.kind() == FieldKind::Normal
+            && spec.field_type == FieldType::Normal
+            && old.data_type() != spec.data_type
+            && plain(old.data_type())
+            && plain(spec.data_type)
+        {
+            let ty = fmstore::fields::DataType::from_byte(type_code(spec.data_type))
+                .ok_or_else(|| EditError::Invalid("data type".into()))?;
+            self.store(&[&[3, 16], &[t, 3], &[t, 1, f]], |b| {
+                Ok(fmstore::fields::set_type(b, t, f, ty, storage())?)
+            })?;
+        }
         if old.name == spec.name {
             self.write_field(t, f, spec)?;
             self.bump(sp(&[t, 3, 1]));
             return Ok(());
         }
-        let before = (self.header.clone(), self.entries.clone());
         // SCH-02: the name and its name and type index keys.
-        self.store(&[&[3], &[t, 3]], |b| {
+        self.store(&[&[3, 16], &[t, 3]], |b| {
             fmstore::fields::rename_field(b, t, f, &spec.name, AUTHOR, storage())?;
             Ok(())
         })?;
-        if let Err(e) = self.write_field(t, f, spec) {
-            (self.header, self.entries) = before;
-            return Err(e);
-        }
-        Ok(())
+        self.write_field(t, f, spec)
     }
 
     /// Renames field `f` of table `t`.
@@ -2187,7 +2283,9 @@ impl Editor {
 
     /// Next value of the serial number of field `f` (key 12), if it has one.
     pub fn next_serial(&self, t: u32, f: u32) -> Option<String> {
-        self.get(&sp(&[t, 3, 5, f]), 12).map(|d| crate::text(&d))
+        let n = self.names();
+        let x = n.tables.iter().find(|x| x.id == t)?.fields.get(&f)?;
+        (!x.serial_next.is_empty()).then(|| x.serial_next.clone())
     }
 
     /// Sets the next serial value of field `f` (records created elsewhere
@@ -2210,7 +2308,7 @@ impl Editor {
         }
         // SCH-02: the entry, its index entries, its `FFF0` list, its index
         // `[T].[1].[F]` and its values in every record.
-        self.store(&[&[3], &[t, 3], &[t, 5], &[t, 1, f]], |b| {
+        self.store(&[&[3, 16], &[t, 3], &[t, 5], &[t, 1, f]], |b| {
             Ok(fmstore::fields::delete_field(b, t, f, AUTHOR, storage())?)
         })?;
         // Dependencies of the field and on the field.
@@ -2241,7 +2339,6 @@ impl Editor {
             .get(&f)
             .ok_or_else(|| EditError::NotFound(format!("field {f}")))?;
         let node = sp(&[t, 3, 5, f]);
-        let text = |k: u32| self.get(&node, k).map(|d| crate::text(&d));
         let calc_at = |k: u32| -> Option<String> {
             let mut p = node.clone();
             p.push(path_elem(k));
@@ -2282,16 +2379,18 @@ impl Editor {
         let normal = field_type == FieldType::Normal;
         Ok(FieldSpec {
             name: x.name.clone(),
-            comment: text(3).unwrap_or_default(),
+            comment: x.comment.clone(),
             data_type: x.data_type(),
             auto_enter: AutoEnter {
                 stamp: x.auto_stamp(),
-                serial: x
-                    .auto_serial()
-                    .then(|| text(12).unwrap_or_else(|| "1".into())),
+                serial: x.auto_serial().then(|| {
+                    Some(x.serial_next.clone())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "1".into())
+                }),
                 serial_increment: x.serial_increment(),
                 lookup: x.lookup(),
-                constant: x.auto_constant().then(|| text(13).unwrap_or_default()),
+                constant: x.auto_constant().then(|| x.auto_data.clone()),
                 calculation: if normal && x.auto_calculation() {
                     calc_at(5)
                 } else {
@@ -2307,14 +2406,12 @@ impl Editor {
                 not_empty: v.not_empty,
                 unique: v.unique,
                 existing: v.existing,
-                range: v
-                    .range
-                    .then(|| (text(33).unwrap_or_default(), text(34).unwrap_or_default())),
+                range: v.range.then(|| x.range.clone()),
                 calculation: if v.calculation { calc_at(25) } else { None },
                 value_list: x.validation_value_list(),
                 max_chars: x.max_size(),
                 message: if v.custom_message {
-                    calc_at(32).or_else(|| text(24))
+                    calc_at(32).or_else(|| (!x.message.is_empty()).then(|| x.message.clone()))
                 } else {
                     None
                 },
@@ -2417,22 +2514,14 @@ impl Editor {
         // Node: keep the keys BaseCraft does not write (UUIDs, tags,
         // metadata…) and the sub-nodes other than the calculations.
         let uuid = self.get(&node, 216);
-        let count = self
-            .get(&node, 252)
-            .and_then(|d| read_len_int(&d))
-            .unwrap_or(0);
         let calcs = [5u32, 25, 32].map(|k| [node.clone(), vec![path_elem(k)]].concat());
         self.entries.retain(|e| {
             if !e.path.starts_with(&node) {
                 return true;
             }
             if e.path.len() == node.len() {
-                return !entry_kv(e).is_some_and(|(k, _)| {
-                    matches!(
-                        k,
-                        2 | 3 | 7 | 8 | 9 | 11 | 12 | 13 | 16 | 24 | 33 | 34 | 252
-                    )
-                });
+                return !entry_kv(e)
+                    .is_some_and(|(k, _)| matches!(k, 2 | 3 | 7 | 8 | 9 | 11 | 16 | 24));
             }
             !calcs.iter().any(|c| e.path.starts_with(c))
         });
@@ -2452,16 +2541,6 @@ impl Editor {
         }
         let a = &spec.auto_enter;
         if spec.field_type == FieldType::Normal {
-            if let Some(s) = &a.serial {
-                self.set(node.clone(), 12, encode_text(s));
-            }
-            if let Some(c) = &a.constant {
-                self.set(node.clone(), 13, encode_text(c));
-            }
-            if let Some((lo, hi)) = &spec.validation.range {
-                self.set(node.clone(), 33, encode_text(lo));
-                self.set(node.clone(), 34, encode_text(hi));
-            }
             if let Some(l) = &a.lookup {
                 self.set(node.clone(), 8, lookup_block(l));
                 if let NoMatch::Constant(c) = &l.no_match {
@@ -2481,7 +2560,6 @@ impl Editor {
             None => self.uuid(),
         };
         self.set(node.clone(), 216, uuid);
-        self.set(node.clone(), 252, len_int(count + 1));
         for (k, c) in [(5, &main), (25, &check), (32, &message)] {
             if let Some(c) = c {
                 let mut p = node.clone();
@@ -2524,28 +2602,15 @@ impl Editor {
         let mut deps: Vec<(u32, u8)> = Vec::new();
         // Keys naming a field through an occurrence: `00 TOref len field`.
         let mut long_deps: Vec<(Vec<u8>, u8)> = Vec::new();
-        if spec.field_type == FieldType::Normal {
-            let auto = a.stamp.is_some()
-                || a.serial.is_some()
-                || a.constant.is_some()
-                || a.calculation.is_some();
-            if auto {
-                deps.push((32640, 1));
-            }
-            if a.stamp.is_some_and(|s| stamp_code(s) >= 5) {
-                deps.push((32642, 1));
-            }
-        }
+        // (`FF00` / `FF01` / `FF02` are `fmstore`'s, below.)
         if let Some(c) = &main {
             deps.extend(same_table(c).into_iter().map(|x| (x, 1)));
         }
         // A stored calculation that uses no field of its table (a constant,
-        // custom functions, Get): FF00 = 00 and FF01 = 00, as FileMaker Pro
-        // 26 writes; without them it never computes the value.
-        if matches!(spec.field_type, FieldType::Calculated { stored: true, .. }) && deps.is_empty()
-        {
-            deps.extend([(32640, 0), (32641, 0)]);
-        }
+        // custom functions, Get) keeps FF00 = FF01 = 00, as FileMaker Pro 26
+        // writes; without them it never computes the value.
+        let calc_lists = matches!(spec.field_type, FieldType::Calculated { stored: true, .. })
+            && deps.is_empty();
         if let FieldType::Summary { field, op, by, .. } = spec.field_type {
             match by {
                 Some(b) if op == SummaryOp::Average => {
@@ -2597,6 +2662,46 @@ impl Editor {
         }
         // The graph's dependency cache of the table: FileMaker rebuilds it.
         self.remove_tree(&sp(&[3, 17, 1, 14, t]));
+        // SCH-03: the option words, the side keys `0C` / `0D` / `21` / `22`,
+        // the `FF00` / `FF01` / `FF02` lists and the entry's metadata.
+        let normal = spec.field_type == FieldType::Normal;
+        let range = spec.validation.range.clone().filter(|_| normal);
+        let side = fmstore::fields::SideKeys {
+            next_serial: a.serial.clone().filter(|_| normal),
+            data: a.constant.clone().filter(|_| normal),
+            range_low: range.as_ref().map(|r| r.0.clone()),
+            range_high: range.map(|r| r.1),
+        };
+        let mut words = [0; 22];
+        words.copy_from_slice(&options[2..24]);
+        let words = fmstore::options::Options::from_bytes(&words);
+        self.store(&[&[3, 16], &[t, 3]], |b| {
+            Ok(fmstore::fields::set_options(
+                b,
+                t,
+                f,
+                words,
+                &side,
+                AUTHOR,
+                storage(),
+            )?)
+        })?;
+        // Kept (🔸 conflict): SCH-03 §2.3 gives every calculation FF00 =
+        // FF01 = 00; FileMaker's own files have them on calculations
+        // without fields of their table only, or `01` / none. Only those
+        // keep them, as before.
+        if matches!(spec.field_type, FieldType::Calculated { .. }) && !calc_lists {
+            let p = sp(&[t, 3, 1, 14, 32880, f]);
+            self.remove_kv(&p, 32640);
+            self.remove_kv(&p, 32641);
+            if !self
+                .entries
+                .iter()
+                .any(|e| e.path.starts_with(&p) && e.item != [0x80])
+            {
+                self.remove_tree(&p);
+            }
+        }
         Ok(())
     }
 }

@@ -391,7 +391,9 @@ fn schema_copy(file: &fmp12::File) -> Result<fmp12::File, fmp12::Error> {
         }
         _ => true,
     });
-    file.replaced(fmp12::write::build(
+    // Same schema: the copy keeps the file's reading of it, and so does
+    // the first edit's editor.
+    file.same_schema(fmp12::write::build(
         &file.bytes()[..fmp12::SECTOR],
         &entries,
     )?)

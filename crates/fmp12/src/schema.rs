@@ -31,6 +31,10 @@ pub struct Field {
     pub message: String,
     /// Next value of a serial number (key 12, text).
     pub serial_next: String,
+    /// Auto-enter data (key 13, text).
+    pub auto_data: String,
+    /// Low and high bounds of "in range" validation (keys 33, 34, text).
+    pub range: (String, String),
 }
 
 /// What a lookup copies when no related record matches.
@@ -518,7 +522,8 @@ fn int_value_key(key: u32, table: &Table) -> Option<u32> {
 /// `[3].[16]` (SCH-01) and each table's field catalog `[T].[3]` (SCH-02:
 /// name, definition, comment, next serial). The keys `fmstore` does not
 /// type (7 value list, 8 lookup, 9 summary, 11 lookup constant, 24
-/// validation message) are read here.
+/// validation message) are read here. The SCH-03 side keys (next serial,
+/// auto-enter data, range bounds) come from `fmstore`.
 pub fn tables(file: &File) -> Result<Vec<Table>, Error> {
     if let Some(t) = file.tables.get() {
         return Ok(t.clone());
@@ -570,6 +575,11 @@ fn read_tables(file: &File) -> Result<Vec<Table>, Error> {
                     comment: f.comment.unwrap_or_default(),
                     options: f.definition.map(|d| d.0.to_vec()).unwrap_or_default(),
                     serial_next: f.side.next_serial.unwrap_or_default(),
+                    auto_data: f.side.data.unwrap_or_default(),
+                    range: (
+                        f.side.range_low.unwrap_or_default(),
+                        f.side.range_high.unwrap_or_default(),
+                    ),
                     ..raw.remove(&(id, fid)).unwrap_or_default()
                 };
                 (fid, field)
