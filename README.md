@@ -89,8 +89,8 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 | M8 Import/export, print, security… | 12 | 70 % | print and PDF output never compared; 69 of 300 error codes raised |
 
 The clean-room rework (below) is a second, separate measure: how much of the
-code is re-derived from black-box specifications. 126 of 131 milestones are
-specified, and 110 are already integrated (fully or in part) into the engine.
+code is re-derived from black-box specifications. 127 of 131 milestones are
+specified, and 111 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -100,7 +100,7 @@ writes each spec. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
-**Specified: 124 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░) · started 2026-11-28
+**Specified: 127 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░) · started 2026-11-28
 
 **Usable: 52 of 79 capabilities** through the UI, checked by a from-scratch user
 journey test: [docs/USABILITY.md](docs/USABILITY.md)
@@ -225,6 +225,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | IO-01 Text import and export | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: `engine` tab, CSV and merge export and import (not character sets or step options) |
 | SCR-12 / 19 Editing and spelling steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Set Selection's range, Cut, Copy, Clear and Paste on the selection (`editsteps`), Undo/Redo's action |
 | CAL-40 Custom function evaluation | ✅ v1.0 | ✅ `cal01` | ✅ custom functions on cal01's evaluator through `calc`; parse cache |
+| CAL-30 Session and account Get functions | ✅ v1.0 | ✅ `cal01`: G01–G07, G10–G12, G14, G15 | ✅ `engine`, `script`, `calc` through `cal01`'s rules: the name as typed, `[Guest]`, account types, English standard set names, sorted keywords, [Full Access] inside full-access scripts, days left (-1 without expiry), empty session id and group, PersistentID; 212 for the guest by name |
 | CAL-31 / 35 / 39 Get functions | ✅ v1.0 | ✅ `cal01` | 🟡 partial: `calc` through `cal01` with the machine's values (clock, folders, system); not SystemStorageAvailable or the cache file, FileName/Path/Size only in scripts and the Data Viewer |
 | LAY-02 Layout objects | ✅ v1.5 | ✅ `fmstore` | — |
 

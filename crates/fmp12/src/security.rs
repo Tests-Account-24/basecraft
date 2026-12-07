@@ -689,7 +689,11 @@ impl Security {
         if a.must_change || self.expired(a) {
             return Err(LoginError::MustChange);
         }
-        Ok(self.session(a))
+        // CAL-30 §2.1: `Get ( AccountName )` is the name as typed.
+        Ok(Session {
+            name: name.to_string(),
+            ..self.session(a)
+        })
     }
 
     /// Logs in as [Guest] (when it is active).
@@ -779,7 +783,17 @@ impl Security {
     /// now (an account made inactive keeps its session, as in FileMaker).
     /// `None` when the account is gone.
     pub fn resume(&self, s: &Session) -> Option<Session> {
-        Some(self.session(self.account(s.account)?))
+        let a = self.account(s.account)?;
+        // The name as typed stays, unless the account was renamed.
+        let name = if s.name.to_lowercase() == a.name.to_lowercase() {
+            s.name.clone()
+        } else {
+            a.name.clone()
+        };
+        Some(Session {
+            name,
+            ..self.session(a)
+        })
     }
 
     pub fn set_named(&self, name: &str) -> Option<&PrivilegeSet> {

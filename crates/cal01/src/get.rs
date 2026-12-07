@@ -1,6 +1,7 @@
 //! CAL-33, CAL-34 and CAL-36 v1.0, SCR-11 §2.7, SCR-16, CAL-31, CAL-35, CAL-39 and
-//! CAL-32 v1.0: the `Get` parameters of scripts, records, layouts, windows, the
-//! file, the system, the clock and the network. Their values come from [`crate::Context::get`];
+//! CAL-32 v1.0, CAL-30 v1.0: the `Get` parameters of scripts, records, layouts,
+//! windows, the file, the system, the clock, the network, the session and the
+//! account. Their values come from [`crate::Context::get`];
 //! this table holds their result type and their value outside a script.
 
 use crate::Value;
@@ -148,13 +149,72 @@ const PARAMS: &[(&str, bool, &str)] = &[
     ("NetworkType", false, ""),
     // CAL-38 §2.2: the host's addresses, filtered by [`system_ip_address`].
     ("SystemIPAddress", false, ""),
-    // SEC-02 §2.1, §2.3: the session account, from the host; the standard
-    // sets' names in English even in the French application (text).
+    // CAL-30 §2.1: the session and the account, from the host (the rules
+    // are [`privilege_set_get_name`], [`extended_privileges_get`],
+    // [`password_days_remaining`], [`account_type`], [`persistent_id`]).
+    // A local file has no group and no session identifier.
     ("AccountName", false, ""),
+    ("AccountType", false, ""),
+    ("AccountGroupName", false, ""),
     ("AccountPrivilegeSetName", false, ""),
     ("CurrentPrivilegeSetName", false, ""),
     ("AccountExtendedPrivileges", false, ""),
+    ("CurrentExtendedPrivileges", false, ""),
+    ("AccountPasswordDaysRemaining", true, ""),
+    ("SessionIdentifier", false, ""),
+    ("PersistentID", false, ""),
+    ("UserName", false, ""),
+    ("SystemLocaleElements", false, ""),
+    ("UseSystemFormatsState", true, "1"),
 ];
+
+/// CAL-30 §2.6: `Get ( AccountName )` of the guest account.
+pub const GUEST_ACCOUNT_NAME: &str = "[Guest]";
+
+/// CAL-30 §2.2: a privilege set's name for `Get`: the English name of the
+/// three standard sets (1 [Full Access], 2 [Data Entry Only], 3 [Read-Only
+/// Access]), whatever the application language; else `name` as written.
+pub fn privilege_set_get_name(id: u32, name: &str) -> String {
+    match id {
+        1 => "[Full Access]",
+        2 => "[Data Entry Only]",
+        3 => "[Read-Only Access]",
+        _ => name,
+    }
+    .to_string()
+}
+
+/// CAL-30 §2.3: the enabled extended privileges' keywords, in alphabetical
+/// order, one per line (¶).
+pub fn extended_privileges_get<S: AsRef<str>>(keywords: &[S]) -> String {
+    let mut k: Vec<&str> = keywords.iter().map(AsRef::as_ref).collect();
+    k.sort_unstable();
+    k.join("\r")
+}
+
+/// CAL-30 §2.1: `Get ( AccountType )`.
+pub fn account_type(guest: bool) -> &'static str {
+    if guest { "Guest" } else { "FileMaker File" }
+}
+
+/// CAL-30 §2.4: `-1` when the set has no password expiry (`period_days`
+/// 0); else the period minus the whole days (24 h) since the password was
+/// set: set less than 24 h ago gives the period. 🔸 Rounding, and the
+/// value at 0 and after expiry (here it goes on below 0), are not
+/// specified.
+pub fn password_days_remaining(period_days: u32, elapsed_secs: i64) -> i64 {
+    if period_days == 0 {
+        return -1;
+    }
+    i64::from(period_days) - elapsed_secs.max(0) / 86_400
+}
+
+/// CAL-30 §2.5: `Get ( PersistentID )`, 32 upper-case hexadecimal digits
+/// of the host's 16-byte identifier of the installation or user (🔸 how it
+/// is made is the host's).
+pub fn persistent_id(id: &[u8; 16]) -> String {
+    id.iter().map(|b| format!("{b:02X}")).collect()
+}
 
 /// The `Get` parameters of [`PARAMS`], for the parser.
 pub(crate) fn names() -> impl Iterator<Item = &'static str> {

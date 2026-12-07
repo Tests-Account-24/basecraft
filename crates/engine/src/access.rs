@@ -349,31 +349,61 @@ impl Database {
         (!self.can(Action::Edit, table, Some(record))).then_some(RECORD_DENIED)
     }
 
-    /// `Get` flags of the logged-in account.
+    /// CAL-30 `Get` values of the logged-in account, by cal01's rules:
+    /// the name as typed (`[Guest]` for the guest), its type, its set's
+    /// name (English for the standard sets) and sorted keywords, the days
+    /// left on its password. A full-access script's Current… values are
+    /// the script's (`script`'s environment); AccountGroupName and
+    /// SessionIdentifier are cal01's (empty for a local file).
     pub(crate) fn account_flag(&self, flag: &str) -> Option<Value> {
         let s = self.access.session.as_ref()?;
-        let f = flag.to_ascii_lowercase();
-        Some(match f.as_str() {
+        let guest = s.account_id() == fmstore::accounts::GUEST;
+        let set = s.privileges();
+        Some(match flag.to_ascii_lowercase().as_str() {
+            "accountname" if guest => Value::text(cal01::GUEST_ACCOUNT_NAME),
             "accountname" => Value::text(s.account_name()),
-            // FileMaker gives the built-in sets' English names, whatever
-            // the file's language ("[Data Entry Only]" in a French file).
+            "accounttype" => Value::text(cal01::account_type(guest)),
             "accountprivilegesetname" | "currentprivilegesetname" => {
-                Value::text(match s.privileges().id {
-                    1 => "[Full Access]".to_string(),
-                    2 => "[Data Entry Only]".to_string(),
-                    3 => "[Read-Only Access]".to_string(),
-                    _ => s.privileges().name.clone(),
-                })
+                Value::text(cal01::privilege_set_get_name(set.id, &set.name))
             }
             "accountextendedprivileges" | "currentextendedprivileges" | "extendedprivileges" => {
-                Value::text(s.extended().join("\r"))
+                Value::text(cal01::extended_privileges_get(s.extended()))
             }
-            "accounttype" => Value::text("FileMaker"),
-            // Groups are external (server) accounts only.
-            "accountgroupname" => Value::text(""),
+            "accountpassworddaysremaining" => {
+                let elapsed = self
+                    .access
+                    .security
+                    .as_ref()
+                    .and_then(|sec| sec.account(s.account_id()))
+                    .map_or(0, |a| {
+                        stamp_secs(&security::Stamp::now(0)) - stamp_secs(&a.stamp)
+                    });
+                Value::int(cal01::password_days_remaining(
+                    u32::from(set.expire_days),
+                    elapsed,
+                ))
+            }
             _ => return None,
         })
     }
+
+    /// CAL-30 §2.3, inside a full-access script: [Full Access]'s keywords.
+    pub fn full_access_extended(&self) -> String {
+        let k: Vec<&str> = self.access.security.as_ref().map_or(vec![], |sec| {
+            sec.extended
+                .iter()
+                .filter(|e| e.sets.contains(&1))
+                .map(|e| e.keyword.as_str())
+                .collect()
+        });
+        cal01::extended_privileges_get(&k)
+    }
+}
+
+/// A password-set time as seconds (UTC, CAL-15 day serials).
+fn stamp_secs(s: &security::Stamp) -> i64 {
+    let day = cal15::cal::serial(i64::from(s.year), i64::from(s.month), i64::from(s.day));
+    day * 86_400 + i64::from(s.seconds)
 }
 
 #[cfg(test)]
@@ -491,6 +521,61 @@ mod tests {
             ro.eval_source("Get ( AccountPrivilegeSetName )", t, 0, None)
                 .to_text(),
             "[Read-Only Access]"
+        );
+    }
+
+    /// CAL-30 §3 through the engine: G01–G04, G10–G12, G16, G17.
+    #[test]
+    fn cal30_session_gets() {
+        let f = protected();
+        let row = "Get ( AccountName ) & \"|\" & Get ( AccountType ) & \"|\" & Get ( AccountPrivilegeSetName ) & \"|\" & Get ( CurrentPrivilegeSetName ) & \"|\" & Get ( AccountExtendedPrivileges ) & \"|\" & Get ( AccountPasswordDaysRemaining ) & \"|\" & Get ( AccountGroupName ) & Get ( SessionIdentifier )";
+        let t = |db: &mut Database| {
+            let t = db.tables[0].id;
+            db.eval_source(row, t, 0, None).to_text()
+        };
+        let mut admin = Database::load_as(&f, "ADMIN", "test123").unwrap();
+        let mut ro = Database::load_as(&f, "ro", "test123").unwrap();
+        let mut clerk = Database::load_as(&f, "Clerk", "test123").unwrap();
+        // The keywords of each set as the file has them, sorted (§2.3).
+        let kw = |db: &Database| cal01::extended_privileges_get(db.session().unwrap().extended());
+        let (ka, kr, kc) = (kw(&admin), kw(&ro), kw(&clerk));
+        assert_eq!(
+            t(&mut admin),
+            format!("ADMIN|FileMaker File|[Full Access]|[Full Access]|{ka}|-1|")
+        );
+        assert_eq!(
+            t(&mut ro),
+            format!("ro|FileMaker File|[Read-Only Access]|[Read-Only Access]|{kr}|-1|")
+        );
+        assert_eq!(
+            t(&mut clerk),
+            format!("Clerk|FileMaker File|Clerks|Clerks|{kc}|-1|")
+        );
+        let mut sorted: Vec<&str> = kr.split('\r').collect();
+        sorted.sort_unstable();
+        assert_eq!(sorted.join("\r"), kr);
+        // G12: 32 upper-case hexadecimal digits.
+        let tid = admin.tables[0].id;
+        let id = admin
+            .eval_source("Get ( PersistentID )", tid, 0, None)
+            .to_text();
+        assert!(id.len() == 32 && id.chars().all(|c| matches!(c, '0'..='9' | 'A'..='F')));
+        // G16, G17: the guest is not reached by name.
+        for n in ["[Guest]", "[Invité]"] {
+            assert_eq!(admin.relogin(n, ""), Err(NO_ACCOUNT), "{n}");
+            assert_eq!(admin.enable_account(n, true), Err(NO_ACCOUNT), "{n}");
+        }
+        // G04: the guest.
+        let s = Security::load(&f).unwrap();
+        let session = s.login("Admin", "test123").unwrap();
+        let mut new = s.clone();
+        new.accounts[0].active = true;
+        let g = fmp12::File::from_bytes(security::save(&f, &session, &new).unwrap()).unwrap();
+        let mut guest = Database::load_as_guest(&g).unwrap();
+        let kg = kw(&guest);
+        assert_eq!(
+            t(&mut guest),
+            format!("[Guest]|Guest|[Read-Only Access]|[Read-Only Access]|{kg}|-1|")
         );
     }
 }

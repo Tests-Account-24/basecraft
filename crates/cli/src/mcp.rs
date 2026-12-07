@@ -1202,7 +1202,8 @@ mod tests {
             "evaluate",
             json!({"table": "Notes", "calculation": "Get ( AccountName ) & \"|\" & Get ( AccountPrivilegeSetName )"}),
         );
-        assert!(who.contains("reader|Readers"), "{who}");
+        // CAL-30 §2.1: the name as typed at login.
+        assert!(who.contains("READER|Readers"), "{who}");
 
         // Admin lists both and may delete the reader.
         ok(

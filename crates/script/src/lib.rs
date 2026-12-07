@@ -919,6 +919,9 @@ pub struct Engine {
     /// Set Revert Transaction on Error: on at the start of every script,
     /// the caller's again when it returns (REC-07 §2.4, X12).
     revert_on_error: bool,
+    /// The scripts run with full access privileges (SCR-01 `F1`): inside
+    /// one, CurrentPrivilegeSetName is [Full Access] (CAL-30 §2.3).
+    pub full_access: std::collections::BTreeSet<u32>,
     /// Revert Transaction's custom error message (`Get ( LastErrorDetail )`).
     error_detail: String,
     /// Insert Text is running in a block that skips data entry validation:
@@ -1128,6 +1131,7 @@ impl Engine {
             error_detail: String::new(),
             entry_skip: false,
             step_detail: String::new(),
+            full_access: Default::default(),
             more: Default::default(),
             fetch: Default::default(),
             host_open: false,
@@ -1183,7 +1187,16 @@ impl Engine {
 
     /// The scripts of a file.
     pub fn load(file: &fmp12::File) -> Result<Engine, fmp12::Error> {
-        Ok(Engine::new(fmp12::scripts::scripts(file)?))
+        let mut e = Engine::new(fmp12::scripts::scripts(file)?);
+        e.full_access = fmstore::scripts::read_scripts(file.bytes())
+            .map(|m| {
+                m.into_iter()
+                    .filter(|(_, s)| s.full_access())
+                    .map(|(id, _)| id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(e)
     }
 
     /// Starts script `id` with an optional parameter; [`Run::resume`] runs it.
@@ -1600,6 +1613,18 @@ impl Engine {
             frame.result.clone().unwrap_or_else(Value::empty),
         );
         flags.insert("scriptname", Value::text(&*frame.name));
+        // CAL-30 §2.3: a full-access script runs with [Full Access] (🔸 the
+        // scripts it calls: their own setting).
+        if self.full_access.contains(&frame.script) {
+            flags.insert(
+                "currentprivilegesetname",
+                Value::text(cal01::privilege_set_get_name(1, "")),
+            );
+            flags.insert(
+                "currentextendedprivileges",
+                Value::text(db.full_access_extended()),
+            );
+        }
         flags.insert("lasterror", num(usize::from(self.session.last_error)));
         flags.insert("lasterrorlocation", Value::text(&self.last_error_location));
         flags.insert("lasterrordetail", Value::text(&self.error_detail));
