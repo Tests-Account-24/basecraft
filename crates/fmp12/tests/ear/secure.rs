@@ -5,7 +5,7 @@
 //! storage to secure storage: `ear/`), then `--removeEncryption` (`plain/`).
 #![allow(clippy::unwrap_used)]
 
-use fmp12::containers::{Storage, read, secure_files};
+use fmp12::containers::{Storage, read};
 use fmstore::containers::md5;
 
 const FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/secure/");
@@ -22,10 +22,7 @@ fn hex(b: &[u8]) -> String {
 }
 
 fn check(dir: &str, file: fmp12::File) {
-    let found = secure_files(std::path::Path::new(&format!(
-        "{FIX}{dir}/Files/sec/Secure"
-    )));
-    assert_eq!(found.len(), 3);
+    let base = format!("{FIX}{dir}/Files/sec/");
     let stores = read(&file, 129).unwrap();
     // Key 4 of each store entry (the dedup MD5).
     let mut key4 = std::collections::BTreeMap::new();
@@ -43,28 +40,25 @@ fn check(dir: &str, file: fmp12::File) {
     .unwrap();
     let mut names = Vec::new();
     for (id, s) in &stores {
+        // The file at the path from key 4 as stored (SEC-04 §2.3).
+        let rel = s.secure_path().unwrap();
+        let raw = std::fs::read(format!("{base}{rel}")).unwrap();
+        assert_eq!(md5(&raw), s.external().unwrap().md5);
         let mut with = s.clone();
-        with.external_data = s
-            .external()
-            .and_then(|x| s.decrypt_secure(&std::fs::read(&found[&x.md5]).ok()?));
+        with.external_data = s.decrypt_secure(&raw);
         // As for open storage, computed as if embedded (`ENCR` left out).
         assert_eq!(with.hash().to_vec(), key4[id]);
         let x = s.external().unwrap();
         assert!(matches!(x.storage, Storage::Secure { .. }));
         assert_eq!(x.file, "_129");
-        let raw = std::fs::read(&found[&x.md5]).unwrap();
         let data = s.decrypt_secure(&raw).unwrap();
         let (name, size, want) = FILES.iter().find(|f| f.0 == s.name).unwrap();
         assert_eq!((data.len() as u64, x.size), (*size, *size));
         assert_eq!(hex(&md5(&data)), *want);
         // PKCS #7: the file is the content padded to the next block.
         assert_eq!(raw.len(), (data.len() / 16 + 1) * 16);
-        // The folder FileMaker chose, and the very bytes it wrote.
-        let rel = found[&x.md5]
-            .strip_prefix(format!("{FIX}{dir}/Files/sec/"))
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
+        // The same folder from the content, and the very bytes FileMaker
+        // wrote.
         assert_eq!(with.secure_path().unwrap(), rel);
         assert_eq!(with.encrypt_secure().unwrap(), raw);
         names.push(name.to_string());

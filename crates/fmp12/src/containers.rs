@@ -21,13 +21,12 @@
 //! it ([`Storage`]): the store then keeps a reference (`REMO` and the data
 //! stream, [`External`]) and the file lies at
 //! `<database folder>/<base directory>/<REMO folder>/<file name>`. Secure
-//! storage encrypts the files ([`Stored::decrypt_secure`], [`Stored::new_secure`]).
+//! storage (SEC-04) encrypts the files: `fmstore::containers`
+//! ([`Stored::decrypt_secure`], [`Stored::new_secure`]).
 
 use std::collections::BTreeMap;
 
-use fmstore::containers::{
-    self as rec08, FILE, FNAM, REMO, encode_fnam, encode_remote, md5, swap_case,
-};
+use fmstore::containers::{self as rec08, FILE, FNAM, REMO, encode_fnam, md5};
 
 use crate::{Chunk, Error, File, path_int};
 
@@ -35,39 +34,14 @@ use crate::{Chunk, Error, File, path_int};
 /// (`FORK`: 8 bytes next to pictures pasted on layouts, not decoded.)
 const META: [&[u8; 4]; 6] = [b"FNAM", b"SIZE", b"DPI_", b"REMO", b"ENCR", b"FORK"];
 
-/// The IV of every secure-storage file (`080597FM`, 4 bytes, `aedr`).
-const SECURE_IV: [u8; 16] = *b"080597FM\x49\xa6\xf2\x44aedr";
-
-/// The files of secure storage under `dir` (a base directory's `Secure`
-/// folder), by the MD5 of their bytes: the store's data stream holds that
-/// MD5 (a file's own folder needs its content: [`Stored::secure_path`]).
-pub fn secure_files(dir: &std::path::Path) -> BTreeMap<[u8; 16], std::path::PathBuf> {
-    let mut out = BTreeMap::new();
-    let mut todo = vec![dir.to_path_buf()];
-    while let Some(d) = todo.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else {
-            continue;
-        };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                todo.push(p);
-            } else if let Ok(b) = std::fs::read(&p) {
-                out.insert(md5(&b), p);
-            }
-        }
-    }
-    out
-}
-
 /// The external storage of `file` (base directory `base`) as text, one
 /// line per container kept outside: table, store id, name, `REMO` flags,
-/// the path of its file under `base` (as found: secure files by their MD5)
-/// and the MD5 of its content, decrypted (`missing` when not found). Keys
-/// are left out: they are random. Compares FMDeveloperTool's encrypted
-/// copies with BaseCraft's (`examples/storedump.rs`, tests).
+/// the path of its file under `base` (secure files at
+/// [`Stored::secure_path`]) and the MD5 of its content, decrypted
+/// (`missing` when not found). Keys are left out: they are random.
+/// Compares FMDeveloperTool's encrypted copies with BaseCraft's
+/// (`examples/storedump.rs`, tests).
 pub fn describe_external(file: &File, base: &std::path::Path) -> Result<Vec<String>, Error> {
-    let secure = secure_files(&base.join("Secure"));
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
     let mut out = Vec::new();
     for t in crate::schema::tables(file)? {
@@ -82,7 +56,7 @@ pub fn describe_external(file: &File, base: &std::path::Path) -> Result<Vec<Stri
             let (path, data) = match x.path() {
                 Some(p) => (Some(base.join(&p)), std::fs::read(base.join(&p)).ok()),
                 None => {
-                    let p = secure.get(&x.md5).cloned();
+                    let p = s.secure_path().map(|p| base.join(p));
                     let d = p.as_ref().and_then(|p| std::fs::read(p).ok());
                     (p, d.and_then(|b| s.decrypt_secure(&b)))
                 }
@@ -149,6 +123,9 @@ pub struct Stored {
     /// The file of a container stored outside the database, once read
     /// from its folder (or given when it was inserted).
     pub external_data: Option<Vec<u8>>,
+    /// Key 4 as read from the file (REC-08 §2.3): names a secure file's
+    /// folder (SEC-04 §2.3) before its content is known.
+    pub uid: Option<[u8; 16]>,
 }
 
 impl Stored {
@@ -198,15 +175,16 @@ impl Stored {
             streams,
             uses: 0,
             external_data: external.map(|_| data),
+            uid: None,
         }
     }
 
-    /// A new container of a field with secure external storage, as
-    /// FileMaker Server 26 writes it (FORMAT.md §13): `REMO` = the flags
-    /// (1, 2 in a file with encryption at rest, + 8 with fewer folders)
-    /// and 7 zero bytes; `ENCR` = a fresh random 32-byte key; the data
-    /// stream = u64 LE size, the MD5 of the encrypted file, `_<table>` and
-    /// `00`. `None` without a random source.
+    /// A new container of a field with secure external storage (SEC-04
+    /// §2.6, `fmstore::containers::make_secure`): `REMO` = the flags (1,
+    /// 2 in a file with encryption at rest, + 8 with fewer folders) and 7
+    /// zero bytes; `ENCR` = a fresh random 32-byte key; the data stream =
+    /// u64 LE size, the MD5 of the encrypted file, `_<table>` and `00`.
+    /// `None` without a random source.
     pub fn new_secure(
         name: &str,
         table: u32,
@@ -224,77 +202,49 @@ impl Stored {
     /// `--removeEncryption` to secure storage (2 → 1). The other streams
     /// stay; the file then lies at a new [`Stored::secure_path`].
     pub fn into_secure(mut self, table: u32, fewer_folders: bool, at_rest: bool) -> Option<Stored> {
-        let size = self.external_data.as_ref()?.len() as u64;
+        use rec08::{FEWER_FOLDERS, SECURE, SECURE_AT_REST};
+        let data = self.external_data.clone()?;
         // 10 (fewer folders, encryption at rest) seen in --enableEncryption output.
-        let flags = if at_rest { 2 } else { 1 } | if fewer_folders { 8 } else { 0 };
-        let mut remo = vec![0; 8];
-        remo[0] = flags;
-        self.streams.insert(*b"REMO", remo);
-        let mut key = vec![0; 32];
-        crate::ear::random(&mut key).ok()?;
-        self.streams.insert(*b"ENCR", key);
-        let encrypted = self.encrypt_secure()?;
+        let flags = if at_rest { SECURE_AT_REST } else { SECURE }
+            | if fewer_folders { FEWER_FOLDERS } else { 0 };
+        // Back to the embedded form, then SEC-04's streams.
         let tag = self.tag()?;
-        let d = encode_remote(size, md5(&encrypted), &format!("_{table}"));
-        self.streams.insert(tag, d);
+        self.streams.remove(&tag);
+        self.streams.remove(&rec08::ENCR);
+        let embedded = match self.streams.remove(&REMO) {
+            Some(_) => rec08::swap_case(tag),
+            None => tag,
+        };
+        self.streams.insert(embedded, data.clone());
+        rec08::make_secure(
+            &mut self.streams,
+            &data,
+            flags,
+            &rec08::secure_suffix(table),
+        )?;
+        self.uid = None;
         Some(self)
     }
 
-    /// The file of a secure-storage container as it lies on disk: its
-    /// content in AES-CBC with PKCS #7 padding under the `ENCR` key, the
-    /// inverse of [`Stored::decrypt_secure`].
+    /// The file of a secure-storage container as it lies on disk
+    /// (`fmstore::containers::encrypt_secure`), the inverse of
+    /// [`Stored::decrypt_secure`].
     pub fn encrypt_secure(&self) -> Option<Vec<u8>> {
-        use aes::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
-        let data = self.external_data.as_deref()?;
-        let key = self.streams.get(b"ENCR")?;
-        let mut buf = data.to_vec();
-        buf.resize(data.len() / 16 * 16 + 16, 0);
-        let n = match *self.streams.get(b"REMO")?.first()? & 3 {
-            1 => cbc::Encryptor::<aes::Aes128>::new_from_slices(key.get(..16)?, &SECURE_IV)
-                .ok()?
-                .encrypt_padded::<Pkcs7>(&mut buf, data.len())
-                .ok()?
-                .len(),
-            2 => cbc::Encryptor::<aes::Aes256>::new_from_slices(key.get(..32)?, &SECURE_IV)
-                .ok()?
-                .encrypt_padded::<Pkcs7>(&mut buf, data.len())
-                .ok()?
-                .len(),
-            _ => return None,
-        };
-        buf.truncate(n);
-        Some(buf)
+        let s = rec08::secure_streams(&self.streams)?;
+        rec08::encrypt_secure(&s.key, self.external_data.as_deref()?)
     }
 
     /// Path of a secure-storage file under the base directory
-    /// (FORMAT.md §13): the 32 hex digits of MD5(key 4, the embedded data
-    /// tag in UTF-16BE) as `Secure/52/97/ABAB0061/B4723A60/0D3C544B/
-    /// E855_<table>`, or with fewer folders `Secure/5/<digits 1–28>/
-    /// <digits 28–31>_<table>`. Needs the file's content (key 4).
+    /// (`fmstore::containers::secure_path`, SEC-04 §2.3): from key 4 as
+    /// read from the file, else as computed from the content.
     pub fn secure_path(&self) -> Option<String> {
-        let x = self.external()?;
-        let Storage::Secure { fewer_folders } = x.storage else {
-            return None;
+        let s = rec08::secure_streams(&self.streams)?;
+        let uid = match (&self.external_data, self.uid) {
+            (Some(_), _) => self.hash(),
+            (None, Some(uid)) => uid,
+            (None, None) => return None,
         };
-        self.external_data.as_ref()?;
-        let mut h = self.hash().to_vec();
-        for c in swap_case(self.tag()?) {
-            h.extend([0, c]);
-        }
-        let id: String = md5(&h).iter().map(|b| format!("{b:02X}")).collect();
-        let dir = if fewer_folders {
-            format!("{}/{}", &id[..1], &id[1..29])
-        } else {
-            format!(
-                "{}/{}/{}/{}/{}",
-                &id[..2],
-                &id[2..4],
-                &id[4..12],
-                &id[12..20],
-                &id[20..28]
-            )
-        };
-        Some(format!("Secure/{dir}/{}{}", &id[28..], x.file))
+        Some(s.path(&uid))
     }
 
     /// Where the file lies when it is stored outside the database: the
@@ -305,8 +255,8 @@ impl Stored {
         let remo = self.streams.get(&REMO)?;
         let flags = *remo.first()?;
         // 1: secure, 2: secure in a file with encryption at rest.
-        let (storage, dir) = if flags & 3 != 0 {
-            let fewer_folders = flags & 8 != 0;
+        let (storage, dir) = if flags & (rec08::SECURE | rec08::SECURE_AT_REST) != 0 {
+            let fewer_folders = flags & rec08::FEWER_FOLDERS != 0;
             (Storage::Secure { fewer_folders }, String::new())
         } else {
             (Storage::Open, rec08::parse_remo(remo)?)
@@ -322,30 +272,11 @@ impl Stored {
     }
 
     /// The file of a container in secure storage, from its encrypted bytes
-    /// (FORMAT.md §13): AES-CBC with PKCS #7 padding and FileMaker's fixed
-    /// IV, the key in the `ENCR` stream: its first 16 bytes (AES-128,
-    /// `REMO` flag 1) or all 32 (AES-256, flag 2: files with encryption at
-    /// rest, whose store is itself encrypted). `None` for another store or
-    /// bytes that do not decrypt.
+    /// (`fmstore::containers::decrypt_secure`, SEC-04 §2.4): the plain size
+    /// stated in the store. `None` for another store.
     pub fn decrypt_secure(&self, file: &[u8]) -> Option<Vec<u8>> {
-        use aes::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
-        let key = self.streams.get(b"ENCR")?;
-        let mut buf = file.to_vec();
-        let n = match *self.streams.get(b"REMO")?.first()? & 3 {
-            1 => cbc::Decryptor::<aes::Aes128>::new_from_slices(key.get(..16)?, &SECURE_IV)
-                .ok()?
-                .decrypt_padded::<Pkcs7>(&mut buf)
-                .ok()?
-                .len(),
-            2 => cbc::Decryptor::<aes::Aes256>::new_from_slices(key.get(..32)?, &SECURE_IV)
-                .ok()?
-                .decrypt_padded::<Pkcs7>(&mut buf)
-                .ok()?
-                .len(),
-            _ => return None,
-        };
-        buf.truncate(n);
-        Some(buf)
+        let s = rec08::secure_streams(&self.streams)?;
+        rec08::decrypt_secure(&s.key, file, s.size)
     }
 
     /// Tag of the content stream (`PNGf`, `JPEG`, `FILE`…).
@@ -420,6 +351,9 @@ fn read_store(file: &File, table: Option<u32>) -> Result<BTreeMap<u32, Stored>, 
         match (rest, c) {
             ([], Chunk::Kv { key: 18, data }) if data.len() == 4 => {
                 s.uses = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+            }
+            ([], Chunk::Kv { key: 4, data }) => {
+                s.uid = <[u8; 16]>::try_from(*data).ok();
             }
             ([], Chunk::KvLong { key, data }) => {
                 if let Ok(tag) = <[u8; 4]>::try_from(*key) {
@@ -677,6 +611,7 @@ impl Stored {
             streams,
             uses: 0,
             external_data: None,
+            uid: None,
         }
     }
 }

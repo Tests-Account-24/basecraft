@@ -2555,7 +2555,11 @@ their calculations; FileMaker's Evaluate of 15 expressions, the stored
 calculation field (`120/5/Hello/100/49/Admin/Hello`) and one depending
 on a field (`25/120`) give BaseCraft's results.
 
-## 17. Encryption at rest (`fmp12::ear`) ✅
+## 17. Encryption at rest (`fmstore::ear`, SEC-03) ✅
+
+Now implemented from the clean-room spec SEC-03 in `fmstore::ear` (secure
+container storage: SEC-04, `fmstore::containers`); the notes below are the
+earlier findings.
 
 A file protected with FileMaker's Encryption at Rest says `HBAMe` at
 offset 15. Established for interoperability (EU directive 2009/24, art. 6)

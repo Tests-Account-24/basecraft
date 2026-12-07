@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Clean-room .fmp12 storage layer (STO-01: file header, STO-02: pages and chains, STO-03a: page data stream, STO-03b: index and lookup, STO-03c: layout rules and in-place changes, STO-04: value encodings; SCH-01: tables; SCH-02: fields; SCH-03: field options; REC-01: records; REC-03a: text indexes; REC-03b: index upkeep; REC-04: number, date and time index keys; REC-03c via fmcollate; SCH-04: occurrences and relationships; SCH-06: value lists; SCH-07: custom functions; REC-06: serial numbers; REC-07: transactions and record locks; REC-08: containers)"
+description = "Clean-room .fmp12 storage layer (STO-01: file header, STO-02: pages and chains, STO-03a: page data stream, STO-03b: index and lookup, STO-03c: layout rules and in-place changes, STO-04: value encodings; SCH-01: tables; SCH-02: fields; SCH-03: field options; REC-01: records; REC-03a: text indexes; REC-03b: index upkeep; REC-04: number, date and time index keys; REC-03c via fmcollate; SCH-04: occurrences and relationships; SCH-06: value lists; SCH-07: custom functions; REC-06: serial numbers; REC-07: transactions and record locks; REC-08: containers; SEC-03: encryption at rest; SEC-04: secure container storage)"
 
 [dependencies]
 cal01 = { path = "../cal01" }
@@ -13,6 +13,15 @@ cal15 = { path = "../cal15" }
 fmcollate = { path = "../collate" }
 fmfind = { path = "../find" }
 fmlocale = { path = "../locale" }
+# SEC-03 / SEC-04: AES-CBC, HMAC-SHA256, PBKDF2-HMAC-SHA1, random salts,
+# IVs and keys (crates already in the workspace).
+aes = "0.9.4"
+cbc = "0.2.1"
+hmac = "0.13.0"
+sha1 = "0.11.0"
+sha2 = "0.11.2"
+pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
+getrandom = { version = "0.4.3", features = ["wasm_js"] }
 
 [lints]
 workspace = true

@@ -9,7 +9,6 @@ pub mod chunk;
 pub mod collate;
 pub mod containers;
 pub mod custom_functions;
-pub mod ear;
 pub mod formats;
 pub mod graph;
 pub mod layouts;
@@ -26,6 +25,10 @@ pub mod valuelists;
 pub mod write;
 
 pub use chunk::{Chunk, path_int};
+/// SEC-03, encryption at rest: `fmstore::ear`. Passphrases go through
+/// [`security::nfd`] first ([`File::from_encrypted_bytes`],
+/// [`new_encryption`]).
+pub use fmstore::ear;
 
 pub const SECTOR: usize = 4096;
 /// Most byte strings are obfuscated by XOR with this mask.
@@ -129,6 +132,37 @@ impl From<fmstore::records::RecordError> for Error {
     }
 }
 
+impl From<ear::EarError> for Error {
+    fn from(e: ear::EarError) -> Self {
+        use ear::EarError as E;
+        match e {
+            E::WrongPassphrase => Error::EncryptionPassword,
+            E::NotEncrypted => Error::NotFmp12,
+            E::Damaged { page } => Error::Sector {
+                id: page,
+                source: Box::new(Error::Security(
+                    "damaged encrypted page (integrity check failed)".into(),
+                )),
+            },
+            e => Error::Security(e.to_string()),
+        }
+    }
+}
+
+/// A new encryption (SEC-03 §2.6) for `password` in full NFD
+/// ([`security::nfd`]), with its hint and shared ID.
+pub fn new_encryption(
+    password: &str,
+    hint: &str,
+    shared_id: &str,
+) -> Result<ear::Encryption, Error> {
+    Ok(ear::Encryption::new(
+        &security::nfd(password),
+        hint,
+        shared_id,
+    )?)
+}
+
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
         Error::Io(e)
@@ -180,8 +214,9 @@ impl File {
         if !ear::is_encrypted(&bytes) {
             return Self::from_bytes(bytes);
         }
-        let mut f = Self::from_bytes(ear::decrypt(&bytes, password)?)?;
-        f.encryption = Some(ear::Encryption::of(&bytes, password));
+        let enc = ear::Encryption::open(&bytes, &security::nfd(password))?;
+        let mut f = Self::from_bytes(ear::decrypt(&bytes, &enc)?)?;
+        f.encryption = Some(enc);
         Ok(f)
     }
 
@@ -257,7 +292,7 @@ impl File {
     /// encrypted again when this file was ([`ear::encrypt`]), else as is.
     pub fn to_disk(&self, plain: Vec<u8>) -> Result<Vec<u8>, Error> {
         match &self.encryption {
-            Some(e) => ear::encrypt(&plain, e),
+            Some(e) => Ok(ear::encrypt(&plain, e)?),
             None => Ok(plain),
         }
     }

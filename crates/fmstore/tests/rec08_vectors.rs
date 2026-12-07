@@ -5,6 +5,14 @@
 
 mod common;
 
+// SEC-03 (encryption at rest) and SEC-04 (secure container storage) in
+// this test binary: one more test target makes Windows' `cargo fmt --all`
+// command line too long in a worktree.
+#[path = "sec/sec03.rs"]
+mod sec03;
+#[path = "sec/sec04.rs"]
+mod sec04;
+
 use std::collections::BTreeMap;
 
 use common::Tally;
