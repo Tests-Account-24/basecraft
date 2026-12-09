@@ -378,7 +378,7 @@ pub(crate) struct Dialog {
 }
 
 /// An edit of the working copy, for OK to make on the whole file.
-type Replay = Box<dyn Fn(&mut Editor) -> Result<(), EditError>>;
+type Replay = Box<dyn Fn(Editor) -> Result<Editor, EditError>>;
 
 /// The working copy of `file`: the same file without the records of its
 /// tables (`[T].[5]`) nor their indexes' entries (`[T].[1].[F].…`), which
@@ -724,7 +724,10 @@ impl Dialog {
         match r {
             Ok(v) => {
                 self.changed = true;
-                self.log.push(Box::new(move |ed| edit(ed).map(drop)));
+                self.log.push(Box::new(move |mut ed| {
+                    edit(&mut ed)?;
+                    Ok(ed)
+                }));
                 Some(v)
             }
             Err(e) => {
@@ -1095,9 +1098,22 @@ impl Dialog {
         {
             self.ask = Some(Ask::DeleteTable(t));
         }
-        // ponytail: Copier, Coller and Importer... are not built: greyed
-        wpf::button(ui, b(447.0, 435.0), l("Copier", "Copy"), false, false);
-        wpf::button(ui, b(528.0, 435.0), l("Coller", "Paste"), false, false);
+        if wpf::button(
+            ui,
+            b(447.0, 435.0),
+            l("Copier", "Copy"),
+            sel.is_some(),
+            false,
+        )
+        .clicked()
+            && let Some(t) = sel
+        {
+            self.copy(ui.ctx(), fmstore::clipboard::Selection::Tables(&[t]));
+        }
+        if wpf::button(ui, b(528.0, 435.0), l("Coller", "Paste"), true, false).clicked() {
+            self.paste(fmstore::clipboard::Target::File);
+        }
+        // ponytail: Importer... is not built: greyed.
         wpf::button(
             ui,
             b(609.0, 435.0),
@@ -1338,7 +1354,7 @@ impl Dialog {
         {
             self.open_options(Some(f), spec);
         }
-        // ponytail: Avancées..., Copier and Coller are not built: greyed.
+        // ponytail: Avancées... is not built: greyed.
         wpf::button(
             ui,
             b(609.0, 397.0),
@@ -1369,8 +1385,83 @@ impl Dialog {
         {
             self.ask = Some(Ask::DeleteField(f));
         }
-        wpf::button(ui, b(526.0, 435.0), l("Copier", "Copy"), false, false);
-        wpf::button(ui, b(607.0, 435.0), l("Coller", "Paste"), false, false);
+        if wpf::button(
+            ui,
+            b(526.0, 435.0),
+            l("Copier", "Copy"),
+            sel.is_some(),
+            false,
+        )
+        .clicked()
+            && let Some(f) = sel
+        {
+            let table = self.table;
+            let ids = [f];
+            self.copy(
+                ui.ctx(),
+                fmstore::clipboard::Selection::Fields { table, ids: &ids },
+            );
+        }
+        if wpf::button(ui, b(607.0, 435.0), l("Coller", "Paste"), true, false).clicked() {
+            self.paste(fmstore::clipboard::Target::Table(self.table));
+        }
+    }
+
+    /// Copier: the selection of the working copy (edits not yet applied
+    /// included) in FileMaker's clipboard format (IO-08).
+    fn copy(&mut self, ctx: &egui::Context, sel: fmstore::clipboard::Selection<'_>) {
+        if let Err(e) = crate::fmclip::copy(Some(ctx), self.file.bytes(), sel) {
+            self.alert = Some(e);
+        }
+    }
+
+    /// Coller: the clipboard's tables or fields into the working copy,
+    /// logged for OK to paste again into the whole file. The last field
+    /// or table pasted is selected.
+    fn paste(&mut self, target: fmstore::clipboard::Target) {
+        let Some(xml) = crate::fmclip::snippet(None) else {
+            return;
+        };
+        let db = self.db.clone();
+        let paste = move |ed: Editor| -> Result<(Editor, fmstore::clipboard::Pasted), EditError> {
+            let mut bytes = ed.finish()?;
+            let out =
+                crate::fmclip::paste(&mut bytes, &xml, target, &db).map_err(EditError::Invalid)?;
+            Ok((Editor::open(&fmp12::File::from_bytes(bytes)?)?, out))
+        };
+        let r = (|| {
+            let (ed, out) = paste(Editor::open(&self.file)?)?;
+            let bytes = ed.finish()?;
+            if !self.unread.is_empty() {
+                let new = self.file.replaced(bytes.clone())?;
+                if unread_state(&self.file, &self.unread)? != unread_state(&new, &self.unread)? {
+                    return Err(EditError::Invalid(unread_message(&self.db, &self.unread)));
+                }
+            }
+            self.db.reload_schema(&mut self.file, bytes)?;
+            Ok(out)
+        })();
+        match r {
+            Ok(out) => {
+                self.changed = true;
+                self.log
+                    .push(Box::new(move |ed| paste(ed).map(|(ed, _)| ed)));
+                for (kind, id, _) in &out.created {
+                    match kind.as_str() {
+                        "Field" => self.select_field(*id),
+                        "BaseTable" => self.select_table(*id),
+                        _ => {}
+                    }
+                }
+                if !out.skipped.is_empty() {
+                    self.alert = Some(out.skipped.join(
+                        "
+",
+                    ));
+                }
+            }
+            Err(e) => self.alert = Some(message(&e, self.tab == Tab::Tables)),
+        }
     }
 
     /// Ctrl+T, N, D, I, M, R, L, S pick the type (Fields tab).
@@ -4707,12 +4798,10 @@ impl App {
         }
         // The same edits on the whole file (records and indexes included).
         let base = dlg.base.as_ref().unwrap_or(&d.file);
-        let edited = Editor::open(base)
-            .map_err(EditError::from)
-            .and_then(|mut ed| {
-                dlg.log.iter().try_for_each(|e| e(&mut ed))?;
-                Ok(ed.finish()?)
-            });
+        let edited = Editor::open(base).map_err(EditError::from).and_then(|ed| {
+            let ed = dlg.log.iter().try_fold(ed, |ed, e| e(ed))?;
+            Ok(ed.finish()?)
+        });
         let bytes = edited.map_err(|e| message(&e, false))?;
         let new = base.replaced(bytes).map_err(|e| e.to_string())?;
         if shape(&new).map_err(|e| e.to_string())? != shape(&dlg.file).map_err(|e| e.to_string())? {
@@ -5605,6 +5694,36 @@ mod tests {
         h.state_mut().open_manage_database();
         h.run_steps(2);
         assert!(shown(&h, l("0 rubrique", "0 field")));
+    }
+
+    /// Book p.150-151: Copier / Coller of a field (Rubriques) and of a
+    /// table (Tables) within the file; OK pastes them into the file too.
+    #[test]
+    fn copy_paste_fields_and_tables() {
+        let mut h = harness();
+        create(&mut h, "nf1", Ty::Number);
+        click(&mut h, l("Copier", "Copy"));
+        click(&mut h, l("Coller", "Paste"));
+        assert!(alert(&mut h).is_none(), "{:?}", alert(&mut h));
+        let n = names(&mut h);
+        assert_eq!(n.len(), 2, "{n:?}");
+        assert_eq!(selected(&mut h).as_ref(), n.last());
+        let d = dlg(&mut h);
+        assert_eq!(d.field(d.field_sel.unwrap()).map(Ty::of), Some(Ty::Number));
+        dlg(&mut h).then(Then::Tab(Tab::Tables));
+        h.run_steps(2);
+        let t = dlg(&mut h).db.tables[0].id;
+        dlg(&mut h).select_table(t);
+        h.run_steps(1);
+        click(&mut h, l("Copier", "Copy"));
+        click(&mut h, l("Coller", "Paste"));
+        assert!(alert(&mut h).is_none(), "{:?}", alert(&mut h));
+        assert_eq!(dlg(&mut h).db.tables.len(), 2);
+        click(&mut h, "OK");
+        assert!(h.state().manage_db.is_none(), "{:?}", h.state().error);
+        let db = &h.state().doc.as_ref().unwrap().db;
+        assert_eq!(db.tables.len(), 2);
+        assert!(db.tables.iter().all(|t| t.fields.len() == 2));
     }
 
     /// A file on disk: Manage Database's OK writes the schema at once.

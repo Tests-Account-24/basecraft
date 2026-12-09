@@ -457,6 +457,7 @@ struct ReplaceContents {
 enum Confirm {
     Delete,
     DeleteAll,
+    Relookup,
 }
 
 /// A file picked for import (asynchronous in the browser).
@@ -553,7 +554,12 @@ impl App {
     }
 
     /// Field of the field object that last had the focus.
-    fn focused_field(&self) -> Option<u32> {
+    pub(crate) fn focused_field(&self) -> Option<u32> {
+        self.focused_field_ref().map(|(_, f)| f)
+    }
+
+    /// The active field object's occurrence and field.
+    fn focused_field_ref(&self) -> Option<(u32, u32)> {
         let d = self.doc.as_ref()?;
         let o = d
             .layouts
@@ -561,7 +567,33 @@ impl App {
             .objects
             .iter()
             .find(|o| Some(o.id) == self.m8.focus)?;
-        Some(o.field?.1 as u32)
+        let (to, f, _) = o.field?;
+        Some(((to & 0xFFF) as u32, f as u32))
+    }
+
+    /// Records › Relookup Field Contents: asks first, then does what the
+    /// Relookup Field Contents step does on the found set.
+    pub(crate) fn ask_relookup(&mut self) {
+        if self.commit() && self.focused_field().is_some() {
+            self.m8.confirm = Some(Confirm::Relookup);
+        }
+    }
+
+    /// The step's engine path (`db.relookup`) for the active field, when
+    /// it is a field of the layout's table.
+    /// ponytail: a related field (portal) does nothing, as the step
+    /// refuses it; FileMaker's behaviour there is not checked.
+    fn relookup(&mut self) {
+        let (Some(table), Some((to, f))) = (self.table(), self.focused_field_ref()) else {
+            return;
+        };
+        let found = self.found(table).clone();
+        let Some(d) = self.doc.as_mut() else { return };
+        if d.db.table_of(to).map(|t| t.id) != Some(table) {
+            return;
+        }
+        d.db.relookup(table, &found, f);
+        self.dirty = true;
     }
 
     /// Record ids of every found set, to rebuild them after deletions.
@@ -1546,6 +1578,17 @@ impl App {
                 },
                 t("Delete All"),
             ),
+            // 🔸 FileMaker's wording not checked.
+            Confirm::Relookup => (
+                if i18n::french() {
+                    format!(
+                        "Mettre à jour le contenu des rubriques dans les {n} enregistrement(s) de l'ensemble trouvé ?"
+                    )
+                } else {
+                    format!("Relookup field contents in the {n} record(s) of the found set?")
+                },
+                "OK",
+            ),
         };
         // VIS-55: 367 × 172 px, Supprimer 70 px and Annuler 60 px.
         let done = crate::wpf::alert(
@@ -1562,6 +1605,10 @@ impl App {
         let Some(i) = done else { return };
         self.m8.confirm = None;
         if i != 0 {
+            return;
+        }
+        if c == Confirm::Relookup {
+            self.relookup();
             return;
         }
         if let Some((pt, r)) = row {
@@ -1585,6 +1632,7 @@ impl App {
                 let all = self.found(tb).clone();
                 self.delete_records(&all);
             }
+            Confirm::Relookup => {}
         }
         self.fire(fmp12::triggers::event::RECORD_LOAD);
     }

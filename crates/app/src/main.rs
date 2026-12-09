@@ -577,6 +577,64 @@ impl App {
         self.doc.is_some() || self.security.login.is_some() || self.security.ear.is_some()
     }
 
+    /// Files dropped onto a container field in Browse mode go into it
+    /// (Insert › Picture / File…'s `insert_file`, the first file only);
+    /// the others are returned, to be opened. The pointer is not known
+    /// while the system drags (the window gets no moves): the drop waits
+    /// for it, a second at most, then opens.
+    fn drop_on_container(
+        &mut self,
+        ctx: &egui::Context,
+        new: Vec<egui::DroppedFileHandle>,
+    ) -> Vec<egui::DroppedFileHandle> {
+        type Pending = (Vec<egui::DroppedFileHandle>, f64);
+        let id = egui::Id::NULL.with("basecraft-pending-drops");
+        let now = ctx.input(|i| i.time);
+        let (mut files, since) = ctx
+            .data_mut(|d| d.remove_temp::<Pending>(id))
+            .unwrap_or((Vec::new(), now));
+        files.extend(new);
+        if files.is_empty() || self.mode() != Mode::Browse || !prefs::get().drag_drop {
+            return files;
+        }
+        let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+            if now - since < 1.0 {
+                ctx.data_mut(|d| d.insert_temp::<Pending>(id, (files, since)));
+                ctx.request_repaint();
+                return Vec::new();
+            }
+            return files;
+        };
+        let Some((t, rec, field, rep)) = container::at(ctx, pos) else {
+            return files;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let f = &files[0];
+            let name = f
+                .path()
+                .file_name()
+                .map_or(String::new(), |n| n.to_string_lossy().into_owned());
+            match f.bytes() {
+                Ok(data) => {
+                    if let Some(d) = self.doc.as_mut() {
+                        d.db.insert_file(t, rec, field, rep, &name, data);
+                        self.dirty = true;
+                    }
+                }
+                Err(e) => self.error = Some(e),
+            }
+            Vec::new()
+        }
+        // ponytail: the browser reads dropped files asynchronously; they
+        // are opened as before.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (t, rec, field, rep);
+            files
+        }
+    }
+
     /// Opens a file; with a file already open, in a window of its own
     /// (FileMaker keeps several files open).
     fn open_more(&mut self, name: String, bytes: Vec<u8>) {
@@ -3982,6 +4040,7 @@ impl App {
         // Drag and drop (Preferences › Allow drag and drop): read
         // synchronously on desktop, asynchronously in the browser.
         let drops = ctx.input(|i| i.raw.dropped_files.clone());
+        let drops = self.drop_on_container(&ctx, drops);
         for f in drops.into_iter().filter(|_| prefs::get().drag_drop) {
             let name = f
                 .path()
