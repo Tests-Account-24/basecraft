@@ -26,6 +26,35 @@ pub fn active(ctx: &egui::Context) -> Option<Target> {
     ctx.data(|d| d.get_temp(active_id()))
 }
 
+fn shown_id() -> egui::Id {
+    egui::Id::NULL.with("basecraft-shown-containers")
+}
+
+/// The containers drawn in the last pass, with their visible rectangles.
+type Shown = (u64, Vec<(Rect, Target)>);
+
+/// The container drawn at `pos` (screen points) in the last pass: where
+/// a file dropped there goes.
+pub fn at(ctx: &egui::Context, pos: egui::Pos2) -> Option<Target> {
+    let pass = ctx.cumulative_pass_nr();
+    let (drawn, shown) = ctx.data(|d| d.get_temp::<Shown>(shown_id()))?;
+    if drawn + 1 < pass {
+        return None;
+    }
+    shown
+        .iter()
+        .rev()
+        .find(|(r, _)| r.contains(pos))
+        .map(|x| x.1)
+}
+
+/// The containers drawn in the last pass (tests).
+#[cfg(test)]
+pub fn shown(ctx: &egui::Context) -> Vec<(Rect, Target)> {
+    ctx.data(|d| d.get_temp::<Shown>(shown_id()))
+        .map_or(Vec::new(), |s| s.1)
+}
+
 /// Draws a container; returns what its context menu asked for.
 pub fn draw(
     ui: &mut egui::Ui,
@@ -36,6 +65,15 @@ pub fn draw(
     target: Target,
 ) -> Option<Action> {
     let resp = ui.interact(r, ui.scope_id().with(("container", target)), Sense::click());
+    let pass = ui.ctx().cumulative_pass_nr();
+    let visible = painter.clip_rect().intersect(r);
+    ui.ctx().data_mut(|d| {
+        let s = d.get_temp_mut_or_default::<Shown>(shown_id());
+        if s.0 != pass {
+            *s = (pass, Vec::new());
+        }
+        s.1.push((visible, target));
+    });
     if resp.clicked() || resp.secondary_clicked() {
         ui.ctx().data_mut(|d| d.insert_temp(active_id(), target));
     }

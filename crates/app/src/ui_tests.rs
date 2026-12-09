@@ -540,6 +540,84 @@ fn dates_app() -> (App, u32, [u32; 3]) {
     (app, t, ids)
 }
 
+/// A file dropped by the system (tests).
+#[derive(Debug)]
+struct Dropped(std::path::PathBuf, Vec<u8>);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        Ok(self.1.clone())
+    }
+}
+
+/// Book p.237: a file dropped onto a container field in Browse mode goes
+/// into it; dropped elsewhere it is opened, as before.
+#[test]
+fn drop_file_on_container_inserts_it() {
+    use fmp12::schema::DataType;
+    use fmp12::schema_edit::FieldSpec;
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Docs").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let c = FieldSpec::new("C", DataType::Container);
+    let c = db.add_field(&mut file, t, &c).unwrap();
+    db.new_record(t).unwrap();
+    let to = db.occurrences.iter().find(|o| o.name == "Docs").unwrap().id;
+    let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let mut layouts = fmp12::layouts::layouts(&file).unwrap();
+    let lay = layouts.iter_mut().find(|l| l.name == "Docs").unwrap();
+    let top = lay.parts.iter().find(|p| p.kind == 4).unwrap().top + 10.0;
+    lay.objects.push(fmp12::layouts::LayoutObject {
+        id: 100,
+        kind: 1,
+        bounds: fmp12::layouts::Bounds {
+            top,
+            left: 10.0,
+            bottom: top + 100.0,
+            right: 210.0,
+        },
+        field: Some((0x104000 | to as u64, c as u64, 1)),
+        ..Default::default()
+    });
+    let bytes = fmp12::save::save_layouts(&file, &layouts).unwrap();
+    let mut app = App::default();
+    app.open("Docs".into(), bytes);
+    let d = app.doc.as_ref().unwrap();
+    app.layout = d.layouts.iter().position(|l| l.name == "Docs").unwrap();
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let shown = container::shown(&h.ctx);
+    let (r, _) = shown.first().copied().expect("the container is drawn");
+    let file = || -> egui::DroppedFileHandle {
+        std::sync::Arc::new(Dropped("note.txt".into(), b"hello".to_vec()))
+    };
+    let value = |h: &Harness<'_, App>| h.state().doc.as_ref().unwrap().db.value_rep(t, 0, c, 1);
+    // Elsewhere: handed back, to be opened as before; the field untouched.
+    // (Opening it here would show the new window in this same harness.)
+    h.hover_at(r.right_bottom() + egui::vec2(50.0, 50.0));
+    h.run_steps(1);
+    let ctx = h.ctx.clone();
+    assert_eq!(h.state_mut().drop_on_container(&ctx, vec![file()]).len(), 1);
+    assert!(value(&h).is_empty());
+    // On the container: inserted, through the frame's dropped files.
+    h.hover_at(r.center());
+    h.run_steps(1);
+    h.input_mut().dropped_files.push(file());
+    h.run_steps(2);
+    match value(&h) {
+        calc::Value::Container(x) => {
+            assert_eq!(x.name, "note.txt");
+            assert_eq!(x.data, b"hello");
+        }
+        v => panic!("{v:?}"),
+    }
+    assert!(h.state().dirty);
+    assert!(h.state().others.is_empty());
+}
+
 /// LAY-03 v1.12 §2.11.2 V64, V66: under the system's settings (French,
 /// D-M-Y) in an M-D-Y file the edit box shows the system's form; left
 /// unchanged the stored text stays; typed text is read in the system's
@@ -1357,6 +1435,28 @@ fn layout_mode_flow() {
             .any(|l| l.name == name)
     );
     shot(&mut h, "l10_new_layout_open");
+}
+
+/// Book p.92: Records › Relookup Field Contents with ClientId active
+/// asks first, then copies the client's name again into the found set.
+#[test]
+fn relookup_menu_looks_up_again() {
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    {
+        let db = &mut h.state_mut().doc.as_mut().unwrap().db;
+        let t = db.tables.iter_mut().find(|t| t.name == "Invoices").unwrap();
+        let f = t.field_by_name("ClientName").unwrap().id;
+        t.records[0].values.insert(f, "kept".into());
+    }
+    click_input(&mut h, 0);
+    menu5(&mut h, "Records", "Relookup Field Contents");
+    // Nothing yet: the confirmation is up.
+    assert_eq!(invoices(&h, "ClientName"), ["kept"]);
+    h.get_all_by_label("OK").last().unwrap().click();
+    h.run_steps(3);
+    assert_eq!(invoices(&h, "ClientName"), ["Ada"]);
+    assert!(h.state().dirty);
 }
 
 /// Clicks a top menu, then an item whose label contains `item`.

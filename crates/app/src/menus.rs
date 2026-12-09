@@ -165,6 +165,7 @@ enum Act {
     Sort,
     Unsort,
     Replace,
+    Relookup,
     Revert,
     NewRequest,
     DuplicateRequest,
@@ -1586,10 +1587,13 @@ impl App {
                 browse,
                 Act::Replace,
             ),
-            grey(
+            it(
                 "Mettre à jour contenu rubrique",
                 "Relookup Field Contents",
                 "",
+                // FileMaker greys it with no field active (APP-01 annex).
+                browse && self.focused_field().is_some(),
+                Act::Relookup,
             ),
             Sep,
             it(
@@ -2267,6 +2271,7 @@ impl App {
             Act::Sort => self.open_sort(false),
             Act::Unsort => self.unsort(),
             Act::Replace => self.open_replace_contents(),
+            Act::Relookup => self.ask_relookup(),
             Act::Revert => self.ask_revert(),
             Act::NewRequest => {
                 let n = self.requests.len().max(self.req + 1);
