@@ -189,6 +189,8 @@ const LABEL: u8 = 0x02;
 const FORMAT: u8 = 0x0D;
 /// LAY-05 §2.4: « Masquer objet quand » and conditional formatting.
 const HIDE: u8 = 0x8D;
+/// v1.13 §2.11: a field's placeholder text.
+const PLACEHOLDER: u8 = 0x06;
 const CONDITIONS: u8 = 0x8A;
 /// LAY-06 §2.3: an object's tab-order position (2 bytes) in its node.
 const TAB_RANK: u8 = 0x07;
@@ -294,6 +296,124 @@ pub const HAS_CONDITIONS: u64 = 0x0000_0001;
 /// on the object's hide condition (M04: `30000004` without, `30000104`
 /// with it).
 pub const HIDE_IN_FIND: u64 = 0x0000_0100;
+
+/// LAY-02 v1.13 §2.11: the bits of a field object's 8.1 (the clipboard's
+/// `FieldObj flags`), one per Inspector › *Données* option. A field placed
+/// with the defaults has [`FO_DEFAULT`] (*Tabulation* only).
+pub const FO_SELECT_ALL: u64 = 0x2;
+/// *En mode Utilisation* / *En mode Recherche*: *Visualisable uniquement*.
+pub const FO_BROWSE_VIEW: u64 = 0x4;
+pub const FO_FIND_VIEW: u64 = 0x10;
+/// *Passer à l'objet suivant avec* › *Tabulation*, *Retour*, *Entrée*.
+pub const FO_NEXT_TAB: u64 = 0x20;
+pub const FO_NEXT_RETURN: u64 = 0x40;
+pub const FO_NEXT_ENTER: u64 = 0x80;
+/// *Afficher la barre de défilement vertical* (with style [`STYLE_FIELD_SCROLL`]).
+pub const FO_SCROLL_BAR: u64 = 0x100;
+/// *Ne pas appliquer la vérification orthographique visuelle*.
+pub const FO_NO_SPELL: u64 = 0x2000;
+/// Set when *Inclure la rubrique dans la recherche rapide* is off.
+pub const FO_NO_QUICK_FIND: u64 = 0x8000;
+/// *Afficher l'espace réservé en mode recherche*.
+pub const FO_PLACEHOLDER_FIND: u64 = 0x2_0000;
+/// *Sélectionnable uniquement*, in Browse and in Find mode.
+pub const FO_BROWSE_SELECT: u64 = 0x100_0000;
+pub const FO_FIND_SELECT: u64 = 0x200_0000;
+pub const FO_DEFAULT: u64 = FO_NEXT_TAB;
+/// §2.11: 5.3 of a field without and with the vertical scroll bar.
+pub const STYLE_FIELD: u64 = 61;
+pub const STYLE_FIELD_SCROLL: u64 = 68;
+
+/// §2.11 *Comportement d'entrée de rubrique*, per mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldEntry {
+    /// *Modifiable* (default).
+    Editable,
+    /// *Sélectionnable uniquement*.
+    Selectable,
+    /// *Visualisable uniquement*.
+    ViewOnly,
+    /// *Défini par calcul* (🔸 where its calculation is stored).
+    Calculated,
+}
+
+impl FieldEntry {
+    /// In list order.
+    pub const ALL: [FieldEntry; 4] = [
+        Self::Editable,
+        Self::Selectable,
+        Self::ViewOnly,
+        Self::Calculated,
+    ];
+
+    /// The (select, view) bits of Browse or Find mode.
+    fn bits(find: bool) -> (u64, u64) {
+        if find {
+            (FO_FIND_SELECT, FO_FIND_VIEW)
+        } else {
+            (FO_BROWSE_SELECT, FO_BROWSE_VIEW)
+        }
+    }
+
+    /// The choice stored in 8.1 `flags` for Browse (`find` false) or Find.
+    pub fn of(flags: u64, find: bool) -> Self {
+        let (s, v) = Self::bits(find);
+        match (flags & s != 0, flags & v != 0) {
+            (false, false) => Self::Editable,
+            (true, false) => Self::Selectable,
+            (false, true) => Self::ViewOnly,
+            (true, true) => Self::Calculated,
+        }
+    }
+
+    /// `flags` with this choice for Browse (`find` false) or Find.
+    pub fn store(self, flags: u64, find: bool) -> u64 {
+        let (s, v) = Self::bits(find);
+        let set = match self {
+            Self::Editable => 0,
+            Self::Selectable => s,
+            Self::ViewOnly => v,
+            Self::Calculated => s | v,
+        };
+        flags & !(s | v) | set
+    }
+
+    /// The Inspector's French label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Editable => "Modifiable",
+            Self::Selectable => "Sélectionnable uniquement",
+            Self::ViewOnly => "Visualisable uniquement",
+            Self::Calculated => "Défini par calcul",
+        }
+    }
+}
+
+/// §2.11 *Définir une méthode de saisie*: 8.4 (XML `inputMode`) and the
+/// French label, in list order.
+pub const INPUT_METHODS: [(u64, &str); 8] = [
+    (0, "Automatique"),
+    (128, "Synchroniser avec la langue de la rubrique"),
+    (130, "Latin"),
+    (131, "Hiragana"),
+    (132, "Katakana pleine largeur"),
+    (133, "Alphanumérique pleine largeur"),
+    (134, "Katakana demi-largeur"),
+    (135, "Alphanumérique demi-largeur"),
+];
+
+/// §2.11 *Type de clavier tactile*: 8.7 (XML `keyboardType`) and the
+/// French label, in list order.
+pub const KEYBOARDS: [(u64, &str); 8] = [
+    (1, "Type de données par défaut"),
+    (2, "ASCII"),
+    (3, "URL"),
+    (4, "E-mail"),
+    (5, "Pavé 10 touches"),
+    (6, "Pavé numérique"),
+    (7, "Nombre et ponctuation"),
+    (8, "Téléphone"),
+];
 /// LAY-06 (🔸 measured on one window): the display area is the window
 /// less 8 points left and right, 135 above (CAL-21's origin) and 8 below,
 /// less a 17-point vertical scroll bar when the layout is taller.
@@ -1395,6 +1515,10 @@ pub struct FieldObject {
     pub display: Option<u64>,
     /// 8.6: the value list's id in `21`, whatever the control style.
     pub value_list: Option<u32>,
+    /// v1.13 §2.11 8.4: the input method ([`INPUT_METHODS`]).
+    pub input_method: Option<u64>,
+    /// v1.13 §2.11 8.7: the touch keyboard ([`KEYBOARDS`]).
+    pub keyboard: Option<u64>,
 }
 
 /// A portal's field 15 and field 6 (§2.6).
@@ -1444,6 +1568,8 @@ pub struct Object {
     pub format: Option<Vec<u8>>,
     /// LAY-05 `05/<id>/8D`: « Masquer objet quand ».
     pub hide: Option<Calc>,
+    /// v1.13 §2.11 `05/<id>/06` of a field: its placeholder text.
+    pub placeholder: Option<Calc>,
     /// LAY-05 `05/<id>/8A`: conditional formatting, in list order.
     pub conditions: Vec<Condition>,
     /// LAY-06 `05/<id>/07`: the tab-order position, from 1.
@@ -1496,6 +1622,7 @@ impl Object {
             shape: None,
             format: None,
             hide: None,
+            placeholder: None,
             conditions: vec![],
             tab_rank: None,
             children: vec![],
@@ -1729,6 +1856,8 @@ fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
             repetitions: f.int(3),
             display: f.int(5),
             value_list: f.int(6).and_then(|v| u32::try_from(v).ok()),
+            input_method: f.int(4),
+            keyboard: f.int(7),
         })
     });
     let portal = r.block(15).and_then(|p| {
@@ -1760,6 +1889,8 @@ fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
         shape: r.block(9).and_then(|s| s.int(1)),
         format: get(m, join(&on, &[&[FORMAT]])).cloned(),
         hide: calc_at(m, &join(&on, &[&[HIDE]])),
+        placeholder: calc_at(m, &join(&on, &[&[PLACEHOLDER]]))
+            .filter(|_| r.int(1) == Some(OBJ_FIELD)),
         conditions: conditions_of(m, &join(&on, &[&[CONDITIONS]])),
         tab_rank: get(m, join(&on, &[&[TAB_RANK]])).and_then(|v| match **v {
             [a, b] => Some(u16::from_be_bytes([a, b])),
@@ -3140,6 +3271,8 @@ pub struct NewObject {
     pub sort: Option<Vec<SortEntry>>,
     /// `25`: a portal's filter.
     pub filter: Option<Calc>,
+    /// v1.13 §2.11 `06`: a field's placeholder text.
+    pub placeholder: Option<Calc>,
     /// Further fields the filter uses (formula bytes are opaque here),
     /// entered in the field index under the portal.
     pub uses: Vec<FieldRef>,
@@ -3477,6 +3610,9 @@ fn add_in(
     }
     if let Some(c) = &obj.filter {
         put_calc(m, &join(&on, &[&[FILTER]]), c);
+    }
+    if let Some(c) = &obj.placeholder {
+        put_calc(m, &join(&on, &[&[PLACEHOLDER]]), c);
     }
     if let Some(c) = &obj.label {
         put_calc(m, &join(&on, &[&[LABEL]]), c);

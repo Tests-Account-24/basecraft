@@ -2014,8 +2014,28 @@ impl Designer {
                 o.id,
                 "placeholder",
                 |o| o.placeholder.as_ref(),
-                |o, t| o.placeholder = t,
+                |o, t| o.set_placeholder(t),
             );
+            // LAY-02 v1.13 §2.11: ticked without a placeholder it stores
+            // nothing (X29), so it waits for one.
+            let bit = ly::field_flags::FO_PLACEHOLDER_FIND;
+            let mut find = o.field_flags & bit != 0;
+            let label = super::panes::t("Show placeholder in Find mode");
+            if ui
+                .add_enabled(
+                    o.placeholder.is_some(),
+                    egui::Checkbox::new(&mut find, label),
+                )
+                .changed()
+            {
+                self.each_field(ids, "placeholder_find", |x| {
+                    x.field_flags = if find {
+                        x.field_flags | bit
+                    } else {
+                        x.field_flags & !bit
+                    };
+                });
+            }
         }
         if ids.len() == 1 && hide {
             ui.label(tr("Hide object when"));

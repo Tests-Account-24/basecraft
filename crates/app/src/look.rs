@@ -267,7 +267,7 @@ impl Look {
     }
 
     /// Frameless single-line editor styled like the field.
-    pub fn edit<'a>(&self, s: &'a mut String) -> egui::TextEdit<'a> {
+    pub fn edit<'a>(&self, s: &'a mut dyn egui::TextBuffer) -> egui::TextEdit<'a> {
         let h = [egui::Align::Min, egui::Align::Center, egui::Align::Max][self.align as usize];
         egui::TextEdit::singleline(s)
             .frame(egui::Frame::NONE)

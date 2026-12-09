@@ -3179,6 +3179,16 @@ impl Designer {
                 }
             }
         }
+        // LAY-02 v1.13 §2.11 (X20): an edit box's vertical scroll bar.
+        if o.display == 0 && !crate::controls::concealed(&o) {
+            let mut bar = o.field_flags & field_flags::FO_SCROLL_BAR != 0;
+            if ui
+                .checkbox(&mut bar, panes::t("Show vertical scroll bar"))
+                .changed()
+            {
+                self.each_field(ids, "scroll_bar", |x| x.set_scroll_bar(bar));
+            }
+        }
         if o.display != 0 && o.display != 6 {
             ui.label(tr("Value list"));
             let mut vl = o.value_list;
@@ -4206,6 +4216,8 @@ impl Designer {
             field: Some((0x104000 | to as u64, f as u64, 1)),
             format: Some(new_field_format(doc)),
             label_key,
+            // LAY-02 v1.13 §2.11: placed with the defaults, Tab only.
+            field_flags: field_flags::FO_DEFAULT,
             ..Default::default()
         }));
         for id in &ids {
@@ -4248,6 +4260,7 @@ impl Designer {
                     field: Some((0x104000 | to as u64, *f as u64, 1)),
                     format: Some(new_field_format(doc)),
                     parent: Some(pid),
+                    field_flags: field_flags::FO_DEFAULT,
                     ..Default::default()
                 },
             );

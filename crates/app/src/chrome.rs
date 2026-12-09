@@ -347,6 +347,23 @@ pub fn region(ui: &Ui, rect: Rect, label: &str) {
     crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
 }
 
+/// LAY-02 v1.13 §2.11 (X20): a field's vertical scroll bar at the right
+/// of `r`, drawn as [`portal_bar`]'s arrows on Windows' 17-point track
+/// (LAY-06's scroll bar width). 🔸 *Pendant le défilement* is not stored
+/// yet: always shown.
+pub fn field_bar(p: &egui::Painter, r: Rect) {
+    let w = fmstore::layouts::SCROLL_BAR as f32;
+    let col = Rect::from_x_y_ranges((r.right() - w)..=r.right(), r.top()..=r.bottom());
+    p.rect_filled(col, 0.0, rgb(0xF0F0F0));
+    let s = Stroke::new(1.0, rgb(0x606060));
+    let c = col.center_top() + egui::vec2(0.0, 6.0);
+    p.line_segment([c + egui::vec2(-3.0, 1.5), c + egui::vec2(0.0, -1.5)], s);
+    p.line_segment([c + egui::vec2(0.0, -1.5), c + egui::vec2(3.0, 1.5)], s);
+    let c = col.center_bottom() - egui::vec2(0.0, 6.0);
+    p.line_segment([c + egui::vec2(-3.0, -1.5), c + egui::vec2(0.0, 1.5)], s);
+    p.line_segment([c + egui::vec2(0.0, 1.5), c + egui::vec2(3.0, -1.5)], s);
+}
+
 /// A portal's scroll column as FileMaker draws it on Windows (VIS-01 §6):
 /// 30 pt inside the border at the right, ˄ and ˅ in light grey. Returns
 /// where the rows end. Nothing without the scroll bar option.

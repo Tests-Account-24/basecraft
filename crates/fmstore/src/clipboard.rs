@@ -1246,6 +1246,9 @@ impl Paster<'_> {
                 return Ok(None);
             }
         };
+        if kind == layouts::OBJ_FIELD {
+            self.field_options(o, &mut obj);
+        }
         // LAY-06 v1.3 §2.5: the XML `flags` give field 3; v1.5: written
         // as a signed 32-bit decimal (an unsigned one is read too).
         // v1.7: the « selected at saving » bit is dropped either way.
@@ -1282,6 +1285,42 @@ impl Paster<'_> {
         }
         self.out.created.push(("Object".into(), id, given.into()));
         Ok(Some((num(o, "key"), id, label)))
+    }
+
+    /// LAY-02 v1.13 §2.11: `FieldObj`'s `flags` (8.1; FND-07: a pasted
+    /// field is always in Quick Find), `inputMode` (8.4), `keyboardType`
+    /// (8.7); the scroll bar bit's style 68; `PlaceholderText` (`06`, its
+    /// `findMode` the bit `0x20000`).
+    fn field_options(&mut self, o: &Element, obj: &mut NewObject) {
+        let fo = kid(o, "FieldObj");
+        let ph = kid(o, "PlaceholderText");
+        let Some(mut f) = obj.record.block(8) else {
+            return;
+        };
+        let mut flags = fo
+            .and_then(|e| num::<u64>(e, "flags"))
+            .unwrap_or_else(|| f.int(1).unwrap_or(layouts::FO_DEFAULT))
+            & !layouts::FO_NO_QUICK_FIND;
+        if is_true(ph, "findMode") {
+            flags |= layouts::FO_PLACEHOLDER_FIND;
+        }
+        f.set(1, layouts::Value::Int(flags));
+        for (n, attr) in [(4, "inputMode"), (7, "keyboardType")] {
+            if let Some(v) = fo.and_then(|e| num::<u64>(e, attr)) {
+                f.set(n, layouts::Value::Int(v));
+            }
+        }
+        obj.record.set(8, layouts::Value::Bytes(f.encode()));
+        if flags & layouts::FO_SCROLL_BAR != 0
+            && let Some(mut st) = obj.record.block(5)
+        {
+            st.set(3, layouts::Value::Int(layouts::STYLE_FIELD_SCROLL));
+            obj.record.set(5, layouts::Value::Bytes(st.encode()));
+        }
+        let text = ph.and_then(|p| kid(p, "Calculation")).map(Element::text);
+        if let Some(t) = text.filter(|t| !t.is_empty()) {
+            obj.placeholder = self.compile(&t, CalcSite::Step, "placeholder text");
+        }
     }
 
     fn run(&mut self, root: &Element, target: Target) -> Result<(), ClipError> {
