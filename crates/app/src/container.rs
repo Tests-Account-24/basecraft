@@ -26,8 +26,8 @@ pub fn active(ctx: &egui::Context) -> Option<Target> {
     ctx.data(|d| d.get_temp(active_id()))
 }
 
-fn shown_id() -> egui::Id {
-    egui::Id::NULL.with("basecraft-shown-containers")
+fn shown_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::NULL.with(("basecraft-shown-containers", ctx.viewport_id()))
 }
 
 /// The containers drawn in the last pass, with their visible rectangles.
@@ -37,7 +37,8 @@ type Shown = (u64, Vec<(Rect, Target)>);
 /// a file dropped there goes.
 pub fn at(ctx: &egui::Context, pos: egui::Pos2) -> Option<Target> {
     let pass = ctx.cumulative_pass_nr();
-    let (drawn, shown) = ctx.data(|d| d.get_temp::<Shown>(shown_id()))?;
+    let id = shown_id(ctx);
+    let (drawn, shown) = ctx.data(|d| d.get_temp::<Shown>(id))?;
     if drawn + 1 < pass {
         return None;
     }
@@ -51,7 +52,8 @@ pub fn at(ctx: &egui::Context, pos: egui::Pos2) -> Option<Target> {
 /// The containers drawn in the last pass (tests).
 #[cfg(test)]
 pub fn shown(ctx: &egui::Context) -> Vec<(Rect, Target)> {
-    ctx.data(|d| d.get_temp::<Shown>(shown_id()))
+    let id = shown_id(ctx);
+    ctx.data(|d| d.get_temp::<Shown>(id))
         .map_or(Vec::new(), |s| s.1)
 }
 
@@ -67,8 +69,9 @@ pub fn draw(
     let resp = ui.interact(r, ui.scope_id().with(("container", target)), Sense::click());
     let pass = ui.ctx().cumulative_pass_nr();
     let visible = painter.clip_rect().intersect(r);
+    let id = shown_id(ui.ctx());
     ui.ctx().data_mut(|d| {
-        let s = d.get_temp_mut_or_default::<Shown>(shown_id());
+        let s = d.get_temp_mut_or_default::<Shown>(id);
         if s.0 != pass {
             *s = (pass, Vec::new());
         }
@@ -210,4 +213,39 @@ pub fn pick_file(_: bool) -> Option<(String, Vec<u8>)> {
 #[cfg(target_arch = "wasm32")]
 pub fn save_file(_: &str, _: &[u8]) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each window (viewport) keeps its own list: a container drawn in
+    /// another open file's window is not a drop target of the main one.
+    #[test]
+    fn shown_containers_are_per_viewport() {
+        let ctx = egui::Context::default();
+        let r = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 50.0));
+        let pass = |vp: egui::ViewportId, target: Option<Target>| {
+            let mut input = egui::RawInput {
+                viewport_id: vp,
+                ..Default::default()
+            };
+            input.viewports.insert(vp, Default::default());
+            let mut out = ctx.run_ui(input, |ui| {
+                if let Some(t) = target {
+                    let p = ui.painter().clone();
+                    draw(ui, &p, &Look::default(), r, &Value::Text(String::new()), t);
+                }
+            });
+            out.textures_delta.clear();
+        };
+        let other = egui::ViewportId::from_hash_of("other file");
+        pass(egui::ViewportId::ROOT, Some((1, 0, 2, 1)));
+        pass(other, Some((7, 3, 8, 1)));
+        // The main window sees its own container only.
+        assert_eq!(at(&ctx, r.center()), Some((1, 0, 2, 1)));
+        pass(egui::ViewportId::ROOT, None);
+        pass(other, Some((7, 3, 8, 1)));
+        assert_eq!(at(&ctx, r.center()), None);
+    }
 }
