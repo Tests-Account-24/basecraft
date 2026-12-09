@@ -540,8 +540,13 @@ impl App {
             let r = chrome::button(ui, rect, t(b.label), enabled, look, |p, r, c| {
                 tool_icon(p, r, b, shown, c)
             });
-            if let Some(tool) = shown.filter(|_| r.on_hover_text(t(b.label)).clicked()) {
+            let r = r.on_hover_text(t(b.label));
+            if let Some(tool) = shown.filter(|_| r.clicked()) {
                 ds.set_tool(tool);
+            }
+            // A double-click locks the tool: it stays after drawing.
+            if let Some(tool) = shown.filter(|_| r.double_clicked()) {
+                ds.lock_tool(tool);
             }
             if b.menu {
                 let arrow = at(o, [b.x + b.w, 18.0, 9.0, 23.0]);

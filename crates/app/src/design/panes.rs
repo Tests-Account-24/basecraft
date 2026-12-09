@@ -411,17 +411,71 @@ impl Designer {
             ui.new_child(egui::UiBuilder::new().max_rect(list.shrink2(egui::vec2(8.0, 4.0))));
         match self.objects_tab {
             0 => {
-                let to = (self.layout.table_occurrence & 0xFFF) as u32;
-                if let Some(tb) = doc.db.table_of(to) {
+                // The occurrence (the Specify Field list's), then its fields:
+                // click, Ctrl-click, Shift-click select; a drag puts the
+                // selected fields on the layout (`Designer::drop_fields`).
+                let layout_to = (self.layout.table_occurrence & 0xFFF) as u32;
+                let to = self.fields_to.unwrap_or(layout_to);
+                let name = |id: u32| {
+                    let n = doc
+                        .db
+                        .occurrences
+                        .iter()
+                        .find(|t| t.id == id)
+                        .map_or(String::new(), |t| t.name.clone());
+                    if id == layout_to {
+                        format!("{} (“{n}”)", tr("Current Table"))
+                    } else {
+                        n
+                    }
+                };
+                let mut pick = to;
+                egui::ComboBox::from_id_salt("bc_fields_to")
+                    .width(lui.available_width() - 8.0)
+                    .selected_text(name(to))
+                    .show_ui(&mut lui, |ui| {
+                        for t in &doc.db.occurrences {
+                            ui.selectable_value(&mut pick, t.id, name(t.id));
+                        }
+                    });
+                if pick != to {
+                    self.fields_to = Some(pick);
+                    self.field_sel.clear();
+                    self.field_anchor = None;
+                }
+                if let Some(tb) = doc.db.table_of(pick) {
+                    let shown: Vec<(u32, &str)> = tb
+                        .fields
+                        .iter()
+                        .filter(|f| f.name.to_lowercase().contains(&needle))
+                        .map(|f| (f.id, f.name.as_str()))
+                        .collect();
                     egui::ScrollArea::vertical()
                         .id_salt("bc_fields_list")
                         .show(&mut lui, |ui| {
-                            for f in tb
-                                .fields
-                                .iter()
-                                .filter(|f| f.name.to_lowercase().contains(&needle))
-                            {
-                                ui.label(egui::RichText::new(&f.name).size(12.0));
+                            for (id, n) in &shown {
+                                let on = self.field_sel.contains(id);
+                                let r = ui
+                                    .add(
+                                        egui::Button::selectable(
+                                            on,
+                                            egui::RichText::new(*n).size(12.0),
+                                        )
+                                        .sense(egui::Sense::click_and_drag()),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::Grab);
+                                if r.clicked() || (r.drag_started() && !on) {
+                                    let m = ui.input(|i| i.modifiers);
+                                    self.pick_field(*id, &shown, m);
+                                }
+                                if r.drag_started() {
+                                    let fields = shown
+                                        .iter()
+                                        .map(|f| f.0)
+                                        .filter(|f| self.field_sel.contains(f))
+                                        .collect();
+                                    r.dnd_set_drag_payload(super::FieldDrag { to: pick, fields });
+                                }
                             }
                         });
                 }
@@ -507,6 +561,26 @@ impl Designer {
                 );
             },
         );
+    }
+
+    /// A click on field `id` of the Fields tab's list (`shown`, in
+    /// order): alone; with Ctrl, added or taken off; with Shift, the
+    /// fields from the last one clicked.
+    fn pick_field(&mut self, id: u32, shown: &[(u32, &str)], m: egui::Modifiers) {
+        let at = |f: u32| shown.iter().position(|x| x.0 == f);
+        match (m.shift, m.command, self.field_anchor.and_then(at), at(id)) {
+            (true, _, Some(a), Some(b)) => {
+                self.field_sel = shown[a.min(b)..=a.max(b)].iter().map(|f| f.0).collect();
+                return;
+            }
+            (_, true, ..) => {
+                if !self.field_sel.remove(&id) {
+                    self.field_sel.insert(id);
+                }
+            }
+            _ => self.field_sel = std::collections::BTreeSet::from([id]),
+        }
+        self.field_anchor = Some(id);
     }
 
     /// The Inspector: its four tab icons (38 × 34), then the tab.

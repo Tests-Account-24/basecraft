@@ -44,9 +44,6 @@
 *	View > Guides > Snap to Guides	BaseCraft lacks it: no guides
 *	View > Dynamic Guides	BaseCraft lacks it: no guides
 *	View > Formatting Bar	BaseCraft lacks it: no formatting bar
-*	View > Objects > Fields Tab	BaseCraft lacks it: no Objects pane
-*	View > Objects > Objects Tab	BaseCraft lacks it: no Objects pane
-*	View > Objects > Add-ons Tab	BaseCraft lacks it: no Objects pane
 *	View > Inspectors > New Inspector	BaseCraft lacks it: one inspector only, no accessibility inspector
 *	View > Inspectors > Accessibility Inspector	BaseCraft lacks it: one inspector only, no accessibility inspector
 *	View > Actual Size	state: the zoom is already 100 %
