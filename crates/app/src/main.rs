@@ -1399,7 +1399,8 @@ impl App {
     fn after(&mut self, run: script::Run, st: script::Status, now: f64) {
         match st {
             script::Status::Finished(o) => {
-                if o.last_error != 0 && o.halted {
+                // A user's abort (Esc, Cancel: 1) is no error to show.
+                if o.last_error > 1 && o.halted {
                     self.error = Some(format!("{} {}", tr("Script error"), o.last_error));
                 }
             }
@@ -1495,9 +1496,22 @@ impl App {
             }
             return;
         }
+        let user_abort = self.engine.as_ref().is_some_and(|e| e.session.user_abort);
         let Some(act) = self.active.as_mut() else {
             return;
         };
+        // Esc (and Ctrl+.) halts a paused or busy script that allows user
+        // abort (Allow User Abort, on by default); off, the keys do nothing.
+        if user_abort
+            && matches!(act.wait, script::Suspend::Pause(_) | script::Suspend::Busy)
+            && ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                    || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Period)
+            })
+        {
+            self.answer(script::Answer::Cancel, now);
+            return;
+        }
         let mut alert = None;
         match &act.wait {
             script::Suspend::Dialog(d) if d.account.is_some() => {
@@ -1556,6 +1570,11 @@ impl App {
                         ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
                     }
                 }
+            }
+            // Keys were looked at above: the run goes on next frame.
+            script::Suspend::Busy => {
+                answer = Some(script::Answer::Continue);
+                ctx.request_repaint();
             }
             // Driven by the debugger window; Ui requests are handled above.
             script::Suspend::Breakpoint | script::Suspend::Ui(_) => {}

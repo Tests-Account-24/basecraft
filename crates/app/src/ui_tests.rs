@@ -320,6 +320,48 @@ fn dialog_and_pause_wait_for_the_user() {
     assert_eq!(global(&h, "$$timed").as_deref(), Some("1"));
     assert!(h.state().active.is_none());
 }
+/// Book A9: Esc halts an endless loop and a pause while Allow User Abort
+/// is on (Ctrl+. too); with it off, Esc does nothing.
+#[test]
+fn esc_halts_a_running_script() {
+    let Some(mut h) = harness("Tasks") else {
+        return;
+    };
+    h.run_steps(3);
+    let endless = [(id::LOOP, "", ""), (id::END_LOOP, "", "")];
+    add_script(&mut h, 901, "Endless", &endless);
+    add_script(&mut h, 902, "Waits", &[(id::PAUSE_RESUME, "", "")]);
+    let locked = [(id::ALLOW_USER_ABORT, "", ""), endless[0], endless[1]];
+    add_script(&mut h, 903, "Locked", &locked);
+    if let Some(s) = h.state_mut().engine.as_mut().unwrap().scripts.last_mut() {
+        s.steps[0].params = StepParams::Switch(false);
+    }
+    let start = |h: &mut Harness<'_, App>, name: &str| {
+        h.get_by_label(tr("Scripts")).click();
+        h.run_steps(2);
+        h.get_by_label(name).click();
+        h.run_steps(3);
+        assert!(h.state().active.is_some(), "{name} does not run");
+    };
+    start(&mut h, "Endless");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().active.is_none(), "Esc does not halt the loop");
+    assert_eq!(h.state().error, None);
+    start(&mut h, "Waits");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Period);
+    h.run_steps(2);
+    assert!(h.state().active.is_none(), "Ctrl+. does not halt the pause");
+    start(&mut h, "Locked");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().active.is_some(), "Esc halted with user abort off");
+    // Stopped for the next tests the way the debugger halts.
+    let now = 0.0;
+    h.state_mut().answer(script::Answer::Cancel, now);
+    assert!(h.state().active.is_none());
+}
+
 /// New records, Tools › Data Viewer watching them, then Preview.
 #[test]
 fn data_viewer_and_preview() {
