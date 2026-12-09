@@ -1173,6 +1173,33 @@ impl Designer {
         Some(self.outer_group(self.hit_inner(p)?))
     }
 
+    /// Specify Field for field object `id`: the field it shows changed
+    /// (a double-click, APP-10's *Rubrique…*).
+    fn specify_field(&mut self, id: u64) {
+        let Some(o) = self.object(id).filter(|o| o.kind == kind::FIELD) else {
+            return;
+        };
+        let (to, field) = o
+            .field
+            .map_or(((self.layout.table_occurrence & 0xFFF) as u32, None), |f| {
+                ((f.0 & 0xFFF) as u32, Some(f.1 as u32))
+            });
+        self.dialog = Some(Dialog::Field {
+            rect: o.bounds.clone(),
+            to,
+            field,
+            label: false,
+            target: Some(id),
+        });
+    }
+
+    /// [`Designer::specify_field`] for the one object selected.
+    pub fn specify_selected_field(&mut self) {
+        if let (1, Some(&id)) = (self.sel.len(), self.sel.first()) {
+            self.specify_field(id);
+        }
+    }
+
     /// [`Designer::hit`] without going up to the group.
     fn hit_inner(&self, p: Pos2) -> Option<u64> {
         let l = &self.layout;
@@ -2467,20 +2494,7 @@ impl Designer {
             && let Some(o) = self.object(id)
         {
             match o.kind {
-                kind::FIELD => {
-                    let (to, field) = o
-                        .field
-                        .map_or(((self.layout.table_occurrence & 0xFFF) as u32, None), |f| {
-                            ((f.0 & 0xFFF) as u32, Some(f.1 as u32))
-                        });
-                    self.dialog = Some(Dialog::Field {
-                        rect: o.bounds.clone(),
-                        to,
-                        field,
-                        label: false,
-                        target: Some(id),
-                    });
-                }
+                kind::FIELD => self.specify_field(id),
                 kind::TEXT => self.start_text_edit(doc, id),
                 fmp12::layouts::kind::EXTERNAL
                     if o.external
@@ -2503,6 +2517,31 @@ impl Designer {
                 _ => {}
             }
         }
+        // APP-10: a right-click on a field or a text object selects it; on
+        // a part label or a part's background nothing changes. The menu
+        // is the app's (`menus::context`).
+        crate::menus::context::offer(&resp, || {
+            use crate::menus::context::Target;
+            let p = resp.interact_pointer_pos().or(resp.hover_pos())?;
+            let lp = to_layout(p);
+            if p.x < o0.x {
+                return self.part_at(lp.y).map(|_| Target::Part);
+            }
+            if let Some(id) = self.hit(lp) {
+                let k = self.object(id)?.kind;
+                if !matches!(k, kind::FIELD | kind::TEXT) {
+                    return None;
+                }
+                if !self.sel.contains(&id) {
+                    self.sel = BTreeSet::from([id]);
+                }
+                self.sel_part = None;
+                return Some(Target::Object {
+                    field: k == kind::FIELD,
+                });
+            }
+            (page.contains(p) && self.part_at(lp.y).is_some()).then_some(Target::Background)
+        });
         // Cursor feedback.
         if let Some(p) = resp.hover_pos() {
             let lp = to_layout(p);

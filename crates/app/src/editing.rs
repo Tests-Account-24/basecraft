@@ -186,7 +186,7 @@ impl App {
     }
 
     /// Inserts `text` at the cursor of the field last edited.
-    fn insert_text(&mut self, ctx: &egui::Context, f: Focus, text: &str) {
+    pub(crate) fn insert_text(&mut self, ctx: &egui::Context, f: Focus, text: &str) {
         let Some((t, rec, key)) = f.record else {
             return;
         };

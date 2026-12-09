@@ -89,8 +89,8 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 | M8 Import/export, print, security… | 12 | 70 % | print and PDF output never compared; 69 of 300 error codes raised |
 
 The clean-room rework (below) is a second, separate measure: how much of the
-code is re-derived from black-box specifications. 128 of 131 milestones are
-specified, and 127 are already integrated (fully or in part) into the engine.
+code is re-derived from black-box specifications. 129 of 132 milestones are
+specified, and 128 are already integrated (fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -100,7 +100,7 @@ writes each spec. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
-**Specified: 127 of 131 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░) · started 2026-11-28
+**Specified: 128 of 132 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░) · started 2026-11-28
 
 **Usable: 52 of 79 capabilities** through the UI, checked by a from-scratch user
 journey test: [docs/USABILITY.md](docs/USABILITY.md)
@@ -192,6 +192,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | APP-07 Portal setup and portals in Browse mode | ✅ v1.0 | — (UI) | 🟡 partial: « Table externe » (occurrence, sort, filter, rows 1–1000) written through the layout writer; row selection and Ctrl+E deletion of the related record; creation row; deletion / scroll bar / row-state options greyed (storage unknown) |
 | APP-08 Manage Layouts and Part Setup | ✅ v1.0 | — (UI) | ✅ yes: File › Manage › Layouts… (Ctrl+Alt+T): layouts, folders and separators in order, duplicate after, delete, new folder / separator / layout after the selection, menu check box, search, ▲ ▼ and drag, Open in a new window; Layouts › Part Setup…: create, change kind, reorder, delete parts, sub-summary above / below; part options greyed |
 | APP-09 Button, tab control and slide control setup | ✅ v1.0 | — (UI) | 🟡 partial: button popover (styles, label, icon, Aucune action / Action unique / Exécuter script with « Définir le script »), tab control dialog (calculated names, create / rename / delete, front tab, justification, width), slide control panel count in the Inspector; Format › Button / Tab Control / Slide Control Setup; one-step editor without parameters, script parameter not written, tab settings applied but not stored |
+| APP-10 Context menus | ✅ v1.0 | — (UI) | 🟡 partial: right-click menus on fields (Browse, Find), the record's and the request's empty area, Layout mode's field and text objects, part labels and background, each item the menu bar's command; text formatting, colours, sort by value list, quick chart, find from a field, Copy Record/Request and Send Mail greyed |
 | LAY-08 Rendering in Browse mode | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: Browse mode draws fields, text, rectangles, lines, ovals, pictures and portals from `fmstore::render`'s display list; a field's editor sits on its text box. Tab controls, popovers, slide controls, web viewers, charts, buttons and styled text keep the app's own painting |
 | IO-06 Folder import | ✅ v1.0 | ✅ `fmstore` | ✅ File › Import Records › Folder…, the Import Records step and `basecraft-cli import <folder>` list the folder with `fmstore::folderimport` |
 | LAY-11 Labels and envelopes | ✅ v1.3 | ✅ `fmstore` | ✅ yes: Layouts › New Layout/Report › Labels (J8159 or Other) and Envelopes; Layout Setup › Printing written through `set_print_setup` |

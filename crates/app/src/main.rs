@@ -2131,6 +2131,17 @@ impl App {
             egui::Sense::hover(),
         );
         let origin = resp.rect.min + Vec2::new(margin, 0.0);
+        // APP-10: the empty area's menu (the objects are drawn over it).
+        let area = ui.interact(
+            resp.rect,
+            ui.scope_id().with("bc_record_area"),
+            egui::Sense::click(),
+        );
+        menus::context::offer(&area, || match mode {
+            Mode::Browse => Some(menus::context::Target::Record),
+            Mode::Find => Some(menus::context::Target::Request),
+            _ => None,
+        });
         // Find mode keeps the layout's colours (VIS-09).
         let bg = layout_look.background.unwrap_or(Color32::WHITE);
         painter.rect_filled(resp.rect, 0.0, bg);
@@ -3282,6 +3293,7 @@ fn draw_field(
     };
     match (c.mode, record) {
         (Mode::Find, _) if rep == 1 => {
+            let plain = field;
             // Related fields: criteria keyed by their occurrence.
             let field = o
                 .field
@@ -3316,7 +3328,16 @@ fn draw_field(
                     *s = v;
                 }
             } else {
+                let before = menus::context::before_editor(ui, id);
                 let e = display::put_editor(ui, display::edit_rect(o, lk, r, s), lk.edit(s).id(id));
+                menus::context::after_editor(ui, &e, before);
+                let focus = toolbar::Focus {
+                    id,
+                    record: None,
+                    find: Some(field),
+                };
+                let info = menus::context::field_info(&doc.db, t, plain);
+                menus::context::offer_field(&e, focus, plain, info.as_ref(), lk.font().size);
                 if ui
                     .ctx()
                     .data_mut(|d| d.remove_temp::<bool>(find_focus_id()))
@@ -3475,6 +3496,7 @@ fn draw_field(
             let refusing = refusing(ui, edit_id);
             let mut edit_before = None;
             let mut start = None;
+            let info = menus::context::field_info(&doc.db, t, field);
             if let Some(s) = doc
                 .db
                 .tables
@@ -3620,7 +3642,9 @@ fn draw_field(
                                 } else if !concealed && spelling_ui::underline_on() {
                                     ed = ed.layouter(&mut spell);
                                 }
+                                let before = menus::context::before_editor(ui, edit_id);
                                 let resp = display::put_editor(ui, at, ed);
+                                menus::context::after_editor(ui, &resp, before);
                                 // LAY-06 v1.9 V32: a rotated field entered by
                                 // a click: as if the click were in this box,
                                 // before the nearest character on its line,
@@ -3648,6 +3672,13 @@ fn draw_field(
                                 resp
                             }
                         };
+                        let focus = toolbar::Focus {
+                            id: edit_id,
+                            record: Some((t, rec, key)),
+                            find: None,
+                        };
+                        let size = lk.font().size;
+                        menus::context::offer_field(&r, focus, field, info.as_ref(), size);
                         // Drop-down calendar: the icon (Inspector "Include
                         // icon…", bit 0x400) and the month below the field
                         // while it is active.

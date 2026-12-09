@@ -1797,7 +1797,7 @@ impl App {
     }
 
     /// Insert › Operators: into the find field last edited.
-    fn insert_operator(&mut self, ctx: &egui::Context, op: &str) {
+    pub(crate) fn insert_operator(&mut self, ctx: &egui::Context, op: &str) {
         let Some(f) = last_focus(ctx) else { return };
         let Some(field) = f.find else { return };
         let s = self.request.entry(field).or_default();
