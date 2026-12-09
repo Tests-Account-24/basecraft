@@ -179,7 +179,7 @@ enum Drag {
         /// The layout the drag starts from (with an Alt-drag's copies).
         orig: Layout,
         /// The layout before the press: the undo step's.
-        before: Layout,
+        before: Box<Layout>,
     },
     Resize {
         id: u64,
@@ -1321,7 +1321,7 @@ impl Designer {
                 self.drag = Some(Drag::Move {
                     start: p,
                     orig: self.layout.clone(),
-                    before,
+                    before: Box::new(before),
                 });
             }
             None => {
@@ -1482,10 +1482,10 @@ impl Designer {
     fn release(&mut self) {
         match self.drag.take() {
             Some(Drag::Move { before, .. }) => {
-                if before != self.layout {
+                if *before != self.layout {
                     self.reparent_moved();
                     self.settle();
-                    self.record(before, None);
+                    self.record(*before, None);
                 }
             }
             // A handle resize and a part-height drag are both
