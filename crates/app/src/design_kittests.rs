@@ -17,7 +17,11 @@ fn designer<'a>(h: &'a Harness<'_, App>) -> &'a design::Designer {
 
 /// Layout mode on the Invoices layout of [`shop_app`].
 fn layout_mode() -> Harness<'static, App> {
-    let mut h = harness_for(shop_app());
+    layout_mode_in(harness_for(shop_app()))
+}
+
+/// [`layout_mode`] in `h`.
+fn layout_mode_in(mut h: Harness<'static, App>) -> Harness<'static, App> {
     h.run_steps(3);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
     h.run_steps(3);
@@ -862,4 +866,277 @@ fn app07_portal_setup() {
     let ds = designer(&h);
     let o = ds.layout.objects.iter().find(|o| o.id == portal).unwrap();
     assert_eq!(o.portal.map(|p| p.1), Some(1000));
+}
+
+/// A mouse drag from `a` to `b` (screen) with `m` held.
+fn drag_with(h: &mut Harness<'_, App>, a: egui::Pos2, b: egui::Pos2, m: egui::Modifiers) {
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: m,
+    };
+    h.event(egui::Event::ModifiersChanged(m));
+    h.event(egui::Event::PointerMoved(a));
+    h.run_steps(1);
+    h.event(button(a, true));
+    h.run_steps(1);
+    for i in 1..=4 {
+        h.event(egui::Event::PointerMoved(a + (b - a) * (i as f32 / 4.0)));
+        h.run_steps(1);
+    }
+    h.event(button(b, false));
+    h.run_steps(2);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(1);
+}
+
+/// A click at `at` (screen) with `m` held.
+fn click_with(h: &mut Harness<'_, App>, at: egui::Pos2, m: egui::Modifiers) {
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: m,
+    };
+    h.event(egui::Event::ModifiersChanged(m));
+    h.event(egui::Event::PointerMoved(at));
+    h.event(button(true));
+    h.event(button(false));
+    h.run_steps(1);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(1);
+}
+
+/// A double click at `at` (screen): both clicks in one frame.
+fn double_click(h: &mut Harness<'_, App>, at: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for _ in 0..2 {
+        h.event(button(true));
+        h.event(button(false));
+    }
+    h.run_steps(5);
+}
+
+/// [`layout_mode`] with short steps: a double click's four events take
+/// four frames, within 0.3 s.
+fn layout_mode_fast() -> Harness<'static, App> {
+    layout_mode_in(crate::ui_tests::harness_dt(shop_app(), 0.05))
+}
+
+/// The Fields tab's row for field `name`.
+fn field_row(h: &Harness<'_, App>, name: &str) -> egui::Pos2 {
+    h.get_all_by_role(egui::accesskit::Role::Button)
+        .find(|n| n.accesskit_node().label().as_deref() == Some(name))
+        .unwrap()
+        .rect()
+        .center()
+}
+
+fn fields_on(h: &Harness<'_, App>, f: u64) -> usize {
+    designer(h)
+        .layout
+        .objects
+        .iter()
+        .filter(|o| o.kind == fmp12::layouts::kind::FIELD && o.field.map(|x| x.1) == Some(f))
+        .count()
+}
+
+fn field_id(h: &Harness<'_, App>, name: &str) -> u64 {
+    let d = h.state().doc.as_ref().unwrap();
+    let to = (designer(h).layout.table_occurrence & 0xFFF) as u32;
+    d.db.table_of(to)
+        .unwrap()
+        .fields
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap()
+        .id
+        .into()
+}
+
+/// Book A5: the Objects pane's Fields tab. Click one field, Ctrl-click a
+/// second, drag them onto the layout: two fields with their labels, at
+/// the drop point, one « Nouveau » step; View › Objects › Fields Tab
+/// shows the tab.
+#[test]
+fn fields_tab_drag_onto_layout() {
+    let mut h = layout_mode();
+    h.state_mut().designer.as_mut().unwrap().objects_tab = 1;
+    h.run_steps(1);
+    h.state_mut().designer.as_mut().unwrap().objects_tab = 0;
+    h.run_steps(2);
+    let (size, cid) = (field_id(&h, "Size"), field_id(&h, "ClientId"));
+    let (n_size, n_cid) = (fields_on(&h, size), fields_on(&h, cid));
+    let n0 = designer(&h).layout.objects.len();
+    let r = field_row(&h, "Size");
+    click_with(&mut h, r, egui::Modifiers::NONE);
+    let r = field_row(&h, "ClientId");
+    click_with(&mut h, r, egui::Modifiers::COMMAND);
+    let o = designer(&h).canvas_origin;
+    let top = designer(&h)
+        .layout
+        .parts
+        .iter()
+        .find(|p| p.kind == 4)
+        .unwrap()
+        .top as f32;
+    let drop = o + egui::vec2(300.0, top + 30.0);
+    let r = field_row(&h, "Size");
+    drag_with(&mut h, r, drop, egui::Modifiers::NONE);
+    assert_eq!(fields_on(&h, size), n_size + 1, "Size dropped");
+    assert_eq!(fields_on(&h, cid), n_cid + 1, "ClientId dropped");
+    // Two fields and two labels.
+    assert_eq!(designer(&h).layout.objects.len(), n0 + 4);
+    let lefts: Vec<f64> = designer(&h)
+        .layout
+        .objects
+        .iter()
+        .filter(|o| o.kind == fmp12::layouts::kind::FIELD)
+        .filter(|o| designer(&h).selection().contains(&o.id))
+        .map(|o| o.bounds.left)
+        .collect();
+    assert_eq!(lefts.len(), 2);
+    assert!(lefts.iter().all(|l| (l - 300.0).abs() <= 2.0), "{lefts:?}");
+    let steps = h.state_mut().designer.as_mut().unwrap().undo_steps();
+    assert_eq!(steps.0, Some(Action::New));
+}
+
+/// Book A6: an Alt-drag (or Ctrl-drag) of a field drags a copy; the
+/// original stays (one « Nouveau » step).
+#[test]
+fn alt_drag_duplicates() {
+    for m in [egui::Modifiers::ALT, egui::Modifiers::COMMAND] {
+        let mut h = layout_mode();
+        let b = designer(&h)
+            .layout
+            .objects
+            .iter()
+            .find(|o| o.id == 100)
+            .unwrap()
+            .bounds
+            .clone();
+        let n0 = designer(&h).layout.objects.len();
+        let o = designer(&h).canvas_origin;
+        let a = o + egui::vec2(b.left as f32 + 20.0, b.top as f32 + 10.0);
+        drag_with(&mut h, a, a + egui::vec2(0.0, 60.0), m);
+        let ds = designer(&h);
+        assert_eq!(ds.layout.objects.len(), n0 + 1, "{m:?}: a copy");
+        let orig = ds.layout.objects.iter().find(|o| o.id == 100).unwrap();
+        assert_eq!(orig.bounds, b, "the original stays");
+        let copy = ds.selection()[0];
+        assert_ne!(copy, 100);
+        let c = ds.layout.objects.iter().find(|o| o.id == copy).unwrap();
+        assert_eq!((c.field, c.bounds.top - b.top), (orig.field, 60.0));
+        let steps = h.state_mut().designer.as_mut().unwrap().undo_steps();
+        assert_eq!(steps.0, Some(Action::New));
+    }
+}
+
+/// Book A6: a double-click on a field opens Specify Field; picking
+/// another field and OK changes the object's field (« Formatage »).
+/// Inside a group, the first double-click selects the object.
+#[test]
+fn double_click_field_and_group_member() {
+    let mut h = layout_mode_fast();
+    let size = field_id(&h, "Size");
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.select([101, 102]);
+    ds.group();
+    h.run_steps(1);
+    let b = designer(&h)
+        .layout
+        .objects
+        .iter()
+        .find(|o| o.id == 100)
+        .unwrap()
+        .bounds
+        .clone();
+    let o = designer(&h).canvas_origin;
+    let at = o + egui::vec2(b.left as f32 + 20.0, b.top as f32 + 10.0);
+    double_click(&mut h, at);
+    assert!(
+        h.query_by_label(tr("Create label")).is_some(),
+        "Specify Field opens"
+    );
+    h.get_all_by_label("Size").last().unwrap().click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let ds = designer(&h);
+    let f = ds
+        .layout
+        .objects
+        .iter()
+        .find(|o| o.id == 100)
+        .unwrap()
+        .field;
+    assert_eq!(f.map(|x| x.1), Some(size));
+    let steps = h.state_mut().designer.as_mut().unwrap().undo_steps();
+    assert_eq!(steps.0, Some(Action::Format));
+    // The group: a click picks it, a double-click its member under the pointer.
+    let b = designer(&h)
+        .layout
+        .objects
+        .iter()
+        .find(|o| o.id == 102)
+        .unwrap();
+    let b = designer(&h).layout.absolute(b);
+    let at = o + egui::vec2(b.left as f32 + 20.0, b.top as f32 + 10.0);
+    click_with(&mut h, at, egui::Modifiers::NONE);
+    let g = designer(&h).selection();
+    let kind = |h: &Harness<'_, App>, id: u64| {
+        designer(h)
+            .layout
+            .objects
+            .iter()
+            .find(|o| o.id == id)
+            .unwrap()
+            .kind
+    };
+    assert_eq!(g.len(), 1);
+    assert_eq!(
+        kind(&h, g[0]),
+        8, // a group (`design::kind::GROUP`)
+        "a click picks the group"
+    );
+    double_click(&mut h, at);
+    assert_eq!(designer(&h).selection(), vec![102]);
+}
+
+/// Book A10: Always lock layout tools keeps the tool after drawing; so
+/// does a double-click on the tool.
+#[test]
+fn locked_tools_stay() {
+    let draw = |h: &mut Harness<'_, App>| {
+        drag_canvas(h, (400.0, 20.0), (460.0, 40.0));
+        designer(h).current_tool()
+    };
+    let mut h = layout_mode_fast();
+    h.get_by_label(tr("Shape tool")).click();
+    h.run_steps(2);
+    assert_eq!(draw(&mut h), design::Tool::Select, "unlocked by default");
+    // Double-click on the tool.
+    let r = h.get_by_label(tr("Shape tool")).rect().center();
+    double_click(&mut h, r);
+    assert_eq!(draw(&mut h), design::Tool::Rect, "double-click locks");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    // The preference.
+    let mut p = crate::prefs::get();
+    p.extra.insert("lock_tools".into(), "true".into());
+    crate::prefs::set(p.clone());
+    h.get_by_label(tr("Shape tool")).click();
+    h.run_steps(2);
+    let tool = draw(&mut h);
+    p.extra.remove("lock_tools");
+    crate::prefs::set(p);
+    assert_eq!(tool, design::Tool::Rect, "Always lock layout tools");
 }

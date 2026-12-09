@@ -176,7 +176,10 @@ pub struct Guide {
 enum Drag {
     Move {
         start: Pos2,
+        /// The layout the drag starts from (with an Alt-drag's copies).
         orig: Layout,
+        /// The layout before the press: the undo step's.
+        before: Layout,
     },
     Resize {
         id: u64,
@@ -208,6 +211,8 @@ enum Dialog {
         to: u32,
         field: Option<u32>,
         label: bool,
+        /// A field object double-clicked: OK changes its field.
+        target: Option<u64>,
     },
     /// Portal Setup: related occurrence, rows, fields to place in the row.
     Portal {
@@ -291,6 +296,12 @@ fn undo_key(id: u64) -> u32 {
     u32::try_from(id).unwrap_or(u32::MAX)
 }
 
+/// The Fields tab's drag payload: fields of occurrence `to`.
+pub(crate) struct FieldDrag {
+    pub to: u32,
+    pub fields: Vec<u32>,
+}
+
 /// Layout objects copied (Edit › Copy), shared by every layout.
 static CLIPBOARD: std::sync::Mutex<Vec<LayoutObject>> = std::sync::Mutex::new(Vec::new());
 
@@ -348,6 +359,13 @@ pub struct Designer {
     /// The Objects pane, and its tab: 0 Fields, 1 Objects, 2 Add-ons.
     pub show_objects: bool,
     pub objects_tab: u8,
+    /// The Fields tab: its occurrence (`None`: the layout's), the fields
+    /// selected in its list and the last one clicked (Shift range).
+    pub(crate) fields_to: Option<u32>,
+    pub(crate) field_sel: BTreeSet<u32>,
+    pub(crate) field_anchor: Option<u32>,
+    /// A tool double-clicked: it stays after drawing.
+    tool_locked: bool,
     pub guides: Vec<Guide>,
     /// Screen position of the layout's (0, 0) in the last frame.
     pub canvas_origin: Pos2,
@@ -556,6 +574,10 @@ impl Designer {
             show_inspector: true,
             show_objects: true,
             objects_tab: 0,
+            fields_to: None,
+            field_sel: BTreeSet::new(),
+            field_anchor: None,
+            tool_locked: false,
             guides: Vec::new(),
             canvas_origin: Pos2::ZERO,
             extra: Default::default(),
@@ -1041,6 +1063,7 @@ impl Designer {
             self.sel.clear();
             self.sel_part = None;
             self.tool = Tool::Select;
+            self.tool_locked = false;
         }
     }
 
@@ -1070,6 +1093,13 @@ impl Designer {
     pub fn set_tool(&mut self, t: Tool) {
         self.end_text_edit();
         self.tool = t;
+        self.tool_locked = false;
+    }
+
+    /// A tool double-clicked: it stays selected after drawing.
+    pub fn lock_tool(&mut self, t: Tool) {
+        self.set_tool(t);
+        self.tool_locked = t != Tool::Select;
     }
 
     /// The tool in use.
@@ -1140,9 +1170,13 @@ impl Designer {
     /// the innermost one (a field in a portal rather than the portal); a
     /// click inside a group picks the group.
     fn hit(&self, p: Pos2) -> Option<u64> {
+        Some(self.outer_group(self.hit_inner(p)?))
+    }
+
+    /// [`Designer::hit`] without going up to the group.
+    fn hit_inner(&self, p: Pos2) -> Option<u64> {
         let l = &self.layout;
-        let id = l
-            .objects
+        l.objects
             .iter()
             .filter(|o| o.kind != kind::TAB_PANEL && o.kind != kind::GROUP && visible(l, o))
             .filter(|o| rect_of(&l.absolute(o)).expand(3.0).contains(p))
@@ -1152,8 +1186,21 @@ impl Designer {
                 let pos = l.objects.iter().position(|x| x.id == o.id).unwrap_or(0);
                 (depth, usize::MAX - pos)
             })
-            .map(|o| o.id)?;
-        Some(self.outer_group(id))
+            .map(|o| o.id)
+    }
+
+    /// What a double-click at `p` opens. Inside a group, the first
+    /// double-click selects the object under the pointer (then dragged,
+    /// formatted or double-clicked on its own); the group is not opened.
+    // ponytail: a member dragged outside its group leaves the group's
+    // bounds as they were; refit them if that shows up.
+    fn dbl_target(&mut self, p: Pos2) -> Option<u64> {
+        let (outer, inner) = (self.hit(p)?, self.hit_inner(p)?);
+        if outer == inner || self.sel.contains(&inner) {
+            return Some(inner);
+        }
+        self.sel = BTreeSet::from([inner]);
+        None
     }
 
     /// The outermost group containing `id`, or `id`.
@@ -1205,7 +1252,8 @@ impl Designer {
 
     /// A press on the canvas. `ruler` is `Some(vertical)` when it starts
     /// on a ruler (a new guide).
-    fn press(&mut self, p: Pos2, shift: bool, in_gutter: bool, ruler: Option<bool>) {
+    /// `dup`: an Alt- or Ctrl-drag, which drags copies of the selection.
+    fn press(&mut self, p: Pos2, shift: bool, dup: bool, in_gutter: bool, ruler: Option<bool>) {
         self.end_text_edit();
         self.touched = None;
         if let Some(vertical) = ruler {
@@ -1249,7 +1297,12 @@ impl Designer {
             return;
         }
         self.sel_part = None;
-        match self.hit(p) {
+        // An object selected inside its group (double-click) stays picked.
+        let hit = self
+            .hit_inner(p)
+            .filter(|i| self.sel.contains(i))
+            .or_else(|| self.hit(p));
+        match hit {
             Some(id) => {
                 if shift {
                     if !self.sel.remove(&id) {
@@ -1258,9 +1311,17 @@ impl Designer {
                 } else if !self.sel.contains(&id) {
                     self.sel = BTreeSet::from([id]);
                 }
+                let before = self.layout.clone();
+                if dup {
+                    // The copies, in place and selected: the drag moves them,
+                    // one « Nouveau » step (the originals stay).
+                    let objs = self.copies();
+                    self.place_copies(objs, 0.0);
+                }
                 self.drag = Some(Drag::Move {
                     start: p,
                     orig: self.layout.clone(),
+                    before,
                 });
             }
             None => {
@@ -1332,7 +1393,7 @@ impl Designer {
     fn drag_to(&mut self, p: Pos2) {
         let movable = self.movable();
         match &self.drag {
-            Some(Drag::Move { start, orig }) => {
+            Some(Drag::Move { start, orig, .. }) => {
                 let d = (p - *start).round();
                 let mut l = orig.clone();
                 // Snap the selection's bounding box.
@@ -1420,11 +1481,11 @@ impl Designer {
 
     fn release(&mut self) {
         match self.drag.take() {
-            Some(Drag::Move { orig, .. }) => {
-                if orig != self.layout {
+            Some(Drag::Move { before, .. }) => {
+                if before != self.layout {
                     self.reparent_moved();
                     self.settle();
-                    self.record(orig, None);
+                    self.record(before, None);
                 }
             }
             // A handle resize and a part-height drag are both
@@ -1543,7 +1604,11 @@ impl Designer {
     /// rectangle (a click gives the tool's default size).
     fn create(&mut self, start: Pos2, now: Pos2) {
         let tool = self.tool;
-        self.tool = Tool::Select;
+        // Preferences › Layout › Always lock layout tools, or a tool
+        // double-clicked: the tool stays.
+        if !self.tool_locked && !crate::prefs::get().flag("lock_tools") {
+            self.tool = Tool::Select;
+        }
         let r0 = Rect::from_two_pos(start, now);
         let mut r = Rect::from_min_max(r0.min.round(), r0.max.round());
         let (w, h) = match tool {
@@ -1615,6 +1680,7 @@ impl Designer {
                     to: layout_to,
                     field: None,
                     label: true,
+                    target: None,
                 })
             }
             Tool::Button => self.insert_button(rect),
@@ -1949,11 +2015,21 @@ impl Designer {
 
     /// Edit › Copy: the selected objects with their contents.
     pub fn copy(&self) {
+        let objs = self.copies();
+        if !objs.is_empty()
+            && let Ok(mut c) = CLIPBOARD.lock()
+        {
+            *c = objs;
+        }
+    }
+
+    /// The selected objects with their contents, top ones at their place
+    /// on the layout.
+    fn copies(&self) -> Vec<LayoutObject> {
         let l = &self.layout;
         let top = self.movable_or_locked();
         let ids: BTreeSet<u64> = top.iter().flat_map(|id| subtree(l, *id)).collect();
-        let objs: Vec<LayoutObject> = l
-            .objects
+        l.objects
             .iter()
             .filter(|o| ids.contains(&o.id))
             .map(|o| {
@@ -1965,12 +2041,7 @@ impl Designer {
                 }
                 o
             })
-            .collect();
-        if !objs.is_empty()
-            && let Ok(mut c) = CLIPBOARD.lock()
-        {
-            *c = objs;
-        }
+            .collect()
     }
 
     fn movable_or_locked(&self) -> BTreeSet<u64> {
@@ -2023,6 +2094,11 @@ impl Designer {
                 .any(|x| x.parent.is_none() && x.bounds == o.bounds)
         });
         let d = if offset > 0.0 || occupied { 10.0 } else { 0.0 };
+        self.place_copies(objs, d);
+    }
+
+    /// `objs` added with new ids, `d` points down and right, selected.
+    fn place_copies(&mut self, objs: Vec<LayoutObject>, d: f64) {
         let mut map = BTreeMap::new();
         for o in &objs {
             let id = self.alloc_id();
@@ -2367,7 +2443,9 @@ impl Designer {
                 } else {
                     None
                 };
-                self.press(to_layout(p), shift, p.x < o0.x && r.is_none(), r);
+                let m = ui.input(|i| i.modifiers);
+                let dup = resp.drag_started() && (m.alt || m.command);
+                self.press(to_layout(p), shift, dup, p.x < o0.x && r.is_none(), r);
             }
         }
         if resp.dragged()
@@ -2378,12 +2456,31 @@ impl Designer {
         if resp.drag_stopped() || resp.clicked() {
             self.release();
         }
+        if let Some(d) = resp.dnd_release_payload::<FieldDrag>()
+            && let Some(p) = ui.input(|i| i.pointer.interact_pos())
+        {
+            self.drop_fields(doc, to_layout(p), &d);
+        }
         if resp.double_clicked()
             && let Some(p) = resp.interact_pointer_pos()
-            && let Some(id) = self.hit(to_layout(p))
+            && let Some(id) = self.dbl_target(to_layout(p))
             && let Some(o) = self.object(id)
         {
             match o.kind {
+                kind::FIELD => {
+                    let (to, field) = o
+                        .field
+                        .map_or(((self.layout.table_occurrence & 0xFFF) as u32, None), |f| {
+                            ((f.0 & 0xFFF) as u32, Some(f.1 as u32))
+                        });
+                    self.dialog = Some(Dialog::Field {
+                        rect: o.bounds.clone(),
+                        to,
+                        field,
+                        label: false,
+                        target: Some(id),
+                    });
+                }
                 kind::TEXT => self.start_text_edit(doc, id),
                 fmp12::layouts::kind::EXTERNAL
                     if o.external
@@ -3906,10 +4003,29 @@ impl Designer {
     fn finish_dialog(&mut self, d: Dialog, doc: &Doc) {
         match d {
             Dialog::Field {
+                to,
+                field: Some(f),
+                target: Some(id),
+                ..
+            } => {
+                let new = Some((0x104000 | to as u64, f as u64, 1));
+                if self
+                    .object(id)
+                    .is_some_and(|o| o.field.map(|x| (x.0, x.1)) != new.map(|x| (x.0, x.1)))
+                {
+                    self.checkpoint_as(Action::Format);
+                    if let Some(o) = self.object_mut(id) {
+                        let rep = o.field.map_or(1, |x| x.2);
+                        o.field = Some((0x104000 | to as u64, f as u64, rep));
+                    }
+                }
+            }
+            Dialog::Field {
                 rect,
                 to,
                 field: Some(f),
                 label,
+                ..
             } => self.insert_field(doc, rect, to, f, label),
             Dialog::Field { .. } => {}
             Dialog::Portal {
@@ -3986,6 +4102,38 @@ impl Designer {
     /// or tab panel when drawn there.
     pub fn insert_field(&mut self, doc: &Doc, rect: Bounds, to: u32, f: u32, label: bool) {
         self.checkpoint();
+        self.sel = self
+            .field_objects(doc, rect, to, f, label)
+            .into_iter()
+            .collect();
+    }
+
+    /// Fields dragged from the Objects pane's Fields tab and dropped at
+    /// `at` (layout coordinates): one under the other, each with its label
+    /// to its left, as the Field tool makes them; one « Nouveau » step.
+    pub(crate) fn drop_fields(&mut self, doc: &Doc, at: Pos2, d: &FieldDrag) {
+        if d.fields.is_empty() {
+            return;
+        }
+        self.end_text_edit();
+        self.checkpoint();
+        let (x, y) = self.snap_point(at.x.round() as f64, at.y.round() as f64);
+        let mut sel = BTreeSet::new();
+        for (i, f) in d.fields.iter().enumerate() {
+            let top = y + 30.0 * i as f64;
+            let rect = Bounds {
+                top,
+                left: x,
+                bottom: top + 22.0,
+                right: x + 200.0,
+            };
+            sel.extend(self.field_objects(doc, rect, d.to, *f, true));
+        }
+        self.sel = sel;
+    }
+
+    /// The objects of [`Designer::insert_field`]; their ids.
+    fn field_objects(&mut self, doc: &Doc, rect: Bounds, to: u32, f: u32, label: bool) -> Vec<u64> {
         let mut ids = Vec::new();
         let mut label_key = None;
         if label {
@@ -4024,7 +4172,7 @@ impl Designer {
         for id in &ids {
             self.place_inside(*id);
         }
-        self.sel = ids.into_iter().collect();
+        ids
     }
 
     /// A portal on `to` over `rect`, `rows` rows, with `fields` side by
@@ -4782,7 +4930,7 @@ pub(crate) mod tests {
         let mut ds = designer(&d, "Contact List");
         // Field 9 (Last Name) spans (112, 366)–(156, 632): click and drag it.
         let p = egui::pos2(400.0, 130.0);
-        ds.press(p, false, false, None);
+        ds.press(p, false, false, false, None);
         assert_eq!(ds.sel, BTreeSet::from([9]));
         ds.drag_to(p + Vec2::new(10.0, 20.0));
         ds.release();
@@ -4799,7 +4947,7 @@ pub(crate) mod tests {
         assert_eq!(bounds(&ds, 9).1, 376.0);
         // Resize from the bottom-right handle.
         let br = egui::pos2(642.0, 176.0);
-        ds.press(br, false, false, None);
+        ds.press(br, false, false, false, None);
         ds.drag_to(br + Vec2::new(-42.0, 4.0));
         ds.release();
         assert_eq!(bounds(&ds, 9), (132.0, 376.0, 180.0, 600.0));
@@ -4810,16 +4958,16 @@ pub(crate) mod tests {
         ds.redo();
         assert_eq!(bounds(&ds, 9), (132.0, 376.0, 180.0, 600.0));
         // Shift-click adds field 8, marquee selects fields 10 and 12.
-        ds.press(egui::pos2(700.0, 120.0), true, false, None);
+        ds.press(egui::pos2(700.0, 120.0), true, false, false, None);
         ds.release();
         assert_eq!(ds.sel, BTreeSet::from([8, 9]));
-        ds.press(egui::pos2(5.0, 108.0), false, false, None);
+        ds.press(egui::pos2(5.0, 108.0), false, false, false, None);
         ds.drag_to(egui::pos2(365.0, 160.0));
         ds.release();
         assert!(ds.sel.contains(&10) && ds.sel.contains(&12) && !ds.sel.contains(&9));
         // Body (104–164) grows by 20 from its boundary in the part gutter.
         ds.sel.clear();
-        ds.press(egui::pos2(-10.0, 164.0), false, true, None);
+        ds.press(egui::pos2(-10.0, 164.0), false, false, true, None);
         ds.drag_to(egui::pos2(-10.0, 184.0));
         ds.release();
         let body = ds.layout.parts.iter().find(|p| p.kind == 4).unwrap();
@@ -4832,7 +4980,7 @@ pub(crate) mod tests {
         ds.redo();
         // A rectangle drawn with the tool, deleted, then restored by undo.
         ds.tool = Tool::Rect;
-        ds.press(egui::pos2(700.0, 50.0), false, false, None);
+        ds.press(egui::pos2(700.0, 50.0), false, false, false, None);
         ds.drag_to(egui::pos2(760.0, 70.0));
         ds.release();
         let r = *ds.sel.iter().next().unwrap();
@@ -4903,7 +5051,7 @@ pub(crate) mod tests {
         assert_eq!(ds.object(9).unwrap().parent, Some(g));
         assert_eq!(ds.layout.absolute(ds.object(9).unwrap()), before.0);
         // A click on a member selects the group.
-        ds.press(egui::pos2(400.0, 130.0), false, false, None);
+        ds.press(egui::pos2(400.0, 130.0), false, false, false, None);
         ds.release();
         assert_eq!(ds.sel, BTreeSet::from([g]));
         ds.ungroup();
@@ -5262,7 +5410,7 @@ pub(crate) mod tests {
         let Some(d) = doc() else { return };
         let mut ds = designer(&d, "Contact List");
         // A guide dragged from the top ruler to y = 200.
-        ds.press(egui::pos2(300.0, -10.0), false, false, Some(false));
+        ds.press(egui::pos2(300.0, -10.0), false, false, false, Some(false));
         ds.drag_to(egui::pos2(300.0, 200.0));
         ds.release();
         assert_eq!(
@@ -5273,14 +5421,14 @@ pub(crate) mod tests {
             }]
         );
         // Field 9 (top 112, bottom 156) dragged by 42: its bottom snaps to 200.
-        ds.press(egui::pos2(400.0, 130.0), false, false, None);
+        ds.press(egui::pos2(400.0, 130.0), false, false, false, None);
         ds.drag_to(egui::pos2(400.0, 172.0));
         ds.release();
         assert_eq!(bounds(&ds, 9).2, 200.0);
         // Snap to grid: the top-left corner lands on the 12-point grid.
         ds.guides.clear();
         ds.snap_grid = true;
-        ds.press(egui::pos2(400.0, 160.0), false, false, None);
+        ds.press(egui::pos2(400.0, 160.0), false, false, false, None);
         ds.drag_to(egui::pos2(405.0, 163.0));
         ds.release();
         let b = bounds(&ds, 9);

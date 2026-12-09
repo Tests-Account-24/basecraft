@@ -132,6 +132,8 @@ enum Act {
     Grid,
     Snap,
     Inspector,
+    /// View › Objects › Fields, Objects or Add-ons Tab (0, 1, 2).
+    ObjectsTab(u8),
     InsertContainer,
     InsertNow(&'static str),
     FromIndex,
@@ -1001,11 +1003,18 @@ impl App {
                 sub(
                     "Objets",
                     "Objects",
-                    vec![
-                        grey("Onglet Rubriques", "Fields Tab", "Ctrl+Alt+K"),
-                        grey("Onglet Objets", "Objects Tab", "Ctrl+Alt+T"),
-                        grey("Onglet Extensions", "Add-ons Tab", "Ctrl+Alt+N"),
-                    ],
+                    [
+                        ("Onglet Rubriques", "Fields Tab", "Ctrl+Alt+K"),
+                        ("Onglet Objets", "Objects Tab", "Ctrl+Alt+T"),
+                        ("Onglet Extensions", "Add-ons Tab", "Ctrl+Alt+N"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (fr, en, k))| {
+                        let on = ds.show_objects && ds.objects_tab == i as u8;
+                        checked(it(fr, en, k, true, Act::ObjectsTab(i as u8)), on)
+                    })
+                    .collect(),
                 ),
                 sub(
                     "Inspecteurs",
@@ -2116,6 +2125,10 @@ impl App {
             Act::Grid => ds.show_grid = !ds.show_grid,
             Act::Snap => ds.snap_grid = !ds.snap_grid,
             Act::Inspector => ds.show_inspector = !ds.show_inspector,
+            Act::ObjectsTab(t) => {
+                ds.show_objects = !(ds.show_objects && ds.objects_tab == *t);
+                ds.objects_tab = *t;
+            }
             Act::Tool(t) => ds.set_tool(*t),
             Act::Part => ds.open_part_setup(),
             Act::PartSetup => ds.open_parts(),

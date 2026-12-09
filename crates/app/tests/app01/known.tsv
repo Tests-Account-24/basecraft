@@ -79,9 +79,7 @@ layout	Affichage > Guides > Aligner sur les guides	grey	no guides yet
 layout	Affichage > Guides > Aligner sur les guides	unchecked	no guides yet
 layout	Affichage > Guides dynamiques	grey	no guides yet
 layout	Affichage > Guides dynamiques	unchecked	no guides yet
-layout	Affichage > Objets > Onglet Rubriques	grey	no Objects pane
-layout	Affichage > Objets > Onglet Objets	grey	no Objects pane
-layout	Affichage > Objets > Onglet Extensions	grey	no Objects pane
+layout	Affichage > Objets > Onglet Rubriques	checked	BaseCraft opens Layout mode with the Objects pane shown on its Fields tab
 layout	Affichage > Inspecteurs > Nouvel Inspecteur	grey	BaseCraft lacks it: one inspector only, no accessibility inspector
 layout	Affichage > Inspecteurs > Inspecteur d'accessibilité	grey	BaseCraft lacks it: one inspector only, no accessibility inspector
 layout	Insertion > Objet graphique > Rectangle arrondi	grey	no rounded rectangle tool

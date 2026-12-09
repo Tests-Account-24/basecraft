@@ -22,7 +22,7 @@ pub(crate) fn harness_for(app: App) -> Harness<'static, App> {
 
 /// A harness whose steps last `step_dt` seconds (a double click needs
 /// two clicks within 0.3 s).
-fn harness_dt(app: App, step_dt: f32) -> Harness<'static, App> {
+pub(crate) fn harness_dt(app: App, step_dt: f32) -> Harness<'static, App> {
     Harness::builder()
         .with_step_dt(step_dt)
         .with_size([1060.0, 900.0])
