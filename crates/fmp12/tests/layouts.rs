@@ -540,8 +540,9 @@ fn merge_reference_texts_get_their_option() {
     );
 }
 
-/// A field object whose options are all cleared loses field 8.1 (it kept
-/// the old options: FileMaker Server's XML export showed them unchanged).
+/// A field object whose options are all cleared is written with 8.1 = 0
+/// (LAY-02 v1.13 X22; it once kept the old options: FileMaker Server's XML
+/// export showed them unchanged; an absent 8.1 now reads as the default 32).
 #[test]
 fn cleared_field_options_are_written() {
     use fmp12::pb::{Field, MsgBuf};
@@ -563,7 +564,7 @@ fn cleared_field_options_are_written() {
     new.field_flags = 0x800;
     assert_eq!(flags(&new), Some(0x800));
     new.field_flags = 0;
-    assert_eq!(flags(&new), None);
+    assert_eq!(flags(&new), Some(0));
 }
 
 /// LAY-02 O10 (v1.6): from a portal with 15.3 = 29, one option changed
