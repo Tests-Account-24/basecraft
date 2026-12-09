@@ -1574,6 +1574,31 @@ impl Ctx<'_> {
         }
     }
 
+    /// LAY-02 v1.13 §2.11, clipboard only: a field's 8.1, 8.4 and 8.7 as
+    /// `FieldObj` attributes, then its placeholder after the styles (🔸
+    /// `FieldObj`'s place among the children).
+    fn field_options(&self, x: &mut X, o: &Object) {
+        let Some(f) = &o.field else { return };
+        let flags = f.flags.unwrap_or(layouts::FO_DEFAULT);
+        x.empty(
+            "FieldObj",
+            at![
+                "flags" => flags,
+                "inputMode" => f.input_method.unwrap_or(0),
+                "keyboardType" => f.keyboard.unwrap_or(1),
+                "quickFind" => u8::from(flags & layouts::FO_NO_QUICK_FIND == 0),
+            ],
+        );
+        if let Some(c) = &o.placeholder {
+            let find = flags & layouts::FO_PLACEHOLDER_FIND != 0;
+            x.el(
+                "PlaceholderText",
+                at!["findMode" => if find { "True" } else { "False" }],
+                |x| x.cdata("Calculation", &[], &self.calc(&c.source)),
+            );
+        }
+    }
+
     fn object_kind(&self, x: &mut X, layout: u32, objs: &LayoutObjects, o: &Object) {
         if o.kind == layouts::OBJ_TEXT {
             x.el("Text", &[], |x| {
@@ -2703,7 +2728,10 @@ pub fn layout_objects(
         }
         attrs.push(("flags", flags.to_string()));
         attrs.push(("rotation", o.rotation().to_string()));
-        x.el("Object", &attrs, |x| ctx.object_content(x, layout, objs, o));
+        x.el("Object", &attrs, |x| {
+            ctx.object_content(x, layout, objs, o);
+            ctx.field_options(x, o);
+        });
     }
     Ok(x.s)
 }

@@ -201,6 +201,12 @@ pub mod slide {
 /// `FieldObj flags`; the templates' edit boxes have `0x1200E0`). Each was
 /// set in FileMaker's Inspector › Data and read back.
 pub mod field_flags {
+    /// LAY-02 v1.13 §2.11's bits.
+    pub use fmstore::layouts::{
+        FO_BROWSE_SELECT, FO_BROWSE_VIEW, FO_DEFAULT, FO_FIND_SELECT, FO_FIND_VIEW, FO_NEXT_ENTER,
+        FO_NEXT_RETURN, FO_NEXT_TAB, FO_NO_SPELL, FO_PLACEHOLDER_FIND, FO_SCROLL_BAR,
+        FO_SELECT_ALL,
+    };
     /// Drop-down list: "Include arrow icon to show and hide list"; drop-down
     /// calendar: "Include icon to show and hide calendar" (FileMaker 26 drew
     /// no icon once it was cleared on a template copy).
@@ -400,6 +406,10 @@ pub struct LayoutObject {
     pub value_list: Option<u32>,
     /// Field object options (field 8.1), see [`field_flags`].
     pub field_flags: u64,
+    /// LAY-02 v1.13 §2.11: the input method (8.4) and touch keyboard
+    /// (8.7) of a field object; `None` when not stored.
+    pub input_method: Option<u64>,
+    pub keyboard: Option<u64>,
     /// Button label calculation (token stream, `crate::calc::decompile`).
     pub label: Option<Vec<u8>>,
     /// Portal: (table occurrence as in XML, rows shown, first row).
@@ -453,6 +463,39 @@ pub struct LayoutObject {
     /// Field objects: the id of their label text object (field 51, LAY-06
     /// v1.6–1.7 §2.5).
     pub label_key: Option<u64>,
+}
+
+impl LayoutObject {
+    /// LAY-02 v1.13 §2.11 (X20): *Afficher la barre de défilement
+    /// vertical*, bit [`field_flags::FO_SCROLL_BAR`], and the style number
+    /// 5.3 from 61 to 68 (back from 68 to 61 when cleared).
+    pub fn set_scroll_bar(&mut self, on: bool) {
+        use fmstore::layouts::{STYLE_FIELD, STYLE_FIELD_SCROLL};
+        let bit = field_flags::FO_SCROLL_BAR;
+        self.field_flags = if on {
+            self.field_flags | bit
+        } else {
+            self.field_flags & !bit
+        };
+        let (from, to) = if on {
+            (STYLE_FIELD, STYLE_FIELD_SCROLL)
+        } else {
+            (STYLE_FIELD_SCROLL, STYLE_FIELD)
+        };
+        if u64::from(crate::theme::ObjectStyle::parse(&self.style_raw).object_type) == from {
+            self.style_raw = crate::theme::with_object_type(&self.style_raw, to as u32);
+        }
+    }
+
+    /// §2.11 (X29): the placeholder text; *Afficher l'espace réservé en
+    /// mode recherche* ([`field_flags::FO_PLACEHOLDER_FIND`]) comes on
+    /// when a field without one gets one.
+    pub fn set_placeholder(&mut self, calc: Option<Vec<u8>>) {
+        if self.placeholder.is_none() && calc.is_some() {
+            self.field_flags |= field_flags::FO_PLACEHOLDER_FIND;
+        }
+        self.placeholder = calc;
+    }
 }
 
 impl Bounds {
@@ -972,7 +1015,12 @@ fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
         active_child: r.int(6),
         display: f8.as_ref().and_then(|f| f.uint(5)).unwrap_or(0),
         value_list: f8.as_ref().and_then(|f| f.uint(6)).map(|v| v as u32),
-        field_flags: f8.as_ref().and_then(|f| f.uint(1)).unwrap_or(0),
+        // LAY-02 v1.13 §2.11: a field object without 8.1 has the defaults.
+        field_flags: f8
+            .as_ref()
+            .map_or(0, |f| f.uint(1).unwrap_or(field_flags::FO_DEFAULT)),
+        input_method: f8.as_ref().and_then(|f| f.uint(4)),
+        keyboard: f8.as_ref().and_then(|f| f.uint(7)),
         // Tab panels keep their label in `text`.
         label: if o.kind == kind::TAB_PANEL {
             None
@@ -1214,7 +1262,13 @@ fn field_msg(old: MsgBuf, o: &LayoutObject) -> MsgBuf {
     if o.field_flags != 0 {
         m.set(1, Field::Varint(o.field_flags));
     }
+    if let Some(v) = o.input_method {
+        m.set(4, Field::Varint(v));
+    }
     m.set(5, Field::Varint(o.display));
+    if let Some(v) = o.keyboard {
+        m.set(7, Field::Varint(v));
+    }
     match o.value_list {
         Some(v) => m.set(6, Field::Varint(v as u64)),
         None => m.remove(6),
@@ -1330,14 +1384,22 @@ pub fn patch_object(
         set_label_key(&mut m, new.label_key);
         changed = true;
     }
-    if (new.field, new.display, new.value_list, new.field_flags)
-        != (old.field, old.display, old.value_list, old.field_flags)
-    {
+    let f8 = |o: &LayoutObject| {
+        (
+            o.field,
+            o.display,
+            o.value_list,
+            o.field_flags,
+            o.input_method,
+            o.keyboard,
+        )
+    };
+    if f8(new) != f8(old) {
         let mut f = field_msg(m.msg(8), new);
-        // Every option cleared: the field goes (a new object's 0 means
-        // "the prototype's", so only here).
+        // LAY-02 v1.13 X22: every option cleared is stored as 0 (a new
+        // object's 0 means "the prototype's", so only here).
         if new.field_flags == 0 {
-            f.remove(1);
+            f.set(1, Field::Varint(0));
         }
         m.set_msg(8, &f);
         changed = true;

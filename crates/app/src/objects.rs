@@ -488,16 +488,40 @@ pub fn segment_highlight(painter: &egui::Painter, l: &Layout, o: &LayoutObject, 
 /// Tab / Shift+Tab: the next (previous) field of the tab order after the
 /// focused one, to focus this frame, skipping a field whose hide
 /// calculation is true (LAY-06 §2.2, `fmstore::runtime::Runtime::user_tab`).
+/// LAY-02 v1.13 §2.11: only with the focused field's *Tabulation*; its
+/// *Retour* moves on with Return too, while it has the keyboard focus.
+/// egui has one Enter key: the keypad's *Entrée* (`FO_NEXT_ENTER`) is not
+/// told apart, so that option has no effect here.
 pub fn tab_navigation(
     ui: &egui::Ui,
     l: &Layout,
     st: &mut State,
     hidden: impl Fn(&LayoutObject) -> bool,
 ) {
-    let (tab, back) = ui.input(|i| (i.key_pressed(egui::Key::Tab), i.modifiers.shift));
-    let Some(cur) = st.focus.filter(|_| tab) else {
+    use fmp12::layouts::field_flags as ff;
+    let (tab, ret, back) = ui.input(|i| {
+        (
+            i.key_pressed(egui::Key::Tab),
+            i.key_pressed(egui::Key::Enter) && !i.modifiers.any(),
+            i.modifiers.shift,
+        )
+    });
+    let flags = |id| by_id(l, id).map_or(ff::FO_DEFAULT, |o| o.field_flags);
+    let editing = || {
+        let ctx = ui.ctx();
+        crate::toolbar::last_focus(ctx).is_some_and(|f| ctx.memory(|m| m.has_focus(f.id)))
+    };
+    let Some(cur) = st.focus.filter(|&c| {
+        tab && flags(c) & ff::FO_NEXT_TAB != 0
+            || ret && flags(c) & ff::FO_NEXT_RETURN != 0 && editing()
+    }) else {
         return;
     };
+    // The editors drawn after this would take Return as their own.
+    if ret {
+        ui.ctx()
+            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    }
     let order: Vec<u64> = l
         .tab_order
         .iter()

@@ -557,6 +557,8 @@ pub(crate) fn shop_app() -> App {
                 right: left + 120.0,
             },
             field: Some((0x104000 | ito as u64, f as u64, 1)),
+            // LAY-02 v1.13: placed with the defaults (Tab).
+            field_flags: fmp12::layouts::field_flags::FO_DEFAULT,
             ..Default::default()
         });
     }
@@ -616,6 +618,7 @@ fn dates_app() -> (App, u32, [u32; 3]) {
             },
             field: Some((0x104000 | to as u64, f as u64, 1)),
             format: Some(fmp12::formats::Format::new_default()),
+            field_flags: fmp12::layouts::field_flags::FO_DEFAULT,
             ..Default::default()
         });
     }

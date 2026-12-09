@@ -457,6 +457,51 @@ mod tests {
         assert_eq!(fields(&ds), 2 * before);
     }
 
+    /// LAY-02 v1.13 §2.11: a field's *Données* options copied as
+    /// `FieldObj` (`flags`, `inputMode`, `keyboardType`, `quickFind`) and
+    /// `PlaceholderText`, then pasted back: the same options, except Quick
+    /// Find (FND-07: a pasted field is searched).
+    #[test]
+    fn layout_field_options() {
+        use fmp12::layouts::field_flags as ff;
+        let _one = ONE.lock();
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        let names = fmp12::calc::FileNames::load(&d.file).unwrap();
+        let ph = fmp12::calc::compile("\"ph\"", 0, &names).unwrap().tokens;
+        let o = ds.layout.objects.iter_mut().find(|o| o.id == 100).unwrap();
+        o.style_raw = fmp12::theme::with_object_type(&o.style_raw, 61);
+        o.field_flags = 32;
+        o.set_scroll_bar(true);
+        o.set_placeholder(Some(ph.clone()));
+        o.field_flags |= ff::FO_SELECT_ALL | ff::NO_QUICK_FIND;
+        o.input_method = Some(131);
+        o.keyboard = Some(5);
+        ds.select([100]);
+        copy_layout(&ds, d, None);
+        let xml = snippet(None).unwrap();
+        let flags = 32 | 0x100 | 0x2 | 0x8000 | 0x2_0000;
+        let want = format!(
+            "<FieldObj flags=\"{flags}\" inputMode=\"131\" keyboardType=\"5\" quickFind=\"0\">"
+        );
+        assert!(xml.contains(&want), "{xml}");
+        assert!(xml.contains("<PlaceholderText findMode=\"True\">"), "{xml}");
+        let before: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+        assert_eq!(paste_layout(&mut ds, d, &xml), 1);
+        let n = ds
+            .layout
+            .objects
+            .iter()
+            .find(|o| !before.contains(&o.id))
+            .unwrap();
+        assert_eq!(n.field_flags, flags & !ff::NO_QUICK_FIND);
+        assert_eq!((n.input_method, n.keyboard), (Some(131), Some(5)));
+        assert_eq!(n.placeholder.as_deref(), Some(&ph[..]));
+        let st = fmp12::theme::ObjectStyle::parse(&n.style_raw);
+        assert_eq!(st.object_type, 68);
+    }
+
     /// IO-08 on Windows' real clipboard: a `Mac-XMSC` payload written
     /// with its text reads back byte for byte. Ignored by default: it
     /// replaces the desktop's clipboard, and a CI runner may have no

@@ -39,6 +39,8 @@ mod i18n;
 #[cfg(test)]
 mod journey_tests;
 mod launch;
+#[cfg(test)]
+mod lay02_tests;
 mod layout_setup;
 mod layout_toolbar;
 mod look;
@@ -3122,6 +3124,10 @@ fn draw_object(
     if o.kind != 1 {
         return;
     }
+    // LAY-02 v1.13 §2.11 (X20): the vertical scroll bar.
+    if o.field_flags & fmp12::layouts::field_flags::FO_SCROLL_BAR != 0 {
+        chrome::field_bar(painter, r);
+    }
     let (Some((_, field, first)), Some((t, record))) = (o.field, owner) else {
         return;
     };
@@ -3291,6 +3297,11 @@ fn draw_field(
     let text = |painter: &egui::Painter, s: &str, lk: &Look| {
         display::draw(painter, o, lk, r, Some(s), false);
     };
+    // LAY-02 v1.13 §2.11: field entry in this mode, select all on entry.
+    use fmp12::layouts::field_flags as ff;
+    use fmstore::layouts::FieldEntry;
+    let entry = FieldEntry::of(o.field_flags, c.mode == Mode::Find);
+    let select_all = o.field_flags & ff::FO_SELECT_ALL != 0;
     match (c.mode, record) {
         (Mode::Find, _) if rep == 1 => {
             let plain = field;
@@ -3302,6 +3313,25 @@ fn draw_field(
                 .map_or(field, |to| engine::related_key(to, field));
             let s = request.entry(field).or_default();
             let id = ui.scope_id().with(("find", o.id, field));
+            // LAY-02 v1.13 §2.11: *Afficher l'espace réservé en mode
+            // recherche* shows the placeholder in an empty request field
+            // (in place of the magnifier).
+            let placeholder = o
+                .placeholder
+                .as_ref()
+                .filter(|_| o.field_flags & ff::FO_PLACEHOLDER_FIND != 0)
+                .filter(|_| s.is_empty() && !ui.memory(|m| m.has_focus(id)))
+                .map(|l| doc.db.eval_tokens(l, t, 0, None).to_text());
+            if let Some(ph) = &placeholder {
+                let mut l2 = lk.clone();
+                l2.color = Color32::from_gray(170);
+                text(painter, ph, &l2);
+            }
+            // *Visualisable uniquement*: no entry.
+            if entry == FieldEntry::ViewOnly {
+                text(painter, s, lk);
+                return;
+            }
             // VIS-09: the field with the insertion point has a blue
             // border; an empty one shows a grey magnifier at (17, 8).
             if ui.memory(|m| m.has_focus(id)) {
@@ -3312,7 +3342,7 @@ fn draw_field(
                     Stroke::new(1.0, chrome::rgb(0x0091CE)),
                     StrokeKind::Inside,
                 );
-            } else if s.is_empty() {
+            } else if s.is_empty() && placeholder.is_none() {
                 let g = Rect::from_min_size(r.min + Vec2::new(17.0, 8.0), Vec2::splat(11.0));
                 chrome::glass(painter, g, chrome::rgb(0x979797));
             }
@@ -3329,7 +3359,23 @@ fn draw_field(
                 }
             } else {
                 let before = menus::context::before_editor(ui, id);
-                let e = display::put_editor(ui, display::edit_rect(o, lk, r, s), lk.edit(s).id(id));
+                let at = display::edit_rect(o, lk, r, s);
+                // *Sélectionnable uniquement*: selected, not typed in.
+                let shown = s.clone();
+                let mut ro = shown.as_str();
+                let buf: &mut dyn egui::TextBuffer = if entry == FieldEntry::Selectable {
+                    &mut ro
+                } else {
+                    s
+                };
+                let ed = lk
+                    .edit(buf)
+                    .id(id)
+                    .lock_focus(o.field_flags & ff::FO_NEXT_TAB == 0);
+                let e = display::put_editor(ui, at, ed);
+                if e.gained_focus() && select_all {
+                    select_all_text(ui.ctx(), id, shown.chars().count());
+                }
                 menus::context::after_editor(ui, &e, before);
                 let focus = toolbar::Focus {
                     id,
@@ -3376,7 +3422,11 @@ fn draw_field(
             }
         }
         // Calculations, and fields the privileges make read-only.
-        (Mode::Browse, Some(rec)) if is_calc || !doc.db.can_edit_field(t, rec, field) => {
+        (Mode::Browse, Some(rec))
+            if is_calc
+                || entry == FieldEntry::ViewOnly
+                || !doc.db.can_edit_field(t, rec, field) =>
+        {
             let value = doc.db.value_rep(t, rec, field, rep);
             if controls::concealed(o) {
                 let n = value.to_text().chars().count();
@@ -3636,10 +3686,27 @@ fn draw_field(
                                     lk.color,
                                     h[lk.align as usize],
                                 );
-                                let mut ed = lk.edit(s).id(edit_id).password(concealed);
+                                // LAY-02 v1.13 §2.11: *Sélectionnable
+                                // uniquement* edits a copy (read only).
+                                let shown = s.clone();
+                                let mut ro = shown.as_str();
+                                let buf: &mut dyn egui::TextBuffer =
+                                    if entry == FieldEntry::Selectable {
+                                        &mut ro
+                                    } else {
+                                        s
+                                    };
+                                let mut ed = lk
+                                    .edit(buf)
+                                    .id(edit_id)
+                                    .password(concealed)
+                                    .lock_focus(o.field_flags & ff::FO_NEXT_TAB == 0);
                                 if !focused {
                                     ed = ed.text_color(Color32::TRANSPARENT);
-                                } else if !concealed && spelling_ui::underline_on() {
+                                } else if !concealed
+                                    && spelling_ui::underline_on()
+                                    && o.field_flags & ff::FO_NO_SPELL == 0
+                                {
                                     ed = ed.layouter(&mut spell);
                                 }
                                 let before = menus::context::before_editor(ui, edit_id);
@@ -3722,6 +3789,9 @@ fn draw_field(
                         // Back after a cancelled OnObjectValidate: no OnObjectEnter.
                         let back = edit_id.with("refocus");
                         if r.gained_focus() {
+                            if select_all {
+                                select_all_text(ui.ctx(), edit_id, s.chars().count());
+                            }
                             if ui.data_mut(|d| d.remove_temp::<bool>(back)).is_none() {
                                 events.push((o.id, event::OBJECT_ENTER));
                             }
@@ -4034,6 +4104,16 @@ const REFUSED_WRAP: f32 = 438.0;
 const REFUSED_MIN_WIDTH: f32 = 237.0;
 
 /// Puts the insertion point of editor `id` at character `at`.
+/// LAY-02 v1.13 §2.11 *Sélectionner tout le contenu à la saisie*: the
+/// `n` characters of editor `id` selected.
+fn select_all_text(ctx: &egui::Context, id: egui::Id, n: usize) {
+    let mut st = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    let (a, b) = (egui::text::CCursor::new(0), egui::text::CCursor::new(n));
+    st.cursor
+        .set_char_range(Some(egui::text::CCursorRange::two(a, b)));
+    st.store(ctx, id);
+}
+
 fn set_cursor(ctx: &egui::Context, id: egui::Id, at: usize) {
     let mut st = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
     let c = egui::text::CCursor::new(at);

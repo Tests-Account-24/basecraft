@@ -125,6 +125,11 @@ pub(crate) fn t(key: &'static str) -> &'static str {
         "Do not apply visual spell-checking" => {
             "Ne pas appliquer la vérification orthographique visuelle"
         }
+        "Selectable only" => "Sélectionnable uniquement",
+        "View only" => "Visualisable uniquement",
+        "Defined by calculation" => "Défini par calcul",
+        "Show vertical scroll bar" => "Afficher la barre de défilement vertical",
+        "Show placeholder in Find mode" => "Afficher l'espace réservé en mode recherche",
         "Set input method" => "Définir une méthode de saisie",
         "Automatic" => "Automatique",
         "Touch keyboard type" => "Type de clavier tactile",
@@ -138,6 +143,60 @@ pub(crate) fn t(key: &'static str) -> &'static str {
         "As entered" => "Tel que saisi",
         "No options available" => "Aucune option disponible",
         k => tr(k),
+    }
+}
+
+/// LAY-02 v1.13 §2.11: the English of `fmstore::layouts::INPUT_METHODS`
+/// and `KEYBOARDS`, in list order (the French comes from the spec).
+const IME_EN: [&str; 8] = [
+    "Automatic",
+    "Synchronize with field's language",
+    "Latin",
+    "Hiragana",
+    "Full-width Katakana",
+    "Full-width Alphanumeric",
+    "Half-width Katakana",
+    "Half-width Alphanumeric",
+];
+const KEYBOARD_EN: [&str; 8] = [
+    "Default for data type",
+    "ASCII",
+    "URL",
+    "Email",
+    "Number Pad",
+    "Decimal Pad",
+    "Numbers and Punctuation",
+    "Phone",
+];
+
+/// A *Comportement d'entrée de rubrique* choice in the UI's language.
+fn entry_label(e: fmstore::layouts::FieldEntry) -> &'static str {
+    use fmstore::layouts::FieldEntry as E;
+    if french() {
+        return e.label();
+    }
+    tr(match e {
+        E::Editable => "Editable",
+        E::Selectable => "Selectable only",
+        E::ViewOnly => "View only",
+        E::Calculated => "Defined by calculation",
+    })
+}
+
+impl Designer {
+    /// `f` on every selected field object of `ids`, one undo step.
+    pub(super) fn each_field(
+        &mut self,
+        ids: &[u64],
+        what: &'static str,
+        f: impl Fn(&mut fmp12::layouts::LayoutObject),
+    ) {
+        self.touch(what);
+        for x in (self.layout.objects.iter_mut())
+            .filter(|x| ids.contains(&x.id) && x.kind == kind::FIELD)
+        {
+            f(x);
+        }
     }
 }
 
@@ -1115,13 +1174,19 @@ impl Designer {
                 x.options ^= fmp12::layouts::HIDE_IN_FIND;
             }
         }
-        // ponytail: field entry, select-on-entry, go-to-next keys, the
-        // spelling flag, the input method and the touch keyboard are
-        // shown at FileMaker's defaults; BaseCraft does not store them.
+        // LAY-02 v1.13 §2.11: Behavior, stored in field 8.1, 8.4 and 8.7
+        // of every selected field object.
+        use fmp12::layouts::field_flags as ff;
+        use fmstore::layouts::{FieldEntry, INPUT_METHODS, KEYBOARDS};
+        let flags = obj.field_flags;
         group(ui, at(o, [11.0, 151.0, 240.0, 107.0]), t("Field entry"));
-        for (y, name, salt) in [
-            (166.0, t("In Browse mode"), "bc_entry_browse"),
-            (187.0, t("In Find mode"), "bc_entry_find"),
+        let entries: Vec<(FieldEntry, &str)> = FieldEntry::ALL
+            .iter()
+            .map(|&e| (e, entry_label(e)))
+            .collect();
+        for (y, name, salt, find) in [
+            (166.0, t("In Browse mode"), "bc_entry_browse", false),
+            (187.0, t("In Find mode"), "bc_entry_find", true),
         ] {
             text(
                 ui,
@@ -1130,9 +1195,14 @@ impl Designer {
                 9.0,
                 Align2::LEFT_CENTER,
             );
-            let ed = t("Editable");
-            pane_combo(ui, at(o, [107.0, y, 134.0, 20.0]), salt, ed, &[(0, ed)]);
+            let cur = entry_label(FieldEntry::of(flags, find));
+            if let Some(e) = pane_combo(ui, at(o, [107.0, y, 134.0, 20.0]), salt, cur, &entries) {
+                self.each_field(ids, "field_entry", |x| {
+                    x.field_flags = e.store(x.field_flags, find);
+                });
+            }
         }
+        // 🔸 Where *Défini par calcul*'s calculation is stored: not yet.
         calc_box(
             ui,
             at(o, [17.0, 211.0, 193.0, 18.0]),
@@ -1140,23 +1210,36 @@ impl Designer {
             false,
         );
         pencil(ui, at(o, [216.0, 211.0, 25.0, 18.0]), rgb(0x838383), 1);
-        check(
+        let bit_check = |s: &mut Self, ui: &egui::Ui, r: [f32; 4], label: &str, bit: u64| {
+            let mut on = flags & bit != 0;
+            if check(ui, at(o, r), label, &mut on) {
+                s.each_field(ids, "field_behavior", |x| {
+                    x.field_flags = if on {
+                        x.field_flags | bit
+                    } else {
+                        x.field_flags & !bit
+                    };
+                });
+            }
+        };
+        bit_check(
+            self,
             ui,
-            at(o, [17.0, 233.0, 240.0, 15.0]),
+            [17.0, 233.0, 240.0, 15.0],
             t("Select entire contents on entry"),
-            &mut false,
+            ff::FO_SELECT_ALL,
         );
         group(
             ui,
             at(o, [11.0, 269.0, 240.0, 41.0]),
             t("Go to next object using"),
         );
-        for (x, wd, name, on) in [
-            (17.0, 60.0, t("Tab"), true),
-            (107.0, 56.0, t("Return"), false),
-            (185.0, 43.0, t("Enter"), false),
+        for (x, wd, name, bit) in [
+            (17.0, 60.0, t("Tab"), ff::FO_NEXT_TAB),
+            (107.0, 56.0, t("Return"), ff::FO_NEXT_RETURN),
+            (185.0, 43.0, t("Enter"), ff::FO_NEXT_ENTER),
         ] {
-            check(ui, at(o, [x, 284.0, wd, 15.0]), name, &mut { on });
+            bit_check(self, ui, [x, 284.0, wd, 15.0], name, bit);
         }
         let mut qf = crate::layout_setup::in_quick_find(&obj);
         let r = at(o, [11.0, 317.0, 200.0, 15.0]);
@@ -1173,34 +1256,36 @@ impl Designer {
                 crate::layout_setup::set_quick_find(x, qf);
             }
         }
-        check(
+        bit_check(
+            self,
             ui,
-            at(o, [11.0, 340.0, 240.0, 15.0]),
+            [11.0, 340.0, 240.0, 15.0],
             t("Do not apply visual spell-checking"),
-            &mut false,
+            ff::FO_NO_SPELL,
         );
+        // Stored and shown only: no effect on Windows' desktop.
         group(ui, at(o, [11.0, 370.0, 240.0, 45.0]), t("Set input method"));
-        let auto = t("Automatic");
-        pane_combo(
-            ui,
-            at(o, [17.0, 383.0, 225.0, 20.0]),
-            "bc_ime",
-            auto,
-            &[(0, auto)],
-        );
+        let ime: Vec<(u64, &str)> = (INPUT_METHODS.iter().zip(IME_EN))
+            .map(|(&(v, fr), en)| (v, if french() { fr } else { tr(en) }))
+            .collect();
+        let cur = obj.input_method.unwrap_or(0);
+        let shown = ime.iter().find(|i| i.0 == cur).map_or("", |i| i.1);
+        if let Some(v) = pane_combo(ui, at(o, [17.0, 383.0, 225.0, 20.0]), "bc_ime", shown, &ime) {
+            self.each_field(ids, "input_method", |x| x.input_method = Some(v));
+        }
         group(
             ui,
             at(o, [11.0, 422.0, 240.0, 45.0]),
             t("Touch keyboard type"),
         );
-        let kb = t("Default for data type");
-        pane_combo(
-            ui,
-            at(o, [17.0, 437.0, 225.0, 20.0]),
-            "bc_kb",
-            kb,
-            &[(0, kb)],
-        );
+        let kbs: Vec<(u64, &str)> = (KEYBOARDS.iter().zip(KEYBOARD_EN))
+            .map(|(&(v, fr), en)| (v, if french() { fr } else { tr(en) }))
+            .collect();
+        let cur = obj.keyboard.unwrap_or(1);
+        let shown = kbs.iter().find(|i| i.0 == cur).map_or("", |i| i.1);
+        if let Some(v) = pane_combo(ui, at(o, [17.0, 437.0, 225.0, 20.0]), "bc_kb", shown, &kbs) {
+            self.each_field(ids, "keyboard", |x| x.keyboard = Some(v));
+        }
         header(ui, at(o, [1.0, 473.0, 256.0, 17.0]), t("Data Formatting"));
         // The kinds of format; BaseCraft's format editor follows below
         // for the fields that take one.
