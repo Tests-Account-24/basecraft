@@ -644,12 +644,18 @@ impl App {
     /// to the front.
     fn draw_window(&mut self, ui: &mut egui::Ui, name: &str, keys: bool) {
         if name == self.front_name() {
-            ui.push_id(("bc_window", name), |ui| self.window_ui(ui, keys));
+            ui.push_id(("bc_window", name), |ui| {
+                self.window_ui(ui, keys);
+                self.context_menu(ui.ctx());
+            });
             return;
         }
         let Some(i) = self.bg_index(name) else { return };
         if self.swap_with(i) {
-            ui.push_id(("bc_window", name), |ui| self.window_ui(ui, keys));
+            ui.push_id(("bc_window", name), |ui| {
+                self.window_ui(ui, keys);
+                self.context_menu(ui.ctx());
+            });
             self.swap_with(i);
         }
     }

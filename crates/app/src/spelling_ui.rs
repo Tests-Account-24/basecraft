@@ -22,7 +22,8 @@ use std::ops::Range;
 
 use eframe::egui;
 use fmstore::spelling::{
-    Dictionary, DictionaryMode, SpellCheck, SpellSession, UserDictionary, WordList, check,
+    Dictionary, DictionaryMode, SpellCheck, SpellReport, SpellSession, UserDictionary, WordList,
+    check,
 };
 
 use eframe::egui::Color32;
@@ -99,17 +100,38 @@ fn save_user(u: &UserDictionary) -> Result<(), String> {
     }
 }
 
+/// The dictionaries' check of `text`.
+fn report(text: &str, d: &Dicts) -> SpellReport {
+    let empty = WordList::default();
+    let main = d.main.as_ref().and_then(|m| m.as_ref()).unwrap_or(&empty);
+    let user = d.user.as_ref().and_then(|u| d.session.mode.user(u));
+    check(text, main, user, &d.session.ignored)
+}
+
 /// The words of `text` none of the dictionaries know.
 fn questionable(text: &str) -> Vec<Range<usize>> {
     with(|d| {
-        let empty = WordList::default();
-        let main = d.main.as_ref().and_then(|m| m.as_ref()).unwrap_or(&empty);
-        let user = d.user.as_ref().and_then(|u| d.session.mode.user(u));
-        check(text, main, user, &d.session.ignored)
+        report(text, d)
             .questionable
             .into_iter()
             .map(|q| q.range)
             .collect()
+    })
+}
+
+/// APP-10's *Ignorer tout* for `word`: as the dialog's, for the session.
+pub(crate) fn ignore_word(word: &str) {
+    with(|d| SpellCheck::new(report(word, d)).ignore_all(&mut d.session));
+}
+
+/// APP-10's *Enregistrer* for `word`: as the dialog's, into the user
+/// dictionary, written at once.
+pub(crate) fn learn_word(word: &str) -> Result<(), String> {
+    with(|d| {
+        let mut walk = SpellCheck::new(report(word, d));
+        let u = d.user.get_or_insert_with(Default::default);
+        walk.save(u).map_err(|e| e.to_string())?;
+        save_user(u)
     })
 }
 
@@ -240,12 +262,7 @@ impl Check {
             text.push_str(&s);
             text.push('\n');
         }
-        let report = with(|d| {
-            let empty = WordList::default();
-            let main = d.main.as_ref().and_then(|m| m.as_ref()).unwrap_or(&empty);
-            let user = d.user.as_ref().and_then(|u| d.session.mode.user(u));
-            check(&text, main, user, &d.session.ignored)
-        });
+        let report = with(|d| report(&text, d));
         let mut c = Check {
             segs,
             text,
@@ -423,6 +440,35 @@ impl App {
             },
         };
         self.spell.check = Some(Check::new(sources));
+    }
+
+    /// APP-10: in the selection of the field being edited, the first word
+    /// no dictionary knows: its characters in the field, the word, and the
+    /// main dictionary's suggestions.
+    pub(crate) fn selection_word(&self) -> Option<(Range<usize>, String, Vec<String>)> {
+        let (t, r, key) = self.menu_state.field?.record?;
+        let sel = self.menu_state.selection.filter(|s| !s.is_empty())?;
+        let [a, b] = sel.sorted_cursors().map(|c| c.index.0);
+        let v = self.doc.as_ref()?.db.table(t)?.raw(r, key)?;
+        let text: String = v.chars().skip(a).take(b - a).collect();
+        let q = questionable(&text).into_iter().next()?;
+        let word = text[q.clone()].to_string();
+        let start = a + text[..q.start].chars().count();
+        let suggestions = suggest(&word);
+        Some((start..start + word.chars().count(), word, suggestions))
+    }
+
+    /// APP-10: suggestion `w` in place of that word.
+    pub(crate) fn spell_pick(&mut self, ctx: &egui::Context, w: &str) {
+        let (Some(f), Some((at, _, _))) = (self.menu_state.field, self.selection_word()) else {
+            return;
+        };
+        use egui::text::{CCursor, CCursorRange};
+        let mut st = egui::TextEdit::load_state(ctx, f.id).unwrap_or_default();
+        let range = CCursorRange::two(CCursor::new(at.start), CCursor::new(at.end));
+        st.cursor.set_char_range(Some(range));
+        st.store(ctx, f.id);
+        self.insert_text(ctx, f, w);
     }
 
     /// Edit › Spelling › Select Dictionaries…

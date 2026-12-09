@@ -12,11 +12,13 @@ use fmstore::copies::CopyKind;
 
 use crate::design::{Align, Then, Tool};
 use crate::remote_ui::RemoteCommand;
-use crate::spelling_ui::Scope;
+use crate::spelling_ui::{self, Scope};
 use crate::{
     App, DATA_VIEWER, Mode, View, container, custom_functions, debugger, editing,
     focus_tool_window, i18n, launch, prefs, security_ui, toolbar, workspace,
 };
+
+pub(crate) mod context;
 
 /// State of the dialogs the menus open (`App::menus`).
 #[derive(Default)]
@@ -212,6 +214,18 @@ enum Act {
     Minimize,
     ArrangeWindows(u8),
     PickWindow(usize),
+    /// APP-10: the field right-clicked sorted (`true`: descending), as
+    /// Table view's column header does.
+    SortBy(u32, bool),
+    /// APP-10: Find mode's Insert › Operators.
+    Operator(&'static str),
+    /// APP-10: a spelling suggestion replaces the selection's word;
+    /// *Ignorer tout*, *Enregistrer* for that word.
+    SpellPick(String),
+    SpellIgnore(String),
+    SpellLearn(String),
+    /// APP-10: Specify Field for the field object selected.
+    SpecifyField,
 }
 
 /// `fr` in French, `en` in English.
@@ -1183,42 +1197,7 @@ impl App {
     }
 
     fn format_menu(&self) -> Vec<Node> {
-        // ponytail: no text formatting of a field's text in Browse mode,
-        // nor from this menu in Layout mode (the inspector does it): the
-        // text items stay greyed.
-        let sizes = [6, 8, 9, 10, 11, 12, 13, 14, 18, 24, 36, 48, 72];
-        let mut size: Vec<Node> = sizes
-            .iter()
-            .map(|s| item(s.to_string(), "", false, Act::None))
-            .collect();
-        size.extend([
-            Sep,
-            grey("Agrandir la taille", "Increase Size", "Ctrl+Shift+."),
-            grey("Réduire la taille", "Decrease Size", "Ctrl+Shift+,"),
-            Sep,
-            grey("Autre…", "Other…", ""),
-        ]);
-        let style = vec![
-            grey("Texte brut", "Plain Text", "Ctrl+Shift+P"),
-            grey("Gras", "Bold", "Ctrl+Shift+B"),
-            grey("Italique", "Italic", "Ctrl+Shift+I"),
-            grey("Souligné", "Underline", "Ctrl+Shift+U"),
-            grey("Mots soulignés", "Word Underline", ""),
-            grey("Double souligné", "Double Underline", ""),
-            grey("Condensé", "Condense", ""),
-            grey("Etendu", "Extend", ""),
-            grey("Barré", "Strikethrough", ""),
-            grey("Petites Majuscules", "Small Caps", ""),
-            Sep,
-            grey("Mettre en surbrillance", "Highlight", ""),
-            Sep,
-            grey("MAJUSCULES", "UPPERCASE", ""),
-            grey("minuscules", "lowercase", ""),
-            grey("Nom propre", "Title Case", ""),
-            Sep,
-            grey("Exposant", "Superscript", ""),
-            grey("Indice", "Subscript", ""),
-        ];
+        let (size, style) = (size_items(), style_items());
         let mut v = vec![
             // FileMaker's font list comes first (not read in APP-01).
             Sep,
@@ -1246,18 +1225,7 @@ impl App {
             return v;
         };
         v.extend([
-            sub(
-                "Orientation",
-                "Orientation",
-                vec![
-                    grey("Horizontalement", "Horizontal", ""),
-                    grey(
-                        "Transversalement (texte asiatique uniquement)",
-                        "Vertical (Asian text only)",
-                        "",
-                    ),
-                ],
-            ),
+            sub("Orientation", "Orientation", orientation_items()),
             color,
             Sep,
             it(
@@ -2135,6 +2103,7 @@ impl App {
             }
             Act::Tool(t) => ds.set_tool(*t),
             Act::Part => ds.open_part_setup(),
+            Act::SpecifyField => ds.specify_selected_field(),
             Act::PartSetup => ds.open_parts(),
             Act::TabSetup => ds.open_tab_setup_selected(),
             Act::SlideSetup => ds.open_slide_setup(),
@@ -2334,6 +2303,18 @@ impl App {
                     self.open_encrypt_copy();
                 }
             }
+            Act::SortBy(f, desc) => {
+                let o = if desc {
+                    engine::Order::Descending
+                } else {
+                    engine::Order::Ascending
+                };
+                self.sort_by(f, o);
+            }
+            Act::Operator(op) => self.insert_operator(ctx, op),
+            Act::SpellPick(w) => self.spell_pick(ctx, &w),
+            Act::SpellIgnore(w) => spelling_ui::ignore_word(&w),
+            Act::SpellLearn(w) => self.error = spelling_ui::learn_word(&w).err(),
             Act::NewWindow => self.new_window(),
             Act::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
             Act::ArrangeWindows(how) => self.arrange_windows(ctx, how),
@@ -2487,6 +2468,63 @@ fn send_to_field(ctx: &egui::Context, f: toolbar::Focus, a: &Act) {
         _ => return ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
     };
     ctx.input_mut(|i| i.events.push(event));
+}
+
+/// Format › Size (the context menus' *Corps*).
+// ponytail: no text formatting of a field's text in Browse mode, nor from
+// this menu in Layout mode (the inspector does it): the text items stay
+// greyed.
+fn size_items() -> Vec<Node> {
+    let sizes = [6, 8, 9, 10, 11, 12, 13, 14, 18, 24, 36, 48, 72];
+    let mut size: Vec<Node> = sizes
+        .iter()
+        .map(|s| item(s.to_string(), "", false, Act::None))
+        .collect();
+    size.extend([
+        Sep,
+        grey("Agrandir la taille", "Increase Size", "Ctrl+Shift+."),
+        grey("Réduire la taille", "Decrease Size", "Ctrl+Shift+,"),
+        Sep,
+        grey("Autre…", "Other…", ""),
+    ]);
+    size
+}
+
+/// Format › Style.
+fn style_items() -> Vec<Node> {
+    vec![
+        grey("Texte brut", "Plain Text", "Ctrl+Shift+P"),
+        grey("Gras", "Bold", "Ctrl+Shift+B"),
+        grey("Italique", "Italic", "Ctrl+Shift+I"),
+        grey("Souligné", "Underline", "Ctrl+Shift+U"),
+        grey("Mots soulignés", "Word Underline", ""),
+        grey("Double souligné", "Double Underline", ""),
+        grey("Condensé", "Condense", ""),
+        grey("Etendu", "Extend", ""),
+        grey("Barré", "Strikethrough", ""),
+        grey("Petites Majuscules", "Small Caps", ""),
+        Sep,
+        grey("Mettre en surbrillance", "Highlight", ""),
+        Sep,
+        grey("MAJUSCULES", "UPPERCASE", ""),
+        grey("minuscules", "lowercase", ""),
+        grey("Nom propre", "Title Case", ""),
+        Sep,
+        grey("Exposant", "Superscript", ""),
+        grey("Indice", "Subscript", ""),
+    ]
+}
+
+/// Format › Orientation (Layout mode).
+fn orientation_items() -> Vec<Node> {
+    vec![
+        grey("Horizontalement", "Horizontal", ""),
+        grey(
+            "Transversalement (texte asiatique uniquement)",
+            "Vertical (Asian text only)",
+            "",
+        ),
+    ]
 }
 
 /// Help: BaseCraft has no help pages yet; all greyed. FileMaker's
