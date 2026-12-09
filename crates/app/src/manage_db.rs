@@ -367,6 +367,9 @@ pub(crate) struct Dialog {
     /// « Modifier le lien » while it is open.
     rel_edit: Option<RelEdit>,
     graph: Graph,
+    /// « Spécifier la table » on a double-clicked occurrence: its id and
+    /// the name being typed.
+    specify: Option<(u32, String)>,
     /// Tables whose fields could not be read (none, though the file uses
     /// some: [`unread_tables`]). Edits touching them are refused.
     unread: BTreeSet<u32>,
@@ -1546,13 +1549,22 @@ impl Dialog {
                 1.0,
                 1.0,
             ));
-            scroll_bars(p, o);
         }
-        let bg = ui.interact(frame, ui.scope_id().with("md_graph"), Sense::click());
+        let bg = ui.interact(
+            frame,
+            ui.scope_id().with("md_graph"),
+            Sense::click_and_drag(),
+        );
         bg.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, l("graphe", "graph")));
         if bg.clicked() {
             self.rel_sel = None;
             self.graph.to_sel = None;
+        }
+        // Middle button or space held: a drag pans the graph.
+        let pan = ui.input(|i| i.pointer.middle_down() || i.key_down(egui::Key::Space));
+        let mut scroll = self.graph.scroll;
+        if bg.dragged() && pan {
+            scroll -= bg.drag_delta();
         }
         let g = ui.new_child(egui::UiBuilder::new().max_rect(view));
         let mut g = g;
@@ -1569,16 +1581,33 @@ impl Dialog {
                 }
             }
         }
+        let places: Vec<(u32, egui::Vec2)> = (self.db.occurrences.iter().enumerate())
+            .map(|(i, to)| {
+                let place = self.graph.at.get(&to.id).copied().unwrap_or(vec2(
+                    22.0 + 188.0 * (i % 3) as f32,
+                    22.0 + 140.0 * (i / 3) as f32,
+                ));
+                (to.id, place)
+            })
+            .collect();
+        // What can be scrolled to: the view at the corner and every box
+        // with a margin.
+        let area = places.iter().fold(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, view.size()),
+            |a, (_, p)| a.union(egui::Rect::from_min_size(p.to_pos2(), GRAPH_BOX).expand(22.0)),
+        );
+        scroll_bars(ui, o, &mut scroll, area, view.size());
+        let clamp = |s: egui::Vec2| {
+            s.clamp(
+                area.min.to_vec2(),
+                (area.max - view.size()).max(area.min).to_vec2(),
+            )
+        };
+        self.graph.scroll = clamp(scroll);
         let mut boxes: BTreeMap<u32, egui::Rect> = BTreeMap::new();
-        for (i, to) in self.db.occurrences.iter().enumerate() {
-            let place = self.graph.at.get(&to.id).copied().unwrap_or(vec2(
-                22.0 + 188.0 * (i % 3) as f32,
-                22.0 + 140.0 * (i / 3) as f32,
-            ));
-            boxes.insert(
-                to.id,
-                egui::Rect::from_min_size(frame.min + place, GRAPH_BOX),
-            );
+        for (id, place) in &places {
+            let min = frame.min + *place - self.graph.scroll;
+            boxes.insert(*id, egui::Rect::from_min_size(min, GRAPH_BOX));
         }
         // The side of each key row's circle: towards its relationship.
         let mut left_circle: BTreeMap<(u32, u32), bool> = BTreeMap::new();
@@ -1605,9 +1634,47 @@ impl Dialog {
                     .unwrap_or_default(),
             )
         };
+        // Each box's field list scrolled within what it can scroll.
+        let offs: BTreeMap<u32, f32> = boxes
+            .keys()
+            .map(|&id| {
+                let (k, f) = rows(id);
+                let max = fields_overflow(k.len(), f.len());
+                let off = self.graph.fields_off.get(&id).copied().unwrap_or(0.0);
+                (id, off.clamp(0.0, max))
+            })
+            .collect();
+        // The wheel over a box whose fields overflow scrolls them; over
+        // the rest of the graph, the graph.
+        let wheel = ui.input(|i| i.smooth_scroll_delta);
+        let mut wheeled = None;
+        if wheel != egui::Vec2::ZERO
+            && let Some(p) = pointer.filter(|_| ui.rect_contains_pointer(view))
+        {
+            let over = self
+                .db
+                .occurrences
+                .iter()
+                .rev()
+                .map(|to| to.id)
+                .find(|id| boxes[id].contains(p));
+            wheeled = Some(match over {
+                Some(id)
+                    if {
+                        let (k, f) = rows(id);
+                        fields_overflow(k.len(), f.len()) > 0.0
+                    } =>
+                {
+                    (Some(id), wheel)
+                }
+                _ => (None, wheel),
+            });
+        }
+        let mut specify = None;
         for to in &self.db.occurrences {
             let b = boxes[&to.id];
-            // Out of sight (the graph does not scroll yet): not drawn.
+            let off = offs[&to.id];
+            // Out of sight (scrolled away): not drawn.
             if !b.intersects(view) {
                 continue;
             }
@@ -1640,23 +1707,32 @@ impl Dialog {
             );
             let name = format!("occurrence {}", to.name);
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, &name));
-            occurrence_box(&mut g, b, &to.name, &k, &fields, selected);
+            occurrence_box(&mut g, b, &to.name, &k, &fields, off, selected);
             if resp.clicked() || resp.drag_started() {
                 self.graph.to_sel = Some(to.id);
                 self.rel_sel = None;
             }
+            if resp.double_clicked() {
+                specify = Some((to.id, to.name.clone()));
+            }
             // A drag from a field row draws a link (FileMaker: drag one
-            // field onto another); from elsewhere it moves the box.
-            if resp.drag_started() {
+            // field onto another); from elsewhere it moves the box; with
+            // the middle button or space held it pans the graph.
+            if resp.drag_started() && !pan {
                 let (k, f) = rows(to.id);
                 self.graph.link = g
                     .ctx()
                     .input(|i| i.pointer.press_origin())
-                    .and_then(|p| graph_field_at(b, &k, &f, p).map(|fid| (to.id, fid, p)));
+                    .and_then(|p| graph_field_at(b, &k, &f, off, p).map(|fid| (to.id, fid, p)));
             }
             let linking = self.graph.link.is_some_and(|l| l.0 == to.id);
-            if resp.dragged() && !linking {
-                drag = Some((to.id, b.min - frame.min + resp.drag_delta()));
+            if resp.dragged() && pan {
+                self.graph.scroll = clamp(self.graph.scroll - resp.drag_delta());
+            } else if resp.dragged() && !linking {
+                drag = Some((
+                    to.id,
+                    b.min - frame.min + self.graph.scroll + resp.drag_delta(),
+                ));
             }
             if resp.drag_stopped()
                 && let Some((from, ff, _)) = self.graph.link.take()
@@ -1664,7 +1740,7 @@ impl Dialog {
             {
                 linked = boxes.iter().find_map(|(&id, &bx)| {
                     let (k, f) = rows(id);
-                    graph_field_at(bx, &k, &f, p)
+                    graph_field_at(bx, &k, &f, offs[&id], p)
                         .filter(|_| id != from)
                         .map(|tf| RelationshipSpec::equal(from, ff, id, tf))
                 });
@@ -1672,6 +1748,20 @@ impl Dialog {
         }
         if let Some((id, at)) = drag {
             self.graph.at.insert(id, at.round());
+        }
+        self.graph.fields_off = offs;
+        match wheeled {
+            Some((Some(id), d)) => {
+                let (k, f) = rows(id);
+                let max = fields_overflow(k.len(), f.len());
+                let off = self.graph.fields_off.entry(id).or_default();
+                *off = (*off - d.y).clamp(0.0, max);
+            }
+            Some((None, d)) => self.graph.scroll = clamp(self.graph.scroll - d),
+            None => {}
+        }
+        if specify.is_some() {
+            self.specify = specify;
         }
         // The link being drawn: a line from the press to the pointer.
         if let (Some((_, _, from)), Some(p)) = (self.graph.link, pointer) {
@@ -2506,6 +2596,61 @@ impl Dialog {
         }
     }
 
+    /// « Spécifier la table » on a double-clicked occurrence: its base
+    /// table (shown; ponytail: not changeable, the editor has no stored
+    /// form for moving an occurrence to another table) and its name. OK
+    /// renames the occurrence in the working copy.
+    fn specify_dialog(&mut self, ctx: &egui::Context) {
+        let Some((to, mut name)) = self.specify.take() else {
+            return;
+        };
+        let table = self
+            .db
+            .table_of(to)
+            .map_or_else(String::new, |t| t.name.clone());
+        let mut answer = None;
+        egui::Modal::new(egui::Id::NULL.with("md_specify")).show(ctx, |ui| {
+            ui.set_min_width(320.0);
+            ui.heading(l("Spécifier la table", "Specify Table"));
+            egui::Grid::new("md_specify_grid").show(ui, |ui| {
+                ui.label(l("Table :", "Table:"));
+                ui.add_enabled(false, egui::Label::new(&table));
+                ui.end_row();
+                let label = ui.label(l("Nom :", "Name:"));
+                let r = ui
+                    .add(egui::TextEdit::singleline(&mut name).desired_width(220.0))
+                    .labelled_by(label.id);
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    answer = Some(true);
+                }
+                ui.end_row();
+            });
+            ui.horizontal(|ui| {
+                if ui.button("OK").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button(l("Annuler", "Cancel")).clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        match answer {
+            Some(true) => {
+                let n = name.trim().to_string();
+                let same = self
+                    .db
+                    .occurrences
+                    .iter()
+                    .any(|o| o.id == to && o.name == n);
+                if !same && self.edit(move |ed| ed.rename_occurrence(to, &n)).is_none() {
+                    self.specify = Some((to, name));
+                }
+            }
+            Some(false) => {}
+            None => self.specify = Some((to, name)),
+        }
+    }
+
     fn ask_dialog(&mut self, ctx: &egui::Context) {
         let Some(ask) = self.ask else { return };
         let (title, text, buttons) = self.ask_text(ask);
@@ -2725,20 +2870,39 @@ impl Dialog {
 const GRAPH_BOX: egui::Vec2 = egui::vec2(131.0, 113.0);
 
 /// The relationships graph's view state: the boxes moved by hand (top
-/// left from the graph's corner) and the occurrence selected.
-/// ponytail: positions are not written to the file; the boxes take their
-/// default places (three a row) when the dialog opens again.
+/// left from the graph's corner), the scroll offset, each box's field
+/// list scroll and the occurrence selected.
+/// ponytail: positions are not written to the file (its stored form is
+/// not read yet); the boxes take their default places (three a row) when
+/// the dialog opens again.
 #[derive(Default)]
 pub(crate) struct Graph {
     at: BTreeMap<u32, egui::Vec2>,
+    /// The graph's corner seen at the view's top left.
+    scroll: egui::Vec2,
+    /// Each box's field list scrolled by (px).
+    fields_off: BTreeMap<u32, f32>,
     to_sel: Option<u32>,
     /// A link being drawn: from occurrence, field, and the press point.
     link: Option<(u32, u32, egui::Pos2)>,
 }
 
+/// How far a box's field list can scroll: its rows (13 px each) past
+/// the white area under the key rows and the grey band.
+fn fields_overflow(keys: usize, fields: usize) -> f32 {
+    (13.0 * fields as f32 + 4.0 - (80.0 - 14.0 * keys as f32)).max(0.0)
+}
+
 /// The field row of an occurrence box `b` under `p`: a key row (20 px
-/// down, 14 px each) or a field row (13 px each, under the grey band).
-fn graph_field_at(b: egui::Rect, keys: &[u32], fields: &[u32], p: egui::Pos2) -> Option<u32> {
+/// down, 14 px each) or a field row (13 px each, under the grey band,
+/// the list scrolled by `off`).
+fn graph_field_at(
+    b: egui::Rect,
+    keys: &[u32],
+    fields: &[u32],
+    off: f32,
+    p: egui::Pos2,
+) -> Option<u32> {
     if !b.contains(p) {
         return None;
     }
@@ -2749,21 +2913,26 @@ fn graph_field_at(b: egui::Rect, keys: &[u32], fields: &[u32], p: egui::Pos2) ->
     }
     let body = 20.0 + 14.0 * kn + 8.0;
     if (body..107.0).contains(&y) {
-        return fields.get(((y - body) / 13.0) as usize).copied();
+        return fields.get(((y - body + off) / 13.0) as usize).copied();
     }
     None
 }
 
 /// The graph's scroll bars, 17 px inside its frame (`o`: the sheet's
-/// origin). ponytail: drawn only; the graph does not scroll.
-fn scroll_bars(p: &egui::Painter, o: egui::Pos2) {
-    use egui::vec2;
+/// origin): arrows step 20 px, the thumb drags; `area` is what can be
+/// seen (graph space), `view` the visible size.
+fn scroll_bars(
+    ui: &egui::Ui,
+    o: egui::Pos2,
+    scroll: &mut egui::Vec2,
+    area: egui::Rect,
+    view: egui::Vec2,
+) {
+    use egui::{Sense, vec2};
     let bg = crate::chrome::rgb(0xF0F0F0);
     let ink = crate::chrome::rgb(0xA4A4A4);
-    let v = wpf::at(o, [665.0, 127.0, 17.0, 276.0]);
-    let h = wpf::at(o, [34.0, 386.0, 631.0, 17.0]);
-    p.rect_filled(v, 0.0, bg);
-    p.rect_filled(h, 0.0, bg);
+    let p = ui.painter();
+    p.rect_filled(wpf::at(o, [665.0, 386.0, 17.0, 17.0]), 0.0, bg);
     let tri = |c: egui::Pos2, d: egui::Vec2| {
         let n = vec2(-d.y, d.x);
         p.add(egui::Shape::convex_polygon(
@@ -2772,10 +2941,70 @@ fn scroll_bars(p: &egui::Painter, o: egui::Pos2) {
             egui::Stroke::NONE,
         ));
     };
-    tri(egui::pos2(v.center().x, v.top() + 8.5), vec2(0.0, -1.0));
-    tri(egui::pos2(v.center().x, h.top() - 8.5), vec2(0.0, 1.0));
-    tri(egui::pos2(h.left() + 8.5, h.center().y), vec2(-1.0, 0.0));
-    tri(egui::pos2(h.right() - 8.5, h.center().y), vec2(1.0, 0.0));
+    for (axis, track, names) in [
+        (
+            1,
+            wpf::at(o, [665.0, 127.0, 17.0, 259.0]),
+            [
+                l("défiler vers le haut", "scroll up"),
+                l("défiler vers le bas", "scroll down"),
+                l("curseur vertical", "vertical thumb"),
+            ],
+        ),
+        (
+            0,
+            wpf::at(o, [34.0, 386.0, 631.0, 17.0]),
+            [
+                l("défiler vers la gauche", "scroll left"),
+                l("défiler vers la droite", "scroll right"),
+                l("curseur horizontal", "horizontal thumb"),
+            ],
+        ),
+    ] {
+        p.rect_filled(track, 0.0, bg);
+        let dir = if axis == 1 {
+            vec2(0.0, 1.0)
+        } else {
+            vec2(1.0, 0.0)
+        };
+        let len = track.size()[axis];
+        let (lo, hi) = (area.min[axis], area.max[axis] - view[axis]);
+        for (i, (at, step)) in [(0.0, -20.0_f32), (len - 17.0, 20.0)]
+            .into_iter()
+            .enumerate()
+        {
+            let r = egui::Rect::from_min_size(track.min + dir * at, vec2(17.0, 17.0));
+            tri(r.center(), dir * step.signum());
+            let id = ui.scope_id().with(("md_graph_arrow", axis, i));
+            let resp = ui.interact(r, id, Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, names[i]));
+            if resp.clicked() {
+                scroll[axis] = (scroll[axis] + step).clamp(lo, hi);
+            }
+        }
+        // The thumb: only when there is more than the view to see.
+        let inner = len - 34.0;
+        let range = hi - lo;
+        if range < 0.5 {
+            continue;
+        }
+        let size = (inner * view[axis] / (range + view[axis])).max(17.0);
+        let at = 17.0 + (scroll[axis] - lo) / range * (inner - size);
+        let mut r = egui::Rect::from_min_size(track.min + dir * at, vec2(17.0, 17.0));
+        r.max[axis] = r.min[axis] + size;
+        let r = r.shrink2(dir.yx() * 4.0 + dir);
+        p.rect_filled(r, 0.0, crate::chrome::rgb(0xCDCDCD));
+        let resp = ui.interact(
+            r,
+            ui.scope_id().with(("md_graph_thumb", axis)),
+            Sense::drag(),
+        );
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ScrollBar, true, names[2]));
+        if resp.dragged() {
+            let d = resp.drag_delta()[axis] * range / (inner - size).max(1.0);
+            scroll[axis] = (scroll[axis] + d).clamp(lo, hi);
+        }
+    }
 }
 
 /// `s` in the graph's font (the installed Tahoma, 11 px) from `x`, its
@@ -2848,6 +3077,7 @@ fn occurrence_box(
     name: &str,
     keys: &[(String, bool)],
     fields: &[(String, bool)],
+    off: f32,
     selected: bool,
 ) {
     use egui::{Color32, Stroke, vec2};
@@ -2937,11 +3167,14 @@ fn occurrence_box(
     line(x(4.0, 111.0, 124.0, 1.0), 0x808080);
     line(x(4.0, 112.0, 124.0, 1.0), 0xBBBBBB);
     // ponytail: no italics for the key fields (Tahoma has none
-    // installed); fields past the box's bottom are not shown.
+    // installed). The list scrolled by `off`; rows outside: not drawn.
     let mut clip = ui.new_child(egui::UiBuilder::new().max_rect(body));
     clip.set_clip_rect(body.intersect(ui.clip_rect()));
     for (i, (f, summary)) in fields.iter().enumerate() {
-        let y = body.top() + 11.0 + 13.0 * i as f32;
+        let y = body.top() + 11.0 + 13.0 * i as f32 - off;
+        if y + 4.0 < body.top() {
+            continue;
+        }
         if y - 9.0 > body.bottom() {
             break;
         }
@@ -4372,6 +4605,7 @@ impl App {
             rel_sel: None,
             rel_edit: None,
             graph: Graph::default(),
+            specify: None,
             unread: unread_tables(&db),
             deleted: Vec::new(),
             db,
@@ -4426,6 +4660,7 @@ impl App {
                 close = Some(false);
             }
             dlg.relationship_dialog(ui.ctx());
+            dlg.specify_dialog(ui.ctx());
             dlg.ask_dialog(ui.ctx());
             if dlg.options.is_none() {
                 alert_dialog(&mut dlg.alert, ui.ctx());
@@ -4879,9 +5114,13 @@ mod tests {
     }
 
     fn drag(h: &mut Harness<'_, App>, a: egui::Pos2, b: egui::Pos2) {
+        drag_by(h, egui::PointerButton::Primary, a, b);
+    }
+
+    fn drag_by(h: &mut Harness<'_, App>, with: egui::PointerButton, a: egui::Pos2, b: egui::Pos2) {
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
-            button: egui::PointerButton::Primary,
+            button: with,
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
@@ -4957,6 +5196,141 @@ mod tests {
         assert!(
             (moved - egui::vec2(30.0, 20.0)).length() < 4.0,
             "moved {moved:?}"
+        );
+    }
+
+    /// The rectangle of occurrence `name`'s box, if drawn.
+    fn occ_rect(h: &Harness<'_, App>, name: &str) -> Option<egui::Rect> {
+        h.query_by_label(&format!("occurrence {name}"))
+            .map(|n| n.rect())
+    }
+
+    /// A field row's centre in a box with no key rows, its list scrolled
+    /// by `off`.
+    fn field_row(b: egui::Rect, i: usize, off: f32) -> egui::Pos2 {
+        egui::pos2(
+            b.left() + 30.0,
+            b.top() + 28.0 + 13.0 * i as f32 + 6.0 - off,
+        )
+    }
+
+    /// Boxes below the view come into it with the scroll bar's arrow,
+    /// and a drag between fields relates them there; a middle-button
+    /// drag on the background pans.
+    #[test]
+    fn graph_scrolls_to_far_boxes() {
+        let mut h = harness();
+        let tos = dlg(&mut h)
+            .edit(|ed| {
+                let mut v = Vec::new();
+                for i in 2..=8 {
+                    let (t, to, _) = ed.add_table(&format!("T{i}"))?;
+                    let f = ed.add_field(t, &FieldSpec::new("Réf", DataType::Text))?;
+                    v.push((to, f));
+                }
+                Ok(v)
+            })
+            .unwrap();
+        click(&mut h, l("Liens", "Relationships"));
+        assert!(occ_rect(&h, "T7").is_none(), "T7 out of sight at first");
+        for _ in 0..6 {
+            click(&mut h, l("défiler vers le bas", "scroll down"));
+        }
+        assert_eq!(dlg(&mut h).graph.scroll.y, 120.0);
+        let (t7, t4) = (occ_rect(&h, "T7").unwrap(), occ_rect(&h, "T4").unwrap());
+        let n0 = dlg(&mut h).db.relationships.len();
+        drag(&mut h, field_row(t7, 0, 0.0), field_row(t4, 0, 0.0));
+        let d = dlg(&mut h);
+        assert_eq!(d.db.relationships.len(), n0 + 1, "no relationship added");
+        let r = d.db.relationships.last().unwrap();
+        assert_eq!((r.left, r.right), (tos[5].0, tos[2].0));
+        assert_eq!(r.predicates[0].left_field, tos[5].1);
+        // The middle button pans (from the empty right of the graph).
+        let g = h.get_by_label(l("graphe", "graph")).rect();
+        let a = egui::pos2(g.left() + 600.0, g.top() + 150.0);
+        drag_by(
+            &mut h,
+            egui::PointerButton::Middle,
+            a,
+            a - egui::vec2(0.0, 40.0),
+        );
+        let y = dlg(&mut h).graph.scroll.y;
+        assert!((y - 160.0).abs() < 4.0, "scroll {y}");
+    }
+
+    /// The wheel over a box scrolls its field list, so a field below the
+    /// box's bottom can be dragged onto another.
+    #[test]
+    fn graph_box_fields_scroll() {
+        let mut h = harness();
+        let first = dlg(&mut h).db.tables[0].id;
+        let (k, t2_to, last) = dlg(&mut h)
+            .edit(move |ed| {
+                let k = ed.add_field(first, &FieldSpec::new("Clé", DataType::Text))?;
+                let (t2, t2_to, _) = ed.add_table("T2")?;
+                let mut last = 0;
+                for i in 1..=12 {
+                    last =
+                        ed.add_field(t2, &FieldSpec::new(&format!("F{i:02}"), DataType::Text))?;
+                }
+                Ok((k, t2_to, last))
+            })
+            .unwrap();
+        click(&mut h, l("Liens", "Relationships"));
+        let first_to = dlg(&mut h).db.occurrences[0].id;
+        let first_name = dlg(&mut h).db.occurrences[0].name.clone();
+        let b = occ_rect(&h, "T2").unwrap();
+        let n = dlg(&mut h).db.table_of(t2_to).unwrap().fields.len();
+        h.event(egui::Event::PointerMoved(b.center()));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -400.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(12);
+        let off = dlg(&mut h).graph.fields_off[&t2_to];
+        assert_eq!(off, fields_overflow(0, n));
+        assert_eq!(dlg(&mut h).graph.scroll, egui::Vec2::ZERO, "graph kept");
+        let a = occ_rect(&h, &first_name).unwrap();
+        let ki = dlg(&mut h).db.table_of(first_to).unwrap().fields.len() - 1;
+        drag(&mut h, field_row(b, n - 1, off), field_row(a, ki, 0.0));
+        let r = dlg(&mut h).db.relationships.last().cloned().unwrap();
+        assert_eq!((r.left, r.right), (t2_to, first_to));
+        assert_eq!(
+            (r.predicates[0].left_field, r.predicates[0].right_field),
+            (last, k)
+        );
+    }
+
+    /// A double-click on an occurrence opens « Spécifier la table »; OK
+    /// renames it.
+    #[test]
+    fn graph_double_click_renames_occurrence() {
+        let mut h = harness_dt(0.02);
+        click(&mut h, l("Liens", "Relationships"));
+        h.run_steps(20);
+        let (to, name) = {
+            let o = &dlg(&mut h).db.occurrences[0];
+            (o.id, o.name.clone())
+        };
+        let label = format!("occurrence {name}");
+        h.get_by_label(&label).click();
+        h.get_by_label(&label).click();
+        h.run_steps(4);
+        assert!(
+            h.query_by_label(l("Spécifier la table", "Specify Table"))
+                .is_some()
+        );
+        dlg(&mut h).specify.as_mut().unwrap().1 = "Clients".into();
+        h.run_steps(1);
+        click(&mut h, "OK");
+        let d = dlg(&mut h);
+        assert!(d.specify.is_none());
+        assert_eq!(
+            d.db.occurrences.iter().find(|o| o.id == to).unwrap().name,
+            "Clients"
         );
     }
 
