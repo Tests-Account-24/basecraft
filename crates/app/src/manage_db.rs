@@ -3514,12 +3514,17 @@ fn calc_page(ui: &mut egui::Ui, o: egui::Pos2, opts: &mut Options, db: &Database
 
 /// Replaces the selection text edit `id` last had while focused (egui
 /// collapses it once the focus leaves) in `text` with `ins`, at the end
-/// when it never had one, and puts the cursor after it.
+/// when it never had one, and puts the cursor after it. The selection is
+/// kept with the text it was taken in: every formula shares the edit's id,
+/// so one taken in another formula is not used.
 fn insert_at_cursor(ctx: &egui::Context, id: egui::Id, text: &mut String, ins: &str) {
     use egui::text::{CCursor, CCursorRange};
     let mut st = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
     let n = text.chars().count();
-    let sel = ctx.data(|d| d.get_temp::<CCursorRange>(id.with("sel")));
+    let sel = ctx
+        .data(|d| d.get_temp::<(CCursorRange, String)>(id.with("sel")))
+        .filter(|(_, t)| t == text)
+        .map(|(r, _)| r);
     let (a, b) = sel.map_or((n, n), |r| {
         let (a, b) = (r.primary.index.0.min(n), r.secondary.index.0.min(n));
         (a.min(b), a.max(b))
@@ -3530,7 +3535,8 @@ fn insert_at_cursor(ctx: &egui::Context, id: egui::Id, text: &mut String, ins: &
     let end = CCursor::new(a + ins.chars().count());
     st.cursor.set_char_range(Some(CCursorRange::one(end)));
     st.store(ctx, id);
-    ctx.data_mut(|d| d.insert_temp(id.with("sel"), CCursorRange::one(end)));
+    let sel = (CCursorRange::one(end), text.clone());
+    ctx.data_mut(|d| d.insert_temp(id.with("sel"), sel));
     ctx.memory_mut(|m| m.request_focus(id));
 }
 
@@ -3687,7 +3693,7 @@ fn calc_panes(
         && let Some(r) =
             egui::TextEdit::load_state(ui.ctx(), edit.id).and_then(|s| s.cursor.char_range())
     {
-        ui.data_mut(|d| d.insert_temp(edit.id.with("sel"), r));
+        ui.data_mut(|d| d.insert_temp(edit.id.with("sel"), (r, formula.clone())));
     }
     // The operators: flat 32 × 16 buttons, in groups.
     for (y, op) in [
@@ -5566,6 +5572,29 @@ mod tests {
             (o.define, o.spec.validation.calculation.as_deref()),
             (None, Some("1"))
         );
+        // A selection taken in one formula is not reused in the next one:
+        // the operator goes at the end of « x > 0 », not over « x > ».
+        o.spec.auto_enter.calculation = Some("Amount * 2".into());
+        o.page = 0;
+        h.run_steps(4);
+        h.get_all_by_label(specify).next().unwrap().click();
+        h.run_steps(12);
+        h.get_by_label(l("Formule", "Formula")).click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Home);
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::End);
+        h.run_steps(2);
+        click(&mut h, l("Annuler", "Cancel"));
+        let o = opts(&mut h);
+        o.page = 1;
+        o.spec.validation.calculation = Some("x > 0".into());
+        h.run_steps(4);
+        h.get_all_by_label(specify).next().unwrap().click();
+        h.run_steps(12);
+        h.get_by_label("+").click();
+        h.run_steps(4);
+        assert_eq!(opts(&mut h).draft, "x > 0+");
     }
 
     /// G22: an open record is committed when the dialog opens, its value
