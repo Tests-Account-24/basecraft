@@ -614,7 +614,16 @@ pub enum Suspend {
     Breakpoint,
     /// The application has to do something: see [`UiRequest`].
     Ui(UiRequest),
+    /// The run went through [`BUSY_STEPS`] steps without stopping: the
+    /// application looks at its keys (Esc halts a script that allows user
+    /// abort), then answers [`Answer::Continue`], or [`Answer::Cancel`] to
+    /// halt (error 1).
+    Busy,
 }
+
+/// Steps a run goes through before it lets the application look at the
+/// keyboard ([`Suspend::Busy`]).
+pub const BUSY_STEPS: u32 = 20_000;
 
 /// How the debugger goes on from a [`Suspend::Breakpoint`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -670,6 +679,8 @@ enum Pending {
         records: Vec<usize>,
     },
     Pause,
+    /// [`Suspend::Busy`]: nothing to finish, the run goes on.
+    Busy,
     /// Stopped by the debugger before the current step.
     Break,
     /// A [`UiRequest`]: what to do with the answer.
@@ -823,7 +834,7 @@ impl Run {
             match self.resume(e, host, answer) {
                 Status::Finished(o) => return o,
                 Status::Suspended(Suspend::Dialog(d)) => answer = Answer::Dialog(host.dialog(&d)),
-                Status::Suspended(Suspend::Pause(_) | Suspend::Breakpoint) => {
+                Status::Suspended(Suspend::Pause(_) | Suspend::Breakpoint | Suspend::Busy) => {
                     answer = Answer::Continue
                 }
                 Status::Suspended(Suspend::Ui(r)) => answer = host.ui(&r),
@@ -1380,6 +1391,7 @@ impl Engine {
 
     /// Runs steps until the run ends or suspends.
     fn drive(&mut self, run: &mut Run, host: &mut dyn Host) -> Status {
+        let mut busy = 0;
         loop {
             // Post triggers of the step that just ended run before the next.
             if let Some(was) = run.seen.take()
@@ -1407,6 +1419,12 @@ impl Engine {
                 continue;
             }
             let first = top.body.pres.is_none();
+            // Between two steps, now and then: the application may halt it.
+            busy += 1;
+            if first && busy > BUSY_STEPS {
+                run.pending = Some(Pending::Busy);
+                return Status::Suspended(Suspend::Busy);
+            }
             if !std::mem::take(&mut run.resumed) && first && run.should_break() {
                 run.pending = Some(Pending::Break);
                 return Status::Suspended(Suspend::Breakpoint);
@@ -1625,11 +1643,12 @@ impl Engine {
     /// Applies the user's answer to a suspended step, then ends the step.
     fn answer(&mut self, run: &mut Run, host: &mut dyn Host, p: Pending, a: Answer) {
         match (p, a) {
-            (Pending::Pause, Answer::Cancel) => {
+            (Pending::Pause | Pending::Busy, Answer::Cancel) => {
                 self.session.last_error = error::USER_CANCELED as u16;
                 Self::halt(run);
             }
             (Pending::Pause, _) => self.complete(run, host, Flow::Next, 0),
+            (Pending::Busy, _) => {}
             (Pending::Break, Answer::Cancel) => Self::halt(run),
             (Pending::Break, _) => run.resumed = true,
             (Pending::Ui(_), Answer::Cancel) => {

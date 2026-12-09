@@ -84,7 +84,11 @@ impl App {
         let was = std::mem::replace(&mut self.from_trigger, true);
         let r = self.with_host(|e, h| {
             let mut run = e.start(h, t.script, value);
-            let st = run.resume(e, h, script::Answer::Start);
+            let mut st = run.resume(e, h, script::Answer::Start);
+            // A long pre-trigger runs to its end: its result decides.
+            while matches!(st, script::Status::Suspended(script::Suspend::Busy)) {
+                st = run.resume(e, h, script::Answer::Continue);
+            }
             (run, st)
         });
         let Some((run, st)) = r else {

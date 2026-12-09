@@ -228,7 +228,9 @@ fn add_script(h: &mut Harness<'_, App>, id: u32, name: &str, steps: &[(u16, &str
                     *name = a.to_string();
                     *value = calc(b);
                 }
-                StepParams::Pause(d) => *d = calc(a),
+                StepParams::Pause(d) | StepParams::Condition(d) | StepParams::ExitScript(d) => {
+                    *d = calc(a)
+                }
                 StepParams::ShowCustomDialog {
                     title,
                     message,
@@ -320,6 +322,93 @@ fn dialog_and_pause_wait_for_the_user() {
     assert_eq!(global(&h, "$$timed").as_deref(), Some("1"));
     assert!(h.state().active.is_none());
 }
+/// Book A9: Esc halts an endless loop and a pause while Allow User Abort
+/// is on (Ctrl+. too); with it off, Esc does nothing.
+#[test]
+fn esc_halts_a_running_script() {
+    let Some(mut h) = harness("Tasks") else {
+        return;
+    };
+    h.run_steps(3);
+    let endless = [(id::LOOP, "", ""), (id::END_LOOP, "", "")];
+    add_script(&mut h, 901, "Endless", &endless);
+    add_script(&mut h, 902, "Waits", &[(id::PAUSE_RESUME, "", "")]);
+    let locked = [(id::ALLOW_USER_ABORT, "", ""), endless[0], endless[1]];
+    add_script(&mut h, 903, "Locked", &locked);
+    if let Some(s) = h.state_mut().engine.as_mut().unwrap().scripts.last_mut() {
+        s.steps[0].params = StepParams::Switch(false);
+    }
+    let start = |h: &mut Harness<'_, App>, name: &str| {
+        h.get_by_label(tr("Scripts")).click();
+        h.run_steps(2);
+        h.get_by_label(name).click();
+        h.run_steps(3);
+        assert!(h.state().active.is_some(), "{name} does not run");
+    };
+    start(&mut h, "Endless");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().active.is_none(), "Esc does not halt the loop");
+    assert_eq!(h.state().error, None);
+    start(&mut h, "Waits");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Period);
+    h.run_steps(2);
+    assert!(h.state().active.is_none(), "Ctrl+. does not halt the pause");
+    start(&mut h, "Locked");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().active.is_some(), "Esc halted with user abort off");
+    // Stopped for the next tests the way the debugger halts.
+    let now = 0.0;
+    h.state_mut().answer(script::Answer::Cancel, now);
+    assert!(h.state().active.is_none());
+}
+
+/// A9 review: a busy script locks the window (no menu, no typing) and a
+/// long pre-trigger still runs to its end, its False cancelling the event.
+#[test]
+fn busy_script_locks_the_window_and_long_pre_triggers_finish() {
+    let Some(mut h) = harness("Tasks") else {
+        return;
+    };
+    h.run_steps(3);
+    let long = [
+        (id::LOOP, "", ""),
+        (id::SET_VARIABLE, "$i", "$i + 1"),
+        (id::EXIT_LOOP_IF, "$i > 8000", ""),
+        (id::END_LOOP, "", ""),
+        (id::EXIT_SCRIPT, "False", ""),
+    ];
+    add_script(&mut h, 904, "Long", &long);
+    let t = fmp12::triggers::Trigger {
+        event: 0,
+        script: 904,
+        modes: 0,
+        parameter: None,
+    };
+    assert!(
+        !h.state_mut().run_pre(Some(t), Default::default()),
+        "a pre-trigger past BUSY_STEPS lets the event happen"
+    );
+    assert!(h.state().active.is_none());
+    let endless = [(id::LOOP, "", ""), (id::END_LOOP, "", "")];
+    add_script(&mut h, 905, "Endless", &endless);
+    h.get_by_label(tr("Scripts")).click();
+    h.run_steps(2);
+    h.get_by_label("Endless").click();
+    h.run_steps(3);
+    assert!(h.state().active.is_some());
+    h.get_by_label(tr("Records")).click();
+    h.run_steps(2);
+    assert!(
+        h.query_by_label(tr("Delete All Records…")).is_none(),
+        "the Records menu opens while a script runs"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().active.is_none());
+}
+
 /// New records, Tools › Data Viewer watching them, then Preview.
 #[test]
 fn data_viewer_and_preview() {

@@ -77,7 +77,8 @@ const CATEGORIES: &[(&str, &[u16])] = &[
     (
         "Files",
         &[
-            82, 33, 34, 139, 37, 3, 95, 43, 42, 181, 188, 189, 190, 191, 192, 193, 196, 197, 199,
+            82, 33, 34, 139, 37, 3, 95, 43, 42, 181, 188, 189, 190, 191, 192, 193, 194, 195, 196,
+            197, 199,
         ],
     ),
     ("Accounts", &[134, 135, 136, 137, 138, 83]),
@@ -172,6 +173,10 @@ fn set_slot(st: &mut Step, slot: Slot, v: Option<Calc>) {
         }
         let any = (0..16).any(|q| st.raw_params.calc(q).is_some());
         st.options = (st.options & !opt::CALC) | if any { opt::CALC } else { 0 };
+        // Read from Data File's count, Set Data File Position's position.
+        if matches!(st.id, 193 | 195) {
+            set_bit(&mut st.options, 0x8000, st.raw_params.calc(1).is_some());
+        }
         return;
     }
     match (&mut st.params, slot) {
@@ -3077,6 +3082,20 @@ pub(crate) fn tw(key: &'static str) -> &'static str {
         "BCC:" => "Cci :",
         "Subject:" => "Objet :",
         "File ID:" => "ID de fichier :",
+        "Related table:" => "Table liée :",
+        "Show only related records" => "Afficher uniquement les enregistrements liés",
+        "Match all records in current found set" => {
+            "Faire correspondre tous les enregistrements de l'ensemble trouvé"
+        }
+        "Show in new window" => "Afficher dans une nouvelle fenêtre",
+        "Use external table's layouts" => "Utiliser les modèles de la table externe",
+        "The new window's style is kept as stored." => {
+            "Le style de la nouvelle fenêtre reste tel quel."
+        }
+        "Bytes" => "Octets",
+        "Append line feed" => "Ajouter un saut de ligne",
+        "Amount:" => "Quantité :",
+        "New position:" => "Nouvelle position :",
         "Condition" => "Condition",
         "Error code" => "Code d'erreur",
         "Condition:" => "Condition :",
@@ -3179,6 +3198,8 @@ struct Shape {
     path: Option<u32>,
     /// Stored find requests (`[6].[6]`, as Perform Find).
     find: bool,
+    /// The related occurrence (`[128]` key 17, Go to Related Record).
+    related: bool,
     /// What the editor leaves as stored.
     note: Option<&'static str>,
 }
@@ -3191,6 +3212,8 @@ const LOCK: (u32, &str, bool) = (0x8_0000, "Lock", false);
 const CURRENT_FILE: (u32, &str, bool) = (0x8000_0000, "Current file only", false);
 const SHOW_HIDE: &[(u16, &str)] = &[(1, "Show"), (2, "Hide"), (3, "Toggle")];
 const WINDOW: &[(u16, &str)] = &[(0, "Current Window"), (1, "Window Name")];
+/// Write / Read from Data File (FORMAT.md §8, data file steps).
+const CHARSETS: &[(u16, &str)] = &[(1, "UTF-16"), (2, "UTF-8"), (3, "Bytes")];
 const GEOMETRY: &[(u32, &str)] = &[
     (0, "Window Name:"),
     (1, "Height:"),
@@ -3324,6 +3347,44 @@ fn shape(step: u16) -> Option<Shape> {
         },
         196 => Shape {
             calcs: &[(0, "File ID:")],
+            ..s
+        },
+        74 => Shape {
+            args: &[(1, "Current Layout"), (5, "Layout")],
+            related: true,
+            layout: true,
+            flags: &[
+                (0x100, "Show only related records", false),
+                (0x200, "Match all records in current found set", false),
+                (0x2_0000, "Show in new window", false),
+                (0x200_0000, "Use external table's layouts", false),
+            ],
+            calcs: GEOMETRY,
+            note: Some("The new window's style is kept as stored."),
+            ..s
+        },
+        // Character set in bytes 22–23, the file id at parameter 0, a
+        // count or position at parameter 1 (option `0x8000`, `set_slot`).
+        192 => Shape {
+            args: CHARSETS,
+            flags: &[(0x200, "Append line feed", false)],
+            target: Tgt::FieldOrVariable,
+            calcs: &[(0, "File ID:")],
+            ..s
+        },
+        193 => Shape {
+            args: CHARSETS,
+            target: Tgt::FieldOrVariable,
+            calcs: &[(0, "File ID:"), (1, "Amount:")],
+            ..s
+        },
+        194 => Shape {
+            target: Tgt::FieldOrVariable,
+            calcs: &[(0, "File ID:")],
+            ..s
+        },
+        195 => Shape {
+            calcs: &[(0, "File ID:"), (1, "New position:")],
             ..s
         },
         207 => Shape {
@@ -3544,6 +3605,9 @@ fn raw_edit(
     scripts: &[(u32, String)],
     bufs: &mut BTreeMap<Slot, String>,
 ) -> Vec<(&'static str, Slot)> {
+    if sh.related {
+        related_ui(ui, st, doc);
+    }
     if !sh.args.is_empty() {
         let cur = sh
             .args
@@ -3649,6 +3713,36 @@ fn raw_edit(
         .filter(|(p, _)| *p != 0 || sh.arg0.is_none_or(|a| a == st.arg))
         .map(|(p, l)| (tw(l), Slot::Param(*p)))
         .collect()
+}
+
+/// Go to Related Record's occurrence, `[128]` key 17 = `03 D0 hi lo`
+/// (`fmp12::graph::to_ref`); its option `0x8` follows the inline layout.
+fn related_ui(ui: &mut egui::Ui, st: &mut Step, doc: &Doc) {
+    let key = st.raw_params.get(&[128], 17);
+    let cur = key.as_deref().and_then(fmp12::graph::to_ref);
+    let mut to = cur;
+    ui.horizontal(|ui| {
+        let l = ui.label(tw("Related table:"));
+        let name = to
+            .and_then(|t| doc.db.occurrences.iter().find(|o| o.id == t))
+            .map_or("?", |o| o.name.as_str());
+        egui::ComboBox::from_id_salt("raw_related")
+            .selected_text(name)
+            .show_ui(ui, |ui| {
+                for o in &doc.db.occurrences {
+                    ui.selectable_value(&mut to, Some(o.id), &o.name);
+                }
+            })
+            .response
+            .labelled_by(l.id);
+    });
+    if to != cur
+        && let Some(t) = to
+    {
+        let [hi, lo] = (t.saturating_sub(128) as u16).to_be_bytes();
+        st.raw_params.put(&[128], 17, vec![3, 0xD0, hi, lo]);
+    }
+    set_bit(&mut st.options, 0x8, st.arg == 5);
 }
 
 /// A target field, or a variable (`[160]` key 1) when `var`: written as
@@ -4209,6 +4303,80 @@ mod kittests {
         check(&h, &s.steps);
     }
 
+    /// Book A8: Go to Related Record and the data file steps are edited
+    /// (they were listed as stored) and read back from the saved file.
+    #[test]
+    fn related_record_and_data_file_editors() {
+        let Some(mut h) = workspace() else {
+            return;
+        };
+        h.get_by_label(tr("New Script")).click();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        let name = tr("New Script");
+        let (to, to_name) = {
+            let db = &h.state().doc.as_ref().unwrap().db;
+            let o = db.occurrences.last().unwrap();
+            (o.id, o.name.clone())
+        };
+        let combo = |h: &mut Harness<'_, App>, cur: &str, pick: &str| {
+            h.get_all_by_role(egui::accesskit::Role::ComboBox)
+                .find(|n| n.accesskit_node().value().as_deref() == Some(cur))
+                .unwrap()
+                .click();
+            h.run_steps(2);
+            h.get_all_by_label(pick).last().unwrap().click();
+            h.run_steps(2);
+        };
+
+        add(&mut h, 74);
+        combo(&mut h, "?", &to_name);
+        h.get_by_label(tw("Show only related records")).click();
+        h.run_steps(1);
+        h.get_by_label(tw("Show in new window")).click();
+        h.run_steps(1);
+        retype(&mut h, tw("Window Name:"), "\"Related\"");
+        crate::ui_tests::shot(&mut h, "ws_raw_related_record");
+
+        add(&mut h, 193);
+        combo(&mut h, "UTF-16", "UTF-8");
+        retype(&mut h, tw("File ID:"), "1");
+        retype(&mut h, tw("Amount:"), "5");
+        h.get_by_label(tr("or variable:")).focus();
+        h.run_steps(1);
+        h.get_by_label(tr("or variable:")).type_text("$data");
+        h.run_steps(2);
+
+        add(&mut h, 195);
+        retype(&mut h, tw("File ID:"), "1");
+        retype(&mut h, tw("New position:"), "0");
+        crate::ui_tests::shot(&mut h, "ws_raw_data_file_position");
+
+        let check = |h: &Harness<'_, App>, st: &[Step]| {
+            assert_eq!(st.len(), 3);
+            assert_eq!(st[0].id, 74);
+            let key = st[0].raw_params.get(&[128], 17);
+            assert_eq!(key.as_deref().and_then(fmp12::graph::to_ref), Some(to));
+            assert_eq!(st[0].options & 0x2_0100, 0x2_0100);
+            assert_eq!(
+                calc_text(h, st[0].raw_params.calc(0).as_ref()),
+                "\"Related\""
+            );
+            assert_eq!((st[1].id, st[1].arg), (193, 2));
+            assert_eq!(st[1].raw_params.text(32).as_deref(), Some("$data"));
+            assert_eq!(calc_text(h, st[1].raw_params.calc(1).as_ref()), "5");
+            assert_eq!(st[1].options & 0xC000, 0xC000);
+            assert_eq!(st[2].id, 195);
+            assert_eq!(st[2].options & 0xC000, 0xC000);
+            assert_eq!(calc_text(h, st[2].raw_params.calc(0).as_ref()), "1");
+        };
+        check(&h, &steps(&h, name));
+        let back = save_and_read(&mut h, "basecraft_ws_related_data.fmp12");
+        let s = back.iter().find(|s| s.name == name).unwrap();
+        check(&h, &s.steps);
+    }
+
     /// Every label of the editors of steps kept raw has its French.
     #[test]
     fn raw_shapes_have_french() {
@@ -4222,7 +4390,8 @@ mod kittests {
                 .chain(sh.texts.iter().map(|t| t.1))
                 .chain(sh.note);
             for l in labels {
-                if l.chars().any(char::is_alphabetic) && l != "Condition" && tw(l) == l {
+                let same = l == "Condition" || l.starts_with("UTF");
+                if l.chars().any(char::is_alphabetic) && !same && tw(l) == l {
                     missing.push(l);
                 }
             }

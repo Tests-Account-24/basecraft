@@ -982,6 +982,43 @@ fn pause_continue_and_cancel() {
     assert_eq!(got, "2");
 }
 
+/// Book A9: a long loop stops now and then ([`Suspend::Busy`]) so the
+/// application can halt it (Esc); Continue goes on where it was.
+#[test]
+fn long_loop_lets_the_app_halt_it() {
+    let steps = vec![
+        plain(id::LOOP),
+        var("$i", "$i + 1"),
+        cond(id::EXIT_LOOP_IF, "$i >= 10000"),
+        plain(id::END_LOOP),
+        exit("$i"),
+    ];
+    for (answer, result, halted) in [
+        (Answer::Continue, "10000", false),
+        (Answer::Cancel, "", true),
+    ] {
+        let mut h = TestHost::new(PEOPLE);
+        let mut e = Engine::new(vec![script(1, steps.clone())]);
+        let mut run = e.start(&mut h, 1, None);
+        assert_eq!(
+            run.resume(&mut e, &mut h, Answer::Start),
+            Status::Suspended(Suspend::Busy)
+        );
+        let mut st = run.resume(&mut e, &mut h, answer.clone());
+        while st == Status::Suspended(Suspend::Busy) {
+            st = run.resume(&mut e, &mut h, Answer::Continue);
+        }
+        let Status::Finished(o) = st else { panic!() };
+        assert_eq!((o.result.to_text().as_str(), o.halted), (result, halted));
+        if halted {
+            assert_eq!(o.last_error, error::USER_CANCELED);
+        }
+    }
+    // perform() runs through.
+    let (got, _, _) = run(vec![script(1, steps)], "");
+    assert_eq!(got, "10000");
+}
+
 #[test]
 fn delete_confirmation_cancel_keeps_record() {
     let del = step(
