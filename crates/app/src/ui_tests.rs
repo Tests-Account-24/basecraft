@@ -228,7 +228,9 @@ fn add_script(h: &mut Harness<'_, App>, id: u32, name: &str, steps: &[(u16, &str
                     *name = a.to_string();
                     *value = calc(b);
                 }
-                StepParams::Pause(d) => *d = calc(a),
+                StepParams::Pause(d) | StepParams::Condition(d) | StepParams::ExitScript(d) => {
+                    *d = calc(a)
+                }
                 StepParams::ShowCustomDialog {
                     title,
                     message,
@@ -359,6 +361,51 @@ fn esc_halts_a_running_script() {
     // Stopped for the next tests the way the debugger halts.
     let now = 0.0;
     h.state_mut().answer(script::Answer::Cancel, now);
+    assert!(h.state().active.is_none());
+}
+
+/// A9 review: a busy script locks the window (no menu, no typing) and a
+/// long pre-trigger still runs to its end, its False cancelling the event.
+#[test]
+fn busy_script_locks_the_window_and_long_pre_triggers_finish() {
+    let Some(mut h) = harness("Tasks") else {
+        return;
+    };
+    h.run_steps(3);
+    let long = [
+        (id::LOOP, "", ""),
+        (id::SET_VARIABLE, "$i", "$i + 1"),
+        (id::EXIT_LOOP_IF, "$i > 8000", ""),
+        (id::END_LOOP, "", ""),
+        (id::EXIT_SCRIPT, "False", ""),
+    ];
+    add_script(&mut h, 904, "Long", &long);
+    let t = fmp12::triggers::Trigger {
+        event: 0,
+        script: 904,
+        modes: 0,
+        parameter: None,
+    };
+    assert!(
+        !h.state_mut().run_pre(Some(t), Default::default()),
+        "a pre-trigger past BUSY_STEPS lets the event happen"
+    );
+    assert!(h.state().active.is_none());
+    let endless = [(id::LOOP, "", ""), (id::END_LOOP, "", "")];
+    add_script(&mut h, 905, "Endless", &endless);
+    h.get_by_label(tr("Scripts")).click();
+    h.run_steps(2);
+    h.get_by_label("Endless").click();
+    h.run_steps(3);
+    assert!(h.state().active.is_some());
+    h.get_by_label(tr("Records")).click();
+    h.run_steps(2);
+    assert!(
+        h.query_by_label(tr("Delete All Records…")).is_none(),
+        "the Records menu opens while a script runs"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
     assert!(h.state().active.is_none());
 }
 

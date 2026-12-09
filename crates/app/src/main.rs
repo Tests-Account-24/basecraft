@@ -4362,6 +4362,16 @@ impl App {
     /// layout (or Layout mode). `keys`: this window takes the keyboard.
     fn window_ui(&mut self, ui: &mut egui::Ui, keys: bool) {
         let ctx = ui.ctx().clone();
+        // A running script (Suspend::Busy) locks the window as in
+        // FileMaker: only Esc and Ctrl+. reach it (`script_wait_ui`).
+        let busy = matches!(
+            self.active.as_ref().map(|a| &a.wait),
+            Some(script::Suspend::Busy)
+        );
+        if busy {
+            ui.disable();
+        }
+        let keys = keys && !busy;
         // Manage Database takes the keys (its type shortcuts) while open.
         if keys && self.manage_db.is_none() {
             self.window_keys(&ctx);
