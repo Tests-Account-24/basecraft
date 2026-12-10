@@ -1066,17 +1066,36 @@ impl Editor {
             .map(|(_, i)| i)
             .filter(|i| *i != id)
             .collect();
-        let p = c.sub(3);
-        self.entries.retain(|e| e.path != p || e.item == [0x80]);
-        for (n, i) in order.iter().enumerate() {
-            let key = (n as u32 + 1).to_be_bytes().to_vec();
-            self.entries.push(kvlong(p.clone(), key, c.refs.encode(*i)));
-        }
+        self.cat_set_order(c, &order);
         self.set(
             c.header.clone(),
             4,
             (order.len() as u32).to_be_bytes().to_vec(),
         );
+        self.bump(c.header.clone());
+    }
+
+    /// Rewrites the display order `[1].[3]`: `ids[0]` at position 1.
+    fn cat_set_order(&mut self, c: &Catalog, ids: &[u32]) {
+        let p = c.sub(3);
+        self.entries.retain(|e| e.path != p || e.item == [0x80]);
+        for (n, i) in ids.iter().enumerate() {
+            let key = (n as u32 + 1).to_be_bytes().to_vec();
+            self.entries.push(kvlong(p.clone(), key, c.refs.encode(*i)));
+        }
+    }
+
+    /// Moves `id` to position 1 of the display order, the others down one
+    /// place (SCH-04 §2.7). Nothing when it is there already.
+    fn cat_to_front(&mut self, c: &Catalog, id: u32) {
+        let order: Vec<u32> = self.cat_order(c).into_iter().map(|(_, i)| i).collect();
+        if order.first() == Some(&id) {
+            return;
+        }
+        let ids: Vec<u32> = std::iter::once(id)
+            .chain(order.into_iter().filter(|i| *i != id))
+            .collect();
+        self.cat_set_order(c, &ids);
         self.bump(c.header.clone());
     }
 
@@ -1252,7 +1271,38 @@ impl Editor {
         self.set(node.clone(), 2, occurrence_def(&names, t));
         self.set(node.clone(), 16, encode_text(name));
         self.set(node, 216, uuid);
+        // SCH-04 §2.6: the new occurrence at order position 1.
+        self.cat_to_front(&oc, to);
         Ok(to)
+    }
+
+    /// SCH-04 §2.7: occurrence `to`'s box in the graph (left, top, width,
+    /// height, points) and display state (0 all fields, 1 key fields, 2
+    /// the name only); the occurrence comes to the front of the drawing
+    /// order. The 🔸 u32 before the state is kept.
+    pub fn set_occurrence_box(&mut self, to: u32, frame: [f32; 4], state: u32) -> Res<()> {
+        let node = [sp(&[3, 17, 5]), vec![to_elem(to)]].concat();
+        let def = self
+            .get(&node, 2)
+            .ok_or_else(|| EditError::NotFound(format!("table occurrence {to}")))?;
+        let new = crate::graph::with_box(&def, frame, state)
+            .ok_or_else(|| EditError::Invalid(format!("table occurrence {to}")))?;
+        if new != def {
+            self.set(node.clone(), 2, new);
+            self.bump(node);
+        }
+        self.occurrence_to_front(to)
+    }
+
+    /// SCH-04 §2.7: occurrence `to` selected: position 1 of the order index
+    /// (drawn on top), the others down one place.
+    pub fn occurrence_to_front(&mut self, to: u32) -> Res<()> {
+        let node = [sp(&[3, 17, 5]), vec![to_elem(to)]].concat();
+        if self.get(&node, 2).is_none() {
+            return Err(EditError::NotFound(format!("table occurrence {to}")));
+        }
+        self.cat_to_front(&Self::occurrences_cat(), to);
+        Ok(())
     }
 
     /// A layout on occurrence `to`, modelled on the file's first layout that

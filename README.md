@@ -127,7 +127,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | REC-03b Index upkeep | ✅ v1.0 | ✅ `fmstore`: 15 checks | ✅ record saves |
 | CAL-42a Stored formulas: structure | ✅ v1.0 | ✅ `fmformula` | 🟡 `fmp12::calc` reads every stored formula and checks and writes `05`; `06` and forms outside the spec on the earlier codec |
 | CAL-42b Stored formulas: codes | ✅ v1.0 | ✅ `fmformula`: 230 functions, 138 Get | 🟡 through CAL-42a; codes outside §4 on the earlier codec |
-| SCH-04 Occurrences and relationships | ✅ v1.0 | ✅ `fmstore`: 44 checks | 🟡 `fmp12` reading |
+| SCH-04 Occurrences and relationships | ✅ v1.4 | ✅ `fmstore`: 44 checks | 🟡 `fmp12` reading; the graph's boxes, display states and drawing order (v1.4 §2.7, G01–G06) read and written by Manage Database |
 | CAL-10a Text functions (core) | ✅ v1.0 | ✅ `cal01`: 892 rows | ✅ `calc` |
 | CAL-10b Values, words, filters | ✅ v1.0 | ✅ `cal01`: 550 rows | ✅ `calc` |
 | CAL-12 Number functions | ✅ v1.0 | ✅ `cal01`: 314 rows | 🟡 `calc` (not Pi, SetPrecision) |

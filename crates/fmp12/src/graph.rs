@@ -13,8 +13,15 @@ pub struct TableOccurrence {
     pub left: f32,
     pub width: f32,
     pub height: f32,
-    /// Collapsed height shown in the graph.
+    /// 🔸 SCH-04 §2.7: the first u32 after the box, not identified (the
+    /// XML's `height`); kept as stored.
     pub collapsed_height: u32,
+    /// SCH-04 §2.7 display state: 0 all fields, 1 key fields only, 2 the
+    /// name only.
+    pub state: u32,
+    /// Position in the order index `03/11/01/03` (§2.7: the drawing order,
+    /// 1 = drawn on top); 0 when not listed. Read by [`table_occurrences`].
+    pub order: u32,
     pub rgba: [u8; 4],
     pub raw: Vec<u8>,
 }
@@ -290,31 +297,38 @@ pub fn read_relationship(r: &mut Relationship, data: &[u8]) {
 /// The table occurrences, by id, read by `fmstore` (SCH-04 §2.2).
 pub fn table_occurrences(file: &File) -> Result<Vec<TableOccurrence>, Error> {
     // The catalog is under `[3]`: the rest of a large file is not read.
-    Ok(
-        fmstore::occurrences::read_occurrences(file.subset(|a, _| a == 3)?.bytes())?
-            .into_values()
-            .map(|o| {
-                let mut to = TableOccurrence {
-                    id: store_id(o.id),
-                    name: o.name,
-                    ..Default::default()
-                };
-                if let Some(d) = o.def {
-                    to.base_table = store_id(d.table);
-                    [to.left, to.top, to.width, to.height] = d.frame;
-                    let [a, b, c, e, ..] = d.unknown;
-                    to.collapsed_height = u32::from_be_bytes([a, b, c, e]);
-                    to.rgba = d.color;
-                    to.raw = d.encode().unwrap_or_default();
-                }
-                to
-            })
-            .collect(),
-    )
+    let sub = file.subset(|a, _| a == 3)?;
+    let order: std::collections::BTreeMap<u32, u32> =
+        fmstore::tables::read_catalog(sub.bytes(), &fmstore::tables::OCCURRENCES)?
+            .order
+            .into_iter()
+            .map(|(pos, id)| (id, pos))
+            .collect();
+    Ok(fmstore::occurrences::read_occurrences(sub.bytes())?
+        .into_values()
+        .map(|o| {
+            let mut to = TableOccurrence {
+                id: store_id(o.id),
+                name: o.name,
+                order: order.get(&o.id).copied().unwrap_or(0),
+                ..Default::default()
+            };
+            if let Some(d) = o.def {
+                to.base_table = store_id(d.table);
+                [to.left, to.top, to.width, to.height] = d.frame;
+                let [a, b, c, e, f, g, h, i] = d.unknown;
+                to.collapsed_height = u32::from_be_bytes([a, b, c, e]);
+                to.state = u32::from_be_bytes([f, g, h, i]);
+                to.rgba = d.color;
+                to.raw = d.encode().unwrap_or_default();
+            }
+            to
+        })
+        .collect())
 }
 
 /// Fills an occurrence from its key 2: `02 01 00 | len, 02, path-int base
-/// table | f32 left, top, width, height | u32 | u32 | rgba`.
+/// table | f32 left, top, width, height | u32 🔸 | u32 state | rgba`.
 pub fn read_occurrence(to: &mut TableOccurrence, d: &[u8]) {
     let n = d.get(3).copied().unwrap_or(0) as usize;
     to.base_table = d.get(5..4 + n).and_then(path_int).unwrap_or(0);
@@ -323,13 +337,31 @@ pub fn read_occurrence(to: &mut TableOccurrence, d: &[u8]) {
     to.top = f32_at(d, f + 4);
     to.width = f32_at(d, f + 8);
     to.height = f32_at(d, f + 12);
-    to.collapsed_height = d
-        .get(f + 16..f + 20)
-        .map_or(0, |x| u32::from_be_bytes([x[0], x[1], x[2], x[3]]));
+    let u32_at = |i: usize| {
+        d.get(i..i + 4)
+            .map_or(0, |x| u32::from_be_bytes([x[0], x[1], x[2], x[3]]))
+    };
+    to.collapsed_height = u32_at(f + 16);
+    to.state = u32_at(f + 20);
     if let Some(x) = d.len().checked_sub(4).and_then(|i| d.get(i..)) {
         to.rgba = [x[0], x[1], x[2], x[3]];
     }
     to.raw = d.to_vec();
+}
+
+/// Key 2 `d` with the box `frame` (left, top, width, height) and display
+/// `state` written over (SCH-04 §2.7); the rest, the 🔸 u32 included, kept.
+/// `None` when `d` is too short.
+pub fn with_box(d: &[u8], frame: [f32; 4], state: u32) -> Option<Vec<u8>> {
+    let f = 4 + *d.get(3)? as usize;
+    let mut out = d.to_vec();
+    for (i, v) in frame.iter().enumerate() {
+        out.get_mut(f + 4 * i..f + 4 * i + 4)?
+            .copy_from_slice(&v.to_be_bytes());
+    }
+    out.get_mut(f + 20..f + 24)?
+        .copy_from_slice(&state.to_be_bytes());
+    Some(out)
 }
 
 /// The relationships, by id, read by `fmstore` (SCH-04 §2.3).
