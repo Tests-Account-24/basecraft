@@ -569,3 +569,110 @@ fn new_and_deleted_tables_pass_the_check() {
     let tb = tables.iter().find(|x| x.id == b).unwrap();
     assert_eq!(tb.fields[&6].name, "X");
 }
+
+/// SCH-04 v1.4 §2.7, G01–G05: the file `G2` rebuilt (`fnd` at 20, 20, then
+/// `C`, `D`, `H` cascaded, order `H`, `D`, `C`, `fnd`), then `fnd` moved
+/// and resized, `C` collapsed once, `H` twice; `D` untouched.
+#[test]
+fn graph_boxes_states_and_order() {
+    let f = fmp12::File::from_bytes(fmp12::schema_edit::new_file("fnd").unwrap()).unwrap();
+    let mut ed = Editor::open(&f).unwrap();
+    let tos = |ed: Editor| fmp12::graph::table_occurrences(&reopen(ed.finish().unwrap())).unwrap();
+    let t = fmp12::schema::tables(&f).unwrap()[0].id;
+    let fnd = fmp12::graph::table_occurrences(&f).unwrap()[0].id;
+    let mut ids = [fnd; 4];
+    for (i, (n, x, y)) in [("C", 250.0, 74.0), ("D", 280.0, 104.0), ("H", 310.0, 134.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let to = ed.add_occurrence(t, n).unwrap();
+        ed.set_occurrence_box(to, [x, y, 131.0, 111.0], 0).unwrap();
+        ids[i + 1] = to;
+    }
+    ed.set_occurrence_box(fnd, [20.0, 20.0, 131.0, 111.0], 0)
+        .unwrap();
+    // Touching `fnd` put it first; the others then, as in `G2`.
+    for to in [ids[1], ids[2], ids[3]] {
+        ed.occurrence_to_front(to).unwrap();
+    }
+    let [_, c, d, h] = ids;
+    let g2 = reopen(ed.finish().unwrap());
+    let before = fmp12::graph::table_occurrences(&g2).unwrap();
+    let mut ed = Editor::open(&g2).unwrap();
+    let order = |v: &[fmp12::graph::TableOccurrence]| {
+        let mut o: Vec<_> = v.iter().map(|x| (x.order, x.id)).collect();
+        o.sort();
+        o.into_iter().map(|x| x.1).collect::<Vec<_>>()
+    };
+    assert_eq!(order(&before), [h, d, c, fnd]);
+    let d_before = before.iter().find(|x| x.id == d).unwrap().clone();
+    // T11: an occurrence added in the graph has the 🔸 u32 80.
+    assert_eq!(d_before.collapsed_height, 0x50);
+    // G01: fnd resized by +40 / +41 and moved by +20 / +30.
+    ed.set_occurrence_box(fnd, [40.0, 50.0, 171.0, 152.0], 0)
+        .unwrap();
+    // G02, G03: one click on C's button, two on H's (113: kept as given).
+    ed.set_occurrence_box(c, [250.0, 74.0, 131.0, 113.0], 1)
+        .unwrap();
+    ed.set_occurrence_box(h, [310.0, 134.0, 131.0, 113.0], 1)
+        .unwrap();
+    ed.set_occurrence_box(h, [310.0, 134.0, 131.0, 113.0], 2)
+        .unwrap();
+    let after = tos(ed);
+    let get = |id| after.iter().find(|x| x.id == id).unwrap();
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02X}")).collect::<String>();
+    // The 24 bytes after the base table: box, 🔸 u32, state.
+    let tail = |o: &fmp12::graph::TableOccurrence| hex(&o.raw[o.raw.len() - 28..o.raw.len() - 4]);
+    assert_eq!(
+        tail(get(fnd)),
+        format!(
+            "42200000_42480000_432B0000_43180000_{:08X}_00000000",
+            get(fnd).collapsed_height
+        )
+        .replace('_', "")
+    );
+    assert_eq!(
+        (get(fnd).left, get(fnd).top, get(fnd).width, get(fnd).height),
+        (40.0, 50.0, 171.0, 152.0)
+    );
+    assert_eq!(get(fnd).state, 0);
+    assert_eq!(
+        (get(c).left, get(c).top, get(c).height, get(c).state),
+        (250.0, 74.0, 113.0, 1)
+    );
+    assert_eq!(
+        tail(get(c)),
+        "437A0000429400004303000042E2000000000050".to_owned() + "00000001"
+    );
+    assert_eq!(
+        (get(h).left, get(h).top, get(h).height, get(h).state),
+        (310.0, 134.0, 113.0, 2)
+    );
+    assert!(hex(&get(h).raw).ends_with("00000002787878FF"));
+    // The 🔸 u32 and the colour are kept.
+    assert_eq!(
+        (get(c).collapsed_height, get(c).rgba),
+        (0x50, [0x78, 0x78, 0x78, 0xFF])
+    );
+    // G04: D unchanged, byte for byte.
+    assert_eq!(get(d).raw, d_before.raw);
+    assert_eq!(
+        (get(d).left, get(d).top, get(d).width, get(d).height),
+        (280.0, 104.0, 131.0, 111.0)
+    );
+    // G05: front to back H, C, fnd, D.
+    assert_eq!(order(&after), [h, c, fnd, d]);
+}
+
+/// SCH-04 §2.6 / T11: a new occurrence goes to order position 1.
+#[test]
+fn new_occurrence_goes_to_the_front() {
+    let f = fmp12::File::from_bytes(fmp12::schema_edit::new_file("A").unwrap()).unwrap();
+    let mut ed = Editor::open(&f).unwrap();
+    let t = fmp12::schema::tables(&f).unwrap()[0].id;
+    let b = ed.add_occurrence(t, "B").unwrap();
+    let tos = fmp12::graph::table_occurrences(&reopen(ed.finish().unwrap())).unwrap();
+    let nb = tos.iter().find(|x| x.id == b).unwrap();
+    assert_eq!((nb.order, nb.collapsed_height, nb.state), (1, 0x50, 0));
+    assert_eq!(tos.iter().find(|x| x.id != b).unwrap().order, 2);
+}
