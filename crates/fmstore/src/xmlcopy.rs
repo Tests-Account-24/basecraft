@@ -1560,13 +1560,7 @@ impl Ctx<'_> {
         ];
         let (uid, _) = self.node(&path);
         x.text("UUID", &[], &uuid_text(uid.as_deref()));
-        let b = o
-            .bounds
-            .map_or([0.0; 4], |b| [b.top, b.left, b.bottom, b.right]);
-        x.empty(
-            "Bounds",
-            at!["top" => b[0], "left" => b[1], "bottom" => b[2], "right" => b[3]],
-        );
+        bounds(x, o);
         x.text("Options", &[], &o.flags.to_string());
         self.object_kind(x, layout, objs, o);
         if let Some(css) = crate::themes::object_style(o)
@@ -1581,29 +1575,96 @@ impl Ctx<'_> {
         }
     }
 
-    /// LAY-02 v1.13 §2.11, clipboard only: a field's 8.1, 8.4 and 8.7 as
-    /// `FieldObj` attributes, then its placeholder after the styles (🔸
-    /// `FieldObj`'s place among the children).
-    fn field_options(&self, x: &mut X, o: &Object) {
+    /// LAY-02 v1.15 §2.11.1, clipboard only: a field object's children,
+    /// `Bounds` then `FieldObj` (its seven attributes; `Name`,
+    /// `ExtendedAttributes`, `Styles`, `PlaceholderText` when there is one,
+    /// `DDRInfo` › `Field`); v1.17 §2.11.2: with a value list, `ValueList`
+    /// (its name) after `ExtendedAttributes` and `ValueList name id` in
+    /// `DDRInfo`. Not given by the spec, so written empty or 0:
+    /// `ExtendedAttributes`, `FullCSS`, `ThemeName`, `pictFormat`. LAY-04
+    /// v1.2 §2.6: a field with overrides has its `LocalCSS` first in
+    /// `Styles` (v1.15's list was seen without overrides).
+    fn field_object(&self, x: &mut X, o: &Object) {
         let Some(f) = &o.field else { return };
+        bounds(x, o);
         let flags = f.flags.unwrap_or(layouts::FO_DEFAULT);
-        x.empty(
+        let (occ, id) = (f.field.occurrence, f.field.field);
+        let (name, _) = self.field(occ, id);
+        let (table, _) = self.occ(occ);
+        let vl = f.value_list.map(|v| {
+            (
+                v,
+                self.vls.get(&v).map(|l| l.name.clone()).unwrap_or_default(),
+            )
+        });
+        let max = self
+            .occ_def(occ)
+            .filter(|d| d.source == 0)
+            .and_then(|d| {
+                self.fields
+                    .get(&d.table)?
+                    .fields
+                    .get(&id)?
+                    .definition
+                    .as_ref()
+            })
+            .map_or(1, |d| d.repetitions());
+        x.el(
             "FieldObj",
             at![
+                "numOfReps" => f.repetitions.unwrap_or(1),
                 "flags" => flags,
                 "inputMode" => f.input_method.unwrap_or(0),
                 "keyboardType" => f.keyboard.unwrap_or(1),
+                "displayType" => f.display.unwrap_or(0),
                 "quickFind" => u8::from(flags & layouts::FO_NO_QUICK_FIND == 0),
+                "pictFormat" => 0,
             ],
+            |x| {
+                x.text("Name", &[], &format!("{table}::{name}"));
+                x.empty("ExtendedAttributes", &[]);
+                if let Some((_, n)) = &vl {
+                    x.text("ValueList", &[], n);
+                }
+                let css = crate::themes::object_style(o)
+                    .filter(|s| s.has_local())
+                    .map(|s| local_css(&s, &self.fonts));
+                x.el("Styles", &[], |x| {
+                    if let Some(css) = &css {
+                        x.cdata(
+                            "LocalCSS",
+                            at!["type" => "ObjectCustomStyle", "name" => "", "displayName" => ""],
+                            css,
+                        );
+                    }
+                    x.cdata("FullCSS", &[], "");
+                    x.text("ThemeName", &[], "");
+                });
+                if let Some(c) = &o.placeholder {
+                    let find = flags & layouts::FO_PLACEHOLDER_NO_FIND == 0;
+                    x.el(
+                        "PlaceholderText",
+                        at!["findMode" => if find { "True" } else { "False" }],
+                        |x| x.cdata("Calculation", &[], &self.calc(&c.source)),
+                    );
+                }
+                x.el("DDRInfo", &[], |x| {
+                    x.empty(
+                        "Field",
+                        at![
+                            "name" => name,
+                            "id" => id,
+                            "repetition" => f.repetition,
+                            "maxRepetition" => max,
+                            "table" => table,
+                        ],
+                    );
+                    if let Some((v, n)) = &vl {
+                        x.empty("ValueList", at!["name" => n, "id" => v]);
+                    }
+                });
+            },
         );
-        if let Some(c) = &o.placeholder {
-            let find = flags & layouts::FO_PLACEHOLDER_FIND != 0;
-            x.el(
-                "PlaceholderText",
-                at!["findMode" => if find { "True" } else { "False" }],
-                |x| x.cdata("Calculation", &[], &self.calc(&c.source)),
-            );
-        }
     }
 
     fn object_kind(&self, x: &mut X, layout: u32, objs: &LayoutObjects, o: &Object) {
@@ -2813,7 +2874,8 @@ pub fn escape_text(v: &str) -> String {
 /// IO-08 §2.2: objects `ids` of `layout` (unknown ids left out) in IO-07's
 /// `LayoutObject` children, in an `Object` element with IO-08 v1.1's
 /// attributes (🔸 the clipboard's children of `Object` are not
-/// specified), one element per line,
+/// specified, except a field object's: LAY-02 v1.15 §2.11.1), one element
+/// per line,
 /// indented by `depth` tabs.
 pub fn layout_objects(
     file: &[u8],
@@ -2863,12 +2925,25 @@ pub fn layout_objects(
         attrs.push(("flags", flags.to_string()));
         attrs.push(("rotation", o.rotation().to_string()));
         x.el("Object", &attrs, |x| {
-            ctx.object_content(x, layout, objs, o);
-            ctx.field_options(x, o);
+            if o.field.is_some() {
+                ctx.field_object(x, o);
+            } else {
+                ctx.object_content(x, layout, objs, o);
+            }
             current_script(x, o);
         });
     }
     Ok(x.s)
+}
+
+fn bounds(x: &mut X, o: &Object) {
+    let b = o
+        .bounds
+        .map_or([0.0; 4], |b| [b.top, b.left, b.bottom, b.right]);
+    x.empty(
+        "Bounds",
+        at!["top" => b[0], "left" => b[1], "bottom" => b[2], "right" => b[3]],
+    );
 }
 
 /// Clipboard only: a Perform Script button's `<CurrentScript>` (LAY-02

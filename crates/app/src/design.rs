@@ -3182,6 +3182,14 @@ impl Designer {
                 .filter(|x| ids.contains(&x.id) && x.kind == kind::FIELD)
             {
                 x.display = display;
+                // LAY-02 v1.15 §2.11.1 (X43): the scroll bar's 68 on an
+                // edit box only; the bit stays on the others.
+                let bar = x.field_flags & field_flags::FO_SCROLL_BAR != 0;
+                let ty = if display == 0 && i != last && bar {
+                    fmstore::layouts::STYLE_FIELD_SCROLL as u32
+                } else {
+                    ty
+                };
                 x.style_raw = theme::with_object_type(&x.style_raw, ty);
                 x.field_flags &= !field_flags::CONCEALED;
                 if i == last {

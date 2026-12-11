@@ -1527,7 +1527,7 @@ impl Paster<'_> {
             "Line" => layouts::OBJ_LINE,
             "Rectangle" => layouts::OBJ_RECTANGLE,
             "Button" => layouts::OBJ_BUTTON,
-            _ if kid(o, "Field").is_some() => layouts::OBJ_FIELD,
+            _ if kid(o, "Field").is_some() || kid(o, "FieldObj").is_some() => layouts::OBJ_FIELD,
             _ => 0,
         });
         let mut obj: NewObject = match kind {
@@ -1560,6 +1560,14 @@ impl Paster<'_> {
                     ],
                     ..Element::default()
                 });
+                // LAY-02 v1.15 §2.11.1: `FieldObj` › `DDRInfo` › `Field`
+                // names it with `table` and `name`.
+                let fo = kid(o, "FieldObj");
+                let named = named.or_else(|| {
+                    fo.and_then(|f| kid(f, "DDRInfo"))
+                        .and_then(|d| kid(d, "Field"))
+                        .cloned()
+                });
                 let Some(f) = named.map(|n| self.field_ref(&n)).transpose()?.flatten() else {
                     self.out
                         .skipped
@@ -1569,8 +1577,24 @@ impl Paster<'_> {
                 let display = fe
                     .and_then(|f| kid(f, "Display"))
                     .and_then(|d| num(d, "Style"))
+                    .or_else(|| fo.and_then(|f| num(f, "displayType")))
                     .unwrap_or(0);
-                layouts::field_record(b, f, display, None).into()
+                // v1.17 §2.11.2: the value list by name, from `DDRInfo` ›
+                // `ValueList` (or the older `ValueListReference`).
+                let vl_name = fo
+                    .and_then(|f| kid(f, "DDRInfo"))
+                    .and_then(|d| kid(d, "ValueList"))
+                    .or_else(|| fe.and_then(|f| kid(f, "ValueListReference")))
+                    .and_then(|v| v.attr("name"));
+                let vl = match vl_name {
+                    Some(n) => read_value_lists(self.file)
+                        .map_err(file_err)?
+                        .into_values()
+                        .find(|l| l.name == n)
+                        .map(|l| l.id),
+                    None => None,
+                };
+                layouts::field_record(b, f, display, vl).into()
             }
             k => {
                 self.out.skipped.push(format!("layout object {t} ({k})"));
@@ -1599,7 +1623,14 @@ impl Paster<'_> {
             obj.record
                 .set(5, layouts::Value::Bytes(s.encode().encode()));
         }
-        if let Some(css) = kid(o, "LocalCSS").map(Element::text) {
+        // LAY-02 v1.15 §2.11.1: a field's `LocalCSS` is in `FieldObj` ›
+        // `Styles` (LAY-04 v1.2 §2.6; `FullCSS` is not read).
+        let css = kid(o, "LocalCSS").or_else(|| {
+            kid(o, "FieldObj")
+                .and_then(|f| kid(f, "Styles"))
+                .and_then(|s| kid(s, "LocalCSS"))
+        });
+        if let Some(css) = css.map(Element::text).filter(|c| !c.trim().is_empty()) {
             let mut s = ObjectStyle::of(&obj.record)
                 .unwrap_or_else(|| ObjectStyle::default_for(style_class(kind).unwrap_or_default()));
             self.local_css(&css, &mut s)?;
@@ -1663,39 +1694,44 @@ impl Paster<'_> {
         Ok(())
     }
 
-    /// LAY-02 v1.13 §2.11: `FieldObj`'s `flags` (8.1; FND-07: a pasted
-    /// field is always in Quick Find), `inputMode` (8.4), `keyboardType`
-    /// (8.7); the scroll bar bit's style 68; `PlaceholderText` (`06`, its
-    /// `findMode` the bit `0x20000`).
+    /// LAY-02 v1.13 §2.11, v1.15 §2.11.1: `FieldObj`'s `flags` (8.1, kept
+    /// whole, Quick Find bit included: X40 over FND-07's older rule that a
+    /// pasted field is always in Quick Find), `inputMode` (8.4)
+    /// and `keyboardType` (8.7), 32, 0 and 1 when absent (X42); the scroll
+    /// bar's style 68 on an edit box only (X43); `PlaceholderText` (`06`),
+    /// which alone gives the bits `0x20000` and `0x10000` (X41).
     fn field_options(&mut self, o: &Element, obj: &mut NewObject) {
         let fo = kid(o, "FieldObj");
-        let ph = kid(o, "PlaceholderText");
+        // Inside `FieldObj` (v1.15); v1.13's copies put it beside.
+        let ph = fo
+            .and_then(|f| kid(f, "PlaceholderText"))
+            .or_else(|| kid(o, "PlaceholderText"));
         let Some(mut f) = obj.record.block(8) else {
             return;
         };
-        let mut flags = fo
-            .and_then(|e| num::<u64>(e, "flags"))
-            .unwrap_or_else(|| f.int(1).unwrap_or(layouts::FO_DEFAULT))
-            & !layouts::FO_NO_QUICK_FIND;
-        if is_true(ph, "findMode") {
-            flags |= layouts::FO_PLACEHOLDER_FIND;
-        }
-        f.set(1, layouts::Value::Int(flags));
-        for (n, attr) in [(4, "inputMode"), (7, "keyboardType")] {
-            if let Some(v) = fo.and_then(|e| num::<u64>(e, attr)) {
-                f.set(n, layouts::Value::Int(v));
-            }
-        }
-        obj.record.set(8, layouts::Value::Bytes(f.encode()));
-        if flags & layouts::FO_SCROLL_BAR != 0
-            && let Some(mut st) = obj.record.block(5)
-        {
-            st.set(3, layouts::Value::Int(layouts::STYLE_FIELD_SCROLL));
-            obj.record.set(5, layouts::Value::Bytes(st.encode()));
-        }
         let text = ph.and_then(|p| kid(p, "Calculation")).map(Element::text);
         if let Some(t) = text.filter(|t| !t.is_empty()) {
             obj.placeholder = self.compile(&t, CalcSite::Step, "placeholder text");
+        }
+        let flags = fo
+            .and_then(|e| num::<u64>(e, "flags"))
+            .unwrap_or(layouts::FO_DEFAULT);
+        let find = ph
+            .filter(|_| obj.placeholder.is_some())
+            .map(|p| p.attr("findMode") != Some("False"));
+        let flags = layouts::with_placeholder(flags, find);
+        f.set(1, layouts::Value::Int(flags));
+        for (n, attr, default) in [(4, "inputMode", 0), (7, "keyboardType", 1)] {
+            let v = fo.and_then(|e| num::<u64>(e, attr)).unwrap_or(default);
+            f.set(n, layouts::Value::Int(v));
+        }
+        let style = layouts::field_style(f.int(5).unwrap_or(0), flags);
+        obj.record.set(8, layouts::Value::Bytes(f.encode()));
+        if style == layouts::STYLE_FIELD_SCROLL
+            && let Some(mut st) = obj.record.block(5)
+        {
+            st.set(3, layouts::Value::Int(style));
+            obj.record.set(5, layouts::Value::Bytes(st.encode()));
         }
     }
 

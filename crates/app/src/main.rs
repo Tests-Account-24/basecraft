@@ -3350,8 +3350,9 @@ fn draw_object(
     if o.kind != 1 {
         return;
     }
-    // LAY-02 v1.13 §2.11 (X20): the vertical scroll bar.
-    if o.field_flags & fmp12::layouts::field_flags::FO_SCROLL_BAR != 0 {
+    // LAY-02 v1.13 §2.11 (X20): the vertical scroll bar; v1.15 §2.11.1:
+    // an edit box's (other control styles keep the bit, not the style).
+    if o.display == 0 && o.field_flags & fmp12::layouts::field_flags::FO_SCROLL_BAR != 0 {
         chrome::field_bar(painter, r);
     }
     let (Some((_, field, first)), Some((t, record))) = (o.field, owner) else {
@@ -3585,19 +3586,23 @@ fn draw_field(
                 .map_or(field, |to| engine::related_key(to, field));
             let s = request.entry(field).or_default();
             let id = ui.scope_id().with(("find", o.id, field));
-            // LAY-02 v1.13 §2.11: *Afficher l'espace réservé en mode
-            // recherche* shows the placeholder in an empty request field
-            // (in place of the magnifier).
+            // LAY-02 v1.15 §2.11.1 (X46): a placeholder shown in Find mode
+            // is drawn grey in an empty request field: after the magnifier
+            // while the field is not entered, alone once it is.
+            let entered = ui.memory(|m| m.has_focus(id));
             let placeholder = o
                 .placeholder
                 .as_ref()
-                .filter(|_| o.field_flags & ff::FO_PLACEHOLDER_FIND != 0)
-                .filter(|_| s.is_empty() && !ui.memory(|m| m.has_focus(id)))
+                .filter(|_| o.placeholder_in_find() && s.is_empty())
                 .map(|l| doc.db.eval_tokens(l, t, 0, None).to_text());
             if let Some(ph) = &placeholder {
                 let mut l2 = lk.clone();
                 l2.color = lk.placeholder.unwrap_or(Color32::from_gray(170));
-                text(painter, ph, &l2);
+                let mut at = r;
+                if !entered {
+                    at.min.x += 28.0;
+                }
+                display::draw(painter, o, &l2, at, Some(ph), false);
             }
             // *Visualisable uniquement*: no entry.
             if entry == FieldEntry::ViewOnly {
@@ -3614,7 +3619,7 @@ fn draw_field(
                     Stroke::new(1.0, chrome::rgb(0x0091CE)),
                     StrokeKind::Inside,
                 );
-            } else if s.is_empty() && placeholder.is_none() {
+            } else if s.is_empty() {
                 let g = Rect::from_min_size(r.min + Vec2::new(17.0, 8.0), Vec2::splat(11.0));
                 chrome::glass(painter, g, chrome::rgb(0x979797));
             }
@@ -3843,12 +3848,32 @@ fn draw_field(
                             {
                                 picked = Some(v);
                             }
+                        } else if o.display == 2 && entry == FieldEntry::Selectable {
+                            // LAY-02 v1.17 §2.11.2: a selectable-only pop-up
+                            // menu is entered by a click (focus ring), no
+                            // menu opens.
+                            text(painter, &label(s), lk);
+                            let r = ui.interact(inner, edit_id, egui::Sense::click());
+                            if r.clicked() {
+                                r.request_focus();
+                                events.push((o.id, event::OBJECT_ENTER));
+                            }
+                            if r.has_focus() {
+                                painter.rect_stroke(
+                                    r.rect,
+                                    lk.radius,
+                                    Stroke::new(1.0, chrome::rgb(0x0091CE)),
+                                    StrokeKind::Inside,
+                                );
+                            }
                         } else {
                             // A drop-down list without "Include arrow icon"
                             // looks like an edit box (the field's own look).
                             let plain = o.display == 1
                                 && o.field_flags & fmp12::layouts::field_flags::ARROW == 0;
-                            ui.put(inner, |ui: &mut egui::Ui| {
+                            // v1.17 §2.11.2: a selectable-only drop-down list
+                            // is entered by the click that opens it.
+                            let r = ui.put(inner, |ui: &mut egui::Ui| {
                                 if plain {
                                     let w = &mut ui.visuals_mut().widgets;
                                     for v in [
@@ -3910,8 +3935,13 @@ fn draw_field(
                                     })
                                     .response
                             });
+                            if entry == FieldEntry::Selectable && r.clicked() {
+                                events.push((o.id, event::OBJECT_ENTER));
+                            }
                         }
-                        if let Some(v) = picked {
+                        // v1.17 §2.11.2: selectable only, no list control
+                        // changes the field (view only has no control).
+                        if let Some(v) = picked.filter(|_| entry != FieldEntry::Selectable) {
                             *s = v;
                             changed = true;
                             left = true;
@@ -3959,6 +3989,13 @@ fn draw_field(
                                     lk.color,
                                     h[lk.align as usize],
                                 );
+                                // LAY-02 v1.15 §2.11.1 (X44, X45).
+                                if entry != FieldEntry::Selectable
+                                    && typed_breaks(ui, edit_id, o.field_flags, s)
+                                {
+                                    changed = true;
+                                    events.push((o.id, event::OBJECT_MODIFY));
+                                }
                                 // LAY-02 v1.13 §2.11: *Sélectionnable
                                 // uniquement* edits a copy (read only).
                                 let shown = s.clone();
@@ -4385,6 +4422,36 @@ fn select_all_text(ctx: &egui::Context, id: egui::Id, n: usize) {
     st.cursor
         .set_char_range(Some(egui::text::CCursorRange::two(a, b)));
     st.store(ctx, id);
+}
+
+/// LAY-02 v1.15 §2.11.1, Browse mode, in the focused editor `id`: without
+/// *Tabulation*, Tab types a tab character (X44); without *Retour* (the
+/// default), Return types a new line, a CR as values keep it (X45). Typed
+/// over the selection of `s`; true when something was typed.
+fn typed_breaks(ui: &egui::Ui, id: egui::Id, flags: u64, s: &mut String) -> bool {
+    use fmp12::layouts::field_flags as ff;
+    if !ui.memory(|m| m.has_focus(id)) {
+        return false;
+    }
+    let mut typed = String::new();
+    ui.input_mut(|i| {
+        let none = egui::Modifiers::NONE;
+        if flags & ff::FO_NEXT_TAB == 0 && i.consume_key(none, egui::Key::Tab) {
+            typed.push('\t');
+        }
+        if flags & ff::FO_NEXT_RETURN == 0 && i.consume_key(none, egui::Key::Enter) {
+            typed.push('\r');
+        }
+    });
+    if typed.is_empty() {
+        return false;
+    }
+    let (at, n) = editing::selection(ui.ctx(), id);
+    let byte = |c: usize| s.char_indices().nth(c).map_or(s.len(), |(b, _)| b);
+    let (a, b) = (byte(at), byte(at + n));
+    s.replace_range(a..b, &typed);
+    set_cursor(ui.ctx(), id, at + typed.chars().count());
+    true
 }
 
 fn set_cursor(ctx: &egui::Context, id: egui::Id, at: usize) {

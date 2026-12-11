@@ -2017,9 +2017,10 @@ impl Designer {
                 |o, t| o.set_placeholder(t),
             );
             // LAY-02 v1.13 §2.11: ticked without a placeholder it stores
-            // nothing (X29), so it waits for one.
-            let bit = ly::field_flags::FO_PLACEHOLDER_FIND;
-            let mut find = o.field_flags & bit != 0;
+            // nothing (X29), so it waits for one. v1.15 §2.11.1: unticked
+            // sets « not in Find mode ».
+            let bit = ly::field_flags::FO_PLACEHOLDER_NO_FIND;
+            let mut find = o.placeholder_in_find();
             let label = super::panes::t("Show placeholder in Find mode");
             if ui
                 .add_enabled(
@@ -2030,9 +2031,9 @@ impl Designer {
             {
                 self.each_field(ids, "placeholder_find", |x| {
                     x.field_flags = if find {
-                        x.field_flags | bit
-                    } else {
                         x.field_flags & !bit
+                    } else {
+                        x.field_flags | bit
                     };
                 });
             }
