@@ -147,6 +147,8 @@ enum Act {
     LastVisited,
     Tool(Tool),
     Part,
+    /// LAY-09 v1.4: Insert › Page Number Symbol, nothing selected.
+    PageSymbol,
     /// APP-10 v1.1 §2.7: *Elément* on part `n` (a part label's menu).
     EditPart(usize),
     WebSetup,
@@ -1224,7 +1226,13 @@ impl App {
                 grey("Symbole de la date", "Date Symbol", ""),
                 grey("Symbole de l'heure", "Time Symbol", ""),
                 grey("Symbole du nom", "User Name Symbol", ""),
-                grey("Symbole du numéro de page", "Page Number Symbol", ""),
+                it(
+                    "Symbole du numéro de page",
+                    "Page Number Symbol",
+                    "",
+                    !self.designer.as_ref().is_some_and(|d| d.has_selection()),
+                    Act::PageSymbol,
+                ),
                 grey(
                     "Symbole du numéro d'enregistrement",
                     "Record Number Symbol",
@@ -2221,6 +2229,7 @@ impl App {
             }
             Act::Tool(t) => ds.set_tool(*t),
             Act::Part => ds.open_part_setup(),
+            Act::PageSymbol => ds.insert_page_symbol(),
             Act::EditPart(n) => ds.open_part_edit(*n),
             Act::SpecifyField => ds.specify_selected_field(),
             Act::PartSetup => ds.open_parts(),

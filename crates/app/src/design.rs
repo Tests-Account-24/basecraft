@@ -1751,6 +1751,27 @@ impl Designer {
         self.set_parent(id, parent);
     }
 
+    /// LAY-09 v1.4 §2.4: *Insertion › Symbole du numéro de page* with
+    /// nothing selected makes a new text object holding the symbol, stored
+    /// as `{{1015}}` (§2.3), which prints the page number (PRN-02 F23).
+    // ponytail: FileMaker's placement is not specified; the text tool's
+    // default size at (20, 20).
+    pub fn insert_page_symbol(&mut self) {
+        self.checkpoint();
+        self.add(LayoutObject {
+            kind: kind::TEXT,
+            style_raw: new_style(70),
+            text: Some(format!("{{{{{}}}}}", fmstore::merge::SYM_PAGE)),
+            bounds: Bounds {
+                top: 20.0,
+                left: 20.0,
+                bottom: 40.0,
+                right: 100.0,
+            },
+            ..Default::default()
+        });
+    }
+
     // ---- Arrange -------------------------------------------------------
 
     /// Absolute bounds of the movable selection.

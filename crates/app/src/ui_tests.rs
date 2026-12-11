@@ -4630,3 +4630,74 @@ fn globals_and_serials_in_the_app() {
     assert!(h.state_mut().commit_record());
     assert_eq!(value(&h, 3, sc), "A9", "N08");
 }
+
+/// LAY-09 v1.4 §2.4: Insert › Page Number Symbol with nothing selected
+/// makes a new text object holding `{{1015}}`, selected; greyed while
+/// an object is selected.
+#[test]
+fn insert_page_symbol_makes_a_text_object() {
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    h.state_mut().enter_layout();
+    h.run_steps(3);
+    let label = if crate::i18n::french() {
+        "Symbole du numéro de page"
+    } else {
+        "Page Number Symbol"
+    };
+    let before: Vec<u64> = designer(&h).layout.objects.iter().map(|o| o.id).collect();
+    assert!(!designer(&h).has_selection());
+    h.get_by_label(tr("Insert")).click();
+    h.run_steps(2);
+    h.get_by_label_contains(label).click();
+    h.run_steps(2);
+    let ds = designer(&h);
+    let new: Vec<_> = ds
+        .layout
+        .objects
+        .iter()
+        .filter(|o| !before.contains(&o.id))
+        .collect();
+    assert_eq!(new.len(), 1);
+    assert_eq!(new[0].kind, fmp12::layouts::kind::TEXT);
+    assert_eq!(new[0].text.as_deref(), Some("{{1015}}"));
+    assert_eq!(ds.selection(), vec![new[0].id]);
+    // With the new object selected, the item is greyed.
+    h.get_by_label(tr("Insert")).click();
+    h.run_steps(2);
+    assert!(
+        h.get_by_label_contains(label)
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+/// PRN-02 v1.4 §2.1a: the Save Records as PDF step's stored source goes
+/// through the print path: 1 the found set, 2 the current record, 3–6 one
+/// blank record as formatted, with boxes, underlines, placeholder text.
+#[test]
+fn pdf_step_source_choices() {
+    use crate::script_ui::{PrintChoice, PrintRecords};
+    let c = PrintChoice::of_pdf_source;
+    assert_eq!(c(0).records, PrintRecords::Found);
+    assert_eq!(c(1).records, PrintRecords::Found);
+    assert_eq!(c(2).records, PrintRecords::Current);
+    for v in 3..=6 {
+        assert_eq!(
+            (c(v).records, c(v).blank_style),
+            (PrintRecords::Blank, usize::from(v - 3))
+        );
+    }
+    assert_eq!(c(7).records, PrintRecords::Found);
+    let mut app = shop_app();
+    let pages = |app: &mut App, v| {
+        let b = app.pdf_bytes_as(None, &c(v)).unwrap();
+        let n = |k: &[u8]| b.windows(k.len()).filter(|w| *w == k).count();
+        n(b"/Type /Page") - n(b"/Type /Pages")
+    };
+    let b = app.pdf_bytes_as(None, &PrintChoice::default()).unwrap();
+    let n = |k: &[u8]| b.windows(k.len()).filter(|w| *w == k).count();
+    assert_eq!(pages(&mut app, 1), n(b"/Type /Page") - n(b"/Type /Pages"));
+    assert_eq!(pages(&mut app, 2), 1);
+    assert_eq!(pages(&mut app, 4), 1);
+}

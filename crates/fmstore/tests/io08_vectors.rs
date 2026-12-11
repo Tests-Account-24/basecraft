@@ -1437,3 +1437,90 @@ fn scr16_v14_xml() {
         }
     }
 }
+
+/// PRN-02 v1.4 §2.1a, F24: Save Records as PDF's `<PDFOptions source
+/// appearance>` pasted, stored as one value in bytes 22–23 (1–6), and
+/// copied back; refused values come back as the defaults (1 or 3).
+#[test]
+fn prn02_f24_pdf_source_xml() {
+    let fx = fixture();
+    let cases = [
+        (
+            "RecordsBeingBrowsed",
+            None,
+            1,
+            ("RecordsBeingBrowsed", None),
+        ),
+        ("CurrentRecord", None, 2, ("CurrentRecord", None)),
+        (
+            "BlankRecord",
+            Some("AsFormatted"),
+            3,
+            ("BlankRecord", Some("AsFormatted")),
+        ),
+        (
+            "BlankRecord",
+            Some("WithBoxes"),
+            4,
+            ("BlankRecord", Some("WithBoxes")),
+        ),
+        (
+            "BlankRecord",
+            Some("WithUnderlines"),
+            5,
+            ("BlankRecord", Some("WithUnderlines")),
+        ),
+        (
+            "BlankRecord",
+            Some("WithPlaceholderText"),
+            6,
+            ("BlankRecord", Some("WithPlaceholderText")),
+        ),
+        ("ActiveRecord", None, 1, ("RecordsBeingBrowsed", None)),
+        (
+            "BlankRecord",
+            Some("Boxes"),
+            3,
+            ("BlankRecord", Some("AsFormatted")),
+        ),
+    ];
+    for (source, look, param, (src, app)) in cases {
+        let mut f = fx.file.clone();
+        let a = look.map_or(String::new(), |l| format!(" appearance=\"{l}\""));
+        let xml = format!(
+            r#"<fmxmlsnippet type="FMObjectList"><Step enable="True" id="144" name="Sauvegarder en PDF"><NoInteract state="False"/><PDFOptions source="{source}"{a}><PDFSaveType>File</PDFSaveType></PDFOptions></Step></fmxmlsnippet>"#
+        );
+        let target = Target::Script {
+            id: fx.s1,
+            after: None,
+        };
+        ok(paste(
+            &mut f,
+            &xml,
+            target,
+            Some(&compiler),
+            WHO,
+            Layout::default(),
+        ));
+        let st = &ok(read_scripts(&f))[&fx.s1].steps[2];
+        assert_eq!(
+            (st.code, st.param, st.param2),
+            (144, param, 0x0200),
+            "{xml}"
+        );
+        let (_, c) = copied(
+            &f,
+            Selection::Steps {
+                script: fx.s1,
+                positions: &[2],
+            },
+        );
+        let e = ok(parse(&c));
+        let o = e.all("PDFOptions").next().unwrap_or_else(|| panic!("{c}"));
+        assert_eq!(
+            (o.attr("source"), o.attr("appearance")),
+            (Some(src), app),
+            "{c}"
+        );
+    }
+}

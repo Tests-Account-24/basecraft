@@ -535,6 +535,10 @@ pub enum UiRequest {
         dialog: bool,
         /// « Append to existing PDF ».
         append: bool,
+        /// PRN-02 v1.4 §2.1a: bytes 22–23, the records and appearance (1
+        /// found set, 2 current record, 3–6 a blank record as formatted,
+        /// with boxes, underlines, placeholder text; 0 as 1).
+        source: u16,
     },
     SaveExcel {
         path: Option<String>,

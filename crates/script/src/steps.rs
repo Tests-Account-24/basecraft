@@ -667,6 +667,7 @@ impl Engine {
                 // ponytail: the stored bit of « Append to existing PDF »
                 // is not decoded (FORMAT.md); read it here once known.
                 append: false,
+                source: s.arg,
             }),
             SAVE_AS_EXCEL => ui(UiRequest::SaveExcel {
                 path: stored_path(p),

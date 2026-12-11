@@ -1494,3 +1494,23 @@ fn new_window_styles() {
     let (_, o) = go(&mut h, steps);
     assert_eq!(o.result.to_text(), "0");
 }
+
+/// PRN-02 v1.4 §2.1a: Save Records as PDF hands bytes 22–23 (the source
+/// and appearance, 1–6) to the app with its request.
+#[test]
+fn save_as_pdf_passes_its_source() {
+    let mut h = TestHost::new(PEOPLE);
+    for v in [1, 2, 4, 6] {
+        let mut e = Engine::new(vec![script(1, vec![rawp(sid::SAVE_AS_PDF, &[], 0x80, v)])]);
+        let mut run = e.start(&mut h, 1, None);
+        assert_eq!(
+            run.resume(&mut e, &mut h, Answer::Start),
+            Status::Suspended(Suspend::Ui(UiRequest::SavePdf {
+                path: None,
+                dialog: false,
+                append: false,
+                source: v,
+            }))
+        );
+    }
+}
