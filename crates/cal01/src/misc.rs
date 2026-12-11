@@ -321,7 +321,13 @@ pub fn layout_object_attribute(
                 return o
                     .text
                     .as_deref()
-                    .map(|t| d.merge_text(t))
+                    .map(|t| {
+                        if o.literal {
+                            t.to_string()
+                        } else {
+                            d.merge_text(t)
+                        }
+                    })
                     .unwrap_or_default();
             };
             let text = || {

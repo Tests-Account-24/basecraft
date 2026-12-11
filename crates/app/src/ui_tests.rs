@@ -4725,6 +4725,22 @@ fn insert_page_symbol_makes_a_text_object() {
     assert_eq!(new.len(), 1);
     assert_eq!(new[0].kind, fmp12::layouts::kind::TEXT);
     assert_eq!(new[0].text.as_deref(), Some("{{1015}}"));
+    // v1.5 §2.5 (P01): with the placeholder bit, written as 7.1 = 8.
+    assert_eq!(new[0].text_flags, Some(8));
+    assert!(new[0].live_text());
+    let d = h.state().doc.as_ref().unwrap();
+    let mut layouts = d.db.layouts.clone();
+    for l in layouts.iter_mut().filter(|l| l.id == ds.layout.id) {
+        *l = ds.layout.clone();
+    }
+    let f = fmp12::File::from_bytes(fmp12::save::save_layouts(&d.file, &layouts).unwrap()).unwrap();
+    let saved = fmp12::layouts::layouts(&f).unwrap();
+    let flags = saved
+        .iter()
+        .flat_map(|l| &l.objects)
+        .find(|o| o.text.as_deref() == Some("{{1015}}"))
+        .and_then(|o| o.text_flags);
+    assert_eq!(flags, Some(8));
     assert_eq!(ds.selection(), vec![new[0].id]);
     // With the new object selected, the item is greyed.
     h.get_by_label(tr("Insert")).click();

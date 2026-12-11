@@ -157,11 +157,39 @@ pub fn stored_path(p: &fmp12::scripts::RawParams) -> Option<String> {
         .next()
 }
 
+/// PRN-02 v1.5 §2.1b: Save Records as PDF's page numbering: the first
+/// page's number (*NumberFrom*, part `0004`; 1 without) and, when part
+/// `0001` key `03` is `00`, the *From* / *To* range (parts `0005`, `0006`).
+type PdfPages = (usize, Option<(usize, usize)>);
+
 /// A portal's occurrence, its related records, and its rows shown and
 /// initial row.
 type PortalRows = (u32, Vec<usize>, (u32, u32));
 
 impl Engine {
+    /// [`PdfPages`] of a Save Records as PDF step. A value below 1 is 1
+    /// (🔸 zero and negative numbers).
+    fn pdf_pages(
+        &mut self,
+        host: &mut dyn Host,
+        frame: &mut Frame,
+        p: &fmp12::scripts::RawParams,
+    ) -> Result<PdfPages, u32> {
+        let mut n = |i| -> Result<Option<usize>, u32> {
+            let Some(c) = p.calc(i) else { return Ok(None) };
+            let v = self.eval(host, frame, &c)?.to_text();
+            Ok(Some(
+                v.trim().parse::<f64>().map_or(1, |v| v.max(1.0) as usize),
+            ))
+        };
+        let first = n(4)?.unwrap_or(1);
+        if p.byte(1) != Some(0) {
+            return Ok((first, None));
+        }
+        let from = n(5)?.unwrap_or(1);
+        Ok((first, Some((from, n(6)?.unwrap_or(usize::MAX)))))
+    }
+
     /// Runs the steps of this module; `None` for any other step.
     pub(crate) fn exec_more(
         &mut self,
@@ -660,15 +688,33 @@ impl Engine {
                 None => Err(error::UNAVAILABLE),
             },
             PRINT_SETUP => ui(UiRequest::PrintSetup),
-            PRINT => ui(UiRequest::Print { dialog }),
-            SAVE_AS_PDF => ui(UiRequest::SavePdf {
-                path: stored_path(p),
-                dialog,
-                // ponytail: the stored bit of « Append to existing PDF »
-                // is not decoded (FORMAT.md); read it here once known.
-                append: false,
-                source: s.arg,
-            }),
+            // PRN-02 v1.5 §2.1b: the `Comm` block of value `88`: the
+            // offset + 1 numbers the first page; a range unless all pages.
+            PRINT => {
+                let job = p
+                    .get(&[], u32::from(fmstore::scripts::PRINT_JOB))
+                    .and_then(|v| fmstore::scripts::PrintJob::of_value(&v));
+                ui(UiRequest::Print {
+                    dialog,
+                    first_page: job.map_or(1, |j| usize::from(j.offset) + 1),
+                    pages: job
+                        .filter(|j| !j.all_pages)
+                        .map(|j| (usize::from(j.from), usize::from(j.to))),
+                })
+            }
+            SAVE_AS_PDF => (|| {
+                let (first_page, pages) = self.pdf_pages(host, frame, p)?;
+                ui(UiRequest::SavePdf {
+                    path: stored_path(p),
+                    dialog,
+                    // ponytail: the stored bit of « Append to existing PDF »
+                    // is not decoded (FORMAT.md); read it here once known.
+                    append: false,
+                    source: s.arg,
+                    first_page,
+                    pages,
+                })
+            })(),
             SAVE_AS_EXCEL => ui(UiRequest::SaveExcel {
                 path: stored_path(p),
                 dialog,

@@ -1073,17 +1073,52 @@ fn first_page_number() {
     assert!(page_views(&bytes)[0].contains("(Page 1 of 1) Tj"));
 }
 
+/// LAY-09 v1.5 §2.5: a text object holding `data`, pasted as layout XML
+/// with `<TextObj flags>` (none when `flags` is `None`) into a layout of
+/// the blank file, as read back: its stored text and 7.1.
+fn pasted_text(flags: Option<u64>, data: &str) -> LayoutObject {
+    let mut file = include_bytes!("../../fmp12/assets/blank.fmp12").to_vec();
+    let layout = fmstore::layouts::read_layouts(&file)
+        .unwrap()
+        .into_values()
+        .find(|l| l.occurrence().is_some())
+        .unwrap()
+        .id;
+    let tag = flags.map_or(String::new(), |f| format!("<TextObj flags=\"{f}\"/>"));
+    let xml = format!(
+        "<fmxmlsnippet type=\"LayoutObjectList\"><Layout><Object type=\"Text\" name=\"pasted\"><Bounds top=\"0\" left=\"0\" bottom=\"20\" right=\"120\"/><Text><StyledText><Data>{data}</Data></StyledText></Text>{tag}</Object></Layout></fmxmlsnippet>"
+    );
+    let who = fmstore::tables::Author {
+        user: "u",
+        account: "Admin",
+    };
+    let target = fmstore::clipboard::Target::Layout(layout);
+    fmstore::clipboard::paste(&mut file, &xml, target, None, who, Default::default()).unwrap();
+    let f = fmp12::File::from_bytes(file).unwrap();
+    fmp12::layouts::layouts(&f)
+        .unwrap()
+        .into_iter()
+        .flat_map(|l| l.objects)
+        .find(|o| o.name == "pasted")
+        .unwrap()
+}
+
 /// PRN-02 v1.3 F23: with « Numéroter les pages à partir de » 5, the
 /// page-number symbol (`{{1015}}`, LAY-09) prints the page's position + 4
 /// on every page: 5 on page 1, n + 4 on the last; the records are not
-/// moved. LAY-09 v1.4: `{{NuméroPage}}` as pasted from layout XML (stored
-/// as given) prints literally.
+/// moved. LAY-09 v1.5 §2.5 (P06): pasted from layout XML with
+/// `<TextObj flags="8">`, `{{NuméroPage}}` is stored as `{{1015}}` and
+/// prints the number too; with `flags="0"` both print literally.
 #[test]
 fn f23_number_from_five_on_every_page() {
     let names: Vec<String> = (0..100).map(|i| format!("N{i:03}")).collect();
     let rows: Vec<(&str, &str, &str)> = names.iter().map(|n| (n.as_str(), "", "")).collect();
     let mut db = db(&rows);
-    db.layouts[0].objects[7].text = Some("P{{1015}} {{NuméroPage}}".into());
+    let live = pasted_text(Some(8), "P{{1015}} {{NuméroPage}}");
+    assert_eq!(live.text.as_deref(), Some("P{{1015}} {{1015}}"));
+    assert_eq!(live.text_flags, Some(8));
+    let o = &mut db.layouts[0].objects[7];
+    (o.text, o.text_flags) = (live.text, live.text_flags);
     let found: Vec<usize> = (0..100).collect();
     let paper = Paper::letter();
     let five = PrintOptions {
@@ -1094,7 +1129,7 @@ fn f23_number_from_five_on_every_page() {
     assert!(n > 2, "{n} pages");
     let pages = page_views(&bytes);
     assert_eq!(pages.len(), n);
-    let shown = |i: usize| format!("(P{} {{{{NuméroPage}}}}) Tj", i + 5);
+    let shown = |i: usize| format!("(P{} {}) Tj", i + 5, i + 5);
     for (i, p) in pages.iter().enumerate() {
         assert!(p.contains(&shown(i)), "page {}: {p}", i + 1);
     }
@@ -1102,9 +1137,20 @@ fn f23_number_from_five_on_every_page() {
     let (one, m) = pdf(&db, &Charts::new(), 1, &found, &[], &paper, None).unwrap();
     assert_eq!(m, n);
     let one = page_views(&one);
-    assert!(one[0].contains("(P1 {{NuméroPage}}) Tj"));
+    assert!(one[0].contains("(P1 1) Tj"));
     assert!(pages[0].contains("(N000) Tj") && one[0].contains("(N000) Tj"));
     assert!(pages[n - 1].contains("(N099) Tj"));
+    // `flags="0"` (and no `TextObj`): stored as given, printed literally.
+    for flags in [Some(0), None] {
+        let literal = pasted_text(flags, "P{{1015}} {{NuméroPage}}");
+        assert_eq!(literal.text_flags, Some(0));
+        let o = &mut db.layouts[0].objects[7];
+        (o.text, o.text_flags) = (literal.text, literal.text_flags);
+        let (bytes, _) =
+            pdf_from(&db, &Charts::new(), 1, &found, &[], &paper, None, &five).unwrap();
+        let p = &page_views(&bytes)[0];
+        assert!(p.contains("(P{{1015}} {{NuméroPage}}) Tj"), "{p}");
+    }
 }
 
 /// PRN-02 v1.2 F22: numbering from 5 keeps the page count (the cut
@@ -1119,6 +1165,47 @@ fn first_page_number_keeps_pages() {
     let paper = Paper::letter();
     let (_, n) = pdf_from(&db, &Charts::new(), 1, &[0, 1], &[], &paper, None, &five).unwrap();
     assert_eq!(n, 2);
+}
+
+/// PRN-02 v1.5 §2.1b (F26, F29): numbering from 9 with pages 2 to 3:
+/// only those two pages, which keep their numbers in the whole output
+/// (10, 11); a range past the last page is refused.
+#[test]
+fn page_range_keeps_numbers() {
+    let names: Vec<String> = (0..100).map(|i| format!("N{i:03}")).collect();
+    let rows: Vec<(&str, &str, &str)> = names.iter().map(|n| (n.as_str(), "", "")).collect();
+    let mut db = db(&rows);
+    db.layouts[0].objects[7].text = Some("P{{1015}}".into());
+    let found: Vec<usize> = (0..100).collect();
+    let paper = Paper::letter();
+    let (whole, n) = pdf(&db, &Charts::new(), 1, &found, &[], &paper, None).unwrap();
+    assert!(n > 3, "{n} pages");
+    let whole = page_views(&whole);
+    let o = PrintOptions {
+        first_page: 9,
+        pages: Some((2, 3)),
+        ..Default::default()
+    };
+    let (bytes, m) = pdf_from(&db, &Charts::new(), 1, &found, &[], &paper, None, &o).unwrap();
+    let pages = page_views(&bytes);
+    assert_eq!((m, pages.len()), (2, 2));
+    assert!(
+        pages[0].contains("(P10) Tj") && pages[1].contains("(P11) Tj"),
+        "{pages:?}"
+    );
+    // The records of pages 2 and 3.
+    let first = |p: &str| {
+        p.split(") Tj")
+            .find(|x| x.contains("(N"))
+            .map(str::to_string)
+    };
+    assert_eq!(first(&pages[0]), first(&whole[1]));
+    assert_eq!(first(&pages[1]), first(&whole[2]));
+    let past = PrintOptions {
+        pages: Some((n + 1, n + 2)),
+        ..Default::default()
+    };
+    assert!(pdf_from(&db, &Charts::new(), 1, &found, &[], &paper, None, &past).is_err());
 }
 
 /// PRN-02 v1.2 §2.1a, F20: one blank record on one page, every field

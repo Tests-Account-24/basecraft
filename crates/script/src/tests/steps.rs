@@ -1510,7 +1510,76 @@ fn save_as_pdf_passes_its_source() {
                 dialog: false,
                 append: false,
                 source: v,
+                first_page: 1,
+                pages: None,
             }))
         );
     }
+}
+
+/// PRN-02 v1.5 §2.1b (F25, F26): Save Records as PDF evaluates
+/// *NumberFrom* (part `0004`) and, with part `0001` key `03` = `00`, the
+/// *From* / *To* range (parts `0005`, `0006`) for the app.
+#[test]
+fn save_as_pdf_passes_its_page_numbering() {
+    let mut h = TestHost::new(PEOPLE);
+    let run = |h: &mut TestHost, s: Step| {
+        let mut e = Engine::new(vec![script(1, vec![s])]);
+        let mut run = e.start(h, 1, None);
+        match run.resume(&mut e, h, Answer::Start) {
+            Status::Suspended(Suspend::Ui(UiRequest::SavePdf {
+                first_page, pages, ..
+            })) => (first_page, pages),
+            o => panic!("{o:?}"),
+        }
+    };
+    // F25: 7; a formula; absent.
+    let mut s = rawp(sid::SAVE_AS_PDF, &[], 0x40A0, 1);
+    s.raw_params.set_calc(4, Some(&calc(&h, "7")));
+    set_byte(&mut s, 1, 1);
+    assert_eq!(run(&mut h, s), (7, None));
+    let mut s = rawp(sid::SAVE_AS_PDF, &[], 0x40A0, 1);
+    s.raw_params
+        .set_calc(4, Some(&calc(&h, "Get ( FoundCount ) + 2")));
+    let n = h.db.tables[0].records.len();
+    assert_eq!(run(&mut h, s), (n + 2, None));
+    assert_eq!(run(&mut h, rawp(sid::SAVE_AS_PDF, &[], 0xA0, 1)), (1, None));
+    // F26: 9, pages 2 to 3.
+    let mut s = rawp(sid::SAVE_AS_PDF, &[], 0x40A0, 1);
+    for (i, v) in [(4, "9"), (5, "2"), (6, "3")] {
+        s.raw_params.set_calc(i, Some(&calc(&h, v)));
+    }
+    set_byte(&mut s, 1, 0);
+    assert_eq!(run(&mut h, s), (9, Some((2, 3))));
+}
+
+/// PRN-02 v1.5 §2.1b (F27–F29): Print reads the `Comm` block of value
+/// `88`: the offset + 1 numbers the first page; *From* / *To* unless all
+/// pages. No options: page 1, all pages. Nothing is printed here.
+#[test]
+fn print_passes_its_stored_page_numbering() {
+    use fmstore::scripts::{PRINT_JOB, PrintJob, encode_print_blocks};
+    let mut h = TestHost::new(PEOPLE);
+    let run = |h: &mut TestHost, comm: Option<&[u8]>| {
+        let mut s = rawp(sid::PRINT, &[], 0x8080, 1);
+        if let Some(c) = comm {
+            let v = encode_print_blocks(&[(PrintJob::TAG, c.to_vec())]);
+            s.raw_params.kv.insert((vec![], u32::from(PRINT_JOB)), v);
+        }
+        let mut e = Engine::new(vec![script(1, vec![s])]);
+        let mut run = e.start(h, 1, None);
+        run.resume(&mut e, h, Answer::Start)
+    };
+    let print = |first_page, pages| {
+        Status::Suspended(Suspend::Ui(UiRequest::Print {
+            dialog: false,
+            first_page,
+            pages,
+        }))
+    };
+    assert_eq!(run(&mut h, None), print(1, None));
+    let f28 = [0, 6, 0, 1, 0x7F, 0xFF, 0, 1, 1, 0, 0];
+    assert_eq!(run(&mut h, Some(&f28)), print(7, None));
+    let f29 = [0, 8, 0, 2, 0, 3, 0, 1, 0, 0, 0];
+    assert_eq!(run(&mut h, Some(&f29)), print(9, Some((2, 3))));
 }

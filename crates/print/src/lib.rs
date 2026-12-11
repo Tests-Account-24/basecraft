@@ -1124,6 +1124,9 @@ pub struct PrintOptions {
     pub first_page: usize,
     /// The fields' look; meant for a blank record.
     pub appearance: Appearance,
+    /// PRN-02 v1.5 §2.1b: only the pages *From* to *To* (1-based
+    /// positions in the output); `None`: all.
+    pub pages: Option<(usize, usize)>,
 }
 
 impl Default for PrintOptions {
@@ -1131,6 +1134,7 @@ impl Default for PrintOptions {
         Self {
             first_page: 1,
             appearance: Appearance::AsFormatted,
+            pages: None,
         }
     }
 }
@@ -1178,6 +1182,19 @@ fn drawn(
             break;
         }
         p.number = i + print.first_page.max(1);
+    }
+    // ponytail: with both a range and *NumberFrom* (🔸 PRN-02 §2.1a), a
+    // page keeps the number it has in the whole output.
+    if let Some((from, to)) = print.pages {
+        pages = pages
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| (from..=to).contains(&(i + 1)))
+            .map(|(_, p)| p)
+            .collect();
+        if pages.is_empty() {
+            return Err(format!("no page between {from} and {to}"));
+        }
     }
     let sort_fields: Vec<u32> = sort.iter().map(|(f, _)| *f).collect();
     let ctx = Ctx {
@@ -1519,6 +1536,10 @@ fn draw(
             .eval_tokens(l, t, layout_to(ctx.layout), record)
             .to_text()
     } else if o.text.is_some() {
+        // LAY-09 v1.5 §2.5: placeholders are replaced only with the bit.
+        if !o.live_text() {
+            return paint_styled(out, lk, r, o, str::to_string);
+        }
         return paint_styled(out, lk, r, o, |t| ctx.merge(t, record, group, body));
     } else {
         return;

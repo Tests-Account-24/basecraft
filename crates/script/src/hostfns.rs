@@ -226,11 +226,17 @@ impl Seen<'_> {
             return page.map_or_else(Value::empty, |p| Value::Text(p.1.clone()));
         }
         if matches!(o.kind, 2 | 10 | 14) {
-            let t = o
-                .text
-                .clone()
-                .or_else(|| self.descendants(l, o).find(|x| x.kind == 2)?.text.clone());
-            return Value::Text(self.merged(&t.unwrap_or_default(), l));
+            let src = if o.text.is_some() {
+                Some(o)
+            } else {
+                self.descendants(l, o).find(|x| x.kind == 2)
+            };
+            let t = src.and_then(|x| x.text.clone()).unwrap_or_default();
+            // LAY-09 v1.5 §2.5: without the placeholder bit, as stored.
+            if src.is_some_and(|x| !x.live_text()) {
+                return Value::Text(t);
+            }
+            return Value::Text(self.merged(&t, l));
         }
         Value::empty()
     }

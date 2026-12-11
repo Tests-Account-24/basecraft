@@ -2759,7 +2759,13 @@ impl App {
                                 if c.text.as_ref().is_some_and(|x| x.contains("<<"))
                                     || !c.text_runs.is_empty()
                                 {
+                                    // LAY-09 v1.5 §2.5: without the
+                                    // placeholder bit, drawn as stored.
+                                    let live = c.live_text();
                                     draw_text(&painter, c, &looks[ci], cr, |s| {
+                                        if !live {
+                                            return s.to_string();
+                                        }
                                         merge_fields(doc, &globals, s, ptable, pto, rr)
                                     });
                                     continue;
@@ -2838,7 +2844,11 @@ impl App {
                         if o.text.as_ref().is_some_and(|x| x.contains("<<"))
                             || !o.text_runs.is_empty()
                         {
+                            let live = o.live_text();
                             draw_text(&painter, o, lk, r, |s| {
+                                if !live {
+                                    return s.to_string();
+                                }
                                 merge_fields(doc, &globals, s, t, layout_to, rec)
                             });
                             continue;

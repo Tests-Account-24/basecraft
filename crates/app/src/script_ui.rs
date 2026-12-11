@@ -80,6 +80,8 @@ pub struct PrintChoice {
     pub blank_style: usize,
     /// « Numéroter les pages à partir de : », `1` by default.
     pub first_page: String,
+    /// A step's stored page range (PRN-02 v1.5 §2.1b); `None`: all.
+    pub pages: Option<(usize, usize)>,
 }
 
 impl PrintChoice {
@@ -106,6 +108,7 @@ impl Default for PrintChoice {
             records: PrintRecords::Found,
             blank_style: 0,
             first_page: "1".into(),
+            pages: None,
         }
     }
 }
@@ -142,8 +145,18 @@ impl App {
             }
             UiRequest::Index { values } => self.pick_index(ctx, values),
             UiRequest::FolderPath { title, .. } => Some(pick_folder(title)),
-            UiRequest::Print { dialog } => {
-                self.print(ctx, *dialog);
+            // PRN-02 v1.5 §2.1b: the stored first page number and range.
+            UiRequest::Print {
+                dialog,
+                first_page,
+                pages,
+            } => {
+                let c = PrintChoice {
+                    first_page: first_page.to_string(),
+                    pages: *pages,
+                    ..PrintChoice::default()
+                };
+                self.print_as(ctx, *dialog, &c);
                 Some(Answer::Continue)
             }
             // ponytail: no Print Setup dialog (BaseCraft prints on US
@@ -166,8 +179,14 @@ impl App {
                 dialog,
                 append,
                 source,
+                first_page,
+                pages,
             } => {
-                let c = PrintChoice::of_pdf_source(*source);
+                let c = PrintChoice {
+                    first_page: first_page.to_string(),
+                    pages: *pages,
+                    ..PrintChoice::of_pdf_source(*source)
+                };
                 self.save_pdf_as(ctx, path.as_deref(), *dialog, *append, &c);
                 Some(Answer::Continue)
             }
@@ -437,6 +456,7 @@ impl App {
         let opts = print::PrintOptions {
             first_page: c.first_page.trim().parse().unwrap_or(1),
             appearance,
+            pages: c.pages,
         };
         let d = self.doc.as_ref()?;
         let l = d.layouts.get(self.layout)?;

@@ -18,7 +18,7 @@ use fmstore::header::Header;
 use fmstore::layouts::{
     ANCHOR_BOTTOM, ANCHOR_LEFT, ANCHOR_RIGHT, ANCHOR_TOP, Bounds, DISPLAY_EDIT, NewKind, NewObject,
     Place, add_object, create_layout, field_record, read_objects, set_anchors, set_conditions,
-    set_object_hide, set_tab_order, text_record,
+    set_object_hide, set_tab_order, set_text_flags, text_flags, text_flags_for, text_record,
 };
 use fmstore::merge::{decode_ref, encode_ref, to_display, to_stored};
 use fmstore::record::Record;
@@ -158,9 +158,12 @@ impl An6 {
             ("tr", 530.0, "W=<<R::x>>"),
         ] {
             let text = to_stored(&f, Some(c.occurrence), display);
+            // LAY-09 v1.5 §2.5: typed text with placeholders has bit 08.
+            let mut rec = text_record(bx(359.0, top, 1200.0, top + 23.0));
+            set_text_flags(&mut rec, text_flags_for(&text));
             let o = NewObject {
                 text: Some(text),
-                ..NewObject::from(text_record(bx(359.0, top, 1200.0, top + 23.0)))
+                ..NewObject::from(rec)
             };
             ids.insert(name, ok(add_object(&mut f, lc, o, Place::Auto, WHO, lay())));
         }
@@ -542,6 +545,115 @@ fn lay06_lay09_vectors() {
         || got.clone(),
     );
     t.section("§2.2 / M01–M05 content", m);
+
+    // LAY-09 v1.5 §2.5, P01–P06: the placeholder bit (7.1 = 8).
+    let m = t.mark();
+    let mut g = f.clone();
+    let lc = an.lc;
+    for (name, flags, top) in [("pa0", 0, 560.0), ("pa8", 8, 590.0)] {
+        let mut rec = text_record(Bounds {
+            top,
+            left: 359.0,
+            bottom: top + 23.0,
+            right: 900.0,
+        });
+        set_text_flags(&mut rec, flags);
+        let o = NewObject {
+            text: Some("PA {{1015}}".into()),
+            name: Some(name.into()),
+            ..NewObject::from(rec)
+        };
+        ok(add_object(&mut g, lc, o, Place::Auto, WHO, lay()));
+    }
+    let obj = |name: &str, x: &str| {
+        let tag = match name {
+            "" => String::new(),
+            f => format!("<TextObj flags=\"{f}\"/>"),
+        };
+        format!(
+            "<Object type=\"Text\" name=\"{x}\"><Bounds top=\"620\" left=\"359\" bottom=\"643\" right=\"900\"/><Text><StyledText><Data><![CDATA[{x} {}]]></Data></StyledText></Text>{tag}</Object>",
+            match x {
+                "PX" => "{{NuméroPage}} <<C::n>>",
+                "PY" => "{{1015}} <<C::n>> {{1020}}",
+                _ => "<<C::n>>",
+            }
+        )
+    };
+    let xml = format!(
+        "<fmxmlsnippet type=\"LayoutObjectList\"><Layout>{}{}{}{}</Layout></fmxmlsnippet>",
+        obj("8", "PX"),
+        obj("8", "PY"),
+        obj("0", "PZ"),
+        obj("", "PW"),
+    );
+    ok(fmstore::clipboard::paste(
+        &mut g,
+        &xml,
+        fmstore::clipboard::Target::Layout(lc),
+        None,
+        WHO,
+        lay(),
+    ));
+    let objs = ok(read_objects(&g, lc));
+    let named = |n: &str| objs.objects.iter().find(|o| o.name.as_deref() == Some(n));
+    let stored = |n: &str| named(n).and_then(|o| o.text.clone()).unwrap_or_default();
+    let bit = |n: &str| named(n).and_then(text_flags);
+    t.check(
+        "P01 same stored {{1015}}, 7.1 = 0 vs 8",
+        stored("pa0") == stored("pa8") && bit("pa0") == Some(0) && bit("pa8") == Some(8),
+        || format!("{:?} {:?}", bit("pa0"), bit("pa8")),
+    );
+    let (mut rt, mut calc) = an.at(&g, 2);
+    let pa0 = attr(&mut rt, &mut calc, "pa0", "content");
+    let pa8 = attr(&mut rt, &mut calc, "pa8", "content");
+    t.check(
+        "P01/P03 bit clear: PA {{1015}}; set: PA ?",
+        pa0 == "PA {{1015}}" && pa8 == "PA ?",
+        || format!("{pa0} / {pa8}"),
+    );
+    let (px, py, pz, pw) = (stored("PX"), stored("PY"), stored("PZ"), stored("PW"));
+    t.check(
+        "P06 flags 8: symbol names and merge fields converted, bit kept",
+        px == format!("PX {{{{1015}}}} <<\u{1}\u{2}\u{e}{cn}>>")
+            && py == format!("PY {{{{1015}}}} <<\u{1}\u{2}\u{e}{cn}>> {{{{1020}}}}")
+            && bit("PX") == Some(8)
+            && bit("PY") == Some(8),
+        || format!("{px:?} {py:?}"),
+    );
+    t.check(
+        "P02/P06 flags 0 or no TextObj: as given, bit clear",
+        pz == "PZ <<C::n>>" && pw == "PW <<C::n>>" && bit("PZ") == Some(0) && bit("PW") == Some(0),
+        || format!("{pz:?} {pw:?} {:?}", bit("PZ")),
+    );
+    let shown: Vec<String> = ["PX", "PY", "PZ", "PW"]
+        .iter()
+        .map(|n| attr(&mut rt, &mut calc, n, "content"))
+        .collect();
+    t.check(
+        "P06 Browse: PX ? 1, PY ? 1 2, PZ literal",
+        shown == ["PX ? 1", "PY ? 1 2", "PZ <<C::n>>", "PW <<C::n>>"],
+        || format!("{shown:?}"),
+    );
+    let copy = |n: &str| {
+        let ids = named(n).map(|o| vec![o.id]).unwrap_or_default();
+        let sel = fmstore::clipboard::Selection::LayoutObjects {
+            layout: lc,
+            ids: &ids,
+        };
+        ok(fmstore::clipboard::copy(&g, sel, None))
+            .map(|c| c.1)
+            .unwrap_or_default()
+    };
+    let (cx, cz) = (copy("PX"), copy("PZ"));
+    t.check(
+        "P05 copy: <TextObj flags=\"8\">, symbols and fields by name",
+        cx.contains("<TextObj flags=\"8\">")
+            && cx.contains("PX {{NuméroPage}} <<C::n>>")
+            && cz.contains("<TextObj flags=\"0\">")
+            && cz.contains("PZ <<C::n>>"),
+        || format!("{cx}\n{cz}"),
+    );
+    t.section("v1.5 §2.5 / P01–P06 placeholder flag", m);
 
     println!("LAY-06 / LAY-09 summary:");
     for l in &t.lines {

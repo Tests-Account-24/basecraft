@@ -20,7 +20,7 @@ use fmstore::header::Header;
 use fmstore::layouts::{
     Bounds, DISPLAY_EDIT, NewKind, NewObject, OBJ_LINE, Object, PART_BODY, PART_HEADER, Part,
     Place, add_object, create_layout, field_record, read_layouts, read_objects, set_parts,
-    shape_record, text_record,
+    set_text_flags, shape_record, text_record,
 };
 use fmstore::occurrences::read_occurrences;
 use fmstore::paginate::{Page, PageSetup, PlacedPart, ReportPart, report_parts};
@@ -237,9 +237,12 @@ fn fixture() -> Fixture {
             Layout::default(),
         ))
     };
+    // LAY-09 v1.5 §2.5: a text with a placeholder has bit 08.
+    let mut page = text_record(b(10.0, 10.0, 30.0, 200.0));
+    set_text_flags(&mut page, 8);
     add(NewObject {
         text: Some("P={{PageNumber}}É".into()),
-        ..NewObject::from(text_record(b(10.0, 10.0, 30.0, 200.0)))
+        ..NewObject::from(page)
     });
     add(shape_record(b(100.0, 0.0, 101.0, 571.0), OBJ_LINE).into());
     for (field, left, right) in [(t, 10.0, 250.0), (n, 262.0, 337.0), (g, 338.0, 413.0)] {

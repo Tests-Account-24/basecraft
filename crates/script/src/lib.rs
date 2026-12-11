@@ -528,6 +528,10 @@ pub enum UiRequest {
     /// is the stored output file, if any.
     Print {
         dialog: bool,
+        /// PRN-02 v1.5 §2.1b: the first page's number (stored offset + 1).
+        first_page: usize,
+        /// The stored *From* / *To* pages; `None`: all.
+        pages: Option<(usize, usize)>,
     },
     PrintSetup,
     SavePdf {
@@ -539,6 +543,10 @@ pub enum UiRequest {
         /// found set, 2 current record, 3–6 a blank record as formatted,
         /// with boxes, underlines, placeholder text; 0 as 1).
         source: u16,
+        /// PRN-02 v1.5 §2.1b: *NumberFrom*, evaluated (1 without).
+        first_page: usize,
+        /// The *From* / *To* pages, evaluated; `None`: all pages.
+        pages: Option<(usize, usize)>,
     },
     SaveExcel {
         path: Option<String>,

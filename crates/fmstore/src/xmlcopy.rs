@@ -1677,12 +1677,24 @@ impl Ctx<'_> {
 
     fn object_kind(&self, x: &mut X, layout: u32, objs: &LayoutObjects, o: &Object) {
         if o.kind == layouts::OBJ_TEXT {
+            // LAY-09 v1.5 §2.5 (P05): 7.1 as `<TextObj flags>`; with bit
+            // 08 the placeholders are written as shown (symbols under
+            // their names, merge fields by name).
+            let flags = layouts::text_flags(o).unwrap_or(0);
+            let stored = o.text.as_deref().unwrap_or_default();
+            let text = if flags & layouts::TEXT_PLACEHOLDERS != 0 {
+                crate::merge::to_display_with(stored, |r| {
+                    let f = self.field(r.occurrence, r.field).0;
+                    (!f.is_empty()).then(|| (self.occ(r.occurrence).0, f))
+                })
+            } else {
+                stored.to_string()
+            };
             x.el("Text", &[], |x| {
                 x.text("Options", &[], "0");
-                x.el("StyledText", &[], |x| {
-                    x.cdata("Data", &[], o.text.as_deref().unwrap_or_default())
-                });
+                x.el("StyledText", &[], |x| x.cdata("Data", &[], &text));
             });
+            x.empty("TextObj", at!["flags" => flags]);
         }
         if let Some(f) = &o.field {
             x.el("Field", &[], |x| {
