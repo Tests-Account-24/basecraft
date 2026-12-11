@@ -862,14 +862,15 @@ fn custom_dialog_buttons_and_input() {
     }
 }
 
-/// SCR-21 v1.1 §2.3.1: three inputs, variable targets and the password
-/// character. ponytail (🔸): a variable shows its value and takes the
-/// typed text on a « valider » button, like a field.
+/// SCR-21 v1.2 §2.3.2 (D07, D08): three inputs `$v1` (password), a field
+/// standing for `sC`, `$$g3`. Each shows its target's value; « OK »
+/// (commit) sets every target, the password in clear; « Annuler » sets
+/// none, and `$v1` stays unset.
 #[test]
 fn custom_dialog_variables_and_password() {
-    let input = |target, password| DialogInput {
+    let input = |target, label: &str, password| DialogInput {
         target,
-        label: None,
+        label: Some(c(label)),
         password,
     };
     let dialog = step(
@@ -886,34 +887,48 @@ fn custom_dialog_variables_and_password() {
                     label: Some(c("\"Annuler\"")),
                     commit: false,
                 },
+                DialogButton {
+                    label: None,
+                    commit: false,
+                },
             ],
             inputs: [
-                input(Target::Variable("$v1".into()), true),
-                input(Target::Field(field(CITY)), false),
-                input(Target::Variable("$$g3".into()), false),
+                input(Target::Variable("$v1".into()), "\"p\"", true),
+                input(Target::Field(field(CITY)), "\"c\"", false),
+                input(Target::Variable("$$g3".into()), "\"g\"", false),
             ],
         },
     );
-    for (button, want) in [(1, "a/b/c"), (2, "pre/Paris/")] {
+    let d07 = (1, ["pw1", "c1", "g1"], "1|pw1|c1|g1|0");
+    let d08 = (2, ["pw2", "c2", "g2"], "2||sC-before|g3-before|0");
+    for (button, typed, want) in [d07, d08] {
         let mut h = TestHost::new(PEOPLE);
         h.answers.push_back(DialogAnswer {
             button,
-            inputs: ["a", "b", "c"].map(String::from).to_vec(),
+            inputs: typed.map(String::from).to_vec(),
         });
         let mut e = Engine::new(vec![script(
             1,
             vec![
-                var("$v1", "\"pre\""),
+                var("$$g3", "\"g3-before\""),
+                set_field(CITY, "\"sC-before\""),
                 dialog.clone(),
-                exit("$v1 & \"/\" & People::City & \"/\" & $$g3"),
+                exit(
+                    "Get(LastMessageChoice) & \"|\" & $v1 & \"|\" & People::City & \"|\"                      & $$g3 & \"|\" & Get(LastError)",
+                ),
             ],
         )]);
         let o = e.perform(&mut h, 1, None);
         assert_eq!(o.result.to_text(), want);
         let d = &h.dialogs[0];
         let shown: Vec<&str> = d.inputs.iter().map(|i| i.2.as_str()).collect();
-        assert_eq!(shown, ["pre", "Paris", ""]);
+        assert_eq!(shown, ["", "sC-before", "g3-before"]);
         assert_eq!(d.password, [true, false, false]);
+        assert_eq!(
+            d.buttons,
+            ["OK", "Annuler"],
+            "an empty button 3 is not shown"
+        );
     }
 }
 

@@ -322,89 +322,153 @@ fn dialog_and_pause_wait_for_the_user() {
     assert_eq!(global(&h, "$$timed").as_deref(), Some("1"));
     assert!(h.state().active.is_none());
 }
-/// SCR-21 v1.1 §2.3.1 (D06): input fields with variable targets; the
-/// password one masked. ponytail (🔸): the typed text goes to the
-/// variables on the « valider » button.
+/// SCR-21 v1.2 §2.3.2 (D07, D08): inputs `$v1` (password), a text field
+/// standing for `sC`, `$$g3`, preloaded with their targets' values. « OK »
+/// sets them all, the password in clear; « Annuler » sets none. The
+/// password shows bullets and gives accessibility no text.
 #[test]
 fn custom_dialog_variable_targets_and_password() {
-    use fmp12::scripts::{DialogButton, DialogInput, Target};
-    let Some(mut h) = harness("Tasks") else {
-        return;
-    };
-    h.run_steps(3);
-    add_script(
-        &mut h,
-        904,
-        "Ask secret",
-        &[(id::SHOW_CUSTOM_DIALOG, "\"Q\"", "")],
-    );
-    {
-        let app = h.state_mut();
-        let d = app.doc.as_ref().unwrap();
-        let names = script::text::Names {
-            db: &d.db,
-            scripts: &[],
+    use fmp12::scripts::{DialogButton, DialogInput, FieldRef, Target};
+    let d07 = ("OK", ["pw1", "c1", "g1"], "1|pw1|c1|g1|0");
+    let d08 = ("Annuler", ["pw2", "c2", "g2"], "2||sC-before|g3-before|0");
+    for (click, typed, want) in [d07, d08] {
+        let Some(mut h) = harness("Tasks") else {
+            return;
         };
-        let calc = |s: &str| Some(names.compile(s).unwrap());
-        let step = &mut app
-            .engine
-            .as_mut()
-            .unwrap()
-            .scripts
-            .last_mut()
-            .unwrap()
-            .steps[0];
-        let StepParams::ShowCustomDialog {
-            buttons, inputs, ..
-        } = &mut step.params
-        else {
-            panic!("not a dialog")
+        h.run_steps(3);
+        add_script(
+            &mut h,
+            904,
+            "Ask secret",
+            &[
+                (id::SET_VARIABLE, "$$g3", "\"g3-before\""),
+                (id::SHOW_CUSTOM_DIALOG, "\"Q\"", ""),
+                (id::SET_VARIABLE, "$$err", "Get ( LastError )"),
+                (
+                    id::SET_VARIABLE,
+                    "$$out",
+                    "Get ( LastMessageChoice ) & \"|\" & $v1",
+                ),
+            ],
+        );
+        // The field `sC`: Description of the current record.
+        let (t, r, notes) = {
+            let app = h.state_mut();
+            if app.current_record().is_none() {
+                app.new_record();
+            }
+            let r = app.current_record().unwrap();
+            let t = app.table().unwrap();
+            let d = app.doc.as_mut().unwrap();
+            let to = (d.layouts[app.layout].table_occurrence & 0xFFF) as u32;
+            let tab = d.db.tables.iter_mut().find(|x| x.id == t).unwrap();
+            let f = tab.field_by_name("Description").unwrap().id;
+            tab.records[r].values.insert(f, "sC-before".into());
+            (t, r, (to, f))
         };
-        *buttons = vec![
-            DialogButton {
-                label: calc("\"OK\""),
-                commit: true,
-            },
-            DialogButton {
-                label: calc("\"Annuler\""),
-                commit: false,
-            },
-        ];
-        inputs[0] = DialogInput {
-            target: Target::Variable("$$secret".into()),
-            label: calc("\"Secret\""),
-            password: true,
-        };
-        inputs[1] = DialogInput {
-            target: Target::Variable("$$plain".into()),
-            label: calc("\"Plain\""),
-            password: false,
-        };
-    }
-    h.get_by_label(tr("Scripts")).click();
-    h.run_steps(2);
-    h.get_by_label("Ask secret").click();
-    h.run_steps(3);
-    for (label, text) in [("Secret", "s3cr3t"), ("Plain", "visible")] {
-        h.get_by_label(label).click();
-        h.run_steps(1);
-        h.get_by_label(label).type_text(text);
+        {
+            let app = h.state_mut();
+            let d = app.doc.as_ref().unwrap();
+            let names = script::text::Names {
+                db: &d.db,
+                scripts: &[],
+            };
+            let calc = |s: &str| Some(names.compile(s).unwrap());
+            let steps = &mut app
+                .engine
+                .as_mut()
+                .unwrap()
+                .scripts
+                .last_mut()
+                .unwrap()
+                .steps;
+            let StepParams::ShowCustomDialog {
+                buttons, inputs, ..
+            } = &mut steps[1].params
+            else {
+                panic!("not a dialog")
+            };
+            *buttons = vec![
+                DialogButton {
+                    label: calc("\"OK\""),
+                    commit: true,
+                },
+                DialogButton {
+                    label: calc("\"Annuler\""),
+                    commit: false,
+                },
+                DialogButton {
+                    label: None,
+                    commit: false,
+                },
+            ];
+            *inputs = [
+                DialogInput {
+                    target: Target::Variable("$v1".into()),
+                    label: calc("\"Password\""),
+                    password: true,
+                },
+                DialogInput {
+                    target: Target::Field(FieldRef {
+                        to: notes.0,
+                        field: notes.1,
+                        repetition: 1,
+                    }),
+                    label: calc("\"Field sC\""),
+                    password: false,
+                },
+                DialogInput {
+                    target: Target::Variable("$$g3".into()),
+                    label: calc("\"Global g3\""),
+                    password: false,
+                },
+            ];
+        }
+        h.get_by_label(tr("Scripts")).click();
         h.run_steps(2);
+        h.get_by_label("Ask secret").click();
+        h.run_steps(3);
+        // Stacked 1→3, each under its label; button 1 rightmost, no
+        // empty button 3.
+        let y = |h: &Harness<'_, App>, l: &str| h.get_by_label(l).rect().top();
+        assert!(y(&h, "Password") < y(&h, "Field sC"));
+        assert!(y(&h, "Field sC") < y(&h, "Global g3"));
+        let x = |h: &Harness<'_, App>, l: &str| h.get_by_label(l).rect().left();
+        assert!(x(&h, "OK") > x(&h, "Annuler"));
+        assert_eq!(
+            h.state().active.as_ref().unwrap().inputs,
+            ["", "sC-before", "g3-before"],
+            "each input shows its target's value"
+        );
+        for (label, text) in ["Password", "Field sC", "Global g3"].iter().zip(typed) {
+            h.get_by_label(label).click();
+            h.run_steps(1);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.get_by_label(label).type_text(text);
+            h.run_steps(2);
+        }
+        assert_eq!(h.state().active.as_ref().unwrap().inputs, typed);
+        // The password: bullets drawn, no value for accessibility, and
+        // no node shows its text.
+        assert_eq!(h.get_by_label("Password").accesskit_node().value(), None);
+        let shows = |h: &Harness<'_, App>, t: &str| {
+            h.query_all_by_value(t).next().is_some() || h.query_by_label_contains(t).is_some()
+        };
+        assert!(!shows(&h, typed[0]), "the password is exposed");
+        shot(&mut h, "21_custom_dialog_password");
+        h.get_by_label(click).click();
+        h.run_steps(3);
+        assert!(h.state().active.is_none());
+        let db = &h.state().doc.as_ref().unwrap().db;
+        let got = format!(
+            "{}|{}|{}|{}",
+            global(&h, "$$out").unwrap(),
+            db.value(t, r, notes.1).to_text(),
+            global(&h, "$$g3").unwrap(),
+            global(&h, "$$err").unwrap(),
+        );
+        assert_eq!(got, want);
     }
-    // The secret is drawn masked: no shape shows its text.
-    let shows = |h: &Harness<'_, App>, t: &str| {
-        h.query_all_by_value(t).next().is_some() || h.query_by_label_contains(t).is_some()
-    };
-    assert!(!shows(&h, "s3cr3t"), "the password is shown");
-    assert_eq!(
-        h.state().active.as_ref().unwrap().inputs,
-        ["s3cr3t", "visible"]
-    );
-    shot(&mut h, "21_custom_dialog_password");
-    h.get_by_label("OK").click();
-    h.run_steps(3);
-    assert_eq!(global(&h, "$$secret").as_deref(), Some("s3cr3t"));
-    assert_eq!(global(&h, "$$plain").as_deref(), Some("visible"));
 }
 
 /// Book A9: Esc halts an endless loop and a pause while Allow User Abort
