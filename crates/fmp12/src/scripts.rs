@@ -84,6 +84,8 @@ pub mod id {
     pub const ELSE_IF: u16 = 125;
     pub const SET_VARIABLE: u16 = 141;
     pub const GO_TO_OBJECT: u16 = 145;
+    pub const OPEN_TRANSACTION: u16 = 205;
+    pub const COMMIT_TRANSACTION: u16 = 206;
 }
 
 /// Step option bits (XML `<Options>`, record bytes 24–27).

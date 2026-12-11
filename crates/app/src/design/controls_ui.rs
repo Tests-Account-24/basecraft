@@ -99,9 +99,28 @@ pub fn t(key: &'static str) -> &'static str {
         "Icon at left" => "Icône à gauche du libellé",
         "Icon at right" => "Icône à droite du libellé",
         "Close" => "Fermer",
+        // LAY-02 v1.14 §2.5.
+        "Options" => "Options",
+        "Halt Current Script" => "Interrompre le script actif",
+        "Exit Current Script" => "Quitter le script actif",
+        "Resume Current Script" => "Reprendre le script actif",
+        "Pause Current Script" => "Suspendre le script actif",
+        "Change to hand cursor over button" => "Transformer en curseur main sur le bouton",
+        "This is a grouped button. Only its action can be changed." => {
+            "Il s'agit d'un bouton regroupé. Seule son action peut être modifiée."
+        }
         _ => key,
     }
 }
+
+/// LAY-02 v1.14 §2.5: the « current script » option of a Perform Script
+/// button (16.3.2) and its menu entries.
+pub(crate) const CURRENT_SCRIPT: [(u16, &str); 4] = [
+    (1, "Halt Current Script"),
+    (2, "Exit Current Script"),
+    (3, "Resume Current Script"),
+    (4, "Pause Current Script"),
+];
 
 /// *Action :* of a button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -337,12 +356,14 @@ impl Designer {
             .map(|o| o.id)
     }
 
+    /// A button, or (LAY-02 v1.14 §2.5) a text object to make a grouped
+    /// button of.
     pub fn can_button_setup(&self) -> bool {
-        self.one_selected(&[kind::BUTTON]).is_some()
+        self.one_selected(&[kind::BUTTON, kind::TEXT]).is_some()
     }
 
     pub fn open_button_setup_selected(&mut self) {
-        self.controls.button = self.one_selected(&[kind::BUTTON]);
+        self.controls.button = self.one_selected(&[kind::BUTTON, kind::TEXT]);
     }
 
     /// The tab control selected (or the one of a selected tab panel).
@@ -591,6 +612,12 @@ impl Designer {
             .icon
             .is_some_and(|i| i.position != ly::icon_position::LABEL_ONLY);
         let position = o.icon.map_or(ly::icon_position::LABEL_ONLY, |i| i.position);
+        // LAY-02 v1.14 §2.5: another object (a text) given an action is a
+        // grouped button: only *Action :*, 60 px higher.
+        let grouped = o.kind != kind::BUTTON;
+        let dy = if grouped { -60.0 } else { 0.0 };
+        let mut current = None;
+        let mut arrow = o.arrow_cursor;
         let file = format!("{} (“{}.fmp12”)", t("Current File"), doc.name);
         // VIS-16: a 282 px palette with no OS frame, its title and × drawn
         // inside, the controls at the sheet's rectangles; what an icon
@@ -611,7 +638,7 @@ impl Designer {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 let bg = ui.painter().add(egui::Shape::Noop);
                 let (top, _) =
-                    ui.allocate_exact_size(egui::vec2(282.0, 184.0), egui::Sense::hover());
+                    ui.allocate_exact_size(egui::vec2(282.0, 184.0 + dy), egui::Sense::hover());
                 let org = top.min;
                 let r = |x: f32, y: f32, w: f32, h: f32| wpf::at(org, [x, y, w, h]);
                 let title = t("Button Setup");
@@ -643,10 +670,22 @@ impl Designer {
                 if close.clicked() {
                     open = false;
                 }
+                if grouped {
+                    let m = t("This is a grouped button. Only its action can be changed.");
+                    ui.put(
+                        r(17.0, 30.0, 258.0, 36.0),
+                        egui::Label::new(egui::RichText::new(m).color(wpf::INK)).wrap(),
+                    );
+                }
                 // Six joined style buttons, each a miniature: « Lorem » and
                 // a grey square for the icon, blue when selected.
                 let lefts = [17.0, 60.0, 101.0, 142.0, 183.0, 224.0, 266.0];
-                for (i, (pos, name)) in super::objects::ICON_POSITIONS.iter().enumerate() {
+                let styles = if grouped {
+                    &[][..]
+                } else {
+                    &super::objects::ICON_POSITIONS[..]
+                };
+                for (i, (pos, name)) in styles.iter().enumerate() {
                     let b = r(lefts[i], 41.0, lefts[i + 1] - lefts[i], 26.0);
                     let on =
                         *pos == position && (has_icon || *pos == ly::icon_position::LABEL_ONLY);
@@ -704,14 +743,16 @@ impl Designer {
                         style = Some(*pos);
                     }
                 }
-                let lb =
-                    wpf::text_box(ui, r(17.0, 87.0, 249.0, 26.0), &mut label, t("Label"), true);
-                if first {
-                    lb.request_focus();
+                if !grouped {
+                    let lb =
+                        wpf::text_box(ui, r(17.0, 87.0, 249.0, 26.0), &mut label, t("Label"), true);
+                    if first {
+                        lb.request_focus();
+                    }
                 }
                 wpf::text_in(
                     ui,
-                    r(17.0, 133.0, 258.0, 15.0),
+                    r(17.0, 133.0 + dy, 258.0, 15.0),
                     t("Action:"),
                     t("Action:"),
                     wpf::INK,
@@ -727,7 +768,7 @@ impl Designer {
                     .collect();
                 if let Some(a) = wpf::combo(
                     ui,
-                    r(17.0, 158.0, 258.0, 26.0),
+                    r(17.0, 158.0 + dy, 258.0, 26.0),
                     "button_action",
                     name(action),
                     true,
@@ -735,8 +776,14 @@ impl Designer {
                 ) {
                     picked = a;
                 }
-                let perf = o.button.as_ref().filter(|_| action == ActionKind::Script);
-                let single = o.button.as_ref().filter(|_| action == ActionKind::Single);
+                let perf = o
+                    .button
+                    .as_ref()
+                    .filter(|_| action == ActionKind::Script && !grouped);
+                let single = o
+                    .button
+                    .as_ref()
+                    .filter(|_| action == ActionKind::Single && !grouped);
                 if has_icon || perf.is_some() || single.is_some() {
                     ui.horizontal(|ui| {
                         ui.add_space(17.0);
@@ -762,6 +809,39 @@ impl Designer {
                                         .map(|c| super::objects::calc_text(doc, &c.0))
                                         .unwrap_or_default(),
                                 );
+                                // LAY-02 v1.14 §2.5: *Options*, collapsed.
+                                egui::CollapsingHeader::new(t("Options"))
+                                    .id_salt(pid.with("options"))
+                                    .default_open(false)
+                                    .show(ui, |ui| {
+                                        let arg = perf.map_or(0, |s| s.arg);
+                                        let name = CURRENT_SCRIPT
+                                            .iter()
+                                            .find(|c| c.0 == arg)
+                                            .map_or("", |c| t(c.1));
+                                        let items: Vec<_> = CURRENT_SCRIPT
+                                            .iter()
+                                            .map(|c| (c.0, t(c.1), c.0 == arg))
+                                            .collect();
+                                        let (cr, _) = ui.allocate_exact_size(
+                                            egui::vec2(258.0, 26.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        current = wpf::combo(
+                                            ui,
+                                            cr,
+                                            "button_current_script",
+                                            name,
+                                            true,
+                                            &items,
+                                        );
+                                        let mut hand = !arrow;
+                                        ui.checkbox(
+                                            &mut hand,
+                                            t("Change to hand cursor over button"),
+                                        );
+                                        arrow = !hand;
+                                    });
                             } else if let Some(s) = single {
                                 let names = script::text::Names {
                                     db: &doc.db,
@@ -806,6 +886,18 @@ impl Designer {
                 }
             };
             self.set_icon(id, icon);
+        }
+        if let Some(v) = current
+            && let Some(mut s) = o.button.clone()
+        {
+            s.arg = v;
+            self.set_action(id, Some(s));
+        }
+        if arrow != o.arrow_cursor {
+            self.touch("button_cursor");
+            if let Some(x) = self.object_mut(id) {
+                x.arrow_cursor = arrow;
+            }
         }
         if picked != action {
             self.controls.script = None;
@@ -974,6 +1066,14 @@ ou dans un autre fichier spécifié."
             Some(true) => {
                 let Some(s) = d.script else { return };
                 let mut step = fmp12::scripts::targeted_step(step_id::PERFORM_SCRIPT, s);
+                // A script chosen again keeps the « current script » option.
+                if let Some(old) = self
+                    .object(d.id)
+                    .and_then(|o| o.button.as_ref())
+                    .filter(|b| b.id == step_id::PERFORM_SCRIPT)
+                {
+                    step.arg = old.arg;
+                }
                 let parameter = if d.param.trim().is_empty() {
                     None
                 } else {
@@ -1550,6 +1650,163 @@ mod tests {
                 .is_none()
         );
         i18n::set_french(None);
+    }
+
+    /// LAY-02 v1.14 §2.5 X31–X33 through the panel: Exécuter script sets
+    /// « Suspendre » (16.3.2 = 4, flags `0040`); *Options* (collapsed)
+    /// changes it to « Interrompre » and clears the hand cursor; saved and
+    /// reopened, the option stays; copied, `<CurrentScript value="Halt">`;
+    /// pasted back, the same option with flag `0002` added.
+    #[test]
+    fn button_current_script_option() {
+        let mut h = layout_mode();
+        draw(&mut h, Tool::Button);
+        let id = ds_ref(&h).controls.button.unwrap();
+        let layout = ds_ref(&h).layout.id;
+        combo(&mut h, "Aucune action");
+        click(&mut h, "Exécuter script");
+        click(&mut h, "+");
+        h.run_steps(2);
+        click(&mut h, "OK");
+        let b = ds_ref(&h).object(id).unwrap().button.clone().unwrap();
+        assert_eq!((b.arg, b.options), (4, 0x40), "X33");
+        // *Options* starts collapsed.
+        assert!(!has_combo(&h, "Suspendre le script actif"));
+        click(&mut h, "Options");
+        combo(&mut h, "Suspendre le script actif");
+        for n in [
+            "Interrompre le script actif",
+            "Quitter le script actif",
+            "Reprendre le script actif",
+        ] {
+            h.get_all_by_label(n).next().unwrap();
+        }
+        click(&mut h, "Interrompre le script actif");
+        let b = ds_ref(&h).object(id).unwrap();
+        assert_eq!(b.button.as_ref().unwrap().arg, 1);
+        assert_eq!(ds(&mut h).undo_steps().0, Some(Action::Format));
+        click(&mut h, "Transformer en curseur main sur le bouton");
+        assert!(ds_ref(&h).object(id).unwrap().arrow_cursor);
+
+        let mut back = reopened(&mut h);
+        i18n::set_french(Some(true));
+        assert_eq!(button_of(&back, layout, id).arg, 1);
+        back.state_mut().enter_layout();
+        back.run_steps(3);
+        let _one = crate::fmclip::tests::ONE.lock();
+        let app = back.state_mut();
+        let (ds, d) = (app.designer.as_mut().unwrap(), app.doc.as_ref().unwrap());
+        ds.select([id]);
+        crate::fmclip::copy_layout(ds, d, None);
+        let xml = crate::fmclip::snippet(None).unwrap();
+        assert!(xml.contains("<CurrentScript value=\"Halt\">"), "X31 {xml}");
+        let before: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+        assert_eq!(crate::fmclip::paste_layout(ds, d, &xml), 1);
+        let n = ds
+            .layout
+            .objects
+            .iter()
+            .find(|o| !before.contains(&o.id))
+            .unwrap();
+        let s = n.button.as_ref().unwrap();
+        assert_eq!(
+            (n.kind, s.id, s.arg, s.options),
+            (kind::BUTTON, 1, 1, 0x42),
+            "X32"
+        );
+        i18n::set_french(None);
+    }
+
+    /// LAY-02 v1.14 §2.5: a text object given an action is a grouped
+    /// button; its panel shows only *Action :*.
+    #[test]
+    fn text_object_becomes_grouped_button() {
+        let mut h = layout_mode();
+        draw(&mut h, Tool::Text);
+        ds(&mut h).end_text_edit();
+        h.run_steps(2);
+        let id = *ds_ref(&h).sel.iter().next().unwrap();
+        assert_eq!(ds_ref(&h).object(id).unwrap().kind, kind::TEXT);
+        assert!(ds_ref(&h).can_button_setup());
+        ds(&mut h).open_button_setup_selected();
+        h.run_steps(3);
+        h.get_by_label("Il s'agit d'un bouton regroupé. Seule son action peut être modifiée.");
+        assert!(h.query_by_label("Libellé seul").is_none());
+        assert!(h.query_by_label("Libellé").is_none());
+        combo(&mut h, "Aucune action");
+        click(&mut h, "Action unique");
+        ds(&mut h).controls.step.as_mut().unwrap().step = Some(step_id::NEW_RECORD);
+        h.run_steps(3);
+        click(&mut h, "OK");
+        let o = ds_ref(&h).object(id).unwrap();
+        assert_eq!(
+            (o.kind, o.button.as_ref().map(|s| s.id)),
+            (kind::TEXT, Some(7))
+        );
+        assert!(has_combo(&h, "Action unique"));
+        h.get_by_label("Il s'agit d'un bouton regroupé. Seule son action peut être modifiée.");
+        i18n::set_french(None);
+    }
+
+    /// LAY-02 v1.14 §2.5: a Perform Script button clicked while a script
+    /// is paused: 1 halts it, 2 exits it, 3 resumes it after the button's
+    /// script, 4 leaves it paused.
+    #[test]
+    fn button_current_script_option_runs() {
+        use fmp12::scripts::{Calc, Script};
+        let mut h = ml();
+        let doc = h.state().doc.as_ref().unwrap();
+        let set = |src: &str| {
+            let c = crate::design::objects::compile(doc, src).unwrap();
+            let mut s = Step::new(step_id::SET_VARIABLE);
+            s.params = StepParams::SetVariable {
+                name: "$$l".into(),
+                value: Some(Calc(c)),
+                repetition: None,
+            };
+            s
+        };
+        let script = |id: u32, steps: Vec<Step>| Script {
+            id,
+            name: format!("s{id}"),
+            options: 0,
+            steps,
+        };
+        let paused = script(
+            9001,
+            vec![
+                set("$$l & \"p\""),
+                Step::new(step_id::PAUSE_RESUME),
+                set("$$l & \"q\""),
+            ],
+        );
+        let button = script(9002, vec![set("$$l & \"b\"")]);
+        for (opt, want, still) in [
+            (1, "pb", false),
+            (2, "pb", false),
+            (3, "pbq", false),
+            (4, "pb", true),
+        ] {
+            let app = h.state_mut();
+            let e = app.engine.as_mut().unwrap();
+            e.scripts = vec![paused.clone(), button.clone()];
+            e.session.globals.clear();
+            app.active = None;
+            app.start_run(false, |e, h| e.start(h, 9001, None));
+            assert!(app.active.is_some(), "{opt}: paused");
+            let mut step = fmp12::scripts::targeted_step(step_id::PERFORM_SCRIPT, 9002);
+            step.params = StepParams::PerformScript {
+                script: Some(9002),
+                parameter: None,
+            };
+            step.arg = opt;
+            app.run_button(step, 0.0);
+            let g = &app.engine.as_ref().unwrap().session.globals;
+            let l = g.get(&("$$l".into(), 1)).map(|v| v.to_text());
+            assert_eq!(l.as_deref(), Some(want), "{opt}");
+            assert_eq!(app.active.is_some(), still, "{opt}");
+            assert!(app.held.is_empty(), "{opt}");
+        }
     }
 
     /// Opens « Bouton Action » on button `id` and picks Go to Record.

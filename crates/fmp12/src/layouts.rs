@@ -431,6 +431,11 @@ pub struct LayoutObject {
     pub picture: Option<u32>,
     /// Button action: a single step (Perform Script for a script button).
     pub button: Option<crate::scripts::Step>,
+    /// LAY-02 v1.14 §2.5 « Transformer en curseur main sur le bouton »
+    /// cleared: the pointer stays an arrow over the button. 🔸 Where
+    /// FileMaker stores it is not known: kept in memory only (not saved,
+    /// not copied); `false` (the hand) after opening a file.
+    pub arrow_cursor: bool,
     /// Tooltip calculation (node `.[3]`).
     pub tooltip: Option<Vec<u8>>,
     /// Placeholder text calculation of a field (node `.[6]`).

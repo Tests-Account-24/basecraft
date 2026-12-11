@@ -210,6 +210,10 @@ pub fn report_xml_paths(files: &[PathBuf], exists: &dyn Fn(&Path) -> bool) -> Ve
     out
 }
 
+/// LAY-02 v1.14 §2.5: `<CurrentScript value>` of a Perform Script
+/// button, for 16.3.2 = 1 … 4.
+pub const CURRENT_SCRIPT: [&str; 4] = ["Halt", "Exit", "Resume", "Pause"];
+
 /// The English name of step `code` (IO-07 §2.2: whatever the locale).
 pub fn step_name(code: u16) -> Option<&'static str> {
     STEP_NAMES.iter().find(|(c, _)| *c == code).map(|(_, n)| *n)
@@ -2861,9 +2865,23 @@ pub fn layout_objects(
         x.el("Object", &attrs, |x| {
             ctx.object_content(x, layout, objs, o);
             ctx.field_options(x, o);
+            current_script(x, o);
         });
     }
     Ok(x.s)
+}
+
+/// Clipboard only: a Perform Script button's `<CurrentScript>` (LAY-02
+/// v1.14 §2.5, X31), after the object's other children (🔸 its place).
+fn current_script(x: &mut X, o: &Object) {
+    let v = o
+        .step
+        .as_ref()
+        .filter(|s| s.code == scripts::PERFORM_SCRIPT)
+        .and_then(|s| CURRENT_SCRIPT.get(usize::from(s.param).checked_sub(1)?));
+    if let Some(v) = v {
+        x.empty("CurrentScript", at!["value" => v]);
+    }
 }
 
 #[cfg(test)]

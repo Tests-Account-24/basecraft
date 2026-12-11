@@ -982,6 +982,31 @@ fn pause_continue_and_cancel() {
     assert_eq!(got, "2");
 }
 
+/// LAY-02 v1.14 §2.5 « Quitter le script actif »: the paused script
+/// ends as by Exit Script; its caller goes on after its Perform Script.
+#[test]
+fn exit_paused_script_returns_to_its_caller() {
+    let pause = step(id::PAUSE_RESUME, StepParams::Pause(None));
+    let sub = vec![var("$$a", "1"), pause, var("$$a", "2")];
+    let main = vec![perform(2, None), var("$$b", "$$a & \"/after\"")];
+    let mut h = TestHost::new(PEOPLE);
+    let mut e = Engine::new(vec![script(1, main), script(2, sub)]);
+    let mut run = e.start(&mut h, 1, None);
+    assert_eq!(
+        run.resume(&mut e, &mut h, Answer::Start),
+        Status::Suspended(Suspend::Pause(None))
+    );
+    assert!(run.exit_paused(&mut e, &mut h));
+    assert!(!run.exit_paused(&mut e, &mut h), "no longer paused");
+    let Status::Finished(o) = run.resume(&mut e, &mut h, Answer::Continue) else {
+        panic!()
+    };
+    assert!(!o.halted);
+    let g = |n: &str| e.session.globals.get(&(n.into(), 1)).map(|v| v.to_text());
+    assert_eq!(g("$$a").as_deref(), Some("1"));
+    assert_eq!(g("$$b").as_deref(), Some("1/after"));
+}
+
 /// Book A9: a long loop stops now and then ([`Suspend::Busy`]) so the
 /// application can halt it (Esc); Continue goes on where it was.
 #[test]

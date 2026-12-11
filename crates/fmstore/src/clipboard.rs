@@ -1099,6 +1099,65 @@ impl Paster<'_> {
         Ok(s)
     }
 
+    /// The script named `n`: pasted just now, or in the file.
+    fn script_id(&self, n: &str) -> Result<Option<u32>, ClipError> {
+        Ok(match self.scripts.get(n) {
+            Some(&id) => Some(id),
+            None => scripts::read_scripts(self.file)
+                .map_err(file_err)?
+                .into_values()
+                .find(|s| s.name == n)
+                .map(|s| s.id),
+        })
+    }
+
+    /// LAY-02 v1.14 §2.5 (X31–X32): a pasted button: Perform Script of
+    /// its `ScriptReference` with its calculation and `<CurrentScript>`
+    /// (16.3.2), flags `0040` + `0002` (pasting adds it) + `4000` with a
+    /// calculation; field 16.2 = 2 and 16.5 = 16 as observed on the
+    /// pasted copies. No script reference: no action. 🔸 Other actions
+    /// (one step) are not in the copied XML, nor the label.
+    fn button(&mut self, o: &Element, b: Bounds) -> Result<NewObject, ClipError> {
+        let action = kid(o, "Button").and_then(|b| kid(b, "action"));
+        let mut step = Step {
+            enabled: true,
+            ..Step::default()
+        };
+        let named = action
+            .and_then(|a| kid(a, "ScriptReference"))
+            .and_then(|r| r.attr("name"));
+        if let Some(n) = named {
+            match self.script_id(n)? {
+                Some(id) => {
+                    step.code = scripts::PERFORM_SCRIPT;
+                    step.reference = Some(ObjRef::Object(id));
+                    step.flags = 0x0042;
+                    step.param = kid(o, "CurrentScript")
+                        .and_then(|c| c.attr("value"))
+                        .and_then(|v| xmlcopy::CURRENT_SCRIPT.iter().position(|x| *x == v))
+                        .map_or(0, |i| i as u16 + 1);
+                }
+                None => self.out.skipped.push(format!("button: unknown script {n}")),
+            }
+        }
+        if step.code != 0
+            && let Some(c) = action.and_then(|a| kid(a, "Calculation"))
+        {
+            let calc = self.compile(&c.text(), CalcSite::Step, "button parameter");
+            if calc.is_some() {
+                step.flags |= scripts::HAS_CALC;
+            }
+            step.parts.entry(0).or_default().calc = calc;
+        }
+        let mut obj = layouts::button_record(b, &step, None).map_err(file_err)?;
+        if let Some(mut f) = obj.record.block(16) {
+            f.set(2, layouts::Value::Int(2));
+            f.set(5, layouts::Value::Int(16));
+            obj.record.set(16, layouts::Value::Bytes(f.encode()));
+        }
+        Ok(obj)
+    }
+
     fn step(&mut self, e: &Element) -> Result<Step, ClipError> {
         let code: u16 = num(e, "id").unwrap_or(0);
         let what = format!("step {}", e.attr("name").unwrap_or_default());
@@ -1122,15 +1181,7 @@ impl Paster<'_> {
         }
         if let Some(sc) = kid(e, "Script") {
             let n = sc.attr("name").unwrap_or_default();
-            let id = match self.scripts.get(n) {
-                Some(&id) => Some(id),
-                None => scripts::read_scripts(self.file)
-                    .map_err(file_err)?
-                    .into_values()
-                    .find(|s| s.name == n)
-                    .map(|s| s.id),
-            };
-            match id {
+            match self.script_id(n)? {
                 Some(id) => s.reference = Some(ObjRef::Object(id)),
                 None => self.out.skipped.push(format!("{what}: unknown script {n}")),
             }
@@ -1263,6 +1314,7 @@ impl Paster<'_> {
             "Text" => layouts::OBJ_TEXT,
             "Line" => layouts::OBJ_LINE,
             "Rectangle" => layouts::OBJ_RECTANGLE,
+            "Button" => layouts::OBJ_BUTTON,
             _ if kid(o, "Field").is_some() => layouts::OBJ_FIELD,
             _ => 0,
         });
@@ -1279,6 +1331,7 @@ impl Paster<'_> {
                 }
             }
             layouts::OBJ_LINE | layouts::OBJ_RECTANGLE => layouts::shape_record(b, kind).into(),
+            layouts::OBJ_BUTTON => self.button(o, b)?,
             layouts::OBJ_FIELD => {
                 let fe = kid(o, "Field");
                 let r = fe.and_then(|f| kid(f, "FieldReference"));

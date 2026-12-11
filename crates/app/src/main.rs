@@ -220,6 +220,10 @@ struct App {
     messages: Vec<(String, String)>,
     /// Script run suspended on a dialog or a pause.
     active: Option<Active>,
+    /// LAY-02 v1.14 §2.5: paused runs set aside while a button's script
+    /// runs, and whether each goes on (`true`) or stays paused when it
+    /// ends; the last is the most recent.
+    held: Vec<(Active, bool)>,
     /// Scripts started by triggers, run one after the other: (script,
     /// parameter calculation).
     trigger_queue: VecDeque<(u32, Option<fmp12::scripts::Calc>)>,
@@ -1415,6 +1419,55 @@ impl App {
         }
     }
 
+    /// A button's step, clicked in Browse mode. While a script is paused,
+    /// a Perform Script button's « current script » option (LAY-02 v1.14
+    /// §2.5, 16.3.2) says what becomes of it: 1 halt it, 2 exit it (its
+    /// callers go on afterwards), 3 resume it after the button's script,
+    /// 4 leave it paused. Other buttons, and any while a dialog waits, do
+    /// nothing until the run ends.
+    // ponytail: the engine has one transaction slot, so a paused script's
+    // open transaction is reverted when the button's script ends; keep one
+    // per run if a spec shows FileMaker keeping it.
+    fn run_button(&mut self, step: fmp12::scripts::Step, now: f64) {
+        let paused = matches!(
+            self.active.as_ref().map(|a| &a.wait),
+            Some(script::Suspend::Pause(_))
+        );
+        let option = (step.id == fmp12::scripts::id::PERFORM_SCRIPT).then_some(step.arg);
+        match option.filter(|_| paused) {
+            Some(1) => self.answer(script::Answer::Cancel, now),
+            Some(o @ 2..=4) => {
+                let Some(mut act) = self.active.take() else {
+                    return;
+                };
+                if o == 2 {
+                    self.with_host(|e, h| act.run.exit_paused(e, h));
+                }
+                self.held.push((act, o != 4));
+            }
+            _ => {}
+        }
+        self.start_run(false, |e, h| e.start_step(h, &step));
+        if self.active.is_none() {
+            self.unhold(now);
+        }
+    }
+
+    /// The last held run back once nothing else runs: continued, or
+    /// paused again.
+    fn unhold(&mut self, now: f64) {
+        if self.active.is_some() {
+            return;
+        }
+        let Some((act, go_on)) = self.held.pop() else {
+            return;
+        };
+        self.active = Some(act);
+        if go_on {
+            self.answer(script::Answer::Continue, now);
+        }
+    }
+
     /// Answers the waiting run and continues it.
     fn answer(&mut self, a: script::Answer, now: f64) {
         let Some(mut act) = self.active.take() else {
@@ -1432,6 +1485,7 @@ impl App {
                 if o.last_error > 1 && o.halted {
                     self.error = Some(format!("{} {}", tr("Script error"), o.last_error));
                 }
+                self.unhold(now);
             }
             script::Status::Suspended(wait) => {
                 let inputs = match &wait {
@@ -2734,7 +2788,12 @@ impl App {
                             b.widget_info(|| {
                                 egui::WidgetInfo::labeled(egui::Role::Button, true, label)
                             });
-                            if b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            let cursor = if o.arrow_cursor {
+                                egui::CursorIcon::Default
+                            } else {
+                                egui::CursorIcon::PointingHand
+                            };
+                            if b.on_hover_cursor(cursor).clicked() {
                                 self.pending_step = Some(step.clone());
                             }
                         }
@@ -4475,7 +4534,7 @@ impl App {
             self.fire_object(o, event::OBJECT_ENTER);
         }
         if let Some(step) = self.pending_step.take() {
-            self.start_run(false, |e, h| e.start_step(h, &step));
+            self.run_button(step, ctx.input(|i| i.time));
         }
         if let Some(id) = self.pending_script.take() {
             self.start_run(false, |e, h| e.start(h, id, None));
