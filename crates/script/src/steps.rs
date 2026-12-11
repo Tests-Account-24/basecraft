@@ -558,7 +558,11 @@ impl Engine {
                 }
                 ui(UiRequest::Adjust(a))
             }
-            ARRANGE_WINDOWS | SCROLL_WINDOW | FLUSH_CACHE | SET_MULTI_USER => Ok(Flow::Next),
+            // SCR-16 v1.3 §2.5: the application's windows, the window's
+            // content; no `Get` value changes.
+            ARRANGE_WINDOWS => ui(UiRequest::Arrange(s.arg)),
+            SCROLL_WINDOW => ui(UiRequest::Scroll(s.arg)),
+            FLUSH_CACHE | SET_MULTI_USER => Ok(Flow::Next),
             // SCH-08 v1.4 §2.7: the window's menu bar becomes the set's;
             // with « use as file default » too, nothing is written to the
             // file (🔸 whether it lasts for windows opened later).

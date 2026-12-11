@@ -4890,7 +4890,21 @@ impl App {
             } else {
                 egui::scroll_area::ScrollBarVisibility::AlwaysVisible
             };
-            area.auto_shrink(false)
+            // Scroll Window (SCR-16 v1.3 §2.5), one step a frame: from the
+            // offset, window and content heights of the last frame.
+            let me = self.front_name();
+            let seen = windows::body_scroll_id(self.wins.file, &me);
+            let mut area = area;
+            if let Some(i) = self.wins.scroll.iter().position(|(n, _)| *n == me) {
+                let op = self.wins.scroll.remove(i).1;
+                let [o, p, c] = ctx.data(|d| d.get_temp(seen)).unwrap_or([0.0; 3]);
+                if let Some(to) = fmstore::runtime::windowsteps::scroll(op, o, p, c) {
+                    area = area.vertical_scroll_offset(to as f32);
+                }
+                ctx.request_repaint();
+            }
+            let out = area
+                .auto_shrink(false)
                 .scroll_bar_visibility(bars)
                 .show(ui, |ui| {
                     if self.phone {
@@ -4899,6 +4913,13 @@ impl App {
                         self.content(ui);
                     }
                 });
+            let now = [
+                out.state.clamped_offset().y,
+                out.inner_rect.height(),
+                out.content_size.y,
+            ]
+            .map(f64::from);
+            ctx.data_mut(|d| d.insert_temp(seen, now));
             // Typing into a global opens no record (REC-02 §2.2).
             let global = ui
                 .ctx()
