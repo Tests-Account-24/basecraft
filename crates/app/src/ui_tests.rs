@@ -3700,6 +3700,166 @@ fn save_and_rerun_saved_find() {
     assert!(h.state().m5.finds_manager.is_none());
 }
 
+/// The text box labelled `label` (its caption has the same name).
+fn text_input<'a>(h: &'a Harness<'_, App>, label: &'a str) -> egui_kittest::Node<'a> {
+    h.get_all_by_label(label)
+        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::TextInput)
+        .unwrap()
+}
+
+/// FND-08 v1.1 F20–F22: a find on Name = `a` proposes `a`; saved as
+/// `SF1`, the manager shows `People::Name: [ a ]`; its *Modifier…* ›
+/// *Avancées…* lists one request (*Rechercher des enregistrements* |
+/// `People::Name: [a]`), whose *Modifier…* opens « Modifier une requête
+/// de recherche »; a changed criterion goes back into the saved find.
+#[test]
+fn saved_find_request_editor() {
+    let mut h = harness_for(people_app());
+    h.run_steps(3);
+    let name = people_field(&h, "Name");
+    {
+        let app = h.state_mut();
+        app.enter_find();
+        app.request = [(name, "a".to_string())].into_iter().collect();
+        app.perform_find();
+    }
+    h.run_steps(2);
+    // F20: the proposed name is the criteria text.
+    saved_finds_menu(&mut h);
+    h.get_by_label(fr_en(
+        "Enregistrer la recherche active…",
+        "Save Current Find…",
+    ))
+    .click();
+    h.run_steps(3);
+    assert_eq!(h.state().m5.save_name.as_deref(), Some("a"));
+    h.state_mut().m5.save_name = Some("SF1".into());
+    h.run_steps(1);
+    h.get_by_label(browse::t("Save")).click();
+    h.run_steps(2);
+    saved_finds_menu(&mut h);
+    h.get_by_label(fr_en(
+        "Modifier les recherches enregistrées…",
+        "Edit Saved Finds…",
+    ))
+    .click();
+    h.run_steps(3);
+    h.get_by_label("People::Name: [ a ]");
+    // F21: Modifier… › Avancées… › « Requêtes de recherche ».
+    h.get_by_label("SF1").click();
+    h.run_steps(2);
+    h.get_by_label(browse::t("Edit…")).click();
+    h.run_steps(3);
+    assert_eq!(h.state().m5.save_name.as_deref(), Some("SF1"));
+    h.get_by_label(browse::t("Advanced…")).click();
+    h.run_steps(3);
+    assert!(h.state().m5.find_requests.is_some());
+    h.get_by_label(browse::t("Action"));
+    h.get_by_label("People::Name: [a]");
+    h.get_by_label(browse::t("Find Records")).click();
+    h.run_steps(2);
+    shot(&mut h, "fnd08_find_requests");
+    // F22: Modifier… › « Modifier une requête de recherche ».
+    h.get_all_by_label(browse::t("Edit…"))
+        .last()
+        .unwrap()
+        .click();
+    h.run_steps(3);
+    let editing = |h: &Harness<'_, App>| {
+        h.state()
+            .m5
+            .find_requests
+            .as_ref()
+            .is_some_and(|e| e.edit.is_some())
+    };
+    assert!(editing(&h));
+    h.get_by_label(browse::t("Edit Find Request"));
+    h.get_by_label(browse::t("Action:"));
+    h.get_by_label(browse::t("Field"));
+    h.get_by_label(browse::t("Find records when:"));
+    h.get_by_label(browse::t("Insert Operator"));
+    h.get_by_label(browse::t("Add"));
+    h.get_by_label(browse::t("Change"));
+    assert!(h.get_all_by_label(browse::t("Repetition:")).count() >= 2);
+    if i18n::french() {
+        h.get_by_label("Ce panneau permet de créer ou de modifier une requête de rech., utilisée pour la recherche ou l'exclusion d'enregistrements. Vous pouvez spécifier des critères pour une ou plusieurs rubriques dans une même requête de recherche et inclure des variables.");
+    }
+    // The occurrence's fields, and the criterion: People::Name | a.
+    h.get_by_label("Job");
+    // (The layout's field is named so too, under the dialog.)
+    h.get_all_by_label("People::Name").last().unwrap().click();
+    h.run_steps(2);
+    shot(&mut h, "fnd08_edit_find_request");
+    text_input(&h, browse::t("Criteria:")).click();
+    h.run_steps(2);
+    h.event(egui::Event::Text("*".into()));
+    h.run_steps(2);
+    h.get_by_label(browse::t("Change")).click();
+    h.run_steps(2);
+    h.get_by_label("a*");
+    h.get_all_by_label(browse::t("OK")).last().unwrap().click();
+    h.run_steps(3);
+    assert!(!editing(&h));
+    h.get_by_label("People::Name: [a*]");
+    h.get_all_by_label(browse::t("OK")).last().unwrap().click();
+    h.run_steps(3);
+    assert!(h.state().m5.find_requests.is_none());
+    h.get_by_label(browse::t("Save")).click();
+    h.run_steps(3);
+    let d = h.state().doc.as_ref().unwrap();
+    let f = fmstore::savedfinds::read_finds(d.file.bytes()).unwrap();
+    let saved: Vec<_> = f.saved().collect();
+    assert_eq!(saved.len(), 1, "edited in place, not copied");
+    assert_eq!(saved[0].name.as_deref(), Some("SF1"));
+    assert_eq!(saved[0].requests[0].criteria[0].1, "a*");
+    h.get_by_label("People::Name: [ a* ]");
+}
+
+/// FND-08 v1.1 F23: Quick Find `a` then `b`; the magnifier's menu reads
+/// *Recherches récentes* (greyed), `b`, `a`, a separator, *Effacer les
+/// recherches récentes*. The quick finds are not recent finds (§2.2) and
+/// the file gets no find entry.
+#[test]
+fn quick_find_history() {
+    let mut h = harness_for(people_app());
+    h.run_steps(3);
+    h.state_mut().quick_find("a");
+    h.state_mut().quick_find("b");
+    h.run_steps(2);
+    assert_eq!(h.state().bar.quick_history, ["b", "a"]);
+    h.get_by_label(toolbar::tx("Quick Find magnifier")).click();
+    h.run_steps(2);
+    let y = |h: &Harness<'_, App>, l: &str| h.get_by_label(l).rect().top();
+    let heading = y(&h, toolbar::tx("Recent Finds"));
+    let clear = y(
+        &h,
+        fr_en("Effacer les recherches récentes", "Clear Recent Searches"),
+    );
+    let (b, a) = (y(&h, "b"), y(&h, "a"));
+    assert!(
+        heading < b && b < a && a < clear,
+        "{heading} {b} {a} {clear}"
+    );
+    shot(&mut h, "fnd08_quick_find_history");
+    // Choosing an entry runs it again (🔸): `a` moves to the top.
+    h.get_by_label("a").click();
+    h.run_steps(2);
+    assert_eq!(h.state().bar.quick, "a");
+    assert_eq!(h.state().bar.quick_history, ["a", "b"]);
+    let d = h.state().doc.as_ref().unwrap();
+    let f = fmstore::savedfinds::read_finds(d.file.bytes()).unwrap();
+    assert!(f.finds.is_empty() && f.recent.is_empty());
+    h.get_by_label(toolbar::tx("Quick Find magnifier")).click();
+    h.run_steps(2);
+    h.get_by_label(fr_en(
+        "Effacer les recherches récentes",
+        "Clear Recent Searches",
+    ))
+    .click();
+    h.run_steps(2);
+    assert!(h.state().bar.quick_history.is_empty());
+}
+
 /// A fresh temporary folder for the saving tests.
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("bc_{name}_{}", std::process::id()));
