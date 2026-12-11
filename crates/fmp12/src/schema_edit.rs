@@ -2020,6 +2020,7 @@ impl Editor {
     }
 
     fn remove_relationship(&mut self, id: u32) {
+        self.remove_uses(id);
         self.remove_tree(&rels_path(&[5, id]));
         let h = rels_path(&[1]);
         let n = self.relationships().len() as u32;
@@ -2031,6 +2032,7 @@ impl Editor {
     /// predicates in `[3]` keys 1…n; then the occurrences' links.
     fn write_relationship(&mut self, id: u32, spec: &RelationshipSpec) {
         use crate::graph::*;
+        self.remove_uses(id);
         let node = rels_path(&[5, id]);
         let sort = |to: u32, s: &RelSide| -> Vec<SortKey> {
             s.sort
@@ -2065,14 +2067,97 @@ impl Editor {
             self.entries
                 .push(kv(pp.clone(), i as u32 + 1, predicate_bytes(p)));
         }
+        self.add_uses(id);
         self.rebuild_graph();
+    }
+
+    /// SCH-04 §2.2 field-use marks of relationship `r`: (field, occurrence,
+    /// other occurrence) for each match and sort field. Only one
+    /// relationship joins two occurrences, so `r` alone owns these marks.
+    fn rel_uses(r: &Relationship) -> BTreeSet<(u32, u32, u32)> {
+        let (l, rt) = (r.left, r.right);
+        r.predicates
+            .iter()
+            .flat_map(|p| [(p.left_field, l, rt), (p.right_field, rt, l)])
+            .chain(r.left_sort.iter().map(|s| (s.field, l, rt)))
+            .chain(r.right_sort.iter().map(|s| (s.field, rt, l)))
+            .collect()
+    }
+
+    /// SCH-04 §2.2 / §2.6: writes relationship `id`'s field-use nodes
+    /// `[3].[17].[1].[14].[T].[F]` key 0 = `03 21` + the field (an existing
+    /// key 0 is kept, e.g. §2.8's `03 20`) and the empty node
+    /// `[3].[17].[1].[14].[T].[0].[F].[TO].[other TO]`.
+    fn add_uses(&mut self, id: u32) {
+        let Some(r) = self.relationships().into_iter().find(|r| r.id == id) else {
+            return;
+        };
+        let names = self.names();
+        for (f, a, b) in Self::rel_uses(&r) {
+            // ponytail: external occurrences (data source ≠ 0) skipped, their
+            // use nodes were never observed.
+            let Some(t) = names
+                .occurrences
+                .iter()
+                .find(|o| o.id == a && o.raw.get(2) == Some(&0))
+                .map(|o| o.base_table)
+            else {
+                continue;
+            };
+            let at = sp(&[3, 17, 1, 14, t, f]);
+            if self.get(&at, 0).is_none() {
+                let pe = path_elem(f);
+                let mut v = vec![3, 0x21, 1 + pe.len() as u8, pe.len() as u8];
+                v.extend(pe);
+                self.set(at, 0, v);
+            }
+            self.ensure([sp(&[3, 17, 1, 14, t, 0, f]), vec![to_elem(a), to_elem(b)]].concat());
+        }
+    }
+
+    /// The inverse of [`Self::add_uses`] (SCH-04 T13): removes relationship
+    /// `id`'s use marks, in whatever table they are (an occurrence may have
+    /// changed table, §2.8), and the nodes they leave empty. Keys 0 stay:
+    /// whether FileMaker removes them is not known (§2.2 🔸), and other
+    /// uses may share them.
+    fn remove_uses(&mut self, id: u32) {
+        let Some(r) = self.relationships().into_iter().find(|r| r.id == id) else {
+            return;
+        };
+        let base = sp(&[3, 17, 1, 14]);
+        let zero = path_elem(0);
+        for (f, a, b) in Self::rel_uses(&r) {
+            let tail = [zero.clone(), path_elem(f), to_elem(a), to_elem(b)];
+            let hit = |p: &[Vec<u8>]| p.len() >= 9 && p[..4] == base[..] && p[5..9] == tail[..];
+            let tables: BTreeSet<Vec<u8>> = self
+                .entries
+                .iter()
+                .filter(|e| hit(&e.path))
+                .map(|e| e.path[4].clone())
+                .collect();
+            for t in tables {
+                let mut p = [base.clone(), vec![t], tail.to_vec()].concat();
+                self.remove_tree(&p);
+                // Empty parents, up to and including `[T].[0]`.
+                while p.len() > 6 {
+                    p.pop();
+                    if self.entries.iter().any(|e| {
+                        e.path.starts_with(&p) && (e.path.len() > p.len() || e.item != [0x80])
+                    }) {
+                        break;
+                    }
+                    self.remove_tree(&p);
+                }
+            }
+        }
     }
 
     /// Rewrites what FileMaker derives from the relationships: each
     /// occurrence's links `[3].[17].[5].[TO].[251]` (other occurrence →
-    /// relationship), the route table `[3].[17].[1].[8].[TO]` (every
-    /// reachable occurrence → the first relationship on the way), and
-    /// drops the evaluation plan cache `[3].[17].[1].[14]`.
+    /// relationship) and the route table `[3].[17].[1].[8].[TO]` (every
+    /// reachable occurrence → the first relationship on the way). The
+    /// field-use nodes `[3].[17].[1].[14]` are not touched here: each
+    /// relationship adds and removes its own ([`Self::add_uses`]).
     fn rebuild_graph(&mut self) {
         let rels = self.relationships();
         let tos: Vec<u32> = self.names().occurrences.iter().map(|o| o.id).collect();
@@ -2083,7 +2168,6 @@ impl Editor {
         }
         self.entries
             .retain(|e| !(e.path.starts_with(&routes) && e.path.len() > routes.len()));
-        self.remove_tree(&sp(&[3, 17, 1, 14]));
         for r in &rels {
             for (a, b) in [(r.left, r.right), (r.right, r.left)] {
                 self.ensure(links(a));

@@ -821,3 +821,125 @@ fn occurrence_gets_another_base_table() {
     assert_eq!(added[0].0.full[5], vec![k as u8]);
     assert_eq!(added[0].0.full.len(), 7);
 }
+
+/// The items of the field-use tree `03/11/01/0E`, as stored.
+fn field_uses(f: &fmp12::File) -> Vec<(fmstore::tree::ItemKey, Vec<u8>)> {
+    let p: Vec<Vec<u8>> = vec![vec![3], vec![0x11], vec![1], vec![0x0E]];
+    fmstore::tree::scan_items(f.bytes())
+        .unwrap()
+        .into_iter()
+        .filter(|(k, _)| k.full.starts_with(&p))
+        .collect()
+}
+
+/// `fnd` (field `k`) with occurrences `C` (related to `fnd` on `k`) and
+/// `D`, and a table `T2` whose field has `k`'s id.
+fn graph_q3a() -> (fmp12::File, [u32; 4]) {
+    use fmp12::schema_edit::RelationshipSpec;
+    let f = fmp12::File::from_bytes(fmp12::schema_edit::new_file("fnd").unwrap()).unwrap();
+    let mut ed = Editor::open(&f).unwrap();
+    let fnd_t = fmp12::schema::tables(&f).unwrap()[0].id;
+    let fnd = fmp12::graph::table_occurrences(&f).unwrap()[0].id;
+    let k = ed
+        .add_field(fnd_t, &FieldSpec::new("k", DataType::Text))
+        .unwrap();
+    let c = ed.add_occurrence(fnd_t, "C").unwrap();
+    ed.add_relationship(&RelationshipSpec::equal(fnd, k, c, k))
+        .unwrap();
+    let d = ed.add_occurrence(fnd_t, "D").unwrap();
+    let (t2, ..) = ed.add_table("T2").unwrap();
+    let mut x = 0;
+    for n in 0..=k {
+        x = ed
+            .add_field(t2, &FieldSpec::new(&format!("x{n}"), DataType::Text))
+            .unwrap();
+        if x >= k {
+            break;
+        }
+    }
+    assert_eq!(x, k);
+    (reopen(ed.finish().unwrap()), [k, c, d, t2])
+}
+
+/// SCH-04 §2.6 / T13: adding then deleting a relationship changes only its
+/// own field-use nodes. After a change of base table (§2.8) the new table's
+/// key 0 (`03 20`) and the old table's use entries stay byte-identical,
+/// whether the relationship is added in the same session or a later one.
+#[test]
+fn relationship_add_delete_keeps_other_field_uses() {
+    use fmp12::schema_edit::RelationshipSpec;
+    let (q3a, [k, c, d, t2]) = graph_q3a();
+    let mut ed = Editor::open(&q3a).unwrap();
+    ed.set_occurrence_table(c, t2, "T2 2").unwrap();
+    let q3b = reopen(ed.finish().unwrap());
+    let before = field_uses(&q3b);
+    assert!(before.iter().any(|(_, v)| v == &[3, 0x20, 2, 1, k as u8]));
+    let spec = RelationshipSpec::equal(c, k, d, k);
+
+    // Same session as the change of table.
+    let mut ed = Editor::open(&q3a).unwrap();
+    ed.set_occurrence_table(c, t2, "T2 2").unwrap();
+    let r = ed.add_relationship(&spec).unwrap();
+    ed.delete_relationship(r).unwrap();
+    assert_eq!(field_uses(&reopen(ed.finish().unwrap())), before);
+
+    // A later session: the add keeps every entry and adds its marks.
+    let mut ed = Editor::open(&q3b).unwrap();
+    let r = ed.add_relationship(&spec).unwrap();
+    let mid = reopen(ed.finish().unwrap());
+    let with = field_uses(&mid);
+    for e in &before {
+        assert!(with.contains(e), "{e:?} lost");
+    }
+    let to = |o: u32| vec![0xD0, 0, (o - 128) as u8];
+    for (a, b) in [(c, d), (d, c)] {
+        assert!(
+            with.iter()
+                .any(|(key, _)| key.full.ends_with(&[vec![0], vec![k as u8], to(a), to(b)])),
+            "use mark {a} -> {b} missing"
+        );
+    }
+    let mut ed = Editor::open(&mid).unwrap();
+    ed.delete_relationship(r).unwrap();
+    assert_eq!(field_uses(&reopen(ed.finish().unwrap())), before);
+}
+
+/// A field-use entry BaseCraft does not model, read from the file, is kept
+/// byte-identical when a relationship is added and deleted.
+#[test]
+fn unmodelled_field_use_survives_relationship_edits() {
+    use fmp12::schema_edit::RelationshipSpec;
+    use fmp12::write::{Entry, Item};
+    let (q3a, [k, c, d, _]) = graph_q3a();
+    let fnd_t = fmp12::schema::tables(&q3a).unwrap()[0].id;
+    let mut es = fmp12::write::entries(&q3a).unwrap();
+    let t = (fnd_t as u16 - 128 + 0x8000).to_be_bytes().to_vec();
+    let node = vec![vec![3], vec![0x11], vec![1], vec![0x0E], t, vec![0x7F]];
+    es.push(Entry {
+        path: node.clone(),
+        item: vec![0x80],
+    });
+    es.push(Entry {
+        path: node,
+        item: fmp12::write::encode(&Item::Kv {
+            key: 5,
+            data: vec![0xAA, 0xBB, 0xCC],
+        }),
+    });
+    fmp12::write::sort(&mut es);
+    let file = reopen(fmp12::write::build(&q3a.bytes()[..fmp12::SECTOR], &es).unwrap());
+    let before = field_uses(&file);
+    assert!(before.iter().any(|(_, v)| v == &[0xAA, 0xBB, 0xCC]));
+    let mut ed = Editor::open(&file).unwrap();
+    let r = ed
+        .add_relationship(&RelationshipSpec::equal(c, k, d, k))
+        .unwrap();
+    let mid = reopen(ed.finish().unwrap());
+    let with = field_uses(&mid);
+    for e in &before {
+        assert!(with.contains(e), "{e:?} lost");
+    }
+    let mut ed = Editor::open(&mid).unwrap();
+    ed.delete_relationship(r).unwrap();
+    assert_eq!(field_uses(&reopen(ed.finish().unwrap())), before);
+}
