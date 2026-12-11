@@ -281,3 +281,129 @@ fn selectable_only_keeps_the_value() {
     let f = t.field_by_name("Size").unwrap().id;
     assert_eq!(db.value(t.id, 0, f).to_text(), "M");
 }
+
+/// LAY-02 v1.17 §2.11.2: Size (object 102) shown with control style
+/// `display` and the value list Sizes (S, M, L), *En mode Utilisation*
+/// set to `entry`.
+fn list_app(display: u64, entry: FieldEntry) -> App {
+    let mut app = shop_app();
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let vl =
+        d.db.value_lists
+            .iter()
+            .find(|v| v.name == "Sizes")
+            .unwrap()
+            .id;
+    let o = d.layouts[li]
+        .objects
+        .iter_mut()
+        .find(|o| o.id == 102)
+        .unwrap();
+    o.display = display;
+    o.value_list = Some(vl);
+    o.field_flags = entry.store(o.field_flags, false);
+    app
+}
+
+fn click_at(h: &mut Harness<'_, App>, at: egui::Pos2) {
+    h.hover_at(at);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+}
+
+/// Where the editable control is: its item `S` (sets) or its box (lists).
+fn control_at(display: u64) -> egui::Pos2 {
+    let mut h = harness_for(list_app(display, FieldEntry::Editable));
+    h.run_steps(3);
+    if display >= 3 {
+        h.get_by_label("S").rect().center()
+    } else {
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .filter(below_toolbar)
+            .map(|n| n.rect().center())
+            .next()
+            .unwrap()
+    }
+}
+
+/// v1.17 §2.11.2: on a checkbox or radio button set, a click on `S` sets
+/// it when editable (the positive control), nothing with *Sélectionnable
+/// uniquement* or *Visualisable uniquement*.
+#[test]
+fn value_sets_change_only_when_editable() {
+    for display in [3, 4] {
+        let at = control_at(display);
+        // A checkbox adds S to the M already checked; a radio button
+        // replaces it.
+        let checked = if display == 3 { "S\rM" } else { "S" };
+        for (entry, want) in [
+            (FieldEntry::Editable, checked),
+            (FieldEntry::Selectable, "M"),
+            (FieldEntry::ViewOnly, "M"),
+        ] {
+            let mut h = harness_for(list_app(display, entry));
+            h.run_steps(3);
+            click_at(&mut h, at);
+            assert_eq!(size(&h), want, "style {display}, {entry:?}");
+        }
+    }
+}
+
+/// v1.17 §2.11.2: a drop-down list with *Sélectionnable uniquement* is
+/// entered by the click and opens its list, but choosing sets nothing;
+/// editable, the choice is set; view only, the click does not enter.
+#[test]
+fn drop_down_list_selectable_only() {
+    let at = control_at(1);
+    for (entry, want, entered) in [
+        (FieldEntry::Editable, "S", false),
+        (FieldEntry::Selectable, "M", true),
+    ] {
+        let mut h = harness_for(list_app(1, entry));
+        h.run_steps(3);
+        click_at(&mut h, at);
+        if entered {
+            assert_eq!(h.state().objs.focus, Some(102), "{entry:?}");
+        }
+        let s = h
+            .get_all_by_label("S")
+            .map(|n| n.rect().center())
+            .next_back();
+        let s = s.expect("the list opened");
+        click_at(&mut h, s);
+        assert_eq!(size(&h), want, "{entry:?}");
+    }
+    let mut h = harness_for(list_app(1, FieldEntry::ViewOnly));
+    h.run_steps(3);
+    click_at(&mut h, at);
+    assert_eq!(h.state().objs.focus, None);
+    assert_eq!(h.query_all_by_label("S").count(), 0, "no list");
+    assert_eq!(size(&h), "M");
+}
+
+/// v1.17 §2.11.2: a pop-up menu with *Sélectionnable uniquement* is
+/// entered by a click, no menu opens; view only, not entered.
+#[test]
+fn pop_up_menu_selectable_only() {
+    let at = control_at(2);
+    let mut h = harness_for(list_app(2, FieldEntry::Selectable));
+    h.run_steps(3);
+    click_at(&mut h, at);
+    assert_eq!(h.state().objs.focus, Some(102));
+    assert_eq!(h.query_all_by_label("S").count(), 0, "no menu");
+    let mut h = harness_for(list_app(2, FieldEntry::ViewOnly));
+    h.run_steps(3);
+    click_at(&mut h, at);
+    assert_eq!(h.state().objs.focus, None);
+    assert_eq!(h.query_all_by_label("S").count(), 0, "no menu");
+    assert_eq!(size(&h), "M");
+}

@@ -1579,7 +1579,22 @@ impl Paster<'_> {
                     .and_then(|d| num(d, "Style"))
                     .or_else(|| fo.and_then(|f| num(f, "displayType")))
                     .unwrap_or(0);
-                layouts::field_record(b, f, display, None).into()
+                // v1.17 §2.11.2: the value list by name, from `DDRInfo` ›
+                // `ValueList` (or the older `ValueListReference`).
+                let vl_name = fo
+                    .and_then(|f| kid(f, "DDRInfo"))
+                    .and_then(|d| kid(d, "ValueList"))
+                    .or_else(|| fe.and_then(|f| kid(f, "ValueListReference")))
+                    .and_then(|v| v.attr("name"));
+                let vl = match vl_name {
+                    Some(n) => read_value_lists(self.file)
+                        .map_err(file_err)?
+                        .into_values()
+                        .find(|l| l.name == n)
+                        .map(|l| l.id),
+                    None => None,
+                };
+                layouts::field_record(b, f, display, vl).into()
             }
             k => {
                 self.out.skipped.push(format!("layout object {t} ({k})"));

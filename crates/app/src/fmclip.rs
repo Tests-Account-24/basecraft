@@ -654,6 +654,43 @@ pub(crate) mod tests {
         }
     }
 
+    /// LAY-02 v1.17 §2.11.2: a field's value list copied as
+    /// `<ValueList>name</ValueList>` after `ExtendedAttributes` and
+    /// `<ValueList name id>` in `DDRInfo`; pasted back, the same list.
+    #[test]
+    fn layout_field_value_list() {
+        let _one = ONE.lock();
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let vl =
+            d.db.value_lists
+                .iter()
+                .find(|v| v.name == "Sizes")
+                .unwrap()
+                .id;
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        let o = ds.layout.objects.iter_mut().find(|o| o.id == 102).unwrap();
+        o.display = 1;
+        o.value_list = Some(vl);
+        ds.select([102]);
+        copy_layout(&ds, d, None);
+        let xml = snippet(None).unwrap();
+        let at = |tag: &str| xml.find(tag).unwrap_or_else(|| panic!("{tag}: {xml}"));
+        let inside = format!("<ValueList name=\"Sizes\" id=\"{vl}\">");
+        assert!(at("<ExtendedAttributes") < at("<ValueList>Sizes</ValueList>"));
+        assert!(at("<ValueList>Sizes</ValueList>") < at("<Styles>"));
+        assert!(at("<DDRInfo>") < at(&inside), "{xml}");
+        let before: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+        assert_eq!(paste_layout(&mut ds, d, &xml), 1);
+        let n = ds
+            .layout
+            .objects
+            .iter()
+            .find(|o| !before.contains(&o.id))
+            .unwrap();
+        assert_eq!((n.display, n.value_list), (1, Some(vl)));
+    }
+
     /// LAY-04 v1.2 §2.6: a field's override blocks (a hover text colour,
     /// a droptarget fill) copied as `LocalCSS` rules and pasted back: the
     /// same blocks.

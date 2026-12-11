@@ -3848,12 +3848,32 @@ fn draw_field(
                             {
                                 picked = Some(v);
                             }
+                        } else if o.display == 2 && entry == FieldEntry::Selectable {
+                            // LAY-02 v1.17 §2.11.2: a selectable-only pop-up
+                            // menu is entered by a click (focus ring), no
+                            // menu opens.
+                            text(painter, &label(s), lk);
+                            let r = ui.interact(inner, edit_id, egui::Sense::click());
+                            if r.clicked() {
+                                r.request_focus();
+                                events.push((o.id, event::OBJECT_ENTER));
+                            }
+                            if r.has_focus() {
+                                painter.rect_stroke(
+                                    r.rect,
+                                    lk.radius,
+                                    Stroke::new(1.0, chrome::rgb(0x0091CE)),
+                                    StrokeKind::Inside,
+                                );
+                            }
                         } else {
                             // A drop-down list without "Include arrow icon"
                             // looks like an edit box (the field's own look).
                             let plain = o.display == 1
                                 && o.field_flags & fmp12::layouts::field_flags::ARROW == 0;
-                            ui.put(inner, |ui: &mut egui::Ui| {
+                            // v1.17 §2.11.2: a selectable-only drop-down list
+                            // is entered by the click that opens it.
+                            let r = ui.put(inner, |ui: &mut egui::Ui| {
                                 if plain {
                                     let w = &mut ui.visuals_mut().widgets;
                                     for v in [
@@ -3915,8 +3935,13 @@ fn draw_field(
                                     })
                                     .response
                             });
+                            if entry == FieldEntry::Selectable && r.clicked() {
+                                events.push((o.id, event::OBJECT_ENTER));
+                            }
                         }
-                        if let Some(v) = picked {
+                        // v1.17 §2.11.2: selectable only, no list control
+                        // changes the field (view only has no control).
+                        if let Some(v) = picked.filter(|_| entry != FieldEntry::Selectable) {
                             *s = v;
                             changed = true;
                             left = true;

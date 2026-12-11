@@ -1578,7 +1578,9 @@ impl Ctx<'_> {
     /// LAY-02 v1.15 §2.11.1, clipboard only: a field object's children,
     /// `Bounds` then `FieldObj` (its seven attributes; `Name`,
     /// `ExtendedAttributes`, `Styles`, `PlaceholderText` when there is one,
-    /// `DDRInfo` › `Field`). Not given by the spec, so written empty or 0:
+    /// `DDRInfo` › `Field`); v1.17 §2.11.2: with a value list, `ValueList`
+    /// (its name) after `ExtendedAttributes` and `ValueList name id` in
+    /// `DDRInfo`. Not given by the spec, so written empty or 0:
     /// `ExtendedAttributes`, `ThemeName`, `pictFormat`; `FullCSS` holds the
     /// object's own rules (as `LocalCSS`).
     fn field_object(&self, x: &mut X, o: &Object) {
@@ -1588,6 +1590,12 @@ impl Ctx<'_> {
         let (occ, id) = (f.field.occurrence, f.field.field);
         let (name, _) = self.field(occ, id);
         let (table, _) = self.occ(occ);
+        let vl = f.value_list.map(|v| {
+            (
+                v,
+                self.vls.get(&v).map(|l| l.name.clone()).unwrap_or_default(),
+            )
+        });
         let max = self
             .occ_def(occ)
             .filter(|d| d.source == 0)
@@ -1614,6 +1622,9 @@ impl Ctx<'_> {
             |x| {
                 x.text("Name", &[], &format!("{table}::{name}"));
                 x.empty("ExtendedAttributes", &[]);
+                if let Some((_, n)) = &vl {
+                    x.text("ValueList", &[], n);
+                }
                 let css = crate::themes::object_style(o)
                     .filter(|s| s.has_local())
                     .map(|s| local_css(&s, &self.fonts))
@@ -1641,6 +1652,9 @@ impl Ctx<'_> {
                             "table" => table,
                         ],
                     );
+                    if let Some((v, n)) = &vl {
+                        x.empty("ValueList", at!["name" => n, "id" => v]);
+                    }
                 });
             },
         );
