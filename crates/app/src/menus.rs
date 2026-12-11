@@ -123,6 +123,7 @@ enum Act {
     Dictionaries,
     UserDictionary,
     FileOptions,
+    ChangePassword,
     Preferences,
     Mode(Mode),
     GoLayout(usize),
@@ -679,7 +680,13 @@ impl App {
                 full,
                 Act::FileOptions,
             ),
-            grey("Modifier mot de passe…", "Change Password…", ""),
+            it(
+                "Modifier mot de passe…",
+                "Change Password…",
+                "",
+                doc,
+                Act::ChangePassword,
+            ),
             Sep,
             grey("Configuration de l'impression…", "Print Setup…", ""),
             it(
@@ -2314,6 +2321,7 @@ impl App {
             Act::Dictionaries => self.open_dictionaries(),
             Act::UserDictionary => self.open_user_dictionary(),
             Act::FileOptions => self.open_file_options(),
+            Act::ChangePassword => self.open_change_password(),
             Act::Mode(m) => match m {
                 Mode::Browse => self.browse_mode(),
                 Mode::Find if mode != Mode::Find => self.enter_find(),

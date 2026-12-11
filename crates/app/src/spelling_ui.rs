@@ -218,8 +218,10 @@ pub struct State {
     options: Option<(bool, bool)>,
     /// File Options' tab.
     options_tab: usize,
-    /// File Options › Open: the file's "Log in using" (shown, not edited).
+    /// File Options › Open: the file's "Log in using" as read, and whether
+    /// *Connexion via* is ticked (it can be unticked, SEC-01 v1.7 §2.2).
     auto_login: Option<(String, String)>,
+    login_on: bool,
     /// File Options: key `02 18` as read (APP-02; `None`: absent or not
     /// read, only the underline is written then).
     file_opts: Option<fmstore::file_options::FileOptions>,
@@ -495,6 +497,7 @@ impl App {
         self.spell.auto_login = fmp12::security::Security::load(&d.file)
             .ok()
             .and_then(|s| s.auto_login);
+        self.spell.login_on = self.spell.auto_login.is_some();
         self.spell.file_opts = fmp12::triggers::file_options(d.file.bytes()).ok().flatten();
         let layouts = d.layouts.iter().map(|l| (l.id, l.name.clone())).collect();
         let scripts = fmp12::scripts::scripts(&d.file)
@@ -906,6 +909,7 @@ impl App {
         );
         let tab = &mut self.spell.options_tab;
         let login = &self.spell.auto_login;
+        let login_on = &mut self.spell.login_on;
         let opts = &mut self.spell.file_opts;
         let (layouts, scripts) = &self.spell.pick;
         // VIS-38: a 479 × 448 px client area, six tabs.
@@ -939,9 +943,12 @@ impl App {
                     wpf::text_box(ui, at(o, [279.0, 91.0, 90.0, 21.0]), &mut v, name, false);
                     let title = l("A l'ouverture", "File Opening");
                     wpf::group(ui, o, [24.0, 116.0, 435.0, 256.0], title, Color32::WHITE);
-                    let mut on = login.is_some();
+                    // SEC-01 v1.7: it can be unticked (the account and
+                    // password greyed, their values shown); ticking it on
+                    // again from off is not specified, so off stays greyed.
+                    let on = login.is_some();
                     let caption = l("Connexion via :", "Log in using:");
-                    wpf::check(ui, o, 35.0, 142.0, caption, &mut on, false);
+                    wpf::check(ui, o, 35.0, 142.0, caption, login_on, login.is_some());
                     let guest = login.as_ref().is_some_and(|(a, _)| a == "[\u{e002}]");
                     let caption = l("Compte Invité", "Guest Account");
                     wpf::radio(ui, o, 142.0, 142.0, caption, guest, false);
@@ -1166,6 +1173,9 @@ impl App {
         if shut {
             close = Some(false);
         }
+        if close == Some(true) && self.spell.auto_login.is_some() && !self.spell.login_on {
+            self.untick_log_in_using();
+        }
         if close == Some(true)
             && let Some((on, beep)) = self.spell.options
         {
@@ -1206,6 +1216,32 @@ impl App {
         }
         if close.is_some() {
             self.spell.options = None;
+        }
+    }
+}
+
+impl App {
+    /// *Connexion via* unticked (SEC-01 v1.7 §2.2): the file loses its
+    /// stored account name, so its next opening shows the login dialog.
+    fn untick_log_in_using(&mut self) {
+        use fmp12::security::{self, Security};
+        let Some(d) = self.doc.as_mut() else { return };
+        let r = Security::load(&d.file)
+            .map_err(|e| e.to_string())
+            .and_then(|mut sec| {
+                sec.auto_login = None;
+                let session =
+                    d.db.session()
+                        .ok_or_else(|| crate::security_ui::denied().to_string())?;
+                security::save(&d.file, session, &sec).map_err(|e| e.to_string())
+            })
+            .and_then(|b| d.file.replaced(b).map_err(|e| e.to_string()));
+        match r {
+            Ok(f) => {
+                d.file = f;
+                self.dirty = true;
+            }
+            Err(e) => self.error = Some(e),
         }
     }
 }

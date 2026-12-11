@@ -391,3 +391,219 @@ fn sec01_v13_expiry_by_calendar_days() {
     let early = security::Stamp::at((today - 29) * 86_400, 0);
     assert_eq!(at(early), Ok(()));
 }
+
+/// Items stored at `path` (one byte string per level).
+fn items_at(f: &fmp12::File, path: &[&[u8]]) -> Vec<Vec<u8>> {
+    fmp12::write::entries(f)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.path.iter().map(Vec::as_slice).eq(path.iter().copied()))
+        .map(|e| e.item)
+        .collect()
+}
+
+/// The blank file's only table (`8001`, SCH-01), and a copy of it saved
+/// with a new set made by `f` (SEC-02 §2.2 *Créer…*, id 4).
+fn with_new_set(name: &str, f: impl FnOnce(&mut security::PrivilegeSet)) -> fmp12::File {
+    let file = blank();
+    let s = Security::load(&file).unwrap();
+    let mut new = s.clone();
+    let id = new.new_set(name);
+    assert_eq!(id, 4);
+    f(new.sets.iter_mut().find(|s| s.id == id).unwrap());
+    fmp12::File::from_bytes(security::save(&file, &admin_of(&s), &new).unwrap()).unwrap()
+}
+
+const FND: u32 = 0x81;
+
+/// SEC-02 S20: `PS1`, `fnd` *Affichage* oui, *Rubriques* limité… with
+/// field 5 lecture seule and field 6 modifiable.
+#[test]
+fn sec02_s20_view_and_limited_fields() {
+    let f = with_new_set("PS1", |s| {
+        let mut ta = security::TableAccess {
+            access: security::RecordAccess {
+                fields: security::FIELDS_LIMITED,
+                ..security::RecordAccess::VIEW
+            },
+            ..Default::default()
+        };
+        ta.fields.insert(5, security::VIEW_ONLY);
+        ta.fields.insert(6, security::MODIFIABLE);
+        s.tables.insert(FND, ta);
+    });
+    let set: &[&[u8]] = &[&[0x17], &[2], &[5], &[4]];
+    let own = items_at(&f, set);
+    assert!(own.contains(&vec![0x02, 0x0A, 0x60, 0x00]), "0A = 6000");
+    let table = items_at(&f, &[set, &[&[5], &[0x80, 0x01]]].concat());
+    assert!(
+        table.contains(&vec![0x02, 0x02, 0x10, 0x01]),
+        "{table:02X?}"
+    );
+    let fields = items_at(&f, &[set, &[&[5], &[0x80, 0x01], &[5]]].concat());
+    assert!(fields.contains(&vec![0x01, 0x05, 0x02]) && fields.contains(&vec![0x01, 0x06, 0x03]));
+    // Read back: the name, the rights, each field's access.
+    let s = Security::load(&f).unwrap();
+    let ps1 = s.set(4).unwrap();
+    assert_eq!(ps1.name, "PS1");
+    let a = ps1.table(FND);
+    assert_eq!((a.view, a.edit, a.create, a.delete), {
+        use security::Level::*;
+        (Yes, No, No, No)
+    });
+    assert_eq!(ps1.field(FND, 5), security::VIEW_ONLY);
+    assert_eq!(ps1.field(FND, 6), security::MODIFIABLE);
+    assert_eq!(ps1.field(FND, 7), security::NO_ACCESS);
+    assert!(Security::check(&f).unwrap().is_empty());
+}
+
+/// SEC-02 S21: `PS2`, `fnd` oui / oui / oui / oui / toutes; the new set
+/// has `fmreauthenticate10`, whose entry gains `05` key `04`.
+#[test]
+fn sec02_s21_all_yes() {
+    let f = with_new_set("PS2", |s| {
+        s.tables.insert(
+            FND,
+            security::TableAccess {
+                access: security::RecordAccess::ALL,
+                ..Default::default()
+            },
+        );
+    });
+    let table = items_at(&f, &[&[0x17], &[2], &[5], &[4], &[5], &[0x80, 0x01]]);
+    assert!(
+        table.contains(&vec![0x02, 0x02, 0x55, 0x03]),
+        "{table:02X?}"
+    );
+    let reauth = items_at(&f, &[&[0x17], &[3], &[5], &[4], &[5]]);
+    assert!(reauth.contains(&vec![0x00, 0x04]), "{reauth:02X?}");
+    let s = Security::load(&f).unwrap();
+    assert_eq!(s.set(4).unwrap().table(FND), security::RecordAccess::ALL);
+    assert!(
+        s.extended
+            .iter()
+            .any(|e| e.keyword == security::REAUTHENTICATE && e.sets.contains(&4))
+    );
+}
+
+/// SEC-02 §2.7: field access `aucune` (only presumed `00`) is refused.
+#[test]
+fn sec02_no_field_access_refused() {
+    let file = blank();
+    let s = Security::load(&file).unwrap();
+    let mut new = s.clone();
+    let id = new.new_set("PX");
+    let set = new.sets.iter_mut().find(|s| s.id == id).unwrap();
+    set.tables.insert(
+        FND,
+        security::TableAccess {
+            access: security::RecordAccess {
+                fields: security::FIELDS_NONE,
+                ..security::RecordAccess::ALL
+            },
+            ..Default::default()
+        },
+    );
+    match security::save(&file, &admin_of(&s), &new) {
+        Err(security::SaveError::Rule(m)) => {
+            assert!(m.contains(security::UNSTORED_NO_FIELDS), "{m}")
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
+/// A set whose *Affichage* is « limité… » by a calculation round-trips:
+/// the right, the calculation, and the digests (`check` reports nothing).
+#[test]
+fn limited_view_round_trips() {
+    let file = blank();
+    let names = fmp12::calc::FileNames::load(&file).unwrap();
+    let to = names
+        .occurrences
+        .iter()
+        .find(|o| o.base_table == FND)
+        .unwrap()
+        .id;
+    let limit = security::limit("1 = 1", to, &names).unwrap();
+    let f = with_new_set("PL", |s| {
+        let mut ta = security::TableAccess {
+            access: security::RecordAccess {
+                view: security::Level::Limited,
+                ..security::RecordAccess::ALL
+            },
+            ..Default::default()
+        };
+        ta.limits[1] = Some(limit.clone());
+        s.tables.insert(FND, ta);
+    });
+    assert!(Security::check(&f).unwrap().is_empty());
+    let s = Security::load(&f).unwrap();
+    let pl = s.set(4).unwrap();
+    assert_eq!(pl.table(FND).view, security::Level::Limited);
+    assert_eq!(pl.limit(FND, 1), Some(&limit));
+    // Saved again unchanged (a rename elsewhere): still clean.
+    let mut again = s.clone();
+    again.accounts[1].description = "x".into();
+    let f2 = fmp12::File::from_bytes(security::save(&f, &admin_of(&s), &again).unwrap()).unwrap();
+    assert!(Security::check(&f2).unwrap().is_empty());
+    assert_eq!(
+        Security::load(&f2).unwrap().set(4).unwrap().limit(FND, 1),
+        Some(&limit)
+    );
+}
+
+/// SEC-02 S22: extended privilege `xtest` is `17/03/05/0C` (12, after
+/// `fmplugin` 11): `10` the keyword, `03` the description, `04` 16 bytes;
+/// the header's last id and count become 12.
+#[test]
+fn sec02_s22_new_extended_privilege() {
+    let file = blank();
+    let s = Security::load(&file).unwrap();
+    let mut new = s.clone();
+    let id = new.add_extended("xtest", "test extended privilege", Default::default());
+    assert_eq!(id, 0x0C);
+    let f = fmp12::File::from_bytes(security::save(&file, &admin_of(&s), &new).unwrap()).unwrap();
+    let own = items_at(&f, &[&[0x17], &[3], &[5], &[0x0C]]);
+    assert!(
+        own.iter()
+            .any(|i| i.starts_with(&[0x06, 0x04, 0x10]) && i.len() == 19),
+        "04 = 16 bytes"
+    );
+    let head = items_at(&f, &[&[0x17], &[3], &[1]]);
+    assert!(head.contains(&vec![0x02, 0x00, 0x01, 0x0C]), "{head:02X?}");
+    assert!(
+        head.contains(&vec![0x03, 0x04, 0, 0, 0, 0x0C]),
+        "{head:02X?}"
+    );
+    let s2 = Security::load(&f).unwrap();
+    let x = s2.extended.iter().find(|e| e.id == 0x0C).unwrap();
+    assert_eq!(
+        (x.keyword.as_str(), x.description.as_str()),
+        ("xtest", "test extended privilege")
+    );
+    assert!(Security::check(&f).unwrap().is_empty());
+    // Without a description, no key 03 (§2.7).
+    let mut new = s.clone();
+    new.add_extended("xtest2", "", Default::default());
+    let f = fmp12::File::from_bytes(security::save(&file, &admin_of(&s), &new).unwrap()).unwrap();
+    let own = items_at(&f, &[&[0x17], &[3], &[5], &[0x0C]]);
+    assert!(!own.iter().any(|i| i.get(1) == Some(&0x03)), "{own:02X?}");
+}
+
+/// SEC-01 v1.7 §2.2: unticking *Connexion via* removes key `10` of
+/// `17/01/01`; the next opening needs the login dialog.
+#[test]
+fn sec01_v17_log_in_using_off() {
+    let file = blank();
+    let s = Security::load(&file).unwrap();
+    assert!(!s.needs_login());
+    let mut new = s.clone();
+    new.auto_login = None;
+    let f = fmp12::File::from_bytes(security::save(&file, &admin_of(&s), &new).unwrap()).unwrap();
+    let head = items_at(&f, &[&[0x17], &[1], &[1]]);
+    assert!(!head.iter().any(|i| i.get(1) == Some(&0x10)), "{head:02X?}");
+    let s2 = Security::load(&f).unwrap();
+    assert_eq!(s2.auto_login, None);
+    assert!(s2.needs_login());
+    assert!(s2.login("Admin", "").is_ok());
+}

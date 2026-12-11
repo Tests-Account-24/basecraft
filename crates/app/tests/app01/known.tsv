@@ -4,7 +4,6 @@
 # works in other modes); extra: an item of BaseCraft's own.
 *	Fichier > Partage > Upload vers hôte...	grey	no sharing (needs a server)
 *	Fichier > Partage > Activer ODBC/JDBC...	grey	no sharing (needs a server)
-*	Fichier > Modifier mot de passe...	grey	no Change Password dialog yet
 *	Fichier > Configuration de l'impression...	grey	no Print Setup dialog yet
 browse	Fichier > Enregistrer /Envoyer en > Lien snapshot...	grey	no snapshot links
 layout	Fichier > Enregistrer /Envoyer en > Lien snapshot...	grey	no snapshot links
