@@ -40,7 +40,7 @@ fn new_chart_icon_button_and_object_triggers_read_back() {
     let list = vec![Script {
         id: 1,
         name: "Hello".into(),
-        options: 8,
+        options: 0,
         steps: vec![Step::new(id::BEEP)],
     }];
     let f =

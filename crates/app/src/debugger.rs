@@ -40,6 +40,8 @@ pub fn t(key: &'static str) -> &'static str {
         "Pause on error" => "Suspendre en cas d'erreur",
         "No error" => "Pas d'erreur",
         "Call Stack" => "Pile d'exécution",
+        "Current Step" => "Étape actuelle",
+        "Record is missing" => "Enregistrement manquant",
         "Last Error:" => "Dernière erreur :",
         "No script is paused." => "Aucun script en pause.",
         "Current" => "En cours",
@@ -66,10 +68,23 @@ pub struct Debugger {
     pub open: bool,
     /// Data Viewer: the "Current" tab is shown (else "Watch").
     pub current_tab: bool,
-    /// « Suspendre en cas d'erreur » (VIS-61).
-    ///
-    /// ponytail: shown and kept, not yet followed by the run.
+    /// « Suspendre en cas d'erreur » (VIS-61): copied to the run
+    /// (`script::Run::pause_on_error`).
     pub pause_on_error: bool,
+    /// The step selected in the list, for Set Next Step.
+    pub selected: Option<usize>,
+}
+
+/// « [code] message » of « Dernière erreur : » (SCR-02 v1.1 §2.6).
+///
+/// ponytail: only the messages the spec quotes; others show the code
+/// alone, until an error message table exists.
+pub fn error_text(code: u32) -> String {
+    match code {
+        0 => format!("[0] {}", t("No error")),
+        101 => format!("[101] {}", t("Record is missing")),
+        c => format!("[{c}]"),
+    }
 }
 
 impl App {
@@ -136,7 +151,16 @@ impl App {
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
-        let last_error = self.engine.as_ref().map_or(0, |e| e.last_error());
+        // Idle, the window shows « [0] Pas d'erreur » (SCR-02 v1.1 §2.6).
+        let last_error = match &self.engine {
+            Some(e) if paused => e.last_error(),
+            _ => 0,
+        };
+        if !paused {
+            self.debugger.selected = None;
+        }
+        let selected = self.debugger.selected;
+        let mut select = None;
         let mut go: Option<Option<Stepping>> = None;
         let mut toggle = None;
         let mut open = true;
@@ -176,13 +200,10 @@ impl App {
                 ];
                 for (i, (x, key, how)) in tools.into_iter().enumerate() {
                     let w = if i == 8 { 28.0 } else { 26.0 };
-                    let on = match i {
-                        0 | 8 => true,
-                        // ponytail: Set Next Step and the triggers toggle do
-                        // nothing yet.
-                        6 | 7 => false,
-                        _ => paused,
-                    };
+                    // Idle, only the triggers toggle and the Data Viewer
+                    // (SCR-02 v1.1 §2.6). ponytail: the toggle does nothing,
+                    // its effect is not specified (🔸).
+                    let on = matches!(i, 7 | 8) || paused;
                     let r = at(o, [x, 38.0, w, 26.0]);
                     let icon = |p: &egui::Painter, r: egui::Rect, ink: Color32| {
                         let ink = if i == 7 { rgb(0x378EF7) } else { ink };
@@ -220,7 +241,9 @@ impl App {
                     ui,
                     at(o, [471.0, 72.0, 16.0, 16.0]),
                     t("Authenticate Script"),
-                    false,
+                    // ponytail: enabled while paused, as FileMaker; does
+                    // nothing yet (accounts dialog not wired here).
+                    paused,
                     [rgb(0xFDFDFD), rgb(0xFEFEFE)],
                     |p, r, ink| {
                         let c = r.center();
@@ -252,6 +275,8 @@ impl App {
                     let current = level.is_some_and(|l| l.step == i);
                     if current {
                         p.rect_filled(row, 0.0, rgb(0xCBE8F6));
+                    } else if selected == Some(i) {
+                        p.rect_filled(row, 0.0, rgb(0xE5F3FB));
                     }
                     let gutter = at(o, [1.0, y, 47.0, 17.0]);
                     if let Some(l) = level {
@@ -280,6 +305,7 @@ impl App {
                             rgb(0x44DB5E),
                             Stroke::NONE,
                         ));
+                        crate::chrome::region(ui, a, t("Current Step"));
                     } else {
                         let n = (i + 1).to_string();
                         let f = mono(11.0);
@@ -316,7 +342,16 @@ impl App {
                     let w = 7.0 * crate::workspace::line_cells(s) as f32;
                     let r = at(o, [x, y, w, 17.0]);
                     p.galley(r.min + egui::vec2(7.0, 1.0), g, ink);
-                    wpf::region(ui, r, s);
+                    // A click selects the step, for Set Next Step.
+                    let resp = ui.interact(
+                        r,
+                        ui.scope_id().with(("bc_region", s)),
+                        egui::Sense::click(),
+                    );
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, s));
+                    if resp.clicked() {
+                        select = Some(i);
+                    }
                     crate::fonts::note(
                         ui.ctx(),
                         ui.scope_id().with(("bc_region", s)),
@@ -336,11 +371,7 @@ impl App {
                 );
                 let le = t("Last Error:");
                 wpf::text_in(ui, at(o, [174.0, 367.0, 87.0, 15.0]), le, le, INK);
-                let err = if last_error == 0 {
-                    format!("[0] {}", t("No error"))
-                } else {
-                    format!("[{last_error}]")
-                };
+                let err = error_text(last_error);
                 let r = at(o, [264.0, 368.0, 224.0, 20.0]);
                 wpf::text_in(ui, r, &err, &err, INK);
                 // The pane splitter and the call stack.
@@ -384,8 +415,19 @@ impl App {
             },
         );
         self.debugger.pause_on_error = pause_on_error;
+        if let Some(a) = self.active.as_mut() {
+            a.run.pause_on_error = pause_on_error;
+        }
+        if select.is_some() {
+            self.debugger.selected = select;
+        }
         match extra {
             Some(0) => self.open_workspace(),
+            Some(6) => {
+                if let (Some(a), Some(i)) = (self.active.as_mut(), self.debugger.selected.take()) {
+                    a.run.set_next_step(i);
+                }
+            }
             Some(8) => self.data_viewer = true,
             _ => {}
         }

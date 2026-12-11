@@ -747,6 +747,21 @@ pub fn save_scripts(file: &File, scripts: &[Script]) -> Result<Vec<u8>, Error> {
                 if o.name != s.name {
                     rename(&mut entries, &mut add, s);
                 }
+                // « Include in the Scripts menu » changed: `F0` of the
+                // entry and of its catalog copy, absent when 0 (SCR-01
+                // §2.1).
+                if o.options != s.options {
+                    let (sp, cp) = ([17, 5, s.id], [17, 1, 7, s.id]);
+                    entries.retain(|e| {
+                        let at = ipath(e).is_some_and(|p| p == sp || p == cp);
+                        !(at && entry_kv(e).is_some_and(|(k, _)| k == 240))
+                    });
+                    if s.options != 0 {
+                        for p in [&sp[..], &cp[..]] {
+                            add.push(kv_entry(p, 240, s.options.to_be_bytes().to_vec()));
+                        }
+                    }
+                }
                 if o.steps != s.steps {
                     entries.retain(|e| {
                         let Some(p) = ipath(e) else { return true };
@@ -762,10 +777,14 @@ pub fn save_scripts(file: &File, scripts: &[Script]) -> Result<Vec<u8>, Error> {
                 let sp = [17, 5, s.id];
                 add.push(marker(&sp));
                 add.extend(value_entries(&spelled(&sp), 16, &s.name));
-                add.push(kv_entry(&sp, 19, vec![0; 4]));
+                // Key `13`: scripts only, not folders, folder ends and
+                // separators (SCR-01 §2.1).
+                if !s.is_folder() && !s.is_separator() {
+                    add.push(kv_entry(&sp, 19, vec![0; 4]));
+                }
                 add.push(kv_entry(&sp, 216, fresh_uuid(s.id as u64)));
                 add.push(kv_entry(&sp, 252, vec![1, 1]));
-                if s.options != 8 {
+                if s.options != 0 {
                     add.push(kv_entry(&sp, 240, s.options.to_be_bytes().to_vec()));
                 }
                 for (k, v) in &meta {
@@ -775,7 +794,7 @@ pub fn save_scripts(file: &File, scripts: &[Script]) -> Result<Vec<u8>, Error> {
                 let cp = [17, 1, 7, s.id];
                 add.push(marker(&cp));
                 add.extend(value_entries(&spelled(&cp), 16, &s.name));
-                if s.options != 8 {
+                if s.options != 0 {
                     add.push(kv_entry(&cp, 240, s.options.to_be_bytes().to_vec()));
                 }
                 let k = fmstore::tables::collation_key(&s.name).0;

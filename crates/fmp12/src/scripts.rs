@@ -658,17 +658,29 @@ pub(crate) fn step_number(r: &[u8]) -> Option<u32> {
 pub struct Script {
     pub id: u32,
     pub name: String,
-    /// Raw value of key 240 (XML `<Options>` text: 2 = separator, 8 = script, 9 = folder…).
+    /// Key 240 (`F0`, SCR-01 §2.1), 0 when absent: `1` a folder, `2` a
+    /// folder end `--`, `8` a script left out of the Scripts menu
+    /// ([`Script::HIDDEN`]). A script or a separator `-` has none.
     pub options: u64,
     pub steps: Vec<Step>,
 }
 
 impl Script {
+    /// `F0` bit: not shown in the Scripts menu (SCR-01 §2.1).
+    pub const HIDDEN: u64 = 8;
+
     pub fn is_folder(&self) -> bool {
         self.options & 1 != 0
     }
+    /// A separator `-` or a folder end `--` (SCR-01 §2.2): neither a
+    /// script nor a folder.
     pub fn is_separator(&self) -> bool {
-        self.options == 2
+        self.options & 2 != 0
+            || (self.options & 1 == 0 && self.name == "-" && self.steps.is_empty())
+    }
+    /// « Include in the Scripts menu »: `F0` without [`Script::HIDDEN`].
+    pub fn in_menu(&self) -> bool {
+        self.options & Self::HIDDEN == 0
     }
 }
 

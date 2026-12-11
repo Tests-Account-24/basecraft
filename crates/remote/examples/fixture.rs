@@ -48,7 +48,7 @@ fn main() {
     list.push(Script {
         id: list.iter().map(|s| s.id).max().unwrap_or(0) + 1,
         name: "Echo".into(),
-        options: 8,
+        options: 0,
         steps: vec![exit],
     });
     std::fs::write(&a[2], fmp12::scripts_save::save_scripts(&f, &list).unwrap()).unwrap();

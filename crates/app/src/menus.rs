@@ -1996,7 +1996,7 @@ impl App {
             .engine
             .iter()
             .flat_map(|e| e.scripts.iter())
-            .filter(|s| !s.is_folder() && !s.steps.is_empty())
+            .filter(|s| !s.is_folder() && !s.steps.is_empty() && s.in_menu())
             .filter(|s| {
                 self.doc
                     .as_ref()
