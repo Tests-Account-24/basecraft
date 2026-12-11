@@ -192,11 +192,8 @@ impl App {
                     (51.0, "Run", Some(Some(Stepping::Run))),
                     (91.0, "Halt Script", Some(None)),
                     (131.0, "Step", Some(Some(Stepping::Over))),
-                    // ponytail: Step Into and Step Out step over, as their
-                    // behaviour with sub-scripts is not specified (SCR-02
-                    // v1.1 §2.6 🔸); `Stepping::Into` / `Out` once it is.
-                    (171.0, "Step Into", Some(Some(Stepping::Over))),
-                    (211.0, "Step Out", Some(Some(Stepping::Over))),
+                    (171.0, "Step Into", Some(Some(Stepping::Into))),
+                    (211.0, "Step Out", Some(Some(Stepping::Out))),
                     (251.0, "Set Next Step", None),
                     (415.0, "Enable Script Triggers", None),
                     (453.0, "Open Data Viewer", None),
