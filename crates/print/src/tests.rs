@@ -653,7 +653,16 @@ fn line_across_the_cut_moves_whole() {
     }
     // Page 1's piece: clipped at the page's limit (60), lines from the
     // raised cut (52.5) on left out.
-    let (out, _, _) = drawn(&db, &Charts::new(), 1, &[0, 1], &[], &paper).unwrap();
+    let (out, _, _) = drawn(
+        &db,
+        &Charts::new(),
+        1,
+        &[0, 1],
+        &[],
+        &paper,
+        &PrintOptions::default(),
+    )
+    .unwrap();
     let g1 = out.pages[0]
         .groups
         .iter()
@@ -696,7 +705,16 @@ fn cut_box_open_at_the_cut() {
         .insert((0, String::new()), [((SELF, NORMAL), own)].into());
     db.themes = vec![theme];
     let paper = Paper::letter();
-    let (out, _, _) = drawn(&db, &Charts::new(), 1, &[0, 1], &[], &paper).unwrap();
+    let (out, _, _) = drawn(
+        &db,
+        &Charts::new(),
+        1,
+        &[0, 1],
+        &[],
+        &paper,
+        &PrintOptions::default(),
+    )
+    .unwrap();
     let ml = paper.margins[3];
     // The cut band's group on page `i`: its height, the text's fill and
     // its horizontal borders' y, in the group's coordinates.
@@ -866,7 +884,16 @@ fn charts_in_pdf() {
     // PRN-01 v1.7 (PR16): a chart crossing the cut is drawn on both pages,
     // clipped, at the same place and scale: its shapes on page 2 are those
     // of page 1 moved up by the cut.
-    let (out, _, _) = drawn(&db, &charts, layout.id, &found, &[], &paper).unwrap();
+    let (out, _, _) = drawn(
+        &db,
+        &charts,
+        layout.id,
+        &found,
+        &[],
+        &paper,
+        &PrintOptions::default(),
+    )
+    .unwrap();
     let cut_group = |i: usize| {
         out.pages[i]
             .groups
@@ -1023,4 +1050,80 @@ fn prn01_breaks_titles_hiding_sliding() {
     let (bytes, _) = pdf(&db, &Charts::new(), 1, &[0], &[], &Paper::letter(), None).unwrap();
     assert!(has(&bytes, "(Ada) Tj"));
     assert!(!has(&bytes, "(Grand) Tj"));
+}
+
+/// PRN-01 v1.9 §2.8: « Numéroter les pages à partir de : 5 » numbers the
+/// first page 5 (`{{PageNumber}}`); the page count is unchanged.
+#[test]
+fn first_page_number() {
+    let db = db(&PEOPLE);
+    let found = sorted(&db);
+    let sort = [(CITY, Order::Ascending)];
+    let paper = Paper::letter();
+    let five = PrintOptions {
+        first_page: 5,
+        ..Default::default()
+    };
+    let (bytes, n) = pdf_from(&db, &Charts::new(), 1, &found, &sort, &paper, None, &five).unwrap();
+    assert_eq!((n, page_count(&bytes)), (1, 1));
+    let pages = page_views(&bytes);
+    assert!(pages[0].contains("(Page 5 of 1) Tj"), "{}", pages[0]);
+    // The default stays 1.
+    let (bytes, _) = pdf(&db, &Charts::new(), 1, &found, &sort, &paper, None).unwrap();
+    assert!(page_views(&bytes)[0].contains("(Page 1 of 1) Tj"));
+}
+
+/// PRN-02 v1.2 F22: numbering from 5 keeps the page count (the cut
+/// layout's two records on two pages).
+#[test]
+fn first_page_number_keeps_pages() {
+    let db = cut_db();
+    let five = PrintOptions {
+        first_page: 5,
+        ..Default::default()
+    };
+    let paper = Paper::letter();
+    let (_, n) = pdf_from(&db, &Charts::new(), 1, &[0, 1], &[], &paper, None, &five).unwrap();
+    assert_eq!(n, 2);
+}
+
+/// PRN-02 v1.2 §2.1a, F20: one blank record on one page, every field
+/// empty; *formatées* draws the fields as on the layout (no box here),
+/// *avec des cases* a white box with a thin dark border, *soulignées*
+/// only a line under each field; the placeholder choice as formatted.
+#[test]
+fn blank_record_appearances() {
+    let mut db = db(&[]);
+    let r = db.tables[0].new_record();
+    let paper = Paper::letter();
+    let look = |a: Appearance| {
+        let o = PrintOptions {
+            appearance: a,
+            ..Default::default()
+        };
+        let (out, _, n) = drawn(&db, &Charts::new(), 1, &[r], &[], &paper, &o).unwrap();
+        assert_eq!(n, 1, "{a:?}");
+        let shapes: Vec<&Shape> = out.pages[0].groups.iter().flat_map(|g| &g.shapes).collect();
+        let wide = |s: &Shape| (s.bounds().right - s.bounds().left - 120.0).abs() < 1e-6;
+        let boxes = shapes
+            .iter()
+            .filter(|s| wide(s))
+            .filter(|s| matches!(s, Shape::Path { fill: Some(c), .. } | Shape::Fill { rgb: c, .. } if *c == [1.0; 3]))
+            .count();
+        let lines = shapes
+            .iter()
+            .filter(|s| wide(s) && s.bounds().top == s.bounds().bottom)
+            .count();
+        let (bytes, _) = pdf_from(&db, &Charts::new(), 1, &[r], &[], &paper, None, &o).unwrap();
+        // The labels print; the fields are empty.
+        assert!(has(&bytes, "(People \\(report\\)) Tj"), "{a:?}");
+        (boxes, lines)
+    };
+    let (b, l) = look(Appearance::AsFormatted);
+    assert_eq!((b, l), (0, 0));
+    assert_eq!(look(Appearance::Placeholder), (b, l));
+    let (b, _) = look(Appearance::Boxes);
+    assert!(b > 0, "boxes");
+    let (b, l) = look(Appearance::Underlines);
+    assert!(b == 0 && l > 0, "underlines {b} {l}");
 }

@@ -109,6 +109,26 @@ impl Flags {
     }
 }
 
+/// Where the thumbnails byte is in [`FileOptions::fixed2`].
+const THUMBNAILS_AT: usize = 5;
+
+/// REC-08 v1.6 §2.7: « Générer et stocker les miniatures des images » and
+/// « Stockage permanent » (else temporary). The default is a new file's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Thumbnails {
+    pub generate: bool,
+    pub permanent: bool,
+}
+
+impl Default for Thumbnails {
+    fn default() -> Self {
+        Self {
+            generate: true,
+            permanent: false,
+        }
+    }
+}
+
 /// Key `02 18` decoded (§2.1). References are script ids, except
 /// [`FileOptions::open_layout`] (a layout id).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,6 +239,24 @@ impl FileOptions {
             on_window_transaction: if r.is_empty() { None } else { read_ref(r)? },
             transaction_field: if r.is_empty() { vec![0] } else { r.to_vec() },
         })
+    }
+
+    /// REC-08 v1.6 §2.7: *Gérer les conteneurs* › *Miniatures*, the 10-byte
+    /// group's 6th byte (byte 16 of the value when the open layout is
+    /// set): `01` generate, temporary (default); `03` generate, permanent;
+    /// `00` none.
+    pub fn thumbnails(&self) -> Thumbnails {
+        let b = self.fixed2[THUMBNAILS_AT];
+        Thumbnails {
+            generate: b & 0x01 != 0,
+            permanent: b & 0x02 != 0,
+        }
+    }
+
+    /// Sets [`Self::thumbnails`]; the byte's other bits are kept.
+    pub fn set_thumbnails(&mut self, t: Thumbnails) {
+        let b = &mut self.fixed2[THUMBNAILS_AT];
+        *b = (*b & !0x03) | u8::from(t.generate) | if t.permanent { 0x02 } else { 0 };
     }
 
     pub fn encode(&self) -> Vec<u8> {

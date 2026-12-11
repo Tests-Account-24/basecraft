@@ -900,3 +900,65 @@ fn rec08_sch02_sch06_vectors() {
     sch06(&mut t);
     t.report("REC-08 / SCH-02 §2.8 / SCH-06 v1.1");
 }
+
+/// REC-08 v1.6 B20–B22: *Gérer les conteneurs* › *Miniatures* in byte 16
+/// of key `02 18` (with an open layout set, as in the analyst's files):
+/// `01` by default, `00` off, `03` on and permanent; each written and read
+/// back. The base folder of *Modifier le répertoire de base* written to
+/// catalogue 38, made when absent (B10's form) and removed by *Supprimer*.
+#[test]
+fn rec08_v16_manage_containers() {
+    use fmstore::file_options::{FileOptions, Thumbnails, read_file_options, write_file_options};
+    let mut file = ok(build_items(Header::new(0x1000), &[], Layout::default()));
+    let mut o = FileOptions {
+        open_layout: Some(1),
+        ..FileOptions::default()
+    };
+    // B20: the defaults.
+    assert_eq!(o.thumbnails(), Thumbnails::default());
+    assert_eq!(o.encode()[16], 0x01, "B20");
+    let cases = [
+        ("B21", false, false, 0x00),
+        ("B22", true, true, 0x03),
+        ("B20", true, false, 0x01),
+    ];
+    for (id, generate, permanent, byte) in cases {
+        let t = Thumbnails {
+            generate,
+            permanent,
+        };
+        o.set_thumbnails(t);
+        assert_eq!(o.encode()[16], byte, "{id}");
+        ok(write_file_options(&mut file, &o, Layout::default()));
+        let back = ok(read_file_options(&file)).unwrap();
+        assert_eq!((back.thumbnails(), back.encode()), (t, o.encode()), "{id}");
+    }
+    // Base folder: none, made, edited, removed.
+    assert_eq!(ok(containers::base_folder(&file)), "");
+    for path in ["fnd/", "xyz/"] {
+        ok(containers::set_base_folder(
+            &mut file,
+            Some(path),
+            Layout::default(),
+        ));
+        assert_eq!(ok(containers::base_folder(&file)), path);
+    }
+    ok(containers::set_base_folder(
+        &mut file,
+        None,
+        Layout::default(),
+    ));
+    assert_eq!(ok(containers::base_folder(&file)), "");
+    // An existing one-byte entry (the analyst's form) is edited in place.
+    let mut file = ok(build_items(
+        Header::new(0x1000),
+        &base_folder_items("fnd/"),
+        Layout::default(),
+    ));
+    ok(containers::set_base_folder(
+        &mut file,
+        Some("abc/"),
+        Layout::default(),
+    ));
+    assert_eq!(ok(containers::base_folder(&file)), "abc/");
+}
