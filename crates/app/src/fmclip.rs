@@ -490,8 +490,8 @@ pub(crate) mod tests {
     /// LAY-02 v1.13 §2.11, v1.15 §2.11.1: a field's *Données* options
     /// copied as `<Object>` › `Bounds`, `FieldObj` (seven attributes;
     /// `Name`, `ExtendedAttributes`, `Styles`, `PlaceholderText`, `DDRInfo`),
-    /// then pasted back: the same options, except Quick Find (FND-07: a
-    /// pasted field is searched).
+    /// then pasted back: the same options, Quick Find off included (X40:
+    /// paste keeps all of 8.1).
     #[test]
     fn layout_field_options() {
         use fmp12::layouts::field_flags as ff;
@@ -547,7 +547,8 @@ pub(crate) mod tests {
             .iter()
             .find(|o| !before.contains(&o.id))
             .unwrap();
-        assert_eq!(n.field_flags, flags & !ff::NO_QUICK_FIND);
+        assert_eq!(n.field_flags, flags);
+        assert_ne!(n.field_flags & ff::NO_QUICK_FIND, 0);
         assert_eq!((n.input_method, n.keyboard), (Some(131), Some(5)));
         assert_eq!(n.placeholder.as_deref(), Some(&ph[..]));
         let st = fmp12::theme::ObjectStyle::parse(&n.style_raw);
@@ -732,6 +733,52 @@ pub(crate) mod tests {
             .find(|o| !before.contains(&o.id))
             .unwrap();
         assert_eq!(fmp12::theme::ObjectStyle::parse(&n.style_raw).local, want);
+    }
+
+    /// LAY-04 v1.2 §2.6 with LAY-02 v1.15 §2.11.1: a field with a normal
+    /// and a hover override is copied with `LocalCSS` first in `FieldObj` ›
+    /// `Styles` (`FullCSS` empty) and pasted back with the same blocks; a
+    /// field without overrides has no `LocalCSS`.
+    #[test]
+    fn layout_field_local_css_in_styles() {
+        use fmstore::layouts::{PROP_FILL, PROP_TEXT_COLOR, Prop};
+        let _one = ONE.lock();
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        let mut st = fmstore::themes::ObjectStyle::default_for(fmstore::themes::CLASS_FIELD);
+        let red = Prop::Color([1.0, 0.0, 0.0, 1.0]);
+        let blue = Prop::Color([0.0, 0.0, 1.0, 1.0]);
+        st.local.insert(PROP_FILL, blue);
+        st.states
+            .entry((3, 2))
+            .or_default()
+            .insert(PROP_TEXT_COLOR, red);
+        let o = ds.layout.objects.iter_mut().find(|o| o.id == 100).unwrap();
+        o.style_raw = st.encode().encode();
+        let want = fmp12::theme::ObjectStyle::parse(&o.style_raw).local;
+        ds.select([100]);
+        copy_layout(&ds, d, None);
+        let xml = snippet(None).unwrap();
+        let at = |tag: &str| xml.find(tag).unwrap_or_else(|| panic!("{tag}: {xml}"));
+        assert!(at("<Styles>") < at("<LocalCSS ") && at("<LocalCSS ") < at("<FullCSS"));
+        assert!(xml.contains("self:hover .text"), "{xml}");
+        let full = &xml[at("<FullCSS")..at("</FullCSS>")];
+        assert!(!full.contains("self"), "FullCSS empty: {xml}");
+        let before: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+        assert_eq!(paste_layout(&mut ds, d, &xml), 1);
+        let n = ds
+            .layout
+            .objects
+            .iter()
+            .find(|o| !before.contains(&o.id))
+            .unwrap();
+        assert_eq!(fmp12::theme::ObjectStyle::parse(&n.style_raw).local, want);
+        // Without overrides: exactly the v1.15 form.
+        ds.select([101]);
+        copy_layout(&ds, d, None);
+        let xml = snippet(None).unwrap();
+        assert!(!xml.contains("LocalCSS"), "{xml}");
     }
 
     /// IO-08 on Windows' real clipboard: a `Mac-XMSC` payload written

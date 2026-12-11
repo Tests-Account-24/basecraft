@@ -1623,11 +1623,12 @@ impl Paster<'_> {
             obj.record
                 .set(5, layouts::Value::Bytes(s.encode().encode()));
         }
-        // v1.15 §2.11.1: a field's styles are `FieldObj` › `Styles` › `FullCSS`.
+        // LAY-02 v1.15 §2.11.1: a field's `LocalCSS` is in `FieldObj` ›
+        // `Styles` (LAY-04 v1.2 §2.6; `FullCSS` is not read).
         let css = kid(o, "LocalCSS").or_else(|| {
             kid(o, "FieldObj")
                 .and_then(|f| kid(f, "Styles"))
-                .and_then(|s| kid(s, "FullCSS"))
+                .and_then(|s| kid(s, "LocalCSS"))
         });
         if let Some(css) = css.map(Element::text).filter(|c| !c.trim().is_empty()) {
             let mut s = ObjectStyle::of(&obj.record)
@@ -1693,8 +1694,9 @@ impl Paster<'_> {
         Ok(())
     }
 
-    /// LAY-02 v1.13 §2.11, v1.15 §2.11.1: `FieldObj`'s `flags` (8.1;
-    /// FND-07: a pasted field is always in Quick Find), `inputMode` (8.4)
+    /// LAY-02 v1.13 §2.11, v1.15 §2.11.1: `FieldObj`'s `flags` (8.1, kept
+    /// whole, Quick Find bit included: X40 over FND-07's older rule that a
+    /// pasted field is always in Quick Find), `inputMode` (8.4)
     /// and `keyboardType` (8.7), 32, 0 and 1 when absent (X42); the scroll
     /// bar's style 68 on an edit box only (X43); `PlaceholderText` (`06`),
     /// which alone gives the bits `0x20000` and `0x10000` (X41).
@@ -1713,8 +1715,7 @@ impl Paster<'_> {
         }
         let flags = fo
             .and_then(|e| num::<u64>(e, "flags"))
-            .unwrap_or(layouts::FO_DEFAULT)
-            & !layouts::FO_NO_QUICK_FIND;
+            .unwrap_or(layouts::FO_DEFAULT);
         let find = ph
             .filter(|_| obj.placeholder.is_some())
             .map(|p| p.attr("findMode") != Some("False"));

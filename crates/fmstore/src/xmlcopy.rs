@@ -1581,8 +1581,9 @@ impl Ctx<'_> {
     /// `DDRInfo` › `Field`); v1.17 §2.11.2: with a value list, `ValueList`
     /// (its name) after `ExtendedAttributes` and `ValueList name id` in
     /// `DDRInfo`. Not given by the spec, so written empty or 0:
-    /// `ExtendedAttributes`, `ThemeName`, `pictFormat`; `FullCSS` holds the
-    /// object's own rules (as `LocalCSS`).
+    /// `ExtendedAttributes`, `FullCSS`, `ThemeName`, `pictFormat`. LAY-04
+    /// v1.2 §2.6: a field with overrides has its `LocalCSS` first in
+    /// `Styles` (v1.15's list was seen without overrides).
     fn field_object(&self, x: &mut X, o: &Object) {
         let Some(f) = &o.field else { return };
         bounds(x, o);
@@ -1627,10 +1628,16 @@ impl Ctx<'_> {
                 }
                 let css = crate::themes::object_style(o)
                     .filter(|s| s.has_local())
-                    .map(|s| local_css(&s, &self.fonts))
-                    .unwrap_or_default();
+                    .map(|s| local_css(&s, &self.fonts));
                 x.el("Styles", &[], |x| {
-                    x.cdata("FullCSS", &[], &css);
+                    if let Some(css) = &css {
+                        x.cdata(
+                            "LocalCSS",
+                            at!["type" => "ObjectCustomStyle", "name" => "", "displayName" => ""],
+                            css,
+                        );
+                    }
+                    x.cdata("FullCSS", &[], "");
                     x.text("ThemeName", &[], "");
                 });
                 if let Some(c) = &o.placeholder {
