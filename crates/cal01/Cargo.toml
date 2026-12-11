@@ -11,6 +11,8 @@ cal02 = { path = "../cal02" }
 cal15 = { path = "../cal15" }
 fmcollate = { path = "../collate" }
 fmlocale = { path = "../locale" }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp"] }
+rqrr = { version = "0.11.0", default-features = false }
 
 [lints]
 workspace = true

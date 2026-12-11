@@ -169,6 +169,197 @@ fn png(rest: &str) -> String {
     format!("Let ( png = Base64Decode ( \"{PNG}\" ; \"p.png\" ) ; {rest} )")
 }
 
+// ---- QR fixtures (CAL-19 v1.3 §2.9) ------------------------------------
+// A minimal QR encoder: version 2 (25 × 25), level L, byte mode, mask 0,
+// enough for up to 32 bytes.
+
+fn gf_mul(x: u8, y: u8) -> u8 {
+    let mut z: u16 = 0;
+    for i in (0..8).rev() {
+        z = (z << 1) ^ ((z >> 7) * 0x11D);
+        z ^= u16::from((y >> i) & 1) * u16::from(x);
+    }
+    z as u8
+}
+
+/// The 10 Reed-Solomon codewords of `data`.
+fn rs_ecc(data: &[u8]) -> Vec<u8> {
+    let mut div = vec![0u8; 9];
+    div.push(1);
+    let mut root = 1u8;
+    for _ in 0..10 {
+        for j in 0..10 {
+            div[j] = gf_mul(div[j], root);
+            if j + 1 < 10 {
+                div[j] ^= div[j + 1];
+            }
+        }
+        root = gf_mul(root, 2);
+    }
+    let mut r = vec![0u8; 10];
+    for &b in data {
+        let f = b ^ r.remove(0);
+        r.push(0);
+        for (x, d) in r.iter_mut().zip(&div) {
+            *x ^= gf_mul(*d, f);
+        }
+    }
+    r
+}
+
+/// The modules of a version 2-L QR code holding `text` (true = dark).
+fn qr_modules(text: &str) -> Vec<Vec<bool>> {
+    const N: usize = 25;
+    let mut bits: Vec<bool> = Vec::new();
+    let put = |v: usize, n: usize, bits: &mut Vec<bool>| {
+        bits.extend((0..n).rev().map(|i| (v >> i) & 1 == 1));
+    };
+    put(4, 4, &mut bits);
+    put(text.len(), 8, &mut bits);
+    for b in text.bytes() {
+        put(b.into(), 8, &mut bits);
+    }
+    assert!(bits.len() <= 34 * 8);
+    let term = (34 * 8 - bits.len()).min(4);
+    put(0, term, &mut bits);
+    while !bits.len().is_multiple_of(8) {
+        bits.push(false);
+    }
+    let mut data: Vec<u8> = bits
+        .chunks(8)
+        .map(|c| c.iter().fold(0u8, |a, &b| (a << 1) | u8::from(b)))
+        .collect();
+    for pad in [0xEC, 0x11].into_iter().cycle() {
+        if data.len() == 34 {
+            break;
+        }
+        data.push(pad);
+    }
+    data.extend(rs_ecc(&data));
+
+    let mut m = vec![vec![false; N]; N];
+    let mut func = vec![vec![false; N]; N];
+    let mut set = |x: usize, y: usize, dark: bool, m: &mut Vec<Vec<bool>>| {
+        m[y][x] = dark;
+        func[y][x] = true;
+    };
+    for i in 0..N {
+        set(6, i, i.is_multiple_of(2), &mut m);
+        set(i, 6, i.is_multiple_of(2), &mut m);
+    }
+    for (cx, cy) in [(3i32, 3i32), (N as i32 - 4, 3), (3, N as i32 - 4)] {
+        for dy in -4..=4i32 {
+            for dx in -4..=4i32 {
+                let (x, y) = (cx + dx, cy + dy);
+                if (0..N as i32).contains(&x) && (0..N as i32).contains(&y) {
+                    let d = dx.abs().max(dy.abs());
+                    set(x as usize, y as usize, d != 2 && d != 4, &mut m);
+                }
+            }
+        }
+    }
+    for dy in -2..=2i32 {
+        for dx in -2..=2i32 {
+            let d = dx.abs().max(dy.abs());
+            set((18 + dx) as usize, (18 + dy) as usize, d != 1, &mut m);
+        }
+    }
+    // Format: level L (01), mask 0.
+    let fmt: u32 = 1 << 3;
+    let mut rem = fmt;
+    for _ in 0..10 {
+        rem = (rem << 1) ^ ((rem >> 9) * 0x537);
+    }
+    let f = ((fmt << 10) | rem) ^ 0x5412;
+    let fb = |i: usize| (f >> i) & 1 == 1;
+    for i in 0..=5 {
+        set(8, i, fb(i), &mut m);
+    }
+    set(8, 7, fb(6), &mut m);
+    set(8, 8, fb(7), &mut m);
+    set(7, 8, fb(8), &mut m);
+    for i in 9..15 {
+        set(14 - i, 8, fb(i), &mut m);
+    }
+    for i in 0..8 {
+        set(N - 1 - i, 8, fb(i), &mut m);
+    }
+    for i in 8..15 {
+        set(8, N - 15 + i, fb(i), &mut m);
+    }
+    set(8, N - 8, true, &mut m);
+
+    let mut i = 0;
+    let mut right = N - 1;
+    loop {
+        if right == 6 {
+            right = 5;
+        }
+        for vert in 0..N {
+            for j in 0..2 {
+                let x = right - j;
+                let y = if (right + 1) & 2 == 0 {
+                    N - 1 - vert
+                } else {
+                    vert
+                };
+                if !func[y][x] {
+                    let bit = i < data.len() * 8 && (data[i >> 3] >> (7 - (i & 7))) & 1 == 1;
+                    m[y][x] = bit ^ (x + y).is_multiple_of(2);
+                    i += 1;
+                }
+            }
+        }
+        if right < 2 {
+            break;
+        }
+        right -= 2;
+    }
+    m
+}
+
+/// A PNG with the QR codes of `texts` side by side (4 px per module, a
+/// 4-module quiet zone); none gives a white image with a black rectangle.
+fn qr_png(texts: &[&str]) -> Vec<u8> {
+    const S: u32 = 4;
+    const CELL: u32 = 33;
+    let w = CELL * S * texts.len().max(1) as u32;
+    let mut img = image::GrayImage::from_pixel(w, CELL * S, image::Luma([255]));
+    for (k, t) in texts.iter().enumerate() {
+        for (y, row) in qr_modules(t).iter().enumerate() {
+            for (x, &dark) in row.iter().enumerate() {
+                if dark {
+                    for py in 0..S {
+                        for px in 0..S {
+                            let gx = (k as u32 * CELL + 4 + x as u32) * S + px;
+                            let gy = (4 + y as u32) * S + py;
+                            img.put_pixel(gx, gy, image::Luma([0]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if texts.is_empty() {
+        for y in 30..90 {
+            for x in 20..110 {
+                img.put_pixel(x, y, image::Luma([0]));
+            }
+        }
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png)
+        .unwrap_or_else(|e| panic!("png: {e}"));
+    out.into_inner()
+}
+
+/// `ReadQRCode` on [`qr_png`] made by `HexDecode`, as the spec built its
+/// images from bytes.
+fn qr_expr(texts: &[&str]) -> String {
+    let hex: String = qr_png(texts).iter().map(|b| format!("{b:02X}")).collect();
+    format!("Let ( q = HexDecode ( \"{hex}\" ; \"q.png\" ) ; ReadQRCode ( q ) )")
+}
+
 fn vectors() -> Vec<(&'static str, String, String)> {
     let s = String::from;
     let ids = || (1..=33).chain(52..=68).map(|i| i.to_string());
@@ -378,7 +569,23 @@ fn vectors() -> Vec<(&'static str, String, String)> {
         ),
         ("S41", png("VerifyContainer ( png )"), s("?#0")),
         ("S42", png("GetLiveText ( png )"), s("?#3")),
-        ("S43", png("ReadQRCode ( png )"), s("?#3")),
+        // v1.3 §2.9: the 1 × 1 PNG holds no code.
+        ("S43", png("ReadQRCode ( png )"), s("?#8")),
+        (
+            "Q01",
+            qr_expr(&["BaseCraft QR test 123"]),
+            s("BaseCraft QR test 123#0"),
+        ),
+        (
+            "Q02",
+            qr_expr(&["BaseCraft QR test 123", "second code 456"]),
+            s("BaseCraft QR test 123#0"),
+        ),
+        ("Q03", qr_expr(&[]), s("?#8")),
+        // The right code of Q02 is readable on its own.
+        ("Q06", qr_expr(&["second code 456"]), s("second code 456#0")),
+        ("Q04", s("ReadQRCode ( \"\" )"), s("?#0")),
+        ("Q05", s("ReadQRCode ( \"abc\" )"), s("?#413")),
         ("S44", s("CryptEncrypt ( \"a\" ; \"k\" )"), s("refused")),
         // ---------------------------------------------------- CAL-21 §3
         (

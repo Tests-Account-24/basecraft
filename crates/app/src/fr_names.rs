@@ -279,7 +279,7 @@ pub const FUNCTIONS: &[(&str, &str)] = &[
         "HexDecode ( donnée {; nomDeFichierAvecExtension } )",
     ),
     ("HexEncode", "HexEncode ( donnée )"),
-    ("ReadQRCode", "LireCodeQR ( container )"),
+    ("ReadQRCode", "LireCodeQR ( conteneur )"),
     ("TextDecode", "TextDecode ( conteneur ; encodage )"),
     (
         "TextEncode",

@@ -172,7 +172,7 @@ pub trait Context {
 
     /// Functions that need the platform, the window or a service: Location,
     /// LocationValues, GetSensor, RangeBeacons, Furigana, GetLiveText,
-    /// GetLiveTextAsJSON, ReadQRCode, GetTextFromPDF, GetThumbnail,
+    /// GetLiveTextAsJSON, GetTextFromPDF, GetThumbnail,
     /// GetAVPlayerAttribute, GetAddonInfo, GetPersistentData,
     /// ListPersistentDataIDs, GetLayoutObjectAttribute,
     /// GetLayoutObjectOwnerInfo, GetEmbedding, GetTokenCount, ComputeModel,
