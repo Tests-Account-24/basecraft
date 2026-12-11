@@ -631,3 +631,76 @@ fn stored_calculation_follows_an_edit_through_save() {
     assert_eq!(db.tables[0].records[0].values[&up], "bob");
     assert_eq!(db.value(t, 0, bang).to_text(), "bob!");
 }
+
+/// SCH-04 v1.7 §2.9, U05 / U06: a file whose field-use tree `03/11/01/0E`
+/// is missing, or only its table's node, opens and recalculates: BaseCraft
+/// computes dependencies from the formulas. A node that is present but
+/// wrong (U08's case) is not read either.
+#[test]
+fn missing_field_use_tree_opens_and_recalculates() {
+    use fmp12::write::{Entry, Item};
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Notes").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let name = db
+        .add_field(&mut file, t, &FieldSpec::new("Name", DataType::Text))
+        .unwrap();
+    let up = FieldSpec::calculated("Up", DataType::Text, "Upper ( Name )");
+    let up = db.add_field(&mut file, t, &up).unwrap();
+    let bang = FieldSpec::calculated("Bang", DataType::Text, "Up & \"!\"");
+    let bang = db.add_field(&mut file, t, &bang).unwrap();
+    let r = db.new_record(t).unwrap();
+    db.set_values(t, r, &[(name, "ada".into())]);
+    let saved = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    // A wrong node for the table, as a stale writer would leave it.
+    let uses: Vec<Vec<u8>> = vec![vec![3], vec![0x11], vec![1], vec![0x0E]];
+    let node = [
+        uses.clone(),
+        vec![(t as u16 - 128 + 0x8000).to_be_bytes().to_vec()],
+    ]
+    .concat();
+    let mut es = fmp12::write::entries(&saved).unwrap();
+    for p in [node.clone(), [node.clone(), vec![vec![0xFF]]].concat()] {
+        if !es.iter().any(|e| e.path == p && e.item == [0x80]) {
+            es.push(Entry {
+                path: p,
+                item: vec![0x80],
+            });
+        }
+    }
+    es.push(Entry {
+        path: [node.clone(), vec![vec![0xFF]]].concat(),
+        item: fmp12::write::encode(&Item::Kv {
+            key: bang,
+            data: vec![1, 9],
+        }),
+    });
+    let copy = |drop: &[Vec<u8>]| {
+        let mut es = es.clone();
+        es.retain(|e| drop.is_empty() || !e.path.starts_with(drop));
+        fmp12::write::sort(&mut es);
+        fmp12::File::from_bytes(fmp12::write::build(&saved.bytes()[..fmp12::SECTOR], &es).unwrap())
+            .unwrap()
+    };
+    // M0: the whole tree; M1: the table's node; M2: the wrong node kept.
+    for (case, drop) in [("M0", &uses[..]), ("M1", &node[..]), ("M2", &[][..])] {
+        let file = copy(drop);
+        let has = fmp12::write::entries(&file)
+            .unwrap()
+            .iter()
+            .any(|e| e.path.starts_with(&node));
+        assert_eq!(has, case == "M2", "{case}");
+        let mut db = Database::load(&file).unwrap();
+        assert_eq!(db.value(t, 0, bang).to_text(), "ADA!", "{case}");
+        db.set_values(t, 0, &[(name, "bob".into())]);
+        assert_eq!(db.value(t, 0, bang).to_text(), "BOB!", "{case}");
+        let db =
+            Database::load(&fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap()).unwrap();
+        let v = &db.tables[0].records[0].values;
+        assert_eq!(
+            (v[&up].as_str(), v[&bang].as_str()),
+            ("BOB", "BOB!"),
+            "{case}"
+        );
+    }
+}
