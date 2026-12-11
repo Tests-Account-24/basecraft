@@ -1620,14 +1620,18 @@ impl App {
                     if !d.message.is_empty() {
                         ui.label(&d.message);
                     }
+                    // SCR-21 v1.2 §2.3.2: inputs 1→3 stacked, each under
+                    // its label, preloaded with its target's value.
                     for (i, (_, label, _)) in d.inputs.iter().enumerate() {
                         let shown = (!label.is_empty()).then(|| ui.label(label));
                         if let Some(v) = act.inputs.get_mut(i) {
-                            // SCR-21 v1.1 « Utiliser le caractère de mot de
-                            // passe ». ponytail: 🔸 not observed shown; the
-                            // typing is masked.
+                            // « Use password character »: bullets, and no
+                            // text for accessibility (read back as empty).
                             let pw = d.password.get(i).copied().unwrap_or(false);
                             let r = ui.add(egui::TextEdit::singleline(v).password(pw));
+                            if pw {
+                                hide_password_text(ui.ctx(), r.id, v.chars().count());
+                            }
                             if let Some(l) = shown {
                                 r.labelled_by(l.id);
                             }
@@ -4471,6 +4475,22 @@ fn system_form(raw: &str, dt: fmp12::schema::DataType, loc: &fmp12::schema::Loca
     print::format::apply_stored(&f, &v, Some(raw), loc).map_or_else(|| raw.to_string(), |x| x.0)
 }
 
+/// SCR-21 v1.2 §2.3.2: a password input gives accessibility no text (read
+/// back as empty): no value, and egui's text runs (one row, chunks of 255
+/// bullets) become empty hidden nodes, so no value is derived from them.
+fn hide_password_text(ctx: &egui::Context, id: egui::Id, len: usize) {
+    use egui::accesskit::{Node, Role};
+    ctx.accesskit_node_builder(id, |n| {
+        n.clear_value();
+        n.clear_text_selection();
+    });
+    for chunk in 0..len.div_ceil(255).max(1) {
+        ctx.accesskit_node_builder(id.with(0usize).with(chunk), |n| {
+            *n = Node::new(Role::GenericContainer);
+            n.set_hidden();
+        });
+    }
+}
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         windows::begin_frame(ui.ctx());

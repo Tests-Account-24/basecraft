@@ -1770,8 +1770,8 @@ impl Engine {
                                     err = e;
                                 }
                             }
-                            // ponytail: SCR-21 v1.1 🔸 (a variable target
-                            // when shown): set like Insert Text sets one.
+                            // SCR-21 v1.2 §2.3.2: set on a « valider »
+                            // button like a field, the password text in clear.
                             Target::Variable(name) => {
                                 let g = &mut self.session.globals;
                                 let l = run.stack.top_mut().map(|f| &mut f.locals);
@@ -2645,8 +2645,8 @@ impl Engine {
                     commits.push(true);
                 }
                 // SCR-21 v1.1 §2.3.1: up to three, a field or a variable.
-                // ponytail: 🔸 a variable shows its value, and the password
-                // character masks the typing (behaviour not observed).
+                // v1.2 §2.3.2: each shows its target's value (an unset
+                // variable shows empty).
                 let mut targets = Vec::new();
                 for i in inputs.iter().filter(|i| i.target != Target::None) {
                     let label = self
