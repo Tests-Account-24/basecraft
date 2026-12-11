@@ -158,6 +158,19 @@ impl Designer {
         });
     }
 
+    /// APP-10 v1.1 §2.7: a part label's *Elément…*: *Elément* on part
+    /// `i`, its kind picked, the kinds the layout has elsewhere greyed.
+    pub fn open_part_edit(&mut self, i: usize) {
+        if i >= self.layout.parts.len() {
+            return;
+        }
+        self.parts_ui = Some(Parts {
+            selected: Some(i),
+            edit: Some(self.edit_of(i)),
+            ..Default::default()
+        });
+    }
+
     /// A new part: the first kind the layout does not have.
     fn new_edit(&self) -> Edit {
         let have: Vec<u64> = self.layout.parts.iter().map(|p| p.kind).collect();

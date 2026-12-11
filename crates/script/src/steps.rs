@@ -567,7 +567,8 @@ impl Engine {
             // with « use as file default » too, nothing is written to the
             // file (🔸 whether it lasts for windows opened later).
             INSTALL_MENU_SET => {
-                self.installed_menu_set = s.inline_id();
+                // v1.5: a step with no set stores `02 01 00` (id 0).
+                self.installed_menu_set = s.inline_id().filter(|&id| id != 0);
                 Ok(Flow::Next)
             }
             SHOW_HIDE_TOOLBARS | SHOW_HIDE_MENUBAR | SHOW_HIDE_TEXT_RULER => {

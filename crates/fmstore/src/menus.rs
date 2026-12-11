@@ -85,8 +85,101 @@ pub const STANDARD_MENUS: [&str; 24] = [
     "Favoris",
     "Hôtes",
 ];
-/// *Copier* (*Edition*), the only command id observed.
+/// *Copier* (*Edition*): 57634.
 pub const COPY: u32 = 0x0000_E122;
+
+/// v1.5 §2.8: the standard command ids (bytes 4–7 of an item), as the
+/// standard menu bar shows them (Browse mode, and *Edition*'s Layout-mode
+/// items).
+pub mod cmd {
+    pub const UNDO: u32 = 49320;
+    pub const REDO: u32 = 49321;
+    pub const CUT: u32 = 57635;
+    pub const COPY: u32 = super::COPY;
+    pub const PASTE: u32 = 57637;
+    pub const CLEAR: u32 = 57632;
+    pub const SELECT_ALL: u32 = 57642;
+    pub const EXPORT_FIELD: u32 = 50217;
+    pub const PREFERENCES: u32 = 49153;
+    pub const BROWSE_MODE: u32 = 49155;
+    pub const FIND_MODE: u32 = 49158;
+    pub const LAYOUT_MODE: u32 = 49156;
+    pub const PREVIEW_MODE: u32 = 49157;
+    pub const VIEW_FORM: u32 = 50197;
+    pub const VIEW_LIST: u32 = 50198;
+    pub const VIEW_TABLE: u32 = 50199;
+    pub const TOOLBAR: u32 = 49173;
+    pub const CUSTOMIZE_TOOLBAR: u32 = 49322;
+    pub const FORMATTING_BAR: u32 = 50204;
+    pub const RULER: u32 = 50200;
+    pub const ACTUAL_SIZE: u32 = 55821;
+    pub const ZOOM_IN: u32 = 49254;
+    pub const ZOOM_OUT: u32 = 49255;
+    pub const FIND_REPLACE: u32 = 49273;
+    pub const FIND_AGAIN: u32 = 49274;
+    pub const REPLACE_FIND_AGAIN: u32 = 49276;
+    pub const FIND_SELECTED: u32 = 49278;
+    pub const CHECK_SELECTION: u32 = 49163;
+    pub const CHECK_RECORD: u32 = 49164;
+    pub const CHECK_ALL: u32 = 49165;
+    pub const CORRECT_WORD: u32 = 49162;
+    pub const DICTIONARIES: u32 = 49167;
+    pub const USER_DICTIONARY: u32 = 49166;
+    pub const COPY_STYLE: u32 = 51407;
+    pub const PASTE_STYLE: u32 = 51408;
+    pub const REVERT_STYLE: u32 = 51409;
+    pub const DUPLICATE: u32 = 49182;
+}
+
+/// v1.5 §2.8: each known command's default item name (`&` before the
+/// access key where known) and shortcut.
+pub const STANDARD_COMMANDS: [(u32, &str, &str); 37] = [
+    (cmd::UNDO, "Annuler", "Ctrl+Z"),
+    (cmd::REDO, "Rétablir", "Ctrl+Y"),
+    (cmd::CUT, "Couper", "Ctrl+X"),
+    (cmd::COPY, "Copi&er", "Ctrl+C"),
+    (cmd::PASTE, "Coller", "Ctrl+V"),
+    (cmd::CLEAR, "Effacer", "Suppr"),
+    (cmd::SELECT_ALL, "Tout sélectionner", "Ctrl+A"),
+    (cmd::EXPORT_FIELD, "Exporter le contenu de la rubrique…", ""),
+    (cmd::PREFERENCES, "Réglages…", ""),
+    (cmd::BROWSE_MODE, "Mode Utilisation", "Ctrl+B"),
+    (cmd::FIND_MODE, "Mode Recherche", "Ctrl+F"),
+    (cmd::LAYOUT_MODE, "Mode Modèle", "Ctrl+L"),
+    (cmd::PREVIEW_MODE, "Mode Prévisualisation", "Ctrl+U"),
+    (cmd::VIEW_FORM, "Afficher sous forme de formulaire", ""),
+    (cmd::VIEW_LIST, "Afficher sous forme de liste", ""),
+    (cmd::VIEW_TABLE, "Afficher sous forme de tableau", ""),
+    (cmd::TOOLBAR, "Barre d'outils", "Ctrl+Alt+S"),
+    (
+        cmd::CUSTOMIZE_TOOLBAR,
+        "Personnaliser la barre d'outils…",
+        "",
+    ),
+    (cmd::FORMATTING_BAR, "Barre de texte", ""),
+    (cmd::RULER, "Règle", ""),
+    (cmd::ACTUAL_SIZE, "Taille réelle", ""),
+    (cmd::ZOOM_IN, "Agrandir", "F3"),
+    (cmd::ZOOM_OUT, "Réduire", "Maj+F3"),
+    (cmd::FIND_REPLACE, "Rechercher et remplacer…", ""),
+    (cmd::FIND_AGAIN, "Rechercher de nouveau", ""),
+    (
+        cmd::REPLACE_FIND_AGAIN,
+        "Remplacer et poursuivre la recherche",
+        "",
+    ),
+    (cmd::FIND_SELECTED, "Rechercher sélection", ""),
+    (cmd::CHECK_SELECTION, "Vérifier la sélection…", ""),
+    (cmd::CHECK_RECORD, "Vérifier l'enregistrement…", ""),
+    (cmd::CHECK_ALL, "Tout vérifier…", ""),
+    (cmd::CORRECT_WORD, "Orthographes proposées…", ""),
+    (cmd::DICTIONARIES, "Sélectionner des dictionnaires…", ""),
+    (cmd::USER_DICTIONARY, "Dictionnaire utilisateur…", ""),
+    (cmd::COPY_STYLE, "Copier le style de l'objet", ""),
+    (cmd::PASTE_STYLE, "Coller le style de l'objet", ""),
+    (cmd::REVERT_STYLE, "Restaurer modif. dans Style", ""),
+    (cmd::DUPLICATE, "Dupliquer", ""),
+];
 /// 🔸 Key `02` of the test menu (*Prévisualisation* unchecked).
 pub const OPTIONS_OBSERVED: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0x1F];
 /// Bytes per item of the table `07`.
@@ -126,8 +219,9 @@ pub enum StdKind {
 }
 
 /// One item of a standard menu: its name (`&` before the access key
-/// where known), shortcut and kind.
-pub type StdItem = (&'static str, &'static str, StdKind);
+/// where known), shortcut, kind and command id (v1.5 §2.8; 0 for a
+/// separator or a sub-menu).
+pub type StdItem = (&'static str, &'static str, StdKind, u32);
 
 /// A standard menu a custom menu can start from (v1.4 §2.5): its number
 /// in key `02`, its name, the title *Ignorer le titre* offers, its items.
@@ -145,31 +239,34 @@ use StdKind::{Command as C, Separator as S, Submenu as U};
 /// *Affichage* 4; 🔸 the others). *Edition*'s items are §2.5's then, as
 /// APP-01's annex, *Exporter le contenu de la rubrique…* and *Réglages…*
 /// (16 in all, as observed). *Affichage*'s are APP-01's annex (Browse
-/// mode): 20, as CM12. Only *Copier*'s command id is known (§5): the others are
-/// stored as 0 and found again by their sub-node (`05/<n>`, n = the
-/// item's place in the standard menu).
+/// mode): 20, as CM12. Command ids: v1.5 §2.8.
 pub const STANDARD_BASES: [StandardBase; 2] = [
     StandardBase {
         number: 3,
         name: "Edition",
         title: "\"&Edition\"",
         items: &[
-            ("Annuler", "Ctrl+Z", C),
-            ("Rétablir", "Ctrl+Y", C),
-            ("", "", S),
-            ("Couper", "Ctrl+X", C),
-            ("Copi&er", "Ctrl+C", C),
-            ("Coller", "Ctrl+V", C),
-            ("Effacer", "", C),
-            ("", "", S),
-            ("Tout sélectionner", "Ctrl+A", C),
-            ("", "", S),
-            ("Rechercher et remplacer", "", U),
-            ("Orthographe", "", U),
-            ("", "", S),
-            ("Exporter le contenu de la rubrique…", "", C),
-            ("", "", S),
-            ("Réglages…", "", C),
+            ("Annuler", "Ctrl+Z", C, cmd::UNDO),
+            ("Rétablir", "Ctrl+Y", C, cmd::REDO),
+            ("", "", S, 0),
+            ("Couper", "Ctrl+X", C, cmd::CUT),
+            ("Copi&er", "Ctrl+C", C, cmd::COPY),
+            ("Coller", "Ctrl+V", C, cmd::PASTE),
+            ("Effacer", "", C, cmd::CLEAR),
+            ("", "", S, 0),
+            ("Tout sélectionner", "Ctrl+A", C, cmd::SELECT_ALL),
+            ("", "", S, 0),
+            ("Rechercher et remplacer", "", U, 0),
+            ("Orthographe", "", U, 0),
+            ("", "", S, 0),
+            (
+                "Exporter le contenu de la rubrique…",
+                "",
+                C,
+                cmd::EXPORT_FIELD,
+            ),
+            ("", "", S, 0),
+            ("Réglages…", "", C, cmd::PREFERENCES),
         ],
     },
     StandardBase {
@@ -178,26 +275,31 @@ pub const STANDARD_BASES: [StandardBase; 2] = [
         // As *Edition*'s: `&` before the first letter.
         title: "\"&Affichage\"",
         items: &[
-            ("Mode Utilisation", "Ctrl+B", C),
-            ("Mode Recherche", "Ctrl+F", C),
-            ("Mode Modèle", "Ctrl+L", C),
-            ("Mode Prévisualisation", "Ctrl+U", C),
-            ("", "", S),
-            ("Activer le modèle", "", U),
-            ("", "", S),
-            ("Afficher sous forme de formulaire", "", C),
-            ("Afficher sous forme de liste", "", C),
-            ("Afficher sous forme de tableau", "", C),
-            ("", "", S),
-            ("Barre d'outils", "Ctrl+Alt+S", C),
-            ("Personnaliser la barre d'outils…", "", C),
-            ("Barre de texte", "", C),
-            ("", "", S),
-            ("Règle", "", C),
-            ("", "", S),
-            ("Taille réelle", "", C),
-            ("Agrandir", "F3", C),
-            ("Réduire", "Maj+F3", C),
+            ("Mode Utilisation", "Ctrl+B", C, cmd::BROWSE_MODE),
+            ("Mode Recherche", "Ctrl+F", C, cmd::FIND_MODE),
+            ("Mode Modèle", "Ctrl+L", C, cmd::LAYOUT_MODE),
+            ("Mode Prévisualisation", "Ctrl+U", C, cmd::PREVIEW_MODE),
+            ("", "", S, 0),
+            ("Activer le modèle", "", U, 0),
+            ("", "", S, 0),
+            ("Afficher sous forme de formulaire", "", C, cmd::VIEW_FORM),
+            ("Afficher sous forme de liste", "", C, cmd::VIEW_LIST),
+            ("Afficher sous forme de tableau", "", C, cmd::VIEW_TABLE),
+            ("", "", S, 0),
+            ("Barre d'outils", "Ctrl+Alt+S", C, cmd::TOOLBAR),
+            (
+                "Personnaliser la barre d'outils…",
+                "",
+                C,
+                cmd::CUSTOMIZE_TOOLBAR,
+            ),
+            ("Barre de texte", "", C, cmd::FORMATTING_BAR),
+            ("", "", S, 0),
+            ("Règle", "", C, cmd::RULER),
+            ("", "", S, 0),
+            ("Taille réelle", "", C, cmd::ACTUAL_SIZE),
+            ("Agrandir", "F3", C, cmd::ZOOM_IN),
+            ("Réduire", "Maj+F3", C, cmd::ZOOM_OUT),
         ],
     },
 ];
@@ -221,6 +323,19 @@ pub fn standard_base(number: u32) -> Option<&'static StandardBase> {
 
 /// Byte 3 of an item taken from a standard menu (§2.5).
 pub const FROM_STANDARD: u8 = 0x70;
+/// Byte 3 of a sub-menu taken from a standard menu (v1.5 §2.8).
+pub const SUBMENU_FROM_STANDARD: u8 = 0x30;
+
+/// Byte 3 of the standard item `s` in a copy (v1.5 §2.8): `30` for a
+/// sub-menu, `40` for *Réglages…*, else [`FROM_STANDARD`] (🔸 a
+/// separator's byte 3 was not given; kept at `70`).
+pub fn standard_byte3(s: &StdItem) -> u8 {
+    match s {
+        (_, _, StdKind::Submenu, _) => SUBMENU_FROM_STANDARD,
+        (_, _, _, cmd::PREFERENCES) => 0x40,
+        _ => FROM_STANDARD,
+    }
+}
 
 const TITLE: u8 = 0x01;
 const OPTIONS: u8 = 0x02;
@@ -233,10 +348,13 @@ const ITEM_NAME: u8 = 0x10;
 const INSTALL: u8 = 0x25;
 const UID: u8 = 0xD8;
 
-/// A standard command: its id, default item name (`&` before the access
-/// key) and shortcut. 🔸 Only *Copier* is known.
+/// A standard command's default item name (`&` before the access key)
+/// and shortcut ([`STANDARD_COMMANDS`]).
 pub fn command_info(command: u32) -> Option<(&'static str, &'static str)> {
-    (command == COPY).then_some(("Copi&er", "Ctrl+C"))
+    STANDARD_COMMANDS
+        .iter()
+        .find(|c| c.0 == command)
+        .map(|&(_, n, k)| (n, k))
 }
 
 /// The name index key of catalogues `40` and `41` (§2.3).
@@ -285,9 +403,10 @@ impl Item {
     pub fn sub_node(&self) -> Option<u32> {
         take_lp(&self.bytes[20..23]).map(|(n, _)| n)
     }
-    /// Taken from a standard menu (byte 3 = [`FROM_STANDARD`], §2.5).
+    /// Taken from a standard menu (byte 3 = [`FROM_STANDARD`], or `30`
+    /// for a sub-menu, v1.5 §2.8).
     pub fn from_standard(&self) -> bool {
-        self.bytes[3] & FROM_STANDARD == FROM_STANDARD
+        self.bytes[3] & SUBMENU_FROM_STANDARD == SUBMENU_FROM_STANDARD
     }
 }
 
@@ -311,13 +430,17 @@ impl Menu {
     pub fn in_mode(&self, bit: u32) -> bool {
         self.bits() & bit != 0
     }
-    /// The standard item `it` was taken from: the `n`-th of the base
+    /// The standard item `it` was taken from: the one of its command id
+    /// (v1.5 §2.8); for id 0 or an unknown id, the `n`-th of the base
     /// menu, `n` its sub-node.
     pub fn std_item(&self, it: &Item) -> Option<&'static StdItem> {
+        let items = standard_base(self.base())?.items;
+        let id = it.command();
+        if let Some(s) = items.iter().find(|s| id != 0 && s.3 == id) {
+            return Some(s);
+        }
         let n = it.sub_node().filter(|_| it.from_standard())?;
-        standard_base(self.base())?
-            .items
-            .get(usize::try_from(n).ok()?.checked_sub(1)?)
+        items.get(usize::try_from(n).ok()?.checked_sub(1)?)
     }
 }
 
@@ -704,7 +827,7 @@ pub fn add_menu_item(
 /// v1.4 §2.5: a menu started from the standard menu `number`
 /// ([`STANDARD_BASES`]): « <name> Copie », the default title, every mode
 /// (key `02` = `number` + [`opt::MODES`]), and the standard items, byte 3
-/// [`FROM_STANDARD`], the command id when known, sub-node `n` for the
+/// [`standard_byte3`], the command id (v1.5 §2.8), sub-node `n` for the
 /// `n`-th. Each gets *Installer si* `1` (🔸 the calculation FileMaker
 /// stores for the first three is not decoded). Returns its id.
 pub fn create_menu_from_standard(
@@ -725,11 +848,10 @@ pub fn create_menu_from_standard(
     let (before, _, e) = menu_items(file, id)?;
     let mut m = before.clone();
     let mut all = Vec::new();
-    for (n, &(label, _, kind)) in (1u8..).zip(base.items) {
-        let command = if label == "Copi&er" { COPY } else { 0 };
-        let mut bytes = Item::build(kind == StdKind::Separator, command, false, u32::from(n))
+    for (n, si) in (1u8..).zip(base.items) {
+        let mut bytes = Item::build(si.2 == StdKind::Separator, si.3, false, u32::from(n))
             .ok_or(malformed("item number"))?;
-        bytes[3] = FROM_STANDARD;
+        bytes[3] = standard_byte3(si);
         let s = join(&e, &[&[SUBNODES], &[n]]);
         marker(&mut m, &s);
         let install = calc_one();
@@ -888,6 +1010,8 @@ pub struct BarItem {
     /// A standard sub-menu (v1.4 §2.5; its items are not modelled).
     pub submenu: bool,
     pub shortcut: Option<&'static str>,
+    /// The standard command id (v1.5 §2.8); 0 for none.
+    pub command: u32,
 }
 
 /// One menu of the modelled bar.
@@ -957,12 +1081,15 @@ pub fn menu_bar(
                 .filter(|i| installed(&i.install))
                 .map(|i| {
                     let std = mn.std_item(i);
-                    let info = command_info(i.command())
-                        .or(std.map(|&(n, k, _)| (n, k)).filter(|(_, k)| !k.is_empty()));
+                    let info = command_info(i.command()).or(std
+                        .map(|&(n, k, _, _)| (n, k))
+                        .filter(|(_, k)| !k.is_empty()));
                     let name = match (&i.name, info, std) {
                         _ if i.separator() => String::new(),
                         (Some(c), _, _) => eval(c).unwrap_or_default(),
-                        (None, Some((n, _)), _) | (None, None, Some(&(n, _, _))) => n.to_string(),
+                        (None, Some((n, _)), _) | (None, None, Some(&(n, _, _, _))) => {
+                            n.to_string()
+                        }
                         (None, None, None) => "<inconnu>".to_string(),
                     };
                     BarItem {
@@ -970,6 +1097,7 @@ pub fn menu_bar(
                         separator: i.separator(),
                         submenu: std.is_some_and(|s| s.2 == StdKind::Submenu),
                         shortcut: info.map(|(_, s)| s).filter(|_| !i.separator()),
+                        command: if i.separator() { 0 } else { i.command() },
                     }
                 })
                 .collect(),
@@ -992,6 +1120,7 @@ pub fn menu_bar(
             separator: false,
             submenu: false,
             shortcut: Some("Ctrl+Q"),
+            command: 0,
         });
     }
     bar
@@ -1001,10 +1130,9 @@ pub fn menu_bar(
 
 /// v1.4 §2.7: the step *Installer jeu de menus* (142).
 ///
-/// Its storage was not read: we keep the set in bytes 6–15 as a script's
-/// reference (`02 01 <id>`, [`crate::scripts::ObjRef::Object`]) and
-/// `UseAsFileDefault` in bytes 22–23 (1), on the flags `0008` of
-/// [`crate::scripts::install_menu_set`].
+/// Stored (v1.5 §2.7): the set's reference at bytes 6–8 (`02 01 <id>`,
+/// `02 01 00` with no set), bytes 22–25 zero, flags `0008` with bit
+/// [`crate::scripts::USE_AS_FILE_DEFAULT`] for `UseAsFileDefault`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallMenuSet {
     pub enabled: bool,
@@ -1069,11 +1197,17 @@ impl InstallMenuSet {
 
     /// The stored step.
     pub fn to_step(&self) -> crate::scripts::Step {
+        let base = crate::scripts::install_menu_set();
+        let flag = if self.file_default {
+            crate::scripts::USE_AS_FILE_DEFAULT
+        } else {
+            0
+        };
         crate::scripts::Step {
             enabled: self.enabled,
-            param: u16::from(self.file_default),
-            reference: (self.set != 0).then_some(crate::scripts::ObjRef::Object(self.set)),
-            ..crate::scripts::install_menu_set()
+            reference: Some(crate::scripts::ObjRef::Object(self.set)),
+            flags: base.flags | flag,
+            ..base
         }
     }
 
@@ -1089,7 +1223,7 @@ impl InstallMenuSet {
         Some(Self {
             enabled: s.enabled,
             collapsed: false,
-            file_default: s.param != 0,
+            file_default: s.flags & crate::scripts::USE_AS_FILE_DEFAULT != 0,
             set,
             name: sets.get(&set).map(|x| x.name.clone()).unwrap_or_default(),
         })

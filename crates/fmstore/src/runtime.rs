@@ -1867,7 +1867,7 @@ impl Runtime {
             // set's name (empty for the standard set or no set).
             scripts::INSTALL_MENU_SET => {
                 let name = match step.reference {
-                    Some(ObjRef::Object(set)) => {
+                    Some(ObjRef::Object(set)) if set != 0 => {
                         crate::menus::custom_menu_set_name(&self.file, set).unwrap_or_default()
                     }
                     _ => String::new(),
