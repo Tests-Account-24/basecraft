@@ -43,6 +43,9 @@ pub struct Look {
     pub icon_color: Option<Color32>,
     /// Navigation dot size of a slide control (`.dot` width, points).
     pub dot: f32,
+    /// LAY-04 v1.2 §2.6: the text colour of the placeholder state (18),
+    /// when a style rule sets one.
+    pub placeholder: Option<Color32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -138,6 +141,7 @@ impl Default for Look {
             fonts: Default::default(),
             icon_color: None,
             dot: 9.0,
+            placeholder: None,
         }
     }
 }
@@ -149,14 +153,37 @@ fn color(c: fmp12::theme::Rgba) -> Color32 {
 
 /// Effective look of an object style under `theme`, in the normal state.
 pub fn resolve(theme: Option<&Theme>, style: &ObjectStyle) -> Look {
+    resolve_in(theme, style, NORMAL)
+}
+
+/// LAY-04 v1.2 §2.6: the states the app draws (hover, pressed, focus;
+/// the placeholder's colour is [`Look::placeholder`]).
+pub const HOVER: u32 = fmstore::themes::STATE_HOVER as u32;
+pub const PRESSED: u32 = fmstore::themes::STATE_PRESSED as u32;
+pub const FOCUS: u32 = fmstore::themes::STATE_FOCUS as u32;
+pub const PLACEHOLDER: u32 = fmstore::themes::STATE_PLACEHOLDER as u32;
+
+/// Whether the object's own overrides have a rule for `state`.
+// ponytail: only an object's own state rules switch its look, so Claris
+// themes' hover / pressed rules stay undrawn; widen when they are wanted.
+pub fn has_state(style: &ObjectStyle, state: u32) -> bool {
+    style
+        .local
+        .iter()
+        .any(|((_, s), p)| *s == state && !p.is_empty())
+}
+
+/// [`resolve`] in `state` (each layer's normal rule, then its `state`
+/// rule).
+pub fn resolve_in(theme: Option<&Theme>, style: &ObjectStyle, state: u32) -> Look {
     let Some(th) = theme else {
         return Look::default();
     };
-    let p = th.resolve(style, SELF, NORMAL);
-    let inner = th.resolve(style, INNER_BORDER, NORMAL);
+    let p = th.resolve(style, SELF, state);
+    let inner = th.resolve(style, INNER_BORDER, state);
     let mut l = Look {
         icon_color: th
-            .resolve(style, fmp12::theme::ICON, NORMAL)
+            .resolve(style, fmp12::theme::ICON, state)
             .color(prop::ICON_COLOR)
             .map(color),
         ..Look::default()
@@ -203,12 +230,10 @@ pub fn resolve(theme: Option<&Theme>, style: &ObjectStyle) -> Look {
     };
     // Text colour may live on the `.text` element or on `.self`; the
     // object's own (local) colour wins over the theme's.
-    let text = th.resolve(style, TEXT, NORMAL);
+    let text = th.resolve(style, TEXT, state);
     let local = |e| {
-        style
-            .local
-            .get(&(e, NORMAL))
-            .and_then(|p| p.color(prop::COLOR))
+        let get = |s| style.local.get(&(e, s)).and_then(|p| p.color(prop::COLOR));
+        get(state).or_else(|| get(NORMAL))
     };
     if let Some(c) = local(TEXT)
         .or_else(|| local(SELF))
@@ -237,6 +262,9 @@ pub fn resolve(theme: Option<&Theme>, style: &ObjectStyle) -> Look {
     l.valign = p
         .enum_value(prop::VERTICAL_ALIGN)
         .map_or(1, |v| v.clamp(0, 2) as u8);
+    if state == NORMAL && has_state(style, PLACEHOLDER) {
+        l.placeholder = Some(resolve_in(theme, style, PLACEHOLDER).color);
+    }
     l
 }
 
@@ -531,6 +559,30 @@ mod tests {
         assert!(l.bold);
         assert_eq!(l.borders[0].0, 0.0);
         assert_eq!(l.inner_borders, [(1.0, Color32::BLACK); 4]);
+    }
+
+    /// LAY-04 v1.2 §2.6: the object's hover fill and text colour apply
+    /// in that state only; its placeholder rule gives
+    /// [`Look::placeholder`].
+    #[test]
+    fn states_and_placeholder() {
+        let c = |r, g, b| Value::Color(Rgba { r, g, b, a: 1.0 });
+        let mut style = ObjectStyle::default();
+        let hover = style.local.entry((SELF, HOVER)).or_default();
+        hover.insert(prop::BACKGROUND_COLOR, c(1.0, 0.0, 0.0));
+        let text = style.local.entry((TEXT, HOVER)).or_default();
+        text.insert(prop::COLOR, c(0.0, 0.0, 1.0));
+        let ph = style.local.entry((SELF, PLACEHOLDER)).or_default();
+        ph.insert(prop::COLOR, c(0.0, 1.0, 0.0));
+        let th = Theme::default();
+        let normal = resolve(Some(&th), &style);
+        assert_eq!(normal.background, None);
+        assert_eq!(normal.color, Color32::BLACK);
+        assert_eq!(normal.placeholder, Some(Color32::GREEN));
+        let over = resolve_in(Some(&th), &style, HOVER);
+        assert_eq!(over.background, Some(Color32::RED));
+        assert_eq!(over.color, Color32::BLUE);
+        assert!(has_state(&style, HOVER) && !has_state(&style, FOCUS));
     }
 
     /// LAY-04: a field's local fill saved as style « St1 » into

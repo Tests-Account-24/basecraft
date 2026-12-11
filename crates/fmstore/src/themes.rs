@@ -17,7 +17,12 @@
 //!   size, padding) are whole points in field 3; no element or state.
 //! - [`ObjectStyle`]: an object's field 5 (5.1 local properties, 5.2 the
 //!   `FM-` id, 5.3 class, 5.4 the name, written twice); [`style_class`];
-//!   [`set_object_style`], [`set_local_bold`].
+//!   [`set_object_style`], [`set_local_bold`]. v1.2 §2.6: 5.1 is a list
+//!   of override blocks `{1: part, 2: state, 3: properties}`
+//!   ([`ObjectStyle::states`], [`PARTS`], [`STATES`]); (1, 1) keeps 613.
+//! - v1.2 §2.7: [`without_local`] (*Restaurer modif. dans Style*, and a
+//!   theme style applied), [`save_as_new_theme`] (*Enreg. sous nv
+//!   thème…*), [`rename_theme`] (*Renommer thème…*).
 //! - [`Font`], [`read_fonts`], [`ensure_font`]: the font catalogue `19`.
 //! - [`save_style_to_theme`]: *Enreg. sous Nv style…* then *Enreg. modif.
 //!   dans thème*, in one operation, on our own themes only.
@@ -119,6 +124,36 @@ pub const PROP_RADIUS: u64 = 32;
 /// of a degree, 0 when not rotated (LAY-02 v1.7, LAY-06 v1.6 §2.5).
 pub const PROP_ROTATION: u64 = 613;
 
+/// v1.2 §2.6: the parts (5.1 sub-field 1) of a field object, with their
+/// CSS names.
+pub const PART_SELF: u64 = 1;
+pub const PART_INNER_BORDER: u64 = 2;
+pub const PART_TEXT: u64 = 3;
+pub const PART_BASELINE: u64 = 5;
+pub const PART_REPEAT_BORDER: u64 = 6;
+pub const PARTS: [(u64, &str); 5] = [
+    (PART_SELF, "self"),
+    (PART_INNER_BORDER, "inner_border"),
+    (PART_TEXT, "text"),
+    (PART_BASELINE, "baseline"),
+    (PART_REPEAT_BORDER, "repeat_border"),
+];
+/// v1.2 §2.6: the states (5.1 sub-field 2), with their CSS names.
+pub const STATE_NORMAL: u64 = 1;
+pub const STATE_HOVER: u64 = 2;
+pub const STATE_PRESSED: u64 = 3;
+pub const STATE_FOCUS: u64 = 4;
+pub const STATE_DROPTARGET: u64 = 15;
+pub const STATE_PLACEHOLDER: u64 = 18;
+pub const STATES: [(u64, &str); 6] = [
+    (STATE_NORMAL, "normal"),
+    (STATE_HOVER, "hover"),
+    (STATE_PRESSED, "pressed"),
+    (STATE_FOCUS, "focus"),
+    (STATE_DROPTARGET, "droptarget"),
+    (STATE_PLACEHOLDER, "placeholder"),
+];
+
 /// Field 2 of our `16` and `17`.
 pub const STYLE_MAGIC: &[u8] = b"BaseCraft styles 1";
 pub const BASECRAFT_NAME: &str = "BaseCraft";
@@ -184,8 +219,10 @@ fn nested(b: &Block) -> Value {
 pub struct ObjectStyle {
     /// 5.3.
     pub class: Option<u64>,
-    /// 5.1: `{1: {1: 1, 2: 1, 3: <list>}}`, LAY-05 numbers.
+    /// 5.1's block (1, 1): `{1: {1: 1, 2: 1, 3: <list>}}`, LAY-05 numbers.
     pub local: BTreeMap<u64, Prop>,
+    /// v1.2 §2.6: 5.1's other blocks, by (part, state), without 613.
+    pub states: BTreeMap<(u64, u64), BTreeMap<u64, Prop>>,
     /// 5.2: `FM-` + GUID; `None` for the theme's default style.
     pub custom: Option<String>,
     /// 5.4: the custom style's name.
@@ -198,6 +235,7 @@ impl ObjectStyle {
         Self {
             class: Some(class),
             local: BTreeMap::from([(PROP_ROTATION, Prop::Int(0))]),
+            states: BTreeMap::new(),
             custom: None,
             name: None,
         }
@@ -208,25 +246,41 @@ impl ObjectStyle {
     pub fn of(record: &Block) -> Option<Self> {
         let f = record.block(5)?;
         let text = |n| f.bytes(n).map(|b| String::from_utf8_lossy(b).into_owned());
-        let local = match f.block(1) {
-            Some(l) => decode_props(&l.block(1)?.block(3).unwrap_or_default())?,
-            None => BTreeMap::new(),
-        };
+        let (mut local, mut states) = (BTreeMap::new(), BTreeMap::new());
+        for l in f.all(1) {
+            for g in sub_blocks(l)?.iter().flat_map(|l| l.all(1)) {
+                let g = sub_blocks(g)?.pop()?;
+                let at = (g.int(1).unwrap_or(1), g.int(2).unwrap_or(1));
+                let props = decode_props(&g.block(3).unwrap_or_default())?;
+                match at {
+                    (1, 1) => local.extend(props),
+                    _ => states.entry(at).or_insert_with(BTreeMap::new).extend(props),
+                }
+            }
+        }
         Some(Self {
             class: f.int(3),
             local,
+            states,
             custom: text(2),
             name: text(4),
         })
     }
 
-    /// The field 5 block: 1, 2, 3, then 4 twice (🔸).
+    /// The field 5 block: 1 (block (1, 1) first, then the others by part
+    /// and state), 2, 3, then 4 twice (🔸).
     pub fn encode(&self) -> Block {
         let mut b = Block::default();
-        if !self.local.is_empty() {
-            let mut g = Block(vec![(1, Value::Int(1)), (2, Value::Int(1))]);
-            g.0.push((3, nested(&encode_props(&self.local))));
-            b.0.push((1, nested(&Block(vec![(1, nested(&g))]))));
+        if !self.local.is_empty() || !self.states.is_empty() {
+            let blocks = std::iter::once(((1, 1), &self.local))
+                .chain(self.states.iter().map(|(k, v)| (*k, v)))
+                .map(|((part, state), props)| {
+                    let mut g = Block(vec![(1, Value::Int(part)), (2, Value::Int(state))]);
+                    g.0.push((3, nested(&encode_props(props))));
+                    (1, nested(&g))
+                })
+                .collect();
+            b.0.push((1, nested(&Block(blocks))));
         }
         if let Some(c) = &self.custom {
             b.0.push((2, Value::Bytes(c.as_bytes().to_vec())));
@@ -242,9 +296,10 @@ impl ObjectStyle {
         b
     }
 
-    /// Whether a local property other than 613 is set.
+    /// Whether a local property other than 613 is set, in any block.
     pub fn has_local(&self) -> bool {
         self.local.keys().any(|&n| n != PROP_ROTATION)
+            || self.states.values().any(|p| !p.is_empty())
     }
 
     /// LAY-06 v1.6 §2.5: entry 613, the rotation in tenths of a degree
@@ -260,6 +315,49 @@ impl ObjectStyle {
     fn of_raw(raw: &[u8]) -> Option<Self> {
         Self::of(&Block(vec![(5, Value::Bytes(raw.to_vec()))]))
     }
+}
+
+/// A nested block's value decoded (one element, for `?` chains).
+fn sub_blocks(v: &Value) -> Option<Vec<Block>> {
+    match v {
+        Value::Bytes(b) => Some(vec![Block::decode(b)?]),
+        _ => None,
+    }
+}
+
+/// v1.2 §2.7, *Restaurer modif. dans Style* and a theme style applied:
+/// an object's field 5 bytes `raw` with its local overrides removed;
+/// only the (1, 1) block with 613 is left, its value (the rotation)
+/// kept. Works on any property form (Claris themes' lengths too).
+pub fn without_local(raw: &[u8]) -> Vec<u8> {
+    let Some(mut f) = Block::decode(raw) else {
+        return raw.to_vec();
+    };
+    let mut rotation = None;
+    for g in f.all(1).filter_map(sub_blocks).flatten() {
+        for g in g.all(1).filter_map(sub_blocks).flatten() {
+            if (g.int(1), g.int(2)) != (Some(1), Some(1)) {
+                continue;
+            }
+            let props = g.block(3).unwrap_or_default();
+            rotation = rotation.or_else(|| {
+                (props.all(1).filter_map(sub_blocks).flatten())
+                    .find(|p| p.int(1) == Some(PROP_ROTATION))
+            });
+        }
+    }
+    let rotation = rotation.map_or_else(
+        || layouts::prop_block(PROP_ROTATION, Prop::Int(0)),
+        |p| nested(&p),
+    );
+    let g = Block(vec![
+        (1, Value::Int(1)),
+        (2, Value::Int(1)),
+        (3, nested(&Block(vec![(1, rotation)]))),
+    ]);
+    f.0.retain(|(n, _)| *n != 1);
+    f.0.insert(0, (1, nested(&Block(vec![(1, nested(&g))]))));
+    f.encode()
 }
 
 /// [`ObjectStyle::rotation`] of an object's field 5 bytes.
@@ -1047,4 +1145,62 @@ pub fn save_style_to_theme(
         Ok(())
     })?;
     Ok(out)
+}
+
+// ---------------------------------------------------------------- §2.7
+
+/// v1.2 §2.7 *Enreg. sous nv thème…* `name` from theme `from`: a new
+/// entry, a copy of `from` with `0A` = `name`, `0D` = [`CUSTOM_FAMILY`],
+/// `10` = a new identifier ([`CUSTOM_ID_PREFIX`] + a GUID, 63 bytes),
+/// `18` = `from`'s identifier, `19` = a copy of `0B`, `0F` = `00000002`;
+/// `16`, `17` and the preview copied. The header follows (`06/01/00`
+/// count, `04` last id, a name index entry). Returns its id; switching
+/// the current layout to it is the caller's ([`layouts::set_layout_theme`]),
+/// the other layouts keep their theme.
+pub fn save_as_new_theme(
+    file: &mut Vec<u8>,
+    from: u32,
+    name: &str,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<u32, ScriptError> {
+    let before = items(file)?;
+    let mut m = before.clone();
+    if !themes_of(&m)?.contains_key(&from) {
+        return Err(TableError::NotFound(from).into());
+    }
+    let base = theme_at(&m, from)?;
+    let t = Theme {
+        name: name.into(),
+        family: CUSTOM_FAMILY.into(),
+        internal_id: format!("{CUSTOM_ID_PREFIX}{}", guid()),
+        previous_id: Some(base.internal_id.clone()),
+        k19: base.k0b.clone(),
+        k0f: Some(vec![0, 0, 0, 2]),
+        ..base
+    };
+    let id = add_theme_in(&mut m, &t, who)?;
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok(id)
+}
+
+/// v1.2 §2.7 *Renommer thème…* `name`: only `0A` changes, and the
+/// entry's metadata (`FC`); the id, `10` and `18` stay.
+pub fn rename_theme(
+    file: &mut Vec<u8>,
+    id: u32,
+    name: &str,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    let before = items(file)?;
+    let mut m = before.clone();
+    if !themes_of(&m)?.contains_key(&id) {
+        return Err(TableError::NotFound(id).into());
+    }
+    let e = theme_entry(id)?;
+    set_text(&mut m, &join(&e, &[&[DISPLAY]]), name).map_err(TableError::from)?;
+    touch(&mut m, &e, who).map_err(TableError::from)?;
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok(())
 }

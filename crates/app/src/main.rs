@@ -2395,6 +2395,19 @@ impl App {
                 } else {
                     lk
                 };
+                // LAY-04 v1.2 §2.6: the object's own hover, pressed and
+                // focus rules.
+                let state_look;
+                let lk = match browse
+                    .then(|| object_state(ui, doc, o, (t, layout_to, rec), r))
+                    .flatten()
+                {
+                    Some((state, style)) => {
+                        state_look = look::resolve_in(theme.as_ref(), &style, state);
+                        &state_look
+                    }
+                    None => lk,
+                };
                 match o.kind {
                     // Popovers, slide controls, web viewers, charts and
                     // buttons: the app's own painting (not in LAY-08's
@@ -3162,6 +3175,52 @@ fn draw_object(
     }
 }
 
+/// LAY-04 v1.2 §2.6: the state Browse mode draws object `o` in (shown
+/// at `r` for record `rec`), with its style, when its own overrides have
+/// a rule for it: focus (one of its editors, as [`draw_field`] names
+/// them, has the focus), pressed (the mouse button down over it), hover
+/// (the pointer over it).
+fn object_state(
+    ui: &egui::Ui,
+    doc: &Doc,
+    o: &fmp12::layouts::LayoutObject,
+    (t, layout_to, rec): (u32, u32, Option<usize>),
+    r: Rect,
+) -> Option<(u32, fmp12::theme::ObjectStyle)> {
+    let style = fmp12::theme::ObjectStyle::parse(&o.style_raw);
+    let has = |s| look::has_state(&style, s);
+    if ![look::FOCUS, look::PRESSED, look::HOVER]
+        .into_iter()
+        .any(has)
+    {
+        return None;
+    }
+    let focus = || {
+        let (_, field, _) = o.field?;
+        let (ft, Some(record)) = owner_of(doc, o, t, layout_to, rec)? else {
+            return None;
+        };
+        let reps = (doc.db.table(ft))
+            .and_then(|x| x.field(field as u32))
+            .map_or(1, engine::repetitions);
+        let id = |rep: u32| ui.scope_id().with(("field", o.id, record, rep));
+        (1..=reps)
+            .any(|rep| ui.memory(|m| m.has_focus(id(rep))))
+            .then_some(())
+    };
+    let over = ui.rect_contains_pointer(r);
+    let state = if has(look::FOCUS) && o.kind == 1 && focus().is_some() {
+        look::FOCUS
+    } else if has(look::PRESSED) && over && ui.input(|i| i.pointer.primary_down()) {
+        look::PRESSED
+    } else if has(look::HOVER) && over {
+        look::HOVER
+    } else {
+        return None;
+    };
+    Some((state, style))
+}
+
 /// LAY-06 v1.8 (V30): for field object `o` turned by quarters, shown at
 /// `r` (its rotated rectangle) for record `rec`: the ids of its
 /// repetitions' editors (as [`draw_field`] names them), the one a click
@@ -3324,7 +3383,7 @@ fn draw_field(
                 .map(|l| doc.db.eval_tokens(l, t, 0, None).to_text());
             if let Some(ph) = &placeholder {
                 let mut l2 = lk.clone();
-                l2.color = Color32::from_gray(170);
+                l2.color = lk.placeholder.unwrap_or(Color32::from_gray(170));
                 text(painter, ph, &l2);
             }
             // *Visualisable uniquement*: no entry.
@@ -3651,7 +3710,8 @@ fn draw_field(
                         let held = system_edit(ui, edit_id, s, sys_loc.as_ref());
                         if let Some(ph) = placeholder.as_ref().filter(|_| s.is_empty()) {
                             let mut l2 = lk.clone();
-                            l2.color = Color32::from_gray(170);
+                            // LAY-04 v1.2 §2.6: the placeholder state's colour.
+                            l2.color = lk.placeholder.unwrap_or(Color32::from_gray(170));
                             text(painter, ph, &l2);
                         }
                         let sel = editing::selection(ui.ctx(), edit_id);

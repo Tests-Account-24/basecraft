@@ -1140,3 +1140,295 @@ fn locked_tools_stay() {
     crate::prefs::set(p);
     assert_eq!(tool, design::Tool::Rect, "Always lock layout tools");
 }
+
+/// LAY-04 v1.2: [`shop_app`] with a new layout « Fresh » (BaseCraft's
+/// theme) holding field objects whose field 5 are `styles` in turn (each
+/// may name a style to save into the theme, which the object then
+/// has); opened on that layout. Returns the app, the layout and
+/// the objects' ids.
+fn styled_app(styles: &[(fmstore::themes::ObjectStyle, Option<&str>)]) -> (App, u32, Vec<u32>) {
+    use fmstore::layouts as fl;
+    use fmstore::themes as th;
+    let mut app = shop_app();
+    let d = app.doc.as_mut().unwrap();
+    let occ = d.layouts[app.layout].table_occurrence as u32;
+    let op = design::LayoutOp::New {
+        name: "Fresh".into(),
+        to: occ & 0xFFF,
+    };
+    let i = design::run_layout_op(d, app.layout, &op).unwrap();
+    let (id, body) = (d.layouts[i].id, &d.layouts[i].parts);
+    let top = body.iter().find(|p| p.kind == 4).unwrap().top + 10.0;
+    let field = d.db.table_of(occ & 0xFFF).unwrap().fields[0].id;
+    let mut bytes = d.file.bytes().to_vec();
+    let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+    let fr = fmstore::scripts::FieldRef {
+        occurrence: occ,
+        field,
+    };
+    let mut ids = vec![];
+    for (n, (style, save)) in styles.iter().enumerate() {
+        let t = top + 30.0 * n as f64;
+        let b = fl::Bounds {
+            top: t,
+            left: 20.0,
+            bottom: t + 22.0,
+            right: 200.0,
+        };
+        let rec = fl::field_record(b, fr, fl::DISPLAY_EDIT, None);
+        let o = fl::add_object(&mut bytes, id, rec, fl::Place::Auto, who, st).unwrap();
+        th::set_object_style(&mut bytes, id, o, style, who, st).unwrap();
+        if let Some(name) = save {
+            th::save_style_to_theme(&mut bytes, id, o, name, who, st).unwrap();
+        }
+        ids.push(o);
+    }
+    app.open("Shop".into(), bytes);
+    let d = app.doc.as_ref().unwrap();
+    app.layout = d.layouts.iter().position(|l| l.id == id).unwrap();
+    (app, id, ids)
+}
+
+/// A field style with `prop` = `rgba` in block (`part`, `state`).
+fn override_style(at: (u64, u64), prop: u64, rgba: [f64; 4]) -> fmstore::themes::ObjectStyle {
+    let mut s = fmstore::themes::ObjectStyle::default_for(fmstore::themes::CLASS_FIELD);
+    let p = fmstore::layouts::Prop::Color(rgba);
+    match at {
+        (1, 1) => s.local.insert(prop, p),
+        _ => s.states.entry(at).or_default().insert(prop, p),
+    };
+    s
+}
+
+/// The menu item labelled `en` (translated): whether it is enabled.
+fn item_enabled(h: &Harness<'_, App>, en: &'static str) -> bool {
+    !h.get_by_label(tr(en)).accesskit_node().is_disabled()
+}
+
+/// Types `text` in the only text box of window `title` (its text
+/// replaced), then OK.
+fn name_dialog(h: &mut Harness<'_, App>, title: &'static str, text: &str) {
+    // A new window's first frame is its sizing pass.
+    h.run_steps(2);
+    window(h, tr(title))
+        .unwrap()
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(2);
+    window(h, tr(title)).unwrap().get_by_label(tr("OK")).click();
+    h.run_steps(3);
+    assert!(window(h, tr(title)).is_none(), "{title} still open");
+}
+
+/// LAY-04 v1.2 §2.7 (T14–T17) in Layout mode's Inspector › Styles: the
+/// style menu's enabled states; *Restaurer modif. dans Style* drops a
+/// hover text override (T14); *Enreg. sous Nv style…* through
+/// *Définir le nom du style* leaves the theme with changes (`Name*`); a
+/// theme style row clicked gives 5.2 / 5.4 and drops a fill (T15); the
+/// theme menu's states, *Enreg. sous nv thème…* `ThX` (the layout only
+/// switches, T16) and *Renommer thème…* `ThY` (T17); File › Save writes
+/// them.
+#[test]
+fn lay04_style_and_theme_menus() {
+    use fmstore::themes as th;
+    let red = [1.0, 0.0, 0.0, 1.0];
+    let hover = override_style((3, 2), fmstore::layouts::PROP_TEXT_COLOR, red);
+    let fill = override_style((1, 1), fmstore::layouts::PROP_FILL, red);
+    let (app, lid, ids) = styled_app(&[
+        (hover, None),
+        (fill.clone(), None),
+        (fill.clone(), Some("St1")),
+        (fill, None),
+    ]);
+    let others: Vec<(u32, Option<u32>)> = {
+        let d = app.doc.as_ref().unwrap();
+        (fmstore::layouts::read_layouts(d.file.bytes()).unwrap())
+            .into_iter()
+            .filter(|(id, _)| *id != lid)
+            .map(|(id, l)| (id, l.theme))
+            .collect()
+    };
+    let mut h = layout_mode_in(harness_for(app));
+    let select = |h: &mut Harness<'_, App>, id: u32| {
+        h.state_mut()
+            .designer
+            .as_mut()
+            .unwrap()
+            .select([u64::from(id)]);
+        h.run_steps(2);
+    };
+    let rules = |h: &Harness<'_, App>, id: u32| {
+        let o = designer(h)
+            .layout
+            .objects
+            .iter()
+            .find(|o| o.id == u64::from(id));
+        fmp12::theme::ObjectStyle::parse(&o.unwrap().style_raw)
+    };
+    let menu = |h: &mut Harness<'_, App>, which: &'static str| {
+        h.get_by_label(crate::design::panes::t(which)).click();
+        h.run_steps(2);
+    };
+    // Escape closes the menu, and may clear the selection: kept.
+    let close = |h: &mut Harness<'_, App>| {
+        let sel = designer(h).selection();
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        h.state_mut().designer.as_mut().unwrap().select(sel);
+        h.run_steps(2);
+    };
+    select(&mut h, ids[0]);
+    h.get_by_label(crate::design::panes::t("Styles")).click();
+    h.run_steps(2);
+    // An object with local overrides (a hover text colour).
+    menu(&mut h, "Style menu");
+    shot(&mut h, "lay04_style_menu");
+    let states = |h: &Harness<'_, App>| {
+        [
+            "Save Changes to Current Style",
+            "Save as New Style…",
+            "Rename Style…",
+            "Revert Changes to Style",
+            "Delete Style",
+        ]
+        .map(|i| item_enabled(h, i))
+    };
+    assert_eq!(states(&h), [false, false, true, true, true]);
+    // T14: Restaurer modif. dans Style.
+    assert!(rules(&h, ids[0]).local.contains_key(&(3, 2)));
+    h.get_by_label(tr("Revert Changes to Style")).click();
+    h.run_steps(2);
+    let keys: Vec<_> = rules(&h, ids[0]).local.into_keys().collect();
+    assert_eq!(keys, [(1, 1)]);
+    // No local change left: Rename and Delete only.
+    menu(&mut h, "Style menu");
+    assert_eq!(states(&h), [false, false, true, false, true]);
+    close(&mut h);
+    // The theme menu with no unsaved change: Rename only.
+    let theme_states = |h: &Harness<'_, App>| {
+        [
+            "Save Changes to Theme",
+            "Save as New Theme…",
+            "Rename Theme…",
+            "Revert Theme Changes",
+        ]
+        .map(|i| item_enabled(h, i))
+    };
+    menu(&mut h, "Theme menu");
+    assert_eq!(theme_states(&h), [false, false, true, false]);
+    close(&mut h);
+    // Save as New Style on a filled field: the theme now has changes.
+    select(&mut h, ids[1]);
+    menu(&mut h, "Style menu");
+    assert_eq!(states(&h), [false, true, true, true, true]);
+    h.get_by_label(tr("Save as New Style…")).click();
+    h.run_steps(2);
+    name_dialog(&mut h, "Set Style Name", "St2");
+    assert!(rules(&h, ids[1]).name.starts_with("FM-"));
+    menu(&mut h, "Theme menu");
+    shot(&mut h, "lay04_theme_menu");
+    assert_eq!(theme_states(&h), [true, true, false, true]);
+    close(&mut h);
+    // T15: theme style « St1 » applied to a filled field.
+    select(&mut h, ids[3]);
+    h.get_all_by_label("St1")
+        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::ListItem)
+        .unwrap()
+        .click();
+    h.run_steps(2);
+    let st = rules(&h, ids[3]);
+    assert!(st.name.starts_with("FM-"));
+    assert_eq!(st.local.keys().collect::<Vec<_>>(), [&(1, 1)]);
+    // T16: Save as New Theme « ThX »: the layout takes it, no change left.
+    let before = designer(&h).layout.theme;
+    menu(&mut h, "Theme menu");
+    h.get_by_label(tr("Save as New Theme…")).click();
+    h.run_steps(2);
+    name_dialog(&mut h, "Set Theme Name", "ThX");
+    let new = designer(&h).layout.theme;
+    assert_ne!(new, before);
+    menu(&mut h, "Theme menu");
+    assert_eq!(theme_states(&h), [false, false, true, false]);
+    // T17: Rename Theme « ThY ».
+    h.get_by_label(tr("Rename Theme…")).click();
+    h.run_steps(2);
+    name_dialog(&mut h, "Set Theme Name", "ThY");
+    save_layout(&mut h);
+    let out = crate::saved_bytes(h.state().doc.as_ref().unwrap(), None).unwrap();
+    let cat = th::read_theme_catalogue(&out).unwrap();
+    let (base, t) = (&cat[&before], &cat[&new]);
+    assert_eq!(t.name, "ThY");
+    assert_eq!(t.previous_id.as_deref(), Some(base.internal_id.as_str()));
+    assert_eq!(t.family, th::CUSTOM_FAMILY);
+    let entries = fmstore::layouts::read_layouts(&out).unwrap();
+    assert_eq!(entries[&lid].theme, Some(new));
+    for (id, theme) in others {
+        assert_eq!(entries[&id].theme, theme, "layout {id} kept its theme");
+    }
+    let objs = fmstore::layouts::read_objects(&out, lid).unwrap();
+    let style = |id: u32| th::object_style(objs.get(id).unwrap()).unwrap();
+    let zero =
+        std::collections::BTreeMap::from([(th::PROP_ROTATION, fmstore::layouts::Prop::Int(0))]);
+    let (s0, s3) = (style(ids[0]), style(ids[3]));
+    assert!(s0.states.is_empty() && s0.local == zero, "{s0:?}");
+    assert_eq!(s3.name.as_deref(), Some("St1"));
+    assert!(
+        s3.custom.is_some() && s3.local == zero && s3.states.is_empty(),
+        "{s3:?}"
+    );
+}
+
+/// LAY-04 v1.2 §2.6 in Browse mode: a field whose overrides fill it red
+/// on hover and blue with the focus is drawn white, red under the
+/// pointer, blue once clicked into.
+#[test]
+fn lay04_hover_and_focus_drawn() {
+    let red = [1.0, 0.0, 0.0, 1.0];
+    let mut s = override_style((1, 2), fmstore::layouts::PROP_FILL, red);
+    let blue = fmstore::layouts::Prop::Color([0.0, 0.0, 1.0, 1.0]);
+    s.states
+        .entry((1, 4))
+        .or_default()
+        .insert(fmstore::layouts::PROP_FILL, blue);
+    let (app, _, _) = styled_app(&[(s, None)]);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let input = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .find(crate::ui_tests::below_toolbar)
+        .unwrap()
+        .rect();
+    let fills = |h: &Harness<'_, App>| -> Vec<egui::Color32> {
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r)
+                    if r.rect.contains(input.center()) && r.rect.width() < 250.0 =>
+                {
+                    Some(r.fill)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let away = input.center() + egui::vec2(0.0, 300.0);
+    h.event(egui::Event::PointerMoved(away));
+    h.run_steps(2);
+    let normal = fills(&h);
+    assert!(normal.contains(&egui::Color32::WHITE), "{normal:?}");
+    assert!(!normal.contains(&egui::Color32::RED), "{normal:?}");
+    h.event(egui::Event::PointerMoved(input.center()));
+    h.run_steps(2);
+    shot(&mut h, "lay04_hover");
+    let over = fills(&h);
+    assert!(over.contains(&egui::Color32::RED), "{over:?}");
+    click_at(&mut h, input.center());
+    h.event(egui::Event::PointerMoved(away));
+    h.run_steps(2);
+    let focus = fills(&h);
+    assert!(focus.contains(&egui::Color32::BLUE), "{focus:?}");
+}

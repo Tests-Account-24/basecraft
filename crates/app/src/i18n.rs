@@ -279,7 +279,6 @@ pub fn tr(key: &'static str) -> &'static str {
         "Slide up" => "Glisser vers le haut",
         "Hide when printing" => "Masquer à l'impression",
         "Theme" => "Thème",
-        "Clear local changes" => "Effacer les modifications locales",
         "None" => "Aucun",
         "Solid" => "Continu",
         "Dashed" => "Tirets",
@@ -503,8 +502,18 @@ pub fn tr(key: &'static str) -> &'static str {
         "Import Themes" => "Importer thèmes",
         "Themes in" => "Thèmes dans",
         "Save as New Style…" => "Enreg. sous Nv style…",
-        "Save as New Style" => "Enregistrer sous nouveau style",
-        "Style name" => "Nom du style",
+        "Set Style Name" => "Définir le nom du style",
+        "Enter a name for the style:" => "Entrer un nom pour le style :",
+        "Set Theme Name" => "Définir le nom du thème",
+        "Enter a name for the theme:" => "Entrer un nom pour le thème :",
+        "Save Changes to Current Style" => "Enregistrer modif. dans style actuel",
+        "Rename Style…" => "Renommer style…",
+        "Revert Changes to Style" => "Restaurer modif. dans Style",
+        "Delete Style" => "Supprimer style",
+        "Save Changes to Theme" => "Enreg. modif. dans thème",
+        "Save as New Theme…" => "Enreg. sous nv thème…",
+        "Rename Theme…" => "Renommer thème…",
+        "Revert Theme Changes" => "Restaurer modifications thème",
         "Only a BaseCraft theme takes new styles." => {
             "Seul un thème BaseCraft reçoit de nouveaux styles."
         }

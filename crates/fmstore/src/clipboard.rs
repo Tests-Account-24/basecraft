@@ -60,7 +60,10 @@
 //!   dropped (v1.7, V23); `rotation` is stored in the style's entry 613
 //!   (v1.6), the bounds as given (already the rotated rectangle, kept
 //!   even when they are not); the flags' bit
-//!   [`layouts::SELECTED_AT_SAVE`] is dropped (v1.7);
+//!   [`layouts::SELECTED_AT_SAVE`] is dropped (v1.7); LAY-04 v1.2 §2.6:
+//!   `LocalCSS`'s rules are stored as the override blocks of field 5.1
+//!   ([`crate::xmlcopy::parse_local_css`]: fonts, bold and colours), and
+//!   copying writes them back the same;
 //! - a third copy of a name gives « 3 » (§4 🔸, the add-on rule).
 
 use std::collections::BTreeMap;
@@ -77,7 +80,7 @@ use crate::odbcimport::OdbcStep;
 use crate::options::{IndexLang, Options as FieldOptions};
 use crate::scripts::{self, Calc, FieldRef, ObjRef, Part, ScriptDef, Step};
 use crate::tables::{self, Author, Catalog, create_table, id_value, parse_id_value};
-use crate::themes::{ObjectStyle, PROP_ROTATION};
+use crate::themes::{ObjectStyle, PROP_FONT, PROP_ROTATION, ensure_font, style_class};
 use crate::tree::ItemKey;
 use crate::update::Layout as Storage;
 use crate::valuelists::{self, VlDef, create_value_list, read_value_lists};
@@ -1268,6 +1271,13 @@ impl Paster<'_> {
             obj.record
                 .set(5, layouts::Value::Bytes(s.encode().encode()));
         }
+        if let Some(css) = kid(o, "LocalCSS").map(Element::text) {
+            let mut s = ObjectStyle::of(&obj.record)
+                .unwrap_or_else(|| ObjectStyle::default_for(style_class(kind).unwrap_or_default()));
+            self.local_css(&css, &mut s)?;
+            obj.record
+                .set(5, layouts::Value::Bytes(s.encode().encode()));
+        }
         let id = add_object(self.file, layout, obj, Place::Auto, self.who, self.storage)
             .map_err(file_err)?;
         let given = o.attr("name").unwrap_or_default();
@@ -1285,6 +1295,44 @@ impl Paster<'_> {
         }
         self.out.created.push(("Object".into(), id, given.into()));
         Ok(Some((num(o, "key"), id, label)))
+    }
+
+    /// LAY-04 v1.2 §2.6: `LocalCSS` rules into `s`'s override blocks:
+    /// the [`xmlcopy::CSS_COLORS`], `font-weight: bold` (65 = 2) and
+    /// `-fm-font-family(name,face)` (64, the face added to `19`); other
+    /// declarations are left out. (1, 1) keeps 613.
+    fn local_css(&mut self, css: &str, s: &mut ObjectStyle) -> Result<(), ClipError> {
+        use layouts::Prop;
+        for (at, decls) in xmlcopy::parse_local_css(css) {
+            let mut props = BTreeMap::new();
+            for (k, v) in decls {
+                if let Some(&(n, _)) = xmlcopy::CSS_COLORS.iter().find(|c| c.1 == k) {
+                    if let Some(c) = xmlcopy::parse_css_color(&v) {
+                        props.insert(n, Prop::Color(c));
+                    }
+                } else if k == "font-weight" && v == "bold" {
+                    props.insert(layouts::PROP_BOLD, Prop::Int(2));
+                } else if k == "font-family"
+                    && let Some(f) = v
+                        .strip_prefix("-fm-font-family(")
+                        .and_then(|f| f.strip_suffix(')'))
+                {
+                    let (name, face) = match f.split_once(',') {
+                        Some((a, b)) => (a.trim(), Some(b.trim())),
+                        None => (f.trim(), None),
+                    };
+                    let id = ensure_font(self.file, name, face, self.storage).map_err(file_err)?;
+                    props.insert(PROP_FONT, Prop::Int(u64::from(id)));
+                }
+            }
+            match at {
+                (1, 1) => s.local.extend(props),
+                _ if props.is_empty() => {}
+                _ => s.states.entry(at).or_default().extend(props),
+            }
+        }
+        s.local.entry(PROP_ROTATION).or_insert(Prop::Int(0));
+        Ok(())
     }
 
     /// LAY-02 v1.13 §2.11: `FieldObj`'s `flags` (8.1; FND-07: a pasted

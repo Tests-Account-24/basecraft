@@ -50,8 +50,11 @@
 //!   has `name` / `id` as the example; the file's default set is not
 //!   written (SCH-08 🔸);
 //! - `LocalCSS` is written for an object with a local property other
-//!   than 613; only 64 (font) and 65 = 2 (bold) are mapped, the others are
-//!   left out; a font without a face gives `-fm-font-family(<family>)`;
+//!   than 613; only 64 (font), 65 = 2 (bold) and the colours of
+//!   [`CSS_COLORS`] are mapped, the others are left out; a font without a
+//!   face gives `-fm-font-family(<family>)`; LAY-04 v1.2 §2.6: one rule
+//!   `self:<state> .<part>` per override block, (1, 1) first, colours as
+//!   `rgba(r%,g%,b%,a)` ([`parse_local_css`] reads them back);
 //! - `hash` (LayoutObject, Step) is [`element_hash`]: our own MD5 of the
 //!   element's text without the attribute. It will not match FileMaker's;
 //!   compare files without it;
@@ -1564,7 +1567,7 @@ impl Ctx<'_> {
         self.object_kind(x, layout, objs, o);
         if let Some(css) = crate::themes::object_style(o)
             .filter(|s| s.has_local())
-            .map(|s| local_css(&s.local, &self.fonts))
+            .map(|s| local_css(&s, &self.fonts))
         {
             x.cdata(
                 "LocalCSS",
@@ -2192,30 +2195,157 @@ fn shortcut(s: &str) -> Option<(u32, u32)> {
     }
 }
 
-/// `LocalCSS` text (§2.5.6) of an object's local properties: 64 (the font,
-/// by catalogue `19`) and 65 = 2 (bold); others left out (🔸).
-pub fn local_css(
-    local: &BTreeMap<u64, layouts::Prop>,
-    fonts: &BTreeMap<u16, crate::themes::Font>,
-) -> String {
-    let int = |n| match local.get(&n) {
-        Some(layouts::Prop::Int(v)) => Some(*v),
+/// LAY-04 v1.2 §2.6: the colour properties `LocalCSS` maps (LAY-05
+/// numbering).
+pub const CSS_COLORS: [(u64, &str); 6] = [
+    (layouts::PROP_FILL, "background-color"),
+    (20, "border-top-color"),
+    (21, "border-right-color"),
+    (22, "border-bottom-color"),
+    (23, "border-left-color"),
+    (layouts::PROP_TEXT_COLOR, "color"),
+];
+
+/// `x` with at most 4 decimals, trailing zeros dropped.
+fn short(x: f64) -> String {
+    let s = format!("{x:.4}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.into() }
+}
+
+/// A colour as `LocalCSS` writes it: `rgba(100%,0%,0%,1)`.
+pub fn css_color([r, g, b, a]: [f64; 4]) -> String {
+    let p = |x: f64| format!("{}%", short(x * 100.0));
+    format!("rgba({},{},{},{})", p(r), p(g), p(b), short(a))
+}
+
+/// A CSS colour: `rgba(…)` / `rgb(…)` (percentages or 0–255), `#rrggbb`,
+/// or a basic name (black, white, red, green, blue).
+pub fn parse_css_color(v: &str) -> Option<[f64; 4]> {
+    let v = v.trim().to_ascii_lowercase();
+    let named = match v.as_str() {
+        "black" => Some([0.0, 0.0, 0.0]),
+        "white" => Some([1.0, 1.0, 1.0]),
+        "red" => Some([1.0, 0.0, 0.0]),
+        "green" => Some([0.0, 128.0 / 255.0, 0.0]),
+        "blue" => Some([0.0, 0.0, 1.0]),
         _ => None,
     };
-    let mut s = String::from("self:normal .self\n{\n");
-    let font = int(crate::themes::PROP_FONT).and_then(|id| fonts.get(&u16::try_from(id).ok()?));
-    if let Some(f) = font {
-        let family = match &f.face {
-            Some(face) => format!("{},{face}", f.name),
-            None => f.name.clone(),
+    if let Some([r, g, b]) = named {
+        return Some([r, g, b, 1.0]);
+    }
+    if let Some(h) = v.strip_prefix('#').filter(|h| h.len() == 6) {
+        let c = |i: usize| Some(f64::from(u8::from_str_radix(h.get(i..i + 2)?, 16).ok()?) / 255.0);
+        return Some([c(0)?, c(2)?, c(4)?, 1.0]);
+    }
+    let inner = v
+        .strip_prefix("rgba(")
+        .or_else(|| v.strip_prefix("rgb("))?
+        .strip_suffix(')')?;
+    let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+    let chan = |s: &str| match s.strip_suffix('%') {
+        Some(p) => p.parse::<f64>().ok().map(|x| x / 100.0),
+        None => s.parse::<f64>().ok().map(|x| x / 255.0),
+    };
+    let alpha = match parts.get(3) {
+        Some(a) => a.parse::<f64>().ok()?,
+        None => 1.0,
+    };
+    (parts.len() >= 3).then_some(())?;
+    Some([chan(parts[0])?, chan(parts[1])?, chan(parts[2])?, alpha])
+}
+
+/// `LocalCSS` text (§2.5.6) of an object's local properties: 64 (the
+/// font, by catalogue `19`), 65 = 2 (bold) and the [`CSS_COLORS`]; others
+/// left out (🔸). LAY-04 v1.2 §2.6: one rule per override block, (1, 1)
+/// first, then by part and state; a block with nothing mapped is left
+/// out, except (1, 1) with local properties.
+pub fn local_css(
+    style: &crate::themes::ObjectStyle,
+    fonts: &BTreeMap<u16, crate::themes::Font>,
+) -> String {
+    use crate::themes::{PARTS, PROP_ROTATION, STATES};
+    let name = |list: &[(u64, &'static str)], n: u64| list.iter().find(|x| x.0 == n).map(|x| x.1);
+    let mut s = String::new();
+    let blocks =
+        std::iter::once(((1, 1), &style.local)).chain(style.states.iter().map(|(k, v)| (*k, v)));
+    for ((part, state), local) in blocks {
+        let (Some(p), Some(st)) = (name(&PARTS, part), name(&STATES, state)) else {
+            continue;
         };
-        s.push_str(&format!("\tfont-family: -fm-font-family({family});\n"));
+        let int = |n| match local.get(&n) {
+            Some(layouts::Prop::Int(v)) => Some(*v),
+            _ => None,
+        };
+        let mut body = String::new();
+        let font = int(crate::themes::PROP_FONT).and_then(|id| fonts.get(&u16::try_from(id).ok()?));
+        if let Some(f) = font {
+            let family = match &f.face {
+                Some(face) => format!("{},{face}", f.name),
+                None => f.name.clone(),
+            };
+            body.push_str(&format!(
+                "	font-family: -fm-font-family({family});
+"
+            ));
+        }
+        if int(layouts::PROP_BOLD) == Some(2) {
+            body.push_str(
+                "	font-weight: bold;
+",
+            );
+        }
+        for (n, css) in CSS_COLORS {
+            if let Some(layouts::Prop::Color(c)) = local.get(&n) {
+                body.push_str(&format!(
+                    "	{css}: {};
+",
+                    css_color(*c)
+                ));
+            }
+        }
+        let own = (part, state) == (1, 1) && local.keys().any(|&n| n != PROP_ROTATION);
+        if body.is_empty() && !own {
+            continue;
+        }
+        s.push_str(&format!(
+            "self:{st} .{p}
+{{
+{body}}}
+"
+        ));
     }
-    if int(layouts::PROP_BOLD) == Some(2) {
-        s.push_str("\tfont-weight: bold;\n");
-    }
-    s.push_str("}\n");
     s
+}
+
+/// One `LocalCSS` rule: its (part, state) and declarations (name, value).
+pub type CssRule = ((u64, u64), Vec<(String, String)>);
+
+/// LAY-04 v1.2 §2.6: the rules of a `LocalCSS` text, each as its (part,
+/// state) and its declarations (name, value); a selector of an unknown
+/// part or state is left out.
+pub fn parse_local_css(css: &str) -> Vec<CssRule> {
+    use crate::themes::{PARTS, STATES};
+    let num = |list: &[(u64, &str)], n: &str| list.iter().find(|x| x.1 == n).map(|x| x.0);
+    css.split('}')
+        .filter_map(|rule| {
+            let (sel, body) = rule.split_once('{')?;
+            let (state, part) = sel
+                .trim()
+                .strip_prefix("self:")?
+                .split_once(char::is_whitespace)?;
+            let at = (
+                num(&PARTS, part.trim().strip_prefix('.')?)?,
+                num(&STATES, state)?,
+            );
+            let decls = body
+                .split(';')
+                .filter_map(|d| d.split_once(':'))
+                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+                .collect();
+            Some((at, decls))
+        })
+        .collect()
 }
 
 fn op_name(op: Op) -> String {
