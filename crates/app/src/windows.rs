@@ -162,6 +162,10 @@ pub struct State {
     placed: BTreeMap<String, Placed>,
     /// Adjust Window asked by a script for an embedded window.
     pub adjust: Option<(String, script::Adjust)>,
+    /// Arrange All Windows: where embedded windows go, by window name.
+    arranged: BTreeMap<String, egui::Rect>,
+    /// Scroll Window steps not yet done, by window name, in order.
+    pub scroll: Vec<(String, u16)>,
 }
 
 /// An embedded window's geometry (top, left, width, height) as last
@@ -193,6 +197,12 @@ struct Listed {
     file: u64,
     name: String,
     viewport: egui::ViewportId,
+}
+
+/// Where a window's body keeps its scroll offset, height and content
+/// height of the last frame (Scroll Window).
+pub(crate) fn body_scroll_id(file: u64, name: &str) -> egui::Id {
+    egui::Id::NULL.with(("bc_body_scroll", file, name))
 }
 
 fn listed_id(next: bool) -> egui::Id {
@@ -590,6 +600,10 @@ impl App {
             }
             _ => {}
         }
+        if let Some(r) = self.wins.arranged.remove(name) {
+            p.restore = None;
+            to = Some(r);
+        }
         if to.is_none() && p.geo != geo {
             p.geo = geo;
             to = asked;
@@ -898,30 +912,50 @@ impl App {
         }
     }
 
-    /// Window › Tile Horizontally (0), Tile Vertically (1), Cascade (2).
-    pub fn arrange_windows(&self, ctx: &egui::Context, how: u8) {
-        let list: Vec<Listed> = ctx.data(|d| d.get_temp(listed_id(false)).unwrap_or_default());
-        let n = list.len().max(1) as f32;
+    /// Window › Tile Horizontally, Tile Vertically, Cascade, and Arrange
+    /// All Windows (SCR-16 v1.3 §2.5, `fmstore::scripts::ARRANGE_*`): the
+    /// app's windows, the front one taken as the newest.
+    // ponytail: the work area is the monitor (egui gives no taskbar), and
+    // the windows are taken front first, other files' in the menu's order;
+    // embedded, only this file's windows drawn in the page. Bring All to
+    // Front does nothing (🔸).
+    pub fn arrange_windows(&mut self, ctx: &egui::Context, how: u16) {
+        use fmstore::runtime::windowsteps::arrange;
+        let rect = |o: egui::Pos2, [x, y, w, h]: [f64; 4]| {
+            egui::Rect::from_min_size(
+                o + egui::vec2(x as f32, y as f32),
+                egui::vec2(w as f32, h as f32),
+            )
+        };
+        if ctx.embed_viewports() {
+            let page = ctx.content_rect();
+            let root = self.wins.root.clone();
+            let names: Vec<String> = self
+                .window_names()
+                .into_iter()
+                .filter(|n| *n != root)
+                .collect();
+            let work = [page.width() as f64, page.height() as f64];
+            for (n, a) in names.iter().zip(arrange(how, names.len(), work)) {
+                self.wins.arranged.insert(n.clone(), rect(page.min, a));
+            }
+            return;
+        }
+        let list = self.sorted_windows(ctx);
         let screen = ctx
             .input(|i| i.viewport().monitor_size)
             .unwrap_or(egui::vec2(1600.0, 900.0));
-        for (k, l) in list.iter().enumerate() {
-            let k = k as f32;
-            let (pos, size) = match how {
-                // Tile horizontally: one above the other.
-                0 => (
-                    egui::pos2(0.0, k * screen.y / n),
-                    egui::vec2(screen.x, screen.y / n - 40.0),
-                ),
-                // Tile vertically: side by side.
-                1 => (
-                    egui::pos2(k * screen.x / n, 0.0),
-                    egui::vec2(screen.x / n, screen.y - 80.0),
-                ),
-                _ => (egui::pos2(30.0 * k, 30.0 * k), egui::vec2(1000.0, 760.0)),
-            };
-            ctx.send_viewport_cmd_to(l.viewport, egui::ViewportCommand::OuterPosition(pos));
-            ctx.send_viewport_cmd_to(l.viewport, egui::ViewportCommand::InnerSize(size));
+        let work = [screen.x as f64, screen.y as f64];
+        for (l, a) in list.iter().zip(arrange(how, list.len(), work)) {
+            let r = rect(egui::Pos2::ZERO, a);
+            // The arranged size is the whole window's: less its frame.
+            let frame = ctx.input(|i| {
+                let v = i.raw.viewports.get(&l.viewport)?;
+                Some(v.outer_rect?.size() - v.inner_rect?.size())
+            });
+            let inner = r.size() - frame.unwrap_or_default();
+            ctx.send_viewport_cmd_to(l.viewport, egui::ViewportCommand::OuterPosition(r.min));
+            ctx.send_viewport_cmd_to(l.viewport, egui::ViewportCommand::InnerSize(inner));
         }
     }
 }

@@ -42,6 +42,9 @@
 //! - New Window also carries SCR-16 v1.2 §2.4's `<NewWndStyles>`: the
 //!   style value of part `0000` key `03` in `Styles` and its options as
 //!   `Oui` / `Non` attributes, both ways;
+//! - Arrange All Windows and Scroll Window carry SCR-16 v1.3 §2.5's
+//!   `<WindowArrangement value=>` / `<ScrollOperation value=>`, both
+//!   ways; on paste it sets the param over `Options`';
 //! - Import Records with an ODBC source (IO-05 v1.1) is the exception:
 //!   its whole §2.6 tree, both ways ([`crate::odbcimport::OdbcStep`]);
 //!   pasted, the table and target fields are found by name (a missing
@@ -81,6 +84,7 @@ use crate::layouts::{self, Bounds, NewObject, Place, add_object, set_object_name
 use crate::occurrences::OccDef;
 use crate::odbcimport::OdbcStep;
 use crate::options::{IndexLang, Options as FieldOptions};
+use crate::runtime::windowsteps::{ARRANGEMENTS, SCROLL_OPS, option_name, option_param};
 use crate::scripts::{self, Calc, FieldRef, ObjRef, Part, ScriptDef, Step};
 use crate::tables::{self, Author, Catalog, create_table, id_value, parse_id_value};
 use crate::themes::{ObjectStyle, PROP_FONT, PROP_ROTATION, ensure_font, style_class};
@@ -490,6 +494,9 @@ impl Src<'_> {
                 if s.code == scripts::NEW_WINDOW {
                     new_window_styles(w, s);
                 }
+                if let Some((tag, v)) = window_option(s.code, s.param) {
+                    w.empty(tag, at!["value" => v]);
+                }
                 for (n, p) in &s.parts {
                     if let Some(name) = &p.name {
                         w.text("Name", at!["part" => n], name);
@@ -728,6 +735,26 @@ fn new_window_styles(w: &mut W, s: &Step) {
             "Styles" => v
         ],
     );
+}
+
+/// SCR-16 v1.3 §2.5: Arrange All Windows' `<WindowArrangement>`, Scroll
+/// Window's `<ScrollOperation>`: the element and the value of option
+/// `param` (none for a new step), with the param an unknown value takes.
+fn window_option(code: u16, param: u16) -> Option<(&'static str, &'static str)> {
+    let (tag, names, fallback) = window_option_kind(code)?;
+    Some((tag, option_name(names, param, fallback)?))
+}
+
+fn window_option_kind(code: u16) -> Option<(&'static str, &'static [&'static str], u16)> {
+    match code {
+        scripts::ARRANGE_ALL_WINDOWS => {
+            Some(("WindowArrangement", &ARRANGEMENTS, scripts::ARRANGE_CASCADE))
+        }
+        scripts::SCROLL_WINDOW => {
+            Some(("ScrollOperation", &SCROLL_OPS, scripts::SCROLL_TO_SELECTION))
+        }
+        _ => None,
+    }
 }
 
 /// The style value of a pasted `<NewWndStyles>`: `Styles`, else the
@@ -1231,6 +1258,12 @@ impl Paster<'_> {
             }
             None if has_calc => s.flags = scripts::HAS_CALC,
             None => {}
+        }
+        if let Some((tag, names, fallback)) = window_option_kind(code)
+            && let Some(v) = kid(e, tag)
+        {
+            s.param = option_param(names, v.attr("value").unwrap_or_default(), fallback);
+            s.flags |= scripts::WINDOW_FLAG;
         }
         Ok(s)
     }

@@ -1056,6 +1056,126 @@ fn scr16_new_window_styles_xml() {
     assert_eq!(st.parts[&0].k03, Some(hex4(0xC026_0602)));
 }
 
+/// SCR-16 v1.3 §2.5: Arrange All Windows' `<WindowArrangement>` and
+/// Scroll Window's `<ScrollOperation>` through the clipboard; an unknown
+/// value is kept as Cascade / ToSelection; a new step has neither.
+#[test]
+fn scr16_window_options_xml() {
+    let fx = fixture();
+    let cases = [
+        (
+            120,
+            "Arrange All Windows",
+            "WindowArrangement",
+            "TileHorizontally",
+            "TileHorizontally",
+        ),
+        (
+            120,
+            "Arrange All Windows",
+            "WindowArrangement",
+            "TileVertically",
+            "TileVertically",
+        ),
+        (
+            120,
+            "Arrange All Windows",
+            "WindowArrangement",
+            "Cascade",
+            "Cascade",
+        ),
+        (
+            120,
+            "Arrange All Windows",
+            "WindowArrangement",
+            "BringAllToFront",
+            "BringAllToFront",
+        ),
+        (
+            120,
+            "Arrange All Windows",
+            "WindowArrangement",
+            "Spiral",
+            "Cascade",
+        ),
+        (81, "Scroll Window", "ScrollOperation", "Home", "Home"),
+        (81, "Scroll Window", "ScrollOperation", "End", "End"),
+        (81, "Scroll Window", "ScrollOperation", "PageUp", "PageUp"),
+        (
+            81,
+            "Scroll Window",
+            "ScrollOperation",
+            "PageDown",
+            "PageDown",
+        ),
+        (
+            81,
+            "Scroll Window",
+            "ScrollOperation",
+            "ToSelection",
+            "ToSelection",
+        ),
+        (
+            81,
+            "Scroll Window",
+            "ScrollOperation",
+            "Sideways",
+            "ToSelection",
+        ),
+    ];
+    let copy_back = |f: &[u8]| {
+        let (_, c) = copied(
+            f,
+            Selection::Steps {
+                script: fx.s1,
+                positions: &[2],
+            },
+        );
+        ok(parse(&c))
+    };
+    for (id, name, tag, v, kept) in cases {
+        let mut f = fx.file.clone();
+        let xml = format!(
+            r#"<fmxmlsnippet type="FMObjectList"><Step enable="True" id="{id}" name="{name}"><{tag} value="{v}"/></Step></fmxmlsnippet>"#
+        );
+        let target = Target::Script {
+            id: fx.s1,
+            after: None,
+        };
+        ok(paste(
+            &mut f,
+            &xml,
+            target,
+            Some(&compiler),
+            WHO,
+            Layout::default(),
+        ));
+        let e = copy_back(&f);
+        let el = e.all(tag).next().unwrap_or_else(|| panic!("{tag} {v}"));
+        assert_eq!(el.attr("value"), Some(kept), "{tag} {v}");
+    }
+    // A new step: neither element.
+    for (id, tag) in [(120, "WindowArrangement"), (81, "ScrollOperation")] {
+        let mut f = fx.file.clone();
+        let xml = format!(
+            r#"<fmxmlsnippet type="FMObjectList"><Step enable="True" id="{id}" name="x"></Step></fmxmlsnippet>"#
+        );
+        let target = Target::Script {
+            id: fx.s1,
+            after: None,
+        };
+        ok(paste(
+            &mut f,
+            &xml,
+            target,
+            Some(&compiler),
+            WHO,
+            Layout::default(),
+        ));
+        assert_eq!(copy_back(&f).all(tag).count(), 0, "{tag}");
+    }
+}
+
 fn hex4(v: u32) -> Vec<u8> {
     v.to_be_bytes().to_vec()
 }

@@ -218,7 +218,7 @@ enum Act {
     Addons,
     NewWindow,
     Minimize,
-    ArrangeWindows(u8),
+    ArrangeWindows(u16),
     PickWindow(usize),
     /// APP-10: the field right-clicked sorted (`true`: descending), as
     /// Table view's column header does.
@@ -2131,21 +2131,21 @@ impl App {
                 "Tile Horizontally",
                 "Shift+F4",
                 tile,
-                Act::ArrangeWindows(0),
+                Act::ArrangeWindows(fmstore::scripts::ARRANGE_TILE_H),
             ),
             it(
                 "Juxtaposition verticale",
                 "Tile Vertically",
                 "",
                 tile,
-                Act::ArrangeWindows(1),
+                Act::ArrangeWindows(fmstore::scripts::ARRANGE_TILE_V),
             ),
             it(
                 "Superposer",
                 "Cascade",
                 "Shift+F5",
                 tile,
-                Act::ArrangeWindows(2),
+                Act::ArrangeWindows(fmstore::scripts::ARRANGE_CASCADE),
             ),
             grey("Premier plan", "Bring All to Front", ""),
             Sep,

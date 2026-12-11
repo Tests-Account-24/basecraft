@@ -1086,6 +1086,17 @@ pub const ADJUST_MINIMIZE: u16 = 3;
 pub const ADJUST_RESTORE: u16 = 4;
 pub const ADJUST_HIDE: u16 = 5;
 pub const SCROLL_HOME: u16 = 1;
+/// Scroll Window's other options and Arrange All Windows' (SCR-16 v1.3
+/// §2.5). ponytail: only Home = 1 is measured; the others by the order
+/// of the clipboard XML's values, as the step's options list them.
+pub const SCROLL_END: u16 = 2;
+pub const SCROLL_PAGE_UP: u16 = 3;
+pub const SCROLL_PAGE_DOWN: u16 = 4;
+pub const SCROLL_TO_SELECTION: u16 = 5;
+pub const ARRANGE_TILE_H: u16 = 1;
+pub const ARRANGE_TILE_V: u16 = 2;
+pub const ARRANGE_CASCADE: u16 = 3;
+pub const ARRANGE_TO_FRONT: u16 = 4;
 
 /// Set Zoom Level's param for `percent`.
 pub fn zoom_index(percent: u16) -> Option<u16> {

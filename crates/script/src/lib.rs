@@ -570,6 +570,10 @@ pub enum UiRequest {
     },
     /// Adjust Window.
     Adjust(Adjust),
+    /// Arrange All Windows, its option (`fmstore::scripts::ARRANGE_*`).
+    Arrange(u16),
+    /// Scroll Window, its option (`fmstore::scripts::SCROLL_*`).
+    Scroll(u16),
     /// A data file step wants to write outside the database file's
     /// folder: [`Answer::Continue`] lets it ([`Host::file_confirm`]).
     ConfirmFile {

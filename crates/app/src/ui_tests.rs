@@ -1739,6 +1739,74 @@ fn script_steps_done_by_the_app() {
     assert_eq!(h.state().view, View::List);
 }
 
+/// SCR-16 v1.3 §2.5: Scroll Window in Form view and in List view of a
+/// layout taller than the window: End to the bottom, Home to the top,
+/// Page Down / Up one window height.
+#[test]
+fn scroll_window_steps() {
+    use fmstore::scripts::{SCROLL_END, SCROLL_HOME, SCROLL_PAGE_DOWN, SCROLL_PAGE_UP};
+    let mut app = shop_app();
+    let i = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[i];
+    let body = l.parts.iter().find(|p| p.kind == 4).unwrap().top;
+    for p in &mut l.parts {
+        if p.kind == 4 {
+            p.height += 3000.0;
+        } else if p.top > body {
+            p.top += 3000.0;
+        }
+    }
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let mut next = 960;
+    let mut run = |h: &mut Harness<'_, App>, steps: Vec<(u16, u16)>| {
+        next += 1;
+        let steps = steps
+            .into_iter()
+            .map(|(code, arg)| {
+                let mut s = Step::new(code);
+                s.arg = arg;
+                s
+            })
+            .collect();
+        h.state_mut()
+            .engine
+            .as_mut()
+            .unwrap()
+            .scripts
+            .push(fmp12::scripts::Script {
+                id: next,
+                name: format!("Scroll {next}"),
+                options: 0,
+                steps,
+            });
+        h.state_mut().pending_script = Some(next);
+        h.run_steps(6);
+        let a = h.state();
+        let id = windows::body_scroll_id(a.wins.file, &a.front_name());
+        h.ctx.data(|d| d.get_temp::<[f64; 3]>(id)).unwrap()
+    };
+    const SCROLL: u16 = 81;
+    for view in [1, 2] {
+        let [o, page, content] = run(&mut h, vec![(30, view), (SCROLL, SCROLL_END)]);
+        assert_eq!(
+            h.state().view,
+            if view == 1 { View::Form } else { View::List }
+        );
+        assert!(content > page + 2000.0, "{content} {page}");
+        assert!((o - (content - page)).abs() < 1.0, "End: {o}");
+        assert_eq!(run(&mut h, vec![(SCROLL, SCROLL_HOME)])[0], 0.0);
+        let o = run(
+            &mut h,
+            vec![(SCROLL, SCROLL_PAGE_DOWN), (SCROLL, SCROLL_PAGE_DOWN)],
+        )[0];
+        assert!((o - 2.0 * page).abs() < 1.0, "Page Down x2: {o} {page}");
+        let o = run(&mut h, vec![(SCROLL, SCROLL_PAGE_UP)])[0];
+        assert!((o - page).abs() < 1.0, "Page Up: {o} {page}");
+        run(&mut h, vec![(SCROLL, SCROLL_HOME)]);
+    }
+}
+
 /// Embedded windows (the browser): Move/Resize Window and Adjust Window
 /// [Resize to Fit, Maximize, Restore] move and resize the `egui::Window`
 /// a New Window is drawn in, and the main window keeps its size.
