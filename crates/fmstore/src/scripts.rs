@@ -1062,8 +1062,9 @@ pub const WINDOW_FLAG: u16 = 0x0002;
 /// Param byte 24 (bytes 24–25 = `8000`): « Limiter aux fenêtres du
 /// fichier actif ».
 pub const THIS_FILE: u16 = 0x8000;
-/// New Window's style, part `0000` key `03`: Document with all controls.
-pub const DOCUMENT_STYLE: [u8; 4] = [0x00, 0x37, 0x06, 0x02];
+/// New Window's style, part `0000` key `03`: Document's default
+/// (SCR-16 v1.2 §2.4, [`crate::windows::DEFAULTS`]).
+pub const DOCUMENT_STYLE: [u8; 4] = [0x40, 0x27, 0x06, 0x02];
 /// Set Zoom Level's index (param) → percent (🔸 all but 150 = 5 by the
 /// menu order).
 pub const ZOOM_LEVELS: [u16; 8] = [25, 50, 75, 100, 150, 200, 300, 400];

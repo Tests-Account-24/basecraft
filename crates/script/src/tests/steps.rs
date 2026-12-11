@@ -1463,3 +1463,34 @@ fn web_viewer_steps_reach_the_host() {
         ]
     );
 }
+
+/// SCR-16 v1.2 §2.4 (W17): New Window keeps the style value of part
+/// `0000` key `03` and the window it opened from; `Get ( WindowStyle )`
+/// gives 0–3.
+#[test]
+fn new_window_styles() {
+    use fmstore::windows::DEFAULTS;
+    for (k, v) in DEFAULTS.iter().enumerate() {
+        let mut h = TestHost::new(PEOPLE);
+        h.win.name = "People".into();
+        let mut nw = rawp(sid::NEW_WINDOW, &[calc(&h, "\"W\"")], 0x4002, 1);
+        nw.raw_params.put(&[128], 3, v.to_be_bytes().to_vec());
+        let steps = vec![nw, exit_c(&h, "Get ( WindowStyle )")];
+        let (e, o) = go(&mut h, steps);
+        assert_eq!(o.result.to_text(), k.to_string());
+        assert_eq!(h.win.style, *v);
+        assert_eq!(h.win.parent, Some(e.windows[0].id));
+        assert_eq!(h.win.modal(), k >= 2);
+    }
+    // The first window, and a step without a value: Document.
+    let mut h = TestHost::new(PEOPLE);
+    let steps = vec![exit_c(&h, "Get ( WindowStyle )")];
+    let (_, o) = go(&mut h, steps);
+    assert_eq!(o.result.to_text(), "0");
+    let steps = vec![
+        rawp(sid::NEW_WINDOW, &[], 2, 1),
+        exit_c(&h, "Get ( WindowStyle )"),
+    ];
+    let (_, o) = go(&mut h, steps);
+    assert_eq!(o.result.to_text(), "0");
+}

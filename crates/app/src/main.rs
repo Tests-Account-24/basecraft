@@ -4551,10 +4551,14 @@ impl App {
         if self.doc.is_some() && self.mode() != Mode::Layout {
             self.layout_size(ui.max_rect().size());
         }
-        let bar = egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
-        self.edits.menu_bar = Some(bar.response.rect);
+        // SCR-16 v1.2 §2.4: a Card has neither menu bar nor toolbar.
+        let card = self.win.style() == fmstore::windows::STYLE_CARD;
+        self.edits.menu_bar = (!card).then(|| {
+            let bar = egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+            bar.response.rect
+        });
         self.remote_frame(ui);
-        if self.doc.is_some() && self.win.toolbar {
+        if self.doc.is_some() && self.win.toolbar && !card {
             let status = egui::Panel::top("status")
                 .frame(egui::Frame::NONE)
                 .exact_size(chrome::TOOLBAR + chrome::BAR + 2.0)

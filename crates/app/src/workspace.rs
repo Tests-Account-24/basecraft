@@ -549,6 +549,11 @@ impl Workspace {
         {
             st.arg = a.0;
         }
+        // SCR-16 v1.2 §2.4: New Window starts as the dialog's Document.
+        if step == id::NEW_WINDOW {
+            let v = fmstore::windows::DEFAULTS[0].to_be_bytes().to_vec();
+            st.raw_params.put(&[128], 3, v);
+        }
         if let StepParams::ShowCustomDialog { buttons, .. } = &mut st.params {
             *buttons = vec![
                 DialogButton {
@@ -622,7 +627,7 @@ impl Workspace {
             return;
         }
         let Some(i) = self.step else {
-            (self.ed.calc, self.ed.scd) = (None, None);
+            (self.ed.calc, self.ed.scd, self.ed.nw) = (None, None, None);
             return;
         };
         let Some(mut st) = self
@@ -631,7 +636,7 @@ impl Workspace {
             .and_then(|s| s.steps.get(i))
             .cloned()
         else {
-            (self.ed.calc, self.ed.scd) = (None, None);
+            (self.ed.calc, self.ed.scd, self.ed.nw) = (None, None, None);
             return;
         };
         if self.ed.calc_dialog(ctx, doc, &mut st)
@@ -2212,6 +2217,9 @@ pub(crate) struct StepEditor {
     calc: Option<CalcDialog>,
     /// Show Custom Dialog's options dialog (VIS-31), while open.
     scd: Option<ScdDialog>,
+    /// New Window's options dialog (SCR-16 v1.2 §2.4), while open: the
+    /// step as it was (*Annuler* puts it back).
+    nw: Option<Step>,
 }
 
 /// Show Custom Dialog's options dialog: the step as it was (*Annuler*
@@ -2229,6 +2237,7 @@ impl StepEditor {
         self.bufs.clear();
         self.errors.clear();
         self.scd = None;
+        self.nw = None;
     }
 
     /// Edits `st` in place: its options and its calculation fields (whose
@@ -2246,7 +2255,7 @@ impl StepEditor {
             scripts: &[],
         };
         for (label, slot) in self.edit(ui, st, &names, doc, scripts) {
-            self.calc_field(ui, label, st, slot, &names);
+            self.calc_field(ui, label, st, slot, &names, "\u{2026}");
         }
     }
 
@@ -2259,6 +2268,7 @@ impl StepEditor {
         st: &mut Step,
         slot: Slot,
         names: &Names,
+        button: &str,
     ) {
         let current = slot_calc(st, slot).map(|c| crate::fr_names::display(&names.calc(&c)));
         let buf = self
@@ -2275,7 +2285,7 @@ impl StepEditor {
                 apply = Some(buf.clone());
             }
             if ui
-                .button("\u{2026}")
+                .button(button)
                 .on_hover_text(tr("Specify Calculation"))
                 .clicked()
             {
@@ -2322,6 +2332,9 @@ impl StepEditor {
         doc: &Doc,
         scripts: &[(u32, String)],
     ) -> Vec<(&'static str, Slot)> {
+        if st.id == id::NEW_WINDOW && ui.button(tw("Options…")).clicked() {
+            self.nw = Some(st.clone());
+        }
         if st.params == StepParams::Other {
             return match shape(st.id) {
                 Some(sh) => raw_edit(ui, st, &sh, doc, scripts, &mut self.bufs),
@@ -2628,12 +2641,118 @@ impl StepEditor {
         if self.scd.is_some() {
             return self.options_dialog(ctx, doc, st);
         }
+        if self.nw.is_some() {
+            return self.new_window_dialog(ctx, doc, st);
+        }
         self.calc_modal(ctx, doc, st)
     }
 
     /// Whether one of the editor's dialogs is open.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.calc.is_some() || self.scd.is_some()
+        self.calc.is_some() || self.scd.is_some() || self.nw.is_some()
+    }
+
+    /// SCR-16 v1.2 §2.4: « Options "Nouvelle fenêtre" »: the style list
+    /// and its description, the name, the layout, the size and position
+    /// (each with *fx*), then the collapsed *Options de la fenêtre* with
+    /// its seven boxes, greyed as the style wants. Edits `st` as it goes
+    /// (*Annuler* puts it back); `true` when `st` changed.
+    fn new_window_dialog(&mut self, ctx: &egui::Context, doc: &Doc, st: &mut Step) -> bool {
+        use fmstore::windows::{DEFAULTS, option_enabled, set_option, style_of, value_of};
+        let Some(before) = self.nw.take() else {
+            return false;
+        };
+        let names = Names {
+            db: &doc.db,
+            scripts: &[],
+        };
+        let entry = st.clone();
+        let mut done = None;
+        let step = step_label(st.id).unwrap_or("?");
+        let title = if french() {
+            format!("Options \"{step}\"")
+        } else {
+            format!("\"{step}\" Options")
+        };
+        let mut v = value_of(st.raw_params.get(&[128], 3).as_deref());
+        let was = v;
+        let this = &mut *self;
+        egui::Modal::new(egui::Id::NULL.with("ws_new_window")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.heading(&title);
+            ui.label(tw("Window Style:"));
+            let style = style_of(v);
+            for (k, n) in NW_STYLES.iter().enumerate() {
+                if ui
+                    .selectable_label(usize::from(style) == k, tw(n))
+                    .clicked()
+                {
+                    v = DEFAULTS[k];
+                }
+            }
+            let about = RichText::new(tw(NW_ABOUT[usize::from(style_of(v))]));
+            ui.label(about.color(Color32::GRAY));
+            ui.separator();
+            let fx = "fx";
+            this.calc_field(ui, tw("Window Name:"), st, Slot::Param(0), &names, fx);
+            let layout = Shape {
+                args: &[(1, "Current Layout"), (5, "Layout")],
+                layout: true,
+                ..Shape::default()
+            };
+            ui.horizontal(|ui| {
+                ui.label(tw("Layout:"));
+                raw_edit(ui, st, &layout, doc, &[], &mut this.bufs);
+            });
+            for (head, rows) in [
+                ("Size", [(1, "Height"), (2, "Width")]),
+                ("Position", [(3, "From top"), (4, "From left")]),
+            ] {
+                ui.label(tw(head));
+                for (p, l) in rows {
+                    this.calc_field(ui, tw(l), st, Slot::Param(p), &names, fx);
+                }
+            }
+            egui::CollapsingHeader::new(tw("Window Options"))
+                .default_open(false)
+                .show(ui, |ui| {
+                    let style = style_of(v);
+                    for (bit, label) in NW_OPTIONS {
+                        let mut on = v & bit != 0;
+                        let enabled = option_enabled(style, bit);
+                        let r = ui.add_enabled(enabled, egui::Checkbox::new(&mut on, tw(label)));
+                        if r.changed() {
+                            v = set_option(v, bit, on);
+                        }
+                    }
+                });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("OK").clicked() {
+                    done = Some(true);
+                }
+                if ui.button(tr("Cancel")).clicked() {
+                    done = Some(false);
+                }
+            });
+        });
+        if v != was {
+            st.raw_params.put(&[128], 3, v.to_be_bytes().to_vec());
+        }
+        // The calculation of an *fx*, over this dialog.
+        if self.calc.is_some() {
+            self.calc_modal(ctx, doc, st);
+        }
+        match done {
+            Some(true) => {}
+            Some(false) => *st = before,
+            None => self.nw = Some(before),
+        }
+        if !self.dialog_open() {
+            self.bufs.clear();
+            self.errors.clear();
+        }
+        *st != entry
     }
 
     /// Show Custom Dialog's options dialog opens on *Général*.
@@ -3023,6 +3142,29 @@ pub(crate) fn tw(key: &'static str) -> &'static str {
     }
     match key {
         "Create folders" => "Créer des dossiers",
+        "Window Style:" => "Style de la fenêtre :",
+        "Document" => "Document",
+        "Floating Document" => "Document flottant",
+        "Dialog" => "Boîte de dialogue",
+        "Card" => "Carte",
+        "Modeless window with the same size, location, and options as the active window by default." => {
+            "Fenêtre non modale possédant la même taille, le même emplacement et les mêmes options que la fenêtre active par défaut."
+        }
+        "Document window that stays on top of the other windows." => {
+            "Fenêtre document qui reste au-dessus des autres fenêtres."
+        }
+        "Window that keeps its parent window disabled until it closes; no minimize button." => {
+            "Fenêtre qui désactive sa fenêtre parente jusqu'à sa fermeture ; pas de bouton Réduire."
+        }
+        "Window without title bar or frame, centred on its parent window, which it dims and disables." => {
+            "Fenêtre sans barre de titre ni cadre, centrée sur sa fenêtre parente, qu'elle estompe et désactive."
+        }
+        "Window Options" => "Options de la fenêtre",
+        "Close" => "Fermer",
+        "Resize" => "Redimensionner",
+        "Menu Bar" => "Barre de menus",
+        "Dim parent window" => "Estomper la fenêtre parente",
+        "Toolbars" => "Barres d'outils",
         "Options…" => "Options…",
         "General" => "Général",
         "Input Fields" => "Rubriques de saisie",
@@ -3164,6 +3306,30 @@ pub(crate) fn tw(key: &'static str) -> &'static str {
         _ => tr(key),
     }
 }
+
+/// New Window's styles, by `Get ( WindowStyle )` (SCR-16 v1.2 §2.4).
+const NW_STYLES: [&str; 4] = ["Document", "Floating Document", "Dialog", "Card"];
+/// The description under the style list: Document's is FileMaker's
+/// (§2.4); the others are BaseCraft's own words for §2.4's behaviour.
+const NW_ABOUT: [&str; 4] = [
+    "Modeless window with the same size, location, and options as the active window by default.",
+    "Document window that stays on top of the other windows.",
+    "Window that keeps its parent window disabled until it closes; no minimize button.",
+    "Window without title bar or frame, centred on its parent window, which it dims and disables.",
+];
+/// *Options de la fenêtre*, in the dialog's order (§2.4).
+const NW_OPTIONS: [(u32, &str); 7] = {
+    use fmstore::windows::bits;
+    [
+        (bits::CLOSE, "Close"),
+        (bits::RESIZE, "Resize"),
+        (bits::MINIMIZE, "Minimize"),
+        (bits::MENU_BAR, "Menu Bar"),
+        (bits::MAXIMIZE, "Maximize"),
+        (bits::DIM, "Dim parent window"),
+        (bits::TOOLBARS, "Toolbars"),
+    ]
+};
 
 /// Target of a step kept raw: none, an inline field, or a field or a
 /// variable (`[160]` key 1, as Insert Text).
@@ -4198,6 +4364,81 @@ mod kittests {
             rows.iter()
                 .any(|r| r.contains(&format!("Texte SQL : {short}; ")))
         );
+    }
+
+    /// SCR-16 v1.2 §2.4 (W12–W16): New Window's options dialog. Each
+    /// style writes its default and greys the boxes §2.4 greys; the
+    /// options start collapsed; clearing *Estomper* on a Card writes
+    /// `C0010010`; *Annuler* puts the step back.
+    #[test]
+    fn new_window_options_dialog() {
+        use fmstore::windows::{DEFAULTS, option_enabled, value_of};
+        let Some(mut h) = workspace() else {
+            return;
+        };
+        h.get_by_label(tr("New Script")).click();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        let name = tr("New Script");
+        add(&mut h, id::NEW_WINDOW);
+        let style = |h: &Harness<'_, App>| {
+            let st = &steps(h, name)[0];
+            value_of(st.raw_params.get(&[128], 3).as_deref())
+        };
+        assert_eq!(style(&h), DEFAULTS[0]);
+        h.get_by_label(tw("Options…")).click();
+        h.run_steps(3);
+        let label = |l: &'static str| tw(l);
+        // *Options de la fenêtre* starts collapsed.
+        assert!(
+            h.query_all_by_label(label("Dim parent window"))
+                .next()
+                .is_none()
+        );
+        h.get_by_label(label("Window Options")).click();
+        h.run_steps(2);
+        let enabled = |h: &Harness<'_, App>, l: &'static str| {
+            !h.get_all_by_label(label(l))
+                .last()
+                .unwrap()
+                .accesskit_node()
+                .is_disabled()
+        };
+        for (k, n) in NW_STYLES.iter().enumerate() {
+            h.get_all_by_label(label(n)).last().unwrap().click();
+            h.run_steps(2);
+            assert_eq!(style(&h), DEFAULTS[k], "{n}");
+            for (bit, l) in NW_OPTIONS {
+                assert_eq!(enabled(&h, l), option_enabled(k as u8, bit), "{n} {l}");
+            }
+        }
+        // Card: only *Fermer* and *Estomper* can change.
+        assert!(enabled(&h, "Close") && enabled(&h, "Dim parent window"));
+        assert!(!enabled(&h, "Resize") && !enabled(&h, "Toolbars"));
+        h.get_all_by_label(label("Dim parent window"))
+            .last()
+            .unwrap()
+            .click();
+        h.run_steps(2);
+        assert_eq!(style(&h), 0xC001_0010);
+        crate::ui_tests::shot(&mut h, "ws_new_window_options");
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert!(!h.state().workspace.ed.dialog_open());
+        assert_eq!(style(&h), 0xC001_0010);
+        // *Annuler* gives the step back.
+        h.get_by_label(tw("Options…")).click();
+        h.run_steps(3);
+        h.get_all_by_label(label("Document"))
+            .last()
+            .unwrap()
+            .click();
+        h.run_steps(2);
+        assert_eq!(style(&h), DEFAULTS[0]);
+        h.get_all_by_label(tr("Cancel")).last().unwrap().click();
+        h.run_steps(3);
+        assert_eq!(style(&h), 0xC001_0010);
     }
 
     /// Set Error Capture [Off], Show Custom Dialog (title, message, two

@@ -39,6 +39,9 @@
 //!   name (scripts of the same paste first); If / Else positions are
 //!   recomputed. A formula the compiler refuses is retried as a comment
 //!   `/*…*/` (LOC-01 §… « pasted »), else skipped;
+//! - New Window also carries SCR-16 v1.2 §2.4's `<NewWndStyles>`: the
+//!   style value of part `0000` key `03` in `Styles` and its options as
+//!   `Oui` / `Non` attributes, both ways;
 //! - Import Records with an ODBC source (IO-05 v1.1) is the exception:
 //!   its whole §2.6 tree, both ways ([`crate::odbcimport::OdbcStep`]);
 //!   pasted, the table and target fields are found by name (a missing
@@ -484,6 +487,9 @@ impl Src<'_> {
                     }
                     _ => {}
                 }
+                if s.code == scripts::NEW_WINDOW {
+                    new_window_styles(w, s);
+                }
                 for (n, p) in &s.parts {
                     if let Some(name) = &p.name {
                         w.text("Name", at!["part" => n], name);
@@ -698,6 +704,59 @@ pub struct Pasted {
     pub created: Vec<(String, u32, String)>,
     /// What could not be pasted, and why.
     pub skipped: Vec<String>,
+}
+
+/// SCR-16 v1.2 §2.4: New Window's `<NewWndStyles>`, the style value of
+/// part `0000` key `03` in `Styles` (decimal) and its options as
+/// attributes, `Oui` / `Non` as the spec's example.
+fn new_window_styles(w: &mut W, s: &Step) {
+    use crate::windows::{bits, style_of, value_of};
+    let v = value_of(s.parts.get(&0).and_then(|p| p.k03.as_deref()));
+    let yn = |b: u32| if v & b != 0 { "Oui" } else { "Non" };
+    let style = ["Document", "Floating", "Dialog", "Card"][usize::from(style_of(v))];
+    w.empty(
+        "NewWndStyles",
+        at![
+            "DimParentWindow" => yn(bits::DIM),
+            "Toolbars" => yn(bits::TOOLBARS),
+            "MenuBar" => yn(bits::MENU_BAR),
+            "Style" => style,
+            "Close" => yn(bits::CLOSE),
+            "Minimize" => yn(bits::MINIMIZE),
+            "Maximize" => yn(bits::MAXIMIZE),
+            "Resize" => yn(bits::RESIZE),
+            "Styles" => v
+        ],
+    );
+}
+
+/// The style value of a pasted `<NewWndStyles>`: `Styles`, else the
+/// `Style`'s default with the options the attributes turn off.
+fn pasted_styles(e: &Element) -> u32 {
+    use crate::windows::{DEFAULTS, bits, set_option};
+    if let Some(v) = num(e, "Styles") {
+        return v;
+    }
+    let style = ["Document", "Floating", "Dialog", "Card"]
+        .iter()
+        .position(|n| e.attr("Style") == Some(n))
+        .unwrap_or(0);
+    let opts = [
+        ("DimParentWindow", bits::DIM),
+        ("Toolbars", bits::TOOLBARS),
+        ("MenuBar", bits::MENU_BAR),
+        ("Close", bits::CLOSE),
+        ("Minimize", bits::MINIMIZE),
+        ("Maximize", bits::MAXIMIZE),
+        ("Resize", bits::RESIZE),
+    ];
+    opts.iter().fold(DEFAULTS[style], |v, (a, b)| {
+        let on = e.attr(a).map(|x| matches!(x, "Oui" | "Yes" | "True"));
+        match on {
+            Some(on) if (v & b != 0) != on => set_option(v, *b, on),
+            _ => v,
+        }
+    })
 }
 
 fn kids<'a>(e: &'a Element, name: &'a str) -> impl Iterator<Item = &'a Element> + 'a {
@@ -1108,6 +1167,10 @@ impl Paster<'_> {
             }
         }
         s.parts.retain(|_, p| p.name.is_some() || p.calc.is_some());
+        if let Some(st) = kid(e, "NewWndStyles") {
+            let v = pasted_styles(st).to_be_bytes().to_vec();
+            s.parts.entry(0).or_default().k03 = Some(v);
+        }
         match opts {
             Some(o) => {
                 s.flags = o.text().trim().parse().unwrap_or(0);

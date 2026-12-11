@@ -411,8 +411,8 @@ fn scr16_windows() {
     let back = &ok(read_scripts(&f))[&sid].steps[0];
     let style = item(&f, step_key(sid, 1, &[&[0, 0], &[0x03]]));
     t.check(
-        "§2.2 New Window parts and style 00370602",
-        back.parts == nw.parts && style == Some(hex("00370602")),
+        "§2.2 New Window parts and style 40270602 (v1.2)",
+        back.parts == nw.parts && style == Some(hex("40270602")),
         || format!("{:?}", style.map(|s| h(&s))),
     );
     let tgt = scripts::target_of(&move_resize_window(named("x"), Geometry::default()));

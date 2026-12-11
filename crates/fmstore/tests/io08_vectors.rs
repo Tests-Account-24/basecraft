@@ -962,3 +962,100 @@ fn field_ids(f: &[u8], table: u32, names: &[&str]) -> Vec<u32> {
         .filter_map(|n| fc.named(n).map(|x| x.id))
         .collect()
 }
+
+/// SCR-16 v1.2 §2.4 (W12–W16): New Window's style value through the
+/// clipboard. Each spec value pasted as `Styles` is stored in part
+/// `0000` key `03` (big-endian) and copied back with the same `Styles`
+/// and options attributes; without `Styles` the value comes from
+/// `Style` and the options.
+#[test]
+fn scr16_new_window_styles_xml() {
+    let fx = fixture();
+    let values: [u32; 18] = [
+        0x4027_0602,
+        0xC027_0700,
+        0xC025_0604,
+        0xC011_0010, // W12
+        0xC026_0602,
+        0xC027_0402,
+        0xC025_0602,
+        0xC023_0602, // W13
+        0x4027_0202,
+        0x4007_0602, // W13
+        0xC026_0700,
+        0xC027_0300,
+        0xC007_0700, // W14
+        0xC024_0604,
+        0xC021_0604,
+        0xC005_0604, // W15
+        0xC010_0010,
+        0xC001_0010, // W16
+    ];
+    for v in values {
+        let mut f = fx.file.clone();
+        let xml = format!(
+            r#"<fmxmlsnippet type="FMObjectList"><Step enable="True" id="122" name="New Window"><NewWndStyles Style="Document" Styles="{v}"/><Calculation part="0">"w"</Calculation></Step></fmxmlsnippet>"#
+        );
+        let target = Target::Script {
+            id: fx.s1,
+            after: None,
+        };
+        ok(paste(
+            &mut f,
+            &xml,
+            target,
+            Some(&compiler),
+            WHO,
+            Layout::default(),
+        ));
+        let st = &ok(read_scripts(&f))[&fx.s1].steps[2];
+        assert_eq!(st.parts[&0].k03, Some(v.to_be_bytes().to_vec()), "{v:08X}");
+        let (_, c) = copied(
+            &f,
+            Selection::Steps {
+                script: fx.s1,
+                positions: &[2],
+            },
+        );
+        let e = ok(parse(&c));
+        let n = e.all("NewWndStyles").next().unwrap();
+        assert_eq!(n.attr("Styles"), Some(v.to_string().as_str()));
+        let yn = |b: u32| if v & b != 0 { "Oui" } else { "Non" };
+        use fmstore::windows::bits;
+        for (a, b) in [
+            ("DimParentWindow", bits::DIM),
+            ("Toolbars", bits::TOOLBARS),
+            ("MenuBar", bits::MENU_BAR),
+            ("Close", bits::CLOSE),
+            ("Minimize", bits::MINIMIZE),
+            ("Maximize", bits::MAXIMIZE),
+            ("Resize", bits::RESIZE),
+        ] {
+            assert_eq!(n.attr(a), Some(yn(b)), "{v:08X} {a}");
+        }
+        let style =
+            ["Document", "Floating", "Dialog", "Card"][usize::from(fmstore::windows::style_of(v))];
+        assert_eq!(n.attr("Style"), Some(style));
+    }
+    // §2.4's example, written as attributes only.
+    let mut f = fx.file.clone();
+    let xml = r#"<fmxmlsnippet type="FMObjectList"><Step enable="True" id="122" name="New Window"><NewWndStyles DimParentWindow="Non" Toolbars="Oui" MenuBar="Oui" Style="Document" Close="Non" Minimize="Oui" Maximize="Oui" Resize="Oui"/></Step></fmxmlsnippet>"#;
+    let target = Target::Script {
+        id: fx.s1,
+        after: None,
+    };
+    ok(paste(
+        &mut f,
+        xml,
+        target,
+        Some(&compiler),
+        WHO,
+        Layout::default(),
+    ));
+    let st = &ok(read_scripts(&f))[&fx.s1].steps[2];
+    assert_eq!(st.parts[&0].k03, Some(hex4(0xC026_0602)));
+}
+
+fn hex4(v: u32) -> Vec<u8> {
+    v.to_be_bytes().to_vec()
+}

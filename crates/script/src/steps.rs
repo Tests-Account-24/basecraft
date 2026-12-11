@@ -1408,6 +1408,9 @@ impl Engine {
         w.portal_row = 0;
         w.hidden = false;
         w.z = crate::stack_stamp();
+        // SCR-16 v1.2 §2.4: its style value, part `0000` key `03`.
+        w.style = fmstore::windows::value_of(s.raw_params.get(&[128], 3).as_deref());
+        w.parent = Some(host.window().id);
         apply_geometry(&mut w, geo);
         let old = std::mem::replace(host.window(), w);
         self.windows.push(old);

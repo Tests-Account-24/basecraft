@@ -150,6 +150,25 @@ pub struct Window {
     /// SCH-05 v1.4: its place in the stacking order of every open file's
     /// windows, higher in front ([`stack_stamp`]).
     pub z: u64,
+    /// SCR-16 v1.2 §2.4: the style value New Window gave it
+    /// ([`fmstore::windows::bits`]); 0 for a window no step opened
+    /// (Document, `Get ( WindowStyle )` 0).
+    pub style: u32,
+    /// The window that was active when New Window opened it: the one a
+    /// Dialog or Card keeps disabled.
+    pub parent: Option<u32>,
+}
+
+impl Window {
+    /// `Get ( WindowStyle )`: 0 Document, 1 Floating, 2 Dialog, 3 Card.
+    pub fn style(&self) -> u8 {
+        fmstore::windows::style_of(self.style)
+    }
+
+    /// Whether a Dialog or Card window keeps its parent disabled.
+    pub fn modal(&self) -> bool {
+        self.style() >= fmstore::windows::STYLE_DIALOG
+    }
 }
 
 /// SCH-05 v1.4: a stamp above every one given before, for the window
@@ -234,6 +253,8 @@ impl Default for Window {
             object: String::new(),
             host: HostInfo::default(),
             z: 0,
+            style: 0,
+            parent: None,
         }
     }
 }
