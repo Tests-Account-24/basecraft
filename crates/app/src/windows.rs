@@ -433,7 +433,8 @@ impl App {
         );
         let focused = ui.input(|i| i.viewport().focused == Some(true));
         let focused = self.wins.gained(&root, focused);
-        if self.doc.is_some() && (focused || embedded && pressed_on_background(&ctx)) {
+        let blocked = self.modal_child(&root).is_some();
+        if self.doc.is_some() && !blocked && (focused || embedded && pressed_on_background(&ctx)) {
             self.wins.activate = Some(root.clone());
         }
         let keys = !embedded || root == front;
@@ -466,17 +467,31 @@ impl App {
             let size = self
                 .content_of(name)
                 .map_or(egui::vec2(1000.0, 760.0), |s| self.inner_size(s));
-            let mut b = egui::ViewportBuilder::default()
-                .with_title(self.title_of(name))
-                .with_inner_size(size)
-                .with_app_id("basecraft");
-            if embedded && let Some(r) = self.place(&ctx, name, vp) {
+            let style = self.win_of(name).map_or(0, |w| w.style);
+            let mut b = styled(
+                egui::ViewportBuilder::default()
+                    .with_title(self.title_of(name))
+                    .with_inner_size(size)
+                    .with_app_id("basecraft"),
+                style,
+            );
+            // SCR-16 v1.2 §2.4: a Card is centred on its parent's content
+            // area, no larger than it.
+            let card_in = self.card_parent(&ctx, name, root_vp, embedded);
+            if !embedded && let Some(pr) = card_in {
+                let size = size.min(pr.size());
+                b = b
+                    .with_inner_size(size)
+                    .with_position(pr.center() - size / 2.0);
+            }
+            if embedded && let Some(r) = self.place(&ctx, name, vp, card_in) {
                 // An egui::Window takes its size only at creation: held at
                 // the new size for this frame, resizable by hand after.
                 b = b
                     .with_min_inner_size(r.size())
                     .with_max_inner_size(r.size());
             }
+            let blocked = self.modal_child(name).is_some();
             let keys = !embedded || *name == front;
             ctx.show_viewport_immediate(vp, b, |ui, _| {
                 let (close, focused) = ui.input(|i| {
@@ -485,13 +500,13 @@ impl App {
                         i.viewport().focused == Some(true),
                     )
                 });
-                if close {
+                if close && !blocked {
                     self.wins.close = Some(name.clone());
                 }
                 let focused = self.wins.gained(name, focused);
                 let pressed =
                     embedded && ui.ui_contains_pointer() && ui.input(|i| i.pointer.any_pressed());
-                if focused || pressed {
+                if (focused || pressed) && !blocked {
                     self.wins.activate = Some(name.clone());
                 }
                 self.draw_window(ui, name, keys);
@@ -544,6 +559,7 @@ impl App {
         ctx: &egui::Context,
         name: &str,
         vp: egui::ViewportId,
+        card_in: Option<egui::Rect>,
     ) -> Option<egui::Rect> {
         // The id egui::Window::from_viewport gives the window's area.
         let id = egui::Id::unique(vp);
@@ -577,6 +593,15 @@ impl App {
         if to.is_none() && p.geo != geo {
             p.geo = geo;
             to = asked;
+        }
+        // A Card: centred on its parent, every frame (it has no title bar
+        // to be moved by).
+        if let Some(pr) = card_in {
+            let size = asked
+                .map_or(state.rect().size(), |a| a.size())
+                .min(pr.size());
+            let r = egui::Rect::from_center_size(pr.center(), size);
+            to = (state.rect() != r).then_some(r);
         }
         let to = to?;
         // The new size too, or the old one pushes it back inside the page.
@@ -643,6 +668,33 @@ impl App {
     /// windows is two widgets, and keeps its focus when its window comes
     /// to the front.
     fn draw_window(&mut self, ui: &mut egui::Ui, name: &str, keys: bool) {
+        // SCR-16 v1.2 §2.4: a Dialog or Card keeps its parent disabled; a
+        // Card with « Estomper la fenêtre parente » dims its content area.
+        let child = self.modal_child(name).map(|w| w.style);
+        if child.is_some() {
+            // ponytail: egui greys a disabled window; FileMaker's parent
+            // keeps its look (only the Card's dim layer shows).
+            ui.disable();
+        }
+        let keys = keys && child.is_none();
+        self.draw_window_inner(ui, name, keys);
+        if let Some(v) = child {
+            use fmstore::windows::{STYLE_CARD, bits, style_of};
+            if style_of(v) == STYLE_CARD && v & bits::DIM != 0 {
+                let embedded_window = ui.ctx().embed_viewports() && name != self.wins.root;
+                let area = if embedded_window {
+                    ui.min_rect()
+                } else {
+                    ui.ctx().content_rect()
+                };
+                ui.ctx()
+                    .layer_painter(ui.layer_id())
+                    .rect_filled(area, 0.0, DIM);
+            }
+        }
+    }
+
+    fn draw_window_inner(&mut self, ui: &mut egui::Ui, name: &str, keys: bool) {
         if name == self.front_name() {
             ui.push_id(("bc_window", name), |ui| {
                 self.window_ui(ui, keys);
@@ -658,6 +710,44 @@ impl App {
             });
             self.swap_with(i);
         }
+    }
+
+    /// SCR-16 v1.2 §2.4: the Dialog or Card window opened from window
+    /// `name`, which keeps it disabled while open.
+    pub(crate) fn modal_child(&self, name: &str) -> Option<&script::Window> {
+        let id = self.win_of(name)?.id;
+        let back = self.engine.iter().flat_map(|e| e.windows.iter());
+        std::iter::once(&self.win)
+            .chain(back)
+            .find(|w| w.modal() && w.parent == Some(id))
+    }
+
+    /// The content area (in its OS window's or the page's coordinates)
+    /// of the window Card `name` was opened from; `None` for another
+    /// style.
+    fn card_parent(
+        &self,
+        ctx: &egui::Context,
+        name: &str,
+        root: egui::ViewportId,
+        embedded: bool,
+    ) -> Option<egui::Rect> {
+        let w = self.win_of(name)?;
+        if w.style() != fmstore::windows::STYLE_CARD {
+            return None;
+        }
+        let parent = self
+            .window_names()
+            .into_iter()
+            .find(|n| self.win_of(n).map(|x| Some(x.id)) == Some(w.parent))?;
+        let vp = self.viewport_of(&parent, root);
+        if !embedded {
+            return ctx.input(|i| i.raw.viewports.get(&vp).and_then(|v| v.inner_rect));
+        }
+        if parent == self.wins.root {
+            return Some(ctx.content_rect());
+        }
+        egui::AreaState::load(ctx, egui::Id::unique(vp)).map(|s| s.rect())
     }
 
     /// The other open files, each in its own OS window.
@@ -843,4 +933,33 @@ fn pressed_on_background(ctx: &egui::Context) -> bool {
         .flatten()
         .and_then(|p| ctx.layer_id_at(p))
         .is_some_and(|l| l.order == egui::Order::Background)
+}
+
+/// The translucent layer over a Card's parent.
+const DIM: egui::Color32 = egui::Color32::from_black_alpha(96);
+
+/// SCR-16 v1.2 §2.4: OS window `b` as style value `v` asks (0: a window
+/// no New Window opened, left as it is). The close, minimize, maximize
+/// boxes and the frame follow their option bits; a Floating window is
+/// always on top; a Card has no title bar or frame.
+pub(crate) fn styled(b: egui::ViewportBuilder, v: u32) -> egui::ViewportBuilder {
+    use fmstore::windows::{STYLE_CARD, STYLE_FLOATING, bits, style_of};
+    if v == 0 {
+        return b;
+    }
+    let b = b
+        .with_close_button(v & bits::CLOSE != 0)
+        .with_minimize_button(v & bits::MINIMIZE != 0)
+        .with_maximize_button(v & bits::MAXIMIZE != 0)
+        .with_resizable(v & bits::RESIZE != 0);
+    match style_of(v) {
+        // ponytail: on top of every application's windows, not only
+        // BaseCraft's: winit has no level for that.
+        STYLE_FLOATING => b.with_window_level(egui::WindowLevel::AlwaysOnTop),
+        // ponytail: winit gives no owner window, so a Card does not move
+        // with its parent (it is placed on it each frame instead) and is
+        // kept off the taskbar.
+        STYLE_CARD => b.with_decorations(false).with_taskbar(false),
+        _ => b,
+    }
 }

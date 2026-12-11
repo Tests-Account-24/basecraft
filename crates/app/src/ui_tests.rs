@@ -1822,6 +1822,120 @@ fn embedded_window_geometry() {
     assert_eq!(h.ctx.content_rect(), page);
 }
 
+/// SCR-16 v1.2 §2.4 (W17), embedded windows: each default style run
+/// from a script. `Get ( WindowStyle )` gives 0–3; a Dialog and a Card
+/// keep the window they were opened from disabled (a press on it does
+/// not bring it forward), a Document and a Floating do not; a Card is
+/// centred on its parent's content area (here the page); the OS window
+/// each style asks for (a Card's missing title bar) is
+/// [`crate::windows::styled`]'s, tested below.
+#[test]
+fn new_window_styles_run() {
+    use fmstore::windows::DEFAULTS;
+    for (k, v) in DEFAULTS.iter().enumerate() {
+        let mut h = harness_for(shop_app());
+        h.run_steps(3);
+        let page = h.ctx.content_rect();
+        let parent = h.state().front_name();
+        let app = h.state_mut();
+        let d = app.doc.as_ref().unwrap();
+        let names = script::text::Names {
+            db: &d.db,
+            scripts: &[],
+        };
+        let mut nw = Step::new(id::NEW_WINDOW);
+        let name = names.compile("\"S\"").unwrap().0;
+        nw.raw_params.kv.insert((vec![128, 5], 5), name);
+        // 200 × 300 at (0, 0): the page's bottom right stays the parent's.
+        for (p, x) in [(1, "200"), (2, "300"), (3, "0"), (4, "0")] {
+            let c = names.compile(x).unwrap().0;
+            nw.raw_params.kv.insert((vec![128 + p, 5], 5), c);
+        }
+        nw.raw_params.put(&[128], 3, v.to_be_bytes().to_vec());
+        let get = names
+            .compile("Get ( WindowStyle ) & Get ( StatusAreaState )")
+            .unwrap()
+            .0;
+        let mut set = Step::new(id::SET_VARIABLE);
+        set.params = fmp12::scripts::StepParams::SetVariable {
+            name: "$$style".into(),
+            value: Some(fmp12::scripts::Calc(get)),
+            repetition: None,
+        };
+        app.engine
+            .as_mut()
+            .unwrap()
+            .scripts
+            .push(fmp12::scripts::Script {
+                id: 960,
+                name: "Styles".into(),
+                options: 8,
+                steps: vec![nw, set],
+            });
+        app.pending_script = Some(960);
+        h.run_steps(4);
+        let want = if k == 3 { "33" } else { &format!("{k}1") };
+        assert_eq!(global(&h, "$$style").as_deref(), Some(want), "style {k}");
+        assert_eq!(h.state().front_name(), "S");
+        let blocked = h.state().modal_child(&parent).is_some();
+        assert_eq!(blocked, k >= 2, "style {k}");
+        let windows: Vec<_> = h
+            .get_all_by_role(egui::accesskit::Role::Window)
+            .map(|n| n.rect())
+            .collect();
+        assert_eq!(windows.len(), 1);
+        let w = windows[0];
+        if k == 3 {
+            let c = w.center();
+            assert!((c - page.center()).length() < 2.0, "{c:?} {page:?}");
+            assert!(w.width() <= page.width() + 1.0);
+        }
+        // A press on the parent's page: only a Document or a Floating
+        // brings it forward.
+        let at = page.right_bottom() - egui::vec2(4.0, 4.0);
+        h.hover_at(at);
+        h.drag_at(at);
+        h.run_steps(1);
+        h.drop_at(at);
+        h.run_steps(3);
+        let front = h.state().front_name();
+        assert_eq!(front == parent, k < 2, "style {k}: {front}");
+    }
+}
+
+/// [`crate::windows::styled`]: the OS window each default style asks
+/// for (W17's behaviour table).
+#[test]
+fn new_window_viewports() {
+    use egui::WindowLevel;
+    use fmstore::windows::DEFAULTS;
+    let b = |v: u32| crate::windows::styled(egui::ViewportBuilder::default(), v);
+    let doc = b(DEFAULTS[0]);
+    assert_eq!(
+        (doc.minimize_button, doc.maximize_button, doc.resizable),
+        (Some(true), Some(true), Some(true))
+    );
+    assert_eq!(doc.window_level, None);
+    assert_eq!(doc.decorations, None);
+    let floating = b(DEFAULTS[1]);
+    assert_eq!(floating.window_level, Some(WindowLevel::AlwaysOnTop));
+    let dialog = b(DEFAULTS[2]);
+    assert_eq!(dialog.minimize_button, Some(false));
+    assert_eq!(
+        (
+            dialog.close_button,
+            dialog.maximize_button,
+            dialog.resizable
+        ),
+        (Some(true), Some(true), Some(true))
+    );
+    let card = b(DEFAULTS[3]);
+    assert_eq!(card.decorations, Some(false));
+    assert_eq!(card.resizable, Some(false));
+    // A window no New Window opened is left alone.
+    assert_eq!(b(0).decorations, None);
+}
+
 /// Print without dialog goes to the default printer, with dialog to the
 /// system viewer (neither reaches the OS in tests); Open Settings, Open
 /// Find/Replace and Open Script Workspace open BaseCraft's dialogs, the

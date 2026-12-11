@@ -8,8 +8,8 @@
 //! hidden window stays current, the first window has the file's name.
 //!
 //! Choices (🔸):
-//! - New Window's style is byte 0 of part `0000` key `03` (Document's
-//!   `00370602` starts with `00`); the other bytes are kept as Document's;
+//! - New Window's style is the SCR-16 v1.2 §2.4 style value, part `0000`
+//!   key `03` ([`style_of`]); a step without one is Document;
 //! - a new window copies its parent's bars, formatting-bar permission and
 //!   menu set (the Document dialog: « the same options as the active
 //!   window »); it is visible and was never previewed;
@@ -32,11 +32,71 @@ pub const STYLE_CARD: u8 = 3;
 
 pub use crate::scripts::ADJUST_HIDE;
 
-/// New Window's part `0000` key `03` for `style` (🔸 byte 0).
+/// SCR-16 v1.2 §2.4: the bits of New Window's style value.
+pub mod bits {
+    pub const DOCUMENT: u32 = 0x0000_0002;
+    pub const FLOATING: u32 = 0x0000_0100;
+    pub const DIALOG: u32 = 0x0000_0004;
+    pub const CARD: u32 = 0x0000_0010;
+    pub const RESIZE: u32 = 0x0000_0200;
+    pub const MENU_BAR: u32 = 0x0000_0400;
+    pub const CLOSE: u32 = 0x0001_0000;
+    pub const MINIMIZE: u32 = 0x0002_0000;
+    pub const MAXIMIZE: u32 = 0x0004_0000;
+    pub const DIM: u32 = 0x0010_0000;
+    pub const TOOLBARS: u32 = 0x0020_0000;
+    /// Set in every value the dialog wrote (🔸 meaning, kept as seen).
+    pub const WRITTEN: u32 = 0x4000_0000;
+    /// Every style but Document; Document once Close, Resize, Minimize or
+    /// Maximize was changed (🔸 meaning, kept as seen).
+    pub const OWN: u32 = 0x8000_0000;
+}
+
+/// The value the dialog writes on choosing each style (§2.4), by
+/// `Get ( WindowStyle )`.
+pub const DEFAULTS: [u32; 4] = [0x4027_0602, 0xC027_0700, 0xC025_0604, 0xC011_0010];
+
+/// `Get ( WindowStyle )` of style value `v`.
+pub fn style_of(v: u32) -> u8 {
+    if v & bits::CARD != 0 {
+        STYLE_CARD
+    } else if v & bits::DIALOG != 0 {
+        STYLE_DIALOG
+    } else if v & bits::FLOATING != 0 {
+        STYLE_FLOATING
+    } else {
+        STYLE_DOCUMENT
+    }
+}
+
+/// Whether the dialog lets option `bit` change in `style` (§2.4 table).
+pub fn option_enabled(style: u8, bit: u32) -> bool {
+    match style {
+        STYLE_CARD => matches!(bit, bits::CLOSE | bits::DIM),
+        STYLE_DIALOG => !matches!(bit, bits::MINIMIZE | bits::DIM),
+        _ => bit != bits::DIM,
+    }
+}
+
+/// `v` with option `bit` on or off, as the dialog writes it.
+pub fn set_option(v: u32, bit: u32, on: bool) -> u32 {
+    let v = if on { v | bit } else { v & !bit };
+    let frame = bits::CLOSE | bits::RESIZE | bits::MINIMIZE | bits::MAXIMIZE;
+    if bit & frame != 0 { v | bits::OWN } else { v }
+}
+
+/// New Window's part `0000` key `03` for `style`: its default value.
 pub fn style_bytes(style: u8) -> Vec<u8> {
-    let mut b = crate::scripts::DOCUMENT_STYLE.to_vec();
-    b[0] = style;
-    b
+    DEFAULTS[usize::from(style.min(STYLE_CARD))]
+        .to_be_bytes()
+        .to_vec()
+}
+
+/// The style value in part `0000` key `03` bytes `b`: 4 bytes
+/// big-endian, Document's default otherwise.
+pub fn value_of(b: Option<&[u8]>) -> u32 {
+    b.and_then(|b| <[u8; 4]>::try_from(b).ok())
+        .map_or(DEFAULTS[0], u32::from_be_bytes)
 }
 
 /// New Window [`name`; `g`; `style`]: [`crate::scripts::new_window_with`]
@@ -51,15 +111,9 @@ pub fn new_window_styled(
     s
 }
 
-/// The style a New Window step asks for: byte 0 of part `0000` key `03`,
-/// Document without it or out of range.
+/// The style a New Window step asks for ([`style_of`] its value).
 pub fn step_style(step: &crate::scripts::Step) -> u8 {
-    step.parts
-        .get(&0)
-        .and_then(|p| p.k03.as_ref())
-        .and_then(|b| b.first().copied())
-        .filter(|&s| s <= STYLE_CARD)
-        .unwrap_or(STYLE_DOCUMENT)
+    style_of(value_of(step.parts.get(&0).and_then(|p| p.k03.as_deref())))
 }
 
 /// A window's CAL-32 state.

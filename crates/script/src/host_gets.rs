@@ -18,6 +18,7 @@ const ROUTED: &[&str] = &[
     "WindowContentHeight",
     "WindowVisible",
     "WindowZoomLevel",
+    "WindowStyle",
     "WindowOrientation",
     "LayoutViewState",
     "StatusAreaState",
@@ -152,11 +153,15 @@ impl cal01::Context for Seen<'_> {
             "WindowContentHeight" => h.content.map_or_else(V::empty, |c| pts(c.1)),
             "WindowVisible" => int(!w.hidden),
             "WindowZoomLevel" => int(w.zoom),
+            "WindowStyle" => int(w.style()),
             "LayoutViewState" => int(match w.view {
                 View::Form => 0,
                 View::List => 1,
                 View::Table => 2,
             }),
+            // CAL-32: a Card shows neither (3: hidden and locked).
+            "StatusAreaState" if w.style() == 3 => int(3),
+            "MenubarState" if w.style() == 3 => int(0),
             "StatusAreaState" => int(w.toolbar),
             "MenubarState" => int(w.menubar),
             "ActiveFieldName" | "ActiveFieldTableName" | "ActiveFieldContents" => {
