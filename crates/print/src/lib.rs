@@ -1088,7 +1088,72 @@ pub fn pdf(
     paper: &Paper,
     existing: Option<&[u8]>,
 ) -> Result<(Vec<u8>, usize), String> {
-    let (out, opts, n) = drawn(db, charts, layout_id, found, sort, paper)?;
+    pdf_from(
+        db,
+        charts,
+        layout_id,
+        found,
+        sort,
+        paper,
+        existing,
+        &PrintOptions::default(),
+    )
+}
+
+/// How a blank record's fields are drawn (PRN-02 v1.2 §2.1a; PRN-01 v1.9
+/// §2.8's *telles quelles*, *encadrées*, *soulignées*, *avec espace texte
+/// réservé*).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Appearance {
+    /// As on the layout (the default).
+    #[default]
+    AsFormatted,
+    /// A plain box: white fill, thin dark border.
+    Boxes,
+    /// Only a line under the field; no fill, no border.
+    Underlines,
+    /// With their placeholder text.
+    // ponytail: placeholders are 🔸 (PRN-02 §2.1a); drawn as formatted.
+    Placeholder,
+}
+
+/// FileMaker's own print options (PRN-01 v1.9 §2.8, PRN-02 v1.2 §2.1a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrintOptions {
+    /// « Numéroter les pages à partir de : » (1).
+    pub first_page: usize,
+    /// The fields' look; meant for a blank record.
+    pub appearance: Appearance,
+}
+
+impl Default for PrintOptions {
+    fn default() -> Self {
+        Self {
+            first_page: 1,
+            appearance: Appearance::AsFormatted,
+        }
+    }
+}
+
+/// The thin dark line of [`Appearance::Boxes`] and [`Appearance::Underlines`].
+const BLANK_LINE: (f32, look::Color) = (0.5, [0.2, 0.2, 0.2, 1.0]);
+
+/// [`pdf`] with `opts`: the pages numbered on from page 1 are numbered on
+/// from `opts.first_page` (a number restarted by « N° de page initial
+/// après chaque occurrence » stays as it is); field objects drawn as
+/// `opts.appearance` says.
+#[allow(clippy::too_many_arguments)]
+pub fn pdf_from(
+    db: &Database,
+    charts: &Charts,
+    layout_id: u32,
+    found: &[usize],
+    sort: &[(u32, Order)],
+    paper: &Paper,
+    existing: Option<&[u8]>,
+    print: &PrintOptions,
+) -> Result<(Vec<u8>, usize), String> {
+    let (out, opts, n) = drawn(db, charts, layout_id, found, sort, paper, print)?;
     Ok((out.finish(paper, &opts, existing)?, n))
 }
 
@@ -1100,13 +1165,20 @@ fn drawn(
     found: &[usize],
     sort: &[(u32, Order)],
     paper: &Paper,
+    print: &PrintOptions,
 ) -> Result<(Out, fp::PdfOptions, usize), String> {
     let layout = db
         .layouts
         .iter()
         .find(|l| l.id == layout_id)
         .ok_or_else(|| format!("no layout {layout_id}"))?;
-    let pages = paginate(db, layout, found, sort, paper);
+    let mut pages = paginate(db, layout, found, sort, paper);
+    for (i, p) in pages.iter_mut().enumerate() {
+        if p.number != i + 1 {
+            break;
+        }
+        p.number = i + print.first_page.max(1);
+    }
     let sort_fields: Vec<u32> = sort.iter().map(|(f, _)| *f).collect();
     let ctx = Ctx {
         db,
@@ -1118,7 +1190,25 @@ fn drawn(
     let looks: Vec<Look> = layout
         .objects
         .iter()
-        .map(|o| resolve(ctx.theme, &ObjectStyle::parse(&o.style_raw)))
+        .map(|o| {
+            let mut lk = resolve(ctx.theme, &ObjectStyle::parse(&o.style_raw));
+            // PRN-02 v1.2 §2.1a: a field object's box or underline.
+            if o.field.is_some() && o.kind != 9 {
+                match print.appearance {
+                    Appearance::Boxes => {
+                        lk.background = Some([1.0; 4]);
+                        lk.borders = [BLANK_LINE; 4];
+                    }
+                    Appearance::Underlines => {
+                        lk.background = None;
+                        lk.borders = [(0.0, [0.0; 4]); 4];
+                        lk.borders[2] = BLANK_LINE;
+                    }
+                    Appearance::AsFormatted | Appearance::Placeholder => {}
+                }
+            }
+            lk
+        })
         .collect();
     let mut out = Out::default();
     for page in &pages {

@@ -54,6 +54,54 @@ pub struct State {
     pub printed: Option<(std::path::PathBuf, bool)>,
     /// Data file steps: the file's folder, writes the user agreed to.
     pub disk: script::files::Disk,
+    /// File › Print…'s own controls while its dialog is open.
+    pub print_dialog: Option<PrintChoice>,
+}
+
+/// PRN-01 v1.9 §2.8: « Imprimer : ».
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PrintRecords {
+    /// *Enregistrements en cours d'utilisation*: the found set.
+    #[default]
+    Found,
+    /// *Enregistrement courant*.
+    Current,
+    /// *Enregistrements vierges avec rubriques*: one record, empty.
+    Blank,
+}
+
+/// FileMaker's own controls of the Print dialog (PRN-01 v1.9 §2.8); the
+/// rest (printer, range, copies) is the system viewer's Print dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrintChoice {
+    pub records: PrintRecords,
+    /// The blank-record style: 0 *telles quelles* (default), 1
+    /// *encadrées*, 2 *soulignées*, 3 *avec espace texte réservé*.
+    pub blank_style: usize,
+    /// « Numéroter les pages à partir de : », `1` by default.
+    pub first_page: String,
+}
+
+impl Default for PrintChoice {
+    fn default() -> Self {
+        Self {
+            records: PrintRecords::Found,
+            blank_style: 0,
+            first_page: "1".into(),
+        }
+    }
+}
+
+/// The blank-record styles, French and English.
+const BLANK_STYLES: [(&str, &str); 4] = [
+    ("telles quelles", "as formatted"),
+    ("encadrées", "with boxes"),
+    ("soulignées", "with underlines"),
+    ("avec espace texte réservé", "with placeholder text"),
+];
+
+fn l(fr: &'static str, en: &'static str) -> &'static str {
+    if i18n::french() { fr } else { en }
 }
 
 /// Schemes Open URL hands to the OS.
@@ -344,18 +392,54 @@ impl App {
     /// The found set on the current layout as PDF (Print, Save Records as
     /// PDF), appended to the PDF `existing` when given.
     fn pdf_bytes(&mut self, existing: Option<&[u8]>) -> Option<Vec<u8>> {
+        self.pdf_bytes_as(existing, &PrintChoice::default())
+    }
+
+    /// [`Self::pdf_bytes`] for the Print dialog's choice (PRN-01 v1.9
+    /// §2.8): the found set, the current record, or one blank record; the
+    /// first page numbered as asked.
+    fn pdf_bytes_as(&mut self, existing: Option<&[u8]>, c: &PrintChoice) -> Option<Vec<u8>> {
         let t = self.table()?;
-        let found = self.found(t).clone();
+        let mut found = match c.records {
+            PrintRecords::Found => self.found(t).clone(),
+            PrintRecords::Current => self.current_record().into_iter().collect(),
+            PrintRecords::Blank => Vec::new(),
+        };
+        let appearance = match c.records {
+            PrintRecords::Blank => match c.blank_style {
+                1 => print::Appearance::Boxes,
+                2 => print::Appearance::Underlines,
+                3 => print::Appearance::Placeholder,
+                _ => print::Appearance::AsFormatted,
+            },
+            _ => print::Appearance::AsFormatted,
+        };
+        let opts = print::PrintOptions {
+            first_page: c.first_page.trim().parse().unwrap_or(1),
+            appearance,
+        };
         let d = self.doc.as_ref()?;
         let l = d.layouts.get(self.layout)?;
-        match print::pdf(
-            &d.db,
+        let blank;
+        let db = if c.records == PrintRecords::Blank {
+            // A copy with one empty record (no auto-enter): the file's
+            // records are left alone.
+            let mut db = d.db.clone();
+            found = vec![db.tables.iter_mut().find(|x| x.id == t)?.new_record()];
+            blank = db;
+            &blank
+        } else {
+            &d.db
+        };
+        match print::pdf_from(
+            db,
             &print::Charts::new(),
             l.id,
             &found,
             &self.last_sort,
             &crate::preview::pdf_paper(l),
             existing,
+            &opts,
         ) {
             Ok((b, _)) => Some(b),
             Err(e) => {
@@ -391,11 +475,16 @@ impl App {
     /// Print dialog takes over; without, it goes to the default printer
     /// (`print_file`). In the browser it is downloaded.
     pub(crate) fn print(&mut self, ctx: &egui::Context, dialog: bool) {
+        self.print_as(ctx, dialog, &PrintChoice::default());
+    }
+
+    /// [`Self::print`] with the Print dialog's choice.
+    fn print_as(&mut self, ctx: &egui::Context, dialog: bool, c: &PrintChoice) {
         if self.doc.as_ref().is_some_and(|d| !d.db.can_print()) {
             self.error = Some(engine::DENIED_MESSAGE.into());
             return;
         }
-        let Some(bytes) = self.pdf_bytes(None) else {
+        let Some(bytes) = self.pdf_bytes_as(None, c) else {
             return;
         };
         #[cfg(target_arch = "wasm32")]
@@ -421,6 +510,98 @@ impl App {
                 self.error = Some(e);
             }
             self.steps_ui.printed = Some((path, dialog));
+        }
+    }
+
+    /// File › Print…: FileMaker's own controls (PRN-01 v1.9 §2.8), then on
+    /// OK the PDF goes to the system viewer, whose Print dialog has the
+    /// printer, the range and the copies.
+    pub(crate) fn print_dialog(&mut self, ctx: &egui::Context) {
+        let Some(c) = self.steps_ui.print_dialog.as_mut() else {
+            return;
+        };
+        let mut close = None;
+        let shut = crate::wpf::dialog(ctx, "print", l("Imprimer", "Print"), [430.0, 180.0], |ui| {
+            use crate::wpf::{self, INK, at};
+            let o = wpf::origin(ui);
+            wpf::text(ui, o, 16.0, 20.0, l("Imprimer :", "Print:"), INK);
+            let choices = [
+                (
+                    PrintRecords::Found,
+                    l(
+                        "Enregistrements en cours d'utilisation",
+                        "Records being browsed",
+                    ),
+                ),
+                (
+                    PrintRecords::Current,
+                    l("Enregistrement courant", "Current record"),
+                ),
+                (
+                    PrintRecords::Blank,
+                    l(
+                        "Enregistrements vierges avec rubriques",
+                        "Blank record, showing fields",
+                    ),
+                ),
+            ];
+            let items: Vec<_> = choices
+                .iter()
+                .map(|(k, s)| (*k, *s, *k == c.records))
+                .collect();
+            let shown = choices
+                .iter()
+                .find(|x| x.0 == c.records)
+                .map_or("", |x| x.1);
+            let r = at(o, [150.0, 16.0, 264.0, 22.0]);
+            if let Some(v) = wpf::combo(ui, r, "print_records", shown, true, &items) {
+                c.records = v;
+            }
+            if c.records == PrintRecords::Blank {
+                let fr = crate::i18n::french();
+                let name = |i: usize| {
+                    if fr {
+                        BLANK_STYLES[i].0
+                    } else {
+                        BLANK_STYLES[i].1
+                    }
+                };
+                let items: Vec<_> = (0..4).map(|i| (i, name(i), i == c.blank_style)).collect();
+                let r = at(o, [150.0, 46.0, 264.0, 22.0]);
+                let shown = name(c.blank_style.min(3));
+                if let Some(v) = wpf::combo(ui, r, "print_blank", shown, true, &items) {
+                    c.blank_style = v;
+                }
+            }
+            let caption = l("Numéroter les pages à partir de :", "Number pages from:");
+            wpf::text(ui, o, 16.0, 84.0, caption, INK);
+            wpf::text_box(
+                ui,
+                at(o, [230.0, 81.0, 60.0, 21.0]),
+                &mut c.first_page,
+                caption,
+                true,
+            );
+            let note = l(
+                "L'imprimante, l'étendue et les copies : dans la boîte Imprimer du système.",
+                "Printer, range and copies: in the system's Print dialog.",
+            );
+            wpf::text(ui, o, 16.0, 116.0, note, wpf::INK_OFF);
+            if wpf::button(ui, at(o, [254.0, 146.0, 75.0, 22.0]), "OK", true, true).clicked() {
+                close = Some(true);
+            }
+            let r = at(o, [339.0, 146.0, 75.0, 22.0]);
+            if wpf::button(ui, r, l("Annuler", "Cancel"), true, false).clicked() {
+                close = Some(false);
+            }
+        });
+        if shut {
+            close = Some(false);
+        }
+        let Some(ok) = close else { return };
+        let c = self.steps_ui.print_dialog.take();
+        if let Some(c) = c.filter(|_| ok) {
+            self.print_as(ctx, true, &c);
         }
     }
 

@@ -85,6 +85,8 @@ enum Act {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ClearRecent,
     ManageDatabase,
+    /// File › Manage › Containers… (REC-08 v1.6 §2.7).
+    Containers,
     ManageLayouts,
     PartSetup,
     TabSetup,
@@ -1499,7 +1501,7 @@ impl App {
                 full,
                 Act::DataSources,
             ),
-            grey("Conteneurs…", "Containers…", ""),
+            it("Conteneurs…", "Containers…", "", full, Act::Containers),
             item(
                 custom_functions::t("Custom Functions…").into(),
                 "",
@@ -2279,13 +2281,14 @@ impl App {
                 prefs::set(pr);
             }
             Act::ManageDatabase => self.open_manage_database(),
+            Act::Containers => self.open_containers(),
             Act::ManageLayouts => self.open_manage_layouts(ctx),
             Act::Security => self.open_security(),
             Act::ValueLists => self.open_value_lists(ctx),
             Act::CustomFunctions => self.open_custom_functions(ctx),
             Act::CustomMenus => self.open_custom_menus(ctx),
             Act::DataSources => self.open_data_sources(ctx),
-            Act::Print => self.print(ctx, true),
+            Act::Print => self.steps_ui.print_dialog = Some(Default::default()),
             Act::ImportFile => self.pick_import_file(ctx),
             Act::ImportFolder => self.ask_import_folder(),
             Act::ImportXml => self.open_xml_import(None),

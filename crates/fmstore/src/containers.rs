@@ -216,6 +216,52 @@ pub fn base_folder(file: &[u8]) -> Result<String, ContainerError> {
     Ok(base_folder_in(&tables::items_under(file, &cat)?))
 }
 
+/// REC-08 v1.6 §2.7, *Gérer les conteneurs* › *Créer…* / *Modifier…* /
+/// *Supprimer*: sets entry 0's folder (key `10`), making the catalogue
+/// as a new file gets it (v1.5 B10: header `00` = `04 00000000`, `04` =
+/// count 1; entry `00000000` with `10`, `F0` = `01` and a new `D8`) when
+/// it has none. `None` removes the catalogue: a new file's state (B10).
+// ponytail: one base folder (entry 0); the ids of further entries were not
+// observed.
+pub fn set_base_folder(
+    file: &mut Vec<u8>,
+    folder: Option<&str>,
+    layout: Layout,
+) -> Result<(), ContainerError> {
+    let cat = vec![vec![BASE_DIRECTORIES]];
+    let before = tables::items_under(file, &cat)?;
+    let mut m = before.clone();
+    match folder {
+        None => remove_under(&mut m, &cat),
+        Some(f) => {
+            let ent = join(&cat, &[&[ENTRIES]]);
+            let old = [vec![0u8], vec![0u8; 4]]
+                .into_iter()
+                .map(|id| join(&ent, &[&id]))
+                .find(|e| m.keys().any(|k| k.full.starts_with(e)));
+            let e = match old {
+                Some(e) => e,
+                None => {
+                    let h = join(&cat, &[&[HEADER]]);
+                    for n in [cat.clone(), h.clone(), ent.clone()] {
+                        marker(&mut m, &n);
+                    }
+                    m.insert(ItemKey::value(join(&h, &[&[LAST_ID]])), vec![4, 0, 0, 0, 0]);
+                    m.insert(ItemKey::value(join(&h, &[&[COUNT]])), vec![0, 0, 0, 1]);
+                    let e = join(&ent, &[&[0; 4]]);
+                    marker(&mut m, &e);
+                    m.insert(ItemKey::value(join(&e, &[&[0xF0]])), vec![1]);
+                    m.insert(ItemKey::value(join(&e, &[&[D8]])), tables::new_uid());
+                    e
+                }
+            };
+            tables::set_text(&mut m, &join(&e, &[&[tables::NAME]]), f)?;
+        }
+    }
+    tables::commit(file, &before, &m, layout)?;
+    Ok(())
+}
+
 fn base_folder_in(m: &Items) -> String {
     // Entry 0, its key in the one-byte or the four-byte number form.
     [vec![0u8], vec![0u8; 4]]

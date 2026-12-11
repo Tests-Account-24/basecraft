@@ -22,6 +22,7 @@ mod browse;
 mod chart;
 mod chrome;
 mod container;
+mod containers_ui;
 mod controls;
 #[cfg(test)]
 mod coverage_tests;
@@ -272,6 +273,8 @@ struct App {
     spell: spelling_ui::State,
     /// File › Manage › Database… (`manage_db.rs`).
     manage_db: Option<Box<manage_db::Dialog>>,
+    /// File › Manage › Containers… (`containers_ui.rs`).
+    containers: Option<containers_ui::Dialog>,
     /// Tools › Add-ons… (`addons_ui.rs`).
     addons: addons_ui::State,
     /// Undo/Redo of field edits, auto-complete (`editing.rs`).
@@ -4475,6 +4478,8 @@ impl App {
         self.manage_layouts_window(&ctx);
         self.spell_frame();
         self.spelling_dialogs(&ctx);
+        self.containers_dialog(&ctx);
+        self.print_dialog(&ctx);
         self.addons_dialog(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.recover_dialog(&ctx);

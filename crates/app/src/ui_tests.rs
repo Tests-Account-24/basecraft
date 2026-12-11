@@ -2052,9 +2052,73 @@ fn print_and_dialog_steps() {
     h.state_mut().steps_ui.printed = None;
     h.run_steps(2);
     menu5(&mut h, "File", tr("Print…"));
+    // PRN-01 v1.9 §2.8: FileMaker's own controls first; OK prints.
+    assert!(h.state().steps_ui.printed.is_none());
+    assert!(h.state().steps_ui.print_dialog.is_some());
+    h.get_by_label("OK").click();
+    h.run_steps(2);
     let (path, dialog) = h.state().steps_ui.printed.clone().expect("printed");
     assert!(dialog);
     let _ = std::fs::remove_file(&path);
+}
+
+/// PRN-01 v1.9 §2.8, File › Print…: « Imprimer : » the found set (two
+/// clients, a page each on the form layout), the current record, or one
+/// blank record (the file's records untouched); Annuler prints nothing;
+/// the blank-record styles' menu only with blank records. Tests never
+/// reach a printer (`print_file`).
+#[test]
+fn print_dialog_choices() {
+    use crate::script_ui::{PrintChoice, PrintRecords};
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    let (t, _) = clients(&mut h);
+    let records = |h: &Harness<'_, App>| {
+        h.state()
+            .doc
+            .as_ref()
+            .unwrap()
+            .db
+            .table(t)
+            .unwrap()
+            .records
+            .len()
+    };
+    let before = records(&h);
+    let pages = |h: &mut Harness<'_, App>, c: PrintChoice, blank_menu: bool| -> usize {
+        h.state_mut().steps_ui.printed = None;
+        h.state_mut().steps_ui.print_dialog = Some(c);
+        h.run_steps(2);
+        let fr = crate::i18n::french();
+        let style = if fr { "telles quelles" } else { "as formatted" };
+        let menu = h.query(egui_kittest::kittest::by().value(style));
+        assert_eq!(menu.is_some(), blank_menu);
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+        let (path, _) = h.state().steps_ui.printed.clone().expect("printed");
+        let b = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let n = |k: &[u8]| b.windows(k.len()).filter(|w| *w == k).count();
+        n(b"/Type /Page") - n(b"/Type /Pages")
+    };
+    let found = pages(&mut h, PrintChoice::default(), false);
+    let one = |records| PrintChoice {
+        records,
+        first_page: "3".into(),
+        ..Default::default()
+    };
+    let current = pages(&mut h, one(PrintRecords::Current), false);
+    let blank = pages(&mut h, one(PrintRecords::Blank), true);
+    assert_eq!((found, current, blank), (before, 1, 1));
+    assert_eq!(records(&h), before);
+    // Annuler: nothing printed.
+    h.state_mut().steps_ui.printed = None;
+    h.state_mut().steps_ui.print_dialog = Some(PrintChoice::default());
+    h.run_steps(2);
+    h.get_by_label(crate::script_ui::t("Cancel")).click();
+    h.run_steps(2);
+    assert!(h.state().steps_ui.printed.is_none());
+    assert!(h.state().steps_ui.print_dialog.is_none());
 }
 
 /// Tools › Script Debugger: the script stops at its first step; Step,
