@@ -1,4 +1,4 @@
-//! FND-08 v1.0: saved finds and recent finds, node `02/5d/10`.
+//! FND-08 v1.1: saved finds and recent finds, node `02/5d/10`.
 //!
 //! - [`read_finds`]: the entries `06/<id>` (`06` key `00` = `01` + the
 //!   request count, `06/<n>` one key per criterion `00` + occurrence
@@ -9,7 +9,8 @@
 //! - [`record_find`] (§2.2: a find identical to a listed one moves it to
 //!   the top, else a new entry; the order is capped at [`KEEP`]),
 //!   [`run_saved_find`] (the same entry moves, it is not copied) and
-//!   [`save_find`] (*Enregistrer la recherche active…*).
+//!   [`save_find`] (*Enregistrer la recherche active…*);
+//!   [`update_saved_find`] (v1.1, the request editor of §2.3.1).
 //! - [`menu`]: the menu *Recherches enregistrées* (§2.1) with a
 //!   [`FindSession`]: *Effacer toutes les recherches récentes* hides the
 //!   listed entries for the session only, the file is not changed.
@@ -228,8 +229,15 @@ pub fn normalize(requests: &[StoredRequest]) -> Vec<StoredRequest> {
 fn add_entry(m: &mut Items, requests: &[StoredRequest], found: u32) -> u32 {
     let id = finds_of(m).last_id.map_or(128, |l| l + 1);
     put(m, at(&[&[ENTRIES], &[0]]), id_value(id).unwrap_or_default());
-    let e = entry(id);
-    let rq = join(&e, &[&[REQUESTS]]);
+    write_requests(m, id, requests);
+    set_found(m, id, found);
+    id
+}
+
+/// Writes the requests node `06/<id>/06`, replacing what was there.
+fn write_requests(m: &mut Items, id: u32, requests: &[StoredRequest]) {
+    let rq = join(&entry(id), &[&[REQUESTS]]);
+    crate::tables::remove_under(m, &rq);
     put(
         m,
         join(&rq, &[&[0]]),
@@ -246,8 +254,6 @@ fn add_entry(m: &mut Items, requests: &[StoredRequest], found: u32) -> u32 {
         }
         put(m, join(&n, &[&[FC]]), vec![1, 1]);
     }
-    set_found(m, id, found);
-    id
 }
 
 fn set_found(m: &mut Items, id: u32, found: u32) {
@@ -367,6 +373,31 @@ pub fn save_find(
             encode_text(name),
         );
         id
+    })
+}
+
+/// *Enregistrer* after the manager's *Modifier…* (§2.3.1; 🔸 how FileMaker
+/// stores a changed find is not observed): saved find `id` keeps its id,
+/// gets `name`, and its requests are rewritten as a new entry's.
+/// `false` when `id` is not a saved find.
+pub fn update_saved_find(
+    file: &mut Vec<u8>,
+    id: u32,
+    requests: &[StoredRequest],
+    name: &str,
+    layout: Layout,
+) -> Result<bool, UpdateError> {
+    edit(file, layout, |m| {
+        if finds_of(m).finds.get(&id).is_none_or(|e| e.name.is_none()) {
+            return false;
+        }
+        write_requests(m, id, &normalize(requests));
+        put(
+            m,
+            at(&[&[NAMES], &key_number(id).unwrap_or_default()]),
+            encode_text(name),
+        );
+        true
     })
 }
 

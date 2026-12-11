@@ -129,6 +129,10 @@ pub struct State {
     goto: Option<String>,
     /// Quick Find text.
     pub quick: String,
+    /// FND-08 §2.6: the texts searched, most recent first; in memory
+    /// only (not in the file nor the preferences). ponytail: no cap, the
+    /// maximum length is 🔸.
+    pub quick_history: Vec<String>,
     /// Customize Status Toolbar: buttons hidden, labels shown.
     hidden: Vec<&'static str>,
     no_labels: bool,
@@ -1141,9 +1145,8 @@ impl App {
                 egui::Stroke::new(1.0, chrome::BOX_BORDER),
                 egui::StrokeKind::Inside,
             );
-            if g.clicked() {
-                r.request_focus();
-            }
+            // FND-08 §2.6: the magnifier opens the Quick Find history.
+            egui::Popup::menu(&g).show(|ui| self.quick_history_menu(ui));
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 let q = self.bar.quick.clone();
                 self.quick_find(&q);
@@ -1208,6 +1211,7 @@ impl App {
                             let q = self.bar.quick.clone();
                             self.quick_find(&q);
                         }
+                        ui.menu_button("▾", |ui| self.quick_history_menu(ui));
                     });
                 }
             }
@@ -1773,6 +1777,13 @@ impl App {
     pub fn quick_find(&mut self, text: &str) {
         if !self.commit() {
             return;
+        }
+        // FND-08 §2.6: the history, not the recent finds of §2.2. An
+        // identical text moves to the top (🔸, as the recent finds do).
+        let q = text.trim();
+        if !q.is_empty() {
+            self.bar.quick_history.retain(|x| x != q);
+            self.bar.quick_history.insert(0, q.to_string());
         }
         let Some(t) = self.table() else { return };
         let Some(d) = self.doc.as_ref() else { return };

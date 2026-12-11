@@ -42,6 +42,20 @@ pub fn t(key: &'static str) -> &'static str {
         "Duplicate" => "Dupliquer",
         "Delete" => "Supprimer",
         "Advanced…" => "Avancées...",
+        "Find Requests" => "Requêtes de recherche",
+        "Edit Find Request" => "Modifier une requête de recherche",
+        "Find Records" => "Rechercher des enregistrements",
+        "Action:" => "Action\u{a0}:",
+        "Criteria" => "Critères",
+        "Criteria:" => "Critères\u{a0}:",
+        "Field" => "Rubrique",
+        "Find records when:" => "Rechercher des enregistrements quand\u{a0}:",
+        "Repetition:" => "Valeur n°\u{a0}:",
+        "Insert Operator" => "Insérer un opérateur",
+        "Add" => "Ajouter",
+        "Change" => "Modifier",
+        "Remove" => "Supprimer",
+        "Fields" => "Rubriques",
         "New Saved Find" => "Nouvelle recherche enregistrée",
         "Name:" => "Nom\u{a0}:",
         "Revert Record…" => "Rétablir l'enregistrement…",
@@ -143,6 +157,29 @@ fn list_word() -> &'static str {
     if i18n::french() { "liste" } else { "list" }
 }
 
+/// FND-08 §2.3.1 « Requêtes de recherche »: the requests being edited.
+#[derive(Default)]
+pub struct RequestsEditor {
+    reqs: Vec<StoredRequest>,
+    sel: Option<usize>,
+    /// « Modifier une requête de recherche » over it: the request's index
+    /// (`None`: *Nouveau…*) and its state.
+    pub edit: Option<(Option<usize>, RequestEdit)>,
+}
+
+/// « Modifier une requête de recherche ».
+#[derive(Default)]
+pub struct RequestEdit {
+    req: StoredRequest,
+    /// The criterion selected.
+    sel: Option<usize>,
+    /// *Rechercher des enregistrements quand :*, an occurrence id.
+    occ: u32,
+    field: Option<u32>,
+    /// *Critères :*.
+    text: String,
+}
+
 /// The saved-finds manager's state.
 #[derive(Default)]
 pub struct FindsManager {
@@ -165,6 +202,12 @@ pub struct Dialogs {
     pub save_name: Option<String>,
     /// The name was selected on opening.
     save_selected: bool,
+    /// What *Enregistrer* saves: the current find's requests, or the
+    /// saved find's opened with the manager's *Modifier…* (`save_id`).
+    save_reqs: Vec<StoredRequest>,
+    save_id: Option<u32>,
+    /// *Avancées…*: « Requêtes de recherche » (§2.3.1).
+    pub find_requests: Option<RequestsEditor>,
     /// FND-08 « Modifier les recherches enregistrées » (step 149, Records ›
     /// Saved Finds).
     pub finds_manager: Option<FindsManager>,
@@ -484,6 +527,8 @@ impl App {
         };
         self.m5.save_name = Some(label);
         self.m5.save_selected = false;
+        self.m5.save_reqs = sf::normalize(&reqs);
+        self.m5.save_id = None;
     }
 
     /// FND-08: the finds stored in the open file (node `02/5d/10`).
@@ -704,8 +749,9 @@ impl App {
         }
         self.sort_ui(ctx);
         self.goto_ui(ctx);
-        self.saved_find_ui(ctx);
         self.finds_manager_ui(ctx);
+        self.saved_find_ui(ctx);
+        self.find_requests_ui(ctx);
         self.revert_ui(ctx);
         self.save_ui(ctx);
         self.debugger_window(ctx);
@@ -962,13 +1008,15 @@ impl App {
 
     /// « Spécifier les options de la recherche enregistrée » at VIS-53's
     /// rectangles (a 442 × 183 px WPF dialog, no close box): *Nom :*,
-    /// *Avancées…* (greyed: no request editor), *Enregistrer*, *Annuler*.
+    /// *Avancées…* (« Requêtes de recherche », §2.3.1), *Enregistrer*,
+    /// *Annuler*.
     fn saved_find_ui(&mut self, ctx: &egui::Context) {
         use crate::wpf::{self, at};
         let Some(mut name) = self.m5.save_name.take() else {
             return;
         };
         let mut done = None;
+        let mut advanced = false;
         let mut selected = self.m5.save_selected;
         let title = t("Specify Options for the Saved Find");
         wpf::dialog_no_close(ctx, "save_find", title, [442.0, 183.0], |ui| {
@@ -997,13 +1045,17 @@ pouvez également modifier les critères qui seront enregistrés.",
                 label,
                 true,
             );
-            wpf::button(
+            if wpf::button(
                 ui,
                 at(o, [11.0, 180.0, 114.0, 22.0]),
                 t("Advanced…"),
+                true,
                 false,
-                false,
-            );
+            )
+            .clicked()
+            {
+                advanced = true;
+            }
             let ok = !name.trim().is_empty();
             if wpf::button(ui, at(o, [278.0, 180.0, 75.0, 22.0]), t("Save"), ok, true).clicked() {
                 done = Some(true);
@@ -1021,25 +1073,399 @@ pouvez également modifier les critères qui seront enregistrés.",
             }
         });
         self.m5.save_selected = selected;
+        if advanced {
+            self.m5.find_requests = Some(RequestsEditor {
+                reqs: self.m5.save_reqs.clone(),
+                ..RequestsEditor::default()
+            });
+        }
         match done {
             None => self.m5.save_name = Some(name),
             Some(true) => {
-                let reqs = self.stored(&self.app_requests());
+                let reqs = std::mem::take(&mut self.m5.save_reqs);
                 let found = self.table().map_or(0, |t| self.found(t).len());
                 let found = u32::try_from(found).unwrap_or(u32::MAX);
                 let name = name.trim().to_string();
                 let lay = fmstore::update::Layout::default();
-                self.edit_finds(|b| sf::save_find(b, &reqs, found, &name, lay));
+                // ponytail: written at once; the manager's *Annuler* does
+                // not undo it.
+                match self.m5.save_id.take() {
+                    Some(id) => {
+                        self.edit_finds(|b| sf::update_saved_find(b, id, &reqs, &name, lay));
+                    }
+                    None => {
+                        self.edit_finds(|b| sf::save_find(b, &reqs, found, &name, lay));
+                    }
+                }
             }
+            Some(false) => self.m5.save_id = None,
+        }
+    }
+
+    /// A stored criterion's field as the request editor names it:
+    /// `occurrence::field`.
+    fn criterion_name(&self, f: fmstore::scripts::FieldRef) -> String {
+        let Some(d) = self.doc.as_ref() else {
+            return String::new();
+        };
+        let to = f.occurrence & 0xFFF;
+        let occ = d.db.occurrences.iter().find(|o| o.id == to);
+        let field =
+            d.db.table_of(to)
+                .and_then(|t| t.fields.iter().find(|x| x.id == f.field));
+        format!(
+            "{}::{}",
+            occ.map_or("", |o| o.name.as_str()),
+            field.map_or("", |x| x.name.as_str())
+        )
+    }
+
+    /// « Requêtes de recherche » (FND-08 §2.3.1): one row per request,
+    /// *Action* | *Critères*; *Nouveau…* and *Modifier…* open « Modifier
+    /// une requête de recherche » over it; *OK* gives the requests back to
+    /// the save dialog. ponytail: no VIS sheet for either dialog, the
+    /// rectangles are BaseCraft's.
+    fn find_requests_ui(&mut self, ctx: &egui::Context) {
+        use crate::chrome::rgb;
+        use crate::wpf::{self, INK, at};
+        let Some(mut e) = self.m5.find_requests.take() else {
+            return;
+        };
+        let rows: Vec<(String, String)> = e
+            .reqs
+            .iter()
+            .map(|r| {
+                // 🔸 the omit choice's label: left empty.
+                let action = if r.omit { "" } else { t("Find Records") };
+                let crit: Vec<String> = r
+                    .criteria
+                    .iter()
+                    .map(|(f, x)| format!("{}: [{x}]", self.criterion_name(*f)))
+                    .collect();
+                (action.to_string(), crit.join(" ET "))
+            })
+            .collect();
+        let mut done = None;
+        let mut open = None;
+        wpf::dialog_no_close(
+            ctx,
+            "find_requests",
+            t("Find Requests"),
+            [600.0, 290.0],
+            |ui| {
+                let o = wpf::origin(ui);
+                let list = at(o, [11.0, 41.0, 578.0, 230.0]);
+                wpf::list_box(ui, list, rgb(0xB7D9ED));
+                crate::chrome::region(ui, list, &format!("{} {}", list_word(), t("Find Requests")));
+                let p = ui.painter();
+                p.rect_filled(at(o, [212.0, 42.0, 1.0, 20.0]), 0.0, rgb(0xF2F2F2));
+                p.rect_filled(at(o, [12.0, 61.0, 576.0, 1.0]), 0.0, rgb(0xF2F2F2));
+                wpf::text(ui, o, 17.0, 45.0, t("Action"), INK);
+                wpf::text(ui, o, 217.0, 45.0, t("Criteria"), INK);
+                let mut y = 62.0;
+                for (i, (action, crit)) in rows.iter().enumerate() {
+                    if y + 20.0 > 270.0 {
+                        break;
+                    }
+                    let rr = at(o, [12.0, y, 576.0, 20.0]);
+                    if e.sel == Some(i) {
+                        ui.painter().rect_filled(rr, 0.0, rgb(0xCCE8FF));
+                    }
+                    let hits = [
+                        wpf::row(ui, rr, ("find_requests", i)),
+                        wpf::cell(ui, at(o, [17.0, y + 3.0, 0.0, 15.0]), 190.0, action, INK),
+                        wpf::cell(ui, at(o, [217.0, y + 3.0, 0.0, 15.0]), 366.0, crit, INK),
+                    ];
+                    if hits.iter().any(|h| h.clicked()) {
+                        e.sel = Some(i);
+                    }
+                    if hits.iter().any(|h| h.double_clicked()) {
+                        open = Some(Some(i));
+                    }
+                    y += 20.0;
+                }
+                let b = |x: f32, w: f32| at(o, [x, 286.0, w, 22.0]);
+                let sel = e.sel.filter(|&i| i < e.reqs.len());
+                if wpf::button(ui, b(11.0, 90.0), t("New…"), true, false).clicked() {
+                    open = Some(None);
+                }
+                if wpf::button(ui, b(106.0, 90.0), t("Edit…"), sel.is_some(), false).clicked() {
+                    open = Some(sel);
+                }
+                if wpf::button(ui, b(201.0, 90.0), t("Duplicate"), sel.is_some(), false).clicked()
+                    && let Some(i) = sel
+                {
+                    e.reqs.insert(i + 1, e.reqs[i].clone());
+                    e.sel = Some(i + 1);
+                }
+                if wpf::button(ui, b(296.0, 90.0), t("Delete"), sel.is_some(), false).clicked()
+                    && let Some(i) = sel
+                {
+                    e.reqs.remove(i);
+                    e.sel = None;
+                }
+                if wpf::button(ui, b(434.0, 75.0), t("OK"), true, true).clicked() {
+                    done = Some(true);
+                }
+                if wpf::button(ui, b(514.0, 75.0), t("Cancel"), true, false).clicked() {
+                    done = Some(false);
+                }
+            },
+        );
+        if e.edit.is_none()
+            && let Some(i) = open
+        {
+            let req = i.and_then(|i| e.reqs.get(i)).cloned().unwrap_or_default();
+            let occ = self.layout_occurrence() & 0xFFF;
+            e.edit = Some((
+                i,
+                RequestEdit {
+                    req,
+                    occ,
+                    ..RequestEdit::default()
+                },
+            ));
+        }
+        if let Some((i, mut r)) = e.edit.take() {
+            match self.request_edit_ui(ctx, &mut r) {
+                None => e.edit = Some((i, r)),
+                Some(true) => match i {
+                    Some(i) if i < e.reqs.len() => e.reqs[i] = r.req,
+                    _ => {
+                        e.reqs.push(r.req);
+                        e.sel = Some(e.reqs.len() - 1);
+                    }
+                },
+                Some(false) => {}
+            }
+        }
+        match done {
+            None => self.m5.find_requests = Some(e),
+            Some(true) => self.m5.save_reqs = sf::normalize(&e.reqs),
             Some(false) => {}
         }
     }
 
+    /// « Modifier une requête de recherche » (FND-08 §2.3.1, the request
+    /// editor of FND-01's stored requests). `Some(true)`: OK.
+    /// ponytail: *Valeur n°* is shown greyed at 1, the stored criteria have
+    /// no repetition (§2.4).
+    fn request_edit_ui(&self, ctx: &egui::Context, r: &mut RequestEdit) -> Option<bool> {
+        use crate::chrome::rgb;
+        use crate::toolbar::OPERATORS;
+        use crate::wpf::{self, INK, at};
+        let d = self.doc.as_ref()?;
+        let occs: Vec<(u32, String)> =
+            d.db.occurrences
+                .iter()
+                .map(|o| (o.id, o.name.clone()))
+                .collect();
+        let fields: Vec<(u32, String)> =
+            d.db.table_of(r.occ)
+                .map(|t| t.fields.iter().map(|f| (f.id, f.name.clone())).collect())
+                .unwrap_or_default();
+        let crits: Vec<(String, String)> = r
+            .req
+            .criteria
+            .iter()
+            .map(|(f, x)| (self.criterion_name(*f), x.clone()))
+            .collect();
+        // The layout's occurrence as `stored` writes it, else a reference.
+        let lay = self.layout_occurrence();
+        let stored_occ = |to: u32| {
+            if to == lay & 0xFFF {
+                lay
+            } else {
+                0x104000 | to
+            }
+        };
+        let mut done = None;
+        let title = t("Edit Find Request");
+        wpf::dialog_no_close(ctx, "edit_find_request", title, [620.0, 470.0], |ui| {
+            let o = wpf::origin(ui);
+            let intro = if i18n::french() {
+                "Ce panneau permet de créer ou de modifier une requête de rech., utilisée pour la recherche ou l'exclusion d'enregistrements. Vous pouvez spécifier des critères pour une ou plusieurs rubriques dans une même requête de recherche et inclure des variables."
+            } else {
+                "This panel lets you create or edit a find request, used to find or omit records. You can specify criteria for one or more fields in one find request and include variables."
+            };
+            wpf::para(ui, at(o, [11.0, 41.0, 598.0, 45.0]), intro);
+            // *Action :* the find choice only (🔸 the omit choice's label).
+            wpf::text(ui, o, 11.0, 98.0, t("Action:"), INK);
+            let action = t("Find Records");
+            wpf::combo(
+                ui,
+                at(o, [70.0, 94.0, 250.0, 21.0]),
+                "find_request_action",
+                action,
+                true,
+                &[(0, action, true)],
+            );
+            // The criteria: *Rubrique* | *Critères*.
+            let list = at(o, [11.0, 125.0, 598.0, 150.0]);
+            wpf::list_box(ui, list, rgb(0xB7D9ED));
+            let p = ui.painter();
+            p.rect_filled(at(o, [262.0, 126.0, 1.0, 20.0]), 0.0, rgb(0xF2F2F2));
+            p.rect_filled(at(o, [12.0, 145.0, 596.0, 1.0]), 0.0, rgb(0xF2F2F2));
+            wpf::text(ui, o, 17.0, 129.0, t("Field"), INK);
+            wpf::text(ui, o, 267.0, 129.0, t("Criteria"), INK);
+            let mut y = 146.0;
+            for (i, (name, text)) in crits.iter().enumerate() {
+                if y + 20.0 > 274.0 {
+                    break;
+                }
+                let rr = at(o, [12.0, y, 596.0, 20.0]);
+                if r.sel == Some(i) {
+                    ui.painter().rect_filled(rr, 0.0, rgb(0xCCE8FF));
+                }
+                let hits = [
+                    wpf::row(ui, rr, ("find_request_crit", i)),
+                    wpf::cell(ui, at(o, [17.0, y + 3.0, 0.0, 15.0]), 240.0, name, INK),
+                    wpf::cell(ui, at(o, [267.0, y + 3.0, 0.0, 15.0]), 336.0, text, INK),
+                ];
+                if hits.iter().any(|h| h.clicked()) {
+                    r.sel = Some(i);
+                    let (f, x) = &r.req.criteria[i];
+                    r.occ = f.occurrence & 0xFFF;
+                    r.field = Some(f.field);
+                    r.text = x.clone();
+                }
+                y += 20.0;
+            }
+            // *Rechercher des enregistrements quand :* an occurrence and
+            // its fields.
+            wpf::text(ui, o, 11.0, 286.0, t("Find records when:"), INK);
+            let cur = occs
+                .iter()
+                .find(|x| x.0 == r.occ)
+                .map_or("", |x| x.1.as_str());
+            let items: Vec<_> = occs
+                .iter()
+                .map(|(id, n)| (*id, n.as_str(), *id == r.occ))
+                .collect();
+            if let Some(id) = wpf::combo(
+                ui,
+                at(o, [11.0, 304.0, 250.0, 21.0]),
+                "find_request_occ",
+                cur,
+                true,
+                &items,
+            ) && id != r.occ
+            {
+                r.occ = id;
+                r.field = None;
+            }
+            let fl = at(o, [11.0, 330.0, 250.0, 130.0]);
+            wpf::list_box(ui, fl, rgb(0xABADB3));
+            crate::chrome::region(ui, fl, &format!("{} {}", list_word(), t("Fields")));
+            let mut y = 331.0;
+            for (id, name) in &fields {
+                if y + 18.0 > 459.0 {
+                    break;
+                }
+                let rr = at(o, [12.0, y, 248.0, 18.0]);
+                if r.field == Some(*id) {
+                    ui.painter().rect_filled(rr, 0.0, rgb(0xCCE8FF));
+                }
+                let hits = [
+                    wpf::row(ui, rr, ("find_request_field", *id)),
+                    wpf::cell(ui, at(o, [16.0, y + 2.0, 0.0, 15.0]), 240.0, name, INK),
+                ];
+                if hits.iter().any(|h| h.clicked()) {
+                    r.field = Some(*id);
+                }
+                y += 18.0;
+            }
+            // *Valeur n° :*, *Critères :*, *Insérer un opérateur*.
+            wpf::text(ui, o, 280.0, 308.0, t("Repetition:"), INK);
+            let mut rep = "1".to_string();
+            wpf::text_box(
+                ui,
+                at(o, [350.0, 304.0, 50.0, 22.0]),
+                &mut rep,
+                t("Repetition:"),
+                false,
+            );
+            wpf::text(ui, o, 280.0, 336.0, t("Criteria:"), INK);
+            wpf::text_box(
+                ui,
+                at(o, [280.0, 354.0, 329.0, 22.0]),
+                &mut r.text,
+                t("Criteria:"),
+                true,
+            );
+            let names: Vec<String> = OPERATORS
+                .iter()
+                .map(|(op, what)| format!("{op}   {}", crate::toolbar::tx(what)))
+                .collect();
+            let items: Vec<_> = names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (i, n.as_str(), false))
+                .collect();
+            // ponytail: the operator goes at the end of the text, not at
+            // the cursor.
+            let op = at(o, [280.0, 384.0, 180.0, 21.0]);
+            wpf::region(ui, op, t("Insert Operator"));
+            if let Some(i) = wpf::combo(
+                ui,
+                op,
+                "find_request_op",
+                t("Insert Operator"),
+                true,
+                &items,
+            ) {
+                r.text.push_str(OPERATORS[i].0);
+            }
+            // *Ajouter*, *Modifier*, *Supprimer*: greyed until a field and
+            // a criterion are given (*Supprimer*: a criterion selected).
+            let given = r.field.is_some() && !r.text.is_empty();
+            let crit = (
+                fmstore::scripts::FieldRef {
+                    occurrence: stored_occ(r.occ),
+                    field: r.field.unwrap_or_default(),
+                },
+                r.text.clone(),
+            );
+            let sel = r.sel.filter(|&i| i < r.req.criteria.len());
+            let b = |x: f32, y: f32, w: f32| at(o, [x, y, w, 22.0]);
+            if wpf::button(ui, b(280.0, 414.0, 80.0), t("Add"), given, false).clicked() {
+                r.req.criteria.push(crit.clone());
+                r.sel = Some(r.req.criteria.len() - 1);
+            }
+            if wpf::button(
+                ui,
+                b(365.0, 414.0, 80.0),
+                t("Change"),
+                given && sel.is_some(),
+                false,
+            )
+            .clicked()
+                && let Some(i) = sel
+            {
+                r.req.criteria[i] = crit;
+            }
+            if wpf::button(ui, b(450.0, 414.0, 80.0), t("Remove"), sel.is_some(), false).clicked()
+                && let Some(i) = sel
+            {
+                r.req.criteria.remove(i);
+                r.sel = None;
+            }
+            if wpf::button(ui, b(454.0, 470.0, 75.0), t("OK"), true, true).clicked() {
+                done = Some(true);
+            }
+            if wpf::button(ui, b(534.0, 470.0, 75.0), t("Cancel"), true, false).clicked() {
+                done = Some(false);
+            }
+        });
+        done
+    }
+
     /// « Modifier les recherches enregistrées »: *Afficher par :*, the
     /// list (*Nom*, *Critères de requête de recherche (récapitulatif)*),
-    /// *Supprimer* (written on OK), *OK* and *Annuler*. ponytail: no
-    /// request editor, so *Nouveau…*, *Modifier…* and *Dupliquer* are
-    /// greyed, and *tri personnalisé* keeps creation order (no dragging).
+    /// *Modifier…* (the save dialog on the selected find), *Supprimer*
+    /// (written on OK), *OK* and *Annuler*. ponytail: *Nouveau…* and
+    /// *Dupliquer* are greyed (not specified), and *tri personnalisé*
+    /// keeps creation order (no dragging).
     fn finds_manager_ui(&mut self, ctx: &egui::Context) {
         use crate::chrome::rgb;
         use crate::wpf::{self, INK, at};
@@ -1052,6 +1478,7 @@ pouvez également modifier les critères qui seront enregistrés.",
             .and_then(|d| sf::manager(d.file.bytes(), &m.order).ok())
             .unwrap_or_default();
         let mut done = None;
+        let mut edit = None;
         let title = t("Edit Saved Finds");
         // VIS-54: a 666 × 347 px WPF dialog with no close box.
         wpf::dialog_no_close(ctx, "saved_finds_manager", title, [666.0, 347.0], |ui| {
@@ -1138,12 +1565,15 @@ recherche enregistrée ou en modifier les critères de recherche.",
                 y += 20.0;
             }
             let b = |x: f32, y: f32, w: f32| at(o, [x, y, w, 22.0]);
-            // ponytail: no request editor, so New, Edit and Duplicate are
-            // greyed in BaseCraft (New is FileMaker's default button).
+            // ponytail: New and Duplicate greyed in BaseCraft (New is
+            // FileMaker's default button).
             wpf::button(ui, b(11.0, 346.0, 105.0), t("New…"), false, false);
-            wpf::button(ui, b(121.0, 346.0, 105.0), t("Edit…"), false, false);
-            wpf::button(ui, b(231.0, 346.0, 105.0), t("Duplicate"), false, false);
             let sel = m.sel.filter(|s| !m.deleted.contains(s));
+            if wpf::button(ui, b(121.0, 346.0, 105.0), t("Edit…"), sel.is_some(), false).clicked()
+            {
+                edit = sel;
+            }
+            wpf::button(ui, b(231.0, 346.0, 105.0), t("Duplicate"), false, false);
             if wpf::button(
                 ui,
                 b(341.0, 346.0, 105.0),
@@ -1162,6 +1592,12 @@ recherche enregistrée ou en modifier les critères de recherche.",
                 done = Some(false);
             }
         });
+        if let Some(f) = edit.and_then(|id| self.finds().finds.remove(&id)) {
+            self.m5.save_name = f.name;
+            self.m5.save_selected = false;
+            self.m5.save_reqs = f.requests;
+            self.m5.save_id = Some(f.id);
+        }
         match done {
             None => self.m5.finds_manager = Some(m),
             Some(true) => {

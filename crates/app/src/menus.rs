@@ -166,6 +166,9 @@ enum Act {
     RunFind(u32),
     EditSavedFinds,
     ClearRecentFinds,
+    /// FND-08 §2.6: a text of the Quick Find history.
+    QuickFind(String),
+    ClearQuickFinds,
     Sort,
     Unsort,
     Replace,
@@ -1364,6 +1367,31 @@ impl App {
         }
     }
 
+    /// The Quick Find magnifier's menu (FND-08 §2.6): the history, most
+    /// recent first, under a greyed heading.
+    pub(crate) fn quick_history_menu(&mut self, ui: &mut egui::Ui) {
+        let mut nodes = vec![grey("Recherches récentes", "Recent Finds", "")];
+        nodes.extend(
+            self.bar
+                .quick_history
+                .iter()
+                .map(|q| item(q.clone(), "", true, Act::QuickFind(q.clone()))),
+        );
+        nodes.push(Sep);
+        nodes.push(it(
+            "Effacer les recherches récentes",
+            "Clear Recent Searches",
+            "",
+            true,
+            Act::ClearQuickFinds,
+        ));
+        let mut act = None;
+        draw(ui, &nodes, &mut act);
+        if let Some(a) = act {
+            self.run_menu(&ui.ctx().clone(), a);
+        }
+    }
+
     /// File › Manage, in FileMaker's order; what BaseCraft has no dialog
     /// for is greyed (APP-01 known.tsv).
     fn manage_items(&self, full: bool) -> Vec<Node> {
@@ -2250,6 +2278,13 @@ impl App {
             Act::RunFind(id) => self.run_find(id),
             Act::EditSavedFinds => self.open_finds_manager(),
             Act::ClearRecentFinds => self.clear_recent_finds(),
+            // ponytail: choosing an entry is 🔸 in FND-08 §2.6; it runs
+            // that quick find again, as the spec expects.
+            Act::QuickFind(q) => {
+                self.bar.quick = q.clone();
+                self.quick_find(&q);
+            }
+            Act::ClearQuickFinds => self.bar.quick_history.clear(),
             Act::Sort => self.open_sort(false),
             Act::Unsort => self.unsort(),
             Act::Replace => self.open_replace_contents(),
