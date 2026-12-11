@@ -2537,7 +2537,7 @@ impl Designer {
             let p = resp.interact_pointer_pos().or(resp.hover_pos())?;
             let lp = to_layout(p);
             if p.x < o0.x {
-                return self.part_at(lp.y).map(|_| Target::Part);
+                return self.part_at(lp.y).map(Target::Part);
             }
             if let Some(id) = self.hit(lp) {
                 let k = self.object(id)?.kind;

@@ -22,6 +22,8 @@ pub(crate) struct FieldTarget {
     pub field: u32,
     pub name: String,
     pub global: bool,
+    /// An unstored calculation: no *Insertion* › (v1.1 §2.7 item 7).
+    pub unstored_calc: bool,
     /// Its font size, in points.
     pub size: f32,
 }
@@ -38,8 +40,8 @@ pub(crate) enum Target {
     Object {
         field: bool,
     },
-    /// Layout mode: a part label.
-    Part,
+    /// Layout mode: the label of part `n`.
+    Part(usize),
     /// Layout mode: the background of a part, no object.
     Background,
 }
@@ -65,10 +67,17 @@ pub(crate) fn offer(resp: &egui::Response, target: impl FnOnce() -> Option<Targe
         .data_mut(|d| d.insert_temp(offer_id(), resp.clone()));
 }
 
-/// Field `field` of table `t`: its name, and whether it is global.
-pub(crate) fn field_info(db: &engine::Database, t: u32, field: u32) -> Option<(String, bool)> {
+/// Field `field` of table `t`: its name, whether it is global, and
+/// whether it is an unstored calculation.
+pub(crate) fn field_info(
+    db: &engine::Database,
+    t: u32,
+    field: u32,
+) -> Option<(String, bool, bool)> {
     let table = db.table(t)?;
-    Some((table.field(field)?.name.clone(), table.is_global(field)))
+    let f = table.field(field)?;
+    let unstored = f.kind == fmp12::schema::FieldKind::Calculated && !f.def.stored();
+    Some((f.name.clone(), table.is_global(field), unstored))
 }
 
 /// [`offer`] for the editor of field `field` ([`field_info`]): the
@@ -78,11 +87,11 @@ pub(crate) fn offer_field(
     resp: &egui::Response,
     focus: toolbar::Focus,
     field: u32,
-    info: Option<&(String, bool)>,
+    info: Option<&(String, bool, bool)>,
     size: f32,
 ) {
     offer(resp, || {
-        let (name, global) = info?.clone();
+        let (name, global, unstored_calc) = info?.clone();
         if global && focus.find.is_some() {
             return None;
         }
@@ -92,31 +101,43 @@ pub(crate) fn offer_field(
             field,
             name,
             global,
+            unstored_calc,
             size,
         }))
     });
 }
 
 /// A field editor's state before a right press: egui's editors take any
-/// press, which would enter the field and move its cursor.
-pub(crate) type Before = Option<(Option<egui::text_edit::TextEditState>, bool)>;
+/// press, which would enter the field and move its cursor. The third
+/// value: another field was being edited.
+pub(crate) type Before = Option<(Option<egui::text_edit::TextEditState>, bool, bool)>;
 
 pub(crate) fn before_editor(ui: &egui::Ui, id: egui::Id) -> Before {
     ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary))
         .then(|| {
+            let focused = ui.memory(|m| m.focused());
+            let other =
+                toolbar::last_focus(ui.ctx()).is_some_and(|f| f.id != id && Some(f.id) == focused);
             (
                 egui::TextEdit::load_state(ui.ctx(), id),
-                ui.memory(|m| m.has_focus(id)),
+                focused == Some(id),
+                other,
             )
         })
 }
 
-/// After the editor: a right press on it leaves it as it was.
+/// After the editor: a right press on it leaves it as it was; while
+/// another field is being edited, it leaves that one and enters this
+/// one, the cursor where pressed (APP-10 v1.1 §2.7 item 9).
 pub(crate) fn after_editor(ui: &egui::Ui, resp: &egui::Response, before: Before) {
-    let Some((state, focused)) = before else {
+    let Some((state, focused, other)) = before else {
         return;
     };
     if !resp.contains_pointer() {
+        return;
+    }
+    if other && !focused {
+        ui.memory_mut(|m| m.request_focus(resp.id));
         return;
     }
     if let Some(s) = state {
@@ -174,6 +195,34 @@ fn fr(mut n: Node, label: &str) -> Node {
     n
 }
 
+/// Whether *Coller* is enabled: the clipboard holds something; where it
+/// cannot be read, `unknown`.
+fn can_paste(unknown: bool) -> bool {
+    crate::fmclip::has_content().unwrap_or(unknown)
+}
+
+/// No shortcut shown, but on *Agrandir la taille* and *Réduire la taille*
+/// (APP-10 v1.1 §2.7 item 4).
+fn strip_keys(nodes: &mut [Node]) {
+    for n in nodes {
+        match n {
+            Node::Item(i) => {
+                let size = [
+                    "Agrandir la taille",
+                    "Increase Size",
+                    "Réduire la taille",
+                    "Decrease Size",
+                ];
+                if !size.contains(&i.label.as_str()) {
+                    i.keys.clear();
+                }
+            }
+            Node::Sub { items, .. } | Node::Dyn(items) => strip_keys(items),
+            _ => {}
+        }
+    }
+}
+
 /// A colour submenu. ponytail: no colour command in BaseCraft's menus
 /// yet, and the swatches' colours are not known (APP-10 §5): *Autre
 /// couleur…* greyed alone.
@@ -196,7 +245,8 @@ const OPERATORS: [Option<(&str, &str, &str)>; 21] = [
     Some(("≤", "≤  inférieur ou égal à", "≤  Less than or equal")),
     Some((">", ">   supérieur à", ">   Greater than")),
     Some(("≥", "≥  supérieur ou égal à", "≥  Greater than or equal")),
-    Some(("...", "… intervalle", "… Range")),
+    // v1.1 §2.7 item 2: one character, U+2026.
+    Some(("…", "… intervalle", "… Range")),
     Some(("//", "//  date du jour", "//  Today's date")),
     Some(("?", "?   date/heure incorrecte", "?   Invalid date or time")),
     None,
@@ -251,12 +301,23 @@ impl App {
             draw(ui, &nodes, &mut act);
         });
         if let Some(a) = act {
+            // *Coller* on a field not entered pastes into it.
+            if let (Act::Paste, Target::Field(f)) = (&a, &t) {
+                self.menu_state.field = Some(f.focus);
+            }
             self.run_menu(ctx, a);
         }
     }
 
-    /// The menu of `t` (APP-10 §2).
+    /// The menu of `t` (APP-10 §2), with no shortcut but *Corps* ›
+    /// *Agrandir la taille* / *Réduire la taille*'s (v1.1 §2.7 item 4).
     pub(crate) fn context_items(&mut self, ctx: &egui::Context, t: &Target) -> Vec<Node> {
+        let mut v = self.context_nodes(ctx, t);
+        strip_keys(&mut v);
+        v
+    }
+
+    fn context_nodes(&mut self, ctx: &egui::Context, t: &Target) -> Vec<Node> {
         match t {
             Target::Field(f) if self.mode() == Mode::Find => self.find_field_items(ctx, f),
             Target::Field(f) => self.field_items(ctx, f),
@@ -272,10 +333,10 @@ impl App {
                 ]
             }
             Target::Object { field } => self.object_items(ctx, *field),
-            Target::Part => {
-                let mut ins = self.insert_menu(ctx);
+            // v1.1 §2.7 item 3: *Elément* on the part right-clicked.
+            Target::Part(n) => {
                 vec![
-                    cmd!(ins, Act::Part),
+                    it("Elément…", "Part…", "", true, Act::EditPart(*n)),
                     Sep,
                     Sep,
                     Sep,
@@ -285,7 +346,7 @@ impl App {
             Target::Background => {
                 let (mut e, mut lay) = (self.edit_menu(ctx), self.layouts_menu());
                 vec![
-                    cmd!(e, Act::Paste),
+                    on_if(cmd!(e, Act::Paste), can_paste(true)),
                     Sep,
                     sub(
                         "Style d'arrière-plan",
@@ -307,12 +368,19 @@ impl App {
         }
     }
 
-    /// Cut, Copy, Paste as the Edit menu has them, on field `f` only when
-    /// it is the one being edited.
+    /// Cut, Copy, Paste as the Edit menu has them: Cut and Copy on field
+    /// `f` only when it is the one being edited, with a selection; Paste
+    /// unless the clipboard is empty (v1.1 §2.7 item 5).
     fn clipboard_items(&mut self, ctx: &egui::Context, f: &FieldTarget) -> [Node; 3] {
         let entered = self.menu_state.field.is_some_and(|x| x.id == f.focus.id);
+        let selected = entered && self.menu_state.selection.is_some_and(|s| !s.is_empty());
         let mut e = self.edit_menu(ctx);
-        [cmd!(e, Act::Cut), cmd!(e, Act::Copy), cmd!(e, Act::Paste)].map(|n| on_if(n, entered))
+        let paste = it("Coller", "Paste", "", can_paste(entered), Act::Paste);
+        [
+            on_if(cmd!(e, Act::Cut), selected),
+            on_if(cmd!(e, Act::Copy), selected),
+            paste,
+        ]
     }
 
     /// §2.1: a field in Browse mode.
@@ -343,11 +411,12 @@ impl App {
         let mut size = size_items();
         size.push(item(format!("{} pt", f.size), "", false, Act::None));
         let mut ins = self.insert_menu(ctx);
-        let mut insert = vec![
+        let insert = vec![
             cmd!(ins, Act::InsertNow(_)),
             cmd!(ins, Act::InsertNow(_)),
             cmd!(ins, Act::InsertNow(_)),
         ];
+        let mut insert = insert;
         if !f.global {
             insert.extend([Sep, cmd!(ins, Act::FromIndex)]);
         }
@@ -374,8 +443,12 @@ impl App {
             sub("Style", "Style", style_items()),
             colors("Couleur", "Color"),
             Sep,
-            sub("Insertion", "Insert", insert),
-            Sep,
+        ]);
+        // v1.1 §2.7 item 7: no *Insertion* › on an unstored calculation.
+        if !f.unstored_calc {
+            v.extend([sub("Insertion", "Insert", insert), Sep]);
+        }
+        v.extend([
             sort("Trier par ordre croissant", "Sort Ascending", false),
             sort("Trier par ordre décroissant", "Sort Descending", true),
             sub("Trier par liste de valeurs", "Sort by Value List", lists),
@@ -485,7 +558,7 @@ impl App {
         let mut v = vec![
             cmd!(e, Act::Cut),
             cmd!(e, Act::Copy),
-            cmd!(e, Act::Paste),
+            on_if(cmd!(e, Act::Paste), can_paste(true)),
             Sep,
             sub(
                 "Orientation du texte (Z)",
@@ -524,7 +597,7 @@ impl App {
     }
 }
 
-/// APP-10's test vectors C01–C11 on a file like the analyst's `CP`, the
+/// APP-10's test vectors C01–C17 on a file like the analyst's `CP`, the
 /// menus opened by a right-click through egui's input; and one item of
 /// each family run from the menu.
 #[cfg(test)]
@@ -667,6 +740,13 @@ mod tests {
         h.run_steps(2);
     }
 
+    /// Clicks the menu's item `label` (the last node of that name: a
+    /// toolbar button may share it, the menu items showing no shortcut).
+    fn click_item(h: &mut Harness<'_, App>, label: &str) {
+        h.query_all_by_label(label).last().unwrap().click();
+        h.run_steps(2);
+    }
+
     fn at(h: &Harness<'_, App>, label: &str) -> egui::Pos2 {
         h.get_by_label(label).rect().center()
     }
@@ -681,6 +761,19 @@ mod tests {
 
     fn strs(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// The items showing a shortcut, submenus included.
+    fn shortcuts(nodes: &[Node]) -> Vec<String> {
+        let mut v = Vec::new();
+        for n in nodes {
+            match n {
+                Node::Item(i) if !i.keys.is_empty() => v.push(i.label.clone()),
+                Node::Sub { items, .. } | Node::Dyn(items) => v.extend(shortcuts(items)),
+                _ => {}
+            }
+        }
+        v
     }
 
     /// C01 (§2.1): a field not entered.
@@ -729,7 +822,23 @@ mod tests {
         );
         let size = sub_rows(&m, "Corps");
         assert_eq!(size[0], "6 (gris)");
+        // v1.1 §2.7 item 6: the size right after Autre…, not checked.
+        assert_eq!(size[size.len() - 2], "Autre… (gris)");
         assert!(size.last().unwrap().ends_with(" pt (gris)"), "{size:?}");
+        let checked = |nodes: &[Node]| {
+            nodes.iter().any(|n| match n {
+                Node::Sub { label, items, .. } if label == "Corps" => items
+                    .iter()
+                    .any(|x| matches!(x, Node::Item(i) if i.checked)),
+                _ => false,
+            })
+        };
+        assert!(!checked(&m));
+        // v1.1 §2.7 item 4: the only shortcuts.
+        assert_eq!(
+            shortcuts(&m),
+            strs(&["Agrandir la taille", "Réduire la taille"])
+        );
         assert_eq!(
             sub_rows(&m, "Trier par liste de valeurs"),
             strs(&["<Aucune liste de valeurs définie> (gris)"])
@@ -770,7 +879,11 @@ mod tests {
         let m = menu(&mut h);
         let r = rows(&m);
         assert_eq!(r[0], "Orthographes suggérées ›");
-        assert_eq!(&r[1..4], strs(&["Couper", "Copier", "Coller"]).as_slice());
+        // (v1.1 §2.7 item 5: the tests' clipboard is empty.)
+        assert_eq!(
+            &r[1..4],
+            strs(&["Couper", "Copier", "Coller (gris)"]).as_slice()
+        );
         assert_eq!(r[4..], C01[3..]);
         let s = sub_rows(&m, "Orthographes suggérées");
         assert!(s.contains(&"bac".to_string()), "{s:?}");
@@ -835,8 +948,7 @@ mod tests {
             sub_rows(&m, "Enregistrer/Envoyer en"),
             strs(&["Excel…", "PDF…", "Lien snapshot… (gris)"])
         );
-        h.get_by_label("Nouvel enregistrement").click();
-        h.run_steps(2);
+        click_item(&mut h, "Nouvel enregistrement");
         let d = h.state().doc.as_ref().unwrap();
         assert_eq!(d.db.table(t).unwrap().records.len(), 3);
     }
@@ -864,8 +976,10 @@ mod tests {
                 "Opérateurs ›"
             ])
         );
+        // C05 (v1.1): 21 entries, 17 operators and 4 separators.
         let ops = sub_rows(&m, "Opérateurs");
         assert_eq!(ops.len(), 21);
+        assert_eq!(ops.iter().filter(|o| *o == "—").count(), 4);
         assert_eq!(ops[1], "==  rubrique entière");
         assert_eq!(ops[20], "~   recherche souple (japonais uniquement)");
         h.get_by_label("Opérateurs").click();
@@ -903,8 +1017,7 @@ mod tests {
                 "Supprimer la requête (gris)",
             ])
         );
-        h.get_by_label("Nouvelle requête").click();
-        h.run_steps(2);
+        click_item(&mut h, "Nouvelle requête");
         assert_eq!(h.state().req, 1);
     }
 
@@ -916,7 +1029,7 @@ mod tests {
     const C08: [&str; 20] = [
         "Couper",
         "Copier",
-        "Coller",
+        "Coller (gris)",
         "—",
         "Orientation du texte (Z) ›",
         "—",
@@ -945,6 +1058,7 @@ mod tests {
         right_click(&mut h, p);
         let m = menu(&mut h);
         assert_eq!(rows(&m), strs(&C08));
+        assert!(shortcuts(&m).is_empty(), "{:?}", shortcuts(&m));
         assert_eq!(
             sub_rows(&m, "Orientation du texte (Z)"),
             strs(&[
@@ -1005,7 +1119,7 @@ mod tests {
         assert_eq!(
             rows(&m),
             strs(&[
-                "Coller",
+                "Coller (gris)",
                 "—",
                 "Style d'arrière-plan ›",
                 "—",
@@ -1027,6 +1141,183 @@ mod tests {
         h.get_by_label("Eléments…").click();
         h.run_steps(2);
         assert!(h.state().designer.as_ref().unwrap().parts_ui.is_some());
+    }
+
+    /// C12: Opérateurs › … intervalle inserts one character, U+2026.
+    #[test]
+    fn c12_range_operator() {
+        let (mut h, _, se) = harness();
+        find_mode(&mut h);
+        let p = at(&h, "CP::sE");
+        right_click(&mut h, p);
+        h.get_by_label("Opérateurs").click();
+        h.run_steps(2);
+        h.get_by_label("… intervalle").click();
+        h.run_steps(2);
+        assert_eq!(
+            h.state().request.get(&se).map(String::as_str),
+            Some("\u{2026}")
+        );
+    }
+
+    /// C13: the header's label › Elément…: *Elément* on that part, its
+    /// kind picked, the body's greyed.
+    #[test]
+    fn c13_part_label_edits_that_part() {
+        use egui::accesskit::{Role, Toggled};
+        use egui_kittest::kittest::NodeT;
+        let (mut h, ..) = harness();
+        layout_mode(&mut h);
+        let p = at(&h, crate::design::part_name(1));
+        right_click(&mut h, p);
+        h.get_by_label("Elément…").click();
+        h.run_steps(3);
+        let ds = h.state().designer.as_ref().unwrap();
+        assert_eq!(ds.parts_ui.as_ref().and_then(|p| p.selected), Some(0));
+        let radio = |label: &str| {
+            let n = h
+                .query_all_by_label(label)
+                .find(|n| n.accesskit_node().role() == Role::RadioButton)
+                .unwrap_or_else(|| panic!("no radio {label}"));
+            let a = n.accesskit_node();
+            (a.is_disabled(), a.toggled() == Some(Toggled::True))
+        };
+        assert_eq!(radio("En-tête"), (false, true));
+        assert_eq!(radio("Corps"), (true, false));
+        assert_eq!(radio("Pied de page"), (false, false));
+        // Nothing inserted.
+        assert_eq!(h.state().designer.as_ref().unwrap().layout.parts.len(), 2);
+    }
+
+    /// C14: Coller greyed with an empty clipboard, enabled with content,
+    /// in Browse and Layout modes.
+    #[test]
+    fn c14_paste_follows_the_clipboard() {
+        let (mut h, ..) = harness();
+        let coller = |h: &mut Harness<'_, App>, p| {
+            right_click(h, p);
+            let r = rows(&menu(h));
+            egui::Popup::close_all(&h.ctx);
+            h.run_steps(2);
+            r.into_iter().find(|r| r.starts_with("Coller")).unwrap()
+        };
+        let field = at(&h, "CP::sE");
+        for (has, want) in [(false, "Coller (gris)"), (true, "Coller")] {
+            crate::fmclip::TEST_HAS_CONTENT.with(|c| c.set(has));
+            assert_eq!(coller(&mut h, field), want, "Browse, field");
+        }
+        layout_mode(&mut h);
+        let (obj, bg) = (at(&h, "CP::gT"), empty(&h));
+        for (has, want) in [(false, "Coller (gris)"), (true, "Coller")] {
+            crate::fmclip::TEST_HAS_CONTENT.with(|c| c.set(has));
+            assert_eq!(coller(&mut h, obj), want, "Layout, object");
+            assert_eq!(coller(&mut h, bg), want, "Layout, background");
+        }
+        crate::fmclip::TEST_HAS_CONTENT.with(|c| c.set(false));
+    }
+
+    /// C15: an unstored calculation has no Insertion ›.
+    #[test]
+    fn c15_unstored_calculation() {
+        use fmp12::schema::DataType;
+        use fmp12::schema_edit::{FieldSpec, FieldType};
+        let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("K").unwrap()).unwrap();
+        let mut db = engine::Database::load(&file).unwrap();
+        let t = db.tables[0].id;
+        let mut spec = FieldSpec::calculated("kG", DataType::Text, "\"x\"");
+        if let FieldType::Calculated { stored, .. } = &mut spec.field_type {
+            *stored = false;
+        }
+        let kg = db.add_field(&mut file, t, &spec).unwrap();
+        let stored = db
+            .add_field(
+                &mut file,
+                t,
+                &FieldSpec::calculated("kS", DataType::Text, "1"),
+            )
+            .unwrap();
+        let info = field_info(&db, t, kg).unwrap();
+        assert_eq!(info, ("kG".to_string(), false, true));
+        assert!(!field_info(&db, t, stored).unwrap().2);
+        let (mut h, ..) = harness();
+        let target = |unstored_calc| {
+            Target::Field(FieldTarget {
+                focus: toolbar::Focus {
+                    id: egui::Id::NULL.with("kG"),
+                    record: Some((t, 0, kg)),
+                    find: None,
+                },
+                field: kg,
+                name: "kG".into(),
+                global: false,
+                unstored_calc,
+                size: 16.0,
+            })
+        };
+        let ctx = h.ctx.clone();
+        let with = rows(&h.state_mut().context_items(&ctx, &target(false)));
+        let without = rows(&h.state_mut().context_items(&ctx, &target(true)));
+        assert!(with.contains(&"Insertion ›".to_string()));
+        assert!(!without.iter().any(|r| r.starts_with("Insertion")));
+        assert_eq!(without.len(), with.len() - 2);
+    }
+
+    /// C16: sE being edited, a right-click on gT leaves sE and enters gT;
+    /// the menu is gT's, as not entered (Couper greyed); the focus stays
+    /// in gT when it closes.
+    #[test]
+    fn c16_right_click_another_field() {
+        let (mut h, ..) = harness();
+        h.get_by_label("CP::sE").click();
+        h.run_steps(2);
+        h.event(egui::Event::Text("abc".into()));
+        h.run_steps(2);
+        let p = at(&h, "CP::gT");
+        right_click(&mut h, p);
+        let m = menu(&mut h);
+        let t = h.ctx.data(|d| d.get_temp::<Target>(target_id())).unwrap();
+        let Target::Field(f) = t else {
+            panic!("not a field: {t:?}")
+        };
+        assert_eq!(f.name, "gT");
+        assert_eq!(
+            &rows(&m)[..2],
+            strs(&["Couper (gris)", "Copier (gris)"]).as_slice()
+        );
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(f.focus.id));
+        egui::Popup::close_all(&h.ctx);
+        h.run_steps(2);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(f.focus.id));
+    }
+
+    /// C17: after Ignorer tout, the word brings up no Orthographes
+    /// suggérées ›.
+    #[test]
+    fn c17_ignore_all() {
+        let (mut h, ..) = harness();
+        crate::spelling_ui::set_main(Some(fmstore::spelling::WordList::parse("bac\nab\n")));
+        let field = at(&h, "CP::sE");
+        h.get_by_label("CP::sE").click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text("zzqxwv".into()));
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(2);
+        right_click(&mut h, field);
+        let first = rows(&menu(&mut h));
+        assert_eq!(first[0], "Orthographes suggérées ›");
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_menu(&ctx, Act::SpellIgnore("zzqxwv".into()));
+        egui::Popup::close_all(&h.ctx);
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(2);
+        right_click(&mut h, field);
+        let again = rows(&menu(&mut h));
+        crate::spelling_ui::set_main(None);
+        assert_eq!(again[0], "Couper", "{again:?}");
     }
 
     /// English: the menu bar's English labels.

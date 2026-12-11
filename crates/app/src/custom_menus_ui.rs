@@ -270,7 +270,7 @@ impl App {
             .iter()
             .map(|i| match (m.std_item(i), i.separator()) {
                 (_, true) => "-".to_string(),
-                (Some(&(n, k, kind)), _) => {
+                (Some(&(n, k, kind, _)), _) => {
                     let n = n.replace('&', "");
                     match kind {
                         StdKind::Submenu => format!("{n} ▸"),
@@ -588,7 +588,12 @@ mod tests {
             Some("&Edition"),
             "CM10 01"
         );
-        assert!(m.items.len() == 16 && m.items.iter().all(|i| i.bytes[3] == 0x70));
+        // SCH-08 v1.5 §2.8: byte 3 `70`, `30` for the two sub-menus, `40`
+        // for *Réglages…*.
+        let b3: Vec<u8> = m.items.iter().map(|i| i.bytes[3]).collect();
+        assert_eq!(b3.len(), 16);
+        assert_eq!((b3[10], b3[11], b3[15]), (0x30, 0x30, 0x40));
+        assert!(b3[..10].iter().all(|&b| b == 0x70), "{b3:?}");
         assert_eq!(
             dlg(&h).menus,
             [(25, "Edition Copie".into(), "\"&Edition\"".into())]

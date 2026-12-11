@@ -26,6 +26,17 @@ pub trait SysClip {
     /// The data of the first `Mac-XM??` format on the clipboard, and
     /// whether the clipboard also has text.
     fn get(&self) -> Option<(Vec<u8>, bool)>;
+    /// Whether the clipboard holds anything to paste (text or a
+    /// FileMaker format); `None`: not known.
+    fn has_content(&self) -> Option<bool> {
+        None
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The tests' clipboard content flag (APP-10 C14), per test thread.
+    pub static TEST_HAS_CONTENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// No OS formats: the web build, Linux, macOS, and the tests.
@@ -39,6 +50,10 @@ impl SysClip for NoOs {
     }
     fn get(&self) -> Option<(Vec<u8>, bool)> {
         None
+    }
+    #[cfg(test)]
+    fn has_content(&self) -> Option<bool> {
+        Some(TEST_HAS_CONTENT.with(|c| c.get()))
     }
 }
 
@@ -69,6 +84,15 @@ impl SysClip for Os {
         raw::get_vec(f.get(), &mut data).ok()?;
         Some((data, raw::is_format_avail(CF_UNICODETEXT)))
     }
+    fn has_content(&self) -> Option<bool> {
+        use clipboard_win::{Clipboard, formats::CF_UNICODETEXT, raw};
+        let _open = Clipboard::new_attempts(10).ok()?;
+        let fm = Kind::ALL
+            .iter()
+            .filter_map(|k| raw::register_format(k.format_name()))
+            .any(|f| raw::is_format_avail(f.get()));
+        Some(fm || raw::is_format_avail(CF_UNICODETEXT))
+    }
 }
 
 /// The clipboard the app uses: Windows' outside the tests (which must
@@ -78,6 +102,12 @@ fn sys() -> &'static dyn SysClip {
     return &Os;
     #[cfg(any(not(windows), test))]
     &NoOs
+}
+
+/// APP-10 v1.1 §2.7: whether the clipboard holds something to paste;
+/// `None` where it cannot be read.
+pub fn has_content() -> Option<bool> {
+    sys().has_content()
 }
 
 /// Copies `sel` of the file `bytes` (formulas as `fmp12`'s decompiler

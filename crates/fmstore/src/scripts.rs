@@ -1360,10 +1360,17 @@ pub fn named_step(code: u16, name: Calc) -> Step {
     }
 }
 
-/// Install Menu Set: flags `0008` (its menu set reference was not read).
+/// Install Menu Set (SCH-08 v1.5 §2.7): flags `0008`, a new step names
+/// no set (`02 01 00` at bytes 6–8).
 pub fn install_menu_set() -> Step {
-    step(INSTALL_MENU_SET, 0, 0x0008)
+    Step {
+        reference: Some(ObjRef::Object(0)),
+        ..step(INSTALL_MENU_SET, 0, 0x0008)
+    }
 }
+
+/// Install Menu Set's *UseAsFileDefault* flag (SCH-08 v1.5 §2.7).
+pub const USE_AS_FILE_DEFAULT: u16 = 0x0200;
 
 /// Open File / Close File's flag (SCH-05 v1.1 §2.3).
 pub const FILE_FLAG: u16 = 0x0010;

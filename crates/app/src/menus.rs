@@ -147,6 +147,8 @@ enum Act {
     LastVisited,
     Tool(Tool),
     Part,
+    /// APP-10 v1.1 §2.7: *Elément* on part `n` (a part label's menu).
+    EditPart(usize),
     WebSetup,
     PortalSetup,
     ChartSetup,
@@ -508,7 +510,9 @@ impl App {
                 items,
             };
         }
-        let act = match (x.shortcut, x.name.as_str()) {
+        // SCH-08 v1.5 §2.8: by the item's command id; by its shortcut or
+        // standard name (its place in the copied menu) for other ids.
+        let act = command_act(x.command).unwrap_or(match (x.shortcut, x.name.as_str()) {
             (Some("Ctrl+Z"), _) => Act::Undo,
             (Some("Ctrl+Y"), _) => Act::Redo,
             (Some("Ctrl+X"), _) => Act::Cut,
@@ -531,9 +535,13 @@ impl App {
             (_, "Afficher sous forme de tableau") => Act::SetView(View::Table),
             (_, "Taille réelle") => Act::Zoom(None),
             _ => Act::None,
-        };
+        });
         // The app writes Shift as « Shift », FileMaker French as « Maj ».
-        let keys = x.shortcut.unwrap_or("").replace("Maj+", "Shift+");
+        let keys = x
+            .shortcut
+            .unwrap_or("")
+            .replace("Maj+", "Shift+")
+            .replace("Suppr", "Del");
         item(x.name.clone(), &keys, true, act)
     }
 
@@ -2213,6 +2221,7 @@ impl App {
             }
             Act::Tool(t) => ds.set_tool(*t),
             Act::Part => ds.open_part_setup(),
+            Act::EditPart(n) => ds.open_part_edit(*n),
             Act::SpecifyField => ds.specify_selected_field(),
             Act::PartSetup => ds.open_parts(),
             Act::TabSetup => ds.open_tab_setup_selected(),
@@ -2670,6 +2679,40 @@ fn help_menu() -> Vec<Node> {
 /// all records, unsorted, a form-only layout). Every difference must be
 /// listed in `tests/app01/known.tsv` with its reason, and every listed
 /// difference must still occur.
+/// The app's command for a standard command id (SCH-08 v1.5 §2.8);
+/// `None` for an id it does not know.
+fn command_act(id: u32) -> Option<Act> {
+    use fmstore::menus::cmd::*;
+    Some(match id {
+        UNDO => Act::Undo,
+        REDO => Act::Redo,
+        CUT => Act::Cut,
+        COPY => Act::Copy,
+        PASTE => Act::Paste,
+        CLEAR => Act::Clear,
+        SELECT_ALL => Act::SelectAll,
+        EXPORT_FIELD => Act::ExportField,
+        PREFERENCES => Act::Preferences,
+        BROWSE_MODE => Act::Mode(Mode::Browse),
+        FIND_MODE => Act::Mode(Mode::Find),
+        LAYOUT_MODE => Act::Mode(Mode::Layout),
+        PREVIEW_MODE => Act::Mode(Mode::Preview),
+        VIEW_FORM => Act::SetView(View::Form),
+        VIEW_LIST => Act::SetView(View::List),
+        VIEW_TABLE => Act::SetView(View::Table),
+        TOOLBAR => Act::Toolbar,
+        CUSTOMIZE_TOOLBAR => Act::Customize,
+        ACTUAL_SIZE => Act::Zoom(None),
+        ZOOM_IN => Act::Zoom(Some(true)),
+        ZOOM_OUT => Act::Zoom(Some(false)),
+        FIND_REPLACE => Act::FindReplace,
+        DICTIONARIES => Act::Dictionaries,
+        USER_DICTIONARY => Act::UserDictionary,
+        DUPLICATE => Act::Duplicate,
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]

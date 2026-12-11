@@ -434,10 +434,13 @@ fn sch08_v14_vectors() {
     let table = value(&f, &[&[0x41], &[0x05], &[0x19], &[0x07]]).unwrap_or_default();
     let items: Vec<&[u8]> = table.get(2..).unwrap_or_default().chunks(37).collect();
     t.check(
-        "CM10 07: 16 items, byte 3 = 70, Copier E122",
+        "CM10 07: 16 items, byte 3 = 70 for the commands (v1.5), Copier E122",
         table.get(..2) == Some(&[0, 16][..])
             && items.len() == 16
-            && items.iter().all(|i| i[3] == FROM_STANDARD)
+            && items
+                .iter()
+                .filter(|i| i[0] != 0x80 && i[4..8] != [0; 4] && i[4..8] != 49153u32.to_be_bytes())
+                .all(|i| i[3] == FROM_STANDARD)
             && hex(&items[4][4..8]) == "0000E122"
             && items[2][0] == 0x80,
         || hex(&table),
@@ -599,4 +602,140 @@ fn sch08_v14_vectors() {
     );
 
     t.report("SCH-08 v1.4");
+}
+
+/// SCH-08 v1.5 §2.7–§2.8, CM15–CM16: the stored *Installer jeu de menus*
+/// record, and the command ids of the *Edition* and *Affichage* copies.
+#[test]
+fn sch08_v15_vectors() {
+    use fmstore::menus::{InstallMenuSet, create_menu_from_standard};
+    use fmstore::scripts::{decode_steps, encode_step};
+    let mut t = Tally::default();
+    let lay = Layout::default();
+
+    // CM15: `IMx` (new step), `IM1` (set 2), `IM2` (set 2, UseAsFileDefault).
+    let step = |set: u32, file_default: bool| InstallMenuSet {
+        set,
+        file_default,
+        ..Default::default()
+    };
+    for (case, s, ref_, flags) in [
+        ("CM15 IMx", step(0, false), "020100", "0008"),
+        ("CM15 IM1", step(2, false), "020102", "0008"),
+        ("CM15 IM2", step(2, true), "020102", "0208"),
+    ] {
+        let r = ok(encode_step(&s.to_step()));
+        t.check(
+            case,
+            hex(&r[6..9]) == ref_
+                && r[9..20].iter().all(|&b| b == 0)
+                && hex(&r[20..22]) == "008E"
+                && hex(&r[22..26]) == "00000000"
+                && hex(&r[26..28]) == flags,
+            || hex(&r),
+        );
+        let back = ok(decode_steps(&r));
+        let back = back
+            .first()
+            .and_then(|b| InstallMenuSet::from_step(b, &Default::default()));
+        t.check(
+            &format!("{case} read back"),
+            back.is_some_and(|b| b.set == s.set && b.file_default == s.file_default),
+            || hex(&r),
+        );
+    }
+    let fresh = ok(encode_step(&fmstore::scripts::install_menu_set()));
+    t.check(
+        "CM15 a new step: 02 01 00",
+        hex(&fresh[6..9]) == "020100",
+        || hex(&fresh),
+    );
+
+    // CM16: the copies' item tables.
+    let mut f = ok(build_items(Header::new(0x1000), &[], lay));
+    ok(create_table(&mut f, "P", WHO, lay));
+    const SEP: (u8, u32) = (0, 0);
+    let edition: [(u8, u32); 16] = [
+        (0x70, 49320),
+        (0x70, 49321),
+        SEP,
+        (0x70, 57635),
+        (0x70, 57634),
+        (0x70, 57637),
+        (0x70, 57632),
+        SEP,
+        (0x70, 57642),
+        SEP,
+        (0x30, 0),
+        (0x30, 0),
+        SEP,
+        (0x70, 50217),
+        SEP,
+        (0x40, 49153),
+    ];
+    let affichage: [(u8, u32); 20] = [
+        (0x70, 49155),
+        (0x70, 49158),
+        (0x70, 49156),
+        (0x70, 49157),
+        SEP,
+        (0x30, 0),
+        SEP,
+        (0x70, 50197),
+        (0x70, 50198),
+        (0x70, 50199),
+        SEP,
+        (0x70, 49173),
+        (0x70, 49322),
+        (0x70, 50204),
+        SEP,
+        (0x70, 50200),
+        SEP,
+        (0x70, 55821),
+        (0x70, 49254),
+        (0x70, 49255),
+    ];
+    for (number, want) in [(3, &edition[..]), (4, &affichage[..])] {
+        let id = ok(create_menu_from_standard(&mut f, number, WHO, lay));
+        let node = fmstore::tables::key_number(id).unwrap_or_default();
+        let table = value(&f, &[&[0x41], &[0x05], &node, &[0x07]]).unwrap_or_default();
+        let items: Vec<&[u8]> = table.get(2..).unwrap_or_default().chunks(37).collect();
+        let got: Vec<(u8, u32)> = items
+            .iter()
+            .map(|i| {
+                let c = u32::from_be_bytes([i[4], i[5], i[6], i[7]]);
+                if i[0] == 0x80 { SEP } else { (i[3], c) }
+            })
+            .collect();
+        t.check(
+            &format!("CM16 standard menu {number}: byte 3 and ids"),
+            got == want,
+            || format!("{got:?}"),
+        );
+        // The ids name the items: read back by id, not by place.
+        let menus = ok(read_menus(&f));
+        let m = &menus[&id];
+        let names: Vec<&str> = m
+            .items
+            .iter()
+            .filter(|i| i.command() != 0)
+            .filter_map(|i| m.std_item(i).map(|s| s.0))
+            .collect();
+        t.check(
+            &format!("CM16 standard menu {number}: items found by id"),
+            names.len() == want.iter().filter(|w| w.1 != 0).count(),
+            || format!("{names:?}"),
+        );
+    }
+    t.check(
+        "§2.8 command names",
+        command_info(49320) == Some(("Annuler", "Ctrl+Z"))
+            && command_info(49254) == Some(("Agrandir", "F3"))
+            && command_info(COPY) == Some(("Copi&er", "Ctrl+C"))
+            && command_info(49273).is_some()
+            && command_info(1).is_none(),
+        || format!("{:?}", command_info(49320)),
+    );
+
+    t.report("SCH-08 v1.5");
 }
