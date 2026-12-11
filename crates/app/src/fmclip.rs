@@ -487,26 +487,79 @@ pub(crate) mod tests {
         assert_eq!(fields(&ds), 2 * before);
     }
 
-    /// LAY-09 v1.4 §2.4: a text object pasted as layout XML is stored as
-    /// given, not converted: `{{NuméroPage}}` stays as typed and prints
-    /// literally, like merge text (MF02).
+    /// LAY-09 v1.4 §2.4, v1.5 §2.5 (P06): a text object pasted as layout
+    /// XML without `<TextObj flags="8">` is stored as given, bit 08 clear,
+    /// and is drawn literally; with it, `{{NuméroPage}}` is stored as
+    /// `{{1015}}`, the bit kept, and prints the page number. Copied back
+    /// (P05), it is `<TextObj flags="8">` with the symbol by name; saved,
+    /// 7.1 keeps each object's bit.
     #[test]
-    fn pasted_page_symbol_stays_literal() {
+    fn pasted_page_symbol_follows_the_flag() {
         let _one = ONE.lock();
         let app = crate::ui_tests::shop_app();
         let d = app.doc.as_ref().unwrap();
         let mut ds = crate::design::Designer::new(d, app.layout);
-        let xml = "<fmxmlsnippet type=\"LayoutObjectList\"><Layout><Object type=\"Text\"><Bounds top=\"0\" left=\"0\" bottom=\"20\" right=\"120\"/><Text><StyledText><Data>S {{NuméroPage}}</Data></StyledText></Text></Object></Layout></fmxmlsnippet>";
-        let before: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
-        assert_eq!(paste_layout(&mut ds, d, xml), 1);
-        let n = ds.layout.objects.iter().find(|o| !before.contains(&o.id));
-        let text = n.and_then(|o| o.text.clone()).unwrap();
-        assert_eq!(text, "S {{NuméroPage}}");
-        calc::functions::set_page(7, Some(9));
         let to = (ds.layout.table_occurrence & 0xFFF) as u32;
-        let shown = print::symbols(&d.db, &text, to, None, None);
-        calc::functions::set_page(0, None);
-        assert_eq!(shown, "S {{NuméroPage}}");
+        let mut paste_one = |tag: &str| {
+            let xml = format!(
+                "<fmxmlsnippet type=\"LayoutObjectList\"><Layout><Object type=\"Text\"><Bounds top=\"0\" left=\"0\" bottom=\"20\" right=\"120\"/><Text><StyledText><Data>S {{{{NuméroPage}}}}</Data></StyledText></Text>{tag}</Object></Layout></fmxmlsnippet>"
+            );
+            let before: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+            assert_eq!(paste_layout(&mut ds, d, &xml), 1);
+            ds.layout
+                .objects
+                .iter()
+                .find(|o| !before.contains(&o.id))
+                .cloned()
+                .unwrap()
+        };
+        let shown = |o: &fmp12::layouts::LayoutObject| {
+            let text = o.text.clone().unwrap();
+            if !o.live_text() {
+                return text;
+            }
+            calc::functions::set_page(7, Some(9));
+            let s = print::symbols(&d.db, &text, to, None, None);
+            calc::functions::set_page(0, None);
+            s
+        };
+        for tag in ["", "<TextObj flags=\"0\"/>"] {
+            let o = paste_one(tag);
+            assert_eq!(o.text.as_deref(), Some("S {{NuméroPage}}"));
+            assert_eq!(o.text_flags, Some(0));
+            assert_eq!(shown(&o), "S {{NuméroPage}}");
+        }
+        let live = paste_one("<TextObj flags=\"8\"/>");
+        assert_eq!(live.text.as_deref(), Some("S {{1015}}"));
+        assert_eq!(live.text_flags, Some(8));
+        assert_eq!(shown(&live), "S 7");
+        // P05: copied back.
+        ds.select([live.id]);
+        copy_layout(&ds, d, None);
+        let xml = snippet(None).unwrap();
+        assert!(xml.contains("<TextObj flags=\"8\">"), "{xml}");
+        assert!(xml.contains("S {{NuméroPage}}"), "{xml}");
+        // Saved: 7.1 as pasted.
+        let f = fmp12::File::from_bytes(layout_bytes(&ds, d).unwrap()).unwrap();
+        let saved = fmp12::layouts::layouts(&f)
+            .unwrap()
+            .into_iter()
+            .find(|l| l.id == ds.layout.id)
+            .unwrap();
+        let mut bits: Vec<_> = saved
+            .objects
+            .iter()
+            .filter_map(|o| Some((o.text.clone()?, o.text_flags?)))
+            .filter(|(t, _)| t.starts_with("S {{"))
+            .map(|(t, f)| (t, f & 8))
+            .collect();
+        bits.sort();
+        let want = [
+            ("S {{1015}}", 8),
+            ("S {{NuméroPage}}", 0),
+            ("S {{NuméroPage}}", 0),
+        ];
+        assert_eq!(bits, want.map(|(t, f)| (t.to_string(), f)));
     }
 
     /// LAY-02 v1.13 §2.11, v1.15 §2.11.1: a field's *Données* options

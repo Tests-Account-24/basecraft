@@ -2882,12 +2882,38 @@ pub fn field_record(b: Bounds, field: FieldRef, display: u64, value_list: Option
     r
 }
 
-/// A text object record (§2.4): style 70, 7.1 = 0. Its text goes to
-/// [`add_object`].
+/// A text object record (§2.4): style 70, 7.1 = 0 ([`set_text_flags`]
+/// for text with placeholders). Its text goes to [`add_object`].
 pub fn text_record(b: Bounds) -> Block {
     let mut r = common(OBJ_TEXT, b, 70);
     r.0.push((7, nested(&ints(&[(1, 0)]))));
     r
+}
+
+/// 7.1 of text record `r` set to `flags`.
+pub fn set_text_flags(r: &mut Block, flags: u64) {
+    r.set(7, nested(&ints(&[(1, flags)])));
+}
+
+/// LAY-09 v1.5 §2.5: what a writer stores in 7.1 for `text`:
+/// [`TEXT_PLACEHOLDERS`] when it holds a placeholder, else 0.
+pub fn text_flags_for(text: &str) -> u64 {
+    if crate::merge::has_placeholder(text) {
+        TEXT_PLACEHOLDERS
+    } else {
+        0
+    }
+}
+
+/// LAY-09 v1.5 §2.5: bit `08` of a text object's 7.1, « this text holds
+/// placeholders »; its merge fields, variables and symbols are replaced
+/// only with it (`<TextObj flags>` on the clipboard). 🔸 Bit `02` is kept
+/// as read.
+pub const TEXT_PLACEHOLDERS: u64 = 8;
+
+/// 7.1 of a text object's record, when stored.
+pub fn text_flags(o: &Object) -> Option<u64> {
+    o.record.block(7)?.int(1)
 }
 
 /// A rectangle ([`OBJ_RECTANGLE`], style 51) or line ([`OBJ_LINE`],

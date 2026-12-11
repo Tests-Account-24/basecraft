@@ -1559,9 +1559,19 @@ impl Paster<'_> {
                     .and_then(|s| kid(s, "Data"))
                     .map(Element::text)
                     .unwrap_or_default();
+                // LAY-09 v1.5 §2.5 (P06): `<TextObj flags>` is 7.1; with
+                // bit 08 the text is converted as typed text, without it
+                // (or with no `TextObj`) it stays literal.
+                let flags = kid(o, "TextObj").and_then(|t| num(t, "flags")).unwrap_or(0);
+                let own = layouts::read_layouts(self.file)
+                    .map_err(file_err)?
+                    .get(&layout)
+                    .and_then(layouts::LayoutEntry::occurrence);
+                let mut record = layouts::text_record(b);
+                layouts::set_text_flags(&mut record, flags);
                 NewObject {
-                    text: Some(text),
-                    ..layouts::text_record(b).into()
+                    text: Some(crate::merge::pasted(self.file, own, flags, &text)),
+                    ..record.into()
                 }
             }
             layouts::OBJ_LINE | layouts::OBJ_RECTANGLE => layouts::shape_record(b, kind).into(),

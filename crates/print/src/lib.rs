@@ -1519,6 +1519,10 @@ fn draw(
             .eval_tokens(l, t, layout_to(ctx.layout), record)
             .to_text()
     } else if o.text.is_some() {
+        // LAY-09 v1.5 §2.5: placeholders are replaced only with the bit.
+        if !o.live_text() {
+            return paint_styled(out, lk, r, o, str::to_string);
+        }
         return paint_styled(out, lk, r, o, |t| ctx.merge(t, record, group, body));
     } else {
         return;

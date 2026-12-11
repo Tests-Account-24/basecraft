@@ -87,6 +87,9 @@ pub struct LayoutObject {
     /// LAY-09: a text object's (or button's) stored text, merged by
     /// [`Design::merge_text`] for `content`.
     pub text: Option<String>,
+    /// LAY-09 v1.5 §2.5: a text object without the placeholder bit, whose
+    /// `content` is its text as stored.
+    pub literal: bool,
     /// LAY-06: the bounds in the current window (anchors applied), in
     /// layout coordinates; `None` uses [`LayoutObject::bounds`].
     pub shown: Option<[i64; 4]>,

@@ -1159,10 +1159,15 @@ impl Database {
     /// (`<<Field>>`, `<<TO::Field>>`) stored by reference, as FileMaker
     /// stores typed and plain pasted text (LAY-09 v1.2 §2.4): the prefix
     /// says whether the occurrence was written. References already stored,
-    /// variables and unknown names stay as they are.
+    /// variables and unknown names stay as they are. Symbols typed under
+    /// their names are stored as numbers (`{{NuméroPage}}` → `{{1015}}`,
+    /// §2.3).
     pub fn merge_stored(&self, text: &str, layout_to: u32) -> String {
         fmstore::merge::scan(text, |open, inner| {
-            if open != '<' || fmp12::layouts::merge_ref(inner).is_some() {
+            if open == '{' {
+                return fmstore::merge::symbol_number(inner).map(|n| format!("{{{{{n}}}}}"));
+            }
+            if fmp12::layouts::merge_ref(inner).is_some() {
                 return None;
             }
             let qualified = inner.contains("::");

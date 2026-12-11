@@ -344,9 +344,13 @@ fn make(
     set_parts(file, id, &plan.parts, who, storage)?;
     set_layout_props(file, id, plan.stored.fields(), who, storage)?;
     set_print_flags(file, id, PrintFlags::of(&plan.print), who, storage)?;
+    // LAY-09 v1.5 §2.5: the merge content sets the placeholder bit.
+    let text = merge_text(content);
+    let mut record = text_record(plan.bounds);
+    crate::layouts::set_text_flags(&mut record, crate::layouts::text_flags_for(&text));
     let obj = NewObject {
-        text: Some(merge_text(content)),
-        ..text_record(plan.bounds).into()
+        text: Some(text),
+        ..record.into()
     };
     let object = add_object(file, id, obj, Place::Part(2), who, storage)?;
     Ok(WizardLayout {
