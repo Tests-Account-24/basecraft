@@ -17,8 +17,10 @@
 //! marked "chosen":
 //! - the occurrence: SCH-04's ([`crate::occurrences`]), its definition
 //!   `02` [`crate::occurrences::OccDef::new`] (this file, the table, the
-//!   default box), newest first in the order index, and the empty node
-//!   `03/11/01/0E/<table>`;
+//!   default box), newest first in the order index. No field-use node
+//!   `03/11/01/0E/<table>` (SCH-04 v1.7 §2.9: FileMaker builds it at open;
+//!   an empty one would be trusted as written, though the default fields
+//!   have auto-enter values);
 //! - the table subtree: its node marker and the 5 default fields of
 //!   SCH-02 §2.6 ([`crate::fields::write_defaults`]);
 //! - the layout (LAY): not written on create (SCH-01 gives no bytes). On
@@ -638,8 +640,8 @@ pub struct Created {
 /// Creates table `name` (§2.5 D01, §2.7): checks the name ([`check_name`]:
 /// a warning does not stop it, the caller has asked OK), adds the catalog
 /// entry and indexes, an occurrence of the same name (chosen: ` 2`, ` 3`, …
-/// appended if an occurrence already has it), the node
-/// `03/11/01/0E/<table>` and the table subtree's marker with the 5 default fields (SCH-02). See the module
+/// appended if an occurrence already has it) and the table subtree's
+/// marker with the 5 default fields (SCH-02). See the module
 /// notes for what is not written.
 pub fn create_table(
     file: &mut Vec<u8>,
@@ -691,10 +693,6 @@ pub fn create_table_in(
             _ => TableError::NoId,
         })?;
     let key = key_number(id).ok_or(TableError::NoId)?;
-    marker(
-        &mut m,
-        &path(&[&[0x03], &[0x11], &[HEADER], &[BASE_NODES], &key]),
-    );
     marker(&mut m, std::slice::from_ref(&key));
     crate::fields::write_defaults(&mut m, &key, who, locale)?;
     commit(file, &before, &m, layout)?;

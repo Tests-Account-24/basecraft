@@ -1250,6 +1250,9 @@ impl Editor {
             Ok(c)
         })?;
         let (t, to) = (crate::store_id(made.id), crate::store_id(made.occurrence));
+        // SCH-04 §2.9: fmstore's empty node, written for the default fields
+        // deleted above, may not be what FileMaker would build.
+        self.drop_uses([t], &[]);
         let node = [sp(&[3, 17, 5]), vec![to_elem(to)]].concat();
         self.set(node, 2, occurrence_def(&names, t));
         let layout = self.add_layout(to, &made.name.name)?;
@@ -1709,11 +1712,10 @@ impl Editor {
     /// base table `t` of this file and the name `name`. Only the base
     /// table bytes of key 2 change (data source, box, state and colour
     /// kept); the name and the name index as a rename; the occurrence goes
-    /// to position 1 of the order index; each match field of its
-    /// relationships gets, under the new table's field-use node, key 0 =
-    /// `03 20` + the field (same id; an existing key 0 is kept). The old
-    /// table's use entries and the relationships are left as they are, so
-    /// their fields now resolve by id in `t`.
+    /// to position 1 of the order index. The relationships are left as they
+    /// are, so their fields now resolve by id in `t`. The field-use nodes
+    /// of the old and the new table, and of tables reading through `to`,
+    /// are dropped (SCH-04 v1.7 §2.9): FileMaker rebuilds them.
     pub fn set_occurrence_table(&mut self, to: u32, t: u32, name: &str) -> Res<()> {
         let node = [sp(&[3, 17, 5]), vec![to_elem(to)]].concat();
         let missing = || EditError::NotFound(format!("table occurrence {to}"));
@@ -1735,6 +1737,13 @@ impl Editor {
         new.extend(&b);
         new.extend(def.get(old..).ok_or_else(bad)?);
         if new != def {
+            let was = self
+                .names()
+                .occurrences
+                .iter()
+                .find(|o| o.id == to)
+                .map(|o| o.base_table);
+            self.drop_uses(was.into_iter().chain([t]), &[to]);
             self.set(node.clone(), 2, new);
             self.bump(node);
         }
@@ -1748,26 +1757,6 @@ impl Editor {
             self.rename_occurrence(to, name)?;
         }
         self.cat_to_front(&Self::occurrences_cat(), to);
-        let fields: BTreeSet<u32> = self
-            .relationships()
-            .iter()
-            .flat_map(|r| {
-                r.predicates
-                    .iter()
-                    .flat_map(move |p| [(r.left, p.left_field), (r.right, p.right_field)])
-            })
-            .filter(|(o, _)| *o == to)
-            .map(|(_, f)| f)
-            .collect();
-        for f in fields {
-            let at = sp(&[3, 17, 1, 14, t, f]);
-            if self.get(&at, 0).is_none() {
-                let pe = path_elem(f);
-                let mut v = vec![3, 0x20, 1 + pe.len() as u8, pe.len() as u8];
-                v.extend(pe);
-                self.set(at, 0, v);
-            }
-        }
         Ok(())
     }
 
@@ -1796,6 +1785,7 @@ impl Editor {
     }
 
     fn drop_occurrence(&mut self, to: u32) {
+        self.drop_uses_of(&[to]);
         self.remove_tree(&[sp(&[3, 17, 5]), vec![to_elem(to)]].concat());
         self.remove_tree(&[to_elem(to)]);
         self.cat_remove(&Self::occurrences_cat(), to);
@@ -2020,7 +2010,9 @@ impl Editor {
     }
 
     fn remove_relationship(&mut self, id: u32) {
-        self.remove_uses(id);
+        if let Some(r) = self.relationships().into_iter().find(|r| r.id == id) {
+            self.drop_uses_of(&[r.left, r.right]);
+        }
         self.remove_tree(&rels_path(&[5, id]));
         let h = rels_path(&[1]);
         let n = self.relationships().len() as u32;
@@ -2032,7 +2024,12 @@ impl Editor {
     /// predicates in `[3]` keys 1…n; then the occurrences' links.
     fn write_relationship(&mut self, id: u32, spec: &RelationshipSpec) {
         use crate::graph::*;
-        self.remove_uses(id);
+        // SCH-04 §2.9: the old and the new occurrences' tables.
+        let mut occs = vec![spec.left, spec.right];
+        if let Some(r) = self.relationships().into_iter().find(|r| r.id == id) {
+            occs.extend([r.left, r.right]);
+        }
+        self.drop_uses_of(&occs);
         let node = rels_path(&[5, id]);
         let sort = |to: u32, s: &RelSide| -> Vec<SortKey> {
             s.sort
@@ -2067,89 +2064,62 @@ impl Editor {
             self.entries
                 .push(kv(pp.clone(), i as u32 + 1, predicate_bytes(p)));
         }
-        self.add_uses(id);
         self.rebuild_graph();
     }
 
-    /// SCH-04 §2.2 field-use marks of relationship `r`: (field, occurrence,
-    /// other occurrence) for each match and sort field. Only one
-    /// relationship joins two occurrences, so `r` alone owns these marks.
-    fn rel_uses(r: &Relationship) -> BTreeSet<(u32, u32, u32)> {
-        let (l, rt) = (r.left, r.right);
-        r.predicates
-            .iter()
-            .flat_map(|p| [(p.left_field, l, rt), (p.right_field, rt, l)])
-            .chain(r.left_sort.iter().map(|s| (s.field, l, rt)))
-            .chain(r.right_sort.iter().map(|s| (s.field, rt, l)))
-            .collect()
-    }
-
-    /// SCH-04 §2.2 / §2.6: writes relationship `id`'s field-use nodes
-    /// `[3].[17].[1].[14].[T].[F]` key 0 = `03 21` + the field (an existing
-    /// key 0 is kept, e.g. §2.8's `03 20`) and the empty node
-    /// `[3].[17].[1].[14].[T].[0].[F].[TO].[other TO]`.
-    fn add_uses(&mut self, id: u32) {
-        let Some(r) = self.relationships().into_iter().find(|r| r.id == id) else {
-            return;
-        };
-        let names = self.names();
-        for (f, a, b) in Self::rel_uses(&r) {
-            // ponytail: external occurrences (data source ≠ 0) skipped, their
-            // use nodes were never observed.
-            let Some(t) = names
-                .occurrences
-                .iter()
-                .find(|o| o.id == a && o.raw.get(2) == Some(&0))
-                .map(|o| o.base_table)
-            else {
-                continue;
-            };
-            let at = sp(&[3, 17, 1, 14, t, f]);
-            if self.get(&at, 0).is_none() {
-                let pe = path_elem(f);
-                let mut v = vec![3, 0x21, 1 + pe.len() as u8, pe.len() as u8];
-                v.extend(pe);
-                self.set(at, 0, v);
-            }
-            self.ensure([sp(&[3, 17, 1, 14, t, 0, f]), vec![to_elem(a), to_elem(b)]].concat());
-        }
-    }
-
-    /// The inverse of [`Self::add_uses`] (SCH-04 T13): removes relationship
-    /// `id`'s use marks, in whatever table they are (an occurrence may have
-    /// changed table, §2.8), and the nodes they leave empty. Keys 0 stay:
-    /// whether FileMaker removes them is not known (§2.2 🔸), and other
-    /// uses may share them.
-    fn remove_uses(&mut self, id: u32) {
-        let Some(r) = self.relationships().into_iter().find(|r| r.id == id) else {
-            return;
-        };
+    /// SCH-04 v1.7 §2.9: drops the field-use node `[3].[17].[1].[14].[T]`
+    /// (the dependency index) of each table `T` in `tables`, and of every
+    /// table with a use through an occurrence in `occs` (`0E/T/00/<occ>`).
+    /// FileMaker rebuilds a missing node at open, byte-identical and with
+    /// no alert (U05, U06), but trusts one that is present (U08): a node
+    /// that may no longer be exact is dropped, never patched.
+    fn drop_uses(&mut self, tables: impl IntoIterator<Item = u32>, occs: &[u32]) {
         let base = sp(&[3, 17, 1, 14]);
         let zero = path_elem(0);
-        for (f, a, b) in Self::rel_uses(&r) {
-            let tail = [zero.clone(), path_elem(f), to_elem(a), to_elem(b)];
-            let hit = |p: &[Vec<u8>]| p.len() >= 9 && p[..4] == base[..] && p[5..9] == tail[..];
-            let tables: BTreeSet<Vec<u8>> = self
-                .entries
-                .iter()
-                .filter(|e| hit(&e.path))
-                .map(|e| e.path[4].clone())
-                .collect();
-            for t in tables {
-                let mut p = [base.clone(), vec![t], tail.to_vec()].concat();
-                self.remove_tree(&p);
-                // Empty parents, up to and including `[T].[0]`.
-                while p.len() > 6 {
-                    p.pop();
-                    if self.entries.iter().any(|e| {
-                        e.path.starts_with(&p) && (e.path.len() > p.len() || e.item != [0x80])
-                    }) {
-                        break;
-                    }
-                    self.remove_tree(&p);
-                }
+        let via: Vec<Vec<u8>> = occs.iter().map(|o| to_elem(*o)).collect();
+        let mut drop: BTreeSet<Vec<u8>> = tables.into_iter().map(path_elem).collect();
+        for e in &self.entries {
+            let p = &e.path;
+            if p.len() > 6 && p[..4] == base[..] && p[5] == zero && via.contains(&p[6]) {
+                drop.insert(p[4].clone());
             }
         }
+        for t in drop {
+            self.remove_tree(&[base.clone(), vec![t]].concat());
+        }
+    }
+
+    /// SCH-04 §2.9: drops every table's node. ponytail: for custom function
+    /// edits, whose callers are not tracked; drop only theirs if it matters.
+    fn drop_all_uses(&mut self) {
+        let base = sp(&[3, 17, 1, 14]);
+        self.entries
+            .retain(|e| !(e.path.starts_with(&base) && e.path.len() > base.len()));
+    }
+
+    /// [`Self::drop_uses`] for occurrences `occs` and their base tables.
+    fn drop_uses_of(&mut self, occs: &[u32]) {
+        let tables: Vec<u32> = self
+            .names()
+            .occurrences
+            .iter()
+            .filter(|o| occs.contains(&o.id))
+            .map(|o| o.base_table)
+            .collect();
+        self.drop_uses(tables, occs);
+    }
+
+    /// [`Self::drop_uses`] for table `t` and every table reading it through
+    /// one of its occurrences.
+    fn drop_table_uses(&mut self, t: u32) {
+        let occs: Vec<u32> = self
+            .names()
+            .occurrences
+            .iter()
+            .filter(|o| o.base_table == t)
+            .map(|o| o.id)
+            .collect();
+        self.drop_uses([t], &occs);
     }
 
     /// Rewrites what FileMaker derives from the relationships: each
@@ -2157,7 +2127,7 @@ impl Editor {
     /// relationship) and the route table `[3].[17].[1].[8].[TO]` (every
     /// reachable occurrence → the first relationship on the way). The
     /// field-use nodes `[3].[17].[1].[14]` are not touched here: each
-    /// relationship adds and removes its own ([`Self::add_uses`]).
+    /// relationship edit drops its tables' nodes ([`Self::drop_uses`]).
     fn rebuild_graph(&mut self) {
         let rels = self.relationships();
         let tos: Vec<u32> = self.names().occurrences.iter().map(|o| o.id).collect();
@@ -2470,6 +2440,7 @@ impl Editor {
             (self.header, self.entries, self.data) = before;
             return Err(e);
         }
+        self.drop_uses([t], &[]);
         Ok(f)
     }
 
@@ -2494,10 +2465,21 @@ impl Editor {
         {
             return Err(EditError::Exists(spec.name.clone()));
         }
+        // SCH-04 §2.9: only a name or comment change keeps the table's
+        // dependency index (it holds ids only); anything else drops it.
+        let keep = self.field_spec(t, f).is_ok_and(|o| {
+            FieldSpec {
+                name: spec.name.clone(),
+                comment: spec.comment.clone(),
+                ..o
+            } == *spec
+        });
         let before = (self.header.clone(), self.entries.clone(), self.data.clone());
         let r = self.change_field(t, f, &old, spec);
         if r.is_err() {
             (self.header, self.entries, self.data) = before;
+        } else if !keep {
+            self.drop_table_uses(t);
         }
         r
     }
@@ -2582,18 +2564,8 @@ impl Editor {
                     && entry_kv(e).is_some_and(|(k, _)| k == f))
             });
         }
-        // Its field-use nodes only: `0E/T/F` and the marks `0E/T/00/F/…`
-        // (SCH-04 §2.2); the other fields' uses stay.
-        self.remove_tree(&sp(&[3, 17, 1, 14, t, f]));
-        let marks = sp(&[3, 17, 1, 14, t, 0]);
-        self.remove_tree(&[marks.clone(), vec![path_elem(f)]].concat());
-        if !self
-            .entries
-            .iter()
-            .any(|e| e.path.starts_with(&marks) && (e.path.len() > marks.len() || e.item != [0x80]))
-        {
-            self.remove_tree(&marks);
-        }
+        // SCH-04 §2.9: the table's dependency index, and those reading it.
+        self.drop_table_uses(t);
         Ok(())
     }
 
@@ -2979,9 +2951,8 @@ impl Editor {
                 self.entries.push(kv(ip, 17, vec![0; 16]));
             }
         }
-        // The field-use nodes `[3].[17].[1].[14]` are left as they are: a
-        // definition change only touches the definition and `0E/FFF0`
-        // (SCH-02 §2.9), not the uses (SCH-04 §2.2, §2.8).
+        // The field-use nodes `[3].[17].[1].[14]` are the callers' (SCH-04
+        // §2.9): dropped by `add_field`, `set_field` when it matters.
         // SCH-03: the option words, the side keys `0C` / `0D` / `21` / `22`,
         // the `FF00` / `FF01` / `FF02` lists and the entry's metadata.
         let normal = spec.field_type == FieldType::Normal;
@@ -3194,6 +3165,7 @@ impl Editor {
             return Err(e);
         }
         self.bump(sp(&[16, 5, id]));
+        self.drop_all_uses();
         Ok(())
     }
 
@@ -3206,6 +3178,7 @@ impl Editor {
         self.remove_tree(&sp(&[16, 5, id]));
         self.remove_tree(&sp(&[16, 1, 7, id]));
         self.cat_remove(&Self::custom_functions_cat(), id);
+        self.drop_all_uses();
         Ok(())
     }
 }

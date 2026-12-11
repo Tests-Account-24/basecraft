@@ -385,6 +385,7 @@ pub fn delete_occurrence(
     if !c.entries.contains_key(&id) {
         return Err(GraphError::NoOccurrence(id));
     }
+    crate::relations::drop_uses(&mut m, &[id]);
     let rels = crate::relations::rels_of(&m);
     for r in rels
         .rels

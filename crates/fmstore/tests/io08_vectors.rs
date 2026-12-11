@@ -23,9 +23,9 @@ use fmstore::layouts::{
 use fmstore::scripts::{
     Calc, FieldRef, ScriptDef, comment, create_script, read_scripts, set_variable,
 };
-use fmstore::tables::{Author, TABLES, create_table, id_value, read_catalog};
+use fmstore::tables::{Author, TABLES, create_table, id_value, key_number, read_catalog};
 use fmstore::themes::{save_style_to_theme, set_local_bold};
-use fmstore::tree::{ItemKey, build_items};
+use fmstore::tree::{ItemKey, build_items, scan_items};
 use fmstore::update::Layout;
 use fmstore::valuelists::{CUSTOM, VlDef, create_value_list, read_value_lists};
 use fmstore::xmlimport::{Element, parse};
@@ -465,6 +465,45 @@ fn io08_vectors() {
                 .and_then(|d| d.kind())
                 == Some(FieldKind::Calculation),
         || format!("{p:?}"),
+    );
+    // SCH-04 v1.7 §2.9: pasted fields drop the table's field-use node
+    // (FileMaker rebuilds it at open); another table's stays.
+    let uses = |t: u32| -> Vec<Vec<u8>> {
+        vec![
+            vec![3],
+            vec![0x11],
+            vec![1],
+            vec![0x0E],
+            key_number(t).unwrap_or_default(),
+        ]
+    };
+    let seeded = {
+        let mut m: std::collections::BTreeMap<ItemKey, Vec<u8>> =
+            ok(scan_items(f)).into_iter().collect();
+        for t in [fx.table, 200] {
+            let k = [uses(t), vec![vec![0x7F]], vec![vec![5]]].concat();
+            for n in 1..k.len() {
+                m.entry(ItemKey::marker(k[..n].to_vec())).or_default();
+            }
+            m.insert(ItemKey::value(k), vec![0xAA]);
+        }
+        let items: Vec<_> = m.into_iter().collect();
+        ok(build_items(Header::new(0x1000), &items, Layout::default()))
+    };
+    let mut g = seeded.clone();
+    pasted(&mut g, &encode(Kind::Fields, &cf), Target::Table(fx.table));
+    let under = |f: &[u8], t: u32| {
+        ok(scan_items(f))
+            .iter()
+            .filter(|(k, _)| k.full.starts_with(&uses(t)))
+            .count()
+    };
+    t.check(
+        "RT-fields §2.9 node dropped",
+        under(&seeded, fx.table) > 0
+            && under(&g, fx.table) == 0
+            && under(&g, 200) == under(&seeded, 200),
+        String::new,
     );
     // Without a compiler: the formulas are listed as skipped.
     let mut g = f.clone();

@@ -15,13 +15,11 @@
 //!     (the §2.2 example), 🔸 beyond it not observed;
 //!   - `FB` in each occurrence: other occurrence → relationship; an
 //!     occurrence whose `FB` changes is touched (`FC…`);
-//!   - the use nodes `03/11/01/0E/<table>`: `<field>/00` = `03 21` +
-//!     the field, and the empty nodes `00/<field>/<occ>/<other>`, for each
-//!     match field and sort field (chosen: `×` criteria count too). Only
-//!     local occurrences whose base table exists get them. 🔸 Chosen: a
-//!     `00` value is removed with its last use; CAL-03's own use nodes are
-//!     not known here and are left alone, except entries of exactly these
-//!     two shapes.
+//! - The use nodes `03/11/01/0E/<table>` are not written (SCH-04 v1.7
+//!   §2.9): each change drops the nodes of its occurrences' tables and of
+//!   tables reading through them ([`drop_uses`]); FileMaker rebuilds them at
+//!   open. A deliberate change from the bytes §2.6 observed (the §2.2 use
+//!   marks), which only an exact full index could match.
 //! - Related records ([`related`], [`resolve`], [`cascade`]) are pure
 //!   functions over [`TableData`]; [`delete_record_cascade`] applies the
 //!   cascade to a file, chaining across relationships (V09) and through
@@ -47,9 +45,8 @@ use crate::record::{Record, record_of};
 use crate::records::{GLOBALS, delete_record, record_ids, record_path};
 use crate::stream::{FileError, FullKey, Key};
 use crate::tables::{
-    Author, COUNT, ENTRIES, FB, HEADER, Items, Meta, TABLES, TableError, commit, get, id_value,
-    items, join, key_number, marker, new_uid, parse_key_number, read_cat, read_meta, remove_under,
-    touch,
+    Author, COUNT, ENTRIES, FB, HEADER, Items, Meta, TableError, commit, get, id_value, items,
+    join, key_number, marker, new_uid, parse_key_number, read_cat, read_meta, remove_under, touch,
 };
 use crate::tree::{ItemKey, ItemKind};
 use crate::update::Layout;
@@ -78,7 +75,6 @@ const DEF: u8 = 0x02;
 const CRITERIA: u8 = 0x03;
 const LAST_ID: u8 = 0x00;
 const UID: u8 = 0xD8;
-const USE_TAG: [u8; 2] = [0x03, 0x21];
 
 /// A criterion's operator (§2.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -411,6 +407,7 @@ pub fn create_relationship(
     let e = write_def(&mut m, id, def)?;
     m.insert(ItemKey::value(join(&e, &[&[UID]])), new_uid());
     touch(&mut m, &e, who)?;
+    drop_uses(&mut m, &[def.occ1, def.occ2]);
     sync(&mut m, who)?;
     commit(file, &before, &m, layout)?;
     Ok(id)
@@ -433,6 +430,11 @@ pub fn update_relationship(
         return Err(GraphError::NoRelationship(id));
     }
     validate(&m, def, Some(id))?;
+    let mut occs = vec![def.occ1, def.occ2];
+    if let Some(r) = rels_of(&m).rels.get(&id) {
+        occs.extend([r.def.occ1, r.def.occ2]);
+    }
+    drop_uses(&mut m, &occs);
     let e = write_def(&mut m, id, def)?;
     touch(&mut m, &e, who)?;
     sync(&mut m, who)?;
@@ -440,9 +442,13 @@ pub fn update_relationship(
     Ok(())
 }
 
-/// Removes entry `id`, `04` − 1, `00` kept, header touched; no [`sync`].
+/// Removes entry `id`, `04` − 1, `00` kept, header touched, its tables'
+/// use nodes dropped ([`drop_uses`]); no [`sync`].
 pub(crate) fn remove_rel(m: &mut Items, id: u32, who: Author<'_>) -> Result<(), GraphError> {
     let c = rels_of(m);
+    if let Some(r) = c.rels.get(&id) {
+        drop_uses(m, &[r.def.occ1, r.def.occ2]);
+    }
     remove_under(m, &rel_entry(id).ok_or(TableError::NoId)?);
     let h = join(&rel_base(), &[&[HEADER]]);
     m.insert(
@@ -560,63 +566,55 @@ pub fn routes(rels: &RelCatalog) -> BTreeMap<u32, BTreeMap<u32, u32>> {
         .collect()
 }
 
-/// The field uses §2.2 implies: (table, field, through, toward), for local
-/// occurrences of existing tables.
-pub(crate) fn uses_of(m: &Items) -> BTreeSet<(u32, u32, u32, u32)> {
-    let occs = occs_of(m);
-    let tables = read_cat(m, &[vec![TABLES[0]], vec![TABLES[1]]]).entries;
-    let table = |o: u32| {
-        occs.get(&o)
-            .and_then(|o| o.def)
-            .filter(|d| d.source == 0 && tables.contains_key(&d.table))
-            .map(|d| d.table)
-    };
-    let mut out = BTreeSet::new();
-    for r in rels_of(m).rels.values() {
-        let d = &r.def;
-        let sides = [
-            (
-                d.occ1,
-                d.occ2,
-                d.criteria.iter().map(|c| c.field1).collect::<Vec<_>>(),
-                &d.sort1,
-            ),
-            (
-                d.occ2,
-                d.occ1,
-                d.criteria.iter().map(|c| c.field2).collect(),
-                &d.sort2,
-            ),
-        ];
-        for (o, other, fields, sort) in sides {
-            if let Some(t) = table(o) {
-                for f in fields.into_iter().chain(sort.iter().map(|s| s.field)) {
-                    out.insert((t, f, o, other));
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Removes the marker at `at` and its parents down to length `stop` while
-/// nothing else is under them.
-///
-/// ponytail: a full scan per level; a range query when the tree is large.
-fn prune(m: &mut Items, mut at: FullKey, stop: usize) {
-    while at.len() > stop {
-        if m.keys()
-            .any(|k| k.full.len() > at.len() && k.full.starts_with(&at))
+/// SCH-04 v1.7 §2.9: drops `03/11/01/0E/<T>` for the base table of each
+/// occurrence in `occs`, and for every table with a use through one of
+/// them (`0E/<X>/00/<occ>`). FileMaker rebuilds a missing node at open
+/// (U05, U06) but trusts one that is present (U08), so a node that may no
+/// longer be exact is dropped, never patched. Deliberately not the bytes
+/// FileMaker writes (§2.6 adds the §2.2 use marks), which this module
+/// cannot keep exact (ranks and lists).
+pub(crate) fn drop_uses(m: &mut Items, occs: &[u32]) {
+    let base = join(&occ_header(), &[&[USES]]);
+    let all = occs_of(m);
+    let mut drop: BTreeSet<Key> = occs
+        .iter()
+        .filter_map(|o| all.get(o)?.def)
+        .filter_map(|d| key_number(d.table))
+        .collect();
+    let via: Vec<Key> = occs.iter().filter_map(|&o| key_number(o)).collect();
+    for k in m.keys() {
+        let r = &k.full;
+        if r.len() > base.len() + 2
+            && r.starts_with(&base)
+            && r[base.len() + 1] == [0]
+            && via.contains(&r[base.len() + 2])
         {
-            return;
+            drop.insert(r[base.len()].clone());
         }
-        m.remove(&ItemKey::marker(at.clone()));
-        at.pop();
+    }
+    for t in drop {
+        remove_under(m, &join(&base, &[&t]));
     }
 }
 
-/// Makes the route table, every occurrence's `FB` and the `0E` use nodes
-/// agree with the relationships in `m` (module notes).
+/// [`drop_uses`] for table `table` (fields created, changed or deleted):
+/// its node, and those of tables reading it through one of its
+/// occurrences.
+pub(crate) fn drop_table_uses(m: &mut Items, table: u32) {
+    let occs: Vec<u32> = occs_of(m)
+        .values()
+        .filter(|o| o.def.is_some_and(|d| d.table == table))
+        .map(|o| o.id)
+        .collect();
+    drop_uses(m, &occs);
+    if let Some(t) = key_number(table) {
+        remove_under(m, &join(&occ_header(), &[&[USES], &t]));
+    }
+}
+
+/// Makes the route table and every occurrence's `FB` agree with the
+/// relationships in `m` (module notes). The `0E` use nodes are the
+/// callers' ([`drop_uses`]).
 pub fn sync(m: &mut Items, who: Author<'_>) -> Result<(), GraphError> {
     let rels = rels_of(m);
     let occs = occs_of(m);
@@ -664,62 +662,6 @@ pub fn sync(m: &mut Items, who: Author<'_>) -> Result<(), GraphError> {
         }
     }
 
-    // The `0E` use nodes.
-    let base = join(&h, &[&[USES]]);
-    let want = uses_of(m);
-    let fields_wanted: BTreeSet<(u32, u32)> = want.iter().map(|u| (u.0, u.1)).collect();
-    let mut have = BTreeSet::new();
-    let mut fields_have = BTreeSet::new();
-    for (k, v) in m.iter() {
-        let s = &k.full;
-        if !s.starts_with(&base) {
-            continue;
-        }
-        let r = &s[base.len()..];
-        let n = |i: usize| parse_key_number(&r[i]);
-        match (k.kind, r.len()) {
-            (ItemKind::Marker, 5) if r[1] == [0] => {
-                if let (Some(t), Some(f), Some(o), Some(x)) = (n(0), n(2), n(3), n(4)) {
-                    have.insert((t, f, o, x));
-                }
-            }
-            (ItemKind::Value, 3) if r[1] != [0] && r[2] == [0] && v.starts_with(&USE_TAG) => {
-                if let (Some(t), Some(f)) = (n(0), n(1)) {
-                    fields_have.insert((t, f));
-                }
-            }
-            _ => {}
-        }
-    }
-    for &(t, f, o, x) in have.difference(&want) {
-        let at = join(&base, &[&key(t)?, &[0], &key(f)?, &key(o)?, &key(x)?]);
-        m.remove(&ItemKey::marker(at.clone()));
-        prune(m, at, base.len() + 1);
-    }
-    for &(t, f) in fields_have.difference(&fields_wanted) {
-        let at = join(&base, &[&key(t)?, &key(f)?]);
-        m.remove(&ItemKey::value(join(&at, &[&[0]])));
-        prune(m, at, base.len() + 1);
-    }
-    for &(t, f) in fields_wanted.difference(&fields_have) {
-        let at = join(&base, &[&key(t)?, &key(f)?]);
-        marker(m, &base);
-        marker(m, &at[..at.len() - 1]);
-        marker(m, &at);
-        let v = [&USE_TAG[..], &lp(f).ok_or(TableError::NoId)?].concat();
-        m.insert(ItemKey::value(join(&at, &[&[0]])), v);
-    }
-    for &(t, f, o, x) in want.difference(&have) {
-        let segs = [key(t)?, vec![0], key(f)?, key(o)?, key(x)?];
-        for i in 1..=segs.len() {
-            let at: FullKey = base
-                .iter()
-                .cloned()
-                .chain(segs[..i].iter().cloned())
-                .collect();
-            marker(m, &at);
-        }
-    }
     Ok(())
 }
 
