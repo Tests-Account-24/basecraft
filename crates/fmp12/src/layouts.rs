@@ -201,11 +201,11 @@ pub mod slide {
 /// `FieldObj flags`; the templates' edit boxes have `0x1200E0`). Each was
 /// set in FileMaker's Inspector › Data and read back.
 pub mod field_flags {
-    /// LAY-02 v1.13 §2.11's bits.
+    /// LAY-02 v1.13 §2.11's bits, v1.15 §2.11.1's placeholder bits.
     pub use fmstore::layouts::{
-        FO_BROWSE_SELECT, FO_BROWSE_VIEW, FO_DEFAULT, FO_FIND_SELECT, FO_FIND_VIEW, FO_NEXT_ENTER,
-        FO_NEXT_RETURN, FO_NEXT_TAB, FO_NO_SPELL, FO_PLACEHOLDER_FIND, FO_SCROLL_BAR,
-        FO_SELECT_ALL,
+        FO_BROWSE_SELECT, FO_BROWSE_VIEW, FO_DEFAULT, FO_FIND_SELECT, FO_FIND_VIEW,
+        FO_HAS_PLACEHOLDER, FO_NEXT_ENTER, FO_NEXT_RETURN, FO_NEXT_TAB, FO_NO_SPELL,
+        FO_PLACEHOLDER_NO_FIND, FO_SCROLL_BAR, FO_SELECT_ALL,
     };
     /// Drop-down list: "Include arrow icon to show and hide list"; drop-down
     /// calendar: "Include icon to show and hide calendar" (FileMaker 26 drew
@@ -473,7 +473,8 @@ pub struct LayoutObject {
 impl LayoutObject {
     /// LAY-02 v1.13 §2.11 (X20): *Afficher la barre de défilement
     /// vertical*, bit [`field_flags::FO_SCROLL_BAR`], and the style number
-    /// 5.3 from 61 to 68 (back from 68 to 61 when cleared).
+    /// 5.3 from 61 to 68 (back from 68 to 61 when cleared); v1.15 §2.11.1
+    /// (X43): on an edit box only, other control styles keep theirs.
     pub fn set_scroll_bar(&mut self, on: bool) {
         use fmstore::layouts::{STYLE_FIELD, STYLE_FIELD_SCROLL};
         let bit = field_flags::FO_SCROLL_BAR;
@@ -487,19 +488,30 @@ impl LayoutObject {
         } else {
             (STYLE_FIELD_SCROLL, STYLE_FIELD)
         };
-        if u64::from(crate::theme::ObjectStyle::parse(&self.style_raw).object_type) == from {
+        if self.display == 0
+            && u64::from(crate::theme::ObjectStyle::parse(&self.style_raw).object_type) == from
+        {
             self.style_raw = crate::theme::with_object_type(&self.style_raw, to as u32);
         }
     }
 
-    /// §2.11 (X29): the placeholder text; *Afficher l'espace réservé en
-    /// mode recherche* ([`field_flags::FO_PLACEHOLDER_FIND`]) comes on
-    /// when a field without one gets one.
+    /// §2.11 (X29), v1.15 §2.11.1: the placeholder text, with bit
+    /// [`field_flags::FO_HAS_PLACEHOLDER`]; a new one is shown in Find mode,
+    /// a changed one keeps its choice; cleared, both bits go.
     pub fn set_placeholder(&mut self, calc: Option<Vec<u8>>) {
-        if self.placeholder.is_none() && calc.is_some() {
-            self.field_flags |= field_flags::FO_PLACEHOLDER_FIND;
-        }
+        let find = match (&self.placeholder, &calc) {
+            (_, None) => None,
+            (None, Some(_)) => Some(true),
+            (Some(_), Some(_)) => Some(self.placeholder_in_find()),
+        };
+        self.field_flags = fmstore::layouts::with_placeholder(self.field_flags, find);
         self.placeholder = calc;
+    }
+
+    /// v1.15 §2.11.1: the placeholder is drawn in Find mode (it has one,
+    /// without [`field_flags::FO_PLACEHOLDER_NO_FIND`]).
+    pub fn placeholder_in_find(&self) -> bool {
+        self.placeholder.is_some() && self.field_flags & field_flags::FO_PLACEHOLDER_NO_FIND == 0
     }
 }
 

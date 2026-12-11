@@ -314,8 +314,12 @@ pub const FO_SCROLL_BAR: u64 = 0x100;
 pub const FO_NO_SPELL: u64 = 0x2000;
 /// Set when *Inclure la rubrique dans la recherche rapide* is off.
 pub const FO_NO_QUICK_FIND: u64 = 0x8000;
-/// *Afficher l'espace réservé en mode recherche*.
-pub const FO_PLACEHOLDER_FIND: u64 = 0x2_0000;
+/// v1.15 §2.11.1 (correction of v1.13): the field object has a
+/// placeholder (any `<PlaceholderText>`).
+pub const FO_HAS_PLACEHOLDER: u64 = 0x2_0000;
+/// v1.15 §2.11.1: the placeholder is not shown in Find mode (XML
+/// `findMode="False"`).
+pub const FO_PLACEHOLDER_NO_FIND: u64 = 0x1_0000;
 /// *Sélectionnable uniquement*, in Browse and in Find mode.
 pub const FO_BROWSE_SELECT: u64 = 0x100_0000;
 pub const FO_FIND_SELECT: u64 = 0x200_0000;
@@ -323,6 +327,30 @@ pub const FO_DEFAULT: u64 = FO_NEXT_TAB;
 /// §2.11: 5.3 of a field without and with the vertical scroll bar.
 pub const STYLE_FIELD: u64 = 61;
 pub const STYLE_FIELD_SCROLL: u64 = 68;
+
+/// v1.15 §2.11.1: `flags` with the two placeholder bits as the
+/// `<PlaceholderText>` element gives them, whatever they were: none
+/// (`None`), shown in Find mode (`Some(true)`), not shown (`Some(false)`).
+pub fn with_placeholder(flags: u64, find: Option<bool>) -> u64 {
+    let bits = match find {
+        None => 0,
+        Some(true) => FO_HAS_PLACEHOLDER,
+        Some(false) => FO_HAS_PLACEHOLDER | FO_PLACEHOLDER_NO_FIND,
+    };
+    flags & !(FO_HAS_PLACEHOLDER | FO_PLACEHOLDER_NO_FIND) | bits
+}
+
+/// v1.15 §2.11.1 (X43): 5.3 of a field with control style `display`;
+/// only the edit box takes [`STYLE_FIELD_SCROLL`] with [`FO_SCROLL_BAR`].
+pub fn field_style(display: u64, flags: u64) -> u64 {
+    match display {
+        DISPLAY_POPUP => 63,
+        DISPLAY_CHECKBOX => 64,
+        DISPLAY_RADIO => 65,
+        DISPLAY_EDIT if flags & FO_SCROLL_BAR != 0 => STYLE_FIELD_SCROLL,
+        _ => STYLE_FIELD,
+    }
+}
 
 /// §2.11 *Comportement d'entrée de rubrique*, per mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1847,7 +1875,8 @@ fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
     let field = r.block(8).and_then(|f| {
         let rf = f.block(2)?;
         Some(FieldObject {
-            flags: f.int(1),
+            // v1.15 §2.11.1: absent, 8.1, 8.4, 8.7 read as 32, 0, 1.
+            flags: f.int(1).or(Some(FO_DEFAULT)),
             field: FieldRef {
                 occurrence: u32::try_from(rf.int(1)?).ok()?,
                 field: u32::try_from(rf.int(2)?).ok()?,
@@ -1856,8 +1885,8 @@ fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
             repetitions: f.int(3),
             display: f.int(5),
             value_list: f.int(6).and_then(|v| u32::try_from(v).ok()),
-            input_method: f.int(4),
-            keyboard: f.int(7),
+            input_method: f.int(4).or(Some(0)),
+            keyboard: f.int(7).or(Some(1)),
         })
     });
     let portal = r.block(15).and_then(|p| {
@@ -2835,13 +2864,7 @@ pub fn field_record(b: Bounds, field: FieldRef, display: u64, value_list: Option
         f.0.push((6, Value::Int(u64::from(v))));
     }
     f.0.extend(ints(&[(7, 1), (8, 1)]).0);
-    let style = match display {
-        DISPLAY_POPUP => 63,
-        DISPLAY_CHECKBOX => 64,
-        DISPLAY_RADIO => 65,
-        _ => 61,
-    };
-    let mut r = common(OBJ_FIELD, b, style);
+    let mut r = common(OBJ_FIELD, b, field_style(display, 32));
     r.0.push((8, nested(&f)));
     r
 }

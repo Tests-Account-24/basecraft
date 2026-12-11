@@ -487,10 +487,11 @@ pub(crate) mod tests {
         assert_eq!(fields(&ds), 2 * before);
     }
 
-    /// LAY-02 v1.13 §2.11: a field's *Données* options copied as
-    /// `FieldObj` (`flags`, `inputMode`, `keyboardType`, `quickFind`) and
-    /// `PlaceholderText`, then pasted back: the same options, except Quick
-    /// Find (FND-07: a pasted field is searched).
+    /// LAY-02 v1.13 §2.11, v1.15 §2.11.1: a field's *Données* options
+    /// copied as `<Object>` › `Bounds`, `FieldObj` (seven attributes;
+    /// `Name`, `ExtendedAttributes`, `Styles`, `PlaceholderText`, `DDRInfo`),
+    /// then pasted back: the same options, except Quick Find (FND-07: a
+    /// pasted field is searched).
     #[test]
     fn layout_field_options() {
         use fmp12::layouts::field_flags as ff;
@@ -513,10 +514,31 @@ pub(crate) mod tests {
         let xml = snippet(None).unwrap();
         let flags = 32 | 0x100 | 0x2 | 0x8000 | 0x2_0000;
         let want = format!(
-            "<FieldObj flags=\"{flags}\" inputMode=\"131\" keyboardType=\"5\" quickFind=\"0\">"
+            "<FieldObj numOfReps=\"1\" flags=\"{flags}\" inputMode=\"131\" keyboardType=\"5\" displayType=\"0\" quickFind=\"0\" pictFormat=\"0\">"
         );
         assert!(xml.contains(&want), "{xml}");
         assert!(xml.contains("<PlaceholderText findMode=\"True\">"), "{xml}");
+        // The children, in order.
+        let at = |tag: &str| xml.find(tag).unwrap_or_else(|| panic!("{tag}: {xml}"));
+        let order = [
+            "<Bounds ",
+            "<FieldObj ",
+            "<Name>",
+            "<ExtendedAttributes",
+            "<Styles>",
+            "<FullCSS>",
+            "<ThemeName>",
+            "<PlaceholderText ",
+            "<![CDATA[\"ph\"]]>",
+            "<DDRInfo>",
+            "<Field name=",
+        ];
+        assert!(order.windows(2).all(|w| at(w[0]) < at(w[1])), "{xml}");
+        let obj = &xml[xml.find("<Object ").unwrap()..];
+        assert!(
+            !obj.contains("<UUID>") && !obj.contains("<LocalCSS"),
+            "{obj}"
+        );
         let before: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
         assert_eq!(paste_layout(&mut ds, d, &xml), 1);
         let n = ds
@@ -530,6 +552,106 @@ pub(crate) mod tests {
         assert_eq!(n.placeholder.as_deref(), Some(&ph[..]));
         let st = fmp12::theme::ObjectStyle::parse(&n.style_raw);
         assert_eq!(st.object_type, 68);
+    }
+
+    /// Object 100 copied, its `<FieldObj …>` start tag replaced by `tag`
+    /// and `ph` put before `<DDRInfo>`, pasted: the new object and its
+    /// copy.
+    fn pasted_field(tag: &str, ph: &str) -> (fmp12::layouts::LayoutObject, String) {
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        ds.select([100]);
+        copy_layout(&ds, d, None);
+        let xml = snippet(None).unwrap();
+        let a = xml.find("<FieldObj ").unwrap();
+        let b = a + xml[a..].find('>').unwrap() + 1;
+        let xml = format!("{}{tag}{}", &xml[..a], &xml[b..])
+            .replace("<DDRInfo>", &format!("{ph}<DDRInfo>"));
+        let before: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+        assert_eq!(paste_layout(&mut ds, d, &xml), 1, "{xml}");
+        let n = ds
+            .layout
+            .objects
+            .iter()
+            .find(|o| !before.contains(&o.id))
+            .unwrap()
+            .clone();
+        ds.select([n.id]);
+        copy_layout(&ds, d, None);
+        (n, snippet(None).unwrap())
+    }
+
+    /// LAY-02 v1.15 X40: 8.1, 8.4, 8.7 and the placeholder kept; copied
+    /// back identical.
+    #[test]
+    fn x40_paste_keeps_the_options() {
+        let _one = ONE.lock();
+        let tag = "<FieldObj numOfReps=\"1\" flags=\"131170\" inputMode=\"130\" keyboardType=\"5\" displayType=\"0\" quickFind=\"1\" pictFormat=\"0\">";
+        let ph = "<PlaceholderText findMode=\"True\"><Calculation><![CDATA[\"ph\"]]></Calculation></PlaceholderText>";
+        let (n, back) = pasted_field(tag, ph);
+        assert_eq!(
+            (n.field_flags, n.input_method, n.keyboard),
+            (131_170, Some(130), Some(5))
+        );
+        assert!(n.placeholder.is_some());
+        assert!(back.contains(tag), "{back}");
+        assert!(
+            back.contains("<PlaceholderText findMode=\"True\">")
+                && back.contains("<![CDATA[\"ph\"]]>"),
+            "{back}"
+        );
+    }
+
+    /// LAY-02 v1.15 X41: the placeholder bits follow `<PlaceholderText>`:
+    /// `flags="32"` with `findMode="False"` is 196640; a plain-text
+    /// calculation is copied back as CDATA.
+    #[test]
+    fn x41_placeholder_bits_follow_the_element() {
+        let _one = ONE.lock();
+        let tag = "<FieldObj flags=\"32\">";
+        let ph = "<PlaceholderText findMode=\"False\"><Calculation>\"p2\"</Calculation></PlaceholderText>";
+        let (n, back) = pasted_field(tag, ph);
+        assert_eq!(n.field_flags, 196_640);
+        assert!(!n.placeholder_in_find());
+        assert!(
+            back.contains("<PlaceholderText findMode=\"False\">")
+                && back.contains("<![CDATA[\"p2\"]]>"),
+            "{back}"
+        );
+        // Bits given without the element: dropped.
+        let (n, _) = pasted_field("<FieldObj flags=\"196640\">", "");
+        assert_eq!(n.field_flags, 32);
+    }
+
+    /// LAY-02 v1.15 X42: without `flags`, `inputMode`, `keyboardType`:
+    /// 32, 0, 1.
+    #[test]
+    fn x42_defaults_when_absent() {
+        let _one = ONE.lock();
+        let (n, back) = pasted_field("<FieldObj>", "");
+        assert_eq!(
+            (n.field_flags, n.input_method, n.keyboard),
+            (32, Some(0), Some(1))
+        );
+        assert!(back.contains(" flags=\"32\" inputMode=\"0\" keyboardType=\"1\" "));
+    }
+
+    /// LAY-02 v1.15 X43: `flags="288"` with each control style: 5.3 = 68
+    /// for the edit box only; the bit kept on all.
+    #[test]
+    fn x43_scroll_bar_style_by_control() {
+        let _one = ONE.lock();
+        for (display, want) in [(0, 68), (1, 61), (2, 63), (3, 64), (4, 65), (6, 61)] {
+            let tag = format!("<FieldObj flags=\"288\" displayType=\"{display}\">");
+            let (n, _) = pasted_field(&tag, "");
+            let st = fmp12::theme::ObjectStyle::parse(&n.style_raw);
+            assert_eq!(
+                (n.display, st.object_type, n.field_flags),
+                (display, want, 288),
+                "control style {display}"
+            );
+        }
     }
 
     /// LAY-04 v1.2 §2.6: a field's override blocks (a hover text colour,
