@@ -9,7 +9,7 @@
 //! layouts and scripts back to the `.fmp12`.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, StrokeKind, Vec2};
@@ -41,6 +41,8 @@ mod journey_tests;
 mod launch;
 #[cfg(test)]
 mod lay02_tests;
+#[cfg(test)]
+mod lay12_tests;
 mod layout_setup;
 mod layout_toolbar;
 mod look;
@@ -1328,6 +1330,17 @@ impl App {
             script::Mode::Preview => Mode::Preview,
             script::Mode::Browse => Mode::Browse,
         });
+        // A script run in Layout mode leaves it (LAY-12 N06: the report's
+        // script from the Scripts menu). ponytail: FileMaker would ask
+        // about unsaved layout changes; they are kept.
+        if let Some(mut ds) = self.designer.take() {
+            if ds.changed()
+                && let Some(d) = self.doc.as_mut()
+            {
+                ds.apply(d);
+            }
+            self.edits.layout = Some(ds.into_history());
+        }
         if mode == Mode::Find && window.mode == script::Mode::Find {
             // Requests built by the script show in the find form.
             self.requests = window
@@ -1340,6 +1353,20 @@ impl App {
             self.found.insert(t2, window.found);
             self.current.insert(t2, window.current);
             self.sorted.insert(t2, window.sorted);
+        }
+        // LAY-12 §2.4: the script's sort is the found set's (sub-summaries
+        // in List view and Preview).
+        if !window.sorted {
+            self.last_sort.clear();
+        } else if self
+            .last_sort
+            .iter()
+            .map(|k| k.0)
+            .ne(window.sort.iter().copied())
+        {
+            // ponytail: `window.sort` has no directions; the groups only
+            // need the fields.
+            self.last_sort = window.sort.iter().map(|f| (*f, Order::Ascending)).collect();
         }
         // FND-08: the script's Perform Finds join the recent finds (🔸
         // §5; fmstore's runtime records them too), on the layout now front.
@@ -2012,6 +2039,17 @@ impl App {
                         self.layout = i;
                         self.designer = Some(design::Designer::new(d, i));
                         self.dirty = true;
+                        // LAY-12: the Report assistant's script joins the
+                        // Scripts menu.
+                        if let (Some(e), Ok(list)) =
+                            (self.engine.as_mut(), fmp12::scripts::scripts(&d.file))
+                            && list.len() != e.scripts.len()
+                        {
+                            e.scripts = list;
+                            if !self.workspace.dirty {
+                                self.workspace.scripts = e.scripts.clone();
+                            }
+                        }
                     }
                     Err(e) => self.error = Some(e),
                 }
@@ -2110,11 +2148,35 @@ impl App {
             .iter()
             .find(|p| p.kind == 4)
             .map_or((0.0, 0.0), |p| (p.top, p.height));
-        let rows: Vec<Option<usize>> = match (view, mode) {
-            (View::List, Mode::Browse) => found.iter().map(|r| Some(*r)).collect(),
-            _ => vec![record],
+        let list = view == View::List && mode == Mode::Browse;
+        let rows: Vec<Option<usize>> = if list {
+            found.iter().map(|r| Some(*r)).collect()
+        } else {
+            vec![record]
         };
-        let extra = rows.len().saturating_sub(1) as f64 * bh;
+        // LAY-12 §2.4: List view's body rows and sub-summary bands, from
+        // `flow_top`; the flowed sub-summaries show only as bands.
+        let sort_fields: Vec<u32> = if self.sorted.get(&t) == Some(&true) {
+            self.last_sort.iter().map(|k| k.0).collect()
+        } else {
+            Vec::new()
+        };
+        let (flow_top, flowed, flow) = if list {
+            list_flow(&doc.db, &layout, &found, &sort_fields)
+        } else {
+            (btop, Vec::new(), Vec::new())
+        };
+        let part_h = |i: usize| layout.parts.get(i).map_or(0.0, |p| p.height);
+        let body_y: Vec<f64> = flow
+            .iter()
+            .filter(|e| layout.parts.get(e.0).is_some_and(|p| p.kind == 4))
+            .map(|e| e.2)
+            .collect();
+        let extra = if list {
+            flow.last().map_or(0.0, |e| e.2 + part_h(e.0) - (btop + bh))
+        } else {
+            0.0
+        };
         let height = layout
             .parts
             .iter()
@@ -2161,7 +2223,10 @@ impl App {
         }
         // Parts below the body move down by the extra list rows.
         let shift = |y: f64| if y >= btop + bh { y + extra } else { y };
-        for p in &layout.parts {
+        for (pi, p) in layout.parts.iter().enumerate() {
+            if flowed.contains(&pi) {
+                continue;
+            }
             if live {
                 let pl = look::resolve(
                     theme.as_ref(),
@@ -2169,7 +2234,7 @@ impl App {
                 );
                 if let Some(c) = pl.background {
                     let (top, bottom) = if p.kind == 4 {
-                        (p.top, p.top + p.height + extra)
+                        (p.top.min(flow_top), p.top + p.height + extra)
                     } else {
                         (shift(p.top), shift(p.top + p.height))
                     };
@@ -2197,13 +2262,26 @@ impl App {
                 Stroke::new(0.5, Color32::from_gray(210)),
             );
         }
+        // The sub-summary bands' backgrounds.
+        for &(pi, _, y) in flow.iter().filter(|e| flowed.contains(&e.0)) {
+            let p = &layout.parts[pi];
+            let pl = look::resolve(
+                theme.as_ref(),
+                &fmp12::theme::ObjectStyle::parse(&p.style_raw),
+            );
+            let r = Rect::from_min_size(
+                origin + Vec2::new(0.0, y as f32),
+                Vec2::new(layout.width as f32, p.height as f32),
+            );
+            painter.rect_filled(r, 0.0, pl.background.unwrap_or(bg));
+        }
         // List view: the current record's band highlighted, with
         // FileMaker's dark bar on its left; a click selects a record.
         let mut clicked_row = None;
-        if view == View::List && mode == Mode::Browse && bh > 0.0 {
+        if list && bh > 0.0 && !body_y.is_empty() {
             let band = |i: usize| {
                 Rect::from_min_size(
-                    origin + Vec2::new(0.0, (btop + i as f64 * bh) as f32),
+                    origin + Vec2::new(0.0, body_y[i.min(body_y.len() - 1)] as f32),
                     Vec2::new(layout.width as f32, bh as f32),
                 )
             };
@@ -2225,10 +2303,8 @@ impl App {
                 && let p = phone::to_global(ui).inverse() * g
                 && resp.rect.contains(p)
             {
-                let i = ((p.y - origin.y) as f64 - btop) / bh;
-                if i >= 0.0 && (i as usize) < rows.len() {
-                    clicked_row = Some(i as usize);
-                }
+                let y = (p.y - origin.y) as f64;
+                clicked_row = body_y.iter().position(|t| y >= *t && y < t + bh);
             }
         }
         // The active record: the one being edited or with a field entered.
@@ -2320,7 +2396,22 @@ impl App {
             }
             let ab = layout.absolute(o);
             let in_body = ab.top >= btop && ab.top < btop + bh;
-            let instances: Vec<(f64, Option<usize>)> = if in_body {
+            // In List view an object of the body or of a flowed
+            // sub-summary is drawn in each of its part's rows.
+            let in_flow = flowed.iter().copied().find(|&i| {
+                let p = &layout.parts[i];
+                ab.top >= p.top && ab.top < p.top + p.height
+            });
+            let instances: Vec<(f64, Option<usize>)> = if list && (in_body || in_flow.is_some()) {
+                let (part, top) = match in_flow {
+                    Some(i) => (i, layout.parts[i].top),
+                    None => (usize::MAX, btop),
+                };
+                flow.iter()
+                    .filter(|e| e.0 == part || part == usize::MAX && layout.parts[e.0].kind == 4)
+                    .map(|e| (e.2 - top, found.get(e.1).copied()))
+                    .collect()
+            } else if in_body {
                 rows.iter()
                     .enumerate()
                     .map(|(i, r)| (i as f64 * bh, *r))
@@ -2847,6 +2938,60 @@ impl App {
 /// A text object, its text passed through `f`: from LAY-08's display
 /// list, or with the app's own painting when it has style runs or
 /// paragraph alignments (not in the display list yet).
+/// LAY-12 §2.4: List view's flow. Leading sub-summaries placed above the
+/// body are drawn as bands: before each group of `found` (sorted by
+/// `sort`, fields of the layout's table), one band per sub-summary whose
+/// break field is a sort key, outer categories first; then the body once
+/// per record. Returns the flow's top, the flowed parts, and the entries
+/// (part index, found-set index, top).
+#[allow(clippy::type_complexity)]
+pub(crate) fn list_flow(
+    db: &Database,
+    layout: &fmp12::layouts::Layout,
+    found: &[usize],
+    sort: &[u32],
+) -> (f64, Vec<usize>, Vec<(usize, usize, f64)>) {
+    use fmp12::layouts::part;
+    let Some(body) = layout.parts.iter().position(|p| p.kind == part::BODY) else {
+        return (0.0, Vec::new(), Vec::new());
+    };
+    let (btop, bh) = (layout.parts[body].top, layout.parts[body].height);
+    let flowed: Vec<usize> = (0..layout.parts.len())
+        .filter(|&i| {
+            let p = &layout.parts[i];
+            p.kind == part::LEADING_SUB_SUMMARY && p.top < btop
+        })
+        .collect();
+    let top = flowed
+        .iter()
+        .map(|&i| layout.parts[i].top)
+        .fold(btop, f64::min);
+    let table = db
+        .table_of((layout.table_occurrence & 0xFFF) as u32)
+        .map_or(0, |t| t.id);
+    // Each shown sub-summary's group starts.
+    let starts: Vec<(usize, BTreeSet<usize>)> = flowed
+        .iter()
+        .filter_map(|&i| {
+            let f = layout.parts[i].break_field?.1;
+            let level = sort.iter().position(|s| *s == f)?;
+            let groups = engine::groups(db, table, found, &sort[..=level]);
+            Some((i, groups.into_iter().map(|g| g.start).collect()))
+        })
+        .collect();
+    let mut y = top;
+    let mut out = Vec::new();
+    for i in 0..found.len() {
+        for (p, _) in starts.iter().filter(|(_, s)| s.contains(&i)) {
+            out.push((*p, i, y));
+            y += layout.parts[*p].height;
+        }
+        out.push((body, i, y));
+        y += bh;
+    }
+    (top, flowed, out)
+}
+
 fn draw_text(
     painter: &egui::Painter,
     o: &fmp12::layouts::LayoutObject,

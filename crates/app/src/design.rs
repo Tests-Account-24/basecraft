@@ -29,6 +29,7 @@ mod fms_corpus;
 pub(crate) mod objects;
 pub(crate) mod panes;
 pub(crate) mod parts_ui;
+pub(crate) mod report;
 pub(crate) mod themes;
 
 const RULER: f32 = 18.0;
@@ -128,6 +129,11 @@ pub enum LayoutOp {
         name: String,
         to: u32,
         kind: NewKind,
+    },
+    /// LAY-12: the Report assistant's layout (and script).
+    Report {
+        name: String,
+        def: report::ReportDef,
     },
     Duplicate,
     Delete,
@@ -252,6 +258,10 @@ enum Dialog {
         /// The device picked (VIS-45): 0 computer, 1 touch device, 2
         /// printer (its kinds below).
         device: Option<u8>,
+        /// The layout type picked in the device's row (LAY-12 §2.1).
+        ty: Option<u8>,
+        /// The Report assistant, open in the dialog's window (§2.2).
+        report: Option<Box<report::Assistant>>,
     },
     DeleteLayout,
 }
@@ -1130,6 +1140,8 @@ impl Designer {
             to,
             kind: NewKind::Standard,
             device: None,
+            ty: None,
+            report: None,
         });
     }
 
@@ -3864,10 +3876,19 @@ impl Designer {
                 }
             }
             Some(Dialog::NewLayout {
+                report: Some(a), ..
+            }) => match a.show(ctx, doc, tr("New Layout/Report")) {
+                Some(true) => done = true,
+                Some(false) => close = true,
+                None => {}
+            },
+            Some(Dialog::NewLayout {
                 name,
                 to,
                 kind,
                 device,
+                ty,
+                report,
             }) => {
                 use crate::chrome::rgb;
                 use crate::wpf::{self, INK, at};
@@ -3953,17 +3974,57 @@ impl Designer {
                         device_picture(&p, r, i);
                         let w = wpf::width(ui, s);
                         let cx = (x + (153.0 - w) / 2.0).round();
-                        if resp.clicked() | wpf::text(ui, o, cx, y + 124.0, s, INK).clicked() {
+                        if (resp.clicked() | wpf::text(ui, o, cx, y + 124.0, s, INK).clicked())
+                            && *device != Some(i as u8)
+                        {
                             *device = Some(i as u8);
-                            if i < 2 {
-                                *kind = NewKind::Standard;
+                            *kind = NewKind::Standard;
+                            // LAY-12 §2.1: the computer's Form picked, the
+                            // printer's none (Continue greyed until one is).
+                            *ty = (i == 0).then_some(0);
+                        }
+                    }
+                    // LAY-12 §2.1: the device's four layout types under
+                    // the separator. 🔸 the vertical labels (LAY-11) and
+                    // the printer's report are greyed.
+                    let types: [(&str, bool); 4] = match *device {
+                        Some(0) => [
+                            (report::t("Form"), true),
+                            (report::t("List"), true),
+                            (report::t("Table"), true),
+                            (report::t("Report"), true),
+                        ],
+                        Some(2) => [
+                            (report::t("Labels"), true),
+                            (report::t("Vertical Labels"), false),
+                            (report::t("Envelopes"), true),
+                            (report::t("Report"), false),
+                        ],
+                        _ => [("", false); 4],
+                    };
+                    if matches!(*device, Some(0 | 2)) {
+                        for (i, (s, on)) in types.into_iter().enumerate() {
+                            let x = 24.0 + 152.0 * i as f32;
+                            let picked = *ty == Some(i as u8);
+                            if wpf::radio(ui, o, x, 292.0, s, picked, on) && !picked {
+                                *ty = Some(i as u8);
+                                let content = String::new();
+                                *kind = match (*device, i) {
+                                    (Some(2), 0) => NewKind::Labels {
+                                        format: Default::default(),
+                                        content,
+                                    },
+                                    (Some(2), 2) => NewKind::Envelopes { content },
+                                    _ => NewKind::Standard,
+                                };
                             }
                         }
                     }
-                    // A printer: the kinds of report (BaseCraft's own page).
-                    if *device == Some(2) {
+                    // A printer's labels or envelopes: their options
+                    // (BaseCraft's own page).
+                    if *device == Some(2) && !matches!(kind, NewKind::Standard) {
                         let mut child = ui.new_child(
-                            egui::UiBuilder::new().max_rect(at(o, [24.0, 292.0, 600.0, 140.0])),
+                            egui::UiBuilder::new().max_rect(at(o, [24.0, 316.0, 600.0, 118.0])),
                         );
                         new_kind(&mut child, kind, &fields_of(*to));
                     }
@@ -3989,9 +4050,33 @@ impl Designer {
                         p.rect_stroke(pg, 0.0, (1.0, rgb(0x838383)), StrokeKind::Inside);
                         wpf::region(ui, r, s);
                     }
+                    // Width and height in points: empty (🔸 their use).
+                    for (x, s, k) in [
+                        (110.0, report::t("Width:"), report::t("Width")),
+                        (240.0, report::t("Height:"), report::t("Height")),
+                    ] {
+                        wpf::text(ui, o, x, 459.0, s, INK);
+                        let w = wpf::width(ui, s);
+                        let r = at(o, [x + w + 6.0, 455.0, 50.0, 23.0]);
+                        wpf::text_box(ui, r, &mut String::new(), k, false);
+                    }
+                    wpf::text(ui, o, 380.0, 459.0, report::t("points"), INK);
+                    // The printer's Continue, greyed until a type is picked.
+                    let printer = *device == Some(2);
+                    let finish = if printer {
+                        report::t("Continue")
+                    } else {
+                        tr("Finish")
+                    };
+                    let ok = !name.trim().is_empty() && (!printer || ty.is_some());
                     let r = at(o, [438.0, 455.0, 96.0, 23.0]);
-                    if wpf::button(ui, r, tr("Finish"), !name.trim().is_empty(), true).clicked() {
-                        done = true;
+                    if wpf::button(ui, r, finish, ok, true).clicked() {
+                        if *device == Some(0) && *ty == Some(3) {
+                            // Report: the assistant, in this window.
+                            *report = Some(Box::new(report::Assistant::new(name.trim(), *to)));
+                        } else {
+                            done = true;
+                        }
                     }
                     let r = at(o, [545.0, 455.0, 97.0, 23.0]);
                     if wpf::button(ui, r, tr("Cancel"), true, false).clicked() {
@@ -4134,11 +4219,18 @@ impl Designer {
                     (flags, alt_row, active_row),
                 );
             }
-            Dialog::NewLayout { name, to, kind, .. } => {
+            Dialog::NewLayout {
+                name,
+                to,
+                kind,
+                report,
+                ..
+            } => {
                 let name = name.trim().to_string();
-                self.pending = Some(Then::Op(match kind {
-                    NewKind::Standard => LayoutOp::New { name, to },
-                    kind => LayoutOp::Wizard { name, to, kind },
+                self.pending = Some(Then::Op(match (kind, report) {
+                    (_, Some(a)) => LayoutOp::Report { name, def: a.def() },
+                    (NewKind::Standard, None) => LayoutOp::New { name, to },
+                    (kind, None) => LayoutOp::Wizard { name, to, kind },
                 }));
             }
             Dialog::DeleteLayout => self.pending = Some(Then::Op(LayoutOp::Delete)),
@@ -4706,8 +4798,6 @@ fn paint_object(
     }
 }
 
-/// New Layout/Report's kind (LAY-11 §2.1): a form, *Etiquettes* (J8159
-/// or *Autre*) or *Enveloppes*, with the merge text the wizard places.
 /// A device's picture (VIS-45) in its button `r`: BaseCraft's own simple
 /// drawing of a screen (0), a tablet and a phone (1) or a printer (2).
 fn device_picture(p: &egui::Painter, r: Rect, i: usize) {
@@ -4733,30 +4823,11 @@ fn device_picture(p: &egui::Painter, r: Rect, i: usize) {
     }
 }
 
+/// New Layout/Report's label or envelope options (LAY-11 §2.1):
+/// *Etiquettes* (J8159 or *Autre*) or *Enveloppes*, with the merge text
+/// the wizard places; the type is picked in the device's row (LAY-12).
 fn new_kind(ui: &mut egui::Ui, kind: &mut NewKind, fields: &[(u32, String)]) {
     use fmstore::labels::LabelFormat;
-    ui.horizontal(|ui| {
-        let content = match kind {
-            NewKind::Labels { content, .. } | NewKind::Envelopes { content } => content.clone(),
-            NewKind::Standard => String::new(),
-        };
-        let std = matches!(kind, NewKind::Standard);
-        let lab = matches!(kind, NewKind::Labels { .. });
-        let env = matches!(kind, NewKind::Envelopes { .. });
-        if ui.radio(std, tr("Form")).clicked() {
-            *kind = NewKind::Standard;
-        }
-        let to_lab = ui.radio(lab, tr("Labels")).clicked() && !lab;
-        let to_env = ui.radio(env, tr("Envelopes")).clicked() && !env;
-        if to_lab {
-            *kind = NewKind::Labels {
-                format: LabelFormat::default(),
-                content,
-            };
-        } else if to_env {
-            *kind = NewKind::Envelopes { content };
-        }
-    });
     let content = match kind {
         NewKind::Standard => return,
         NewKind::Labels { format, content } => {
@@ -4900,6 +4971,15 @@ pub fn run_layout_op(d: &mut Doc, current: usize, op: &LayoutOp) -> Result<usize
             .map_err(|x| format!("{x:?}"))?;
             d.db.reload_schema(&mut d.file, b).map_err(|x| e(&x))?;
             Some(made.id)
+        }
+        LayoutOp::Report { name: n, def } => {
+            let n = name(n, d);
+            let id =
+                d.db.edit_schema(&mut d.file, |ed| ed.new_layout(def.to, &n))
+                    .map_err(|x| e(&x))?;
+            themes::theme_new_layout(d, id)?;
+            report::create(d, id, def)?;
+            Some(id)
         }
         LayoutOp::Duplicate => {
             let n = name(&format!("{} {}", cur.name, tr("Copy")), d);

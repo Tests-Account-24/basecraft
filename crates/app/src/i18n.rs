@@ -758,6 +758,7 @@ mod tests {
             (_, "parts_ui") => crate::design::parts_ui::t,
             (_, "controls_ui") => crate::design::controls_ui::t,
             (_, "panes") => crate::design::panes::t,
+            (_, "report") => crate::design::report::t,
             (_, "layout_toolbar") => crate::layout_toolbar::t,
             _ => panic!("no translator for {m}::{name} in {file}"),
         }
