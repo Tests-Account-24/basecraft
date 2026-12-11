@@ -1035,6 +1035,10 @@ pub struct Engine {
     /// SCH-08 v1.1 §2.4: the file's default set, used by layouts with
     /// set 0 (`fmstore::menus::read_default_set`).
     pub default_menu_set: u32,
+    /// SCH-08 v1.4 §2.7: the set Install Menu Set gave, over the
+    /// layout's until the file closes. ponytail: one per file, not per
+    /// window; per window if a file's windows need different sets.
+    pub installed_menu_set: Option<u32>,
 }
 
 /// Install OnTimer Script.
@@ -1257,6 +1261,7 @@ impl Engine {
             host_new: None,
             menu_sets: BTreeMap::new(),
             default_menu_set: fmstore::menus::STANDARD_SET,
+            installed_menu_set: None,
         }
     }
 
@@ -1819,11 +1824,13 @@ impl Engine {
         flags.insert("windowname", Value::text(&w.name));
         // SCH-08 §2.2 (CAL-32): the layout's menu set, empty for the
         // standard set; set 0 is the file's default (v1.1 §2.4).
-        let set = layout.and_then(|l| {
-            let s =
-                fmstore::menus::layout_set(u32::try_from(l.menu_set).ok()?, self.default_menu_set);
-            self.menu_sets.get(&s)
-        });
+        let set = self
+            .installed_menu_set
+            .or_else(|| {
+                let s = u32::try_from(layout?.menu_set).ok()?;
+                Some(fmstore::menus::layout_set(s, self.default_menu_set))
+            })
+            .and_then(|s| self.menu_sets.get(&s));
         flags.insert(
             "custommenusetname",
             Value::text(set.map_or("", String::as_str)),

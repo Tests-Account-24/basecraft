@@ -5,7 +5,6 @@
 # selection	menu path	reason
 *	File > Favorites > Add Current File to Favorites	fixture: the test file was never saved, so it has no path to add
 *	File > Manage > Containers...	BaseCraft lacks it: no Manage Containers dialog
-*	File > Manage > Custom Menus...	BaseCraft lacks it: no custom menus
 *	File > Manage > Themes...	BaseCraft lacks it: no Manage Themes dialog
 *	File > Sharing > Upload to Host...	BaseCraft lacks it: no sharing or hosting
 *	File > Sharing > Share with Other Users...	BaseCraft lacks it: no sharing or hosting
@@ -138,7 +137,6 @@ portal	Arrange > Rotate	state: FileMaker greys Rotation for a portal, tab contro
 *	Arrange > Resize To > Largest Height	state: one object selected (needs two)
 *	Arrange > Resize To > Largest Width and Height	state: one object selected (needs two)
 *	Tools > Custom Menus > [Standard Menus]	BaseCraft lacks it: no custom menus
-*	Tools > Custom Menus > Manage Custom Menus...	BaseCraft lacks it: no custom menus
 *	Tools > Database Design Report...	BaseCraft lacks it: no Database Design Report
 *	Tools > Add-ons...	BaseCraft lacks it: no Add-ons dialog in Layout mode
 *	Window > New Window	BaseCraft lacks it: no new window from Layout mode

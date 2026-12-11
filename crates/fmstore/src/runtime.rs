@@ -1863,8 +1863,16 @@ impl Runtime {
                 };
                 r.code
             }
+            // SCH-08 v1.4 §2.7: `Get ( CustomMenuSetName )` becomes the
+            // set's name (empty for the standard set or no set).
             scripts::INSTALL_MENU_SET => {
-                self.front().chrome.menu_set.clear();
+                let name = match step.reference {
+                    Some(ObjRef::Object(set)) => {
+                        crate::menus::custom_menu_set_name(&self.file, set).unwrap_or_default()
+                    }
+                    _ => String::new(),
+                };
+                self.front().chrome.menu_set = name;
                 0
             }
             FREEZE_WINDOW | REFRESH_WINDOW | ARRANGE_ALL_WINDOWS | SCROLL_WINDOW

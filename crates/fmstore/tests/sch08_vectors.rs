@@ -12,7 +12,8 @@ use fmstore::layouts::{NewKind, create_layout, read_layouts, set_layout_menu_set
 use fmstore::menus::{
     COPY, FIRST_MENU, NewItem, NewMenu, OPTIONS_OBSERVED, add_menu_item, calc_one, command_info,
     constant_value, create_menu, create_menu_set, custom_menu_set_name, layout_set, menu_bar,
-    name_key, read_default_set, read_menu_sets, read_menus, remove_menu_item, write_default_set,
+    name_key, opt, read_default_set, read_menu_sets, read_menus, remove_menu_item,
+    write_default_set,
 };
 use fmstore::scripts::Calc;
 use fmstore::tables::{Author, create_table};
@@ -262,7 +263,7 @@ fn sch08_vectors() {
     );
 
     // M01 / M02: the bar.
-    let bar = menu_bar(&menus, s, true, &constant_value);
+    let bar = menu_bar(&menus, s, opt::BROWSE, true, &constant_value);
     let titles: Vec<&str> = bar.iter().map(|b| b.title.as_str()).collect();
     t.check("M01", titles == ["Mon menu", "Outils", "Fenêtre"], || {
         format!("{titles:?}")
@@ -279,7 +280,7 @@ fn sch08_vectors() {
         ("Quitter".to_string(), false, Some("Ctrl+Q")),
     ];
     t.check("M02", items == want2, || format!("{items:?}"));
-    let no_tools = menu_bar(&menus, s, false, &constant_value);
+    let no_tools = menu_bar(&menus, s, opt::BROWSE, false, &constant_value);
     t.check("no Outils without full access", no_tools.len() == 2, || {
         format!("{no_tools:?}")
     });
@@ -379,4 +380,223 @@ fn sch08_vectors() {
     );
 
     t.report("SCH-08 v1.1");
+}
+
+/// SCH-08 v1.4 §2.5–§2.7, CM10–CM14: menus started from a standard menu,
+/// the bits of key `02`, the step *Installer jeu de menus*.
+#[test]
+fn sch08_v14_vectors() {
+    use fmstore::menus::{
+        FROM_STANDARD, InstallMenuSet, NewMenu, create_menu_from_standard, encode_options,
+        update_menu,
+    };
+    let mut t = Tally::default();
+    let lay = Layout::default();
+    let mut f = ok(build_items(Header::new(0x1000), &[], lay));
+    ok(create_table(&mut f, "P", WHO, lay));
+    let v = |f: &[u8], id: u8, k: u8| value(f, &[&[0x41], &[0x05], &[id], &[k]]).map(|v| hex(&v));
+
+    // CM10: from *Edition*, *Recherche* off, *Ignorer le titre* "&Edition".
+    let ed = ok(create_menu_from_standard(&mut f, 3, WHO, lay));
+    let m = ok(read_menus(&f)).remove(&ed).unwrap_or_default();
+    t.check(
+        "§2.5 new copy: name, default title, every mode",
+        m.name == "Edition Copie"
+            && m.title.is_none()
+            && v(&f, 0x19, 0x02).as_deref() == Some("0000000300000038"),
+        || format!("{m:?}"),
+    );
+    let new = NewMenu {
+        name: "Edition Copie",
+        comment: "",
+        title: Some(text("&Edition")),
+        options: encode_options(3, opt::TITLE | opt::BROWSE | opt::PREVIEW),
+    };
+    ok(update_menu(&mut f, ed, &new, WHO, lay));
+    let name = value(&f, &[&[0x41], &[0x05], &[0x19], &[0x10]]);
+    let want_name = Some(fmstore::text::encode_text("Edition Copie"));
+    t.check(
+        "CM10 10 = Edition Copie",
+        ed == 25 && name == want_name,
+        || format!("{name:?}"),
+    );
+    t.check(
+        "CM10 02",
+        v(&f, 0x19, 0x02).as_deref() == Some("0000000300000029"),
+        || format!("{:?}", v(&f, 0x19, 0x02)),
+    );
+    let title = value(&f, &[&[0x41], &[0x05], &[0x19], &[0x01], &[0x05]]);
+    t.check(
+        "CM10 01 = \"&Edition\"",
+        title == Some(text("&Edition").source),
+        || format!("{title:?}"),
+    );
+    let table = value(&f, &[&[0x41], &[0x05], &[0x19], &[0x07]]).unwrap_or_default();
+    let items: Vec<&[u8]> = table.get(2..).unwrap_or_default().chunks(37).collect();
+    t.check(
+        "CM10 07: 16 items, byte 3 = 70, Copier E122",
+        table.get(..2) == Some(&[0, 16][..])
+            && items.len() == 16
+            && items.iter().all(|i| i[3] == FROM_STANDARD)
+            && hex(&items[4][4..8]) == "0000E122"
+            && items[2][0] == 0x80,
+        || hex(&table),
+    );
+    let menus = ok(read_menus(&f));
+    let m = &menus[&ed];
+    t.check(
+        "§2.6 read back: base 3, no Recherche",
+        m.base() == 3 && m.in_mode(opt::BROWSE) && !m.in_mode(opt::FIND) && m.in_mode(opt::PREVIEW),
+        || format!("{:?}", m.options),
+    );
+
+    // CM11: empty menus, one setting changed at a time.
+    let empty = opt::TITLE | opt::STARTED_EMPTY | opt::MODES;
+    for (n, (name, bits, low)) in [
+        ("mA", empty, "3F"),
+        ("mB", empty & !opt::BROWSE, "37"),
+        ("mF", empty & !opt::FIND, "2F"),
+        ("mP", empty & !opt::PREVIEW, "1F"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = ok(create_menu(
+            &mut f,
+            &NewMenu {
+                name,
+                comment: "",
+                title: Some(text("Sans titre")),
+                options: encode_options(0, bits),
+            },
+            WHO,
+            lay,
+        ));
+        let got = v(&f, id as u8, 0x02);
+        t.check(
+            &format!("CM11 {name}"),
+            id == 26 + n as u32 && got.as_deref() == Some(&format!("00000000000000{low}")[..]),
+            || format!("{got:?}"),
+        );
+    }
+
+    // CM12: from *Affichage*, default title.
+    let ms = ok(create_menu_from_standard(&mut f, 4, WHO, lay));
+    let m = ok(read_menus(&f)).remove(&ms).unwrap_or_default();
+    t.check(
+        "CM12",
+        ms == 0x1E
+            && v(&f, 0x1E, 0x02).as_deref() == Some("0000000400000038")
+            && m.items.len() == 20,
+        || format!("{ms} {:?} {}", v(&f, 0x1E, 0x02), m.items.len()),
+    );
+    let mt = ok(create_menu(
+        &mut f,
+        &NewMenu {
+            name: "mT",
+            comment: "",
+            title: Some(text("TT")),
+            options: encode_options(0, empty),
+        },
+        WHO,
+        lay,
+    ));
+    t.check(
+        "CM11 mT",
+        v(&f, mt as u8, 0x02).as_deref() == Some("000000000000003F"),
+        String::new,
+    );
+
+    // CM13: set MSx = [mS]; its bar.
+    let msx = ok(create_menu_set(&mut f, "MSx", "", &[ms], WHO, lay));
+    let sv = |k: u8| value(&f, &[&[0x40], &[0x05], &[0x02], &[k]]).map(|v| hex(&v));
+    t.check(
+        "CM13 40/05/02",
+        msx == 2 && sv(0x10).is_some() && sv(0x07).as_deref() == Some("000102011E"),
+        || format!("{:?}", sv(0x07)),
+    );
+    let menus = ok(read_menus(&f));
+    let sets = ok(read_menu_sets(&f));
+    let bar = menu_bar(&menus, &sets[&msx], opt::BROWSE, true, &constant_value);
+    let titles: Vec<&str> = bar.iter().map(|b| b.title.as_str()).collect();
+    t.check(
+        "CM13 bar Affichage | Outils",
+        titles == ["Affichage", "Outils"],
+        || format!("{titles:?}"),
+    );
+    let first: Vec<(String, Option<&str>, bool)> = bar[0]
+        .items
+        .iter()
+        .take(6)
+        .map(|i| (i.name.clone(), i.shortcut, i.submenu))
+        .collect();
+    t.check(
+        "§2.5 the standard items and shortcuts",
+        first
+            == [
+                ("Mode Utilisation".into(), Some("Ctrl+B"), false),
+                ("Mode Recherche".into(), Some("Ctrl+F"), false),
+                ("Mode Modèle".into(), Some("Ctrl+L"), false),
+                ("Mode Prévisualisation".into(), Some("Ctrl+U"), false),
+                (String::new(), None, false),
+                ("Activer le modèle".into(), None, true),
+            ],
+        || format!("{first:?}"),
+    );
+    // §2.6 applied: a menu without *Recherche* is not in Find mode's bar.
+    let both = ok(create_menu_set(&mut f, "S2", "", &[ed, ms], WHO, lay));
+    let menus = ok(read_menus(&f));
+    let sets = ok(read_menu_sets(&f));
+    let count = |mode| menu_bar(&menus, &sets[&both], mode, false, &constant_value).len();
+    t.check(
+        "§2.6 modes",
+        count(opt::BROWSE) == 2 && count(opt::FIND) == 1 && count(opt::PREVIEW) == 2,
+        || format!("{} {}", count(opt::BROWSE), count(opt::FIND)),
+    );
+    let ed_bar = menu_bar(&menus, &sets[&both], opt::BROWSE, false, &constant_value);
+    let copy = ed_bar[0]
+        .items
+        .get(4)
+        .map(|i| (i.name.as_str(), i.shortcut));
+    t.check(
+        "§2.5 Edition copy: title Edition (& marks the access key), Copier Ctrl+C",
+        ed_bar[0].title == "Edition" && copy == Some(("Copier", Some("Ctrl+C"))),
+        || format!("{:?}", ed_bar[0]),
+    );
+
+    // §2.7 / CM13 / CM14: the step's XML and storage round trip.
+    let xml = "<fmxmlsnippet type=\"FMObjectList\"><Step enable=\"True\" id=\"142\" \
+               name=\"Installer jeu de menus\"><UseAsFileDefault state=\"True\"/>\
+               <DisableStepCollapsed state=\"False\"/><CustomMenuSet id=\"2\" name=\"MSx\"/>\
+               </Step></fmxmlsnippet>";
+    let s = InstallMenuSet::from_xml(xml).unwrap_or_default();
+    t.check(
+        "CM14 XML read",
+        s.set == 2 && s.name == "MSx" && s.file_default && s.enabled,
+        || format!("{s:?}"),
+    );
+    let back = InstallMenuSet::from_xml(&s.to_xml());
+    t.check("§2.7 XML round trip", back.as_ref() == Some(&s), || {
+        s.to_xml()
+    });
+    let fresh = InstallMenuSet::default().to_xml();
+    t.check(
+        "§2.7 a new step: id 0, empty name",
+        fresh.contains("<UseAsFileDefault state=\"False\"/><DisableStepCollapsed state=\"False\"/><CustomMenuSet id=\"0\" name=\"\"/>"),
+        || fresh.clone(),
+    );
+    let stored = InstallMenuSet::from_step(&s.to_step(), &sets);
+    t.check(
+        "CM13 stored step round trip",
+        stored.as_ref() == Some(&s),
+        || format!("{stored:?}"),
+    );
+    let key = value(&f, &[&[0x40], &[0x01], &[0x18]]);
+    t.check(
+        "CM14 the file default untouched",
+        ok(read_default_set(&f)) == 1 && key.as_deref().is_none_or(|k| k == [1, 1]),
+        || format!("{key:?}"),
+    );
+
+    t.report("SCH-08 v1.4");
 }

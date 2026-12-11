@@ -92,6 +92,136 @@ pub const OPTIONS_OBSERVED: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0x1F];
 /// Bytes per item of the table `07`.
 pub const ITEM_LEN: usize = 37;
 
+/// v1.4 §2.6: the bits of key `02`'s low 4 bytes.
+pub mod opt {
+    /// The title is overridden (*Ignorer le titre*).
+    pub const TITLE: u32 = 0x01;
+    /// 🔸 Set for a menu started empty, clear for one started from a
+    /// standard menu: copied as observed, not interpreted.
+    pub const STARTED_EMPTY: u32 = 0x06;
+    /// *Inclure dans le mode* › *Utilisation*.
+    pub const BROWSE: u32 = 0x08;
+    /// › *Recherche*.
+    pub const FIND: u32 = 0x10;
+    /// › *Prévisualisation*.
+    pub const PREVIEW: u32 = 0x20;
+    pub const MODES: u32 = BROWSE | FIND | PREVIEW;
+}
+
+/// Key `02`: the standard menu it was started from (§2.5, 0 = empty) in
+/// the high 4 bytes, the [`opt`] bits in the low 4.
+pub fn encode_options(base: u32, bits: u32) -> [u8; 8] {
+    let mut b = [0; 8];
+    b[..4].copy_from_slice(&base.to_be_bytes());
+    b[4..].copy_from_slice(&bits.to_be_bytes());
+    b
+}
+
+/// What a standard menu's item is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StdKind {
+    Command,
+    Separator,
+    Submenu,
+}
+
+/// One item of a standard menu: its name (`&` before the access key
+/// where known), shortcut and kind.
+pub type StdItem = (&'static str, &'static str, StdKind);
+
+/// A standard menu a custom menu can start from (v1.4 §2.5): its number
+/// in key `02`, its name, the title *Ignorer le titre* offers, its items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StandardBase {
+    pub number: u32,
+    pub name: &'static str,
+    pub title: &'static str,
+    pub items: &'static [StdItem],
+}
+
+use StdKind::{Command as C, Separator as S, Submenu as U};
+
+/// The standard menus whose number is known (§2.5: *Edition* 3,
+/// *Affichage* 4; 🔸 the others). *Edition*'s items are §2.5's then, as
+/// APP-01's annex, *Exporter le contenu de la rubrique…* and *Réglages…*
+/// (16 in all, as observed). *Affichage*'s are APP-01's annex (Browse
+/// mode): 20, as CM12. Only *Copier*'s command id is known (§5): the others are
+/// stored as 0 and found again by their sub-node (`05/<n>`, n = the
+/// item's place in the standard menu).
+pub const STANDARD_BASES: [StandardBase; 2] = [
+    StandardBase {
+        number: 3,
+        name: "Edition",
+        title: "\"&Edition\"",
+        items: &[
+            ("Annuler", "Ctrl+Z", C),
+            ("Rétablir", "Ctrl+Y", C),
+            ("", "", S),
+            ("Couper", "Ctrl+X", C),
+            ("Copi&er", "Ctrl+C", C),
+            ("Coller", "Ctrl+V", C),
+            ("Effacer", "", C),
+            ("", "", S),
+            ("Tout sélectionner", "Ctrl+A", C),
+            ("", "", S),
+            ("Rechercher et remplacer", "", U),
+            ("Orthographe", "", U),
+            ("", "", S),
+            ("Exporter le contenu de la rubrique…", "", C),
+            ("", "", S),
+            ("Réglages…", "", C),
+        ],
+    },
+    StandardBase {
+        number: 4,
+        name: "Affichage",
+        // As *Edition*'s: `&` before the first letter.
+        title: "\"&Affichage\"",
+        items: &[
+            ("Mode Utilisation", "Ctrl+B", C),
+            ("Mode Recherche", "Ctrl+F", C),
+            ("Mode Modèle", "Ctrl+L", C),
+            ("Mode Prévisualisation", "Ctrl+U", C),
+            ("", "", S),
+            ("Activer le modèle", "", U),
+            ("", "", S),
+            ("Afficher sous forme de formulaire", "", C),
+            ("Afficher sous forme de liste", "", C),
+            ("Afficher sous forme de tableau", "", C),
+            ("", "", S),
+            ("Barre d'outils", "Ctrl+Alt+S", C),
+            ("Personnaliser la barre d'outils…", "", C),
+            ("Barre de texte", "", C),
+            ("", "", S),
+            ("Règle", "", C),
+            ("", "", S),
+            ("Taille réelle", "", C),
+            ("Agrandir", "F3", C),
+            ("Réduire", "Maj+F3", C),
+        ],
+    },
+];
+
+/// The standard menus *Créer…* lists (§2.1, §2.5), in its order; only
+/// those of [`STANDARD_BASES`] can be started from here.
+pub const CREATE_LIST: [&str; 7] = [
+    "Affichage",
+    "Aide",
+    "Edition",
+    "Enregistrements",
+    "Fichier",
+    "FileMaker Pro",
+    "Insertion",
+];
+
+/// The standard menu numbered `number` in key `02`.
+pub fn standard_base(number: u32) -> Option<&'static StandardBase> {
+    STANDARD_BASES.iter().find(|b| b.number == number)
+}
+
+/// Byte 3 of an item taken from a standard menu (§2.5).
+pub const FROM_STANDARD: u8 = 0x70;
+
 const TITLE: u8 = 0x01;
 const OPTIONS: u8 = 0x02;
 const COMMENT: u8 = 0x03;
@@ -154,6 +284,40 @@ impl Item {
     /// The sub-node of bytes 19–24.
     pub fn sub_node(&self) -> Option<u32> {
         take_lp(&self.bytes[20..23]).map(|(n, _)| n)
+    }
+    /// Taken from a standard menu (byte 3 = [`FROM_STANDARD`], §2.5).
+    pub fn from_standard(&self) -> bool {
+        self.bytes[3] & FROM_STANDARD == FROM_STANDARD
+    }
+}
+
+impl Menu {
+    /// Key `02`'s high 4 bytes: the standard menu it was started from
+    /// (§2.5), 0 for an empty menu.
+    pub fn base(&self) -> u32 {
+        self.options
+            .as_deref()
+            .and_then(|o| o.get(..4)?.try_into().ok())
+            .map_or(0, u32::from_be_bytes)
+    }
+    /// Key `02`'s low 4 bytes ([`opt`]); every mode when it is absent.
+    pub fn bits(&self) -> u32 {
+        self.options
+            .as_deref()
+            .and_then(|o| o.get(4..8)?.try_into().ok())
+            .map_or(opt::MODES, u32::from_be_bytes)
+    }
+    /// Shown in the mode of `bit` ([`opt::BROWSE`], …).
+    pub fn in_mode(&self, bit: u32) -> bool {
+        self.bits() & bit != 0
+    }
+    /// The standard item `it` was taken from: the `n`-th of the base
+    /// menu, `n` its sub-node.
+    pub fn std_item(&self, it: &Item) -> Option<&'static StdItem> {
+        let n = it.sub_node().filter(|_| it.from_standard())?;
+        standard_base(self.base())?
+            .items
+            .get(usize::try_from(n).ok()?.checked_sub(1)?)
     }
 }
 
@@ -537,6 +701,89 @@ pub fn add_menu_item(
     Ok(all.len() - 1)
 }
 
+/// v1.4 §2.5: a menu started from the standard menu `number`
+/// ([`STANDARD_BASES`]): « <name> Copie », the default title, every mode
+/// (key `02` = `number` + [`opt::MODES`]), and the standard items, byte 3
+/// [`FROM_STANDARD`], the command id when known, sub-node `n` for the
+/// `n`-th. Each gets *Installer si* `1` (🔸 the calculation FileMaker
+/// stores for the first three is not decoded). Returns its id.
+pub fn create_menu_from_standard(
+    file: &mut Vec<u8>,
+    number: u32,
+    who: Author<'_>,
+    storage: Layout,
+) -> Result<u32, ScriptError> {
+    let base = standard_base(number).ok_or(malformed("standard menu"))?;
+    let name = format!("{} Copie", base.name);
+    let new = NewMenu {
+        name: &name,
+        comment: "",
+        title: None,
+        options: encode_options(number, opt::MODES),
+    };
+    let id = create_menu(file, &new, who, storage)?;
+    let (before, _, e) = menu_items(file, id)?;
+    let mut m = before.clone();
+    let mut all = Vec::new();
+    for (n, &(label, _, kind)) in (1u8..).zip(base.items) {
+        let command = if label == "Copi&er" { COPY } else { 0 };
+        let mut bytes = Item::build(kind == StdKind::Separator, command, false, u32::from(n))
+            .ok_or(malformed("item number"))?;
+        bytes[3] = FROM_STANDARD;
+        let s = join(&e, &[&[SUBNODES], &[n]]);
+        marker(&mut m, &s);
+        let install = calc_one();
+        put_calc(&mut m, &join(&s, &[&[INSTALL]]), &install);
+        all.push(Item {
+            bytes,
+            name: None,
+            install: Some(install),
+        });
+    }
+    write_table(&mut m, &e, &all)?;
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok(id)
+}
+
+/// *Modifier le menu personnalisé*'s OK on custom menu `id`: its name
+/// (the name index follows), comment, title calculation (`None`: the
+/// default title) and key `02`.
+pub fn update_menu(
+    file: &mut Vec<u8>,
+    id: u32,
+    menu: &NewMenu<'_>,
+    who: Author<'_>,
+    storage: Layout,
+) -> Result<(), ScriptError> {
+    let (before, old, e) = menu_items(file, id)?;
+    let mut m = before.clone();
+    if menu.name != old.name {
+        let others: Vec<String> = taken(&m, MENUS, FIRST_MENU)
+            .into_iter()
+            .filter(|n| *n != old.name)
+            .collect();
+        let name =
+            check_name(menu.name, others.iter().map(String::as_str)).map_err(TableError::from)?;
+        let h = join(&base(MENUS), &[&[HEADER], &[NAME_INDEX]]);
+        m.remove(&ItemKey::value(join(&h, &[&name_key(&old.name)])));
+        let idv = id_value(id).ok_or(TableError::NoId)?;
+        m.insert(ItemKey::value(join(&h, &[&name_key(&name.name)])), idv);
+        set_text(&mut m, &join(&e, &[&[NAME]]), &name.name).map_err(TableError::from)?;
+    }
+    set_text(&mut m, &join(&e, &[&[COMMENT]]), menu.comment).map_err(TableError::from)?;
+    m.insert(
+        ItemKey::value(join(&e, &[&[OPTIONS]])),
+        menu.options.to_vec(),
+    );
+    match &menu.title {
+        Some(t) => put_calc(&mut m, &join(&e, &[&[TITLE]]), t),
+        None => remove_under(&mut m, &join(&e, &[&[TITLE]])),
+    }
+    touch(&mut m, &e, who).map_err(TableError::from)?;
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok(())
+}
+
 /// Removes the item at `pos` (0-based) of custom menu `menu`, with its
 /// sub-node.
 pub fn remove_menu_item(
@@ -638,6 +885,8 @@ pub struct BarItem {
     /// The shown name (`&` access marks removed); empty for a separator.
     pub name: String,
     pub separator: bool,
+    /// A standard sub-menu (v1.4 §2.5; its items are not modelled).
+    pub submenu: bool,
     pub shortcut: Option<&'static str>,
 }
 
@@ -666,14 +915,18 @@ pub fn constant_value(c: &Calc) -> Option<String> {
     }
 }
 
-/// The menu bar of set `set` (§2.2, §4) in browse mode: its menus in
-/// order, each *Installer si* evaluated by `eval` (installed when the
+/// The menu bar of set `set` (§2.2, §4) in the mode of `mode`
+/// ([`opt::BROWSE`], [`opt::FIND`] or [`opt::PREVIEW`]): its menus in
+/// order, a custom menu only when it is included in that mode (v1.4
+/// §2.6), each *Installer si* evaluated by `eval` (installed when the
 /// result is a non-zero number; no calculation installs), then *Outils*
-/// (with `full_access`) and *Quitter*. The standard set gives an empty
-/// list (not modelled).
+/// (with `full_access`) and *Quitter*. A menu without a title calculation
+/// shows its standard menu's name (§2.5), else its own. The standard set
+/// gives an empty list (not modelled).
 pub fn menu_bar(
     menus: &BTreeMap<u32, Menu>,
     set: &MenuSet,
+    mode: u32,
     full_access: bool,
     eval: &dyn Fn(&Calc) -> Option<String>,
 ) -> Vec<BarMenu> {
@@ -692,28 +945,30 @@ pub fn menu_bar(
         .menus
         .iter()
         .filter_map(|id| menus.get(id))
+        .filter(|mn| mn.standard || mn.in_mode(mode))
         .map(|mn| BarMenu {
             id: mn.id,
-            title: mn
-                .title
-                .as_ref()
-                .and_then(eval)
-                .unwrap_or_else(|| mn.name.clone()),
+            title: strip(&mn.title.as_ref().and_then(eval).unwrap_or_else(|| {
+                standard_base(mn.base()).map_or_else(|| mn.name.clone(), |b| b.name.to_string())
+            })),
             items: mn
                 .items
                 .iter()
                 .filter(|i| installed(&i.install))
                 .map(|i| {
-                    let info = command_info(i.command());
-                    let name = match (&i.name, info) {
+                    let std = mn.std_item(i);
+                    let info = command_info(i.command())
+                        .or(std.map(|&(n, k, _)| (n, k)).filter(|(_, k)| !k.is_empty()));
+                    let name = match (&i.name, info, std) {
                         _ if i.separator() => String::new(),
-                        (Some(c), _) => eval(c).unwrap_or_default(),
-                        (None, Some((n, _))) => n.to_string(),
-                        (None, None) => "<inconnu>".to_string(),
+                        (Some(c), _, _) => eval(c).unwrap_or_default(),
+                        (None, Some((n, _)), _) | (None, None, Some(&(n, _, _))) => n.to_string(),
+                        (None, None, None) => "<inconnu>".to_string(),
                     };
                     BarItem {
                         name: strip(&name),
                         separator: i.separator(),
+                        submenu: std.is_some_and(|s| s.2 == StdKind::Submenu),
                         shortcut: info.map(|(_, s)| s).filter(|_| !i.separator()),
                     }
                 })
@@ -735,10 +990,110 @@ pub fn menu_bar(
         first.items.push(BarItem {
             name: "Quitter".to_string(),
             separator: false,
+            submenu: false,
             shortcut: Some("Ctrl+Q"),
         });
     }
     bar
+}
+
+// ------------------------------------------------- Install Menu Set
+
+/// v1.4 §2.7: the step *Installer jeu de menus* (142).
+///
+/// Its storage was not read: we keep the set in bytes 6–15 as a script's
+/// reference (`02 01 <id>`, [`crate::scripts::ObjRef::Object`]) and
+/// `UseAsFileDefault` in bytes 22–23 (1), on the flags `0008` of
+/// [`crate::scripts::install_menu_set`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallMenuSet {
+    pub enabled: bool,
+    /// `DisableStepCollapsed`.
+    pub collapsed: bool,
+    /// `UseAsFileDefault`.
+    pub file_default: bool,
+    /// The set id; 0 for a new step.
+    pub set: u32,
+    /// Its name, written in the XML (empty for a new step).
+    pub name: String,
+}
+
+impl Default for InstallMenuSet {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            collapsed: false,
+            file_default: false,
+            set: 0,
+            name: String::new(),
+        }
+    }
+}
+
+impl InstallMenuSet {
+    /// The clipboard XML (§2.7).
+    pub fn to_xml(&self) -> String {
+        let tf = |b: bool| if b { "True" } else { "False" };
+        format!(
+            "<Step enable=\"{}\" id=\"142\" name=\"Installer jeu de menus\">\
+             <UseAsFileDefault state=\"{}\"/><DisableStepCollapsed state=\"{}\"/>\
+             <CustomMenuSet id=\"{}\" name=\"{}\"/></Step>",
+            tf(self.enabled),
+            tf(self.file_default),
+            tf(self.collapsed),
+            self.set,
+            crate::textio::xml_escape(&self.name)
+        )
+    }
+
+    /// A pasted step (alone or in a snippet); `None` for another step.
+    pub fn from_xml(xml: &str) -> Option<Self> {
+        let root = crate::xmlimport::parse(xml).ok()?;
+        let st = std::iter::once(&root)
+            .chain(root.all("Step"))
+            .find(|e| e.name == "Step" && e.attr("id") == Some("142"))?;
+        let child = |n: &'static str| st.all(n).next();
+        let on = |n: &'static str| child(n).and_then(|e| e.attr("state")) == Some("True");
+        let set = child("CustomMenuSet");
+        Some(Self {
+            enabled: st.attr("enable") != Some("False"),
+            collapsed: on("DisableStepCollapsed"),
+            file_default: on("UseAsFileDefault"),
+            set: set.and_then(|e| e.attr("id")?.parse().ok()).unwrap_or(0),
+            name: set
+                .and_then(|e| e.attr("name"))
+                .unwrap_or_default()
+                .to_string(),
+        })
+    }
+
+    /// The stored step.
+    pub fn to_step(&self) -> crate::scripts::Step {
+        crate::scripts::Step {
+            enabled: self.enabled,
+            param: u16::from(self.file_default),
+            reference: (self.set != 0).then_some(crate::scripts::ObjRef::Object(self.set)),
+            ..crate::scripts::install_menu_set()
+        }
+    }
+
+    /// A stored step, the name taken from `sets`; `None` for another step.
+    pub fn from_step(s: &crate::scripts::Step, sets: &BTreeMap<u32, MenuSet>) -> Option<Self> {
+        if s.code != crate::scripts::INSTALL_MENU_SET {
+            return None;
+        }
+        let set = match s.reference {
+            Some(crate::scripts::ObjRef::Object(n)) => n,
+            _ => 0,
+        };
+        Some(Self {
+            enabled: s.enabled,
+            collapsed: false,
+            file_default: s.param != 0,
+            set,
+            name: sets.get(&set).map(|x| x.name.clone()).unwrap_or_default(),
+        })
+    }
 }
 
 #[cfg(test)]

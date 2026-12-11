@@ -25,7 +25,6 @@ preview	Enregistrements > Rafraîchir fenêtre	grey	BaseCraft lacks it: no hoste
 browse	Enregistrements > Recherches enregistrées > Enregistrer la recherche active...	grey	greyed until a find was done
 browse	Enregistrements > Recherches enregistrées > Effacer toutes les recherches récentes	grey	greyed while the file has no recent finds (the test file has none)
 preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherches récentes	grey	greyed while the file has no recent finds (the test file has none)
-*	Outils > Menus personnalisés > Gérer les menus personnalisés...	grey	no custom menus (SCH-08)
 *	Outils > Rapport sur la structure des bases de données...	grey	no Database Design Report
 *	Fenêtre > Masquer la fenêtre	grey	no hidden windows from the menu
 *	Fenêtre > Premier plan	grey	no Bring All to Front
@@ -35,7 +34,6 @@ preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherch
 *	Aide > Rechercher les mises à jour...	grey	no help pages, update check, registration or licence in BaseCraft
 *	Fichier > Enregistrer	extra	BaseCraft saves by itself as FileMaker does; Save names a new file (FileMaker names it at creation) and writes a file that could not be written
 *	Fichier > Gérer > Conteneurs...	grey	no Manage Containers dialog (external storage settings, thumbnails)
-*	Fichier > Gérer > Menus personnalisés...	grey	no custom menus (SCH-08)
 *	Fichier > Gérer > Thèmes...	grey	no Manage Themes dialog
 *	Outils > Créer une extension...	enabled	writes an add-on package (ADD-01) into a folder the user picks; the annex greys it on its files (its condition is not known)
 *	Outils > Extensions...	extra	BaseCraft's add-on install / uninstall dialog (FileMaker's is the Objects pane's Add-ons tab)
