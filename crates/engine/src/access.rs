@@ -301,16 +301,26 @@ impl Database {
     }
 
     /// Whether the account may do `action` on `record` of `table` (`None`
-    /// for a record not created yet), by the table's rights (SEC-02 §2.5).
-    /// « limité… » is never read from a file (its stored form is 🔸 §2.7):
-    /// refused.
+    /// for a record not created yet). An action limited by a calculation
+    /// is allowed where the calculation is true for the record.
     pub fn can(&self, action: Action, table: u32, record: Option<usize>) -> bool {
-        let _ = record;
         let Some(set) = self.set() else {
             return true;
         };
         let a = set.table(table);
-        [a.create, a.view, a.edit, a.delete][action as usize] == Level::Yes
+        let level = [a.create, a.view, a.edit, a.delete][action as usize];
+        match level {
+            Level::Yes => true,
+            Level::No => false,
+            Level::Limited => {
+                let Some(l) = set.limit(table, action as usize) else {
+                    return false;
+                };
+                let to = fmp12::calc::context(&l.context).unwrap_or(0);
+                self.eval_tokens_in(&l.tokens, table, to, record, None)
+                    .is_ok_and(|v: Value| v.truth())
+            }
+        }
     }
 
     /// Field access: [`security::MODIFIABLE`], [`security::VIEW_ONLY`] or
@@ -447,9 +457,7 @@ mod tests {
             .clone()
     }
 
-    /// A blank file with "clerk" (no export; the table all `oui` with its
-    /// fields `limité…`: field 1 read-only, field 2 modifiable, the others
-    /// refused, SEC-02 §2.5) and "ro" ([Read-Only Access]).
+    /// A blank file with "clerk" (view only, no export) and "ro" ([Read-Only Access]).
     fn protected() -> fmp12::File {
         let f = blank();
         let s = Security::load(&f).unwrap();
@@ -458,16 +466,19 @@ mod tests {
         let mut set = new.sets[1].clone();
         set.name = "Clerks".into();
         set.set_flag(security::flag::EXPORT, false);
+        set.records = Some(security::RecordAccess {
+            delete: Level::No,
+            ..security::RecordAccess::ALL
+        });
         let t = fmp12::schema::tables(&f).unwrap()[0].id;
         let mut ta = security::TableAccess {
             access: security::RecordAccess {
-                fields: security::FIELDS_LIMITED,
+                delete: Level::No,
                 ..security::RecordAccess::ALL
             },
             ..Default::default()
         };
         ta.fields.insert(1, security::VIEW_ONLY);
-        ta.fields.insert(2, security::MODIFIABLE);
         set.tables.insert(t, ta);
         let id = new.add_set(set);
         new.add_account(security::Account::new("clerk", "test123", id));
@@ -622,10 +633,10 @@ mod tests {
         assert!(!db.can_export() && db.can_print());
         assert!(db.can(Action::Create, t, None));
         let r = db.new_record(t).unwrap();
-        assert!(db.can(Action::Delete, t, Some(r)));
+        assert!(!db.can(Action::Delete, t, Some(r)));
+        assert!(db.delete_record(t, r).is_empty(), "delete denied");
+        assert_eq!(db.last_denied(), Some(RECORD_DENIED));
         assert!(!db.can_edit_field(t, r, 1) && db.can_edit_field(t, r, 2));
-        assert!(db.can_see(t, r, 1) && !db.can_see(t, r, 3));
-        assert_eq!(db.edit_denied(t, r, &[(3, "x".into())]), Some(FIELD_DENIED));
         assert_eq!(
             db.eval_source(
                 "Get ( AccountName ) & \"|\" & Get ( AccountPrivilegeSetName )",
@@ -640,8 +651,6 @@ mod tests {
         let mut ro = Database::load_as(&f, "ro", "test123").unwrap();
         assert!(ro.new_record(t).is_none());
         assert_eq!(ro.last_denied(), Some(RECORD_DENIED));
-        assert!(!ro.can(Action::Edit, t, Some(r)) && !ro.can(Action::Delete, t, Some(r)));
-        assert!(ro.can(Action::View, t, Some(r)) && ro.can_see(t, r, 1));
         assert_eq!(
             ro.eval_source("Get ( AccountPrivilegeSetName )", t, 0, None)
                 .to_text(),

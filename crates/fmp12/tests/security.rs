@@ -478,64 +478,78 @@ fn sec02_s21_all_yes() {
     let reauth = items_at(&f, &[&[0x17], &[3], &[5], &[4], &[5]]);
     assert!(reauth.contains(&vec![0x00, 0x04]), "{reauth:02X?}");
     let s = Security::load(&f).unwrap();
-    assert_eq!(s.set(4).unwrap().table(FND), {
-        let mut a = security::RecordAccess::ALL;
-        a.stored = Some([0x55, 0x03]);
-        a
-    });
-    let session = s.login("Admin", "").unwrap();
+    assert_eq!(s.set(4).unwrap().table(FND), security::RecordAccess::ALL);
     assert!(
         s.extended
             .iter()
             .any(|e| e.keyword == security::REAUTHENTICATE && e.sets.contains(&4))
     );
-    drop(session);
 }
 
-/// SEC-02 §2.7: only the two observed record-rights values are written;
-/// « limité… » (its calculation 🔸) and the other combinations are refused.
+/// SEC-02 §2.7: field access `aucune` (only presumed `00`) is refused.
 #[test]
-fn sec02_unstated_rights_refused() {
+fn sec02_no_field_access_refused() {
     let file = blank();
     let s = Security::load(&file).unwrap();
-    for (access, msg) in [
-        (
-            security::RecordAccess {
-                delete: security::Level::No,
-                ..security::RecordAccess::ALL
-            },
-            security::UNSTORED_RIGHTS,
-        ),
-        (
-            security::RecordAccess {
-                edit: security::Level::Limited,
-                ..security::RecordAccess::ALL
-            },
-            security::UNSTORED_LIMITED,
-        ),
-        (
-            security::RecordAccess {
+    let mut new = s.clone();
+    let id = new.new_set("PX");
+    let set = new.sets.iter_mut().find(|s| s.id == id).unwrap();
+    set.tables.insert(
+        FND,
+        security::TableAccess {
+            access: security::RecordAccess {
                 fields: security::FIELDS_NONE,
                 ..security::RecordAccess::ALL
             },
-            security::UNSTORED_NO_FIELDS,
-        ),
-    ] {
-        let mut new = s.clone();
-        let id = new.new_set("PX");
-        let set = new.sets.iter_mut().find(|s| s.id == id).unwrap();
-        set.tables.insert(
-            FND,
-            security::TableAccess {
-                access,
-                ..Default::default()
-            },
-        );
-        match security::save(&file, &admin_of(&s), &new) {
-            Err(security::SaveError::Rule(m)) => assert!(m.contains(msg), "{m}"),
-            other => panic!("{:?}", other.map(|_| ())),
+            ..Default::default()
+        },
+    );
+    match security::save(&file, &admin_of(&s), &new) {
+        Err(security::SaveError::Rule(m)) => {
+            assert!(m.contains(security::UNSTORED_NO_FIELDS), "{m}")
         }
+        other => panic!("{:?}", other.map(|_| ())),
     }
+}
+
+/// A set whose *Affichage* is « limité… » by a calculation round-trips:
+/// the right, the calculation, and the digests (`check` reports nothing).
+#[test]
+fn limited_view_round_trips() {
+    let file = blank();
+    let names = fmp12::calc::FileNames::load(&file).unwrap();
+    let to = names
+        .occurrences
+        .iter()
+        .find(|o| o.base_table == FND)
+        .unwrap()
+        .id;
+    let limit = security::limit("1 = 1", to, &names).unwrap();
+    let f = with_new_set("PL", |s| {
+        let mut ta = security::TableAccess {
+            access: security::RecordAccess {
+                view: security::Level::Limited,
+                ..security::RecordAccess::ALL
+            },
+            ..Default::default()
+        };
+        ta.limits[1] = Some(limit.clone());
+        s.tables.insert(FND, ta);
+    });
+    assert!(Security::check(&f).unwrap().is_empty());
+    let s = Security::load(&f).unwrap();
+    let pl = s.set(4).unwrap();
+    assert_eq!(pl.table(FND).view, security::Level::Limited);
+    assert_eq!(pl.limit(FND, 1), Some(&limit));
+    // Saved again unchanged (a rename elsewhere): still clean.
+    let mut again = s.clone();
+    again.accounts[1].description = "x".into();
+    let f2 = fmp12::File::from_bytes(security::save(&f, &admin_of(&s), &again).unwrap()).unwrap();
+    assert!(Security::check(&f2).unwrap().is_empty());
+    assert_eq!(
+        Security::load(&f2).unwrap().set(4).unwrap().limit(FND, 1),
+        Some(&limit)
+    );
 }
 
 /// SEC-02 S22: extended privilege `xtest` is `17/03/05/0C` (12, after

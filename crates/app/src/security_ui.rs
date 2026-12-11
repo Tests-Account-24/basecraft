@@ -313,9 +313,8 @@ pub struct Manage {
     set: Option<u32>,
     /// New password typed for an account (account id → text).
     passwords: std::collections::BTreeMap<u32, String>,
-    /// « limité… » calculations of record rights: (set, table, action) →
-    /// text; table 0 is [Toute nouvelle table]. Kept in memory only: their
-    /// stored form is 🔸 (SEC-02 §2.7), so OK refuses a set that has one.
+    /// « limité… » calculations of record rights being typed: (set, table,
+    /// action) → text; compiled and stored with the set on OK.
     limits: BTreeMap<(u32, u32, usize), String>,
     /// *Privilèges personnalisés d'accès aux enregistrements* (SEC-02 §2.5).
     custom: Option<CustomRecords>,
@@ -339,6 +338,7 @@ struct RecordRow {
     name: String,
     access: Option<RecordAccess>,
     fields: BTreeMap<u32, u8>,
+    limits: [Option<security::Limit>; 4],
 }
 
 /// The field list's rows: field id, name, access.
@@ -891,6 +891,7 @@ impl App {
             return;
         };
         let Some(d) = self.doc.as_ref() else { return };
+        let names = fmp12::calc::FileNames::load(&d.file).unwrap_or_default();
         let mut close = None;
         let title = format!("{} {} “{}”", t("Manage Security"), t("for"), d.name);
         // VIS-36: a 844 × 461 px client area; the account list, its detail
@@ -1028,7 +1029,7 @@ impl App {
             None => self.security.manage = Some(m),
             Some(false) => {}
             Some(true) => {
-                if let Err(e) = self.apply_security(&mut m) {
+                if let Err(e) = self.apply_security(&mut m, &names) {
                     m.error = (!e.is_empty()).then_some(e);
                     self.security.manage = Some(m);
                 }
@@ -1038,7 +1039,11 @@ impl App {
 
     /// OK in Manage Security: asks for a full access login (the first OK
     /// shows the fields), then writes the accounts and privilege sets.
-    fn apply_security(&mut self, m: &mut Manage) -> Result<(), String> {
+    fn apply_security(
+        &mut self,
+        m: &mut Manage,
+        names: &fmp12::calc::FileNames,
+    ) -> Result<(), String> {
         // SEC-02 S23 / SEC-01 §2.1: a full access account without a
         // password asks first.
         if !m.no_password_allowed && no_password_full_access(m) {
@@ -1074,6 +1079,22 @@ impl App {
                 && !p.is_empty()
             {
                 a.set_password(p);
+            }
+        }
+        for ((set, table, action), src) in &m.limits {
+            let to = names
+                .occurrences
+                .iter()
+                .find(|o| o.base_table == *table)
+                .map_or(0, |o| o.id);
+            let l = security::limit(src, to, names).map_err(|e| format!("{src}: {e}"))?;
+            if let Some(ta) = new
+                .sets
+                .iter_mut()
+                .find(|s| s.id == *set)
+                .and_then(|s| s.tables.get_mut(table))
+            {
+                ta.limits[*action] = Some(l);
             }
         }
         let bytes = security::save(&d.file, &session, &new).map_err(|e| e.to_string())?;
@@ -1542,7 +1563,7 @@ fn records_choice(
             .labelled_by(lab.id);
     });
     let Some(c) = pick else { return };
-    let whole = |a: RecordAccess| Some(RecordAccess { stored: None, ..a });
+    let whole = Some;
     match c {
         R::CreateEditDelete => {
             (s.records, s.tables) = (whole(RecordAccess::ALL), Default::default())
@@ -1574,6 +1595,7 @@ impl CustomRecords {
                         name: t.name.clone(),
                         access: own.map(|a| a.access),
                         fields: own.map(|a| a.fields.clone()).unwrap_or_default(),
+                        limits: own.map(|a| a.limits.clone()).unwrap_or_default(),
                     }
                 })
                 .collect();
@@ -1582,6 +1604,7 @@ impl CustomRecords {
             name: l("[Toute nouvelle table]", "[Any New Table]").into(),
             access: s.records,
             fields: BTreeMap::new(),
+            limits: Default::default(),
         });
         CustomRecords {
             set: s.id,
@@ -1771,6 +1794,12 @@ fn custom_records_ui(ctx: &egui::Context, m: &mut Manage, d: &crate::Doc) {
                 .limits
                 .get(&(c.set, table, action))
                 .cloned()
+                .or_else(|| {
+                    let x = c.rows[i].limits[action].as_ref()?;
+                    let names = fmp12::calc::FileNames::load(&d.file).ok()?;
+                    let to = fmp12::calc::context(&x.context).unwrap_or(0);
+                    fmp12::calc::decompile(&x.tokens, to, &names).ok()
+                })
                 .unwrap_or_default();
             let to =
                 d.db.occurrences
@@ -1828,6 +1857,7 @@ fn custom_records_ui(ctx: &egui::Context, m: &mut Manage, d: &crate::Doc) {
                             TableAccess {
                                 access,
                                 fields: r.fields,
+                                limits: r.limits,
                             },
                         );
                     }
@@ -1842,7 +1872,8 @@ fn custom_records_ui(ctx: &egui::Context, m: &mut Manage, d: &crate::Doc) {
 
 /// *Calcul* for a « limité… » record right (SEC-02 §2.5): Specify
 /// Calculation's panes (SCH-03 §2.7) with the Boolean notes. OK sets the
-/// right of the selected rows to « limité… » and keeps the text in memory.
+/// right of the selected rows to « limité… » and keeps the text, compiled
+/// and stored with the set by OK in *Gérer la sécurité*.
 fn limit_calc_ui(ctx: &egui::Context, m: &mut Manage, d: &crate::Doc) {
     let Some(c) = m.custom.as_mut() else { return };
     let Some((action, text, to, search, find)) = c.calc.as_mut() else {
@@ -2196,8 +2227,8 @@ mod tests {
     /// and *Rubriques* limité… (the field list, every field `accès refusé`
     /// at first, one made `lecture seule`) set the selected row; OK keeps
     /// it in the set. « limité… » on *Edition* opens *Calcul* with the
-    /// Boolean notes, and OK in *Gérer la sécurité* then refuses the set
-    /// (its stored form is 🔸).
+    /// Boolean notes; OK in *Gérer la sécurité* stores the set with its
+    /// calculation, which reads back.
     #[test]
     fn sec02_custom_record_privileges() {
         let mut h = advanced();
@@ -2299,17 +2330,22 @@ mod tests {
         assert_eq!(ta.fields, BTreeMap::from([(fid, security::VIEW_ONLY)]));
         assert_eq!(m.limits.get(&(id, tid, 2)).map(String::as_str), Some("1"));
         assert_eq!(records_label(s), "Autorisations d'accès personnalisées...");
-        // OK: S23's alert, then the full access login, then the refusal.
+        // OK (S23 answered, the full access login given): saved.
         m.advanced = false;
         m.no_password_allowed = true;
         m.confirm = Some(("Admin".into(), String::new()));
-        let r = h.state_mut().security.manage.take().map(|mut m| {
-            let r = h.state_mut().apply_security(&mut m);
-            h.state_mut().security.manage = Some(m);
-            r
-        });
-        let e = r.unwrap().unwrap_err();
-        assert!(e.contains(security::UNSTORED_LIMITED), "{e}");
+        let mut m = h.state_mut().security.manage.take().unwrap();
+        let names = {
+            let d = h.state().doc.as_ref().unwrap();
+            fmp12::calc::FileNames::load(&d.file).unwrap()
+        };
+        h.state_mut().apply_security(&mut m, &names).unwrap();
+        let f = &h.state().doc.as_ref().unwrap().file;
+        let sec = Security::load(f).unwrap();
+        let ta = &sec.set(id).unwrap().tables[&tid];
+        assert_eq!(ta.access.edit, Level::Limited);
+        assert!(ta.limits[2].is_some());
+        assert!(Security::check(f).unwrap().is_empty());
     }
 
     /// SEC-02 S23 (SEC-01 L09): OK while `Admin` (full access) has no

@@ -19,9 +19,7 @@ use crate::{Chunk, Error, File};
 
 // ---------------------------------------------------------------- model
 
-/// Who may do an action on records: no, yes, or where a calculation is
-/// true (« limité… », SEC-02 §2.5: kept in memory only, its stored form is
-/// 🔸 §2.7).
+/// Who may do an action on records: no, yes, or where a calculation is true.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Level {
     #[default]
@@ -31,10 +29,19 @@ pub enum Level {
 }
 
 impl Level {
-    /// One 2-bit right of the record-rights value: `01` = `oui` (SEC-02
-    /// §2.7); any other value is not specified and reads as `non`.
     fn from_bits(b: u8) -> Level {
-        if b & 3 == 1 { Level::Yes } else { Level::No }
+        match b & 3 {
+            1 => Level::Yes,
+            2 => Level::Limited,
+            _ => Level::No,
+        }
+    }
+    fn bits(self) -> u8 {
+        match self {
+            Level::No => 0,
+            Level::Yes => 1,
+            Level::Limited => 2,
+        }
     }
 }
 
@@ -46,8 +53,6 @@ pub const FIELDS_LIMITED: u8 = 1;
 pub const FIELDS_NONE: u8 = 0;
 
 /// Why a set's record rights cannot be written (SEC-02 §2.7 🔸).
-pub const UNSTORED_RIGHTS: &str = "Droits d'accès aux enregistrements non enregistrables : seules les combinaisons « oui » partout et « Affichage » seul sont connues (SEC-02 §2.7). L'ordre des bits Edition / Création / Suppression n'est pas spécifié.";
-pub const UNSTORED_LIMITED: &str = "« limité… » sur un droit d'enregistrement : son calcul est gardé en mémoire seulement, sa forme stockée n'est pas spécifiée (SEC-02 §2.7). Choisissez « oui » ou « non ».";
 pub const UNSTORED_NO_FIELDS: &str = "Accès aux rubriques « aucune » : sa forme stockée n'est pas spécifiée (SEC-02 §2.7). Choisissez « toutes » ou « limité… ».";
 
 /// Access to fields, layouts, scripts and value lists (`DBAccessLevel`).
@@ -58,21 +63,18 @@ pub const MODIFIABLE: u8 = 3;
 /// Scripts: executable only (same value as view only).
 pub const EXECUTABLE: u8 = 2;
 
-/// Record privileges of a table (key 02, SEC-02 §2.7): two bytes, the
-/// high one four 2-bit rights (*Affichage* bits 5–4; *Edition*, *Création*
-/// and *Suppression* in the other pairs, order not separated 🔸), the low
-/// one the field access ([`FIELDS_ALL`] …).
+/// Record privileges of a table (key 02): two bytes, create, view, edit,
+/// delete as 2-bit levels from the high bits down (SEC-02 §2.7: view bits
+/// 5–4, `01` = oui, `55` all oui, `10` view only), then the access of
+/// fields without an entry of their own ([`FIELDS_ALL`], [`FIELDS_LIMITED`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordAccess {
     pub create: Level,
     pub view: Level,
     pub edit: Level,
     pub delete: Level,
-    /// [`FIELDS_ALL`], [`FIELDS_LIMITED`] or [`FIELDS_NONE`].
+    /// [`NO_ACCESS`], [`VIEW_ONLY`] or [`MODIFIABLE`].
     pub fields: u8,
-    /// The two bytes as read: written back unchanged while the rights
-    /// still read the same, so a value outside §2.7's two is kept.
-    pub stored: Option<[u8; 2]>,
 }
 
 impl Default for RecordAccess {
@@ -87,72 +89,48 @@ impl RecordAccess {
         view: Level::Yes,
         edit: Level::Yes,
         delete: Level::Yes,
-        fields: FIELDS_ALL,
-        stored: None,
+        fields: MODIFIABLE,
     };
     pub const VIEW: RecordAccess = RecordAccess {
         create: Level::No,
         view: Level::Yes,
         edit: Level::No,
         delete: Level::No,
-        fields: FIELDS_ALL,
-        stored: None,
+        fields: MODIFIABLE,
     };
     pub const NONE: RecordAccess = RecordAccess {
         create: Level::No,
         view: Level::No,
         edit: Level::No,
         delete: Level::No,
-        fields: FIELDS_NONE,
-        stored: None,
+        fields: NO_ACCESS,
     };
 
-    /// SEC-02 §2.7. *Affichage* is bits 5–4. The other three pairs hold
-    /// *Edition*, *Création* and *Suppression* in an order not separated
-    /// (🔸): when they agree, that right for all three, else `non` for all
-    /// three (refused rather than guessed).
     fn decode(b: &[u8]) -> RecordAccess {
         let (a, f) = (
             b.first().copied().unwrap_or(0),
-            b.get(1).copied().unwrap_or(0),
+            b.get(1).copied().unwrap_or(1),
         );
-        let rest = [a >> 6, a >> 2, a].map(|p| p & 3);
-        let other = if rest.iter().all(|&p| p == rest[0]) {
-            Level::from_bits(rest[0])
-        } else {
-            Level::No
-        };
         RecordAccess {
-            create: other,
+            create: Level::from_bits(a >> 6),
             view: Level::from_bits(a >> 4),
-            edit: other,
-            delete: other,
+            edit: Level::from_bits(a >> 2),
+            delete: Level::from_bits(a),
             fields: f & 3,
-            stored: Some([a, f]),
         }
     }
 
-    /// The two bytes, only for what SEC-02 §2.7 states: `oui` everywhere
-    /// (`55`, S21) or *Affichage* alone (`10`, S20), with field access
-    /// `toutes` (`03`) or `limité…` (`01`). The rest is refused with a
-    /// message ([`UNSTORED_RIGHTS`] …).
+    /// The two bytes; field access `aucune` (`00`, only presumed by SEC-02
+    /// §2.7) is refused.
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
-        use Level::*;
-        if let Some(b) = self.stored
-            && Self::decode(&b) == *self
-        {
-            return Ok(b.to_vec());
-        }
-        let high = match self.levels() {
-            l if l.contains(&Limited) => return Err(UNSTORED_LIMITED),
-            [Yes, Yes, Yes, Yes] => 0x55,
-            [No, Yes, No, No] => 0x10,
-            _ => return Err(UNSTORED_RIGHTS),
-        };
-        if !matches!(self.fields, FIELDS_ALL | FIELDS_LIMITED) {
+        if self.fields & 3 == FIELDS_NONE {
             return Err(UNSTORED_NO_FIELDS);
         }
-        Ok(vec![high, self.fields])
+        let a = self.create.bits() << 6
+            | self.view.bits() << 4
+            | self.edit.bits() << 2
+            | self.delete.bits();
+        Ok(vec![a, self.fields & 3])
     }
 
     fn levels(&self) -> [Level; 4] {
@@ -160,14 +138,24 @@ impl RecordAccess {
     }
 }
 
+/// The calculation limiting one action of a table: keys 04 (context), 05
+/// (source tokens) and 06 (compiled form) of `[05].[T].[6…9]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Limit {
+    pub context: Vec<u8>,
+    pub tokens: Vec<u8>,
+    pub compiled: Vec<u8>,
+}
+
 /// Custom privileges of one base table (`[23].[2].[5].[P].[5].[T]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TableAccess {
     pub access: RecordAccess,
-    /// Field id → [`VIEW_ONLY`] (`lecture seule`) or [`MODIFIABLE`]; a
-    /// field without an entry is `accès refusé` (SEC-02 §2.7). Read only
-    /// while [`RecordAccess::fields`] is [`FIELDS_LIMITED`].
+    /// Field id → [`NO_ACCESS`], [`VIEW_ONLY`] or [`MODIFIABLE`].
     pub fields: BTreeMap<u32, u8>,
+    /// Calculations of the create, view, edit and delete actions that are
+    /// [`Level::Limited`].
+    pub limits: [Option<Limit>; 4],
 }
 
 /// Catalog keys of the `09` entries: layouts, scripts, value lists.
@@ -340,23 +328,23 @@ impl PrivilegeSet {
         }
     }
 
-    /// Field `f` of table `t`: [`NO_ACCESS`], [`VIEW_ONLY`] or [`MODIFIABLE`]
-    /// (SEC-02 §2.5: `toutes` modifiable, `aucune` refused, `limité…` the
-    /// field's own entry, refused without one).
+    /// Field `f` of table `t`: [`NO_ACCESS`], [`VIEW_ONLY`] or [`MODIFIABLE`].
     pub fn field(&self, t: u32, f: u32) -> u8 {
         if self.full_access() {
             return MODIFIABLE;
         }
-        let own = self.tables.get(&t);
-        let access = own.map_or(self.records.unwrap_or(RecordAccess::NONE), |a| a.access);
-        match access.fields {
-            FIELDS_ALL => MODIFIABLE,
-            FIELDS_LIMITED => own
-                .and_then(|a| a.fields.get(&f).copied())
-                .filter(|v| matches!(*v, VIEW_ONLY | MODIFIABLE))
-                .unwrap_or(NO_ACCESS),
-            _ => NO_ACCESS,
-        }
+        // `aucune` (`00`): no access.
+        let v = match self.tables.get(&t) {
+            Some(a) => a.fields.get(&f).copied().unwrap_or(a.access.fields),
+            None => self.records.map_or(NO_ACCESS, |r| r.fields),
+        };
+        if v == FIELDS_NONE { NO_ACCESS } else { v }
+    }
+
+    /// The calculation limiting action `i` (0 create, 1 view, 2 edit,
+    /// 3 delete) of table `t`.
+    pub fn limit(&self, t: u32, i: usize) -> Option<&Limit> {
+        self.tables.get(&t)?.limits.get(i)?.as_ref()
     }
 }
 
@@ -1146,6 +1134,16 @@ fn parse(entries: &[Entry]) -> Security {
                         s.tables.entry(*t).or_default().fields.insert(f, *b);
                     }
                 }
+                [5, t, a @ 6..=9] => {
+                    let ta = s.tables.entry(*t).or_default();
+                    let l = ta.limits[*a as usize - 6].get_or_insert_with(Limit::default);
+                    match k.as_slice() {
+                        [4] => l.context = v.clone(),
+                        [5] => l.tokens = v.clone(),
+                        [6] => l.compiled = v.clone(),
+                        _ => {}
+                    }
+                }
                 _ => {}
             }
         }
@@ -1204,22 +1202,30 @@ fn md5(parts: &[&[u8]]) -> [u8; 16] {
 impl Security {
     /// Privilege set key 04.
     pub fn set_digest(&self, s: &PrivilegeSet) -> [u8; 16] {
-        // The four 2-bit pairs of the stored value, high to low, then the
-        // field byte ([`RecordAccess::encode`]; [`save`] refuses the rest).
-        let access = |b: &mut Vec<u8>, a: Option<RecordAccess>| {
-            let Some(v) = a.map(|a| a.encode().unwrap_or_default()) else {
+        let access = |b: &mut Vec<u8>, a: Option<RecordAccess>, limits: &[Option<Limit>; 4]| {
+            let Some(a) = a else {
                 b.extend([0, 0, 0, 0, 1]);
                 return;
             };
-            let (hi, lo) = (
-                v.first().copied().unwrap_or(0),
-                v.get(1).copied().unwrap_or(0),
-            );
-            b.extend([hi >> 6, hi >> 4, hi >> 2, hi].map(|p| p & 3));
-            b.push(lo);
+            let mut lv = a.levels();
+            for (i, l) in lv.iter_mut().enumerate() {
+                if *l == Level::Limited && limits[i].as_ref().is_none_or(|x| x.compiled.is_empty())
+                {
+                    *l = Level::No;
+                }
+            }
+            b.extend(lv.iter().map(|l| l.bits()));
+            b.push(a.fields);
+            for (i, l) in lv.iter().enumerate() {
+                if let (Level::Limited, Some(x)) = (l, &limits[i]) {
+                    b.extend(&x.compiled);
+                    b.push(x.context.len() as u8);
+                    b.extend(&x.context);
+                }
+            }
         };
         let mut b = Vec::new();
-        access(&mut b, s.records);
+        access(&mut b, s.records, &Default::default());
         let ic = u32::from_be_bytes(self.internal_creation);
         b.extend((s.flags as u32).wrapping_add(ic).to_be_bytes());
         b.extend(utf16be(&s.description));
@@ -1227,7 +1233,7 @@ impl Security {
         b.extend(s.min_password.to_be_bytes());
         for (t, ta) in &s.tables {
             b.extend(path_key(&path_elem(*t)));
-            access(&mut b, Some(ta.access));
+            access(&mut b, Some(ta.access), &ta.limits);
             for (f, v) in &ta.fields {
                 b.extend(path_key(&key_spelling(*f)));
                 b.push(*v);
@@ -1670,8 +1676,8 @@ fn write_accounts(
     Ok(())
 }
 
-/// Entries of a privilege set's managed keys; rights SEC-02 §2.7 does not
-/// give the bytes of are refused ([`RecordAccess::encode`]).
+/// Entries of a privilege set's managed keys; field access `aucune` is
+/// refused ([`RecordAccess::encode`]).
 fn set_entries(s: &PrivilegeSet, base: &[u32]) -> Result<Vec<Entry>, SaveError> {
     let rule = |m: &str| SaveError::Rule(format!("« {} » : {m}", s.name));
     let mut out = Vec::new();
@@ -1700,18 +1706,21 @@ fn set_entries(s: &PrivilegeSet, base: &[u32]) -> Result<Vec<Entry>, SaveError> 
         let tp = sub(&[5, *t]);
         out.push(marker(&tp));
         out.push(kv_entry(&tp, 2, ta.access.encode().map_err(rule)?));
-        // `05/<table>/05`: `02` lecture seule, `03` modifiable; accès refusé
-        // is no key (§2.7), and the list counts only under `limité…`.
-        let fields: Vec<_> = ta
-            .fields
-            .iter()
-            .filter(|(_, v)| matches!(**v, VIEW_ONLY | MODIFIABLE))
-            .filter(|_| ta.access.fields == FIELDS_LIMITED)
-            .collect();
-        if !fields.is_empty() {
+        if !ta.fields.is_empty() {
             out.push(marker(&sub(&[5, *t, 5])));
-            for (f, v) in fields {
+            for (f, v) in &ta.fields {
                 out.push(kv_entry(&sub(&[5, *t, 5]), *f, vec![*v]));
+            }
+        }
+        for (i, l) in ta.limits.iter().enumerate() {
+            if let Some(l) = l {
+                let lp = sub(&[5, *t, 6 + i as u32]);
+                out.push(marker(&lp));
+                if !l.context.is_empty() {
+                    out.push(kv_entry(&lp, 4, l.context.clone()));
+                }
+                out.push(kv_entry(&lp, 5, l.tokens.clone()));
+                out.push(kv_entry(&lp, 6, l.compiled.clone()));
             }
         }
     }
@@ -1871,4 +1880,21 @@ fn reindex(entries: &mut Vec<Entry>, add: &mut Vec<Entry>, cat: u32, ids: &[u32]
         4,
         (ids.len() as u32).to_be_bytes().to_vec(),
     ));
+}
+
+/// Calculation of a limited record action, compiled for table occurrence
+/// `to` (its context, `03 D0 hi lo` with hi lo = `to` - 128).
+pub fn limit(
+    src: &str,
+    to: u32,
+    names: &crate::calc::FileNames,
+) -> Result<Limit, crate::calc::CompileError> {
+    let c = crate::calc::compile(src, to, names)?;
+    let mut context = vec![3, 0xD0];
+    context.extend((to.saturating_sub(128) as u16).to_be_bytes());
+    Ok(Limit {
+        context,
+        tokens: c.tokens,
+        compiled: c.compiled,
+    })
 }

@@ -6,16 +6,15 @@
 //! Accounts (test passwords only): Admin (password from the command
 //! line, "test123" by default), alice "test123" in "Clerks", bob
 //! "test123" inactive, carol "test123" who must change her password.
-//! Clerks: Tasks records view only with its fields « limité… »
-//! (SEC-02 §2.5, the rights §2.7 gives the bytes of): Description view
-//! only, Status modifiable, the others (Priority…) no access; other
-//! tables view only; layouts view only, "Task Details"
+//! Clerks: Tasks records view, create, edit only where
+//! `Status ≠ "Done"`, no delete; field Description view only, Priority
+//! no access; other tables view only; layouts view only, "Task Details"
 //! no access; scripts executable only, the first one no access; printing
 //! yes, exporting no, menus editing only, fmapp.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fmp12::security::{self, Account, PrivilegeSet, RecordAccess, Security};
+use fmp12::security::{self, Account, Level, PrivilegeSet, RecordAccess, Security};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -30,6 +29,13 @@ fn main() {
     let tables = fmp12::schema::tables(&file).unwrap();
     let tasks = tables.iter().find(|t| t.name == "Tasks").unwrap();
     let fid = |n: &str| *tasks.fields.iter().find(|(_, f)| f.name == n).unwrap().0;
+    let names = fmp12::calc::FileNames::load(&file).unwrap();
+    let to = names
+        .occurrences
+        .iter()
+        .find(|o| o.base_table == tasks.id)
+        .unwrap()
+        .id;
     let layouts = fmp12::layouts::layouts(&file).unwrap();
     let details = layouts
         .iter()
@@ -45,13 +51,17 @@ fn main() {
     };
     let mut ta = security::TableAccess {
         access: RecordAccess {
-            fields: security::FIELDS_LIMITED,
-            ..RecordAccess::VIEW
+            create: Level::Yes,
+            view: Level::Yes,
+            edit: Level::Limited,
+            delete: Level::No,
+            fields: security::MODIFIABLE,
         },
         ..Default::default()
     };
+    ta.limits[2] = Some(security::limit("Tasks::Status ≠ \"Done\"", to, &names).unwrap());
     ta.fields.insert(fid("Description"), security::VIEW_ONLY);
-    ta.fields.insert(fid("Status"), security::MODIFIABLE);
+    ta.fields.insert(fid("Priority"), security::NO_ACCESS);
     clerks.tables.insert(tasks.id, ta);
     clerks.set_item(
         security::LAYOUTS,

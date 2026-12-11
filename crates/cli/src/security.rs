@@ -13,8 +13,7 @@
 //! privileges set <file> <name> [--rename N] [options]
 //! privileges delete <file> <name>
 //!   options: --records all|view|none|create,view,edit,delete
-//!            --table-access T=create,view,edit,delete   (--limit: refused,
-//!            « limité… » is not stored, SEC-02 §2.7)
+//!            --table-access T=create,view,edit,delete   --limit "T:edit=calculation"
 //!            --field-access T::F=modifiable|view|none
 //!            --layouts modifiable|view|none   --layout-access L=modifiable|view|none
 //!            --scripts modifiable|executable|none   --script-access S=…
@@ -82,7 +81,7 @@ fn record_access(s: &str) -> Res<RecordAccess> {
         "none" => RecordAccess::NONE,
         list => {
             let mut a = RecordAccess {
-                fields: security::FIELDS_ALL,
+                fields: security::MODIFIABLE,
                 ..RecordAccess::NONE
             };
             for p in list.split(',').filter(|p| !p.is_empty()) {
@@ -152,14 +151,39 @@ pub fn set_json(d: &Doc, sec: &Security, s: &PrivilegeSet) -> Json {
     .filter(|(_, f)| s.allows(*f))
     .map(|(n, _)| n)
     .collect();
+    let names = fmp12::calc::FileNames {
+        tables: db
+            .tables
+            .iter()
+            .map(|t| fmp12::schema::Table {
+                id: t.id,
+                name: t.name.clone(),
+                fields: t.fields.iter().map(|f| (f.id, f.def.clone())).collect(),
+            })
+            .collect(),
+        occurrences: db.occurrences.clone(),
+        ..Default::default()
+    };
     let tables: Vec<Json> = s
         .tables
         .iter()
         .map(|(t, ta)| {
             let tbl = db.table(*t);
+            let limits: serde_json::Map<String, Json> = ta
+                .limits
+                .iter()
+                .enumerate()
+                .filter_map(|(i, l)| {
+                    let l = l.as_ref()?;
+                    let to = fmp12::calc::context(&l.context).unwrap_or(0);
+                    let src = fmp12::calc::decompile(&l.tokens, to, &names).ok()?;
+                    Some((["create", "view", "edit", "delete"][i].to_string(), json!(src)))
+                })
+                .collect();
             json!({
                 "table": tbl.map_or_else(|| t.to_string(), |t| t.name.clone()),
                 "records": actions(&ta.access),
+                "limits": limits,
                 "fields": ta.fields.iter().map(|(f, v)| json!({
                     "field": tbl.and_then(|t| t.field(*f)).map_or_else(|| f.to_string(), |f| f.name.clone()),
                     "access": level_name(*v, false),
@@ -351,23 +375,30 @@ pub fn privileges(d: &mut Doc, rest: &[String]) -> Res<Json> {
     let mut new = sec.clone();
     let id = match sub {
         Some("add") => {
-            let Some(base) = a.value("--copy-of") else {
-                // SEC-02 §2.2 *Créer…*: everything refused, `fmreauthenticate10`.
-                let id = new.new_set(name);
-                edit_set(d, &mut new, id, &a)?;
-                apply(d, &new)?;
-                let sec = load(d)?;
-                let out: Vec<Json> = sec
-                    .set(id)
-                    .map(|s| set_json(d, &sec, s))
-                    .into_iter()
-                    .collect();
-                return Ok(json!({ "privilege_sets": out }));
+            let base = match a.value("--copy-of") {
+                Some(n) => sec
+                    .set_named(n)
+                    .cloned()
+                    .ok_or_else(|| format!("no privilege set named {n:?}"))?,
+                // FileMaker's New privilege set: view records, view layouts,
+                // run scripts, view value lists, all menus.
+                None => {
+                    let mut s = PrivilegeSet {
+                        records: Some(RecordAccess::NONE),
+                        ..Default::default()
+                    };
+                    s.set_item(
+                        security::LAYOUTS,
+                        None,
+                        security::NO_ACCESS,
+                        security::NO_ACCESS,
+                    );
+                    s.set_item(security::SCRIPTS, None, security::NO_ACCESS, 0);
+                    s.set_item(security::VALUE_LISTS, None, security::NO_ACCESS, 0);
+                    s.set_menus(Menus::Minimum);
+                    s
+                }
             };
-            let base = sec
-                .set_named(base)
-                .cloned()
-                .ok_or_else(|| format!("no privilege set named {base:?}"))?;
             let s = PrivilegeSet {
                 name: name.clone(),
                 ..base
@@ -429,6 +460,7 @@ fn edit_set(d: &Doc, new: &mut Security, id: u32, a: &Args) -> Res<()> {
             .map(|t| t.id)
             .ok_or_else(|| format!("no table named {n:?}"))
     };
+    let names = fmp12::calc::FileNames::load(&d.file).map_err(|e| e.to_string())?;
     let extended = a.value("--extended").map(|v| {
         v.split(',')
             .map(|k| k.trim().to_string())
@@ -443,8 +475,7 @@ fn edit_set(d: &Doc, new: &mut Security, id: u32, a: &Args) -> Res<()> {
         s.description = t.to_string();
     }
     if let Some(r) = a.value("--records") {
-        // No key: no access (a new set's, SEC-02 §2.2).
-        s.records = (r != "none").then(|| record_access(r)).transpose()?;
+        s.records = Some(record_access(r)?);
     }
     for v in a.values("--table-access") {
         let (t, acts) = v.split_once('=').ok_or("--table-access Table=actions")?;
@@ -459,8 +490,36 @@ fn edit_set(d: &Doc, new: &mut Security, id: u32, a: &Args) -> Res<()> {
             ..record_access(acts)?
         };
     }
-    if a.value("--limit").is_some() {
-        return Err(security::UNSTORED_LIMITED.into());
+    for v in a.values("--limit") {
+        let (t, rest) = v
+            .split_once(':')
+            .ok_or("--limit \"Table:action=calculation\"")?;
+        let (act, calc) = rest
+            .split_once('=')
+            .ok_or("--limit \"Table:action=calculation\"")?;
+        let i = ["create", "view", "edit", "delete"]
+            .iter()
+            .position(|x| *x == act.trim())
+            .ok_or_else(|| format!("unknown action {act:?}"))?;
+        let tid = table(t)?;
+        let to = db
+            .occurrences
+            .iter()
+            .find(|o| o.base_table == tid)
+            .map(|o| o.id)
+            .ok_or("table has no occurrence")?;
+        let l = security::limit(calc, to, &names).map_err(|e| e.to_string())?;
+        let ta = s.tables.entry(tid).or_insert_with(|| TableAccess {
+            access: RecordAccess::ALL,
+            ..Default::default()
+        });
+        match i {
+            0 => ta.access.create = Level::Limited,
+            1 => ta.access.view = Level::Limited,
+            2 => ta.access.edit = Level::Limited,
+            _ => ta.access.delete = Level::Limited,
+        }
+        ta.limits[i] = Some(l);
     }
     for v in a.values("--field-access") {
         let (tf, acc) = v
@@ -476,20 +535,14 @@ fn edit_set(d: &Doc, new: &mut Security, id: u32, a: &Args) -> Res<()> {
             .map(|x| x.id)
             .ok_or_else(|| format!("no field {f:?}"))?;
         let base = s.records.unwrap_or(RecordAccess::ALL);
-        let ta = s.tables.entry(tid).or_insert_with(|| TableAccess {
-            access: base,
-            ..Default::default()
-        });
-        // SEC-02 §2.5: per-field access is the table's `limité…` list; a
-        // field without an entry is refused.
-        if ta.access.fields != security::FIELDS_LIMITED {
-            ta.access.fields = security::FIELDS_LIMITED;
-            ta.fields.clear();
-        }
-        match level(acc)? {
-            security::NO_ACCESS => ta.fields.remove(&fid),
-            v => ta.fields.insert(fid, v),
-        };
+        s.tables
+            .entry(tid)
+            .or_insert_with(|| TableAccess {
+                access: base,
+                ..Default::default()
+            })
+            .fields
+            .insert(fid, level(acc)?);
     }
     for (opt, cat) in [
         ("--layouts", security::LAYOUTS),
