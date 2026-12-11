@@ -2122,7 +2122,7 @@ fn login_dialog_and_privileges() {
     assert!(app.doc.is_none() && app.security.login.is_some());
     // Pre-filled with the user name; the guest is inactive: no guest button.
     let l = app.security.login.as_mut().unwrap();
-    assert_eq!(l.account, calc::functions::user_name());
+    assert_eq!(l.account, security_ui::os_user_name());
     assert!(!l.guest);
     l.account.clear();
     let mut h = harness_for(app);
@@ -2139,7 +2139,7 @@ fn login_dialog_and_privileges() {
     h.get_by_label(security_ui::t("Password:"))
         .type_text("wrong");
     h.run_steps(1);
-    h.get_by_label(security_ui::t("Sign In")).click();
+    h.get_by_label(security_ui::t("Log In")).click();
     h.run_steps(2);
     assert!(h.state().doc.is_none());
     h.get_by_label(security_ui::wrong_password());
@@ -2148,7 +2148,7 @@ fn login_dialog_and_privileges() {
     h.get_by_label(security_ui::t("Password:"))
         .type_text("test123");
     h.run_steps(1);
-    h.get_by_label(security_ui::t("Sign In")).click();
+    h.get_by_label(security_ui::t("Log In")).click();
     h.run_steps(3);
     let d = h.state().doc.as_ref().expect("opened");
     assert_eq!(d.db.session().unwrap().account_name(), "viewer");
@@ -2352,7 +2352,7 @@ fn sign_in(h: &mut Harness<'static, App>, password: &str) {
     h.get_by_label(security_ui::t("Password:"))
         .type_text(password);
     h.run_steps(1);
-    h.get_by_label(security_ui::t("Sign In")).click();
+    h.get_by_label(security_ui::t("Log In")).click();
     h.run_steps(3);
 }
 
@@ -2414,7 +2414,7 @@ fn login_attempts_and_forced_change() {
     // dialog closes; the fields are set directly from here on.
     h.state_mut().security.login.as_mut().unwrap().password = "test123".into();
     h.run_steps(5);
-    h.get_by_label(security_ui::t("Sign In")).click();
+    h.get_by_label(security_ui::t("Log In")).click();
     h.run_steps(3);
     let set = |h: &mut Harness<'static, App>, confirm: &str| {
         let l = h.state_mut().security.login.as_mut().unwrap();
@@ -2450,7 +2450,7 @@ fn change_dialog_cancel_and_wrong_old_password() {
     let sign_in = |h: &mut Harness<'static, App>| {
         h.state_mut().security.login.as_mut().unwrap().password = "test123".into();
         h.run_steps(5);
-        h.get_by_label(security_ui::t("Sign In")).click();
+        h.get_by_label(security_ui::t("Log In")).click();
         h.run_steps(3);
         assert!(h.state().security.login.as_ref().unwrap().change.is_some());
         h.run_steps(5);

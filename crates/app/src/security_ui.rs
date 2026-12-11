@@ -7,13 +7,19 @@
 //! the file opens only with an account name and password that match, and
 //! Manage Security asks again for a full access account before it writes.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use eframe::egui;
 use fmp12::security::{
-    self, Account, Level, Menus, PrivilegeSet, RecordAccess, Security, TableAccess, flag,
+    self, Account, FIELDS_ALL, FIELDS_LIMITED, FIELDS_NONE, Level, Menus, PrivilegeSet,
+    RecordAccess, Security, TableAccess, flag,
 };
 
 use crate::chrome::{self, rgb};
 use crate::{App, Database, i18n, wpf};
+
+/// The login dialog's check box (SEC-01 v1.7 §2.2), never ticked.
+const SAVE_PASSWORD: &str = "Save password in credential manager";
 
 /// UI strings: English keys, French as FileMaker 26's French UI writes them.
 pub fn t(key: &'static str) -> &'static str {
@@ -27,9 +33,11 @@ pub fn t(key: &'static str) -> &'static str {
         "Open" => "Ouvrir",
         "Sign In" => "Connexion",
         "Cancel" => "Annuler",
-        "Account Name:" => "Nom du compte :",
+        "Account Name:" => "Nom de compte :",
         "Password:" => "Mot de passe :",
-        "Sign in to open the file" => "Connectez-vous pour ouvrir le fichier",
+        "Sign in to open" => "Connectez-vous pour ouvrir",
+        "Log In" => "Se connecter",
+        SAVE_PASSWORD => "Enregistrer le mot de passe dans le gestionnaire d'identification",
         "This file is encrypted. Enter its encryption password." => {
             "Ce fichier est chiffré. Saisissez son mot de passe de chiffrement."
         }
@@ -147,6 +155,11 @@ pub fn t(key: &'static str) -> &'static str {
     }
 }
 
+/// French as the spec gives it, English otherwise.
+fn l(fr: &'static str, en: &'static str) -> &'static str {
+    if i18n::french() { fr } else { en }
+}
+
 /// FileMaker's alert for an account name and password that do not open
 /// the file, also shown for an inactive account (French text as FileMaker
 /// 26 shows it).
@@ -258,6 +271,14 @@ pub(crate) fn change_password_step_ui(
     })))
 }
 
+/// The operating system's user name (`USERNAME`, `USER` elsewhere), which
+/// the login dialog proposes (SEC-01 v1.7 §2.2); empty when unset.
+pub(crate) fn os_user_name() -> String {
+    std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_default()
+}
+
 /// A protected file waiting for its login dialog (SEC-01 §2.3).
 pub struct Login {
     pub name: String,
@@ -292,11 +313,48 @@ pub struct Manage {
     set: Option<u32>,
     /// New password typed for an account (account id → text).
     passwords: std::collections::BTreeMap<u32, String>,
-    /// Calculations of limited record actions being typed: (set, table, action).
-    limits: std::collections::BTreeMap<(u32, u32, usize), String>,
+    /// « limité… » calculations of record rights: (set, table, action) →
+    /// text; table 0 is [Toute nouvelle table]. Kept in memory only: their
+    /// stored form is 🔸 (SEC-02 §2.7), so OK refuses a set that has one.
+    limits: BTreeMap<(u32, u32, usize), String>,
+    /// *Privilèges personnalisés d'accès aux enregistrements* (SEC-02 §2.5).
+    custom: Option<CustomRecords>,
+    /// *Modifier le privilège étendu* (SEC-02 §2.6): keyword, description,
+    /// the sets checked.
+    extended: Option<(String, String, BTreeSet<u32>)>,
+    /// The S23 alert is up / was answered *Autoriser*.
+    no_password_alert: bool,
+    no_password_allowed: bool,
     /// The full access login asked for on OK.
     confirm: Option<(String, String)>,
     error: Option<String>,
+}
+
+/// One row of the custom record privileges: a table (`None`: [Toute
+/// nouvelle table]), its name, its rights (`None`: `-`, no entry) and its
+/// per-field list.
+#[derive(Clone)]
+struct RecordRow {
+    table: Option<u32>,
+    name: String,
+    access: Option<RecordAccess>,
+    fields: BTreeMap<u32, u8>,
+}
+
+/// The field list's rows: field id, name, access.
+type FieldRows = Vec<(u32, String, u8)>;
+
+/// *Privilèges personnalisés d'accès aux enregistrements* of set `set`.
+struct CustomRecords {
+    set: u32,
+    rows: Vec<RecordRow>,
+    selected: BTreeSet<usize>,
+    /// The *Calcul* dialog of a « limité… » right: action (0 create, 1
+    /// view, 2 edit, 3 delete), text, occurrence, function search, find.
+    calc: Option<(usize, String, u32, String, String)>,
+    /// *Privilèges personnalisés d'accès aux rubriques*: row, fields
+    /// (id, name, access), the selected ones.
+    fields: Option<(usize, FieldRows, BTreeSet<usize>)>,
 }
 
 /// An encrypted file waiting for its encryption password (never stored
@@ -329,6 +387,8 @@ pub struct State {
     pub ear: Option<EarPrompt>,
     pub encrypt: Option<EncryptCopy>,
     manage: Option<Manage>,
+    /// File › *Modifier mot de passe…*: old, new, confirmation.
+    pub change: Option<Vec<String>>,
 }
 
 /// The [`fmp12::ear::Encryption`] of the encrypted copy dialog, or why not.
@@ -378,14 +438,6 @@ fn access_combo(
     *v != before
 }
 
-fn level_label(l: Level) -> &'static str {
-    match l {
-        Level::Yes => t("yes"),
-        Level::No => t("no"),
-        Level::Limited => t("limited"),
-    }
-}
-
 impl App {
     /// Opens a file that needs a login: keeps it for the login dialog.
     pub(crate) fn ask_login(&mut self, name: String, file: fmp12::File) {
@@ -397,8 +449,8 @@ impl App {
             name,
             file,
             path: None,
-            // The user name of the preferences (Get ( UserName )).
-            account: calc::functions::user_name(),
+            // SEC-01 v1.7 §2.2: the operating system's user name.
+            account: os_user_name(),
             password: String::new(),
             attempts: 0,
             guest,
@@ -592,8 +644,9 @@ impl App {
         let (mut submit, mut cancel, mut guest) = (false, false, false);
         egui::Modal::new(egui::Id::NULL.with("login")).show(ctx, |ui| {
             ui.set_max_width(420.0);
-            ui.heading(format!("{} « {} »", t("Open"), l.name));
-            ui.label(t("Sign in to open the file"));
+            // SEC-01 v1.7 §2.2–2.3: « Ouvrir "<file>" ».
+            ui.heading(format!("{} \"{}\"", t("Open"), l.name));
+            ui.label(format!("{} \"{}\".", t("Sign in to open"), l.name));
             egui::Grid::new("login_grid").num_columns(2).show(ui, |ui| {
                 let lab = ui.label(t("Account Name:"));
                 ui.add(egui::TextEdit::singleline(&mut l.account).id_salt("login_account"))
@@ -612,6 +665,10 @@ impl App {
                 }
                 ui.end_row();
             });
+            // ponytail: shown off and inert; BaseCraft stores no password
+            // (the credential manager writes outside the file, SEC-01 §1).
+            let mut keep = false;
+            ui.add_enabled(false, egui::Checkbox::new(&mut keep, t(SAVE_PASSWORD)));
             if let Some(e) = &l.error {
                 ui.colored_label(egui::Color32::RED, e);
             }
@@ -619,7 +676,7 @@ impl App {
                 if l.guest && ui.button(t("Sign In as Guest")).clicked() {
                     guest = true;
                 }
-                if ui.button(t("Sign In")).clicked() {
+                if ui.button(t("Log In")).clicked() {
                     submit = true;
                 }
                 if ui.button(t("Cancel")).clicked() {
@@ -738,6 +795,51 @@ impl App {
         }
     }
 
+    /// File › *Modifier mot de passe…* (SEC-01 v1.7 §2.2).
+    pub(crate) fn open_change_password(&mut self) {
+        self.security.change = Some(vec![String::new(); 3]);
+    }
+
+    /// The dialog of the step *Modifier mot de passe* with dialog
+    /// ([`change_password_step_ui`]) for the current account, with the same
+    /// rules (SEC-01 v1.7: its alerts were observed for the step only 🔸):
+    /// a differing confirmation alerts and keeps the dialog; a wrong old
+    /// password or new = old closes it with no alert and nothing changed.
+    fn file_change_password_ui(&mut self, ctx: &egui::Context) {
+        let Some(inputs) = self.security.change.as_mut() else {
+            return;
+        };
+        let Some(d) = self.doc.as_mut() else {
+            self.security.change = None;
+            return;
+        };
+        use fmstore::accounts::{CHANGE_STEP_TEXT, CHANGE_TITLE};
+        let dialog = script::Dialog {
+            title: CHANGE_TITLE.into(),
+            message: CHANGE_STEP_TEXT.into(),
+            buttons: vec!["OK".into(), t("Cancel").into()],
+            inputs: Vec::new(),
+            account: Some(
+                d.db.session()
+                    .map(|s| s.account_name().to_string())
+                    .unwrap_or_default(),
+            ),
+        };
+        match change_password_step_ui(ctx, &dialog, inputs) {
+            None => {}
+            Some(Err(e)) => self.messages.push((String::new(), e)),
+            Some(Ok(a)) => {
+                self.security.change = None;
+                if let script::Answer::Dialog(a) = a
+                    && a.button == 1
+                    && d.db.change_password(&a.inputs[0], &a.inputs[1]).is_ok()
+                {
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+
     /// File › Manage › Security…: only for a full access account.
     pub(crate) fn open_security(&mut self) {
         if self.remote_refuses(t("Manage Security")) {
@@ -757,6 +859,10 @@ impl App {
                     advanced: false,
                     passwords: Default::default(),
                     limits: Default::default(),
+                    custom: None,
+                    extended: None,
+                    no_password_alert: false,
+                    no_password_allowed: false,
                     confirm: None,
                     error: None,
                 })
@@ -771,6 +877,7 @@ impl App {
         self.ear_ui(ctx);
         self.encrypt_copy_ui(ctx);
         self.login_ui(ctx);
+        self.file_change_password_ui(ctx);
         if let Some(d) = self.doc.as_mut()
             && d.db.last_denied().is_some()
         {
@@ -784,7 +891,6 @@ impl App {
             return;
         };
         let Some(d) = self.doc.as_ref() else { return };
-        let names = fmp12::calc::FileNames::load(&d.file).unwrap_or_default();
         let mut close = None;
         let title = format!("{} {} “{}”", t("Manage Security"), t("for"), d.name);
         // VIS-36: a 844 × 461 px client area; the account list, its detail
@@ -853,9 +959,28 @@ impl App {
                     ui.set_min_width(760.0);
                     ui.heading(t("Privilege Sets"));
                     sets_tab(ui, &mut m, d);
+                    extended_tab(ui, &mut m);
                     if ui.button(t("Close")).clicked() {
                         m.advanced = false;
                     }
+                });
+                custom_records_ui(&ctx, &mut m, d);
+                extended_editor_ui(&ctx, &mut m);
+            }
+            if m.no_password_alert {
+                egui::Modal::new(egui::Id::NULL.with("security_no_password")).show(&ctx, |ui| {
+                    ui.set_max_width(420.0);
+                    ui.label(NO_PASSWORD_ALERT);
+                    ui.horizontal(|ui| {
+                        if ui.button(l("Autoriser", "Allow")).clicked() {
+                            m.no_password_alert = false;
+                            m.no_password_allowed = true;
+                            close = Some(true);
+                        }
+                        if ui.button(t("Cancel")).clicked() {
+                            m.no_password_alert = false;
+                        }
+                    });
                 });
             }
             if let Some((mut acc, mut pw)) = m.confirm.take() {
@@ -903,7 +1028,7 @@ impl App {
             None => self.security.manage = Some(m),
             Some(false) => {}
             Some(true) => {
-                if let Err(e) = self.apply_security(&mut m, &names) {
+                if let Err(e) = self.apply_security(&mut m) {
                     m.error = (!e.is_empty()).then_some(e);
                     self.security.manage = Some(m);
                 }
@@ -913,11 +1038,13 @@ impl App {
 
     /// OK in Manage Security: asks for a full access login (the first OK
     /// shows the fields), then writes the accounts and privilege sets.
-    fn apply_security(
-        &mut self,
-        m: &mut Manage,
-        names: &fmp12::calc::FileNames,
-    ) -> Result<(), String> {
+    fn apply_security(&mut self, m: &mut Manage) -> Result<(), String> {
+        // SEC-02 S23 / SEC-01 §2.1: a full access account without a
+        // password asks first.
+        if !m.no_password_allowed && no_password_full_access(m) {
+            m.no_password_alert = true;
+            return Err(String::new());
+        }
         let Some((acc, pw)) = m.confirm.clone() else {
             m.confirm = Some((
                 self.doc
@@ -947,22 +1074,6 @@ impl App {
                 && !p.is_empty()
             {
                 a.set_password(p);
-            }
-        }
-        for ((set, table, action), src) in &m.limits {
-            let to = names
-                .occurrences
-                .iter()
-                .find(|o| o.base_table == *table)
-                .map_or(0, |o| o.id);
-            let l = security::limit(src, to, names).map_err(|e| format!("{src}: {e}"))?;
-            if let Some(ta) = new
-                .sets
-                .iter_mut()
-                .find(|s| s.id == *set)
-                .and_then(|s| s.tables.get_mut(table))
-            {
-                ta.limits[*action] = Some(l);
             }
         }
         let bytes = security::save(&d.file, &session, &new).map_err(|e| e.to_string())?;
@@ -1213,13 +1324,8 @@ fn sets_tab(ui: &mut egui::Ui, m: &mut Manage, d: &crate::Doc) {
                 .map(|i| format!("{} {i}", t("Privilege Set")))
                 .find(|n| m.sec.set_named(n).is_none())
                 .unwrap_or_default();
-            let mut s = PrivilegeSet {
-                name: n,
-                records: Some(RecordAccess::NONE),
-                ..Default::default()
-            };
-            s.set_menus(Menus::Minimum);
-            m.set = Some(m.sec.add_set(s));
+            // SEC-02 §2.2: everything refused, `fmreauthenticate10`.
+            m.set = Some(m.sec.new_set(&n));
         }
         if ui
             .add_enabled(m.set.is_some(), egui::Button::new(t("Duplicate")))
@@ -1276,7 +1382,7 @@ fn sets_tab(ui: &mut egui::Ui, m: &mut Manage, d: &crate::Doc) {
                 ui.add(egui::TextEdit::singleline(&mut s.description).id_salt("set_desc"));
                 ui.end_row();
             });
-            ui.collapsing(t("Records"), |ui| records_grid(ui, s, d, &mut m.limits));
+            records_choice(ui, s, d, &mut m.custom);
             ui.collapsing(t("Layouts"), |ui| {
                 items_grid(
                     ui,
@@ -1370,93 +1476,635 @@ fn sets_tab(ui: &mut egui::Ui, m: &mut Manage, d: &crate::Doc) {
         });
 }
 
-/// Record privileges per table: create, view, edit, delete (yes, no, or
-/// limited by a calculation) and the access of the fields.
-fn records_grid(
+/// SEC-02 S23: OK with a full access account that has no password.
+pub const NO_PASSWORD_ALERT: &str = "Un ou plusieurs comptes disposant de l'intégralité des autorisations d'accès n'ont pas de mot de passe. Cette situation constitue un risque pour la sécurité. Souhaitez-vous autoriser cette situation ?";
+
+/// Whether an active full access FileMaker account will have no password
+/// (SEC-01 §2.1: each account checked against the empty password, a new
+/// password typed in the dialog counting).
+fn no_password_full_access(m: &Manage) -> bool {
+    m.sec.accounts.iter().any(|a| {
+        a.privilege_set == 1
+            && a.active
+            && !a.is_guest()
+            && a.kind == 0
+            && match m.passwords.get(&a.id).filter(|p| !p.is_empty()) {
+                Some(_) => false,
+                None => a.check_password(""),
+            }
+    })
+}
+
+/// *Enregistrements* (SEC-02 §2.2) as its drop-down shows a set.
+fn records_label(s: &PrivilegeSet) -> &'static str {
+    use fmstore::privileges::RecordAccess as R;
+    let all = |a: &RecordAccess| a.fields == FIELDS_ALL;
+    let choice = match (s.tables.is_empty(), s.records) {
+        (true, None) => R::NoAccess,
+        (true, Some(a)) if all(&a) => match [a.create, a.view, a.edit, a.delete] {
+            [Level::Yes, Level::Yes, Level::Yes, Level::Yes] => R::CreateEditDelete,
+            [Level::Yes, Level::Yes, Level::Yes, Level::No] => R::CreateEdit,
+            [Level::No, Level::Yes, Level::No, Level::No] => R::ViewOnly,
+            _ => R::Custom,
+        },
+        _ => R::Custom,
+    };
+    choice.label()
+}
+
+/// The *Enregistrements* drop-down: the four whole-file choices, or
+/// *Autorisations d'accès personnalisées...*, which opens [`CustomRecords`].
+fn records_choice(
     ui: &mut egui::Ui,
     s: &mut PrivilegeSet,
     d: &crate::Doc,
-    limits: &mut std::collections::BTreeMap<(u32, u32, usize), String>,
+    custom: &mut Option<CustomRecords>,
 ) {
-    let names = fmp12::calc::FileNames::load(&d.file).unwrap_or_default();
-    egui::Grid::new("records_grid")
-        .striped(true)
-        .show(ui, |ui| {
-            ui.strong("");
-            for h in ["Create", "View", "Edit", "Delete", "Fields"] {
-                ui.strong(t(h));
-            }
-            ui.end_row();
-            let tables: Vec<(u32, String)> =
-                d.db.tables.iter().map(|x| (x.id, x.name.clone())).collect();
-            for (tid, tname) in tables {
-                ui.label(&tname);
-                let mut ta = s.tables.get(&tid).cloned().unwrap_or_else(|| TableAccess {
-                    access: s.records.unwrap_or(RecordAccess::NONE),
-                    ..Default::default()
-                });
-                let mut changed = false;
-                let mut lv = [
-                    ta.access.create,
-                    ta.access.view,
-                    ta.access.edit,
-                    ta.access.delete,
-                ];
-                for (i, l) in lv.iter_mut().enumerate() {
-                    let before = *l;
-                    egui::ComboBox::from_id_salt(("rec", tid, i))
-                        .width(70.0)
-                        .selected_text(level_label(*l))
-                        .show_ui(ui, |ui| {
-                            for x in [Level::Yes, Level::No, Level::Limited] {
-                                // Create has no calculation in FileMaker.
-                                if x == Level::Limited && i == 0 {
-                                    continue;
-                                }
-                                ui.selectable_value(l, x, level_label(x));
-                            }
-                        });
-                    changed |= *l != before;
-                }
-                let mut fa = ta.access.fields;
-                changed |= access_combo(ui, ("fields", tid), &mut fa, false);
-                ui.end_row();
-                // The calculations of limited actions.
-                for (i, l) in lv.iter().enumerate() {
-                    if *l != Level::Limited {
-                        continue;
+    use fmstore::privileges::RecordAccess as R;
+    let cur = records_label(s);
+    let mut pick = None;
+    ui.horizontal(|ui| {
+        let lab = ui.label(t("Records"));
+        egui::ComboBox::from_id_salt("set_records")
+            .selected_text(cur)
+            .width(330.0)
+            .show_ui(ui, |ui| {
+                for c in R::ALL {
+                    if c == R::Custom {
+                        ui.separator();
                     }
-                    let key = (s.id, tid, i);
-                    let text = limits.entry(key).or_insert_with(|| {
-                        ta.limits[i]
-                            .as_ref()
-                            .and_then(|x| {
-                                let to = fmp12::calc::context(&x.context).unwrap_or(0);
-                                fmp12::calc::decompile(&x.tokens, to, &names).ok()
-                            })
-                            .unwrap_or_default()
-                    });
-                    ui.label("");
-                    ui.label(format!(
-                        "{} — {}",
-                        t(["Create", "View", "Edit", "Delete"][i]),
-                        t("Calculation:")
-                    ));
-                    ui.add(egui::TextEdit::singleline(text).id_salt(("limit", tid, i)));
+                    if ui.selectable_label(c.label() == cur, c.label()).clicked() {
+                        pick = Some(c);
+                    }
+                }
+            })
+            .response
+            .labelled_by(lab.id);
+    });
+    let Some(c) = pick else { return };
+    let whole = |a: RecordAccess| Some(RecordAccess { stored: None, ..a });
+    match c {
+        R::CreateEditDelete => {
+            (s.records, s.tables) = (whole(RecordAccess::ALL), Default::default())
+        }
+        R::CreateEdit => {
+            s.records = whole(RecordAccess {
+                delete: Level::No,
+                ..RecordAccess::ALL
+            });
+            s.tables.clear();
+        }
+        R::ViewOnly => (s.records, s.tables) = (whole(RecordAccess::VIEW), Default::default()),
+        R::NoAccess => (s.records, s.tables) = (None, Default::default()),
+        R::Custom => *custom = Some(CustomRecords::of(s, d)),
+    }
+}
+
+impl CustomRecords {
+    /// The dialog over set `s`: one row per table of the file, then [Toute
+    /// nouvelle table] (a new set: every cell `-`).
+    fn of(s: &PrivilegeSet, d: &crate::Doc) -> CustomRecords {
+        let mut rows: Vec<RecordRow> =
+            d.db.tables
+                .iter()
+                .map(|t| {
+                    let own = s.tables.get(&t.id);
+                    RecordRow {
+                        table: Some(t.id),
+                        name: t.name.clone(),
+                        access: own.map(|a| a.access),
+                        fields: own.map(|a| a.fields.clone()).unwrap_or_default(),
+                    }
+                })
+                .collect();
+        rows.push(RecordRow {
+            table: None,
+            name: l("[Toute nouvelle table]", "[Any New Table]").into(),
+            access: s.records,
+            fields: BTreeMap::new(),
+        });
+        CustomRecords {
+            set: s.id,
+            rows,
+            selected: BTreeSet::new(),
+            calc: None,
+            fields: None,
+        }
+    }
+
+    /// The rights of the first selected row (`-` rows read as all `non`).
+    fn first(&self) -> Option<RecordAccess> {
+        let i = *self.selected.first()?;
+        Some(self.rows[i].access.unwrap_or(RecordAccess::NONE))
+    }
+
+    /// Sets the selected rows' rights with `f`.
+    fn apply(&mut self, f: impl Fn(&mut RecordAccess)) {
+        for &i in &self.selected {
+            let a = self.rows[i].access.get_or_insert(RecordAccess::NONE);
+            f(a);
+        }
+    }
+}
+
+fn yes_no(l_: Level) -> &'static str {
+    match l_ {
+        Level::Yes => l("oui", "yes"),
+        Level::No => l("non", "no"),
+        Level::Limited => l("limité…", "limited…"),
+    }
+}
+
+fn fields_label(f: u8) -> &'static str {
+    match f {
+        FIELDS_ALL => l("toutes", "all"),
+        FIELDS_LIMITED => l("limité…", "limited…"),
+        _ => l("aucune", "none"),
+    }
+}
+
+fn field_label(v: u8) -> &'static str {
+    match v {
+        security::MODIFIABLE => l("modifiable", "modifiable"),
+        security::VIEW_ONLY => l("lecture seule", "view only"),
+        _ => l("accès refusé", "no access"),
+    }
+}
+
+/// *Privilèges personnalisés d'accès aux enregistrements* (SEC-02 §2.5):
+/// the table's rows, *Privilèges :* five menus setting the selected rows,
+/// *Sélectionner tout*, OK, *Annuler*; « limité… » opens *Calcul* (a
+/// record right) or the field list (*Rubriques*).
+fn custom_records_ui(ctx: &egui::Context, m: &mut Manage, d: &crate::Doc) {
+    let Some(c) = m.custom.as_mut() else { return };
+    let mut close = None;
+    egui::Modal::new(egui::Id::NULL.with("custom_records")).show(ctx, |ui| {
+        ui.set_min_width(640.0);
+        ui.heading(l(
+            "Privilèges personnalisés d'accès aux enregistrements",
+            "Custom Record Privileges",
+        ));
+        egui::Grid::new("custom_records_grid")
+            .striped(true)
+            .show(ui, |ui| {
+                for h in [
+                    l("Nom de la table", "Table Name"),
+                    l("Affichage", "View"),
+                    l("Edition", "Edit"),
+                    l("Création", "Create"),
+                    l("Suppression", "Delete"),
+                    l("Accès aux rubriques", "Field Access"),
+                ] {
+                    ui.strong(h);
+                }
+                ui.end_row();
+                for (i, r) in c.rows.iter().enumerate() {
+                    let on = c.selected.contains(&i);
+                    if ui.selectable_label(on, &r.name).clicked() {
+                        if on {
+                            c.selected.remove(&i);
+                        } else {
+                            c.selected.insert(i);
+                        }
+                    }
+                    match r.access {
+                        None => {
+                            for _ in 0..5 {
+                                ui.label("-");
+                            }
+                        }
+                        Some(a) => {
+                            for x in [a.view, a.edit, a.create, a.delete] {
+                                ui.label(yes_no(x));
+                            }
+                            ui.label(fields_label(a.fields));
+                        }
+                    }
                     ui.end_row();
                 }
-                if changed {
-                    ta.access = RecordAccess {
-                        create: lv[0],
-                        view: lv[1],
-                        edit: lv[2],
-                        delete: lv[3],
-                        fields: fa,
-                    };
-                    s.tables.insert(tid, ta);
+            });
+        ui.separator();
+        let any = !c.selected.is_empty();
+        let first = c.first();
+        ui.label(l("Privilèges :", "Set Privileges:"));
+        let mut pending_calc = None;
+        let mut open_fields = false;
+        egui::Grid::new("custom_records_menus").show(ui, |ui| {
+            // (label, current, choices with « limité… », action index)
+            let menus: [(&str, Option<Level>, bool, usize); 4] = [
+                (l("Affichage", "View"), first.map(|a| a.view), true, 1),
+                (l("Edition", "Edit"), first.map(|a| a.edit), true, 2),
+                (l("Création", "Create"), first.map(|a| a.create), false, 0),
+                (l("Suppression", "Delete"), first.map(|a| a.delete), true, 3),
+            ];
+            for (label, cur, limited, action) in menus {
+                let lab = ui.label(label);
+                // *Edition* is greyed while *Affichage* is `non`.
+                let enabled = any && !(action == 2 && first.is_some_and(|a| a.view == Level::No));
+                let mut pick = None;
+                ui.add_enabled_ui(enabled, |ui| {
+                    egui::ComboBox::from_id_salt(("custom_menu", action))
+                        .selected_text(cur.map_or("", yes_no))
+                        .show_ui(ui, |ui| {
+                            let mut choices = vec![Level::Yes];
+                            if limited {
+                                choices.push(Level::Limited);
+                            }
+                            choices.push(Level::No);
+                            for x in choices {
+                                if ui.selectable_label(cur == Some(x), yes_no(x)).clicked() {
+                                    pick = Some(x);
+                                }
+                            }
+                        })
+                        .response
+                        .labelled_by(lab.id);
+                });
+                match pick {
+                    Some(Level::Limited) => pending_calc = Some(action),
+                    Some(x) => c.apply(|a| {
+                        match action {
+                            0 => a.create = x,
+                            1 => a.view = x,
+                            2 => a.edit = x,
+                            _ => a.delete = x,
+                        }
+                        if action == 1 && x == Level::No {
+                            a.edit = Level::No;
+                        }
+                    }),
+                    None => {}
+                }
+                ui.end_row();
+            }
+            let lab = ui.label(l("Rubriques", "Field Access"));
+            let cur = first.map(|a| a.fields);
+            let mut pick = None;
+            ui.add_enabled_ui(any, |ui| {
+                egui::ComboBox::from_id_salt("custom_menu_fields")
+                    .selected_text(cur.map_or("", fields_label))
+                    .show_ui(ui, |ui| {
+                        for x in [FIELDS_ALL, FIELDS_LIMITED, FIELDS_NONE] {
+                            if ui
+                                .selectable_label(cur == Some(x), fields_label(x))
+                                .clicked()
+                            {
+                                pick = Some(x);
+                            }
+                        }
+                    })
+                    .response
+                    .labelled_by(lab.id);
+            });
+            match pick {
+                Some(FIELDS_LIMITED) => open_fields = true,
+                Some(x) => c.apply(|a| a.fields = x),
+                None => {}
+            }
+            ui.end_row();
+        });
+        if let Some(action) = pending_calc
+            && let Some(&i) = c.selected.first()
+        {
+            let table = c.rows[i].table.unwrap_or(0);
+            let text = m
+                .limits
+                .get(&(c.set, table, action))
+                .cloned()
+                .unwrap_or_default();
+            let to =
+                d.db.occurrences
+                    .iter()
+                    .find(|o| o.base_table == table)
+                    .map_or(0, |o| o.id);
+            c.calc = Some((action, text, to, String::new(), String::new()));
+        }
+        if open_fields && let Some(&i) = c.selected.first() {
+            let r = &c.rows[i];
+            let limited = r.access.is_some_and(|a| a.fields == FIELDS_LIMITED);
+            let list = r
+                .table
+                .and_then(|t| d.db.table(t))
+                .map(|t| {
+                    t.fields
+                        .iter()
+                        .map(|f| {
+                            // `accès refusé` at first (SEC-02 §2.5).
+                            let v = r.fields.get(&f.id).copied().filter(|_| limited);
+                            (f.id, f.name.clone(), v.unwrap_or(security::NO_ACCESS))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            c.fields = Some((i, list, BTreeSet::new()));
+        }
+        ui.horizontal(|ui| {
+            if ui.button(l("Sélectionner tout", "Select All")).clicked() {
+                c.selected = (0..c.rows.len()).collect();
+            }
+            if ui.button("OK").clicked() {
+                close = Some(true);
+            }
+            if ui.button(t("Cancel")).clicked() {
+                close = Some(false);
+            }
+        });
+    });
+    limit_calc_ui(ctx, m, d);
+    field_list_ui(ctx, m);
+    match close {
+        Some(true) => {
+            let Some(c) = m.custom.take() else { return };
+            let Some(s) = m.sec.sets.iter_mut().find(|s| s.id == c.set) else {
+                return;
+            };
+            s.tables.clear();
+            for r in c.rows {
+                match (r.table, r.access) {
+                    (None, a) => s.records = a,
+                    (Some(t), Some(access)) => {
+                        s.tables.insert(
+                            t,
+                            TableAccess {
+                                access,
+                                fields: r.fields,
+                            },
+                        );
+                    }
+                    (Some(_), None) => {}
+                }
+            }
+        }
+        Some(false) => m.custom = None,
+        None => {}
+    }
+}
+
+/// *Calcul* for a « limité… » record right (SEC-02 §2.5): Specify
+/// Calculation's panes (SCH-03 §2.7) with the Boolean notes. OK sets the
+/// right of the selected rows to « limité… » and keeps the text in memory.
+fn limit_calc_ui(ctx: &egui::Context, m: &mut Manage, d: &crate::Doc) {
+    let Some(c) = m.custom.as_mut() else { return };
+    let Some((action, text, to, search, find)) = c.calc.as_mut() else {
+        return;
+    };
+    let table = c
+        .selected
+        .first()
+        .and_then(|&i| c.rows[i].table)
+        .unwrap_or(0);
+    let mut done = None;
+    let title = l("Indiquer le calcul", "Specify Calculation");
+    let shut = wpf::dialog(ctx, "sec_limit_calc", title, [890.0, 465.0], |ui| {
+        let o = ui.max_rect().min - egui::vec2(1.0, 33.0);
+        crate::manage_db::calc_panes(ui, o, text, (to, search, find), None, &d.db, table);
+        let at = |x: f32, y: f32, w: f32| {
+            egui::Rect::from_min_size(ui.max_rect().min + egui::vec2(x, y), egui::vec2(w, 22.0))
+        };
+        for (i, note) in [
+            l("Le résultat du calcul doit être Booléen", "Calculation result must be Boolean"),
+            l(
+                "Valeurs non nulles = VRAI (accès autorisé). Valeurs nulles ou vides = FAUX (accès refusé).",
+                "Non-zero values = TRUE (access granted). Zero or empty values = FALSE (access denied).",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            wpf::text_in(ui, at(11.0, 372.0 + 20.0 * i as f32, 700.0), note, note, wpf::INK);
+        }
+        if wpf::button(ui, at(750.0, 435.0, 60.0), "OK", true, false).clicked() {
+            done = Some(true);
+        }
+        if wpf::button(ui, at(820.0, 435.0, 60.0), t("Cancel"), true, false).clicked() {
+            done = Some(false);
+        }
+    });
+    let done = if shut { Some(false) } else { done };
+    if done == Some(true) {
+        let action = *action;
+        let text = text.clone();
+        let tables: Vec<u32> = c
+            .selected
+            .iter()
+            .map(|&i| c.rows[i].table.unwrap_or(0))
+            .collect();
+        c.apply(|a| match action {
+            0 => a.create = Level::Limited,
+            1 => a.view = Level::Limited,
+            2 => a.edit = Level::Limited,
+            _ => a.delete = Level::Limited,
+        });
+        for t in tables {
+            m.limits.insert((c.set, t, action), text.clone());
+        }
+    }
+    if done.is_some()
+        && let Some(c) = m.custom.as_mut()
+    {
+        c.calc = None;
+    }
+}
+
+/// *Privilèges personnalisés d'accès aux rubriques* (SEC-02 §2.5): one row
+/// per field, *Privilège :* `modifiable` / `lecture seule` / `accès
+/// refusé` for the selected rows, *Sélectionner tout*, OK, *Annuler*. OK
+/// makes the table's *Rubriques* « limité… » with this list.
+fn field_list_ui(ctx: &egui::Context, m: &mut Manage) {
+    let Some(c) = m.custom.as_mut() else { return };
+    let Some((row, list, selected)) = c.fields.as_mut() else {
+        return;
+    };
+    let mut close = None;
+    let name = c.rows[*row].name.clone();
+    egui::Modal::new(egui::Id::NULL.with("custom_fields")).show(ctx, |ui| {
+        ui.set_min_width(420.0);
+        ui.heading(l(
+            "Privilèges personnalisés d'accès aux rubriques",
+            "Custom Field Privileges",
+        ));
+        ui.label(format!(
+            "{} \"{name}\"",
+            l(
+                "Privilèges d'accès aux rubriques pour :",
+                "Field privileges for:"
+            )
+        ));
+        egui::ScrollArea::vertical()
+            .max_height(260.0)
+            .show(ui, |ui| {
+                egui::Grid::new("custom_fields_grid")
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.strong(l("Nom", "Name"));
+                        ui.strong(l("Privilège", "Privilege"));
+                        ui.end_row();
+                        for (i, (_, n, v)) in list.iter().enumerate() {
+                            let on = selected.contains(&i);
+                            if ui.selectable_label(on, n).clicked() {
+                                if on {
+                                    selected.remove(&i);
+                                } else {
+                                    selected.insert(i);
+                                }
+                            }
+                            ui.label(field_label(*v));
+                            ui.end_row();
+                        }
+                    });
+            });
+        ui.horizontal(|ui| {
+            ui.label(l("Privilège :", "Privilege:"));
+            for v in [
+                security::MODIFIABLE,
+                security::VIEW_ONLY,
+                security::NO_ACCESS,
+            ] {
+                let all = !selected.is_empty() && selected.iter().all(|&i| list[i].2 == v);
+                if ui
+                    .add_enabled(
+                        !selected.is_empty(),
+                        egui::RadioButton::new(all, field_label(v)),
+                    )
+                    .clicked()
+                {
+                    for &i in selected.iter() {
+                        list[i].2 = v;
+                    }
                 }
             }
         });
+        ui.horizontal(|ui| {
+            if ui.button(l("Sélectionner tout", "Select All")).clicked() {
+                *selected = (0..list.len()).collect();
+            }
+            if ui.button("OK").clicked() {
+                close = Some(true);
+            }
+            if ui.button(t("Cancel")).clicked() {
+                close = Some(false);
+            }
+        });
+    });
+    if close == Some(true) {
+        let fields: BTreeMap<u32, u8> = list
+            .iter()
+            .filter(|(_, _, v)| *v != security::NO_ACCESS)
+            .map(|(f, _, v)| (*f, *v))
+            .collect();
+        let r = &mut c.rows[*row];
+        r.access.get_or_insert(RecordAccess::NONE).fields = FIELDS_LIMITED;
+        r.fields = fields;
+    }
+    if close.is_some() {
+        c.fields = None;
+    }
+}
+
+/// The *Privilèges étendus* tab (SEC-02 §2.6): *Mot-clé*, *Description*,
+/// *Utilisé par les jeux de privilèges*, and *Créer…*.
+fn extended_tab(ui: &mut egui::Ui, m: &mut Manage) {
+    ui.separator();
+    ui.strong(t("Extended Privileges"));
+    egui::ScrollArea::vertical()
+        .id_salt("extended_list")
+        .max_height(140.0)
+        .show(ui, |ui| {
+            egui::Grid::new("extended_grid")
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong(l("Mot-clé", "Keyword"));
+                    ui.strong(t("Description"));
+                    ui.strong(l(
+                        "Utilisé par les jeux de privilèges",
+                        "Used by privilege sets",
+                    ));
+                    ui.end_row();
+                    let mut ext: Vec<_> = m.sec.extended.iter().collect();
+                    ext.sort_by_key(|e| e.id);
+                    for e in ext {
+                        ui.label(&e.keyword);
+                        ui.label(&e.description);
+                        let used: Vec<String> = e
+                            .sets
+                            .iter()
+                            .filter_map(|id| m.sec.set(*id))
+                            .map(|s| shown(&s.name))
+                            .collect();
+                        ui.label(used.join(", "));
+                        ui.end_row();
+                    }
+                });
+        });
+    if ui.button(l("Créer…", "New…")).clicked() {
+        m.extended = Some(Default::default());
+    }
+}
+
+/// *Modifier le privilège étendu* (SEC-02 §2.6): *Mot-clé*, *Description*,
+/// *Accès* (the sets, all unchecked for a new one), OK, *Annuler*.
+fn extended_editor_ui(ctx: &egui::Context, m: &mut Manage) {
+    let Some((keyword, description, sets)) = m.extended.as_mut() else {
+        return;
+    };
+    let mut close = None;
+    let mut error = None;
+    egui::Modal::new(egui::Id::NULL.with("extended_editor")).show(ctx, |ui| {
+        ui.set_min_width(420.0);
+        ui.heading(l("Modifier le privilège étendu", "Edit Extended Privilege"));
+        egui::Grid::new("extended_editor_grid").show(ui, |ui| {
+            let lab = ui.label(l("Mot-clé :", "Keyword:"));
+            ui.add(egui::TextEdit::singleline(keyword).id_salt("ext_keyword"))
+                .labelled_by(lab.id);
+            ui.end_row();
+            let lab = ui.label(t("Description:"));
+            ui.add(egui::TextEdit::singleline(description).id_salt("ext_description"))
+                .labelled_by(lab.id);
+            ui.end_row();
+        });
+        ui.label(l("Accès :", "Access:"));
+        for s in &m.sec.sets {
+            let mut on = sets.contains(&s.id);
+            if ui.checkbox(&mut on, shown(&s.name)).changed() {
+                if on {
+                    sets.insert(s.id);
+                } else {
+                    sets.remove(&s.id);
+                }
+            }
+        }
+        ui.horizontal(|ui| {
+            if ui.button("OK").clicked() {
+                close = Some(true);
+            }
+            if ui.button(t("Cancel")).clicked() {
+                close = Some(false);
+            }
+        });
+    });
+    if close == Some(true) {
+        let k = keyword.trim().to_string();
+        if k.is_empty()
+            || m.sec
+                .extended
+                .iter()
+                .any(|e| e.keyword.to_lowercase() == k.to_lowercase())
+        {
+            error = Some(format!(
+                "{} « {k} »",
+                l("Mot-clé vide ou déjà utilisé :", "Keyword empty or taken:")
+            ));
+        } else {
+            let (d, s) = (description.clone(), std::mem::take(sets));
+            m.sec.add_extended(&k, &d, s);
+            m.extended = None;
+        }
+    } else if close == Some(false) {
+        m.extended = None;
+    }
+    if error.is_some() {
+        m.error = error;
+    }
 }
 
 /// Default access of layouts or scripts, and the items that have their own.
@@ -1490,6 +2138,337 @@ fn items_grid(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+    use crate::ui_tests::{harness_for, shot};
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    fn blank() -> Vec<u8> {
+        include_bytes!("../../fmp12/assets/blank.fmp12").to_vec()
+    }
+
+    /// A new file with table `fnd` and its text field `t` (it logs in as
+    /// Admin by itself), Manage Security open on its privilege sets.
+    fn advanced() -> Harness<'static, App> {
+        let mut file =
+            fmp12::File::from_bytes(fmp12::schema_edit::new_file("fnd").unwrap()).unwrap();
+        let mut db = engine::Database::load(&file).unwrap();
+        let t = db.tables[0].id;
+        let spec = fmp12::schema_edit::FieldSpec::new("t", fmp12::schema::DataType::Text);
+        db.add_field(&mut file, t, &spec).unwrap();
+        let mut app = App::default();
+        app.open("Sec".into(), file.bytes().to_vec());
+        app.open_security();
+        app.security.manage.as_mut().unwrap().advanced = true;
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        h
+    }
+
+    fn manage<'a>(h: &'a mut Harness<'static, App>) -> &'a mut Manage {
+        h.state_mut().security.manage.as_mut().unwrap()
+    }
+
+    /// The drop-down labelled `label` (among the labels of that text).
+    #[track_caller]
+    fn combo(h: &Harness<'static, App>, label: &str) {
+        h.get_all_by_label(label)
+            .find(|n| n.accesskit_node().role() == Role::ComboBox)
+            .unwrap()
+            .click();
+    }
+
+    /// Clicks the choice `label` of the open drop-down.
+    #[track_caller]
+    fn choose(h: &mut Harness<'static, App>, label: &str) {
+        h.get_all_by_label(label)
+            .rfind(|n| n.accesskit_node().role() != Role::Label)
+            .unwrap()
+            .click();
+        h.run_steps(3);
+    }
+
+    /// SEC-02 §2.5 / S20: *Autorisations d'accès personnalisées…* opens the
+    /// table grid with [Toute nouvelle table] and `-` cells; *Affichage* oui
+    /// and *Rubriques* limité… (the field list, every field `accès refusé`
+    /// at first, one made `lecture seule`) set the selected row; OK keeps
+    /// it in the set. « limité… » on *Edition* opens *Calcul* with the
+    /// Boolean notes, and OK in *Gérer la sécurité* then refuses the set
+    /// (its stored form is 🔸).
+    #[test]
+    fn sec02_custom_record_privileges() {
+        let mut h = advanced();
+        let id = {
+            let m = manage(&mut h);
+            let id = m.sec.new_set("PS1");
+            m.set = Some(id);
+            id
+        };
+        h.run_steps(3);
+        combo(&h, t("Records"));
+        h.run_steps(2);
+        choose(&mut h, "Autorisations d'accès personnalisées...");
+        assert!(manage(&mut h).custom.is_some());
+        h.get_by_label(l(
+            "Privilèges personnalisés d'accès aux enregistrements",
+            "Custom Record Privileges",
+        ));
+        h.get_by_label(l("[Toute nouvelle table]", "[Any New Table]"));
+        let rows = manage(&mut h).custom.as_ref().unwrap().rows.len();
+        assert_eq!(h.query_all_by_label("-").count(), 5 * rows);
+        let (table, fid, fname) = {
+            let d = h.state().doc.as_ref().unwrap();
+            let t = &d.db.tables[0];
+            (t.name.clone(), t.fields[0].id, t.fields[0].name.clone())
+        };
+        h.get_by_label(&table).click();
+        h.run_steps(2);
+        combo(&h, l("Affichage", "View"));
+        h.run_steps(2);
+        choose(&mut h, l("oui", "yes"));
+        combo(&h, l("Rubriques", "Field Access"));
+        h.run_steps(2);
+        choose(&mut h, l("limité…", "limited…"));
+        h.get_by_label(&format!(
+            "{} \"{table}\"",
+            l(
+                "Privilèges d'accès aux rubriques pour :",
+                "Field privileges for:"
+            )
+        ));
+        let n = manage(&mut h)
+            .custom
+            .as_ref()
+            .unwrap()
+            .fields
+            .as_ref()
+            .unwrap()
+            .1
+            .len();
+        assert_eq!(
+            h.query_all_by_label(field_label(security::NO_ACCESS))
+                .count(),
+            n + 1
+        );
+        shot(&mut h, "sec02_field_list");
+        h.get_by_label(&fname).click();
+        h.run_steps(2);
+        h.get_all_by_label(l("lecture seule", "view only"))
+            .find(|n| n.accesskit_node().role() == Role::RadioButton)
+            .unwrap()
+            .click();
+        h.run_steps(2);
+        h.get_all_by_label("OK").last().unwrap().click();
+        h.run_steps(3);
+        assert!(manage(&mut h).custom.as_ref().unwrap().fields.is_none());
+        // « limité… » on Edition: Calcul with the Boolean notes.
+        combo(&h, l("Edition", "Edit"));
+        h.run_steps(2);
+        choose(&mut h, l("limité…", "limited…"));
+        h.get_by_label(l(
+            "Le résultat du calcul doit être Booléen",
+            "Calculation result must be Boolean",
+        ));
+        shot(&mut h, "sec02_limited_calc");
+        manage(&mut h)
+            .custom
+            .as_mut()
+            .unwrap()
+            .calc
+            .as_mut()
+            .unwrap()
+            .1 = "1".into();
+        h.get_all_by_label("OK").last().unwrap().click();
+        h.run_steps(3);
+        shot(&mut h, "sec02_custom_records");
+        h.get_all_by_label("OK").last().unwrap().click();
+        h.run_steps(3);
+        let tid = h.state().doc.as_ref().unwrap().db.tables[0].id;
+        let m = manage(&mut h);
+        assert!(m.custom.is_none());
+        let s = m.sec.set(id).unwrap();
+        let ta = &s.tables[&tid];
+        assert_eq!(
+            (ta.access.view, ta.access.edit),
+            (Level::Yes, Level::Limited)
+        );
+        assert_eq!(ta.access.fields, FIELDS_LIMITED);
+        assert_eq!(ta.fields, BTreeMap::from([(fid, security::VIEW_ONLY)]));
+        assert_eq!(m.limits.get(&(id, tid, 2)).map(String::as_str), Some("1"));
+        assert_eq!(records_label(s), "Autorisations d'accès personnalisées...");
+        // OK: S23's alert, then the full access login, then the refusal.
+        m.advanced = false;
+        m.no_password_allowed = true;
+        m.confirm = Some(("Admin".into(), String::new()));
+        let r = h.state_mut().security.manage.take().map(|mut m| {
+            let r = h.state_mut().apply_security(&mut m);
+            h.state_mut().security.manage = Some(m);
+            r
+        });
+        let e = r.unwrap().unwrap_err();
+        assert!(e.contains(security::UNSTORED_LIMITED), "{e}");
+    }
+
+    /// SEC-02 S23 (SEC-01 L09): OK while `Admin` (full access) has no
+    /// password shows the alert; *Annuler* goes back to the dialog,
+    /// *Autoriser* goes on to the full access login.
+    #[test]
+    fn sec02_s23_no_password_alert() {
+        let mut app = App::default();
+        app.open("Sec".into(), blank());
+        app.open_security();
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        h.get_by_label(NO_PASSWORD_ALERT);
+        shot(&mut h, "sec02_s23_alert");
+        assert!(manage(&mut h).confirm.is_none());
+        h.get_all_by_label(t("Cancel")).last().unwrap().click();
+        h.run_steps(3);
+        assert!(h.query_by_label(NO_PASSWORD_ALERT).is_none());
+        assert!(manage(&mut h).confirm.is_none());
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        h.get_by_label(l("Autoriser", "Allow")).click();
+        h.run_steps(3);
+        assert!(h.query_by_label(NO_PASSWORD_ALERT).is_none());
+        assert!(manage(&mut h).confirm.is_some());
+        h.get_by_label(t("Confirm Full Access Login"));
+    }
+
+    /// SEC-02 §2.6: *Créer…* opens *Modifier le privilège étendu* (*Mot-clé*,
+    /// *Description*, *Accès* all unchecked); OK adds it with the sets
+    /// checked, numbered 12.
+    #[test]
+    fn sec02_extended_privilege_editor() {
+        let mut h = advanced();
+        h.get_by_label(l("Créer…", "New…")).click();
+        h.run_steps(3);
+        h.get_by_label(l("Modifier le privilège étendu", "Edit Extended Privilege"));
+        shot(&mut h, "sec02_extended_editor");
+        let (k, d, sets) = manage(&mut h).extended.clone().unwrap();
+        assert!(k.is_empty() && d.is_empty() && sets.is_empty());
+        h.get_by_label(l("Mot-clé :", "Keyword:")).focus();
+        h.get_by_label(l("Mot-clé :", "Keyword:"))
+            .type_text("xtest");
+        h.run_steps(2);
+        let full = shown(&manage(&mut h).sec.set(1).unwrap().name);
+        h.get_all_by_label(&full)
+            .find(|n| n.accesskit_node().role() == Role::CheckBox)
+            .unwrap()
+            .click();
+        h.run_steps(2);
+        h.get_all_by_label("OK").last().unwrap().click();
+        h.run_steps(3);
+        let m = manage(&mut h);
+        assert!(m.extended.is_none());
+        let x = m
+            .sec
+            .extended
+            .iter()
+            .find(|e| e.keyword == "xtest")
+            .unwrap();
+        assert_eq!((x.id, x.sets.clone()), (12, BTreeSet::from([1])));
+    }
+
+    /// SEC-01 v1.7 §2.2: File Options › *Connexion via* unticked; the next
+    /// opening shows « Ouvrir "<file>" » with the OS user name, the
+    /// credential manager box off and greyed, *Se connecter*.
+    #[test]
+    fn sec01_v17_log_in_using_off_then_login_dialog() {
+        let mut app = App::default();
+        app.open("Sec".into(), blank());
+        app.open_file_options();
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        let caption = if i18n::french() {
+            "Connexion via :"
+        } else {
+            "Log in using:"
+        };
+        h.get_by_label(caption).click();
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        let bytes = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        assert_eq!(
+            Security::load(&fmp12::File::from_bytes(bytes.clone()).unwrap())
+                .unwrap()
+                .auto_login,
+            None
+        );
+
+        let mut app = App::default();
+        app.open("Sec".into(), bytes);
+        assert!(app.doc.is_none());
+        assert_eq!(app.security.login.as_ref().unwrap().account, os_user_name());
+        if let Ok(u) = std::env::var("USERNAME") {
+            assert_eq!(os_user_name(), u);
+        }
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        shot(&mut h, "sec01_v17_login");
+        h.get_by_label(&format!("{} \"Sec\"", t("Open")));
+        h.get_by_label(&format!("{} \"Sec\".", t("Sign in to open")));
+        let b = h
+            .get_all_by_label(t(SAVE_PASSWORD))
+            .find(|n| n.accesskit_node().role() == Role::CheckBox)
+            .unwrap();
+        assert!(b.accesskit_node().is_disabled());
+        assert_ne!(
+            b.accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
+        h.state_mut().security.login.as_mut().unwrap().account = "Admin".into();
+        h.run_steps(1);
+        h.get_by_label(t("Log In")).click();
+        h.run_steps(3);
+        assert_eq!(
+            h.state()
+                .doc
+                .as_ref()
+                .unwrap()
+                .db
+                .session()
+                .unwrap()
+                .account_name(),
+            "Admin"
+        );
+    }
+
+    /// SEC-01 v1.7: File › *Modifier mot de passe…* shows the step's
+    /// dialog for the current account; OK changes its password.
+    #[test]
+    fn sec01_v17_change_password_menu() {
+        use fmstore::accounts::{CHANGE_LABELS, CHANGE_STEP_TEXT};
+        let mut app = App::default();
+        app.open("Sec".into(), blank());
+        let mut h = harness_for(app);
+        h.run_steps(2);
+        h.get_by_label(i18n::tr("File")).click();
+        h.run_steps(2);
+        h.get_by_label(l("Modifier mot de passe…", "Change Password…"))
+            .click();
+        h.run_steps(3);
+        shot(&mut h, "sec01_v17_change_password");
+        h.get_by_label(CHANGE_STEP_TEXT);
+        h.get_by_label("Admin");
+        h.get_by_label("Faible");
+        h.state_mut().security.change = Some(vec!["".into(), "test123".into(), "test123".into()]);
+        h.run_steps(2);
+        h.get_all_by_label("OK").last().unwrap().click();
+        h.run_steps(3);
+        assert!(h.state().security.change.is_none());
+        let db = &h.state().doc.as_ref().unwrap().db;
+        let a = db.security().unwrap().account_named("Admin").unwrap();
+        assert!(a.check_password("test123") && !a.check_password(""));
+        let _ = CHANGE_LABELS;
+    }
+
     use super::quality;
 
     /// SEC-01 §3.4 and §3.4a: every listed password gets its shown value,

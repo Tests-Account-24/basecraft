@@ -19,7 +19,9 @@ use crate::{Chunk, Error, File};
 
 // ---------------------------------------------------------------- model
 
-/// Who may do an action on records: no, yes, or where a calculation is true.
+/// Who may do an action on records: no, yes, or where a calculation is
+/// true (« limité… », SEC-02 §2.5: kept in memory only, its stored form is
+/// 🔸 §2.7).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Level {
     #[default]
@@ -29,21 +31,24 @@ pub enum Level {
 }
 
 impl Level {
+    /// One 2-bit right of the record-rights value: `01` = `oui` (SEC-02
+    /// §2.7); any other value is not specified and reads as `non`.
     fn from_bits(b: u8) -> Level {
-        match b & 3 {
-            1 => Level::Yes,
-            2 => Level::Limited,
-            _ => Level::No,
-        }
-    }
-    fn bits(self) -> u8 {
-        match self {
-            Level::No => 0,
-            Level::Yes => 1,
-            Level::Limited => 2,
-        }
+        if b & 3 == 1 { Level::Yes } else { Level::No }
     }
 }
+
+/// *Accès aux rubriques* of a table (the low byte of its record rights,
+/// SEC-02 §2.7): `toutes`, `limité…` (the per-field list, a field without
+/// an entry `accès refusé`), `aucune` (🔸 presumably `00`: never written).
+pub const FIELDS_ALL: u8 = 3;
+pub const FIELDS_LIMITED: u8 = 1;
+pub const FIELDS_NONE: u8 = 0;
+
+/// Why a set's record rights cannot be written (SEC-02 §2.7 🔸).
+pub const UNSTORED_RIGHTS: &str = "Droits d'accès aux enregistrements non enregistrables : seules les combinaisons « oui » partout et « Affichage » seul sont connues (SEC-02 §2.7). L'ordre des bits Edition / Création / Suppression n'est pas spécifié.";
+pub const UNSTORED_LIMITED: &str = "« limité… » sur un droit d'enregistrement : son calcul est gardé en mémoire seulement, sa forme stockée n'est pas spécifiée (SEC-02 §2.7). Choisissez « oui » ou « non ».";
+pub const UNSTORED_NO_FIELDS: &str = "Accès aux rubriques « aucune » : sa forme stockée n'est pas spécifiée (SEC-02 §2.7). Choisissez « toutes » ou « limité… ».";
 
 /// Access to fields, layouts, scripts and value lists (`DBAccessLevel`).
 pub const NO_ACCESS: u8 = 1;
@@ -53,17 +58,21 @@ pub const MODIFIABLE: u8 = 3;
 /// Scripts: executable only (same value as view only).
 pub const EXECUTABLE: u8 = 2;
 
-/// Record privileges of a table (key 02): two bytes, create, view, edit,
-/// delete as 2-bit levels from the high bits down, then the access of
-/// fields without an entry of their own.
+/// Record privileges of a table (key 02, SEC-02 §2.7): two bytes, the
+/// high one four 2-bit rights (*Affichage* bits 5–4; *Edition*, *Création*
+/// and *Suppression* in the other pairs, order not separated 🔸), the low
+/// one the field access ([`FIELDS_ALL`] …).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordAccess {
     pub create: Level,
     pub view: Level,
     pub edit: Level,
     pub delete: Level,
-    /// [`NO_ACCESS`], [`VIEW_ONLY`] or [`MODIFIABLE`].
+    /// [`FIELDS_ALL`], [`FIELDS_LIMITED`] or [`FIELDS_NONE`].
     pub fields: u8,
+    /// The two bytes as read: written back unchanged while the rights
+    /// still read the same, so a value outside §2.7's two is kept.
+    pub stored: Option<[u8; 2]>,
 }
 
 impl Default for RecordAccess {
@@ -78,43 +87,72 @@ impl RecordAccess {
         view: Level::Yes,
         edit: Level::Yes,
         delete: Level::Yes,
-        fields: MODIFIABLE,
+        fields: FIELDS_ALL,
+        stored: None,
     };
     pub const VIEW: RecordAccess = RecordAccess {
         create: Level::No,
         view: Level::Yes,
         edit: Level::No,
         delete: Level::No,
-        fields: MODIFIABLE,
+        fields: FIELDS_ALL,
+        stored: None,
     };
     pub const NONE: RecordAccess = RecordAccess {
         create: Level::No,
         view: Level::No,
         edit: Level::No,
         delete: Level::No,
-        fields: NO_ACCESS,
+        fields: FIELDS_NONE,
+        stored: None,
     };
 
+    /// SEC-02 §2.7. *Affichage* is bits 5–4. The other three pairs hold
+    /// *Edition*, *Création* and *Suppression* in an order not separated
+    /// (🔸): when they agree, that right for all three, else `non` for all
+    /// three (refused rather than guessed).
     fn decode(b: &[u8]) -> RecordAccess {
         let (a, f) = (
             b.first().copied().unwrap_or(0),
-            b.get(1).copied().unwrap_or(1),
+            b.get(1).copied().unwrap_or(0),
         );
+        let rest = [a >> 6, a >> 2, a].map(|p| p & 3);
+        let other = if rest.iter().all(|&p| p == rest[0]) {
+            Level::from_bits(rest[0])
+        } else {
+            Level::No
+        };
         RecordAccess {
-            create: Level::from_bits(a >> 6),
+            create: other,
             view: Level::from_bits(a >> 4),
-            edit: Level::from_bits(a >> 2),
-            delete: Level::from_bits(a),
+            edit: other,
+            delete: other,
             fields: f & 3,
+            stored: Some([a, f]),
         }
     }
 
-    fn encode(&self) -> Vec<u8> {
-        let a = self.create.bits() << 6
-            | self.view.bits() << 4
-            | self.edit.bits() << 2
-            | self.delete.bits();
-        vec![a, self.fields & 3]
+    /// The two bytes, only for what SEC-02 §2.7 states: `oui` everywhere
+    /// (`55`, S21) or *Affichage* alone (`10`, S20), with field access
+    /// `toutes` (`03`) or `limité…` (`01`). The rest is refused with a
+    /// message ([`UNSTORED_RIGHTS`] …).
+    pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
+        use Level::*;
+        if let Some(b) = self.stored
+            && Self::decode(&b) == *self
+        {
+            return Ok(b.to_vec());
+        }
+        let high = match self.levels() {
+            l if l.contains(&Limited) => return Err(UNSTORED_LIMITED),
+            [Yes, Yes, Yes, Yes] => 0x55,
+            [No, Yes, No, No] => 0x10,
+            _ => return Err(UNSTORED_RIGHTS),
+        };
+        if !matches!(self.fields, FIELDS_ALL | FIELDS_LIMITED) {
+            return Err(UNSTORED_NO_FIELDS);
+        }
+        Ok(vec![high, self.fields])
     }
 
     fn levels(&self) -> [Level; 4] {
@@ -122,24 +160,14 @@ impl RecordAccess {
     }
 }
 
-/// The calculation limiting one action of a table: keys 04 (context), 05
-/// (source tokens) and 06 (compiled form) of `[05].[T].[6…9]`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Limit {
-    pub context: Vec<u8>,
-    pub tokens: Vec<u8>,
-    pub compiled: Vec<u8>,
-}
-
 /// Custom privileges of one base table (`[23].[2].[5].[P].[5].[T]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TableAccess {
     pub access: RecordAccess,
-    /// Field id → [`NO_ACCESS`], [`VIEW_ONLY`] or [`MODIFIABLE`].
+    /// Field id → [`VIEW_ONLY`] (`lecture seule`) or [`MODIFIABLE`]; a
+    /// field without an entry is `accès refusé` (SEC-02 §2.7). Read only
+    /// while [`RecordAccess::fields`] is [`FIELDS_LIMITED`].
     pub fields: BTreeMap<u32, u8>,
-    /// Calculations of the create, view, edit and delete actions that are
-    /// [`Level::Limited`].
-    pub limits: [Option<Limit>; 4],
 }
 
 /// Catalog keys of the `09` entries: layouts, scripts, value lists.
@@ -312,23 +340,28 @@ impl PrivilegeSet {
         }
     }
 
-    /// Field `f` of table `t`: [`NO_ACCESS`], [`VIEW_ONLY`] or [`MODIFIABLE`].
+    /// Field `f` of table `t`: [`NO_ACCESS`], [`VIEW_ONLY`] or [`MODIFIABLE`]
+    /// (SEC-02 §2.5: `toutes` modifiable, `aucune` refused, `limité…` the
+    /// field's own entry, refused without one).
     pub fn field(&self, t: u32, f: u32) -> u8 {
         if self.full_access() {
             return MODIFIABLE;
         }
-        match self.tables.get(&t) {
-            Some(a) => a.fields.get(&f).copied().unwrap_or(a.access.fields),
-            None => self.records.map_or(NO_ACCESS, |r| r.fields),
+        let own = self.tables.get(&t);
+        let access = own.map_or(self.records.unwrap_or(RecordAccess::NONE), |a| a.access);
+        match access.fields {
+            FIELDS_ALL => MODIFIABLE,
+            FIELDS_LIMITED => own
+                .and_then(|a| a.fields.get(&f).copied())
+                .filter(|v| matches!(*v, VIEW_ONLY | MODIFIABLE))
+                .unwrap_or(NO_ACCESS),
+            _ => NO_ACCESS,
         }
     }
-
-    /// The calculation limiting action `i` (0 create, 1 view, 2 edit,
-    /// 3 delete) of table `t`.
-    pub fn limit(&self, t: u32, i: usize) -> Option<&Limit> {
-        self.tables.get(&t)?.limits.get(i)?.as_ref()
-    }
 }
+
+/// The extended privilege every new set gets (SEC-02 §2.2).
+pub const REAUTHENTICATE: &str = "fmreauthenticate10";
 
 /// An extended privilege (`[23].[3].[5].[E]`): a keyword such as `fmapp`
 /// and the privilege sets that have it.
@@ -862,6 +895,48 @@ impl Security {
         self.sets.push(s);
         id
     }
+
+    /// *Créer…* (SEC-02 §2.2) named `name`: records, layouts, value lists
+    /// and scripts refused (no key `02`, no `09` entry), the other
+    /// privileges off but *Déconnecter…* (key `0A` `6000`), commands
+    /// *Minimum*, and `fmreauthenticate10`, whose entry gains the set (S21).
+    pub fn new_set(&mut self, name: &str) -> u32 {
+        let id = self.add_set(PrivilegeSet {
+            name: name.into(),
+            ..Default::default()
+        });
+        if let Some(e) = self
+            .extended
+            .iter_mut()
+            .find(|e| e.keyword == REAUTHENTICATE)
+        {
+            e.sets.insert(id);
+        }
+        id
+    }
+
+    /// *Privilèges étendus* › *Créer…* (SEC-02 §2.6): a new extended
+    /// privilege, numbered after the highest (12 for the first in a new
+    /// file, §2.7); returns its id.
+    pub fn add_extended(&mut self, keyword: &str, description: &str, sets: BTreeSet<u32>) -> u32 {
+        // ponytail: highest id + 1; the header's last-used id (`00`) would
+        // only differ after a deletion, which BaseCraft does not offer.
+        let id = self
+            .extended
+            .iter()
+            .map(|e| e.id)
+            .max()
+            .unwrap_or(11)
+            .max(11)
+            + 1;
+        self.extended.push(ExtendedPrivilege {
+            id,
+            keyword: keyword.into(),
+            description: description.into(),
+            sets,
+        });
+        id
+    }
 }
 
 /// Why a password change was refused (FileMaker's codes).
@@ -1071,16 +1146,6 @@ fn parse(entries: &[Entry]) -> Security {
                         s.tables.entry(*t).or_default().fields.insert(f, *b);
                     }
                 }
-                [5, t, a @ 6..=9] => {
-                    let ta = s.tables.entry(*t).or_default();
-                    let l = ta.limits[*a as usize - 6].get_or_insert_with(Limit::default);
-                    match k.as_slice() {
-                        [4] => l.context = v.clone(),
-                        [5] => l.tokens = v.clone(),
-                        [6] => l.compiled = v.clone(),
-                        _ => {}
-                    }
-                }
                 _ => {}
             }
         }
@@ -1139,30 +1204,22 @@ fn md5(parts: &[&[u8]]) -> [u8; 16] {
 impl Security {
     /// Privilege set key 04.
     pub fn set_digest(&self, s: &PrivilegeSet) -> [u8; 16] {
-        let access = |b: &mut Vec<u8>, a: Option<RecordAccess>, limits: &[Option<Limit>; 4]| {
-            let Some(a) = a else {
+        // The four 2-bit pairs of the stored value, high to low, then the
+        // field byte ([`RecordAccess::encode`]; [`save`] refuses the rest).
+        let access = |b: &mut Vec<u8>, a: Option<RecordAccess>| {
+            let Some(v) = a.map(|a| a.encode().unwrap_or_default()) else {
                 b.extend([0, 0, 0, 0, 1]);
                 return;
             };
-            let mut lv = a.levels();
-            for (i, l) in lv.iter_mut().enumerate() {
-                if *l == Level::Limited && limits[i].as_ref().is_none_or(|x| x.compiled.is_empty())
-                {
-                    *l = Level::No;
-                }
-            }
-            b.extend(lv.iter().map(|l| l.bits()));
-            b.push(a.fields);
-            for (i, l) in lv.iter().enumerate() {
-                if let (Level::Limited, Some(x)) = (l, &limits[i]) {
-                    b.extend(&x.compiled);
-                    b.push(x.context.len() as u8);
-                    b.extend(&x.context);
-                }
-            }
+            let (hi, lo) = (
+                v.first().copied().unwrap_or(0),
+                v.get(1).copied().unwrap_or(0),
+            );
+            b.extend([hi >> 6, hi >> 4, hi >> 2, hi].map(|p| p & 3));
+            b.push(lo);
         };
         let mut b = Vec::new();
-        access(&mut b, s.records, &Default::default());
+        access(&mut b, s.records);
         let ic = u32::from_be_bytes(self.internal_creation);
         b.extend((s.flags as u32).wrapping_add(ic).to_be_bytes());
         b.extend(utf16be(&s.description));
@@ -1170,7 +1227,7 @@ impl Security {
         b.extend(s.min_password.to_be_bytes());
         for (t, ta) in &s.tables {
             b.extend(path_key(&path_elem(*t)));
-            access(&mut b, Some(ta.access), &ta.limits);
+            access(&mut b, Some(ta.access));
             for (f, v) in &ta.fields {
                 b.extend(path_key(&key_spelling(*f)));
                 b.push(*v);
@@ -1417,7 +1474,7 @@ pub fn save(file: &File, session: &Session, new: &Security) -> Result<Vec<u8>, S
                 add_index(&mut add, 2, s.id, &s.name);
             }
         }
-        add.extend(set_entries(s, &base));
+        add.extend(set_entries(s, &base)?);
         add.push(kv_entry(&base, 4, digests.set_digest(s).to_vec()));
     }
     reindex(
@@ -1459,17 +1516,34 @@ pub fn save(file: &File, session: &Session, new: &Security) -> Result<Vec<u8>, S
         });
     }
 
-    // Extended privileges: set lists (a deleted set leaves every list).
+    // Extended privileges: new ones (SEC-02 §2.6–2.7: `17/03/05/<id>`, `10`
+    // the keyword, `03` the description, absent when empty, `04` 16 bytes),
+    // then the set lists (a deleted set leaves every list).
+    let ext_stamps = catalog_stamps(&entries, 3);
     for e in &new.extended {
         let mut e = e.clone();
         e.sets.retain(|s| sids.contains(s));
-        let Some(o) = old.extended.iter().find(|o| o.id == e.id) else {
-            continue;
-        };
-        if *o == e {
-            continue;
-        }
         let base = [23, 3, 5, e.id];
+        match old.extended.iter().find(|o| o.id == e.id) {
+            Some(o) if *o == e => continue,
+            Some(o) if o.keyword != e.keyword || o.description != e.description => {
+                return Err(SaveError::Rule(format!(
+                    "Le privilège étendu « {} » ne peut pas être modifié, seulement ses jeux.",
+                    o.keyword
+                )));
+            }
+            Some(_) => {}
+            None => {
+                add.push(marker(&base));
+                add.extend(value_entries(&spelled(&base), 16, &e.keyword));
+                if !e.description.is_empty() {
+                    add.extend(value_entries(&spelled(&base), 3, &e.description));
+                }
+                add.push(kv_entry(&base, 216, fresh_uuid(e.id as u64 + 0x200)));
+                add.extend(ext_stamps.iter().map(|x| with_path(x, &base)));
+                add_index(&mut add, 3, e.id, &e.keyword);
+            }
+        }
         drop_keys(&mut entries, &base, &[2, 4]);
         entries.retain(|x| ipath(x).is_none_or(|p| !(p.len() == 5 && p[..4] == base && p[4] == 5)));
         // Key 02 `01 01` switches the set list on (FileMaker ignores `[5]`
@@ -1489,9 +1563,26 @@ pub fn save(file: &File, session: &Session, new: &Security) -> Result<Vec<u8>, S
         ));
     }
 
+    let mut ext_ids: Vec<u32> = new.extended.iter().map(|e| e.id).collect();
+    let mut old_ext: Vec<u32> = old.extended.iter().map(|e| e.id).collect();
+    ext_ids.sort_unstable();
+    old_ext.sort_unstable();
+    if ext_ids.len() < old_ext.len() || old_ext.iter().any(|i| !ext_ids.contains(i)) {
+        return Err(SaveError::Rule(
+            "Les privilèges étendus ne peuvent pas être supprimés ici.".into(),
+        ));
+    }
+    reindex(&mut entries, &mut add, 3, &ext_ids, &old_ext);
+
+    // *Connexion via* unticked (SEC-01 v1.7 §2.2): the header `17/01/01`
+    // loses the account name (key `10`) and the password; the next opening
+    // asks.
+    if new.auto_login.is_none() && old.auto_login.is_some() {
+        drop_auto_login(&mut entries);
+    }
     // "Log in using" naming an account whose password changed or that is
     // gone no longer logs in: turn it off, as the file then asks.
-    if let Some((name, _)) = &old.auto_login
+    else if let Some((name, _)) = &old.auto_login
         && name != GUEST_TEXT
     {
         let still = old.account_named(name).and_then(|o| {
@@ -1500,12 +1591,7 @@ pub fn save(file: &File, session: &Session, new: &Security) -> Result<Vec<u8>, S
                 .find(|a| a.id == o.id && a.password == o.password && a.name == o.name)
         });
         if still.is_none() {
-            drop_keys(&mut entries, &[23, 1, 1], &[6, 16]);
-            entries.retain(|e| {
-                ipath(e).is_none_or(|p| {
-                    !(p.len() == 4 && p[..3] == [23, 1, 1] && matches!(p[3], 6 | 16))
-                })
-            });
+            drop_auto_login(&mut entries);
             add.push(kv_entry(&[23, 1, 1], 6, Vec::new()));
         }
     }
@@ -1584,11 +1670,13 @@ fn write_accounts(
     Ok(())
 }
 
-/// Entries of a privilege set's managed keys.
-fn set_entries(s: &PrivilegeSet, base: &[u32]) -> Vec<Entry> {
+/// Entries of a privilege set's managed keys; rights SEC-02 §2.7 does not
+/// give the bytes of are refused ([`RecordAccess::encode`]).
+fn set_entries(s: &PrivilegeSet, base: &[u32]) -> Result<Vec<Entry>, SaveError> {
+    let rule = |m: &str| SaveError::Rule(format!("« {} » : {m}", s.name));
     let mut out = Vec::new();
     if let Some(r) = s.records {
-        out.push(kv_entry(base, 2, r.encode()));
+        out.push(kv_entry(base, 2, r.encode().map_err(rule)?));
     }
     if !s.description.is_empty() {
         out.extend(value_entries(&spelled(base), 3, &s.description));
@@ -1611,22 +1699,19 @@ fn set_entries(s: &PrivilegeSet, base: &[u32]) -> Vec<Entry> {
     for (t, ta) in &s.tables {
         let tp = sub(&[5, *t]);
         out.push(marker(&tp));
-        out.push(kv_entry(&tp, 2, ta.access.encode()));
-        if !ta.fields.is_empty() {
+        out.push(kv_entry(&tp, 2, ta.access.encode().map_err(rule)?));
+        // `05/<table>/05`: `02` lecture seule, `03` modifiable; accès refusé
+        // is no key (§2.7), and the list counts only under `limité…`.
+        let fields: Vec<_> = ta
+            .fields
+            .iter()
+            .filter(|(_, v)| matches!(**v, VIEW_ONLY | MODIFIABLE))
+            .filter(|_| ta.access.fields == FIELDS_LIMITED)
+            .collect();
+        if !fields.is_empty() {
             out.push(marker(&sub(&[5, *t, 5])));
-            for (f, v) in &ta.fields {
+            for (f, v) in fields {
                 out.push(kv_entry(&sub(&[5, *t, 5]), *f, vec![*v]));
-            }
-        }
-        for (i, l) in ta.limits.iter().enumerate() {
-            if let Some(l) = l {
-                let lp = sub(&[5, *t, 6 + i as u32]);
-                out.push(marker(&lp));
-                if !l.context.is_empty() {
-                    out.push(kv_entry(&lp, 4, l.context.clone()));
-                }
-                out.push(kv_entry(&lp, 5, l.tokens.clone()));
-                out.push(kv_entry(&lp, 6, l.compiled.clone()));
             }
         }
     }
@@ -1651,7 +1736,16 @@ fn set_entries(s: &PrivilegeSet, base: &[u32]) -> Vec<Entry> {
             item,
         });
     }
-    out
+    Ok(out)
+}
+
+/// Removes "Log in using"'s account name and password (keys `10` and `06`
+/// of `17/01/01`, with their long-text nodes).
+fn drop_auto_login(entries: &mut Vec<Entry>) {
+    drop_keys(entries, &[23, 1, 1], &[6, 16]);
+    entries.retain(|e| {
+        ipath(e).is_none_or(|p| !(p.len() == 4 && p[..3] == [23, 1, 1] && matches!(p[3], 6 | 16)))
+    });
 }
 
 fn with_path(e: &Entry, base: &[u32]) -> Entry {
@@ -1777,21 +1871,4 @@ fn reindex(entries: &mut Vec<Entry>, add: &mut Vec<Entry>, cat: u32, ids: &[u32]
         4,
         (ids.len() as u32).to_be_bytes().to_vec(),
     ));
-}
-
-/// Calculation of a limited record action, compiled for table occurrence
-/// `to` (its context, `03 D0 hi lo` with hi lo = `to` - 128).
-pub fn limit(
-    src: &str,
-    to: u32,
-    names: &crate::calc::FileNames,
-) -> Result<Limit, crate::calc::CompileError> {
-    let c = crate::calc::compile(src, to, names)?;
-    let mut context = vec![3, 0xD0];
-    context.extend((to.saturating_sub(128) as u16).to_be_bytes());
-    Ok(Limit {
-        context,
-        tokens: c.tokens,
-        compiled: c.compiled,
-    })
 }

@@ -4099,7 +4099,7 @@ fn insert_at_cursor(ctx: &egui::Context, id: egui::Id, text: &mut String, ins: &
 /// Fields, operators and functions go in at the formula's cursor.
 /// `choice`: a calculation field's context (SCH-03 §2.7), `None` where it
 /// cannot be chosen. True when « Gérer les liens… » is picked.
-fn calc_panes(
+pub(crate) fn calc_panes(
     ui: &mut egui::Ui,
     o: egui::Pos2,
     formula: &mut String,
