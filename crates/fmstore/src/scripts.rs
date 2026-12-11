@@ -182,6 +182,39 @@ pub const GO_TO_FIELD: u16 = 17;
 pub const GO_TO_PORTAL_ROW: u16 = 99;
 pub const GO_TO_RELATED_RECORD: u16 = 74;
 pub const GO_TO_OBJECT: u16 = 145;
+/// *Sauvegarder en PDF* (PRN-02 v1.4 §2.1a): bytes 22–23 ([`Step::param`])
+/// hold the source and appearance, [`PDF_SOURCES`].
+pub const SAVE_RECORDS_AS_PDF: u16 = 144;
+/// PRN-02 v1.4 §2.1a: the stored value 1–6 at index − 1, as the XML's
+/// `source` and `appearance` (written with `BlankRecord` only).
+pub const PDF_SOURCES: [(&str, Option<&str>); 6] = [
+    ("RecordsBeingBrowsed", None),
+    ("CurrentRecord", None),
+    ("BlankRecord", Some("AsFormatted")),
+    ("BlankRecord", Some("WithBoxes")),
+    ("BlankRecord", Some("WithUnderlines")),
+    ("BlankRecord", Some("WithPlaceholderText")),
+];
+
+/// The stored value of `source` / `appearance` (PRN-02 v1.4 §2.1a): an
+/// unknown source is `RecordsBeingBrowsed` (1), an unknown or missing
+/// appearance of a blank record `AsFormatted` (3).
+pub fn pdf_source_param(source: &str, appearance: Option<&str>) -> u16 {
+    match source {
+        "CurrentRecord" => 2,
+        "BlankRecord" => PDF_SOURCES
+            .iter()
+            .position(|(s, a)| *s == source && *a == appearance)
+            .map_or(3, |i| i as u16 + 1),
+        _ => 1,
+    }
+}
+
+/// [`PDF_SOURCES`]' entry for a stored value (0 or out of range: 1).
+pub fn pdf_source(param: u16) -> (&'static str, Option<&'static str>) {
+    PDF_SOURCES[usize::from(param).clamp(1, 6) - 1]
+}
+
 /// Window steps (SCR-16 §2.1); [`NEW_WINDOW`] and [`CLOSE_WINDOW`] above.
 pub const ADJUST_WINDOW: u16 = 31;
 pub const ARRANGE_ALL_WINDOWS: u16 = 120;

@@ -82,6 +82,24 @@ pub struct PrintChoice {
     pub first_page: String,
 }
 
+impl PrintChoice {
+    /// The Save Records as PDF step's stored source (PRN-02 v1.4 §2.1a):
+    /// 2 the current record, 3–6 a blank record as formatted, with boxes,
+    /// underlines, placeholder text; anything else the found set.
+    pub fn of_pdf_source(v: u16) -> Self {
+        let records = match v {
+            2 => PrintRecords::Current,
+            3..=6 => PrintRecords::Blank,
+            _ => PrintRecords::Found,
+        };
+        Self {
+            records,
+            blank_style: usize::from(v.saturating_sub(3)).min(3),
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for PrintChoice {
     fn default() -> Self {
         Self {
@@ -147,8 +165,10 @@ impl App {
                 path,
                 dialog,
                 append,
+                source,
             } => {
-                self.save_pdf(ctx, path.as_deref(), *dialog, *append);
+                let c = PrintChoice::of_pdf_source(*source);
+                self.save_pdf_as(ctx, path.as_deref(), *dialog, *append, &c);
                 Some(Answer::Continue)
             }
             UiRequest::SaveExcel { path, dialog } => {
@@ -389,16 +409,16 @@ impl App {
         })
     }
 
-    /// The found set on the current layout as PDF (Print, Save Records as
-    /// PDF), appended to the PDF `existing` when given.
-    fn pdf_bytes(&mut self, existing: Option<&[u8]>) -> Option<Vec<u8>> {
-        self.pdf_bytes_as(existing, &PrintChoice::default())
-    }
-
-    /// [`Self::pdf_bytes`] for the Print dialog's choice (PRN-01 v1.9
-    /// §2.8): the found set, the current record, or one blank record; the
-    /// first page numbered as asked.
-    fn pdf_bytes_as(&mut self, existing: Option<&[u8]>, c: &PrintChoice) -> Option<Vec<u8>> {
+    /// The current layout as PDF (Print, Save Records as PDF), appended to
+    /// the PDF `existing` when given, for the Print dialog's or the step's
+    /// choice (PRN-01 v1.9 §2.8, PRN-02 v1.4 §2.1a): the found set, the
+    /// current record, or one blank record; the first page numbered as
+    /// asked.
+    pub(crate) fn pdf_bytes_as(
+        &mut self,
+        existing: Option<&[u8]>,
+        c: &PrintChoice,
+    ) -> Option<Vec<u8>> {
         let t = self.table()?;
         let mut found = match c.records {
             PrintRecords::Found => self.found(t).clone(),
@@ -452,6 +472,18 @@ impl App {
     /// Save Records as PDF; `append`: after the pages of the PDF already
     /// at `path` (a new file when there is none).
     fn save_pdf(&mut self, ctx: &egui::Context, path: Option<&str>, dialog: bool, append: bool) {
+        self.save_pdf_as(ctx, path, dialog, append, &PrintChoice::default());
+    }
+
+    /// [`Self::save_pdf`] of the records and appearance `c`.
+    fn save_pdf_as(
+        &mut self,
+        ctx: &egui::Context,
+        path: Option<&str>,
+        dialog: bool,
+        append: bool,
+        c: &PrintChoice,
+    ) {
         #[cfg(not(target_arch = "wasm32"))]
         let existing = append
             .then(|| {
@@ -465,7 +497,7 @@ impl App {
             let _ = append;
             None
         };
-        if let Some(b) = self.pdf_bytes(existing.as_deref()) {
+        if let Some(b) = self.pdf_bytes_as(existing.as_deref(), c) {
             self.write_output(ctx, path, dialog, "pdf", b);
         }
     }

@@ -565,6 +565,13 @@ impl Src<'_> {
                 if let Some((tag, v)) = window_option(s.code, s.param) {
                     w.empty(tag, at!["value" => v]);
                 }
+                // PRN-02 v1.4 §2.1a: the source and appearance.
+                if s.code == scripts::SAVE_RECORDS_AS_PDF {
+                    let (src, look) = scripts::pdf_source(s.param);
+                    let mut a = vec![("source", src.to_string())];
+                    a.extend(look.map(|l| ("appearance", l.to_string())));
+                    w.empty("PDFOptions", &a);
+                }
                 if dialog {
                     self.custom_dialog(w, s);
                     return;
@@ -1365,6 +1372,21 @@ impl Paster<'_> {
         {
             let on = is_true(Some(w), "state");
             s.param2 = s.param2 & 0xFF00 | if on { 2 } else { 0 };
+        }
+        // PRN-02 v1.4 §2.1a: `PDFOptions`' source and appearance in bytes
+        // 22–23; 24–25 and the flags as observed (`02 00`, `40 A0` with the
+        // path's calculation) when no `Options` gives them.
+        if code == scripts::SAVE_RECORDS_AS_PDF
+            && let Some(p) = kid(e, "PDFOptions")
+        {
+            let source = p.attr("source").unwrap_or_default();
+            s.param = scripts::pdf_source_param(source, p.attr("appearance"));
+            if opts.is_none() {
+                s.param2 = 0x0200;
+                if has_calc {
+                    s.flags = 0x40A0;
+                }
+            }
         }
         if code == scripts::SHOW_CUSTOM_DIALOG && opts.is_none() && !s.parts.is_empty() {
             s.flags = 0x4005;

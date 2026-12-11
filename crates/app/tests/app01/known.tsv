@@ -89,7 +89,6 @@ layout	Insertion > Image...	grey	no picture insertion in Layout mode
 layout	Insertion > Symbole de la date	grey	no symbol insertion
 layout	Insertion > Symbole de l'heure	grey	no symbol insertion
 layout	Insertion > Symbole du nom	grey	no symbol insertion
-layout	Insertion > Symbole du numéro de page	grey	no symbol insertion
 layout	Insertion > Symbole du numéro d'enregistrement	grey	no symbol insertion
 layout	Insertion > Autre symbole...	grey	no symbol insertion
 layout	Insertion > Rubrique de fusion...	grey	no merge field dialog

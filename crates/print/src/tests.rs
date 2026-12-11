@@ -1073,6 +1073,40 @@ fn first_page_number() {
     assert!(page_views(&bytes)[0].contains("(Page 1 of 1) Tj"));
 }
 
+/// PRN-02 v1.3 F23: with « Numéroter les pages à partir de » 5, the
+/// page-number symbol (`{{1015}}`, LAY-09) prints the page's position + 4
+/// on every page: 5 on page 1, n + 4 on the last; the records are not
+/// moved. LAY-09 v1.4: `{{NuméroPage}}` as pasted from layout XML (stored
+/// as given) prints literally.
+#[test]
+fn f23_number_from_five_on_every_page() {
+    let names: Vec<String> = (0..100).map(|i| format!("N{i:03}")).collect();
+    let rows: Vec<(&str, &str, &str)> = names.iter().map(|n| (n.as_str(), "", "")).collect();
+    let mut db = db(&rows);
+    db.layouts[0].objects[7].text = Some("P{{1015}} {{NuméroPage}}".into());
+    let found: Vec<usize> = (0..100).collect();
+    let paper = Paper::letter();
+    let five = PrintOptions {
+        first_page: 5,
+        ..Default::default()
+    };
+    let (bytes, n) = pdf_from(&db, &Charts::new(), 1, &found, &[], &paper, None, &five).unwrap();
+    assert!(n > 2, "{n} pages");
+    let pages = page_views(&bytes);
+    assert_eq!(pages.len(), n);
+    let shown = |i: usize| format!("(P{} {{{{NuméroPage}}}}) Tj", i + 5);
+    for (i, p) in pages.iter().enumerate() {
+        assert!(p.contains(&shown(i)), "page {}: {p}", i + 1);
+    }
+    // The same pages and records as numbered from 1.
+    let (one, m) = pdf(&db, &Charts::new(), 1, &found, &[], &paper, None).unwrap();
+    assert_eq!(m, n);
+    let one = page_views(&one);
+    assert!(one[0].contains("(P1 {{NuméroPage}}) Tj"));
+    assert!(pages[0].contains("(N000) Tj") && one[0].contains("(N000) Tj"));
+    assert!(pages[n - 1].contains("(N099) Tj"));
+}
+
 /// PRN-02 v1.2 F22: numbering from 5 keeps the page count (the cut
 /// layout's two records on two pages).
 #[test]

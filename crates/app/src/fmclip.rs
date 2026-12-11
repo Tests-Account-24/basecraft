@@ -487,6 +487,28 @@ pub(crate) mod tests {
         assert_eq!(fields(&ds), 2 * before);
     }
 
+    /// LAY-09 v1.4 §2.4: a text object pasted as layout XML is stored as
+    /// given, not converted: `{{NuméroPage}}` stays as typed and prints
+    /// literally, like merge text (MF02).
+    #[test]
+    fn pasted_page_symbol_stays_literal() {
+        let _one = ONE.lock();
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        let xml = "<fmxmlsnippet type=\"LayoutObjectList\"><Layout><Object type=\"Text\"><Bounds top=\"0\" left=\"0\" bottom=\"20\" right=\"120\"/><Text><StyledText><Data>S {{NuméroPage}}</Data></StyledText></Text></Object></Layout></fmxmlsnippet>";
+        let before: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+        assert_eq!(paste_layout(&mut ds, d, xml), 1);
+        let n = ds.layout.objects.iter().find(|o| !before.contains(&o.id));
+        let text = n.and_then(|o| o.text.clone()).unwrap();
+        assert_eq!(text, "S {{NuméroPage}}");
+        calc::functions::set_page(7, Some(9));
+        let to = (ds.layout.table_occurrence & 0xFFF) as u32;
+        let shown = print::symbols(&d.db, &text, to, None, None);
+        calc::functions::set_page(0, None);
+        assert_eq!(shown, "S {{NuméroPage}}");
+    }
+
     /// LAY-02 v1.13 §2.11, v1.15 §2.11.1: a field's *Données* options
     /// copied as `<Object>` › `Bounds`, `FieldObj` (seven attributes;
     /// `Name`, `ExtendedAttributes`, `Styles`, `PlaceholderText`, `DDRInfo`),
