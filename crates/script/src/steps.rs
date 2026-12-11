@@ -66,6 +66,7 @@ pub mod sid {
     pub const QUICK_FIND: u16 = 150;
     pub const FIND_MATCHING: u16 = 155;
     pub const SHOW_HIDE_MENUBAR: u16 = 166;
+    pub const INSTALL_MENU_SET: u16 = 142;
     pub const SET_ANIMATION: u16 = 168;
     pub const GET_FOLDER_PATH: u16 = 181;
     pub const TRUNCATE_TABLE: u16 = 182;
@@ -112,9 +113,9 @@ pub const DESIGN_DIALOGS: [u16; 8] = [38, 112, 113, 114, 140, 151, 156, 165];
 /// to Host, Favorites, Starter Solution): FileMaker opens them, BaseCraft
 /// returns 3.
 pub const UNSUPPORTED: &[u16] = &[
-    32, 38, 57, 59, 64, 67, 106, 107, 108, 109, 112, 113, 114, 115, 118, 139, 140, 142, 151, 152,
-    156, 157, 161, 164, 165, 172, 177, 178, 179, 183, 184, 201, 202, 208, 210, 211, 213, 214, 215,
-    216, 217, 218, 219, 220, 221, 222, 224, 226, 227, 239, 240, 241,
+    32, 38, 57, 59, 64, 67, 106, 107, 108, 109, 112, 113, 114, 115, 118, 139, 140, 151, 152, 156,
+    157, 161, 164, 165, 172, 177, 178, 179, 183, 184, 201, 202, 208, 210, 211, 213, 214, 215, 216,
+    217, 218, 219, 220, 221, 222, 224, 226, 227, 239, 240, 241,
 ];
 
 /// Option bits of these steps (record bytes 24–27, FORMAT.md §8).
@@ -558,6 +559,13 @@ impl Engine {
                 ui(UiRequest::Adjust(a))
             }
             ARRANGE_WINDOWS | SCROLL_WINDOW | FLUSH_CACHE | SET_MULTI_USER => Ok(Flow::Next),
+            // SCH-08 v1.4 §2.7: the window's menu bar becomes the set's;
+            // with « use as file default » too, nothing is written to the
+            // file (🔸 whether it lasts for windows opened later).
+            INSTALL_MENU_SET => {
+                self.installed_menu_set = s.inline_id();
+                Ok(Flow::Next)
+            }
             SHOW_HIDE_TOOLBARS | SHOW_HIDE_MENUBAR | SHOW_HIDE_TEXT_RULER => {
                 let w = host.window();
                 let v = match s.id {

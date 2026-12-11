@@ -746,6 +746,7 @@ mod tests {
             (_, "browse") => browse::t,
             (_, "controls") => controls::t,
             (_, "custom_functions") => custom_functions::t,
+            (_, "custom_menus_ui") => crate::custom_menus_ui::t,
             (_, "debugger") => debugger::t,
             (_, "launch") => launch::t,
             (_, "layout_setup") => layout_setup::t,

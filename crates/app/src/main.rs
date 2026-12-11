@@ -26,6 +26,7 @@ mod controls;
 #[cfg(test)]
 mod coverage_tests;
 mod custom_functions;
+mod custom_menus_ui;
 mod debugger;
 mod design;
 #[cfg(test)]
@@ -4467,6 +4468,7 @@ impl App {
         self.m5_frame(&ctx);
         self.security_dialogs(&ctx);
         self.custom_functions_dialog(&ctx);
+        self.custom_menus_dialog(&ctx);
         self.data_sources_dialog(&ctx);
         self.manage_database_dialog(&ctx);
         self.value_lists_dialog(&ctx);

@@ -183,7 +183,7 @@ fn step_coverage() {
     // Every step runs; none is left to `Host::other` (PROGRESS.md M5).
     assert_eq!(
         (runs.len(), stub.len(), host.len()),
-        (161, 61, 0),
+        (162, 60, 0),
         "{host:?}"
     );
 }
