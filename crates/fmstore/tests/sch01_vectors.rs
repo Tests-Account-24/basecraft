@@ -281,7 +281,9 @@ fn sch01_vectors() {
             && text(&f, "03/11/05/D00002/10").as_deref() == Some("T2")
             && val(&f, "03/11/05/D00002/02")
                 .is_some_and(|l| l.len() == 35 && l.starts_with(&hex("02 01 00 03 02 80 02")))
-            && items(&f).contains_key(&ItemKey::marker(p("03/11/01/0E/8002")))
+            // SCH-04 v1.7 §2.9: no field-use node (FileMaker builds it at
+            // open); a deliberate change from the observed empty node.
+            && under(&f, "03/11/01/0E/8002") == 0
             && items(&f).contains_key(&ItemKey::marker(p("8002"))),
         String::new,
     );

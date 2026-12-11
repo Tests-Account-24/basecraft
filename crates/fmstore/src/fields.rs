@@ -797,6 +797,8 @@ pub fn set_options(
     write_side(&mut m, &e, new, side)?;
     sync_lists(&mut m, &t, id, new)?;
     touch(&mut m, &e, who)?;
+    // SCH-04 v1.7 §2.9: FileMaker rebuilds the table's dependency index.
+    crate::relations::drop_table_uses(&mut m, table);
     commit(file, &before, &m, layout)?;
     Ok(())
 }
@@ -945,6 +947,8 @@ pub fn create_field(
         &spec.formula,
         who,
     )?;
+    // SCH-04 v1.7 §2.9: FileMaker rebuilds the table's dependency index.
+    crate::relations::drop_table_uses(&mut m, table);
     commit(file, &before, &m, layout)?;
     Ok((id, name))
 }
@@ -996,6 +1000,8 @@ pub fn create_summary_field(
         ],
     );
     m.insert(ItemKey::value(at), options.bytes().to_vec());
+    // SCH-04 v1.7 §2.9: FileMaker rebuilds the table's dependency index.
+    crate::relations::drop_table_uses(&mut m, table);
     commit(file, &before, &m, layout)?;
     Ok((id, name))
 }
@@ -1121,6 +1127,8 @@ pub fn set_type(
         id,
     )?;
     drop_index(&mut m, &t, id)?;
+    // SCH-04 v1.7 §2.9: FileMaker rebuilds the table's dependency index.
+    crate::relations::drop_table_uses(&mut m, table);
     commit(file, &before, &m, layout)?;
     Ok(())
 }
@@ -1192,6 +1200,8 @@ pub fn delete_field(
             m.insert(fck, v);
         }
     }
+    // SCH-04 v1.7 §2.9: FileMaker rebuilds the table's dependency index.
+    crate::relations::drop_table_uses(&mut m, table);
     commit(file, &before, &m, layout)?;
     Ok(())
 }

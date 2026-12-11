@@ -68,13 +68,51 @@ fn val(f: &[u8], s: &str) -> Option<Vec<u8>> {
     items(f).get(&ItemKey::value(p(s))).cloned()
 }
 
-fn has_marker(f: &[u8], s: &str) -> bool {
-    items(f).contains_key(&ItemKey::marker(p(s)))
-}
-
 fn under(f: &[u8], s: &str) -> usize {
     let pre = p(s);
     items(f).keys().filter(|k| k.full.starts_with(&pre)).count()
+}
+
+/// `file` with `extra` items added (and the markers of their nodes).
+fn with_items(file: &[u8], extra: Vec<(ItemKey, Vec<u8>)>) -> Vec<u8> {
+    let mut m = items(file);
+    for (k, v) in extra {
+        for n in 1..k.full.len() {
+            m.entry(ItemKey::marker(k.full[..n].to_vec())).or_default();
+        }
+        m.insert(k, v);
+    }
+    let items: Vec<_> = m.into_iter().collect();
+    ok(build_items(Header::new(0x1000), &items, Layout::default()))
+}
+
+/// `file` with field-use nodes as FileMaker writes them (§2.2) for
+/// `cal03_test` (8001) and `rel` (8002), and one for an unrelated table
+/// 8009.
+fn seeded(file: &[u8]) -> Vec<u8> {
+    with_items(
+        file,
+        vec![
+            (
+                ItemKey::value(p("03/11/01/0E/8001/06/00")),
+                hex("0321020106"),
+            ),
+            (
+                ItemKey::value(p("03/11/01/0E/8002/06/00")),
+                hex("0321020106"),
+            ),
+            (ItemKey::value(p("03/11/01/0E/8009/7F/05")), hex("AABBCC")),
+        ],
+    )
+}
+
+/// SCH-04 v1.7 §2.9: the nodes of the relationship's tables dropped (left
+/// for FileMaker to rebuild), the unrelated table's kept. A deliberate
+/// change from the §2.6 bytes (the §2.2 use marks written in place).
+fn dropped(f: &[u8]) -> bool {
+    under(f, "03/11/01/0E/8001") == 0
+        && under(f, "03/11/01/0E/8002") == 0
+        && val(f, "03/11/01/0E/8009/7F/05") == Some(hex("AABBCC"))
 }
 
 fn empty() -> Vec<u8> {
@@ -210,10 +248,7 @@ fn sch04_vectors() {
             && val(&f0, "03/11/05/D00002/FB/D00001") == Some(hex("0101"))
             && val(&f0, "03/11/01/08/D00001/D00002") == Some(hex("0101"))
             && val(&f0, "03/11/01/08/D00002/D00001") == Some(hex("0101"))
-            && val(&f0, "03/11/01/0E/8001/06/00") == Some(hex("0321020106"))
-            && val(&f0, "03/11/01/0E/8002/06/00") == Some(hex("0321020106"))
-            && has_marker(&f0, "03/11/01/0E/8001/00/06/D00001/D00002")
-            && has_marker(&f0, "03/11/01/0E/8002/00/06/D00002/D00001"),
+            && under(&f0, "03/11/01/0E") == 0,
         String::new,
     );
 
@@ -271,7 +306,7 @@ fn sch04_vectors() {
     }
 
     // T07–T09 sorts.
-    let mut f = f0.clone();
+    let mut f = seeded(&f0);
     let def = RelDef {
         sort2: vec![SortEntry::new(D2, 7, false)],
         flags: SORT_2,
@@ -284,8 +319,7 @@ fn sch04_vectors() {
             == Some(hex(
                 "0403D00001 0403D00002 00000001 0403D00002 020107 0001 020100 020100 0001 00 00 00000000 00000000 00000040",
             ))
-            && has_marker(&f, "03/11/01/0E/8002/00/07/D00002/D00001")
-            && val(&f, "03/11/01/0E/8002/07/00") == Some(hex("0321020107")),
+            && dropped(&f),
         || format!("{:02X?}", val(&f, "03/FB/05/01/02")),
     );
     let def = RelDef {
@@ -342,7 +376,7 @@ fn sch04_vectors() {
     );
 
     // T10 a second criterion.
-    let mut f = f0.clone();
+    let mut f = seeded(&f0);
     ok(update_relationship(
         &mut f,
         1,
@@ -352,9 +386,7 @@ fn sch04_vectors() {
     ));
     t.check(
         "T10",
-        val(&f, "03/FB/05/01/03/02") == Some(hex("02 020107 020107"))
-            && val(&f, "03/11/01/0E/8001/07/00") == Some(hex("0321020107"))
-            && has_marker(&f, "03/11/01/0E/8001/00/07/D00001/D00002"),
+        val(&f, "03/FB/05/01/03/02") == Some(hex("02 020107 020107")) && dropped(&f),
         String::new,
     );
 
@@ -408,8 +440,7 @@ fn sch04_vectors() {
             && val(&f, "03/11/05/D00003/FB/D00001") == Some(hex("0102"))
             && val(&f, "03/FB/01/00") == Some(hex("0102"))
             && val(&f, "03/FB/01/04") == Some(hex("00000002"))
-            && has_marker(&f, "03/11/01/0E/8001/00/06/D00001/D00003")
-            && has_marker(&f, "03/11/01/0E/8002/00/06/D00003/D00001"),
+            && under(&f, "03/11/01/0E") == 0,
         || format!("{:?}", under(&f, "03/11/01/08")),
     );
 
@@ -420,6 +451,22 @@ fn sch04_vectors() {
         structure(&f) == structure(&pre12)
             && val(&f, "03/FB/01/00") == Some(hex("0102"))
             && val(&f, "03/FB/01/04") == Some(hex("00000001")),
+        String::new,
+    );
+    // T12 / T13 on a file whose tree FileMaker wrote: nodes dropped.
+    let mut g = seeded(&pre12);
+    let r = ok(create_relationship(
+        &mut g,
+        &RelDef::new(D1, D3, vec![crit(Op::Eq, 6, 6)]),
+        WHO,
+        lay,
+    ));
+    let added = dropped(&g);
+    let mut g = seeded(&g);
+    ok(delete_relationship(&mut g, r, WHO, lay));
+    t.check(
+        "T12/T13 §2.9 nodes dropped",
+        added && dropped(&g),
         String::new,
     );
     let r3 = ok(create_relationship(
@@ -476,7 +523,7 @@ fn sch04_vectors() {
             lay,
         ) == Ok(2)
             && val(&f, "03/11/01/08/D00001/D00003") == Some(hex("0102"))
-            && under(&f, "03/11/01/0E/8001/00/06") == 1 + 1 + 2,
+            && under(&f, "03/11/01/0E") == 0,
         String::new,
     );
     t.check(
@@ -1088,70 +1135,12 @@ fn check_model(f: &[u8], m: &Model, ever_o: &BTreeSet<u32>, ever_r: &BTreeSet<u3
         assert_eq!(got, want, "step {step}: FB of {o}");
     }
 
-    // 0E use nodes.
-    let mut want = BTreeSet::new();
-    for r in m.rels.values() {
-        for (o, x, fs) in [
-            (
-                r.occ1,
-                r.occ2,
-                r.criteria
-                    .iter()
-                    .map(|c| c.field1)
-                    .chain(r.sort1.iter().map(|s| s.field))
-                    .collect::<Vec<_>>(),
-            ),
-            (
-                r.occ2,
-                r.occ1,
-                r.criteria
-                    .iter()
-                    .map(|c| c.field2)
-                    .chain(r.sort2.iter().map(|s| s.field))
-                    .collect(),
-            ),
-        ] {
-            for f in fs {
-                want.insert((m.occs[&o].1, f, o, x));
-            }
-        }
-    }
+    // No `0E` content is written (§2.9: FileMaker rebuilds it).
     let base = p("03/11/01/0E");
-    let n = |s: &[u8]| fmstore::tables::parse_key_number(s).unwrap_or(0);
-    let got: BTreeSet<(u32, u32, u32, u32)> = it
-        .keys()
-        .filter(|k| k.kind == ItemKind::Marker && k.full.starts_with(&base) && k.full.len() == 9)
-        .map(|k| (n(&k.full[4]), n(&k.full[6]), n(&k.full[7]), n(&k.full[8])))
-        .collect();
-    assert_eq!(got, want, "step {step}: 0E uses");
-    let got: BTreeSet<(u32, u32)> = it
-        .iter()
-        .filter(|(k, _)| {
-            k.kind == ItemKind::Value && k.full.starts_with(&base) && k.full.len() == 7
-        })
-        .map(|(k, v)| {
-            assert_eq!(
-                *v,
-                [vec![3, 0x21], lp(n(&k.full[5])).unwrap_or_default()].concat()
-            );
-            (n(&k.full[4]), n(&k.full[5]))
-        })
-        .collect();
-    let want: BTreeSet<(u32, u32)> = want.iter().map(|u| (u.0, u.1)).collect();
-    assert_eq!(got, want, "step {step}: 0E fields");
-    // No empty use node left behind.
-    for k in it.keys().filter(|k| {
-        k.kind == ItemKind::Marker
-            && k.full.starts_with(&base)
-            && k.full.len() > 5
-            && k.full.len() < 9
-    }) {
-        assert!(
-            it.keys()
-                .any(|o| o.full.len() > k.full.len() && o.full.starts_with(&k.full)),
-            "step {step}: empty {k:?}"
-        );
-    }
+    assert!(
+        !it.keys().any(|k| k.full.starts_with(&base)),
+        "step {step}: 0E written"
+    );
 }
 
 #[test]
