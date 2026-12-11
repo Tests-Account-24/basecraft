@@ -225,7 +225,7 @@ fn edited_and_new_scripts_read_back() {
     list.push(Script {
         id: new_id,
         name: "New Script".into(),
-        options: 8,
+        options: 0,
         steps: vec![dialog, go],
     });
     // Delete "Sort by Status".
@@ -326,7 +326,7 @@ fn new_script_key8_as_filemaker() {
     let list = vec![Script {
         id: 1,
         name: "Nouveau script".into(),
-        options: 8,
+        options: 0,
         steps: vec![Step::new(id::BEEP)],
     }];
     let out = fmp12::File::from_bytes(save_scripts(&blank, &list).unwrap()).unwrap();
@@ -354,7 +354,7 @@ fn script_list_changes_update_key8() {
         list.push(Script {
             id: next,
             name: "BC Added".into(),
-            options: 8,
+            options: 0,
             steps: vec![Step::new(id::BEEP)],
         });
         let out = fmp12::File::from_bytes(save_scripts(&f, &list).unwrap()).unwrap();
@@ -378,7 +378,7 @@ fn first_script_of_a_blank_file_marks_its_nodes() {
     let list = vec![Script {
         id: 1,
         name: "Nouveau script".into(),
-        options: 8,
+        options: 0,
         steps: vec![Step::new(id::BEEP)],
     }];
     let out = fmp12::File::from_bytes(save_scripts(&blank, &list).unwrap()).unwrap();
@@ -416,7 +416,7 @@ fn new_steps_keep_non_default_options() {
     let list = vec![Script {
         id: 1,
         name: "S".into(),
-        options: 8,
+        options: 0,
         steps: vec![capture, abort],
     }];
     let out = fmp12::File::from_bytes(save_scripts(&blank, &list).unwrap()).unwrap();
@@ -457,7 +457,7 @@ fn scripts_of_128_steps_and_more_keep_their_parameters() {
     let list = vec![Script {
         id: 1,
         name: "Long".into(),
-        options: 8,
+        options: 0,
         steps,
     }];
     let bytes = save_scripts(&blank, &list).unwrap();
@@ -499,7 +499,7 @@ fn script_ids_from_128_in_the_catalog() {
         .map(|n| Script {
             id: n,
             name: format!("S{n}"),
-            options: 8,
+            options: 0,
             steps: vec![Step::new(id::BEEP)],
         })
         .collect();
@@ -528,7 +528,7 @@ fn rename_and_edit_keep_key8() {
     let list = vec![Script {
         id: 1,
         name: "A".into(),
-        options: 8,
+        options: 0,
         steps: vec![Step::new(id::BEEP)],
     }];
     let one = fmp12::File::from_bytes(save_scripts(&blank, &list).unwrap()).unwrap();
@@ -554,7 +554,7 @@ fn reorder_and_folders_keep_key8() {
         options,
         steps: vec![],
     };
-    let list = vec![s(1, "p001", 8), s(2, "nm", 8)];
+    let list = vec![s(1, "p001", 0), s(2, "nm", 0)];
     let one = fmp12::File::from_bytes(save_scripts(&blank, &list).unwrap()).unwrap();
     let before = key8(&one);
     // `nm` dragged to the top.
@@ -564,7 +564,7 @@ fn reorder_and_folders_keep_key8() {
     assert_eq!(scripts(&out).unwrap()[0].name, "nm");
     assert_eq!(key8(&out), before);
     // Creating folder `FX`: changed.
-    list.push(s(3, "FX", 9));
+    list.push(s(3, "FX", 1));
     let fx = fmp12::File::from_bytes(save_scripts(&out, &list).unwrap()).unwrap();
     let with_folder = key8(&fx);
     assert_ne!(with_folder, before);
@@ -602,7 +602,7 @@ fn step_numbers_are_kept_on_save() {
     let list = vec![Script {
         id: 1,
         name: "nm".into(),
-        options: 8,
+        options: 0,
         steps,
     }];
     let one = fmp12::File::from_bytes(save_scripts(&blank, &list).unwrap()).unwrap();
@@ -625,4 +625,63 @@ fn step_numbers_are_kept_on_save() {
         .collect();
     assert_eq!(vars, ["$v5", "$v1", "$v3", "$v4"]);
     assert_eq!(step_entries(back).1, 5);
+}
+
+/// SCR-01 §2.1–2.2 (SCR-02 v1.1 §2.6): a folder (`F0` = 1), a script
+/// inside it, its end `--` (`F0` = 2), a separator `-` (no flag) and a
+/// script left out of the Scripts menu (`F0` = 8) are written in that
+/// display order and read back the same, by this crate and by
+/// `fmstore`'s tree; clearing « include in menu » on a saved script
+/// writes `F0` = 8, setting it again removes `F0`.
+#[test]
+fn folders_and_menu_flag_round_trip() {
+    use fmstore::scripts::{TreeNode, read_script_tree, read_scripts};
+    let blank = fmp12::File::from_bytes(include_bytes!("../assets/blank.fmp12").to_vec()).unwrap();
+    let s = |id, name: &str, options| Script {
+        id,
+        name: name.into(),
+        options,
+        steps: vec![],
+    };
+    let list = vec![
+        s(1, "a", 0),
+        s(2, "F", 1),
+        s(4, "inF", 0),
+        s(3, "--", 2),
+        s(5, "-", 0),
+        s(6, "hid", 8),
+    ];
+    let out = save_scripts(&blank, &list).unwrap();
+    let f = fmp12::File::from_bytes(out.clone()).unwrap();
+    let back = scripts(&f).unwrap();
+    assert_eq!(back, list);
+    assert!(back[1].is_folder() && back[3].is_separator() && back[4].is_separator());
+    assert!(back[0].in_menu() && !back[5].in_menu());
+    let tree = read_script_tree(&out).unwrap();
+    assert_eq!(
+        tree,
+        vec![
+            TreeNode::Script(1),
+            TreeNode::Folder {
+                id: 2,
+                end: Some(3),
+                children: vec![TreeNode::Script(4)],
+            },
+            TreeNode::Separator(5),
+            TreeNode::Script(6),
+        ]
+    );
+    let all = read_scripts(&out).unwrap();
+    assert!(all[&1].in_menu() && !all[&6].in_menu());
+    // « Include in menu » cleared on `a`, set again on `hid`.
+    let mut edited = back.clone();
+    edited[0].options = Script::HIDDEN;
+    edited[5].options = 0;
+    let out = save_scripts(&f, &edited).unwrap();
+    assert_eq!(
+        scripts(&fmp12::File::from_bytes(out.clone()).unwrap()).unwrap(),
+        edited
+    );
+    let all = read_scripts(&out).unwrap();
+    assert!(!all[&1].in_menu() && all[&6].in_menu());
 }

@@ -259,7 +259,7 @@ fn add_script(h: &mut Harness<'_, App>, id: u32, name: &str, steps: &[(u16, &str
         .push(fmp12::scripts::Script {
             id,
             name: name.into(),
-            options: 8,
+            options: 0,
             steps,
         });
 }
@@ -1714,7 +1714,7 @@ fn script_steps_done_by_the_app() {
         .push(fmp12::scripts::Script {
             id: 901,
             name: "App steps".into(),
-            options: 8,
+            options: 0,
             steps: vec![url, sort, err, zoom, view],
         });
     app.pending_script = Some(901);
@@ -1772,7 +1772,7 @@ fn embedded_window_geometry() {
             .push(fmp12::scripts::Script {
                 id,
                 name: format!("Geometry {id}"),
-                options: 8,
+                options: 0,
                 steps,
             });
         h.state_mut().pending_script = Some(id);
@@ -1869,7 +1869,7 @@ fn new_window_styles_run() {
             .push(fmp12::scripts::Script {
                 id: 960,
                 name: "Styles".into(),
-                options: 8,
+                options: 0,
                 steps: vec![nw, set],
             });
         app.pending_script = Some(960);
@@ -1966,7 +1966,7 @@ fn print_and_dialog_steps() {
         .push(fmp12::scripts::Script {
             id: 902,
             name: "Print steps".into(),
-            options: 8,
+            options: 0,
             steps: vec![print, Step::new(105), Step::new(129), Step::new(88), after],
         });
     app.pending_script = Some(902);
@@ -2060,6 +2060,140 @@ fn script_debugger_flow() {
     h.run_steps(3);
     assert!(h.state().active.is_none());
     assert_eq!(global(&h, "$$done"), None);
+}
+
+/// SCR-02 v1.1 §2.6, script `DB1`: `$a = 1`; Go to Record [999999];
+/// `$b = 2`; `$c = 3`. Idle buttons; the stop before step 1; Pause on
+/// Error; Continue to the end; Set Next Step; Stop.
+#[test]
+fn script_debugger_scr02() {
+    use fmp12::scripts::RecordDest;
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    add_script(
+        &mut h,
+        904,
+        "DB1",
+        &[
+            (id::SET_VARIABLE, "$$a", "1"),
+            (id::GO_TO_RECORD, "", ""),
+            (id::SET_VARIABLE, "$$b", "2"),
+            (id::SET_VARIABLE, "$$c", "3"),
+        ],
+    );
+    {
+        let app = h.state_mut();
+        let calc = {
+            let d = app.doc.as_ref().unwrap();
+            let names = script::text::Names {
+                db: &d.db,
+                scripts: &[],
+            };
+            names.compile("999999").unwrap()
+        };
+        let s = app.engine.as_mut().unwrap().scripts.last_mut().unwrap();
+        s.steps[1].params = StepParams::GoToRecord {
+            dest: RecordDest::ByCalc(calc),
+            exit_after_last: false,
+            dialog: false,
+        };
+        app.debugger.open = true;
+    }
+    h.run_steps(3);
+    let enabled = |h: &Harness<'_, App>, k: &'static str| {
+        !h.get_by_label(debugger::t(k))
+            .accesskit_node()
+            .is_disabled()
+    };
+    let all = [
+        "Edit Script",
+        "Run",
+        "Halt Script",
+        "Step",
+        "Step Into",
+        "Step Out",
+        "Set Next Step",
+        "Authenticate Script",
+    ];
+    // Idle: only the triggers toggle and the Data Viewer; no error.
+    for k in all {
+        assert!(!enabled(&h, k), "{k} enabled while idle");
+    }
+    assert!(enabled(&h, "Enable Script Triggers"));
+    assert!(enabled(&h, "Open Data Viewer"));
+    h.get_by_label(&debugger::error_text(0));
+    let at = |h: &Harness<'_, App>| {
+        h.state()
+            .active
+            .as_ref()
+            .filter(|a| a.wait == script::Suspend::Breakpoint)
+            .and_then(|a| a.run.current())
+    };
+    let clear = |h: &mut Harness<'_, App>| {
+        let e = h.state_mut().engine.as_mut().unwrap();
+        e.session.globals.clear();
+    };
+    let run = |h: &mut Harness<'_, App>| {
+        h.state_mut().pending_script = Some(904);
+        h.run_steps(3);
+    };
+    let click = |h: &mut Harness<'_, App>, k: &'static str| {
+        h.get_by_label(debugger::t(k)).click();
+        h.run_steps(3);
+    };
+    // Stops before step 1, every button enabled; the current step marked.
+    run(&mut h);
+    assert_eq!(at(&h), Some((904, 0)));
+    for k in all {
+        assert!(enabled(&h, k), "{k} disabled while paused");
+    }
+    h.get_by_label(debugger::t("Current Step"));
+    // Pause on Error, Continue: stops on step 3, after the failing step.
+    h.get_by_label(debugger::t("Pause on error")).click();
+    h.run_steps(2);
+    assert!(h.state().debugger.pause_on_error);
+    click(&mut h, "Run");
+    assert_eq!(at(&h), Some((904, 2)));
+    h.get_by_label(&debugger::error_text(101));
+    assert_eq!(global(&h, "$$b"), None);
+    // Continue again: the end; idle, « [0] ».
+    click(&mut h, "Run");
+    assert!(h.state().active.is_none());
+    assert_eq!(global(&h, "$$c").as_deref(), Some("3"));
+    h.get_by_label(&debugger::error_text(0));
+    // Set Next Step: step 4 selected, steps 2 and 3 skipped.
+    clear(&mut h);
+    run(&mut h);
+    click(&mut h, "Step");
+    assert_eq!(at(&h), Some((904, 1)));
+    let line = {
+        let app = h.state();
+        let (d, e) = (app.doc.as_ref().unwrap(), app.engine.as_ref().unwrap());
+        let s = e.scripts.iter().find(|s| s.id == 904).unwrap();
+        let names = script::text::Names {
+            db: &d.db,
+            scripts: &e.scripts,
+        };
+        script::text::step_text_in(&s.steps[3], &names, i18n::french())
+    };
+    h.get_by_label(&line).click();
+    h.run_steps(2);
+    assert_eq!(h.state().debugger.selected, Some(3));
+    click(&mut h, "Set Next Step");
+    assert_eq!(at(&h), Some((904, 3)));
+    assert_eq!(global(&h, "$$a").as_deref(), Some("1"));
+    click(&mut h, "Step");
+    assert!(h.state().active.is_none());
+    assert_eq!(global(&h, "$$b"), None);
+    assert_eq!(global(&h, "$$c").as_deref(), Some("3"));
+    // Stop halts the script.
+    clear(&mut h);
+    run(&mut h);
+    click(&mut h, "Step");
+    click(&mut h, "Halt Script");
+    assert!(h.state().active.is_none());
+    assert_eq!(global(&h, "$$a").as_deref(), Some("1"));
+    assert_eq!(global(&h, "$$c"), None);
 }
 
 /// Install OnTimer Script: the app runs the script every interval.
@@ -2250,7 +2384,7 @@ fn change_password_step(params: &[(u32, &str)]) -> Harness<'static, App> {
         .push(fmp12::scripts::Script {
             id: 902,
             name: "cp".into(),
-            options: 8,
+            options: 0,
             steps: vec![cp, err],
         });
     app.pending_script = Some(902);

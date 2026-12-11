@@ -3756,7 +3756,7 @@ pub(crate) mod tests {
         let script = Script {
             id: 1,
             name: "Mark".into(),
-            options: 8,
+            options: 0,
             steps: vec![set],
         };
         let f = fmp12::File::from_bytes(written(&d)).unwrap();
@@ -3947,7 +3947,7 @@ pub(crate) mod tests {
         let list = vec![fmp12::scripts::Script {
             id: 1,
             name: "Greet".into(),
-            options: 8,
+            options: 0,
             steps: vec![fmp12::scripts::Step::new(fmp12::scripts::id::BEEP)],
         }];
         let file =

@@ -143,7 +143,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | REC-02 Global fields | ✅ v1.3 | ✅ `fmstore` + `fmfind` | ✅ `t/08` read and written by `fmstore`, no record opening, unstored calculations, relationships (a typed global on field exit), finds; « Ne pas évaluer… » honoured in every context |
 | REC-07 Locking and transactions | ✅ v1.5 | ✅ `fmstore` | ✅ `script` (revert on error by the v1.3 rule, editor check, locks between windows, Revert and Open options, errors at commit; records copied at Open Transaction; v1.5: the Script Workspace adds Open Transaction with its Commit Transaction) |
 | SCR-01 Script storage | ✅ v1.1 | ✅ `fmstore` | 🟡 branch positions, stored sort orders, name index keys |
-| SCR-02 Script execution | ✅ v1.0 (part 1) | ✅ `fmstore::runtime` | ✅ call stack, variables (`callstack`) |
+| SCR-02 Script execution | ✅ v1.1 (§2.6 Script Debugger) | ✅ `fmstore::runtime` | ✅ call stack, variables (`callstack`); Script Debugger: Pause on Error, Set Next Step |
 | SCR-03 / SCR-05 Errors | ✅ v1.0 | ✅ `fmstore::runtime` | 🟡 `LastError`, error capture, alerts, the error state around trigger scripts (`callstack`) |
 | SCR-10 Control steps | ✅ v1.0 | ✅ `fmstore` | ✅ |
 | SCR-14 Records steps | ✅ v1.0 | ✅ `fmstore` | 🟡 New, Duplicate, Open, Delete, Revert; Commit's « skip validation »; Set Field By Name's names (`recordsteps`) |

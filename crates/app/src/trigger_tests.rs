@@ -39,7 +39,7 @@ fn script(app: &mut App, sid: u32, var: &str, value: &str, result: Option<&str>)
     e.scripts.push(Script {
         id: sid,
         name: format!("Trigger {sid}"),
-        options: 8,
+        options: 0,
         steps,
     });
 }
@@ -511,7 +511,7 @@ fn script_steps_fire_triggers() {
     app.engine.as_mut().unwrap().scripts.push(Script {
         id: 95,
         name: "Main".into(),
-        options: 8,
+        options: 0,
         steps,
     });
     app.trigger_queue.clear();

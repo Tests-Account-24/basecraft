@@ -160,7 +160,7 @@ fn script(id: u32, steps: Vec<Step>) -> Script {
     Script {
         id,
         name: format!("S{id}"),
-        options: 8,
+        options: 0,
         steps,
     }
 }

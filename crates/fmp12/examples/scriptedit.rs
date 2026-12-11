@@ -69,7 +69,7 @@ fn main() {
         None => l.push(Script {
             id,
             name: name.into(),
-            options: 8,
+            options: 0,
             steps,
         }),
     };
@@ -166,7 +166,7 @@ fn main() {
         list.push(Script {
             id: next,
             name: a.get(3).map_or("Nouveau script", |s| s.as_str()).into(),
-            options: 8,
+            options: 0,
             // `say`: a dialog instead, to see that the script runs.
             steps: vec![if on("say") {
                 dialog("\"BC\"", "Get ( ScriptName ) & \" ran\"")

@@ -101,7 +101,7 @@ pub(crate) fn fresh_script(scripts: &[Script], id: u32, steps: Vec<Step>) -> Scr
     Script {
         id,
         name,
-        options: 8,
+        options: 0,
         steps,
     }
 }
@@ -1280,6 +1280,7 @@ impl Workspace {
         child.set_clip_rect(list.intersect(ui.clip_rect()));
         let (mut pick, mut toggle, mut renamed, mut run_id, mut rename) =
             (None, None, None, None, None);
+        let mut in_menu = None;
         egui::ScrollArea::vertical()
             .id_salt("ws_script_list")
             .auto_shrink([false, false])
@@ -1352,13 +1353,29 @@ impl Workspace {
                             toggle = Some(s.id);
                         }
                     } else {
-                        // Include in Menu (shown on; ponytail: the flag's bit
-                        // in the file is not known, so it is not stored).
+                        // Include in Menu: cleared, the script's `F0` gets
+                        // `…08` (SCR-01 §2.1).
                         let b = Rect::from_min_size(
                             egui::pos2(x + 10.0, row.top() + 3.0),
                             vec2(16.0, 15.0),
                         );
-                        crate::chrome::region(ui, b, tw("Include in Menu box"));
+                        let label = tw("Include in Menu box");
+                        let r = ui.interact(
+                            b,
+                            ui.scope_id().with(("bc_region", label, s.id)),
+                            Sense::click(),
+                        );
+                        r.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::CheckBox,
+                                true,
+                                s.in_menu(),
+                                label,
+                            )
+                        });
+                        if r.clicked() {
+                            in_menu = Some(s.id);
+                        }
                         let bx = Rect::from_min_size(b.min + vec2(1.0, 1.0), vec2(13.0, 13.0));
                         ui.painter().rect_filled(bx, 0.0, Color32::WHITE);
                         ui.painter().rect_stroke(
@@ -1367,14 +1384,16 @@ impl Workspace {
                             Stroke::new(1.0, rgb(0x333333)),
                             egui::StrokeKind::Inside,
                         );
-                        ui.painter().add(egui::Shape::line(
-                            vec![
-                                bx.min + vec2(3.0, 6.5),
-                                bx.min + vec2(5.5, 9.0),
-                                bx.min + vec2(10.0, 3.5),
-                            ],
-                            Stroke::new(1.5, rgb(0x212121)),
-                        ));
+                        if s.in_menu() {
+                            ui.painter().add(egui::Shape::line(
+                                vec![
+                                    bx.min + vec2(3.0, 6.5),
+                                    bx.min + vec2(5.5, 9.0),
+                                    bx.min + vec2(10.0, 3.5),
+                                ],
+                                Stroke::new(1.5, rgb(0x212121)),
+                            ));
+                        }
                         let ic = Rect::from_min_size(
                             egui::pos2(x + 42.0, row.top() + 3.0),
                             vec2(16.0, 16.0),
@@ -1442,6 +1461,10 @@ impl Workspace {
         {
             self.collapsed.insert(id);
         }
+        if let Some(s) = in_menu.and_then(|id| self.scripts.iter_mut().find(|s| s.id == id)) {
+            s.options ^= Script::HIDDEN;
+            self.changed();
+        }
         if let Some(id) = pick {
             if self.selected != Some(id) {
                 self.select_step(None);
@@ -1489,7 +1512,7 @@ impl Workspace {
             Script {
                 id,
                 name: "-".into(),
-                options: 8,
+                options: 0,
                 steps: Vec::new(),
             },
         );
@@ -4759,6 +4782,30 @@ mod kittests {
         assert!(!order(&h).iter().any(|n| n == "Utils"));
         assert_eq!(ends(&h), n - 1);
         assert!(order(&h).iter().any(|n| n == "Sort by Name"));
+    }
+
+    /// SCR-01 §2.1: the script list's « include in menu » box flips the
+    /// script's `F0` bit 8, saved and read back.
+    #[test]
+    fn include_in_menu_box_is_saved() {
+        let Some(mut h) = workspace() else {
+            return;
+        };
+        let flags = |h: &Harness<'_, App>| -> Vec<(u32, bool)> {
+            let ws = &h.state().workspace;
+            ws.scripts.iter().map(|s| (s.id, s.in_menu())).collect()
+        };
+        let before = flags(&h);
+        h.get_all_by_label(tw("Include in Menu box"))
+            .next()
+            .unwrap()
+            .click();
+        h.run_steps(2);
+        let after = flags(&h);
+        let (id, on) = *after.iter().find(|f| !before.contains(f)).unwrap();
+        let back = save_and_read(&mut h, "basecraft_ws_in_menu.fmp12");
+        let s = back.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(s.in_menu(), on);
     }
 
     /// REC-07 §2.1 (X14): a block without Commit Transaction is not saved;

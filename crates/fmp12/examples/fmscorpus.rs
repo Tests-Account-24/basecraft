@@ -130,7 +130,7 @@ fn main() {
             l.push(Script {
                 id: l.iter().map(|s| s.id).max().unwrap_or(0) + 1,
                 name: "BC Script".into(),
-                options: 8,
+                options: 0,
                 steps: vec![Step::new(id::BEEP)],
             });
             save(l)

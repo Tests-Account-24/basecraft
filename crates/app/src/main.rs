@@ -5104,7 +5104,7 @@ pub(crate) mod tests {
         e.scripts.push(Script {
             id: 99,
             name: "Ask".into(),
-            options: 8,
+            options: 0,
             steps: vec![d, set],
         });
         app.start_run(false, |e, h| e.start(h, 99, None));
@@ -5142,7 +5142,7 @@ pub(crate) mod tests {
         app.workspace.scripts.push(Script {
             id: 50,
             name: "From the workspace".into(),
-            options: 8,
+            options: 0,
             steps: vec![Step::new(id::BEEP)],
         });
         app.workspace.save = true;

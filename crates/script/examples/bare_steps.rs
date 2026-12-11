@@ -109,7 +109,7 @@ fn main() {
         list.push(Script {
             id: id + i as u32,
             name,
-            options: 8,
+            options: 0,
             steps,
         });
     }

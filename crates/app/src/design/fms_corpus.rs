@@ -42,7 +42,7 @@ fn add_scripts(app: &mut App, upto: u32) -> Vec<u32> {
         e.scripts.push(Script {
             id: next,
             name: format!("BC Script {next}"),
-            options: 8,
+            options: 0,
             steps: vec![Step::new(id::BEEP)],
         });
         ids.push(next);

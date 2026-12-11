@@ -214,7 +214,7 @@ pub(crate) fn vis_file() -> Vec<u8> {
     let s = Script {
         id: 1,
         name: "S".into(),
-        options: 8,
+        options: 0,
         steps,
     };
     vis_theme(saved_bytes(&d, Some(&[s])).unwrap())

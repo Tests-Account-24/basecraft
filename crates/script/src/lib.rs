@@ -807,6 +807,9 @@ pub struct Run {
     pub breakpoints: std::collections::BTreeSet<(u32, usize)>,
     stepping: Option<(Stepping, usize)>,
     resumed: bool,
+    /// Debugger: « Suspendre en cas d'erreur » (SCR-02 v1.1 §2.6): a
+    /// failing step stops the run before the next one.
+    pub pause_on_error: bool,
     /// The window before the running step, for its post triggers.
     seen: Option<triggers::Seen>,
 }
@@ -831,6 +834,7 @@ impl Run {
             breakpoints: Default::default(),
             stepping: None,
             resumed: false,
+            pause_on_error: false,
             seen: None,
         }
     }
@@ -896,6 +900,24 @@ impl Run {
     /// How to go on after a [`Suspend::Breakpoint`] (debugger on).
     pub fn set_stepping(&mut self, s: Stepping) {
         self.stepping = Some((s, self.stack.depth()));
+    }
+
+    /// Set Next Step (SCR-02 v1.1 §2.6): while stopped in the debugger,
+    /// step `step` of the innermost script becomes the current one; the
+    /// steps in between do not run. `false` when not stopped or out of
+    /// range.
+    pub fn set_next_step(&mut self, step: usize) -> bool {
+        if !matches!(self.pending, Some(Pending::Break)) {
+            return false;
+        }
+        match self.stack.top_mut() {
+            Some(top) if step < top.body.code.steps.len() => {
+                top.pc = step;
+                top.body.pres = None;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// The call stack, outermost first.
@@ -1521,6 +1543,10 @@ impl Engine {
             }
         }
         if err != 0 {
+            // Pause on Error: stop before the next step, wherever it is.
+            if run.pause_on_error && run.stepping.is_some() {
+                run.stepping = Some((Stepping::Into, 0));
+            }
             self.last_error_location = location.clone();
             if alert && !host.error(s, err) {
                 Self::halt(run);
