@@ -2393,6 +2393,7 @@ impl App {
                 mode,
                 frames,
                 plain,
+                globals: &globals,
             }
         };
         let layout_to = (layout.table_occurrence & 0xFFF) as u32;
@@ -3308,7 +3309,7 @@ impl script::Host for AppHost<'_> {
     }
 }
 
-struct DrawCtx {
+struct DrawCtx<'a> {
     table: u32,
     mode: Mode,
     /// Field frames drawn (the active record, Layout Setup).
@@ -3316,6 +3317,44 @@ struct DrawCtx {
     /// Fields drawn without fill or border (a list row other than the
     /// current one, "Delineate fields on current row only").
     plain: bool,
+    /// The script globals (`$$`), for LAY-02 v1.19's entry calculation.
+    globals: &'a Globals,
+}
+
+/// The script globals as a calculation's variables (read only).
+struct GlobalsEnv<'a>(&'a Globals);
+
+impl engine::Env for GlobalsEnv<'_> {
+    fn variable(&mut self, name: &str, repetition: usize) -> calc::Value {
+        fmstore::runtime::callstack::variable(self.0, None, name, repetition as i64)
+            .cloned()
+            .unwrap_or_else(calc::Value::empty)
+    }
+    fn set_variable(&mut self, _: &str, _: usize, _: calc::Value) {}
+    fn get(&mut self, _: &str) -> Option<calc::Value> {
+        None
+    }
+}
+
+/// LAY-02 v1.19 §2.11: *Défini par calcul* in Browse mode: the field is
+/// entered while its calculation is true for record `rec`. Evaluated as
+/// the user tries to enter it: an entered field (`editing`) stays
+/// entered; without a calculation the field is editable.
+fn entry_allowed(
+    doc: &Doc,
+    c: &DrawCtx,
+    o: &fmp12::layouts::LayoutObject,
+    t: u32,
+    rec: usize,
+    editing: bool,
+) -> bool {
+    let Some(calc) = o.entry_calc.as_ref().filter(|_| !editing) else {
+        return true;
+    };
+    let mut env = GlobalsEnv(c.globals);
+    doc.db
+        .eval_tokens_in(calc, t, 0, Some(rec), Some(&mut env))
+        .is_ok_and(|v| v.truth())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3573,7 +3612,22 @@ fn draw_field(
     // LAY-02 v1.13 §2.11: field entry in this mode, select all on entry.
     use fmp12::layouts::field_flags as ff;
     use fmstore::layouts::FieldEntry;
-    let entry = FieldEntry::of(o.field_flags, c.mode == Mode::Find);
+    let entry = match (
+        FieldEntry::of(o.field_flags, c.mode == Mode::Find),
+        c.mode,
+        record,
+    ) {
+        (FieldEntry::Calculated, Mode::Browse, Some(rec)) => {
+            let id = ui.scope_id().with(("field", o.id, rec, rep));
+            let editing = ui.memory(|m| m.has_focus(id));
+            if entry_allowed(doc, c, o, t, rec, editing) {
+                FieldEntry::Editable
+            } else {
+                FieldEntry::ViewOnly
+            }
+        }
+        (e, ..) => e,
+    };
     let select_all = o.field_flags & ff::FO_SELECT_ALL != 0;
     match (c.mode, record) {
         (Mode::Find, _) if rep == 1 => {

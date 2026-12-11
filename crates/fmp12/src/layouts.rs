@@ -440,6 +440,9 @@ pub struct LayoutObject {
     pub tooltip: Option<Vec<u8>>,
     /// Placeholder text calculation of a field (node `.[6]`).
     pub placeholder: Option<Vec<u8>>,
+    /// LAY-02 v1.19 §2.11: *Défini par calcul*, the calculation deciding
+    /// whether the field is entered in Browse mode (node `.[146]`, `92`).
+    pub entry_calc: Option<Vec<u8>>,
     /// "Hide object when" calculation (node `.[141]`).
     pub hide: Option<Vec<u8>>,
     /// Data formatting (node key 13), see [`crate::formats`].
@@ -890,8 +893,8 @@ struct Extra {
     texts: BTreeMap<u32, String>,
     /// Style runs of a text object: `.[1].[255]` key → bytes.
     runs: BTreeMap<u32, Vec<(u32, Vec<u8>)>>,
-    /// Tooltip (`.[3]`) and placeholder (`.[6]`) token streams: (object,
-    /// sub-node) → key 5.
+    /// Tooltip (`.[3]`), placeholder (`.[6]`) and entry calculation
+    /// (`.[146]`) token streams: (object, sub-node) → key 5.
     calcs: BTreeMap<(u32, u32), Vec<u8>>,
     /// Button step parameters: `[4].[5].[L].[5].[obj].[17]`.
     actions: BTreeMap<u32, crate::scripts::RawParams>,
@@ -917,7 +920,7 @@ fn extras(file: &File) -> Result<BTreeMap<u32, Extra>, Error> {
                         .texts
                         .insert(*obj, crate::text(data));
                 }
-                [4, 5, l, 5, obj, sub @ (3 | 6)] if *key == 5 => {
+                [4, 5, l, 5, obj, sub @ (3 | 6 | 146)] if *key == 5 => {
                     raw.entry(*l)
                         .or_default()
                         .calcs
@@ -1071,6 +1074,7 @@ fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
             .or_else(|| crate::scripts::legacy_button_action(r.bytes(12)?, params())),
         tooltip: calc(3),
         placeholder: calc(6),
+        entry_calc: calc(146),
         hide: src(&o.hide),
         format: o.format.as_deref().and_then(crate::formats::Format::parse),
         conditions: o

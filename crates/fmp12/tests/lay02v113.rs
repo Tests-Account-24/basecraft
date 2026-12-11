@@ -232,3 +232,35 @@ fn round_trip_keeps_the_bytes() {
     );
     assert_eq!(o.style, Some(68));
 }
+
+/// LAY-02 v1.19 §2.11 (X47): *Défini par calcul* in Browse mode with
+/// `$$e = 1`: 8.1 = `0x1000024`, the calculation at `05/<id>/92` in its
+/// two stored forms; read back, and saved again unchanged.
+#[test]
+fn x47_entry_by_calculation() {
+    let e = fmp12::calc::compile("$$e = 1", 0, &NoNames).unwrap().tokens;
+    let (_, o) = stored(|o| {
+        o.field_flags = FieldEntry::Calculated.store(o.field_flags, false);
+        o.entry_calc = Some(e.clone());
+    });
+    assert_eq!(flags(&o), 0x100_0024);
+    let c = o.entry_calc.unwrap();
+    let var = [0x1A, 0x03, 0x7E, 0x7E, 0x3F];
+    assert!(c.source.starts_with(&var), "{:02X?}", c.source);
+    assert!(c.exec.starts_with(&[0x44]), "{:02X?}", c.exec);
+    assert!(c.exec[1..].starts_with(&var), "{:02X?}", c.exec);
+
+    let (bytes, mut ls, i) = placed();
+    let x = ls[i].objects.iter_mut().find(|o| o.id == ID).unwrap();
+    x.field_flags = FieldEntry::Calculated.store(x.field_flags, false);
+    x.entry_calc = Some(e.clone());
+    let file = fmp12::File::from_bytes(bytes).unwrap();
+    let once = fmp12::save::save_layouts(&file, &ls).unwrap();
+    let file = fmp12::File::from_bytes(once.clone()).unwrap();
+    let read = fmp12::layouts::layouts(&file).unwrap();
+    let back = read[i].objects.iter().find(|o| o.id == ID).unwrap();
+    assert_eq!(back.entry_calc.as_deref(), Some(&e[..]));
+    assert_eq!(back.field_flags, 0x100_0024);
+    let twice = fmp12::save::save_layouts(&file, &read).unwrap();
+    assert!(once == twice, "a second save changed the file");
+}

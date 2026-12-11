@@ -2428,7 +2428,9 @@ impl Dialog {
             fields(to)
                 .into_iter()
                 .find(|x| x.0 == f)
-                .map_or_else(|| "?".to_string(), |x| x.1)
+                // SCH-04 v1.6 §2.8 (V23): a match field the occurrence's
+                // table does not have.
+                .map_or_else(|| l("<inconnu>", "<unknown>").to_string(), |x| x.1)
         };
         let mut done = None;
         let title = l("Modifier le lien", "Edit Relationship");
@@ -5916,7 +5918,8 @@ mod tests {
     /// tables with the base table selected and Nom = the name; picking
     /// `T2` (an occurrence `T2` exists) gives « T2 2 »; OK moves the
     /// occurrence to `T2`, renamed, at the front, its relationship kept:
-    /// its match field (missing in `T2`) is no key row any more.
+    /// its match field (missing in `T2`) is no key row any more. v1.6
+    /// (V23): « Modifier le lien » then lists it as « <inconnu> ».
     #[test]
     fn graph_select_table_changes_base_table() {
         let mut h = harness_dt(0.02);
@@ -5924,10 +5927,15 @@ mod tests {
         let fo = dlg(&mut h).db.occurrences[0].id;
         let (c, t2) = dlg(&mut h)
             .edit(move |ed| {
+                // V23: `k` after another field, so T2's first field differs.
+                ed.add_field(first, &FieldSpec::new("k0", DataType::Text))?;
                 let k = ed.add_field(first, &FieldSpec::new("k", DataType::Text))?;
                 let c = ed.add_occurrence(first, "C")?;
                 ed.add_relationship(&RelationshipSpec::equal(fo, k, c, k))?;
                 let (t2, ..) = ed.add_table("T2")?;
+                // V23: a field of T2's, not the match field's id.
+                let f = ed.add_field(t2, &FieldSpec::new("t2f", DataType::Text))?;
+                assert_ne!(f, k);
                 Ok((c, t2))
             })
             .unwrap();
@@ -5970,6 +5978,25 @@ mod tests {
         assert!(dlg(&mut h).specify.is_none());
         assert_eq!(dlg(&mut h).db.relationships, rels);
         assert_eq!(occ_rect(&h, "T2 2").unwrap().height(), 26.0);
+        // V23 (v1.6): « Modifier le lien » opens normally: the missing
+        // side reads « <inconnu> », the right table is « T2 2 » with
+        // T2's fields; cancelled, nothing changed.
+        let rel = rels.iter().find(|r| r.right == c).unwrap().id;
+        dlg(&mut h).open_relationship(rel);
+        h.run_steps(4);
+        assert!(rel_shown(&h));
+        assert_eq!(dlg(&mut h).alert, None);
+        let pair = format!("k = {}", l("<inconnu>", "<unknown>"));
+        assert!(h.query_by_label(&pair).is_some(), "no row « {pair} »");
+        assert!(h.query_all_by_label("T2 2").next().is_some());
+        assert!(h.query_all_by_label("t2f").next().is_some(), "T2's fields");
+        h.get_all_by_label(l("Annuler", "Cancel"))
+            .last()
+            .unwrap()
+            .click();
+        h.run_steps(4);
+        assert!(!rel_shown(&h));
+        assert_eq!(dlg(&mut h).db.relationships, rels);
     }
 
     /// An occurrence of the dialog's working copy by name.

@@ -647,6 +647,38 @@ pub(crate) mod tests {
         assert_eq!(n.field_flags, 32);
     }
 
+    /// LAY-02 v1.19 X47: *Défini par calcul* copied as `CanEntryCalc`, a
+    /// child of `Object` after `</FieldObj>`; pasted back, the same
+    /// calculation and 8.1 = `0x1000024`.
+    #[test]
+    fn x47_entry_calc_after_field_obj() {
+        use fmstore::layouts::FieldEntry;
+        let _one = ONE.lock();
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        let names = fmp12::calc::FileNames::load(&d.file).unwrap();
+        let e = fmp12::calc::compile("$$e = 1", 0, &names).unwrap().tokens;
+        let o = ds.layout.objects.iter_mut().find(|o| o.id == 100).unwrap();
+        o.field_flags = FieldEntry::Calculated.store(32, false);
+        o.entry_calc = Some(e.clone());
+        ds.select([100]);
+        copy_layout(&ds, d, None);
+        let xml = snippet(None).unwrap();
+        assert!(xml.contains(" flags=\"16777252\" "), "{xml}");
+        let flat: String = xml.split_whitespace().collect::<Vec<_>>().join(" ");
+        let flat = flat.replace("> <", "><");
+        let want = "</FieldObj><CanEntryCalc><Calculation><![CDATA[$$e = 1]]></Calculation></CanEntryCalc></Object>";
+        assert!(flat.contains(want), "{xml}");
+        let before: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+        assert_eq!(paste_layout(&mut ds, d, &xml), 1);
+        let n = (ds.layout.objects.iter())
+            .find(|o| !before.contains(&o.id))
+            .unwrap();
+        assert_eq!(n.field_flags, 0x100_0024);
+        assert_eq!(n.entry_calc.as_deref(), Some(&e[..]));
+    }
+
     /// LAY-02 v1.15 X42: without `flags`, `inputMode`, `keyboardType`:
     /// 32, 0, 1.
     #[test]

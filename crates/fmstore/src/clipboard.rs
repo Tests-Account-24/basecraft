@@ -1721,7 +1721,8 @@ impl Paster<'_> {
     /// pasted field is always in Quick Find), `inputMode` (8.4)
     /// and `keyboardType` (8.7), 32, 0 and 1 when absent (X42); the scroll
     /// bar's style 68 on an edit box only (X43); `PlaceholderText` (`06`),
-    /// which alone gives the bits `0x20000` and `0x10000` (X41).
+    /// which alone gives the bits `0x20000` and `0x10000` (X41); v1.19
+    /// `CanEntryCalc` (`92`, the bits as `flags` gave them).
     fn field_options(&mut self, o: &Element, obj: &mut NewObject) {
         let fo = kid(o, "FieldObj");
         // Inside `FieldObj` (v1.15); v1.13's copies put it beside.
@@ -1734,6 +1735,13 @@ impl Paster<'_> {
         let text = ph.and_then(|p| kid(p, "Calculation")).map(Element::text);
         if let Some(t) = text.filter(|t| !t.is_empty()) {
             obj.placeholder = self.compile(&t, CalcSite::Step, "placeholder text");
+        }
+        // v1.19 §2.11.1: `CanEntryCalc`, after `FieldObj`.
+        let entry = kid(o, "CanEntryCalc")
+            .and_then(|e| kid(e, "Calculation"))
+            .map(Element::text);
+        if let Some(t) = entry.filter(|t| !t.is_empty()) {
+            obj.entry_calc = self.compile(&t, CalcSite::Step, "entry calculation");
         }
         let flags = fo
             .and_then(|e| num::<u64>(e, "flags"))

@@ -1196,7 +1196,13 @@ impl Designer {
             |o| o.hide.as_ref(),
             |o, t| o.hide = t,
         );
-        pencil(ui, at(o, [216.0, 95.0, 25.0, 18.0]), rgb(0x7F7F7F), 0);
+        pencil(
+            ui,
+            at(o, [216.0, 95.0, 25.0, 18.0]),
+            rgb(0x7F7F7F),
+            0,
+            false,
+        );
         let mut find = obj.options & fmp12::layouts::HIDE_IN_FIND != 0;
         let r = at(o, [17.0, 119.0, 165.0, 15.0]);
         if check(ui, r, t("Apply in Find mode"), &mut find) {
@@ -1230,17 +1236,39 @@ impl Designer {
             if let Some(e) = pane_combo(ui, at(o, [107.0, y, 134.0, 20.0]), salt, cur, &entries) {
                 self.each_field(ids, "field_entry", |x| {
                     x.field_flags = e.store(x.field_flags, find);
+                    // v1.19 §2.11.1: `CanEntryCalc` only with the option.
+                    if !find && e != FieldEntry::Calculated {
+                        x.entry_calc = None;
+                    }
                 });
             }
         }
-        // 🔸 Where *Défini par calcul*'s calculation is stored: not yet.
-        calc_box(
-            ui,
-            at(o, [17.0, 211.0, 193.0, 18.0]),
-            t("Calculation"),
-            false,
+        // LAY-02 v1.19 §2.11: *Défini par calcul*'s calculation (Browse
+        // mode, 🔸 Find mode's), set in Specify Calculation.
+        let calc_on = FieldEntry::of(flags, false) == FieldEntry::Calculated;
+        let r = at(o, [17.0, 211.0, 193.0, 18.0]);
+        calc_box(ui, r, t("Calculation"), calc_on);
+        let cur = (obj.entry_calc.as_ref())
+            .filter(|_| calc_on)
+            .map(|c| super::objects::calc_text(doc, c))
+            .unwrap_or_default();
+        ui.painter_at(r).text(
+            r.left_center() + egui::vec2(3.0, 0.0),
+            Align2::LEFT_CENTER,
+            &cur,
+            chrome::font(9.0),
+            Color32::BLACK,
         );
-        pencil(ui, at(o, [216.0, 211.0, 25.0, 18.0]), rgb(0x838383), 1);
+        if pencil(
+            ui,
+            at(o, [216.0, 211.0, 25.0, 18.0]),
+            rgb(0x838383),
+            1,
+            calc_on,
+        ) {
+            let to = (self.layout.table_occurrence & 0xFFF) as u32;
+            self.extra.entry_calc = Some((ids.to_vec(), (cur, to, String::new())));
+        }
         let bit_check = |s: &mut Self, ui: &egui::Ui, r: [f32; 4], label: &str, bit: u64| {
             let mut on = flags & bit != 0;
             if check(ui, at(o, r), label, &mut on) {
@@ -2353,15 +2381,15 @@ fn calc_box(ui: &egui::Ui, r: Rect, name: &str, enabled: bool) {
     );
 }
 
-/// The ✎ button beside a calculation box, drawn in `ink` (no action).
-fn pencil(ui: &mut egui::Ui, r: Rect, ink: Color32, salt: i32) {
+/// The ✎ button beside a calculation box, drawn in `ink`; clicked.
+fn pencil(ui: &mut egui::Ui, r: Rect, ink: Color32, salt: i32, enabled: bool) -> bool {
     let look = chrome::Look {
         fill: chrome::PANE,
         border: rgb(0xA0A0A0),
         ink,
     };
     ui.push_id(salt, |ui| {
-        chrome::button(ui, r, t("Pencil"), false, look, |p, r, c| {
+        chrome::button(ui, r, t("Pencil"), enabled, look, |p, r, c| {
             p.line_segment(
                 [
                     r.center() + egui::vec2(-4.0, 5.0),
@@ -2369,8 +2397,10 @@ fn pencil(ui: &mut egui::Ui, r: Rect, ink: Color32, salt: i32) {
                 ],
                 Stroke::new(1.5, c),
             );
-        });
-    });
+        })
+        .clicked()
+    })
+    .inner
 }
 
 /// An unnamed object in the Objects pane: its kind.

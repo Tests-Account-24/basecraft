@@ -191,6 +191,9 @@ const FORMAT: u8 = 0x0D;
 const HIDE: u8 = 0x8D;
 /// v1.13 §2.11: a field's placeholder text.
 const PLACEHOLDER: u8 = 0x06;
+/// v1.19 §2.11: a field's *Défini par calcul* entry calculation (Browse
+/// mode), same keys as [`PLACEHOLDER`].
+const ENTRY_CALC: u8 = 0x92;
 const CONDITIONS: u8 = 0x8A;
 /// LAY-06 §2.3: an object's tab-order position (2 bytes) in its node.
 const TAB_RANK: u8 = 0x07;
@@ -323,6 +326,9 @@ pub const FO_PLACEHOLDER_NO_FIND: u64 = 0x1_0000;
 /// *Sélectionnable uniquement*, in Browse and in Find mode.
 pub const FO_BROWSE_SELECT: u64 = 0x100_0000;
 pub const FO_FIND_SELECT: u64 = 0x200_0000;
+/// v1.19 §2.11: *Défini par calcul* in Browse mode (both bits; X47:
+/// 8.1 = `0x1000024` with *Tabulation*).
+pub const FO_BROWSE_CALC: u64 = FO_BROWSE_SELECT | FO_BROWSE_VIEW;
 pub const FO_DEFAULT: u64 = FO_NEXT_TAB;
 /// §2.11: 5.3 of a field without and with the vertical scroll bar.
 pub const STYLE_FIELD: u64 = 61;
@@ -361,7 +367,8 @@ pub enum FieldEntry {
     Selectable,
     /// *Visualisable uniquement*.
     ViewOnly,
-    /// *Défini par calcul* (🔸 where its calculation is stored).
+    /// *Défini par calcul*: v1.19, the Browse-mode calculation at
+    /// `05/<id>/92` (🔸 Find mode's).
     Calculated,
 }
 
@@ -1598,6 +1605,9 @@ pub struct Object {
     pub hide: Option<Calc>,
     /// v1.13 §2.11 `05/<id>/06` of a field: its placeholder text.
     pub placeholder: Option<Calc>,
+    /// v1.19 §2.11 `05/<id>/92` of a field: its *Défini par calcul*
+    /// entry calculation.
+    pub entry_calc: Option<Calc>,
     /// LAY-05 `05/<id>/8A`: conditional formatting, in list order.
     pub conditions: Vec<Condition>,
     /// LAY-06 `05/<id>/07`: the tab-order position, from 1.
@@ -1651,6 +1661,7 @@ impl Object {
             format: None,
             hide: None,
             placeholder: None,
+            entry_calc: None,
             conditions: vec![],
             tab_rank: None,
             children: vec![],
@@ -1919,6 +1930,8 @@ fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
         format: get(m, join(&on, &[&[FORMAT]])).cloned(),
         hide: calc_at(m, &join(&on, &[&[HIDE]])),
         placeholder: calc_at(m, &join(&on, &[&[PLACEHOLDER]]))
+            .filter(|_| r.int(1) == Some(OBJ_FIELD)),
+        entry_calc: calc_at(m, &join(&on, &[&[ENTRY_CALC]]))
             .filter(|_| r.int(1) == Some(OBJ_FIELD)),
         conditions: conditions_of(m, &join(&on, &[&[CONDITIONS]])),
         tab_rank: get(m, join(&on, &[&[TAB_RANK]])).and_then(|v| match **v {
@@ -3296,6 +3309,8 @@ pub struct NewObject {
     pub filter: Option<Calc>,
     /// v1.13 §2.11 `06`: a field's placeholder text.
     pub placeholder: Option<Calc>,
+    /// v1.19 §2.11 `92`: a field's *Défini par calcul* calculation.
+    pub entry_calc: Option<Calc>,
     /// Further fields the filter uses (formula bytes are opaque here),
     /// entered in the field index under the portal.
     pub uses: Vec<FieldRef>,
@@ -3636,6 +3651,9 @@ fn add_in(
     }
     if let Some(c) = &obj.placeholder {
         put_calc(m, &join(&on, &[&[PLACEHOLDER]]), c);
+    }
+    if let Some(c) = &obj.entry_calc {
+        put_calc(m, &join(&on, &[&[ENTRY_CALC]]), c);
     }
     if let Some(c) = &obj.label {
         put_calc(m, &join(&on, &[&[LABEL]]), c);
