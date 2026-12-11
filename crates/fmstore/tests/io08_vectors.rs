@@ -1179,3 +1179,261 @@ fn scr16_window_options_xml() {
 fn hex4(v: u32) -> Vec<u8> {
     v.to_be_bytes().to_vec()
 }
+
+/// Pastes one step's XML at the end of `s1`; the stored step (position 2)
+/// and its copy back, parsed.
+fn step_round_trip(fx: &Fixture, step: &str) -> (fmstore::scripts::Step, Element) {
+    let mut f = fx.file.clone();
+    let xml = format!(r#"<fmxmlsnippet type="FMObjectList">{step}</fmxmlsnippet>"#);
+    let target = Target::Script {
+        id: fx.s1,
+        after: None,
+    };
+    ok(paste(
+        &mut f,
+        &xml,
+        target,
+        Some(&compiler),
+        WHO,
+        Layout::default(),
+    ));
+    let st = ok(read_scripts(&f))[&fx.s1].steps[2].clone();
+    let (_, c) = copied(
+        &f,
+        Selection::Steps {
+            script: fx.s1,
+            positions: &[2],
+        },
+    );
+    (st, ok(parse(&c)))
+}
+
+/// The first descendant element of `e` named `name`.
+fn find<'a>(e: &'a Element, name: &str) -> Option<&'a Element> {
+    e.children.iter().find_map(|c| match c {
+        fmstore::xmlimport::Node::El(x) if x.name == name => Some(x),
+        fmstore::xmlimport::Node::El(x) => find(x, name),
+        _ => None,
+    })
+}
+
+fn find_all<'a>(e: &'a Element, name: &str, out: &mut Vec<&'a Element>) {
+    for c in &e.children {
+        if let fmstore::xmlimport::Node::El(x) = c {
+            if x.name == name {
+                out.push(x);
+            }
+            find_all(x, name, out);
+        }
+    }
+}
+
+/// SCR-21 v1.1 §2.3.1 (D05, D06): Show Custom Dialog's three input fields,
+/// variable targets and password option through the clipboard XML, both
+/// ways; a new step has no dialog elements.
+#[test]
+fn scr21_dialog_inputs_xml() {
+    use fmstore::scripts::{InputTarget, ObjRef, custom_dialog_of};
+    let fx = fixture();
+    let field = |name: &str| format!(r#"<Field table="fnd" id="0" name="{name}"/>"#);
+    let label = |t: &str| format!(r#"<Label><Calculation><![CDATA["{t}"]]></Calculation></Label>"#);
+    let step = |inputs: [(String, bool); 3]| {
+        let fields: String = inputs
+            .iter()
+            .enumerate()
+            .map(|(i, (f, pw))| {
+                let pw = if *pw { "True" } else { "False" };
+                format!(
+                    r#"<InputField UsePasswordCharacter="{pw}">{f}{}</InputField>"#,
+                    label(&format!("l{i}"))
+                )
+            })
+            .collect();
+        format!(
+            r#"<Step enable="True" id="87" name="Show Custom Dialog"><Title><Calculation><![CDATA["T"]]></Calculation></Title><Message><Calculation><![CDATA["M"]]></Calculation></Message><Buttons><Button CommitState="True"><Calculation><![CDATA["OK"]]></Calculation></Button><Button CommitState="False"><Calculation><![CDATA["Annuler"]]></Calculation></Button><Button CommitState="False"></Button></Buttons><InputFields>{fields}</InputFields></Step>"#
+        )
+    };
+    let fc = ok(read_fields(&fx.file, fx.table));
+    let id = |n: &str| fc.named(n).map(|f| f.id).unwrap_or_default();
+    let occ = |s: &fmstore::scripts::Step| match s.reference {
+        Some(ObjRef::Field(f)) => f.occurrence,
+        _ => 0,
+    };
+    // D05: three fields, the second with the password character.
+    let (st, e) = step_round_trip(
+        &fx,
+        &step([
+            (field("t"), false),
+            (field("n0"), true),
+            (field("n1"), false),
+        ]),
+    );
+    let d = custom_dialog_of(&st);
+    let o = occ(&st);
+    let targets: Vec<_> = d
+        .inputs
+        .iter()
+        .map(|i| i.as_ref().map(|i| (i.target.clone(), i.password)))
+        .collect();
+    let fr = |n| {
+        InputTarget::Field(FieldRef {
+            occurrence: o,
+            field: id(n),
+        })
+    };
+    assert_eq!(
+        targets,
+        [
+            Some((fr("t"), false)),
+            Some((fr("n0"), true)),
+            Some((fr("n1"), false))
+        ]
+    );
+    assert_eq!(st.flags, 0x4005);
+    assert!(st.parts[&1].k10.is_some() && st.parts[&2].k10.is_some());
+    let k03: Vec<_> = (0..6)
+        .map(|p| st.parts.get(&p).and_then(|x| x.k03.clone()))
+        .collect();
+    let k = |b: u8| Some(vec![b]);
+    assert_eq!(k03, [k(0), k(1), k(0), k(1), k(0), None]);
+    let mut buttons = vec![];
+    find_all(&e, "Button", &mut buttons);
+    let commits: Vec<_> = buttons
+        .iter()
+        .map(|b| b.attr("CommitState").unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(commits, ["True", "False", "False"]);
+    let mut inputs = vec![];
+    find_all(&e, "InputField", &mut inputs);
+    let got: Vec<_> = inputs
+        .iter()
+        .map(|i| {
+            (
+                i.attr("UsePasswordCharacter")
+                    .unwrap_or_default()
+                    .to_string(),
+                find(i, "Field")
+                    .and_then(|f| f.attr("name"))
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect();
+    let want = [("False", "t"), ("True", "n0"), ("False", "n1")]
+        .map(|(a, b)| (a.to_string(), b.to_string()));
+    assert_eq!(got, want);
+    assert!(find(&e, "Title").is_some() && find(&e, "Message").is_some());
+    // D06: `$v1` (password), `n0`, `$$g3`.
+    let (st, e) = step_round_trip(
+        &fx,
+        &step([
+            ("<Field>$v1</Field>".into(), true),
+            (field("n0"), false),
+            ("<Field>$$g3</Field>".into(), false),
+        ]),
+    );
+    assert_eq!(st.reference, Some(ObjRef::Variable));
+    assert_eq!(st.parts[&0x20].name.as_deref(), Some("$v1"));
+    assert_eq!(st.parts[&0x22].name.as_deref(), Some("$$g3"));
+    let k10 = st.parts[&2].k10.clone().unwrap_or_default();
+    assert_eq!((&k10[..3], &k10[6..9]), (&[2, 1, 0][..], &[2, 1, 0x20][..]));
+    let d = custom_dialog_of(&st);
+    assert_eq!(
+        d.inputs
+            .iter()
+            .map(|i| i.as_ref().map(|i| i.password))
+            .collect::<Vec<_>>(),
+        [Some(true), Some(false), Some(false)]
+    );
+    let mut inputs = vec![];
+    find_all(&e, "InputField", &mut inputs);
+    let texts: Vec<String> = inputs
+        .iter()
+        .map(|i| find(i, "Field").map(|f| f.text()).unwrap_or_default())
+        .collect();
+    assert_eq!(texts, ["$v1", "", "$$g3"]);
+    // A new step: nothing but the step.
+    let (st, e) = step_round_trip(
+        &fx,
+        r#"<Step enable="True" id="87" name="Show Custom Dialog"></Step>"#,
+    );
+    assert!(st.parts.is_empty() && st.reference.is_none());
+    for tag in ["Title", "Buttons", "InputFields"] {
+        assert!(find(&e, tag).is_none(), "{tag}");
+    }
+}
+
+/// SCR-16 v1.4 §2.4.1 (W20, W21): Go to Related Record's window style
+/// through the clipboard: a value is stored in part `0000` key `03`; the
+/// « never set » form (`Styles="3606018"`, no `DimParentWindow`,
+/// `Toolbars`, `MenuBar`) stores none and is copied back the same.
+/// §2.5.1 (W22, W23): the options of Arrange All Windows and Scroll
+/// Window in the param with flags `0002`; a new step 0 and `0000`.
+#[test]
+fn scr16_v14_xml() {
+    let fx = fixture();
+    let gtrr = |styles: &str| {
+        format!(
+            r#"<Step enable="True" id="74" name="Go to Related Record"><ShowInNewWindow state="True"/><Name><Calculation><![CDATA["w"]]></Calculation></Name>{styles}</Step>"#
+        )
+    };
+    // W20: the dialog's defaults of the four styles.
+    for v in fmstore::windows::DEFAULTS {
+        let (st, e) = step_round_trip(
+            &fx,
+            &gtrr(&format!(r#"<NewWndStyles Style="Document" Styles="{v}"/>"#)),
+        );
+        assert_eq!(st.parts[&0].k03, Some(hex4(v)), "{v:08X}");
+        assert_eq!(fmstore::scripts::related_of(&st).style, Some(v));
+        assert!(fmstore::scripts::related_of(&st).new_window);
+        assert_eq!(st.parts[&0].calc, Some(calc("\"w\"")));
+        let n = find(&e, "NewWndStyles").unwrap();
+        assert_eq!(n.attr("Styles"), Some(v.to_string().as_str()));
+        assert!(n.attr("DimParentWindow").is_some());
+        assert_eq!(
+            find(&e, "ShowInNewWindow").and_then(|x| x.attr("state")),
+            Some("True")
+        );
+        let name = find(&e, "Name").and_then(|x| find(x, "Calculation"));
+        assert_eq!(name.map(|c| c.text()), Some("\"w\"".into()));
+    }
+    // W21: never set.
+    let never = r#"<NewWndStyles Style="Document" Close="Oui" Minimize="Oui" Maximize="Oui" Resize="Oui" Styles="3606018"/>"#;
+    let (st, e) = step_round_trip(&fx, &gtrr(never));
+    assert_eq!(st.parts[&0].k03, None);
+    assert_eq!(fmstore::scripts::related_of(&st).style, None);
+    let n = find(&e, "NewWndStyles").unwrap();
+    assert_eq!(n.attr("Styles"), Some("3606018"));
+    assert_eq!(n.attr("Style"), Some("Document"));
+    for a in ["DimParentWindow", "Toolbars", "MenuBar"] {
+        assert!(n.attr(a).is_none(), "{a}");
+    }
+    // W22, W23.
+    for (id, tag, names) in [
+        (
+            120,
+            "WindowArrangement",
+            &fmstore::runtime::windowsteps::ARRANGEMENTS[..],
+        ),
+        (
+            81,
+            "ScrollOperation",
+            &fmstore::runtime::windowsteps::SCROLL_OPS[..],
+        ),
+    ] {
+        let (st, _) = step_round_trip(
+            &fx,
+            &format!(r#"<Step enable="True" id="{id}" name="x"></Step>"#),
+        );
+        assert_eq!((st.param, st.flags), (0, 0), "{tag} new");
+        for (i, v) in names.iter().enumerate() {
+            let (st, _) = step_round_trip(
+                &fx,
+                &format!(r#"<Step enable="True" id="{id}" name="x"><{tag} value="{v}"/></Step>"#),
+            );
+            let rec = ok(fmstore::scripts::encode_step(&st));
+            assert_eq!(rec[22..24], (i as u16 + 1).to_be_bytes(), "{tag} {v}");
+            assert_eq!(rec[24..28], [0, 0, 0, 2], "{tag} {v}");
+        }
+    }
+}

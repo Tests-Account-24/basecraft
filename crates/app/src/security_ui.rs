@@ -819,6 +819,7 @@ impl App {
             message: CHANGE_STEP_TEXT.into(),
             buttons: vec!["OK".into(), t("Cancel").into()],
             inputs: Vec::new(),
+            password: vec![true; 3],
             account: Some(
                 d.db.session()
                     .map(|s| s.account_name().to_string())

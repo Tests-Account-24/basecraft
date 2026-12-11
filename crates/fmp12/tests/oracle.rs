@@ -652,7 +652,9 @@ fn check_step(
             }
             n += 2;
         }
-        StepParams::ShowCustomDialog { buttons, input, .. } => {
+        StepParams::ShowCustomDialog {
+            buttons, inputs, ..
+        } => {
             for (i, b) in buttons.iter().enumerate() {
                 let x = param(&format!("Button{}", i + 1)).unwrap();
                 let commit = x.descendants().find(|c| c.has_tag_name("Boolean")).unwrap();
@@ -662,7 +664,7 @@ fn check_step(
                 assert_eq!(label, want, "{ctx}: button {}", i + 1);
                 n += 2;
             }
-            if let Some((f, _)) = input {
+            if let Target::Field(f) = &inputs[0].target {
                 let x = param("Field1").unwrap();
                 let fr = x
                     .descendants()

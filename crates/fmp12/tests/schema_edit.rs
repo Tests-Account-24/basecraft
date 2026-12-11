@@ -747,3 +747,77 @@ fn calculation_context_and_skip_empty_round_trip() {
     assert_eq!(w5("off") & 0x0020, 0);
     assert_eq!(w5("cx3") & 0x0020, 0);
 }
+
+/// SCH-04 v1.5 §2.8, V22: occurrence `C` (of `fnd`, related to `fnd` on a
+/// field) given table `T2` as « T2 2 »: only the base table bytes of key 2
+/// change, key 16 and the name index take the new name, `C` goes to order
+/// position 1, `0E/<T2>/<field>` key 0 = `03 20 02 01 <field>` is added
+/// (same field id), the old table's use entries and the relationships are
+/// unchanged.
+#[test]
+fn occurrence_gets_another_base_table() {
+    use fmp12::schema_edit::RelationshipSpec;
+    use fmstore::tree::scan_items;
+    let f = fmp12::File::from_bytes(fmp12::schema_edit::new_file("fnd").unwrap()).unwrap();
+    let mut ed = Editor::open(&f).unwrap();
+    let fnd_t = fmp12::schema::tables(&f).unwrap()[0].id;
+    let fnd = fmp12::graph::table_occurrences(&f).unwrap()[0].id;
+    let k = ed
+        .add_field(fnd_t, &FieldSpec::new("k", DataType::Text))
+        .unwrap();
+    let c = ed.add_occurrence(fnd_t, "C").unwrap();
+    ed.add_relationship(&RelationshipSpec::equal(fnd, k, c, k))
+        .unwrap();
+    let (t2, ..) = ed.add_table("T2").unwrap();
+    let q3a = reopen(ed.finish().unwrap());
+    let before = fmp12::graph::table_occurrences(&q3a).unwrap();
+    let rels = fmp12::graph::relationships(&q3a).unwrap();
+    let mut ed = Editor::open(&q3a).unwrap();
+    // A taken name is refused, the file unchanged.
+    assert!(ed.set_occurrence_table(c, t2, "T2").is_err());
+    let mut ed = Editor::open(&q3a).unwrap();
+    ed.set_occurrence_table(c, t2, "T2 2").unwrap();
+    let q3b = reopen(ed.finish().unwrap());
+    let after = fmp12::graph::table_occurrences(&q3b).unwrap();
+    let [old, new] = [&before, &after].map(|v| v.iter().find(|o| o.id == c).unwrap().clone());
+    // Key 2: `02 01 00 03 02 TTTT`, then the box… unchanged.
+    assert_eq!(new.base_table, t2);
+    assert_eq!(new.raw.len(), old.raw.len());
+    assert_eq!(
+        (&new.raw[..5], &new.raw[7..]),
+        (&old.raw[..5], &old.raw[7..])
+    );
+    assert_ne!(new.raw[5..7], old.raw[5..7]);
+    assert_eq!(new.name, "T2 2");
+    let ed = Editor::open(&q3b).unwrap();
+    assert_eq!(ed.occurrence_id("T2 2"), Some(c));
+    assert_eq!(ed.occurrence_id("C"), None);
+    // Order position 1; the others down one place.
+    assert_eq!(new.order, 1);
+    let mut orders: Vec<u32> = after.iter().map(|o| o.order).collect();
+    orders.sort();
+    assert_eq!(orders, (1..=after.len() as u32).collect::<Vec<_>>());
+    assert_eq!(fmp12::graph::relationships(&q3b).unwrap(), rels);
+    // `03/11/01/0E/<table>/<field>` key 0.
+    let uses = |f: &fmp12::File, table: &[u8]| {
+        let p: Vec<Vec<u8>> = vec![vec![3], vec![0x11], vec![1], vec![0x0E], table.to_vec()];
+        scan_items(f.bytes())
+            .unwrap()
+            .into_iter()
+            .filter(|(k, _)| k.full.starts_with(&p))
+            .collect::<Vec<_>>()
+    };
+    let (old_t, new_t) = (&old.raw[5..7], &new.raw[5..7]);
+    assert_eq!(uses(&q3a, old_t), uses(&q3b, old_t));
+    let mut added = uses(&q3b, new_t);
+    added.retain(|(k, _)| k.kind == fmstore::tree::ItemKind::Value);
+    let want = [vec![3, 0x20, 2, 1, k as u8]];
+    assert_eq!(
+        added.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>(),
+        want,
+        "{added:?}"
+    );
+    assert_eq!(added[0].0.full.last(), Some(&vec![0]));
+    assert_eq!(added[0].0.full[5], vec![k as u8]);
+    assert_eq!(added[0].0.full.len(), 7);
+}

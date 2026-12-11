@@ -322,6 +322,91 @@ fn dialog_and_pause_wait_for_the_user() {
     assert_eq!(global(&h, "$$timed").as_deref(), Some("1"));
     assert!(h.state().active.is_none());
 }
+/// SCR-21 v1.1 §2.3.1 (D06): input fields with variable targets; the
+/// password one masked. ponytail (🔸): the typed text goes to the
+/// variables on the « valider » button.
+#[test]
+fn custom_dialog_variable_targets_and_password() {
+    use fmp12::scripts::{DialogButton, DialogInput, Target};
+    let Some(mut h) = harness("Tasks") else {
+        return;
+    };
+    h.run_steps(3);
+    add_script(
+        &mut h,
+        904,
+        "Ask secret",
+        &[(id::SHOW_CUSTOM_DIALOG, "\"Q\"", "")],
+    );
+    {
+        let app = h.state_mut();
+        let d = app.doc.as_ref().unwrap();
+        let names = script::text::Names {
+            db: &d.db,
+            scripts: &[],
+        };
+        let calc = |s: &str| Some(names.compile(s).unwrap());
+        let step = &mut app
+            .engine
+            .as_mut()
+            .unwrap()
+            .scripts
+            .last_mut()
+            .unwrap()
+            .steps[0];
+        let StepParams::ShowCustomDialog {
+            buttons, inputs, ..
+        } = &mut step.params
+        else {
+            panic!("not a dialog")
+        };
+        *buttons = vec![
+            DialogButton {
+                label: calc("\"OK\""),
+                commit: true,
+            },
+            DialogButton {
+                label: calc("\"Annuler\""),
+                commit: false,
+            },
+        ];
+        inputs[0] = DialogInput {
+            target: Target::Variable("$$secret".into()),
+            label: calc("\"Secret\""),
+            password: true,
+        };
+        inputs[1] = DialogInput {
+            target: Target::Variable("$$plain".into()),
+            label: calc("\"Plain\""),
+            password: false,
+        };
+    }
+    h.get_by_label(tr("Scripts")).click();
+    h.run_steps(2);
+    h.get_by_label("Ask secret").click();
+    h.run_steps(3);
+    for (label, text) in [("Secret", "s3cr3t"), ("Plain", "visible")] {
+        h.get_by_label(label).click();
+        h.run_steps(1);
+        h.get_by_label(label).type_text(text);
+        h.run_steps(2);
+    }
+    // The secret is drawn masked: no shape shows its text.
+    let shows = |h: &Harness<'_, App>, t: &str| {
+        h.query_all_by_value(t).next().is_some() || h.query_by_label_contains(t).is_some()
+    };
+    assert!(!shows(&h, "s3cr3t"), "the password is shown");
+    assert_eq!(
+        h.state().active.as_ref().unwrap().inputs,
+        ["s3cr3t", "visible"]
+    );
+    shot(&mut h, "21_custom_dialog_password");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(global(&h, "$$secret").as_deref(), Some("s3cr3t"));
+    assert_eq!(global(&h, "$$plain").as_deref(), Some("visible"));
+}
+
 /// Book A9: Esc halts an endless loop and a pause while Allow User Abort
 /// is on (Ctrl+. too); with it off, Esc does nothing.
 #[test]

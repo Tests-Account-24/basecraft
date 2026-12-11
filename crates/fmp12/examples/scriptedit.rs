@@ -38,7 +38,7 @@ fn main() {
                 label: calc("\"OK\""),
                 commit: true,
             }],
-            input: None,
+            inputs: Default::default(),
         };
         d
     };

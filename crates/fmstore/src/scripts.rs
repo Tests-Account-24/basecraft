@@ -85,6 +85,7 @@ const F0: u8 = 0xF0;
 const F1: u8 = 0xF1;
 const PART_NAME: u8 = 0x01;
 const PART_03: u8 = 0x03;
+const PART_10: u8 = 0x10;
 const PART_TABLE: u8 = 0x11;
 /// SCR-17: a file path, as a SCH-05 path list.
 const PART_PATH: u8 = 0x82;
@@ -465,6 +466,9 @@ pub struct Part {
     pub name: Option<String>,
     /// `03`, raw (Go to Record: `FFFFFFFF`).
     pub k03: Option<Vec<u8>>,
+    /// `10` (SCR-21 v1.1 §2.3.1): Show Custom Dialog's input field 2 or 3
+    /// target, the 14 bytes of record bytes 6–19.
+    pub k10: Option<Vec<u8>>,
     /// `05`: the formula node.
     pub calc: Option<Calc>,
     /// `11` (SCR-11 §2.5): Go to Related Record's table occurrence,
@@ -849,6 +853,9 @@ pub struct Related {
     pub match_all: bool,
     /// « Utiliser les modèles de table externe » (`+0100`).
     pub external_layouts: bool,
+    /// The new window's style value (SCR-16 v1.4 §2.4.1: part `0000` key
+    /// `03`, as New Window's); `None` = never set, no key.
+    pub style: Option<u32>,
 }
 
 /// Flag of Go to Related Record: match all records in the found set.
@@ -871,6 +878,7 @@ pub fn go_to_related_record(r: Related) -> Step {
     }
     let part = Part {
         table: Some(r.table),
+        k03: r.style.map(|v| v.to_be_bytes().to_vec()),
         ..Part::default()
     };
     Step {
@@ -893,6 +901,11 @@ pub fn related_of(s: &Step) -> Related {
         new_window: s.param2 & 0xFF == 2,
         match_all: s.flags & MATCH_ALL != 0,
         external_layouts: s.flags & EXTERNAL_LAYOUTS != 0,
+        style: s
+            .parts
+            .get(&0)
+            .and_then(|p| <[u8; 4]>::try_from(p.k03.as_deref()?).ok())
+            .map(u32::from_be_bytes),
     }
 }
 
@@ -1086,9 +1099,9 @@ pub const ADJUST_MINIMIZE: u16 = 3;
 pub const ADJUST_RESTORE: u16 = 4;
 pub const ADJUST_HIDE: u16 = 5;
 pub const SCROLL_HOME: u16 = 1;
-/// Scroll Window's other options and Arrange All Windows' (SCR-16 v1.3
-/// §2.5). ponytail: only Home = 1 is measured; the others by the order
-/// of the clipboard XML's values, as the step's options list them.
+/// Scroll Window's other options and Arrange All Windows' (SCR-16 v1.4
+/// §2.5.1): the param (bytes 22–23), with flags [`WINDOW_FLAG`]; 0 and
+/// flags `0000` for a new step, with no option.
 pub const SCROLL_END: u16 = 2;
 pub const SCROLL_PAGE_UP: u16 = 3;
 pub const SCROLL_PAGE_DOWN: u16 = 4;
@@ -1216,8 +1229,9 @@ pub fn close_window_target(t: Target) -> Step {
 
 /// A window step with one option in the param (`000p 0000`, `0002`):
 /// Set Zoom Level ([`zoom_index`]), View As, the Show/Hide steps, Adjust
-/// Window, Scroll Window; param 0 for Freeze, Refresh and Arrange All
-/// Windows (🔸 not read).
+/// Window, Scroll Window and Arrange All Windows (SCR-16 v1.4 §2.5.1; a
+/// new one, with no option, is [`empty_step`]); param 0 for Freeze and
+/// Refresh (🔸 not read).
 pub fn window_option(code: u16, param: u16) -> Step {
     step(code, param, WINDOW_FLAG)
 }
@@ -1277,6 +1291,26 @@ pub struct DialogButton {
     pub commit: bool,
 }
 
+/// The target of a Show Custom Dialog input field (SCR-21 v1.1 §2.3.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputTarget {
+    Field(FieldRef),
+    /// `$name` or `$$name`: occurrence 0, field 32, the name in part
+    /// [`TARGET_PART`] + *n*.
+    Variable(String),
+}
+
+/// One input field of Show Custom Dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialogInput {
+    pub target: InputTarget,
+    /// Its label (parts `0002`–`0004`).
+    pub label: Option<Calc>,
+    /// « Utiliser le caractère de mot de passe » (key `03` of parts
+    /// `0000`–`0002`).
+    pub password: bool,
+}
+
 /// Show Custom Dialog's options (SCR-21 §2.3).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CustomDialog {
@@ -1284,20 +1318,55 @@ pub struct CustomDialog {
     pub message: Option<Calc>,
     /// Buttons 1–3; button 1 is the default, at the right.
     pub buttons: [Option<DialogButton>; 3],
-    /// Input field 1 and its label.
-    pub input: Option<(FieldRef, Option<Calc>)>,
+    /// Input fields 1–3; one without a target is not stored.
+    pub inputs: [Option<DialogInput>; 3],
 }
 
-/// Show Custom Dialog: flags `4005`, the input field as the reference
-/// (repetition 1), title / message / input label in parts `0000`–`0002`,
-/// button texts in their key `01`, « valider » in key `03` of parts
-/// `0003`–`0005`, button label calculations in parts `0005`–`0007`.
+/// Key `10` of parts `0001`/`0002`: record bytes 6–19 for `t` (fillers
+/// and leftovers zero, repetition 1).
+fn input_ref(t: &InputTarget) -> Result<Vec<u8>, ScriptError> {
+    let r = match t {
+        InputTarget::Field(f) => ObjRef::Field(*f),
+        InputTarget::Variable(_) => ObjRef::Variable,
+    };
+    Ok([&encode_ref(Some(r), 0)?[..], &[0, 0, 0, 1]].concat())
+}
+
+/// Show Custom Dialog: flags `4005`; input field 1's target as the
+/// reference (repetition 1), 2 and 3 in key `10` of parts `0001` and
+/// `0002`, a variable's name in part `0020` + *n* key `01`, « mot de
+/// passe » in key `03` of parts `0000`–`0002`; title / message / input
+/// labels in parts `0000`–`0004`, button texts in key `01` of parts
+/// `0000`–`0002`, « valider » in key `03` of parts `0003`–`0005`, button
+/// label calculations in parts `0005`–`0007` (§2.3, v1.1 §2.3.1).
 pub fn show_custom_dialog(d: CustomDialog) -> Step {
     let mut parts: BTreeMap<u16, Part> = BTreeMap::new();
-    let label = d.input.as_ref().and_then(|i| i.1.clone());
-    for (n, c) in [(0, d.title), (1, d.message), (2, label)] {
+    let mut calc = |n: u16, c: Option<Calc>| {
         if let Some(c) = c {
             parts.entry(n).or_default().calc = Some(c);
+        }
+    };
+    calc(0, d.title);
+    calc(1, d.message);
+    for (n, i) in (2u16..).zip(&d.inputs) {
+        calc(n, i.as_ref().and_then(|i| i.label.clone()));
+    }
+    let mut s = step(SHOW_CUSTOM_DIALOG, 0, 0x4005);
+    for (n, i) in (0u16..).zip(&d.inputs) {
+        let Some(i) = i else { continue };
+        parts.entry(n).or_default().k03 = Some(vec![u8::from(i.password)]);
+        if let InputTarget::Variable(v) = &i.target {
+            parts.entry(TARGET_PART + n).or_default().name = Some(v.clone());
+        }
+        if n == 0 {
+            s.reference = Some(match &i.target {
+                InputTarget::Field(f) => ObjRef::Field(*f),
+                InputTarget::Variable(_) => ObjRef::Variable,
+            });
+            s.repetition = 1;
+        } else {
+            // An id too long for the 10 bytes is not stored.
+            parts.entry(n).or_default().k10 = input_ref(&i.target).ok();
         }
     }
     for (i, b) in (0u16..).zip(&d.buttons) {
@@ -1308,16 +1377,12 @@ pub fn show_custom_dialog(d: CustomDialog) -> Step {
             parts.entry(i + 5).or_default().calc = Some(c.clone());
         }
     }
-    Step {
-        reference: d.input.as_ref().map(|i| ObjRef::Field(i.0)),
-        repetition: u16::from(d.input.is_some()),
-        parts,
-        ..step(SHOW_CUSTOM_DIALOG, 0, 0x4005)
-    }
+    s.parts = parts;
+    s
 }
 
 /// The [`CustomDialog`] of a stored step (button `n` present when its
-/// text, label or « valider » is stored).
+/// text, label or « valider » is stored; input `n` when its target is).
 pub fn custom_dialog_of(s: &Step) -> CustomDialog {
     let calc = |n: u16| s.parts.get(&n).and_then(|p| p.calc.clone());
     let buttons = [0u16, 1, 2].map(|i| {
@@ -1330,15 +1395,34 @@ pub fn custom_dialog_of(s: &Step) -> CustomDialog {
             commit: commit.is_some_and(|v| v.iter().any(|&b| b != 0)),
         })
     });
-    let input = match s.reference {
-        Some(ObjRef::Field(f)) => Some((f, calc(2))),
-        _ => None,
-    };
+    let inputs = [0u16, 1, 2].map(|n| {
+        let r = match n {
+            0 => s.reference,
+            _ => {
+                let b = s.parts.get(&n)?.k10.as_ref()?;
+                let b: [u8; 10] = b.get(..10)?.try_into().ok()?;
+                decode_ref(&b).ok()?.0
+            }
+        };
+        let target = match r? {
+            ObjRef::Field(f) => InputTarget::Field(f),
+            ObjRef::Variable => {
+                InputTarget::Variable(s.parts.get(&(TARGET_PART + n))?.name.clone()?)
+            }
+            ObjRef::Object(_) => return None,
+        };
+        let password = s.parts.get(&n).and_then(|p| p.k03.as_ref());
+        Some(DialogInput {
+            target,
+            label: calc(2 + n),
+            password: password.is_some_and(|v| v.iter().any(|&b| b != 0)),
+        })
+    });
     CustomDialog {
         title: calc(0),
         message: calc(1),
         buttons,
-        input,
+        inputs,
     }
 }
 
@@ -1875,6 +1959,7 @@ fn parts_of(m: &Items, e: &[Key]) -> BTreeMap<u32, BTreeMap<u16, Part>> {
             Part {
                 name: get_text(m, &join(at, &[&[PART_NAME]])),
                 k03: get(m, join(at, &[&[PART_03]])).cloned(),
+                k10: get(m, join(at, &[&[PART_10]])).cloned(),
                 calc,
                 table: get(m, join(at, &[&[PART_TABLE]])).and_then(|v| parse_id_value(v)),
                 paths: get(m, join(at, &[&[PART_PATH]]))
@@ -2190,6 +2275,9 @@ fn write_steps(m: &mut Items, e: &[Key], steps: &[Step]) -> Result<(), ScriptErr
             }
             if let Some(v) = &p.k03 {
                 m.insert(ItemKey::value(join(&pp, &[&[PART_03]])), v.clone());
+            }
+            if let Some(v) = &p.k10 {
+                m.insert(ItemKey::value(join(&pp, &[&[PART_10]])), v.clone());
             }
             if let Some(t) = p.table {
                 let v = id_value(t).ok_or(TableError::NoId)?;

@@ -1705,6 +1705,72 @@ impl Editor {
         Ok(())
     }
 
+    /// SCH-04 v1.5 §2.8, « Sélectionner la table »: occurrence `to` takes
+    /// base table `t` of this file and the name `name`. Only the base
+    /// table bytes of key 2 change (data source, box, state and colour
+    /// kept); the name and the name index as a rename; the occurrence goes
+    /// to position 1 of the order index; each match field of its
+    /// relationships gets, under the new table's field-use node, key 0 =
+    /// `03 20` + the field (same id; an existing key 0 is kept). The old
+    /// table's use entries and the relationships are left as they are, so
+    /// their fields now resolve by id in `t`.
+    pub fn set_occurrence_table(&mut self, to: u32, t: u32, name: &str) -> Res<()> {
+        let node = [sp(&[3, 17, 5]), vec![to_elem(to)]].concat();
+        let missing = || EditError::NotFound(format!("table occurrence {to}"));
+        let def = self.get(&node, 2).ok_or_else(missing)?;
+        if !self.names().tables.iter().any(|x| x.id == t) {
+            return Err(EditError::NotFound(format!("table {t}")));
+        }
+        // `02`, the data source `01 nn`, the length-prefixed table.
+        let bad = || EditError::Invalid(format!("table occurrence {to}"));
+        if def.get(..3) != Some(&[2, 1, 0][..]) {
+            // ponytail: an external occurrence lists its source's tables;
+            // only this file's are offered.
+            return Err(bad());
+        }
+        let old = 4 + usize::from(*def.get(3).ok_or_else(bad)?);
+        let b = path_elem(t);
+        let mut new = def.get(..3).ok_or_else(bad)?.to_vec();
+        new.extend([1 + b.len() as u8, b.len() as u8]);
+        new.extend(&b);
+        new.extend(def.get(old..).ok_or_else(bad)?);
+        if new != def {
+            self.set(node.clone(), 2, new);
+            self.bump(node);
+        }
+        let current = self
+            .names()
+            .occurrences
+            .iter()
+            .find(|o| o.id == to)
+            .map(|o| o.name.clone());
+        if current.as_deref() != Some(name) {
+            self.rename_occurrence(to, name)?;
+        }
+        self.cat_to_front(&Self::occurrences_cat(), to);
+        let fields: BTreeSet<u32> = self
+            .relationships()
+            .iter()
+            .flat_map(|r| {
+                r.predicates
+                    .iter()
+                    .flat_map(move |p| [(r.left, p.left_field), (r.right, p.right_field)])
+            })
+            .filter(|(o, _)| *o == to)
+            .map(|(_, f)| f)
+            .collect();
+        for f in fields {
+            let at = sp(&[3, 17, 1, 14, t, f]);
+            if self.get(&at, 0).is_none() {
+                let pe = path_elem(f);
+                let mut v = vec![3, 0x20, 1 + pe.len() as u8, pe.len() as u8];
+                v.extend(pe);
+                self.set(at, 0, v);
+            }
+        }
+        Ok(())
+    }
+
     /// Deletes table occurrence `to` and its relationships. The last
     /// occurrence of a table cannot be deleted: its calculations are
     /// evaluated from it.

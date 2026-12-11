@@ -376,9 +376,9 @@ pub(crate) struct Dialog {
     /// « Modifier le lien » while it is open.
     rel_edit: Option<RelEdit>,
     graph: Graph,
-    /// « Spécifier la table » on a double-clicked occurrence: its id and
-    /// the name being typed.
-    specify: Option<(u32, String)>,
+    /// « Sélectionner la table » on a double-clicked occurrence: its id,
+    /// the name being typed and the base table chosen.
+    specify: Option<(u32, String, u32)>,
     /// Tables whose fields could not be read (none, though the file uses
     /// some: [`unread_tables`]). Edits touching them are refused.
     unread: BTreeSet<u32>,
@@ -1694,11 +1694,21 @@ impl Dialog {
         let g = ui.new_child(egui::UiBuilder::new().max_rect(view));
         let mut g = g;
         g.set_clip_rect(view.intersect(ui.clip_rect()));
-        // The key rows of each occurrence: the fields its relationships use.
+        // The key rows of each occurrence: the fields its relationships use
+        // that its table has (SCH-04 v1.5 §2.8: after a change of base
+        // table, a field id the new table lacks shows no row).
         let mut keys: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        let has = |to: u32, f: u32| {
+            self.db
+                .table_of(to)
+                .is_some_and(|t| t.fields.iter().any(|x| x.id == f))
+        };
         for r in &self.db.relationships {
             for p in &r.predicates {
                 for (to, f) in [(r.left, p.left_field), (r.right, p.right_field)] {
+                    if !has(to, f) {
+                        continue;
+                    }
                     let k = keys.entry(to).or_default();
                     if !k.contains(&f) {
                         k.push(f);
@@ -1906,7 +1916,7 @@ impl Dialog {
                 to_front = Some(to.id);
             }
             if resp.double_clicked() {
-                specify = Some((to.id, to.name.clone()));
+                specify = Some((to.id, to.name.clone(), to.base_table));
             }
             // A drag from a field row draws a link (FileMaker: drag one
             // field onto another); from elsewhere it moves the box; with
@@ -2814,34 +2824,72 @@ impl Dialog {
         }
     }
 
-    /// « Spécifier la table » on a double-clicked occurrence: its base
-    /// table (shown; ponytail: not changeable, the editor has no stored
-    /// form for moving an occurrence to another table) and its name. OK
-    /// renames the occurrence in the working copy.
-    fn specify_dialog(&mut self, ctx: &egui::Context) {
-        let Some((to, mut name)) = self.specify.take() else {
+    /// SCH-04 v1.5 §2.8, « Sélectionner la table » on a double-clicked
+    /// occurrence: the text, *Source de données* (this file), its tables
+    /// (the base table selected), *Nom*. Picking another table puts its
+    /// name, made unique, in *Nom*. OK gives the occurrence that table and
+    /// name in the working copy ([`Editor::set_occurrence_table`]), or
+    /// renames it.
+    fn specify_dialog(&mut self, ctx: &egui::Context, file: &str) {
+        let Some((to, mut name, mut table)) = self.specify.take() else {
             return;
         };
-        let table = self
+        let before = self.db.occurrences.iter().find(|o| o.id == to);
+        let base = before.map_or(0, |o| o.base_table);
+        // ponytail: an external occurrence's source is not opened; its
+        // table list is this file's, greyed.
+        let local = before.is_some_and(|o| o.raw.get(..3) == Some(&[2, 1, 0][..]));
+        let tables: Vec<(u32, String)> = self
             .db
-            .table_of(to)
-            .map_or_else(String::new, |t| t.name.clone());
+            .tables
+            .iter()
+            .map(|t| (t.id, t.name.clone()))
+            .collect();
         let mut answer = None;
         egui::Modal::new(egui::Id::NULL.with("md_specify")).show(ctx, |ui| {
-            ui.set_min_width(320.0);
-            ui.heading(l("Spécifier la table", "Specify Table"));
-            egui::Grid::new("md_specify_grid").show(ui, |ui| {
-                ui.label(l("Table :", "Table:"));
-                ui.add_enabled(false, egui::Label::new(&table));
-                ui.end_row();
+            ui.set_min_width(360.0);
+            ui.set_max_width(420.0);
+            ui.heading(l("Sélectionner la table", "Specify Table"));
+            ui.label(l(
+                "Sélectionnez une table à inclure dans le graphique à partir de ce fichier ou d'une autre source de données. La même table peut être incluse plusieurs fois.",
+                "Select a table to include in the graph from this file or another data source. The same table can be included more than once.",
+            ));
+            ui.horizontal(|ui| {
+                let label = ui.label(l("Source de données :", "Data Source:"));
+                let current = lf(
+                    format!("Fichier actif (\"{file}\")"),
+                    format!("Current File (\"{file}\")"),
+                );
+                egui::ComboBox::from_id_salt("md_specify_source")
+                    .selected_text(&current)
+                    .show_ui(ui, |ui| {
+                        let _ = ui.selectable_label(true, &current);
+                    })
+                    .response
+                    .labelled_by(label.id);
+            });
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(160.0)
+                    .show(ui, |ui| {
+                        ui.set_min_width(320.0);
+                        for (id, n) in &tables {
+                            let r = ui.add_enabled(local, egui::Button::selectable(table == *id, n));
+                            if r.clicked() && table != *id {
+                                table = *id;
+                                name = self.unique_occurrence_name(n, to);
+                            }
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
                 let label = ui.label(l("Nom :", "Name:"));
                 let r = ui
-                    .add(egui::TextEdit::singleline(&mut name).desired_width(220.0))
+                    .add(egui::TextEdit::singleline(&mut name).desired_width(240.0))
                     .labelled_by(label.id);
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     answer = Some(true);
                 }
-                ui.end_row();
             });
             ui.horizontal(|ui| {
                 if ui.button("OK").clicked() {
@@ -2855,18 +2903,36 @@ impl Dialog {
         match answer {
             Some(true) => {
                 let n = name.trim().to_string();
-                let same = self
-                    .db
-                    .occurrences
-                    .iter()
-                    .any(|o| o.id == to && o.name == n);
-                if !same && self.edit(move |ed| ed.rename_occurrence(to, &n)).is_none() {
-                    self.specify = Some((to, name));
+                let same = before.is_some_and(|o| o.name == n);
+                let done = if table != base {
+                    self.edit(move |ed| ed.set_occurrence_table(to, table, &n))
+                } else if !same {
+                    self.edit(move |ed| ed.rename_occurrence(to, &n))
+                } else {
+                    Some(())
+                };
+                if done.is_none() {
+                    self.specify = Some((to, name, table));
                 }
             }
             Some(false) => {}
-            None => self.specify = Some((to, name)),
+            None => self.specify = Some((to, name, table)),
         }
+    }
+
+    /// `base`, else « `base` 2 », « `base` 3 »…: the first name no other
+    /// occurrence than `to` has (SCH-04 v1.5 §2.8, « T2 2 »).
+    fn unique_occurrence_name(&self, base: &str, to: u32) -> String {
+        let taken = |n: &str| {
+            self.db
+                .occurrences
+                .iter()
+                .any(|o| o.id != to && o.name.eq_ignore_ascii_case(n))
+        };
+        std::iter::once(base.to_string())
+            .chain((2..).map(|i| format!("{base} {i}")))
+            .find(|n| !taken(n))
+            .unwrap_or_default()
     }
 
     fn ask_dialog(&mut self, ctx: &egui::Context) {
@@ -5167,7 +5233,7 @@ impl App {
                 close = Some(false);
             }
             dlg.relationship_dialog(ui.ctx());
-            dlg.specify_dialog(ui.ctx());
+            dlg.specify_dialog(ui.ctx(), file);
             dlg.ask_dialog(ui.ctx());
             if dlg.options.is_none() {
                 alert_dialog(&mut dlg.alert, ui.ctx());
@@ -5816,7 +5882,7 @@ mod tests {
         );
     }
 
-    /// A double-click on an occurrence opens « Spécifier la table »; OK
+    /// A double-click on an occurrence opens « Sélectionner la table »; OK
     /// renames it.
     #[test]
     fn graph_double_click_renames_occurrence() {
@@ -5832,7 +5898,7 @@ mod tests {
         h.get_by_label(&label).click();
         h.run_steps(4);
         assert!(
-            h.query_by_label(l("Spécifier la table", "Specify Table"))
+            h.query_by_label(l("Sélectionner la table", "Specify Table"))
                 .is_some()
         );
         dlg(&mut h).specify.as_mut().unwrap().1 = "Clients".into();
@@ -5844,6 +5910,66 @@ mod tests {
             d.db.occurrences.iter().find(|o| o.id == to).unwrap().name,
             "Clients"
         );
+    }
+
+    /// SCH-04 v1.5 §2.8 (V20–V22): « Sélectionner la table » lists the
+    /// tables with the base table selected and Nom = the name; picking
+    /// `T2` (an occurrence `T2` exists) gives « T2 2 »; OK moves the
+    /// occurrence to `T2`, renamed, at the front, its relationship kept:
+    /// its match field (missing in `T2`) is no key row any more.
+    #[test]
+    fn graph_select_table_changes_base_table() {
+        let mut h = harness_dt(0.02);
+        let first = dlg(&mut h).db.tables[0].id;
+        let fo = dlg(&mut h).db.occurrences[0].id;
+        let (c, t2) = dlg(&mut h)
+            .edit(move |ed| {
+                let k = ed.add_field(first, &FieldSpec::new("k", DataType::Text))?;
+                let c = ed.add_occurrence(first, "C")?;
+                ed.add_relationship(&RelationshipSpec::equal(fo, k, c, k))?;
+                let (t2, ..) = ed.add_table("T2")?;
+                Ok((c, t2))
+            })
+            .unwrap();
+        click(&mut h, l("Liens", "Relationships"));
+        h.run_steps(20);
+        // C showing its key fields only: one key row.
+        click(&mut h, &format!("{} C", l("afficher", "display")));
+        assert_eq!(occ_rect(&h, "C").unwrap().height(), 40.0);
+        let rels = dlg(&mut h).db.relationships.clone();
+        h.run_steps(20);
+        h.get_by_label("occurrence C").click();
+        h.get_by_label("occurrence C").click();
+        h.run_steps(4);
+        // V20.
+        assert!(
+            h.query_by_label(l("Sélectionner la table", "Specify Table"))
+                .is_some(),
+            "{:?}",
+            dlg(&mut h).specify
+        );
+        let base = dlg(&mut h).db.tables[0].name.clone();
+        assert_eq!(dlg(&mut h).specify, Some((c, "C".into(), first)));
+        let listed = |h: &Harness<'_, App>, n: &str| {
+            h.query_all_by_label(n)
+                .any(|x| x.accesskit_node().role() == egui::accesskit::Role::Button)
+        };
+        assert!(listed(&h, &base) && listed(&h, "T2"));
+        crate::ui_tests::shot(&mut h, "md_select_table");
+        // V21.
+        h.get_all_by_label("T2")
+            .rfind(|x| x.accesskit_node().role() == egui::accesskit::Role::Button)
+            .unwrap()
+            .click();
+        h.run_steps(3);
+        assert_eq!(dlg(&mut h).specify, Some((c, "T2 2".into(), t2)));
+        // V22.
+        click(&mut h, "OK");
+        let o = occ(&mut h, "T2 2");
+        assert_eq!((o.id, o.base_table, o.order, o.state), (c, t2, 1, 1));
+        assert!(dlg(&mut h).specify.is_none());
+        assert_eq!(dlg(&mut h).db.relationships, rels);
+        assert_eq!(occ_rect(&h, "T2 2").unwrap().height(), 26.0);
     }
 
     /// An occurrence of the dialog's working copy by name.

@@ -1621,11 +1621,16 @@ impl App {
                         ui.label(&d.message);
                     }
                     for (i, (_, label, _)) in d.inputs.iter().enumerate() {
-                        if !label.is_empty() {
-                            ui.label(label);
-                        }
+                        let shown = (!label.is_empty()).then(|| ui.label(label));
                         if let Some(v) = act.inputs.get_mut(i) {
-                            ui.text_edit_singleline(v);
+                            // SCR-21 v1.1 « Utiliser le caractère de mot de
+                            // passe ». ponytail: 🔸 not observed shown; the
+                            // typing is masked.
+                            let pw = d.password.get(i).copied().unwrap_or(false);
+                            let r = ui.add(egui::TextEdit::singleline(v).password(pw));
+                            if let Some(l) = shown {
+                                r.labelled_by(l.id);
+                            }
                         }
                     }
                     ui.add_space(6.0);
@@ -5119,7 +5124,7 @@ pub(crate) mod tests {
                     commit: false,
                 },
             ],
-            input: None,
+            inputs: Default::default(),
         };
         let mut set = Step::new(id::SET_VARIABLE);
         set.params = StepParams::SetVariable {

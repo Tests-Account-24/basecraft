@@ -355,6 +355,57 @@ impl Src<'_> {
         );
     }
 
+    /// SCR-21 v1.1 §2.3.1: Show Custom Dialog's `<Title>`, `<Message>`,
+    /// `<Buttons>` (three, an unused one empty) and `<InputFields>`; a new
+    /// step (nothing stored) has none.
+    fn custom_dialog(&self, w: &mut W, s: &Step) {
+        if s.parts.is_empty() && s.reference.is_none() {
+            return;
+        }
+        let d = scripts::custom_dialog_of(s);
+        let calc =
+            |w: &mut W, c: &scripts::Calc| w.cdata("Calculation", &[], &self.calc(&c.source));
+        for (tag, c) in [("Title", &d.title), ("Message", &d.message)] {
+            if let Some(c) = c {
+                w.el(tag, &[], |w| calc(w, c));
+            }
+        }
+        w.el("Buttons", &[], |w| {
+            for b in &d.buttons {
+                let commit = b.as_ref().is_some_and(|b| b.commit);
+                w.el("Button", at!["CommitState" => tf(commit)], |w| {
+                    match b.as_ref().map(|b| (&b.label, &b.text)) {
+                        Some((Some(c), _)) => calc(w, c),
+                        Some((None, t)) if !t.is_empty() => {
+                            let lit = format!("\"{}\"", t.replace('"', "\\\""));
+                            w.cdata("Calculation", &[], &lit)
+                        }
+                        _ => {}
+                    }
+                });
+            }
+        });
+        if d.inputs.iter().all(Option::is_none) {
+            return;
+        }
+        w.el("InputFields", &[], |w| {
+            for i in d.inputs.iter().flatten() {
+                let pw = at!["UsePasswordCharacter" => tf(i.password)];
+                w.el("InputField", pw, |w| {
+                    match &i.target {
+                        scripts::InputTarget::Field(f) => self.field_ref(w, f.occurrence, f.field),
+                        scripts::InputTarget::Variable(v) => w.text("Field", &[], v),
+                    }
+                    w.el("Label", &[], |w| {
+                        if let Some(c) = &i.label {
+                            calc(w, c);
+                        }
+                    });
+                });
+            }
+        });
+    }
+
     /// A field (§2.2's tree).
     fn field(&self, w: &mut W, f: &Field) {
         let def = f.definition;
@@ -477,7 +528,13 @@ impl Src<'_> {
                     at!["param" => s.param, "param2" => s.param2, "repetition" => s.repetition],
                     &s.flags.to_string(),
                 );
+                let dialog = s.code == scripts::SHOW_CUSTOM_DIALOG;
+                let gtrr = s.code == scripts::GO_TO_RELATED_RECORD;
+                // SCR-16 v1.4 §2.4.1: in a new window, its name and style.
+                let gtrr_window = gtrr && scripts::related_of(s).new_window;
                 match s.reference {
+                    // SCR-21 v1.1: input field 1, in `<InputFields>`.
+                    _ if dialog => {}
                     Some(ObjRef::Field(f)) => self.field_ref(w, f.occurrence, f.field),
                     Some(ObjRef::Object(id))
                         if matches!(s.code, scripts::PERFORM_SCRIPT | scripts::INSTALL_ONTIMER) =>
@@ -492,17 +549,34 @@ impl Src<'_> {
                     _ => {}
                 }
                 if s.code == scripts::NEW_WINDOW {
-                    new_window_styles(w, s);
+                    new_window_styles(w, s, false);
+                }
+                if gtrr {
+                    w.empty("ShowInNewWindow", at!["state" => tf(gtrr_window)]);
+                }
+                if gtrr_window {
+                    if let Some(c) = s.parts.get(&0).and_then(|p| p.calc.as_ref()) {
+                        w.el("Name", &[], |w| {
+                            w.cdata("Calculation", &[], &self.calc(&c.source))
+                        });
+                    }
+                    new_window_styles(w, s, true);
                 }
                 if let Some((tag, v)) = window_option(s.code, s.param) {
                     w.empty(tag, at!["value" => v]);
+                }
+                if dialog {
+                    self.custom_dialog(w, s);
+                    return;
                 }
                 for (n, p) in &s.parts {
                     if let Some(name) = &p.name {
                         w.text("Name", at!["part" => n], name);
                     }
-                    if let Some(c) = &p.calc {
-                        w.cdata("Calculation", at!["part" => n], &self.calc(&c.source));
+                    match &p.calc {
+                        Some(_) if gtrr_window && *n == 0 => {}
+                        Some(c) => w.cdata("Calculation", at!["part" => n], &self.calc(&c.source)),
+                        None => {}
                     }
                 }
             },
@@ -715,26 +789,31 @@ pub struct Pasted {
 
 /// SCR-16 v1.2 §2.4: New Window's `<NewWndStyles>`, the style value of
 /// part `0000` key `03` in `Styles` (decimal) and its options as
-/// attributes, `Oui` / `Non` as the spec's example.
-fn new_window_styles(w: &mut W, s: &Step) {
-    use crate::windows::{bits, style_of, value_of};
-    let v = value_of(s.parts.get(&0).and_then(|p| p.k03.as_deref()));
-    let yn = |b: u32| if v & b != 0 { "Oui" } else { "Non" };
+/// attributes, `Oui` / `Non` as the spec's example. v1.4 §2.4.1: Go to
+/// Related Record's (`gtrr`) the same; with no value, [`crate::windows::UNSET`]
+/// without `DimParentWindow`, `Toolbars` and `MenuBar`.
+fn new_window_styles(w: &mut W, s: &Step, gtrr: bool) {
+    use crate::windows::{UNSET, bits, style_of, value_of};
+    let k03 = s.parts.get(&0).and_then(|p| p.k03.as_deref());
+    let unset = gtrr && k03.is_none();
+    let v = if unset { UNSET } else { value_of(k03) };
+    let yn = |b: u32| (if v & b != 0 { "Oui" } else { "Non" }).to_string();
     let style = ["Document", "Floating", "Dialog", "Card"][usize::from(style_of(v))];
-    w.empty(
-        "NewWndStyles",
-        at![
-            "DimParentWindow" => yn(bits::DIM),
-            "Toolbars" => yn(bits::TOOLBARS),
-            "MenuBar" => yn(bits::MENU_BAR),
-            "Style" => style,
-            "Close" => yn(bits::CLOSE),
-            "Minimize" => yn(bits::MINIMIZE),
-            "Maximize" => yn(bits::MAXIMIZE),
-            "Resize" => yn(bits::RESIZE),
-            "Styles" => v
-        ],
-    );
+    let mut a = vec![];
+    if !unset {
+        a.push(("DimParentWindow", yn(bits::DIM)));
+        a.push(("Toolbars", yn(bits::TOOLBARS)));
+        a.push(("MenuBar", yn(bits::MENU_BAR)));
+    }
+    a.extend([
+        ("Style", style.to_string()),
+        ("Close", yn(bits::CLOSE)),
+        ("Minimize", yn(bits::MINIMIZE)),
+        ("Maximize", yn(bits::MAXIMIZE)),
+        ("Resize", yn(bits::RESIZE)),
+        ("Styles", v.to_string()),
+    ]);
+    w.empty("NewWndStyles", &a);
 }
 
 /// SCR-16 v1.3 §2.5: Arrange All Windows' `<WindowArrangement>`, Scroll
@@ -1236,18 +1315,40 @@ impl Paster<'_> {
             }
             let n = num(c, "part").unwrap_or(next);
             next = n + 1;
+            // SCR-16 v1.4 §2.4.1: Go to Related Record's window name,
+            // `<Name><Calculation>`.
+            let formula = match kid(c, "Calculation") {
+                Some(k) if c.name == "Name" => Some(k.text()),
+                _ if c.name == "Calculation" => Some(c.text()),
+                _ => None,
+            };
+            let calc = formula.map(|f| self.compile(&f, CalcSite::Step, &what));
             let part: &mut Part = s.parts.entry(n).or_default();
-            if c.name == "Name" {
-                part.name = Some(c.text());
-            } else {
-                has_calc = true;
-                part.calc = self.compile(&c.text(), CalcSite::Step, &what);
+            match calc {
+                Some(k) => {
+                    has_calc = true;
+                    part.calc = k;
+                }
+                None => part.name = Some(c.text()),
             }
         }
         s.parts.retain(|_, p| p.name.is_some() || p.calc.is_some());
-        if let Some(st) = kid(e, "NewWndStyles") {
+        // v1.4 §2.4.1: Go to Related Record's style never set: `Styles`
+        // 3606018 (or none) without `DimParentWindow`, `Toolbars`,
+        // `MenuBar`; no stored value.
+        let never_set = |st: &Element| {
+            code == scripts::GO_TO_RELATED_RECORD
+                && num::<u32>(st, "Styles").is_none_or(|v| v == crate::windows::UNSET)
+                && ["DimParentWindow", "Toolbars", "MenuBar"]
+                    .iter()
+                    .all(|a| st.attr(a).is_none())
+        };
+        if let Some(st) = kid(e, "NewWndStyles").filter(|st| !never_set(st)) {
             let v = pasted_styles(st).to_be_bytes().to_vec();
             s.parts.entry(0).or_default().k03 = Some(v);
+        }
+        if code == scripts::SHOW_CUSTOM_DIALOG {
+            self.pasted_dialog(e, &mut s, &what)?;
         }
         match opts {
             Some(o) => {
@@ -1259,6 +1360,15 @@ impl Paster<'_> {
             None if has_calc => s.flags = scripts::HAS_CALC,
             None => {}
         }
+        if code == scripts::GO_TO_RELATED_RECORD
+            && let Some(w) = kid(e, "ShowInNewWindow")
+        {
+            let on = is_true(Some(w), "state");
+            s.param2 = s.param2 & 0xFF00 | if on { 2 } else { 0 };
+        }
+        if code == scripts::SHOW_CUSTOM_DIALOG && opts.is_none() && !s.parts.is_empty() {
+            s.flags = 0x4005;
+        }
         if let Some((tag, names, fallback)) = window_option_kind(code)
             && let Some(v) = kid(e, tag)
         {
@@ -1266,6 +1376,75 @@ impl Paster<'_> {
             s.flags |= scripts::WINDOW_FLAG;
         }
         Ok(s)
+    }
+
+    /// SCR-21 v1.1 §2.3.1: Show Custom Dialog's `<Title>`, `<Message>`,
+    /// `<Buttons>`, `<InputFields>` into `s` (a target field not found is
+    /// skipped, with its input field).
+    fn pasted_dialog(&mut self, e: &Element, s: &mut Step, what: &str) -> Result<(), ClipError> {
+        use scripts::{CustomDialog, DialogButton, DialogInput, InputTarget};
+        let tags = ["Title", "Message", "Buttons", "InputFields"];
+        if tags.iter().all(|t| kid(e, t).is_none()) {
+            return Ok(());
+        }
+        let calc = |me: &mut Self, el: Option<&Element>| {
+            let f = el.and_then(|x| kid(x, "Calculation"))?.text();
+            Some((me.compile(&f, CalcSite::Step, what), f))
+        };
+        let mut d = CustomDialog {
+            title: calc(self, kid(e, "Title")).and_then(|c| c.0),
+            message: calc(self, kid(e, "Message")).and_then(|c| c.0),
+            ..CustomDialog::default()
+        };
+        let buttons = kid(e, "Buttons")
+            .into_iter()
+            .flat_map(|b| kids(b, "Button"));
+        for (i, b) in buttons.take(3).enumerate() {
+            if let Some((label, f)) = calc(self, Some(b)) {
+                // Key `01`: the label as plain text when it is a literal.
+                let f = f.trim();
+                let text = f
+                    .strip_prefix('"')
+                    .and_then(|t| t.strip_suffix('"'))
+                    .filter(|t| !t.contains('"'))
+                    .unwrap_or_default();
+                d.buttons[i] = Some(DialogButton {
+                    text: text.to_string(),
+                    label,
+                    commit: is_true(Some(b), "CommitState"),
+                });
+            }
+        }
+        let inputs: Vec<&Element> = kid(e, "InputFields")
+            .into_iter()
+            .flat_map(|x| kids(x, "InputField"))
+            .take(3)
+            .collect();
+        for (i, x) in inputs.into_iter().enumerate() {
+            let Some(f) = kid(x, "Field") else { continue };
+            let target = if f.attr("table").is_none() && f.text().trim().starts_with('$') {
+                InputTarget::Variable(f.text().trim().to_string())
+            } else {
+                match self.field_ref(f)? {
+                    Some(r) => InputTarget::Field(r),
+                    None => {
+                        self.out.skipped.push(format!("{what}: unknown field"));
+                        continue;
+                    }
+                }
+            };
+            let label = calc(self, kid(x, "Label")).and_then(|c| c.0);
+            d.inputs[i] = Some(DialogInput {
+                target,
+                label,
+                password: is_true(Some(x), "UsePasswordCharacter"),
+            });
+        }
+        let made = scripts::show_custom_dialog(d);
+        s.parts = made.parts;
+        s.reference = made.reference;
+        s.repetition = made.repetition;
+        Ok(())
     }
 
     fn scripts(&mut self, list: &[&Element]) -> Result<(), ClipError> {

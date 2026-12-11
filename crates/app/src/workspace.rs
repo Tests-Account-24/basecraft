@@ -118,9 +118,9 @@ enum Slot {
     Path,
     /// Parameter *p* of a step kept raw ([`StepParams::Other`]).
     Param(u32),
-    /// Show Custom Dialog's button *i* label, its input field 1's label.
+    /// Show Custom Dialog's button *i* label, its input field *i*'s label.
     Button(usize),
-    InputLabel,
+    InputLabel(usize),
 }
 
 fn slot_calc(st: &Step, slot: Slot) -> Option<Calc> {
@@ -131,8 +131,8 @@ fn slot_calc(st: &Step, slot: Slot) -> Option<Calc> {
         (StepParams::ShowCustomDialog { buttons, .. }, Slot::Button(i)) => {
             buttons.get(i).and_then(|b| b.label.clone())
         }
-        (StepParams::ShowCustomDialog { input, .. }, Slot::InputLabel) => {
-            input.as_ref().and_then(|i| i.1.clone())
+        (StepParams::ShowCustomDialog { inputs, .. }, Slot::InputLabel(i)) => {
+            inputs.get(i).and_then(|i| i.label.clone())
         }
         (StepParams::Condition(c), Slot::Main)
         | (StepParams::ExitScript(c), Slot::Main)
@@ -192,7 +192,11 @@ fn set_slot(st: &mut Step, slot: Slot, v: Option<Calc>) {
             }
             buttons[i].label = v;
         }
-        (StepParams::ShowCustomDialog { input: Some(i), .. }, Slot::InputLabel) => i.1 = v,
+        (StepParams::ShowCustomDialog { inputs, .. }, Slot::InputLabel(i)) => {
+            if let Some(i) = inputs.get_mut(i) {
+                i.label = v;
+            }
+        }
         (StepParams::Condition(c), Slot::Main)
         | (StepParams::ExitScript(c), Slot::Main)
         | (StepParams::Pause(c), Slot::Main)
@@ -543,8 +547,11 @@ impl Workspace {
     fn add_step(&mut self, step: u16) {
         let at = self.step.map(|i| i + 1);
         let mut st = Step::new(step);
-        // A step kept raw starts on its first choice (bytes 22–23).
+        // A step kept raw starts on its first choice (bytes 22–23); Arrange
+        // All Windows and Scroll Window on none (SCR-16 v1.4 §2.5.1: 0,
+        // flags 0000).
         if st.params == StepParams::Other
+            && !matches!(step, 120 | 81)
             && let Some(a) = shape(step).and_then(|s| s.args.first().copied())
         {
             st.arg = a.0;
@@ -2379,13 +2386,19 @@ impl StepEditor {
             self.nw = Some(st.clone());
         }
         if st.params == StepParams::Other {
-            return match shape(st.id) {
+            let slots = match shape(st.id) {
                 Some(sh) => raw_edit(ui, st, &sh, doc, scripts, &mut self.bufs),
                 None => {
                     stored_params(ui, st, names);
                     Vec::new()
                 }
             };
+            // SCR-16 v1.4 §2.4.1: Go to Related Record in a new window has
+            // New Window's options (its style in the same place).
+            if st.id == 74 && st.options & 0x2_0000 != 0 && ui.button(tw("Options…")).clicked() {
+                self.nw = Some(st.clone());
+            }
+            return slots;
         }
         let step_id = st.id;
         if matches!(st.params, StepParams::ShowCustomDialog { .. })
@@ -2717,8 +2730,12 @@ impl StepEditor {
         } else {
             format!("\"{step}\" Options")
         };
-        let mut v = value_of(st.raw_params.get(&[128], 3).as_deref());
+        let stored = st.raw_params.get(&[128], 3);
+        let mut v = value_of(stored.as_deref());
         let was = v;
+        // A style never set (Go to Related Record, v1.4 §2.4.1) is written
+        // once one is chosen, even Document's.
+        let mut touched = false;
         let this = &mut *self;
         egui::Modal::new(egui::Id::NULL.with("ws_new_window")).show(ctx, |ui| {
             ui.set_width(460.0);
@@ -2731,6 +2748,7 @@ impl StepEditor {
                     .clicked()
                 {
                     v = DEFAULTS[k];
+                    touched = true;
                 }
             }
             let about = RichText::new(tw(NW_ABOUT[usize::from(style_of(v))]));
@@ -2766,6 +2784,7 @@ impl StepEditor {
                         let r = ui.add_enabled(enabled, egui::Checkbox::new(&mut on, tw(label)));
                         if r.changed() {
                             v = set_option(v, bit, on);
+                            touched = true;
                         }
                     }
                 });
@@ -2779,7 +2798,7 @@ impl StepEditor {
                 }
             });
         });
-        if v != was {
+        if v != was || (touched && stored.is_none()) {
             st.raw_params.put(&[128], 3, v.to_be_bytes().to_vec());
         }
         // The calculation of an *fx*, over this dialog.
@@ -3010,9 +3029,8 @@ impl StepEditor {
     }
 
     /// *Rubriques de saisie* at VIS-31b's rectangles: three blocks (a
-    /// check box, *Définir...* and the target; the password option; the
-    /// label). Input field 1's field and label are stored; fields 2 and 3
-    /// and the password option greyed (not decoded, SCR-21).
+    /// check box, *Définir...* and the target, a field or a variable; the
+    /// password option; the label), as SCR-21 v1.1 §2.3.1 stores them.
     fn inputs_tab(
         &mut self,
         ui: &mut egui::Ui,
@@ -3039,81 +3057,113 @@ impl StepEditor {
             (218.0, 246.0, 267.0, 218.0),
             (308.0, 338.0, 360.0, 202.0),
         ];
-        let mut input = match &st.params {
-            StepParams::ShowCustomDialog { input, .. } => input.clone(),
-            _ => None,
+        let current = |st: &Step| match &st.params {
+            StepParams::ShowCustomDialog { inputs, .. } => inputs.clone(),
+            _ => Default::default(),
         };
+        let mut inputs = current(st);
         for (i, (y, py, ly, pw_w)) in rows.into_iter().enumerate() {
             let n = i + 1;
-            let first = i == 0;
             let show = if french() {
                 format!("Affich. rub. de saisie n° {n}")
             } else {
                 format!("Show input field {n}")
             };
-            let mut on = first && input.is_some();
+            let input = &mut inputs[i];
+            let mut on = input.target != Target::None;
             let was = on;
-            wpf::check(ui, o, 27.0, y, &show, &mut on, first);
-            let def = at(o, [192.0, y - 4.0, 70.0, 23.0]);
-            let pick = wpf::button(ui, def, tw("Specify..."), first, false);
-            let target = at(o, [277.0, y, 296.0, 15.0]);
-            wpf::region(ui, target, &format!("{} {n}", tw("target")));
-            if first {
-                let mut f = input.as_ref().map(|i| i.0);
-                if on && !was {
-                    // Checked: the first field of the first occurrence,
-                    // until *Définir...* picks another.
-                    f = doc.db.occurrences.first().and_then(|o| {
+            wpf::check(ui, o, 27.0, y, &show, &mut on, true);
+            if on && !was {
+                // Checked: the first field of the first occurrence, until
+                // *Définir...* picks another.
+                input.target = doc
+                    .db
+                    .occurrences
+                    .first()
+                    .and_then(|o| {
                         let t = doc.db.table_of(o.id)?.fields.first()?;
-                        Some(FieldRef {
+                        Some(Target::Field(FieldRef {
                             to: o.id,
                             field: t.id,
                             repetition: 1,
-                        })
-                    });
-                } else if !on {
-                    f = None;
-                }
-                egui::Popup::menu(&pick).show(|ui| field_picker(ui, "scd_input", doc, &mut f));
-                if let Some(f) = f {
+                        }))
+                    })
+                    .unwrap_or(Target::None);
+            } else if !on {
+                input.target = Target::None;
+            }
+            let def = at(o, [192.0, y - 4.0, 70.0, 23.0]);
+            let pick = wpf::button(ui, def, tw("Specify..."), on, false);
+            let target = at(o, [277.0, y, 296.0, 15.0]);
+            wpf::region(ui, target, &format!("{} {n}", tw("target")));
+            let mut f = match &input.target {
+                Target::Field(f) => Some(*f),
+                _ => None,
+            };
+            let mut var = match &input.target {
+                Target::Variable(v) => v.clone(),
+                _ => String::new(),
+            };
+            let (f0, v0) = (f, var.clone());
+            // Open while the variable name is typed.
+            let menu = egui::Popup::menu(&pick)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            menu.show(|ui| {
+                field_picker(ui, ("scd_input", n), doc, &mut f);
+                ui.horizontal(|ui| {
+                    let l = ui.label(tr("or variable:"));
+                    ui.text_edit_singleline(&mut var).labelled_by(l.id);
+                });
+            });
+            if f != f0
+                && let Some(f) = f
+            {
+                input.target = Target::Field(f);
+            } else if var != v0 {
+                input.target = if var.is_empty() {
+                    Target::None
+                } else {
+                    Target::Variable(var)
+                };
+            }
+            let shown = match &input.target {
+                Target::Field(f) => {
                     let to = doc.db.occurrences.iter().find(|x| x.id == f.to);
                     let field = doc
                         .db
                         .table_of(f.to)
                         .and_then(|t| t.fields.iter().find(|x| x.id == f.field));
-                    if let (Some(to), Some(field)) = (to, field) {
-                        let s = format!("{}::{}", to.name, field.name);
-                        wpf::text_in(ui, target, &s, &s, INK);
-                    }
+                    to.zip(field)
+                        .map(|(to, field)| format!("{}::{}", to.name, field.name))
                 }
-                let label = input.as_ref().and_then(|i| i.1.clone());
-                input = f.map(|f| (f, label));
+                Target::Variable(v) => Some(v.clone()),
+                Target::None => None,
+            };
+            if let Some(s) = shown {
+                wpf::text_in(ui, target, &s, &s, INK);
             }
-            // ponytail: the password option is not decoded (SCR-21).
+            let used = input.target != Target::None;
             let pw = tw("Use password character (*)");
-            wpf::check_off(ui, at(o, [192.0, py, pw_w, 16.0]), pw);
+            let pr = at(o, [192.0, py, pw_w, 16.0]);
+            wpf::check_in(ui, pr, pw, true, &mut input.password, used);
             let label = tw("Label:");
             wpf::text_right(ui, o, 178.0, ly + 5.0, label);
             let lr = at(o, [192.0, ly, 290.0, 23.0]);
             let ld = at(o, [497.0, ly - 1.0, 70.0, 23.0]);
             let name = format!("Label {n}");
-            if first && input.is_some() {
-                if let StepParams::ShowCustomDialog { input: i, .. } = &mut st.params {
-                    *i = input.clone();
+            if used {
+                if let StepParams::ShowCustomDialog { inputs: x, .. } = &mut st.params {
+                    *x = inputs.clone();
                 }
-                self.slot_box(ui, lr, Some(ld), &name, st, Slot::InputLabel, names);
-                input = match &st.params {
-                    StepParams::ShowCustomDialog { input, .. } => input.clone(),
-                    _ => None,
-                };
+                self.slot_box(ui, lr, Some(ld), &name, st, Slot::InputLabel(i), names);
+                inputs = current(st);
             } else {
-                // ponytail: input fields 2 and 3 are not decoded (SCR-21).
                 wpf::text_box(ui, lr, &mut String::new(), &name, false);
                 wpf::button(ui, ld, tw("Specify..."), false, false);
             }
         }
-        if let StepParams::ShowCustomDialog { input: i, .. } = &mut st.params {
-            *i = input;
+        if let StepParams::ShowCustomDialog { inputs: x, .. } = &mut st.params {
+            *x = inputs;
         }
     }
 
@@ -3824,7 +3874,7 @@ fn raw_edit(
             .args
             .iter()
             .find(|a| a.0 == st.arg)
-            .map_or("?", |a| tw(a.1));
+            .map_or(if st.arg == 0 { "" } else { "?" }, |a| tw(a.1));
         egui::ComboBox::from_id_salt("raw_arg")
             .selected_text(cur)
             .show_ui(ui, |ui| {
@@ -3832,6 +3882,10 @@ fn raw_edit(
                     ui.selectable_value(&mut st.arg, *v, tw(n));
                 }
             });
+        // SCR-16 v1.4 §2.5.1: an option set has flags 0002.
+        if matches!(st.id, 120 | 81) && st.arg != 0 {
+            st.options |= 0x2;
+        }
     }
     for (bit, label, off) in sh.flags {
         let mut on = (st.options & bit != 0) != *off;
@@ -4484,6 +4538,58 @@ mod kittests {
         h.get_all_by_label(tr("Cancel")).last().unwrap().click();
         h.run_steps(3);
         assert_eq!(style(&h), 0xC001_0010);
+    }
+
+    /// SCR-16 v1.4 §2.4.1 (W20, W21): Go to Related Record in a new window
+    /// opens the New Window options; OK with the style untouched writes
+    /// nothing (never set), Card writes its default. §2.5.1 (W22, W23): a
+    /// new Arrange All Windows / Scroll Window has no option and flags 0;
+    /// one picked is stored with flags 0002.
+    #[test]
+    fn related_window_style_and_window_options() {
+        use fmstore::windows::DEFAULTS;
+        let Some(mut h) = workspace() else {
+            return;
+        };
+        h.get_by_label(tr("New Script")).click();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        let name = tr("New Script");
+        add(&mut h, 74);
+        let key3 = |h: &Harness<'_, App>| steps(h, name)[0].raw_params.get(&[128], 3);
+        assert!(h.query_by_label(tw("Options…")).is_none());
+        h.get_by_label(tw("Show in new window")).click();
+        h.run_steps(2);
+        h.get_by_label(tw("Options…")).click();
+        h.run_steps(3);
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert_eq!(key3(&h), None, "W21");
+        h.get_by_label(tw("Options…")).click();
+        h.run_steps(3);
+        h.get_all_by_label(tw("Card")).last().unwrap().click();
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert_eq!(key3(&h), Some(DEFAULTS[3].to_be_bytes().to_vec()), "W20");
+        for (code, pick, want) in [(120, "Tile Vertically", 2), (81, "Page Down", 4)] {
+            add(&mut h, code);
+            let last = |h: &Harness<'_, App>| {
+                let st = steps(h, name);
+                let s = st.iter().find(|s| s.id == code).unwrap().clone();
+                (s.arg, s.options)
+            };
+            assert_eq!(last(&h), (0, 0), "{code} new");
+            h.get_all_by_role(egui::accesskit::Role::ComboBox)
+                .last()
+                .unwrap()
+                .click();
+            h.run_steps(2);
+            h.get_all_by_label(tw(pick)).last().unwrap().click();
+            h.run_steps(2);
+            assert_eq!(last(&h), (want, 2), "{code} {pick}");
+        }
     }
 
     /// REC-07 v1.5 §2.11 T40–T41: Open Transaction comes with Commit
