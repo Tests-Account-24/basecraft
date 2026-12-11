@@ -91,6 +91,42 @@ fn view_only_refuses_entry() {
     assert_eq!(inputs(&h), 3);
 }
 
+/// LAY-02 v1.19 §2.11 (X47): *Défini par calcul* with `$$e = 1` in
+/// Browse mode: ClientId has an editor while `$$e` is 1, none otherwise,
+/// the calculation evaluated again at each attempt.
+#[test]
+fn x47_entry_by_calculation() {
+    let app = shop_with(100, |o| {
+        o.field_flags = FieldEntry::Calculated.store(o.field_flags, false);
+        o.entry_calc = Some(tokens("$$e = 1"));
+    });
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    assert_eq!(inputs(&h), 2, "$$e empty: ClientId refused");
+    click_input(&mut h, 0);
+    assert_ne!(h.state().objs.focus, Some(100));
+    let set = |h: &mut Harness<'_, App>, v: i64| {
+        let g = &mut h.state_mut().engine.as_mut().unwrap().session.globals;
+        g.insert(("$$e".into(), 1), calc::Value::int(v));
+        h.run_steps(3);
+    };
+    set(&mut h, 1);
+    assert_eq!(inputs(&h), 3, "$$e = 1: ClientId entered");
+    click_input(&mut h, 0);
+    assert_eq!(h.state().objs.focus, Some(100));
+    assert!(in_field(&h));
+    // Once entered, the field stays entered; left, it is refused.
+    set(&mut h, 0);
+    assert!(in_field(&h), "still entered");
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    h.run_steps(3);
+    assert_eq!(inputs(&h), 2, "$$e = 0: refused again");
+}
+
 /// *Passer à l'objet suivant avec* › *Retour*: Return moves to the next
 /// field of the tab order. With *Tabulation* and *Retour* off, Tab and
 /// Return keep the focus (v1.15: they type, X44–X45).

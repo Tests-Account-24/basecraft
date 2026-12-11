@@ -51,6 +51,9 @@ pub(super) struct Extra {
     calcs: BTreeMap<(u64, &'static str), String>,
     /// Chart Setup: the chart being edited.
     chart: Option<ChartEdit>,
+    /// LAY-02 v1.19 §2.11: Specify Calculation open for *Défini par
+    /// calcul* of these field objects.
+    pub(super) entry_calc: Option<(Vec<u64>, super::controls_ui::CalcEdit)>,
     /// Scripts of the file (id, name), for the script trigger pickers.
     pub(super) scripts: Vec<(u32, String)>,
     /// Script trigger parameters being typed per (object, event).
@@ -2365,6 +2368,32 @@ impl Designer {
         self.tab_order_dialog(ctx);
         self.web_dialog(ctx, doc);
         self.chart_dialog(ctx, doc);
+        self.entry_calc_dialog(ctx, doc);
+    }
+
+    /// LAY-02 v1.19 §2.11: Specify Calculation for *Défini par calcul*;
+    /// OK sets the calculation (empty: none) of the field objects, one
+    /// that does not compile reopens the dialog.
+    fn entry_calc_dialog(&mut self, ctx: &egui::Context, doc: &Doc) {
+        let Some((ids, c)) = self.extra.entry_calc.take() else {
+            return;
+        };
+        let to = c.1;
+        let mut open = Some(c);
+        if let Some(text) = super::controls_ui::calc_dialog(ctx, doc, &mut open) {
+            let tokens = if text.trim().is_empty() {
+                Ok(None)
+            } else {
+                compile(doc, &text).map(Some)
+            };
+            match tokens {
+                Ok(t) => self.each_field(&ids, "entry_calc", |x| x.entry_calc = t.clone()),
+                Err(_) => open = Some((text, to, String::new())),
+            }
+        }
+        if let Some(c) = open {
+            self.extra.entry_calc = Some((ids, c));
+        }
     }
 
     /// VIS-26: FileMaker's WPF dialog « Mise en forme conditionnelle

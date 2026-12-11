@@ -139,6 +139,7 @@ fn obj(kind: u64, id: u32, bounds: Bounds) -> Object {
         format: None,
         hide: None,
         placeholder: None,
+        entry_calc: None,
         conditions: vec![],
         tab_rank: None,
         children: vec![],

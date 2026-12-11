@@ -1576,7 +1576,8 @@ impl Ctx<'_> {
     }
 
     /// LAY-02 v1.15 §2.11.1, clipboard only: a field object's children,
-    /// `Bounds` then `FieldObj` (its seven attributes; `Name`,
+    /// `Bounds`, `FieldObj`, then `CanEntryCalc` with *Défini par calcul*
+    /// (v1.19). `FieldObj` has its seven attributes; `Name`,
     /// `ExtendedAttributes`, `Styles`, `PlaceholderText` when there is one,
     /// `DDRInfo` › `Field`); v1.17 §2.11.2: with a value list, `ValueList`
     /// (its name) after `ExtendedAttributes` and `ValueList name id` in
@@ -1665,6 +1666,13 @@ impl Ctx<'_> {
                 });
             },
         );
+        // v1.19 §2.11.1: *Défini par calcul*'s calculation, a child of
+        // `Object` after `FieldObj`.
+        if let Some(c) = &o.entry_calc {
+            x.el("CanEntryCalc", &[], |x| {
+                x.cdata("Calculation", &[], &self.calc(&c.source))
+            });
+        }
     }
 
     fn object_kind(&self, x: &mut X, layout: u32, objs: &LayoutObjects, o: &Object) {

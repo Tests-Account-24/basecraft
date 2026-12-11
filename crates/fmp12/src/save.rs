@@ -765,10 +765,11 @@ pub(crate) fn spelled(p: &[u32]) -> Vec<Vec<u8>> {
         .map(|(i, x)| match *x {
             x if !node || i < 5 || x < 0x80 => path_elem(x),
             // Sub-nodes of a layout object node, as FileMaker spells them:
-            // `.[138]` conditions and `.[141]` hide condition in one byte,
+            // `.[138]` conditions, `.[141]` hide condition and `.[146]` entry
+            // calculation (LAY-02 v1.19) in one byte,
             // indexed slots (conditions `128 + i`, a web viewer's `128`)
             // as `00 i`.
-            x @ (138 | 141) if i == 5 => vec![x as u8],
+            x @ (138 | 141 | 146) if i == 5 => vec![x as u8],
             // A text's style runs `.[1].[255]` (FileMaker Pro 26's files).
             255 if i == 6 && p[5] == 1 => vec![0xFF],
             x => {
@@ -869,9 +870,9 @@ fn object_blob(entries: &[Entry], l: u32) -> Vec<u8> {
 }
 
 /// Sub-nodes of an object node holding calculations (label, tooltip, hide
-/// condition, placeholder, portal filter, web address) or conditional
-/// formats (138).
-const NODE_CALCS: [u32; 7] = [2, 3, 6, 37, 128, 138, 141];
+/// condition, placeholder, LAY-02 v1.19's entry calculation, portal
+/// filter, web address) or conditional formats (138).
+const NODE_CALCS: [u32; 8] = [2, 3, 6, 37, 128, 138, 141, 146];
 
 #[derive(PartialEq)]
 enum NodeCalc<'a> {
@@ -888,6 +889,7 @@ fn node_calc(o: &crate::layouts::LayoutObject, sub: u32) -> Option<NodeCalc<'_>>
         3 => NodeCalc::Calc(o.tooltip.as_ref()),
         141 => NodeCalc::Calc(o.hide.as_ref()),
         6 => NodeCalc::Calc(o.placeholder.as_ref()),
+        146 => NodeCalc::Calc(o.entry_calc.as_ref()),
         37 if o.portal.is_some() => NodeCalc::Calc(o.portal_filter.as_ref()),
         128 if o.external.is_some_and(|e| e.0 == WEB_VIEWER) => NodeCalc::Calc(o.url.as_ref()),
         138 => NodeCalc::Conditions(&o.conditions),
