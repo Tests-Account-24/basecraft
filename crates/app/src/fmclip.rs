@@ -336,12 +336,12 @@ pub fn keys(ctx: &egui::Context) -> (bool, Option<Option<String>>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use fmstore::clipboard::Selection;
 
     /// The clipboard is one for the process: one test at a time.
-    static ONE: Mutex<()> = Mutex::new(());
+    pub(crate) static ONE: Mutex<()> = Mutex::new(());
 
     /// IO-08 P1/P3: a field copied and pasted into its own table, and a
     /// script copied and pasted into the same file, get « 2 » names;

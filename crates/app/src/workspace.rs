@@ -566,10 +566,13 @@ impl Workspace {
                 },
             ];
         }
-        // If and Loop come with their closing step, like FileMaker.
+        // If, Loop and (REC-07 v1.5 §2.11) Open Transaction come with
+        // their closing step, like FileMaker; the new step is selected, so
+        // its options show at once (Open Transaction's three boxes off).
         let close = match step {
             id::IF => Some(id::END_IF),
             id::LOOP => Some(id::END_LOOP),
+            id::OPEN_TRANSACTION => Some(id::COMMIT_TRANSACTION),
             _ => None,
         };
         let Some(s) = self.script_mut() else { return };
@@ -1969,7 +1972,7 @@ impl Workspace {
             s.bar_inner_margin = 0.0;
             s.bar_outer_margin = 0.0;
         }
-        let (mut add, mut toggle) = (None, None);
+        let (mut add, mut toggle, mut hover) = (None, None, None);
         egui::ScrollArea::vertical()
             .id_salt("ws_palette")
             .auto_shrink([false, false])
@@ -2029,6 +2032,7 @@ impl Workspace {
                         egui::accesskit::Role::Button,
                     );
                     if r.hovered() {
+                        hover = Some(*i);
                         ui.painter()
                             .rect_filled(row, 0.0, rgb(0xE5F3FB).gamma_multiply(0.5));
                     }
@@ -2045,7 +2049,7 @@ impl Workspace {
         if let Some(i) = add {
             self.add_step(i);
         }
-        // Description: no text for the steps yet.
+        // Description: the hovered step's, where the specs quote one.
         header(
             ui,
             at([0.0, desc, w, 24.0]),
@@ -2071,6 +2075,10 @@ impl Workspace {
         );
         let area = at([0.0, desc + 24.0, w, DESC_H - 24.0]);
         ui.painter().rect_filled(area, 0.0, rgb(0xF0F0F0));
+        if let Some(d) = hover.and_then(step_description) {
+            ui.put(area.shrink(6.0), egui::Label::new(d).wrap());
+            return;
+        }
         let f = segoe(12.0);
         let s = tw("No description");
         let r = Rect::from_center_size(area.center(), vec2(text_width(ui, s, &f), 15.0));
@@ -2084,6 +2092,18 @@ impl Workspace {
             egui::accesskit::Role::Label,
         );
     }
+}
+
+/// The Actions list's description of step `id` (REC-07 v1.5 §2.11
+/// quotes Open Transaction's; the others have none yet).
+fn step_description(id: u16) -> Option<&'static str> {
+    (id == id::OPEN_TRANSACTION).then(|| {
+        if french() {
+            "Démarre une transaction; les modifications d'enregistrement qui suivent sont conservées dans la transaction jusqu'à ce qu'une action de script Valider la transaction ou Annuler la transaction soit exécutée."
+        } else {
+            "Starts a transaction; the record changes that follow are kept in the transaction until a Commit Transaction or Revert Transaction script step runs."
+        }
+    })
 }
 
 /// A step line's width in 7 px character cells (VIS-07 v1.2, VIS-61
@@ -3209,7 +3229,9 @@ pub(crate) fn tw(key: &'static str) -> &'static str {
         "Page Up" => "Page précédente",
         "Page Down" => "Page suivante",
         "To Selection" => "Jusqu'à la sélection",
-        "Skip auto-enter options" => "Ignorer les options d'entrée automatique",
+        // REC-07 v1.5 §2.11: Open Transaction's boxes.
+        "Skip auto-enter options" => "Ignorer les options de saisie automatique",
+        "Override ESS locking conflicts" => "Outrepasser les conflits de verrouillage ESS",
         "cURL options:" => "Options cURL :",
         "New name:" => "Nouveau nom :",
         "Request:" => "Requête :",
@@ -4439,6 +4461,52 @@ mod kittests {
         h.get_all_by_label(tr("Cancel")).last().unwrap().click();
         h.run_steps(3);
         assert_eq!(style(&h), 0xC001_0010);
+    }
+
+    /// REC-07 v1.5 §2.11 T40–T41: Open Transaction comes with Commit
+    /// Transaction (as If with End If, Loop with End Loop); the new step
+    /// is selected and its options show at once, the three boxes off.
+    #[test]
+    fn open_transaction_adds_commit() {
+        let Some(mut h) = workspace() else {
+            return;
+        };
+        // Open Transaction last: its script stays selected.
+        let pairs = [
+            (id::IF, id::END_IF),
+            (id::LOOP, id::END_LOOP),
+            (id::OPEN_TRANSACTION, id::COMMIT_TRANSACTION),
+        ];
+        for (open, close) in pairs {
+            // The list soon holds a « New Script » too: the toolbar's action.
+            h.state_mut().workspace.new_script();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(2);
+            add(&mut h, open);
+            let ws = &h.state().workspace;
+            let s = ws
+                .scripts
+                .iter()
+                .find(|s| Some(s.id) == ws.selected)
+                .unwrap();
+            let ids: Vec<u16> = s.steps.iter().map(|s| s.id).collect();
+            assert_eq!(ids, [open, close]);
+            assert_eq!(ws.step, Some(0));
+            assert_eq!(s.steps[0].options, 0);
+        }
+        for l in [
+            "Skip auto-enter options",
+            "Skip data entry validation",
+            "Override ESS locking conflicts",
+        ] {
+            let n = h.get_by_label(tw(l));
+            assert_eq!(
+                n.accesskit_node().toggled(),
+                Some(egui::accesskit::Toggled::False),
+                "{l}"
+            );
+        }
     }
 
     /// Set Error Capture [Off], Show Custom Dialog (title, message, two

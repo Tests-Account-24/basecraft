@@ -963,7 +963,9 @@ mod tests {
         assert!(!ds.layout.objects.iter().any(|o| o.id == 101));
     }
 
-    /// C09: a text object: C08 without Rubrique… and the triggers.
+    /// C09: a text object: C08 without Rubrique… and the triggers;
+    /// Configuration du bouton enabled (LAY-02 v1.14 §2.5: a text object
+    /// can be made a grouped button).
     #[test]
     fn c09_layout_text_object() {
         let (mut h, ..) = harness();
@@ -973,6 +975,7 @@ mod tests {
         right_click(&mut h, p);
         let mut want = strs(&C08);
         want.remove(13);
+        want[10] = "Configuration du bouton".into();
         want.remove(8);
         assert_eq!(rows(&menu(&mut h)), want);
         assert_eq!(h.state().designer.as_ref().unwrap().selection(), [200]);

@@ -863,6 +863,19 @@ impl Run {
         }
     }
 
+    /// LAY-02 v1.14 §2.5 « Quitter le script actif »: a button clicked
+    /// while this run is paused (Pause/Resume Script) ends the paused
+    /// script as Exit Script would; its caller, if any, goes on after its
+    /// Perform Script when the run is resumed. `false` when not paused.
+    pub fn exit_paused(&mut self, e: &mut Engine, host: &mut dyn Host) -> bool {
+        if !matches!(self.pending, Some(Pending::Pause)) {
+            return false;
+        }
+        self.pending = None;
+        e.ret(self, host, Value::empty(), false);
+        true
+    }
+
     /// Whether the run is waiting for an answer.
     pub fn is_suspended(&self) -> bool {
         self.pending.is_some()
