@@ -101,8 +101,9 @@ const REQUESTS: u8 = 0x06;
 /// SCH-05 v1.1: the data source of Open File / Close File in the step node.
 const SOURCE_REF: u8 = 0x20;
 /// IO-01 v1.1 §2.6: the Import / Export Records keys of the step node,
-/// kept raw in [`Step::raw`].
-pub const RAW_KEYS: [u8; 5] = [0x84, 0x85, 0x86, 0x87, 0xF0];
+/// kept raw in [`Step::raw`]; PRN-02 v1.5 §2.1b: Print's [`PAGE_SETUP`]
+/// and [`PRINT_JOB`] (cut in 1000-byte pieces when longer).
+pub const RAW_KEYS: [u8; 6] = [0x84, 0x85, 0x86, PAGE_SETUP, PRINT_JOB, 0xF0];
 
 /// `F0` bit: not shown in the Scripts menu.
 pub const F0_HIDDEN: u64 = 0x08;
@@ -213,6 +214,102 @@ pub fn pdf_source_param(source: &str, appearance: Option<&str>) -> u16 {
 /// [`PDF_SOURCES`]' entry for a stored value (0 or out of range: 1).
 pub fn pdf_source(param: u16) -> (&'static str, Option<&'static str>) {
     PDF_SOURCES[usize::from(param).clamp(1, 6) - 1]
+}
+
+/// PRN-02 v1.5 §2.1b: step 144's parts. `0000` key `82` holds the output
+/// path list; `0001` key `03` « Toutes les pages » (`01` / `00`); `0004`,
+/// `0005`, `0006` the formulas of *NumberFrom* and the page range's
+/// *From* / *To* (no part formula when absent).
+pub const PDF_ALL_PAGES: u16 = 1;
+pub const PDF_NUMBER_FROM: u16 = 4;
+pub const PDF_FROM: u16 = 5;
+pub const PDF_TO: u16 = 6;
+/// Step 144's flags (§2.1b): `00A0`, with [`HAS_CALC`] when one of the
+/// three formulas is there (the path alone does not set it).
+pub const PDF_FLAGS: u16 = 0x00A0;
+
+/// PRN-02 v1.5 §2.1b: Print's values under the step node, each a
+/// sequence of tagged blocks ([`print_blocks`]): `87` the page setup
+/// (kept opaque), `88` the print job.
+pub const PAGE_SETUP: u8 = 0x87;
+pub const PRINT_JOB: u8 = 0x88;
+/// Print with stored options: parameter `0001`, flags `8080`; without,
+/// parameter `0000`, flags [`NO_DIALOG`] and no part.
+pub const PRINT_SET_FLAGS: u16 = 0x8080;
+/// [`PrintJob::to`] for all pages.
+pub const ALL_PAGES_TO: u16 = 0x7FFF;
+
+/// A tagged-block value (§2.1b): a 4-character ASCII tag, a 4-byte
+/// big-endian length, the data; `None` when it does not parse to the end.
+pub fn print_blocks(mut v: &[u8]) -> Option<Vec<([u8; 4], Vec<u8>)>> {
+    let mut out = vec![];
+    while !v.is_empty() {
+        let (tag, r) = v.split_first_chunk::<4>()?;
+        let (len, r) = r.split_first_chunk::<4>()?;
+        let (data, r) = r.split_at_checked(usize::try_from(u32::from_be_bytes(*len)).ok()?)?;
+        out.push((*tag, data.to_vec()));
+        v = r;
+    }
+    Some(out)
+}
+
+/// [`print_blocks`]' value.
+pub fn encode_print_blocks(blocks: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
+    let mut v = vec![];
+    for (tag, data) in blocks {
+        v.extend(tag);
+        v.extend((data.len() as u32).to_be_bytes());
+        v.extend(data);
+    }
+    v
+}
+
+/// The `Comm` block of Print's value `88` (§2.1b), 11 bytes big-endian.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrintJob {
+    /// `PageNumberingOffset`: « Numéroter les pages à partir de » − 1.
+    pub offset: u16,
+    /// `FromPage` (1 with all pages).
+    pub from: u16,
+    /// `ToPage` ([`ALL_PAGES_TO`] with all pages).
+    pub to: u16,
+    pub copies: u16,
+    pub all_pages: bool,
+    /// Bytes 9–10 (🔸 collated, to file, print type), kept as read.
+    pub rest: [u8; 2],
+}
+
+impl PrintJob {
+    pub const TAG: [u8; 4] = *b"Comm";
+
+    pub fn parse(b: &[u8]) -> Option<Self> {
+        let b: &[u8; 11] = b.try_into().ok()?;
+        let n = |i: usize| u16::from_be_bytes([b[i], b[i + 1]]);
+        Some(Self {
+            offset: n(0),
+            from: n(2),
+            to: n(4),
+            copies: n(6),
+            all_pages: b[8] != 0,
+            rest: [b[9], b[10]],
+        })
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        [self.offset, self.from, self.to, self.copies]
+            .iter()
+            .flat_map(|n| n.to_be_bytes())
+            .chain([u8::from(self.all_pages)])
+            .chain(self.rest)
+            .collect()
+    }
+
+    /// The job of a value `88`: its `Comm` block.
+    pub fn of_value(v: &[u8]) -> Option<Self> {
+        let blocks = print_blocks(v)?;
+        let (_, b) = blocks.iter().find(|(t, _)| *t == Self::TAG)?;
+        Self::parse(b)
+    }
 }
 
 /// Window steps (SCR-16 §2.1); [`NEW_WINDOW`] and [`CLOSE_WINDOW`] above.
@@ -2124,7 +2221,7 @@ fn scripts_of(m: &Items) -> Result<BTreeMap<u32, ScriptEntry>, ScriptError> {
             s.source = get(m, join(&sp, &[&[SOURCE_REF]])).and_then(|v| parse_id_value(v));
             s.raw = RAW_KEYS
                 .iter()
-                .filter_map(|&k| Some((k, get(m, join(&sp, &[&[k]]))?.clone())))
+                .filter_map(|&k| Some((k, read_cut(m, &join(&sp, &[&[k]])).ok()??)))
                 .collect();
         }
         let s = ScriptEntry {
@@ -2305,7 +2402,7 @@ fn write_steps(m: &mut Items, e: &[Key], steps: &[Step]) -> Result<(), ScriptErr
             m.insert(ItemKey::value(join(&sp, &[&[SOURCE_REF]])), v);
         }
         for (k, v) in &s.raw {
-            m.insert(ItemKey::value(join(&sp, &[&[*k]])), v.clone());
+            write_cut(m, &join(&sp, &[&[*k]]), v)?;
         }
         for (n, p) in &s.parts {
             let pp = join(&sp, &[&n.to_be_bytes()]);
