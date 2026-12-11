@@ -244,6 +244,8 @@ pub fn apply_options(spec: &mut FieldSpec, args: &[String], names: &dyn Names) -
                 spec.field_type = FieldType::Calculated {
                     formula: val()?,
                     stored,
+                    context: None,
+                    skip_empty: true,
                 };
             }
             "--unstored" | "--stored" => match &mut spec.field_type {

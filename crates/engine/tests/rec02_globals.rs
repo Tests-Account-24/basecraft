@@ -309,6 +309,8 @@ fn rec02_do_not_evaluate_if_all_empty() {
             field_type: FieldType::Calculated {
                 formula: "t & \"zz\"".into(),
                 stored: false,
+                context: None,
+                skip_empty: false,
             },
             ..FieldSpec::new(name, DataType::Text)
         };

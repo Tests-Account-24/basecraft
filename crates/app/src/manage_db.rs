@@ -195,6 +195,11 @@ pub(crate) struct Options {
     value_lists: Vec<(u32, String)>,
     /// Entrée automatique's Définir... open: 0 calculation, 1 lookup.
     define: Option<u8>,
+    /// The formula's faulty part (characters), selected once the syntax
+    /// error's alert is closed (SCH-03 §2.7).
+    select: Option<(usize, usize)>,
+    /// « Gérer les liens… » picked in the field list's table menu.
+    manage_links: bool,
 }
 
 /// The operators in the order « Modifier le lien » lists them (SCH-04 §2.3).
@@ -379,6 +384,11 @@ pub(crate) struct Dialog {
     unread: BTreeSet<u32>,
     /// What the user deleted: OK checks that nothing else went missing.
     deleted: Vec<Gone>,
+    /// The calculation dialog left for « Gérer les liens… », back when
+    /// Rubriques is shown again.
+    parked: Option<Options>,
+    /// The last edit's formula error, for its faulty part.
+    calc_err: Option<fmp12::calc::CompileError>,
 }
 
 /// An edit of the working copy, for OK to make on the whole file.
@@ -600,6 +610,8 @@ fn message(e: &EditError, table: bool) -> String {
             format!("The name “{n}” is already in use. Please enter a unique name."),
         ),
         EditError::Invalid(s) if s == "empty name" => empty_name_message().into(),
+        // SCH-03 §2.7: the message alone; the faulty part gets selected.
+        EditError::Calc(c) => c.message.clone(),
         e => e.to_string(),
     }
 }
@@ -736,6 +748,9 @@ impl Dialog {
             }
             Err(e) => {
                 self.alert = Some(message(&e, table));
+                if let EditError::Calc(c) = e {
+                    self.calc_err = Some(c);
+                }
                 None
             }
         }
@@ -902,16 +917,25 @@ impl Dialog {
                     .collect()
             })
             .unwrap_or_default();
+        // The field list starts on the calculation's context.
+        let to = match &spec.field_type {
+            FieldType::Calculated {
+                context: Some(c), ..
+            } => *c,
+            _ => self.context(self.table),
+        };
         self.options = Some(Options {
             field,
             spec,
             page: 0,
-            to: self.context(self.table),
+            to,
             search: String::new(),
             find: String::new(),
             draft: String::new(),
             value_lists,
             define: None,
+            select: None,
+            manage_links: false,
         });
     }
 
@@ -1498,6 +1522,8 @@ impl Dialog {
                 spec.field_type = FieldType::Calculated {
                     formula: String::new(),
                     stored: true,
+                    context: None,
+                    skip_empty: true,
                 };
                 self.open_options(None, spec);
             }
@@ -1558,6 +1584,8 @@ impl Dialog {
                 spec.field_type = FieldType::Calculated {
                     formula: String::new(),
                     stored: true,
+                    context: None,
+                    skip_empty: true,
                 };
                 spec.data_type = DataType::Text;
                 self.open_options(Some(f), spec);
@@ -2942,6 +2970,9 @@ impl Dialog {
 
     /// Options for Field; OK writes the definition into the working copy.
     fn options_dialog(&mut self, ctx: &egui::Context) {
+        if self.options.is_none() && self.tab == Tab::Fields {
+            self.options = self.parked.take();
+        }
         let Some(mut o) = self.options.take() else {
             return;
         };
@@ -3000,6 +3031,11 @@ impl Dialog {
             } else if calc {
                 // (A 33 px title bar over this one.)
                 let oc = ui.max_rect().min - egui::vec2(1.0, 33.0);
+                if alert.is_none()
+                    && let Some(sel) = o.select.take()
+                {
+                    ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with(CALC_SELECT), sel));
+                }
                 calc_page(ui, oc, &mut o, db, table);
             } else {
                 summary_page(ui, o_, &mut o, db, table);
@@ -3031,14 +3067,24 @@ impl Dialog {
         if shut {
             done = Some(false);
         }
+        if std::mem::take(&mut o.manage_links) {
+            // « Gérer les liens… »: the graph, the dialog back with Rubriques.
+            self.parked = Some(o);
+            self.tab = Tab::Relationships;
+            return;
+        }
         match done {
             None => self.options = Some(o),
             Some(false) => {}
             Some(true) => {
                 let loc = self.db.active_locale();
                 let mut spec = o.spec.clone();
+                // Positions in the compiled text back to the typed one.
+                let mut map = Vec::new();
                 if let FieldType::Calculated { formula, .. } = &mut spec.field_type {
-                    *formula = calc::parser::delocalize(&crate::fr_names::english(formula), loc);
+                    let (en, m) = crate::fr_names::english_map(formula);
+                    map = m;
+                    *formula = calc::parser::delocalize(&en, loc);
                 }
                 delocalize(&mut spec.auto_enter.calculation, loc);
                 delocalize(&mut spec.validation.calculation, loc);
@@ -3048,6 +3094,21 @@ impl Dialog {
                     None => self.edit(move |ed| ed.add_field(t, &spec)),
                     Some(f) => self.edit(move |ed| ed.set_field(t, f, &spec)).map(|_| f),
                 };
+                if written.is_none()
+                    && calc
+                    && let Some(e) = self.calc_err.take()
+                {
+                    // The first error stops the check: its part is selected.
+                    let n = match &o.spec.field_type {
+                        FieldType::Calculated { formula, .. } => formula.chars().count(),
+                        _ => 0,
+                    };
+                    let src = |i: usize| map.get(i).copied().unwrap_or(n);
+                    let a = src(e.at);
+                    let b = if e.len == 0 { a } else { src(e.at + e.len) };
+                    o.select = Some((a, b.max(a)));
+                }
+                self.calc_err = None;
                 match written {
                     Some(f) => self.select_field(f),
                     None => self.options = Some(o),
@@ -3910,11 +3971,17 @@ fn region_named(ui: &egui::Ui, r: egui::Rect, name: &str, role: egui::accesskit:
 /// functions, result type); `o` the capture's origin (a 33 px title bar).
 fn calc_page(ui: &mut egui::Ui, o: egui::Pos2, opts: &mut Options, db: &Database, table: u32) {
     use wpf::{INK, at};
-    let FieldType::Calculated { formula, stored } = &mut opts.spec.field_type else {
+    let FieldType::Calculated {
+        formula,
+        stored,
+        context,
+        skip_empty,
+    } = &mut opts.spec.field_type
+    else {
         return;
     };
     let p = (&mut opts.to, &mut opts.search, &mut opts.find);
-    calc_panes(ui, o, formula, p, db, table);
+    opts.manage_links |= calc_panes(ui, o, formula, p, Some(context), db, table);
     // The result type, more options, repetitions.
     wpf::text(
         ui,
@@ -3945,18 +4012,24 @@ fn calc_page(ui: &mut egui::Ui, o: egui::Pos2, opts: &mut Options, db: &Database
     if let Ok(x) = n.trim().parse::<u16>() {
         opts.spec.storage.repetitions = x.clamp(1, 32000);
     }
-    // ponytail: not in the field definition BaseCraft writes; checked, inert.
-    let mut skip = true;
+    // W5 `0020` (SCH-03 §2.4), written when the formula references a field.
     let s = l(
         "Pas de calcul si toutes les rubriques de la formule sont vides",
         "Do not evaluate if all referenced fields are empty",
     );
-    wpf::check(ui, o, 196.0, 432.0, s, &mut skip, true);
+    wpf::check(ui, o, 196.0, 432.0, s, skip_empty, true);
     if opts.define != Some(3) {
         return;
     }
     let mut close = false;
+    // 🔸 The storage dialog's layout was not captured (SCH-03 §2.7): W4
+    // `0002` / `0001` / `8000` `2000` / `4000` as plain controls.
     egui::Modal::new(egui::Id::NULL.with("md_define")).show(ui.ctx(), |ui| {
+        let st = &mut opts.spec.storage;
+        ui.checkbox(
+            &mut st.global,
+            l("Utiliser le stockage global", "Use global storage"),
+        );
         let mut unstored = !*stored;
         ui.checkbox(
             &mut unstored,
@@ -3966,10 +4039,25 @@ fn calc_page(ui: &mut egui::Ui, o: egui::Pos2, opts: &mut Options, db: &Database
             ),
         );
         *stored = !unstored;
-        ui.checkbox(
-            &mut opts.spec.storage.global,
-            l("Utiliser le stockage global", "Use global storage"),
-        );
+        ui.add_enabled_ui(*stored && !st.global, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(l("Indexation :", "Indexing:"));
+                for (kind, label) in [
+                    (Indexing::None, l("Aucun", "None")),
+                    (Indexing::Minimal, "Minimal"),
+                    (Indexing::All, l("Toutes", "All")),
+                ] {
+                    ui.radio_value(&mut st.indexing, kind, label);
+                }
+            });
+            ui.checkbox(
+                &mut st.auto_index,
+                l(
+                    "Indexation automatique si nécessaire",
+                    "Automatically create indexes as needed",
+                ),
+            );
+        });
         close = ui.button("OK").clicked();
     });
     if close {
@@ -4009,14 +4097,17 @@ fn insert_at_cursor(ctx: &egui::Context, id: egui::Id, text: &mut String, ins: &
 /// formula, operators, functions; y 37 to 395 from `o`), shared by
 /// calculation fields and the auto-enter and validation calculations.
 /// Fields, operators and functions go in at the formula's cursor.
+/// `choice`: a calculation field's context (SCH-03 §2.7), `None` where it
+/// cannot be chosen. True when « Gérer les liens… » is picked.
 fn calc_panes(
     ui: &mut egui::Ui,
     o: egui::Pos2,
     formula: &mut String,
     (to, search, find): (&mut u32, &mut String, &mut String),
+    choice: Option<&mut Option<u32>>,
     db: &Database,
     table: u32,
-) {
+) -> bool {
     use egui::{Color32, Sense, Stroke, vec2};
     use wpf::{INK, at};
     let line = chrome::rgb(0xC0C0C0);
@@ -4026,21 +4117,44 @@ fn calc_panes(
             .find(|x| x.id == id)
             .map_or(String::new(), |x| x.name.clone())
     };
-    let context = db
+    let first = db
         .occurrences
         .iter()
         .find(|x| x.base_table == table)
         .map_or(0, |x| x.id);
+    let mut links = false;
     let mut ins: Option<String> = None;
     let s = l(
         "Evaluer ce calcul à partir du contexte :",
         "Evaluate this calculation from the context of:",
     );
     wpf::text(ui, o, 9.0, 41.0, s, INK);
-    // ponytail: the context is the table's first occurrence, greyed.
-    let none: [(u8, &str, bool); 0] = [];
+    // The occurrences of the field's table, by name (SCH-03 §2.7, O40);
+    // 🔸 the default is the table's first occurrence. Greyed for the
+    // auto-enter and validation calculations.
+    let context = choice.as_deref().copied().flatten().unwrap_or(first);
+    let mut mine: Vec<(u32, String)> = db
+        .occurrences
+        .iter()
+        .filter(|x| x.base_table == table)
+        .map(|x| (x.id, x.name.clone()))
+        .collect();
+    mine.sort_by_key(|x| x.1.to_lowercase());
+    let items: Vec<_> = mine
+        .iter()
+        .map(|(id, n)| (*id, n.as_str(), *id == context))
+        .collect();
     let r = at(o, [254.0, 38.0, 198.0, 22.0]);
-    wpf::combo_look(ui, r, "calc_context", &occ(context), false, &none, true);
+    let open = choice.is_some();
+    if let Some(id) = wpf::combo_look(ui, r, "calc_context", &occ(context), open, &items, true)
+        && let Some(c) = choice
+    {
+        // The field list follows the context it showed.
+        if *to == context {
+            *to = id;
+        }
+        *c = (id != first).then_some(id);
+    }
     // The functions pane's toggle (shown, not hidden: 🔸 always open).
     let r = at(o, [859.0, 37.0, 26.0, 26.0]);
     let s = l(
@@ -4057,27 +4171,55 @@ fn calc_panes(
     for y in [65.0, 395.0] {
         chrome::line(ui, at(o, [1.0, y, 890.0, 1.0]), line);
     }
-    // Fields: the occurrence, a search box, the fields with their type.
+    // Fields: the table menu (the context, Tables liées, Tables non
+    // liées, Gérer les liens…; `None`: a heading), a search box, the
+    // fields with their type.
+    let current = lf(
+        format!("Table active (“{}”)", occ(context)),
+        format!("Current Table (“{}”)", occ(context)),
+    );
     let cur = if *to == context {
-        lf(
-            format!("Table active (“{}”)", occ(context)),
-            format!("Current Table (“{}”)", occ(context)),
-        )
+        current.clone()
     } else {
         occ(*to)
     };
-    let names: Vec<(u32, String)> = db
+    let mut others: Vec<(u32, String)> = db
         .occurrences
         .iter()
+        .filter(|x| x.id != context)
         .map(|x| (x.id, x.name.clone()))
         .collect();
-    let items: Vec<_> = names
+    others.sort_by_key(|x| x.1.to_lowercase());
+    let (rel, unrel): (Vec<_>, Vec<_>) = others
+        .into_iter()
+        .partition(|x| db.is_related(context, x.0));
+    let mut menu = vec![(Some(context), current, *to == context)];
+    for (head, list) in [
+        (l("Tables liées", "Related Tables"), &rel),
+        (l("Tables non liées", "Unrelated Tables"), &unrel),
+    ] {
+        menu.push((None, head.to_string(), false));
+        if list.is_empty() {
+            menu.push((None, l("<Aucune>", "<None>").to_string(), false));
+        }
+        for (id, n) in list {
+            menu.push((Some(*id), n.clone(), id == to));
+        }
+    }
+    menu.push((
+        Some(u32::MAX),
+        l("Gérer les liens…", "Manage Relationships…").into(),
+        false,
+    ));
+    let items: Vec<_> = menu
         .iter()
-        .map(|(id, n)| (*id, n.as_str(), id == to))
+        .map(|(v, n, on)| (*v, n.as_str(), *on))
         .collect();
     let r = at(o, [8.0, 72.0, 203.0, 21.0]);
-    if let Some(id) = wpf::combo_look(ui, r, "calc_to", &cur, true, &items, true) {
-        *to = id;
+    match wpf::combo_look(ui, r, "calc_to", &cur, true, &items, true) {
+        Some(Some(u32::MAX)) => links = true,
+        Some(Some(id)) => *to = id,
+        _ => {}
     }
     let s = l("Rechercher rub.", "Search fields");
     search_box(
@@ -4154,7 +4296,18 @@ fn calc_panes(
     ui.ctx()
         .accesskit_node_builder(edit.id, |n| n.set_label(s.to_owned()));
     crate::fonts::note(ui.ctx(), edit.id, "Consolas", 13.0);
-    if edit.has_focus()
+    // A syntax error's faulty part, selected once its alert is closed.
+    if let Some((a, b)) =
+        ui.data_mut(|d| d.remove_temp::<(usize, usize)>(egui::Id::NULL.with(CALC_SELECT)))
+    {
+        use egui::text::{CCursor, CCursorRange};
+        let mut st = egui::TextEdit::load_state(ui.ctx(), edit.id).unwrap_or_default();
+        let r = CCursorRange::two(CCursor::new(a), CCursor::new(b));
+        st.cursor.set_char_range(Some(r));
+        st.store(ui.ctx(), edit.id);
+        ui.data_mut(|d| d.insert_temp(edit.id.with("sel"), (r, formula.clone())));
+        ui.memory_mut(|m| m.request_focus(edit.id));
+    } else if edit.has_focus()
         && let Some(r) =
             egui::TextEdit::load_state(ui.ctx(), edit.id).and_then(|s| s.cursor.char_range())
     {
@@ -4300,7 +4453,11 @@ fn calc_panes(
     if let Some(t) = ins {
         insert_at_cursor(ui.ctx(), edit.id, formula, &t);
     }
+    links
 }
+
+/// Where the calculation dialog finds the part of the formula to select.
+const CALC_SELECT: &str = "md_calc_select";
 
 /// Entrée automatique at VIS-04's rectangles (capture pixels from `o`);
 /// Définir... opens the calculation or the lookup over it.
@@ -4769,7 +4926,7 @@ fn specify_calc(
         // (A 33 px title bar over this one, as calc_page.)
         let o = ui.max_rect().min - egui::vec2(1.0, 33.0);
         let p = (&mut opts.to, &mut opts.search, &mut opts.find);
-        calc_panes(ui, o, &mut opts.draft, p, db, table);
+        calc_panes(ui, o, &mut opts.draft, p, None, db, table);
         let b = |x: f32| {
             egui::Rect::from_min_size(
                 ui.max_rect().min + egui::vec2(x, 393.0),
@@ -4959,6 +5116,8 @@ impl App {
             db,
             base,
             log: Vec::new(),
+            parked: None,
+            calc_err: None,
         };
         dlg.select_table(first);
         dlg.occ_name = dlg.occurrence_name();
@@ -6196,6 +6355,8 @@ mod tests {
             o.spec.field_type = FieldType::Calculated {
                 formula: "Amount * 2".into(),
                 stored: true,
+                context: None,
+                skip_empty: true,
             };
             o.spec.data_type = DataType::Number;
         }
@@ -6248,6 +6409,154 @@ mod tests {
         assert_eq!(d.db.value(tid, r, id).to_text(), "1");
         assert_eq!(d.db.value(tid, r, double).to_text(), "42");
         assert_eq!(d.db.value(tid, r, key).to_text().len(), 36, "UUID key");
+    }
+
+    /// Opens the combo box showing `value`.
+    fn open_combo(h: &mut Harness<'_, App>, value: &str) {
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|n| n.accesskit_node().value().as_deref() == Some(value))
+            .unwrap()
+            .click();
+        h.run_steps(4);
+    }
+
+    /// The calculation field of `h`'s open options dialog.
+    fn calc_of<'a>(h: &'a mut Harness<'_, App>) -> (&'a mut String, &'a mut Option<u32>) {
+        match &mut dlg(h).options.as_mut().unwrap().spec.field_type {
+            FieldType::Calculated {
+                formula, context, ..
+            } => (formula, context),
+            _ => panic!("not a calculation"),
+        }
+    }
+
+    /// SCH-03 v1.3 O39–O43: the occurrences `fnd`, `C`, `D`, `H` of one
+    /// table; the context menu by name, `D` chosen and stored; the syntax
+    /// errors' messages and selections; no suggestion list.
+    #[test]
+    fn sch03_calculation_dialog() {
+        let mut h = harness();
+        let t = dlg(&mut h).table;
+        let first = dlg(&mut h).context(t);
+        dlg(&mut h).edit(move |ed| ed.rename_occurrence(first, "fnd"));
+        for n in ["C", "D", "H"] {
+            dlg(&mut h).edit(move |ed| ed.add_occurrence(t, n)).unwrap();
+        }
+        let d = dlg(&mut h)
+            .db
+            .occurrences
+            .iter()
+            .find(|o| o.name == "D")
+            .unwrap()
+            .id;
+        h.run_steps(2);
+        create(&mut h, "cx3", Ty::Calc);
+        assert!(shown(&h, l("Calcul “cx3”", "Specify Calculation “cx3”")));
+        // O40: the context menu lists C, D, fnd, H; fnd by default.
+        assert_eq!(*calc_of(&mut h).1, None);
+        open_combo(&mut h, "fnd");
+        let names = ["C", "D", "fnd", "H"];
+        let listed: Vec<String> = h
+            .query_all(egui_kittest::kittest::by())
+            .filter_map(|n| n.accesskit_node().label())
+            .filter(|n| names.contains(&n.as_str()))
+            .collect();
+        assert_eq!(listed, names);
+        // O39: `1`, context D, result Number: `05` key `04` = 03 D00003.
+        h.get_all_by_label("D").last().unwrap().click();
+        h.run_steps(4);
+        assert_eq!(*calc_of(&mut h).1, Some(d));
+        assert!(shown(&h, l("Table active (“D”)", "Current Table (“D”)")));
+        // The field list's table menu: the context, then its headings.
+        open_combo(&mut h, l("Table active (“D”)", "Current Table (“D”)"));
+        for s in [
+            l("Tables liées", "Related Tables"),
+            l("Tables non liées", "Unrelated Tables"),
+            l("<Aucune>", "<None>"),
+            l("Gérer les liens…", "Manage Relationships…"),
+        ] {
+            assert!(h.query_by_label(s).is_some(), "{s}");
+        }
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+        // O41: Gauche is no function; the check stops there (zz unread).
+        *calc_of(&mut h).0 = "Gauche ( \"abc\" ; 2 ) & Abs ( zz )".into();
+        h.run_steps(1);
+        click(&mut h, "OK");
+        assert_eq!(
+            alert(&mut h).as_deref(),
+            Some("Cette fonction n'existe pas.")
+        );
+        click(&mut h, "OK");
+        assert!(alert(&mut h).is_none());
+        // Gauche selected: an operator replaces it.
+        h.get_by_label("+").click();
+        h.run_steps(4);
+        assert_eq!(calc_of(&mut h).0, "+ ( \"abc\" ; 2 ) & Abs ( zz )");
+        // O42: `1 2`: an operator expected, `2` selected.
+        *calc_of(&mut h).0 = "1 2".into();
+        h.run_steps(1);
+        click(&mut h, "OK");
+        assert_eq!(
+            alert(&mut h).as_deref(),
+            Some("Entrez ici un opérateur (+, -, *, …).")
+        );
+        click(&mut h, "OK");
+        h.get_by_label("+").click();
+        h.run_steps(4);
+        assert_eq!(calc_of(&mut h).0, "1 +");
+        // O43: `Gau` typed: no suggestion list.
+        *calc_of(&mut h).0 = String::new();
+        h.run_steps(1);
+        h.get_by_label(l("Formule", "Formula")).click();
+        h.run_steps(2);
+        for c in ["G", "a", "u"] {
+            h.get_by_label(l("Formule", "Formula")).type_text(c);
+            h.run_steps(2);
+        }
+        assert_eq!(calc_of(&mut h).0, "Gau");
+        let suggested = h
+            .query_all(egui_kittest::kittest::by().label_contains("Gau"))
+            .count();
+        assert_eq!(suggested, 0);
+        // O39 again: `1` from D, Number, stored.
+        *calc_of(&mut h).0 = "1".into();
+        dlg(&mut h).options.as_mut().unwrap().spec.data_type = DataType::Number;
+        h.run_steps(1);
+        click(&mut h, "OK");
+        assert!(alert(&mut h).is_none(), "{:?}", alert(&mut h));
+        let cx3 = dlg(&mut h).field_by("cx3");
+        let f = dlg(&mut h).field(cx3).unwrap().clone();
+        assert_eq!(f.context, d);
+        assert_eq!(fmp12::graph::to_ref(&[3, 0xD0, 0, 3]), Some(d));
+        let w = |i: usize| u16::from_be_bytes([f.def.options[2 * i], f.def.options[2 * i + 1]]);
+        assert_eq!(w(0), 0x0202, "calculation, Number");
+        assert_eq!(w(4) & 0x0002, 0, "stored");
+        assert_eq!(w(5), 0, "no field referenced: no 0020");
+        // Read back: the dialog shows D again.
+        click(&mut h, l("Options...", "Options…"));
+        assert_eq!(*calc_of(&mut h).1, Some(d));
+        assert!(shown(&h, l("Table active (“D”)", "Current Table (“D”)")));
+    }
+
+    /// The field types' shortcuts (SCH-03 §2.7): Ctrl+T/N/D/I/M/R/L/S.
+    #[test]
+    fn sch03_type_shortcuts() {
+        let mut h = harness();
+        for (k, ty) in [
+            (egui::Key::N, Ty::Number),
+            (egui::Key::T, Ty::Text),
+            (egui::Key::D, Ty::Date),
+            (egui::Key::I, Ty::Time),
+            (egui::Key::M, Ty::Timestamp),
+            (egui::Key::R, Ty::Container),
+            (egui::Key::L, Ty::Calc),
+            (egui::Key::S, Ty::Summary),
+        ] {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, k);
+            h.run_steps(1);
+            assert_eq!(dlg(&mut h).ty, ty);
+        }
     }
 
     /// Auto-enter and validation Specify... open Specify Calculation's

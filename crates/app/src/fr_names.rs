@@ -613,7 +613,18 @@ pub fn display(src: &str) -> String {
 /// French function names in `src` back to English, for the compiler
 /// (English names pass unchanged).
 pub fn english(src: &str) -> String {
-    rename(src, false)
+    rename_map(src, false).0
+}
+
+/// [`english`] and, for each character of the result, the character of
+/// `src` it comes from (a renamed word's all from its first), to bring a
+/// compiler's position back to the formula typed (SCH-03 §2.7).
+pub fn english_map(src: &str) -> (String, Vec<usize>) {
+    rename_map(src, false)
+}
+
+fn rename(src: &str, fr: bool) -> String {
+    rename_map(src, fr).0
 }
 
 /// The function list of *Spécifier le calcul* in the French UI: the 230
@@ -691,9 +702,10 @@ fn get_param(name: &str, fr: bool) -> Option<&'static str> {
     })
 }
 
-fn rename(src: &str, fr: bool) -> String {
+fn rename_map(src: &str, fr: bool) -> (String, Vec<usize>) {
     let c: Vec<char> = src.chars().collect();
     let mut out = String::with_capacity(src.len());
+    let mut map = Vec::with_capacity(c.len());
     let word = |ch: char| ch.is_alphanumeric() || ch == '_';
     let mut i = 0;
     // Just after `Get (`: its parameter is renamed.
@@ -724,6 +736,7 @@ fn rename(src: &str, fr: bool) -> String {
         if let Some(end) = end {
             let end = end.min(c.len());
             out.extend(&c[i..end]);
+            map.extend(i..end);
             i = end;
             continue;
         }
@@ -739,6 +752,7 @@ fn rename(src: &str, fr: bool) -> String {
                 _ => {}
             }
             out.push(ch);
+            map.push(i);
             i += 1;
             continue;
         }
@@ -767,9 +781,11 @@ fn rename(src: &str, fr: bool) -> String {
         opening = if call { keyword_call(&w) } else { None };
         let lw = w.to_lowercase();
         get_open = call && (lw == "get" || lw == "obtenir");
-        out.push_str(to.unwrap_or(&w));
+        let to = to.unwrap_or(&w);
+        out.push_str(to);
+        map.extend(std::iter::repeat_n(start, to.chars().count()));
     }
-    out
+    (out, map)
 }
 
 #[cfg(test)]

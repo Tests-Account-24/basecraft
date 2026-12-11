@@ -91,10 +91,18 @@ type Res<T> = Result<T, EditError>;
 #[derive(Debug, Clone, PartialEq)]
 pub enum FieldType {
     Normal,
-    /// Calculated field: formula, evaluated from the table's occurrence.
+    /// Calculated field (SCH-03 §2.7).
     Calculated {
         formula: String,
         stored: bool,
+        /// « Evaluer ce calcul à partir du contexte » : an occurrence of
+        /// the field's table, formula node `05` key `04`; `None` for the
+        /// table's first occurrence.
+        context: Option<u32>,
+        /// « Pas de calcul si toutes les rubriques de la formule sont
+        /// vides » (checked by default): W5 `0020` when the formula
+        /// references a field (§2.4).
+        skip_empty: bool,
     },
     /// Summary field over another field of the same table.
     Summary {
@@ -234,6 +242,9 @@ impl FieldSpec {
             field_type: FieldType::Calculated {
                 formula: formula.to_string(),
                 stored: true,
+                context: None,
+                // (The dialog checks it; this API keeps BaseCraft's 0000.)
+                skip_empty: false,
             },
             ..FieldSpec::new(name, result)
         }
@@ -2457,10 +2468,22 @@ impl Editor {
             calc::decompile(&k5, calc::context(&k4).unwrap_or(0), &names).ok()
         };
         let field_type = match x.kind() {
-            FieldKind::Calculated => FieldType::Calculated {
-                formula: calc_at(5).unwrap_or_default(),
-                stored: x.stored(),
-            },
+            FieldKind::Calculated => {
+                let formula = calc_at(5).unwrap_or_default();
+                let mut p = node.clone();
+                p.push(path_elem(5));
+                let first = self.context(t).ok();
+                let to = self.get(&p, 4).and_then(|k4| calc::context(&k4)).or(first);
+                // W5 `0020` only exists on a formula that references a field.
+                let no_refs = calc::compile(&formula, to.unwrap_or(0), &names)
+                    .is_ok_and(|c| c.fields.is_empty());
+                FieldType::Calculated {
+                    formula,
+                    stored: x.stored(),
+                    context: to.filter(|c| Some(*c) != first),
+                    skip_empty: x.auto_always_evaluate() || no_refs,
+                }
+            }
             FieldKind::Summary => {
                 let s = x
                     .summary()
@@ -2534,8 +2557,26 @@ impl Editor {
         self.check_field_refs(t, spec)?;
         // Compile first: nothing is written when a calculation is wrong.
         let names = self.names();
+        // SCH-03 §2.7: a calculation field's own context, an occurrence of its table.
+        let fctx = match spec.field_type {
+            FieldType::Calculated {
+                context: Some(c), ..
+            } => {
+                if !names
+                    .occurrences
+                    .iter()
+                    .any(|o| o.id == c && o.base_table == t)
+                {
+                    return Err(EditError::Invalid(format!(
+                        "occurrence {c} is not one of table {t}"
+                    )));
+                }
+                c
+            }
+            _ => ctx,
+        };
         let main = match &spec.field_type {
-            FieldType::Calculated { formula, .. } => Some(calc::compile(formula, ctx, &names)?),
+            FieldType::Calculated { formula, .. } => Some(calc::compile(formula, fctx, &names)?),
             FieldType::Normal => match &spec.auto_enter.calculation {
                 Some(c) => Some(calc::compile(c, ctx, &names)?),
                 None => None,
@@ -2606,6 +2647,15 @@ impl Editor {
             let o = fmstore::fields::calc_options(&fc, kind, d.options(), &refs);
             options = d.with_options(o).0.to_vec();
         }
+        // SCH-03 §2.4: W5 `0020`, « Pas de calcul si toutes les rubriques
+        // de la formule sont vides », only on a formula that references a field.
+        if let (FieldType::Calculated { skip_empty, .. }, Some(c)) = (&spec.field_type, &main) {
+            if *skip_empty && !c.fields.is_empty() {
+                options[11] |= 0x20;
+            } else {
+                options[11] &= !0x20;
+            }
+        }
         if records && options[8] & 0xA8 != 0 {
             // An index FileMaker would read as empty: let it build one on demand.
             options[8] &= !0xA8;
@@ -2663,7 +2713,7 @@ impl Editor {
             if let Some(c) = c {
                 let mut p = node.clone();
                 p.push(path_elem(k));
-                self.set(p.clone(), 4, to_ref(ctx));
+                self.set(p.clone(), 4, to_ref(if k == 5 { fctx } else { ctx }));
                 self.set_long(p.clone(), 5, c.tokens.clone());
                 self.set_long(p, 6, c.compiled.clone());
             }
@@ -2708,8 +2758,17 @@ impl Editor {
         // A stored calculation that uses no field of its table (a constant,
         // custom functions, Get) keeps FF00 = FF01 = 00, as FileMaker Pro 26
         // writes; without them it never computes the value.
-        let calc_lists = matches!(spec.field_type, FieldType::Calculated { stored: true, .. })
-            && deps.is_empty();
+        // (SCH-03 v1.2 §2.3: stored or not.)
+        let calc_lists = matches!(spec.field_type, FieldType::Calculated { .. }) && deps.is_empty();
+        // Option unchecked, fields referenced: FF00 = FF01 = 01 (O37).
+        let always = !deps.is_empty()
+            && matches!(
+                spec.field_type,
+                FieldType::Calculated {
+                    skip_empty: false,
+                    ..
+                }
+            );
         if let FieldType::Summary { field, op, by, .. } = spec.field_type {
             match by {
                 Some(b) if op == SummaryOp::Average => {
@@ -2793,6 +2852,10 @@ impl Editor {
             let p = sp(&[t, 3, 1, 14, 32880, f]);
             self.remove_kv(&p, 32640);
             self.remove_kv(&p, 32641);
+            if always {
+                self.entries.push(kv(p.clone(), 32640, vec![1]));
+                self.entries.push(kv(p.clone(), 32641, vec![1]));
+            }
             if !self
                 .entries
                 .iter()

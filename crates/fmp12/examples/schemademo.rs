@@ -68,6 +68,8 @@ fn main() {
     double.field_type = fmp12::schema_edit::FieldType::Calculated {
         formula: "Id * 2".into(),
         stored: false,
+        context: None,
+        skip_empty: true,
     };
     ed.add_field(t, &double).unwrap();
     let id_f = ed.field_id(t, "Id").unwrap();
