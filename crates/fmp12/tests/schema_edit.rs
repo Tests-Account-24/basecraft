@@ -943,3 +943,40 @@ fn unmodelled_field_use_survives_relationship_edits() {
     ed.delete_relationship(r).unwrap();
     assert_eq!(field_uses(&reopen(ed.finish().unwrap())), before);
 }
+
+/// A field edit, and the deletion of another field, keep the §2.8 key 0
+/// and the relationship marks: a definition change leaves `0E` alone, and
+/// a deletion removes only that field's `0E/T/F` and `0E/T/00/F/…`.
+#[test]
+fn field_edits_keep_other_field_uses() {
+    use fmp12::schema_edit::RelationshipSpec;
+    let (q3a, [k, c, d, t2]) = graph_q3a();
+    let fnd_t = fmp12::schema::tables(&q3a).unwrap()[0].id;
+    let fnd = fmp12::graph::table_occurrences(&q3a).unwrap()[0].id;
+    let mut ed = Editor::open(&q3a).unwrap();
+    ed.set_occurrence_table(c, t2, "T2 2").unwrap();
+    let q3b = reopen(ed.finish().unwrap());
+    let base = field_uses(&q3b);
+    assert!(base.iter().any(|(_, v)| v == &[3, 0x20, 2, 1, k as u8]));
+    assert!(base.iter().any(|(key, _)| key.full.len() == 9));
+
+    // Edit the match field itself.
+    let mut ed = Editor::open(&q3b).unwrap();
+    let mut s = ed.field_spec(fnd_t, k).unwrap();
+    s.comment = "edited".into();
+    ed.set_field(fnd_t, k, &s).unwrap();
+    assert_eq!(field_uses(&reopen(ed.finish().unwrap())), base);
+
+    // Another field, used by its own relationship, then deleted.
+    let mut ed = Editor::open(&q3b).unwrap();
+    let z = ed
+        .add_field(fnd_t, &FieldSpec::new("z", DataType::Text))
+        .unwrap();
+    ed.add_relationship(&RelationshipSpec::equal(fnd, z, d, z))
+        .unwrap();
+    let s1 = reopen(ed.finish().unwrap());
+    assert!(field_uses(&s1).len() > base.len());
+    let mut ed = Editor::open(&s1).unwrap();
+    ed.delete_field(fnd_t, z).unwrap();
+    assert_eq!(field_uses(&reopen(ed.finish().unwrap())), base);
+}

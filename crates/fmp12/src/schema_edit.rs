@@ -2582,7 +2582,18 @@ impl Editor {
                     && entry_kv(e).is_some_and(|(k, _)| k == f))
             });
         }
-        self.remove_tree(&sp(&[3, 17, 1, 14, t]));
+        // Its field-use nodes only: `0E/T/F` and the marks `0E/T/00/F/…`
+        // (SCH-04 §2.2); the other fields' uses stay.
+        self.remove_tree(&sp(&[3, 17, 1, 14, t, f]));
+        let marks = sp(&[3, 17, 1, 14, t, 0]);
+        self.remove_tree(&[marks.clone(), vec![path_elem(f)]].concat());
+        if !self
+            .entries
+            .iter()
+            .any(|e| e.path.starts_with(&marks) && (e.path.len() > marks.len() || e.item != [0x80]))
+        {
+            self.remove_tree(&marks);
+        }
         Ok(())
     }
 
@@ -2968,8 +2979,9 @@ impl Editor {
                 self.entries.push(kv(ip, 17, vec![0; 16]));
             }
         }
-        // The graph's dependency cache of the table: FileMaker rebuilds it.
-        self.remove_tree(&sp(&[3, 17, 1, 14, t]));
+        // The field-use nodes `[3].[17].[1].[14]` are left as they are: a
+        // definition change only touches the definition and `0E/FFF0`
+        // (SCH-02 §2.9), not the uses (SCH-04 §2.2, §2.8).
         // SCH-03: the option words, the side keys `0C` / `0D` / `21` / `22`,
         // the `FF00` / `FF01` / `FF02` lists and the entry's metadata.
         let normal = spec.field_type == FieldType::Normal;
