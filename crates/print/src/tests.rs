@@ -1121,6 +1121,47 @@ fn first_page_number_keeps_pages() {
     assert_eq!(n, 2);
 }
 
+/// PRN-02 v1.5 §2.1b (F26, F29): numbering from 9 with pages 2 to 3:
+/// only those two pages, which keep their numbers in the whole output
+/// (10, 11); a range past the last page is refused.
+#[test]
+fn page_range_keeps_numbers() {
+    let names: Vec<String> = (0..100).map(|i| format!("N{i:03}")).collect();
+    let rows: Vec<(&str, &str, &str)> = names.iter().map(|n| (n.as_str(), "", "")).collect();
+    let mut db = db(&rows);
+    db.layouts[0].objects[7].text = Some("P{{1015}}".into());
+    let found: Vec<usize> = (0..100).collect();
+    let paper = Paper::letter();
+    let (whole, n) = pdf(&db, &Charts::new(), 1, &found, &[], &paper, None).unwrap();
+    assert!(n > 3, "{n} pages");
+    let whole = page_views(&whole);
+    let o = PrintOptions {
+        first_page: 9,
+        pages: Some((2, 3)),
+        ..Default::default()
+    };
+    let (bytes, m) = pdf_from(&db, &Charts::new(), 1, &found, &[], &paper, None, &o).unwrap();
+    let pages = page_views(&bytes);
+    assert_eq!((m, pages.len()), (2, 2));
+    assert!(
+        pages[0].contains("(P10) Tj") && pages[1].contains("(P11) Tj"),
+        "{pages:?}"
+    );
+    // The records of pages 2 and 3.
+    let first = |p: &str| {
+        p.split(") Tj")
+            .find(|x| x.contains("(N"))
+            .map(str::to_string)
+    };
+    assert_eq!(first(&pages[0]), first(&whole[1]));
+    assert_eq!(first(&pages[1]), first(&whole[2]));
+    let past = PrintOptions {
+        pages: Some((n + 1, n + 2)),
+        ..Default::default()
+    };
+    assert!(pdf_from(&db, &Charts::new(), 1, &found, &[], &paper, None, &past).is_err());
+}
+
 /// PRN-02 v1.2 §2.1a, F20: one blank record on one page, every field
 /// empty; *formatées* draws the fields as on the layout (no box here),
 /// *avec des cases* a white box with a thin dark border, *soulignées*

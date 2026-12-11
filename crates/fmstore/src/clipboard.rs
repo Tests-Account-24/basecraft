@@ -45,6 +45,9 @@
 //! - Arrange All Windows and Scroll Window carry SCR-16 v1.3 §2.5's
 //!   `<WindowArrangement value=>` / `<ScrollOperation value=>`, both
 //!   ways; on paste it sets the param over `Options`';
+//! - Save Records as PDF and Print carry PRN-02 v1.5 §2.1b's `<Restore>`,
+//!   `<UniversalPathList>` and `<PDFOptions><Document><Pages>` (parts),
+//!   and `<PrintSettings>` (value `88`; `<PlatformData>` only as read);
 //! - Import Records with an ODBC source (IO-05 v1.1) is the exception:
 //!   its whole §2.6 tree, both ways ([`crate::odbcimport::OdbcStep`]);
 //!   pasted, the table and target fields are found by name (a missing
@@ -565,12 +568,12 @@ impl Src<'_> {
                 if let Some((tag, v)) = window_option(s.code, s.param) {
                     w.empty(tag, at!["value" => v]);
                 }
-                // PRN-02 v1.4 §2.1a: the source and appearance.
-                if s.code == scripts::SAVE_RECORDS_AS_PDF {
-                    let (src, look) = scripts::pdf_source(s.param);
-                    let mut a = vec![("source", src.to_string())];
-                    a.extend(look.map(|l| ("appearance", l.to_string())));
-                    w.empty("PDFOptions", &a);
+                let pdf = s.code == scripts::SAVE_RECORDS_AS_PDF;
+                if pdf {
+                    self.pdf_options(w, s);
+                }
+                if s.code == scripts::PRINT {
+                    print_settings(w, s);
                 }
                 if dialog {
                     self.custom_dialog(w, s);
@@ -582,12 +585,61 @@ impl Src<'_> {
                     }
                     match &p.calc {
                         Some(_) if gtrr_window && *n == 0 => {}
+                        // PRN-02 v1.5 §2.1b: in `<Pages>`.
+                        Some(_)
+                            if pdf && (scripts::PDF_NUMBER_FROM..=scripts::PDF_TO).contains(n) => {}
                         Some(c) => w.cdata("Calculation", at!["part" => n], &self.calc(&c.source)),
                         None => {}
                     }
                 }
             },
         );
+    }
+
+    /// PRN-02 v1.4 §2.1a, v1.5 §2.1b: Save Records as PDF's `<Restore>`,
+    /// output path, and `<PDFOptions source appearance>` with `<Pages
+    /// AllPages>`, `<NumberFrom>` and `<PageRange><From><To>`.
+    fn pdf_options(&self, w: &mut W, s: &Step) {
+        w.empty(
+            "Restore",
+            at!["state" => tf(s.param2 == scripts::RESTORE_PARAM)],
+        );
+        let part = |n| s.parts.get(&n);
+        if let Some(paths) = part(0).and_then(|p| p.paths.as_ref()) {
+            let lines: Vec<String> = paths.iter().map(|p| p.display()).collect();
+            w.text("UniversalPathList", &[], &lines.join("\n"));
+        }
+        let (src, look) = scripts::pdf_source(s.param);
+        let mut a = vec![("source", src.to_string())];
+        a.extend(look.map(|l| ("appearance", l.to_string())));
+        let calc = |n| part(n).and_then(|p| p.calc.as_ref());
+        let all = part(scripts::PDF_ALL_PAGES).and_then(|p| p.k03.as_ref());
+        let calcs = [scripts::PDF_NUMBER_FROM, scripts::PDF_FROM, scripts::PDF_TO].map(calc);
+        if all.is_none() && calcs.iter().all(Option::is_none) {
+            w.empty("PDFOptions", &a);
+            return;
+        }
+        let all = all.is_some_and(|v| v.last().is_some_and(|b| *b != 0));
+        let formula = |w: &mut W, tag: &str, c: Option<&Calc>| {
+            if let Some(c) = c {
+                w.el(tag, &[], |w| {
+                    w.cdata("Calculation", &[], &self.calc(&c.source))
+                });
+            }
+        };
+        w.el("PDFOptions", &a, |w| {
+            w.el("Document", &[], |w| {
+                w.el("Pages", at!["AllPages" => tf(all)], |w| {
+                    formula(w, "NumberFrom", calcs[0]);
+                    if calcs[1].is_some() || calcs[2].is_some() {
+                        w.el("PageRange", &[], |w| {
+                            formula(w, "From", calcs[1]);
+                            formula(w, "To", calcs[2]);
+                        });
+                    }
+                });
+            });
+        });
     }
 
     fn script(&self, id: u32) -> Result<&scripts::ScriptEntry, ClipError> {
@@ -826,6 +878,97 @@ fn new_window_styles(w: &mut W, s: &Step, gtrr: bool) {
 /// SCR-16 v1.3 §2.5: Arrange All Windows' `<WindowArrangement>`, Scroll
 /// Window's `<ScrollOperation>`: the element and the value of option
 /// `param` (none for a new step), with the param an unknown value takes.
+/// PRN-02 v1.5 §2.1b: Print's `<Restore>` and, when value `88` has a
+/// `Comm` block, `<PrintSettings>` with its other blocks as
+/// `<PlatformData>` (only those read; none is ever made up).
+fn print_settings(w: &mut W, s: &Step) {
+    w.empty(
+        "Restore",
+        at!["state" => tf(s.param2 == scripts::RESTORE_PARAM)],
+    );
+    let Some(blocks) = s
+        .raw
+        .get(&scripts::PRINT_JOB)
+        .and_then(|v| scripts::print_blocks(v))
+    else {
+        return;
+    };
+    let Some(j) = blocks
+        .iter()
+        .find(|(t, _)| *t == scripts::PrintJob::TAG)
+        .and_then(|(_, b)| scripts::PrintJob::parse(b))
+    else {
+        return;
+    };
+    // ponytail: bytes 9–10 are 🔸 (collated, to file, print type): the
+    // attributes are written as observed with `00 00`.
+    let mut a = vec![
+        ("PageNumberingOffset", j.offset.to_string()),
+        ("PrintToFile", "False".into()),
+        ("AllPages", tf(j.all_pages).into()),
+        ("collated", "False".into()),
+        ("NumCopies", j.copies.to_string()),
+        ("PrintType", "BrowsedRecords".into()),
+    ];
+    if !j.all_pages {
+        a.push(("FromPage", j.from.to_string()));
+        a.push(("ToPage", j.to.to_string()));
+    }
+    w.el("PrintSettings", &a, |w| {
+        for (tag, data) in blocks.iter().filter(|(t, _)| *t != scripts::PrintJob::TAG) {
+            let hex: String = data.iter().map(|b| format!("{b:02X}")).collect();
+            let t = String::from_utf8_lossy(tag).into_owned();
+            w.text("PlatformData", at!["PlatformType" => t], &hex);
+        }
+    });
+}
+
+/// PRN-02 v1.5 §2.1b: `<PrintSettings>` into value `88`: the `Comm`
+/// block (`PageNumberingOffset`, `FromPage`, `ToPage`, `NumCopies`,
+/// `AllPages`; bytes 9–10 `00 00` as observed), then each `<PlatformData>`
+/// given, as given. `false` when there is none.
+fn pasted_print(e: &Element, s: &mut Step) -> bool {
+    let Some(p) = kid(e, "PrintSettings") else {
+        return false;
+    };
+    let all = p.attr("AllPages") != Some("False");
+    let job = scripts::PrintJob {
+        offset: num(p, "PageNumberingOffset").unwrap_or(0),
+        from: if all {
+            1
+        } else {
+            num(p, "FromPage").unwrap_or(1)
+        },
+        to: if all {
+            scripts::ALL_PAGES_TO
+        } else {
+            num(p, "ToPage").unwrap_or(scripts::ALL_PAGES_TO)
+        },
+        copies: num(p, "NumCopies").unwrap_or(1),
+        all_pages: all,
+        rest: [0, 0],
+    };
+    let mut blocks = vec![(scripts::PrintJob::TAG, job.encode())];
+    for d in kids(p, "PlatformData") {
+        let Ok(tag) = <[u8; 4]>::try_from(d.attr("PlatformType").unwrap_or_default().as_bytes())
+        else {
+            continue;
+        };
+        let t = d.text();
+        let hex = t.trim().as_bytes();
+        let data: Option<Vec<u8>> = hex
+            .chunks(2)
+            .map(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok())
+            .collect();
+        if let Some(data) = data.filter(|_| hex.len() % 2 == 0) {
+            blocks.push((tag, data));
+        }
+    }
+    s.raw
+        .insert(scripts::PRINT_JOB, scripts::encode_print_blocks(&blocks));
+    true
+}
+
 fn window_option(code: u16, param: u16) -> Option<(&'static str, &'static str)> {
     let (tag, names, fallback) = window_option_kind(code)?;
     Some((tag, option_name(names, param, fallback)?))
@@ -1374,19 +1517,37 @@ impl Paster<'_> {
             s.param2 = s.param2 & 0xFF00 | if on { 2 } else { 0 };
         }
         // PRN-02 v1.4 §2.1a: `PDFOptions`' source and appearance in bytes
-        // 22–23; 24–25 and the flags as observed (`02 00`, `40 A0` with the
-        // path's calculation) when no `Options` gives them.
-        if code == scripts::SAVE_RECORDS_AS_PDF
-            && let Some(p) = kid(e, "PDFOptions")
-        {
-            let source = p.attr("source").unwrap_or_default();
-            s.param = scripts::pdf_source_param(source, p.attr("appearance"));
+        // 22–23; v1.5 §2.1b: the path, « Toutes les pages » and the three
+        // formulas in parts; with no `Options`, the flags `00A0` (`40A0`
+        // with a formula).
+        if code == scripts::SAVE_RECORDS_AS_PDF {
+            self.pasted_pdf(e, &mut s, &what);
             if opts.is_none() {
-                s.param2 = 0x0200;
-                if has_calc {
-                    s.flags = 0x40A0;
-                }
+                s.param2 = scripts::RESTORE_PARAM;
+                let calc = s.parts.values().any(|p| p.calc.is_some());
+                s.flags = scripts::PDF_FLAGS | if calc { scripts::HAS_CALC } else { 0 };
             }
+        }
+        // v1.5 §2.1b: Print's `<PrintSettings>` as value `88`.
+        if code == scripts::PRINT {
+            let set = pasted_print(e, &mut s);
+            if opts.is_none() {
+                (s.param, s.flags) = if set {
+                    (1, scripts::PRINT_SET_FLAGS)
+                } else {
+                    (0, scripts::NO_DIALOG)
+                };
+            }
+        }
+        // §2.1b: bytes 24–25 `02 00` are « Rétablir ».
+        if matches!(code, scripts::SAVE_RECORDS_AS_PDF | scripts::PRINT)
+            && let Some(r) = kid(e, "Restore")
+        {
+            s.param2 = if is_true(Some(r), "state") {
+                scripts::RESTORE_PARAM
+            } else {
+                0
+            };
         }
         if code == scripts::SHOW_CUSTOM_DIALOG && opts.is_none() && !s.parts.is_empty() {
             s.flags = 0x4005;
@@ -1400,6 +1561,47 @@ impl Paster<'_> {
         Ok(s)
     }
 
+    /// PRN-02 v1.5 §2.1b: step 144's `<UniversalPathList>` (part `0000`
+    /// key `82`) and `<PDFOptions>`: its source and appearance (bytes
+    /// 22–23), `<Document><Pages AllPages>` (part `0001` key `03`) and the
+    /// `<NumberFrom>`, `<PageRange><From>` / `<To>` formulas (parts `0004`
+    /// to `0006`).
+    fn pasted_pdf(&mut self, e: &Element, s: &mut Step, what: &str) {
+        if let Some(l) = kid(e, "UniversalPathList") {
+            let paths: Vec<_> = l
+                .text()
+                .split(['\r', '\n'])
+                .filter(|x| !x.trim().is_empty())
+                .map(crate::occurrences::SourcePath::parse)
+                .collect();
+            if !paths.is_empty() {
+                s.parts.entry(0).or_default().paths = Some(paths);
+            }
+        }
+        let Some(p) = kid(e, "PDFOptions") else {
+            return;
+        };
+        let source = p.attr("source").unwrap_or_default();
+        s.param = scripts::pdf_source_param(source, p.attr("appearance"));
+        let Some(pages) = kid(p, "Document").and_then(|d| kid(d, "Pages")) else {
+            return;
+        };
+        let all = is_true(Some(pages), "AllPages");
+        s.parts.entry(scripts::PDF_ALL_PAGES).or_default().k03 = Some(vec![u8::from(all)]);
+        let range = kid(pages, "PageRange");
+        for (n, el) in [
+            (scripts::PDF_NUMBER_FROM, kid(pages, "NumberFrom")),
+            (scripts::PDF_FROM, range.and_then(|r| kid(r, "From"))),
+            (scripts::PDF_TO, range.and_then(|r| kid(r, "To"))),
+        ] {
+            let Some(text) = el.and_then(|x| kid(x, "Calculation")).map(Element::text) else {
+                continue;
+            };
+            if let Some(c) = self.compile(&text, CalcSite::Step, what) {
+                s.parts.entry(n).or_default().calc = Some(c);
+            }
+        }
+    }
     /// SCR-21 v1.1 §2.3.1: Show Custom Dialog's `<Title>`, `<Message>`,
     /// `<Buttons>`, `<InputFields>` into `s` (a target field not found is
     /// skipped, with its input field).

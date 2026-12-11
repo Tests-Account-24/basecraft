@@ -1524,3 +1524,177 @@ fn prn02_f24_pdf_source_xml() {
         );
     }
 }
+
+/// One step's XML for the vectors below.
+fn step144(body: &str) -> String {
+    format!(
+        r#"<Step enable="True" id="144" name="Sauvegarder en PDF"><NoInteract state="True"/><Restore state="True"/><UniversalPathList>file:p.pdf</UniversalPathList><PDFOptions source="RecordsBeingBrowsed"><PDFSaveType>File</PDFSaveType><Document>{body}</Document></PDFOptions></Step>"#
+    )
+}
+
+/// The text of `<tag><Calculation>` under `e`.
+fn formula(e: &Element, tag: &str) -> Option<String> {
+    find(e, tag)
+        .and_then(|x| find(x, "Calculation"))
+        .map(Element::text)
+}
+
+/// PRN-02 v1.5 §2.1b, F25, F26: Save Records as PDF's page numbering.
+/// The path in part `0000` key `82`, « Toutes les pages » in part `0001`
+/// key `03`, *NumberFrom* / *From* / *To* in parts `0004`–`0006` (none
+/// when absent); record bytes 22–27 `0001 0200 40A0`, `00A0` with no
+/// formula; copied back as pasted.
+#[test]
+fn prn02_f25_f26_pdf_page_numbering() {
+    let fx = fixture();
+    // F25: NumberFrom 7, a formula, absent.
+    for (body, number_from, flags) in [
+        (
+            r#"<Pages AllPages="True"><NumberFrom><Calculation><![CDATA[7]]></Calculation></NumberFrom></Pages>"#,
+            Some("7"),
+            0x40A0,
+        ),
+        (
+            r#"<Pages AllPages="True"><NumberFrom><Calculation><![CDATA[Get ( FoundCount ) + 2]]></Calculation></NumberFrom></Pages>"#,
+            Some("Get ( FoundCount ) + 2"),
+            0x40A0,
+        ),
+        (r#"<Pages AllPages="True"/>"#, None, 0x00A0),
+    ] {
+        let (st, e) = step_round_trip(&fx, &step144(body));
+        let rec = ok(fmstore::scripts::encode_step(&st));
+        let f = u16::to_be_bytes(flags);
+        assert_eq!(rec[22..28], [0, 1, 2, 0, f[0], f[1]], "{body}");
+        assert_eq!(st.parts[&1].k03, Some(vec![1]));
+        assert_eq!(
+            st.parts.get(&4).and_then(|p| p.calc.clone()),
+            number_from.map(calc)
+        );
+        assert!(!st.parts.contains_key(&5) && !st.parts.contains_key(&6));
+        let paths = st.parts[&0].paths.as_ref().map(|l| l[0].display());
+        assert_eq!(paths.as_deref(), Some("file:p.pdf"));
+        assert_eq!(formula(&e, "NumberFrom").as_deref(), number_from, "{body}");
+        let pages = find(&e, "Pages").expect("Pages");
+        assert_eq!(pages.attr("AllPages"), Some("True"));
+        assert!(find(&e, "PageRange").is_none());
+        assert_eq!(
+            find(&e, "Restore").and_then(|r| r.attr("state")),
+            Some("True")
+        );
+        assert_eq!(
+            find(&e, "UniversalPathList").map(Element::text).as_deref(),
+            Some("file:p.pdf")
+        );
+        let mut calcs = vec![];
+        find_all(&e, "Calculation", &mut calcs);
+        assert_eq!(calcs.len(), usize::from(number_from.is_some()));
+    }
+    // F26: AllPages False, NumberFrom 9, pages 2–3; then 4–6 without
+    // NumberFrom.
+    for (nf, from, to) in [(Some("9"), "2", "3"), (None, "4", "6")] {
+        let n = nf.map_or(String::new(), |v| {
+            format!("<NumberFrom><Calculation><![CDATA[{v}]]></Calculation></NumberFrom>")
+        });
+        let body = format!(
+            r#"<Pages AllPages="False">{n}<PageRange><From><Calculation><![CDATA[{from}]]></Calculation></From><To><Calculation><![CDATA[{to}]]></Calculation></To></PageRange></Pages>"#
+        );
+        let (st, e) = step_round_trip(&fx, &step144(&body));
+        let rec = ok(fmstore::scripts::encode_step(&st));
+        assert_eq!(rec[22..28], [0, 1, 2, 0, 0x40, 0xA0]);
+        assert_eq!(st.parts[&1].k03, Some(vec![0]));
+        let c = |n: u16| st.parts.get(&n).and_then(|p| p.calc.clone());
+        assert_eq!(
+            (c(4), c(5), c(6)),
+            (nf.map(calc), Some(calc(from)), Some(calc(to)))
+        );
+        assert_eq!(
+            find(&e, "Pages").and_then(|p| p.attr("AllPages")),
+            Some("False")
+        );
+        assert_eq!(formula(&e, "NumberFrom").as_deref(), nf);
+        assert_eq!(formula(&e, "From").as_deref(), Some(from));
+        assert_eq!(formula(&e, "To").as_deref(), Some(to));
+    }
+    // Restore off: bytes 24–25 `00 00`.
+    let off = step144(r#"<Pages AllPages="True"/>"#)
+        .replace(r#"<Restore state="True"/>"#, r#"<Restore state="False"/>"#);
+    let (st, e) = step_round_trip(&fx, &off);
+    assert_eq!(st.param2, 0);
+    assert_eq!(
+        find(&e, "Restore").and_then(|r| r.attr("state")),
+        Some("False")
+    );
+}
+
+fn print_step(settings: &str) -> String {
+    format!(
+        r#"<Step enable="True" id="43" name="Imprimer"><NoInteract state="True"/><DisableStepCollapsed state="False"/><Restore state="True"/>{settings}</Step>"#
+    )
+}
+
+/// PRN-02 v1.5 §2.1b, F27–F29: Print's options. None: parameter `0000
+/// 0200`, flags `0080`, no part, copied back without `<PrintSettings>`.
+/// Set: parameter `0001 0200`, flags `8080`, value `88` with the `Comm`
+/// block. No printer data is used: only an obvious placeholder block.
+#[test]
+fn prn02_f27_f29_print_settings() {
+    use fmstore::scripts::{PRINT_JOB, print_blocks};
+    let fx = fixture();
+    // F27.
+    let (st, e) = step_round_trip(&fx, &print_step(""));
+    let rec = ok(fmstore::scripts::encode_step(&st));
+    assert_eq!(rec[22..28], [0, 0, 2, 0, 0, 0x80]);
+    assert!(st.parts.is_empty() && st.raw.is_empty());
+    assert!(find(&e, "PrintSettings").is_none());
+    assert_eq!(
+        find(&e, "Restore").and_then(|r| r.attr("state")),
+        Some("True")
+    );
+    // F28, F29.
+    for (attrs, comm) in [
+        (
+            r#"PageNumberingOffset="6" PrintToFile="False" AllPages="True" collated="False" NumCopies="1" PrintType="BrowsedRecords""#,
+            [0, 6, 0, 1, 0x7F, 0xFF, 0, 1, 1, 0, 0],
+        ),
+        (
+            r#"PageNumberingOffset="8" PrintToFile="False" AllPages="False" collated="False" NumCopies="1" PrintType="BrowsedRecords" FromPage="2" ToPage="3""#,
+            [0, 8, 0, 2, 0, 3, 0, 1, 0, 0, 0],
+        ),
+    ] {
+        let (st, e) = step_round_trip(&fx, &print_step(&format!("<PrintSettings {attrs}/>")));
+        let rec = ok(fmstore::scripts::encode_step(&st));
+        assert_eq!(rec[22..28], [0, 1, 2, 0, 0x80, 0x80]);
+        let blocks = print_blocks(&st.raw[&PRINT_JOB]).expect("blocks");
+        assert_eq!(blocks, vec![(*b"Comm", comm.to_vec())]);
+        let p = find(&e, "PrintSettings").expect("PrintSettings");
+        let pasted = parse(&format!("<PrintSettings {attrs}/>")).unwrap();
+        for a in [
+            "PageNumberingOffset",
+            "PrintToFile",
+            "AllPages",
+            "collated",
+            "NumCopies",
+            "PrintType",
+            "FromPage",
+            "ToPage",
+        ] {
+            assert_eq!(p.attr(a), pasted.attr(a), "{a}");
+        }
+        assert!(find(&e, "PlatformData").is_none());
+    }
+    // A placeholder block, over 1000 bytes (cut in pieces), kept as given.
+    let fake = "FAKE-PLACEHOLDER".repeat(80);
+    let hex: String = fake.bytes().map(|b| format!("{b:02X}")).collect();
+    let xml = print_step(&format!(
+        r#"<PrintSettings PageNumberingOffset="0" AllPages="True" NumCopies="2"><PlatformData PlatformType="TEST">{hex}</PlatformData></PrintSettings>"#
+    ));
+    let (st, e) = step_round_trip(&fx, &xml);
+    let blocks = print_blocks(&st.raw[&PRINT_JOB]).expect("blocks");
+    assert_eq!(blocks[1], (*b"TEST", fake.into_bytes()));
+    let d = find(&e, "PlatformData").expect("PlatformData");
+    assert_eq!((d.attr("PlatformType"), d.text()), (Some("TEST"), hex));
+    assert_eq!(
+        find(&e, "PrintSettings").and_then(|p| p.attr("NumCopies")),
+        Some("2")
+    );
+}
