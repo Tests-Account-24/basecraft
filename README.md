@@ -123,7 +123,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | SCH-02 Fields | ✅ v1.0 | ✅ `fmstore`: 65 vectors | 🟡 reading; create, rename, delete, type change between text / number / date / time / timestamp (kind changes, type index key kept in `fmp12`) |
 | REC-01 Record storage | ✅ v1.3 | ✅ `fmstore`: 16 vectors + V09–V31 | 🟡 reading through `fmstore::records` (compared on 71 010 records); record set, counter and `FC` (no cap at 255) in REC-01's form; ids from 16 512 in the 3-byte form (older `C0 xx` ids still read, legacy); record nodes kept in `fmp12` |
 | REC-03a Index structure and keys | ✅ v1.0 | ✅ `fmstore`: 29 vectors | 🟡 text keys |
-| SCH-03 Field options | ✅ v1.1 | ✅ `fmstore`: 237 checks | 🟡 reading; option words, side keys and auto-enter lists written by `set_options` (bits outside SCH-03 and calculations' `FF00` / `FF01` kept in `fmp12`) |
+| SCH-03 Field options | ✅ v1.3 | ✅ `fmstore`: 237 checks; O39–O43 kittests | 🟡 reading; option words, side keys and auto-enter lists written by `set_options` (bits outside SCH-03 kept in `fmp12`); v1.3 *Calcul* dialog: context (`05` key `04`), table menu, *Pas de calcul si…* (W5 `0020`), storage options, syntax errors with the faulty part selected |
 | REC-03b Index upkeep | ✅ v1.0 | ✅ `fmstore`: 15 checks | ✅ record saves |
 | CAL-42a Stored formulas: structure | ✅ v1.0 | ✅ `fmformula` | 🟡 `fmp12::calc` reads every stored formula and checks and writes `05`; `06` and forms outside the spec on the earlier codec |
 | CAL-42b Stored formulas: codes | ✅ v1.0 | ✅ `fmformula`: 230 functions, 138 Get | 🟡 through CAL-42a; codes outside §4 on the earlier codec |

@@ -51,6 +51,8 @@ pub struct Compiled {
 pub struct CompileError {
     /// Character offset in the source.
     pub at: usize,
+    /// Characters of the faulty part from `at` (0: nothing to select).
+    pub len: usize,
     pub message: String,
 }
 
@@ -94,16 +96,20 @@ fn compile_error(src: &str, e: Error) -> CompileError {
     match e {
         Error::Syntax(s) => CompileError {
             at: src.get(..s.span.start).map_or(0, |p| p.chars().count()),
+            len: src.get(s.span.clone()).map_or(0, |p| p.chars().count()),
             message: s
                 .message()
                 .map_or_else(|| format!("syntax error {}", s.code), str::to_string),
         },
+        // CAL-01 §2.5: at entry, an unknown name is a missing table (106).
         Error::Unresolved(n) => CompileError {
             at: src.find(&n).map_or(0, |p| src[..p].chars().count()),
-            message: format!("unknown name {n:?}"),
+            len: src.find(&n).map_or(0, |_| n.chars().count()),
+            message: "La table indiquée est introuvable.".into(),
         },
         e => CompileError {
             at: 0,
+            len: 0,
             message: e.to_string(),
         },
     }
@@ -262,6 +268,7 @@ fn compile_with(
     if src.trim().is_empty() {
         return Err(CompileError {
             at: 0,
+            len: 0,
             message: "empty calculation".into(),
         });
     }
@@ -297,6 +304,7 @@ pub fn compiled(tokens: &[u8]) -> Result<Vec<u8>, CompileError> {
         .and_then(|t| fmformula::encode(&t, Form::Exec))
         .map_err(|e| CompileError {
             at: 0,
+            len: 0,
             message: e.to_string(),
         })
 }

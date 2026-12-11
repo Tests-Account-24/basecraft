@@ -75,7 +75,12 @@ pub fn compile(
     loc: &'static LocaleElements,
     names: &dyn Names,
 ) -> Result<Compiled, Error> {
-    let toks = lex_source(src, loc, names)?;
+    // A name the store cannot write: cal01's entry error comes first when
+    // there is one (the first error stops the check, SCH-03 §2.7).
+    let toks = lex_source(src, loc, names).map_err(|e| {
+        cal01::parse_function(src, &names.parameters(), loc, &Resolve(names))
+            .map_or_else(Error::Syntax, |_| e)
+    })?;
     // A formula that is only comments: `06` = `00` (CAL-42a §2.4 v1.2).
     if !toks.iter().all(Tok::is_trivia) {
         cal01::parse_function(src, &names.parameters(), loc, &Resolve(names))

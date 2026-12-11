@@ -124,7 +124,9 @@ fn added_table_and_fields_read_back() {
         label.field_type,
         FieldType::Calculated {
             formula: "Name & \" (\" & Age & \")\"".into(),
-            stored: true
+            stored: true,
+            context: None,
+            skip_empty: false,
         }
     );
     let age = ed.field_spec(t, ed.field_id(t, "Age").unwrap()).unwrap();
@@ -675,4 +677,73 @@ fn new_occurrence_goes_to_the_front() {
     let nb = tos.iter().find(|x| x.id == b).unwrap();
     assert_eq!((nb.order, nb.collapsed_height, nb.state), (1, 0x50, 0));
     assert_eq!(tos.iter().find(|x| x.id != b).unwrap().order, 2);
+}
+
+/// SCH-03 §2.7: a calculation's context (formula node `05` key `04`) and
+/// « Pas de calcul si toutes les rubriques de la formule sont vides »
+/// (W5 `0020`) round trip; an occurrence of another table is refused.
+#[test]
+fn calculation_context_and_skip_empty_round_trip() {
+    let (mut ed, [c, cto, _, ito]) = shop();
+    let other = ed.add_occurrence(c, "D").unwrap();
+    let mut spec = FieldSpec::calculated("cx3", DataType::Number, "1");
+    // (Read back checked: it means nothing without a field.)
+    if let FieldType::Calculated {
+        context,
+        skip_empty,
+        ..
+    } = &mut spec.field_type
+    {
+        *context = Some(other);
+        *skip_empty = true;
+    }
+    let f = ed.add_field(c, &spec).unwrap();
+    let mut back = ed.field_spec(c, f).unwrap();
+    assert_eq!(back.field_type, spec.field_type);
+    // Back to the default occurrence: no context kept.
+    if let FieldType::Calculated { context, .. } = &mut back.field_type {
+        *context = Some(cto);
+    }
+    ed.set_field(c, f, &back).unwrap();
+    assert!(matches!(
+        ed.field_spec(c, f).unwrap().field_type,
+        FieldType::Calculated { context: None, .. }
+    ));
+    // Invoices' occurrence is not one of Clients'.
+    if let FieldType::Calculated { context, .. } = &mut back.field_type {
+        *context = Some(ito);
+    }
+    assert!(ed.set_field(c, f, &back).is_err());
+    // W5 0020: checked with a field referenced (O36), unchecked (O37),
+    // never on a formula without fields.
+    let mut on = FieldSpec::calculated("on", DataType::Text, "Name & 1");
+    if let FieldType::Calculated { skip_empty, .. } = &mut on.field_type {
+        *skip_empty = true;
+    }
+    ed.add_field(c, &on).unwrap();
+    if let FieldType::Calculated { skip_empty, .. } = &mut on.field_type {
+        *skip_empty = false;
+    }
+    on.name = "off".into();
+    let off = ed.add_field(c, &on).unwrap();
+    assert!(matches!(
+        ed.field_spec(c, off).unwrap().field_type,
+        FieldType::Calculated {
+            skip_empty: false,
+            ..
+        }
+    ));
+    let file = reopen(ed.finish().unwrap());
+    let tables = fmp12::schema::tables(&file).unwrap();
+    let w5 = |name: &str| {
+        let x = tables
+            .iter()
+            .flat_map(|t| t.fields.values())
+            .find(|x| x.name == name)
+            .unwrap();
+        u16::from_be_bytes([x.options[10], x.options[11]])
+    };
+    assert_eq!(w5("on") & 0x0020, 0x0020);
+    assert_eq!(w5("off") & 0x0020, 0);
+    assert_eq!(w5("cx3") & 0x0020, 0);
 }

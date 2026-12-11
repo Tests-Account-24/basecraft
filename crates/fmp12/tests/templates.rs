@@ -433,7 +433,9 @@ fn schema_edits_round_trip() {
             c.field_type,
             FieldType::Calculated {
                 formula: format!("Number & {}::Renamed by BaseCraft", first_to.name),
-                stored: true
+                stored: true,
+                context: None,
+                skip_empty: false,
             }
         );
         assert_eq!(*fid, *first.fields.keys().next().unwrap());
