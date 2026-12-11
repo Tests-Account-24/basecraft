@@ -939,14 +939,22 @@ impl Designer {
             9.0,
             Align2::LEFT_CENTER,
         );
+        // LAY-04 §2.5: a theme with unsaved changes is shown `Name*`.
+        let name = theme.map_or("", |t| t.name.as_str());
+        let star = if self.themes.dirty.contains(&self.layout.theme) {
+            "*"
+        } else {
+            ""
+        };
         text(
             ui,
             at(o, [51.0, 40.0, 165.0, 12.0]),
-            theme.map_or("", |t| t.name.as_str()),
+            &format!("{name}{star}"),
             9.0,
             Align2::LEFT_CENTER,
         );
-        round_menu(ui, at(o, [226.0, 37.0, 16.0, 17.0]), t("Theme menu"));
+        let menu = round_menu(ui, at(o, [226.0, 37.0, 16.0, 17.0]), t("Theme menu"));
+        egui::Popup::menu(&menu).show(|ui| self.theme_menu(ui, name));
         text(
             ui,
             at(o, [11.0, 64.0, 35.0, 12.0]),
@@ -996,6 +1004,11 @@ impl Designer {
             chrome::font(9.0),
             rgb(0x808080),
         );
+        // LAY-04 v1.2 §2.7: any override, and (1, 1) properties beyond 613.
+        let (whole, normal) = (fmp12::theme::SELF, fmp12::theme::NORMAL);
+        let own = (style.local.get(&(whole, normal))).is_some_and(|p| p.keys().any(|&n| n != 613));
+        let local =
+            own || (style.local.iter()).any(|(k, p)| *k != (whole, normal) && !p.is_empty());
         let mut pick = None;
         for (i, (shown, name)) in names.iter().enumerate() {
             let r = at(o, [13.0, 111.0 + 25.0 * i as f32, 232.0, 24.0]);
@@ -1026,8 +1039,23 @@ impl Designer {
                     r.right_center() - egui::vec2(14.0, 0.0),
                     egui::vec2(16.0, 16.0),
                 );
-                p.circle_filled(b.center(), 7.5, rgb(0xFCFCFC));
-                chrome::arrow(p, b.center() + egui::vec2(0.0, 1.0), 7.0, rgb(0x787878));
+                // §2.7: red with local changes; it opens the style menu.
+                let (fill, ink) = if local {
+                    (rgb(0xE81123), Color32::WHITE)
+                } else {
+                    (rgb(0xFCFCFC), rgb(0x787878))
+                };
+                p.circle_filled(b.center(), 7.5, fill);
+                chrome::arrow(p, b.center() + egui::vec2(0.0, 1.0), 7.0, ink);
+                let badge = ui.interact(
+                    b,
+                    ui.scope_id().with("bc_style_badge"),
+                    egui::Sense::click(),
+                );
+                badge.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, t("Style menu"))
+                });
+                egui::Popup::menu(&badge).show(|ui| self.style_menu(ui, ids, local, own));
             }
             if resp.clicked() {
                 pick = Some(name.clone());
@@ -1035,7 +1063,10 @@ impl Designer {
         }
         if let Some(n) = pick {
             let d = self.displays.get(&n).cloned().unwrap_or_else(|| n.clone());
-            self.set_styles(ids, "style", |s| fmp12::theme::with_style_name(s, &n, &d));
+            // LAY-04 v1.2 §2.7: 5.2 and 5.4, the overrides removed.
+            self.set_styles(ids, "style", |s| {
+                fmstore::themes::without_local(&fmp12::theme::with_style_name(s, &n, &d))
+            });
         }
     }
 

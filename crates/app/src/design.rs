@@ -2947,7 +2947,9 @@ impl Designer {
             });
         if let Some(n) = pick {
             let d = self.displays.get(&n).cloned().unwrap_or_else(|| n.clone());
-            self.set_styles(ids, "style", |s| theme::with_style_name(s, &n, &d));
+            self.set_styles(ids, "style", |s| {
+                fmstore::themes::without_local(&theme::with_style_name(s, &n, &d))
+            });
         }
         // LAY-04 §2.5: the object's look as a new style of the theme.
         if ids.len() == 1 && ui.button(tr("Save as New Style…")).clicked() {
@@ -2955,15 +2957,11 @@ impl Designer {
         }
         if !style.local.is_empty()
             && ui
-                .button(tr("Clear local changes"))
+                .button(tr("Revert Changes to Style"))
                 .on_hover_text(tr("Use the style's values"))
                 .clicked()
         {
-            self.set_styles(ids, "clear", |s| {
-                let mut m = fmp12::pb::MsgBuf::parse(s).unwrap_or_default();
-                m.set(1, fmp12::pb::Field::Bytes(LOCAL_613[2..].to_vec()));
-                m.encode()
-            });
+            self.set_styles(ids, "clear", fmstore::themes::without_local);
         }
     }
 

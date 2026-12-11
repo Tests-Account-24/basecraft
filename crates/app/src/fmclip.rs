@@ -502,6 +502,49 @@ mod tests {
         assert_eq!(st.object_type, 68);
     }
 
+    /// LAY-04 v1.2 §2.6: a field's override blocks (a hover text colour,
+    /// a droptarget fill) copied as `LocalCSS` rules and pasted back: the
+    /// same blocks.
+    #[test]
+    fn layout_local_css() {
+        use fmstore::layouts::{PROP_FILL, PROP_TEXT_COLOR, Prop};
+        let _one = ONE.lock();
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        let mut st = fmstore::themes::ObjectStyle::default_for(fmstore::themes::CLASS_FIELD);
+        let red = Prop::Color([1.0, 0.0, 0.0, 1.0]);
+        st.states
+            .entry((3, 2))
+            .or_default()
+            .insert(PROP_TEXT_COLOR, red);
+        st.states.entry((2, 15)).or_default().insert(PROP_FILL, red);
+        let o = ds.layout.objects.iter_mut().find(|o| o.id == 100).unwrap();
+        o.style_raw = st.encode().encode();
+        let want = fmp12::theme::ObjectStyle::parse(&o.style_raw).local;
+        ds.select([100]);
+        copy_layout(&ds, d, None);
+        let xml = snippet(None).unwrap();
+        assert!(
+            xml.contains(
+                "self:hover .text
+{
+	color: rgba(100%,0%,0%,1);"
+            ),
+            "{xml}"
+        );
+        assert!(xml.contains("self:droptarget .inner_border"), "{xml}");
+        let before: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+        assert_eq!(paste_layout(&mut ds, d, &xml), 1);
+        let n = ds
+            .layout
+            .objects
+            .iter()
+            .find(|o| !before.contains(&o.id))
+            .unwrap();
+        assert_eq!(fmp12::theme::ObjectStyle::parse(&n.style_raw).local, want);
+    }
+
     /// IO-08 on Windows' real clipboard: a `Mac-XMSC` payload written
     /// with its text reads back byte for byte. Ignored by default: it
     /// replaces the desktop's clipboard, and a CI runner may have no
