@@ -393,6 +393,11 @@ pub struct LayoutObject {
     /// runs, [`char_runs`]) and key 2 (paragraph runs, [`paragraph_runs`]).
     /// Their offsets are characters of `text` as stored.
     pub text_runs: Vec<(u32, Vec<u8>)>,
+    /// LAY-09 v1.5 §2.5: a text object's options 7.1 as read (bit `08`:
+    /// its placeholders are replaced, [`LayoutObject::live_text`]); `None`
+    /// for an object not read from a file or whose text was typed, which
+    /// follows its text (as written, [`set_merge_bit`]).
+    pub text_flags: Option<u64>,
     /// Object name (Inspector, Position, Name), empty if none.
     pub name: String,
     /// Containing object (tab panel, portal, button bar…), if any.
@@ -474,6 +479,14 @@ pub struct LayoutObject {
 }
 
 impl LayoutObject {
+    /// LAY-09 v1.5 §2.5: whether the merge fields, variables and symbols
+    /// of the text are replaced when drawn (Browse, Preview, print);
+    /// otherwise it is drawn as stored. Only text objects carry the flag.
+    pub fn live_text(&self) -> bool {
+        let flags = self.text_flags.filter(|_| self.kind == kind::TEXT);
+        fmstore::merge::live(flags, self.text.as_deref().unwrap_or(""))
+    }
+
     /// LAY-02 v1.13 §2.11 (X20): *Afficher la barre de défilement
     /// vertical*, bit [`field_flags::FO_SCROLL_BAR`], and the style number
     /// 5.3 from 61 to 68 (back from 68 to 61 when cleared); v1.15 §2.11.1
@@ -1021,6 +1034,9 @@ fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
             .or_else(|| x.and_then(|x| x.texts.get(&id)).cloned()),
         // LAY-02 v1.9 §2.4: the character runs as `fmstore` reads them; the
         // paragraph runs (`FF` key 2, 🔸) from [`Extra`].
+        text_flags: sub(o, 7)
+            .filter(|_| o.kind == kind::TEXT)
+            .and_then(|t| t.uint(1)),
         text_runs: {
             let raw = x.and_then(|x| x.runs.get(&id)).cloned().unwrap_or_default();
             match &o.styled {
@@ -1450,7 +1466,7 @@ pub fn patch_object(
         m.set_msg(17, &b);
         changed = true;
     }
-    if new.kind == 2 && new.text != old.text {
+    if new.kind == 2 && (new.text != old.text || new.text_flags != old.text_flags) {
         changed |= set_merge_bit(&mut m, new);
     }
     if changed { m.encode() } else { raw.to_vec() }
@@ -1476,19 +1492,22 @@ fn icon_fields(b: &mut MsgBuf, icon: Option<&Icon>) {
     b.0.sort_by_key(|f| f.0);
 }
 
-/// Text options (field 7.1) bit 0x8: the text holds stored merge-field
-/// references (in the object's `.[1]` node). Every text object of six
-/// templates has 10 with such a node and 2 without; FileMaker Server's
-/// XML export resolved the references of a copy only with the bit.
-/// Returns whether the message changed.
+/// Text options (field 7.1) bit 0x8 (LAY-09 v1.5 §2.5): the text holds
+/// placeholders (merge fields, variables, symbols), replaced only with the
+/// bit ([`LayoutObject::live_text`]). [`LayoutObject::text_flags`] is
+/// written as it is; without it, the bit follows the text and the other
+/// bits are kept (🔸 `02`). Returns whether the message changed.
 fn set_merge_bit(m: &mut MsgBuf, o: &LayoutObject) -> bool {
     let mut t = m.msg(7);
     let cur = match t.get(1) {
         Some(Field::Varint(v)) => *v,
         _ => 2,
     };
-    let refs = o.text.as_deref().is_some_and(|x| x.contains("<<\u{1}"));
-    let want = if refs { cur | 8 } else { cur & !8 };
+    let want = match o.text_flags {
+        Some(f) => f,
+        None if o.live_text() => cur | 8,
+        None => cur & !8,
+    };
     if t.get(1).is_some() && want == cur {
         return false;
     }

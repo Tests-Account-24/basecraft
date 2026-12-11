@@ -436,7 +436,11 @@ impl ScriptCalc {
     /// variables and symbols replaced, [`Design::merge_text`]); `None`
     /// for an object without text. For the UI, which draws it.
     pub fn object_text(&mut self, rt: &mut Runtime, layout: u32, id: u32) -> Option<String> {
-        let text = layout_object(rt, layout, id)?.text?;
+        let o = layout_object(rt, layout, id)?;
+        let text = o.text.clone()?;
+        if !live_text(&o) {
+            return Some(text);
+        }
         let ctx = self.context(rt).ok()?;
         let schema = self.schema.as_mut()?;
         schema.names.context = ctx;
@@ -559,6 +563,13 @@ fn nest(
             .collect();
     }
     Some(v)
+}
+
+/// LAY-09 v1.5 §2.5: whether a text object's placeholders are replaced
+/// (bit `08` of 7.1; other objects, or 7.1 not stored: by the text).
+fn live_text(o: &fmstore::layouts::Object) -> bool {
+    let flags = fmstore::layouts::text_flags(o).filter(|_| o.kind == OBJ_TEXT);
+    merge::live(flags, o.text.as_deref().unwrap_or(""))
 }
 
 fn layout_object(rt: &Runtime, layout: u32, id: u32) -> Option<fmstore::layouts::Object> {
@@ -1336,6 +1347,7 @@ impl Design for Live<'_> {
                     OBJ_WEB_VIEWER => self.rt.web_viewer_source(layout, o.id),
                     _ => o.text.clone(),
                 },
+                literal: !live_text(o),
                 // LAY-06 v1.7 §2.5 (V25): degrees (2700 → 270), also the
                 // fifth value of `bounds`, whose rectangle is the stored,
                 // rotated one.

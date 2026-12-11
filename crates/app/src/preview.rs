@@ -343,7 +343,13 @@ pub fn draw(
                     .eval_tokens(l, table, layout_to, band.record)
                     .to_text()
             } else if o.text.is_some() {
+                // LAY-09 v1.5 §2.5: without the placeholder bit, drawn
+                // as stored.
+                let live = o.live_text();
                 let ink = lk.paint_styled_ink(&painter, r, o, |s| {
+                    if !live {
+                        return s.to_string();
+                    }
                     let s = print::symbols(&doc.db, s, layout_to, band.record, Some(found_set));
                     merge_fields(doc, &Default::default(), &s, table, layout_to, band.record)
                 });

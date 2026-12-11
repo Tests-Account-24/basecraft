@@ -611,7 +611,8 @@ fn io08_vectors() {
     t.check("LAY-06 V02 pasted flags", got == want, || {
         format!("{got:X?}")
     });
-    let written = c1b.windows(9).filter(|w| w == b"flags=\"0\"").count();
+    // `Object`'s attribute (LAY-09 v1.5's `<TextObj flags="0">` aside).
+    let written = c1b.windows(10).filter(|w| w == b"flags=\"0\" ").count();
     t.check("LAY-06 copied objects carry flags", written == 26, || {
         format!("{written}")
     });

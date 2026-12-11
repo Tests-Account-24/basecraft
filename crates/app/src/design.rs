@@ -1091,6 +1091,9 @@ impl Designer {
                 self.checkpoint();
                 if let Some(o) = self.layout.objects.iter_mut().find(|o| o.id == id) {
                     o.text = Some(t);
+                    // LAY-09 v1.5 §2.5: typed text sets the placeholder
+                    // bit by what it holds.
+                    o.text_flags = None;
                     self.typed.insert(id);
                     // ponytail: style runs index the old text; an edited
                     // text loses them (FileMaker keeps them per character).
@@ -1753,7 +1756,8 @@ impl Designer {
 
     /// LAY-09 v1.4 §2.4: *Insertion › Symbole du numéro de page* with
     /// nothing selected makes a new text object holding the symbol, stored
-    /// as `{{1015}}` (§2.3), which prints the page number (PRN-02 F23).
+    /// as `{{1015}}` (§2.3), which prints the page number (PRN-02 F23):
+    /// v1.5 §2.5 (P01), with the placeholder bit of 7.1 set.
     // ponytail: FileMaker's placement is not specified; the text tool's
     // default size at (20, 20).
     pub fn insert_page_symbol(&mut self) {
@@ -1762,6 +1766,7 @@ impl Designer {
             kind: kind::TEXT,
             style_raw: new_style(70),
             text: Some(format!("{{{{{}}}}}", fmstore::merge::SYM_PAGE)),
+            text_flags: Some(fmstore::layouts::TEXT_PLACEHOLDERS),
             bounds: Bounds {
                 top: 20.0,
                 left: 20.0,

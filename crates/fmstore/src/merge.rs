@@ -73,6 +73,37 @@ pub fn scan(text: &str, mut f: impl FnMut(char, &str) -> Option<String>) -> Stri
     out
 }
 
+/// LAY-09 v1.5 §2.5: whether `text` holds a placeholder (`<<…>>` or
+/// `{{…}}`, not empty), which sets bit `08` of the text object's 7.1 when
+/// written. Merge fields by name count too (🔸 FileMaker writes them by
+/// reference; BaseCraft's own name forms stay live).
+pub fn has_placeholder(text: &str) -> bool {
+    let mut hit = false;
+    scan(text, |_, inner| {
+        hit |= !inner.is_empty();
+        None
+    });
+    hit
+}
+
+/// §2.5: whether a text object's placeholders are replaced when drawn:
+/// bit `08` of its 7.1 (`flags`); not stored (an object not read from a
+/// file), whether its text holds one ([`has_placeholder`]).
+pub fn live(flags: Option<u64>, text: &str) -> bool {
+    flags.map_or_else(|| has_placeholder(text), |f| f & 8 != 0)
+}
+
+/// §2.5 (P06): text pasted as layout XML with `<TextObj flags="8">`,
+/// converted as typed text is: symbol names to numbers, merge fields by
+/// name to references ([`to_stored`]); `own` is the layout's occurrence.
+pub fn pasted(file: &[u8], own: Option<u32>, flags: u64, text: &str) -> String {
+    if flags & 8 != 0 {
+        to_stored(file, own, text)
+    } else {
+        text.to_string()
+    }
+}
+
 /// The stored hex of a merge field (`0003D000020107`).
 pub fn encode_ref(r: FieldRef) -> Option<String> {
     let pad = |v: Vec<u8>, n: usize| [vec![0; n.saturating_sub(v.len())], v].concat();
@@ -275,5 +306,11 @@ mod tests {
         assert_eq!(decode_ref("\u{1}\u{2}\u{e}0003D0000102807F"), None);
         let s = scan("a<<<x>> {{y}} <<z", |o, i| Some(format!("[{o}{i}]")));
         assert_eq!(s, "a[<<x] [{y] <<z");
+        // v1.5 §2.5: the bit, or (not stored) a placeholder in the text.
+        assert!(has_placeholder("PA {{1015}}") && has_placeholder("V=<<$$v>>"));
+        assert!(!has_placeholder("a < b {x} <<>>"));
+        assert!(live(Some(8), "x") && live(Some(10), "x"));
+        assert!(!live(Some(0), "PA {{1015}}") && !live(Some(2), "<<t>>"));
+        assert!(live(None, "PA {{1015}}") && !live(None, "PA"));
     }
 }
