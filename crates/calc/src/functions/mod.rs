@@ -348,7 +348,7 @@ pub static FUNCTIONS: &[Func] = &[
     c("Furigana", 1, 2),
     e("GetLiveText", 2, 2, host::get_live_text),
     e("GetLiveTextAsJSON", 2, 2, host::get_live_text_as_json),
-    e("ReadQRCode", 1, 1, host::read_qr_code),
+    c("ReadQRCode", 1, 1),
     e("GetTextFromPDF", 1, 1, host::get_text_from_pdf),
     e("GetThumbnail", 3, 3, host::get_thumbnail),
     c("GetAVPlayerAttribute", 1, 2),

@@ -164,7 +164,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-20 Design functions | ✅ v1.0 | ✅ `cal01` | 🟡 `calc` (partial: name and ID lists, value list items, field functions; not LayoutObjectNames, RelationInfo) |
 | CAL-11 Text formatting | ✅ v1.1 | ✅ `cal01` | ✅ `calc` |
 | CAL-13 / 14 Trigonometry and finance | ✅ v1.1 | ✅ `cal01` | ✅ `calc` |
-| CAL-19 Containers and encodings | ✅ v1.1 | ✅ `cal01` | 🟡 `calc` (encodings and digests) |
+| CAL-19 Containers and encodings | ✅ v1.3 | ✅ `cal01` | 🟡 `calc` (encodings, digests and ReadQRCode) |
 | CAL-21 Miscellaneous functions | ✅ v1.1 | ✅ `cal01` | 🟡 `calc` (path conversion) |
 | CAL-41a ExecuteSQL (part 1) | ✅ v1.1 | ✅ `cal01` | ✅ `calc` |
 | LAY-03 Field data formats | ✅ v1.2 | ✅ `cal01` + `fmstore` | ✅ yes: key 13 read and written by `fmstore`, every format shown by `cal01::display` (dates of non-French files kept) |

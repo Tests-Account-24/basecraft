@@ -93,11 +93,11 @@ decompiled.
    as XML, Save Records as JSONL and Execute FileMaker Data API run on the desktop build
    (partial, below) and still return 3 in the web build.
 
-## Calculation functions: partial (28)
+## Calculation functions: partial (27)
 
 Left to `Context::host_function`, which no BaseCraft host answers (error 3, "not
 available", or empty text where FileMaker gives that on a desktop): GetLiveText,
-GetLiveTextAsJSON, ReadQRCode (iOS features); GetTextFromPDF (no PDF text extractor in the build);
+GetLiveTextAsJSON (iOS features); GetTextFromPDF (no PDF text extractor in the build);
 GetLayoutObjectOwnerInfo (layout object UUIDs are not decoded); GetEmbedding,
 GetTokenCount, ComputeModel, PredictFromModel, GetModelAttributes, GetRAGSpaceInfo (AI
 models).

@@ -42,7 +42,6 @@ macro_rules! host_fns {
 host_fns! {
     get_live_text => "GetLiveText",
     get_live_text_as_json => "GetLiveTextAsJSON",
-    read_qr_code => "ReadQRCode",
     get_text_from_pdf => "GetTextFromPDF",
     get_layout_object_owner_info => "GetLayoutObjectOwnerInfo",
     get_embedding => "GetEmbedding",

@@ -1,4 +1,4 @@
-//! CAL-19 v1.1: container, encoding and digest functions.
+//! CAL-19 v1.3: container, encoding and digest functions.
 //!
 //! - Binary results are [`Value::Container`]s with a name (§2.1); text
 //!   input is its UTF-8 bytes, a container its own bytes.
@@ -6,7 +6,9 @@
 //!   Base64 or hex, [`BAD_DATA`]; an unknown encoding or digest name,
 //!   [`UNKNOWN_ENCODING`] (a failed TextEncode is then the text `?`).
 //! - The recognition functions (`GetLiveText`, …, 🔸 not covered) give `?`
-//!   with [`UNSUPPORTED`]. The `Crypt*` encryption, signature and
+//!   with [`UNSUPPORTED`], except `ReadQRCode` (v1.3 §2.9): the leftmost
+//!   QR code's text, `?` with [`NO_QR`] on an image without one, with
+//!   [`NOT_CONTAINER`] on text, with 0 on an empty value. The `Crypt*` encryption, signature and
 //!   authentication functions are out of scope (security): unknown to the
 //!   parser.
 //!
@@ -131,8 +133,36 @@ pub(crate) fn call(
         "GetThumbnail" => v[0].clone(),
         // 🔸 Observed on a container made by a calculation only.
         "VerifyContainer" => return Err(0),
+        "ReadQRCode" => match &v[0] {
+            Value::Container { bytes, .. } => Value::Text(read_qr(bytes).ok_or(NO_QR)?),
+            v if text(v).is_empty() => return Err(0),
+            _ => return Err(NOT_CONTAINER),
+        },
         _ => return Err(UNSUPPORTED),
     })
+}
+
+/// `ReadQRCode` on an image without a readable QR code (§2.9).
+pub const NO_QR: u32 = 8;
+/// `ReadQRCode` on a value that is not a container (§2.9).
+pub const NOT_CONTAINER: u32 = 413;
+
+/// The text of the leftmost readable QR code in an image (PNG, JPEG, BMP).
+/// 🔸 The spec observed two codes side by side only; « leftmost » is the
+/// smallest corner x.
+fn read_qr(bytes: &[u8]) -> Option<String> {
+    let img = image::load_from_memory(bytes).ok()?.into_luma8();
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let mut prep =
+        rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| img.as_raw()[y * w + x]);
+    prep.detect_grids()
+        .into_iter()
+        .filter_map(|g| {
+            let x = g.bounds.iter().map(|p| p.x).min()?;
+            Some((x, g.decode().ok()?.1))
+        })
+        .min_by_key(|(x, _)| *x)
+        .map(|(_, t)| t)
 }
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
