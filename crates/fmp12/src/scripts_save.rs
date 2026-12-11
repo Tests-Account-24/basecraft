@@ -246,6 +246,27 @@ fn id_slot(v: u32) -> Vec<u8> {
     out
 }
 
+/// Key 16 of Show Custom Dialog's parameter 1 or 2 (SCR-21 v1.1
+/// §2.3.1): record bytes 6–19 for target `t`; fillers zero.
+fn dialog_target_bytes(t: &Target) -> Option<Vec<u8>> {
+    let mut b = vec![0; 14];
+    match t {
+        Target::Field(f) => {
+            b[..5].copy_from_slice(&to_slot(f.to));
+            let s = id_slot(f.field);
+            b.get_mut(6..6 + s.len())?.copy_from_slice(&s);
+            b[12..].copy_from_slice(&f.repetition.max(1).to_be_bytes());
+        }
+        Target::Variable(_) => {
+            b[..3].copy_from_slice(&[2, 1, 0]);
+            b[6..9].copy_from_slice(&[2, 1, 0x20]);
+            b[12..].copy_from_slice(&[0, 1]);
+        }
+        Target::None => return None,
+    }
+    Some(b)
+}
+
 impl Step {
     /// A new step with FileMaker's default options and parameters. The
     /// record carries the options, so [`Step::sync`] sees the typed
@@ -463,11 +484,29 @@ impl Step {
                 title,
                 message,
                 buttons,
-                input,
+                inputs,
             } => {
                 p.set_calc(0, title.as_ref());
                 p.set_calc(1, message.as_ref());
-                p.set_calc(2, input.as_ref().and_then(|(_, l)| l.as_ref()));
+                // SCR-21 v1.1 §2.3.1: labels at 2–4, « mot de passe » in
+                // key 3 of 0–2, targets 2 and 3 in key 16 of 1 and 2, a
+                // variable's name at 32 + n.
+                for (n, i) in (0u32..).zip(inputs.iter()) {
+                    p.set_calc(2 + n, i.label.as_ref());
+                    let used = i.target != Target::None;
+                    p.set_byte(n, used.then_some(u8::from(i.password)));
+                    let var = match &i.target {
+                        Target::Variable(v) => Some(v.as_str()),
+                        _ => None,
+                    };
+                    p.set_text(32 + n, var);
+                    if n > 0 {
+                        p.kv.remove(&(vec![128 + n], 16));
+                        if let Some(b) = dialog_target_bytes(&i.target) {
+                            p.put(&[128 + n], 16, b);
+                        }
+                    }
+                }
                 for i in 0..3u32 {
                     let b = buttons.get(i as usize);
                     let label = b.and_then(|b| b.label.as_ref());
@@ -478,9 +517,19 @@ impl Step {
                     }
                 }
                 calc = true;
-                set_bit(&mut o, 0x1, input.is_some());
-                let f = input.as_ref().map(|(f, _)| *f);
-                self.set_inline_field(f);
+                let first = &inputs[0].target;
+                set_bit(&mut o, 0x1, *first != Target::None);
+                match first {
+                    Target::Field(f) => self.set_inline_field(Some(*f)),
+                    Target::Variable(_) => {
+                        // As Insert Text writes a variable target.
+                        self.set_inline_field(None);
+                        self.raw[6..9].copy_from_slice(&[2, 1, 0]);
+                        self.raw[12..15].copy_from_slice(&[2, 1, 0x20]);
+                        self.raw[18..20].copy_from_slice(&[0, 1]);
+                    }
+                    Target::None => self.set_inline_field(None),
+                }
             }
             StepParams::Records { dialog, count } => {
                 p.set_calc(0, count.as_ref());

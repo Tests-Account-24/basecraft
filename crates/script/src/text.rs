@@ -215,13 +215,17 @@ pub fn step_text_in(s: &Step, n: &Names, fr: bool) -> String {
         StepParams::ShowCustomDialog {
             title,
             message,
-            input,
+            inputs,
             ..
         } => {
             args.push(c(title));
             args.push(c(message));
-            if let Some((f, _)) = input {
-                args.push(n.field_ref(f));
+            for i in inputs {
+                match &i.target {
+                    Target::Field(f) => args.push(n.field_ref(f)),
+                    Target::Variable(v) => args.push(v.clone()),
+                    Target::None => {}
+                }
             }
         }
         StepParams::Records { dialog, count } => {

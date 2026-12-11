@@ -56,6 +56,11 @@ pub mod bits {
 /// `Get ( WindowStyle )`.
 pub const DEFAULTS: [u32; 4] = [0x4027_0602, 0xC027_0700, 0xC025_0604, 0xC011_0010];
 
+/// SCR-16 v1.4 §2.4.1: the `Styles` the clipboard XML shows for a Go to
+/// Related Record step whose style was never set (no part `0000` key
+/// `03`); a Document style.
+pub const UNSET: u32 = 0x0037_0602;
+
 /// `Get ( WindowStyle )` of style value `v`.
 pub fn style_of(v: u32) -> u8 {
     if v & bits::CARD != 0 {

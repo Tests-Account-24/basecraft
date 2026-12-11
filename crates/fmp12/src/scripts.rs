@@ -213,10 +213,11 @@ pub enum RecordDest {
     ByCalc(Calc),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Target {
     Field(FieldRef),
     Variable(String),
+    #[default]
     None,
 }
 
@@ -292,6 +293,17 @@ pub struct DialogButton {
     pub commit: bool,
 }
 
+/// One input field of Show Custom Dialog (SCR-21 v1.1 §2.3.1); unused
+/// with [`Target::None`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DialogInput {
+    pub target: Target,
+    pub label: Option<Calc>,
+    /// « Utiliser le caractère de mot de passe »: key 3 of parameter
+    /// `n` (0–2).
+    pub password: bool,
+}
+
 /// Typed parameters of the steps the engine runs. Anything else is
 /// [`StepParams::Other`]; the raw tree stays in [`Step::raw_params`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -344,8 +356,10 @@ pub enum StepParams {
         title: Option<Calc>,
         message: Option<Calc>,
         buttons: Vec<DialogButton>,
-        /// First input field and its label (more are not decoded).
-        input: Option<(FieldRef, Option<Calc>)>,
+        /// Input fields 1–3: field 1's target in the record, 2 and 3's in
+        /// key 16 of parameters 1 and 2, a variable's name at parameter
+        /// 32 + n; labels at parameters 2–4.
+        inputs: [DialogInput; 3],
     },
     /// New/Duplicate/Delete/Revert Record, Omit Multiple Records…
     Records {
@@ -439,6 +453,37 @@ impl Step {
         })
     }
 
+    /// Show Custom Dialog's input field `n` target (SCR-21 v1.1 §2.3.1):
+    /// field 1 in the record, 2 and 3 in key 16 (the same 14 bytes) of
+    /// parameter `n`; « occurrence 0, field 32 » is a variable named at
+    /// parameter 32 + `n`.
+    fn dialog_target(&self, n: u32) -> Target {
+        use fmstore::scripts::ObjRef;
+        let p = &self.raw_params;
+        let (r, rep) = if n == 0 {
+            (self.reference(), None)
+        } else {
+            let Some(b) = p.get(&[128 + n], 16).filter(|b| b.len() >= 10) else {
+                return Target::None;
+            };
+            let mut r = [0; 10];
+            r.copy_from_slice(&b[..10]);
+            let rep = b.get(12..14).map(|x| u16::from_be_bytes([x[0], x[1]]));
+            (fmstore::scripts::decode_ref(&r).ok().and_then(|x| x.0), rep)
+        };
+        match r {
+            Some(ObjRef::Variable) => Target::Variable(p.text(32 + n).unwrap_or_default()),
+            Some(ObjRef::Field(_)) if n == 0 => {
+                self.inline_field().map_or(Target::None, Target::Field)
+            }
+            Some(ObjRef::Field(f)) => Target::Field(FieldRef {
+                repetition: rep.unwrap_or(1),
+                ..FieldRef::from(f)
+            }),
+            _ => Target::None,
+        }
+    }
+
     pub(crate) fn decode(&mut self) {
         let o = self.options;
         let p = &self.raw_params;
@@ -508,7 +553,11 @@ impl Step {
                         commit: p.byte(3 + i) == Some(1),
                     })
                     .collect(),
-                input: self.inline_field().map(|f| (f, p.calc(2))),
+                inputs: [0u32, 1, 2].map(|n| DialogInput {
+                    target: self.dialog_target(n),
+                    label: p.calc(2 + n),
+                    password: p.byte(n) == Some(1),
+                }),
             },
             id::NEW_RECORD
             | id::DUPLICATE_RECORD

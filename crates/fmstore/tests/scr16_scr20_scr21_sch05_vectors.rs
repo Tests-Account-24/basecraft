@@ -24,10 +24,11 @@ use fmstore::record::Record;
 use fmstore::records::{FieldInfo, create_record};
 use fmstore::runtime::{Calc, DialogAnswer, FileSystem, Runtime, ShownDialog};
 use fmstore::scripts::{
-    self, CustomDialog, DialogButton, FieldRef, Geometry, ScriptDef, Step, Target, close_file,
-    close_window_target, comment, create_script, custom_dialog_of, decode_steps, empty_step,
-    encode_step, move_resize_window, new_window_with, open_file, read_scripts, select_window,
-    set_error_capture, set_window_title, show_custom_dialog, window_option, zoom_index,
+    self, CustomDialog, DialogButton, DialogInput, FieldRef, Geometry, InputTarget, ScriptDef,
+    Step, Target, close_file, close_window_target, comment, create_script, custom_dialog_of,
+    decode_steps, empty_step, encode_step, move_resize_window, new_window_with, open_file,
+    read_scripts, select_window, set_error_capture, set_window_title, show_custom_dialog,
+    window_option, zoom_index,
 };
 use fmstore::stream::FullKey;
 use fmstore::tables::{Author, create_table, key_number};
@@ -485,7 +486,15 @@ fn dialog(input: FieldRef) -> Step {
         title: Some(c("\"titre\"")),
         message: Some(c("\"message\"")),
         buttons: [b("Oui", true), b("Non", false), b("Peut-être", false)],
-        input: Some((input, Some(c("\"libellé\"")))),
+        inputs: [
+            Some(DialogInput {
+                target: InputTarget::Field(input),
+                label: Some(c("\"libellé\"")),
+                password: false,
+            }),
+            None,
+            None,
+        ],
     })
 }
 
@@ -943,4 +952,234 @@ fn scr16_v11() {
         ]
     );
     assert!(rt.file_closed, "W11: the last window closed the file");
+}
+
+/// A Show Custom Dialog part with key `10` and/or `03` and/or a name.
+fn dpart(k10: Option<&str>, k03: Option<u8>, name: Option<&str>) -> scripts::Part {
+    scripts::Part {
+        k10: k10.map(hex),
+        k03: k03.map(|b| vec![b]),
+        name: name.map(String::from),
+        ..scripts::Part::default()
+    }
+}
+
+/// SCR-21 v1.1 §2.3.1 (D05, D06): the three input fields, variable
+/// targets and « mot de passe », decoded from the spec's bytes, then
+/// written and read back through a file.
+#[test]
+fn scr21_v11_inputs() {
+    let mut t = Tally::default();
+    let fr = |field| FieldRef {
+        occurrence: 1_065_089,
+        field,
+    };
+    let field = |f| InputTarget::Field(fr(f));
+    let var = |v: &str| InputTarget::Variable(v.into());
+    let shape = |d: &CustomDialog| {
+        d.inputs
+            .iter()
+            .map(|i| i.as_ref().map(|i| (i.target.clone(), i.password)))
+            .collect::<Vec<_>>()
+    };
+    // D05: `sE` (162), `sC` (164, password), `sK` (165).
+    let mut d05 = ok(decode_steps(&hex(
+        "02010100 0000 0403D000017F03028022 3CA2 0001 0057 00000000 4005",
+    )))
+    .remove(0);
+    d05.parts = BTreeMap::from([
+        (0, dpart(None, Some(0), None)),
+        (
+            1,
+            dpart(Some("0403D000017F03028024 3CA2 0001"), Some(1), None),
+        ),
+        (
+            2,
+            dpart(Some("0403D000017F03028025 3CA2 0001"), Some(0), None),
+        ),
+        (3, dpart(None, Some(1), None)),
+        (4, dpart(None, Some(0), None)),
+        (5, dpart(None, Some(0), None)),
+    ]);
+    let got = custom_dialog_of(&d05);
+    t.check(
+        "D05 decoded",
+        shape(&got)
+            == [
+                Some((field(162), false)),
+                Some((field(164), true)),
+                Some((field(165), false)),
+            ]
+            && got
+                .buttons
+                .iter()
+                .map(|b| b.as_ref().map(|b| b.commit))
+                .collect::<Vec<_>>()
+                == [Some(true), Some(false), Some(false)],
+        || format!("{got:?}"),
+    );
+    // D06: `$v1` (password), `sC`, `$$g3`.
+    let mut d06 = ok(decode_steps(&hex(
+        "02010100 0000 02010000FB7F02012000 3CA2 0001 0057 00000000 4005",
+    )))
+    .remove(0);
+    d06.parts = BTreeMap::from([
+        (0, dpart(None, Some(1), None)),
+        (
+            1,
+            dpart(Some("0403D000017F03028024 3CA2 0001"), Some(0), None),
+        ),
+        (
+            2,
+            dpart(Some("020100000 17F02012000 3CA2 0001"), Some(0), None),
+        ),
+        (0x20, dpart(None, None, Some("$v1"))),
+        (0x22, dpart(None, None, Some("$$g3"))),
+    ]);
+    let got = custom_dialog_of(&d06);
+    t.check(
+        "D06 decoded",
+        shape(&got)
+            == [
+                Some((var("$v1"), true)),
+                Some((field(164), false)),
+                Some((var("$$g3"), false)),
+            ],
+        || format!("{got:?}"),
+    );
+    // Written by `show_custom_dialog`, stored, read back.
+    let (mut f, fe, _) = file();
+    let mk = |f: &mut Vec<u8>, n: &str| {
+        let (id, _) = ok(create_field(
+            f,
+            T,
+            n,
+            &NewField::standard(DataType::Text),
+            WHO,
+            lay(),
+        ));
+        InputTarget::Field(FieldRef {
+            occurrence: fe.occurrence,
+            field: id,
+        })
+    };
+    let (sc, sk) = (mk(&mut f, "sC"), mk(&mut f, "sK"));
+    let input = |target, password, label: &str| {
+        Some(DialogInput {
+            target,
+            label: Some(c(&format!("\"{label}\""))),
+            password,
+        })
+    };
+    let b = |text: &str, commit| {
+        Some(DialogButton {
+            text: text.into(),
+            label: Some(c(&format!("\"{text}\""))),
+            commit,
+        })
+    };
+    let buttons = [b("OK", true), b("Annuler", false), None];
+    let dialogs = [
+        CustomDialog {
+            inputs: [
+                input(InputTarget::Field(fe), false, "a"),
+                input(sc.clone(), true, "b"),
+                input(sk, false, "c"),
+            ],
+            buttons: buttons.clone(),
+            ..CustomDialog::default()
+        },
+        CustomDialog {
+            inputs: [
+                input(var("$v1"), true, "a"),
+                input(sc, false, "b"),
+                input(var("$$g3"), false, "c"),
+            ],
+            buttons,
+            ..CustomDialog::default()
+        },
+    ];
+    let steps: Vec<Step> = dialogs.iter().cloned().map(show_custom_dialog).collect();
+    let id = scripts(&mut f, vec![steps.clone()])[0];
+    let back = &ok(read_scripts(&f))[&id].steps;
+    let k = |step: u32, part: u8, key: u8| item(&f, step_key(id, step, &[&[0, part], &[key]]));
+    let k03: Vec<_> = (0..6).map(|p| k(1, p, 3).map(|v| h(&v))).collect();
+    let rec = ok(encode_step(&back[1]));
+    t.check(
+        "D05 stored: key 03 of parts 0000–0005, key 10, round trip",
+        k03 == [
+            Some("00"),
+            Some("01"),
+            Some("00"),
+            Some("01"),
+            Some("00"),
+            None,
+        ]
+        .map(|x| x.map(String::from))
+            && k(1, 1, 0x10).is_some_and(|v| v.len() == 14 && v[12..] == [0, 1])
+            && k(1, 0, 0x10).is_none()
+            && custom_dialog_of(&back[0]) == dialogs[0],
+        || format!("{k03:?} {:?}", custom_dialog_of(&back[0])),
+    );
+    t.check(
+        "D06 stored: variable reference, names in parts 0020 / 0022",
+        rec[6..9] == [2, 1, 0]
+            && rec[12..15] == [2, 1, 0x20]
+            && k(2, 0x20, 1) == Some(encode_text("$v1"))
+            && k(2, 0x22, 1) == Some(encode_text("$$g3"))
+            && k(2, 2, 0x10).is_some_and(|v| v[..3] == [2, 1, 0] && v[6..9] == [2, 1, 0x20])
+            && k(2, 0, 3) == Some(vec![1])
+            && custom_dialog_of(&back[1]) == dialogs[1],
+        || format!("{} {:?}", h(&rec), custom_dialog_of(&back[1])),
+    );
+    t.report("SCR-21 v1.1");
+}
+
+/// SCR-16 v1.4 §2.4.1 (W20, W21): Go to Related Record [new window]
+/// stores the style value in part `0000` key `03`, beside the occurrence
+/// (key `11`); never set, no key `03`. §2.5.1 (W22, W23): the option of
+/// Arrange All Windows and Scroll Window in bytes 22–23 with flags
+/// `0002`; a new step 0 and `0000`.
+#[test]
+fn scr16_v14() {
+    use fmstore::scripts::{
+        ARRANGE_ALL_WINDOWS, Related, SCROLL_WINDOW, go_to_related_record, related_of,
+    };
+    let mut t = Tally::default();
+    let (mut f, fr, _) = file();
+    let gtrr = |style| {
+        go_to_related_record(Related {
+            table: fr.occurrence,
+            new_window: true,
+            style,
+            ..Related::default()
+        })
+    };
+    let steps = vec![gtrr(Some(0x4027_0602)), gtrr(Some(0xC011_0010)), gtrr(None)];
+    let id = scripts(&mut f, vec![steps])[0];
+    let back = &ok(read_scripts(&f))[&id].steps;
+    let k = |step: u32, key: u8| item(&f, step_key(id, step, &[&[0, 0], &[key]])).map(|v| h(&v));
+    t.check(
+        "W20 Document / Card in part 0000 key 03, occurrence in key 11",
+        k(1, 3).as_deref() == Some("40270602")
+            && k(2, 3).as_deref() == Some("C0110010")
+            && k(1, 0x11).is_some()
+            && related_of(&back[0]).style == Some(0x4027_0602)
+            && related_of(&back[1]).style == Some(0xC011_0010),
+        || format!("{:?} {:?}", k(1, 3), k(2, 3)),
+    );
+    t.check(
+        "W21 never set: no key 03",
+        k(3, 3).is_none() && related_of(&back[2]).style.is_none() && k(3, 0x11).is_some(),
+        || format!("{:?}", k(3, 3)),
+    );
+    for (code, n, id) in [(ARRANGE_ALL_WINDOWS, 4, "W22"), (SCROLL_WINDOW, 5, "W23")] {
+        let mut got = vec![tail(&empty_step(code))];
+        got.extend((1..=n).map(|p| tail(&window_option(code, p))));
+        let want: Vec<String> = std::iter::once(format!("{code:04X} 00000000 0000"))
+            .chain((1..=n).map(|p| format!("{code:04X} {p:04X}0000 0002")))
+            .collect();
+        t.check(id, got == want, || format!("{got:?}"));
+    }
+    t.report("SCR-16 v1.4");
 }

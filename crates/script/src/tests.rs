@@ -2,7 +2,7 @@
 //! steps, and a test host that records dialogs and answers them.
 
 use super::*;
-use fmp12::scripts::{DialogButton, FindRequest};
+use fmp12::scripts::{DialogButton, DialogInput, FindRequest};
 use std::collections::VecDeque;
 
 const T: u32 = 130; // table and occurrence "People"
@@ -826,7 +826,15 @@ fn custom_dialog_buttons_and_input() {
                     commit: false,
                 },
             ],
-            input: Some((field(NAME), Some(c("\"Name\"")))),
+            inputs: [
+                DialogInput {
+                    target: Target::Field(field(NAME)),
+                    label: Some(c("\"Name\"")),
+                    password: false,
+                },
+                DialogInput::default(),
+                DialogInput::default(),
+            ],
         },
     );
     for (button, want) in [(1, "1/Zoe"), (2, "2/Ann")] {
@@ -851,6 +859,61 @@ fn custom_dialog_buttons_and_input() {
         );
         assert_eq!(d.buttons, ["OK", "Cancel"]);
         assert_eq!(d.inputs[0].1, "Name");
+    }
+}
+
+/// SCR-21 v1.1 §2.3.1: three inputs, variable targets and the password
+/// character. ponytail (🔸): a variable shows its value and takes the
+/// typed text on a « valider » button, like a field.
+#[test]
+fn custom_dialog_variables_and_password() {
+    let input = |target, password| DialogInput {
+        target,
+        label: None,
+        password,
+    };
+    let dialog = step(
+        id::SHOW_CUSTOM_DIALOG,
+        StepParams::ShowCustomDialog {
+            title: None,
+            message: None,
+            buttons: vec![
+                DialogButton {
+                    label: Some(c("\"OK\"")),
+                    commit: true,
+                },
+                DialogButton {
+                    label: Some(c("\"Annuler\"")),
+                    commit: false,
+                },
+            ],
+            inputs: [
+                input(Target::Variable("$v1".into()), true),
+                input(Target::Field(field(CITY)), false),
+                input(Target::Variable("$$g3".into()), false),
+            ],
+        },
+    );
+    for (button, want) in [(1, "a/b/c"), (2, "pre/Paris/")] {
+        let mut h = TestHost::new(PEOPLE);
+        h.answers.push_back(DialogAnswer {
+            button,
+            inputs: ["a", "b", "c"].map(String::from).to_vec(),
+        });
+        let mut e = Engine::new(vec![script(
+            1,
+            vec![
+                var("$v1", "\"pre\""),
+                dialog.clone(),
+                exit("$v1 & \"/\" & People::City & \"/\" & $$g3"),
+            ],
+        )]);
+        let o = e.perform(&mut h, 1, None);
+        assert_eq!(o.result.to_text(), want);
+        let d = &h.dialogs[0];
+        let shown: Vec<&str> = d.inputs.iter().map(|i| i.2.as_str()).collect();
+        assert_eq!(shown, ["pre", "Paris", ""]);
+        assert_eq!(d.password, [true, false, false]);
     }
 }
 
@@ -925,7 +988,15 @@ fn resumable_dialog_in_sub_script() {
                     commit: false,
                 },
             ],
-            input: Some((field(CITY), Some(c("\"City\"")))),
+            inputs: [
+                DialogInput {
+                    target: Target::Field(field(CITY)),
+                    label: Some(c("\"City\"")),
+                    password: false,
+                },
+                DialogInput::default(),
+                DialogInput::default(),
+            ],
         },
     );
     let scripts = vec![

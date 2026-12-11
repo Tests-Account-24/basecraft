@@ -214,7 +214,7 @@ fn edited_and_new_scripts_read_back() {
                 commit: false,
             },
         ],
-        input: None,
+        inputs: Default::default(),
     };
     let mut go = Step::new(id::GO_TO_LAYOUT);
     go.params = StepParams::GoToLayout {

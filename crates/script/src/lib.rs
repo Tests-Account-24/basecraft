@@ -287,6 +287,9 @@ pub struct Dialog {
     pub buttons: Vec<String>,
     /// Input fields: (field, label, current value).
     pub inputs: Vec<(FieldRef, String, String)>,
+    /// Show Custom Dialog (SCR-21 v1.1 §2.3.1): the inputs shown with the
+    /// password character, by input (missing = plain).
+    pub password: Vec<bool>,
     /// Change Password's dialog (SEC-01 v1.5 L29): the account name, shown
     /// read-only; the inputs are the old, new and confirmation passwords,
     /// masked.
@@ -687,7 +690,7 @@ pub enum Answer {
 enum Pending {
     /// Show Custom Dialog: input fields and whether each button commits.
     Dialog {
-        inputs: Vec<FieldRef>,
+        inputs: Vec<Target>,
         commits: Vec<bool>,
     },
     /// Delete Record's confirmation (button 1 deletes).
@@ -1756,9 +1759,21 @@ impl Engine {
                 self.last_choice = a.button;
                 let mut err = 0;
                 if fmstore::runtime::windowsteps::dialog_commits(&commits, a.button) {
-                    for (f, v) in inputs.iter().zip(a.inputs) {
-                        if let Err(e) = self.set_field(host, *f, Value::text(v)) {
-                            err = e;
+                    for (t, v) in inputs.iter().zip(a.inputs) {
+                        match t {
+                            Target::Field(f) => {
+                                if let Err(e) = self.set_field(host, *f, Value::text(v)) {
+                                    err = e;
+                                }
+                            }
+                            // ponytail: SCR-21 v1.1 🔸 (a variable target
+                            // when shown): set like Insert Text sets one.
+                            Target::Variable(name) => {
+                                let g = &mut self.session.globals;
+                                let l = run.stack.top_mut().map(|f| &mut f.locals);
+                                callstack::set_variable(g, l, name, 1, Value::text(v));
+                            }
+                            Target::None => {}
                         }
                     }
                 }
@@ -2596,7 +2611,7 @@ impl Engine {
                     title,
                     message,
                     buttons,
-                    input,
+                    inputs,
                 },
                 _,
             ) => {
@@ -2625,15 +2640,28 @@ impl Engine {
                     d.buttons.push("OK".into());
                     commits.push(true);
                 }
-                if let Some((f, label)) = input {
+                // SCR-21 v1.1 §2.3.1: up to three, a field or a variable.
+                // ponytail: 🔸 a variable shows its value, and the password
+                // character masks the typing (behaviour not observed).
+                let mut targets = Vec::new();
+                for i in inputs.iter().filter(|i| i.target != Target::None) {
                     let label = self
-                        .eval_opt(host, frame, label)?
+                        .eval_opt(host, frame, &i.label)?
                         .map(|v| v.to_text())
                         .unwrap_or_default();
-                    let value = self.field_value(host, *f).unwrap_or_default();
-                    d.inputs.push((*f, label, value));
+                    let (f, value) = match &i.target {
+                        Target::Field(f) => (*f, self.field_value(host, *f).unwrap_or_default()),
+                        Target::Variable(n) => (
+                            FieldRef::default(),
+                            datafiles::variable(&self.session.globals, frame, n).to_text(),
+                        ),
+                        Target::None => continue,
+                    };
+                    d.inputs.push((f, label, value));
+                    d.password.push(i.password);
+                    targets.push(i.target.clone());
                 }
-                let inputs = d.inputs.iter().map(|i| i.0).collect();
+                let inputs = targets;
                 return Ok(Flow::Suspend(
                     Suspend::Dialog(d),
                     Pending::Dialog { inputs, commits },

@@ -75,6 +75,7 @@ impl Engine {
             message: CHANGE_STEP_TEXT.into(),
             buttons: vec!["OK".into(), "Annuler".into()],
             inputs: vec![input(L[1], &old), input(L[2], &new), input(L[4], &new)],
+            password: vec![true; 3],
             account: Some(account.unwrap_or_default()),
         };
         Ok(crate::Flow::Suspend(

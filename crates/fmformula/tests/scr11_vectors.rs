@@ -672,6 +672,25 @@ fn related(t: &mut Tally, nav: &Nav) {
     t.check("new window", ok_new, || {
         format!("{} windows, {}", rt.windows().len(), rt.found_count())
     });
+    // SCR-16 v1.4 §2.4.1 (W20, W21): the new window takes the step's style
+    // value, as New Window's; never set, Document (🔸).
+    use fmstore::windows::{DEFAULTS, STYLE_CARD, STYLE_DOCUMENT};
+    for (style, want) in [(Some(DEFAULTS[3]), STYLE_CARD), (None, STYLE_DOCUMENT)] {
+        let s = go_to_related_record(Related {
+            table: nav.c,
+            layout: lc,
+            show_only: true,
+            new_window: true,
+            style,
+            ..Related::default()
+        });
+        let rt = nav.run(vec![s]);
+        t.check(
+            "W20/W21 new window style",
+            rt.windows().len() == 2 && rt.window().chrome.style == want,
+            || format!("{style:?} {}", rt.window().chrome.style),
+        );
+    }
     // v1.2 N21: here `C` is a table of its own, so a layout of `fnd` is
     // 414 and nothing changes (layout P, 50 records, record 1).
     for (id, layout, external) in [
@@ -806,6 +825,7 @@ fn storage(t: &mut Tally, nav: &Nav) {
             new_window,
             match_all,
             external_layouts,
+            style: None,
         })
     };
     is(

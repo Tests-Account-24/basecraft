@@ -3001,6 +3001,13 @@ impl Runtime {
     /// its field only for a button with « valider ».
     fn custom_dialog(&mut self, step: &Step, calc: &mut dyn Calc) -> Result<u16, RecordError> {
         let d = scripts::custom_dialog_of(step);
+        // ponytail: this runtime shows input field 1 with a field target
+        // only; the script engine (`script` crate) runs all three, with
+        // variable targets and the password character.
+        let input = match &d.inputs[0] {
+            Some(i) if matches!(i.target, scripts::InputTarget::Field(_)) => Some(&i.label),
+            _ => None,
+        };
         let mut shown = ShownDialog::default();
         let r = (|| -> Result<(), u16> {
             shown.title = self.text_of(d.title.as_ref(), calc)?;
@@ -3014,7 +3021,7 @@ impl Runtime {
                     shown.buttons[i] = Some(label);
                 }
             }
-            if let Some((_, l)) = &d.input {
+            if let Some(l) = input {
                 let label = self.text_of(l.as_ref(), calc)?;
                 shown.input = Some((label, String::new()));
             }
@@ -3023,7 +3030,7 @@ impl Runtime {
         if let Err(c) = r {
             return Ok(c);
         }
-        let target = match d.input {
+        let target = match input {
             Some(_) => self.field_of(step)?,
             None => None,
         };
@@ -3041,7 +3048,7 @@ impl Runtime {
             .collect();
         let commit = windowsteps::dialog_commits(&commits, usize::from(answer.button));
         match answer.input {
-            Some(text) if commit && d.input.is_some() => {
+            Some(text) if commit && input.is_some() => {
                 let (fid, field) = match writable(target) {
                     Ok(t) => t,
                     Err(c) => return Ok(c),
@@ -4573,7 +4580,11 @@ impl Runtime {
             return Ok(c);
         }
         if r.new_window {
+            // SCR-16 v1.4 §2.4.1: New Window's style value, in the same
+            // place (🔸 never set: run as Document).
+            let chrome = self.window().chrome.child(crate::windows::step_style(step));
             self.new_window();
+            self.front().chrome = chrome;
         }
         if let Some(l) = r.layout.or(self.window().layout) {
             let c = self.enter_layout(l)?;
