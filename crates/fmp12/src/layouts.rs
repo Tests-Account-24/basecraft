@@ -487,6 +487,16 @@ impl LayoutObject {
         fmstore::merge::live(flags, self.text.as_deref().unwrap_or(""))
     }
 
+    /// LAY-09 v1.7 §2.5 (P09): for a text object read from a file (7.1
+    /// known), whether its text wraps inside the object's width (bit
+    /// `02`) or stays on one line; `None` for BaseCraft's own objects
+    /// with no 7.1, which keep their drawing.
+    pub fn wraps(&self) -> Option<bool> {
+        self.text_flags
+            .filter(|_| self.kind == kind::TEXT)
+            .map(|f| f & fmstore::layouts::TEXT_WRAP != 0)
+    }
+
     /// LAY-09 v1.6 §2.5 (P07): whether a merge field written by name
     /// (`<<TO::Field>>`) is looked up when drawn. FileMaker merges only the
     /// stored identifier form, so a text read from a file (its 7.1 known)

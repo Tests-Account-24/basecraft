@@ -100,6 +100,10 @@ pub struct RenderStyle {
     /// A portal's vertical scroll bar (portal setup; its flag bit is not
     /// specified, LAY-02 🔸, so the caller says).
     pub scroll_bar: bool,
+    /// LAY-09 v1.7 §2.5 (P09): a text object read without bit `02` of
+    /// 7.1: its text is not wrapped, one line per paragraph, and runs out
+    /// of the box across (Browse mode).
+    pub one_line: bool,
 }
 
 /// Vertical alignment of the text in its text box (§2.6).
@@ -169,6 +173,7 @@ impl RenderStyle {
             leading: LEADING,
             alt_fill: None,
             scroll_bar: false,
+            one_line: false,
         }
     }
 
@@ -416,7 +421,7 @@ fn draw_object(
         bounds: area,
         runs: vec![run.clone()],
         align: st.align,
-        wrap: true,
+        wrap: !st.one_line,
     };
     let units = f64::from(tt.units);
     let (asc, desc) = (
@@ -424,7 +429,7 @@ fn draw_object(
         f64::from(tt.descent) * em / units,
     );
     let pitch = st.leading * em;
-    let lines = pdf::wrap_runs_split(&block, |r, c| run_advance(tt, r, c), true);
+    let lines = pdf::wrap_runs_split(&block, |r, c| run_advance(tt, r, c), !st.one_line);
     // Vertical alignment; 🔸 overflowing text shows from the top.
     let free = area.bottom - area.top - lines.len() as f64 * pitch;
     let top = area.top
@@ -436,11 +441,18 @@ fn draw_object(
         };
     // 🔸 half-leading model (module notes).
     let first = top + (pitch - (asc - desc)) / 2.0 + asc;
-    // Glyphs are clipped to the text box across, to the border down.
+    // Glyphs are clipped to the text box across, to the border down; a
+    // one-line text runs out of the box across (P09).
+    let out_of_box = if st.one_line {
+        b.right - b.left + 1e4
+    } else {
+        0.0
+    };
     let clip = Bounds {
         top: b.top + bw,
         bottom: b.bottom - bw,
-        ..area
+        left: area.left - out_of_box,
+        right: area.right + out_of_box,
     };
     for (i, line) in lines.iter().enumerate() {
         let fi = i as f64;

@@ -831,7 +831,12 @@ impl Out {
 
     /// Lines of runs (each with its alignment and size) in `r` less the
     /// padding, aligned vertically as `lk` says, one text block per line.
-    fn lines(&mut self, lk: &Look, r: Rect, lines: Vec<(Vec<Run>, Align, f64)>) {
+    /// PRN-02 v1.7 §2.1a (F31–F32): each line is clipped across and at the
+    /// bottom to the text box, a field's value and its placeholder alike.
+    /// LAY-09 v1.7 §2.5 (P09): with `wrap`, each line is broken between
+    /// words to the text box's width, and the lines after the first that
+    /// pass the text box's bottom are not drawn.
+    fn lines(&mut self, lk: &Look, r: Rect, lines: Vec<(Vec<Run>, Align, f64)>, wrap: bool) {
         let (x, y, w, h) = r;
         let [pt, pr, pb, pl] = lk.padding.map(f64::from);
         let (cx, cy, cw, ch) = (
@@ -840,17 +845,31 @@ impl Out {
             (w - pl - pr).max(0.0),
             (h - pt - pb).max(0.0),
         );
+        let lines = if wrap {
+            lines
+                .into_iter()
+                .flat_map(|l| self.wrapped(l, cw))
+                .collect()
+        } else {
+            lines
+        };
         let heights: Vec<f64> = lines.iter().map(|l| l.2 * fp::LEADING).collect();
         let block: f64 = heights.iter().sum();
         let mut top = match lk.valign {
             0 => cy,
+            // Wrapped text that does not fit starts at the top (P09).
+            _ if wrap && block > ch => cy,
             2 => cy + ch - block,
             _ => cy + (ch - block) / 2.0,
         };
-        for ((runs, align, _), lh) in lines.into_iter().zip(heights) {
+        let bottom = cy + ch;
+        for (i, ((runs, align, _), lh)) in lines.into_iter().zip(heights).enumerate() {
+            if wrap && i > 0 && top + lh > bottom + 1e-6 {
+                break;
+            }
             if !runs.is_empty() {
                 self.shape(Shape::Block(fp::TextBlock {
-                    bounds: bounds((cx, top, cw, lh.max(ch))),
+                    bounds: bounds((cx, top, cw, (bottom - top).max(0.0))),
                     runs,
                     align,
                     wrap: false,
@@ -860,8 +879,58 @@ impl Out {
         }
     }
 
+    /// One line broken between words to `width` (`fmstore::pdf::wrap_runs`),
+    /// measured in the embedded fonts.
+    fn wrapped(
+        &self,
+        (runs, align, size): (Vec<Run>, Align, f64),
+        width: f64,
+    ) -> Vec<(Vec<Run>, Align, f64)> {
+        let tts: Vec<Option<fp::TrueType>> = self
+            .fonts
+            .iter()
+            .map(|f| fp::TrueType::parse(&f.data))
+            .collect();
+        let b = fp::TextBlock {
+            bounds: bounds((0.0, 0.0, width, 0.0)),
+            runs,
+            align,
+            wrap: true,
+        };
+        let adv = |r: &Run, c: char| {
+            tts.get(r.font)
+                .and_then(Option::as_ref)
+                .map_or(0.0, |t| fp::run_advance(t, r, c))
+        };
+        fp::wrap_runs(&b, adv)
+            .into_iter()
+            .map(|row| {
+                let mut out: Vec<(usize, String)> = vec![];
+                for (i, c) in row {
+                    match out.last_mut() {
+                        Some((j, s)) if *j == i => s.push(c),
+                        _ => out.push((i, c.to_string())),
+                    }
+                }
+                let runs = out
+                    .into_iter()
+                    .map(|(i, text)| Run {
+                        text,
+                        ..b.runs[i].clone()
+                    })
+                    .collect();
+                (runs, align, size)
+            })
+            .collect()
+    }
+
     /// Text in `lk`'s font, size and colour, one line per `\r` / `\n`.
     fn text(&mut self, lk: &Look, r: Rect, text: &str) {
+        self.text_wrapped(lk, r, text, false);
+    }
+
+    /// [`Self::text`], broken between words with `wrap` (LAY-09 P09).
+    fn text_wrapped(&mut self, lk: &Look, r: Rect, text: &str, wrap: bool) {
         if text.is_empty() {
             return;
         }
@@ -881,7 +950,7 @@ impl Out {
                 (run.into_iter().collect(), align(lk.align), size)
             })
             .collect();
-        self.lines(lk, r, lines);
+        self.lines(lk, r, lines, wrap);
     }
 
     /// One line of chart text, its baseline at `y`, in the default font.
@@ -1027,8 +1096,11 @@ fn paint_styled(out: &mut Out, lk: &Look, r: Rect, o: &LayoutObject, f: impl Fn(
     let text = o.text.as_deref().unwrap_or("");
     let runs = o.char_runs();
     let aligns = o.paragraph_aligns();
+    // LAY-09 v1.7 §2.5 (P09): bit 02 wraps; without a stored 7.1, one
+    // line per paragraph as before.
+    let wrap = o.wraps() == Some(true);
     if runs.is_empty() && aligns.iter().all(|a| *a == 0) {
-        return out.text(lk, r, &f(text));
+        return out.text_wrapped(lk, r, &f(text), wrap);
     }
     let mut lines: Vec<Vec<(String, CharStyle)>> = vec![Vec::new()];
     for (piece, style) in fmp12::layouts::styled_pieces(text, &runs) {
@@ -1088,7 +1160,7 @@ fn paint_styled(out: &mut Out, lk: &Look, r: Rect, o: &LayoutObject, f: impl Fn(
             (runs, align(a), size)
         })
         .collect();
-    out.lines(lk, r, lines);
+    out.lines(lk, r, lines, wrap);
 }
 
 /// Renders found set `found` (sorted by `sort`) on layout `layout_id` to
