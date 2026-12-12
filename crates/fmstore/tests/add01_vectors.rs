@@ -715,3 +715,96 @@ fn xar_round_trip() {
     let x = fmstore::xar::write(&members);
     assert_eq!(fmstore::xar::read(&x), Ok(members));
 }
+
+/// ADD-01 v1.1 §2.4.1, T01: text objects in `template.xml` are
+/// `<LayoutObject kind="2">` with `<Text><Options>` = the stored 7.1 (0, 2,
+/// 8), no `<TextObj>`; the bit-08 text goes to the string table by name.
+/// Installed, 7.1 is kept as read (🔸 bit 08: not, the text literal).
+/// T02: the same template in UTF-16 LE with a BOM installs the same.
+#[test]
+fn t01_t02_text_options() {
+    use fmstore::addons::{build_package, text_options, xml_text};
+    use fmstore::layouts::{set_text_flags, text_flags};
+    let mut src = source();
+    let lay = Layout::default();
+    let l = ok(read_layouts(&src))
+        .values()
+        .find(|l| l.name == "fnd")
+        .map_or(0, |l| l.id);
+    let merge = fmstore::merge::to_stored(&src, None, "MZ <<C::n>>");
+    assert!(merge.contains('\u{1}'), "{merge:?}");
+    for (i, (text, flags)) in [("Plain2", 2), (merge.as_str(), 8)].into_iter().enumerate() {
+        let top = 220.0 + 30.0 * i as f64;
+        let mut r = text_record(b(top, 10.0, top + 20.0, 200.0));
+        set_text_flags(&mut r, flags);
+        let o = NewObject {
+            text: Some(text.into()),
+            ..r.into()
+        };
+        ok(add_object(&mut src, l, o, Place::Auto, WHO, lay));
+    }
+    let files = ok(build_package(&src, "AddSrc1", "2026-12-12T12:00:00"));
+    let template = text(&files, "template.xml");
+    assert!(!template.contains("TextObj"), "no TextObj in template.xml");
+    let strings: BTreeMap<String, String> = ok(read_strings(&files["fr.xml"]))
+        .into_iter()
+        .map(|e| (e.id, e.source))
+        .collect();
+    let root = ok(parse(&template));
+    let mut objs = vec![];
+    all_named(&root, "LayoutObject", &mut objs);
+    let texts: BTreeMap<String, u64> = objs
+        .iter()
+        .filter(|o| o.attr("kind") == Some("2"))
+        .map(|o| {
+            let mut d = vec![];
+            all_named(o, "Data", &mut d);
+            let id = d.first().map(|d| d.text()).unwrap_or_default();
+            (strings.get(&id).cloned().unwrap_or(id), text_options(o))
+        })
+        .collect();
+    let want: BTreeMap<String, u64> = [("Nom & co", 0), ("Plain2", 2), ("MZ <<C::n>>", 8)]
+        .into_iter()
+        .map(|(t, f)| (t.to_string(), f))
+        .collect();
+    assert_eq!(texts, want, "T01");
+
+    let installed = |files: &Files| {
+        let mut tgt = target();
+        ok(install(&mut tgt, files, "fr", WHO, Layout::default()));
+        let l = ok(read_layouts(&tgt))
+            .values()
+            .find(|l| l.name == "fnd 2")
+            .map_or(0, |l| l.id);
+        let got: BTreeMap<String, Option<u64>> = ok(read_objects(&tgt, l))
+            .objects
+            .iter()
+            .filter_map(|o| Some((o.text.clone()?, text_flags(o))))
+            .collect();
+        got
+    };
+    let want: BTreeMap<String, Option<u64>> = [
+        ("Nom & co", Some(0)),
+        ("Plain2", Some(2)),
+        ("MZ <<C::n>>", Some(0)),
+    ]
+    .into_iter()
+    .map(|(t, f)| (t.to_string(), f))
+    .collect();
+    assert_eq!(installed(&files), want, "installed from UTF-8");
+
+    // T02: UTF-16 LE with a BOM, `type="Text"` as in the supplied ones.
+    let mut utf16 = files.clone();
+    let le: Vec<u8> = [0xFF, 0xFE]
+        .into_iter()
+        .chain(template.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    assert_eq!(xml_text(&le).as_deref(), Some(template.as_str()));
+    utf16.insert("template.xml".into(), le);
+    assert_eq!(installed(&utf16), want, "T02 installed from UTF-16");
+    let be: Vec<u8> = [0xFE, 0xFF]
+        .into_iter()
+        .chain("<a/>".encode_utf16().flat_map(u16::to_be_bytes))
+        .collect();
+    assert_eq!(xml_text(&be).as_deref(), Some("<a/>"));
+}

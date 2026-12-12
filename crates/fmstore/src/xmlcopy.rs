@@ -593,6 +593,8 @@ struct Ctx<'a> {
     menus: BTreeMap<u32, Menu>,
     sets: BTreeMap<u32, MenuSet>,
     fonts: BTreeMap<u16, crate::themes::Font>,
+    /// The clipboard's grammar (IO-08, [`layout_objects`]), else IO-07's.
+    clipboard: bool,
 }
 
 /// `(name, UUID)` of a referenced object.
@@ -1675,26 +1677,37 @@ impl Ctx<'_> {
         }
     }
 
+    /// A text object's text as written to XML: with bit 08 of 7.1, its
+    /// placeholders by name (LAY-09 v1.5 §2.5, ADD-01 v1.1 §2.4.1).
+    fn shown_text(&self, o: &Object) -> String {
+        let stored = o.text.as_deref().unwrap_or_default();
+        if layouts::text_flags(o).unwrap_or(0) & layouts::TEXT_PLACEHOLDERS == 0 {
+            return stored.to_string();
+        }
+        crate::merge::to_display_with(stored, |r| {
+            let f = self.field(r.occurrence, r.field).0;
+            (!f.is_empty()).then(|| (self.occ(r.occurrence).0, f))
+        })
+    }
+
     fn object_kind(&self, x: &mut X, layout: u32, objs: &LayoutObjects, o: &Object) {
         if o.kind == layouts::OBJ_TEXT {
             // LAY-09 v1.5 §2.5 (P05): 7.1 as `<TextObj flags>`; with bit
             // 08 the placeholders are written as shown (symbols under
             // their names, merge fields by name).
             let flags = layouts::text_flags(o).unwrap_or(0);
-            let stored = o.text.as_deref().unwrap_or_default();
-            let text = if flags & layouts::TEXT_PLACEHOLDERS != 0 {
-                crate::merge::to_display_with(stored, |r| {
-                    let f = self.field(r.occurrence, r.field).0;
-                    (!f.is_empty()).then(|| (self.occ(r.occurrence).0, f))
-                })
-            } else {
-                stored.to_string()
-            };
+            let text = self.shown_text(o);
+            // ADD-01 v1.1 §2.4.1 (T01): in the IO-07 grammar (template.xml)
+            // `<Text><Options>` is 7.1 in decimal and there is no
+            // `<TextObj>`, which is the clipboard's.
+            let options = if self.clipboard { 0 } else { flags };
             x.el("Text", &[], |x| {
-                x.text("Options", &[], "0");
+                x.text("Options", &[], &options.to_string());
                 x.el("StyledText", &[], |x| x.cdata("Data", &[], &text));
             });
-            x.empty("TextObj", at!["flags" => flags]);
+            if self.clipboard {
+                x.empty("TextObj", at!["flags" => flags]);
+            }
         }
         if let Some(f) = &o.field {
             x.el("Field", &[], |x| {
@@ -2505,6 +2518,7 @@ pub fn save_as_xml(file: &[u8], o: &Options<'_>) -> Result<String, ScriptError> 
         menus: crate::menus::read_menus(file)?,
         sets: crate::menus::read_menu_sets(file)?,
         fonts: crate::themes::read_fonts(file)?,
+        clipboard: false,
         m,
     };
     // §2.5.2: key `10` of `17/04/01` (never `17/04/05`, the accounts).
@@ -2620,8 +2634,21 @@ fn addon_ctx<'a>(
         menus: crate::menus::read_menus(file)?,
         sets: crate::menus::read_menu_sets(file)?,
         fonts: crate::themes::read_fonts(file)?,
+        clipboard: false,
         m,
     };
+    // ADD-01 v1.1 §2.4.1: a text goes to the string table in name form,
+    // spelled before the names become string IDs.
+    let shown: Vec<Vec<String>> = (ctx.objects.values())
+        .map(|objs| objs.objects.iter().map(|ob| ctx.shown_text(ob)).collect())
+        .collect();
+    for (objs, shown) in ctx.objects.values_mut().zip(shown) {
+        for (ob, t) in objs.objects.iter_mut().zip(shown) {
+            if ob.kind == layouts::OBJ_TEXT && ob.text.is_some() {
+                ob.text = Some(t);
+            }
+        }
+    }
     for (t, fc) in &mut ctx.fields {
         let table = ctx
             .tables
@@ -2904,7 +2931,7 @@ pub fn layout_objects(
     o: &Options<'_>,
     depth: usize,
 ) -> Result<String, ScriptError> {
-    let ctx = addon_ctx(file, o, &mut |n| {
+    let mut ctx = addon_ctx(file, o, &mut |n| {
         match n {
             AddonName::Table(s)
             | AddonName::Occurrence(s)
@@ -2917,6 +2944,7 @@ pub fn layout_objects(
         }
         .to_string()
     })?;
+    ctx.clipboard = true;
     let Some(objs) = ctx.objects.get(&layout) else {
         return Ok(String::new());
     };

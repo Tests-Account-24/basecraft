@@ -732,6 +732,38 @@ pub(crate) mod tests {
         assert_eq!(n.entry_calc.as_deref(), Some(&e[..]));
     }
 
+    /// LAY-02 v1.21 E01: *Défini par calcul* in Find mode, 8.1 =
+    /// 33554480 (`0x2000030`) and `$$f = 1`, copied and pasted back with
+    /// that 8.1 and one `CanEntryCalc`.
+    #[test]
+    fn e01_find_entry_calc_round_trip() {
+        use fmstore::layouts::FieldEntry;
+        let _one = ONE.lock();
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        let names = fmp12::calc::FileNames::load(&d.file).unwrap();
+        let e = fmp12::calc::compile("$$f = 1", 0, &names).unwrap().tokens;
+        let o = ds.layout.objects.iter_mut().find(|o| o.id == 100).unwrap();
+        o.field_flags = FieldEntry::Calculated.store(32, true);
+        assert_eq!(o.field_flags, 33_554_480);
+        o.entry_calc = Some(e.clone());
+        ds.select([100]);
+        copy_layout(&ds, d, None);
+        let xml = snippet(None).unwrap();
+        assert!(xml.contains(" flags=\"33554480\" "), "{xml}");
+        assert_eq!(xml.matches("<CanEntryCalc>").count(), 1, "{xml}");
+        let before: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+        assert_eq!(paste_layout(&mut ds, d, &xml), 1);
+        let n = (ds.layout.objects.iter())
+            .find(|o| !before.contains(&o.id))
+            .unwrap();
+        assert_eq!(n.field_flags, 33_554_480);
+        assert_eq!(n.entry_calc.as_deref(), Some(&e[..]));
+        assert_eq!(FieldEntry::of(n.field_flags, true), FieldEntry::Calculated);
+        assert!(FieldEntry::calculated(n.field_flags));
+    }
+
     /// LAY-02 v1.15 X42: without `flags`, `inputMode`, `keyboardType`:
     /// 32, 0, 1.
     #[test]

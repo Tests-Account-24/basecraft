@@ -1248,3 +1248,64 @@ fn blank_record_appearances() {
     let (b, l) = look(Appearance::Underlines);
     assert!(b == 0 && l > 0, "underlines {b} {l}");
 }
+
+struct NoNames;
+impl fmp12::calc::Resolve for NoNames {
+    fn occurrences(&self) -> Vec<(u32, String)> {
+        Vec::new()
+    }
+    fn fields(&self, _: u32) -> Vec<(u32, String)> {
+        Vec::new()
+    }
+}
+
+/// LAY-02 v1.21 §2.11.1, E08–E09: the placeholder is not printed. Name
+/// (object 4) has the placeholder `"PHX"`; the PDF of a record whose Name
+/// is empty, and of a blank record (default options), has no `PHX`.
+#[test]
+fn e08_e09_placeholder_not_printed() {
+    let mut db = db(&[("", "Paris", "5")]);
+    let ph = fmp12::calc::compile("\"PHX\"", 0, &NoNames).unwrap().tokens;
+    let o = db.layouts[0]
+        .objects
+        .iter_mut()
+        .find(|o| o.id == 4)
+        .unwrap();
+    o.set_placeholder(Some(ph));
+    let blank = db.tables[0].new_record();
+    let paper = Paper::letter();
+    let o = PrintOptions::default();
+    for (case, r) in [("E08", 0), ("E09", blank)] {
+        let (bytes, _) = pdf_from(&db, &Charts::new(), 1, &[r], &[], &paper, None, &o).unwrap();
+        assert!(has(&bytes, "(People \\(report\\)) Tj"), "{case}");
+        assert!(!has(&bytes, "PHX"), "{case}: no placeholder");
+    }
+}
+
+/// LAY-09 v1.6 §2.5, P07: a text read from a file (7.1 known) with bit
+/// `08` merges only the identifier form; `<<People::Name>>` by name prints
+/// as written. BaseCraft's own unwritten text (no 7.1) still merges names.
+#[test]
+fn p07_name_form_merge_field_stays_literal() {
+    let mut db = db(&[("Ada", "Paris", "5")]);
+    let text = |id: u64, left: f64, s: &str, flags: Option<u64>| {
+        let mut o = obj(id, 61.0, left, None, Some(s));
+        o.bounds.right = left + 150.0;
+        o.text_flags = flags;
+        o
+    };
+    let r = fmp12::layouts::merge_ref_text(T, NAME, true);
+    let objs = &mut db.layouts[0].objects;
+    objs.retain(|o| !matches!(o.id, 4 | 5));
+    objs.extend([
+        text(20, 0.0, "PZ <<People::Name>>", Some(8)),
+        text(21, 160.0, &format!("PX <<{r}>>"), Some(8)),
+        text(22, 320.0, "PB <<People::Name>>", None),
+    ]);
+    let paper = Paper::letter();
+    let o = PrintOptions::default();
+    let (bytes, _) = pdf_from(&db, &Charts::new(), 1, &[0], &[], &paper, None, &o).unwrap();
+    for s in ["(PZ <<People::Name>>) Tj", "(PX Ada) Tj", "(PB Ada) Tj"] {
+        assert!(has(&bytes, s), "{s}");
+    }
+}

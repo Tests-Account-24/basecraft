@@ -189,7 +189,7 @@ pub fn write_strings(entries: &[StringEntry]) -> Vec<u8> {
 
 /// The entries of a string table.
 pub fn read_strings(bytes: &[u8]) -> Result<Vec<StringEntry>, AddonError> {
-    let text = std::str::from_utf8(bytes).map_err(|_| AddonError::Package("string table"))?;
+    let text = xml_text(bytes).ok_or(AddonError::Package("string table"))?;
     let text = text.trim_start_matches('\u{FEFF}');
     let text = match text.find("?>") {
         Some(i) if text.trim_start().starts_with("<?xml") => &text[i + 2..],
@@ -206,6 +206,29 @@ pub fn read_strings(bytes: &[u8]) -> Result<Vec<StringEntry>, AddonError> {
             comment: t(e, "Comment"),
         })
         .collect())
+}
+
+/// ADD-01 v1.1 §2.4.1: a package's XML file as text, UTF-8 (BaseCraft's
+/// and FileMaker's own writer) or UTF-16 LE / BE after its BOM (the
+/// supplied add-ons).
+pub fn xml_text(bytes: &[u8]) -> Option<String> {
+    let utf16 = |be: bool| {
+        let units: Vec<u16> = (bytes[2..].as_chunks::<2>().0.iter())
+            .map(|&c| {
+                if be {
+                    u16::from_be_bytes(c)
+                } else {
+                    u16::from_le_bytes(c)
+                }
+            })
+            .collect();
+        String::from_utf16(&units).ok()
+    };
+    match bytes {
+        [0xFF, 0xFE, ..] => utf16(false),
+        [0xFE, 0xFF, ..] => utf16(true),
+        _ => String::from_utf8(bytes.to_vec()).ok(),
+    }
 }
 
 /// Why an add-on operation failed.
@@ -464,6 +487,15 @@ fn find<'a>(e: &'a Element, name: &str) -> Option<&'a Element> {
         Node::El(c) => find(c, name),
         Node::Text(_) => None,
     })
+}
+
+/// ADD-01 v1.1 §2.4.1: a text object's `<Text><Options>`, its 7.1 in
+/// decimal (0 when absent). Found by `kind`, not the localised `type`.
+pub fn text_options(o: &Element) -> u64 {
+    kid(o, "Text")
+        .and_then(|t| kid(t, "Options"))
+        .and_then(|e| e.text().trim().parse().ok())
+        .unwrap_or(0)
 }
 
 fn num<T: std::str::FromStr>(e: &Element, attr: &str) -> Option<T> {
@@ -797,9 +829,17 @@ impl Installer<'_> {
                     .map(Element::text)
                     .unwrap_or_default();
                 let text = self.strings.get(&text).cloned().unwrap_or(text);
+                let mut record = text_record(b);
+                // ADD-01 v1.1 §2.4.1: `<Text><Options>` is 7.1, kept as
+                // read. 🔸 With bit 08 (placeholders by name) the install
+                // is untested: 7.1 stays 0 and the text literal.
+                let flags = text_options(o);
+                if flags & layouts::TEXT_PLACEHOLDERS == 0 {
+                    layouts::set_text_flags(&mut record, flags);
+                }
                 NewObject {
                     text: Some(text),
-                    ..text_record(b).into()
+                    ..record.into()
                 }
             }
             layouts::OBJ_FIELD => {
@@ -935,9 +975,9 @@ pub fn install(
 ) -> Result<Manifest, AddonError> {
     let template = files
         .get("template.xml")
-        .and_then(|t| std::str::from_utf8(t).ok())
+        .and_then(|t| xml_text(t))
         .ok_or(AddonError::Package("template.xml"))?;
-    let root = parse(template).map_err(|_| AddonError::Package("template.xml"))?;
+    let root = parse(&template).map_err(|_| AddonError::Package("template.xml"))?;
     let structure = kid(&root, "Structure")
         .and_then(|s| kid(s, "AddAction"))
         .ok_or(AddonError::Package("template.xml"))?;

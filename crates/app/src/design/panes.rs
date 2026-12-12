@@ -1236,16 +1236,17 @@ impl Designer {
             if let Some(e) = pane_combo(ui, at(o, [107.0, y, 134.0, 20.0]), salt, cur, &entries) {
                 self.each_field(ids, "field_entry", |x| {
                     x.field_flags = e.store(x.field_flags, find);
-                    // v1.19 §2.11.1: `CanEntryCalc` only with the option.
-                    if !find && e != FieldEntry::Calculated {
+                    // v1.19 §2.11.1: `CanEntryCalc` only with the option;
+                    // v1.21: in either mode (one calculation for both, 🔸).
+                    if !FieldEntry::calculated(x.field_flags) {
                         x.entry_calc = None;
                     }
                 });
             }
         }
-        // LAY-02 v1.19 §2.11: *Défini par calcul*'s calculation (Browse
-        // mode, 🔸 Find mode's), set in Specify Calculation.
-        let calc_on = FieldEntry::of(flags, false) == FieldEntry::Calculated;
+        // LAY-02 v1.19 §2.11: *Défini par calcul*'s calculation, set in
+        // Specify Calculation; v1.21: Browse or Find mode's.
+        let calc_on = FieldEntry::calculated(flags);
         let r = at(o, [17.0, 211.0, 193.0, 18.0]);
         calc_box(ui, r, t("Calculation"), calc_on);
         let cur = (obj.entry_calc.as_ref())

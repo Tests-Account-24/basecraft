@@ -4991,12 +4991,17 @@ pub fn run_layout_op(d: &mut Doc, current: usize, op: &LayoutOp) -> Result<usize
             };
             let st = fmstore::update::Layout::default();
             let mut b = d.file.bytes().to_vec();
+            // LAY-09 v1.6 §2.5: merge fields typed by name are stored by
+            // identifier, as typed text is; a stored name form stays literal.
+            let stored = |c: &str| d.db.merge_stored(c, *to);
             let made = match kind {
                 NewKind::Labels { format, content } => {
-                    create_label_layout(&mut b, &n, occ, format, content, true, None, who, st)
+                    let c = stored(content);
+                    create_label_layout(&mut b, &n, occ, format, &c, true, None, who, st)
                 }
                 NewKind::Envelopes { content } => {
-                    create_envelope_layout(&mut b, &n, occ, content, true, None, who, st)
+                    let c = stored(content);
+                    create_envelope_layout(&mut b, &n, occ, &c, true, None, who, st)
                 }
                 NewKind::Standard => {
                     return run_layout_op(d, current, &LayoutOp::New { name: n, to: *to });
@@ -6039,6 +6044,13 @@ pub(crate) mod tests {
         use fmstore::labels::{LabelFormat, read_print_flags, read_print_setup};
         let bytes = fmp12::schema_edit::new_file("Contacts").unwrap();
         let file = fmp12::File::from_bytes(bytes).unwrap();
+        let mut ed = fmp12::schema_edit::Editor::open(&file).unwrap();
+        let t = ed.table_id("Contacts").unwrap();
+        for n in ["Name", "City"] {
+            let spec = fmp12::schema_edit::FieldSpec::new(n, fmp12::schema::DataType::Text);
+            ed.add_field(t, &spec).unwrap();
+        }
+        let file = fmp12::File::from_bytes(ed.finish().unwrap()).unwrap();
         let db = engine::Database::load(&file).unwrap();
         let mut d = Doc {
             name: "Contacts".into(),
@@ -6064,7 +6076,10 @@ pub(crate) mod tests {
         assert_eq!(l.name, "Etiquettes");
         assert_eq!((l.table_occurrence & 0xFFF) as u32, to);
         let t = l.objects.iter().find(|o| o.text.is_some()).unwrap();
-        assert_eq!(t.text.as_deref(), Some("<<Name>>\r<<City>>"));
+        // LAY-09 v1.6 §2.5: stored by identifier, shown by name.
+        let text = t.text.as_deref().unwrap();
+        assert_ne!(text, "<<Name>>\r<<City>>");
+        assert_eq!(d.db.merge_names(text, to), "<<Name>>\r<<City>>");
         let p = read_print_setup(d.file.bytes(), l.id).unwrap().unwrap();
         assert_eq!((p.columns, p.column_width), (3, 189.0));
         let f = read_print_flags(d.file.bytes(), l.id).unwrap().unwrap();

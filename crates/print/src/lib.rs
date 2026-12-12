@@ -496,7 +496,16 @@ impl Ctx<'_> {
     }
 
     /// `<<Field>>`, `<<TO::Field>>` and the `{{Symbol}}`s ([`symbols`]) in layout text.
-    fn merge(&self, text: &str, record: Option<usize>, group: &[usize], body: bool) -> String {
+    /// LAY-09 v1.6 §2.5 (P07): a merge field by name is looked up only when
+    /// `by_name` ([`LayoutObject::merges_names`]); otherwise it prints as text.
+    fn merge(
+        &self,
+        text: &str,
+        record: Option<usize>,
+        group: &[usize],
+        body: bool,
+        by_name: bool,
+    ) -> String {
         let to = layout_to(self.layout);
         let found = engine::FoundSet {
             table: self.db.table_of(to).map_or(0, |t| t.id),
@@ -512,7 +521,15 @@ impl Ctx<'_> {
                 break;
             };
             let name = &rest[a + 2..a + b];
-            if let Some((to, f)) = self.db.merge_field(name, layout_to(self.layout)) {
+            let found = match fmp12::layouts::merge_ref(name) {
+                None if !by_name && !name.starts_with("$$") => {
+                    out.push_str(&rest[a..a + b + 2]);
+                    None
+                }
+                None => self.db.merge_field(name, layout_to(self.layout)),
+                r => r,
+            };
+            if let Some((to, f)) = found {
                 out.push_str(&self.field_text((to as u64, f as u64, 1), record, group, body));
             }
             rest = &rest[a + b + 2..];
@@ -1540,7 +1557,9 @@ fn draw(
         if !o.live_text() {
             return paint_styled(out, lk, r, o, str::to_string);
         }
-        return paint_styled(out, lk, r, o, |t| ctx.merge(t, record, group, body));
+        return paint_styled(out, lk, r, o, |t| {
+            ctx.merge(t, record, group, body, o.merges_names())
+        });
     } else {
         return;
     };

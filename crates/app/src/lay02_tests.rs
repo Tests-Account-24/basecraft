@@ -127,6 +127,79 @@ fn x47_entry_by_calculation() {
     assert_eq!(inputs(&h), 2, "$$e = 0: refused again");
 }
 
+/// Circles painted (the Find-mode magnifiers' lenses among them).
+fn circles(h: &Harness<'_, App>) -> usize {
+    (h.output().shapes.iter())
+        .filter(|c| matches!(c.shape, egui::Shape::Circle(_)))
+        .count()
+}
+
+/// LAY-02 v1.21 §2.11, E02–E04: *Défini par calcul* in Find mode on
+/// ClientName (101), moved over ClientId (100). `$$f` empty: ClientName
+/// is not entered, the click and `zz` go to ClientId under it, and it has
+/// no magnifier. `$$f` = 1: ClientName is entered and takes `zz`. Nothing
+/// else goes into the request.
+#[test]
+fn e02_e04_find_entry_by_calculation() {
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    h.run_steps(3);
+    let plain = circles(&h);
+    let mut app = shop_app();
+    let li = app.layout;
+    let objs = &mut app.doc.as_mut().unwrap().layouts[li].objects;
+    let under = objs.iter().find(|o| o.id == 100).unwrap().bounds.clone();
+    let o = objs.iter_mut().find(|o| o.id == 101).unwrap();
+    o.bounds = under;
+    o.field_flags = FieldEntry::Calculated.store(o.field_flags, true);
+    o.entry_calc = Some(tokens("$$f = 1"));
+    // In front of ClientId (the list is front to back).
+    let i = objs.iter().position(|o| o.id == 101).unwrap();
+    let front = objs.remove(i);
+    objs.insert(0, front);
+    let db = &app.doc.as_ref().unwrap().db;
+    let t = db.tables.iter().find(|t| t.name == "Invoices").unwrap();
+    let id = t.field_by_name("ClientId").unwrap().id;
+    let name = t.field_by_name("ClientName").unwrap().id;
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    h.run_steps(3);
+    // E04: one magnifier fewer.
+    assert_eq!(circles(&h), plain - 1, "no magnifier on ClientName");
+    // E02: refused; the click reaches ClientId.
+    assert_eq!(inputs(&h), 2);
+    click_input(&mut h, 0);
+    h.run_steps(2);
+    h.event(egui::Event::Text("zz".into()));
+    h.run_steps(3);
+    let req = |h: &Harness<'_, App>, f: u32| h.state().request.get(&f).cloned().unwrap_or_default();
+    assert_eq!(req(&h, id), "zz");
+    assert_eq!(req(&h, name), "");
+    // E03: `$$f` = 1, entered.
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    let g = &mut h.state_mut().engine.as_mut().unwrap().session.globals;
+    g.insert(("$$f".into(), 1), calc::Value::int(1));
+    h.run_steps(3);
+    assert_eq!(inputs(&h), 3);
+    click_input(&mut h, 0);
+    h.run_steps(2);
+    h.event(egui::Event::Text("zz".into()));
+    h.run_steps(3);
+    assert_eq!(req(&h, name), "zz");
+    assert_eq!(req(&h, id), "zz");
+    // Only the typed criteria are in the request.
+    assert_eq!(
+        h.state().request.values().filter(|v| !v.is_empty()).count(),
+        2
+    );
+}
+
 /// *Passer à l'objet suivant avec* › *Retour*: Return moves to the next
 /// field of the tab order. With *Tabulation* and *Retour* off, Tab and
 /// Return keep the focus (v1.15: they type, X44–X45).
@@ -231,6 +304,22 @@ fn x46_placeholder_in_find_mode() {
         away > entered + 20.0,
         "after the magnifier: {away} {entered}"
     );
+}
+
+/// LAY-02 v1.21 §2.11.1, E06–E07: the placeholder is an on-screen hint:
+/// drawn in the empty field in Browse mode, not in Preview mode.
+#[test]
+fn e06_e07_placeholder_not_in_preview() {
+    let app = no_name(shop_with(101, |o| {
+        o.set_placeholder(Some(tokens("\"PHX\"")));
+    }));
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    assert!(painted(&h).iter().any(|t| t == "PHX"), "E06 Browse");
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    let p = painted(&h);
+    assert!(!p.iter().any(|t| t.contains("PHX")), "E07 Preview {p:?}");
 }
 
 /// The placeholder text is drawn in an empty field in Browse mode, and in

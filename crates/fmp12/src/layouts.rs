@@ -487,6 +487,17 @@ impl LayoutObject {
         fmstore::merge::live(flags, self.text.as_deref().unwrap_or(""))
     }
 
+    /// LAY-09 v1.6 §2.5 (P07): whether a merge field written by name
+    /// (`<<TO::Field>>`) is looked up when drawn. FileMaker merges only the
+    /// stored identifier form, so a text read from a file (its 7.1 known)
+    /// draws a name form literally, even with bit `08`. 🔸 BaseCraft's own
+    /// objects not yet written (no 7.1) keep merging names.
+    pub fn merges_names(&self) -> bool {
+        self.text_flags
+            .filter(|_| self.kind == kind::TEXT)
+            .is_none()
+    }
+
     /// LAY-02 v1.13 §2.11 (X20): *Afficher la barre de défilement
     /// vertical*, bit [`field_flags::FO_SCROLL_BAR`], and the style number
     /// 5.3 from 61 to 68 (back from 68 to 61 when cleared); v1.15 §2.11.1
