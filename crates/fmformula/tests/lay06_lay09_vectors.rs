@@ -655,6 +655,64 @@ fn lay06_lay09_vectors() {
     );
     t.section("v1.5 §2.5 / P01–P06 placeholder flag", m);
 
+    // LAY-09 v1.7 §2.5, P08: bit 02 plays no part in placeholders; every
+    // `flags` value comes back unchanged on copy.
+    let m = t.mark();
+    let b_obj = |x: &str, f: u64| {
+        format!(
+            "<Object type=\"Text\" name=\"{x}\"><Bounds top=\"650\" left=\"359\" bottom=\"673\" right=\"900\"/><Text><StyledText><Data><![CDATA[{x} {{{{NuméroPage}}}}]]></Data></StyledText></Text><TextObj flags=\"{f}\"/></Object>"
+        )
+    };
+    let bs = [("B0", 0), ("B2", 2), ("B8", 8), ("BA", 10)];
+    let xml = format!(
+        "<fmxmlsnippet type=\"LayoutObjectList\"><Layout>{}</Layout></fmxmlsnippet>",
+        bs.iter().map(|(x, f)| b_obj(x, *f)).collect::<String>()
+    );
+    ok(fmstore::clipboard::paste(
+        &mut g,
+        &xml,
+        fmstore::clipboard::Target::Layout(lc),
+        None,
+        WHO,
+        lay(),
+    ));
+    let objs = ok(read_objects(&g, lc));
+    let named = |n: &str| objs.objects.iter().find(|o| o.name.as_deref() == Some(n));
+    let (mut rt, mut calc) = an.at(&g, 2);
+    for (x, f) in bs {
+        let o = named(x);
+        let stored = o.and_then(|o| o.text.clone()).unwrap_or_default();
+        let shown = attr(&mut rt, &mut calc, x, "content");
+        let ids = o.map(|o| vec![o.id]).unwrap_or_default();
+        let sel = fmstore::clipboard::Selection::LayoutObjects {
+            layout: lc,
+            ids: &ids,
+        };
+        let back = ok(fmstore::clipboard::copy(&g, sel, None))
+            .map(|c| c.1)
+            .unwrap_or_default();
+        let live = f & 8 != 0;
+        let want_stored = if live {
+            format!("{x} {{{{1015}}}}")
+        } else {
+            format!("{x} {{{{NuméroPage}}}}")
+        };
+        let want_shown = if live {
+            format!("{x} ?")
+        } else {
+            want_stored.clone()
+        };
+        t.check(
+            &format!("P08 {x}: flags {f} kept, stored and drawn"),
+            o.and_then(text_flags) == Some(f)
+                && stored == want_stored
+                && shown == want_shown
+                && back.contains(&format!("<TextObj flags=\"{f}\">")),
+            || format!("{:?} {stored:?} {shown:?} {back}", o.and_then(text_flags)),
+        );
+    }
+    t.section("v1.7 §2.5 / P08 bit 02 and placeholders", m);
+
     println!("LAY-06 / LAY-09 summary:");
     for l in &t.lines {
         println!("  {l}");

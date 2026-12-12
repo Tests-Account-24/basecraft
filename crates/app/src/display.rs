@@ -115,6 +115,7 @@ pub fn style(lk: &Look, kind: u64) -> RenderStyle {
         // drawn. The portal's scroll bar is set by [`render`].
         alt_fill: None,
         scroll_bar: false,
+        one_line: false,
     }
 }
 
@@ -155,6 +156,9 @@ pub fn render(
     }
     let fonts: Vec<TrueType> = TrueType::parse(&f.data).into_iter().collect();
     let mut st = style(lk, o.kind);
+    // LAY-09 v1.7 §2.5 (P09): without bit 02 a text read from a file
+    // stays on one line; BaseCraft's own (no 7.1) wraps as before.
+    st.one_line = o.wraps() == Some(false);
     // LAY-02 §2.6: the vertical scroll bar (0x01), not when it only shows
     // while scrolling (0x100).
     {

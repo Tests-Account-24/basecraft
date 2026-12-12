@@ -754,3 +754,53 @@ fn lay08_vectors() {
 
     t.report("LAY-08");
 }
+
+/// LAY-09 v1.7 §2.5, P09 in Browse mode: a text read without bit `02`
+/// (`one_line`) is one line, right-aligned it runs out of the box to the
+/// left, not clipped across; with it (and BaseCraft's own) it wraps.
+#[test]
+fn p09_one_line_runs_out_of_the_box() {
+    use fmstore::layouts::OBJ_TEXT;
+    use fmstore::pdf::Align;
+    let data = face();
+    let tt = TrueType::parse(&data).unwrap_or_else(|| panic!("synthetic font"));
+    let fonts = [tt];
+    let w = obj(OBJ_TEXT, 1, b(100.0, 100.0, 180.0, 160.0));
+    let text = "W0 aaaa bbbb cccc dddd eeee ffff";
+    let drawn = |one_line: bool| {
+        render_layout(
+            std::slice::from_ref(&w),
+            &|_, _| Some(text.to_string()),
+            2,
+            &|_| vec![],
+            &fonts,
+            &|_| RenderStyle {
+                align: Align::Right,
+                one_line,
+                ..RenderStyle::basecraft(OBJ_TEXT)
+            },
+        )
+    };
+    let one = drawn(true);
+    let lines = blocks(&one, 1);
+    assert_eq!(lines.len(), 1, "one line");
+    assert_eq!(lines[0].runs[0].text, text);
+    let clip = one
+        .iter()
+        .find(|i| matches!(i.shape, Shape::Block(_)))
+        .map(|i| i.clip);
+    assert!(
+        clip.is_some_and(|c| c.left < 100.0 && c.right > 180.0),
+        "{clip:?}"
+    );
+    let wrapped = drawn(false);
+    assert!(blocks(&wrapped, 1).len() > 1, "wraps");
+    let clip = wrapped
+        .iter()
+        .find(|i| matches!(i.shape, Shape::Block(_)))
+        .map(|i| i.clip);
+    assert!(
+        clip.is_some_and(|c| c.left >= 100.0 && c.right <= 180.0),
+        "{clip:?}"
+    );
+}

@@ -1359,3 +1359,130 @@ fn p07_name_form_merge_field_stays_literal() {
         assert!(has(&bytes, s), "{s}");
     }
 }
+
+/// The text blocks of the first page: (text, bounds, colour).
+fn blocks(out: &Out) -> Vec<(String, PdfBounds, [f64; 3])> {
+    out.pages[0]
+        .groups
+        .iter()
+        .flat_map(|g| &g.shapes)
+        .filter_map(|s| match s {
+            Shape::Block(b) => Some((
+                b.runs.iter().map(|r| r.text.as_str()).collect(),
+                b.bounds,
+                b.runs.first()?.rgb,
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// PRN-02 v1.7 §2.1a, F31–F32: the placeholder of a blank record with
+/// placeholder text and the value of the current record are drawn in the
+/// same block: same box, same clip (the field's text box: its bounds less
+/// the padding, cut at the text box's bottom), same baseline (the block's
+/// top + the font's ascent); only the colour differs.
+#[test]
+fn f31_f32_placeholder_placed_and_clipped_as_the_value() {
+    let ph = fmp12::calc::compile("\"PHX\"", 0, &NoNames).unwrap().tokens;
+    let paper = Paper::letter();
+    let shown = |rows: &[(&str, &str, &str)], blank: bool| {
+        let mut db = db(rows);
+        db.layouts[0].objects.retain(|o| o.id == 4);
+        db.layouts[0].objects[0].set_placeholder(Some(ph.clone()));
+        let (r, a) = if blank {
+            (db.tables[0].new_record(), Appearance::Placeholder)
+        } else {
+            (0, Appearance::AsFormatted)
+        };
+        let o = PrintOptions {
+            appearance: a,
+            ..Default::default()
+        };
+        let (out, _, _) = drawn(&db, &Charts::new(), 1, &[r], &[], &paper, &o).unwrap();
+        let b = blocks(&out);
+        assert_eq!(b.len(), 1, "{b:?}");
+        b[0].clone()
+    };
+    let (pt, pb, pc) = shown(&[], true);
+    let (vt, vb, vc) = shown(&[("PHX", "Paris", "5")], false);
+    assert_eq!((pt.as_str(), vt.as_str()), ("PHX", "PHX"));
+    assert_eq!(pb, vb, "F31/F32: same box, clip and baseline");
+    assert!(pc.iter().all(|c| (c - 0.8).abs() < 1e-6), "F30 grey {pc:?}");
+    assert_ne!(vc, pc);
+    let lk = resolve(None, &ObjectStyle::default());
+    let [t, r, bo, l] = lk.padding.map(f64::from);
+    assert!(
+        (pb.right - pb.left - (120.0 - l - r)).abs() < 1e-6,
+        "inset across: {pb:?}"
+    );
+    // The clip ends at the text box's bottom (the field is 18 high), the
+    // line placed in the text box as the look aligns it.
+    let ch = 18.0 - t - bo;
+    let lh = f64::from(lk.font_size.max(4.0)) * fp::LEADING;
+    let down = match lk.valign {
+        0 => 0.0,
+        2 => ch - lh,
+        _ => (ch - lh) / 2.0,
+    };
+    assert!(
+        (pb.bottom - pb.top - (ch - down)).abs() < 1e-6,
+        "clip at the text box: {pb:?}"
+    );
+}
+
+/// LAY-09 v1.7 §2.5, P09: a text with 7.1 = 2 wraps between words
+/// inside the text box, starting at its top when it does not fit, and
+/// the lines past its bottom are not drawn; with 7.1 = 0 it is one line,
+/// clipped to the text box. A text with no 7.1 (BaseCraft's own) keeps
+/// one line per paragraph.
+#[test]
+fn p09_bit_02_wraps_inside_the_object() {
+    // Longer than the spec's text, so that it passes the box's bottom
+    // whatever the installed fonts.
+    let text = "W2 aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll mmmm";
+    let paper = Paper::letter();
+    let rows = |flags: Option<u64>| {
+        let mut db = db(&[]);
+        let mut o = obj(30, 0.0, 300.0, None, Some(text));
+        o.bounds.bottom = 60.0;
+        o.bounds.right = 380.0;
+        o.text_flags = flags;
+        db.layouts[0].objects = vec![o];
+        db.layouts[0].parts = vec![part(part::BODY, 0.0, 80.0)];
+        let o = PrintOptions::default();
+        let (out, _, _) = drawn(&db, &Charts::new(), 1, &[0], &[], &paper, &o).unwrap();
+        blocks(&out)
+    };
+    let [t, r, bo, l] = resolve(None, &ObjectStyle::default())
+        .padding
+        .map(f64::from);
+    let w2 = rows(Some(2));
+    assert!(w2.len() >= 3, "P09 wrapped: {w2:?}");
+    let joined: String = w2.iter().map(|b| b.0.as_str()).collect();
+    assert!(text.starts_with(&joined), "{joined}");
+    assert!(
+        !joined.contains("mmmm"),
+        "P09 lines past the bottom: {w2:?}"
+    );
+    let first = w2[0].1;
+    let lh = w2[1].1.top - first.top;
+    let bottom = first.top + (60.0 - t - bo);
+    for (_, b, _) in &w2 {
+        assert_eq!(
+            (b.left, b.right, b.bottom),
+            (first.left, first.right, bottom)
+        );
+        assert!(b.top + lh <= bottom + 1e-6, "inside the box: {b:?}");
+    }
+    for flags in [Some(0), None] {
+        let w0 = rows(flags);
+        assert_eq!(w0.len(), 1, "{flags:?}: one line {w0:?}");
+        assert_eq!(w0[0].0, text, "{flags:?}");
+        let b = w0[0].1;
+        assert!(
+            (b.right - b.left - (80.0 - r - l)).abs() < 1e-6,
+            "{flags:?}: clipped to the text box {b:?}"
+        );
+    }
+}

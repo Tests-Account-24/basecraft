@@ -319,6 +319,20 @@ impl Look {
 
     /// [`Self::paint_text`], returning where its glyphs' ink is (in `r`).
     pub fn paint_text_ink(&self, painter: &egui::Painter, r: Rect, text: &str) -> Rect {
+        self.paint_text_in(painter, r, r, text, false)
+    }
+
+    /// [`Self::paint_text_ink`] clipped to `clip`; with `wrap` (LAY-09
+    /// v1.7 §2.5, P09) broken between words to the content width, the
+    /// lines after the first that pass the content's bottom not drawn.
+    fn paint_text_in(
+        &self,
+        painter: &egui::Painter,
+        r: Rect,
+        clip: Rect,
+        text: &str,
+        wrap: bool,
+    ) -> Rect {
         let c = self.content_rect(r);
         let x = [c.left(), c.center().x, c.right()][self.align as usize];
         let y = [c.top(), c.center().y, c.bottom()][self.valign as usize];
@@ -331,16 +345,26 @@ impl Look {
             text.replace('\r', "\n"),
             self.font(),
             self.color,
-            f32::INFINITY,
+            if wrap { c.width() } else { f32::INFINITY },
         );
         if let Some(s) = job.sections.first_mut() {
             s.format.italics = fake_italic;
         }
         job.halign = anchor.x();
         let galley = painter.layout_job(job);
-        let at = anchor.anchor_size(egui::pos2(x, y), galley.size());
-        let p = painter.with_clip_rect(r);
+        let mut at = anchor.anchor_size(egui::pos2(x, y), galley.size());
+        // Wrapped text that does not fit starts at the top (P09).
+        if wrap && galley.size().y > c.height() {
+            at = at.translate(Vec2::new(0.0, c.top() - at.top()));
+        }
         let pos = at.min - galley.rect.min.to_vec2();
+        let clip = if wrap {
+            let rows = galley.rows.iter().map(|row| pos.y + row.rect().bottom());
+            fitting(clip, rows, c.bottom())
+        } else {
+            clip
+        };
+        let p = painter.with_clip_rect(clip);
         // A font without a bold face: bold text is drawn twice.
         if fake_bold {
             p.galley(pos + Vec2::new(0.6, 0.0), galley.clone(), self.color);
@@ -353,7 +377,7 @@ impl Look {
             }
         }
         p.galley(pos, galley, self.color);
-        ink.intersect(r)
+        ink.intersect(clip)
     }
 
     /// Paints a text object's text with its style runs and paragraph
@@ -366,7 +390,14 @@ impl Look {
         o: &fmp12::layouts::LayoutObject,
         f: impl Fn(&str) -> String,
     ) {
-        self.paint_styled_ink(painter, r, o, f);
+        // LAY-09 v1.7 §2.5 (P09): in Browse (and Layout) mode a one-line
+        // text read from a file runs out of the box across.
+        let clip = if o.wraps() == Some(false) {
+            r.expand2(Vec2::new(r.width() + 1e4, 0.0))
+        } else {
+            r
+        };
+        self.paint_styled_in(painter, r, clip, o, f);
     }
 
     /// [`Self::paint_styled`], returning its ink for plain text (styled
@@ -379,12 +410,28 @@ impl Look {
         o: &fmp12::layouts::LayoutObject,
         f: impl Fn(&str) -> String,
     ) -> Rect {
+        self.paint_styled_in(painter, r, r, o, f)
+    }
+
+    /// [`Self::paint_styled_ink`] clipped to `clip`. LAY-09 v1.7 §2.5
+    /// (P09): a text read with bit `02` wraps inside the content width;
+    /// without a stored 7.1, one line per paragraph as before.
+    fn paint_styled_in(
+        &self,
+        painter: &egui::Painter,
+        r: Rect,
+        clip: Rect,
+        o: &fmp12::layouts::LayoutObject,
+        f: impl Fn(&str) -> String,
+    ) -> Rect {
         let text = o.text.as_deref().unwrap_or("");
         let runs = o.char_runs();
         let aligns = o.paragraph_aligns();
+        let wrap = o.wraps() == Some(true);
         if runs.is_empty() && aligns.iter().all(|a| *a == 0) {
-            return self.paint_text_ink(painter, r, &f(text));
+            return self.paint_text_in(painter, r, clip, &f(text), wrap);
         }
+        let c = self.content_rect(r);
         // Paragraphs of (text, style) pieces.
         let mut paras: Vec<Vec<(String, CharStyle)>> = vec![Vec::new()];
         for (piece, style) in fmp12::layouts::styled_pieces(text, &runs) {
@@ -408,7 +455,14 @@ impl Look {
                     3 => 2,
                     _ => 0,
                 };
-                let (job, bold) = self.styled_job(p);
+                let (mut job, mut bold) = self.styled_job(p);
+                if wrap {
+                    let h = [egui::Align::Min, egui::Align::Center, egui::Align::Max];
+                    for j in [&mut job, &mut bold] {
+                        j.wrap.max_width = c.width();
+                        j.halign = h[align as usize];
+                    }
+                }
                 (job, bold, align)
             })
             .collect();
@@ -416,14 +470,25 @@ impl Look {
             .into_iter()
             .map(|(j, b, a)| (painter.layout_job(j), painter.layout_job(b), a))
             .collect();
-        let c = self.content_rect(r);
         let height: f32 = galleys.iter().map(|g| g.0.size().y).sum();
         let mut y = match self.valign {
             0 => c.top(),
+            _ if wrap && height > c.height() => c.top(),
             1 => c.center().y - height / 2.0,
             _ => c.bottom() - height,
         };
-        let p = painter.with_clip_rect(r);
+        let mut clip = clip;
+        if wrap {
+            let mut top = y;
+            let mut bottoms = vec![];
+            for (g, _, _) in &galleys {
+                let dy = top - g.rect.min.y;
+                bottoms.extend(g.rows.iter().map(|row| dy + row.rect().bottom()));
+                top += g.size().y;
+            }
+            clip = fitting(clip, bottoms, c.bottom());
+        }
+        let p = painter.with_clip_rect(clip);
         for (g, bold, align) in galleys {
             let w = g.size().x;
             let x = [c.left(), c.center().x - w / 2.0, c.right() - w][align as usize];
@@ -506,6 +571,19 @@ impl Look {
         bold.wrap.max_width = f32::INFINITY;
         (job, bold)
     }
+}
+
+/// `clip` cut below the last row (row bottoms in order) that ends above
+/// `bottom`, the first row always kept (LAY-09 v1.7 §2.5, P09: wrapped
+/// lines past the bottom are not drawn).
+fn fitting(clip: Rect, rows: impl IntoIterator<Item = f32>, bottom: f32) -> Rect {
+    let end = rows
+        .into_iter()
+        .enumerate()
+        .take_while(|&(i, b)| i == 0 || b <= bottom + 0.5)
+        .last()
+        .map_or(clip.bottom(), |(_, b)| b);
+    Rect::from_min_max(clip.min, egui::pos2(clip.max.x, clip.max.y.min(end)))
 }
 
 /// Strokes the sides of `r` inside it: top, right, bottom, left.
