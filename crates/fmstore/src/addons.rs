@@ -795,7 +795,7 @@ impl Installer<'_> {
             for (n, p) in (1u32..).zip(&parts) {
                 let objs = kid(p, "ObjectList");
                 for o in objs.into_iter().flat_map(|l| kids(l, "LayoutObject")) {
-                    self.object(id, n, o, &name)?;
+                    self.object(id, occ, n, o, &name)?;
                 }
             }
         }
@@ -805,6 +805,7 @@ impl Installer<'_> {
     fn object(
         &mut self,
         layout: u32,
+        occ: u32,
         part: u32,
         o: &Element,
         lname: &str,
@@ -830,15 +831,15 @@ impl Installer<'_> {
                     .unwrap_or_default();
                 let text = self.strings.get(&text).cloned().unwrap_or(text);
                 let mut record = text_record(b);
-                // ADD-01 v1.1 §2.4.1: `<Text><Options>` is 7.1, kept as
-                // read. 🔸 With bit 08 (placeholders by name) the install
-                // is untested: 7.1 stays 0 and the text literal.
+                // ADD-01 v1.2 §2.4.1 (T03–T05): `<Text><Options>` is 7.1,
+                // kept as read; with bit 08 the text is converted as pasted
+                // with `flags="8"`, by name in the target as it is now
+                // (`<<field>>`: the layout's own occurrence); a name that
+                // does not resolve stays literal.
                 let flags = text_options(o);
-                if flags & layouts::TEXT_PLACEHOLDERS == 0 {
-                    layouts::set_text_flags(&mut record, flags);
-                }
+                layouts::set_text_flags(&mut record, flags);
                 NewObject {
-                    text: Some(text),
+                    text: Some(crate::merge::pasted(self.file, Some(occ), flags, &text)),
                     ..record.into()
                 }
             }

@@ -719,7 +719,8 @@ fn xar_round_trip() {
 /// ADD-01 v1.1 §2.4.1, T01: text objects in `template.xml` are
 /// `<LayoutObject kind="2">` with `<Text><Options>` = the stored 7.1 (0, 2,
 /// 8), no `<TextObj>`; the bit-08 text goes to the string table by name.
-/// Installed, 7.1 is kept as read (🔸 bit 08: not, the text literal).
+/// Installed, 7.1 is kept as read (v1.2: bit 08 too; `C::n` does not
+/// resolve in the target, so the text stays in name form).
 /// T02: the same template in UTF-16 LE with a BOM installs the same.
 #[test]
 fn t01_t02_text_options() {
@@ -786,7 +787,7 @@ fn t01_t02_text_options() {
     let want: BTreeMap<String, Option<u64>> = [
         ("Nom & co", Some(0)),
         ("Plain2", Some(2)),
-        ("MZ <<C::n>>", Some(0)),
+        ("MZ <<C::n>>", Some(8)),
     ]
     .into_iter()
     .map(|(t, f)| (t.to_string(), f))
@@ -807,4 +808,145 @@ fn t01_t02_text_options() {
         .chain("<a/>".encode_utf16().flat_map(u16::to_be_bytes))
         .collect();
     assert_eq!(xml_text(&be).as_deref(), Some("<a/>"));
+}
+
+/// ADD-01 v1.2 §2.4.1, §2.5, T03–T06: a package whose layouts `fnd`, `PP`
+/// hold texts with bit 08, installed into a target that already has
+/// occurrence `fnd` (with a field `uS`) and layouts `fnd`, `PP`. Installed,
+/// 7.1 is kept (8, 0); `{{NuméroPage}}` becomes the symbol (T03);
+/// `<<fnd::uS>>` binds to the target's own `fnd`, qualified, and `<<uS>>`
+/// to the layout's occurrence `fnd 2`, unqualified (T04); `<<fnd::nope>>`
+/// and `<<zz::uS>>` stay literal (T05); the layouts are `fnd 2`, `PP 2`,
+/// the target's own unchanged, no records (T06).
+#[test]
+fn t03_t06_install_converts_placeholders() {
+    use fmstore::addons::build_package;
+    use fmstore::layouts::{set_text_flags, text_flags};
+    use fmstore::merge::{SYM_PAGE, encode_merge, to_stored};
+    use fmstore::scripts::FieldRef;
+    let lay = Layout::default();
+    let mut src = source();
+    let fnd = ok(read_layouts(&src))
+        .values()
+        .find(|l| l.name == "fnd")
+        .map_or(0, |l| l.id);
+    let own = ok(read_catalog(&src, &OCCURRENCES))
+        .entries
+        .into_iter()
+        .find(|(_, e)| e.name == "fnd")
+        .map(|(id, _)| id);
+    let pp = ok(create_layout(
+        &mut src,
+        "PP",
+        own.unwrap_or(0),
+        NewKind::Form,
+        true,
+        None,
+        WHO,
+        lay,
+    ));
+    let typed = "PZ <<fnd::uS>> Q<<fnd::nope>> R<<zz::uS>> S<<uS>> p={{NuméroPage}}";
+    let stored = to_stored(&src, own, typed);
+    for (l, text, flags) in [(fnd, stored.as_str(), 8), (pp, "Plain <<uS>>", 0)] {
+        let mut r = text_record(b(220.0, 10.0, 240.0, 400.0));
+        set_text_flags(&mut r, flags);
+        let o = NewObject {
+            text: Some(text.into()),
+            ..r.into()
+        };
+        ok(add_object(&mut src, l, o, Place::Auto, WHO, lay));
+    }
+    let files = ok(build_package(&src, "AddSrc1", "2026-12-12T12:00:00"));
+    assert!(
+        text(&files, "fr.xml").contains("p={{NuméroPage}}"),
+        "name form in the string table"
+    );
+
+    let mut tgt = target();
+    let (t, occ) = {
+        let t = ok(read_catalog(&tgt, &TABLES))
+            .entries
+            .into_iter()
+            .find(|(_, e)| e.name == "fnd");
+        let o = ok(read_catalog(&tgt, &OCCURRENCES))
+            .entries
+            .into_iter()
+            .find(|(_, e)| e.name == "fnd");
+        (t.map_or(0, |x| x.0), o.map_or(0, |x| x.0))
+    };
+    let (us, _) = ok(create_field(
+        &mut tgt,
+        t,
+        "uS",
+        &NewField::standard(DataType::Text),
+        WHO,
+        lay,
+    ));
+    ok(create_layout(
+        &mut tgt,
+        "PP",
+        occ,
+        NewKind::Form,
+        true,
+        None,
+        WHO,
+        lay,
+    ));
+    let before = ok(read_layouts(&tgt));
+    let m = ok(install(&mut tgt, &files, "fr", WHO, lay));
+    // T06.
+    let after = ok(read_layouts(&tgt));
+    let mut names: Vec<&str> = after.values().map(|l| l.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["PP", "PP 2", "fnd", "fnd 2"], "T06");
+    for (id, l) in &before {
+        assert_eq!(after.get(id).map(|x| &x.name), Some(&l.name), "T06 kept");
+    }
+    // T04: the installed occurrence `fnd 2` and its field `uS`.
+    let (fnd2, _) = m
+        .occurrences
+        .iter()
+        .find(|o| o.1 == "fnd 2")
+        .cloned()
+        .unwrap_or_default();
+    let t2 = m.tables.iter().find(|x| x.1 == "fnd 2").map_or(0, |x| x.0);
+    let us2 = ok(read_fields(&tgt, t2))
+        .list()
+        .iter()
+        .find(|f| f.name == "uS")
+        .map_or(0, |f| f.id);
+    assert!(occ != fnd2 && fnd2 != 0 && us != 0 && us2 != 0);
+    let mf = |occurrence, field, q| {
+        format!(
+            "<<{}>>",
+            encode_merge(FieldRef { occurrence, field }, q).unwrap_or_default()
+        )
+    };
+    let want = format!(
+        "PZ {} Q<<fnd::nope>> R<<zz::uS>> S{} p={{{{{SYM_PAGE}}}}}",
+        mf(occ, us, true),
+        mf(fnd2, us2, false)
+    );
+    let installed = |name: &str| {
+        let l = after.values().find(|l| l.name == name).map_or(0, |l| l.id);
+        ok(read_objects(&tgt, l))
+            .objects
+            .iter()
+            .filter(|o| {
+                o.text
+                    .as_deref()
+                    .is_some_and(|t| t.starts_with("PZ") || t.starts_with("Plain"))
+            })
+            .map(|o| (o.text.clone().unwrap_or_default(), text_flags(o)))
+            .collect::<Vec<_>>()
+    };
+    // T03–T05.
+    assert_eq!(installed("fnd 2"), [(want, Some(8))], "T03-T05");
+    assert_eq!(
+        installed("PP 2"),
+        [("Plain <<uS>>".to_string(), Some(0))],
+        "T03 bit clear"
+    );
+    // T06: no records.
+    assert!(ok(record_ids(&tgt, t2)).is_empty(), "T06 no records");
 }
