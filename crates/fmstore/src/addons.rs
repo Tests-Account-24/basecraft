@@ -831,9 +831,10 @@ impl Installer<'_> {
                     .unwrap_or_default();
                 let text = self.strings.get(&text).cloned().unwrap_or(text);
                 let mut record = text_record(b);
-                // ADD-01 v1.2 §2.4.1 (T03–T05): `<Text><Options>` is 7.1,
+                // ADD-01 v1.3 §2.4.1 (T03–T05, T07): `<Text><Options>` is 7.1,
                 // kept as read; with bit 08 the text is converted as pasted
-                // with `flags="8"`, by name in the target as it is now
+                // with `flags="8"`, by name in the target as it is now (after
+                // `tables`: a free name binds to the installed occurrence)
                 // (`<<field>>`: the layout's own occurrence); a name that
                 // does not resolve stays literal.
                 let flags = text_options(o);

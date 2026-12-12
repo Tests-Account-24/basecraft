@@ -810,20 +810,14 @@ fn t01_t02_text_options() {
     assert_eq!(xml_text(&be).as_deref(), Some("<a/>"));
 }
 
-/// ADD-01 v1.2 §2.4.1, §2.5, T03–T06: a package whose layouts `fnd`, `PP`
-/// hold texts with bit 08, installed into a target that already has
-/// occurrence `fnd` (with a field `uS`) and layouts `fnd`, `PP`. Installed,
-/// 7.1 is kept (8, 0); `{{NuméroPage}}` becomes the symbol (T03);
-/// `<<fnd::uS>>` binds to the target's own `fnd`, qualified, and `<<uS>>`
-/// to the layout's occurrence `fnd 2`, unqualified (T04); `<<fnd::nope>>`
-/// and `<<zz::uS>>` stay literal (T05); the layouts are `fnd 2`, `PP 2`,
-/// the target's own unchanged, no records (T06).
-#[test]
-fn t03_t06_install_converts_placeholders() {
+/// The package `AddSrc1` of T03–T07: layout `fnd` holds, with bit 08,
+/// `PZ <<fnd::uS>> Q<<fnd::nope>> R<<zz::uS>> S<<uS>> p={{NuméroPage}}`;
+/// layout `PP` holds `Plain <<uS>>` with 7.1 = 0 and
+/// `Wrap <<fnd::uS>> <<uS>>` with 7.1 = 2.
+fn placeholder_package() -> Files {
     use fmstore::addons::build_package;
-    use fmstore::layouts::{set_text_flags, text_flags};
-    use fmstore::merge::{SYM_PAGE, encode_merge, to_stored};
-    use fmstore::scripts::FieldRef;
+    use fmstore::layouts::set_text_flags;
+    use fmstore::merge::to_stored;
     let lay = Layout::default();
     let mut src = source();
     let fnd = ok(read_layouts(&src))
@@ -847,7 +841,12 @@ fn t03_t06_install_converts_placeholders() {
     ));
     let typed = "PZ <<fnd::uS>> Q<<fnd::nope>> R<<zz::uS>> S<<uS>> p={{NuméroPage}}";
     let stored = to_stored(&src, own, typed);
-    for (l, text, flags) in [(fnd, stored.as_str(), 8), (pp, "Plain <<uS>>", 0)] {
+    let texts = [
+        (fnd, stored.as_str(), 8),
+        (pp, "Plain <<uS>>", 0),
+        (pp, "Wrap <<fnd::uS>> <<uS>>", 2),
+    ];
+    for (l, text, flags) in texts {
         let mut r = text_record(b(220.0, 10.0, 240.0, 400.0));
         set_text_flags(&mut r, flags);
         let o = NewObject {
@@ -861,6 +860,24 @@ fn t03_t06_install_converts_placeholders() {
         text(&files, "fr.xml").contains("p={{NuméroPage}}"),
         "name form in the string table"
     );
+    files
+}
+
+/// ADD-01 v1.2 §2.4.1, §2.5, T03–T06: a package whose layouts `fnd`, `PP`
+/// hold texts with bit 08, installed into a target that already has
+/// occurrence `fnd` (with a field `uS`) and layouts `fnd`, `PP`. Installed,
+/// 7.1 is kept (8, 0); `{{NuméroPage}}` becomes the symbol (T03);
+/// `<<fnd::uS>>` binds to the target's own `fnd`, qualified, and `<<uS>>`
+/// to the layout's occurrence `fnd 2`, unqualified (T04); `<<fnd::nope>>`
+/// and `<<zz::uS>>` stay literal (T05); the layouts are `fnd 2`, `PP 2`,
+/// the target's own unchanged, no records (T06).
+#[test]
+fn t03_t06_install_converts_placeholders() {
+    use fmstore::layouts::text_flags;
+    use fmstore::merge::{SYM_PAGE, encode_merge};
+    use fmstore::scripts::FieldRef;
+    let lay = Layout::default();
+    let files = placeholder_package();
 
     let mut tgt = target();
     let (t, occ) = {
@@ -949,4 +966,90 @@ fn t03_t06_install_converts_placeholders() {
     );
     // T06: no records.
     assert!(ok(record_ids(&tgt, t2)).is_empty(), "T06 no records");
+}
+
+/// ADD-01 v1.3 §2.4.1, T07: the same package installed into a target whose
+/// only table, occurrence and layout are `N1`. Nothing is renamed; the
+/// qualified `<<fnd::uS>>` and the unqualified `<<uS>>` both bind to the
+/// installed occurrence `fnd` (marked as written / not written);
+/// `<<fnd::nope>>`, `<<zz::uS>>` stay literal; 7.1 = 2 texts stay literal.
+#[test]
+fn t07_install_into_target_without_the_names() {
+    use fmstore::layouts::text_flags;
+    use fmstore::merge::{SYM_PAGE, encode_merge};
+    let lay = Layout::default();
+    let files = placeholder_package();
+    let mut tgt = ok(build_items(Header::new(0x1000), &[], lay));
+    let n1 = ok(create_table(&mut tgt, "N1", WHO, lay));
+    ok(create_layout(
+        &mut tgt,
+        "N1",
+        n1.occurrence,
+        NewKind::Form,
+        true,
+        None,
+        WHO,
+        lay,
+    ));
+    let m = ok(install(&mut tgt, &files, "fr", WHO, lay));
+    let mut tabs = names(&tgt, &TABLES);
+    tabs.sort();
+    assert_eq!(tabs, ["N1", "fnd"], "T07 tables");
+    let mut occs = names(&tgt, &OCCURRENCES);
+    occs.sort();
+    assert_eq!(occs, ["C", "N1", "fnd"], "T07 occurrences, none renamed");
+    let lays = ok(read_layouts(&tgt));
+    let mut ln: Vec<&str> = lays.values().map(|l| l.name.as_str()).collect();
+    ln.sort_unstable();
+    assert_eq!(ln, ["N1", "PP", "fnd"], "T07 layouts, none renamed");
+    let fnd = m
+        .occurrences
+        .iter()
+        .find(|o| o.1 == "fnd")
+        .map_or(0, |o| o.0);
+    let t = m.tables.iter().find(|x| x.1 == "fnd").map_or(0, |x| x.0);
+    let us = ok(read_fields(&tgt, t))
+        .list()
+        .iter()
+        .find(|f| f.name == "uS")
+        .map_or(0, |f| f.id);
+    assert!(fnd != 0 && fnd != n1.occurrence && us != 0);
+    let mf = |q| {
+        let r = FieldRef {
+            occurrence: fnd,
+            field: us,
+        };
+        format!("<<{}>>", encode_merge(r, q).unwrap_or_default())
+    };
+    let texts = |name: &str| {
+        let l = lays.values().find(|l| l.name == name).map_or(0, |l| l.id);
+        ok(read_objects(&tgt, l))
+            .objects
+            .iter()
+            .filter(|o| {
+                o.text
+                    .as_deref()
+                    .is_some_and(|t| ["PZ", "Plain", "Wrap"].iter().any(|p| t.starts_with(p)))
+            })
+            .map(|o| (o.text.clone().unwrap_or_default(), text_flags(o)))
+            .collect::<Vec<_>>()
+    };
+    let want = format!(
+        "PZ {} Q<<fnd::nope>> R<<zz::uS>> S{} p={{{{{SYM_PAGE}}}}}",
+        mf(true),
+        mf(false)
+    );
+    assert_eq!(
+        texts("fnd"),
+        [(want, Some(8))],
+        "T07 bound to installed fnd"
+    );
+    assert_eq!(
+        texts("PP"),
+        [
+            ("Plain <<uS>>".to_string(), Some(0)),
+            ("Wrap <<fnd::uS>> <<uS>>".to_string(), Some(2)),
+        ],
+        "T07 7.1 = 0 / 2 literal"
+    );
 }
