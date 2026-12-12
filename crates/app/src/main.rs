@@ -2766,7 +2766,7 @@ impl App {
                                         if !live {
                                             return s.to_string();
                                         }
-                                        merge_fields(doc, &globals, s, ptable, pto, rr)
+                                        merge_fields(doc, &globals, s, c.merges_names(), pto, rr)
                                     });
                                     continue;
                                 }
@@ -2849,7 +2849,7 @@ impl App {
                                 if !live {
                                     return s.to_string();
                                 }
-                                merge_fields(doc, &globals, s, t, layout_to, rec)
+                                merge_fields(doc, &globals, s, o.merges_names(), layout_to, rec)
                             });
                             continue;
                         }
@@ -3092,11 +3092,14 @@ fn draw_text(
 }
 
 /// Replaces `<<Field>>` and `<<TO::Field>>` merge fields in layout text.
+/// LAY-09 v1.6 §2.5 (P07): only the stored identifier form is merged
+/// unless `by_name` ([`fmp12::layouts::LayoutObject::merges_names`]); a
+/// name form is then drawn as text.
 fn merge_fields(
     doc: &Doc,
     globals: &Globals,
     text: &str,
-    t: u32,
+    by_name: bool,
     layout_to: u32,
     rec: Option<usize>,
 ) -> String {
@@ -3117,14 +3120,23 @@ fn merge_fields(
             rest = &rest[a + b + 2..];
             continue;
         }
-        let value = doc.db.merge_field(name, layout_to).and_then(|(to, f)| {
+        let found = if by_name {
+            doc.db.merge_field(name, layout_to)
+        } else {
+            let Some(r) = fmp12::layouts::merge_ref(name) else {
+                out.push_str(&rest[a..a + b + 2]);
+                rest = &rest[a + b + 2..];
+                continue;
+            };
+            Some(r)
+        };
+        let value = found.and_then(|(to, f)| {
             let tbl = doc.db.table_of(to)?;
             let r = if to == layout_to {
                 rec?
             } else {
                 *doc.related(layout_to, rec?, to).first()?
             };
-            let _ = t;
             Some(doc.db.value(tbl.id, r, f).to_text())
         });
         out.push_str(&value.unwrap_or_default());
@@ -3353,13 +3365,14 @@ impl engine::Env for GlobalsEnv<'_> {
 /// LAY-02 v1.19 §2.11: *Défini par calcul* in Browse mode: the field is
 /// entered while its calculation is true for record `rec`. Evaluated as
 /// the user tries to enter it: an entered field (`editing`) stays
-/// entered; without a calculation the field is editable.
+/// entered; without a calculation the field is editable. v1.21: the same
+/// in Find mode (no record), an entry condition only.
 fn entry_allowed(
     doc: &Doc,
     c: &DrawCtx,
     o: &fmp12::layouts::LayoutObject,
     t: u32,
-    rec: usize,
+    rec: Option<usize>,
     editing: bool,
 ) -> bool {
     let Some(calc) = o.entry_calc.as_ref().filter(|_| !editing) else {
@@ -3367,7 +3380,7 @@ fn entry_allowed(
     };
     let mut env = GlobalsEnv(c.globals);
     doc.db
-        .eval_tokens_in(calc, t, 0, Some(rec), Some(&mut env))
+        .eval_tokens_in(calc, t, 0, rec, Some(&mut env))
         .is_ok_and(|v| v.truth())
 }
 
@@ -3634,7 +3647,7 @@ fn draw_field(
         (FieldEntry::Calculated, Mode::Browse, Some(rec)) => {
             let id = ui.scope_id().with(("field", o.id, rec, rep));
             let editing = ui.memory(|m| m.has_focus(id));
-            if entry_allowed(doc, c, o, t, rec, editing) {
+            if entry_allowed(doc, c, o, t, Some(rec), editing) {
                 FieldEntry::Editable
             } else {
                 FieldEntry::ViewOnly
@@ -3658,6 +3671,11 @@ fn draw_field(
             // is drawn grey in an empty request field: after the magnifier
             // while the field is not entered, alone once it is.
             let entered = ui.memory(|m| m.has_focus(id));
+            // LAY-02 v1.21 §2.11 (E02–E04): *Défini par calcul* in Find
+            // mode is a condition on entering the field, evaluated as the
+            // user tries to; false, the field is not entered and a click
+            // reaches the object under it. Nothing goes into the request.
+            let by_calc = entry == FieldEntry::Calculated;
             let placeholder = o
                 .placeholder
                 .as_ref()
@@ -3667,13 +3685,15 @@ fn draw_field(
                 let mut l2 = lk.clone();
                 l2.color = lk.placeholder.unwrap_or(Color32::from_gray(170));
                 let mut at = r;
-                if !entered {
+                if !entered && !by_calc {
                     at.min.x += 28.0;
                 }
                 display::draw(painter, o, &l2, at, Some(ph), false);
             }
             // *Visualisable uniquement*: no entry.
-            if entry == FieldEntry::ViewOnly {
+            if entry == FieldEntry::ViewOnly
+                || by_calc && !entry_allowed(doc, c, o, t, record, entered)
+            {
                 text(painter, s, lk);
                 return;
             }
@@ -3687,7 +3707,8 @@ fn draw_field(
                     Stroke::new(1.0, chrome::rgb(0x0091CE)),
                     StrokeKind::Inside,
                 );
-            } else if s.is_empty() {
+            } else if s.is_empty() && !by_calc {
+                // E04: no magnifier on a *Défini par calcul* field.
                 let g = Rect::from_min_size(r.min + Vec2::new(17.0, 8.0), Vec2::splat(11.0));
                 chrome::glass(painter, g, chrome::rgb(0x979797));
             }

@@ -367,8 +367,8 @@ pub enum FieldEntry {
     Selectable,
     /// *Visualisable uniquement*.
     ViewOnly,
-    /// *Défini par calcul*: v1.19, the Browse-mode calculation at
-    /// `05/<id>/92` (🔸 Find mode's).
+    /// *Défini par calcul*: v1.19, the calculation at `05/<id>/92`; v1.21:
+    /// in Find mode too, as an entry condition.
     Calculated,
 }
 
@@ -411,6 +411,14 @@ impl FieldEntry {
             Self::Calculated => s | v,
         };
         flags & !(s | v) | set
+    }
+
+    /// LAY-02 v1.21 §2.11: *Défini par calcul* in Browse or Find mode,
+    /// which keeps the one `CanEntryCalc` (`92`).
+    pub fn calculated(flags: u64) -> bool {
+        [false, true]
+            .iter()
+            .any(|&f| Self::of(flags, f) == Self::Calculated)
     }
 
     /// The Inspector's French label.

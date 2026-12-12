@@ -351,7 +351,14 @@ pub fn draw(
                         return s.to_string();
                     }
                     let s = print::symbols(&doc.db, s, layout_to, band.record, Some(found_set));
-                    merge_fields(doc, &Default::default(), &s, table, layout_to, band.record)
+                    merge_fields(
+                        doc,
+                        &Default::default(),
+                        &s,
+                        o.merges_names(),
+                        layout_to,
+                        band.record,
+                    )
                 });
                 ink_node(ui, ink, o.text.as_deref().unwrap_or(""), lk);
                 continue;
