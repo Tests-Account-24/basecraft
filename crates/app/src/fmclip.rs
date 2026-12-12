@@ -764,6 +764,53 @@ pub(crate) mod tests {
         assert!(FieldEntry::calculated(n.field_flags));
     }
 
+    /// LAY-02 v1.22 E10–E11: *Défini par calcul* in both modes, 8.1 =
+    /// 50331668 (`0x3000014`), shares one calculation: copied back with one
+    /// `CanEntryCalc`; pasted with two (`$$f = 1`, `$$g = 1`), the last is
+    /// kept.
+    #[test]
+    fn e10_e11_both_modes_one_entry_calc() {
+        use fmstore::layouts::FieldEntry;
+        let _one = ONE.lock();
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        let names = fmp12::calc::FileNames::load(&d.file).unwrap();
+        let f = fmp12::calc::compile("$$f = 1", 0, &names).unwrap().tokens;
+        let g = fmp12::calc::compile("$$g = 1", 0, &names).unwrap().tokens;
+        let o = ds.layout.objects.iter_mut().find(|o| o.id == 100).unwrap();
+        let both = FieldEntry::Calculated.store(FieldEntry::Calculated.store(0, false), true);
+        assert_eq!(both, 0x300_0014);
+        o.field_flags = 50_331_668;
+        o.entry_calc = Some(f.clone());
+        ds.select([100]);
+        copy_layout(&ds, d, None);
+        let xml = snippet(None).unwrap();
+        assert!(xml.contains(" flags=\"50331668\" "), "{xml}");
+        assert_eq!(xml.matches("<CanEntryCalc>").count(), 1, "{xml}");
+        let paste = |ds: &mut crate::design::Designer, xml: &str| {
+            let before: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+            assert_eq!(paste_layout(ds, d, xml), 1);
+            (ds.layout.objects.iter())
+                .find(|o| !before.contains(&o.id))
+                .unwrap()
+                .clone()
+        };
+        // E10: unchanged.
+        let n = paste(&mut ds, &xml);
+        assert_eq!(n.field_flags, 50_331_668);
+        assert_eq!(n.entry_calc.as_deref(), Some(&f[..]));
+        for find in [false, true] {
+            assert_eq!(FieldEntry::of(n.field_flags, find), FieldEntry::Calculated);
+        }
+        // E11: two elements, the last kept.
+        let one =
+            &xml[xml.find("<CanEntryCalc>").unwrap()..xml.find("</CanEntryCalc>").unwrap() + 15];
+        let two = format!("{one}{}", one.replace("$$f", "$$g"));
+        let n = paste(&mut ds, &xml.replace(one, &two));
+        assert_eq!(n.entry_calc.as_deref(), Some(&g[..]));
+    }
+
     /// LAY-02 v1.15 X42: without `flags`, `inputMode`, `keyboardType`:
     /// 32, 0, 1.
     #[test]

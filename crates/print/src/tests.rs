@@ -1282,6 +1282,56 @@ fn e08_e09_placeholder_not_printed() {
     }
 }
 
+/// PRN-02 v1.6 §2.1a, F30; PRN-01 v1.10 §2.8; LAY-02 v1.22 E12: a blank
+/// record *with placeholder text* draws each field's placeholder in light
+/// grey (#CCCCCC), whatever its Find-mode setting, evaluated at output time
+/// (`Get ( PageNumber )` = 1); fields without one are empty. The other
+/// appearances draw no placeholder.
+#[test]
+fn f30_blank_record_with_placeholder_text() {
+    let mut db = db(&[]);
+    let ph = |s: &str| fmp12::calc::compile(s, 0, &NoNames).unwrap().tokens;
+    for o in &mut db.layouts[0].objects {
+        match o.id {
+            4 => o.set_placeholder(Some(ph("\"PHX\""))),
+            5 => {
+                o.set_placeholder(Some(ph("\"PC \" & Get ( PageNumber )")));
+                o.field_flags |= fmp12::layouts::field_flags::FO_PLACEHOLDER_NO_FIND;
+                assert!(!o.placeholder_in_find());
+            }
+            _ => {}
+        }
+    }
+    let r = db.tables[0].new_record();
+    let paper = Paper::letter();
+    let out = |a: Appearance| {
+        let o = PrintOptions {
+            appearance: a,
+            ..Default::default()
+        };
+        pdf_from(&db, &Charts::new(), 1, &[r], &[], &paper, None, &o)
+            .unwrap()
+            .0
+    };
+    let bytes = out(Appearance::Placeholder);
+    let v = view(&bytes);
+    for tj in ["(PHX) Tj", "(PC 1) Tj"] {
+        let end = v.find(tj).expect(tj);
+        let start = v[..end].rfind("BT\n").unwrap();
+        let object = &v[start..end];
+        assert!(object.contains("0.8 0.8 0.8 rg\n"), "{tj}: {object}");
+    }
+    assert!(has(&bytes, r"(People \(report\)) Tj"));
+    for a in [
+        Appearance::AsFormatted,
+        Appearance::Boxes,
+        Appearance::Underlines,
+    ] {
+        let b = out(a);
+        assert!(!has(&b, "PHX") && !has(&b, "PC 1"), "{a:?}");
+    }
+}
+
 /// LAY-09 v1.6 §2.5, P07: a text read from a file (7.1 known) with bit
 /// `08` merges only the identifier form; `<<People::Name>>` by name prints
 /// as written. BaseCraft's own unwritten text (no 7.1) still merges names.
