@@ -373,6 +373,7 @@ pub fn field_text(
         theme: None,
         found,
         sort: &sort,
+        placeholders: false,
     };
     let group = found.get(band.group.clone()).unwrap_or_default();
     let body = layout
@@ -390,6 +391,8 @@ struct Ctx<'a> {
     found: &'a [usize],
     /// Sort fields of the found set, in order.
     sort: &'a [u32],
+    /// PRN-02 v1.6 §2.1a: empty fields draw their placeholder text.
+    placeholders: bool,
 }
 
 impl Ctx<'_> {
@@ -1129,8 +1132,8 @@ pub enum Appearance {
     Boxes,
     /// Only a line under the field; no fill, no border.
     Underlines,
-    /// With their placeholder text.
-    // ponytail: placeholders are 🔸 (PRN-02 §2.1a); drawn as formatted.
+    /// As formatted, each empty field showing its placeholder text in
+    /// light grey (PRN-02 v1.6 §2.1a, F30).
     Placeholder,
 }
 
@@ -1220,6 +1223,7 @@ fn drawn(
         theme: db.themes.iter().find(|t| t.number == layout.theme),
         found,
         sort: &sort_fields,
+        placeholders: print.appearance == Appearance::Placeholder,
     };
     let looks: Vec<Look> = layout
         .objects
@@ -1381,6 +1385,7 @@ fn text_lines(
         theme: db.themes.iter().find(|t| t.number == layout.theme),
         found,
         sort,
+        placeholders: false,
     };
     let looks: Vec<Look> = layout
         .objects
@@ -1563,6 +1568,22 @@ fn draw(
     } else {
         return;
     };
+    // PRN-02 v1.6 §2.1a (F30): with placeholder text, an empty field shows
+    // its placeholder, evaluated now, in the field's font and size, light
+    // grey, whatever its Find-mode setting.
+    if text.is_empty()
+        && ctx.placeholders
+        && let Some(ph) = &o.placeholder
+    {
+        let s = ctx
+            .db
+            .eval_tokens(ph, t, layout_to(ctx.layout), record)
+            .to_text();
+        let mut grey = lk.clone();
+        grey.color = look::rgb([0xCC; 3]);
+        out.text(&grey, r, &s);
+        return;
+    }
     out.text(lk, r, &text);
 }
 
