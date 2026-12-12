@@ -1237,7 +1237,7 @@ impl Designer {
                 self.each_field(ids, "field_entry", |x| {
                     x.field_flags = e.store(x.field_flags, find);
                     // v1.19 §2.11.1: `CanEntryCalc` only with the option;
-                    // v1.21: in either mode (one calculation for both, 🔸).
+                    // v1.22 E10: in either mode, one calculation for both.
                     if !FieldEntry::calculated(x.field_flags) {
                         x.entry_calc = None;
                     }
