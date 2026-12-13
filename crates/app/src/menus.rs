@@ -156,6 +156,8 @@ enum Act {
     MergeVariable,
     /// LAY-13 §2.1: Insert › Field/Control › item (`design::CONTROLS`).
     InsertControl(usize),
+    /// LAY-13 §2.2: Insert › Picture… in Layout mode.
+    LayoutPicture,
     /// LAY-09 v1.8 (P10): Insert › Current Date in Layout mode, nothing
     /// selected: the date as fixed text.
     LayoutDate,
@@ -1242,7 +1244,7 @@ impl App {
                 tool("Bouton popover", "Popover Button", Tool::PopoverButton),
                 tool("Barre de boutons", "Button Bar", Tool::ButtonBar),
                 Sep,
-                grey("Image…", "Picture…", ""),
+                it("Image…", "Picture…", "", true, Act::LayoutPicture),
                 Sep,
                 it(
                     "Date du jour",
@@ -2277,6 +2279,11 @@ impl App {
             Act::Part => ds.open_part_setup(),
             Act::Symbol(n) => ds.insert_symbol(*n),
             Act::InsertControl(i) => ds.open_insert_control(*i),
+            Act::LayoutPicture => {
+                if let Some((name, data)) = crate::container::pick_layout_picture() {
+                    ds.insert_picture(d, &name, data);
+                }
+            }
             Act::MergeVariable => {
                 ds.insert_new_text("<<$$>>".into(), fmstore::layouts::TEXT_PLACEHOLDERS);
             }

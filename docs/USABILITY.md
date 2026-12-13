@@ -81,7 +81,7 @@ Bugs the journey found, fixed with it:
 | Capability | Status | Where in the UI | Gap |
 |------------|:------:|-----------------|-----|
 | Layout mode, place fields | ✅ | View › Layout Mode; Field tool › Specify Field | |
-| Text, lines, rectangles, ovals | 🟡 | tool palette; Insert › Graphic Object | no rounded rectangle, no Insert › Picture… in Layout mode |
+| Text, lines, rectangles, ovals | 🟡 | tool palette; Insert › Graphic Object | no rounded rectangle; Insert › Picture… takes PNG, JPEG and GIF, embedded only |
 | Portals | ✅ | Portal tool › Portal Setup; Format › Portal Setup… | |
 | Tab controls | ✅ | Tab control tool › Tab Control Setup | |
 | Slide controls, popovers, button bars | ✅ | their tools and setup dialogs | Popover Button Setup, Show Popover and Button Bar Setup are greyed in the Format menu |
@@ -174,8 +174,8 @@ Bugs the journey found, fixed with it:
 2. **No Print Setup**: pages are US Letter, portrait.
 3. ~~No whole-record copy~~: done (Edit › Copy with no field active).
 4. **No Find Again / Replace & Find Again** after Find/Replace.
-5. **Merge Field… and Insert › Picture… are greyed** in Layout mode (Format › Set Script
-   Triggers… and Insert › Field/Control are done).
+5. **Merge Field… is greyed** in Layout mode (Format › Set Script Triggers…, Insert ›
+   Field/Control and Insert › Picture… are done).
 6. **Partial Manage dialogs**: External Data Sources (add only), Containers (no Transfer
    Data), Custom Menus (no menu sets tab, no item editor), no Manage Themes.
 

@@ -45,7 +45,6 @@
 *	View > Inspectors > Accessibility Inspector	BaseCraft lacks it: one inspector only, no accessibility inspector
 *	View > Actual Size	state: the zoom is already 100 %
 *	Insert > Graphic Object > Rounded Rectangle	BaseCraft lacks it: no rounded rectangle tool
-*	Insert > Picture...	BaseCraft lacks it: no picture insertion in Layout mode
 *	Insert > Current Date	BaseCraft lacks it: no text insertion in Layout mode
 *	Insert > Current Time	BaseCraft lacks it: no text insertion in Layout mode
 *	Insert > Current User Name	BaseCraft lacks it: no text insertion in Layout mode

@@ -195,6 +195,36 @@ pub fn pick_file(picture: bool) -> Option<(String, Vec<u8>)> {
     Some((name, data))
 }
 
+/// LAY-13 §2.2: *Insertion › Image…* in Layout mode, « Insérer image »
+/// opened in the application's folder, « Toutes les images ». ponytail:
+/// the system dialog has no « Stocker uniquement la référence au
+/// fichier » check box (storing by reference is 🔸 in the spec).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn pick_layout_picture() -> Option<(String, Vec<u8>)> {
+    let ext = [
+        "jpg", "jpeg", "jfif", "jpe", "gif", "png", "bmp", "dib", "tif", "tiff", "wmf", "emf",
+        "eps", "epsf", "webp",
+    ];
+    let mut d = rfd::FileDialog::new()
+        .set_title(tr("Insert Picture"))
+        .add_filter(tr("All Pictures"), &ext);
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Into::into))
+    {
+        d = d.set_directory::<std::path::PathBuf>(dir);
+    }
+    let p = d.pick_file()?;
+    let data = std::fs::read(&p).ok()?;
+    let name = p.file_name()?.to_string_lossy().into_owned();
+    Some((name, data))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn pick_layout_picture() -> Option<(String, Vec<u8>)> {
+    None
+}
+
 /// Saves `data` where the user says, proposing `name`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_file(name: &str, data: &[u8]) -> bool {

@@ -102,6 +102,7 @@ const INSERTED: [(u64, f64); 7] = [
 mod kind {
     pub const FIELD: u64 = 1;
     pub const TEXT: u64 = 2;
+    pub const GRAPHIC: u64 = 3;
     pub const LINE: u64 = 4;
     pub const RECT: u64 = 5;
     pub const OVAL: u64 = 7;
@@ -4393,6 +4394,40 @@ impl Designer {
             .collect();
     }
 
+    /// LAY-13 §2.2: *Insertion › Image…*: a picture object (kind 3, style
+    /// 84) as large in points as the image in pixels, centred on the
+    /// placement point, the image a new entry of the file's picture store
+    /// `1F` (REC-08 streams, key `04` its MD5). `None` for a file whose
+    /// pixel size is not known (PNG, JPEG and GIF are). ponytail: 🔸 a
+    /// second insertion of the same image makes a second entry.
+    pub fn insert_picture(&mut self, doc: &Doc, name: &str, data: Vec<u8>) -> Option<u64> {
+        let (w, h) = fmstore::containers::image_info(&data)?.size;
+        let pic = doc
+            .db
+            .pictures
+            .keys()
+            .chain(self.extra.pictures.keys())
+            .max()
+            .copied()
+            .unwrap_or(0)
+            + 1;
+        self.extra
+            .pictures
+            .insert(pic, fmp12::containers::Stored::new(name, data));
+        self.end_text_edit();
+        self.checkpoint();
+        let id = self.add(LayoutObject {
+            kind: kind::GRAPHIC,
+            style_raw: new_style(84),
+            picture: Some(pic),
+            bounds: self.centred(f64::from(w), f64::from(h)),
+            ..Default::default()
+        });
+        self.place_inside(id);
+        self.sel = BTreeSet::from([id]);
+        Some(id)
+    }
+
     /// A box of `w` × `h` points centred on the point last clicked on the
     /// empty layout (LAY-13 §2.1). ponytail: 🔸 with no click yet, its
     /// top-left corner at (20, 20), where `insert_new_text` puts text.
@@ -4954,6 +4989,14 @@ fn paint_object(
         }
         // Merge fields by name, as FileMaker's Layout mode shows them.
         kind::TEXT => lk.paint_styled(painter, r, o, |s| doc.db.merge_names(s, layout_to)),
+        kind::GRAPHIC => {
+            if let Some(p) = o
+                .picture
+                .and_then(|id| pictures.iter().find_map(|m| m.get(&id)))
+            {
+                crate::display::image(painter, o, r, p.data());
+            }
+        }
         kind::RECT if !boxed => {
             painter.rect_stroke(r, 0.0, thin, StrokeKind::Inside);
         }
@@ -6497,5 +6540,97 @@ pub(crate) mod tests {
                 (b.left - 11.0, b.top + 6.0, 22.0)
             );
         }
+    }
+
+    /// A 120 × 80 px PNG, no resolution, encoded here.
+    fn png_120x80() -> Vec<u8> {
+        let img = image::RgbImage::from_fn(120, 80, |x, y| image::Rgb([x as u8, y as u8, 90]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    /// A minimal baseline JPEG of 120 × 80 px, mid grey, with a comment
+    /// that makes it longer than 1 000 bytes (stored in slices).
+    fn jpeg_120x80() -> Vec<u8> {
+        let (w, h) = (120u16, 80u16);
+        let mut j = vec![0xFF, 0xD8, 0xFF, 0xFE, 0x04, 0xB2];
+        j.extend(vec![b'x'; 0x04B0]);
+        j.extend([0xFF, 0xDB, 0, 67, 0]);
+        j.extend([1u8; 64]);
+        j.extend([0xFF, 0xC0, 0, 17, 8]);
+        j.extend(h.to_be_bytes());
+        j.extend(w.to_be_bytes());
+        j.push(3);
+        for id in 1..=3 {
+            j.extend([id, 0x11, 0]);
+        }
+        for class in [0x00, 0x10] {
+            j.extend([0xFF, 0xC4, 0, 20, class, 1]);
+            j.extend([0u8; 15]);
+            j.push(0);
+        }
+        j.extend([0xFF, 0xDA, 0, 12, 3, 1, 0, 2, 0, 3, 0, 0, 63, 0]);
+        let bits = usize::from(w / 8) * usize::from(h / 8) * 3 * 2;
+        j.extend(vec![0u8; bits.div_ceil(8)]);
+        j.extend([0xFF, 0xD9]);
+        j
+    }
+
+    /// LAY-13 §2.2 (I09, I10): *Insertion › Image…* with a PNG and a
+    /// JPEG of 120 × 80 px: kind-3 objects of 120 × 80 pt centred on the
+    /// point last clicked, style 84, field 10.1 = their entries in the
+    /// file's store `1F`; saved and read back: `FNAM`, `PNGf` / `JPEG`,
+    /// `SIZE` = `0078 0050`, key `04` = the MD5 of the streams, a use
+    /// count of 1, and the MD5 index `1F/01/08/<md5>`.
+    #[test]
+    fn insert_picture_in_layout_mode() {
+        let Some(mut d) = doc() else { return };
+        let mut ds = designer(&d, "Contact List");
+        ds.place = Some(egui::pos2(300.0, 900.0));
+        let a = ds.insert_picture(&d, "p.png", png_120x80()).unwrap();
+        let b = ds.insert_picture(&d, "j.jpg", jpeg_120x80()).unwrap();
+        assert_eq!(ds.insert_picture(&d, "x.bmp", vec![b'B', b'M', 0, 0]), None);
+        assert_eq!(bounds(&ds, a), (860.0, 240.0, 940.0, 360.0));
+        let pa = ds.object(a).unwrap().picture.unwrap();
+        let pb = ds.object(b).unwrap().picture.unwrap();
+        assert_ne!(pa, pb);
+        ds.apply(&mut d);
+        let f = fmp12::File::from_bytes(crate::saved_bytes(&d, None).unwrap()).unwrap();
+        let l = fmp12::layouts::layouts(&f).unwrap();
+        let l = l.iter().find(|l| l.name == "Contact List").unwrap();
+        let pics = fmp12::containers::layout_pictures(&f).unwrap();
+        let mut md5s = Vec::new();
+        f.walk_where(
+            |a, _| a == 31,
+            |p, _| {
+                if p.len() == 4 && p[1] == [1] && p[2] == [8] {
+                    md5s.push(p[3].to_vec());
+                }
+            },
+        )
+        .unwrap();
+        for (tag, pic) in [(*b"PNGf", pa), (*b"JPEG", pb)] {
+            let o = l
+                .objects
+                .iter()
+                .find(|o| o.kind == kind::GRAPHIC && o.picture == Some(pic))
+                .unwrap_or_else(|| panic!("picture {pic} not saved"));
+            let b = &o.bounds;
+            assert_eq!((b.right - b.left, b.bottom - b.top), (120.0, 80.0));
+            assert_eq!(
+                ((b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0),
+                (300.0, 900.0)
+            );
+            assert_eq!(ObjectStyle::parse(&o.style_raw).object_type, 84);
+            let s = &pics[&pic];
+            let tags: Vec<_> = s.streams.keys().copied().collect();
+            assert_eq!(tags, vec![*b"FNAM", tag, *b"SIZE"]);
+            assert_eq!(s.streams[b"SIZE"], [0, 0x78, 0, 0x50]);
+            assert_eq!(s.uid, Some(s.hash()), "key 04");
+            assert_eq!(s.uses, 1, "key 12");
+            assert!(md5s.contains(&s.hash().to_vec()), "1F/01/08/<md5>");
+        }
+        assert!(pics[&pb].streams[b"JPEG"].len() > 1000);
     }
 }

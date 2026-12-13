@@ -714,6 +714,12 @@ pub fn save_layout_pictures(
         for set in [6, 7] {
             add(at(&[1, set]), empty_item(&path_elem(id)));
         }
+        // LAY-13 §2.2: the MD5 index `[1].[8].[md5]` points to the entry,
+        // as in a table's store.
+        let mut hp = at(&[1, 8]);
+        hp.push(s.hash().to_vec());
+        add(hp.clone(), vec![0x80]);
+        add(hp, empty_item(&path_elem(id)));
         let node = at(&[5, id]);
         add(node.clone(), kv_raw(&[18], &count(&id).to_be_bytes()));
         for e in item_entries(&node, id, s) {

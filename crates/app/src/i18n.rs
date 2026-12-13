@@ -62,6 +62,8 @@ pub fn tr(key: &'static str) -> &'static str {
         "Not implemented yet" => "Pas encore implémenté",
         "Picture or File…" => "Image ou fichier…",
         "Pictures" => "Images",
+        "Insert Picture" => "Insérer image",
+        "All Pictures" => "Toutes les images",
         "Insert Picture or File…" => "Insérer une image ou un fichier…",
         "Export Field Contents…" => "Exporter le contenu de la rubrique…",
         "Total" => "Total",
