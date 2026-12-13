@@ -45,12 +45,6 @@
 *	View > Inspectors > Accessibility Inspector	BaseCraft lacks it: one inspector only, no accessibility inspector
 *	View > Actual Size	state: the zoom is already 100 %
 *	Insert > Graphic Object > Rounded Rectangle	BaseCraft lacks it: no rounded rectangle tool
-*	Insert > Field/Control > Drop-down List	BaseCraft lacks it: the field tool makes edit boxes; the style is changed in the Inspector afterwards
-*	Insert > Field/Control > Pop-up Menu	BaseCraft lacks it: the field tool makes edit boxes; the style is changed in the Inspector afterwards
-*	Insert > Field/Control > Checkbox Set	BaseCraft lacks it: the field tool makes edit boxes; the style is changed in the Inspector afterwards
-*	Insert > Field/Control > Radio Button Set	BaseCraft lacks it: the field tool makes edit boxes; the style is changed in the Inspector afterwards
-*	Insert > Field/Control > Drop-down Calendar	BaseCraft lacks it: the field tool makes edit boxes; the style is changed in the Inspector afterwards
-*	Insert > Field/Control > Concealed Edit Box	BaseCraft lacks it: the field tool makes edit boxes; the style is changed in the Inspector afterwards
 *	Insert > Picture...	BaseCraft lacks it: no picture insertion in Layout mode
 *	Insert > Current Date	BaseCraft lacks it: no text insertion in Layout mode
 *	Insert > Current Time	BaseCraft lacks it: no text insertion in Layout mode

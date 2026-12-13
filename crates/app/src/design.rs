@@ -73,6 +73,30 @@ pub(crate) const CONTROLS: [(u64, u32, &str); 7] = [
     (0, 61, "Concealed edit box"),
 ];
 
+/// LAY-13 §2.1: what *Insertion › Rubrique/Contrôle* gives each item of
+/// [`CONTROLS`] (8.1, height; all 253 wide). 8.1 without `0x100000`,
+/// which FileMaker sets on the edit box and the pop-up menu but whose
+/// meaning is 🔸; `0x80000` with [`field_flags::ARROW`] is the arrow or
+/// calendar icon option (🔸 which of the two bits).
+const INSERTED: [(u64, f64); 7] = [
+    (field_flags::FO_DEFAULT, 32.0),
+    (
+        0x8_0000 | field_flags::ARROW | field_flags::FO_DEFAULT,
+        32.0,
+    ),
+    (
+        0x8_0000 | field_flags::ARROW | field_flags::FO_DEFAULT,
+        32.0,
+    ),
+    (field_flags::FO_DEFAULT, 21.0),
+    (field_flags::FO_DEFAULT, 21.0),
+    (
+        0x8_0000 | field_flags::ARROW | field_flags::FO_DEFAULT,
+        32.0,
+    ),
+    (field_flags::CONCEALED | field_flags::FO_DEFAULT, 32.0),
+];
+
 /// Object kinds (field 1). Oval 7 and group 8 were checked in FileMaker's
 /// XML (FORMAT.md §10).
 mod kind {
@@ -219,6 +243,9 @@ enum Dialog {
         label: bool,
         /// A field object double-clicked: OK changes its field.
         target: Option<u64>,
+        /// LAY-13 §2.1: *Insertion › Rubrique/Contrôle*, the item (an
+        /// index in [`CONTROLS`]); `rect` is then the field's box.
+        control: Option<usize>,
     },
     /// Portal Setup: related occurrence, rows, fields to place in the row.
     Portal {
@@ -336,6 +363,9 @@ pub struct Designer {
     drag: Option<Drag>,
     pub(crate) tab: Tab,
     text_edit: Option<(u64, String)>,
+    /// LAY-13 §2.1: the point (layout coordinates) last clicked on the
+    /// empty layout, where the Insert menu centres what it makes.
+    place: Option<Pos2>,
     /// LAY-09 v1.9 (P13): the click-made text being typed, growing across.
     grow: Option<u64>,
     /// Merge fields of the text being edited: as shown (`<<Name>>`) and
@@ -567,6 +597,7 @@ impl Designer {
             drag: None,
             tab: Tab::Position,
             text_edit: None,
+            place: None,
             grow: None,
             text_refs: Vec::new(),
             typed: BTreeSet::new(),
@@ -1235,6 +1266,7 @@ impl Designer {
             field,
             label: false,
             target: Some(id),
+            control: None,
         });
     }
 
@@ -1400,6 +1432,7 @@ impl Designer {
                 if !shift {
                     self.sel.clear();
                 }
+                self.place = Some(p);
                 self.drag = Some(Drag::Marquee {
                     start: p,
                     now: p,
@@ -1765,6 +1798,7 @@ impl Designer {
                     field: None,
                     label: true,
                     target: None,
+                    control: None,
                 })
             }
             Tool::Button => self.insert_button(rect),
@@ -4261,6 +4295,14 @@ impl Designer {
                 to,
                 field: Some(f),
                 label,
+                control: Some(i),
+                ..
+            } => self.insert_control(doc, rect, to, f, label, i),
+            Dialog::Field {
+                rect,
+                to,
+                field: Some(f),
+                label,
                 ..
             } => self.insert_field(doc, rect, to, f, label),
             Dialog::Field { .. } => {}
@@ -4349,6 +4391,101 @@ impl Designer {
             .field_objects(doc, rect, to, f, label)
             .into_iter()
             .collect();
+    }
+
+    /// A box of `w` × `h` points centred on the point last clicked on the
+    /// empty layout (LAY-13 §2.1). ponytail: 🔸 with no click yet, its
+    /// top-left corner at (20, 20), where `insert_new_text` puts text.
+    fn centred(&self, w: f64, h: f64) -> Bounds {
+        let (x, y) = self.place.map_or((20.0 + w / 2.0, 20.0 + h / 2.0), |p| {
+            (f64::from(p.x), f64::from(p.y))
+        });
+        Bounds {
+            top: y - h / 2.0,
+            left: x - w / 2.0,
+            bottom: y + h / 2.0,
+            right: x + w / 2.0,
+        }
+    }
+
+    /// LAY-13 §2.1: *Insertion › Rubrique/Contrôle* item `i` (the order
+    /// of [`CONTROLS`]) opens the *Rubrique* dialog, *Adjoindre le titre*
+    /// on; OK makes the field object at the placement point.
+    pub fn open_insert_control(&mut self, i: usize) {
+        self.end_text_edit();
+        let (_, h) = INSERTED[i];
+        self.dialog = Some(Dialog::Field {
+            rect: self.centred(253.0, h),
+            to: (self.layout.table_occurrence & 0xFFF) as u32,
+            field: None,
+            label: true,
+            target: None,
+            control: Some(i),
+        });
+    }
+
+    /// LAY-13 §2.1: the field object of *Rubrique/Contrôle* item `i` over
+    /// `rect`, with its label if asked; one « Nouveau » step.
+    pub fn insert_control(
+        &mut self,
+        doc: &Doc,
+        rect: Bounds,
+        to: u32,
+        f: u32,
+        label: bool,
+        i: usize,
+    ) {
+        self.checkpoint();
+        let name = doc
+            .db
+            .table_of(to)
+            .and_then(|t| t.field(f))
+            .map_or(String::new(), |x| x.name.clone());
+        let mut ids = Vec::new();
+        let mut label_key = None;
+        if label {
+            // Right edge 11 pt left of the field, top 6 pt below its top,
+            // 22 high, as wide as the name (`n` 17, `t` 13 in FileMaker).
+            // ponytail: Helvetica widths at 12 points + 10, within a
+            // point of FileMaker's.
+            let w = f64::from(print::chart::text_width(&name, 12.0, false).round()) + 10.0;
+            let top = rect.top + 6.0;
+            let id = self.add(LayoutObject {
+                kind: kind::TEXT,
+                bounds: Bounds {
+                    top,
+                    left: rect.left - 11.0 - w,
+                    bottom: top + 22.0,
+                    right: rect.left - 11.0,
+                },
+                style_raw: new_style(70),
+                text: Some(name),
+                text_flags: Some(0),
+                ..Default::default()
+            });
+            ids.push(id);
+            label_key = Some(id);
+        }
+        let (display, style, _) = CONTROLS[i];
+        let (flags, _) = INSERTED[i];
+        ids.push(self.add(LayoutObject {
+            kind: kind::FIELD,
+            bounds: rect,
+            style_raw: new_style(style as u8),
+            field: Some((0x104000 | to as u64, f as u64, 1)),
+            repetitions: 1,
+            format: Some(new_field_format(doc)),
+            label_key,
+            display,
+            field_flags: flags,
+            input_method: Some(0),
+            keyboard: Some(1),
+            ..Default::default()
+        }));
+        for id in &ids {
+            self.place_inside(*id);
+        }
+        self.sel = ids.into_iter().collect();
     }
 
     /// Fields dragged from the Objects pane's Fields tab and dropped at
@@ -6265,5 +6402,100 @@ pub(crate) mod tests {
             (400.0, 40.0, 505.0, 404.0),
             "P14"
         );
+    }
+
+    /// Picks field `f` in the open *Rubrique* dialog and clicks OK.
+    fn dialog_ok(ds: &mut Designer, d: &Doc, f: u32) {
+        let Some(Dialog::Field { field, .. }) = &mut ds.dialog else {
+            panic!("no Specify Field dialog");
+        };
+        *field = Some(f);
+        let dl = ds.dialog.take().unwrap();
+        ds.finish_dialog(dl, d);
+    }
+
+    /// LAY-13 §2.1 (I01–I08): the seven items of *Insertion ›
+    /// Rubrique/Contrôle*, label on, at the point last clicked: 8.5, 8.1
+    /// (without the 🔸 `0x100000`), style 61–66, 253 × 32 or 21 centred on
+    /// the click, no value list, 8.3 = 1, 8.4 = 0, 8.7 = 1; the label left
+    /// of the field (right edge 11 pt off, top 6 pt lower, 22 high, 7.1 =
+    /// 0, style 70) and in field 51; saved and read back. I08: cancelled,
+    /// nothing made.
+    #[test]
+    fn insert_field_control_items() {
+        let Some(mut d) = doc() else { return };
+        let mut ds = designer(&d, "Contact List");
+        let to = (ds.layout.table_occurrence & 0xFFF) as u32;
+        let (fid, name) =
+            d.db.table_of(to)
+                .unwrap()
+                .fields
+                .iter()
+                .find(|f| f.name.len() > 3)
+                .map(|f| (f.id, f.name.clone()))
+                .unwrap();
+        ds.press(egui::pos2(687.5, 900.0), false, false, false, None);
+        ds.release();
+        assert_eq!(ds.place, Some(egui::pos2(687.5, 900.0)));
+        let n = ds.layout.objects.len();
+        ds.open_insert_control(0);
+        ds.dialog = None;
+        assert_eq!(ds.layout.objects.len(), n, "I08");
+        assert_eq!(ds.undo_steps().0, None, "I08");
+        for i in 0..7 {
+            ds.open_insert_control(i);
+            dialog_ok(&mut ds, &d, fid);
+            assert_eq!(ds.sel.len(), 2);
+        }
+        assert_eq!(ds.layout.objects.len(), n + 14);
+        ds.apply(&mut d);
+        let (_, back) = saved(&d);
+        let l = back.iter().find(|l| l.name == "Contact List").unwrap();
+        let want = [
+            (0, 0x20, 61, 32.0),
+            (1, 0x80420, 62, 32.0),
+            (2, 0x80420, 63, 32.0),
+            (3, 0x20, 64, 21.0),
+            (4, 0x20, 65, 21.0),
+            (6, 0x80420, 66, 32.0),
+            (0, 0x200020, 61, 32.0),
+        ];
+        for (display, flags, style, h) in want {
+            let o = l
+                .objects
+                .iter()
+                .find(|o| o.kind == kind::FIELD && o.display == display && o.field_flags == flags)
+                .unwrap_or_else(|| panic!("8.5 {display} 8.1 {flags:#x} not saved"));
+            let b = &o.bounds;
+            assert_eq!(
+                (
+                    b.right - b.left,
+                    b.bottom - b.top,
+                    (b.left + b.right) / 2.0,
+                    (b.top + b.bottom) / 2.0
+                ),
+                (253.0, h, 687.5, 900.0),
+                "{display} {b:?}"
+            );
+            assert_eq!(ObjectStyle::parse(&o.style_raw).object_type, style, "5.3");
+            assert_eq!(o.field.map(|f| (f.1, f.2)), Some((u64::from(fid), 1)));
+            assert_eq!(o.value_list, None, "no 8.6");
+            assert_eq!(
+                (o.repetitions, o.input_method, o.keyboard),
+                (1, Some(0), Some(1))
+            );
+            let lb = o
+                .label_key
+                .and_then(|k| l.objects.iter().find(|x| x.id == k));
+            let lb = lb.unwrap_or_else(|| panic!("field 51 of {display}"));
+            assert_eq!(lb.text.as_deref(), Some(name.as_str()));
+            assert_eq!(lb.text_flags, Some(0));
+            assert_eq!(ObjectStyle::parse(&lb.style_raw).object_type, 70);
+            let c = &lb.bounds;
+            assert_eq!(
+                (c.right, c.top, c.bottom - c.top),
+                (b.left - 11.0, b.top + 6.0, 22.0)
+            );
+        }
     }
 }

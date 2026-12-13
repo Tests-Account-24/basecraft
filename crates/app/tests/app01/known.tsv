@@ -76,12 +76,6 @@ layout	Affichage > Objets > Onglet Rubriques	checked	BaseCraft opens Layout mode
 layout	Affichage > Inspecteurs > Nouvel Inspecteur	grey	BaseCraft lacks it: one inspector only, no accessibility inspector
 layout	Affichage > Inspecteurs > Inspecteur d'accessibilité	grey	BaseCraft lacks it: one inspector only, no accessibility inspector
 layout	Insertion > Objet graphique > Rectangle arrondi	grey	no rounded rectangle tool
-layout	Insertion > Rubrique/Contrôle > Liste déroulante	grey	BaseCraft lacks it: the field tool makes edit boxes only; the control style is changed in the Inspector afterwards
-layout	Insertion > Rubrique/Contrôle > Menu local	grey	BaseCraft lacks it: the field tool makes edit boxes only; the control style is changed in the Inspector afterwards
-layout	Insertion > Rubrique/Contrôle > Jeu de cases à cocher	grey	BaseCraft lacks it: the field tool makes edit boxes only; the control style is changed in the Inspector afterwards
-layout	Insertion > Rubrique/Contrôle > Jeu de cercles d'option	grey	BaseCraft lacks it: the field tool makes edit boxes only; the control style is changed in the Inspector afterwards
-layout	Insertion > Rubrique/Contrôle > Calendrier déroulant	grey	BaseCraft lacks it: the field tool makes edit boxes only; the control style is changed in the Inspector afterwards
-layout	Insertion > Rubrique/Contrôle > Zone d'édition masquée	grey	BaseCraft lacks it: the field tool makes edit boxes only; the control style is changed in the Inspector afterwards
 layout	Insertion > Image...	grey	no picture insertion in Layout mode
 layout	Insertion > Symbole du nom	grey	no symbol insertion
 layout	Insertion > Autre symbole...	grey	no symbol insertion

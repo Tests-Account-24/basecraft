@@ -1432,3 +1432,36 @@ fn lay04_hover_and_focus_drawn() {
     let focus = fills(&h);
     assert!(focus.contains(&egui::Color32::BLUE), "{focus:?}");
 }
+
+/// LAY-13 §2.1: Insert › Field/Control › Drop-down List opens Specify
+/// Field with Create label on; a field picked and OK make a drop-down
+/// list of it with its label, both selected.
+#[test]
+fn insert_field_control_through_the_dialog() {
+    let mut h = layout_mode_fast();
+    let size = field_id(&h, "Size");
+    h.state_mut()
+        .designer
+        .as_mut()
+        .unwrap()
+        .open_insert_control(1);
+    h.run_steps(2);
+    assert!(
+        h.query_by_label(tr("Create label")).is_some(),
+        "Specify Field opens"
+    );
+    h.get_all_by_label("Size").last().unwrap().click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let ds = designer(&h);
+    let sel = ds.selection();
+    let o = ds
+        .layout
+        .objects
+        .iter()
+        .find(|o| sel.contains(&o.id) && o.kind == fmp12::layouts::kind::FIELD)
+        .unwrap();
+    assert_eq!((o.display, o.field.map(|f| f.1)), (1, Some(size)));
+    assert!(o.label_key.is_some_and(|k| sel.contains(&k)));
+}
