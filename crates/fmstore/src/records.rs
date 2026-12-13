@@ -1099,6 +1099,31 @@ pub fn write_global_rep(
     Ok(())
 }
 
+/// [`write_global_rep`] with style runs (APP-11 §2.3): the value as a
+/// styled node, or plain when `styled` has no attribute.
+pub fn write_global_styled(
+    file: &mut Vec<u8>,
+    table: u32,
+    field: u16,
+    rep: u16,
+    styled: &crate::styled::Styled,
+    layout: Layout,
+) -> Result<(), RecordError> {
+    if styled.is_plain() || styled.text.is_empty() {
+        return write_global_rep(file, table, field, rep, &styled.text, layout);
+    }
+    let t = table_key(file, table)?;
+    let node = vec![t, vec![GLOBALS]];
+    let before = items(file)?;
+    let mut m = before.clone();
+    marker(&mut m, &node);
+    let at = join(&node, &[&field_key(field, rep)?]);
+    remove_under(&mut m, &at);
+    m.extend(styled.items(&at)?);
+    commit(file, &before, &m, layout)?;
+    Ok(())
+}
+
 /// Clears repetition `rep` of global field `field`: its key goes.
 pub fn clear_global(
     file: &mut Vec<u8>,

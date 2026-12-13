@@ -248,6 +248,17 @@ pub fn replace_hit(
     let mut new = text[..hit.range.start].to_string();
     new.push_str(&fr.replace);
     new.push_str(&text[hit.range.end..]);
+    // APP-12: the replacement takes the run style of the text it replaces
+    // (APP-11 runs, spliced here so that `set_values` finds them fitted).
+    if let Some(t) = db.tables.iter_mut().find(|t| t.id == table)
+        && let Some(mut s) = t.styled(r, hit.field)
+    {
+        let a = text[..hit.range.start].chars().count();
+        let b = a + text[hit.range.clone()].chars().count();
+        s.splice(a..b, fr.replace.chars().count());
+        s.text = new.clone();
+        t.set_styled(r, hit.field, Some(s));
+    }
     db.set_values(table, r, &[(hit.field, new)]);
     true
 }

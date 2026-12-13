@@ -170,6 +170,39 @@ pub fn value_entries(rec: &[Vec<u8>], key: u32, value: &str) -> Vec<Entry> {
     out
 }
 
+/// [`value_entries`], or APP-11's styled node when `styled` holds style
+/// runs made for `value` ([`fmstore::styled::Styled::items`]).
+pub fn styled_entries(
+    rec: &[Vec<u8>],
+    key: u32,
+    value: &str,
+    styled: Option<&fmstore::styled::Styled>,
+) -> Vec<Entry> {
+    let Some(s) = styled.filter(|s| s.text == value && !s.is_plain()) else {
+        return value_entries(rec, key, value);
+    };
+    let (field, rep) = schema::split_rep_key(key);
+    let at = [rec.to_vec(), vec![schema::value_key_bytes(field, rep)]].concat();
+    // A text too long for 2-byte slice keys (32 GB) is not stored.
+    let items = s.items(&at).unwrap_or_default();
+    items
+        .into_iter()
+        .filter_map(|(k, v)| match k.kind {
+            fmstore::tree::ItemKind::Marker => Some(Entry {
+                path: k.full,
+                item: vec![0x80],
+            }),
+            fmstore::tree::ItemKind::Value => {
+                let (last, path) = k.full.split_last()?;
+                Some(Entry {
+                    path: path.to_vec(),
+                    item: kv_raw(last, &v),
+                })
+            }
+        })
+        .collect()
+}
+
 /// The entries of a table's record-id set `[T].[13]` at `p13` (REC-01
 /// v1.2 §2.3): single-identifier entries and pieces of at most 124 words.
 pub fn id_set_entries(
@@ -347,6 +380,7 @@ fn save_records_in(
             before: old.keys().copied().collect(),
             after: new.keys().copied().collect(),
             records,
+            styles: BTreeMap::new(),
         });
     }
     save_edits(file, &edits, counts, in_place)
@@ -359,6 +393,10 @@ pub type Values = BTreeMap<u32, String>;
 /// afterwards, and the changed records (new values, `None` if deleted).
 pub type TableChange = (BTreeSet<u32>, BTreeMap<u32, Option<Values>>);
 
+/// APP-11: the styled values of changed records, table id → record id →
+/// [`schema::Styles`].
+pub type StyledChanges = BTreeMap<u32, BTreeMap<u32, schema::Styles>>;
+
 /// The records of one table to write: the changed ones (new values,
 /// `None` when deleted) and the table's record ids before and after.
 struct TableEdit<'a> {
@@ -366,6 +404,8 @@ struct TableEdit<'a> {
     before: BTreeSet<u32>,
     after: BTreeSet<u32>,
     records: BTreeMap<u32, Option<Values>>,
+    /// The styled values of changed records (APP-11).
+    styles: BTreeMap<u32, schema::Styles>,
 }
 
 /// [`save_records_counted`] for a caller that knows which records
@@ -375,6 +415,17 @@ struct TableEdit<'a> {
 pub fn save_record_changes(
     file: &File,
     changes: &BTreeMap<u32, TableChange>,
+    counts: &BTreeMap<u32, BTreeMap<u32, u32>>,
+) -> Result<Vec<u8>, Error> {
+    save_record_changes_styled(file, changes, &StyledChanges::new(), counts)
+}
+
+/// [`save_record_changes`], the changed records' values written styled
+/// where `styles` has runs made for them (APP-11 §2.3).
+pub fn save_record_changes_styled(
+    file: &File,
+    changes: &BTreeMap<u32, TableChange>,
+    styles: &StyledChanges,
     counts: &BTreeMap<u32, BTreeMap<u32, u32>>,
 ) -> Result<Vec<u8>, Error> {
     let tables = schema::tables(file)?;
@@ -419,6 +470,7 @@ pub fn save_record_changes(
             before,
             after: after.clone(),
             records,
+            styles: styles.get(t).cloned().unwrap_or_default(),
         });
     }
     save_edits(file, &edits, counts, true)
@@ -541,7 +593,8 @@ fn save_edits(
             });
             for (f, v) in values {
                 if !v.is_empty() {
-                    entries.extend(value_entries(&rec, *f, v));
+                    let st = e.styles.get(r).and_then(|s| s.get(f));
+                    entries.extend(styled_entries(&rec, *f, v, st));
                 }
             }
             entries.extend(kept_meta.remove(r).unwrap_or_default());
@@ -637,7 +690,8 @@ fn save_in_place(
                 &mut ch,
             )?;
             for (f, v) in values.iter().filter(|(_, v)| !v.is_empty()) {
-                for x in value_entries(&rec, *f, v) {
+                let st = e.styles.get(r).and_then(|s| s.get(f));
+                for x in styled_entries(&rec, *f, v, st) {
                     put(&x, &mut ch)?;
                 }
             }

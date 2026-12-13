@@ -73,7 +73,13 @@ pub struct Record {
     /// next change). `None` for a record built in code
     /// ([`Table::new_record`]): its calculations are evaluated when read.
     pub calc_basis: Option<u64>,
+    /// APP-11: style runs of values stored styled, by value key. Each is
+    /// made for its own text ([`Styled::text`]); a value changed since is
+    /// read with the runs fitted to it ([`Table::styled`]).
+    pub styles: BTreeMap<u32, Styled>,
 }
+
+pub use fmstore::styled::Styled;
 
 #[derive(Debug, Clone)]
 pub struct Table {
@@ -91,20 +97,40 @@ pub struct Table {
     /// field is exited (the app sets and clears it; a script's Set Field
     /// is seen at once).
     pub held_globals: BTreeMap<u32, String>,
+    /// APP-11: style runs of the global values, as [`Record::styles`].
+    pub global_styles: BTreeMap<u32, Styled>,
     next_record_id: u32,
 }
 
 /// Table `table`'s global values (REC-02 §2.1, `t/08`, read by
-/// `fmstore`), by value key ([`rep_key`]).
-fn read_globals(bytes: &[u8], table: u32) -> Result<BTreeMap<u32, String>, fmp12::Error> {
+/// `fmstore`), by value key ([`rep_key`]), and their style runs (APP-11).
+type Globals = (BTreeMap<u32, String>, BTreeMap<u32, Styled>);
+fn read_globals(bytes: &[u8], table: u32) -> Result<Globals, fmp12::Error> {
     let g = fmstore::records::read_globals(bytes, table).map_err(fmp12::Error::Record)?;
-    Ok(g.fields
+    let keyed = |f: u16, r: u16| rep_key(u32::from(f), u32::from(r));
+    let styles = g
+        .styles
         .into_iter()
-        .flat_map(|(f, reps)| {
-            reps.into_iter()
-                .map(move |(r, t)| (rep_key(u32::from(f), u32::from(r)), t))
+        .flat_map(|(f, reps)| reps.into_iter().map(move |(r, s)| (keyed(f, r), s)))
+        .collect();
+    let values = g
+        .fields
+        .into_iter()
+        .flat_map(|(f, reps)| reps.into_iter().map(move |(r, t)| (keyed(f, r), t)))
+        .collect();
+    Ok((values, styles))
+}
+
+/// The styles of `values` worth storing: fitted to their text, with an
+/// attribute, on a non-empty value (APP-11 §4).
+fn fitted(values: &BTreeMap<u32, String>, styles: &BTreeMap<u32, Styled>) -> BTreeMap<u32, Styled> {
+    styles
+        .iter()
+        .filter_map(|(k, s)| {
+            let v = values.get(k).filter(|v| !v.is_empty())?;
+            Some((*k, s.fit(v).filter(|s| !s.is_plain())?))
         })
-        .collect())
+        .collect()
 }
 
 /// Writes the global values of `globals` that differ from `bytes`'s, with
@@ -113,25 +139,35 @@ fn write_globals(
     bytes: &mut Vec<u8>,
     table: u32,
     globals: &BTreeMap<u32, String>,
+    styles: &BTreeMap<u32, Styled>,
 ) -> Result<(), fmp12::Error> {
-    let disk = read_globals(bytes, table)?;
+    let (disk, disk_styles) = read_globals(bytes, table)?;
     let want: BTreeMap<u32, String> = globals
         .iter()
         .filter(|(_, v)| !v.is_empty())
         .map(|(k, v)| (*k, v.clone()))
         .collect();
-    if disk == want {
+    let want_styles = fitted(&want, styles);
+    if disk == want && disk_styles == want_styles {
         return Ok(());
     }
     let keys: BTreeSet<u32> = disk.keys().chain(want.keys()).copied().collect();
-    for k in keys.into_iter().filter(|k| disk.get(k) != want.get(k)) {
+    let differs = |k: &u32| disk.get(k) != want.get(k) || disk_styles.get(k) != want_styles.get(k);
+    for k in keys.into_iter().filter(differs) {
         let (f, r) = split_rep_key(k);
         let (Ok(f), Ok(r)) = (u16::try_from(f), u16::try_from(r)) else {
             continue;
         };
         let text = want.get(&k).map_or("", String::as_str);
-        fmstore::records::write_global_rep(bytes, table, f, r, text, Default::default())
-            .map_err(fmp12::Error::Record)?;
+        let done = match want_styles.get(&k) {
+            Some(s) => {
+                fmstore::records::write_global_styled(bytes, table, f, r, s, Default::default())
+            }
+            None => {
+                fmstore::records::write_global_rep(bytes, table, f, r, text, Default::default())
+            }
+        };
+        done.map_err(fmp12::Error::Record)?;
     }
     Ok(())
 }
@@ -152,6 +188,40 @@ impl Table {
         self.records.get(record)?.values.get(&key)
     }
 
+    /// APP-11: the style runs of value `key` of record `record` (a
+    /// global's are the table's), fitted to its current text; `None`
+    /// without an attribute.
+    pub fn styled(&self, record: usize, key: u32) -> Option<Styled> {
+        let text = self.raw(record, key)?;
+        let s = if self.is_global(key) {
+            self.global_styles.get(&key)
+        } else {
+            self.records.get(record)?.styles.get(&key)
+        }?;
+        s.fit(text).filter(|s| !s.is_plain() && !text.is_empty())
+    }
+
+    /// Sets the style runs of value `key` of record `record`; `None`, or
+    /// runs without an attribute, makes the value plain (APP-11 T15).
+    pub fn set_styled(&mut self, record: usize, key: u32, s: Option<Styled>) {
+        let map = if self.is_global(key) {
+            &mut self.global_styles
+        } else {
+            match self.records.get_mut(record) {
+                Some(r) => &mut r.styles,
+                None => return,
+            }
+        };
+        match s.filter(|s| !s.is_plain()) {
+            Some(s) => {
+                map.insert(key, s);
+            }
+            None => {
+                map.remove(&key);
+            }
+        }
+    }
+
     /// The stored text to edit in place (created empty).
     pub fn raw_mut(&mut self, record: usize, key: u32) -> Option<&mut String> {
         if self.is_global(key) {
@@ -170,6 +240,7 @@ impl Table {
             containers: BTreeMap::new(),
             globals: BTreeMap::new(),
             held_globals: BTreeMap::new(),
+            global_styles: BTreeMap::new(),
             next_record_id: 0,
         }
     }
@@ -307,6 +378,33 @@ fn fingerprint<H: std::hash::Hash>(x: &H) -> u64 {
 fn values_print(values: &BTreeMap<u32, String>) -> u64 {
     let stored: Vec<_> = values.iter().filter(|(_, s)| !s.is_empty()).collect();
     fingerprint(&stored)
+}
+
+/// The style runs of value `key` fitted to its new text `v` (APP-11:
+/// typing keeps the runs; a value replaced as a whole loses them).
+fn refit(styles: &mut BTreeMap<u32, Styled>, key: u32, v: &str) {
+    if let Some(s) = styles.get(&key) {
+        match s.fit(v) {
+            Some(n) => {
+                styles.insert(key, n);
+            }
+            None => {
+                styles.remove(&key);
+            }
+        }
+    }
+}
+
+/// [`values_print`] with the style runs stored with them (APP-11): the
+/// same as `values_print` for a record without any.
+fn record_print(values: &BTreeMap<u32, String>, styles: &BTreeMap<u32, Styled>) -> u64 {
+    let p = values_print(values);
+    let s = fitted(values, styles);
+    if s.is_empty() {
+        p
+    } else {
+        fingerprint(&(p, s))
+    }
 }
 
 /// The file's custom functions, as listed and as the calculation engine
@@ -504,16 +602,18 @@ impl Database {
             } else {
                 fmp12::schema::records_counted(file, t)?
                     .into_iter()
-                    .map(|(id, (values, modifications))| Record {
+                    .map(|(id, (values, modifications, styles))| Record {
                         id,
                         values,
                         modifications,
                         // FileMaker stores the results in the record.
                         calc_basis: Some(FROM_FILE),
+                        styles,
                     })
                     .collect()
             };
             let last = fmp12::save::last_record_id(file, t.id)?;
+            let globals = read_globals(file.bytes(), t.id)?;
             tables.push(Table {
                 id: t.id,
                 name: t.name.clone(),
@@ -526,8 +626,9 @@ impl Database {
                 } else {
                     fmp12::containers::read(file, t.id)?
                 },
-                globals: read_globals(file.bytes(), t.id)?,
+                globals: globals.0,
                 held_globals: BTreeMap::new(),
+                global_styles: globals.1,
             });
         }
         let saved = SavedRecords::default();
@@ -535,7 +636,10 @@ impl Database {
             .iter()
             .filter(|t| !kept.contains(&t.id))
             .map(|t| {
-                let p = t.records.iter().map(|r| (r.id, values_print(&r.values)));
+                let p = t
+                    .records
+                    .iter()
+                    .map(|r| (r.id, record_print(&r.values, &r.styles)));
                 (t.id, p.collect())
             })
             .collect();
@@ -992,14 +1096,16 @@ impl Database {
         let mut data = BTreeMap::new();
         let mut counts = BTreeMap::new();
         let mut prints = BTreeMap::new();
+        let mut styled = fmp12::save::StyledChanges::new();
         for t in &self.tables {
             let Some(s) = schema.iter().find(|s| s.id == t.id) else {
                 continue;
             };
             let known = saved.get(&t.id);
             // A record whose values are those of the file is unchanged.
-            let same =
-                |r: &Record| known.is_some_and(|k| k.get(&r.id) == Some(&values_print(&r.values)));
+            let same = |r: &Record| {
+                known.is_some_and(|k| k.get(&r.id) == Some(&record_print(&r.values, &r.styles)))
+            };
             // The file's values of the other records.
             let old = match known {
                 Some(_) => {
@@ -1011,11 +1117,17 @@ impl Database {
                         .collect();
                     fmp12::schema::records_of(original, s, &ids)?
                 }
-                None => fmp12::schema::records(original, s)?,
+                None => fmp12::schema::records_counted(original, s)?
+                    .into_iter()
+                    .map(|(r, (v, _, st))| (r, (v, st)))
+                    .collect(),
             };
             let mut print: std::collections::HashMap<u32, u64> = match known {
                 Some(k) => k.clone(),
-                None => old.iter().map(|(r, v)| (*r, values_print(v))).collect(),
+                None => old
+                    .iter()
+                    .map(|(r, (v, st))| (*r, record_print(v, st)))
+                    .collect(),
             };
             let calcs: Vec<&Field> = t
                 .fields
@@ -1035,7 +1147,7 @@ impl Database {
                 let typed = |o: &BTreeMap<u32, String>| {
                     o.iter().filter(input).eq(values.iter().filter(input))
                 };
-                if !old.get(&r.id).is_some_and(typed) {
+                if !old.get(&r.id).is_some_and(|(o, _)| typed(o)) {
                     for c in &calcs {
                         for n in 1..=repetitions(c) {
                             let v = stored_text(&self.value_rep(t.id, i, c.id, n), &self.locale);
@@ -1048,9 +1160,14 @@ impl Database {
                 let stored = |o: &BTreeMap<u32, String>| {
                     o.iter().filter(|(_, s)| !s.is_empty()).eq(values.iter())
                 };
-                if !old.get(&r.id).is_some_and(stored) {
-                    print.insert(r.id, values_print(&values));
+                let styles = fitted(&values, &r.styles);
+                if !old
+                    .get(&r.id)
+                    .is_some_and(|(o, st)| stored(o) && fitted(o, st) == styles)
+                {
+                    print.insert(r.id, record_print(&values, &r.styles));
                     changed.insert(r.id, Some(values));
+                    styled.entry(t.id).or_default().insert(r.id, styles);
                 }
             }
             let ids: BTreeSet<u32> = t.records.iter().map(|r| r.id).collect();
@@ -1065,11 +1182,11 @@ impl Database {
                 data.insert(t.id, (ids, changed));
             }
         }
-        let bytes = fmp12::save::save_record_changes(original, &data, &counts)?;
+        let bytes = fmp12::save::save_record_changes_styled(original, &data, &styled, &counts)?;
         // Global values (REC-02): `t/08`, written by fmstore.
         let mut bytes = bytes;
         for t in &self.tables {
-            write_globals(&mut bytes, t.id, &t.globals)?;
+            write_globals(&mut bytes, t.id, &t.globals, &t.global_styles)?;
         }
         // Container data: files inserted since, use counts, unused files.
         let stores = self
@@ -1201,6 +1318,12 @@ impl Database {
 
     /// Typed value of repetition `rep` (1-based) of a field; empty beyond
     /// the field's repetitions.
+    /// APP-11: the style runs of repetition `rep` of a field's value
+    /// ([`Table::styled`]); `None` for a plain value.
+    pub fn styled_rep(&self, table: u32, record: usize, field: u32, rep: u32) -> Option<Styled> {
+        self.table(table)?.styled(record, rep_key(field, rep))
+    }
+
     pub fn value_rep(&self, table: u32, record: usize, field: u32, rep: u32) -> Value {
         self.value_in(table, record, field, rep, None)
     }
@@ -1754,12 +1877,14 @@ impl Database {
         let (globals, values): (Vec<_>, Vec<_>) = values.iter().partition(|(f, _)| t.is_global(*f));
         for (f, v) in globals {
             t.globals.insert(*f, v.clone());
+            refit(&mut t.global_styles, *f, v);
         }
         let Some(rec) = t.records.get_mut(record) else {
             return;
         };
         for (f, v) in &values {
             rec.values.insert(*f, v.clone());
+            refit(&mut rec.styles, *f, v);
         }
         let mut changed: Vec<u32> = values.iter().map(|(f, _)| *f).collect();
         if changed.is_empty() {

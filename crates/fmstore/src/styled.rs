@@ -204,7 +204,7 @@ impl ParaStyle {
 
 /// A field value with style runs: each run's first character and style,
 /// in order, the first at 0. No runs of a kind: none stored.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Styled {
     pub text: String,
     pub chars: Vec<(u32, CharStyle)>,

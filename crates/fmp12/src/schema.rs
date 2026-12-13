@@ -574,12 +574,17 @@ fn read_tables(file: &File) -> Result<Vec<Table>, Error> {
 pub fn records(file: &File, table: &Table) -> Result<Records, Error> {
     Ok(records_counted(file, table)?
         .into_iter()
-        .map(|(r, (values, _))| (r, values))
+        .map(|(r, (values, _, _))| (r, values))
         .collect())
 }
 
-/// A record's values ([`Records`]) and its `Get ( RecordModificationCount )`.
-pub type Counted = (BTreeMap<u32, String>, u32);
+/// APP-11: the styled values of a record, by [`rep_key`]; each one's text
+/// is the record's value.
+pub type Styles = BTreeMap<u32, fmstore::styled::Styled>;
+
+/// A record's values ([`Records`]), its `Get ( RecordModificationCount )`
+/// and its styled values.
+pub type Counted = (BTreeMap<u32, String>, u32, Styles);
 
 /// [`records`] with each record's `Get ( RecordModificationCount )`.
 pub fn records_counted(file: &File, table: &Table) -> Result<BTreeMap<u32, Counted>, Error> {
@@ -594,7 +599,11 @@ pub fn records_counted(file: &File, table: &Table) -> Result<BTreeMap<u32, Count
             // read as long as files it wrote may hold them.
             .filter_map(|(k, rec)| {
                 let n = mod_count(&rec);
-                Some((crate::save::key_int(&k)?, (values_of(rec, table), n)))
+                let styles = styles_of(&rec, table);
+                Some((
+                    crate::save::key_int(&k)?,
+                    (values_of(rec, table), n, styles),
+                ))
             })
             .collect()
     };
@@ -636,17 +645,22 @@ pub fn record(file: &File, table: &Table, id: u32) -> Result<Option<BTreeMap<u32
     )
 }
 
-/// [`record`] for each of `ids` (those with a node), read in one batch.
+/// [`record`] for each of `ids` (those with a node), read in one batch,
+/// with their styled values.
 pub fn records_of(
     file: &File,
     table: &Table,
     ids: &[u32],
-) -> Result<BTreeMap<u32, BTreeMap<u32, String>>, Error> {
+) -> Result<BTreeMap<u32, (BTreeMap<u32, String>, Styles)>, Error> {
     let recs = fmstore::records::read_records_of(file.bytes(), table.id, ids)?;
     Ok(ids
         .iter()
         .zip(recs)
-        .filter_map(|(id, rec)| Some((*id, values_of(rec?, table))))
+        .filter_map(|(id, rec)| {
+            let rec = rec?;
+            let styles = styles_of(&rec, table);
+            Some((*id, (values_of(rec, table), styles)))
+        })
         .collect())
 }
 
@@ -655,8 +669,8 @@ pub fn records_of(
 pub fn modification_counts(file: &File, table: &Table) -> Result<BTreeMap<u32, u32>, Error> {
     Ok(records_counted(file, table)?
         .into_iter()
-        .filter(|(_, (_, n))| *n > 0)
-        .map(|(r, (_, n))| (r, n))
+        .filter(|(_, (_, n, _))| *n > 0)
+        .map(|(r, (_, n, _))| (r, n))
         .collect())
 }
 
@@ -676,6 +690,22 @@ fn mod_count(rec: &fmstore::record::Record) -> u32 {
 /// 300), read as long as files it wrote may hold it.
 pub(crate) fn legacy_mod_count(v: &[u8]) -> Option<u32> {
     crate::save::read_len_int(v).and_then(|n| u32::try_from(n).ok())
+}
+
+/// The styled values of `rec` (APP-11) kept by [`values_of`].
+fn styles_of(rec: &fmstore::record::Record, table: &Table) -> Styles {
+    let mut out = Styles::new();
+    for (f, reps) in &rec.styles {
+        let Some(def) = table.fields.get(&u32::from(*f)) else {
+            continue;
+        };
+        for (r, s) in reps {
+            if *r == 1 || def.max_repetitions() >= *r {
+                out.insert(rep_key(u32::from(*f), u32::from(*r)), s.clone());
+            }
+        }
+    }
+    out
 }
 
 /// The values of `rec` that are values of `table`'s fields, by
