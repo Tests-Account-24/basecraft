@@ -406,12 +406,28 @@ impl App {
         let key = |m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         let field = last_focus(ctx).filter(|f| f.record.is_some()).map(|f| f.id);
         let focus = ctx.memory(|m| m.focused());
+        // Edit › Spelling › Correct Word… (Ctrl+Shift+Y), LOC-03 §2.1.
+        if field.is_some()
+            && focus == field
+            && self.field_text(true).is_some()
+            && key(M::COMMAND | M::SHIFT, Key::Y)
+        {
+            self.open_spelling(crate::spelling_ui::Scope::Word);
+            return;
+        }
         if focus.is_none() || focus == field {
             if key(M::COMMAND | M::SHIFT, Key::Z) || key(M::COMMAND, Key::Y) {
                 self.undo_redo(ctx, true);
             } else if key(M::COMMAND, Key::Z) {
                 self.undo_redo(ctx, false);
             }
+        }
+        // Ctrl+C with no field active: Edit › Copy copies the record.
+        if focus.is_none()
+            && self.copy_record_on()
+            && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)))
+        {
+            self.copy_record();
         }
         if self.insert_target(ctx).is_none() {
             return;

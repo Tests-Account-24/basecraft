@@ -78,6 +78,7 @@ pub mod id {
     pub const HALT_SCRIPT: u16 = 90;
     pub const BEEP: u16 = 93;
     pub const GO_TO_PORTAL_ROW: u16 = 99;
+    pub const COPY_RECORD: u16 = 101;
     pub const EXIT_SCRIPT: u16 = 103;
     pub const CLOSE_WINDOW: u16 = 121;
     pub const NEW_WINDOW: u16 = 122;

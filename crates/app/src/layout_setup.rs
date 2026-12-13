@@ -104,6 +104,10 @@ pub fn t(key: &'static str) -> &'static str {
         "OnPanelSwitch" => "SurChangementVolet",
         "OnObjectAVPlayerChange" => "SurChangementLecteurAVObjet",
         "Parameter:" => "Paramètre :",
+        "Set Script Triggers" => "Définir les déclencheurs de script",
+        "If the script returns True, the original event proceeds normally; otherwise the event is canceled." => {
+            "Si le script renvoie la valeur True, l'événement d'origine se poursuit normalement ; sinon, l'événement est annulé."
+        }
         k => i18n::tr(k),
     }
 }
@@ -468,116 +472,137 @@ impl Setup {
     }
 
     fn triggers(&mut self, ui: &mut egui::Ui, doc: &Doc, scripts: &[(u32, String)]) {
-        let script_name = |id: u32| {
-            scripts
-                .iter()
-                .find(|s| s.0 == id)
-                .map_or(format!("#{id}"), |s| format!("“{}”", s.1))
-        };
-        ui.label(t("Specify a script to run for an event"));
         let ts = &mut self.layout.triggers;
-        egui::ScrollArea::vertical()
-            .max_height(150.0)
-            .show(ui, |ui| {
-                egui::Grid::new("setup_triggers")
-                    .striped(true)
-                    .show(ui, |ui| {
-                        ui.strong(t("Event"));
-                        ui.strong("Script");
-                        ui.end_row();
-                        for e in EVENTS {
-                            let name = fmp12::triggers::event_name(e).unwrap_or("?");
-                            let i = ts.iter().position(|x| x.event == e);
-                            ui.horizontal(|ui| {
-                                let mut on = i.is_some();
-                                if ui.checkbox(&mut on, "").changed() {
-                                    match (on, i) {
-                                        (true, None) => ts.push(Trigger {
-                                            event: e,
-                                            script: scripts.first().map_or(0, |s| s.0),
-                                            modes: mode::BROWSE,
-                                            parameter: None,
-                                        }),
-                                        (false, Some(i)) => {
-                                            ts.remove(i);
-                                            self.params.remove(&e);
-                                        }
-                                        _ => {}
+        let (event, params) = (&mut self.event, &mut self.params);
+        triggers_editor(ui, doc, scripts, ts, &EVENTS, event, params, "setup");
+    }
+}
+
+/// The Script Triggers list and its properties (SCR-04 §2.1): per event
+/// a script, the modes it runs in and an optional parameter calculation,
+/// edited in `ts`. Layout Setup's tab (layout events) and Format › Set
+/// Script Triggers… (an object's events) share it; `event` is the event
+/// selected, `params` the parameter texts being typed, `salt` keeps the
+/// widget ids apart.
+#[allow(clippy::too_many_arguments)]
+pub fn triggers_editor(
+    ui: &mut egui::Ui,
+    doc: &Doc,
+    scripts: &[(u32, String)],
+    ts: &mut Vec<Trigger>,
+    events: &[u16],
+    event: &mut u16,
+    params: &mut std::collections::BTreeMap<u16, String>,
+    salt: &str,
+) {
+    let script_name = |id: u32| {
+        scripts
+            .iter()
+            .find(|s| s.0 == id)
+            .map_or(format!("#{id}"), |s| format!("“{}”", s.1))
+    };
+    ui.label(t("Specify a script to run for an event"));
+    egui::ScrollArea::vertical()
+        .max_height(150.0)
+        .show(ui, |ui| {
+            egui::Grid::new((salt, "triggers"))
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong(t("Event"));
+                    ui.strong("Script");
+                    ui.end_row();
+                    for &e in events {
+                        let name = fmp12::triggers::event_name(e).unwrap_or("?");
+                        let i = ts.iter().position(|x| x.event == e);
+                        ui.horizontal(|ui| {
+                            let mut on = i.is_some();
+                            if ui.checkbox(&mut on, "").changed() {
+                                match (on, i) {
+                                    (true, None) => ts.push(Trigger {
+                                        event: e,
+                                        script: scripts.first().map_or(0, |s| s.0),
+                                        modes: mode::BROWSE,
+                                        parameter: None,
+                                    }),
+                                    (false, Some(i)) => {
+                                        ts.remove(i);
+                                        params.remove(&e);
                                     }
-                                    self.event = e;
+                                    _ => {}
                                 }
-                                if ui.selectable_label(self.event == e, t(name)).clicked() {
-                                    self.event = e;
-                                }
-                            });
-                            ui.label(
-                                ts.iter()
-                                    .find(|x| x.event == e)
-                                    .map_or(String::new(), |x| script_name(x.script)),
-                            );
-                            ui.end_row();
-                        }
-                    });
-            });
-        ui.separator();
-        ui.strong(t("Script Trigger Properties"));
-        let e = self.event;
-        ui.label(format!(
-            "{} {}",
-            t("Event:"),
-            t(fmp12::triggers::event_name(e).unwrap_or("?"))
-        ));
-        let Some(tr) = ts.iter_mut().find(|x| x.event == e) else {
-            return;
-        };
-        ui.horizontal(|ui| {
-            ui.label(t("Script:"));
-            egui::ComboBox::from_id_salt("setup_trigger_script")
-                .selected_text(script_name(tr.script))
-                .show_ui(ui, |ui| {
-                    for (id, name) in scripts {
-                        ui.selectable_value(&mut tr.script, *id, name);
+                                *event = e;
+                            }
+                            if ui.selectable_label(*event == e, t(name)).clicked() {
+                                *event = e;
+                            }
+                        });
+                        ui.label(
+                            ts.iter()
+                                .find(|x| x.event == e)
+                                .map_or(String::new(), |x| script_name(x.script)),
+                        );
+                        ui.end_row();
                     }
                 });
         });
-        ui.horizontal(|ui| {
-            ui.label(t("Enable in:"));
-            for (bit, name) in [(mode::BROWSE, "Browse"), (mode::FIND, "Find")] {
-                let mut on = tr.modes & bit != 0;
-                ui.checkbox(&mut on, t(name));
-                set32(&mut tr.modes, bit, on);
-            }
-            ui.add_enabled_ui(preview_allowed(e), |ui| {
-                let mut on = tr.modes & mode::PREVIEW != 0;
-                ui.checkbox(&mut on, t("Preview"));
-                set32(&mut tr.modes, mode::PREVIEW, on);
+    ui.separator();
+    ui.strong(t("Script Trigger Properties"));
+    let e = *event;
+    ui.label(format!(
+        "{} {}",
+        t("Event:"),
+        t(fmp12::triggers::event_name(e).unwrap_or("?"))
+    ));
+    let Some(tr) = ts.iter_mut().find(|x| x.event == e) else {
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.label(t("Script:"));
+        egui::ComboBox::from_id_salt((salt, "trigger_script"))
+            .selected_text(script_name(tr.script))
+            .show_ui(ui, |ui| {
+                for (id, name) in scripts {
+                    ui.selectable_value(&mut tr.script, *id, name);
+                }
             });
-        });
-        // The optional script parameter (a calculation), compiled as typed.
-        ui.label(t("Parameter:"));
-        let buf = self.params.entry(e).or_insert_with(|| {
-            tr.parameter
-                .as_ref()
-                .map(|p| crate::design::objects::calc_text(doc, &p.0))
-                .unwrap_or_default()
-        });
-        let resp = ui.add(
-            egui::TextEdit::singleline(buf)
-                .id_salt(("setup_trigger_param", e))
-                .desired_width(f32::INFINITY),
-        );
-        let result = if buf.trim().is_empty() {
-            Ok(None)
-        } else {
-            crate::design::objects::compile(doc, buf).map(Some)
-        };
-        match result {
-            Err(err) => {
-                ui.colored_label(egui::Color32::from_rgb(190, 40, 40), err);
-            }
-            Ok(p) if resp.changed() => tr.parameter = p.map(fmp12::scripts::Calc),
-            Ok(_) => {}
+    });
+    ui.horizontal(|ui| {
+        ui.label(t("Enable in:"));
+        for (bit, name) in [(mode::BROWSE, "Browse"), (mode::FIND, "Find")] {
+            let mut on = tr.modes & bit != 0;
+            ui.checkbox(&mut on, t(name));
+            set32(&mut tr.modes, bit, on);
         }
+        ui.add_enabled_ui(preview_allowed(e), |ui| {
+            let mut on = tr.modes & mode::PREVIEW != 0;
+            ui.checkbox(&mut on, t("Preview"));
+            set32(&mut tr.modes, mode::PREVIEW, on);
+        });
+    });
+    // The optional script parameter (a calculation), compiled as typed.
+    ui.label(t("Parameter:"));
+    let buf = params.entry(e).or_insert_with(|| {
+        tr.parameter
+            .as_ref()
+            .map(|p| crate::design::objects::calc_text(doc, &p.0))
+            .unwrap_or_default()
+    });
+    let resp = ui.add(
+        egui::TextEdit::singleline(buf)
+            .id_salt((salt, "trigger_param", e))
+            .desired_width(f32::INFINITY),
+    );
+    let result = if buf.trim().is_empty() {
+        Ok(None)
+    } else {
+        crate::design::objects::compile(doc, buf).map(Some)
+    };
+    match result {
+        Err(err) => {
+            ui.colored_label(egui::Color32::from_rgb(190, 40, 40), err);
+        }
+        Ok(p) if resp.changed() => tr.parameter = p.map(fmp12::scripts::Calc),
+        Ok(_) => {}
     }
 }
 

@@ -95,7 +95,7 @@ Bugs the journey found, fixed with it:
 | Text formatting (font, size, style) | 🟡 | Inspector › Appearance | Format › Size / Style / Line Spacing / Text Color are greyed in every mode; no formatting bar; no styled text in Browse mode |
 | Arrange: group, align, distribute, resize, order, lock, rotate | 🟡 | Arrange menu | no Add to Group, Remove from Group |
 | Conditional formatting | ✅ | Format › Conditional Formatting… | |
-| Object script triggers | 🟡 | Inspector › Data › Script Triggers | set per event with script, parameter and modes in the Inspector; Format › Set Script Triggers… and its context-menu item are still greyed |
+| Object script triggers | ✅ | Format › Set Script Triggers… (and the field context menu), Inspector › Data › Script Triggers | both edit the same triggers: per event a script, parameter and modes; one object selected |
 | Merge fields, symbols, layout calculations | 🟡 | Insert menu; typing `<<Field>>` | date, time, page and record number symbols and Merge Variable work; merge fields typed by name work; Merge Field…, User Name Symbol, Other Symbol… and Layout Calculation… are greyed |
 | Guides, Objects pane, format painter, object style copy | 🟡 | View › Objects; Edit, Format menus | Objects pane (Fields, Objects, Add-ons tabs) works; guides, dynamic guides, Format Painter, Copy / Paste Object Style are greyed |
 | Undo and redo in Layout mode | ✅ | Edit › Undo / Redo | |
@@ -116,9 +116,9 @@ Bugs the journey found, fixed with it:
 | Import records (file, folder, XML, ODBC) | ✅ | File › Import Records (Browse) | |
 | Export records | ✅ | File › Export Records… (Browse) | |
 | Insert date, time, user name | 🟡 | Insert menu | Browse mode: all three; Layout mode: Current Date only; not into find requests |
-| Copy a whole record | ❌ | Edit › Copy (greyed with no field active) | copies only from a field being edited |
+| Copy a whole record | ✅ | Edit › Copy with no field active; record context menu › Copy Record | the field objects' values, tab-separated, top to bottom (SCR-12 §2.8) |
 | Find Again, Replace & Find Again, Find Selected | ❌ | Edit › Find/Replace (greyed) | only the Find/Replace dialog |
-| Spelling | 🟡 | Edit › Spelling | Check Selection / Record / All work in Browse mode; no Correct Word…, no Check Layout… |
+| Spelling | 🟡 | Edit › Spelling | Check Selection / Record / All and Correct Word… (Ctrl+Shift+Y, the word at the insertion point) work in Browse mode; no Check Layout… |
 
 ### Find and sort
 
@@ -172,10 +172,10 @@ Bugs the journey found, fixed with it:
 1. **No text formatting from the menus** (Format › Size / Style / Text Color, formatting bar):
    the Inspector only.
 2. **No Print Setup**: pages are US Letter, portrait.
-3. **No whole-record copy** (Edit › Copy with no field active).
+3. ~~No whole-record copy~~: done (Edit › Copy with no field active).
 4. **No Find Again / Replace & Find Again** after Find/Replace.
-5. **Format › Set Script Triggers…, Merge Field…, Insert › Picture… and Insert › Field/Control
-   styles are greyed** in Layout mode (triggers are set in the Inspector).
+5. **Merge Field…, Insert › Picture… and Insert › Field/Control styles are greyed** in Layout
+   mode (Format › Set Script Triggers… is done).
 6. **Partial Manage dialogs**: External Data Sources (add only), Containers (no Transfer
    Data), Custom Menus (no menu sets tab, no item editor), no Manage Themes.
 

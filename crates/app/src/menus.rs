@@ -114,6 +114,8 @@ enum Act {
     Redo,
     Cut,
     Copy,
+    /// APP-10 §2.2: *Copier enregistrement*, the record's context menu.
+    CopyRecord,
     Paste,
     Clear,
     Duplicate,
@@ -162,6 +164,8 @@ enum Act {
     ChartSetup,
     ChangeTheme,
     Conditional,
+    /// SCR-04: Format › Set Script Triggers… for the object selected.
+    SetTriggers,
     NewRecord,
     DuplicateRecord,
     Delete {
@@ -882,11 +886,13 @@ impl App {
         // A field being edited (Browse or Find mode).
         let field =
             self.menu_state.field.is_some() && matches!(self.mode(), Mode::Browse | Mode::Find);
+        // SCR-12 §2.5: with no field active, Copy copies the record.
+        let record = self.copy_record_on();
         let mut v = Vec::from(undo(editing::undo_labels(self.edits.undo.next_actions())));
         v.extend([
             Sep,
             it("Couper", "Cut", "Ctrl+X", field, Act::Cut),
-            it("Copier", "Copy", "Ctrl+C", field, Act::Copy),
+            it("Copier", "Copy", "Ctrl+C", field || record, Act::Copy),
             it("Coller", "Paste", "Ctrl+V", field, Act::Paste),
             it("Effacer", "Clear", "Del", field, Act::Clear),
             Sep,
@@ -924,7 +930,14 @@ impl App {
                         browse,
                         Act::Spell(Scope::FoundSet),
                     ),
-                    grey("Orthographes proposées…", "Correct Word…", "Ctrl+Shift+Y"),
+                    // LOC-03 §2.1: a word in the active field.
+                    it(
+                        "Orthographes proposées…",
+                        "Correct Word…",
+                        "Ctrl+Shift+Y",
+                        browse && field && self.field_text(true).is_some(),
+                        Act::Spell(Scope::Word),
+                    ),
                     Sep,
                     dicts(browse),
                     user_dict(browse),
@@ -1397,10 +1410,12 @@ impl App {
                 ds.can_conditional(),
                 Act::Conditional,
             ),
-            grey(
+            it(
                 "Définir les déclencheurs de script…",
                 "Set Script Triggers…",
                 "",
+                ds.can_set_triggers(),
+                Act::SetTriggers,
             ),
         ]);
         v
@@ -1560,6 +1575,15 @@ impl App {
         if let Some(a) = act {
             self.run_menu(&button.ctx.clone(), a);
         }
+    }
+
+    /// A whole-record copy is possible: no field active, Browse or Preview
+    /// mode, a current record (SCR-12 §2.5).
+    pub(crate) fn copy_record_on(&self) -> bool {
+        self.doc.is_some()
+            && self.menu_state.field.is_none()
+            && matches!(self.mode(), Mode::Browse | Mode::Preview)
+            && self.table().is_some_and(|t| self.found_or_all(t).0 > 0)
     }
 
     fn records_menu(&self) -> Vec<Node> {
@@ -2266,6 +2290,7 @@ impl App {
             Act::ChartSetup => ds.open_chart_setup_selected(d),
             Act::ChangeTheme => ds.open_change_theme(d),
             Act::Conditional => ds.open_conditional(d),
+            Act::SetTriggers => ds.open_triggers(),
             Act::NewLayout => ds.open_new_layout(d),
             Act::DuplicateLayout => ds.ask_duplicate(),
             Act::DeleteLayout => ds.open_delete_layout(),
@@ -2346,6 +2371,8 @@ impl App {
             Act::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Act::Undo => self.undo_redo(ctx, false),
             Act::Redo => self.undo_redo(ctx, true),
+            Act::Copy if self.copy_record_on() => self.copy_record(),
+            Act::CopyRecord => self.copy_record(),
             Act::Cut | Act::Copy | Act::Paste | Act::Clear | Act::SelectAll => {
                 self.edit_field(&a);
             }

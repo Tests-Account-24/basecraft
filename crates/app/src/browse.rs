@@ -694,6 +694,19 @@ impl App {
         }
     }
 
+    /// Edit › Copy with no field active, and the record context menu's
+    /// Copy Record (SCR-12 §2.5, §2.8; APP-10 §2.2): the Copy Record step,
+    /// whose text `m5_frame` gives to the system clipboard (again, even
+    /// when the same text was copied before).
+    pub(crate) fn copy_record(&mut self) {
+        if self.engine.is_none() {
+            return;
+        }
+        self.m5.clip = None;
+        let step = fmp12::scripts::Step::new(fmp12::scripts::id::COPY_RECORD);
+        self.start_run(false, |e, h| e.start_step(h, &step));
+    }
+
     /// Called once per frame before the layout is drawn: dialogs, the
     /// Revert snapshot, "keep sorted", the clipboard, the zoom, the
     /// debugger.

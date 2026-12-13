@@ -38,6 +38,14 @@ const WEB_FLAGS: u64 = 32781;
 /// Seen on new popover buttons and button bar segments (meaning unknown).
 const NEW_BUTTON_BIT: u64 = 0x8;
 
+/// Set Script Triggers: object, triggers, event selected, parameter texts.
+type TriggerEdit = (
+    u64,
+    Vec<fmp12::triggers::Trigger>,
+    u16,
+    BTreeMap<u16, String>,
+);
+
 /// Dialogs and editing buffers of this module.
 #[derive(Default)]
 pub(super) struct Extra {
@@ -58,6 +66,9 @@ pub(super) struct Extra {
     pub(super) scripts: Vec<(u32, String)>,
     /// Script trigger parameters being typed per (object, event).
     params: BTreeMap<(u64, u16), String>,
+    /// Format › Set Script Triggers…: the object, its triggers being
+    /// edited, the event selected, the parameter texts being typed.
+    trig: Option<TriggerEdit>,
     /// Button icons added in Layout mode, by store id, not yet in the
     /// document (`Designer::apply` moves them to `Database::pictures`).
     pub(super) pictures: BTreeMap<u32, fmp12::containers::Stored>,
@@ -132,6 +143,10 @@ pub(super) const ICON_POSITIONS: [(u32, &str); 6] = [
     (ly::icon_position::LEFT, "Icon at left"),
     (ly::icon_position::RIGHT, "Icon at right"),
 ];
+
+/// SCR-04 §2.4: the object dialog's note for the events a script can
+/// cancel.
+const CANCEL_NOTE: &str = "If the script returns True, the original event proceeds normally; otherwise the event is canceled.";
 
 /// Object events FileMaker offers for an object of `kind` (Format › Set
 /// Script Triggers…), in its order.
@@ -1729,6 +1744,36 @@ impl Designer {
         self.sel.len() == 1
     }
 
+    /// Format › Set Script Triggers… (SCR-04): one object selected.
+    pub fn can_set_triggers(&self) -> bool {
+        self.sel.len() == 1
+    }
+
+    /// Opens Set Script Triggers on the object selected, on a copy of its
+    /// triggers: OK writes them where Inspector › Data does.
+    pub fn open_triggers(&mut self) {
+        if !self.can_set_triggers() {
+            return;
+        }
+        if let Some(o) = self.sel.first().and_then(|id| self.object(*id)) {
+            let first = object_events(o.kind)[0];
+            self.extra.trig = Some((o.id, o.triggers.clone(), first, BTreeMap::new()));
+        }
+    }
+
+    /// The object's triggers become `ts` (an Inspector edit: one undo
+    /// step), the Inspector's parameter texts read again.
+    fn set_triggers(&mut self, id: u64, ts: Vec<fmp12::triggers::Trigger>) {
+        if self.object(id).is_none_or(|o| o.triggers == ts) {
+            return;
+        }
+        self.touch("triggers");
+        self.extra.params.retain(|k, _| k.0 != id);
+        if let Some(x) = self.object_mut(id) {
+            x.triggers = ts;
+        }
+    }
+
     pub fn open_conditional(&mut self, doc: &Doc) {
         if !self.can_conditional() {
             return;
@@ -2365,6 +2410,7 @@ impl Designer {
     /// Conditional Formatting, Set Tab Order and Web Viewer Setup dialogs.
     pub(super) fn object_dialogs(&mut self, ctx: &egui::Context, doc: &Doc) {
         self.conditions_dialog(ctx, doc);
+        self.triggers_dialog(ctx, doc);
         self.tab_order_dialog(ctx);
         self.web_dialog(ctx, doc);
         self.chart_dialog(ctx, doc);
@@ -2854,6 +2900,59 @@ impl Designer {
             }
             Some(false) => {}
             None => self.extra.tabs = Some((order, at)),
+        }
+    }
+
+    /// Format › Set Script Triggers… (SCR-04 §2.1, §2.4): the object's
+    /// events, each with a script, its modes and a parameter, edited as in
+    /// Layout Setup's Script Triggers tab.
+    fn triggers_dialog(&mut self, ctx: &egui::Context, doc: &Doc) {
+        use crate::layout_setup::{self, triggers_editor};
+        use fmp12::triggers::event as ev;
+        let Some((id, mut ts, mut event, mut params)) = self.extra.trig.take() else {
+            return;
+        };
+        let Some(kind) = self.object(id).map(|o| o.kind) else {
+            return;
+        };
+        let scripts = self.extra.scripts.clone();
+        let mut done = None;
+        egui::Window::new(layout_setup::t("Set Script Triggers"))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                let events = object_events(kind);
+                triggers_editor(
+                    ui,
+                    doc,
+                    &scripts,
+                    &mut ts,
+                    events,
+                    &mut event,
+                    &mut params,
+                    "object",
+                );
+                // §2.4: a False result cancels these events.
+                if matches!(
+                    event,
+                    ev::OBJECT_KEYSTROKE | ev::OBJECT_VALIDATE | ev::OBJECT_SAVE | ev::OBJECT_EXIT
+                ) {
+                    ui.label(layout_setup::t(CANCEL_NOTE));
+                }
+                ui.horizontal(|ui| {
+                    if ui.button(tr("OK")).clicked() {
+                        done = Some(true);
+                    }
+                    if ui.button(tr("Cancel")).clicked() {
+                        done = Some(false);
+                    }
+                });
+            });
+        match done {
+            Some(true) => self.set_triggers(id, ts),
+            Some(false) => {}
+            None => self.extra.trig = Some((id, ts, event, params)),
         }
     }
 
@@ -3957,6 +4056,49 @@ pub(crate) mod tests {
             .find(|s| matches!(s.shape, egui::Shape::Text(_)))
             .unwrap();
         assert!(r.contains_rect(text.clip_rect));
+    }
+
+    /// Format › Set Script Triggers… (SCR-04): one object selected opens
+    /// the dialog on its events; OK writes the triggers where Inspector ›
+    /// Data does (one undo step), Cancel keeps them.
+    #[test]
+    fn set_script_triggers_dialog() {
+        use egui_kittest::kittest::Queryable;
+        use fmp12::triggers::{Trigger, event as ev, mode};
+        let mut app = crate::ui_tests::shop_app();
+        app.enter_layout();
+        let ds = app.designer.as_mut().unwrap();
+        assert!(!ds.can_set_triggers());
+        ds.select([100, 101]);
+        assert!(!ds.can_set_triggers());
+        ds.select([100]);
+        assert!(ds.can_set_triggers());
+        let mut h = crate::ui_tests::harness_for(app);
+        h.run_steps(2);
+        let exit = Trigger {
+            event: ev::OBJECT_EXIT,
+            script: 0,
+            modes: mode::BROWSE,
+            parameter: None,
+        };
+        for ok in [false, true] {
+            let ds = h.state_mut().designer.as_mut().unwrap();
+            ds.open_triggers();
+            let (id, ts, e, _) = ds.extra.trig.as_mut().unwrap();
+            assert_eq!((*id, *e), (100, ev::OBJECT_ENTER));
+            ts.push(exit.clone());
+            h.run_steps(2);
+            let label = if ok { tr("OK") } else { tr("Cancel") };
+            h.get_by_label(label).click();
+            h.run_steps(2);
+            let ds = h.state_mut().designer.as_mut().unwrap();
+            assert!(ds.extra.trig.is_none());
+            let got = ds.object(100).unwrap().triggers.clone();
+            assert_eq!(got, if ok { vec![exit.clone()] } else { vec![] });
+        }
+        let ds = h.state_mut().designer.as_mut().unwrap();
+        ds.undo();
+        assert!(ds.object(100).unwrap().triggers.is_empty());
     }
 
     /// The Chart tool, a button bar segment and a button with icons, and a

@@ -12,14 +12,14 @@ count as covering a behaviour.
 
 1. Format › Size / Style / Text Color / Line Spacing, View › Formatting Bar: all greyed, text is styled only in the Inspector, and Browse mode has no styled text. Spec: LAY-04 (T08) and APP-04 for Layout mode only; **NEW SPEC** for the formatting bar and styled text in fields.
 2. File › Print Setup…: no page setup, pages are US Letter portrait. Spec: PRN-01 §2.8.
-3. Edit › Copy with no field active: no whole-record copy (also the context menu's Copy Record). Spec: SCR-12 §2.5, §2.8; APP-10.
+3. **Done.** Edit › Copy with no field active (Browse and Preview mode, menu and Ctrl+C) and the context menu's Copy Record copy the whole record through the Copy Record step. Spec: SCR-12 §2.5, §2.8; APP-10.
 4. Edit › Find/Replace › Find Again, Replace & Find Again, Find Selected: greyed. **NEW SPEC**.
 5. Insert › Field/Control › Drop-down List, Pop-up Menu, Checkbox Set, Radio Button Set, Drop-down Calendar, Concealed Edit Box: greyed, the field tool makes edit boxes only. **NEW SPEC**.
-6. Format › Set Script Triggers… (and the context-menu item): greyed; triggers are set only in the Inspector. Spec: SCR-04.
+6. **Done.** Format › Set Script Triggers… (and the field context menu's item): a dialog for the selected object's events (script, modes, parameter), editing the same triggers as Inspector › Data. Spec: SCR-04.
 7. Insert › Picture… in Layout mode: no picture can be placed on a layout. **NEW SPEC** (LAY-02 covers only storage).
 8. Insert › Merge Field…: the dialog is missing (typing `<<Field>>` works). Spec: LAY-09 (the dialog is 🔸, not opened).
 9. View › Find Mode / Preview Mode from Layout mode: greyed, the user must go through Browse. **NEW SPEC**.
-10. Edit › Spelling › Correct Word…: no suggestions for a misspelled word. Spec: LOC-03.
+10. **Done.** Edit › Spelling › Correct Word… (Ctrl+Shift+Y): enabled with a word at the insertion point or selection of the field being edited (Browse mode); opens the spelling dialog on that word with its suggestions. Check Layout… stays with B5. Spec: LOC-03.
 11. Rounded Rectangle tool (Insert › Graphic Object): greyed; rounded rectangles are only drawn as read. **NEW SPEC**.
 12. Window › Show Window, Hide Window, Bring All to Front; Window › New Window from Layout mode: greyed. **NEW SPEC**.
 13. File › Manage › Themes…: no Manage Themes dialog. **NEW SPEC**.
