@@ -12,7 +12,7 @@ count as covering a behaviour.
 
 1. Format › Size / Style / Text Color / Line Spacing, View › Formatting Bar: all greyed, text is styled only in the Inspector, and Browse mode has no styled text. Spec: LAY-04 (T08) and APP-04 for Layout mode only; **NEW SPEC** for the formatting bar and styled text in fields.
 2. File › Print Setup…: no page setup, pages are US Letter portrait. Spec: PRN-01 §2.8.
-3. Edit › Copy with no field active: no whole-record copy (also the context menu's Copy Record). Spec: SCR-12 §2.5, §2.8; APP-10.
+3. **Done.** Edit › Copy with no field active (Browse and Preview mode, menu and Ctrl+C) and the context menu's Copy Record copy the whole record through the Copy Record step. Spec: SCR-12 §2.5, §2.8; APP-10.
 4. Edit › Find/Replace › Find Again, Replace & Find Again, Find Selected: greyed. **NEW SPEC**.
 5. Insert › Field/Control › Drop-down List, Pop-up Menu, Checkbox Set, Radio Button Set, Drop-down Calendar, Concealed Edit Box: greyed, the field tool makes edit boxes only. **NEW SPEC**.
 6. Format › Set Script Triggers… (and the context-menu item): greyed; triggers are set only in the Inspector. Spec: SCR-04.

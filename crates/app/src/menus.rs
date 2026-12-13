@@ -114,6 +114,8 @@ enum Act {
     Redo,
     Cut,
     Copy,
+    /// APP-10 §2.2: *Copier enregistrement*, the record's context menu.
+    CopyRecord,
     Paste,
     Clear,
     Duplicate,
@@ -882,11 +884,13 @@ impl App {
         // A field being edited (Browse or Find mode).
         let field =
             self.menu_state.field.is_some() && matches!(self.mode(), Mode::Browse | Mode::Find);
+        // SCR-12 §2.5: with no field active, Copy copies the record.
+        let record = self.copy_record_on();
         let mut v = Vec::from(undo(editing::undo_labels(self.edits.undo.next_actions())));
         v.extend([
             Sep,
             it("Couper", "Cut", "Ctrl+X", field, Act::Cut),
-            it("Copier", "Copy", "Ctrl+C", field, Act::Copy),
+            it("Copier", "Copy", "Ctrl+C", field || record, Act::Copy),
             it("Coller", "Paste", "Ctrl+V", field, Act::Paste),
             it("Effacer", "Clear", "Del", field, Act::Clear),
             Sep,
@@ -1560,6 +1564,15 @@ impl App {
         if let Some(a) = act {
             self.run_menu(&button.ctx.clone(), a);
         }
+    }
+
+    /// A whole-record copy is possible: no field active, Browse or Preview
+    /// mode, a current record (SCR-12 §2.5).
+    pub(crate) fn copy_record_on(&self) -> bool {
+        self.doc.is_some()
+            && self.menu_state.field.is_none()
+            && matches!(self.mode(), Mode::Browse | Mode::Preview)
+            && self.table().is_some_and(|t| self.found_or_all(t).0 > 0)
     }
 
     fn records_menu(&self) -> Vec<Node> {
@@ -2346,6 +2359,8 @@ impl App {
             Act::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Act::Undo => self.undo_redo(ctx, false),
             Act::Redo => self.undo_redo(ctx, true),
+            Act::Copy if self.copy_record_on() => self.copy_record(),
+            Act::CopyRecord => self.copy_record(),
             Act::Cut | Act::Copy | Act::Paste | Act::Clear | Act::SelectAll => {
                 self.edit_field(&a);
             }

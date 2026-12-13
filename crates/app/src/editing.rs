@@ -413,6 +413,13 @@ impl App {
                 self.undo_redo(ctx, false);
             }
         }
+        // Ctrl+C with no field active: Edit › Copy copies the record.
+        if focus.is_none()
+            && self.copy_record_on()
+            && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)))
+        {
+            self.copy_record();
+        }
         if self.insert_target(ctx).is_none() {
             return;
         }

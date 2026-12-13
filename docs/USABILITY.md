@@ -116,7 +116,7 @@ Bugs the journey found, fixed with it:
 | Import records (file, folder, XML, ODBC) | ✅ | File › Import Records (Browse) | |
 | Export records | ✅ | File › Export Records… (Browse) | |
 | Insert date, time, user name | 🟡 | Insert menu | Browse mode: all three; Layout mode: Current Date only; not into find requests |
-| Copy a whole record | ❌ | Edit › Copy (greyed with no field active) | copies only from a field being edited |
+| Copy a whole record | ✅ | Edit › Copy with no field active; record context menu › Copy Record | the field objects' values, tab-separated, top to bottom (SCR-12 §2.8) |
 | Find Again, Replace & Find Again, Find Selected | ❌ | Edit › Find/Replace (greyed) | only the Find/Replace dialog |
 | Spelling | 🟡 | Edit › Spelling | Check Selection / Record / All work in Browse mode; no Correct Word…, no Check Layout… |
 
@@ -172,7 +172,7 @@ Bugs the journey found, fixed with it:
 1. **No text formatting from the menus** (Format › Size / Style / Text Color, formatting bar):
    the Inspector only.
 2. **No Print Setup**: pages are US Letter, portrait.
-3. **No whole-record copy** (Edit › Copy with no field active).
+3. ~~No whole-record copy~~: done (Edit › Copy with no field active).
 4. **No Find Again / Replace & Find Again** after Find/Replace.
 5. **Format › Set Script Triggers…, Merge Field…, Insert › Picture… and Insert › Field/Control
    styles are greyed** in Layout mode (triggers are set in the Inspector).

@@ -530,7 +530,13 @@ impl App {
     fn record_items(&mut self) -> Vec<Node> {
         let (mut r, mut file) = (self.records_menu(), self.file_menu());
         vec![
-            grey("Copier enregistrement", "Copy Record", ""),
+            it(
+                "Copier enregistrement",
+                "Copy Record",
+                "",
+                true,
+                Act::CopyRecord,
+            ),
             Sep,
             cmd!(r, Act::NewRecord),
             cmd!(r, Act::DuplicateRecord),
@@ -931,7 +937,7 @@ mod tests {
         assert_eq!(
             rows(&m),
             strs(&[
-                "Copier enregistrement (gris)",
+                "Copier enregistrement",
                 "—",
                 "Nouvel enregistrement",
                 "Dupliquer l'enregistrement",
@@ -951,6 +957,24 @@ mod tests {
         click_item(&mut h, "Nouvel enregistrement");
         let d = h.state().doc.as_ref().unwrap();
         assert_eq!(d.db.table(t).unwrap().records.len(), 3);
+    }
+
+    /// C04 › *Copier enregistrement*, then Edit › Copy with no field
+    /// active (SCR-12 §2.5, §2.8): the record's field objects, top to
+    /// bottom, separated by tabs; the text object « gT » adds nothing.
+    #[test]
+    fn c04_copy_record() {
+        let (mut h, ..) = harness();
+        let p = empty(&h);
+        right_click(&mut h, p);
+        click_item(&mut h, "Copier enregistrement");
+        let clip = |h: &Harness<'_, App>| h.state().engine.as_ref().unwrap().clipboard.clone();
+        assert_eq!(clip(&h).as_deref(), Some("b		"));
+        h.state_mut().engine.as_mut().unwrap().clipboard = None;
+        assert!(h.state().copy_record_on());
+        let ctx = h.ctx.clone();
+        h.state_mut().run_menu(&ctx, Act::Copy);
+        assert_eq!(clip(&h).as_deref(), Some("b		"));
     }
 
     fn find_mode(h: &mut Harness<'_, App>) {

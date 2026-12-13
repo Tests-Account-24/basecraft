@@ -10,8 +10,6 @@ layout	Fichier > Enregistrer /Envoyer en > Lien snapshot...	grey	no snapshot lin
 preview	Fichier > Enregistrer /Envoyer en > Lien snapshot...	grey	no snapshot links
 browse	Fichier > Envoyer > Courrier...	grey	no mail or link sending
 *	Fichier > Envoyer > Lien...	grey	no mail or link sending
-browse	Edition > Copier	grey	BaseCraft lacks it: no record copy with no field active (it copies only from a field being edited)
-preview	Edition > Copier	grey	BaseCraft lacks it: no record copy with no field active (it copies only from a field being edited)
 browse	Affichage > Barre de texte	grey	no formatting bar yet
 layout	Affichage > Barre de texte	grey	no formatting bar yet
 browse	Affichage > Règle	grey	BaseCraft lacks it: no ruler in Browse or Find mode
