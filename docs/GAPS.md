@@ -19,7 +19,7 @@ count as covering a behaviour.
 7. Insert › Picture… in Layout mode: no picture can be placed on a layout. **NEW SPEC** (LAY-02 covers only storage).
 8. Insert › Merge Field…: the dialog is missing (typing `<<Field>>` works). Spec: LAY-09 (the dialog is 🔸, not opened).
 9. View › Find Mode / Preview Mode from Layout mode: greyed, the user must go through Browse. **NEW SPEC**.
-10. Edit › Spelling › Correct Word…: no suggestions for a misspelled word. Spec: LOC-03.
+10. **Done.** Edit › Spelling › Correct Word… (Ctrl+Shift+Y): enabled with a word at the insertion point or selection of the field being edited (Browse mode); opens the spelling dialog on that word with its suggestions. Check Layout… stays with B5. Spec: LOC-03.
 11. Rounded Rectangle tool (Insert › Graphic Object): greyed; rounded rectangles are only drawn as read. **NEW SPEC**.
 12. Window › Show Window, Hide Window, Bring All to Front; Window › New Window from Layout mode: greyed. **NEW SPEC**.
 13. File › Manage › Themes…: no Manage Themes dialog. **NEW SPEC**.

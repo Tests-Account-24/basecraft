@@ -930,7 +930,14 @@ impl App {
                         browse,
                         Act::Spell(Scope::FoundSet),
                     ),
-                    grey("Orthographes proposées…", "Correct Word…", "Ctrl+Shift+Y"),
+                    // LOC-03 §2.1: a word in the active field.
+                    it(
+                        "Orthographes proposées…",
+                        "Correct Word…",
+                        "Ctrl+Shift+Y",
+                        browse && field && self.field_text(true).is_some(),
+                        Act::Spell(Scope::Word),
+                    ),
                     Sep,
                     dicts(browse),
                     user_dict(browse),

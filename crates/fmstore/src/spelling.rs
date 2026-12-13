@@ -100,6 +100,20 @@ pub fn words(text: &str) -> Vec<Range<usize>> {
     out
 }
 
+/// Edit › Spelling › Correct Word… (LOC-03 §2.1: it needs a word in the
+/// active field): the word of `text` at the byte range `sel`, the first
+/// one the selection overlaps, or for an insertion point the word it is
+/// in or touches.
+pub fn word_at(text: &str, sel: Range<usize>) -> Option<Range<usize>> {
+    words(text).into_iter().find(|w| {
+        if sel.is_empty() {
+            w.start <= sel.start && sel.start <= w.end
+        } else {
+            w.start < sel.end && sel.start < w.end
+        }
+    })
+}
+
 /// A questionable word.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Questionable {
@@ -529,6 +543,22 @@ impl Dictionary for WordList {
 #[cfg(test)]
 mod word_list_tests {
     use super::*;
+
+    /// Correct Word…'s word: at, inside or touching the insertion point,
+    /// or the first the selection overlaps; none in spaces or digits.
+    #[test]
+    fn correct_word_target() {
+        let t = "Jean o'neil  42 e-mail";
+        assert_eq!(word_at(t, 0..0), Some(0..4));
+        assert_eq!(word_at(t, 2..2), Some(0..4));
+        assert_eq!(word_at(t, 4..4), Some(0..4));
+        assert_eq!(word_at(t, 7..7), Some(5..11));
+        assert_eq!(word_at(t, 12..12), None);
+        assert_eq!(word_at(t, 13..15), None);
+        assert_eq!(word_at(t, 3..8), Some(0..4));
+        assert_eq!(word_at(t, 11..22), Some(16..22));
+        assert_eq!(word_at("", 0..0), None);
+    }
 
     /// LOC-03 v1.1 S09–S13 (§2.5, §2.5.1): the `.upr` order, *Exporter…*
     /// and three *Importer…* files, in the order of the test session.

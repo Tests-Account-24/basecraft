@@ -238,6 +238,8 @@ type Ids = Vec<(u32, String)>;
 #[derive(Clone, Copy, Debug)]
 pub enum Scope {
     Selection,
+    /// Correct Word…: the word at the insertion point or selection.
+    Word,
     Record,
     FoundSet,
 }
@@ -404,29 +406,12 @@ impl App {
             return;
         }
         let sources = match scope {
-            Scope::Selection => {
-                let (Some((t, r, key)), Some([a, b])) = (
-                    self.menu_state.field.and_then(|f| f.record),
-                    self.menu_state
-                        .selection
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.sorted_cursors()),
-                ) else {
-                    return;
-                };
-                let sel = a.index.0..b.index.0;
-                let Some(v) = self
-                    .doc
-                    .as_ref()
-                    .and_then(|d| d.db.table(t))
-                    .and_then(|x| x.raw(r, key))
-                else {
-                    return;
-                };
-                let byte = |c: usize| v.char_indices().nth(c).map_or(v.len(), |(b, _)| b);
-                let range = byte(sel.start)..byte(sel.end);
-                vec![(t, r, key, range.clone(), v[range].to_string())]
-            }
+            Scope::Selection | Scope::Word => match self.field_text(matches!(scope, Scope::Word)) {
+                Some((t, r, key, range, v)) => {
+                    vec![(t, r, key, range.clone(), v[range].to_string())]
+                }
+                None => return,
+            },
             Scope::Record => match (self.table(), self.current_record()) {
                 (Some(t), Some(r)) => self.spell_record(t, r),
                 _ => Vec::new(),
@@ -442,6 +427,25 @@ impl App {
             },
         };
         self.spell.check = Some(Check::new(sources));
+    }
+
+    /// The field being edited: (table, record, key, byte range, value)
+    /// of its selection (not empty), or with `word` of the word at its
+    /// insertion point or selection (`fmstore::spelling::word_at`).
+    pub(crate) fn field_text(&self, word: bool) -> Option<(u32, usize, u32, Range<usize>, String)> {
+        let (t, r, key) = self.menu_state.field?.record?;
+        let sel = self
+            .menu_state
+            .selection
+            .filter(|s| word || !s.is_empty())?;
+        let [a, b] = sel.sorted_cursors().map(|c| c.index.0);
+        let v = self.doc.as_ref()?.db.table(t)?.raw(r, key)?.clone();
+        let byte = |c: usize| v.char_indices().nth(c).map_or(v.len(), |(b, _)| b);
+        let mut range = byte(a)..byte(b);
+        if word {
+            range = fmstore::spelling::word_at(&v, range)?;
+        }
+        Some((t, r, key, range, v))
     }
 
     /// APP-10: in the selection of the field being edited, the first word
@@ -1391,6 +1395,41 @@ mod tests {
         assert!(c.walk.finished());
         assert_eq!(c.walk.questionable_count(), 0);
         assert!(with(|d| d.user.as_ref().unwrap().contains("zqx")));
+    }
+
+    /// Edit › Spelling › Correct Word… (LOC-03 §2.1): the word at the
+    /// insertion point of the field being edited opens the spelling
+    /// dialog with its suggestions; none between words.
+    #[test]
+    fn correct_word() {
+        use egui::text::{CCursor, CCursorRange};
+        set_main(Some(WordList::parse(
+            "bonjour
+le
+monde
+",
+        )));
+        let mut app = notes_app("Bonjour le  mond");
+        let t = app.doc.as_ref().unwrap().db.tables[0].clone();
+        let f = t.fields.iter().find(|f| f.name == "Body").unwrap().id;
+        app.menu_state.field = Some(crate::toolbar::Focus {
+            id: egui::Id::NULL.with("body"),
+            record: Some((t.id, 0, f)),
+            find: None,
+        });
+        let at = |app: &mut App, c: usize| {
+            app.menu_state.selection = Some(CCursorRange::one(CCursor::new(c)));
+        };
+        at(&mut app, 11);
+        assert!(app.field_text(true).is_none());
+        at(&mut app, 14);
+        assert_eq!(app.field_text(true).map(|x| x.3), Some(12..16));
+        app.open_spelling(Scope::Word);
+        let c = app.spell.check.as_ref().unwrap();
+        assert_eq!(c.word, "mond");
+        assert_eq!(c.suggestions, ["monde"]);
+        assert_eq!(c.walk.words_checked(), 1);
+        set_main(None);
     }
 
     /// LOC-03 S13 through the User Dictionary dialog: Importer… merges

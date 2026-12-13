@@ -118,7 +118,7 @@ Bugs the journey found, fixed with it:
 | Insert date, time, user name | 🟡 | Insert menu | Browse mode: all three; Layout mode: Current Date only; not into find requests |
 | Copy a whole record | ✅ | Edit › Copy with no field active; record context menu › Copy Record | the field objects' values, tab-separated, top to bottom (SCR-12 §2.8) |
 | Find Again, Replace & Find Again, Find Selected | ❌ | Edit › Find/Replace (greyed) | only the Find/Replace dialog |
-| Spelling | 🟡 | Edit › Spelling | Check Selection / Record / All work in Browse mode; no Correct Word…, no Check Layout… |
+| Spelling | 🟡 | Edit › Spelling | Check Selection / Record / All and Correct Word… (Ctrl+Shift+Y, the word at the insertion point) work in Browse mode; no Check Layout… |
 
 ### Find and sort
 
