@@ -439,8 +439,18 @@ fn draw_object(
             VAlign::Middle => free / 2.0,
             VAlign::Bottom => free,
         };
-    // 🔸 half-leading model (module notes).
-    let first = top + (pitch - (asc - desc)) / 2.0 + asc;
+    // PRN-02 v1.9 §2.1a (F35): one centred line sits in the PDF's line
+    // box ([`pdf::line_box`]). Top, bottom and several lines keep the 🔸
+    // half-leading model (module notes): the line box at the bottom puts
+    // a 12-point descender one row below LAY-08 G11; at 16 points the
+    // half-leading bottom baseline is 0.46 above F35's.
+    let first = match st.valign {
+        VAlign::Middle if lines.len() == 1 && free >= 0.0 => {
+            let (lbox, base) = pdf::line_box(asc, -desc);
+            area.top + (area.bottom - area.top - lbox) / 2.0 + base
+        }
+        _ => top + (pitch - (asc - desc)) / 2.0 + asc,
+    };
     // Glyphs are clipped to the text box across, to the border down; a
     // one-line text runs out of the box across (P09).
     let out_of_box = if st.one_line {
