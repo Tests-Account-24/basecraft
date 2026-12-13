@@ -13,13 +13,13 @@ test until this page and the test are updated together.
 
 | Category | Reference | Total | Implemented | Partial | Missing | Test |
 |----------|-----------|------:|------------:|--------:|--------:|------|
-| Calculation functions | [functions.txt](reference/functions.txt) | 234 | 200 | 34 | 0 | `cargo test -p calc registry_coverage -- --nocapture` |
-| `Get()` flags | [get_functions.txt](reference/get_functions.txt) | 138 | 106 | 8 | 24 | `cargo test -p script get_coverage -- --nocapture` |
-| Script steps | [script_steps.txt](reference/script_steps.txt) | 222 | 132 | 28 | 0 (+62 desktop error) | `cargo test -p script step_coverage -- --nocapture` |
+| Calculation functions | [functions.txt](reference/functions.txt) | 236 | 209 | 27 | 0 | `cargo test -p calc registry_coverage -- --nocapture` |
+| `Get()` flags | [get_functions.txt](reference/get_functions.txt) | 138 | 130 | 8 | 0 | `cargo test -p script get_coverage -- --nocapture` |
+| Script steps | [script_steps.txt](reference/script_steps.txt) | 222 | 134 | 28 | 0 (+60 desktop error) | `cargo test -p script step_coverage -- --nocapture` |
 | Script triggers | [script_triggers.txt](reference/script_triggers.txt) | 26 | 22 | 0 | 4 | `cargo test -p basecraft trigger_coverage -- --nocapture` |
 | Layout object kinds | [layout_objects.txt](reference/layout_objects.txt) | 19 | 15 | 4 | 0 | `cargo test -p basecraft layout_object_coverage -- --nocapture` |
 | Field control styles | [control_styles.txt](reference/control_styles.txt) | 7 | 5 | 2 | 0 | `cargo test -p basecraft control_style_coverage -- --nocapture` |
-| Error codes | [error_codes.txt](reference/error_codes.txt) | 300 | 69 raised | — | 231 never raised | `cargo test -p basecraft error_code_coverage -- --nocapture` |
+| Error codes | [error_codes.txt](reference/error_codes.txt) | 300 | 62 raised | — | 238 never raised | `cargo test -p basecraft error_code_coverage -- --nocapture` |
 
 Not inventoried: script step options (each step's parameters are covered step by step in
 FORMAT.md §8 and PROGRESS.md M5), and File Options / Preferences (FileMaker 26 draws those
@@ -32,7 +32,8 @@ open-storage folder calculations and base directories other than the first are n
 ## How each list was made
 
 * **Functions, `Get()` flags**: extracted from DBEngine.dll's strings in an earlier round
-  (234 lines, `Status` twice, so 233 functions; 138 flags after the `Get ( flag )` header).
+  (234 lines, `Status` twice, so 233 functions; DatabaseNames and WindowNames, written without
+  parentheses, added later (SCH-05): 236 lines; 138 flags after the `Get ( flag )` header).
 * **Script steps**: the reverse oracle (`tools/oracle/step_ids.py`): every step id of a
   template copy overwritten with 0…365 and the file exported as XML by FileMaker 26.
 * **Script triggers**: the 26 trigger names in DBEngine.dll's string table (it also lists
@@ -191,7 +192,8 @@ The window geometry, content and screen sizes, modifier keys, network addresses 
 active field, object and portal row (CAL-32, CAL-34, CAL-37) are cal01's `Get` table with the
 window as its host (`crates/script/src/host_gets.rs`).
 
-Missing (24): PrinterName, SystemAppearance, SystemIPAddress, WindowDesktopHeight,
+Answered with cal01's default outside a host (24; counted as answered by the test, empty or
+cal01's value where FileMaker gives the host's): PrinterName, SystemAppearance, SystemIPAddress, WindowDesktopHeight,
 WindowDesktopWidth, HostIPAddress, AllowFormattingBarState, CustomMenuSetName,
 HostApplicationVersion, DocumentsPathListing, WindowStyle, PersistentID, TriggerGestureInfo,
 NetworkType, ConnectionAttributes, OpenDataFileInfo, InstalledFMPluginsAsJSON,
@@ -245,7 +247,7 @@ record answers `"0"`; the request read as parameter 0); 225 Save Records as JSON
 formats; the plain format's predefined system prompt is not documented, so no system
 message is written; the Table option, bit `0x100`, uses the occurrence at [128] key 17); 3 Save a Copy as XML (`fmstore::xmlcopy`, IO-07 v1.2: the 17 structure catalogues and the metadata, calculation texts decompiled; security content left out).
 
-FileMaker's desktop error by design (67): listed in PROGRESS.md M5, "Step coverage".
+FileMaker's desktop error by design (60): listed in PROGRESS.md M5, "Step coverage".
 
 ## Script triggers: never fired (4)
 
@@ -301,17 +303,9 @@ source (a `u32` constant, `Err(n)`, `EvalError::new(n`, a validation rule's code
 heuristic: a `u32` constant that happens to equal a code counts too, and a code computed
 elsewhere would be missed.
 
-Raised (69): 0, 1, 3, 4, 5, 9, 10, 12, 14, 15, 17, 20, 100, 101, 102, 104, 105, 106, 112, 116,
-200, 201, 212, 217, 300, 400, 401, 414, 500, 501, 502, 503, 504, 505, 506, 507, 509, 511,
-719, 720, 800, 829, 833, 1200–1209, 1211, 1212, 1214, 1215, 1218, 1223, 1224, 1225, 1400, 1408, 1627, 1629,
-1630, 1631, 1708, 1710.
+Raised (62): 0, 1, 3–6, 9, 10, 12, 14, 15, 17, 20, 100–102, 104–106, 112, 116, 200, 201, 212, 217, 300, 400, 401, 500–507, 509, 511, 720, 800, 829, 833, 1200–1209, 1211, 1212, 1214, 1215, 1218, 1223–1225, 1708, 1710.
 
-Never raised (231): -1, 2, 6, 7, 11, 13, 16, 18, 19, 21, 103, 107–111, 113–115, 117–119, 130,
-131, 202–211, 214–216, 218, 219, 301–308, 310, 402, 404–410, 412, 413, 415–418, 508, 510,
-512, 513, 600–608, 700, 706–708, 711, 714–718, 721–727, 729–736, 738, 801–817, 819–827, 830–832,
-850–853, 870–872, 875–879, 882, 883, 885–887, 892, 900, 901, 903, 905, 906, 920–923,
-951–960, 1210, 1213, 1216, 1217, 1219–1222, 1300, 1301, 1401–1407, 1409, 1413–1415, 1450, 1451,
-1501–1507, 1541–1543, 1550–1559, 1626, 1628, 1632–1635, 1638, 1700–1707, 1709, 1711–1715. Most belong to features
+Never raised (238): -1, 2, 7, 11, 13, 16, 18, 19, 21, 103, 107–111, 113–115, 117–119, 130, 131, 202–211, 214–216, 218, 219, 301–308, 310, 402, 404–410, 412–418, 508, 510, 512, 513, 600–608, 700, 706–708, 711, 714–719, 721–727, 729–736, 738, 801–817, 819–827, 830–832, 850–853, 870–872, 875–879, 882, 883, 885–887, 892, 900, 901, 903, 905, 906, 920–923, 951–960, 1210, 1213, 1216, 1217, 1219–1222, 1300, 1301, 1400–1409, 1413–1415, 1450, 1451, 1501–1507, 1541–1543, 1550–1559, 1626–1635, 1638, 1700–1707, 1709, 1711–1715. Most belong to features
 BaseCraft does not have (hosting, ODBC, plug-ins, email, web, AI, Data API); the ranges that
 matter most for local files are 103–119, 202–211, 301–310, 402–418 and 508–513.
 

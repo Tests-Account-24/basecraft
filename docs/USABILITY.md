@@ -1,6 +1,6 @@
 # Usability: what a user can do today
 
-**Usable: 54 of 79 capabilities** (✅ only; 13 🟡 partial and 12 ❌ missing count as not usable) · audited 2026-12-02
+**Usable: 55 of 84 capabilities** (✅ only; 19 🟡 partial and 10 ❌ missing count as not usable) · audited 2026-12-13 (ranked work list: [GAPS.md](GAPS.md))
 
 Progress was tracked per specification, and no test walked a user's path: a user once
 could not create fields because the Manage Database dialog did not exist, and nothing
@@ -64,13 +64,13 @@ Bugs the journey found, fixed with it:
 | Calculation fields | ✅ | Manage Database › Fields (Calculation) › Specify Calculation | |
 | Summary fields | ✅ | Manage Database › Fields (Summary) | |
 | Relationships: pairs, create / delete / sort options | ✅ | Manage Database › Relationships › Add Relationship / Edit Relationship… | |
-| Relationships graph | 🟡 | Manage Database › Relationships | a list of occurrences and relationships, no graph to drag |
+| Relationships graph | ✅ | Manage Database › Relationships | boxes to drag, resize and collapse, links drawn between fields, double-click to edit a link |
 | Value lists | 🟡 | File › Manage › Value Lists… | no list from another file, no “re-sort values based on” |
 | Accounts and privilege sets | ✅ | File › Manage › Security… | |
-| Change the account password | ❌ | File › Change Password… (greyed) | no Change Password dialog |
+| Change the account password | ✅ | File › Change Password… | |
 | Custom functions | ✅ | File › Manage › Custom Functions… | |
-| External data sources | ❌ | File › Manage › External Data Sources… (greyed) | no other files or ODBC sources in the graph |
-| Container storage settings | ❌ | File › Manage › Containers… (greyed) | no Manage Containers dialog |
+| External data sources | 🟡 | File › Manage › External Data Sources… | FileMaker sources can be added, not edited or deleted; no ODBC sources; Specify Table offers only the current file, so no other file's table in the graph |
+| Container storage settings | 🟡 | File › Manage › Containers… | base folder and thumbnails work; Transfer Data… (moving existing data) is not built |
 | File options (open layout, triggers, spelling, text) | ✅ | File › File Options… | |
 | Encryption at rest | ✅ | File › Save a Copy As… (encrypted), password at open | |
 | Recover a damaged file | ✅ | File › Recover… (desktop) | |
@@ -81,7 +81,7 @@ Bugs the journey found, fixed with it:
 | Capability | Status | Where in the UI | Gap |
 |------------|:------:|-----------------|-----|
 | Layout mode, place fields | ✅ | View › Layout Mode; Field tool › Specify Field | |
-| Text, lines, rectangles, ovals | 🟡 | tool palette | no rounded rectangle, no picture insertion |
+| Text, lines, rectangles, ovals | 🟡 | tool palette; Insert › Graphic Object | no rounded rectangle, no Insert › Picture… in Layout mode |
 | Portals | ✅ | Portal tool › Portal Setup; Format › Portal Setup… | |
 | Tab controls | ✅ | Tab control tool › Tab Control Setup | |
 | Slide controls, popovers, button bars | ✅ | their tools and setup dialogs | Popover Button Setup, Show Popover and Button Bar Setup are greyed in the Format menu |
@@ -91,14 +91,16 @@ Bugs the journey found, fixed with it:
 | Manage layouts: new, duplicate, delete, reorder, folders | ✅ | File › Manage › Layouts…; Layouts › New Layout/Report… | |
 | Layout setup (views, layout script triggers) | ✅ | Layouts › Layout Setup… | |
 | Parts | ✅ | Layouts › Part Setup…; Insert › Part… | |
-| Themes | 🟡 | Layouts › Change Theme… | no Manage Themes, no saving a style to a theme |
-| Text formatting (font, size, style) | 🟡 | Inspector › Appearance | Format › Size / Style / Line Spacing are greyed; no formatting bar |
-| Arrange: group, align, distribute, resize, order, lock | 🟡 | Arrange menu | no Rotate, Add to Group, Remove from Group |
+| Themes | 🟡 | Layouts › Change Theme…; Inspector › Styles | Change Theme, Import Themes, Save as New Style / Theme, Rename Theme work; no Manage Themes (File › Manage › Themes… greyed); Save Changes to Current Style greyed, Rename / Delete Style do nothing |
+| Text formatting (font, size, style) | 🟡 | Inspector › Appearance | Format › Size / Style / Line Spacing / Text Color are greyed in every mode; no formatting bar; no styled text in Browse mode |
+| Arrange: group, align, distribute, resize, order, lock, rotate | 🟡 | Arrange menu | no Add to Group, Remove from Group |
 | Conditional formatting | ✅ | Format › Conditional Formatting… | |
-| Object script triggers | ❌ | Format › Set Script Triggers… (greyed) | objects' triggers run when read from a file but cannot be set |
-| Merge fields, symbols, layout calculations | ❌ | Insert menu (greyed) | |
-| Guides, Objects pane, format painter, object style copy | ❌ | View, Edit, Format menus (greyed) | |
+| Object script triggers | 🟡 | Inspector › Data › Script Triggers | set per event with script, parameter and modes in the Inspector; Format › Set Script Triggers… and its context-menu item are still greyed |
+| Merge fields, symbols, layout calculations | 🟡 | Insert menu; typing `<<Field>>` | date, time, page and record number symbols and Merge Variable work; merge fields typed by name work; Merge Field…, User Name Symbol, Other Symbol… and Layout Calculation… are greyed |
+| Guides, Objects pane, format painter, object style copy | 🟡 | View › Objects; Edit, Format menus | Objects pane (Fields, Objects, Add-ons tabs) works; guides, dynamic guides, Format Painter, Copy / Paste Object Style are greyed |
 | Undo and redo in Layout mode | ✅ | Edit › Undo / Redo | |
+| Page margins and page breaks in Layout mode | ❌ | View › Page Margins, Page Breaks (greyed) | |
+| Several Inspectors, Accessibility Inspector | ❌ | View › Inspectors (greyed) | one Inspector only |
 | Go to another mode from Layout mode | 🟡 | View menu | only Browse mode; Find and Preview are greyed until Browse |
 
 ### Records
@@ -113,9 +115,10 @@ Bugs the journey found, fixed with it:
 | Replace Field Contents, Find/Replace | ✅ | Records › Replace Field Contents…; Edit › Find/Replace (Browse) | not in Find or Layout mode |
 | Import records (file, folder, XML, ODBC) | ✅ | File › Import Records (Browse) | |
 | Export records | ✅ | File › Export Records… (Browse) | |
-| Insert date, time, user name | 🟡 | Insert menu (Browse) | not into find requests |
+| Insert date, time, user name | 🟡 | Insert menu | Browse mode: all three; Layout mode: Current Date only; not into find requests |
 | Copy a whole record | ❌ | Edit › Copy (greyed with no field active) | copies only from a field being edited |
-| Spelling | ✅ | Edit › Spelling | not layout text |
+| Find Again, Replace & Find Again, Find Selected | ❌ | Edit › Find/Replace (greyed) | only the Find/Replace dialog |
+| Spelling | 🟡 | Edit › Spelling | Check Selection / Record / All work in Browse mode; no Correct Word…, no Check Layout… |
 
 ### Find and sort
 
@@ -124,6 +127,7 @@ Bugs the journey found, fixed with it:
 | Find mode: requests, operators, omit | ✅ | View › Find Mode; Requests menu | |
 | Constrain, extend, modify last find | ✅ | Requests / Records menus | |
 | Quick Find | ✅ | status toolbar | |
+| Go to a request by number, revert a request | ❌ | Requests › Go to Request › Go to…, Revert Request… (greyed) | Next / Previous work |
 | Saved and recent finds | ✅ | Records › Saved Finds | |
 | Sort records | ✅ | Records › Sort Records… | |
 | Show all, omit, show omitted only | ✅ | Records menu | |
@@ -136,16 +140,17 @@ Bugs the journey found, fixed with it:
 | Script folders | ✅ | Script Workspace › New Folder, ▲ ▼ | |
 | Run scripts (menu, buttons, triggers) | ✅ | Scripts menu, buttons, Layout Setup / File Options triggers | |
 | Debugger and Data Viewer | ✅ | Tools › Script Debugger / Data Viewer | |
-| Script steps | 🟡 | Script Workspace palette | 132 full + 28 partial of 222 steps; 62 return FileMaker's own desktop error (AI, server, plug-ins, iOS) — see COVERAGE.md |
+| Script steps | 🟡 | Script Workspace palette | 134 full + 28 partial of 222 steps; 60 return FileMaker's own desktop error (AI, server, plug-ins, iOS, and the Open Manage … steps whose dialogs BaseCraft now has) — see COVERAGE.md |
 | Close the Script Workspace with unsaved changes | ✅ | its window's close box | asks Save / Don't Save / Cancel (🔸 wording); a saved script is at once in Specify Script |
-| Custom menus | ❌ | Tools › Custom Menus (greyed) | |
+| Custom menus | 🟡 | File › Manage › Custom Menus…; Layout Setup › Menu Set | custom menus can be created and edited (name, title, modes), and a file's menu sets show in Browse / Find / Preview; no Custom Menu Sets tab, no item editor, no Install If |
 
 ### Output
 
 | Capability | Status | Where in the UI | Gap |
 |------------|:------:|-----------------|-----|
 | Preview mode | ✅ | View › Preview Mode | |
-| Print | 🟡 | File › Print… (Browse, Preview) | never compared with FileMaker's output; no Print Setup dialog; not from Find or Layout mode |
+| Print | 🟡 | File › Print… (Browse, Preview) | BaseCraft's PDF handed to the OS viewer; its Print dialog picks records being browsed / current / blank and the first page number; printer and copies are the OS viewer's; not from Find or Layout mode |
+| Page setup (paper size, orientation) | ❌ | File › Print Setup… (greyed) | pages are US Letter, portrait |
 | Save records as PDF or Excel | ✅ | File › Save/Send Records As | |
 | Save a copy as XML | ✅ | Tools › Save a Copy as XML… | |
 | Snapshot links, send mail or link | ❌ | File › Save/Send Records As, File › Send (greyed) | |
@@ -164,10 +169,14 @@ Bugs the journey found, fixed with it:
 
 ## Top gaps
 
-1. **No object script triggers from the UI** (Format › Set Script Triggers… is greyed).
-2. **No text formatting from the menus** (Format › Size / Style, formatting bar): the
-   Inspector only.
-3. **No relationships graph**: relationships are a list in Manage Database.
-4. **Printing is unchecked** against FileMaker, with no Print Setup.
-5. **No Change Password, External Data Sources, Manage Containers, Manage Themes,
-   custom menus.**
+1. **No text formatting from the menus** (Format › Size / Style / Text Color, formatting bar):
+   the Inspector only.
+2. **No Print Setup**: pages are US Letter, portrait.
+3. **No whole-record copy** (Edit › Copy with no field active).
+4. **No Find Again / Replace & Find Again** after Find/Replace.
+5. **Format › Set Script Triggers…, Merge Field…, Insert › Picture… and Insert › Field/Control
+   styles are greyed** in Layout mode (triggers are set in the Inspector).
+6. **Partial Manage dialogs**: External Data Sources (add only), Containers (no Transfer
+   Data), Custom Menus (no menu sets tab, no item editor), no Manage Themes.
+
+The full ranked list is [GAPS.md](GAPS.md).
