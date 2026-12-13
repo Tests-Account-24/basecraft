@@ -147,8 +147,14 @@ enum Act {
     LastVisited,
     Tool(Tool),
     Part,
-    /// LAY-09 v1.4: Insert › Page Number Symbol, nothing selected.
-    PageSymbol,
+    /// LAY-09 v1.4, v1.8 (P10): Insert › a symbol (`SYM_*`), nothing
+    /// selected.
+    Symbol(u32),
+    /// LAY-09 v1.8 (P10): Insert › Merge Variable, nothing selected.
+    MergeVariable,
+    /// LAY-09 v1.8 (P10): Insert › Current Date in Layout mode, nothing
+    /// selected: the date as fixed text.
+    LayoutDate,
     /// APP-10 v1.1 §2.7: *Elément* on part `n` (a part label's menu).
     EditPart(usize),
     WebSetup,
@@ -1176,6 +1182,10 @@ impl App {
     fn insert_menu(&mut self, ctx: &egui::Context) -> Vec<Node> {
         if self.designer.is_some() {
             let tool = |fr, en, t| it(fr, en, "", true, Act::Tool(t));
+            // LAY-09 v1.4: these make a new text object with nothing selected.
+            let free = !self.designer.as_ref().is_some_and(|d| d.has_selection());
+            use fmstore::merge::{SYM_DATE, SYM_PAGE, SYM_RECORD, SYM_TIME};
+            let sym = |fr, en, n| it(fr, en, "", free, Act::Symbol(n));
             return vec![
                 tool("Rubrique…", "Field…", Tool::Field),
                 it("Elément…", "Part…", "", true, Act::Part),
@@ -1215,7 +1225,13 @@ impl App {
                 Sep,
                 grey("Image…", "Picture…", ""),
                 Sep,
-                grey("Date du jour", "Current Date", "Ctrl+-"),
+                it(
+                    "Date du jour",
+                    "Current Date",
+                    "Ctrl+-",
+                    free,
+                    Act::LayoutDate,
+                ),
                 grey("Heure actuelle", "Current Time", "Ctrl+;"),
                 grey(
                     "Nom de l'utilisateur actuel",
@@ -1223,25 +1239,25 @@ impl App {
                     "Ctrl+Shift+N",
                 ),
                 Sep,
-                grey("Symbole de la date", "Date Symbol", ""),
-                grey("Symbole de l'heure", "Time Symbol", ""),
+                sym("Symbole de la date", "Date Symbol", SYM_DATE),
+                sym("Symbole de l'heure", "Time Symbol", SYM_TIME),
                 grey("Symbole du nom", "User Name Symbol", ""),
-                it(
-                    "Symbole du numéro de page",
-                    "Page Number Symbol",
-                    "",
-                    !self.designer.as_ref().is_some_and(|d| d.has_selection()),
-                    Act::PageSymbol,
-                ),
-                grey(
+                sym("Symbole du numéro de page", "Page Number Symbol", SYM_PAGE),
+                sym(
                     "Symbole du numéro d'enregistrement",
                     "Record Number Symbol",
-                    "",
+                    SYM_RECORD,
                 ),
                 grey("Autre symbole…", "Other Symbol…", ""),
                 Sep,
                 grey("Rubrique de fusion…", "Merge Field…", "Ctrl+M"),
-                grey("Variable de fusion", "Merge Variable", ""),
+                it(
+                    "Variable de fusion",
+                    "Merge Variable",
+                    "",
+                    free,
+                    Act::MergeVariable,
+                ),
                 Sep,
                 grey("Calcul du modèle…", "Layout Calculation…", ""),
             ];
@@ -2229,7 +2245,16 @@ impl App {
             }
             Act::Tool(t) => ds.set_tool(*t),
             Act::Part => ds.open_part_setup(),
-            Act::PageSymbol => ds.insert_page_symbol(),
+            Act::Symbol(n) => ds.insert_symbol(*n),
+            Act::MergeVariable => {
+                ds.insert_new_text("<<$$>>".into(), fmstore::layouts::TEXT_PLACEHOLDERS);
+            }
+            Act::LayoutDate => {
+                // P10: fixed text, 7.1 = 0.
+                if let Some(v) = calc::functions::builtin_get("CurrentDate") {
+                    ds.insert_new_text(engine::stored_text(&v, &d.db.locale), 0);
+                }
+            }
             Act::EditPart(n) => ds.open_part_edit(*n),
             Act::SpecifyField => ds.specify_selected_field(),
             Act::PartSetup => ds.open_parts(),

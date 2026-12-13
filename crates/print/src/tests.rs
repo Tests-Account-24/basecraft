@@ -1417,18 +1417,81 @@ fn f31_f32_placeholder_placed_and_clipped_as_the_value() {
         "inset across: {pb:?}"
     );
     // The clip ends at the text box's bottom (the field is 18 high), the
-    // line placed in the text box as the look aligns it.
+    // line placed in the text box as the look aligns it (v1.8 F33–F34:
+    // a line box of the font's ascent and descent, rounded up).
     let ch = 18.0 - t - bo;
-    let lh = f64::from(lk.font_size.max(4.0)) * fp::LEADING;
+    let size = f64::from(lk.font_size.max(4.0));
+    let mut out = Out::default();
+    let run = out
+        .run(
+            lk.family.as_deref(),
+            lk.bold,
+            lk.italic,
+            "PHX",
+            size,
+            lk.color,
+            0,
+        )
+        .unwrap();
+    let (a, d) = out.metrics(&(vec![run], Align::Left, size));
     let down = match lk.valign {
         0 => 0.0,
-        2 => ch - lh,
-        _ => (ch - lh) / 2.0,
+        2 => ch - a.ceil() - d.ceil() + a.ceil() - a,
+        _ => (ch - a.ceil() - d.ceil()) / 2.0 + a.ceil() - a,
     };
     assert!(
         (pb.bottom - pb.top - (ch - down)).abs() < 1e-6,
         "clip at the text box: {pb:?}"
     );
+}
+
+/// PRN-02 v1.8 §2.1a, F33–F34: in a 160 × 60 field inset 9 / 7 / 9 / 6,
+/// Arial 16 pt, the line box (19 = ascent 15 + descent 4, from the font)
+/// is centred in the text box (baseline = field top + 36) or put at its
+/// bottom (baseline = field bottom − 10); top stays at the text box's
+/// top plus the ascent. The value and the placeholder go through the same
+/// drawing (F31), so this holds for both.
+#[test]
+fn f33_f34_centre_and_bottom_baselines() {
+    let baseline = |valign: u8| {
+        let mut out = Out::default();
+        out.page(&Paper::letter());
+        let lk = look::Look {
+            font_size: 16.0,
+            family: Some("arial,sans-serif".into()),
+            padding: [7.0, 9.0, 6.0, 9.0],
+            valign,
+            ..Default::default()
+        };
+        let (y, h) = (100.0, 60.0);
+        out.text(&lk, (50.0, y, 160.0, h), "PHX");
+        let g = out.pages[0].groups.last().unwrap();
+        let b = g
+            .shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Block(b) => Some(b),
+                _ => None,
+            })
+            .unwrap();
+        assert!((b.bounds.left - 59.0).abs() < 1e-6, "left edge field + 9");
+        assert!(
+            b.bounds.bottom <= y + h - 6.0 + 1e-6,
+            "clip: {:?}",
+            b.bounds
+        );
+        let r = &b.runs[0];
+        let a = out.fonts[r.font].ascent * r.size;
+        (b.bounds.top + a - y, a)
+    };
+    // Exact with Arial's metrics (15 / 4 once rounded up); another face
+    // where Arial is missing is within a point.
+    let (top, a) = baseline(0);
+    assert!((top - (7.0 + a)).abs() < 1e-6, "top unchanged: {top}");
+    let (centre, _) = baseline(1);
+    assert!((centre - 36.0).abs() < 1.0, "F33 centre: {centre}");
+    let (bottom, _) = baseline(2);
+    assert!((bottom - 50.0).abs() < 1.0, "F34 bottom: {bottom}");
 }
 
 /// LAY-09 v1.7 §2.5, P09: a text with 7.1 = 2 wraps between words

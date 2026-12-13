@@ -318,8 +318,17 @@ pub fn layout_keys(ds: &mut crate::design::Designer, d: &crate::Doc, ctx: &egui:
     }
     let Some(text) = pasted else { return };
     // BaseCraft's own copy: the canvas pastes its object list.
-    if !paste_foreign(ds, d, text.as_deref()) && snippet(text.as_deref()).is_some() {
-        return;
+    if !paste_foreign(ds, d, text.as_deref()) {
+        if snippet(text.as_deref()).is_some() {
+            return;
+        }
+        // LAY-09 v1.8 §2.5 (P11): plain text, nothing selected: a new text
+        // object (with a selection, the paste is consumed as before).
+        if let Some(t) = text.as_deref()
+            && !ds.has_selection()
+        {
+            ds.paste_plain_text(t);
+        }
     }
     ctx.input_mut(|i| {
         i.events.retain(|e| match e {
