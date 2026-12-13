@@ -323,7 +323,10 @@ const PARTIAL_STEPS: [(u16, &str); 28] = [
         "condition, error code, message read as parameters 0-2: not checked",
     ),
     (237, "desktop app only"),
-    (42, "no Print Setup dialog: US Letter, portrait"),
+    (
+        42,
+        "stored page setup not restored: the dialog, or the file's setup",
+    ),
     (
         43,
         "no print dialog or stored options: system viewer, or default printer",
@@ -1582,4 +1585,22 @@ fn print_passes_its_stored_page_numbering() {
     assert_eq!(run(&mut h, Some(&f28)), print(7, None));
     let f29 = [0, 8, 0, 2, 0, 3, 0, 1, 0, 0, 0];
     assert_eq!(run(&mut h, Some(&f29)), print(9, Some((2, 3))));
+}
+
+/// Print Setup (42) asks for BaseCraft's own dialog unless « Sans boîte
+/// de dialogue » (`0x80`) is set.
+#[test]
+fn print_setup_asks_for_its_dialog() {
+    let mut h = TestHost::new(PEOPLE);
+    for (options, dialog) in [(0, true), (0x80, false)] {
+        let mut e = Engine::new(vec![script(
+            1,
+            vec![rawp(sid::PRINT_SETUP, &[], options, 0)],
+        )]);
+        let mut run = e.start(&mut h, 1, None);
+        assert_eq!(
+            run.resume(&mut e, &mut h, Answer::Start),
+            Status::Suspended(Suspend::Ui(UiRequest::PrintSetup { dialog }))
+        );
+    }
 }

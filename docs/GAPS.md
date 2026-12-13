@@ -11,7 +11,7 @@ count as covering a behaviour.
 ## A. Missing dialogs, windows and commands a user meets often
 
 1. Format › Size / Style / Text Color / Line Spacing, View › Formatting Bar: all greyed, text is styled only in the Inspector, and Browse mode has no styled text. Spec: LAY-04 (T08) and APP-04 for Layout mode only; **NEW SPEC** for the formatting bar and styled text in fields.
-2. File › Print Setup…: no page setup, pages are US Letter portrait. Spec: PRN-01 §2.8.
+2. **Done.** File › Print Setup… (every mode, and the Preview toolbar's Print Setup): BaseCraft's own dialog with *Papier* (*Taille*: A4, Letter, Legal, A3, A5; *Source*: one fixed, greyed entry) and *Orientation* (Portrait / Landscape); no printer part, since BaseCraft names no printer. The choice belongs to the open file (A4 portrait by default) and Preview, Print and Save Records as PDF lay their pages out on it; the printable area keeps the fixed bands (Preview 11/12/11/11 pt, PDF 12 pt) or the layout's fixed margins. The Print Setup step opens the dialog unless « no dialog ». Not done: the setup is not saved into the file (no spec for where), the step's stored page setup (value `87`) is not restored, no scale. Spec: PRN-01 §2.3, §2.7, §2.8; PRN-02 §2.1b.
 3. **Done.** Edit › Copy with no field active (Browse and Preview mode, menu and Ctrl+C) and the context menu's Copy Record copy the whole record through the Copy Record step. Spec: SCR-12 §2.5, §2.8; APP-10.
 4. **Done.** Edit › Find/Replace in Browse and Layout mode: the dialog keeps its texts and options between openings and across modes; Find Again (Ctrl+G) and Replace & Find Again (Ctrl+Alt+G) once a search has run, Find Selected (Ctrl+Alt+H) with text selected. Searches go in tab order, then the next records, and wrap; calculations are searched, and replacing in them gives the « … n'est pas modifiable. » alert; the match is selected in its field. Layout mode searches the text objects (nothing is replaced there). Not done: matches in calculations are not selected (BaseCraft does not enter calculation fields); replacing keeps a style run only once field values carry styles (APP-11). Spec: APP-12.
 5. **Done.** Insert › Field/Control › its seven items (Edit Box to Concealed Edit Box): each opens the Specify Field dialog, then places the field with its control style, 8.1 flags, style number and size, and its label on the left, centred on the point last clicked. The `0x100000` bit FileMaker also sets is not written (its meaning is 🔸). Spec: LAY-13 §2.1.
@@ -77,7 +77,7 @@ Functions (27 partial, 0 missing):
 Script steps (28 partial):
 
 19. Open Manage Database, Open Manage Value Lists, Open Manage Layouts, Open Manage Data Sources, Open Manage Containers, Open File Options, Select Dictionaries, Edit User Dictionary: return the desktop error though BaseCraft now has these dialogs. Spec: SCR-20, SCR-12.
-20. 43 Print, 42 Print Setup: no stored print options, no Print Setup dialog. Spec: PRN-01 §2.8, SCR-17.
+20. 43 Print, 42 Print Setup: Print reads its stored page numbering and range only; Print Setup opens the Print Setup dialog but its stored page setup (`87`) is not restored. Spec: PRN-01 §2.8, PRN-02 §2.1b, SCR-17.
 21. 35 Import Records, 36 Export Records: first-row option not decoded, folder and XML sources use the dialog; ANSI, DOS and Mac export written as Latin-1. Spec: IO-01, IO-06.
 22. 18 Check Selection, 19 Check Record, 20 Check Found Set: no spelling check. Spec: SCR-12, LOC-03.
 23. 128 Perform Find/Replace: a script's "current field" searches every field. Spec: SCR-12.

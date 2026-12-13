@@ -2270,6 +2270,52 @@ fn print_dialog_choices() {
     assert!(h.state().steps_ui.print_dialog.is_none());
 }
 
+/// File › Print Setup… (PRN-01 v1.9 §2.8): Paysage and OK set the file's
+/// paper, which Print lays its pages out on (an A4 landscape `MediaBox`);
+/// Annuler changes nothing. Tests never reach a printer (`print_file`).
+#[test]
+fn print_setup_dialog() {
+    use crate::script_ui::PrintChoice;
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    clients(&mut h);
+    let fr = crate::i18n::french();
+    let setup = |h: &Harness<'_, App>| h.state().doc.as_ref().unwrap().page_setup;
+    assert_eq!(setup(&h), print::PageSetup::default());
+    let item = if fr {
+        "Configuration de l'impression"
+    } else {
+        "Print Setup"
+    };
+    menu5(&mut h, "File", item);
+    assert!(h.state().steps_ui.page_setup.is_some());
+    h.get_by_label(if fr { "Paysage" } else { "Landscape" })
+        .click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    assert!(h.state().steps_ui.page_setup.is_none());
+    assert!(setup(&h).landscape);
+    h.state_mut().steps_ui.printed = None;
+    h.state_mut().steps_ui.print_dialog = Some(PrintChoice::default());
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    let (path, _) = h.state().steps_ui.printed.clone().expect("printed");
+    let b = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let media = b"/MediaBox [ 0 0 842 595 ]";
+    assert!(b.windows(media.len()).any(|w| w == media));
+    // Annuler: the setup stays landscape.
+    menu5(&mut h, "File", item);
+    h.get_by_label("Portrait").click();
+    h.run_steps(2);
+    h.get_by_label(crate::script_ui::t("Cancel")).click();
+    h.run_steps(2);
+    assert!(h.state().steps_ui.page_setup.is_none());
+    assert!(setup(&h).landscape);
+}
+
 /// Tools › Script Debugger: the script stops at its first step; Step,
 /// the Data Viewer's Current tab, Run; a breakpoint, Run to it, Halt.
 #[test]

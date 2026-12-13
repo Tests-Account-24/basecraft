@@ -77,6 +77,7 @@ pub(crate) fn vis_file() -> Vec<u8> {
         path: None,
         triggers: Default::default(),
         related_cache: Default::default(),
+        page_setup: Default::default(),
     };
     let mut ds = design::Designer::new(&d, 0);
     ds.layout.width = 1024.0;

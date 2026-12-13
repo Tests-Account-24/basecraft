@@ -5448,6 +5448,7 @@ pub(crate) mod tests {
             path: None,
             triggers: Default::default(),
             related_cache: Default::default(),
+            page_setup: Default::default(),
         })
     }
 
@@ -6274,6 +6275,7 @@ pub(crate) mod tests {
             path: None,
             triggers: Default::default(),
             related_cache: Default::default(),
+            page_setup: Default::default(),
         };
         let mut ds = Designer::new(&d, 0);
         let to = (ds.layout.table_occurrence & 0xFFF) as u32;
@@ -6335,6 +6337,7 @@ pub(crate) mod tests {
             path: None,
             triggers: Default::default(),
             related_cache: Default::default(),
+            page_setup: Default::default(),
         };
         let mut ds = Designer::new(&d, 0);
         let to = (ds.layout.table_occurrence & 0xFFF) as u32;
@@ -6440,6 +6443,7 @@ pub(crate) mod tests {
             path: None,
             triggers: Default::default(),
             related_cache: Default::default(),
+            page_setup: Default::default(),
         };
         let to = (d.layouts[0].table_occurrence & 0xFFF) as u32;
         let kind = NewKind::Labels {

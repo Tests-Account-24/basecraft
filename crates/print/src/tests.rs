@@ -802,6 +802,35 @@ fn page_breaks_at_paper_size() {
     assert!(has(&bytes, "(Grand) Tj"));
 }
 
+/// File › Print Setup… (PRN-01 v1.9 §2.8): the paper and orientation
+/// chosen give the PDF's `MediaBox`; A4 portrait by default (§2.3), and a
+/// landscape A4 page is 571 points high inside 12-point margins (§2.7).
+#[test]
+fn page_setup_paper() {
+    let a4 = PageSetup::default().paper([12.0; 4]);
+    assert_eq!((a4.width, a4.height), (595.0, 842.0));
+    let wide = PageSetup {
+        landscape: true,
+        ..PageSetup::default()
+    }
+    .paper([12.0; 4]);
+    assert_eq!((wide.width, wide.height), (842.0, 595.0));
+    assert_eq!(wide.height - wide.margins[0] - wide.margins[2], 571.0);
+    let db = db(&[("A", "X", "1")]);
+    let letter = PageSetup {
+        size: 1,
+        landscape: true,
+    };
+    for (setup, media) in [
+        (PageSetup::default(), "[ 0 0 595 842 ]"),
+        (letter, "[ 0 0 792 612 ]"),
+    ] {
+        let paper = setup.paper([12.0; 4]);
+        let (bytes, _) = pdf(&db, &Charts::new(), 1, &[0], &[], &paper, None).unwrap();
+        assert!(has(&bytes, media), "{media}");
+    }
+}
+
 #[test]
 fn template_list_layout() {
     let dir =

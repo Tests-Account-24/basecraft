@@ -109,6 +109,10 @@ struct Doc {
     triggers: fmp12::triggers::Triggers,
     /// Related records already found for drawing ([`Doc::related`]).
     related_cache: RelatedCache,
+    /// File › Print Setup…: the paper and orientation (PRN-01 v1.9 §2.8).
+    /// ponytail: kept while the file is open, not written into it (the
+    /// specs give no storage for it outside the Print step).
+    page_setup: print::PageSetup,
 }
 
 /// Related records by (from occurrence, record, to occurrence), valid for
@@ -811,6 +815,7 @@ impl App {
                         path: None,
                         triggers,
                         related_cache: Default::default(),
+                        page_setup: Default::default(),
                     }),
                     incoming: self.incoming.clone(),
                     others: std::mem::take(&mut self.others),
@@ -1314,6 +1319,7 @@ impl App {
             disk,
             finds: Vec::new(),
             triggers: (!self.from_trigger).then_some(&d.triggers),
+            page_setup: d.page_setup,
             other_windows,
             raised: Vec::new(),
             closed: Vec::new(),
@@ -1701,6 +1707,7 @@ impl App {
                     disk: Default::default(),
                     finds: Vec::new(),
                     triggers: None,
+                    page_setup: d.page_setup,
                     other_windows,
                     raised: Vec::new(),
                     closed: Vec::new(),
@@ -3220,6 +3227,8 @@ struct AppHost<'a> {
     /// The file's script triggers, fired by steps (`None` in a triggered
     /// script).
     triggers: Option<&'a fmp12::triggers::Triggers>,
+    /// The file's Print Setup, for the page count.
+    page_setup: print::PageSetup,
     /// SCH-05 v1.2: the other open files' windows ([`App::other_windows`]).
     other_windows: Vec<(String, String, u64)>,
     /// SCH-05 v1.4: other files' windows Select Window brought forward,
@@ -3261,7 +3270,14 @@ impl script::Host for AppHost<'_> {
             .iter()
             .map(|f| (*f, engine::Order::Ascending))
             .collect();
-        print::paginate(self.db, l, &w.found, &sort, &preview::paper(l)).len()
+        print::paginate(
+            self.db,
+            l,
+            &w.found,
+            &sort,
+            &preview::paper(self.page_setup, l),
+        )
+        .len()
     }
     fn window(&mut self) -> &mut script::Window {
         &mut self.window
@@ -4688,6 +4704,7 @@ impl App {
         self.spelling_dialogs(&ctx);
         self.containers_dialog(&ctx);
         self.print_dialog(&ctx);
+        self.page_setup_dialog(&ctx);
         self.addons_dialog(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.recover_dialog(&ctx);

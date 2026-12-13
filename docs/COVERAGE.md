@@ -212,7 +212,7 @@ the type comes from the extension; Windows, DOS and Mac are written as Latin-1);
 Copy as (the stored path in the file's folder is used; the copy, compacted copy, clone and
 self-contained copy are `fmstore::copies::save_copy`'s; a self-contained copy still writes
 external container data next to it; "Automatically open" and "Create email" are ignored);
-42 Print Setup (no dialog; pages are US Letter, portrait); 43 Print (no print dialog of
+42 Print Setup (BaseCraft's Print Setup dialog unless "no dialog"; its stored page setup is not restored); 43 Print (no print dialog of
 its own and no stored print options, see "Printing" below); 56 Insert Picture, 131 Insert File (a stored file is read with no
 picker; "store only a reference" keeps the path and the data; Insert File's storage and
 compression dialog options are not applied); 132 Export Field Contents (a stored file is
@@ -326,8 +326,10 @@ the user's; the file name is BaseCraft's):
 
 When the print verb or `lp` fails (no handler registers "print", no CUPS), the PDF opens in
 the viewer instead. Gaps: no print dialog of BaseCraft's own (FileMaker's shows printer,
-copies, records being browsed / current record / blank record), no Print Setup dialog and
-no stored print options (printer, paper, orientation): pages are US Letter, portrait. An
+copies, records being browsed / current record / blank record). File › Print Setup… sets
+the open file's paper (A4, Letter, Legal, A3, A5) and orientation, A4 portrait by default,
+for Preview, Print and Save Records as PDF; it is not saved into the file, and a Print
+step's stored printer and paper are not restored. An
 account without the "Allow printing" privilege gets FileMaker's privilege message, and the
 File › Print… item is off. Tests never reach the OS.
 

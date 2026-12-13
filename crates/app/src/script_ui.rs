@@ -56,6 +56,12 @@ pub struct State {
     pub disk: script::files::Disk,
     /// File › Print…'s own controls while its dialog is open.
     pub print_dialog: Option<PrintChoice>,
+    /// File › Print Setup…: the choice while its dialog is open.
+    pub page_setup: Option<print::PageSetup>,
+    /// The Print Setup step opened the dialog; `setup_done`: it closed,
+    /// with OK or not.
+    setup_open: bool,
+    setup_done: Option<bool>,
 }
 
 /// PRN-01 v1.9 §2.8: « Imprimer : ».
@@ -159,9 +165,20 @@ impl App {
                 self.print_as(ctx, *dialog, &c);
                 Some(Answer::Continue)
             }
-            // ponytail: no Print Setup dialog (BaseCraft prints on US
-            // Letter, portrait); the step goes on as with no dialog.
-            UiRequest::PrintSetup => Some(Answer::Continue),
+            // PRN-01 v1.9 §2.8: BaseCraft's own Print Setup dialog.
+            UiRequest::PrintSetup { dialog } => {
+                if !dialog {
+                    return Some(Answer::Continue);
+                }
+                if !self.steps_ui.setup_open {
+                    self.steps_ui.setup_open = true;
+                    self.steps_ui.setup_done = None;
+                    self.open_page_setup();
+                }
+                let ok = self.steps_ui.setup_done.take()?;
+                self.steps_ui.setup_open = false;
+                Some(if ok { Answer::Continue } else { Answer::Cancel })
+            }
             UiRequest::Dialog(d) => {
                 match d {
                     script::AppDialog::ScriptWorkspace => {
@@ -477,7 +494,7 @@ impl App {
             l.id,
             &found,
             &self.last_sort,
-            &crate::preview::pdf_paper(l),
+            &crate::preview::pdf_paper(d.page_setup, l),
             existing,
             &opts,
         ) {
@@ -655,6 +672,84 @@ impl App {
         if let Some(c) = c.filter(|_| ok) {
             self.print_as(ctx, true, &c);
         }
+    }
+
+    /// File › Print Setup…: opens the dialog on the file's setup.
+    pub(crate) fn open_page_setup(&mut self) {
+        self.steps_ui.page_setup =
+            Some(self.doc.as_ref().map(|d| d.page_setup).unwrap_or_default());
+    }
+
+    /// File › Print Setup… (PRN-01 v1.9 §2.8): *Papier* (*Taille*,
+    /// *Source*) and *Orientation*; OK sets the file's paper, which
+    /// Preview, Print and Save Records as PDF use. The system dialog's
+    /// *Imprimante* part is left out: BaseCraft names no printer.
+    pub(crate) fn page_setup_dialog(&mut self, ctx: &egui::Context) {
+        let Some(c) = self.steps_ui.page_setup.as_mut() else {
+            return;
+        };
+        let mut close = None;
+        let title = l("Configuration de l'impression", "Print Setup");
+        let shut = crate::wpf::dialog(ctx, "page_setup", title, [360.0, 200.0], |ui| {
+            use crate::wpf::{self, INK, at};
+            let o = wpf::origin(ui);
+            let fr = crate::i18n::french();
+            let name = |i: usize| {
+                let p = print::PAPER_SIZES[i];
+                if fr { p.0 } else { p.1 }
+            };
+            wpf::group(
+                ui,
+                o,
+                [12.0, 8.0, 336.0, 80.0],
+                l("Papier", "Paper"),
+                wpf::BG,
+            );
+            wpf::text(ui, o, 24.0, 34.0, l("Taille :", "Size:"), INK);
+            let items: Vec<_> = (0..print::PAPER_SIZES.len())
+                .map(|i| (i, name(i), i == c.size))
+                .collect();
+            let r = at(o, [100.0, 30.0, 236.0, 22.0]);
+            if let Some(v) = wpf::combo(ui, r, "page_size", name(c.size.min(4)), true, &items) {
+                c.size = v;
+            }
+            wpf::text(ui, o, 24.0, 62.0, l("Source :", "Source:"), INK);
+            // ponytail: the sources are the printer's; one fixed entry.
+            let auto = l("Sélection automatique", "Automatically Select");
+            let r = at(o, [100.0, 58.0, 236.0, 22.0]);
+            wpf::combo(ui, r, "page_source", auto, false, &[(0, auto, true)]);
+            wpf::group(ui, o, [12.0, 96.0, 336.0, 52.0], "Orientation", wpf::BG);
+            if wpf::radio(ui, o, 24.0, 122.0, "Portrait", !c.landscape, true) {
+                c.landscape = false;
+            }
+            if wpf::radio(
+                ui,
+                o,
+                150.0,
+                122.0,
+                l("Paysage", "Landscape"),
+                c.landscape,
+                true,
+            ) {
+                c.landscape = true;
+            }
+            if wpf::button(ui, at(o, [188.0, 166.0, 75.0, 22.0]), "OK", true, true).clicked() {
+                close = Some(true);
+            }
+            let r = at(o, [273.0, 166.0, 75.0, 22.0]);
+            if wpf::button(ui, r, l("Annuler", "Cancel"), true, false).clicked() {
+                close = Some(false);
+            }
+        });
+        if shut {
+            close = Some(false);
+        }
+        let Some(ok) = close else { return };
+        let c = self.steps_ui.page_setup.take();
+        if let (Some(c), Some(d), true) = (c, self.doc.as_mut(), ok) {
+            d.page_setup = c;
+        }
+        self.steps_ui.setup_done = Some(ok);
     }
 
     /// File › Save/Send Records As › Excel… or PDF…: asks where.

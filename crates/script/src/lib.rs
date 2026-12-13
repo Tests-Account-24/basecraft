@@ -533,7 +533,11 @@ pub enum UiRequest {
         /// The stored *From* / *To* pages; `None`: all.
         pages: Option<(usize, usize)>,
     },
-    PrintSetup,
+    /// Print Setup (42): with dialog, BaseCraft's own Print Setup dialog
+    /// (PRN-01 v1.9 §2.8).
+    PrintSetup {
+        dialog: bool,
+    },
     SavePdf {
         path: Option<String>,
         dialog: bool,
