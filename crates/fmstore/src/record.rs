@@ -15,6 +15,9 @@
 //!   [`Record::other`] and written back unchanged.
 //! - A field value stored as a node is written with its node marker `80`
 //!   (v1.1, [`crate::text::text_items`]).
+//! - APP-11 §2.3: a styled value (header word 3 = 5, 6 or 7, sub-node
+//!   `FF`) reads as its text in [`Record::fields`] and its runs in
+//!   [`Record::styles`]; written back styled ([`crate::styled`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,6 +36,9 @@ pub const MOD_COUNT_KEY: u8 = 0xFC;
 pub struct Record {
     /// Field number → repetition (1-based) → text, never empty.
     pub fields: BTreeMap<u16, BTreeMap<u16, String>>,
+    /// APP-11: field → repetition → the value's style runs, for the
+    /// values stored styled. Their text is the one in [`Self::fields`].
+    pub styles: BTreeMap<u16, BTreeMap<u16, crate::styled::Styled>>,
     /// The other entries under the record, raw: full key relative to the
     /// record → stored bytes. `FC` is here, as `[[0xFC]]`.
     pub other: BTreeMap<FullKey, Vec<u8>>,
@@ -109,10 +115,27 @@ pub(crate) fn record_from(raw: Vec<(FullKey, Vec<u8>)>) -> Record {
         return rec;
     }
     let raw: View = raw.into_iter().collect();
-    let mut joined = raw.clone();
-    let heads: BTreeSet<FullKey> = join_slices(&mut joined).into_iter().collect();
     let mut rec = Record::default();
     let mut used: BTreeSet<FullKey> = BTreeSet::new();
+    // APP-11 §2.3: styled values first; their keys are not read again.
+    for k in raw.keys().filter(|k| k.len() == 2 && k[1] == [0]) {
+        let Some((f, r)) = parse_field_key(&k[0]) else {
+            continue;
+        };
+        if let Some((s, keys)) = crate::styled::read(&raw, &k[..1])
+            && !s.text.is_empty()
+        {
+            rec.fields.entry(f).or_default().insert(r, s.text.clone());
+            rec.styles.entry(f).or_default().insert(r, s);
+            used.extend(keys);
+        }
+    }
+    let mut joined: View = raw
+        .iter()
+        .filter(|(k, _)| !used.contains(*k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let heads: BTreeSet<FullKey> = join_slices(&mut joined).into_iter().collect();
     for (k, v) in &joined {
         let Some((f, r)) = parse_field_key(&k[0]) else {
             continue;
@@ -165,7 +188,12 @@ pub fn write_record(
     for (&f, reps) in &rec.fields {
         for (&r, text) in reps.iter().filter(|(_, t)| !t.is_empty()) {
             let key = field_key(f, r)?;
-            want.extend(text_items(&abs(std::slice::from_ref(&key)), text)?);
+            let at = abs(std::slice::from_ref(&key));
+            // APP-11: styles made for this text, else the plain text.
+            match rec.styles.get(&f).and_then(|s| s.get(&r)) {
+                Some(s) if s.text == *text => want.extend(s.items(&at)?),
+                _ => want.extend(text_items(&at, text)?),
+            }
             written.insert(key);
         }
     }

@@ -1,0 +1,626 @@
+//! APP-11 v1.0 §2.3: styled field values.
+//!
+//! A value with at least one style attribute is a node under its field
+//! key: `00` the 12-byte STO-04 header whose third word is 4 + 1 (character
+//! runs) + 2 (paragraph runs), `01`… the text (XOR-5A, unchanged by the
+//! style), and the sub-node `FF`: `01` the character runs, `02` the
+//! paragraph runs. A run table is R, R × (first character, style index),
+//! S, S × (use count, record length, record), all big-endian.
+//!
+//! - [`Styled`]: a text and its runs, one style per run (the tables are
+//!   built on writing: styles in order of first use, with their counts).
+//! - [`Styled::items`] / [`read`]: the node's leaf items, and back.
+//! - Editing: [`Styled::apply_chars`], [`Styled::apply_paras`],
+//!   [`Styled::splice`], [`Styled::fit`]. Character positions are counted
+//!   in `char`s (🔸 FileMaker may count UTF-16 units; same in the BMP).
+
+use std::ops::Range;
+
+use crate::stream::{EncodeError, FullKey, Key, SLICE_LEN, View, slice_key};
+use crate::tree::{Item, ItemKey};
+
+/// The sub-node of the runs.
+pub const RUNS: u8 = 0xFF;
+/// Record length of a character style.
+pub const CHAR_LEN: usize = 13;
+/// Record length of a paragraph style.
+pub const PARA_LEN: usize = 36;
+
+/// Mask bits of a character style (§2.3): which attributes it sets.
+pub mod mask {
+    pub const FONT: u16 = 0x0001;
+    pub const SIZE: u16 = 0x0002;
+    pub const COLOR: u16 = 0x0004;
+    pub const BOLD: u16 = 0x0010;
+    pub const ITALIC: u16 = 0x0020;
+    pub const HIGHLIGHT: u16 = 0x0080;
+    pub const UNDERLINE: u16 = 0x0100;
+    pub const STRIKE: u16 = 0x0400;
+    pub const UPPER: u16 = 0x1000;
+    pub const SUPER: u16 = 0x2000;
+}
+
+/// Face bits, the two face bytes read big-endian (§2.3: bold `01 00`,
+/// strike-through `00 01`).
+pub mod face {
+    pub const BOLD: u16 = 0x0100;
+    pub const ITALIC: u16 = 0x0200;
+    pub const UNDERLINE: u16 = 0x0400;
+    pub const HIGHLIGHT: u16 = 0x1000;
+    pub const STRIKE: u16 = 0x0001;
+    pub const SUPER: u16 = 0x0004;
+    pub const UPPER: u16 = 0x0010;
+}
+
+/// Each face attribute: its mask bit and its face bit.
+pub const FACES: [(u16, u16); 7] = [
+    (mask::BOLD, face::BOLD),
+    (mask::ITALIC, face::ITALIC),
+    (mask::UNDERLINE, face::UNDERLINE),
+    (mask::HIGHLIGHT, face::HIGHLIGHT),
+    (mask::STRIKE, face::STRIKE),
+    (mask::SUPER, face::SUPER),
+    (mask::UPPER, face::UPPER),
+];
+
+/// Mask bits of a paragraph style.
+pub mod para {
+    pub const SPACING: u16 = 0x0008;
+    pub const ALIGN: u16 = 0x0080;
+}
+
+/// Paragraph alignments (byte 29): left, centre, right; 4 = justified
+/// (🔸 APP-11 expects it, as LAY-02's reader has it).
+pub mod align {
+    pub const LEFT: u8 = 1;
+    pub const CENTER: u8 = 2;
+    pub const RIGHT: u8 = 3;
+    pub const JUSTIFY: u8 = 4;
+}
+
+fn word(b: &[u8], i: usize) -> u16 {
+    u16::from_be_bytes([b[i], b[i + 1]])
+}
+
+/// A 13-byte character style record: mask, font (a key of the file's font
+/// table `19/05`), face, size in points, RGBA, `00`. Size and colour are
+/// always filled, with the context's values when their mask bit is clear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CharStyle(pub [u8; CHAR_LEN]);
+
+impl CharStyle {
+    pub fn new(mask: u16, font: u16, face: u16, size: u16, rgba: [u8; 4]) -> Self {
+        let mut r = [0u8; CHAR_LEN];
+        for (i, w) in [mask, font, face, size].into_iter().enumerate() {
+            r[2 * i..2 * i + 2].copy_from_slice(&w.to_be_bytes());
+        }
+        r[8..12].copy_from_slice(&rgba);
+        Self(r)
+    }
+    /// No attribute set, size and colour those of the context.
+    pub fn plain(size: u16, rgba: [u8; 4]) -> Self {
+        Self::new(0, 0, 0, size, rgba)
+    }
+    pub fn mask(&self) -> u16 {
+        word(&self.0, 0)
+    }
+    pub fn font(&self) -> u16 {
+        word(&self.0, 2)
+    }
+    pub fn face(&self) -> u16 {
+        word(&self.0, 4)
+    }
+    pub fn size(&self) -> u16 {
+        word(&self.0, 6)
+    }
+    pub fn rgba(&self) -> [u8; 4] {
+        [self.0[8], self.0[9], self.0[10], self.0[11]]
+    }
+    fn set(&mut self, i: usize, w: u16) {
+        self.0[i..i + 2].copy_from_slice(&w.to_be_bytes());
+    }
+    pub fn set_mask(&mut self, m: u16) {
+        self.set(0, m);
+    }
+    pub fn set_font(&mut self, f: u16) {
+        self.set(2, f);
+    }
+    pub fn set_face(&mut self, f: u16) {
+        self.set(4, f);
+    }
+    pub fn set_size(&mut self, s: u16) {
+        self.set(6, s);
+    }
+    pub fn set_rgba(&mut self, c: [u8; 4]) {
+        self.0[8..12].copy_from_slice(&c);
+    }
+    /// Whether attribute `m` (a [`mask`] bit) is set.
+    pub fn has(&self, m: u16) -> bool {
+        self.mask() & m != 0
+    }
+    /// The face bits whose attribute is set (only the mask counts, §4).
+    pub fn faces(&self) -> u16 {
+        FACES
+            .iter()
+            .filter(|(m, _)| self.has(*m))
+            .fold(0, |f, (_, b)| f | (self.face() & b))
+    }
+    /// Sets (`on`) or clears face attribute `m` and its face bit.
+    pub fn set_face_attr(&mut self, m: u16, on: bool) {
+        let Some(&(_, b)) = FACES.iter().find(|(x, _)| *x == m) else {
+            return;
+        };
+        let (mk, fc) = (self.mask(), self.face());
+        if on {
+            self.set_mask(mk | m);
+            self.set_face(fc | b);
+        } else {
+            self.set_mask(mk & !m);
+            self.set_face(fc & !b);
+        }
+    }
+    /// *Texte brut*: every attribute cleared, the context's size and colour.
+    pub fn clear(&mut self, base: CharStyle) {
+        *self = CharStyle::plain(base.size(), base.rgba());
+    }
+}
+
+/// A 36-byte paragraph style record: mask at 0, line spacing (lines, an
+/// f32) at 14, alignment at 29, `01` at 35 (🔸 `00` in calculation copies),
+/// every other byte `00`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ParaStyle(pub [u8; PARA_LEN]);
+
+impl ParaStyle {
+    pub fn new(mask: u16, spacing: f32, align: u8) -> Self {
+        let mut r = [0u8; PARA_LEN];
+        r[0..2].copy_from_slice(&mask.to_be_bytes());
+        r[14..18].copy_from_slice(&spacing.to_be_bytes());
+        r[29] = align;
+        r[35] = 1;
+        Self(r)
+    }
+    pub fn mask(&self) -> u16 {
+        word(&self.0, 0)
+    }
+    pub fn spacing(&self) -> f32 {
+        f32::from_be_bytes([self.0[14], self.0[15], self.0[16], self.0[17]])
+    }
+    pub fn align(&self) -> u8 {
+        self.0[29]
+    }
+    pub fn set_mask(&mut self, m: u16) {
+        self.0[0..2].copy_from_slice(&m.to_be_bytes());
+    }
+    pub fn set_spacing(&mut self, s: f32) {
+        self.0[14..18].copy_from_slice(&s.to_be_bytes());
+        self.set_mask(self.mask() | para::SPACING);
+    }
+    pub fn set_align(&mut self, a: u8) {
+        self.0[29] = a;
+        self.set_mask(self.mask() | para::ALIGN);
+    }
+}
+
+/// A field value with style runs: each run's first character and style,
+/// in order, the first at 0. No runs of a kind: none stored.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Styled {
+    pub text: String,
+    pub chars: Vec<(u32, CharStyle)>,
+    pub paras: Vec<(u32, ParaStyle)>,
+}
+
+/// A run table: R, R × (start, index), S, S × (count, length, record),
+/// styles in order of first use.
+pub fn encode_runs<const N: usize>(runs: &[(u32, [u8; N])]) -> Vec<u8> {
+    let mut styles: Vec<([u8; N], u32)> = Vec::new();
+    let mut v = (runs.len() as u32).to_be_bytes().to_vec();
+    for (start, s) in runs {
+        let i = match styles.iter().position(|x| x.0 == *s) {
+            Some(i) => i,
+            None => {
+                styles.push((*s, 0));
+                styles.len() - 1
+            }
+        };
+        styles[i].1 += 1;
+        v.extend(start.to_be_bytes());
+        v.extend((i as u32).to_be_bytes());
+    }
+    v.extend((styles.len() as u32).to_be_bytes());
+    for (s, n) in &styles {
+        v.extend(n.to_be_bytes());
+        v.extend((N as u32).to_be_bytes());
+        v.extend(s);
+    }
+    v
+}
+
+/// Inverse of [`encode_runs`]: `None` unless every record is `N` bytes,
+/// every index names one and nothing is left over. The use counts are
+/// not checked.
+pub fn decode_runs<const N: usize>(b: &[u8]) -> Option<Vec<(u32, [u8; N])>> {
+    fn take<'a, const K: usize>(r: &mut &'a [u8]) -> Option<&'a [u8; K]> {
+        let (w, rest) = r.split_first_chunk::<K>()?;
+        *r = rest;
+        Some(w)
+    }
+    let mut r = b;
+    let word = |r: &mut &[u8]| take::<4>(r).map(|w| u32::from_be_bytes(*w));
+    let n = word(&mut r)?;
+    let pairs = (0..n)
+        .map(|_| Some((word(&mut r)?, word(&mut r)?)))
+        .collect::<Option<Vec<_>>>()?;
+    let s = word(&mut r)?;
+    let mut styles = Vec::new();
+    for _ in 0..s {
+        let (_count, len) = (word(&mut r)?, word(&mut r)?);
+        if len as usize != N {
+            return None;
+        }
+        styles.push(*take::<N>(&mut r)?);
+    }
+    if !r.is_empty() {
+        return None;
+    }
+    pairs
+        .into_iter()
+        .map(|(c, i)| Some((c, *styles.get(i as usize)?)))
+        .collect()
+}
+
+/// The (byte length, flags) of a styled node's header: 12 bytes, third
+/// word 5, 6 or 7.
+pub fn styled_header(h: &[u8]) -> Option<(usize, u32)> {
+    let be = |i: usize| u32::from_be_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]);
+    (h.len() == 12 && matches!(be(8), 5..=7)).then(|| (be(0) as usize, be(8)))
+}
+
+fn join(at: &[Key], rest: &[&[u8]]) -> FullKey {
+    at.iter()
+        .cloned()
+        .chain(rest.iter().map(|k| k.to_vec()))
+        .collect()
+}
+
+/// The styled value at `at` in `view` (full keys → values; markers not
+/// needed), and the keys it was read from. `None` when `at/00` is not a
+/// styled header or the node does not read.
+pub fn read(view: &View, at: &[Key]) -> Option<(Styled, Vec<FullKey>)> {
+    let hk = join(at, &[&[0]]);
+    let (len, flags) = styled_header(view.get(&hk)?)?;
+    let mut used = vec![hk];
+    let mut data = Vec::new();
+    for n in 1.. {
+        let k = join(at, &[&slice_key(n).ok()?]);
+        match view.get(&k) {
+            Some(v) if data.len() < len => {
+                data.extend_from_slice(v);
+                used.push(k);
+            }
+            _ => break,
+        }
+    }
+    if data.len() != len {
+        return None;
+    }
+    let text = crate::text::decode_text(&data).ok()?;
+    let mut runs = |n: u8, bit: u32| -> Option<Option<&Vec<u8>>> {
+        let k = join(at, &[&[RUNS], &[n]]);
+        let v = view.get(&k);
+        if v.is_some() {
+            used.push(k);
+        }
+        // A kind of runs the header announces must be there.
+        (v.is_some() || flags & bit == 0).then_some(v)
+    };
+    let chars = match runs(1, 1)? {
+        Some(b) => decode_runs::<CHAR_LEN>(b)?,
+        None => Vec::new(),
+    };
+    let paras = match runs(2, 2)? {
+        Some(b) => decode_runs::<PARA_LEN>(b)?,
+        None => Vec::new(),
+    };
+    let s = Styled {
+        text,
+        chars: chars.into_iter().map(|(c, r)| (c, CharStyle(r))).collect(),
+        paras: paras.into_iter().map(|(c, r)| (c, ParaStyle(r))).collect(),
+    };
+    Some((s, used))
+}
+
+impl Styled {
+    /// `text` with no style.
+    pub fn plain(text: &str) -> Self {
+        Self {
+            text: text.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// No style attribute: stored as a plain value (§4, T15).
+    pub fn is_plain(&self) -> bool {
+        self.chars.iter().all(|(_, s)| s.mask() == 0)
+            && self.paras.iter().all(|(_, s)| s.mask() == 0)
+    }
+
+    /// The header's third word: 4, + 1 with character runs, + 2 with
+    /// paragraph runs.
+    pub fn flags(&self) -> u32 {
+        4 + u32::from(!self.chars.is_empty()) + 2 * u32::from(!self.paras.is_empty())
+    }
+
+    /// The leaf items of the value at full key `at`: the plain text's
+    /// (STO-04, [`crate::text::text_items`]) when [`Self::is_plain`], else
+    /// the node: marker, header, text slices, marker `FF`, runs.
+    pub fn items(&self, at: &[Key]) -> Result<Vec<Item>, EncodeError> {
+        if self.is_plain() {
+            return crate::text::text_items(at, &self.text);
+        }
+        let b = crate::text::encode_text(&self.text);
+        let chars = crate::text::char_count(&self.text);
+        let len = u32::try_from(b.len()).map_err(|_| EncodeError::ValueTooLong(b.len()))?;
+        let chars = u32::try_from(chars).map_err(|_| EncodeError::ValueTooLong(b.len()))?;
+        let h = [len, chars, self.flags()]
+            .iter()
+            .flat_map(|w| w.to_be_bytes())
+            .collect();
+        let mut out = vec![
+            (ItemKey::marker(at.to_vec()), Vec::new()),
+            (ItemKey::value(join(at, &[&[0]])), h),
+        ];
+        for (i, c) in b.chunks(SLICE_LEN).enumerate() {
+            out.push((ItemKey::value(join(at, &[&slice_key(i + 1)?])), c.to_vec()));
+        }
+        out.push((ItemKey::marker(join(at, &[&[RUNS]])), Vec::new()));
+        if !self.chars.is_empty() {
+            let r: Vec<(u32, [u8; CHAR_LEN])> = self.chars.iter().map(|(c, s)| (*c, s.0)).collect();
+            out.push((ItemKey::value(join(at, &[&[RUNS], &[1]])), encode_runs(&r)));
+        }
+        if !self.paras.is_empty() {
+            let r: Vec<(u32, [u8; PARA_LEN])> = self.paras.iter().map(|(c, s)| (*c, s.0)).collect();
+            out.push((ItemKey::value(join(at, &[&[RUNS], &[2]])), encode_runs(&r)));
+        }
+        Ok(out)
+    }
+
+    fn len(&self) -> usize {
+        self.text.chars().count()
+    }
+
+    /// The style of every character, `base` where no run covers it.
+    pub fn per_char(&self, base: CharStyle) -> Vec<CharStyle> {
+        let n = self.len();
+        let mut out = vec![base; n];
+        for (k, (start, s)) in self.chars.iter().enumerate() {
+            let end = self.chars.get(k + 1).map_or(n, |r| r.0 as usize).min(n);
+            for c in out.iter_mut().take(end).skip(*start as usize) {
+                *c = *s;
+            }
+        }
+        out
+    }
+
+    /// The character runs of `per` (one style per character): equal
+    /// neighbours merged; none when no character has an attribute.
+    pub fn set_chars(&mut self, per: &[CharStyle]) {
+        self.chars.clear();
+        if per.iter().all(|s| s.mask() == 0) {
+            return;
+        }
+        for (i, s) in per.iter().enumerate() {
+            if self.chars.last().is_none_or(|l| l.1 != *s) {
+                self.chars.push((i as u32, *s));
+            }
+        }
+    }
+
+    /// The first character of each paragraph (after `\r` or `\n`).
+    pub fn para_starts(&self) -> Vec<usize> {
+        std::iter::once(0)
+            .chain(
+                self.text
+                    .chars()
+                    .enumerate()
+                    .filter(|(_, c)| matches!(c, '\r' | '\n'))
+                    .map(|(i, _)| i + 1),
+            )
+            .collect()
+    }
+
+    /// The style of each paragraph, `base` where no run covers it.
+    pub fn per_para(&self, base: ParaStyle) -> Vec<ParaStyle> {
+        self.para_starts()
+            .into_iter()
+            .map(|p| {
+                self.paras
+                    .iter()
+                    .rev()
+                    .find(|r| r.0 as usize <= p)
+                    .map_or(base, |r| r.1)
+            })
+            .collect()
+    }
+
+    /// The paragraph runs of `per` (one style per paragraph); none when
+    /// no paragraph has an attribute.
+    pub fn set_paras(&mut self, per: &[ParaStyle]) {
+        self.paras.clear();
+        if per.iter().all(|s| s.mask() == 0) {
+            return;
+        }
+        for (p, s) in self.para_starts().into_iter().zip(per) {
+            if self.paras.last().is_none_or(|l| l.1 != *s) {
+                self.paras.push((p as u32, *s));
+            }
+        }
+    }
+
+    /// Applies `f` to the characters of `range` (characters out of the
+    /// text ignored); `base` is the style of a character no run covers.
+    pub fn apply_chars(
+        &mut self,
+        range: Range<usize>,
+        base: CharStyle,
+        mut f: impl FnMut(&mut CharStyle),
+    ) {
+        let mut per = self.per_char(base);
+        let end = range.end.min(per.len());
+        for s in per.iter_mut().take(end).skip(range.start) {
+            f(s);
+        }
+        self.set_chars(&per);
+    }
+
+    /// Applies `f` to the paragraphs `range` touches (the one holding the
+    /// insertion point when it is empty).
+    pub fn apply_paras(
+        &mut self,
+        range: Range<usize>,
+        base: ParaStyle,
+        mut f: impl FnMut(&mut ParaStyle),
+    ) {
+        let starts = self.para_starts();
+        let mut per = self.per_para(base);
+        for (i, s) in per.iter_mut().enumerate() {
+            let a = starts[i];
+            let b = starts.get(i + 1).map_or(usize::MAX, |n| n - 1);
+            if a <= range.end.max(range.start) && range.start <= b {
+                f(s);
+            }
+        }
+        self.set_paras(&per);
+    }
+
+    /// The text's characters `del` replaced by `ins` others (the text
+    /// itself is the caller's): runs after it move; the new characters
+    /// take the style of the first one replaced, or of the one before
+    /// them when nothing is replaced (typing).
+    pub fn splice(&mut self, del: Range<usize>, ins: usize) {
+        if !self.chars.is_empty() {
+            let base = self.chars[0].1;
+            let per = self.per_char(base);
+            let del = del.start.min(per.len())..del.end.min(per.len());
+            let like = per
+                .get(del.start)
+                .filter(|_| !del.is_empty())
+                .or_else(|| del.start.checked_sub(1).and_then(|i| per.get(i)))
+                .or(per.first())
+                .copied()
+                .unwrap_or(base);
+            let mut out = per[..del.start].to_vec();
+            out.extend(std::iter::repeat_n(like, ins));
+            out.extend_from_slice(&per[del.end..]);
+            // `set_chars` drops all-plain runs; keep the runs as they are.
+            self.chars.clear();
+            for (i, s) in out.iter().enumerate() {
+                if self.chars.last().is_none_or(|l| l.1 != *s) {
+                    self.chars.push((i as u32, *s));
+                }
+            }
+        }
+        let shift = |p: u32| -> u32 {
+            let p = p as usize;
+            let q = if p >= del.end {
+                p - del.len() + ins
+            } else if p > del.start {
+                del.start + ins
+            } else {
+                p
+            };
+            q as u32
+        };
+        let mut paras: Vec<(u32, ParaStyle)> = Vec::new();
+        for (p, s) in self.paras.drain(..) {
+            let p = shift(p);
+            match paras.last_mut() {
+                Some(l) if l.0 == p => l.1 = s,
+                _ => paras.push((p, s)),
+            }
+        }
+        self.paras = paras;
+    }
+
+    /// These styles over `text`, a later form of [`Self::text`]: the
+    /// common start and end kept, what changed in between as
+    /// [`Self::splice`] has it. `None` when nothing is in common (the
+    /// value was replaced as a whole): no style is kept.
+    pub fn fit(&self, text: &str) -> Option<Styled> {
+        if self.text == text {
+            return Some(self.clone());
+        }
+        let a: Vec<char> = self.text.chars().collect();
+        let b: Vec<char> = text.chars().collect();
+        let p = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+        let room = a.len().min(b.len()) - p;
+        let s = a
+            .iter()
+            .rev()
+            .zip(b.iter().rev())
+            .take(room)
+            .take_while(|(x, y)| x == y)
+            .count();
+        if p == 0 && s == 0 {
+            return None;
+        }
+        let mut out = self.clone();
+        out.splice(p..a.len() - s, b.len() - p - s);
+        out.text = text.to_string();
+        Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    const GREY: [u8; 4] = [0x28, 0x28, 0x28, 0xFF];
+
+    fn bold() -> CharStyle {
+        CharStyle::new(mask::BOLD | mask::FONT, 7, face::BOLD, 16, GREY)
+    }
+
+    #[test]
+    fn apply_and_plain_again() {
+        let base = CharStyle::plain(16, GREY);
+        let mut s = Styled::plain("abcd");
+        s.apply_chars(1..3, base, |c| *c = bold());
+        assert_eq!(s.chars, vec![(0, base), (1, bold()), (3, base)]);
+        s.apply_chars(0..4, base, |c| c.clear(base));
+        assert!(s.chars.is_empty() && s.is_plain());
+    }
+
+    #[test]
+    fn typing_and_replacing_keep_runs() {
+        let base = CharStyle::plain(16, GREY);
+        let mut s = Styled::plain("abcd");
+        s.apply_chars(1..3, base, |c| *c = bold());
+        // Typing after the bold `c`: bold too.
+        let t = s.fit("abcXd").unwrap();
+        assert_eq!(t.chars, vec![(0, base), (1, bold()), (4, base)]);
+        // `bc` replaced by `xyz`: the replaced run's style.
+        let mut r = s.clone();
+        r.splice(1..3, 3);
+        assert_eq!(r.chars, vec![(0, base), (1, bold()), (4, base)]);
+        // Nothing in common: no style kept.
+        assert!(s.fit("zz").is_none());
+    }
+
+    #[test]
+    fn paragraphs() {
+        let mut s = Styled::plain("ab\rcd\ref");
+        let base = ParaStyle::new(0, 1.0, align::LEFT);
+        s.apply_paras(4..4, base, |p| p.set_align(align::CENTER));
+        let c = {
+            let mut p = base;
+            p.set_align(align::CENTER);
+            p
+        };
+        assert_eq!(s.paras, vec![(0, base), (3, c), (6, base)]);
+        s.apply_paras(0..9, base, |p| *p = base);
+        assert!(s.paras.is_empty());
+    }
+}
