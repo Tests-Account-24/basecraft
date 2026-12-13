@@ -697,4 +697,49 @@ mod tests {
         assert_eq!(b.runs[0].text, "Hello");
         assert_eq!(b.bounds.left as f32, tb.left());
     }
+
+    /// PRN-02 v1.9 §2.1a, F35: Browse mode places the value and the
+    /// placeholder as the PDF does. A 160 × 60 field inset 9 / 7 / 9 / 6,
+    /// Arial 16 pt: baseline at field top + 22 (top), + 36 (centre),
+    /// bottom − 10 (bottom); ink from 10–11 points after the left edge.
+    /// Within a point for our metrics (top keeps the half-leading model,
+    /// + 22.5); another face where Arial is missing is within a point too.
+    #[test]
+    fn f35_browse_places_text_as_the_pdf() {
+        let (x, y) = (50.0, 100.0);
+        let r = Rect::from_min_size(egui::pos2(x, y), Vec2::new(160.0, 60.0));
+        let o = LayoutObject {
+            kind: 5,
+            ..Default::default()
+        };
+        let place = |valign: u8, s: &str, color: Color32| {
+            let lk = Look {
+                font_size: 16.0,
+                family: Some("arial,sans-serif".into()),
+                padding: [7.0, 9.0, 6.0, 9.0],
+                valign,
+                color,
+                ..Look::default()
+            };
+            let (items, f) = render(&o, &lk, r, Some(s));
+            let tt = TrueType::parse(&f.data).unwrap();
+            let b = items
+                .iter()
+                .find_map(|it| match &it.shape {
+                    Shape::Block(b) => Some(b.clone()),
+                    _ => None,
+                })
+                .unwrap();
+            let base = fmstore::render::baseline(&b, std::slice::from_ref(&tt));
+            let ink = fmstore::render::text_ink(&tt, &b.runs[0], b.bounds.left, base).unwrap();
+            (base - f64::from(r.top()), ink.left - f64::from(r.left()))
+        };
+        for (valign, want) in [(0, 22.0), (1, 36.0), (2, 50.0)] {
+            let (value, ink) = place(valign, "PHX", Color32::from_gray(0x28));
+            let (ph, _) = place(valign, "PB", Color32::from_gray(0xCC));
+            assert!((value - want).abs() < 1.0, "F35 valign {valign}: {value}");
+            assert_eq!(value, ph, "F35: placeholder on the value's rows");
+            assert!((9.5..=11.5).contains(&ink), "F35 ink left {ink}");
+        }
+    }
 }

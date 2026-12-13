@@ -336,6 +336,8 @@ pub struct Designer {
     drag: Option<Drag>,
     pub(crate) tab: Tab,
     text_edit: Option<(u64, String)>,
+    /// LAY-09 v1.9 (P13): the click-made text being typed, growing across.
+    grow: Option<u64>,
     /// Merge fields of the text being edited: as shown (`<<Name>>`) and
     /// as stored (by reference), to store them back the same way.
     text_refs: Vec<(String, String)>,
@@ -565,6 +567,7 @@ impl Designer {
             drag: None,
             tab: Tab::Position,
             text_edit: None,
+            grow: None,
             text_refs: Vec::new(),
             typed: BTreeSet::new(),
             dialog: None,
@@ -1077,9 +1080,33 @@ impl Designer {
         }
     }
 
+    /// LAY-09 v1.9 §2.5 (P13): the click-made text being typed is as
+    /// wide as its text at `size` points, from the point clicked.
+    // ponytail: Helvetica widths (`print::chart::text_width`), within a
+    // few points of Arial's; the font's own advances when a sheet needs it.
+    pub fn grow_text(&mut self, size: f32) {
+        let Some((id, buf)) = &self.text_edit else {
+            return;
+        };
+        if self.grow != Some(*id) {
+            return;
+        }
+        let w = f64::from(print::chart::text_width(buf, size, false).ceil()).max(1.0);
+        let id = *id;
+        if let Some(o) = self.layout.objects.iter_mut().find(|o| o.id == id) {
+            o.bounds.right = o.bounds.left + w;
+        }
+    }
+
     fn end_text_edit(&mut self) {
+        self.grow = None;
         if let Some((id, t)) = self.text_edit.take() {
             let t = self.stored_text(&t);
+            // A text made in this session keeps the bit `02` its gesture
+            // gave (LAY-09 v1.8–v1.9); one read from a file keeps its own
+            // 7.1 when written.
+            let new = !self.saved.objects.iter().any(|o| o.id == id);
+            let placeholders = fmstore::layouts::text_flags_for(&t);
             self.text_refs.clear();
             let cur = self
                 .layout
@@ -1093,7 +1120,10 @@ impl Designer {
                     o.text = Some(t);
                     // LAY-09 v1.5 §2.5: typed text sets the placeholder
                     // bit by what it holds.
-                    o.text_flags = None;
+                    o.text_flags = o
+                        .text_flags
+                        .filter(|_| new)
+                        .map(|f| f & fmstore::layouts::TEXT_WRAP | placeholders);
                     self.typed.insert(id);
                     // ponytail: style runs index the old text; an edited
                     // text loses them (FileMaker keeps them per character).
@@ -1654,7 +1684,10 @@ impl Designer {
         let r0 = Rect::from_two_pos(start, now);
         let mut r = Rect::from_min_max(r0.min.round(), r0.max.round());
         let (w, h) = match tool {
-            Tool::Text => (80.0, 20.0),
+            // LAY-09 v1.9 (P13): one line, 23 points high (default font);
+            // it grows across as the text is typed ([`Self::grow_text`]).
+            // ponytail: 23 whatever the font; scale with it when measured.
+            Tool::Text => (80.0, 23.0),
             Tool::Field => (200.0, 44.0),
             Tool::Button => (100.0, 30.0),
             Tool::Line => (100.0, 0.0),
@@ -1667,7 +1700,8 @@ impl Designer {
             Tool::Chart => (360.0, 240.0),
             _ => (100.0, 60.0),
         };
-        if r.width() < 3.0 && r.height() < 3.0 {
+        let click = r.width() < 3.0 && r.height() < 3.0;
+        if click {
             r = Rect::from_min_size(start.round(), Vec2::new(w, h));
         }
         if tool == Tool::Line {
@@ -1693,14 +1727,22 @@ impl Designer {
             Tool::Text => {
                 self.checkpoint();
                 let text = tr("Text").to_string();
+                // LAY-09 v1.9 §2.5 (P13–P14): a click stores 7.1 = 0 (one
+                // line, growing across), a dragged box 02 (wraps in it).
                 let id = self.add(LayoutObject {
                     kind: kind::TEXT,
                     style_raw: new_style(70),
                     text: Some(text.clone()),
+                    text_flags: Some(if click {
+                        0
+                    } else {
+                        fmstore::layouts::TEXT_WRAP
+                    }),
                     ..base
                 });
                 self.place_inside(id);
                 self.text_edit = Some((id, text));
+                self.grow = click.then_some(id);
             }
             Tool::Rect | Tool::Oval | Tool::Line => {
                 self.checkpoint();
@@ -2621,6 +2663,10 @@ impl Designer {
             } else if self.boundary_at(lp.y).is_some() && (p.x < o0.x || self.hit(lp).is_none()) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
             }
+        }
+        if let Some(o) = self.grow.and_then(|id| self.object(id)) {
+            let size = look::resolve(theme, &ObjectStyle::parse(&o.style_raw)).font_size;
+            self.grow_text(size);
         }
         // Inline text editing.
         if let Some((id, buf)) = &mut self.text_edit {
@@ -6171,5 +6217,53 @@ pub(crate) mod tests {
             .find(|o| o.text.as_deref() == Some(want[7].0));
         let b = &two.unwrap().bounds;
         assert!(b.bottom - b.top >= 40.0);
+    }
+
+    /// LAY-09 v1.9 §2.5 (P13–P14): the text tool. A click, then typing:
+    /// 7.1 = 0, one line 23 high at the point clicked, as wide as the
+    /// text (327 points in FileMaker; Helvetica widths here, within a
+    /// few points). A dragged box: 7.1 = 2, the dragged rectangle kept.
+    #[test]
+    fn text_tool_click_and_drag_store_their_text_flags() {
+        let Some(mut d) = doc() else { return };
+        let mut ds = designer(&d, "Contact List");
+        let typed = |ds: &mut Designer, s: &str| {
+            ds.text_edit.as_mut().unwrap().1 = s.into();
+            ds.grow_text(16.0);
+            ds.end_text_edit();
+        };
+        let clk = "CLK aaaa bbbb cccc dddd eeee ffff gggg hhhh";
+        let drg = "DRG aaaa bbbb cccc dddd eeee ffff gggg hhhh";
+        ds.tool = Tool::Text;
+        ds.create(egui::pos2(40.0, 300.0), egui::pos2(40.0, 300.0));
+        typed(&mut ds, clk);
+        ds.tool = Tool::Text;
+        ds.create(egui::pos2(40.0, 400.0), egui::pos2(404.0, 505.0));
+        typed(&mut ds, drg);
+        ds.apply(&mut d);
+        let (_, back) = saved(&d);
+        let l = back.iter().find(|l| l.name == "Contact List").unwrap();
+        let get = |t: &str| {
+            let o = l.objects.iter().find(|o| o.text.as_deref() == Some(t));
+            o.unwrap_or_else(|| panic!("{t:?} not saved")).clone()
+        };
+        let (c, g) = (get(clk), get(drg));
+        assert_eq!(c.text_flags, Some(0), "P13");
+        assert_eq!(c.wraps(), Some(false));
+        let b = &c.bounds;
+        assert_eq!(
+            (b.top, b.left, b.bottom - b.top),
+            (300.0, 40.0, 23.0),
+            "P13 {b:?}"
+        );
+        assert!((b.right - b.left - 327.0).abs() < 6.0, "P13 width {b:?}");
+        assert_eq!(g.text_flags, Some(2), "P14");
+        assert_eq!(g.wraps(), Some(true));
+        let b = &g.bounds;
+        assert_eq!(
+            (b.top, b.left, b.bottom, b.right),
+            (400.0, 40.0, 505.0, 404.0),
+            "P14"
+        );
     }
 }

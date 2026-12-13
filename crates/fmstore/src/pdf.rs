@@ -92,6 +92,16 @@ pub const FACE_EXTENDED: u16 = 16384;
 pub const KAPPA: f64 = 0.552_284_8;
 /// §2.8.5: line pitch / text size (15 pt for 12 pt text, 🔸 scaled).
 pub const LEADING: f64 = 1.25;
+
+/// PRN-02 v1.8–v1.9 §2.1a (F33–F35): the line box of one line of text
+/// with ascent `asc` and descent `desc` (points, both positive), for
+/// centre and bottom alignment in print and Browse mode alike: its
+/// height, each rounded up (19 = 15 + 4 for Arial 16 pt), and the
+/// baseline below its top (the rounded ascent).
+// ponytail: rounding up fits Arial 16 pt; other fonts 🔸.
+pub fn line_box(asc: f64, desc: f64) -> (f64, f64) {
+    (asc.ceil() + desc.ceil(), asc.ceil())
+}
 /// §2.8.6: chart raster pixels per point.
 pub const CHART_PX_PER_PT: f64 = 4.0;
 /// §2.8.6: an icon's coordinate space (`0 0 24 24`).

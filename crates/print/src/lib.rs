@@ -871,7 +871,8 @@ impl Out {
         let (lbox, shift) = match lines.as_slice() {
             [one] => {
                 let (a, d) = self.metrics(one);
-                (a.ceil() + d.ceil(), a.ceil() - a)
+                let (h, base) = fp::line_box(a, d);
+                (h, base - a)
             }
             _ => (block, 0.0),
         };
