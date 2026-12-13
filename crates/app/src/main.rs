@@ -3830,6 +3830,21 @@ fn draw_field(
                 ui.ctx().data_mut(|d| d.remove::<u64>(objects::focus_id()));
                 ui.memory_mut(|m| m.request_focus(edit_id));
             }
+            // APP-12 §2.3: a Find/Replace match, selected in the field.
+            type Sel = (u64, usize, usize, usize);
+            if let Some((_, _, a, b)) = ui
+                .ctx()
+                .data(|d| d.get_temp::<Sel>(objects::select_id()))
+                .filter(|s| s.0 == o.id && s.1 == rec && rep == 1)
+            {
+                ui.ctx().data_mut(|d| d.remove::<Sel>(objects::select_id()));
+                use egui::text::{CCursor, CCursorRange};
+                let mut st = egui::TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
+                let range = CCursorRange::two(CCursor::new(a), CCursor::new(b));
+                st.cursor.set_char_range(Some(range));
+                st.store(ui.ctx(), edit_id);
+                ui.memory_mut(|m| m.request_focus(edit_id));
+            }
             // Pop-up menus and drop-down lists offer their value list.
             // So do checkbox sets and radio button sets.
             let choices = match (o.display, o.value_list) {

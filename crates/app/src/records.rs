@@ -438,6 +438,30 @@ struct FindDialog {
     status: String,
     /// « Rechercher » has had the focus once (VIS-18 opens with it).
     focused: bool,
+    /// APP-12 §2.2: the dialog is shown. Closed, its texts and options
+    /// stay for the next opening, in every mode.
+    shown: bool,
+    /// A search has run: Find Again and Replace & Find Again are enabled
+    /// (APP-12 §2.1).
+    searched: bool,
+}
+
+impl FindDialog {
+    /// APP-12 §2.2: empty texts and the defaults on the first opening.
+    fn new() -> Self {
+        FindDialog {
+            q: FindReplace::default(),
+            // VIS-18: « Vers l'avant » on opening.
+            dir: Direction::Forward,
+            current_only: false,
+            current_field: false,
+            last: None,
+            status: String::new(),
+            focused: false,
+            shown: false,
+            searched: false,
+        }
+    }
 }
 
 struct ReplaceContents {
@@ -524,8 +548,9 @@ fn extension(f: Format) -> &'static str {
 }
 
 impl App {
-    /// Fields of the current layout's table on the layout, in layout order
-    /// (top to bottom, left to right): what Find/Replace searches.
+    /// Fields of the current layout's table on the layout, in the layout's
+    /// tab order (APP-12 §2.3), then the others in layout order (top to
+    /// bottom, left to right): what Find/Replace searches.
     fn layout_fields(&self) -> Vec<u32> {
         let (Some(d), Some(t)) = (self.doc.as_ref(), self.table()) else {
             return Vec::new();
@@ -540,12 +565,22 @@ impl App {
             .filter_map(|o| {
                 let (to, f, _) = o.field?;
                 let b = l.absolute(o);
-                (d.db.table_of((to & 0xFFF) as u32)?.id == t).then_some((b.top, b.left, f as u32))
+                let tab = l.tab_order.iter().position(|x| *x == o.id);
+                (d.db.table_of((to & 0xFFF) as u32)?.id == t).then_some((
+                    tab.unwrap_or(usize::MAX),
+                    b.top,
+                    b.left,
+                    f as u32,
+                ))
             })
             .collect();
-        objs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        objs.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then(a.1.total_cmp(&b.1))
+                .then(a.2.total_cmp(&b.2))
+        });
         let mut out: Vec<u32> = Vec::new();
-        for (_, _, f) in objs {
+        for (_, _, _, f) in objs {
             if !out.contains(&f) {
                 out.push(f);
             }
@@ -764,19 +799,112 @@ impl App {
         });
     }
 
+    /// Edit › Find/Replace › Find/Replace…: the dialog with the texts and
+    /// options last used in the session (APP-12 §2.2).
     pub(crate) fn open_find_replace(&mut self) {
-        if self.m8.find.is_none() {
-            self.m8.find = Some(FindDialog {
-                q: FindReplace::default(),
-                // VIS-18: « Vers l'avant » on opening.
-                dir: Direction::Forward,
-                current_only: false,
-                current_field: false,
-                last: None,
-                status: String::new(),
-                focused: false,
-            });
+        let st = self.m8.find.get_or_insert_with(FindDialog::new);
+        if !st.shown {
+            st.shown = true;
+            st.focused = false;
         }
+    }
+
+    /// Find Again and Replace & Find Again are enabled: a search has run
+    /// in the session (APP-12 §2.1).
+    pub(crate) fn find_searched(&self) -> bool {
+        self.m8.find.as_ref().is_some_and(|f| f.searched)
+    }
+
+    /// Edit › Find/Replace › Find Again (`replace`: Replace & Find Again):
+    /// the last search from the current selection, with the dialog's
+    /// texts and options, without opening it (APP-12 §2.3).
+    pub(crate) fn find_again(&mut self, ctx: &egui::Context, replace: bool) {
+        let Some(mut st) = self.m8.find.take() else {
+            return;
+        };
+        self.find_replace_do(ctx, &mut st, u8::from(replace), true);
+        self.m8.find = Some(st);
+    }
+
+    /// Edit › Find/Replace › Find Selected: the selected text becomes the
+    /// dialog's *Rechercher*; *Remplacer par* is kept (APP-12 §2.3).
+    pub(crate) fn find_selected(&mut self) {
+        let Some((.., range, v)) = self.field_text(false) else {
+            return;
+        };
+        let st = self.m8.find.get_or_insert_with(FindDialog::new);
+        st.q.find = v[range].to_string();
+    }
+
+    /// The selection of the field being edited as a match position in
+    /// `records` (its first repetition only).
+    fn selection_hit(&self, t0: u32, records: &[usize]) -> Option<Hit> {
+        let (t, r, key) = self.menu_state.field?.record?;
+        let sel = self.menu_state.selection?;
+        if t != t0 || key >> 16 != 0 {
+            return None;
+        }
+        let [a, b] = sel.sorted_cursors().map(|c| c.index.0);
+        let v = self.doc.as_ref()?.db.table(t)?.raw(r, key)?;
+        let byte = |c: usize| v.char_indices().nth(c).map_or(v.len(), |(b, _)| b);
+        Some(Hit {
+            pos: records.iter().position(|x| *x == r)?,
+            field: key,
+            range: byte(a)..byte(b),
+        })
+    }
+
+    /// Whether a match in `field` of `record` can be replaced: a normal
+    /// field the account may modify.
+    fn modifiable(&self, t: u32, record: usize, field: u32) -> bool {
+        self.doc.as_ref().is_some_and(|d| {
+            d.db.table(t)
+                .and_then(|x| x.field(field))
+                .is_some_and(|f| f.kind == FieldKind::Normal)
+                && d.db.can_edit_field(t, record, field)
+        })
+    }
+
+    /// APP-12 §2.3: the match selected in its field, which is entered (a
+    /// field that cannot be modified is not: the keyboard leaves the field
+    /// being edited, so the next search starts from the match).
+    fn select_match(&mut self, ctx: &egui::Context, t: u32, record: usize, h: &Hit) {
+        if let Some(f) = crate::toolbar::last_focus(ctx) {
+            ctx.memory_mut(|m| m.surrender_focus(f.id));
+        }
+        self.menu_state.field = None;
+        self.menu_state.selection = None;
+        let obj = self.doc.as_ref().and_then(|d| {
+            let l = d.layouts.get(self.layout)?;
+            let on = |id: u64| {
+                l.objects.iter().find(|o| {
+                    o.id == id
+                        && o.kind == 1
+                        && o.field.is_some_and(|(to, f, _)| {
+                            f as u32 == h.field
+                                && d.db.table_of((to & 0xFFF) as u32).map(|x| x.id) == Some(t)
+                        })
+                })
+            };
+            l.tab_order
+                .iter()
+                .find_map(|id| on(*id))
+                .or_else(|| l.objects.iter().find_map(|o| on(o.id)))
+                .map(|o| o.id)
+        });
+        let Some(obj) = obj.filter(|_| self.modifiable(t, record, h.field)) else {
+            return;
+        };
+        let Some(v) = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.db.table(t)?.raw(record, h.field).cloned())
+        else {
+            return;
+        };
+        let chars = |b: usize| v[..b.min(v.len())].chars().count();
+        let sel = (obj, record, chars(h.range.start), chars(h.range.end));
+        ctx.data_mut(|d| d.insert_temp(crate::objects::select_id(), sel));
     }
 
     pub(crate) fn open_replace_contents(&mut self) {
@@ -1519,14 +1647,28 @@ impl App {
 
     /// Records menu shortcuts (Browse mode), in the window that has the keyboard.
     pub(crate) fn record_keys(&mut self, ctx: &egui::Context) {
-        if self.doc.is_none() || self.mode() != Mode::Browse || self.active.is_some() {
+        if self.doc.is_none() || self.active.is_some() {
             return;
         }
         use egui::{Key, Modifiers as M};
         let cs = M::COMMAND | M::SHIFT;
+        let ca = M::COMMAND | M::ALT;
         let key = |m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        if key(cs, Key::F) {
+        // APP-12 §2.1: the dialog in Browse and Layout mode.
+        if matches!(self.mode(), Mode::Browse | Mode::Layout) && key(cs, Key::F) {
             self.open_find_replace();
+            return;
+        }
+        if self.mode() != Mode::Browse {
+            return;
+        }
+        let searched = self.find_searched();
+        if searched && key(ca, Key::G) {
+            self.find_again(ctx, true);
+        } else if searched && key(M::COMMAND, Key::G) {
+            self.find_again(ctx, false);
+        } else if self.field_text(false).is_some() && key(ca, Key::H) {
+            self.find_selected();
         } else if key(cs, Key::T) {
             self.m8.omit = Some(("1".into(), false));
         } else if key(M::COMMAND, Key::T) {
@@ -1699,6 +1841,10 @@ impl App {
         let Some(mut st) = self.m8.find.take() else {
             return;
         };
+        if !st.shown {
+            self.m8.find = Some(st);
+            return;
+        }
         let mut act = None;
         let shut = wpf::modeless_dialog(ctx, "m8_find", t("Find/Replace"), [613.0, 169.0], |ui| {
             let o = wpf::origin(ui);
@@ -1799,19 +1945,38 @@ impl App {
                 act = act.or(Some(0));
             }
         });
-        let open = !shut;
-        match act {
-            Some(9) => return,
-            Some(a) => self.find_replace_do(&mut st, a),
-            None => {}
+        st.shown = !shut && act != Some(9);
+        if let Some(a) = act.filter(|a| *a != 9) {
+            self.find_replace_do(ctx, &mut st, a, false);
         }
-        if open {
-            self.m8.find = Some(st);
-        }
+        self.m8.find = Some(st);
     }
 
-    /// Find Next (0), Replace & Find (1), Replace (2), Replace All (3).
-    fn find_replace_do(&mut self, st: &mut FindDialog, act: u8) {
+    /// Find Next (0), Replace & Find (1), Replace (2), Replace All (3);
+    /// `from_sel`: from the selection of the field being edited (Find
+    /// Again), else from the last match.
+    fn find_replace_do(
+        &mut self,
+        ctx: &egui::Context,
+        st: &mut FindDialog,
+        act: u8,
+        from_sel: bool,
+    ) {
+        st.status.clear();
+        // APP-12 §2.4: Layout mode searches the text objects.
+        // ponytail: nothing is replaced in them (not observed); the
+        // Replace buttons only search there.
+        if self.mode() == Mode::Layout {
+            if act <= 1
+                && let Some(ds) = self.designer.as_mut()
+            {
+                st.searched = true;
+                if !ds.find_text(&st.q) {
+                    st.status = t("No match found.").to_string();
+                }
+            }
+            return;
+        }
         let Some(t0) = self.table() else { return };
         let mut fields = self.layout_fields();
         if st.current_field {
@@ -1824,9 +1989,34 @@ impl App {
         } else {
             found.clone()
         };
+        let sel = if from_sel {
+            self.selection_hit(t0, &records)
+        } else {
+            None
+        };
+        // Replace: the selection, or the last match, if it still matches;
+        // a field that cannot be modified gives an alert (APP-12 §2.3).
+        let target = sel.clone().or_else(|| st.last.clone());
+        if matches!(act, 1 | 2)
+            && let Some(h) = &target
+            && let Some(&r) = records.get(h.pos)
+            && self.doc.as_ref().is_some_and(|d| {
+                st.q.matches(&d.db.value(t0, r, h.field).to_text())
+                    .contains(&h.range)
+            })
+            && !self.modifiable(t0, r, h.field)
+        {
+            self.messages.push((
+                String::new(),
+                i18n::tr(
+                    "This operation could not be completed because the target field is not modifiable.",
+                )
+                .to_string(),
+            ));
+            return;
+        }
         let Some(d) = self.doc.as_mut() else { return };
         let db = &mut d.db;
-        st.status.clear();
         if act == 3 {
             let n = engine::replace::replace_all(db, t0, &records, &fields, &st.q);
             self.dirty |= n > 0;
@@ -1838,24 +2028,36 @@ impl App {
             st.last = None;
             return;
         }
+        // ponytail: field values carry no style runs yet (APP-11), so the
+        // replacement keeps the replaced text's style trivially; with styled
+        // values it must take the run of the replaced characters.
+        let mut start = sel.or_else(|| st.last.clone());
         if matches!(act, 1 | 2)
-            && let Some(h) = &st.last
+            && let Some(h) = &target
             && engine::replace::replace_hit(db, t0, &records, &st.q, h)
         {
             self.dirty = true;
             // The next search starts after the replacement.
             let end = h.range.start + st.q.replace.len();
-            st.last = Some(Hit {
+            let done = Hit {
                 range: h.range.start..end,
                 ..h.clone()
-            });
+            };
+            st.last = Some(done.clone());
+            start = Some(done);
             if act == 2 {
                 return;
             }
         }
+        // APP-12 §2.3: « Vers l'avant » goes on from the first record after
+        // the last one.
+        let dir = match st.dir {
+            Direction::Forward => Direction::All,
+            d => d,
+        };
         // Without a previous hit, a forward search starts at the current
         // record (just after the record before it).
-        let start = st.last.clone().or_else(|| {
+        let start = start.or_else(|| {
             (!st.current_only && pos > 0 && st.dir != Direction::Backward).then(|| Hit {
                 pos: pos - 1,
                 field: u32::MAX,
@@ -1863,12 +2065,19 @@ impl App {
             })
         });
         let next =
-            engine::replace::find_next(db, t0, &records, &fields, &st.q, start.as_ref(), st.dir);
+            engine::replace::find_next_any(db, t0, &records, &fields, &st.q, start.as_ref(), dir);
+        st.searched = true;
         match next {
             Some(h) => {
                 if !st.current_only {
                     self.current.insert(t0, h.pos);
                 }
+                if let Some(&r) = records.get(h.pos) {
+                    self.select_match(ctx, t0, r, &h);
+                }
+                let Some(db) = self.doc.as_ref().map(|d| &d.db) else {
+                    return;
+                };
                 let name = db
                     .table(t0)
                     .and_then(|x| x.field(h.field))
@@ -3178,12 +3387,20 @@ impl App {
     }
 
     pub fn close_find(&mut self) {
-        self.m8.find = None;
+        if let Some(f) = self.m8.find.as_mut() {
+            f.shown = false;
+        }
+    }
+
+    /// The Find/Replace dialog's texts (tests).
+    pub fn find_texts(&self) -> Option<(String, String)> {
+        let f = self.m8.find.as_ref()?;
+        Some((f.q.find.clone(), f.q.replace.clone()))
     }
 
     pub fn dialogs_open(&self) -> bool {
         let m = &self.m8;
-        m.find.is_some()
+        m.find.as_ref().is_some_and(|f| f.shown)
             || m.replace.is_some()
             || m.import.is_some()
             || m.folder.is_some()
@@ -3258,6 +3475,130 @@ mod tests {
         (0..t.records.len())
             .map(|r| db.value(t.id, r, f).to_text())
             .collect()
+    }
+
+    /// APP-12 R01–R09 on the Shop file: a calculation `Tag` (ClientName &
+    /// "zz") on the Invoices layout after the three fields, two invoices
+    /// (Ada, Bob).
+    #[test]
+    fn find_replace_session() {
+        let ctx = egui::Context::default();
+        let mut app = crate::ui_tests::shop_app();
+        let (t, name, tag) = {
+            let d = app.doc.as_mut().unwrap();
+            let ti =
+                d.db.tables
+                    .iter()
+                    .position(|t| t.name == "Invoices")
+                    .unwrap();
+            let t = &mut d.db.tables[ti];
+            let name = t.field_by_name("ClientName").unwrap().id;
+            let mut c = t.fields[0].clone();
+            c.id = 99;
+            c.name = "Tag".into();
+            c.kind = FieldKind::Calculated;
+            c.calc = Some("${ClientName} & \"zz\"".into());
+            t.fields.push(c);
+            let tid = t.id;
+            let cid = t.field_by_name("ClientId").unwrap().id;
+            // The calculation is computed when its field changes.
+            d.db.set_values(tid, 0, &[(name, "Ada".into())]);
+            let r = d.db.new_record(tid).unwrap();
+            d.db.set_values(tid, r, &[(cid, "2".into())]);
+            let l = &mut d.layouts[app.layout];
+            let mut o = l.objects.iter().find(|o| o.id == 102).unwrap().clone();
+            o.id = 103;
+            o.bounds.left += 130.0;
+            o.bounds.right += 130.0;
+            o.field = o.field.map(|(to, _, r)| (to, 99, r));
+            l.objects.push(o);
+            (tid, name, 99)
+        };
+        assert_eq!(invoices(&app, "ClientName"), ["Ada", "Bob"]);
+        app.current.insert(t, 0);
+        assert_eq!(invoices(&app, "Tag"), ["Adazz", "Bobzz"]);
+        assert_eq!(
+            (app.layout_fields().len(), app.layout_fields()[3]),
+            (4, tag)
+        );
+        // R01: nothing searched yet.
+        assert!(!app.find_searched());
+        app.open_find_replace();
+        let st = app.m8.find.as_mut().unwrap();
+        assert_eq!((st.q.find.as_str(), st.dir), ("", Direction::Forward));
+        st.q.find = "zz".into();
+        let mut st = app.m8.find.take().unwrap();
+        app.find_replace_do(&ctx, &mut st, 0, false);
+        app.m8.find = Some(st);
+        // R02: in the calculation of the first record; R03 enabled.
+        let last = |app: &App| app.m8.find.as_ref().unwrap().last.clone().unwrap();
+        assert_eq!((last(&app).pos, last(&app).field), (0, tag));
+        assert!(app.find_searched());
+        // R05: closed and reopened, the texts are kept.
+        app.close_find();
+        assert!(!app.dialogs_open());
+        app.open_find_replace();
+        assert_eq!(app.find_texts(), Some(("zz".into(), String::new())));
+        app.close_find();
+        // R04: Find Again goes on to the next record.
+        app.find_again(&ctx, false);
+        assert_eq!((last(&app).pos, app.current[&t]), (1, 1));
+        // R06: Replace & Find Again in a calculation: the alert, nothing
+        // replaced.
+        app.find_again(&ctx, true);
+        assert!(app.messages.last().unwrap().1.contains("not modifiable"));
+        assert_eq!(last(&app).pos, 1);
+        // R09: past the last record, the search starts again at the first.
+        app.find_again(&ctx, false);
+        assert_eq!((last(&app).pos, app.current[&t]), (0, 0));
+        // Replace & Find Again in a normal field; the match was handed to
+        // the field editor to select.
+        app.m8.find.as_mut().unwrap().q = FindReplace {
+            find: "bob".into(),
+            replace: "Rob".into(),
+            ..Default::default()
+        };
+        app.find_again(&ctx, false);
+        assert_eq!((last(&app).pos, last(&app).field), (1, name));
+        let sel =
+            ctx.data(|d| d.get_temp::<(u64, usize, usize, usize)>(crate::objects::select_id()));
+        assert_eq!(sel, Some((101, 1, 0, 3)));
+        app.find_again(&ctx, true);
+        assert_eq!(invoices(&app, "ClientName"), ["Ada", "Rob"]);
+        // R07: Find Selected takes the selected text, keeps Replace with.
+        let at = |a, b| {
+            use egui::text::{CCursor, CCursorRange};
+            Some(CCursorRange::two(CCursor::new(a), CCursor::new(b)))
+        };
+        app.menu_state.field = Some(crate::toolbar::Focus {
+            id: egui::Id::NULL.with("f"),
+            record: Some((t, 0, name)),
+            find: None,
+        });
+        app.menu_state.selection = at(0, 1);
+        app.find_selected();
+        assert_eq!(app.find_texts(), Some(("A".into(), "Rob".into())));
+        // R08: Layout mode searches the labels, from the selection on, and
+        // the texts are still there.
+        app.menu_state.field = None;
+        app.enter_layout();
+        assert_eq!(app.find_texts(), Some(("A".into(), "Rob".into())));
+        let ds = app.designer.as_mut().unwrap();
+        for (id, text) in [(300, "kU"), (301, "x"), (302, "kU0")] {
+            ds.layout.objects.push(fmp12::layouts::LayoutObject {
+                id,
+                kind: fmp12::layouts::kind::TEXT,
+                text: Some(text.into()),
+                ..Default::default()
+            });
+        }
+        app.m8.find.as_mut().unwrap().q.find = "u".into();
+        app.find_again(&ctx, false);
+        assert_eq!(app.designer.as_ref().unwrap().selection(), [300]);
+        app.find_again(&ctx, false);
+        assert_eq!(app.designer.as_ref().unwrap().selection(), [302]);
+        app.find_again(&ctx, false);
+        assert_eq!(app.designer.as_ref().unwrap().selection(), [300]);
     }
 
     /// IO-03 v1.2 through the app: Export Records as FMPXMLRESULT, then

@@ -920,6 +920,32 @@ impl Designer {
         !self.sel.is_empty()
     }
 
+    /// APP-12 §2.4: Find/Replace in Layout mode selects the next text
+    /// object after the selection (layout order, from the first after the
+    /// last one) whose text holds a match; false when none does.
+    /// ponytail: FileMaker was seen re-measuring the labels it found
+    /// (🔸, not done); text in other objects (buttons) is not searched.
+    pub(crate) fn find_text(&mut self, fr: &engine::replace::FindReplace) -> bool {
+        let objs = &self.layout.objects;
+        let n = objs.len();
+        let from = objs
+            .iter()
+            .rposition(|o| self.sel.contains(&o.id))
+            .map_or(0, |i| i + 1);
+        let hit = (0..n)
+            .map(|k| &objs[(from + k) % n])
+            .find(|o| {
+                o.kind == fmp12::layouts::kind::TEXT
+                    && o.text.as_deref().is_some_and(|t| !fr.matches(t).is_empty())
+            })
+            .map(|o| o.id);
+        if let Some(id) = hit {
+            self.sel = [id].into();
+            self.sel_part = None;
+        }
+        hit.is_some()
+    }
+
     fn locked(o: &LayoutObject) -> bool {
         o.options & fmp12::layouts::LOCKED != 0
     }

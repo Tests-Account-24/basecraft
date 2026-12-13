@@ -121,6 +121,9 @@ enum Act {
     Duplicate,
     SelectAll,
     FindReplace,
+    FindAgain,
+    ReplaceFindAgain,
+    FindSelected,
     ExportField,
     /// Edit › Spelling (LOC-03).
     Spell(Scope),
@@ -791,7 +794,11 @@ impl App {
                 item(rl, "Ctrl+Y", r, Act::Redo),
             ]
         };
-        let find_replace = |on: bool| {
+        // APP-12 §2.1: the repeat commands once a search has run, Find
+        // Selected with text selected in a field.
+        let searched = self.find_searched();
+        let find_replace = |on: bool, sel: bool| {
+            let again = on && searched;
             sub(
                 "Rechercher et remplacer",
                 "Find/Replace",
@@ -804,13 +811,27 @@ impl App {
                         Act::FindReplace,
                     ),
                     Sep,
-                    grey("Rechercher de nouveau", "Find Again", "Ctrl+G"),
-                    grey(
+                    it(
+                        "Rechercher de nouveau",
+                        "Find Again",
+                        "Ctrl+G",
+                        again,
+                        Act::FindAgain,
+                    ),
+                    it(
                         "Remplacer et poursuivre la recherche",
                         "Replace & Find Again",
                         "Ctrl+Alt+G",
+                        again,
+                        Act::ReplaceFindAgain,
                     ),
-                    grey("Rechercher sélection", "Find Selected", "Ctrl+Alt+H"),
+                    it(
+                        "Rechercher sélection",
+                        "Find Selected",
+                        "Ctrl+Alt+H",
+                        on && sel,
+                        Act::FindSelected,
+                    ),
                 ],
             )
         };
@@ -864,7 +885,7 @@ impl App {
                     Act::SelectAll,
                 ),
                 Sep,
-                find_replace(false),
+                find_replace(true, false),
                 sub(
                     "Orthographe",
                     "Spelling",
@@ -904,7 +925,7 @@ impl App {
                 Act::SelectAll,
             ),
             Sep,
-            find_replace(browse),
+            find_replace(browse, field && self.field_text(false).is_some()),
             sub(
                 "Orthographe",
                 "Spelling",
@@ -2377,6 +2398,9 @@ impl App {
                 self.edit_field(&a);
             }
             Act::FindReplace => self.open_find_replace(),
+            Act::FindAgain => self.find_again(ctx, false),
+            Act::ReplaceFindAgain => self.find_again(ctx, true),
+            Act::FindSelected => self.find_selected(),
             Act::ExportField | Act::InsertContainer => {
                 let what = if matches!(a, Act::ExportField) {
                     container::Action::Export
@@ -2767,6 +2791,9 @@ fn command_act(id: u32) -> Option<Act> {
         ZOOM_IN => Act::Zoom(Some(true)),
         ZOOM_OUT => Act::Zoom(Some(false)),
         FIND_REPLACE => Act::FindReplace,
+        FIND_AGAIN => Act::FindAgain,
+        REPLACE_FIND_AGAIN => Act::ReplaceFindAgain,
+        FIND_SELECTED => Act::FindSelected,
         DICTIONARIES => Act::Dictionaries,
         USER_DICTIONARY => Act::UserDictionary,
         DUPLICATE => Act::Duplicate,

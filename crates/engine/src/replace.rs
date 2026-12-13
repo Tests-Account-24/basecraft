@@ -127,11 +127,43 @@ pub fn hits(
     fields: &[u32],
     fr: &FindReplace,
 ) -> Vec<Hit> {
-    let fields = searchable(db, table, fields);
+    hits_by(
+        db,
+        table,
+        records,
+        &searchable(db, table, fields),
+        fr,
+        false,
+    )
+}
+
+/// The text searched in a field: stored for a normal field; with `shown`,
+/// the value of a calculation or summary (APP-12 §2.3: fields that cannot
+/// be modified are searched too).
+fn text_of(db: &Database, table: u32, record: usize, field: u32, shown: bool) -> String {
+    let normal = db
+        .table(table)
+        .and_then(|t| t.field(field))
+        .is_none_or(|f| f.kind == FieldKind::Normal);
+    if normal || !shown {
+        stored(db, table, record, field).to_string()
+    } else {
+        db.value(table, record, field).to_text()
+    }
+}
+
+fn hits_by(
+    db: &Database,
+    table: u32,
+    records: &[usize],
+    fields: &[u32],
+    fr: &FindReplace,
+    shown: bool,
+) -> Vec<Hit> {
     let mut out = Vec::new();
     for (pos, &r) in records.iter().enumerate() {
-        for &f in &fields {
-            for range in fr.matches(stored(db, table, r, f)) {
+        for &f in fields {
+            for range in fr.matches(&text_of(db, table, r, f, shown)) {
                 out.push(Hit {
                     pos,
                     field: f,
@@ -156,7 +188,26 @@ pub fn find_next(
     after: Option<&Hit>,
     dir: Direction,
 ) -> Option<Hit> {
-    let all = hits(db, table, records, fields, fr);
+    next_of(hits(db, table, records, fields, fr), fields, after, dir)
+}
+
+/// Edit › Find/Replace (APP-12 §2.3): like [`find_next`], also in the
+/// fields that cannot be modified (calculations, summaries), in the order
+/// of `fields`.
+pub fn find_next_any(
+    db: &Database,
+    table: u32,
+    records: &[usize],
+    fields: &[u32],
+    fr: &FindReplace,
+    after: Option<&Hit>,
+    dir: Direction,
+) -> Option<Hit> {
+    let all = hits_by(db, table, records, fields, fr, true);
+    next_of(all, fields, after, dir)
+}
+
+fn next_of(all: Vec<Hit>, fields: &[u32], after: Option<&Hit>, dir: Direction) -> Option<Hit> {
     let order = |h: &Hit| {
         let fi = fields
             .iter()
@@ -393,6 +444,30 @@ mod tests {
         let q = fr("line", "row");
         assert_eq!(replace_all(&mut db, T, &[0], &fields, &q), 2);
         assert_eq!(db.value(T, 0, NOTE).to_text(), "row 1\rrow 2");
+    }
+
+    /// APP-12 §2.3: Edit › Find/Replace also searches a calculation, in
+    /// the order of the fields given; the step's `find_next` does not.
+    #[test]
+    fn find_next_any_searches_calculations() {
+        let mut db = sample();
+        let mut c = crate::tests::field(6, "Tag", 1, 1);
+        c.kind = FieldKind::Calculated;
+        c.calc = Some("${Name} & \"zz\"".into());
+        db.tables[0].fields.push(c);
+        let recs: Vec<usize> = (0..5).collect();
+        let q = fr("zz", "");
+        assert_eq!(
+            find_next(&db, T, &recs, &[6, NAME], &q, None, Direction::All),
+            None
+        );
+        let h = find_next_any(&db, T, &recs, &[6, NAME], &q, None, Direction::All);
+        assert_eq!(
+            h.as_ref().map(|h| (h.pos, h.field, h.range.clone())),
+            Some((0, 6, 3..5))
+        );
+        let h2 = find_next_any(&db, T, &recs, &[6, NAME], &q, h.as_ref(), Direction::All);
+        assert_eq!(h2.map(|h| h.pos), Some(1));
     }
 
     #[test]

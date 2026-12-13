@@ -26,10 +26,9 @@
 *	Edit > Copy Object Style	BaseCraft lacks it: no object style copy and paste
 *	Edit > Paste Object Style	BaseCraft lacks it: no object style copy and paste
 *	Edit > Revert Style Changes	BaseCraft lacks it: no Revert Style Changes
-*	Edit > Find/Replace > Find/Replace...	BaseCraft lacks it: no Find/Replace in Layout mode (layout text)
-*	Edit > Find/Replace > Find Again	BaseCraft lacks it: no Find/Replace in Layout mode (layout text)
-*	Edit > Find/Replace > Replace & Find Again	BaseCraft lacks it: no Find/Replace in Layout mode (layout text)
-*	Edit > Find/Replace > Find Selected	BaseCraft lacks it: no Find/Replace in Layout mode (layout text)
+*	Edit > Find/Replace > Find Again	state: nothing searched yet in the session (APP-12 §2.1)
+*	Edit > Find/Replace > Replace & Find Again	state: nothing searched yet in the session (APP-12 §2.1)
+*	Edit > Find/Replace > Find Selected	state: no text selected (APP-12 §2.4)
 *	Edit > Spelling > Check Selection...	BaseCraft lacks it: no spelling check of layout text
 *	Edit > Spelling > Check Layout...	BaseCraft lacks it: no spelling check of layout text
 *	Edit > Spelling > Correct Word...	BaseCraft lacks it: no spelling check of layout text

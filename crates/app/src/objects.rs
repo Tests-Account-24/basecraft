@@ -33,6 +33,12 @@ pub fn focus_id() -> egui::Id {
     egui::Id::NULL.with("basecraft_tab_focus")
 }
 
+/// A match to select (APP-12 §2.3): (field object, record index, char
+/// range start, end), read by the field editor, which takes the keyboard.
+pub fn select_id() -> egui::Id {
+    egui::Id::NULL.with("basecraft_select_match")
+}
+
 /// Where an object's calculations are evaluated.
 pub fn context(table: u32, to: u32, record: Option<usize>) -> print::objects::Context {
     print::objects::Context { table, to, record }
