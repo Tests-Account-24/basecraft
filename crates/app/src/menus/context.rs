@@ -585,11 +585,7 @@ impl App {
             fr(cmd!(fmt, Act::Conditional), "Mise en forme conditionnelle…"),
         ]);
         if field {
-            v.push(grey(
-                "Définir les déclencheurs de script…",
-                "Set Script Triggers…",
-                "",
-            ));
+            v.push(cmd!(fmt, Act::SetTriggers));
         }
         v.extend([
             Sep,
@@ -1064,7 +1060,7 @@ mod tests {
         "Configuration du bouton (gris)",
         "—",
         "Mise en forme conditionnelle…",
-        "Définir les déclencheurs de script… (gris)",
+        "Définir les déclencheurs de script…",
         "—",
         "Couleur de fond ›",
         "Couleur de trait ›",

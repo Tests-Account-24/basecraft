@@ -15,7 +15,7 @@ count as covering a behaviour.
 3. **Done.** Edit › Copy with no field active (Browse and Preview mode, menu and Ctrl+C) and the context menu's Copy Record copy the whole record through the Copy Record step. Spec: SCR-12 §2.5, §2.8; APP-10.
 4. Edit › Find/Replace › Find Again, Replace & Find Again, Find Selected: greyed. **NEW SPEC**.
 5. Insert › Field/Control › Drop-down List, Pop-up Menu, Checkbox Set, Radio Button Set, Drop-down Calendar, Concealed Edit Box: greyed, the field tool makes edit boxes only. **NEW SPEC**.
-6. Format › Set Script Triggers… (and the context-menu item): greyed; triggers are set only in the Inspector. Spec: SCR-04.
+6. **Done.** Format › Set Script Triggers… (and the field context menu's item): a dialog for the selected object's events (script, modes, parameter), editing the same triggers as Inspector › Data. Spec: SCR-04.
 7. Insert › Picture… in Layout mode: no picture can be placed on a layout. **NEW SPEC** (LAY-02 covers only storage).
 8. Insert › Merge Field…: the dialog is missing (typing `<<Field>>` works). Spec: LAY-09 (the dialog is 🔸, not opened).
 9. View › Find Mode / Preview Mode from Layout mode: greyed, the user must go through Browse. **NEW SPEC**.

@@ -112,7 +112,6 @@ field,portal	Format > Button Setup	state: the selection is not a button
 *	Format > Show Popover	BaseCraft lacks it: no Show Popover from the menu
 *	Format > Button Bar Setup	BaseCraft lacks it: no Button Bar Setup from the menu
 *	Format > Format Painter	BaseCraft lacks it: no format painter
-*	Format > Set Script Triggers...	BaseCraft lacks it: object script triggers cannot be set (they run when read from a file)
 *	Layouts > Go to Layout > Next	state: the last layout is shown
 *	Layouts > Go to Layout > Go to...	BaseCraft lacks it: no Go to Layout dialog
 *	Arrange > Group	state: one object selected (needs two)

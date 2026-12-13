@@ -164,6 +164,8 @@ enum Act {
     ChartSetup,
     ChangeTheme,
     Conditional,
+    /// SCR-04: Format › Set Script Triggers… for the object selected.
+    SetTriggers,
     NewRecord,
     DuplicateRecord,
     Delete {
@@ -1401,10 +1403,12 @@ impl App {
                 ds.can_conditional(),
                 Act::Conditional,
             ),
-            grey(
+            it(
                 "Définir les déclencheurs de script…",
                 "Set Script Triggers…",
                 "",
+                ds.can_set_triggers(),
+                Act::SetTriggers,
             ),
         ]);
         v
@@ -2279,6 +2283,7 @@ impl App {
             Act::ChartSetup => ds.open_chart_setup_selected(d),
             Act::ChangeTheme => ds.open_change_theme(d),
             Act::Conditional => ds.open_conditional(d),
+            Act::SetTriggers => ds.open_triggers(),
             Act::NewLayout => ds.open_new_layout(d),
             Act::DuplicateLayout => ds.ask_duplicate(),
             Act::DeleteLayout => ds.open_delete_layout(),
