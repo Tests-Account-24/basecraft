@@ -43,7 +43,6 @@ find	Edition > Rechercher et remplacer > Rechercher et remplacer...	grey	BaseCra
 layout	Edition > Rechercher et remplacer > Rechercher et remplacer...	grey	BaseCraft lacks it: no Find/Replace in Find or Layout mode
 find	Edition > Exporter le contenu de la rubrique...	grey	annex B has a field active; BaseCraft lacks Export Field Contents outside Browse mode
 find	Insertion > Date du jour	grey	annex B has a find field active; BaseCraft lacks insertion into find requests
-layout	Insertion > Date du jour	grey	BaseCraft lacks it: no text insertion in Layout mode
 find	Insertion > Heure actuelle	grey	annex B has a find field active; BaseCraft lacks insertion into find requests
 layout	Insertion > Heure actuelle	grey	BaseCraft lacks it: no text insertion in Layout mode
 find	Insertion > Nom de l'utilisateur actuel	grey	annex B has a find field active; BaseCraft lacks insertion into find requests
@@ -86,13 +85,9 @@ layout	Insertion > Rubrique/Contrôle > Jeu de cercles d'option	grey	BaseCraft l
 layout	Insertion > Rubrique/Contrôle > Calendrier déroulant	grey	BaseCraft lacks it: the field tool makes edit boxes only; the control style is changed in the Inspector afterwards
 layout	Insertion > Rubrique/Contrôle > Zone d'édition masquée	grey	BaseCraft lacks it: the field tool makes edit boxes only; the control style is changed in the Inspector afterwards
 layout	Insertion > Image...	grey	no picture insertion in Layout mode
-layout	Insertion > Symbole de la date	grey	no symbol insertion
-layout	Insertion > Symbole de l'heure	grey	no symbol insertion
 layout	Insertion > Symbole du nom	grey	no symbol insertion
-layout	Insertion > Symbole du numéro d'enregistrement	grey	no symbol insertion
 layout	Insertion > Autre symbole...	grey	no symbol insertion
 layout	Insertion > Rubrique de fusion...	grey	no merge field dialog
-layout	Insertion > Variable de fusion	grey	no merge variable insertion
 layout	Insertion > Calcul du modèle...	grey	no layout calculation
 layout	Format > Reproduire la mise en forme	grey	no format painter
 layout	Modèles > Supprimer le modèle...	grey	the test file has one layout

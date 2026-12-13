@@ -1754,27 +1754,51 @@ impl Designer {
         self.set_parent(id, parent);
     }
 
-    /// LAY-09 v1.4 §2.4: *Insertion › Symbole du numéro de page* with
-    /// nothing selected makes a new text object holding the symbol, stored
-    /// as `{{1015}}` (§2.3), which prints the page number (PRN-02 F23):
-    /// v1.5 §2.5 (P01), with the placeholder bit of 7.1 set.
-    // ponytail: FileMaker's placement is not specified; the text tool's
-    // default size at (20, 20).
-    pub fn insert_page_symbol(&mut self) {
+    /// LAY-09 v1.4 §2.4, v1.8 §2.5 (P10): *Insertion › Symbole …* (date,
+    /// time, page, record number) with nothing selected makes a new text
+    /// object holding the symbol, stored as `{{n}}` (§2.3; `{{1015}}`
+    /// prints the page number, PRN-02 F23), 7.1 = 8 (v1.5 P01).
+    pub fn insert_symbol(&mut self, sym: u32) {
+        self.insert_new_text(
+            format!("{{{{{sym}}}}}"),
+            fmstore::layouts::TEXT_PLACEHOLDERS,
+        );
+    }
+
+    /// LAY-09 v1.8 §2.5 (P10–P11): a new text object made with nothing
+    /// selected (Insert menu, plain text pasted) with 7.1 = `flags`; these
+    /// gestures never set bit `02`, so the text stays on one line and runs
+    /// past the box. Line breaks are stored as CR.
+    // ponytail: FileMaker places it at the last click; the text tool's
+    // default size at (20, 20), one 20-point row per line.
+    pub fn insert_new_text(&mut self, text: String, flags: u64) -> u64 {
+        let text = text.replace("\r\n", "\r").replace('\n', "\r");
+        let lines = text.split('\r').count() as f64;
         self.checkpoint();
         self.add(LayoutObject {
             kind: kind::TEXT,
             style_raw: new_style(70),
-            text: Some(format!("{{{{{}}}}}", fmstore::merge::SYM_PAGE)),
-            text_flags: Some(fmstore::layouts::TEXT_PLACEHOLDERS),
+            text: Some(text),
+            text_flags: Some(flags),
             bounds: Bounds {
                 top: 20.0,
                 left: 20.0,
-                bottom: 40.0,
+                bottom: 20.0 + 20.0 * lines,
                 right: 100.0,
             },
             ..Default::default()
-        });
+        })
+    }
+
+    /// LAY-09 v1.8 §2.5 (P11): plain text pasted on the layout, nothing
+    /// selected: a new text object, 7.1 = 0 (8 when it holds a placeholder,
+    /// MF05; merge fields by name stored by reference as typed ones).
+    pub fn paste_plain_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let id = self.insert_new_text(text.to_string(), fmstore::layouts::text_flags_for(text));
+        self.typed.insert(id);
     }
 
     // ---- Arrange -------------------------------------------------------
@@ -6103,5 +6127,49 @@ pub(crate) mod tests {
         assert!(f.duplex && f.columns && f.vertical && f.fixed_margins);
         let p = read_print_setup(&b, l.id).unwrap().unwrap();
         assert_eq!((p.columns, p.column_width), (3, 189.0));
+    }
+
+    /// LAY-09 v1.8 §2.5 (P10–P11): the Insert-menu and paste gestures,
+    /// nothing selected, store 7.1 = 8 for symbols and `<<$$>>`, 0 for
+    /// fixed and pasted plain text, never bit `02`; a one-line paste
+    /// stays on one line.
+    #[test]
+    fn creation_gestures_store_their_text_flags() {
+        use fmstore::merge::{SYM_DATE, SYM_PAGE, SYM_RECORD, SYM_TIME};
+        let Some(mut d) = doc() else { return };
+        let mut ds = designer(&d, "Contact List");
+        for n in [SYM_DATE, SYM_TIME, SYM_PAGE, SYM_RECORD] {
+            ds.insert_symbol(n);
+        }
+        ds.insert_new_text("<<$$>>".into(), fmstore::layouts::TEXT_PLACEHOLDERS);
+        ds.insert_new_text("13/12/2026".into(), 0);
+        let one = "Une ligne de texte collée sur le modèle, assez longue pour dépasser";
+        ds.paste_plain_text(one);
+        ds.paste_plain_text("Ligne un\r\nLigne deux");
+        ds.apply(&mut d);
+        let want = [
+            ("{{1002}}", 8),
+            ("{{1029}}", 8),
+            ("{{1015}}", 8),
+            ("{{1020}}", 8),
+            ("<<$$>>", 8),
+            ("13/12/2026", 0),
+            (one, 0),
+            ("Ligne un\rLigne deux", 0),
+        ];
+        let (_, back) = saved(&d);
+        let l = back.iter().find(|l| l.name == "Contact List").unwrap();
+        for (text, flags) in want {
+            let o = l.objects.iter().find(|o| o.text.as_deref() == Some(text));
+            let o = o.unwrap_or_else(|| panic!("{text:?} not saved"));
+            assert_eq!(o.text_flags, Some(flags), "{text:?}");
+            assert_eq!(o.wraps(), Some(false), "{text:?}");
+        }
+        let two = l
+            .objects
+            .iter()
+            .find(|o| o.text.as_deref() == Some(want[7].0));
+        let b = &two.unwrap().bounds;
+        assert!(b.bottom - b.top >= 40.0);
     }
 }

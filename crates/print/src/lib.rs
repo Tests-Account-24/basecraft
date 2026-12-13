@@ -629,6 +629,8 @@ struct FontFile {
     data: Vec<u8>,
     /// Ascent per point of size.
     ascent: f64,
+    /// Descent per point of size, positive.
+    descent: f64,
 }
 
 /// The pages drawn as `fmstore::pdf` shapes (a group per page in page
@@ -795,13 +797,17 @@ impl Out {
                     .iter()
                     .position(|f| f.name == name)
                     .unwrap_or_else(|| {
-                        let ascent = fmstore::pdf::TrueType::parse(&data)
-                            .map_or(0.8, |t| f64::from(t.ascent) / f64::from(t.units));
+                        let (ascent, descent) =
+                            fmstore::pdf::TrueType::parse(&data).map_or((0.8, 0.2), |t| {
+                                let u = f64::from(t.units);
+                                (f64::from(t.ascent) / u, -f64::from(t.descent) / u)
+                            });
                         self.fonts.push(FontFile {
                             name,
                             family,
                             data,
                             ascent,
+                            descent,
                         });
                         self.fonts.len() - 1
                     })
@@ -855,12 +861,26 @@ impl Out {
         };
         let heights: Vec<f64> = lines.iter().map(|l| l.2 * fp::LEADING).collect();
         let block: f64 = heights.iter().sum();
+        // PRN-02 v1.8 §2.1a (F33–F34): centre and bottom place one line in
+        // a line box of the font's ascent and descent, each rounded up
+        // (19 = 15 + 4 for Arial 16 pt), its baseline at the rounded
+        // ascent; the block's top is where the drawn ascent puts it.
+        // Several lines keep their pitch-high block (PRN-01 PR12–PR14).
+        // ponytail: rounding up fits Arial 16 pt (F33); other fonts and
+        // several lines 🔸.
+        let (lbox, shift) = match lines.as_slice() {
+            [one] => {
+                let (a, d) = self.metrics(one);
+                (a.ceil() + d.ceil(), a.ceil() - a)
+            }
+            _ => (block, 0.0),
+        };
         let mut top = match lk.valign {
             0 => cy,
             // Wrapped text that does not fit starts at the top (P09).
             _ if wrap && block > ch => cy,
-            2 => cy + ch - block,
-            _ => cy + (ch - block) / 2.0,
+            2 => cy + ch - lbox + shift,
+            _ => cy + (ch - lbox) / 2.0 + shift,
         };
         let bottom = cy + ch;
         for (i, ((runs, align, _), lh)) in lines.into_iter().zip(heights).enumerate() {
@@ -877,6 +897,24 @@ impl Out {
             }
             top += lh;
         }
+    }
+
+    /// The ascent and descent (points) of a line of runs: the largest of
+    /// its runs', as the PDF block places its baseline; of its size when
+    /// it has none.
+    fn metrics(&self, (runs, _, size): &(Vec<Run>, Align, f64)) -> (f64, f64) {
+        if runs.is_empty() {
+            return (0.8 * size, 0.2 * size);
+        }
+        runs.iter()
+            .filter_map(|r| {
+                self.fonts
+                    .get(r.font)
+                    .map(|f| (f.ascent * r.size, f.descent * r.size))
+            })
+            .fold((0.0, 0.0), |(a, d), (x, y)| {
+                (f64::max(a, x), f64::max(d, y))
+            })
     }
 
     /// One line broken between words to `width` (`fmstore::pdf::wrap_runs`),
