@@ -247,6 +247,9 @@ enum Dialog {
         /// LAY-13 §2.1: *Insertion › Rubrique/Contrôle*, the item (an
         /// index in [`CONTROLS`]); `rect` is then the field's box.
         control: Option<usize>,
+        /// LAY-09 v1.10 §2.1.1: *Insertion › Rubrique de fusion…*, OK
+        /// inserts a merge field (*Adjoindre le titre* greyed).
+        merge: bool,
     },
     /// Portal Setup: related occurrence, rows, fields to place in the row.
     Portal {
@@ -367,6 +370,11 @@ pub struct Designer {
     /// LAY-13 §2.1: the point (layout coordinates) last clicked on the
     /// empty layout, where the Insert menu centres what it makes.
     place: Option<Pos2>,
+    /// LAY-09 v1.10 §2.1.1 (P17): the text object last edited in place
+    /// and its selection there (start, length in characters, as shown),
+    /// until the next press on the canvas: *Rubrique de fusion…* inserts
+    /// there (the menu click ends the edit before the command runs).
+    caret: Option<(u64, usize, usize)>,
     /// LAY-09 v1.9 (P13): the click-made text being typed, growing across.
     grow: Option<u64>,
     /// Merge fields of the text being edited: as shown (`<<Name>>`) and
@@ -599,6 +607,7 @@ impl Designer {
             tab: Tab::Position,
             text_edit: None,
             place: None,
+            caret: None,
             grow: None,
             text_refs: Vec::new(),
             typed: BTreeSet::new(),
@@ -1167,6 +1176,7 @@ impl Designer {
 
     pub fn set_tool(&mut self, t: Tool) {
         self.end_text_edit();
+        self.caret = None;
         self.tool = t;
         self.tool_locked = false;
     }
@@ -1268,6 +1278,7 @@ impl Designer {
             label: false,
             target: Some(id),
             control: None,
+            merge: false,
         });
     }
 
@@ -1360,6 +1371,7 @@ impl Designer {
     /// `dup`: an Alt- or Ctrl-drag, which drags copies of the selection.
     fn press(&mut self, p: Pos2, shift: bool, dup: bool, in_gutter: bool, ruler: Option<bool>) {
         self.end_text_edit();
+        self.caret = None;
         self.touched = None;
         if let Some(vertical) = ruler {
             let at = if vertical { p.x } else { p.y } as f64;
@@ -1800,6 +1812,7 @@ impl Designer {
                     label: true,
                     target: None,
                     control: None,
+                    merge: false,
                 })
             }
             Tool::Button => self.insert_button(rect),
@@ -2715,6 +2728,8 @@ impl Designer {
                 if !edit.has_focus() && !edit.lost_focus() {
                     edit.request_focus();
                 }
+                let (at, n) = crate::editing::selection(ui.ctx(), edit.id);
+                self.caret = Some((id, at, n));
                 if edit.lost_focus() {
                     self.end_text_edit();
                 }
@@ -3465,8 +3480,13 @@ impl Designer {
         };
         match &mut self.dialog {
             Some(Dialog::Field {
-                to, field, label, ..
+                to,
+                field,
+                label,
+                merge,
+                ..
             }) => {
+                let merge = *merge;
                 use crate::wpf::{self, ROW_INK, at};
                 // VIS-24: « Rubrique », a 249 × 315 px client area.
                 let shut = wpf::dialog(
@@ -3537,7 +3557,7 @@ impl Designer {
                                     }
                                 }
                             });
-                        wpf::check(ui, o, 11.0, 287.0, tr("Create label"), label, true);
+                        wpf::check(ui, o, 11.0, 287.0, tr("Create label"), label, !merge);
                         // ponytail: opening Manage Database from here is not built: greyed.
                         let r = at(o, [218.0, 283.0, 22.0, 22.0]);
                         let s = if crate::i18n::french() {
@@ -4292,6 +4312,12 @@ impl Designer {
                 }
             }
             Dialog::Field {
+                to,
+                field: Some(f),
+                merge: true,
+                ..
+            } => self.insert_merge_field(doc, to, f),
+            Dialog::Field {
                 rect,
                 to,
                 field: Some(f),
@@ -4428,6 +4454,80 @@ impl Designer {
         Some(id)
     }
 
+    /// LAY-09 v1.10 §2.1.1 (P18): *Insertion › Rubrique de fusion…* opens
+    /// the *Rubrique* dialog, *Adjoindre le titre* greyed and unchecked.
+    pub fn open_merge_field(&mut self) {
+        self.end_text_edit();
+        self.dialog = Some(Dialog::Field {
+            rect: Bounds::default(),
+            to: (self.layout.table_occurrence & 0xFFF) as u32,
+            field: None,
+            label: false,
+            target: None,
+            control: None,
+            merge: true,
+        });
+    }
+
+    /// LAY-09 v1.10 §2.1.1 (P15–P17): the merge field of `f` (occurrence
+    /// `to`), stored with its prefix (§2.4: U+0001 U+0001 U+000E for the
+    /// layout's occurrence, U+0002 written with another's name). While a
+    /// text was being edited, at its insertion point (7.1 then follows the
+    /// text: 8); the object widens to its text, a right-aligned one to the
+    /// left. Otherwise a new text object, 7.1 = 8, 23 high and as wide as
+    /// `<<name>>`, at the placement point; the selection is not changed.
+    // ponytail: Helvetica widths at 12 points + 12 (43 and 47 pt for
+    // `<<t>>`, `<<n>>` as in FileMaker); the edit ends after the insertion.
+    pub fn insert_merge_field(&mut self, doc: &Doc, to: u32, f: u32) {
+        let layout_to = (self.layout.table_occurrence & 0xFFF) as u32;
+        let stored = format!(
+            "<<{}>>",
+            fmp12::layouts::merge_ref_text(to, f, to != layout_to)
+        );
+        let shown = doc.db.merge_names(&stored, layout_to);
+        let width = |t: &str| f64::from(print::chart::text_width(t, 12.0, false).round()) + 12.0;
+        let editing = self
+            .caret
+            .take()
+            .filter(|c| self.object(c.0).is_some_and(|o| o.kind == kind::TEXT));
+        let Some((id, at, n)) = editing else {
+            let id = self.insert_new_text(stored, fmstore::layouts::TEXT_PLACEHOLDERS);
+            let b = self.centred(width(&shown), 23.0);
+            if let Some(o) = self.object_mut(id) {
+                o.bounds = b;
+            }
+            return;
+        };
+        if self.text_edit.as_ref().map(|t| t.0) != Some(id) {
+            self.end_text_edit();
+            self.start_text_edit(doc, id);
+        }
+        if let Some((_, buf)) = &mut self.text_edit {
+            let byte = |c: usize| buf.char_indices().nth(c).map_or(buf.len(), |x| x.0);
+            let (a, b) = (byte(at), byte(at + n));
+            buf.replace_range(a..b, &shown);
+        }
+        self.text_refs.push((shown, stored));
+        let full = self
+            .text_edit
+            .as_ref()
+            .map(|t| t.1.clone())
+            .unwrap_or_default();
+        self.end_text_edit();
+        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        if let Some(o) = self.object_mut(id) {
+            let w = width(&full);
+            let right = look::resolve(theme, &ObjectStyle::parse(&o.style_raw)).align == 2;
+            if w > o.bounds.right - o.bounds.left {
+                if right {
+                    o.bounds.left = o.bounds.right - w;
+                } else {
+                    o.bounds.right = o.bounds.left + w;
+                }
+            }
+        }
+    }
+
     /// A box of `w` × `h` points centred on the point last clicked on the
     /// empty layout (LAY-13 §2.1). ponytail: 🔸 with no click yet, its
     /// top-left corner at (20, 20), where `insert_new_text` puts text.
@@ -4456,6 +4556,7 @@ impl Designer {
             label: true,
             target: None,
             control: Some(i),
+            merge: false,
         });
     }
 
@@ -6632,5 +6733,107 @@ pub(crate) mod tests {
             assert!(md5s.contains(&s.hash().to_vec()), "1F/01/08/<md5>");
         }
         assert!(pics[&pb].streams[b"JPEG"].len() > 1000);
+    }
+
+    /// LAY-09 v1.10 §2.1.1 (P15–P17): *Insertion › Rubrique de fusion…*.
+    /// P15 nothing selected: a new text object holding the merge field,
+    /// stored `<<` U+0001 U+0001 U+000E + the reference `>>`, 23 high,
+    /// as wide as `<<name>>`, at the point clicked, 7.1 = 8. P16 a text
+    /// object selected with the pointer: also a new object, the selected
+    /// one unchanged. P17 a text being edited (`gN`, insertion point
+    /// after `g`): `g<<…>>N`, 7.1 = 8, wider. Saved and read back.
+    #[test]
+    fn insert_merge_field_vectors() {
+        let Some(mut d) = doc() else { return };
+        let mut ds = designer(&d, "Contact List");
+        let to = (ds.layout.table_occurrence & 0xFFF) as u32;
+        let (fid, name) =
+            d.db.table_of(to)
+                .unwrap()
+                .fields
+                .iter()
+                .find(|f| f.name.len() > 3)
+                .map(|f| (f.id, f.name.clone()))
+                .unwrap();
+        let stored = format!("<<{}>>", fmp12::layouts::merge_ref_text(to, fid, false));
+        assert!(stored.starts_with("<<\u{1}\u{1}\u{e}"), "{stored:?}");
+        let new_texts = |ds: &Designer| {
+            ds.layout
+                .objects
+                .iter()
+                .filter(|o| o.text.as_deref() == Some(stored.as_str()))
+                .count()
+        };
+        // P15.
+        ds.press(egui::pos2(300.0, 900.0), false, false, false, None);
+        ds.release();
+        ds.open_merge_field();
+        dialog_ok(&mut ds, &d, fid);
+        assert_eq!(new_texts(&ds), 1, "P15");
+        let o = ds
+            .layout
+            .objects
+            .iter()
+            .find(|o| o.text.as_deref() == Some(stored.as_str()))
+            .unwrap()
+            .clone();
+        let w =
+            f64::from(print::chart::text_width(&format!("<<{name}>>"), 12.0, false).round()) + 12.0;
+        let b = &o.bounds;
+        assert_eq!((b.right - b.left, b.bottom - b.top), (w, 23.0));
+        assert_eq!(
+            ((b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0),
+            (300.0, 900.0)
+        );
+        // P16: a text object selected with the pointer.
+        let gt = ds.insert_new_text("gT".into(), 0);
+        let c = ds.object(gt).unwrap().bounds.clone();
+        ds.press(
+            egui::pos2(c.left as f32 + 5.0, c.top as f32 + 5.0),
+            false,
+            false,
+            false,
+            None,
+        );
+        ds.release();
+        assert_eq!(ds.sel, BTreeSet::from([gt]));
+        ds.open_merge_field();
+        dialog_ok(&mut ds, &d, fid);
+        assert_eq!(new_texts(&ds), 2, "P16");
+        assert_eq!(ds.object(gt).unwrap().text.as_deref(), Some("gT"));
+        // P17: `gN` edited, the insertion point after `g`; the menu click
+        // ends the edit before the command.
+        let gn = ds.insert_new_text("gN".into(), 0);
+        let before = ds.object(gn).unwrap().bounds.clone();
+        ds.start_text_edit(&d, gn);
+        ds.caret = Some((gn, 1, 0));
+        ds.end_text_edit();
+        ds.open_merge_field();
+        dialog_ok(&mut ds, &d, fid);
+        let want = format!("g{stored}N");
+        assert_eq!(
+            ds.object(gn).unwrap().text.as_deref(),
+            Some(want.as_str()),
+            "P17"
+        );
+        let after = ds.object(gn).unwrap().bounds.clone();
+        assert!(
+            after.right - after.left > before.right - before.left,
+            "P17 wider"
+        );
+        assert!(after.right == before.right || after.left == before.left);
+        ds.apply(&mut d);
+        let (_, back) = saved(&d);
+        let l = back.iter().find(|l| l.name == "Contact List").unwrap();
+        let flags = |t: &str| {
+            l.objects
+                .iter()
+                .filter(|o| o.text.as_deref() == Some(t))
+                .map(|o| o.text_flags)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(flags(&stored), vec![Some(8), Some(8)], "P15, P16");
+        assert_eq!(flags(&want), vec![Some(8)], "P17");
+        assert_eq!(flags("gT"), vec![Some(0)], "P16");
     }
 }

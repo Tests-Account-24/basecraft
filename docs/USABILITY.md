@@ -96,7 +96,7 @@ Bugs the journey found, fixed with it:
 | Arrange: group, align, distribute, resize, order, lock, rotate | 🟡 | Arrange menu | no Add to Group, Remove from Group |
 | Conditional formatting | ✅ | Format › Conditional Formatting… | |
 | Object script triggers | ✅ | Format › Set Script Triggers… (and the field context menu), Inspector › Data › Script Triggers | both edit the same triggers: per event a script, parameter and modes; one object selected |
-| Merge fields, symbols, layout calculations | 🟡 | Insert menu; typing `<<Field>>` | date, time, page and record number symbols and Merge Variable work; merge fields typed by name work; Merge Field…, User Name Symbol, Other Symbol… and Layout Calculation… are greyed |
+| Merge fields, symbols, layout calculations | 🟡 | Insert menu; typing `<<Field>>` | date, time, page and record number symbols, Merge Field… and Merge Variable work; merge fields typed by name work; User Name Symbol, Other Symbol… and Layout Calculation… are greyed |
 | Guides, Objects pane, format painter, object style copy | 🟡 | View › Objects; Edit, Format menus | Objects pane (Fields, Objects, Add-ons tabs) works; guides, dynamic guides, Format Painter, Copy / Paste Object Style are greyed |
 | Undo and redo in Layout mode | ✅ | Edit › Undo / Redo | |
 | Page margins and page breaks in Layout mode | ❌ | View › Page Margins, Page Breaks (greyed) | |
@@ -174,8 +174,8 @@ Bugs the journey found, fixed with it:
 2. **No Print Setup**: pages are US Letter, portrait.
 3. ~~No whole-record copy~~: done (Edit › Copy with no field active).
 4. **No Find Again / Replace & Find Again** after Find/Replace.
-5. **Merge Field… is greyed** in Layout mode (Format › Set Script Triggers…, Insert ›
-   Field/Control and Insert › Picture… are done).
+5. ~~Merge Field…, Insert › Picture… and Insert › Field/Control greyed in Layout mode~~:
+   done, with Format › Set Script Triggers….
 6. **Partial Manage dialogs**: External Data Sources (add only), Containers (no Transfer
    Data), Custom Menus (no menu sets tab, no item editor), no Manage Themes.
 

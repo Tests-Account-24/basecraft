@@ -158,6 +158,8 @@ enum Act {
     InsertControl(usize),
     /// LAY-13 §2.2: Insert › Picture… in Layout mode.
     LayoutPicture,
+    /// LAY-09 v1.10 §2.1.1: Insert › Merge Field… in Layout mode.
+    MergeField,
     /// LAY-09 v1.8 (P10): Insert › Current Date in Layout mode, nothing
     /// selected: the date as fixed text.
     LayoutDate,
@@ -1271,7 +1273,13 @@ impl App {
                 ),
                 grey("Autre symbole…", "Other Symbol…", ""),
                 Sep,
-                grey("Rubrique de fusion…", "Merge Field…", "Ctrl+M"),
+                it(
+                    "Rubrique de fusion…",
+                    "Merge Field…",
+                    "Ctrl+M",
+                    true,
+                    Act::MergeField,
+                ),
                 it(
                     "Variable de fusion",
                     "Merge Variable",
@@ -2279,6 +2287,7 @@ impl App {
             Act::Part => ds.open_part_setup(),
             Act::Symbol(n) => ds.insert_symbol(*n),
             Act::InsertControl(i) => ds.open_insert_control(*i),
+            Act::MergeField => ds.open_merge_field(),
             Act::LayoutPicture => {
                 if let Some((name, data)) = crate::container::pick_layout_picture() {
                     ds.insert_picture(d, &name, data);
