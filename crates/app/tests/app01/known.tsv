@@ -14,6 +14,9 @@ browse	Affichage > Barre de texte	grey	no formatting bar yet
 layout	Affichage > Barre de texte	grey	no formatting bar yet
 browse	Affichage > Règle	grey	BaseCraft lacks it: no ruler in Browse or Find mode
 find	Affichage > Règle	grey	BaseCraft lacks it: no ruler in Browse or Find mode
+*	Format > Police	missing	BaseCraft lacks it: no font menu, no text formatting from the menu
+find	Format > Alignement > A gauche	unchecked	check marks of the active text in the annex; no text formatting from the menu
+layout	Format > Alignement > En haut	unchecked	check marks of the active text in the annex; no text formatting from the menu
 browse	Format > Interligne > Autre...	unchecked	check marks of the active text in the annex; no text formatting from the menu
 layout	Format > Interligne > Autre...	unchecked	check marks of the active text in the annex; no text formatting from the menu
 preview	Format > Interligne > Autre...	unchecked	check marks of the active text in the annex; no text formatting from the menu
@@ -22,6 +25,7 @@ preview	Enregistrements > Rafraîchir fenêtre	grey	BaseCraft lacks it: no hoste
 browse	Enregistrements > Recherches enregistrées > Enregistrer la recherche active...	grey	greyed until a find was done
 browse	Enregistrements > Recherches enregistrées > Effacer toutes les recherches récentes	grey	greyed while the file has no recent finds (the test file has none)
 preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherches récentes	grey	greyed while the file has no recent finds (the test file has none)
+*	Outils > Commandes de débogage > Désactiver les déclencheurs de script	grey	BaseCraft lacks it: script triggers cannot be turned off from the debugger
 *	Outils > Rapport sur la structure des bases de données...	grey	no Database Design Report
 *	Fenêtre > Masquer la fenêtre	grey	no hidden windows from the menu
 *	Fenêtre > Premier plan	grey	no Bring All to Front
@@ -37,8 +41,7 @@ find	Fichier > Imprimer...	grey	BaseCraft lacks it: no printing from Find or Lay
 layout	Fichier > Imprimer...	grey	BaseCraft lacks it: no printing from Find or Layout mode
 find	Edition > Coller	grey	annex B has a find field active; the test file has none (enabled when a field is being edited)
 find	Edition > Tout sélectionner	grey	annex B has a find field active; the test file has none (enabled when a field is being edited)
-find	Edition > Rechercher et remplacer > Rechercher et remplacer...	grey	BaseCraft lacks it: no Find/Replace in Find or Layout mode
-layout	Edition > Rechercher et remplacer > Rechercher et remplacer...	grey	BaseCraft lacks it: no Find/Replace in Find or Layout mode
+find	Edition > Rechercher et remplacer > Rechercher et remplacer...	grey	BaseCraft lacks it: no Find/Replace in Find mode (APP-12 leaves Find mode to FND-01)
 find	Edition > Exporter le contenu de la rubrique...	grey	annex B has a field active; BaseCraft lacks Export Field Contents outside Browse mode
 find	Insertion > Date du jour	grey	annex B has a find field active; BaseCraft lacks insertion into find requests
 find	Insertion > Heure actuelle	grey	annex B has a find field active; BaseCraft lacks insertion into find requests
@@ -63,8 +66,7 @@ layout	Fichier > Enregistrer /Envoyer en > Excel...	grey	BaseCraft lacks it: no 
 layout	Fichier > Enregistrer /Envoyer en > PDF...	grey	BaseCraft lacks it: no Save Records As from Layout mode
 layout	Edition > Copier le style de l'objet	grey	no object style copy
 layout	Edition > Orthographe > Vérifier le modèle...	grey	BaseCraft lacks it: no spelling check of layout text
-layout	Affichage > Mode Recherche	grey	BaseCraft lacks it: Layout mode cannot go straight to Find or Preview mode
-layout	Affichage > Mode Prévisualisation	grey	BaseCraft lacks it: Layout mode cannot go straight to Find or Preview mode
+layout	Affichage > Afficher	missing	BaseCraft lacks it: no View › Show options (buttons, sample data, text and field boundaries…) in Layout mode
 layout	Affichage > Sauts de page	grey	no page break display
 layout	Affichage > Guides > Afficher les guides	grey	no guides yet
 layout	Affichage > Guides > Afficher les guides	unchecked	no guides yet

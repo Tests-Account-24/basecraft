@@ -1985,6 +1985,11 @@ impl App {
         if !self.commit() || !self.mode_exit() {
             return;
         }
+        self.start_find();
+    }
+
+    /// Find mode: one empty request, its first field entered.
+    fn start_find(&mut self) {
         self.mode = Some(Mode::Find);
         self.find_focus = true;
         self.request.clear();
@@ -2092,6 +2097,17 @@ impl App {
             design::Then::Exit => {
                 self.edits.layout = self.designer.take().map(|ds| ds.into_history());
                 self.mode = Some(Mode::Browse);
+            }
+            // APP-01 §2.3: the same layout and record; Preview at page 1.
+            design::Then::Find | design::Then::Preview => {
+                self.edits.layout = self.designer.take().map(|ds| ds.into_history());
+                if then == design::Then::Find {
+                    self.start_find();
+                } else {
+                    self.mode = Some(Mode::Preview);
+                    self.page = 0;
+                    self.fire(event::MODE_ENTER);
+                }
             }
             design::Then::Switch(i) => {
                 self.layout = i;
@@ -3830,6 +3846,21 @@ fn draw_field(
                 ui.ctx().data_mut(|d| d.remove::<u64>(objects::focus_id()));
                 ui.memory_mut(|m| m.request_focus(edit_id));
             }
+            // APP-12 §2.3: a Find/Replace match, selected in the field.
+            type Sel = (u64, usize, usize, usize);
+            if let Some((_, _, a, b)) = ui
+                .ctx()
+                .data(|d| d.get_temp::<Sel>(objects::select_id()))
+                .filter(|s| s.0 == o.id && s.1 == rec && rep == 1)
+            {
+                ui.ctx().data_mut(|d| d.remove::<Sel>(objects::select_id()));
+                use egui::text::{CCursor, CCursorRange};
+                let mut st = egui::TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
+                let range = CCursorRange::two(CCursor::new(a), CCursor::new(b));
+                st.cursor.set_char_range(Some(range));
+                st.store(ui.ctx(), edit_id);
+                ui.memory_mut(|m| m.request_focus(edit_id));
+            }
             // Pop-up menus and drop-down lists offer their value list.
             // So do checkbox sets and radio button sets.
             let choices = match (o.display, o.value_list) {
@@ -4914,6 +4945,16 @@ impl App {
         self.record_keys(ctx);
         if self.mode() != Mode::Layout {
             self.mode_keys(ctx);
+        } else if self.active.is_none() && ctx.input(|i| !i.modifiers.alt && !i.modifiers.shift) {
+            // APP-01 §2.3: the other modes straight from Layout mode (Ctrl
+            // alone: Ctrl+Alt+F is Arrange › Bring to Front).
+            if key(M::COMMAND, Key::B) {
+                self.leave_layout(design::Then::Exit);
+            } else if key(M::COMMAND, Key::F) {
+                self.leave_layout(design::Then::Find);
+            } else if key(M::COMMAND, Key::U) {
+                self.leave_layout(design::Then::Preview);
+            }
         }
     }
 

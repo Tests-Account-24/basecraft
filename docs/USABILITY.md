@@ -101,7 +101,7 @@ Bugs the journey found, fixed with it:
 | Undo and redo in Layout mode | ✅ | Edit › Undo / Redo | |
 | Page margins and page breaks in Layout mode | ❌ | View › Page Margins, Page Breaks (greyed) | |
 | Several Inspectors, Accessibility Inspector | ❌ | View › Inspectors (greyed) | one Inspector only |
-| Go to another mode from Layout mode | 🟡 | View menu | only Browse mode; Find and Preview are greyed until Browse |
+| Go to another mode from Layout mode | ✅ | View menu; Ctrl+B, Ctrl+F, Ctrl+U | Browse, Find and Preview, after the save question (APP-01 §2.3) |
 
 ### Records
 
@@ -112,12 +112,12 @@ Bugs the journey found, fixed with it:
 | Related records in a portal (creation row, delete a row) | ✅ | portal rows; Records › Delete (Ctrl+E) | |
 | Pick from a value list (pop-up, drop-down, checkboxes…) | ✅ | the field's control | |
 | Form, list and table views | ✅ | View › View as …; status toolbar | |
-| Replace Field Contents, Find/Replace | ✅ | Records › Replace Field Contents…; Edit › Find/Replace (Browse) | not in Find or Layout mode |
+| Replace Field Contents, Find/Replace | ✅ | Records › Replace Field Contents…; Edit › Find/Replace (Browse, Layout) | texts and options kept for the session; Layout mode finds text objects, replaces nothing; not in Find mode |
 | Import records (file, folder, XML, ODBC) | ✅ | File › Import Records (Browse) | |
 | Export records | ✅ | File › Export Records… (Browse) | |
 | Insert date, time, user name | 🟡 | Insert menu | Browse mode: all three; Layout mode: Current Date only; not into find requests |
 | Copy a whole record | ✅ | Edit › Copy with no field active; record context menu › Copy Record | the field objects' values, tab-separated, top to bottom (SCR-12 §2.8) |
-| Find Again, Replace & Find Again, Find Selected | ❌ | Edit › Find/Replace (greyed) | only the Find/Replace dialog |
+| Find Again, Replace & Find Again, Find Selected | ✅ | Edit › Find/Replace; Ctrl+G, Ctrl+Alt+G, Ctrl+Alt+H | from the selection, tab order then next records, wrapping; calculations searched, replacing in them refused with FileMaker's alert; a match in a calculation is not selected (APP-12) |
 | Spelling | 🟡 | Edit › Spelling | Check Selection / Record / All and Correct Word… (Ctrl+Shift+Y, the word at the insertion point) work in Browse mode; no Check Layout… |
 
 ### Find and sort
@@ -173,7 +173,7 @@ Bugs the journey found, fixed with it:
    the Inspector only.
 2. **No Print Setup**: pages are US Letter, portrait.
 3. ~~No whole-record copy~~: done (Edit › Copy with no field active).
-4. **No Find Again / Replace & Find Again** after Find/Replace.
+4. ~~No Find Again / Replace & Find Again~~: done (APP-12).
 5. ~~Merge Field…, Insert › Picture… and Insert › Field/Control greyed in Layout mode~~:
    done, with Format › Set Script Triggers….
 6. **Partial Manage dialogs**: External Data Sources (add only), Containers (no Transfer

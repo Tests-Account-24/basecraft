@@ -126,7 +126,8 @@
   Index...   [Ctrl+I] (gris)
   Du dernier enregistrement consulté   [Ctrl+Maj+*] (gris)
 == Format
-  ----
+  Police
+      <liste dynamique : la police en cours, cochée, un séparateur, puis les polices installées>
   Taille
       6 (gris)
       8 (gris)
@@ -167,7 +168,15 @@
       ----
       Exposant (gris)
       Indice (gris)
-  ----
+  Alignement
+      A gauche   [Ctrl+Maj+L] (gris)
+      Centré   [Ctrl+*] (gris)
+      A droite   [Ctrl+Maj+ù] (gris)
+      Justifié   [Ctrl+Maj+$] (gris)
+      ----
+      En haut (gris)
+      Centré (gris)
+      En bas (gris)
   Interligne
       Simple (gris)
       Double (gris)
@@ -349,7 +358,22 @@
   <liste dynamique>
 == Outils
   Script Debugger
-  ----
+  Commandes de débogage
+      Pas à pas principal   [F5] (gris)
+      Commencer la procédure   [F6] (gris)
+      Terminer la procédure   [F7] (gris)
+      ----
+      Continuer   [Alt+F8] (gris)
+      Interrompre script   [Ctrl+F8] (gris)
+      ----
+      Définir l'action suivante   [Ctrl+Maj+F5] (gris)
+      Définir le point d'arrêt   [Ctrl+F9] (gris)
+      Supprimer les points d'arrêt   [Ctrl+Maj+F9] (gris)
+      ----
+      Modifier le script...   [Ctrl+F10] (gris)
+      Désactiver les déclencheurs de script
+      ----
+      Suspendre en cas d'erreur
   Visualiseur de données
   ----
   Menus personnalisés
