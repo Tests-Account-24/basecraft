@@ -230,6 +230,9 @@ enum Act {
     Workspace,
     RunScript(u32),
     Debugger,
+    /// Tools › Debugging Controls: go on from a breakpoint (`None`: halt).
+    DebugGo(Option<script::Stepping>),
+    PauseOnError,
     DataViewer,
     SaveXml,
     DeveloperUtilities,
@@ -990,13 +993,7 @@ impl App {
                 Mode::Browse,
                 doc,
             ),
-            (
-                "Mode Recherche",
-                "Find Mode",
-                "Ctrl+F",
-                Mode::Find,
-                doc && !layout,
-            ),
+            ("Mode Recherche", "Find Mode", "Ctrl+F", Mode::Find, doc),
             (
                 "Mode Modèle",
                 "Layout Mode",
@@ -1009,7 +1006,7 @@ impl App {
                 "Preview Mode",
                 "Ctrl+U",
                 Mode::Preview,
-                doc && !layout,
+                doc,
             ),
         ];
         let mut v: Vec<Node> = modes
@@ -1131,7 +1128,8 @@ impl App {
                     ],
                 ),
                 grey("Guides dynamiques", "Dynamic Guides", "Ctrl+Alt+B"),
-                Sep,
+                // APP-01 v1.2: FileMaker's View › Show submenu sits between
+                // these (no such options in BaseCraft).
                 Sep,
                 Sep,
             ]);
@@ -1337,12 +1335,27 @@ impl App {
 
     fn format_menu(&self) -> Vec<Node> {
         let (size, style) = (size_items(), style_items());
+        // APP-01 v1.2: FileMaker's Font submenu comes first (BaseCraft has
+        // no text formatting from the menus, so none); Alignment follows
+        // Style, greyed as with no field entered.
+        let align = |fr: &str, en: &str, k: &str| grey(fr, en, k);
         let mut v = vec![
-            // FileMaker's font list comes first (not read in APP-01).
-            Sep,
             sub("Taille", "Size", size),
             sub("Style", "Style", style),
-            Sep,
+            sub(
+                "Alignement",
+                "Alignment",
+                vec![
+                    align("A gauche", "Align Left", "Ctrl+Shift+L"),
+                    align("Centré", "Center", "Ctrl+*"),
+                    align("A droite", "Align Right", "Ctrl+Shift+ù"),
+                    align("Justifié", "Full Justify", "Ctrl+Shift+$"),
+                    Sep,
+                    align("En haut", "Top", ""),
+                    align("Centré", "Center", ""),
+                    align("En bas", "Bottom", ""),
+                ],
+            ),
             sub(
                 "Interligne",
                 "Line Spacing",
@@ -2096,6 +2109,71 @@ impl App {
         ]
     }
 
+    /// Tools › Debugging Controls (APP-01 v1.2): the debugger's commands
+    /// while a script is stopped in it.
+    fn debug_commands(&self) -> Node {
+        use script::Stepping;
+        let on = self.at_break();
+        let go = |fr: &str, en: &str, k: &str, how| it(fr, en, k, on, Act::DebugGo(how));
+        sub(
+            "Commandes de débogage",
+            "Debugging Controls",
+            vec![
+                go(
+                    "Pas à pas principal",
+                    "Step Over",
+                    "F5",
+                    Some(Stepping::Over),
+                ),
+                go(
+                    "Commencer la procédure",
+                    "Step Into",
+                    "F6",
+                    Some(Stepping::Into),
+                ),
+                go(
+                    "Terminer la procédure",
+                    "Step Out",
+                    "F7",
+                    Some(Stepping::Out),
+                ),
+                Sep,
+                go("Continuer", "Continue", "Alt+F8", Some(Stepping::Run)),
+                go("Interrompre script", "Halt Script", "Ctrl+F8", None),
+                Sep,
+                grey(
+                    "Définir l'action suivante",
+                    "Set Next Step",
+                    "Ctrl+Shift+F5",
+                ),
+                grey("Définir le point d'arrêt", "Set Breakpoint", "Ctrl+F9"),
+                grey(
+                    "Supprimer les points d'arrêt",
+                    "Remove Breakpoints",
+                    "Ctrl+Shift+F9",
+                ),
+                Sep,
+                grey("Modifier le script…", "Edit Script…", "Ctrl+F10"),
+                grey(
+                    "Désactiver les déclencheurs de script",
+                    "Disable Script Triggers",
+                    "",
+                ),
+                Sep,
+                checked(
+                    it(
+                        "Suspendre en cas d'erreur",
+                        "Pause on Error",
+                        "",
+                        true,
+                        Act::PauseOnError,
+                    ),
+                    self.debugger.pause_on_error,
+                ),
+            ],
+        )
+    }
+
     fn tools_menu(&self) -> Vec<Node> {
         let doc = self.doc.is_some();
         let full = self.doc.as_ref().is_some_and(|d| d.db.full_access());
@@ -2111,7 +2189,7 @@ impl App {
                 ),
                 self.debugger.open,
             ),
-            Sep,
+            self.debug_commands(),
             it(
                 "Visualiseur de données",
                 "Data Viewer",
@@ -2421,6 +2499,9 @@ impl App {
             Act::ChangePassword => self.open_change_password(),
             Act::Mode(m) => match m {
                 Mode::Browse => self.browse_mode(),
+                // APP-01 §2.3: from Layout mode, after the save question.
+                Mode::Find if mode == Mode::Layout => self.leave_layout(Then::Find),
+                Mode::Preview if mode == Mode::Layout => self.leave_layout(Then::Preview),
                 Mode::Find if mode != Mode::Find => self.enter_find(),
                 Mode::Layout => self.enter_layout(),
                 Mode::Preview if mode != Mode::Preview => self.toggle_preview(),
@@ -2501,6 +2582,14 @@ impl App {
             Act::Debugger => {
                 self.debugger.open = !self.debugger.open;
                 focus_tool_window(ctx, debugger::KEY);
+            }
+            Act::DebugGo(how) => self.debug_go(how, ctx.input(|i| i.time)),
+            Act::PauseOnError => {
+                let on = !self.debugger.pause_on_error;
+                self.debugger.pause_on_error = on;
+                if let Some(a) = self.active.as_mut() {
+                    a.run.pause_on_error = on;
+                }
             }
             Act::DataViewer => {
                 self.data_viewer = true;
@@ -2840,11 +2929,13 @@ mod tests {
         parts.join("+")
     }
 
-    /// Paths of a tree, built level by level.
+    /// Paths of a tree, built level by level. A label met again among its
+    /// siblings (Format › Alignment's two « Centré ») gets ` #2`.
     #[derive(Default)]
     struct Paths {
         names: Vec<String>,
         seps: Vec<usize>,
+        seen: Vec<Vec<String>>,
     }
 
     impl Paths {
@@ -2852,14 +2943,22 @@ mod tests {
         fn at(&mut self, depth: usize, label: &str) -> String {
             self.names.truncate(depth);
             self.seps.resize(depth + 1, 0);
+            self.seen.resize(depth + 1, Vec::new());
             let name = if label == "----" {
                 self.seps[depth] += 1;
                 format!("----#{}", self.seps[depth])
             } else {
-                label.to_string()
+                let n = self.seen[depth].iter().filter(|s| *s == label).count();
+                self.seen[depth].push(label.to_string());
+                if n == 0 {
+                    label.to_string()
+                } else {
+                    format!("{label} #{}", n + 1)
+                }
             };
             self.names.push(name);
             self.seps.push(0);
+            self.seen.push(Vec::new());
             self.names.join(" > ")
         }
     }
@@ -2964,7 +3063,12 @@ mod tests {
         let find = |rows: &[Row], p: &str| rows.iter().position(|r| r.path == p);
         for w in want {
             let Some(g) = find(got, &w.path).map(|i| &got[i]) else {
-                out.push(format!("{}\tmissing", w.path));
+                // Missing: the topmost only (a missing submenu's items are
+                // not listed one by one).
+                let parent = w.path.rsplit_once(" > ").map_or("", |p| p.0);
+                if !parent.contains(" > ") || find(got, parent).is_some() {
+                    out.push(format!("{}\tmissing", w.path));
+                }
                 continue;
             };
             if g.keys != w.keys {

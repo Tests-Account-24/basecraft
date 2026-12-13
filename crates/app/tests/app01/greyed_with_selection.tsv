@@ -32,8 +32,6 @@
 *	Edit > Spelling > Check Selection...	BaseCraft lacks it: no spelling check of layout text
 *	Edit > Spelling > Check Layout...	BaseCraft lacks it: no spelling check of layout text
 *	Edit > Spelling > Correct Word...	BaseCraft lacks it: no spelling check of layout text
-*	View > Find Mode	BaseCraft lacks it: Layout mode cannot go straight to Find mode (Browse first)
-*	View > Preview Mode	BaseCraft lacks it: Layout mode cannot go straight to Preview mode (Browse first)
 *	View > Page Margins	BaseCraft lacks it: no page margins display
 *	View > Page Breaks	BaseCraft lacks it: no page breaks display
 *	View > Guides > Show Guides	BaseCraft lacks it: no guides
@@ -146,3 +144,20 @@ portal	Arrange > Rotate	state: FileMaker greys Rotation for a portal, tab contro
 *	Help > Send Feedback	BaseCraft lacks it: no help pages, update check or about box
 *	Help > Check for Updates...	BaseCraft lacks it: no help pages, update check or about box
 *	Help > About BaseCraft...	BaseCraft lacks it: no help pages, update check or about box
+*	Format > Alignment > Align Left	BaseCraft lacks it: no text formatting from the menu
+*	Format > Alignment > Center	BaseCraft lacks it: no text formatting from the menu
+*	Format > Alignment > Align Right	BaseCraft lacks it: no text formatting from the menu
+*	Format > Alignment > Full Justify	BaseCraft lacks it: no text formatting from the menu
+*	Format > Alignment > Top	BaseCraft lacks it: no text formatting from the menu
+*	Format > Alignment > Center #2	BaseCraft lacks it: no text formatting from the menu
+*	Format > Alignment > Bottom	BaseCraft lacks it: no text formatting from the menu
+*	Tools > Debugging Controls > Step Over	state: no script stopped in the debugger
+*	Tools > Debugging Controls > Step Into	state: no script stopped in the debugger
+*	Tools > Debugging Controls > Step Out	state: no script stopped in the debugger
+*	Tools > Debugging Controls > Continue	state: no script stopped in the debugger
+*	Tools > Debugging Controls > Halt Script	state: no script stopped in the debugger
+*	Tools > Debugging Controls > Set Next Step	BaseCraft lacks it: not from the menu
+*	Tools > Debugging Controls > Set Breakpoint	BaseCraft lacks it: not from the menu
+*	Tools > Debugging Controls > Remove Breakpoints	BaseCraft lacks it: not from the menu
+*	Tools > Debugging Controls > Edit Script...	BaseCraft lacks it: not from the menu
+*	Tools > Debugging Controls > Disable Script Triggers	BaseCraft lacks it: script triggers cannot be turned off from the debugger

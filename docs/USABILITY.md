@@ -101,7 +101,7 @@ Bugs the journey found, fixed with it:
 | Undo and redo in Layout mode | ✅ | Edit › Undo / Redo | |
 | Page margins and page breaks in Layout mode | ❌ | View › Page Margins, Page Breaks (greyed) | |
 | Several Inspectors, Accessibility Inspector | ❌ | View › Inspectors (greyed) | one Inspector only |
-| Go to another mode from Layout mode | 🟡 | View menu | only Browse mode; Find and Preview are greyed until Browse |
+| Go to another mode from Layout mode | ✅ | View menu; Ctrl+B, Ctrl+F, Ctrl+U | Browse, Find and Preview, after the save question (APP-01 §2.3) |
 
 ### Records
 

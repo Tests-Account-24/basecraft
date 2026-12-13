@@ -158,6 +158,9 @@ pub enum NewKind {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Then {
     Exit,
+    /// APP-01 §2.3: to Find or Preview mode, the same layout.
+    Find,
+    Preview,
     Switch(usize),
     Op(LayoutOp),
 }

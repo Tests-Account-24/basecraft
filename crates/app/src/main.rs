@@ -1985,6 +1985,11 @@ impl App {
         if !self.commit() || !self.mode_exit() {
             return;
         }
+        self.start_find();
+    }
+
+    /// Find mode: one empty request, its first field entered.
+    fn start_find(&mut self) {
         self.mode = Some(Mode::Find);
         self.find_focus = true;
         self.request.clear();
@@ -2092,6 +2097,17 @@ impl App {
             design::Then::Exit => {
                 self.edits.layout = self.designer.take().map(|ds| ds.into_history());
                 self.mode = Some(Mode::Browse);
+            }
+            // APP-01 §2.3: the same layout and record; Preview at page 1.
+            design::Then::Find | design::Then::Preview => {
+                self.edits.layout = self.designer.take().map(|ds| ds.into_history());
+                if then == design::Then::Find {
+                    self.start_find();
+                } else {
+                    self.mode = Some(Mode::Preview);
+                    self.page = 0;
+                    self.fire(event::MODE_ENTER);
+                }
             }
             design::Then::Switch(i) => {
                 self.layout = i;
@@ -4929,6 +4945,16 @@ impl App {
         self.record_keys(ctx);
         if self.mode() != Mode::Layout {
             self.mode_keys(ctx);
+        } else if self.active.is_none() && ctx.input(|i| !i.modifiers.alt && !i.modifiers.shift) {
+            // APP-01 §2.3: the other modes straight from Layout mode (Ctrl
+            // alone: Ctrl+Alt+F is Arrange › Bring to Front).
+            if key(M::COMMAND, Key::B) {
+                self.leave_layout(design::Then::Exit);
+            } else if key(M::COMMAND, Key::F) {
+                self.leave_layout(design::Then::Find);
+            } else if key(M::COMMAND, Key::U) {
+                self.leave_layout(design::Then::Preview);
+            }
         }
     }
 

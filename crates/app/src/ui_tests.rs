@@ -4781,3 +4781,77 @@ fn pdf_step_source_choices() {
     assert_eq!(pages(&mut app, 2), 1);
     assert_eq!(pages(&mut app, 4), 1);
 }
+
+/// APP-01 v1.2 §2.3 (M09–M11): Find and Preview mode straight from Layout
+/// mode, after the save question: *Annuler* stays with the change, *Non*
+/// drops it, *Enregistrer* saves it. The layout and the record stay.
+#[test]
+fn leave_layout_for_find_or_preview() {
+    let mut app = shop_app();
+    let t = app.table().unwrap();
+    let d = app.doc.as_mut().unwrap();
+    d.db.new_record(t).unwrap();
+    app.current.insert(t, 1);
+    let layout = app.layout;
+    let mut h = harness_for(app);
+    h.run_steps(2);
+    let dup = || fmp12::layouts::LayoutObject {
+        id: 900,
+        kind: fmp12::layouts::kind::TEXT,
+        bounds: fmp12::layouts::Bounds {
+            top: 300.0,
+            left: 10.0,
+            bottom: 320.0,
+            right: 100.0,
+        },
+        text: Some("DUP".into()),
+        ..Default::default()
+    };
+    let saved = |h: &Harness<'_, App>| {
+        let d = h.state().doc.as_ref().unwrap();
+        d.layouts[layout]
+            .objects
+            .iter()
+            .any(|o| o.text.as_deref() == Some("DUP"))
+    };
+    h.state_mut().enter_layout();
+    h.state_mut()
+        .designer
+        .as_mut()
+        .unwrap()
+        .paste_objects(vec![dup()], 0.0);
+    h.run_steps(2);
+    // M10: Cancel keeps Layout mode and the change.
+    menu5(&mut h, "View", "Browse Mode");
+    h.get_by_label(tr("Cancel")).click();
+    h.run_steps(3);
+    assert_eq!(h.state().mode(), Mode::Layout);
+    assert!(h.state().designer.as_ref().unwrap().changed());
+    // M09: Preview Mode (Ctrl+U), No: page 1, the change dropped.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::U);
+    h.run_steps(3);
+    h.get_by_label(tr("No")).click();
+    h.run_steps(3);
+    assert_eq!(h.state().mode(), Mode::Preview);
+    assert_eq!((h.state().page, h.state().layout), (0, layout));
+    assert_eq!(h.state().current[&t], 1);
+    assert!(!saved(&h));
+    // M11: Find Mode from the menu, Save: one request, the change saved.
+    h.state_mut().browse_mode();
+    h.state_mut().enter_layout();
+    h.state_mut()
+        .designer
+        .as_mut()
+        .unwrap()
+        .paste_objects(vec![dup()], 0.0);
+    h.run_steps(2);
+    menu5(&mut h, "View", "Find Mode");
+    h.get_by_label(tr("Save")).click();
+    h.run_steps(3);
+    assert_eq!(h.state().mode(), Mode::Find);
+    assert_eq!((h.state().requests.len(), h.state().layout), (1, layout));
+    assert!(saved(&h));
+    // Back in Browse mode, the record current before Layout mode.
+    h.state_mut().browse_mode();
+    assert_eq!(h.state().current[&t], 1);
+}

@@ -89,7 +89,7 @@ pub fn error_text(code: u32) -> String {
 
 impl App {
     /// Whether a run is stopped in the debugger.
-    fn at_break(&self) -> bool {
+    pub(crate) fn at_break(&self) -> bool {
         matches!(
             self.active.as_ref().map(|a| &a.wait),
             Some(Suspend::Breakpoint)
