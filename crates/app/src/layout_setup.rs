@@ -101,8 +101,8 @@ pub fn t(key: &'static str) -> &'static str {
         "OnObjectValidate" => "SurValidationObjet",
         "OnObjectSave" => "SurEnregistrementObjet",
         "OnObjectExit" => "SurSortieObjet",
-        "OnPanelSwitch" => "SurChangementVolet",
-        "OnObjectAVPlayerChange" => "SurChangementLecteurAVObjet",
+        "OnPanelSwitch" => "SurChangementPanneau",
+        "OnObjectAVPlayerChange" => "SurChangementObjetAVPlayer",
         "Parameter:" => "Paramètre :",
         "Set Script Triggers" => "Définir les déclencheurs de script",
         "If the script returns True, the original event proceeds normally; otherwise the event is canceled." => {
