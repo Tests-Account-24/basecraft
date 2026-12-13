@@ -1462,9 +1462,19 @@ pub fn patch_object(
         m.set_msg(8, &f);
         changed = true;
     }
-    if (new.external, new.popover, new.flags, new.selected)
-        != (old.external, old.popover, old.flags, old.selected)
-    {
+    if (
+        new.external,
+        new.popover,
+        new.flags,
+        new.selected,
+        new.picture,
+    ) != (
+        old.external,
+        old.popover,
+        old.flags,
+        old.selected,
+        old.picture,
+    ) {
         kind_fields(&mut m, new);
         changed = true;
     }
@@ -1566,6 +1576,21 @@ fn kind_fields(m: &mut MsgBuf, o: &LayoutObject) {
         m.set_msg(f, &x);
     };
     match o.kind {
+        // LAY-13 §2.2: a picture, field 10 = [1: its entry in the file's
+        // picture store, 2: 3, 3: 0] (🔸 10.2 and 10.3 as observed).
+        kind::GRAPHIC => {
+            if let Some(p) = o.picture {
+                let mut x = m.msg(10);
+                x.set(1, Field::Varint(p as u64));
+                if x.get(2).is_none() {
+                    x.set(2, Field::Varint(3));
+                }
+                if x.get(3).is_none() {
+                    x.set(3, Field::Varint(0));
+                }
+                m.set_msg(10, &x);
+            }
+        }
         kind::POPOVER_BUTTON => {
             let mut x = m.msg(17);
             if x.0.is_empty() {

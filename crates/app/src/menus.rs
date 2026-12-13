@@ -154,6 +154,12 @@ enum Act {
     Symbol(u32),
     /// LAY-09 v1.8 (P10): Insert › Merge Variable, nothing selected.
     MergeVariable,
+    /// LAY-13 §2.1: Insert › Field/Control › item (`design::CONTROLS`).
+    InsertControl(usize),
+    /// LAY-13 §2.2: Insert › Picture… in Layout mode.
+    LayoutPicture,
+    /// LAY-09 v1.10 §2.1.1: Insert › Merge Field… in Layout mode.
+    MergeField,
     /// LAY-09 v1.8 (P10): Insert › Current Date in Layout mode, nothing
     /// selected: the date as fixed text.
     LayoutDate,
@@ -1217,15 +1223,19 @@ impl App {
                 sub(
                     "Rubrique/Contrôle",
                     "Field/Control",
-                    vec![
-                        tool("Zone d'édition", "Edit Box", Tool::Field),
-                        grey("Liste déroulante", "Drop-down List", ""),
-                        grey("Menu local", "Pop-up Menu", ""),
-                        grey("Jeu de cases à cocher", "Checkbox Set", ""),
-                        grey("Jeu de cercles d'option", "Radio Button Set", ""),
-                        grey("Calendrier déroulant", "Drop-down Calendar", ""),
-                        grey("Zone d'édition masquée", "Concealed Edit Box", ""),
-                    ],
+                    [
+                        ("Zone d'édition", "Edit Box"),
+                        ("Liste déroulante", "Drop-down List"),
+                        ("Menu local", "Pop-up Menu"),
+                        ("Jeu de cases à cocher", "Checkbox Set"),
+                        ("Jeu de cercles d'option", "Radio Button Set"),
+                        ("Calendrier déroulant", "Drop-down Calendar"),
+                        ("Zone d'édition masquée", "Concealed Edit Box"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (fr, en))| it(fr, en, "", true, Act::InsertControl(i)))
+                    .collect(),
                 ),
                 tool("Table externe…", "Portal…", Tool::Portal),
                 tool("Panneau à onglets…", "Tab Control…", Tool::TabControl),
@@ -1236,7 +1246,7 @@ impl App {
                 tool("Bouton popover", "Popover Button", Tool::PopoverButton),
                 tool("Barre de boutons", "Button Bar", Tool::ButtonBar),
                 Sep,
-                grey("Image…", "Picture…", ""),
+                it("Image…", "Picture…", "", true, Act::LayoutPicture),
                 Sep,
                 it(
                     "Date du jour",
@@ -1263,7 +1273,13 @@ impl App {
                 ),
                 grey("Autre symbole…", "Other Symbol…", ""),
                 Sep,
-                grey("Rubrique de fusion…", "Merge Field…", "Ctrl+M"),
+                it(
+                    "Rubrique de fusion…",
+                    "Merge Field…",
+                    "Ctrl+M",
+                    true,
+                    Act::MergeField,
+                ),
                 it(
                     "Variable de fusion",
                     "Merge Variable",
@@ -2270,6 +2286,13 @@ impl App {
             Act::Tool(t) => ds.set_tool(*t),
             Act::Part => ds.open_part_setup(),
             Act::Symbol(n) => ds.insert_symbol(*n),
+            Act::InsertControl(i) => ds.open_insert_control(*i),
+            Act::MergeField => ds.open_merge_field(),
+            Act::LayoutPicture => {
+                if let Some((name, data)) = crate::container::pick_layout_picture() {
+                    ds.insert_picture(d, &name, data);
+                }
+            }
             Act::MergeVariable => {
                 ds.insert_new_text("<<$$>>".into(), fmstore::layouts::TEXT_PLACEHOLDERS);
             }

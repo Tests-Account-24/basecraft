@@ -81,13 +81,13 @@ Bugs the journey found, fixed with it:
 | Capability | Status | Where in the UI | Gap |
 |------------|:------:|-----------------|-----|
 | Layout mode, place fields | ✅ | View › Layout Mode; Field tool › Specify Field | |
-| Text, lines, rectangles, ovals | 🟡 | tool palette; Insert › Graphic Object | no rounded rectangle, no Insert › Picture… in Layout mode |
+| Text, lines, rectangles, ovals | 🟡 | tool palette; Insert › Graphic Object | no rounded rectangle; Insert › Picture… takes PNG, JPEG and GIF, embedded only |
 | Portals | ✅ | Portal tool › Portal Setup; Format › Portal Setup… | |
 | Tab controls | ✅ | Tab control tool › Tab Control Setup | |
 | Slide controls, popovers, button bars | ✅ | their tools and setup dialogs | Popover Button Setup, Show Popover and Button Bar Setup are greyed in the Format menu |
 | Buttons that perform a script with a parameter | ✅ | Button tool › Button Setup › Perform Script › Specify Script | |
 | Web viewers, charts | ✅ | their tools and setup dialogs | |
-| Field control styles (pop-up, drop-down, checkboxes, radio buttons, calendar) | ✅ | Inspector › Data › Control style | Insert › Field/Control › … items are greyed: the field tool makes edit boxes, the style is changed afterwards |
+| Field control styles (pop-up, drop-down, checkboxes, radio buttons, calendar) | ✅ | Insert › Field/Control › …; Inspector › Data › Control style | |
 | Manage layouts: new, duplicate, delete, reorder, folders | ✅ | File › Manage › Layouts…; Layouts › New Layout/Report… | |
 | Layout setup (views, layout script triggers) | ✅ | Layouts › Layout Setup… | |
 | Parts | ✅ | Layouts › Part Setup…; Insert › Part… | |
@@ -96,7 +96,7 @@ Bugs the journey found, fixed with it:
 | Arrange: group, align, distribute, resize, order, lock, rotate | 🟡 | Arrange menu | no Add to Group, Remove from Group |
 | Conditional formatting | ✅ | Format › Conditional Formatting… | |
 | Object script triggers | ✅ | Format › Set Script Triggers… (and the field context menu), Inspector › Data › Script Triggers | both edit the same triggers: per event a script, parameter and modes; one object selected |
-| Merge fields, symbols, layout calculations | 🟡 | Insert menu; typing `<<Field>>` | date, time, page and record number symbols and Merge Variable work; merge fields typed by name work; Merge Field…, User Name Symbol, Other Symbol… and Layout Calculation… are greyed |
+| Merge fields, symbols, layout calculations | 🟡 | Insert menu; typing `<<Field>>` | date, time, page and record number symbols, Merge Field… and Merge Variable work; merge fields typed by name work; User Name Symbol, Other Symbol… and Layout Calculation… are greyed |
 | Guides, Objects pane, format painter, object style copy | 🟡 | View › Objects; Edit, Format menus | Objects pane (Fields, Objects, Add-ons tabs) works; guides, dynamic guides, Format Painter, Copy / Paste Object Style are greyed |
 | Undo and redo in Layout mode | ✅ | Edit › Undo / Redo | |
 | Page margins and page breaks in Layout mode | ❌ | View › Page Margins, Page Breaks (greyed) | |
@@ -174,8 +174,8 @@ Bugs the journey found, fixed with it:
 2. **No Print Setup**: pages are US Letter, portrait.
 3. ~~No whole-record copy~~: done (Edit › Copy with no field active).
 4. **No Find Again / Replace & Find Again** after Find/Replace.
-5. **Merge Field…, Insert › Picture… and Insert › Field/Control styles are greyed** in Layout
-   mode (Format › Set Script Triggers… is done).
+5. ~~Merge Field…, Insert › Picture… and Insert › Field/Control greyed in Layout mode~~:
+   done, with Format › Set Script Triggers….
 6. **Partial Manage dialogs**: External Data Sources (add only), Containers (no Transfer
    Data), Custom Menus (no menu sets tab, no item editor), no Manage Themes.
 

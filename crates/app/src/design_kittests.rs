@@ -1432,3 +1432,71 @@ fn lay04_hover_and_focus_drawn() {
     let focus = fills(&h);
     assert!(focus.contains(&egui::Color32::BLUE), "{focus:?}");
 }
+
+/// LAY-13 §2.1: Insert › Field/Control › Drop-down List opens Specify
+/// Field with Create label on; a field picked and OK make a drop-down
+/// list of it with its label, both selected.
+#[test]
+fn insert_field_control_through_the_dialog() {
+    let mut h = layout_mode_fast();
+    let size = field_id(&h, "Size");
+    h.state_mut()
+        .designer
+        .as_mut()
+        .unwrap()
+        .open_insert_control(1);
+    h.run_steps(2);
+    assert!(
+        h.query_by_label(tr("Create label")).is_some(),
+        "Specify Field opens"
+    );
+    h.get_all_by_label("Size").last().unwrap().click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let ds = designer(&h);
+    let sel = ds.selection();
+    let o = ds
+        .layout
+        .objects
+        .iter()
+        .find(|o| sel.contains(&o.id) && o.kind == fmp12::layouts::kind::FIELD)
+        .unwrap();
+    assert_eq!((o.display, o.field.map(|f| f.1)), (1, Some(size)));
+    assert!(o.label_key.is_some_and(|k| sel.contains(&k)));
+}
+
+/// LAY-09 v1.10 §2.1.1 (P18): Insert › Merge Field… opens Specify Field
+/// with Create label greyed and unchecked and OK greyed until a field is
+/// picked; OK with nothing selected makes a text object holding the
+/// merge field.
+#[test]
+fn insert_merge_field_dialog() {
+    let mut h = layout_mode_fast();
+    let n = designer(&h).layout.objects.len();
+    h.state_mut().designer.as_mut().unwrap().open_merge_field();
+    h.run_steps(2);
+    let label = h.get_by_label(tr("Create label"));
+    assert!(label.accesskit_node().is_disabled(), "P18 greyed");
+    assert_ne!(
+        label.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True),
+        "P18 unchecked"
+    );
+    assert!(
+        h.get_by_label("OK").accesskit_node().is_disabled(),
+        "P18 OK"
+    );
+    h.get_all_by_label("Size").last().unwrap().click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let ds = designer(&h);
+    assert_eq!(ds.layout.objects.len(), n + 1);
+    let t = ds.layout.objects.iter().find(|o| {
+        o.text
+            .as_deref()
+            .is_some_and(|t| t.starts_with("<<\u{1}\u{1}\u{e}"))
+    });
+    assert!(t.is_some(), "a merge field text object");
+}
