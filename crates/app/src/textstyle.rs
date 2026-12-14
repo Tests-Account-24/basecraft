@@ -393,11 +393,11 @@ impl App {
     /// The font id of each (family, bold, italic): `Some(None)` for the
     /// regular face of `own` (the field's: no font set), `None` when the
     /// face is not installed (the font left as it is).
-    fn font_ids(&mut self, want: &[(String, bool, bool)], own: &str) -> Vec<Option<Option<u16>>> {
-        let mut known: Vec<((String, bool, bool), Option<Option<u16>>)> = Vec::new();
+    fn font_ids(&mut self, want: &[(String, bool, bool)], own: &str) -> Vec<FontPick> {
+        let mut known: Vec<(&(String, bool, bool), FontPick)> = Vec::new();
         want.iter()
             .map(|w| {
-                if let Some(k) = known.iter().find(|k| k.0 == *w) {
+                if let Some(k) = known.iter().find(|k| k.0 == w) {
                     return k.1;
                 }
                 let id = if !w.1 && !w.2 && w.0.eq_ignore_ascii_case(own) {
@@ -405,7 +405,7 @@ impl App {
                 } else {
                     self.font_id(&w.0, w.1, w.2).map(Some)
                 };
-                known.push((w.clone(), id));
+                known.push((w, id));
                 id
             })
             .collect()
@@ -560,8 +560,11 @@ impl egui::Widget for AlignIcon {
     }
 }
 
+/// [`App::font_ids`]'s answer for one face.
+type FontPick = Option<Option<u16>>;
+
 /// Sets `c`'s font from [`App::font_ids`]'s answer.
-fn set_font(c: &mut CharStyle, id: Option<Option<u16>>) {
+fn set_font(c: &mut CharStyle, id: FontPick) {
     match id {
         Some(Some(n)) => {
             c.set_mask(c.mask() | mask::FONT);

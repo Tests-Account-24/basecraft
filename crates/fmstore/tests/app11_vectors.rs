@@ -7,7 +7,7 @@
 //! `282828FF`), font `0000`, face `00 00`; a paragraph's spacing 1.0 and
 //! alignment `01` when not set, byte 35 `01`. The text is `abcd` in field
 //! `t` (1), `TT` for T01, `123` in field `n` (2) for T17.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::type_complexity)]
 
 use std::collections::BTreeMap;
 

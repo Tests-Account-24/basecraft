@@ -582,6 +582,9 @@ pub fn records(file: &File, table: &Table) -> Result<Records, Error> {
 /// is the record's value.
 pub type Styles = BTreeMap<u32, fmstore::styled::Styled>;
 
+/// A record's values, by [`rep_key`].
+pub type Values = BTreeMap<u32, String>;
+
 /// A record's values ([`Records`]), its `Get ( RecordModificationCount )`
 /// and its styled values.
 pub type Counted = (BTreeMap<u32, String>, u32, Styles);
@@ -651,7 +654,7 @@ pub fn records_of(
     file: &File,
     table: &Table,
     ids: &[u32],
-) -> Result<BTreeMap<u32, (BTreeMap<u32, String>, Styles)>, Error> {
+) -> Result<BTreeMap<u32, (Values, Styles)>, Error> {
     let recs = fmstore::records::read_records_of(file.bytes(), table.id, ids)?;
     Ok(ids
         .iter()
