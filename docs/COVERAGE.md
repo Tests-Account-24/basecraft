@@ -15,7 +15,7 @@ test until this page and the test are updated together.
 |----------|-----------|------:|------------:|--------:|--------:|------|
 | Calculation functions | [functions.txt](reference/functions.txt) | 236 | 209 | 27 | 0 | `cargo test -p calc registry_coverage -- --nocapture` |
 | `Get()` flags | [get_functions.txt](reference/get_functions.txt) | 138 | 130 | 8 | 0 | `cargo test -p script get_coverage -- --nocapture` |
-| Script steps | [script_steps.txt](reference/script_steps.txt) | 222 | 134 | 28 | 0 (+60 desktop error) | `cargo test -p script step_coverage -- --nocapture` |
+| Script steps | [script_steps.txt](reference/script_steps.txt) | 222 | 160 | 16 | 0 (+46 desktop error) | `cargo test -p script step_coverage -- --nocapture` |
 | Script triggers | [script_triggers.txt](reference/script_triggers.txt) | 26 | 22 | 0 | 4 | `cargo test -p basecraft trigger_coverage -- --nocapture` |
 | Layout object kinds | [layout_objects.txt](reference/layout_objects.txt) | 19 | 15 | 4 | 0 | `cargo test -p basecraft layout_object_coverage -- --nocapture` |
 | Field control styles | [control_styles.txt](reference/control_styles.txt) | 7 | 5 | 2 | 0 | `cargo test -p basecraft control_style_coverage -- --nocapture` |
@@ -202,13 +202,7 @@ AccountPasswordDaysRemaining, WindowUUID.
 
 ## Script steps
 
-Partial (28): 18 Check Selection, 19 Check Record, 20 Check Found Set (no spelling check);
-35 Import Records (with no dialog and a stored file, the stored mapping, action, auto-enter
-and character set are used, and the source rows up to the stored field names row
-(FileMaker 26's "Utiliser comme noms de rubriques", the old "Don't import first record")
-are skipped; folder and XML sources open the dialog), 36 Export Records (with no dialog and a
-stored file, the stored fields, group-by fields, formatting and character set are used;
-the type comes from the extension; Windows, DOS and Mac are written as Latin-1); 37 Save a
+Partial (16): 37 Save a
 Copy as (the stored path in the file's folder is used; the copy, compacted copy, clone and
 self-contained copy are `fmstore::copies::save_copy`'s; a self-contained copy still writes
 external container data next to it; "Automatically open" and "Create email" are ignored);
@@ -218,13 +212,23 @@ picker; "store only a reference" keeps the path and the data; Insert File's stor
 compression dialog options are not applied); 132 Export Field Contents (a stored file is
 written with no dialog, a container's file or the text; "automatically open" and "create
 email" ignored);
-63 Send Mail (`mailto:` only, no SMTP); 81 Scroll Window, 84 Set Multi-User, 120 Arrange
-All Windows (do nothing); 94 Set Use System Formats (only the state Get reports; the file
-locale stays in use); 128 Perform Find/Replace (a
-script's "current field" searches every field); 138 Re-Login ("with dialog" shows none);
-175 Perform JavaScript in Web Viewer (error 3 where there are no webviews); 169 Close Popover (does nothing); 209 Set
-Dictionary (no dictionaries); 237 Flush Web Viewer
+63 Send Mail (`mailto:` only, no SMTP); 84 Set Multi-User (does nothing: SCR-17 gives only
+its code); 175 Perform JavaScript in Web Viewer (error 3 where there are no webviews;
+NET-05 does not specify its parameters); 169 Close Popover (does nothing); 209 Set
+Dictionary (no main dictionaries ship with BaseCraft); 237 Flush Web Viewer
 Cookies (desktop app only).
+
+Done since the last audit (GAPS C19, C21–C23, C26, C27, C29–C31, D8): the Open Menu Item
+steps open BaseCraft's dialogs (38, 112, 114, 140, 151, 156, 165; 183 and 184 the Launch
+Center; SCR-20), the Spelling steps the spelling dialogs (18, 19, 20, 106, 107, 108, 109;
+SCR-12, LOC-03), 115 Allow Formatting Bar hides View › Formatting Bar when off; 35 / 36
+Import and Export Records read the stored file type (key `86`, IO-01 v1.1 §2.6), the stored
+field names row, folder and XML sources with no dialog, and write Windows, DOS and Mac text
+in their own encodings; 128 Perform Find/Replace's « within current field »; 207 Revert
+Transaction's options as REC-07 v1.4 §2.6 stores them; 146 Set Web Viewer's unknown actions
+as Reset (NET-05 §2.3); 81 Scroll Window and 120 Arrange All Windows (SCR-16 v1.3 §2.5);
+138 Re-Login's login dialog (SEC-01 §2.3); 94 Set Use System Formats (LOC-01 §2.3: the
+display and data entry formats follow the state).
 
 Desktop build only (the web build returns 3; `crates/script/src/net.rs` and `net/`): 160
 Insert from URL (in the app the request runs on its own thread and the script waits, the
@@ -247,7 +251,8 @@ record answers `"0"`; the request read as parameter 0); 225 Save Records as JSON
 formats; the plain format's predefined system prompt is not documented, so no system
 message is written; the Table option, bit `0x100`, uses the occurrence at [128] key 17); 3 Save a Copy as XML (`fmstore::xmlcopy`, IO-07 v1.2: the 17 structure catalogues and the metadata, calculation texts decompiled; security content left out).
 
-FileMaker's desktop error by design (60): listed in PROGRESS.md M5, "Step coverage".
+FileMaker's desktop error by design (46): `script::UNSUPPORTED` and the steps of D8 / D9 in
+[GAPS.md](GAPS.md); the list printed by `cargo test -p script step_coverage -- --nocapture`.
 
 ## Script triggers: never fired (4)
 

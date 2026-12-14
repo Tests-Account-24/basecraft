@@ -74,26 +74,26 @@ Functions (27 partial, 0 missing):
 17. SystemIPAddress, HostIPAddress, HostApplicationVersion, NetworkType, ConnectionAttributes: cal01's default. Spec: CAL-38.
 18. TriggerGestureInfo, LastStepTokensUsed: FileMaker Go / AI only. **NEW SPEC** (CAL-42b gives only their codes).
 
-Script steps (28 partial):
+Script steps (16 partial):
 
-19. Open Manage Database, Open Manage Value Lists, Open Manage Layouts, Open Manage Data Sources, Open Manage Containers, Open File Options, Select Dictionaries, Edit User Dictionary: return the desktop error though BaseCraft now has these dialogs. Spec: SCR-20, SCR-12.
+19. ✅ Open Manage Database, Open Manage Value Lists, Open Manage Layouts, Open Manage Data Sources, Open Manage Containers, Open File Options, Select Dictionaries, Edit User Dictionary open BaseCraft's dialogs (design dialogs 9 without full access). Left: the script does not pause until the dialog closes (SCR-20 §2.2 🔸). Spec: SCR-20, SCR-12.
 20. 43 Print, 42 Print Setup: Print reads its stored page numbering and range only; Print Setup opens the Print Setup dialog but its stored page setup (`87`) is not restored. Spec: PRN-01 §2.8, PRN-02 §2.1b, SCR-17.
-21. 35 Import Records, 36 Export Records: first-row option not decoded, folder and XML sources use the dialog; ANSI, DOS and Mac export written as Latin-1. Spec: IO-01, IO-06.
-22. 18 Check Selection, 19 Check Record, 20 Check Found Set: no spelling check. Spec: SCR-12, LOC-03.
-23. 128 Perform Find/Replace: a script's "current field" searches every field. Spec: SCR-12.
+21. ✅ 35 Import Records, 36 Export Records: the stored field names row, folder and XML sources with no dialog, Windows / DOS / Mac encodings, and now the stored file type (key `86`: tab, CSV, merge) over the extension. Left (🔸 in IO-01): the import method and first-row bytes of key `84`, character-set numbers other than 0, 4 (export) and 0, 5 (import). Spec: IO-01, IO-06.
+22. ✅ 18 Check Selection (the selection, or the whole field with « select entire contents »), 19 Check Record, 20 Check Found Set open the spelling dialog. Spec: SCR-12, LOC-03.
+23. ✅ 128 Perform Find/Replace: « within: current field » (part `0003` = 1) searches the active field only. Left: with no active field it still searches every field (🔸). Spec: SCR-12.
 24. 37 Save a Copy as: self-contained copy keeps external containers outside; automatic open and email ignored. Spec: SCR-17, STO-07.
 25. 56 Insert Picture, 131 Insert File, 132 Export Field Contents: reference keeps data, storage and compression options not applied, automatic open and email ignored. Spec: REC-08 for Insert File; **NEW SPEC** for Insert Picture and Export Field Contents.
-26. 207 Revert Transaction: condition, error code and message read as parameters 0-2, not checked. Spec: REC-07.
-27. 146 Set Web Viewer, 175 Perform JavaScript in Web Viewer, 237 Flush Web Viewer Cookies: action codes and parameter layout assumed; cookies desktop only. Spec: SCR-21, NET-05.
+26. ✅ 207 Revert Transaction: condition, error code and message as REC-07 v1.4 §2.6 stores them (`4100` / `4300`, parts `0000`–`0002`), tested. Spec: REC-07.
+27. 146 Set Web Viewer ✅ (actions 1–5 as NET-05 v1.1 §2.3.1, any other value Reset). Left: 175 Perform JavaScript in Web Viewer's parameter layout and 237 Flush Web Viewer Cookies are not specified (NET-05 §1: listed only; SCR-21 §1 out of scope); cookies desktop only. **NEW SPEC** for 175.
 28. 169 Close Popover: the popover is not closed. **NEW SPEC**.
-29. 81 Scroll Window, 120 Arrange All Windows: do nothing. Spec: SCR-16.
-30. 138 Re-Login: "with dialog" shows none. Spec: SCR-18.
-31. 94 Set Use System Formats, 84 Set Multi-User: do nothing beyond the state. Spec: SCR-17, LOC-01.
+29. ✅ 81 Scroll Window (Home, End, Page Up / Down), 120 Arrange All Windows (tile, cascade) on BaseCraft's windows. Left (🔸 in SCR-16 §2.5): To Selection and Bring All to Front do nothing visible. Spec: SCR-16.
+30. ✅ 138 Re-Login « with dialog » shows the login dialog (SEC-01 §2.3), one attempt, the guest button while `[Guest]` is active. Left: *Annuler* returns 1 (🔸). Spec: SCR-18, SEC-01.
+31. 94 Set Use System Formats ✅ (the state drives display and data entry, LOC-01 §2.4; calculations keep the file locale). Left: 84 Set Multi-User does nothing: SCR-17 gives only its code. **NEW SPEC** for Set Multi-User.
 32. 63 Send Mail: `mailto:` only, no SMTP. Spec: SCR-21.
-33. 209 Set Dictionary: no dictionaries. Spec: SCR-12.
+33. 209 Set Dictionary: no main dictionaries ship with BaseCraft, and SCR-12 §2.7 gives only two dictionary numbers (`000B` US English, `000D` UK English). **NEW SPEC** (the number list), and BaseCraft word lists.
 34. 3 Save a Copy as XML: no UUIDs, DDR_INFO or step parameters. Spec: IO-07.
 35. 160 Insert from URL: http, https and file only; some cURL options ignored. Spec: NET-03.
-36. 203 Execute FileMaker Data API: no portalData writes, modId always 0. Spec: SCR-21.
+36. 203 Execute FileMaker Data API: no portalData writes, modId always 0. SCR-21 lists only its code (§1: out of scope). **NEW SPEC**.
 37. 225 Save Records as JSONL: no predefined system prompt, option slots not checked. **NEW SPEC**.
 
 Triggers (22 fired, 4 never fired): see D.
@@ -107,7 +107,7 @@ Triggers (22 fired, 4 never fired): see D.
 5. Import, export and Save/Send Records As from Layout or Preview mode; Find/Replace and Export Field Contents from Find or Layout mode: greyed. **NEW SPEC**.
 6. View › Ruler in Browse and Find mode: missing. **NEW SPEC**.
 7. Format › Orientation, Text Color › Other Color…: greyed. **NEW SPEC**.
-8. Desktop-error steps that FileMaker runs on Windows: Recover File, Convert File, Open Help, Open Sharing, Open Hosts, Open Favorites, Open Starter Solution, Open Upload to Host, Open Manage Themes, Correct Word, Spelling Options, Allow Formatting Bar, Execute SQL, Install Plug-In File, Validate Scripts, Execute URL, Save Records as Snapshot Link. Spec: SCR-17, SCR-20, SCR-21, SCR-12; **NEW SPEC** for Validate Scripts, Execute URL, Save Records as Snapshot Link.
+8. Desktop-error steps that FileMaker runs on Windows: Recover File, Convert File, Open Help, Open Sharing, Open Hosts, Open Upload to Host, Execute SQL, Install Plug-In File, Validate Scripts, Execute URL, Save Records as Snapshot Link. ✅ now run: Open Favorites, Open Starter Solution (the Launch Center), Open Manage Themes, Correct Word, Spelling Options (File Options › Spelling), Allow Formatting Bar. Spec: SCR-20, SCR-12, SCR-21 §2.4; **NEW SPEC** for Recover File, Convert File (SCR-17: codes only), Execute SQL, Install Plug-In File (SCR-21: codes only), Validate Scripts, Execute URL, Save Records as Snapshot Link.
 9. Desktop-error steps for AI, server, iOS and old platforms (Configure AI Account, Perform Script on Server, AVPlayer…, Send DDE Execute, Perform AppleScript, Speak, Dial Phone and the rest of the 60): FileMaker's own error on Windows. No work planned.
 10. Triggers never fired: OnObjectAVPlayerChange, OnGestureTap, OnExternalCommandReceived, OnFileAVPlayerChange (FileMaker Go events). Spec: SCR-04. No work planned.
 11. Error codes: 238 of 300 never raised (the source scan misses codes raised outside the scanned crates, e.g. Insert from URL's 1627–1631); for local files the ranges 103–119, 202–211, 301–310, 402–418 and 508–513 matter most. Spec: SCR-05.
