@@ -152,12 +152,38 @@ impl Database {
     /// changes when the value was not stored (privileges refused it).
     pub fn store_styles(&mut self, table: u32, record: usize, key: u32, v: &Value) {
         let s = self.styles_of(v);
-        if let Some(t) = self.tables.iter_mut().find(|t| t.id == table)
-            && s.as_ref()
-                .is_none_or(|s| t.raw(record, key) == Some(&s.text))
+        let Some(t) = self.tables.iter_mut().find(|t| t.id == table) else {
+            return;
+        };
+        if s.as_ref()
+            .is_none_or(|s| t.raw(record, key) == Some(&s.text))
         {
             t.set_styled(record, key, s);
         }
+        // CAL-11 v1.2 §2.8: every style and font name survives storage;
+        // kept with the runs stored, so a later edit of the value (its
+        // text or its runs) drops it.
+        let styled = matches!(v.plain_ref(), Value::Styled { .. })
+            && !t.is_global(key)
+            && t.raw(record, key).map(String::as_str) == Some(v.to_text().as_str());
+        let runs = t.styled(record, key);
+        if let Some(r) = t.records.get_mut(record) {
+            if styled {
+                r.calc_styles.insert(key, (v.plain_ref().clone(), runs));
+            } else {
+                r.calc_styles.remove(&key);
+            }
+        }
+    }
+
+    /// The styled result a calculation stored in value `key` of `record`,
+    /// while the value and its runs are as stored ([`Database::store_styles`]).
+    pub fn calc_styled(&self, table: u32, record: usize, key: u32) -> Option<Value> {
+        let t = self.table(table)?;
+        let (v, runs) = t.records.get(record)?.calc_styles.get(&key)?;
+        (t.raw(record, key).map(String::as_str) == Some(v.to_text().as_str())
+            && t.styled(record, key) == *runs)
+            .then(|| v.clone())
     }
 }
 
@@ -230,5 +256,35 @@ mod tests {
         // A plain value clears them.
         db.store_styles(T, 2, key, &Value::text("xy"));
         assert!(db.styled_rep(T, 2, NOTE, 1).is_none());
+    }
+
+    /// CAL-11 v1.2 §2.8: every style, and a font the file does not know,
+    /// read back as stored (GetAsCSS of the field).
+    #[test]
+    fn every_style_and_an_unknown_font_survive_storage() {
+        use crate::tests::{NOTE, T};
+        let mut db = crate::tests::sample();
+        let key = crate::rep_key(NOTE, 1);
+        let cases = [
+            ("TextStyleAdd ( \"Abc d\" ; SmallCaps )", "font-variant:small-caps;"),
+            ("TextStyleAdd ( \"Abc d\" ; Subscript )", "font-size: 6px;vertical-align: text-bottom;"),
+            ("TextStyleAdd ( \"Abc d\" ; Lowercase )", "text-transform: lowercase;"),
+            ("TextStyleAdd ( \"Abc d\" ; Titlecase )", "text-transform: capitalize;"),
+            ("TextStyleAdd ( \"Abc d\" ; WordUnderline )", "text-decoration:underline ;"),
+            ("TextStyleAdd ( \"Abc d\" ; DoubleUnderline )", "text-decoration:underline ;"),
+            ("TextStyleAdd ( \"Abc d\" ; Condense )", "letter-spacing: -2px;"),
+            ("TextStyleAdd ( \"Abc d\" ; Extend )", "letter-spacing: 2px;"),
+            ("TextFont ( \"Abc d\" ; \"NoSuchFontQ\" )", "font-family: 'NoSuchFontQ';"),
+        ];
+        for (src, style) in cases {
+            let v = eval(src);
+            db.set_values(T, 2, &[(key, "Abc d".into())]);
+            db.store_styles(T, 2, key, &v);
+            let css = db.eval_source("GetAsCSS ( Note )", T, T, Some(2)).to_text();
+            assert_eq!(css, format!("<span style=\"{style}\" >Abc d</span>"), "{src}");
+        }
+        // Changed since: the stored runs only.
+        db.set_values(T, 2, &[(key, "other".into())]);
+        assert!(db.calc_styled(T, 2, key).is_none());
     }
 }
