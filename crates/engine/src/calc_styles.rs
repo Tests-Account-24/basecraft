@@ -266,22 +266,53 @@ mod tests {
         let mut db = crate::tests::sample();
         let key = crate::rep_key(NOTE, 1);
         let cases = [
-            ("TextStyleAdd ( \"Abc d\" ; SmallCaps )", "font-variant:small-caps;"),
-            ("TextStyleAdd ( \"Abc d\" ; Subscript )", "font-size: 6px;vertical-align: text-bottom;"),
-            ("TextStyleAdd ( \"Abc d\" ; Lowercase )", "text-transform: lowercase;"),
-            ("TextStyleAdd ( \"Abc d\" ; Titlecase )", "text-transform: capitalize;"),
-            ("TextStyleAdd ( \"Abc d\" ; WordUnderline )", "text-decoration:underline ;"),
-            ("TextStyleAdd ( \"Abc d\" ; DoubleUnderline )", "text-decoration:underline ;"),
-            ("TextStyleAdd ( \"Abc d\" ; Condense )", "letter-spacing: -2px;"),
-            ("TextStyleAdd ( \"Abc d\" ; Extend )", "letter-spacing: 2px;"),
-            ("TextFont ( \"Abc d\" ; \"NoSuchFontQ\" )", "font-family: 'NoSuchFontQ';"),
+            (
+                "TextStyleAdd ( \"Abc d\" ; SmallCaps )",
+                "font-variant:small-caps;",
+            ),
+            (
+                "TextStyleAdd ( \"Abc d\" ; Subscript )",
+                "font-size: 6px;vertical-align: text-bottom;",
+            ),
+            (
+                "TextStyleAdd ( \"Abc d\" ; Lowercase )",
+                "text-transform: lowercase;",
+            ),
+            (
+                "TextStyleAdd ( \"Abc d\" ; Titlecase )",
+                "text-transform: capitalize;",
+            ),
+            (
+                "TextStyleAdd ( \"Abc d\" ; WordUnderline )",
+                "text-decoration:underline ;",
+            ),
+            (
+                "TextStyleAdd ( \"Abc d\" ; DoubleUnderline )",
+                "text-decoration:underline ;",
+            ),
+            (
+                "TextStyleAdd ( \"Abc d\" ; Condense )",
+                "letter-spacing: -2px;",
+            ),
+            (
+                "TextStyleAdd ( \"Abc d\" ; Extend )",
+                "letter-spacing: 2px;",
+            ),
+            (
+                "TextFont ( \"Abc d\" ; \"NoSuchFontQ\" )",
+                "font-family: 'NoSuchFontQ';",
+            ),
         ];
         for (src, style) in cases {
             let v = eval(src);
             db.set_values(T, 2, &[(key, "Abc d".into())]);
             db.store_styles(T, 2, key, &v);
             let css = db.eval_source("GetAsCSS ( Note )", T, T, Some(2)).to_text();
-            assert_eq!(css, format!("<span style=\"{style}\" >Abc d</span>"), "{src}");
+            assert_eq!(
+                css,
+                format!("<span style=\"{style}\" >Abc d</span>"),
+                "{src}"
+            );
         }
         // Changed since: the stored runs only.
         db.set_values(T, 2, &[(key, "other".into())]);

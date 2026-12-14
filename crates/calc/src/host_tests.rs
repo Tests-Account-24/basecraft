@@ -899,7 +899,10 @@ fn encryption() {
         // a wrong key gives `?`; Unicode round-trips.
         ("CryptEncryptBase64 ( \"\" ; \"k1\" )", ""),
         ("CryptEncryptBase64 ( \"abc\" ; \"\" )", "Pw=="),
-        ("Length ( CryptEncryptBase64 ( \"a\" ; \"k1\" ) ) >= 100", "1"),
+        (
+            "Length ( CryptEncryptBase64 ( \"a\" ; \"k1\" ) ) >= 100",
+            "1",
+        ),
         (
             "PatternCount ( CryptEncryptBase64 ( \"abcdefghijklmnopqrstuvwxyz0123456789abcdef\" ; \"k1\" ) ; Char ( 13 ) )",
             "0",
