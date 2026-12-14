@@ -343,7 +343,7 @@ fn format_code(f: Format) -> Vec<u8> {
 
 /// The [`Format`] of a key `86`. An XML import (`XML `) reads as
 /// [`Grammar::Result`] (🔸 the key holds no grammar).
-pub(crate) fn format_of(v: &[u8]) -> Option<Format> {
+pub fn format_of(v: &[u8]) -> Option<Format> {
     match v.get(..4)? {
         b"TABS" => Some(Format::Tab),
         b"COMS" => Some(Format::Csv),

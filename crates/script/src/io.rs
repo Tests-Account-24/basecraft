@@ -305,6 +305,19 @@ pub fn export_spec(p: &RawParams) -> Option<ExportSpec> {
     Some(s)
 }
 
+/// The file type stored in root key 134 (key `86`, IO-01 v1.1 §2.6):
+/// `TABS` tab, `COMS` CSV, `MRGE` merge; `None` for any other (the path's
+/// extension decides then).
+fn stored_format(p: &RawParams) -> Option<Format> {
+    use fmstore::textio::Format as F;
+    match fmstore::textio::format_of(&p.get(&[], 134)?)? {
+        F::Tab => Some(Format::Tab),
+        F::Csv => Some(Format::Csv),
+        F::Merge => Some(Format::Merge),
+        _ => None,
+    }
+}
+
 /// The engine's character set for a step's stored number (0 Windows ANSI,
 /// 1 DOS, 2 Macintosh, 3 Unicode, 4/5 UTF-8).
 // ponytail: DOS maps to 7-bit ASCII (FileMaker's is likely code page 437).
@@ -350,6 +363,7 @@ impl Engine {
         };
         Some((|| {
             let format = Format::from_name(&path).unwrap_or(Format::Tab);
+            let format = stored_format(&s.raw_params).unwrap_or(format);
             if format == Format::Xml {
                 let rows = engine::import::xml_rows(&bytes?).map_err(|e| u32::from(e.code()))?;
                 let src = (format, false);
@@ -658,9 +672,11 @@ impl Engine {
                 });
             }
             let group: Vec<u32> = spec.group_by.iter().filter(|g| g.2).map(|g| g.1).collect();
-            // ponytail: the file type is taken from the extension (the
-            // step stores none); tab-separated text otherwise.
-            let format = Format::from_name(&path).unwrap_or(Format::Tab);
+            // IO-01 v1.1 §2.6: the stored type, else the extension's;
+            // tab-separated text otherwise.
+            let format = stored_format(&s.raw_params)
+                .or_else(|| Format::from_name(&path))
+                .unwrap_or(Format::Tab);
             let file_name = format!("{file}.fmp12");
             let out = engine::export::Export {
                 db,

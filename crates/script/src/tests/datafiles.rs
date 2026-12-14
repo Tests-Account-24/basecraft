@@ -968,3 +968,52 @@ fn insert_by_reference() {
     );
     let _ = std::fs::remove_dir_all(&src);
 }
+
+/// IO-01 v1.1 §2.6: the file type stored in key `86` (`TABS`, `COMS`,
+/// `MRGE`) decides over the path's extension; the character set byte of
+/// key `85` gives Windows (ANSI) 0, ASCII (DOS) 1 and Macintosh 2.
+#[test]
+fn stored_file_type_and_character_sets() {
+    let mut h = host("type");
+    let mut e = Engine::new(Vec::new());
+    let dir = h.disk.folder.clone().unwrap();
+    h.h.db.tables[0].records[0]
+        .values
+        .insert(NAME, "Anné".into());
+    let to = [4, 3, 0xD0, 0, (T - 128) as u8];
+    let export = |path: &str, code: &[u8], charset: u8| {
+        let mut exp = st(36, 0x80, 0, Some(path), None, &[]);
+        let mut b = vec![0, 1];
+        b.extend(to);
+        b.extend([2, 1, NAME as u8, 0, 1, 2, 1, 0, 2, 1, 0, 0, 1]);
+        b.extend([0, 0, 0, charset, 1]);
+        exp.raw_params.kv.insert((vec![], 133), b);
+        let mut k86 = code.to_vec();
+        k86.extend([0, 1]);
+        exp.raw_params.kv.insert((vec![], 134), k86);
+        exp
+    };
+    // COMS in a .txt file: CSV, every value quoted; Windows (ANSI).
+    assert_eq!(run(&mut e, &mut h, export("file:o1.txt", b"COMS", 0)), 0);
+    let o1 = std::fs::read(dir.join("o1.txt")).unwrap();
+    assert!(o1.starts_with(b"\"Ann\xE9\"\r\n\"Bob\"\r\n"), "{o1:?}");
+    // MRGE: the field names first, `;` between values; Macintosh: é = 8E.
+    assert_eq!(run(&mut e, &mut h, export("file:o2.csv", b"MRGE", 2)), 0);
+    let o2 = std::fs::read(dir.join("o2.csv")).unwrap();
+    assert!(o2.starts_with(b"Name\r\n\"Ann\x8E\"\r\n"), "{o2:?}");
+    // TABS in a .csv file: tab text; ASCII (DOS).
+    assert_eq!(run(&mut e, &mut h, export("file:o3.csv", b"TABS", 1)), 0);
+    let o3 = std::fs::read(dir.join("o3.csv")).unwrap();
+    assert!(o3.starts_with(b"Ann?\r\nBob\r\n"), "{o3:?}");
+    // Import: COMS from a .txt file splits at commas and drops quotes.
+    std::fs::write(dir.join("in.txt"), "\"Eve\",50\r\n").unwrap();
+    let mut imp = st(35, 0x80, 1, Some("file:in.txt"), None, &[]);
+    let mut b = to.to_vec();
+    b.extend([0, 2, 5, 0, 2, 2, 1, NAME as u8, 0, 2, 1, AGE as u8, 0]);
+    imp.raw_params.kv.insert((vec![], 132), b);
+    imp.raw_params
+        .kv
+        .insert((vec![], 134), b"COMS\x00\x01".to_vec());
+    assert_eq!(run(&mut e, &mut h, imp), 0);
+    assert_eq!(h.h.names(), ["Eve"]);
+}
