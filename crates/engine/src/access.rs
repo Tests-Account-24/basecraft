@@ -125,6 +125,14 @@ impl Database {
         Ok(())
     }
 
+    /// Re-Login's guest button (SEC-01 §2.3): `[Guest]` when it is active.
+    pub fn relogin_guest(&mut self) -> Result<(), u32> {
+        let sec = self.access.security.as_ref().ok_or(PRIVILEGES)?;
+        let s = sec.login_guest().map_err(|e| e.code())?;
+        self.access.session = Some(s);
+        Ok(())
+    }
+
     /// Change Password of the logged-in account (206, 208, 209, 212); on
     /// a read-only file a change that is otherwise valid gives 6 and
     /// changes nothing (SEC-01 v1.4 L27: 6 last).

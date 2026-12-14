@@ -183,7 +183,7 @@ fn step_coverage() {
     // Every step runs; none is left to `Host::other` (PROGRESS.md M5).
     assert_eq!(
         (runs.len(), stub.len(), host.len()),
-        (162, 60, 0),
+        (176, 46, 0),
         "{host:?}"
     );
 }
@@ -288,40 +288,19 @@ const PARTIAL_GET: [&str; 8] = [
 
 /// Steps that run but ignore stored options or do nothing where FileMaker
 /// acts (docs/COVERAGE.md), with the reason.
-const PARTIAL_STEPS: [(u16, &str); 28] = [
-    (18, "no spelling check"),
-    (19, "no spelling check"),
-    (20, "no spelling check"),
-    (
-        35,
-        "first-row option not decoded; folder and XML sources use the dialog",
-    ),
-    (
-        36,
-        "type from the extension; ANSI, DOS, Mac written as Latin-1",
-    ),
+const PARTIAL_STEPS: [(u16, &str); 16] = [
     (
         37,
         "self-contained copy keeps external containers outside; automatic open and email ignored",
     ),
     (56, "a reference keeps the file data too"),
     (63, "mailto: only, no SMTP"),
-    (81, "does nothing"),
     (84, "does nothing"),
-    (94, "does nothing"),
-    (120, "does nothing"),
-    (128, "a script's \"current field\" searches every field"),
     (131, "dialog storage and compression options not applied"),
     (132, "automatically open and create email ignored"),
-    (138, "\"with dialog\" shows no dialog"),
-    (146, "action codes other than 5 assumed"),
     (175, "parameter layout assumed"),
     (169, "popover not closed"),
     (209, "no dictionaries"),
-    (
-        207,
-        "condition, error code, message read as parameters 0-2: not checked",
-    ),
     (237, "desktop app only"),
     (
         42,
@@ -1264,9 +1243,10 @@ fn transaction_skips_auto_enter_and_validation() {
     assert_eq!(h.db.tables[0].records.len(), 5);
 }
 
-/// Open Script Workspace, Open Settings and Open Find/Replace open the
-/// app's dialogs (the Script Workspace stops the script); FileMaker's
-/// design dialogs BaseCraft lacks return 3, or 9 without full access.
+/// SCR-20 §2.1, SCR-12 §2.6: the Open Menu Item and Spelling steps open
+/// the app's dialog of the same name (the Script Workspace stops the
+/// script); the design dialogs need full access (9); Open Help and Open
+/// Sharing, which BaseCraft lacks, return 3.
 #[test]
 fn dialog_steps() {
     let mut h = TestHost::new(PEOPLE);
@@ -1291,11 +1271,30 @@ fn dialog_steps() {
         (sid::OPEN_SETTINGS, AppDialog::Preferences),
         (sid::OPEN_FIND_REPLACE, AppDialog::FindReplace),
         (sid::OPEN_EDIT_SAVED_FINDS, AppDialog::EditSavedFinds),
+        // SCR-20 §2.1 (M01: 38).
+        (38, AppDialog::ManageDatabase),
+        (112, AppDialog::ManageValueLists),
+        (114, AppDialog::FileOptions),
+        (140, AppDialog::ManageDataSources),
+        (151, AppDialog::ManageLayouts),
+        (156, AppDialog::ManageContainers),
+        (165, AppDialog::ManageThemes),
+        (183, AppDialog::Favorites),
+        // M03: 184, Open Starter Solution.
+        (184, AppDialog::StarterSolution),
+        // SCR-12 §2.1.
+        (106, AppDialog::CorrectWord),
+        (107, AppDialog::SpellingOptions),
+        (108, AppDialog::SelectDictionaries),
+        (109, AppDialog::UserDictionary),
+        (19, AppDialog::CheckRecord),
+        (20, AppDialog::CheckFoundSet),
     ] {
-        assert_eq!(first(&mut h, rawp(id, &[], 0, 0)), dialog(d));
-        assert_eq!(err(&mut h, id), "0");
+        assert_eq!(first(&mut h, rawp(id, &[], 0, 0)), dialog(d), "{id}");
+        assert_eq!(err(&mut h, id), "0", "{id}");
     }
-    assert_eq!(err(&mut h, 38), "3");
+    // Open Sharing: no dialog in BaseCraft.
+    assert_eq!(err(&mut h, 113), "3");
     // [Read-Only Access] has no full access.
     let f = fmp12::File::from_bytes(include_bytes!("../../../fmp12/assets/blank.fmp12").to_vec())
         .unwrap();
@@ -1307,9 +1306,22 @@ fn dialog_steps() {
     h.db = Database::load_as(&f, "ro", "test123").unwrap();
     assert!(!h.db.full_access());
     h.win = Window::new(&h.db, h.db.layouts.first().map_or(0, |l| l.id));
-    for id in [38, 112, 151, sid::OPEN_SCRIPT_WORKSPACE] {
+    for id in [
+        38,
+        112,
+        113,
+        114,
+        140,
+        151,
+        156,
+        165,
+        sid::OPEN_SCRIPT_WORKSPACE,
+    ] {
         assert_eq!(err(&mut h, id), "9", "{id}");
     }
+    // The Spelling and Launch Center steps ask for no privilege.
+    assert_eq!(err(&mut h, 108), "0");
+    assert_eq!(err(&mut h, 183), "0");
     // Open Help has no privilege rule: 3.
     assert_eq!(err(&mut h, 32), "3");
     assert_eq!(err(&mut h, sid::OPEN_SETTINGS), "0");
@@ -1603,4 +1615,156 @@ fn print_setup_asks_for_its_dialog() {
             Status::Suspended(Suspend::Ui(UiRequest::PrintSetup { dialog }))
         );
     }
+}
+
+/// The first status of a run of `s` alone.
+fn first_status(h: &mut TestHost, s: Step) -> Status {
+    let mut e = Engine::new(vec![script(1, vec![s])]);
+    let mut run = e.start(h, 1, None);
+    run.resume(&mut e, h, Answer::Start)
+}
+
+/// SCR-12 §2.6–2.7, LOC-03: Check Selection opens the spelling dialog on
+/// the selection; `0x1000` (select entire contents) on the whole field; a
+/// field named that is not active goes active with its insertion point at
+/// the end (§2.5.1), so with the option off there is nothing to check.
+#[test]
+fn check_selection_steps() {
+    let mut h = TestHost::new(PEOPLE);
+    with_fields(&mut h);
+    let table = h.db.table_of(T).unwrap().id;
+    let want = |start, len| {
+        Status::Suspended(Suspend::Ui(UiRequest::Dialog(AppDialog::CheckSelection {
+            table,
+            record: 0,
+            field: NAME,
+            start,
+            len,
+        })))
+    };
+    // [Select; People::Name]: all of « Ann ».
+    let whole = rawf(sid::CHECK_SELECTION, NAME, &[], 0x1000);
+    assert_eq!(first_status(&mut h, whole), want(0, 3));
+    // [People::Name], not active: active, insertion point at 4, nothing.
+    h.win.field = None;
+    let named = rawf(sid::CHECK_SELECTION, NAME, &[], 0);
+    let (_, o) = go(&mut h, vec![named]);
+    assert_eq!(o.last_error, 0);
+    assert_eq!((h.win.field, h.win.selection), (Some(field(NAME)), (3, 0)));
+    // Set Selection 2–3, then Check Selection with no field: « nn ».
+    let set = rawf(sid::SET_SELECTION, NAME, &[calc(&h, "2"), calc(&h, "3")], 0);
+    let mut e = Engine::new(vec![script(
+        1,
+        vec![set, rawp(sid::CHECK_SELECTION, &[], 0, 0)],
+    )]);
+    let mut run = e.start(&mut h, 1, None);
+    assert_eq!(run.resume(&mut e, &mut h, Answer::Start), want(1, 2));
+    // No active field and none named: nothing, 0.
+    h.win.field = None;
+    let (_, o) = go(&mut h, vec![rawp(sid::CHECK_SELECTION, &[], 0, 0)]);
+    assert_eq!(o.last_error, 0);
+}
+
+/// SCR-21 §2.4: Allow Formatting Bar « Oui » stores 3 in bytes 24–25.
+#[test]
+fn allow_formatting_bar() {
+    let mut h = TestHost::new(PEOPLE);
+    let (e, o) = go(
+        &mut h,
+        vec![rawp(sid::ALLOW_FORMATTING_BAR, &[], 0x1_0000, 0)],
+    );
+    assert_eq!((o.last_error, e.allow_formatting_bar), (0, false));
+    let (e, _) = go(
+        &mut h,
+        vec![rawp(sid::ALLOW_FORMATTING_BAR, &[], 0x3_0000, 0)],
+    );
+    assert!(e.allow_formatting_bar);
+}
+
+/// SCR-12 §2.7: Perform Find/Replace's part `0003` = 1 searches the
+/// active field only; 0 every field of the layout.
+#[test]
+fn find_replace_within_current_field() {
+    let mut h = TestHost::new(PEOPLE);
+    with_fields(&mut h);
+    let fr = |h: &TestHost, within: u8| {
+        let mut s = rawp(
+            id::PERFORM_FIND_REPLACE,
+            &[calc(h, "\"Paris\""), calc(h, "\"Lyon\"")],
+            0x80,
+            0,
+        );
+        for (part, v) in [(0u32, 3u8), (3, within)] {
+            s.raw_params.put(&[128 + part], 3, vec![v]);
+        }
+        s
+    };
+    // Name active, within the current field: no « Paris » in Name.
+    h.win.field = Some(field(NAME));
+    let s = fr(&h, 1);
+    let (_, o) = go(&mut h, vec![s]);
+    assert_eq!(o.last_error, 0);
+    let city = |h: &TestHost| -> Vec<String> {
+        h.db.tables[0]
+            .records
+            .iter()
+            .map(|r| r.values[&CITY].clone())
+            .collect()
+    };
+    assert_eq!(city(&h), ["Paris", "Oslo", "Rome", "Paris"]);
+    // City active: replaced.
+    h.win.field = Some(field(CITY));
+    let s = fr(&h, 1);
+    go(&mut h, vec![s]);
+    assert_eq!(city(&h), ["Lyon", "Oslo", "Rome", "Lyon"]);
+}
+
+/// NET-05 v1.1 §2.3: Set Web Viewer with an action value outside 1–5 is
+/// Reset.
+#[test]
+fn set_web_viewer_unknown_action_resets() {
+    struct Web(TestHost, Vec<WebAction>);
+    impl Host for Web {
+        fn db(&mut self) -> &mut Database {
+            &mut self.0.db
+        }
+        fn window(&mut self) -> &mut Window {
+            &mut self.0.win
+        }
+        fn web_viewer(&mut self, _: &str, action: WebAction) -> u32 {
+            self.1.push(action);
+            0
+        }
+    }
+    let mut h = Web(TestHost::new(PEOPLE), Vec::new());
+    h.0.db.layouts[0]
+        .objects
+        .push(fmp12::layouts::LayoutObject {
+            id: 77,
+            name: "n1".into(),
+            ..Default::default()
+        });
+    let name = calc(&h.0, "\"n1\"");
+    // W14: Reset is 1, flags 4002.
+    let steps = [1, 0, 7]
+        .map(|a| rawp(sid::SET_WEB_VIEWER, std::slice::from_ref(&name), 0x4002, a))
+        .to_vec();
+    let mut e = Engine::new(vec![script(1, steps)]);
+    let o = e.perform(&mut h, 1, None);
+    assert_eq!(o.last_error, 0);
+    assert_eq!(h.1, [WebAction::Reset, WebAction::Reset, WebAction::Reset]);
+}
+
+/// LOC-01 §2.3: Set Use System Formats [On|Off] sets the state 1 / 0.
+#[test]
+fn set_use_system_formats() {
+    let mut h = TestHost::new(PEOPLE);
+    let steps = vec![
+        rawp(sid::SET_USE_SYSTEM_FORMATS, &[], 0x1_0000, 0),
+        var_c(&h, "$off", "Get ( UseSystemFormatsState )"),
+        rawp(sid::SET_USE_SYSTEM_FORMATS, &[], 0x3_0000, 0),
+        exit_c(&h, "$off & Get ( UseSystemFormatsState )"),
+    ];
+    let (_, o) = go(&mut h, steps);
+    assert_eq!(o.result.to_text(), "01");
 }

@@ -96,26 +96,31 @@ pub mod sid {
     pub const OPEN_SETTINGS: u16 = 105;
     pub const OPEN_FIND_REPLACE: u16 = 129;
     pub const OPEN_EDIT_SAVED_FINDS: u16 = 149;
+    pub const CORRECT_WORD: u16 = 106;
+    pub const SPELLING_OPTIONS: u16 = 107;
+    pub const SELECT_DICTIONARIES: u16 = 108;
+    pub const EDIT_USER_DICTIONARY: u16 = 109;
+    pub const ALLOW_FORMATTING_BAR: u16 = 115;
+    pub const OPEN_FAVORITES: u16 = 183;
+    pub const OPEN_STARTER_SOLUTION: u16 = 184;
 }
 
-/// FileMaker's design dialogs BaseCraft has no equivalent of (Manage
-/// Database, Value Lists, Sharing, File Options, Data Sources, Layouts,
-/// Containers, Themes): full access is asked first (Claris, Open Manage
-/// Database: "your account must have full access privileges"; the same
-/// rule is assumed for the others), error 9 without it, 3 with it.
+/// FileMaker's design dialogs (Manage Database, Value Lists, Sharing,
+/// File Options, Data Sources, Layouts, Containers, Themes): full access
+/// is asked first (Claris, Open Manage Database: "your account must have
+/// full access privileges"; the same rule is assumed for the others),
+/// error 9 without it. BaseCraft opens them all but Sharing (3).
 pub const DESIGN_DIALOGS: [u16; 8] = [38, 112, 113, 114, 140, 151, 156, 165];
 
 /// Steps that cannot run in a desktop, local application: iOS-only,
 /// server-only, plug-ins, AI, macOS-only, transactions over a host: they
 /// return [`error::UNAVAILABLE`] as FileMaker does on Windows (FORMAT.md
-/// §8). Also FileMaker's dialogs BaseCraft does not have (Open Help, the
-/// design dialogs of [`DESIGN_DIALOGS`], Hosts, Upload
-/// to Host, Favorites, Starter Solution): FileMaker opens them, BaseCraft
+/// §8). Also FileMaker's dialogs BaseCraft does not have (Open Help,
+/// Sharing, Hosts, Upload to Host): FileMaker opens them, BaseCraft
 /// returns 3.
 pub const UNSUPPORTED: &[u16] = &[
-    32, 38, 57, 59, 64, 67, 106, 107, 108, 109, 112, 113, 114, 115, 118, 139, 140, 151, 152, 156,
-    157, 161, 164, 165, 172, 177, 178, 179, 183, 184, 201, 202, 208, 210, 211, 213, 214, 215, 216,
-    217, 218, 219, 220, 221, 222, 224, 226, 227, 239, 240, 241,
+    32, 57, 59, 64, 67, 113, 118, 139, 152, 157, 161, 164, 172, 177, 178, 179, 201, 202, 208, 210,
+    211, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 224, 226, 227, 239, 240, 241,
 ];
 
 /// Option bits of these steps (record bytes 24–27, FORMAT.md §8).
@@ -793,8 +798,9 @@ impl Engine {
                 if !found {
                     return Err(error::OBJECT_MISSING);
                 }
-                // Bytes 22–23: 1 Reset, 2 Reload, 3 Go Forward, 4 Go Back,
-                // 5 Go to URL (FileMaker 26's XML export names each).
+                // NET-05 v1.1 §2.3.1: bytes 22–23 1 Reset, 2 Reload, 3 Go
+                // Forward, 4 Go Back, 5 Go to URL (URL at part 0001);
+                // any other value is Reset (§2.3).
                 let action = if s.id == PERFORM_JAVASCRIPT {
                     let n = js_parameter_count(p);
                     let mut parameters = Vec::new();
@@ -807,12 +813,11 @@ impl Engine {
                     }
                 } else {
                     match s.arg {
-                        1 => WebAction::Reset,
                         2 => WebAction::Reload,
                         3 => WebAction::Forward,
                         4 => WebAction::Back,
                         5 => WebAction::Go(second),
-                        _ => return Ok(Flow::Next),
+                        _ => WebAction::Reset,
                     }
                 };
                 match host.web_viewer(&name, action) {
@@ -829,10 +834,27 @@ impl Engine {
             SPEAK | DIAL_PHONE | REGION_MONITOR => Err(error::UNAVAILABLE),
             EXECUTE_SQL => Err(err::COMMAND_INVALID),
             ENABLE_TOUCH_KEYBOARD => Ok(Flow::Next),
-            // No spelling dictionaries or popovers are drawn, and the
-            // layout is drawn every frame: nothing to do.
-            CHECK_SELECTION | CHECK_RECORD | CHECK_FOUND_SET | SET_DICTIONARY | REFRESH_OBJECT
-            | CLOSE_POPOVER | REFRESH_PORTAL => Ok(Flow::Next),
+            // SCR-12 §2.6, LOC-03 §1: the Spelling steps do what the
+            // commands of Edit › Spelling do.
+            CHECK_SELECTION => self.check_selection(host, s),
+            CHECK_RECORD => ui(UiRequest::Dialog(crate::AppDialog::CheckRecord)),
+            CHECK_FOUND_SET => ui(UiRequest::Dialog(crate::AppDialog::CheckFoundSet)),
+            CORRECT_WORD => ui(UiRequest::Dialog(crate::AppDialog::CorrectWord)),
+            SPELLING_OPTIONS => ui(UiRequest::Dialog(crate::AppDialog::SpellingOptions)),
+            SELECT_DICTIONARIES => ui(UiRequest::Dialog(crate::AppDialog::SelectDictionaries)),
+            EDIT_USER_DICTIONARY => ui(UiRequest::Dialog(crate::AppDialog::UserDictionary)),
+            // SCR-21 §2.4: « Oui » stores 3 in bytes 24–25 (`bit::ON`).
+            ALLOW_FORMATTING_BAR => {
+                self.allow_formatting_bar = o & bit::ON != 0;
+                Ok(Flow::Next)
+            }
+            // SCR-20 §2.1: the Launch Center's Favorites and Create tab.
+            OPEN_FAVORITES => ui(UiRequest::Dialog(crate::AppDialog::Favorites)),
+            OPEN_STARTER_SOLUTION => ui(UiRequest::Dialog(crate::AppDialog::StarterSolution)),
+            // No main dictionaries ship with BaseCraft (SCR-12 §2.7 gives
+            // only two numbers); popovers are not drawn, and the layout is
+            // drawn every frame: nothing to do.
+            SET_DICTIONARY | REFRESH_OBJECT | CLOSE_POPOVER | REFRESH_PORTAL => Ok(Flow::Next),
             // Get ( UseSystemFormatsState ) and the locale elements' Active.
             SET_USE_SYSTEM_FORMATS => {
                 calc::functions::set_use_system_formats(o & bit::ON != 0);
@@ -973,9 +995,65 @@ impl Engine {
                 Err(engine::PRIVILEGES)
             }
             id if UNSUPPORTED.contains(&id) => Err(error::UNAVAILABLE),
+            // SCR-20 §2.1: the design dialogs BaseCraft has.
+            id if DESIGN_DIALOGS.contains(&id) => {
+                use crate::AppDialog as D;
+                ui(UiRequest::Dialog(match id {
+                    38 => D::ManageDatabase,
+                    112 => D::ManageValueLists,
+                    114 => D::FileOptions,
+                    140 => D::ManageDataSources,
+                    151 => D::ManageLayouts,
+                    156 => D::ManageContainers,
+                    _ => D::ManageThemes,
+                }))
+            }
             _ => return None,
         };
         Some(r)
+    }
+
+    /// Check Selection (SCR-12 §2.7: `0x1000` select entire contents, the
+    /// field in the reference): a field named that is not active goes
+    /// active first, its insertion point at the end, as for the editing
+    /// steps (§2.5.1). Nothing selected, or a related field: nothing to
+    /// check (🔸 the spec ran none of these).
+    fn check_selection(&mut self, host: &mut dyn Host, s: &Step) -> Result<Flow, u32> {
+        let active = host.window().field;
+        let Some(f) = s.inline_field().or(active) else {
+            return Ok(Flow::Next);
+        };
+        let Some(len) = self.field_value(host, f).map(|v| v.chars().count()) else {
+            return Ok(Flow::Next);
+        };
+        if active != Some(f) {
+            if !host.go_to_field(Some(f), false) {
+                return Err(error::FIELD_MISSING);
+            }
+            let w = host.window();
+            w.field = Some(f);
+            w.object.clear();
+            w.selection = (len, 0);
+        }
+        let (start, n) = if s.options & bit::SELECT != 0 {
+            (0, len)
+        } else {
+            host.window().selection
+        };
+        let (table, _, rec) = Self::context(host);
+        let same = host.db().table_of(f.to).map(|t| t.id) == Some(table);
+        match rec {
+            Some(record) if same && n > 0 => {
+                ui(UiRequest::Dialog(crate::AppDialog::CheckSelection {
+                    table,
+                    record,
+                    field: f.field,
+                    start,
+                    len: n,
+                }))
+            }
+            _ => Ok(Flow::Next),
+        }
     }
 
     /// Delete Portal Row: the related record of the current portal row.

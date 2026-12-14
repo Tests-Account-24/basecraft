@@ -462,6 +462,25 @@ impl App {
         self.spell.check = Some(Check::new(sources));
     }
 
+    /// Check Selection from a script (SCR-12): characters `chars` of
+    /// field `key` of record `r` of table `t`.
+    pub(crate) fn open_spelling_range(&mut self, t: u32, r: usize, key: u32, chars: Range<usize>) {
+        if !self.commit() {
+            return;
+        }
+        let Some(v) = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.db.table(t)?.raw(r, key).cloned())
+        else {
+            return;
+        };
+        let byte = |c: usize| v.char_indices().nth(c).map_or(v.len(), |(b, _)| b);
+        let range = byte(chars.start)..byte(chars.end);
+        let text = v[range.clone()].to_string();
+        self.spell.check = Some(Check::new(vec![(t, r, key, range, text)]));
+    }
+
     /// The field being edited: (table, record, key, byte range, value)
     /// of its selection (not empty), or with `word` of the word at its
     /// insertion point or selection (`fmstore::spelling::word_at`).
@@ -544,6 +563,13 @@ impl App {
             .map(|s| (s.id, s.name))
             .collect();
         self.spell.pick = (layouts, scripts);
+    }
+
+    /// Spelling Options (step 107): File Options on its Spelling tab
+    /// (LOC-03 §2.1: the options live there).
+    pub(crate) fn open_spelling_options(&mut self) {
+        self.open_file_options();
+        self.spell.options_tab = 3;
     }
 
     /// The spelling dialogs while open.
@@ -1569,5 +1595,51 @@ monde
                 .map(|t| t.script),
             Some(7)
         );
+    }
+
+    /// SCR-12 / SCR-20: the Spelling and Open Menu Item steps open what
+    /// their menu command opens; Check Selection checks the characters
+    /// the script selected.
+    #[test]
+    fn steps_open_their_dialogs() {
+        use script::{AppDialog as D, UiRequest};
+        set_main(Some(WordList::parse(
+            "bonjour
+le
+monde
+",
+        )));
+        let mut app = notes_app("Bonjour le mond");
+        let ctx = egui::Context::default();
+        let t = app.doc.as_ref().unwrap().db.tables[0].clone();
+        let f = t.fields.iter().find(|f| f.name == "Body").unwrap().id;
+        let open = |app: &mut App, d| app.ui_request(&ctx, &UiRequest::Dialog(d));
+        let sel = D::CheckSelection {
+            table: t.id,
+            record: 0,
+            field: f,
+            start: 11,
+            len: 4,
+        };
+        assert_eq!(open(&mut app, sel), Some(script::Answer::Continue));
+        let c = app.spell.check.take().unwrap();
+        assert_eq!((c.word.as_str(), c.walk.words_checked()), ("mond", 1));
+        open(&mut app, D::CheckRecord);
+        assert_eq!(app.spell.check.take().unwrap().word, "mond");
+        open(&mut app, D::SpellingOptions);
+        assert!(app.spell.options.is_some());
+        assert_eq!(app.spell.options_tab, 3);
+        open(&mut app, D::SelectDictionaries);
+        assert!(app.spell.dicts.is_some());
+        open(&mut app, D::UserDictionary);
+        assert!(app.spell.user.is_some());
+        open(&mut app, D::ManageThemes);
+        assert!(app.manage_themes.is_some());
+        open(&mut app, D::Favorites);
+        assert_eq!(app.launch.tab, Some(crate::launch::Tab::Favorites));
+        assert!(app.launch.open);
+        open(&mut app, D::StarterSolution);
+        assert_eq!(app.launch.tab, Some(crate::launch::Tab::Create));
+        set_main(None);
     }
 }

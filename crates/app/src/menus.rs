@@ -1265,16 +1265,18 @@ impl App {
                 Act::Customize,
             ),
             // APP-11 §2.2: Browse mode only (BaseCraft has no bar in
-            // Layout mode).
+            // Layout mode); not after Allow Formatting Bar [Off].
             checked(
                 it(
                     "Barre de texte",
                     "Formatting Bar",
                     "",
-                    self.mode() == Mode::Browse,
+                    self.mode() == Mode::Browse && self.formatting_bar_allowed(),
                     Act::FormattingBar,
                 ),
-                self.menu_state.formatting_bar && self.mode() == Mode::Browse,
+                self.menu_state.formatting_bar
+                    && self.mode() == Mode::Browse
+                    && self.formatting_bar_allowed(),
             ),
         ];
         let zoom = self.win.zoom;
@@ -2907,6 +2909,11 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// Allow Formatting Bar (SCR-21 §2.4): a script may turn it off.
+    pub(crate) fn formatting_bar_allowed(&self) -> bool {
+        self.engine.as_ref().is_none_or(|e| e.allow_formatting_bar)
     }
 
     fn run_app(&mut self, ctx: &egui::Context, a: Act) {
