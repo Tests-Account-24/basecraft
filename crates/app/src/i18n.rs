@@ -516,6 +516,10 @@ pub fn tr(key: &'static str) -> &'static str {
         "Save as New Theme…" => "Enreg. sous nv thème…",
         "Rename Theme…" => "Renommer thème…",
         "Revert Theme Changes" => "Restaurer modifications thème",
+        "Changes will apply to all layouts using this theme. This action cannot be undone." => {
+            "Les changements s'appliqueront à tous les modèles utilisant ce thème. Impossible d'annuler cette action."
+        }
+        "Don't show again" => "Ne plus afficher",
         "Only a BaseCraft theme takes new styles." => {
             "Seul un thème BaseCraft reçoit de nouveaux styles."
         }

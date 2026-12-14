@@ -909,24 +909,28 @@ impl Designer {
         let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
         let style = fmp12::theme::ObjectStyle::parse(&obj.style_raw);
         let ty = style.object_type;
-        // Named styles of the object's type (shapes share type 54), by name.
-        let mut names: Vec<(String, String)> = theme
+        // Named styles of the object's type (shapes share type 54), by
+        // name; those the layout deleted (LAY-04 v1.4 §2.9) left out.
+        let deleted = self.deleted_styles();
+        let mut names: Vec<(String, String, u32)> = theme
             .map(|t| {
                 t.styles
                     .keys()
                     .filter(|(t2, n)| {
-                        !n.is_empty() && (*t2 == ty || matches!(ty, 50..=53) && *t2 == 54)
+                        !n.is_empty()
+                            && !deleted.contains(n)
+                            && (*t2 == ty || matches!(ty, 50..=53) && *t2 == 54)
                     })
-                    .map(|(_, n)| {
+                    .map(|(t2, n)| {
                         let d = self.displays.get(n).cloned().unwrap_or_else(|| n.clone());
-                        (d, n.clone())
+                        (d, n.clone(), *t2)
                     })
                     .collect()
             })
             .unwrap_or_default();
         names.sort();
-        names.dedup();
-        names.insert(0, (tr("Default").to_string(), String::new()));
+        names.dedup_by(|a, b| (&a.0, &a.1) == (&b.0, &b.1));
+        names.insert(0, (tr("Default").to_string(), String::new(), ty));
         let rows = names.len() as f32;
         let (_, _) = ui.allocate_exact_size(
             egui::vec2(w, 90.0 + 23.0 + 25.0 * rows.max(28.0) - 34.0),
@@ -941,11 +945,7 @@ impl Designer {
         );
         // LAY-04 §2.5: a theme with unsaved changes is shown `Name*`.
         let name = theme.map_or("", |t| t.name.as_str());
-        let star = if self.themes.dirty.contains(&self.layout.theme) {
-            "*"
-        } else {
-            ""
-        };
+        let star = if self.theme_dirty() { "*" } else { "" };
         text(
             ui,
             at(o, [51.0, 40.0, 165.0, 12.0]),
@@ -1007,7 +1007,7 @@ impl Designer {
         // LAY-04 v1.2 §2.7: any override, and (1, 1) properties beyond 613.
         let (own, local) = super::local_changes(&obj.style_raw);
         let mut pick = None;
-        for (i, (shown, name)) in names.iter().enumerate() {
+        for (i, (shown, name, class)) in names.iter().enumerate() {
             let r = at(o, [13.0, 111.0 + 25.0 * i as f32, 232.0, 24.0]);
             let on = *name == style.name;
             let resp = ui.interact(
@@ -1031,30 +1031,35 @@ impl Designer {
                 chrome::font(9.0),
                 if on { Color32::WHITE } else { Color32::BLACK },
             );
-            if on {
-                let b = Rect::from_center_size(
-                    r.right_center() - egui::vec2(14.0, 0.0),
-                    egui::vec2(16.0, 16.0),
-                );
+            // §2.9: the badge on the object's style and on the row under
+            // the mouse; its menu acts on that row's style.
+            let b = Rect::from_center_size(
+                r.right_center() - egui::vec2(14.0, 0.0),
+                egui::vec2(16.0, 16.0),
+            );
+            let badge = ui.interact(
+                b,
+                ui.scope_id().with(("bc_style_badge", i)),
+                egui::Sense::click(),
+            );
+            let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&badge));
+            if on || open || resp.hovered() || badge.hovered() {
                 // §2.7: red with local changes; it opens the style menu.
-                let (fill, ink) = if local {
+                let (fill, ink) = if on && local {
                     (rgb(0xE81123), Color32::WHITE)
                 } else {
                     (rgb(0xFCFCFC), rgb(0x787878))
                 };
+                let p = ui.painter();
                 p.circle_filled(b.center(), 7.5, fill);
                 chrome::arrow(p, b.center() + egui::vec2(0.0, 1.0), 7.0, ink);
-                let badge = ui.interact(
-                    b,
-                    ui.scope_id().with("bc_style_badge"),
-                    egui::Sense::click(),
-                );
                 badge.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::Button, true, t("Style menu"))
                 });
-                egui::Popup::menu(&badge).show(|ui| self.style_menu(ui, ids, local, own));
             }
-            if resp.clicked() {
+            egui::Popup::menu(&badge)
+                .show(|ui| self.style_menu(ui, ids, (name, *class), on, (local, own)));
+            if resp.clicked() && !badge.clicked() {
                 pick = Some(name.clone());
             }
         }
@@ -2474,3 +2479,4 @@ fn tab_icon(p: &egui::Painter, c: Pos2, i: usize, color: Color32) {
         }
     }
 }
+

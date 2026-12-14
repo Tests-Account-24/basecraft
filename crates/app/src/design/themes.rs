@@ -12,10 +12,15 @@
 //! nv thème…* (`themes::save_as_new_theme`, the current layout only
 //! switches) and *Renommer thème…* (`themes::rename_theme`). A theme
 //! has unsaved changes (shown `Name*`) after Save as New Style until Save
-//! Changes to Theme or Save as New Theme. 🔸 What *Enregistrer modif.
-//! dans style actuel*, *Renommer style…*, *Supprimer style* and
-//! *Restaurer modifications thème* store is not specified: the first is
-//! greyed, the others shown as observed but do nothing.
+//! Changes to Theme or Save as New Theme.
+//!
+//! LAY-04 v1.4 §2.9: the style menu acts on the row whose badge was
+//! clicked. *Supprimer style* is held by the layout (key `21`,
+//! `themes::with_deleted_style`) and hides the row; *Restaurer
+//! modifications thème* empties key `21`; *Enreg. modif. dans thème*
+//! asks, then rewrites the theme in place (`themes::save_theme_changes`).
+//! 🔸 *Enregistrer modif. dans style actuel* stays greyed and *Renommer
+//! style…* does nothing (where the name goes is not specified).
 
 use eframe::egui::{self, Color32};
 use fmstore::themes::{self as th, ThemeDialog};
@@ -24,6 +29,9 @@ use fmstore::undo::Action;
 use super::Designer;
 use crate::Doc;
 use crate::i18n::tr;
+
+/// The preference *Ne plus afficher* of §2.9's alert sets.
+const NO_ASK: &str = "theme_save_no_alert";
 
 fn storage() -> fmstore::update::Layout {
     fmstore::update::Layout::default()
@@ -49,6 +57,11 @@ pub(crate) struct Themes {
     pub(crate) dirty: std::collections::BTreeSet<u32>,
     /// What needs the document: OK in Change Theme, a style to save.
     todo: Option<Todo>,
+    /// §2.9 the Save Changes to Theme alert is open: its *Ne plus
+    /// afficher* box.
+    confirm: Option<bool>,
+    /// A theme change that failed.
+    failed: Option<String>,
 }
 
 /// A source file for Import Themes: name, bytes, offered themes and boxes.
@@ -59,6 +72,8 @@ enum Todo {
     Style(u64, String),
     /// Save as New Theme (`false`) or Rename Theme (`true`), the name.
     Theme(bool, String),
+    /// §2.9 Save Changes to Theme, confirmed.
+    SaveTheme,
 }
 
 /// A name dialog (§2.7): `title`, `label`, the name box, an error, then
@@ -158,6 +173,62 @@ impl Designer {
         self.change_theme_dialog(ctx);
         self.import_dialog(ctx);
         self.style_dialog(ctx);
+        self.save_theme_alert(ctx);
+    }
+
+    /// §2.9 *Enreg. modif. dans thème*'s alert: *Non*, *Enregistrer*,
+    /// *Annuler* and *Ne plus afficher* (kept in the preferences). 🔸 *Non*
+    /// is taken as *Annuler*: what it does is not specified.
+    fn save_theme_alert(&mut self, ctx: &egui::Context) {
+        if let Some(e) = self.themes.failed.take() {
+            let ok = [(tr("OK"), [338.0, 124.0, 75.0, 23.0])];
+            if crate::wpf::alert(
+                ctx,
+                "bc_theme_failed",
+                [434.0, 190.0],
+                (&e, [62.0, 22.0]),
+                None,
+                &ok,
+            )
+            .is_none()
+            {
+                self.themes.failed = Some(e);
+            }
+        }
+        let Some(mut again) = self.themes.confirm.take() else {
+            return;
+        };
+        let msg =
+            tr("Changes will apply to all layouts using this theme. This action cannot be undone.");
+        let buttons = [
+            (tr("No"), [172.0, 124.0, 75.0, 23.0]),
+            (tr("Save"), [255.0, 124.0, 75.0, 23.0]),
+            (tr("Cancel"), [338.0, 124.0, 75.0, 23.0]),
+        ];
+        let check = (
+            tr("Don't show again"),
+            [62.0, 92.0, 160.0, 16.0],
+            &mut again,
+        );
+        match crate::wpf::alert(
+            ctx,
+            "bc_theme_save",
+            [434.0, 190.0],
+            (msg, [62.0, 22.0]),
+            Some(check),
+            &buttons,
+        ) {
+            None => self.themes.confirm = Some(again),
+            Some(1) => {
+                if again {
+                    let mut p = crate::prefs::get();
+                    p.extra.insert(NO_ASK.into(), "true".into());
+                    crate::prefs::set(p);
+                }
+                self.themes.todo = Some(Todo::SaveTheme);
+            }
+            Some(_) => {}
+        }
     }
 
     fn change_theme_dialog(&mut self, ctx: &egui::Context) {
@@ -275,35 +346,84 @@ impl Designer {
         }
     }
 
-    /// §2.7 the style menu of the selected objects `ids`: `own` when the
-    /// (1, 1) block has local properties (Save as New Style, §2.5), `local`
-    /// with any override (Revert Changes to Style).
-    pub(super) fn style_menu(&mut self, ui: &mut egui::Ui, ids: &[u64], local: bool, own: bool) {
+    /// §2.7 / §2.9 the style menu of the row `row` (its style key and
+    /// class; an empty key is *Default*) for the selected objects `ids`;
+    /// `mine` when the row is their style. `own` when the (1, 1) block
+    /// has local properties (Save as New Style, §2.5), `local` with any
+    /// override (Revert Changes to Style).
+    ///
+    /// Conflict kept: §2.9 T24 greys *Enreg. sous Nv style…* on a shape
+    /// with a local radius; BaseCraft keeps it enabled there, as it is
+    /// how a style is made (§2.5).
+    pub(super) fn style_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        ids: &[u64],
+        row: (&str, u32),
+        mine: bool,
+        (local, own): (bool, bool),
+    ) {
         let item = |ui: &mut egui::Ui, on: bool, label| {
             ui.add_enabled(on, egui::Button::new(tr(label))).clicked()
         };
         item(ui, false, "Save Changes to Current Style");
-        if item(ui, own && ids.len() == 1, "Save as New Style…") {
+        if item(ui, mine && own && ids.len() == 1, "Save as New Style…") {
             self.open_save_style(ids[0]);
         }
+        // §2.9 greys these for the layout background's *Par défaut* only
+        // (BaseCraft's Inspector lists styles for one object); a class's
+        // *Default* row keeps them as v1.2 saw, and is never deleted.
         item(ui, true, "Rename Style…");
         ui.separator();
-        if item(ui, local, "Revert Changes to Style") {
+        if item(ui, mine && local, "Revert Changes to Style") {
             self.set_styles(ids, "revert", th::without_local);
         }
-        item(ui, true, "Delete Style");
+        if item(ui, true, "Delete Style") && !row.0.is_empty() {
+            self.delete_style(row.0, row.1);
+        }
+    }
+
+    /// §2.9 *Supprimer style*: asks nothing; the layout holds it (key
+    /// `21`) until the theme is saved or reverted.
+    pub(crate) fn delete_style(&mut self, key: &str, class: u32) {
+        self.checkpoint_as(Action::Format);
+        self.layout.styles_raw =
+            th::with_deleted_style(&self.layout.styles_raw, key, u64::from(class));
+        self.settle();
+    }
+
+    /// The styles the layout deleted (§2.9), not saved to the theme yet.
+    pub(crate) fn deleted_styles(&self) -> Vec<String> {
+        th::deleted_styles(&self.layout.styles_raw)
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect()
+    }
+
+    /// Whether the layout's theme has unsaved changes: a style saved
+    /// into it (§2.5) or a style deleted (§2.9).
+    pub(crate) fn theme_dirty(&self) -> bool {
+        self.themes.dirty.contains(&self.layout.theme) || !self.deleted_styles().is_empty()
+    }
+
+    /// §2.9 *Restaurer modifications thème*: key `21` emptied.
+    pub(crate) fn revert_theme_changes(&mut self) {
+        if !self.layout.styles_raw.is_empty() {
+            self.checkpoint_as(Action::Format);
+            self.layout.styles_raw.clear();
+            self.settle();
+        }
     }
 
     /// §2.7 the theme menu of the layout's theme `name`.
     pub(super) fn theme_menu(&mut self, ui: &mut egui::Ui, name: &str) {
-        let theme = self.layout.theme;
-        let dirty = self.themes.dirty.contains(&theme);
+        let dirty = self.theme_dirty();
         let item = |ui: &mut egui::Ui, on: bool, label| {
             ui.add_enabled(on, egui::Button::new(tr(label))).clicked()
         };
-        // BaseCraft stored the style in the theme already (§2.5).
+        // §2.9: asks first, unless *Ne plus afficher* was checked.
         if item(ui, dirty, "Save Changes to Theme") {
-            self.themes.dirty.remove(&theme);
+            self.ask_save_theme();
         }
         if item(ui, dirty, "Save as New Theme…") {
             self.themes.theme_name = Some((false, String::new(), None));
@@ -312,7 +432,20 @@ impl Designer {
             self.themes.theme_name = Some((true, name.to_string(), None));
         }
         ui.separator();
-        item(ui, dirty, "Revert Theme Changes");
+        // 🔸 A style saved into the theme (§2.5) is already stored there
+        // and stays; only the layout's key `21` is dropped.
+        if item(ui, dirty, "Revert Theme Changes") {
+            self.revert_theme_changes();
+        }
+    }
+
+    /// §2.9 Save Changes to Theme: the alert, or straight on.
+    pub(crate) fn ask_save_theme(&mut self) {
+        if crate::prefs::get().flag(NO_ASK) {
+            self.themes.todo = Some(Todo::SaveTheme);
+        } else {
+            self.themes.confirm = Some(false);
+        }
     }
 
     /// What the theme dialogs left for the document: the Change Theme
@@ -353,6 +486,11 @@ impl Designer {
                     self.themes.theme_name = Some((rename, name, Some(e)));
                 }
             }
+            Some(Todo::SaveTheme) => {
+                if let Err(e) = self.save_theme(d) {
+                    self.themes.failed = Some(e);
+                }
+            }
             None => {}
         }
     }
@@ -382,17 +520,39 @@ impl Designer {
         Ok(())
     }
 
+    /// §2.9 *Enregistrer*: the layout is saved into the file, then
+    /// `fmstore::themes::save_theme_changes` (one « Formatage » step).
+    pub(crate) fn save_theme(&mut self, d: &mut Doc) -> Result<(), String> {
+        let (before, theme) = (self.layout.clone(), self.layout.theme);
+        let mut bytes = self.saved_file(d)?;
+        let l = self.layout.id;
+        th::save_theme_changes(&mut bytes, l, fmp12::save::AUTHOR, storage())
+            .map_err(|e| err(&e))?;
+        reload(d, bytes)?;
+        if let Some(fresh) = d.db.layouts.iter().find(|x| x.id == l).cloned() {
+            self.layout = fresh;
+            self.saved = self.layout.clone();
+            self.record(before, Some(Action::Format));
+        }
+        self.themes.dirty.remove(&theme);
+        Ok(())
+    }
+
+    /// The file with this layout's edits written (its pictures too).
+    fn saved_file(&mut self, d: &mut Doc) -> Result<Vec<u8>, String> {
+        self.apply(d);
+        let base = fmp12::save::save_layouts_with_icons(&d.file, &d.db.layouts, &d.db.pictures)
+            .map_err(|e| err(&e))?;
+        let file = fmp12::File::from_bytes(base).map_err(|e| err(&e))?;
+        fmp12::containers::save_layout_pictures(&file, &d.file, &d.db.pictures).map_err(|e| err(&e))
+    }
+
     /// LAY-04 §2.5 on object `id`: the layout is saved into the file, then
     /// `fmstore::themes::save_style_to_theme` makes the style and the
     /// object takes it (one « Formatage » step).
     fn save_style(&mut self, d: &mut Doc, id: u64, name: &str) -> Result<(), String> {
         let before = self.layout.clone();
-        self.apply(d);
-        let base = fmp12::save::save_layouts_with_icons(&d.file, &d.db.layouts, &d.db.pictures)
-            .map_err(|e| err(&e))?;
-        let file = fmp12::File::from_bytes(base).map_err(|e| err(&e))?;
-        let mut bytes = fmp12::containers::save_layout_pictures(&file, &d.file, &d.db.pictures)
-            .map_err(|e| err(&e))?;
+        let mut bytes = self.saved_file(d)?;
         let l = self.layout.id;
         th::save_style_to_theme(
             &mut bytes,

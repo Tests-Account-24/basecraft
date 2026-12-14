@@ -1316,3 +1316,176 @@ pub fn delete_theme(
     commit(file, &before, &m, storage).map_err(TableError::from)?;
     Ok(None)
 }
+
+// ---------------------------------------------------------------- §2.9
+
+/// v1.4 §2.9: key `21` of a layout entry `04/05/<layout>`, the theme
+/// changes the layout holds until *Enreg. modif. dans thème*.
+pub const PENDING: u8 = 0x21;
+
+/// The styles key `21` holds as deleted: each field 3 { 1 = the style's
+/// key, 3 = a number, `54` in the test (🔸; BaseCraft writes the style's
+/// class there) }.
+pub fn deleted_styles(raw: &[u8]) -> Vec<(String, u64)> {
+    let Some(b) = Block::decode(raw) else {
+        return Vec::new();
+    };
+    b.all(3)
+        .filter_map(|v| {
+            let Value::Bytes(r) = v else { return None };
+            let r = Block::decode(r)?;
+            let key = String::from_utf8_lossy(r.bytes(1)?).into_owned();
+            Some((key, r.int(3).unwrap_or(0)))
+        })
+        .collect()
+}
+
+/// *Supprimer style* `key` (of class `class`): key `21` with one more
+/// field 3, the bytes before it kept (T26: `1A 15 0A 11` + the 17-byte
+/// key + `18 36`).
+pub fn with_deleted_style(raw: &[u8], key: &str, class: u64) -> Vec<u8> {
+    let e = Block(vec![
+        (1, Value::Bytes(key.as_bytes().to_vec())),
+        (3, Value::Int(class)),
+    ]);
+    [raw, &Block(vec![(3, nested(&e))]).encode()].concat()
+}
+
+/// v1.4 §2.9 *Enreg. modif. dans thème*, *Enregistrer*, on layout
+/// `layout`: the styles its key `21` deletes leave its theme's `16` /
+/// `17` (BaseCraft's themes only: a Claris theme's style data is not
+/// read), and key `21` is emptied (length 0). The theme entry is
+/// rewritten in place (id and `0A` kept); a theme not yet made in the
+/// file becomes one: `0D` = [`CUSTOM_FAMILY`], a new `10`, `18` = the old
+/// `10`, `19` = `00000001`, its name index entry rewritten. 🔸 The preview
+/// `0E` is kept as it was (BaseCraft draws none).
+pub fn save_theme_changes(
+    file: &mut Vec<u8>,
+    layout: u32,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    layouts::edit_layout(file, layout, who, storage, |m, e| {
+        let pending = join(e, &[&[PENDING]]);
+        let gone: Vec<String> = get(m, pending.clone())
+            .map(|v| deleted_styles(v))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        let theme = get(m, join(e, &[&[K0B]]))
+            .and_then(|v| parse_id_value(v))
+            .ok_or(malformed("layout theme"))?;
+        let mut t = theme_at(m, theme)?;
+        if let Some(mut styles) = t.styles() {
+            styles.retain(|s| !s.custom.as_ref().is_some_and(|c| gone.contains(c)));
+            t.style = encode_styles(&styles);
+            t.metadata = encode_metadata(&styles);
+        }
+        if !t.personal() {
+            let old =
+                std::mem::replace(&mut t.internal_id, format!("{CUSTOM_ID_PREFIX}{}", guid()));
+            m.remove(&ItemKey::value(join(
+                &theme_base(),
+                &[&[HEADER], &[NAME_INDEX], &name_key(&old)],
+            )));
+            t.previous_id = Some(old);
+            t.k19 = Some(vec![0, 0, 0, 1]);
+            t.family = CUSTOM_FAMILY.into();
+        }
+        put_theme(m, &t, who)?;
+        m.insert(ItemKey::value(pending), Vec::new());
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::header::Header;
+    use crate::layouts::{NewKind, create_layout};
+    use crate::tree::build_items;
+
+    const WHO: Author<'static> = Author {
+        user: "user1ab",
+        account: "Admin",
+    };
+
+    /// LAY-04 v1.4 T26: key `21` = `1A 15 0A 11` + the 17-byte key +
+    /// `18 36`, read back; a second deletion is appended.
+    #[test]
+    fn t26_key_21_bytes() {
+        let key = "abcdefghijklmnopq";
+        let b = with_deleted_style(&[], key, 54);
+        let want = [&[0x1A, 0x15, 0x0A, 0x11][..], key.as_bytes(), &[0x18, 0x36]].concat();
+        assert_eq!(b, want);
+        assert_eq!(deleted_styles(&b), [(key.to_string(), 54)]);
+        let two = with_deleted_style(&b, "x", 61);
+        assert_eq!(&two[..b.len()], &b[..]);
+        assert_eq!(deleted_styles(&two).len(), 2);
+        assert!(deleted_styles(&[]).is_empty());
+    }
+
+    /// T26 / T28: a style deleted on layout `CP` leaves the theme entry
+    /// as it was; *Enreg. modif. dans thème* drops the style, keeps the
+    /// id and `0A`, makes the theme the file's own (`0D`, new `10`, `18` =
+    /// the old `10`, `19` = 1, name index entry moved) and empties key
+    /// `21` (length 0).
+    #[test]
+    fn t28_save_theme_changes() {
+        let st = Storage::default();
+        let mut f = build_items(Header::new(0x1000), &[], st).unwrap();
+        let l = create_layout(&mut f, "CP", 1_065_089, NewKind::Form, true, None, WHO, st).unwrap();
+        let (id, mut t) = read_theme_catalogue(&f).unwrap().pop_first().unwrap();
+        let mut styles = t.styles().unwrap();
+        let key = new_style_id();
+        styles.push(Style {
+            class: CLASS_RECTANGLE,
+            custom: Some(key.clone()),
+            name: Some("Noir".into()),
+            props: BTreeMap::new(),
+        });
+        t.style = encode_styles(&styles);
+        t.metadata = encode_metadata(&styles);
+        write_theme(&mut f, &t, WHO, st).unwrap();
+        let before = read_theme_catalogue(&f).unwrap().remove(&id).unwrap();
+        assert!(!before.personal());
+        let mut pending = FullKey::new();
+        layouts::edit_layout(&mut f, l, WHO, st, |m, e| {
+            pending = join(e, &[&[PENDING]]);
+            m.insert(
+                ItemKey::value(pending.clone()),
+                with_deleted_style(&[], &key, 51),
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(read_theme_catalogue(&f).unwrap()[&id], before);
+        save_theme_changes(&mut f, l, WHO, st).unwrap();
+        let after = read_theme_catalogue(&f).unwrap().remove(&id).unwrap();
+        assert_eq!(after.name, before.name);
+        assert_eq!(after.family, CUSTOM_FAMILY);
+        assert_ne!(after.internal_id, before.internal_id);
+        assert_eq!(
+            after.previous_id.as_deref(),
+            Some(before.internal_id.as_str())
+        );
+        assert_eq!(after.k19, Some(vec![0, 0, 0, 1]));
+        let left = after.styles().unwrap();
+        assert!(
+            left.iter()
+                .all(|s| s.custom.as_deref() != Some(key.as_str()))
+        );
+        assert_eq!(left.len(), styles.len() - 1);
+        let m = items(&f).unwrap();
+        assert_eq!(get(&m, pending), Some(&Vec::new()));
+        let index = |n: &str| {
+            let k = join(&theme_base(), &[&[HEADER], &[NAME_INDEX], &name_key(n)]);
+            get(&m, k).cloned()
+        };
+        assert_eq!(index(&before.internal_id), None);
+        assert_eq!(index(&after.internal_id), id_value(id));
+    }
+}

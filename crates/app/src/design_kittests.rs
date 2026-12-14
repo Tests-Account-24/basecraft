@@ -1381,6 +1381,117 @@ fn lay04_style_and_theme_menus() {
     );
 }
 
+/// LAY-04 v1.4 §2.9 (T26–T28) in the Inspector › Styles: *Supprimer
+/// style* hides the row, marks the theme `*` and is held by the layout's
+/// key `21` (saved with the layout, the theme unchanged); *Restaurer
+/// modifications thème* empties it; *Enreg. modif. dans thème* asks, then
+/// drops the style from the theme and empties key `21`.
+#[test]
+fn lay04_delete_style_and_theme_changes() {
+    use fmstore::themes as th;
+    let fill = override_style((1, 1), fmstore::layouts::PROP_FILL, [1.0, 0.0, 0.0, 1.0]);
+    let (app, lid, ids) = styled_app(&[(fill.clone(), Some("St1")), (fill, None)]);
+    let mut h = layout_mode_in(harness_for(app));
+    let select = |h: &mut Harness<'_, App>| {
+        let ds = h.state_mut().designer.as_mut().unwrap();
+        ds.select([u64::from(ids[0])]);
+        h.run_steps(2);
+    };
+    let menu = |h: &mut Harness<'_, App>, which: &'static str| {
+        h.get_by_label(crate::design::panes::t(which)).click();
+        h.run_steps(2);
+    };
+    let rows = |h: &Harness<'_, App>| {
+        h.query_all_by_label("St1")
+            .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::ListItem)
+            .count()
+    };
+    let theme_states = |h: &Harness<'_, App>| {
+        [
+            "Save Changes to Theme",
+            "Save as New Theme…",
+            "Rename Theme…",
+            "Revert Theme Changes",
+        ]
+        .map(|i| item_enabled(h, i))
+    };
+    let saved = |h: &mut Harness<'_, App>| {
+        save_layout(h);
+        let out = crate::saved_bytes(h.state().doc.as_ref().unwrap(), None).unwrap();
+        let file = fmp12::File::from_bytes(out.clone()).unwrap();
+        let l = fmp12::layouts::layouts(&file).unwrap();
+        let raw = l.into_iter().find(|l| l.id == lid).unwrap().styles_raw;
+        (out, raw)
+    };
+    select(&mut h);
+    h.get_by_label(crate::design::panes::t("Styles")).click();
+    h.run_steps(2);
+    assert_eq!(rows(&h), 1);
+    let key = fmp12::theme::ObjectStyle::parse(
+        &designer(&h)
+            .layout
+            .objects
+            .iter()
+            .find(|o| o.id == u64::from(ids[0]))
+            .unwrap()
+            .style_raw,
+    )
+    .name;
+    let theme = designer(&h).layout.theme;
+    let cat = |b: &[u8]| th::read_theme_catalogue(b).unwrap().remove(&theme).unwrap();
+    let before = cat(h.state().doc.as_ref().unwrap().file.bytes());
+    // T26.
+    menu(&mut h, "Style menu");
+    h.get_by_label(tr("Delete Style")).click();
+    h.run_steps(2);
+    assert_eq!(rows(&h), 0);
+    assert!(designer(&h).theme_dirty());
+    menu(&mut h, "Theme menu");
+    assert_eq!(theme_states(&h), [true, true, false, true]);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    let (out, raw) = saved(&mut h);
+    assert_eq!(th::deleted_styles(&raw).first().map(|x| &x.0), Some(&key));
+    assert_eq!(cat(&out), before, "the theme entry is not changed");
+    // T27.
+    select(&mut h);
+    menu(&mut h, "Theme menu");
+    h.get_by_label(tr("Revert Theme Changes")).click();
+    h.run_steps(2);
+    assert_eq!(rows(&h), 1);
+    assert!(!designer(&h).theme_dirty());
+    let (_, raw) = saved(&mut h);
+    assert!(raw.is_empty());
+    // T28.
+    select(&mut h);
+    menu(&mut h, "Style menu");
+    h.get_by_label(tr("Delete Style")).click();
+    h.run_steps(2);
+    menu(&mut h, "Theme menu");
+    h.get_by_label(tr("Save Changes to Theme")).click();
+    h.run_steps(3);
+    h.get_by_label(tr(
+        "Changes will apply to all layouts using this theme. This action cannot be undone.",
+    ));
+    h.get_all_by_label(tr("Save")).last().unwrap().click();
+    h.run_steps(3);
+    assert!(!designer(&h).theme_dirty());
+    let (out, raw) = saved(&mut h);
+    assert!(raw.is_empty());
+    let after = cat(&out);
+    assert_eq!((after.id, &after.name), (before.id, &before.name));
+    let gone = |t: &th::Theme| {
+        t.styles()
+            .unwrap()
+            .iter()
+            .all(|s| s.custom.as_ref() != Some(&key))
+    };
+    assert!(!gone(&before) && gone(&after));
+    select(&mut h);
+    menu(&mut h, "Theme menu");
+    assert_eq!(theme_states(&h), [false, false, true, false]);
+}
+
 /// LAY-04 v1.2 §2.6 in Browse mode: a field whose overrides fill it red
 /// on hover and blue with the focus is drawn white, red under the
 /// pointer, blue once clicked into.
