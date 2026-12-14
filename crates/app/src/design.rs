@@ -373,6 +373,8 @@ pub struct Designer {
     tool: Tool,
     drag: Option<Drag>,
     pub(crate) tab: Tab,
+    /// APP-13 v1.1 §2.4: the New Inspector window's tab.
+    pub(crate) extra_tab: Tab,
     text_edit: Option<(u64, String)>,
     /// LAY-13 §2.1: the point (layout coordinates) last clicked on the
     /// empty layout, where the Insert menu centres what it makes.
@@ -632,6 +634,7 @@ impl Designer {
             tool: Tool::Select,
             drag: None,
             tab: Tab::Position,
+            extra_tab: Tab::Position,
             text_edit: None,
             place: None,
             caret: None,

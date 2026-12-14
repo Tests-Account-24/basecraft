@@ -32,6 +32,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Blank" => "Vide",
         "Convert" => "Convertir",
         "Untitled" => "Sans titre",
+        "Save As" => "Enregistrer sous",
         BLANK_ABOUT => {
             "App vide contenant une table, des rubriques par défaut et un modèle.\n\n\
              Vous pouvez développer un fichier vide à l'aide de Tables supplémentaires."
@@ -295,11 +296,37 @@ pub fn template_file(k: usize) -> Result<(String, Vec<u8>), String> {
     Ok((name.to_string(), bytes))
 }
 
-/// Create › Blank's file: one table with FileMaker's default fields
-/// (primary key, creation and modification stamps) and its layout.
-pub(crate) fn blank_file() -> Result<Vec<u8>, String> {
+/// « Enregistrer sous » for a new file named `name` (`FileMaker
+/// (*.fmp12)`, APP-14 §2.1); `None` on Cancel. The tests answer with
+/// [`SAVE_AS`] instead of the OS dialog.
+#[cfg(not(target_arch = "wasm32"))]
+fn save_as(name: &str) -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    {
+        let _ = name;
+        SAVE_AS.with(|p| p.borrow_mut().take())
+    }
+    #[cfg(not(test))]
+    rfd::FileDialog::new()
+        .set_title(t("Save As"))
+        .add_filter("FileMaker", &["fmp12"])
+        .set_file_name(name)
+        .save_file()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The tests' answer to the next « Enregistrer sous » (`None`: Cancel).
+    pub(crate) static SAVE_AS: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Create › Blank's file: one table named `table` (APP-14 §2.2: the
+/// file's name) with FileMaker's default fields (primary key, creation and
+/// modification stamps) and its layout.
+pub(crate) fn blank_file(table: &str) -> Result<Vec<u8>, String> {
     let e = |e: &dyn std::fmt::Display| e.to_string();
-    let bytes = prefs::new_file(t("Untitled"))?;
+    let bytes = prefs::new_file(table)?;
     let mut file = fmp12::File::from_bytes(bytes).map_err(|x| e(&x))?;
     let mut db = Database::load(&file).map_err(|x| e(&x))?;
     let table = db.tables.first().map(|x| x.id).ok_or("no table")?;
@@ -353,12 +380,47 @@ impl App {
         }
     }
 
-    /// Create › Blank: a new file with one table, in this window or a new one.
+    /// Create › Blank (APP-14 §2.1): « Enregistrer sous » first, with
+    /// `Sans titre.fmp12`; the file is written at once, then opens with
+    /// Manage Database on Fields (§2.2). Cancel writes nothing and leaves
+    /// the Launch Center open. In the browser the file opens unsaved.
     pub fn new_blank(&mut self) {
-        match blank_file() {
-            Ok(b) => self.open_more(t("Untitled").into(), b),
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(p) = save_as(&format!("{}.fmp12", t("Untitled"))) else {
+                return;
+            };
+            self.launch.open = false;
+            if let Err(e) = self.create_blank_at(&p) {
+                self.error = Some(e);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        match blank_file(t("Untitled")) {
+            Ok(b) => {
+                self.launch.open = false;
+                self.open_more(t("Untitled").into(), b);
+            }
             Err(e) => self.error = Some(e),
         }
+    }
+
+    /// Writes a blank file at `p` (its table named after the file), opens
+    /// it and its Manage Database dialog.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn create_blank_at(&mut self, p: &std::path::Path) -> Result<(), String> {
+        let stem = p
+            .file_stem()
+            .map_or(String::new(), |s| s.to_string_lossy().into_owned());
+        let bytes = blank_file(&stem)?;
+        std::fs::write(p, &bytes).map_err(|e| e.to_string())?;
+        self.open_path(p);
+        if self.is_file(p) {
+            self.open_manage_database();
+        } else if let Some(a) = self.others.iter_mut().find(|a| a.is_file(p)) {
+            a.open_manage_database();
+        }
+        Ok(())
     }
 
     /// File › Launch Center while a file is open.
@@ -492,12 +554,14 @@ impl App {
                 }
             }
             Some(Act::Create) => {
-                self.launch.open = false;
                 if let Some(k) = self.launch.template {
+                    self.launch.open = false;
                     self.create_from_template(k);
                 } else if self.launch.convert {
+                    self.launch.open = false;
                     self.pick_convert(ui.ctx());
                 } else {
+                    // APP-14 §2.1: Cancel keeps the Launch Center open.
                     self.new_blank();
                 }
             }

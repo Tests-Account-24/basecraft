@@ -22,6 +22,11 @@ pub(crate) fn t(key: &'static str) -> &'static str {
         return tr(key);
     }
     match key {
+        "Accessibility Inspector" => "Inspecteur d'accessibilité",
+        "A11y label" => "Etiquette",
+        "A11y title" => "Titre",
+        "A11y help" => "Aide",
+        "+ Click to select..." => "+ Cliquer pour sélectionner...",
         "Fields" => "Rubriques",
         "Objects" => "Objets",
         "Add-ons" => "Extensions",
@@ -642,6 +647,56 @@ impl Designer {
         self.field_anchor = Some(id);
     }
 
+    /// APP-13 v1.1 §2.4: the floating windows of View › Inspectors, shown
+    /// in Layout mode only (the caller's), open as the preferences say
+    /// (kept by the application, not in the file). *Nouvel Inspecteur*:
+    /// a second Inspector, its own tab, following the selection.
+    /// *Inspecteur d'accessibilité*: *Etiquette*, *Titre*, *Aide*, greyed
+    /// with nothing selected. 🔸 What its buttons open and where its
+    /// values are stored are not specified: the boxes are read-only.
+    /// ponytail: one New Inspector at most (several are 🔸).
+    pub fn extra_inspectors(&mut self, ctx: &egui::Context, doc: &Doc) {
+        use crate::prefs::{self, A11Y_INSPECTOR, NEW_INSPECTOR};
+        let p = prefs::get();
+        if p.flag(NEW_INSPECTOR) {
+            let mut open = true;
+            let title = tr("Inspector");
+            crate::wpf::tool_window(
+                ctx,
+                "bc_new_inspector",
+                title,
+                [289.0, 962.0],
+                &mut open,
+                |ui| {
+                    std::mem::swap(&mut self.tab, &mut self.extra_tab);
+                    self.inspector_pane(ui, doc);
+                    std::mem::swap(&mut self.tab, &mut self.extra_tab);
+                },
+            );
+            if !open {
+                prefs::set_flag(NEW_INSPECTOR, false);
+            }
+        }
+        if p.flag(A11Y_INSPECTOR) {
+            let mut open = true;
+            let title = t("Accessibility Inspector");
+            let on = !self.sel.is_empty();
+            crate::wpf::tool_window(
+                ctx,
+                "bc_a11y_inspector",
+                title,
+                [259.0, 159.0],
+                &mut open,
+                |ui| {
+                    accessibility_body(ui, on);
+                },
+            );
+            if !open {
+                prefs::set_flag(A11Y_INSPECTOR, false);
+            }
+        }
+    }
+
     /// The Inspector: its four tab icons (38 × 34), then the tab.
     pub fn inspector_pane(&mut self, ui: &mut egui::Ui, doc: &Doc) {
         let full = ui.max_rect();
@@ -909,24 +964,28 @@ impl Designer {
         let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
         let style = fmp12::theme::ObjectStyle::parse(&obj.style_raw);
         let ty = style.object_type;
-        // Named styles of the object's type (shapes share type 54), by name.
-        let mut names: Vec<(String, String)> = theme
+        // Named styles of the object's type (shapes share type 54), by
+        // name; those the layout deleted (LAY-04 v1.4 §2.9) left out.
+        let deleted = self.deleted_styles();
+        let mut names: Vec<(String, String, u32)> = theme
             .map(|t| {
                 t.styles
                     .keys()
                     .filter(|(t2, n)| {
-                        !n.is_empty() && (*t2 == ty || matches!(ty, 50..=53) && *t2 == 54)
+                        !n.is_empty()
+                            && !deleted.contains(n)
+                            && (*t2 == ty || matches!(ty, 50..=53) && *t2 == 54)
                     })
-                    .map(|(_, n)| {
+                    .map(|(t2, n)| {
                         let d = self.displays.get(n).cloned().unwrap_or_else(|| n.clone());
-                        (d, n.clone())
+                        (d, n.clone(), *t2)
                     })
                     .collect()
             })
             .unwrap_or_default();
         names.sort();
-        names.dedup();
-        names.insert(0, (tr("Default").to_string(), String::new()));
+        names.dedup_by(|a, b| (&a.0, &a.1) == (&b.0, &b.1));
+        names.insert(0, (tr("Default").to_string(), String::new(), ty));
         let rows = names.len() as f32;
         let (_, _) = ui.allocate_exact_size(
             egui::vec2(w, 90.0 + 23.0 + 25.0 * rows.max(28.0) - 34.0),
@@ -941,11 +1000,7 @@ impl Designer {
         );
         // LAY-04 §2.5: a theme with unsaved changes is shown `Name*`.
         let name = theme.map_or("", |t| t.name.as_str());
-        let star = if self.themes.dirty.contains(&self.layout.theme) {
-            "*"
-        } else {
-            ""
-        };
+        let star = if self.theme_dirty() { "*" } else { "" };
         text(
             ui,
             at(o, [51.0, 40.0, 165.0, 12.0]),
@@ -1007,7 +1062,7 @@ impl Designer {
         // LAY-04 v1.2 §2.7: any override, and (1, 1) properties beyond 613.
         let (own, local) = super::local_changes(&obj.style_raw);
         let mut pick = None;
-        for (i, (shown, name)) in names.iter().enumerate() {
+        for (i, (shown, name, class)) in names.iter().enumerate() {
             let r = at(o, [13.0, 111.0 + 25.0 * i as f32, 232.0, 24.0]);
             let on = *name == style.name;
             let resp = ui.interact(
@@ -1031,30 +1086,35 @@ impl Designer {
                 chrome::font(9.0),
                 if on { Color32::WHITE } else { Color32::BLACK },
             );
-            if on {
-                let b = Rect::from_center_size(
-                    r.right_center() - egui::vec2(14.0, 0.0),
-                    egui::vec2(16.0, 16.0),
-                );
+            // §2.9: the badge on the object's style and on the row under
+            // the mouse; its menu acts on that row's style.
+            let b = Rect::from_center_size(
+                r.right_center() - egui::vec2(14.0, 0.0),
+                egui::vec2(16.0, 16.0),
+            );
+            let badge = ui.interact(
+                b,
+                ui.scope_id().with(("bc_style_badge", i)),
+                egui::Sense::click(),
+            );
+            let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&badge));
+            if on || open || resp.hovered() || badge.hovered() {
                 // §2.7: red with local changes; it opens the style menu.
-                let (fill, ink) = if local {
+                let (fill, ink) = if on && local {
                     (rgb(0xE81123), Color32::WHITE)
                 } else {
                     (rgb(0xFCFCFC), rgb(0x787878))
                 };
+                let p = ui.painter();
                 p.circle_filled(b.center(), 7.5, fill);
                 chrome::arrow(p, b.center() + egui::vec2(0.0, 1.0), 7.0, ink);
-                let badge = ui.interact(
-                    b,
-                    ui.scope_id().with("bc_style_badge"),
-                    egui::Sense::click(),
-                );
                 badge.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::Button, true, t("Style menu"))
                 });
-                egui::Popup::menu(&badge).show(|ui| self.style_menu(ui, ids, local, own));
             }
-            if resp.clicked() {
+            egui::Popup::menu(&badge)
+                .show(|ui| self.style_menu(ui, ids, (name, *class), on, (local, own)));
+            if resp.clicked() && !badge.clicked() {
                 pick = Some(name.clone());
             }
         }
@@ -2473,4 +2533,37 @@ fn tab_icon(p: &egui::Painter, c: Pos2, i: usize, color: Color32) {
             p.vline(c.x + w, (c.y - 6.0)..=(c.y + 6.0), s);
         }
     }
+}
+
+/// The Accessibility Inspector's three rows (APP-13 v1.1 §2.4), enabled
+/// with an object selected.
+fn accessibility_body(ui: &mut egui::Ui, on: bool) {
+    ui.add_enabled_ui(on, |ui| {
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                egui::Grid::new("bc_a11y").num_columns(2).show(ui, |ui| {
+                    ui.label(t("A11y label"));
+                    ui.horizontal(|ui| {
+                        let _ = ui.button(t("+ Click to select..."));
+                        let _ = ui.button("?");
+                    });
+                    ui.end_row();
+                    for (label, rows) in [("A11y title", 1), ("A11y help", 3)] {
+                        ui.label(t(label));
+                        ui.horizontal(|ui| {
+                            let mut empty = String::new();
+                            ui.add(
+                                egui::TextEdit::multiline(&mut empty)
+                                    .desired_rows(rows)
+                                    .desired_width(150.0)
+                                    .interactive(false),
+                            );
+                            let _ = ui.button("✎");
+                        });
+                        ui.end_row();
+                    }
+                });
+            });
+    });
 }

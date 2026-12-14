@@ -5111,6 +5111,7 @@ impl App {
                 pane("inspector", false, design::panes::INSPECTOR_W)
                     .show(ui, |ui| ds.inspector_pane(ui, d));
             }
+            ds.extra_inspectors(ui.ctx(), d);
             let canvas = egui::Frame::NONE.fill(chrome::rgb(0xD8D8D8));
             egui::CentralPanel::default().frame(canvas).show(ui, |ui| {
                 chrome::region(ui, ui.max_rect(), toolbar::tx("Content"));

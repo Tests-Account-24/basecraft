@@ -339,6 +339,20 @@ pub fn get() -> Prefs {
     })
 }
 
+/// APP-13 v1.1 §2.4: View › Inspectors' floating windows, open or closed
+/// across restarts (kept by the application, not in the file).
+pub const NEW_INSPECTOR: &str = "new_inspector";
+pub const A11Y_INSPECTOR: &str = "accessibility_inspector";
+
+/// Sets check box `key` of [`Prefs::extra`] and writes the settings file.
+pub fn set_flag(key: &str, on: bool) {
+    let mut p = get();
+    if p.flag(key) != on {
+        p.extra.insert(key.into(), on.to_string());
+        set(p);
+    }
+}
+
 /// Whether the open file is saved in place, page by page, as FileMaker
 /// does (STO-05, `fmstore::session`). On by default, like FileMaker (no
 /// journal: a crash in the middle of a commit can leave it half written,
@@ -911,7 +925,8 @@ mod tests {
         assert!(bits(&new_file("T").unwrap()));
         dialog(&set("default_fields", "false"), "OK");
         assert!(!bits(&new_file("T").unwrap()), "§2.3 default fields off");
-        let blank = fmp12::File::from_bytes(crate::launch::blank_file().unwrap()).unwrap();
+        let blank =
+            fmp12::File::from_bytes(crate::launch::blank_file("Sans titre").unwrap()).unwrap();
         let db = engine::Database::load(&blank).unwrap();
         assert!(db.tables[0].fields.is_empty(), "§2.3 Create › Blank");
     }

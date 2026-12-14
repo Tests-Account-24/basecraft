@@ -161,6 +161,8 @@ enum Act {
     Grid,
     Snap,
     Inspector,
+    NewInspector,
+    AccessibilityInspector,
     /// View › Objects › Fields, Objects or Add-ons Tab (0, 1, 2).
     ObjectsTab(u8),
     InsertContainer,
@@ -1264,8 +1266,24 @@ impl App {
                             it("Inspecteur", "Inspector", "Ctrl+I", true, Act::Inspector),
                             ds.show_inspector,
                         ),
-                        grey("Nouvel Inspecteur", "New Inspector", ""),
-                        grey("Inspecteur d'accessibilité", "Accessibility Inspector", ""),
+                        // APP-13 v1.1 §2.4: never checked / checked while open.
+                        it(
+                            "Nouvel Inspecteur",
+                            "New Inspector",
+                            "",
+                            true,
+                            Act::NewInspector,
+                        ),
+                        checked(
+                            it(
+                                "Inspecteur d'accessibilité",
+                                "Accessibility Inspector",
+                                "",
+                                true,
+                                Act::AccessibilityInspector,
+                            ),
+                            prefs::get().flag(prefs::A11Y_INSPECTOR),
+                        ),
                     ],
                 ),
                 Sep,
@@ -1415,13 +1433,16 @@ impl App {
         let target = browse && container::active(ctx).is_some();
         let field = self.insert_target(ctx).is_some();
         let indexed = field && !self.in_global(ctx);
+        // FND-01 §2.9: in Find mode, while a request field is active.
+        let find =
+            self.mode() == Mode::Find && self.menu_state.field.is_some_and(|f| f.find.is_some());
         let last = field
             && self
                 .edits
                 .last
                 .is_some_and(|(t, _)| Some(t) == self.table());
         let pick = |fr, en| it(fr, en, "", target, Act::InsertContainer);
-        let now = |fr, en, k, what| it(fr, en, k, field, Act::InsertNow(what));
+        let now = |fr, en, k, what| it(fr, en, k, field || find, Act::InsertNow(what));
         vec![
             pick("Image…", "Picture…"),
             pick("Audio/vidéo…", "Audio/Video…"),
@@ -2646,6 +2667,14 @@ impl App {
             Act::Grid => ds.show_grid = !ds.show_grid,
             Act::Snap => ds.snap_grid = !ds.snap_grid,
             Act::Inspector => ds.show_inspector = !ds.show_inspector,
+            Act::NewInspector => {
+                ds.extra_tab = crate::design::Tab::Position;
+                prefs::set_flag(prefs::NEW_INSPECTOR, true);
+            }
+            Act::AccessibilityInspector => {
+                let on = prefs::get().flag(prefs::A11Y_INSPECTOR);
+                prefs::set_flag(prefs::A11Y_INSPECTOR, !on);
+            }
             Act::ObjectsTab(t) => {
                 ds.show_objects = !(ds.show_objects && ds.objects_tab == *t);
                 ds.objects_tab = *t;
@@ -3444,6 +3473,114 @@ mod tests {
         app
     }
 
+    /// APP-13 v1.1 §2.4 (I01–I06): View › Inspectors › New Inspector
+    /// opens a floating « Inspector »; the Accessibility Inspector is
+    /// checked while open, its controls greyed with nothing selected.
+    /// Browse mode hides both, Layout mode shows them again; the file is
+    /// not changed; the preferences keep them, open or closed.
+    #[test]
+    fn extra_inspectors() {
+        use crate::prefs::{A11Y_INSPECTOR, NEW_INSPECTOR, set_flag};
+        use egui_kittest::kittest::{NodeT, Queryable};
+        set_flag(NEW_INSPECTOR, false);
+        set_flag(A11Y_INSPECTOR, false);
+        let mut h = crate::ui_tests::harness_for(crate::ui_tests::shop_app());
+        h.run_steps(3);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        let before = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        let id = h.state().designer.as_ref().unwrap().layout.objects[0].id;
+        h.state_mut().designer.as_mut().unwrap().select([id]);
+        let a11y_item = |app: &mut App| {
+            let v = app.view_menu();
+            fn find(nodes: &[Node]) -> Option<bool> {
+                nodes.iter().find_map(|n| match n {
+                    Node::Item(i) if matches!(i.act, Act::AccessibilityInspector) => {
+                        Some(i.checked)
+                    }
+                    Node::Sub { items, .. } | Node::Dyn(items) => find(items),
+                    _ => None,
+                })
+            }
+            find(&v).unwrap()
+        };
+        assert!(!a11y_item(h.state_mut()));
+        h.state_mut().run_menu(&ctx, Act::NewInspector);
+        h.state_mut().run_menu(&ctx, Act::AccessibilityInspector);
+        h.run_steps(3);
+        assert!(a11y_item(h.state_mut()), "I04 checked");
+        let shown = |h: &egui_kittest::Harness<'_, App>, title: &str| {
+            h.query_all_by_role(egui::accesskit::Role::Window)
+                .any(|w| w.accesskit_node().label().as_deref() == Some(title))
+        };
+        let a11y = crate::design::panes::t("Accessibility Inspector");
+        let plus = crate::design::panes::t("+ Click to select...");
+        assert!(shown(&h, "Inspector") && shown(&h, a11y), "I01, I04");
+        assert!(
+            !h.get_by_label(plus).accesskit_node().is_disabled(),
+            "I04 selected"
+        );
+        h.state_mut().designer.as_mut().unwrap().select([]);
+        h.run_steps(2);
+        assert!(
+            h.get_by_label(plus).accesskit_node().is_disabled(),
+            "I04 nothing selected"
+        );
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::B);
+        h.run_steps(3);
+        assert!(!shown(&h, "Inspector") && !shown(&h, a11y), "I05");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+        h.run_steps(3);
+        assert!(shown(&h, "Inspector") && shown(&h, a11y), "I05 back");
+        let p = prefs::get();
+        assert!(p.flag(NEW_INSPECTOR) && p.flag(A11Y_INSPECTOR), "I06");
+        assert_eq!(h.state().doc.as_ref().unwrap().file.bytes(), &before[..]);
+        h.state_mut().run_menu(&ctx, Act::AccessibilityInspector);
+        h.run_steps(3);
+        assert!(!shown(&h, a11y) && !prefs::get().flag(A11Y_INSPECTOR));
+        set_flag(NEW_INSPECTOR, false);
+    }
+
+    /// FND-01 §2.9 (J15–J19): in Find mode, Insert › Current Date, Time
+    /// and User Name type the text itself into the active request field
+    /// (never `//`); greyed with no field active.
+    #[test]
+    fn find_mode_insert_now() {
+        let ctx = egui::Context::default();
+        let mut app = a1();
+        app.enter_find();
+        let on = |app: &mut App, ctx: &egui::Context| {
+            app.insert_menu(ctx).iter().any(|n| {
+                matches!(n, Node::Item(i) if matches!(i.act, Act::InsertNow("Current Date")) && i.on)
+            })
+        };
+        assert!(!on(&mut app, &ctx));
+        let f = crate::toolbar::Focus {
+            id: egui::Id::NULL.with("find_field"),
+            record: None,
+            find: Some(1),
+        };
+        app.menu_state.field = Some(f);
+        assert!(on(&mut app, &ctx));
+        crate::toolbar::set_focus(&ctx, f);
+        app.insert_now(&ctx, "Current Date");
+        let d = &app.doc.as_ref().unwrap().db;
+        let t = app.table().unwrap();
+        let today =
+            engine::stored_text(&d.eval_source("Get ( CurrentDate )", t, 0, None), &d.locale);
+        assert_eq!(app.request[&1], today);
+        assert!(!today.is_empty() && today != "//");
+        // J18: date, a space, time.
+        crate::toolbar::insert_at_cursor(&ctx, f.id, app.request.get_mut(&1).unwrap(), " ");
+        app.insert_now(&ctx, "Current Time");
+        let v = &app.request[&1];
+        assert!(
+            v.starts_with(&format!("{today} ")) && v.len() > today.len() + 1,
+            "{v}"
+        );
+    }
+
     #[test]
     fn menu_bars_match_annexes() {
         let ctx = egui::Context::default();
@@ -3462,7 +3599,15 @@ mod tests {
                 "browse" => {
                     app.current.insert(t, 1);
                 }
-                "find" => app.enter_find(),
+                // Annex B has a find field active.
+                "find" => {
+                    app.enter_find();
+                    app.menu_state.field = Some(crate::toolbar::Focus {
+                        id: egui::Id::NULL.with("find_field"),
+                        record: None,
+                        find: Some(1),
+                    });
+                }
                 "layout" => app.enter_layout(),
                 _ => {
                     app.toggle_preview();
@@ -3842,7 +3987,7 @@ mod tests {
     /// `01 01`, `04` = `00000001`, `18` = `01 01`, `20` = `01`.
     #[test]
     fn blank_file_menu_set_header() {
-        let b = crate::launch::blank_file().unwrap();
+        let b = crate::launch::blank_file("Sans titre").unwrap();
         let items = fmstore::tree::scan_items(&b).unwrap();
         let key = |k: u8| {
             let k = fmstore::tree::ItemKey::value(vec![vec![0x40], vec![0x01], vec![k]]);

@@ -1604,6 +1604,16 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
                 });
                 continue;
             }
+            // LAY-04 v1.4 §2.9: key `21` (33), the theme changes held by
+            // the layout (a deleted style), emptied to length 0.
+            if header && key == 33 && old.styles_raw != new.styles_raw {
+                seen.insert((true, key));
+                e.item = write::encode(&Item::Kv {
+                    key,
+                    data: new.styles_raw.clone(),
+                });
+                continue;
+            }
             let any = old.table_occurrence != new.table_occurrence
                 || old.menu_set != new.menu_set
                 || header && (old.columns != new.columns || old.margins != new.margins);
@@ -1637,6 +1647,9 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
         }
         if old.guides != new.guides && !seen.contains(&(true, 0x16)) {
             add.push(kv_entry(&lp, 0x16, ly::encode_guides(&new.guides)));
+        }
+        if old.styles_raw != new.styles_raw && !seen.contains(&(true, 33)) {
+            add.push(kv_entry(&lp, 33, new.styles_raw.clone()));
         }
         // FileMaker writes key 240 of a layout only once it is not 0.
         for (header, key, v) in [

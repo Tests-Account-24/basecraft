@@ -209,15 +209,28 @@ impl App {
         record(ctx, (t, rec, key), before, after);
     }
 
-    /// Insert › Current Date, Current Time, Current User Name.
+    /// Insert › Current Date, Current Time, Current User Name. In Find
+    /// mode the text itself goes into the request field, never an
+    /// operator such as `//` (FND-01 §2.9).
     pub(crate) fn insert_now(&mut self, ctx: &egui::Context, what: &str) {
-        let Some(f) = self.insert_target(ctx) else {
-            return;
-        };
         let flag = match what {
             "Current Date" => "CurrentDate",
             "Current Time" => "CurrentTime",
             _ => "UserName",
+        };
+        if self.mode() == Mode::Find {
+            let Some(f) = last_focus(ctx) else { return };
+            let (Some(field), Some(d)) = (f.find, self.doc.as_ref()) else {
+                return;
+            };
+            let t = self.table().unwrap_or(0);
+            let v = d.db.eval_source(&format!("Get ( {flag} )"), t, 0, None);
+            let text = engine::stored_text(&v, &d.db.locale);
+            let s = self.request.entry(field).or_default();
+            return insert_at_cursor(ctx, f.id, s, &text);
+        }
+        let Some(f) = self.insert_target(ctx) else {
+            return;
         };
         let Some(d) = self.doc.as_ref() else { return };
         let Some((t, rec, _)) = f.record else { return };
@@ -225,6 +238,13 @@ impl App {
             d.db.eval_source(&format!("Get ( {flag} )"), t, 0, Some(rec));
         let text = engine::stored_text(&v, &d.db.locale);
         self.insert_text(ctx, f, &text);
+    }
+
+    /// The find request field that has the insertion point (FND-01 §2.9).
+    pub(crate) fn find_target(&self, ctx: &egui::Context) -> Option<Focus> {
+        let focused = ctx.memory(|m| m.focused());
+        last_focus(ctx)
+            .filter(|f| self.mode() == Mode::Find && f.find.is_some() && Some(f.id) == focused)
     }
 
     /// Whether the insert target is a global field (REC-02 v1.2 J10).
@@ -400,6 +420,17 @@ impl App {
     /// the field's text edit sees them, and the Insert menu's shortcuts.
     pub fn edit_keys(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers as M};
+        // FND-01 §2.9: the Insert shortcuts in a find request field.
+        if self.mode() == Mode::Find && self.active.is_none() && self.find_target(ctx).is_some() {
+            let key = |m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+            if key(M::COMMAND, Key::Minus) {
+                self.insert_now(ctx, "Current Date");
+            } else if key(M::COMMAND, Key::Semicolon) {
+                self.insert_now(ctx, "Current Time");
+            } else if key(M::COMMAND | M::SHIFT, Key::N) {
+                self.insert_now(ctx, "Current User Name");
+            }
+        }
         if self.mode() != Mode::Browse || self.active.is_some() {
             return;
         }

@@ -33,16 +33,14 @@ preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherch
 *	Outils > Extensions...	extra	BaseCraft's add-on install / uninstall dialog (FileMaker's is the Objects pane's Add-ons tab)
 find	Fichier > Imprimer...	grey	BaseCraft lacks it: no printing from Find or Layout mode
 layout	Fichier > Imprimer...	grey	BaseCraft lacks it: no printing from Find or Layout mode
-find	Edition > Coller	grey	annex B has a find field active; the test file has none (enabled when a field is being edited)
-find	Edition > Tout sélectionner	grey	annex B has a find field active; the test file has none (enabled when a field is being edited)
+find	Edition > Couper	enabled	annex B's active find field is empty, nothing selected; BaseCraft enables Cut, Copy and Clear whenever a field is active
+find	Edition > Copier	enabled	annex B's active find field is empty, nothing selected; BaseCraft enables Cut, Copy and Clear whenever a field is active
+find	Edition > Effacer	enabled	annex B's active find field is empty, nothing selected; BaseCraft enables Cut, Copy and Clear whenever a field is active
 find	Edition > Rechercher et remplacer > Rechercher et remplacer...	grey	BaseCraft lacks it: no Find/Replace in Find mode (APP-12 leaves Find mode to FND-01)
 find	Edition > Exporter le contenu de la rubrique...	grey	annex B has a field active; BaseCraft lacks Export Field Contents outside Browse mode
-find	Insertion > Date du jour	grey	annex B has a find field active; BaseCraft lacks insertion into find requests
-find	Insertion > Heure actuelle	grey	annex B has a find field active; BaseCraft lacks insertion into find requests
 layout	Insertion > Heure actuelle	grey	BaseCraft lacks it: no text insertion in Layout mode
-find	Insertion > Nom de l'utilisateur actuel	grey	annex B has a find field active; BaseCraft lacks insertion into find requests
 layout	Insertion > Nom de l'utilisateur actuel	grey	BaseCraft lacks it: no text insertion in Layout mode
-find	Insertion > Index...	grey	annex B has a find field active; BaseCraft lacks insertion into find requests
+find	Insertion > Index...	grey	BaseCraft lacks it: no From Index into find requests
 find	Format > Taille > 12	unchecked	check marks of the active text in the annex; no text formatting from the menu
 find	Format > Style > Texte brut	unchecked	check marks of the active text in the annex; no text formatting from the menu
 find	Format > Interligne > Simple	unchecked	check marks of the active text in the annex; no text formatting from the menu
@@ -65,8 +63,6 @@ layout	Affichage > Guides > Aligner sur les guides	unchecked	BaseCraft lacks it:
 layout	Affichage > Guides dynamiques	grey	BaseCraft lacks it: no snapping setting or dynamic guides (LAY-14 🔸)
 layout	Affichage > Guides dynamiques	unchecked	BaseCraft lacks it: no snapping setting or dynamic guides (LAY-14 🔸)
 layout	Affichage > Objets > Onglet Rubriques	checked	BaseCraft opens Layout mode with the Objects pane shown on its Fields tab
-layout	Affichage > Inspecteurs > Nouvel Inspecteur	grey	BaseCraft lacks it: one inspector only, no accessibility inspector
-layout	Affichage > Inspecteurs > Inspecteur d'accessibilité	grey	BaseCraft lacks it: one inspector only, no accessibility inspector
 layout	Insertion > Symbole du nom	grey	no symbol insertion
 layout	Insertion > Autre symbole...	grey	no symbol insertion
 layout	Insertion > Calcul du modèle...	grey	no layout calculation

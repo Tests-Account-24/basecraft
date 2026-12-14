@@ -2996,16 +2996,34 @@ fn launch_center_create_blank() {
         .click();
     h.run_steps(2);
     // The blue Create button (the tab has the same label).
-    h.get_all_by_label(launch::t("Create"))
-        .find(|n| n.rect().left() > 400.0)
-        .unwrap()
-        .click();
-    h.run_steps(3);
+    let create = |h: &mut Harness<'_, App>| {
+        h.get_all_by_label(launch::t("Create"))
+            .find(|n| n.rect().left() > 400.0)
+            .unwrap()
+            .click();
+        h.run_steps(3);
+    };
+    // APP-14 B02: « Enregistrer sous » cancelled: no file, the Launch
+    // Center still on Create.
+    create(&mut h);
+    assert!(h.state().doc.is_none());
+    assert!(h.query_all_by_label(launch::t("Blank")).next().is_some());
+    // B03: named at once, written, Manage Database on its table.
+    let dir = std::env::temp_dir().join(format!("bc_launch_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("Z3.fmp12");
+    launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(p.clone()));
+    create(&mut h);
+    assert!(p.exists());
     let d = h.state().doc.as_ref().expect("a new file");
-    assert_eq!(d.name, launch::t("Untitled"));
+    assert_eq!(d.name, "Z3");
     assert_eq!(d.db.tables.len(), 1);
+    assert_eq!(d.db.tables[0].name, "Z3");
     // FileMaker's standard fields (VIS-40's description says so).
     assert_eq!(d.db.tables[0].fields.len(), 5);
+    assert!(h.state().manage_db.is_some());
+    drop(h);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Recent lists the recent files; a double click on one opens it.
