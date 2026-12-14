@@ -327,6 +327,12 @@ pub struct Windows {
     /// (layout calculations, calculation fields): CAL-21
     /// GetLayoutObjectAttribute, the window's `Get` flags.
     pub front: Front,
+    /// The session's `$$` variables as last drawn, for the same
+    /// calculations (hide conditions, labels, portal filters).
+    pub globals: fmstore::runtime::callstack::Vars<Value>,
+    /// The active portal row as (occurrence, record): a related field of
+    /// that occurrence reads that record, not the first related one.
+    pub portal_row: Option<(u32, usize)>,
 }
 
 /// What the front window answers for calculation `(table, occurrence,
@@ -3138,7 +3144,14 @@ impl RecordContext<'_, '_> {
                 sort: &[],
             })
         };
-        let Some(r) = records.first() else {
+        let row = self.db.windows.portal_row.filter(|&(to, r)| {
+            !own && records.contains(&r)
+                && table
+                    .and_then(|n| self.db.to_named(n))
+                    .is_some_and(|x| x.id == to)
+        });
+        let pick = row.map(|p| p.1).or(records.first().copied());
+        let Some(r) = pick.as_ref() else {
             return Ok(Value::empty());
         };
         // CAL-11: a styled text value is styled text (APP-11 §2.4), as
@@ -3375,6 +3388,10 @@ impl calc::Context for RecordContext<'_, '_> {
         }
         self.vars
             .get(&(name.to_string(), repetition))
+            .or_else(|| {
+                let w = &self.db.windows.globals;
+                fmstore::runtime::callstack::variable(w, None, name, repetition as i64)
+            })
             .cloned()
             .unwrap_or_else(Value::empty)
     }

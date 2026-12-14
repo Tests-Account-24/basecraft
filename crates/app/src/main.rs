@@ -57,6 +57,8 @@ mod m4_tests;
 mod manage_db;
 mod manage_layouts;
 mod manage_themes;
+#[cfg(test)]
+mod menu_tests;
 mod menus;
 mod objects;
 #[cfg(test)]
@@ -1317,12 +1319,33 @@ impl App {
             window.object = name;
             window.selection = sel;
         }
+        // ponytail: only a row the user picked; Go to Portal Row's row
+        // stays until then.
+        if let Some((.., n)) = self.active_row() {
+            window.portal_row = n;
+        }
         window.mode = match self.mode() {
             Mode::Find => script::Mode::Find,
             Mode::Browse | Mode::Layout => script::Mode::Browse,
             Mode::Preview => script::Mode::Preview,
         };
         Some(window)
+    }
+
+    /// The active portal row: its occurrence, record and row number.
+    fn active_row(&mut self) -> Option<(u32, usize, usize)> {
+        let (pto, _, _) = self.m8.portal_row?;
+        let (_, ri) = self.portal_row()?;
+        let rec = self.current_record()?;
+        let d = self.doc.as_ref()?;
+        let l = d.layouts.get(self.layout)?;
+        let to = |o: &&fmp12::layouts::LayoutObject| o.portal.map(|p| (p.0 & 0xFFF) as u32);
+        let p = l.objects.iter().find(|o| to(o) == Some(pto))?;
+        let lto = (l.table_occurrence & 0xFFF) as u32;
+        let n = portal_rows(d, p, lto, rec, pto)
+            .iter()
+            .position(|&x| x == ri)?;
+        Some((pto, ri, n + 1))
     }
 
     /// Runs `f` with the app as script host: the window state (layout,
@@ -1334,7 +1357,9 @@ impl App {
         let mode = self.mode();
         let window = self.script_window()?;
         let other_windows = self.other_windows();
+        let row = self.active_row();
         let d = self.doc.as_mut()?;
+        d.db.windows.portal_row = row.map(|(to, r, _)| (to, r));
         let mut engine = self.engine.take()?;
         let before = data_fingerprint(&d.db);
         let mut disk = std::mem::take(&mut self.steps_ui.disk);
@@ -1364,6 +1389,7 @@ impl App {
         let finds = host.finds;
         let window = host.window;
         let (raised, closed) = (host.raised, host.closed);
+        d.db.windows.portal_row = None;
         self.engine = Some(engine);
         self.view = window.view;
         (self.page, self.pages) = (window.page, window.pages);
@@ -2228,6 +2254,8 @@ impl App {
             .map(|e| e.session.globals.clone())
             .unwrap_or_default();
         let Some(doc) = self.doc.as_mut() else { return };
+        // Layout calculations (hide, labels, portal filters) see `$$`.
+        doc.db.windows.globals = globals.clone();
         doc.refresh_related();
         let Some(layout) = doc.layouts.get(self.layout).cloned() else {
             return;
@@ -2504,8 +2532,12 @@ impl App {
             });
         }
         // The object list runs front to back: paint it in reverse (the open
-        // popover last).
-        for i in objects::paint_order(&layout, &self.objs) {
+        // popover last). A portal queues its objects once per row, right
+        // after itself, through the same steps.
+        let order = objects::paint_order(&layout, &self.objs);
+        let mut queue: std::collections::VecDeque<(usize, Option<PortalRow>)> =
+            order.iter().map(|&i| (i, None)).collect();
+        while let Some((i, prow)) = queue.pop_front() {
             let (o, lk) = (&layout.objects[i], &looks[i]);
             let anc = ancestors(o);
             // Hidden behind another tab, or drawn by its portal.
@@ -2516,7 +2548,7 @@ impl App {
                         .is_some_and(|&i| front(&layout.objects[i], &self.tabs) != Some(a.id))
             });
             // Panels are drawn by their tab control; portal rows by their portal.
-            if hidden || o.kind == 12 || anc.iter().any(|a| a.kind == 9) {
+            if hidden || o.kind == 12 || prow.is_none() && anc.iter().any(|a| a.kind == 9) {
                 continue;
             }
             let ab = layout.absolute(o);
@@ -2527,7 +2559,9 @@ impl App {
                 let p = &layout.parts[i];
                 ab.top >= p.top && ab.top < p.top + p.height
             });
-            let instances: Vec<(f64, Option<usize>)> = if list && (in_body || in_flow.is_some()) {
+            let instances: Vec<(f64, Option<usize>)> = if let Some(w) = prow {
+                vec![(w.dy, w.rec)]
+            } else if list && (in_body || in_flow.is_some()) {
                 let (part, top) = match in_flow {
                     Some(i) => (i, layout.parts[i].top),
                     None => (usize::MAX, btop),
@@ -2544,16 +2578,26 @@ impl App {
             } else {
                 vec![(shift(ab.top) - ab.top, record)]
             };
+            // A portal row's object: its calculations in the row's record.
+            let (ct, cto) = prow.map_or((t, layout_to), |w| (w.table, w.to));
+            let dx = prow.map_or(0.0, |w| w.dx);
+            let painter = prow.map_or_else(|| painter.clone(), |w| painter.with_clip_rect(w.clip));
             for (dy, rec) in instances {
                 let r = Rect::from_min_max(
-                    origin + Vec2::new(ab.left as f32, (ab.top + dy) as f32),
-                    origin + Vec2::new(ab.right as f32, (ab.bottom + dy) as f32),
+                    origin + Vec2::new(ab.left as f32 + dx, (ab.top + dy) as f32),
+                    origin + Vec2::new(ab.right as f32 + dx, (ab.bottom + dy) as f32),
                 );
-                let oc = objects::context(t, layout_to, rec);
+                // The layout's record (a portal row's record is `rec`).
+                let lrec = prow.map_or(rec, |w| w.outer);
+                let owner = |doc: &Doc| match prow {
+                    Some(w) => Some((w.table, w.rec)),
+                    None => owner_of(doc, o, t, layout_to, rec),
+                };
+                let oc = objects::context(ct, cto, rec);
                 let find = mode == Mode::Find;
                 // The conditions' context: in Find mode no record is
                 // behind the request (LAY-05 v1.2).
-                let cc = objects::context(t, layout_to, if find { None } else { rec });
+                let cc = objects::context(ct, cto, if find { None } else { rec });
                 let skip = if browse {
                     objects::skipped(doc, &layout, o, &self.objs, &self.tabs, oc)
                 } else {
@@ -2571,7 +2615,7 @@ impl App {
                 // drawn unrotated at that rectangle's top-left, the
                 // rectangle outlined in dots.
                 let rotated = r;
-                let turned = browse
+                let turned = (browse && prow.is_none())
                     .then(|| turned_field(ui, doc, o, (t, layout_to, rec), r))
                     .flatten();
                 let editing = turned
@@ -2603,8 +2647,7 @@ impl App {
                     let v = if find {
                         objects::request_value(&doc.db, o, t, &self.request)
                     } else {
-                        let owner = owner_of(doc, o, t, layout_to, rec);
-                        objects::object_value(doc, o, owner)
+                        objects::object_value(doc, o, owner(doc))
                     };
                     cond_look = objects::conditional_look(doc, theme.as_ref(), o, &v, cc);
                     &cond_look
@@ -2615,7 +2658,7 @@ impl App {
                 // focus rules.
                 let state_look;
                 let lk = match browse
-                    .then(|| object_state(ui, doc, o, (t, layout_to, rec), r))
+                    .then(|| object_state(ui, doc, o, (ct, cto, rec), r))
                     .flatten()
                 {
                     Some((state, style)) => {
@@ -2741,6 +2784,12 @@ impl App {
                             .filter(|(_, c)| c.parent == Some(o.id))
                             .map(|(i, _)| i)
                             .collect();
+                        let inside: Vec<usize> = order
+                            .iter()
+                            .copied()
+                            .filter(|&j| ancestors(&layout.objects[j]).iter().any(|a| a.id == o.id))
+                            .collect();
+                        let mut jobs = Vec::new();
                         for row in 0..nrows {
                             let related_rec = related.get(skip + row).copied();
                             // Rows start inside the border, their objects too.
@@ -2809,38 +2858,20 @@ impl App {
                                     self.m8.portal_row = Some((pto, ptable, id));
                                 }
                             }
-                            for &ci in &children {
-                                let c = &layout.objects[ci];
-                                let cr = child_rect(c);
-                                // Merge fields show the row's record.
-                                if c.text.as_ref().is_some_and(|x| x.contains("<<"))
-                                    || !c.text_runs.is_empty()
-                                {
-                                    // LAY-09 v1.5 §2.5: without the
-                                    // placeholder bit, drawn as stored.
-                                    let live = c.live_text();
-                                    draw_text(&painter, c, &looks[ci], cr, |s| {
-                                        if !live {
-                                            return s.to_string();
-                                        }
-                                        merge_fields(doc, &globals, s, c.merges_names(), pto, rr)
-                                    });
-                                    continue;
-                                }
-                                draw_object(
-                                    ui,
-                                    &painter,
-                                    doc,
-                                    &row_ctx(rec),
-                                    c,
-                                    &looks[ci],
-                                    cr,
-                                    Some((ptable, rr)),
-                                    &mut self.request,
-                                    &mut self.dirty,
-                                    &mut self.obj_events,
-                                );
-                            }
+                            // Every object inside the portal, in this row's
+                            // record, after the row bands (a button wins
+                            // over the band's click).
+                            let w = PortalRow {
+                                dx: bw as f32,
+                                dy: dy + bw + row as f64 * row_h,
+                                table: ptable,
+                                to: pto,
+                                rec: rr,
+                                outer: rec,
+                                id: rid.map(|id| (pto, ptable, id)),
+                                clip: painter.clip_rect(),
+                            };
+                            jobs.extend(inside.iter().map(|&j| (j, Some(w))));
                             // The row whose field has the focus is the active one.
                             let id = rid;
                             let focused = toolbar::last_focus(ui.ctx())
@@ -2854,14 +2885,24 @@ impl App {
                                 rows_shown.push((pto, ptable, id));
                             }
                         }
+                        for j in jobs.into_iter().rev() {
+                            queue.push_front(j);
+                        }
                     }
-                    13 if chart::draw(ui.ctx(), &painter, doc, &layout, o, r, &found, rec) => {}
+                    13 if prow.is_none()
+                        && chart::draw(ui.ctx(), &painter, doc, &layout, o, r, &found, rec) => {}
                     _ => {
+                        let text = o
+                            .label
+                            .as_ref()
+                            .map(|l| doc.db.eval_tokens(l, ct, cto, rec).to_text());
                         if let Some(step) = o.button.as_ref().filter(|_| mode == Mode::Browse) {
                             let id = ui.scope_id().with(("button", o.id, rec));
                             let b = ui.interact(r, id, egui::Sense::click());
-                            // Screen readers (and UI tests) see it by its label.
-                            let label = o.text.as_deref().unwrap_or_default();
+                            // Screen readers (and UI tests) see it by its
+                            // label, else its text, else its name.
+                            let label = text.as_deref().or(o.text.as_deref());
+                            let label = label.filter(|s| !s.is_empty()).unwrap_or(&o.name);
                             b.widget_info(|| {
                                 egui::WidgetInfo::labeled(egui::Role::Button, true, label)
                             });
@@ -2871,17 +2912,17 @@ impl App {
                                 egui::CursorIcon::PointingHand
                             };
                             if b.on_hover_cursor(cursor).clicked() {
+                                // A button in a portal row makes the row active.
+                                if let Some(id) = prow.and_then(|w| w.id) {
+                                    self.m8.portal_row = Some(id);
+                                }
                                 self.pending_step = Some(step.clone());
                             }
                         }
                         let icon =
                             o.kind == 10 && svg::button_icon(o, &[&doc.db.pictures]).is_some();
                         if o.label.is_some() && matches!(o.kind, 10 | 18) || icon {
-                            let text = o
-                                .label
-                                .as_ref()
-                                .map(|l| doc.db.eval_tokens(l, t, layout_to, rec).to_text())
-                                .unwrap_or_default();
+                            let text = text.unwrap_or_default();
                             lk.paint_box(&painter, r);
                             objects::segment_highlight(&painter, &layout, o, r);
                             let w = (o.bounds.right - o.bounds.left) as f32;
@@ -2917,24 +2958,17 @@ impl App {
                                     records: &found,
                                     sort: &[],
                                 };
-                                let s = print::placeholders(
-                                    &doc.db,
-                                    o,
-                                    &s,
-                                    layout_to,
-                                    rec,
-                                    Some(found),
-                                );
-                                merge_fields(doc, &globals, &s, o.merges_names(), layout_to, rec)
+                                let s = print::placeholders(&doc.db, o, &s, cto, rec, Some(found));
+                                merge_fields(doc, &globals, &s, o.merges_names(), cto, rec)
                             });
                             continue;
                         }
-                        let owner = owner_of(doc, o, t, layout_to, rec);
+                        let owner = owner(doc);
                         draw_object(
                             ui,
                             &painter,
                             doc,
-                            &row_ctx(rec),
+                            &row_ctx(lrec),
                             o,
                             lk,
                             r,
@@ -3420,6 +3454,21 @@ impl script::Host for AppHost<'_> {
     }
 }
 
+/// A portal row its objects are drawn in: their offset from where the
+/// layout puts them, the row's table, occurrence and record, the layout's
+/// record, the row's id for `m8.portal_row`, and the rows' area.
+#[derive(Clone, Copy)]
+struct PortalRow {
+    dx: f32,
+    dy: f64,
+    table: u32,
+    to: u32,
+    rec: Option<usize>,
+    outer: Option<usize>,
+    id: Option<(u32, u32, u32)>,
+    clip: Rect,
+}
+
 struct DrawCtx<'a> {
     table: u32,
     mode: Mode,
@@ -3759,6 +3808,8 @@ fn draw_field(
         c.mode,
         record,
     ) {
+        // A field set up as a button runs its action instead (`content`).
+        (_, Mode::Browse, _) if o.button.is_some() => FieldEntry::ViewOnly,
         (FieldEntry::Calculated, Mode::Browse, Some(rec)) => {
             let id = ui.scope_id().with(("field", o.id, rec, rep));
             let editing = ui.memory(|m| m.has_focus(id));

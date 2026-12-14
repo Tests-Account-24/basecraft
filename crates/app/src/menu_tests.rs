@@ -1,0 +1,387 @@
+//! Issue #1: a "dynamic menu" of buttons, in a portal and driven by `$$`
+//! variables, in Browse mode.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use fmp12::layouts::{Bounds, LayoutObject, kind};
+use fmp12::scripts::{Script, Step, StepParams, id};
+
+use super::*;
+use crate::ui_tests::harness_for;
+
+/// Clients (one record, Id 1) and Menu (Home, Sales, Stock, all of
+/// client 1), the Clients layout shown. Returns the app and Menu's
+/// occurrence.
+fn menu_app() -> (App, u32) {
+    use fmp12::schema::DataType;
+    use fmp12::schema_edit::{FieldSpec, RelationshipSpec};
+    let mut file =
+        fmp12::File::from_bytes(fmp12::schema_edit::new_file("Clients").unwrap()).unwrap();
+    let mut db = engine::Database::load(&file).unwrap();
+    let c = db.tables[0].id;
+    let id = FieldSpec::new("Id", DataType::Number);
+    let id = db.add_field(&mut file, c, &id).unwrap();
+    let name = FieldSpec::new("Name", DataType::Text);
+    let name = db.add_field(&mut file, c, &name).unwrap();
+    let m = db.add_table(&mut file, "Menu").unwrap();
+    let label = FieldSpec::new("Label", DataType::Text);
+    let label = db.add_field(&mut file, m, &label).unwrap();
+    let cid = FieldSpec::new("ClientId", DataType::Number);
+    let cid = db.add_field(&mut file, m, &cid).unwrap();
+    let to =
+        |db: &engine::Database, n: &str| db.occurrences.iter().find(|o| o.name == n).unwrap().id;
+    let (cto, mto) = (to(&db, "Clients"), to(&db, "Menu"));
+    db.add_relationship(&mut file, &RelationshipSpec::equal(cto, id, mto, cid))
+        .unwrap();
+    let r = db.new_record(c).unwrap();
+    db.set_values(c, r, &[(id, "1".into()), (name, "Ada".into())]);
+    for l in ["Home", "Sales", "Stock"] {
+        let r = db.new_record(m).unwrap();
+        db.set_values(m, r, &[(label, l.into()), (cid, "1".into())]);
+    }
+    let mut app = App::default();
+    app.open("Menu".into(), db.save(&file).unwrap());
+    let d = app.doc.as_ref().unwrap();
+    app.layout = d.layouts.iter().position(|l| l.name == "Clients").unwrap();
+    (app, mto)
+}
+
+fn compile(app: &App, src: &str) -> fmp12::scripts::Calc {
+    let names = script::text::Names {
+        db: &app.doc.as_ref().unwrap().db,
+        scripts: &app.engine.as_ref().unwrap().scripts,
+    };
+    names.compile(src).unwrap()
+}
+
+/// Set Variable [ `var` ; `value` ].
+fn set_var(app: &App, var: &str, value: &str) -> Step {
+    let mut s = Step::new(id::SET_VARIABLE);
+    s.params = StepParams::SetVariable {
+        name: var.into(),
+        value: Some(compile(app, value)),
+        repetition: None,
+    };
+    s
+}
+
+/// Script `sid` of `steps`, and a Perform Script step running it.
+fn script(app: &mut App, sid: u32, steps: Vec<Step>) -> Step {
+    app.engine.as_mut().unwrap().scripts.push(Script {
+        id: sid,
+        name: format!("Menu {sid}"),
+        options: 0,
+        steps,
+    });
+    let mut s = Step::new(id::PERFORM_SCRIPT);
+    s.params = StepParams::PerformScript {
+        script: Some(sid),
+        parameter: None,
+    };
+    s
+}
+
+/// The body's top on the shown layout.
+fn body_top(app: &App) -> f64 {
+    let l = &app.doc.as_ref().unwrap().layouts[app.layout];
+    l.parts.iter().find(|p| p.kind == 4).unwrap().top
+}
+
+/// Adds `o` to the shown layout under a new id, returned.
+fn add(app: &mut App, mut o: LayoutObject) -> u64 {
+    let li = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[li];
+    o.id = l.objects.iter().map(|x| x.id).max().unwrap_or(0) + 1;
+    let id = o.id;
+    l.objects.push(o);
+    id
+}
+
+fn at(top: f64, left: f64, h: f64, w: f64) -> Bounds {
+    Bounds {
+        top,
+        left,
+        bottom: top + h,
+        right: left + w,
+    }
+}
+
+/// A button labelled `text` running `step`.
+fn button(text: &str, b: Bounds, parent: Option<u64>, step: Step) -> LayoutObject {
+    LayoutObject {
+        kind: kind::BUTTON,
+        bounds: b,
+        text: Some(text.into()),
+        parent,
+        button: Some(step),
+        ..Default::default()
+    }
+}
+
+/// A 3-row portal on Menu, 300 × 90 points, below the layout's fields.
+fn portal(app: &mut App, mto: u32) -> u64 {
+    let top = body_top(app) + 200.0;
+    add(
+        app,
+        LayoutObject {
+            kind: kind::PORTAL,
+            bounds: at(top, 20.0, 90.0, 300.0),
+            portal: Some((mto as u64, 3, 1)),
+            ..Default::default()
+        },
+    )
+}
+
+fn global(h: &Harness<'_, App>, var: &str) -> String {
+    let g = &h.state().engine.as_ref().unwrap().session.globals;
+    g.get(&(var.to_lowercase(), 1))
+        .map(|v| v.to_text())
+        .unwrap_or_default()
+}
+
+/// The centres of the buttons labelled `label`, top to bottom.
+fn buttons(h: &Harness<'_, App>, label: &str) -> Vec<egui::Pos2> {
+    let mut v: Vec<egui::Pos2> = h
+        .query_all_by_label(label)
+        .map(|n| n.rect().center())
+        .collect();
+    v.sort_by(|a, b| a.y.total_cmp(&b.y));
+    v
+}
+
+/// A real pointer click (hit testing decides who takes it).
+fn click_at(h: &mut Harness<'_, App>, at: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(at));
+    h.event(button(true));
+    h.event(button(false));
+    h.run_steps(3);
+}
+
+fn browse(app: App) -> Harness<'static, App> {
+    let mut h = harness_for(app);
+    h.state_mut().browse_mode();
+    h.run_steps(3);
+    h
+}
+
+/// A menu in a portal: row 2's button runs its script in row 2's record
+/// (the related field and Get ( ActivePortalRowNumber )).
+#[test]
+fn issue1_portal_row_button() {
+    let (mut app, mto) = menu_app();
+    let steps = vec![
+        set_var(&app, "$$picked", "Menu::Label"),
+        set_var(&app, "$$row", "Get ( ActivePortalRowNumber )"),
+    ];
+    let pick = script(&mut app, 900, steps);
+    let p = portal(&mut app, mto);
+    add(
+        &mut app,
+        button("Pick", at(4.0, 10.0, 20.0, 100.0), Some(p), pick),
+    );
+    let mut h = browse(app);
+    let rows = buttons(&h, "Pick");
+    assert_eq!(rows.len(), 3);
+    click_at(&mut h, rows[1]);
+    assert_eq!(global(&h, "$$picked"), "Sales");
+    assert_eq!(global(&h, "$$row"), "2");
+    // The button's row became the active one.
+    let st = h.state();
+    let (_, ri) = st.portal_row().unwrap();
+    let db = &st.doc.as_ref().unwrap().db;
+    let m = db.table_of(mto).unwrap();
+    assert_eq!(
+        db.value(m.id, ri, m.field_by_name("Label").unwrap().id)
+            .to_text(),
+        "Sales"
+    );
+}
+
+/// A group of buttons and a button bar's segment inside a portal row
+/// are drawn in each row, and clickable.
+#[test]
+fn issue1_grouped_buttons_in_portal() {
+    let (mut app, mto) = menu_app();
+    let pick = set_var(&app, "$$picked", "Menu::Label");
+    let p = portal(&mut app, mto);
+    let g = add(
+        &mut app,
+        LayoutObject {
+            kind: 8,
+            bounds: at(2.0, 10.0, 24.0, 100.0),
+            parent: Some(p),
+            ..Default::default()
+        },
+    );
+    add(
+        &mut app,
+        button("Grouped", at(2.0, 0.0, 20.0, 90.0), Some(g), pick.clone()),
+    );
+    let bar = add(
+        &mut app,
+        LayoutObject {
+            kind: kind::BUTTON_BAR,
+            bounds: at(2.0, 140.0, 24.0, 120.0),
+            parent: Some(p),
+            ..Default::default()
+        },
+    );
+    add(
+        &mut app,
+        button("Segment", at(0.0, 0.0, 20.0, 60.0), Some(bar), pick),
+    );
+    let mut h = browse(app);
+    assert_eq!(buttons(&h, "Grouped").len(), 3);
+    let segs = buttons(&h, "Segment");
+    assert_eq!(segs.len(), 3);
+    click_at(&mut h, segs[2]);
+    assert_eq!(global(&h, "$$picked"), "Stock");
+    let grouped = buttons(&h, "Grouped");
+    click_at(&mut h, grouped[0]);
+    assert_eq!(global(&h, "$$picked"), "Home");
+}
+
+/// A `$$`-driven menu: hidden while `$$menu` is empty, shown (and
+/// clickable) once a toggle button's script sets it; a label calculation
+/// and a portal filter on `$$` follow.
+#[test]
+fn issue1_globals_drive_the_menu() {
+    let (mut app, mto) = menu_app();
+    let top = body_top(&app) + 320.0;
+    let steps = vec![set_var(&app, "$$menu", "1")];
+    let toggle = script(&mut app, 901, steps);
+    add(
+        &mut app,
+        button("Toggle", at(top, 20.0, 24.0, 100.0), None, toggle),
+    );
+    let mut item = button(
+        "Reports",
+        at(top, 140.0, 24.0, 100.0),
+        None,
+        set_var(&app, "$$picked", "\"reports\""),
+    );
+    item.hide = Some(compile(&app, "IsEmpty ( $$menu )").0);
+    add(&mut app, item);
+    let mut labelled = button("", at(top, 260.0, 24.0, 100.0), None, Step::new(id::BEEP));
+    labelled.label = Some(compile(&app, "If ( $$menu ; \"Close\" ; \"Open\" )").0);
+    add(&mut app, labelled);
+    // The portal leaves out the row `$$hide` names.
+    let p = portal(&mut app, mto);
+    let filter = compile(&app, "Menu::Label <> $$hide").0;
+    {
+        let li = app.layout;
+        let o = app.doc.as_mut().unwrap().layouts[li]
+            .objects
+            .iter_mut()
+            .find(|o| o.id == p)
+            .unwrap();
+        o.portal_flags = fmp12::layouts::portal_flags::FILTER;
+        o.portal_filter = Some(filter);
+    }
+    let pick = set_var(&app, "$$picked", "Menu::Label");
+    add(
+        &mut app,
+        button("Pick", at(4.0, 10.0, 20.0, 100.0), Some(p), pick),
+    );
+    let mut h = browse(app);
+    assert!(buttons(&h, "Reports").is_empty());
+    assert_eq!(buttons(&h, "Open").len(), 1);
+    assert_eq!(buttons(&h, "Pick").len(), 3);
+    let t = buttons(&h, "Toggle")[0];
+    click_at(&mut h, t);
+    assert_eq!(global(&h, "$$menu"), "1");
+    assert!(buttons(&h, "Open").is_empty());
+    assert_eq!(buttons(&h, "Close").len(), 1);
+    let r = buttons(&h, "Reports");
+    assert_eq!(r.len(), 1);
+    click_at(&mut h, r[0]);
+    assert_eq!(global(&h, "$$picked"), "reports");
+    // A global set elsewhere shows at the next frame.
+    let g = &mut h.state_mut().engine.as_mut().unwrap().session.globals;
+    g.insert(("$$hide".into(), 1), calc::Value::text("Sales"));
+    h.run_steps(2);
+    let rows = buttons(&h, "Pick");
+    assert_eq!(rows.len(), 2);
+    click_at(&mut h, rows[1]);
+    assert_eq!(global(&h, "$$picked"), "Stock");
+}
+
+/// A field set up as a button runs its action instead of being entered;
+/// a button inside an open popover takes its click.
+#[test]
+fn issue1_field_button_and_popover_button() {
+    let (mut app, _) = menu_app();
+    let top = body_top(&app) + 320.0;
+    let (cto, name) = {
+        let db = &app.doc.as_ref().unwrap().db;
+        let to = db
+            .occurrences
+            .iter()
+            .find(|o| o.name == "Clients")
+            .unwrap()
+            .id;
+        let f = db.table_of(to).unwrap().field_by_name("Name").unwrap().id;
+        (to, f)
+    };
+    let step = set_var(&app, "$$picked", "Clients::Name");
+    add(
+        &mut app,
+        LayoutObject {
+            kind: kind::FIELD,
+            name: "NameButton".into(),
+            bounds: at(top, 20.0, 24.0, 120.0),
+            field: Some((cto as u64, name as u64, 1)),
+            button: Some(step),
+            ..Default::default()
+        },
+    );
+    let pb = add(
+        &mut app,
+        LayoutObject {
+            kind: kind::POPOVER_BUTTON,
+            bounds: at(top, 200.0, 24.0, 80.0),
+            text: Some("More".into()),
+            ..Default::default()
+        },
+    );
+    let pop = add(
+        &mut app,
+        LayoutObject {
+            kind: kind::POPOVER,
+            bounds: at(top + 30.0, 200.0, 100.0, 160.0),
+            popover: Some(pb),
+            ..Default::default()
+        },
+    );
+    {
+        let li = app.layout;
+        let l = &mut app.doc.as_mut().unwrap().layouts[li];
+        l.objects.iter_mut().find(|o| o.id == pb).unwrap().popover = Some(pop);
+    }
+    let inner = set_var(&app, "$$inner", "\"yes\"");
+    add(
+        &mut app,
+        button("Inner", at(40.0, 10.0, 24.0, 100.0), Some(pop), inner),
+    );
+    let mut h = browse(app);
+    let f = buttons(&h, "NameButton");
+    assert_eq!(f.len(), 1);
+    click_at(&mut h, f[0]);
+    assert_eq!(global(&h, "$$picked"), "Ada");
+    let focused = h.state().focus_seen.clone();
+    assert!(focused.is_none(), "the field was entered: {focused:?}");
+    h.state_mut().objs.popover = Some(pop);
+    h.run_steps(2);
+    let b = buttons(&h, "Inner");
+    assert_eq!(b.len(), 1);
+    click_at(&mut h, b[0]);
+    assert_eq!(global(&h, "$$inner"), "yes");
+}
