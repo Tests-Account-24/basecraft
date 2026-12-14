@@ -1411,13 +1411,16 @@ impl App {
         let target = browse && container::active(ctx).is_some();
         let field = self.insert_target(ctx).is_some();
         let indexed = field && !self.in_global(ctx);
+        // FND-01 §2.9: in Find mode, while a request field is active.
+        let find =
+            self.mode() == Mode::Find && self.menu_state.field.is_some_and(|f| f.find.is_some());
         let last = field
             && self
                 .edits
                 .last
                 .is_some_and(|(t, _)| Some(t) == self.table());
         let pick = |fr, en| it(fr, en, "", target, Act::InsertContainer);
-        let now = |fr, en, k, what| it(fr, en, k, field, Act::InsertNow(what));
+        let now = |fr, en, k, what| it(fr, en, k, field || find, Act::InsertNow(what));
         vec![
             pick("Image…", "Picture…"),
             pick("Audio/vidéo…", "Audio/Video…"),
@@ -3432,6 +3435,45 @@ mod tests {
         app
     }
 
+    /// FND-01 §2.9 (J15–J19): in Find mode, Insert › Current Date, Time
+    /// and User Name type the text itself into the active request field
+    /// (never `//`); greyed with no field active.
+    #[test]
+    fn find_mode_insert_now() {
+        let ctx = egui::Context::default();
+        let mut app = a1();
+        app.enter_find();
+        let on = |app: &mut App, ctx: &egui::Context| {
+            app.insert_menu(ctx).iter().any(|n| {
+                matches!(n, Node::Item(i) if matches!(i.act, Act::InsertNow("Current Date")) && i.on)
+            })
+        };
+        assert!(!on(&mut app, &ctx));
+        let f = crate::toolbar::Focus {
+            id: egui::Id::NULL.with("find_field"),
+            record: None,
+            find: Some(1),
+        };
+        app.menu_state.field = Some(f);
+        assert!(on(&mut app, &ctx));
+        crate::toolbar::set_focus(&ctx, f);
+        app.insert_now(&ctx, "Current Date");
+        let d = &app.doc.as_ref().unwrap().db;
+        let t = app.table().unwrap();
+        let today =
+            engine::stored_text(&d.eval_source("Get ( CurrentDate )", t, 0, None), &d.locale);
+        assert_eq!(app.request[&1], today);
+        assert!(!today.is_empty() && today != "//");
+        // J18: date, a space, time.
+        crate::toolbar::insert_at_cursor(&ctx, f.id, app.request.get_mut(&1).unwrap(), " ");
+        app.insert_now(&ctx, "Current Time");
+        let v = &app.request[&1];
+        assert!(
+            v.starts_with(&format!("{today} ")) && v.len() > today.len() + 1,
+            "{v}"
+        );
+    }
+
     #[test]
     fn menu_bars_match_annexes() {
         let ctx = egui::Context::default();
@@ -3450,7 +3492,15 @@ mod tests {
                 "browse" => {
                     app.current.insert(t, 1);
                 }
-                "find" => app.enter_find(),
+                // Annex B has a find field active.
+                "find" => {
+                    app.enter_find();
+                    app.menu_state.field = Some(crate::toolbar::Focus {
+                        id: egui::Id::NULL.with("find_field"),
+                        record: None,
+                        find: Some(1),
+                    });
+                }
                 "layout" => app.enter_layout(),
                 _ => {
                     app.toggle_preview();
@@ -3830,7 +3880,7 @@ mod tests {
     /// `01 01`, `04` = `00000001`, `18` = `01 01`, `20` = `01`.
     #[test]
     fn blank_file_menu_set_header() {
-        let b = crate::launch::blank_file().unwrap();
+        let b = crate::launch::blank_file("Sans titre").unwrap();
         let items = fmstore::tree::scan_items(&b).unwrap();
         let key = |k: u8| {
             let k = fmstore::tree::ItemKey::value(vec![vec![0x40], vec![0x01], vec![k]]);

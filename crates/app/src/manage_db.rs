@@ -6493,6 +6493,30 @@ mod tests {
         let _ = std::fs::remove_file(p);
     }
 
+    /// APP-14 B03/B04: Create › Blank writes the file at once; its one
+    /// table is named after the file, with the five standard fields, and
+    /// Manage Database opens on Fields.
+    #[test]
+    fn blank_file_named_at_creation() {
+        let dir = std::env::temp_dir().join(format!("bc_app14_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("Z3.fmp12");
+        let mut app = App::default();
+        app.create_blank_at(&p).unwrap();
+        assert!(p.exists(), "{:?}", app.error);
+        assert_eq!(app.doc.as_ref().unwrap().name, "Z3");
+        let dlg = app.manage_db.as_ref().unwrap();
+        assert_eq!(dlg.tab, Tab::Fields);
+        assert_eq!(dlg.db.tables.len(), 1);
+        let t = &dlg.db.tables[0];
+        assert_eq!((t.id, t.name.as_str()), (dlg.table, "Z3"));
+        let got: Vec<_> = t.fields.iter().map(|f| f.name.clone()).collect();
+        let want: Vec<_> = standard_fields().into_iter().map(|f| f.name).collect();
+        assert_eq!((got.len(), got), (5, want));
+        drop(app);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// APP-02 §2.2 (A01, A05): bit `8000` of the file options, on in a
     /// new file, gives a new table the standard fields; off, none.
     #[test]

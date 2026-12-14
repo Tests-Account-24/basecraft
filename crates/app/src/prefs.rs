@@ -911,7 +911,8 @@ mod tests {
         assert!(bits(&new_file("T").unwrap()));
         dialog(&set("default_fields", "false"), "OK");
         assert!(!bits(&new_file("T").unwrap()), "§2.3 default fields off");
-        let blank = fmp12::File::from_bytes(crate::launch::blank_file().unwrap()).unwrap();
+        let blank =
+            fmp12::File::from_bytes(crate::launch::blank_file("Sans titre").unwrap()).unwrap();
         let db = engine::Database::load(&blank).unwrap();
         assert!(db.tables[0].fields.is_empty(), "§2.3 Create › Blank");
     }
