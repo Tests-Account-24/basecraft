@@ -4970,6 +4970,10 @@ impl App {
     /// Keyboard shortcuts of a window (FileMaker 26 on Windows).
     fn window_keys(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers as M};
+        // SCH-08 v1.6 §2.10: a custom menu item's own shortcut first.
+        if self.custom_menu_keys(ctx) {
+            return;
+        }
         let key = |m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         if self.engine.is_some() && key(M::COMMAND | M::SHIFT, Key::S) {
             self.open_workspace();
@@ -5052,7 +5056,8 @@ impl App {
         }
         let keys = keys && !busy;
         // Manage Database takes the keys (its type shortcuts) while open.
-        if keys && self.manage_db.is_none() {
+        // So does « Définir un Raccourci » (SCH-08 v1.6 §2.10).
+        if keys && self.manage_db.is_none() && !custom_menus_ui::capturing(&ctx) {
             self.window_keys(&ctx);
             self.keystrokes(&ctx);
         }
