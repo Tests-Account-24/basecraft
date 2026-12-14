@@ -5103,6 +5103,7 @@ impl App {
             && !card
             && self.mode() == Mode::Browse
             && self.menu_state.formatting_bar
+            && self.formatting_bar_allowed()
         {
             egui::Panel::top("format_bar")
                 .frame(

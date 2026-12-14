@@ -188,6 +188,7 @@ impl App {
                     script::AppDialog::Preferences => self.prefs = Some(crate::prefs::get()),
                     script::AppDialog::FindReplace => self.open_find_replace(),
                     script::AppDialog::EditSavedFinds => self.open_finds_manager(),
+                    d => self.open_step_dialog(ctx, *d),
                 }
                 Some(Answer::Continue)
             }
@@ -328,6 +329,46 @@ impl App {
                 ctx.send_viewport_cmd(cmd);
                 Some(Answer::Continue)
             }
+        }
+    }
+
+    /// The Open Menu Item and Spelling steps (SCR-20, SCR-12): what their
+    /// menu command opens.
+    fn open_step_dialog(&mut self, ctx: &egui::Context, d: script::AppDialog) {
+        use crate::launch::Tab;
+        use crate::spelling_ui::Scope;
+        use script::AppDialog as D;
+        match d {
+            D::ManageDatabase => self.open_manage_database(),
+            D::ManageValueLists => self.open_value_lists(ctx),
+            D::FileOptions => self.open_file_options(),
+            D::ManageDataSources => self.open_data_sources(ctx),
+            D::ManageLayouts => self.open_manage_layouts(ctx),
+            D::ManageContainers => self.open_containers(),
+            D::ManageThemes => self.open_manage_themes(),
+            D::Favorites | D::StarterSolution => {
+                let tab = if d == D::Favorites {
+                    Tab::Favorites
+                } else {
+                    Tab::Create
+                };
+                self.launch.tab = Some(tab);
+                self.launch.open = self.doc.is_some();
+            }
+            D::SelectDictionaries => self.open_dictionaries(),
+            D::UserDictionary => self.open_user_dictionary(),
+            D::SpellingOptions => self.open_spelling_options(),
+            D::CorrectWord => self.open_spelling(Scope::Word),
+            D::CheckRecord => self.open_spelling(Scope::Record),
+            D::CheckFoundSet => self.open_spelling(Scope::FoundSet),
+            D::CheckSelection {
+                table,
+                record,
+                field,
+                start,
+                len,
+            } => self.open_spelling_range(table, record, field, start..start + len),
+            D::ScriptWorkspace | D::Preferences | D::FindReplace | D::EditSavedFinds => {}
         }
     }
 

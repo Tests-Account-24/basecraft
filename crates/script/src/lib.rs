@@ -612,11 +612,14 @@ pub enum UiRequest {
         data: Vec<u8>,
         print: bool,
     },
-    /// Open Script Workspace, Open Settings, Open Find/Replace.
+    /// The Open Menu Item steps (SCR-20) and the Spelling steps (SCR-12):
+    /// the dialog of the same name, as its menu command opens it.
     Dialog(AppDialog),
 }
 
-/// FileMaker dialogs a script step opens that BaseCraft has.
+/// FileMaker dialogs a script step opens that BaseCraft has (SCR-20 §2.1:
+/// « each step opens the dialog or window of the same name, as the menu
+/// command does »).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppDialog {
     ScriptWorkspace,
@@ -624,6 +627,48 @@ pub enum AppDialog {
     FindReplace,
     /// Open Edit Saved Finds (step 149, FND-08).
     EditSavedFinds,
+    /// Open Manage Database (38).
+    ManageDatabase,
+    /// Open Manage Value Lists (112).
+    ManageValueLists,
+    /// Open File Options (114).
+    FileOptions,
+    /// Open Manage Data Sources (140).
+    ManageDataSources,
+    /// Open Manage Layouts (151).
+    ManageLayouts,
+    /// Open Manage Containers (156).
+    ManageContainers,
+    /// Open Manage Themes (165).
+    ManageThemes,
+    /// Open Favorites (183): the Launch Center's Favorites.
+    Favorites,
+    /// Open Starter Solution (184): the Launch Center's Create tab.
+    StarterSolution,
+    /// Select Dictionaries (108).
+    SelectDictionaries,
+    /// Edit User Dictionary (109).
+    UserDictionary,
+    /// Spelling Options (107): File Options › Spelling (LOC-03 §2.1: the
+    /// spelling options live there).
+    SpellingOptions,
+    /// Correct Word (106): the spelling dialog on the word of the field
+    /// being edited.
+    CorrectWord,
+    /// Check Record (19): the spelling dialog on the current record.
+    CheckRecord,
+    /// Check Found Set (20): the spelling dialog on the found set.
+    CheckFoundSet,
+    /// Check Selection (18): the spelling dialog on characters `start ..
+    /// start + len` (from 0) of `field` in record `record` (an index of
+    /// table `table`'s records).
+    CheckSelection {
+        table: u32,
+        record: usize,
+        field: u32,
+        start: usize,
+        len: usize,
+    },
 }
 
 /// A file or folder seen by [`Host::file_stat`].
@@ -1086,6 +1131,9 @@ pub struct Engine {
     /// layout's until the file closes. ponytail: one per file, not per
     /// window; per window if a file's windows need different sets.
     pub installed_menu_set: Option<u32>,
+    /// Allow Formatting Bar (SCR-21 §2.4): `false` once a script turned
+    /// it off; the app then hides View › Formatting Bar.
+    pub allow_formatting_bar: bool,
 }
 
 /// Install OnTimer Script.
@@ -1309,6 +1357,7 @@ impl Engine {
             menu_sets: BTreeMap::new(),
             default_menu_set: fmstore::menus::STANDARD_SET,
             installed_menu_set: None,
+            allow_formatting_bar: true,
         }
     }
 
@@ -2385,13 +2434,15 @@ impl Engine {
                     .map_err(|_| error::FIELD_MISSING)?;
             }
             (StepParams::Other, id::PERFORM_FIND_REPLACE) => {
-                // [128] k3 = operation (0 Find Next, 1 Replace & Find,
-                // 2 Replace, 3 Replace All) and find calculation; [129]
-                // k3 = direction (0 forward, 1 backward, 2 all) and
-                // replace calculation; [130] current record, [131]
-                // current field, [132] match case, [133] whole word.
-                // ponytail: a script has no active field, so "current
-                // field" searches every field of the layout.
+                // SCR-12 §2.7: [128] k3 = operation (0 Find Next, 1
+                // Replace & Find, 2 Replace, 3 Replace All) and find
+                // calculation; [129] k3 = direction (0 forward, 1
+                // backward, 2 all) and replace calculation; [130] across
+                // the current record, [131] within the current field,
+                // [132] match case, [133] whole word. « Within: current
+                // field » searches the active field only; with no active
+                // field, every field of the layout (🔸).
+                let active = host.window().field;
                 self.commit(host)?;
                 let p = &s.raw_params;
                 let find = match p.calc(0) {
@@ -2434,6 +2485,11 @@ impl Engine {
                             .collect()
                     })
                     .unwrap_or_default();
+                if let Some(f) = active.filter(|f| {
+                    p.byte(3) == Some(1) && db.table_of(f.to).map(|t| t.id) == Some(table)
+                }) {
+                    fields = vec![f.field];
+                }
                 // A layout without fields (or none): every field of the table.
                 if fields.is_empty() {
                     fields = db
