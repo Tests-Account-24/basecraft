@@ -725,6 +725,21 @@ fn journey_print_setup() {
 }
 
 impl J {
+    /// The mouse wheel turned over the control labelled `label`.
+    fn wheel_over(&mut self, label: &str, dy: f32) {
+        if let Some(r) = self.text_rect(label) {
+            self.h.event(egui::Event::PointerMoved(r.center()));
+            self.h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, dy),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            });
+            self.run(6);
+        }
+    }
+
     /// The layout menu of the status toolbar, to layout number `i`.
     fn app_mut_layout(&mut self, i: usize) {
         let names: Vec<String> = self
@@ -741,4 +756,187 @@ impl J {
             assert!(self.pick(&cur, &names[i]), "the layout menu");
         }
     }
+}
+
+/// File › Manage › Custom Menus…: a copy of the Edit menu with an item
+/// renamed and given a shortcut, a menu set with it and the Tools menu,
+/// made the file's default; the menu bar shows it, Tools › Custom Menus
+/// switches back and forth; kept after reopening.
+#[test]
+fn journey_custom_menus() {
+    let (mut j, path) = start("Cmn");
+    assert!(
+        j.menu(&["File", "Manage", "Custom Menus…"]),
+        "File › Manage › Custom Menus…"
+    );
+    assert!(j.text_rect("Default menu set for this file:").is_some(), "no Manage Custom Menus");
+    assert!(j.click("Custom Menus"), "the Custom Menus tab");
+    assert!(j.click("Create…"), "Create…");
+    // « Start with a standard FileMaker menu »: the Edit menu, named as
+    // FileMaker French names it (🔸 the English names were not observed).
+    let edit = "Edition";
+    assert!(j.press_label(edit), "the Edit menu row");
+    assert!(j.click("OK"), "Create's OK");
+    // The editor: the Copy item renamed « Copy It », Ctrl+Shift+K.
+    let copy = j
+        .labels()
+        .into_iter()
+        .find(|l| l.starts_with("Copy") || l.starts_with("Copier"))
+        .expect("the Copy item");
+    assert!(j.press_label(&copy), "the Copy item row");
+    assert!(j.click("Item Name:"), "Item Name: check box");
+    assert!(j.type_into("cm_item_name", "\"Copy It\""), "the item name box");
+    assert!(j.click("Keyboard Shortcut:"), "Keyboard Shortcut: check box");
+    j.h.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::K,
+    );
+    j.run(2);
+    assert!(j.click("OK"), "Specify Shortcut's OK");
+    assert!(j.click("OK"), "Edit Custom Menu's OK");
+    let menu_name = j
+        .labels()
+        .into_iter()
+        .find(|l| l.starts_with(edit) && l.len() > edit.len() + 1)
+        .expect("the new menu listed");
+    // The set: the new menu and [Scripts].
+    assert!(j.click("Custom Menu Sets"), "the sets tab");
+    assert!(j.click("Create…"), "Create… a set");
+    assert!(j.type_into("cms_name", "Mine"), "the set name box");
+    for row in [format!("{menu_name} {edit}"), "[Scripts] Scripts".into()] {
+        assert!(j.click("Add…"), "Add…");
+        // The list is longer than its box: scrolled down first.
+        j.wheel_over("[Format] Format", -400.0);
+        assert!(j.press_label(&row), "{row} in Select a Menu");
+        assert!(j.click("OK"), "Select a Menu's OK");
+    }
+    assert!(j.click("OK"), "Edit Custom Menu Set's OK");
+    assert!(j.click("OK"), "Manage Custom Menus' OK");
+    assert!(
+        j.text_rect("Default menu set for this file:").is_none(),
+        "Manage Custom Menus still open"
+    );
+    let check_bar = |j: &mut J, custom: bool| {
+        let has = |j: &J, l: &str| j.h.query_all_by_label(l).next().is_some();
+        // The custom set: no Records menu; the Edit copy holds « Copy It ».
+        assert_eq!(!has(j, "Records"), custom, "custom menu bar: {custom}");
+        if custom {
+            assert!(j.menu(&[edit]), "the Edit copy in the menu bar");
+            assert!(
+                j.labels().iter().any(|l| l.starts_with("Copy It")),
+                "« Copy It » not in the menu: {:?}",
+                j.labels()
+            );
+            j.h.key_press(egui::Key::Escape);
+            j.run(2);
+        }
+    };
+    check_bar(&mut j, false);
+    // Tools › Custom Menus › Mine: this window's bar (nothing saved).
+    assert!(
+        j.menu(&["Tools", "Custom Menus", "Mine"]),
+        "Tools › Custom Menus › Mine"
+    );
+    check_bar(&mut j, true);
+    // Reopened: the standard menus; then Mine made the file's default.
+    j.reopen(&path);
+    check_bar(&mut j, false);
+    assert!(j.menu(&["File", "Manage", "Custom Menus…"]));
+    assert!(
+        j.pick_near("Default menu set for this file:", "Mine"),
+        "the default set menu"
+    );
+    assert!(j.click("OK"), "Manage Custom Menus' OK");
+    j.reopen(&path);
+    check_bar(&mut j, true);
+    j.finish();
+}
+
+/// File › Manage › Value Lists…: a list from another file, its file
+/// added with « Add FileMaker Data Source… »; then File › Manage ›
+/// External Data Sources…: the source renamed, another created and
+/// deleted. Kept after reopening.
+#[test]
+fn journey_value_list_from_another_file_and_sources() {
+    let dir = J::dir("Vlo");
+    // The other file, Villes, with list « Cities ».
+    let other = dir.join("Villes.fmp12");
+    {
+        let mut k = J::new();
+        k.blank(&other);
+        assert!(k.menu(&["File", "Manage", "Value Lists…"]));
+        assert!(k.click("New…"));
+        assert!(k.type_into("Value List Name:", "Cities"));
+        let at = k.lowest_input().expect("custom values box");
+        k.type_at(at, "Paris\nLyon");
+        assert!(k.click("OK"));
+        assert!(k.click("OK"));
+        assert!(k.menu(&["File", "Close"]));
+        k.run(3);
+        assert!(k.app().doc.is_none(), "Villes still open");
+    }
+    let path = dir.join("Main.fmp12");
+    let mut j = J::new();
+    j.blank(&path);
+    assert!(j.menu(&["File", "Manage", "Value Lists…"]));
+    assert!(j.click("New…"), "New…");
+    assert!(j.type_into("Value List Name:", "FromVilles"));
+    assert!(
+        j.click("Use value list from another file:"),
+        "« Use value list from another file: »"
+    );
+    crate::value_lists_ui::OPEN_FILE.with(|p| *p.borrow_mut() = Some(other.clone()));
+    // The file menu (the list menu under it shows « <unknown> » too).
+    let file_menu = j
+        .h
+        .query_all_by_role(Role::ComboBox)
+        .find(|n| n.accesskit_node().value().as_deref() == Some("<unknown>"))
+        .map(|n| n.rect().center())
+        .expect("the file menu");
+    press(&mut j.h, file_menu);
+    assert!(
+        j.click("Add FileMaker Data Source…"),
+        "the file menu's « Add FileMaker Data Source… »"
+    );
+    assert!(j.pick("<unknown>", "Cities"), "the other file's list « Cities »");
+    assert!(j.click("OK"), "Edit Value List's OK");
+    assert!(j.click("OK"), "Manage Value Lists' OK");
+    let list = |j: &J| {
+        j.db()
+            .value_lists
+            .iter()
+            .find(|v| v.name == "FromVilles")
+            .map(|v| format!("{:?}", v.source))
+    };
+    let src = list(&j).expect("the list FromVilles");
+    assert!(src.contains("External"), "not a list of another file: {src}");
+    let sources = |j: &J| {
+        fmstore::occurrences::read_sources(j.app().doc.as_ref().unwrap().file.bytes())
+            .unwrap()
+            .into_values()
+            .map(|s| s.name)
+            .collect::<Vec<String>>()
+    };
+    assert_eq!(sources(&j), ["Villes"], "the source added");
+    // External Data Sources: rename Villes, create and delete Tmp.
+    assert!(
+        j.menu(&["File", "Manage", "External Data Sources…"]),
+        "File › Manage › External Data Sources…"
+    );
+    assert!(j.press_label("Villes"), "the Villes row");
+    assert!(j.type_into("Name", "Towns"), "the Name box");
+    assert!(j.click("Edit"), "Edit");
+    assert_eq!(sources(&j), ["Towns"], "renamed");
+    assert!(j.type_into("Name", "Tmp"));
+    assert!(j.type_into("File Path", "file:Tmp.fmp12"));
+    assert!(j.click("Create"), "Create");
+    assert_eq!(sources(&j).len(), 2, "created: {:?}", sources(&j));
+    assert!(j.press_label("Tmp"), "the Tmp row");
+    assert!(j.click("Delete"), "Delete");
+    assert_eq!(sources(&j), ["Towns"], "deleted");
+    assert!(j.click("OK"), "External Data Sources' OK");
+    j.reopen(&path);
+    assert_eq!(sources(&j), ["Towns"], "sources after reopening");
+    assert_eq!(list(&j), Some(src), "the list after reopening");
+    j.finish();
 }

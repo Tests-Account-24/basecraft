@@ -1133,7 +1133,11 @@ impl J {
             assert!(self.menu(&["View", "Browse Mode"]), "View › Browse Mode");
             self.click("Save");
         }
-        assert!(self.menu(&["File", "Close"]), "File › Close");
+        // A custom menu set may have no File menu: Ctrl+W.
+        if !self.menu(&["File", "Close"]) {
+            self.h
+                .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::W);
+        }
         self.run(3);
         assert!(
             !self.app().ask_close,
