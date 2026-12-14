@@ -650,8 +650,12 @@ fn data_api_reads_finds_sorts_and_writes() {
     let (code, j) = api(&mut e, &mut h, r#"{"layouts":"People","limit":1}"#);
     assert_eq!(code, 0);
     assert_eq!(
-        j.to_string(),
-        r#"{"messages":[{"code":"0","message":"OK"}],"response":{"data":[{"fieldData":{"Age":34,"Name":"Ann"},"modId":"0","portalData":{"Pets":[{"Pets::Pet":"Cat","modId":"0","recordId":"1"},{"Pets::Pet":"Dog","modId":"0","recordId":"2"}]},"recordId":"1"}],"dataInfo":{"database":"People File","foundCount":4,"layout":"People","returnedCount":1,"table":"People","totalRecordCount":4}}}"#
+        j["messages"].to_string(),
+        r#"[{"code":"0","message":"OK"}]"#
+    );
+    assert_eq!(
+        j["response"].to_string(),
+        r#"{"data":[{"fieldData":{"Age":34,"Name":"Ann"},"modId":"0","portalData":{"Pets":[{"Pets::Pet":"Cat","modId":"0","recordId":"1"},{"Pets::Pet":"Dog","modId":"0","recordId":"2"}]},"recordId":"1"}],"dataInfo":{"database":"People File","foundCount":4,"layout":"People","returnedCount":1,"table":"People","totalRecordCount":4}}"#
     );
     // Find (query as text), omit, sort, offset; portal rows limited.
     let (code, j) = api(
@@ -687,11 +691,11 @@ fn data_api_reads_finds_sorts_and_writes() {
     assert_eq!(j["response"]["data"][0]["fieldData"]["Name"], "Bob");
     // Errors: code and message in the reply, Get ( LastError / LastErrorDetail ).
     for (req, code, msg) in [
-        (r#"{"layouts":"Nope"}"#, 105, "Layout is missing"),
+        (r#"{"layouts":"Nope"}"#, 105, "Modèle manquant"),
         (
             r#"{"layouts":"People","recordId":"99"}"#,
             101,
-            "Record is missing",
+            "Enregistrement manquant",
         ),
         (
             r#"{"layouts":"People","query":[{"Age":"999"}]}"#,
@@ -701,14 +705,14 @@ fn data_api_reads_finds_sorts_and_writes() {
         (
             r#"{"layouts":"People","query":[{"Nope":"1"}]}"#,
             102,
-            "Field is missing",
+            "Rubrique manquante",
         ),
         (
             r#"{"layouts":"People","limit":"x"}"#,
             1708,
             "Parameter value is invalid",
         ),
-        ("{not json", 1710, "JSON input is not syntactically valid"),
+        ("{not json", 1710, "Invalid value at offset 1"),
     ] {
         let (c, j) = api(&mut e, &mut h, req);
         assert_eq!(
@@ -719,12 +723,14 @@ fn data_api_reads_finds_sorts_and_writes() {
         assert_eq!(j["messages"][0]["message"], msg);
         assert_eq!(detail(&e), msg);
     }
-    // metaData.
-    let (_, j) = api(&mut e, &mut h, r#"{"action":"metaData","tables":""}"#);
-    assert_eq!(
-        j["response"].to_string(),
-        r#"{"tables":[{"baseTable":"People","name":"People"},{"baseTable":"Pets","name":"Pets"}]}"#
+    // metaData: the layout's fields (SCR-25 §2.1; tests below).
+    let (c, j) = api(
+        &mut e,
+        &mut h,
+        r#"{"action":"metaData","layouts":"People"}"#,
     );
+    assert_eq!(c, 0);
+    assert_eq!(j["response"]["table"], "People");
     // create, update, duplicate, delete.
     let (c, j) = api(
         &mut e,
@@ -1036,4 +1042,141 @@ fn net03_v11_vectors() {
         let u = format!("{scheme}://127.0.0.1:1/x");
         assert_eq!(run(&mut e, &mut h, fetch(&u, "", true)), code, "{u}");
     }
+}
+
+/// SCR-25 v1.0 §2.1 (A01–A13): the reply's form and key order, the
+/// errors and their messages, `modId`, dates, metaData with a field
+/// placed twice, and record ids not reused after a failed create.
+#[test]
+fn data_api_scr25_vectors() {
+    let mut h = data_host("api25");
+    let mut e = Engine::new(Vec::new());
+    // A date field `Born` (id 9) on the layout, after Name and Age, and
+    // Name placed a second time.
+    let mut born = h.h.db.tables[0].fields[0].clone();
+    born.id = 9;
+    born.name = "Born".into();
+    born.data_type = fmp12::schema::DataType::Date;
+    h.h.db.tables[0].fields.push(born);
+    let d = calc::Value::Date(calc::value::day_number(2021, 3, 4));
+    let text = h.h.db.store_value(T, 9, &d);
+    h.h.db.tables[0].records[0].values.insert(9, text);
+    h.h.db.tables[0].records[0].modifications = 38;
+    let mut o = h.h.db.layouts[0].objects[0].clone();
+    o.id = 5;
+    o.field = Some((0x104000 | T as u64, 9, 1));
+    let mut twice = o.clone();
+    twice.id = 6;
+    twice.field = Some((0x104000 | T as u64, NAME as u64, 1));
+    h.h.db.layouts[0].objects.insert(2, o);
+    h.h.db.layouts[0].objects.push(twice);
+    let raw = |e: &mut Engine, h: &mut FileHost, req: &str| {
+        set_global(e, "$$req", req);
+        let s = st(DATA_API, 0x1000, 0, None, Some("$$out"), &["$$req"]);
+        (run(e, h, s), g(e, "$$out"))
+    };
+    // A01: the whole reply, keys in FileMaker's order, no spaces.
+    let (c, out) = raw(
+        &mut e,
+        &mut h,
+        r#"{"layouts":"People","action":"read","limit":1,"portal":[]}"#,
+    );
+    assert_eq!(c, 0);
+    assert_eq!(
+        out,
+        r#"{"response":{"dataInfo":{"database":"People File","layout":"People","table":"People","totalRecordCount":4,"foundCount":4,"returnedCount":1},"data":[{"fieldData":{"Name":"Ann","Age":34,"Born":"03/04/2021"},"portalData":{},"recordId":"1","modId":"38"}]},"messages":[{"code":"0","message":"OK"}]}"#
+    );
+    // A02: metaData, the field placed twice listed twice.
+    let (c, out) = raw(
+        &mut e,
+        &mut h,
+        r#"{"layouts":"People","action":"metaData"}"#,
+    );
+    assert_eq!(c, 0);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let names: Vec<&str> = j["response"]["fieldMetaData"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Name", "Age", "Born", "Name"]);
+    assert!(
+        out.contains(r#"{"name":"Born","type":"normal","displayType":"editText","result":"date","global":false,"autoEnter":false,"#),
+        "{out}"
+    );
+    assert!(
+        out.contains(r#""portalMetaData":{"Pets":[{"name":"Pets::Pet""#),
+        "{out}"
+    );
+    // A03, A12, A13, the update's modId 0: the Data API's own messages.
+    for (req, code, msg) in [
+        (r#"{"action":"metaData"}"#, 1708, "Layout name required"),
+        (
+            r#"{"action":"bogus","layouts":"People"}"#,
+            1708,
+            "Unknown action (bogus)",
+        ),
+        ("not json", 1710, "Invalid value at offset 1"),
+        (
+            r#"{"layouts":"People","action":"update","recordId":"1","modId":"0","fieldData":{"City":"x"}}"#,
+            1708,
+            "Value must be an integer with a value of 1 through 72624976668147839",
+        ),
+        (
+            r#"{"layouts":"People","action":"delete","recordId":"999999"}"#,
+            101,
+            "Enregistrement manquant",
+        ),
+        (
+            r#"{"layouts":"zz","action":"read"}"#,
+            105,
+            "Modèle manquant",
+        ),
+    ] {
+        let (c, out) = raw(&mut e, &mut h, req);
+        assert_eq!(c, code, "{req}");
+        assert_eq!(
+            out,
+            format!(r#"{{"response":{{}},"messages":[{{"code":"{code}","message":"{msg}"}}]}}"#)
+        );
+    }
+    // A07: an update counts one modification (38 → 39).
+    let (c, out) = raw(
+        &mut e,
+        &mut h,
+        r#"{"layouts":"People","action":"update","recordId":"1","fieldData":{"City":"up"}}"#,
+    );
+    assert_eq!(c, 0);
+    assert!(out.starts_with(r#"{"response":{"modId":"39"},"#), "{out}");
+    // A04: create; A05: a portalData key naming no portal: 102, and the
+    // id it took is not reused (A10: the duplicate gets the next one).
+    let (c, out) = raw(
+        &mut e,
+        &mut h,
+        r#"{"layouts":"People","action":"create","fieldData":{"Name":"da1"}}"#,
+    );
+    assert_eq!(c, 0);
+    assert!(
+        out.starts_with(r#"{"response":{"recordId":"5","modId":"0"},"#),
+        "{out}"
+    );
+    let n = h.h.db.tables[0].records.len();
+    let (c, _) = raw(
+        &mut e,
+        &mut h,
+        r#"{"layouts":"People","action":"create","fieldData":{"Name":"x"},"portalData":{"H":[{"H::t":"p1"}]}}"#,
+    );
+    assert_eq!(c, 102);
+    assert_eq!(h.h.db.tables[0].records.len(), n);
+    let (c, out) = raw(
+        &mut e,
+        &mut h,
+        r#"{"layouts":"People","action":"duplicate","recordId":"1"}"#,
+    );
+    assert_eq!(c, 0);
+    assert!(
+        out.starts_with(r#"{"response":{"recordId":"7","modId":"0"},"#),
+        "{out}"
+    );
 }

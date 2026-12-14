@@ -713,7 +713,11 @@ fn stored_import_and_export() {
     ef.raw[12..15].copy_from_slice(&[2, 1, NAME as u8]);
     ef.raw[18..20].copy_from_slice(&[0, 1]);
     assert_eq!(run(&mut e, &mut h, ef), 0);
-    assert_eq!(std::fs::read(dir.join("sub/n.txt")).unwrap(), b"Eve");
+    // SCR-24 §2.5: UTF-16LE after a byte order mark.
+    assert_eq!(
+        std::fs::read(dir.join("sub/n.txt")).unwrap(),
+        [0xFF, 0xFE, b'E', 0, b'v', 0, b'e', 0]
+    );
     // Field names in row 1 (key 135 = 0001…): rows 0 and 1 are skipped.
     std::fs::write(dir.join("in.csv"), "x,1\r\nName,Age\r\nGil,70\r\n").unwrap();
     named
@@ -1016,4 +1020,216 @@ fn stored_file_type_and_character_sets() {
         .insert((vec![], 134), b"COMS\x00\x01".to_vec());
     assert_eq!(run(&mut e, &mut h, imp), 0);
     assert_eq!(h.h.names(), ["Eve"]);
+}
+
+/// SCR-24 v1.0 §2.4 (I01–I04) and §2.5 (E01–E05): Insert Picture into the
+/// active field, and Export Field Contents of text and of a container.
+#[test]
+fn scr24_insert_picture_and_export_field() {
+    const C: u32 = 20;
+    let mut h = host("scr24");
+    let def = fmp12::schema::Field {
+        name: "cz".into(),
+        options: [&[1u8, 6][..], &fmstore::options::Options::PLAIN.bytes()].concat(),
+        ..Default::default()
+    };
+    h.h.db.tables[0].fields.push(engine::Field {
+        id: C,
+        name: "cz".into(),
+        kind: def.kind(),
+        data_type: def.data_type(),
+        calc: None,
+        auto_calc: None,
+        validation_calc: None,
+        range: None,
+        context: 0,
+        def,
+    });
+    let dir = h.disk.folder.clone().unwrap();
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend([0, 0, 0, 3, 0, 0, 0, 2, 8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    std::fs::write(dir.join("p.png"), &png).unwrap();
+    std::fs::write(dir.join("t.txt"), b"text").unwrap();
+    let mut e = Engine::new(Vec::new());
+    let picture = |path: &str| st(56, 0, 0, Some(path), None, &[]);
+    let cz = |h: &FileHost| h.h.db.tables[0].raw(0, engine::rep_key(C, 1)).cloned();
+    // I01: no active field: 3.
+    h.h.win.field = None;
+    assert_eq!(run(&mut e, &mut h, picture("image:p.png")), 3);
+    // I02: the active field is a text field: 3, unchanged.
+    h.h.win.field = Some(FieldRef {
+        to: T,
+        field: NAME,
+        repetition: 1,
+    });
+    assert_eq!(run(&mut e, &mut h, picture("image:p.png")), 3);
+    assert_eq!(h.h.names()[0], "Ann");
+    // I03: into the container, embedded, `image:` relative to the file.
+    h.h.win.field = Some(FieldRef {
+        to: T,
+        field: C,
+        repetition: 1,
+    });
+    assert_eq!(run(&mut e, &mut h, picture("image:p.png")), 0);
+    let v = h.h.db.value(T, 0, C);
+    assert_eq!(v.to_text(), "p.png");
+    let calc::Value::Container(c) = v else {
+        panic!("a container")
+    };
+    assert_eq!(c.data, png);
+    // I04: a `file:` path to a text file, a missing image: 100, kept.
+    let before = cz(&h);
+    assert_eq!(run(&mut e, &mut h, picture("file:t.txt")), 100);
+    assert_eq!(run(&mut e, &mut h, picture("image:none.png")), 100);
+    assert_eq!(cz(&h), before);
+    // E05: the container's file byte for byte, no extension added.
+    let to = [4, 3, 0xD0, 0, (T - 128) as u8];
+    let export = |field: u32, path: &str, opt: u32| {
+        let mut s = st(132, opt | 1, 0, Some(path), None, &[]);
+        s.raw[6..11].copy_from_slice(&to);
+        s.raw[12..15].copy_from_slice(&[2, 1, field as u8]);
+        s.raw[18..20].copy_from_slice(&[0, 1]);
+        s
+    };
+    h.h.win.field = None;
+    assert_eq!(run(&mut e, &mut h, export(C, "file:z1.png", 0)), 0);
+    assert_eq!(std::fs::read(dir.join("z1.png")).unwrap(), png);
+    assert_eq!(run(&mut e, &mut h, export(C, "file:z1b", 0)), 0);
+    assert_eq!(std::fs::read(dir.join("z1b")).unwrap(), png);
+    // E01: `é€a¶b` as UTF-16LE with a BOM, ¶ as CR, no line end.
+    h.h.db.tables[0].records[0]
+        .values
+        .insert(NAME, "é€a\rb".into());
+    assert_eq!(run(&mut e, &mut h, export(NAME, "file:e1.txt", 0)), 0);
+    let e1 = [
+        0xFF, 0xFE, 0xE9, 0x00, 0xAC, 0x20, 0x61, 0x00, 0x0D, 0x00, 0x62, 0x00,
+    ];
+    assert_eq!(std::fs::read(dir.join("e1.txt")).unwrap(), e1);
+    // E02: a missing folder without « create folders »: 800, nothing.
+    assert_eq!(run(&mut e, &mut h, export(NAME, "file:sub/e2.txt", 0)), 800);
+    assert!(!dir.join("sub").exists());
+    // E03: with it, the folder is made.
+    assert_eq!(
+        run(&mut e, &mut h, export(NAME, "file:sub/e3.txt", 0x200)),
+        0
+    );
+    assert_eq!(std::fs::read(dir.join("sub/e3.txt")).unwrap(), e1);
+    // E04: an empty field: the byte order mark only.
+    h.h.db.tables[0].records[0].values.remove(&NAME);
+    assert_eq!(run(&mut e, &mut h, export(NAME, "file:e6.txt", 0)), 0);
+    assert_eq!(std::fs::read(dir.join("e6.txt")).unwrap(), [0xFF, 0xFE]);
+}
+
+/// SCR-24 v1.0 §2.2, §2.3, §2.5, §2.6 and SCR-25 v1.0 §2.2, §2.3, §2.5,
+/// §2.6: Execute URL and Validate Scripts 4 (X01, X02); Close Popover 0
+/// (X03); Install Plug-In File 1551 (P01); Save Records as JSONL with no
+/// table 10 and no file (J01); Perform JavaScript without a web viewer
+/// 116 (J01); Flush Web Viewer Cookies 0 (J02); Set Dictionary and
+/// Execute SQL with no options 5 (S01, Q01).
+#[test]
+fn scr24_scr25_step_errors() {
+    let mut h = host("scr25");
+    let mut e = Engine::new(Vec::new());
+    let dir = h.disk.folder.clone().unwrap();
+    assert_eq!(run(&mut e, &mut h, Step::new(224)), 4);
+    assert_eq!(run(&mut e, &mut h, Step::new(239)), 4);
+    assert_eq!(run(&mut e, &mut h, st(239, 0, 0, None, None, &[])), 4);
+    h.ui.clear();
+    assert_eq!(run(&mut e, &mut h, Step::new(169)), 0);
+    assert!(matches!(h.ui.as_slice(), [UiRequest::ClosePopover]));
+    assert_eq!(run(&mut e, &mut h, Step::new(157)), 1551);
+    let jsonl = st(
+        225,
+        0x5000,
+        0,
+        Some("file:j3.jsonl"),
+        None,
+        &["", "", "\"sys\""],
+    );
+    assert_eq!(run(&mut e, &mut h, jsonl), 10);
+    assert!(!dir.join("j3.jsonl").exists());
+    let js = st(175, 0, 0, None, None, &["\"wv\"", "\"f\""]);
+    assert_eq!(run(&mut e, &mut h, js), 116);
+    assert_eq!(run(&mut e, &mut h, Step::new(237)), 0);
+    assert_eq!(run(&mut e, &mut h, Step::new(209)), 5);
+    let mut uk = Step::new(209);
+    uk.arg = 0x000D;
+    assert_eq!(run(&mut e, &mut h, uk), 0);
+    assert_eq!(run(&mut e, &mut h, st(117, 0x80, 0, None, None, &[])), 5);
+}
+
+/// SCR-24 v1.0 §2.8 (R01): Recover File without dialog writes
+/// `rv Récupéré.fmp12` and `Recuperer.log` next to the source; with its
+/// dialog it is refused as before.
+#[test]
+fn scr24_recover_file_without_dialog() {
+    let mut h = host("recover");
+    let mut e = Engine::new(Vec::new());
+    let dir = h.disk.folder.clone().unwrap();
+    let blank = include_bytes!("../../../fmp12/assets/blank.fmp12");
+    std::fs::write(dir.join("rv.fmp12"), blank).unwrap();
+    assert_eq!(
+        run(
+            &mut e,
+            &mut h,
+            st(95, 0x80, 0, Some("file:rv.fmp12"), None, &[])
+        ),
+        0
+    );
+    let out = std::fs::read(dir.join("rv Récupéré.fmp12")).unwrap();
+    assert!(fmp12::File::from_bytes(out).is_ok());
+    let log = std::fs::read_to_string(dir.join("Recuperer.log")).unwrap();
+    assert!(log.starts_with('\u{FEFF}'), "{log}");
+    assert!(log.contains("rv.fmp12"), "{log}");
+    assert_eq!(std::fs::read(dir.join("rv.fmp12")).unwrap(), blank);
+    assert_eq!(
+        run(
+            &mut e,
+            &mut h,
+            st(95, 0, 0, Some("file:rv.fmp12"), None, &[])
+        ),
+        3
+    );
+}
+
+/// SCR-24 v1.0 §2.7, APP-15 §2.3.2: Save Records as Snapshot Link writes
+/// the `.fmpsl` file of the found set (`01`) or the current record (`02`).
+#[test]
+fn scr24_save_records_as_snapshot_link() {
+    let mut h = host("fmpsl");
+    let mut e = Engine::new(Vec::new());
+    let dir = h.disk.folder.clone().unwrap();
+    h.h.win.host.file_path = "file:/C:/x/People.fmp12".into();
+    assert_eq!(
+        run(
+            &mut e,
+            &mut h,
+            st(152, 0x200, 1, Some("file:s1.fmpsl"), None, &[])
+        ),
+        0
+    );
+    let x = std::fs::read_to_string(dir.join("s1.fmpsl")).unwrap();
+    assert!(x.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<FPSL><UIState><UniversalPathList>filewin:/C:/x/People.fmp12"), "{x}");
+    assert!(
+        x.contains(&format!(
+            "<Rows type=\"nativeIDList\" rowCount=\"4\" baseTableId=\"{T}\"><![CDATA[1-4]]></Rows>"
+        )),
+        "{x}"
+    );
+    assert!(
+        x.ends_with("<Mode value=\"browseMode\"></Mode></UIState></FPSL>"),
+        "{x}"
+    );
+    h.h.win.current = 2;
+    assert_eq!(
+        run(
+            &mut e,
+            &mut h,
+            st(152, 0, 2, Some("file:s2.fmpsl"), None, &[])
+        ),
+        0
+    );
+    let x = std::fs::read_to_string(dir.join("s2.fmpsl")).unwrap();
+    assert!(x.contains("rowCount=\"1\""), "{x}");
+    assert!(x.contains("<![CDATA[3]]>"), "{x}");
 }

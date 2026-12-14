@@ -45,6 +45,17 @@ fn layout_calculations_see_the_front_window() {
     let c =
         h.db.eval_source("Get ( ActiveFieldContents )", T, 0, Some(r));
     assert_eq!(c.to_text(), "Ann");
+    // CAL-21 v1.2 §2.4.1: `name` is empty for a named object too, and
+    // GetLayoutObjectOwnerInfo given a name is the "not found" JSON.
+    let n = h.db.eval_source(
+        "GetLayoutObjectAttribute ( \"fn\" ; \"name\" ) & \"|\" & GetLayoutObjectOwnerInfo ( \"fn\" )",
+        T,
+        0,
+        Some(r),
+    );
+    let n = n.to_text();
+    assert!(n.starts_with("|{"), "{n}");
+    assert!(n.contains("\"Index\" : 4294967295"), "{n}");
 }
 
 /// CAL-32 §2.2 (G13): WindowUUID is 32 upper-case hexadecimal digits, the

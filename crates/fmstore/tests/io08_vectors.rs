@@ -1738,3 +1738,145 @@ fn prn02_f27_f29_print_settings() {
         Some("2")
     );
 }
+
+/// SCR-24 v1.0 §2.2–2.8 and SCR-25 v1.0 §2.1–2.2: the option trees of
+/// FileMaker's XML read into the stored flags, parameter and parts, and
+/// written back.
+#[test]
+fn scr24_scr25_step_trees_xml() {
+    let fx = fixture();
+    let attr =
+        |e: &Element, tag: &str, a: &str| find(e, tag).and_then(|x| x.attr(a)).map(str::to_string);
+    let text = |e: &Element, tag: &str| find(e, tag).map(Element::text).unwrap_or_default();
+    let paths = |s: &fmstore::scripts::Step| {
+        s.parts[&0]
+            .paths
+            .as_ref()
+            .map(|p| p.iter().map(|x| x.display()).collect::<Vec<_>>())
+    };
+    // §2.2: Execute URL and Validate Scripts, all options off: 0000.
+    for step in [
+        r#"<Step enable="True" id="224" name="Execute URL"><DontEncodeURL state="False"></DontEncodeURL><VerifySSLCertificates state="False"></VerifySSLCertificates><CallbackScript></CallbackScript></Step>"#,
+        r#"<Step enable="True" id="239" name="Validate Scripts"><Option state="False"></Option><ValidateScript><Scripts></Scripts></ValidateScript></Step>"#,
+    ] {
+        let (s, _) = step_round_trip(&fx, step);
+        assert_eq!((s.flags, s.param, s.param2), (0, 0, 0), "{step}");
+    }
+    // §2.4: Insert Picture, embedded / reference (External → Reference).
+    for (ty, flags, back) in [
+        ("Embedded", 0x0020, "Embedded"),
+        ("Reference", 0x0820, "Reference"),
+        ("External", 0x0820, "Reference"),
+    ] {
+        let (s, c) = step_round_trip(
+            &fx,
+            &format!(
+                r#"<Step enable="True" id="56" name="Insérer image"><UniversalPathList type="{ty}">image:p1.png</UniversalPathList></Step>"#
+            ),
+        );
+        assert_eq!(s.flags, flags, "{ty}");
+        assert_eq!(paths(&s), Some(vec!["image:p1.png".to_string()]));
+        assert_eq!(attr(&c, "UniversalPathList", "type").as_deref(), Some(back));
+        assert_eq!(text(&c, "UniversalPathList"), "image:p1.png");
+    }
+    // §2.5: Export Field Contents: field 0001, path 0020, folders 0200;
+    // auto-open 0x20 and e-mail 0x40 in param byte 3.
+    let (s, c) = step_round_trip(
+        &fx,
+        r#"<Step enable="True" id="132" name="Exporter contenu de rubrique"><CreateDirectories state="True"></CreateDirectories><AutoOpen state="True"></AutoOpen><CreateEmail state="True"></CreateEmail><UniversalPathList>file:e1.txt</UniversalPathList><Field table="fnd" id="6" name="t"></Field></Step>"#,
+    );
+    assert_eq!((s.flags, s.param2), (0x0221, 0x6000));
+    assert_eq!(
+        attr(&c, "CreateDirectories", "state").as_deref(),
+        Some("True")
+    );
+    assert_eq!(attr(&c, "AutoOpen", "state").as_deref(), Some("True"));
+    assert_eq!(text(&c, "UniversalPathList"), "file:e1.txt");
+    let (s, _) = step_round_trip(
+        &fx,
+        r#"<Step enable="True" id="132" name="Exporter contenu de rubrique"><CreateDirectories state="False"></CreateDirectories><AutoOpen state="False"></AutoOpen><CreateEmail state="False"></CreateEmail><UniversalPathList>file:e1.txt</UniversalPathList></Step>"#,
+    );
+    assert_eq!((s.flags, s.param2), (0x0020, 0));
+    // §2.6: Save Records as JSONL: fine-tune 1000, calculation 4000,
+    // path 0020; the system prompt.
+    let (s, c) = step_round_trip(
+        &fx,
+        r#"<Step enable="True" id="225" name="Sauvegarder les enregistrements au format JSONL"><Option state="False"></Option><CreateDirectories state="False"></CreateDirectories><FineTuneFormat state="True"></FineTuneFormat><DisableStepCollapsed state="False"></DisableStepCollapsed><AutoOpen state="False"></AutoOpen><CreateEmail state="False"></CreateEmail><UniversalPathList>file:j3.jsonl</UniversalPathList><SaveAsJSONL><SystemPrompt><Calculation><![CDATA["sys"]]></Calculation></SystemPrompt></SaveAsJSONL></Step>"#,
+    );
+    assert_eq!(s.flags, 0x5020);
+    assert_eq!(
+        calc_text(&s.parts[&2].calc.as_ref().unwrap().source),
+        "\"sys\""
+    );
+    assert_eq!(attr(&c, "FineTuneFormat", "state").as_deref(), Some("True"));
+    let sp = find(&c, "SystemPrompt").expect("SystemPrompt");
+    assert_eq!(text(sp, "Calculation"), "\"sys\"");
+    // §2.7: Save Records as Snapshot Link: CurrentRecord 02 in param
+    // byte 2, e-mail 0x40 in byte 3, folders 0200, path 0020.
+    let (s, c) = step_round_trip(
+        &fx,
+        r#"<Step enable="True" id="152" name="Enregistrer en lien snapshot"><CreateDirectories state="True"></CreateDirectories><CreateEmail state="True"></CreateEmail><SaveType value="CurrentRecord"></SaveType><UniversalPathList>file:s2.fmpsl</UniversalPathList></Step>"#,
+    );
+    assert_eq!((s.flags, s.param, s.param2), (0x0220, 2, 0x4000));
+    assert_eq!(
+        attr(&c, "SaveType", "value").as_deref(),
+        Some("CurrentRecord")
+    );
+    assert_eq!(text(&c, "UniversalPathList"), "file:s2.fmpsl");
+    // §2.8: Recover File without dialog: 0080 + 0020.
+    let (s, c) = step_round_trip(
+        &fx,
+        r#"<Step enable="True" id="95" name="Récupérer fichier"><NoInteract state="True"></NoInteract><UniversalPathList>file:rv.fmp12</UniversalPathList></Step>"#,
+    );
+    assert_eq!(s.flags, 0x00A0);
+    assert_eq!(attr(&c, "NoInteract", "state").as_deref(), Some("True"));
+    // SCR-25 §2.2 (W01, W02): one `P` per parameter; other children dropped.
+    let js = |params: &str| {
+        format!(
+            r#"<Step enable="True" id="175" name="Exécuter JavaScript dans Web Viewer"><DisableStepCollapsed state="False"></DisableStepCollapsed><ObjectName><Calculation><![CDATA["wv"]]></Calculation></ObjectName><FunctionName><Calculation><![CDATA["f"]]></Calculation></FunctionName>{params}</Step>"#
+        )
+    };
+    let (s, c) = step_round_trip(
+        &fx,
+        &js(
+            r#"<Parameters Count="2"><P><Calculation><![CDATA[1]]></Calculation></P><P><Calculation><![CDATA["b"]]></Calculation></P></Parameters>"#,
+        ),
+    );
+    assert_eq!(s.parts[&0].k03, Some(hex4(2)));
+    assert_eq!(
+        calc_text(&s.parts[&0].calc.as_ref().unwrap().source),
+        "\"wv\""
+    );
+    assert_eq!(
+        calc_text(&s.parts[&1].calc.as_ref().unwrap().source),
+        "\"f\""
+    );
+    assert_eq!(
+        calc_text(&s.parts[&11].calc.as_ref().unwrap().source),
+        "\"b\""
+    );
+    assert_eq!(attr(&c, "Parameters", "Count").as_deref(), Some("2"));
+    let mut ps = Vec::new();
+    find_all(&c, "P", &mut ps);
+    assert_eq!(ps.len(), 2);
+    let (s, c) = step_round_trip(
+        &fx,
+        &js(
+            r#"<Parameters Count="2"><Parameter><Calculation><![CDATA[1]]></Calculation></Parameter><Calculation><![CDATA[2]]></Calculation></Parameters>"#,
+        ),
+    );
+    assert_eq!(s.parts[&0].k03, Some(hex4(0)));
+    assert_eq!(attr(&c, "Parameters", "Count").as_deref(), Some("0"));
+    // SCR-25 §2.1: Execute FileMaker Data API into a variable.
+    let (s, c) = step_round_trip(
+        &fx,
+        r#"<Step enable="True" id="203" name="Exécuter FileMaker Data API"><SelectAll state="True"></SelectAll><DisableStepCollapsed state="False"></DisableStepCollapsed><Calculation><![CDATA[$request]]></Calculation><Text></Text><Field>$r</Field></Step>"#,
+    );
+    assert_eq!(s.flags & 0x1000, 0x1000);
+    assert_eq!(s.parts[&32].name.as_deref(), Some("$r"));
+    assert_eq!(
+        calc_text(&s.parts[&0].calc.as_ref().unwrap().source),
+        "$request"
+    );
+    assert_eq!(attr(&c, "SelectAll", "state").as_deref(), Some("True"));
+}

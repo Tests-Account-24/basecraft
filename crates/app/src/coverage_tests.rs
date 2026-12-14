@@ -195,5 +195,6 @@ fn error_code_coverage() {
     // `fmstore::urlfetch` constants too (1626 is no longer raised).
     // IO-05: ODBC's 1408 is `fmstore::odbcimport::QUERY_ERROR`, 1400
     // `engine::odbc::NOT_IN_BUILD`.
-    assert_eq!((done.len(), missing.len()), (62, 238));
+    // SCR-24 / SCR-25: Install Plug-In File's 1551.
+    assert_eq!((done.len(), missing.len()), (63, 237));
 }

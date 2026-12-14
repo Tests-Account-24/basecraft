@@ -15,11 +15,11 @@ test until this page and the test are updated together.
 |----------|-----------|------:|------------:|--------:|--------:|------|
 | Calculation functions | [functions.txt](reference/functions.txt) | 236 | 220 | 16 | 0 | `cargo test -p calc registry_coverage -- --nocapture` |
 | `Get()` flags | [get_functions.txt](reference/get_functions.txt) | 138 | 135 | 3 | 0 | `cargo test -p script get_coverage -- --nocapture` |
-| Script steps | [script_steps.txt](reference/script_steps.txt) | 222 | 160 | 16 | 0 (+46 desktop error) | `cargo test -p script step_coverage -- --nocapture` |
+| Script steps | [script_steps.txt](reference/script_steps.txt) | 222 | 162 | 15 | 0 (+45 desktop error) | `cargo test -p script step_coverage -- --nocapture` |
 | Script triggers | [script_triggers.txt](reference/script_triggers.txt) | 26 | 22 | 0 | 4 | `cargo test -p basecraft trigger_coverage -- --nocapture` |
 | Layout object kinds | [layout_objects.txt](reference/layout_objects.txt) | 19 | 15 | 4 | 0 | `cargo test -p basecraft layout_object_coverage -- --nocapture` |
 | Field control styles | [control_styles.txt](reference/control_styles.txt) | 7 | 5 | 2 | 0 | `cargo test -p basecraft control_style_coverage -- --nocapture` |
-| Error codes | [error_codes.txt](reference/error_codes.txt) | 300 | 62 raised | — | 238 never raised | `cargo test -p basecraft error_code_coverage -- --nocapture` |
+| Error codes | [error_codes.txt](reference/error_codes.txt) | 300 | 63 raised | — | 237 never raised | `cargo test -p basecraft error_code_coverage -- --nocapture` |
 
 Not inventoried: script step options (each step's parameters are covered step by step in
 FORMAT.md §8 and PROGRESS.md M5), and File Options / Preferences (FileMaker 26 draws those
@@ -108,12 +108,15 @@ every calculation) scales PNG, JPEG and BMP pictures down to fit, proportions ke
 enlarged; a GIF comes back unscaled, a file path empty.
 
 Short of FileMaker: CryptEncrypt, CryptDecrypt, CryptEncryptBase64, CryptDecryptBase64 (own
-byte layout); ExecuteSQL, ExecuteSQLe (ModCount 0); GetLayoutObjectOwnerInfo (layout object
+byte layout; CAL-19 v1.4's behaviours hold: random, at least 73 bytes, `?` for a wrong key,
+`Pw==` for an empty key, empty in and out); ExecuteSQL, ExecuteSQLe (ModCount 0: CAL-41b
+v1.3 gives no stored form for the schema counts); GetLayoutObjectOwnerInfo (layout object
 UUIDs are not decoded: every id gets CAL-21's not-found JSON).
 
 Now complete: the styled-text functions (TextColor, TextStyleAdd, …) keep their runs in
-calculations and in fields a styled result is stored into (APP-11 runs; the styles APP-11
-gives no stored form are dropped there); GetAddonInfo gives CAL-21's not-found answer (no
+calculations and in fields a styled result is stored into (APP-11 runs; the styles and fonts
+APP-11 gives no stored form are kept in memory, CAL-11 v1.2 §2.8, and lost when the file is
+saved and opened again); GetAddonInfo gives CAL-21's not-found answer (no
 add-ons); GetLayoutObjectAttribute answers in scripts, the Data Viewer and layout
 calculations (the front window as last drawn), rotation from LAY-06 (the window's chrome is
 taken to sit above the content; the front tab panel is the stored one; a graphic's source
@@ -171,10 +174,13 @@ The active-field flags (ActiveFieldName, ActiveFieldTableName, ActiveFieldConten
 ActiveRepetitionNumber, ActiveLayoutObjectName, the selection) follow the field the user is
 in, in scripts and layout calculations, else the field a script entered.
 
-Partial (3): ModifiedFields (only a record a script opened); ActiveModifierKeys (no Caps Lock);
-RecordModificationCount (the file's record key 252, then each commit of a changed existing
-record in the app or a script; written back on save, where a record changed without such a
-commit (Replace Field Contents, Relookup, imports) counts one). LastErrorDetail is set by Revert Transaction, a
+Partial (3): ModifiedFields (only a record a script opened; CAL-33 v1.2: the fields set, even
+to their own value, in field-id order, with their dependent stored calculations, no
+globals); ActiveModifierKeys (no Caps Lock: egui does not report its locked state);
+RecordModificationCount (the file's record key 252, then one per commit of an existing
+record a step wrote to or that changed, in the app or a script, and one per record Replace
+Field Contents writes, even unchanged, none for a global (CAL-33 v1.2 §2.4); written back
+on save, where a record changed without such a commit (Relookup, imports) counts one). LastErrorDetail is set by Revert Transaction, a
 failed transaction, Insert from URL and Execute FileMaker Data API.
 
 PageNumber is the page being previewed, printed or saved as PDF, 0 otherwise; PageCount
@@ -206,21 +212,28 @@ SessionIdentifier, LastStepTokensUsed, AccountPasswordDaysRemaining.
 
 ## Script steps
 
-Partial (16): 37 Save a
+Partial (15): 37 Save a
 Copy as (the stored path in the file's folder is used; the copy, compacted copy, clone and
 self-contained copy are `fmstore::copies::save_copy`'s; a self-contained copy still writes
 external container data next to it; "Automatically open" and "Create email" are ignored);
 42 Print Setup (BaseCraft's Print Setup dialog unless "no dialog"; its stored page setup is not restored); 43 Print (no print dialog of
 its own and no stored print options, see "Printing" below); 56 Insert Picture, 131 Insert File (a stored file is read with no
 picker; "store only a reference" keeps the path and the data; Insert File's storage and
-compression dialog options are not applied); 132 Export Field Contents (a stored file is
-written with no dialog, a container's file or the text; "automatically open" and "create
-email" ignored);
+compression dialog options are not applied; Insert Picture goes to the active container,
+3 otherwise, SCR-24 §2.4); 132 Export Field Contents (a stored file is written with no
+dialog: a container's file byte for byte, or the text as UTF-16LE with a BOM and ¶ as CR,
+800 for a missing folder, SCR-24 §2.5; "automatically open" and "create email" ignored);
 63 Send Mail (`mailto:` only, no SMTP); 84 Set Multi-User (does nothing: SCR-17 gives only
-its code); 175 Perform JavaScript in Web Viewer (error 3 where there are no webviews;
-NET-05 does not specify its parameters); 169 Close Popover (does nothing); 209 Set
-Dictionary (no main dictionaries ship with BaseCraft); 237 Flush Web Viewer
-Cookies (desktop app only).
+its code); 175 Perform JavaScript in Web Viewer (error 3 where there are no webviews, 116
+without the web viewer; its XML per SCR-25 §2.2; JavaScript in a real web viewer is not
+specified); 209 Set Dictionary (no main dictionaries ship with BaseCraft; none given: 5);
+237 Flush Web Viewer Cookies (desktop app only).
+
+Done since the last audit (SCR-24, SCR-25): 169 Close Popover closes the open popover; 152
+Save Records as Snapshot Link writes APP-15 §2.3.2's `.fmpsl`; 95 Recover File without
+dialog writes `<name> Récupéré.fmp12` and `Recuperer.log` (`fmstore::recover`); 224 Execute
+URL, 239 Validate Scripts (4) and 157 Install Plug-In File (1551) give FileMaker's codes;
+the XML trees of 56, 95, 132, 152, 175, 203 and 225 paste and copy.
 
 Done since the last audit (GAPS C19, C21–C23, C26, C27, C29–C31, D8): the Open Menu Item
 steps open BaseCraft's dialogs (38, 112, 114, 140, 151, 156, 165; 183 and 184 the Launch
@@ -248,14 +261,16 @@ CR / LF), `--data-binary`, `--data-raw`, `--data-urlencode`, `-F`/`--form`, `-u`
 with the body, `--fail` 1631, a redirect not followed or an empty body 10, a timeout
 1629, a refused connection 1631, a binary reply into text 507 (an undecodable `text/…`
 body 17), a space with « do not encode » 1630, detail only with `-S`; "With dialog"
-shows no dialog); 203 Execute FileMaker Data API (read with query, omit, related
-criteria, sort, offset, limit, `layout.response`, portals; metaData; create, update,
-duplicate, delete; not done: `portalData` writes, `prohibitmode`, the `modId` check: every
-record answers `"0"`; the request read as parameter 0); 225 Save Records as JSONL (both
-formats; the plain format's predefined system prompt is not documented, so no system
-message is written; the Table option, bit `0x100`, uses the occurrence at [128] key 17); 3 Save a Copy as XML (`fmstore::xmlcopy`, IO-07 v1.2: the 17 structure catalogues and the metadata, calculation texts decompiled; security content left out).
+shows no dialog); 203 Execute FileMaker Data API (SCR-25 §2.1: the reply in FileMaker's key order; read with
+query, omit, related criteria, sort, offset, limit, `layout.response`, portals; metaData of
+the layout's fields; create, update, duplicate, delete; `modId` the modification count;
+dates `MM/DD/YYYY`; not done: `portalData` written to a portal, a `modId` mismatch,
+`prohibitmode`; the request read as parameter 0); 225 Save Records as JSONL (both
+formats; nothing to save from: 10; the plain format's predefined system prompt is not
+documented, so no system message is written; the Table option, bit `0x100`, uses the
+occurrence at [128] key 17); 3 Save a Copy as XML (`fmstore::xmlcopy`, IO-07 v1.2: the 17 structure catalogues and the metadata, calculation texts decompiled; security content left out).
 
-FileMaker's desktop error by design (46): `script::UNSUPPORTED` and the steps of D8 / D9 in
+FileMaker's desktop error by design (45): `script::UNSUPPORTED` and the steps of D8 / D9 in
 [GAPS.md](GAPS.md); the list printed by `cargo test -p script step_coverage -- --nocapture`.
 
 ## Script triggers: never fired (4)
@@ -314,7 +329,7 @@ elsewhere would be missed.
 
 Raised (62): 0, 1, 3–6, 9, 10, 12, 14, 15, 17, 20, 100–102, 104–106, 112, 116, 200, 201, 212, 217, 300, 400, 401, 500–507, 509, 511, 720, 800, 829, 833, 1200–1209, 1211, 1212, 1214, 1215, 1218, 1223–1225, 1708, 1710.
 
-Never raised (238): -1, 2, 7, 11, 13, 16, 18, 19, 21, 103, 107–111, 113–115, 117–119, 130, 131, 202–211, 214–216, 218, 219, 301–308, 310, 402, 404–410, 412–418, 508, 510, 512, 513, 600–608, 700, 706–708, 711, 714–719, 721–727, 729–736, 738, 801–817, 819–827, 830–832, 850–853, 870–872, 875–879, 882, 883, 885–887, 892, 900, 901, 903, 905, 906, 920–923, 951–960, 1210, 1213, 1216, 1217, 1219–1222, 1300, 1301, 1400–1409, 1413–1415, 1450, 1451, 1501–1507, 1541–1543, 1550–1559, 1626–1635, 1638, 1700–1707, 1709, 1711–1715. Most belong to features
+Never raised (237): -1, 2, 7, 11, 13, 16, 18, 19, 21, 103, 107–111, 113–115, 117–119, 130, 131, 202–211, 214–216, 218, 219, 301–308, 310, 402, 404–410, 412–418, 508, 510, 512, 513, 600–608, 700, 706–708, 711, 714–719, 721–727, 729–736, 738, 801–817, 819–827, 830–832, 850–853, 870–872, 875–879, 882, 883, 885–887, 892, 900, 901, 903, 905, 906, 920–923, 951–960, 1210, 1213, 1216, 1217, 1219–1222, 1300, 1301, 1400–1409, 1413–1415, 1450, 1451, 1501–1507, 1541–1543, 1550, 1552–1559, 1626–1635, 1638, 1700–1707, 1709, 1711–1715. Most belong to features
 BaseCraft does not have (hosting, ODBC, plug-ins, email, web, AI, Data API); the ranges that
 matter most for local files are 103–119, 202–211, 301–310, 402–418 and 508–513.
 

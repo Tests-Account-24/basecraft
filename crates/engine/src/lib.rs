@@ -78,6 +78,13 @@ pub struct Record {
     /// made for its own text ([`Styled::text`]); a value changed since is
     /// read with the runs fitted to it ([`Table::styled`]).
     pub styles: BTreeMap<u32, Styled>,
+    /// CAL-11 v1.2 §2.8: the styled calculation result last stored in a
+    /// value, with the runs it was stored with, so that the styles and
+    /// fonts APP-11 gives no stored form survive while the file is open
+    /// ([`Database::store_styles`]). Not saved.
+    // ponytail: in memory only; write them once their byte form is known
+    // (CAL-11 🔸).
+    pub calc_styles: BTreeMap<u32, (calc::Value, Option<Styled>)>,
 }
 
 pub use fmstore::styled::Styled;
@@ -665,6 +672,7 @@ impl Database {
                         // FileMaker stores the results in the record.
                         calc_basis: Some(FROM_FILE),
                         styles,
+                        calc_styles: BTreeMap::new(),
                     })
                     .collect()
             };
@@ -3133,11 +3141,15 @@ impl RecordContext<'_, '_> {
         let Some(r) = records.first() else {
             return Ok(Value::empty());
         };
-        // CAL-11: a styled text value is styled text (APP-11 §2.4).
-        if f.data_type == DataType::Text
-            && let Some(s) = self.db.styled_rep(t, *r, f.id, rep)
-        {
-            return Ok(self.db.styled_value(&s));
+        // CAL-11: a styled text value is styled text (APP-11 §2.4), as
+        // the calculation stored it when nothing changed since (v1.2 §2.8).
+        if f.data_type == DataType::Text {
+            if let Some(v) = self.db.calc_styled(t, *r, rep_key(f.id, rep)) {
+                return Ok(v);
+            }
+            if let Some(s) = self.db.styled_rep(t, *r, f.id, rep) {
+                return Ok(self.db.styled_value(&s));
+            }
         }
         Ok(self.db.value_in(t, *r, f.id, rep, found))
     }

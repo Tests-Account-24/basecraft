@@ -37,6 +37,7 @@ mod hostfns;
 pub mod io;
 mod net;
 mod recordsteps;
+mod snapshot;
 mod steps;
 pub mod text;
 mod triggers;
@@ -616,6 +617,9 @@ pub enum UiRequest {
     /// The Open Menu Item steps (SCR-20) and the Spelling steps (SCR-12):
     /// the dialog of the same name, as its menu command opens it.
     Dialog(AppDialog),
+    /// Close Popover (SCR-24 §2.3): the open popover closes; none open,
+    /// nothing happens.
+    ClosePopover,
 }
 
 /// FileMaker dialogs a script step opens that BaseCraft has (SCR-20 §2.1:
@@ -1073,6 +1077,9 @@ pub struct Engine {
     /// Record being edited and its values before the first change
     /// (`None` for a new record), for Revert Record.
     open: Option<(u32, usize, Option<engine::Record>)>,
+    /// Fields written in the open record (table, record, field), even
+    /// with the value they had (`Get ( ModifiedFields )`, CAL-33 v1.2).
+    written: Vec<(u32, usize, u32)>,
     /// REC-07 §2.5: the window holding each open record (record index).
     locks: Locks,
     /// Trigger information of the run (`Get ( TriggerKeystroke )`…), set
@@ -1335,6 +1342,7 @@ impl Engine {
             session: Session::default(),
             last_choice: 0,
             open: None,
+            written: Vec::new(),
             locks: Locks::default(),
             trigger: TriggerInfo::default(),
             last_error_location: String::new(),
@@ -1682,6 +1690,7 @@ impl Engine {
 
     /// The open record is committed or dropped: its lock goes.
     fn close_open(&mut self) {
+        self.written.clear();
         if let Some((table, r, _)) = self.open.take()
             && let Some(w) = self.locks.holder(table, r as u32)
         {
@@ -2085,9 +2094,12 @@ impl Engine {
         self.commit_with(host, false)
     }
 
-    /// `Get ( ModifiedFields )`: the fields of the record the script is
-    /// editing whose value changed since it was opened (for a new record,
-    /// those with a value), one per line in the table's field order.
+    /// `Get ( ModifiedFields )` (CAL-33 v1.2 §2.3): the fields of the
+    /// record the script is editing that changed or were set (even to the
+    /// value they had), with the stored calculations depending on them;
+    /// for a new record, those given a value. Globals are left out, and
+    /// on an existing record the modification auto-enter fields. One per
+    /// line, in field-id order.
     // ponytail: only edits made by scripts open a record here; the app's
     // own typing is not seen until it hands its open record to the engine.
     fn modified_fields(&self, db: &Database) -> String {
@@ -2110,9 +2122,27 @@ impl Engine {
             })
             .unwrap_or_default()
         };
-        t.fields
+        let written: Vec<u32> = self
+            .written
             .iter()
-            .filter(|f| values(Some(now), f.id) != values(old.as_ref(), f.id))
+            .filter(|w| (w.0, w.1) == (*table, *r))
+            .map(|w| w.2)
+            .collect();
+        let deps = db.stored_dependents(*table, &written);
+        let mut fields: Vec<&engine::Field> = t
+            .fields
+            .iter()
+            .filter(|f| !f.def.global())
+            .filter(|f| {
+                written.contains(&f.id)
+                    || deps.contains(&f.id)
+                    || (values(Some(now), f.id) != values(old.as_ref(), f.id)
+                        && !(old.is_some() && modification_stamp(f)))
+            })
+            .collect();
+        fields.sort_by_key(|f| f.id);
+        fields
+            .iter()
             .map(|f| f.name.as_str())
             .collect::<Vec<_>>()
             .join("\r")
@@ -2170,9 +2200,12 @@ impl Engine {
         }
         // Counted when an existing record changed (`old` is `None` for a
         // record this edit created).
+        // CAL-33 v1.2 §2.4: one per commit of a record a step wrote to,
+        // even with the value it had.
+        let wrote = self.written.iter().any(|w| (w.0, w.1) == (table, r));
         let now = host.db().table(table).and_then(|t| t.records.get(r));
         match old {
-            Some(o) if now.is_some_and(|n| n.values != o.values) => {
+            Some(o) if wrote || now.is_some_and(|n| n.values != o.values) => {
                 host.db().commit_record(table, r);
             }
             Some(_) => {}
@@ -3097,7 +3130,22 @@ impl Engine {
     /// A stored path is read with no dialog (stored as a reference with
     /// option `0x800`); otherwise the host asks for the file.
     fn container_step(&mut self, host: &mut dyn Host, frame: &Frame, s: &Step) -> Result<(), u32> {
-        let f = s.inline_field().ok_or(error::FIELD_MISSING)?;
+        // SCR-24 §2.4 (I01, I02): Insert Picture goes to the active field;
+        // none, or one that is not a container: 3, nothing changed.
+        let f = match s.inline_field() {
+            Some(f) => f,
+            None if s.id == INSERT_PICTURE => host.window().field.ok_or(error::UNAVAILABLE)?,
+            None => return Err(error::FIELD_MISSING),
+        };
+        if s.id == INSERT_PICTURE
+            && host
+                .db()
+                .table_of(f.to)
+                .and_then(|t| t.field(f.field))
+                .is_none_or(|x| x.data_type != fmp12::schema::DataType::Container)
+        {
+            return Err(error::UNAVAILABLE);
+        }
         if s.id != EXPORT_FIELD_CONTENTS {
             let file = match self.insert_stored(host, frame, s) {
                 Some(r) => r?,
@@ -3289,6 +3337,9 @@ impl Engine {
         // in a transaction that skips auto-enter).
         let auto = self.auto_enter();
         host.db().set_values_with(tid, r, &[(key, text)], auto);
+        if !host.db().tables[ti].is_global(key) && !self.written.contains(&(tid, r, f.field)) {
+            self.written.push((tid, r, f.field));
+        }
         // CAL-11: styled text keeps its runs.
         if matches!(v.plain_ref(), calc::Value::Styled { .. }) {
             host.db().store_styles(tid, r, key, &v);
@@ -3375,6 +3426,23 @@ impl Engine {
 }
 
 /// The calculations of a step's parameters, in position order.
+/// An auto-enter modification date, time, timestamp, name or account
+/// field: not listed by `Get ( ModifiedFields )` before the commit of an
+/// existing record (CAL-33 v1.2 §2.3).
+fn modification_stamp(f: &engine::Field) -> bool {
+    use fmp12::schema::AutoStamp as A;
+    matches!(
+        f.def.auto_stamp(),
+        Some(
+            A::ModificationDate
+                | A::ModificationTime
+                | A::ModificationTimestamp
+                | A::ModificationName
+                | A::ModificationAccountName
+        )
+    )
+}
+
 fn calcs(s: &Step) -> Vec<Calc> {
     (0..16).filter_map(|p| s.raw_params.calc(p)).collect()
 }

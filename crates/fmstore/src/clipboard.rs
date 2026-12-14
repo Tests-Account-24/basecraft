@@ -575,6 +575,7 @@ impl Src<'_> {
                 if s.code == scripts::PRINT {
                     print_settings(w, s);
                 }
+                self.tree(w, s);
                 if dialog {
                     self.custom_dialog(w, s);
                     return;
@@ -594,6 +595,103 @@ impl Src<'_> {
                 }
             },
         );
+    }
+
+    /// SCR-24 / SCR-25: the option trees of `pasted_tree`'s
+    /// steps, in FileMaker's order (after `<Options>`; read back by `pasted_tree`).
+    fn tree(&self, w: &mut W, s: &Step) {
+        use scr24::*;
+        let flag = |b: u16| s.flags & b != 0;
+        let st = |w: &mut W, tag: &str, on: bool| w.empty(tag, at!["state" => tf(on)]);
+        let paths = |w: &mut W, attrs: Attrs<'_>| {
+            let lines: Vec<String> = s
+                .parts
+                .get(&0)
+                .and_then(|p| p.paths.as_ref())
+                .map(|ps| ps.iter().map(|p| p.display()).collect())
+                .unwrap_or_default();
+            w.text("UniversalPathList", attrs, &lines.join("\n"));
+        };
+        let calc = |w: &mut W, tag: &str, n: u16| {
+            if let Some(c) = s.parts.get(&n).and_then(|p| p.calc.as_ref()) {
+                w.el(tag, &[], |w| {
+                    w.cdata("Calculation", &[], &self.calc(&c.source))
+                });
+            }
+        };
+        match s.code {
+            INSERT_PICTURE => {
+                let t = if flag(REFERENCE) {
+                    "Reference"
+                } else {
+                    "Embedded"
+                };
+                paths(w, at!["type" => t]);
+            }
+            EXPORT_FIELD | SAVE_AS_JSONL => {
+                if s.code == SAVE_AS_JSONL {
+                    st(w, "Option", false);
+                }
+                st(w, "CreateDirectories", flag(CREATE_FOLDERS));
+                if s.code == SAVE_AS_JSONL {
+                    st(w, "FineTuneFormat", flag(FINE_TUNE));
+                    st(w, "DisableStepCollapsed", false);
+                }
+                st(w, "AutoOpen", s.param2 & AUTO_OPEN != 0);
+                st(w, "CreateEmail", s.param2 & CREATE_EMAIL != 0);
+                paths(w, &[]);
+                if s.code == SAVE_AS_JSONL {
+                    w.el("SaveAsJSONL", &[], |w| {
+                        calc(w, "SystemPrompt", JSONL_SYSTEM)
+                    });
+                }
+            }
+            SAVE_AS_SNAPSHOT => {
+                st(w, "CreateDirectories", flag(CREATE_FOLDERS));
+                st(w, "CreateEmail", s.param2 & CREATE_EMAIL != 0);
+                let t = if s.param == 2 {
+                    "CurrentRecord"
+                } else {
+                    "BrowsedRecords"
+                };
+                w.empty("SaveType", at!["value" => t]);
+                paths(w, &[]);
+            }
+            RECOVER => {
+                st(w, "NoInteract", flag(scripts::NO_DIALOG));
+                paths(w, &[]);
+            }
+            scripts::PERFORM_JAVASCRIPT => {
+                calc(w, "ObjectName", 0);
+                calc(w, "FunctionName", 1);
+                let n = s
+                    .parts
+                    .get(&0)
+                    .and_then(|p| p.k03.as_ref())
+                    .map_or(0, |b| b.iter().fold(0u32, |n, x| (n << 8) | u32::from(*x)))
+                    .min(100);
+                w.el("Parameters", at!["Count" => n], |w| {
+                    for i in 0..n as u16 {
+                        w.el("P", &[], |w| {
+                            if let Some(c) = s
+                                .parts
+                                .get(&(JS_PARAMETERS + i))
+                                .and_then(|p| p.calc.as_ref())
+                            {
+                                w.cdata("Calculation", &[], &self.calc(&c.source));
+                            }
+                        });
+                    }
+                });
+            }
+            scripts::EXECUTE_DATA_API => {
+                st(w, "SelectAll", flag(SELECT_ALL));
+                if let Some(v) = s.parts.get(&TARGET_PART).and_then(|p| p.name.as_ref()) {
+                    w.text("Field", &[], v);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// PRN-02 v1.4 §2.1a, v1.5 §2.1b: Save Records as PDF's `<Restore>`,
@@ -1015,6 +1113,41 @@ fn pasted_styles(e: &Element) -> u32 {
     })
 }
 
+/// Part `0020`: a step's variable target (its key `01`), SCR-25 §2.1.
+const TARGET_PART: u16 = 32;
+
+/// SCR-24 v1.0 / SCR-25 v1.0: the steps whose FileMaker option trees are
+/// read and written, and their stored bits (flags, bytes 26–27; `param2`,
+/// bytes 24–25).
+mod scr24 {
+    pub const INSERT_PICTURE: u16 = 56;
+    pub const RECOVER: u16 = 95;
+    pub const EXPORT_FIELD: u16 = 132;
+    pub const SAVE_AS_SNAPSHOT: u16 = 152;
+    pub const SAVE_AS_JSONL: u16 = 225;
+    /// Flags: a field is given (Export Field Contents).
+    pub const FIELD: u16 = 0x0001;
+    /// Flags: a path list is present.
+    pub const PATH_LIST: u16 = 0x0020;
+    /// Flags: *Créer des dossiers*.
+    pub const CREATE_FOLDERS: u16 = 0x0200;
+    /// Flags: Insert Picture stores only a reference.
+    pub const REFERENCE: u16 = 0x0800;
+    /// Flags: Save Records as JSONL's *Format pour l'affinement*; Execute
+    /// FileMaker Data API's « Sélectionner tout ».
+    pub const FINE_TUNE: u16 = 0x1000;
+    pub const SELECT_ALL: u16 = 0x1000;
+    /// Param byte 3 (`param2`'s first byte): *Ouverture automatique*,
+    /// *Créer un courrier électronique*.
+    pub const AUTO_OPEN: u16 = 0x2000;
+    pub const CREATE_EMAIL: u16 = 0x4000;
+    /// Save Records as JSONL's system prompt (part `0002`).
+    pub const JSONL_SYSTEM: u16 = 2;
+    /// Perform JavaScript's first parameter (part `000A`; the count is
+    /// part `0000` key `03`).
+    pub const JS_PARAMETERS: u16 = 10;
+}
+
 fn kids<'a>(e: &'a Element, name: &'a str) -> impl Iterator<Item = &'a Element> + 'a {
     e.all(name)
 }
@@ -1426,7 +1559,13 @@ impl Paster<'_> {
             ..Step::default()
         };
         let opts = kid(e, "Options");
-        if let Some(f) = kid(e, "Field") {
+        // SCR-25 §2.1: a variable target is `<Field>$name</Field>` (part
+        // `0020` key `01`).
+        let var = kid(e, "Field").filter(|f| f.attr("table").is_none() && !f.text().is_empty());
+        if let Some(v) = var {
+            s.parts.entry(TARGET_PART).or_default().name = Some(v.text());
+        }
+        if let Some(f) = kid(e, "Field").filter(|_| var.is_none()) {
             match self.field_ref(f)? {
                 Some(r) => {
                     s.reference = Some(ObjRef::Field(r));
@@ -1549,6 +1688,7 @@ impl Paster<'_> {
                 0
             };
         }
+        self.pasted_tree(e, &mut s, &what, opts.is_none());
         if code == scripts::SHOW_CUSTOM_DIALOG && opts.is_none() && !s.parts.is_empty() {
             s.flags = 0x4005;
         }
@@ -1559,6 +1699,112 @@ impl Paster<'_> {
             s.flags |= scripts::WINDOW_FLAG;
         }
         Ok(s)
+    }
+
+    /// SCR-24 / SCR-25: the option trees FileMaker writes for Insert
+    /// Picture, Export Field Contents, Save Records as JSONL / Snapshot
+    /// Link, Recover File, Perform JavaScript in Web Viewer and Execute
+    /// FileMaker Data API, into the stored flags and parameter (`flags`:
+    /// only when no `<Options>` gave them) and parts.
+    fn pasted_tree(&mut self, e: &Element, s: &mut Step, what: &str, flags: bool) {
+        use scr24::*;
+        let code = s.code;
+        let on = |tag: &str| is_true(kid(e, tag), "state");
+        let mut f = 0u16;
+        let mut p2 = 0u16;
+        if matches!(
+            code,
+            INSERT_PICTURE | EXPORT_FIELD | SAVE_AS_JSONL | SAVE_AS_SNAPSHOT | RECOVER
+        ) && let Some(l) = kid(e, "UniversalPathList")
+        {
+            let paths: Vec<_> = l
+                .text()
+                .split(['\r', '\n'])
+                .filter(|x| !x.trim().is_empty())
+                .map(crate::occurrences::SourcePath::parse)
+                .collect();
+            f |= PATH_LIST;
+            if !paths.is_empty() {
+                s.parts.entry(0).or_default().paths = Some(paths);
+            }
+            // §2.4: `Reference` (and `External`) store only a reference.
+            if code == INSERT_PICTURE && l.attr("type").is_some_and(|t| t != "Embedded") {
+                f |= REFERENCE;
+            }
+        }
+        match code {
+            EXPORT_FIELD | SAVE_AS_JSONL | SAVE_AS_SNAPSHOT => {
+                if on("CreateDirectories") {
+                    f |= CREATE_FOLDERS;
+                }
+                if on("AutoOpen") && code != SAVE_AS_SNAPSHOT {
+                    p2 |= AUTO_OPEN;
+                }
+                if on("CreateEmail") {
+                    p2 |= CREATE_EMAIL;
+                }
+                if code == EXPORT_FIELD && matches!(s.reference, Some(ObjRef::Field(_))) {
+                    f |= FIELD;
+                }
+                if code == SAVE_AS_JSONL {
+                    if on("FineTuneFormat") {
+                        f |= FINE_TUNE;
+                    }
+                    let prompt = kid(e, "SaveAsJSONL")
+                        .and_then(|j| kid(j, "SystemPrompt"))
+                        .and_then(|p| kid(p, "Calculation"));
+                    if let Some(c) =
+                        prompt.and_then(|c| self.compile(&c.text(), CalcSite::Step, what))
+                    {
+                        s.parts.entry(JSONL_SYSTEM).or_default().calc = Some(c);
+                        f |= scripts::HAS_CALC;
+                    }
+                }
+                if code == SAVE_AS_SNAPSHOT && flags {
+                    let t = kid(e, "SaveType").and_then(|t| t.attr("value"));
+                    s.param = if t == Some("CurrentRecord") { 2 } else { 1 };
+                }
+            }
+            RECOVER if on("NoInteract") => f |= scripts::NO_DIALOG,
+            scripts::PERFORM_JAVASCRIPT => {
+                for (tag, n) in [("ObjectName", 0u16), ("FunctionName", 1)] {
+                    let c = kid(e, tag).and_then(|x| kid(x, "Calculation"));
+                    if let Some(c) = c.and_then(|c| self.compile(&c.text(), CalcSite::Step, what)) {
+                        s.parts.entry(n).or_default().calc = Some(c);
+                    }
+                }
+                // §2.2: one `P` per parameter; other children are dropped.
+                if let Some(ps) = kid(e, "Parameters") {
+                    let mut n = 0u32;
+                    for p in ps.children.iter().filter_map(|c| match c {
+                        crate::xmlimport::Node::El(c) if c.name == "P" => Some(c),
+                        _ => None,
+                    }) {
+                        let c = kid(p, "Calculation").map(Element::text).unwrap_or_default();
+                        let c = self.compile(&c, CalcSite::Step, what);
+                        s.parts.entry(JS_PARAMETERS + n as u16).or_default().calc = c;
+                        n += 1;
+                    }
+                    s.parts.entry(0).or_default().k03 = Some(n.to_be_bytes().to_vec());
+                }
+                if s.parts.values().any(|p| p.calc.is_some()) {
+                    f |= scripts::HAS_CALC;
+                }
+            }
+            scripts::EXECUTE_DATA_API => {
+                if on("SelectAll") {
+                    f |= SELECT_ALL;
+                }
+                if s.parts.values().any(|p| p.calc.is_some()) {
+                    f |= scripts::HAS_CALC;
+                }
+            }
+            _ => {}
+        }
+        if flags && (f != 0 || p2 != 0) {
+            s.flags |= f;
+            s.param2 |= p2;
+        }
     }
 
     /// PRN-02 v1.5 §2.1b: step 144's `<UniversalPathList>` (part `0000`

@@ -697,8 +697,10 @@ impl Engine {
     }
 
     /// Export Field Contents to its stored file (`0x200` create folders):
-    /// a container's file, or the text with CR LF line ends. `None`: no
-    /// stored file, or no file system (the host asks).
+    /// a container's file as is (by reference, the file it points to), or
+    /// the text as UTF-16LE with a byte order mark and `¶` as CR (SCR-24
+    /// §2.5); a missing folder without « create folders » is 800. `None`:
+    /// no stored file, or no file system (the host asks).
     pub(crate) fn export_field_stored(
         &mut self,
         host: &mut dyn Host,
@@ -717,11 +719,32 @@ impl Engine {
             *db.related(to, rec, f.to).first()?
         };
         let data = match db.value_rep(t, r, f.field, f.repetition.max(1) as u32) {
+            Value::Container(c) if c.data.is_empty() && !c.path.is_empty() => {
+                // A reference: the first of its paths that reads.
+                let file = c.path.lines().find_map(|l| {
+                    let l = l.trim();
+                    let l = match l.strip_prefix("image") {
+                        Some(rest) => format!("file{rest}"),
+                        None => l.to_string(),
+                    };
+                    if l.starts_with("file") {
+                        host.file_read(&l).ok()
+                    } else {
+                        None
+                    }
+                });
+                match file {
+                    Some(d) => d,
+                    None => return Some(Err(crate::files::FILE_MISSING)),
+                }
+            }
             Value::Container(c) => c.data,
-            v => v.to_text().replace('\r', "\r\n").into_bytes(),
+            v => utf16_text(&v.to_text()),
         };
-        match host.file_write(&path, &data, s.options & CREATE_FOLDERS != 0) {
+        let folders = s.options & CREATE_FOLDERS != 0;
+        match host.file_write(&path, &data, folders) {
             Err(error::UNAVAILABLE) => None,
+            Err(crate::files::FILE_MISSING) if !folders => Some(Err(crate::files::FILE_WRITE)),
             r => Some(write_result(r, &path)),
         }
     }
@@ -736,9 +759,10 @@ impl Engine {
     ) -> Option<Result<calc::value::Container, u32>> {
         let path = self.paths(frame, s).into_iter().next()?;
         let reference = s.options & REFERENCE != 0;
-        // REC-08 v1.3 R06: Insert Picture by reference refuses a file path.
+        // REC-08 v1.3 R06: Insert Picture by reference refuses a file path;
+        // SCR-24 §2.4 (I04): embedded too.
         let picture = s.id == crate::INSERT_PICTURE;
-        if picture && reference && path.starts_with("file") {
+        if picture && path.starts_with("file") {
             return Some(Err(crate::files::FILE_MISSING));
         }
         let path = match path.strip_prefix("image") {
@@ -792,6 +816,15 @@ impl Engine {
         let platform = if cfg!(windows) { "win" } else { "mac" };
         fmstore::containers::reference_text(picture, &relative, &abs, platform)
     }
+}
+
+/// Export Field Contents' text (SCR-24 §2.5, E01): UTF-16LE after a byte
+/// order mark, `¶` (CR, or a CR LF pair) written as one CR.
+fn utf16_text(t: &str) -> Vec<u8> {
+    let t = t.replace("\r\n", "\r").replace('\n', "\r");
+    let mut out = vec![0xFF, 0xFE];
+    out.extend(t.encode_utf16().flat_map(u16::to_le_bytes));
+    out
 }
 
 /// A picture's width and height (`fmstore::containers::image_info`); 0, 0

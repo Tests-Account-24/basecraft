@@ -93,24 +93,59 @@ fn decrypt(data: &[u8], key: &str) -> R {
     }
 }
 
+/// CAL-19 v1.4 §2.10: empty text gives an empty result, and an empty key
+/// the error result `?` (so `Pw==` in Base64); a wrong key decrypts to
+/// `?`, error 0. Every call draws a fresh salt and nonce (random output),
+/// and the smallest output (77 bytes) is above FileMaker's 73.
+fn is_empty(v: &Value) -> bool {
+    match v {
+        Value::Container(c) => c.data.is_empty() && c.name.is_empty(),
+        v => v.to_text().is_empty(),
+    }
+}
+
+fn wrong_key(r: R) -> R {
+    r.or_else(|_| Ok(Value::Text("?".into())))
+}
+
 pub fn crypt_encrypt(_: &mut Evaluator, a: &[Value]) -> R {
+    let key = txt(a, 1);
+    if is_empty(&a[0]) {
+        return Ok(Value::empty());
+    }
+    if key.is_empty() {
+        return Ok(Value::Text("?".into()));
+    }
     Ok(Value::Container(Container {
         name: "encrypted.data".into(),
-        data: encrypt(&a[0], &txt(a, 1))?,
+        data: encrypt(&a[0], &key)?,
         ..Default::default()
     }))
 }
 
 pub fn crypt_encrypt_base64(_: &mut Evaluator, a: &[Value]) -> R {
-    Ok(Value::Text(encode::b64(&encrypt(&a[0], &txt(a, 1))?)))
+    let key = txt(a, 1);
+    if is_empty(&a[0]) {
+        return Ok(Value::empty());
+    }
+    if key.is_empty() {
+        return Ok(Value::Text(encode::b64(b"?")));
+    }
+    Ok(Value::Text(encode::b64(&encrypt(&a[0], &key)?)))
 }
 
 pub fn crypt_decrypt(_: &mut Evaluator, a: &[Value]) -> R {
-    decrypt(&encode::bytes(&a[0]), &txt(a, 1))
+    if is_empty(&a[0]) {
+        return Ok(Value::empty());
+    }
+    wrong_key(decrypt(&encode::bytes(&a[0]), &txt(a, 1)))
 }
 
 pub fn crypt_decrypt_base64(_: &mut Evaluator, a: &[Value]) -> R {
-    decrypt(&encode::b64_decode(&txt(a, 0)), &txt(a, 1))
+    if txt(a, 0).is_empty() {
+        return Ok(Value::empty());
+    }
+    wrong_key(decrypt(&encode::b64_decode(&txt(a, 0)), &txt(a, 1)))
 }
 
 // ---- RSA signatures --------------------------------------------------------------
