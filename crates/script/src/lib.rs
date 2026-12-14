@@ -37,7 +37,7 @@ mod hostfns;
 pub mod io;
 mod net;
 mod recordsteps;
-mod snapshot;
+pub mod snapshot;
 mod steps;
 pub mod text;
 mod triggers;
