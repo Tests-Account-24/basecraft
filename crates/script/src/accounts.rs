@@ -24,6 +24,10 @@ pub const RESET_ACCOUNT_PASSWORD: u16 = 136;
 pub const ENABLE_ACCOUNT: u16 = 137;
 pub const RE_LOGIN: u16 = 138;
 
+/// The login dialog's labels and button (SEC-01 §2.3).
+const LOGIN_LABELS: [&str; 2] = ["Nom de compte :", "Mot de passe :"];
+const LOGIN_BUTTON: &str = "Se connecter";
+
 /// Bytes 22–23 of the step: 1 = must change password / deactivate.
 fn flag(s: &Step) -> bool {
     s.raw.get(22..24).is_some_and(|b| b != [0, 0])
@@ -84,6 +88,61 @@ impl Engine {
         ))
     }
 
+    /// Re-Login with its dialog: the login dialog (SEC-01 §2.3, « Ouvrir
+    /// "<file>" »), pre-filled with the step's account and password, with
+    /// the guest button while `[Guest]` is active. Its answer is
+    /// [`Engine::answer_relogin`].
+    pub(crate) fn relogin_dialog(
+        &mut self,
+        host: &mut dyn Host,
+        frame: &mut Frame,
+        s: &Step,
+    ) -> Result<crate::Flow, u32> {
+        let name = self.param_text(host, frame, s, 0)?;
+        let password = self.param_text(host, frame, s, 1)?;
+        let file = host.window().host.file_name.clone();
+        let guest = host
+            .db()
+            .security()
+            .is_some_and(|s| s.login_guest().is_ok());
+        let input = |label: &str, v: &str| (FieldRef::default(), label.into(), v.into());
+        let mut buttons = vec![LOGIN_BUTTON.to_string(), "Annuler".into()];
+        if guest {
+            buttons.push(fmstore::accounts::GUEST_BUTTON.into());
+        }
+        let d = crate::Dialog {
+            title: format!("Ouvrir \"{file}\""),
+            message: format!("Connectez-vous pour ouvrir \"{file}\"."),
+            buttons,
+            inputs: vec![
+                input(LOGIN_LABELS[0], &name),
+                input(LOGIN_LABELS[1], &password),
+            ],
+            password: vec![false, true],
+            account: None,
+        };
+        Ok(crate::Flow::Suspend(
+            crate::Suspend::Dialog(d),
+            crate::Pending::Relogin,
+        ))
+    }
+
+    /// The login dialog's answer: *Se connecter* logs in with what was
+    /// typed, one attempt (a refusal gives the code with no alert, the
+    /// account logged in stays: SEC-01 v1.2 L15); the guest button logs
+    /// in as `[Guest]`; *Annuler* returns 1 (🔸 not observed).
+    pub(crate) fn answer_relogin(host: &mut dyn Host, answer: &crate::Answer) -> u32 {
+        let db = host.db();
+        let r = match answer {
+            crate::Answer::Dialog(d) if d.button == 3 => db.relogin_guest(),
+            crate::Answer::Dialog(d) if d.button == 1 && d.inputs.len() >= 2 => {
+                db.relogin(&d.inputs[0], &d.inputs[1])
+            }
+            _ => Err(crate::error::USER_CANCELED),
+        };
+        r.err().unwrap_or(0)
+    }
+
     /// The dialog's answer: Cancel returns 1; OK changes the password with
     /// what the old and new fields hold (v1.5 L29; the step's values when
     /// the answer has none), 6 on a read-only file, with no alert; a wrong
@@ -129,8 +188,7 @@ impl Engine {
             ENABLE_ACCOUNT => db.enable_account(&name, !flag(s)),
             // Change Password: old password, then the new one.
             CHANGE_PASSWORD => db.change_password(&name, &password),
-            // ponytail: "With dialog" logs in with the step's values; no
-            // login dialog is shown from a script yet.
+            // Without dialog (with it: `relogin_dialog`).
             RE_LOGIN => db.relogin(&name, &password),
             _ => Err(crate::error::UNAVAILABLE),
         }
@@ -417,5 +475,91 @@ mod tests {
         assert_eq!(a.h.errors, [1, 6, 6]);
         assert_eq!(a.h.db.security().cloned(), before);
         assert_eq!(a.h.db.session().unwrap().account_name(), "Admin");
+    }
+
+    /// Re-Login with its dialog (SCR-18 §2.3: no `0080`): the login
+    /// dialog of SEC-01 §2.3, pre-filled with the step's values; one
+    /// attempt, a refusal 212 with the account kept (L15); *Annuler* 1;
+    /// the guest button while `[Guest]` is active. Test accounts only.
+    #[test]
+    fn relogin_dialog() {
+        struct Answering {
+            h: H,
+            answers: Vec<crate::DialogAnswer>,
+            shown: Vec<crate::Dialog>,
+        }
+        impl Host for Answering {
+            fn db(&mut self) -> &mut Database {
+                &mut self.h.db
+            }
+            fn window(&mut self) -> &mut Window {
+                &mut self.h.win
+            }
+            fn error(&mut self, s: &Step, code: u32) -> bool {
+                self.h.error(s, code)
+            }
+            fn dialog(&mut self, d: &crate::Dialog) -> crate::DialogAnswer {
+                self.shown.push(d.clone());
+                self.answers.remove(0)
+            }
+        }
+        let blank =
+            fmp12::File::from_bytes(include_bytes!("../../fmp12/assets/blank.fmp12").to_vec())
+                .unwrap();
+        let s = Security::load(&blank).unwrap();
+        let admin = s.login("Admin", "").unwrap();
+        let mut new = s.clone();
+        new.add_account(fmp12::security::Account::new("k1", "pw1", 3));
+        for g in new.accounts.iter_mut().filter(|a| a.id == 1) {
+            g.active = true;
+        }
+        let f =
+            fmp12::File::from_bytes(fmp12::security::save(&blank, &admin, &new).unwrap()).unwrap();
+        let db = Database::load_as(&f, "Admin", "").unwrap();
+        let layout = db.layouts.first().map_or(0, |l| l.id);
+        let mut win = Window::new(&db, layout);
+        win.host.file_name = "t".into();
+        let answer = |button: usize, inputs: &[&str]| crate::DialogAnswer {
+            button,
+            inputs: inputs.iter().map(|s| s.to_string()).collect(),
+        };
+        let mut a = Answering {
+            h: H {
+                db,
+                win,
+                errors: Vec::new(),
+            },
+            answers: vec![
+                answer(1, &["k1", "wrong"]),
+                answer(2, &["k1", "pw1"]),
+                answer(1, &["K1", "pw1"]),
+                answer(3, &["", ""]),
+            ],
+            shown: Vec::new(),
+        };
+        let relogin = step(RE_LOGIN, "k1", Some("pw0"), 0, false);
+        let mut e = Engine::new(vec![Script {
+            id: 1,
+            name: "rl".into(),
+            options: 8,
+            steps: vec![relogin],
+        }]);
+        let account = |a: &mut Answering| a.h.db.session().unwrap().account_name().to_string();
+        e.perform(&mut a, 1, None);
+        assert_eq!(account(&mut a), "Admin");
+        e.perform(&mut a, 1, None);
+        assert_eq!(account(&mut a), "Admin");
+        e.perform(&mut a, 1, None);
+        assert_eq!(account(&mut a).to_lowercase(), "k1");
+        e.perform(&mut a, 1, None);
+        assert_eq!(a.h.errors, [212, 1]);
+        assert_ne!(account(&mut a).to_lowercase(), "k1");
+        let d = &a.shown[0];
+        assert_eq!(d.title, "Ouvrir \"t\"");
+        assert_eq!(d.message, "Connectez-vous pour ouvrir \"t\".");
+        assert_eq!(d.inputs[0].2, "k1");
+        assert_eq!(d.inputs[1].2, "pw0");
+        assert_eq!(d.password, [false, true]);
+        assert_eq!(d.buttons[2], fmstore::accounts::GUEST_BUTTON);
     }
 }

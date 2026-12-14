@@ -717,6 +717,8 @@ enum Pending {
         old: String,
         new: String,
     },
+    /// Re-Login's login dialog (button 1 logs in, 3 as guest).
+    Relogin,
     /// Delete All Records / Truncate Table confirmation (button 1 deletes).
     Delete {
         table: u32,
@@ -1797,6 +1799,10 @@ impl Engine {
             }
             (Pending::ChangePassword { old, new }, a) => {
                 let err = Self::answer_change_password(host, &a, &old, &new);
+                self.complete(run, host, Flow::Next, err);
+            }
+            (Pending::Relogin, a) => {
+                let err = Self::answer_relogin(host, &a);
                 self.complete(run, host, Flow::Next, err);
             }
             (p @ (Pending::Delete { .. } | Pending::DeleteRecord), a) => {
@@ -2912,6 +2918,9 @@ impl Engine {
             (_, id::BEEP) => host.beep(),
             (_, accounts::CHANGE_PASSWORD) if s.options & io::NO_DIALOG == 0 => {
                 return self.change_password_dialog(host, frame, s);
+            }
+            (_, accounts::RE_LOGIN) if s.options & io::NO_DIALOG == 0 => {
+                return self.relogin_dialog(host, frame, s);
             }
             (
                 _,
