@@ -1460,7 +1460,8 @@ impl Design for Live<'_> {
                 SYM_RECORD => Some(get("RecordNumber")),
                 SYM_DATE => Some(get("CurrentDate")),
                 SYM_TIME => Some(get("CurrentTime")),
-                _ => None,
+                // LAY-09 v1.11 §2.1.3: `{{1000 + Get code}}`.
+                n => crate::codes::get_param(u8::try_from(n.checked_sub(1000)?).ok()?).map(get),
             }
         })
     }

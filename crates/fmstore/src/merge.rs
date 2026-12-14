@@ -19,8 +19,10 @@
 //! [`scan`] finds the `<<…>>` / `{{…}}` placeholders; [`to_stored`] and
 //! [`to_display`] convert between the two forms over the file's names.
 //! Choices (🔸): names match without case; an unqualified `<<field>>`
-//! is a field of the layout's occurrence (`own`);
-//! `{{NomUtilisateur}}`'s number is unknown, so it stays as typed.
+//! is a field of the layout's occurrence (`own`).
+//! v1.11 §2.1.3: every symbol is `{{1000 + the Get code}}` (CAL-42b), so
+//! `{{NomUtilisateur}}` is `{{1031}}` (`UserName`, `1F`): deduced by the
+//! spec, not observed.
 
 use crate::fields::read_fields;
 use crate::occurrences::read_occurrences;
@@ -28,16 +30,20 @@ use crate::scripts::FieldRef;
 use crate::tables::{id_value, parse_id_value};
 
 /// LAY-09 §2.3: the known symbols, number and French name.
-pub const SYMBOLS: [(u32, &str); 4] = [
+pub const SYMBOLS: [(u32, &str); 5] = [
     (SYM_DATE, "DateActuelle"),
     (SYM_PAGE, "NuméroPage"),
     (SYM_RECORD, "NuméroEnreg"),
     (SYM_TIME, "HeureActuelle"),
+    (SYM_USER, "NomUtilisateur"),
 ];
 pub const SYM_DATE: u32 = 1002;
 pub const SYM_PAGE: u32 = 1015;
 pub const SYM_RECORD: u32 = 1020;
 pub const SYM_TIME: u32 = 1029;
+/// v1.11 §2.1.3: *Symbole du nom*, `UserName` (`1F`) + 1000. Deduced by
+/// the spec from the other symbols, not observed.
+pub const SYM_USER: u32 = 1031;
 
 /// `text` with each `<<inner>>` (`open` = `'<'`) or `{{inner}}` (`'{'`)
 /// replaced by `f(open, inner)`; `None` keeps it as it is.

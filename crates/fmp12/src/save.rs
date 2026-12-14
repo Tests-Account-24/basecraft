@@ -823,7 +823,8 @@ pub(crate) fn spelled(p: &[u32]) -> Vec<Vec<u8>> {
             // calculation (LAY-02 v1.19) in one byte,
             // indexed slots (conditions `128 + i`, a web viewer's `128`)
             // as `00 i`.
-            x @ (138 | 141 | 146) if i == 5 => vec![x as u8],
+            // `.[144]` a text's layout calculations (LAY-09 v1.11).
+            x @ (138 | 141 | 144 | 146) if i == 5 => vec![x as u8],
             // A text's style runs `.[1].[255]` (FileMaker Pro 26's files).
             255 if i == 6 && p[5] == 1 => vec![0xFF],
             x => {
@@ -1337,6 +1338,7 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             continue;
         }
         let l = new.id;
+        let to = (new.table_occurrence & 0xFFF) as u32;
         let lp = [4, 5, l];
         let own_blob = object_blob(&entries, l);
         let olds: BTreeMap<u64, &LayoutObject> = old.objects.iter().map(|o| (o.id, o)).collect();
@@ -1398,6 +1400,8 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
                 _ if n.chart.is_some() && (e.path[5].len() == 2 || p[5] == 139) => true,
                 // A button's step parameters, rewritten when they change.
                 _ if p[5] == 17 => button_params(o) == button_params(n),
+                // A text's layout calculations.
+                _ if p[5] == 144 => o.text_calcs == n.text_calcs,
                 _ => match node_calc(n, p[5]) {
                     Some(new_calc) => node_calc(o, p[5]) == Some(new_calc),
                     None => true,
@@ -1437,6 +1441,21 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
                     // A web viewer's address is one level down (`.[128].[5]`).
                     let path: &[u32] = if sub == 128 { &[128, 5] } else { &[sub] };
                     out.extend(calc_entries(n.id, path, t));
+                }
+            }
+            // LAY-09 v1.11 §2.1.4: `.[144].[i].[5]`, key 04 the context
+            // occurrence (`03 D0 hi lo`, the layout's).
+            if o.is_none_or(|o| o.text_calcs != n.text_calcs) {
+                let [hi, lo] = (to.saturating_sub(128) as u16).to_be_bytes();
+                for (i, t) in n.text_calcs.iter().enumerate() {
+                    let i = i as u32;
+                    let p = [4, 5, l, 5, n.id as u32, 144, i, 5];
+                    let mut e = calc_entries(n.id, &[144, i, 5], t);
+                    e.retain(|x| {
+                        ipath(x).as_deref() != Some(&p) || entry_kv(x).map(|k| k.0) != Some(4)
+                    });
+                    e.push(kv_entry(&p, 4, vec![3, 0xD0, hi, lo]));
+                    out.extend(e);
                 }
             }
             if o.is_none_or(|o| o.format != n.format)

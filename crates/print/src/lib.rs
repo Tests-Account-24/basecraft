@@ -557,6 +557,7 @@ impl Ctx<'_> {
     fn merge(
         &self,
         text: &str,
+        calcs: &[Vec<u8>],
         record: Option<usize>,
         group: &[usize],
         body: bool,
@@ -568,7 +569,8 @@ impl Ctx<'_> {
             records: self.found,
             sort: self.sort,
         };
-        let text = symbols(self.db, text, to, record, Some(found));
+        let text = layout_calcs(self.db, calcs, text, to, record, Some(found));
+        let text = symbols(self.db, &text, to, record, Some(found));
         let mut out = String::new();
         let mut rest = text.as_str();
         while let Some(a) = rest.find("<<") {
@@ -600,7 +602,8 @@ impl Ctx<'_> {
 /// (`{{PageNumber}}`, `{{PageCount}}`, `{{CurrentDate}}`, `{{CurrentTime}}`,
 /// `{{UserName}}`, `{{RecordNumber}}`, `{{AccountName}}`…), the name in
 /// any case and with nothing else between the braces, or its LAY-09 number
-/// (`{{1015}}` page, `{{1020}}` record, `{{1002}}` date, `{{1029}}` time).
+/// (`{{1015}}` page, `{{1020}}` record, `{{1002}}` date, `{{1029}}` time;
+/// v1.11 §2.1.3: any `{{1000 + Get code}}`, `{{1043}}` `RecordAccess`).
 /// Anything else stays as typed. Page flags come from [`calc::functions::set_page`].
 /// ponytail: `{{RecordNumber}}` in a portal row is the record's number,
 /// not the row's.
@@ -626,13 +629,11 @@ pub fn symbols(
         };
         let (symbol, after) = rest.split_at(b + 4);
         // LAY-09 §2.3: FileMaker stores the symbols it inserts as numbers.
-        let name = match symbol[2..b + 2].parse() {
-            Ok(fmstore::merge::SYM_PAGE) => "PageNumber",
-            Ok(fmstore::merge::SYM_RECORD) => "RecordNumber",
-            Ok(fmstore::merge::SYM_DATE) => "CurrentDate",
-            Ok(fmstore::merge::SYM_TIME) => "CurrentTime",
-            _ => &symbol[2..b + 2],
-        };
+        let name = symbol[2..b + 2]
+            .parse()
+            .ok()
+            .and_then(fmp12::layouts::symbol_get)
+            .unwrap_or(&symbol[2..b + 2]);
         let value = (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric()))
             .then(|| db.eval_source_in(&format!("Get ( {name} )"), table, to, record, &scope))
             .and_then(Result::ok);
@@ -644,6 +645,53 @@ pub fn symbols(
     }
     out.push_str(rest);
     out
+}
+
+/// LAY-09 v1.11 §2.1.4: each `<<ƒ:…>>` of `text`, in order, replaced by
+/// the value of the layout calculation of the same rank (`calcs`, the
+/// object's [`fmp12::layouts::LayoutObject::text_calcs`]) for `record`.
+pub fn layout_calcs(
+    db: &Database,
+    calcs: &[Vec<u8>],
+    text: &str,
+    to: u32,
+    record: Option<usize>,
+    found: Option<engine::FoundSet>,
+) -> String {
+    if calcs.is_empty() {
+        return text.to_string();
+    }
+    let table = db.table_of(to).map_or(0, |t| t.id);
+    let scope = engine::Scope {
+        found,
+        self_value: None,
+    };
+    let mut i = 0;
+    fmstore::merge::scan(text, |open, inner| {
+        if open != '<' || !inner.starts_with('ƒ') {
+            return None;
+        }
+        let t = calcs.get(i)?;
+        i += 1;
+        let v = db
+            .eval_tokens_scoped(t, table, to, record, &scope, None)
+            .unwrap_or_else(|_| calc::Value::text("?"));
+        Some(engine::stored_text(&v, &db.locale))
+    })
+}
+
+/// A live text object's placeholders but merge fields: its layout
+/// calculations ([`layout_calcs`]), then its symbols ([`symbols`]).
+pub fn placeholders(
+    db: &Database,
+    o: &fmp12::layouts::LayoutObject,
+    text: &str,
+    to: u32,
+    record: Option<usize>,
+    found: Option<engine::FoundSet>,
+) -> String {
+    let t = layout_calcs(db, &o.text_calcs, text, to, record, found);
+    symbols(db, &t, to, record, found)
 }
 
 /// (x, y, width, height) on the page.
@@ -1776,7 +1824,7 @@ fn draw(
             return paint_styled(out, lk, r, o, str::to_string);
         }
         return paint_styled(out, lk, r, o, |t| {
-            ctx.merge(t, record, group, body, o.merges_names())
+            ctx.merge(t, &o.text_calcs, record, group, body, o.merges_names())
         });
     } else {
         return;
