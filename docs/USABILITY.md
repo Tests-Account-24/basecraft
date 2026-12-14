@@ -81,7 +81,7 @@ Bugs the journey found, fixed with it:
 | Capability | Status | Where in the UI | Gap |
 |------------|:------:|-----------------|-----|
 | Layout mode, place fields | ✅ | View › Layout Mode; Field tool › Specify Field | |
-| Text, lines, rectangles, rounded rectangles, ovals | 🟡 | tool palette; Insert › Graphic Object; Inspector › Appearance › Corner radius | Insert › Graphic Object › Rectangle / Rounded Rectangle / Oval make the shape at once (LAY-14); corner radius per corner, drawn in every mode; no rounded rectangle tool in the palette; Insert › Picture… takes PNG, JPEG and GIF, embedded only |
+| Text, lines, rectangles, rounded rectangles, ovals | 🟡 | tool palette; Insert › Graphic Object; Inspector › Appearance › Corner radius | Insert › Graphic Object › Line / Rectangle / Rounded Rectangle / Oval make the object at once, Text arms the text tool with an insertion point (LAY-14 v1.1); the shape tool's menu offers Rectangle, Rounded Rectangle, Oval, the text tool's Text, Merge Field, Layout Calculation; corner radius per corner, drawn in every mode; Insert › Picture… takes PNG, JPEG and GIF, embedded only |
 | Portals | ✅ | Portal tool › Portal Setup; Format › Portal Setup… | |
 | Tab controls | ✅ | Tab control tool › Tab Control Setup | |
 | Slide controls, popovers, button bars | ✅ | their tools and setup dialogs; Format › Popover Button Setup and Button Bar Setup open their Inspector settings | Show Popover is greyed in the Format menu (no spec) |
@@ -97,7 +97,7 @@ Bugs the journey found, fixed with it:
 | Arrange: group, align, distribute, resize, order, lock, rotate | ✅ | Arrange menu | Group, Ungroup, Add to Group, Remove from Group (a second click selects a member, LAY-14); nested groups untested |
 | Conditional formatting | ✅ | Format › Conditional Formatting… | |
 | Object script triggers | ✅ | Format › Set Script Triggers… (and the field context menu), Inspector › Data › Script Triggers | both edit the same triggers: per event a script, parameter and modes; one object selected |
-| Merge fields, symbols, layout calculations | 🟡 | Insert menu; typing `<<Field>>` | date, time, page and record number symbols, Merge Field… and Merge Variable work; merge fields typed by name work; User Name Symbol, Other Symbol… and Layout Calculation… are greyed |
+| Merge fields, symbols, layout calculations | 🟡 | Insert menu; typing `<<Field>>` | every symbol (Other Symbol… lists the `Get` names), Merge Field…, Merge Variable and Layout Calculation… work, at the insertion point or in a new text object; merge fields typed by name work; Layout mode shows symbols by number; no result-type menu in « Calcul » |
 | Guides, Objects pane, format painter, object style copy | 🟡 | View › Objects, Rulers, Guides; Edit, Format menus | Objects pane works; guides dragged from the rulers are saved with the layout, View › Guides › Show Guides; Copy / Paste Object Style, Revert Style Changes and Format Painter (LAY-14); Snap to Guides and Dynamic Guides are greyed (not specified) |
 | Undo and redo in Layout mode | ✅ | Edit › Undo / Redo | |
 | Page margins and page breaks in Layout mode | 🟡 | View › Page Breaks; Layouts › Layout Setup… › Printing | the printable width of the Print Setup page as a dotted line; no horizontal page lines; Page Margins greyed as in FileMaker (LAY-14) |
@@ -116,10 +116,10 @@ Bugs the journey found, fixed with it:
 | Replace Field Contents, Find/Replace | ✅ | Records › Replace Field Contents…; Edit › Find/Replace (Browse, Layout) | texts and options kept for the session; Layout mode finds text objects, replaces nothing; not in Find mode |
 | Import records (file, folder, XML, ODBC) | ✅ | File › Import Records (Browse) | |
 | Export records | ✅ | File › Export Records… (Browse) | |
-| Insert date, time, user name | 🟡 | Insert menu | Browse mode: all three; Layout mode: Current Date only; not into find requests |
+| Insert date, time, user name | 🟡 | Insert menu | Browse mode and Layout mode (at the insertion point or in a new text object): all three; not into find requests |
 | Copy a whole record | ✅ | Edit › Copy with no field active; record context menu › Copy Record | the field objects' values, tab-separated, top to bottom (SCR-12 §2.8) |
 | Find Again, Replace & Find Again, Find Selected | ✅ | Edit › Find/Replace; Ctrl+G, Ctrl+Alt+G, Ctrl+Alt+H | from the selection, tab order then next records, wrapping; calculations searched, replacing in them refused with FileMaker's alert; a match in a calculation is not selected (APP-12) |
-| Spelling | 🟡 | Edit › Spelling | Check Selection / Record / All and Correct Word… (Ctrl+Shift+Y, the word at the insertion point) work in Browse mode; no Check Layout… |
+| Spelling | 🟡 | Edit › Spelling | Check Selection / Record / All and Correct Word… (Ctrl+Shift+Y, the word at the insertion point) work in Browse mode; Check Layout… checks the layout's text objects (Replace does not change them, labels are not re-measured) |
 
 ### Find and sort
 
