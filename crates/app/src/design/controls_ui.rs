@@ -396,6 +396,46 @@ impl Designer {
         self.show_inspector = true;
     }
 
+    /// The popover button selected, or its popover.
+    pub fn can_popover_setup(&self) -> bool {
+        self.one_selected(&[kind::POPOVER_BUTTON, kind::POPOVER])
+            .is_some()
+    }
+
+    /// Format › Popover Button Setup: the popover's settings (title bar,
+    /// title) are in the Inspector's Position tab, as the tool's own
+    /// setup.
+    pub fn open_popover_setup(&mut self) {
+        self.show_inspector = true;
+        self.tab = super::Tab::Position;
+    }
+
+    /// The button bar selected (or the one of a selected segment).
+    fn button_bar_selected(&self) -> Option<u64> {
+        let id = self.one_selected(&[kind::BUTTON_BAR, kind::BUTTON])?;
+        let o = self.object(id)?;
+        if o.kind == kind::BUTTON_BAR {
+            return Some(id);
+        }
+        o.parent
+            .filter(|p| self.object(*p).is_some_and(|b| b.kind == kind::BUTTON_BAR))
+    }
+
+    pub fn can_button_bar_setup(&self) -> bool {
+        self.button_bar_selected().is_some()
+    }
+
+    /// Format › Button Bar Setup: the bar selected, its setup (active
+    /// segment, segments, labels, actions) in the Inspector's Data tab,
+    /// as the tool's own setup.
+    pub fn open_button_bar_setup(&mut self) {
+        if let Some(id) = self.button_bar_selected() {
+            self.sel = [id].into();
+            self.show_inspector = true;
+            self.tab = super::Tab::Data;
+        }
+    }
+
     /// The panels of slide control `c`, in order.
     pub(super) fn slide_panels(&self, c: u64) -> Vec<u64> {
         self.layout
@@ -2013,5 +2053,47 @@ mod tests {
         ds(&mut h).set_slide_panels(sc, 2);
         assert_eq!(ds_ref(&h).slide_panels(sc).len(), 2);
         i18n::set_french(None);
+    }
+
+    /// GAPS B11: Format › Popover Button Setup and Button Bar Setup are
+    /// on with their object (or a popover, a segment) selected and open
+    /// the tool's own setup in the Inspector; off with other objects.
+    #[test]
+    fn popover_and_button_bar_setup_from_the_menu() {
+        let mut h = layout_mode();
+        draw(&mut h, Tool::PopoverButton);
+        let pb = ds_ref(&h)
+            .layout
+            .objects
+            .iter()
+            .find(|o| o.kind == kind::POPOVER_BUTTON)
+            .map(|o| (o.id, o.popover.unwrap()))
+            .unwrap();
+        for id in [pb.0, pb.1] {
+            let d = ds(&mut h);
+            d.select([id]);
+            d.show_inspector = false;
+            d.tab = super::super::Tab::Styles;
+            assert!(d.can_popover_setup() && !d.can_button_bar_setup());
+            d.open_popover_setup();
+            assert!(d.show_inspector && d.tab == super::super::Tab::Position);
+        }
+        draw(&mut h, Tool::ButtonBar);
+        let d = ds(&mut h);
+        let bar = *d.sel.iter().next().unwrap();
+        let seg = d
+            .layout
+            .objects
+            .iter()
+            .find(|o| o.parent == Some(bar) && o.kind == kind::BUTTON)
+            .unwrap()
+            .id;
+        d.select([seg]);
+        assert!(d.can_button_bar_setup() && !d.can_popover_setup());
+        d.open_button_bar_setup();
+        assert_eq!(d.sel.iter().copied().collect::<Vec<_>>(), [bar]);
+        assert!(d.show_inspector && d.tab == super::super::Tab::Data);
+        d.select([pb.0, bar]);
+        assert!(!d.can_button_bar_setup() && !d.can_popover_setup());
     }
 }
