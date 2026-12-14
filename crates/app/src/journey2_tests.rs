@@ -591,7 +591,7 @@ fn journey_go_to_numbers_and_requests() {
     assert!(j.type_into("Go to layout", "9"));
     assert!(j.click("OK"));
     let msg = crate::browse::range_message(2);
-    assert!(j.labels().iter().any(|l| *l == msg), "no range alert for 9");
+    assert!(j.labels().contains(&msg), "no range alert for 9");
     assert!(j.click("OK"), "the range alert's OK");
     assert!(j.click("Cancel"), "Number's Cancel");
     assert!(
@@ -774,7 +774,10 @@ fn journey_custom_menus() {
         j.menu(&["File", "Manage", "Custom Menus…"]),
         "File › Manage › Custom Menus…"
     );
-    assert!(j.text_rect("Default menu set for this file:").is_some(), "no Manage Custom Menus");
+    assert!(
+        j.text_rect("Default menu set for this file:").is_some(),
+        "no Manage Custom Menus"
+    );
     assert!(j.click("Custom Menus"), "the Custom Menus tab");
     assert!(j.click("Create…"), "Create…");
     // « Start with a standard FileMaker menu »: the Edit menu, named as
@@ -790,8 +793,14 @@ fn journey_custom_menus() {
         .expect("the Copy item");
     assert!(j.press_label(&copy), "the Copy item row");
     assert!(j.click("Item Name:"), "Item Name: check box");
-    assert!(j.type_into("cm_item_name", "\"Copy It\""), "the item name box");
-    assert!(j.click("Keyboard Shortcut:"), "Keyboard Shortcut: check box");
+    assert!(
+        j.type_into("cm_item_name", "\"Copy It\""),
+        "the item name box"
+    );
+    assert!(
+        j.click("Keyboard Shortcut:"),
+        "Keyboard Shortcut: check box"
+    );
     j.h.key_press_modifiers(
         egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
         egui::Key::K,
@@ -892,18 +901,20 @@ fn journey_value_list_from_another_file_and_sources() {
     );
     crate::value_lists_ui::OPEN_FILE.with(|p| *p.borrow_mut() = Some(other.clone()));
     // The file menu (the list menu under it shows « <unknown> » too).
-    let file_menu = j
-        .h
-        .query_all_by_role(Role::ComboBox)
-        .find(|n| n.accesskit_node().value().as_deref() == Some("<unknown>"))
-        .map(|n| n.rect().center())
-        .expect("the file menu");
+    let file_menu =
+        j.h.query_all_by_role(Role::ComboBox)
+            .find(|n| n.accesskit_node().value().as_deref() == Some("<unknown>"))
+            .map(|n| n.rect().center())
+            .expect("the file menu");
     press(&mut j.h, file_menu);
     assert!(
         j.click("Add FileMaker Data Source…"),
         "the file menu's « Add FileMaker Data Source… »"
     );
-    assert!(j.pick("<unknown>", "Cities"), "the other file's list « Cities »");
+    assert!(
+        j.pick("<unknown>", "Cities"),
+        "the other file's list « Cities »"
+    );
     assert!(j.click("OK"), "Edit Value List's OK");
     assert!(j.click("OK"), "Manage Value Lists' OK");
     let list = |j: &J| {
@@ -914,7 +925,10 @@ fn journey_value_list_from_another_file_and_sources() {
             .map(|v| format!("{:?}", v.source))
     };
     let src = list(&j).expect("the list FromVilles");
-    assert!(src.contains("External"), "not a list of another file: {src}");
+    assert!(
+        src.contains("External"),
+        "not a list of another file: {src}"
+    );
     let sources = |j: &J| {
         fmstore::occurrences::read_sources(j.app().doc.as_ref().unwrap().file.bytes())
             .unwrap()
@@ -984,7 +998,10 @@ fn journey_checkbox_and_radio_sets() {
         if j.text_rect(tr("Value list")).is_none() {
             j.click(crate::design::panes::t("Field"));
         }
-        assert!(j.pick(tr("<None>"), "Colours"), "value list menu for {field}");
+        assert!(
+            j.pick(tr("<None>"), "Colours"),
+            "value list menu for {field}"
+        );
         let o = objects(&j).into_iter().find(|o| o.id == id).unwrap();
         assert!(o.value_list.is_some(), "{field}: no value list");
     }
@@ -992,21 +1009,19 @@ fn journey_checkbox_and_radio_sets() {
     assert!(j.menu(&["View", "Browse Mode"]));
     assert!(j.menu(&["Records", "New Record"]));
     for v in ["Red", "Blue"] {
-        let at = j
-            .h
-            .query_all_by_role(Role::CheckBox)
-            .find(|n| n.accesskit_node().label().as_deref() == Some(v))
-            .map(|n| n.rect().center())
-            .expect("the checkbox");
+        let at =
+            j.h.query_all_by_role(Role::CheckBox)
+                .find(|n| n.accesskit_node().label().as_deref() == Some(v))
+                .map(|n| n.rect().center())
+                .expect("the checkbox");
         press(&mut j.h, at);
         j.run(2);
     }
     // The radio set's « Green » (the second « Green » drawn).
-    let greens: Vec<egui::Pos2> = j
-        .h
-        .query_all_by_label("Green")
-        .map(|n| n.rect().center())
-        .collect();
+    let greens: Vec<egui::Pos2> =
+        j.h.query_all_by_label("Green")
+            .map(|n| n.rect().center())
+            .collect();
     assert_eq!(greens.len(), 2, "both sets show « Green »");
     let lowest = *greens.iter().max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
     press(&mut j.h, lowest);
@@ -1073,7 +1088,10 @@ fn journey_popover_and_button_bar() {
         .into_iter()
         .find(|o| o.kind == K::BUTTON_BAR)
         .expect("a button bar");
-    let segs = objects(&j).iter().filter(|o| o.parent == Some(bar.id)).count();
+    let segs = objects(&j)
+        .iter()
+        .filter(|o| o.parent == Some(bar.id))
+        .count();
     assert!(segs >= 3, "segments: {segs}");
     // Format › Popover Button Setup reopens the panel.
     j.click_object(pb.id, false);
@@ -1090,9 +1108,15 @@ fn journey_popover_and_button_bar() {
     assert!(j.app().objs.popover.is_some(), "the popover did not open");
     j.reopen(&path);
     let os = objects(&j);
-    assert!(os.iter().any(|o| o.kind == K::POPOVER_BUTTON && o.text.as_deref() == Some("Pop")));
+    assert!(
+        os.iter()
+            .any(|o| o.kind == K::POPOVER_BUTTON && o.text.as_deref() == Some("Pop"))
+    );
     assert!(os.iter().any(|o| o.kind == K::POPOVER));
-    let bar = os.iter().find(|o| o.kind == K::BUTTON_BAR).expect("bar after reopening");
+    let bar = os
+        .iter()
+        .find(|o| o.kind == K::BUTTON_BAR)
+        .expect("bar after reopening");
     assert_eq!(
         os.iter().filter(|o| o.parent == Some(bar.id)).count(),
         segs,
@@ -1118,8 +1142,7 @@ fn journey_ddr_snapshot_ruler_about() {
         );
         assert!(j.click(fmt), "{fmt}");
         // Not opened in the browser.
-        if j
-            .h
+        if j.h
             .query_all_by_label("Automatically open report when done")
             .any(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
         {
@@ -1167,5 +1190,137 @@ fn journey_ddr_snapshot_ruler_about() {
     if j.app().app15.about {
         j.missing("about", "the About box cannot be closed with Escape");
     }
+    j.finish();
+}
+
+impl J {
+    /// Script Workspace: step `id` from the palette (found by name).
+    fn add_step(&mut self, id: u16) {
+        let name = workspace::step_label(id).unwrap();
+        self.h.get_by_label(workspace::tw("Find Step")).focus();
+        self.run(1);
+        self.h
+            .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        self.h
+            .get_by_label(workspace::tw("Find Step"))
+            .type_text(&name.to_lowercase());
+        self.run(2);
+        assert!(self.click(name), "step {name} not in the palette");
+    }
+
+    /// The step editor's text box labelled `label`, retyped.
+    fn retype(&mut self, label: &str, text: &str) -> bool {
+        let Some(n) = self.h.query_all_by_label(label).next_back() else {
+            return false;
+        };
+        n.focus();
+        self.run(1);
+        self.h
+            .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        self.run(1);
+        self.h
+            .get_all_by_label(label)
+            .next_back()
+            .unwrap()
+            .type_text(text);
+        self.run(1);
+        self.h.key_press(egui::Key::Enter);
+        self.run(2);
+        true
+    }
+}
+
+/// A script built in the Script Workspace and run from the Scripts menu:
+/// Open Manage Database (the script waits for its OK), Execute FileMaker
+/// Data API (create, then read), Export Field Contents, Close Popover.
+#[test]
+fn journey_script_steps() {
+    let (mut j, path) = start("Api");
+    let dir = path.parent().unwrap().to_path_buf();
+    j.add_text_field("Nom");
+    j.new_record_with("Nom", "First");
+    assert!(j.menu(&["Scripts", "Script Workspace…"]));
+    assert!(j.click("New Script"), "New Script");
+    j.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    j.h.event(egui::Event::Text("S".into()));
+    j.h.key_press(egui::Key::Enter);
+    j.run(2);
+    use fmp12::scripts::id as sid;
+    j.add_step(38); // Open Manage Database
+    j.add_step(sid::SET_VARIABLE);
+    assert!(j.retype(tr("Name:"), "$$after"));
+    assert!(j.retype(tr("Value:"), "\"done\""));
+    // Data API: create, then read.
+    for (var, req) in [
+        (
+            "$$created",
+            r#"JSONSetElement ( "{}" ; ["layouts" ; "Api" ; JSONString] ; ["action" ; "create" ; JSONString] ; ["fieldData.Nom" ; "Zed" ; JSONString] )"#,
+        ),
+        (
+            "$$read",
+            r#"JSONSetElement ( "{}" ; ["layouts" ; "Api" ; JSONString] ; ["action" ; "read" ; JSONString] )"#,
+        ),
+    ] {
+        j.add_step(203);
+        assert!(j.retype(tr("or variable:"), var), "Data API target");
+        assert!(j.retype(workspace::tw("Request:"), req), "Data API request");
+    }
+    // Export Field Contents [Api::Nom ; "file:out.txt"].
+    j.add_step(132);
+    assert!(j.pick("?", "Nom"), "Export Field Contents' field");
+    let at =
+        j.h.query_all_by_label(workspace::tw("File (one path per line):"))
+            .next_back()
+            .map(|n| n.rect().center())
+            .expect("the path box");
+    j.type_at(at, "file:out.txt");
+    j.add_step(169); // Close Popover
+    j.add_step(sid::SET_VARIABLE);
+    assert!(j.retype(tr("Name:"), "$$end"));
+    assert!(j.retype(tr("Value:"), "1"));
+    workspace::click_menu(&mut j.h, "File", "Save");
+    j.close_window("Script Workspace");
+    // Run it: Manage Database opens, the script waits.
+    assert!(j.menu(&["Scripts", "S"]), "Scripts › S");
+    j.run(4);
+    assert!(
+        j.app().manage_db.is_some(),
+        "Open Manage Database opened nothing"
+    );
+    assert_eq!(j.global("$$after"), None, "the script did not wait");
+    assert!(j.click("OK"), "Manage Database's OK");
+    j.run(6);
+    assert_eq!(
+        j.global("$$after").as_deref(),
+        Some("done"),
+        "the script went on"
+    );
+    let created = j.global("$$created").unwrap_or_default();
+    assert!(created.contains("recordId"), "Data API create: {created}");
+    assert!(
+        j.values("Api", "Nom").contains(&"Zed".to_string()),
+        "no record Zed: {:?}",
+        j.values("Api", "Nom")
+    );
+    let read = j.global("$$read").unwrap_or_default();
+    assert!(
+        read.contains("First") && read.contains("Zed"),
+        "Data API read: {read}"
+    );
+    // UTF-16LE with a byte order mark, as FileMaker writes text.
+    let out = std::fs::read(dir.join("out.txt")).unwrap_or_default();
+    let units: Vec<u16> = out
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
+        .collect();
+    let text = String::from_utf16_lossy(&units);
+    assert_eq!(
+        text.trim_start_matches('\u{feff}'),
+        "First",
+        "Export Field Contents"
+    );
+    assert_eq!(j.global("$$end").as_deref(), Some("1"), "the script's end");
     j.finish();
 }
