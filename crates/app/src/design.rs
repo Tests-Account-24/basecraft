@@ -1963,6 +1963,29 @@ impl Designer {
         }
     }
 
+    /// APP-09 v1.1 §2.5 (B11, B14): *Insertion › Bouton popover* and
+    /// *Barre de boutons* make the object at once, with no drag, at the
+    /// point last clicked (🔸 its size: the tool's click size), its setup
+    /// panel open.
+    pub fn insert_now(&mut self, tool: Tool) {
+        let p = self.place.unwrap_or(egui::pos2(20.0, 20.0));
+        let w = if tool == Tool::ButtonBar {
+            300.0
+        } else {
+            100.0
+        };
+        let rect = Bounds {
+            top: f64::from(p.y),
+            left: f64::from(p.x),
+            bottom: f64::from(p.y) + 30.0,
+            right: f64::from(p.x) + w,
+        };
+        match tool {
+            Tool::ButtonBar => self.insert_button_bar(rect),
+            _ => self.insert_popover_button(rect),
+        }
+    }
+
     /// A new object drawn inside a portal or tab panel goes into it.
     fn place_inside(&mut self, id: u64) {
         let Some(o) = self.object(id) else { return };

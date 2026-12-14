@@ -56,7 +56,7 @@ pub(super) struct Extra {
     /// Web Viewer Setup: rectangle (or the object edited), address.
     web: Option<(Bounds, Option<u64>, String)>,
     /// Calculation text being typed per (object, slot).
-    calcs: BTreeMap<(u64, &'static str), String>,
+    pub(super) calcs: BTreeMap<(u64, &'static str), String>,
     /// Chart Setup: the chart being edited.
     chart: Option<ChartEdit>,
     /// LAY-02 v1.19 §2.11: Specify Calculation open for *Défini par
@@ -928,6 +928,9 @@ impl Designer {
         if let Some(x) = self.object_mut(p) {
             x.popover = Some(b);
         }
+        // APP-09 v1.1 §2.5: the button selected, its setup panel open.
+        self.sel = [b].into();
+        self.open_panel(Some(b), None);
     }
 
     /// Insert › Slide Control: three panels.
@@ -995,6 +998,8 @@ impl Designer {
         }
         self.place_inside(bar);
         self.sel = [bar].into();
+        // APP-09 v1.1 §2.5 (B14): its setup panel, « 1 sur 3 ».
+        self.open_panel(None, Some((bar, 0)));
     }
 
     /// Web Viewer Setup, opened by the tool or a double-click.
@@ -1066,7 +1071,7 @@ impl Designer {
     }
 
     /// The segments of button bar `bar`, left to right.
-    fn segments(&self, bar: u64) -> Vec<u64> {
+    pub(super) fn segments(&self, bar: u64) -> Vec<u64> {
         let mut s: Vec<&LayoutObject> = self
             .layout
             .objects

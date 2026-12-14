@@ -79,7 +79,7 @@
 *	Format > Chart Setup...	state: the selection is not a chart
 field,portal	Format > Button Setup	state: the selection is not a button
 *	Format > Popover Button Setup	state: the selection is not a popover button
-*	Format > Show Popover	BaseCraft lacks it: no Show Popover from the menu (no rule in APP-09)
+*	Format > Show Popover	state: the selection is not a popover button (APP-09 v1.1 §2.5)
 *	Format > Button Bar Setup	state: the selection is not a button bar
 *	Layouts > Go to Layout > Next	state: the last layout is shown
 *	Arrange > Group	state: one object selected (needs two)
