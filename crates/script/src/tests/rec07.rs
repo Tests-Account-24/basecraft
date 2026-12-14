@@ -885,3 +885,39 @@ fn rec07_v13_editor_check() {
         Ok(())
     );
 }
+
+/// REC-07 v1.4 §2.6: Revert Transaction's options as stored: flags
+/// `4100` (condition) with a message alone in part `0002`, `4300` with an
+/// error code in part `0001`. The code counts only with `0200`.
+#[test]
+fn rec07_v14_revert_options_as_stored() {
+    let mut h = host13();
+    let n0 = h.db.tables[0].records.len();
+    for (o, slots, want) in [
+        (
+            0x4100,
+            [Some("1"), None, Some("\"msg\"")],
+            ("after=0/0/0;", ""),
+        ),
+        (
+            0x4100,
+            [Some("1"), Some("5001"), None],
+            ("after=0/0/0;", ""),
+        ),
+        (
+            0x4300,
+            [Some("1"), Some("5001"), Some("\"boom\"")],
+            ("after=5001/0/0;", "S1\rRevert Transaction\r6\rboom"),
+        ),
+    ] {
+        let s = vec![
+            open(),
+            plain(id::NEW_RECORD),
+            revert_opt(&h, o, slots),
+            commit(),
+            lo(&h, "after"),
+        ];
+        let (l, d, n) = x13(&mut h, s);
+        assert_eq!((l.as_str(), d.as_str(), n), (want.0, want.1, n0), "{o:x}");
+    }
+}
