@@ -440,6 +440,7 @@ impl Remote {
             saved: Default::default(),
             recalc: Default::default(),
             windows: Default::default(),
+            external_lists: Default::default(),
         };
         let mut layouts = Vec::new();
         for name in names {

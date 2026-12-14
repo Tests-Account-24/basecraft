@@ -305,6 +305,7 @@ fn value_lists_through_the_engine() {
         second_only: true,
         sort_by_second: true,
         related_from: None,
+        resort: None,
     };
     let by_name = s.db.add_value_list(&mut s.file, "Ids", &names).unwrap();
     let related = Source::Field {
@@ -314,6 +315,7 @@ fn value_lists_through_the_engine() {
         second_only: false,
         sort_by_second: false,
         related_from: Some(s.cto),
+        resort: None,
     };
     let amounts =
         s.db.add_value_list(&mut s.file, "Amounts", &related)

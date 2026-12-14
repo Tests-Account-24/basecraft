@@ -293,6 +293,7 @@ fn occurrences_relationships_and_value_lists_round_trip() {
         second_only: true,
         sort_by_second: true,
         related_from: None,
+        resort: None,
     };
     let names = ed.add_value_list("Client names", &names_src).unwrap();
     let related = Source::Field {
@@ -302,8 +303,21 @@ fn occurrences_relationships_and_value_lists_round_trip() {
         second_only: false,
         sort_by_second: false,
         related_from: Some(cto),
+        resort: None,
     };
     let rel_vl = ed.add_value_list("Amounts", &related).unwrap();
+    // SCH-06 §2.2: re-sort (Français) and a list of another file.
+    let mut resorted = names_src.clone();
+    if let Source::Field { resort, .. } = &mut resorted {
+        *resort = Some(0x18);
+    }
+    let sorted_vl = ed.add_value_list("Sorted", &resorted).unwrap();
+    let other = Source::External { source: 1, list: 2 };
+    let other_vl = ed.add_value_list("Other", &other).unwrap();
+    assert!(
+        ed.add_value_list("Bad", &Source::External { source: 0, list: 2 })
+            .is_err()
+    );
     assert!(
         ed.add_value_list("cities", &Source::Custom("x".into()))
             .is_err()
@@ -336,6 +350,18 @@ fn occurrences_relationships_and_value_lists_round_trip() {
     assert_eq!(by(names).source, names_src);
     assert_eq!(by(names).name, "Client names");
     assert_eq!(by(rel_vl).source, related);
+    assert_eq!(by(sorted_vl).source, resorted);
+    assert_eq!(by(other_vl).source, other);
+    // The index by source `21/01/06`: type `00 02` for the other file's.
+    let h = fmstore::valuelists::read_value_list_header(file.bytes()).unwrap();
+    let kind = |id: u32| {
+        h.by_source
+            .iter()
+            .find(|(_, v)| **v == id)
+            .map(|(k, _)| k[..2].to_vec())
+    };
+    assert_eq!(kind(other_vl), Some(vec![0, 2]));
+    assert_eq!(kind(sorted_vl), Some(vec![0, 1]));
 
     // Edit and delete.
     let mut ed = Editor::open(&file).unwrap();
@@ -367,7 +393,7 @@ fn occurrences_relationships_and_value_lists_round_trip() {
             .any(|o| o.id == big)
     );
     let vls = fmp12::valuelists::value_lists(&file).unwrap();
-    assert_eq!(vls.len(), 2);
+    assert_eq!(vls.len(), 4);
     assert!(
         vls.iter()
             .any(|v| v.name == "Towns" && v.source == Source::Custom("Oslo".into()))
@@ -799,6 +825,51 @@ fn occurrence_gets_another_base_table() {
     let (old_t, new_t) = (&old.raw[5..7], &new.raw[5..7]);
     assert!(table_uses(&q3b, old_t).is_empty());
     assert!(table_uses(&q3b, new_t).is_empty());
+}
+
+/// SCH-04 §2.5 / SCH-05: Specify Table with a FileMaker data source: key 2
+/// takes the source (`01 01`) and the other file's table; the box and the
+/// rest are kept. Back to the current file, it is `02 01 00 …` again.
+#[test]
+fn occurrence_of_a_data_source_table() {
+    let f = fmp12::File::from_bytes(fmp12::schema_edit::new_file("fnd").unwrap()).unwrap();
+    let fnd_t = fmp12::schema::tables(&f).unwrap()[0].id;
+    let mut b = f.bytes().to_vec();
+    let who = fmstore::tables::Author {
+        user: "u",
+        account: "Admin",
+    };
+    let lines = [fmstore::occurrences::SourcePath::parse("file:dsx")];
+    let src =
+        fmstore::occurrences::add_source(&mut b, "dsx", &lines, who, Default::default()).unwrap();
+    let f = f.replaced(b).unwrap();
+    let mut ed = Editor::open(&f).unwrap();
+    let c = ed.add_occurrence(fnd_t, "C").unwrap();
+    let f1 = reopen(ed.finish().unwrap());
+    let old = fmp12::graph::table_occurrences(&f1).unwrap();
+    let old = old.iter().find(|o| o.id == c).unwrap().clone();
+    assert_eq!(old.source(), 0);
+    let mut ed = Editor::open(&f1).unwrap();
+    ed.set_occurrence_source(c, src, 130, "dsT").unwrap();
+    let f2 = reopen(ed.finish().unwrap());
+    let new = fmp12::graph::table_occurrences(&f2).unwrap();
+    let new = new.iter().find(|o| o.id == c).unwrap().clone();
+    assert_eq!(
+        (new.source(), new.base_table, new.name.as_str()),
+        (src, 130, "dsT")
+    );
+    assert_eq!(&new.raw[..3], &[2, 1, src as u8]);
+    assert_eq!(new.raw[3..], {
+        let mut t = old.raw[3..].to_vec();
+        t[3] = 0x02;
+        t
+    });
+    let mut ed = Editor::open(&f2).unwrap();
+    ed.set_occurrence_source(c, 0, fnd_t, "C").unwrap();
+    let f3 = reopen(ed.finish().unwrap());
+    let back = fmp12::graph::table_occurrences(&f3).unwrap();
+    let back = back.iter().find(|o| o.id == c).unwrap().clone();
+    assert_eq!(back.raw, old.raw);
 }
 
 /// The items of the field-use tree `03/11/01/0E`, as stored.

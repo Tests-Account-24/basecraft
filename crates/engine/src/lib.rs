@@ -301,6 +301,12 @@ pub struct Database {
     /// SCH-05 v1.4: the open files' windows, for `WindowNames` in any
     /// calculation; set by the application and a running script.
     pub windows: Windows,
+    /// SCH-06 §2.3 (`e1`, `e2`): the items of the other files' value lists
+    /// that this file's « liste d'un autre fichier » lists show, by (data
+    /// source, list id); set by the application.
+    // ponytail: a snapshot taken when the file opens and when its value
+    // lists change; the other file's later edits show at the next one.
+    pub external_lists: BTreeMap<(u32, u32), Vec<String>>,
 }
 
 /// SCH-05 v1.4 (X13): this file's name and every open file's windows as
@@ -648,6 +654,7 @@ impl Database {
             saved,
             recalc: Recalc::default(),
             windows: Windows::default(),
+            external_lists: Default::default(),
             tables,
             relationships: fmp12::graph::relationships(file)?,
             layouts: fmp12::layouts::layouts(file)?,
@@ -796,6 +803,7 @@ impl Database {
             }
             t.next_record_id = t.next_record_id.max(old.next_record_id);
         }
+        fresh.external_lists = std::mem::take(&mut self.external_lists);
         *self = fresh;
         *file = new;
         for (t, fields) in defined {
@@ -1306,9 +1314,14 @@ impl Database {
         })
     }
 
-    /// Base table of a table occurrence.
+    /// Base table of a table occurrence; none for an occurrence of
+    /// another file's table (SCH-04 §2.5: its id is that file's).
     pub fn table_of(&self, to: u32) -> Option<&Table> {
-        self.table(self.occurrences.iter().find(|o| o.id == to)?.base_table)
+        let o = self.occurrences.iter().find(|o| o.id == to)?;
+        if o.source() != 0 {
+            return None;
+        }
+        self.table(o.base_table)
     }
 
     /// Typed value of a field in a record (calculated fields are evaluated).
@@ -3379,7 +3392,8 @@ impl fmstore::valuelists::ValueListFile for ValueListView<'_> {
     fn value_lists(&self) -> BTreeMap<u32, fmstore::valuelists::ValueList> {
         use fmp12::valuelists::Source;
         use fmstore::valuelists::{
-            BY_SECOND, CUSTOM, FieldRef, RELATED, SECOND_ONLY, ValueList, VlDef,
+            BY_SECOND, CUSTOM, FieldRef, RELATED, RESORT_BLOCK, Resort, SECOND_ONLY, ValueList,
+            VlDef,
         };
         let r = |(to, f): (u32, u32)| FieldRef::new(to, f);
         self.db
@@ -3400,6 +3414,7 @@ impl fmstore::valuelists::ValueListFile for ValueListView<'_> {
                         second_only,
                         sort_by_second,
                         related_from,
+                        resort,
                     } => (
                         VlDef {
                             second_options: related_from.map_or(0, |_| RELATED)
@@ -3407,10 +3422,23 @@ impl fmstore::valuelists::ValueListFile for ValueListView<'_> {
                                 | if *second_only { SECOND_ONLY } else { 0 },
                             second: second.map(r).unwrap_or_default(),
                             related_from: related_from.unwrap_or(0),
-                            resort: VlDef::parse(&v.raw).and_then(|d| d.resort),
+                            resort: resort.map(|language| Resort {
+                                block: RESORT_BLOCK,
+                                language,
+                            }),
                             ..VlDef::field(r((*to, *field)))
                         },
                         Vec::new(),
+                    ),
+                    // SCH-06 §2.3: the other file's list, read as in that
+                    // file (its items, taken by the application).
+                    Source::External { source, list } => (
+                        VlDef::new(CUSTOM),
+                        self.db
+                            .external_lists
+                            .get(&(*source, *list))
+                            .cloned()
+                            .unwrap_or_default(),
                     ),
                     Source::Unknown(_) => return None,
                 };
@@ -3580,6 +3608,7 @@ pub(crate) mod tests {
             saved: Default::default(),
             recalc: Default::default(),
             windows: Default::default(),
+            external_lists: Default::default(),
         }
     }
 
