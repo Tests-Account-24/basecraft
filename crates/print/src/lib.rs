@@ -68,6 +68,43 @@ impl Paper {
     }
 }
 
+/// The paper sizes of File › Print Setup… (French, English, width and
+/// height in points, portrait). A4 first: the default (PRN-01 §2.3,
+/// VIS-34). ponytail: the system dialog lists what the printer offers;
+/// BaseCraft names no printer, so this list is fixed.
+pub const PAPER_SIZES: [(&str, &str, f64, f64); 5] = [
+    ("A4", "A4", 595.0, 842.0),
+    ("Lettre", "Letter", 612.0, 792.0),
+    ("Légal", "Legal", 612.0, 1008.0),
+    ("A3", "A3", 842.0, 1191.0),
+    ("A5", "A5", 420.0, 595.0),
+];
+
+/// File › Print Setup… (PRN-01 v1.9 §2.8): *Papier › Taille* and
+/// *Orientation*; Preview, Print and Save Records as PDF lay their pages
+/// out on it. The default is A4 portrait.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PageSetup {
+    /// Index into [`PAPER_SIZES`].
+    pub size: usize,
+    /// *Paysage*.
+    pub landscape: bool,
+}
+
+impl PageSetup {
+    /// The page, with `margins` (top, right, bottom, left) for its
+    /// printable area.
+    pub fn paper(self, margins: [f64; 4]) -> Paper {
+        let (_, _, width, height) = PAPER_SIZES[self.size.min(PAPER_SIZES.len() - 1)];
+        let p = Paper {
+            width,
+            height,
+            margins,
+        };
+        if self.landscape { p.landscape() } else { p }
+    }
+}
+
 /// One part placed on a page.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Band {

@@ -150,7 +150,7 @@ Bugs the journey found, fixed with it:
 |------------|:------:|-----------------|-----|
 | Preview mode | ✅ | View › Preview Mode | |
 | Print | 🟡 | File › Print… (Browse, Preview) | BaseCraft's PDF handed to the OS viewer; its Print dialog picks records being browsed / current / blank and the first page number; printer and copies are the OS viewer's; not from Find or Layout mode |
-| Page setup (paper size, orientation) | ❌ | File › Print Setup… (greyed) | pages are US Letter, portrait |
+| Page setup (paper size, orientation) | 🟡 | File › Print Setup…, Preview toolbar | paper (A4, Letter, Legal, A3, A5) and orientation for Preview, Print and PDF; kept while the file is open, not saved in it; no printer choice or scale |
 | Save records as PDF or Excel | ✅ | File › Save/Send Records As | |
 | Save a copy as XML | ✅ | Tools › Save a Copy as XML… | |
 | Snapshot links, send mail or link | ❌ | File › Save/Send Records As, File › Send (greyed) | |
@@ -171,7 +171,7 @@ Bugs the journey found, fixed with it:
 
 1. **No text formatting from the menus** (Format › Size / Style / Text Color, formatting bar):
    the Inspector only.
-2. **No Print Setup**: pages are US Letter, portrait.
+2. ~~No Print Setup~~: done (paper and orientation; not saved in the file).
 3. ~~No whole-record copy~~: done (Edit › Copy with no field active).
 4. ~~No Find Again / Replace & Find Again~~: done (APP-12).
 5. ~~Merge Field…, Insert › Picture… and Insert › Field/Control greyed in Layout mode~~:

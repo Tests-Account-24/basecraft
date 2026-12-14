@@ -687,7 +687,7 @@ impl Engine {
                 },
                 None => Err(error::UNAVAILABLE),
             },
-            PRINT_SETUP => ui(UiRequest::PrintSetup),
+            PRINT_SETUP => ui(UiRequest::PrintSetup { dialog }),
             // PRN-02 v1.5 §2.1b: the `Comm` block of value `88`: the
             // offset + 1 numbers the first page; a range unless all pages.
             PRINT => {

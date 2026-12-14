@@ -1246,8 +1246,9 @@ impl App {
                 if tool(ui, Icon::Print, "Print", print, labels) {
                     self.print(&ctx, true);
                 }
-                // ponytail: no Print Setup dialog yet (US Letter).
-                tool(ui, Icon::Print, "Print Setup", false, labels);
+                if tool(ui, Icon::Print, "Print Setup", true, labels) {
+                    self.open_page_setup();
+                }
             }
             Mode::Layout => {}
         }

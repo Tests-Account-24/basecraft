@@ -27,31 +27,34 @@ fn ink_node(ui: &egui::Ui, ink: Rect, s: &str, lk: &Look) {
     crate::fonts::note(ui.ctx(), r.id, family.unwrap_or("Segoe UI"), lk.font_size);
 }
 
-/// The page Preview lays out: A4 portrait with the default printer's
-/// non-printable bands (VIS-34 v1.1: 11 pt left and top, 12 pt right;
-/// 🔸 the bottom one not seen, taken as the top's), or the layout's
-/// fixed margins when its print setup stores them.
-pub(crate) fn paper(layout: &Layout) -> print::Paper {
-    page_setup(layout, [11.0, 12.0, 11.0, 11.0])
+/// The page Preview lays out: the paper of File › Print Setup… (A4
+/// portrait by default) with the default printer's non-printable bands
+/// (VIS-34 v1.1: 11 pt left and top, 12 pt right; 🔸 the bottom one not
+/// seen, taken as the top's), or the layout's fixed margins when its
+/// print setup stores them. ponytail: the bands are the default printer's
+/// as measured, kept on every paper and orientation; a real printer's
+/// would come from its driver.
+pub(crate) fn paper(setup: print::PageSetup, layout: &Layout) -> print::Paper {
+    page_setup(setup, layout, [11.0, 12.0, 11.0, 11.0])
 }
 
-/// The page Save as PDF and Print lay out: A4 portrait with 12 points of
-/// margin on every side (PRN-01 §2.3–2.4), or the layout's fixed margins.
-pub(crate) fn pdf_paper(layout: &Layout) -> print::Paper {
-    page_setup(layout, [12.0; 4])
+/// The page Save as PDF and Print lay out: the Print Setup paper with 12
+/// points of margin on every side (PRN-01 §2.3–2.4, PRN-02 §2.3; landscape
+/// too, §2.7), or the layout's fixed margins.
+pub(crate) fn pdf_paper(setup: print::PageSetup, layout: &Layout) -> print::Paper {
+    page_setup(setup, layout, [12.0; 4])
 }
 
-/// A4 with `margins` (top, right, bottom, left), or the layout's fixed ones.
-fn page_setup(layout: &Layout, margins: [f64; 4]) -> print::Paper {
-    let mut p = print::Paper::a4();
-    p.margins = if layout.options & fmstore::labels::F1_FIXED_MARGINS != 0 {
+/// `setup`'s paper with `margins` (top, right, bottom, left), or the
+/// layout's fixed ones.
+fn page_setup(setup: print::PageSetup, layout: &Layout, margins: [f64; 4]) -> print::Paper {
+    setup.paper(if layout.options & fmstore::labels::F1_FIXED_MARGINS != 0 {
         // Stored as top, left, bottom, right.
         let [t, l, b, r] = layout.margins;
         [t, r, b, l]
     } else {
         margins
-    };
-    p
+    })
 }
 
 /// Draws page `page` of the preview and returns the page count.
@@ -63,7 +66,7 @@ pub fn draw(
     sort: &[(u32, engine::Order)],
     page: usize,
 ) -> usize {
-    let paper = paper(layout);
+    let paper = paper(doc.page_setup, layout);
     let pages = print::paginate(&doc.db, layout, found, sort, &paper);
     let Some(p) = pages.get(page.min(pages.len().saturating_sub(1))) else {
         ui.label("—");

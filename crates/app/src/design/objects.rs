@@ -3706,6 +3706,7 @@ pub(crate) mod tests {
             path: None,
             triggers: Default::default(),
             related_cache: Default::default(),
+            page_setup: Default::default(),
         };
         let i = d.layouts.iter().position(|l| l.id == 1).unwrap();
         let mut ds = Designer::new(&d, i);
@@ -3765,6 +3766,7 @@ pub(crate) mod tests {
             path: None,
             triggers: Default::default(),
             related_cache: Default::default(),
+            page_setup: Default::default(),
         };
         let i = d.layouts.iter().position(|l| l.id == 1).unwrap();
         let save = |d: &mut Doc, ds: &mut Designer| {
@@ -4135,6 +4137,7 @@ pub(crate) mod tests {
             path: None,
             triggers: Default::default(),
             related_cache: Default::default(),
+            page_setup: Default::default(),
         };
         let mut ds = Designer::new(&d, 0);
         let to = (ds.layout.table_occurrence & 0xFFF) as u32;

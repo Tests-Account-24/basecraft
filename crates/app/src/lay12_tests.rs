@@ -367,7 +367,7 @@ fn n05_n06_report_and_script() {
     let (_, _, flow) = list_flow(&d.db, l, &found, &[]);
     assert!(flow.iter().all(|e| e.0 == 2));
     // Preview: the same bands, page by page (PRN-01's pagination).
-    let paper = crate::preview::paper(l);
+    let paper = crate::preview::paper(d.page_setup, l);
     let pages = print::paginate(&d.db, l, &found, &app.last_sort, &paper);
     let bands: Vec<(usize, Option<usize>)> = pages
         .iter()
