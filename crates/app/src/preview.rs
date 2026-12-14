@@ -274,6 +274,12 @@ pub fn draw(
             if let Some(p) = o.picture.and_then(|id| doc.db.pictures.get(&id)) {
                 crate::container::picture(ui.ctx(), &painter, r, p.data());
             }
+            // LAY-08 v1.2 §2.7: a checkbox or radio set draws its items.
+            if let (3 | 4, Some(vl), Some(v)) = (o.display, o.value_list, value.as_ref()) {
+                let values = doc.db.value_list_values(vl);
+                crate::controls::paint_set(&painter, lk, r, o.display, &values, &v.to_text());
+                continue;
+            }
             if let Some(u) = o.url.as_ref() {
                 let url = doc
                     .db

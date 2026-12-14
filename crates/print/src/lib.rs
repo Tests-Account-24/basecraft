@@ -597,6 +597,40 @@ impl Ctx<'_> {
     }
 }
 
+/// LAY-08 v1.2 §2.7: a checkbox or radio set item's box with the space
+/// before its text. 🔸 Not measured: chosen with [`SET_GAP`] so the ten
+/// vectors of §2.7 hold with 16 pt Helvetica widths.
+pub const SET_BOX: f64 = 22.0;
+/// LAY-08 v1.2 §2.7: the gap after a column's widest item (🔸 as
+/// [`SET_BOX`]).
+pub const SET_GAP: f64 = 8.0;
+
+/// LAY-08 v1.2 §2.7: the row pitch of a set in `size` pt text, 24 pt at
+/// 16 pt. 🔸 Other sizes: in proportion.
+pub fn set_pitch(size: f64) -> f64 {
+    size * 1.5
+}
+
+/// LAY-08 v1.2 §2.7: where the items of a set `w` × `h` points go, given
+/// their text widths: (item, x, y) from the object's top-left corner. As
+/// many rows as the height holds at `pitch` (at least one), down the
+/// columns first, each column as wide as its widest item ([`SET_BOX`] +
+/// text) plus [`SET_GAP`]; a column starting at or past `w` is left out.
+/// The caller clips the rest at the object's right edge (no wrapping).
+pub fn set_cells(w: f64, h: f64, pitch: f64, text_widths: &[f64]) -> Vec<(usize, f64, f64)> {
+    let rows = ((h / pitch).floor() as usize).max(1);
+    let mut out = Vec::new();
+    let mut x = 0.0;
+    for (c, col) in text_widths.chunks(rows).enumerate() {
+        if x >= w {
+            break;
+        }
+        out.extend((0..col.len()).map(|r| (c * rows + r, x, r as f64 * pitch)));
+        x += SET_BOX + col.iter().copied().fold(0.0, f64::max) + SET_GAP;
+    }
+    out
+}
+
 /// The symbols of layout text (Claris, "Inserting the date, page number,
 /// or other variable onto a layout"): `{{Name}}` shows `Get ( Name )`
 /// (`{{PageNumber}}`, `{{PageCount}}`, `{{CurrentDate}}`, `{{CurrentTime}}`,
@@ -1233,6 +1267,81 @@ fn paint_shape(out: &mut Out, lk: &Look, r: Rect, oval: bool) {
     });
 }
 
+/// LAY-08 v1.2 §2.7: a checkbox set (circles for a radio set) of
+/// `values` in `r`, laid out by [`set_cells`], the items in `checked`
+/// (one per line) marked. What passes the right edge is cut: a box that
+/// does not fit is left out, a text loses the characters that do not fit.
+fn paint_set(out: &mut Out, lk: &Look, r: Rect, radio: bool, values: &[String], checked: &str) {
+    let (x0, y0, w, h) = r;
+    let size = f64::from(lk.font_size.max(4.0));
+    let pitch = set_pitch(size);
+    let tw = |s: &str| f64::from(chart::text_width(s, size as f32, lk.bold));
+    let widths: Vec<f64> = values.iter().map(|v| tw(v)).collect();
+    let on: Vec<&str> = checked.split(['\r', '\n']).collect();
+    let mut plain = lk.clone();
+    plain.background = None;
+    plain.borders = [(0.0, [0.0; 4]); 4];
+    plain.padding = [0.0; 4];
+    plain.align = 0;
+    plain.valign = 1;
+    let side = (size * 0.75).round();
+    let ink = Some(Stroke {
+        width: 1.0,
+        rgb: rgb(lk.color),
+    });
+    for (i, x, y) in set_cells(w, h, pitch, &widths) {
+        let v = &values[i];
+        let (bx, by) = (x0 + x + 2.0, y0 + y + (pitch - side) / 2.0);
+        if x + 2.0 + side <= w {
+            out.shape(Shape::Path {
+                bounds: bounds((bx, by, side, side)),
+                geometry: if radio {
+                    Geometry::Ellipse
+                } else {
+                    Geometry::Rect { radius: 0.0 }
+                },
+                fill: None,
+                stroke: ink,
+                dash: Dash::Solid,
+            });
+            if on.contains(&v.as_str()) {
+                let q = side / 4.0;
+                if radio {
+                    out.shape(Shape::Path {
+                        bounds: bounds((bx + q, by + q, side - 2.0 * q, side - 2.0 * q)),
+                        geometry: Geometry::Ellipse,
+                        fill: Some(rgb(lk.color)),
+                        stroke: None,
+                        dash: Dash::Solid,
+                    });
+                } else {
+                    let pts = [
+                        (bx + q * 0.8, by + side / 2.0),
+                        (bx + side * 0.42, by + side - q),
+                        (bx + side - q * 0.8, by + q),
+                    ];
+                    out.poly(&pts, false, None, ink);
+                }
+            }
+        }
+        let tx = x + SET_BOX;
+        let room = w - tx;
+        if room <= 0.0 {
+            continue;
+        }
+        // ponytail: the cut is per character, not per pixel.
+        let mut shown = String::new();
+        for c in v.chars() {
+            shown.push(c);
+            if tw(&shown) > room {
+                shown.pop();
+                break;
+            }
+        }
+        out.text(&plain, (x0 + tx, y0 + y, room, pitch), &shown);
+    }
+}
+
 fn paint_box(out: &mut Out, lk: &Look, r: Rect) {
     let (x, y, w, h) = r;
     if let Some(bg) = lk.background {
@@ -1795,6 +1904,14 @@ fn draw(
             out.text(lk, (d(lr[0]), d(lr[1]), d(lr[2]), d(lr[3])), &label);
         }
         return;
+    }
+    if matches!(o.display, 3 | 4)
+        && o.field.is_some()
+        && let Some(vl) = o.value_list
+    {
+        let checked = value.as_ref().map(|v| ctx.text(v)).unwrap_or_default();
+        let values = ctx.db.value_list_values(vl);
+        return paint_set(out, lk, r, o.display == 4, &values, &checked);
     }
     let text = if o.field.is_some() {
         match (&value, &o.format) {

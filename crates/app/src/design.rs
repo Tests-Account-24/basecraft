@@ -5524,6 +5524,15 @@ fn paint_object(
             if !boxed {
                 painter.rect_stroke(r, 0.0, thin, StrokeKind::Inside);
             }
+            // LAY-08 v1.2 §2.7: a checkbox or radio set shows its value
+            // list's items in Layout mode too.
+            if let (3 | 4, Some(vl)) = (o.display, o.value_list) {
+                let values = doc.db.value_list_values(vl);
+                if !values.is_empty() {
+                    crate::controls::paint_set(painter, lk, r, o.display, &values, "");
+                    return;
+                }
+            }
             let name = o
                 .field
                 .and_then(|(to, f, _)| {
