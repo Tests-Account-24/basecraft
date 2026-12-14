@@ -31,6 +31,9 @@ pub struct Look {
     /// `-fm-icon-color` of the `.icon` element (buttons' icons); `None`:
     /// the text colour.
     pub icon_color: Option<Color>,
+    /// LAY-14 §2.2: corner radii, properties 32–35: top-right,
+    /// bottom-right, bottom-left, top-left (the app's `look.rs` rule).
+    pub radii: [f32; 4],
 }
 
 impl Default for Look {
@@ -48,6 +51,7 @@ impl Default for Look {
             valign: 1,
             padding: [2.0; 4],
             icon_color: None,
+            radii: [0.0; 4],
         }
     }
 }
@@ -89,6 +93,15 @@ pub fn resolve(theme: Option<&Theme>, style: &ObjectStyle) -> Look {
             .length(prop::PADDING + i)
             .map_or(2.0, |x| x.pt(font_size, 0.0) as f32);
     }
+    // A corner without its own takes the first's.
+    let corner = |i| match p.get(&(prop::BORDER_RADIUS + i)) {
+        Some(fmp12::theme::Value::Pair(x, _) | fmp12::theme::Value::Length(x)) => {
+            Some(x.pt(font_size, 0.0) as f32)
+        }
+        _ => None,
+    };
+    let first = corner(0).unwrap_or(0.0);
+    l.radii = [0, 1, 2, 3].map(|i| corner(i).unwrap_or(first));
     // Text colour and weight may live on the `.text` element or on `.self`.
     if let Some(c) = text
         .color(prop::COLOR)

@@ -20,7 +20,12 @@ pub struct Look {
     /// Borders of the `.inner_border` element, drawn inside those (fields
     /// of layouts converted from older versions have theirs there).
     pub inner_borders: [(f32, Color32); 4],
+    /// The top-right corner's radius ([`Look::radii`]' first).
     pub radius: f32,
+    /// LAY-14 §2.2: each corner's radius, properties 32–35: top-right,
+    /// bottom-right, bottom-left, top-left (35 = top-left as observed;
+    /// 🔸 the others in FileMaker's XML order).
+    pub radii: [f32; 4],
     pub color: Color32,
     pub font_size: f32,
     /// 0 left, 1 centre, 2 right.
@@ -129,6 +134,7 @@ impl Default for Look {
             borders: [(0.0, Color32::TRANSPARENT); 4],
             inner_borders: [(0.0, Color32::TRANSPARENT); 4],
             radius: 0.0,
+            radii: [0.0; 4],
             color: Color32::BLACK,
             font_size: 12.0,
             align: 0,
@@ -222,12 +228,14 @@ pub fn resolve_in(theme: Option<&Theme>, style: &ObjectStyle, state: u32) -> Loo
             .length(prop::PADDING + i)
             .map_or(PADDING[i as usize], |x| x.pt(font_size, 0.0) as f32);
     }
-    // Corner radii are (horizontal, vertical) pairs; the first corner stands
-    // for all four.
-    l.radius = match p.get(&prop::BORDER_RADIUS) {
-        Some(Value::Pair(x, _) | Value::Length(x)) => x.pt(font_size, 0.0) as f32,
-        _ => 0.0,
+    // Corner radii are (horizontal, vertical) pairs.
+    // A corner without its own takes the first's (as before LAY-14).
+    let corner = |i| match p.get(&(prop::BORDER_RADIUS + i)) {
+        Some(Value::Pair(x, _) | Value::Length(x)) => Some(x.pt(font_size, 0.0) as f32),
+        _ => None,
     };
+    l.radius = corner(0).unwrap_or(0.0);
+    l.radii = [0, 1, 2, 3].map(|i| corner(i).unwrap_or(l.radius));
     // Text colour may live on the `.text` element or on `.self`; the
     // object's own (local) colour wins over the theme's.
     let text = th.resolve(style, TEXT, state);
@@ -269,6 +277,18 @@ pub fn resolve_in(theme: Option<&Theme>, style: &ObjectStyle, state: u32) -> Loo
 }
 
 impl Look {
+    /// [`Look::radii`] as egui's corners.
+    pub fn corners(&self) -> CornerRadius {
+        let c = |v: f32| v.clamp(0.0, 255.0) as u8;
+        let [tr, br, bl, tl] = self.radii;
+        CornerRadius {
+            nw: c(tl),
+            ne: c(tr),
+            sw: c(bl),
+            se: c(br),
+        }
+    }
+
     pub fn font(&self) -> egui::FontId {
         egui::FontId::new(self.font_size.max(6.0), self.face().0)
     }
@@ -281,7 +301,7 @@ impl Look {
 
     /// Paints background and borders.
     pub fn paint_box(&self, painter: &egui::Painter, r: Rect) {
-        let rad = CornerRadius::same(self.radius.min(255.0) as u8);
+        let rad = self.corners();
         if let Some(bg) = self.background {
             painter.rect_filled(r, rad, bg);
         }

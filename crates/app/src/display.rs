@@ -176,11 +176,17 @@ pub fn render(
         &fonts,
         &|_| st,
     );
-    // The display list draws boxes; an oval is its box's ellipse.
-    if o.kind == OVAL {
+    // The display list draws boxes; an oval is its box's ellipse; LAY-14
+    // §2.2: corners of their own.
+    let round = lk.radii.iter().any(|r| *r != lk.radius);
+    if o.kind == OVAL || round {
         for it in &mut items {
             if let Shape::Path { geometry, .. } = &mut it.shape {
-                *geometry = Geometry::Ellipse;
+                *geometry = if o.kind == OVAL {
+                    Geometry::Ellipse
+                } else {
+                    Geometry::Round(lk.radii.map(f64::from))
+                };
             }
         }
     }
@@ -555,11 +561,26 @@ fn path(
                 p.add(egui::Shape::ellipse_stroke(c, rad, st));
             }
         }
-        Geometry::Rect { radius } => {
-            let rad = radius as f32;
+        Geometry::Rect { .. } | Geometry::Round(_) => {
+            let rs = match geometry {
+                Geometry::Round(rs) => rs,
+                Geometry::Rect { radius } => [radius; 4],
+                _ => [0.0; 4],
+            };
+            // Top-right, bottom-right, bottom-left, top-left.
+            let corners = |less: f32| {
+                let c = |v: f64| (v as f32 - less).clamp(0.0, 255.0) as u8;
+                egui::CornerRadius {
+                    nw: c(rs[3]),
+                    ne: c(rs[0]),
+                    sw: c(rs[2]),
+                    se: c(rs[1]),
+                }
+            };
+            let rad = corners(0.0);
             if let Some(f) = fill {
                 let inner = r.shrink(w);
-                p.rect_filled(inner, (rad - w).max(0.0), color(f));
+                p.rect_filled(inner, corners(w), color(f));
             }
             if w > 0.0 {
                 match dash {
