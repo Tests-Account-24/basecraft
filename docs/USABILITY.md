@@ -92,7 +92,7 @@ Bugs the journey found, fixed with it:
 | Layout setup (views, layout script triggers) | ✅ | Layouts › Layout Setup… | |
 | Parts | ✅ | Layouts › Part Setup…; Insert › Part… | |
 | Themes | 🟡 | Layouts › Change Theme…; Inspector › Styles | Change Theme, Import Themes, Save as New Style / Theme, Rename Theme work; no Manage Themes (File › Manage › Themes… greyed); Save Changes to Current Style greyed, Rename / Delete Style do nothing |
-| Text formatting (font, size, style) | 🟡 | Inspector › Appearance | Format › Size / Style / Line Spacing / Text Color are greyed in every mode; no formatting bar; no styled text in Browse mode |
+| Text formatting (font, size, style) | 🟡 | Inspector › Appearance (layout text); Format › Font / Size / Style / Alignment / Line Spacing / Text Color and View › Formatting Bar (field text in Browse mode, APP-11) | styled field values are stored, drawn and printed; the Format menu's text items stay greyed in Layout mode; untested styles (word / double underline, condense, extend, small caps, lowercase, title case, subscript, justify) and the *Other…* dialogs are greyed |
 | Arrange: group, align, distribute, resize, order, lock, rotate | 🟡 | Arrange menu | no Add to Group, Remove from Group |
 | Conditional formatting | ✅ | Format › Conditional Formatting… | |
 | Object script triggers | ✅ | Format › Set Script Triggers… (and the field context menu), Inspector › Data › Script Triggers | both edit the same triggers: per event a script, parameter and modes; one object selected |
@@ -169,8 +169,7 @@ Bugs the journey found, fixed with it:
 
 ## Top gaps
 
-1. **No text formatting from the menus** (Format › Size / Style / Text Color, formatting bar):
-   the Inspector only.
+1. ~~No text formatting from the menus~~: done in Browse mode (APP-11), with the formatting bar; Layout mode still uses the Inspector.
 2. **No Print Setup**: pages are US Letter, portrait.
 3. ~~No whole-record copy~~: done (Edit › Copy with no field active).
 4. ~~No Find Again / Replace & Find Again~~: done (APP-12).

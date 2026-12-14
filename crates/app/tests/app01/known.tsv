@@ -10,11 +10,9 @@ layout	Fichier > Enregistrer /Envoyer en > Lien snapshot...	grey	no snapshot lin
 preview	Fichier > Enregistrer /Envoyer en > Lien snapshot...	grey	no snapshot links
 browse	Fichier > Envoyer > Courrier...	grey	no mail or link sending
 *	Fichier > Envoyer > Lien...	grey	no mail or link sending
-browse	Affichage > Barre de texte	grey	no formatting bar yet
 layout	Affichage > Barre de texte	grey	no formatting bar yet
 browse	Affichage > Règle	grey	BaseCraft lacks it: no ruler in Browse or Find mode
 find	Affichage > Règle	grey	BaseCraft lacks it: no ruler in Browse or Find mode
-*	Format > Police	missing	BaseCraft lacks it: no font menu, no text formatting from the menu
 find	Format > Alignement > A gauche	unchecked	check marks of the active text in the annex; no text formatting from the menu
 layout	Format > Alignement > En haut	unchecked	check marks of the active text in the annex; no text formatting from the menu
 browse	Format > Interligne > Autre...	unchecked	check marks of the active text in the annex; no text formatting from the menu

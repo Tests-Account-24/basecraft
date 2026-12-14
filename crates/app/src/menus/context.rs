@@ -560,7 +560,7 @@ impl App {
 
     /// §2.4: a field object (`field`) or a text object, in Layout mode.
     fn object_items(&mut self, ctx: &egui::Context, field: bool) -> Vec<Node> {
-        let (mut e, mut fmt) = (self.edit_menu(ctx), self.format_menu());
+        let (mut e, mut fmt) = (self.edit_menu(ctx), self.format_menu(ctx));
         let mut v = vec![
             cmd!(e, Act::Cut),
             cmd!(e, Act::Copy),
