@@ -87,7 +87,8 @@ const TOOLS: [ToolButton; 14] = [
         x: 518.0,
         w: 27.0,
         label: "Shape tool",
-        tools: &[Tool::Rect, Tool::Oval],
+        // LAY-14 v1.1 §2.7: no separate rounded-rectangle tool.
+        tools: &[Tool::Rect, Tool::RoundRect, Tool::Oval],
         menu: true,
         ink: 0x595959,
     },
@@ -174,12 +175,18 @@ const TOOLS: [ToolButton; 14] = [
     },
 ];
 
+/// A tool menu item: French or English as the UI.
+fn menu_name(fr: &'static str, en: &'static str) -> &'static str {
+    if french() { fr } else { en }
+}
+
 fn tool_name(tool: Tool) -> &'static str {
     match tool {
         Tool::Select => "Selection tool",
         Tool::Text => "Text tool",
         Tool::Line => "Line tool",
         Tool::Rect => "Rectangle tool",
+        Tool::RoundRect => "Rounded rectangle tool",
         Tool::Oval => "Oval tool",
         Tool::Field => "Field tool",
         Tool::Button => "Button tool",
@@ -220,6 +227,9 @@ fn tool_icon(p: &egui::Painter, r: Rect, b: &ToolButton, shown: Option<Tool>, c:
         }
         ("Shape tool", Some(Tool::Oval)) => {
             p.circle_filled(m, 6.5, c);
+        }
+        ("Shape tool", Some(Tool::RoundRect)) => {
+            p.rect_filled(Rect::from_center_size(m, v(13.0, 13.0)), 3.5, c);
         }
         ("Shape tool", _) => {
             p.rect_filled(Rect::from_center_size(m, v(13.0, 13.0)), 0.0, c);
@@ -520,6 +530,9 @@ impl App {
             let on = b.tools.contains(&current);
             let shown = if on {
                 Some(current)
+            } else if b.label == "Shape tool" {
+                // The shape last chosen in its menu (LAY-14 v1.1 §2.7).
+                Some(ds.shape_tool)
             } else {
                 b.tools.first().copied()
             };
@@ -566,12 +579,39 @@ impl App {
                     },
                 );
                 egui::Popup::menu(&r).show(|ui| {
+                    // LAY-14 v1.1 §2.7 (G15): the shape tool's menu names
+                    // the shapes; the text tool's adds Merge Field and
+                    // Layout Calculation (LAY-09 §2.1.1, §2.1.4).
                     for &tool in b.tools {
+                        let name = match tool {
+                            Tool::Rect => menu_name("Rectangle", "Rectangle"),
+                            Tool::RoundRect => menu_name("Rectangle arrondi", "Rounded Rectangle"),
+                            Tool::Oval => menu_name("Ellipse", "Oval"),
+                            Tool::Text => menu_name("Texte", "Text"),
+                            t => tr(tool_name(t)),
+                        };
+                        if ui.selectable_label(shown == Some(tool), name).clicked() {
+                            if b.label == "Shape tool" {
+                                ds.shape_tool = tool;
+                            }
+                            ds.set_tool(tool);
+                        }
+                    }
+                    if b.label == "Text tool" {
                         if ui
-                            .selectable_label(current == tool, tr(tool_name(tool)))
+                            .selectable_label(false, menu_name("Rubrique de fusion", "Merge Field"))
                             .clicked()
                         {
-                            ds.set_tool(tool);
+                            ds.open_merge_field();
+                        }
+                        if ui
+                            .selectable_label(
+                                false,
+                                menu_name("Calcul du modèle", "Layout Calculation"),
+                            )
+                            .clicked()
+                        {
+                            ds.open_layout_calc();
                         }
                     }
                 });

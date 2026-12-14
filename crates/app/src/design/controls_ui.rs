@@ -1450,12 +1450,27 @@ pub(super) fn calc_dialog(
     doc: &Doc,
     c: &mut Option<CalcEdit>,
 ) -> Option<String> {
+    calc_dialog_titled(ctx, doc, c, t("Specify Calculation"), None)
+}
+
+/// [`calc_dialog`] under `title`, with `note` above the formula (LAY-09
+/// v1.11 §2.1.4's « Calcul »).
+pub(super) fn calc_dialog_titled(
+    ctx: &egui::Context,
+    doc: &Doc,
+    c: &mut Option<CalcEdit>,
+    title: &str,
+    note: Option<&str>,
+) -> Option<String> {
     let (text, to, search) = c.as_mut()?;
     let mut close = None;
     egui::Modal::new(egui::Id::NULL.with("controls_calc")).show(ctx, |ui| {
         ui.set_min_width(560.0);
         ui.set_max_width(640.0);
-        ui.heading(t("Specify Calculation"));
+        ui.heading(title);
+        if let Some(n) = note {
+            ui.label(n);
+        }
         crate::workspace::calc_editor(ui, &doc.db, to, search, text);
         ui.horizontal(|ui| {
             if ui.button("OK").clicked() {

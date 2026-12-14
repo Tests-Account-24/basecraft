@@ -62,6 +62,10 @@ pub(super) struct Extra {
     /// LAY-02 v1.19 §2.11: Specify Calculation open for *Défini par
     /// calcul* of these field objects.
     pub(super) entry_calc: Option<(Vec<u64>, super::controls_ui::CalcEdit)>,
+    /// LAY-09 v1.11 §2.1.4: *Insertion › Calcul du modèle…* open.
+    pub(super) layout_calc: Option<super::controls_ui::CalcEdit>,
+    /// LAY-09 v1.11 §2.1.3: *Autre symbole…* open, the row selected.
+    pub(super) symbol: Option<usize>,
     /// Scripts of the file (id, name), for the script trigger pickers.
     pub(super) scripts: Vec<(u32, String)>,
     /// Script trigger parameters being typed per (object, event).
@@ -545,6 +549,40 @@ fn names(doc: &Doc) -> script::text::Names<'_> {
 }
 
 /// Calculation text of a token stream (context 0: `TO::Field`).
+/// LAY-09 v1.11 §2.1.3: *Autre symbole…*'s list: the `Get` parameters,
+/// under their French names in the French UI, alphabetical (accents and
+/// case aside), with their symbol numbers (1000 + the CAL-42b code).
+/// 🔸 Only the first rows of FileMaker's list were read.
+pub(crate) fn other_symbols() -> Vec<(String, u32)> {
+    let fr = crate::i18n::french();
+    let mut v: Vec<(String, u32)> = fmformula::codes_table::GET_PARAMS
+        .iter()
+        .map(|&(c, en)| {
+            let name = crate::fr_names::GET
+                .iter()
+                .find(|g| g.0 == en && fr)
+                .map_or(en, |g| g.1);
+            (name.to_string(), 1000 + u32::from(c))
+        })
+        .collect();
+    let fold = |s: &str| -> String {
+        s.to_lowercase()
+            .chars()
+            .map(|c| match c {
+                'à' | 'â' | 'ä' => 'a',
+                'é' | 'è' | 'ê' | 'ë' => 'e',
+                'î' | 'ï' => 'i',
+                'ô' | 'ö' => 'o',
+                'ù' | 'û' | 'ü' => 'u',
+                'ç' => 'c',
+                c => c,
+            })
+            .collect()
+    };
+    v.sort_by_cached_key(|(n, _)| fold(n));
+    v
+}
+
 pub(crate) fn calc_text(doc: &Doc, tokens: &[u8]) -> String {
     fmp12::calc::decompile(tokens, 0, &names(doc)).unwrap_or_default()
 }
@@ -2415,6 +2453,129 @@ impl Designer {
         self.web_dialog(ctx, doc);
         self.chart_dialog(ctx, doc);
         self.entry_calc_dialog(ctx, doc);
+        self.layout_calc_dialog(ctx, doc);
+        self.symbol_dialog(ctx, doc);
+    }
+
+    /// LAY-09 v1.11 §2.1.4: *Insertion › Calcul du modèle…* (and the text
+    /// tool's menu, LAY-14 §2.7) opens « Calcul » on the layout's
+    /// occurrence. 🔸 The result-type menu is left out (its storage is
+    /// not known).
+    pub fn open_layout_calc(&mut self) {
+        self.end_text_edit();
+        let to = (self.layout.table_occurrence & 0xFFF) as u32;
+        self.extra.layout_calc = Some((String::new(), to, String::new()));
+    }
+
+    /// « Calcul »: *OK* puts `<<ƒ:formula>>` (the formula as the user's
+    /// language shows it) where the Insert menu puts text, 7.1 = `A8` for
+    /// a new object, the formula kept as the object's layout calculation.
+    /// A formula that does not compile keeps the dialog open.
+    fn layout_calc_dialog(&mut self, ctx: &egui::Context, doc: &Doc) {
+        let Some(c) = self.extra.layout_calc.take() else {
+            return;
+        };
+        let to = c.1;
+        let mut open = Some(c);
+        let (title, note) = if crate::i18n::french() {
+            (
+                "Calcul",
+                "Ce calcul sera évalué en fonction du contexte déterminé lors de l'exécution.",
+            )
+        } else {
+            (
+                "Calculation",
+                "This calculation will be evaluated in the context determined at runtime.",
+            )
+        };
+        let r = super::controls_ui::calc_dialog_titled(ctx, doc, &mut open, title, Some(note));
+        if let Some(text) = r
+            && !self.insert_layout_calc(doc, &text)
+        {
+            open = Some((text, to, String::new()));
+        }
+        if let Some(c) = open {
+            self.extra.layout_calc = Some(c);
+        }
+    }
+
+    /// « Calcul »'s *OK* with formula `text`: false when it is empty or
+    /// does not compile.
+    pub fn insert_layout_calc(&mut self, doc: &Doc, text: &str) -> bool {
+        if text.trim().is_empty() {
+            return false;
+        }
+        let Ok(tokens) = compile(doc, &crate::fr_names::english(text)) else {
+            return false;
+        };
+        // The formula as typed, in the UI's language.
+        let shown = format!(
+            "<<ƒ:{}>>",
+            crate::fr_names::display(&crate::fr_names::english(text))
+        );
+        let flags = fmstore::layouts::TEXT_PLACEHOLDERS | fmstore::layouts::TEXT_CALC;
+        self.insert_layout_text(doc, &shown, shown.clone(), flags, Some(tokens));
+        true
+    }
+
+    /// LAY-09 v1.11 §2.1.3: *Insertion › Autre symbole…*, the first row
+    /// selected.
+    pub fn open_other_symbol(&mut self) {
+        self.end_text_edit();
+        self.extra.symbol = Some(0);
+    }
+
+    /// « Sélectionner un symbole à insérer »: the `Get` names, *OK*
+    /// inserts the selected one as `{{1000 + code}}`.
+    fn symbol_dialog(&mut self, ctx: &egui::Context, doc: &Doc) {
+        let Some(mut pick) = self.extra.symbol else {
+            return;
+        };
+        let fr = crate::i18n::french();
+        let list = other_symbols();
+        let mut close = None;
+        let title = if fr {
+            "Sélectionner un symbole à insérer"
+        } else {
+            "Select a symbol to insert"
+        };
+        egui::Modal::new(egui::Id::NULL.with("other_symbol")).show(ctx, |ui| {
+            ui.set_width(320.0);
+            ui.heading(title);
+            ui.label(if fr {
+                "Les symboles disponibles suivants sont identiques au paramètre des fonctions Obtenir()."
+            } else {
+                "The following available symbols are the same as the parameter of the Get() functions."
+            });
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for (i, (name, _)) in list.iter().enumerate() {
+                    let r = ui.selectable_label(pick == i, name.as_str());
+                    if r.clicked() {
+                        pick = i;
+                    }
+                    if r.double_clicked() {
+                        close = Some(true);
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button("OK").clicked() {
+                    close = Some(true);
+                }
+                if ui.button(if fr { "Annuler" } else { "Cancel" }).clicked() {
+                    close = Some(false);
+                }
+            });
+        });
+        self.extra.symbol = match close {
+            None => Some(pick),
+            Some(ok) => {
+                if ok && let Some((_, n)) = list.get(pick) {
+                    self.insert_symbol(doc, *n);
+                }
+                None
+            }
+        };
     }
 
     /// LAY-02 v1.19 §2.11: Specify Calculation for *Défini par calcul*;

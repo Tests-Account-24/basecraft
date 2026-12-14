@@ -39,9 +39,7 @@ find	Edition > Rechercher et remplacer > Rechercher et remplacer...	grey	BaseCra
 find	Edition > Exporter le contenu de la rubrique...	grey	annex B has a field active; BaseCraft lacks Export Field Contents outside Browse mode
 find	Insertion > Date du jour	grey	annex B has a find field active; BaseCraft lacks insertion into find requests
 find	Insertion > Heure actuelle	grey	annex B has a find field active; BaseCraft lacks insertion into find requests
-layout	Insertion > Heure actuelle	grey	BaseCraft lacks it: no text insertion in Layout mode
 find	Insertion > Nom de l'utilisateur actuel	grey	annex B has a find field active; BaseCraft lacks insertion into find requests
-layout	Insertion > Nom de l'utilisateur actuel	grey	BaseCraft lacks it: no text insertion in Layout mode
 find	Insertion > Index...	grey	annex B has a find field active; BaseCraft lacks insertion into find requests
 find	Format > Taille > 12	unchecked	check marks of the active text in the annex; no text formatting from the menu
 find	Format > Style > Texte brut	unchecked	check marks of the active text in the annex; no text formatting from the menu
@@ -58,7 +56,6 @@ layout	Fichier > Exporter des enregistrements...	grey	BaseCraft lacks it: no exp
 preview	Fichier > Exporter des enregistrements...	grey	BaseCraft lacks it: no export from Layout or Preview mode
 layout	Fichier > Enregistrer /Envoyer en > Excel...	grey	BaseCraft lacks it: no Save Records As from Layout mode
 layout	Fichier > Enregistrer /Envoyer en > PDF...	grey	BaseCraft lacks it: no Save Records As from Layout mode
-layout	Edition > Orthographe > Vérifier le modèle...	grey	BaseCraft lacks it: no spelling check of layout text
 layout	Affichage > Afficher	missing	BaseCraft lacks it: no View › Show options (buttons, sample data, text and field boundaries…) in Layout mode
 layout	Affichage > Guides > Aligner sur les guides	grey	BaseCraft lacks it: no snapping setting or dynamic guides (LAY-14 🔸)
 layout	Affichage > Guides > Aligner sur les guides	unchecked	BaseCraft lacks it: no snapping setting or dynamic guides (LAY-14 🔸)
@@ -67,9 +64,6 @@ layout	Affichage > Guides dynamiques	unchecked	BaseCraft lacks it: no snapping s
 layout	Affichage > Objets > Onglet Rubriques	checked	BaseCraft opens Layout mode with the Objects pane shown on its Fields tab
 layout	Affichage > Inspecteurs > Nouvel Inspecteur	grey	BaseCraft lacks it: one inspector only, no accessibility inspector
 layout	Affichage > Inspecteurs > Inspecteur d'accessibilité	grey	BaseCraft lacks it: one inspector only, no accessibility inspector
-layout	Insertion > Symbole du nom	grey	no symbol insertion
-layout	Insertion > Autre symbole...	grey	no symbol insertion
-layout	Insertion > Calcul du modèle...	grey	no layout calculation
 layout	Modèles > Supprimer le modèle...	grey	the test file has one layout
 layout	Modèles > Activer le Modèle > Suivant	grey	the test file has one layout
 layout	Modèles > Activer le Modèle > Précédent	grey	the test file has one layout

@@ -26,9 +26,8 @@
 *	Edit > Find/Replace > Find Again	state: nothing searched yet in the session (APP-12 §2.1)
 *	Edit > Find/Replace > Replace & Find Again	state: nothing searched yet in the session (APP-12 §2.1)
 *	Edit > Find/Replace > Find Selected	state: no text selected (APP-12 §2.4)
-*	Edit > Spelling > Check Selection...	BaseCraft lacks it: no spelling check of layout text
-*	Edit > Spelling > Check Layout...	BaseCraft lacks it: no spelling check of layout text
-*	Edit > Spelling > Correct Word...	BaseCraft lacks it: no spelling check of layout text
+*	Edit > Spelling > Check Selection...	state: greyed in Layout mode in every state FileMaker was tried in (LOC-03 v1.2 §2.1.1)
+*	Edit > Spelling > Correct Word...	state: greyed in Layout mode in every state FileMaker was tried in (LOC-03 v1.2 §2.1.1)
 *	View > Page Margins	state: greyed in every state FileMaker was tried in (LAY-14 §2.6)
 *	View > Guides > Snap to Guides	BaseCraft lacks it: no snapping setting (LAY-14 🔸)
 *	View > Dynamic Guides	BaseCraft lacks it: no dynamic guides (LAY-14 🔸)
@@ -36,17 +35,7 @@
 *	View > Inspectors > New Inspector	BaseCraft lacks it: one inspector only, no accessibility inspector
 *	View > Inspectors > Accessibility Inspector	BaseCraft lacks it: one inspector only, no accessibility inspector
 *	View > Actual Size	state: the zoom is already 100 %
-*	Insert > Current Date	BaseCraft lacks it: no text insertion in Layout mode
-*	Insert > Current Time	BaseCraft lacks it: no text insertion in Layout mode
-*	Insert > Current User Name	BaseCraft lacks it: no text insertion in Layout mode
-*	Insert > Date Symbol	BaseCraft lacks it: no symbol insertion
-*	Insert > Time Symbol	BaseCraft lacks it: no symbol insertion
-*	Insert > User Name Symbol	BaseCraft lacks it: no symbol insertion
-*	Insert > Page Number Symbol	BaseCraft lacks it: no symbol insertion
-*	Insert > Record Number Symbol	BaseCraft lacks it: no symbol insertion
-*	Insert > Other Symbol...	BaseCraft lacks it: no symbol insertion
 *	Insert > Merge Variable	BaseCraft lacks it: no merge variable insertion
-*	Insert > Layout Calculation...	BaseCraft lacks it: no layout calculations
 *	Format > Size > 6	BaseCraft lacks it: no text formatting from the menu (Inspector only)
 *	Format > Size > 8	BaseCraft lacks it: no text formatting from the menu (Inspector only)
 *	Format > Size > 9	BaseCraft lacks it: no text formatting from the menu (Inspector only)
