@@ -352,6 +352,7 @@ pub fn replace_field_contents(
     if f.kind != FieldKind::Normal {
         return Err(format!("{:?} is not a field you can replace", f.name));
     }
+    let global = f.def.global();
     for (i, &r) in records.iter().enumerate() {
         let v = match with {
             ReplaceWith::Value(s) => s.clone(),
@@ -373,6 +374,11 @@ pub fn replace_field_contents(
         {
             rec.values.insert(field, v);
             db.recalc(table, r, &[field]);
+        }
+        // CAL-33 v1.2 §2.4: each record replaced counts one modification,
+        // even when its value is unchanged; a global field counts none.
+        if !global {
+            db.commit_record(table, r);
         }
     }
     if let ReplaceWith::Serial {
@@ -487,6 +493,43 @@ mod tests {
         assert_eq!(serial_add("INV009", 1), "INV010");
         assert_eq!(serial_add("A-07-x", 3), "A-10-x");
         assert_eq!(serial_add("abc", 2), "abc2");
+    }
+
+    #[test]
+    fn replace_counts_one_modification_per_record() {
+        // CAL-33 v1.2 §2.4: one per record replaced, even with the value
+        // it had; a global field counts none.
+        let mut db = sample();
+        let city = db.value(T, 0, CITY).to_text();
+        let with = ReplaceWith::Value(city);
+        assert_eq!(
+            replace_field_contents(&mut db, T, &[0], CITY, &with, false),
+            Ok(1)
+        );
+        assert_eq!(db.tables[0].records[0].modifications, 1);
+        let with = ReplaceWith::Value("rp".into());
+        replace_field_contents(&mut db, T, &[0, 1], CITY, &with, true).ok();
+        assert_eq!(db.tables[0].records[0].modifications, 2);
+        assert_eq!(db.tables[0].records[1].modifications, 1);
+        let g = db.tables[0]
+            .fields
+            .iter()
+            .position(|f| f.id == CITY)
+            .unwrap();
+        let mut o = db.tables[0].fields[g]
+            .def
+            .store_options()
+            .with_global(true)
+            .bytes()
+            .to_vec();
+        o.splice(
+            0..0,
+            db.tables[0].fields[g].def.options[..2].iter().copied(),
+        );
+        db.tables[0].fields[g].def.options = o;
+        assert!(db.tables[0].fields[g].def.global());
+        replace_field_contents(&mut db, T, &[0], CITY, &with, false).ok();
+        assert_eq!(db.tables[0].records[0].modifications, 2);
     }
 
     #[test]

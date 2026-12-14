@@ -370,6 +370,17 @@ impl Database {
         self.run(&plan, table, record, &order, Why::Change);
     }
 
+    /// The stored calculations of `table` depending on any of `fields`
+    /// (field ids): `Get ( ModifiedFields )` lists them with the fields
+    /// (CAL-33 v1.2 §2.3).
+    pub fn stored_dependents(&self, table: u32, fields: &[u32]) -> Vec<u32> {
+        let plan = self.plan(table);
+        plan.order(fields.iter().copied())
+            .into_iter()
+            .map(|i| plan.ids[i])
+            .collect()
+    }
+
     /// A new record: every stored calculation evaluated once (§2.1); from
     /// now on the record keeps their results.
     pub(crate) fn settle(&mut self, table: u32, record: usize) {
