@@ -168,6 +168,9 @@ struct Active {
 
 use script::View;
 
+/// A find request as the app keeps it: criteria by field, omit.
+type FindRequest = (BTreeMap<u32, String>, bool);
+
 /// A file picked asynchronously (browser), waiting to be opened.
 type Incoming = Rc<RefCell<Option<(String, Vec<u8>)>>>;
 
@@ -202,7 +205,7 @@ struct App {
     req: usize,
     /// APP-13 §2.3: the request being edited as it was when it became the
     /// current request (Revert Request), with its index.
-    req_was: Option<(usize, (BTreeMap<u32, String>, bool))>,
+    req_was: Option<(usize, FindRequest)>,
     /// Changes not written to disk yet (see [`App::flush`]).
     dirty: bool,
     /// File › Close of a file that cannot be written with changes: the

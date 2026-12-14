@@ -130,7 +130,7 @@ pub struct Extras {
     omit: bool,
     requests: Vec<(BTreeMap<u32, String>, bool)>,
     req: usize,
-    req_was: Option<(usize, (BTreeMap<u32, String>, bool))>,
+    req_was: Option<(usize, crate::FindRequest)>,
     tabs: BTreeMap<u64, u64>,
     page: usize,
     last_sort: Vec<(u32, engine::Order)>,

@@ -19,6 +19,9 @@ fn storage() -> fmstore::update::Layout {
     fmstore::update::Layout::default()
 }
 
+/// A source file for *Importer...*: name, bytes, its themes and boxes.
+type Import = (String, Vec<u8>, Vec<(th::Theme, bool)>);
+
 /// The dialog while open.
 #[derive(Default)]
 pub struct Dialog {
@@ -28,7 +31,7 @@ pub struct Dialog {
     /// *Renommer...*: the theme and the name being typed.
     rename: Option<(u32, String)>,
     /// *Importer...*: the source file's name, bytes, its themes and boxes.
-    import: Option<(String, Vec<u8>, Vec<(th::Theme, bool)>)>,
+    import: Option<Import>,
     /// *Supprimer* refused: the alert's text.
     alert: Option<String>,
     error: Option<String>,
@@ -223,7 +226,10 @@ impl App {
                 }
             }
             (Some(Act::Delete), Some(r)) => {
-                let bare = r.name.trim_start_matches('[').trim_end_matches(']');
+                let bare = match r.personal {
+                    true => r.name.as_str(),
+                    false => &r.name[1..r.name.len() - 1],
+                };
                 let user = self.layout_themes().into_iter().find(|u| u.1 == r.id);
                 match user {
                     Some((layout, _)) => dl.alert = Some(in_use_message(bare, &layout)),
