@@ -9,16 +9,8 @@
 *	File > Sharing > Enable ODBC/JDBC...	BaseCraft lacks it: no sharing or hosting
 *	File > Sharing > Configure for the Web...	BaseCraft lacks it: no sharing or hosting
 *	File > Print...	BaseCraft lacks it: no printing from Layout mode
-*	File > Import Records > File...	BaseCraft lacks it: no import from Layout mode
-*	File > Import Records > Folder...	BaseCraft lacks it: no import from Layout mode
-*	File > Import Records > XML Data Source...	BaseCraft lacks it: no import from Layout mode
-*	File > Import Records > ODBC Data Source...	BaseCraft lacks it: no import from Layout mode
-*	File > Export Records...	BaseCraft lacks it: no export from Layout mode
-*	File > Save/Send Records As > Excel...	BaseCraft lacks it: no Save Records As from Layout mode
-*	File > Save/Send Records As > PDF...	BaseCraft lacks it: no Save Records As from Layout mode
-*	File > Save/Send Records As > Snapshot Link...	BaseCraft lacks it: no snapshot links
-*	File > Send > Mail...	BaseCraft lacks it: no mail or link sending
-*	File > Send > Link...	BaseCraft lacks it: no mail or link sending
+*	File > Send > Mail...	state: Browse mode only (APP-15 §2.5; Layout mode not observed)
+*	File > Send > Link...	BaseCraft lacks it: Send Link was not observed (APP-15 🔸)
 *	Edit > Can't Undo	state: nothing to undo yet
 *	Edit > Can't Redo	state: nothing to redo yet
 *	Edit > Paste Object Style	state: no object style copied yet (LAY-14 §2.4)
@@ -69,9 +61,9 @@
 *	Format > Line Spacing > Single	BaseCraft lacks it: no text formatting from the menu (Inspector only)
 *	Format > Line Spacing > Double	BaseCraft lacks it: no text formatting from the menu (Inspector only)
 *	Format > Line Spacing > Other...	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Orientation > Horizontal	BaseCraft lacks it: no vertical text
-*	Format > Orientation > Vertical (Asian text only)	BaseCraft lacks it: no vertical text
-*	Format > Text Color > Other Color...	BaseCraft lacks it: no colour picker from the menu
+*	Format > Orientation > Horizontal	state: no text object selected (APP-15 §2.7)
+*	Format > Orientation > Vertical (Asian text only)	BaseCraft lacks it: what vertical text does is not specified (APP-15 🔸)
+*	Format > Text Color > Other Color...	BaseCraft lacks it: text colour from the menu in Browse mode only (APP-15 §2.7 observed it there)
 *	Format > Portal Setup...	state: the selection is not a portal
 *	Format > Tab Control Setup...	state: the selection is not a tab control
 *	Format > Slide Control Setup	state: the selection is not a slide control
@@ -102,16 +94,11 @@ portal	Arrange > Rotate	state: FileMaker greys Rotation for a portal, tab contro
 *	Arrange > Resize To > Largest Height	state: one object selected (needs two)
 *	Arrange > Resize To > Largest Width and Height	state: one object selected (needs two)
 *	Tools > Custom Menus > [Standard Menus]	BaseCraft lacks it: no custom menus
-*	Tools > Database Design Report...	BaseCraft lacks it: no Database Design Report
 *	Tools > Add-ons...	BaseCraft lacks it: no Add-ons dialog in Layout mode
 *	Window > Show Window	state: no window is hidden
-*	Help > BaseCraft Help	BaseCraft lacks it: no help pages, update check or about box
-*	Help > Keyboard Shortcuts	BaseCraft lacks it: no help pages, update check or about box
-*	Help > Learning Resources	BaseCraft lacks it: no help pages, update check or about box
-*	Help > Product Documentation	BaseCraft lacks it: no help pages, update check or about box
-*	Help > Send Feedback	BaseCraft lacks it: no help pages, update check or about box
-*	Help > Check for Updates...	BaseCraft lacks it: no help pages, update check or about box
-*	Help > About BaseCraft...	BaseCraft lacks it: no help pages, update check or about box
+*	Help > Keyboard Shortcuts	BaseCraft lacks it: BaseCraft has no page for it (APP-15 §2.2)
+*	Help > Learning Resources	BaseCraft lacks it: BaseCraft has no page for it (APP-15 §2.2)
+*	Help > Check for Updates...	BaseCraft lacks it: no update check (APP-15 §2.2)
 *	Format > Alignment > Align Left	BaseCraft lacks it: no text formatting from the menu
 *	Format > Alignment > Center	BaseCraft lacks it: no text formatting from the menu
 *	Format > Alignment > Align Right	BaseCraft lacks it: no text formatting from the menu

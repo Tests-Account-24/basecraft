@@ -317,6 +317,18 @@ enum Act {
     Fmt(crate::textstyle::Fmt),
     /// APP-11 §2.2: View › Formatting Bar.
     FormattingBar,
+    /// APP-15 §2.6: View › Ruler (Browse and Find mode).
+    Ruler,
+    /// APP-15 §2.7: Format › Text Color › Other Color…
+    OtherColor,
+    /// APP-15 §2.2: a Help item's web page; Help › About.
+    Help(&'static str),
+    About,
+    /// APP-15 §2.3, §2.4: Snapshot Link…, Send › Mail…
+    Snapshot,
+    Mail,
+    /// APP-15 §2.1: Tools › Database Design Report…
+    Ddr,
 }
 
 /// A menu's title in the bar: the app's own for the standard menus it
@@ -746,7 +758,9 @@ impl App {
         let doc = self.doc.is_some();
         let desktop = cfg!(not(target_arch = "wasm32"));
         let browse = doc && self.mode() == Mode::Browse;
-        let out = doc && matches!(self.mode(), Mode::Browse | Mode::Preview);
+        // APP-15 §2.5: import, export and Save/Send Records As in every
+        // mode but Find.
+        let out = doc && self.mode() != Mode::Find;
         let full = self.doc.as_ref().is_some_and(|d| d.db.full_access());
         let path = self.doc.as_ref().is_some_and(|d| d.path.is_some());
         let mut hosts = vec![
@@ -906,7 +920,7 @@ impl App {
                 "Imprimer…",
                 "Print…",
                 "Ctrl+P",
-                out && can_print,
+                doc && matches!(self.mode(), Mode::Browse | Mode::Preview) && can_print,
                 Act::Print,
             ),
             Sep,
@@ -914,27 +928,21 @@ impl App {
                 "Importer des enregistrements",
                 "Import Records",
                 vec![
-                    it("Fichier…", "File…", "", browse, Act::ImportFile),
-                    it(
-                        "Dossier…",
-                        "Folder…",
-                        "",
-                        browse && desktop,
-                        Act::ImportFolder,
-                    ),
+                    it("Fichier…", "File…", "", out, Act::ImportFile),
+                    it("Dossier…", "Folder…", "", out && desktop, Act::ImportFolder),
                     Sep,
                     it(
                         "Source de données XML…",
                         "XML Data Source…",
                         "",
-                        browse && desktop,
+                        out && desktop,
                         Act::ImportXml,
                     ),
                     it(
                         "Source de données ODBC…",
                         "ODBC Data Source…",
                         "",
-                        browse && engine::odbc::AVAILABLE,
+                        out && engine::odbc::AVAILABLE,
                         Act::ImportOdbc,
                     ),
                 ],
@@ -943,7 +951,7 @@ impl App {
                 "Exporter des enregistrements…",
                 "Export Records…",
                 "",
-                browse,
+                out,
                 Act::Export,
             ),
             sub(
@@ -952,13 +960,23 @@ impl App {
                 vec![
                     it("Excel…", "Excel…", "", out, Act::SaveAs { excel: true }),
                     it("PDF…", "PDF…", "", out, Act::SaveAs { excel: false }),
-                    grey("Lien snapshot…", "Snapshot Link…", ""),
+                    it(
+                        "Lien snapshot…",
+                        "Snapshot Link…",
+                        "",
+                        out && desktop,
+                        Act::Snapshot,
+                    ),
                 ],
             ),
             sub(
                 "Envoyer",
                 "Send",
-                vec![grey("Courrier…", "Mail…", ""), grey("Lien…", "Link…", "")],
+                // APP-15 §2.4: Link… was not observed (🔸).
+                vec![
+                    it("Courrier…", "Mail…", "", browse && desktop, Act::Mail),
+                    grey("Lien…", "Link…", ""),
+                ],
             ),
             it(
                 "Enregistrer une copie…",
@@ -1131,7 +1149,11 @@ impl App {
                 Act::SelectAll,
             ),
             Sep,
-            find_replace(browse, field && self.field_text(false).is_some()),
+            // APP-15 §2.5: the dialog in Find mode too.
+            find_replace(
+                browse || self.mode() == Mode::Find,
+                field && self.field_text(false).is_some(),
+            ),
             sub(
                 "Orthographe",
                 "Spelling",
@@ -1175,7 +1197,8 @@ impl App {
                 "Exporter le contenu de la rubrique…",
                 "Export Field Contents…",
                 "",
-                browse && container::active(ctx).is_some(),
+                // APP-15 §2.5: in Find mode while a request field is active.
+                (browse && container::active(ctx).is_some()) || self.request_field().is_some(),
                 Act::ExportField,
             ),
             Sep,
@@ -1439,7 +1462,9 @@ impl App {
         }
         v.push(Sep);
         v.extend(toolbar);
-        v.extend([Sep, grey("Règle", "Ruler", ""), Sep]);
+        // APP-15 §2.6: Browse and Find mode; one setting for every window.
+        let ruler = it("Règle", "Ruler", "", doc && !preview, Act::Ruler);
+        v.extend([Sep, checked(ruler, self.app15.ruler && !preview), Sep]);
         v.extend(zoom);
         if self.phone {
             v.push(checked(
@@ -1756,14 +1781,19 @@ impl App {
                 )
             })
             .collect();
-        colors.push(grey("Autre couleur…", "Other Color…", ""));
+        // APP-15 §2.7: checked when the colour is none of the swatches.
+        let other = cur.as_ref().is_some_and(|c| !SWATCHES.contains(&c.rgb));
+        colors.push(checked(
+            it("Autre couleur…", "Other Color…", "", on, Act::OtherColor),
+            other,
+        ));
         let color = sub("Couleur de texte", "Text Color", colors);
         let Some(ds) = self.designer.as_ref() else {
             v.push(color);
             return v;
         };
         v.extend([
-            sub("Orientation", "Orientation", orientation_items()),
+            sub("Orientation", "Orientation", orientation_items(Some(ds))),
             color,
             Sep,
             it(
@@ -2676,10 +2706,13 @@ impl App {
                 doc,
                 Act::SaveXml,
             ),
-            grey(
+            // APP-15 §2.1: full-access files only.
+            it(
                 "Rapport sur la structure des bases de données…",
                 "Database Design Report…",
                 "",
+                full && desktop,
+                Act::Ddr,
             ),
             // Encryption at rest: an encrypted copy, or a decrypted one.
             it(
@@ -2988,6 +3021,7 @@ impl App {
             Act::FindAgain => self.find_again(ctx, false),
             Act::ReplaceFindAgain => self.find_again(ctx, true),
             Act::FindSelected => self.find_selected(),
+            Act::ExportField if self.request_field().is_some() => self.export_request_field(),
             Act::ExportField | Act::InsertContainer => {
                 let what = if matches!(a, Act::ExportField) {
                     container::Action::Export
@@ -3021,6 +3055,13 @@ impl App {
             Act::SetView(v) => self.set_view(v),
             Act::Toolbar => self.win.toolbar = !self.win.toolbar,
             Act::FormattingBar => self.menu_state.formatting_bar ^= true,
+            Act::Ruler => self.app15.ruler ^= true,
+            Act::OtherColor => self.open_other_color(ctx),
+            Act::Help(url) => crate::script_ui::open_url(url),
+            Act::About => self.app15.about = true,
+            Act::Snapshot => self.save_snapshot(),
+            Act::Mail => self.open_mail(),
+            Act::Ddr => self.open_ddr(),
             Act::Fmt(f) => {
                 if let Some(field) = self.format_field() {
                     self.format_text(ctx, field, &f);
@@ -3339,10 +3380,23 @@ fn style_items() -> Vec<Node> {
     ]
 }
 
-/// Format › Orientation (Layout mode).
-fn orientation_items() -> Vec<Node> {
+/// Format › Orientation (Layout mode), APP-15 §2.7: enabled with a text
+/// object selected, *Horizontalement* checked. *Transversalement* stays
+/// greyed: what it does and how it is stored are 🔸.
+pub(crate) fn orientation_items(ds: Option<&crate::design::Designer>) -> Vec<Node> {
+    use fmp12::layouts::kind;
+    let text = ds.is_some_and(|ds| {
+        let sel = ds.selection();
+        ds.layout
+            .objects
+            .iter()
+            .any(|o| o.kind == kind::TEXT && sel.contains(&o.id))
+    });
     vec![
-        grey("Horizontalement", "Horizontal", ""),
+        checked(
+            it("Horizontalement", "Horizontal", "", text, Act::None),
+            text,
+        ),
         grey(
             "Transversalement (texte asiatique uniquement)",
             "Vertical (Asian text only)",
@@ -3351,21 +3405,47 @@ fn orientation_items() -> Vec<Node> {
     ]
 }
 
-/// Help: BaseCraft has no help pages yet; all greyed. FileMaker's
-/// Claris items (registration, community, consultants, support, licence)
-/// are left out and the rest named for BaseCraft.
+/// Help (APP-15 §2.2), the same in every mode. FileMaker's Claris items
+/// (registration, community, consultants, support, licence) are left
+/// out and the rest named for BaseCraft; the web items open BaseCraft's
+/// own repository pages, those it has no page for stay greyed.
 fn help_menu() -> Vec<Node> {
+    use crate::app15::{DOCS, ISSUES, REPO};
     vec![
-        grey("Aide BaseCraft", "BaseCraft Help", "F1"),
+        it(
+            "Aide BaseCraft",
+            "BaseCraft Help",
+            "F1",
+            true,
+            Act::Help(REPO),
+        ),
         grey("Raccourcis clavier", "Keyboard Shortcuts", ""),
         Sep,
         grey("Ressources d'apprentissage", "Learning Resources", ""),
-        grey("Documentation produit", "Product Documentation", ""),
+        it(
+            "Documentation produit",
+            "Product Documentation",
+            "",
+            true,
+            Act::Help(DOCS),
+        ),
         Sep,
-        grey("Envoyer des commentaires", "Send Feedback", ""),
+        it(
+            "Envoyer des commentaires",
+            "Send Feedback",
+            "",
+            true,
+            Act::Help(ISSUES),
+        ),
         grey("Rechercher les mises à jour…", "Check for Updates…", ""),
         Sep,
-        grey("À propos de BaseCraft…", "About BaseCraft…", ""),
+        it(
+            "À propos de BaseCraft…",
+            "About BaseCraft…",
+            "",
+            true,
+            Act::About,
+        ),
     ]
 }
 
@@ -3757,6 +3837,186 @@ mod tests {
         );
     }
 
+    /// A row of the bar, by path: (greyed, checked).
+    fn row(app: &mut App, ctx: &egui::Context, path: &str) -> Option<(bool, bool)> {
+        rows(&app.menu_bar_model(ctx))
+            .into_iter()
+            .find(|r| r.path == path)
+            .map(|r| (r.grey, r.checked))
+    }
+
+    /// APP-15 §2.2 (D04, D05): Help is the same in every mode, named for
+    /// BaseCraft; About opens the box.
+    #[test]
+    fn app15_help_menu() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        prefs::get();
+        i18n::set_french(Some(false));
+        let help = |app: &mut App| -> Vec<(String, bool)> {
+            rows(&app.menu_bar_model(&ctx))
+                .into_iter()
+                .filter(|r| r.path.starts_with("Help > "))
+                .map(|r| (r.path, r.grey))
+                .collect()
+        };
+        let mut app = a1();
+        let browse = help(&mut app);
+        app.enter_find();
+        assert_eq!(help(&mut app), browse);
+        let mut app = a1();
+        app.enter_layout();
+        assert_eq!(help(&mut app), browse);
+        let mut app = a1();
+        app.toggle_preview();
+        assert_eq!(help(&mut app), browse);
+        i18n::set_french(None);
+        assert!(
+            browse
+                .iter()
+                .all(|(p, _)| !p.contains("Claris") && !p.contains("FileMaker"))
+        );
+        for on in [
+            "Help > BaseCraft Help",
+            "Help > Product Documentation",
+            "Help > Send Feedback",
+            "Help > About BaseCraft...",
+        ] {
+            assert!(browse.iter().any(|(p, g)| p == on && !g), "{on}");
+        }
+        for url in [crate::app15::REPO, crate::app15::DOCS, crate::app15::ISSUES] {
+            assert!(url.starts_with("https://github.com/ripleyXLR8/basecraft"));
+        }
+        app.run_menu(&ctx, Act::About);
+        assert!(app.app15.about);
+    }
+
+    /// APP-15 §2.6 (R01–R03): View › Ruler in Browse and Find mode, kept
+    /// across modes and in a new window; Layout mode has Rulers instead;
+    /// greyed in Preview mode.
+    #[test]
+    fn app15_ruler() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        prefs::get();
+        i18n::set_french(Some(false));
+        let mut app = a1();
+        let before = app.doc.as_ref().unwrap().file.bytes().to_vec();
+        let r = "View > Ruler";
+        assert_eq!(row(&mut app, &ctx, r), Some((false, false)));
+        app.run_menu(&ctx, Act::Ruler);
+        assert_eq!(row(&mut app, &ctx, r), Some((false, true)), "R01");
+        app.enter_find();
+        assert_eq!(row(&mut app, &ctx, r), Some((false, true)), "R02 Find");
+        app.enter_layout();
+        assert_eq!(row(&mut app, &ctx, r), None, "R02 Layout");
+        assert!(row(&mut app, &ctx, "View > Rulers").is_some());
+        app.browse_mode();
+        assert_eq!(row(&mut app, &ctx, r), Some((false, true)), "R02 back");
+        app.new_window();
+        assert_eq!(app.window_names().len(), 2);
+        assert_eq!(row(&mut app, &ctx, r), Some((false, true)), "R03");
+        app.toggle_preview();
+        assert_eq!(row(&mut app, &ctx, r), Some((true, false)));
+        i18n::set_french(None);
+        // The window chrome only: the file is not changed.
+        assert_eq!(app.doc.as_ref().unwrap().file.bytes(), &before[..]);
+    }
+
+    /// APP-15 §2.7 (C01): Format › Orientation, Layout mode, enabled and
+    /// *Horizontalement* checked with a text object selected.
+    #[test]
+    fn app15_orientation() {
+        use fmp12::layouts::{Bounds, LayoutObject, kind};
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let mut app = crate::ui_tests::shop_app();
+        app.enter_layout();
+        prefs::get();
+        i18n::set_french(Some(false));
+        let h = "Format > Orientation > Horizontal";
+        let v = "Format > Orientation > Vertical (Asian text only)";
+        assert_eq!(row(&mut app, &ctx, h), Some((true, false)));
+        let ds = app.designer.as_mut().unwrap();
+        ds.layout.objects.push(LayoutObject {
+            id: 300,
+            kind: kind::TEXT,
+            text: Some("kU0".into()),
+            bounds: Bounds {
+                top: 10.0,
+                left: 10.0,
+                bottom: 30.0,
+                right: 80.0,
+            },
+            ..Default::default()
+        });
+        ds.select([300]);
+        assert_eq!(row(&mut app, &ctx, h), Some((false, true)));
+        assert_eq!(row(&mut app, &ctx, v), Some((true, false)));
+        i18n::set_french(None);
+    }
+
+    /// APP-15 §2.7 (C02, C03): Other Color… is enabled with text selected
+    /// in a field, checked when the colour is none of the swatches; the
+    /// dialog opens on the selection's colour, and OK colours the text as
+    /// a swatch does.
+    #[test]
+    fn app15_other_color() {
+        use crate::textstyle::Fmt;
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let mut app = crate::ui_tests::shop_app();
+        prefs::get();
+        i18n::set_french(Some(false));
+        let t = app.table().unwrap();
+        let d = app.doc.as_mut().unwrap();
+        let name =
+            d.db.table(t)
+                .unwrap()
+                .fields
+                .iter()
+                .find(|f| {
+                    f.data_type == fmp12::schema::DataType::Text
+                        && f.kind == fmp12::schema::FieldKind::Normal
+                        && !f.def.global()
+                })
+                .unwrap()
+                .id;
+        let rec = d.db.new_record(t).unwrap();
+        d.db.set_values(t, rec, &[(name, "abcd".into())]);
+        let o = "Format > Text Color > Other Color...";
+        assert_eq!(row(&mut app, &ctx, o), Some((true, false)));
+        let f = crate::toolbar::Focus {
+            id: egui::Id::NULL.with("app15_test_field"),
+            record: Some((t, rec, name)),
+            find: None,
+        };
+        let mut st = egui::TextEdit::load_state(&ctx, f.id).unwrap_or_default();
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(4),
+        )));
+        st.store(&ctx, f.id);
+        app.menu_state.field = Some(f);
+        app.format_text(&ctx, f, &Fmt::Color([40, 40, 40]));
+        app.menu_state.field = Some(f);
+        assert_eq!(row(&mut app, &ctx, o), Some((false, true)), "C02");
+        app.run_menu(&ctx, Act::OtherColor);
+        let dlg = app.app15.color.take().unwrap();
+        assert_eq!(dlg.rgb, [40, 40, 40], "C03");
+        app.format_text(&ctx, dlg.field, &Fmt::Color([1, 2, 3]));
+        let st = app
+            .doc
+            .as_ref()
+            .unwrap()
+            .db
+            .styled_rep(t, rec, name, 1)
+            .unwrap();
+        let base = fmstore::styled::CharStyle::plain(12, [0; 4]);
+        assert!(st.per_char(base).iter().all(|c| c.rgba()[..3] == [1, 2, 3]));
+        i18n::set_french(None);
+    }
+
     #[test]
     fn menu_bars_match_annexes() {
         let ctx = egui::Context::default();
@@ -3796,7 +4056,7 @@ mod tests {
             let bar = app.menu_bar_model(&ctx);
             for d in diff(&annex(text), &rows(&bar)) {
                 // Greyed where the machine has no ODBC driver (CI on Linux).
-                if !cfg!(windows) && mode == "browse" && d.contains("Source de données ODBC") {
+                if !cfg!(windows) && mode != "find" && d.contains("Source de données ODBC") {
                     continue;
                 }
                 found.push(format!("{mode}\t{d}"));
@@ -3865,7 +4125,9 @@ mod tests {
         for (what, id) in [("field", 100), ("portal", 200), ("button", 201)] {
             app.designer.as_mut().unwrap().select([id]);
             for r in rows(&app.menu_bar_model(&ctx)) {
-                if r.grey && !r.path.contains("----") {
+                // Greyed where the machine has no ODBC driver (CI on Linux).
+                let odbc = !cfg!(windows) && r.path.contains("ODBC Data Source");
+                if r.grey && !r.path.contains("----") && !odbc {
                     match greyed.iter_mut().find(|g| g.0 == r.path) {
                         Some(g) => g.1.push(what),
                         None => greyed.push((r.path, vec![what])),

@@ -20,6 +20,7 @@ use fmstore::copies::CopyKind;
 mod addons_ui;
 #[cfg(test)]
 mod app13_tests;
+mod app15;
 mod browse;
 mod chart;
 mod chrome;
@@ -30,6 +31,7 @@ mod controls;
 mod coverage_tests;
 mod custom_functions;
 mod custom_menus_ui;
+mod ddr;
 mod debugger;
 mod design;
 #[cfg(test)]
@@ -283,6 +285,8 @@ struct App {
     bar: toolbar::State,
     /// Dialogs opened from the menu bar (`menus.rs`).
     menu_state: menus::State,
+    /// APP-15: ruler, About box, colour, mail and report dialogs.
+    app15: app15::State,
     /// Edit › Spelling, File Options (`spelling_ui.rs`).
     spell: spelling_ui::State,
     /// File › Manage › Database… (`manage_db.rs`).
@@ -576,7 +580,7 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     fn open_dialog(&mut self, _ctx: &egui::Context) {
         if let Some(p) = rfd::FileDialog::new()
-            .add_filter("FileMaker", &["fmp12"])
+            .add_filter("FileMaker", &["fmp12", "fmpsl"])
             .pick_file()
         {
             self.open_path(&p);
@@ -689,6 +693,12 @@ impl App {
     /// File › Open, File › Open Recent, the command line and dropped files.
     #[cfg(not(target_arch = "wasm32"))]
     fn open_path(&mut self, p: &std::path::Path) {
+        // APP-15 §2.3.3: a Snapshot Link opens its file.
+        if p.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("fmpsl"))
+        {
+            return self.open_snapshot(p);
+        }
         // Converted files get no path: saving must not overwrite the source.
         if launch::convertible(&p.to_string_lossy()) {
             match std::fs::read(p) {
@@ -5153,6 +5163,17 @@ impl App {
                 )
                 .exact_size(26.0)
                 .show(ui, |ui| self.formatting_bar(ui));
+        }
+        // APP-15 §2.6: View › Ruler, under the layout bar.
+        if self.doc.is_some()
+            && !card
+            && self.app15.ruler
+            && matches!(self.mode(), Mode::Browse | Mode::Find)
+        {
+            egui::Panel::top("app15_ruler")
+                .frame(egui::Frame::NONE)
+                .exact_size(16.0)
+                .show(ui, app15::ruler);
         }
         if let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_ref()) {
             // View › Inspectors › Inspector.

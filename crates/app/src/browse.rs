@@ -870,6 +870,7 @@ impl App {
         self.revert_ui(ctx);
         self.revert_request_ui(ctx);
         self.save_ui(ctx);
+        self.app15_ui(ctx);
         self.debugger_window(ctx);
         self.script_ui_frame(ctx);
     }

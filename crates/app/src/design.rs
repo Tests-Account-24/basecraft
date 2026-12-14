@@ -1006,7 +1006,6 @@ impl Designer {
         self.sel_part = None;
     }
 
-    #[cfg(test)]
     pub fn selection(&self) -> Vec<u64> {
         self.sel.iter().copied().collect()
     }

@@ -113,7 +113,7 @@ Bugs the journey found, fixed with it:
 | Related records in a portal (creation row, delete a row) | ✅ | portal rows; Records › Delete (Ctrl+E) | |
 | Pick from a value list (pop-up, drop-down, checkboxes…) | ✅ | the field's control | |
 | Form, list and table views | ✅ | View › View as …; status toolbar | |
-| Replace Field Contents, Find/Replace | ✅ | Records › Replace Field Contents…; Edit › Find/Replace (Browse, Layout) | texts and options kept for the session; Layout mode finds text objects, replaces nothing; not in Find mode |
+| Replace Field Contents, Find/Replace | ✅ | Records › Replace Field Contents…; Edit › Find/Replace (Browse, Find, Layout) | texts and options kept for the session; Layout mode finds text objects, replaces nothing, « Search across / within » greyed; in Find mode the dialog opens but searches nothing (not observed) |
 | Import records (file, folder, XML, ODBC) | ✅ | File › Import Records (Browse) | |
 | Export records | ✅ | File › Export Records… (Browse) | |
 | Insert date, time, user name | 🟡 | Insert menu | Browse, Find and Layout mode (Layout: at the insertion point or in a new text object): all three |
@@ -154,8 +154,8 @@ Bugs the journey found, fixed with it:
 | Page setup (paper size, orientation) | 🟡 | File › Print Setup…, Preview toolbar | paper (A4, Letter, Legal, A3, A5) and orientation for Preview, Print and PDF; kept while the file is open, not saved in it; no printer choice or scale |
 | Save records as PDF or Excel | ✅ | File › Save/Send Records As | |
 | Save a copy as XML | ✅ | Tools › Save a Copy as XML… | |
-| Snapshot links, send mail or link | ❌ | File › Save/Send Records As, File › Send (greyed) | |
-| Database Design Report | ❌ | Tools › Database Design Report… (greyed) | |
+| Snapshot links, send mail or link | 🟡 | File › Save/Send Records As › Snapshot Link…, File › Send › Mail…, File › Open… | a `.fmpsl` of the found set (Browse, Layout, Preview mode) and opening one in a new window with that found set, layout, view, sort and toolbar; Mail… builds `mailto:` URLs for the mail client (typed text or a field's values, one mail or one per record); no SMTP, no attachments, no current-record-only snapshot; Send › Link… greyed (not observed) |
+| Database Design Report | 🟡 | Tools › Database Design Report… | HTML (overview, frameset, navigation, detail page with FileMaker's anchors) or XML (UTF-16 summary and `<file>_fmp12.xml`) for the open full-access files; the report leaves out the options the spec does not detail (field option attributes, privilege set options, layout options, theme styles) |
 
 ### Other
 
@@ -165,7 +165,7 @@ Bugs the journey found, fixed with it:
 | Preferences | ✅ | Edit › Preferences… | |
 | French or English interface | ✅ | Edit › Preferences… › Language | |
 | Add-ons: install, create | ✅ | Tools › Add-ons…, Tools › Create Add-on… | |
-| Help pages, update check | ❌ | Help menu (greyed) | |
+| Help pages, About box | 🟡 | Help menu, F1 | BaseCraft Help (F1), Product Documentation and Send Feedback open BaseCraft's repository pages; About BaseCraft shows the name, version, system and licence; Keyboard Shortcuts, Learning Resources and Check for Updates stay greyed (no page, no update check) |
 | Web version | 🟡 | the browser build | Save downloads the file; web viewers are sandboxed iframes |
 
 ## Top gaps

@@ -4,14 +4,8 @@
 # works in other modes); extra: an item of BaseCraft's own.
 *	Fichier > Partage > Upload vers hôte...	grey	no sharing (needs a server)
 *	Fichier > Partage > Activer ODBC/JDBC...	grey	no sharing (needs a server)
-browse	Fichier > Enregistrer /Envoyer en > Lien snapshot...	grey	no snapshot links
-layout	Fichier > Enregistrer /Envoyer en > Lien snapshot...	grey	no snapshot links
-preview	Fichier > Enregistrer /Envoyer en > Lien snapshot...	grey	no snapshot links
-browse	Fichier > Envoyer > Courrier...	grey	no mail or link sending
 *	Fichier > Envoyer > Lien...	grey	no mail or link sending
 layout	Affichage > Barre de texte	grey	no formatting bar yet
-browse	Affichage > Règle	grey	BaseCraft lacks it: no ruler in Browse or Find mode
-find	Affichage > Règle	grey	BaseCraft lacks it: no ruler in Browse or Find mode
 find	Format > Alignement > A gauche	unchecked	check marks of the active text in the annex; no text formatting from the menu
 layout	Format > Alignement > En haut	unchecked	check marks of the active text in the annex; no text formatting from the menu
 browse	Format > Interligne > Autre...	unchecked	check marks of the active text in the annex; no text formatting from the menu
@@ -23,11 +17,9 @@ browse	Enregistrements > Recherches enregistrées > Enregistrer la recherche act
 browse	Enregistrements > Recherches enregistrées > Effacer toutes les recherches récentes	grey	greyed while the file has no recent finds (the test file has none)
 preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherches récentes	grey	greyed while the file has no recent finds (the test file has none)
 *	Outils > Commandes de débogage > Désactiver les déclencheurs de script	grey	BaseCraft lacks it: script triggers cannot be turned off from the debugger
-*	Outils > Rapport sur la structure des bases de données...	grey	no Database Design Report
-*	Aide > Raccourcis clavier	grey	no help pages, update check, registration or licence in BaseCraft
-*	Aide > Ressources d'apprentissage	grey	no help pages, update check, registration or licence in BaseCraft
-*	Aide > Documentation produit	grey	no help pages, update check, registration or licence in BaseCraft
-*	Aide > Rechercher les mises à jour...	grey	no help pages, update check, registration or licence in BaseCraft
+*	Aide > Raccourcis clavier	grey	BaseCraft has no page for it (APP-15 §2.2: its web items open BaseCraft's own pages)
+*	Aide > Ressources d'apprentissage	grey	BaseCraft has no page for it (APP-15 §2.2: its web items open BaseCraft's own pages)
+*	Aide > Rechercher les mises à jour...	grey	BaseCraft has no page for it (APP-15 §2.2: its web items open BaseCraft's own pages)
 *	Fichier > Enregistrer	extra	BaseCraft saves by itself as FileMaker does; Save names a new file (FileMaker names it at creation) and writes a file that could not be written
 *	Outils > Créer une extension...	enabled	writes an add-on package (ADD-01) into a folder the user picks; the annex greys it on its files (its condition is not known)
 *	Outils > Extensions...	extra	BaseCraft's add-on install / uninstall dialog (FileMaker's is the Objects pane's Add-ons tab)
@@ -36,24 +28,10 @@ layout	Fichier > Imprimer...	grey	BaseCraft lacks it: no printing from Find or L
 find	Edition > Couper	enabled	annex B's active find field is empty, nothing selected; BaseCraft enables Cut, Copy and Clear whenever a field is active
 find	Edition > Copier	enabled	annex B's active find field is empty, nothing selected; BaseCraft enables Cut, Copy and Clear whenever a field is active
 find	Edition > Effacer	enabled	annex B's active find field is empty, nothing selected; BaseCraft enables Cut, Copy and Clear whenever a field is active
-find	Edition > Rechercher et remplacer > Rechercher et remplacer...	grey	BaseCraft lacks it: no Find/Replace in Find mode (APP-12 leaves Find mode to FND-01)
-find	Edition > Exporter le contenu de la rubrique...	grey	annex B has a field active; BaseCraft lacks Export Field Contents outside Browse mode
 find	Insertion > Index...	grey	BaseCraft lacks it: no From Index into find requests
 find	Format > Taille > 12	unchecked	check marks of the active text in the annex; no text formatting from the menu
 find	Format > Style > Texte brut	unchecked	check marks of the active text in the annex; no text formatting from the menu
 find	Format > Interligne > Simple	unchecked	check marks of the active text in the annex; no text formatting from the menu
-layout	Fichier > Importer des enregistrements > Fichier...	grey	BaseCraft lacks it: no import from Layout or Preview mode
-preview	Fichier > Importer des enregistrements > Fichier...	grey	BaseCraft lacks it: no import from Layout or Preview mode
-layout	Fichier > Importer des enregistrements > Dossier...	grey	BaseCraft lacks it: no import from Layout or Preview mode
-preview	Fichier > Importer des enregistrements > Dossier...	grey	BaseCraft lacks it: no import from Layout or Preview mode
-layout	Fichier > Importer des enregistrements > Source de données XML...	grey	BaseCraft lacks it: no import from Layout or Preview mode
-preview	Fichier > Importer des enregistrements > Source de données XML...	grey	BaseCraft lacks it: no import from Layout or Preview mode
-layout	Fichier > Importer des enregistrements > Source de données ODBC...	grey	BaseCraft lacks it: no import from Layout or Preview mode
-preview	Fichier > Importer des enregistrements > Source de données ODBC...	grey	BaseCraft lacks it: no import from Layout or Preview mode
-layout	Fichier > Exporter des enregistrements...	grey	BaseCraft lacks it: no export from Layout or Preview mode
-preview	Fichier > Exporter des enregistrements...	grey	BaseCraft lacks it: no export from Layout or Preview mode
-layout	Fichier > Enregistrer /Envoyer en > Excel...	grey	BaseCraft lacks it: no Save Records As from Layout mode
-layout	Fichier > Enregistrer /Envoyer en > PDF...	grey	BaseCraft lacks it: no Save Records As from Layout mode
 layout	Affichage > Afficher	missing	BaseCraft lacks it: no View › Show options (buttons, sample data, text and field boundaries…) in Layout mode
 layout	Affichage > Guides > Aligner sur les guides	grey	BaseCraft lacks it: no snapping setting or dynamic guides (LAY-14 🔸)
 layout	Affichage > Guides > Aligner sur les guides	unchecked	BaseCraft lacks it: no snapping setting or dynamic guides (LAY-14 🔸)
