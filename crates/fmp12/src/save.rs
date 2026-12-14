@@ -1223,6 +1223,19 @@ fn object_edits(
             }
             edits.push(ObjectEdit::Add(Box::new(o), place));
         }
+        // LAY-14 §2.3: objects grouped or taken out of a group (after the
+        // group is added; their bounds are set above).
+        let group = |l: &crate::layouts::Layout, p: Option<u64>| {
+            p.is_some_and(|p| l.objects.iter().any(|x| x.id == p && x.kind == 8))
+        };
+        for n in &new.objects {
+            if let Some(o) = olds.get(&n.id)
+                && o.parent != n.parent
+                && (group(old, o.parent) || group(new, n.parent))
+            {
+                edits.push(ObjectEdit::Reparent(n.id as u32, n.parent.map(id_of)));
+            }
+        }
         fmstore::layouts::edit_objects(&mut out, l, edits, AUTHOR, Default::default())
             .map_err(err)?;
         if map.iter().any(|(a, b)| *a != u64::from(*b)) {
@@ -1582,6 +1595,15 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
                 });
                 continue;
             }
+            // LAY-14 §2.5: the guides, key `16` (hex) of the entry.
+            if header && key == 0x16 && old.guides != new.guides {
+                seen.insert((true, key));
+                e.item = write::encode(&Item::Kv {
+                    key,
+                    data: ly::encode_guides(&new.guides),
+                });
+                continue;
+            }
             let any = old.table_occurrence != new.table_occurrence
                 || old.menu_set != new.menu_set
                 || header && (old.columns != new.columns || old.margins != new.margins);
@@ -1612,6 +1634,9 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
                 key: 2,
                 data: m.encode(),
             });
+        }
+        if old.guides != new.guides && !seen.contains(&(true, 0x16)) {
+            add.push(kv_entry(&lp, 0x16, ly::encode_guides(&new.guides)));
         }
         // FileMaker writes key 240 of a layout only once it is not 0.
         for (header, key, v) in [

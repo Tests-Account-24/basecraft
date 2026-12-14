@@ -3896,6 +3896,66 @@ fn delete_in(m: &mut Items, e: &[Key], ids: &[u32]) -> Result<(), ScriptError> {
     Ok(())
 }
 
+/// LAY-14 §2.3, *Ajouter au groupe* / *Supprimer du groupe*: `id` leaves
+/// its container's field 6 (or the stacking order and its part list) and
+/// joins `parent`'s field 6, or the stacking order just before its old
+/// container and the part holding its top (bounds then absolute, set by
+/// the caller).
+fn reparent_in(m: &mut Items, e: &[Key], id: u32, parent: Option<u32>) -> Result<(), ScriptError> {
+    let mut objs = objects_of(m, e)?;
+    objs.get(id).ok_or(TableError::NotFound(id))?;
+    let old = objs.parent(id);
+    if old == parent {
+        return Ok(());
+    }
+    let is_id = |v: &Value| matches!(v, Value::Int(i) if *i == u64::from(id));
+    let b = &mut objs.block;
+    b.0.retain(|(n, v)| !(*n == 1 && is_id(v)));
+    if let Some(o) = old {
+        let slot = record_slot(b, o).ok_or(TableError::NotFound(o))?;
+        let mut r = Block::decode(slot).ok_or(malformed("object record"))?;
+        r.0.retain(|(n, v)| !(*n == 6 && is_id(v)));
+        *slot = r.encode();
+    }
+    match parent {
+        Some(c) => {
+            let slot = record_slot(b, c).ok_or(TableError::NotFound(c))?;
+            let mut r = Block::decode(slot).ok_or(malformed("object record"))?;
+            let at = r.0.iter().rposition(|f| f.0 <= 6).map_or(0, |i| i + 1);
+            r.0.insert(at, (6, Value::Int(u64::from(id))));
+            *slot = r.encode();
+        }
+        None => {
+            let before = old.and_then(|o| {
+                b.0.iter()
+                    .position(|(n, v)| *n == 1 && matches!(v, Value::Int(i) if *i == u64::from(o)))
+            });
+            let at =
+                before.unwrap_or_else(|| b.0.iter().rposition(|f| f.0 == 1).map_or(0, |i| i + 1));
+            b.0.insert(at, (1, Value::Int(u64::from(id))));
+        }
+    }
+    write_object_bytes(m, e, &objs.block.encode())?;
+    if let Some(mut parts) = parts_of(m, e)? {
+        for (i, p) in parts.iter_mut().enumerate() {
+            if p.objects.contains(&id) {
+                p.objects.retain(|&x| x != id);
+                write_part_list(m, e, i, &p.objects)?;
+            }
+        }
+        if parent.is_none() {
+            let objs = objects_of(m, e)?;
+            let top = objs.absolute_bounds(id).map_or(0.0, |b| b.top);
+            if let Some(i) = part_at(&parts, top) {
+                parts[i].objects.push(id);
+                write_part_list(m, e, i, &parts[i].objects)?;
+            }
+        }
+    }
+    let objs = objects_of(m, e)?;
+    respatial(m, e, &with_children(&objs, id))
+}
+
 /// One change of [`edit_objects`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum ObjectEdit {
@@ -3905,6 +3965,9 @@ pub enum ObjectEdit {
     Bounds(u32, Bounds),
     /// [`delete_objects`].
     Delete(Vec<u32>),
+    /// LAY-14 §2.3: an existing object into a container (`Some`, a group)
+    /// or back to the top level (`None`); its bounds are set apart.
+    Reparent(u32, Option<u32>),
 }
 
 /// Applies `edits` in order to layout `id` in one write; returns the ids
@@ -3932,6 +3995,7 @@ pub fn edit_objects(
                 ObjectEdit::Add(o, p) => added.push(add_in(m, e, *o, p, floor)?),
                 ObjectEdit::Bounds(o, b) => bounds_in(m, e, o, b)?,
                 ObjectEdit::Delete(ids) => delete_in(m, e, &ids)?,
+                ObjectEdit::Reparent(o, p) => reparent_in(m, e, o, p)?,
             }
         }
         Ok(())
