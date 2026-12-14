@@ -96,6 +96,26 @@ pub fn t(key: &'static str) -> &'static str {
     }
 }
 
+/// What the « Numéro » dialog goes to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GoTo {
+    /// Records › Go to Record › Go to…
+    Record,
+    /// APP-13 §2.2: Layouts › Go to Layout › Go to… (Layout mode).
+    Layout,
+    /// APP-13 §2.2: Requests › Go to Request › Go to… (Find mode).
+    Request,
+}
+
+/// APP-13 §2.2 (N03): the alert for a number outside 1…`n`.
+pub fn range_message(n: usize) -> String {
+    if i18n::french() {
+        format!("La valeur doit être comprise entre 1 et {n} inclus.")
+    } else {
+        format!("The value must be between 1 and {n} inclusive.")
+    }
+}
+
 /// Find requests as the app keeps them: criteria by field, omit.
 type Requests = Vec<(BTreeMap<u32, String>, bool)>;
 
@@ -192,9 +212,15 @@ pub struct FindsManager {
 #[derive(Default)]
 pub struct Dialogs {
     pub sort: Option<SortDialog>,
-    /// Go to Record's number; whether it was selected on opening.
-    goto: Option<(String, bool)>,
+    /// Go to Record's number; whether it was selected on opening; what
+    /// it goes to (APP-13 §2.2: the same « Numéro » dialog).
+    goto: Option<(String, bool, GoTo)>,
+    /// APP-13 §2.2: « La valeur doit être comprise entre 1 et N inclus. »
+    /// over the dialog, with N.
+    goto_range: Option<usize>,
     revert: bool,
+    /// APP-13 §2.3 Requests › Revert Request…: the alert is open.
+    pub revert_request: bool,
     /// "Save record changes automatically" off: Save / Don't Save / Cancel.
     pub ask_save: bool,
     /// FND-08 « Spécifier les options de la recherche enregistrée »: the
@@ -501,7 +527,82 @@ impl App {
             .table()
             .and_then(|t| self.current.get(&t).copied())
             .map_or(1, |i| i + 1);
-        self.m5.goto = Some((n.to_string(), false));
+        self.m5.goto = Some((n.to_string(), false, GoTo::Record));
+    }
+
+    /// APP-13 §2.2: Go to Layout › Go to… (Layout mode, the box on the
+    /// current layout's number) and Go to Request › Go to… (Find mode, the
+    /// current request's).
+    pub(crate) fn ask_go(&mut self, to: GoTo) {
+        let n = match to {
+            GoTo::Layout => self.layout + 1,
+            _ => self.req + 1,
+        };
+        self.m5.goto = Some((n.to_string(), false, to));
+        self.m5.goto_range = None;
+    }
+
+    /// How many layouts (all of them, those hidden from the menus too:
+    /// N04) or requests the « Numéro » dialog counts.
+    pub(crate) fn go_count(&self, to: GoTo) -> usize {
+        match to {
+            GoTo::Record => self.table().map_or(0, |t| self.found_or_all(t).0),
+            GoTo::Layout => self.doc.as_ref().map_or(0, |d| d.layouts.len()),
+            GoTo::Request => self.requests.len().max(self.req + 1),
+        }
+    }
+
+    /// OK in the « Numéro » dialog with `k`: false (the range alert) when
+    /// it is outside 1…N for a layout or a request.
+    pub(crate) fn go_to_number(&mut self, to: GoTo, k: usize) -> bool {
+        let count = self.go_count(to);
+        if !(1..=count).contains(&k) {
+            return to == GoTo::Record;
+        }
+        match to {
+            GoTo::Record => {
+                if let Some(tb) = self.table()
+                    && self.commit()
+                {
+                    self.current.insert(tb, k - 1);
+                    self.fire(fmp12::triggers::event::RECORD_LOAD);
+                }
+            }
+            GoTo::Layout if k - 1 != self.layout => {
+                self.leave_layout(crate::design::Then::Switch(k - 1));
+            }
+            GoTo::Layout => {}
+            GoTo::Request => self.switch_request(k - 1),
+        }
+        true
+    }
+
+    /// APP-13 §2.3: whether the current request changed since it became
+    /// the current request (Revert Request… enabled).
+    pub(crate) fn request_changed(&self) -> bool {
+        self.req_was
+            .as_ref()
+            .is_some_and(|(i, r)| *i == self.req && *r != (self.request.clone(), self.omit))
+    }
+
+    /// The current request as it is now is the one Revert Request goes
+    /// back to (it just became the current request).
+    pub(crate) fn mark_request(&mut self) {
+        self.req_was = Some((self.req, (self.request.clone(), self.omit)));
+    }
+
+    /// Revert Request's *Rétablir*: the request as it was when it became
+    /// current; no field is active any more.
+    pub(crate) fn revert_request(&mut self, ctx: &egui::Context) {
+        if let Some((i, (r, omit))) = self.req_was.clone()
+            && i == self.req
+        {
+            self.request = r;
+            self.omit = omit;
+            if let Some(id) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+            }
+        }
     }
 
     /// Records › Revert Record…
@@ -659,6 +760,7 @@ impl App {
         self.requests = reqs;
         self.req = 0;
         (self.request, self.omit) = self.requests[0].clone();
+        self.mark_request();
         self.perform_find_as(f.name.is_some().then_some(id));
     }
 
@@ -766,6 +868,7 @@ impl App {
         self.saved_find_ui(ctx);
         self.find_requests_ui(ctx);
         self.revert_ui(ctx);
+        self.revert_request_ui(ctx);
         self.save_ui(ctx);
         self.debugger_window(ctx);
         self.script_ui_frame(ctx);
@@ -958,24 +1061,41 @@ impl App {
     }
 
     /// « Numéro » at VIS-49's rectangles: « Activer enregistrement [1]
-    /// sur 2. », a 286 × 93 px WPF dialog.
+    /// sur 2. », a 286 × 93 px WPF dialog. APP-13 §2.2: the same dialog
+    /// for « Activer modèle » and « Activer requête », digits only, and a
+    /// number outside 1…N gives the range alert, the dialog staying.
     fn goto_ui(&mut self, ctx: &egui::Context) {
         use crate::wpf::{self, INK, at};
-        let Some((mut n, mut selected)) = self.m5.goto.take() else {
+        let Some((mut n, mut selected, to)) = self.m5.goto.take() else {
             return;
         };
-        let Some(tb) = self.table() else { return };
-        let count = self.found(tb).len();
+        if to == GoTo::Record && self.table().is_none() {
+            return;
+        }
+        let count = self.go_count(to);
+        let blocked = self.m5.goto_range.is_some();
         let mut done = None;
         let shut = wpf::dialog(ctx, "go_to_record", t("Number"), [286.0, 93.0], |ui| {
+            if blocked {
+                ui.disable();
+            }
             let o = wpf::origin(ui);
-            let label = t("Go to record");
+            let label = match (to, i18n::french()) {
+                (GoTo::Record, _) => t("Go to record"),
+                (GoTo::Layout, true) => "Activer modèle",
+                (GoTo::Layout, false) => "Go to layout",
+                (GoTo::Request, true) => "Activer requête",
+                (GoTo::Request, false) => "Go to request",
+            };
             wpf::text(ui, o, 8.0, 47.0, label, INK);
             if !selected {
                 wpf::select_all(ui, label);
                 selected = true;
             }
             let r = wpf::text_box(ui, at(o, [135.0, 44.0, 55.0, 22.0]), &mut n, label, true);
+            if to != GoTo::Record {
+                n.retain(|c| c.is_ascii_digit());
+            }
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 done = Some(true);
             }
@@ -1000,19 +1120,32 @@ impl App {
                 done = Some(false);
             }
         });
-        if shut {
+        if shut && !blocked {
             done = Some(false);
         }
-        let n = (n, selected);
+        if let Some(max) = self.m5.goto_range {
+            let msg = range_message(max);
+            let hit = wpf::alert(
+                ctx,
+                "go_to_range",
+                [330.0, 130.0],
+                (&msg, [58.0, 39.0]),
+                None,
+                &[("OK", [250.0, 99.0, 60.0, 22.0])],
+            );
+            if hit.is_some() {
+                self.m5.goto_range = None;
+            }
+            self.m5.goto = Some((n, selected, to));
+            return;
+        }
         match done {
-            None => self.m5.goto = Some(n),
+            None => self.m5.goto = Some((n, selected, to)),
             Some(true) => {
-                if let Ok(k) = n.0.trim().parse::<usize>()
-                    && (1..=count).contains(&k)
-                    && self.commit()
-                {
-                    self.current.insert(tb, k - 1);
-                    self.fire(fmp12::triggers::event::RECORD_LOAD);
+                let k = n.trim().parse::<usize>().unwrap_or(0);
+                if !self.go_to_number(to, k) {
+                    self.m5.goto_range = Some(count);
+                    self.m5.goto = Some((n, selected, to));
                 }
             }
             Some(false) => {}
@@ -1687,6 +1820,37 @@ recherche enregistrée ou en modifier les critères de recherche.",
             self.m5.revert = false;
             if i == 0 {
                 self.revert_record();
+            }
+        }
+    }
+
+    /// APP-13 §2.3: « Souhaitez-vous annuler toutes les modifications
+    /// apportées à cette requête de recherche depuis son activation ? »,
+    /// *Rétablir* / *Annuler*.
+    fn revert_request_ui(&mut self, ctx: &egui::Context) {
+        if !self.m5.revert_request {
+            return;
+        }
+        let msg = if i18n::french() {
+            "Souhaitez-vous annuler toutes les modifications apportées à cette requête de recherche depuis son activation ?"
+        } else {
+            "Revert this find request to the way it was when it became active?"
+        };
+        let done = crate::wpf::alert(
+            ctx,
+            "revert_request",
+            [339.0, 134.0],
+            (msg, [58.0, 39.0]),
+            None,
+            &[
+                (t("Revert"), [205.0, 103.0, 60.0, 22.0]),
+                (t("Cancel"), [274.0, 103.0, 60.0, 22.0]),
+            ],
+        );
+        if let Some(i) = done {
+            self.m5.revert_request = false;
+            if i == 0 {
+                self.revert_request(ctx);
             }
         }
     }

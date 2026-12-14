@@ -18,6 +18,8 @@ use fmp12::layouts::Layout;
 use fmstore::copies::CopyKind;
 
 mod addons_ui;
+#[cfg(test)]
+mod app13_tests;
 mod browse;
 mod chart;
 mod chrome;
@@ -52,6 +54,7 @@ mod look;
 mod m4_tests;
 mod manage_db;
 mod manage_layouts;
+mod manage_themes;
 mod menus;
 mod objects;
 #[cfg(test)]
@@ -197,6 +200,9 @@ struct App {
     requests: Vec<(BTreeMap<u32, String>, bool)>,
     /// Index of the request being edited.
     req: usize,
+    /// APP-13 §2.3: the request being edited as it was when it became the
+    /// current request (Revert Request), with its index.
+    req_was: Option<(usize, (BTreeMap<u32, String>, bool))>,
     /// Changes not written to disk yet (see [`App::flush`]).
     dirty: bool,
     /// File › Close of a file that cannot be written with changes: the
@@ -280,6 +286,8 @@ struct App {
     manage_db: Option<Box<manage_db::Dialog>>,
     /// File › Manage › Containers… (`containers_ui.rs`).
     containers: Option<containers_ui::Dialog>,
+    /// File › Manage › Themes… (`manage_themes.rs`).
+    manage_themes: Option<manage_themes::Dialog>,
     /// Tools › Add-ons… (`addons_ui.rs`).
     addons: addons_ui::State,
     /// Undo/Redo of field edits, auto-complete (`editing.rs`).
@@ -2004,6 +2012,7 @@ impl App {
         self.omit = false;
         self.requests = vec![(BTreeMap::new(), false)];
         self.req = 0;
+        self.mark_request();
         self.fire(event::MODE_ENTER);
     }
 
@@ -2020,6 +2029,7 @@ impl App {
         }
         self.req = i.min(self.requests.len() - 1);
         (self.request, self.omit) = self.requests[self.req].clone();
+        self.mark_request();
     }
 
     fn perform_find(&mut self) {
@@ -4730,6 +4740,7 @@ impl App {
         self.spell_frame();
         self.spelling_dialogs(&ctx);
         self.containers_dialog(&ctx);
+        self.manage_themes_dialog(&ctx);
         self.print_dialog(&ctx);
         self.page_setup_dialog(&ctx);
         self.addons_dialog(&ctx);
@@ -5030,6 +5041,14 @@ impl App {
             let bar = egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
             bar.response.rect
         });
+        // APP-13 §2.1 (W05): a hidden window shows as the empty
+        // application window, with its menus (Show Window).
+        if self.doc.is_some() && self.is_hidden_front() {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(chrome::rgb(0xD8D8D8)))
+                .show(ui, |_| {});
+            return;
+        }
         self.remote_frame(ui);
         if self.doc.is_some() && self.win.toolbar && !card {
             let status = egui::Panel::top("status")
@@ -5220,7 +5239,7 @@ impl App {
     /// Title of the front window: the window name (the file's name for
     /// its first window), and the mode in Layout mode.
     fn window_title(&self) -> String {
-        let Some(d) = self.doc.as_ref() else {
+        let Some(d) = self.doc.as_ref().filter(|_| !self.is_hidden_front()) else {
             return "BaseCraft".into();
         };
         let name = if self.win.name.is_empty() {

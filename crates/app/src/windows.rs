@@ -130,6 +130,7 @@ pub struct Extras {
     omit: bool,
     requests: Vec<(BTreeMap<u32, String>, bool)>,
     req: usize,
+    req_was: Option<(usize, (BTreeMap<u32, String>, bool))>,
     tabs: BTreeMap<u64, u64>,
     page: usize,
     last_sort: Vec<(u32, engine::Order)>,
@@ -166,6 +167,10 @@ pub struct State {
     arranged: BTreeMap<String, egui::Rect>,
     /// Scroll Window steps not yet done, by window name, in order.
     pub scroll: Vec<(String, u16)>,
+    /// APP-13 §2.1 Window › Hide Window: the windows hidden, by
+    /// [`script::Window::id`]. They stay open, are not drawn, and are
+    /// listed under Show Window.
+    pub hidden: std::collections::BTreeSet<u32>,
 }
 
 /// An embedded window's geometry (top, left, width, height) as last
@@ -285,6 +290,7 @@ impl App {
         swap(&mut self.omit, &mut x.omit);
         swap(&mut self.requests, &mut x.requests);
         swap(&mut self.req, &mut x.req);
+        swap(&mut self.req_was, &mut x.req_was);
         swap(&mut self.tabs, &mut x.tabs);
         swap(&mut self.page, &mut x.page);
         swap(&mut self.last_sort, &mut x.last_sort);
@@ -332,13 +338,119 @@ impl App {
     }
 
     /// Window › New Window: a copy of the front window (layout, found set,
-    /// sort, mode) named "<file> - 2", as FileMaker's.
+    /// sort, mode) named "<file> - 2", as FileMaker's. APP-13 §2.1 (W02):
+    /// from Layout mode too, the new window in Layout mode on the same
+    /// layout; the window left behind keeps its own Layout mode.
     pub fn new_window(&mut self) {
-        if self.engine.is_none() || self.designer.is_some() {
+        if self.engine.is_none() || self.is_hidden_front() {
             return;
         }
-        let step = fmp12::scripts::Step::new(fmp12::scripts::id::NEW_WINDOW);
-        self.start_run(false, |e, h| e.start_step(h, &step));
+        if self.designer.is_none() {
+            let step = fmp12::scripts::Step::new(fmp12::scripts::id::NEW_WINDOW);
+            self.start_run(false, |e, h| e.start_step(h, &step));
+            return;
+        }
+        // A script run leaves Layout mode, so the window is made here as
+        // the New Window step makes it. ponytail: the new window's layout
+        // is the one saved in the file, without the source window's
+        // unsaved changes (🔸 in APP-13 §5); saving one window's layout
+        // then the other's keeps the last.
+        let (Some(front), Some(d)) = (self.script_window(), self.doc.as_ref()) else {
+            return;
+        };
+        let fresh = design::Designer::new(d, self.layout);
+        let Some(e) = self.engine.as_mut() else {
+            return;
+        };
+        let mut w = front.clone();
+        w.id = 1 + e.windows.iter().map(|x| x.id).fold(w.id, u32::max);
+        w.name = fmstore::runtime::windowsteps::new_window_name(&front.name, e.windows.len() + 1);
+        w.field = None;
+        w.object.clear();
+        w.portal_row = 0;
+        w.hidden = false;
+        w.z = script::stack_stamp();
+        w.style = 0;
+        w.parent = Some(front.id);
+        e.windows.push(front.clone());
+        let mut x = Extras::default();
+        self.swap_extras(&mut x);
+        self.found.clone_from(&x.found);
+        self.current.clone_from(&x.current);
+        self.sorted.clone_from(&x.sorted);
+        self.request.clone_from(&x.request);
+        self.omit = x.omit;
+        self.requests.clone_from(&x.requests);
+        self.req = x.req;
+        self.req_was.clone_from(&x.req_was);
+        self.tabs.clone_from(&x.tabs);
+        self.page = x.page;
+        self.last_sort.clone_from(&x.last_sort);
+        self.designer = Some(fresh);
+        self.wins.extras.insert(front.name, x);
+        self.win = w;
+        self.mode = Some(Mode::Layout);
+    }
+
+    /// Whether window `name` was hidden with Window › Hide Window.
+    pub fn is_hidden(&self, name: &str) -> bool {
+        self.win_of(name)
+            .is_some_and(|w| self.wins.hidden.contains(&w.id))
+    }
+
+    /// Whether the front window (the one whose menus are drawn) is hidden.
+    pub fn is_hidden_front(&self) -> bool {
+        self.wins.hidden.contains(&self.win.id)
+    }
+
+    /// The file's hidden windows, as Window › Show Window lists them.
+    pub fn hidden_windows(&self) -> Vec<String> {
+        self.window_names()
+            .into_iter()
+            .filter(|n| self.is_hidden(n))
+            .collect()
+    }
+
+    /// APP-13 §2.1 Window › Hide Window: the front window stays open but
+    /// is no longer drawn (`Get ( WindowVisible )` 0); the most recent
+    /// visible window comes to the front. With no other visible window
+    /// the application window stays, empty, with the hidden window's
+    /// menus (W05).
+    pub fn hide_window(&mut self) {
+        if self.doc.is_none() || self.is_hidden_front() {
+            return;
+        }
+        self.wins.hidden.insert(self.win.id);
+        self.win.hidden = true;
+        let next = self.engine.as_ref().and_then(|e| {
+            e.windows
+                .iter()
+                .rev()
+                .find(|w| !self.wins.hidden.contains(&w.id))
+                .map(|w| w.name.clone())
+        });
+        if let Some(n) = next {
+            self.select_window(&n);
+        }
+    }
+
+    /// Window › Show Window › entry: hidden window `name` drawn again, at
+    /// the front, its mode and layout unchanged (W04).
+    pub fn show_window(&mut self, name: &str) {
+        let Some(id) = self.win_of(name).map(|w| w.id) else {
+            return;
+        };
+        self.wins.hidden.remove(&id);
+        if name == self.front_name() {
+            self.win.hidden = false;
+            return;
+        }
+        if let Some(i) = self.bg_index(name)
+            && let Some(e) = self.engine.as_mut()
+        {
+            e.windows[i].hidden = false;
+        }
+        self.select_window(name);
     }
 
     /// File › Close (Ctrl+W): closes the front window; the file's last
@@ -433,14 +545,25 @@ impl App {
             }
             self.wins.last_front = front.clone();
         }
-        list_window(
-            &ctx,
-            Listed {
-                file: self.wins.file,
-                name: root.clone(),
-                viewport: root_vp,
-            },
-        );
+        // Hidden windows: closed ones are forgotten; a hidden one is not
+        // listed, and the first OS window shows it as the empty
+        // application window.
+        let ids: Vec<u32> = names
+            .iter()
+            .filter_map(|n| self.win_of(n))
+            .map(|w| w.id)
+            .collect();
+        self.wins.hidden.retain(|id| ids.contains(id));
+        if !self.is_hidden(&root) {
+            list_window(
+                &ctx,
+                Listed {
+                    file: self.wins.file,
+                    name: root.clone(),
+                    viewport: root_vp,
+                },
+            );
+        }
         let focused = ui.input(|i| i.viewport().focused == Some(true));
         let focused = self.wins.gained(&root, focused);
         let blocked = self.modal_child(&root).is_some();
@@ -464,7 +587,12 @@ impl App {
         if root_vp == egui::ViewportId::ROOT || !embedded {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.title_of(&root)));
         }
-        for name in names.iter().filter(|n| **n != root) {
+        let shown: Vec<String> = names
+            .iter()
+            .filter(|n| **n != root && !self.is_hidden(n))
+            .cloned()
+            .collect();
+        for name in &shown {
             let vp = self.viewport_of(name, root_vp);
             list_window(
                 &ctx,

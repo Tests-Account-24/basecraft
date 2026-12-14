@@ -774,6 +774,7 @@ impl App {
         self.mode = Some(Mode::Find);
         self.req = 0;
         (self.request, self.omit) = self.requests[0].clone();
+        self.mark_request();
         self.fire(fmp12::triggers::event::MODE_ENTER);
     }
 
