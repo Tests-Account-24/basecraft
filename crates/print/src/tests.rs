@@ -1608,3 +1608,140 @@ fn pdf_styled_field_value() {
     assert!(font_of("(da) Tj").ends_with("-Bold"));
     assert!(!font_of("(A) Tj").ends_with("-Bold"));
 }
+
+const FIVE: [&str; 5] = ["Un", "Deux", "Trois", "Quatre", "Cinq"];
+const TWELVE: [&str; 12] = [
+    "Janvier",
+    "Février",
+    "Mars",
+    "Avril",
+    "Mai",
+    "Juin",
+    "Juillet",
+    "Août",
+    "Septembre",
+    "Octobre",
+    "Novembre",
+    "Décembre",
+];
+
+/// A set's items as drawn: per row, the texts in order, a cut one ending
+/// in `…`, one whose text starts past the edge left out.
+fn set_rows(w: f64, h: f64, values: &[&str]) -> Vec<Vec<String>> {
+    let tw = |s: &str| f64::from(chart::text_width(s, 16.0, false));
+    let widths: Vec<f64> = values.iter().map(|v| tw(v)).collect();
+    let pitch = set_pitch(16.0);
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for (i, x, y) in set_cells(w, h, pitch, &widths) {
+        let r = (y / pitch) as usize;
+        if rows.len() <= r {
+            rows.resize(r + 1, Vec::new());
+        }
+        let start = x + SET_BOX;
+        if start >= w {
+            rows[r].push("□".into());
+        } else if start + widths[i] <= w {
+            rows[r].push(values[i].into());
+        } else {
+            rows[r].push(format!("{}…", &values[i][..1]));
+        }
+    }
+    rows
+}
+
+/// LAY-08 v1.2 §2.7, K01–K10: rows = height ÷ 24 pt (16 pt text), at
+/// least one; down the columns first; each column as wide as its widest
+/// item; cut at the right edge, no wrapping.
+#[test]
+fn lay08_value_set_vectors() {
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    // K01: `Un  Deux  Trois  Qua` (cut).
+    assert_eq!(
+        set_rows(253.0, 21.0, &FIVE),
+        [s(&["Un", "Deux", "Trois", "Q…"])]
+    );
+    // K02: all five.
+    assert_eq!(set_rows(400.0, 21.0, &FIVE), [s(&FIVE)]);
+    // K03: `Un  Deux`, then a cut item (its box at the edge).
+    assert_eq!(set_rows(120.0, 21.0, &FIVE), [s(&["Un", "Deux", "□"])]);
+    // K04, K09 (radio buttons: the same rule).
+    for _ in 0..2 {
+        assert_eq!(
+            set_rows(253.0, 60.0, &FIVE),
+            [s(&["Un", "Trois", "Cinq"]), s(&["Deux", "Quatre"])]
+        );
+    }
+    // K05: one column of five.
+    let col: Vec<Vec<String>> = FIVE.iter().map(|v| s(&[v])).collect();
+    assert_eq!(set_rows(100.0, 120.0, &FIVE), col);
+    // K06: `Janvier  Mars  Mai  J…` / `Février  Avril  Juin  …`.
+    assert_eq!(
+        set_rows(253.0, 60.0, &TWELVE),
+        [
+            s(&["Janvier", "Mars", "Mai", "J…"]),
+            s(&["Février", "Avril", "Juin", "A…"])
+        ]
+    );
+    // K07: five columns; Novembre and Décembre not drawn (with these
+    // widths a sixth column's box starts just inside the edge, no text).
+    let mut rows = set_rows(400.0, 60.0, &TWELVE);
+    rows.iter_mut().for_each(|r| r.retain(|x| x != "□"));
+    assert_eq!(
+        rows,
+        [
+            s(&["Janvier", "Mars", "Mai", "Juillet", "Septembre"]),
+            s(&["Février", "Avril", "Juin", "Août", "Octobre"])
+        ]
+    );
+    // K08: one column of eight (the next one's text starts past the edge).
+    let rows = set_rows(100.0, 200.0, &TWELVE);
+    assert_eq!(rows.len(), 8);
+    for (r, m) in rows.iter().zip(TWELVE) {
+        assert_eq!(r[0], m);
+        assert!(r[1..].iter().all(|x| x == "□"), "{r:?}");
+    }
+    // K10: radio, 400 × 80: three rows, four columns.
+    assert_eq!(
+        set_rows(400.0, 80.0, &TWELVE),
+        [
+            s(&["Janvier", "Avril", "Juillet", "Octobre"]),
+            s(&["Février", "Mai", "Août", "Novembre"]),
+            s(&["Mars", "Juin", "Septembre", "Décembre"])
+        ]
+    );
+}
+
+/// LAY-08 v1.2 §2.7 in print: a checkbox set prints its value list's
+/// items, cut at its right edge (K01: `Qua`), not the field's text.
+#[test]
+fn pdf_checkbox_set_items() {
+    let mut db = db(&PEOPLE);
+    db.value_lists.push(fmp12::valuelists::ValueList {
+        id: 1,
+        name: "v5".into(),
+        source: fmp12::valuelists::Source::Custom(FIVE.join("\r")),
+        raw: Vec::new(),
+    });
+    let l = &mut db.layouts[0];
+    let o = l.objects.iter_mut().find(|o| o.id == 4).unwrap();
+    o.display = 3;
+    o.value_list = Some(1);
+    o.bounds.right = o.bounds.left + 253.0;
+    o.bounds.bottom = o.bounds.top + 19.0;
+    o.style_raw = Vec::new();
+    let found = sorted(&db);
+    let (bytes, _) = pdf(
+        &db,
+        &Charts::new(),
+        1,
+        &found,
+        &[(CITY, Order::Ascending)],
+        &Paper::letter(),
+        None,
+    )
+    .unwrap();
+    for t in ["(Un) Tj", "(Deux) Tj", "(Trois) Tj"] {
+        assert!(has(&bytes, t), "{t}");
+    }
+    assert!(!has(&bytes, "(Ada) Tj") && !has(&bytes, "(Cinq) Tj"));
+}

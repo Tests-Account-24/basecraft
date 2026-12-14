@@ -106,14 +106,48 @@ pub(crate) fn others(current: &str, values: &[String]) -> String {
         .join("\n")
 }
 
-/// A checkbox set (`display` 3) or radio button set (4) of `values`, laid
-/// out in columns filling `r`: as many rows as fit in its height, then the
-/// next column. Returns the field's new text when the user clicks one.
-/// With `other` (`field_flags::OTHER`) an "Other…" item comes last, on
-/// when the field holds values that are not in the list; it opens the
-/// [`Ask::Other`] dialog of `other`'s id.
-// ponytail: column-major order and an even column width are not checked
-// against FileMaker.
+/// LAY-08 v1.2 §2.7: the places of a set's items in `r` (see
+/// [`print::set_cells`]), each item's rect running from its box to the
+/// end of its text; the caller clips them at `r`.
+fn set_places(p: &egui::Painter, lk: &Look, r: Rect, items: &[&str]) -> Vec<(usize, Rect)> {
+    let widths: Vec<f64> = items
+        .iter()
+        .map(|v| {
+            let g = p.layout_no_wrap((*v).to_string(), lk.font(), lk.color);
+            f64::from(g.size().x)
+        })
+        .collect();
+    let pitch = print::set_pitch(f64::from(lk.font().size));
+    print::set_cells(f64::from(r.width()), f64::from(r.height()), pitch, &widths)
+        .into_iter()
+        .map(|(i, x, y)| {
+            let at = r.min + Vec2::new(x as f32, y as f32);
+            let w = print::SET_BOX + widths[i];
+            (
+                i,
+                Rect::from_min_size(at, Vec2::new(w as f32, pitch as f32)),
+            )
+        })
+        .collect()
+}
+
+/// A child of `ui` clipped to `r` whose checkboxes and radio buttons put
+/// their text [`print::SET_BOX`] after the box's left edge, on one line.
+fn set_ui(ui: &mut egui::Ui, r: Rect) -> egui::Ui {
+    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r));
+    c.set_clip_rect(r.intersect(ui.clip_rect()));
+    c.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+    let s = c.spacing_mut();
+    s.icon_spacing = print::SET_BOX as f32 - s.icon_width;
+    c
+}
+
+/// A checkbox set (`display` 3) or radio button set (4) of `values` in
+/// `r`, laid out as LAY-08 v1.2 §2.7 has it ([`set_places`]). Returns the
+/// field's new text when the user clicks one. With `other`
+/// (`field_flags::OTHER`) an "Other…" item comes last, on when the field
+/// holds values that are not in the list; it opens the [`Ask::Other`]
+/// dialog of `other`'s id.
 pub(crate) fn value_set(
     ui: &mut egui::Ui,
     lk: &Look,
@@ -126,43 +160,34 @@ pub(crate) fn value_set(
     if values.is_empty() && other.is_none() {
         return None;
     }
-    let n = values.len() + other.is_some() as usize;
-    let line = lk.font().size + 6.0;
-    let rows = ((r.height() / line).floor() as usize).max(1);
-    let cols = n.div_ceil(rows);
-    let w = r.width() / cols as f32;
-    let mut picked = None;
-    if let Some(id) = other {
-        let i = values.len();
-        let at = r.min + Vec2::new((i / rows) as f32 * w, (i % rows) as f32 * line);
-        let cell = Rect::from_min_size(at, Vec2::new(w, line)).intersect(r);
-        let text = RichText::new(item(Ask::Other))
-            .font(lk.font())
-            .color(lk.color);
-        let rest = others(current, values);
-        let on = !rest.is_empty();
-        let clicked = if display == 3 {
-            let mut b = on;
-            ui.put(cell, egui::Checkbox::new(&mut b, text)).clicked()
-        } else {
-            ui.put(cell, egui::RadioButton::new(on, text)).clicked()
-        };
-        if clicked {
-            open(ui.ctx(), id, Ask::Other, rest);
-        }
+    let mut items: Vec<&str> = values.iter().map(String::as_str).collect();
+    if other.is_some() {
+        items.push(item(Ask::Other));
     }
-    for (i, v) in values.iter().enumerate() {
-        let at = r.min + Vec2::new((i / rows) as f32 * w, (i % rows) as f32 * line);
-        let cell = Rect::from_min_size(at, Vec2::new(w, line)).intersect(r);
-        let text = RichText::new(v).font(lk.font()).color(lk.color);
-        let on = current.split('\r').any(|x| x == v);
+    let places = set_places(ui.painter(), lk, r, &items);
+    let mut c = set_ui(ui, r);
+    let mut picked = None;
+    for (i, cell) in places {
+        let text = RichText::new(items[i]).font(lk.font()).color(lk.color);
+        let (on, is_other) = match values.get(i) {
+            Some(v) => (current.split('\r').any(|x| x == v), false),
+            None => (!others(current, values).is_empty(), true),
+        };
         let clicked = if display == 3 {
             let mut b = on;
-            ui.put(cell, egui::Checkbox::new(&mut b, text)).clicked()
+            c.put(cell, egui::Checkbox::new(&mut b, text)).clicked()
         } else {
-            ui.put(cell, egui::RadioButton::new(on, text)).clicked()
+            c.put(cell, egui::RadioButton::new(on, text)).clicked()
         };
-        if clicked {
+        if !clicked {
+            continue;
+        }
+        if is_other {
+            if let Some(id) = other {
+                open(c.ctx(), id, Ask::Other, others(current, values));
+            }
+        } else {
+            let v = &values[i];
             picked = Some(if display == 3 {
                 toggle(current, values, v)
             } else {
@@ -171,6 +196,54 @@ pub(crate) fn value_set(
         }
     }
     picked
+}
+
+/// LAY-08 v1.2 §2.7: a set drawn, not entered (Layout mode, Preview):
+/// the boxes of `values` with those in `current` marked, clipped at `r`.
+pub(crate) fn paint_set(
+    painter: &egui::Painter,
+    lk: &Look,
+    r: Rect,
+    display: u64,
+    values: &[String],
+    current: &str,
+) {
+    let items: Vec<&str> = values.iter().map(String::as_str).collect();
+    let p = painter.with_clip_rect(r.intersect(painter.clip_rect()));
+    let side = (lk.font().size * 0.75).round();
+    let ink = egui::Stroke::new(1.0, lk.color);
+    for (i, cell) in set_places(&p, lk, r, &items) {
+        let on = current.split('\r').any(|x| x == items[i]);
+        let b = Rect::from_min_size(
+            cell.min + Vec2::new(2.0, ((cell.height() - side) / 2.0).round()),
+            Vec2::splat(side),
+        );
+        if display == 3 {
+            p.rect_stroke(b, 1.0, ink, egui::StrokeKind::Inside);
+            if on {
+                let q = side / 4.0;
+                p.line(
+                    vec![
+                        b.left_center() + Vec2::new(q * 0.8, 0.0),
+                        b.center_bottom() + Vec2::new(-side * 0.08, -q),
+                        b.right_top() + Vec2::new(-q * 0.8, q),
+                    ],
+                    ink,
+                );
+            }
+        } else {
+            p.circle_stroke(b.center(), side / 2.0, ink);
+            if on {
+                p.circle_filled(b.center(), side / 4.0, lk.color);
+            }
+        }
+        let g = p.layout_no_wrap(items[i].to_string(), lk.font(), lk.color);
+        let at = egui::pos2(
+            cell.min.x + print::SET_BOX as f32,
+            cell.center().y - g.size().y / 2.0,
+        );
+        p.galley(at, g, lk.color);
+    }
 }
 
 /// The checked values once `v` is toggled: value-list order first, then
@@ -325,5 +398,48 @@ mod tests {
         assert_eq!(super::others("Red\rx\ry", &vl), "x\ny");
         assert_eq!(super::with_other(3, "Red\rx", &vl, "z\rw"), "Red\rz\rw");
         assert_eq!(super::with_other(4, "Red", &vl, "z\rw"), "z");
+    }
+
+    /// LAY-08 v1.2 §2.7 as Browse, Layout and Preview place a set's items:
+    /// 24 pt rows at 16 pt (at least one), down the columns first, each
+    /// column as wide as its widest item; a column past the edge left out.
+    #[test]
+    fn set_places_follow_lay08() {
+        use eframe::egui::{self, Rect, pos2, vec2};
+        let ctx = egui::Context::default();
+        let lk = crate::look::Look {
+            font_size: 16.0,
+            ..Default::default()
+        };
+        let five = ["Un", "Deux", "Trois", "Quatre", "Cinq"];
+        let mut out = Vec::new();
+        let mut frame = ctx.run_ui(Default::default(), |ui| {
+            let p = ui.painter();
+            for (w, h) in [(253.0, 60.0), (253.0, 21.0), (100.0, 120.0), (30.0, 21.0)] {
+                let r = Rect::from_min_size(pos2(10.0, 10.0), vec2(w, h));
+                out.push(super::set_places(p, &lk, r, &five));
+            }
+        });
+        frame.textures_delta.clear();
+        let at = |v: &Vec<(usize, Rect)>| -> Vec<(usize, f32, f32)> {
+            v.iter()
+                .map(|(i, r)| (*i, r.left() - 10.0, r.top() - 10.0))
+                .collect()
+        };
+        // 253 × 60: two rows, `Un Trois Cinq` / `Deux Quatre`.
+        let k04 = at(&out[0]);
+        assert_eq!(
+            k04.iter().map(|x| (x.0, x.2)).collect::<Vec<_>>(),
+            [(0, 0.0), (1, 24.0), (2, 0.0), (3, 24.0), (4, 0.0)]
+        );
+        // The second column starts after the wider of `Un`, `Deux`.
+        assert_eq!(k04[2].1, out[0][1].1.width() + print::SET_GAP as f32);
+        // 253 × 21: one row (21 < 24 still gives one).
+        assert!(at(&out[1]).iter().all(|x| x.2 == 0.0));
+        // 100 × 120: one column of five.
+        assert!(at(&out[2]).iter().all(|x| x.1 == 0.0));
+        assert_eq!(out[2].len(), 5);
+        // 30 × 21: the second column starts past the edge, left out.
+        assert_eq!(at(&out[3]).iter().map(|x| x.0).collect::<Vec<_>>(), [0]);
     }
 }

@@ -109,6 +109,27 @@ pub fn t(key: &'static str) -> &'static str {
         "This is a grouped button. Only its action can be changed." => {
             "Il s'agit d'un bouton regroupé. Seule son action peut être modifiée."
         }
+        // APP-09 v1.1 §2.5.
+        "Popover Button Setup" => "Configuration du bouton popover",
+        "Button Bar Setup" => "Configuration de la barre de boutons",
+        "Popover side" => "Côté du popover",
+        "Bottom" => "En bas",
+        "Top" => "En haut",
+        "Popover title" => "Titre du popover",
+        "Show Title Bar" => "Afficher barre de titre",
+        "Set Script Triggers…" => "Définir les déclencheurs de script…",
+        "Horizontal" => "Horizontale",
+        "Vertical" => "Verticale",
+        "Active Segment:" => "Segment actif :",
+        "None" => "Aucun",
+        "of" => "sur",
+        "Add segment" => "Ajouter un segment",
+        "Remove segment" => "Supprimer le segment",
+        "Previous segment" => "Segment précédent",
+        "Next segment" => "Segment suivant",
+        "Segment label" => "Libellé du segment",
+        "Segment type" => "Type de segment",
+        "Button" => "Bouton",
         _ => key,
     }
 }
@@ -208,6 +229,14 @@ pub(crate) struct Controls {
     pub(crate) tabs: Option<TabDlg>,
     /// Script changes for the app to apply.
     pub(crate) script_ops: Vec<ScriptOp>,
+    /// APP-09 v1.1 §2.5: the popover button whose « Configuration du
+    /// bouton popover » is open.
+    pub(crate) popover: Option<u64>,
+    /// The button bar whose « Configuration de la barre de boutons » is
+    /// open, and the segment edited (from 0).
+    pub(crate) bar: Option<(u64, usize)>,
+    /// *Définir…* of a panel's calculation: (object, its dialog).
+    panel_calc: Option<(u64, CalcEdit)>,
 }
 
 /// A tab label as its calculation: `"Un"`.
@@ -402,12 +431,30 @@ impl Designer {
             .is_some()
     }
 
-    /// Format › Popover Button Setup: the popover's settings (title bar,
-    /// title) are in the Inspector's Position tab, as the tool's own
-    /// setup.
+    /// APP-09 v1.1 §2.5 (B13): Format › Popover Button Setup opens the
+    /// floating « Configuration du bouton popover » of the popover button
+    /// selected (or of a selected popover's button).
     pub fn open_popover_setup(&mut self) {
-        self.show_inspector = true;
-        self.tab = super::Tab::Position;
+        let Some(o) = self
+            .one_selected(&[kind::POPOVER_BUTTON, kind::POPOVER])
+            .and_then(|id| self.object(id))
+        else {
+            return;
+        };
+        let b = if o.kind == kind::POPOVER {
+            o.popover
+        } else {
+            Some(o.id)
+        };
+        self.open_panel(b, None);
+    }
+
+    /// Opens one setup panel (popover button `popover` or button bar
+    /// `bar`), closing the other panels.
+    pub(super) fn open_panel(&mut self, popover: Option<u64>, bar: Option<(u64, usize)>) {
+        self.controls.button = None;
+        self.controls.popover = popover;
+        self.controls.bar = bar;
     }
 
     /// The button bar selected (or the one of a selected segment).
@@ -425,14 +472,15 @@ impl Designer {
         self.button_bar_selected().is_some()
     }
 
-    /// Format › Button Bar Setup: the bar selected, its setup (active
-    /// segment, segments, labels, actions) in the Inspector's Data tab,
-    /// as the tool's own setup.
+    /// APP-09 v1.1 §2.5: Format › Button Bar Setup: the bar selected and
+    /// its floating « Configuration de la barre de boutons », on the
+    /// segment that was selected (else the first).
     pub fn open_button_bar_setup(&mut self) {
+        let seg = self.sel.iter().next().copied();
         if let Some(id) = self.button_bar_selected() {
+            let at = self.segments(id).iter().position(|s| Some(*s) == seg);
             self.sel = [id].into();
-            self.show_inspector = true;
-            self.tab = super::Tab::Data;
+            self.open_panel(None, Some((id, at.unwrap_or(0))));
         }
     }
 
@@ -612,6 +660,23 @@ impl Designer {
     /// control dialog, while open.
     pub(super) fn controls_dialogs(&mut self, ctx: &egui::Context, doc: &Doc) {
         self.button_popover(ctx, doc);
+        self.popover_panel(ctx, doc);
+        self.bar_panel(ctx, doc);
+        let mut c = self.controls.panel_calc.as_ref().map(|x| x.1.clone());
+        let text = calc_dialog(ctx, doc, &mut c);
+        match (text, c) {
+            (Some(text), _) => {
+                if let Some((id, _)) = self.controls.panel_calc.take() {
+                    self.set_label_calc(doc, id, &text);
+                }
+            }
+            (None, None) => self.controls.panel_calc = None,
+            (None, Some(c)) => {
+                if let Some(x) = self.controls.panel_calc.as_mut() {
+                    x.1 = c;
+                }
+            }
+        }
         self.script_dialog(ctx, doc);
         self.step_dialog(ctx, doc);
         self.tab_dialog(ctx, doc);
@@ -903,29 +968,9 @@ impl Designer {
                     egui::StrokeKind::Inside,
                 );
             });
-        if label != o.text.clone().unwrap_or_default() {
-            self.touch("button_label");
-            if let Some(x) = self.object_mut(id) {
-                x.label = (!label.is_empty()).then(|| fmp12::save::text_literal_tokens(&label));
-                x.text = (!label.is_empty()).then_some(label);
-            }
-        }
+        self.set_button_label(id, &label);
         if let Some(p) = style {
-            let icon = match (p, o.icon) {
-                (ly::icon_position::LABEL_ONLY, _) => None,
-                (p, Some(i)) => Some(ly::Icon { position: p, ..i }),
-                (p, None) => {
-                    let svg =
-                        fmstore::icons::import_svg(fmstore::icons::PLACEHOLDER_SVG).into_bytes();
-                    let picture = self.icon_picture(doc, fmstore::icons::DEFAULT_ICON_NAME, &svg);
-                    Some(ly::Icon {
-                        picture,
-                        size: 16,
-                        position: p,
-                    })
-                }
-            };
-            self.set_icon(id, icon);
+            self.set_label_style(doc, id, p);
         }
         if let Some(v) = current
             && let Some(mut s) = o.button.clone()
@@ -940,29 +985,367 @@ impl Designer {
             }
         }
         if picked != action {
-            self.controls.script = None;
-            self.controls.step = None;
-            match picked {
-                ActionKind::None => self.set_action(id, None),
-                ActionKind::Script => {
-                    self.controls.script = Some(ScriptDlg {
-                        id,
-                        ..Default::default()
-                    })
-                }
-                ActionKind::Single => {
-                    let st = o.button.clone().filter(|s| s.id != 0);
-                    self.controls.step = Some(StepDlg {
-                        id,
-                        step: st.as_ref().map(|s| s.id),
-                        st,
-                        ..Default::default()
-                    })
-                }
-            }
+            self.pick_action(&o, picked);
         }
         if !open {
             self.controls.button = None;
+        }
+    }
+
+    /// The label calculation of `id` (a popover's title, a segment's
+    /// label) from *Définir…*; an empty one keeps an empty text. Not
+    /// changed when it does not compile.
+    fn set_label_calc(&mut self, doc: &Doc, id: u64, text: &str) {
+        let tokens = if text.trim().is_empty() {
+            fmp12::save::text_literal_tokens("")
+        } else {
+            match super::objects::compile(doc, text) {
+                Ok(t) => t,
+                Err(_) => return,
+            }
+        };
+        self.touch("label");
+        self.extra.calcs.remove(&(id, "label"));
+        if let Some(o) = self.object_mut(id) {
+            o.label = Some(tokens);
+        }
+    }
+
+    /// The frame of APP-09 v1.1 §2.5's setup panels: floating beside
+    /// object `id`, a title and a close cross, no *OK*; `false` once
+    /// closed.
+    fn panel(
+        &mut self,
+        ctx: &egui::Context,
+        id: u64,
+        title: &str,
+        body: impl FnOnce(&mut Self, &mut egui::Ui),
+    ) -> bool {
+        let Some(o) = self.object(id).cloned() else {
+            return false;
+        };
+        let b = self.layout.absolute(&o);
+        let at = self.canvas_origin + egui::vec2(b.right as f32 + 12.0, b.top as f32);
+        let mut open = true;
+        egui::Area::new(egui::Id::NULL.with(("setup_panel", title)))
+            .order(egui::Order::Foreground)
+            .default_pos(at)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width(282.0);
+                    ui.horizontal(|ui| {
+                        ui.strong(title);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let close = ui.add(egui::Button::new("×").frame(false));
+                            close.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::accesskit::Role::Button,
+                                    true,
+                                    format!("{} ×", t("Close")),
+                                )
+                            });
+                            if close.clicked() {
+                                open = false;
+                            }
+                        });
+                    });
+                    ui.separator();
+                    body(self, ui);
+                });
+            });
+        open
+    }
+
+    /// The six label styles of button `id` (the choices of §2.2).
+    fn style_row(&mut self, ui: &mut egui::Ui, doc: &Doc, id: u64) {
+        let Some(o) = self.object(id) else { return };
+        let position = o.icon.map_or(ly::icon_position::LABEL_ONLY, |i| i.position);
+        let mut style = None;
+        ui.horizontal_wrapped(|ui| {
+            for (pos, name) in super::objects::ICON_POSITIONS {
+                if ui.selectable_label(pos == position, t(name)).clicked() {
+                    style = Some(pos);
+                }
+            }
+        });
+        if let Some(p) = style.filter(|p| *p != position) {
+            self.set_label_style(doc, id, p);
+        }
+    }
+
+    /// A row of choices shown with `on` selected and greyed: what
+    /// APP-09 v1.1 §2.5 shows, with no stored form in LAY-02 (🔸).
+    fn fixed_choices(ui: &mut egui::Ui, names: &[&'static str], on: usize) {
+        ui.add_enabled_ui(false, |ui| {
+            ui.horizontal(|ui| {
+                for (i, n) in names.iter().enumerate() {
+                    let _ = ui.selectable_label(i == on, t(n));
+                }
+            });
+        });
+    }
+
+    /// A calculation box of `id`'s label with its pencil (*Définir…*).
+    fn label_calc_row(&mut self, ui: &mut egui::Ui, doc: &Doc, id: u64, name: &'static str) {
+        ui.label(t(name));
+        ui.horizontal(|ui| {
+            let pencil = ui.button("✏").on_hover_text(t("Specify…"));
+            pencil.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, t("Specify…"))
+            });
+            if pencil.clicked() {
+                let text = self
+                    .object(id)
+                    .and_then(|o| o.label.as_ref())
+                    .map(|l| super::objects::calc_text(doc, l))
+                    .unwrap_or_default();
+                let to = (self.layout.table_occurrence & 0xFFF) as u32;
+                self.controls.panel_calc = Some((id, (text, to, String::new())));
+            }
+            self.calc_field(
+                ui,
+                doc,
+                id,
+                "label",
+                |o| o.label.as_ref(),
+                |o, t| o.label = Some(t.unwrap_or_else(|| fmp12::save::text_literal_tokens(""))),
+            );
+        });
+    }
+
+    /// APP-09 v1.1 §2.5: « Configuration du bouton popover »: label
+    /// styles, label, the side the popover opens on, the popover's title
+    /// (a calculation), *Afficher barre de titre*, *Définir les
+    /// déclencheurs de script…*.
+    fn popover_panel(&mut self, ctx: &egui::Context, doc: &Doc) {
+        let Some(id) = self.controls.popover else {
+            return;
+        };
+        let pop = self
+            .object(id)
+            .filter(|o| o.kind == kind::POPOVER_BUTTON)
+            .and_then(|o| o.popover);
+        let open = self.panel(ctx, id, t("Popover Button Setup"), |d, ui| {
+            d.style_row(ui, doc, id);
+            let mut label = d
+                .object(id)
+                .and_then(|o| o.text.clone())
+                .unwrap_or_default();
+            ui.add(
+                egui::TextEdit::singleline(&mut label)
+                    .hint_text(t("Label"))
+                    .desired_width(f32::INFINITY),
+            )
+            .widget_info(|| {
+                egui::WidgetInfo::labeled(egui::accesskit::Role::TextInput, true, t("Label"))
+            });
+            d.set_button_label(id, &label);
+            // §2.5: right, left (selected in the test), bottom, top.
+            ui.label(t("Popover side"));
+            Self::fixed_choices(ui, &["Right", "Left", "Bottom", "Top"], 1);
+            if let Some(pop) = pop {
+                let mut shown = d.object(pop).is_some_and(|p| p.label.is_some());
+                if shown {
+                    d.label_calc_row(ui, doc, pop, "Popover title");
+                }
+                if ui.checkbox(&mut shown, t("Show Title Bar")).changed() {
+                    d.touch("popover_title");
+                    d.extra.calcs.remove(&(pop, "label"));
+                    if let Some(x) = d.object_mut(pop) {
+                        x.label = shown
+                            .then(|| fmp12::save::text_literal_tokens(crate::i18n::tr("Popover")));
+                    }
+                }
+            }
+            if ui.button(t("Set Script Triggers…")).clicked() {
+                d.sel = [id].into();
+                d.open_triggers();
+            }
+        });
+        if !open {
+            self.controls.popover = None;
+        }
+    }
+
+    /// APP-09 v1.1 §2.5: « Configuration de la barre de boutons »:
+    /// orientation, label styles, *Segment actif :*, the segment strip
+    /// (+, −, « 1 sur 3 », ◀ ▶), the segment's label, type and *Action :*.
+    fn bar_panel(&mut self, ctx: &egui::Context, doc: &Doc) {
+        let Some((bar, at)) = self.controls.bar else {
+            return;
+        };
+        let segs = self.segments(bar);
+        if segs.is_empty() {
+            self.controls.bar = None;
+            return;
+        }
+        let at = at.min(segs.len() - 1);
+        let seg = segs[at];
+        let mut to = at;
+        let open = self.panel(ctx, bar, t("Button Bar Setup"), |d, ui| {
+            Self::fixed_choices(ui, &["Horizontal", "Vertical"], 0);
+            d.style_row(ui, doc, seg);
+            // *Segment actif :*, *Aucun* by default.
+            let to_id = (d.layout.table_occurrence & 0xFFF) as u32;
+            let table = doc.db.table_of(to_id).map_or(0, |t| t.id);
+            let names: Vec<(u64, String)> = segs
+                .iter()
+                .filter_map(|s| d.object(*s))
+                .map(|s| {
+                    let n = match &s.label {
+                        Some(l) => doc.db.eval_tokens(l, table, to_id, None).to_text(),
+                        None => s.text.clone().unwrap_or_default(),
+                    };
+                    (s.id, n)
+                })
+                .collect();
+            let active = d.object(bar).and_then(|b| b.selected);
+            let mut sel = active;
+            ui.horizontal(|ui| {
+                ui.label(t("Active Segment:"));
+                let shown = names
+                    .iter()
+                    .find(|n| Some(n.0) == sel)
+                    .map_or(t("None").to_string(), |n| n.1.clone());
+                egui::ComboBox::from_id_salt("bar_panel_active")
+                    .selected_text(shown)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut sel, None, t("None"));
+                        for (id, n) in &names {
+                            ui.selectable_value(&mut sel, Some(*id), n);
+                        }
+                    });
+            });
+            if sel != active {
+                d.touch("bar_active");
+                if let Some(x) = d.object_mut(bar) {
+                    x.selected = sel;
+                }
+            }
+            // The segment strip.
+            ui.horizontal(|ui| {
+                let named = |ui: &mut egui::Ui, text: &str, name: &'static str, on: bool| {
+                    let r = ui.add_enabled(on, egui::Button::new(text));
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::accesskit::Role::Button, on, t(name))
+                    });
+                    r.clicked()
+                };
+                if named(ui, "+", "Add segment", true) {
+                    d.add_segment(bar);
+                    to = d.segments(bar).len() - 1;
+                }
+                if named(ui, "−", "Remove segment", segs.len() > 1) {
+                    d.delete_segment(bar, seg);
+                    to = at.saturating_sub(1);
+                }
+                ui.label(format!("{} {} {}", at + 1, t("of"), segs.len()));
+                if named(ui, "◀", "Previous segment", at > 0) {
+                    to = at - 1;
+                }
+                if named(ui, "▶", "Next segment", at + 1 < segs.len()) {
+                    to = at + 1;
+                }
+            });
+            d.label_calc_row(ui, doc, seg, "Segment label");
+            // 🔸 the other segment type (*Popover* expected).
+            ui.add_enabled_ui(false, |ui| {
+                egui::ComboBox::from_id_salt("bar_panel_type")
+                    .selected_text(t("Button"))
+                    .show_ui(ui, |_| {});
+            });
+            let Some(o) = d.object(seg).cloned() else {
+                return;
+            };
+            let action = match &d.controls.script {
+                Some(s) if s.id == seg => ActionKind::Script,
+                _ => action_of(&o),
+            };
+            let name = |a: ActionKind| match a {
+                ActionKind::None => t("Do Nothing"),
+                ActionKind::Single => t("Single Step"),
+                ActionKind::Script => t("Perform Script"),
+            };
+            let mut picked = action;
+            ui.horizontal(|ui| {
+                ui.label(t("Action:"));
+                egui::ComboBox::from_id_salt("bar_panel_action")
+                    .selected_text(name(action))
+                    .show_ui(ui, |ui| {
+                        for a in [ActionKind::None, ActionKind::Single, ActionKind::Script] {
+                            ui.selectable_value(&mut picked, a, name(a));
+                        }
+                    });
+            });
+            if picked != action {
+                d.pick_action(&o, picked);
+            }
+        });
+        self.controls.bar = open.then_some((bar, to));
+    }
+
+    /// A button's label typed: its text and label calculation (none when
+    /// empty); nothing when unchanged.
+    fn set_button_label(&mut self, id: u64, label: &str) {
+        if self
+            .object(id)
+            .and_then(|o| o.text.as_deref())
+            .unwrap_or_default()
+            == label
+        {
+            return;
+        }
+        self.touch("button_label");
+        if let Some(x) = self.object_mut(id) {
+            x.label = (!label.is_empty()).then(|| fmp12::save::text_literal_tokens(label));
+            x.text = (!label.is_empty()).then(|| label.to_string());
+        }
+    }
+
+    /// One of the six label styles: label only drops the icon; another
+    /// keeps the icon (BaseCraft's placeholder when there is none) at that
+    /// position.
+    fn set_label_style(&mut self, doc: &Doc, id: u64, p: u32) {
+        let Some(o) = self.object(id) else { return };
+        let icon = match (p, o.icon) {
+            (ly::icon_position::LABEL_ONLY, _) => None,
+            (p, Some(i)) => Some(ly::Icon { position: p, ..i }),
+            (p, None) => {
+                let svg = fmstore::icons::import_svg(fmstore::icons::PLACEHOLDER_SVG).into_bytes();
+                let picture = self.icon_picture(doc, fmstore::icons::DEFAULT_ICON_NAME, &svg);
+                Some(ly::Icon {
+                    picture,
+                    size: 16,
+                    position: p,
+                })
+            }
+        };
+        self.set_icon(id, icon);
+    }
+
+    /// *Action :* changed on button `o`: none at once; Perform Script and
+    /// Single Step through their dialogs.
+    fn pick_action(&mut self, o: &LayoutObject, picked: ActionKind) {
+        let id = o.id;
+        self.controls.script = None;
+        self.controls.step = None;
+        match picked {
+            ActionKind::None => self.set_action(id, None),
+            ActionKind::Script => {
+                self.controls.script = Some(ScriptDlg {
+                    id,
+                    ..Default::default()
+                })
+            }
+            ActionKind::Single => {
+                let st = o.button.clone().filter(|s| s.id != 0);
+                self.controls.step = Some(StepDlg {
+                    id,
+                    step: st.as_ref().map(|s| s.id),
+                    st,
+                    ..Default::default()
+                })
+            }
         }
     }
 
@@ -2070,45 +2453,86 @@ mod tests {
         i18n::set_french(None);
     }
 
-    /// GAPS B11: Format › Popover Button Setup and Button Bar Setup are
-    /// on with their object (or a popover, a segment) selected and open
-    /// the tool's own setup in the Inspector; off with other objects.
+    /// APP-09 v1.1 §2.5, B10–B15: Insert › Popover Button and Button Bar
+    /// make the object at once at the last click, its floating setup
+    /// panel open (not the Inspector); Format › Popover Button Setup and
+    /// Button Bar Setup are on only for their own object (a popover or a
+    /// segment counts as its object) and reopen the same panel.
     #[test]
-    fn popover_and_button_bar_setup_from_the_menu() {
+    fn app09_popover_and_button_bar_setup() {
         let mut h = layout_mode();
-        draw(&mut h, Tool::PopoverButton);
-        let pb = ds_ref(&h)
-            .layout
-            .objects
-            .iter()
-            .find(|o| o.kind == kind::POPOVER_BUTTON)
-            .map(|o| (o.id, o.popover.unwrap()))
-            .unwrap();
-        for id in [pb.0, pb.1] {
-            let d = ds(&mut h);
-            d.select([id]);
-            d.show_inspector = false;
-            d.tab = super::super::Tab::Styles;
-            assert!(d.can_popover_setup() && !d.can_button_bar_setup());
-            d.open_popover_setup();
-            assert!(d.show_inspector && d.tab == super::super::Tab::Position);
-        }
-        draw(&mut h, Tool::ButtonBar);
+        i18n::set_french(Some(true));
         let d = ds(&mut h);
+        d.place = Some(egui::pos2(30.0, 50.0));
+        d.sel.clear();
+        // B10: nothing selected, all greyed.
+        assert!(!d.can_button_setup() && !d.can_popover_setup() && !d.can_button_bar_setup());
+        // B11: the button at once, its popover drawn, the panel open.
+        let before = d.layout.objects.len();
+        d.insert_now(Tool::PopoverButton);
+        assert_eq!(d.layout.objects.len(), before + 2);
+        let pb = *d.sel.iter().next().unwrap();
+        let o = d.object(pb).unwrap().clone();
+        assert_eq!(o.kind, kind::POPOVER_BUTTON);
+        assert_eq!((o.bounds.left, o.bounds.top), (30.0, 50.0));
+        let pop = o.popover.unwrap();
+        assert_eq!(d.controls.popover, Some(pb));
+        d.show_inspector = false;
+        h.run_steps(3);
+        h.get_by_label("Configuration du bouton popover");
+        h.get_by_label("Afficher barre de titre");
+        h.get_by_label("Définir les déclencheurs de script…");
+        assert!(h.query_by_label("OK").is_none(), "no OK");
+        // B12: only the popover items; B13: the same panel again.
+        h.get_by_label("Fermer ×").click();
+        h.run_steps(3);
+        let d = ds(&mut h);
+        assert_eq!(d.controls.popover, None);
+        for id in [pb, pop] {
+            d.select([id]);
+            assert!(d.can_popover_setup() && !d.can_button_setup() && !d.can_button_bar_setup());
+            d.open_popover_setup();
+            assert_eq!(d.controls.popover, Some(pb));
+            assert!(!d.show_inspector, "not the Inspector");
+        }
+        // The panel's title box sets the popover's title.
+        let app = h.state_mut();
+        let (doc, d) = (app.doc.as_ref().unwrap(), app.designer.as_mut().unwrap());
+        d.set_label_calc(doc, pop, "\"Titre\"");
+        let shown = d.object(pop).and_then(|p| p.label.clone()).unwrap();
+        assert_eq!(super::super::objects::calc_text(doc, &shown), "\"Titre\"");
+        // B14: the bar at once, three segments, « 1 sur 3 ».
+        let d = ds(&mut h);
+        d.insert_now(Tool::ButtonBar);
         let bar = *d.sel.iter().next().unwrap();
-        let seg = d
-            .layout
-            .objects
-            .iter()
-            .find(|o| o.parent == Some(bar) && o.kind == kind::BUTTON)
-            .unwrap()
-            .id;
+        assert_eq!(d.object(bar).unwrap().kind, kind::BUTTON_BAR);
+        assert_eq!(d.segments(bar).len(), 3);
+        assert_eq!(d.controls.bar, Some((bar, 0)));
+        assert_eq!(d.controls.popover, None);
+        h.run_steps(3);
+        h.get_by_label("Configuration de la barre de boutons");
+        h.get_by_label("1 sur 3");
+        // The strip: ▶ to the second segment, + adds a fourth.
+        h.get_by_label("Segment suivant").click();
+        h.run_steps(3);
+        h.get_by_label("2 sur 3");
+        h.get_by_label("Ajouter un segment").click();
+        h.run_steps(3);
+        h.get_by_label("4 sur 4");
+        // B15: only Button Bar Setup, from the bar or a segment.
+        let d = ds(&mut h);
+        let seg = d.segments(bar)[1];
+        d.open_panel(None, None);
         d.select([seg]);
         assert!(d.can_button_bar_setup() && !d.can_popover_setup());
         d.open_button_bar_setup();
         assert_eq!(d.sel.iter().copied().collect::<Vec<_>>(), [bar]);
-        assert!(d.show_inspector && d.tab == super::super::Tab::Data);
-        d.select([pb.0, bar]);
+        assert_eq!(d.controls.bar, Some((bar, 1)));
+        assert!(!d.show_inspector);
+        d.select([bar]);
+        assert!(!d.can_button_setup() && !d.can_popover_setup());
+        d.select([pb, bar]);
         assert!(!d.can_button_bar_setup() && !d.can_popover_setup());
+        i18n::set_french(None);
     }
 }

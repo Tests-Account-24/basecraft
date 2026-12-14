@@ -175,6 +175,8 @@ enum Act {
     FromIndex,
     LastVisited,
     Tool(Tool),
+    /// APP-09 v1.1 §2.5: Insert › Popover Button / Button Bar, at once.
+    InsertAtOnce(Tool),
     Part,
     /// LAY-09 v1.4, v1.8 (P10): Insert › a symbol (`SYM_*`), nothing
     /// selected.
@@ -1504,8 +1506,21 @@ impl App {
                 tool("Web Viewer…", "Web Viewer…", Tool::WebViewer),
                 tool("Graphique…", "Chart…", Tool::Chart),
                 tool("Bouton", "Button", Tool::Button),
-                tool("Bouton popover", "Popover Button", Tool::PopoverButton),
-                tool("Barre de boutons", "Button Bar", Tool::ButtonBar),
+                // APP-09 v1.1 §2.5: made at once, no drag.
+                it(
+                    "Bouton popover",
+                    "Popover Button",
+                    "",
+                    true,
+                    Act::InsertAtOnce(Tool::PopoverButton),
+                ),
+                it(
+                    "Barre de boutons",
+                    "Button Bar",
+                    "",
+                    true,
+                    Act::InsertAtOnce(Tool::ButtonBar),
+                ),
                 Sep,
                 it("Image…", "Picture…", "", true, Act::LayoutPicture),
                 Sep,
@@ -1798,8 +1813,8 @@ impl App {
                 ds.can_popover_setup(),
                 Act::PopoverSetup,
             ),
-            // No rule for it (APP-09 leaves popovers out): the popover is
-            // always drawn in Layout mode.
+            // APP-09 v1.1 §2.5: its effect is 🔸 (no change seen; the
+            // popover is always drawn in Layout mode): kept greyed.
             grey("Afficher popover", "Show Popover", ""),
             it(
                 "Configuration de la barre de boutons",
@@ -2824,6 +2839,7 @@ impl App {
                 ds.objects_tab = *t;
             }
             Act::Tool(t) => ds.set_tool(*t),
+            Act::InsertAtOnce(t) => ds.insert_now(*t),
             Act::Part => ds.open_part_setup(),
             Act::Symbol(n) => ds.insert_symbol(d, *n),
             Act::OtherSymbol => ds.open_other_symbol(),
