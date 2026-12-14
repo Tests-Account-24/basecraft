@@ -340,6 +340,16 @@ impl Styled {
         }
     }
 
+    /// `text` (a formatted number or date, §2.4) in the style of this
+    /// value's first character and first paragraph.
+    pub fn whole(&self, text: &str) -> Styled {
+        Styled {
+            text: text.to_string(),
+            chars: self.chars.first().map(|r| (0, r.1)).into_iter().collect(),
+            paras: self.paras.first().map(|r| (0, r.1)).into_iter().collect(),
+        }
+    }
+
     /// No style attribute: stored as a plain value (§4, T15).
     pub fn is_plain(&self) -> bool {
         self.chars.iter().all(|(_, s)| s.mask() == 0)

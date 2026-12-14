@@ -279,14 +279,25 @@ pub fn draw(
                 lk.paint_text(&painter, r, &url);
                 continue;
             }
+            // APP-11: a styled value is drawn with its runs (formatted, in
+            // its first run's style).
+            let styled = at.and_then(|(t, r, f)| doc.db.styled_rep(t, r, f, 1));
             if let Some((s, color)) = value.as_ref().and_then(|v| {
                 let stored = at.and_then(|(t, r, f)| doc.db.stored_rep(t, r, f, 1));
                 crate::objects::formatted(doc, o, v, stored)
             }) {
                 let mut l2 = lk.clone();
                 l2.color = color.unwrap_or(lk.color);
+                if let Some(st) = styled.as_ref().filter(|_| color.is_none()) {
+                    l2.paint_value(&painter, r, &st.whole(&s));
+                    continue;
+                }
                 let ink = l2.paint_text_ink(&painter, r, &s);
                 ink_node(ui, ink, &s, lk);
+                continue;
+            }
+            if let Some(st) = &styled {
+                lk.paint_value(&painter, r, st);
                 continue;
             }
             // Buttons and popover buttons with an icon: the icon in the

@@ -1549,3 +1549,32 @@ fn p09_bit_02_wraps_inside_the_object() {
         );
     }
 }
+
+/// APP-11: a styled field value prints with its runs: « Ada » with « da »
+/// bold, as the Browse-mode Format menu stores it.
+#[test]
+fn pdf_styled_field_value() {
+    use fmstore::styled::{CharStyle, mask};
+    let mut db = db(&PEOPLE);
+    let r = db.tables[0]
+        .records
+        .iter()
+        .position(|r| r.values.get(&NAME).map(String::as_str) == Some("Ada"))
+        .unwrap();
+    let mut s = engine::Styled::plain("Ada");
+    s.apply_chars(1..3, CharStyle::plain(12, [0, 0, 0, 255]), |c| {
+        c.set_face_attr(mask::BOLD, true);
+    });
+    db.tables[0].set_styled(r, NAME, Some(s));
+    let found = sorted(&db);
+    let (bytes, _) = pdf(&db, &Charts::new(), 1, &found, &[], &Paper::letter(), None).unwrap();
+    let v = view(&bytes);
+    let font_of = |tj: &str| {
+        let end = v.find(tj).expect(tj);
+        let start = v[..end].rfind("BT\n").unwrap();
+        let font = v[start..end].rsplit_once("/").unwrap().1;
+        base_font(&bytes, &font[..font.find(' ').unwrap()])
+    };
+    assert!(font_of("(da) Tj").ends_with("-Bold"));
+    assert!(!font_of("(A) Tj").ends_with("-Bold"));
+}
