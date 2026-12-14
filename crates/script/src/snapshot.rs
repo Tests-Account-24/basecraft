@@ -1,20 +1,52 @@
-//! Save Records as Snapshot Link (SCR-24 §2.7): the `.fmpsl` file of
-//! APP-15 §2.3.2, a UTF-8 XML file on one line after its declaration.
+//! The Snapshot Link (`.fmpsl`) of APP-15 §2.3.2, a UTF-8 XML file on one
+//! line after its declaration: written by File › Save/Send Records As ›
+//! Snapshot Link… and by Save Records as Snapshot Link (SCR-24 §2.7), read
+//! by File › Open.
 //!
-//! Left out where the spec gives no rule (🔸): `View` for list and table
-//! views, `SelectedRow`, and `SortList` (the window keeps the sort fields,
-//! not their order or the occurrence ids the element names).
+//! The step leaves out where the spec gives no rule (🔸): `View` for list
+//! and table views, `SelectedRow`, and `SortList` (the window keeps the
+//! sort fields, not their order or the occurrence ids the element names).
 
 use crate::{View, Window};
 
-/// The record ids `ids` in their order, a run of consecutive increasing
-/// ids written `a-b`, one per line.
-fn rows(ids: &[u32]) -> String {
+/// One sort field of a snapshot (`SortList/Sort`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortField {
+    /// The occurrence as in XML (`0x104000 | id`).
+    pub table_id: u64,
+    pub table: String,
+    pub id: u32,
+    pub name: String,
+    pub descending: bool,
+}
+
+/// A Snapshot Link (§2.3.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    /// `filewin:/…` first, then `fmnet:/<address>/<file>`.
+    pub paths: Vec<String>,
+    pub base_table: u32,
+    /// Record ids of the found set, in found-set order.
+    pub rows: Vec<u32>,
+    pub layout: u32,
+    /// `form`; `list` and `table` are BaseCraft's (🔸 FileMaker's).
+    /// Empty: no `View` (the step's list and table views).
+    pub view: String,
+    /// Record ids start at 1. 0: no `SelectedRow` (the step, an empty
+    /// found set).
+    pub selected: u32,
+    pub toolbar: bool,
+    /// Empty: unsorted, no `SortList` (🔸).
+    pub sort: Vec<SortField>,
+}
+
+/// Ids, consecutive increasing runs as `a-b`, one per line (§2.3.2).
+pub fn runs(ids: &[u32]) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut i = 0;
     while i < ids.len() {
         let mut j = i;
-        while j + 1 < ids.len() && ids[j + 1] == ids[j] + 1 {
+        while j + 1 < ids.len() && ids[j + 1] == ids[j].wrapping_add(1) {
             j += 1;
         }
         out.push(if j > i {
@@ -27,15 +59,160 @@ fn rows(ids: &[u32]) -> String {
     out.join("\n")
 }
 
-fn escape(s: &str) -> String {
+/// The inverse of [`runs`].
+pub fn unruns(s: &str) -> Vec<u32> {
+    let mut v = Vec::new();
+    for line in s.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        match line.split_once('-') {
+            Some((a, b)) => {
+                if let (Ok(a), Ok(b)) = (a.parse::<u32>(), b.parse::<u32>())
+                    && a <= b
+                {
+                    v.extend(a..=b);
+                }
+            }
+            None => v.extend(line.parse::<u32>().ok()),
+        }
+    }
+    v
+}
+
+fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
-        .replace('\n', "&#10;")
 }
 
-/// The file's text: the window's file, layout, toolbar state and the
+fn unesc(s: &str) -> String {
+    s.replace("&#10;", "\n")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn tf(b: bool) -> &'static str {
+    if b { "True" } else { "False" }
+}
+
+/// The text between `open` and `close` after `from`.
+fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let a = s.find(open)? + open.len();
+    let b = s[a..].find(close)? + a;
+    Some(&s[a..b])
+}
+
+/// Attribute `name` of the first element `<tag `.
+fn attr(s: &str, tag: &str, name: &str) -> Option<String> {
+    let el = between(s, &format!("<{tag} "), ">")?;
+    between(el, &format!("{name}=\""), "\"").map(unesc)
+}
+
+impl Snapshot {
+    /// The file: a declaration line, then one line without indentation.
+    /// `Mode` is always `browseMode` (S02: also from Layout mode).
+    pub fn write(&self) -> String {
+        let paths: Vec<String> = self.paths.iter().map(|p| esc(p)).collect();
+        let mut s = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<FPSL><UIState>");
+        s += &format!(
+            "<UniversalPathList>{}</UniversalPathList>",
+            paths.join("&#10;")
+        );
+        s += &format!(
+            "<Rows type=\"nativeIDList\" rowCount=\"{}\" baseTableId=\"{}\"><![CDATA[{}]]></Rows>",
+            self.rows.len(),
+            self.base_table,
+            runs(&self.rows)
+        );
+        s += &format!("<Layout id=\"{}\"></Layout>", self.layout);
+        if !self.view.is_empty() {
+            s += &format!("<View type=\"{}\"></View>", self.view);
+        }
+        if self.selected != 0 {
+            s += &format!(
+                "<SelectedRow type=\"nativeID\" id=\"{}\"></SelectedRow>",
+                self.selected
+            );
+        }
+        s += &format!(
+            "<StatusToolbar visible=\"{}\"></StatusToolbar>",
+            tf(self.toolbar)
+        );
+        s += "<Mode value=\"browseMode\"></Mode>";
+        if !self.sort.is_empty() {
+            s += "<SortList BlanksLast=\"False\" Maintain=\"True\" value=\"True\">";
+            for f in &self.sort {
+                let ty = if f.descending {
+                    "Descending"
+                } else {
+                    "Ascending"
+                };
+                s += &format!(
+                    "<Sort type=\"{ty}\"><PrimaryField><Field tableId=\"{}\" table=\"{}\" id=\"{}\" name=\"{}\"></Field></PrimaryField></Sort>",
+                    f.table_id,
+                    esc(&f.table),
+                    f.id,
+                    esc(&f.name)
+                );
+            }
+            s += "</SortList>";
+        }
+        s += "</UIState></FPSL>";
+        s
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let paths = between(s, "<UniversalPathList>", "</UniversalPathList>")?;
+        let paths = unesc(paths)
+            .lines()
+            .map(str::to_string)
+            .filter(|p| !p.is_empty())
+            .collect();
+        let num = |tag: &str, name: &str| attr(s, tag, name).and_then(|v| v.parse::<u32>().ok());
+        let rows = between(s, "<![CDATA[", "]]>")
+            .map(unruns)
+            .unwrap_or_default();
+        let mut sort = Vec::new();
+        let mut rest = s;
+        while let Some(i) = rest.find("<Sort ") {
+            rest = &rest[i + 1..];
+            let el = rest.split("</Sort>").next().unwrap_or_default();
+            let f = |n: &str| attr(el, "Field", n).unwrap_or_default();
+            sort.push(SortField {
+                table_id: f("tableId").parse().unwrap_or(0),
+                table: f("table"),
+                id: f("id").parse().unwrap_or(0),
+                name: f("name"),
+                descending: attr(&format!("<{el}"), "Sort", "type").as_deref()
+                    == Some("Descending"),
+            });
+        }
+        Some(Self {
+            paths,
+            base_table: num("Rows", "baseTableId")?,
+            rows,
+            layout: num("Layout", "id").unwrap_or(0),
+            view: attr(s, "View", "type").unwrap_or_else(|| "form".into()),
+            selected: num("SelectedRow", "id").unwrap_or(0),
+            toolbar: attr(s, "StatusToolbar", "visible").as_deref() != Some("False"),
+            sort,
+        })
+    }
+
+    /// The local file of the first `filewin:` / `filemac:` path.
+    pub fn local_path(&self) -> Option<std::path::PathBuf> {
+        self.paths.iter().find_map(|p| {
+            let rest = p
+                .strip_prefix("filewin:/")
+                .or_else(|| p.strip_prefix("filemac:"))?;
+            Some(std::path::PathBuf::from(rest))
+        })
+    }
+}
+
+/// The step's file: the window's file, layout, toolbar state and the
 /// records `ids` of base table `table`.
 pub fn fmpsl(w: &Window, table: u32, ids: &[u32]) -> String {
     // The local path, then one `fmnet:` path per address of the machine.
@@ -47,35 +224,79 @@ pub fn fmpsl(w: &Window, table: u32, ids: &[u32]) -> String {
             paths.push(format!("fmnet:/{ip}/{file}"));
         }
     }
-    let view = match w.view {
-        View::Form => r#"<View type="form"></View>"#,
-        _ => "",
-    };
-    let toolbar = if w.toolbar { "True" } else { "False" };
-    format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<FPSL><UIState><UniversalPathList>{}</UniversalPathList>\
-         <Rows type=\"nativeIDList\" rowCount=\"{}\" baseTableId=\"{table}\"><![CDATA[{}]]></Rows>\
-         <Layout id=\"{}\"></Layout>{view}<StatusToolbar visible=\"{toolbar}\"></StatusToolbar>\
-         <Mode value=\"browseMode\"></Mode></UIState></FPSL>",
-        escape(&paths.join("\n")),
-        ids.len(),
-        rows(ids),
-        w.layout,
-    )
+    Snapshot {
+        paths,
+        base_table: table,
+        rows: ids.to_vec(),
+        layout: w.layout,
+        view: match w.view {
+            View::Form => "form".into(),
+            _ => String::new(),
+        },
+        selected: 0,
+        toolbar: w.toolbar,
+        sort: Vec::new(),
+    }
+    .write()
 }
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
 
     /// APP-15 §2.3.2: runs of consecutive ids in found-set order only.
     #[test]
     fn rows_collapse_runs() {
         assert_eq!(
-            rows(&[74, 76, 72, 73, 85, 86, 87, 88, 89, 3]),
+            runs(&[74, 76, 72, 73, 85, 86, 87, 88, 89, 3]),
             "74\n76\n72-73\n85-89\n3"
         );
-        assert_eq!(rows(&[5, 4]), "5\n4");
-        assert_eq!(rows(&[]), "");
+        assert_eq!(runs(&[5, 4]), "5\n4");
+        assert_eq!(runs(&[]), "");
+    }
+
+    /// §2.3.2 (S01): runs of consecutive increasing ids in found-set
+    /// order, single ids alone (`72-73`, `85-89`).
+    #[test]
+    fn snapshot_runs() {
+        let ids = [74, 76, 72, 73, 85, 86, 87, 88, 89, 3, 2, 1];
+        let s = runs(&ids);
+        assert_eq!(s, "74\n76\n72-73\n85-89\n3\n2\n1");
+        assert_eq!(unruns(&s), ids);
+    }
+
+    /// §2.3.2: the file's form, one line after the declaration; read back.
+    #[test]
+    fn snapshot_file() {
+        let s = Snapshot {
+            paths: vec![
+                "filewin:/C:/x/R4.fmp12".into(),
+                "fmnet:/192.0.2.7/R4.fmp12".into(),
+            ],
+            base_table: 129,
+            rows: vec![74, 76, 72, 73],
+            layout: 3,
+            view: "form".into(),
+            selected: 1,
+            toolbar: true,
+            sort: vec![SortField {
+                table_id: 1065089,
+                table: "fnd".into(),
+                id: 173,
+                name: "kU0".into(),
+                descending: false,
+            }],
+        };
+        let text = s.write();
+        assert_eq!(
+            text,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<FPSL><UIState><UniversalPathList>filewin:/C:/x/R4.fmp12&#10;fmnet:/192.0.2.7/R4.fmp12</UniversalPathList><Rows type=\"nativeIDList\" rowCount=\"4\" baseTableId=\"129\"><![CDATA[74\n76\n72-73]]></Rows><Layout id=\"3\"></Layout><View type=\"form\"></View><SelectedRow type=\"nativeID\" id=\"1\"></SelectedRow><StatusToolbar visible=\"True\"></StatusToolbar><Mode value=\"browseMode\"></Mode><SortList BlanksLast=\"False\" Maintain=\"True\" value=\"True\"><Sort type=\"Ascending\"><PrimaryField><Field tableId=\"1065089\" table=\"fnd\" id=\"173\" name=\"kU0\"></Field></PrimaryField></Sort></SortList></UIState></FPSL>"
+        );
+        assert_eq!(Snapshot::parse(&text).unwrap(), s);
+        assert_eq!(
+            s.local_path().unwrap(),
+            std::path::PathBuf::from("C:/x/R4.fmp12")
+        );
     }
 }
