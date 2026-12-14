@@ -1489,6 +1489,7 @@ fn perf_script_loop() {
 }
 
 mod datafiles;
+mod front;
 #[cfg(not(target_arch = "wasm32"))]
 mod net;
 mod rec07;

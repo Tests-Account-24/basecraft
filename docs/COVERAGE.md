@@ -13,8 +13,8 @@ test until this page and the test are updated together.
 
 | Category | Reference | Total | Implemented | Partial | Missing | Test |
 |----------|-----------|------:|------------:|--------:|--------:|------|
-| Calculation functions | [functions.txt](reference/functions.txt) | 236 | 209 | 27 | 0 | `cargo test -p calc registry_coverage -- --nocapture` |
-| `Get()` flags | [get_functions.txt](reference/get_functions.txt) | 138 | 130 | 8 | 0 | `cargo test -p script get_coverage -- --nocapture` |
+| Calculation functions | [functions.txt](reference/functions.txt) | 236 | 220 | 16 | 0 | `cargo test -p calc registry_coverage -- --nocapture` |
+| `Get()` flags | [get_functions.txt](reference/get_functions.txt) | 138 | 135 | 3 | 0 | `cargo test -p script get_coverage -- --nocapture` |
 | Script steps | [script_steps.txt](reference/script_steps.txt) | 222 | 160 | 16 | 0 (+46 desktop error) | `cargo test -p script step_coverage -- --nocapture` |
 | Script triggers | [script_triggers.txt](reference/script_triggers.txt) | 26 | 22 | 0 | 4 | `cargo test -p basecraft trigger_coverage -- --nocapture` |
 | Layout object kinds | [layout_objects.txt](reference/layout_objects.txt) | 19 | 15 | 4 | 0 | `cargo test -p basecraft layout_object_coverage -- --nocapture` |
@@ -54,18 +54,16 @@ decompiled.
 
 1. **ExecuteSQL / ExecuteSQLe** run on the clean-room `cal01::sql` (CAL-41a/b, checked
    against FileMaker 26): joins, subqueries (correlated too), UNION, the functions, FQL
-   errors and the FileMaker_Tables / Fields / BaseTables / BaseTableFields system tables;
-   still no `alias.*`, no text `+` / `-`, ModCount is 0, no FileMaker_ValueLists.
+   errors, `alias.*`, text `+` / `-` and the FileMaker_Tables / Fields / BaseTables /
+   BaseTableFields / ValueLists system tables; ModCount is 0 (what it counts is unknown).
 2. **Checkbox sets and radio button sets**: their columns are not checked against
    FileMaker's (PROGRESS.md M4). In a new file (BaseCraft's plain theme) FileMaker 26
    draws the five field controls the designer places (FORMAT.md §14, New files).
-3. **`Get()` flags a local solution still misses**: CustomMenuSetName
-   (custom menu sets are not decoded), WindowStyle, WindowUUID, PersistentID (error 1225
-   where FileMaker answers). The active-field flags see only fields a script entered, and
-   RecordModificationCount is written back on save (a record changed without a commit counts one). The
-   other missing flags belong to servers, FileMaker Go or plug-ins.
-4. **Styled-text functions** (TextColor, TextStyleAdd, …) keep the plain text only, and
-   **CryptEncrypt / CryptDecrypt** use their own byte layout (not readable by FileMaker).
+3. **`Get()` flags a local solution still misses**: PersistentID (error 1225 where
+   FileMaker answers); RecordModificationCount is written back on save (a record changed
+   without a commit counts one); no Caps Lock in ActiveModifierKeys. The other missing
+   flags belong to servers, FileMaker Go or plug-ins.
+4. **CryptEncrypt / CryptDecrypt** use their own byte layout (not readable by FileMaker).
 5. **Web viewers** show their page on Windows, macOS and Linux under X11 or XWayland
    (native webview: WebView2, WKWebView, WebKitGTK 4.1) and in the web
    version (a sandboxed `<iframe>` over the canvas: scripts and forms only, no same origin,
@@ -94,12 +92,11 @@ decompiled.
    as XML, Save Records as JSONL and Execute FileMaker Data API run on the desktop build
    (partial, below) and still return 3 in the web build.
 
-## Calculation functions: partial (27)
+## Calculation functions: partial (16)
 
 Left to `Context::host_function`, which no BaseCraft host answers (error 3, "not
 available", or empty text where FileMaker gives that on a desktop): GetLiveText,
-GetLiveTextAsJSON (iOS features); GetTextFromPDF (no PDF text extractor in the build);
-GetLayoutObjectOwnerInfo (layout object UUIDs are not decoded); GetEmbedding,
+GetLiveTextAsJSON (iOS features); GetTextFromPDF (no PDF text extractor in the build); GetEmbedding,
 GetTokenCount, ComputeModel, PredictFromModel, GetModelAttributes, GetRAGSpaceInfo (AI
 models).
 
@@ -110,16 +107,18 @@ memory for the session, not saved in the file). GetThumbnail (computed by calc, 
 every calculation) scales PNG, JPEG and BMP pictures down to fit, proportions kept, never
 enlarged; a GIF comes back unscaled, a file path empty.
 
-Short of FileMaker: TextColor, TextColorRemove, TextFont, TextFontRemove, TextFormatRemove,
-TextSize, TextSizeRemove, TextStyleAdd, TextStyleRemove (styles dropped); CryptEncrypt,
-CryptDecrypt, CryptEncryptBase64, CryptDecryptBase64 (own byte layout); ExecuteSQL,
-ExecuteSQLe (no `alias.*`, no text `+` / `-`, ModCount 0, no FileMaker_ValueLists); GetAddonInfo (empty: no add-ons are installed;
-FileMaker's answer for that is not documented or checked); GetLayoutObjectAttribute
-(answers in scripts and the Data Viewer only, so empty in layout calculations; rotation 0;
-the window's chrome is taken to sit above the content; the front tab panel is the stored
-one; a graphic's source and a chart's content are empty, a web viewer's content is its
-page's HTML once loaded (desktop app); `content` is the
-value's text, not its display format).
+Short of FileMaker: CryptEncrypt, CryptDecrypt, CryptEncryptBase64, CryptDecryptBase64 (own
+byte layout); ExecuteSQL, ExecuteSQLe (ModCount 0); GetLayoutObjectOwnerInfo (layout object
+UUIDs are not decoded: every id gets CAL-21's not-found JSON).
+
+Now complete: the styled-text functions (TextColor, TextStyleAdd, …) keep their runs in
+calculations and in fields a styled result is stored into (APP-11 runs; the styles APP-11
+gives no stored form are dropped there); GetAddonInfo gives CAL-21's not-found answer (no
+add-ons); GetLayoutObjectAttribute answers in scripts, the Data Viewer and layout
+calculations (the front window as last drawn), rotation from LAY-06 (the window's chrome is
+taken to sit above the content; the front tab panel is the stored one; a graphic's source
+and a chart's content are empty, a web viewer's content is its page's HTML once loaded
+(desktop app); `content` is the value's text, not its display format; `name` is empty).
 
 Missing: none.
 
@@ -168,10 +167,11 @@ RecordOpenState and RecordOpenCount see a record a script opened, and the app's 
 being edited when a script starts (an OnRecordCommit script sees it open: 1 new, 2
 modified).
 
-Partial (8): ActiveFieldName, ActiveFieldTableName, ActiveFieldContents,
-ActiveRepetitionNumber, ActiveLayoutObjectName (empty / 0 with no active field, but only
-fields and objects a script entered: the app's own focus is not passed to the engine);
-ModifiedFields (only a record a script opened); ActiveModifierKeys (no Caps Lock);
+The active-field flags (ActiveFieldName, ActiveFieldTableName, ActiveFieldContents,
+ActiveRepetitionNumber, ActiveLayoutObjectName, the selection) follow the field the user is
+in, in scripts and layout calculations, else the field a script entered.
+
+Partial (3): ModifiedFields (only a record a script opened); ActiveModifierKeys (no Caps Lock);
 RecordModificationCount (the file's record key 252, then each commit of a changed existing
 record in the app or a script; written back on save, where a record changed without such a
 commit (Replace Field Contents, Relookup, imports) counts one). LastErrorDetail is set by Revert Transaction, a
@@ -192,13 +192,17 @@ The window geometry, content and screen sizes, modifier keys, network addresses 
 active field, object and portal row (CAL-32, CAL-34, CAL-37) are cal01's `Get` table with the
 window as its host (`crates/script/src/host_gets.rs`).
 
-Answered with cal01's default outside a host (24; counted as answered by the test, empty or
-cal01's value where FileMaker gives the host's): PrinterName, SystemAppearance, SystemIPAddress, WindowDesktopHeight,
-WindowDesktopWidth, HostIPAddress, AllowFormattingBarState, CustomMenuSetName,
-HostApplicationVersion, DocumentsPathListing, WindowStyle, PersistentID, TriggerGestureInfo,
-NetworkType, ConnectionAttributes, OpenDataFileInfo, InstalledFMPluginsAsJSON,
-SessionIdentifier, CacheFileName, CacheFilePath, SystemStorageAvailable, LastStepTokensUsed,
-AccountPasswordDaysRemaining, WindowUUID.
+WindowStyle, WindowUUID (32 upper-case hex digits, stable per window), WindowDesktopHeight
+and WindowDesktopWidth (the window's screen) and AllowFormattingBarState (1) come from the
+window too; CustomMenuSetName from the installed menu set in scripts. CacheFileName,
+CacheFilePath, SystemStorageAvailable and SystemIPAddress are read locally; the host flags
+(HostIPAddress, HostApplicationVersion, NetworkType, ConnectionAttributes) are empty, as
+FileMaker gives them for a local file (CAL-38).
+
+Answered with cal01's default (empty, or cal01's value where FileMaker gives the host's):
+PrinterName (BaseCraft names no printer), SystemAppearance, DocumentsPathListing,
+OpenDataFileInfo, InstalledFMPluginsAsJSON, PersistentID, TriggerGestureInfo,
+SessionIdentifier, LastStepTokensUsed, AccountPasswordDaysRemaining.
 
 ## Script steps
 

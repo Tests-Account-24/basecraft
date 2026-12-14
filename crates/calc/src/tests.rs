@@ -816,33 +816,22 @@ fn registry_coverage() {
     println!("missing: {missing:?}");
     println!("Get() flags built in: {builtin} / {}", flags.len());
     assert_eq!(reference.len(), 236); // with DatabaseNames and WindowNames, written without parentheses (SCH-05)
-    assert_eq!((implemented, partial.len()), (236, 27));
+    assert_eq!((implemented, partial.len()), (236, 16));
     assert_eq!(flags.len(), 138); // CAL-42b §4.2: 138 parameters
 }
 
-/// Registered functions short of FileMaker (docs/COVERAGE.md): styled
-/// text keeps no styles, CryptEncrypt has its own byte layout, ExecuteSQL
-/// (cal01) has no `alias.*` nor text `+`, GetAddonInfo is empty
-/// (no add-ons; not checked), GetLayoutObjectAttribute answers only in
-/// scripts and misses some attributes.
-const PARTIAL_FUNCTIONS: [&str; 17] = [
-    "TextColor",
-    "TextColorRemove",
-    "TextFont",
-    "TextFontRemove",
-    "TextFormatRemove",
-    "TextSize",
-    "TextSizeRemove",
-    "TextStyleAdd",
-    "TextStyleRemove",
+/// Registered functions short of FileMaker (docs/COVERAGE.md):
+/// CryptEncrypt has its own byte layout, ExecuteSQL's ModCount is 0
+/// (CAL-41b: what it counts is unknown), GetLayoutObjectOwnerInfo knows
+/// no object UUID.
+const PARTIAL_FUNCTIONS: [&str; 7] = [
     "CryptEncrypt",
     "CryptDecrypt",
     "CryptEncryptBase64",
     "CryptDecryptBase64",
     "ExecuteSQL",
     "ExecuteSQLe",
-    "GetAddonInfo",
-    "GetLayoutObjectAttribute",
+    "GetLayoutObjectOwnerInfo",
 ];
 
 /// The custom functions pasted into FileMaker Pro 26 to check these
@@ -1001,4 +990,18 @@ fn parse_cache_follows_custom_functions() {
     };
     assert_eq!(eval_text("1,5 + 1", &mut fr), "2,5");
     assert_ne!(eval_text("1,5 + 1", &mut MemoryContext::default()), "2,5");
+}
+
+/// CAL-21 §2.5 (M09, T32): no add-on and no known object UUID, so every
+/// id is one not found.
+#[test]
+fn addon_and_owner_info_not_found() {
+    check(&[
+        ("GetAddonInfo ( \"zz\" )", "{\r\t\"APIVers\" : 2\r}"),
+        ("GetAddonInfo ( \"\" )", "?"),
+        (
+            "GetLayoutObjectOwnerInfo ( \"po\" )",
+            "{\r\t\"APIVers\" : 1,\r\t\"Object\" : \r\t{\r\t\t\"Index\" : 4294967295,\r\t\t\"Name\" : \"\",\r\t\t\"Owners\" : \r\t\t{\r\t\t\t\"Layout\" : \r\t\t\t{\r\t\t\t\t\"Name\" : \"\",\r\t\t\t\t\"UUID\" : \"\"\r\t\t\t}\r\t\t}\r\t}\r}",
+        ),
+    ]);
 }

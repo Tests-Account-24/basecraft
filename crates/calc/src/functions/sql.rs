@@ -194,6 +194,13 @@ impl Design for SchemaDesign {
     fn relationships(&self) -> Vec<d::Relationship> {
         Vec::new()
     }
+    fn value_list_source(&self, id: u32) -> String {
+        let s = &self.schema;
+        s.value_lists
+            .iter()
+            .find(|v| v.id as u32 == id)
+            .map_or_else(String::new, |v| v.source.clone())
+    }
 }
 
 /// A calc host seen as a cal01 context: only what `cal01::sql` reads.

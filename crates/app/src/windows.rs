@@ -44,10 +44,8 @@ pub fn list_files(main: &mut App) {
         std::iter::once(main.doc.as_mut()).chain(main.others.iter_mut().map(|a| a.doc.as_mut()));
     for (d, all) in docs.zip(lists) {
         if let Some(d) = d {
-            d.db.windows = engine::Windows {
-                file: d.name.clone(),
-                all,
-            };
+            d.db.windows.file = d.name.clone();
+            d.db.windows.all = all;
         }
     }
 }

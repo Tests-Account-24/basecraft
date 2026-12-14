@@ -11,19 +11,24 @@ use crate::value::{Container, Value};
 
 /// Functions FileMaker Pro on a desktop answers with empty text, not an
 /// error, when there is nothing to report (oracle on Windows).
-/// GetAddonInfo with no add-on installed is assumed empty (not checked).
-const EMPTY_BY_DEFAULT: [&str; 3] = [
-    "ListPersistentDataIDs",
-    "GetLayoutObjectAttribute",
-    "GetAddonInfo",
-];
+const EMPTY_BY_DEFAULT: [&str; 2] = ["ListPersistentDataIDs", "GetLayoutObjectAttribute"];
 
 fn host(ev: &mut Evaluator, name: &str, a: &[Value]) -> R {
     ev.ctx.host_function(name, a).unwrap_or_else(|| {
         if EMPTY_BY_DEFAULT.contains(&name) {
-            Ok(Value::empty())
-        } else {
-            Err(unavailable(name))
+            return Ok(Value::empty());
+        }
+        // CAL-21 §2.5: no add-on is installed and no layout object UUID is
+        // known here, so every id is one not found.
+        let arg = a.first().map(Value::to_text).unwrap_or_default();
+        match name {
+            "GetLayoutObjectOwnerInfo" | "GetAddonInfo" => {
+                Ok(match cal01::misc::not_found(name, &arg) {
+                    Ok(v) => Value::text(v.to_text(fmlocale::en_us())),
+                    Err(_) => Value::text("?"),
+                })
+            }
+            _ => Err(unavailable(name)),
         }
     })
 }
@@ -43,7 +48,6 @@ host_fns! {
     get_live_text => "GetLiveText",
     get_live_text_as_json => "GetLiveTextAsJSON",
     get_text_from_pdf => "GetTextFromPDF",
-    get_layout_object_owner_info => "GetLayoutObjectOwnerInfo",
     get_embedding => "GetEmbedding",
     get_token_count => "GetTokenCount",
     compute_model => "ComputeModel",
@@ -54,6 +58,10 @@ host_fns! {
 
 // Answered by the script host (`script::Engine`, in scripts and the Data
 // Viewer); outside a script they keep the defaults above.
+
+pub fn get_layout_object_owner_info(ev: &mut Evaluator, a: &[Value]) -> R {
+    host(ev, "GetLayoutObjectOwnerInfo", a)
+}
 
 pub fn get_addon_info(ev: &mut Evaluator, a: &[Value]) -> R {
     host(ev, "GetAddonInfo", a)

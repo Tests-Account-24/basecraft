@@ -143,6 +143,9 @@ pub struct ValueList {
     pub id: u64,
     pub name: String,
     pub items: Vec<String>,
+    /// CAL-41b §2.7 `FileMaker_ValueLists`' `Source`: `Custom`, `Field`,
+    /// `External` or `Related` (empty when unknown).
+    pub source: String,
 }
 
 /// A table's records as ExecuteSQL sees them.

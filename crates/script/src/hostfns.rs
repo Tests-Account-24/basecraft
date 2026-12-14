@@ -321,3 +321,53 @@ fn enclosing<'l>(l: &'l Layout, o: &LayoutObject) -> Option<&'l LayoutObject> {
     }
     None
 }
+
+/// CAL-21, CAL-32, CAL-34: the window as last drawn answers the
+/// calculations no script runs (layout calculations, calculation fields):
+/// [`engine::Windows::front`]. Persistent data is a script's only.
+pub struct FrontWindow(pub Window);
+
+impl FrontWindow {
+    fn seen<'a>(
+        &'a self,
+        db: &'a Database,
+        (table, to, record): (u32, u32, Option<usize>),
+    ) -> Seen<'a> {
+        let w = &self.0;
+        // A calculation of the layout's own table: the layout's occurrence.
+        let to = match to {
+            0 => db
+                .layouts
+                .iter()
+                .find(|l| l.id == w.layout)
+                .map_or(0, |l| (l.table_occurrence & 0xFFF) as u32),
+            to => to,
+        };
+        Seen {
+            db,
+            window: w,
+            table,
+            to,
+            record,
+            persistent: &[],
+        }
+    }
+}
+
+impl engine::FrontWindow for FrontWindow {
+    fn function(
+        &self,
+        db: &Database,
+        at: (u32, u32, Option<usize>),
+        name: &str,
+        args: &[Value],
+    ) -> Option<Value> {
+        (name == "GetLayoutObjectAttribute")
+            .then(|| self.seen(db, at).call(name, args))
+            .flatten()
+    }
+
+    fn get(&self, db: &Database, at: (u32, u32, Option<usize>), flag: &str) -> Option<Value> {
+        crate::host_gets::get(&mut self.seen(db, at), flag)
+    }
+}

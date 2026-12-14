@@ -3,6 +3,7 @@
 
 use calc::schema as cs;
 use fmp12::schema::{DataType, FieldKind};
+use fmp12::valuelists::Source;
 
 use crate::Database;
 
@@ -127,6 +128,17 @@ impl Database {
                     id: v.id as u64,
                     name: v.name.clone(),
                     items: self.value_list_values(v.id),
+                    source: match &v.source {
+                        Source::Custom(_) => "Custom",
+                        Source::Field {
+                            related_from: Some(_),
+                            ..
+                        } => "Related",
+                        Source::Field { .. } => "Field",
+                        Source::External { .. } => "External",
+                        Source::Unknown(_) => "",
+                    }
+                    .into(),
                 })
                 .collect(),
         }

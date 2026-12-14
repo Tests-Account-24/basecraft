@@ -115,3 +115,31 @@ fn typing_and_replacing_keep_the_runs() {
     db.set_values(t, r, &[(tf, "zz".into())]);
     assert!(db.styled_rep(t, r, tf, 1).is_none());
 }
+
+/// CAL-11 / APP-11 §2.4: a stored calculation's styled result keeps its
+/// runs, saved and read back; a calculation copying it sees them.
+#[test]
+fn styled_calculation_results_are_stored_styled() {
+    let (mut file, mut db, t, ids) = file_with(&[("src", DataType::Text, false)]);
+    let f = FieldSpec::calculated(
+        "colored",
+        DataType::Text,
+        "TextStyleAdd ( TextColor ( src ; 255 ) ; Bold )",
+    );
+    let cf = db.add_field(&mut file, t, &f).unwrap();
+    let r = db.new_record(t).unwrap();
+    db.set_values(t, r, &[(ids[0], "ab".into())]);
+    let want = "<span style=\"color: #0000FF;font-weight: bold;\" >ab</span>";
+    let css = |db: &Database| {
+        db.eval_source("GetAsCSS ( colored )", t, 0, Some(0))
+            .to_text()
+    };
+    assert_eq!(db.value(t, r, cf).to_text(), "ab");
+    let s = db.styled_rep(t, r, cf, 1).expect("runs kept");
+    assert_eq!(s.chars[0].1.mask(), mask::COLOR | mask::BOLD);
+    assert_eq!(css(&db), want);
+    let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let back = Database::load(&file).unwrap();
+    assert_eq!(back.styled_rep(t, 0, cf, 1), Some(s));
+    assert_eq!(css(&back), want);
+}

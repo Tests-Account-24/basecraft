@@ -20,6 +20,10 @@ const ROUTED: &[&str] = &[
     "WindowZoomLevel",
     "WindowStyle",
     "WindowOrientation",
+    "WindowUUID",
+    "WindowDesktopHeight",
+    "WindowDesktopWidth",
+    "AllowFormattingBarState",
     "LayoutViewState",
     "StatusAreaState",
     "MenubarState",
@@ -59,6 +63,25 @@ fn int(n: impl Into<i64>) -> V {
 /// Points, rounded.
 fn pts(x: f64) -> V {
     int(x.round() as i64)
+}
+
+/// CAL-32 `Get ( WindowUUID )`: 32 upper-case hexadecimal digits, the
+/// same for a window on every call. ponytail: made from the file, the
+/// window's id and a random key of the session, so a window opened in the
+/// place of a closed one (same id) gets the closed one's.
+fn window_uuid(file: &str, id: u32) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    static KEY: std::sync::OnceLock<std::collections::hash_map::RandomState> =
+        std::sync::OnceLock::new();
+    let key = KEY.get_or_init(Default::default);
+    let half = |salt: u8| {
+        let mut h = key.build_hasher();
+        h.write(file.as_bytes());
+        h.write_u32(id);
+        h.write_u8(salt);
+        h.finish()
+    };
+    format!("{:016X}{:016X}", half(0), half(1))
 }
 
 impl Seen<'_> {
@@ -154,6 +177,13 @@ impl cal01::Context for Seen<'_> {
             "WindowVisible" => int(!w.hidden),
             "WindowZoomLevel" => int(w.zoom),
             "WindowStyle" => int(w.style()),
+            "WindowUUID" => V::Text(window_uuid(&h.file_name, w.id)),
+            // 🔸 CAL-32: all monitors in FileMaker; the window's screen here.
+            "WindowDesktopHeight" => h.screen.map_or_else(V::empty, |s| pts(s.1)),
+            "WindowDesktopWidth" => h.screen.map_or_else(V::empty, |s| pts(s.0)),
+            // CAL-32 §2.2: 1 by default. ponytail: Allow Formatting Bar
+            // (step 115) is not run, so it stays 1.
+            "AllowFormattingBarState" => int(1),
             "LayoutViewState" => int(match w.view {
                 View::Form => 0,
                 View::List => 1,

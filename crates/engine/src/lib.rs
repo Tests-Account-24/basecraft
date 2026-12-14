@@ -3,6 +3,7 @@
 //! semantics.
 
 mod access;
+mod calc_styles;
 pub mod charset;
 mod dbf;
 pub mod export;
@@ -315,6 +316,55 @@ pub struct Database {
 pub struct Windows {
     pub file: String,
     pub all: Vec<(String, String)>,
+    /// The front window as last drawn, for calculations no script runs
+    /// (layout calculations, calculation fields): CAL-21
+    /// GetLayoutObjectAttribute, the window's `Get` flags.
+    pub front: Front,
+}
+
+/// What the front window answers for calculation `(table, occurrence,
+/// record)`; `None` leaves the calculation engine's default.
+pub trait FrontWindow: Send + Sync {
+    fn function(
+        &self,
+        db: &Database,
+        at: (u32, u32, Option<usize>),
+        name: &str,
+        args: &[Value],
+    ) -> Option<Value>;
+    fn get(&self, db: &Database, at: (u32, u32, Option<usize>), flag: &str) -> Option<Value>;
+}
+
+/// [`Windows::front`]: set by the application.
+#[derive(Clone, Default)]
+pub struct Front(pub Option<std::sync::Arc<dyn FrontWindow>>);
+
+impl std::fmt::Debug for Front {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "Front(set)"
+        } else {
+            "Front(none)"
+        })
+    }
+}
+
+thread_local! {
+    /// Inside a [`FrontWindow`] call: a calculation it evaluates (a hide
+    /// condition) does not ask it again.
+    static IN_FRONT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with the front window of `db`, unless already inside it.
+fn with_front<T>(db: &Database, f: impl FnOnce(&dyn FrontWindow) -> Option<T>) -> Option<T> {
+    let w = db.windows.front.0.as_ref()?;
+    if IN_FRONT.with(std::cell::Cell::get) {
+        return None;
+    }
+    IN_FRONT.with(|c| c.set(true));
+    let out = f(w.as_ref());
+    IN_FRONT.with(|c| c.set(false));
+    out
 }
 
 impl Windows {
@@ -1841,7 +1891,9 @@ impl Database {
     /// record. A serial on commit keeps the copied value until the commit
     /// replaces it (REC-06 §2.1, N07–N08). Returns its index.
     pub fn duplicate_record(&mut self, table: u32, record: usize) -> Option<usize> {
-        let src = self.table(table)?.records.get(record)?.values.clone();
+        let from = self.table(table)?.records.get(record)?;
+        // REC-01 v1.1: the copy keeps the modification count (`FC`).
+        let (src, mods) = (from.values.clone(), from.modifications);
         let r = self.new_record(table)?;
         let t = self.tables.iter_mut().find(|t| t.id == table)?;
         let auto: Vec<u32> = t
@@ -1857,6 +1909,7 @@ impl Database {
         t.records[r]
             .values
             .extend(src.into_iter().filter(|(f, _)| !auto.contains(f)));
+        t.records[r].modifications = mods;
         // Its stored calculations follow its own values.
         self.settle(table, r);
         Some(r)
@@ -3045,6 +3098,12 @@ impl RecordContext<'_, '_> {
     /// of a repeating field, and nothing for a non-repeating one unless
     /// `extended`.
     // ponytail: an explicit `Field[1]` inside repetition n reads as plain.
+    /// The calculation's table, occurrence and record, for [`FrontWindow`].
+    fn at(&self) -> (u32, u32, Option<usize>) {
+        let r = (self.record != usize::MAX).then_some(self.record);
+        (self.table, self.to, r)
+    }
+
     fn rep_value(
         &self,
         table: Option<&str>,
@@ -3071,9 +3130,16 @@ impl RecordContext<'_, '_> {
                 sort: &[],
             })
         };
-        Ok(records
-            .first()
-            .map_or_else(Value::empty, |r| self.db.value_in(t, *r, f.id, rep, found)))
+        let Some(r) = records.first() else {
+            return Ok(Value::empty());
+        };
+        // CAL-11: a styled text value is styled text (APP-11 §2.4).
+        if f.data_type == DataType::Text
+            && let Some(s) = self.db.styled_rep(t, *r, f.id, rep)
+        {
+            return Ok(self.db.styled_value(&s));
+        }
+        Ok(self.db.value_in(t, *r, f.id, rep, found))
     }
 }
 
@@ -3263,11 +3329,13 @@ impl calc::Context for RecordContext<'_, '_> {
         if flag.eq_ignore_ascii_case("CalculationRepetitionNumber") {
             return Some(Value::int(self.rep as i64));
         }
-        self.env
-            .as_mut()
-            .and_then(|e| e.get(flag))
-            .or_else(|| self.db.account_flag(flag))
-            .or_else(|| self.found_flag(flag))
+        if let Some(v) = self.env.as_mut().and_then(|e| e.get(flag)) {
+            return Some(v);
+        }
+        if let Some(v) = with_front(self.db, |w| w.get(self.db, self.at(), flag)) {
+            return Some(v);
+        }
+        self.db.account_flag(flag).or_else(|| self.found_flag(flag))
     }
 
     fn host_function(
@@ -3277,6 +3345,9 @@ impl calc::Context for RecordContext<'_, '_> {
     ) -> Option<Result<Value, calc::EvalError>> {
         if let Some(r) = self.env.as_mut().and_then(|e| e.host_function(name, args)) {
             return Some(r);
+        }
+        if let Some(v) = with_front(self.db, |w| w.function(self.db, self.at(), name, args)) {
+            return Some(Ok(v));
         }
         // SCH-05 v1.4: every open file's windows, a calculation field too.
         let w = &self.db.windows;
@@ -3638,6 +3709,18 @@ pub(crate) mod tests {
             fmp12::schema::Field::summary_bytes(fmp12::schema::Summary { op, field: target });
         t.fields.push(f);
         id
+    }
+
+    /// REC-01 v1.1: a duplicate keeps the modification count (`FC`), so
+    /// `Get ( RecordModificationCount )` (CAL-33) reads the same.
+    #[test]
+    fn duplicate_keeps_the_modification_count() {
+        let mut db = sample();
+        db.tables[0].records[0].modifications = 3;
+        let r = db.duplicate_record(T, 0).unwrap();
+        assert_eq!(db.tables[0].records[r].modifications, 3);
+        let v = db.eval_source("Get ( RecordModificationCount )", T, T, Some(r));
+        assert_eq!(v.to_text(), "3");
     }
 
     #[test]

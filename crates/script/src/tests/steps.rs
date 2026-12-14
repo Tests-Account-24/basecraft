@@ -263,20 +263,13 @@ fn get_coverage() {
     // host answers count as answered (empty, cal01's default).
     assert_eq!(
         (answered.len(), PARTIAL_GET.len(), missing.len()),
-        (130, 8, 0)
+        (135, 3, 0)
     );
 }
 
 /// Flags answered with a fixed or approximate value, or only in some
 /// states (docs/COVERAGE.md).
-const PARTIAL_GET: [&str; 8] = [
-    // Only fields and objects a script entered: the app's own focus is
-    // not passed to the engine.
-    "ActiveFieldName",
-    "ActiveFieldTableName",
-    "ActiveFieldContents",
-    "ActiveRepetitionNumber",
-    "ActiveLayoutObjectName",
+const PARTIAL_GET: [&str; 3] = [
     // Only a record a script opened.
     "ModifiedFields",
     // No Caps Lock (egui does not report it).

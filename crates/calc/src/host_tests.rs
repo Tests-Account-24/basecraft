@@ -173,6 +173,7 @@ fn schema() -> Schema {
             id: 1,
             name: "Yes/No List".into(),
             items: vec!["Yes".into(), "No".into()],
+            source: "Custom".into(),
         }],
     }
 }
@@ -570,6 +571,26 @@ fn execute_sql() {
             "ExecuteSQLe ( \"SELECT Nope FROM Customers\" ; \"\" ; \"\" )",
             // CAL-41a §2.7.
             "? ERROR: FQL0007/(1:7): The column named \"Nope\" does not exist in any table in the column reference's scope.",
+        ),
+    ]);
+}
+
+/// CAL-41b v1.1 §2.7: `+` / `-` between texts, `FileMaker_ValueLists`
+/// with its `Source`, a column next to an aggregate.
+#[test]
+fn sql_text_operators_and_value_lists() {
+    check(&[
+        (
+            "ExecuteSQL ( \"SELECT 'a' + 'b', 'a  ' - 'b', Name + '/' FROM Customers WHERE Name = 'Cy'\" ; \"|\" ; \"\" )",
+            "ab|ab  |Cy/",
+        ),
+        (
+            "ExecuteSQL ( \"SELECT * FROM FileMaker_ValueLists\" ; \"|\" ; \"~\" )",
+            "Yes/No List|1|Custom|0",
+        ),
+        (
+            "ExecuteSQLe ( \"SELECT Name, COUNT(*) FROM Customers\" ; \"\" ; \"\" )",
+            "? ERROR: FQL0025/(1:7): All non-aggregated column references in the SELECT list and HAVING clause must be in the GROUP BY clause.",
         ),
     ]);
 }

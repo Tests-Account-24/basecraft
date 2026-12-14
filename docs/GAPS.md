@@ -50,28 +50,28 @@ count as covering a behaviour.
 
 ## C. Calculation functions, Get flags, script steps and triggers
 
-Functions (27 partial, 0 missing):
+Functions (16 partial, 0 missing):
 
-1. ExecuteSQL, ExecuteSQLe: no `alias.*`, no text `+` / `-`, ModCount 0, no FileMaker_ValueLists. Spec: CAL-41a/b.
-2. TextColor, TextColorRemove, TextFont, TextFontRemove, TextFormatRemove, TextSize, TextSizeRemove, TextStyleAdd, TextStyleRemove: styles dropped, plain text kept. Spec: CAL-11.
-3. GetLayoutObjectAttribute: empty in layout calculations, rotation 0, some attributes empty. Spec: CAL-21.
-4. CryptEncrypt, CryptDecrypt, CryptEncryptBase64, CryptDecryptBase64: own byte layout, not FileMaker's. Spec: CAL-19.
-5. GetLayoutObjectOwnerInfo: layout object UUIDs not decoded. Spec: CAL-21.
-6. GetAddonInfo: always empty. Spec: CAL-21.
+1. ExecuteSQL, ExecuteSQLe: ~~no `alias.*`, no text `+` / `-`, no FileMaker_ValueLists~~ done (CAL-41b v1.1 §2.7: `alias.*`, `+` and `-` between texts, FQL0025, FileMaker_ValueLists with its `Source` read from the file's lists). Left: ModCount is 0 everywhere (CAL-41b 🔸: what it counts is unknown; 21 on tables and 0/1 on fields seen). Spec: CAL-41a/b.
+2. TextColor, TextColorRemove, TextFont, TextFontRemove, TextFormatRemove, TextSize, TextSizeRemove, TextStyleAdd, TextStyleRemove: ~~styles dropped, plain text kept~~ done: calculations carry the runs (GetAsCSS, GetAsSVG, `&`), and a styled result stored by Set Field or a stored calculation keeps them as APP-11 runs (font from the file's font table, size, colour, bold, italic, underline, highlight, strike-through, superscript, upper case; base size 12, colour 000000 as §2.3 saw for calculations); a styled text field reads back as styled text, so a calculation copying it keeps its runs (APP-11 §2.4). Left (no stored form in APP-11, 🔸): small caps, subscript, lower and title case, word and double underline, condense, extend and Plain are dropped on storing; a font missing from the file's font table is not stored; auto-enter calculations store plain text. Spec: CAL-11, APP-11 §2.3–2.4.
+3. GetLayoutObjectAttribute: ~~empty in layout calculations, rotation 0~~ done: rotation from LAY-06 (style 613); layout calculations (hide conditions, labels, calculation fields) ask the front window as last drawn (`engine::Windows::front`). Left (🔸 in CAL-21): `name` is empty; the window-coordinate origin is BaseCraft's content origin. Spec: CAL-21.
+4. CryptEncrypt, CryptDecrypt, CryptEncryptBase64, CryptDecryptBase64: own byte layout, not FileMaker's. CAL-19 leaves them out of scope (security) and no spec gives the layout: **NEW SPEC**.
+5. GetLayoutObjectOwnerInfo: ~~error 3~~ now CAL-21 §2.5's not-found JSON for every id. Left: layout object UUIDs not decoded, so no object is found (🔸 in CAL-21). Spec: CAL-21.
+6. GetAddonInfo: ~~always empty~~ done: no add-on is installed, so every id gets CAL-21 §2.5's not-found answer (`{`, tab `"APIVers" : 2`, `}`; `?` for `""`). Spec: CAL-21.
 7. GetTextFromPDF: no PDF text extractor. Spec: CAL-19.
 8. GetLiveText, GetLiveTextAsJSON: iOS features, not available. Spec: CAL-19.
 9. GetEmbedding, GetTokenCount, ComputeModel, PredictFromModel, GetModelAttributes, GetRAGSpaceInfo: AI models, not available. **NEW SPEC** (CAL-42b gives only their codes).
 
-`Get()` flags (8 partial; 24 answered only with cal01's default outside a host):
+`Get()` flags (3 partial; the rest answered, some with FileMaker's empty value for a local desktop file):
 
-10. ActiveFieldName, ActiveFieldTableName, ActiveFieldContents, ActiveRepetitionNumber, ActiveLayoutObjectName: only fields a script entered, not the app's focus. Spec: CAL-34.
+10. ActiveFieldName, ActiveFieldTableName, ActiveFieldContents, ActiveRepetitionNumber, ActiveLayoutObjectName: ~~only fields a script entered~~ done: the field the user is in (Browse and Find mode) is the active field, with its object's name and selection, for scripts and layout calculations. Left: ActivePortalRowNumber stays 0 for a field the user clicked in a portal row. Spec: CAL-34.
 11. ModifiedFields: only a record a script opened. **NEW SPEC** (CAL-42b gives only its code).
-12. RecordModificationCount: a change without a commit (Replace, Relookup, import) counts one. Spec: CAL-33.
-13. ActiveModifierKeys: no Caps Lock. Spec: CAL-37.
-14. CustomMenuSetName, WindowStyle, WindowUUID, WindowDesktopHeight, WindowDesktopWidth, PrinterName, AllowFormattingBarState: cal01's default (empty) where FileMaker gives the window's or app's value. Spec: CAL-32.
+12. RecordModificationCount: a duplicate now keeps its count (REC-01 v1.1). Left: a change without a commit (Replace, Relookup, import) counts one on save; no spec gives FileMaker's count for these (REC-01 🔸 for imports). Spec: CAL-33, REC-01.
+13. ActiveModifierKeys: no Caps Lock. CAL-37 gives no value for it (its modifier values are 🔸) and egui does not report the key. Spec: CAL-37 (**NEW SPEC** for the values).
+14. ~~WindowStyle, WindowUUID, WindowDesktopHeight, WindowDesktopWidth, AllowFormattingBarState~~ done: from the window (WindowUUID 32 upper-case hex digits, stable per window; the desktop is the window's screen; AllowFormattingBarState 1), in scripts and layout calculations; CustomMenuSetName in scripts (SCH-08). Left: PrinterName stays empty (BaseCraft names no printer); Allow Formatting Bar (step 115) is not run, so the state stays 1; the desktop size is one screen (🔸 all monitors); CustomMenuSetName outside a script is empty. Spec: CAL-32.
 15. PersistentID, SessionIdentifier, AccountPasswordDaysRemaining: cal01's default. Spec: CAL-30.
-16. SystemAppearance, DocumentsPathListing, OpenDataFileInfo, InstalledFMPluginsAsJSON, CacheFileName, CacheFilePath, SystemStorageAvailable: cal01's default. Spec: CAL-31.
-17. SystemIPAddress, HostIPAddress, HostApplicationVersion, NetworkType, ConnectionAttributes: cal01's default. Spec: CAL-38.
+16. ~~CacheFileName, CacheFilePath, SystemStorageAvailable, InstalledFMPluginsAsJSON~~ done (computed locally); SystemAppearance and OpenDataFileInfo are empty, as CAL-31 saw on Windows with no data file. Left: DocumentsPathListing is empty (out of CAL-31's scope). Spec: CAL-31.
+17. ~~SystemIPAddress, HostIPAddress, HostApplicationVersion, NetworkType, ConnectionAttributes~~ done for a local file (CAL-38 §2.1): the host values are empty; SystemIPAddress lists the machine's IPv4 addresses read locally, loopback dropped. Left: values for a hosted file (🔸 in CAL-38). Spec: CAL-38.
 18. TriggerGestureInfo, LastStepTokensUsed: FileMaker Go / AI only. **NEW SPEC** (CAL-42b gives only their codes).
 
 Script steps (16 partial):
