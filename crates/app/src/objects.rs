@@ -190,10 +190,15 @@ pub fn object_value(
 }
 
 /// Order in which Browse mode paints objects: back to front, the open
-/// popover and its objects last (on top).
+/// popover and its objects last (on top), the popover under its objects
+/// (its box would cover them and take their clicks).
 pub fn paint_order(l: &Layout, st: &State) -> Vec<usize> {
     let mut v: Vec<usize> = (0..l.objects.len()).rev().collect();
-    v.sort_by_key(|&i| popover_of(l, &l.objects[i]).is_some() && st.popover.is_some());
+    v.sort_by_key(|&i| {
+        let o = &l.objects[i];
+        let open = popover_of(l, o).is_some() && st.popover.is_some();
+        (open, open && o.kind != kind::POPOVER)
+    });
     v
 }
 
@@ -572,7 +577,7 @@ mod tests {
         let mut st = State::default();
         assert_eq!(paint_order(&l, &st), [2, 1, 0]);
         st.popover = Some(1);
-        assert_eq!(paint_order(&l, &st), [2, 1, 0]);
+        assert_eq!(paint_order(&l, &st), [2, 0, 1]);
         assert_eq!(popover_of(&l, &l.objects[1]), Some(1));
         assert_eq!(popover_of(&l, &l.objects[2]), None);
     }
