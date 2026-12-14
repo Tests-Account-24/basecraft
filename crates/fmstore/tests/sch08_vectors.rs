@@ -878,3 +878,227 @@ fn sch08_editors() {
     );
     t.report("SCH-08 editors");
 }
+
+/// SCH-08 v1.6 §2.9–§2.10 (CM21–CM23, CM25, CM26): *Dupliquer*,
+/// *Supprimer* (the file default back to `0101`, a layout's field 3
+/// kept), the menu's *Installer si* at `41/05/<menu>/25`, and the item
+/// record's flags, shortcut, action and sub-menu link.
+#[test]
+fn sch08_v16_vectors() {
+    use fmstore::menus::{
+        delete_menu_set, duplicate_menu_set, set_item_overrides, set_menu_install, shortcut_text,
+        update_menu_item,
+    };
+    let mut t = Tally::default();
+    let lay = Layout::default();
+    let mut f = ok(build_items(Header::new(0x1000), &[], lay));
+    let tbl = ok(create_table(&mut f, "P", WHO, lay));
+    let cp = ok(create_layout(
+        &mut f,
+        "CP",
+        tbl.occurrence,
+        NewKind::Form,
+        true,
+        None,
+        WHO,
+        lay,
+    ));
+
+    // CM21: S1 = [Fenêtre], k1; Dupliquer gives `S1 Copie` at 40/05/03.
+    let s1 = ok(create_menu_set(&mut f, "S1", "k1", &[3], WHO, lay));
+    let copy = ok(duplicate_menu_set(&mut f, s1, WHO, lay));
+    let sv = |f: &[u8], k: u8| value(f, &[&[0x40], &[0x05], &[0x03], &[k]]).map(|v| hex(&v));
+    let sets = ok(read_menu_sets(&f));
+    t.check(
+        "CM21 S1 Copie",
+        copy == 3
+            && sets.len() == 3
+            && sets[&3].name == "S1 Copie"
+            && sets[&3].comment == "k1"
+            && sv(&f, 0x07).as_deref() == Some("0001020103")
+            && sv(&f, 0x03).as_deref() == Some("316B"),
+        || format!("{copy} {:?} {:?}", sets.get(&3), sv(&f, 0x07)),
+    );
+    t.check(
+        "standard set not duplicated",
+        duplicate_menu_set(&mut f, 1, WHO, lay).is_err(),
+        String::new,
+    );
+
+    // CM22: SA as the file default (0102), deleted → 0101.
+    let sa = ok(create_menu_set(&mut f, "SA", "", &[3], WHO, lay));
+    ok(write_default_set(&mut f, sa, lay));
+    let key18 = |f: &[u8]| value(f, &[&[0x40], &[0x01], &[0x18]]).map(|v| hex(&v));
+    t.check("CM22 before", key18(&f).as_deref() == Some("0104"), || {
+        format!("{:?}", key18(&f))
+    });
+    ok(delete_menu_set(&mut f, sa, WHO, lay));
+    let idx = value(&f, &[&[0x40], &[0x01], &[0x01], &name_key("SA")]);
+    t.check(
+        "CM22 0101, SA gone",
+        key18(&f).as_deref() == Some("0101")
+            && !ok(read_menu_sets(&f)).contains_key(&sa)
+            && idx.is_none(),
+        || format!("{:?} {idx:?}", key18(&f)),
+    );
+
+    // CM23: layout CP on SB; SB deleted; field 3 kept.
+    let sb = ok(create_menu_set(&mut f, "SB", "", &[1], WHO, lay));
+    ok(set_layout_menu_set(&mut f, cp, sb, WHO, lay));
+    ok(delete_menu_set(&mut f, sb, WHO, lay));
+    let field3 = ok(read_layouts(&f)).get(&cp).map(|l| l.menu_set());
+    t.check(
+        "CM23 field 3 kept",
+        field3 == Some(sb) && key18(&f).as_deref() == Some("0101"),
+        || format!("{field3:?}"),
+    );
+    t.check(
+        "a deleted id is not reused",
+        ok(create_menu_set(&mut f, "SC", "", &[], WHO, lay)) == sb + 1,
+        String::new,
+    );
+    t.check(
+        "standard set not deleted",
+        delete_menu_set(&mut f, 1, WHO, lay).is_err(),
+        String::new,
+    );
+
+    // CM25: the second custom menu (0x1A) with an *Installer si*.
+    let new = |name| NewMenu {
+        name,
+        comment: "",
+        title: None,
+        options: OPTIONS_OBSERVED,
+    };
+    let ms = ok(create_menu(&mut f, &new("MS"), WHO, lay));
+    let mm = ok(create_menu(&mut f, &new("MM"), WHO, lay));
+    let cond = text("x");
+    let before = f.clone();
+    ok(set_menu_install(&mut f, mm, None, WHO, lay));
+    t.check("no Installer si: unchanged", f == before, String::new);
+    ok(set_menu_install(&mut f, mm, Some(&cond), WHO, lay));
+    let at = value(&f, &[&[0x41], &[0x05], &[0x1A], &[0x25], &[0x05]]);
+    t.check(
+        "CM25 41/05/1A/25",
+        mm == 0x1A
+            && at == Some(cond.source.clone())
+            && ok(read_menus(&f))[&mm].install == Some(cond.clone()),
+        || format!("{mm} {at:?}"),
+    );
+    ok(set_menu_install(&mut f, mm, None, WHO, lay));
+    t.check(
+        "Installer si removed",
+        value(&f, &[&[0x41], &[0x05], &[0x1A], &[0x25], &[0x05]]).is_none(),
+        String::new,
+    );
+
+    // CM26: five items.
+    let blank = NewItem::Command {
+        command: 0,
+        name: None,
+    };
+    for _ in 0..5 {
+        ok(add_menu_item(&mut f, mm, &blank, None, WHO, lay));
+    }
+    let named = NewItem::Command {
+        command: 0,
+        name: Some(text("A")),
+    };
+    ok(update_menu_item(&mut f, mm, 0, &named, None, WHO, lay));
+    let before = f.clone();
+    ok(set_item_overrides(&mut f, mm, 1, None, false, WHO, lay));
+    t.check("no override: unchanged", f == before, String::new);
+    ok(set_item_overrides(
+        &mut f,
+        mm,
+        1,
+        Some((0x4B, 0x05)),
+        false,
+        WHO,
+        lay,
+    ));
+    ok(set_item_overrides(&mut f, mm, 2, None, true, WHO, lay));
+    ok(update_menu_item(
+        &mut f,
+        mm,
+        3,
+        &NewItem::Submenu(ms),
+        None,
+        WHO,
+        lay,
+    ));
+    ok(update_menu_item(
+        &mut f,
+        mm,
+        4,
+        &NewItem::Separator,
+        None,
+        WHO,
+        lay,
+    ));
+    let m = &ok(read_menus(&f))[&mm];
+    let b: Vec<[u8; 37]> = m.items.iter().map(|i| i.bytes).collect();
+    let got: Vec<(u8, u8, u8, u8, u8, u8)> = b
+        .iter()
+        .map(|x| (x[0], x[3], x[9], x[11], x[15], x[25]))
+        .collect();
+    t.check(
+        "CM26 bytes 0, 3, 9, 11, 15, 25",
+        got == [
+            (0, 0x41, 0, 0, 0, 0),
+            (0, 0x42, 0x4B, 0x05, 0, 0),
+            (0, 0x48, 0, 0, 0x04, 0),
+            (0x40, 0x40, 0, 0, 0, 0x19),
+            (0x80, 0x40, 0, 0, 0, 0),
+        ],
+        || format!("{got:x?}"),
+    );
+    t.check(
+        "readers",
+        m.items[1].shortcut() == Some((0x4B, 5))
+            && m.items[2].action()
+            && m.items[3].submenu() == Some(25)
+            && m.items[4].submenu().is_none()
+            && shortcut_text(0x4B, 5).as_deref() == Some("Ctrl+Maj+K"),
+        || format!("{:?}", m.items[1]),
+    );
+    // Cleared again: the bytes go back.
+    ok(set_item_overrides(&mut f, mm, 1, None, false, WHO, lay));
+    let back = ok(read_menus(&f))[&mm].items[1].bytes;
+    t.check(
+        "shortcut cleared",
+        (back[3], back[9], back[11]) == (0x40, 0, 0),
+        || format!("{back:x?}"),
+    );
+
+    // The bar: the sub-menu item shows MS's title and items, the custom
+    // shortcut; a menu whose *Installer si* is false is not shown.
+    let set = ok(create_menu_set(&mut f, "SX", "", &[mm], WHO, lay));
+    let menus = ok(read_menus(&f));
+    let sets = ok(read_menu_sets(&f));
+    let bar = menu_bar(&menus, &sets[&set], opt::BROWSE, false, &constant_value);
+    type Row = (String, Option<(u8, u8)>, bool, u32);
+    let it: Vec<Row> = bar[0]
+        .items
+        .iter()
+        .map(|i| (i.name.clone(), i.keys, i.action, i.link))
+        .collect();
+    t.check(
+        "bar items",
+        it[..4]
+            == [
+                ("A".to_string(), None, false, 0),
+                ("<inconnu>".to_string(), None, false, 0),
+                ("<inconnu>".to_string(), None, true, 0),
+                ("MS".to_string(), None, false, 25),
+            ],
+        || format!("{it:?}"),
+    );
+    ok(set_menu_install(&mut f, mm, Some(&text("0")), WHO, lay));
+    let menus = ok(read_menus(&f));
+    let bar = menu_bar(&menus, &sets[&set], opt::BROWSE, false, &constant_value);
+    t.check("menu Installer si false", bar.is_empty(), || {
+        format!("{bar:?}")
+    });
+    t.report("SCH-08 v1.6");
+}
