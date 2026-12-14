@@ -272,22 +272,22 @@ impl Model<'_> {
 /// content) of every file written (§2.1.2, D02).
 pub fn html(stem: &str, models: &[Model<'_>], o: &Options) -> Vec<(String, Vec<u8>)> {
     let fr = o.fr;
-    let t = |f: &'static str, e: &'static str| if fr { f } else { e };
+    let fe = |f: &'static str, e: &'static str| if fr { f } else { e };
     let mut out = Vec::new();
     let mut b = String::new();
     let _ = writeln!(b, "<h1>{}</h1>", h(title(fr)));
     let _ = writeln!(
         b,
         "<p>{} {} {} {}</p>",
-        t("Rapport créé :", "Report created:"),
+        fe("Rapport créé :", "Report created:"),
         h(&o.date),
-        t("à", "at"),
+        fe("à", "at"),
         h(&o.time)
     );
     let _ = writeln!(
         b,
         "<h2>{}</h2>",
-        t("Présentation du rapport", "Report Overview")
+        fe("Présentation du rapport", "Report Overview")
     );
     b += "<table>\n<tr>";
     for (fr_, en) in [
@@ -305,7 +305,7 @@ pub fn html(stem: &str, models: &[Model<'_>], o: &Options) -> Vec<(String, Vec<u
         ("Jeux de menus personnalisés", "Custom Menu Sets"),
         ("Menus personnalisés", "Custom Menus"),
     ] {
-        let _ = write!(b, "<th>{}</th>", h(t(fr_, en)));
+        let _ = write!(b, "<th>{}</th>", h(fe(fr_, en)));
     }
     b += "</tr>\n";
     for m in models {
@@ -342,20 +342,20 @@ pub fn html(stem: &str, models: &[Model<'_>], o: &Options) -> Vec<(String, Vec<u
         let mut nav = format!(
             "<div class=\"nav\">\n<a href=\"../{}.html\" target=\"_top\">{}</a>\n",
             h(stem),
-            t("Retour à la présentation", "Back to Overview")
+            fe("Retour à la présentation", "Back to Overview")
         );
         for (anchor, fr_, en, inc) in NAV {
             if inc.is_some_and(|i| !o.include[i]) {
                 continue;
             }
             if anchor.is_empty() {
-                let _ = writeln!(nav, "<div class=\"group\">{}</div>", h(t(fr_, en)));
+                let _ = writeln!(nav, "<div class=\"group\">{}</div>", h(fe(fr_, en)));
             } else {
                 let _ = writeln!(
                     nav,
                     "<a href=\"{}.html#{anchor}\" target=\"main\">{}</a>",
                     h(f),
-                    h(t(fr_, en))
+                    h(fe(fr_, en))
                 );
             }
         }
@@ -435,81 +435,85 @@ type ObjTest = dyn Fn(&fmp12::layouts::LayoutObject) -> bool;
 /// The detail page of one file (§2.1.2), every section in one page.
 fn detail(m: &Model<'_>, o: &Options) -> String {
     let fr = o.fr;
-    let t = |f: &'static str, e: &'static str| if fr { f } else { e };
+    let fe = |f: &'static str, e: &'static str| if fr { f } else { e };
     let inc = |i: usize| o.include[i];
     let db = m.db;
     let mut b = String::new();
     // 1. The file overview.
     b += &anchor("valFileOptionOverviewSectionAnchor_");
-    let _ = writeln!(b, "<h2>{}</h2>", t("Présentation", "Overview"));
+    let _ = writeln!(b, "<h2>{}</h2>", fe("Présentation", "Overview"));
     let c = m.counts();
     let rows: Vec<Vec<String>> = [
-        (t("Tables", "Tables"), c[0].0.to_string()),
-        (t("Liens", "Relationships"), c[1].0.to_string()),
-        (t("Modèles", "Layouts"), c[2].0.to_string()),
-        (t("Scripts", "Scripts"), c[4].0.to_string()),
-        (t("Listes de valeurs", "Value Lists"), c[3].0.to_string()),
+        (fe("Tables", "Tables"), c[0].0.to_string()),
+        (fe("Liens", "Relationships"), c[1].0.to_string()),
+        (fe("Modèles", "Layouts"), c[2].0.to_string()),
+        (fe("Scripts", "Scripts"), c[4].0.to_string()),
+        (fe("Listes de valeurs", "Value Lists"), c[3].0.to_string()),
         (
-            t("Fonctions personnalisées", "Custom Functions"),
+            fe("Fonctions personnalisées", "Custom Functions"),
             c[8].0.to_string(),
         ),
-        (t("Comptes", "Accounts"), c[5].0.to_string()),
+        (fe("Comptes", "Accounts"), c[5].0.to_string()),
         (
-            t("Ensembles d'autorisations d'accès", "Privilege Sets"),
+            fe("Ensembles d'autorisations d'accès", "Privilege Sets"),
             c[6].0.to_string(),
         ),
         (
-            t("Autorisations étendues", "Extended Privileges"),
+            fe("Autorisations étendues", "Extended Privileges"),
             c[7].0.to_string(),
         ),
-        (t("Accès aux fichiers", "File Access"), "0 / 0".into()),
+        (fe("Accès aux fichiers", "File Access"), "0 / 0".into()),
         (
-            t("Sources de données FileMaker", "FileMaker Data Sources"),
+            fe("Sources de données FileMaker", "FileMaker Data Sources"),
             c[9].0.to_string(),
         ),
         (
-            t("Sources de données ODBC", "ODBC Data Sources"),
+            fe("Sources de données ODBC", "ODBC Data Sources"),
             "0".into(),
         ),
         (
-            t("Jeux de menus personnalisés", "Custom Menu Sets"),
+            fe("Jeux de menus personnalisés", "Custom Menu Sets"),
             c[10].0.to_string(),
         ),
         (
-            t("Menus personnalisés", "Custom Menus"),
+            fe("Menus personnalisés", "Custom Menus"),
             c[11].0.to_string(),
         ),
     ]
     .into_iter()
     .map(|(k, v)| vec![h(k), v])
     .collect();
-    table(&mut b, &[t("Élément", "Item"), t("Nombre", "Count")], &rows);
-    let _ = writeln!(b, "<h3>{}</h3>", t("Options de fichier", "File Options"));
+    table(
+        &mut b,
+        &[fe("Élément", "Item"), fe("Nombre", "Count")],
+        &rows,
+    );
+    let _ = writeln!(b, "<h3>{}</h3>", fe("Options de fichier", "File Options"));
     let rows = vec![
         vec![
-            h(t(
+            h(fe(
                 "Jeu de menus personnalisés par défaut",
                 "Default custom menu set",
             )),
-            h(t("[Menus standard]", "[Standard Menus]")),
+            h(fe("[Menus standard]", "[Standard Menus]")),
         ],
         vec![
-            h(t("Thème par défaut", "Default theme")),
+            h(fe("Thème par défaut", "Default theme")),
             h(db.themes.first().map_or("", |x| x.name.as_str())),
         ],
         vec![
-            h(t("Version minimale autorisée", "Minimum allowed version")),
+            h(fe("Version minimale autorisée", "Minimum allowed version")),
             "12.0".into(),
         ],
     ];
     table(
         &mut b,
-        &[t("Option", "Option"), t("Valeur", "Value")],
+        &[fe("Option", "Option"), fe("Valeur", "Value")],
         &rows,
     );
     // 2. Tables, then fields.
     b += &anchor("valTablesSectionAnchor_");
-    let _ = writeln!(b, "<h2>{}</h2>", t("Tables", "Tables"));
+    let _ = writeln!(b, "<h2>{}</h2>", fe("Tables", "Tables"));
     let rows: Vec<Vec<String>> = db
         .tables
         .iter()
@@ -531,15 +535,15 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
     table(
         &mut b,
         &[
-            t("Nom de table", "Table Name"),
-            t("Rubriques", "Fields"),
-            t("Enregistrements", "Records"),
-            t("Occurrences", "Occurrences"),
+            fe("Nom de table", "Table Name"),
+            fe("Rubriques", "Fields"),
+            fe("Enregistrements", "Records"),
+            fe("Occurrences", "Occurrences"),
         ],
         &rows,
     );
     b += &anchor("valFieldsSectionAnchor_");
-    let _ = writeln!(b, "<h2>{}</h2>", t("Rubriques", "Fields"));
+    let _ = writeln!(b, "<h2>{}</h2>", fe("Rubriques", "Fields"));
     let names = m.names();
     let steps: Vec<(u32, &str, String)> = m
         .scripts()
@@ -556,10 +560,10 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
         let _ = writeln!(
             b,
             "<h3>{} {} - {} {}</h3>",
-            t("Nom de table :", "Table Name:"),
+            fe("Nom de table :", "Table Name:"),
             h(&x.name),
             x.fields.len(),
-            t("Rubriques", "Fields")
+            fe("Rubriques", "Fields")
         );
         let occs: Vec<&fmp12::graph::TableOccurrence> = db
             .occurrences
@@ -633,14 +637,14 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
         table(
             &mut b,
             &[
-                t("Nom de rubrique", "Field Name"),
-                t("Type", "Type"),
-                t("Options", "Options"),
-                t("Commentaires", "Comments"),
-                t("Sur les modèles", "On Layouts"),
-                t("Dans les liens", "In Relationships"),
-                t("Dans les scripts", "In Scripts"),
-                t("Dans les listes de valeurs", "In Value Lists"),
+                fe("Nom de rubrique", "Field Name"),
+                fe("Type", "Type"),
+                fe("Options", "Options"),
+                fe("Commentaires", "Comments"),
+                fe("Sur les modèles", "On Layouts"),
+                fe("Dans les liens", "In Relationships"),
+                fe("Dans les scripts", "In Scripts"),
+                fe("Dans les listes de valeurs", "In Value Lists"),
             ],
             &rows,
         );
@@ -650,15 +654,15 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
     let _ = writeln!(
         b,
         "<h2>{}</h2>",
-        t("Répertoires de base", "Base Directories")
+        fe("Répertoires de base", "Base Directories")
     );
-    table(&mut b, &[t("Chemin", "Path")], &[vec![h(&db.base_folder)]]);
+    table(&mut b, &[fe("Chemin", "Path")], &[vec![h(&db.base_folder)]]);
     if inc(RELATIONSHIPS) {
         b += &anchor("valRelationshipsSectionAnchor_");
         let _ = writeln!(
             b,
             "<h2>{}</h2>",
-            t("Occurrences de tables", "Table Occurrences")
+            fe("Occurrences de tables", "Table Occurrences")
         );
         let rows: Vec<Vec<String>> = db
             .occurrences
@@ -671,18 +675,18 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
         table(
             &mut b,
             &[
-                t("Occurrence de table", "Table Occurrence"),
-                t("Table source", "Source Table"),
-                t("Fichier", "File"),
+                fe("Occurrence de table", "Table Occurrence"),
+                fe("Table source", "Source Table"),
+                fe("Fichier", "File"),
             ],
             &rows,
         );
         b += &anchor("valDetailsSectionAnchor_");
-        let _ = writeln!(b, "<h2>{}</h2>", t("Détails", "Details"));
+        let _ = writeln!(b, "<h2>{}</h2>", fe("Détails", "Details"));
         for r in &db.relationships {
             let n = rel_name(m, r);
             b += &anchor(&format!("{n}RelationshipAnchor_"));
-            let _ = writeln!(b, "<h3>{} {}</h3>", t("Lien :", "Relationship:"), h(&n));
+            let _ = writeln!(b, "<h3>{} {}</h3>", fe("Lien :", "Relationship:"), h(&n));
             let side = |to: u32| {
                 let base = m
                     .base_of(to)
@@ -693,9 +697,9 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
             table(
                 &mut b,
                 &[
-                    t("Occurrence de table", "Table Occurrence"),
-                    t("Table source", "Source Table"),
-                    t("Fichier", "File"),
+                    fe("Occurrence de table", "Table Occurrence"),
+                    fe("Table source", "Source Table"),
+                    fe("Fichier", "File"),
                 ],
                 &[side(r.left), side(r.right)],
             );
@@ -721,7 +725,7 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
             table(&mut b, &["", "", ""], &rows);
             let rows = vec![
                 vec![
-                    h(t(
+                    h(fe(
                         "Autoriser la création d'enregistrements via ce lien",
                         "Allow creation of records via this relationship",
                     )),
@@ -729,7 +733,7 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
                     yes(r.right_cascade_create(), fr),
                 ],
                 vec![
-                    h(t(
+                    h(fe(
                         "Supprimer les enregistrements liés lors de la suppression d'un enregistrement",
                         "Delete related records when a record is deleted",
                     )),
@@ -737,7 +741,7 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
                     yes(r.right_cascade_delete(), fr),
                 ],
                 vec![
-                    h(t("Trier des enregistrements", "Sort records")),
+                    h(fe("Trier des enregistrements", "Sort records")),
                     yes(!r.left_sort.is_empty(), fr),
                     yes(!r.right_sort.is_empty(), fr),
                 ],
@@ -745,7 +749,7 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
             table(
                 &mut b,
                 &[
-                    t("Options", "Options"),
+                    fe("Options", "Options"),
                     &h(&m.occ_name(r.left)),
                     &h(&m.occ_name(r.right)),
                 ],
@@ -755,7 +759,7 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
     }
     // 4. Layouts.
     b += &anchor("valLayoutsSectionAnchor_");
-    let _ = writeln!(b, "<h2>{}</h2>", t("Modèles", "Layouts"));
+    let _ = writeln!(b, "<h2>{}</h2>", fe("Modèles", "Layouts"));
     for x in m.layouts() {
         let _ = writeln!(
             b,
@@ -767,17 +771,17 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
     }
     for x in m.layouts() {
         b += &anchor(&format!("{}LayoutAnchor_", x.id));
-        let _ = writeln!(b, "<h3>{} {}</h3>", t("Modèle :", "Layout:"), h(&x.name));
+        let _ = writeln!(b, "<h3>{} {}</h3>", fe("Modèle :", "Layout:"), h(&x.name));
         let to = (x.table_occurrence & 0xFFF) as u32;
         table(
             &mut b,
             &[
-                t("Hiérarchie des modèles", "Layout Hierarchy"),
-                t("Table", "Table"),
+                fe("Hiérarchie des modèles", "Layout Hierarchy"),
+                fe("Table", "Table"),
             ],
             &[vec![h(&x.name), h(&m.occ_name(to))]],
         );
-        let _ = writeln!(b, "<p>{}</p>", t("Objets de modèle :", "Layout Objects:"));
+        let _ = writeln!(b, "<p>{}</p>", fe("Objets de modèle :", "Layout Objects:"));
         use fmp12::layouts::kind;
         let groups: [(&str, &str, &ObjTest); 4] = [
             ("Rubriques normales", "Normal Fields", &|o| {
@@ -821,10 +825,10 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
                     ]
                 })
                 .collect();
-            let _ = writeln!(b, "<h4>{}</h4>", h(t(gf, ge)));
+            let _ = writeln!(b, "<h4>{}</h4>", h(fe(gf, ge)));
             table(
                 &mut b,
-                &[t("Objet", "Object"), t("Coordonnées", "Bounds")],
+                &[fe("Objet", "Object"), fe("Coordonnées", "Bounds")],
                 &rows,
             );
         }
@@ -832,7 +836,7 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
     // 5. Value lists, scripts, security, menus, themes.
     if inc(VALUE_LISTS) {
         b += &anchor("valValueListsSectionAnchor_");
-        let _ = writeln!(b, "<h2>{}</h2>", t("Listes de valeurs", "Value Lists"));
+        let _ = writeln!(b, "<h2>{}</h2>", fe("Listes de valeurs", "Value Lists"));
         let rows: Vec<Vec<String>> = db
             .value_lists
             .iter()
@@ -850,10 +854,10 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
                 ]
             })
             .collect();
-        table(&mut b, &[t("Nom", "Name"), t("Source", "Source")], &rows);
+        table(&mut b, &[fe("Nom", "Name"), fe("Source", "Source")], &rows);
     }
     b += &anchor("valScriptsSectionAnchor_");
-    let _ = writeln!(b, "<h2>{}</h2>", t("Scripts", "Scripts"));
+    let _ = writeln!(b, "<h2>{}</h2>", fe("Scripts", "Scripts"));
     for s in m.scripts() {
         let _ = writeln!(
             b,
@@ -865,7 +869,7 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
     }
     for s in m.scripts() {
         b += &anchor(&format!("{}ScriptAnchor_", s.id));
-        let _ = writeln!(b, "<h3>{} {}</h3>", t("Script :", "Script:"), h(&s.name));
+        let _ = writeln!(b, "<h3>{} {}</h3>", fe("Script :", "Script:"), h(&s.name));
         let ind = script::text::indents(&s.steps);
         let rows: Vec<Vec<String>> = s
             .steps
@@ -880,7 +884,7 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
                 )]
             })
             .collect();
-        table(&mut b, &[t("Étapes de script", "Script Steps")], &rows);
+        table(&mut b, &[fe("Étapes de script", "Script Steps")], &rows);
     }
     let set_name = |id: u32| {
         db.privilege_sets
@@ -890,7 +894,7 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
     };
     if inc(ACCOUNTS) {
         b += &anchor("valAccountsSectionAnchor_");
-        let _ = writeln!(b, "<h2>{}</h2>", t("Comptes", "Accounts"));
+        let _ = writeln!(b, "<h2>{}</h2>", fe("Comptes", "Accounts"));
         let rows: Vec<Vec<String>> = db
             .accounts
             .iter()
@@ -914,10 +918,10 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
         table(
             &mut b,
             &[
-                t("Nom du compte", "Account Name"),
-                t("Actif", "Active"),
-                t("Ensemble d'autorisations", "Privilege Set"),
-                t("Description", "Description"),
+                fe("Nom du compte", "Account Name"),
+                fe("Actif", "Active"),
+                fe("Ensemble d'autorisations", "Privilege Set"),
+                fe("Description", "Description"),
             ],
             &rows,
         );
@@ -926,7 +930,7 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
     let _ = writeln!(
         b,
         "<h2>{}</h2>",
-        t("Ensembles d'autorisations d'accès", "Privilege Sets")
+        fe("Ensembles d'autorisations d'accès", "Privilege Sets")
     );
     let rows: Vec<Vec<String>> = db
         .privilege_sets
@@ -944,14 +948,14 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
         .collect();
     table(
         &mut b,
-        &[t("Nom", "Name"), t("Description", "Description")],
+        &[fe("Nom", "Name"), fe("Description", "Description")],
         &rows,
     );
     b += &anchor("valExtendedPrivilegesSectionAnchor_");
     let _ = writeln!(
         b,
         "<h2>{}</h2>",
-        t("Autorisations étendues", "Extended Privileges")
+        fe("Autorisations étendues", "Extended Privileges")
     );
     let rows: Vec<Vec<String>> = m
         .extended
@@ -972,28 +976,28 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
     table(
         &mut b,
         &[
-            t("Mot-clé", "Keyword"),
-            t("Description", "Description"),
-            t("Ensembles d'autorisations", "Privilege Sets"),
+            fe("Mot-clé", "Keyword"),
+            fe("Description", "Description"),
+            fe("Ensembles d'autorisations", "Privilege Sets"),
         ],
         &rows,
     );
     if inc(FILE_ACCESS) {
         b += &anchor("valFileAccessSectionAnchor_");
-        let _ = writeln!(b, "<h2>{}</h2>", t("Accès aux fichiers", "File Access"));
+        let _ = writeln!(b, "<h2>{}</h2>", fe("Accès aux fichiers", "File Access"));
         b += &anchor("valFileAccessInboundSectionAnchor_");
-        let _ = writeln!(b, "<h3>{}</h3>", t("Entrée", "Inbound"));
-        table(&mut b, &[t("Fichiers", "Files"), t("Date", "Date")], &[]);
+        let _ = writeln!(b, "<h3>{}</h3>", fe("Entrée", "Inbound"));
+        table(&mut b, &[fe("Fichiers", "Files"), fe("Date", "Date")], &[]);
         b += &anchor("valFileAccessOutboundSectionAnchor_");
-        let _ = writeln!(b, "<h3>{}</h3>", t("Sortie", "Outbound"));
-        table(&mut b, &[t("Fichiers", "Files"), t("Date", "Date")], &[]);
+        let _ = writeln!(b, "<h3>{}</h3>", fe("Sortie", "Outbound"));
+        table(&mut b, &[fe("Fichiers", "Files"), fe("Date", "Date")], &[]);
     }
     if inc(MENU_SETS) {
         b += &anchor("valCustomMenuSetsSectionAnchor_");
         let _ = writeln!(
             b,
             "<h2>{}</h2>",
-            t("Jeux de menus personnalisés", "Custom Menu Sets")
+            fe("Jeux de menus personnalisés", "Custom Menu Sets")
         );
         let rows: Vec<Vec<String>> = m
             .sets
@@ -1008,11 +1012,11 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
                 vec![h(&s.name), menus.join("<br>")]
             })
             .collect();
-        table(&mut b, &[t("Nom", "Name"), t("Menus", "Menus")], &rows);
+        table(&mut b, &[fe("Nom", "Name"), fe("Menus", "Menus")], &rows);
     }
     if inc(MENUS) {
         b += &anchor("valCustomMenusSectionAnchor_");
-        let _ = writeln!(b, "<h2>{}</h2>", t("Menus personnalisés", "Custom Menus"));
+        let _ = writeln!(b, "<h2>{}</h2>", fe("Menus personnalisés", "Custom Menus"));
         let rows: Vec<Vec<String>> = m
             .menus
             .values()
@@ -1031,17 +1035,17 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
         table(
             &mut b,
             &[
-                t("Nom", "Name"),
-                t("Éléments", "Items"),
-                t("Commentaire", "Comment"),
+                fe("Nom", "Name"),
+                fe("Éléments", "Items"),
+                fe("Commentaire", "Comment"),
             ],
             &rows,
         );
     }
     b += &anchor("valThemesSectionAnchor_");
-    let _ = writeln!(b, "<h2>{}</h2>", t("Thèmes", "Themes"));
+    let _ = writeln!(b, "<h2>{}</h2>", fe("Thèmes", "Themes"));
     let rows: Vec<Vec<String>> = db.themes.iter().map(|x| vec![h(&x.name)]).collect();
-    table(&mut b, &[t("Nom", "Name")], &rows);
+    table(&mut b, &[fe("Nom", "Name")], &rows);
     b
 }
 
@@ -1077,34 +1081,34 @@ fn field_type(f: &engine::Field, fr: bool) -> String {
 /// The options cell, in §2.1.2's order. ponytail: the index language is
 /// left out (its names are not in the spec).
 fn field_options(m: &Model<'_>, f: &engine::Field, fr: bool) -> Vec<String> {
-    let t = |a: &'static str, b: &'static str| if fr { a } else { b };
+    let fe = |a: &'static str, b: &'static str| if fr { a } else { b };
     // « TO ::field » in the HTML report's calculations.
     let calc = |s: &str| m.calc(s, fr).replace("::", " ::");
     let mut v = Vec::new();
     if let Some(c) = &f.calc {
-        v.push(format!("{} {}", t("Calcul :", "Calculation:"), calc(c)));
+        v.push(format!("{} {}", fe("Calcul :", "Calculation:"), calc(c)));
     }
     if let Some(c) = &f.auto_calc {
         v.push(format!(
             "{} {}",
-            t("Entrée automatique :", "Auto-enter:"),
+            fe("Entrée automatique :", "Auto-enter:"),
             calc(c)
         ));
     } else if f.def.auto_serial() {
         v.push(format!(
             "{} {}",
-            t("Entrée automatique :", "Auto-enter:"),
-            t("Numéro de série", "Serial number")
+            fe("Entrée automatique :", "Auto-enter:"),
+            fe("Numéro de série", "Serial number")
         ));
     }
     if let Some(c) = &f.validation_calc {
-        v.push(format!("{} {}", t("Contrôle :", "Validation:"), calc(c)));
+        v.push(format!("{} {}", fe("Contrôle :", "Validation:"), calc(c)));
     }
     let reps = f.def.max_repetitions();
     if reps > 1 {
         v.push(format!(
             "{} {reps}",
-            t(
+            fe(
                 "Autres options : Rubrique multivaluée :",
                 "Other options: Repeating field:"
             )
@@ -1120,7 +1124,7 @@ fn field_options(m: &Model<'_>, f: &engine::Field, fr: bool) -> Vec<String> {
             (Indexing::Minimal, false) => "Minimal",
             (Indexing::None, false) => "None",
         };
-        v.push(format!("{} {ix}", t("Indexation :", "Indexing:")));
+        v.push(format!("{} {ix}", fe("Indexation :", "Indexing:")));
     }
     v
 }
