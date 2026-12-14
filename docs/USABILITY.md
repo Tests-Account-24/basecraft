@@ -81,7 +81,7 @@ Bugs the journey found, fixed with it:
 | Capability | Status | Where in the UI | Gap |
 |------------|:------:|-----------------|-----|
 | Layout mode, place fields | ✅ | View › Layout Mode; Field tool › Specify Field | |
-| Text, lines, rectangles, ovals | 🟡 | tool palette; Insert › Graphic Object | no rounded rectangle; Insert › Picture… takes PNG, JPEG and GIF, embedded only |
+| Text, lines, rectangles, rounded rectangles, ovals | 🟡 | tool palette; Insert › Graphic Object; Inspector › Appearance › Corner radius | Insert › Graphic Object › Rectangle / Rounded Rectangle / Oval make the shape at once (LAY-14); corner radius per corner, drawn in every mode; no rounded rectangle tool in the palette; Insert › Picture… takes PNG, JPEG and GIF, embedded only |
 | Portals | ✅ | Portal tool › Portal Setup; Format › Portal Setup… | |
 | Tab controls | ✅ | Tab control tool › Tab Control Setup | |
 | Slide controls, popovers, button bars | ✅ | their tools and setup dialogs | Popover Button Setup, Show Popover and Button Bar Setup are greyed in the Format menu |
@@ -93,13 +93,13 @@ Bugs the journey found, fixed with it:
 | Parts | ✅ | Layouts › Part Setup…; Insert › Part… | |
 | Themes | 🟡 | Layouts › Change Theme…; Inspector › Styles | Change Theme, Import Themes, Save as New Style / Theme, Rename Theme work; no Manage Themes (File › Manage › Themes… greyed); Save Changes to Current Style greyed, Rename / Delete Style do nothing |
 | Text formatting (font, size, style) | 🟡 | Inspector › Appearance (layout text); Format › Font / Size / Style / Alignment / Line Spacing / Text Color and View › Formatting Bar (field text in Browse mode, APP-11) | styled field values are stored, drawn and printed; the Format menu's text items stay greyed in Layout mode; untested styles (word / double underline, condense, extend, small caps, lowercase, title case, subscript, justify) and the *Other…* dialogs are greyed |
-| Arrange: group, align, distribute, resize, order, lock, rotate | 🟡 | Arrange menu | no Add to Group, Remove from Group |
+| Arrange: group, align, distribute, resize, order, lock, rotate | ✅ | Arrange menu | Group, Ungroup, Add to Group, Remove from Group (a second click selects a member, LAY-14); nested groups untested |
 | Conditional formatting | ✅ | Format › Conditional Formatting… | |
 | Object script triggers | ✅ | Format › Set Script Triggers… (and the field context menu), Inspector › Data › Script Triggers | both edit the same triggers: per event a script, parameter and modes; one object selected |
 | Merge fields, symbols, layout calculations | 🟡 | Insert menu; typing `<<Field>>` | date, time, page and record number symbols, Merge Field… and Merge Variable work; merge fields typed by name work; User Name Symbol, Other Symbol… and Layout Calculation… are greyed |
-| Guides, Objects pane, format painter, object style copy | 🟡 | View › Objects; Edit, Format menus | Objects pane (Fields, Objects, Add-ons tabs) works; guides, dynamic guides, Format Painter, Copy / Paste Object Style are greyed |
+| Guides, Objects pane, format painter, object style copy | 🟡 | View › Objects, Rulers, Guides; Edit, Format menus | Objects pane works; guides dragged from the rulers are saved with the layout, View › Guides › Show Guides; Copy / Paste Object Style, Revert Style Changes and Format Painter (LAY-14); Snap to Guides and Dynamic Guides are greyed (not specified) |
 | Undo and redo in Layout mode | ✅ | Edit › Undo / Redo | |
-| Page margins and page breaks in Layout mode | ❌ | View › Page Margins, Page Breaks (greyed) | |
+| Page margins and page breaks in Layout mode | 🟡 | View › Page Breaks; Layouts › Layout Setup… › Printing | the printable width of the Print Setup page as a dotted line; no horizontal page lines; Page Margins greyed as in FileMaker (LAY-14) |
 | Several Inspectors, Accessibility Inspector | ❌ | View › Inspectors (greyed) | one Inspector only |
 | Go to another mode from Layout mode | ✅ | View menu; Ctrl+B, Ctrl+F, Ctrl+U | Browse, Find and Preview, after the save question (APP-01 §2.3) |
 
