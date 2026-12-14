@@ -22,7 +22,7 @@ can do. It is checked two ways:
 
 | # | Step | Result |
 |---|------|--------|
-| 1 | Launch Center › Create › Blank | ✅ (the file is “Untitled” until the first Save names it) |
+| 1 | Launch Center › Create › Blank | ✅ (named and written at creation, then Manage Database opens) |
 | 2 | File › Manage › Database…: tables Clients and Factures; Nom (text), Id (number, serial); ClientId, Montant, Total (summary, total of Montant); NomMaj = Upper ( Nom ); Clients::Id = Factures::ClientId with creation on the Factures side; OK | ✅ |
 | 3 | File › Manage › Value Lists…: a custom list | ✅ |
 | 5 | Script Workspace: Set Error Capture [On], Set Variable $$p = Get ( ScriptParameter ), Go to Record [Next], Show Custom Dialog; a folder, the script moved into it; Save | ✅ (done before step 4, so the button can name the script) |
@@ -52,7 +52,7 @@ Bugs the journey found, fixed with it:
 
 | Capability | Status | Where in the UI | Gap |
 |------------|:------:|-----------------|-----|
-| Create a blank file | 🟡 | Launch Center › Create › Blank | FileMaker asks for the name first; BaseCraft names the file at the first Save |
+| Create a blank file | ✅ | Launch Center › Create › Blank | « Enregistrer sous » first; the file is written at once, its table named after it; Manage Database opens on Fields |
 | Create a file from CSV, tab text or Excel | ✅ | Launch Center › Create › Convert | |
 | Open a file | ✅ | File › Open…, Open Recent, Launch Center › Recent / Favorites | |
 | Save the file | ✅ | by itself, as FileMaker (STO-05): each commit, Manage dialog OK, layout or script save is written at once; File › Save names a new file | |
@@ -69,8 +69,8 @@ Bugs the journey found, fixed with it:
 | Accounts and privilege sets | ✅ | File › Manage › Security… | |
 | Change the account password | ✅ | File › Change Password… | |
 | Custom functions | ✅ | File › Manage › Custom Functions… | |
-| External data sources | 🟡 | File › Manage › External Data Sources… | FileMaker sources are added, edited and deleted; Specify Table offers their files' tables, but such an occurrence shows no fields or records yet; no ODBC sources |
-| Container storage settings | 🟡 | File › Manage › Containers… | base folder and thumbnails work; Transfer Data… (moving existing data) is not built |
+| External data sources | 🟡 | File › Manage › External Data Sources… | FileMaker sources are added, edited and deleted; Specify Table offers their files' tables, but such an occurrence shows no fields or records yet; ODBC: the panel and DSN chooser only, an ODBC source is not saved |
+| Container storage settings | 🟡 | File › Manage › Containers… | base folder and thumbnails work; Transfer Data… stays greyed (REC-08 v1.7) |
 | File options (open layout, triggers, spelling, text) | ✅ | File › File Options… | |
 | Encryption at rest | ✅ | File › Save a Copy As… (encrypted), password at open | |
 | Recover a damaged file | ✅ | File › Recover… (desktop) | |
@@ -92,7 +92,7 @@ Bugs the journey found, fixed with it:
 | Go to a layout by number in Layout mode | ✅ | Layouts › Go to Layout › Go to… | |
 | Layout setup (views, layout script triggers) | ✅ | Layouts › Layout Setup… | |
 | Parts | ✅ | Layouts › Part Setup…; Insert › Part… | |
-| Themes | 🟡 | Layouts › Change Theme…; Inspector › Styles; File › Manage › Themes… | Change Theme, Import Themes, Save as New Style / Theme, Rename Theme, Manage Themes (import, rename, duplicate, delete, set as default) work; Save Changes to Current Style greyed, Rename / Delete Style do nothing |
+| Themes | 🟡 | Layouts › Change Theme…; Inspector › Styles; File › Manage › Themes… | Change Theme, Import Themes, Save as New Style / Theme, Rename Theme, Manage Themes (import, rename, duplicate, delete, set as default) work; Delete Style, Revert Theme Changes and Save Changes to Theme work (LAY-04 v1.4); Save Changes to Current Style greyed, Rename Style does nothing |
 | Text formatting (font, size, style) | 🟡 | Inspector › Appearance (layout text); Format › Font / Size / Style / Alignment / Line Spacing / Text Color and View › Formatting Bar (field text in Browse mode, APP-11) | styled field values are stored, drawn and printed; the Format menu's text items stay greyed in Layout mode; untested styles (word / double underline, condense, extend, small caps, lowercase, title case, subscript, justify) and the *Other…* dialogs are greyed |
 | Arrange: group, align, distribute, resize, order, lock, rotate | ✅ | Arrange menu | Group, Ungroup, Add to Group, Remove from Group (a second click selects a member, LAY-14); nested groups untested |
 | Conditional formatting | ✅ | Format › Conditional Formatting… | |
@@ -101,7 +101,7 @@ Bugs the journey found, fixed with it:
 | Guides, Objects pane, format painter, object style copy | 🟡 | View › Objects, Rulers, Guides; Edit, Format menus | Objects pane works; guides dragged from the rulers are saved with the layout, View › Guides › Show Guides; Copy / Paste Object Style, Revert Style Changes and Format Painter (LAY-14); Snap to Guides and Dynamic Guides are greyed (not specified) |
 | Undo and redo in Layout mode | ✅ | Edit › Undo / Redo | |
 | Page margins and page breaks in Layout mode | 🟡 | View › Page Breaks; Layouts › Layout Setup… › Printing | the printable width of the Print Setup page as a dotted line; no horizontal page lines; Page Margins greyed as in FileMaker (LAY-14) |
-| Several Inspectors, Accessibility Inspector | ❌ | View › Inspectors (greyed) | one Inspector only |
+| Several Inspectors, Accessibility Inspector | 🟡 | View › Inspectors › New Inspector, Accessibility Inspector | floating, in Layout mode, kept across restarts; one extra Inspector; the Accessibility Inspector's values are not stored |
 | Go to another mode from Layout mode | ✅ | View menu; Ctrl+B, Ctrl+F, Ctrl+U | Browse, Find and Preview, after the save question (APP-01 §2.3) |
 
 ### Records
@@ -116,7 +116,7 @@ Bugs the journey found, fixed with it:
 | Replace Field Contents, Find/Replace | ✅ | Records › Replace Field Contents…; Edit › Find/Replace (Browse, Layout) | texts and options kept for the session; Layout mode finds text objects, replaces nothing; not in Find mode |
 | Import records (file, folder, XML, ODBC) | ✅ | File › Import Records (Browse) | |
 | Export records | ✅ | File › Export Records… (Browse) | |
-| Insert date, time, user name | 🟡 | Insert menu | Browse mode: all three; Layout mode: Current Date only; not into find requests |
+| Insert date, time, user name | 🟡 | Insert menu | Browse and Find mode: all three; Layout mode: Current Date only |
 | Copy a whole record | ✅ | Edit › Copy with no field active; record context menu › Copy Record | the field objects' values, tab-separated, top to bottom (SCR-12 §2.8) |
 | Find Again, Replace & Find Again, Find Selected | ✅ | Edit › Find/Replace; Ctrl+G, Ctrl+Alt+G, Ctrl+Alt+H | from the selection, tab order then next records, wrapping; calculations searched, replacing in them refused with FileMaker's alert; a match in a calculation is not selected (APP-12) |
 | Spelling | 🟡 | Edit › Spelling | Check Selection / Record / All and Correct Word… (Ctrl+Shift+Y, the word at the insertion point) work in Browse mode; no Check Layout… |
@@ -176,7 +176,7 @@ Bugs the journey found, fixed with it:
 4. ~~No Find Again / Replace & Find Again~~: done (APP-12).
 5. ~~Merge Field…, Insert › Picture… and Insert › Field/Control greyed in Layout mode~~:
    done, with Format › Set Script Triggers….
-6. **Partial Manage dialogs**: External Data Sources (no ODBC, no records of another file's table), Containers (no Transfer
-   Data), Custom Menus (no menu sets tab, no item editor); Manage Themes done (LAY-04 v1.3).
+6. **Partial Manage dialogs**: External Data Sources (ODBC sources not saved, no records of another file's table), Containers
+   (Transfer Data greyed), Custom Menus (no menu sets tab, no item editor); Manage Themes done (LAY-04 v1.3).
 
 The full ranked list is [GAPS.md](GAPS.md).
