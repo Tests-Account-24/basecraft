@@ -21,14 +21,14 @@ count as covering a behaviour.
 9. **Done.** View › Find Mode / Preview Mode (Ctrl+F, Ctrl+U) from Layout mode: the save question first (Save, Don't Save, Cancel keeps Layout mode with the change); the same layout and record, Find mode with one request, Preview at page 1. With it, APP-01 v1.2's annex correction: Format › Alignment (greyed, as with no field entered) and Tools › Debugging Controls (step, continue, halt while a script is stopped; Pause on Error) are in the menus; Format › Font and Layout mode's View › Show are listed as missing in `known.tsv`. Spec: APP-01 §2.3.
 10. **Done.** Edit › Spelling › Correct Word… (Ctrl+Shift+Y): enabled with a word at the insertion point or selection of the field being edited (Browse mode); opens the spelling dialog on that word with its suggestions. Check Layout… stays with B5. Spec: LOC-03.
 11. Rounded Rectangle tool (Insert › Graphic Object): greyed; rounded rectangles are only drawn as read. **NEW SPEC**.
-12. Window › Show Window, Hide Window, Bring All to Front; Window › New Window from Layout mode: greyed. **NEW SPEC**.
-13. File › Manage › Themes…: no Manage Themes dialog. **NEW SPEC**.
+12. **Done.** Window › New Window opens in the same mode and on the same layout, Layout mode included (the new window takes the layout as saved, 🔸); Hide Window keeps the window open but not drawn, the most recent visible window coming forward; Show Window is greyed until a window is hidden, then lists them; hiding the only window leaves the empty application window with its menus; Bring All to Front stays enabled and does nothing (🔸). Spec: APP-13 §2.1.
+13. **Done.** File › Manage › Themes…: the list (name, # of layouts, default), built-in themes in brackets and not renamable; Import… (a file's own themes, with a box each), Rename…, Duplicate (« <name> Copie »), Delete (refused with an alert naming the first layout using it; an unused theme goes and its id is never given again), Set as Default (`06/01` key `18`, no layout changes theme); OK writes, Cancel drops. Header `06/01`: `00` = last id, `04` = count. Which theme New Layout takes is unchanged (🔸). Spec: LAY-04 v1.3 §2.8.
 14. Arrange › Add to Group, Remove from Group: greyed. **NEW SPEC**.
 15. Format › Format Painter, Edit › Copy / Paste Object Style, Revert Style Changes: greyed. **NEW SPEC**.
 16. View › Show Guides, Snap to Guides, Dynamic Guides: no guides in Layout mode. **NEW SPEC**.
 17. View › Page Margins, Page Breaks in Layout mode: greyed. **NEW SPEC**.
-18. Layouts › Go to Layout › Go to…: no dialog to pick a layout by name. **NEW SPEC**.
-19. Requests › Go to Request › Go to…, Requests › Revert Request…: greyed in Find mode. **NEW SPEC**.
+18. **Done.** Layouts › Go to Layout › Go to… (Layout mode, no shortcut): the « Numéro » dialog, « Activer modèle [n] sur N. », N counting the layouts hidden from the menus; digits only; outside 1…N the alert « La valeur doit être comprise entre 1 et N inclus. », the dialog staying. Spec: APP-13 §2.2.
+19. **Done.** Requests › Go to Request › Go to… (greyed with one request): the same « Numéro » dialog. Revert Request… is enabled once the current request changed since it became current; *Rétablir* gives it back as it was then, *Annuler* keeps it. Spec: APP-13 §2.2, §2.3.
 
 ## B. Partial dialogs and windows
 
