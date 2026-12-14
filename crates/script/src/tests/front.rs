@@ -42,7 +42,8 @@ fn layout_calculations_see_the_front_window() {
         "field|100|Name|fn|1|3"
     );
     // CAL-34 §2.1: the field's text as shown.
-    let c = h.db.eval_source("Get ( ActiveFieldContents )", T, 0, Some(r));
+    let c =
+        h.db.eval_source("Get ( ActiveFieldContents )", T, 0, Some(r));
     assert_eq!(c.to_text(), "Ann");
 }
 
@@ -59,7 +60,10 @@ fn window_uuid_desktop_and_formatting_bar() {
     };
     let u = get(&mut h, "WindowUUID");
     assert_eq!(u.len(), 32);
-    assert!(u.chars().all(|c| c.is_ascii_digit() || ('A'..='F').contains(&c)));
+    assert!(
+        u.chars()
+            .all(|c| c.is_ascii_digit() || ('A'..='F').contains(&c))
+    );
     assert_eq!(get(&mut h, "WindowUUID"), u);
     h.win.id = 1;
     assert_ne!(get(&mut h, "WindowUUID"), u);

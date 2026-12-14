@@ -9,8 +9,8 @@
 //! and double underline, condense, extend, `Plain`) have no stored form in
 //! the spec and are dropped on storing.
 
-use calc::Value;
 use cal01::{Format, Run};
+use calc::Value;
 use fmstore::styled::{CharStyle, Styled, face, mask};
 
 use crate::Database;
@@ -153,7 +153,8 @@ impl Database {
     pub fn store_styles(&mut self, table: u32, record: usize, key: u32, v: &Value) {
         let s = self.styles_of(v);
         if let Some(t) = self.tables.iter_mut().find(|t| t.id == table)
-            && s.as_ref().is_none_or(|s| t.raw(record, key) == Some(&s.text))
+            && s.as_ref()
+                .is_none_or(|s| t.raw(record, key) == Some(&s.text))
         {
             t.set_styled(record, key, s);
         }
@@ -200,7 +201,10 @@ mod tests {
             css(&db.styled_value(&db.styles_of(&v).unwrap())),
             "<span style=\"font-size: 14px;font-style:italic;text-transform: uppercase;\" >ab</span>"
         );
-        assert!(db.styles_of(&eval("TextStyleAdd ( \"ab\" ; Titlecase )")).is_none());
+        assert!(
+            db.styles_of(&eval("TextStyleAdd ( \"ab\" ; Titlecase )"))
+                .is_none()
+        );
         // Plain text and TextFormatRemove store no runs.
         assert!(db.styles_of(&eval("\"ab\"")).is_none());
         let v = eval("TextFormatRemove ( TextStyleAdd ( TextColor ( \"ab\" ; 255 ) ; Bold ) )");
@@ -216,7 +220,9 @@ mod tests {
         db.set_values(T, 2, &[(key, "xy".into())]);
         db.store_styles(T, 2, key, &v);
         assert!(db.styled_rep(T, 2, NOTE, 1).is_some());
-        let css = db.eval_source("GetAsCSS ( Note & \"z\" )", T, T, Some(2)).to_text();
+        let css = db
+            .eval_source("GetAsCSS ( Note & \"z\" )", T, T, Some(2))
+            .to_text();
         assert_eq!(
             css,
             "<span style=\"color: #FF0000;\" >x</span><span style=\"\" >yz</span>"

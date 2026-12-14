@@ -325,8 +325,13 @@ pub struct Windows {
 /// What the front window answers for calculation `(table, occurrence,
 /// record)`; `None` leaves the calculation engine's default.
 pub trait FrontWindow: Send + Sync {
-    fn function(&self, db: &Database, at: (u32, u32, Option<usize>), name: &str, args: &[Value])
-    -> Option<Value>;
+    fn function(
+        &self,
+        db: &Database,
+        at: (u32, u32, Option<usize>),
+        name: &str,
+        args: &[Value],
+    ) -> Option<Value>;
     fn get(&self, db: &Database, at: (u32, u32, Option<usize>), flag: &str) -> Option<Value>;
 }
 
@@ -336,7 +341,11 @@ pub struct Front(pub Option<std::sync::Arc<dyn FrontWindow>>);
 
 impl std::fmt::Debug for Front {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.0.is_some() { "Front(set)" } else { "Front(none)" })
+        f.write_str(if self.0.is_some() {
+            "Front(set)"
+        } else {
+            "Front(none)"
+        })
     }
 }
 
@@ -3326,9 +3335,7 @@ impl calc::Context for RecordContext<'_, '_> {
         if let Some(v) = with_front(self.db, |w| w.get(self.db, self.at(), flag)) {
             return Some(v);
         }
-        self.db
-            .account_flag(flag)
-            .or_else(|| self.found_flag(flag))
+        self.db.account_flag(flag).or_else(|| self.found_flag(flag))
     }
 
     fn host_function(

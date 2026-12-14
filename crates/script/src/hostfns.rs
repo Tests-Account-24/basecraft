@@ -328,7 +328,11 @@ fn enclosing<'l>(l: &'l Layout, o: &LayoutObject) -> Option<&'l LayoutObject> {
 pub struct FrontWindow(pub Window);
 
 impl FrontWindow {
-    fn seen<'a>(&'a self, db: &'a Database, (table, to, record): (u32, u32, Option<usize>)) -> Seen<'a> {
+    fn seen<'a>(
+        &'a self,
+        db: &'a Database,
+        (table, to, record): (u32, u32, Option<usize>),
+    ) -> Seen<'a> {
         let w = &self.0;
         // A calculation of the layout's own table: the layout's occurrence.
         let to = match to {

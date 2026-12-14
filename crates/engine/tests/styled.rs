@@ -130,7 +130,10 @@ fn styled_calculation_results_are_stored_styled() {
     let r = db.new_record(t).unwrap();
     db.set_values(t, r, &[(ids[0], "ab".into())]);
     let want = "<span style=\"color: #0000FF;font-weight: bold;\" >ab</span>";
-    let css = |db: &Database| db.eval_source("GetAsCSS ( colored )", t, 0, Some(0)).to_text();
+    let css = |db: &Database| {
+        db.eval_source("GetAsCSS ( colored )", t, 0, Some(0))
+            .to_text()
+    };
     assert_eq!(db.value(t, r, cf).to_text(), "ab");
     let s = db.styled_rep(t, r, cf, 1).expect("runs kept");
     assert_eq!(s.chars[0].1.mask(), mask::COLOR | mask::BOLD);
