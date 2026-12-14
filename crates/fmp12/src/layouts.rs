@@ -398,6 +398,10 @@ pub struct LayoutObject {
     /// for an object not read from a file or whose text was typed, which
     /// follows its text (as written, [`set_merge_bit`]).
     pub text_flags: Option<u64>,
+    /// LAY-09 v1.11 §2.1.4: a text object's layout calculations (token
+    /// streams, node `.[144].[i].[5]`), one per `<<ƒ:…>>` of its text, in
+    /// order.
+    pub text_calcs: Vec<Vec<u8>>,
     /// Object name (Inspector, Position, Name), empty if none.
     pub name: String,
     /// Containing object (tab panel, portal, button bar…), if any.
@@ -785,6 +789,18 @@ impl Layout {
 pub fn merge_ref(inner: &str) -> Option<(u32, u32)> {
     let r = fmstore::merge::decode_ref(inner)?;
     Some((crate::store_id(r.occurrence), crate::store_id(r.field)))
+}
+
+/// LAY-09 v1.11 §2.1.3: the `Get` parameter (English) of symbol `{{n}}`,
+/// stored as 1000 + its CAL-42b code (`{{1043}}` = `RecordAccess`).
+pub fn symbol_get(n: u32) -> Option<&'static str> {
+    let code = u8::try_from(n.checked_sub(1000)?).ok()?;
+    fmformula::codes::get_param(code)
+}
+
+/// LAY-09 v1.11 §2.1.3: the symbol number of `Get` parameter `name`.
+pub fn get_symbol(name: &str) -> Option<u32> {
+    fmformula::codes::get_code(name).map(|c| 1000 + u32::from(c))
 }
 
 /// The stored reference of field `field` of occurrence `to` (the inverse
@@ -1205,6 +1221,7 @@ fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
         placeholder: calc(6),
         entry_calc: calc(146),
         hide: src(&o.hide),
+        text_calcs: o.text_calcs.iter().map(|c| c.source.clone()).collect(),
         format: o.format.as_deref().and_then(crate::formats::Format::parse),
         conditions: o
             .conditions
@@ -1590,7 +1607,11 @@ pub fn patch_object(
         m.set_msg(17, &b);
         changed = true;
     }
-    if new.kind == 2 && (new.text != old.text || new.text_flags != old.text_flags) {
+    if new.kind == 2
+        && (new.text != old.text
+            || new.text_flags != old.text_flags
+            || new.text_calcs != old.text_calcs)
+    {
         changed |= set_merge_bit(&mut m, new);
     }
     if changed { m.encode() } else { raw.to_vec() }
@@ -1627,9 +1648,14 @@ fn set_merge_bit(m: &mut MsgBuf, o: &LayoutObject) -> bool {
         Some(Field::Varint(v)) => *v,
         _ => 2,
     };
+    let calc = if o.text_calcs.is_empty() {
+        0
+    } else {
+        fmstore::layouts::TEXT_CALC
+    };
     let want = match o.text_flags {
         Some(f) => f,
-        None if o.live_text() => cur | 8,
+        None if o.live_text() => cur | 8 | calc,
         None => cur & !8,
     };
     if t.get(1).is_some() && want == cur {

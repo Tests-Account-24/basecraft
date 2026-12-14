@@ -194,6 +194,9 @@ const PLACEHOLDER: u8 = 0x06;
 /// v1.19 §2.11: a field's *Défini par calcul* entry calculation (Browse
 /// mode), same keys as [`PLACEHOLDER`].
 const ENTRY_CALC: u8 = 0x92;
+/// LAY-09 v1.11 §2.1.4: a text object's layout calculations
+/// (`<<ƒ:formula>>`), `90/00/05` for the first.
+const TEXT_CALCS: u8 = 0x90;
 const CONDITIONS: u8 = 0x8A;
 /// LAY-06 §2.3: an object's tab-order position (2 bytes) in its node.
 const TAB_RANK: u8 = 0x07;
@@ -1616,6 +1619,9 @@ pub struct Object {
     /// v1.19 §2.11 `05/<id>/92` of a field: its *Défini par calcul*
     /// entry calculation.
     pub entry_calc: Option<Calc>,
+    /// LAY-09 v1.11 §2.1.4 `05/<id>/90/<i>/05` of a text object: its
+    /// layout calculations, one per `<<ƒ:…>>` in its text, in order.
+    pub text_calcs: Vec<Calc>,
     /// LAY-05 `05/<id>/8A`: conditional formatting, in list order.
     pub conditions: Vec<Condition>,
     /// LAY-06 `05/<id>/07`: the tab-order position, from 1.
@@ -1670,6 +1676,7 @@ impl Object {
             hide: None,
             placeholder: None,
             entry_calc: None,
+            text_calcs: vec![],
             conditions: vec![],
             tab_rank: None,
             children: vec![],
@@ -1941,6 +1948,11 @@ fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
             .filter(|_| r.int(1) == Some(OBJ_FIELD)),
         entry_calc: calc_at(m, &join(&on, &[&[ENTRY_CALC]]))
             .filter(|_| r.int(1) == Some(OBJ_FIELD)),
+        // ponytail: 🔸 only `00` is observed; a second calculation is
+        // taken to be `01`.
+        text_calcs: (0u8..=0x7F)
+            .map_while(|i| calc_at(m, &join(&on, &[&[TEXT_CALCS], &[i], &[0x05]])))
+            .collect(),
         conditions: conditions_of(m, &join(&on, &[&[CONDITIONS]])),
         tab_rank: get(m, join(&on, &[&[TAB_RANK]])).and_then(|v| match **v {
             [a, b] => Some(u16::from_be_bytes([a, b])),
@@ -2918,6 +2930,11 @@ pub fn text_flags_for(text: &str) -> u64 {
 /// only with it (`<TextObj flags>` on the clipboard). Bit `02`
 /// ([`TEXT_WRAP`]) is kept as read.
 pub const TEXT_PLACEHOLDERS: u64 = 8;
+
+/// LAY-09 v1.11 §2.1.4 (P24): bits `20` and `80` of 7.1, set with
+/// [`TEXT_PLACEHOLDERS`] (7.1 = `A8`) on a text object holding a layout
+/// calculation (`<<ƒ:…>>`). 🔸 Their meaning alone.
+pub const TEXT_CALC: u64 = 0xA0;
 
 /// LAY-09 v1.7 §2.5 (P09): bit `02` of 7.1, « the text wraps inside the
 /// object's width »; without it the text stays on one line. No part in

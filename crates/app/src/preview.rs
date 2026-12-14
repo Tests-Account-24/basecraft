@@ -364,7 +364,8 @@ pub fn draw(
                     if !live {
                         return s.to_string();
                     }
-                    let s = print::symbols(&doc.db, s, layout_to, band.record, Some(found_set));
+                    let s =
+                        print::placeholders(&doc.db, o, s, layout_to, band.record, Some(found_set));
                     merge_fields(
                         doc,
                         &Default::default(),

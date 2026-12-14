@@ -242,7 +242,14 @@ pub enum Scope {
     Word,
     Record,
     FoundSet,
+    /// LOC-03 v1.2 §2.1.1: Check Layout…, the text objects of the layout
+    /// being edited.
+    Layout,
 }
+
+/// The table of the segments [`Scope::Layout`] checks: none (no record
+/// value to write back).
+const NO_TABLE: u32 = u32::MAX;
 
 fn suggest(word: &str) -> Vec<String> {
     with(|d| match d.main.as_ref().and_then(|m| m.as_ref()) {
@@ -342,7 +349,7 @@ impl Check {
                 .iter()
                 .filter(|(r, _)| r.start >= s.at && r.end < end)
                 .collect();
-            if reps.is_empty() {
+            if reps.is_empty() || s.table == NO_TABLE {
                 continue;
             }
             let Some(old) = db.table(s.table).and_then(|t| t.raw(s.record, s.key)) else {
@@ -415,6 +422,32 @@ impl App {
             Scope::Record => match (self.table(), self.current_record()) {
                 (Some(t), Some(r)) => self.spell_record(t, r),
                 _ => Vec::new(),
+            },
+            // LOC-03 v1.2 §2.1.1: the text objects in object order (the
+            // order they were made), as Layout mode shows them.
+            // ponytail: 🔸 *Remplacer* does not change the text object
+            // (not observed), and the re-measuring of the checked labels
+            // is not done (the spec gives no rule for it); field objects,
+            // buttons and tab names are not checked (🔸).
+            Scope::Layout => match (self.designer.as_ref(), self.doc.as_ref()) {
+                (Some(ds), Some(d)) => {
+                    let to = (ds.layout.table_occurrence & 0xFFF) as u32;
+                    let mut texts: Vec<_> = ds
+                        .layout
+                        .objects
+                        .iter()
+                        .filter(|o| o.kind == fmp12::layouts::kind::TEXT)
+                        .filter_map(|o| Some((o.id, d.db.merge_names(o.text.as_ref()?, to))))
+                        .collect();
+                    texts.sort_by_key(|t| t.0);
+                    texts
+                        .into_iter()
+                        .map(|(id, t)| {
+                            (NO_TABLE, id as usize, 0, 0..t.len(), t.replace('\r', "\n"))
+                        })
+                        .collect()
+                }
+                _ => return,
             },
             Scope::FoundSet => match self.table() {
                 Some(t) => self

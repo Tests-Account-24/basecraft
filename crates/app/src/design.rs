@@ -27,6 +27,8 @@ pub(crate) mod controls_ui;
 #[cfg(test)]
 mod fms_corpus;
 #[cfg(test)]
+mod lay09_tests;
+#[cfg(test)]
 mod lay14_tests;
 pub(crate) mod objects;
 pub(crate) mod panes;
@@ -126,6 +128,8 @@ pub enum Tool {
     Text,
     Field,
     Rect,
+    /// LAY-14 v1.1 §2.7: the shape tool's *Rectangle arrondi*.
+    RoundRect,
     Oval,
     Line,
     Button,
@@ -339,6 +343,13 @@ impl Step {
     }
 }
 
+/// The width the Insert menu gives a one-line text (LAY-09 v1.10–v1.11).
+// ponytail: Helvetica widths at 12 points + 12 (43 and 47 pt for `<<t>>`,
+// `<<n>>` as in FileMaker; within a few points elsewhere).
+fn text_width(t: &str) -> f64 {
+    f64::from(print::chart::text_width(t, 12.0, false).round()) + 12.0
+}
+
 /// A history key for object `id`.
 fn undo_key(id: u64) -> u32 {
     u32::try_from(id).unwrap_or(u32::MAX)
@@ -386,6 +397,13 @@ pub struct Designer {
     caret: Option<(u64, usize, usize)>,
     /// LAY-09 v1.9 (P13): the click-made text being typed, growing across.
     grow: Option<u64>,
+    /// LAY-14 v1.1 §2.7: the insertion point *Insertion › Objet graphique
+    /// › Texte* placed (layout coordinates, the text's top-left corner);
+    /// what is typed next makes the text object there.
+    text_point: Option<Pos2>,
+    /// LAY-14 v1.1 §2.7: the shape the shape tool draws, chosen in its
+    /// menu (Rectangle at first).
+    pub shape_tool: Tool,
     /// Merge fields of the text being edited: as shown (`<<Name>>`) and
     /// as stored (by reference), to store them back the same way.
     text_refs: Vec<(String, String)>,
@@ -638,6 +656,8 @@ impl Designer {
             text_edit: None,
             place: None,
             caret: None,
+            text_point: None,
+            shape_tool: Tool::Rect,
             grow: None,
             text_refs: Vec::new(),
             typed: BTreeSet::new(),
@@ -1218,13 +1238,21 @@ impl Designer {
             if cur.as_deref() != Some(t.as_str()) {
                 self.checkpoint();
                 if let Some(o) = self.layout.objects.iter_mut().find(|o| o.id == id) {
+                    // LAY-09 v1.11 §2.1.4: one layout calculation per
+                    // `<<ƒ:…>>` left in the text (A8 with one).
+                    o.text_calcs.truncate(t.matches("<<ƒ").count());
+                    let calc = if o.text_calcs.is_empty() {
+                        0
+                    } else {
+                        fmstore::layouts::TEXT_CALC
+                    };
                     o.text = Some(t);
                     // LAY-09 v1.5 §2.5: typed text sets the placeholder
                     // bit by what it holds.
                     o.text_flags = o
                         .text_flags
                         .filter(|_| new)
-                        .map(|f| f & fmstore::layouts::TEXT_WRAP | placeholders);
+                        .map(|f| f & fmstore::layouts::TEXT_WRAP | placeholders | calc);
                     self.typed.insert(id);
                     // ponytail: style runs index the old text; an edited
                     // text loses them (FileMaker keeps them per character).
@@ -1237,6 +1265,7 @@ impl Designer {
     pub fn set_tool(&mut self, t: Tool) {
         self.end_text_edit();
         self.caret = None;
+        self.text_point = None;
         self.tool = t;
         self.tool_locked = false;
     }
@@ -1438,6 +1467,7 @@ impl Designer {
     fn press(&mut self, p: Pos2, shift: bool, dup: bool, in_gutter: bool, ruler: Option<bool>) {
         self.end_text_edit();
         self.caret = None;
+        self.text_point = None;
         self.touched = None;
         if let Some(vertical) = ruler {
             let at = if vertical { p.x } else { p.y } as f64;
@@ -1887,10 +1917,11 @@ impl Designer {
                 self.text_edit = Some((id, text));
                 self.grow = click.then_some(id);
             }
-            Tool::Rect | Tool::Oval | Tool::Line => {
+            Tool::Rect | Tool::RoundRect | Tool::Oval | Tool::Line => {
                 self.checkpoint();
                 let (k, ty) = match tool {
                     Tool::Rect => (kind::RECT, 51),
+                    Tool::RoundRect => (kind::ROUND_RECT, 52),
                     Tool::Oval => (kind::OVAL, 53),
                     _ => (kind::LINE, 50),
                 };
@@ -1941,26 +1972,68 @@ impl Designer {
         self.set_parent(id, parent);
     }
 
-    /// LAY-09 v1.4 §2.4, v1.8 §2.5 (P10): *Insertion › Symbole …* (date,
-    /// time, page, record number) with nothing selected makes a new text
-    /// object holding the symbol, stored as `{{n}}` (§2.3; `{{1015}}`
-    /// prints the page number, PRN-02 F23), 7.1 = 8 (v1.5 P01).
-    pub fn insert_symbol(&mut self, sym: u32) {
-        self.insert_new_text(
-            format!("{{{{{sym}}}}}"),
+    /// LAY-09 v1.4 §2.4, v1.8 §2.5 (P10), v1.11 §2.1.2–§2.1.3:
+    /// *Insertion › Symbole …* and *Autre symbole…*: `{{n}}` (n = 1000 +
+    /// the `Get` code, §2.3; `{{1015}}` prints the page number, PRN-02
+    /// F23) at the insertion point of the text being edited, else in a new
+    /// text object, 7.1 = 8 (v1.5 P01).
+    pub fn insert_symbol(&mut self, doc: &Doc, sym: u32) {
+        let s = format!("{{{{{sym}}}}}");
+        self.insert_layout_text(
+            doc,
+            &s,
+            s.clone(),
             fmstore::layouts::TEXT_PLACEHOLDERS,
+            None,
         );
     }
 
-    /// LAY-09 v1.8 §2.5 (P10–P11): a new text object made with nothing
-    /// selected (Insert menu, plain text pasted) with 7.1 = `flags`; these
-    /// gestures never set bit `02`, so the text stays on one line and runs
-    /// past the box. Line breaks are stored as CR.
-    // ponytail: FileMaker places it at the last click; the text tool's
-    // default size at (20, 20), one 20-point row per line.
+    /// LAY-09 v1.11 §2.1.2–§2.1.4: what the Insert menu puts in a text:
+    /// `shown` (stored as `stored`) at the insertion point of the text
+    /// being edited ([`Self::insert_at_caret`]); else a new text object
+    /// holding it alone, 7.1 = `flags`, at the placement point
+    /// ([`Self::insert_new_text`]), as wide as `shown`; the selection is
+    /// not changed. `calc`: the layout calculation `<<ƒ:…>>` stands for.
+    pub fn insert_layout_text(
+        &mut self,
+        doc: &Doc,
+        shown: &str,
+        stored: String,
+        flags: u64,
+        calc: Option<Vec<u8>>,
+    ) {
+        if self.insert_at_caret(doc, shown, &stored, calc.clone()) {
+            return;
+        }
+        let sel = self.sel.clone();
+        let id = self.insert_new_text(stored, flags);
+        self.sel = sel;
+        let w = text_width(shown);
+        if let Some(o) = self.object_mut(id) {
+            o.bounds.right = o.bounds.left + w;
+            o.text_calcs = calc.into_iter().collect();
+        }
+    }
+
+    /// LAY-09 v1.11 §2.1.2: the top-left corner of a text object the
+    /// Insert menu makes: the point last clicked on the empty layout,
+    /// 11 pt to the left and 7 pt up. 🔸 With no click yet, (20, 20).
+    fn text_corner(&self) -> (f64, f64) {
+        self.place.map_or((20.0, 20.0), |p| {
+            (f64::from(p.x) - 11.0, f64::from(p.y) - 7.0)
+        })
+    }
+
+    /// LAY-09 v1.8 §2.5 (P10–P11), v1.11 §2.1.2: a new text object made
+    /// with nothing being edited (Insert menu, plain text pasted) with 7.1
+    /// = `flags`; these gestures never set bit `02`, so the text stays on
+    /// one line and runs past the box. Line breaks are stored as CR. At
+    /// [`Self::text_corner`], 23 pt a line, as wide as its longest line.
     pub fn insert_new_text(&mut self, text: String, flags: u64) -> u64 {
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
         let lines = text.split('\r').count() as f64;
+        let w = text.split('\r').map(text_width).fold(1.0, f64::max);
+        let (left, top) = self.text_corner();
         self.checkpoint();
         self.add(LayoutObject {
             kind: kind::TEXT,
@@ -1968,13 +2041,52 @@ impl Designer {
             text: Some(text),
             text_flags: Some(flags),
             bounds: Bounds {
-                top: 20.0,
-                left: 20.0,
-                bottom: 20.0 + 20.0 * lines,
-                right: 100.0,
+                top,
+                left,
+                bottom: top + 23.0 * lines,
+                right: left + w,
             },
             ..Default::default()
         })
+    }
+
+    /// LAY-14 v1.1 §2.7 (G16): *Insertion › Objet graphique › Texte*
+    /// arms the text tool and places an insertion point 50 pt left of the
+    /// last click and 7 pt above it; no object until something is typed
+    /// ([`Self::type_at_point`]).
+    pub fn insert_text_point(&mut self) {
+        self.set_tool(Tool::Text);
+        let (x, y) = self.place.map_or((20.0, 20.0), |p| (p.x - 50.0, p.y - 7.0));
+        self.text_point = Some(egui::pos2(x, y));
+    }
+
+    /// G16: `typed` at the insertion point makes a text object there,
+    /// 7.1 = 0, one line growing across, selected and being typed in; the
+    /// pointer is the tool again.
+    pub fn type_at_point(&mut self, typed: &str) {
+        let Some(p) = self.text_point.take() else {
+            return;
+        };
+        let (left, top) = (f64::from(p.x), f64::from(p.y));
+        self.checkpoint();
+        let id = self.add(LayoutObject {
+            kind: kind::TEXT,
+            style_raw: new_style(70),
+            text: Some(typed.to_string()),
+            text_flags: Some(0),
+            bounds: Bounds {
+                top,
+                left,
+                bottom: top + 23.0,
+                right: left + text_width(typed),
+            },
+            ..Default::default()
+        });
+        self.place_inside(id);
+        self.text_edit = Some((id, typed.to_string()));
+        self.grow = Some(id);
+        self.sel = BTreeSet::from([id]);
+        self.tool = Tool::Select;
     }
 
     /// LAY-09 v1.8 §2.5 (P11): plain text pasted on the layout, nothing
@@ -2684,6 +2796,22 @@ impl Designer {
 
     /// The layout canvas.
     pub fn canvas(&mut self, ui: &mut egui::Ui, doc: &Doc) {
+        // LAY-14 v1.1 §2.7: typing at the insertion point of Insert ›
+        // Text (no other widget has the keyboard).
+        if self.text_point.is_some() && ui.memory(|m| m.focused().is_none()) {
+            let typed: String = ui.input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::Text(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            if !typed.is_empty() {
+                self.type_at_point(&typed);
+            }
+        }
         let l = self.layout.clone();
         let total = l.parts.iter().map(|p| p.top + p.height).fold(0.0, f64::max) as f32;
         let ruler = if self.show_rulers { RULER } else { 0.0 };
@@ -3003,6 +3131,15 @@ impl Designer {
         if let Some(o) = self.grow.and_then(|id| self.object(id)) {
             let size = look::resolve(theme, &ObjectStyle::parse(&o.style_raw)).font_size;
             self.grow_text(size);
+        }
+        // The insertion point of Insert › Text, one line high.
+        if let Some(p) = self.text_point {
+            let x = o0.x + p.x;
+            painter.vline(
+                x,
+                (o0.y + p.y)..=(o0.y + p.y + 23.0),
+                Stroke::new(1.0, Color32::BLACK),
+            );
         }
         // Inline text editing.
         if let Some((id, buf)) = &mut self.text_edit {
@@ -4779,11 +4916,9 @@ impl Designer {
     /// `to`), stored with its prefix (§2.4: U+0001 U+0001 U+000E for the
     /// layout's occurrence, U+0002 written with another's name). While a
     /// text was being edited, at its insertion point (7.1 then follows the
-    /// text: 8); the object widens to its text, a right-aligned one to the
-    /// left. Otherwise a new text object, 7.1 = 8, 23 high and as wide as
-    /// `<<name>>`, at the placement point; the selection is not changed.
-    // ponytail: Helvetica widths at 12 points + 12 (43 and 47 pt for
-    // `<<t>>`, `<<n>>` as in FileMaker); the edit ends after the insertion.
+    /// text: 8). Otherwise a new text object, 7.1 = 8, 23 high and as wide
+    /// as `<<name>>`, centred on the placement point; the selection is not
+    /// changed.
     pub fn insert_merge_field(&mut self, doc: &Doc, to: u32, f: u32) {
         let layout_to = (self.layout.table_occurrence & 0xFFF) as u32;
         let stored = format!(
@@ -4791,29 +4926,56 @@ impl Designer {
             fmp12::layouts::merge_ref_text(to, f, to != layout_to)
         );
         let shown = doc.db.merge_names(&stored, layout_to);
-        let width = |t: &str| f64::from(print::chart::text_width(t, 12.0, false).round()) + 12.0;
+        if self.insert_at_caret(doc, &shown, &stored, None) {
+            return;
+        }
+        let id = self.insert_new_text(stored, fmstore::layouts::TEXT_PLACEHOLDERS);
+        let b = self.centred(text_width(&shown), 23.0);
+        if let Some(o) = self.object_mut(id) {
+            o.bounds = b;
+        }
+    }
+
+    /// LAY-09 v1.10 §2.1.1 (P17), v1.11 §2.1.2: `shown` at the insertion
+    /// point of the text object last edited (the menu click ended the
+    /// edit), stored back as `stored`; `calc` joins its layout
+    /// calculations at its rank. The object widens to its text, a
+    /// right-aligned one to the left; the edit ends. False when no text
+    /// was being edited.
+    // ponytail: the edit ends after the insertion.
+    fn insert_at_caret(
+        &mut self,
+        doc: &Doc,
+        shown: &str,
+        stored: &str,
+        calc: Option<Vec<u8>>,
+    ) -> bool {
         let editing = self
             .caret
             .take()
             .filter(|c| self.object(c.0).is_some_and(|o| o.kind == kind::TEXT));
         let Some((id, at, n)) = editing else {
-            let id = self.insert_new_text(stored, fmstore::layouts::TEXT_PLACEHOLDERS);
-            let b = self.centred(width(&shown), 23.0);
-            if let Some(o) = self.object_mut(id) {
-                o.bounds = b;
-            }
-            return;
+            return false;
         };
         if self.text_edit.as_ref().map(|t| t.0) != Some(id) {
             self.end_text_edit();
             self.start_text_edit(doc, id);
         }
+        let mut rank = 0;
         if let Some((_, buf)) = &mut self.text_edit {
             let byte = |c: usize| buf.char_indices().nth(c).map_or(buf.len(), |x| x.0);
             let (a, b) = (byte(at), byte(at + n));
-            buf.replace_range(a..b, &shown);
+            rank = buf[..a].matches("<<ƒ").count();
+            buf.replace_range(a..b, shown);
         }
-        self.text_refs.push((shown, stored));
+        if shown != stored {
+            self.text_refs.push((shown.to_string(), stored.to_string()));
+        }
+        if let Some(c) = calc
+            && let Some(o) = self.object_mut(id)
+        {
+            o.text_calcs.insert(rank.min(o.text_calcs.len()), c);
+        }
         let full = self
             .text_edit
             .as_ref()
@@ -4822,7 +4984,7 @@ impl Designer {
         self.end_text_edit();
         let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
         if let Some(o) = self.object_mut(id) {
-            let w = width(&full);
+            let w = text_width(&full);
             let right = look::resolve(theme, &ObjectStyle::parse(&o.style_raw)).align == 2;
             if w > o.bounds.right - o.bounds.left {
                 if right {
@@ -4832,6 +4994,7 @@ impl Designer {
                 }
             }
         }
+        true
     }
 
     /// A box of `w` × `h` points centred on the point last clicked on the
@@ -4853,18 +5016,21 @@ impl Designer {
     /// arrondi*, *Ellipse* (kind 5, 6, 7): the shape at once, 100 × 50,
     /// centred on the point last clicked, selected; style 51, 52, 53 with
     /// only the rotation (a rounded rectangle's radius is its style's).
+    /// v1.1 §2.7 (G17): *Ligne* (kind 4, style 50), a horizontal line
+    /// 100 pt long centred on the last click.
     pub fn insert_shape(&mut self, k: u64) {
         self.end_text_edit();
-        let ty = match k {
-            kind::ROUND_RECT => 52,
-            kind::OVAL => 53,
-            _ => 51,
+        let (ty, h) = match k {
+            kind::ROUND_RECT => (52, 50.0),
+            kind::OVAL => (53, 50.0),
+            kind::LINE => (50, 0.0),
+            _ => (51, 50.0),
         };
         self.checkpoint();
         let id = self.add(LayoutObject {
             kind: k,
             style_raw: new_style(ty),
-            bounds: self.centred(100.0, 50.0),
+            bounds: self.centred(100.0, h),
             ..Default::default()
         });
         self.place_inside(id);
@@ -6799,7 +6965,7 @@ pub(crate) mod tests {
         let Some(mut d) = doc() else { return };
         let mut ds = designer(&d, "Contact List");
         for n in [SYM_DATE, SYM_TIME, SYM_PAGE, SYM_RECORD] {
-            ds.insert_symbol(n);
+            ds.insert_symbol(&d, n);
         }
         ds.insert_new_text("<<$$>>".into(), fmstore::layouts::TEXT_PLACEHOLDERS);
         ds.insert_new_text("13/12/2026".into(), 0);

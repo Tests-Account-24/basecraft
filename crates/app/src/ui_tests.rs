@@ -4760,8 +4760,8 @@ fn globals_and_serials_in_the_app() {
 }
 
 /// LAY-09 v1.4 §2.4: Insert › Page Number Symbol with nothing selected
-/// makes a new text object holding `{{1015}}`, selected; greyed while
-/// an object is selected.
+/// makes a new text object holding `{{1015}}`; v1.11 §2.1.2: the
+/// selection unchanged, the item still enabled.
 #[test]
 fn insert_page_symbol_makes_a_text_object() {
     let mut h = harness_for(shop_app());
@@ -4805,12 +4805,13 @@ fn insert_page_symbol_makes_a_text_object() {
         .find(|o| o.text.as_deref() == Some("{{1015}}"))
         .and_then(|o| o.text_flags);
     assert_eq!(flags, Some(8));
-    assert_eq!(ds.selection(), vec![new[0].id]);
-    // With the new object selected, the item is greyed.
+    // LAY-09 v1.11 §2.1.2: the selection is not changed, and the item
+    // stays enabled in every state.
+    assert!(ds.selection().is_empty());
     h.get_by_label(tr("Insert")).click();
     h.run_steps(2);
     assert!(
-        h.get_by_label_contains(label)
+        !h.get_by_label_contains(label)
             .accesskit_node()
             .is_disabled()
     );

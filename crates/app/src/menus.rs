@@ -182,9 +182,16 @@ enum Act {
     LayoutPicture,
     /// LAY-09 v1.10 §2.1.1: Insert › Merge Field… in Layout mode.
     MergeField,
-    /// LAY-09 v1.8 (P10): Insert › Current Date in Layout mode, nothing
-    /// selected: the date as fixed text.
-    LayoutDate,
+    /// LAY-09 v1.8 (P10), v1.11 §2.1.2: Insert › Current Date / Time /
+    /// User Name in Layout mode (the `Get` parameter): fixed text.
+    LayoutNow(&'static str),
+    /// LAY-09 v1.11 §2.1.3: Insert › Other Symbol… in Layout mode.
+    OtherSymbol,
+    /// LAY-09 v1.11 §2.1.4: Insert › Layout Calculation…
+    LayoutCalc,
+    /// LAY-14 v1.1 §2.7: Insert › Graphic Object › Text: the text tool
+    /// with an insertion point at the last click.
+    InsertText,
     /// APP-10 v1.1 §2.7: *Elément* on part `n` (a part label's menu).
     EditPart(usize),
     WebSetup,
@@ -977,7 +984,15 @@ impl App {
                     "Spelling",
                     vec![
                         grey("Vérifier la sélection…", "Check Selection…", ""),
-                        grey("Vérifier le modèle…", "Check Layout…", ""),
+                        // LOC-03 v1.2 §2.1.1: the only check in
+                        // Layout mode, enabled in every state.
+                        it(
+                            "Vérifier le modèle…",
+                            "Check Layout…",
+                            "",
+                            true,
+                            Act::Spell(Scope::Layout),
+                        ),
                         grey("Orthographes proposées…", "Correct Word…", "Ctrl+Shift+Y"),
                         Sep,
                         dicts(true),
@@ -1338,10 +1353,14 @@ impl App {
             let tool = |fr, en, t| it(fr, en, "", true, Act::Tool(t));
             // LAY-14 §2.1: made at once, no tool armed.
             let shape = |fr, en, k| it(fr, en, "", true, Act::InsertShape(k));
-            // LAY-09 v1.4: these make a new text object with nothing selected.
+            // LAY-09 v1.4: Merge Variable makes a new text object with
+            // nothing selected.
             let free = !self.designer.as_ref().is_some_and(|d| d.has_selection());
-            use fmstore::merge::{SYM_DATE, SYM_PAGE, SYM_RECORD, SYM_TIME};
-            let sym = |fr, en, n| it(fr, en, "", free, Act::Symbol(n));
+            use fmstore::merge::{SYM_DATE, SYM_PAGE, SYM_RECORD, SYM_TIME, SYM_USER};
+            // LAY-09 v1.11 §2.1.2: enabled in every state (a new text
+            // object unless a text is being edited).
+            let sym = |fr, en, n| it(fr, en, "", true, Act::Symbol(n));
+            let now = |fr, en, k, what| it(fr, en, k, true, Act::LayoutNow(what));
             return vec![
                 tool("Rubrique…", "Field…", Tool::Field),
                 it("Elément…", "Part…", "", true, Act::Part),
@@ -1350,8 +1369,10 @@ impl App {
                     "Objet graphique",
                     "Graphic Object",
                     vec![
-                        tool("Texte", "Text", Tool::Text),
-                        tool("Ligne", "Line", Tool::Line),
+                        // LAY-14 v1.1 §2.7: Text arms the tool with an
+                        // insertion point; Line is made at once.
+                        it("Texte", "Text", "", true, Act::InsertText),
+                        shape("Ligne", "Line", 4),
                         shape("Rectangle", "Rectangle", 5),
                         shape("Rectangle arrondi", "Rounded Rectangle", 6),
                         shape("Ellipse", "Oval", 7),
@@ -1385,30 +1406,31 @@ impl App {
                 Sep,
                 it("Image…", "Picture…", "", true, Act::LayoutPicture),
                 Sep,
-                it(
-                    "Date du jour",
-                    "Current Date",
-                    "Ctrl+-",
-                    free,
-                    Act::LayoutDate,
-                ),
-                grey("Heure actuelle", "Current Time", "Ctrl+;"),
-                grey(
+                now("Date du jour", "Current Date", "Ctrl+-", "CurrentDate"),
+                now("Heure actuelle", "Current Time", "Ctrl+;", "CurrentTime"),
+                now(
                     "Nom de l'utilisateur actuel",
                     "Current User Name",
                     "Ctrl+Shift+N",
+                    "UserName",
                 ),
                 Sep,
                 sym("Symbole de la date", "Date Symbol", SYM_DATE),
                 sym("Symbole de l'heure", "Time Symbol", SYM_TIME),
-                grey("Symbole du nom", "User Name Symbol", ""),
+                sym("Symbole du nom", "User Name Symbol", SYM_USER),
                 sym("Symbole du numéro de page", "Page Number Symbol", SYM_PAGE),
                 sym(
                     "Symbole du numéro d'enregistrement",
                     "Record Number Symbol",
                     SYM_RECORD,
                 ),
-                grey("Autre symbole…", "Other Symbol…", ""),
+                it(
+                    "Autre symbole…",
+                    "Other Symbol…",
+                    "",
+                    true,
+                    Act::OtherSymbol,
+                ),
                 Sep,
                 it(
                     "Rubrique de fusion…",
@@ -1425,7 +1447,13 @@ impl App {
                     Act::MergeVariable,
                 ),
                 Sep,
-                grey("Calcul du modèle…", "Layout Calculation…", ""),
+                it(
+                    "Calcul du modèle…",
+                    "Layout Calculation…",
+                    "",
+                    true,
+                    Act::LayoutCalc,
+                ),
             ];
         }
         // The container field last clicked, the field last edited.
@@ -2681,7 +2709,10 @@ impl App {
             }
             Act::Tool(t) => ds.set_tool(*t),
             Act::Part => ds.open_part_setup(),
-            Act::Symbol(n) => ds.insert_symbol(*n),
+            Act::Symbol(n) => ds.insert_symbol(d, *n),
+            Act::OtherSymbol => ds.open_other_symbol(),
+            Act::LayoutCalc => ds.open_layout_calc(),
+            Act::InsertText => ds.insert_text_point(),
             Act::InsertControl(i) => ds.open_insert_control(*i),
             Act::MergeField => ds.open_merge_field(),
             Act::LayoutPicture => {
@@ -2692,10 +2723,11 @@ impl App {
             Act::MergeVariable => {
                 ds.insert_new_text("<<$$>>".into(), fmstore::layouts::TEXT_PLACEHOLDERS);
             }
-            Act::LayoutDate => {
-                // P10: fixed text, 7.1 = 0.
-                if let Some(v) = calc::functions::builtin_get("CurrentDate") {
-                    ds.insert_new_text(engine::stored_text(&v, &d.db.locale), 0);
+            Act::LayoutNow(what) => {
+                // P10, P19–P21: fixed text, 7.1 = 0.
+                if let Some(v) = calc::functions::builtin_get(what) {
+                    let t = engine::stored_text(&v, &d.db.locale);
+                    ds.insert_layout_text(d, &t, t.clone(), 0, None);
                 }
             }
             Act::EditPart(n) => ds.open_part_edit(*n),

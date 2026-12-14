@@ -492,8 +492,9 @@ fn lay06_lay09_vectors() {
         || x(&tv),
     );
     t.check(
-        "{{NomUtilisateur}} unknown, kept as typed",
-        to_stored(&f, None, "{{NomUtilisateur}}") == "{{NomUtilisateur}}",
+        // v1.11 §2.1.3: 1000 + `UserName` (`1F`), deduced by the spec.
+        "{{NomUtilisateur}} stored as {{1031}}",
+        to_stored(&f, None, "{{NomUtilisateur}}") == "{{1031}}",
         || to_stored(&f, None, "{{NomUtilisateur}}"),
     );
     // v1.2 MF03: `<<n>>` (the layout's occurrence) gets U+0001 U+0001

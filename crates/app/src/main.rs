@@ -2880,7 +2880,9 @@ impl App {
                             );
                             continue;
                         }
-                        if o.text.as_ref().is_some_and(|x| x.contains("<<"))
+                        if o.text
+                            .as_ref()
+                            .is_some_and(|x| x.contains("<<") || x.contains("{{"))
                             || !o.text_runs.is_empty()
                         {
                             let live = o.live_text();
@@ -2888,7 +2890,24 @@ impl App {
                                 if !live {
                                     return s.to_string();
                                 }
-                                merge_fields(doc, &globals, s, o.merges_names(), layout_to, rec)
+                                // LAY-09 §2.2 (M02, M03), v1.11 §2.1.3–
+                                // §2.1.4: symbols (the page number `?`)
+                                // and layout calculations.
+                                let s = s.replace("{{1015}}", "?");
+                                let found = engine::FoundSet {
+                                    table: t,
+                                    records: &found,
+                                    sort: &[],
+                                };
+                                let s = print::placeholders(
+                                    &doc.db,
+                                    o,
+                                    &s,
+                                    layout_to,
+                                    rec,
+                                    Some(found),
+                                );
+                                merge_fields(doc, &globals, &s, o.merges_names(), layout_to, rec)
                             });
                             continue;
                         }
