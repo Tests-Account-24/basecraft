@@ -41,6 +41,7 @@ mod steps;
 pub mod text;
 mod triggers;
 pub mod xmlcopy;
+pub use hostfns::FrontWindow;
 pub use triggers::CANCELED;
 
 pub use steps::{UNSUPPORTED, stored_path};
@@ -1844,10 +1845,9 @@ impl Engine {
             .chain(host.other_windows().into_iter().map(|(f, n, z)| (z, f, n)))
             .collect();
         all.sort_by_key(|x| std::cmp::Reverse(x.0));
-        host.db().windows = engine::Windows {
-            file: own,
-            all: all.into_iter().map(|(_, f, n)| (f, n)).collect(),
-        };
+        let ws = &mut host.db().windows;
+        ws.file = own;
+        ws.all = all.into_iter().map(|(_, f, n)| (f, n)).collect();
         let db = host.db();
         let layout = db.layouts.iter().find(|l| l.id == w.layout);
         let total = db.table(table).map_or(0, |t| t.records.len());

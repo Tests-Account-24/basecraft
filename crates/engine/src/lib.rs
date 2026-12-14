@@ -316,6 +316,46 @@ pub struct Database {
 pub struct Windows {
     pub file: String,
     pub all: Vec<(String, String)>,
+    /// The front window as last drawn, for calculations no script runs
+    /// (layout calculations, calculation fields): CAL-21
+    /// GetLayoutObjectAttribute, the window's `Get` flags.
+    pub front: Front,
+}
+
+/// What the front window answers for calculation `(table, occurrence,
+/// record)`; `None` leaves the calculation engine's default.
+pub trait FrontWindow: Send + Sync {
+    fn function(&self, db: &Database, at: (u32, u32, Option<usize>), name: &str, args: &[Value])
+    -> Option<Value>;
+    fn get(&self, db: &Database, at: (u32, u32, Option<usize>), flag: &str) -> Option<Value>;
+}
+
+/// [`Windows::front`]: set by the application.
+#[derive(Clone, Default)]
+pub struct Front(pub Option<std::sync::Arc<dyn FrontWindow>>);
+
+impl std::fmt::Debug for Front {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() { "Front(set)" } else { "Front(none)" })
+    }
+}
+
+thread_local! {
+    /// Inside a [`FrontWindow`] call: a calculation it evaluates (a hide
+    /// condition) does not ask it again.
+    static IN_FRONT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with the front window of `db`, unless already inside it.
+fn with_front<T>(db: &Database, f: impl FnOnce(&dyn FrontWindow) -> Option<T>) -> Option<T> {
+    let w = db.windows.front.0.as_ref()?;
+    if IN_FRONT.with(std::cell::Cell::get) {
+        return None;
+    }
+    IN_FRONT.with(|c| c.set(true));
+    let out = f(w.as_ref());
+    IN_FRONT.with(|c| c.set(false));
+    out
 }
 
 impl Windows {
@@ -3046,6 +3086,12 @@ impl RecordContext<'_, '_> {
     /// of a repeating field, and nothing for a non-repeating one unless
     /// `extended`.
     // ponytail: an explicit `Field[1]` inside repetition n reads as plain.
+    /// The calculation's table, occurrence and record, for [`FrontWindow`].
+    fn at(&self) -> (u32, u32, Option<usize>) {
+        let r = (self.record != usize::MAX).then_some(self.record);
+        (self.table, self.to, r)
+    }
+
     fn rep_value(
         &self,
         table: Option<&str>,
@@ -3271,10 +3317,14 @@ impl calc::Context for RecordContext<'_, '_> {
         if flag.eq_ignore_ascii_case("CalculationRepetitionNumber") {
             return Some(Value::int(self.rep as i64));
         }
-        self.env
-            .as_mut()
-            .and_then(|e| e.get(flag))
-            .or_else(|| self.db.account_flag(flag))
+        if let Some(v) = self.env.as_mut().and_then(|e| e.get(flag)) {
+            return Some(v);
+        }
+        if let Some(v) = with_front(self.db, |w| w.get(self.db, self.at(), flag)) {
+            return Some(v);
+        }
+        self.db
+            .account_flag(flag)
             .or_else(|| self.found_flag(flag))
     }
 
@@ -3285,6 +3335,9 @@ impl calc::Context for RecordContext<'_, '_> {
     ) -> Option<Result<Value, calc::EvalError>> {
         if let Some(r) = self.env.as_mut().and_then(|e| e.host_function(name, args)) {
             return Some(r);
+        }
+        if let Some(v) = with_front(self.db, |w| w.function(self.db, self.at(), name, args)) {
+            return Some(Ok(v));
         }
         // SCH-05 v1.4: every open file's windows, a calculation field too.
         let w = &self.db.windows;

@@ -306,6 +306,8 @@ struct App {
     /// The window as last drawn: content size, screen, modifier keys
     /// (`Get ( WindowContentWidth )`, `Get ( ScreenWidth )`…).
     seen: script::HostInfo,
+    /// CAL-34: the field the user is in ([`app_focus`]), read each frame.
+    focus_seen: Option<(fmp12::scripts::FieldRef, String, (usize, usize))>,
     /// Content size of each window last frame (OnLayoutSizeChange).
     sizes: BTreeMap<String, egui::Vec2>,
     /// File › Recover… (`recover_ui.rs`).
@@ -1299,6 +1301,12 @@ impl App {
             web_pages: webview::pages(),
             ..self.seen.clone()
         };
+        // CAL-34: the field the user is in is the active field.
+        if let Some((f, name, sel)) = self.focus_seen.clone() {
+            window.field = Some(f);
+            window.object = name;
+            window.selection = sel;
+        }
         window.mode = match self.mode() {
             Mode::Find => script::Mode::Find,
             Mode::Browse | Mode::Layout => script::Mode::Browse,
@@ -3680,6 +3688,36 @@ fn new_portal_row(
 }
 
 /// One repetition of a field object.
+/// The field object being edited, as scripts see it (CAL-34): its text
+/// edit, the field with its occurrence and repetition, the object's name.
+#[derive(Clone)]
+struct FocusedField(egui::Id, fmp12::scripts::FieldRef, String);
+
+fn focused_key() -> egui::Id {
+    egui::Id::NULL.with("bc_focused_field")
+}
+
+/// Remembers field object `o` (repetition `rep`) as the one being edited.
+fn note_focus(ctx: &egui::Context, id: egui::Id, o: &fmp12::layouts::LayoutObject, rep: u32) {
+    let Some((to, field, _)) = o.field else {
+        return;
+    };
+    let f = fmp12::scripts::FieldRef {
+        to: (to & 0xFFF) as u32,
+        field: field as u32,
+        repetition: u16::try_from(rep).unwrap_or(1),
+    };
+    ctx.data_mut(|d| d.insert_temp(focused_key(), FocusedField(id, f, o.name.clone())));
+}
+
+/// CAL-34: the field the user is in (it still has the keyboard), with its
+/// object's name and its selection (0-based start, size).
+fn app_focus(ctx: &egui::Context) -> Option<(fmp12::scripts::FieldRef, String, (usize, usize))> {
+    let f: FocusedField = ctx.data(|d| d.get_temp(focused_key()))?;
+    ctx.memory(|m| m.has_focus(f.0))
+        .then(|| (f.1, f.2, editing::selection(ctx, f.0)))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_field(
     ui: &mut egui::Ui,
@@ -3833,6 +3871,7 @@ fn draw_field(
                             find: Some(field),
                         },
                     );
+                    note_focus(ui.ctx(), id, o, rep);
                 }
             }
         }
@@ -4306,6 +4345,7 @@ fn draw_field(
                                     find: None,
                                 },
                             );
+                            note_focus(ui.ctx(), edit_id, o, rep);
                             // APP-11: the field's own style, the runs' context.
                             textstyle::remember(ui.ctx(), edit_id, lk);
                         }
@@ -5179,6 +5219,16 @@ impl App {
             let content = ui.max_rect().size();
             self.wins.chrome = Some(full - content);
             let (screen, m) = ui.input(|i| (i.viewport().monitor_size, i.modifiers));
+            self.focus_seen = app_focus(ui.ctx());
+            // CAL-21, CAL-34: layout calculations see this window.
+            let front = self.script_window().map(|mut w| {
+                w.found = Vec::new();
+                w.host.content = Some((content.x as f64, content.y as f64));
+                engine::Front(Some(std::sync::Arc::new(script::FrontWindow(w))))
+            });
+            if let (Some(f), Some(d)) = (front, self.doc.as_mut()) {
+                d.db.windows.front = f;
+            }
             self.seen = script::HostInfo {
                 content: Some((content.x as f64, content.y as f64)),
                 screen: screen.map(|s| (s.x as f64, s.y as f64)),
