@@ -3224,6 +3224,10 @@ impl Engine {
         // in a transaction that skips auto-enter).
         let auto = self.auto_enter();
         host.db().set_values_with(tid, r, &[(key, text)], auto);
+        // CAL-11: styled text keeps its runs.
+        if matches!(v.plain_ref(), calc::Value::Styled { .. }) {
+            host.db().store_styles(tid, r, key, &v);
+        }
         Ok(())
     }
 

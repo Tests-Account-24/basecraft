@@ -3,6 +3,7 @@
 //! semantics.
 
 mod access;
+mod calc_styles;
 pub mod charset;
 mod dbf;
 pub mod export;
@@ -3071,9 +3072,16 @@ impl RecordContext<'_, '_> {
                 sort: &[],
             })
         };
-        Ok(records
-            .first()
-            .map_or_else(Value::empty, |r| self.db.value_in(t, *r, f.id, rep, found)))
+        let Some(r) = records.first() else {
+            return Ok(Value::empty());
+        };
+        // CAL-11: a styled text value is styled text (APP-11 §2.4).
+        if f.data_type == DataType::Text
+            && let Some(s) = self.db.styled_rep(t, *r, f.id, rep)
+        {
+            return Ok(self.db.styled_value(&s));
+        }
+        Ok(self.db.value_in(t, *r, f.id, rep, found))
     }
 }
 
