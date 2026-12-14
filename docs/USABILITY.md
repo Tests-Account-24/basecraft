@@ -65,7 +65,7 @@ Bugs the journey found, fixed with it:
 | Summary fields | ✅ | Manage Database › Fields (Summary) | |
 | Relationships: pairs, create / delete / sort options | ✅ | Manage Database › Relationships › Add Relationship / Edit Relationship… | |
 | Relationships graph | ✅ | Manage Database › Relationships | boxes to drag, resize and collapse, links drawn between fields, double-click to edit a link |
-| Value lists | ✅ | File › Manage › Value Lists… | a list from another file shows that file's values as they were when the file opened |
+| Value lists | ✅ | File › Manage › Value Lists…; a list of another file through « Add FileMaker Data Source… » in its file popup | a list from another file shows that file's values as they were when the file opened |
 | Accounts and privilege sets | ✅ | File › Manage › Security… | |
 | Change the account password | ✅ | File › Change Password… | |
 | Custom functions | ✅ | File › Manage › Custom Functions… | |
@@ -84,10 +84,10 @@ Bugs the journey found, fixed with it:
 | Text, lines, rectangles, rounded rectangles, ovals | 🟡 | tool palette; Insert › Graphic Object; Inspector › Appearance › Corner radius | Insert › Graphic Object › Line / Rectangle / Rounded Rectangle / Oval make the object at once, Text arms the text tool with an insertion point (LAY-14 v1.1); the shape tool's menu offers Rectangle, Rounded Rectangle, Oval, the text tool's Text, Merge Field, Layout Calculation; corner radius per corner, drawn in every mode; Insert › Picture… takes PNG, JPEG and GIF, embedded only |
 | Portals | ✅ | Portal tool › Portal Setup; Format › Portal Setup… | |
 | Tab controls | ✅ | Tab control tool › Tab Control Setup | |
-| Slide controls, popovers, button bars | ✅ | their tools and setup dialogs; Format › Popover Button Setup and Button Bar Setup open their Inspector settings | Show Popover is greyed in the Format menu (no spec) |
+| Slide controls, popovers, button bars | ✅ | their tools and setup dialogs; Insert › Popover Button / Button Bar make the object at once with its floating setup panel, which Format › Popover Button Setup / Button Bar Setup reopen | Show Popover stays greyed (its effect is 🔸); the popover's side and the bar's orientation are shown but not stored (no storage in the spec) |
 | Buttons that perform a script with a parameter | ✅ | Button tool › Button Setup › Perform Script › Specify Script | |
 | Web viewers, charts | ✅ | their tools and setup dialogs | |
-| Field control styles (pop-up, drop-down, checkboxes, radio buttons, calendar) | ✅ | Insert › Field/Control › …; Inspector › Data › Control style | |
+| Field control styles (pop-up, drop-down, checkboxes, radio buttons, calendar) | ✅ | Insert › Field/Control › …; Inspector › Data › Control style; checkbox and radio sets laid out down the columns, as wide as their widest item, cut at the right edge, in every mode and in print | box size and column gap not measured |
 | Manage layouts: new, duplicate, delete, reorder, folders | ✅ | File › Manage › Layouts…; Layouts › New Layout/Report… | |
 | Go to a layout by number in Layout mode | ✅ | Layouts › Go to Layout › Go to… | |
 | Layout setup (views, layout script triggers) | ✅ | Layouts › Layout Setup… | |
