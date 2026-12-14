@@ -1005,10 +1005,7 @@ impl Designer {
             rgb(0x808080),
         );
         // LAY-04 v1.2 §2.7: any override, and (1, 1) properties beyond 613.
-        let (whole, normal) = (fmp12::theme::SELF, fmp12::theme::NORMAL);
-        let own = (style.local.get(&(whole, normal))).is_some_and(|p| p.keys().any(|&n| n != 613));
-        let local =
-            own || (style.local.iter()).any(|(k, p)| *k != (whole, normal) && !p.is_empty());
+        let (own, local) = super::local_changes(&obj.style_raw);
         let mut pick = None;
         for (i, (shown, name)) in names.iter().enumerate() {
             let r = at(o, [13.0, 111.0 + 25.0 * i as f32, 232.0, 24.0]);
@@ -1422,7 +1419,7 @@ impl Designer {
     /// (fill, line, corner radius), Advanced Graphic (effects, padding),
     /// then the text settings.
     fn appearance_fm(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
-        use fmp12::theme::{self as th, INNER_BORDER, Length, NORMAL, PropsExt, SELF, Unit, prop};
+        use fmp12::theme::{self as th, INNER_BORDER, NORMAL, PropsExt, SELF, prop};
         let (o, w) = (
             ui.max_rect().min - egui::vec2(1.0, 34.0),
             ui.max_rect().width(),
@@ -1568,32 +1565,36 @@ impl Designer {
             9.0,
             Align2::LEFT_CENTER,
         );
-        let corners_key = ui.scope_id().with("bc_corners");
-        let mut corners: u8 = ui.data(|d| d.get_temp(corners_key)).unwrap_or(15);
-        if let Some(v) = spin(ui, o, [91.0, 399.0], t("Corner radius"), lk.radius as f64) {
-            let l = Length {
-                value: v.max(0.0),
-                unit: Unit::Pt,
-            };
-            let pv = th::Value::Pair(l, l);
-            self.set_styles(ids, "radius", |s| {
-                let mut s = s.to_vec();
-                for i in (0..4).filter(|i| corners & (1 << i) != 0) {
-                    s = th::with_local_prop(&s, SELF, NORMAL, prop::BORDER_RADIUS + i, Some(&pv));
-                }
-                s
-            });
-        }
-        for (x, y, name, bit) in [
-            (159.0, 395.0, t("Top left corner"), 8u8),
-            (177.0, 395.0, t("Top right corner"), 1),
-            (159.0, 410.0, t("Bottom left corner"), 4),
-            (177.0, 410.0, t("Bottom right corner"), 2),
-        ] {
-            if corner_button(ui, at(o, [x, y, 19.0, 16.0]), name, corners & bit != 0, bit) {
-                corners = (corners ^ bit).max(1);
-                ui.data_mut(|d| d.insert_temp(corners_key, corners));
+        // LAY-14 §2.2: a corner is off when its radius is 0 and another's
+        // is not; the box shows the largest. Greyed on an ellipse.
+        let most = lk.radii.iter().copied().fold(0.0f32, f32::max);
+        let corners: u8 = (0..4)
+            .filter(|&i| most == 0.0 || lk.radii[i] > 0.0)
+            .fold(0, |c, i| c | 1 << i);
+        let oval = obj.kind == 7;
+        let mut set: Option<(u8, f64)> = None;
+        ui.scope(|ui| {
+            if oval {
+                ui.disable();
             }
+            if let Some(v) = spin(ui, o, [91.0, 399.0], t("Corner radius"), most as f64) {
+                set = Some((corners, v));
+            }
+            for (x, y, name, bit) in [
+                (159.0, 395.0, t("Top left corner"), 8u8),
+                (177.0, 395.0, t("Top right corner"), 1),
+                (159.0, 410.0, t("Bottom left corner"), 4),
+                (177.0, 410.0, t("Bottom right corner"), 2),
+            ] {
+                let on = corners & bit != 0;
+                if corner_button(ui, at(o, [x, y, 19.0, 16.0]), name, on, bit) {
+                    // Off: that corner's radius 0 (G05); on: the others'.
+                    set = Some((bit, if on { 0.0 } else { most as f64 }));
+                }
+            }
+        });
+        if let Some((bits, v)) = set {
+            self.set_radius(ids, bits, v);
         }
         header(ui, at(o, [1.0, 444.0, 256.0, 17.0]), t("Advanced Graphic"));
         group(ui, at(o, [11.0, 473.0, 240.0, 72.0]), t("Effects"));
