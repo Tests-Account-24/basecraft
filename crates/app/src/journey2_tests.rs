@@ -1,0 +1,744 @@
+//! Journeys through the features added in December 2026 (QA 2026-12-15,
+//! docs/USABILITY.md): each walks one feature as a user would, through
+//! menus, dialogs, clicks and typing only, then closes the file and
+//! reopens it from the Launch Center where the feature is stored. Engine
+//! state is read only to check results. Helpers: [`J`].
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT, Queryable};
+use fmp12::layouts::kind as K;
+
+use super::*;
+use crate::journey_tests::{J, press};
+
+/// A new file `name` in its own folder.
+fn start(name: &str) -> (J, std::path::PathBuf) {
+    let mut j = J::new();
+    let path = J::dir(name).join(format!("{name}.fmp12"));
+    j.blank(&path);
+    (j, path)
+}
+
+fn objects(j: &J) -> Vec<fmp12::layouts::LayoutObject> {
+    match j.app().designer.as_ref() {
+        Some(ds) => ds.layout.objects.clone(),
+        None => {
+            let a = j.app();
+            a.doc.as_ref().unwrap().layouts[a.layout].objects.clone()
+        }
+    }
+}
+
+/// Window › New Window (Browse and Layout mode), Hide Window, Show Window.
+#[test]
+fn journey_windows() {
+    let (mut j, _) = start("Win");
+    assert!(j.menu(&["Window", "New Window"]), "Window › New Window");
+    assert_eq!(j.app().front_name(), "Win - 2");
+    assert!(j.menu(&["View", "Layout Mode"]), "View › Layout Mode");
+    assert!(
+        j.menu(&["Window", "New Window"]),
+        "Window › New Window in Layout mode"
+    );
+    assert_eq!(j.app().front_name(), "Win - 3");
+    assert!(
+        j.app().designer.is_some(),
+        "the new window is in Layout mode"
+    );
+    // The front window's own menu bar (each window has one).
+    assert!(
+        j.menu_in("Win - 3", &["Window", "Hide Window"]),
+        "Window › Hide Window"
+    );
+    assert_eq!(j.app().hidden_windows(), ["Win - 3"]);
+    assert!(
+        j.menu(&["Window", "Show Window", "1 Win - 3"]),
+        "Window › Show Window › the hidden window"
+    );
+    assert_eq!(j.app().front_name(), "Win - 3");
+    assert!(j.app().hidden_windows().is_empty());
+    assert!(j.app().designer.is_some(), "shown again in Layout mode");
+    j.finish();
+}
+
+/// File › Manage › Themes…: duplicate, set as default, delete an unused
+/// copy; kept after reopening.
+#[test]
+fn journey_manage_themes() {
+    let (mut j, path) = start("Thm");
+    let rows = |j: &J| {
+        let a = j.app();
+        a.theme_rows(a.doc.as_ref().unwrap().file.bytes())
+    };
+    let before = rows(&j);
+    let used = before
+        .iter()
+        .find(|r| r.layouts > 0)
+        .expect("the layout's theme")
+        .name
+        .clone();
+    assert!(
+        j.menu(&["File", "Manage", "Themes…"]),
+        "File › Manage › Themes…"
+    );
+    assert!(j.app().manage_themes.is_some(), "no Manage Themes dialog");
+    assert!(j.click(&used), "the layout's theme not listed");
+    assert!(j.click("Duplicate"), "Duplicate");
+    assert!(j.click("Set as Default"), "Set as Default on the copy");
+    // A second copy, deleted (no layout uses it).
+    assert!(j.click(&used), "the layout's theme");
+    assert!(j.click("Duplicate"), "Duplicate again");
+    assert!(j.click("Delete"), "Delete the unused copy");
+    assert!(j.click("OK"), "Manage Themes OK");
+    assert!(j.app().manage_themes.is_none(), "Manage Themes still open");
+    let after = rows(&j);
+    assert_eq!(
+        after.len(),
+        before.len() + 1,
+        "one copy kept: {:?}",
+        names(&after)
+    );
+    j.reopen(&path);
+    let again = rows(&j);
+    assert_eq!(names(&again), names(&after), "themes after reopening");
+    let def = again.iter().find(|r| r.default).map(|r| r.name.clone());
+    assert!(
+        def.as_deref()
+            .is_some_and(|n| n != used && n.contains(used.trim_matches(['[', ']']))),
+        "the copy is the default after reopening: {def:?}"
+    );
+    j.finish();
+}
+
+fn names(rows: &[crate::manage_themes::Row]) -> Vec<String> {
+    let mut v: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
+    v.sort();
+    v
+}
+
+/// Layout mode: Insert › Graphic Object › Rounded Rectangle and Oval,
+/// the corner radius in the Inspector, group / add to group / remove
+/// from group, saved and reopened.
+#[test]
+fn journey_graphic_objects_and_groups() {
+    let (mut j, path) = start("Gfx");
+    assert!(j.menu(&["View", "Layout Mode"]));
+    let n0 = objects(&j).len();
+    assert!(
+        j.menu(&["Insert", "Graphic Object", "Rounded Rectangle"]),
+        "Insert › Graphic Object › Rounded Rectangle"
+    );
+    let rr = objects(&j).into_iter().find(|o| o.kind == 6);
+    assert!(rr.is_some(), "no rounded rectangle made");
+    let rr = rr.unwrap().id;
+    // Inserted objects come at the same place: each moved aside.
+    j.move_object(rr, 300.0);
+    assert!(j.click(tr("Appearance")), "Inspector › Appearance");
+    assert!(j.type_into("Corner radius", "12"), "Corner radius box");
+    j.h.key_press(egui::Key::Enter);
+    j.run(3);
+    assert!(
+        j.menu(&["Insert", "Graphic Object", "Oval"]),
+        "Insert › Graphic Object › Oval"
+    );
+    let oval = j.app().designer.as_ref().unwrap().selection()[0];
+    j.move_object(oval, 150.0);
+    assert!(
+        j.menu(&["Insert", "Graphic Object", "Rectangle"]),
+        "Insert › Graphic Object › Rectangle"
+    );
+    assert_eq!(objects(&j).len(), n0 + 3, "three objects made");
+    // Select the rounded rectangle and the oval: group them.
+    let ids: Vec<u64> = objects(&j)
+        .iter()
+        .filter(|o| o.kind == 6 || o.kind == 7)
+        .map(|o| o.id)
+        .collect();
+    j.click_object(ids[0], false);
+    j.click_object(ids[1], true);
+    assert!(j.menu(&["Arrange", "Group"]), "Arrange › Group");
+    let group = objects(&j).into_iter().find(|o| o.kind == 8);
+    assert!(group.is_some(), "no group made");
+    // The rectangle added to the group.
+    let rect = objects(&j).into_iter().find(|o| o.kind == 5).unwrap().id;
+    j.click_object(rect, false);
+    j.click_object(ids[0], true);
+    if !j.menu(&["Arrange", "Add to Group"]) {
+        j.missing("groups", "Arrange › Add to Group greyed");
+    }
+    let members = |j: &J| {
+        let os = objects(j);
+        let g = os.iter().find(|o| o.kind == 8).map(|o| o.id);
+        os.iter().filter(|o| o.parent == g && g.is_some()).count()
+    };
+    assert_eq!(members(&j), 3, "the group's members after Add to Group");
+    // A second click on a grouped object selects the member: removed.
+    j.click_object(rect, false);
+    j.click_object(rect, false);
+    if !j.menu(&["Arrange", "Remove from Group"]) {
+        j.missing("groups", "Arrange › Remove from Group greyed");
+    }
+    assert_eq!(members(&j), 2, "the group's members after Remove");
+    assert!(j.menu(&["Layouts", "Save Layout"]), "Layouts › Save Layout");
+    j.reopen(&path);
+    let os = objects(&j);
+    let r = os.iter().find(|o| o.id == rr || o.kind == 6);
+    assert!(r.is_some(), "rounded rectangle after reopening");
+    let look = {
+        let a = j.app();
+        let d = a.doc.as_ref().unwrap();
+        let l = &d.layouts[a.layout];
+        let th = d.db.themes.iter().find(|t| t.number == l.theme);
+        crate::look::resolve(th, &fmp12::theme::ObjectStyle::parse(&r.unwrap().style_raw))
+    };
+    assert!(
+        look.radii.iter().all(|&x| (x - 12.0).abs() < 0.5),
+        "corner radius after reopening: {:?}",
+        look.radii
+    );
+    assert!(os.iter().any(|o| o.kind == 7), "oval after reopening");
+    let g = os.iter().find(|o| o.kind == 8).map(|o| o.id);
+    assert!(g.is_some(), "group after reopening");
+    assert_eq!(
+        os.iter().filter(|o| o.parent == g).count(),
+        2,
+        "group members after reopening"
+    );
+    j.finish();
+}
+
+impl J {
+    /// A click on layout object `id` (its centre), Shift held to add.
+    fn click_object(&mut self, id: u64, shift: bool) {
+        let ds = self.app().designer.as_ref().unwrap();
+        let o = ds.layout.objects.iter().find(|o| o.id == id).unwrap();
+        let b = ds.layout.absolute(o);
+        let at = self
+            .canvas(
+                (b.left as f32 + b.right as f32) / 2.0,
+                (b.top as f32 + b.bottom as f32) / 2.0,
+            )
+            .unwrap();
+        let m = if shift {
+            egui::Modifiers::SHIFT
+        } else {
+            egui::Modifiers::NONE
+        };
+        self.h.event(egui::Event::ModifiersChanged(m));
+        self.h.event(egui::Event::PointerMoved(at));
+        self.run(1);
+        for pressed in [true, false] {
+            self.h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: m,
+            });
+        }
+        self.run(2);
+        self.h
+            .event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        self.run(2);
+    }
+
+    /// Every label shown (for a failing step's message).
+    #[allow(dead_code)]
+    fn labels(&self) -> Vec<String> {
+        self.h
+            .root()
+            .query_all(egui_kittest::kittest::by())
+            .filter_map(|n| {
+                let a = n.accesskit_node();
+                a.label().or_else(|| a.value())
+            })
+            .collect()
+    }
+}
+
+#[allow(dead_code)]
+fn unused(_: Role) {
+    let _ = press;
+}
+
+/// Layout mode: Insert › Current Date, Other Symbol…, Layout
+/// Calculation…; the palette's shape and text tool menus; guides dragged
+/// from the rulers; View › Page Breaks; Edit › Spelling › Check Layout…;
+/// Copy / Paste Object Style and the Format Painter. Saved, reopened.
+#[test]
+fn journey_layout_inserts_guides_styles() {
+    let (mut j, path) = start("Lay");
+    assert!(j.menu(&["View", "Layout Mode"]));
+    let texts = |j: &J| {
+        objects(j)
+            .into_iter()
+            .filter(|o| o.kind == K::TEXT)
+            .filter_map(|o| o.text)
+            .collect::<Vec<String>>()
+    };
+    let t0 = texts(&j).len();
+    // Insert › Current Date (no text being edited: a new text object).
+    assert!(j.menu(&["Insert", "Current Date"]), "Insert › Current Date");
+    j.h.key_press(egui::Key::Escape);
+    j.run(2);
+    assert_eq!(texts(&j).len(), t0 + 1, "Current Date made no text object");
+    // Insert › Other Symbol…: the first symbol, OK.
+    assert!(
+        j.menu(&["Insert", "Other Symbol…"]),
+        "Insert › Other Symbol…"
+    );
+    assert!(j.click("OK"), "Other Symbol's OK");
+    j.h.key_press(egui::Key::Escape);
+    j.run(2);
+    assert_eq!(texts(&j).len(), t0 + 2, "Other Symbol made no text object");
+    assert!(
+        texts(&j).iter().any(|t| t.contains("{{")),
+        "no symbol inserted: {:?}",
+        texts(&j)
+    );
+    // Insert › Layout Calculation…: 6 * 7.
+    assert!(
+        j.menu(&["Insert", "Layout Calculation…"]),
+        "Insert › Layout Calculation…"
+    );
+    let at = j.lowest_input().expect("no formula box in « Calculation »");
+    j.type_at(at, "6 * 7");
+    assert!(j.click("OK"), "Calculation's OK");
+    j.h.key_press(egui::Key::Escape);
+    j.run(2);
+    assert!(
+        texts(&j).iter().any(|t| t.contains("6 * 7")),
+        "no layout calculation: {:?}",
+        texts(&j)
+    );
+    // The palette: the shape tool's menu › Oval, then a drag on the canvas.
+    assert!(j.click("Shape tool ▾"), "the shape tool's menu");
+    assert!(j.click("Oval"), "Oval in the shape tool's menu");
+    let n = objects(&j).len();
+    j.drag_canvas((500.0, 60.0), (560.0, 100.0));
+    assert!(
+        objects(&j).iter().any(|o| o.kind == 7),
+        "no oval drawn with the shape tool ({n} objects before)"
+    );
+    // The text tool's menu › Layout Calculation opens « Calculation ».
+    assert!(j.click("Text tool ▾"), "the text tool's menu");
+    assert!(
+        j.click("Layout Calculation"),
+        "Layout Calculation in the text tool's menu"
+    );
+    assert!(
+        j.labels()
+            .iter()
+            .any(|l| l.contains("evaluated in the context")),
+        "the text tool's Layout Calculation opened nothing"
+    );
+    assert!(j.click("Cancel"), "Calculation's Cancel");
+    // A horizontal guide dragged from the top ruler to y = 150.
+    assert!(j.menu(&["View", "Rulers"]), "View › Rulers");
+    let o = j.app().designer.as_ref().unwrap().canvas_origin;
+    j.drag_screen(o + egui::vec2(300.0, -9.0), o + egui::vec2(300.0, 150.0));
+    let guides = j.app().designer.as_ref().unwrap().layout.guides.clone();
+    assert_eq!(guides.len(), 1, "no guide dragged from the ruler");
+    // View › Page Breaks.
+    assert!(j.menu(&["View", "Page Breaks"]), "View › Page Breaks");
+    assert!(j.app().designer.as_ref().unwrap().show_page_breaks);
+    // Edit › Spelling › Check Layout…: the dialog, then Done / Cancel.
+    assert!(
+        j.menu(&["Edit", "Spelling", "Check Layout…"]),
+        "Edit › Spelling › Check Layout…"
+    );
+    assert!(j.app().spell.check.is_some(), "Check Layout opened nothing");
+    if !j.click("Done") && !j.click("Cancel") {
+        j.missing("spelling", "Check Layout's dialog cannot be closed");
+    }
+    assert!(j.app().spell.check.is_none(), "Check Layout still open");
+    // Styles: a rounded rectangle with radius 9 → copied onto a rectangle.
+    assert!(j.menu(&["Insert", "Graphic Object", "Rounded Rectangle"]));
+    let rr = j.app().designer.as_ref().unwrap().selection()[0];
+    assert!(j.click(tr("Appearance")), "Inspector › Appearance");
+    assert!(j.type_into("Corner radius", "9"), "Corner radius box");
+    j.h.key_press(egui::Key::Enter);
+    j.run(3);
+    assert!(j.menu(&["Insert", "Graphic Object", "Rectangle"]));
+    let r1 = j.app().designer.as_ref().unwrap().selection()[0];
+    j.move_object(r1, 150.0);
+    assert!(j.menu(&["Insert", "Graphic Object", "Rectangle"]));
+    let r2 = j.app().designer.as_ref().unwrap().selection()[0];
+    j.move_object(r2, 300.0);
+    j.click_object(rr, false);
+    assert!(
+        j.menu(&["Edit", "Copy Object Style"]),
+        "Edit › Copy Object Style"
+    );
+    j.click_object(r1, false);
+    assert!(
+        j.menu(&["Edit", "Paste Object Style"]),
+        "Edit › Paste Object Style"
+    );
+    j.click_object(rr, false);
+    assert!(
+        j.menu(&["Format", "Format Painter"]),
+        "Format › Format Painter"
+    );
+    j.click_object(r2, false);
+    assert!(j.menu(&["Layouts", "Save Layout"]), "Layouts › Save Layout");
+    let radii = |j: &J, id: u64| {
+        let os = objects(j);
+        let o = os.iter().find(|o| o.id == id).unwrap();
+        let a = j.app();
+        let d = a.doc.as_ref().unwrap();
+        let th =
+            d.db.themes
+                .iter()
+                .find(|t| t.number == d.layouts[a.layout].theme);
+        crate::look::resolve(th, &fmp12::theme::ObjectStyle::parse(&o.style_raw)).radii
+    };
+    assert_eq!(radii(&j, r1), [9.0; 4], "Paste Object Style");
+    assert_eq!(radii(&j, r2), [9.0; 4], "Format Painter");
+    let before = texts(&j);
+    j.reopen(&path);
+    assert!(j.menu(&["View", "Layout Mode"]));
+    let mut after = texts(&j);
+    let mut b = before.clone();
+    after.sort();
+    b.sort();
+    assert_eq!(after, b, "text objects after reopening");
+    assert_eq!(
+        j.app().designer.as_ref().unwrap().layout.guides.len(),
+        1,
+        "guide after reopening"
+    );
+    assert_eq!(radii(&j, r1), [9.0; 4], "pasted style after reopening");
+    assert_eq!(radii(&j, r2), [9.0; 4], "painted style after reopening");
+    j.finish();
+}
+
+impl J {
+    /// Object `id` dragged `dx` points sideways.
+    fn move_object(&mut self, id: u64, dx: f32) {
+        let ds = self.app().designer.as_ref().unwrap();
+        let o = ds.layout.objects.iter().find(|o| o.id == id).unwrap();
+        let b = ds.layout.absolute(o);
+        let (x, y) = (
+            (b.left as f32 + b.right as f32) / 2.0,
+            (b.top as f32 + b.bottom as f32) / 2.0,
+        );
+        self.drag_canvas((x, y), (x + dx, y));
+    }
+
+    /// Like [`J::menu`], the top menu of window `title`'s menu bar.
+    fn menu_in(&mut self, title: &str, path: &[&str]) -> bool {
+        let w = self
+            .h
+            .query_all_by_role(Role::Window)
+            .find(|w| {
+                w.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l.contains(title))
+            })
+            .map(|w| w.rect());
+        let Some(w) = w else { return false };
+        let top = self
+            .h
+            .query_all_by_label(path[0])
+            .find(|n| w.contains(n.rect().center()))
+            .map(|n| n.rect().center());
+        let Some(at) = top else { return false };
+        press(&mut self.h, at);
+        self.run(3);
+        self.menu(&path[1..])
+    }
+
+    /// A drag with the mouse between two screen points.
+    fn drag_screen(&mut self, from: egui::Pos2, to: egui::Pos2) {
+        self.h.event(egui::Event::PointerMoved(from));
+        self.h.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        self.run(1);
+        for i in 1..=6 {
+            let p = from + (to - from) * (i as f32 / 6.0);
+            self.h.event(egui::Event::PointerMoved(p));
+            self.run(1);
+        }
+        self.h.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        self.run(3);
+    }
+
+    /// A drag between two layout points.
+    fn drag_canvas(&mut self, a: (f32, f32), b: (f32, f32)) {
+        let (a, b) = (
+            self.canvas(a.0, a.1).unwrap(),
+            self.canvas(b.0, b.1).unwrap(),
+        );
+        self.drag_screen(a, b);
+    }
+}
+
+impl J {
+    /// File › Manage › Database…: text field `name` in the file's table,
+    /// then OK; placed on the layout with the Field tool when Manage
+    /// Database did not add it.
+    fn add_text_field(&mut self, name: &str) {
+        assert!(j_menu(self, &["File", "Manage", "Database…"]));
+        assert!(self.click("Fields"), "no Fields tab");
+        assert!(self.type_into("Name:", name), "no field Name box");
+        assert!(self.click("Create"), "no Create button for fields");
+        assert!(self.click("OK"), "Manage Database OK");
+        self.run(3);
+        let on_layout = |j: &J| {
+            let f = j.db().tables[0].field_by_name(name).map(|f| f.id);
+            objects(j)
+                .iter()
+                .any(|o| o.kind == K::FIELD && o.field.is_some_and(|x| Some(x.1 as u32) == f))
+        };
+        if !on_layout(self) {
+            assert!(self.menu(&["View", "Layout Mode"]));
+            assert!(self.click(tr("Field/Control tool")), "no Field tool");
+            self.draw_at(300.0, 40.0);
+            assert!(self.click(name), "{name} not in Specify Field");
+            assert!(self.click("OK"), "Specify Field OK");
+            assert!(self.menu(&["View", "Browse Mode"]));
+            self.click("Save");
+            assert!(on_layout(self), "{name} not placed");
+        }
+    }
+
+    /// Records › New Record, `text` typed in the field box at `at`.
+    fn new_record_with(&mut self, field: &str, text: &str) {
+        assert!(
+            self.menu(&["Records", "New Record"]),
+            "Records › New Record"
+        );
+        let at = self.field_box(field).expect("the field's box in Browse");
+        self.type_at(at, text);
+        self.h.key_press(egui::Key::Tab);
+        self.run(2);
+    }
+
+    /// The centre of field `name`'s box on the current layout.
+    fn field_box(&self, name: &str) -> Option<egui::Pos2> {
+        let f = self.db().tables[0].field_by_name(name)?.id;
+        let a = self.app();
+        let l = &a.doc.as_ref()?.layouts[a.layout];
+        let o = l
+            .objects
+            .iter()
+            .find(|o| o.kind == K::FIELD && o.field.is_some_and(|x| x.1 as u32 == f))?;
+        let b = l.absolute(o);
+        let c = egui::pos2(
+            (b.left as f32 + b.right as f32) / 2.0,
+            (b.top as f32 + b.bottom as f32) / 2.0,
+        );
+        // The text box nearest to where the object is drawn.
+        self.inputs()
+            .into_iter()
+            .filter(|r| r.top() > 100.0)
+            .min_by(|x, y| {
+                let d = |r: &egui::Rect| (r.width() - (b.right - b.left) as f32).abs();
+                let _ = c;
+                d(x).total_cmp(&d(y)).then(x.top().total_cmp(&y.top()))
+            })
+            .map(|r| r.center())
+    }
+}
+
+fn j_menu(j: &mut J, path: &[&str]) -> bool {
+    j.menu(path)
+}
+
+/// Layouts › Go to Layout › Go to… in Layout mode (« Numéro »), and in
+/// Find mode Requests › Go to Request › Go to… and Revert Request….
+#[test]
+fn journey_go_to_numbers_and_requests() {
+    let (mut j, _) = start("Num");
+    j.add_text_field("Nom");
+    j.new_record_with("Nom", "Anne");
+    j.new_record_with("Nom", "Bob");
+    assert_eq!(j.values("Num", "Nom"), ["Anne", "Bob"]);
+    // A second layout: File › Manage › Layouts… › Duplicate.
+    assert!(j.menu(&["File", "Manage", "Layouts…"]));
+    assert!(j.click("Num"), "the layout in Manage Layouts");
+    assert!(j.click(manage_layouts::t("Duplicate")), "Duplicate");
+    j.close_window("Manage Layouts");
+    assert_eq!(j.app().doc.as_ref().unwrap().layouts.len(), 2);
+    j.app_mut_layout(0);
+    assert!(j.menu(&["View", "Layout Mode"]));
+    assert!(
+        j.menu(&["Layouts", "Go to Layout", "Go to…"]),
+        "Layouts › Go to Layout › Go to…"
+    );
+    assert!(j.type_into("Go to layout", "2"), "the « Number » box");
+    assert!(j.click("OK"), "Number's OK");
+    assert_eq!(j.app().layout, 1, "Go to layout 2");
+    assert!(j.app().designer.is_some(), "still in Layout mode");
+    // Out of range: FileMaker's alert, then Cancel.
+    assert!(j.menu(&["Layouts", "Go to Layout", "Go to…"]));
+    assert!(j.type_into("Go to layout", "9"));
+    assert!(j.click("OK"));
+    let msg = crate::browse::range_message(2);
+    assert!(j.labels().iter().any(|l| *l == msg), "no range alert for 9");
+    assert!(j.click("OK"), "the range alert's OK");
+    assert!(j.click("Cancel"), "Number's Cancel");
+    assert!(
+        j.text_rect("Go to layout").is_none(),
+        "« Number » still open"
+    );
+    assert_eq!(j.app().layout, 1);
+    // Find mode: two requests.
+    assert!(j.menu(&["View", "Find Mode"]), "View › Find Mode");
+    j.click("Save");
+    let at = j.field_box("Nom").expect("Nom's request box");
+    j.type_at(at, "Anne");
+    assert!(
+        j.menu(&["Requests", "Add New Request"]),
+        "Requests › Add New Request"
+    );
+    let at = j.field_box("Nom").unwrap();
+    j.type_at(at, "Bob");
+    assert!(
+        j.menu(&["Requests", "Go to Request", "Go to…"]),
+        "Requests › Go to Request › Go to…"
+    );
+    assert!(j.type_into("Go to request", "1"), "the « Number » box");
+    assert!(j.click("OK"));
+    assert_eq!(j.app().req, 0, "Go to request 1");
+    let shown = |j: &J| j.app().request.values().cloned().collect::<Vec<String>>();
+    assert_eq!(shown(&j), ["Anne"], "request 1's criteria");
+    // Changed, then Revert Request… › Revert.
+    let at = j.field_box("Nom").unwrap();
+    j.type_at(at, "Zoé");
+    assert!(
+        j.menu(&["Requests", "Revert Request…"]),
+        "Requests › Revert Request… greyed after a change"
+    );
+    assert!(j.click("Revert"), "the alert's Revert");
+    assert_eq!(shown(&j), ["Anne"], "request 1 reverted");
+    assert!(
+        j.menu(&["Requests", "Perform Find"]),
+        "Requests › Perform Find"
+    );
+    let t = j.table("Num").unwrap().id;
+    assert_eq!(j.app().found.get(&t).map(Vec::len), Some(2), "Anne or Bob");
+    j.finish();
+}
+
+/// Browse mode: Format › Style › Bold, Size › 18, Text Color › Other
+/// Color… on the text typed; kept after reopening.
+#[test]
+fn journey_styled_text() {
+    let (mut j, path) = start("Sty");
+    j.add_text_field("Nom");
+    j.new_record_with("Nom", "Bonjour");
+    let at = j.field_box("Nom").unwrap();
+    press(&mut j.h, at);
+    j.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    j.run(2);
+    assert!(
+        j.menu(&["Format", "Style", "Bold"]),
+        "Format › Style › Bold"
+    );
+    assert!(j.menu(&["Format", "Size", "18"]), "Format › Size › 18");
+    assert!(
+        j.menu(&["Format", "Text Color", "Other Color…"]),
+        "Format › Text Color › Other Color…"
+    );
+    assert!(j.app().app15.color.is_some(), "no « Color » dialog");
+    // The fourth basic colour, then OK.
+    // The swatches have no names: the fourth 20 × 16 box.
+    let sw =
+        j.h.root()
+            .query_all(egui_kittest::kittest::by())
+            .filter_map(|n| n.accesskit_node().bounding_box())
+            .filter(|b| (b.width() - 20.0).abs() < 0.5 && (b.height() - 16.0).abs() < 0.5)
+            .nth(3)
+            .expect("the basic colours");
+    press(
+        &mut j.h,
+        egui::pos2(
+            ((sw.x0 + sw.x1) / 2.0) as f32,
+            ((sw.y0 + sw.y1) / 2.0) as f32,
+        ),
+    );
+    let rgb = j.app().app15.color.as_ref().unwrap().rgb;
+    assert_ne!(rgb, [0, 0, 0], "no basic colour picked");
+    assert!(j.click("OK"), "Color's OK");
+    // A click on the layout outside the field commits the record.
+    let at = j.field_box("Nom").unwrap();
+    press(&mut j.h, at + egui::vec2(0.0, 300.0));
+    j.run(3);
+    assert!(j.app().editing.is_none(), "the record is still open");
+    let styled = |j: &J| {
+        let t = j.table("Sty").unwrap();
+        let f = t.field_by_name("Nom").unwrap().id;
+        j.db().styled_rep(t.id, 0, f, 1)
+    };
+    let s = styled(&j);
+    assert!(s.is_some(), "no style stored");
+    let before = format!("{:?}", s);
+    j.reopen(&path);
+    let after = format!("{:?}", styled(&j));
+    assert_eq!(after, before, "styles after reopening");
+    assert!(
+        after.contains(&format!("{}", 18)),
+        "size 18 after reopening: {after}"
+    );
+    let [r, g, b] = rgb;
+    assert!(
+        after.contains(&format!("{r}, {g}, {b}")),
+        "the colour after reopening: {after}"
+    );
+    j.finish();
+}
+
+/// File › Print Setup…: Letter, Landscape; Preview follows.
+#[test]
+fn journey_print_setup() {
+    let (mut j, _) = start("Prt");
+    assert!(j.menu(&["File", "Print Setup…"]), "File › Print Setup…");
+    assert!(j.pick("A4", "Letter"), "Size: Letter");
+    assert!(j.click("Landscape"), "Landscape");
+    assert!(j.click("OK"), "Print Setup's OK");
+    let ps = j.app().doc.as_ref().unwrap().page_setup;
+    assert!(ps.landscape, "landscape");
+    assert_eq!(print::PAPER_SIZES[ps.size].1, "Letter", "paper");
+    assert!(j.menu(&["View", "Preview Mode"]), "View › Preview Mode");
+    assert!(
+        j.menu(&["File", "Print Setup…"]),
+        "File › Print Setup… in Preview"
+    );
+    assert!(j.pick("Letter", "A4"), "Size: A4");
+    assert!(j.click("Portrait"));
+    assert!(j.click("OK"));
+    let ps = j.app().doc.as_ref().unwrap().page_setup;
+    assert!(!ps.landscape && print::PAPER_SIZES[ps.size].1 == "A4");
+    j.finish();
+}
+
+impl J {
+    /// The layout menu of the status toolbar, to layout number `i`.
+    fn app_mut_layout(&mut self, i: usize) {
+        let names: Vec<String> = self
+            .app()
+            .doc
+            .as_ref()
+            .unwrap()
+            .layouts
+            .iter()
+            .map(|l| l.name.clone())
+            .collect();
+        let cur = self.layout_name();
+        if cur != names[i] {
+            assert!(self.pick(&cur, &names[i]), "the layout menu");
+        }
+    }
+}

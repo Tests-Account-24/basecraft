@@ -152,6 +152,9 @@ pub struct ColorDialog {
     pub field: Focus,
     pub rgb: [u8; 3],
     hls: [u16; 3],
+    /// The field's selection when the dialog opened (the field, no longer
+    /// focused, keeps only its insertion point).
+    sel: Option<egui::text::CCursorRange>,
 }
 
 impl ColorDialog {
@@ -160,6 +163,7 @@ impl ColorDialog {
             field,
             rgb,
             hls: rgb_to_hls(rgb),
+            sel: None,
         }
     }
 }
@@ -295,7 +299,9 @@ impl App {
             return;
         };
         let rgb = self.current_style(ctx, f).map_or([0; 3], |c| c.rgb);
-        self.app15.color = Some(ColorDialog::new(f, rgb));
+        let mut d = ColorDialog::new(f, rgb);
+        d.sel = self.menu_state.selection;
+        self.app15.color = Some(d);
     }
 
     /// The snapshot of the window (§2.3.2), `None` without a file.
@@ -596,7 +602,7 @@ impl App {
                                 }
                             });
                     });
-                    ui.separator();
+                    ui.add_space(8.0);
                     ui.vertical(|ui| {
                         let [r, g, b] = d.rgb;
                         let mut c = egui::Color32::from_rgb(r, g, b);
@@ -661,7 +667,11 @@ impl App {
         self.app15.custom = custom;
         match done {
             // 🔸 how FileMaker stores the colour: as the swatches' colours.
-            Some(true) => self.format_text(ctx, d.field, &Fmt::Color(d.rgb)),
+            Some(true) => {
+                self.menu_state.field = Some(d.field);
+                self.menu_state.selection = d.sel;
+                self.format_text(ctx, d.field, &Fmt::Color(d.rgb));
+            }
             Some(false) => {}
             None => self.app15.color = Some(d),
         }

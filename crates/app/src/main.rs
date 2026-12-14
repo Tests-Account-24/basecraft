@@ -43,6 +43,8 @@ mod fonts;
 mod fr_names;
 mod i18n;
 #[cfg(test)]
+mod journey2_tests;
+#[cfg(test)]
 mod journey_tests;
 mod launch;
 #[cfg(test)]
@@ -2330,6 +2332,9 @@ impl App {
             Mode::Find => Some(menus::context::Target::Request),
             _ => None,
         });
+        // A click on the layout outside every object (drawn over it)
+        // leaves the field and commits the record, as in FileMaker.
+        let background_click = area.clicked() && mode == Mode::Browse;
         // Find mode keeps the layout's colours (VIS-09).
         let bg = layout_look.background.unwrap_or(Color32::WHITE);
         painter.rect_filled(resp.rect, 0.0, bg);
@@ -2972,6 +2977,12 @@ impl App {
             self.m8.portal_row = None;
         }
         self.panel_switches(&tabs_before);
+        if background_click && self.editing.is_some() {
+            if let Some(id) = ui.memory(|m| m.focused()) {
+                ui.memory_mut(|m| m.surrender_focus(id));
+            }
+            self.commit();
+        }
         if browse {
             objects::close_popover_on_click(ui, &mut self.objs);
             for (id, ev) in &self.obj_events {

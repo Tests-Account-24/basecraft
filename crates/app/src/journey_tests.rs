@@ -25,12 +25,12 @@ use fmp12::scripts::StepParams;
 use super::*;
 
 /// The harness and the gaps found so far.
-struct J {
-    h: Harness<'static, App>,
-    gaps: Vec<String>,
+pub(crate) struct J {
+    pub(crate) h: Harness<'static, App>,
+    pub(crate) gaps: Vec<String>,
 }
 
-fn press(h: &mut Harness<'_, App>, at: egui::Pos2) {
+pub(crate) fn press(h: &mut Harness<'_, App>, at: egui::Pos2) {
     h.event(egui::Event::PointerMoved(at));
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton {
@@ -44,18 +44,18 @@ fn press(h: &mut Harness<'_, App>, at: egui::Pos2) {
 }
 
 impl J {
-    fn run(&mut self, n: usize) {
+    pub(crate) fn run(&mut self, n: usize) {
         self.h.run_steps(n);
     }
 
     /// Records a capability the UI lacks.
-    fn missing(&mut self, step: &str, what: &str) {
+    pub(crate) fn missing(&mut self, step: &str, what: &str) {
         self.gaps.push(format!("step {step}: {what}"));
     }
 
     /// The enabled control labelled exactly `label`, drawn last (the
     /// dialog on top), clicked.
-    fn click(&mut self, label: &str) -> bool {
+    pub(crate) fn click(&mut self, label: &str) -> bool {
         let n = self
             .h
             .query_all_by_label(label)
@@ -67,7 +67,7 @@ impl J {
     }
 
     /// A mouse click on the control labelled `label` (drawn last).
-    fn press_label(&mut self, label: &str) -> bool {
+    pub(crate) fn press_label(&mut self, label: &str) -> bool {
         let Some(r) = self.text_rect(label) else {
             return false;
         };
@@ -77,7 +77,7 @@ impl J {
     }
 
     /// Like [`Self::click`], the label containing `part`.
-    fn click_contains(&mut self, part: &str) -> bool {
+    pub(crate) fn click_contains(&mut self, part: &str) -> bool {
         let n = self
             .h
             .query_all_by_label_contains(part)
@@ -90,7 +90,7 @@ impl J {
 
     /// A menu path: the top menu, submenus, then the item (its label
     /// starts with the last part; the shortcut follows it).
-    fn menu(&mut self, path: &[&str]) -> bool {
+    pub(crate) fn menu(&mut self, path: &[&str]) -> bool {
         for (i, p) in path.iter().enumerate() {
             let last = i + 1 == path.len();
             let found = self
@@ -116,7 +116,7 @@ impl J {
     }
 
     /// Clicks at `at`, selects all and types `text`.
-    fn type_at(&mut self, at: egui::Pos2, text: &str) {
+    pub(crate) fn type_at(&mut self, at: egui::Pos2, text: &str) {
         press(&mut self.h, at);
         self.h
             .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -126,7 +126,7 @@ impl J {
     }
 
     /// The text box to the right of label `label` (on its row).
-    fn input_right_of(&self, label: &str) -> Option<egui::Pos2> {
+    pub(crate) fn input_right_of(&self, label: &str) -> Option<egui::Pos2> {
         let l = self.text_rect(label)?;
         self.inputs()
             .into_iter()
@@ -137,7 +137,7 @@ impl J {
     }
 
     /// Types into the text box labelled `label`, or right of the label.
-    fn type_into(&mut self, label: &str, text: &str) -> bool {
+    pub(crate) fn type_into(&mut self, label: &str, text: &str) -> bool {
         let own = self
             .h
             .query_all_by_role(Role::TextInput)
@@ -151,7 +151,7 @@ impl J {
     }
 
     /// The multi-line text box drawn last (the front dialog's).
-    fn lowest_input(&self) -> Option<egui::Pos2> {
+    pub(crate) fn lowest_input(&self) -> Option<egui::Pos2> {
         self.h
             .query_all_by_role(Role::MultilineTextInput)
             .next_back()
@@ -160,7 +160,7 @@ impl J {
 
     /// Opens the drop-down showing `value` (the last one drawn) and picks
     /// `option`.
-    fn pick(&mut self, value: &str, option: &str) -> bool {
+    pub(crate) fn pick(&mut self, value: &str, option: &str) -> bool {
         let n = self
             .h
             .query_all_by_role(Role::ComboBox)
@@ -172,7 +172,7 @@ impl J {
     }
 
     /// The drop-down nearest below or right of label `label`; picks `option`.
-    fn pick_near(&mut self, label: &str, option: &str) -> bool {
+    pub(crate) fn pick_near(&mut self, label: &str, option: &str) -> bool {
         let Some(l) = self.text_rect(label) else {
             return false;
         };
@@ -191,7 +191,7 @@ impl J {
     }
 
     /// The rect of the last node showing `text` (a label or a button).
-    fn text_rect(&self, text: &str) -> Option<egui::Rect> {
+    pub(crate) fn text_rect(&self, text: &str) -> Option<egui::Rect> {
         self.h
             .root()
             .query_all(egui_kittest::kittest::by())
@@ -204,7 +204,7 @@ impl J {
     }
 
     /// Every text box (single and multi-line).
-    fn inputs(&self) -> Vec<egui::Rect> {
+    pub(crate) fn inputs(&self) -> Vec<egui::Rect> {
         self.h
             .root()
             .query_all(egui_kittest::kittest::by())
@@ -218,19 +218,19 @@ impl J {
             .collect()
     }
 
-    fn app(&self) -> &App {
+    pub(crate) fn app(&self) -> &App {
         self.h.state()
     }
 
-    fn db(&self) -> &engine::Database {
+    pub(crate) fn db(&self) -> &engine::Database {
         &self.app().doc.as_ref().unwrap().db
     }
 
-    fn table(&self, name: &str) -> Option<&engine::Table> {
+    pub(crate) fn table(&self, name: &str) -> Option<&engine::Table> {
         self.db().tables.iter().find(|t| t.name == name)
     }
 
-    fn values(&self, table: &str, field: &str) -> Vec<String> {
+    pub(crate) fn values(&self, table: &str, field: &str) -> Vec<String> {
         let Some(t) = self.table(table) else {
             return Vec::new();
         };
@@ -242,7 +242,7 @@ impl J {
             .collect()
     }
 
-    fn layout_name(&self) -> String {
+    pub(crate) fn layout_name(&self) -> String {
         let a = self.app();
         a.doc
             .as_ref()
@@ -251,19 +251,19 @@ impl J {
             .unwrap_or_default()
     }
 
-    fn global(&self, name: &str) -> Option<String> {
+    pub(crate) fn global(&self, name: &str) -> Option<String> {
         let g = &self.app().engine.as_ref()?.session.globals;
         g.get(&(name.into(), 1)).map(|v| v.to_text())
     }
 
     /// The canvas point at layout coordinates (Layout mode).
-    fn canvas(&self, x: f32, y: f32) -> Option<egui::Pos2> {
+    pub(crate) fn canvas(&self, x: f32, y: f32) -> Option<egui::Pos2> {
         let o = self.app().designer.as_ref()?.canvas_origin;
         Some(o + egui::vec2(x, y))
     }
 
     /// A click with the current layout tool at layout (x, y).
-    fn draw_at(&mut self, x: f32, y: f32) {
+    pub(crate) fn draw_at(&mut self, x: f32, y: f32) {
         if let Some(at) = self.canvas(x, y) {
             press(&mut self.h, at);
             self.run(3);
@@ -271,7 +271,7 @@ impl J {
     }
 
     /// The text boxes of Browse mode's content area, top to bottom.
-    fn content_inputs(&self) -> Vec<egui::Pos2> {
+    pub(crate) fn content_inputs(&self) -> Vec<egui::Pos2> {
         let mut v: Vec<egui::Pos2> = self
             .inputs()
             .into_iter()
@@ -286,28 +286,7 @@ impl J {
 /// The journey. See the module comment and docs/USABILITY.md.
 #[test]
 fn from_scratch_user_journey() {
-    prefs::set(prefs::Prefs {
-        french: Some(false),
-        ..Default::default()
-    });
-    let h = Harness::builder()
-        .with_step_dt(1.0 / 30.0)
-        .with_size([1280.0, 1000.0])
-        .with_accessibility_check(false)
-        .with_context_setup(|ctx| {
-            ctx.add_font_provider(std::sync::Arc::new(
-                egui_system_font_provider::SystemFontProvider::new(),
-            ));
-        })
-        .build_eframe(|cc| {
-            cc.egui_ctx.set_visuals(egui::Visuals::light());
-            App::default()
-        });
-    let mut j = J {
-        h,
-        gaps: Vec::new(),
-    };
-    j.run(3);
+    let mut j = J::new();
 
     // ---- 1. Launch Center › Create › Blank --------------------------------
     j.click("Create");
@@ -1091,8 +1070,123 @@ fn from_scratch_user_journey() {
 }
 
 impl J {
+    /// BaseCraft in English, the Launch Center shown.
+    pub(crate) fn new() -> J {
+        prefs::set(prefs::Prefs {
+            french: Some(false),
+            ..Default::default()
+        });
+        let h = Harness::builder()
+            .with_step_dt(1.0 / 30.0)
+            .with_size([1280.0, 1000.0])
+            .with_accessibility_check(false)
+            .with_context_setup(|ctx| {
+                ctx.add_font_provider(std::sync::Arc::new(
+                    egui_system_font_provider::SystemFontProvider::new(),
+                ));
+            })
+            .build_eframe(|cc| {
+                cc.egui_ctx.set_visuals(egui::Visuals::light());
+                App::default()
+            });
+        let mut j = J {
+            h,
+            gaps: Vec::new(),
+        };
+        j.run(3);
+        j
+    }
+
+    /// Launch Center › Create › Blank, « Save As » answered with `path`;
+    /// the Manage Database it opens closed with OK.
+    pub(crate) fn blank(&mut self, path: &std::path::Path) {
+        self.click("Create");
+        let blank = self
+            .h
+            .query_all_by_label("Blank")
+            .find(|n| n.rect().left() < 400.0)
+            .map(|n| n.rect().center());
+        if let Some(at) = blank {
+            press(&mut self.h, at);
+        }
+        let create = self
+            .h
+            .query_all_by_label("Create")
+            .find(|n| n.rect().left() > 400.0)
+            .map(|n| n.rect().center());
+        crate::launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(path.to_path_buf()));
+        if let Some(at) = create {
+            press(&mut self.h, at);
+            self.run(4);
+        }
+        assert!(self.app().doc.is_some(), "Create › Blank made no file");
+        assert!(path.exists(), "Create › Blank wrote no file");
+        assert!(self.click("OK"), "no OK in the new file's Manage Database");
+        self.run(3);
+        assert!(self.app().manage_db.is_none(), "Manage Database still open");
+    }
+
+    /// File › Close, then Launch Center › Recent › the file (double
+    /// click): the file as it is on disk.
+    pub(crate) fn reopen(&mut self, path: &std::path::Path) {
+        if self.app().designer.is_some() {
+            assert!(self.menu(&["View", "Browse Mode"]), "View › Browse Mode");
+            self.click("Save");
+        }
+        assert!(self.menu(&["File", "Close"]), "File › Close");
+        self.run(3);
+        assert!(
+            !self.app().ask_close,
+            "Close asked to save a file already written"
+        );
+        assert!(self.app().doc.is_none(), "the file is still open");
+        self.click("Recent");
+        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let at = self
+            .h
+            .query_all_by_label(&stem)
+            .next()
+            .map(|n| n.rect().center())
+            .expect("the file in Launch Center › Recent");
+        press(&mut self.h, at);
+        self.run(10);
+        {
+            let n = self.h.get_by_label(&stem);
+            n.click();
+            n.click();
+        }
+        self.run(4);
+        assert_eq!(
+            self.app().doc.as_ref().map(|d| d.name.clone()),
+            Some(stem),
+            "reopened from Recent"
+        );
+    }
+
+    /// The gaps found, as a failure.
+    pub(crate) fn finish(self) {
+        assert!(
+            self.gaps.is_empty(),
+            "journey: {} gaps:
+{}",
+            self.gaps.len(),
+            self.gaps.join(
+                "
+"
+            )
+        );
+    }
+
+    /// A fresh folder for test `name`'s files.
+    pub(crate) fn dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("bc_j_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
     /// The close box of the window titled `title` (top right).
-    fn close_window(&mut self, title: &str) {
+    pub(crate) fn close_window(&mut self, title: &str) {
         let r = self
             .h
             .query_all_by_role(Role::Window)

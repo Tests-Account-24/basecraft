@@ -285,6 +285,16 @@ impl App {
     /// Applies `cmd` to the selection of field `f`, stores the runs and
     /// gives the field the keyboard back with its selection.
     pub(crate) fn format_text(&mut self, ctx: &egui::Context, f: Focus, cmd: &Fmt) {
+        // A click on the menu bar took the keyboard from the field, which
+        // then kept only its insertion point: the selection as it was
+        // before the menu opened.
+        if self.menu_state.field.is_some_and(|m| m.id == f.id)
+            && let Some(sel) = self.menu_state.selection
+        {
+            let mut st = egui::TextEdit::load_state(ctx, f.id).unwrap_or_default();
+            st.cursor.set_char_range(Some(sel));
+            st.store(ctx, f.id);
+        }
         self.format_value(ctx, f, cmd);
         if let Some(st) = egui::TextEdit::load_state(ctx, f.id) {
             self.menu_state.selection = st.cursor.char_range();
