@@ -922,10 +922,7 @@ pub fn update_menu_item(
     storage: Layout,
 ) -> Result<(), ScriptError> {
     let (before, mut mn, e) = menu_items(file, menu)?;
-    let it = mn
-        .items
-        .get_mut(pos)
-        .ok_or(malformed("item position"))?;
+    let it = mn.items.get_mut(pos).ok_or(malformed("item position"))?;
     let k = it
         .sub_node()
         .and_then(key_number)
