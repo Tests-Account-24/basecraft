@@ -41,7 +41,6 @@ pub fn t(key: &'static str) -> &'static str {
         "Menu Set:" => "Jeu de menus :",
         "[Standard FileMaker Menus]" => "[Menus FileMaker standard]",
         "[File Default]" => "[Menus par défaut du fichier]",
-        "Menu set" => "Jeu de menus",
         "Enable Quick Find" => "Activer la recherche rapide",
         "Reset Quick Find" => "Réinitialiser la recherche rapide",
         "Behavior" => "Comportement",
@@ -331,7 +330,8 @@ impl Setup {
             n => sets
                 .iter()
                 .find(|s| s.0 == n)
-                .map_or_else(|| format!("{} {n}", t("Menu set")), |s| s.1.clone()),
+                // SCH-08 v1.6 §2.9: a deleted set's id stays, shown so.
+                .map_or_else(|| "<inconnu>".to_string(), |s| s.1.clone()),
         };
         let ids = std::iter::once(1)
             .chain(sets.iter().map(|s| s.0))

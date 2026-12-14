@@ -143,7 +143,7 @@ Bugs the journey found, fixed with it:
 | Debugger and Data Viewer | ✅ | Tools › Script Debugger / Data Viewer | |
 | Script steps | 🟡 | Script Workspace palette | 134 full + 28 partial of 222 steps; 60 return FileMaker's own desktop error (AI, server, plug-ins, iOS, and the Open Manage … steps whose dialogs BaseCraft now has) — see COVERAGE.md |
 | Close the Script Workspace with unsaved changes | ✅ | its window's close box | asks Save / Don't Save / Cancel (🔸 wording); a saved script is at once in Specify Script |
-| Custom menus | 🟡 | File › Manage › Custom Menus…; Layout Setup › Menu Set | custom menus can be created and edited (name, title, modes, items: command, separator, name, Install If), menu sets created and edited on the Custom Menu Sets tab, the file's default set chosen, and a file's menu sets show in Browse / Find / Preview | no Duplicate / Delete of a set, no menu-level Install If, no sub-menu items, item shortcut and action not editable |
+| Custom menus | 🟡 | File › Manage › Custom Menus…; Layout Setup › Menu Set | custom menus can be created and edited (name, title, Install If, modes, items: command, sub-menu, separator, name, shortcut, action flag, Install If), menu sets created, edited, duplicated and deleted on the Custom Menu Sets tab, the file's default set chosen, a file's menu sets show in Browse / Find / Preview, and Tools › Custom Menus switches the window's set | the chosen action step is not kept (🔸), items cannot be moved, shortcuts are letters and digits only |
 
 ### Output
 
@@ -177,6 +177,6 @@ Bugs the journey found, fixed with it:
 5. ~~Merge Field…, Insert › Picture… and Insert › Field/Control greyed in Layout mode~~:
    done, with Format › Set Script Triggers….
 6. **Partial Manage dialogs**: External Data Sources (ODBC sources not saved, no records of another file's table), Containers
-   (Transfer Data greyed), Custom Menus (no set Duplicate / Delete, no menu-level Install If); Manage Themes done (LAY-04 v1.3).
+   (Transfer Data greyed), Custom Menus (no item moves, an item's action step not kept); Manage Themes done (LAY-04 v1.3).
 
 The full ranked list is [GAPS.md](GAPS.md).

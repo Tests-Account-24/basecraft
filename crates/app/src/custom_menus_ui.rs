@@ -1,22 +1,28 @@
-//! SCH-08 v1.5: *Gérer les menus personnalisés*:
-//! - the *Jeux de menus personnalisés* tab (§2.1): the sets, *Créer…* and
-//!   *Modifier…* open *Modifier le jeu de menus personnalisés* (name,
-//!   comment, the menus with *Ajouter…* (« Sélectionner un menu ») and
-//!   *Supprimer*);
+//! SCH-08 v1.6: *Gérer les menus personnalisés*:
+//! - the *Jeux de menus personnalisés* tab (§2.1, §2.9): the sets with
+//!   their menus or comments (the column header switches), the count,
+//!   *Créer…* and *Modifier…* open *Modifier le jeu de menus
+//!   personnalisés* (name, comment, the menus with *Ajouter…*
+//!   (« Sélectionner un menu ») and *Supprimer*), *Dupliquer*, *Supprimer*
+//!   (at once, no question);
 //! - the *Menus personnalisés* tab: the custom menus, *Créer…* (an empty
 //!   menu or one started from a standard menu, §2.5) and *Modifier le menu
-//!   personnalisé* (name, comment, title, *Inclure dans le mode*, §2.6, and
-//!   the items: type, « En fonction de la commande existante » with
-//!   *Spécifier une commande FileMaker*, *Nom de l'élément*, *Installer
-//!   si*);
-//! - *Menus par défaut du fichier* at the bottom (§2.4).
+//!   personnalisé* (name, comment, title, *Installer si*, *Inclure dans le
+//!   mode*, §2.6, §2.10, and the items: type (*Commande*, *Sous-menu* with
+//!   « Sélectionner un menu », *Séparateur*), « En fonction de la commande
+//!   existante » with *Spécifier une commande FileMaker*, *Nom de
+//!   l'élément*, *Raccourci clavier* (« Définir un Raccourci »), *Action*
+//!   (« Définir une action de script »), *Installer si*);
+//! - *Menus par défaut du fichier* at the bottom (§2.4), *Mettre à jour*
+//!   greyed (§2.9).
 //!
-//! Each OK writes into the file in memory (`fmstore::menus`).
+//! Each OK writes into the file in memory (`fmstore::menus`), and so do
+//! *Dupliquer* and *Supprimer*: the dialog has no Cancel, so this is what
+//! §2.9's « on *OK* » gives.
 //!
-//! Not here (no rule in SCH-08): *Dupliquer* and *Supprimer* of a set,
-//! *Modifier…* in the set editor, *Mettre à jour*, the menu's own
-//! *Installer si* (its key is not given), sub-menu items, an item's
-//! *Raccourci clavier* and *Action* (🔸, shown only), moving items.
+//! Not here (no rule in SCH-08): *Modifier…* in the set editor, moving
+//! items, the chosen action step (🔸: only the flag is stored; the step is
+//! shown until the editor closes).
 
 use eframe::egui::{self, Stroke, StrokeKind::Inside};
 use fmstore::menus::{self as mn, StdKind, opt};
@@ -78,6 +84,18 @@ pub fn t(key: &'static str) -> &'static str {
             "Les menus standard de FileMaker (indiqués entre crochets \"[ ]\") peuvent être inclus, mais ne sont pas personnalisables."
         }
         "Cancel" => "Annuler",
+        "Menus/Comments (Click to toggle)" => "Menus/Commentaires (Cliquer pour permuter)",
+        "Update" => "Mettre à jour",
+        "item(s)" => "élément(s)",
+        "Define…" => "Définir…",
+        "Specify Shortcut" => "Définir un Raccourci",
+        "Specify Script Step Action" => "Définir une action de script",
+        "Press the keys of the shortcut." => "Appuyez sur les touches du raccourci.",
+        "Select" => "Sélectionner",
+        "(Submenu)" => "(sous-menu)",
+        "Menu sets are collections of custom menus. A custom menu set can be used in place of FileMaker's standard menu set in your database solution." => {
+            "Les jeux de menus sont des ensembles de menus personnalisés. Un jeu de menus personnalisé peut être utilisé à la place du jeu de menus standard de FileMaker dans votre solution de base de données."
+        }
         _ => key,
     }
 }
@@ -115,6 +133,16 @@ struct Row {
     install: String,
     /// The standard item it was copied from (name, shortcut), §2.5.
     std: Option<(String, String)>,
+    /// A sub-menu copied from a standard menu (no link, kept as it is).
+    std_sub: bool,
+    /// v1.6 §2.10: the sub-menu's menu (id, title shown).
+    link: Option<(u32, String)>,
+    /// v1.6 §2.10: the overriding shortcut (key, modifiers).
+    shortcut: Option<(u8, u8)>,
+    /// v1.6 §2.10: the action is overridden; the step picked this time
+    /// (🔸 not stored).
+    action: bool,
+    step: Option<u16>,
     changed: bool,
 }
 
@@ -127,7 +155,20 @@ impl Row {
             name: None,
             install: "1".to_string(),
             std: None,
+            std_sub: false,
+            link: None,
+            shortcut: None,
+            action: false,
+            step: None,
             changed: true,
+        }
+    }
+
+    /// The shortcut shown: the overriding one, else the command's.
+    fn keys(&self) -> String {
+        match self.shortcut {
+            Some((k, m)) => mn::shortcut_text(k, m).unwrap_or_default(),
+            None => self.default_name().map(|d| d.1).unwrap_or_default(),
         }
     }
 
@@ -144,6 +185,10 @@ impl Row {
         if self.kind == Kind::Separator {
             return "-".to_string();
         }
+        // §2.10: « Sans titre (sous-menu) ».
+        if let Some((_, title)) = &self.link {
+            return format!("{title} {}", t("(Submenu)"));
+        }
         let def = self.default_name();
         let name = match &self.name {
             Some(n) => unquote(n).replace('&', ""),
@@ -151,9 +196,10 @@ impl Row {
                 .as_ref()
                 .map_or("<inconnu>".to_string(), |d| d.0.clone()),
         };
-        match (self.kind, def) {
-            (Kind::Submenu, _) => format!("{name} ▸"),
-            (_, Some((_, k))) if !k.is_empty() => format!("{name}    {k}"),
+        let keys = self.keys();
+        match self.kind {
+            Kind::Submenu => format!("{name} ▸"),
+            _ if !keys.is_empty() => format!("{name}    {keys}"),
             _ => name,
         }
     }
@@ -178,12 +224,21 @@ struct Edit {
     override_title: bool,
     title: String,
     modes: [bool; 3],
+    /// v1.6 §2.10: the menu's own *Installer si*, and as read.
+    install: String,
+    install_was: String,
     rows: Vec<Row>,
     /// Stored items deleted (their places in the stored table).
     removed: Vec<usize>,
     sel: Option<usize>,
     /// *Spécifier une commande FileMaker* while open: the command picked.
     specify: Option<Option<u32>>,
+    /// « Sélectionner un menu » for a sub-menu while open.
+    pick: Option<Option<u32>>,
+    /// « Définir un Raccourci » while open: the keys pressed.
+    keys: Option<Option<(u8, u8)>>,
+    /// « Définir une action de script » while open: the step picked.
+    step: Option<Option<u16>>,
 }
 
 impl Edit {
@@ -225,6 +280,8 @@ struct Dialog {
     edit: Option<Edit>,
     set_edit: Option<SetEdit>,
     error: Option<String>,
+    /// §2.9: the second column shows the comments (header clicked).
+    comments: bool,
 }
 
 impl Dialog {
@@ -234,6 +291,45 @@ impl Dialog {
             .find(|n| n.0 == id)
             .map_or_else(|| id.to_string(), |n| n.1.clone())
     }
+
+    /// A menu's title as the lists show it (`Sans titre`).
+    fn menu_title(&self, id: u32) -> String {
+        match self.menus.iter().find(|m| m.0 == id) {
+            Some(m) => unquote(&m.2),
+            None => self.menu_name(id).trim_matches(['[', ']']).to_string(),
+        }
+    }
+
+    /// « Sélectionner un menu »'s rows (§2.9): « <name> <title> », the
+    /// standard menus as « [Format] Format », without `except`.
+    fn pick_rows(&self, except: Option<u32>) -> Vec<(u32, String)> {
+        self.names
+            .iter()
+            .filter(|n| Some(n.0) != except)
+            .map(|(id, n)| (*id, format!("{n} {}", self.menu_title(*id))))
+            .collect()
+    }
+
+    /// §2.9: the second column of set `id`: its menus, comma-separated,
+    /// or its comment; nothing for the standard set.
+    fn set_column(&self, id: u32, comment: &str) -> String {
+        if self.comments {
+            return comment.to_string();
+        }
+        self.set_menus
+            .iter()
+            .find(|s| s.0 == id && id > mn::STANDARD_SET)
+            .map_or(String::new(), |s| {
+                let names: Vec<String> = s.1.iter().map(|m| self.menu_name(*m)).collect();
+                names.join(", ")
+            })
+    }
+}
+
+/// « Définir un Raccourci » is open: the window's own keys wait.
+pub(crate) fn capturing(ctx: &egui::Context) -> bool {
+    ctx.data(|m| m.get_temp::<Dialog>(dialog_id()))
+        .is_some_and(|d| d.edit.is_some_and(|e| e.keys.is_some()))
 }
 
 fn dialog_id() -> egui::Id {
@@ -326,6 +422,34 @@ impl App {
                     Err(e) => dlg.error = Some(e),
                 }
             }
+            // §2.9: *Dupliquer* adds « <name> Copie »; *Supprimer* removes
+            // the set at once (the file default goes back to the standard
+            // set, layouts keep the id).
+            Some(Click::Duplicate(id)) => {
+                let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+                let mut made = None;
+                let r = self.write_file(|b| {
+                    made = Some(mn::duplicate_menu_set(b, id, who, st)?);
+                    Ok(())
+                });
+                match r {
+                    Ok(()) => {
+                        self.read_custom_menus(&mut dlg);
+                        dlg.set_selected = made;
+                    }
+                    Err(e) => dlg.error = Some(e),
+                }
+            }
+            Some(Click::Delete(id)) => {
+                let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+                match self.write_file(|b| mn::delete_menu_set(b, id, who, st)) {
+                    Ok(()) => {
+                        self.read_custom_menus(&mut dlg);
+                        dlg.set_selected = None;
+                    }
+                    Err(e) => dlg.error = Some(e),
+                }
+            }
             _ => {}
         }
         if dlg.create.is_some() {
@@ -356,9 +480,26 @@ impl App {
         f(&mut b).map_err(|e| format!("{e:?}"))?;
         d.db.reload_schema(&mut d.file, b)
             .map_err(|e| e.to_string())?;
-        self.menu_state.custom = None;
+        self.refresh_menus();
         self.dirty = true;
         Ok(())
+    }
+
+    /// After a write: the bar's menus are read again, and the engine's
+    /// sets and file default follow (the bar changes at once, §2.9).
+    pub(crate) fn refresh_menus(&mut self) {
+        self.menu_state.custom = None;
+        let (Some(d), Some(e)) = (self.doc.as_ref(), self.engine.as_mut()) else {
+            return;
+        };
+        let b = d.file.bytes();
+        e.menu_sets = mn::read_menu_sets(b)
+            .unwrap_or_default()
+            .into_values()
+            .filter(|s| !s.standard)
+            .map(|s| (s.id, s.name))
+            .collect();
+        e.default_menu_set = mn::read_default_set(b).unwrap_or(mn::STANDARD_SET);
     }
 
     /// *Créer…*: « Commencer avec un menu standard de FileMaker » chosen
@@ -462,14 +603,15 @@ impl App {
         .map_err(|e| format!("{e:?}"))?;
         d.db.reload_schema(&mut d.file, b)
             .map_err(|e| e.to_string())?;
-        self.menu_state.custom = None;
+        self.refresh_menus();
         self.dirty = true;
         Ok(id)
     }
 
     fn begin_edit(&self, id: u32) -> Option<Edit> {
         let d = self.doc.as_ref()?;
-        let m = mn::read_menus(d.file.bytes()).ok()?.remove(&id)?;
+        let mut all = mn::read_menus(d.file.bytes()).ok()?;
+        let m = all.remove(&id)?;
         let base = mn::standard_base(m.base());
         let text = |c: &fmstore::scripts::Calc| crate::design::objects::calc_text(d, &c.source);
         let rows = m
@@ -478,9 +620,11 @@ impl App {
             .enumerate()
             .map(|(n, i)| {
                 let std = m.std_item(i);
+                let std_sub = std.is_some_and(|s| s.2 == StdKind::Submenu);
+                let link = i.submenu();
                 let kind = match std {
                     _ if i.separator() => Kind::Separator,
-                    Some(s) if s.2 == StdKind::Submenu => Kind::Submenu,
+                    _ if std_sub || link.is_some() => Kind::Submenu,
                     _ => Kind::Command,
                 };
                 Row {
@@ -490,10 +634,25 @@ impl App {
                     name: i.name.as_ref().map(text),
                     install: i.install.as_ref().map_or("1".to_string(), text),
                     std: std.map(|&(n, k, _, _)| (n.replace('&', ""), k.to_string())),
+                    std_sub,
+                    link: link.map(|l| {
+                        let t = all.get(&l).map_or("<inconnu>".to_string(), |x| {
+                            if x.standard {
+                                x.name.clone()
+                            } else {
+                                unquote(&self.menu_title_text(x))
+                            }
+                        });
+                        (l, t)
+                    }),
+                    shortcut: i.shortcut(),
+                    action: i.action(),
+                    step: None,
                     changed: false,
                 }
             })
             .collect();
+        let install = m.install.as_ref().map_or("1".to_string(), text);
         Some(Edit {
             id,
             base: m.base(),
@@ -507,10 +666,15 @@ impl App {
                 (None, None) => "\"Sans titre\"".to_string(),
             },
             modes: MODE_BITS.map(|b| m.in_mode(b)),
+            install_was: install.clone(),
+            install,
             rows,
             removed: Vec::new(),
             sel: None,
             specify: None,
+            pick: None,
+            keys: None,
+            step: None,
         })
     }
 
@@ -563,6 +727,15 @@ impl App {
                     "cm_title",
                     on,
                 );
+                // v1.6 §2.10: the menu's own *Installer si*.
+                wpf::text(ui, o, 520.0, 14.0, t("Install when:"), INK);
+                wpf::text_box(
+                    ui,
+                    at(o, [520.0, 34.0, 188.0, 22.0]),
+                    &mut e.install,
+                    "cm_install",
+                    true,
+                );
                 wpf::text(ui, o, 12.0, 130.0, t("Include in mode:"), INK);
                 for (i, (x, label)) in [(130.0, "Browse"), (240.0, "Find"), (350.0, "Preview")]
                     .into_iter()
@@ -605,6 +778,21 @@ impl App {
         );
         if e.specify.is_some() {
             specify_dialog(ctx, &mut e);
+        }
+        if e.pick.is_some() {
+            let rows = dlg.pick_rows(Some(e.id));
+            if let Some(id) = pick_menu_dialog(ctx, &rows, &mut e.pick)
+                && let Some(r) = e.sel.and_then(|i| e.rows.get_mut(i))
+            {
+                r.link = Some((id, dlg.menu_title(id)));
+                r.changed = true;
+            }
+        }
+        if e.keys.is_some() {
+            shortcut_dialog(ctx, &mut e);
+        }
+        if e.step.is_some() {
+            action_dialog(ctx, &mut e);
         }
         dlg.edit = Some(e.clone());
         match ok.or(shut.then_some(false)) {
@@ -650,10 +838,16 @@ impl App {
         };
         // Each item as stored: its kind, command, name and *Installer si*
         // (`None` for the constant `1`, as a new item has it).
+        let install = match e.install.trim() {
+            s if s == e.install_was.trim() => None,
+            "1" | "" => Some(None),
+            s => Some(Some(compile(s)?)),
+        };
         let mut items = Vec::new();
         for r in &e.rows {
-            let item = match r.kind {
-                Kind::Separator => mn::NewItem::Separator,
+            let item = match (r.kind, r.link.as_ref()) {
+                (Kind::Separator, _) => mn::NewItem::Separator,
+                (Kind::Submenu, Some((id, _))) => mn::NewItem::Submenu(*id),
                 _ => mn::NewItem::Command {
                     command: r.command,
                     name: match r.name.as_deref().map(str::trim) {
@@ -672,27 +866,34 @@ impl App {
         let mut b = d.file.bytes().to_vec();
         let err = |x: fmstore::scripts::ScriptError| format!("{x:?}");
         mn::update_menu(&mut b, e.id, &new, who, st).map_err(err)?;
+        if let Some(c) = install {
+            mn::set_menu_install(&mut b, e.id, c.as_ref(), who, st).map_err(err)?;
+        }
         let mut removed = e.removed.clone();
         removed.sort_unstable();
         for &p in removed.iter().rev() {
             mn::remove_menu_item(&mut b, e.id, p, who, st).map_err(err)?;
         }
         for (r, (item, install)) in e.rows.iter().zip(items) {
-            match r.orig {
+            let pos = match r.orig {
                 Some(p) if r.changed => {
                     let pos = p - removed.iter().filter(|&&x| x < p).count();
                     mn::update_menu_item(&mut b, e.id, pos, &item, install, who, st)
                         .map_err(err)?;
+                    pos
                 }
-                Some(_) => {}
-                None => {
-                    mn::add_menu_item(&mut b, e.id, &item, install, who, st).map_err(err)?;
-                }
-            }
+                Some(_) => continue,
+                None => mn::add_menu_item(&mut b, e.id, &item, install, who, st).map_err(err)?,
+            };
+            // §2.10: a separator or a sub-menu has neither.
+            let command = r.kind == Kind::Command;
+            let keys = r.shortcut.filter(|_| command);
+            mn::set_item_overrides(&mut b, e.id, pos, keys, r.action && command, who, st)
+                .map_err(err)?;
         }
         d.db.reload_schema(&mut d.file, b)
             .map_err(|x| x.to_string())?;
-        self.menu_state.custom = None;
+        self.refresh_menus();
         self.dirty = true;
         Ok(())
     }
@@ -773,7 +974,11 @@ impl App {
             },
         );
         if s.pick.is_some() {
-            pick_menu_dialog(ctx, &dlg.names, &mut s);
+            let rows = dlg.pick_rows(None);
+            if let Some(id) = pick_menu_dialog(ctx, &rows, &mut s.pick) {
+                s.menus.push(id);
+                s.sel = Some(s.menus.len() - 1);
+            }
         }
         dlg.set_edit = Some(s.clone());
         match ok.or(shut.then_some(false)) {
@@ -815,10 +1020,21 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit) {
         wpf::text(ui, o, x, 160.0, t("Menu Item Type:"), wpf::INK_OFF);
         return;
     };
-    let before = (r.kind, r.command, r.name.clone(), r.install.clone());
+    let state = |r: &Row| {
+        (
+            r.kind,
+            r.command,
+            r.name.clone(),
+            r.install.clone(),
+            r.link.clone(),
+            r.shortcut,
+            r.action,
+        )
+    };
+    let before = state(r);
     wpf::text(ui, o, x, 160.0, t("Menu Item Type:"), INK);
-    // 🔸 a sub-menu's link is not given: only copied sub-menus are kept.
-    let sub = r.kind == Kind::Submenu;
+    // A sub-menu copied from a standard menu has no link (§2.5): kept.
+    let locked = r.std_sub;
     if wpf::radio(
         ui,
         o,
@@ -826,11 +1042,29 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit) {
         180.0,
         t("Command"),
         r.kind == Kind::Command,
-        !sub,
+        !locked,
     ) {
         r.kind = Kind::Command;
+        r.link = None;
     }
-    wpf::radio(ui, o, x + 12.0, 200.0, t("Submenu"), sub, false);
+    let sub = r.kind == Kind::Submenu;
+    // v1.6 §2.10: *Sous-menu*, then *Définir…* (« Sélectionner un menu »).
+    if wpf::radio(ui, o, x + 12.0, 200.0, t("Submenu"), sub, !locked) && !sub {
+        r.kind = Kind::Submenu;
+        r.command = 0;
+        r.name = None;
+        e.pick = Some(None);
+    }
+    let define = wpf::button(
+        ui,
+        at(o, [x + 130.0, 196.0, 90.0, 22.0]),
+        t("Define…"),
+        sub && !locked,
+        false,
+    );
+    if define.clicked() {
+        e.pick = Some(r.link.as_ref().map(|l| l.0));
+    }
     if wpf::radio(
         ui,
         o,
@@ -838,11 +1072,12 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit) {
         220.0,
         t("Separator"),
         r.kind == Kind::Separator,
-        !sub,
+        !locked,
     ) {
         r.kind = Kind::Separator;
         r.command = 0;
         r.name = None;
+        r.link = None;
     }
     let cmd = r.kind == Kind::Command;
     let mut based = r.command != 0;
@@ -873,15 +1108,7 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit) {
         wpf::text(ui, o, x + 118.0, 272.0, n, INK);
     }
     let mut over = r.name.is_some();
-    wpf::check(
-        ui,
-        o,
-        x,
-        300.0,
-        t("Item Name:"),
-        &mut over,
-        !sub && r.kind != Kind::Separator,
-    );
+    wpf::check(ui, o, x, 300.0, t("Item Name:"), &mut over, cmd);
     match (over, r.name.is_some()) {
         // M08: a command's default name, `"Copi&er"`.
         (true, false) => {
@@ -905,16 +1132,51 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit) {
     if over {
         r.name = Some(name);
     }
-    let shortcut = def.map(|d| d.1).unwrap_or_default();
-    wpf::text(ui, o, x, 350.0, t("Keyboard Shortcut:"), INK);
-    wpf::text(ui, o, x + 130.0, 350.0, &shortcut, wpf::INK_OFF);
-    wpf::text(ui, o, x, 370.0, t("Action:"), INK);
-    let action = if cmd && r.command == 0 && !sub {
-        DEFAULT_ACTION
-    } else {
-        ""
+    // v1.6 §2.10: *Raccourci clavier* with « Définir un Raccourci ».
+    let mut keys_on = r.shortcut.is_some();
+    wpf::check(ui, o, x, 350.0, t("Keyboard Shortcut:"), &mut keys_on, cmd);
+    if !keys_on {
+        r.shortcut = None;
+    }
+    let ink = if keys_on { INK } else { wpf::INK_OFF };
+    wpf::text(ui, o, x + 140.0, 350.0, &r.keys(), ink);
+    let keys = wpf::button(
+        ui,
+        at(o, [x + 234.0, 346.0, 90.0, 22.0]),
+        t("Define…"),
+        cmd && keys_on,
+        false,
+    );
+    if keys.clicked() || (keys_on && r.shortcut.is_none()) {
+        e.keys = Some(r.shortcut);
+    }
+    // *Action* with « Définir une action de script ».
+    let mut act_on = r.action;
+    wpf::check(ui, o, x, 372.0, t("Action:"), &mut act_on, cmd);
+    if act_on != r.action {
+        r.action = act_on;
+        r.step = None;
+        if act_on {
+            e.step = Some(None);
+        }
+    }
+    let act = wpf::button(
+        ui,
+        at(o, [x + 234.0, 368.0, 90.0, 22.0]),
+        t("Define…"),
+        cmd && r.action,
+        false,
+    );
+    if act.clicked() {
+        e.step = Some(r.step);
+    }
+    let action = match r.step.and_then(crate::workspace::step_label) {
+        Some(n) if r.action => n,
+        _ if cmd && (r.action || r.command == 0) => DEFAULT_ACTION,
+        _ => "",
     };
-    wpf::text(ui, o, x + 18.0, 388.0, action, wpf::INK_OFF);
+    let ink = if r.action { INK } else { wpf::INK_OFF };
+    wpf::text(ui, o, x + 18.0, 390.0, action, ink);
     wpf::text(ui, o, x, 410.0, t("Install when:"), INK);
     wpf::text_box(
         ui,
@@ -923,8 +1185,120 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit) {
         "cm_item_install",
         true,
     );
-    if before != (r.kind, r.command, r.name.clone(), r.install.clone()) {
+    if before != state(r) {
         r.changed = true;
+    }
+}
+
+/// « Définir un Raccourci » (§2.10): the keys are pressed (a letter or a
+/// digit with its modifiers), then OK.
+fn shortcut_dialog(ctx: &egui::Context, e: &mut Edit) {
+    let Some(mut keys) = e.keys else { return };
+    let pressed = ctx.input(|i| {
+        i.events.iter().find_map(|ev| match ev {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                let c = key
+                    .name()
+                    .chars()
+                    .next()
+                    .filter(|_| key.name().len() == 1)?;
+                let mut m = 0;
+                for (on, bit) in [
+                    (modifiers.command, mn::modifier::CTRL),
+                    (modifiers.alt, mn::modifier::ALT),
+                    (modifiers.shift, mn::modifier::SHIFT),
+                ] {
+                    if on {
+                        m |= bit;
+                    }
+                }
+                c.is_ascii_alphanumeric()
+                    .then(|| (c.to_ascii_uppercase() as u8, m))
+            }
+            _ => None,
+        })
+    });
+    if pressed.is_some() {
+        keys = pressed;
+    }
+    let mut ok = None;
+    let shut = wpf::dialog(
+        ctx,
+        "cm_define_shortcut",
+        t("Specify Shortcut"),
+        [320.0, 130.0],
+        |ui| {
+            let o = wpf::origin(ui);
+            wpf::text(ui, o, 12.0, 12.0, t("Press the keys of the shortcut."), INK);
+            let shown = keys
+                .and_then(|(k, m)| mn::shortcut_text(k, m))
+                .unwrap_or_default();
+            wpf::text(ui, o, 12.0, 40.0, &shown, ROW_INK);
+            ok = ok_cancel_enabled(ui, o, 136.0, 90.0, keys.is_some());
+        },
+    );
+    e.keys = Some(keys);
+    match ok.or(shut.then_some(false)) {
+        Some(true) => {
+            e.keys = None;
+            if let Some(r) = e.sel.and_then(|i| e.rows.get_mut(i)) {
+                r.shortcut = keys;
+                r.changed = true;
+            }
+        }
+        Some(false) => e.keys = None,
+        None => {}
+    }
+}
+
+/// « Définir une action de script » (§2.10): the script steps; OK keeps
+/// the action checked (🔸 the step itself is not stored).
+fn action_dialog(ctx: &egui::Context, e: &mut Edit) {
+    let Some(mut pick) = e.step else { return };
+    let mut ok = None;
+    let shut = wpf::dialog(
+        ctx,
+        "cm_define_action",
+        t("Specify Script Step Action"),
+        [360.0, 420.0],
+        |ui| {
+            let o = wpf::origin(ui);
+            wpf::list_box(ui, at(o, [12.0, 12.0, 336.0, 356.0]), rgb(0xB7D9ED));
+            let r = at(o, [14.0, 14.0, 332.0, 352.0]);
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+            egui::ScrollArea::vertical()
+                .id_salt("cm_steps")
+                .auto_shrink(false)
+                .show(&mut child, |ui| {
+                    for id in crate::workspace::palette_steps() {
+                        let Some(name) = crate::workspace::step_label(id) else {
+                            continue;
+                        };
+                        let text = egui::RichText::new(name).color(ROW_INK);
+                        if ui.selectable_label(pick == Some(id), text).clicked() {
+                            pick = Some(id);
+                        }
+                    }
+                });
+            ok = ok_cancel(ui, o, 176.0, 384.0);
+        },
+    );
+    e.step = Some(pick);
+    let row = e.sel.and_then(|i| e.rows.get_mut(i));
+    match (ok.or(shut.then_some(false)), row) {
+        (Some(true), Some(r)) => {
+            r.action = true;
+            r.step = pick;
+            r.changed = true;
+            e.step = None;
+        }
+        (Some(_), _) => e.step = None,
+        (None, _) => {}
     }
 }
 
@@ -998,10 +1372,14 @@ fn specify_dialog(ctx: &egui::Context, e: &mut Edit) {
     }
 }
 
-/// « Sélectionner un menu »: the standard menus as `[Name]`, then the
-/// custom menus (§2.1); OK appends the one picked to the set.
-fn pick_menu_dialog(ctx: &egui::Context, names: &[(u32, String)], s: &mut SetEdit) {
-    let Some(mut pick) = s.pick else { return };
+/// « Sélectionner un menu » (§2.9): one row per menu, « <name> <title> »;
+/// returns the menu chosen on OK.
+fn pick_menu_dialog(
+    ctx: &egui::Context,
+    rows: &[(u32, String)],
+    state: &mut Option<Option<u32>>,
+) -> Option<u32> {
+    let mut pick = (*state)?;
     let mut ok = None;
     let shut = wpf::dialog(
         ctx,
@@ -1017,7 +1395,7 @@ fn pick_menu_dialog(ctx: &egui::Context, names: &[(u32, String)], s: &mut SetEdi
                 .id_salt("cm_pick_menu")
                 .auto_shrink(false)
                 .show(&mut child, |ui| {
-                    for (id, name) in names {
+                    for (id, name) in rows {
                         let text = egui::RichText::new(name).color(ROW_INK);
                         if ui.selectable_label(pick == Some(*id), text).clicked() {
                             pick = Some(*id);
@@ -1027,17 +1405,17 @@ fn pick_menu_dialog(ctx: &egui::Context, names: &[(u32, String)], s: &mut SetEdi
             ok = ok_cancel_enabled(ui, o, 136.0, 364.0, pick.is_some());
         },
     );
-    s.pick = Some(pick);
+    *state = Some(pick);
     match ok.or(shut.then_some(false)) {
         Some(true) => {
-            s.pick = None;
-            if let Some(id) = pick {
-                s.menus.push(id);
-                s.sel = Some(s.menus.len() - 1);
-            }
+            *state = None;
+            pick
         }
-        Some(false) => s.pick = None,
-        None => {}
+        Some(false) => {
+            *state = None;
+            None
+        }
+        None => None,
     }
 }
 
@@ -1079,6 +1457,9 @@ enum Click {
     Edit,
     /// *Menus par défaut du fichier* changed to this set.
     Default(u32),
+    /// §2.9 *Dupliquer* / *Supprimer* on this set.
+    Duplicate(u32),
+    Delete(u32),
 }
 
 /// The two tabs, *Menus par défaut du fichier* and OK.
@@ -1091,8 +1472,7 @@ fn main_page(ui: &mut egui::Ui, dlg: &mut Dialog) -> Option<Click> {
         dlg.tab = i;
     }
     let mut click = if dlg.tab == 0 {
-        sets_tab(ui, o, dlg);
-        None
+        sets_tab(ui, o, dlg)
     } else {
         list(ui, o, dlg)
     };
@@ -1122,21 +1502,40 @@ fn main_page(ui: &mut egui::Ui, dlg: &mut Dialog) -> Option<Click> {
     {
         click = Some(Click::Default(set));
     }
+    // §2.9: greyed in every state tried (🔸 what it does).
+    wpf::button(
+        ui,
+        at(o, [462.0, 332.0, 90.0, 22.0]),
+        t("Update"),
+        false,
+        false,
+    );
     if wpf::button(ui, at(o, [462.0, 368.0, 90.0, 22.0]), "OK", true, true).clicked() {
         click = Some(Click::Ok);
     }
     click
 }
 
-/// The *Jeux de menus personnalisés* tab (§2.1).
-fn sets_tab(ui: &mut egui::Ui, o: egui::Pos2, dlg: &mut Dialog) {
-    wpf::text(ui, o, 20.0, 40.0, t("View by: creation order"), INK);
-    wpf::list_box(ui, at(o, [20.0, 60.0, 520.0, 220.0]), rgb(0xB7D9ED));
-    for (x, title) in [(24.0, t("Menu Set Name")), (220.0, t("Menus/Comments"))] {
-        wpf::text(ui, o, x, 64.0, title, INK);
+/// The *Jeux de menus personnalisés* tab (§2.1, §2.9).
+fn sets_tab(ui: &mut egui::Ui, o: egui::Pos2, dlg: &mut Dialog) -> Option<Click> {
+    wpf::para(
+        ui,
+        at(o, [20.0, 38.0, 520.0, 30.0]),
+        t(
+            "Menu sets are collections of custom menus. A custom menu set can be used in place of FileMaker's standard menu set in your database solution.",
+        ),
+    );
+    let count = format!("{} {}", dlg.sets.len(), t("item(s)"));
+    wpf::text(ui, o, 20.0, 74.0, &count, INK);
+    wpf::text(ui, o, 330.0, 74.0, t("View by: creation order"), INK);
+    wpf::list_box(ui, at(o, [20.0, 92.0, 520.0, 188.0]), rgb(0xB7D9ED));
+    wpf::text(ui, o, 24.0, 96.0, t("Menu Set Name"), INK);
+    let head = t("Menus/Comments (Click to toggle)");
+    if wpf::cell(ui, at(o, [220.0, 96.0, 310.0, 15.0]), 310.0, head, INK).clicked() {
+        dlg.comments ^= true;
     }
     for (i, (id, name, comment)) in dlg.sets.iter().enumerate() {
-        let y = 84.0 + 20.0 * i as f32;
+        let y = 116.0 + 20.0 * i as f32;
         if y > 260.0 {
             break;
         }
@@ -1144,6 +1543,7 @@ fn sets_tab(ui: &mut egui::Ui, o: egui::Pos2, dlg: &mut Dialog) {
         if dlg.set_selected == Some(*id) {
             fill_selected(ui, rr);
         }
+        let second = dlg.set_column(*id, comment);
         let hits = [
             wpf::row(ui, rr, ("set", id)),
             wpf::cell(
@@ -1157,7 +1557,7 @@ fn sets_tab(ui: &mut egui::Ui, o: egui::Pos2, dlg: &mut Dialog) {
                 ui,
                 at(o, [220.0, y + 2.0, 310.0, 15.0]),
                 310.0,
-                comment,
+                &second,
                 ROW_INK,
             ),
         ];
@@ -1178,7 +1578,10 @@ fn sets_tab(ui: &mut egui::Ui, o: egui::Pos2, dlg: &mut Dialog) {
             pick: None,
         });
     }
-    let custom = dlg.set_selected.filter(|&s| s > mn::STANDARD_SET);
+    // Greyed until a custom set is selected (🔸 with the standard set).
+    let custom = dlg
+        .set_selected
+        .filter(|&s| s > mn::STANDARD_SET && dlg.sets.iter().any(|x| x.0 == s));
     if b(118.0, t("Edit…"), custom.is_some()).clicked()
         && let Some(id) = custom
         && let Some(d) = dlg.doc_set(id)
@@ -1186,9 +1589,15 @@ fn sets_tab(ui: &mut egui::Ui, o: egui::Pos2, dlg: &mut Dialog) {
         dlg.error = None;
         dlg.set_edit = Some(d);
     }
-    // No rule in SCH-08 for what these write.
-    b(216.0, t("Duplicate"), false);
-    b(314.0, t("Delete"), false);
+    let dup = b(216.0, t("Duplicate"), custom.is_some()).clicked();
+    let del = b(314.0, t("Delete"), custom.is_some()).clicked();
+    let click = match custom? {
+        id if dup => Click::Duplicate(id),
+        id if del => Click::Delete(id),
+        _ => return None,
+    };
+    dlg.error = None;
+    Some(click)
 }
 
 impl Dialog {
@@ -1263,7 +1672,7 @@ mod tests {
 
     use super::*;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     fn dlg(h: &Harness<'_, App>) -> Dialog {
         h.ctx.data(|m| m.get_temp::<Dialog>(dialog_id())).unwrap()
@@ -1475,5 +1884,147 @@ mod tests {
         h.run_steps(2);
         let s = dlg(&h).set_edit.expect("the set editor");
         assert_eq!((s.id, s.menus), (Some(2), vec![25, 3]));
+    }
+
+    /// SCH-08 v1.6 §2.9 (CM20–CM22) through the dialog: the second column
+    /// lists `[Fenêtre]`, its header switches to `k1`; *Dupliquer* adds
+    /// `S1 Copie` (« 3 élément(s) »); deleting the file's default set puts
+    /// it back to the standard set at once; *Mettre à jour* greyed.
+    #[test]
+    fn sets_tab_v16() {
+        let mut h = opened();
+        let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+        h.state_mut()
+            .write_file(|b| mn::create_menu_set(b, "S1", "k1", &[3], who, st).map(|_| ()))
+            .unwrap();
+        let mut d = dlg(&h);
+        h.state().read_custom_menus(&mut d);
+        d.tab = 0;
+        d.set_selected = Some(2);
+        put(&mut h, d);
+        assert_eq!(dlg(&h).set_column(2, "k1"), "[Fenêtre]", "CM20");
+        assert_eq!(dlg(&h).set_column(1, ""), "", "the standard set");
+        h.get_by_label(t("Menus/Comments (Click to toggle)"))
+            .click();
+        h.run_steps(2);
+        assert_eq!(dlg(&h).set_column(2, "k1"), "k1", "CM20 toggled");
+        assert!(
+            h.get_by_label(t("Update")).accesskit_node().is_disabled(),
+            "CM24"
+        );
+        h.get_by_label(t("Duplicate")).click();
+        h.run_steps(2);
+        let d = dlg(&h);
+        assert_eq!(d.error, None);
+        assert_eq!(
+            (d.sets.len(), d.sets[2].1.as_str(), d.set_selected),
+            (3, "S1 Copie", Some(3)),
+            "CM21"
+        );
+        h.get_by_label(&format!("3 {}", t("item(s)")));
+        // CM22: the copy is the file default; deleted at once.
+        h.state_mut()
+            .write_file(|b| mn::write_default_set(b, 3, Default::default()))
+            .unwrap();
+        assert_eq!(h.state().engine.as_ref().unwrap().default_menu_set, 3);
+        h.get_by_label(t("Delete")).click();
+        h.run_steps(2);
+        let d = dlg(&h);
+        assert_eq!((d.sets.len(), d.set_selected), (2, None));
+        let bytes = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        assert_eq!(mn::read_default_set(&bytes).unwrap(), 1, "CM22 0101");
+        assert_eq!(h.state().engine.as_ref().unwrap().default_menu_set, 1);
+    }
+
+    /// SCH-08 v1.6 §2.10 (CM25, CM26) through the menu editor: the menu's
+    /// *Installer si* `7 > 3`, and items with a shortcut (« Définir un
+    /// Raccourci »), an action (« Définir une action de script »), a
+    /// sub-menu (« Sélectionner un menu »).
+    #[test]
+    fn item_settings_v16() {
+        let mut h = opened();
+        // A second empty menu would be « Sans titre » again (refused): the
+        // first is renamed `MS`.
+        assert_eq!(h.state_mut().create_custom_menu(None), Ok(25));
+        let mut ms = h.state().begin_edit(25).unwrap();
+        ms.name = "MS".into();
+        h.state_mut().apply_menu_edit(&ms).unwrap();
+        assert_eq!(h.state_mut().create_custom_menu(None), Ok(26));
+        let mut d = dlg(&h);
+        h.state().read_custom_menus(&mut d);
+        d.edit = h.state().begin_edit(26);
+        let e = d.edit.as_mut().unwrap();
+        e.install = "7 > 3".into();
+        put(&mut h, d);
+        for _ in 0..3 {
+            click_last(&mut h, t("Create"));
+        }
+        // Item 1: the shortcut box opens « Définir un Raccourci »; the keys
+        // pressed are taken.
+        let mut d = dlg(&h);
+        d.edit.as_mut().unwrap().sel = Some(0);
+        put(&mut h, d);
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, t("Keyboard Shortcut:"))
+            .click();
+        h.run_steps(2);
+        assert_eq!(dlg(&h).edit.unwrap().keys, Some(None));
+        assert!(capturing(&h.ctx));
+        h.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::K,
+        );
+        h.run_steps(2);
+        assert_eq!(dlg(&h).edit.unwrap().keys, Some(Some((0x4B, 5))));
+        click_last(&mut h, "OK");
+        assert_eq!(dlg(&h).edit.unwrap().labels()[0], "<inconnu>    Ctrl+Maj+K");
+        // Item 2: an action.
+        let mut d = dlg(&h);
+        d.edit.as_mut().unwrap().sel = Some(1);
+        put(&mut h, d);
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, t("Action:"))
+            .click();
+        h.run_steps(2);
+        assert_eq!(dlg(&h).edit.unwrap().step, Some(None));
+        click_last(&mut h, "OK");
+        assert!(dlg(&h).edit.unwrap().rows[1].action);
+        // Item 3: a sub-menu showing menu 25.
+        let mut d = dlg(&h);
+        d.edit.as_mut().unwrap().sel = Some(2);
+        put(&mut h, d);
+        h.get_by_label(t("Submenu")).click();
+        h.run_steps(2);
+        let mut d = dlg(&h);
+        assert_eq!(d.edit.as_ref().unwrap().pick, Some(None));
+        assert!(!d.pick_rows(Some(26)).iter().any(|r| r.0 == 26));
+        assert_eq!(d.pick_rows(None)[0].1, "[Format] Format");
+        d.edit.as_mut().unwrap().pick = Some(Some(25));
+        put(&mut h, d);
+        click_last(&mut h, "OK");
+        assert_eq!(
+            dlg(&h).edit.unwrap().labels()[2],
+            format!("Sans titre {}", t("(Submenu)"))
+        );
+        click_last(&mut h, "OK");
+        assert!(dlg(&h).edit.is_none(), "{:?}", dlg(&h).error);
+        let bytes = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        let m = mn::read_menus(&bytes).unwrap().remove(&26).unwrap();
+        assert!(m.install.is_some(), "CM25 41/05/1A/25");
+        let got: Vec<(u8, u8, u8, u8, u8, u8)> = m
+            .items
+            .iter()
+            .map(|i| {
+                let x = i.bytes;
+                (x[0], x[3], x[9], x[11], x[15], x[25])
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (0, 0x42, 0x4B, 5, 0, 0),
+                (0, 0x48, 0, 0, 4, 0),
+                (0x40, 0x40, 0, 0, 0, 0x19)
+            ],
+            "CM26"
+        );
     }
 }

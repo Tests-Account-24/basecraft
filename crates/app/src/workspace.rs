@@ -90,6 +90,11 @@ const CATEGORIES: &[(&str, &[u16])] = &[
     ),
 ];
 
+/// The palette's steps, category by category.
+pub(crate) fn palette_steps() -> impl Iterator<Item = u16> {
+    CATEGORIES.iter().flat_map(|(_, ids)| ids.iter().copied())
+}
+
 /// A new script « Nouveau script » (« Nouveau script 2 »… when the name
 /// is taken) holding `steps`.
 pub(crate) fn fresh_script(scripts: &[Script], id: u32, steps: Vec<Step>) -> Script {

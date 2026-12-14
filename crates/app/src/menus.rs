@@ -40,6 +40,9 @@ pub struct State {
     pub(crate) selection: Option<egui::text::CCursorRange>,
     /// APP-11 §2.2: View › Formatting Bar shown.
     pub(crate) formatting_bar: bool,
+    /// SCH-08 v1.6 §2.10: the overriding shortcuts (key, modifiers) of
+    /// the custom bar last built, with their commands.
+    custom_keys: Vec<(u8, u8, Act)>,
 }
 
 impl State {
@@ -113,6 +116,8 @@ enum Act {
     CustomFunctions,
     /// SCH-08: *Gérer les menus personnalisés*.
     CustomMenus,
+    /// SCH-08 v1.6 §2.11: *Outils › Menus personnalisés › <set>*.
+    InstallMenuSet(u32),
     DataSources,
     Print,
     PrintSetup,
@@ -312,6 +317,17 @@ enum Act {
     FormattingBar,
 }
 
+/// A menu's title in the bar: the app's own for the standard menus it
+/// has (§2.2: a standard menu shows under its own title), else `title`.
+fn menu_label(id: u32, title: String) -> String {
+    match id {
+        1 => l("Format", "Format"),
+        2 => l("Scripts", "Scripts"),
+        3 => l("Fenêtre", "Window"),
+        _ => title,
+    }
+}
+
 /// `fr` in French, `en` in English.
 fn l(fr: &str, en: &str) -> String {
     if i18n::french() { fr } else { en }.to_string()
@@ -478,6 +494,7 @@ impl App {
 
     /// The menu bar of the current mode (APP-01 §2.1).
     pub(crate) fn menu_bar_model(&mut self, ctx: &egui::Context) -> Vec<Menu> {
+        self.menu_state.custom_keys.clear();
         if let Some(bar) = self.custom_bar(ctx) {
             return bar;
         }
@@ -517,25 +534,14 @@ impl App {
     /// wins (v1.4 §2.7); a layout on set 0 uses the file's default set
     /// (v1.1 §2.4).
     fn custom_bar(&mut self, ctx: &egui::Context) -> Option<Vec<Menu>> {
-        use fmstore::menus::{FIRST_MENU, STANDARD_SET, layout_set, menu_bar, opt};
+        use fmstore::menus::{STANDARD_SET, menu_bar, opt};
         let bit = match self.mode() {
             Mode::Browse => opt::BROWSE,
             Mode::Find => opt::FIND,
             Mode::Preview => opt::PREVIEW,
             _ => return None,
         };
-        let installed = self.engine.as_ref().and_then(|e| e.installed_menu_set);
-        let set = match installed {
-            Some(s) => s,
-            None => {
-                let set = self.doc.as_ref()?.layouts.get(self.layout)?.menu_set;
-                let default = self
-                    .engine
-                    .as_ref()
-                    .map_or(STANDARD_SET, |e| e.default_menu_set);
-                layout_set(u32::try_from(set).ok()?, default)
-            }
-        };
+        let set = self.menu_set_now();
         if set <= STANDARD_SET {
             return None;
         }
@@ -560,19 +566,97 @@ impl App {
                     // A standard menu shows under its own title (§2.2).
                     let (label, items) = match b.id {
                         0 => (l("Outils", "Tools"), self.tools_menu()),
-                        1 => (l("Format", "Format"), self.format_menu(ctx)),
-                        2 => (l("Scripts", "Scripts"), self.scripts_menu()),
-                        3 => (l("Fenêtre", "Window"), self.window_menu(ctx)),
-                        4..FIRST_MENU => (b.title, Vec::new()),
-                        _ => {
-                            let items = b.items.iter().map(|x| self.custom_item(ctx, x));
-                            (b.title, items.collect())
-                        }
+                        id => (menu_label(id, b.title), self.menu_nodes(ctx, id, &b.items)),
                     };
                     Menu { label, items }
                 })
                 .collect(),
         )
+    }
+
+    /// The set the window shows now: the one chosen (Install Menu Set,
+    /// *Outils › Menus personnalisés*), else the layout's, set 0 being the
+    /// file's default (v1.1 §2.4); the standard set without a file.
+    pub(crate) fn menu_set_now(&self) -> u32 {
+        use fmstore::menus::{STANDARD_SET, layout_set};
+        if let Some(s) = self.engine.as_ref().and_then(|e| e.installed_menu_set) {
+            return s;
+        }
+        let Some(set) = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.layouts.get(self.layout))
+            .and_then(|l| u32::try_from(l.menu_set).ok())
+        else {
+            return STANDARD_SET;
+        };
+        let default = self
+            .engine
+            .as_ref()
+            .map_or(STANDARD_SET, |e| e.default_menu_set);
+        layout_set(set, default)
+    }
+
+    /// The file's custom sets (id, name), as the engine read them.
+    fn menu_sets(&self) -> Vec<(u32, String)> {
+        self.engine.as_ref().map_or(Vec::new(), |e| {
+            e.menu_sets.iter().map(|(k, v)| (*k, v.clone())).collect()
+        })
+    }
+
+    /// The items of menu `id`: a standard menu is the app's own menu of
+    /// that title when it has one (Format, Scripts, Fenêtre), else empty;
+    /// a custom one its `items`.
+    fn menu_nodes(
+        &mut self,
+        ctx: &egui::Context,
+        id: u32,
+        items: &[fmstore::menus::BarItem],
+    ) -> Vec<Node> {
+        match id {
+            1 => self.format_menu(ctx),
+            2 => self.scripts_menu(),
+            3 => self.window_menu(ctx),
+            4..fmstore::menus::FIRST_MENU => Vec::new(),
+            _ => items.iter().map(|x| self.custom_item(ctx, x)).collect(),
+        }
+    }
+
+    /// SCH-08 v1.6 §2.10: a key of the custom bar's overriding shortcuts
+    /// runs its item (before the window's own keys); `true` when one did.
+    pub(crate) fn custom_menu_keys(&mut self, ctx: &egui::Context) -> bool {
+        use egui::Modifiers as M;
+        use fmstore::menus::modifier;
+        for (k, m, act) in self.menu_state.custom_keys.clone() {
+            let Some(key) = egui::Key::from_name(&char::from(k).to_string()) else {
+                continue;
+            };
+            let mut mods = M::NONE;
+            for (bit, x) in [
+                (modifier::CTRL, M::COMMAND),
+                (modifier::ALT, M::ALT),
+                (modifier::SHIFT, M::SHIFT),
+            ] {
+                if m & bit != 0 {
+                    mods |= x;
+                }
+            }
+            // These modifiers exactly: Ctrl+K is not Ctrl+Maj+K.
+            let same = |e: &egui::Event| {
+                matches!(e, egui::Event::Key { key: k, pressed: true, modifiers: x, .. }
+                    if *k == key && x.command == mods.command && x.alt == mods.alt
+                        && x.shift == mods.shift)
+            };
+            let hit = ctx.input_mut(|i| {
+                let at = i.events.iter().position(same);
+                at.map(|p| i.events.remove(p)).is_some()
+            });
+            if hit {
+                self.run_menu(ctx, act);
+                return true;
+            }
+        }
+        false
     }
 
     /// One item of a custom menu: the app's command of its shortcut (the
@@ -581,6 +665,14 @@ impl App {
     fn custom_item(&mut self, ctx: &egui::Context, x: &fmstore::menus::BarItem) -> Node {
         if x.separator {
             return Sep;
+        }
+        // SCH-08 v1.6 §2.10: a sub-menu item shows its menu.
+        if x.link != 0 {
+            return Node::Sub {
+                label: menu_label(x.link, x.name.clone()),
+                on: true,
+                items: self.menu_nodes(ctx, x.link, &x.items),
+            };
         }
         if x.submenu {
             let (fr, en) = match x.name.as_str() {
@@ -604,34 +696,45 @@ impl App {
         }
         // SCH-08 v1.5 §2.8: by the item's command id; by its shortcut or
         // standard name (its place in the copied menu) for other ids.
-        let act = command_act(x.command).unwrap_or(match (x.shortcut, x.name.as_str()) {
-            (Some("Ctrl+Z"), _) => Act::Undo,
-            (Some("Ctrl+Y"), _) => Act::Redo,
-            (Some("Ctrl+X"), _) => Act::Cut,
-            (Some("Ctrl+C"), _) => Act::Copy,
-            (Some("Ctrl+V"), _) => Act::Paste,
-            (Some("Ctrl+A"), _) => Act::SelectAll,
-            (Some("Ctrl+Q"), _) => Act::Exit,
-            (Some("Ctrl+B"), _) => Act::Mode(Mode::Browse),
-            (Some("Ctrl+F"), _) => Act::Mode(Mode::Find),
-            (Some("Ctrl+L"), _) => Act::Mode(Mode::Layout),
-            (Some("Ctrl+U"), _) => Act::Mode(Mode::Preview),
-            (Some("Ctrl+Alt+S"), _) => Act::Toolbar,
-            (Some("F3"), _) => Act::Zoom(Some(true)),
-            (Some("Maj+F3"), _) => Act::Zoom(Some(false)),
-            (_, "Effacer") => Act::Clear,
-            (_, "Exporter le contenu de la rubrique…") => Act::ExportField,
-            (_, "Réglages…") => Act::Preferences,
-            (_, "Afficher sous forme de formulaire") => Act::SetView(View::Form),
-            (_, "Afficher sous forme de liste") => Act::SetView(View::List),
-            (_, "Afficher sous forme de tableau") => Act::SetView(View::Table),
-            (_, "Taille réelle") => Act::Zoom(None),
-            _ => Act::None,
-        });
+        // v1.6 §2.10: an overridden action runs its step (🔸 not stored:
+        // nothing runs).
+        let act = if x.action {
+            Act::None
+        } else {
+            command_act(x.command).unwrap_or(match (x.shortcut, x.name.as_str()) {
+                (Some("Ctrl+Z"), _) => Act::Undo,
+                (Some("Ctrl+Y"), _) => Act::Redo,
+                (Some("Ctrl+X"), _) => Act::Cut,
+                (Some("Ctrl+C"), _) => Act::Copy,
+                (Some("Ctrl+V"), _) => Act::Paste,
+                (Some("Ctrl+A"), _) => Act::SelectAll,
+                (Some("Ctrl+Q"), _) => Act::Exit,
+                (Some("Ctrl+B"), _) => Act::Mode(Mode::Browse),
+                (Some("Ctrl+F"), _) => Act::Mode(Mode::Find),
+                (Some("Ctrl+L"), _) => Act::Mode(Mode::Layout),
+                (Some("Ctrl+U"), _) => Act::Mode(Mode::Preview),
+                (Some("Ctrl+Alt+S"), _) => Act::Toolbar,
+                (Some("F3"), _) => Act::Zoom(Some(true)),
+                (Some("Maj+F3"), _) => Act::Zoom(Some(false)),
+                (_, "Effacer") => Act::Clear,
+                (_, "Exporter le contenu de la rubrique…") => Act::ExportField,
+                (_, "Réglages…") => Act::Preferences,
+                (_, "Afficher sous forme de formulaire") => Act::SetView(View::Form),
+                (_, "Afficher sous forme de liste") => Act::SetView(View::List),
+                (_, "Afficher sous forme de tableau") => Act::SetView(View::Table),
+                (_, "Taille réelle") => Act::Zoom(None),
+                _ => Act::None,
+            })
+        };
+        if let Some((k, m)) = x.keys {
+            self.menu_state.custom_keys.push((k, m, act.clone()));
+        }
         // The app writes Shift as « Shift », FileMaker French as « Maj ».
         let keys = x
-            .shortcut
-            .unwrap_or("")
+            .keys
+            .and_then(|(k, m)| fmstore::menus::shortcut_text(k, m))
+            .or(x.shortcut.map(String::from))
+            .unwrap_or_default()
             .replace("Maj+", "Shift+")
             .replace("Suppr", "Del");
         item(x.name.clone(), &keys, true, act)
@@ -2513,18 +2616,30 @@ impl App {
             sub(
                 "Menus personnalisés",
                 "Custom Menus",
-                vec![
-                    // The only menu set: already chosen.
+                // SCH-08 v1.6 §2.11: the sets, a check on the current one;
+                // choosing one changes this window's bar, nothing is saved.
+                std::iter::once(checked(
+                    it(
+                        "[Menus standard]",
+                        "[Standard Menus]",
+                        "",
+                        self.mode() != Mode::Layout,
+                        Act::InstallMenuSet(fmstore::menus::STANDARD_SET),
+                    ),
+                    !self.menu_sets().iter().any(|s| s.0 == self.menu_set_now()),
+                ))
+                .chain(self.menu_sets().into_iter().map(|(id, name)| {
                     checked(
-                        it(
-                            "[Menus standard]",
-                            "[Standard Menus]",
+                        item(
+                            name,
                             "",
                             self.mode() != Mode::Layout,
-                            Act::None,
+                            Act::InstallMenuSet(id),
                         ),
-                        true,
-                    ),
+                        id == self.menu_set_now(),
+                    )
+                }))
+                .chain([
                     Sep,
                     it(
                         "Gérer les menus personnalisés…",
@@ -2533,7 +2648,8 @@ impl App {
                         full,
                         Act::CustomMenus,
                     ),
-                ],
+                ])
+                .collect(),
             ),
             Sep,
             it(
@@ -2818,6 +2934,11 @@ impl App {
             Act::ValueLists => self.open_value_lists(ctx),
             Act::CustomFunctions => self.open_custom_functions(ctx),
             Act::CustomMenus => self.open_custom_menus(ctx),
+            Act::InstallMenuSet(set) => {
+                if let Some(e) = self.engine.as_mut() {
+                    e.installed_menu_set = Some(set);
+                }
+            }
             Act::DataSources => self.open_data_sources(ctx),
             Act::Print => self.steps_ui.print_dialog = Some(Default::default()),
             Act::PrintSetup => self.open_page_setup(),
@@ -4033,6 +4154,130 @@ mod tests {
             fmstore::menus::read_default_set(&b).unwrap(),
             1,
             "M12 read back"
+        );
+    }
+
+    /// SCH-08 v1.6 §2.10 / §2.11 (CM25–CM27) through BaseCraft: *Outils ›
+    /// Menus personnalisés* lists the sets; choosing `SB` changes the bar
+    /// at once, nothing is written, a reopened file has its default
+    /// (standard) bar. In the set's menu: an item with its own shortcut
+    /// (Ctrl+Maj+K, run by the key), a sub-menu item showing its menu, an
+    /// item with an action (does nothing, 🔸); a menu whose *Installer si*
+    /// is false is not shown.
+    #[test]
+    fn custom_menus_v16_run_time() {
+        use fmstore::menus::{self as mn, NewItem, NewMenu, OPTIONS_OBSERVED, cmd};
+        let shop = crate::ui_tests::shop_app();
+        let mut b = shop.doc.as_ref().unwrap().file.bytes().to_vec();
+        let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+        let new = |name| NewMenu {
+            name,
+            comment: "",
+            title: None,
+            options: OPTIONS_OBSERVED,
+        };
+        let ms = mn::create_menu(&mut b, &new("MS"), who, st).unwrap();
+        let mm = mn::create_menu(&mut b, &new("MM"), who, st).unwrap();
+        let hidden = mn::create_menu(&mut b, &new("MH"), who, st).unwrap();
+        let list = NewItem::Command {
+            command: cmd::VIEW_LIST,
+            name: None,
+        };
+        mn::add_menu_item(&mut b, ms, &list, None, who, st).unwrap();
+        mn::add_menu_item(&mut b, mm, &list, None, who, st).unwrap();
+        mn::set_item_overrides(&mut b, mm, 0, Some((0x4B, 5)), false, who, st).unwrap();
+        mn::add_menu_item(&mut b, mm, &NewItem::Submenu(ms), None, who, st).unwrap();
+        mn::add_menu_item(&mut b, mm, &list, None, who, st).unwrap();
+        mn::set_item_overrides(&mut b, mm, 2, None, true, who, st).unwrap();
+        let zero = fmstore::containers::text_constant("0").unwrap();
+        let zero = fmstore::scripts::Calc {
+            source: zero.clone(),
+            exec: zero,
+        };
+        mn::set_menu_install(&mut b, hidden, Some(&zero), who, st).unwrap();
+        let sb = mn::create_menu_set(&mut b, "SB", "", &[mm, hidden, 1], who, st).unwrap();
+        let saved = b.clone();
+        let mut app = App::default();
+        app.open("Shop".into(), b);
+        let ctx = egui::Context::default();
+        let tools = |app: &mut App| -> Vec<(String, bool)> {
+            let nodes = app.tools_menu();
+            let Some(Node::Sub { items, .. }) = nodes.into_iter().find(
+                |n| matches!(n, Node::Sub { label, .. } if *label == l("Menus personnalisés", "Custom Menus")),
+            ) else {
+                panic!("no Custom Menus")
+            };
+            items
+                .into_iter()
+                .filter_map(|n| match n {
+                    Node::Item(i) => Some((i.label, i.checked)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let listed = tools(&mut app);
+        assert_eq!(
+            listed[..2],
+            [
+                (l("[Menus standard]", "[Standard Menus]"), true),
+                ("SB".to_string(), false)
+            ],
+            "§2.11 the sets, a check on the current one"
+        );
+        app.run_menu(&ctx, Act::InstallMenuSet(sb));
+        let bar = app.menu_bar_model(&ctx);
+        let labels: Vec<&str> = bar.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["MM", "Format", &l("Outils", "Tools")],
+            "CM27 (MH's Installer si is 0)"
+        );
+        assert!(tools(&mut app)[1].1, "SB checked");
+        let items: Vec<String> = bar[0]
+            .items
+            .iter()
+            .map(|n| match n {
+                Node::Item(i) => format!("{} {}", i.label, i.keys),
+                Node::Sub { label, items, .. } => format!("{label} > {}", items.len()),
+                _ => "-".into(),
+            })
+            .collect();
+        assert_eq!(
+            items[..3],
+            [
+                format!("{} Ctrl+Shift+K", "Afficher sous forme de liste"),
+                "MS > 1".to_string(),
+                "Afficher sous forme de liste ".to_string(),
+            ]
+        );
+        // The action item does nothing; the shortcut runs its command.
+        assert!(matches!(&bar[0].items[2], Node::Item(i) if matches!(i.act, Act::None)));
+        assert_ne!(app.view, View::List);
+        ctx.begin_pass(egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::K,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            }],
+            ..Default::default()
+        });
+        assert!(app.custom_menu_keys(&ctx), "Ctrl+Maj+K");
+        ctx.end_pass().textures_delta.clear();
+        assert_eq!(app.view, View::List);
+        // Nothing written; reopened, the file default (standard) bar.
+        assert_eq!(app.doc.as_ref().unwrap().file.bytes(), &saved[..]);
+        let mut again = App::default();
+        again.open("Shop".into(), saved);
+        assert!(
+            again.menu_bar_model(&ctx).len() > 3,
+            "standard after reopening"
+        );
+        app.run_menu(&ctx, Act::InstallMenuSet(mn::STANDARD_SET));
+        assert!(
+            app.menu_bar_model(&ctx).len() > 3,
+            "back to the standard set"
         );
     }
 }
