@@ -97,6 +97,12 @@ pub fn t(key: &'static str) -> &'static str {
         "Second field's table list" => "liste Table de la deuxième rubrique",
         "Related table list" => "liste Table liée",
         "Re-sort values based on:" => "Trier de nouveau les valeurs en fonction de :",
+        // APP-06 v1.1 §2.4.
+        "Add FileMaker Data Source…" => "Ajouter source de données FileMaker…",
+        "Open File" => "Ouvrir fichier",
+        "Other File" => "Autre fichier",
+        "List:" => "Liste :",
+        "file:" => "fichier :",
         _ => key,
     }
 }
@@ -247,12 +253,50 @@ struct Dialog {
     active_to: u32,
     /// The file's FileMaker data sources (SCH-05): (id, name).
     sources: Vec<(u32, String)>,
+    /// APP-06 v1.1 §2.4: sources made by « Ajouter source de données
+    /// FileMaker… », written on OK: (id in the dialog, name, path line,
+    /// the file chosen).
+    new_sources: Vec<(u32, String, String, std::path::PathBuf)>,
+    /// The lists of each source's file, read once: (id, name).
+    lists_of: std::collections::BTreeMap<u32, Vec<(u32, String)>>,
+    /// The current file's folder.
+    dir: Option<std::path::PathBuf>,
     error: Option<String>,
 }
 
 impl Dialog {
     fn changed(&self) -> bool {
-        !self.deleted.is_empty() || self.rows.iter().any(|r| r.changed)
+        !self.deleted.is_empty()
+            || !self.new_sources.is_empty()
+            || self.rows.iter().any(|r| r.changed)
+    }
+
+    /// APP-06 v1.1 §2.4: a data source for the file at `path`, named after
+    /// it (`W10.fmp12` → `W10`), path `file:W10` in the current file's
+    /// folder; an absolute `filewin:` path elsewhere (🔸 not in the spec).
+    /// A source of that name already there is used instead. Its id.
+    fn source_for(&mut self, path: &std::path::Path) -> u32 {
+        let name = path
+            .file_stem()
+            .map_or(String::new(), |n| n.to_string_lossy().into_owned());
+        if let Some(s) = self
+            .sources
+            .iter()
+            .find(|s| s.1.eq_ignore_ascii_case(&name))
+        {
+            return s.0;
+        }
+        let line = if path.parent() == self.dir.as_deref() {
+            format!("file:{name}")
+        } else {
+            let full = path.to_string_lossy().replace('\\', "/");
+            format!("filewin:/{}", full.trim_start_matches('/'))
+        };
+        let id = NEW_SOURCE - self.new_sources.len() as u32;
+        self.new_sources
+            .push((id, name.clone(), line, path.to_path_buf()));
+        self.sources.push((id, name));
+        id
     }
 
     /// Row indexes in the *Afficher par* order.
@@ -265,6 +309,44 @@ impl Dialog {
         }
         v
     }
+}
+
+/// The file popup's « Ajouter source de données FileMaker… ».
+const ADD_FILEMAKER: u32 = u32::MAX;
+/// The ids of sources added in the dialog, downwards from here.
+const NEW_SOURCE: u32 = u32::MAX - 1;
+
+/// « Ouvrir fichier » on `dir` for a FileMaker file; `None` on Cancel. The
+/// tests answer with [`OPEN_FILE`] instead of the OS dialog.
+fn open_file(dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    {
+        let _ = dir;
+        OPEN_FILE.with(|p| p.borrow_mut().take())
+    }
+    #[cfg(all(not(test), not(target_arch = "wasm32")))]
+    {
+        let mut d = rfd::FileDialog::new()
+            .set_title(t("Open File"))
+            .add_filter("FileMaker", &["fmp12"]);
+        if let Some(dir) = dir {
+            d = d.set_directory(dir);
+        }
+        d.pick_file()
+    }
+    // ponytail: the browser build has no synchronous file dialog.
+    #[cfg(all(not(test), target_arch = "wasm32"))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The tests' answer to the next « Ouvrir fichier » (`None`: Cancel).
+    pub(crate) static OPEN_FILE: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 pub(crate) fn dialog_id() -> egui::Id {
@@ -355,6 +437,11 @@ impl App {
             rows,
             active_to,
             sources,
+            dir: d
+                .path
+                .as_deref()
+                .and_then(std::path::Path::parent)
+                .map(Into::into),
             ..Default::default()
         };
         ctx.data_mut(|m| m.insert_temp(dialog_id(), dlg));
@@ -432,18 +519,29 @@ impl App {
                             ui.painter().rect_filled(r, 0.0, chrome::rgb(0xCCE8FF));
                         }
                         let row = &dlg.rows[i];
-                        // ponytail: a list of another file shows its data
-                        // source's name, and no values (its file is not read).
                         let source = match row.source {
                             Source::Field { .. } => t("Field"),
-                            Source::External { source, .. } => dlg
-                                .sources
-                                .iter()
-                                .find(|s| s.0 == source)
-                                .map_or(t("<unknown>"), |s| s.1.as_str()),
+                            Source::External { .. } => t("Other File"),
                             _ => t("Custom Values"),
                         };
-                        let values = values_text(db, &row.source);
+                        // APP-06 v1.1 §2.4: `Liste : “vl”, fichier : “W10”`.
+                        let values = match row.source {
+                            Source::External { source, list } => {
+                                let name = |v: Option<&Vec<(u32, String)>>, id| {
+                                    v.and_then(|v| v.iter().find(|x| x.0 == id))
+                                        .map_or(t("<unknown>"), |x| x.1.as_str())
+                                        .to_string()
+                                };
+                                format!(
+                                    "{} “{}”, {} “{}”",
+                                    t("List:"),
+                                    name(dlg.lists_of.get(&source), list),
+                                    t("file:"),
+                                    name(Some(&dlg.sources), source)
+                                )
+                            }
+                            _ => values_text(db, &row.source),
+                        };
                         let mut hits = vec![wpf::row(ui, r, i)];
                         wpf::handle(ui, at(o, [17.0, 131.0, 16.0, 16.0]), INK);
                         hits.push(wpf::text(ui, o, 35.0, 131.0, &row.name, ROW_INK));
@@ -526,17 +624,38 @@ impl App {
                     close = Some(false);
                 }
             }
-            // The other file's lists, read once per data source chosen.
-            if let Some(e) = dlg.edit.as_mut()
-                && let Some((src, _)) = e.other.filter(|o| o.0 != 0)
-                && e.other_lists.as_ref().is_none_or(|(s, _)| *s != src)
-            {
+            // The other files' lists, read once per data source: the
+            // one being chosen, those of the rows.
+            let wanted: Vec<u32> = dlg
+                .rows
+                .iter()
+                .filter_map(|r| match r.source {
+                    Source::External { source, .. } => Some(source),
+                    _ => None,
+                })
+                .chain(dlg.edit.as_ref().and_then(|e| e.other).map(|o| o.0))
+                .filter(|s| *s != 0 && !dlg.lists_of.contains_key(s))
+                .collect();
+            for src in wanted {
                 let dir = d.path.as_deref().and_then(std::path::Path::parent);
-                let lists = crate::sources_ui::source_file(d.file.bytes(), dir, src)
+                let file = match dlg.new_sources.iter().find(|n| n.0 == src) {
+                    Some(n) => std::fs::read(&n.3)
+                        .ok()
+                        .and_then(|b| fmp12::File::from_bytes(b).ok()),
+                    None => crate::sources_ui::source_file(d.file.bytes(), dir, src),
+                };
+                let lists = file
                     .and_then(|f| fmp12::valuelists::value_lists(&f).ok())
                     .unwrap_or_default();
                 let lists = lists.into_iter().map(|l| (l.id, l.name)).collect();
-                e.other_lists = Some((src, lists));
+                dlg.lists_of.insert(src, lists);
+            }
+            if let Some(e) = dlg.edit.as_mut()
+                && let Some((src, _)) = e.other.filter(|o| o.0 != 0)
+                && e.other_lists.as_ref().is_none_or(|(s, _)| *s != src)
+                && let Some(l) = dlg.lists_of.get(&src)
+            {
+                e.other_lists = Some((src, l.clone()));
             }
             if dlg.edit.is_some() {
                 editor(ui.ctx(), db, &mut dlg);
@@ -587,17 +706,29 @@ impl App {
     /// Writes the dialog's changes in one schema edit: deletions, changes,
     /// then new lists; nothing is written when one fails.
     fn apply_value_lists(&mut self, dlg: &Dialog) -> Result<(), String> {
+        if self.doc.is_none() || !dlg.changed() {
+            return Ok(());
+        }
+        // APP-06 v1.1 §2.4: the sources added in the dialog first, in
+        // catalog `20`; their lists then point at their ids.
+        let mut ids = std::collections::BTreeMap::new();
+        for (tmp, name, line, _) in &dlg.new_sources {
+            ids.insert(*tmp, self.add_data_source(name, line)?);
+        }
         let Some(d) = self.doc.as_mut() else {
             return Ok(());
         };
-        if !dlg.changed() {
-            return Ok(());
-        }
         let mut ed = fmp12::schema_edit::Editor::open(&d.file).map_err(|e| e.to_string())?;
         for id in &dlg.deleted {
             ed.delete_value_list(*id).map_err(|e| e.to_string())?;
         }
         for r in dlg.rows.iter().filter(|r| r.changed) {
+            let mut r = r.clone();
+            if let Source::External { source, .. } = &mut r.source
+                && let Some(id) = ids.get(source)
+            {
+                *source = *id;
+            }
             match r.id {
                 Some(id) => ed.set_value_list(id, &r.name, &r.source),
                 None => ed.add_value_list(&r.name, &r.source).map(|_| ()),
@@ -618,8 +749,10 @@ fn editor(ctx: &egui::Context, db: &engine::Database, dlg: &mut Dialog) {
     let active_to = dlg.active_to;
     let rows = dlg.rows.clone();
     let sources = dlg.sources.clone();
+    let dir = dlg.dir.clone();
     let Some(e) = dlg.edit.as_mut() else { return };
     let mut close = None;
+    let mut add = false;
     // VIS-14: a 463 × 349 px client area.
     let title = t("Edit Value List");
     let shut = wpf::dialog(ctx, "edit_value_list", title, [463.0, 349.0], |ui| {
@@ -677,16 +810,19 @@ fn editor(ctx: &egui::Context, db: &engine::Database, dlg: &mut Dialog) {
                 .find(|x| x.0 == id)
                 .map_or(unknown.to_string(), |x| x.1.clone())
         };
-        let items: Vec<_> = sources
+        let mut items: Vec<_> = sources
             .iter()
             .map(|(id, n)| (*id, n.as_str(), *id == src))
             .collect();
+        // APP-06 v1.1 §2.4 (V10): the add item; ODBC and *Gérer les
+        // sources de données…* are left out (what they open is not given).
+        items.push((ADD_FILEMAKER, t("Add FileMaker Data Source…"), false));
         let r = at(o, [218.0, 135.0, 224.0, 21.0]);
         let shown = named(&sources, src);
-        if let Some(p) = wpf::combo_look(ui, r, "vl_file", &shown, on, &items, true)
-            && p != src
-        {
-            e.other = Some((p, 0));
+        match wpf::combo_look(ui, r, "vl_file", &shown, on, &items, true) {
+            Some(ADD_FILEMAKER) => add = true,
+            Some(p) if p != src => e.other = Some((p, 0)),
+            _ => {}
         }
         let lists = e
             .other_lists
@@ -757,6 +893,15 @@ fn editor(ctx: &egui::Context, db: &engine::Database, dlg: &mut Dialog) {
     if e.choosing.is_some() {
         fields_dialog(ctx, db, e, active_to);
     }
+    // V11–V12: « Ouvrir fichier »; the file chosen is the source at once,
+    // its list `<inconnu>`.
+    if add && let Some(path) = open_file(dir.as_deref()) {
+        let id = dlg.source_for(&path);
+        if let Some(e) = dlg.edit.as_mut() {
+            e.other = Some((id, 0));
+        }
+    }
+    let Some(e) = dlg.edit.as_mut() else { return };
     if let Some(msg) = e.alert {
         egui::Modal::new(dialog_id().with("alert")).show(ctx, |ui| {
             ui.set_max_width(420.0);
@@ -1417,6 +1562,108 @@ mod tests {
         );
         // The source is in use: Supprimer is refused.
         assert!(h.state_mut().delete_data_source(src).is_err());
+        i18n::set_french(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// APP-06 v1.1 §2.4, V10–V13: « Ajouter source de données
+    /// FileMaker… » opens « Ouvrir fichier »; `W10.fmp12` makes the source
+    /// `W10` (`file:W10`) at once, its list `<inconnu>` and OK greyed; the
+    /// list `vl` chosen, the row reads `ve | Autre fichier | Liste : “vl”,
+    /// fichier : “W10”`; OK writes the source in catalog `20`.
+    #[test]
+    fn app06_add_filemaker_source() {
+        let dir = std::env::temp_dir().join(format!("basecraft_app06s_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let w10 = fmp12::File::from_bytes(fmp12::schema_edit::new_file("W10").unwrap()).unwrap();
+        let mut ed = fmp12::schema_edit::Editor::open(&w10).unwrap();
+        ed.add_value_list("vl", &Source::Custom("b\rc\ra".into()))
+            .unwrap();
+        std::fs::write(dir.join("W10.fmp12"), ed.finish().unwrap()).unwrap();
+        let main = dir.join("W9.fmp12");
+        let before = fmp12::schema_edit::new_file("W9").unwrap();
+        std::fs::write(&main, &before).unwrap();
+        let mut app = App::default();
+        app.load_path(&main);
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        crate::prefs::get();
+        i18n::set_french(Some(true));
+        let ctx = h.ctx.clone();
+        h.state_mut().open_value_lists(&ctx);
+        h.run_steps(2);
+        click(&mut h, "Créer...");
+        with_edit(&mut h, |e| e.name = "ve".into());
+        click(&mut h, "Utiliser la liste d'un autre fichier :");
+        // V10–V11: the file popup's add item; « Ouvrir fichier » answered.
+        let combos = |h: &Harness<'_, App>| -> Vec<String> {
+            h.get_all_by_role(egui::accesskit::Role::ComboBox)
+                .filter_map(|n| n.accesskit_node().value().map(|v| v.to_string()))
+                .collect()
+        };
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|n| n.accesskit_node().value().as_deref() == Some("<inconnu>"))
+            .unwrap()
+            .click();
+        h.run_steps(3);
+        OPEN_FILE.with(|p| *p.borrow_mut() = Some(dir.join("W10.fmp12")));
+        click(&mut h, "Ajouter source de données FileMaker…");
+        // V12: the popup shows `W10`, the list `<inconnu>`, OK greyed.
+        let dlg = dialog(&h).unwrap();
+        let (src, list) = dlg.edit.as_ref().unwrap().other.unwrap();
+        assert_eq!(list, 0);
+        assert_eq!(dlg.new_sources.len(), 1);
+        assert_eq!(
+            (dlg.new_sources[0].1.as_str(), dlg.new_sources[0].2.as_str()),
+            ("W10", "file:W10")
+        );
+        let shown = combos(&h);
+        assert!(shown.contains(&"W10".to_string()), "{shown:?}");
+        assert!(shown.contains(&"<inconnu>".to_string()), "{shown:?}");
+        assert!(
+            h.get_all_by_label("OK")
+                .last()
+                .unwrap()
+                .accesskit_node()
+                .is_disabled()
+        );
+        // V13: `vl` chosen (the other file's lists, by name), OK, OK.
+        let lists = dlg.lists_of.get(&src).unwrap();
+        assert_eq!(
+            lists.iter().map(|l| l.1.as_str()).collect::<Vec<_>>(),
+            ["vl"]
+        );
+        let vl = lists[0].0;
+        with_edit(&mut h, |e| e.other = Some((src, vl)));
+        assert!(
+            !h.get_all_by_label("OK")
+                .last()
+                .unwrap()
+                .accesskit_node()
+                .is_disabled()
+        );
+        click(&mut h, "OK");
+        h.get_by_label("Autre fichier");
+        h.get_by_label("Liste : “vl”, fichier : “W10”");
+        h.get_all_by_label("OK").last().unwrap().click();
+        h.run_steps(3);
+        assert!(dialog(&h).is_none());
+        let d = h.state().doc.as_ref().unwrap();
+        let sources = fmstore::occurrences::read_sources(d.file.bytes()).unwrap();
+        let s = sources.values().find(|s| s.name == "W10").unwrap();
+        let paths: Vec<String> = s.paths.iter().map(|p| p.display()).collect();
+        assert_eq!(paths, ["file:W10"]);
+        let v = d.db.value_lists.iter().find(|v| v.name == "ve").unwrap();
+        assert_eq!(
+            v.source,
+            Source::External {
+                source: s.id,
+                list: vl
+            }
+        );
+        let ev = |s: &str| d.db.eval_source(s, d.db.tables[0].id, 0, None).to_text();
+        assert_eq!(ev("ValueListItems ( \"\" ; \"ve\" )"), "b\rc\ra");
         i18n::set_french(None);
         let _ = std::fs::remove_dir_all(&dir);
     }
