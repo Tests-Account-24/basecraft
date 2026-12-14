@@ -45,3 +45,25 @@ fn layout_calculations_see_the_front_window() {
     let c = h.db.eval_source("Get ( ActiveFieldContents )", T, 0, Some(r));
     assert_eq!(c.to_text(), "Ann");
 }
+
+/// CAL-32 §2.2 (G13): WindowUUID is 32 upper-case hexadecimal digits, the
+/// same on each call for a window, another for another window; the
+/// desktop size is the screen's; AllowFormattingBarState is 1.
+#[test]
+fn window_uuid_desktop_and_formatting_bar() {
+    let mut h = TestHost::new(PEOPLE);
+    h.win.host.screen = Some((1800.0, 1130.0));
+    let get = |h: &mut TestHost, f: &str| {
+        let c = super::steps::calc(h, &format!("Get ( {f} )"));
+        Engine::new(Vec::new()).evaluate(h, &c).unwrap().to_text()
+    };
+    let u = get(&mut h, "WindowUUID");
+    assert_eq!(u.len(), 32);
+    assert!(u.chars().all(|c| c.is_ascii_digit() || ('A'..='F').contains(&c)));
+    assert_eq!(get(&mut h, "WindowUUID"), u);
+    h.win.id = 1;
+    assert_ne!(get(&mut h, "WindowUUID"), u);
+    assert_eq!(get(&mut h, "WindowDesktopWidth"), "1800");
+    assert_eq!(get(&mut h, "WindowDesktopHeight"), "1130");
+    assert_eq!(get(&mut h, "AllowFormattingBarState"), "1");
+}
