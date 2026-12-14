@@ -84,7 +84,7 @@ Bugs the journey found, fixed with it:
 | Text, lines, rectangles, rounded rectangles, ovals | 🟡 | tool palette; Insert › Graphic Object; Inspector › Appearance › Corner radius | Insert › Graphic Object › Rectangle / Rounded Rectangle / Oval make the shape at once (LAY-14); corner radius per corner, drawn in every mode; no rounded rectangle tool in the palette; Insert › Picture… takes PNG, JPEG and GIF, embedded only |
 | Portals | ✅ | Portal tool › Portal Setup; Format › Portal Setup… | |
 | Tab controls | ✅ | Tab control tool › Tab Control Setup | |
-| Slide controls, popovers, button bars | ✅ | their tools and setup dialogs | Popover Button Setup, Show Popover and Button Bar Setup are greyed in the Format menu |
+| Slide controls, popovers, button bars | ✅ | their tools and setup dialogs; Format › Popover Button Setup and Button Bar Setup open their Inspector settings | Show Popover is greyed in the Format menu (no spec) |
 | Buttons that perform a script with a parameter | ✅ | Button tool › Button Setup › Perform Script › Specify Script | |
 | Web viewers, charts | ✅ | their tools and setup dialogs | |
 | Field control styles (pop-up, drop-down, checkboxes, radio buttons, calendar) | ✅ | Insert › Field/Control › …; Inspector › Data › Control style | |
@@ -143,7 +143,7 @@ Bugs the journey found, fixed with it:
 | Debugger and Data Viewer | ✅ | Tools › Script Debugger / Data Viewer | |
 | Script steps | 🟡 | Script Workspace palette | 134 full + 28 partial of 222 steps; 60 return FileMaker's own desktop error (AI, server, plug-ins, iOS, and the Open Manage … steps whose dialogs BaseCraft now has) — see COVERAGE.md |
 | Close the Script Workspace with unsaved changes | ✅ | its window's close box | asks Save / Don't Save / Cancel (🔸 wording); a saved script is at once in Specify Script |
-| Custom menus | 🟡 | File › Manage › Custom Menus…; Layout Setup › Menu Set | custom menus can be created and edited (name, title, modes), and a file's menu sets show in Browse / Find / Preview; no Custom Menu Sets tab, no item editor, no Install If |
+| Custom menus | 🟡 | File › Manage › Custom Menus…; Layout Setup › Menu Set | custom menus can be created and edited (name, title, modes, items: command, separator, name, Install If), menu sets created and edited on the Custom Menu Sets tab, the file's default set chosen, and a file's menu sets show in Browse / Find / Preview | no Duplicate / Delete of a set, no menu-level Install If, no sub-menu items, item shortcut and action not editable |
 
 ### Output
 
@@ -177,6 +177,6 @@ Bugs the journey found, fixed with it:
 5. ~~Merge Field…, Insert › Picture… and Insert › Field/Control greyed in Layout mode~~:
    done, with Format › Set Script Triggers….
 6. **Partial Manage dialogs**: External Data Sources (add only), Containers (no Transfer
-   Data), Custom Menus (no menu sets tab, no item editor); Manage Themes done (LAY-04 v1.3).
+   Data), Custom Menus (no set Duplicate / Delete, no menu-level Install If); Manage Themes done (LAY-04 v1.3).
 
 The full ranked list is [GAPS.md](GAPS.md).
