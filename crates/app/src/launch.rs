@@ -296,6 +296,31 @@ pub fn template_file(k: usize) -> Result<(String, Vec<u8>), String> {
     Ok((name.to_string(), bytes))
 }
 
+/// « Enregistrer sous » for a new file named `name` (`FileMaker
+/// (*.fmp12)`, APP-14 §2.1); `None` on Cancel. The tests answer with
+/// [`SAVE_AS`] instead of the OS dialog.
+#[cfg(not(target_arch = "wasm32"))]
+fn save_as(name: &str) -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    {
+        let _ = name;
+        SAVE_AS.with(|p| p.borrow_mut().take())
+    }
+    #[cfg(not(test))]
+    rfd::FileDialog::new()
+        .set_title(t("Save As"))
+        .add_filter("FileMaker", &["fmp12"])
+        .set_file_name(name)
+        .save_file()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The tests' answer to the next « Enregistrer sous » (`None`: Cancel).
+    pub(crate) static SAVE_AS: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Create › Blank's file: one table named `table` (APP-14 §2.2: the
 /// file's name) with FileMaker's default fields (primary key, creation and
 /// modification stamps) and its layout.
@@ -362,12 +387,7 @@ impl App {
     pub fn new_blank(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(p) = rfd::FileDialog::new()
-                .set_title(t("Save As"))
-                .add_filter("FileMaker", &["fmp12"])
-                .set_file_name(format!("{}.fmp12", t("Untitled")))
-                .save_file()
-            else {
+            let Some(p) = save_as(&format!("{}.fmp12", t("Untitled"))) else {
                 return;
             };
             self.launch.open = false;

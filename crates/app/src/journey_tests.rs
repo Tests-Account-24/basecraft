@@ -322,6 +322,12 @@ fn from_scratch_user_journey() {
         j.h.query_all_by_label("Create")
             .find(|n| n.rect().left() > 400.0)
             .map(|n| n.rect().center());
+    // APP-14: « Enregistrer sous » first (answered here), the file
+    // written at once, Manage Database open on it.
+    let dir = std::env::temp_dir().join(format!("bc_journey_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Journey.fmp12");
+    crate::launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(path.clone()));
     if let Some(at) = create {
         press(&mut j.h, at);
         j.run(4);
@@ -330,11 +336,12 @@ fn from_scratch_user_journey() {
         j.app().doc.is_some(),
         "step 1: Launch Center › Create › Blank made no file"
     );
-    // FileMaker asks for the file's name here; BaseCraft names it at the
-    // first Save (OS dialog).
-    if j.app().doc.as_ref().unwrap().name != "Untitled" {
-        j.missing("1", "unexpected name for the blank file");
+    if j.app().doc.as_ref().unwrap().name != "Journey" || !path.exists() {
+        j.missing("1", "the blank file is not named and written at creation");
     }
+    // Its Manage Database, closed: step 2 opens it from the menu.
+    j.h.state_mut().manage_db = None;
+    j.run(2);
 
     // ---- 2. File › Manage › Database… -------------------------------------
     assert!(
@@ -1073,6 +1080,7 @@ fn from_scratch_user_journey() {
         j.missing("10", "reopening the saved file from Recent");
     }
     let _ = std::fs::remove_file(&out);
+    let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
         j.gaps.is_empty(),
