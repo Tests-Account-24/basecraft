@@ -425,16 +425,74 @@ impl Look {
         f: impl Fn(&str) -> String,
     ) -> Rect {
         let text = o.text.as_deref().unwrap_or("");
-        let runs = o.char_runs();
-        let aligns = o.paragraph_aligns();
+        let runs = (o.char_runs(), o.paragraph_aligns());
         let wrap = o.wraps() == Some(true);
+        self.paint_runs_in(painter, (r, clip), text, (&runs.0, &runs.1), wrap, f)
+    }
+
+    /// APP-11: a styled field value drawn with its runs (only the
+    /// attributes its masks set; [`fmp12::layouts::value_char_runs`]).
+    pub fn paint_value(&self, painter: &egui::Painter, r: Rect, s: &engine::Styled) {
+        let runs = fmp12::layouts::value_char_runs(s);
+        let aligns = fmp12::layouts::value_paragraph_aligns(s);
+        self.paint_runs_in(
+            painter,
+            (r, r),
+            &s.text,
+            (&runs, &aligns),
+            false,
+            str::to_string,
+        );
+    }
+
+    /// APP-11: the field editor's layouter for a styled value: its runs
+    /// fitted to the text being typed, with no case change (the cursor
+    /// counts the characters typed).
+    pub fn value_layouter(
+        &self,
+        st: engine::Styled,
+    ) -> impl FnMut(&egui::Ui, &dyn egui::TextBuffer, f32) -> std::sync::Arc<egui::Galley> + '_
+    {
+        let h = [egui::Align::Min, egui::Align::Center, egui::Align::Max][self.align as usize];
+        move |ui, buf, _| {
+            let text = buf.as_str();
+            let st = st.fit(text).unwrap_or_else(|| engine::Styled::plain(text));
+            let runs: Vec<(usize, CharStyle)> = fmp12::layouts::value_char_runs(&st)
+                .into_iter()
+                .map(|(p, mut c)| {
+                    c.face = c.face.map(|f| f & !fmp12::layouts::face::UPPERCASE);
+                    (p, c)
+                })
+                .collect();
+            let pieces: Vec<(String, CharStyle)> = fmp12::layouts::styled_pieces(text, &runs)
+                .into_iter()
+                .map(|(p, c)| (p.to_string(), c))
+                .collect();
+            let (mut job, _) = self.styled_job(&pieces);
+            job.halign = h;
+            job.keep_trailing_whitespace = true;
+            ui.fonts_mut(|f| f.layout_job(job))
+        }
+    }
+
+    /// [`Self::paint_styled_in`] for `text` with character runs and
+    /// paragraph alignments (a text object's or a field value's).
+    fn paint_runs_in(
+        &self,
+        painter: &egui::Painter,
+        (r, clip): (Rect, Rect),
+        text: &str,
+        (runs, aligns): (&[(usize, CharStyle)], &[u8]),
+        wrap: bool,
+        f: impl Fn(&str) -> String,
+    ) -> Rect {
         if runs.is_empty() && aligns.iter().all(|a| *a == 0) {
             return self.paint_text_in(painter, r, clip, &f(text), wrap);
         }
         let c = self.content_rect(r);
         // Paragraphs of (text, style) pieces.
         let mut paras: Vec<Vec<(String, CharStyle)>> = vec![Vec::new()];
-        for (piece, style) in fmp12::layouts::styled_pieces(text, &runs) {
+        for (piece, style) in fmp12::layouts::styled_pieces(text, runs) {
             for (i, line) in f(piece).split(['\r', '\n']).enumerate() {
                 if i > 0 {
                     paras.push(Vec::new());

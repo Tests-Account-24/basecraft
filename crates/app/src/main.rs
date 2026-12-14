@@ -68,6 +68,7 @@ mod security_ui;
 mod sources_ui;
 mod spelling_ui;
 mod svg;
+mod textstyle;
 mod toolbar;
 #[cfg(test)]
 mod trigger_tests;
@@ -3960,6 +3961,8 @@ fn draw_field(
             let mut edit_before = None;
             let mut start = None;
             let info = menus::context::field_info(&doc.db, t, field);
+            // APP-11: the value's style runs, drawn, and kept while typing.
+            let styled = doc.db.styled_rep(t, rec, field, rep);
             if let Some(s) = doc
                 .db
                 .tables
@@ -4098,7 +4101,12 @@ fn draw_field(
                             Some((shown, color)) => {
                                 let mut l2 = lk.clone();
                                 l2.color = color.unwrap_or(lk.color);
-                                text(painter, shown, &l2);
+                                // APP-11 §2.4: a styled number or date shows
+                                // formatted, in the style of its first run.
+                                match styled.as_ref().filter(|_| color.is_none()) {
+                                    Some(st) => l2.paint_value(painter, r, &st.whole(shown)),
+                                    None => text(painter, shown, &l2),
+                                }
                                 let click = ui.interact(
                                     inner,
                                     edit_id.with("formatted"),
@@ -4115,8 +4123,18 @@ fn draw_field(
                                 let concealed = controls::concealed(o);
                                 if !focused {
                                     let bullets = "\u{2022}".repeat(s.chars().count());
-                                    text(painter, if concealed { &bullets } else { s }, lk);
+                                    match styled.as_ref().filter(|st| !concealed && st.text == *s) {
+                                        Some(st) => lk.paint_value(painter, r, st),
+                                        None => {
+                                            text(painter, if concealed { &bullets } else { s }, lk)
+                                        }
+                                    }
                                 }
+                                // APP-11: while typing, the runs as they are.
+                                let mut runs_lay = styled
+                                    .clone()
+                                    .filter(|_| !concealed)
+                                    .map(|st| lk.value_layouter(st));
                                 let at = display::edit_rect(o, lk, r, s);
                                 // LOC-03: questionable words underlined while typing.
                                 let h = [egui::Align::Min, egui::Align::Center, egui::Align::Max];
@@ -4149,6 +4167,8 @@ fn draw_field(
                                     .lock_focus(o.field_flags & ff::FO_NEXT_TAB == 0);
                                 if !focused {
                                     ed = ed.text_color(Color32::TRANSPARENT);
+                                } else if let Some(lay) = runs_lay.as_mut() {
+                                    ed = ed.layouter(lay);
                                 } else if !concealed
                                     && spelling_ui::underline_on()
                                     && o.field_flags & ff::FO_NO_SPELL == 0
@@ -4252,6 +4272,8 @@ fn draw_field(
                                     find: None,
                                 },
                             );
+                            // APP-11: the field's own style, the runs' context.
+                            textstyle::remember(ui.ctx(), edit_id, lk);
                         }
                         // egui can report the loss twice: the field is left once.
                         let leaving = r
@@ -4321,6 +4343,11 @@ fn draw_field(
             }
             if changed {
                 *dirty = true;
+                // APP-11: the runs follow the text typed.
+                if let Some(tb) = doc.db.tables.iter_mut().find(|x| x.id == t) {
+                    let st = tb.styled(rec, key);
+                    tb.set_styled(rec, key, st);
+                }
                 // A global's value is the table's: the record is neither
                 // opened nor stamped (REC-02 §2.2).
                 if doc.db.table(t).is_some_and(|x| x.is_global(key)) {
@@ -5022,6 +5049,21 @@ impl App {
                     self.layout_bar(ui);
                 }
             });
+        }
+        // APP-11 §2.2: View › Formatting Bar, under the layout bar.
+        if self.doc.is_some()
+            && !card
+            && self.mode() == Mode::Browse
+            && self.menu_state.formatting_bar
+        {
+            egui::Panel::top("format_bar")
+                .frame(
+                    egui::Frame::NONE
+                        .fill(chrome::rgb(0xE6E6E6))
+                        .inner_margin(2.0),
+                )
+                .exact_size(26.0)
+                .show(ui, |ui| self.formatting_bar(ui));
         }
         if let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_ref()) {
             // View › Inspectors › Inspector.

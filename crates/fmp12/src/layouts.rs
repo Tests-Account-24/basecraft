@@ -849,6 +849,48 @@ pub fn char_runs(b: &[u8]) -> Vec<(usize, CharStyle)> {
         .collect()
 }
 
+/// APP-11 §2.3: the character runs of a styled field value, for drawing:
+/// only the attributes whose mask bit is set (§4). Its face bytes, read
+/// big-endian, are [`face`]'s bits (bold `0100`, strike-through `0001`);
+/// the font number as in [`char_runs`] (+ 128).
+pub fn value_char_runs(s: &fmstore::styled::Styled) -> Vec<(usize, CharStyle)> {
+    use fmstore::styled::{FACES, mask};
+    let faces = FACES.iter().fold(0, |m, (b, _)| m | b);
+    s.chars
+        .iter()
+        .map(|(start, c)| {
+            let style = CharStyle {
+                font: c.has(mask::FONT).then(|| u32::from(c.font()) + 128),
+                size: c.has(mask::SIZE).then(|| c.size()),
+                face: (c.mask() & faces != 0).then(|| c.faces()),
+                color: c.has(mask::COLOR).then(|| c.rgba()),
+            };
+            (*start as usize, style)
+        })
+        .collect()
+}
+
+/// APP-11 §2.3: the alignment of each paragraph of a styled field value
+/// (0 = the field's own), as [`paragraph_aligns`] gives it.
+pub fn value_paragraph_aligns(s: &fmstore::styled::Styled) -> Vec<u8> {
+    use fmstore::styled::para;
+    let runs: Vec<(usize, u8)> = s
+        .paras
+        .iter()
+        .map(|(p, st)| {
+            (
+                *p as usize,
+                if st.mask() & para::ALIGN != 0 {
+                    st.align()
+                } else {
+                    0
+                },
+            )
+        })
+        .collect();
+    paragraph_aligns(&s.text, &runs)
+}
+
 /// Paragraph runs (`.[1].[255]` key 2): 36-byte styles, mask 0x80 = the
 /// alignment (u16 at 28: 1 left, 2 centre, 3 right, 4 full) is set.
 /// Returns (start, alignment), 0 for the object's own.

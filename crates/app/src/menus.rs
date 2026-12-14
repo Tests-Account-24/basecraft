@@ -38,6 +38,16 @@ pub struct State {
     edit: Option<(toolbar::Focus, Act, bool)>,
     /// Its selection when the menu opened (leaving the field clears it).
     pub(crate) selection: Option<egui::text::CCursorRange>,
+    /// APP-11 §2.2: View › Formatting Bar shown.
+    pub(crate) formatting_bar: bool,
+}
+
+impl State {
+    /// Field `f` gets the keyboard back next frame, with
+    /// [`Self::selection`] (after a Format command).
+    pub(crate) fn refocus(&mut self, f: toolbar::Focus) {
+        self.edit = Some((f, Act::None, false));
+    }
 }
 
 /// One menu of the bar.
@@ -261,6 +271,10 @@ enum Act {
     SpellLearn(String),
     /// APP-10: Specify Field for the field object selected.
     SpecifyField,
+    /// APP-11: a Format command on the field entered.
+    Fmt(crate::textstyle::Fmt),
+    /// APP-11 §2.2: View › Formatting Bar.
+    FormattingBar,
 }
 
 /// `fr` in French, `en` in English.
@@ -364,7 +378,25 @@ fn draw_in(
     gap: &mut bool,
     any: &mut bool,
 ) {
-    for n in nodes {
+    // APP-11: Format › Text Color's swatches (items without a label) as
+    // a grid of colours, before the rest.
+    let swatch = |n: &Node| match n {
+        Node::Item(i) if i.label.is_empty() => match &i.act {
+            Act::Fmt(crate::textstyle::Fmt::Color(c)) => Some((*c, i.on)),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some((_, on)) = nodes.iter().find_map(swatch) {
+        ui.add_enabled_ui(on, |ui| {
+            if let Some(c) = crate::textstyle::swatches(ui) {
+                *act = Some(Act::Fmt(crate::textstyle::Fmt::Color(c)));
+                ui.close();
+            }
+        });
+        *any = true;
+    }
+    for n in nodes.iter().filter(|n| swatch(n).is_none()) {
         match n {
             Sep => *gap = *any,
             Node::Dyn(v) => draw_in(ui, v, act, gap, any),
@@ -420,7 +452,7 @@ impl App {
             menu("Edition", "Edit", self.edit_menu(ctx)),
             menu("Affichage", "View", self.view_menu()),
             menu("Insertion", "Insert", self.insert_menu(ctx)),
-            menu("Format", "Format", self.format_menu()),
+            menu("Format", "Format", self.format_menu(ctx)),
         ];
         match mode {
             Mode::Layout => {
@@ -493,7 +525,7 @@ impl App {
                     // A standard menu shows under its own title (§2.2).
                     let (label, items) = match b.id {
                         0 => (l("Outils", "Tools"), self.tools_menu()),
-                        1 => (l("Format", "Format"), self.format_menu()),
+                        1 => (l("Format", "Format"), self.format_menu(ctx)),
                         2 => (l("Scripts", "Scripts"), self.scripts_menu()),
                         3 => (l("Fenêtre", "Window"), self.window_menu(ctx)),
                         4..FIRST_MENU => (b.title, Vec::new()),
@@ -1074,7 +1106,18 @@ impl App {
                 true,
                 Act::Customize,
             ),
-            grey("Barre de texte", "Formatting Bar", ""),
+            // APP-11 §2.2: Browse mode only (BaseCraft has no bar in
+            // Layout mode).
+            checked(
+                it(
+                    "Barre de texte",
+                    "Formatting Bar",
+                    "",
+                    self.mode() == Mode::Browse,
+                    Act::FormattingBar,
+                ),
+                self.menu_state.formatting_bar && self.mode() == Mode::Browse,
+            ),
         ];
         let zoom = self.win.zoom;
         let zoom = [
@@ -1356,45 +1399,146 @@ impl App {
         ]
     }
 
-    fn format_menu(&self) -> Vec<Node> {
-        let (size, style) = (size_items(), style_items());
-        // APP-01 v1.2: FileMaker's Font submenu comes first (BaseCraft has
-        // no text formatting from the menus, so none); Alignment follows
-        // Style, greyed as with no field entered.
-        let align = |fr: &str, en: &str, k: &str| grey(fr, en, k);
+    fn format_menu(&self, ctx: &egui::Context) -> Vec<Node> {
+        use crate::textstyle::{ALIGNS, Fmt, SIZES, SWATCHES};
+        use fmstore::styled::{align, mask};
+        // APP-11 §2.1: the text commands act on the field entered in
+        // Browse mode, greyed otherwise; the style there is checked.
+        let field = self.format_field();
+        let cur = field.and_then(|f| self.current_style(ctx, f));
+        let on = cur.is_some();
+        let cmd = |fr: &str, en: &str, k: &str, c: bool, f: Fmt| {
+            checked(it(fr, en, k, on, Act::Fmt(f)), c)
+        };
+        let is = |p: &dyn Fn(&crate::textstyle::Current) -> bool| cur.as_ref().is_some_and(p);
+        // Police: the current font, checked, then the fonts.
+        let mut fonts = Vec::new();
+        if let (Some(f), Some(c)) = (field, &cur) {
+            fonts.push(checked(item(c.family.clone(), "", on, Act::None), true));
+            fonts.push(Sep);
+            for name in self.font_families(ctx, f) {
+                let pick = Act::Fmt(Fmt::Font(name.clone()));
+                fonts.push(item(name, "", on, pick));
+            }
+        }
+        let mut size: Vec<Node> = SIZES
+            .iter()
+            .map(|s| {
+                let c = is(&|c| c.size == *s);
+                checked(item(s.to_string(), "", on, Act::Fmt(Fmt::Size(*s))), c)
+            })
+            .collect();
+        size.extend([
+            Sep,
+            cmd(
+                "Agrandir la taille",
+                "Increase Size",
+                "Ctrl+Shift+.",
+                false,
+                Fmt::Grow(true),
+            ),
+            cmd(
+                "Réduire la taille",
+                "Decrease Size",
+                "Ctrl+Shift+,",
+                false,
+                Fmt::Grow(false),
+            ),
+            Sep,
+            grey("Autre…", "Other…", ""),
+        ]);
+        // The size at the insertion point, as an extra checked line.
+        if let Some(c) = &cur {
+            size.push(checked(
+                item(format!("{} pt", c.size), "", on, Act::None),
+                true,
+            ));
+        }
+        let face =
+            |fr: &str, en: &str, k: &str, m: u16| cmd(fr, en, k, is(&|c| c.has(m)), Fmt::Face(m));
+        let style = vec![
+            cmd(
+                "Texte brut",
+                "Plain Text",
+                "Ctrl+Shift+P",
+                is(&|c| c.plain()),
+                Fmt::Plain,
+            ),
+            face("Gras", "Bold", "Ctrl+Shift+B", mask::BOLD),
+            face("Italique", "Italic", "Ctrl+Shift+I", mask::ITALIC),
+            face("Souligné", "Underline", "Ctrl+Shift+U", mask::UNDERLINE),
+            grey("Mots soulignés", "Word Underline", ""),
+            grey("Double souligné", "Double Underline", ""),
+            grey("Condensé", "Condense", ""),
+            grey("Etendu", "Extend", ""),
+            face("Barré", "Strikethrough", "", mask::STRIKE),
+            grey("Petites Majuscules", "Small Caps", ""),
+            Sep,
+            face("Mettre en surbrillance", "Highlight", "", mask::HIGHLIGHT),
+            Sep,
+            face("MAJUSCULES", "UPPERCASE", "", mask::UPPER),
+            grey("minuscules", "lowercase", ""),
+            grey("Nom propre", "Title Case", ""),
+            Sep,
+            face("Exposant", "Superscript", "", mask::SUPER),
+            grey("Indice", "Subscript", ""),
+        ];
+        let mut aligns: Vec<Node> = ALIGNS
+            .iter()
+            .map(|(fr, en, k, a)| {
+                let c = is(&|c| c.align() == *a);
+                // 🔸 APP-11: *Justifié* not observed.
+                match *a {
+                    align::JUSTIFY => checked(grey(fr, en, k), c),
+                    _ => cmd(fr, en, k, c, Fmt::Align(*a)),
+                }
+            })
+            .collect();
+        // Greyed in Browse mode whatever the field (§2.1).
+        aligns.extend([
+            Sep,
+            grey("En haut", "Top", ""),
+            grey("Centré", "Center", ""),
+            grey("En bas", "Bottom", ""),
+        ]);
+        let spacing = vec![
+            cmd(
+                "Simple",
+                "Single",
+                "",
+                is(&|c| c.spacing() == 1.0),
+                Fmt::Spacing(1),
+            ),
+            cmd(
+                "Double",
+                "Double",
+                "",
+                is(&|c| c.spacing() == 2.0),
+                Fmt::Spacing(2),
+            ),
+            Sep,
+            grey("Autre…", "Other…", ""),
+        ];
         let mut v = vec![
+            sub("Police", "Font", vec![Node::Dyn(fonts)]),
             sub("Taille", "Size", size),
             sub("Style", "Style", style),
-            sub(
-                "Alignement",
-                "Alignment",
-                vec![
-                    align("A gauche", "Align Left", "Ctrl+Shift+L"),
-                    align("Centré", "Center", "Ctrl+*"),
-                    align("A droite", "Align Right", "Ctrl+Shift+ù"),
-                    align("Justifié", "Full Justify", "Ctrl+Shift+$"),
-                    Sep,
-                    align("En haut", "Top", ""),
-                    align("Centré", "Center", ""),
-                    align("En bas", "Bottom", ""),
-                ],
-            ),
-            sub(
-                "Interligne",
-                "Line Spacing",
-                vec![
-                    grey("Simple", "Single", ""),
-                    grey("Double", "Double", ""),
-                    Sep,
-                    grey("Autre…", "Other…", ""),
-                ],
-            ),
+            sub("Alignement", "Alignment", aligns),
+            sub("Interligne", "Line Spacing", spacing),
         ];
-        let color = sub(
-            "Couleur de texte",
-            "Text Color",
-            vec![grey("Autre couleur…", "Other Color…", "")],
-        );
+        // The swatches (items without a label, drawn as colours), then
+        // *Autre couleur…*.
+        let mut colors: Vec<Node> = SWATCHES
+            .iter()
+            .map(|c| {
+                checked(
+                    item(String::new(), "", on, Act::Fmt(Fmt::Color(*c))),
+                    is(&|x| x.rgb == *c),
+                )
+            })
+            .collect();
+        colors.push(grey("Autre couleur…", "Other Color…", ""));
+        let color = sub("Couleur de texte", "Text Color", colors);
         let Some(ds) = self.designer.as_ref() else {
             v.push(color);
             return v;
@@ -2542,6 +2686,12 @@ impl App {
             Act::GoLayout(i) => self.go_to_layout(i),
             Act::SetView(v) => self.set_view(v),
             Act::Toolbar => self.win.toolbar = !self.win.toolbar,
+            Act::FormattingBar => self.menu_state.formatting_bar ^= true,
+            Act::Fmt(f) => {
+                if let Some(field) = self.format_field() {
+                    self.format_text(ctx, field, &f);
+                }
+            }
             Act::Customize => self.bar.customize = true,
             Act::Zoom(z) => {
                 self.win.zoom = z.map_or(100, |up| crate::browse::zoom_step(self.win.zoom, up));
@@ -2795,6 +2945,8 @@ fn send_to_field(ctx: &egui::Context, f: toolbar::Focus, a: &Act) {
         modifiers,
     };
     let event = match a {
+        // A Format command: the keyboard back, nothing sent.
+        Act::None => return,
         Act::Cut => egui::Event::Cut,
         Act::Copy => egui::Event::Copy,
         Act::Clear => key(egui::Key::Delete, egui::Modifiers::NONE),
@@ -3059,6 +3211,8 @@ mod tests {
                         false,
                         None,
                     ),
+                    // Colour swatches (no label), left out as in `annex`.
+                    Node::Item(i) if i.label.is_empty() => continue,
                     Node::Item(i) => (label(&i.label), i.keys.clone(), !i.on, i.checked, None),
                     Node::Sub {
                         label: s,

@@ -535,6 +535,22 @@ impl Ctx<'_> {
             .stored_rep(self.db.table_of(to)?.id, record?, fid as u32, 1)
     }
 
+    /// APP-11: the style runs of a field object's value, as
+    /// [`Self::field_stored`] finds it.
+    fn field_styled(
+        &self,
+        field: Option<(u64, u64, u64)>,
+        record: Option<usize>,
+    ) -> Option<engine::Styled> {
+        let (to, fid, _) = field?;
+        let to = (to & 0xFFF) as u32;
+        if to != layout_to(self.layout) {
+            return None;
+        }
+        self.db
+            .styled_rep(self.db.table_of(to)?.id, record?, fid as u32, 1)
+    }
+
     /// `<<Field>>`, `<<TO::Field>>` and the `{{Symbol}}`s ([`symbols`]) in layout text.
     /// LAY-09 v1.6 §2.5 (P07): a merge field by name is looked up only when
     /// `by_name` ([`LayoutObject::merges_names`]); otherwise it prints as text.
@@ -1168,18 +1184,38 @@ fn paint_box(out: &mut Out, lk: &Look, r: Rect) {
 /// `f` (merge fields resolved): pieces keep their font, size, colour,
 /// bold, italic, underline and strikethrough.
 fn paint_styled(out: &mut Out, lk: &Look, r: Rect, o: &LayoutObject, f: impl Fn(&str) -> String) {
-    use fmp12::layouts::{CharStyle, face};
     let text = o.text.as_deref().unwrap_or("");
-    let runs = o.char_runs();
-    let aligns = o.paragraph_aligns();
     // LAY-09 v1.7 §2.5 (P09): bit 02 wraps; without a stored 7.1, one
     // line per paragraph as before.
     let wrap = o.wraps() == Some(true);
+    paint_runs(
+        out,
+        lk,
+        r,
+        text,
+        (&o.char_runs(), &o.paragraph_aligns()),
+        wrap,
+        f,
+    );
+}
+
+/// [`paint_styled`] for `text` with character runs and paragraph
+/// alignments `runs` (a text object's, or a styled field value's, APP-11).
+fn paint_runs(
+    out: &mut Out,
+    lk: &Look,
+    r: Rect,
+    text: &str,
+    (runs, aligns): (&[(usize, fmp12::layouts::CharStyle)], &[u8]),
+    wrap: bool,
+    f: impl Fn(&str) -> String,
+) {
+    use fmp12::layouts::{CharStyle, face};
     if runs.is_empty() && aligns.iter().all(|a| *a == 0) {
         return out.text_wrapped(lk, r, &f(text), wrap);
     }
     let mut lines: Vec<Vec<(String, CharStyle)>> = vec![Vec::new()];
-    for (piece, style) in fmp12::layouts::styled_pieces(text, &runs) {
+    for (piece, style) in fmp12::layouts::styled_pieces(text, runs) {
         for (i, s) in f(piece).split(['\r', '\n']).enumerate() {
             if i > 0 {
                 lines.push(Vec::new());
@@ -1731,6 +1767,12 @@ fn draw(
         grey.color = look::rgb([0xCC; 3]);
         out.text(&grey, r, &s);
         return;
+    }
+    // APP-11: a styled value prints with its runs (shown as stored).
+    if let Some(s) = ctx.field_styled(o.field, record).filter(|s| s.text == text) {
+        let runs = fmp12::layouts::value_char_runs(&s);
+        let aligns = fmp12::layouts::value_paragraph_aligns(&s);
+        return paint_runs(out, lk, r, &text, (&runs, &aligns), false, str::to_string);
     }
     out.text(lk, r, &text);
 }

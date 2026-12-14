@@ -429,6 +429,26 @@ impl App {
         {
             self.copy_record();
         }
+        // APP-11 §2.1: Format's shortcuts in the field entered (before
+        // Ctrl+I, which they would match too).
+        if let Some(f) = last_focus(ctx).filter(|f| f.record.is_some() && Some(f.id) == focus) {
+            use crate::textstyle::Fmt;
+            use fmstore::styled::{align, mask};
+            let cs = M::COMMAND | M::SHIFT;
+            let cmd = [
+                (Key::P, Fmt::Plain),
+                (Key::B, Fmt::Face(mask::BOLD)),
+                (Key::I, Fmt::Face(mask::ITALIC)),
+                (Key::U, Fmt::Face(mask::UNDERLINE)),
+                (Key::L, Fmt::Align(align::LEFT)),
+            ]
+            .into_iter()
+            .find(|(k, _)| key(cs, *k));
+            if let Some((_, c)) = cmd {
+                self.format_text(ctx, f, &c);
+                return;
+            }
+        }
         if self.insert_target(ctx).is_none() {
             return;
         }
