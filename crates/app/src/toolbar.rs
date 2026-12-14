@@ -1698,11 +1698,13 @@ impl App {
         if self.requests.len() <= 1 {
             self.requests = vec![(BTreeMap::new(), false)];
             (self.request, self.omit) = (BTreeMap::new(), false);
+            self.mark_request();
             return;
         }
         self.requests.remove(self.req);
         self.req = self.req.min(self.requests.len() - 1);
         (self.request, self.omit) = self.requests[self.req].clone();
+        self.mark_request();
     }
 
     /// Requests › Duplicate Request.

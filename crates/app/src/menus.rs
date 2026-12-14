@@ -97,6 +97,8 @@ enum Act {
     ManageDatabase,
     /// File › Manage › Containers… (REC-08 v1.6 §2.7).
     Containers,
+    /// File › Manage › Themes… (LAY-04 v1.3 §2.8).
+    ManageThemes,
     ManageLayouts,
     PartSetup,
     TabSetup,
@@ -214,6 +216,10 @@ enum Act {
     Relookup,
     Revert,
     NewRequest,
+    /// APP-13 §2.2: the « Numéro » dialog for a layout or a request.
+    GoNumber(crate::browse::GoTo),
+    /// APP-13 §2.3: Requests › Revert Request…
+    RevertRequest,
     DuplicateRequest,
     DeleteRequest,
     FindShowAll,
@@ -256,6 +262,9 @@ enum Act {
     CreateAddon,
     Addons,
     NewWindow,
+    /// APP-13 §2.1: Window › Hide Window, Show Window › a hidden window.
+    HideWindow,
+    ShowWindow(String),
     Minimize,
     ArrangeWindows(u16),
     PickWindow(usize),
@@ -1763,7 +1772,7 @@ impl App {
                 full,
                 Act::CustomMenus,
             ),
-            grey("Thèmes…", "Themes…", ""),
+            it("Thèmes…", "Themes…", "", full, Act::ManageThemes),
         ]
     }
 
@@ -1945,7 +1954,7 @@ impl App {
     }
 
     /// Found count and record count of table `t`.
-    fn found_or_all(&self, t: u32) -> (usize, usize) {
+    pub(crate) fn found_or_all(&self, t: u32) -> (usize, usize) {
         let total = self
             .doc
             .as_ref()
@@ -1997,7 +2006,14 @@ impl App {
                         self.req > 0,
                         Act::Step { next: false },
                     ),
-                    grey("Activer…", "Go to…", ""),
+                    // APP-13 §2.2: greyed with one request (R01).
+                    it(
+                        "Activer…",
+                        "Go to…",
+                        "",
+                        n > 1,
+                        Act::GoNumber(crate::browse::GoTo::Request),
+                    ),
                 ],
             ),
             Sep,
@@ -2031,7 +2047,13 @@ impl App {
                 Act::Extend,
             ),
             Sep,
-            grey("Rétablir la requête…", "Revert Request…", ""),
+            it(
+                "Rétablir la requête…",
+                "Revert Request…",
+                "",
+                self.request_changed(),
+                Act::RevertRequest,
+            ),
         ]
     }
 
@@ -2079,7 +2101,13 @@ impl App {
                         self.layout > 0,
                         Act::LayoutStep { next: false },
                     ),
-                    grey("Activer…", "Go to…", ""),
+                    it(
+                        "Activer…",
+                        "Go to…",
+                        "",
+                        n > 0,
+                        Act::GoNumber(crate::browse::GoTo::Layout),
+                    ),
                 ],
             ),
             Sep,
@@ -2429,8 +2457,23 @@ impl App {
         ]
     }
 
+    /// APP-13 §2.1: New Window and Hide Window greyed in a hidden
+    /// window's menus; Show Window greyed until a window is hidden, then
+    /// listing them; Bring All to Front enabled, doing nothing (🔸).
     fn window_menu(&self, ctx: &egui::Context) -> Vec<Node> {
-        let new = self.doc.is_some() && self.engine.is_some() && self.designer.is_none();
+        let shown = self.doc.is_some() && !self.is_hidden_front();
+        let new = shown && self.engine.is_some();
+        let hidden: Vec<Node> = self
+            .hidden_windows()
+            .into_iter()
+            .enumerate()
+            .map(|(k, n)| item(format!("{} {n}", k + 1), "", true, Act::ShowWindow(n)))
+            .collect();
+        let show = if hidden.is_empty() {
+            grey("Afficher la fenêtre", "Show Window", "")
+        } else {
+            sub("Afficher la fenêtre", "Show Window", hidden)
+        };
         let tile = !ctx.embed_viewports();
         let list = self
             .window_entries(ctx)
@@ -2440,8 +2483,14 @@ impl App {
             .collect();
         vec![
             it("Nouvelle fenêtre", "New Window", "", new, Act::NewWindow),
-            grey("Afficher la fenêtre", "Show Window", ""),
-            grey("Masquer la fenêtre", "Hide Window", ""),
+            show,
+            it(
+                "Masquer la fenêtre",
+                "Hide Window",
+                "",
+                shown,
+                Act::HideWindow,
+            ),
             it(
                 "Réduire la fenêtre",
                 "Minimize Window",
@@ -2471,7 +2520,7 @@ impl App {
                 tile,
                 Act::ArrangeWindows(fmstore::scripts::ARRANGE_CASCADE),
             ),
-            grey("Premier plan", "Bring All to Front", ""),
+            it("Premier plan", "Bring All to Front", "", true, Act::None),
             Sep,
             Node::Dyn(list),
         ]
@@ -2623,6 +2672,7 @@ impl App {
             }
             Act::ManageDatabase => self.open_manage_database(),
             Act::Containers => self.open_containers(),
+            Act::ManageThemes => self.open_manage_themes(),
             Act::ManageLayouts => self.open_manage_layouts(ctx),
             Act::Security => self.open_security(),
             Act::ValueLists => self.open_value_lists(ctx),
@@ -2736,6 +2786,8 @@ impl App {
                 self.switch_request(n);
             }
             Act::DuplicateRequest => self.duplicate_request(),
+            Act::GoNumber(to) => self.ask_go(to),
+            Act::RevertRequest => self.m5.revert_request = true,
             Act::DeleteRequest => self.delete_request(),
             Act::PerformFind => self.perform_find(),
             Act::Constrain => {
@@ -2800,6 +2852,8 @@ impl App {
             Act::SpellIgnore(w) => spelling_ui::ignore_word(&w),
             Act::SpellLearn(w) => self.error = spelling_ui::learn_word(&w).err(),
             Act::NewWindow => self.new_window(),
+            Act::HideWindow => self.hide_window(),
+            Act::ShowWindow(n) => self.show_window(&n),
             Act::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
             Act::ArrangeWindows(how) => self.arrange_windows(ctx, how),
             Act::PickWindow(k) => self.pick_window(ctx, k),

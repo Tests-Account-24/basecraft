@@ -89,9 +89,10 @@ Bugs the journey found, fixed with it:
 | Web viewers, charts | ✅ | their tools and setup dialogs | |
 | Field control styles (pop-up, drop-down, checkboxes, radio buttons, calendar) | ✅ | Insert › Field/Control › …; Inspector › Data › Control style | |
 | Manage layouts: new, duplicate, delete, reorder, folders | ✅ | File › Manage › Layouts…; Layouts › New Layout/Report… | |
+| Go to a layout by number in Layout mode | ✅ | Layouts › Go to Layout › Go to… | |
 | Layout setup (views, layout script triggers) | ✅ | Layouts › Layout Setup… | |
 | Parts | ✅ | Layouts › Part Setup…; Insert › Part… | |
-| Themes | 🟡 | Layouts › Change Theme…; Inspector › Styles | Change Theme, Import Themes, Save as New Style / Theme, Rename Theme work; no Manage Themes (File › Manage › Themes… greyed); Save Changes to Current Style greyed, Rename / Delete Style do nothing |
+| Themes | 🟡 | Layouts › Change Theme…; Inspector › Styles; File › Manage › Themes… | Change Theme, Import Themes, Save as New Style / Theme, Rename Theme, Manage Themes (import, rename, duplicate, delete, set as default) work; Save Changes to Current Style greyed, Rename / Delete Style do nothing |
 | Text formatting (font, size, style) | 🟡 | Inspector › Appearance (layout text); Format › Font / Size / Style / Alignment / Line Spacing / Text Color and View › Formatting Bar (field text in Browse mode, APP-11) | styled field values are stored, drawn and printed; the Format menu's text items stay greyed in Layout mode; untested styles (word / double underline, condense, extend, small caps, lowercase, title case, subscript, justify) and the *Other…* dialogs are greyed |
 | Arrange: group, align, distribute, resize, order, lock, rotate | 🟡 | Arrange menu | no Add to Group, Remove from Group |
 | Conditional formatting | ✅ | Format › Conditional Formatting… | |
@@ -127,7 +128,7 @@ Bugs the journey found, fixed with it:
 | Find mode: requests, operators, omit | ✅ | View › Find Mode; Requests menu | |
 | Constrain, extend, modify last find | ✅ | Requests / Records menus | |
 | Quick Find | ✅ | status toolbar | |
-| Go to a request by number, revert a request | ❌ | Requests › Go to Request › Go to…, Revert Request… (greyed) | Next / Previous work |
+| Go to a request by number, revert a request | ✅ | Requests › Go to Request › Go to…, Revert Request… | |
 | Saved and recent finds | ✅ | Records › Saved Finds | |
 | Sort records | ✅ | Records › Sort Records… | |
 | Show all, omit, show omitted only | ✅ | Records menu | |
@@ -160,7 +161,7 @@ Bugs the journey found, fixed with it:
 
 | Capability | Status | Where in the UI | Gap |
 |------------|:------:|-----------------|-----|
-| Several windows: new, tile, cascade, pick | 🟡 | Window menu | no Hide / Show Window, no Bring All to Front, no new window from Layout mode |
+| Several windows: new, hide, show, tile, cascade, pick | ✅ | Window menu | Bring All to Front does nothing (🔸 in APP-13) |
 | Preferences | ✅ | Edit › Preferences… | |
 | French or English interface | ✅ | Edit › Preferences… › Language | |
 | Add-ons: install, create | ✅ | Tools › Add-ons…, Tools › Create Add-on… | |
@@ -176,6 +177,6 @@ Bugs the journey found, fixed with it:
 5. ~~Merge Field…, Insert › Picture… and Insert › Field/Control greyed in Layout mode~~:
    done, with Format › Set Script Triggers….
 6. **Partial Manage dialogs**: External Data Sources (add only), Containers (no Transfer
-   Data), Custom Menus (no menu sets tab, no item editor), no Manage Themes.
+   Data), Custom Menus (no menu sets tab, no item editor); Manage Themes done (LAY-04 v1.3).
 
 The full ranked list is [GAPS.md](GAPS.md).

@@ -63,7 +63,7 @@ enum Todo {
 
 /// A name dialog (§2.7): `title`, `label`, the name box, an error, then
 /// Cancel and OK (greyed while the name is empty). `Some(ok)` once closed.
-fn name_window(
+pub(crate) fn name_window(
     ctx: &egui::Context,
     title: &'static str,
     label: &'static str,

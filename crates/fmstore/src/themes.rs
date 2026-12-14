@@ -35,7 +35,9 @@
 //!
 //! Choices, each 🔸 or silent in the spec:
 //! - header `06/01`: `01/<sort key of 10>` = the id value (SCH-08's
-//!   [`name_key`]), `04` = the last id (4 bytes); a theme also gets `D8`
+//!   [`name_key`]); v1.3 §2.8: `00` = the last id (an id value, never
+//!   lowered), `04` = the count (4 bytes), `18` = the default theme
+//!   ([`set_default_theme`]); a theme also gets `D8`
 //!   and its metadata; a new internal id adds its index key, the old one
 //!   stays (« gets the new entry »);
 //! - `16`, `17` and the `PNGf` stream are written as `00` = length then
@@ -723,14 +725,6 @@ fn put_theme(m: &mut Items, t: &Theme, who: Author<'_>) -> Result<(), ScriptErro
         ItemKey::value(join(&h, &[&[NAME_INDEX], &name_key(&t.internal_id)])),
         idv,
     );
-    let last = get(m, join(&h, &[&[LAST]]))
-        .and_then(|v| Some(u32::from_be_bytes(v.as_slice().try_into().ok()?)))
-        .unwrap_or(0)
-        .max(t.id);
-    m.insert(
-        ItemKey::value(join(&h, &[&[LAST]])),
-        last.to_be_bytes().to_vec(),
-    );
     marker(m, &join(&theme_base(), &[&[ENTRIES]]));
     marker(m, &e);
     let texts = [
@@ -771,30 +765,45 @@ fn put_theme(m: &mut Items, t: &Theme, who: Author<'_>) -> Result<(), ScriptErro
     Ok(())
 }
 
-/// The next free theme number: above every entry and `06/01/04`.
-fn next_theme_id(m: &Items) -> Result<u32, ScriptError> {
-    let h = join(&theme_base(), &[&[HEADER], &[LAST]]);
-    let last = get(m, h).and_then(|v| Some(u32::from_be_bytes(v.as_slice().try_into().ok()?)));
-    Ok(themes_of(m)?
-        .into_keys()
-        .chain(last)
-        .max()
-        .map_or(1, |n| n + 1))
+fn header_key(k: u8) -> FullKey {
+    join(&theme_base(), &[&[HEADER], &[k]])
 }
 
-/// `06/01/00` = the number of themes, as an [`id_value`] (ADD-02 §2.3:
-/// `01 02` for two themes).
-fn put_count(m: &mut Items) -> Result<(), ScriptError> {
+/// The last theme id given: `06/01/00` (v1.3 §2.8), `06/01/04` (as
+/// files before v1.3 had it) and every entry.
+fn last_theme_id(m: &Items) -> Result<u32, ScriptError> {
+    let h00 = get(m, header_key(0)).and_then(|v| parse_id_value(v));
+    let h04 = get(m, header_key(LAST))
+        .and_then(|v| Some(u32::from_be_bytes(v.as_slice().try_into().ok()?)));
+    Ok(themes_of(m)?
+        .into_keys()
+        .chain(h00)
+        .chain(h04)
+        .max()
+        .unwrap_or(0))
+}
+
+/// The next free theme number: above every id ever given, so a deleted
+/// theme's id is not given again (v1.3 §2.8, T22).
+fn next_theme_id(m: &Items) -> Result<u32, ScriptError> {
+    Ok(last_theme_id(m)? + 1)
+}
+
+/// v1.3 §2.8: header `06/01/00` = the last id given, as an [`id_value`]
+/// (`0102`, `0103`; it never goes down), `04` = the number of themes, 4
+/// bytes (`00000003`).
+fn put_header(m: &mut Items) -> Result<(), ScriptError> {
     let n = u32::try_from(entry_keys(m, &theme_base()).len()).map_err(|_| TableError::NoId)?;
-    let v = id_value(n).ok_or(TableError::NoId)?;
-    m.insert(ItemKey::value(join(&theme_base(), &[&[HEADER], &[0]])), v);
+    let last = id_value(last_theme_id(m)?).ok_or(TableError::NoId)?;
+    m.insert(ItemKey::value(header_key(0)), last);
+    m.insert(ItemKey::value(header_key(LAST)), n.to_be_bytes().to_vec());
     Ok(())
 }
 
 fn add_theme_in(m: &mut Items, t: &Theme, who: Author<'_>) -> Result<u32, ScriptError> {
     let id = next_theme_id(m)?;
     put_theme(m, &Theme { id, ..t.clone() }, who)?;
-    put_count(m)?;
+    put_header(m)?;
     Ok(id)
 }
 
@@ -857,7 +866,7 @@ pub fn importable_themes(source: &[u8]) -> Result<Vec<Theme>, ScriptError> {
 /// `19`, `FC`, `FC01`, `FC02`, so `10` and `18` keep the theme's identity)
 /// except `D8` (new) and `FC03` (now). Sub-nodes `0E`, `16`, `17` are
 /// copied byte for byte (🔸 FileMaker re-serialises them). The name index
-/// `06/01/01`, `06/01/04` and the count `06/01/00` follow. An empty `ids`
+/// `06/01/01` and the header ([`put_header`]) follow. An empty `ids`
 /// (OK greyed) or an id that is not a personal theme of `source` is
 /// refused. 🔸 A theme whose `10` is already in `target` is added again,
 /// and the name index then points at the new copy.
@@ -903,11 +912,7 @@ pub fn import_themes(
             ItemKey::value(join(&h, &[&[NAME_INDEX], &name_key(&t.internal_id)])),
             id_value(id).ok_or(TableError::NoId)?,
         );
-        m.insert(
-            ItemKey::value(join(&h, &[&[LAST]])),
-            id.to_be_bytes().to_vec(),
-        );
-        put_count(&mut m)?;
+        put_header(&mut m)?;
         out.push(id);
     }
     commit(target, &before, &m, storage).map_err(TableError::from)?;
@@ -1153,8 +1158,8 @@ pub fn save_style_to_theme(
 /// entry, a copy of `from` with `0A` = `name`, `0D` = [`CUSTOM_FAMILY`],
 /// `10` = a new identifier ([`CUSTOM_ID_PREFIX`] + a GUID, 63 bytes),
 /// `18` = `from`'s identifier, `19` = a copy of `0B`, `0F` = `00000002`;
-/// `16`, `17` and the preview copied. The header follows (`06/01/00`
-/// count, `04` last id, a name index entry). Returns its id; switching
+/// `16`, `17` and the preview copied. The header follows ([`put_header`],
+/// a name index entry). Returns its id; switching
 /// the current layout to it is the caller's ([`layouts::set_layout_theme`]),
 /// the other layouts keep their theme.
 pub fn save_as_new_theme(
@@ -1203,4 +1208,111 @@ pub fn rename_theme(
     touch(&mut m, &e, who).map_err(TableError::from)?;
     commit(file, &before, &m, storage).map_err(TableError::from)?;
     Ok(())
+}
+
+// ---------------------------------------------------------------- §2.8
+
+/// v1.3 §2.8: header `06/01` key `18`.
+const DEFAULT_THEME: u8 = 0x18;
+
+/// v1.3 §2.8 *Thème par défaut*: `06/01/18` read as an id value; without
+/// it (a file BaseCraft made), the lowest theme id.
+pub fn default_theme(file: &[u8]) -> Result<Option<u32>, ScriptError> {
+    let m = items(file)?;
+    let set = get(&m, header_key(DEFAULT_THEME)).and_then(|v| parse_id_value(v));
+    Ok(set.or(themes_of(&m)?.into_keys().next()))
+}
+
+/// v1.3 §2.8 *Définir par défaut*: `06/01/18` = theme `id` (`0101` →
+/// `0102`, T20). No layout changes theme.
+pub fn set_default_theme(file: &mut Vec<u8>, id: u32, storage: Storage) -> Result<(), ScriptError> {
+    let before = items(file)?;
+    let mut m = before.clone();
+    if !themes_of(&m)?.contains_key(&id) {
+        return Err(TableError::NotFound(id).into());
+    }
+    m.insert(
+        ItemKey::value(header_key(DEFAULT_THEME)),
+        id_value(id).ok_or(TableError::NoId)?,
+    );
+    if m != before {
+        commit(file, &before, &m, storage).map_err(TableError::from)?;
+    }
+    Ok(())
+}
+
+/// The layouts of `file` in display order with their theme ids.
+pub fn layout_themes(file: &[u8]) -> Result<Vec<(String, Option<u32>)>, ScriptError> {
+    let all = layouts::read_layouts(file)?;
+    Ok(layouts::read_layout_list(file)?
+        .into_iter()
+        .filter_map(|(id, name)| Some((name, all.get(&id)?.theme)))
+        .collect())
+}
+
+/// v1.3 §2.8 *Dupliquer*: a copy of theme `from` named « <name> Copie »
+/// (`suffix`), made in the file as *Enreg. sous nv thème…* makes one
+/// ([`save_as_new_theme`]: its own `10`, `18` = `from`'s identifier,
+/// `0D` = [`CUSTOM_FAMILY`], `16` / `17` / preview copied). No layout
+/// takes it. Returns its id.
+pub fn duplicate_theme(
+    file: &mut Vec<u8>,
+    from: u32,
+    suffix: &str,
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<u32, ScriptError> {
+    let name = read_theme_catalogue(file)?
+        .remove(&from)
+        .ok_or(TableError::NotFound(from))?
+        .name;
+    save_as_new_theme(file, from, &format!("{name} {suffix}"), who, storage)
+}
+
+/// v1.3 §2.8 *Supprimer*: a theme a layout uses is not deleted, and the
+/// name of the first such layout (display order) comes back
+/// (`Ok(Some(layout))`, T21). Else the entry and its name index key go,
+/// `04` (the count) follows, `00` keeps the last id given (T22: an id is
+/// not reused), and a default `18` on it moves to the lowest theme left
+/// (« `Oui` went back to `[Bleu sommet]` »).
+pub fn delete_theme(
+    file: &mut Vec<u8>,
+    id: u32,
+    storage: Storage,
+) -> Result<Option<String>, ScriptError> {
+    if let Some((name, _)) = layout_themes(file)?
+        .into_iter()
+        .find(|(_, t)| *t == Some(id))
+    {
+        return Ok(Some(name));
+    }
+    let before = items(file)?;
+    let mut m = before.clone();
+    let t = themes_of(&m)?.remove(&id).ok_or(TableError::NotFound(id))?;
+    let last = last_theme_id(&m)?;
+    remove_under(&mut m, &theme_entry(id)?);
+    let idv = id_value(id).ok_or(TableError::NoId)?;
+    let index = ItemKey::value(join(
+        &theme_base(),
+        &[&[HEADER], &[NAME_INDEX], &name_key(&t.internal_id)],
+    ));
+    if m.get(&index) == Some(&idv) {
+        m.remove(&index);
+    }
+    let n = u32::try_from(entry_keys(&m, &theme_base()).len()).map_err(|_| TableError::NoId)?;
+    m.insert(
+        ItemKey::value(header_key(0)),
+        id_value(last).ok_or(TableError::NoId)?,
+    );
+    m.insert(ItemKey::value(header_key(LAST)), n.to_be_bytes().to_vec());
+    if get(&m, header_key(DEFAULT_THEME)) == Some(&idv)
+        && let Some(first) = themes_of(&m)?.into_keys().next()
+    {
+        m.insert(
+            ItemKey::value(header_key(DEFAULT_THEME)),
+            id_value(first).ok_or(TableError::NoId)?,
+        );
+    }
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok(None)
 }
