@@ -1882,7 +1882,9 @@ impl Database {
     /// record. A serial on commit keeps the copied value until the commit
     /// replaces it (REC-06 §2.1, N07–N08). Returns its index.
     pub fn duplicate_record(&mut self, table: u32, record: usize) -> Option<usize> {
-        let src = self.table(table)?.records.get(record)?.values.clone();
+        let from = self.table(table)?.records.get(record)?;
+        // REC-01 v1.1: the copy keeps the modification count (`FC`).
+        let (src, mods) = (from.values.clone(), from.modifications);
         let r = self.new_record(table)?;
         let t = self.tables.iter_mut().find(|t| t.id == table)?;
         let auto: Vec<u32> = t
@@ -1898,6 +1900,7 @@ impl Database {
         t.records[r]
             .values
             .extend(src.into_iter().filter(|(f, _)| !auto.contains(f)));
+        t.records[r].modifications = mods;
         // Its stored calculations follow its own values.
         self.settle(table, r);
         Some(r)
@@ -3699,6 +3702,18 @@ pub(crate) mod tests {
             fmp12::schema::Field::summary_bytes(fmp12::schema::Summary { op, field: target });
         t.fields.push(f);
         id
+    }
+
+    /// REC-01 v1.1: a duplicate keeps the modification count (`FC`), so
+    /// `Get ( RecordModificationCount )` (CAL-33) reads the same.
+    #[test]
+    fn duplicate_keeps_the_modification_count() {
+        let mut db = sample();
+        db.tables[0].records[0].modifications = 3;
+        let r = db.duplicate_record(T, 0).unwrap();
+        assert_eq!(db.tables[0].records[r].modifications, 3);
+        let v = db.eval_source("Get ( RecordModificationCount )", T, T, Some(r));
+        assert_eq!(v.to_text(), "3");
     }
 
     #[test]
