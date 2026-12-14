@@ -62,6 +62,9 @@ pub struct State {
     /// with OK or not.
     setup_open: bool,
     setup_done: Option<bool>,
+    /// A step opened this dialog: the script waits until it closes
+    /// (SCR-25 §2.7).
+    step_dialog: Option<script::AppDialog>,
 }
 
 /// PRN-01 v1.9 §2.8: « Imprimer : ».
@@ -179,6 +182,14 @@ impl App {
                 self.steps_ui.setup_open = false;
                 Some(if ok { Answer::Continue } else { Answer::Cancel })
             }
+            // SCR-25 §2.7: the script waits while Manage Database is open.
+            UiRequest::Dialog(d) if self.steps_ui.step_dialog == Some(*d) => {
+                if self.step_dialog_open(*d) {
+                    return None;
+                }
+                self.steps_ui.step_dialog = None;
+                Some(Answer::Continue)
+            }
             UiRequest::Dialog(d) => {
                 match d {
                     script::AppDialog::ScriptWorkspace => {
@@ -189,6 +200,10 @@ impl App {
                     script::AppDialog::FindReplace => self.open_find_replace(),
                     script::AppDialog::EditSavedFinds => self.open_finds_manager(),
                     d => self.open_step_dialog(ctx, *d),
+                }
+                if self.step_dialog_open(*d) {
+                    self.steps_ui.step_dialog = Some(*d);
+                    return None;
                 }
                 Some(Answer::Continue)
             }
@@ -288,6 +303,10 @@ impl App {
                 Some(Answer::Continue)
             }
             UiRequest::ConfirmFile { path } => self.confirm_file(ctx, path),
+            UiRequest::ClosePopover => {
+                self.objs.popover = None;
+                Some(Answer::Continue)
+            }
             // Insert from URL: the window stays live while the request
             // runs on its thread; the script goes on once it has answered.
             UiRequest::Fetch { .. } => {
@@ -334,6 +353,15 @@ impl App {
 
     /// The Open Menu Item and Spelling steps (SCR-20, SCR-12): what their
     /// menu command opens.
+    /// Whether the dialog a step opened is still open, for the dialogs a
+    /// script waits on (SCR-25 §2.7 saw it for Open Manage Database).
+    fn step_dialog_open(&self, d: script::AppDialog) -> bool {
+        match d {
+            script::AppDialog::ManageDatabase => self.manage_db.is_some(),
+            _ => false,
+        }
+    }
+
     fn open_step_dialog(&mut self, ctx: &egui::Context, d: script::AppDialog) {
         use crate::launch::Tab;
         use crate::spelling_ui::Scope;

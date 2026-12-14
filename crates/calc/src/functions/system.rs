@@ -306,7 +306,7 @@ pub fn nic_addresses() -> String {
 /// §2.2), one per line in the system's adapter order, read once (Windows
 /// `ipconfig`, macOS `ifconfig`, Linux `hostname -I`); cal01 drops the
 /// loopback. Empty when none is known (and in the browser).
-fn ip_addresses() -> String {
+pub fn ip_addresses() -> String {
     static IPS: OnceLock<String> = OnceLock::new();
     IPS.get_or_init(|| {
         let (out, marker) = if cfg!(windows) {

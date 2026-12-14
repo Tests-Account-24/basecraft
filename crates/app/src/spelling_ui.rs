@@ -1640,6 +1640,16 @@ monde
         assert!(app.launch.open);
         open(&mut app, D::StarterSolution);
         assert_eq!(app.launch.tab, Some(crate::launch::Tab::Create));
+        // SCR-25 §2.7 (D01): the script waits while Manage Database is
+        // open, and goes on once it is closed.
+        assert_eq!(open(&mut app, D::ManageDatabase), None);
+        assert!(app.manage_db.is_some());
+        assert_eq!(open(&mut app, D::ManageDatabase), None);
+        app.manage_db = None;
+        assert_eq!(
+            open(&mut app, D::ManageDatabase),
+            Some(script::Answer::Continue)
+        );
         set_main(None);
     }
 }

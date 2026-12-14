@@ -103,6 +103,10 @@ pub mod sid {
     pub const ALLOW_FORMATTING_BAR: u16 = 115;
     pub const OPEN_FAVORITES: u16 = 183;
     pub const OPEN_STARTER_SOLUTION: u16 = 184;
+    pub const INSTALL_PLUGIN: u16 = 157;
+    pub const SAVE_AS_SNAPSHOT: u16 = 152;
+    pub const EXECUTE_URL: u16 = 224;
+    pub const VALIDATE_SCRIPTS: u16 = 239;
 }
 
 /// FileMaker's design dialogs (Manage Database, Value Lists, Sharing,
@@ -119,8 +123,8 @@ pub const DESIGN_DIALOGS: [u16; 8] = [38, 112, 113, 114, 140, 151, 156, 165];
 /// Sharing, Hosts, Upload to Host): FileMaker opens them, BaseCraft
 /// returns 3.
 pub const UNSUPPORTED: &[u16] = &[
-    32, 57, 59, 64, 67, 113, 118, 139, 152, 157, 161, 164, 172, 177, 178, 179, 201, 202, 208, 210,
-    211, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 224, 226, 227, 239, 240, 241,
+    32, 57, 59, 64, 67, 113, 118, 139, 161, 164, 172, 177, 178, 179, 201, 202, 208, 210, 211, 213,
+    214, 215, 216, 217, 218, 219, 220, 221, 222, 226, 227, 240, 241,
 ];
 
 /// Option bits of these steps (record bytes 24–27, FORMAT.md §8).
@@ -147,8 +151,11 @@ mod err {
     /// a serial number, Execute
     /// SQL without a data source.
     pub const COMMAND_INVALID: u32 = 5;
-    /// Set Allowed Orientations on the desktop.
+    /// Set Allowed Orientations on the desktop; Execute URL and Validate
+    /// Scripts (SCR-24 §2.2).
     pub const UNKNOWN_COMMAND: u32 = 4;
+    /// Install Plug-In File (SCR-24 §2.5, SCR-25 §2.6).
+    pub const PLUGIN_INSTALL: u32 = 1551;
     pub const WINDOW_MISSING: u32 = 112;
     pub const TABLE_MISSING: u32 = 106;
 }
@@ -682,7 +689,41 @@ impl Engine {
                 kind: s.arg,
                 folders: o & 0x200 != 0,
             }),
-            // Recover File would rewrite the file from its blocks: refused.
+            // SCR-24 §2.8 (R01): without dialog, the stored file recovered
+            // with the default options into `<name> Récupéré.fmp12` next to
+            // it, and `Recuperer.log` there (`fmstore::recover`, STO-06).
+            // 🔸 The error codes; with its dialog BaseCraft refuses it (3).
+            RECOVER_FILE if !dialog => (|| {
+                let path = stored_path(p).ok_or(error::UNAVAILABLE)?;
+                let bytes = host.file_read(&path)?;
+                let cut = path
+                    .rfind('/')
+                    .or_else(|| path.find(':'))
+                    .map_or(0, |i| i + 1);
+                let (dir, name) = path.split_at(cut);
+                let out = format!("{dir}{}", fmstore::recover::output_name(name));
+                let log = format!("{dir}{}", fmstore::recover::LOG_NAME);
+                let opts = fmstore::recover::Options::default();
+                let (r, lines) = match fmstore::recover::recover(name, &bytes, &opts) {
+                    Ok((file, report)) => (Ok(file), report.lines),
+                    Err(e) => (Err(u32::from(e.code)), e.lines),
+                };
+                if let Ok(file) = &r {
+                    let w = host.file_write(&out, file, false);
+                    if w.is_err() {
+                        return crate::datafiles::write_result(w, &out);
+                    }
+                }
+                let ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as i64);
+                let off = (calc::functions::utc_offset_secs() / 60) as i16;
+                let at = fmstore::recover::LogTime::from_unix_millis(ms, off);
+                let old = host.file_read(&log).ok();
+                let text = fmstore::recover::log_text(old.as_deref(), name, at, &lines);
+                let _ = host.file_write(&log, &text, false);
+                r.map(|_| Flow::Next)
+            })(),
             RECOVER_FILE => Err(error::UNAVAILABLE),
             // ADD-01 §2.1: the package goes to the host's add-on folder.
             SAVE_AS_ADDON => match host.file_bytes() {
@@ -719,6 +760,36 @@ impl Engine {
                     first_page,
                     pages,
                 })
+            })(),
+            // SCR-24 §2.7: the APP-15 §2.3.2 file of the found set (`01`)
+            // or the current record (`02`, bytes 22–23); e-mail ignored.
+            SAVE_AS_SNAPSHOT => (|| {
+                let w = host.window().clone();
+                let db = host.db();
+                let (table, _) = layout_table(db, w.layout).ok_or(error::LAYOUT_MISSING)?;
+                let t = db.table(table).ok_or(error::LAYOUT_MISSING)?;
+                let rows: Vec<usize> = if s.arg == 2 {
+                    w.record().into_iter().collect()
+                } else {
+                    w.found.clone()
+                };
+                let ids: Vec<u32> = rows
+                    .iter()
+                    .filter_map(|&r| Some(t.records.get(r)?.id))
+                    .collect();
+                let xml = crate::snapshot::fmpsl(&w, table, &ids);
+                let name = format!("{}.fmpsl", w.host.file_name);
+                match stored_path(p) {
+                    Some(path) => {
+                        let folders = o & 0x200 != 0;
+                        crate::datafiles::write_result(
+                            host.file_write(&path, xml.as_bytes(), folders),
+                            &path,
+                        )
+                    }
+                    None if host.save_file(&name, xml.as_bytes()) => Ok(Flow::Next),
+                    None => Err(error::USER_CANCELED),
+                }
             })(),
             SAVE_AS_EXCEL => ui(UiRequest::SaveExcel {
                 path: stored_path(p),
@@ -854,7 +925,15 @@ impl Engine {
             // No main dictionaries ship with BaseCraft (SCR-12 §2.7 gives
             // only two numbers); popovers are not drawn, and the layout is
             // drawn every frame: nothing to do.
-            SET_DICTIONARY | REFRESH_OBJECT | CLOSE_POPOVER | REFRESH_PORTAL => Ok(Flow::Next),
+            // SCR-25 §2.3 (S01): no dictionary given (bytes 22–23 0): 5.
+            SET_DICTIONARY if s.arg == 0 => Err(err::COMMAND_INVALID),
+            SET_DICTIONARY | REFRESH_OBJECT | REFRESH_PORTAL => Ok(Flow::Next),
+            // SCR-24 §2.3: closes the open popover; none open, 0.
+            CLOSE_POPOVER => ui(UiRequest::ClosePopover),
+            // SCR-24 §2.2: unknown at run time in FileMaker Pro 26 (4).
+            EXECUTE_URL | VALIDATE_SCRIPTS => Err(err::UNKNOWN_COMMAND),
+            // SCR-24 §2.5 (P01): 1551 from a picture or an empty container.
+            INSTALL_PLUGIN => Err(err::PLUGIN_INSTALL),
             // Get ( UseSystemFormatsState ) and the locale elements' Active.
             SET_USE_SYSTEM_FORMATS => {
                 calc::functions::set_use_system_formats(o & bit::ON != 0);

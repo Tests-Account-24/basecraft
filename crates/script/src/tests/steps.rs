@@ -156,6 +156,9 @@ fn step_coverage() {
                 sid::LOCAL_NOTIFICATION,
                 sid::CONFIGURE_AI_ACCOUNT,
                 crate::datafiles::INSERT_OBJECT,
+                sid::EXECUTE_URL,
+                sid::VALIDATE_SCRIPTS,
+                sid::INSTALL_PLUGIN,
             ]
             .contains(&id)
         {
@@ -183,7 +186,7 @@ fn step_coverage() {
     // Every step runs; none is left to `Host::other` (PROGRESS.md M5).
     assert_eq!(
         (runs.len(), stub.len(), host.len()),
-        (176, 46, 0),
+        (177, 45, 0),
         "{host:?}"
     );
 }
@@ -274,14 +277,14 @@ const PARTIAL_GET: [&str; 3] = [
     "ModifiedFields",
     // No Caps Lock (egui does not report it).
     "ActiveModifierKeys",
-    // Counted in memory on commits (not written back on save; Replace
-    // Field Contents, Relookup and imports do not count).
+    // Counted on commits and per record replaced (Relookup and imports
+    // do not count: CAL-33 v1.2 §2.4 🔸).
     "RecordModificationCount",
 ];
 
 /// Steps that run but ignore stored options or do nothing where FileMaker
 /// acts (docs/COVERAGE.md), with the reason.
-const PARTIAL_STEPS: [(u16, &str); 16] = [
+const PARTIAL_STEPS: [(u16, &str); 15] = [
     (
         37,
         "self-contained copy keeps external containers outside; automatic open and email ignored",
@@ -291,8 +294,7 @@ const PARTIAL_STEPS: [(u16, &str); 16] = [
     (84, "does nothing"),
     (131, "dialog storage and compression options not applied"),
     (132, "automatically open and create email ignored"),
-    (175, "parameter layout assumed"),
-    (169, "popover not closed"),
+    (175, "JavaScript in a real web viewer not specified"),
     (209, "no dictionaries"),
     (237, "desktop app only"),
     (
@@ -308,8 +310,8 @@ const PARTIAL_STEPS: [(u16, &str); 16] = [
         "schema, layouts, scripts only: no UUIDs, DDR_INFO, step parameters",
     ),
     (160, "http and https only; some cURL options ignored"),
-    (203, "no portalData writes, modId always 0"),
-    (225, "no predefined system prompt; option slots not checked"),
+    (203, "portalData not written to a portal of the layout"),
+    (225, "the lines written are not specified (SCR-24 §2.6)"),
 ];
 
 #[test]
@@ -381,10 +383,11 @@ fn get_window_and_record_flags() {
         ),
     ];
     let (_, o) = go(&mut h, steps);
-    // Setting Name to its own value does not modify it.
+    // CAL-33 v1.2 §2.3 (M07): setting Name to its own value lists it;
+    // the fields come in field-id order.
     assert_eq!(
         (o.result.to_text(), o.last_error),
-        ("|0||/Age|1|Age|City/Peopleann0".to_string(), 0)
+        ("|0||/Age|1|Age|Name\rCity/Peopleann0".to_string(), 0)
     );
     // CurrentPrivilegeSetName compiles (CAL-42b v1.4: the old flag name
     // PrivilegeSetName is refused).
@@ -1760,4 +1763,41 @@ fn set_use_system_formats() {
     ];
     let (_, o) = go(&mut h, steps);
     assert_eq!(o.result.to_text(), "01");
+}
+
+/// CAL-33 v1.2 §2.3 (M02–M07) and §2.4: Get ( ModifiedFields ) lists the
+/// fields set, in field-id order, with the stored calculations depending
+/// on them and without globals; a field set to its own value counts; a
+/// commit counts one modification.
+#[test]
+fn modified_fields_and_modification_count() {
+    let mut h = TestHost::new(PEOPLE);
+    let base = h.db.tables[0].fields[0].clone();
+    let mut tu = base.clone();
+    tu.id = 10;
+    tu.name = "tU".into();
+    tu.kind = fmp12::schema::FieldKind::Calculated;
+    tu.calc = Some("City & \"U\"".into());
+    let mut g = base.clone();
+    g.id = 11;
+    g.name = "gT".into();
+    let mut o = g.def.store_options().with_global(true).bytes().to_vec();
+    o.splice(0..0, g.def.options[..2].iter().copied());
+    g.def.options = o;
+    h.db.tables[0].fields.extend([tu, g]);
+    let list = "Substitute ( Get ( ModifiedFields ) ; Char ( 13 ) ; \",\" )";
+    let steps = vec![
+        set_field(CITY, "\"Paris\""),
+        var_c(&h, "$a", list),
+        set_field(NAME, "\"Ann\""),
+        set_field(11, "\"g\""),
+        var_c(&h, "$b", list),
+        plain(id::COMMIT),
+        exit_c(
+            &h,
+            "$a & \"/\" & $b & \"/\" & Get ( ModifiedFields ) & \"/\" & Get ( RecordModificationCount )",
+        ),
+    ];
+    let (_, o) = go(&mut h, steps);
+    assert_eq!(o.result.to_text(), "City,tU/Name,City,tU//1");
 }
