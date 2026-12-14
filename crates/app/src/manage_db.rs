@@ -2903,13 +2903,31 @@ impl Dialog {
                 egui::ComboBox::from_id_salt("md_specify_source")
                     .selected_text(&shown)
                     .show_ui(ui, |ui| {
+                        // SCH-05 v1.5 §2.6: this file, a separator, the
+                        // file's sources, then the three commands. 🔸 What
+                        // these open over Manage Database is not specified
+                        // (and would edit the file under its working
+                        // copy): listed greyed.
                         let items = std::iter::once((0, current.as_str()))
                             .chain(sources.iter().map(|(id, n)| (*id, n.as_str())));
-                        for (id, n) in items {
+                        for (i, (id, n)) in items.enumerate() {
+                            if i == 1 {
+                                ui.separator();
+                            }
                             if ui.selectable_label(source == id, n).clicked() && source != id {
                                 source = id;
                                 table = 0;
                             }
+                        }
+                        if sources.is_empty() {
+                            ui.separator();
+                        }
+                        for (fr, en) in [
+                            ("Ajouter source de données FileMaker...", "Add FileMaker Data Source..."),
+                            ("Ajouter source de données ODBC...", "Add ODBC Data Source..."),
+                            ("Gérer les sources de données...", "Manage Data Sources..."),
+                        ] {
+                            ui.add_enabled(false, egui::Button::selectable(false, l(fr, en)));
                         }
                     })
                     .response

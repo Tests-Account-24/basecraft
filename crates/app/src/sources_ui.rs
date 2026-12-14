@@ -11,6 +11,15 @@
 //! a value list uses it). Open File / Close File on a source are the
 //! script engine's (`script::datafiles`). [`source_file`] reads a source's
 //! file, for Specify Table and value lists of another file.
+//!
+//! SCH-05 v1.5 §2.5: *Type* FileMaker / ODBC; the ODBC panel (DSN with
+//! *Définir...*, *Authentification*, *Filtrer les tables*), *Créer* and
+//! *Modifier* greyed while the DSN is empty. *Définir...* opens
+//! « Sélectionner la source des données ODBC », its list the driver
+//! manager's DSNs (`engine::odbc::data_sources`, no connection made).
+//! 🔸 An ODBC source's storage in catalog `20` is not specified: one is
+//! not saved (an error says so). The user name and password *Définir...*
+//! (calculations) and SPN do nothing yet.
 
 use std::path::{Path, PathBuf};
 
@@ -30,6 +39,53 @@ struct Dialog {
     /// The source clicked in the list.
     selected: Option<u32>,
     error: Option<String>,
+    /// *Type* ODBC chosen: its panel.
+    odbc: Option<Odbc>,
+}
+
+/// §2.5 the ODBC panel.
+#[derive(Clone)]
+struct Odbc {
+    dsn: String,
+    /// *Authentification*: 0 ask, 1 set (user name, password), 2 Windows.
+    auth: u8,
+    user: String,
+    password: String,
+    spn: String,
+    /// *Nom de catalogue*, *de schéma*, *de table*.
+    filters: [String; 3],
+    /// *Filtrer par type* : *Tables*, *Vues*, *Tables système*.
+    types: [bool; 3],
+    /// « Sélectionner la source des données ODBC » open: the DSNs (name,
+    /// driver) and the row selected.
+    pick: Option<(Dsns, Option<usize>)>,
+}
+
+/// DSNs: name and driver.
+type Dsns = Vec<(String, String)>;
+
+impl Default for Odbc {
+    fn default() -> Self {
+        Self {
+            dsn: String::new(),
+            auth: 0,
+            user: String::new(),
+            password: String::new(),
+            spn: String::new(),
+            filters: Default::default(),
+            types: [true, false, false],
+            pick: None,
+        }
+    }
+}
+
+/// The DSNs « Sélectionner la source des données ODBC » lists (none in
+/// the tests: the driver manager is not touched there).
+fn dsns() -> Vec<(String, String)> {
+    if cfg!(test) {
+        return Vec::new();
+    }
+    engine::odbc::data_sources().unwrap_or_default()
 }
 
 /// The file of FileMaker data source `id` of the file `bytes` whose folder
@@ -63,8 +119,18 @@ fn dialog_id() -> egui::Id {
 impl App {
     /// File › Manage › External Data Sources…
     pub(crate) fn open_data_sources(&mut self, ctx: &egui::Context) {
+        self.open_data_sources_as(ctx, false);
+    }
+
+    /// The same, *Type* ODBC chosen when `odbc` (SCH-05 §2.6's « Ajouter
+    /// source de données ODBC... »).
+    pub(crate) fn open_data_sources_as(&mut self, ctx: &egui::Context, odbc: bool) {
         if self.doc.is_some() {
-            ctx.data_mut(|m| m.insert_temp(dialog_id(), Dialog::default()));
+            let d = Dialog {
+                odbc: odbc.then(Odbc::default),
+                ..Default::default()
+            };
+            ctx.data_mut(|m| m.insert_temp(dialog_id(), d));
         }
     }
 
@@ -186,7 +252,8 @@ impl App {
             d.name
         );
         let (mut close, mut create, mut modify, mut delete) = (false, false, false, false);
-        let shut = wpf::dialog(ctx, "data_sources", &title, [560.0, 380.0], |ui| {
+        let h = if dlg.odbc.is_some() { 640.0 } else { 410.0 };
+        let shut = wpf::dialog(ctx, "data_sources", &title, [560.0, h], |ui| {
             use wpf::{INK, at};
             let o = wpf::origin(ui);
             wpf::list_box(
@@ -219,23 +286,48 @@ impl App {
             wpf::text(ui, o, 12.0, 228.0, l("Nom :", "Name:"), INK);
             let r = at(o, [130.0, 224.0, 418.0, 22.0]);
             wpf::text_box(ui, r, &mut dlg.name, l("Nom", "Name"), true);
-            let caption = l("Chemin d'accès :", "File Path:");
-            wpf::text(ui, o, 12.0, 258.0, caption, INK);
-            let r = at(o, [130.0, 254.0, 418.0, 22.0]);
-            wpf::text_box(
-                ui,
-                r,
-                &mut dlg.paths,
-                l("Chemin d'accès", "File Path"),
-                true,
-            );
-            if let Some(e) = &dlg.error {
-                wpf::text(ui, o, 12.0, 288.0, e, crate::chrome::rgb(0xC00000));
+            // §2.5 *Type* : FileMaker (selected), ODBC.
+            wpf::text(ui, o, 12.0, 258.0, l("Type :", "Type:"), INK);
+            if wpf::radio(ui, o, 130.0, 258.0, "FileMaker", dlg.odbc.is_none(), true) {
+                dlg.odbc = None;
             }
-            let ready = !dlg.name.trim().is_empty() && !dlg.paths.trim().is_empty();
+            if wpf::radio(ui, o, 230.0, 258.0, "ODBC", dlg.odbc.is_some(), true)
+                && dlg.odbc.is_none()
+            {
+                dlg.odbc = Some(Odbc::default());
+            }
+            let (err_y, bottom) = match dlg.odbc.as_mut() {
+                None => {
+                    let caption = l("Chemin d'accès :", "File Path:");
+                    wpf::text(ui, o, 12.0, 288.0, caption, INK);
+                    let r = at(o, [130.0, 284.0, 418.0, 22.0]);
+                    wpf::text_box(
+                        ui,
+                        r,
+                        &mut dlg.paths,
+                        l("Chemin d'accès", "File Path"),
+                        true,
+                    );
+                    (318.0, 376.0)
+                }
+                Some(x) => {
+                    odbc_panel(ui, o, x);
+                    (584.0, 606.0)
+                }
+            };
+            if let Some(e) = &dlg.error {
+                wpf::text(ui, o, 12.0, err_y, e, crate::chrome::rgb(0xC00000));
+            }
+            // §2.5: OK stays greyed while the source is incomplete (an
+            // ODBC one without a DSN).
+            let filled = match &dlg.odbc {
+                None => !dlg.paths.trim().is_empty(),
+                Some(x) => !x.dsn.is_empty(),
+            };
+            let ready = !dlg.name.trim().is_empty() && filled;
             if wpf::button(
                 ui,
-                at(o, [12.0, 346.0, 75.0, 22.0]),
+                at(o, [12.0, bottom, 75.0, 22.0]),
                 l("Créer", "Create"),
                 ready,
                 false,
@@ -245,18 +337,31 @@ impl App {
                 create = true;
             }
             let sel = dlg.selected.is_some();
-            let r = at(o, [93.0, 346.0, 75.0, 22.0]);
+            let r = at(o, [93.0, bottom, 75.0, 22.0]);
             if wpf::button(ui, r, l("Modifier", "Edit"), ready && sel, false).clicked() {
                 modify = true;
             }
-            let r = at(o, [174.0, 346.0, 75.0, 22.0]);
+            let r = at(o, [174.0, bottom, 75.0, 22.0]);
             if wpf::button(ui, r, l("Supprimer", "Delete"), sel, false).clicked() {
                 delete = true;
             }
-            if wpf::button(ui, at(o, [473.0, 346.0, 75.0, 22.0]), "OK", true, true).clicked() {
+            if wpf::button(ui, at(o, [473.0, bottom, 75.0, 22.0]), "OK", true, true).clicked() {
                 close = true;
             }
         });
+        if let Some(x) = dlg.odbc.as_mut() {
+            dsn_dialog(ctx, x);
+        }
+        if dlg.odbc.is_some() && (create || modify) {
+            (create, modify) = (false, false);
+            dlg.error = Some(
+                l(
+                    "BaseCraft ne peut pas encore enregistrer une source ODBC.",
+                    "BaseCraft cannot store an ODBC data source yet.",
+                )
+                .into(),
+            );
+        }
         if create {
             let (name, paths) = (dlg.name.trim().to_string(), dlg.paths.clone());
             match self.add_data_source(&name, &paths) {
@@ -297,6 +402,55 @@ mod tests {
 
     use crate::App;
     use crate::ui_tests::shop_app;
+
+    /// SCH-05 v1.5 E02–E04: *Type* FileMaker selected, *Créer* greyed;
+    /// ODBC chosen and a name typed, still greyed (no DSN); the DSN's
+    /// *Définir...* opens « Select ODBC Data Source », its list empty
+    /// here (the driver manager is not touched in tests), OK greyed; a
+    /// DSN set enables *Créer*, which stores nothing (🔸).
+    #[test]
+    fn odbc_panel() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = crate::ui_tests::harness_for(shop_app());
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        h.state_mut().open_data_sources(&ctx);
+        h.run_steps(2);
+        let on = |h: &egui_kittest::Harness<'_, App>, l: &str| {
+            !h.get_by_label(l).accesskit_node().is_disabled()
+        };
+        assert!(!on(&h, "Create"), "E02");
+        h.get_by_label("ODBC").click();
+        h.run_steps(2);
+        let edit = |f: &dyn Fn(&mut super::Dialog)| {
+            let mut dlg = ctx
+                .data(|m| m.get_temp::<super::Dialog>(super::dialog_id()))
+                .unwrap();
+            f(&mut dlg);
+            ctx.data_mut(|m| m.insert_temp(super::dialog_id(), dlg));
+        };
+        edit(&|d| d.name = "OD1".into());
+        h.run_steps(2);
+        assert!(!on(&h, "Create"), "E03");
+        h.get_all_by_label("Specify...").next().unwrap().click();
+        h.run_steps(3);
+        h.get_by_label("Data Source Name");
+        h.get_by_label("Driver");
+        assert!(
+            h.get_all_by_label("OK")
+                .any(|n| n.accesskit_node().is_disabled()),
+            "E04"
+        );
+        h.get_by_label("Cancel").click();
+        h.run_steps(2);
+        edit(&|d| d.odbc.as_mut().unwrap().dsn = "dsn1".into());
+        h.run_steps(2);
+        assert!(on(&h, "Create"));
+        let before = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        h.get_by_label("Create").click();
+        h.run_steps(2);
+        assert_eq!(h.state().doc.as_ref().unwrap().file.bytes(), &before[..]);
+    }
 
     /// SCH-05 through BaseCraft: the sources added as the dialog does,
     /// X06 (the stored path list of `rel`), then X01–X05 and §2.4's other
@@ -475,5 +629,199 @@ mod tests {
         // Opened twice through two sources: listed once.
         assert_eq!(names(&mut app), format!("{file},dsx"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// §2.5 the ODBC panel, under *Type*.
+fn odbc_panel(ui: &mut egui::Ui, o: egui::Pos2, x: &mut Odbc) {
+    use wpf::{INK, at};
+    wpf::text(ui, o, 12.0, 288.0, l("DSN :", "DSN:"), INK);
+    let mut shown = x.dsn.clone();
+    wpf::text_box(
+        ui,
+        at(o, [130.0, 284.0, 330.0, 22.0]),
+        &mut shown,
+        "DSN",
+        false,
+    );
+    if wpf::button(
+        ui,
+        at(o, [466.0, 284.0, 82.0, 22.0]),
+        l("Définir...", "Specify..."),
+        true,
+        false,
+    )
+    .clicked()
+    {
+        x.pick = Some((dsns(), None));
+    }
+    wpf::text(
+        ui,
+        o,
+        12.0,
+        318.0,
+        l("Authentification", "Authentication"),
+        INK,
+    );
+    let ask = l(
+        "Demander le nom d'utilisateur et le mot de passe",
+        "Prompt user for user name and password",
+    );
+    let set = l(
+        "Définir le nom d'utilisateur et le mot de passe (pour tous les utilisateurs)",
+        "Specify user name and password (applies to all users)",
+    );
+    let sso = l(
+        "Utiliser l'authentification Windows (Single Sign-on)",
+        "Use Windows authentication (Single Sign-on)",
+    );
+    for (i, (label, y)) in [(ask, 318.0), (set, 340.0), (sso, 416.0)]
+        .into_iter()
+        .enumerate()
+    {
+        if wpf::radio(ui, o, 130.0, y, label, x.auth == i as u8, true) {
+            x.auth = i as u8;
+        }
+    }
+    let on = x.auth == 1;
+    let user = l("Nom d'utilisateur :", "User name:");
+    wpf::text(ui, o, 150.0, 362.0, user, INK);
+    wpf::text_box(
+        ui,
+        at(o, [290.0, 358.0, 170.0, 22.0]),
+        &mut x.user,
+        user,
+        on,
+    );
+    let password = l("Mot de passe :", "Password:");
+    wpf::text(ui, o, 150.0, 390.0, password, INK);
+    let r = at(o, [290.0, 386.0, 170.0, 22.0]);
+    let resp = ui
+        .add_enabled_ui(on, |ui| {
+            ui.put(
+                r,
+                egui::TextEdit::singleline(&mut x.password).password(true),
+            )
+        })
+        .inner;
+    ui.ctx()
+        .accesskit_node_builder(resp.id, |n| n.set_label(password));
+    for (y, name) in [(358.0, "user"), (386.0, "password")] {
+        let r = at(o, [466.0, y, 82.0, 22.0]);
+        let _ = ui.push_id(name, |ui| {
+            wpf::button(ui, r, l("Définir...", "Specify..."), on, false)
+        });
+    }
+    wpf::text(ui, o, 150.0, 440.0, "SPN:", INK);
+    let r = at(o, [290.0, 436.0, 170.0, 22.0]);
+    wpf::text_box(ui, r, &mut x.spn, "SPN", x.auth == 2);
+    wpf::text(
+        ui,
+        o,
+        12.0,
+        470.0,
+        l("Filtrer les tables", "Filter Tables"),
+        INK,
+    );
+    let names = [
+        l("Nom de catalogue :", "Catalog name:"),
+        l("Nom de schéma :", "Schema name:"),
+        l("Nom de table :", "Table name:"),
+    ];
+    for (i, (name, f)) in names.into_iter().zip(x.filters.iter_mut()).enumerate() {
+        let y = 470.0 + 28.0 * i as f32;
+        wpf::text(ui, o, 130.0, y + 4.0, name, INK);
+        wpf::text_box(ui, at(o, [290.0, y, 258.0, 22.0]), f, name, true);
+    }
+    wpf::text(
+        ui,
+        o,
+        130.0,
+        558.0,
+        l("Filtrer par type :", "Filter by type:"),
+        INK,
+    );
+    let kinds = [
+        (l("Tables", "Tables"), 260.0),
+        (l("Vues", "Views"), 330.0),
+        (l("Tables système", "System Tables"), 400.0),
+    ];
+    for ((label, xx), on) in kinds.into_iter().zip(x.types.iter_mut()) {
+        wpf::check(ui, o, xx, 558.0, label, on, true);
+    }
+}
+
+/// « Sélectionner la source des données ODBC » (§2.5): the configured
+/// DSNs, name and driver; OK greyed with no row selected.
+fn dsn_dialog(ctx: &egui::Context, x: &mut Odbc) {
+    use wpf::{INK, at};
+    let Some((list, mut sel)) = x.pick.take() else {
+        return;
+    };
+    let mut done = None;
+    let title = l(
+        "Sélectionner la source des données ODBC",
+        "Select ODBC Data Source",
+    );
+    let shut = wpf::dialog(ctx, "odbc_dsn", title, [440.0, 330.0], |ui| {
+        let o = wpf::origin(ui);
+        let text = l(
+            "Sélectionnez l'une des sources de données configurées sur votre ordinateur.",
+            "Select one of the data sources configured on your computer.",
+        );
+        wpf::text(ui, o, 12.0, 12.0, text, INK);
+        let note = l(
+            "(Vous pouvez définir des sources de données supplémentaires en suivant les procédures décrites dans la documentation de chaque pilote ODBC.)",
+            "(You can define more data sources by following the procedures in each ODBC driver's documentation.)",
+        );
+        wpf::para(ui, at(o, [12.0, 32.0, 416.0, 34.0]), note);
+        wpf::list_box(
+            ui,
+            at(o, [12.0, 72.0, 416.0, 208.0]),
+            crate::chrome::rgb(0x828790),
+        );
+        let name = l("Nom de la source de données", "Data Source Name");
+        wpf::header_cell(ui, at(o, [13.0, 73.0, 220.0, 22.0]), name);
+        wpf::header_cell(ui, at(o, [233.0, 73.0, 194.0, 22.0]), l("Pilote", "Driver"));
+        for (i, (dsn, driver)) in list.iter().enumerate() {
+            let y = 97.0 + 20.0 * i as f32;
+            let r = at(o, [13.0, y, 414.0, 20.0]);
+            if sel == Some(i) {
+                ui.painter()
+                    .rect_filled(r, 0.0, crate::chrome::rgb(0xCCE8FF));
+            }
+            let hits = [
+                wpf::row(ui, r, ("dsn_row", i)),
+                wpf::cell(ui, at(o, [18.0, y, 210.0, 20.0]), 210.0, dsn, INK),
+                wpf::cell(ui, at(o, [238.0, y, 184.0, 20.0]), 184.0, driver, INK),
+            ];
+            if hits.iter().any(|h| h.clicked()) {
+                sel = Some(i);
+            }
+        }
+        if wpf::button(
+            ui,
+            at(o, [272.0, 292.0, 75.0, 22.0]),
+            "OK",
+            sel.is_some(),
+            true,
+        )
+        .clicked()
+        {
+            done = Some(true);
+        }
+        let cancel = l("Annuler", "Cancel");
+        if wpf::button(ui, at(o, [353.0, 292.0, 75.0, 22.0]), cancel, true, false).clicked() {
+            done = Some(false);
+        }
+    });
+    match (done, shut) {
+        (Some(true), _) => {
+            if let Some((dsn, _)) = sel.and_then(|i| list.get(i)) {
+                x.dsn = dsn.clone();
+            }
+        }
+        (Some(false), _) | (None, true) => {}
+        (None, false) => x.pick = Some((list, sel)),
     }
 }
