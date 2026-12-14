@@ -339,6 +339,20 @@ pub fn get() -> Prefs {
     })
 }
 
+/// APP-13 v1.1 §2.4: View › Inspectors' floating windows, open or closed
+/// across restarts (kept by the application, not in the file).
+pub const NEW_INSPECTOR: &str = "new_inspector";
+pub const A11Y_INSPECTOR: &str = "accessibility_inspector";
+
+/// Sets check box `key` of [`Prefs::extra`] and writes the settings file.
+pub fn set_flag(key: &str, on: bool) {
+    let mut p = get();
+    if p.flag(key) != on {
+        p.extra.insert(key.into(), on.to_string());
+        set(p);
+    }
+}
+
 /// Whether the open file is saved in place, page by page, as FileMaker
 /// does (STO-05, `fmstore::session`). On by default, like FileMaker (no
 /// journal: a crash in the middle of a commit can leave it half written,

@@ -22,6 +22,11 @@ pub(crate) fn t(key: &'static str) -> &'static str {
         return tr(key);
     }
     match key {
+        "Accessibility Inspector" => "Inspecteur d'accessibilité",
+        "A11y label" => "Etiquette",
+        "A11y title" => "Titre",
+        "A11y help" => "Aide",
+        "+ Click to select..." => "+ Cliquer pour sélectionner...",
         "Fields" => "Rubriques",
         "Objects" => "Objets",
         "Add-ons" => "Extensions",
@@ -640,6 +645,56 @@ impl Designer {
             _ => self.field_sel = std::collections::BTreeSet::from([id]),
         }
         self.field_anchor = Some(id);
+    }
+
+    /// APP-13 v1.1 §2.4: the floating windows of View › Inspectors, shown
+    /// in Layout mode only (the caller's), open as the preferences say
+    /// (kept by the application, not in the file). *Nouvel Inspecteur*:
+    /// a second Inspector, its own tab, following the selection.
+    /// *Inspecteur d'accessibilité*: *Etiquette*, *Titre*, *Aide*, greyed
+    /// with nothing selected. 🔸 What its buttons open and where its
+    /// values are stored are not specified: the boxes are read-only.
+    /// ponytail: one New Inspector at most (several are 🔸).
+    pub fn extra_inspectors(&mut self, ctx: &egui::Context, doc: &Doc) {
+        use crate::prefs::{self, A11Y_INSPECTOR, NEW_INSPECTOR};
+        let p = prefs::get();
+        if p.flag(NEW_INSPECTOR) {
+            let mut open = true;
+            let title = tr("Inspector");
+            crate::wpf::tool_window(
+                ctx,
+                "bc_new_inspector",
+                title,
+                [289.0, 962.0],
+                &mut open,
+                |ui| {
+                    std::mem::swap(&mut self.tab, &mut self.extra_tab);
+                    self.inspector_pane(ui, doc);
+                    std::mem::swap(&mut self.tab, &mut self.extra_tab);
+                },
+            );
+            if !open {
+                prefs::set_flag(NEW_INSPECTOR, false);
+            }
+        }
+        if p.flag(A11Y_INSPECTOR) {
+            let mut open = true;
+            let title = t("Accessibility Inspector");
+            let on = !self.sel.is_empty();
+            crate::wpf::tool_window(
+                ctx,
+                "bc_a11y_inspector",
+                title,
+                [259.0, 159.0],
+                &mut open,
+                |ui| {
+                    accessibility_body(ui, on);
+                },
+            );
+            if !open {
+                prefs::set_flag(A11Y_INSPECTOR, false);
+            }
+        }
     }
 
     /// The Inspector: its four tab icons (38 × 34), then the tab.
@@ -2480,3 +2535,35 @@ fn tab_icon(p: &egui::Painter, c: Pos2, i: usize, color: Color32) {
     }
 }
 
+/// The Accessibility Inspector's three rows (APP-13 v1.1 §2.4), enabled
+/// with an object selected.
+fn accessibility_body(ui: &mut egui::Ui, on: bool) {
+    ui.add_enabled_ui(on, |ui| {
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                egui::Grid::new("bc_a11y").num_columns(2).show(ui, |ui| {
+                    ui.label(t("A11y label"));
+                    ui.horizontal(|ui| {
+                        let _ = ui.button(t("+ Click to select..."));
+                        let _ = ui.button("?");
+                    });
+                    ui.end_row();
+                    for (label, rows) in [("A11y title", 1), ("A11y help", 3)] {
+                        ui.label(t(label));
+                        ui.horizontal(|ui| {
+                            let mut empty = String::new();
+                            ui.add(
+                                egui::TextEdit::multiline(&mut empty)
+                                    .desired_rows(rows)
+                                    .desired_width(150.0)
+                                    .interactive(false),
+                            );
+                            let _ = ui.button("✎");
+                        });
+                        ui.end_row();
+                    }
+                });
+            });
+    });
+}

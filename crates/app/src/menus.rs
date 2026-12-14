@@ -157,6 +157,8 @@ enum Act {
     Grid,
     Snap,
     Inspector,
+    NewInspector,
+    AccessibilityInspector,
     /// View › Objects › Fields, Objects or Add-ons Tab (0, 1, 2).
     ObjectsTab(u8),
     InsertContainer,
@@ -1260,8 +1262,24 @@ impl App {
                             it("Inspecteur", "Inspector", "Ctrl+I", true, Act::Inspector),
                             ds.show_inspector,
                         ),
-                        grey("Nouvel Inspecteur", "New Inspector", ""),
-                        grey("Inspecteur d'accessibilité", "Accessibility Inspector", ""),
+                        // APP-13 v1.1 §2.4: never checked / checked while open.
+                        it(
+                            "Nouvel Inspecteur",
+                            "New Inspector",
+                            "",
+                            true,
+                            Act::NewInspector,
+                        ),
+                        checked(
+                            it(
+                                "Inspecteur d'accessibilité",
+                                "Accessibility Inspector",
+                                "",
+                                true,
+                                Act::AccessibilityInspector,
+                            ),
+                            prefs::get().flag(prefs::A11Y_INSPECTOR),
+                        ),
                     ],
                 ),
                 Sep,
@@ -2639,6 +2657,14 @@ impl App {
             Act::Grid => ds.show_grid = !ds.show_grid,
             Act::Snap => ds.snap_grid = !ds.snap_grid,
             Act::Inspector => ds.show_inspector = !ds.show_inspector,
+            Act::NewInspector => {
+                ds.extra_tab = crate::design::Tab::Position;
+                prefs::set_flag(prefs::NEW_INSPECTOR, true);
+            }
+            Act::AccessibilityInspector => {
+                let on = prefs::get().flag(prefs::A11Y_INSPECTOR);
+                prefs::set_flag(prefs::A11Y_INSPECTOR, !on);
+            }
             Act::ObjectsTab(t) => {
                 ds.show_objects = !(ds.show_objects && ds.objects_tab == *t);
                 ds.objects_tab = *t;
@@ -3433,6 +3459,75 @@ mod tests {
             d.db.new_record(t).unwrap();
         }
         app
+    }
+
+    /// APP-13 v1.1 §2.4 (I01–I06): View › Inspectors › New Inspector
+    /// opens a floating « Inspector »; the Accessibility Inspector is
+    /// checked while open, its controls greyed with nothing selected.
+    /// Browse mode hides both, Layout mode shows them again; the file is
+    /// not changed; the preferences keep them, open or closed.
+    #[test]
+    fn extra_inspectors() {
+        use crate::prefs::{A11Y_INSPECTOR, NEW_INSPECTOR, set_flag};
+        use egui_kittest::kittest::{NodeT, Queryable};
+        set_flag(NEW_INSPECTOR, false);
+        set_flag(A11Y_INSPECTOR, false);
+        let mut h = crate::ui_tests::harness_for(crate::ui_tests::shop_app());
+        h.run_steps(3);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        let before = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        let id = h.state().designer.as_ref().unwrap().layout.objects[0].id;
+        h.state_mut().designer.as_mut().unwrap().select([id]);
+        let a11y_item = |app: &mut App| {
+            let v = app.view_menu();
+            fn find(nodes: &[Node]) -> Option<bool> {
+                nodes.iter().find_map(|n| match n {
+                    Node::Item(i) if matches!(i.act, Act::AccessibilityInspector) => {
+                        Some(i.checked)
+                    }
+                    Node::Sub { items, .. } | Node::Dyn(items) => find(items),
+                    _ => None,
+                })
+            }
+            find(&v).unwrap()
+        };
+        assert!(!a11y_item(h.state_mut()));
+        h.state_mut().run_menu(&ctx, Act::NewInspector);
+        h.state_mut().run_menu(&ctx, Act::AccessibilityInspector);
+        h.run_steps(3);
+        assert!(a11y_item(h.state_mut()), "I04 checked");
+        let shown = |h: &egui_kittest::Harness<'_, App>, title: &str| {
+            h.query_all_by_role(egui::accesskit::Role::Window)
+                .any(|w| w.accesskit_node().label().as_deref() == Some(title))
+        };
+        let a11y = crate::design::panes::t("Accessibility Inspector");
+        let plus = crate::design::panes::t("+ Click to select...");
+        assert!(shown(&h, "Inspector") && shown(&h, a11y), "I01, I04");
+        assert!(
+            !h.get_by_label(plus).accesskit_node().is_disabled(),
+            "I04 selected"
+        );
+        h.state_mut().designer.as_mut().unwrap().select([]);
+        h.run_steps(2);
+        assert!(
+            h.get_by_label(plus).accesskit_node().is_disabled(),
+            "I04 nothing selected"
+        );
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::B);
+        h.run_steps(3);
+        assert!(!shown(&h, "Inspector") && !shown(&h, a11y), "I05");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+        h.run_steps(3);
+        assert!(shown(&h, "Inspector") && shown(&h, a11y), "I05 back");
+        let p = prefs::get();
+        assert!(p.flag(NEW_INSPECTOR) && p.flag(A11Y_INSPECTOR), "I06");
+        assert_eq!(h.state().doc.as_ref().unwrap().file.bytes(), &before[..]);
+        h.state_mut().run_menu(&ctx, Act::AccessibilityInspector);
+        h.run_steps(3);
+        assert!(!shown(&h, a11y) && !prefs::get().flag(A11Y_INSPECTOR));
+        set_flag(NEW_INSPECTOR, false);
     }
 
     /// FND-01 §2.9 (J15–J19): in Find mode, Insert › Current Date, Time

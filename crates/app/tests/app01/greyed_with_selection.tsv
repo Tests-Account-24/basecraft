@@ -33,8 +33,6 @@
 *	View > Guides > Snap to Guides	BaseCraft lacks it: no snapping setting (LAY-14 🔸)
 *	View > Dynamic Guides	BaseCraft lacks it: no dynamic guides (LAY-14 🔸)
 *	View > Formatting Bar	BaseCraft lacks it: no formatting bar
-*	View > Inspectors > New Inspector	BaseCraft lacks it: one inspector only, no accessibility inspector
-*	View > Inspectors > Accessibility Inspector	BaseCraft lacks it: one inspector only, no accessibility inspector
 *	View > Actual Size	state: the zoom is already 100 %
 *	Insert > Current Date	BaseCraft lacks it: no text insertion in Layout mode
 *	Insert > Current Time	BaseCraft lacks it: no text insertion in Layout mode
