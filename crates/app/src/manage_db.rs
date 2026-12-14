@@ -379,6 +379,13 @@ pub(crate) struct Dialog {
     /// « Sélectionner la table » on a double-clicked occurrence: its id,
     /// the name being typed and the base table chosen.
     specify: Option<(u32, String, u32)>,
+    /// The data source chosen there (SCH-05; 0: this file).
+    specify_source: u32,
+    /// The folder of the open file: data sources' `file:` paths start
+    /// there (SCH-05 §2.4).
+    folder: Option<std::path::PathBuf>,
+    /// The tables of the data sources' files, read once: (id, name).
+    source_tables: BTreeMap<u32, Vec<(u32, String)>>,
     /// Tables whose fields could not be read (none, though the file uses
     /// some: [`unread_tables`]). Edits touching them are refused.
     unread: BTreeSet<u32>,
@@ -1963,8 +1970,14 @@ impl Dialog {
             Some((None, d)) => self.graph.scroll = clamp(self.graph.scroll - d),
             None => {}
         }
-        if specify.is_some() {
+        if let Some((to, ..)) = specify {
             self.specify = specify;
+            self.specify_source = self
+                .db
+                .occurrences
+                .iter()
+                .find(|o| o.id == to)
+                .map_or(0, |o| o.source());
         }
         // The link being drawn: a line from the press to the pointer.
         if let (Some((_, _, from)), Some(p)) = (self.graph.link, pointer) {
@@ -2827,26 +2840,44 @@ impl Dialog {
     }
 
     /// SCH-04 v1.5 §2.8, « Sélectionner la table » on a double-clicked
-    /// occurrence: the text, *Source de données* (this file), its tables
-    /// (the base table selected), *Nom*. Picking another table puts its
-    /// name, made unique, in *Nom*. OK gives the occurrence that table and
-    /// name in the working copy ([`Editor::set_occurrence_table`]), or
-    /// renames it.
+    /// occurrence: the text, *Source de données* (this file, then each
+    /// FileMaker data source of the file, SCH-05), the tables of the chosen
+    /// file (the base table selected), *Nom*. Picking another table puts
+    /// its name, made unique, in *Nom*. OK gives the occurrence that source,
+    /// table and name in the working copy
+    /// ([`Editor::set_occurrence_source`]), or renames it.
     fn specify_dialog(&mut self, ctx: &egui::Context, file: &str) {
         let Some((to, mut name, mut table)) = self.specify.take() else {
             return;
         };
         let before = self.db.occurrences.iter().find(|o| o.id == to);
         let base = before.map_or(0, |o| o.base_table);
-        // ponytail: an external occurrence's source is not opened; its
-        // table list is this file's, greyed.
-        let local = before.is_some_and(|o| o.raw.get(..3) == Some(&[2, 1, 0][..]));
-        let tables: Vec<(u32, String)> = self
-            .db
-            .tables
-            .iter()
-            .map(|t| (t.id, t.name.clone()))
+        let was = before.map_or(0, |o| o.source());
+        let mut source = self.specify_source;
+        let sources: Vec<(u32, String)> = fmstore::occurrences::read_sources(self.file.bytes())
+            .unwrap_or_default()
+            .into_values()
+            .map(|s| (s.id, s.name))
             .collect();
+        if source != 0 && !self.source_tables.contains_key(&source) {
+            let dir = self.folder.as_deref();
+            let tables = crate::sources_ui::source_file(self.file.bytes(), dir, source)
+                .and_then(|f| fmp12::schema::tables(&f).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|t| (t.id, t.name))
+                .collect();
+            self.source_tables.insert(source, tables);
+        }
+        let tables: Vec<(u32, String)> = match source {
+            0 => self
+                .db
+                .tables
+                .iter()
+                .map(|t| (t.id, t.name.clone()))
+                .collect(),
+            s => self.source_tables.get(&s).cloned().unwrap_or_default(),
+        };
         let mut answer = None;
         egui::Modal::new(egui::Id::NULL.with("md_specify")).show(ctx, |ui| {
             ui.set_min_width(360.0);
@@ -2862,10 +2893,24 @@ impl Dialog {
                     format!("Fichier actif (\"{file}\")"),
                     format!("Current File (\"{file}\")"),
                 );
+                let shown = match source {
+                    0 => current.clone(),
+                    s => sources
+                        .iter()
+                        .find(|x| x.0 == s)
+                        .map_or(String::new(), |x| x.1.clone()),
+                };
                 egui::ComboBox::from_id_salt("md_specify_source")
-                    .selected_text(&current)
+                    .selected_text(&shown)
                     .show_ui(ui, |ui| {
-                        let _ = ui.selectable_label(true, &current);
+                        let items = std::iter::once((0, current.as_str()))
+                            .chain(sources.iter().map(|(id, n)| (*id, n.as_str())));
+                        for (id, n) in items {
+                            if ui.selectable_label(source == id, n).clicked() && source != id {
+                                source = id;
+                                table = 0;
+                            }
+                        }
                     })
                     .response
                     .labelled_by(label.id);
@@ -2876,7 +2921,7 @@ impl Dialog {
                     .show(ui, |ui| {
                         ui.set_min_width(320.0);
                         for (id, n) in &tables {
-                            let r = ui.add_enabled(local, egui::Button::selectable(table == *id, n));
+                            let r = ui.add(egui::Button::selectable(table == *id, n));
                             if r.clicked() && table != *id {
                                 table = *id;
                                 name = self.unique_occurrence_name(n, to);
@@ -2894,7 +2939,7 @@ impl Dialog {
                 }
             });
             ui.horizontal(|ui| {
-                if ui.button("OK").clicked() {
+                if ui.add_enabled(table != 0, egui::Button::new("OK")).clicked() {
                     answer = Some(true);
                 }
                 if ui.button(l("Annuler", "Cancel")).clicked() {
@@ -2902,12 +2947,13 @@ impl Dialog {
                 }
             });
         });
+        self.specify_source = source;
         match answer {
-            Some(true) => {
+            Some(true) if table != 0 => {
                 let n = name.trim().to_string();
                 let same = before.is_some_and(|o| o.name == n);
-                let done = if table != base {
-                    self.edit(move |ed| ed.set_occurrence_table(to, table, &n))
+                let done = if table != base || source != was {
+                    self.edit(move |ed| ed.set_occurrence_source(to, source, table, &n))
                 } else if !same {
                     self.edit(move |ed| ed.rename_occurrence(to, &n))
                 } else {
@@ -2918,7 +2964,7 @@ impl Dialog {
                 }
             }
             Some(false) => {}
-            None => self.specify = Some((to, name, table)),
+            _ => self.specify = Some((to, name, table)),
         }
     }
 
@@ -5179,6 +5225,13 @@ impl App {
             rel_edit: None,
             graph: Graph::default(),
             specify: None,
+            specify_source: 0,
+            folder: d
+                .path
+                .as_deref()
+                .and_then(std::path::Path::parent)
+                .map(std::path::Path::to_path_buf),
+            source_tables: BTreeMap::new(),
             unread: unread_tables(&db),
             deleted: Vec::new(),
             db,

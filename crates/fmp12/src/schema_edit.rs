@@ -1717,22 +1717,30 @@ impl Editor {
     /// of the old and the new table, and of tables reading through `to`,
     /// are dropped (SCH-04 v1.7 §2.9): FileMaker rebuilds them.
     pub fn set_occurrence_table(&mut self, to: u32, t: u32, name: &str) -> Res<()> {
+        self.set_occurrence_source(to, 0, t, name)
+    }
+
+    /// [`Self::set_occurrence_table`] with the data source too (SCH-04
+    /// §2.5, SCH-05): `source` 0 for a table of this file, else entry
+    /// `source` of the catalog `20`, and `t` the table's id in that
+    /// source's file (not checked: the file may not be at hand).
+    pub fn set_occurrence_source(&mut self, to: u32, source: u32, t: u32, name: &str) -> Res<()> {
         let node = [sp(&[3, 17, 5]), vec![to_elem(to)]].concat();
         let missing = || EditError::NotFound(format!("table occurrence {to}"));
         let def = self.get(&node, 2).ok_or_else(missing)?;
-        if !self.names().tables.iter().any(|x| x.id == t) {
+        if source == 0 && !self.names().tables.iter().any(|x| x.id == t) {
             return Err(EditError::NotFound(format!("table {t}")));
         }
         // `02`, the data source `01 nn`, the length-prefixed table.
         let bad = || EditError::Invalid(format!("table occurrence {to}"));
-        if def.get(..3) != Some(&[2, 1, 0][..]) {
-            // ponytail: an external occurrence lists its source's tables;
-            // only this file's are offered.
+        if def.first() != Some(&2) {
             return Err(bad());
         }
-        let old = 4 + usize::from(*def.get(3).ok_or_else(bad)?);
+        let at = 2 + usize::from(*def.get(1).ok_or_else(bad)?);
+        let old = at + 1 + usize::from(*def.get(at).ok_or_else(bad)?);
         let b = path_elem(t);
-        let mut new = def.get(..3).ok_or_else(bad)?.to_vec();
+        let mut new = vec![2];
+        new.extend(fmstore::tables::id_value(source).ok_or_else(bad)?);
         new.extend([1 + b.len() as u8, b.len() as u8]);
         new.extend(&b);
         new.extend(def.get(old..).ok_or_else(bad)?);
@@ -2261,6 +2269,12 @@ impl Editor {
                 }
                 Ok(())
             }
+            // ponytail: the source is not checked against the catalog
+            // `20`, nor the list against the other file (it may be closed).
+            Source::External { source, list } if *source == 0 || *list == 0 => Err(
+                EditError::Invalid("a value list of another file needs a source and a list".into()),
+            ),
+            Source::External { .. } => Ok(()),
             Source::Unknown(n) => Err(EditError::Invalid(format!("unknown value list source {n}"))),
         }
     }
@@ -2330,7 +2344,12 @@ impl Editor {
         self.set(node.clone(), 16, encode_text(name));
         let tp = Self::value_lists_cat().sub(6);
         self.unindex(&tp, &id_ref(id));
-        let kind = matches!(source, Source::Field { .. }) as u8;
+        // SCH-06 §2.1: the source type of §2.2.
+        let kind = match source {
+            Source::Field { .. } => 1,
+            Source::External { .. } => 2,
+            _ => 0,
+        };
         if let Some(key) = collate::index_key(&[0, kind], name) {
             self.ensure(tp.clone());
             self.entries.push(kvlong(tp, key, id_ref(id)));

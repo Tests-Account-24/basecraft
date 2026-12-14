@@ -340,7 +340,9 @@ fn value_lists_match_xml() {
                         .unwrap();
                     assert_eq!(*to, tor & 0xFFF, "{}", v.name);
                 }
-                Source::Unknown(n) => panic!("{}: unknown source {n} vs {src}", v.name),
+                Source::External { .. } | Source::Unknown(_) => {
+                    panic!("{}: unchecked source {src}", v.name)
+                }
             }
             checked += 1;
         }

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use fmstore::valuelists::{CUSTOM, FIELD, FieldRef, VlDef};
+use fmstore::valuelists::{CUSTOM, EXTERNAL, FIELD, FieldRef, RESORT_BLOCK, Resort, VlDef};
 
 use crate::{Error, File, store_id, text};
 
@@ -23,6 +23,15 @@ pub enum Source {
         sort_by_second: bool,
         /// Include only values related from this occurrence.
         related_from: Option<u32>,
+        /// « Trier de nouveau les valeurs en fonction de »: the REC-03c
+        /// language code (SCH-06 §2.2; Unicode 2, Français 0x18).
+        resort: Option<u32>,
+    },
+    /// « Utiliser la liste d'un autre fichier » (SCH-06 §2.2, type `02`):
+    /// list `list` of the file of external data source `source`.
+    External {
+        source: u32,
+        list: u32,
     },
     Unknown(u8),
 }
@@ -57,6 +66,7 @@ pub fn definition(source: &Source) -> Vec<u8> {
             second_only,
             sort_by_second,
             related_from,
+            resort,
         } => VlDef {
             second_options: (related_from.map_or(0, |_| RELATED_ONLY)
                 | if *second_only { SECOND_ONLY } else { 0 }
@@ -64,8 +74,13 @@ pub fn definition(source: &Source) -> Vec<u8> {
                 as u8,
             second: second.map(r).unwrap_or_default(),
             related_from: related_from.map_or(0, occ),
+            resort: resort.map(|language| Resort {
+                block: RESORT_BLOCK,
+                language,
+            }),
             ..VlDef::field(r((*to, *field)))
         },
+        Source::External { source, list } => VlDef::external(*source, *list),
         _ => VlDef::new(CUSTOM),
     };
     d.encode().unwrap_or_default()
@@ -93,8 +108,13 @@ fn source(raw: &[u8], custom: impl FnOnce() -> String) -> Source {
                 second_only: second & SECOND_ONLY != 0,
                 sort_by_second: second & SORT_BY_SECOND != 0,
                 related_from: (related && d.related_from != 0).then(|| store_id(d.related_from)),
+                resort: d.resort.map(|r| r.language),
             },
             None => Source::Unknown(FIELD),
+        },
+        EXTERNAL => Source::External {
+            source: d.data_source,
+            list: d.external_list,
         },
         n => Source::Unknown(n),
     }
@@ -156,6 +176,7 @@ mod tests {
                     second_only: true,
                     sort_by_second: true,
                     related_from: None,
+                    resort: None,
                 },
             ),
             (
@@ -167,11 +188,61 @@ mod tests {
                     second_only: false,
                     sort_by_second: false,
                     related_from: Some(129),
+                    resort: None,
                 },
             ),
         ] {
             assert_eq!(source(&hex(h), String::new), src);
             assert_eq!(definition(&src), hex(h));
+        }
+    }
+
+    /// SCH-06 §2.2: `f1`, `f5`, `f8`, `f9` (re-sort Unicode, Français,
+    /// Suédois) and `e1`, `e2` (a list of the file of data source 1).
+    #[test]
+    fn resort_and_external_vectors() {
+        let f1 = [
+            "010000",
+            "0403d00001",
+            "020106",
+            "0001",
+            "020100",
+            "020100",
+            "0001",
+            "020100",
+            "020100",
+            "020100",
+            "017a",
+        ]
+        .concat();
+        let ext = |list: &str| {
+            [
+                "020000", "020100", "020100", "0001", "020100", "020100", "0001", "020100",
+                "020101", list, "017a",
+            ]
+            .concat()
+        };
+        let block = "00000001020100020100000102010002010000010000";
+        let t = |resort| Source::Field {
+            to: 129,
+            field: 6,
+            second: None,
+            second_only: false,
+            sort_by_second: false,
+            related_from: None,
+            resort,
+        };
+        let e = |list| Source::External { source: 1, list };
+        for (h, src) in [
+            (f1.clone(), t(None)),
+            (format!("{f1}{block}00000002"), t(Some(2))),
+            (format!("{f1}{block}00000018"), t(Some(0x18))),
+            (format!("{f1}{block}00000029"), t(Some(0x29))),
+            (ext("020101"), e(1)),
+            (ext("020102"), e(2)),
+        ] {
+            assert_eq!(source(&hex(&h), String::new), src, "{h}");
+            assert_eq!(definition(&src), hex(&h), "{h}");
         }
     }
 

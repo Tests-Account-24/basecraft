@@ -112,6 +112,7 @@ fn second_field_labels() {
         second_only,
         sort_by_second: false,
         related_from: None,
+        resort: None,
     };
     let only = db.add_value_list(&mut file, "Only", &source(true)).unwrap();
     let both = db

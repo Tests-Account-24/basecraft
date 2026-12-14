@@ -754,6 +754,8 @@ impl App {
                         d.db.read_external_containers(dir);
                     }
                 }
+                // SCH-06: the lists of other files this file's lists show.
+                self.refresh_external_lists();
                 if let Some(l) = self.security.login.as_mut() {
                     l.path = Some(p.to_path_buf());
                 }

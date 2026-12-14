@@ -220,6 +220,7 @@ fn db(people: &[(&str, &str, &str)]) -> Database {
         saved: Default::default(),
         recalc: Default::default(),
         windows: Default::default(),
+        external_lists: Default::default(),
         layouts: vec![layout(1, "People"), layout(2, "People List")],
         themes: vec![],
         accounts: vec![],

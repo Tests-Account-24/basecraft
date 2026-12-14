@@ -518,13 +518,16 @@ pub fn value_list_json(db: &engine::Database, v: &fmp12::valuelists::ValueList) 
             second_only,
             sort_by_second,
             related_from,
+            resort,
         } => json!({
             "field": tf(*to, *field),
             "second": second.map(|(t, f)| tf(t, f)),
             "second_only": second_only,
             "sort_by_second": sort_by_second,
             "related_from": related_from.and_then(|r| db.occurrences.iter().find(|o| o.id == r)).map(|o| o.name.clone()),
+            "resort": resort,
         }),
+        Source::External { source, list } => json!({ "data_source": source, "list": list }),
         Source::Unknown(n) => json!(format!("unknown {n}")),
     };
     json!({ "name": v.name, "source": source, "values": db.value_list_values(v.id) })
@@ -561,6 +564,7 @@ fn value_list_source(
                         second_only,
                         sort_by_second,
                         related_from,
+                        resort,
                         ..
                     }) => Source::Field {
                         to,
@@ -569,6 +573,7 @@ fn value_list_source(
                         second_only,
                         sort_by_second,
                         related_from,
+                        resort,
                     },
                     _ => Source::Field {
                         to,
@@ -577,6 +582,7 @@ fn value_list_source(
                         second_only: false,
                         sort_by_second: false,
                         related_from: None,
+                        resort: None,
                     },
                 });
             }

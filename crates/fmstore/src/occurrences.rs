@@ -15,7 +15,8 @@
 //!   Deleting an occurrence deletes its relationships (chosen: FileMaker
 //!   allows no relationship without both ends) and resyncs the derived
 //!   structures ([`crate::relations`]).
-//! - The data source catalog `20` ([`read_sources`], [`add_source`]):
+//! - The data source catalog `20` ([`read_sources`], [`add_source`],
+//!   [`set_source`], [`delete_source`]):
 //!   header `00` / `04` / name index `01` / order index `03` (chosen: as
 //!   SCH-01, the lowest free position) / `FC…`; entries `20/05/<n>` with
 //!   name `10` and path list `82`. 🔸 Header key `07` is not written.
@@ -187,6 +188,8 @@ pub enum GraphError {
     NoCriteria,
     /// A sort entry names an occurrence other than its sorted side.
     BadSort,
+    /// Data source `n` is used by an occurrence or a value list.
+    SourceInUse(u32),
 }
 
 impl fmt::Display for GraphError {
@@ -202,6 +205,7 @@ impl fmt::Display for GraphError {
             Self::Cycle(..) => f.write_str(CYCLE_MESSAGE),
             Self::NoCriteria => f.write_str("a relationship needs a criterion"),
             Self::BadSort => f.write_str("a sort entry names the wrong occurrence"),
+            Self::SourceInUse(id) => write!(f, "data source {id} is in use"),
         }
     }
 }
@@ -615,4 +619,90 @@ pub fn add_source(
     m.insert(ItemKey::value(join(&e, &[&[PATHS]])), v);
     commit(file, &before, &m, layout)?;
     Ok(id)
+}
+
+/// Changes data source `id` (SCH-05 §2.1): its name `10` (and name index,
+/// [`rename_entry`]) and its path list `82`. The same values change
+/// nothing; keys `72`–`74` are kept as they are.
+pub fn set_source(
+    file: &mut Vec<u8>,
+    id: u32,
+    name: &str,
+    paths: &[SourcePath],
+    who: Author<'_>,
+    layout: Layout,
+) -> Result<(), GraphError> {
+    let before = items(file)?;
+    let mut m = before.clone();
+    let srcs = sources_of(&m);
+    let old = srcs.get(&id).ok_or(GraphError::NoSource(id))?;
+    let new = check_name(
+        name,
+        srcs.values()
+            .filter(|s| s.id != id)
+            .map(|s| s.name.as_str()),
+    )?;
+    if new.name != old.name {
+        rename_entry(&mut m, &src_base(), id, &old.name, &new.name, who)?;
+    }
+    let v = encode_paths(paths).ok_or(EncodeError::KeyOverflow)?;
+    let e = join(
+        &src_base(),
+        &[&[ENTRIES], &key_number(id).ok_or(TableError::NoId)?],
+    );
+    m.insert(ItemKey::value(join(&e, &[&[PATHS]])), v);
+    commit(file, &before, &m, layout)?;
+    Ok(())
+}
+
+/// Deletes data source `id` as an occurrence is deleted
+/// ([`delete_occurrence`]): the entry, its name index entry, the order
+/// index closed up, `04` − 1, `00` kept, the header touched. Refused while
+/// an occurrence or a value list uses it (🔸 what FileMaker does then).
+pub fn delete_source(
+    file: &mut Vec<u8>,
+    id: u32,
+    who: Author<'_>,
+    layout: Layout,
+) -> Result<(), GraphError> {
+    let before = items(file)?;
+    let mut m = before.clone();
+    let c = read_cat(&m, &src_base());
+    if !c.entries.contains_key(&id) {
+        return Err(GraphError::NoSource(id));
+    }
+    let used = occs_of(&m)
+        .values()
+        .any(|o| o.def.is_some_and(|d| d.source == id))
+        || crate::valuelists::read_value_lists(file)?
+            .values()
+            .any(|l| l.def.as_ref().is_some_and(|d| d.data_source == id));
+    if used {
+        return Err(GraphError::SourceInUse(id));
+    }
+    let idv = id_value(id).ok_or(TableError::NoId)?;
+    let h = join(&src_base(), &[&[HEADER]]);
+    let ix = join(&h, &[&[NAME_INDEX]]);
+    m.retain(|i, v| {
+        !(i.kind == ItemKind::Value
+            && i.full.len() == ix.len() + 1
+            && i.full.starts_with(&ix)
+            && *v == idv)
+    });
+    let ids: Vec<u32> = c.order.values().copied().filter(|&i| i != id).collect();
+    set_order(&mut m, &h, &ids)?;
+    remove_under(
+        &mut m,
+        &join(
+            &src_base(),
+            &[&[ENTRIES], &key_number(id).ok_or(TableError::NoId)?],
+        ),
+    );
+    m.insert(
+        ItemKey::value(join(&h, &[&[COUNT]])),
+        c.count.saturating_sub(1).to_be_bytes().to_vec(),
+    );
+    touch(&mut m, &h, who)?;
+    commit(file, &before, &m, layout)?;
+    Ok(())
 }

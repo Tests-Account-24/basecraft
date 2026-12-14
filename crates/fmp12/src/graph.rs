@@ -26,6 +26,17 @@ pub struct TableOccurrence {
     pub raw: Vec<u8>,
 }
 
+impl TableOccurrence {
+    /// SCH-04 §2.5: the external data source of the occurrence (entry of
+    /// the catalog `20`), 0 for a table of this file.
+    pub fn source(&self) -> u32 {
+        if self.raw.get(1..3).is_none_or(|b| b == [1, 0]) {
+            return 0;
+        }
+        fmstore::occurrences::OccDef::parse(&self.raw).map_or(0, |d| d.source)
+    }
+}
+
 /// Join operator of a relationship predicate (FORMAT.md §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JoinOp {

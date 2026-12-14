@@ -4,9 +4,15 @@
 //! FileMaker shows them back (`file:absent; file:dsx`). *Créer* adds one
 //! with `fmstore::occurrences::add_source`, its lines typed as in
 //! FileMaker (`file:dsx`, `file:../ds/dsx.fmp12`, `filewin:/C:/…`,
-//! `$$chemin`), separated by `;` or line breaks. Editing and deleting a
-//! source are not offered (`fmstore` writes neither). Open File / Close
-//! File on a source are the script engine's (`script::datafiles`).
+//! `$$chemin`), separated by `;` or line breaks. A source clicked in the
+//! list fills Name and File Path: *Modifier* writes them back
+//! (`fmstore::occurrences::set_source`), *Supprimer* deletes it
+//! (`fmstore::occurrences::delete_source`, refused while an occurrence or
+//! a value list uses it). Open File / Close File on a source are the
+//! script engine's (`script::datafiles`). [`source_file`] reads a source's
+//! file, for Specify Table and value lists of another file.
+
+use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use fmstore::occurrences::{SourcePath, read_sources};
@@ -21,7 +27,33 @@ fn l(fr: &'static str, en: &'static str) -> &'static str {
 struct Dialog {
     name: String,
     paths: String,
+    /// The source clicked in the list.
+    selected: Option<u32>,
     error: Option<String>,
+}
+
+/// The file of FileMaker data source `id` of the file `bytes` whose folder
+/// is `dir` (SCH-05 §2.4: its lines in order, the first file found). No
+/// script runs here: a `$$variable` line reads as empty.
+pub(crate) fn source_path(bytes: &[u8], dir: Option<&Path>, id: u32) -> Option<PathBuf> {
+    let s = read_sources(bytes).ok()?.remove(&id)?;
+    let none = |_: &str| String::new();
+    fmstore::runtime::resolve_paths(dir?, &s.paths, &none, &fmstore::runtime::RealFs).ok()
+}
+
+/// [`source_path`]'s file, read; `None` when missing or not readable.
+pub(crate) fn source_file(bytes: &[u8], dir: Option<&Path>, id: u32) -> Option<fmp12::File> {
+    let b = std::fs::read(source_path(bytes, dir, id)?).ok()?;
+    fmp12::File::from_bytes(b).ok()
+}
+
+fn path_lines(paths: &str) -> Vec<SourcePath> {
+    paths
+        .split([';', '\r', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(SourcePath::parse)
+        .collect()
 }
 
 fn dialog_id() -> egui::Id {
@@ -40,12 +72,7 @@ impl App {
     /// §2.2) and gives Open File its lines; its id.
     pub(crate) fn add_data_source(&mut self, name: &str, paths: &str) -> Result<u32, String> {
         let d = self.doc.as_mut().ok_or("no file")?;
-        let lines: Vec<SourcePath> = paths
-            .split([';', '\r', '\n'])
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(SourcePath::parse)
-            .collect();
+        let lines = path_lines(paths);
         let (user, account) = crate::author_names(d);
         let who = fmstore::tables::Author {
             user: &user,
@@ -63,18 +90,91 @@ impl App {
         Ok(id)
     }
 
+    /// Gives data source `id` the name `name` and the path lines of
+    /// `paths` (SCH-05 §2.1, §2.2).
+    pub(crate) fn set_data_source(
+        &mut self,
+        id: u32,
+        name: &str,
+        paths: &str,
+    ) -> Result<(), String> {
+        let lines = path_lines(paths);
+        self.write_sources(|b, who, lay| {
+            fmstore::occurrences::set_source(b, id, name, &lines, who, lay)
+        })?;
+        if let Some(e) = self.engine.as_mut() {
+            e.more.sources.insert(id, lines);
+        }
+        self.refresh_external_lists();
+        Ok(())
+    }
+
+    /// Deletes data source `id`; refused while it is used.
+    pub(crate) fn delete_data_source(&mut self, id: u32) -> Result<(), String> {
+        self.write_sources(|b, who, lay| fmstore::occurrences::delete_source(b, id, who, lay))?;
+        if let Some(e) = self.engine.as_mut() {
+            e.more.sources.remove(&id);
+        }
+        Ok(())
+    }
+
+    fn write_sources(
+        &mut self,
+        f: impl FnOnce(
+            &mut Vec<u8>,
+            fmstore::tables::Author<'_>,
+            fmstore::update::Layout,
+        ) -> Result<(), fmstore::occurrences::GraphError>,
+    ) -> Result<(), String> {
+        let d = self.doc.as_mut().ok_or("no file")?;
+        let (user, account) = crate::author_names(d);
+        let who = fmstore::tables::Author {
+            user: &user,
+            account: &account,
+        };
+        let mut b = d.file.bytes().to_vec();
+        f(&mut b, who, fmstore::update::Layout::default()).map_err(|e| e.to_string())?;
+        d.file = d.file.replaced(b).map_err(|e| e.to_string())?;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// SCH-06 §2.3 (`e1`, `e2`): the items of every value list of another
+    /// file this file uses, read from the files of their data sources
+    /// ([`source_file`]); a file that cannot be read gives none.
+    pub(crate) fn refresh_external_lists(&mut self) {
+        use fmp12::valuelists::Source;
+        let Some(d) = self.doc.as_mut() else { return };
+        let dir = d.path.as_deref().and_then(Path::parent);
+        let mut files = std::collections::BTreeMap::new();
+        let mut out = std::collections::BTreeMap::new();
+        for v in &d.db.value_lists {
+            let Source::External { source, list } = v.source else {
+                continue;
+            };
+            let db = files.entry(source).or_insert_with(|| {
+                let f = source_file(d.file.bytes(), dir, source)?;
+                engine::Database::load(&f).ok()
+            });
+            if let Some(db) = db {
+                out.insert((source, list), db.value_list_values(list));
+            }
+        }
+        d.db.external_lists = out;
+    }
+
     /// Manage External Data Sources while it is open.
     pub(crate) fn data_sources_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut dlg) = ctx.data(|m| m.get_temp::<Dialog>(dialog_id())) else {
             return;
         };
         let Some(d) = self.doc.as_ref() else { return };
-        let sources: Vec<(String, String)> = read_sources(d.file.bytes())
+        let sources: Vec<(u32, String, String)> = read_sources(d.file.bytes())
             .unwrap_or_default()
             .into_values()
             .map(|s| {
                 let p: Vec<String> = s.paths.iter().map(SourcePath::display).collect();
-                (s.name, p.join("; "))
+                (s.id, s.name, p.join("; "))
             })
             .collect();
         let title = format!(
@@ -85,7 +185,7 @@ impl App {
             ),
             d.name
         );
-        let (mut close, mut create) = (false, false);
+        let (mut close, mut create, mut modify, mut delete) = (false, false, false, false);
         let shut = wpf::dialog(ctx, "data_sources", &title, [560.0, 380.0], |ui| {
             use wpf::{INK, at};
             let o = wpf::origin(ui);
@@ -97,10 +197,24 @@ impl App {
             wpf::header_cell(ui, at(o, [13.0, 13.0, 180.0, 22.0]), l("Nom", "Name"));
             let r = at(o, [193.0, 13.0, 354.0, 22.0]);
             wpf::header_cell(ui, r, l("Chemins d'accès", "File Paths"));
-            for (i, (name, paths)) in sources.iter().enumerate() {
+            for (i, (id, name, paths)) in sources.iter().enumerate() {
                 let y = 37.0 + 20.0 * i as f32;
-                wpf::cell(ui, at(o, [18.0, y, 170.0, 20.0]), 170.0, name, INK);
-                wpf::cell(ui, at(o, [198.0, y, 344.0, 20.0]), 344.0, paths, INK);
+                let r = at(o, [13.0, y, 534.0, 20.0]);
+                if dlg.selected == Some(*id) {
+                    ui.painter()
+                        .rect_filled(r, 0.0, crate::chrome::rgb(0xCCE8FF));
+                }
+                let hits = [
+                    wpf::row(ui, r, ("ds_row", *id)),
+                    wpf::cell(ui, at(o, [18.0, y, 170.0, 20.0]), 170.0, name, INK),
+                    wpf::cell(ui, at(o, [198.0, y, 344.0, 20.0]), 344.0, paths, INK),
+                ];
+                if hits.iter().any(|h| h.clicked()) {
+                    dlg.selected = Some(*id);
+                    dlg.name = name.clone();
+                    dlg.paths = paths.clone();
+                    dlg.error = None;
+                }
             }
             wpf::text(ui, o, 12.0, 228.0, l("Nom :", "Name:"), INK);
             let r = at(o, [130.0, 224.0, 418.0, 22.0]);
@@ -130,6 +244,15 @@ impl App {
             {
                 create = true;
             }
+            let sel = dlg.selected.is_some();
+            let r = at(o, [93.0, 346.0, 75.0, 22.0]);
+            if wpf::button(ui, r, l("Modifier", "Edit"), ready && sel, false).clicked() {
+                modify = true;
+            }
+            let r = at(o, [174.0, 346.0, 75.0, 22.0]);
+            if wpf::button(ui, r, l("Supprimer", "Delete"), sel, false).clicked() {
+                delete = true;
+            }
             if wpf::button(ui, at(o, [473.0, 346.0, 75.0, 22.0]), "OK", true, true).clicked() {
                 close = true;
             }
@@ -138,6 +261,18 @@ impl App {
             let (name, paths) = (dlg.name.trim().to_string(), dlg.paths.clone());
             match self.add_data_source(&name, &paths) {
                 Ok(_) => dlg = Dialog::default(),
+                Err(e) => dlg.error = Some(e),
+            }
+        }
+        if let Some(id) = dlg.selected.filter(|_| modify || delete) {
+            let r = if modify {
+                let name = dlg.name.trim().to_string();
+                self.set_data_source(id, &name, &dlg.paths.clone())
+            } else {
+                self.delete_data_source(id)
+            };
+            match r {
+                Ok(()) => dlg = Dialog::default(),
                 Err(e) => dlg.error = Some(e),
             }
         }

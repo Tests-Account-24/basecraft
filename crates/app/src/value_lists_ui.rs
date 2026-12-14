@@ -2,12 +2,12 @@
 //! (the lists, their order, Create / Edit / Duplicate / Delete),
 //! *Modifier la liste* (name, custom values kept as typed) and
 //! *Rubriques pour la liste de valeurs* (first and second field, related
-//! values, sort). Nothing reaches the file before OK, which writes every
-//! change in one schema edit (`fmp12::schema_edit`, then
-//! `Database::reload_schema`); Cancel with changes asks first.
-//!
-//! 🔸 Greyed, as `fmp12::valuelists::Source` cannot hold them: a list
-//! from another file, « Trier de nouveau les valeurs en fonction de ».
+//! values, sort, « Trier de nouveau les valeurs en fonction de » and its
+//! language, SCH-06 §2.2) and « Utiliser la liste d'un autre fichier »
+//! (a FileMaker data source and a list of its file, SCH-06 §2.2 type
+//! `02`). Nothing reaches the file before OK, which writes every change in
+//! one schema edit (`fmp12::schema_edit`, then `Database::reload_schema`);
+//! Cancel with changes asks first.
 
 use eframe::egui;
 use fmp12::valuelists::Source;
@@ -120,6 +120,8 @@ struct Fields {
     second_only: bool,
     sort_by_second: bool,
     related_from: Option<u32>,
+    /// « Trier de nouveau… »: the REC-03c language code.
+    resort: Option<u32>,
 }
 
 impl Fields {
@@ -135,6 +137,7 @@ impl Fields {
             second_only: self.second_only && second.is_some(),
             sort_by_second: self.sort_by_second && second.is_some(),
             related_from: self.related_from,
+            resort: self.resort,
         })
     }
 }
@@ -148,6 +151,11 @@ struct Edit {
     /// Custom values, one per line, as typed.
     values: String,
     fields: Fields,
+    /// « Utiliser la liste d'un autre fichier »: (data source, list id),
+    /// 0 for none chosen yet.
+    other: Option<(u32, u32)>,
+    /// The lists of the chosen source's file: (source, [(id, name)]).
+    other_lists: Option<(u32, Vec<(u32, String)>)>,
     /// The field dialog, open, with the choice it falls back to.
     choosing: Option<Fields>,
     alert: Option<&'static str>,
@@ -163,6 +171,8 @@ impl Edit {
             custom: true,
             values: String::new(),
             fields: Fields::default(),
+            other: None,
+            other_lists: None,
             choosing: None,
             named: false,
             alert: None,
@@ -176,6 +186,7 @@ impl Edit {
                 second_only,
                 sort_by_second,
                 related_from,
+                resort,
             } => {
                 e.custom = false;
                 e.fields = Fields {
@@ -185,7 +196,12 @@ impl Edit {
                     second_only: *second_only,
                     sort_by_second: *sort_by_second,
                     related_from: *related_from,
+                    resort: *resort,
                 };
+            }
+            Source::External { source, list } => {
+                e.custom = false;
+                e.other = Some((*source, *list));
             }
             Source::Unknown(_) => {}
         }
@@ -194,6 +210,9 @@ impl Edit {
 
     /// The source: custom values kept as typed (a final return dropped).
     fn source(&self) -> Source {
+        if let Some((source, list)) = self.other.filter(|_| !self.custom) {
+            return Source::External { source, list };
+        }
         match self.fields.source().filter(|_| !self.custom) {
             Some(s) => s,
             None => {
@@ -226,6 +245,8 @@ struct Dialog {
     discard: bool,
     /// The layout's occurrence (« Table active »).
     active_to: u32,
+    /// The file's FileMaker data sources (SCH-05): (id, name).
+    sources: Vec<(u32, String)>,
     error: Option<String>,
 }
 
@@ -278,7 +299,7 @@ fn values_text(db: &engine::Database, s: &Source) -> String {
             };
             format!("{head} {}", fields_text(db, s))
         }
-        Source::Unknown(_) => String::new(),
+        Source::External { .. } | Source::Unknown(_) => String::new(),
     }
 }
 
@@ -325,9 +346,15 @@ impl App {
             .layouts
             .get(self.layout)
             .map_or(0, |l| (l.table_occurrence & 0xFFF) as u32);
+        let sources = fmstore::occurrences::read_sources(d.file.bytes())
+            .unwrap_or_default()
+            .into_values()
+            .map(|s| (s.id, s.name))
+            .collect();
         let dlg = Dialog {
             rows,
             active_to,
+            sources,
             ..Default::default()
         };
         ctx.data_mut(|m| m.insert_temp(dialog_id(), dlg));
@@ -405,8 +432,15 @@ impl App {
                             ui.painter().rect_filled(r, 0.0, chrome::rgb(0xCCE8FF));
                         }
                         let row = &dlg.rows[i];
+                        // ponytail: a list of another file shows its data
+                        // source's name, and no values (its file is not read).
                         let source = match row.source {
                             Source::Field { .. } => t("Field"),
+                            Source::External { source, .. } => dlg
+                                .sources
+                                .iter()
+                                .find(|s| s.0 == source)
+                                .map_or(t("<unknown>"), |s| s.1.as_str()),
                             _ => t("Custom Values"),
                         };
                         let values = values_text(db, &row.source);
@@ -492,6 +526,18 @@ impl App {
                     close = Some(false);
                 }
             }
+            // The other file's lists, read once per data source chosen.
+            if let Some(e) = dlg.edit.as_mut()
+                && let Some((src, _)) = e.other.filter(|o| o.0 != 0)
+                && e.other_lists.as_ref().is_none_or(|(s, _)| *s != src)
+            {
+                let dir = d.path.as_deref().and_then(std::path::Path::parent);
+                let lists = crate::sources_ui::source_file(d.file.bytes(), dir, src)
+                    .and_then(|f| fmp12::valuelists::value_lists(&f).ok())
+                    .unwrap_or_default();
+                let lists = lists.into_iter().map(|l| (l.id, l.name)).collect();
+                e.other_lists = Some((src, lists));
+            }
             if dlg.edit.is_some() {
                 editor(ui.ctx(), db, &mut dlg);
             }
@@ -561,6 +607,7 @@ impl App {
         d.db.reload_schema(&mut d.file, ed.finish().map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         self.dirty = true;
+        self.refresh_external_lists();
         Ok(())
     }
 }
@@ -570,6 +617,7 @@ fn editor(ctx: &egui::Context, db: &engine::Database, dlg: &mut Dialog) {
     use wpf::{INK, at};
     let active_to = dlg.active_to;
     let rows = dlg.rows.clone();
+    let sources = dlg.sources.clone();
     let Some(e) = dlg.edit.as_mut() else { return };
     let mut close = None;
     // VIS-14: a 463 × 349 px client area.
@@ -596,35 +644,72 @@ fn editor(ctx: &egui::Context, db: &engine::Database, dlg: &mut Dialog) {
             st.store(ui.ctx(), name.id);
         }
         wpf::group(ui, o, [11.0, 74.0, 442.0, 266.0], t("Values"), wpf::BG);
+        let by_field = !e.custom && e.other.is_none();
         let r = at(o, [20.0, 94.0, 140.0, 16.0]);
-        if wpf::radio_in(ui, r, t("Use values from field:"), !e.custom, true) && e.custom {
+        if wpf::radio_in(ui, r, t("Use values from field:"), by_field, true) && !by_field {
             e.choosing = Some(e.fields.clone());
             e.custom = false;
+            e.other = None;
         }
         let r = at(o, [218.0, 90.0, 99.0, 22.0]);
-        if wpf::button(ui, r, t("Specify Fields…"), !e.custom, false).clicked() {
+        if wpf::button(ui, r, t("Specify Fields…"), by_field, false).clicked() {
             e.choosing = Some(e.fields.clone());
         }
         let shown = match e.fields.source() {
             Some(s) => fields_text(db, &s),
             None => format!("“{}”", t("<Undefined>")),
         };
-        let ink = if e.custom { grey } else { INK };
+        let ink = if by_field { INK } else { grey };
         wpf::text_in(ui, at(o, [40.0, 115.0, 402.0, 16.0]), &shown, &shown, ink);
-        // 🔸 greyed: `Source` cannot hold a list from another file.
+        // SCH-06 §2.2 type `02`: a FileMaker data source, then a list of
+        // its file.
         let other = t("Use value list from another file:");
-        wpf::radio_in(ui, at(o, [20.0, 138.0, 198.0, 16.0]), other, false, false);
+        let on = !e.custom && e.other.is_some();
+        if wpf::radio_in(ui, at(o, [20.0, 138.0, 198.0, 16.0]), other, on, true) && !on {
+            e.custom = false;
+            e.other = Some((0, 0));
+        }
+        let (src, list) = e.other.unwrap_or_default();
         let unknown = t("<unknown>");
-        let none: [(u8, &str, bool); 0] = [];
-        for (y, id) in [(135.0, "vl_file"), (161.0, "vl_other")] {
-            let r = at(o, [218.0, y, 224.0, 21.0]);
-            wpf::combo_look(ui, r, id, unknown, false, &none, true);
+        let named = |items: &[(u32, String)], id: u32| {
+            items
+                .iter()
+                .find(|x| x.0 == id)
+                .map_or(unknown.to_string(), |x| x.1.clone())
+        };
+        let items: Vec<_> = sources
+            .iter()
+            .map(|(id, n)| (*id, n.as_str(), *id == src))
+            .collect();
+        let r = at(o, [218.0, 135.0, 224.0, 21.0]);
+        let shown = named(&sources, src);
+        if let Some(p) = wpf::combo_look(ui, r, "vl_file", &shown, on, &items, true)
+            && p != src
+        {
+            e.other = Some((p, 0));
+        }
+        let lists = e
+            .other_lists
+            .as_ref()
+            .filter(|(s, _)| *s == src && src != 0)
+            .map_or(&[][..], |(_, l)| &l[..]);
+        let items: Vec<_> = lists
+            .iter()
+            .map(|(id, n)| (*id, n.as_str(), *id == list))
+            .collect();
+        let r = at(o, [218.0, 161.0, 224.0, 21.0]);
+        let shown = named(lists, list);
+        let pick = wpf::combo_look(ui, r, "vl_other", &shown, on && src != 0, &items, true);
+        if let Some(p) = pick {
+            e.other = Some((src, p));
         }
         let s = t("Value List:");
-        wpf::text(ui, o, 211.0 - wpf::width(ui, s), 165.0, s, grey);
+        let ink = if on { INK } else { grey };
+        wpf::text(ui, o, 211.0 - wpf::width(ui, s), 165.0, s, ink);
         let r = at(o, [20.0, 190.0, 200.0, 16.0]);
         if wpf::radio_in(ui, r, t("Use custom values"), e.custom, true) {
             e.custom = true;
+            e.other = None;
         }
         let r = at(o, [38.0, 210.0, 246.0, 115.0]);
         wpf::text_box(ui, r, &mut e.values, t("Custom Values"), e.custom);
@@ -649,7 +734,9 @@ fn editor(ctx: &egui::Context, db: &engine::Database, dlg: &mut Dialog) {
         );
         let r = at(o, [296.0, 200.0, 146.0, 124.0]);
         wpf::para_named(ui, r, &format!("{a} / {b}"), &format!("{a}\n\n{b}"));
-        if wpf::button(ui, at(o, [298.0, 346.0, 75.0, 22.0]), t("OK"), true, true).clicked() {
+        // A list of another file needs both choices.
+        let ready = e.custom || e.other.is_none_or(|(s, l)| s != 0 && l != 0);
+        if wpf::button(ui, at(o, [298.0, 346.0, 75.0, 22.0]), t("OK"), ready, true).clicked() {
             close = Some(true);
         }
         if wpf::button(
@@ -883,23 +970,20 @@ fn fields_dialog(ctx: &egui::Context, db: &engine::Database, e: &mut Edit, activ
         if wpf::radio_in(ui, r, t("Second field"), f.sort_by_second, two) {
             f.sort_by_second = true;
         }
-        // 🔸 not stored by `Source`: shown greyed.
-        let mut off = false;
+        // SCH-06 §2.2: the re-sort language, a REC-03c code.
+        let mut on = f.resort.is_some();
         let r = at(o, [11.0, 458.0, 251.0, 21.0]);
-        wpf::check_in(ui, r, t("Re-sort values based on:"), true, &mut off, false);
-        let lang = if i18n::french() {
-            "Français"
-        } else {
-            "English"
-        };
-        wpf::combo::<u8>(
-            ui,
-            at(o, [281.0, 458.0, 180.0, 21.0]),
-            "vl_lang",
-            lang,
-            false,
-            &[],
-        );
+        if wpf::check_in(ui, r, t("Re-sort values based on:"), true, &mut on, first).clicked() {
+            f.resort = on.then(default_language);
+        }
+        let langs = languages();
+        let cur = f.resort.unwrap_or_else(default_language);
+        let shown = langs.iter().find(|l| l.0 == cur).map_or("", |l| l.1);
+        let items: Vec<_> = langs.iter().map(|&(c, n)| (c, n, c == cur)).collect();
+        let r = at(o, [281.0, 458.0, 180.0, 21.0]);
+        if let Some(c) = wpf::combo(ui, r, "vl_lang", shown, on && first, &items) {
+            f.resort = Some(c);
+        }
         let r = at(o, [393.0, 491.0, 75.0, 22.0]);
         if wpf::button(ui, r, t("OK"), f.source().is_some(), true).clicked() {
             close = Some(true);
@@ -926,6 +1010,30 @@ fn fields_dialog(ctx: &egui::Context, db: &engine::Database, e: &mut Edit, activ
         }
         None => {}
     }
+}
+
+/// The languages of « Trier de nouveau… » (REC-03c `languages.tsv`, the
+/// menu's): (W3 code, name shown).
+fn languages() -> Vec<(u32, &'static str)> {
+    fmstore::index::Lang::ALL
+        .into_iter()
+        .filter_map(|l| {
+            let i = l.info()?;
+            let name = if i18n::french() { i.menu? } else { i.name };
+            Some((u32::from(i.w3?), name))
+        })
+        .collect()
+}
+
+/// The language the re-sort starts on: the application's.
+// ponytail: SCH-06 does not say which one FileMaker preselects.
+fn default_language() -> u32 {
+    let l = if i18n::french() {
+        fmstore::index::Lang::French
+    } else {
+        fmstore::index::Lang::English
+    };
+    l.w3().map_or(0, u32::from)
 }
 
 #[cfg(test)]
@@ -1227,5 +1335,89 @@ mod tests {
         let r = d.db.new_record(c).unwrap();
         d.db.set_values(c, r, &[(name, "Ann".into())]);
         assert_eq!(d.db.value_list_values(vl), ["Ada", "Ann", "Bob"]);
+    }
+
+    /// SCH-06 §2.2, §2.3 (`e1`, `e2`, V14, V23) through the dialog: a
+    /// data source `vlx` (SCH-05), « Utiliser la liste d'un autre fichier »
+    /// lists the other file's lists; OK stores `02 00 00 … 020101 020102
+    /// 017A` and the list shows the other file's values.
+    #[test]
+    fn sch06_list_of_another_file() {
+        let dir = std::env::temp_dir().join(format!("basecraft_sch06e_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let vlx = fmp12::File::from_bytes(fmp12::schema_edit::new_file("vlx").unwrap()).unwrap();
+        let mut ed = fmp12::schema_edit::Editor::open(&vlx).unwrap();
+        let vl = "Marie\rjean\rx\r-\r10\rzzz\rabc123";
+        ed.add_value_list("vl", &Source::Custom(vl.into())).unwrap();
+        ed.add_value_list("vn", &Source::Custom("10\r1,5\r-3\rabc".into()))
+            .unwrap();
+        std::fs::write(dir.join("vlx.fmp12"), ed.finish().unwrap()).unwrap();
+        let main = dir.join("vls.fmp12");
+        std::fs::write(&main, fmp12::schema_edit::new_file("fnd").unwrap()).unwrap();
+        let mut app = App::default();
+        app.load_path(&main);
+        let src = app.add_data_source("vlx", "file:vlx").unwrap();
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        crate::prefs::get();
+        i18n::set_french(Some(true));
+        let ctx = h.ctx.clone();
+        h.state_mut().open_value_lists(&ctx);
+        h.run_steps(2);
+        click(&mut h, "Créer...");
+        click(&mut h, "Utiliser la liste d'un autre fichier :");
+        let ok = h.get_all_by_label("OK").last().unwrap();
+        assert!(
+            ok.accesskit_node().is_disabled(),
+            "a source and a list first"
+        );
+        with_edit(&mut h, |e| e.other = Some((src, 0)));
+        h.run_steps(2);
+        let e = dialog(&h).unwrap().edit.unwrap();
+        let names = e.other_lists.unwrap();
+        assert_eq!(names.0, src);
+        let names: Vec<&str> = names.1.iter().map(|l| l.1.as_str()).collect();
+        assert_eq!(names, ["vl", "vn"]);
+        for (name, list) in [("e1", 1), ("e2", 2)] {
+            with_edit(&mut h, |e| {
+                e.name = name.into();
+                e.other = Some((src, list));
+            });
+            click(&mut h, "OK");
+            if name == "e1" {
+                click(&mut h, "Créer...");
+                click(&mut h, "Utiliser la liste d'un autre fichier :");
+            }
+        }
+        h.get_all_by_label("OK").last().unwrap().click();
+        h.run_steps(3);
+        assert!(dialog(&h).is_none());
+        let d = h.state().doc.as_ref().unwrap();
+        let lists = fmstore::valuelists::read_value_lists(d.file.bytes()).unwrap();
+        let def = |n: &str| {
+            let l = lists.values().find(|l| l.name == n).unwrap();
+            l.def
+                .as_ref()
+                .and_then(fmstore::valuelists::VlDef::encode)
+                .unwrap()
+        };
+        let hex = |b: Vec<u8>| b.iter().map(|x| format!("{x:02X}")).collect::<String>();
+        let e = |list: &str| {
+            format!("020000020100020100000102010002010000010201000201{src:02X}0201{list}017A")
+        };
+        assert_eq!(hex(def("e1")), e("01"), "e1");
+        assert_eq!(hex(def("e2")), e("02"), "e2");
+        let ev = |s: &str| d.db.eval_source(s, d.db.tables[0].id, 0, None).to_text();
+        assert_eq!(ev("ValueListItems ( \"\" ; \"e1\" )"), vl, "V14");
+        assert_eq!(
+            ev("ValueListItems ( \"\" ; \"E2\" )"),
+            "10\r1,5\r-3\rabc",
+            "V26"
+        );
+        // The source is in use: Supprimer is refused.
+        assert!(h.state_mut().delete_data_source(src).is_err());
+        i18n::set_french(None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
