@@ -81,6 +81,8 @@ mod native {
     const CREATE_FOLDERS: u32 = 0x200;
     /// Save Records as JSONL: a table ([128] key 17).
     const TABLE: u32 = 0x100;
+    /// « Requested data is missing ».
+    const DATA_MISSING: u32 = 10;
     /// Save a Copy as XML: details for analysis tools, binary data.
     const DETAILS: u32 = 0x100;
     const BINARY: u32 = 0x200;
@@ -100,10 +102,10 @@ mod native {
                         None => String::new(),
                     };
                     let file = host.window().host.file_name.clone();
-                    let (code, out) = dataapi::execute(host, &file, &req);
+                    let (code, out, msg) = dataapi::execute(host, &file, &req);
                     self.deliver(host, frame, s, Value::text(out), s.options & SELECT != 0)?;
                     if code != 0 {
-                        self.step_detail = dataapi::message(code).to_string();
+                        self.step_detail = msg;
                         return Err(code);
                     }
                     Ok(Flow::Next)
@@ -320,6 +322,12 @@ mod native {
                 .then(|| s.raw_params.get(&[128], 17))
                 .flatten()
                 .and_then(|b| fmp12::graph::to_ref(&b));
+            // SCR-24 §2.6 (J01): nothing to save from (no table, no
+            // completion field, no user prompt, as every pasted form): 10,
+            // no file.
+            if table_to.is_none() && completion.is_none() && s.raw_params.calc(3).is_none() {
+                return Err(DATA_MISSING);
+            }
             let to = table_to.unwrap_or(completion.map_or(layout_to, |f| f.to));
             let tid = host.db().table_of(to).ok_or(error::FIELD_MISSING)?.id;
             let w = host.window().clone();
