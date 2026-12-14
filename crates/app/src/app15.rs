@@ -279,12 +279,12 @@ impl App {
         };
         let text = self.request.get(&f).cloned().unwrap_or_default();
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(p) = rfd::FileDialog::new()
-            .set_title(l("Exporter des rubriques", "Export Field Contents"))
-            .add_filter(l("Tout format", "All formats"), &["*"])
-            .set_file_name(l("Sans titre.txt", "Untitled.txt"))
-            .save_file()
-            && let Err(e) = std::fs::write(p, text)
+        if let Some(p) = crate::launch::save_file(
+            rfd::FileDialog::new()
+                .set_title(l("Exporter des rubriques", "Export Field Contents"))
+                .add_filter(l("Tout format", "All formats"), &["*"])
+                .set_file_name(l("Sans titre.txt", "Untitled.txt")),
+        ) && let Err(e) = std::fs::write(p, text)
         {
             self.error = Some(e.to_string());
         }
@@ -380,15 +380,15 @@ impl App {
         };
         let name = self.doc.as_ref().map_or(String::new(), |d| d.name.clone());
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(p) = rfd::FileDialog::new()
-            .set_title(l("Enregistrer en lien snapshot", "Save as Snapshot Link"))
-            .add_filter(
-                l("Fichiers de lien snapshot", "Snapshot link files"),
-                &["fmpsl"],
-            )
-            .set_file_name(format!("{name}.fmpsl"))
-            .save_file()
-            && let Err(e) = std::fs::write(p, s.write())
+        if let Some(p) = crate::launch::save_file(
+            rfd::FileDialog::new()
+                .set_title(l("Enregistrer en lien snapshot", "Save as Snapshot Link"))
+                .add_filter(
+                    l("Fichiers de lien snapshot", "Snapshot link files"),
+                    &["fmpsl"],
+                )
+                .set_file_name(format!("{name}.fmpsl")),
+        ) && let Err(e) = std::fs::write(p, s.write())
         {
             self.error = Some(e.to_string());
         }

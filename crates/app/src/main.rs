@@ -581,10 +581,14 @@ impl App {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn open_dialog(&mut self, _ctx: &egui::Context) {
-        if let Some(p) = rfd::FileDialog::new()
+        // The tests answer with `value_lists_ui::OPEN_FILE`.
+        #[cfg(test)]
+        let picked = value_lists_ui::OPEN_FILE.with(|p| p.borrow_mut().take());
+        #[cfg(not(test))]
+        let picked = rfd::FileDialog::new()
             .add_filter("FileMaker", &["fmp12", "fmpsl"])
-            .pick_file()
-        {
+            .pick_file();
+        if let Some(p) = picked {
             self.open_path(&p);
         }
     }

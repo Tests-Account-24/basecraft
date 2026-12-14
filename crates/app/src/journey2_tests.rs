@@ -417,6 +417,11 @@ fn journey_layout_inserts_guides_styles() {
 impl J {
     /// Object `id` dragged `dx` points sideways.
     fn move_object(&mut self, id: u64, dx: f32) {
+        self.move_object_by(id, dx, 0.0);
+    }
+
+    /// Object `id` dragged by (`dx`, `dy`) points.
+    fn move_object_by(&mut self, id: u64, dx: f32, dy: f32) {
         let ds = self.app().designer.as_ref().unwrap();
         let o = ds.layout.objects.iter().find(|o| o.id == id).unwrap();
         let b = ds.layout.absolute(o);
@@ -424,7 +429,7 @@ impl J {
             (b.left as f32 + b.right as f32) / 2.0,
             (b.top as f32 + b.bottom as f32) / 2.0,
         );
-        self.drag_canvas((x, y), (x + dx, y));
+        self.drag_canvas((x, y), (x + dx, y + dy));
     }
 
     /// Like [`J::menu`], the top menu of window `title`'s menu bar.
@@ -938,5 +943,229 @@ fn journey_value_list_from_another_file_and_sources() {
     j.reopen(&path);
     assert_eq!(sources(&j), ["Towns"], "sources after reopening");
     assert_eq!(list(&j), Some(src), "the list after reopening");
+    j.finish();
+}
+
+/// A checkbox set and a radio button set on a list of three values,
+/// placed with Insert › Field/Control; in Browse two boxes ticked and one
+/// button chosen; kept and shown after reopening.
+#[test]
+fn journey_checkbox_and_radio_sets() {
+    let (mut j, path) = start("Chk");
+    assert!(j.menu(&["File", "Manage", "Value Lists…"]));
+    assert!(j.click("New…"));
+    assert!(j.type_into("Value List Name:", "Colours"));
+    let at = j.lowest_input().expect("custom values box");
+    j.type_at(at, "Red\nGreen\nBlue");
+    assert!(j.click("OK"));
+    assert!(j.click("OK"));
+    j.add_text_field("Tags");
+    j.add_text_field("Pick");
+    assert!(j.menu(&["View", "Layout Mode"]));
+    for (item, field, y) in [
+        ("Checkbox Set", "Tags", 200.0),
+        ("Radio Button Set", "Pick", 330.0),
+    ] {
+        assert!(
+            j.menu(&["Insert", "Field/Control", item]),
+            "Insert › Field/Control › {item}"
+        );
+        assert!(j.click(field), "{field} in Specify Field");
+        assert!(j.click("OK"), "Specify Field's OK");
+        let sel = j.app().designer.as_ref().unwrap().selection();
+        let id = objects(&j)
+            .into_iter()
+            .find(|o| o.kind == K::FIELD && sel.contains(&o.id))
+            .map(|o| o.id)
+            .expect("the field object selected");
+        // Inserted at the same place: moved apart.
+        j.move_object_by(id, 0.0, y - 100.0);
+        assert!(j.click(tr("Data")), "Inspector › Data");
+        if j.text_rect(tr("Value list")).is_none() {
+            j.click(crate::design::panes::t("Field"));
+        }
+        assert!(j.pick(tr("<None>"), "Colours"), "value list menu for {field}");
+        let o = objects(&j).into_iter().find(|o| o.id == id).unwrap();
+        assert!(o.value_list.is_some(), "{field}: no value list");
+    }
+    assert!(j.menu(&["Layouts", "Save Layout"]));
+    assert!(j.menu(&["View", "Browse Mode"]));
+    assert!(j.menu(&["Records", "New Record"]));
+    for v in ["Red", "Blue"] {
+        let at = j
+            .h
+            .query_all_by_role(Role::CheckBox)
+            .find(|n| n.accesskit_node().label().as_deref() == Some(v))
+            .map(|n| n.rect().center())
+            .expect("the checkbox");
+        press(&mut j.h, at);
+        j.run(2);
+    }
+    // The radio set's « Green » (the second « Green » drawn).
+    let greens: Vec<egui::Pos2> = j
+        .h
+        .query_all_by_label("Green")
+        .map(|n| n.rect().center())
+        .collect();
+    assert_eq!(greens.len(), 2, "both sets show « Green »");
+    let lowest = *greens.iter().max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    press(&mut j.h, lowest);
+    j.run(2);
+    let at = j.field_box("Tags").map(|p| p + egui::vec2(0.0, 400.0));
+    if let Some(at) = at {
+        press(&mut j.h, at);
+        j.run(2);
+    }
+    let vals = |j: &J| {
+        (
+            j.values("Chk", "Tags").first().cloned().unwrap_or_default(),
+            j.values("Chk", "Pick").first().cloned().unwrap_or_default(),
+        )
+    };
+    let (tags, pick) = vals(&j);
+    let mut t: Vec<&str> = tags.split(['\r', '\n']).collect();
+    t.sort();
+    assert_eq!(t, ["Blue", "Red"], "the checkboxes ticked");
+    assert_eq!(pick, "Green", "the radio button chosen");
+    j.reopen(&path);
+    assert_eq!(vals(&j), (tags, pick), "values after reopening");
+    for v in ["Red", "Green", "Blue"] {
+        assert_eq!(
+            j.h.query_all_by_label(v).count(),
+            2,
+            "« {v} » in both sets after reopening"
+        );
+    }
+    j.finish();
+}
+
+/// Insert › Popover Button and Button Bar: each made at once with its
+/// setup panel; the popover opens in Browse mode on a click.
+#[test]
+fn journey_popover_and_button_bar() {
+    let (mut j, path) = start("Pop");
+    assert!(j.menu(&["View", "Layout Mode"]));
+    assert!(
+        j.menu(&["Insert", "Popover Button"]),
+        "Insert › Popover Button"
+    );
+    assert!(
+        j.text_rect(crate::design::controls_ui::t("Popover Button Setup"))
+            .is_some(),
+        "no Popover Button Setup panel"
+    );
+    assert!(j.type_into("Label", "Pop"), "the popover button's label");
+    let pb = objects(&j)
+        .into_iter()
+        .find(|o| o.kind == K::POPOVER_BUTTON)
+        .expect("a popover button");
+    j.move_object(pb.id, 300.0);
+    j.click("Close ×");
+    assert!(j.menu(&["Insert", "Button Bar"]), "Insert › Button Bar");
+    assert!(
+        j.text_rect(crate::design::controls_ui::t("Button Bar Setup"))
+            .is_some(),
+        "no Button Bar Setup panel"
+    );
+    assert!(j.click("Add segment"), "Add segment");
+    j.click("Close ×");
+    let bar = objects(&j)
+        .into_iter()
+        .find(|o| o.kind == K::BUTTON_BAR)
+        .expect("a button bar");
+    let segs = objects(&j).iter().filter(|o| o.parent == Some(bar.id)).count();
+    assert!(segs >= 3, "segments: {segs}");
+    // Format › Popover Button Setup reopens the panel.
+    j.click_object(pb.id, false);
+    assert!(
+        j.menu(&["Format", "Popover Button Setup"]),
+        "Format › Popover Button Setup"
+    );
+    j.click("Close ×");
+    assert!(j.menu(&["Layouts", "Save Layout"]));
+    assert!(j.menu(&["View", "Browse Mode"]));
+    assert!(j.menu(&["Records", "New Record"]));
+    assert!(j.press_label("Pop"), "the popover button in Browse");
+    j.run(2);
+    assert!(j.app().objs.popover.is_some(), "the popover did not open");
+    j.reopen(&path);
+    let os = objects(&j);
+    assert!(os.iter().any(|o| o.kind == K::POPOVER_BUTTON && o.text.as_deref() == Some("Pop")));
+    assert!(os.iter().any(|o| o.kind == K::POPOVER));
+    let bar = os.iter().find(|o| o.kind == K::BUTTON_BAR).expect("bar after reopening");
+    assert_eq!(
+        os.iter().filter(|o| o.parent == Some(bar.id)).count(),
+        segs,
+        "segments after reopening"
+    );
+    j.finish();
+}
+
+/// Tools › Database Design Report… (HTML, then XML) into a folder; File ›
+/// Save/Send Records As › Snapshot Link…, then File › Open… on it; View ›
+/// Ruler; Help › About BaseCraft….
+#[test]
+fn journey_ddr_snapshot_ruler_about() {
+    let (mut j, path) = start("Rep");
+    let dir = path.parent().unwrap().to_path_buf();
+    j.add_text_field("Nom");
+    j.new_record_with("Nom", "Un");
+    j.new_record_with("Nom", "Deux");
+    for (fmt, file) in [("HTML", "Summary.html"), ("XML", "Summary.xml")] {
+        assert!(
+            j.menu(&["Tools", "Database Design Report…"]),
+            "Tools › Database Design Report…"
+        );
+        assert!(j.click(fmt), "{fmt}");
+        // Not opened in the browser.
+        if j
+            .h
+            .query_all_by_label("Automatically open report when done")
+            .any(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+        {
+            j.click("Automatically open report when done");
+        }
+        crate::launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(dir.join(file)));
+        assert!(j.click("Create"), "the report's Create");
+        assert!(dir.join(file).exists(), "no {file}: {:?}", j.app().error);
+    }
+    let xml = std::fs::read(dir.join("Rep_fmp12.xml")).unwrap_or_default();
+    assert!(!xml.is_empty(), "no Rep_fmp12.xml");
+    // Snapshot Link: the found set (one record found).
+    assert!(j.menu(&["View", "Find Mode"]));
+    let at = j.field_box("Nom").unwrap();
+    j.type_at(at, "Deux");
+    j.h.key_press(egui::Key::Enter);
+    j.run(4);
+    let link = dir.join("Rep.fmpsl");
+    crate::launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(link.clone()));
+    assert!(
+        j.menu(&["File", "Save/Send Records As", "Snapshot Link…"]),
+        "File › Save/Send Records As › Snapshot Link…"
+    );
+    assert!(link.exists(), "no snapshot link: {:?}", j.app().error);
+    assert!(j.menu(&["Records", "Show All Records"]));
+    crate::value_lists_ui::OPEN_FILE.with(|p| *p.borrow_mut() = Some(link.clone()));
+    assert!(j.menu(&["File", "Open…"]), "File › Open…");
+    let t = j.table("Rep").unwrap().id;
+    assert_eq!(
+        j.app().found.get(&t).map(Vec::len),
+        Some(1),
+        "the snapshot's found set in {}",
+        j.app().front_name()
+    );
+    // View › Ruler, Help › About BaseCraft….
+    assert!(j.menu(&["View", "Ruler"]), "View › Ruler");
+    assert!(j.app().app15.ruler, "the ruler is not shown");
+    assert!(
+        j.menu(&["Help", "About BaseCraft…"]),
+        "Help › About BaseCraft…"
+    );
+    assert!(j.app().app15.about, "no About box");
+    j.h.key_press(egui::Key::Escape);
+    j.run(3);
+    if j.app().app15.about {
+        j.missing("about", "the About box cannot be closed with Escape");
+    }
     j.finish();
 }
