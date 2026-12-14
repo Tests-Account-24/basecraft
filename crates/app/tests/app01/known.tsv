@@ -24,14 +24,11 @@ browse	Enregistrements > Recherches enregistrées > Effacer toutes les recherche
 preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherches récentes	grey	greyed while the file has no recent finds (the test file has none)
 *	Outils > Commandes de débogage > Désactiver les déclencheurs de script	grey	BaseCraft lacks it: script triggers cannot be turned off from the debugger
 *	Outils > Rapport sur la structure des bases de données...	grey	no Database Design Report
-*	Fenêtre > Masquer la fenêtre	grey	no hidden windows from the menu
-*	Fenêtre > Premier plan	grey	no Bring All to Front
 *	Aide > Raccourcis clavier	grey	no help pages, update check, registration or licence in BaseCraft
 *	Aide > Ressources d'apprentissage	grey	no help pages, update check, registration or licence in BaseCraft
 *	Aide > Documentation produit	grey	no help pages, update check, registration or licence in BaseCraft
 *	Aide > Rechercher les mises à jour...	grey	no help pages, update check, registration or licence in BaseCraft
 *	Fichier > Enregistrer	extra	BaseCraft saves by itself as FileMaker does; Save names a new file (FileMaker names it at creation) and writes a file that could not be written
-*	Fichier > Gérer > Thèmes...	grey	no Manage Themes dialog
 *	Outils > Créer une extension...	enabled	writes an add-on package (ADD-01) into a folder the user picks; the annex greys it on its files (its condition is not known)
 *	Outils > Extensions...	extra	BaseCraft's add-on install / uninstall dialog (FileMaker's is the Objects pane's Add-ons tab)
 find	Fichier > Imprimer...	grey	BaseCraft lacks it: no printing from Find or Layout mode
@@ -82,8 +79,6 @@ layout	Format > Reproduire la mise en forme	grey	no format painter
 layout	Modèles > Supprimer le modèle...	grey	the test file has one layout
 layout	Modèles > Activer le Modèle > Suivant	grey	the test file has one layout
 layout	Modèles > Activer le Modèle > Précédent	grey	the test file has one layout
-layout	Modèles > Activer le Modèle > Activer...	grey	no Go to Layout dialog
-layout	Fenêtre > Nouvelle fenêtre	grey	BaseCraft lacks it: no new window from Layout mode
 browse	Enregistrements > Remplacer...	enabled	with no field active, the Replace Field Contents dialog asks which field
 *	Fichier > Se connecter à Claris ID...	missing	BaseCraft product name
 *	Fichier > Partage > Partager avec clients FileMaker...	missing	BaseCraft product name

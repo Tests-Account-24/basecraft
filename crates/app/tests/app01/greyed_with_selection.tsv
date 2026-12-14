@@ -4,7 +4,6 @@
 # is greyed as FileMaker greys it; "fixture" comes from the test file.
 # selection	menu path	reason
 *	File > Favorites > Add Current File to Favorites	fixture: the test file was never saved, so it has no path to add
-*	File > Manage > Themes...	BaseCraft lacks it: no Manage Themes dialog
 *	File > Sharing > Upload to Host...	BaseCraft lacks it: no sharing or hosting
 *	File > Sharing > Share with Other Users...	BaseCraft lacks it: no sharing or hosting
 *	File > Sharing > Enable ODBC/JDBC...	BaseCraft lacks it: no sharing or hosting
@@ -101,7 +100,6 @@ field,portal	Format > Button Setup	state: the selection is not a button
 *	Format > Button Bar Setup	BaseCraft lacks it: no Button Bar Setup from the menu
 *	Format > Format Painter	BaseCraft lacks it: no format painter
 *	Layouts > Go to Layout > Next	state: the last layout is shown
-*	Layouts > Go to Layout > Go to...	BaseCraft lacks it: no Go to Layout dialog
 *	Arrange > Group	state: one object selected (needs two)
 *	Arrange > Ungroup	state: the selection is not a group
 *	Arrange > Add to Group	BaseCraft lacks it: no Add to Group
@@ -124,10 +122,7 @@ portal	Arrange > Rotate	state: FileMaker greys Rotation for a portal, tab contro
 *	Tools > Custom Menus > [Standard Menus]	BaseCraft lacks it: no custom menus
 *	Tools > Database Design Report...	BaseCraft lacks it: no Database Design Report
 *	Tools > Add-ons...	BaseCraft lacks it: no Add-ons dialog in Layout mode
-*	Window > New Window	BaseCraft lacks it: no new window from Layout mode
-*	Window > Show Window	BaseCraft lacks it: no hidden windows
-*	Window > Hide Window	BaseCraft lacks it: no hidden windows
-*	Window > Bring All to Front	BaseCraft lacks it: no Bring All to Front
+*	Window > Show Window	state: no window is hidden
 *	Help > BaseCraft Help	BaseCraft lacks it: no help pages, update check or about box
 *	Help > Keyboard Shortcuts	BaseCraft lacks it: no help pages, update check or about box
 *	Help > Learning Resources	BaseCraft lacks it: no help pages, update check or about box
