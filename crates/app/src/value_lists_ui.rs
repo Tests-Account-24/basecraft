@@ -974,7 +974,7 @@ fn fields_dialog(ctx: &egui::Context, db: &engine::Database, e: &mut Edit, activ
         let mut on = f.resort.is_some();
         let r = at(o, [11.0, 458.0, 251.0, 21.0]);
         if wpf::check_in(ui, r, t("Re-sort values based on:"), true, &mut on, first).clicked() {
-            f.resort = on.then(|| default_language());
+            f.resort = on.then(default_language);
         }
         let langs = languages();
         let cur = f.resort.unwrap_or_else(default_language);
