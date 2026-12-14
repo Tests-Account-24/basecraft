@@ -988,7 +988,7 @@ fn print_file(path: &std::path::Path, dialog: bool) -> Result<(), String> {
 
 /// Hands a URL to the OS (no shell: the URL is one argument).
 #[cfg(not(target_arch = "wasm32"))]
-fn open_url(url: &str) {
+pub(crate) fn open_url(url: &str) {
     #[cfg(test)]
     {
         let _ = url;
@@ -1004,7 +1004,7 @@ fn open_url(url: &str) {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn open_url(url: &str) {
+pub(crate) fn open_url(url: &str) {
     if let Some(w) = web_sys::window() {
         let _ = w.open_with_url_and_target(url, "_blank");
     }

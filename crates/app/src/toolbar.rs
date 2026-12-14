@@ -1839,6 +1839,9 @@ impl App {
             self.win.toolbar = !self.win.toolbar;
         } else if self.mode() != Mode::Find && key(M::COMMAND, Key::S) {
             self.open_sort(false);
+        } else if key(M::NONE, Key::F1) {
+            // APP-15 §2.2: Help › BaseCraft Help.
+            crate::script_ui::open_url(crate::app15::REPO);
         } else if key(M::NONE, Key::F3) {
             self.win.zoom = crate::browse::zoom_step(self.win.zoom, true);
         } else if key(M::SHIFT, Key::F3) {

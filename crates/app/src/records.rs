@@ -1655,8 +1655,9 @@ impl App {
         let cs = M::COMMAND | M::SHIFT;
         let ca = M::COMMAND | M::ALT;
         let key = |m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        // APP-12 §2.1: the dialog in Browse and Layout mode.
-        if matches!(self.mode(), Mode::Browse | Mode::Layout) && key(cs, Key::F) {
+        // APP-12 §2.1, APP-15 §2.5: the dialog in Browse, Find and Layout
+        // mode.
+        if self.mode() != Mode::Preview && key(cs, Key::F) {
             self.open_find_replace();
             return;
         }
@@ -1847,6 +1848,9 @@ impl App {
             return;
         }
         let mut act = None;
+        // APP-15 §2.5: Layout mode greys « Search across » and « Search
+        // within ».
+        let groups = self.mode() != Mode::Layout;
         let shut = wpf::modeless_dialog(ctx, "m8_find", t("Find/Replace"), [613.0, 169.0], |ui| {
             let o = wpf::origin(ui);
             let find = t("Find what:");
@@ -1919,13 +1923,13 @@ impl App {
                     at(o, [143.0, y, 158.0, 14.0]),
                     t(s),
                     st.current_only == v,
-                    true,
+                    groups,
                 ) {
                     st.current_only = v;
                 }
             }
             for (y, v, s) in [(152.0, false, "All fields"), (174.0, true, "Current field")] {
-                if wpf::radio(ui, o, 316.0, y, t(s), st.current_field == v, true) {
+                if wpf::radio(ui, o, 316.0, y, t(s), st.current_field == v, groups) {
                     st.current_field = v;
                 }
             }
@@ -1976,6 +1980,11 @@ impl App {
                     st.status = t("No match found.").to_string();
                 }
             }
+            return;
+        }
+        // APP-15 §2.5: Find mode opens the dialog; what it searches there
+        // was not observed, so nothing is searched.
+        if self.mode() == Mode::Find {
             return;
         }
         let Some(t0) = self.table() else { return };
