@@ -39,11 +39,11 @@ count as covering a behaviour.
 5. Edit › Spelling: no Check Layout…, no spelling of layout text. **NEW SPEC** (LOC-03 covers fields).
 6. Insert › User Name Symbol, Other Symbol…, Layout Calculation…: greyed (date, time, page and record symbols and Merge Variable work). Spec: LAY-09 for the User Name symbol; **NEW SPEC** for Other Symbol and Layout Calculation.
 7. Themes in the Inspector: Save Changes to Current Style greyed, Rename Style / Delete Style / Revert Theme Changes do nothing. Spec: LAY-04 v1.2 §2.7 (these are 🔸 there).
-8. File › Manage › Custom Menus…: no Custom Menu Sets tab, no item editor, no Install If; item actions 🔸. Spec: SCH-08.
+8. File › Manage › Custom Menus…: ~~no Custom Menu Sets tab, no item editor, no Install If~~ done: the sets tab (Create… / Edit…, « Select a Menu »), the file default set, the item editor (Command / Separator, based on a command through Specify FileMaker Command, item name, item Install If). Still missing: Duplicate and Delete of a set, Edit… in the set editor, Update, the menu's own Install If (its key is not in SCH-08), sub-menu items, moving items, Tools › Custom Menus listing the sets; item shortcut and action 🔸. Spec: SCH-08.
 9. File › Manage › External Data Sources…: add only, no edit or delete; Specify Table lists only the current file; no ODBC sources. Spec: SCH-05 (FileMaker sources); **NEW SPEC** for ODBC sources.
 10. File › Manage › Containers…: Transfer Data… (moving existing container data) is not built. Spec: REC-08 §2.1 (the transfer dialog is 🔸).
-11. Format › Popover Button Setup, Show Popover, Button Bar Setup: greyed (the tools' own setup works). Spec: APP-09 (popover and button bar setup).
-12. Checkbox Set and Radio Button Set controls: columns not checked against FileMaker. Spec: LAY-02 / LAY-08.
+11. Format › ~~Popover Button Setup~~, ~~Button Bar Setup~~ done (they open the tools' own setup in the Inspector); Show Popover greyed (the popover is always drawn in Layout mode). **NEW SPEC** (APP-09 leaves popover buttons and button bars out of scope).
+12. Checkbox Set and Radio Button Set controls: columns not checked against FileMaker (BaseCraft fills columns top to bottom, as many rows as fit, even column widths). LAY-02 v1.22 and LAY-08 v1.1 give no rule for the items per row, item size or wrapping. **NEW SPEC**.
 13. Layout objects partial: Graphic (no GIF, SVG or PDF pictures), Rounded Rectangle (no tool), Web Viewer (placeholder on Wayland and in the other OS windows on macOS / Linux), Chart. Spec: LAY-02, NET-05, CHT-01/02.
 14. View › Inspectors › New Inspector, Accessibility Inspector: one Inspector only. **NEW SPEC**.
 15. Web version: Save downloads the file; web viewers are sandboxed iframes. No spec (platform limit).

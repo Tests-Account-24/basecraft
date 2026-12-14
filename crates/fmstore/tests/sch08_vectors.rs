@@ -739,3 +739,142 @@ fn sch08_v15_vectors() {
 
     t.report("SCH-08 v1.5");
 }
+
+/// GAPS B8 through the editors: the §2.3 items of `MM` made as new items
+/// (« <inconnu> », a separator) then edited (`update_menu_item`), and
+/// `MS1` made as « Nouveau jeu de menus » then edited (`update_menu_set`),
+/// give the same bytes as the vectors (§2.3, M05, M07).
+#[test]
+fn sch08_editors() {
+    use fmstore::menus::{update_menu_item, update_menu_set};
+    let mut t = Tally::default();
+    let lay = Layout::default();
+    let mut f = ok(build_items(Header::new(0x1000), &[], lay));
+    let mm = ok(create_menu(
+        &mut f,
+        &NewMenu {
+            name: "MM",
+            comment: "c1",
+            title: Some(text("Mon menu")),
+            options: OPTIONS_OBSERVED,
+        },
+        WHO,
+        lay,
+    ));
+    let blank = NewItem::Command {
+        command: 0,
+        name: None,
+    };
+    for _ in 0..3 {
+        ok(add_menu_item(&mut f, mm, &blank, None, WHO, lay));
+    }
+    let it1 = NewItem::Command {
+        command: 0,
+        name: Some(text("It1")),
+    };
+    ok(update_menu_item(&mut f, mm, 0, &it1, None, WHO, lay));
+    ok(update_menu_item(
+        &mut f,
+        mm,
+        1,
+        &NewItem::Separator,
+        None,
+        WHO,
+        lay,
+    ));
+    let copy = NewItem::Command {
+        command: COPY,
+        name: None,
+    };
+    ok(update_menu_item(&mut f, mm, 2, &copy, None, WHO, lay));
+    let e: &[u8] = &[0x19];
+    let table = value(&f, &[&[0x41], &[0x05], e, &[0x07]]).unwrap_or_default();
+    let want = |sep: u8, b3: u8, cmd: u32, n: u8| {
+        let mut b = [0u8; 37];
+        b[0] = sep;
+        b[3] = b3;
+        b[4..8].copy_from_slice(&cmd.to_be_bytes());
+        b[13] = 1;
+        b[19..25].copy_from_slice(&[0x40, 2, 1, n, 2, 1]);
+        b
+    };
+    let w: Vec<u8> = [
+        &[0u8, 3][..],
+        &want(0, 0x41, 0, 1),
+        &want(0x80, 0x40, 0, 2),
+        &want(0, 0x40, COPY, 3),
+    ]
+    .concat();
+    t.check("§2.3 07 / M07", table == w, || hex(&table));
+    let name1 = value(
+        &f,
+        &[&[0x41], &[0x05], e, &[0x05], &[0x01], &[0x10], &[0x05]],
+    );
+    t.check("05/01/10 It1", name1 == Some(text("It1").source), || {
+        format!("{name1:?}")
+    });
+    // The name goes when the override is dropped.
+    ok(update_menu_item(&mut f, mm, 0, &blank, None, WHO, lay));
+    let gone = value(
+        &f,
+        &[&[0x41], &[0x05], e, &[0x05], &[0x01], &[0x10], &[0x05]],
+    );
+    let b3 = ok(read_menus(&f))[&mm].items[0].bytes[3];
+    t.check("override dropped", gone.is_none() && b3 == 0x40, || {
+        format!("{gone:?} {b3:02X}")
+    });
+    // Installer si: a stored calculation, read back.
+    ok(update_menu_item(
+        &mut f,
+        mm,
+        0,
+        &it1,
+        Some(text("0")),
+        WHO,
+        lay,
+    ));
+    let i = &ok(read_menus(&f))[&mm].items[0];
+    t.check(
+        "05/01/25 kept",
+        i.install.as_ref().and_then(constant_value).as_deref() == Some("0"),
+        || format!("{:?}", i.install),
+    );
+
+    // M05 through the set editor.
+    let s = ok(create_menu_set(
+        &mut f,
+        "Nouveau jeu de menus",
+        "",
+        &[],
+        WHO,
+        lay,
+    ));
+    ok(update_menu_set(&mut f, s, "MS1", "k1", &[mm, 3], WHO, lay));
+    let sv = |k: u8| value(&f, &[&[0x40], &[0x05], &[0x02], &[k]]).map(|v| hex(&v));
+    t.check(
+        "M05 07",
+        sv(0x07).as_deref() == Some("0002020119020103"),
+        || format!("{:?}", sv(0x07)),
+    );
+    t.check(
+        "10 MS1, 03 k1",
+        sv(0x10).as_deref() == Some("17096B") && sv(0x03).as_deref() == Some("316B"),
+        || format!("{:?} {:?}", sv(0x10), sv(0x03)),
+    );
+    let old = value(
+        &f,
+        &[&[0x40], &[0x01], &[0x01], &name_key("Nouveau jeu de menus")],
+    );
+    let new = value(&f, &[&[0x40], &[0x01], &[0x01], &name_key("MS1")]);
+    t.check(
+        "40/01/01 follows the name",
+        old.is_none() && new.as_deref() == Some(&[1, 2][..]),
+        || format!("{old:?} {new:?}"),
+    );
+    t.check(
+        "standard set refused",
+        update_menu_set(&mut f, 1, "x", "", &[], WHO, lay).is_err(),
+        String::new,
+    );
+    t.report("SCH-08 editors");
+}

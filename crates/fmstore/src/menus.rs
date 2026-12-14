@@ -2,10 +2,10 @@
 //! `40`), the menu bar they give, and `Get ( CustomMenuSetName )`.
 //!
 //! - [`read_menus`] / [`create_menu`] / [`add_menu_item`] /
-//!   [`remove_menu_item`]: `41/05/<id>` (`10` name, `03` comment, `01`
+//!   [`update_menu_item`] / [`remove_menu_item`]: `41/05/<id>` (`10` name, `03` comment, `01`
 //!   title calculation, `02` options, `05/<n>` item sub-nodes, `07` the
 //!   37-byte item table). Ids 1–24 are the [`STANDARD_MENUS`].
-//! - [`read_menu_sets`] / [`create_menu_set`]: `40/05/<id>` (`10`, `03`,
+//! - [`read_menu_sets`] / [`create_menu_set`] / [`update_menu_set`]: `40/05/<id>` (`10`, `03`,
 //!   `07` the ordered menus). Id 1 is the standard set.
 //! - [`name_key`]: the name index key of both catalogues.
 //! - [`menu_bar`]: the modelled bar of a set (§2.2), [`custom_menu_set_name`].
@@ -906,6 +906,51 @@ pub fn update_menu(
     Ok(())
 }
 
+/// The item editor's OK on the item at `pos` (0-based) of custom menu
+/// `menu` (§2.1, §2.3): byte 0 (`80` = separator), bit `01` of byte 3
+/// (name overridden; the other bits of byte 3 are kept, so an item copied
+/// from a standard menu keeps its `70`), bytes 4–7 (the command), the
+/// name calculation `05/<n>/10` (removed when `None`) and *Installer si*
+/// `05/<n>/25` (`None`: the constant `1`). The sub-node link stays.
+pub fn update_menu_item(
+    file: &mut Vec<u8>,
+    menu: u32,
+    pos: usize,
+    item: &NewItem,
+    install: Option<Calc>,
+    who: Author<'_>,
+    storage: Layout,
+) -> Result<(), ScriptError> {
+    let (before, mut mn, e) = menu_items(file, menu)?;
+    let it = mn.items.get_mut(pos).ok_or(malformed("item position"))?;
+    let k = it
+        .sub_node()
+        .and_then(key_number)
+        .ok_or(malformed("item number"))?;
+    let (sep, command, name) = match item {
+        NewItem::Separator => (true, 0, None),
+        NewItem::Command { command, name } => (false, *command, name.clone()),
+    };
+    it.bytes[0] = if sep { 0x80 } else { 0 };
+    it.bytes[3] = (it.bytes[3] & !1) | u8::from(name.is_some());
+    it.bytes[4..8].copy_from_slice(&command.to_be_bytes());
+    let mut m = before.clone();
+    let s = join(&e, &[&[SUBNODES], &k]);
+    marker(&mut m, &s);
+    match &name {
+        Some(n) => put_calc(&mut m, &join(&s, &[&[ITEM_NAME]]), n),
+        None => remove_under(&mut m, &join(&s, &[&[ITEM_NAME]])),
+    }
+    let install = install.unwrap_or_else(calc_one);
+    put_calc(&mut m, &join(&s, &[&[INSTALL]]), &install);
+    it.name = name;
+    it.install = Some(install);
+    write_table(&mut m, &e, &mn.items)?;
+    touch(&mut m, &e, who).map_err(TableError::from)?;
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok(())
+}
+
 /// Removes the item at `pos` (0-based) of custom menu `menu`, with its
 /// sub-node.
 pub fn remove_menu_item(
@@ -949,6 +994,44 @@ pub fn create_menu_set(
     m.insert(ItemKey::value(join(&e, &[&[TABLE]])), list);
     commit(file, &before, &m, storage).map_err(TableError::from)?;
     Ok(id)
+}
+
+/// *Modifier le jeu de menus personnalisés*' OK on custom set `id`: its
+/// name (the name index follows), comment and `07` (§2.3).
+pub fn update_menu_set(
+    file: &mut Vec<u8>,
+    id: u32,
+    name: &str,
+    comment: &str,
+    menus: &[u32],
+    who: Author<'_>,
+    storage: Layout,
+) -> Result<(), ScriptError> {
+    let before = items(file)?;
+    let mut m = before.clone();
+    if id <= STANDARD_SET || !ids(&m, MENU_SETS).contains(&id) {
+        return Err(TableError::NotFound(id).into());
+    }
+    let e = entry(MENU_SETS, id)?;
+    let old = get_text(&m, &join(&e, &[&[NAME]])).unwrap_or_default();
+    if name != old {
+        let others: Vec<String> = taken(&m, MENU_SETS, STANDARD_SET + 1)
+            .into_iter()
+            .filter(|n| *n != old)
+            .collect();
+        let new = check_name(name, others.iter().map(String::as_str)).map_err(TableError::from)?;
+        let h = join(&base(MENU_SETS), &[&[HEADER], &[NAME_INDEX]]);
+        m.remove(&ItemKey::value(join(&h, &[&name_key(&old)])));
+        let idv = id_value(id).ok_or(TableError::NoId)?;
+        m.insert(ItemKey::value(join(&h, &[&name_key(&new.name)])), idv);
+        set_text(&mut m, &join(&e, &[&[NAME]]), &new.name).map_err(TableError::from)?;
+    }
+    set_text(&mut m, &join(&e, &[&[COMMENT]]), comment).map_err(TableError::from)?;
+    let list = encode_set_menus(menus).ok_or(malformed("menu set list"))?;
+    m.insert(ItemKey::value(join(&e, &[&[TABLE]])), list);
+    touch(&mut m, &e, who).map_err(TableError::from)?;
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok(())
 }
 
 /// SCH-08 v1.1 §2.4: key `18` of the set catalogue header `40/01`, the

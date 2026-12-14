@@ -104,6 +104,10 @@ enum Act {
     TabSetup,
     SlideSetup,
     ButtonSetup,
+    /// Format › Popover Button Setup (the Inspector's popover settings).
+    PopoverSetup,
+    /// Format › Button Bar Setup (the Inspector's button bar settings).
+    ButtonBarSetup,
     Security,
     ValueLists,
     CustomFunctions,
@@ -1635,16 +1639,22 @@ impl App {
                 ds.can_button_setup(),
                 Act::ButtonSetup,
             ),
-            grey(
+            it(
                 "Configuration du bouton popover",
                 "Popover Button Setup",
                 "",
+                ds.can_popover_setup(),
+                Act::PopoverSetup,
             ),
+            // No rule for it (APP-09 leaves popovers out): the popover is
+            // always drawn in Layout mode.
             grey("Afficher popover", "Show Popover", ""),
-            grey(
+            it(
                 "Configuration de la barre de boutons",
                 "Button Bar Setup",
                 "",
+                ds.can_button_bar_setup(),
+                Act::ButtonBarSetup,
             ),
             Sep,
             checked(
@@ -2665,6 +2675,8 @@ impl App {
             Act::TabSetup => ds.open_tab_setup_selected(),
             Act::SlideSetup => ds.open_slide_setup(),
             Act::ButtonSetup => ds.open_button_setup_selected(),
+            Act::PopoverSetup => ds.open_popover_setup(),
+            Act::ButtonBarSetup => ds.open_button_bar_setup(),
             Act::WebSetup => ds.open_web_setup_selected(d),
             Act::PortalSetup => ds.open_portal_setup_selected(d),
             Act::ChartSetup => ds.open_chart_setup_selected(d),
