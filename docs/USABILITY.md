@@ -65,11 +65,11 @@ Bugs the journey found, fixed with it:
 | Summary fields | ✅ | Manage Database › Fields (Summary) | |
 | Relationships: pairs, create / delete / sort options | ✅ | Manage Database › Relationships › Add Relationship / Edit Relationship… | |
 | Relationships graph | ✅ | Manage Database › Relationships | boxes to drag, resize and collapse, links drawn between fields, double-click to edit a link |
-| Value lists | 🟡 | File › Manage › Value Lists… | no list from another file, no “re-sort values based on” |
+| Value lists | ✅ | File › Manage › Value Lists… | a list from another file shows that file's values as they were when the file opened |
 | Accounts and privilege sets | ✅ | File › Manage › Security… | |
 | Change the account password | ✅ | File › Change Password… | |
 | Custom functions | ✅ | File › Manage › Custom Functions… | |
-| External data sources | 🟡 | File › Manage › External Data Sources… | FileMaker sources can be added, not edited or deleted; no ODBC sources; Specify Table offers only the current file, so no other file's table in the graph |
+| External data sources | 🟡 | File › Manage › External Data Sources… | FileMaker sources are added, edited and deleted; Specify Table offers their files' tables, but such an occurrence shows no fields or records yet; no ODBC sources |
 | Container storage settings | 🟡 | File › Manage › Containers… | base folder and thumbnails work; Transfer Data… (moving existing data) is not built |
 | File options (open layout, triggers, spelling, text) | ✅ | File › File Options… | |
 | Encryption at rest | ✅ | File › Save a Copy As… (encrypted), password at open | |
@@ -176,7 +176,7 @@ Bugs the journey found, fixed with it:
 4. ~~No Find Again / Replace & Find Again~~: done (APP-12).
 5. ~~Merge Field…, Insert › Picture… and Insert › Field/Control greyed in Layout mode~~:
    done, with Format › Set Script Triggers….
-6. **Partial Manage dialogs**: External Data Sources (add only), Containers (no Transfer
+6. **Partial Manage dialogs**: External Data Sources (no ODBC, no records of another file's table), Containers (no Transfer
    Data), Custom Menus (no menu sets tab, no item editor); Manage Themes done (LAY-04 v1.3).
 
 The full ranked list is [GAPS.md](GAPS.md).
