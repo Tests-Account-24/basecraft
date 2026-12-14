@@ -21,25 +21,21 @@
 *	File > Send > Link...	BaseCraft lacks it: no mail or link sending
 *	Edit > Can't Undo	state: nothing to undo yet
 *	Edit > Can't Redo	state: nothing to redo yet
-*	Edit > Copy Object Style	BaseCraft lacks it: no object style copy and paste
-*	Edit > Paste Object Style	BaseCraft lacks it: no object style copy and paste
-*	Edit > Revert Style Changes	BaseCraft lacks it: no Revert Style Changes
+*	Edit > Paste Object Style	state: no object style copied yet (LAY-14 §2.4)
+*	Edit > Revert Style Changes	state: the object has no local style changes (LAY-14 §2.4)
 *	Edit > Find/Replace > Find Again	state: nothing searched yet in the session (APP-12 §2.1)
 *	Edit > Find/Replace > Replace & Find Again	state: nothing searched yet in the session (APP-12 §2.1)
 *	Edit > Find/Replace > Find Selected	state: no text selected (APP-12 §2.4)
 *	Edit > Spelling > Check Selection...	BaseCraft lacks it: no spelling check of layout text
 *	Edit > Spelling > Check Layout...	BaseCraft lacks it: no spelling check of layout text
 *	Edit > Spelling > Correct Word...	BaseCraft lacks it: no spelling check of layout text
-*	View > Page Margins	BaseCraft lacks it: no page margins display
-*	View > Page Breaks	BaseCraft lacks it: no page breaks display
-*	View > Guides > Show Guides	BaseCraft lacks it: no guides
-*	View > Guides > Snap to Guides	BaseCraft lacks it: no guides
-*	View > Dynamic Guides	BaseCraft lacks it: no guides
+*	View > Page Margins	state: greyed in every state FileMaker was tried in (LAY-14 §2.6)
+*	View > Guides > Snap to Guides	BaseCraft lacks it: no snapping setting (LAY-14 🔸)
+*	View > Dynamic Guides	BaseCraft lacks it: no dynamic guides (LAY-14 🔸)
 *	View > Formatting Bar	BaseCraft lacks it: no formatting bar
 *	View > Inspectors > New Inspector	BaseCraft lacks it: one inspector only, no accessibility inspector
 *	View > Inspectors > Accessibility Inspector	BaseCraft lacks it: one inspector only, no accessibility inspector
 *	View > Actual Size	state: the zoom is already 100 %
-*	Insert > Graphic Object > Rounded Rectangle	BaseCraft lacks it: no rounded rectangle tool
 *	Insert > Current Date	BaseCraft lacks it: no text insertion in Layout mode
 *	Insert > Current Time	BaseCraft lacks it: no text insertion in Layout mode
 *	Insert > Current User Name	BaseCraft lacks it: no text insertion in Layout mode
@@ -98,7 +94,6 @@ field,portal	Format > Button Setup	state: the selection is not a button
 *	Format > Popover Button Setup	BaseCraft lacks it: no Popover Button Setup from the menu
 *	Format > Show Popover	BaseCraft lacks it: no Show Popover from the menu
 *	Format > Button Bar Setup	BaseCraft lacks it: no Button Bar Setup from the menu
-*	Format > Format Painter	BaseCraft lacks it: no format painter
 *	Layouts > Go to Layout > Next	state: the last layout is shown
 *	Arrange > Group	state: one object selected (needs two)
 *	Arrange > Ungroup	state: the selection is not a group

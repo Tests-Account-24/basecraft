@@ -1,0 +1,367 @@
+//! LAY-14 vectors on the Shop file of `ui_tests`: graphic objects (G01–
+//! G06), groups (G07–G09), style copying (G10–G11), guides (G12) and
+//! page breaks (G13), the layout saved and read back from the bytes.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use fmstore::layouts::{Block, Value};
+
+use super::*;
+
+fn doc() -> Doc {
+    let mut app = crate::ui_tests::shop_app();
+    app.doc.take().unwrap()
+}
+
+fn designer(d: &Doc) -> Designer {
+    Designer::new(d, 0)
+}
+
+/// Saves the designer's layout into `d` and returns a designer on the
+/// layout as read back.
+fn save(d: &mut Doc, ds: &mut Designer) -> Designer {
+    ds.apply(d);
+    write_layouts(d).unwrap();
+    d.db = engine::Database::load(&d.file).unwrap();
+    reload_layouts(d);
+    Designer::new(d, ds.index)
+}
+
+fn stored(d: &Doc, ds: &Designer) -> fmstore::layouts::LayoutObjects {
+    fmstore::layouts::read_objects(d.file.bytes(), ds.layout.id).unwrap()
+}
+
+fn record(objs: &fmstore::layouts::LayoutObjects, id: u64) -> Block {
+    objs.get(id as u32).unwrap().record.clone()
+}
+
+fn ints(b: &Block, n: u8) -> Vec<u64> {
+    b.all(n)
+        .filter_map(|v| match v {
+            Value::Int(i) => Some(*i),
+            _ => None,
+        })
+        .collect()
+}
+
+fn bounds(b: &Block) -> [f64; 4] {
+    let f = b.block(4).unwrap();
+    [1, 2, 3, 4].map(|n| f.float(n).unwrap_or(0.0))
+}
+
+/// The local properties of rule (1, 1), in stored order.
+fn local_props(style_raw: &[u8]) -> Vec<u64> {
+    let m = fmp12::pb::Msg::parse(style_raw).unwrap();
+    let rules = fmp12::pb::Msg::parse(m.bytes(1).unwrap()).unwrap();
+    let rule = rules
+        .msgs(1)
+        .find(|r| (r.uint(1), r.uint(2)) == (Some(1), Some(1)))
+        .unwrap();
+    rule.msg(3)
+        .unwrap()
+        .msgs(1)
+        .filter_map(|p| p.uint(1))
+        .collect()
+}
+
+/// G01–G03: Insert › Graphic Object makes the shape at once, 100 × 50
+/// centred on the last click; kind, field 9, style number; only 613.
+#[test]
+fn g01_g03_insert_graphic_objects() {
+    let mut d = doc();
+    let mut ds = designer(&d);
+    let mut ids = Vec::new();
+    for (k, x) in [(6, 517.0), (5, 687.0), (7, 857.0)] {
+        ds.place = Some(egui::pos2(x, 185.0));
+        ds.insert_shape(k);
+        assert_eq!(ds.tool, Tool::Select);
+        let id = *ds.sel.first().unwrap();
+        ids.push((k, id));
+    }
+    let ds = save(&mut d, &mut ds);
+    let objs = stored(&d, &ds);
+    for ((k, _), (left, ty)) in ids.iter().zip([(467.0, 52), (637.0, 51), (807.0, 53)]) {
+        let o = ds.layout.objects.iter().find(|o| o.kind == *k).unwrap();
+        let r = record(&objs, o.id);
+        assert_eq!(bounds(&r), [160.0, left, 210.0, left + 100.0], "kind {k}");
+        let nine = r.block(9).unwrap();
+        assert_eq!((nine.int(1), nine.int(2)), (Some(*k), Some(0)), "kind {k}");
+        let style = ObjectStyle::parse(&o.style_raw);
+        assert_eq!(style.object_type, ty, "kind {k}");
+        assert_eq!(local_props(&o.style_raw), [613], "kind {k}");
+        // `0x30400000` for the one still selected at saving (§2.1).
+        let flags = if *k == 7 { 0x3040_0000 } else { 0x3000_0000 };
+        assert_eq!(r.int(3), Some(flags), "kind {k}");
+        // Listed at the top level.
+        assert!(objs.stacking.contains(&(o.id as u32)));
+    }
+}
+
+/// G04: radius 12 → properties 32–35, each `{1: n, 13: {1: {1: 12.0,
+/// 2: 6, 3: 0}, 2: …}}`, before 613; G05: the top-left corner off is
+/// property 35 = 0 alone, drawn square; G06: Revert Style Changes.
+#[test]
+fn g04_g06_corner_radius() {
+    use fmp12::pb::{Field, MsgBuf};
+    let d = doc();
+    let mut ds = designer(&d);
+    ds.insert_shape(6);
+    let id = *ds.sel.first().unwrap();
+    assert!(!ds.can_revert_style());
+    ds.set_radius(&[id], 15, 12.0);
+    let raw = ds.object(id).unwrap().style_raw.clone();
+    assert_eq!(local_props(&raw), [32, 33, 34, 35, 613]);
+    let len = MsgBuf(vec![
+        (1, Field::F64(12.0)),
+        (2, Field::Varint(6)),
+        (3, Field::Varint(0)),
+    ]);
+    let mut pair = MsgBuf::default();
+    pair.set_msg(1, &len);
+    pair.set_msg(2, &len);
+    let m = fmp12::pb::Msg::parse(&raw).unwrap();
+    let rule = fmp12::pb::Msg::parse(m.bytes(1).unwrap()).unwrap();
+    let props: Vec<Vec<u8>> = rule
+        .msgs(1)
+        .next()
+        .unwrap()
+        .msg(3)
+        .unwrap()
+        .0
+        .iter()
+        .filter_map(|(_, v)| match v {
+            fmp12::pb::Value::Bytes(b) => Some(b.to_vec()),
+            _ => None,
+        })
+        .collect();
+    for (n, p) in (32..=35).zip(&props) {
+        let mut want = MsgBuf(vec![(1, Field::Varint(n))]);
+        want.set_msg(13, &pair);
+        assert_eq!(*p, want.encode(), "property {n}");
+    }
+    assert!(ds.can_revert_style());
+    // G06.
+    ds.revert_style();
+    assert_eq!(local_props(&ds.object(id).unwrap().style_raw), [613]);
+    assert!(!ds.can_revert_style());
+    // G05: only property 35 at 0.0; that corner square, the others the
+    // style's.
+    ds.set_radius(&[id], 8, 0.0);
+    let raw = ds.object(id).unwrap().style_raw.clone();
+    assert_eq!(local_props(&raw), [35, 613]);
+    let mut style = ObjectStyle::parse(&raw);
+    let five = theme::Value::Pair(
+        Length {
+            value: 5.0,
+            unit: Unit::Pt,
+        },
+        Length {
+            value: 5.0,
+            unit: Unit::Pt,
+        },
+    );
+    // The theme style's 5 on the first corner stands for the others.
+    let mut th = theme::Theme::default();
+    let mut rules = theme::Rules::new();
+    rules
+        .entry((SELF, NORMAL))
+        .or_default()
+        .insert(prop::BORDER_RADIUS, five);
+    th.styles.insert((52, String::new()), rules);
+    style.object_type = 52;
+    let lk = crate::look::resolve(Some(&th), &style);
+    assert_eq!(lk.radii, [5.0, 5.0, 5.0, 0.0]);
+    assert_eq!(lk.radius, 5.0);
+}
+
+/// G07–G09: Group (kind 8, style 87, field 6 = members, bounds relative,
+/// only the group in the stacking order), Add to Group, a second click
+/// on a member, Remove from Group (back before the group, absolute).
+#[test]
+fn g07_g09_groups() {
+    let mut d = doc();
+    let mut ds = designer(&d);
+    for x in [517.0, 687.0, 857.0] {
+        ds.place = Some(egui::pos2(x, 315.0));
+        ds.insert_shape(5);
+    }
+    let mut ds = save(&mut d, &mut ds);
+    let rects: Vec<u64> = {
+        let mut v: Vec<&LayoutObject> = ds.layout.objects.iter().filter(|o| o.kind == 5).collect();
+        v.sort_by(|a, b| a.bounds.left.total_cmp(&b.bounds.left));
+        v.iter().map(|o| o.id).collect()
+    };
+    let [a, b, c] = rects[..] else { panic!() };
+    // Greyed with one plain object.
+    ds.sel = BTreeSet::from([a]);
+    assert!(!ds.can_add_to_group() && !ds.can_remove_from_group());
+    // G07.
+    ds.sel = BTreeSet::from([a, b]);
+    ds.group();
+    let g = *ds.sel.first().unwrap();
+    let mut ds = save(&mut d, &mut ds);
+    let objs = stored(&d, &ds);
+    let gr = record(&objs, g);
+    assert_eq!(gr.int(1), Some(8));
+    assert_eq!(ObjectStyle::parse(gr.bytes(5).unwrap()).object_type, 87);
+    let mut kids = ints(&gr, 6);
+    kids.sort_unstable();
+    assert_eq!(kids, [a, b]);
+    assert_eq!(bounds(&gr), [290.0, 467.0, 340.0, 737.0]);
+    assert_eq!(bounds(&record(&objs, a)), [0.0, 0.0, 50.0, 100.0]);
+    assert_eq!(bounds(&record(&objs, b)), [0.0, 170.0, 50.0, 270.0]);
+    for (id, listed) in [(g, true), (a, false), (b, false), (c, true)] {
+        assert_eq!(objs.stacking.contains(&(id as u32)), listed, "{id}");
+    }
+    // G08: the group and C.
+    ds.sel = BTreeSet::from([g, c]);
+    assert!(ds.can_add_to_group());
+    ds.add_to_group();
+    assert_eq!(ds.sel, BTreeSet::from([g]));
+    let mut ds = save(&mut d, &mut ds);
+    let objs = stored(&d, &ds);
+    let gr = record(&objs, g);
+    let mut kids = ints(&gr, 6);
+    kids.sort_unstable();
+    assert_eq!(kids, [a, b, c]);
+    assert_eq!(bounds(&gr), [290.0, 467.0, 340.0, 907.0]);
+    assert_eq!(bounds(&record(&objs, c)), [0.0, 340.0, 50.0, 440.0]);
+    assert!(!objs.stacking.contains(&(c as u32)));
+    // G09: B clicked twice is selected alone.
+    let p = egui::pos2(687.0, 315.0);
+    ds.sel.clear();
+    ds.press(p, false, false, false, None);
+    ds.release();
+    assert_eq!(ds.sel, BTreeSet::from([g]));
+    assert!(!ds.can_remove_from_group());
+    ds.press(p, false, false, false, None);
+    ds.release();
+    assert_eq!(ds.sel, BTreeSet::from([b]));
+    assert!(ds.can_remove_from_group() && !ds.group_selected() && ds.can_copy_style());
+    ds.remove_from_group();
+    let ds = save(&mut d, &mut ds);
+    let objs = stored(&d, &ds);
+    let gr = record(&objs, g);
+    let mut kids = ints(&gr, 6);
+    kids.sort_unstable();
+    assert_eq!(kids, [a, c]);
+    assert_eq!(bounds(&record(&objs, b)), [290.0, 637.0, 340.0, 737.0]);
+    let at = |id: u64| objs.stacking.iter().position(|x| *x == id as u32);
+    assert_eq!(at(b).map(|i| i + 1), at(g));
+    assert_eq!(bounds(&gr), [290.0, 467.0, 340.0, 907.0]);
+}
+
+/// G10–G11: Copy / Paste Object Style and the Format Painter copy the
+/// local overrides only; the painter applies once.
+#[test]
+fn g10_g11_style_copying() {
+    let d = doc();
+    let mut ds = designer(&d);
+    ds.place = Some(egui::pos2(517.0, 185.0));
+    ds.insert_shape(6);
+    let r1 = *ds.sel.first().unwrap();
+    ds.set_radius(&[r1], 15, 12.0);
+    ds.place = Some(egui::pos2(857.0, 185.0));
+    ds.insert_shape(7);
+    let e3 = *ds.sel.first().unwrap();
+    ds.place = Some(egui::pos2(687.0, 315.0));
+    ds.insert_shape(5);
+    let r7 = *ds.sel.first().unwrap();
+    // Nothing copied yet.
+    ds.sel = BTreeSet::from([r1]);
+    assert!(ds.can_copy_style() && !ds.can_paste_style());
+    ds.sel = BTreeSet::from([r1, e3]);
+    assert!(!ds.can_copy_style());
+    // G10.
+    ds.sel = BTreeSet::from([r1]);
+    ds.copy_style();
+    ds.sel.clear();
+    assert!(ds.can_paste_style());
+    ds.sel = BTreeSet::from([e3]);
+    let before = ds.object(e3).unwrap().clone();
+    ds.paste_style();
+    let e = ds.object(e3).unwrap();
+    assert_eq!(local_props(&e.style_raw), [32, 33, 34, 35, 613]);
+    assert_eq!((e.kind, &e.bounds), (7, &before.bounds));
+    assert_eq!(ObjectStyle::parse(&e.style_raw).object_type, 53);
+    // G11.
+    ds.sel = BTreeSet::from([r1]);
+    ds.toggle_painter();
+    assert!(ds.painter_armed() && !ds.can_revert_style());
+    ds.press(egui::pos2(687.0, 315.0), false, false, false, None);
+    ds.release();
+    assert!(!ds.painter_armed());
+    let r = ds.object(r7).unwrap();
+    assert_eq!(local_props(&r.style_raw), [32, 33, 34, 35, 613]);
+    assert_eq!(ObjectStyle::parse(&r.style_raw).object_type, 51);
+}
+
+/// G12: guides from the rulers, one moved; key `16` of the entry, not on
+/// another layout; a layout without guides keeps its bytes.
+#[test]
+fn g12_guides_stored_per_layout() {
+    let mut d = doc();
+    let mut ds = designer(&d);
+    assert!(ds.layout.guides.is_empty());
+    ds.show_rulers = true;
+    ds.press(egui::pos2(300.0, 480.0), false, false, false, Some(false));
+    ds.drag_to(egui::pos2(300.0, 480.0));
+    ds.release();
+    assert!(ds.changed());
+    ds.press(egui::pos2(300.0, 480.0), false, false, false, None);
+    ds.drag_to(egui::pos2(300.0, 543.0));
+    ds.release();
+    ds.press(egui::pos2(955.0, 100.0), false, false, false, Some(true));
+    ds.release();
+    let other = d.layouts.iter().position(|l| l.id != ds.layout.id);
+    let ds = save(&mut d, &mut ds);
+    let want = [
+        "0002",
+        "01",
+        "00000000",
+        "4080F80000000000",
+        "02",
+        "00000000",
+        "408DD80000000000",
+    ]
+    .concat();
+    let mut key16 = None;
+    d.file
+        .walk(|p, c| {
+            if let (Some(p), fmp12::Chunk::Kv { key: 0x16, data }) = (fmp12::int_path(p), c)
+                && p == [4, 5, ds.layout.id]
+            {
+                key16 = Some(data.iter().map(|b| format!("{b:02X}")).collect::<String>());
+            }
+        })
+        .unwrap();
+    assert_eq!(key16.as_deref(), Some(want.as_str()));
+    assert_eq!(
+        ds.layout.guides,
+        [
+            Guide {
+                vertical: false,
+                at: 543.0
+            },
+            Guide {
+                vertical: true,
+                at: 955.0
+            },
+        ]
+    );
+    if let Some(i) = other {
+        assert!(d.layouts[i].guides.is_empty());
+    }
+}
+
+/// G13: View › Page Breaks and Show Guides are checked toggles; Page
+/// Margins stays greyed.
+#[test]
+fn g13_view_toggles() {
+    let d = doc();
+    let ds = designer(&d);
+    assert!(ds.show_guides && !ds.show_page_breaks);
+    // A4 portrait less Preview's 12 + 11 pt bands: ≈ 571 pt (spec).
+    let paper = crate::preview::paper(d.page_setup, &ds.layout);
+    assert_eq!(paper.width - paper.margins[1] - paper.margins[3], 572.0);
+}

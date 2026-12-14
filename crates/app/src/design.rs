@@ -26,6 +26,8 @@ use fmstore::undo::Action;
 pub(crate) mod controls_ui;
 #[cfg(test)]
 mod fms_corpus;
+#[cfg(test)]
+mod lay14_tests;
 pub(crate) mod objects;
 pub(crate) mod panes;
 pub(crate) mod parts_ui;
@@ -105,6 +107,8 @@ mod kind {
     pub const GRAPHIC: u64 = 3;
     pub const LINE: u64 = 4;
     pub const RECT: u64 = 5;
+    /// LAY-14 §2.1: *Rectangle arrondi*.
+    pub const ROUND_RECT: u64 = 6;
     pub const OVAL: u64 = 7;
     pub const GROUP: u64 = 8;
     pub const PORTAL: u64 = 9;
@@ -200,12 +204,9 @@ pub enum Align {
     Bottom,
 }
 
-/// A guide dragged from a ruler (layout coordinates, points).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Guide {
-    pub vertical: bool,
-    pub at: f64,
-}
+/// A guide dragged from a ruler (layout coordinates, points), stored
+/// with the layout (LAY-14 §2.5).
+pub use fmp12::layouts::Guide;
 
 enum Drag {
     Move {
@@ -214,6 +215,9 @@ enum Drag {
         orig: Layout,
         /// The layout before the press: the undo step's.
         before: Box<Layout>,
+        /// LAY-14 §2.3: the group member under a press on the group
+        /// already selected alone; a click (no move) selects it alone.
+        member: Option<u64>,
     },
     Resize {
         id: u64,
@@ -420,7 +424,18 @@ pub struct Designer {
     pub(crate) field_anchor: Option<u32>,
     /// A tool double-clicked: it stays after drawing.
     tool_locked: bool,
-    pub guides: Vec<Guide>,
+    /// LAY-14 §2.5: View › Guides › Show Guides (on by default).
+    pub show_guides: bool,
+    /// LAY-14 §2.6: View › Page Breaks (off by default).
+    pub show_page_breaks: bool,
+    /// LAY-14 §2.4: the local overrides Edit › Copy Object Style took
+    /// (`Some(None)`: a source without any).
+    style_clip: Option<Option<Vec<u8>>>,
+    /// LAY-14 §2.4: Format › Format Painter armed with these overrides.
+    painter: Option<Option<Vec<u8>>>,
+    /// LAY-14 §2.3: a group member was just picked by a second click
+    /// (the double-click of the same click does not open it).
+    member_pick: bool,
     /// Screen position of the layout's (0, 0) in the last frame.
     pub canvas_origin: Pos2,
     /// Conditional formatting, tab order, web viewer dialogs (`objects.rs`).
@@ -519,6 +534,15 @@ fn visible(l: &Layout, o: &LayoutObject) -> bool {
         let tc = p.parent.and_then(|t| l.objects.iter().find(|x| x.id == t));
         tc.is_none_or(|tc| front_panel(l, tc) == Some(p.id))
     })
+}
+
+/// LAY-04 v1.2 §2.7: whether an object style has local changes of its
+/// own (`.self` properties beyond the rotation 613), and any at all.
+pub(crate) fn local_changes(style_raw: &[u8]) -> (bool, bool) {
+    let style = ObjectStyle::parse(style_raw);
+    let own = (style.local.get(&(SELF, NORMAL))).is_some_and(|p| p.keys().any(|&n| n != 613));
+    let any = own || (style.local.iter()).any(|(k, p)| *k != (SELF, NORMAL) && !p.is_empty());
+    (own, any)
 }
 
 fn handles(r: Rect) -> [Pos2; 8] {
@@ -635,7 +659,11 @@ impl Designer {
             field_sel: BTreeSet::new(),
             field_anchor: None,
             tool_locked: false,
-            guides: Vec::new(),
+            show_guides: true,
+            show_page_breaks: false,
+            style_clip: None,
+            painter: None,
+            member_pick: false,
             canvas_origin: Pos2::ZERO,
             extra: Default::default(),
             parts_ui: None,
@@ -1340,6 +1368,9 @@ impl Designer {
     // ponytail: a member dragged outside its group leaves the group's
     // bounds as they were; refit them if that shows up.
     fn dbl_target(&mut self, p: Pos2) -> Option<u64> {
+        if std::mem::take(&mut self.member_pick) {
+            return None;
+        }
         let (outer, inner) = (self.hit(p)?, self.hit_inner(p)?);
         if outer == inner || self.sel.contains(&inner) {
             return Some(inner);
@@ -1389,7 +1420,10 @@ impl Designer {
     }
 
     fn guide_at(&self, p: Pos2) -> Option<usize> {
-        self.guides.iter().position(|g| {
+        if !self.show_guides {
+            return None;
+        }
+        self.layout.guides.iter().position(|g| {
             let v = if g.vertical { p.x } else { p.y };
             (v as f64 - g.at).abs() <= 3.0
         })
@@ -1404,8 +1438,8 @@ impl Designer {
         self.touched = None;
         if let Some(vertical) = ruler {
             let at = if vertical { p.x } else { p.y } as f64;
-            self.guides.push(Guide { vertical, at });
-            self.drag = Some(Drag::Guide(self.guides.len() - 1));
+            self.layout.guides.push(Guide { vertical, at });
+            self.drag = Some(Drag::Guide(self.layout.guides.len() - 1));
             return;
         }
         if self.tool != Tool::Select {
@@ -1443,11 +1477,35 @@ impl Designer {
             return;
         }
         self.sel_part = None;
+        self.member_pick = false;
+        // LAY-14 §2.4: the armed Format Painter gives the object clicked
+        // the copied overrides, once.
+        if let Some(rules) = self.painter.take() {
+            if let Some(id) = self
+                .hit_inner(p)
+                .filter(|i| self.sel.contains(i))
+                .or_else(|| self.hit(p))
+            {
+                self.set_styles(&[id], "painter", |s| {
+                    theme::with_local_rules(s, rules.as_deref())
+                });
+                self.sel = BTreeSet::from([id]);
+            }
+            return;
+        }
         // An object selected inside its group (double-click) stays picked.
         let hit = self
             .hit_inner(p)
             .filter(|i| self.sel.contains(i))
             .or_else(|| self.hit(p));
+        // LAY-14 §2.3: a second click on a member of the group selected
+        // alone picks the member.
+        let member = self
+            .hit_inner(p)
+            .filter(|i| {
+                !shift && hit != Some(*i) && hit.is_some_and(|h| self.sel == BTreeSet::from([h]))
+            })
+            .filter(|i| self.object(*i).and_then(|o| o.parent) == hit);
         match hit {
             Some(id) => {
                 if shift {
@@ -1468,6 +1526,7 @@ impl Designer {
                     start: p,
                     orig: self.layout.clone(),
                     before: Box::new(before),
+                    member,
                 });
             }
             None => {
@@ -1487,12 +1546,14 @@ impl Designer {
     /// Vertical (x) and horizontal (y) snap lines: the guides.
     fn snap_lines(&self) -> (Vec<f64>, Vec<f64>) {
         let xs = self
+            .layout
             .guides
             .iter()
             .filter(|g| g.vertical)
             .map(|g| g.at)
             .collect();
         let ys = self
+            .layout
             .guides
             .iter()
             .filter(|g| !g.vertical)
@@ -1613,7 +1674,7 @@ impl Designer {
             }
             Some(Drag::Guide(i)) => {
                 let i = *i;
-                if let Some(g) = self.guides.get_mut(i) {
+                if let Some(g) = self.layout.guides.get_mut(i) {
                     g.at = if g.vertical { p.x } else { p.y }.round() as f64;
                 }
             }
@@ -1628,7 +1689,11 @@ impl Designer {
 
     fn release(&mut self) {
         match self.drag.take() {
-            Some(Drag::Move { before, .. }) => {
+            Some(Drag::Move { before, member, .. }) => {
+                if let Some(m) = member.filter(|_| *before == self.layout) {
+                    self.sel = BTreeSet::from([m]);
+                    self.member_pick = true;
+                }
                 if *before != self.layout {
                     self.reparent_moved();
                     self.settle();
@@ -1645,8 +1710,8 @@ impl Designer {
             }
             Some(Drag::Guide(i)) => {
                 // A guide dragged back onto its ruler goes away.
-                if self.guides.get(i).is_some_and(|g| g.at < 0.0) {
-                    self.guides.remove(i);
+                if self.layout.guides.get(i).is_some_and(|g| g.at < 0.0) {
+                    self.layout.guides.remove(i);
                 }
             }
             Some(Drag::Marquee { start, now, add }) => {
@@ -2101,6 +2166,8 @@ impl Designer {
                 kind: kind::GROUP,
                 options: anchor::LEFT | anchor::TOP,
                 bounds: bb,
+                // LAY-14 §2.3: style 87, only the rotation.
+                style_raw: new_style(87),
                 parent,
                 ..Default::default()
             },
@@ -2139,6 +2206,184 @@ impl Designer {
             self.sel.remove(&g);
             self.sel.extend(members);
         }
+    }
+
+    /// LAY-14 §2.3: the group of the selection when it is one group plus
+    /// one or more objects outside it (Arrange › Add to Group).
+    fn group_to_add(&self) -> Option<u64> {
+        let ids = self.movable();
+        let groups: Vec<u64> = (ids.iter().copied())
+            .filter(|i| self.object(*i).is_some_and(|o| o.kind == kind::GROUP))
+            .collect();
+        let ([g], true) = (groups.as_slice(), ids.len() > 1) else {
+            return None;
+        };
+        let parent = self.object(*g)?.parent;
+        ids.iter()
+            .all(|i| self.object(*i).is_some_and(|o| o.parent == parent))
+            .then_some(*g)
+    }
+
+    /// LAY-14 §2.3: one object inside a group selected on its own (Arrange
+    /// › Remove from Group): the object.
+    fn member_selected(&self) -> Option<u64> {
+        let [id] = self.sel.iter().copied().collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        let p = self.object(id)?.parent?;
+        (self.object(p)?.kind == kind::GROUP).then_some(id)
+    }
+
+    pub fn can_add_to_group(&self) -> bool {
+        self.group_to_add().is_some()
+    }
+
+    pub fn can_remove_from_group(&self) -> bool {
+        self.member_selected().is_some()
+    }
+
+    /// LAY-14 §2.3: group `g`'s bounds become the union of its members'
+    /// (layout coordinates), the members' relative to it again.
+    fn refit_group(&mut self, g: u64) {
+        let l = &self.layout;
+        let members: Vec<(u64, Bounds)> = (l.objects.iter())
+            .filter(|o| o.parent == Some(g))
+            .map(|o| (o.id, l.absolute(o)))
+            .collect();
+        let Some(u) = union(members.iter().map(|m| m.1.clone())) else {
+            return;
+        };
+        let origin = (self.object(g).and_then(|o| o.parent))
+            .and_then(|p| self.object(p))
+            .map(|p| self.layout.absolute(p))
+            .map_or((0.0, 0.0), |b| (b.left, b.top));
+        for (id, mut b) in members {
+            shift(&mut b, -u.left, -u.top);
+            if let Some(o) = self.object_mut(id) {
+                o.bounds = b;
+            }
+        }
+        if let Some(o) = self.object_mut(g) {
+            let mut b = u;
+            shift(&mut b, -origin.0, -origin.1);
+            o.bounds = b;
+        }
+    }
+
+    /// LAY-14 §2.3, Arrange › Add to Group: the objects selected beside
+    /// the group join it; its bounds grow to hold them.
+    pub fn add_to_group(&mut self) {
+        let Some(g) = self.group_to_add() else { return };
+        self.checkpoint_as(Action::Group);
+        for id in self.movable().into_iter().filter(|i| *i != g) {
+            self.set_parent(id, Some(g));
+        }
+        self.refit_group(g);
+        self.sel = BTreeSet::from([g]);
+    }
+
+    /// LAY-14 §2.3, Arrange › Remove from Group: the member selected alone
+    /// leaves its group, absolute again; the group fits the others.
+    pub fn remove_from_group(&mut self) {
+        let Some(id) = self.member_selected() else {
+            return;
+        };
+        let Some(g) = self.object(id).and_then(|o| o.parent) else {
+            return;
+        };
+        self.checkpoint_as(Action::Group);
+        let up = self.object(g).and_then(|o| o.parent);
+        self.set_parent(id, up);
+        // Just before (behind) the group in the stacking order.
+        if let (Some(i), Some(at)) = (
+            self.layout.objects.iter().position(|o| o.id == id),
+            self.layout.objects.iter().position(|o| o.id == g),
+        ) {
+            let o = self.layout.objects.remove(i);
+            let at = if i < at { at - 1 } else { at };
+            self.layout.objects.insert(at + 1, o);
+        }
+        self.refit_group(g);
+    }
+
+    /// LAY-14 §2.4: Edit › Copy Object Style is enabled with one object
+    /// (not a group) or nothing selected.
+    pub fn can_copy_style(&self) -> bool {
+        match self.sel.len() {
+            0 => true,
+            1 => self
+                .sel
+                .first()
+                .and_then(|i| self.object(*i))
+                .is_some_and(|o| o.kind != kind::GROUP),
+            _ => false,
+        }
+    }
+
+    /// The local overrides of the selection's first object, or the layout's.
+    fn selection_rules(&self) -> Option<Vec<u8>> {
+        let raw = match self.sel.first().and_then(|i| self.object(*i)) {
+            Some(o) => &o.style_raw,
+            None => &self.layout.style_raw,
+        };
+        theme::local_rules(raw)
+    }
+
+    /// LAY-14 §2.4: Edit › Copy Object Style.
+    pub fn copy_style(&mut self) {
+        if self.can_copy_style() {
+            self.style_clip = Some(self.selection_rules());
+        }
+    }
+
+    pub fn can_paste_style(&self) -> bool {
+        self.style_clip.is_some()
+    }
+
+    /// LAY-14 §2.4: Edit › Paste Object Style: the copied overrides on the
+    /// selected objects; their kind, bounds and style are kept.
+    // ponytail: with nothing selected it does nothing (the layout's own
+    // style is not saved by BaseCraft).
+    pub fn paste_style(&mut self) {
+        let (Some(rules), false) = (self.style_clip.clone(), self.sel.is_empty()) else {
+            return;
+        };
+        let ids: Vec<u64> = self.sel.iter().copied().collect();
+        self.touched = None;
+        self.set_styles(&ids, "paste style", |s| {
+            theme::with_local_rules(s, rules.as_deref())
+        });
+    }
+
+    /// LAY-14 §2.4 (LAY-04 §2.7): Edit › Revert Style Changes, with one
+    /// object with local overrides selected (not while the painter is armed).
+    pub fn can_revert_style(&self) -> bool {
+        self.painter.is_none()
+            && self.sel.len() == 1
+            && (self.sel.first().and_then(|i| self.object(*i)))
+                .is_some_and(|o| o.kind != kind::GROUP && local_changes(&o.style_raw).1)
+    }
+
+    pub fn revert_style(&mut self) {
+        if self.can_revert_style() {
+            let ids: Vec<u64> = self.sel.iter().copied().collect();
+            self.touched = None;
+            self.set_styles(&ids, "revert", fmstore::themes::without_local);
+        }
+    }
+
+    /// LAY-14 §2.4: Format › Format Painter is checked while armed.
+    pub fn painter_armed(&self) -> bool {
+        self.painter.is_some()
+    }
+
+    /// LAY-14 §2.4: Format › Format Painter arms with the selection's
+    /// overrides (🔸 the first object's with several), or disarms.
+    pub fn toggle_painter(&mut self) {
+        self.painter = match self.painter {
+            Some(_) => None,
+            None => Some(self.selection_rules()),
+        };
     }
 
     /// Arrange › Lock / Unlock.
@@ -2570,9 +2815,20 @@ impl Designer {
             page.y_range(),
             Stroke::new(1.0, Color32::from_gray(120)),
         );
-        // Guides.
-        let guide = Stroke::new(1.0, Color32::from_rgb(230, 60, 160));
-        for g in &self.guides {
+        // LAY-14 §2.6: the printable width of the Print Setup page.
+        if self.show_page_breaks {
+            let paper = crate::preview::paper(doc.page_setup, &l);
+            let x = page.left() + (paper.width - paper.margins[1] - paper.margins[3]) as f32;
+            painter.extend(egui::Shape::dashed_line(
+                &[egui::pos2(x, page.top()), egui::pos2(x, page.bottom())],
+                Stroke::new(2.0, Color32::from_gray(60)),
+                2.0,
+                2.0,
+            ));
+        }
+        // LAY-14 §2.5: guides, thin blue lines across the whole view.
+        let guide = Stroke::new(1.0, Color32::from_rgb(40, 120, 230));
+        for g in self.layout.guides.iter().filter(|_| self.show_guides) {
             if g.vertical {
                 painter.vline(o0.x + g.at as f32, resp.rect.y_range(), guide);
             } else {
@@ -3079,6 +3335,24 @@ impl Designer {
         {
             o.style_raw = f(&o.style_raw);
         }
+    }
+
+    /// LAY-14 §2.2: *Rayon d'angle* `v` on the corners of `bits` (1
+    /// top-right, 2 bottom-right, 4 bottom-left, 8 top-left): local
+    /// properties 32–35, the value a pair of lengths in field 13.
+    pub(crate) fn set_radius(&mut self, ids: &[u64], bits: u8, v: f64) {
+        let l = Length {
+            value: v.max(0.0),
+            unit: Unit::Pt,
+        };
+        let pv = theme::Value::Pair(l, l);
+        self.set_styles(ids, "radius", |s| {
+            let mut s = s.to_vec();
+            for i in (0..4).filter(|i| bits & (1 << i) != 0) {
+                s = theme::with_local_prop(&s, SELF, NORMAL, prop::BORDER_RADIUS + i, Some(&pv));
+            }
+            s
+        });
     }
 
     /// Sets (or with `None` removes) a local `.self` property of the
@@ -4572,6 +4846,27 @@ impl Designer {
         }
     }
 
+    /// LAY-14 §2.1: *Insertion › Objet graphique › Rectangle*, *Rectangle
+    /// arrondi*, *Ellipse* (kind 5, 6, 7): the shape at once, 100 × 50,
+    /// centred on the point last clicked, selected; style 51, 52, 53 with
+    /// only the rotation (a rounded rectangle's radius is its style's).
+    pub fn insert_shape(&mut self, k: u64) {
+        self.end_text_edit();
+        let ty = match k {
+            kind::ROUND_RECT => 52,
+            kind::OVAL => 53,
+            _ => 51,
+        };
+        self.checkpoint();
+        let id = self.add(LayoutObject {
+            kind: k,
+            style_raw: new_style(ty),
+            bounds: self.centred(100.0, 50.0),
+            ..Default::default()
+        });
+        self.place_inside(id);
+    }
+
     /// LAY-13 §2.1: *Insertion › Rubrique/Contrôle* item `i` (the order
     /// of [`CONTROLS`]) opens the *Rubrique* dialog, *Adjoindre le titre*
     /// on; OK makes the field object at the placement point.
@@ -5600,7 +5895,9 @@ pub(crate) mod tests {
         assert_eq!(named(&mut ds), Some(Action::Group));
         assert_eq!(ds.object(9).unwrap().parent, Some(g));
         assert_eq!(ds.layout.absolute(ds.object(9).unwrap()), before.0);
-        // A click on a member selects the group.
+        // A click on a member selects the group (LAY-14 §2.3: a second
+        // click, the group already selected, picks the member).
+        ds.sel.clear();
         ds.press(egui::pos2(400.0, 130.0), false, false, false, None);
         ds.release();
         assert_eq!(ds.sel, BTreeSet::from([g]));
@@ -5964,7 +6261,7 @@ pub(crate) mod tests {
         ds.drag_to(egui::pos2(300.0, 200.0));
         ds.release();
         assert_eq!(
-            ds.guides,
+            ds.layout.guides,
             [Guide {
                 vertical: false,
                 at: 200.0
@@ -5976,7 +6273,7 @@ pub(crate) mod tests {
         ds.release();
         assert_eq!(bounds(&ds, 9).2, 200.0);
         // Snap to grid: the top-left corner lands on the 12-point grid.
-        ds.guides.clear();
+        ds.layout.guides.clear();
         ds.snap_grid = true;
         ds.press(egui::pos2(400.0, 160.0), false, false, false, None);
         ds.drag_to(egui::pos2(405.0, 163.0));

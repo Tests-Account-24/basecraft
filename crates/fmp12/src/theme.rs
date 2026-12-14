@@ -648,7 +648,18 @@ pub fn with_local_prop(
         .map(|m| Field::Bytes(m.encode()));
     match (pos, new) {
         (Some(p), Some(n)) => props.0[p].1 = n,
-        (None, Some(n)) => props.0.push((1, n)),
+        // In number order, as FileMaker stores them (LAY-04 T04, T09;
+        // LAY-14 G04: 32–35 before 613).
+        (None, Some(n)) => {
+            let id_of = |b: &Field| match b {
+                Field::Bytes(b) => Msg::parse(b).and_then(|m| m.uint(1)),
+                _ => None,
+            };
+            let at = (props.0.iter())
+                .position(|(f, b)| *f == 1 && id_of(b).is_some_and(|x| x > id as u64))
+                .unwrap_or(props.0.len());
+            props.0.insert(at, (1, n));
+        }
         (Some(p), None) => {
             props.0.remove(p);
         }
@@ -691,6 +702,31 @@ pub fn with_style_name(style_raw: &[u8], name: &str, display: &str) -> Vec<u8> {
         }
     }
     style.encode()
+}
+
+/// LAY-14 §2.4: the local overrides of an object style (field 1), what
+/// *Copier le style de l'objet* and *Reproduire la mise en forme* copy.
+pub fn local_rules(style_raw: &[u8]) -> Option<Vec<u8>> {
+    MsgBuf::parse(style_raw)?.bytes(1).map(<[u8]>::to_vec)
+}
+
+/// LAY-14 §2.4: `style_raw` with the local overrides `rules` (from
+/// [`local_rules`]); its named style, type and rotation (613) are kept.
+pub fn with_local_rules(style_raw: &[u8], rules: Option<&[u8]>) -> Vec<u8> {
+    let rotation = ObjectStyle::parse(style_raw)
+        .local
+        .get(&(SELF, NORMAL))
+        .and_then(|p| p.get(&613).cloned());
+    let mut style = MsgBuf::parse(style_raw).unwrap_or_default();
+    style.remove(1);
+    if let Some(r) = rules {
+        style.0.insert(0, (1, Field::Bytes(r.to_vec())));
+    }
+    let out = style.encode();
+    match rotation {
+        Some(v) => with_local_prop(&out, SELF, NORMAL, 613, Some(&v)),
+        None => out,
+    }
 }
 
 /// `style_raw` with object type `ty` (field 3), e.g. 62 when a field

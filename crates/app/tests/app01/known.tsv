@@ -58,24 +58,18 @@ layout	Fichier > Exporter des enregistrements...	grey	BaseCraft lacks it: no exp
 preview	Fichier > Exporter des enregistrements...	grey	BaseCraft lacks it: no export from Layout or Preview mode
 layout	Fichier > Enregistrer /Envoyer en > Excel...	grey	BaseCraft lacks it: no Save Records As from Layout mode
 layout	Fichier > Enregistrer /Envoyer en > PDF...	grey	BaseCraft lacks it: no Save Records As from Layout mode
-layout	Edition > Copier le style de l'objet	grey	no object style copy
 layout	Edition > Orthographe > Vérifier le modèle...	grey	BaseCraft lacks it: no spelling check of layout text
 layout	Affichage > Afficher	missing	BaseCraft lacks it: no View › Show options (buttons, sample data, text and field boundaries…) in Layout mode
-layout	Affichage > Sauts de page	grey	no page break display
-layout	Affichage > Guides > Afficher les guides	grey	no guides yet
-layout	Affichage > Guides > Afficher les guides	unchecked	no guides yet
-layout	Affichage > Guides > Aligner sur les guides	grey	no guides yet
-layout	Affichage > Guides > Aligner sur les guides	unchecked	no guides yet
-layout	Affichage > Guides dynamiques	grey	no guides yet
-layout	Affichage > Guides dynamiques	unchecked	no guides yet
+layout	Affichage > Guides > Aligner sur les guides	grey	BaseCraft lacks it: no snapping setting or dynamic guides (LAY-14 🔸)
+layout	Affichage > Guides > Aligner sur les guides	unchecked	BaseCraft lacks it: no snapping setting or dynamic guides (LAY-14 🔸)
+layout	Affichage > Guides dynamiques	grey	BaseCraft lacks it: no snapping setting or dynamic guides (LAY-14 🔸)
+layout	Affichage > Guides dynamiques	unchecked	BaseCraft lacks it: no snapping setting or dynamic guides (LAY-14 🔸)
 layout	Affichage > Objets > Onglet Rubriques	checked	BaseCraft opens Layout mode with the Objects pane shown on its Fields tab
 layout	Affichage > Inspecteurs > Nouvel Inspecteur	grey	BaseCraft lacks it: one inspector only, no accessibility inspector
 layout	Affichage > Inspecteurs > Inspecteur d'accessibilité	grey	BaseCraft lacks it: one inspector only, no accessibility inspector
-layout	Insertion > Objet graphique > Rectangle arrondi	grey	no rounded rectangle tool
 layout	Insertion > Symbole du nom	grey	no symbol insertion
 layout	Insertion > Autre symbole...	grey	no symbol insertion
 layout	Insertion > Calcul du modèle...	grey	no layout calculation
-layout	Format > Reproduire la mise en forme	grey	no format painter
 layout	Modèles > Supprimer le modèle...	grey	the test file has one layout
 layout	Modèles > Activer le Modèle > Suivant	grey	the test file has one layout
 layout	Modèles > Activer le Modèle > Précédent	grey	the test file has one layout

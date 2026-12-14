@@ -1162,6 +1162,29 @@ fn align(a: u8) -> Align {
     }
 }
 
+/// A rounded rectangle or an oval: its fill, its border (the first side
+/// drawn) all round.
+fn paint_shape(out: &mut Out, lk: &Look, r: Rect, oval: bool) {
+    let side = lk.borders.iter().find(|s| s.0 > 0.0 && s.1[3] > 0.0);
+    if lk.background.is_none() && side.is_none() {
+        return;
+    }
+    out.shape(Shape::Path {
+        bounds: bounds(r),
+        geometry: if oval {
+            Geometry::Ellipse
+        } else {
+            Geometry::Round(lk.radii.map(f64::from))
+        },
+        fill: lk.background.map(rgb),
+        stroke: side.map(|s| Stroke {
+            width: f64::from(s.0),
+            rgb: rgb(s.1),
+        }),
+        dash: Dash::Solid,
+    });
+}
+
 fn paint_box(out: &mut Out, lk: &Look, r: Rect) {
     let (x, y, w, h) = r;
     if let Some(bg) = lk.background {
@@ -1680,7 +1703,13 @@ fn draw(
         cond = resolve(ctx.theme, &ObjectStyle::parse(&style));
         &cond
     };
-    paint_box(out, lk, r);
+    // LAY-14 §2.2: rectangles with rounded corners and ovals as paths.
+    // ponytail: other objects' corners stay square in print.
+    if o.kind == 7 || matches!(o.kind, 5 | 6) && lk.radii.iter().any(|r| *r > 0.0) {
+        paint_shape(out, lk, r, o.kind == 7);
+    } else {
+        paint_box(out, lk, r);
+    }
     if let Some(id) = o.picture
         && let Some(p) = ctx.db.pictures.get(&id)
     {

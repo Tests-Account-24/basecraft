@@ -238,6 +238,19 @@ enum Act {
     RevertLayout,
     Group,
     Ungroup,
+    /// LAY-14 §2.3.
+    AddToGroup,
+    RemoveFromGroup,
+    /// LAY-14 §2.1: Insert › Graphic Object, a shape of this kind.
+    InsertShape(u64),
+    /// LAY-14 §2.4.
+    CopyStyle,
+    PasteStyle,
+    RevertStyle,
+    FormatPainter,
+    /// LAY-14 §2.5, §2.6.
+    ShowGuides,
+    PageBreaks,
     Lock(bool),
     /// Arrange › Rotate (LAY-06 v1.7).
     Rotate,
@@ -921,17 +934,27 @@ impl App {
                 it("Coller", "Paste", "Ctrl+V", true, Act::Paste),
                 it("Effacer", "Clear", "Del", any, Act::Clear),
                 Sep,
-                grey(
+                it(
                     "Copier le style de l'objet",
                     "Copy Object Style",
                     "Ctrl+Alt+C",
+                    ds.can_copy_style(),
+                    Act::CopyStyle,
                 ),
-                grey(
+                it(
                     "Coller le style de l'objet",
                     "Paste Object Style",
                     "Ctrl+Alt+V",
+                    ds.can_paste_style(),
+                    Act::PasteStyle,
                 ),
-                grey("Restaurer modif. dans Style", "Revert Style Changes", ""),
+                it(
+                    "Restaurer modif. dans Style",
+                    "Revert Style Changes",
+                    "",
+                    ds.can_revert_style(),
+                    Act::RevertStyle,
+                ),
                 Sep,
                 it("Dupliquer", "Duplicate", "Ctrl+D", any, Act::Duplicate),
                 it(
@@ -1149,7 +1172,10 @@ impl App {
         if let Some(ds) = self.designer.as_ref() {
             v.extend([
                 grey("Marges", "Page Margins", ""),
-                grey("Sauts de page", "Page Breaks", ""),
+                checked(
+                    it("Sauts de page", "Page Breaks", "", true, Act::PageBreaks),
+                    ds.show_page_breaks,
+                ),
                 checked(
                     it("Règles", "Rulers", "Ctrl+Alt+Shift+R", true, Act::Rulers),
                     ds.show_rulers,
@@ -1184,7 +1210,16 @@ impl App {
                     "Guides",
                     "Guides",
                     vec![
-                        grey("Afficher les guides", "Show Guides", "Alt+Ctrl+X"),
+                        checked(
+                            it(
+                                "Afficher les guides",
+                                "Show Guides",
+                                "Alt+Ctrl+X",
+                                true,
+                                Act::ShowGuides,
+                            ),
+                            ds.show_guides,
+                        ),
                         grey(
                             "Aligner sur les guides",
                             "Snap to Guides",
@@ -1279,6 +1314,8 @@ impl App {
     fn insert_menu(&mut self, ctx: &egui::Context) -> Vec<Node> {
         if self.designer.is_some() {
             let tool = |fr, en, t| it(fr, en, "", true, Act::Tool(t));
+            // LAY-14 §2.1: made at once, no tool armed.
+            let shape = |fr, en, k| it(fr, en, "", true, Act::InsertShape(k));
             // LAY-09 v1.4: these make a new text object with nothing selected.
             let free = !self.designer.as_ref().is_some_and(|d| d.has_selection());
             use fmstore::merge::{SYM_DATE, SYM_PAGE, SYM_RECORD, SYM_TIME};
@@ -1293,9 +1330,9 @@ impl App {
                     vec![
                         tool("Texte", "Text", Tool::Text),
                         tool("Ligne", "Line", Tool::Line),
-                        tool("Rectangle", "Rectangle", Tool::Rect),
-                        grey("Rectangle arrondi", "Rounded Rectangle", ""),
-                        tool("Ellipse", "Oval", Tool::Oval),
+                        shape("Rectangle", "Rectangle", 5),
+                        shape("Rectangle arrondi", "Rounded Rectangle", 6),
+                        shape("Ellipse", "Oval", 7),
                     ],
                 ),
                 sub(
@@ -1610,7 +1647,16 @@ impl App {
                 "",
             ),
             Sep,
-            grey("Reproduire la mise en forme", "Format Painter", ""),
+            checked(
+                it(
+                    "Reproduire la mise en forme",
+                    "Format Painter",
+                    "",
+                    true,
+                    Act::FormatPainter,
+                ),
+                ds.painter_armed(),
+            ),
             Sep,
             // FileMaker's own spelling.
             it(
@@ -2171,8 +2217,20 @@ impl App {
                 ds.group_selected(),
                 Act::Ungroup,
             ),
-            grey("Ajouter au groupe", "Add to Group", "Ctrl+G"),
-            grey("Supprimer du groupe", "Remove from Group", "Ctrl+Shift+G"),
+            it(
+                "Ajouter au groupe",
+                "Add to Group",
+                "Ctrl+G",
+                ds.can_add_to_group(),
+                Act::AddToGroup,
+            ),
+            it(
+                "Supprimer du groupe",
+                "Remove from Group",
+                "Ctrl+Shift+G",
+                ds.can_remove_from_group(),
+                Act::RemoveFromGroup,
+            ),
             it("Verrouiller", "Lock", "Ctrl+Alt+L", any, Act::Lock(true)),
             it(
                 "Déverrouiller",
@@ -2626,6 +2684,15 @@ impl App {
             Act::RevertLayout => ds.ask = Some(Then::Switch(self.layout)),
             Act::Group => ds.group(),
             Act::Ungroup => ds.ungroup(),
+            Act::AddToGroup => ds.add_to_group(),
+            Act::RemoveFromGroup => ds.remove_from_group(),
+            Act::InsertShape(k) => ds.insert_shape(*k),
+            Act::CopyStyle => ds.copy_style(),
+            Act::PasteStyle => ds.paste_style(),
+            Act::RevertStyle => ds.revert_style(),
+            Act::FormatPainter => ds.toggle_painter(),
+            Act::ShowGuides => ds.show_guides = !ds.show_guides,
+            Act::PageBreaks => ds.show_page_breaks = !ds.show_page_breaks,
             Act::Lock(on) => ds.set_locked(*on),
             Act::Rotate => ds.rotate(),
             Act::Order { front, all_the_way } => ds.arrange_z(*front, *all_the_way),

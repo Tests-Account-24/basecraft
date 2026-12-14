@@ -641,6 +641,51 @@ pub struct Layout {
     pub margins: [f64; 4],
     /// Layout script triggers (`[L].[48]`, [`crate::triggers`]).
     pub triggers: Vec<crate::triggers::Trigger>,
+    /// LAY-14 §2.5: the guides, key `16` (hex) of the entry.
+    pub guides: Vec<Guide>,
+}
+
+/// LAY-14 §2.5: a guide, `at` points from the layout's top-left corner;
+/// a vertical guide's `at` is an x, a horizontal one's a y.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Guide {
+    pub vertical: bool,
+    pub at: f64,
+}
+
+/// LAY-14 §2.5: key `16` of a layout entry, a big-endian 2-byte count,
+/// then 13 bytes a guide: orientation (`01` horizontal, `02` vertical),
+/// 4 zero bytes (🔸), the position as a big-endian float64. `None` when
+/// the bytes do not have that form.
+pub fn decode_guides(b: &[u8]) -> Option<Vec<Guide>> {
+    let (n, rest) = b.split_first_chunk::<2>()?;
+    let n = usize::from(u16::from_be_bytes(*n));
+    (rest.len() == 13 * n).then_some(())?;
+    rest.as_chunks::<13>()
+        .0
+        .iter()
+        .map(|g| {
+            let vertical = match g[0] {
+                1 => false,
+                2 => true,
+                _ => return None,
+            };
+            let at = f64::from_be_bytes(g[5..13].try_into().ok()?);
+            Some(Guide { vertical, at })
+        })
+        .collect()
+}
+
+/// [`decode_guides`]' inverse.
+pub fn encode_guides(guides: &[Guide]) -> Vec<u8> {
+    let n = u16::try_from(guides.len()).unwrap_or(u16::MAX);
+    let mut v = n.to_be_bytes().to_vec();
+    for g in guides.iter().take(usize::from(n)) {
+        v.push(if g.vertical { 2 } else { 1 });
+        v.extend([0; 4]);
+        v.extend(g.at.to_be_bytes());
+    }
+    v
 }
 
 /// Layout Setup settings (`docs/FORMAT.md` §10, "Layout Setup"), decoded
@@ -974,6 +1019,8 @@ struct Extra {
     calcs: BTreeMap<(u32, u32), Vec<u8>>,
     /// Button step parameters: `[4].[5].[L].[5].[obj].[17]`.
     actions: BTreeMap<u32, crate::scripts::RawParams>,
+    /// LAY-14 §2.5: key `16` (hex), the guides.
+    guides: Vec<Guide>,
 }
 
 fn extras(file: &File) -> Result<BTreeMap<u32, Extra>, Error> {
@@ -990,6 +1037,9 @@ fn extras(file: &File) -> Result<BTreeMap<u32, Extra>, Error> {
             let Chunk::Kv { key, data } = c else { return };
             match p.as_slice() {
                 [4, 5, l] if *key == 33 => raw.entry(*l).or_default().styles = data.to_vec(),
+                [4, 5, l] if *key == 0x16 => {
+                    raw.entry(*l).or_default().guides = decode_guides(data).unwrap_or_default();
+                }
                 [4, 5, l, 5, obj, 1] if *key == 1 => {
                     raw.entry(*l)
                         .or_default()
@@ -1248,6 +1298,7 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
             theme: e.theme.unwrap_or(0),
             style_raw: header.bytes(5).unwrap_or_default().to_vec(),
             css_raw: header.bytes(7).unwrap_or_default().to_vec(),
+            guides: x.as_ref().map(|x| x.guides.clone()).unwrap_or_default(),
             styles_raw: x.map(|x| x.styles).unwrap_or_default(),
             parts: e
                 .parts
@@ -1618,6 +1669,16 @@ fn kind_fields(m: &mut MsgBuf, o: &LayoutObject) {
         m.set_msg(f, &x);
     };
     match o.kind {
+        // LAY-02 §2.2, LAY-14 §2.1: lines and graphic shapes repeat
+        // their kind in field 9, `{1: kind, 2: 0}`.
+        4..=7 => {
+            let mut x = m.msg(9);
+            x.set(1, Field::Varint(o.kind));
+            if x.get(2).is_none() {
+                x.set(2, Field::Varint(0));
+            }
+            m.set_msg(9, &x);
+        }
         // LAY-13 §2.2: a picture, field 10 = [1: its entry in the file's
         // picture store, 2: 3, 3: 0] (🔸 10.2 and 10.3 as observed).
         kind::GRAPHIC => {
@@ -1988,5 +2049,38 @@ mod option_bit_tests {
         };
         let m = part_block(raw, &title, &footer);
         assert_eq!((m.int(1), m.int(2)), (Some(8), Some(320)));
+    }
+}
+
+#[cfg(test)]
+mod guide_tests {
+    use super::{Guide, decode_guides, encode_guides};
+
+    /// LAY-14 §2.5 example and G12: a horizontal guide at y = 543 and a
+    /// vertical one at x = 955; no guide is `00 00`.
+    #[test]
+    fn g12_key_16_bytes() {
+        let hex = "0002 01 00000000 4080F80000000000 02 00000000 408DD80000000000";
+        let b: Vec<u8> = hex
+            .replace(' ', "")
+            .as_bytes()
+            .chunks(2)
+            .map(|c| u8::from_str_radix(std::str::from_utf8(c).unwrap(), 16).unwrap())
+            .collect();
+        let g = [
+            Guide {
+                vertical: false,
+                at: 543.0,
+            },
+            Guide {
+                vertical: true,
+                at: 955.0,
+            },
+        ];
+        assert_eq!(decode_guides(&b).unwrap(), g);
+        assert_eq!(encode_guides(&g), b);
+        assert_eq!(decode_guides(&[0, 0]).unwrap(), []);
+        assert_eq!(encode_guides(&[]), [0, 0]);
+        assert_eq!(decode_guides(&[0, 1, 3]), None);
     }
 }

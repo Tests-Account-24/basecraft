@@ -328,6 +328,9 @@ pub enum Geometry {
     Rect {
         radius: f64,
     },
+    /// LAY-14 §2.2: a rectangle whose corners have their own radii:
+    /// top-right, bottom-right, bottom-left, top-left.
+    Round([f64; 4]),
     Ellipse,
     /// From the top-left to the bottom-right corner.
     Line,
@@ -993,27 +996,27 @@ fn box_path(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
 }
 
 /// A rounded rectangle, from the top edge clockwise, one `c` per corner.
-fn round_path(x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> String {
-    let k = r * KAPPA;
+fn round_path(x0: f64, y0: f64, x1: f64, y1: f64, [a, b, c, d]: [f64; 4]) -> String {
+    let k = |r: f64| r * KAPPA;
     format!(
         "{} m\r\n{} l\r\n{} {} {} c\r\n{} l\r\n{} {} {} c\r\n{} l\r\n{} {} {} c\r\n{} l\r\n{} {} {} c\r\nh\r\n",
-        pt(x0 + r, y0),
-        pt(x1 - r, y0),
-        pt(x1 - r + k, y0),
-        pt(x1, y0 + r - k),
-        pt(x1, y0 + r),
-        pt(x1, y1 - r),
-        pt(x1, y1 - r + k),
-        pt(x1 - r + k, y1),
-        pt(x1 - r, y1),
-        pt(x0 + r, y1),
-        pt(x0 + r - k, y1),
-        pt(x0, y1 - r + k),
-        pt(x0, y1 - r),
-        pt(x0, y0 + r),
-        pt(x0, y0 + r - k),
-        pt(x0 + r - k, y0),
-        pt(x0 + r, y0),
+        pt(x0 + d, y0),
+        pt(x1 - a, y0),
+        pt(x1 - a + k(a), y0),
+        pt(x1, y0 + a - k(a)),
+        pt(x1, y0 + a),
+        pt(x1, y1 - b),
+        pt(x1, y1 - b + k(b)),
+        pt(x1 - b + k(b), y1),
+        pt(x1 - b, y1),
+        pt(x0 + c, y1),
+        pt(x0 + c - k(c), y1),
+        pt(x0, y1 - c + k(c)),
+        pt(x0, y1 - c),
+        pt(x0, y0 + d),
+        pt(x0, y0 + d - k(d)),
+        pt(x0 + d - k(d), y0),
+        pt(x0 + d, y0),
     )
 }
 
@@ -1104,7 +1107,10 @@ fn path(
         }
         _ => {
             let shape = |i: f64| match g {
-                Geometry::Rect { radius } => round_path(i, i, w - i, h - i, (radius - i).max(0.0)),
+                Geometry::Rect { radius } => {
+                    round_path(i, i, w - i, h - i, [(radius - i).max(0.0); 4])
+                }
+                Geometry::Round(rs) => round_path(i, i, w - i, h - i, rs.map(|r| (r - i).max(0.0))),
                 _ => ellipse_path(i, i, w - i, h - i),
             };
             if let Some(c) = fill {
