@@ -129,9 +129,9 @@ impl App {
                     .map_or(String::new(), |p| p.display().to_string()),
             );
             if ui.button(t("Choose…")).clicked()
-                && let Some(p) = rfd::FileDialog::new()
-                    .add_filter("FileMaker", &["fmp12"])
-                    .pick_file()
+                && let Some(p) = crate::launch::pick_file(
+                    rfd::FileDialog::new().add_filter("FileMaker", &["fmp12"]),
+                )
             {
                 path = Some(p);
             }

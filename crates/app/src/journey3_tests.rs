@@ -2023,3 +2023,236 @@ fn journey_layouts_parts_preview() {
     );
     j.finish();
 }
+
+impl J {
+    /// The single-line text box drawn last right of, or under, `label`'s
+    /// row (egui forms: the label above or before its box).
+    fn box_after(&self, label: &str) -> Option<egui::Pos2> {
+        let l = self.text_rect(label)?;
+        self.inputs()
+            .into_iter()
+            .filter(|r| r.bottom() > l.top() + 2.0)
+            .min_by(|a, b| {
+                let d =
+                    |r: &egui::Rect| (r.top() - l.top()).abs() + (r.left() - l.left()).abs() / 4.0;
+                d(a).total_cmp(&d(b))
+            })
+            .map(|r| r.center())
+    }
+}
+
+/// File › Manage › Security…: a privilege set that creates and edits
+/// but does not delete, an account « Saisie » (password test123) with it;
+/// File Options › Log in using off; reopened as Saisie: Delete Record is
+/// refused, New Record works.
+#[test]
+fn journey_accounts() {
+    let (mut j, path) = start("Sec");
+    j.add_fields(&[("Nom", "Text")]);
+    j.record(&[("Nom", "Un")]);
+    assert!(j.menu(&["File", "Manage", "Security…"]), "Manage Security…");
+    // Advanced Settings…: a new set, Create and edit in all tables.
+    assert!(
+        j.click(security_ui::t("Advanced Settings...")),
+        "Advanced Settings"
+    );
+    assert!(j.click(security_ui::t("New")), "a new privilege set");
+    let at = j
+        .box_after(security_ui::t("Name:"))
+        .expect("the set's name box");
+    j.type_at(at, "Saisie sans suppression");
+    let cur =
+        j.h.query_all_by_role(Role::ComboBox)
+            .filter_map(|n| n.accesskit_node().value())
+            .find(|v| v.ends_with("tables") || v.contains("access") || v.contains("toutes"))
+            .unwrap_or_else(|| panic!("the Records menu: {}", j.dump()));
+    assert!(
+        j.pick(&cur, "Create and edit in all tables"),
+        "Create and edit in all tables: {}",
+        j.dump()
+    );
+    // A new set refuses everything: its layouts made modifiable.
+    assert!(j.click(security_ui::t("Layouts")), "the Layouts section");
+    let all = j
+        .text_rect(security_ui::t("All layouts"))
+        .expect("All layouts");
+    let combo =
+        j.h.query_all_by_role(Role::ComboBox)
+            .find(|n| (n.rect().center().y - all.center().y).abs() < 8.0)
+            .map(|n| n.accesskit_node().value().unwrap_or_default())
+            .expect("All layouts' menu");
+    assert!(
+        j.pick(&combo, security_ui::t("modifiable")),
+        "modifiable layouts"
+    );
+    assert!(j.click(security_ui::t("Close")), "the sets' Close");
+    // A new account with that set.
+    let new =
+        j.h.query_all_by_label(security_ui::t("New"))
+            .rfind(|n| n.accesskit_node().role() == Role::Button)
+            .map(|n| n.rect().center())
+            .expect("the accounts' + New");
+    press(&mut j.h, new);
+    j.run(2);
+    let at = j
+        .box_after(security_ui::t("Name:"))
+        .unwrap_or_else(|| panic!("the account's name box: {}", j.dump()));
+    j.type_at(at, "Saisie");
+    let at =
+        j.h.query_all_by_role(Role::PasswordInput)
+            .last()
+            .map(|n| n.rect().center())
+            .expect("the password box");
+    j.type_at(at, "test123");
+    // « User must change password on next sign-in » is on for a new one.
+    assert!(
+        j.click(security_ui::t("User must change password on next sign-in")),
+        "must change password"
+    );
+    let set =
+        j.h.query_all_by_role(Role::ComboBox)
+            .filter_map(|n| n.accesskit_node().value())
+            .last()
+            .unwrap();
+    assert!(
+        j.pick(&set, "Saisie sans suppression"),
+        "the account's privilege set"
+    );
+    assert!(j.click("OK"), "Manage Security OK");
+    // S23's question (Admin has no password), then the full access login.
+    for _ in 0..3 {
+        if j.click("Allow") {
+            continue;
+        }
+        if j.text_rect(security_ui::t("Confirm Full Access Login"))
+            .is_some()
+        {
+            assert!(j.click(security_ui::t("Sign In")), "Sign In");
+            j.run(3);
+        }
+    }
+    assert!(
+        j.text_rect(security_ui::t("Advanced Settings..."))
+            .is_none(),
+        "Manage Security still open: {}",
+        j.dump()
+    );
+    // File Options: Log in using off.
+    assert!(j.menu(&["File", "File Options…"]), "File Options…");
+    assert!(j.click("Log in using:"), "Log in using");
+    assert!(j.click("OK"), "File Options OK");
+    // Reopen: the login dialog; Saisie / test123.
+    if !j.menu(&["File", "Close"]) {
+        j.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::W);
+    }
+    j.run(3);
+    assert!(j.app().doc.is_none(), "still open");
+    j.click("Recent");
+    let stem = "Sec";
+    let at =
+        j.h.query_all_by_label(stem)
+            .next()
+            .map(|n| n.rect().center())
+            .unwrap();
+    press(&mut j.h, at);
+    j.run(10);
+    {
+        let n = j.h.get_by_label(stem);
+        n.click();
+        n.click();
+    }
+    j.run(4);
+    assert!(
+        j.app().security.login.is_some(),
+        "no login dialog: {}",
+        j.dump()
+    );
+    let at = j
+        .box_after(security_ui::t("Account Name:"))
+        .expect("the account box");
+    j.type_at(at, "Saisie");
+    let at =
+        j.h.query_all_by_role(Role::PasswordInput)
+            .last()
+            .map(|n| n.rect().center())
+            .expect("the password box");
+    j.type_at(at, "test123");
+    assert!(j.click(security_ui::t("Log In")), "Log In");
+    j.run(4);
+    assert!(j.app().doc.is_some(), "not opened as Saisie: {}", j.dump());
+    // Delete Record: refused.
+    let before = j.values("Sec", "Nom").len();
+    if j.menu(&["Records", "Delete Record…"]) {
+        j.click("Delete");
+        j.click("OK");
+    }
+    assert_eq!(
+        j.values("Sec", "Nom").len(),
+        before,
+        "Saisie deleted a record"
+    );
+    // New Record: allowed.
+    j.record(&[("Nom", "Deux")]);
+    assert_eq!(
+        j.values("Sec", "Nom").len(),
+        before + 1,
+        "Saisie cannot create"
+    );
+    let _ = path;
+    j.finish();
+}
+
+/// Records in the file at `p` (every table), read back.
+fn records_in(p: &std::path::Path) -> usize {
+    let f = fmp12::File::from_bytes(std::fs::read(p).unwrap()).unwrap();
+    let db = engine::Database::load(&f).unwrap();
+    db.tables.iter().map(|t| t.records.len()).sum()
+}
+
+/// File › Save a Copy As…: a copy, a compacted copy and a clone; File ›
+/// Recover… on the copy: a recovered file with the records.
+#[test]
+fn journey_save_copy_and_recover() {
+    let (mut j, path) = start("Cop");
+    let dir = path.parent().unwrap().to_path_buf();
+    j.add_fields(&[("Nom", "Text")]);
+    j.record(&[("Nom", "Un")]);
+    j.record(&[("Nom", "Deux")]);
+    for (kind, file, n) in [
+        (None, "copy.fmp12", 2),
+        (Some("Compacted copy (smaller)"), "compact.fmp12", 2),
+        (Some("Clone (no records)"), "clone.fmp12", 0),
+    ] {
+        let out = dir.join(file);
+        crate::launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(out.clone()));
+        assert!(j.menu(&["File", "Save a Copy As…"]), "Save a Copy As…");
+        if let Some(k) = kind {
+            assert!(j.pick("Copy of current file", k), "{k}: {}", j.dump());
+        }
+        assert!(j.click("OK"), "Save a Copy As OK");
+        j.run(3);
+        assert!(out.exists(), "{file} not written: {:?}", j.app().error);
+        assert_eq!(records_in(&out), n, "{file}'s records");
+    }
+    // File › Recover… on copy.fmp12.
+    crate::value_lists_ui::OPEN_FILE.with(|p| *p.borrow_mut() = Some(dir.join("copy.fmp12")));
+    assert!(j.menu(&["File", "Recover…"]), "File › Recover…");
+    assert!(j.click(recover_ui::t("Choose…")), "Choose…: {}", j.dump());
+    assert!(j.click(recover_ui::t("Open")), "Open");
+    let at = j
+        .box_after(recover_ui::t("Recovered file name:"))
+        .expect("the recovered file's name");
+    j.type_at(at, "recovered.fmp12");
+    assert!(j.click(recover_ui::t("Recover")), "Recover");
+    j.run(3);
+    let out = dir.join("recovered.fmp12");
+    assert!(
+        out.exists(),
+        "nothing recovered: {:?} {:?}",
+        j.app().messages,
+        j.app().error
+    );
+    assert_eq!(records_in(&out), 2, "the recovered file's records");
+    j.click("OK");
+    j.finish();
+}

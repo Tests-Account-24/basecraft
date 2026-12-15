@@ -972,7 +972,7 @@ impl App {
             if m.no_password_alert {
                 egui::Modal::new(egui::Id::NULL.with("security_no_password")).show(&ctx, |ui| {
                     ui.set_max_width(420.0);
-                    ui.label(NO_PASSWORD_ALERT);
+                    ui.label(no_password_alert());
                     ui.horizontal(|ui| {
                         if ui.button(l("Autoriser", "Allow")).clicked() {
                             m.no_password_alert = false;
@@ -1111,11 +1111,13 @@ impl App {
 /// interface's language.
 fn shown(s: &str) -> String {
     let s = s.replace('\u{e002}', t("Guest"));
+    // The built-in names as the file stores them, in English or (a file
+    // made by FileMaker French, Create › Blank's) in French.
     match s.as_str() {
-        "[Guest]" => format!("[{}]", t("Guest")),
-        "[Full Access]" => t("[Full Access]").into(),
-        "[Data Entry Only]" => t("[Data Entry Only]").into(),
-        "[Read-Only Access]" => t("[Read-Only Access]").into(),
+        "[Guest]" | "[Invité]" => format!("[{}]", t("Guest")),
+        "[Full Access]" | "[Accès intégral]" => t("[Full Access]").into(),
+        "[Data Entry Only]" | "[Saisie de données uniquement]" => t("[Data Entry Only]").into(),
+        "[Read-Only Access]" | "[Accès en lecture seule]" => t("[Read-Only Access]").into(),
         _ => s,
     }
 }
@@ -1254,7 +1256,8 @@ fn accounts_list(ui: &mut egui::Ui, o: egui::Pos2, m: &mut Manage) {
             p.line_segment([c - egui::vec2(0.0, 4.0), c + egui::vec2(0.0, 4.0)], s);
         },
     );
-    wpf::text(&ui, o, 32.0, 432.0, t("New"), INK);
+    // Painted only: a click on the caption is the button's.
+    wpf::ink(&ui, o, 32.0, 432.0, t("New"), INK);
     if new.clicked() {
         let n = (1..)
             .map(|i| format!("{} {i}", t("Account")))
@@ -1377,7 +1380,10 @@ fn sets_tab(ui: &mut egui::Ui, m: &mut Manage, d: &crate::Doc) {
         .max_height(120.0)
         .show(ui, |ui| {
             for s in &m.sec.sets {
-                if ui.selectable_label(m.set == Some(s.id), &s.name).clicked() {
+                if ui
+                    .selectable_label(m.set == Some(s.id), shown(&s.name))
+                    .clicked()
+                {
                     m.set = Some(s.id);
                 }
             }
@@ -1501,6 +1507,30 @@ fn sets_tab(ui: &mut egui::Ui, m: &mut Manage, d: &crate::Doc) {
 /// SEC-02 S23: OK with a full access account that has no password.
 pub const NO_PASSWORD_ALERT: &str = "Un ou plusieurs comptes disposant de l'intégralité des autorisations d'accès n'ont pas de mot de passe. Cette situation constitue un risque pour la sécurité. Souhaitez-vous autoriser cette situation ?";
 
+/// [`NO_PASSWORD_ALERT`] in the interface's language.
+fn no_password_alert() -> &'static str {
+    l(
+        NO_PASSWORD_ALERT,
+        "One or more accounts with full access privileges have no password. This is a security risk. Do you want to allow this?",
+    )
+}
+
+/// The *Enregistrements* choice `c` in the interface's language
+/// (FileMaker's English names; fmstore's are French).
+fn records_text(c: fmstore::privileges::RecordAccess) -> &'static str {
+    use fmstore::privileges::RecordAccess as R;
+    if i18n::french() {
+        return c.label();
+    }
+    match c {
+        R::CreateEditDelete => "Create, edit, and delete in all tables",
+        R::CreateEdit => "Create and edit in all tables",
+        R::ViewOnly => "View only in all tables",
+        R::NoAccess => "All no access",
+        R::Custom => "Custom privileges...",
+    }
+}
+
 /// Whether an active full access FileMaker account will have no password
 /// (SEC-01 §2.1: each account checked against the empty password, a new
 /// password typed in the dialog counting).
@@ -1531,7 +1561,7 @@ fn records_label(s: &PrivilegeSet) -> &'static str {
         },
         _ => R::Custom,
     };
-    choice.label()
+    records_text(choice)
 }
 
 /// The *Enregistrements* drop-down: the four whole-file choices, or
@@ -1555,7 +1585,10 @@ fn records_choice(
                     if c == R::Custom {
                         ui.separator();
                     }
-                    if ui.selectable_label(c.label() == cur, c.label()).clicked() {
+                    if ui
+                        .selectable_label(records_text(c) == cur, records_text(c))
+                        .clicked()
+                    {
                         pick = Some(c);
                     }
                 }
@@ -2242,7 +2275,10 @@ mod tests {
         h.run_steps(3);
         combo(&h, t("Records"));
         h.run_steps(2);
-        choose(&mut h, "Autorisations d'accès personnalisées...");
+        choose(
+            &mut h,
+            records_text(fmstore::privileges::RecordAccess::Custom),
+        );
         assert!(manage(&mut h).custom.is_some());
         h.get_by_label(l(
             "Privilèges personnalisés d'accès aux enregistrements",
@@ -2330,7 +2366,10 @@ mod tests {
         assert_eq!(ta.access.fields, FIELDS_LIMITED);
         assert_eq!(ta.fields, BTreeMap::from([(fid, security::VIEW_ONLY)]));
         assert_eq!(m.limits.get(&(id, tid, 2)).map(String::as_str), Some("1"));
-        assert_eq!(records_label(s), "Autorisations d'accès personnalisées...");
+        assert_eq!(
+            records_label(s),
+            records_text(fmstore::privileges::RecordAccess::Custom)
+        );
         // OK (S23 answered, the full access login given): saved.
         m.advanced = false;
         m.no_password_allowed = true;
@@ -2361,18 +2400,18 @@ mod tests {
         h.run_steps(3);
         h.get_by_label("OK").click();
         h.run_steps(3);
-        h.get_by_label(NO_PASSWORD_ALERT);
+        h.get_by_label(no_password_alert());
         shot(&mut h, "sec02_s23_alert");
         assert!(manage(&mut h).confirm.is_none());
         h.get_all_by_label(t("Cancel")).last().unwrap().click();
         h.run_steps(3);
-        assert!(h.query_by_label(NO_PASSWORD_ALERT).is_none());
+        assert!(h.query_by_label(no_password_alert()).is_none());
         assert!(manage(&mut h).confirm.is_none());
         h.get_by_label("OK").click();
         h.run_steps(3);
         h.get_by_label(l("Autoriser", "Allow")).click();
         h.run_steps(3);
-        assert!(h.query_by_label(NO_PASSWORD_ALERT).is_none());
+        assert!(h.query_by_label(no_password_alert()).is_none());
         assert!(manage(&mut h).confirm.is_some());
         h.get_by_label(t("Confirm Full Access Login"));
     }

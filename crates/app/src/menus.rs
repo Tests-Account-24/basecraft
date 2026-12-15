@@ -3301,11 +3301,11 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(d) = self.doc.as_ref() {
                 let name = format!("{} {}.fmp12", d.name, l("copie", "Copy"));
-                let Some(t) = rfd::FileDialog::new()
-                    .add_filter("FileMaker", &["fmp12"])
-                    .set_file_name(&name)
-                    .save_file()
-                else {
+                let Some(t) = crate::launch::save_file(
+                    rfd::FileDialog::new()
+                        .add_filter("FileMaker", &["fmp12"])
+                        .set_file_name(&name),
+                ) else {
                     return;
                 };
                 self.save_to(ctx, true, Some(t.clone()), chosen, true);
