@@ -1109,7 +1109,7 @@ pub fn write_global_styled(
     styled: &crate::styled::Styled,
     layout: Layout,
 ) -> Result<(), RecordError> {
-    if styled.stored().is_plain() || styled.text.is_empty() {
+    if styled.is_plain() || styled.text.is_empty() {
         return write_global_rep(file, table, field, rep, &styled.text, layout);
     }
     let t = table_key(file, table)?;
