@@ -1446,7 +1446,28 @@ pub fn alert(
     check: Option<(&str, [f32; 4], &mut bool)>,
     buttons: &[(&str, [f32; 4])],
 ) -> Option<usize> {
-    alert_with(ctx, key, (size, false), [11.0, 41.0], msg, check, buttons)
+    alert_with(
+        ctx,
+        key,
+        (size, false),
+        [11.0, 41.0],
+        (msg.0, msg.1, None),
+        check,
+        buttons,
+    )
+}
+
+/// [`alert`] whose message box is `width` px wide whatever its lines
+/// (VIS-70: the box runs to the wrap width).
+pub fn alert_wide(
+    ctx: &egui::Context,
+    key: &'static str,
+    size: [f32; 2],
+    msg: (&str, [f32; 2], f32),
+    buttons: &[(&str, [f32; 4])],
+) -> Option<usize> {
+    let msg = (msg.0, msg.1, Some(msg.2));
+    alert_with(ctx, key, (size, false), [11.0, 41.0], msg, None, buttons)
 }
 
 /// [`alert`] centred on the window it was opened from, its warning icon
@@ -1459,7 +1480,15 @@ pub fn centred_alert(
     msg: (&str, [f32; 2]),
     buttons: &[(&str, [f32; 4])],
 ) -> Option<usize> {
-    alert_with(ctx, key, (size, true), icon, msg, None, buttons)
+    alert_with(
+        ctx,
+        key,
+        (size, true),
+        icon,
+        (msg.0, msg.1, None),
+        None,
+        buttons,
+    )
 }
 
 fn alert_with(
@@ -1467,7 +1496,7 @@ fn alert_with(
     key: &'static str,
     (size, centred): ([f32; 2], bool),
     icon: [f32; 2],
-    (msg, from): (&str, [f32; 2]),
+    (msg, from, width): (&str, [f32; 2], Option<f32>),
     mut check: Option<(&str, [f32; 4], &mut bool)>,
     buttons: &[(&str, [f32; 4])],
 ) -> Option<usize> {
@@ -1481,10 +1510,9 @@ fn alert_with(
         let shown = breaks(ui.ctx(), msg, size[0] - 81.0);
         let g = layout(ui, &shown, INK, None, Some(15.0));
         // WPF's text block: 2 px wider than the text (VIS-55 to VIS-59).
-        let r = Rect::from_min_size(
-            o + vec2(from[0], from[1]),
-            g.size().round() + vec2(2.0, 0.0),
-        );
+        let mut box_size = g.size().round() + vec2(2.0, 0.0);
+        box_size.x = width.unwrap_or(box_size.x);
+        let r = Rect::from_min_size(o + vec2(from[0], from[1]), box_size);
         let resp = ui.interact(r, ui.scope_id().with(("wpf_alert", msg)), Sense::hover());
         resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, msg));
         ui.painter().galley(r.min - vec2(0.0, 1.0), g, INK);

@@ -3377,14 +3377,14 @@ impl Designer {
             let o = wpf::origin(ui);
             wpf::text_in(
                 ui,
-                at(o, [10.0, 11.0, 306.0, 15.0]),
+                at(o, [11.0, 42.0, 306.0, 15.0]),
                 &count,
                 &count,
                 wpf::INK,
             );
             for (y, label, key, names, pick, go) in [
                 (
-                    34.0,
+                    65.0,
                     "Add remaining:",
                     "tab_add",
                     &ADD_CHOICES[..],
@@ -3392,7 +3392,7 @@ impl Designer {
                     &mut add,
                 ),
                 (
-                    60.0,
+                    91.0,
                     "Remove:",
                     "tab_remove",
                     &REMOVE_CHOICES[..],
@@ -3401,8 +3401,8 @@ impl Designer {
                 ),
             ] {
                 let caption = tr(label);
-                wpf::ink(ui, o, 10.0, y + 4.0, caption, wpf::INK);
-                let r = at(o, [100.0, y + 1.0, 157.0, 21.0]);
+                wpf::ink(ui, o, 11.0, y + 4.0, caption, wpf::INK);
+                let r = at(o, [101.0, y + 1.0, 157.0, 21.0]);
                 crate::chrome::region(ui, r, caption);
                 let items: Vec<_> = names
                     .iter()
@@ -3412,14 +3412,14 @@ impl Designer {
                 if let Some(i) = wpf::combo(ui, r, key, tr(names[*pick].1), true, &items) {
                     *pick = i;
                 }
-                let b = if y < 50.0 { "Add" } else { "Remove" };
-                if wpf::button(ui, at(o, [260.0, y, 75.0, 22.0]), tr(b), true, false).clicked() {
+                let b = if y < 80.0 { "Add" } else { "Remove" };
+                if wpf::button(ui, at(o, [261.0, y, 75.0, 22.0]), tr(b), true, false).clicked() {
                     *go = Some(names[*pick].0);
                 }
             }
             if wpf::button(
                 ui,
-                at(o, [10.0, 92.0, 96.0, 22.0]),
+                at(o, [11.0, 123.0, 96.0, 22.0]),
                 tr("Clear All"),
                 true,
                 false,
@@ -3429,12 +3429,12 @@ impl Designer {
                 t.nums.clear();
                 t.sel = None;
             }
-            if wpf::button(ui, at(o, [180.0, 92.0, 75.0, 22.0]), tr("OK"), true, true).clicked() {
+            if wpf::button(ui, at(o, [181.0, 123.0, 75.0, 22.0]), tr("OK"), true, true).clicked() {
                 done = Some(true);
             }
             if wpf::button(
                 ui,
-                at(o, [260.0, 92.0, 75.0, 22.0]),
+                at(o, [261.0, 123.0, 75.0, 22.0]),
                 tr("Cancel"),
                 true,
                 false,
