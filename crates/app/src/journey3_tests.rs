@@ -1282,3 +1282,141 @@ fn journey_replace_field_contents() {
     assert_eq!(j.values(&t, "Nom")[0], "ANNE");
     j.finish();
 }
+
+impl J {
+    /// File › Import Records › File… on `path`, the first record as the
+    /// field names (matching names); `update`: update matching records on
+    /// field `key`. Import, then the summary's OK.
+    fn import(&mut self, path: &std::path::Path, update: Option<&str>) {
+        crate::value_lists_ui::OPEN_FILE.with(|p| *p.borrow_mut() = Some(path.to_path_buf()));
+        assert!(
+            self.menu(&["File", "Import Records", "File…"]),
+            "File › Import Records › File…"
+        );
+        assert!(
+            self.text_rect("Import Field Mapping").is_some(),
+            "no Import Field Mapping: {:?}",
+            self.app().error
+        );
+        assert!(self.click("Data list"), "the Data list's menu");
+        assert!(
+            self.click("Don't import first record (contains field names)"),
+            "the field-names check"
+        );
+        self.h.key_press(egui::Key::Escape);
+        self.run(2);
+        assert!(self.click("Arrange by list"), "Arrange by");
+        assert!(self.click("Matching names"), "Matching names");
+        if let Some(key) = update {
+            // The action over the arrow, a click on its caption.
+            assert!(self.press_label("Add"), "the import action");
+            assert!(self.click("Update"), "Update matching records: {}", { let d = self.dump(); d[d.len().saturating_sub(1500)..].to_string() });
+            self.h.key_press(egui::Key::Escape);
+            self.run(2);
+            assert!(
+                self.text_rect("Add").is_none(),
+                "the action is not Update: {}",
+                self.dump()
+            );
+            // The arrow on the key's row: Import → =.
+            let row = self.text_rect(key).expect("the key's source row");
+            let arrow = self
+                .h
+                .query_all_by_label("Import")
+                .map(|n| n.rect())
+                .find(|r| (r.center().y - row.center().y).abs() < 8.0)
+                .expect("the key's arrow");
+            press(&mut self.h, arrow.center());
+            self.run(2);
+        }
+        // The Import button (bottom right, after the arrows).
+        let b = self
+            .h
+            .query_all_by_label("Import")
+            .map(|n| n.rect())
+            .max_by(|a, b| a.top().total_cmp(&b.top()))
+            .unwrap();
+        press(&mut self.h, b.center());
+        self.run(4);
+        assert!(
+            self.text_rect("Import Field Mapping").is_none(),
+            "Import Field Mapping still open"
+        );
+        assert!(
+            self.dump().contains("Total records added / updated:"),
+            "no Import Summary: {:?} {:?}",
+            self.app().error,
+            self.app().messages
+        );
+        assert!(self.click("OK"), "the summary's OK");
+    }
+
+    /// File › Export Records… to `path` (the type from its extension),
+    /// every field moved.
+    fn export(&mut self, path: &std::path::Path) {
+        crate::launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(path.to_path_buf()));
+        assert!(self.menu(&["File", "Export Records…"]), "Export Records…");
+        assert!(self.click(records::t("Move All")), "Move All");
+        assert!(self.click(records::t("Export")), "Export: {}", self.dump());
+        assert!(path.exists(), "nothing exported to {path:?}: {:?}", self.app().error);
+    }
+}
+
+/// File › Import Records › File…: a CSV file added, a tab file updating
+/// matching records; File › Export Records… as CSV, tab and XLSX; File ›
+/// Save/Send Records As › Excel… and PDF….
+#[test]
+fn journey_import_export() {
+    let (mut j, path) = start("Imp");
+    let dir = path.parent().unwrap().to_path_buf();
+    j.people();
+    let t = j.file_table();
+    let csv = dir.join("new.csv");
+    std::fs::write(&csv, "Nom,Age,Ville\r\nZoé,40,Brest\r\nYves,50,Metz\r\n").unwrap();
+    j.import(&csv, None);
+    assert_eq!(j.values(&t, "Nom").len(), 7, "two records added");
+    assert_eq!(j.values(&t, "Nom")[5..], ["Zoé", "Yves"]);
+    assert_eq!(j.values(&t, "Ville")[6], "Metz");
+    assert_eq!(j.found_names(), ["Zoé", "Yves"], "the imported records found");
+    // Tab file, Update on Nom: Anne and Zoé change age.
+    assert!(j.menu(&["Records", "Show All Records"]));
+    let tab = dir.join("upd.tab");
+    std::fs::write(&tab, "Nom\tAge\r\nAnne\t35\r\nZoé\t41\r\n").unwrap();
+    j.import(&tab, Some("Nom"));
+    assert_eq!(j.values(&t, "Nom").len(), 7, "updated, nothing added");
+    let ages = j.values(&t, "Age");
+    assert_eq!((ages[0].as_str(), ages[5].as_str()), ("35", "41"), "updated ages");
+    // Export: CSV, tab, XLSX.
+    assert!(j.menu(&["Records", "Show All Records"]));
+    for ext in ["csv", "tab", "xlsx"] {
+        let out = dir.join(format!("out.{ext}"));
+        j.export(&out);
+        let bytes = std::fs::read(&out).unwrap();
+        if ext == "xlsx" {
+            assert!(bytes.starts_with(b"PK"), "an xlsx is a zip");
+        } else {
+            let s = String::from_utf8_lossy(&bytes);
+            assert!(s.contains("Zoé") && s.contains("Brest"), "{ext}: {s}");
+            let sep = if ext == "csv" { "\",\"" } else { "\t" };
+            assert!(s.contains(sep), "{ext} separator: {s}");
+        }
+    }
+    // Save/Send Records As › Excel… and PDF….
+    for (item, ext, magic) in [("Excel…", "xlsx", &b"PK"[..]), ("PDF…", "pdf", &b"%PDF"[..])] {
+        let out = dir.join(format!("records.{ext}"));
+        crate::launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(out.clone()));
+        assert!(
+            j.menu(&["File", "Save/Send Records As", item]),
+            "Save/Send Records As › {item}"
+        );
+        j.click("Save");
+        j.click("OK");
+        let bytes = std::fs::read(&out).unwrap_or_else(|e| {
+            panic!("{item}: nothing written ({e}): {:?} {}", j.app().error, j.dump())
+        });
+        assert!(bytes.starts_with(magic), "{item}: not a {ext}");
+    }
+    j.reopen(&path);
+    assert_eq!(j.values(&t, "Nom").len(), 7, "imports kept");
+    j.finish();
+}

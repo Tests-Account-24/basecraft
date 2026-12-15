@@ -975,15 +975,12 @@ impl App {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn pick_import_file(&mut self, _ctx: &egui::Context) {
-        let Some(p) = rfd::FileDialog::new()
-            .add_filter(
-                "BaseCraft",
-                &[
-                    "csv", "tab", "txt", "tsv", "mer", "xlsx", "xml", "dbf", "fmp12",
-                ],
-            )
-            .pick_file()
-        else {
+        let Some(p) = crate::launch::pick_file(rfd::FileDialog::new().add_filter(
+            "BaseCraft",
+            &[
+                "csv", "tab", "txt", "tsv", "mer", "xlsx", "xml", "dbf", "fmp12",
+            ],
+        )) else {
             return;
         };
         match std::fs::read(&p) {
@@ -1645,7 +1642,9 @@ impl App {
         for f in EXPORT_FORMATS {
             dlg = dlg.add_filter(format_name(f), &[extension(f)]);
         }
-        let Some(p) = dlg.save_file() else { return };
+        let Some(p) = crate::launch::save_file(dlg) else {
+            return;
+        };
         let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase());
         if let Some(f) = EXPORT_FORMATS
             .into_iter()
@@ -2504,10 +2503,11 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 Action::Replace => t("Replace"),
             };
             let ar = at(o, [506.0, 91.0, 130.0, 44.0]);
-            let act = ui.interact(ar, ui.scope_id().with("imp_action"), Sense::click());
-            act.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, action));
             let w = 128.0;
             wpf::styled(ui, at(o, [507.0, 97.0, w, 15.0]), action, INK, bold);
+            // Over its caption: a click on the caption opens the menu.
+            let act = ui.interact(ar, ui.scope_id().with("imp_action"), Sense::click());
+            act.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, action));
             // The blue arrow, its head on the right.
             let blue = rgb(0x2E83D1);
             let a = at(o, [512.0, 112.0, 118.0, 17.0]);
@@ -2657,11 +2657,13 @@ définitivement le contenu de la rubrique \"{name}\"?"
                             Arrow::Match => ("=", rgb(0x75BE48), egui::Color32::WHITE),
                             Arrow::Skip => (t("Don't import"), rgb(0xE1E1E1), INK),
                         };
+                        ui.painter().rect_filled(br, 3.0, fill);
+                        wpf::text(ui, o, 541.0, 191.0, text, ink);
+                        // Over its caption: a click on the caption is the
+                        // arrow's.
                         let b =
                             ui.interact(br, ui.scope_id().with(("imp_arrow", i)), Sense::click());
                         b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
-                        ui.painter().rect_filled(br, 3.0, fill);
-                        wpf::text(ui, o, 541.0, 191.0, text, ink);
                         // Clicking cycles Import → (match) → Don't import.
                         if b.clicked() {
                             imp.arrows[i] = match (imp.arrows[i], imp.action) {
@@ -3512,11 +3514,11 @@ pub(crate) fn save_bytes(
     bytes: Vec<u8>,
     error: &mut Option<String>,
 ) {
-    let Some(p) = rfd::FileDialog::new()
-        .add_filter(ext, &[ext])
-        .set_file_name(&name)
-        .save_file()
-    else {
+    let Some(p) = crate::launch::save_file(
+        rfd::FileDialog::new()
+            .add_filter(ext, &[ext])
+            .set_file_name(&name),
+    ) else {
         return;
     };
     if let Err(e) = std::fs::write(p, bytes) {

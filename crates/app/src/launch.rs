@@ -322,6 +322,19 @@ pub(crate) fn save_file(d: rfd::FileDialog) -> Option<std::path::PathBuf> {
     d.save_file()
 }
 
+/// The OS open dialog `d`; `None` on Cancel. The tests answer with
+/// [`crate::value_lists_ui::OPEN_FILE`] instead.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn pick_file(d: rfd::FileDialog) -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    {
+        let _ = d;
+        crate::value_lists_ui::OPEN_FILE.with(|p| p.borrow_mut().take())
+    }
+    #[cfg(not(test))]
+    d.pick_file()
+}
+
 #[cfg(test)]
 thread_local! {
     /// The tests' answer to the next « Enregistrer sous » (`None`: Cancel).
