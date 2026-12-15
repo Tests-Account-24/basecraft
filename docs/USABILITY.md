@@ -1,6 +1,6 @@
 # Usability: what a user can do today
 
-**Usable: 55 of 84 capabilities** (✅ only; 19 🟡 partial and 10 ❌ missing count as not usable) · audited 2026-12-13 (ranked work list: [GAPS.md](GAPS.md))
+**Usable: 65 of 85 capabilities** (✅ only; 19 🟡 partial and 1 ❌ missing count as not usable) · recounted 2026-12-15 (ranked work list: [GAPS.md](GAPS.md))
 
 Progress was tracked per specification, and no test walked a user's path: a user once
 could not create fields because the Manage Database dialog did not exist, and nothing
@@ -11,6 +11,10 @@ can do. It is checked two ways:
   one kittest that builds a file from nothing with menus, dialogs, clicks and typing
   only, then saves, closes and reopens it. A step the UI cannot do is a `missing("…")`
   that fails the test with the capability's name. Today it passes with no gap.
+* **The feature journeys** (`crates/app/src/journey2_tests.rs`, same command): one
+  kittest per feature added in December 2026, each from Launch Center › Create › Blank,
+  through menus, dialogs, clicks and typing, then closed and reopened from Recent where
+  the feature is stored (see « QA 2026-12-15 » below).
 * **The menus**: `crates/app/tests/app01/known.tsv` (every difference from FileMaker's
   menu bars, with its reason) and `crates/app/tests/app01/greyed_with_selection.tsv`
   (every item still greyed in Layout mode with a field, a portal or a button selected).
@@ -143,7 +147,7 @@ Bugs the journey found, fixed with it:
 | Debugger and Data Viewer | ✅ | Tools › Script Debugger / Data Viewer | |
 | Script steps | 🟡 | Script Workspace palette | 134 full + 28 partial of 222 steps; 60 return FileMaker's own desktop error (AI, server, plug-ins, iOS, and the Open Manage … steps whose dialogs BaseCraft now has) — see COVERAGE.md |
 | Close the Script Workspace with unsaved changes | ✅ | its window's close box | asks Save / Don't Save / Cancel (🔸 wording); a saved script is at once in Specify Script |
-| Custom menus | 🟡 | File › Manage › Custom Menus…; Layout Setup › Menu Set | custom menus can be created and edited (name, title, Install If, modes, items: command, sub-menu, separator, name, shortcut, action flag, Install If), menu sets created, edited, duplicated and deleted on the Custom Menu Sets tab, the file's default set chosen, a file's menu sets show in Browse / Find / Preview, and Tools › Custom Menus switches the window's set | the chosen action step is not kept (🔸), items cannot be moved, shortcuts are letters and digits only |
+| Custom menus | 🟡 | File › Manage › Custom Menus…; Layout Setup › Menu Set | custom menus can be created and edited (name, title, Install If, modes, items: command, sub-menu, separator, name, shortcut, action flag, Install If), menu sets created, edited, duplicated and deleted on the Custom Menu Sets tab, the file's default set chosen, a file's menu sets show in Browse / Find / Preview, and Tools › Custom Menus switches the window's set | the chosen action step is not kept (🔸), items cannot be moved, shortcuts are letters and digits only; the standard menus, their items and the names made (« Edition Copie », « Nouveau jeu de menus », « Sans titre ») are FileMaker French's in the English interface too (🔸 the English names were not observed) |
 
 ### Output
 
@@ -165,8 +169,44 @@ Bugs the journey found, fixed with it:
 | Preferences | ✅ | Edit › Preferences… | |
 | French or English interface | ✅ | Edit › Preferences… › Language | |
 | Add-ons: install, create | ✅ | Tools › Add-ons…, Tools › Create Add-on… | |
-| Help pages, About box | 🟡 | Help menu, F1 | BaseCraft Help (F1), Product Documentation and Send Feedback open BaseCraft's repository pages; About BaseCraft shows the name, version, system and licence; Keyboard Shortcuts, Learning Resources and Check for Updates stay greyed (no page, no update check) |
+| Help pages, About box | 🟡 | Help menu, F1 | BaseCraft Help (F1), Product Documentation and Send Feedback open BaseCraft's repository pages; About BaseCraft shows the name, version, system and licence (closed with Escape or a click outside: it has no close button); Keyboard Shortcuts, Learning Resources and Check for Updates stay greyed (no page, no update check) |
 | Web version | 🟡 | the browser build | Save downloads the file; web viewers are sandboxed iframes |
+
+## QA 2026-12-15
+
+About twenty features went in on 13–14 December, built from specifications and checked
+by unit tests. `journey2_tests.rs` now walks each one through the UI (13 journeys),
+and the real application was driven once through UI Automation (menus and dialogs of
+those features, Browse and Layout mode): no panic.
+
+Bugs found and fixed, each with its journey as regression test:
+
+* **Format menu on a selection did nothing with the mouse** (Style, Size, Text Color,
+  Other Color…): opening the menu takes the keyboard from the field, which then keeps
+  only its insertion point; the command ran on an empty selection. The selection seen
+  before the menu opened is used now (and kept by the Other Color dialog).
+* **Other Color… grew every frame**: a vertical separator in an auto-sized window made
+  it taller at each repaint, so its buttons slid away from the pointer.
+* **A click on the layout outside every field did not commit the record** (FileMaker
+  commits it; the record stayed open and unwritten until another action).
+* **Popover buttons had no accessible name in Browse mode** (screen readers, UI tests),
+  as buttons once had.
+
+Test seams added: DDR, Snapshot Link, Export Field Contents and File › Open take the
+tests' answer instead of opening the OS file dialog.
+
+Left (not bugs, or not fixed here):
+
+* Custom menus: French standard menu and command names in the English interface
+  (🔸 English names not observed, see the Custom menus row).
+* Insert › Field/Control with no point clicked first puts the field at x 20 and its
+  label left of it, at a negative x, off the layout (🔸 placement without a point).
+* Inserted objects (Graphic Object, Popover Button, Button Bar) all land at the same
+  place when nothing was clicked: a user must move each before inserting the next.
+* About BaseCraft has no close button (Escape or a click outside closes it).
+* The colour swatches of « Color » (Other Color…) have no accessible names.
+* In the real application, the buttons of dialogs in their own OS window were not
+  found through UI Automation (their AccessKit tree); the main window's were.
 
 ## Top gaps
 

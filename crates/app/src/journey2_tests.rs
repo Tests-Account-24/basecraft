@@ -16,7 +16,9 @@ use crate::journey_tests::{J, press};
 /// A new file `name` in its own folder.
 fn start(name: &str) -> (J, std::path::PathBuf) {
     let mut j = J::new();
-    let path = J::dir(name).join(format!("{name}.fmp12"));
+    let dir = J::dir(name);
+    j.tmp.push(dir.clone());
+    let path = dir.join(format!("{name}.fmp12"));
     j.blank(&path);
     (j, path)
 }
@@ -891,6 +893,7 @@ fn journey_value_list_from_another_file_and_sources() {
     }
     let path = dir.join("Main.fmp12");
     let mut j = J::new();
+    j.tmp.push(dir.clone());
     j.blank(&path);
     assert!(j.menu(&["File", "Manage", "Value Lists…"]));
     assert!(j.click("New…"), "New…");

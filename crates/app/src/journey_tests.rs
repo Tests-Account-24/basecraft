@@ -28,6 +28,8 @@ use super::*;
 pub(crate) struct J {
     pub(crate) h: Harness<'static, App>,
     pub(crate) gaps: Vec<String>,
+    /// Folders removed by [`J::finish`].
+    pub(crate) tmp: Vec<std::path::PathBuf>,
 }
 
 pub(crate) fn press(h: &mut Harness<'_, App>, at: egui::Pos2) {
@@ -1092,6 +1094,7 @@ impl J {
         let mut j = J {
             h,
             gaps: Vec::new(),
+            tmp: Vec::new(),
         };
         j.run(3);
         j
@@ -1167,8 +1170,11 @@ impl J {
         );
     }
 
-    /// The gaps found, as a failure.
+    /// The gaps found, as a failure; the test's folders removed.
     pub(crate) fn finish(self) {
+        for d in &self.tmp {
+            let _ = std::fs::remove_dir_all(d);
+        }
         assert!(
             self.gaps.is_empty(),
             "journey: {} gaps:
