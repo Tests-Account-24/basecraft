@@ -241,9 +241,10 @@ impl App {
                     ui,
                     at(o, [471.0, 72.0, 16.0, 16.0]),
                     t("Authenticate Script"),
-                    // ponytail: enabled while paused, as FileMaker; does
-                    // nothing yet (accounts dialog not wired here).
-                    paused,
+                    // SCR-02 v1.1.1 §2.6: greyed in every state for a
+                    // full-access account. 🔸 The states that enable it
+                    // (a restricted account) are not known.
+                    false,
                     [rgb(0xFDFDFD), rgb(0xFEFEFE)],
                     |p, r, ink| {
                         let c = r.center();

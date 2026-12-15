@@ -354,7 +354,7 @@ The 14 snapshots that had moved on main, each against its reference:
 | VIS-45 | f6c9f38 (LAY-12): Largeur/Hauteur/points shown with no device | fixed: shown once a device is chosen |
 | VIS-46 | c439483 (part options): every page option active | fixed: a title header's page breaks greyed, as FileMaker |
 | VIS-53 | *Avancées...* active | accepted, closer (active in FileMaker) |
-| VIS-61 | dab0b35 (Debugger, SCR-02 v1.1 §2.6): the step buttons and the lock active while paused | accepted: the steps are active in FileMaker; the lock is greyed in the capture, active by SCR-02 (its test): for the analyst |
+| VIS-61 | dab0b35 (Debugger, SCR-02 v1.1 §2.6): the step buttons and the lock active while paused | accepted: the steps are active in FileMaker; the lock greyed in every state since SCR-02 v1.1.1, as the capture |
 
 ## Report
 

@@ -2391,9 +2391,10 @@ fn script_debugger_flow() {
     assert_eq!(global(&h, "$$done"), None);
 }
 
-/// SCR-02 v1.1 §2.6, script `DB1`: `$a = 1`; Go to Record [999999];
+/// SCR-02 v1.1.1 §2.6, script `DB1`: `$a = 1`; Go to Record [999999];
 /// `$b = 2`; `$c = 3`. Idle buttons; the stop before step 1; Pause on
-/// Error; Continue to the end; Set Next Step; Stop.
+/// Error; Continue to the end; Set Next Step; Stop. *Authentifier le
+/// script* greyed in every state (full-access account, v1.1.1).
 #[test]
 fn script_debugger_scr02() {
     use fmp12::scripts::RecordDest;
@@ -2442,8 +2443,9 @@ fn script_debugger_scr02() {
         "Step Into",
         "Step Out",
         "Set Next Step",
-        "Authenticate Script",
     ];
+    let lock = |h: &Harness<'_, App>| enabled(h, "Authenticate Script");
+    assert!(!lock(&h), "the lock enabled while idle");
     // Idle: only the triggers toggle and the Data Viewer; no error.
     for k in all {
         assert!(!enabled(&h, k), "{k} enabled while idle");
@@ -2476,6 +2478,7 @@ fn script_debugger_scr02() {
     for k in all {
         assert!(enabled(&h, k), "{k} disabled while paused");
     }
+    assert!(!lock(&h), "the lock enabled before step 1");
     h.get_by_label(debugger::t("Current Step"));
     // Pause on Error, Continue: stops on step 3, after the failing step.
     h.get_by_label(debugger::t("Pause on error")).click();
@@ -2519,8 +2522,10 @@ fn script_debugger_scr02() {
     clear(&mut h);
     run(&mut h);
     click(&mut h, "Step");
+    assert!(!lock(&h), "the lock enabled after a step");
     click(&mut h, "Halt Script");
     assert!(h.state().active.is_none());
+    assert!(!lock(&h), "the lock enabled after Stop");
     assert_eq!(global(&h, "$$a").as_deref(), Some("1"));
     assert_eq!(global(&h, "$$c"), None);
 }
