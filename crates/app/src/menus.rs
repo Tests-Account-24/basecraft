@@ -3771,7 +3771,7 @@ mod tests {
                 .any(|w| w.accesskit_node().label().as_deref() == Some(title))
         };
         let a11y = crate::design::panes::t("Accessibility Inspector");
-        let plus = crate::design::panes::t("+ Click to select...");
+        let plus = crate::design::panes::t("Click to select...");
         assert!(shown(&h, "Inspector") && shown(&h, a11y), "I01, I04");
         assert!(
             !h.get_by_label(plus).accesskit_node().is_disabled(),

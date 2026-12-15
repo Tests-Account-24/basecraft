@@ -129,6 +129,7 @@ def parse_sheet(text):
 
 def norm(s):
     s = s.replace(" ", " ")
+    s = s.replace(" / ", " ")
     # A caption of punctuation only (VIS-48's « … » buttons) stays.
     return (re.sub(r"[\s:…\.]+$", "", s).strip() or s.strip()).casefold()
 
@@ -205,10 +206,12 @@ def described(label):
 
 # What FileMaker shows that is not BaseCraft's to draw, in capture pixels:
 # Claris's remote announcement banner (VIS-40); Claris's add-ons (their
-# tiles, groups and details) and its Marketplace link (VIS-69); a « U »
-# panel Windows' colour dialog reports outside its window (VIS-93). Left
-# to the pixel score.
+# tiles, groups and details) and its Marketplace link (VIS-69); the
+# MapQuest site template's fields and its address (VIS-79); a « U » panel
+# Windows' colour dialog reports outside its window (VIS-93). Left to the
+# pixel score.
 NOT_OURS = {
+    "VIS-79": [(226, 99, 282, 181), (12, 364, 408, 52)],
     "VIS-93": [(449, 331, 20, 60)],
     "VIS-40": [(121, 60, 558, 121)],
     "VIS-69": [(1, 83, 3499, 892), (3500, 31, 325, 944), (1597, 988, 308, 15)],
@@ -221,16 +224,47 @@ def not_ours(vis, ctl):
                for a in NOT_OURS.get(vis, []))
 
 
+# A control the sheet names by its kind only, « (zone de saisie) », or by
+# FileMaker's automation id, « btnSpecify », « OptionsComboBox (liste
+# déroulante) » (v2 sheets, VIS-71 on): no caption to compare, found by
+# where it is (the nearest BaseCraft widget left over, within NEAR px).
+ANONYMOUS = ("zone de saisie", "liste déroulante", "liste", "case à cocher", "bouton radio", "bouton")
+NEAR = 12
+
+
+def anonymous(label):
+    inner = label.strip()
+    if inner.startswith("(") and inner.endswith(")") and inner[1:-1] in ANONYMOUS:
+        return True
+    return re.fullmatch(r"[a-z]*[A-Z]?[a-z]+(?:[A-Z][a-z0-9]+)+", plain(label)) is not None
+
+
+def caption_of(ctl, earlier):
+    """A v2 sheet lists a WPF label twice: the control, then its text box
+    inside it (« Envoyer via : » 71 × 24, then 66 × 15): the second is the
+    caption the first holds."""
+    return any(e["label"] == ctl["label"] and inside((e["x"], e["y"], e["w"], e["h"]), ctl) for e in earlier)
+
+
 def decorative(ctl, states):
     """Ink measured on the capture (icons, captions), a drawn element, or
     text masked in the capture (« masqué »: the user's own file names)."""
     label = ctl["label"]
-    if "texte seul" in states.get(label, "") or "masqué" in label:
+    if "texte seul" in states.get(label, "") or "masqué" in label or label.endswith("(tooltip)"):
+        return True
+    # Unnamed parts: panels, frames, scroll arrows, close boxes, a split
+    # button's arrow (« (texte) »).
+    if label.strip() in ("(zone)", "(groupe)", "(onglets)", "(en-tête)", "(texte)"):
+        return True
+    # « StackedWndCtrl (panneau) »: a Win32 container named by its class.
+    if label.endswith("(panneau)") and anonymous(label):
         return True
     inner = label.strip().lstrip("(").lower()
     return label.strip().startswith("(") and inner.startswith(DECOR)
-# A control the sheet names by its kind alone, « (case à cocher) »: the
-# nearest widget of that role (the newer sheets name unlabelled controls so).
+
+
+# A control named by its kind alone, « (case à cocher) », takes the nearest
+# free widget of that role, at any distance (its error then says how far).
 ROLES = {
     "(case à cocher)": ("CheckBox",),
     "(zone de saisie)": ("TextInput", "MultilineTextInput"),
@@ -249,7 +283,11 @@ def match(ctl, widgets, used):
         # « Position (en-tête de section) », « pt (après Gauche) »: the
         # words in parentheses say which one.
         want = plain(want) or want
+    # « Nom (colonne) » (v2 sheets): the header cell BaseCraft names
+    # « colonne Nom », as the v1 sheets do.
+    column = re.fullmatch(r"(.*) \(colonne\)", ctl["label"])
     for test in (
+        lambda w: column and w["label"] == "colonne " + column.group(1),
         lambda w: (w["label"] or w["value"]) in (want, ctl["label"]),
         lambda w: norm(w["label"] or w["value"]) == norm(want),
         lambda w: len(norm(want)) >= 4 and norm(want) in norm(w["label"] + " " + w["value"]),
@@ -257,11 +295,13 @@ def match(ctl, widgets, used):
         # « (rubrique ::ClientId du portail) »: a related field.
         lambda w: desc and desc.startswith("::") and norm(w["label"]).endswith(desc),
         lambda w: value and not w["label"] and w["value"] == value,
-        lambda w: w.get("role") in ROLES.get(ctl["label"].strip(), ()),
     ):
         found = [i for i, w in enumerate(widgets) if i not in used and test(w)]
         if found:
-            return min(found, key=lambda i: abs(widgets[i]["rect"][0] - ctl["x"]) + abs(widgets[i]["rect"][1] - ctl["y"]))
+            # The nearest; of two at the same place (a WPF label's box and
+            # its text), the one of the same size.
+            return min(found, key=lambda i: (abs(widgets[i]["rect"][0] - ctl["x"]) + abs(widgets[i]["rect"][1] - ctl["y"]),
+                                             abs(widgets[i]["rect"][2] - ctl["w"]) + abs(widgets[i]["rect"][3] - ctl["h"])))
     return None
 
 
@@ -289,14 +329,31 @@ def layout_score(sheet, bc):
     used, rows = set(), []
     dx, dy = sheet["client"]
     states = sheet.get("states", {})
-    for ctl in sheet["controls"]:
+    # Named controls first: the anonymous ones take what is left.
+    controls = sorted(sheet["controls"], key=lambda c: anonymous(c["label"]))
+    for n, ctl in enumerate(controls):
         # Capture pixels to client pixels; the title and menu bars (above
         # the client area, drawn by Windows) are not compared.
         ours = not not_ours(bc.get("id"), ctl)
+        caption = caption_of(ctl, controls[:n])
         ctl = dict(ctl, x=ctl["x"] - dx, y=ctl["y"] - dy)
         if ctl["y"] + ctl["h"] <= 0 or ctl["x"] + ctl["w"] <= 0:
             continue
-        if decorative(ctl, states) or not ours:
+        if anonymous(ctl["label"]) and not decorative(ctl, states) and ours and not caption:
+            free = [i for i in range(len(widgets)) if i not in used]
+            roles = ROLES.get(ctl["label"].strip(), ())
+            typed = [i for i in free if widgets[i].get("role") in roles]
+            near = lambda i: abs(widgets[i]["rect"][0] - ctl["x"]) + abs(widgets[i]["rect"][1] - ctl["y"])
+            i = min(typed or free, key=near, default=None)
+            if i is None or (not typed and near(i) > NEAR):
+                rows.append({"label": ctl["label"], "err": None, "note": "missing in BaseCraft"})
+                continue
+            used.add(i)
+            x, y, ww, hh = widgets[i]["rect"]
+            d = (x - ctl["x"], y - ctl["y"], ww - ctl["w"], hh - ctl["h"])
+            rows.append({"label": ctl["label"], "err": max(map(abs, d)), "d": d, "note": ""})
+            continue
+        if decorative(ctl, states) or not ours or caption:
             i = match(ctl, widgets, set())
             if i is not None and inside(widgets[i]["rect"], ctl):
                 got = widgets[i]["label"] or widgets[i]["value"]
@@ -318,8 +375,9 @@ def layout_score(sheet, bc):
         desc, value = described(ctl["label"])
         bare = plain(ctl["label"])
         named = desc and (norm(got) == desc or (desc.startswith("::") and norm(got).endswith(desc)))
-        named = named or w.get("role") in ROLES.get(ctl["label"].strip(), ())
-        if got not in (ctl["label"], bare, value) and not named:
+        # « A. / B. »: VIS-14's two paragraphs, one text in v2 sheets.
+        ok = (ctl["label"], bare, value, "colonne " + bare)
+        if got not in ok and got.replace(" / ", " ") not in ok and not named:
             notes.append(f"label « {got} »")
         if ctl.get("font") and not same_font(ctl["font"], font["family"]):
             notes.append(f"font {font['family']}")
@@ -451,6 +509,12 @@ def check():
     assert not not_ours("VIS-40", {"x": 111, "y": 198, "w": 160, "h": 160})
     assert not_ours("VIS-69", {"x": 17, "y": 119, "w": 160, "h": 160}) and not_ours("VIS-69", {"x": 3515, "y": 258, "w": 286, "h": 15})
     assert not not_ours("VIS-69", {"x": 3645, "y": 983, "w": 75, "h": 22}) and not not_ours("VIS-01", {"x": 0, "y": 0, "w": 1, "h": 1})
+    # v2 sheets: kinds alone and automation ids by position, captions twice.
+    assert anonymous({"label": "(zone de saisie)"}["label"]) and anonymous("btnSpecify") and anonymous("OptionsComboBox (liste déroulante)")
+    assert not anonymous("Annuler") and not anonymous("OK") and not anonymous("Nom : (zone de saisie)")
+    assert caption_of({"label": "Type :", "x": 11, "y": 77, "w": 31, "h": 15}, [{"label": "Type :", "x": 11, "y": 77, "w": 49, "h": 15}])
+    assert decorative({"label": "StackedWndCtrl (panneau)"}, {}) and not decorative({"label": "Etiquette (panneau)"}, {})
+    assert decorative({"label": "(zone)"}, {}) and decorative({"label": "X. (tooltip)"}, {})
     assert client_rect({"client": (1, 51)}, (1266, 793)) == (1, 51, 1264, 741)
     sheet["client"] = (1, 51)
     bc["widgets"][0]["rect"] = [699, 499, 88, 26]

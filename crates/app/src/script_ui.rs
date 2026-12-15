@@ -16,9 +16,7 @@ pub fn t(key: &'static str) -> &'static str {
         return tr(key);
     }
     match key {
-        "Open URL" => "Ouvrir l'URL",
-        "A script wants to open:" => "Un script veut ouvrir :",
-        "Open" => "Ouvrir",
+        "“Open URL” Options" => "Options « Ouvrir URL »",
         "Insert from Index" => "Insérer d'après l'index",
         "OK" => "OK",
         "Cancel" => "Annuler",
@@ -434,20 +432,33 @@ impl App {
             return Some(Answer::Cancel);
         }
         let mut answer = None;
-        egui::Modal::new(egui::Id::NULL.with("open_url")).show(ctx, |ui| {
-            ui.set_max_width(480.0);
-            ui.heading(t("Open URL"));
-            ui.label(t("A script wants to open:"));
-            ui.monospace(url);
-            ui.horizontal(|ui| {
-                if ui.button(t("Open")).clicked() {
-                    answer = Some(true);
-                }
-                if ui.button(t("Cancel")).clicked() {
-                    answer = Some(false);
-                }
-            });
+        // VIS-74: FileMaker's « Options « Ouvrir URL » », a 366 × 99 px
+        // WPF dialog; the URL shown in its box (edits are not kept).
+        let title = t("“Open URL” Options");
+        let shut = crate::wpf::dialog(ctx, "open_url", title, [366.0, 99.0], |ui| {
+            use crate::wpf::{self, at};
+            let o = wpf::origin(ui);
+            crate::chrome::region(ui, at(o, [11.0, 35.0, 343.0, 52.0]), "URL");
+            wpf::group(ui, o, [11.0, 35.0, 343.0, 52.0], "URL", wpf::BG);
+            let mut shown = url.to_string();
+            wpf::text_box(
+                ui,
+                at(o, [23.0, 53.0, 318.0, 22.0]),
+                &mut shown,
+                "URL",
+                true,
+            );
+            if wpf::button(ui, at(o, [214.0, 97.0, 66.0, 22.0]), t("OK"), true, true).clicked() {
+                answer = Some(true);
+            }
+            let r = at(o, [290.0, 97.0, 66.0, 22.0]);
+            if wpf::button(ui, r, t("Cancel"), true, false).clicked() {
+                answer = Some(false);
+            }
         });
+        if shut {
+            answer = Some(false);
+        }
         let yes = answer?;
         if yes {
             open_url(url.trim());
@@ -760,57 +771,104 @@ impl App {
         };
         let mut close = None;
         let title = l("Configuration de l'impression", "Print Setup");
-        let shut = crate::wpf::dialog(ctx, "page_setup", title, [360.0, 200.0], |ui| {
+        // VIS-101: the Win32 dialog, 432 × 289 px, in « MS Shell Dlg »
+        // 11 px. Its *Imprimante* part shows no printer: BaseCraft names
+        // none (its values stay blank, *Propriétés...* and *Réseau...*
+        // greyed).
+        let shut = crate::wpf::dialog(ctx, "page_setup", title, [432.0, 289.0], |ui| {
             use crate::wpf::{self, INK, at};
-            // Client coordinates (the title bar is above them).
-            let o = ui.max_rect().min;
+            wpf::set_face(ui.ctx(), "MS Shell Dlg", "Microsoft Sans Serif", 11.0);
+            let o = wpf::origin(ui);
             let fr = crate::i18n::french();
             let name = |i: usize| {
                 let p = print::PAPER_SIZES[i];
                 if fr { p.0 } else { p.1 }
             };
-            wpf::group(
+            let label = |ui: &egui::Ui, r: [f32; 4], s: &str| {
+                wpf::text_in(ui, at(o, r), s, s, INK);
+            };
+            let group = |ui: &egui::Ui, r: [f32; 4], s: &str| {
+                wpf::region(ui, at(o, r), s);
+                wpf::group(ui, o, r, s, wpf::BG);
+            };
+            group(ui, [13.0, 38.0, 408.0, 137.0], l("Imprimante", "Printer"));
+            let none: [(u8, &str, bool); 0] = [];
+            wpf::combo(
                 ui,
-                o,
-                [12.0, 8.0, 336.0, 80.0],
-                l("Papier", "Paper"),
-                wpf::BG,
+                at(o, [79.0, 60.0, 228.0, 21.0]),
+                "page_printer",
+                "",
+                false,
+                &none,
             );
-            wpf::text(ui, o, 24.0, 34.0, l("Taille :", "Size:"), INK);
+            let r = at(o, [319.0, 59.0, 90.0, 23.0]);
+            wpf::button(ui, r, l("Propriétés...", "Properties..."), false, false);
+            label(ui, [22.0, 64.0, 54.0, 13.0], l("Nom :", "Name:"));
+            label(ui, [22.0, 90.0, 54.0, 16.0], l("État :", "Status:"));
+            label(ui, [22.0, 109.0, 54.0, 16.0], l("Type :", "Type:"));
+            label(ui, [22.0, 129.0, 71.0, 16.0], l("Emplacement :", "Where:"));
+            label(
+                ui,
+                [22.0, 148.0, 69.0, 16.0],
+                l("Commentaire :", "Comment:"),
+            );
+            group(ui, [13.0, 181.0, 246.0, 91.0], l("Papier", "Paper"));
+            label(ui, [22.0, 207.0, 54.0, 13.0], l("Taille :", "Size:"));
             let items: Vec<_> = (0..print::PAPER_SIZES.len())
                 .map(|i| (i, name(i), i == c.size))
                 .collect();
-            let r = at(o, [100.0, 30.0, 236.0, 22.0]);
+            let r = at(o, [79.0, 203.0, 168.0, 21.0]);
             if let Some(v) = wpf::combo(ui, r, "page_size", name(c.size.min(4)), true, &items) {
                 c.size = v;
             }
-            wpf::text(ui, o, 24.0, 62.0, l("Source :", "Source:"), INK);
+            label(ui, [22.0, 239.0, 54.0, 13.0], l("Source :", "Source:"));
             // ponytail: the sources are the printer's; one fixed entry.
             let auto = l("Sélection automatique", "Automatically Select");
-            let r = at(o, [100.0, 58.0, 236.0, 22.0]);
+            let r = at(o, [79.0, 236.0, 168.0, 21.0]);
             wpf::combo(ui, r, "page_source", auto, false, &[(0, auto, true)]);
-            wpf::group(ui, o, [12.0, 96.0, 336.0, 52.0], "Orientation", wpf::BG);
-            if wpf::radio(ui, o, 24.0, 122.0, "Portrait", !c.landscape, true) {
-                c.landscape = false;
-            }
-            if wpf::radio(
+            group(ui, [271.0, 181.0, 150.0, 91.0], "Orientation");
+            // The page, upright or lying, in its 27 × 33 px square.
+            let sq = at(o, [286.0, 213.0, 27.0, 33.0]);
+            let page = if c.landscape {
+                egui::Rect::from_center_size(sq.center(), egui::vec2(27.0, 21.0))
+            } else {
+                egui::Rect::from_center_size(sq.center(), egui::vec2(21.0, 27.0))
+            };
+            ui.painter().rect_filled(page, 0.0, egui::Color32::WHITE);
+            ui.painter().rect_stroke(
+                page,
+                0.0,
+                egui::Stroke::new(1.0, INK),
+                egui::StrokeKind::Inside,
+            );
+            if wpf::radio_in(
                 ui,
-                o,
-                150.0,
-                122.0,
-                l("Paysage", "Landscape"),
-                c.landscape,
+                at(o, [337.0, 203.0, 78.0, 20.0]),
+                "Portrait",
+                !c.landscape,
                 true,
             ) {
+                c.landscape = false;
+            }
+            let r = at(o, [337.0, 236.0, 78.0, 20.0]);
+            if wpf::radio_in(ui, r, l("Paysage", "Landscape"), c.landscape, true) {
                 c.landscape = true;
             }
-            if wpf::button(ui, at(o, [188.0, 166.0, 75.0, 22.0]), "OK", true, true).clicked() {
+            wpf::button(
+                ui,
+                at(o, [12.0, 285.0, 72.0, 23.0]),
+                l("Réseau...", "Network..."),
+                false,
+                false,
+            );
+            if wpf::button(ui, at(o, [271.0, 285.0, 72.0, 23.0]), "OK", true, true).clicked() {
                 close = Some(true);
             }
-            let r = at(o, [273.0, 166.0, 75.0, 22.0]);
+            let r = at(o, [349.0, 285.0, 72.0, 23.0]);
             if wpf::button(ui, r, l("Annuler", "Cancel"), true, false).clicked() {
                 close = Some(false);
             }
+            wpf::plain_face(ui.ctx());
         });
         if shut {
             close = Some(false);

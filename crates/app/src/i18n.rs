@@ -501,6 +501,9 @@ pub fn tr(key: &'static str) -> &'static str {
         "Change Theme" => "Modifier le thème",
         "Custom themes" => "Personnalisés",
         "Import Themes…" => "Importer thèmes…",
+        "Import Themes..." => "Importer thèmes...",
+        "Themes" => "Thèmes",
+        "Theme preview not found" => "Aperçu de thème introuvable",
         "Import Themes" => "Importer thèmes",
         "Themes in" => "Thèmes dans",
         "Save as New Style…" => "Enreg. sous Nv style…",
@@ -536,7 +539,16 @@ pub fn tr(key: &'static str) -> &'static str {
         "Tooltip" => "Info-bulle",
         "Web Viewer" => "Visionneuse Web",
         "Web viewer" => "Visionneuse Web",
-        "Web Viewer Setup" => "Configuration de la visionneuse Web",
+        "Web Viewer Setup" => "Configuration de Web Viewer",
+        "Choose a website, then specify the values the website uses to display a web page. Use values from a constant, a field or a calculation. You can also choose a custom web address and build your own expression." => {
+            "Choisissez un site Web, puis spécifiez les valeurs utilisées par le site pour afficher une page Web. Utilisez les valeurs d'une constante, d'une rubrique ou d'une expression calculée. Vous pouvez également choisir une adresse Web personnalisée et créer votre propre expression."
+        }
+        "Choose a Website" => "Choisir un site Web",
+        "Website list" => "Liste des sites Web",
+        "Custom Web Address" => "Adresse Web personnalisée",
+        "Learn more..." => "En savoir plus...",
+        "Web Address" => "Adresse Web",
+        "Specify..." => "Définir...",
         "Web Viewer Setup…" => "Configuration de la visionneuse Web…",
         "Web address" => "Adresse Web",
         "Web address (a calculation):" => "Adresse Web (un calcul) :",
@@ -559,7 +571,7 @@ pub fn tr(key: &'static str) -> &'static str {
         "X-axis data" => "Données de l'axe des X",
         // Web Viewer Setup.
         "Allow interaction with web viewer content" => {
-            "Autoriser l'interaction avec le contenu de la visionneuse Web"
+            "Autoriser l'interaction avec le contenu du Web Viewer"
         }
         "Allow JavaScript to perform FileMaker scripts" => {
             "Autoriser JavaScript à exécuter des scripts FileMaker"

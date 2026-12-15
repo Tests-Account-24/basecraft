@@ -1,20 +1,21 @@
 //! SCH-05 in the app: File › Manage › External Data Sources… lists the
 //! file's FileMaker data sources (catalog `20`, read by
 //! `fmstore::occurrences::read_sources`) with their path lists as
-//! FileMaker shows them back (`file:absent; file:dsx`). *Créer* adds one
-//! with `fmstore::occurrences::add_source`, its lines typed as in
-//! FileMaker (`file:dsx`, `file:../ds/dsx.fmp12`, `filewin:/C:/…`,
-//! `$$chemin`), separated by `;` or line breaks. A source clicked in the
-//! list fills Name and File Path: *Modifier* writes them back
-//! (`fmstore::occurrences::set_source`), *Supprimer* deletes it
+//! FileMaker shows them back (`file:absent; file:dsx`). *Créer...* opens
+//! the source editor, whose OK adds one with
+//! `fmstore::occurrences::add_source`, its lines typed as in FileMaker
+//! (`file:dsx`, `file:../ds/dsx.fmp12`, `filewin:/C:/…`, `$$chemin`),
+//! separated by `;` or line breaks. *Modifier...* opens it on the source
+//! selected, OK writes it back (`fmstore::occurrences::set_source`),
+//! *Supprimer* deletes it
 //! (`fmstore::occurrences::delete_source`, refused while an occurrence or
 //! a value list uses it). Open File / Close File on a source are the
 //! script engine's (`script::datafiles`). [`source_file`] reads a source's
 //! file, for Specify Table and value lists of another file.
 //!
 //! SCH-05 v1.5 §2.5: *Type* FileMaker / ODBC; the ODBC panel (DSN with
-//! *Définir...*, *Authentification*, *Filtrer les tables*), *Créer* and
-//! *Modifier* greyed while the DSN is empty. *Définir...* opens
+//! *Définir...*, *Authentification*, *Filtrer les tables*), the editor's
+//! OK greyed while the DSN is empty. *Définir...* opens
 //! « Sélectionner la source des données ODBC », its list the driver
 //! manager's DSNs (`engine::odbc::data_sources`, no connection made).
 //! 🔸 An ODBC source's storage in catalog `20` is not specified: one is
@@ -41,6 +42,8 @@ struct Dialog {
     error: Option<String>,
     /// *Type* ODBC chosen: its panel.
     odbc: Option<Odbc>,
+    /// « Modifier la source de données » open over the list.
+    editing: bool,
 }
 
 /// §2.5 the ODBC panel.
@@ -128,6 +131,7 @@ impl App {
         if self.doc.is_some() {
             let d = Dialog {
                 odbc: odbc.then(Odbc::default),
+                editing: odbc,
                 ..Default::default()
             };
             ctx.data_mut(|m| m.insert_temp(dialog_id(), d));
@@ -229,7 +233,8 @@ impl App {
         d.db.external_lists = out;
     }
 
-    /// Manage External Data Sources while it is open.
+    /// Manage External Data Sources while it is open (VIS-102m), and
+    /// the source being created or edited over it (VIS-102).
     pub(crate) fn data_sources_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut dlg) = ctx.data(|m| m.get_temp::<Dialog>(dialog_id())) else {
             return;
@@ -243,39 +248,63 @@ impl App {
                 (s.id, s.name, p.join("; "))
             })
             .collect();
-        let title = format!(
-            "{} “{}”",
-            l(
-                "Gérer les sources de données externes pour",
-                "Manage External Data Sources for"
-            ),
-            d.name
+        let title = l(
+            "Gérer les sources de données externes",
+            "Manage External Data Sources",
         );
-        let (mut close, mut create, mut modify, mut delete) = (false, false, false, false);
-        let h = if dlg.odbc.is_some() { 640.0 } else { 410.0 };
-        let shut = wpf::dialog(ctx, "data_sources", &title, [560.0, h], |ui| {
+        let (mut close, mut delete, mut save) = (false, false, false);
+        let shut = wpf::dialog(ctx, "data_sources", title, [510.0, 355.0], |ui| {
             use wpf::{INK, at};
-            // Client coordinates (the title bar is above them).
-            let o = ui.max_rect().min;
-            wpf::list_box(
-                ui,
-                at(o, [12.0, 12.0, 536.0, 200.0]),
-                crate::chrome::rgb(0x828790),
+            let o = wpf::origin(ui);
+            if dlg.editing {
+                ui.disable();
+            }
+            let intro = l(
+                "Les sources de données offrent un accès aux données provenant d'autres fichiers FileMaker et bases de données ODBC. Les tables d'autres sources peuvent être utilisées aux mêmes endroits que celles définies ici (dans les modèles et les scripts par ex.).",
+                "Data sources provide access to data from other FileMaker files and ODBC databases. Tables from other sources can be used in the same places as those defined here (in layouts and scripts, for example).",
             );
-            wpf::header_cell(ui, at(o, [13.0, 13.0, 180.0, 22.0]), l("Nom", "Name"));
-            let r = at(o, [193.0, 13.0, 354.0, 22.0]);
-            wpf::header_cell(ui, r, l("Chemins d'accès", "File Paths"));
+            crate::chrome::region(ui, at(o, [11.0, 42.0, 489.0, 50.0]), intro);
+            wpf::para(ui, at(o, [11.0, 42.0, 478.0, 45.0]), intro);
+            let view = l("Afficher par :", "View by:");
+            let r = at(o, [373.0, 95.0, 127.0, 21.0]);
+            crate::chrome::region(ui, r, view);
+            wpf::text_right(ui, o, 368.0, 98.0, view);
+            let order = l("ordre de création", "creation order");
+            let _ = wpf::combo(ui, r, "ds_view", order, true, &[((), order, true)]);
+            let list = at(o, [11.0, 121.0, 489.0, 221.0]);
+            crate::chrome::region(
+                ui,
+                list,
+                l("Liste des sources de données", "Data source list"),
+            );
+            wpf::list_box(ui, list, crate::chrome::rgb(0x828790));
+            let details = l("Détails", "Details");
+            for (x, w, name) in [
+                (15.0, 120.0, l("Nom", "Name")),
+                (135.0, 120.0, "Type"),
+                (255.0, 239.0, details),
+            ] {
+                wpf::header_cell(ui, at(o, [x, 123.0, w, 20.0]), name);
+                wpf::text(ui, o, x + 4.0, 125.0, name, INK);
+            }
             for (i, (id, name, paths)) in sources.iter().enumerate() {
-                let y = 37.0 + 20.0 * i as f32;
-                let r = at(o, [13.0, y, 534.0, 20.0]);
+                let y = 143.0 + 20.0 * i as f32;
+                let r = at(o, [13.0, y, 485.0, 20.0]);
                 if dlg.selected == Some(*id) {
                     ui.painter()
                         .rect_filled(r, 0.0, crate::chrome::rgb(0xCCE8FF));
                 }
                 let hits = [
                     wpf::row(ui, r, ("ds_row", *id)),
-                    wpf::cell(ui, at(o, [18.0, y, 170.0, 20.0]), 170.0, name, INK),
-                    wpf::cell(ui, at(o, [198.0, y, 344.0, 20.0]), 344.0, paths, INK),
+                    wpf::cell(ui, at(o, [19.0, y + 2.0, 112.0, 15.0]), 112.0, name, INK),
+                    wpf::cell(
+                        ui,
+                        at(o, [139.0, y + 2.0, 112.0, 15.0]),
+                        112.0,
+                        "FileMaker",
+                        INK,
+                    ),
+                    wpf::cell(ui, at(o, [259.0, y + 2.0, 231.0, 15.0]), 231.0, paths, INK),
                 ];
                 if hits.iter().any(|h| h.clicked()) {
                     dlg.selected = Some(*id);
@@ -283,78 +312,51 @@ impl App {
                     dlg.paths = paths.clone();
                     dlg.error = None;
                 }
-            }
-            wpf::text(ui, o, 12.0, 228.0, l("Nom :", "Name:"), INK);
-            let r = at(o, [130.0, 224.0, 418.0, 22.0]);
-            wpf::text_box(ui, r, &mut dlg.name, l("Nom", "Name"), true);
-            // §2.5 *Type* : FileMaker (selected), ODBC.
-            wpf::text(ui, o, 12.0, 258.0, l("Type :", "Type:"), INK);
-            if wpf::radio(ui, o, 130.0, 258.0, "FileMaker", dlg.odbc.is_none(), true) {
-                dlg.odbc = None;
-            }
-            if wpf::radio(ui, o, 230.0, 258.0, "ODBC", dlg.odbc.is_some(), true)
-                && dlg.odbc.is_none()
-            {
-                dlg.odbc = Some(Odbc::default());
-            }
-            let (err_y, bottom) = match dlg.odbc.as_mut() {
-                None => {
-                    let caption = l("Chemin d'accès :", "File Path:");
-                    wpf::text(ui, o, 12.0, 288.0, caption, INK);
-                    let r = at(o, [130.0, 284.0, 418.0, 22.0]);
-                    wpf::text_box(
-                        ui,
-                        r,
-                        &mut dlg.paths,
-                        l("Chemin d'accès", "File Path"),
-                        true,
-                    );
-                    (318.0, 376.0)
+                if hits.iter().any(|h| h.double_clicked()) {
+                    dlg.editing = true;
                 }
-                Some(x) => {
-                    odbc_panel(ui, o, x);
-                    (584.0, 606.0)
-                }
-            };
-            if let Some(e) = &dlg.error {
-                wpf::text(ui, o, 12.0, err_y, e, crate::chrome::rgb(0xC00000));
             }
-            // §2.5: OK stays greyed while the source is incomplete (an
-            // ODBC one without a DSN).
-            let filled = match &dlg.odbc {
-                None => !dlg.paths.trim().is_empty(),
-                Some(x) => !x.dsn.is_empty(),
-            };
-            let ready = !dlg.name.trim().is_empty() && filled;
+            let sel = dlg.selected.is_some();
             if wpf::button(
                 ui,
-                at(o, [12.0, bottom, 75.0, 22.0]),
-                l("Créer", "Create"),
-                ready,
+                at(o, [11.0, 352.0, 72.0, 22.0]),
+                l("Créer...", "New..."),
+                true,
                 false,
             )
             .clicked()
             {
-                create = true;
+                dlg = Dialog {
+                    editing: true,
+                    ..Dialog::default()
+                };
             }
-            let sel = dlg.selected.is_some();
-            let r = at(o, [93.0, bottom, 75.0, 22.0]);
-            if wpf::button(ui, r, l("Modifier", "Edit"), ready && sel, false).clicked() {
-                modify = true;
+            let r = at(o, [88.0, 352.0, 72.0, 22.0]);
+            if wpf::button(ui, r, l("Modifier...", "Edit..."), sel, false).clicked() {
+                dlg.editing = true;
             }
-            let r = at(o, [174.0, bottom, 75.0, 22.0]);
+            let r = at(o, [164.0, 352.0, 72.0, 22.0]);
             if wpf::button(ui, r, l("Supprimer", "Delete"), sel, false).clicked() {
                 delete = true;
             }
-            if wpf::button(ui, at(o, [473.0, bottom, 75.0, 22.0]), "OK", true, true).clicked() {
+            // ponytail: each change is written at once, so Annuler closes
+            // as OK does (nothing left to undo).
+            if wpf::button(ui, at(o, [352.0, 352.0, 72.0, 22.0]), "OK", true, true).clicked() {
+                close = true;
+            }
+            let r = at(o, [428.0, 352.0, 72.0, 22.0]);
+            if wpf::button(ui, r, l("Annuler", "Cancel"), true, false).clicked() {
                 close = true;
             }
         });
-        if let Some(x) = dlg.odbc.as_mut() {
+        if dlg.editing && source_editor(ctx, &mut dlg) {
+            save = true;
+        }
+        if let Some(x) = dlg.odbc.as_mut().filter(|_| dlg.editing) {
             dsn_dialog(ctx, x);
         }
-        if dlg.odbc.is_some() && (create || modify) {
-            (create, modify) = (false, false);
+        if save && dlg.odbc.is_some() {
+            save = false;
             dlg.error = Some(
                 l(
                     "BaseCraft ne peut pas encore enregistrer une source ODBC.",
@@ -363,33 +365,128 @@ impl App {
                 .into(),
             );
         }
-        if create {
+        if save {
             let (name, paths) = (dlg.name.trim().to_string(), dlg.paths.clone());
-            match self.add_data_source(&name, &paths) {
-                Ok(_) => dlg = Dialog::default(),
+            let r = match dlg.selected {
+                Some(id) => self.set_data_source(id, &name, &paths).map(|()| id),
+                None => self.add_data_source(&name, &paths),
+            };
+            match r {
+                Ok(id) => {
+                    dlg = Dialog {
+                        selected: Some(id),
+                        name,
+                        paths,
+                        ..Dialog::default()
+                    };
+                }
                 Err(e) => dlg.error = Some(e),
             }
         }
-        if let Some(id) = dlg.selected.filter(|_| modify || delete) {
-            let r = if modify {
-                let name = dlg.name.trim().to_string();
-                self.set_data_source(id, &name, &dlg.paths.clone())
-            } else {
-                self.delete_data_source(id)
-            };
-            match r {
+        if let Some(id) = dlg.selected.filter(|_| delete) {
+            match self.delete_data_source(id) {
                 Ok(()) => dlg = Dialog::default(),
                 Err(e) => dlg.error = Some(e),
             }
         }
+        if dlg.error.is_some() && !dlg.editing {
+            self.error = dlg.error.take();
+        }
         ctx.data_mut(|m| {
-            if close || shut {
+            if (close || shut) && !dlg.editing {
                 m.remove::<Dialog>(dialog_id());
             } else {
                 m.insert_temp(dialog_id(), dlg);
             }
         });
     }
+}
+
+/// « Modifier la source de données » (VIS-102: 600 × 650 px): *Nom*,
+/// *Type* FileMaker (its path list) or ODBC (§2.5's panel). True when OK
+/// was clicked; Annuler and the close box go back to the list.
+fn source_editor(ctx: &egui::Context, dlg: &mut Dialog) -> bool {
+    use wpf::{INK, at};
+    let mut ok = false;
+    let title = l("Modifier la source de données", "Edit Data Source");
+    let shut = wpf::dialog(ctx, "data_source_edit", title, [600.0, 650.0], |ui| {
+        let o = wpf::origin(ui);
+        if dlg.odbc.as_ref().is_some_and(|x| x.pick.is_some()) {
+            ui.disable();
+        }
+        let name = l("Nom :", "Name:");
+        wpf::text_right(ui, o, 60.0, 46.0, name);
+        wpf::text_box(
+            ui,
+            at(o, [65.0, 42.0, 520.0, 22.0]),
+            &mut dlg.name,
+            name,
+            true,
+        );
+        let kind = l("Type :", "Type:");
+        crate::chrome::region(ui, at(o, [11.0, 77.0, 49.0, 15.0]), kind);
+        wpf::text(ui, o, 11.0, 77.0, kind, INK);
+        if wpf::radio(ui, o, 65.0, 78.0, "FileMaker", dlg.odbc.is_none(), true) {
+            dlg.odbc = None;
+        }
+        if wpf::radio(ui, o, 164.0, 78.0, "ODBC", dlg.odbc.is_some(), true) && dlg.odbc.is_none() {
+            dlg.odbc = Some(Odbc::default());
+        }
+        let page = at(o, [14.0, 105.0, 574.0, 528.0]);
+        ui.painter().rect_stroke(
+            page,
+            0.0,
+            egui::Stroke::new(1.0, wpf::TAB_LINE),
+            egui::StrokeKind::Inside,
+        );
+        match dlg.odbc.as_mut() {
+            None => {
+                let caption = l("Chemin d'accès :", "File Path:");
+                wpf::text(ui, o, 24.0, 131.0, caption, INK);
+                let r = at(o, [24.0, 150.0, 554.0, 22.0]);
+                wpf::text_box(
+                    ui,
+                    r,
+                    &mut dlg.paths,
+                    l("Chemin d'accès", "File Path"),
+                    true,
+                );
+            }
+            Some(x) => odbc_panel(ui, o, x),
+        }
+        if let Some(e) = &dlg.error {
+            wpf::text(ui, o, 24.0, 612.0, e, crate::chrome::rgb(0xC00000));
+        }
+        // §2.5: OK stays greyed while the source is incomplete (an ODBC
+        // one without a DSN).
+        let filled = match &dlg.odbc {
+            None => !dlg.paths.trim().is_empty(),
+            Some(x) => !x.dsn.is_empty(),
+        };
+        let ready = !dlg.name.trim().is_empty() && filled;
+        if wpf::button(ui, at(o, [433.0, 646.0, 75.0, 22.0]), "OK", ready, true).clicked() {
+            ok = true;
+        }
+        if wpf::button(
+            ui,
+            at(o, [512.0, 646.0, 75.0, 22.0]),
+            l("Annuler", "Cancel"),
+            true,
+            false,
+        )
+        .clicked()
+        {
+            dlg.editing = false;
+        }
+    });
+    if shut {
+        dlg.editing = false;
+    }
+    if !dlg.editing {
+        dlg.error = None;
+        dlg.odbc = None;
+    }
+    ok
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -404,11 +501,11 @@ mod tests {
     use crate::App;
     use crate::ui_tests::shop_app;
 
-    /// SCH-05 v1.5 E02–E04: *Type* FileMaker selected, *Créer* greyed;
-    /// ODBC chosen and a name typed, still greyed (no DSN); the DSN's
-    /// *Définir...* opens « Select ODBC Data Source », its list empty
-    /// here (the driver manager is not touched in tests), OK greyed; a
-    /// DSN set enables *Créer*, which stores nothing (🔸).
+    /// SCH-05 v1.5 E02–E04: *Créer...* opens the source editor, *Type*
+    /// FileMaker selected, OK greyed; ODBC chosen and a name typed, still
+    /// greyed (no DSN); the DSN's *Définir...* opens « Select ODBC Data
+    /// Source », its list empty here (the driver manager is not touched in
+    /// tests), OK greyed; a DSN set enables OK, which stores nothing (🔸).
     #[test]
     fn odbc_panel() {
         use egui_kittest::kittest::{NodeT, Queryable};
@@ -417,10 +514,17 @@ mod tests {
         let ctx = h.ctx.clone();
         h.state_mut().open_data_sources(&ctx);
         h.run_steps(2);
+        // The last of a label: the dialog drawn on top.
         let on = |h: &egui_kittest::Harness<'_, App>, l: &str| {
-            !h.get_by_label(l).accesskit_node().is_disabled()
+            !h.get_all_by_label(l)
+                .last()
+                .unwrap()
+                .accesskit_node()
+                .is_disabled()
         };
-        assert!(!on(&h, "Create"), "E02");
+        h.get_by_label("New...").click();
+        h.run_steps(2);
+        assert!(!on(&h, "OK"), "E02");
         h.get_by_label("ODBC").click();
         h.run_steps(2);
         let edit = |f: &dyn Fn(&mut super::Dialog)| {
@@ -432,23 +536,19 @@ mod tests {
         };
         edit(&|d| d.name = "OD1".into());
         h.run_steps(2);
-        assert!(!on(&h, "Create"), "E03");
+        assert!(!on(&h, "OK"), "E03");
         h.get_all_by_label("Specify...").next().unwrap().click();
         h.run_steps(3);
         h.get_by_label("Data Source Name");
         h.get_by_label("Driver");
-        assert!(
-            h.get_all_by_label("OK")
-                .any(|n| n.accesskit_node().is_disabled()),
-            "E04"
-        );
-        h.get_by_label("Cancel").click();
+        assert!(!on(&h, "OK"), "E04");
+        h.get_all_by_label("Cancel").last().unwrap().click();
         h.run_steps(2);
         edit(&|d| d.odbc.as_mut().unwrap().dsn = "dsn1".into());
         h.run_steps(2);
-        assert!(on(&h, "Create"));
+        assert!(on(&h, "OK"));
         let before = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
-        h.get_by_label("Create").click();
+        h.get_all_by_label("OK").last().unwrap().click();
         h.run_steps(2);
         assert_eq!(h.state().doc.as_ref().unwrap().file.bytes(), &before[..]);
     }
@@ -633,37 +733,22 @@ mod tests {
     }
 }
 
-/// §2.5 the ODBC panel, under *Type*.
+/// §2.5 the ODBC panel, under *Type* (VIS-102's rectangles).
 fn odbc_panel(ui: &mut egui::Ui, o: egui::Pos2, x: &mut Odbc) {
     use wpf::{INK, at};
-    wpf::text(ui, o, 12.0, 288.0, l("DSN :", "DSN:"), INK);
-    let mut shown = x.dsn.clone();
-    wpf::text_box(
-        ui,
-        at(o, [130.0, 284.0, 330.0, 22.0]),
-        &mut shown,
-        "DSN",
-        false,
-    );
-    if wpf::button(
-        ui,
-        at(o, [466.0, 284.0, 82.0, 22.0]),
-        l("Définir...", "Specify..."),
-        true,
-        false,
-    )
-    .clicked()
-    {
+    let dsn = l("DSN :", "DSN:");
+    crate::chrome::region(ui, at(o, [24.0, 130.0, 29.0, 16.0]), dsn);
+    wpf::text(ui, o, 24.0, 131.0, dsn, INK);
+    if !x.dsn.is_empty() {
+        wpf::text_in(ui, at(o, [60.0, 131.0, 430.0, 15.0]), &x.dsn, &x.dsn, INK);
+    }
+    let specify = l("Définir...", "Specify...");
+    if wpf::button(ui, at(o, [503.0, 127.0, 75.0, 22.0]), specify, true, false).clicked() {
         x.pick = Some((dsns(), None));
     }
-    wpf::text(
-        ui,
-        o,
-        12.0,
-        318.0,
-        l("Authentification", "Authentication"),
-        INK,
-    );
+    let auth = l("Authentification", "Authentication");
+    crate::chrome::region(ui, at(o, [24.0, 178.0, 554.0, 188.0]), auth);
+    wpf::group(ui, o, [24.0, 178.0, 554.0, 188.0], auth, wpf::BG);
     let ask = l(
         "Demander le nom d'utilisateur et le mot de passe",
         "Prompt user for user name and password",
@@ -676,79 +761,79 @@ fn odbc_panel(ui: &mut egui::Ui, o: egui::Pos2, x: &mut Odbc) {
         "Utiliser l'authentification Windows (Single Sign-on)",
         "Use Windows authentication (Single Sign-on)",
     );
-    for (i, (label, y)) in [(ask, 318.0), (set, 340.0), (sso, 416.0)]
-        .into_iter()
-        .enumerate()
+    for (i, (label, y, w)) in [
+        (ask, 199.0, 277.0),
+        (set, 224.0, 396.0),
+        (sso, 306.0, 288.0),
+    ]
+    .into_iter()
+    .enumerate()
     {
-        if wpf::radio(ui, o, 130.0, y, label, x.auth == i as u8, true) {
+        if wpf::radio_in(
+            ui,
+            at(o, [36.0, y, w, 16.0]),
+            label,
+            x.auth == i as u8,
+            true,
+        ) {
             x.auth = i as u8;
         }
     }
     let on = x.auth == 1;
     let user = l("Nom d'utilisateur :", "User name:");
-    wpf::text(ui, o, 150.0, 362.0, user, INK);
+    wpf::text_right(ui, o, 162.0, 252.0, user);
     wpf::text_box(
         ui,
-        at(o, [290.0, 358.0, 170.0, 22.0]),
+        at(o, [168.0, 248.0, 310.0, 22.0]),
         &mut x.user,
         user,
         on,
     );
     let password = l("Mot de passe :", "Password:");
-    wpf::text(ui, o, 150.0, 390.0, password, INK);
-    let r = at(o, [290.0, 386.0, 170.0, 22.0]);
+    wpf::text_right(ui, o, 162.0, 280.0, password);
+    let r = at(o, [168.0, 276.0, 310.0, 22.0]);
     let resp = ui
         .add_enabled_ui(on, |ui| {
             ui.put(
                 r,
-                egui::TextEdit::singleline(&mut x.password).password(true),
+                egui::TextEdit::singleline(&mut x.password)
+                    .password(true)
+                    .font(crate::chrome::font(wpf::PX)),
             )
         })
         .inner;
     ui.ctx()
         .accesskit_node_builder(resp.id, |n| n.set_label(password));
-    for (y, name) in [(358.0, "user"), (386.0, "password")] {
-        let r = at(o, [466.0, y, 82.0, 22.0]);
-        let _ = ui.push_id(name, |ui| {
-            wpf::button(ui, r, l("Définir...", "Specify..."), on, false)
-        });
+    for (y, name) in [(248.0, "user"), (276.0, "password")] {
+        let r = at(o, [491.0, y, 75.0, 22.0]);
+        let _ = ui.push_id(name, |ui| wpf::button(ui, r, specify, on, false));
     }
-    wpf::text(ui, o, 150.0, 440.0, "SPN:", INK);
-    let r = at(o, [290.0, 436.0, 170.0, 22.0]);
-    wpf::text_box(ui, r, &mut x.spn, "SPN", x.auth == 2);
-    wpf::text(
-        ui,
-        o,
-        12.0,
-        470.0,
-        l("Filtrer les tables", "Filter Tables"),
-        INK,
-    );
+    wpf::text_right(ui, o, 162.0, 335.0, "SPN:");
+    let r = at(o, [168.0, 331.0, 229.0, 22.0]);
+    wpf::text_box(ui, r, &mut x.spn, "SPN:", x.auth == 2);
+    let filter = l("Filtrer les tables", "Filter Tables");
+    crate::chrome::region(ui, at(o, [24.0, 380.0, 554.0, 125.0]), filter);
+    wpf::group(ui, o, [24.0, 380.0, 554.0, 125.0], filter, wpf::BG);
     let names = [
         l("Nom de catalogue :", "Catalog name:"),
         l("Nom de schéma :", "Schema name:"),
         l("Nom de table :", "Table name:"),
     ];
     for (i, (name, f)) in names.into_iter().zip(x.filters.iter_mut()).enumerate() {
-        let y = 470.0 + 28.0 * i as f32;
-        wpf::text(ui, o, 130.0, y + 4.0, name, INK);
-        wpf::text_box(ui, at(o, [290.0, y, 258.0, 22.0]), f, name, true);
+        let y = 402.0 + 28.0 * i as f32;
+        wpf::text_right(ui, o, 162.0, y + 4.0, name);
+        wpf::text_box(ui, at(o, [168.0, y, 252.0, 22.0]), f, name, true);
     }
-    wpf::text(
-        ui,
-        o,
-        130.0,
-        558.0,
-        l("Filtrer par type :", "Filter by type:"),
-        INK,
-    );
+    let by = l("Filtrer par type :", "Filter by type:");
+    crate::chrome::region(ui, at(o, [433.0, 407.0, 85.0, 15.0]), by);
+    wpf::text(ui, o, 433.0, 407.0, by, INK);
     let kinds = [
-        (l("Tables", "Tables"), 260.0),
-        (l("Vues", "Views"), 330.0),
-        (l("Tables système", "System Tables"), 400.0),
+        (l("Tables", "Tables"), 430.0, 55.0),
+        (l("Vues", "Views"), 451.0, 51.0),
+        (l("Tables système", "System Tables"), 472.0, 101.0),
     ];
-    for ((label, xx), on) in kinds.into_iter().zip(x.types.iter_mut()) {
-        wpf::check(ui, o, xx, 558.0, label, on, true);
+    for ((label, y, w), on) in kinds.into_iter().zip(x.types.iter_mut()) {
+        wpf::check_in(ui, at(o, [466.0, y, w, 16.0]), label, true, on, true);
     }
 }
 
@@ -764,38 +849,43 @@ fn dsn_dialog(ctx: &egui::Context, x: &mut Odbc) {
         "Sélectionner la source des données ODBC",
         "Select ODBC Data Source",
     );
-    let shut = wpf::dialog(ctx, "odbc_dsn", title, [440.0, 330.0], |ui| {
-        // Client coordinates (the title bar is above them).
-        let o = ui.max_rect().min;
+    // VIS-103: a 432 × 326 px dialog.
+    let shut = wpf::dialog(ctx, "odbc_dsn", title, [432.0, 326.0], |ui| {
+        let o = wpf::origin(ui);
         let text = l(
             "Sélectionnez l'une des sources de données configurées sur votre ordinateur.",
             "Select one of the data sources configured on your computer.",
         );
-        wpf::text(ui, o, 12.0, 12.0, text, INK);
+        crate::chrome::region(ui, at(o, [7.0, 37.0, 420.0, 15.0]), text);
+        wpf::text(ui, o, 7.0, 37.0, text, INK);
         let note = l(
             "(Vous pouvez définir des sources de données supplémentaires en suivant les procédures décrites dans la documentation de chaque pilote ODBC.)",
             "(You can define more data sources by following the procedures in each ODBC driver's documentation.)",
         );
-        wpf::para(ui, at(o, [12.0, 32.0, 416.0, 34.0]), note);
+        wpf::para(ui, at(o, [7.0, 58.0, 399.0, 30.0]), note);
         wpf::list_box(
             ui,
-            at(o, [12.0, 72.0, 416.0, 208.0]),
+            at(o, [7.0, 109.0, 420.0, 211.0]),
             crate::chrome::rgb(0x828790),
         );
         let name = l("Nom de la source de données", "Data Source Name");
-        wpf::header_cell(ui, at(o, [13.0, 73.0, 220.0, 22.0]), name);
-        wpf::header_cell(ui, at(o, [233.0, 73.0, 194.0, 22.0]), l("Pilote", "Driver"));
+        wpf::header_cell(ui, at(o, [11.0, 111.0, 153.0, 20.0]), name);
+        wpf::header_cell(
+            ui,
+            at(o, [164.0, 111.0, 257.0, 20.0]),
+            l("Pilote", "Driver"),
+        );
         for (i, (dsn, driver)) in list.iter().enumerate() {
-            let y = 97.0 + 20.0 * i as f32;
-            let r = at(o, [13.0, y, 414.0, 20.0]);
+            let y = 131.0 + 20.0 * i as f32;
+            let r = at(o, [9.0, y, 416.0, 20.0]);
             if sel == Some(i) {
                 ui.painter()
                     .rect_filled(r, 0.0, crate::chrome::rgb(0xCCE8FF));
             }
             let hits = [
                 wpf::row(ui, r, ("dsn_row", i)),
-                wpf::cell(ui, at(o, [18.0, y, 210.0, 20.0]), 210.0, dsn, INK),
-                wpf::cell(ui, at(o, [238.0, y, 184.0, 20.0]), 184.0, driver, INK),
+                wpf::cell(ui, at(o, [15.0, y, 145.0, 20.0]), 145.0, dsn, INK),
+                wpf::cell(ui, at(o, [168.0, y, 249.0, 20.0]), 249.0, driver, INK),
             ];
             if hits.iter().any(|h| h.clicked()) {
                 sel = Some(i);
@@ -803,7 +893,7 @@ fn dsn_dialog(ctx: &egui::Context, x: &mut Odbc) {
         }
         if wpf::button(
             ui,
-            at(o, [272.0, 292.0, 75.0, 22.0]),
+            at(o, [265.0, 328.0, 75.0, 22.0]),
             "OK",
             sel.is_some(),
             true,
@@ -813,7 +903,7 @@ fn dsn_dialog(ctx: &egui::Context, x: &mut Odbc) {
             done = Some(true);
         }
         let cancel = l("Annuler", "Cancel");
-        if wpf::button(ui, at(o, [353.0, 292.0, 75.0, 22.0]), cancel, true, false).clicked() {
+        if wpf::button(ui, at(o, [352.0, 328.0, 75.0, 22.0]), cancel, true, false).clicked() {
             done = Some(false);
         }
     });

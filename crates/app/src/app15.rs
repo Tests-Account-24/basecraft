@@ -866,105 +866,133 @@ impl App {
             .map(|t| t.fields.iter().map(|f| (f.id, f.name.clone())).collect())
             .unwrap_or_default();
         let mut done = None;
-        egui::Window::new(l("Envoyer le courrier", "Send Mail"))
-            .id(egui::Id::NULL.with("app15_mail"))
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(l("Envoyer via :", "Send via:"));
-                    egui::ComboBox::from_id_salt("app15_via")
-                        .selected_text(l("Client de messagerie", "E-mail Client"))
-                        .show_ui(ui, |ui| {
-                            let _ = ui.selectable_label(true, l("Client de messagerie", "E-mail Client"));
-                        });
-                    ui.add_enabled(false, egui::Button::new(l("Définir…", "Specify…")));
-                });
-                ui.label(l("Créer :", "Create:"));
-                ui.radio_value(
-                    &mut m.multiple,
-                    false,
-                    l(
-                        "Un courrier électronique utilisant des données de l'enregistrement actuel",
-                        "One email using data from the current record",
-                    ),
-                );
-                ui.radio_value(
-                    &mut m.multiple,
-                    true,
-                    l(
-                        "Courriers électroniques multiples (un pour chaque enregistrement du jeu trouvé)",
-                        "Multiple emails (one for each record in found set)",
-                    ),
-                );
-                let labels = [
-                    l("À :", "To:"),
-                    l("Cc :", "CC:"),
-                    l("Cci :", "BCC:"),
-                    l("Objet :", "Subject:"),
-                    l("Message :", "Message:"),
-                ];
-                egui::Grid::new("app15_mail_parts").show(ui, |ui| {
-                    for (i, (label, p)) in labels.iter().zip(m.parts.iter_mut()).enumerate() {
-                        ui.label(*label);
-                        match p.field {
-                            Some(f) => {
-                                let name = fields
-                                    .iter()
-                                    .find(|x| x.0 == f)
-                                    .map_or("?", |x| x.1.as_str());
-                                ui.label(format!("<{name}>"));
-                            }
-                            None if i == 4 => {
-                                let e = egui::TextEdit::multiline(&mut p.text).min_size(egui::vec2(240.0, 0.0));
-                                ui.add(e);
-                            }
-                            None => {
-                                let e = egui::TextEdit::singleline(&mut p.text).min_size(egui::vec2(240.0, 0.0));
-                                ui.add(e);
-                            }
+        // VIS-94: a 594 × 491 px WPF dialog. Each caption is a label box
+        // its text ends in (named twice, as WPF exposes it).
+        let title = l("Envoyer le courrier", "Send Mail");
+        let shut = crate::wpf::dialog(ctx, "app15_mail", title, [594.0, 491.0], |ui| {
+            use crate::wpf::{self, at};
+            let o = wpf::origin(ui);
+            let caption = |ui: &mut egui::Ui, r: [f32; 4], dy: f32, s: &str| {
+                crate::chrome::region(ui, at(o, r), s);
+                wpf::text_right(ui, o, r[0] + r[2], r[1] + dy, s);
+            };
+            caption(
+                ui,
+                [16.0, 46.0, 71.0, 24.0],
+                5.0,
+                l("Envoyer via :", "Send via:"),
+            );
+            let client = l("Client de messagerie", "E-mail Client");
+            let r = at(o, [96.0, 46.0, 220.0, 24.0]);
+            let _ = wpf::combo(ui, r, "app15_via", client, true, &[((), client, true)]);
+            caption(ui, [16.0, 101.0, 70.0, 22.0], 0.0, l("Créer :", "Create:"));
+            let one = l(
+                "Un courrier électronique utilisant des données de l'enregistrement actuel",
+                "One email using data from the current record",
+            );
+            if wpf::radio_in(
+                ui,
+                at(o, [96.0, 101.0, 420.0, 16.0]),
+                one,
+                !m.multiple,
+                true,
+            ) {
+                m.multiple = false;
+            }
+            let many = l(
+                "Courriers électroniques multiples (un pour chaque enregistrement du jeu trouvé)",
+                "Multiple emails (one for each record in found set)",
+            );
+            if wpf::radio_in(
+                ui,
+                at(o, [96.0, 121.0, 460.0, 16.0]),
+                many,
+                m.multiple,
+                true,
+            ) {
+                m.multiple = true;
+            }
+            let labels = [
+                l("À :", "To:"),
+                l("Cc :", "CC:"),
+                l("Cci :", "BCC:"),
+                l("Objet :", "Subject:"),
+                l("Message :", "Message:"),
+            ];
+            let collect = l(
+                "Collecter les adresses dans tous les enregistrements trouvés",
+                "Collect addresses across found set",
+            );
+            for (i, (label, p)) in labels.iter().zip(m.parts.iter_mut()).enumerate() {
+                let y = [153.0, 213.0, 273.0, 333.0, 371.0][i];
+                caption(ui, [16.0, y, 70.0, 22.0], 4.0, label);
+                let h = if i == 4 { 95.0 } else { 22.0 };
+                let r = at(o, [96.0, y, 456.0, h]);
+                match p.field {
+                    Some(f) => {
+                        let name = fields
+                            .iter()
+                            .find(|x| x.0 == f)
+                            .map_or("?", |x| x.1.as_str());
+                        let mut shown = format!("<{name}>");
+                        wpf::text_box(ui, r, &mut shown, label, false);
+                    }
+                    None => {
+                        wpf::text_box(ui, r, &mut p.text, label, true);
+                    }
+                }
+                // The field picker: Text, or a field of the table.
+                let pick = wpf::button(ui, at(o, [558.0, y, 22.0, 22.0]), "…", true, false);
+                egui::Popup::menu(&pick).show(|ui| {
+                    if ui.button(l("Texte", "Text")).clicked() {
+                        p.field = None;
+                        ui.close();
+                    }
+                    for (id, name) in &fields {
+                        if ui.button(name).clicked() {
+                            p.field = Some(*id);
+                            ui.close();
                         }
-                        ui.menu_button("…", |ui| {
-                            if ui.button(l("Texte", "Text")).clicked() {
-                                p.field = None;
-                                ui.close();
-                            }
-                            for (id, name) in &fields {
-                                if ui.button(name).clicked() {
-                                    p.field = Some(*id);
-                                    ui.close();
-                                }
-                            }
-                        });
-                        if i < 3 {
-                            ui.add_enabled(
-                                p.field.is_some(),
-                                egui::Checkbox::new(
-                                    &mut p.collect,
-                                    l(
-                                        "Collecter les adresses dans tous les enregistrements trouvés",
-                                        "Collect addresses across found set",
-                                    ),
-                                ),
-                            );
-                        }
-                        ui.end_row();
                     }
                 });
-                ui.label(format!(
-                    "{} {}",
-                    l("Taille du message :", "Message size:"),
-                    l("Non disponible", "Not available")
-                ));
-                ui.horizontal(|ui| {
-                    ui.label(l("Joindre des fichiers", "Attach Files"));
-                    ui.add_enabled(false, egui::Button::new(l("Spécifier…", "Specify…")));
-                });
-                let (send, cancel) = (l("Envoyer", "Send"), l("Annuler", "Cancel"));
-                if let Some(ok) = crate::wpf::ok_cancel_row(ui, send, true, cancel) {
-                    done = Some(ok);
+                if i < 3 {
+                    let r = at(o, [96.0, y + 28.0, 352.0, 16.0]);
+                    wpf::check_in(ui, r, collect, true, &mut p.collect, p.field.is_some());
                 }
+            }
+            // Attachments: a `mailto:` URL carries none.
+            let attach = l("Joindre des fichiers", "Attach Files");
+            let r = at(o, [16.0, 482.0, 125.0, 25.0]);
+            wpf::icon_button(ui, r, attach, false, [1.0, 0.0], |p, r| {
+                let ink = crate::chrome::rgb(0xA0A0A0);
+                let s = egui::Stroke::new(1.0, ink);
+                p.line_segment(
+                    [
+                        r.center_top() + egui::vec2(-2.0, 2.0),
+                        r.center_bottom() + egui::vec2(-2.0, -2.0),
+                    ],
+                    s,
+                );
+                p.line_segment(
+                    [
+                        r.center_top() + egui::vec2(2.0, 2.0),
+                        r.center_bottom() + egui::vec2(2.0, -2.0),
+                    ],
+                    s,
+                );
             });
+            crate::chrome::region(ui, at(o, [33.0, 483.0, 109.0, 23.0]), attach);
+            let (send, cancel) = (l("Envoyer", "Send"), l("Annuler", "Cancel"));
+            if wpf::button(ui, at(o, [424.0, 482.0, 75.0, 25.0]), send, true, true).clicked() {
+                done = Some(true);
+            }
+            if wpf::button(ui, at(o, [505.0, 482.0, 75.0, 25.0]), cancel, true, false).clicked() {
+                done = Some(false);
+            }
+        });
+        if shut {
+            done = Some(false);
+        }
         match done {
             Some(true) => {
                 for u in self.mail_urls(&m) {

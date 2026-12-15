@@ -118,6 +118,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Popover title" => "Titre du popover",
         "Show Title Bar" => "Afficher barre de titre",
         "Set Script Triggers…" => "Définir les déclencheurs de script…",
+        "Set Script Triggers..." => "Définir les déclencheurs de script...",
         "Horizontal" => "Horizontale",
         "Vertical" => "Verticale",
         "Active Segment:" => "Segment actif :",
@@ -803,47 +804,7 @@ impl Designer {
                             t(name),
                         )
                     });
-                    p.rect_stroke(
-                        b,
-                        0.0,
-                        egui::Stroke::new(1.0, rgb(0xC8C8C8)),
-                        egui::StrokeKind::Inside,
-                    );
-                    let ink = if on { rgb(0x70ADFC) } else { rgb(0x797979) };
-                    // Small: 8 px alone, 6 px beside an icon.
-                    let px = if i == 0 { 8.0 } else { 6.0 };
-                    let word = p.layout_no_wrap("Lorem".into(), crate::chrome::font(px), ink);
-                    let (ww, wh) = (word.size().x, word.size().y);
-                    let side = if i == 1 { 9.0 } else { 6.0 };
-                    let sq =
-                        |c: egui::Pos2| egui::Rect::from_center_size(c, egui::vec2(side, side));
-                    let cc = b.center();
-                    let (icon, text) = match i {
-                        0 => (None, Some(cc - egui::vec2(ww, wh) / 2.0)),
-                        1 => (Some(sq(cc)), None),
-                        2 => (
-                            Some(sq(cc - egui::vec2(0.0, 4.0))),
-                            Some(cc + egui::vec2(-ww / 2.0, 0.0)),
-                        ),
-                        3 => (
-                            Some(sq(cc + egui::vec2(0.0, 4.0))),
-                            Some(cc - egui::vec2(ww / 2.0, wh)),
-                        ),
-                        4 => (
-                            Some(sq(cc - egui::vec2(ww / 2.0 + 2.0, 0.0))),
-                            Some(cc + egui::vec2(-ww / 2.0 + 4.0, -wh / 2.0)),
-                        ),
-                        _ => (
-                            Some(sq(cc + egui::vec2(ww / 2.0 + 2.0, 0.0))),
-                            Some(cc - egui::vec2(ww / 2.0 + 4.0, wh / 2.0)),
-                        ),
-                    };
-                    if let Some(q) = icon {
-                        p.rect_filled(q, 0.0, ink);
-                    }
-                    if let Some(at) = text {
-                        p.galley(at.round(), word, ink);
-                    }
+                    style_face(&p, b, i, on);
                     if resp.clicked() {
                         style = Some(*pos);
                     }
@@ -1012,105 +973,203 @@ impl Designer {
     }
 
     /// The frame of APP-09 v1.1 §2.5's setup panels: floating beside
-    /// object `id`, a title and a close cross, no *OK*; `false` once
+    /// object `id`, `size` px with no OS frame, its title and close cross
+    /// drawn inside as VIS-16's palette's, no *OK*; `body` places its
+    /// controls from the panel's top left (VIS-97, VIS-98). `false` once
     /// closed.
     fn panel(
         &mut self,
         ctx: &egui::Context,
         id: u64,
         title: &str,
-        body: impl FnOnce(&mut Self, &mut egui::Ui),
+        size: [f32; 2],
+        body: impl FnOnce(&mut Self, &mut egui::Ui, egui::Pos2),
     ) -> bool {
+        use crate::chrome::rgb;
+        use crate::wpf;
         let Some(o) = self.object(id).cloned() else {
             return false;
         };
         let b = self.layout.absolute(&o);
         let at = self.canvas_origin + egui::vec2(b.right as f32 + 12.0, b.top as f32);
         let mut open = true;
-        egui::Area::new(egui::Id::NULL.with(("setup_panel", title)))
+        let pid = egui::Id::NULL.with(("setup_panel", title));
+        egui::Area::new(pid)
             .order(egui::Order::Foreground)
             .default_pos(at)
             .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_width(282.0);
-                    ui.horizontal(|ui| {
-                        ui.strong(title);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let close = ui.add(egui::Button::new("×").frame(false));
-                            close.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::accesskit::Role::Button,
-                                    true,
-                                    format!("{} ×", t("Close")),
-                                )
-                            });
-                            if close.clicked() {
-                                open = false;
-                            }
-                        });
-                    });
-                    ui.separator();
-                    body(self, ui);
+                let (all, _) = ui.allocate_exact_size(size.into(), egui::Sense::hover());
+                let p = ui.painter().clone();
+                p.rect_filled(all, 0.0, wpf::BG);
+                p.rect_stroke(
+                    all,
+                    0.0,
+                    egui::Stroke::new(1.0, rgb(0x999999)),
+                    egui::StrokeKind::Inside,
+                );
+                let org = all.min;
+                let tw = wpf::width(ui, title);
+                let r = wpf::at(org, [((size[0] - tw) / 2.0).round(), 4.0, tw, 15.0]);
+                wpf::text_in(ui, r, title, title, wpf::INK);
+                let close = ui.interact(
+                    wpf::at(org, [size[0] - 18.0, 3.0, 13.0, 13.0]),
+                    pid.with("close"),
+                    egui::Sense::click(),
+                );
+                close.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::accesskit::Role::Button,
+                        true,
+                        format!("{} ×", t("Close")),
+                    )
                 });
+                let c = close.rect.center();
+                let s = egui::Stroke::new(1.0, rgb(0xB4B4B4));
+                p.line_segment([c - egui::vec2(4.0, 4.0), c + egui::vec2(4.0, 4.0)], s);
+                p.line_segment([c + egui::vec2(-4.0, 4.0), c + egui::vec2(4.0, -4.0)], s);
+                if close.clicked() {
+                    open = false;
+                }
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(all));
+                body(self, &mut child, org);
             });
         open
     }
 
-    /// The six label styles of button `id` (the choices of §2.2).
-    fn style_row(&mut self, ui: &mut egui::Ui, doc: &Doc, id: u64) {
+    /// The six label styles of button `id` (the choices of §2.2), joined
+    /// buttons from `lefts` (their left edges, then the last's right) at
+    /// `y`, drawn as VIS-16's.
+    fn style_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &Doc,
+        id: u64,
+        org: egui::Pos2,
+        lefts: &[f32; 7],
+        y: f32,
+    ) {
         let Some(o) = self.object(id) else { return };
         let position = o.icon.map_or(ly::icon_position::LABEL_ONLY, |i| i.position);
+        let has_icon = o
+            .icon
+            .is_some_and(|i| i.position != ly::icon_position::LABEL_ONLY);
         let mut style = None;
-        ui.horizontal_wrapped(|ui| {
-            for (pos, name) in super::objects::ICON_POSITIONS {
-                if ui.selectable_label(pos == position, t(name)).clicked() {
-                    style = Some(pos);
-                }
+        for (i, (pos, name)) in super::objects::ICON_POSITIONS.iter().enumerate() {
+            let b = crate::wpf::at(org, [lefts[i], y, lefts[i + 1] - lefts[i], 26.0]);
+            let on = *pos == position && (has_icon || *pos == ly::icon_position::LABEL_ONLY);
+            let resp = ui.interact(
+                b,
+                ui.scope_id().with(("style", id, i)),
+                egui::Sense::click(),
+            );
+            resp.widget_info(|| {
+                egui::WidgetInfo::selected(egui::accesskit::Role::RadioButton, true, on, t(name))
+            });
+            style_face(ui.painter(), b, i, on);
+            if resp.clicked() {
+                style = Some(*pos);
             }
-        });
+        }
         if let Some(p) = style.filter(|p| *p != position) {
             self.set_label_style(doc, id, p);
         }
     }
 
-    /// A row of choices shown with `on` selected and greyed: what
+    /// Joined choices from `lefts` at `y`, `on` selected, all greyed: what
     /// APP-09 v1.1 §2.5 shows, with no stored form in LAY-02 (🔸).
-    fn fixed_choices(ui: &mut egui::Ui, names: &[&'static str], on: usize) {
-        ui.add_enabled_ui(false, |ui| {
-            ui.horizontal(|ui| {
-                for (i, n) in names.iter().enumerate() {
-                    let _ = ui.selectable_label(i == on, t(n));
-                }
+    fn fixed_choices(
+        ui: &egui::Ui,
+        org: egui::Pos2,
+        names: &[&'static str],
+        lefts: &[f32],
+        y: f32,
+        on: usize,
+    ) {
+        use crate::chrome::rgb;
+        for (i, n) in names.iter().enumerate() {
+            let b = crate::wpf::at(org, [lefts[i], y, lefts[i + 1] - lefts[i], 26.0]);
+            let resp = ui.interact(b, ui.scope_id().with(("fixed", *n)), egui::Sense::hover());
+            resp.widget_info(|| {
+                egui::WidgetInfo::selected(egui::accesskit::Role::RadioButton, false, i == on, t(n))
             });
-        });
+            let p = ui.painter();
+            p.rect_stroke(
+                b,
+                0.0,
+                egui::Stroke::new(1.0, rgb(0xC8C8C8)),
+                egui::StrokeKind::Inside,
+            );
+            let ink = if i == on {
+                rgb(0x70ADFC)
+            } else {
+                rgb(0x9A9A9A)
+            };
+            let g = p.layout_no_wrap(t(n).to_string(), crate::chrome::font(8.0), ink);
+            if g.size().x + 4.0 <= b.width() {
+                p.galley((b.center() - g.size() / 2.0).round(), g, ink);
+            } else {
+                // Too narrow for its name (VIS-98's orientations): three
+                // segments across, or stacked for the second.
+                for k in -1..=1 {
+                    let k = k as f32;
+                    let (c, size) = if i == 0 {
+                        (b.center() + egui::vec2(6.0 * k, 0.0), egui::vec2(5.0, 8.0))
+                    } else {
+                        (b.center() + egui::vec2(0.0, 5.0 * k), egui::vec2(12.0, 4.0))
+                    };
+                    p.rect_filled(egui::Rect::from_center_size(c, size), 0.0, ink);
+                }
+            }
+        }
     }
 
-    /// A calculation box of `id`'s label with its pencil (*Définir…*).
-    fn label_calc_row(&mut self, ui: &mut egui::Ui, doc: &Doc, id: u64, name: &'static str) {
-        ui.label(t(name));
-        ui.horizontal(|ui| {
-            let pencil = ui.button("✏").on_hover_text(t("Specify…"));
-            pencil.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, t("Specify…"))
-            });
-            if pencil.clicked() {
-                let text = self
-                    .object(id)
-                    .and_then(|o| o.label.as_ref())
-                    .map(|l| super::objects::calc_text(doc, l))
-                    .unwrap_or_default();
-                let to = (self.layout.table_occurrence & 0xFFF) as u32;
-                self.controls.panel_calc = Some((id, (text, to, String::new())));
+    /// A calculation box of `id`'s label over `r` with its pencil
+    /// (*Définir…*, 26 px square) on its right.
+    fn label_calc_box(&mut self, ui: &mut egui::Ui, doc: &Doc, id: u64, r: egui::Rect) {
+        use crate::wpf;
+        let cur = self
+            .object(id)
+            .and_then(|o| o.label.as_ref())
+            .map(|l| super::objects::calc_text(doc, l))
+            .unwrap_or_default();
+        let buf = self.extra.calcs.entry((id, "label")).or_insert(cur);
+        let changed = wpf::text_box(ui, r, buf, t("Specify Calculation"), true).changed();
+        let text = buf.clone();
+        let pen = egui::Rect::from_min_size(r.right_top(), egui::vec2(26.0, 26.0));
+        let pencil = wpf::tool_button(
+            ui,
+            pen,
+            t("Specify…"),
+            true,
+            [wpf::BG, crate::chrome::rgb(0xA3A3A3)],
+            |p, r, ink| {
+                let s = egui::Stroke::new(1.5, ink);
+                p.line_segment(
+                    [
+                        r.left_bottom() + egui::vec2(4.0, -4.0),
+                        r.right_top() + egui::vec2(-4.0, 4.0),
+                    ],
+                    s,
+                );
+            },
+        );
+        if pencil.clicked() {
+            let to = (self.layout.table_occurrence & 0xFFF) as u32;
+            self.controls.panel_calc = Some((id, (text.clone(), to, String::new())));
+        }
+        if changed {
+            let tokens = if text.trim().is_empty() {
+                Some(fmp12::save::text_literal_tokens(""))
+            } else {
+                super::objects::compile(doc, &text).ok()
+            };
+            if let Some(tokens) = tokens {
+                self.touch("label");
+                if let Some(o) = self.object_mut(id) {
+                    o.label = Some(tokens);
+                }
             }
-            self.calc_field(
-                ui,
-                doc,
-                id,
-                "label",
-                |o| o.label.as_ref(),
-                |o, t| o.label = Some(t.unwrap_or_else(|| fmp12::save::text_literal_tokens(""))),
-            );
-        });
+        }
     }
 
     /// APP-09 v1.1 §2.5: « Configuration du bouton popover »: label
@@ -1125,43 +1184,71 @@ impl Designer {
             .object(id)
             .filter(|o| o.kind == kind::POPOVER_BUTTON)
             .and_then(|o| o.popover);
-        let open = self.panel(ctx, id, t("Popover Button Setup"), |d, ui| {
-            d.style_row(ui, doc, id);
-            let mut label = d
-                .object(id)
-                .and_then(|o| o.text.clone())
-                .unwrap_or_default();
-            ui.add(
-                egui::TextEdit::singleline(&mut label)
-                    .hint_text(t("Label"))
-                    .desired_width(f32::INFINITY),
-            )
-            .widget_info(|| {
-                egui::WidgetInfo::labeled(egui::accesskit::Role::TextInput, true, t("Label"))
-            });
-            d.set_button_label(id, &label);
-            // §2.5: right, left (selected in the test), bottom, top.
-            ui.label(t("Popover side"));
-            Self::fixed_choices(ui, &["Right", "Left", "Bottom", "Top"], 1);
-            if let Some(pop) = pop {
-                let mut shown = d.object(pop).is_some_and(|p| p.label.is_some());
-                if shown {
-                    d.label_calc_row(ui, doc, pop, "Popover title");
-                }
-                if ui.checkbox(&mut shown, t("Show Title Bar")).changed() {
-                    d.touch("popover_title");
-                    d.extra.calcs.remove(&(pop, "label"));
-                    if let Some(x) = d.object_mut(pop) {
-                        x.label = shown
-                            .then(|| fmp12::save::text_literal_tokens(crate::i18n::tr("Popover")));
+        // VIS-97: 282 × 276 px.
+        let open = self.panel(
+            ctx,
+            id,
+            t("Popover Button Setup"),
+            [282.0, 276.0],
+            |d, ui, org| {
+                use crate::wpf::{self, at};
+                let lefts = [17.0, 60.0, 101.0, 142.0, 183.0, 224.0, 266.0];
+                d.style_row(ui, doc, id, org, &lefts, 41.0);
+                let mut label = d
+                    .object(id)
+                    .and_then(|o| o.text.clone())
+                    .unwrap_or_default();
+                wpf::text_box(
+                    ui,
+                    at(org, [17.0, 87.0, 249.0, 26.0]),
+                    &mut label,
+                    t("Label"),
+                    true,
+                );
+                d.set_button_label(id, &label);
+                // §2.5: left (selected in the test), right, top, bottom.
+                let sides = ["Left", "Right", "Top", "Bottom"];
+                Self::fixed_choices(
+                    ui,
+                    org,
+                    &sides,
+                    &[17.0, 79.0, 141.0, 203.0, 266.0],
+                    133.0,
+                    0,
+                );
+                if let Some(pop) = pop {
+                    let mut shown = d.object(pop).is_some_and(|p| p.label.is_some());
+                    if shown {
+                        d.label_calc_box(ui, doc, pop, at(org, [17.0, 171.0, 223.0, 26.0]));
+                    }
+                    let r = at(org, [17.0, 202.0, 132.0, 15.0]);
+                    // The caption's own box, as WPF exposes it.
+                    crate::chrome::region(
+                        ui,
+                        at(org, [37.0, 201.0, 112.0, 15.0]),
+                        t("Show Title Bar"),
+                    );
+                    let before = shown;
+                    wpf::check_in(ui, r, t("Show Title Bar"), true, &mut shown, true);
+                    if shown != before {
+                        d.touch("popover_title");
+                        d.extra.calcs.remove(&(pop, "label"));
+                        if let Some(x) = d.object_mut(pop) {
+                            x.label = shown.then(|| {
+                                fmp12::save::text_literal_tokens(crate::i18n::tr("Popover"))
+                            });
+                        }
                     }
                 }
-            }
-            if ui.button(t("Set Script Triggers…")).clicked() {
-                d.sel = [id].into();
-                d.open_triggers();
-            }
-        });
+                let r = at(org, [17.0, 229.0, 249.0, 26.0]);
+                let caption = t("Set Script Triggers...");
+                crate::chrome::region(ui, at(org, [51.0, 235.0, 182.0, 15.0]), caption);
+                if wpf::button(ui, r, caption, true, false).clicked() {
+                    d.sel = [id].into();
+                    d.open_triggers();
+                }
+            },
+        );
         if !open {
             self.controls.popover = None;
         }
@@ -1182,105 +1269,142 @@ impl Designer {
         let at = at.min(segs.len() - 1);
         let seg = segs[at];
         let mut to = at;
-        let open = self.panel(ctx, bar, t("Button Bar Setup"), |d, ui| {
-            Self::fixed_choices(ui, &["Horizontal", "Vertical"], 0);
-            d.style_row(ui, doc, seg);
-            // *Segment actif :*, *Aucun* by default.
-            let to_id = (d.layout.table_occurrence & 0xFFF) as u32;
-            let table = doc.db.table_of(to_id).map_or(0, |t| t.id);
-            let names: Vec<(u64, String)> = segs
-                .iter()
-                .filter_map(|s| d.object(*s))
-                .map(|s| {
-                    let n = match &s.label {
-                        Some(l) => doc.db.eval_tokens(l, table, to_id, None).to_text(),
-                        None => s.text.clone().unwrap_or_default(),
-                    };
-                    (s.id, n)
-                })
-                .collect();
-            let active = d.object(bar).and_then(|b| b.selected);
-            let mut sel = active;
-            ui.horizontal(|ui| {
-                ui.label(t("Active Segment:"));
+        // VIS-98: 292 × 381 px.
+        let open = self.panel(
+            ctx,
+            bar,
+            t("Button Bar Setup"),
+            [292.0, 381.0],
+            |d, ui, org| {
+                use crate::chrome::rgb;
+                use crate::wpf;
+                let at_ = |r: [f32; 4]| wpf::at(org, r);
+                Self::fixed_choices(
+                    ui,
+                    org,
+                    &["Horizontal", "Vertical"],
+                    &[21.0, 51.0, 82.0],
+                    41.0,
+                    0,
+                );
+                let lefts = [90.0, 120.0, 150.0, 180.0, 210.0, 240.0, 271.0];
+                d.style_row(ui, doc, seg, org, &lefts, 41.0);
+                // *Segment actif :*, *Aucun* by default.
+                let to_id = (d.layout.table_occurrence & 0xFFF) as u32;
+                let table = doc.db.table_of(to_id).map_or(0, |t| t.id);
+                let names: Vec<(u64, String)> = segs
+                    .iter()
+                    .filter_map(|s| d.object(*s))
+                    .map(|s| {
+                        let n = match &s.label {
+                            Some(l) => doc.db.eval_tokens(l, table, to_id, None).to_text(),
+                            None => s.text.clone().unwrap_or_default(),
+                        };
+                        (s.id, n)
+                    })
+                    .collect();
+                let active = d.object(bar).and_then(|b| b.selected);
+                wpf::text_in(
+                    ui,
+                    at_([21.0, 95.0, 79.0, 15.0]),
+                    t("Active Segment:"),
+                    t("Active Segment:"),
+                    wpf::INK,
+                );
                 let shown = names
                     .iter()
-                    .find(|n| Some(n.0) == sel)
+                    .find(|n| Some(n.0) == active)
                     .map_or(t("None").to_string(), |n| n.1.clone());
-                egui::ComboBox::from_id_salt("bar_panel_active")
-                    .selected_text(shown)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut sel, None, t("None"));
-                        for (id, n) in &names {
-                            ui.selectable_value(&mut sel, Some(*id), n);
-                        }
-                    });
-            });
-            if sel != active {
-                d.touch("bar_active");
-                if let Some(x) = d.object_mut(bar) {
-                    x.selected = sel;
+                let mut items = vec![(None, t("None"), active.is_none())];
+                items.extend(
+                    names
+                        .iter()
+                        .map(|(id, n)| (Some(*id), n.as_str(), Some(*id) == active)),
+                );
+                let r = at_([135.0, 90.0, 136.0, 26.0]);
+                if let Some(sel) = wpf::combo(ui, r, "bar_panel_active", &shown, true, &items)
+                    && sel != active
+                {
+                    d.touch("bar_active");
+                    if let Some(x) = d.object_mut(bar) {
+                        x.selected = sel;
+                    }
                 }
-            }
-            // The segment strip.
-            ui.horizontal(|ui| {
-                let named = |ui: &mut egui::Ui, text: &str, name: &'static str, on: bool| {
-                    let r = ui.add_enabled(on, egui::Button::new(text));
-                    r.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::accesskit::Role::Button, on, t(name))
-                    });
-                    r.clicked()
-                };
-                if named(ui, "+", "Add segment", true) {
+                // The segment strip: +, −, « 1 sur 3 », ◀ ▶.
+                let strip =
+                    |ui: &egui::Ui, x: f32, w: f32, glyph: &str, name: &'static str, on: bool| {
+                        let b = at_([x, 153.0, w, 26.0]);
+                        let ink = if on { rgb(0x606060) } else { rgb(0xB4B4B4) };
+                        wpf::tool_button(ui, b, t(name), on, [wpf::BG, rgb(0xC8C8C8)], |p, r, _| {
+                            let g = p.layout_no_wrap(glyph.into(), crate::chrome::font(12.0), ink);
+                            p.galley((r.center() - g.size() / 2.0).round(), g, ink);
+                        })
+                        .clicked()
+                    };
+                if strip(ui, 21.0, 30.0, "+", "Add segment", true) {
                     d.add_segment(bar);
                     to = d.segments(bar).len() - 1;
                 }
-                if named(ui, "−", "Remove segment", segs.len() > 1) {
+                if strip(ui, 51.0, 31.0, "−", "Remove segment", segs.len() > 1) {
                     d.delete_segment(bar, seg);
                     to = at.saturating_sub(1);
                 }
-                ui.label(format!("{} {} {}", at + 1, t("of"), segs.len()));
-                if named(ui, "◀", "Previous segment", at > 0) {
+                let of = format!("{} {} {}", at + 1, t("of"), segs.len());
+                let r = at_([123.0, 153.0, 47.0, 25.0]);
+                ui.painter().rect_filled(r, 0.0, rgb(0xE5E5E5));
+                crate::chrome::region(ui, r, &of);
+                let w = wpf::width(ui, &of);
+                wpf::text(ui, org, (146.5 - w / 2.0).round(), 158.0, &of, wpf::INK);
+                if strip(ui, 211.0, 30.0, "◀", "Previous segment", at > 0) {
                     to = at - 1;
                 }
-                if named(ui, "▶", "Next segment", at + 1 < segs.len()) {
+                if strip(ui, 240.0, 31.0, "▶", "Next segment", at + 1 < segs.len()) {
                     to = at + 1;
                 }
-            });
-            d.label_calc_row(ui, doc, seg, "Segment label");
-            // 🔸 the other segment type (*Popover* expected).
-            ui.add_enabled_ui(false, |ui| {
-                egui::ComboBox::from_id_salt("bar_panel_type")
-                    .selected_text(t("Button"))
-                    .show_ui(ui, |_| {});
-            });
-            let Some(o) = d.object(seg).cloned() else {
-                return;
-            };
-            let action = match &d.controls.script {
-                Some(s) if s.id == seg => ActionKind::Script,
-                _ => action_of(&o),
-            };
-            let name = |a: ActionKind| match a {
-                ActionKind::None => t("Do Nothing"),
-                ActionKind::Single => t("Single Step"),
-                ActionKind::Script => t("Perform Script"),
-            };
-            let mut picked = action;
-            ui.horizontal(|ui| {
-                ui.label(t("Action:"));
-                egui::ComboBox::from_id_salt("bar_panel_action")
-                    .selected_text(name(action))
-                    .show_ui(ui, |ui| {
-                        for a in [ActionKind::None, ActionKind::Single, ActionKind::Script] {
-                            ui.selectable_value(&mut picked, a, name(a));
-                        }
-                    });
-            });
-            if picked != action {
-                d.pick_action(&o, picked);
-            }
-        });
+                d.label_calc_box(ui, doc, seg, at_([21.0, 214.0, 224.0, 26.0]));
+                // 🔸 the other segment type (*Popover* expected).
+                let button = t("Button");
+                let r = at_([78.0, 261.0, 136.0, 26.0]);
+                wpf::combo(
+                    ui,
+                    r,
+                    "bar_panel_type",
+                    button,
+                    false,
+                    &[((), button, true)],
+                );
+                let Some(o) = d.object(seg).cloned() else {
+                    return;
+                };
+                let action = match &d.controls.script {
+                    Some(s) if s.id == seg => ActionKind::Script,
+                    _ => action_of(&o),
+                };
+                let name = |a: ActionKind| match a {
+                    ActionKind::None => t("Do Nothing"),
+                    ActionKind::Single => t("Single Step"),
+                    ActionKind::Script => t("Perform Script"),
+                };
+                wpf::text_in(
+                    ui,
+                    at_([17.0, 299.0, 258.0, 15.0]),
+                    t("Action:"),
+                    t("Action:"),
+                    wpf::INK,
+                );
+                let items: Vec<_> = [ActionKind::None, ActionKind::Single, ActionKind::Script]
+                    .into_iter()
+                    .map(|a| (a, name(a), a == action))
+                    .collect();
+                let r = at_([17.0, 324.0, 258.0, 26.0]);
+                if let Some(picked) =
+                    wpf::combo(ui, r, "bar_panel_action", name(action), true, &items)
+                    && picked != action
+                {
+                    d.pick_action(&o, picked);
+                }
+            },
+        );
         self.controls.bar = open.then_some((bar, to));
     }
 
@@ -1871,6 +1995,52 @@ pub(super) fn calc_dialog_titled(
             None
         }
         None => None,
+    }
+}
+
+/// Label style `i`'s miniature (VIS-16) in button `b`: « Lorem » and a
+/// square for the icon, blue when `on`.
+fn style_face(p: &egui::Painter, b: egui::Rect, i: usize, on: bool) {
+    use crate::chrome::rgb;
+    p.rect_stroke(
+        b,
+        0.0,
+        egui::Stroke::new(1.0, rgb(0xC8C8C8)),
+        egui::StrokeKind::Inside,
+    );
+    let ink = if on { rgb(0x70ADFC) } else { rgb(0x797979) };
+    // Small: 8 px alone, 6 px beside an icon.
+    let px = if i == 0 { 8.0 } else { 6.0 };
+    let word = p.layout_no_wrap("Lorem".into(), crate::chrome::font(px), ink);
+    let (ww, wh) = (word.size().x, word.size().y);
+    let side = if i == 1 { 9.0 } else { 6.0 };
+    let sq = |c: egui::Pos2| egui::Rect::from_center_size(c, egui::vec2(side, side));
+    let cc = b.center();
+    let (icon, text) = match i {
+        0 => (None, Some(cc - egui::vec2(ww, wh) / 2.0)),
+        1 => (Some(sq(cc)), None),
+        2 => (
+            Some(sq(cc - egui::vec2(0.0, 4.0))),
+            Some(cc + egui::vec2(-ww / 2.0, 0.0)),
+        ),
+        3 => (
+            Some(sq(cc + egui::vec2(0.0, 4.0))),
+            Some(cc - egui::vec2(ww / 2.0, wh)),
+        ),
+        4 => (
+            Some(sq(cc - egui::vec2(ww / 2.0 + 2.0, 0.0))),
+            Some(cc + egui::vec2(-ww / 2.0 + 4.0, -wh / 2.0)),
+        ),
+        _ => (
+            Some(sq(cc + egui::vec2(ww / 2.0 + 2.0, 0.0))),
+            Some(cc - egui::vec2(ww / 2.0 + 4.0, wh / 2.0)),
+        ),
+    };
+    if let Some(q) = icon {
+        p.rect_filled(q, 0.0, ink);
+    }
+    if let Some(at) = text {
+        p.galley(at.round(), word, ink);
     }
 }
 
@@ -2480,8 +2650,16 @@ mod tests {
         d.show_inspector = false;
         h.run_steps(3);
         h.get_by_label("Configuration du bouton popover");
-        h.get_by_label("Afficher barre de titre");
-        h.get_by_label("Définir les déclencheurs de script…");
+        assert!(
+            h.query_all_by_label("Afficher barre de titre")
+                .next()
+                .is_some()
+        );
+        assert!(
+            h.query_all_by_label("Définir les déclencheurs de script...")
+                .next()
+                .is_some()
+        );
         assert!(h.query_by_label("OK").is_none(), "no OK");
         // B12: only the popover items; B13: the same panel again.
         h.get_by_label("Fermer ×").click();
@@ -2511,14 +2689,14 @@ mod tests {
         assert_eq!(d.controls.popover, None);
         h.run_steps(3);
         h.get_by_label("Configuration de la barre de boutons");
-        h.get_by_label("1 sur 3");
+        assert!(h.query_all_by_label("1 sur 3").next().is_some());
         // The strip: ▶ to the second segment, + adds a fourth.
         h.get_by_label("Segment suivant").click();
         h.run_steps(3);
-        h.get_by_label("2 sur 3");
+        assert!(h.query_all_by_label("2 sur 3").next().is_some());
         h.get_by_label("Ajouter un segment").click();
         h.run_steps(3);
-        h.get_by_label("4 sur 4");
+        assert!(h.query_all_by_label("4 sur 4").next().is_some());
         // B15: only Button Bar Setup, from the bar or a segment.
         let d = ds(&mut h);
         let seg = d.segments(bar)[1];

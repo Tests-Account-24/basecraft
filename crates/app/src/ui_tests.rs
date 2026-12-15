@@ -430,7 +430,7 @@ fn custom_dialog_variable_targets_and_password() {
         h.run_steps(3);
         // Stacked 1→3, each under its label; button 1 rightmost, no
         // empty button 3.
-        let y = |h: &Harness<'_, App>, l: &str| h.get_by_label(l).rect().top();
+        let y = |h: &Harness<'_, App>, l: &str| h.get_all_by_label(l).next().unwrap().rect().top();
         assert!(y(&h, "Password") < y(&h, "Field sC"));
         assert!(y(&h, "Field sC") < y(&h, "Global g3"));
         let x = |h: &Harness<'_, App>, l: &str| h.get_by_label(l).rect().left();
@@ -441,16 +441,19 @@ fn custom_dialog_variable_targets_and_password() {
             "each input shows its target's value"
         );
         for (label, text) in ["Password", "Field sC", "Global g3"].iter().zip(typed) {
-            h.get_by_label(label).click();
+            // The box, drawn after its label.
+            h.get_all_by_label(label).last().unwrap().click();
             h.run_steps(1);
             h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-            h.get_by_label(label).type_text(text);
+            h.get_all_by_label(label).last().unwrap().type_text(text);
             h.run_steps(2);
         }
         assert_eq!(h.state().active.as_ref().unwrap().inputs, typed);
         // The password: bullets drawn, no value for accessibility, and
         // no node shows its text.
-        assert_eq!(h.get_by_label("Password").accesskit_node().value(), None);
+        // (The box: drawn after its label.)
+        let pw = h.get_all_by_label("Password").last().unwrap();
+        assert_eq!(pw.accesskit_node().value(), None);
         let shows = |h: &Harness<'_, App>, t: &str| {
             h.query_all_by_value(t).next().is_some() || h.query_by_label_contains(t).is_some()
         };
@@ -1869,8 +1872,7 @@ fn script_steps_done_by_the_app() {
     app.pending_script = Some(901);
     h.run_steps(3);
     shot(&mut h, "m5_02_open_url");
-    let open = if i18n::french() { "Ouvrir" } else { "Open" };
-    h.get_by_label(open).click();
+    h.get_all_by_label("OK").last().unwrap().click();
     h.run_steps(3);
     assert_eq!(
         h.state().steps_ui.opened.as_deref(),

@@ -234,6 +234,38 @@ pub fn tool_window(
         });
 }
 
+/// A Win32 dialog's font over these helpers until [`plain_face`]: the
+/// font its controls report (`name`, noted for the visual tests) drawn
+/// in the installed `family` at `px` px (VIS-101: « MS Shell Dlg » 11 px,
+/// which Windows draws in Microsoft Sans Serif).
+pub fn set_face(ctx: &egui::Context, name: &'static str, family: &str, px: f32) {
+    let fam = crate::fonts::family(Some(family), false, false).0;
+    let f = egui::FontId::new(px, fam);
+    ctx.data_mut(|d| d.insert_temp(face_id(), (name, f)));
+}
+
+/// Back to the WPF dialogs' Segoe UI 12 px.
+pub fn plain_face(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove_temp::<(&'static str, egui::FontId)>(face_id()));
+}
+
+fn face_id() -> egui::Id {
+    egui::Id::NULL.with("wpf_face")
+}
+
+/// The helpers' font: [`set_face`]'s, else Segoe UI 12 px.
+fn face(ctx: &egui::Context) -> egui::FontId {
+    ctx.data(|d| d.get_temp::<(&'static str, egui::FontId)>(face_id()))
+        .map_or_else(|| font(PX), |f| f.1)
+}
+
+/// Notes [`set_face`]'s font for widget `id` (the visual tests).
+fn note_face(ctx: &egui::Context, id: egui::Id) {
+    if let Some((name, f)) = ctx.data(|d| d.get_temp::<(&'static str, egui::FontId)>(face_id())) {
+        crate::fonts::note(ctx, id, name, f.size);
+    }
+}
+
 /// The sheets' capture origin for a dialog's client `ui`.
 pub fn origin(ui: &Ui) -> Pos2 {
     ui.max_rect().min - CLIENT
@@ -264,7 +296,7 @@ fn layout_in(
     wrap: Option<f32>,
     line_h: Option<f32>,
 ) -> std::sync::Arc<egui::Galley> {
-    let fid = font(PX);
+    let fid = face(ctx);
     let mut job = egui::text::LayoutJob::default();
     ctx.fonts_mut(|f| {
         let mut buf = [0; 4];
@@ -313,6 +345,14 @@ pub fn wrapped_width(ctx: &egui::Context, msg: &str, limit: f32) -> f32 {
         .lines()
         .map(|l| text_width(ctx, l))
         .fold(0.0, f32::max)
+}
+
+/// The height of `s` wrapped at `width` px, as [`para`] draws it.
+pub fn wrapped_height(ctx: &egui::Context, s: &str, width: f32) -> f32 {
+    layout_in(ctx, s, INK, Some(width + 2.0), None)
+        .size()
+        .y
+        .round()
 }
 
 /// `s` with its top-left at `(x, y)`: a 15 px high text box; clicks reach it.
@@ -393,6 +433,7 @@ fn cut_in(ui: &Ui, r: Rect, s: &str, shown: &str, ink: Color32, dots: &str) -> R
         .with(("wpf_text", s, r.min.x as i32, r.min.y as i32));
     let resp = ui.interact(r, id, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, s));
+    note_face(ui.ctx(), resp.id);
     let mut shown = shown.to_owned();
     let mut g = galley(ui, &shown, ink);
     while g.size().x > r.width() + 2.0 && shown.pop().is_some() {
@@ -411,6 +452,7 @@ pub fn para(ui: &Ui, r: Rect, s: &str) {
 pub fn para_named(ui: &Ui, r: Rect, s: &str, shown: &str) {
     let resp = ui.interact(r, ui.scope_id().with(("wpf_para", s)), Sense::hover());
     resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, s));
+    note_face(ui.ctx(), resp.id);
     // (egui counts a little more than the advances when wrapping.)
     let g = layout(ui, shown, INK, Some(r.width() + 2.0), None);
     ui.painter().galley(r.min - vec2(0.0, 1.0), g, INK);
@@ -492,26 +534,6 @@ pub fn button(ui: &Ui, r: Rect, label: &str, enabled: bool, default: bool) -> Re
     resp
 }
 
-/// The closing buttons of a dialog laid out by egui, as the measured
-/// dialogs': 75 × 22 px push buttons on the right, 10 px apart, `ok` (the
-/// default) before `cancel`. `Some(true)`: `ok` clicked.
-pub fn ok_cancel_row(ui: &mut Ui, ok: &str, ok_on: bool, cancel: &str) -> Option<bool> {
-    let mut done = None;
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        let (r, _) = ui.allocate_exact_size(vec2(75.0, 22.0), Sense::hover());
-        let on = ui.is_enabled();
-        if button(ui, r, cancel, on, false).clicked() {
-            done = Some(false);
-        }
-        let (r, _) = ui.allocate_exact_size(vec2(75.0, 22.0), Sense::hover());
-        if button(ui, r, ok, ok_on && on, true).clicked() {
-            done = Some(true);
-        }
-    });
-    done
-}
-
 /// A push button named `label` with no caption (an icon drawn over it).
 pub fn bare_button(ui: &Ui, r: Rect, label: &str, enabled: bool) -> Response {
     button_face(ui, r, label, enabled, false).0
@@ -547,6 +569,7 @@ fn button_face(ui: &Ui, r: Rect, label: &str, enabled: bool, default: bool) -> (
         .with(("wpf_button", label, r.min.x as i32, r.min.y as i32));
     let resp = ui.interact(r, id, sense);
     resp.widget_info(|| egui::WidgetInfo::labeled(Role::Button, enabled, label));
+    note_face(ui.ctx(), resp.id);
     let hot = enabled && resp.hovered();
     let (fill, border, ink) = match (enabled, hot, default) {
         (false, ..) => (rgb(0xF4F4F4), rgb(0xADB2B5), INK_OFF),
@@ -577,7 +600,7 @@ pub fn text_box(ui: &mut Ui, r: Rect, s: &mut String, label: &str, enabled: bool
     };
     let edit = edit
         .id(id)
-        .font(font(PX))
+        .font(face(ui.ctx()))
         .text_color(INK)
         .frame(
             egui::Frame::NONE
@@ -611,6 +634,7 @@ pub fn text_box(ui: &mut Ui, r: Rect, s: &mut String, label: &str, enabled: bool
     let name = label.to_owned();
     ui.ctx()
         .accesskit_node_builder(resp.id, |n| n.set_label(name));
+    note_face(ui.ctx(), resp.id);
     resp
 }
 
@@ -746,7 +770,7 @@ pub fn combo_look<T: Copy>(
         let st = child.style_mut();
         st.spacing.interact_size.y = r.height();
         st.spacing.button_padding = vec2(5.0, 0.0);
-        st.override_font_id = Some(font(PX));
+        st.override_font_id = Some(face(ui.ctx()));
         let w = &mut st.visuals.widgets;
         for (i, v) in [
             &mut w.inactive,
@@ -927,6 +951,7 @@ fn toggle(
         .with(("wpf_toggle", label, r.min.x as i32, r.min.y as i32));
     let resp = ui.interact(r, id, sense);
     resp.widget_info(|| egui::WidgetInfo::selected(role, enabled, on, label));
+    note_face(ui.ctx(), resp.id);
     let ink = if enabled { INK } else { rgb(0x6D6D6D) };
     if caption {
         // Centred on a row taller than the caption (VIS-11's 22 px rows).
@@ -1147,11 +1172,12 @@ pub fn tool_button(
 
 /// A hover-only region over `r` named `label`, in the dialogs' font: a
 /// control WPF names that BaseCraft draws unnamed (VIS-42's greyed
-/// drop-downs).
+/// drop-downs); in [`set_face`]'s font where one is set (VIS-101).
 pub fn region(ui: &Ui, r: Rect, label: &str) {
     crate::chrome::region(ui, r, label);
     let id = ui.scope_id().with(("bc_region", label));
     crate::fonts::note(ui.ctx(), id, "Segoe UI", PX);
+    note_face(ui.ctx(), id);
 }
 
 // ---- Win32 windows (Chart Setup, VIS-48): Segoe UI 11 px --------------
@@ -1207,6 +1233,7 @@ pub fn w32_button(
         .with(("w32_button", label, r.min.x as i32, r.min.y as i32));
     let resp = ui.interact(r, id, sense);
     resp.widget_info(|| egui::WidgetInfo::labeled(Role::Button, enabled, label));
+    note_face(ui.ctx(), resp.id);
     w32_note(ui, id);
     let (fill, line, ink) = match (look, enabled) {
         (Some(l), _) => l,
@@ -1376,6 +1403,7 @@ pub fn shell_button(ui: &Ui, r: Rect, label: &str, enabled: bool) -> Response {
         .with(("shell_button", label, r.min.x as i32, r.min.y as i32));
     let resp = ui.interact(r, id, sense);
     resp.widget_info(|| egui::WidgetInfo::labeled(Role::Button, enabled, label));
+    note_face(ui.ctx(), resp.id);
     crate::fonts::note(ui.ctx(), id, SHELL_DLG, W32_PX);
     let (fill, line, ink) = match (enabled, resp.hovered()) {
         (false, _) => (rgb(0xF9F9F9), rgb(0xE0E0E0), INK_OFF),

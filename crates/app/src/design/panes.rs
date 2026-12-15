@@ -26,7 +26,7 @@ pub(crate) fn t(key: &'static str) -> &'static str {
         "A11y label" => "Etiquette",
         "A11y title" => "Titre",
         "A11y help" => "Aide",
-        "+ Click to select..." => "+ Cliquer pour sélectionner...",
+        "Click to select..." => "Cliquer pour sélectionner...",
         "Fields" => "Rubriques",
         "Objects" => "Objets",
         "Add-ons" => "Extensions",
@@ -61,6 +61,16 @@ pub(crate) fn t(key: &'static str) -> &'static str {
         "Autosizing" => "Dimensionnement automatique",
         "Arrange & Align" => "Organiser et aligner",
         "Sliding & visibility" => "Glissement et visibilité",
+        // VIS-100.
+        "Remove blank space by" => "Supprimer espace blanc par",
+        "Object visibility" => "Visibilité de l'objet",
+        "Slide up based on:" => "Glisser vers le haut en fonction de :",
+        "All objects above" => "Tous les objets au-dessus",
+        "Only objects directly above" => "Objets juste au-dessus uniquement",
+        "Also resize enclosing part" => "Redimensionner également l'élément encadrant",
+        "Show grid" => "Afficher la grille",
+        "Major grid spacing:" => "Espacement grille principale :",
+        "Minor steps:" => "Incréments grille secondaire :",
         "Align" => "Aligner",
         "Space" => "Espacer",
         "Resize" => "Redimensionner",
@@ -665,7 +675,7 @@ impl Designer {
                 ctx,
                 "bc_new_inspector",
                 title,
-                [289.0, 962.0],
+                [273.0, 923.0],
                 &mut open,
                 |ui| {
                     std::mem::swap(&mut self.tab, &mut self.extra_tab);
@@ -685,7 +695,7 @@ impl Designer {
                 ctx,
                 "bc_a11y_inspector",
                 title,
-                [259.0, 159.0],
+                [243.0, 120.0],
                 &mut open,
                 |ui| {
                     accessibility_body(ui, on);
@@ -929,25 +939,73 @@ impl Designer {
         self.anchors(ui, o, ids, &obj);
         header(ui, at(o, [1.0, 384.0, 256.0, 17.0]), t("Arrange & Align"));
         self.arrange_buttons(ui, o, ids.len());
+        // VIS-100: Sliding & visibility and Grid at FileMaker's places
+        // (the New Inspector shows them; the main one scrolls to them).
         let ui = outer;
-        let (h, _) = ui.allocate_exact_size(egui::vec2(w, 17.0), egui::Sense::hover());
+        let (rest, _) = ui.allocate_exact_size(egui::vec2(w, 340.0), egui::Sense::hover());
+        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(rest));
+        let o = rest.min - egui::vec2(0.0, 620.0);
         header(
             ui,
-            Rect::from_min_size(h.min, egui::vec2(256.0, 17.0)),
+            at(o, [1.0, 620.0, 256.0, 17.0]),
             t("Sliding & visibility"),
         );
-        egui::Frame::NONE
-            .inner_margin(egui::Margin {
-                left: 10,
-                right: 8,
-                top: 4,
-                bottom: 8,
-            })
-            .show(ui, |ui| {
-                ui.style_mut().override_font_id = Some(chrome::font(9.0));
-                self.sliding(ui, ids, &obj);
-                self.position_extra(ui, doc, ids, false);
+        self.sliding_fm(ui, o, ids, &obj);
+        header(ui, at(o, [1.0, 811.0, 256.0, 17.0]), tr("Grid"));
+        let mut show = self.show_grid;
+        check(
+            ui,
+            at(o, [10.0, 839.0, 81.0, 15.0]),
+            t("Show grid"),
+            &mut show,
+        );
+        self.show_grid = show;
+        let mut snap = self.snap_grid;
+        check(
+            ui,
+            at(o, [112.0, 839.0, 94.0, 15.0]),
+            tr("Snap to grid"),
+            &mut snap,
+        );
+        self.snap_grid = snap;
+        // ponytail: BaseCraft's grid is fixed (12 pt, a major line every 6):
+        // shown, not edited.
+        let (major, minor) = (crate::design::GRID * 6.0, 6.0);
+        for (y, label, v) in [
+            (866.0, t("Major grid spacing:"), major),
+            (890.0, t("Minor steps:"), minor),
+        ] {
+            text(
+                ui,
+                at(o, [10.0, y + 3.0, 121.0, 12.0]),
+                label,
+                9.0,
+                Align2::LEFT_CENTER,
+            );
+            let mut shown = format!("{v}");
+            ui.add_enabled_ui(false, |ui| {
+                edit_box(
+                    ui,
+                    at(o, [137.0, y, 38.0, 21.0]),
+                    &mut shown,
+                    ("bc_grid", label),
+                )
             });
+        }
+        text(
+            ui,
+            at(o, [180.0, 870.0, 31.0, 12.0]),
+            "pt",
+            9.0,
+            Align2::LEFT_CENTER,
+        );
+        if let [id] = ids {
+            let (h, _) = ui.allocate_exact_size(egui::vec2(w, 300.0), egui::Sense::hover());
+            let mut below =
+                ui.new_child(egui::UiBuilder::new().max_rect(h.translate(egui::vec2(10.0, 0.0))));
+            below.style_mut().override_font_id = Some(chrome::font(9.0));
+            self.control_options(&mut below, doc, *id);
+        }
     }
 
     /// Inspector › Styles as FileMaker lays it out (VIS-27): the theme's
@@ -2043,28 +2101,98 @@ impl Designer {
         }
     }
 
-    /// Sliding & visibility: the checkboxes.
-    fn sliding(&mut self, ui: &mut egui::Ui, ids: &[u64], obj: &fmp12::layouts::LayoutObject) {
-        use fmp12::layouts::{HIDE_WHEN_PRINTING, SLIDE_LEFT, SLIDE_UP};
-        for (bit, name) in [
-            (SLIDE_LEFT, "Slide left"),
-            (SLIDE_UP, "Slide up"),
-            (HIDE_WHEN_PRINTING, "Hide when printing"),
-        ] {
-            let mut on = obj.options & bit != 0;
-            if ui.checkbox(&mut on, tr(name)).changed() {
-                self.touch(name);
-                for x in self
-                    .layout
-                    .objects
-                    .iter_mut()
-                    .filter(|x| ids.contains(&x.id))
-                {
-                    if on {
-                        x.options |= bit;
-                    } else {
-                        x.options &= !bit;
-                    }
+    /// *Glissement et visibilité* at VIS-100's rectangles (`o`: the
+    /// sheet's capture origin less the title bar): *Supprimer espace
+    /// blanc par* (left, up, then all or only the objects directly above,
+    /// and the enclosing part) and *Visibilité de l'objet*.
+    fn sliding_fm(
+        &mut self,
+        ui: &mut egui::Ui,
+        o: Pos2,
+        ids: &[u64],
+        obj: &fmp12::layouts::LayoutObject,
+    ) {
+        use fmp12::layouts::{self as ly, HIDE_WHEN_PRINTING, SLIDE_LEFT, SLIDE_UP};
+        group(
+            ui,
+            at(o, [11.0, 649.0, 240.0, 107.0]),
+            t("Remove blank space by"),
+        );
+        group(
+            ui,
+            at(o, [11.0, 760.0, 240.0, 39.0]),
+            t("Object visibility"),
+        );
+        let up = obj.options & SLIDE_UP != 0;
+        let mut set = None;
+        let mut on = obj.options & SLIDE_LEFT != 0;
+        if check(
+            ui,
+            at(o, [21.0, 666.0, 113.0, 15.0]),
+            tr("Slide left"),
+            &mut on,
+        ) {
+            set = Some((SLIDE_LEFT, on));
+        }
+        let mut on = up;
+        if check(
+            ui,
+            at(o, [21.0, 682.0, 163.0, 15.0]),
+            t("Slide up based on:"),
+            &mut on,
+        ) {
+            set = Some((SLIDE_UP, on));
+        }
+        let direct = obj.options & ly::SLIDE_DIRECTLY_ABOVE != 0;
+        if radio9(
+            ui,
+            at(o, [32.0, 699.0, 125.0, 15.0]),
+            t("All objects above"),
+            !direct,
+            up,
+        ) {
+            set = Some((ly::SLIDE_DIRECTLY_ABOVE, false));
+        }
+        if radio9(
+            ui,
+            at(o, [32.0, 717.0, 175.0, 15.0]),
+            t("Only objects directly above"),
+            direct,
+            up,
+        ) {
+            set = Some((ly::SLIDE_DIRECTLY_ABOVE, true));
+        }
+        let mut on = obj.options & ly::RESIZE_PART != 0;
+        let r = at(o, [32.0, 735.0, 211.0, 15.0]);
+        if ui
+            .add_enabled_ui(up, |ui| {
+                check(ui, r, t("Also resize enclosing part"), &mut on)
+            })
+            .inner
+        {
+            set = Some((ly::RESIZE_PART, on));
+        }
+        let mut on = obj.options & HIDE_WHEN_PRINTING != 0;
+        if check(
+            ui,
+            at(o, [21.0, 777.0, 160.0, 15.0]),
+            tr("Hide when printing"),
+            &mut on,
+        ) {
+            set = Some((HIDE_WHEN_PRINTING, on));
+        }
+        if let Some((bit, on)) = set {
+            self.touch("sliding");
+            for x in self
+                .layout
+                .objects
+                .iter_mut()
+                .filter(|x| ids.contains(&x.id))
+            {
+                if on {
+                    x.options |= bit;
+                } else {
+                    x.options &= !bit;
                 }
             }
         }
@@ -2150,6 +2278,38 @@ fn check(ui: &egui::Ui, r: Rect, label: &str, on: &mut bool) -> bool {
     resp.clicked()
 }
 
+/// A 9 pt radio button over `r`: its 13 pt circle, then the caption;
+/// whether it was clicked (`enabled`).
+fn radio9(ui: &egui::Ui, r: Rect, label: &str, on: bool, enabled: bool) -> bool {
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let resp = ui.interact(r, ui.scope_id().with(("bc_radio", label)), sense);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, on, label));
+    crate::fonts::note(ui.ctx(), resp.id, "Segoe UI", 9.0);
+    let ink = if enabled {
+        Color32::BLACK
+    } else {
+        rgb(0xA0A0A0)
+    };
+    let c = egui::pos2(r.left() + 6.5, r.center().y);
+    let p = ui.painter();
+    p.circle(c, 6.0, Color32::WHITE, Stroke::new(1.0, ink));
+    if on {
+        p.circle_filled(c, 3.0, ink);
+    }
+    p.text(
+        egui::pos2(r.left() + 17.0, r.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        chrome::font(9.0),
+        ink,
+    );
+    resp.clicked()
+}
+
 /// The Inspector's drop-down over `r` (#FDFDFD, #D2D2D2 border, 9 pt)
 /// showing `current`; the value picked, if any.
 fn pane_combo<T: Copy>(
@@ -2207,6 +2367,7 @@ fn group(ui: &egui::Ui, r: Rect, title: &str) {
         egui::Sense::hover(),
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, title));
+    crate::fonts::note(ui.ctx(), resp.id, "Segoe UI", 9.0);
     let p = ui.painter();
     let frame = Rect::from_min_max(r.min + egui::vec2(0.0, 6.0), r.max);
     p.rect_stroke(
@@ -2538,32 +2699,32 @@ fn tab_icon(p: &egui::Painter, c: Pos2, i: usize, color: Color32) {
 /// The Accessibility Inspector's three rows (APP-13 v1.1 §2.4), enabled
 /// with an object selected.
 fn accessibility_body(ui: &mut egui::Ui, on: bool) {
-    ui.add_enabled_ui(on, |ui| {
-        egui::Frame::NONE
-            .inner_margin(egui::Margin::same(8))
-            .show(ui, |ui| {
-                egui::Grid::new("bc_a11y").num_columns(2).show(ui, |ui| {
-                    ui.label(t("A11y label"));
-                    ui.horizontal(|ui| {
-                        let _ = ui.button(t("+ Click to select..."));
-                        let _ = ui.button("?");
-                    });
-                    ui.end_row();
-                    for (label, rows) in [("A11y title", 1), ("A11y help", 3)] {
-                        ui.label(t(label));
-                        ui.horizontal(|ui| {
-                            let mut empty = String::new();
-                            ui.add(
-                                egui::TextEdit::multiline(&mut empty)
-                                    .desired_rows(rows)
-                                    .desired_width(150.0)
-                                    .interactive(false),
-                            );
-                            let _ = ui.button("✎");
-                        });
-                        ui.end_row();
-                    }
-                });
-            });
+    use crate::wpf::{self, INK, at};
+    // VIS-99: 243 × 120 px, Segoe UI 9 px as the Inspector.
+    wpf::set_face(ui.ctx(), "Segoe UI", "Segoe UI", 9.0);
+    let o = wpf::origin(ui);
+    let label = |ui: &egui::Ui, r: [f32; 4], s: &str| {
+        wpf::text_in(ui, at(o, r), s, s, INK);
+    };
+    label(ui, [6.0, 45.0, 38.0, 12.0], t("A11y label"));
+    let r = at(o, [49.0, 42.0, 150.0, 18.0]);
+    wpf::icon_button(ui, r, t("Click to select..."), on, [2.0, 0.0], |p, sq| {
+        let (c, s) = (sq.center(), egui::Stroke::new(1.0, INK));
+        p.line_segment([c - egui::vec2(4.0, 0.0), c + egui::vec2(4.0, 0.0)], s);
+        p.line_segment([c - egui::vec2(0.0, 4.0), c + egui::vec2(0.0, 4.0)], s);
     });
+    for (i, (name, y, h)) in [("A11y title", 67.0, 18.0), ("A11y help", 90.0, 39.0)]
+        .into_iter()
+        .enumerate()
+    {
+        label(ui, [24.0, y, 29.0, 12.0], t(name));
+        // 🔸 read-only: where the values are stored is not specified.
+        let mut empty = String::new();
+        wpf::text_box(ui, at(o, [49.0, y, 150.0, h]), &mut empty, t(name), on);
+        let r = at(o, [204.0, y, 23.0, 18.0]);
+        let _ = ui.push_id(i, |ui| wpf::button(ui, r, "...", on, false));
+    }
+    let r = at(o, [204.0, 42.0, 23.0, 18.0]);
+    wpf::button(ui, r, "...", on, false);
+    wpf::plain_face(ui.ctx());
 }

@@ -1013,7 +1013,7 @@ impl Designer {
     }
 
     /// Web Viewer Setup for a new web viewer.
-    pub(super) fn new_web_setup(&mut self, rect: Bounds) {
+    pub(crate) fn new_web_setup(&mut self, rect: Bounds) {
         self.extra.web = Some((rect, None, "\"https://\"".into()));
     }
 
@@ -1964,7 +1964,7 @@ impl Designer {
     /// Inspector › Position of a slide control (navigation dots, their
     /// size, swipe gestures, animations, panel names) or of a popover or
     /// its button (the popover's title bar and title calculation).
-    fn control_options(&mut self, ui: &mut egui::Ui, doc: &Doc, id: u64) {
+    pub(super) fn control_options(&mut self, ui: &mut egui::Ui, doc: &Doc, id: u64) {
         let Some(o) = self.object(id).cloned() else {
             return;
         };
@@ -2544,30 +2544,75 @@ impl Designer {
         } else {
             "Select a symbol to insert"
         };
-        egui::Modal::new(egui::Id::NULL.with("other_symbol")).show(ctx, |ui| {
-            ui.set_width(320.0);
-            ui.heading(title);
-            ui.label(if fr {
+        // VIS-95: a 334 × 303 px WPF dialog.
+        let shut = crate::wpf::dialog(ctx, "other_symbol", title, [334.0, 303.0], |ui| {
+            use crate::wpf::{self, ROW_INK, at};
+            let o = wpf::origin(ui);
+            let intro = if fr {
                 "Les symboles disponibles suivants sont identiques au paramètre des fonctions Obtenir()."
             } else {
                 "The following available symbols are the same as the parameter of the Get() functions."
-            });
-            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                for (i, (name, _)) in list.iter().enumerate() {
-                    let r = ui.selectable_label(pick == i, name.as_str());
-                    if r.clicked() {
-                        pick = i;
+            };
+            wpf::para(ui, at(o, [11.0, 42.0, 279.0, 30.0]), intro);
+            let rows = at(o, [11.0, 127.0, 311.0, 151.0]);
+            wpf::list_box(ui, rows, crate::chrome::rgb(0x828790));
+            crate::chrome::region(ui, rows, if fr { "Symboles" } else { "Symbols" });
+            let inner = rows.shrink(1.0);
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+            egui::ScrollArea::vertical()
+                .id_salt("symbol_rows")
+                .auto_shrink(false)
+                .show(&mut child, |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    ui.add_space(1.0);
+                    for (i, (name, _)) in list.iter().enumerate() {
+                        let (rr, _) = ui.allocate_exact_size(
+                            egui::vec2(inner.width(), 20.0),
+                            egui::Sense::hover(),
+                        );
+                        let r = egui::Rect::from_min_size(
+                            rr.min + egui::vec2(1.0, 0.0),
+                            egui::vec2(290.0, 19.0),
+                        );
+                        if pick == i {
+                            ui.painter()
+                                .rect_filled(r, 0.0, crate::chrome::rgb(0xCCE8FF));
+                        }
+                        let resp = wpf::row(ui, r, ("symbol", i));
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::accesskit::Role::ListItem,
+                                true,
+                                pick == i,
+                                name,
+                            )
+                        });
+                        // Its text, a widget of its own as WPF exposes it.
+                        let w = wpf::width(ui, name);
+                        let tr = egui::Rect::from_min_size(
+                            r.min + egui::vec2(8.0, 2.0),
+                            egui::vec2(w, 15.0),
+                        );
+                        let text = wpf::text_in(ui, tr, name, name, ROW_INK);
+                        if resp.clicked() || text.clicked() {
+                            pick = i;
+                        }
+                        if resp.double_clicked() || text.double_clicked() {
+                            close = Some(true);
+                        }
                     }
-                    if r.double_clicked() {
-                        close = Some(true);
-                    }
-                }
-            });
+                });
             let cancel = if fr { "Annuler" } else { "Cancel" };
-            if let Some(ok) = crate::wpf::ok_cancel_row(ui, "OK", true, cancel) {
-                close = Some(ok);
+            if wpf::button(ui, at(o, [150.0, 300.0, 84.0, 22.0]), "OK", true, true).clicked() {
+                close = Some(true);
+            }
+            if wpf::button(ui, at(o, [240.0, 300.0, 84.0, 22.0]), cancel, true, false).clicked() {
+                close = Some(false);
             }
         });
+        if shut {
+            close = Some(false);
+        }
         self.extra.symbol = match close {
             None => Some(pick),
             Some(ok) => {
@@ -2997,6 +3042,7 @@ impl Designer {
             .map(|o| (o.id, name(o)))
             .collect();
         egui::Window::new(tr("Set Tab Order"))
+            .id(egui::Id::NULL.with("tab_order"))
             .collapsible(false)
             .show(ctx, |ui| {
                 ui.label(tr("Objects in the tab order, first to last:"));
@@ -3124,30 +3170,108 @@ impl Designer {
         };
         let mut done = None;
         let compiled = compile(doc, &url);
-        egui::Window::new(tr("Web Viewer Setup"))
-            .collapsible(false)
-            .show(ctx, |ui| {
-                ui.label(tr("Web address (a calculation):"));
-                ui.add(
-                    egui::TextEdit::multiline(&mut url)
-                        .desired_rows(3)
-                        .desired_width(360.0),
+        // VIS-79: FileMaker's Win32 dialog, 518 × 544 px in Segoe UI 11 px.
+        // BaseCraft offers no site templates (Claris's): the list holds
+        // the custom address only. The options are set in Inspector ›
+        // Data: shown here, greyed.
+        let flags = edit
+            .and_then(|id| self.object(id))
+            .and_then(|o| o.external)
+            .map_or(WEB_FLAGS, |e| e.1);
+        let shut = crate::wpf::dialog(
+            ctx,
+            "web_setup",
+            tr("Web Viewer Setup"),
+            [518.0, 544.0],
+            |ui| {
+                use crate::wpf::{self, INK, ROW_INK, at};
+                wpf::set_face(ui.ctx(), "Segoe UI", "Segoe UI", 11.0);
+                let o = wpf::origin(ui);
+                let intro = tr(
+                    "Choose a website, then specify the values the website uses to display a web page. Use values from a constant, a field or a calculation. You can also choose a custom web address and build your own expression.",
+                );
+                wpf::para(ui, at(o, [12.0, 41.0, 503.0, 41.0]), intro);
+                let choose = tr("Choose a Website");
+                wpf::text_in(ui, at(o, [12.0, 99.0, 215.0, 13.0]), choose, choose, INK);
+                let list = at(o, [12.0, 117.0, 203.0, 215.0]);
+                crate::chrome::region(ui, list, tr("Website list"));
+                wpf::list_box(ui, list, crate::chrome::rgb(0x828790));
+                let row = at(o, [13.0, 118.0, 201.0, 18.0]);
+                ui.painter()
+                    .rect_filled(row, 0.0, crate::chrome::rgb(0xCCE8FF));
+                let custom = tr("Custom Web Address");
+                wpf::text_in(
+                    ui,
+                    at(o, [17.0, 120.0, 190.0, 14.0]),
+                    custom,
+                    custom,
+                    ROW_INK,
+                );
+                let addr = tr("Web Address");
+                wpf::text_in(ui, at(o, [12.0, 348.0, 368.0, 13.0]), addr, addr, INK);
+                wpf::text_box(ui, at(o, [12.0, 364.0, 408.0, 52.0]), &mut url, addr, true);
+                // 🔸 Specify Calculation from here: the box takes the text.
+                wpf::button(
+                    ui,
+                    at(o, [432.0, 364.0, 77.0, 23.0]),
+                    tr("Specify..."),
+                    false,
+                    false,
                 );
                 if let Err(e) = &compiled {
-                    ui.colored_label(Color32::from_rgb(190, 40, 40), e);
+                    wpf::text_in(
+                        ui,
+                        at(o, [232.0, 348.0, 276.0, 13.0]),
+                        e,
+                        e,
+                        crate::chrome::rgb(0xBE2828),
+                    );
                 }
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(compiled.is_ok(), egui::Button::new(tr("OK")))
-                        .clicked()
-                    {
-                        done = Some(true);
-                    }
-                    if ui.button(tr("Cancel")).clicked() {
-                        done = Some(false);
-                    }
-                });
-            });
+                let order = [0, 2, 3, 4, 5, 1];
+                for (row, i) in order.into_iter().enumerate() {
+                    let (bit, name) = WEB_OPTIONS[i];
+                    let mut on = (flags & bit != 0) != (bit == ly::web::NO_ENCODE_URL);
+                    let w = [300.0, 225.0, 218.0, 197.0, 197.0, 300.0][row];
+                    let r = at(o, [16.0, 424.0 + 18.0 * row as f32, w, 16.0]);
+                    wpf::check_in(ui, r, tr(name), true, &mut on, false);
+                }
+                if wpf::button(
+                    ui,
+                    at(o, [351.0, 541.0, 75.0, 23.0]),
+                    tr("OK"),
+                    compiled.is_ok(),
+                    true,
+                )
+                .clicked()
+                {
+                    done = Some(true);
+                }
+                if wpf::button(
+                    ui,
+                    at(o, [432.0, 541.0, 75.0, 23.0]),
+                    tr("Cancel"),
+                    true,
+                    false,
+                )
+                .clicked()
+                {
+                    done = Some(false);
+                }
+                // FileMaker's link to Claris's help: no target here.
+                let more = tr("Learn more...");
+                wpf::text_in(
+                    ui,
+                    at(o, [16.0, 548.0, 225.0, 20.0]),
+                    more,
+                    more,
+                    wpf::INK_OFF,
+                );
+                wpf::plain_face(ui.ctx());
+            },
+        );
+        if shut {
+            done = Some(false);
+        }
         match (done, compiled) {
             (Some(true), Ok(tokens)) => match edit {
                 Some(id) => {

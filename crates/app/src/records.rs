@@ -194,9 +194,13 @@ pub fn t(key: &'static str) -> &'static str {
         "Text files" => "Fichiers texte",
         "XML Data Source…" => "Source de données XML…",
         "Specify XML and XSL Options" => "Définir les options XML et XSL",
-        "Specify XML Data Source" => "Indiquer la source de données XML",
-        "Use XSL style sheet" => "Utiliser une feuille de style XSL",
-        "File path or HTTP URL:" => "Chemin du fichier ou URL HTTP :",
+        "Specify XML Data Source" => "Définir la source des données XML",
+        "Use XSL style sheet" => "Utiliser la feuille de style XSL",
+        "XML data source of the HTTP request" => "Source de données XML de la requête HTTP",
+        "XSLT source of the HTTP request" => "Source XSLT de la requête HTTP",
+        "HTTP request:" => "Requête HTTP :",
+        "File" => "Fichier",
+        "Continue..." => "Continuer...",
         "ODBC Data Source…" => "Source de données ODBC…",
         // IO-05 §2.1–2.3.
         "Select ODBC Data Source" => "Sélectionner la source des données ODBC",
@@ -304,8 +308,11 @@ struct Import {
 #[derive(Default)]
 struct XmlDialog {
     xml: String,
+    /// The source is an HTTP request (typed), not a file.
+    xml_http: bool,
     use_xsl: bool,
     xsl: String,
+    xsl_http: bool,
 }
 
 /// Import Records › ODBC Data Source (IO-05 §2.1–2.3): the data source,
@@ -1221,9 +1228,12 @@ impl App {
     /// source, filled with the step's XML and style sheet).
     pub(crate) fn open_xml_import(&mut self, stored: Option<(String, Option<String>)>) {
         let (xml, xsl) = stored.unwrap_or_default();
+        let http = |s: &str| s.contains("://");
         self.m8.xml = Some(XmlDialog {
+            xml_http: http(&xml),
             xml: self.local_source(&xml),
             use_xsl: xsl.is_some(),
+            xsl_http: xsl.as_deref().is_some_and(http),
             xsl: xsl.map(|x| self.local_source(&x)).unwrap_or_default(),
         });
     }
@@ -1375,25 +1385,102 @@ impl App {
             return;
         };
         let mut done = None;
-        egui::Modal::new(egui::Id::NULL.with("m8_xml")).show(ctx, |ui| {
-            ui.strong(t("Specify XML and XSL Options"));
-            ui.label(t("Specify XML Data Source"));
-            source_field(ui, &mut xd.xml, "xml");
-            ui.checkbox(&mut xd.use_xsl, t("Use XSL style sheet"));
-            ui.add_enabled_ui(xd.use_xsl, |ui| source_field(ui, &mut xd.xsl, "xsl"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                if ui.button(t("Cancel")).clicked() {
-                    done = Some(false);
+        // VIS-71: a 457 × 363 px WPF dialog; each source a file (chosen
+        // with Définir..., shown beside it) or an HTTP request (typed).
+        let title = t("Specify XML and XSL Options");
+        use crate::wpf;
+        let shut = wpf::dialog(ctx, "m8_xml", title, [457.0, 363.0], |ui| {
+            use wpf::{INK, at};
+            let o = wpf::origin(ui);
+            wpf::text(ui, o, 11.0, 41.0, t("Specify XML Data Source"), INK);
+            let xsl_on = xd.use_xsl;
+            for (y, on, value, http, name, ext) in [
+                (
+                    66.0,
+                    true,
+                    &mut xd.xml,
+                    &mut xd.xml_http,
+                    t("XML data source of the HTTP request"),
+                    "xml",
+                ),
+                (
+                    241.0,
+                    xsl_on,
+                    &mut xd.xsl,
+                    &mut xd.xsl_http,
+                    t("XSLT source of the HTTP request"),
+                    "xsl",
+                ),
+            ] {
+                if wpf::radio(ui, o, 22.0, y + 5.0, t("File"), !*http, on) {
+                    *http = false;
                 }
-                let ok = !xd.xml.trim().is_empty() && (!xd.use_xsl || !xd.xsl.trim().is_empty());
-                if ui
-                    .add_enabled(ok, egui::Button::new(t("Continue…")))
-                    .clicked()
+                let pick = wpf::button(
+                    ui,
+                    at(o, [140.0, y, 75.0, 22.0]),
+                    t("Specify..."),
+                    on && !*http,
+                    false,
+                );
+                #[cfg(not(target_arch = "wasm32"))]
+                if pick.clicked()
+                    && let Some(p) = rfd::FileDialog::new().add_filter(ext, &[ext]).pick_file()
                 {
-                    done = Some(true);
+                    *value = p.display().to_string();
                 }
-            });
+                #[cfg(target_arch = "wasm32")]
+                let _ = (pick, ext);
+                if !*http && !value.is_empty() {
+                    let r = at(o, [222.0, y + 4.0, 226.0, 15.0]);
+                    wpf::text_in(ui, r, value, value, INK);
+                }
+                let hy = if y < 100.0 { 97.0 } else { 274.0 };
+                if wpf::radio(ui, o, 22.0, hy, t("HTTP request:"), *http, on) {
+                    *http = true;
+                }
+                let h = if y < 100.0 { 90.0 } else { 74.0 };
+                let mut url = if *http { value.clone() } else { String::new() };
+                if wpf::text_box(
+                    ui,
+                    at(o, [140.0, hy, 308.0, h]),
+                    &mut url,
+                    name,
+                    on && *http,
+                )
+                .changed()
+                {
+                    *value = url;
+                }
+            }
+            let r = at(o, [11.0, 216.0, 168.0, 15.0]);
+            wpf::check_in(ui, r, t("Use XSL style sheet"), true, &mut xd.use_xsl, true);
+            let ok = !xd.xml.trim().is_empty() && (!xd.use_xsl || !xd.xsl.trim().is_empty());
+            if wpf::button(
+                ui,
+                at(o, [293.0, 362.0, 75.0, 22.0]),
+                t("Continue..."),
+                ok,
+                true,
+            )
+            .clicked()
+            {
+                done = Some(true);
+            }
+            if wpf::button(
+                ui,
+                at(o, [373.0, 362.0, 75.0, 22.0]),
+                t("Cancel"),
+                true,
+                false,
+            )
+            .clicked()
+            {
+                done = Some(false);
+            }
         });
+        if shut {
+            done = Some(false);
+        }
         match done {
             None => self.m8.xml = Some(xd),
             Some(false) => {}
@@ -2979,23 +3066,6 @@ définitivement le contenu de la rubrique \"{name}\"?"
 }
 
 /// A file path or HTTP URL with a Specify… button that picks a file.
-fn source_field(ui: &mut egui::Ui, value: &mut String, id: &str) {
-    ui.horizontal(|ui| {
-        ui.label(t("File path or HTTP URL:"));
-        ui.add(
-            egui::TextEdit::singleline(value)
-                .id_salt(id)
-                .desired_width(320.0),
-        );
-        #[cfg(not(target_arch = "wasm32"))]
-        if ui.button(t("Specify…")).clicked()
-            && let Some(p) = rfd::FileDialog::new().add_filter(id, &[id]).pick_file()
-        {
-            *value = p.display().to_string();
-        }
-    });
-}
-
 /// The bytes of a file, or of an `http://` or `https://` URL (GET).
 #[cfg(not(target_arch = "wasm32"))]
 fn fetch(src: &str) -> Result<Vec<u8>, String> {
