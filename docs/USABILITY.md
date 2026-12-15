@@ -1,6 +1,6 @@
 # Usability: what a user can do today
 
-**Usable: 65 of 85 capabilities** (✅ only; 19 🟡 partial and 1 ❌ missing count as not usable) · recounted 2026-12-15 (ranked work list: [GAPS.md](GAPS.md))
+**Usable: 65 of 86 capabilities** (✅ only; 20 🟡 partial and 1 ❌ missing count as not usable) · recounted 2026-12-15, after QA round 2 (ranked work list: [GAPS.md](GAPS.md))
 
 Progress was tracked per specification, and no test walked a user's path: a user once
 could not create fields because the Manage Database dialog did not exist, and nothing
@@ -15,6 +15,10 @@ can do. It is checked two ways:
   kittest per feature added in December 2026, each from Launch Center › Create › Blank,
   through menus, dialogs, clicks and typing, then closed and reopened from Recent where
   the feature is stored (see « QA 2026-12-15 » below).
+* **The core journeys** (`crates/app/src/journey3_tests.rs`, same command): one kittest
+  per everyday task on the older features (schema, records, find, sort, views, import
+  and export, scripts, layouts and parts, Preview, accounts, copies and Recover), each
+  from Launch Center › Create › Blank (see « QA 2026-12-15, round 2 » below).
 * **The menus**: `crates/app/tests/app01/known.tsv` (every difference from FileMaker's
   menu bars, with its reason) and `crates/app/tests/app01/greyed_with_selection.tsv`
   (every item still greyed in Layout mode with a field, a portal or a button selected).
@@ -86,7 +90,7 @@ Bugs the journey found, fixed with it:
 |------------|:------:|-----------------|-----|
 | Layout mode, place fields | ✅ | View › Layout Mode; Field tool › Specify Field | |
 | Text, lines, rectangles, rounded rectangles, ovals | 🟡 | tool palette; Insert › Graphic Object; Inspector › Appearance › Corner radius | Insert › Graphic Object › Line / Rectangle / Rounded Rectangle / Oval make the object at once, Text arms the text tool with an insertion point (LAY-14 v1.1); the shape tool's menu offers Rectangle, Rounded Rectangle, Oval, the text tool's Text, Merge Field, Layout Calculation; corner radius per corner, drawn in every mode; Insert › Picture… takes PNG, JPEG and GIF, embedded only |
-| Portals | ✅ | Portal tool › Portal Setup; Format › Portal Setup… | |
+| Portals | ✅ | Portal tool › Portal Setup; Format › Portal Setup… | the Portal tool's setup asks only the table and rows; sort, filter and the other options through Format › Portal Setup… afterwards |
 | Tab controls | ✅ | Tab control tool › Tab Control Setup | |
 | Slide controls, popovers, button bars | ✅ | their tools and setup dialogs; Insert › Popover Button / Button Bar / Slide Control make the object at once with its floating setup panel, which Format › Popover Button Setup / Button Bar Setup / Slide Control Setup reopen | Show Popover stays greyed (its effect is 🔸); the popover's side and the bar's orientation are shown but not stored (no storage in the spec) |
 | Buttons that perform a script with a parameter | ✅ | Button tool › Button Setup › Perform Script › Specify Script | |
@@ -117,9 +121,9 @@ Bugs the journey found, fixed with it:
 | Type, commit, revert, undo | ✅ | fields; Records › Commit / Revert; Edit › Undo | |
 | Related records in a portal (creation row, delete a row) | ✅ | portal rows; Records › Delete (Ctrl+E) | |
 | Pick from a value list (pop-up, drop-down, checkboxes…) | ✅ | the field's control | |
-| Form, list and table views | ✅ | View › View as …; status toolbar | |
+| Form, list and table views | ✅ | View › View as …; status toolbar | Table view's column widths are kept for the session, not in the file |
 | Replace Field Contents, Find/Replace | ✅ | Records › Replace Field Contents…; Edit › Find/Replace (Browse, Find, Layout) | texts and options kept for the session; Layout mode finds text objects, replaces nothing, « Search across / within » greyed; in Find mode the dialog opens but searches nothing (not observed) |
-| Import records (file, folder, XML, ODBC) | ✅ | File › Import Records (Browse) | |
+| Import records (file, folder, XML, ODBC) | 🟡 | File › Import Records (Browse) | add, update matching (= arrows) and replace into the current table; the target menu offers only the current table (no « New Table… », no other table) |
 | Export records | ✅ | File › Export Records… (Browse) | |
 | Insert date, time, user name | 🟡 | Insert menu | Browse, Find and Layout mode (Layout: at the insertion point or in a new text object): all three |
 | Copy a whole record | ✅ | Edit › Copy with no field active; record context menu › Copy Record | the field objects' values, tab-separated, top to bottom (SCR-12 §2.8) |
@@ -167,7 +171,7 @@ Bugs the journey found, fixed with it:
 | Capability | Status | Where in the UI | Gap |
 |------------|:------:|-----------------|-----|
 | Several windows: new, hide, show, tile, cascade, pick | ✅ | Window menu | Bring All to Front does nothing (🔸 in APP-13) |
-| Preferences | ✅ | Edit › Preferences… | |
+| Preferences | ✅ | Edit › Preferences… | « Add newly defined fields to current layout » is stored only (APP-03 §5): new fields are placed with the Field tool |
 | French or English interface | ✅ | Edit › Preferences… › Language | |
 | Add-ons: install, create | ✅ | Tools › Add-ons…, Tools › Create Add-on… | |
 | Help pages, About box | 🟡 | Help menu, F1 | BaseCraft Help (F1), Product Documentation and Send Feedback open BaseCraft's repository pages; About BaseCraft shows the name, version, system and licence (closed with Escape or a click outside: it has no close button); Keyboard Shortcuts, Learning Resources and Check for Updates stay greyed (no page, no update check) |
@@ -208,6 +212,64 @@ Left (not bugs, or not fixed here):
 * The colour swatches of « Color » (Other Color…) have no accessible names.
 * In the real application, the buttons of dialogs in their own OS window were not
   found through UI Automation (their AccessKit tree); the main window's were.
+
+## QA 2026-12-15, round 2
+
+`journey3_tests.rs` walks the older core features as a user does (14 journeys), and
+the real application was driven once through UI Automation (Create › Blank, two tables
+and a relationship in Manage Database, fields dragged onto the layout, a portal, records
+and portal rows, a find, a sort, an export): no panic.
+
+Bugs found and fixed, each with its journey as regression test:
+
+* **A custom validation message could not be saved**: Field Options compiled the typed
+  message as a formula; OK failed with « La table indiquée est introuvable. » (French in
+  the English interface). The box holds text now (a message made by a calculation in
+  FileMaker is kept as its formula).
+* **Find criteria were read in US formats**: in a D/M/Y file (every Create › Blank file)
+  `15/1/1990` was refused and `1/2/2005` meant 2 January. Criteria and values are read
+  in the active locale (LOC-01 §2.4.1). The refusal's alert was fmfind's French text
+  with the field's id; it is in the interface's language, naming the field.
+* **Import Field Mapping**: a click on an arrow's caption (« Import », « = ») did not
+  cycle it, a click on the action's caption (« Add ») did not open its menu.
+* **Layout mode, Text tool**: a click made « Text » but typing did nothing (the editor
+  looked the new object up in the frame's old copy of the layout and stopped).
+* **Part Definition's check boxes did nothing** (page break before / after, restart page
+  numbers, break across pages): WPF check boxes never reported a change.
+* **Dragging inside a slide control** took its front panel out of the control (the
+  control was left with two panels, the third loose on the layout).
+* **New Record entered no field**: what a user typed after Ctrl+N went nowhere (found
+  in the real application).
+* **Manage Security in English**: the built-in sets of a file made by FileMaker French
+  showed « [Accès intégral] », « [Accès en lecture seule] »; the Records choices and the
+  no-password alert were French only. A click on « New » under the accounts did nothing
+  (its caption took it).
+* **Accessibility names**: the close box of in-page windows (browser build), Browse
+  mode's tabs and slide-control dots, and Preview's text (« Page {{1015}} » instead of
+  « Page 2 ») were unnamed or misnamed.
+
+Test seams added: Import, Export, Save as Excel / PDF, Save a Copy As and Recover take
+the tests' file instead of the OS dialog; Browse mode's layout origin for the tests.
+
+Left (not bugs, or not fixed here):
+
+* « Add newly defined fields to current layout » is stored only (APP-03 §5).
+* Import has no new or other target table.
+* The Portal tool's setup has no sort or filter (Format › Portal Setup… has them).
+* Manage Database's Options column shows no validation (only indexing, auto-enter).
+* Show All Records unsorts (FND-05 §2.4 says creation order); « sorting keeps after
+  Show All » is not FileMaker's behaviour there.
+* Under system formats an impossible date (`30/2/1992`) is kept as typed, no alert
+  (as observed, V64–V69).
+* A pattern criterion matches whole words (`*e` finds words ending in e, FND-02).
+* A drop-down list is a pick list without typing (FileMaker lets the user type).
+* Strict data type and « On commit » serials are inert in Field Options (not written).
+* Table view column widths are not kept in the file.
+* Sort / Export's source menu reads `Current Layout (“  Name ”)` with FileMaker
+  French's spaces in English too; Export's « Output file character set: » is cut.
+* An empty portal creation row has no visual cue in Browse mode.
+* In the real application the dialogs in their own OS window (Manage Database, Sort,
+  Export…) have no UI Automation tree; they were driven by position.
 
 ## Top gaps
 
