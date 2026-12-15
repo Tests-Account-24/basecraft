@@ -1200,6 +1200,9 @@ impl Designer {
         }
         self.place_inside(sc);
         self.sel = [sc].into();
+        // VIS-77: its setup panel opens at once.
+        self.open_panel(None, None);
+        self.controls.slide = Some((sc, 0));
     }
 
     /// Insert › Button Bar: three segments without actions (Button Setup
@@ -2320,6 +2323,16 @@ impl Designer {
         }
     }
 
+    /// The navigation dots' size of slide control `id`, in points: `.dot`
+    /// width and height, as the theme sets them.
+    pub(super) fn set_dot_size(&mut self, id: u64, size: f32) {
+        let v = super::pt(size.round() as f64);
+        self.set_styles(&[id], "dot_size", |s| {
+            let s = theme::with_local_prop(s, theme::DOT, NORMAL, theme::prop::WIDTH, Some(&v));
+            theme::with_local_prop(&s, theme::DOT, NORMAL, theme::prop::HEIGHT, Some(&v))
+        });
+    }
+
     /// Inspector › Position of a slide control (navigation dots, their
     /// size, swipe gestures, animations, panel names) or of a popover or
     /// its button (the popover's title bar and title calculation).
@@ -2368,24 +2381,7 @@ impl Designer {
                     });
                 });
                 if size != before {
-                    // `.dot` width and height, as the theme sets them.
-                    let v = super::pt(size.round() as f64);
-                    self.set_styles(&[id], "dot_size", |s| {
-                        let s = theme::with_local_prop(
-                            s,
-                            theme::DOT,
-                            NORMAL,
-                            theme::prop::WIDTH,
-                            Some(&v),
-                        );
-                        theme::with_local_prop(
-                            &s,
-                            theme::DOT,
-                            NORMAL,
-                            theme::prop::HEIGHT,
-                            Some(&v),
-                        )
-                    });
+                    self.set_dot_size(id, size);
                 }
                 ui.label(tr("Panel names"));
                 let panels: Vec<(u64, String)> = self
