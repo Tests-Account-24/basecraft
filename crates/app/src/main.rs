@@ -45,6 +45,8 @@ mod i18n;
 #[cfg(test)]
 mod journey2_tests;
 #[cfg(test)]
+mod journey3_tests;
+#[cfg(test)]
 mod journey_tests;
 mod launch;
 #[cfg(test)]
@@ -2357,6 +2359,10 @@ impl App {
             egui::Sense::hover(),
         );
         let origin = resp.rect.min + Vec2::new(margin, 0.0);
+        // The journeys find the fields' boxes from it.
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::NULL.with("bc_browse_origin"), origin));
         // APP-10: the empty area's menu (the objects are drawn over it).
         let area = ui.interact(
             resp.rect,

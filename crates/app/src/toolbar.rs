@@ -34,6 +34,18 @@ pub fn tx(key: &'static str) -> &'static str {
         "Insert:" => "Insérer :",
         "Operators" => "Opérateurs",
         "Quick Find" => "Recherche rapide",
+        "The provided find criteria are not valid. Enter a valid request before continuing." => {
+            "Les critères de recherche fournis ne sont pas valides. Entrer une demande valide avant de poursuivre."
+        }
+        "The value in this field must be a valid date between the years 1 and 4000." => {
+            "La valeur de cette rubrique doit être une date valable comprise entre l'an 1 et l'an 4000."
+        }
+        "The value in this field must be a valid time." => {
+            "La valeur de cette rubrique doit être une heure valable."
+        }
+        "This field contains a nonconforming find criterion." => {
+            "Cette rubrique contient un critère de recherche non conforme."
+        }
         "No records match this find criteria." => {
             "Aucun enregistrement ne correspond à ces critères de recherche."
         }
@@ -1740,7 +1752,8 @@ impl App {
                 return None;
             }
             Err(e) => {
-                self.messages.push((String::new(), e.to_string()));
+                let msg = find_alert(&d.db, t, &e);
+                self.messages.push((String::new(), msg));
                 return None;
             }
         };
@@ -1873,5 +1886,47 @@ impl App {
                 self.step_record(true);
             }
         }
+    }
+}
+
+/// A refused find's alert in the interface's language, the field named
+/// (fmfind's own text is French, with the field's id).
+fn find_alert(db: &engine::Database, table: u32, e: &engine::fmfind::FindError) -> String {
+    use engine::fmfind::FindError as E;
+    let name = |id: &str| {
+        let (t, f) = match id.split_once("::") {
+            Some((to, f)) => (to.parse().ok().and_then(|to| db.table_of(to)), f),
+            None => (db.table(table), id),
+        };
+        f.parse()
+            .ok()
+            .and_then(|f| t?.field(f))
+            .map_or_else(|| id.to_string(), |f| f.name.clone())
+    };
+    let (field, msg) = match e {
+        E::EmptyRequest => (
+            None,
+            tx(
+                "The provided find criteria are not valid. Enter a valid request before continuing.",
+            ),
+        ),
+        E::InvalidDate { field } => (
+            Some(field),
+            tx("The value in this field must be a valid date between the years 1 and 4000."),
+        ),
+        E::InvalidTime { field } => (
+            Some(field),
+            tx("The value in this field must be a valid time."),
+        ),
+        E::NonConforming { field } => (
+            Some(field),
+            tx("This field contains a nonconforming find criterion."),
+        ),
+        E::NoRecords => (None, tx("No records match this find criteria.")),
+        E::UnknownField(n) => return n.clone(),
+    };
+    match field {
+        Some(f) => format!("\u{201C}{}\u{201D}: {msg}", name(f)),
+        None => msg.to_string(),
     }
 }
