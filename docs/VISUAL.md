@@ -11,7 +11,8 @@ and `VIS-64` (Recover) are the system's dialogs, not drawn by BaseCraft;
 FileMaker's additions to the last two are in BaseCraft's own dialog before
 the system's (Save a Copy As: the copy's type, open the copy after saving,
 e-mail it greyed; Recover: Check Consistency). BaseCraft's other windows follow from
-`VIS-70`, listed with "no reference yet". Left out, as the user excluded
+`VIS-70`, listed with "no reference yet"; `VIS-84` to `VIS-104` (the
+dialogs asked of the analyst on 2026-12-15) already have a snapshot. Left out, as the user excluded
 them: the login and encryption password dialogs, Developer Utilities, ODBC
 and Open Remote.
 
@@ -34,6 +35,8 @@ beside one of this checkout's parent folders. `target/` is gitignored.
 # 1. BaseCraft's snapshots (needs a GPU adapter; ~10 s)
 cargo test -p basecraft --bin basecraft visual -- --ignored --test-threads=1
 #    one window only: BASECRAFT_VIS=VIS-03 cargo test …
+#    the self-check below (no reference needed; ~80 s)
+cargo test -p basecraft --bin basecraft visual_self_check -- --ignored --nocapture
 # 2. Scores, side-by-side images, the report below and the README line
 python -I tools/visual/compare.py
 #    the comparator's own self-test
@@ -170,12 +173,82 @@ follows the sheet's layout at 1000 × 600 px (FileMaker's was 3824 px wide):
 the right- and bottom-anchored controls stay off by the size difference;
 Claris's add-ons and Marketplace link are in `compare.py`'s `NOT_OURS`.
 
+## Self-check
+
+`visual_self_check` (`crates/app/src/visual_tests.rs`) opens every dialog
+of the snapshot list in French, then in English, at 1060 × 900 pt, and
+checks each by itself from egui's accessibility tree (widget rectangles)
+and the dialog layer's paint list (text galleys and their clip
+rectangles), with no FileMaker reference:
+
+- text clipped by its clip rectangle, past its window, or past the button,
+  check box, tab or pop-up it sits in;
+- widgets overlapping (one inside the other is fine; a selected tab over
+  its neighbours' edges is Windows'), texts overlapping;
+- a shown text holding a word of the other language (short word lists;
+  the fixture's names are data);
+- buttons of one row not on one top and height; OK after Cancel, or not
+  as wide;
+- a window larger than the screen.
+
+Widgets scrolled out of their list are left out. The offenders go to
+`target/visual/self-check.txt`. Those of a window verified against
+FileMaker are FileMaker's own layout, so reported only; the test fails on
+any other offender not listed in `SELF_CHECK_LEFT`.
+`BASECRAFT_SELF_DEBUG=1` prints each dialog's texts and widgets.
+
+### Self-check 2026-12-15
+
+Found and fixed (presentation only):
+
+- Drawn in the title bar: the dialogs placing their controls from
+  `wpf::origin` (capture coordinates, 31 px above the client area) with
+  client-area numbers. Manage Custom Menus and its sub-dialogs (VIS-85 to
+  VIS-90, Create, set editor, script step action), Print Setup (VIS-101)
+  and Print, External Data Sources and its ODBC panel (VIS-102), the DSN
+  chooser (VIS-103), Manage Containers and its base directory, the
+  report's Specify Field: now placed from the client area, as their sizes
+  meant (every control was 31 px too high, under the title).
+- VIS-86: the three-line French paragraph ran over « 1 élément(s) » and
+  « Afficher par »; the count, the list and its rows are 14 px lower.
+- VIS-93 Couleurs: a vertical separator took the screen's height, the
+  window grew to 900 pt and its OK and Annuler were cut off.
+- VIS-91, VIS-93, VIS-94, VIS-95, VIS-84 (egui dialogs): their closing
+  buttons were egui's, sized by their text, on the left; now
+  `wpf::ok_cancel_row`, the measured dialogs' 75 × 22 px push buttons on
+  the right, the default (blue border) first. VIS-91's « Incl. rubriques »
+  box was a few pixels wide: both file boxes fill their column. VIS-94's
+  address, subject and message boxes were ~40 px wide: 240 px.
+- English interface: VIS-66's status and counts were French
+  (« Mot douteux », « mot(s) vérifié(s) », « Douteux ») and « Status: »
+  ran into the status; VIS-87's default title read « <Aucun> ».
+
+Left (only a FileMaker reference or a decision can settle them):
+
+- VIS-89, VIS-90 in English: the standard menus' and commands' names are
+  FileMaker's French ones (`fmstore::menus`).
+- VIS-92: the MIT licence is English text in the French About box.
+- VIS-100: the New Inspector is 289 × 962 px (the Inspector's height), its
+  own OS window on the desktop; taller than the tests' 900 pt screen.
+- VIS-84, VIS-91 to VIS-95: laid out by egui (egui's title, spacing and
+  widgets), not at measured rectangles like the WPF dialogs; to redo from
+  their sheets.
+- Verified windows, English only: VIS-15's « Show related records from »
+  and VIS-20's « Output file character set: » run into the pop-up beside
+  them (the rectangles are the French sheet's); VIS-36's privilege sets
+  and VIS-60's expression are the fixture's French data.
+- Verified windows (FileMaker's own, within ±2 px): VIS-54's OK and
+  Annuler 2 px above its other buttons, VIS-45's middle device 1 px lower,
+  VIS-36's Annuler 80 px wide for OK's 75, VIS-62's « Help », VIS-48's
+  axis captions and buttons, VIS-07's step list, VIS-08's check box over
+  « Annuler tri », VIS-19's long check box text clipped at 406 px.
+
 ## Report
 
 Written by `tools/visual/compare.py`; numbers and text only.
 
 <!-- report:start -->
-Visually verified: 64 of 84 windows.
+Visually verified: 64 of 105 windows.
 
 ### VIS-01 — Main window, Browse mode (main.rs)
 

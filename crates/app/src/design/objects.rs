@@ -2563,14 +2563,10 @@ impl Designer {
                     }
                 }
             });
-            ui.horizontal(|ui| {
-                if ui.button("OK").clicked() {
-                    close = Some(true);
-                }
-                if ui.button(if fr { "Annuler" } else { "Cancel" }).clicked() {
-                    close = Some(false);
-                }
-            });
+            let cancel = if fr { "Annuler" } else { "Cancel" };
+            if let Some(ok) = crate::wpf::ok_cancel_row(ui, "OK", true, cancel) {
+                close = Some(ok);
+            }
         });
         self.extra.symbol = match close {
             None => Some(pick),

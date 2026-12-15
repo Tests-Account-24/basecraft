@@ -596,7 +596,8 @@ impl App {
                                 }
                             });
                     });
-                    ui.separator();
+                    // (A separator here would take the whole screen's height.)
+                    ui.add_space(12.0);
                     ui.vertical(|ui| {
                         let [r, g, b] = d.rgb;
                         let mut c = egui::Color32::from_rgb(r, g, b);
@@ -649,14 +650,10 @@ impl App {
                         }
                     });
                 });
-                ui.horizontal(|ui| {
-                    if ui.button("OK").clicked() {
-                        done = Some(true);
-                    }
-                    if ui.button(l("Annuler", "Cancel")).clicked() {
-                        done = Some(false);
-                    }
-                });
+                if let Some(ok) = crate::wpf::ok_cancel_row(ui, "OK", true, l("Annuler", "Cancel"))
+                {
+                    done = Some(ok);
+                }
             });
         self.app15.custom = custom;
         match done {
@@ -730,10 +727,12 @@ impl App {
                                 ui.label(format!("<{name}>"));
                             }
                             None if i == 4 => {
-                                ui.text_edit_multiline(&mut p.text);
+                                let e = egui::TextEdit::multiline(&mut p.text).min_size(egui::vec2(240.0, 0.0));
+                                ui.add(e);
                             }
                             None => {
-                                ui.text_edit_singleline(&mut p.text);
+                                let e = egui::TextEdit::singleline(&mut p.text).min_size(egui::vec2(240.0, 0.0));
+                                ui.add(e);
                             }
                         }
                         ui.menu_button("…", |ui| {
@@ -772,14 +771,10 @@ impl App {
                     ui.label(l("Joindre des fichiers", "Attach Files"));
                     ui.add_enabled(false, egui::Button::new(l("Spécifier…", "Specify…")));
                 });
-                ui.horizontal(|ui| {
-                    if ui.button(l("Envoyer", "Send")).clicked() {
-                        done = Some(true);
-                    }
-                    if ui.button(l("Annuler", "Cancel")).clicked() {
-                        done = Some(false);
-                    }
-                });
+                let (send, cancel) = (l("Envoyer", "Send"), l("Annuler", "Cancel"));
+                if let Some(ok) = crate::wpf::ok_cancel_row(ui, send, true, cancel) {
+                    done = Some(ok);
+                }
             });
         match done {
             Some(true) => {

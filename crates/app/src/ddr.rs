@@ -1889,6 +1889,7 @@ impl App {
                 c[0].label(l("Fichiers disponibles :", "Available Files:"));
                 egui::Frame::group(c[0].style()).show(&mut c[0], |ui| {
                     ui.set_min_height(80.0);
+                    ui.set_min_width(ui.available_width());
                     for (name, on) in &mut dlg.files {
                         ui.checkbox(on, name.as_str());
                     }
@@ -1900,6 +1901,7 @@ impl App {
                 // 🔸 whether it fills when a file line is selected.
                 egui::Frame::group(c[1].style()).show(&mut c[1], |ui| {
                     ui.set_min_height(80.0);
+                    ui.set_min_width(ui.available_width());
                 });
             });
             ui.label(l("Inclure au rapport :", "Include in Report:"));
@@ -1925,15 +1927,11 @@ impl App {
                     ),
                 );
             });
-            ui.horizontal(|ui| {
-                let any = dlg.files.iter().any(|f| f.1);
-                if ui.add_enabled(any, egui::Button::new(l("Créer", "Create"))).clicked() {
-                    done = Some(true);
-                }
-                if ui.button(l("Annuler", "Cancel")).clicked() {
-                    done = Some(false);
-                }
-            });
+            let any = dlg.files.iter().any(|f| f.1);
+            let (create, cancel) = (l("Créer", "Create"), l("Annuler", "Cancel"));
+            if let Some(ok) = crate::wpf::ok_cancel_row(ui, create, any, cancel) {
+                done = Some(ok);
+            }
         });
         match done {
             Some(true) => self.create_ddr(&dlg),

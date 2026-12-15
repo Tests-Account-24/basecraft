@@ -661,7 +661,8 @@ impl App {
         let mut close = None;
         let shut = crate::wpf::dialog(ctx, "print", l("Imprimer", "Print"), [430.0, 180.0], |ui| {
             use crate::wpf::{self, INK, at};
-            let o = wpf::origin(ui);
+            // Client coordinates (the title bar is above them).
+            let o = ui.max_rect().min;
             wpf::text(ui, o, 16.0, 20.0, l("Imprimer :", "Print:"), INK);
             let choices = [
                 (
@@ -761,7 +762,8 @@ impl App {
         let title = l("Configuration de l'impression", "Print Setup");
         let shut = crate::wpf::dialog(ctx, "page_setup", title, [360.0, 200.0], |ui| {
             use crate::wpf::{self, INK, at};
-            let o = wpf::origin(ui);
+            // Client coordinates (the title bar is above them).
+            let o = ui.max_rect().min;
             let fr = crate::i18n::french();
             let name = |i: usize| {
                 let p = print::PAPER_SIZES[i];

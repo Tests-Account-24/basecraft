@@ -184,14 +184,11 @@ impl App {
                         act = Some(Act::Default);
                     }
                 });
-                ui.horizontal(|ui| {
-                    if ui.button("OK").clicked() {
-                        act = Some(Act::Ok);
-                    }
-                    if ui.button(tr("Cancel")).clicked() {
-                        act = Some(Act::Cancel);
-                    }
-                });
+                match crate::wpf::ok_cancel_row(ui, "OK", true, tr("Cancel")) {
+                    Some(true) => act = Some(Act::Ok),
+                    Some(false) => act = Some(Act::Cancel),
+                    None => {}
+                }
             });
         let who = fmp12::save::AUTHOR;
         let sel_row = rows.iter().find(|r| Some(r.id) == dl.sel);
