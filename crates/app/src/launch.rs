@@ -301,17 +301,25 @@ pub fn template_file(k: usize) -> Result<(String, Vec<u8>), String> {
 /// [`SAVE_AS`] instead of the OS dialog.
 #[cfg(not(target_arch = "wasm32"))]
 fn save_as(name: &str) -> Option<std::path::PathBuf> {
+    save_file(
+        rfd::FileDialog::new()
+            .set_title(t("Save As"))
+            .add_filter("FileMaker", &["fmp12"])
+            .set_file_name(name),
+    )
+}
+
+/// The OS save dialog `d`; `None` on Cancel. The tests answer with
+/// [`SAVE_AS`] instead.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn save_file(d: rfd::FileDialog) -> Option<std::path::PathBuf> {
     #[cfg(test)]
     {
-        let _ = name;
+        let _ = d;
         SAVE_AS.with(|p| p.borrow_mut().take())
     }
     #[cfg(not(test))]
-    rfd::FileDialog::new()
-        .set_title(t("Save As"))
-        .add_filter("FileMaker", &["fmp12"])
-        .set_file_name(name)
-        .save_file()
+    d.save_file()
 }
 
 #[cfg(test)]

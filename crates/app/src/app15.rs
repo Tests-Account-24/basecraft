@@ -152,6 +152,9 @@ pub struct ColorDialog {
     pub field: Focus,
     pub rgb: [u8; 3],
     hls: [u16; 3],
+    /// The field's selection when the dialog opened (the field, no longer
+    /// focused, keeps only its insertion point).
+    sel: Option<egui::text::CCursorRange>,
 }
 
 impl ColorDialog {
@@ -160,6 +163,7 @@ impl ColorDialog {
             field,
             rgb,
             hls: rgb_to_hls(rgb),
+            sel: None,
         }
     }
 }
@@ -275,12 +279,12 @@ impl App {
         };
         let text = self.request.get(&f).cloned().unwrap_or_default();
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(p) = rfd::FileDialog::new()
-            .set_title(l("Exporter des rubriques", "Export Field Contents"))
-            .add_filter(l("Tout format", "All formats"), &["*"])
-            .set_file_name(l("Sans titre.txt", "Untitled.txt"))
-            .save_file()
-            && let Err(e) = std::fs::write(p, text)
+        if let Some(p) = crate::launch::save_file(
+            rfd::FileDialog::new()
+                .set_title(l("Exporter des rubriques", "Export Field Contents"))
+                .add_filter(l("Tout format", "All formats"), &["*"])
+                .set_file_name(l("Sans titre.txt", "Untitled.txt")),
+        ) && let Err(e) = std::fs::write(p, text)
         {
             self.error = Some(e.to_string());
         }
@@ -295,7 +299,9 @@ impl App {
             return;
         };
         let rgb = self.current_style(ctx, f).map_or([0; 3], |c| c.rgb);
-        self.app15.color = Some(ColorDialog::new(f, rgb));
+        let mut d = ColorDialog::new(f, rgb);
+        d.sel = self.menu_state.selection;
+        self.app15.color = Some(d);
     }
 
     /// The snapshot of the window (§2.3.2), `None` without a file.
@@ -374,15 +380,15 @@ impl App {
         };
         let name = self.doc.as_ref().map_or(String::new(), |d| d.name.clone());
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(p) = rfd::FileDialog::new()
-            .set_title(l("Enregistrer en lien snapshot", "Save as Snapshot Link"))
-            .add_filter(
-                l("Fichiers de lien snapshot", "Snapshot link files"),
-                &["fmpsl"],
-            )
-            .set_file_name(format!("{name}.fmpsl"))
-            .save_file()
-            && let Err(e) = std::fs::write(p, s.write())
+        if let Some(p) = crate::launch::save_file(
+            rfd::FileDialog::new()
+                .set_title(l("Enregistrer en lien snapshot", "Save as Snapshot Link"))
+                .add_filter(
+                    l("Fichiers de lien snapshot", "Snapshot link files"),
+                    &["fmpsl"],
+                )
+                .set_file_name(format!("{name}.fmpsl")),
+        ) && let Err(e) = std::fs::write(p, s.write())
         {
             self.error = Some(e.to_string());
         }
@@ -658,7 +664,11 @@ impl App {
         self.app15.custom = custom;
         match done {
             // 🔸 how FileMaker stores the colour: as the swatches' colours.
-            Some(true) => self.format_text(ctx, d.field, &Fmt::Color(d.rgb)),
+            Some(true) => {
+                self.menu_state.field = Some(d.field);
+                self.menu_state.selection = d.sel;
+                self.format_text(ctx, d.field, &Fmt::Color(d.rgb));
+            }
             Some(false) => {}
             None => self.app15.color = Some(d),
         }

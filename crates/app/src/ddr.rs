@@ -1949,12 +1949,12 @@ impl App {
         } else {
             ("html", "HTML (*.html)")
         };
-        let Some(p) = rfd::FileDialog::new()
-            .set_title(l("Enregistrer le rapport", "Save Report"))
-            .add_filter(ty, &[ext])
-            .set_file_name(format!("{}.{ext}", l("Sommaire", "Summary")))
-            .save_file()
-        else {
+        let Some(p) = crate::launch::save_file(
+            rfd::FileDialog::new()
+                .set_title(l("Enregistrer le rapport", "Save Report"))
+                .add_filter(ty, &[ext])
+                .set_file_name(format!("{}.{ext}", l("Sommaire", "Summary"))),
+        ) else {
             return;
         };
         let stem = p

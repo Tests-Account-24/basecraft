@@ -43,6 +43,8 @@ mod fonts;
 mod fr_names;
 mod i18n;
 #[cfg(test)]
+mod journey2_tests;
+#[cfg(test)]
 mod journey_tests;
 mod launch;
 #[cfg(test)]
@@ -581,10 +583,14 @@ impl App {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn open_dialog(&mut self, _ctx: &egui::Context) {
-        if let Some(p) = rfd::FileDialog::new()
+        // The tests answer with `value_lists_ui::OPEN_FILE`.
+        #[cfg(test)]
+        let picked = value_lists_ui::OPEN_FILE.with(|p| p.borrow_mut().take());
+        #[cfg(not(test))]
+        let picked = rfd::FileDialog::new()
             .add_filter("FileMaker", &["fmp12", "fmpsl"])
-            .pick_file()
-        {
+            .pick_file();
+        if let Some(p) = picked {
             self.open_path(&p);
         }
     }
@@ -2358,6 +2364,9 @@ impl App {
             Mode::Find => Some(menus::context::Target::Request),
             _ => None,
         });
+        // A click on the layout outside every object (drawn over it)
+        // leaves the field and commits the record, as in FileMaker.
+        let background_click = area.clicked() && mode == Mode::Browse;
         // Find mode keeps the layout's colours (VIS-09).
         let bg = layout_look.background.unwrap_or(Color32::WHITE);
         painter.rect_filled(resp.rect, 0.0, bg);
@@ -3006,6 +3015,12 @@ impl App {
             self.m8.portal_row = None;
         }
         self.panel_switches(&tabs_before);
+        if background_click && self.editing.is_some() {
+            if let Some(id) = ui.memory(|m| m.focused()) {
+                ui.memory_mut(|m| m.surrender_focus(id));
+            }
+            self.commit();
+        }
         if browse {
             objects::close_popover_on_click(ui, &mut self.objs);
             for (id, ev) in &self.obj_events {

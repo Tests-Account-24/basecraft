@@ -234,6 +234,8 @@ pub fn popover_button(
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    // Screen readers (and UI tests) see it by its label, as buttons.
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
     if resp.clicked() {
         st.popover = if st.popover == o.popover {
             None
