@@ -27,6 +27,8 @@ pub fn t(key: &'static str) -> &'static str {
         }
         "item(s)" => "élément(s)",
         "View by:" => "Afficher par :",
+        "Reorder" => "Réorganiser",
+        "Value Lists" => "Listes de valeurs",
         "creation order" => "ordre de création",
         "value list name" => "nom de la liste",
         "source" => "provenance",
@@ -468,15 +470,14 @@ impl App {
             );
             let r = at(o, [11.0, 41.0, 598.0, 30.0]);
             wpf::para(ui, r, intro);
-            wpf::text(
-                ui,
-                o,
-                11.0,
-                84.0,
-                &format!("{} {}", dlg.rows.len(), t("item(s)")),
-                INK,
-            );
+            // v2 sheets (VIS-104m) measure the count's and the list's own
+            // boxes, and name the drop-down after its caption.
+            let count = format!("{} {}", dlg.rows.len(), t("item(s)"));
+            chrome::region(ui, at(o, [11.0, 81.0, 150.0, 21.0]), &count);
+            wpf::text(ui, o, 11.0, 84.0, &count, INK);
             wpf::text_right(ui, o, 509.0, 84.0, t("View by:"));
+            chrome::region(ui, at(o, [514.0, 81.0, 127.0, 21.0]), t("View by:"));
+            chrome::region(ui, at(o, [11.0, 107.0, 630.0, 180.0]), t("Value Lists"));
             let views = [
                 (View::Creation, t("creation order")),
                 (View::Name, t("value list name")),
@@ -543,6 +544,15 @@ impl App {
                             _ => values_text(db, &row.source),
                         };
                         let mut hits = vec![wpf::row(ui, r, i)];
+                        // Named as WPF names it: the handle, then the cells.
+                        let all = format!("{} {} {source} {values}", t("Reorder"), row.name);
+                        hits[0].widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::accesskit::Role::ListItem,
+                                true,
+                                all.trim_end(),
+                            )
+                        });
                         wpf::handle(ui, at(o, [17.0, 131.0, 16.0, 16.0]), INK);
                         hits.push(wpf::text(ui, o, 35.0, 131.0, &row.name, ROW_INK));
                         let w = wpf::width(ui, source).min(104.0);
@@ -776,6 +786,8 @@ fn editor(ctx: &egui::Context, db: &engine::Database, dlg: &mut Dialog) {
             st.cursor.set_char_range(Some(all));
             st.store(ui.ctx(), name.id);
         }
+        // The group box itself, as v2 sheets measure it (VIS-104).
+        chrome::region(ui, at(o, [11.0, 74.0, 442.0, 266.0]), t("Values"));
         wpf::group(ui, o, [11.0, 74.0, 442.0, 266.0], t("Values"), wpf::BG);
         let by_field = !e.custom && e.other.is_none();
         let r = at(o, [20.0, 94.0, 140.0, 16.0]);
@@ -819,6 +831,10 @@ fn editor(ctx: &egui::Context, db: &engine::Database, dlg: &mut Dialog) {
         items.push((ADD_FILEMAKER, t("Add FileMaker Data Source…"), false));
         let r = at(o, [218.0, 135.0, 224.0, 21.0]);
         let shown = named(&sources, src);
+        // The drop-downs' text parts (VIS-104), each under its list.
+        let _ = ui.push_id("vl_file_text", |ui| {
+            chrome::region(ui, at(o, [221.0, 138.0, 201.0, 15.0]), &shown);
+        });
         match wpf::combo_look(ui, r, "vl_file", &shown, on, &items, true) {
             Some(ADD_FILEMAKER) => add = true,
             Some(p) if p != src => e.other = Some((p, 0)),
@@ -835,6 +851,10 @@ fn editor(ctx: &egui::Context, db: &engine::Database, dlg: &mut Dialog) {
             .collect();
         let r = at(o, [218.0, 161.0, 224.0, 21.0]);
         let shown = named(lists, list);
+        chrome::region(ui, r, t("Value List:"));
+        let _ = ui.push_id("vl_other_text", |ui| {
+            chrome::region(ui, at(o, [221.0, 164.0, 201.0, 15.0]), &shown);
+        });
         let pick = wpf::combo_look(ui, r, "vl_other", &shown, on && src != 0, &items, true);
         if let Some(p) = pick {
             e.other = Some((src, p));

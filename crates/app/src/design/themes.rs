@@ -238,37 +238,117 @@ impl Designer {
         let cat = th::read_theme_catalogue(&dlg.work).unwrap_or_default();
         let mut done = None;
         let mut import = false;
-        egui::Window::new(tr("Change Theme"))
-            .collapsible(false)
-            .show(ctx, |ui| {
-                ui.set_min_width(320.0);
+        // VIS-80: a 588 × 407 px WPF dialog. BaseCraft draws no theme
+        // preview: its box says so, as FileMaker's does without one.
+        let shut = crate::wpf::dialog(
+            ctx,
+            "change_theme",
+            tr("Change Theme"),
+            [588.0, 407.0],
+            |ui| {
+                use crate::wpf::{self, INK, ROW_INK, at};
+                let o = wpf::origin(ui);
+                wpf::text(ui, o, 215.0, 53.0, tr("Preview"), INK);
+                let list = at(o, [11.0, 71.0, 195.0, 320.0]);
+                crate::chrome::region(ui, list, tr("Themes"));
+                wpf::list_box(ui, list, crate::chrome::rgb(0x828790));
+                let mut rows: Vec<(Option<u32>, String)> = Vec::new();
                 for personal in [false, true] {
                     if personal && cat.values().any(th::Theme::personal) {
-                        ui.separator();
-                        ui.label(tr("Custom themes"));
+                        rows.push((None, tr("Custom themes").to_string()));
                     }
                     for (id, t) in cat.iter().filter(|t| t.1.personal() == personal) {
-                        let on = dlg.selected == Some(*id);
-                        if ui.selectable_label(on, &t.name).clicked() {
-                            dlg.selected = Some(*id);
+                        rows.push((Some(*id), t.name.clone()));
+                    }
+                }
+                let inner = list.shrink(1.0);
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+                egui::ScrollArea::vertical()
+                    .id_salt("theme_rows")
+                    .auto_shrink(false)
+                    .show(&mut child, |ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        ui.add_space(1.0);
+                        for (i, (id, name)) in rows.iter().enumerate() {
+                            let (rr, _) = ui.allocate_exact_size(
+                                egui::vec2(inner.width(), 20.0),
+                                egui::Sense::hover(),
+                            );
+                            let r = egui::Rect::from_min_size(
+                                rr.min + egui::vec2(1.0, 0.0),
+                                egui::vec2(174.0, 19.0),
+                            );
+                            let on = id.is_some() && dlg.selected == *id;
+                            if on {
+                                ui.painter()
+                                    .rect_filled(r, 0.0, crate::chrome::rgb(0xCCE8FF));
+                            }
+                            let resp = wpf::row(ui, r, ("theme", i));
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::accesskit::Role::ListItem,
+                                    true,
+                                    on,
+                                    name,
+                                )
+                            });
+                            let ink = if id.is_some() { ROW_INK } else { wpf::INK_OFF };
+                            let g = ui.painter().layout_no_wrap(
+                                name.clone(),
+                                crate::chrome::font(wpf::PX),
+                                ink,
+                            );
+                            ui.painter().galley(r.min + egui::vec2(8.0, 1.0), g, ink);
+                            if resp.clicked() && id.is_some() {
+                                dlg.selected = *id;
+                            }
                         }
-                    }
-                }
+                    });
+                let preview = at(o, [215.0, 71.0, 363.0, 302.0]);
+                ui.painter().rect_filled(preview, 0.0, Color32::WHITE);
+                ui.painter().rect_stroke(
+                    preview,
+                    0.0,
+                    egui::Stroke::new(1.0, crate::chrome::rgb(0xABADB3)),
+                    egui::StrokeKind::Inside,
+                );
+                let none = tr("Theme preview not found");
+                wpf::text(ui, o, 335.0, 225.0, none, INK);
                 if let Some(e) = &error {
-                    ui.colored_label(Color32::from_rgb(190, 40, 40), e);
+                    wpf::text(ui, o, 215.0, 380.0, e, crate::chrome::rgb(0xBE2828));
                 }
-                ui.horizontal(|ui| {
-                    if ui.button(tr("Import Themes…")).clicked() {
-                        import = true;
-                    }
-                    if ui.button(tr("OK")).clicked() {
-                        done = Some(true);
-                    }
-                    if ui.button(tr("Cancel")).clicked() {
-                        done = Some(false);
-                    }
-                });
-            });
+                if wpf::button(
+                    ui,
+                    at(o, [11.0, 404.0, 127.0, 22.0]),
+                    tr("Import Themes..."),
+                    true,
+                    false,
+                )
+                .clicked()
+                {
+                    import = true;
+                }
+                if wpf::button(ui, at(o, [419.0, 404.0, 75.0, 22.0]), tr("OK"), true, true)
+                    .clicked()
+                {
+                    done = Some(true);
+                }
+                if wpf::button(
+                    ui,
+                    at(o, [503.0, 404.0, 75.0, 22.0]),
+                    tr("Cancel"),
+                    true,
+                    false,
+                )
+                .clicked()
+                {
+                    done = Some(false);
+                }
+            },
+        );
+        if shut {
+            done = Some(false);
+        }
         match done {
             Some(true) => {
                 self.themes.import = None;

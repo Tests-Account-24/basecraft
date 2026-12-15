@@ -76,6 +76,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Search" => "Recherche",
         "Edit Folder" => "Modifier le dossier",
         "Folder Name:" => "Nom du dossier :",
+        "Layout list" => "Liste des modèles",
         "New Folder" => "Nouveau dossier",
         "You must specify a name of no more than 100 characters for this item." => {
             "Vous devez indiquer un nom ne comportant pas plus de 100 caractères pour cet élément."
@@ -496,6 +497,7 @@ impl App {
             let list_bottom = bottom - 64.0;
             let r = at(o, [11.0, 71.0, right - 21.0, list_bottom - 71.0]);
             wpf::list_box(ui, r, rgb(0xB7D9ED));
+            chrome::region(ui, r, t("Layout list"));
             let head = right - 29.0;
             chrome::region(ui, at(o, [15.0, 73.0, head, 20.0]), "en-tête de colonnes");
             let name_w = head - 201.0;
@@ -741,22 +743,31 @@ impl App {
             }
             if let Some((rename, name, bad)) = st.folder_dialog.as_mut() {
                 let mut close = None;
-                egui::Modal::new(state_id().with("folder")).show(&ctx, |ui| {
-                    ui.set_min_width(320.0);
-                    ui.heading(t("Edit Folder"));
-                    ui.horizontal(|ui| {
-                        let l = ui.label(t("Folder Name:"));
-                        ui.text_edit_singleline(name).labelled_by(l.id);
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.button("OK").clicked() {
-                            close = Some(true);
-                        }
-                        if ui.button(t("Cancel")).clicked() {
-                            close = Some(false);
-                        }
-                    });
+                // VIS-83: a 346 × 70 px WPF dialog.
+                let shut = wpf::dialog(&ctx, "ml_folder", t("Edit Folder"), [346.0, 70.0], |ui| {
+                    let o = wpf::origin(ui);
+                    let label = t("Folder Name:");
+                    wpf::text_right(ui, o, 103.0, 45.0, label);
+                    wpf::text_box(
+                        ui,
+                        wpf::at(o, [109.0, 41.0, 228.0, 22.0]),
+                        name,
+                        label,
+                        true,
+                    );
+                    if wpf::button(ui, wpf::at(o, [211.0, 69.0, 60.0, 22.0]), "OK", true, true)
+                        .clicked()
+                    {
+                        close = Some(true);
+                    }
+                    let r = wpf::at(o, [277.0, 69.0, 60.0, 22.0]);
+                    if wpf::button(ui, r, t("Cancel"), true, false).clicked() {
+                        close = Some(false);
+                    }
                 });
+                if shut {
+                    close = Some(false);
+                }
                 if *bad {
                     egui::Modal::new(state_id().with("folder_name")).show(&ctx, |ui| {
                         ui.set_max_width(420.0);

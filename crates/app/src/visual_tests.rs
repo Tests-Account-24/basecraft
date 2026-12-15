@@ -30,6 +30,12 @@ use super::*;
 /// at the sheet's coordinates, script « S » (3 steps), clients Dupont and
 /// Martin and invoices 120 and 80 of client 1.
 pub(crate) fn vis_file() -> Vec<u8> {
+    vis_file_with(("Liste", "Un\rDeux\rTrois"))
+}
+
+/// [`vis_file`] with value list `list` (name, custom values) in place of
+/// « Liste » (VIS-104m: the analyst's « vl », b, c, a).
+fn vis_file_with(list: (&str, &str)) -> Vec<u8> {
     use fmp12::layouts::{Bounds, kind, part};
     let mut file =
         fmp12::File::from_bytes(fmp12::schema_edit::new_file("Clients").unwrap()).unwrap();
@@ -59,8 +65,8 @@ pub(crate) fn vis_file() -> Vec<u8> {
             Ok((c, f))
         })
         .unwrap();
-    let liste = fmp12::valuelists::Source::Custom("Un\rDeux\rTrois".into());
-    db.add_value_list(&mut file, "Liste", &liste).unwrap();
+    let liste = fmp12::valuelists::Source::Custom(list.1.into());
+    db.add_value_list(&mut file, list.0, &liste).unwrap();
     for (i, n) in ["Dupont", "Martin"].into_iter().enumerate() {
         let r = db.new_record(clients).unwrap();
         db.set_values(clients, r, &[(nom, n.into()), (cid, (i + 1).to_string())]);
@@ -1013,8 +1019,16 @@ const WINDOWS: &[Vis] = &[
     Vis {
         id: "VIS-96",
         crop: Crop::Area(|| modal("go_to_record")),
-        // Layouts › Go to Layout › Go to… in Layout mode.
+        // Layouts › Go to Layout › Go to… in Layout mode; the analyst's
+        // file has 3 layouts: Clients duplicated first.
         open: |h| {
+            let ctx = h.ctx.clone();
+            h.state_mut().open_manage_layouts(&ctx);
+            h.run_steps(3);
+            h.get_all_by_label("Clients").next().unwrap().click();
+            h.run_steps(2);
+            h.get_by_label(manage_layouts::t("Duplicate")).click();
+            h.run_steps(2);
             h.state_mut().enter_layout();
             h.run_steps(2);
             h.state_mut().ask_go(browse::GoTo::Layout);
@@ -1060,7 +1074,7 @@ const WINDOWS: &[Vis] = &[
     },
     Vis {
         id: "VIS-102",
-        crop: Crop::Area(|| modal("data_sources")),
+        crop: Crop::Area(|| modal("data_source_edit")),
         // SCH-05 §2.6: a new source, Type ODBC.
         open: |h| {
             let ctx = h.ctx.clone();
@@ -1095,6 +1109,119 @@ const WINDOWS: &[Vis] = &[
             h.run_steps(3);
             h.get_by_label(value_lists_ui::t("Use value list from another file:"))
                 .click();
+        },
+    },
+    Vis {
+        id: "VIS-104m",
+        crop: Crop::Area(value_lists_ui::dialog_id),
+        open: |h| {
+            let ctx = h.ctx.clone();
+            h.state_mut().open_value_lists(&ctx);
+        },
+    },
+    Vis {
+        id: "VIS-102m",
+        crop: Crop::Area(|| modal("data_sources")),
+        open: |h| {
+            let ctx = h.ctx.clone();
+            h.state_mut().open_data_sources(&ctx);
+        },
+    },
+    Vis {
+        id: "VIS-71",
+        crop: Crop::Area(|| modal("m8_xml")),
+        open: |h| h.state_mut().open_xml_import(None),
+    },
+    Vis {
+        id: "VIS-74",
+        crop: Crop::Area(|| modal("open_url")),
+        // A button's Open URL step (111) [« https://example.com/ »].
+        open: |h| {
+            let mut st = Step::new(111);
+            let url =
+                fmp12::scripts::Calc(fmp12::save::text_literal_tokens("https://example.com/"));
+            st.raw_params.set_calc(0, Some(&url));
+            h.state_mut().run_button(st, 0.0);
+        },
+    },
+    Vis {
+        id: "VIS-75",
+        crop: Crop::Area(|| modal("script_dialog")),
+        // Show Custom Dialog [« Titre »; « Message »; « OK », « Annuler »].
+        open: |h| {
+            let lit = |s: &str| Some(fmp12::scripts::Calc(fmp12::save::text_literal_tokens(s)));
+            let mut st = Step::new(id::SHOW_CUSTOM_DIALOG);
+            st.params = fmp12::scripts::StepParams::ShowCustomDialog {
+                title: lit("Titre"),
+                message: lit("Message"),
+                buttons: ["OK", "Annuler"]
+                    .map(|b| fmp12::scripts::DialogButton {
+                        label: lit(b),
+                        commit: true,
+                    })
+                    .into(),
+                inputs: Default::default(),
+            };
+            h.state_mut().run_button(st, 0.0);
+        },
+    },
+    Vis {
+        id: "VIS-78",
+        crop: Crop::Area(|| modal("tab_order")),
+        open: |h| {
+            h.state_mut().enter_layout();
+            h.run_steps(2);
+            h.state_mut().designer.as_mut().unwrap().open_tab_order();
+        },
+    },
+    Vis {
+        id: "VIS-79",
+        crop: Crop::Area(|| modal("web_setup")),
+        // Insert › Web Viewer… then a click on the layout.
+        open: |h| {
+            h.state_mut().enter_layout();
+            h.run_steps(2);
+            let rect = fmp12::layouts::Bounds {
+                top: 20.0,
+                left: 20.0,
+                bottom: 170.0,
+                right: 320.0,
+            };
+            h.state_mut().designer.as_mut().unwrap().new_web_setup(rect);
+        },
+    },
+    Vis {
+        id: "VIS-80",
+        crop: Crop::Area(|| modal("change_theme")),
+        open: |h| {
+            h.state_mut().enter_layout();
+            h.run_steps(2);
+            let app = h.state_mut();
+            let d = app.doc.as_ref().unwrap();
+            app.designer.as_mut().unwrap().open_change_theme(d);
+        },
+    },
+    Vis {
+        id: "VIS-83",
+        crop: Crop::Area(|| modal("ml_folder")),
+        // Manage Layouts › the arrow of New › Folder.
+        open: |h| {
+            let ctx = h.ctx.clone();
+            h.state_mut().open_manage_layouts(&ctx);
+            h.run_steps(3);
+            h.get_by_label(manage_layouts::t("New")).click();
+            h.run_steps(3);
+            h.get_by_label(manage_layouts::t("Folder…")).click();
+        },
+    },
+    Vis {
+        id: "VIS-83s",
+        crop: Crop::Area(manage_layouts::state_id),
+        open: |h| {
+            h.state_mut().enter_layout();
+            h.run_steps(2);
+            let ctx = h.ctx.clone();
+            h.state_mut().open_manage_layouts(&ctx);
         },
     },
 ];
@@ -1427,7 +1554,10 @@ fn visual_snapshots() {
             (Crop::Frame, Some([w, h])) => Some([w / ppp, h / ppp]),
             _ => None,
         };
-        let (mut h, menu) = opened(vis, &bytes, client, ppp);
+        // The New Inspector (VIS-100) is taller than the default screen.
+        let client = client.or((vis.id == "VIS-100").then_some([1060.0, 1000.0]));
+        let own = (vis.id == "VIS-104m").then(|| vis_file_with(("vl", "b\rc\ra")));
+        let (mut h, menu) = opened(vis, own.as_deref().unwrap_or(&bytes), client, ppp);
         let img = h.render().expect("render");
         let (iw, ih) = img.dimensions();
         let scope = match vis.crop {

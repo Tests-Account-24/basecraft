@@ -1105,6 +1105,8 @@ impl App {
             } else {
                 format!("of {count}.")
             };
+            // The label box (61 px) the text sits in, as WPF exposes it.
+            crate::chrome::region(ui, at(o, [196.0, 47.0, 61.0, 15.0]), &of);
             wpf::text(ui, o, 196.0, 47.0, &of, INK);
             if wpf::button(ui, at(o, [128.0, 91.0, 60.0, 22.0]), t("OK"), true, true).clicked() {
                 done = Some(true);

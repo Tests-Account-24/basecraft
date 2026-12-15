@@ -69,20 +69,21 @@ VIS-66	Check Spelling (spelling_ui.rs)	Edit › Spelling › Check Record…	a m
 VIS-67	Select Dictionaries (spelling_ui.rs)	Edit › Spelling › Select Dictionaries…	French	verified (the main dictionary is a word list named « Français »; the user dictionary path neutral, masked in the reference; Select... and Create... greyed: the user dictionary has a fixed place)
 VIS-68	Edit User Dictionary (spelling_ui.rs)	Edit › Spelling › Edit User Dictionary…	empty	verified
 VIS-69	Add-ons (addons_ui.rs)	Layout mode › Objects pane › Add-ons › +	none installed	snapshot, fails: 0 of 5 (FileMaker opened it 3824 px wide; at BaseCraft's 1000 × 600 px the search box, Choisir and Annuler are as far from the right and bottom edges as FileMaker's; the title « Extensions » is drawn in bold Segoe UI 14 px, wider than FileMaker's 66 px box; the add-ons and the Marketplace link are Claris content, excluded)
-VIS-70	Save record? (browse.rs)	Edit a field, then leave the record with auto-save off	message	no reference yet
-VIS-71	XML Data Source (records.rs)	File › Import Records › XML Data Source…	empty	no reference yet
-VIS-72	Hosted script run (remote_ui.rs)	Hosted file › Scripts › a script	running	no reference yet
-VIS-73	Uninstall add-on (addons_ui.rs)	Add-ons › Uninstall	message	no reference yet
-VIS-74	Open URL (objects.rs, script_ui.rs)	A web link or Open URL step	the URL	no reference yet
-VIS-75	Custom Dialog (main.rs)	A Show Custom Dialog step	two buttons	no reference yet
-VIS-76	Confirm file write (script_ui.rs)	A data file step that writes	message	no reference yet
-VIS-77	Slide Control Setup (design/controls_ui.rs)	Format › Slide Control Setup…	defaults	no reference yet
-VIS-78	Set Tab Order (design/objects.rs)	Layouts › Set Tab Order…	Clients	no reference yet
-VIS-79	Web Viewer Setup (design/objects.rs)	Layout mode › web viewer tool › draw	empty	no reference yet
-VIS-80	Change Theme (design/themes.rs)	Layouts › Change Theme…	current theme	no reference yet
-VIS-81	Import Themes (design/themes.rs)	Change Theme › Import Themes…	no file	no reference yet
-VIS-82	Save as New Style (design/themes.rs)	Inspector › Styles › Save as New Style	field Nom	no reference yet
-VIS-83	Manage Layouts folder (manage_layouts.rs)	Manage Layouts › New › Folder	folder name	no reference yet
+VIS-70	Save record? (browse.rs)	Edit a field, then leave the record with auto-save off	message	no reference yet (not delivered: the analyst's capture was interrupted, another application in front)
+VIS-71	XML Data Source (records.rs)	File › Import Records › XML Data Source…	empty	verified
+VIS-72	Hosted script run (remote_ui.rs)	Hosted file › Scripts › a script	running	no reference yet (not applicable for the analyst: needs a hosted file)
+VIS-73	Uninstall add-on (addons_ui.rs)	Add-ons › Uninstall	message	no reference yet (not delivered: no add-on installed in the analyst's test file)
+VIS-74	Open URL (objects.rs, script_ui.rs)	A web link or Open URL step	the URL	verified (FileMaker's « Options « Ouvrir URL » »; the URL shown read-only)
+VIS-75	Custom Dialog (main.rs)	A Show Custom Dialog step	two buttons	verified (Annuler left of OK, as FileMaker draws button 2; the labels are the step's)
+VIS-76	Confirm file write (script_ui.rs)	A data file step that writes	message	no FileMaker window: FileMaker writes data files without asking (analyst, VIS-76); BaseCraft's confirmation outside the file's folder is its own
+VIS-77	Slide Control Setup (design/controls_ui.rs)	Format › Slide Control Setup…	defaults	no reference yet (not delivered: the panel is not reached from a menu command)
+VIS-78	Set Tab Order (design/objects.rs)	Layouts › Set Tab Order…	Clients	snapshot, fails: 0 of 8 (FileMaker sets the order on the layout, its dialog only adds, removes or clears; BaseCraft orders the objects in a list in the dialog, kept: no layout tab-order editing yet)
+VIS-79	Web Viewer Setup (design/objects.rs)	Layout mode › web viewer tool › draw	empty	verified (no site templates: the list holds the custom address; the MapQuest template's fields are Claris's, left to the pixel score; the options greyed, set in Inspector › Data)
+VIS-80	Change Theme (design/themes.rs)	Layouts › Change Theme…	current theme	verified (no theme preview: « Aperçu de thème introuvable »; theme names masked in the capture)
+VIS-81	Import Themes (design/themes.rs)	Change Theme › Import Themes…	no file	system dialog (Windows' « Ouvrir fichier »), not drawn by BaseCraft
+VIS-82	Save as New Style (design/themes.rs)	Inspector › Styles › Save as New Style	field Nom	no reference yet (not delivered: not measured by the analyst yet)
+VIS-83	Manage Layouts folder (manage_layouts.rs)	Manage Layouts › New › Folder	folder name	verified
+VIS-83s	Manage Layouts as it opens (manage_layouts.rs)	Layout mode › File › Manage › Layouts…	the analyst's three layouts fnd, PP, CP	snapshot, fails: 15 of 29 (the analyst's layouts fnd, PP, CP are data: the fixture's Clients and Factures are VIS-06's state; FileMaker's hidden « Afficher les modèles par nom de dossier » and « Recherche » texts)
 VIS-84	Manage Themes (manage_themes.rs)	File › Manage › Themes…	the fixture's themes	no reference yet
 VIS-85	Manage Custom Menus, Custom Menus tab (custom_menus_ui.rs)	File › Manage › Custom Menus…	Custom Menus tab, no custom menu	no reference yet
 VIS-86	Manage Custom Menus, Custom Menu Sets tab (custom_menus_ui.rs)	File › Manage › Custom Menus… › Custom Menu Sets	[Standard FileMaker Menus]	no reference yet
@@ -93,14 +94,16 @@ VIS-90	Select a Menu (custom_menus_ui.rs)	Edit Custom Menu › Create › Submen
 VIS-91	Database Design Report (ddr.rs)	Tools › Database Design Report…	vis.fmp12, all items	no reference yet
 VIS-92	About box (app15.rs)	Help › About BaseCraft…	BaseCraft's version	no reference yet
 VIS-93	Couleurs (app15.rs)	Browse mode, cursor in Nom › Format › Text Color › Other Color…	the text's colour	no reference yet
-VIS-94	Send Mail (app15.rs)	File › Send › Mail…	defaults	no reference yet
-VIS-95	Other Symbol (design/objects.rs)	Layout mode › Insert › Other Symbol…	first row selected	no reference yet
-VIS-96	« Numéro », Go to Layout / Request (browse.rs)	Layout mode › Layouts › Go to Layout › Go to…	layout 1 of 1	no reference yet
-VIS-97	Popover Button Setup panel (design/controls_ui.rs)	Layout mode › Insert › Popover Button	new popover button	no reference yet
-VIS-98	Button Bar Setup panel (design/controls_ui.rs)	Layout mode › Insert › Button Bar	new bar, segment 1 of 3	no reference yet
-VIS-99	Accessibility Inspector (design/panes.rs)	Layout mode › View › Inspectors › Accessibility Inspector	field Nom selected	no reference yet
-VIS-100	New Inspector (design/panes.rs)	Layout mode › View › Inspectors › New Inspector	field Nom selected, Position	no reference yet
-VIS-101	Print Setup (script_ui.rs)	File › Print Setup…	A4, portrait	no reference yet
-VIS-102	External Data Sources, ODBC panel (sources_ui.rs)	File › Manage › External Data Sources… › New, Type ODBC	empty	no reference yet
-VIS-103	ODBC DSN chooser (sources_ui.rs)	External Data Sources › ODBC › Specify…	no DSN	no reference yet
-VIS-104	Edit Value List from another file (value_lists_ui.rs)	Manage Value Lists › New… › Use value list from another file	no file chosen	no reference yet
+VIS-94	Send Mail (app15.rs)	File › Send › Mail…	defaults	verified (attachments greyed: a mailto: URL carries none)
+VIS-95	Other Symbol (design/objects.rs)	Layout mode › Insert › Other Symbol…	first row selected	verified
+VIS-96	« Numéro », Go to Layout / Request (browse.rs)	Layout mode › Layouts › Go to Layout › Go to…	layout 1 of 1	verified (the test duplicates Clients first: the analyst's file has 3 layouts)
+VIS-97	Popover Button Setup panel (design/controls_ui.rs)	Layout mode › Insert › Popover Button	new popover button	verified (the popover's side shown greyed: not stored)
+VIS-98	Button Bar Setup panel (design/controls_ui.rs)	Layout mode › Insert › Button Bar	new bar, segment 1 of 3	verified (the orientation shown greyed: not stored)
+VIS-99	Accessibility Inspector (design/panes.rs)	Layout mode › View › Inspectors › Accessibility Inspector	field Nom selected	verified
+VIS-100	New Inspector (design/panes.rs)	Layout mode › View › Inspectors › New Inspector	field Nom selected, Position	snapshot, fails: 40 of 48 (the six position values are the analyst's object's; BaseCraft's grid is fixed, 72 pt and 6 steps for FileMaker's 28,346 pt and 2)
+VIS-101	Print Setup (script_ui.rs)	File › Print Setup…	A4, portrait	verified (no printer named: its values blank, Propriétés... and Réseau... greyed)
+VIS-102	External Data Sources, ODBC panel (sources_ui.rs)	File › Manage › External Data Sources… › New, Type ODBC	empty	verified
+VIS-102m	Manage External Data Sources (sources_ui.rs)	File › Manage › External Data Sources…	no source	verified (Annuler closes as OK: each change is written at once)
+VIS-103	ODBC DSN chooser (sources_ui.rs)	External Data Sources › ODBC › Specify…	no DSN	verified (the DSN list masked in the capture; none in the tests)
+VIS-104	Edit Value List from another file (value_lists_ui.rs)	Manage Value Lists › New… › Use value list from another file	no file chosen	snapshot, fails: 15 of 16 (FileMaker's hidden « Liste de valeurs personnalisée » text over the name box)
+VIS-104m	Manage Value Lists as it opens (value_lists_ui.rs)	File › Manage › Value Lists…	the analyst's list « vl » (b, c, a)	verified (the test file holds the analyst's list « vl », b, c, a)

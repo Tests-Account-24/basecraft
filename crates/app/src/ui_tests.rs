@@ -1869,8 +1869,7 @@ fn script_steps_done_by_the_app() {
     app.pending_script = Some(901);
     h.run_steps(3);
     shot(&mut h, "m5_02_open_url");
-    let open = if i18n::french() { "Ouvrir" } else { "Open" };
-    h.get_by_label(open).click();
+    h.get_all_by_label("OK").last().unwrap().click();
     h.run_steps(3);
     assert_eq!(
         h.state().steps_ui.opened.as_deref(),

@@ -258,7 +258,7 @@ fn import_personal_theme() {
         // The menu's first click can miss here while the menu stays open:
         // a second one.
         for _ in 0..2 {
-            if window(h, tr("Change Theme")).is_some() {
+            if h.query_by_label(tr("Change Theme")).is_some() {
                 break;
             }
             h.get_by_label_contains(if i18n::french() {
@@ -269,7 +269,7 @@ fn import_personal_theme() {
             .click();
             h.run_steps(3);
         }
-        assert!(window(h, tr("Change Theme")).is_some());
+        assert!(h.query_by_label(tr("Change Theme")).is_some());
     };
     let import = |h: &mut Harness<'_, App>| {
         let ds = h.state_mut().designer.as_mut().unwrap();
@@ -289,27 +289,19 @@ fn import_personal_theme() {
         h.run_steps(2);
         assert!(window(h, tr("Import Themes")).is_none());
         // The imported theme is listed and selected.
-        window(h, tr("Change Theme"))
-            .unwrap()
-            .get_by_label("Serein");
+        h.get_by_label("Serein");
     };
     // Cancel: nothing reaches the file.
     change(&mut h);
     import(&mut h);
     shot(&mut h, "add02_imported");
-    window(&h, tr("Change Theme"))
-        .unwrap()
-        .get_by_label(tr("Cancel"))
-        .click();
+    h.get_by_label(tr("Cancel")).click();
     h.run_steps(2);
     assert_eq!(themes(&h), before);
     // OK: the theme is added and the layout takes it.
     change(&mut h);
     import(&mut h);
-    window(&h, tr("Change Theme"))
-        .unwrap()
-        .get_by_label(tr("OK"))
-        .click();
+    h.get_by_label(tr("OK")).click();
     h.run_steps(3);
     let after = themes(&h);
     assert_eq!(after.len(), before.len() + 1);

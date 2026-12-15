@@ -1681,47 +1681,51 @@ impl App {
             }
             script::Suspend::Dialog(d) => {
                 let d = d.clone();
-                egui::Modal::new(egui::Id::NULL.with("script_dialog")).show(ctx, |ui| {
-                    ui.set_min_width(320.0);
-                    ui.set_max_width(480.0);
-                    if !d.title.is_empty() {
-                        ui.heading(&d.title);
-                    }
-                    if !d.message.is_empty() {
-                        ui.label(&d.message);
-                    }
-                    // SCR-21 v1.2 §2.3.2: inputs 1→3 stacked, each under
-                    // its label, preloaded with its target's value.
+                // VIS-75: a 337 px wide WPF dialog titled by the step; the
+                // message in a 322 × 62 px panel (taller when it wraps
+                // longer), SCR-21 v1.2 §2.3.2's inputs 1→3 stacked under
+                // it, each under its label, then the buttons, 100 × 22 px,
+                // button 1 (the default) on the right.
+                let msg_h = wpf::wrapped_height(ctx, &d.message, 322.0).max(62.0);
+                let input_h = 45.0 * d.inputs.len() as f32;
+                let size = [337.0, 41.0 + msg_h + input_h];
+                wpf::dialog_no_close(ctx, "script_dialog", &d.title, size, |ui| {
+                    use wpf::at;
+                    let o = wpf::origin(ui);
+                    let r = at(o, [8.0, 39.0, 322.0, msg_h]);
+                    wpf::para(ui, r, &d.message);
+                    let mut y = 39.0 + msg_h;
                     for (i, (_, label, _)) in d.inputs.iter().enumerate() {
-                        let shown = (!label.is_empty()).then(|| ui.label(label));
-                        if let Some(v) = act.inputs.get_mut(i) {
-                            // « Use password character »: bullets, and no
-                            // text for accessibility (read back as empty).
-                            let pw = d.password.get(i).copied().unwrap_or(false);
-                            let r = ui.add(egui::TextEdit::singleline(v).password(pw));
-                            if pw {
-                                hide_password_text(ui.ctx(), r.id, v.chars().count());
-                            }
-                            if let Some(l) = shown {
-                                r.labelled_by(l.id);
-                            }
+                        wpf::text(ui, o, 8.0, y + 4.0, label, wpf::INK);
+                        let Some(v) = act.inputs.get_mut(i) else {
+                            continue;
+                        };
+                        // « Use password character »: bullets, and no
+                        // text for accessibility (read back as empty).
+                        let pw = d.password.get(i).copied().unwrap_or(false);
+                        let edit = egui::TextEdit::singleline(v)
+                            .password(pw)
+                            .font(chrome::font(wpf::PX))
+                            .min_size(egui::vec2(322.0, 22.0));
+                        let r = ui.put(at(o, [8.0, y + 20.0, 322.0, 22.0]), edit);
+                        if pw {
+                            hide_password_text(ui.ctx(), r.id, v.chars().count());
+                        }
+                        let name = label.clone();
+                        ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(name));
+                        y += 45.0;
+                    }
+                    let enter = ui.input(|x| x.key_pressed(egui::Key::Enter));
+                    for (i, b) in d.buttons.iter().enumerate() {
+                        let x = 220.0 - 104.0 * i as f32;
+                        let r = at(o, [x, y + 4.0, 100.0, 22.0]);
+                        if wpf::button(ui, r, b, true, i == 0).clicked() || i == 0 && enter {
+                            answer = Some(script::Answer::Dialog(script::DialogAnswer {
+                                button: i + 1,
+                                inputs: act.inputs.clone(),
+                            }));
                         }
                     }
-                    ui.add_space(6.0);
-                    // FileMaker puts button 1 (the default) on the right.
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        for (i, b) in d.buttons.iter().enumerate() {
-                            let r = ui.button(b);
-                            if r.clicked()
-                                || i == 0 && ui.input(|x| x.key_pressed(egui::Key::Enter))
-                            {
-                                answer = Some(script::Answer::Dialog(script::DialogAnswer {
-                                    button: i + 1,
-                                    inputs: act.inputs.clone(),
-                                }));
-                            }
-                        }
-                    });
                 });
             }
             script::Suspend::Pause(secs) => {
