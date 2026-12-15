@@ -1021,6 +1021,51 @@ mod tests {
         crate::i18n::set_french(None);
     }
 
+    /// APP-11 v1.2 §2.3: each Style command and Justify on all of
+    /// `Abc def`, then the file saved and reopened: still checked.
+    #[test]
+    fn styles_survive_save_and_reopen() {
+        crate::i18n::set_french(Some(false));
+        let ctx = egui::Context::default();
+        let (mut app, f) = entered(&ctx, "Abc def");
+        let face = |l: &'static str, a| (vec!["Format", "Style", l], Fmt::Face(a));
+        let cases = [
+            face("Bold", attr::BOLD),
+            face("Word Underline", attr::WORD_UNDERLINE),
+            face("Double Underline", attr::DOUBLE_UNDERLINE),
+            face("Condense", attr::CONDENSE),
+            face("Extend", attr::EXTEND),
+            face("Small Caps", attr::SMALL_CAPS),
+            face("UPPERCASE", attr::UPPER),
+            face("lowercase", attr::LOWER),
+            face("Title Case", attr::TITLE),
+            face("Superscript", attr::SUPER),
+            face("Subscript", attr::SUB),
+            face("Highlight", attr::HIGHLIGHT),
+            (
+                vec!["Format", "Alignment", "Full Justify"],
+                Fmt::Align(align::JUSTIFY),
+            ),
+        ];
+        for (path, cmd) in cases {
+            select(&ctx, f, 0, 7);
+            app.format_text(&ctx, f, &Fmt::Plain);
+            app.format_text(&ctx, f, &cmd);
+            let d = app.doc.as_ref().unwrap();
+            let bytes = d.db.save(&d.file).unwrap();
+            app.open("Shop".into(), bytes);
+            let (t, rec, key) = f.record.unwrap();
+            let db = &app.doc.as_ref().unwrap().db;
+            assert_eq!(db.value(t, rec, key).to_text(), "Abc def", "{path:?}");
+            assert!(db.styled_rep(t, rec, key, 1).is_some(), "{path:?}");
+            select(&ctx, f, 0, 7);
+            app.menu_state.field = Some(f);
+            let bar = app.menu_bar_model(&ctx);
+            assert_eq!(item(&bar, &path), (true, true), "{path:?}");
+        }
+        crate::i18n::set_french(None);
+    }
+
     /// APP-11 v1.1 §2.6: the caret at the end of `Abc def `, no selection,
     /// Bold: checked, the value unchanged; the `X` typed next is bold
     /// (RTF `Abc def \b X`).

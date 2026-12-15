@@ -1,4 +1,4 @@
-//! APP-11 v1.0 §2.3: styled field values.
+//! APP-11 v1.2 §2.3: styled field values.
 //!
 //! A value with at least one style attribute is a node under its field
 //! key: `00` the 12-byte STO-04 header whose third word is 4 + 1 (character
@@ -38,16 +38,14 @@ pub mod mask {
     pub const STRIKE: u16 = 0x0400;
     pub const UPPER: u16 = 0x1000;
     pub const SUPER: u16 = 0x2000;
-    /// 🔸 *Petites Majuscules* (APP-11 v1.1 §2.6): its mask bit was not
-    /// read; BaseCraft's, in memory only, never written
-    /// ([`super::Styled::stored`]).
     pub const SMALL_CAPS: u16 = 0x0800;
-    /// 🔸 *Condensé* / *Etendu* (§2.6): as above.
-    pub const WIDTH: u16 = 0x4000;
+    /// *Condensé* / *Etendu* (v1.2).
+    pub const WIDTH: u16 = 0x0200;
 }
 
 /// Face bits, the two face bytes read big-endian (§2.3: bold `01 00`,
-/// strike-through `00 01`).
+/// strike-through `00 01`). The case is a 2-bit value (upper `10`, lower
+/// `20`, title `30`); word and double underline do not set `04 00`.
 pub mod face {
     pub const BOLD: u16 = 0x0100;
     pub const ITALIC: u16 = 0x0200;
@@ -56,14 +54,11 @@ pub mod face {
     pub const STRIKE: u16 = 0x0001;
     pub const SUPER: u16 = 0x0004;
     pub const UPPER: u16 = 0x0010;
-    // APP-11 v1.1 §2.6 adds the other commands of *Format › Style*. Their
-    // face bits were not read; they are taken from CAL-11 §2.3's style
-    // constants, which give the seven read above bit for bit (Bold 256 =
-    // `01 00`, Strikethrough 1 = `00 01`…).
+    // v1.2: the other commands of *Format › Style*, equal to CAL-11
+    // §2.3's style constants bit for bit.
     pub const SMALL_CAPS: u16 = 0x0002;
     pub const SUB: u16 = 0x0008;
     pub const LOWER: u16 = 0x0020;
-    /// Titlecase = Uppercase + Lowercase (CAL-11).
     pub const TITLE: u16 = 0x0030;
     pub const WORD_UNDERLINE: u16 = 0x0040;
     pub const DOUBLE_UNDERLINE: u16 = 0x0080;
@@ -74,13 +69,10 @@ pub mod face {
 /// A face attribute, one command of *Format › Style*: its mask bit, its
 /// face bits, and the face bits of its group (the choices that exclude
 /// each other: the underlines, the cases, super- and subscript, condense
-/// and extend), which share the mask bit.
+/// and extend), which share the mask bit (§2.3 v1.2).
 ///
-/// 🔸 The group's shared mask bit is BaseCraft's reading for the
-/// attributes APP-11 v1.1 §2.6 adds (only their RTF was read): the cases
-/// are one 2-bit field in CAL-11 (Titlecase = Uppercase + Lowercase), and
-/// the other groups are read the same way. Only the seven attributes of
-/// §2.3 are written ([`Styled::stored`]).
+/// 🔸 A record holding both members of a pair: not read (FileMaker's menu
+/// sets one at a time); [`CharStyle::has_attr`] sees neither.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Attr {
     pub mask: u16,
@@ -153,8 +145,7 @@ pub mod para {
     pub const ALIGN: u16 = 0x0080;
 }
 
-/// Paragraph alignments (byte 29): left, centre, right; 4 = justified
-/// (🔸 APP-11 expects it, as LAY-02's reader has it).
+/// Paragraph alignments (byte 29): left, centre, right, justified (v1.2).
 pub mod align {
     pub const LEFT: u8 = 1;
     pub const CENTER: u8 = 2;
@@ -460,44 +451,6 @@ impl Styled {
     /// (STO-04, [`crate::text::text_items`]) when [`Self::is_plain`], else
     /// the node: marker, header, text slices, marker `FF`, runs.
     pub fn items(&self, at: &[Key]) -> Result<Vec<Item>, EncodeError> {
-        self.stored().encode(at)
-    }
-
-    /// The runs as written: only the attributes whose stored form was
-    /// read (§2.3). 🔸 Those APP-11 v1.1 §2.6 adds (word and double
-    /// underline, condense, extend, small caps, lower and title case,
-    /// subscript) and *Justifié* have no read byte form: kept while the
-    /// file is open, dropped on saving (as CAL-11's, `engine::calc_styles`).
-    pub fn stored(&self) -> Styled {
-        const READ: [Attr; 7] = [
-            attr::BOLD,
-            attr::ITALIC,
-            attr::UNDERLINE,
-            attr::HIGHLIGHT,
-            attr::STRIKE,
-            attr::SUPER,
-            attr::UPPER,
-        ];
-        let mut s = self.clone();
-        for (_, c) in &mut s.chars {
-            for a in attr::ALL {
-                if c.has_attr(a) && !READ.contains(&a) {
-                    c.set_attr(a, false);
-                }
-            }
-        }
-        s.chars.dedup_by(|b, a| a.1 == b.1);
-        for (_, p) in &mut s.paras {
-            if p.mask() & para::ALIGN != 0 && p.align() == align::JUSTIFY {
-                p.set_mask(p.mask() & !para::ALIGN);
-                p.0[29] = align::LEFT;
-            }
-        }
-        s.paras.dedup_by(|b, a| a.1 == b.1);
-        s
-    }
-
-    fn encode(&self, at: &[Key]) -> Result<Vec<Item>, EncodeError> {
         if self.is_plain() {
             return crate::text::text_items(at, &self.text);
         }
@@ -751,23 +704,102 @@ mod tests {
         assert!(s.fit("zz").is_none());
     }
 
-    /// APP-11 v1.1 §2.6: the attributes with no read byte form (word
-    /// underline, justify…) are dropped on writing; bold is kept.
+    /// APP-11 v1.2 §2.3: every attribute is written, mixed with bold.
     #[test]
     fn unread_attributes_not_written() {
         let base = CharStyle::plain(16, GREY);
         let mut s = Styled::plain("abcd");
         s.apply_chars(0..2, base, |c| c.set_attr(attr::WORD_UNDERLINE, true));
         s.apply_chars(2..4, base, |c| c.set_attr(attr::BOLD, true));
-        let mut bold = base;
+        let (mut wu, mut bold) = (base, base);
+        wu.set_attr(attr::WORD_UNDERLINE, true);
         bold.set_attr(attr::BOLD, true);
-        assert_eq!(s.stored().chars, vec![(0, base), (2, bold)]);
+        assert_eq!(s.chars, vec![(0, wu), (2, bold)]);
+        let at: Vec<Key> = vec![vec![5], vec![1]];
+        let back = |s: &Styled| {
+            let items = s.items(&at).unwrap();
+            let get = |k: &[Key]| {
+                items
+                    .iter()
+                    .find(|(key, _)| key.full.ends_with(k))
+                    .map(|(_, v)| v.clone())
+            };
+            let h = get(&[vec![0]]).unwrap();
+            (h[8..12].to_vec(), get(&[vec![RUNS], vec![1]]))
+        };
+        let (h, c) = back(&s);
+        assert_eq!(h, [0, 0, 0, 5]);
+        assert_eq!(decode_runs::<CHAR_LEN>(&c.unwrap()).unwrap().len(), 2);
         let mut w = Styled::plain("ab");
         w.apply_chars(0..2, base, |c| c.set_attr(attr::TITLE, true));
         w.apply_paras(0..0, ParaStyle::new(0, 1.0, align::LEFT), |p| {
             p.set_align(align::JUSTIFY)
         });
-        assert!(!w.is_plain() && w.stored().is_plain());
+        assert!(!w.is_plain());
+        assert_eq!(back(&w).0, [0, 0, 0, 7]);
+    }
+
+    /// APP-11 v1.2 §2.3: each command on all of a text, the stored record
+    /// (mask, font, face). Bold is the control row.
+    #[test]
+    fn style_record_vectors() {
+        let base = CharStyle::plain(16, GREY);
+        let rows: [(Attr, [u8; 6]); 11] = [
+            (attr::BOLD, [0x00, 0x10, 0, 0, 0x01, 0x00]),
+            (attr::WORD_UNDERLINE, [0x01, 0x00, 0, 0, 0x00, 0x40]),
+            (attr::DOUBLE_UNDERLINE, [0x01, 0x00, 0, 0, 0x00, 0x80]),
+            (attr::CONDENSE, [0x02, 0x00, 0, 0, 0x20, 0x00]),
+            (attr::EXTEND, [0x02, 0x00, 0, 0, 0x40, 0x00]),
+            (attr::SMALL_CAPS, [0x08, 0x00, 0, 0, 0x00, 0x02]),
+            (attr::UPPER, [0x10, 0x00, 0, 0, 0x00, 0x10]),
+            (attr::LOWER, [0x10, 0x00, 0, 0, 0x00, 0x20]),
+            (attr::TITLE, [0x10, 0x00, 0, 0, 0x00, 0x30]),
+            (attr::SUB, [0x20, 0x00, 0, 0, 0x00, 0x08]),
+            (attr::HIGHLIGHT, [0x00, 0x80, 0, 0, 0x10, 0x00]),
+        ];
+        let at: Vec<Key> = vec![vec![5], vec![1]];
+        for (a, want) in rows {
+            let mut s = Styled::plain("m1");
+            s.apply_chars(0..2, base, |c| c.set_attr(a, true));
+            let items = s.items(&at).unwrap();
+            let get = |k: &[Key]| {
+                items
+                    .iter()
+                    .find(|(key, _)| key.full.ends_with(k))
+                    .map(|(_, v)| v.clone())
+                    .unwrap()
+            };
+            assert_eq!(get(&[vec![0]])[8..12], [0, 0, 0, 5], "{a:?}");
+            let runs = get(&[vec![RUNS], vec![1]]);
+            let rec = &runs[runs.len() - CHAR_LEN..];
+            assert_eq!(rec[..6], want, "{a:?}");
+            assert_eq!(rec[6..], [0x00, 0x10, 0x28, 0x28, 0x28, 0xFF, 0], "{a:?}");
+            // Read back: the attribute is on.
+            let r = decode_runs::<CHAR_LEN>(&runs).unwrap();
+            assert!(CharStyle(r[0].1).has_attr(a), "{a:?}");
+        }
+        // Justify: paragraph runs only, mask 0080, 1.0, alignment 04.
+        let mut s = Styled::plain("m2");
+        s.apply_paras(0..0, ParaStyle::new(0, 1.0, align::LEFT), |p| {
+            p.set_align(align::JUSTIFY)
+        });
+        let items = s.items(&at).unwrap();
+        let get = |k: &[Key]| {
+            items
+                .iter()
+                .find(|(key, _)| key.full.ends_with(k))
+                .map(|(_, v)| v.clone())
+                .unwrap()
+        };
+        assert_eq!(get(&[vec![0]])[8..12], [0, 0, 0, 6]);
+        let runs = get(&[vec![RUNS], vec![2]]);
+        let rec = &runs[runs.len() - PARA_LEN..];
+        let mut want = [0u8; PARA_LEN];
+        want[1] = 0x80;
+        want[14..18].copy_from_slice(&[0x3F, 0x80, 0, 0]);
+        want[29] = 4;
+        want[35] = 1;
+        assert_eq!(rec, want);
     }
 
     #[test]

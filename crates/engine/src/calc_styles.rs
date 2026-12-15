@@ -3,30 +3,15 @@
 //! stored calculation that copies a styled text keeps its runs (APP-11
 //! §2.4).
 //!
-//! The style constants with a stored attribute (APP-11 §2.3) are bold,
-//! italic, underline, highlight, strike-through, superscript and upper
-//! case. 🔸 The others (small caps, subscript, lower and title case, word
-//! and double underline, condense, extend, `Plain`) have no stored form in
-//! the spec and are dropped on storing.
+//! Every style constant has a stored attribute (APP-11 v1.2 §2.3): its
+//! face bits equal the constant's bits (Bold 256 = `01 00`, Strikethrough
+//! 1 = `00 01`…). `Plain` is a reset, no attribute.
 
 use cal01::{Format, Run};
 use calc::Value;
-use fmstore::styled::{CharStyle, Styled, face, mask};
+use fmstore::styled::{CharStyle, Styled, attr, mask};
 
 use crate::Database;
-
-/// Style constant bits (CAL-11 §2.3) and their stored mask and face bits.
-const STYLES: [(u16, u16, u16); 6] = [
-    (256, mask::BOLD, face::BOLD),
-    (512, mask::ITALIC, face::ITALIC),
-    (1024, mask::UNDERLINE, face::UNDERLINE),
-    (4096, mask::HIGHLIGHT, face::HIGHLIGHT),
-    (1, mask::STRIKE, face::STRIKE),
-    (4, mask::SUPER, face::SUPER),
-];
-/// Uppercase alone (Titlecase = Uppercase + Lowercase is not upper case).
-const UPPER: u16 = 16;
-const CASE: u16 = 48;
 
 /// Size and colour of a stored calculation's runs where none is set
 /// (APP-11 §2.3: 12 and `000000`).
@@ -74,13 +59,12 @@ impl Database {
                 c.set_rgba([r, g, b, 0xFF]);
                 c.set_mask(c.mask() | mask::COLOR);
             }
-            for (bit, m, _) in STYLES {
-                if f.styles & bit != 0 {
-                    c.set_face_attr(m, true);
+            // In [`attr::ALL`] order: of a pair, the later wins
+            // (Titlecase = Uppercase + Lowercase is title case).
+            for a in attr::ALL {
+                if f.styles & a.face == a.face {
+                    c.set_attr(a, true);
                 }
-            }
-            if f.styles & CASE == UPPER {
-                c.set_face_attr(mask::UPPER, true);
             }
             s.chars.push((at, c));
             at += r.text.chars().count() as u32;
@@ -114,14 +98,10 @@ impl Database {
                     }),
                     ..Format::default()
                 };
-                let faces = c.faces();
-                for (bit, _, fb) in STYLES {
-                    if faces & fb != 0 {
-                        f.styles |= bit;
+                for a in attr::ALL {
+                    if c.has_attr(a) {
+                        f.styles |= a.face;
                     }
-                }
-                if faces & face::UPPER != 0 {
-                    f.styles |= UPPER;
                 }
                 Run { text, format: f }
             })
@@ -214,23 +194,41 @@ mod tests {
         let c = s.chars[0].1;
         assert_eq!(c.mask(), mask::COLOR | mask::BOLD);
         assert_eq!(c.rgba(), [0, 0, 0xFF, 0xFF]);
-        assert_eq!(c.face(), face::BOLD);
+        assert_eq!(c.face(), fmstore::styled::face::BOLD);
         assert_eq!(s.chars[1], (2, CharStyle::plain(BASE_SIZE, BLACK)));
         let back = db.styled_value(&s);
         assert_eq!(
             css(&back),
             "<span style=\"color: #0000FF;font-weight: bold;\" >ab</span><span style=\"\" >c</span>"
         );
-        // §2.6: size, italic and upper case kept; title case is not upper.
+        // §2.6: size, italic and upper case kept.
         let v = eval("TextStyleAdd ( TextSize ( \"ab\" ; 14 ) ; Italic + Uppercase )");
         assert_eq!(
             css(&db.styled_value(&db.styles_of(&v).unwrap())),
             "<span style=\"font-size: 14px;font-style:italic;text-transform: uppercase;\" >ab</span>"
         );
-        assert!(
-            db.styles_of(&eval("TextStyleAdd ( \"ab\" ; Titlecase )"))
-                .is_none()
-        );
+        // APP-11 v1.2: every constant through the stored runs alone.
+        for k in [
+            "Strikethrough",
+            "SmallCaps",
+            "Superscript",
+            "Subscript",
+            "Uppercase",
+            "Lowercase",
+            "Titlecase",
+            "WordUnderline",
+            "DoubleUnderline",
+            "Bold",
+            "Italic",
+            "Underline",
+            "HighlightYellow",
+            "Condense",
+            "Extend",
+        ] {
+            let v = eval(&format!("TextStyleAdd ( \"ab\" ; {k} )"));
+            let s = db.styles_of(&v).expect(k);
+            assert_eq!(css(&db.styled_value(&s)), css(&v), "{k}");
+        }
         // Plain text and TextFormatRemove store no runs.
         assert!(db.styles_of(&eval("\"ab\"")).is_none());
         let v = eval("TextFormatRemove ( TextStyleAdd ( TextColor ( \"ab\" ; 255 ) ; Bold ) )");

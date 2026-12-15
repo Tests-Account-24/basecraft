@@ -143,3 +143,32 @@ fn styled_calculation_results_are_stored_styled() {
     assert_eq!(back.styled_rep(t, 0, cf, 1), Some(s));
     assert_eq!(css(&back), want);
 }
+
+/// APP-11 v1.2 §2.3: a calculation's styles with no v1.1 stored form are
+/// saved too, and read back from the runs alone.
+#[test]
+fn every_calculated_style_is_saved() {
+    let (mut file, mut db, t, ids) = file_with(&[("src", DataType::Text, false)]);
+    let f = FieldSpec::calculated(
+        "styled",
+        DataType::Text,
+        "TextStyleAdd ( src ; SmallCaps + Subscript + Titlecase + DoubleUnderline + Condense )",
+    );
+    let cf = db.add_field(&mut file, t, &f).unwrap();
+    let r = db.new_record(t).unwrap();
+    db.set_values(t, r, &[(ids[0], "ab".into())]);
+    let css = |db: &Database| {
+        db.eval_source("GetAsCSS ( styled )", t, 0, Some(0))
+            .to_text()
+    };
+    let want = css(&db);
+    assert!(
+        want.contains("capitalize") && want.contains("small-caps"),
+        "{want}"
+    );
+    let s = db.styled_rep(t, r, cf, 1).expect("runs kept");
+    let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let back = Database::load(&file).unwrap();
+    assert_eq!(back.styled_rep(t, 0, cf, 1), Some(s));
+    assert_eq!(css(&back), want);
+}
