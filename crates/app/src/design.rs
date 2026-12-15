@@ -1386,7 +1386,12 @@ impl Designer {
         let l = &self.layout;
         l.objects
             .iter()
-            .filter(|o| o.kind != kind::TAB_PANEL && o.kind != kind::GROUP && visible(l, o))
+            // A panel is not picked: a click in it is its control's (a
+            // slide panel dragged alone came out of its control).
+            .filter(|o| {
+                !matches!(o.kind, kind::TAB_PANEL | kind::SLIDE_PANEL | kind::GROUP)
+                    && visible(l, o)
+            })
             .filter(|o| rect_of(&l.absolute(o)).expand(3.0).contains(p))
             .max_by_key(|o| {
                 let depth = ancestors(l, o).len();
@@ -1759,7 +1764,9 @@ impl Designer {
                 let inside: Vec<u64> = l
                     .objects
                     .iter()
-                    .filter(|o| o.kind != kind::TAB_PANEL && visible(l, o))
+                    .filter(|o| {
+                        !matches!(o.kind, kind::TAB_PANEL | kind::SLIDE_PANEL) && visible(l, o)
+                    })
                     .filter(|o| m.contains_rect(rect_of(&l.absolute(o))))
                     .map(|o| self.outer_group(o.id))
                     .collect();

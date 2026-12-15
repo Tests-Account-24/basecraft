@@ -2755,7 +2755,12 @@ impl App {
                                 Color32::from_gray(if on { 20 } else { 110 }),
                             );
                             let id = ui.scope_id().with(("tab", o.id, p.id));
-                            if ui.interact(tab, id, egui::Sense::click()).clicked() {
+                            let hit = ui.interact(tab, id, egui::Sense::click());
+                            // Named (screen readers, UI tests), as FileMaker's tabs.
+                            hit.widget_info(|| {
+                                egui::WidgetInfo::selected(egui::Role::Tab, true, on, &label)
+                            });
+                            if hit.clicked() {
                                 clicked_tab = Some((o.id, p.id));
                             }
                             x = tab.right();

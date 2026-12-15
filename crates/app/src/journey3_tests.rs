@@ -2256,3 +2256,113 @@ fn journey_save_copy_and_recover() {
     j.click("OK");
     j.finish();
 }
+
+/// Browse mode: a field shown as a drop-down list on a value list (a
+/// value picked), a tab control (its second tab clicked) and a slide
+/// control (its second dot clicked); kept after reopening.
+#[test]
+fn journey_controls_in_browse() {
+    let (mut j, path) = start("Ctl");
+    assert!(j.menu(&["File", "Manage", "Value Lists…"]));
+    assert!(j.click("New…"));
+    assert!(j.type_into("Value List Name:", "Tailles"));
+    let at = j.lowest_input().unwrap();
+    j.type_at(at, "S\nM\nL");
+    assert!(j.click("OK"));
+    assert!(j.click("OK"));
+    j.add_fields(&[("Taille", "Text")]);
+    j.record(&[]);
+    // Taille as a drop-down list on Tailles (Inspector › Data).
+    assert!(j.menu(&["View", "Layout Mode"]));
+    let fid = u64::from(j.table("Ctl").unwrap().field_by_name("Taille").unwrap().id);
+    let taille = objects(&j)
+        .into_iter()
+        .find(|o| o.kind == K::FIELD && o.field.is_some_and(|f| f.1 == fid))
+        .unwrap();
+    j.select_object(taille.id);
+    assert!(j.click(tr("Data")), "Inspector › Data");
+    assert!(j.click(crate::design::panes::t("Field")), "Field section");
+    assert!(
+        j.pick(tr("Edit box"), tr("Drop-down list")),
+        "Drop-down list"
+    );
+    assert!(j.pick(tr("<None>"), "Tailles"), "the value list");
+    let o = objects(&j).into_iter().find(|o| o.id == taille.id).unwrap();
+    assert_eq!(
+        (o.display, o.value_list.is_some()),
+        (1, true),
+        "a drop-down list"
+    );
+    // A tab control with two tabs, a slide control.
+    assert!(j.click(tr("Tab control tool")), "Tab control tool");
+    j.draw_at(450.0, 40.0);
+    for name in ["Un", "Deux"] {
+        assert!(j.type_into("Tab Name", name), "tab name");
+        assert!(j.click(design::controls_ui::t("Create")), "tab Create");
+    }
+    assert!(j.click("OK"), "Tab Control Setup OK");
+    assert!(
+        j.menu(&["Insert", "Slide Control"]),
+        "Insert › Slide Control"
+    );
+    // Its floating setup panel, closed.
+    j.click("Close ×");
+    let sc = objects(&j)
+        .into_iter()
+        .find(|o| o.kind == 16)
+        .expect("a slide control");
+    // Inserted where nothing was clicked (over the field): moved down by
+    // a drag inside it (its panel stays in it).
+    let b = &sc.bounds;
+    let (cx, cy) = (b.left as f32 + 40.0, b.top as f32 + 8.0);
+    j.select_object(sc.id);
+    j.drag_layout((cx, cy), (cx, cy + 300.0));
+    let moved = objects(&j).into_iter().find(|o| o.id == sc.id).unwrap();
+    assert!(
+        moved.bounds.top > b.top + 250.0,
+        "the slide control moved: {:?} → {:?}",
+        b,
+        moved.bounds
+    );
+    assert!(
+        objects(&j)
+            .iter()
+            .filter(|o| o.kind == 17)
+            .all(|o| o.parent == Some(sc.id)),
+        "a slide panel left its control"
+    );
+    assert!(j.menu(&["Layouts", "Save Layout"]));
+    assert!(j.menu(&["View", "Browse Mode"]));
+    j.click("Save");
+    // The drop-down: a click in Taille, then M.
+    assert!(j.pick("", "M"), "M in the drop-down list: {}", j.dump());
+    j.commit();
+    assert_eq!(
+        j.values("Ctl", "Taille"),
+        ["M"],
+        "picked from the drop-down"
+    );
+    // The tab control: Deux in front.
+    let tabs = |j: &J| j.app().tabs.clone();
+    assert!(j.press_label("Deux"), "the Deux tab: {}", j.dump());
+    let tc = objects(&j)
+        .into_iter()
+        .find(|o| o.kind == K::TAB_CONTROL)
+        .unwrap();
+    let deux = objects(&j)
+        .into_iter()
+        .find(|o| o.parent == Some(tc.id) && o.text.as_deref() == Some("Deux"))
+        .unwrap();
+    assert_eq!(tabs(&j).get(&tc.id), Some(&deux.id), "Deux in front");
+    // The slide control: its second dot.
+    assert!(j.press_label("Panel 2"), "the second dot: {}", j.dump());
+    let second = objects(&j)
+        .into_iter()
+        .filter(|o| o.parent == Some(sc.id))
+        .nth(1)
+        .unwrap();
+    assert_eq!(tabs(&j).get(&sc.id), Some(&second.id), "panel 2 in front");
+    j.reopen(&path);
+    assert_eq!(j.values("Ctl", "Taille"), ["M"]);
+    j.finish();
+}
