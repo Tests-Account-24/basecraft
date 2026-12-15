@@ -255,7 +255,8 @@ impl App {
         let h = if dlg.odbc.is_some() { 640.0 } else { 410.0 };
         let shut = wpf::dialog(ctx, "data_sources", &title, [560.0, h], |ui| {
             use wpf::{INK, at};
-            let o = wpf::origin(ui);
+            // Client coordinates (the title bar is above them).
+            let o = ui.max_rect().min;
             wpf::list_box(
                 ui,
                 at(o, [12.0, 12.0, 536.0, 200.0]),
@@ -764,7 +765,8 @@ fn dsn_dialog(ctx: &egui::Context, x: &mut Odbc) {
         "Select ODBC Data Source",
     );
     let shut = wpf::dialog(ctx, "odbc_dsn", title, [440.0, 330.0], |ui| {
-        let o = wpf::origin(ui);
+        // Client coordinates (the title bar is above them).
+        let o = ui.max_rect().min;
         let text = l(
             "Sélectionnez l'une des sources de données configurées sur votre ordinateur.",
             "Select one of the data sources configured on your computer.",

@@ -72,7 +72,8 @@ impl App {
         let mut close = None;
         let title = l("Gérer les conteneurs", "Manage Containers");
         let shut = wpf::dialog(ctx, "containers", title, [480.0, 360.0], |ui| {
-            let o = wpf::origin(ui);
+            // Client coordinates (the title bar is above them).
+            let o = ui.max_rect().min;
             let names = [l("Stockage", "Storage"), l("Miniatures", "Thumbnails")];
             let page = at(o, [11.0, 41.0, 458.0, 270.0]);
             wpf::tab_captions(ui, o, 13.0, 21.0, &names, dl.tab);
@@ -255,7 +256,8 @@ fn thumbnails_tab(ui: &mut egui::Ui, o: egui::Pos2, dl: &mut Dialog) {
 /// « Modifier le répertoire de base »: the path and its examples. `Some`:
 /// OK (`true`) or Annuler.
 fn base_directory(ui: &mut egui::Ui, path: &mut String) -> Option<bool> {
-    let o = wpf::origin(ui);
+    // Client coordinates (the title bar is above them).
+    let o = ui.max_rect().min;
     let caption = l("Répertoire de base :", "Base directory:");
     wpf::text(ui, o, 16.0, 20.0, caption, INK);
     wpf::text_box(ui, at(o, [140.0, 17.0, 274.0, 21.0]), path, caption, true);

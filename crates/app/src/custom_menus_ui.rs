@@ -84,6 +84,7 @@ pub fn t(key: &'static str) -> &'static str {
             "Les menus standard de FileMaker (indiqués entre crochets \"[ ]\") peuvent être inclus, mais ne sont pas personnalisables."
         }
         "Cancel" => "Annuler",
+        "<None>" => "<Aucun>",
         "Menus/Comments (Click to toggle)" => "Menus/Commentaires (Cliquer pour permuter)",
         "Update" => "Mettre à jour",
         "item(s)" => "élément(s)",
@@ -516,7 +517,8 @@ impl App {
             t("Custom Menus"),
             [380.0, 300.0],
             |ui| {
-                let o = wpf::origin(ui);
+                // Client coordinates (the title bar is above them).
+                let o = ui.max_rect().min;
                 if wpf::radio(
                     ui,
                     o,
@@ -690,7 +692,8 @@ impl App {
             t("Edit Custom Menu"),
             [720.0, 470.0],
             |ui| {
-                let o = wpf::origin(ui);
+                // Client coordinates (the title bar is above them).
+                let o = ui.max_rect().min;
                 wpf::text(ui, o, 12.0, 14.0, t("Menu Name"), INK);
                 wpf::text_box(
                     ui,
@@ -711,7 +714,7 @@ impl App {
                 // An empty menu has no default title (§2.1: « "<Aucun>" »).
                 let default = match mn::standard_base(e.base) {
                     Some(b) => format!("{} \"{}\"", t("Default:"), b.name),
-                    None => format!("{} \"<Aucun>\"", t("Default:")),
+                    None => format!("{} \"{}\"", t("Default:"), t("<None>")),
                 };
                 if wpf::radio(ui, o, 130.0, 74.0, &default, !e.override_title, e.base != 0) {
                     e.override_title = false;
@@ -910,7 +913,8 @@ impl App {
             t("Edit Custom Menu Set"),
             [460.0, 400.0],
             |ui| {
-                let o = wpf::origin(ui);
+                // Client coordinates (the title bar is above them).
+                let o = ui.max_rect().min;
                 wpf::text(ui, o, 12.0, 14.0, t("Menu Set Name"), INK);
                 wpf::text_box(
                     ui,
@@ -1233,7 +1237,8 @@ fn shortcut_dialog(ctx: &egui::Context, e: &mut Edit) {
         t("Specify Shortcut"),
         [320.0, 130.0],
         |ui| {
-            let o = wpf::origin(ui);
+            // Client coordinates (the title bar is above them).
+            let o = ui.max_rect().min;
             wpf::text(ui, o, 12.0, 12.0, t("Press the keys of the shortcut."), INK);
             let shown = keys
                 .and_then(|(k, m)| mn::shortcut_text(k, m))
@@ -1267,7 +1272,8 @@ fn action_dialog(ctx: &egui::Context, e: &mut Edit) {
         t("Specify Script Step Action"),
         [360.0, 420.0],
         |ui| {
-            let o = wpf::origin(ui);
+            // Client coordinates (the title bar is above them).
+            let o = ui.max_rect().min;
             wpf::list_box(ui, at(o, [12.0, 12.0, 336.0, 356.0]), rgb(0xB7D9ED));
             let r = at(o, [14.0, 14.0, 332.0, 352.0]);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
@@ -1330,7 +1336,8 @@ fn specify_dialog(ctx: &egui::Context, e: &mut Edit) {
         t("Specify FileMaker Command"),
         [460.0, 400.0],
         |ui| {
-            let o = wpf::origin(ui);
+            // Client coordinates (the title bar is above them).
+            let o = ui.max_rect().min;
             wpf::text(ui, o, 12.0, 10.0, t("Command"), INK);
             wpf::text(ui, o, 250.0, 10.0, t("Normally Appears On"), INK);
             wpf::list_box(ui, at(o, [12.0, 28.0, 436.0, 320.0]), rgb(0xB7D9ED));
@@ -1387,7 +1394,8 @@ fn pick_menu_dialog(
         t("Select a Menu"),
         [320.0, 400.0],
         |ui| {
-            let o = wpf::origin(ui);
+            // Client coordinates (the title bar is above them).
+            let o = ui.max_rect().min;
             wpf::list_box(ui, at(o, [12.0, 12.0, 296.0, 336.0]), rgb(0xB7D9ED));
             let r = at(o, [14.0, 14.0, 292.0, 332.0]);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
@@ -1464,7 +1472,8 @@ enum Click {
 
 /// The two tabs, *Menus par défaut du fichier* and OK.
 fn main_page(ui: &mut egui::Ui, dlg: &mut Dialog) -> Option<Click> {
-    let o = wpf::origin(ui);
+    // Client coordinates (the title bar is above them).
+    let o = ui.max_rect().min;
     let labels = [t("Custom Menu Sets"), t("Custom Menus")];
     let page = at(o, [8.0, 30.0, 544.0, 290.0]);
     wpf::tab_captions(ui, o, 10.0, 8.0, &labels, dlg.tab);
@@ -1520,22 +1529,22 @@ fn main_page(ui: &mut egui::Ui, dlg: &mut Dialog) -> Option<Click> {
 fn sets_tab(ui: &mut egui::Ui, o: egui::Pos2, dlg: &mut Dialog) -> Option<Click> {
     wpf::para(
         ui,
-        at(o, [20.0, 38.0, 520.0, 30.0]),
+        at(o, [20.0, 36.0, 520.0, 48.0]),
         t(
             "Menu sets are collections of custom menus. A custom menu set can be used in place of FileMaker's standard menu set in your database solution.",
         ),
     );
     let count = format!("{} {}", dlg.sets.len(), t("item(s)"));
-    wpf::text(ui, o, 20.0, 74.0, &count, INK);
-    wpf::text(ui, o, 330.0, 74.0, t("View by: creation order"), INK);
-    wpf::list_box(ui, at(o, [20.0, 92.0, 520.0, 188.0]), rgb(0xB7D9ED));
-    wpf::text(ui, o, 24.0, 96.0, t("Menu Set Name"), INK);
+    wpf::text(ui, o, 20.0, 88.0, &count, INK);
+    wpf::text(ui, o, 330.0, 88.0, t("View by: creation order"), INK);
+    wpf::list_box(ui, at(o, [20.0, 106.0, 520.0, 174.0]), rgb(0xB7D9ED));
+    wpf::text(ui, o, 24.0, 110.0, t("Menu Set Name"), INK);
     let head = t("Menus/Comments (Click to toggle)");
-    if wpf::cell(ui, at(o, [220.0, 96.0, 310.0, 15.0]), 310.0, head, INK).clicked() {
+    if wpf::cell(ui, at(o, [220.0, 110.0, 310.0, 15.0]), 310.0, head, INK).clicked() {
         dlg.comments ^= true;
     }
     for (i, (id, name, comment)) in dlg.sets.iter().enumerate() {
-        let y = 116.0 + 20.0 * i as f32;
+        let y = 130.0 + 20.0 * i as f32;
         if y > 260.0 {
             break;
         }

@@ -83,3 +83,24 @@ VIS-80	Change Theme (design/themes.rs)	Layouts › Change Theme…	current theme
 VIS-81	Import Themes (design/themes.rs)	Change Theme › Import Themes…	no file	no reference yet
 VIS-82	Save as New Style (design/themes.rs)	Inspector › Styles › Save as New Style	field Nom	no reference yet
 VIS-83	Manage Layouts folder (manage_layouts.rs)	Manage Layouts › New › Folder	folder name	no reference yet
+VIS-84	Manage Themes (manage_themes.rs)	File › Manage › Themes…	the fixture's themes	no reference yet
+VIS-85	Manage Custom Menus, Custom Menus tab (custom_menus_ui.rs)	File › Manage › Custom Menus…	Custom Menus tab, no custom menu	no reference yet
+VIS-86	Manage Custom Menus, Custom Menu Sets tab (custom_menus_ui.rs)	File › Manage › Custom Menus… › Custom Menu Sets	[Standard FileMaker Menus]	no reference yet
+VIS-87	Edit Custom Menu (custom_menus_ui.rs)	Manage Custom Menus › Create… › Start with an empty menu › OK	new empty menu	no reference yet
+VIS-88	Définir un Raccourci (custom_menus_ui.rs)	Edit Custom Menu › Create › Keyboard Shortcut	no key pressed	no reference yet
+VIS-89	Specify FileMaker Command (custom_menus_ui.rs)	Edit Custom Menu › Create › Specify…	no command selected	no reference yet
+VIS-90	Select a Menu (custom_menus_ui.rs)	Edit Custom Menu › Create › Submenu	no menu selected	no reference yet
+VIS-91	Database Design Report (ddr.rs)	Tools › Database Design Report…	vis.fmp12, all items	no reference yet
+VIS-92	About box (app15.rs)	Help › About BaseCraft…	BaseCraft's version	no reference yet
+VIS-93	Couleurs (app15.rs)	Browse mode, cursor in Nom › Format › Text Color › Other Color…	the text's colour	no reference yet
+VIS-94	Send Mail (app15.rs)	File › Send › Mail…	defaults	no reference yet
+VIS-95	Other Symbol (design/objects.rs)	Layout mode › Insert › Other Symbol…	first row selected	no reference yet
+VIS-96	« Numéro », Go to Layout / Request (browse.rs)	Layout mode › Layouts › Go to Layout › Go to…	layout 1 of 1	no reference yet
+VIS-97	Popover Button Setup panel (design/controls_ui.rs)	Layout mode › Insert › Popover Button	new popover button	no reference yet
+VIS-98	Button Bar Setup panel (design/controls_ui.rs)	Layout mode › Insert › Button Bar	new bar, segment 1 of 3	no reference yet
+VIS-99	Accessibility Inspector (design/panes.rs)	Layout mode › View › Inspectors › Accessibility Inspector	field Nom selected	no reference yet
+VIS-100	New Inspector (design/panes.rs)	Layout mode › View › Inspectors › New Inspector	field Nom selected, Position	no reference yet
+VIS-101	Print Setup (script_ui.rs)	File › Print Setup…	A4, portrait	no reference yet
+VIS-102	External Data Sources, ODBC panel (sources_ui.rs)	File › Manage › External Data Sources… › New, Type ODBC	empty	no reference yet
+VIS-103	ODBC DSN chooser (sources_ui.rs)	External Data Sources › ODBC › Specify…	no DSN	no reference yet
+VIS-104	Edit Value List from another file (value_lists_ui.rs)	Manage Value Lists › New… › Use value list from another file	no file chosen	no reference yet

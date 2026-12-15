@@ -1107,7 +1107,8 @@ impl Assistant {
             t("Specify Field"),
             [360.0, 400.0],
             |ui| {
-                let o = wpf::origin(ui);
+                // Client coordinates (the title bar is above them).
+                let o = ui.max_rect().min;
                 let label = format!("{} (“{}”)", t("Current Table"), occurrence(doc, self.to));
                 let r = at(o, [12.0, 12.0, 336.0, 22.0]);
                 wpf::combo(

@@ -468,6 +468,26 @@ pub fn button(ui: &Ui, r: Rect, label: &str, enabled: bool, default: bool) -> Re
     resp
 }
 
+/// The closing buttons of a dialog laid out by egui, as the measured
+/// dialogs': 75 × 22 px push buttons on the right, 10 px apart, `ok` (the
+/// default) before `cancel`. `Some(true)`: `ok` clicked.
+pub fn ok_cancel_row(ui: &mut Ui, ok: &str, ok_on: bool, cancel: &str) -> Option<bool> {
+    let mut done = None;
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let (r, _) = ui.allocate_exact_size(vec2(75.0, 22.0), Sense::hover());
+        let on = ui.is_enabled();
+        if button(ui, r, cancel, on, false).clicked() {
+            done = Some(false);
+        }
+        let (r, _) = ui.allocate_exact_size(vec2(75.0, 22.0), Sense::hover());
+        if button(ui, r, ok, ok_on && on, true).clicked() {
+            done = Some(true);
+        }
+    });
+    done
+}
+
 /// A push button with a 16 px icon (`icon` paints it in its square)
 /// `inset` px in, its caption centred on the rest less `right` px.
 pub fn icon_button(

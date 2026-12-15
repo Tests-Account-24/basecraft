@@ -651,10 +651,35 @@ impl App {
                 close = Some(false);
             }
             // Its own text box (26 px; VIS-66 measures 29).
-            wpf::text(ui, o, 21.0, 182.0, l("Etat :", "Status:"), INK);
-            wpf::text(ui, o, 53.0, 182.0, c.walk.status(), INK);
-            wpf::text(ui, o, 187.0, 182.0, &c.walk.checked_text(), INK);
-            wpf::text(ui, o, 187.0, 196.0, &c.walk.questionable_text(), INK);
+            let label = l("Etat :", "Status:");
+            wpf::text(ui, o, 21.0, 182.0, label, INK);
+            // After the label (English's is wider than VIS-66's French).
+            let x = (21.0 + wpf::width(ui, label) + 4.0).max(53.0);
+            let (status, checked, questionable) = if crate::i18n::french() {
+                let w = &c.walk;
+                (
+                    w.status().to_string(),
+                    w.checked_text(),
+                    w.questionable_text(),
+                )
+            } else {
+                let done = c.walk.finished();
+                let status = if done {
+                    "Check complete"
+                } else {
+                    "Questionable word"
+                };
+                let n = c.walk.words_checked();
+                let q = c.walk.questionable_count();
+                (
+                    status.to_string(),
+                    format!("{n} word(s) checked"),
+                    format!("{q} Questionable"),
+                )
+            };
+            wpf::text(ui, o, x, 182.0, &status, INK);
+            wpf::text(ui, o, 187.0, 182.0, &checked, INK);
+            wpf::text(ui, o, 187.0, 196.0, &questionable, INK);
             if let Some(e) = &c.error {
                 wpf::text(ui, o, 21.0, 212.0, e, egui::Color32::RED);
             }
