@@ -33,10 +33,6 @@ find	Format > Taille > 12	unchecked	check marks of the active text in the annex;
 find	Format > Style > Texte brut	unchecked	check marks of the active text in the annex; no text formatting from the menu
 find	Format > Interligne > Simple	unchecked	check marks of the active text in the annex; no text formatting from the menu
 layout	Affichage > Afficher	missing	BaseCraft lacks it: no View › Show options (buttons, sample data, text and field boundaries…) in Layout mode
-layout	Affichage > Guides > Aligner sur les guides	grey	BaseCraft lacks it: no snapping setting or dynamic guides (LAY-14 🔸)
-layout	Affichage > Guides > Aligner sur les guides	unchecked	BaseCraft lacks it: no snapping setting or dynamic guides (LAY-14 🔸)
-layout	Affichage > Guides dynamiques	grey	BaseCraft lacks it: no snapping setting or dynamic guides (LAY-14 🔸)
-layout	Affichage > Guides dynamiques	unchecked	BaseCraft lacks it: no snapping setting or dynamic guides (LAY-14 🔸)
 layout	Affichage > Objets > Onglet Rubriques	checked	BaseCraft opens Layout mode with the Objects pane shown on its Fields tab
 layout	Modèles > Supprimer le modèle...	grey	the test file has one layout
 layout	Modèles > Activer le Modèle > Suivant	grey	the test file has one layout

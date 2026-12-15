@@ -21,8 +21,6 @@
 *	Edit > Spelling > Check Selection...	state: greyed in Layout mode in every state FileMaker was tried in (LOC-03 v1.2 §2.1.1)
 *	Edit > Spelling > Correct Word...	state: greyed in Layout mode in every state FileMaker was tried in (LOC-03 v1.2 §2.1.1)
 *	View > Page Margins	state: greyed in every state FileMaker was tried in (LAY-14 §2.6)
-*	View > Guides > Snap to Guides	BaseCraft lacks it: no snapping setting (LAY-14 🔸)
-*	View > Dynamic Guides	BaseCraft lacks it: no dynamic guides (LAY-14 🔸)
 *	View > Formatting Bar	BaseCraft lacks it: no formatting bar
 *	View > Actual Size	state: the zoom is already 100 %
 *	Insert > Merge Variable	BaseCraft lacks it: no merge variable insertion

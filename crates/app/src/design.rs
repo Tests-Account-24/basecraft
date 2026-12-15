@@ -34,6 +34,8 @@ pub(crate) mod objects;
 pub(crate) mod panes;
 pub(crate) mod parts_ui;
 pub(crate) mod report;
+#[cfg(test)]
+mod sweep_tests;
 pub(crate) mod themes;
 
 const RULER: f32 = 18.0;
@@ -346,6 +348,15 @@ impl Step {
 /// The width the Insert menu gives a one-line text (LAY-09 v1.10–v1.11).
 // ponytail: Helvetica widths at 12 points + 12 (43 and 47 pt for `<<t>>`,
 // `<<n>>` as in FileMaker; within a few points elsewhere).
+/// APP-11 v1.1 §2.6: the faces Format › Style sets on a text object in
+/// Layout mode (its style's, as the Inspector's B I U S).
+pub(crate) const LAYOUT_FACES: [fmstore::styled::Attr; 4] = [
+    fmstore::styled::attr::BOLD,
+    fmstore::styled::attr::ITALIC,
+    fmstore::styled::attr::UNDERLINE,
+    fmstore::styled::attr::STRIKE,
+];
+
 fn text_width(t: &str) -> f64 {
     f64::from(print::chart::text_width(t, 12.0, false).round()) + 12.0
 }
@@ -446,6 +457,10 @@ pub struct Designer {
     tool_locked: bool,
     /// LAY-14 §2.5: View › Guides › Show Guides (on by default).
     pub show_guides: bool,
+    /// LAY-14 v1.2 §2.8: View › Guides › Snap to Guides and View ›
+    /// Dynamic Guides, both on by default.
+    pub snap_guides: bool,
+    pub dynamic_guides: bool,
     /// LAY-14 §2.6: View › Page Breaks (off by default).
     pub show_page_breaks: bool,
     /// LAY-14 §2.4: the local overrides Edit › Copy Object Style took
@@ -683,6 +698,8 @@ impl Designer {
             field_anchor: None,
             tool_locked: false,
             show_guides: true,
+            snap_guides: true,
+            dynamic_guides: true,
             show_page_breaks: false,
             style_clip: None,
             painter: None,
@@ -1584,8 +1601,12 @@ impl Designer {
         }
     }
 
-    /// Vertical (x) and horizontal (y) snap lines: the guides.
+    /// Vertical (x) and horizontal (y) snap lines: the guides, when Snap
+    /// to Guides is on.
     fn snap_lines(&self) -> (Vec<f64>, Vec<f64>) {
+        if !self.snap_guides {
+            return Default::default();
+        }
         let xs = self
             .layout
             .guides
@@ -1876,9 +1897,10 @@ impl Designer {
             Tool::Line => (100.0, 0.0),
             Tool::Portal => (320.0, 150.0),
             Tool::TabControl => (360.0, 220.0),
-            Tool::PopoverButton => (100.0, 30.0),
+            // APP-09 v1.2 §2.6: the inserted sizes.
+            Tool::PopoverButton => (20.0, 30.0),
             Tool::SlideControl => (290.0, 170.0),
-            Tool::ButtonBar => (300.0, 30.0),
+            Tool::ButtonBar => (300.0, 44.0),
             Tool::WebViewer => (300.0, 150.0),
             Tool::Chart => (360.0, 240.0),
             _ => (100.0, 60.0),
@@ -1976,20 +1998,24 @@ impl Designer {
     /// APP-09 v1.1 §2.5 (B11, B14): *Insertion › Bouton popover* and
     /// *Barre de boutons* (and VIS-77's *Panneau à volets*) make the
     /// object at once, with no drag, at the
-    /// point last clicked (🔸 its size: the tool's click size), its setup
-    /// panel open.
+    /// point last clicked, its setup panel open. APP-09 v1.2 §2.6: a
+    /// popover button 20 × 30, a button bar 300 × 44; with no click yet,
+    /// right of the layout ([`Self::no_click_corner`]).
     pub fn insert_now(&mut self, tool: Tool) {
         let p = self.place.unwrap_or(egui::pos2(20.0, 20.0));
+        let (left, top) = self
+            .no_click_corner(tool)
+            .unwrap_or((f64::from(p.x), f64::from(p.y)));
         let (w, h) = match tool {
-            Tool::ButtonBar => (300.0, 30.0),
+            Tool::ButtonBar => (300.0, 44.0),
             Tool::SlideControl => (290.0, 170.0),
-            _ => (100.0, 30.0),
+            _ => (20.0, 30.0),
         };
         let rect = Bounds {
-            top: f64::from(p.y),
-            left: f64::from(p.x),
-            bottom: f64::from(p.y) + h,
-            right: f64::from(p.x) + w,
+            top,
+            left,
+            bottom: top + h,
+            right: left + w,
         };
         match tool {
             Tool::ButtonBar => self.insert_button_bar(rect),
@@ -3727,6 +3753,148 @@ impl Designer {
             });
     }
 
+    /// APP-11 v1.1 §2.6: the text objects selected, which Format's text
+    /// commands act on in Layout mode.
+    fn text_targets(&self) -> Vec<u64> {
+        self.layout
+            .objects
+            .iter()
+            .filter(|o| o.kind == kind::TEXT && self.sel.contains(&o.id))
+            .map(|o| o.id)
+            .collect()
+    }
+
+    /// APP-11 v1.1 §2.6: Format's state for the first text object
+    /// selected (its style's font, size, faces and colour), and the font
+    /// families it lists; `None` with no text object selected.
+    pub(crate) fn text_style(&self, doc: &Doc) -> Option<(crate::textstyle::Current, Vec<String>)> {
+        use fmstore::styled::{CharStyle, ParaStyle, mask};
+        let o = self.object(*self.text_targets().first()?)?;
+        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let style = ObjectStyle::parse(&o.style_raw);
+        let lk = look::resolve(theme, &style);
+        let props = theme
+            .map(|t| t.resolve(&style, SELF, NORMAL))
+            .unwrap_or_default();
+        let [r, g, b, a] = lk.color.to_array();
+        let size = lk.font_size.round().clamp(1.0, 999.0) as u16;
+        let mut chars = CharStyle::plain(size, [r, g, b, a]);
+        for (m, p, yes) in [
+            (mask::BOLD, prop::FONT_WEIGHT, 2),
+            (mask::ITALIC, prop::FONT_STYLE, 2),
+            (mask::UNDERLINE, prop::UNDERLINE, 1),
+            (mask::STRIKE, prop::STRIKETHROUGH, 1),
+        ] {
+            chars.set_face_attr(m, props.enum_value(p) == Some(yes));
+        }
+        let family = |f: &str| f.split(',').next().unwrap_or_default().trim().to_string();
+        let cur = crate::textstyle::Current {
+            chars,
+            para: ParaStyle::new(0, 1.0, lk.align + 1),
+            family: lk
+                .family
+                .as_deref()
+                .map_or_else(|| tr("Default").to_string(), family),
+            size,
+            rgb: [r, g, b],
+        };
+        let mut names: Vec<String> = self.fonts.iter().map(|f| family(&f.1)).collect();
+        names.sort_by_key(|s| s.to_lowercase());
+        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        Some((cur, names))
+    }
+
+    /// APP-11 v1.1 §2.6: a Format text command on the text objects
+    /// selected, as the Inspector's text settings; each then fits its
+    /// text (« 200 → 88 pt » after *Gras*). False with no text object.
+    pub(crate) fn format_texts(&mut self, doc: &Doc, f: &crate::textstyle::Fmt) -> bool {
+        use crate::textstyle::Fmt;
+        use fmstore::styled::{Attr, attr};
+        let ids = self.text_targets();
+        let Some((cur, _)) = self.text_style(doc) else {
+            return false;
+        };
+        let face = |a: Attr| match a {
+            attr::BOLD => Some((prop::FONT_WEIGHT, 2, 1, "bold")),
+            attr::ITALIC => Some((prop::FONT_STYLE, 2, 1, "italic")),
+            attr::UNDERLINE => Some((prop::UNDERLINE, 1, 0, "underline")),
+            attr::STRIKE => Some((prop::STRIKETHROUGH, 1, 0, "strike")),
+            _ => None,
+        };
+        let size = |s: u16| Some(pt(f64::from(s)));
+        match f {
+            Fmt::Font(name) => {
+                let Some(i) = self.fonts.iter().find_map(|(i, n)| {
+                    let first = n.split(',').next().unwrap_or_default().trim();
+                    first.eq_ignore_ascii_case(name).then_some(*i)
+                }) else {
+                    return false;
+                };
+                self.set_prop(&ids, "font", prop::FONT_FAMILY, Some(theme::Value::Enum(i)));
+            }
+            Fmt::Size(s) => self.set_prop(&ids, "size", prop::FONT_SIZE, size(*s)),
+            Fmt::Grow(up) => {
+                let s = crate::textstyle::step(cur.size, *up);
+                self.set_prop(&ids, "size", prop::FONT_SIZE, size(s));
+            }
+            Fmt::Face(m) => {
+                let Some((p, yes, no, what)) = face(*m) else {
+                    return false;
+                };
+                let v = if cur.has(*m) { no } else { yes };
+                self.set_prop(&ids, what, p, Some(theme::Value::Enum(v)));
+            }
+            Fmt::Plain => {
+                for m in LAYOUT_FACES {
+                    if let Some((p, _, no, _)) = face(m) {
+                        self.set_prop(&ids, "plain", p, Some(theme::Value::Enum(no)));
+                    }
+                }
+            }
+            Fmt::Color([r, g, b]) => {
+                let v = theme::Value::Color(rgba(Color32::from_rgb(*r, *g, *b)));
+                self.set_styles(&ids, "text", |s| {
+                    let s = theme::with_local_prop(s, TEXT, NORMAL, prop::COLOR, None);
+                    theme::with_local_prop(&s, SELF, NORMAL, prop::COLOR, Some(&v))
+                });
+            }
+            Fmt::Align(_) | Fmt::Spacing(_) => return false,
+        }
+        self.fit_texts(doc, &ids);
+        true
+    }
+
+    /// APP-11 v1.1 §2.6: text objects `ids` as wide as their longest
+    /// line in their font (a right-aligned one keeps its right edge). A
+    /// wrapping text keeps a width its lines do not fill. ponytail: the
+    /// width of Helvetica at the text's size and weight, as [`text_width`].
+    fn fit_texts(&mut self, doc: &Doc, ids: &[u64]) {
+        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        for o in self
+            .layout
+            .objects
+            .iter_mut()
+            .filter(|o| ids.contains(&o.id))
+        {
+            let lk = look::resolve(theme, &ObjectStyle::parse(&o.style_raw));
+            let text = o.text.clone().unwrap_or_default();
+            let w = text
+                .split(['\r', '\n'])
+                .map(|l| f64::from(print::chart::text_width(l, lk.font_size, lk.bold).round()))
+                .fold(0.0, f64::max)
+                + 12.0;
+            let wraps = o.text_flags.unwrap_or(0) & fmstore::layouts::TEXT_WRAP != 0;
+            if wraps && w > o.bounds.right - o.bounds.left {
+                continue;
+            }
+            if lk.align == 2 {
+                o.bounds.left = o.bounds.right - w;
+            } else {
+                o.bounds.right = o.bounds.left + w;
+            }
+        }
+    }
+
     fn data_tab(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
         let Some(o) = self.object(ids[0]).cloned() else {
             return;
@@ -5081,17 +5249,48 @@ impl Designer {
         self.place_inside(id);
     }
 
+    /// LAY-13 v1.1 §2.3, APP-09 v1.2 §2.6: the top-left corner of what
+    /// *Insertion* makes with no click yet on the layout, right of the
+    /// layout's width (seen at 1485 / 1602 / 1462 pt for a 1032 pt
+    /// layout); a second insert lands on the same spot. ponytail: 🔸 the
+    /// rule is not known; the observed corners, offset from the width.
+    /// The visual fixtures: a click on the empty layout at `p`.
+    #[cfg(test)]
+    pub(crate) fn set_place(&mut self, p: Pos2) {
+        self.place = Some(p);
+    }
+
+    fn no_click_corner(&self, tool: Tool) -> Option<(f64, f64)> {
+        let (dx, y) = match tool {
+            Tool::PopoverButton => (570.0, 379.0),
+            Tool::ButtonBar => (430.0, 363.0),
+            Tool::Field => (453.0, 369.0),
+            _ => return None,
+        };
+        self.place.is_none().then_some((self.layout.width + dx, y))
+    }
+
     /// LAY-13 §2.1: *Insertion › Rubrique/Contrôle* item `i` (the order
     /// of [`CONTROLS`]) opens the *Rubrique* dialog, *Adjoindre le titre*
-    /// on; OK makes the field object at the placement point.
+    /// on; OK makes the field object at the placement point. v1.1 §2.3:
+    /// with no click yet, right of the layout, without its label.
     pub fn open_insert_control(&mut self, i: usize) {
         self.end_text_edit();
         let (_, h) = INSERTED[i];
+        let rect = match self.no_click_corner(Tool::Field) {
+            Some((left, top)) => Bounds {
+                top,
+                left,
+                bottom: top + h,
+                right: left + 253.0,
+            },
+            None => self.centred(253.0, h),
+        };
         self.dialog = Some(Dialog::Field {
-            rect: self.centred(253.0, h),
+            rect,
             to: (self.layout.table_occurrence & 0xFFF) as u32,
             field: None,
-            label: true,
+            label: self.place.is_some(),
             target: None,
             control: Some(i),
             merge: false,

@@ -2164,17 +2164,29 @@ pub(super) fn calc_dialog(
     doc: &Doc,
     c: &mut Option<CalcEdit>,
 ) -> Option<String> {
-    calc_dialog_titled(ctx, doc, c, t("Specify Calculation"), None)
+    calc_dialog_titled(ctx, doc, c, t("Specify Calculation"), None, None)
 }
 
+/// LAY-09 v1.12 §2.1.5: the result types of a layout calculation's
+/// « Calcul » (no *Conteneur*).
+pub(crate) const RESULT_TYPES: [(&str, &str); 5] = [
+    ("Texte", "Text"),
+    ("Nombre", "Number"),
+    ("Date", "Date"),
+    ("Heure", "Time"),
+    ("Horodatage", "Timestamp"),
+];
+
 /// [`calc_dialog`] under `title`, with `note` above the formula (LAY-09
-/// v1.11 §2.1.4's « Calcul »).
+/// v1.11 §2.1.4's « Calcul »), and with `result` its « Le résultat du
+/// calcul est » list ([`RESULT_TYPES`], v1.12 §2.1.5).
 pub(super) fn calc_dialog_titled(
     ctx: &egui::Context,
     doc: &Doc,
     c: &mut Option<CalcEdit>,
     title: &str,
     note: Option<&str>,
+    result: Option<&mut usize>,
 ) -> Option<String> {
     let (text, to, search) = c.as_mut()?;
     let mut close = None;
@@ -2186,6 +2198,27 @@ pub(super) fn calc_dialog_titled(
             ui.label(n);
         }
         crate::workspace::calc_editor(ui, &doc.db, to, search, text);
+        if let Some(r) = result {
+            let name = |i: usize| {
+                let (fr, en) = RESULT_TYPES[i];
+                if crate::i18n::french() { fr } else { en }
+            };
+            ui.horizontal(|ui| {
+                let label = if crate::i18n::french() {
+                    "Le résultat du calcul est"
+                } else {
+                    "Calculation result is"
+                };
+                ui.label(label);
+                egui::ComboBox::from_id_salt("calc_result")
+                    .selected_text(name(*r))
+                    .show_ui(ui, |ui| {
+                        for i in 0..RESULT_TYPES.len() {
+                            ui.selectable_value(r, i, name(i));
+                        }
+                    });
+            });
+        }
         ui.horizontal(|ui| {
             if ui.button("OK").clicked() {
                 close = Some(true);

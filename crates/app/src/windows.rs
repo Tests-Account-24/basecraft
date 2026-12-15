@@ -386,6 +386,8 @@ impl App {
         self.last_sort.clone_from(&x.last_sort);
         self.designer = Some(fresh);
         self.wins.extras.insert(front.name, x);
+        // APP-13 v1.2 §2.5: it opens maximised, as the first window.
+        self.wins.adjust = Some((w.name.clone(), script::Adjust::Maximize));
         self.win = w;
         self.mode = Some(Mode::Layout);
     }
@@ -614,6 +616,16 @@ impl App {
             // SCR-16 v1.2 §2.4: a Card is centred on its parent's content
             // area, no larger than it.
             let card_in = self.card_parent(&ctx, name, root_vp, embedded);
+            // APP-13 v1.2 §2.5: a new OS window asked maximised.
+            if !embedded
+                && self
+                    .wins
+                    .adjust
+                    .take_if(|(n, a)| n == name && matches!(a, script::Adjust::Maximize))
+                    .is_some()
+            {
+                b = b.with_maximized(true);
+            }
             if !embedded && let Some(pr) = card_in {
                 let size = size.min(pr.size());
                 b = b
