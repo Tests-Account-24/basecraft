@@ -1,0 +1,167 @@
+# Changelog
+
+All notable changes to BaseCraft are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+First public version, covering the work from 2026-11-27 to 2026-12-15.
+BaseCraft is an independent desktop database that opens and saves `.fmp12`
+files; it is not affiliated with Claris.
+
+Measured state (counts asserted by tests, see the linked pages):
+
+- Calculation functions: 220 implemented, 16 partial, of 236
+  ([COVERAGE.md](docs/COVERAGE.md)); 1,934 of 1,987 oracle expressions give
+  FileMaker Pro 26's result.
+- `Get()` flags: 135 implemented, 3 partial, of 138.
+- Script steps: 162 implemented, 15 partial, 45 that return FileMaker's own
+  desktop error by design (AI, server, plug-ins, iOS), of 222.
+- Script triggers: 22 of 26. Layout object kinds: 15 full, 4 partial, of 19.
+  Field control styles: 5 full, 2 partial, of 7. Error codes: 63 of 300 raised.
+- Usable from the UI: 65 of 86 user capabilities (20 partial, 1 missing;
+  [USABILITY.md](docs/USABILITY.md)).
+- Windows compared with FileMaker Pro 26 and visually verified: 92 of 110
+  ([VISUAL.md](docs/VISUAL.md)).
+
+### Added
+
+#### File and schema
+
+- Read and write `.fmp12` files (HBAM7): tables, fields, field options,
+  relationships, value lists, custom functions, scripts, layouts, themes,
+  accounts and privilege sets. FileMaker Pro 26 opens the files written.
+- Saves as FileMaker does: each commit or dialog OK is written to the open
+  file in place, page by page (`in_place_saves=false` or the CLI's
+  `--whole-file` writes a whole new file instead).
+- Launch Center: create a blank file, convert CSV, tab text or Excel, open
+  recent and favourite files.
+- File › Manage › Database: tables, fields of every type, auto-enter,
+  validation and storage options, calculation and summary fields,
+  relationships list and graph (drag, resize, collapse, edit links).
+- File › Manage: Value Lists (including lists from another file), Custom
+  Functions, Security (accounts, privilege sets, extended privileges), Layouts,
+  Themes, Custom Menus, Containers, External Data Sources (in part).
+- Save a Copy As (copy, compacted, clone, self-contained, encrypted), Save a
+  Copy as XML, Recover and consistency check.
+- Encryption at rest: encrypted files open with their password and are saved
+  encrypted; secure and open external container storage.
+- Remote files: work on a file hosted by FileMaker Server through its Data
+  API (File › Open Remote, `basecraft-cli`).
+
+#### Layouts
+
+- Layout mode: tool palette, Inspector, Objects pane, rulers and guides,
+  arrange (group, align, distribute, order, lock, rotate), undo and redo.
+- Object kinds: fields with every control style, text, shapes, pictures,
+  portals, tab and slide controls, popovers, button bars, buttons, web
+  viewers, charts.
+- Parts and Part Setup, Layout Setup, New Layout/Report with the report
+  assistant, label and envelope layouts, Set Tab Order on the layout.
+- Conditional formatting, hide-object-when, merge fields, symbols and layout
+  calculations, object and layout script triggers.
+- Themes and styles: BaseCraft's own theme on new layouts; styles of existing
+  files drawn; Save as New Style and theme management.
+
+#### Browse/Find
+
+- Browse mode in form, list and table views; several windows; status
+  toolbar; right-click context menus.
+- Records: new, duplicate, delete, commit, revert; portals with a creation
+  row; Replace Field Contents; Find/Replace, Find Again; spelling; whole-record
+  copy; styled text from the Format menu and the formatting bar.
+- Find mode with requests, operators and omit; constrain, extend, modify last
+  find; Quick Find; saved and recent finds; Sort Records; Show All / Omit /
+  Show Omitted Only.
+- Import records (tab, CSV, merge, Excel, XML, folders, FileMaker files;
+  ODBC through a system DSN) and export records (text formats, Excel, XML).
+- Clipboard exchange with FileMaker Pro on Windows (its clipboard formats).
+- Web viewers in Browse mode (WebView2, WKWebView, WebKitGTK 4.1) with the
+  `FileMaker.PerformScript` bridge.
+
+#### Scripts
+
+- Script Workspace: create, edit and delete scripts and steps with their
+  options, script folders, copy and paste as FileMaker's XML.
+- Script engine with call stack, variables, error capture, transactions and
+  record locks; scripts run from menus, buttons and triggers.
+- Script Debugger and Data Viewer.
+- Custom menus and menu sets in Browse, Find and Preview modes.
+- Add-ons: install, uninstall, create.
+
+#### Calculations
+
+- Calculation engine with FileMaker's syntax, stored and unstored
+  calculations, dependency-ordered recalculation, repetitions, custom
+  functions, ExecuteSQL (joins, subqueries, UNION, system tables), JSON,
+  text, number, date/time, trigonometry, financial, container, design and
+  `Get()` functions; formulas shown and typed in the active locale (French
+  function names in the French interface).
+- Locale handling: the file's own date, time and number formats; collation
+  for the 54 index languages.
+
+#### Output
+
+- Preview mode with pagination: sub-summaries, grand summaries, footers,
+  page breaks, sliding objects, page numbers.
+- PDF output (File › Print, Save Records as PDF, script steps, CLI) with the
+  installed TrueType fonts, or egui's bundled fonts as a fallback.
+- Save Records as Excel, Snapshot Links, Send Mail, Database Design Report
+  (HTML and XML).
+
+#### Other
+
+- `basecraft-cli`: JSON command line for scripts and AI agents (create files,
+  edit the schema, read, find, sort and edit records, import, export, print to
+  PDF), and an MCP server (`basecraft-cli mcp`).
+- Web version (WebAssembly) at https://ripleyxlr8.github.io/basecraft/: files
+  stay on the user's machine; Save downloads the file.
+- French and English interfaces.
+
+### Fixed
+
+Fixes found by the user-journey tests (USABILITY.md, QA 2026-12-15) and
+issue #1, among others:
+
+- Edit Relationship, Sort Records and Portal Setup showed only three fields
+  of their lists.
+- File › Save did not add a new file to Recent.
+- Dynamic menus: globals in layout calculations, buttons in portal rows and
+  popovers.
+- QA round 2: validation message, find with the file's locale, the Text tool,
+  Part Definition boxes, New Record putting the typing into the new record's
+  first field, among 11 bugs fixed.
+- A record is committed by a click on the layout background; the Format menu
+  keeps the selection.
+- Large files: opening and saving read only what they need (a one-record
+  save on a 36 MB file from 13 s to 0.6 s); in-place commits no longer
+  corrupt index pages written in a non-shortest form; rewrites are refused
+  when a table's leaf chain misses sectors.
+
+### Known limitations
+
+- No sharing or hosting: File › Sharing is greyed; FileMaker Server is
+  reached only through the Data API (Remote files). A separate project,
+  basecraft-server, is at an early stage.
+- Printing hands BaseCraft's PDF to the OS viewer; printer and copies are
+  chosen there. Page setup is not saved in the file and has no scale.
+- No AI or model functions (GetEmbedding, GetTokenCount, ComputeModel,
+  PredictFromModel, GetRAGSpaceInfo, …) and no AI script steps: they return
+  FileMaker's own "not available" error. No iOS-only features (Live Text).
+- Plug-ins: installation is recorded, but no native plug-in code is loaded.
+- 21 of 86 user capabilities are partial or missing, among them External Data
+  Sources (another file's occurrence shows no records; ODBC sources not
+  saved), container Transfer Data, parts of Custom Menus, themes and text
+  formatting in Layout mode (see [GAPS.md](docs/GAPS.md)).
+- Encryption: encrypting a plain file from the app and AES-128 files are not
+  supported. External-server and OAuth accounts cannot log in; "Run script
+  with full access privileges" is not honoured.
+- CryptEncrypt / CryptDecrypt use their own byte layout, not readable by
+  FileMaker.
+- Linux: web viewers need WebKitGTK 4.1 and an X11 or XWayland window; under
+  Wayland they show a placeholder. The clipboard exchanges text only on Linux,
+  macOS and the web.
+- The builds are not code-signed.
+
+[Unreleased]: https://github.com/ripleyXLR8/basecraft/commits/main
