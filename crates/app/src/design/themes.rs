@@ -86,7 +86,9 @@ pub(crate) fn name_window(
     error: Option<&String>,
 ) -> Option<bool> {
     let mut done = None;
+    // Foreground: over Manage Themes' measured window (VIS-84).
     egui::Window::new(tr(title))
+        .order(egui::Order::Foreground)
         .collapsible(false)
         .show(ctx, |ui| {
             ui.label(tr(label));

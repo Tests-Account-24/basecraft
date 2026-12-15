@@ -147,7 +147,7 @@ KINDS = ("bouton crayon", "bouton cadenas", "bouton", "icône", "zone de saisie"
 
 # Parenthesised labels of what is drawn, not a control: compared by the
 # pixel score, or found inside the BaseCraft control holding them.
-DECOR = ("séparateur", "image", "grande icône", "panneau", "bord", "icône", "élément", "fond", "barre de défilement", "rangée", "poignée", "liste des",
+DECOR = ("zone)", "groupe)", "séparateur", "image", "grande icône", "panneau", "bord", "icône", "élément", "fond", "barre de défilement", "rangée", "poignée", "liste des",
          "cadre", "page", "ligne", "ancre", "objet schématique", "flèche", "graphique", "barre de titre", "barre de menus")
 
 
@@ -205,9 +205,11 @@ def described(label):
 
 # What FileMaker shows that is not BaseCraft's to draw, in capture pixels:
 # Claris's remote announcement banner (VIS-40); Claris's add-ons (their
-# tiles, groups and details) and its Marketplace link (VIS-69). Left to
-# the pixel score.
+# tiles, groups and details) and its Marketplace link (VIS-69); a « U »
+# panel Windows' colour dialog reports outside its window (VIS-93). Left
+# to the pixel score.
 NOT_OURS = {
+    "VIS-93": [(449, 331, 20, 60)],
     "VIS-40": [(121, 60, 558, 121)],
     "VIS-69": [(1, 83, 3499, 892), (3500, 31, 325, 944), (1597, 988, 308, 15)],
 }
@@ -227,6 +229,16 @@ def decorative(ctl, states):
         return True
     inner = label.strip().lstrip("(").lower()
     return label.strip().startswith("(") and inner.startswith(DECOR)
+# A control the sheet names by its kind alone, « (case à cocher) »: the
+# nearest widget of that role (the newer sheets name unlabelled controls so).
+ROLES = {
+    "(case à cocher)": ("CheckBox",),
+    "(zone de saisie)": ("TextInput", "MultilineTextInput"),
+    "(liste déroulante)": ("ComboBox",),
+    "(bouton radio)": ("RadioButton",),
+}
+
+
 def match(ctl, widgets, used):
     """BaseCraft's widget for a sheet control: same label, else same once
     normalised, else one containing it, else (a parenthesised description)
@@ -245,6 +257,7 @@ def match(ctl, widgets, used):
         # « (rubrique ::ClientId du portail) »: a related field.
         lambda w: desc and desc.startswith("::") and norm(w["label"]).endswith(desc),
         lambda w: value and not w["label"] and w["value"] == value,
+        lambda w: w.get("role") in ROLES.get(ctl["label"].strip(), ()),
     ):
         found = [i for i, w in enumerate(widgets) if i not in used and test(w)]
         if found:
@@ -305,6 +318,7 @@ def layout_score(sheet, bc):
         desc, value = described(ctl["label"])
         bare = plain(ctl["label"])
         named = desc and (norm(got) == desc or (desc.startswith("::") and norm(got).endswith(desc)))
+        named = named or w.get("role") in ROLES.get(ctl["label"].strip(), ())
         if got not in (ctl["label"], bare, value) and not named:
             notes.append(f"label « {got} »")
         if ctl.get("font") and not same_font(ctl["font"], font["family"]):

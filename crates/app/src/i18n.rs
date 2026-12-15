@@ -692,6 +692,8 @@ mod tests {
         "Format",
         // FND-08 §2.3.1: the request list's column.
         "Action",
+        // VIS-87: FileMaker's French check box reads « Action: » too.
+        "Action:",
         // IO-05 §2.3: the SELECT tab's list.
         "Tables",
         // APP-03 §2.4: the cache intervals read the same.
