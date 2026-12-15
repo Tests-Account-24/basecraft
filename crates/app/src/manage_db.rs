@@ -200,6 +200,8 @@ pub(crate) struct Options {
     select: Option<(usize, usize)>,
     /// « Gérer les liens… » picked in the field list's table menu.
     manage_links: bool,
+    /// The validation message's formula when it is not a plain text.
+    message_formula: Option<String>,
 }
 
 /// The operators in the order « Modifier le lien » lists them (SCH-04 §2.3).
@@ -679,6 +681,27 @@ fn delocalize(s: &mut Option<String>, loc: calc::Locale) {
     }
 }
 
+/// `text` as a calculation's string literal.
+fn quote(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The text of `formula` when it is one string literal ([`quote`]'s
+/// inverse).
+fn unquote(formula: &str) -> Option<String> {
+    let inner = formula.trim().strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => out.push(chars.next()?),
+            '"' => return None,
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
 /// The five fields a new table gets (APP-05 §2.3). 🔸 Their options are
 /// FileMaker's usual ones (UUID key, creation and modification stamps);
 /// their comments are not known.
@@ -916,6 +939,15 @@ impl Dialog {
         if let Some(c) = &mut spec.auto_enter.calculation {
             *c = crate::fr_names::display(c);
         }
+        // The message box holds the message's text; a message made by a
+        // calculation in FileMaker is shown, and kept, as its formula.
+        let mut message_formula = None;
+        if let Some(m) = &mut spec.validation.message {
+            match unquote(m) {
+                Some(text) => *m = text,
+                None => message_formula = Some(m.clone()),
+            }
+        }
         let value_lists = Editor::open(&self.file)
             .map(|ed| {
                 ed.value_lists()
@@ -943,6 +975,7 @@ impl Dialog {
             define: None,
             select: None,
             manage_links: false,
+            message_formula,
         });
     }
 
@@ -3224,7 +3257,11 @@ impl Dialog {
                 }
                 delocalize(&mut spec.auto_enter.calculation, loc);
                 delocalize(&mut spec.validation.calculation, loc);
-                delocalize(&mut spec.validation.message, loc);
+                // The typed message is text: a calculation of one string.
+                match &mut spec.validation.message {
+                    Some(m) if Some(&*m) != o.message_formula.as_ref() => *m = quote(m),
+                    m => delocalize(m, loc),
+                }
                 let t = self.table;
                 let written = match o.field {
                     None => self.edit(move |ed| ed.add_field(t, &spec)),

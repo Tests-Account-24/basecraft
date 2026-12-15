@@ -351,13 +351,23 @@ pub fn slide_control(
         }
     }
     if o.flags & slide::NO_DOTS == 0 && ps.len() > 1 {
-        for (c, p) in dots(painter, lk, r, ps.len(), at).into_iter().zip(&ps) {
+        let word = if crate::i18n::french() {
+            "Panneau"
+        } else {
+            "Panel"
+        };
+        let dots = dots(painter, lk, r, ps.len(), at).into_iter().zip(&ps);
+        for (i, (c, p)) in dots.enumerate() {
             let hit = Rect::from_center_size(c, Vec2::splat(lk.dot.max(12.0)));
-            if ui
+            let dot = ui
                 .interact(hit, ui.scope_id().with(("dot", o.id, *p)), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            // Named (screen readers, UI tests): « Panel 2 ».
+            let name = format!("{word} {}", i + 1);
+            dot.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, true, i == at, &name)
+            });
+            if dot.clicked() {
                 chosen.insert(o.id, *p);
             }
         }

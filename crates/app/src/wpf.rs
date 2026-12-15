@@ -155,6 +155,8 @@ fn dialog_with(
         );
         if close_box {
             let xr = ui.interact(x, id.with("close"), Sense::click());
+            // Named as egui names a window's close button.
+            xr.widget_info(|| egui::WidgetInfo::labeled(Role::Button, true, "Close window"));
             if xr.hovered() {
                 p.rect_filled(x, 0.0, rgb(0xE81123));
             }
@@ -852,7 +854,7 @@ pub fn check_bare(ui: &Ui, r: Rect, name: &str, on: &mut bool, enabled: bool) ->
 
 fn check_box_at(
     ui: &Ui,
-    resp: Response,
+    mut resp: Response,
     left: f32,
     r: Rect,
     on: &mut bool,
@@ -865,6 +867,7 @@ fn check_box_at(
     check_box(ui.painter(), b, *on, enabled);
     if resp.clicked() {
         *on = !*on;
+        resp.mark_changed();
     }
     resp
 }

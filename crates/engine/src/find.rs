@@ -4,15 +4,17 @@
 //! occurrences to fmfind's [`fmfind::Table`] and [`fmfind::FindContext`].
 //!
 //! fmfind sees a record by its index in its table and a field by its id
-//! written in decimal (`"to::field"` for a related one). Values are read
-//! as [`Database::value`] gives them, in US formats (the formats criteria
-//! are typed in here), so the locale is en-US.
+//! written in decimal (`"to::field"` for a related one). Criteria are
+//! typed in the active locale's formats (LOC-01 §2.4.1), and values are
+//! given to fmfind in them.
 
 use std::collections::HashMap;
 
 use fmfind::sort::{FoundSet, SortKey, SortSpec};
 use fmfind::{FieldType, FindError, Language, RecordId};
 use fmp12::schema::DataType;
+
+use calc::Value;
 
 use crate::{Database, Order};
 
@@ -74,13 +76,26 @@ impl fmfind::Table for Tbl<'_> {
         Some((ty, lang))
     }
     fn value(&self, record: RecordId, field: &str) -> String {
-        field.parse().map_or_else(
-            |_| String::new(),
-            |f| self.db.value(self.table, record as usize, f).to_text(),
-        )
+        let Ok(f) = field.parse() else {
+            return String::new();
+        };
+        // In the locale criteria are typed in.
+        let v = self.db.value(self.table, record as usize, f);
+        let el = self.locale();
+        match v {
+            Value::Date(_) | Value::Time(_) | Value::Timestamp(_) => {
+                calc::value::to_cal(&v).to_text(el)
+            }
+            Value::Number(_) if el.decimal_sep != '.' => {
+                v.to_text().replace('.', &el.decimal_sep.to_string())
+            }
+            _ => v.to_text(),
+        }
     }
+    /// The active locale (LOC-01 §2.4.1): criteria are typed in its
+    /// formats, as everything the user types.
     fn locale(&self) -> &'static fmlocale::LocaleElements {
-        fmlocale::en_us()
+        self.db.active_locale()
     }
     fn global(&self, name: &str) -> bool {
         self.def(name).is_some_and(|f| f.def.global())

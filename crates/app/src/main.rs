@@ -45,6 +45,8 @@ mod i18n;
 #[cfg(test)]
 mod journey2_tests;
 #[cfg(test)]
+mod journey3_tests;
+#[cfg(test)]
 mod journey_tests;
 mod launch;
 #[cfg(test)]
@@ -203,7 +205,8 @@ struct App {
     request: BTreeMap<u32, String>,
     /// Whether the request being edited omits records.
     omit: bool,
-    /// Find mode was entered: its first field takes the insertion point.
+    /// Find mode was entered or a record made: the first field drawn
+    /// takes the insertion point.
     find_focus: bool,
     /// All find requests (the one being edited is copied in on change).
     requests: Vec<(BTreeMap<u32, String>, bool)>,
@@ -2038,6 +2041,8 @@ impl App {
         self.current.insert(t, n - 1);
         self.created = Some((t, r));
         self.dirty = true;
+        // As FileMaker: typing goes into the new record's first field.
+        self.find_focus = true;
         self.fire(event::RECORD_LOAD);
     }
 
@@ -2357,6 +2362,10 @@ impl App {
             egui::Sense::hover(),
         );
         let origin = resp.rect.min + Vec2::new(margin, 0.0);
+        // The journeys find the fields' boxes from it.
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::NULL.with("bc_browse_origin"), origin));
         // APP-10: the empty area's menu (the objects are drawn over it).
         let area = ui.interact(
             resp.rect,
@@ -2749,7 +2758,12 @@ impl App {
                                 Color32::from_gray(if on { 20 } else { 110 }),
                             );
                             let id = ui.scope_id().with(("tab", o.id, p.id));
-                            if ui.interact(tab, id, egui::Sense::click()).clicked() {
+                            let hit = ui.interact(tab, id, egui::Sense::click());
+                            // Named (screen readers, UI tests), as FileMaker's tabs.
+                            hit.widget_info(|| {
+                                egui::WidgetInfo::selected(egui::Role::Tab, true, on, &label)
+                            });
+                            if hit.clicked() {
                                 clicked_tab = Some((o.id, p.id));
                             }
                             x = tab.right();
@@ -4331,6 +4345,17 @@ fn draw_field(
                                 let before = menus::context::before_editor(ui, edit_id);
                                 let resp = display::put_editor(ui, at, ed);
                                 menus::context::after_editor(ui, &resp, before);
+                                // New Record: the first field takes the focus.
+                                // ponytail: the first drawn, not the first in
+                                // the tab order.
+                                if entry != FieldEntry::Selectable
+                                    && ui
+                                        .ctx()
+                                        .data_mut(|d| d.remove_temp::<bool>(find_focus_id()))
+                                        .is_some()
+                                {
+                                    resp.request_focus();
+                                }
                                 // LAY-06 v1.9 V32: a rotated field entered by
                                 // a click: as if the click were in this box,
                                 // before the nearest character on its line,
