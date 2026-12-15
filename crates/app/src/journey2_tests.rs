@@ -819,12 +819,15 @@ fn journey_custom_menus() {
     assert!(j.click("Custom Menu Sets"), "the sets tab");
     assert!(j.click("Create…"), "Create… a set");
     assert!(j.type_into("cms_name", "Mine"), "the set name box");
-    for row in [format!("{menu_name} {edit}"), "[Scripts] Scripts".into()] {
+    for (row, wheel) in [
+        (format!("{menu_name} {edit}"), -2000.0),
+        ("[Scripts] Scripts".into(), 2000.0),
+    ] {
         assert!(j.click("Add…"), "Add…");
-        // The list is longer than its box: scrolled down first.
-        j.wheel_over("[Format] Format", -400.0);
+        // The list is longer than its box: scrolled to the row first.
+        j.wheel_over("Select a menu to use:", wheel);
         assert!(j.press_label(&row), "{row} in Select a Menu");
-        assert!(j.click("OK"), "Select a Menu's OK");
+        assert!(j.click("Select"), "Select a Menu's Select");
     }
     assert!(j.click("OK"), "Edit Custom Menu Set's OK");
     assert!(j.click("OK"), "Manage Custom Menus' OK");

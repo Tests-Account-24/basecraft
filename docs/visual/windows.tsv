@@ -84,16 +84,17 @@ VIS-81	Import Themes (design/themes.rs)	Change Theme › Import Themes…	no fil
 VIS-82	Save as New Style (design/themes.rs)	Inspector › Styles › Save as New Style	field Nom	no reference yet (not delivered: not measured by the analyst yet)
 VIS-83	Manage Layouts folder (manage_layouts.rs)	Manage Layouts › New › Folder	folder name	verified
 VIS-83s	Manage Layouts as it opens (manage_layouts.rs)	Layout mode › File › Manage › Layouts…	the analyst's three layouts fnd, PP, CP	snapshot, fails: 15 of 29 (the analyst's layouts fnd, PP, CP are data: the fixture's Clients and Factures are VIS-06's state; FileMaker's hidden « Afficher les modèles par nom de dossier » and « Recherche » texts)
-VIS-84	Manage Themes (manage_themes.rs)	File › Manage › Themes…	the fixture's themes	no reference yet
-VIS-85	Manage Custom Menus, Custom Menus tab (custom_menus_ui.rs)	File › Manage › Custom Menus…	Custom Menus tab, no custom menu	no reference yet
-VIS-86	Manage Custom Menus, Custom Menu Sets tab (custom_menus_ui.rs)	File › Manage › Custom Menus… › Custom Menu Sets	[Standard FileMaker Menus]	no reference yet
-VIS-87	Edit Custom Menu (custom_menus_ui.rs)	Manage Custom Menus › Create… › Start with an empty menu › OK	new empty menu	no reference yet
-VIS-88	Définir un Raccourci (custom_menus_ui.rs)	Edit Custom Menu › Create › Keyboard Shortcut	no key pressed	no reference yet
-VIS-89	Specify FileMaker Command (custom_menus_ui.rs)	Edit Custom Menu › Create › Specify…	no command selected	no reference yet
-VIS-90	Select a Menu (custom_menus_ui.rs)	Edit Custom Menu › Create › Submenu	no menu selected	no reference yet
-VIS-91	Database Design Report (ddr.rs)	Tools › Database Design Report…	vis.fmp12, all items	no reference yet
-VIS-92	About box (app15.rs)	Help › About BaseCraft…	BaseCraft's version	no reference yet
-VIS-93	Couleurs (app15.rs)	Browse mode, cursor in Nom › Format › Text Color › Other Color…	the text's colour	no reference yet
+VIS-84	Manage Themes (manage_themes.rs)	File › Manage › Themes…	the fixture's themes	snapshot, fails: 15 of 16 (the theme's « # de modèles »: 2 layouts use it in the fixture, 3 in the analyst's file)
+VIS-85	Manage Custom Menus, Custom Menus tab (custom_menus_ui.rs)	File › Manage › Custom Menus…	Custom Menus tab, no custom menu	verified
+VIS-86	Manage Custom Menus, Custom Menu Sets tab (custom_menus_ui.rs)	File › Manage › Custom Menus… › Custom Menu Sets	[Standard FileMaker Menus]	verified
+VIS-87	Edit Custom Menu (custom_menus_ui.rs)	Manage Custom Menus › Create… › Start with an empty menu › OK	new empty menu	verified
+VIS-87c	Create Custom Menu (custom_menus_ui.rs)	Manage Custom Menus › Custom Menus › Create…	« Start with a standard FileMaker menu », Affichage	verified
+VIS-88	Définir un Raccourci (custom_menus_ui.rs)	Edit Custom Menu › Create › Keyboard Shortcut	no key pressed	verified
+VIS-89	Specify FileMaker Command (custom_menus_ui.rs)	Edit Custom Menu › Create › Specify…	no command selected	snapshot, fails: 7 of 39 (BaseCraft lists the 37 standard commands whose ids it knows; FileMaker lists all of them)
+VIS-90	Select a Menu (custom_menus_ui.rs)	Edit Custom Menu › Create › Submenu	no menu selected	verified
+VIS-91	Database Design Report (ddr.rs)	Tools › Database Design Report…	vis.fmp12, all items	snapshot, fails: 34 of 36 (the file line: the fixture is vis.fmp12, the analyst's file V1.fmp12)
+VIS-92	About box (app15.rs)	Help › About BaseCraft…	BaseCraft's version	verified
+VIS-93	Couleurs (app15.rs)	Browse mode, cursor in Nom › Format › Text Color › Other Color…	the text's colour	verified
 VIS-94	Send Mail (app15.rs)	File › Send › Mail…	defaults	verified (attachments greyed: a mailto: URL carries none)
 VIS-95	Other Symbol (design/objects.rs)	Layout mode › Insert › Other Symbol…	first row selected	verified
 VIS-96	« Numéro », Go to Layout / Request (browse.rs)	Layout mode › Layouts › Go to Layout › Go to…	layout 1 of 1	verified (the test duplicates Clients first: the analyst's file has 3 layouts)

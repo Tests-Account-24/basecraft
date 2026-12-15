@@ -1147,7 +1147,9 @@ impl Dialog {
         {
             self.copy(ui.ctx(), fmstore::clipboard::Selection::Tables(&[t]));
         }
-        if wpf::button(ui, b(528.0, 435.0), l("Coller", "Paste"), true, false).clicked() {
+        // VIS-03, VIS-22: greyed with nothing to paste.
+        let can = crate::fmclip::snippet(None).is_some();
+        if wpf::button(ui, b(528.0, 435.0), l("Coller", "Paste"), can, false).clicked() {
             self.paste(fmstore::clipboard::Target::File);
         }
         // ponytail: Importer... is not built: greyed.
@@ -1439,7 +1441,9 @@ impl Dialog {
                 fmstore::clipboard::Selection::Fields { table, ids: &ids },
             );
         }
-        if wpf::button(ui, b(607.0, 435.0), l("Coller", "Paste"), true, false).clicked() {
+        // VIS-03, VIS-22: greyed with nothing to paste.
+        let can = crate::fmclip::snippet(None).is_some();
+        if wpf::button(ui, b(607.0, 435.0), l("Coller", "Paste"), can, false).clicked() {
             self.paste(fmstore::clipboard::Target::Table(self.table));
         }
     }
@@ -4277,7 +4281,8 @@ pub(crate) fn calc_panes(
         .map(|(id, n)| (*id, n.as_str(), *id == context))
         .collect();
     let r = at(o, [254.0, 38.0, 198.0, 22.0]);
-    let open = choice.is_some();
+    // VIS-13: greyed too when the table has one occurrence (no choice).
+    let open = choice.is_some() && mine.len() > 1;
     if let Some(id) = wpf::combo_look(ui, r, "calc_context", &occ(context), open, &items, true)
         && let Some(c) = choice
     {

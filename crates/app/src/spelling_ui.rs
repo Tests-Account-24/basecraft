@@ -1116,8 +1116,12 @@ impl App {
                         .iter()
                         .map(|(id, n)| (*id, n.as_str(), Some(*id) == cur))
                         .collect();
-                    let r = at(o, [165.0, 316.0, 200.0, 22.0]);
-                    if let Some(v) = wpf::combo(ui, r, "fo_layout", shown, on, &items)
+                    // VIS-38: FileMaker's *Définir...* button, the layout
+                    // chosen beside it.
+                    wpf::text(ui, o, 248.0, 319.0, shown, INK);
+                    let r = at(o, [165.0, 316.0, 75.0, 22.0]);
+                    let define = l("Définir...", "Specify...");
+                    if let Some(v) = wpf::combo(ui, r, "fo_layout", define, on, &items)
                         && let Some(o) = opts.as_mut()
                     {
                         o.open_layout = Some(v);

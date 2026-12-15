@@ -361,6 +361,18 @@ pub fn text(ui: &Ui, o: Pos2, x: f32, y: f32, s: &str, ink: Color32) -> Response
     text_in(ui, r, s, s, ink)
 }
 
+/// `s` painted with its top-left at `(x, y)`, no widget: a caption
+/// FileMaker does not expose (a column header's, a drop-down's label).
+pub fn ink(ui: &Ui, o: Pos2, x: f32, y: f32, s: &str, ink: Color32) {
+    let g = galley(ui, s, ink);
+    ui.painter().galley(o + vec2(x, y - 1.0), g, ink);
+}
+
+/// [`ink`] ending at `right`.
+pub fn ink_right(ui: &Ui, o: Pos2, right: f32, y: f32, s: &str) {
+    ink(ui, o, right - width(ui, s), y, s, INK);
+}
+
 /// `s` ending at `right`.
 pub fn text_right(ui: &Ui, o: Pos2, right: f32, y: f32, s: &str) -> Response {
     let w = width(ui, s);
@@ -370,6 +382,18 @@ pub fn text_right(ui: &Ui, o: Pos2, right: f32, y: f32, s: &str) -> Response {
 /// `shown` (cut to `r` with « ... » if longer) in `r`, named `s`.
 pub fn text_in(ui: &Ui, r: Rect, s: &str, shown: &str, ink: Color32) -> Response {
     cut_in(ui, r, s, shown, ink, "...")
+}
+
+/// [`cell`] cut with « ... » as the WPF lists cut (VIS-90), its
+/// rectangle the text shown.
+pub fn cell_dots(ui: &Ui, r: Rect, width: f32, s: &str, ink: Color32) -> Response {
+    let mut shown = s.to_owned();
+    let mut base = s.to_owned();
+    while self::width(ui, &shown) > width && base.pop().is_some() {
+        shown = format!("{}...", base.trim_end());
+    }
+    let r = Rect::from_min_size(r.min, vec2(self::width(ui, &shown), r.height()));
+    cut_in(ui, r, s, &shown, ink, "...")
 }
 
 /// A list cell: `s` from `r`'s left, cut with « … » to `width`, named
@@ -510,24 +534,9 @@ pub fn button(ui: &Ui, r: Rect, label: &str, enabled: bool, default: bool) -> Re
     resp
 }
 
-/// The closing buttons of a dialog laid out by egui, as the measured
-/// dialogs': 75 × 22 px push buttons on the right, 10 px apart, `ok` (the
-/// default) before `cancel`. `Some(true)`: `ok` clicked.
-pub fn ok_cancel_row(ui: &mut Ui, ok: &str, ok_on: bool, cancel: &str) -> Option<bool> {
-    let mut done = None;
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        let (r, _) = ui.allocate_exact_size(vec2(75.0, 22.0), Sense::hover());
-        let on = ui.is_enabled();
-        if button(ui, r, cancel, on, false).clicked() {
-            done = Some(false);
-        }
-        let (r, _) = ui.allocate_exact_size(vec2(75.0, 22.0), Sense::hover());
-        if button(ui, r, ok, ok_on && on, true).clicked() {
-            done = Some(true);
-        }
-    });
-    done
+/// A push button named `label` with no caption (an icon drawn over it).
+pub fn bare_button(ui: &Ui, r: Rect, label: &str, enabled: bool) -> Response {
+    button_face(ui, r, label, enabled, false).0
 }
 
 /// A push button with a 16 px icon (`icon` paints it in its square)
@@ -1102,6 +1111,32 @@ pub fn row(ui: &Ui, r: Rect, salt: impl std::hash::Hash + std::fmt::Debug) -> Re
     ui.interact(r, ui.scope_id().with(("wpf_row", salt)), Sense::click())
 }
 
+/// [`row`] named `name`, as WPF names a list's rows (its cells' texts).
+pub fn named_row(ui: &Ui, r: Rect, name: &str) -> Response {
+    let resp = row(ui, r, name);
+    resp.widget_info(|| egui::WidgetInfo::labeled(Role::ListItem, true, name));
+    resp
+}
+
+/// A list's header: the region `en-tête` over `r`, then a column per
+/// `(x, w, title)` (capture pixels from `o`), each a region named
+/// `title` with its caption painted 3 px in, cut to the column.
+pub fn header(ui: &Ui, o: Pos2, r: [f32; 4], columns: &[(f32, f32, &str)]) {
+    crate::chrome::region(ui, at(o, r), "en-tête");
+    for &(x, w, title) in columns {
+        let c = at(o, [x, r[1], w, r[3]]);
+        header_cell(ui, c, title);
+        let mut shown = title.to_owned();
+        let mut g = galley(ui, &shown, INK);
+        while g.size().x > w - 6.0 && shown.pop().is_some() {
+            g = galley(ui, &format!("{}...", shown.trim_end()), INK);
+        }
+        ui.painter()
+            .with_clip_rect(c)
+            .galley(c.min + vec2(3.0, 1.0), g, INK);
+    }
+}
+
 /// A toolbar button named `name`, drawn without a caption (VIS-23's graph
 /// tools): `fill` and a 1 px `border`, greyed #FAFAFA and #D6D9DA; `icon`
 /// paints its face in the ink it is given (#838383 greyed).
@@ -1338,7 +1373,7 @@ pub fn w32_combo<T: Copy>(
 pub const SHELL_DLG: &str = "MS Shell Dlg 2";
 
 /// The installed Tahoma 11 px (read at run time), else the chrome's font.
-fn shell_font(ui: &Ui) -> egui::FontId {
+pub fn shell_font(ui: &Ui) -> egui::FontId {
     crate::fonts::tahoma(ui.ctx(), W32_PX)
 }
 

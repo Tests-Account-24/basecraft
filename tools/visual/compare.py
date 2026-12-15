@@ -148,7 +148,7 @@ KINDS = ("bouton crayon", "bouton cadenas", "bouton", "icône", "zone de saisie"
 
 # Parenthesised labels of what is drawn, not a control: compared by the
 # pixel score, or found inside the BaseCraft control holding them.
-DECOR = ("séparateur", "image", "grande icône", "panneau", "bord", "icône", "élément", "fond", "barre de défilement", "rangée", "poignée", "liste des",
+DECOR = ("zone)", "groupe)", "séparateur", "image", "grande icône", "panneau", "bord", "icône", "élément", "fond", "barre de défilement", "rangée", "poignée", "liste des",
          "cadre", "page", "ligne", "ancre", "objet schématique", "flèche", "graphique", "barre de titre", "barre de menus")
 
 
@@ -207,10 +207,12 @@ def described(label):
 # What FileMaker shows that is not BaseCraft's to draw, in capture pixels:
 # Claris's remote announcement banner (VIS-40); Claris's add-ons (their
 # tiles, groups and details) and its Marketplace link (VIS-69); the
-# MapQuest site template's fields and its address (VIS-79). Left to the
+# MapQuest site template's fields and its address (VIS-79); a « U » panel
+# Windows' colour dialog reports outside its window (VIS-93). Left to the
 # pixel score.
 NOT_OURS = {
     "VIS-79": [(226, 99, 282, 181), (12, 364, 408, 52)],
+    "VIS-93": [(449, 331, 20, 60)],
     "VIS-40": [(121, 60, 558, 121)],
     "VIS-69": [(1, 83, 3499, 892), (3500, 31, 325, 944), (1597, 988, 308, 15)],
 }
@@ -259,6 +261,18 @@ def decorative(ctl, states):
         return True
     inner = label.strip().lstrip("(").lower()
     return label.strip().startswith("(") and inner.startswith(DECOR)
+
+
+# A control named by its kind alone, « (case à cocher) », takes the nearest
+# free widget of that role, at any distance (its error then says how far).
+ROLES = {
+    "(case à cocher)": ("CheckBox",),
+    "(zone de saisie)": ("TextInput", "MultilineTextInput"),
+    "(liste déroulante)": ("ComboBox",),
+    "(bouton radio)": ("RadioButton",),
+}
+
+
 def match(ctl, widgets, used):
     """BaseCraft's widget for a sheet control: same label, else same once
     normalised, else one containing it, else (a parenthesised description)
@@ -327,9 +341,11 @@ def layout_score(sheet, bc):
             continue
         if anonymous(ctl["label"]) and not decorative(ctl, states) and ours and not caption:
             free = [i for i in range(len(widgets)) if i not in used]
+            roles = ROLES.get(ctl["label"].strip(), ())
+            typed = [i for i in free if widgets[i].get("role") in roles]
             near = lambda i: abs(widgets[i]["rect"][0] - ctl["x"]) + abs(widgets[i]["rect"][1] - ctl["y"])
-            i = min(free, key=near, default=None)
-            if i is None or near(i) > NEAR:
+            i = min(typed or free, key=near, default=None)
+            if i is None or (not typed and near(i) > NEAR):
                 rows.append({"label": ctl["label"], "err": None, "note": "missing in BaseCraft"})
                 continue
             used.add(i)
