@@ -371,24 +371,24 @@ impl Designer {
             return;
         };
         let mut done = None;
-        egui::Window::new(tr("Import Themes"))
-            .collapsible(false)
-            .show(ctx, |ui| {
-                ui.label(format!("{} “{name}”", tr("Themes in")));
-                for (t, on) in list.iter_mut() {
-                    ui.checkbox(on, &t.name);
+        // Modal, over Change Theme's (which takes no input under it).
+        egui::Modal::new(egui::Id::NULL.with("import_themes")).show(ctx, |ui| {
+            ui.heading(tr("Import Themes"));
+            ui.label(format!("{} “{name}”", tr("Themes in")));
+            for (t, on) in list.iter_mut() {
+                ui.checkbox(on, &t.name);
+            }
+            ui.horizontal(|ui| {
+                // OK stays greyed until a box is checked.
+                let any = list.iter().any(|x| x.1);
+                if ui.add_enabled(any, egui::Button::new(tr("OK"))).clicked() {
+                    done = Some(true);
                 }
-                ui.horizontal(|ui| {
-                    // OK stays greyed until a box is checked.
-                    let any = list.iter().any(|x| x.1);
-                    if ui.add_enabled(any, egui::Button::new(tr("OK"))).clicked() {
-                        done = Some(true);
-                    }
-                    if ui.button(tr("Cancel")).clicked() {
-                        done = Some(false);
-                    }
-                });
+                if ui.button(tr("Cancel")).clicked() {
+                    done = Some(false);
+                }
             });
+        });
         match done {
             Some(true) => {
                 let ids: Vec<u32> = list.iter().filter(|x| x.1).map(|x| x.0.id).collect();

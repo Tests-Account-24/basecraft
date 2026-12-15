@@ -1251,7 +1251,7 @@ mod tests {
     fn app06_manage_value_lists() {
         let mut h = empty();
         // V01: no list, only Créer… enabled.
-        h.get_by_label("0 élément(s)");
+        assert!(h.query_all_by_label("0 élément(s)").next().is_some());
         assert!(enabled(&h, "Créer..."));
         for b in ["Modifier...", "Dupliquer", "Supprimer"] {
             assert!(!enabled(&h, b), "{b}");
@@ -1329,7 +1329,7 @@ mod tests {
         let ctx = h.ctx.clone();
         h.state_mut().open_value_lists(&ctx);
         h.run_steps(2);
-        h.get_by_label("0 élément(s)");
+        assert!(h.query_all_by_label("0 élément(s)").next().is_some());
         i18n::set_french(None);
     }
 

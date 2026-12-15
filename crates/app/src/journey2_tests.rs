@@ -946,12 +946,14 @@ fn journey_value_list_from_another_file_and_sources() {
         "File › Manage › External Data Sources…"
     );
     assert!(j.press_label("Villes"), "the Villes row");
-    assert!(j.type_into("Name", "Towns"), "the Name box");
-    assert!(j.click("Edit"), "Edit");
+    assert!(j.click("Edit..."), "Edit...");
+    assert!(j.type_into("Name:", "Towns"), "the Name box");
+    assert!(j.click("OK"), "the source editor's OK");
     assert_eq!(sources(&j), ["Towns"], "renamed");
-    assert!(j.type_into("Name", "Tmp"));
+    assert!(j.click("New..."), "New...");
+    assert!(j.type_into("Name:", "Tmp"));
     assert!(j.type_into("File Path", "file:Tmp.fmp12"));
-    assert!(j.click("Create"), "Create");
+    assert!(j.click("OK"), "the source editor's OK");
     assert_eq!(sources(&j).len(), 2, "created: {:?}", sources(&j));
     assert!(j.press_label("Tmp"), "the Tmp row");
     assert!(j.click("Delete"), "Delete");

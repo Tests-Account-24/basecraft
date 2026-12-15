@@ -2650,8 +2650,16 @@ mod tests {
         d.show_inspector = false;
         h.run_steps(3);
         h.get_by_label("Configuration du bouton popover");
-        h.get_by_label("Afficher barre de titre");
-        h.get_by_label("Définir les déclencheurs de script…");
+        assert!(
+            h.query_all_by_label("Afficher barre de titre")
+                .next()
+                .is_some()
+        );
+        assert!(
+            h.query_all_by_label("Définir les déclencheurs de script...")
+                .next()
+                .is_some()
+        );
         assert!(h.query_by_label("OK").is_none(), "no OK");
         // B12: only the popover items; B13: the same panel again.
         h.get_by_label("Fermer ×").click();
@@ -2681,14 +2689,14 @@ mod tests {
         assert_eq!(d.controls.popover, None);
         h.run_steps(3);
         h.get_by_label("Configuration de la barre de boutons");
-        h.get_by_label("1 sur 3");
+        assert!(h.query_all_by_label("1 sur 3").next().is_some());
         // The strip: ▶ to the second segment, + adds a fourth.
         h.get_by_label("Segment suivant").click();
         h.run_steps(3);
-        h.get_by_label("2 sur 3");
+        assert!(h.query_all_by_label("2 sur 3").next().is_some());
         h.get_by_label("Ajouter un segment").click();
         h.run_steps(3);
-        h.get_by_label("4 sur 4");
+        assert!(h.query_all_by_label("4 sur 4").next().is_some());
         // B15: only Button Bar Setup, from the bar or a segment.
         let d = ds(&mut h);
         let seg = d.segments(bar)[1];

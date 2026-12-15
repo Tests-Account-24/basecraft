@@ -443,7 +443,7 @@ fn source_editor(ctx: &egui::Context, dlg: &mut Dialog) -> bool {
             None => {
                 let caption = l("Chemin d'accès :", "File Path:");
                 wpf::text(ui, o, 24.0, 131.0, caption, INK);
-                let r = at(o, [24.0, 150.0, 554.0, 100.0]);
+                let r = at(o, [24.0, 150.0, 554.0, 22.0]);
                 wpf::text_box(
                     ui,
                     r,
