@@ -44,9 +44,8 @@ pub fn t(key: &'static str) -> &'static str {
         "Display Title" => "Titre de l'écran",
         "Menu Set Name" => "Nom du jeu de menus",
         "Menus/Comments" => "Menus/Commentaires",
-        "View by: creation order" => "Afficher par : ordre de création",
-        "Create…" => "Créer…",
-        "Edit…" => "Modifier…",
+        "Create…" => "Créer...",
+        "Edit…" => "Modifier...",
         "Duplicate" => "Dupliquer",
         "Delete" => "Supprimer",
         "Create" => "Créer",
@@ -64,19 +63,19 @@ pub fn t(key: &'static str) -> &'static str {
         "Default:" => "Par défaut :",
         "Override:" => "Ignorer le titre :",
         "Include in mode:" => "Inclure dans le mode :",
-        "Browse" => "Utilisation",
+        "Browse" => "Utilisation(z)",
         "Find" => "Recherche",
         "Preview" => "Prévisualisation",
-        "Menu Items:" => "Eléments de menu :",
+        "Menu Items:" => "Eléments de menu(k) :",
         "Menu Item Type:" => "Type d'élément de menu :",
         "Command" => "Commande",
         "Submenu" => "Sous-menu",
         "Separator" => "Séparateur",
-        "Based on existing command" => "En fonction de la commande existante",
+        "Based on existing command" => "En fonction de la commande existante :",
         "Specify…" => "Spécifier…",
         "Item Name:" => "Nom de l'élément :",
         "Keyboard Shortcut:" => "Raccourci clavier :",
-        "Action:" => "Action :",
+        "Action:" => "Action:",
         "Install when:" => "Installer si :",
         "Normally Appears On" => "Apparaît normalement sur",
         "Menus in" => "Menus dans",
@@ -87,11 +86,71 @@ pub fn t(key: &'static str) -> &'static str {
         "<None>" => "<Aucun>",
         "Menus/Comments (Click to toggle)" => "Menus/Commentaires (Cliquer pour permuter)",
         "Update" => "Mettre à jour",
+        "Perform Script [ “<unknown>” ; Specified: From list ]" => {
+            "Exécuter script [ “<inconnu>” ; Spécifié: Depuis liste ]"
+        }
+        "Menu sets" => "Jeux de menu",
+        "Standard FileMaker menu list" => "Liste des menus FileMaker standard",
+        "Specify options for this custom menu. Changes affect all menu sets that include it." => {
+            "Spécifiez des options pour ce menu personnalisé. Les modifications affectent tous les jeux de menus dont il fait partie."
+        }
+        "Menu Name:" => "Nom de menu :",
+        "Used in menu sets:" => "Utilisé dans les jeux de menus :",
+        // FileMaker's own captions show their access keys this way.
+        "Define…(h)" => "Définir...(h)",
+        "Define…(w)" => "Définir...(w)",
+        "Install when (b):" => "Installer si (b):",
+        "Override default behaviors:" => "Remplacer les comportements par défaut :",
+        "(Provides the default item name, shortcut, enabling and action.)" => {
+            "(Fournit le nom d'élément par défaut, le raccourci, l'activation et l'action.)"
+        }
+        "Command list" => "Liste des commandes",
+        "Select a menu to use:" => "Sélectionner un menu à utiliser :",
+        "New" => "Nouveau",
+        "Select a standard FileMaker command to provide default behavior for the menu item." => {
+            "Sélectionnez une commande FileMaker standard pour indiquer un comportement par défaut pour l'élément de menu."
+        }
+        "Select a standard FileMaker command to provide default behavior for the\nmenu item." => {
+            "Sélectionnez une commande FileMaker standard pour indiquer un comportement par\ndéfaut pour l'élément de menu."
+        }
+        "Menu Item:" => "Elément de menu :",
+        "Shortcut:" => "Raccourci :",
+        "Clear" => "Effacer",
+        "Press Ctrl and another key to set the shortcut for this menu item. You can also include Shift and Alt." => {
+            "Appuyez sur Ctrl et sur une autre touche pour définir le raccourci de cet élément de menu. Vous pouvez également inclure Maj et Alt."
+        }
+        "Press Ctrl and another key to set the shortcut for this menu item.
+You can also include Shift and Alt." => {
+            "Appuyez sur Ctrl et sur une autre touche pour définir le raccourci de
+cet élément de menu. Vous pouvez également inclure Maj et Alt."
+        }
+        "Create Custom Menu" => "Créer un menu personnalisé",
+        "Specify a standard FileMaker menu to use as the starting point for a custom menu, or create an empty menu." => {
+            "Spécifier un menu FileMaker standard à utiliser comme point de départ d'un menu personnalisé ou créer un menu vide."
+        }
+        "Specify a standard FileMaker menu to use as the starting point
+for a custom menu, or create an empty menu." => {
+            "Spécifier un menu FileMaker standard à utiliser comme point de départ
+d'un menu personnalisé ou créer un menu vide."
+        }
+        "Reorder" => "Réorganiser",
+        "View by:" => "Afficher par :",
+        "creation order" => "ordre de création",
+        "Used in Menu Sets/Comments (Click to toggle)" => {
+            "Utilisé dans les jeux de menus/commentaires (Cliquer pour permuter)"
+        }
+        "Custom menus are used in menu sets. Start with an empty menu or a copy of a standard FileMaker menu." => {
+            "Les menus personnalisés sont utilisés dans les jeux de menus. Commencez avec un menu vide ou une copie d'un menu standard de FileMaker."
+        }
+        "Custom menus are used in menu sets. Start with an empty menu or a copy
+of a standard FileMaker menu." => {
+            "Les menus personnalisés sont utilisés dans les jeux de menus. Commencez avec un menu vide ou une copie
+d'un menu standard de FileMaker."
+        }
         "item(s)" => "élément(s)",
-        "Define…" => "Définir…",
+        "Define…" => "Définir...",
         "Specify Shortcut" => "Définir un Raccourci",
         "Specify Script Step Action" => "Définir une action de script",
-        "Press the keys of the shortcut." => "Appuyez sur les touches du raccourci.",
         "Select" => "Sélectionner",
         "(Submenu)" => "(sous-menu)",
         "Menu sets are collections of custom menus. A custom menu set can be used in place of FileMaker's standard menu set in your database solution." => {
@@ -102,7 +161,7 @@ pub fn t(key: &'static str) -> &'static str {
 }
 
 /// §2.1: a new item's *Action*, as the editor shows it (🔸 not editable).
-const DEFAULT_ACTION: &str = "Exécuter script [ \"<inconnu>\" ; Spécifié: Depuis liste ]";
+const DEFAULT_ACTION: &str = "Perform Script [ “<unknown>” ; Specified: From list ]";
 
 /// *Créer…*'s choice: empty, or the standard menu at this place of
 /// [`mn::CREATE_LIST`].
@@ -303,11 +362,11 @@ impl Dialog {
 
     /// « Sélectionner un menu »'s rows (§2.9): « <name> <title> », the
     /// standard menus as « [Format] Format », without `except`.
-    fn pick_rows(&self, except: Option<u32>) -> Vec<(u32, String)> {
+    fn pick_rows(&self, except: Option<u32>) -> Vec<(u32, String, String)> {
         self.names
             .iter()
             .filter(|n| Some(n.0) != except)
-            .map(|(id, n)| (*id, format!("{n} {}", self.menu_title(*id))))
+            .map(|(id, n)| (*id, n.clone(), self.menu_title(*id)))
             .collect()
     }
 
@@ -407,7 +466,7 @@ impl App {
             format!("{} « {} »", t("Manage Custom Menus"), d.name)
         });
         let mut click = None;
-        let shut = wpf::dialog(ctx, "manage_custom_menus", &title, [560.0, 400.0], |ui| {
+        let shut = wpf::dialog(ctx, "manage_custom_menus", &title, [620.0, 480.0], |ui| {
             click = main_page(ui, &mut dlg);
         });
         let done = shut || matches!(click, Some(Click::Ok));
@@ -514,50 +573,67 @@ impl App {
         let shut = wpf::dialog(
             ctx,
             "create_custom_menu",
-            t("Custom Menus"),
-            [380.0, 300.0],
+            t("Create Custom Menu"),
+            [424.0, 253.0],
             |ui| {
-                // Client coordinates (the title bar is above them).
-                let o = ui.max_rect().min;
-                if wpf::radio(
+                // VIS-87c: capture pixels.
+                let o = wpf::origin(ui);
+                let intro = t(
+                    "Specify a standard FileMaker menu to use as the starting point for a custom menu, or create an empty menu.",
+                );
+                let shown = t(
+                    "Specify a standard FileMaker menu to use as the starting point
+for a custom menu, or create an empty menu.",
+                );
+                wpf::para_lines(ui, at(o, [11.0, 41.0, 374.0, 30.0]), intro, shown);
+                let empty = t("Start with an empty menu");
+                if wpf::radio_in(
                     ui,
-                    o,
-                    12.0,
-                    12.0,
-                    t("Start with an empty menu"),
+                    at(o, [11.0, 79.0, 400.0, 16.0]),
+                    empty,
                     !c.standard,
                     true,
                 ) {
                     c.standard = false;
                 }
                 let std = t("Start with a standard FileMaker menu");
-                if wpf::radio(ui, o, 12.0, 34.0, std, c.standard, true) {
+                if wpf::radio_in(ui, at(o, [11.0, 99.0, 297.0, 16.0]), std, c.standard, true) {
                     c.standard = true;
                 }
-                wpf::list_box(ui, at(o, [30.0, 56.0, 338.0, 180.0]), rgb(0xB7D9ED));
-                for (i, name) in mn::CREATE_LIST.iter().enumerate() {
-                    let known = STD.iter().any(|b| b.name == *name);
-                    let rr = at(o, [32.0, 58.0 + 20.0 * i as f32, 334.0, 20.0]);
-                    if c.standard && c.pick == i {
-                        fill_selected(ui, rr);
-                    }
-                    let ink = if known && c.standard {
-                        ROW_INK
-                    } else {
-                        wpf::INK_OFF
-                    };
-                    let hit = wpf::cell(
-                        ui,
-                        at(o, [36.0, 60.0 + 20.0 * i as f32, 320.0, 15.0]),
-                        320.0,
-                        name,
-                        ink,
-                    );
-                    if known && c.standard && (hit.clicked() || wpf::row(ui, rr, i).clicked()) {
-                        c.pick = i;
-                    }
-                }
-                ok = ok_cancel(ui, o, 196.0, 260.0);
+                let frame = at(o, [29.0, 122.0, 385.0, 117.0]);
+                wpf::list_box(ui, frame, rgb(0xB7D9ED));
+                crate::chrome::region(ui, frame, t("Standard FileMaker menu list"));
+                let inner = at(o, [31.0, 124.0, 381.0, 113.0]);
+                let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+                rows.set_clip_rect(inner.intersect(ui.clip_rect()));
+                egui::ScrollArea::vertical()
+                    .id_salt("cm_create_rows")
+                    .auto_shrink(false)
+                    .show(&mut rows, |ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        for (i, name) in mn::CREATE_LIST.iter().enumerate() {
+                            let (rr, _) = ui
+                                .allocate_exact_size(egui::vec2(364.0, 20.0), egui::Sense::hover());
+                            let rr = rr.with_max_y(rr.bottom() - 1.0);
+                            let o = rr.min - egui::vec2(31.0, 124.0);
+                            let known = STD.iter().any(|b| b.name == *name);
+                            if c.standard && c.pick == i {
+                                fill_selected(ui, rr);
+                            }
+                            let ink = if known && c.standard {
+                                ROW_INK
+                            } else {
+                                wpf::INK_OFF
+                            };
+                            let row = wpf::named_row(ui, rr, name);
+                            let hit =
+                                wpf::cell(ui, at(o, [41.0, 126.0, 340.0, 15.0]), 340.0, name, ink);
+                            if known && c.standard && (hit.clicked() || row.clicked()) {
+                                c.pick = i;
+                            }
+                        }
+                    });
+                ok = ok_cancel(ui, o, 259.0, 250.0);
             },
         );
         dlg.create = Some(c.clone());
@@ -685,98 +761,150 @@ impl App {
         let Some(mut e) = dlg.edit.clone() else {
             return;
         };
+        let used = dlg.set_menus.iter().filter(|s| s.1.contains(&e.id)).count();
         let mut ok = None;
         let shut = wpf::dialog(
             ctx,
             "edit_custom_menu",
             t("Edit Custom Menu"),
-            [720.0, 470.0],
+            [757.0, 520.0],
             |ui| {
-                // Client coordinates (the title bar is above them).
-                let o = ui.max_rect().min;
-                wpf::text(ui, o, 12.0, 14.0, t("Menu Name"), INK);
+                // VIS-87: capture pixels.
+                let o = wpf::origin(ui);
+                let intro = t(
+                    "Specify options for this custom menu. Changes affect all menu sets that include it.",
+                );
+                wpf::text(ui, o, 11.0, 42.0, intro, INK);
+                let name = t("Menu Name:");
+                wpf::ink(ui, o, 11.0, 68.0, name, INK);
                 wpf::text_box(
                     ui,
-                    at(o, [130.0, 10.0, 378.0, 22.0]),
+                    at(o, [125.0, 64.0, 320.0, 22.0]),
                     &mut e.name,
-                    "cm_name",
+                    name,
                     true,
                 );
-                wpf::text(ui, o, 12.0, 44.0, t("Comment:"), INK);
-                wpf::text_box(
-                    ui,
-                    at(o, [130.0, 40.0, 378.0, 22.0]),
-                    &mut e.comment,
-                    "cm_comment",
-                    true,
-                );
-                wpf::text(ui, o, 12.0, 74.0, t("Menu Title:"), INK);
+                let used = format!("({} {used})", t("Used in menu sets:"));
+                crate::chrome::region(ui, at(o, [460.0, 64.0, 275.0, 22.0]), &used);
+                wpf::text(ui, o, 460.0, 68.0, &used, INK);
+                let comment = t("Comment:");
+                wpf::ink(ui, o, 11.0, 95.0, comment, INK);
+                let r = at(o, [125.0, 91.0, 616.0, 22.0]);
+                wpf::text_box(ui, r, &mut e.comment, comment, true);
+                let title = t("Menu Title:");
+                crate::chrome::region(ui, at(o, [11.0, 118.0, 81.0, 22.0]), title);
+                wpf::text(ui, o, 11.0, 122.0, title, INK);
                 // An empty menu has no default title (§2.1: « "<Aucun>" »).
                 let default = match mn::standard_base(e.base) {
                     Some(b) => format!("{} \"{}\"", t("Default:"), b.name),
                     None => format!("{} \"{}\"", t("Default:"), t("<None>")),
                 };
-                if wpf::radio(ui, o, 130.0, 74.0, &default, !e.override_title, e.base != 0) {
+                let r = at(o, [125.0, 118.0, 143.0, 22.0]);
+                if wpf::radio_in(ui, r, &default, !e.override_title, e.base != 0) {
                     e.override_title = false;
                 }
-                if wpf::radio(ui, o, 130.0, 98.0, t("Override:"), e.override_title, true) {
+                let r = at(o, [331.0, 118.0, 99.0, 22.0]);
+                if wpf::radio_in(ui, r, t("Override:"), e.override_title, true) {
                     e.override_title = true;
                 }
                 let on = e.override_title;
                 wpf::text_box(
                     ui,
-                    at(o, [270.0, 94.0, 238.0, 22.0]),
+                    at(o, [441.0, 118.0, 221.0, 22.0]),
                     &mut e.title,
                     "cm_title",
                     on,
                 );
-                // v1.6 §2.10: the menu's own *Installer si*.
-                wpf::text(ui, o, 520.0, 14.0, t("Install when:"), INK);
-                wpf::text_box(
+                // 🔸 no calculation dialog here yet: the boxes take the text.
+                wpf::button(
                     ui,
-                    at(o, [520.0, 34.0, 188.0, 22.0]),
-                    &mut e.install,
-                    "cm_install",
-                    true,
+                    at(o, [666.0, 118.0, 75.0, 22.0]),
+                    t("Define…(h)"),
+                    false,
+                    false,
                 );
-                wpf::text(ui, o, 12.0, 130.0, t("Include in mode:"), INK);
-                for (i, (x, label)) in [(130.0, "Browse"), (240.0, "Find"), (350.0, "Preview")]
-                    .into_iter()
-                    .enumerate()
+                wpf::group(ui, o, [125.0, 141.0, 622.0, 68.0], "", wpf::BG);
+                // v1.6 §2.10: the menu's own *Installer si*.
+                let install = t("Install when:");
+                wpf::ink(ui, o, 161.0, 163.0, install, INK);
+                let r = at(o, [301.0, 159.0, 300.0, 22.0]);
+                wpf::text_box(ui, r, &mut e.install, install, true);
+                wpf::button(
+                    ui,
+                    at(o, [611.0, 159.0, 75.0, 22.0]),
+                    t("Define…(w)"),
+                    false,
+                    false,
+                );
+                let modes = t("Include in mode:");
+                crate::chrome::region(ui, at(o, [161.0, 186.0, 119.0, 15.0]), modes);
+                wpf::text(ui, o, 161.0, 186.0, modes, INK);
+                for (i, (x, w, label)) in [
+                    (301.0, 86.0, "Browse"),
+                    (406.0, 75.0, "Find"),
+                    (501.0, 102.0, "Preview"),
+                ]
+                .into_iter()
+                .enumerate()
                 {
-                    wpf::check(ui, o, x, 130.0, t(label), &mut e.modes[i], true);
+                    let r = at(o, [x, 187.0, w, 15.0]);
+                    wpf::check_in(ui, r, t(label), true, &mut e.modes[i], true);
                 }
-                wpf::text(ui, o, 12.0, 160.0, t("Menu Items:"), INK);
-                wpf::list_box(ui, at(o, [12.0, 178.0, 360.0, 210.0]), rgb(0xB7D9ED));
-                let rows_r = at(o, [14.0, 180.0, 356.0, 206.0]);
+                let items = t("Menu Items:");
+                wpf::ink(ui, o, 11.0, 230.0, items, INK);
+                let frame = at(o, [11.0, 248.0, 262.0, 260.0]);
+                wpf::list_box(ui, frame, rgb(0xB7D9ED));
+                crate::chrome::region(ui, frame, items);
+                let rows_r = at(o, [13.0, 250.0, 258.0, 256.0]);
                 let mut rows_ui = ui.new_child(egui::UiBuilder::new().max_rect(rows_r));
+                rows_ui.set_clip_rect(rows_r.intersect(ui.clip_rect()));
                 let labels = e.labels();
                 egui::ScrollArea::vertical()
                     .id_salt("cm_items")
                     .auto_shrink(false)
                     .show(&mut rows_ui, |ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         for (i, s) in labels.iter().enumerate() {
-                            let text = egui::RichText::new(s).color(ROW_INK);
-                            if ui.selectable_label(e.sel == Some(i), text).clicked() {
+                            let size = egui::vec2(258.0, 20.0);
+                            let (rr, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                            if e.sel == Some(i) {
+                                ui.painter().rect_filled(rr, 0.0, rgb(0xDDF5FE));
+                                ui.painter().rect_stroke(
+                                    rr,
+                                    0.0,
+                                    Stroke::new(1.0, rgb(0x98DDFB)),
+                                    Inside,
+                                );
+                            }
+                            let name = format!("{} {s}", t("Reorder"));
+                            let mut hit = wpf::named_row(ui, rr, &name).clicked();
+                            let ro = rr.min;
+                            wpf::handle(ui, at(ro, [4.0, 2.0, 16.0, 16.0]), INK);
+                            let r = at(ro, [22.0, 2.0, 132.0, 15.0]);
+                            hit |= wpf::cell(ui, r, 132.0, s, ROW_INK).clicked();
+                            if hit {
                                 e.sel = Some(i);
                             }
                         }
                     });
                 let b = |x: f32, s: &str, on: bool| {
-                    wpf::button(ui, at(o, [x, 396.0, 90.0, 22.0]), s, on, false)
+                    wpf::button(ui, at(o, [x, 518.0, 75.0, 22.0]), s, on, false)
                 };
-                if b(12.0, t("Create"), true).clicked() {
+                if b(23.0, t("Create"), true).clicked() {
                     e.rows.push(Row::new());
                     e.sel = Some(e.rows.len() - 1);
                 }
-                if b(110.0, t("Delete"), e.sel.is_some()).clicked()
+                // 🔸 no rule for duplicating an item in SCH-08.
+                b(106.0, t("Duplicate"), false);
+                if b(185.0, t("Delete"), e.sel.is_some()).clicked()
                     && let Some(i) = e.sel.take()
                 {
                     let r = e.rows.remove(i);
                     e.removed.extend(r.orig);
                 }
+                wpf::group(ui, o, [289.0, 235.0, 458.0, 273.0], "", wpf::BG);
                 item_panel(ui, o, &mut e);
-                ok = ok_cancel(ui, o, 536.0, 432.0);
+                ok = ok_cancel(ui, o, 591.0, 518.0);
             },
         );
         if e.specify.is_some() {
@@ -1018,10 +1146,18 @@ impl App {
 
 /// The item part of *Modifier le menu personnalisé* (§2.1) for the
 /// selected row.
+/// A check box over `r`, widened to its caption when that is longer
+/// (the English interface; the sheets' widths are French).
+fn check_fit(ui: &egui::Ui, r: egui::Rect, label: &str, on: &mut bool, enabled: bool) {
+    let w = r.width().max(19.0 + wpf::width(ui, label));
+    wpf::check_in(ui, r.with_max_x(r.min.x + w), label, true, on, enabled);
+}
+
 fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit) {
-    let x = 384.0;
+    let kind_label = t("Menu Item Type:");
+    crate::chrome::region(ui, at(o, [299.0, 256.0, 145.0, 22.0]), kind_label);
     let Some(r) = e.sel.and_then(|i| e.rows.get_mut(i)) else {
-        wpf::text(ui, o, x, 160.0, t("Menu Item Type:"), wpf::INK_OFF);
+        wpf::text(ui, o, 299.0, 260.0, kind_label, wpf::INK_OFF);
         return;
     };
     let state = |r: &Row| {
@@ -1036,83 +1172,77 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit) {
         )
     };
     let before = state(r);
-    wpf::text(ui, o, x, 160.0, t("Menu Item Type:"), INK);
+    wpf::text(ui, o, 299.0, 260.0, kind_label, INK);
     // A sub-menu copied from a standard menu has no link (§2.5): kept.
     let locked = r.std_sub;
-    if wpf::radio(
-        ui,
-        o,
-        x + 12.0,
-        180.0,
-        t("Command"),
-        r.kind == Kind::Command,
-        !locked,
-    ) {
-        r.kind = Kind::Command;
-        r.link = None;
+    let kinds = [
+        (Kind::Command, t("Command"), r.kind == Kind::Command),
+        (Kind::Submenu, t("Submenu"), r.kind == Kind::Submenu),
+        (Kind::Separator, t("Separator"), r.kind == Kind::Separator),
+    ];
+    let cur = kinds.iter().find(|k| k.2).map_or("", |k| k.1);
+    let kr = at(o, [451.0, 256.0, 150.0, 21.0]);
+    match wpf::combo(ui, kr, "cm_item_kind", cur, !locked, &kinds) {
+        Some(Kind::Command) if r.kind != Kind::Command => {
+            r.kind = Kind::Command;
+            r.link = None;
+        }
+        // v1.6 §2.10: *Sous-menu*, then *Définir…* (« Sélectionner un menu »).
+        Some(Kind::Submenu) if r.kind != Kind::Submenu => {
+            r.kind = Kind::Submenu;
+            r.command = 0;
+            r.name = None;
+            e.pick = Some(None);
+        }
+        Some(Kind::Separator) => {
+            r.kind = Kind::Separator;
+            r.command = 0;
+            r.name = None;
+            r.link = None;
+        }
+        _ => {}
     }
     let sub = r.kind == Kind::Submenu;
-    // v1.6 §2.10: *Sous-menu*, then *Définir…* (« Sélectionner un menu »).
-    if wpf::radio(ui, o, x + 12.0, 200.0, t("Submenu"), sub, !locked) && !sub {
-        r.kind = Kind::Submenu;
-        r.command = 0;
-        r.name = None;
-        e.pick = Some(None);
-    }
-    let define = wpf::button(
-        ui,
-        at(o, [x + 130.0, 196.0, 90.0, 22.0]),
-        t("Define…"),
-        sub && !locked,
-        false,
-    );
-    if define.clicked() {
-        e.pick = Some(r.link.as_ref().map(|l| l.0));
-    }
-    if wpf::radio(
-        ui,
-        o,
-        x + 12.0,
-        220.0,
-        t("Separator"),
-        r.kind == Kind::Separator,
-        !locked,
-    ) {
-        r.kind = Kind::Separator;
-        r.command = 0;
-        r.name = None;
-        r.link = None;
-    }
     let cmd = r.kind == Kind::Command;
     let mut based = r.command != 0;
-    wpf::check(
-        ui,
-        o,
-        x,
-        248.0,
-        t("Based on existing command"),
-        &mut based,
-        cmd,
-    );
+    let br = at(o, [299.0, 287.0, 228.0, 18.0]);
+    check_fit(ui, br, t("Based on existing command"), &mut based, cmd);
     if !based {
         r.command = 0;
     }
-    let spec = wpf::button(
+    // *Définir…*: the command (*Spécifier une commande FileMaker*), or the
+    // sub-menu's menu (« Sélectionner un menu »).
+    let on = (cmd && based) || (sub && !locked);
+    let define = wpf::button(
         ui,
-        at(o, [x + 18.0, 268.0, 90.0, 22.0]),
-        t("Specify…"),
-        cmd,
+        at(o, [662.0, 281.0, 75.0, 22.0]),
+        t("Define…"),
+        on,
         false,
     );
-    if spec.clicked() || (based && r.command == 0) {
+    if define.clicked() && sub {
+        e.pick = Some(r.link.as_ref().map(|l| l.0));
+    } else if (define.clicked() && cmd) || (based && r.command == 0) {
         e.specify = Some(None);
     }
     let def = r.default_name();
     if let Some((n, _)) = def.as_ref().filter(|_| r.command != 0) {
-        wpf::text(ui, o, x + 118.0, 272.0, n, INK);
+        let w = 657.0 - 531.0;
+        wpf::text_in(ui, at(o, [531.0, 289.0, w, 15.0]), n, n, INK);
     }
+    let hint = t("(Provides the default item name, shortcut, enabling and action.)");
+    wpf::text_in(ui, at(o, [314.0, 307.0, 423.0, 15.0]), hint, hint, INK);
+    let over_label = t("Override default behaviors:");
+    wpf::text_in(
+        ui,
+        at(o, [299.0, 349.0, 360.0, 15.0]),
+        over_label,
+        over_label,
+        INK,
+    );
     let mut over = r.name.is_some();
-    wpf::check(ui, o, x, 300.0, t("Item Name:"), &mut over, cmd);
+    let nr = at(o, [299.0, 372.0, 121.0, 15.0]);
+    check_fit(ui, nr, t("Item Name:"), &mut over, cmd);
     match (over, r.name.is_some()) {
         // M08: a command's default name, `"Copi&er"`.
         (true, false) => {
@@ -1126,27 +1256,40 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit) {
         def.as_ref()
             .map_or(String::new(), |d| format!("\"{}\"", d.0))
     });
-    wpf::text_box(
-        ui,
-        at(o, [x + 18.0, 318.0, 306.0, 22.0]),
-        &mut name,
-        "cm_item_name",
-        over,
-    );
+    let name_r = at(o, [436.0, 369.0, 221.0, 22.0]);
+    wpf::text_box(ui, name_r, &mut name, "cm_item_name", over);
     if over {
         r.name = Some(name);
     }
+    wpf::button(
+        ui,
+        at(o, [662.0, 369.0, 75.0, 22.0]),
+        t("Define…"),
+        false,
+        false,
+    );
     // v1.6 §2.10: *Raccourci clavier* with « Définir un Raccourci ».
     let mut keys_on = r.shortcut.is_some();
-    wpf::check(ui, o, x, 350.0, t("Keyboard Shortcut:"), &mut keys_on, cmd);
+    let kr = at(o, [299.0, 401.0, 115.0, 15.0]);
+    check_fit(ui, kr, t("Keyboard Shortcut:"), &mut keys_on, cmd);
     if !keys_on {
         r.shortcut = None;
     }
-    let ink = if keys_on { INK } else { wpf::INK_OFF };
-    wpf::text(ui, o, x + 140.0, 350.0, &r.keys(), ink);
+    let ink = if keys_on { INK } else { rgb(0x6D6D6D) };
+    let keys_text = match r.keys() {
+        k if k.is_empty() => t("<None>").to_string(),
+        k => k,
+    };
+    wpf::text_in(
+        ui,
+        at(o, [430.0, 401.0, 223.0, 15.0]),
+        &keys_text,
+        &keys_text,
+        ink,
+    );
     let keys = wpf::button(
         ui,
-        at(o, [x + 234.0, 346.0, 90.0, 22.0]),
+        at(o, [662.0, 398.0, 75.0, 22.0]),
         t("Define…"),
         cmd && keys_on,
         false,
@@ -1156,7 +1299,8 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit) {
     }
     // *Action* with « Définir une action de script ».
     let mut act_on = r.action;
-    wpf::check(ui, o, x, 372.0, t("Action:"), &mut act_on, cmd);
+    let ar = at(o, [299.0, 431.0, 58.0, 15.0]);
+    check_fit(ui, ar, t("Action:"), &mut act_on, cmd);
     if act_on != r.action {
         r.action = act_on;
         r.step = None;
@@ -1166,7 +1310,7 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit) {
     }
     let act = wpf::button(
         ui,
-        at(o, [x + 234.0, 368.0, 90.0, 22.0]),
+        at(o, [662.0, 427.0, 75.0, 22.0]),
         t("Define…"),
         cmd && r.action,
         false,
@@ -1176,18 +1320,23 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit) {
     }
     let action = match r.step.and_then(crate::workspace::step_label) {
         Some(n) if r.action => n,
-        _ if cmd && (r.action || r.command == 0) => DEFAULT_ACTION,
+        _ if cmd && (r.action || r.command == 0) => t(DEFAULT_ACTION),
         _ => "",
     };
-    let ink = if r.action { INK } else { wpf::INK_OFF };
-    wpf::text(ui, o, x + 18.0, 390.0, action, ink);
-    wpf::text(ui, o, x, 410.0, t("Install when:"), INK);
-    wpf::text_box(
+    let ink = if r.action { INK } else { rgb(0x6D6D6D) };
+    let ar = at(o, [373.0, 431.0, 280.0, 40.0]);
+    crate::chrome::region(ui, ar, action);
+    wpf::ink(ui, o, 373.0, 431.0, action, ink);
+    let install = t("Install when (b):");
+    wpf::ink(ui, o, 299.0, 480.0, install, INK);
+    let ir = at(o, [386.0, 476.0, 271.0, 22.0]);
+    wpf::text_box(ui, ir, &mut r.install, install, true);
+    wpf::button(
         ui,
-        at(o, [x + 100.0, 406.0, 224.0, 22.0]),
-        &mut r.install,
-        "cm_item_install",
-        true,
+        at(o, [662.0, 476.0, 75.0, 22.0]),
+        t("Define…"),
+        false,
+        false,
     );
     if before != state(r) {
         r.changed = true;
@@ -1230,21 +1379,58 @@ fn shortcut_dialog(ctx: &egui::Context, e: &mut Edit) {
     if pressed.is_some() {
         keys = pressed;
     }
+    let item = e
+        .sel
+        .and_then(|i| e.rows.get(i))
+        .map(Row::label)
+        .unwrap_or_default();
     let mut ok = None;
     let shut = wpf::dialog(
         ctx,
         "cm_define_shortcut",
         t("Specify Shortcut"),
-        [320.0, 130.0],
+        [390.0, 133.0],
         |ui| {
-            // Client coordinates (the title bar is above them).
-            let o = ui.max_rect().min;
-            wpf::text(ui, o, 12.0, 12.0, t("Press the keys of the shortcut."), INK);
-            let shown = keys
+            // VIS-88: capture pixels.
+            let o = wpf::origin(ui);
+            let intro = t(
+                "Press Ctrl and another key to set the shortcut for this menu item. You can also include Shift and Alt.",
+            );
+            let shown = t(
+                "Press Ctrl and another key to set the shortcut for this menu item.
+You can also include Shift and Alt.",
+            );
+            wpf::para_lines(ui, at(o, [11.0, 42.0, 357.0, 30.0]), intro, shown);
+            let keys_text = keys
                 .and_then(|(k, m)| mn::shortcut_text(k, m))
                 .unwrap_or_default();
-            wpf::text(ui, o, 12.0, 40.0, &shown, ROW_INK);
-            ok = ok_cancel_enabled(ui, o, 136.0, 90.0, keys.is_some());
+            for (y, w, label, value) in [
+                (79.0, 105.0, t("Menu Item:"), item.as_str()),
+                (99.0, 89.0, t("Shortcut:"), keys_text.as_str()),
+            ] {
+                crate::chrome::region(ui, at(o, [29.0, y, w, 22.0]), label);
+                wpf::text(ui, o, 29.0, y + 4.0, label, INK);
+                let r = at(o, [138.0, y, 234.0, 22.0]);
+                if y < 90.0 {
+                    crate::chrome::region(ui, r, value);
+                    wpf::text(ui, o, 138.0, y + 4.0, value, INK);
+                } else {
+                    crate::chrome::region(ui, r, "texte");
+                    wpf::ink(ui, o, 138.0, y + 4.0, value, INK);
+                }
+            }
+            if wpf::button(
+                ui,
+                at(o, [11.0, 130.0, 75.0, 22.0]),
+                t("Clear"),
+                true,
+                false,
+            )
+            .clicked()
+            {
+                keys = None;
+            }
+            ok = pick_cancel(ui, o, [224.0, 130.0], "OK", keys.is_some(), false);
         },
     );
     e.keys = Some(keys);
@@ -1325,44 +1511,93 @@ fn appears_on(command: u32) -> &'static str {
     }
 }
 
-/// *Spécifier une commande FileMaker* (§2.1): every known command with
-/// « Apparaît normalement sur »; OK sets the selected row's command.
+/// A list of two columns (VIS-89, VIS-90): its frame named `name` at
+/// `list` (capture pixels from `o`), the header, then 19 px rows at a
+/// 20 px pitch named « <first> <second> », scrolled. Sets `pick`.
+fn column_list<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    o: egui::Pos2,
+    list: [f32; 4],
+    name: &str,
+    (titles, split): ([&str; 2], f32),
+    rows: &[(T, String, String)],
+    pick: &mut Option<T>,
+) {
+    let [x, y, w, h] = list;
+    let frame = at(o, list);
+    wpf::list_box(ui, frame, rgb(0xB7D9ED));
+    crate::chrome::region(ui, frame, name);
+    let columns = [
+        (x + 4.0, split, titles[0]),
+        (x + 4.0 + split, w - 25.0 - split, titles[1]),
+    ];
+    wpf::header(ui, o, [x + 4.0, y + 2.0, w - 25.0, 20.0], &columns);
+    let inner = at(o, [x + 2.0, y + 22.0, w - 4.0, h - 24.0]);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+    child.set_clip_rect(inner.intersect(ui.clip_rect()));
+    egui::ScrollArea::vertical()
+        .id_salt(("cm_column_list", name))
+        .auto_shrink(false)
+        .show(&mut child, |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            for (id, a, b) in rows {
+                let size = egui::vec2(w - 21.0, 20.0);
+                let (rr, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                let rr = rr.with_max_y(rr.bottom() - 1.0);
+                if *pick == Some(*id) {
+                    fill_selected(ui, rr);
+                }
+                let o = rr.min;
+                let mut hit = wpf::named_row(ui, rr, &format!("{a} {b}")).clicked();
+                // The cells' text cut 5 px inside their zones (VIS-90).
+                let (wa, wb) = (split - 17.0, w - 36.0 - split);
+                hit |= wpf::cell_dots(ui, at(o, [10.0, 2.0, wa, 15.0]), wa, a, ROW_INK).clicked();
+                let xb = split + 10.0;
+                hit |= wpf::cell_dots(ui, at(o, [xb, 2.0, wb, 15.0]), wb, b, ROW_INK).clicked();
+                if hit {
+                    *pick = Some(*id);
+                }
+            }
+        });
+}
+
+/// *Spécifier une commande FileMaker* (§2.1, VIS-89): every known
+/// command by name with « Apparaît normalement sur »; *Sélectionner*
+/// sets the selected row's command.
 fn specify_dialog(ctx: &egui::Context, e: &mut Edit) {
     let Some(mut pick) = e.specify else { return };
+    let mut rows: Vec<(u32, String, String)> = mn::STANDARD_COMMANDS
+        .iter()
+        .map(|&(id, name, _)| (id, name.replace('&', ""), appears_on(id).to_string()))
+        .collect();
+    rows.sort_by_key(|r| r.1.to_lowercase());
     let mut ok = None;
     let shut = wpf::dialog(
         ctx,
         "specify_fm_command",
         t("Specify FileMaker Command"),
-        [460.0, 400.0],
+        [504.0, 292.0],
         |ui| {
-            // Client coordinates (the title bar is above them).
-            let o = ui.max_rect().min;
-            wpf::text(ui, o, 12.0, 10.0, t("Command"), INK);
-            wpf::text(ui, o, 250.0, 10.0, t("Normally Appears On"), INK);
-            wpf::list_box(ui, at(o, [12.0, 28.0, 436.0, 320.0]), rgb(0xB7D9ED));
-            let r = at(o, [14.0, 30.0, 432.0, 316.0]);
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
-            egui::ScrollArea::vertical()
-                .id_salt("cm_commands")
-                .auto_shrink(false)
-                .show(&mut child, |ui| {
-                    egui::Grid::new("cm_command_grid")
-                        .num_columns(2)
-                        .min_col_width(220.0)
-                        .show(ui, |ui| {
-                            for (id, name, _) in mn::STANDARD_COMMANDS {
-                                let text =
-                                    egui::RichText::new(name.replace('&', "")).color(ROW_INK);
-                                if ui.selectable_label(pick == Some(id), text).clicked() {
-                                    pick = Some(id);
-                                }
-                                ui.label(egui::RichText::new(appears_on(id)).color(ROW_INK));
-                                ui.end_row();
-                            }
-                        });
-                });
-            ok = ok_cancel_enabled(ui, o, 276.0, 364.0, pick.is_some());
+            let o = wpf::origin(ui);
+            let intro = t(
+                "Select a standard FileMaker command to provide default behavior for the menu item.",
+            );
+            let shown = t(
+                "Select a standard FileMaker command to provide default behavior for the\nmenu item.",
+            );
+            wpf::para_lines(ui, at(o, [11.0, 36.0, 451.0, 30.0]), intro, shown);
+            let titles = [t("Command"), t("Normally Appears On")];
+            let name = t("Command list");
+            column_list(
+                ui,
+                o,
+                [13.0, 73.0, 480.0, 207.0],
+                name,
+                (titles, 200.0),
+                &rows,
+                &mut pick,
+            );
+            ok = pick_cancel(ui, o, [338.0, 294.0], t("Select"), pick.is_some(), false);
         },
     );
     e.specify = Some(pick);
@@ -1379,11 +1614,12 @@ fn specify_dialog(ctx: &egui::Context, e: &mut Edit) {
     }
 }
 
-/// « Sélectionner un menu » (§2.9): one row per menu, « <name> <title> »;
-/// returns the menu chosen on OK.
+/// « Sélectionner un menu » (§2.9, VIS-90): one row per menu, its name
+/// and title; returns the menu chosen on *Sélectionner*. Its + and −
+/// stay greyed (no rule for them in SCH-08).
 fn pick_menu_dialog(
     ctx: &egui::Context,
-    rows: &[(u32, String)],
+    rows: &[(u32, String, String)],
     state: &mut Option<Option<u32>>,
 ) -> Option<u32> {
     let mut pick = (*state)?;
@@ -1392,25 +1628,37 @@ fn pick_menu_dialog(
         ctx,
         "select_a_menu",
         t("Select a Menu"),
-        [320.0, 400.0],
+        [442.0, 294.0],
         |ui| {
-            // Client coordinates (the title bar is above them).
-            let o = ui.max_rect().min;
-            wpf::list_box(ui, at(o, [12.0, 12.0, 296.0, 336.0]), rgb(0xB7D9ED));
-            let r = at(o, [14.0, 14.0, 292.0, 332.0]);
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
-            egui::ScrollArea::vertical()
-                .id_salt("cm_pick_menu")
-                .auto_shrink(false)
-                .show(&mut child, |ui| {
-                    for (id, name) in rows {
-                        let text = egui::RichText::new(name).color(ROW_INK);
-                        if ui.selectable_label(pick == Some(*id), text).clicked() {
-                            pick = Some(*id);
-                        }
-                    }
-                });
-            ok = ok_cancel_enabled(ui, o, 136.0, 364.0, pick.is_some());
+            let o = wpf::origin(ui);
+            let label = t("Select a menu to use:");
+            wpf::ink(ui, o, 11.0, 44.0, label, INK);
+            let titles = [t("Menu Name"), t("Display Title")];
+            column_list(
+                ui,
+                o,
+                [11.0, 61.0, 421.0, 217.0],
+                label,
+                (titles, 140.0),
+                rows,
+                &mut pick,
+            );
+            for (x, name, sign) in [(11.0, t("New"), true), (34.0, t("Delete"), false)] {
+                let r = at(o, [x, 279.0, 22.0, 22.0]);
+                wpf::bare_button(ui, r, name, false);
+                let (c, p) = (r.center(), ui.painter());
+                let s = Stroke::new(1.0, rgb(0xC9C9C9));
+                p.hline(
+                    egui::Rangef::new(c.x - 5.0, c.x + 5.0),
+                    c.y.floor() + 0.5,
+                    s,
+                );
+                if sign {
+                    let x = c.x.floor() + 0.5;
+                    p.vline(x, egui::Rangef::new(c.y - 5.0, c.y + 5.0), s);
+                }
+            }
+            ok = pick_cancel(ui, o, [277.0, 291.0], t("Select"), pick.is_some(), false);
         },
     );
     *state = Some(pick);
@@ -1427,18 +1675,27 @@ fn pick_menu_dialog(
     }
 }
 
-/// OK and *Annuler* from `(x, y)`: `Some(true)` for OK.
+/// OK (the default) and *Annuler* from `(x, y)`, 75 × 22 px, 81 px
+/// apart: `Some(true)` for OK.
 fn ok_cancel(ui: &egui::Ui, o: egui::Pos2, x: f32, y: f32) -> Option<bool> {
-    ok_cancel_enabled(ui, o, x, y, true)
+    pick_cancel(ui, o, [x, y], "OK", true, true)
 }
 
-fn ok_cancel_enabled(ui: &egui::Ui, o: egui::Pos2, x: f32, y: f32, on: bool) -> Option<bool> {
-    if wpf::button(ui, at(o, [x, y, 80.0, 22.0]), "OK", on, true).clicked() {
+/// `ok` (enabled if `on`, the default if `default`) and *Annuler*.
+fn pick_cancel(
+    ui: &egui::Ui,
+    o: egui::Pos2,
+    [x, y]: [f32; 2],
+    ok: &str,
+    on: bool,
+    default: bool,
+) -> Option<bool> {
+    if wpf::button(ui, at(o, [x, y, 75.0, 22.0]), ok, on, default).clicked() {
         return Some(true);
     }
     let cancel = wpf::button(
         ui,
-        at(o, [x + 92.0, y, 80.0, 22.0]),
+        at(o, [x + 81.0, y, 75.0, 22.0]),
         t("Cancel"),
         true,
         false,
@@ -1470,14 +1727,14 @@ enum Click {
     Delete(u32),
 }
 
-/// The two tabs, *Menus par défaut du fichier* and OK.
+/// The two tabs, *Menus par défaut du fichier*, OK and *Annuler* (VIS-85,
+/// VIS-86: capture pixels from [`wpf::origin`]).
 fn main_page(ui: &mut egui::Ui, dlg: &mut Dialog) -> Option<Click> {
-    // Client coordinates (the title bar is above them).
-    let o = ui.max_rect().min;
+    let o = wpf::origin(ui);
     let labels = [t("Custom Menu Sets"), t("Custom Menus")];
-    let page = at(o, [8.0, 30.0, 544.0, 290.0]);
-    wpf::tab_captions(ui, o, 10.0, 8.0, &labels, dlg.tab);
-    if let Some(i) = wpf::tabs(ui, o, 10.0, 8.0, &labels, dlg.tab, page) {
+    crate::chrome::region(ui, at(o, [11.0, 41.0, 600.0, 416.0]), "onglets");
+    let page = at(o, [11.0, 62.0, 600.0, 395.0]);
+    if let Some(i) = wpf::tabs(ui, o, 13.0, 41.0, &labels, dlg.tab, page) {
         dlg.tab = i;
     }
     let mut click = if dlg.tab == 0 {
@@ -1486,16 +1743,8 @@ fn main_page(ui: &mut egui::Ui, dlg: &mut Dialog) -> Option<Click> {
         list(ui, o, dlg)
     };
     if let Some(e) = &dlg.error {
-        wpf::text(ui, o, 12.0, 300.0, e, rgb(0xC00000));
+        wpf::text(ui, o, 336.0, 426.0, e, rgb(0xC00000));
     }
-    wpf::text(
-        ui,
-        o,
-        12.0,
-        336.0,
-        t("Default menu set for this file:"),
-        INK,
-    );
     let names: Vec<(u32, &str, bool)> = dlg
         .sets
         .iter()
@@ -1505,78 +1754,110 @@ fn main_page(ui: &mut egui::Ui, dlg: &mut Dialog) -> Option<Click> {
         .iter()
         .find(|n| n.2)
         .map_or(String::new(), |n| n.1.to_string());
-    let r = at(o, [220.0, 332.0, 230.0, 22.0]);
+    let label = t("Default menu set for this file:");
+    wpf::ink(ui, o, 11.0, 483.0, label, INK);
+    let r = at(o, [171.0, 479.0, 195.0, 22.0]);
+    crate::chrome::region(ui, r, label);
     if let Some(set) = wpf::combo(ui, r, "cm_default_set", &current, true, &names)
         && set != dlg.default_set
     {
         click = Some(Click::Default(set));
     }
     // §2.9: greyed in every state tried (🔸 what it does).
-    wpf::button(
-        ui,
-        at(o, [462.0, 332.0, 90.0, 22.0]),
-        t("Update"),
-        false,
-        false,
-    );
-    if wpf::button(ui, at(o, [462.0, 368.0, 90.0, 22.0]), "OK", true, true).clicked() {
+    let b = |x: f32, w: f32, s: &str, on: bool, default: bool| {
+        wpf::button(ui, at(o, [x, 479.0, w, 22.0]), s, on, default)
+    };
+    b(371.0, 80.0, t("Update"), false, false);
+    if b(456.0, 75.0, "OK", true, false).clicked() {
+        click = Some(Click::Ok);
+    }
+    // Each change is already written (see the module): *Annuler* closes,
+    // as the close box does.
+    if b(536.0, 75.0, t("Cancel"), true, false).clicked() {
         click = Some(Click::Ok);
     }
     click
 }
 
+/// The count, *Afficher par* (one order: creation) and the list's frame
+/// and header (VIS-85, VIS-86).
+fn list_top(
+    ui: &mut egui::Ui,
+    o: egui::Pos2,
+    name: &str,
+    n: usize,
+    by_x: f32,
+    columns: &[(f32, f32, &str)],
+) {
+    let count = format!("{n} {}", t("item(s)"));
+    crate::chrome::region(ui, at(o, [24.0, 110.0, 178.0, 23.0]), &count);
+    wpf::text(ui, o, 24.0, 114.0, &count, INK);
+    let view_by = t("View by:");
+    wpf::ink_right(ui, o, by_x - 8.0, 114.0, view_by);
+    let r = at(o, [by_x, 110.0, 597.0 - by_x, 21.0]);
+    crate::chrome::region(ui, r, view_by);
+    let order = t("creation order");
+    wpf::combo(ui, r, "cm_view_by", order, true, &[((), order, true)]);
+    let frame = at(o, [24.0, 136.0, 573.0, 275.0]);
+    wpf::list_box(ui, frame, rgb(0x828790));
+    crate::chrome::region(ui, frame, name);
+    wpf::header(ui, o, [28.0, 138.0, 565.0, 20.0], columns);
+}
+
+/// A list row from y `y`: its ⬍ handle, then its cells `(x, w, text)`;
+/// named « Réorganiser <first cell> » as WPF names it. Clicked?
+fn list_row(ui: &egui::Ui, o: egui::Pos2, y: f32, on: bool, cells: &[(f32, f32, &str)]) -> bool {
+    let rr = at(o, [26.0, y, 569.0, 20.0]);
+    if on {
+        fill_selected(ui, rr);
+    }
+    let name = format!("{} {}", t("Reorder"), cells[0].2);
+    let mut hit = wpf::named_row(ui, rr, &name).clicked();
+    wpf::handle(ui, at(o, [30.0, y + 2.0, 16.0, 16.0]), INK);
+    for &(x, w, s) in cells {
+        hit |= wpf::cell(ui, at(o, [x, y + 2.0, w, 15.0]), w, s, ROW_INK).clicked();
+    }
+    hit
+}
+
 /// The *Jeux de menus personnalisés* tab (§2.1, §2.9).
 fn sets_tab(ui: &mut egui::Ui, o: egui::Pos2, dlg: &mut Dialog) -> Option<Click> {
-    wpf::para(
-        ui,
-        at(o, [20.0, 36.0, 520.0, 48.0]),
-        t(
-            "Menu sets are collections of custom menus. A custom menu set can be used in place of FileMaker's standard menu set in your database solution.",
-        ),
+    let intro = t(
+        "Menu sets are collections of custom menus. A custom menu set can be used in place of FileMaker's standard menu set in your database solution.",
     );
-    let count = format!("{} {}", dlg.sets.len(), t("item(s)"));
-    wpf::text(ui, o, 20.0, 88.0, &count, INK);
-    wpf::text(ui, o, 330.0, 88.0, t("View by: creation order"), INK);
-    wpf::list_box(ui, at(o, [20.0, 106.0, 520.0, 174.0]), rgb(0xB7D9ED));
-    wpf::text(ui, o, 24.0, 110.0, t("Menu Set Name"), INK);
+    wpf::para_lines(ui, at(o, [24.0, 74.0, 545.0, 30.0]), intro, intro);
     let head = t("Menus/Comments (Click to toggle)");
-    if wpf::cell(ui, at(o, [220.0, 110.0, 310.0, 15.0]), 310.0, head, INK).clicked() {
+    let columns = [(28.0, 180.0, t("Menu Set Name")), (208.0, 383.0, head)];
+    list_top(ui, o, t("Menu sets"), dlg.sets.len(), 450.0, &columns);
+    let toggle = at(o, [208.0, 138.0, 383.0, 20.0]);
+    if ui
+        .interact(
+            toggle,
+            ui.scope_id().with("cm_toggle"),
+            egui::Sense::click(),
+        )
+        .clicked()
+    {
         dlg.comments ^= true;
     }
     for (i, (id, name, comment)) in dlg.sets.iter().enumerate() {
-        let y = 130.0 + 20.0 * i as f32;
-        if y > 260.0 {
+        let y = 158.0 + 20.0 * i as f32;
+        if y > 390.0 {
             break;
         }
-        let rr = at(o, [22.0, y, 516.0, 20.0]);
-        if dlg.set_selected == Some(*id) {
-            fill_selected(ui, rr);
-        }
         let second = dlg.set_column(*id, comment);
-        let hits = [
-            wpf::row(ui, rr, ("set", id)),
-            wpf::cell(
-                ui,
-                at(o, [24.0, y + 2.0, 190.0, 15.0]),
-                190.0,
-                name,
-                ROW_INK,
-            ),
-            wpf::cell(
-                ui,
-                at(o, [220.0, y + 2.0, 310.0, 15.0]),
-                310.0,
-                &second,
-                ROW_INK,
-            ),
+        let cells = [
+            (48.0, 147.0, name.as_str()),
+            (216.0, 369.0, second.as_str()),
         ];
-        if hits.iter().any(|h| h.clicked()) {
+        if list_row(ui, o, y, dlg.set_selected == Some(*id), &cells) {
             dlg.set_selected = Some(*id);
         }
     }
-    let b =
-        |x: f32, s: &str, on: bool| wpf::button(ui, at(o, [x, 286.0, 90.0, 22.0]), s, on, false);
-    if b(20.0, t("Create…"), true).clicked() {
+    let b = |x: f32, s: &str, on: bool, default: bool| {
+        wpf::button(ui, at(o, [x, 422.0, 72.0, 22.0]), s, on, default)
+    };
+    if b(24.0, t("Create…"), true, true).clicked() {
         dlg.error = None;
         dlg.set_edit = Some(SetEdit {
             id: None,
@@ -1591,15 +1872,15 @@ fn sets_tab(ui: &mut egui::Ui, o: egui::Pos2, dlg: &mut Dialog) -> Option<Click>
     let custom = dlg
         .set_selected
         .filter(|&s| s > mn::STANDARD_SET && dlg.sets.iter().any(|x| x.0 == s));
-    if b(118.0, t("Edit…"), custom.is_some()).clicked()
+    if b(101.0, t("Edit…"), custom.is_some(), false).clicked()
         && let Some(id) = custom
         && let Some(d) = dlg.doc_set(id)
     {
         dlg.error = None;
         dlg.set_edit = Some(d);
     }
-    let dup = b(216.0, t("Duplicate"), custom.is_some()).clicked();
-    let del = b(314.0, t("Delete"), custom.is_some()).clicked();
+    let dup = b(177.0, t("Duplicate"), custom.is_some(), false).clicked();
+    let del = b(254.0, t("Delete"), custom.is_some(), false).clicked();
     let click = match custom? {
         id if dup => Click::Duplicate(id),
         id if del => Click::Delete(id),
@@ -1607,6 +1888,68 @@ fn sets_tab(ui: &mut egui::Ui, o: egui::Pos2, dlg: &mut Dialog) -> Option<Click>
     };
     dlg.error = None;
     Some(click)
+}
+
+/// The *Menus personnalisés* tab: the list, *Créer…*, *Modifier…*;
+/// *Dupliquer* and *Supprimer* greyed (no rule for them in SCH-08).
+fn list(ui: &mut egui::Ui, o: egui::Pos2, dlg: &mut Dialog) -> Option<Click> {
+    let intro = t(
+        "Custom menus are used in menu sets. Start with an empty menu or a copy of a standard FileMaker menu.",
+    );
+    let shown = t(
+        "Custom menus are used in menu sets. Start with an empty menu or a copy
+of a standard FileMaker menu.",
+    );
+    wpf::para_lines(ui, at(o, [24.0, 74.0, 567.0, 30.0]), intro, shown);
+    let columns = [
+        (28.0, 145.0, t("Menu Name")),
+        (173.0, 145.0, t("Display Title")),
+        (
+            318.0,
+            273.0,
+            t("Used in Menu Sets/Comments (Click to toggle)"),
+        ),
+    ];
+    list_top(ui, o, t("Custom Menus"), dlg.menus.len(), 453.0, &columns);
+    for (i, (id, name, title)) in dlg.menus.iter().enumerate() {
+        let y = 158.0 + 20.0 * i as f32;
+        if y > 390.0 {
+            break;
+        }
+        let sets: Vec<&str> = dlg
+            .set_menus
+            .iter()
+            .filter(|s| s.1.contains(id))
+            .filter_map(|s| dlg.sets.iter().find(|x| x.0 == s.0))
+            .map(|s| s.1.as_str())
+            .collect();
+        let sets = sets.join(", ");
+        let cells = [
+            (48.0, 119.0, name.as_str()),
+            (175.0, 139.0, title.as_str()),
+            (320.0, 267.0, sets.as_str()),
+        ];
+        if list_row(ui, o, y, dlg.selected == Some(*id), &cells) {
+            dlg.selected = Some(*id);
+        }
+    }
+    let b = |x: f32, s: &str, on: bool, default: bool| {
+        wpf::button(ui, at(o, [x, 422.0, 72.0, 22.0]), s, on, default)
+    };
+    if b(24.0, t("Create…"), true, true).clicked() {
+        dlg.error = None;
+        dlg.create = Some(Create {
+            standard: true,
+            pick: 0,
+        });
+    }
+    let sel = dlg
+        .selected
+        .is_some_and(|s| dlg.menus.iter().any(|m| m.0 == s));
+    let edit = b(101.0, t("Edit…"), sel, false).clicked();
+    b(178.0, t("Duplicate"), false, false);
+    b(255.0, t("Delete"), false, false);
+    edit.then_some(Click::Edit)
 }
 
 impl Dialog {
@@ -1622,57 +1965,6 @@ impl Dialog {
             pick: None,
         })
     }
-}
-
-/// The *Menus personnalisés* tab: the list, *Créer…*, *Modifier…*.
-fn list(ui: &mut egui::Ui, o: egui::Pos2, dlg: &mut Dialog) -> Option<Click> {
-    wpf::list_box(ui, at(o, [20.0, 40.0, 520.0, 240.0]), rgb(0xB7D9ED));
-    for (x, title) in [(24.0, t("Menu Name")), (220.0, t("Display Title"))] {
-        wpf::text(ui, o, x, 44.0, title, INK);
-    }
-    for (i, (id, name, title)) in dlg.menus.iter().enumerate() {
-        let y = 64.0 + 20.0 * i as f32;
-        if y > 260.0 {
-            break;
-        }
-        let rr = at(o, [22.0, y, 516.0, 20.0]);
-        if dlg.selected == Some(*id) {
-            fill_selected(ui, rr);
-        }
-        let hits = [
-            wpf::row(ui, rr, id),
-            wpf::cell(
-                ui,
-                at(o, [24.0, y + 2.0, 190.0, 15.0]),
-                190.0,
-                name,
-                ROW_INK,
-            ),
-            wpf::cell(
-                ui,
-                at(o, [220.0, y + 2.0, 310.0, 15.0]),
-                310.0,
-                title,
-                ROW_INK,
-            ),
-        ];
-        if hits.iter().any(|h| h.clicked()) {
-            dlg.selected = Some(*id);
-        }
-    }
-    let b =
-        |x: f32, s: &str, on: bool| wpf::button(ui, at(o, [x, 286.0, 90.0, 22.0]), s, on, false);
-    if b(20.0, t("Create…"), true).clicked() {
-        dlg.error = None;
-        dlg.create = Some(Create {
-            standard: true,
-            pick: 0,
-        });
-    }
-    let sel = dlg
-        .selected
-        .is_some_and(|s| dlg.menus.iter().any(|m| m.0 == s));
-    b(118.0, t("Edit…"), sel).clicked().then_some(Click::Edit)
 }
 
 #[cfg(test)]
@@ -1694,6 +1986,14 @@ mod tests {
 
     fn click_last(h: &mut Harness<'_, App>, label: &str) {
         h.get_all_by_label(label).last().unwrap().click();
+        h.run_steps(2);
+    }
+
+    /// The item type drop-down set to `kind`.
+    fn pick_kind(h: &mut Harness<'_, App>, kind: &str) {
+        h.get_by_value(t("Command")).click();
+        h.run_steps(2);
+        h.get_all_by_label(kind).last().unwrap().click();
         h.run_steps(2);
     }
 
@@ -1807,17 +2107,19 @@ mod tests {
         d.edit.as_mut().unwrap().sel = Some(1);
         put(&mut h, d);
         // Item 2: a separator.
-        h.get_by_label(t("Separator")).click();
-        h.run_steps(2);
+        pick_kind(&mut h, t("Separator"));
         // Item 3: *Copier* from *Spécifier une commande FileMaker*.
         let mut d = dlg(&h);
         d.edit.as_mut().unwrap().sel = Some(2);
         put(&mut h, d);
-        h.get_by_label(t("Specify…")).click();
+        h.get_by_label(t("Based on existing command")).click();
         h.run_steps(2);
-        h.get_by_label("Copier").click();
+        // *Copier* picked (the list is sorted by name, scrolled).
+        let mut d = dlg(&h);
+        d.edit.as_mut().unwrap().specify = Some(Some(mn::cmd::COPY));
+        put(&mut h, d);
         h.run_steps(2);
-        click_last(&mut h, "OK");
+        click_last(&mut h, t("Select"));
         let e = dlg(&h).edit.unwrap();
         assert!(e.specify.is_none());
         assert_eq!(e.labels(), ["It1", "-", "Copier    Ctrl+C"]);
@@ -1863,7 +2165,7 @@ mod tests {
             let mut d = dlg(&h);
             d.set_edit.as_mut().unwrap().pick = Some(Some(id));
             put(&mut h, d);
-            click_last(&mut h, "OK");
+            click_last(&mut h, t("Select"));
         }
         assert_eq!(dlg(&h).set_edit.unwrap().menus, [25, 3]);
         click_last(&mut h, "OK");
@@ -1930,7 +2232,7 @@ mod tests {
             (3, "S1 Copie", Some(3)),
             "CM21"
         );
-        h.get_by_label(&format!("3 {}", t("item(s)")));
+        assert!(h.get_all_by_label(&format!("3 {}", t("item(s)"))).count() > 0);
         // CM22: the copy is the file default; deleted at once.
         h.state_mut()
             .write_file(|b| mn::write_default_set(b, 3, Default::default()))
@@ -2000,15 +2302,15 @@ mod tests {
         let mut d = dlg(&h);
         d.edit.as_mut().unwrap().sel = Some(2);
         put(&mut h, d);
-        h.get_by_label(t("Submenu")).click();
-        h.run_steps(2);
+        pick_kind(&mut h, t("Submenu"));
         let mut d = dlg(&h);
         assert_eq!(d.edit.as_ref().unwrap().pick, Some(None));
         assert!(!d.pick_rows(Some(26)).iter().any(|r| r.0 == 26));
-        assert_eq!(d.pick_rows(None)[0].1, "[Format] Format");
+        assert_eq!(d.pick_rows(None)[0].1, "[Format]");
+        assert_eq!(d.pick_rows(None)[0].2, "Format");
         d.edit.as_mut().unwrap().pick = Some(Some(25));
         put(&mut h, d);
-        click_last(&mut h, "OK");
+        click_last(&mut h, t("Select"));
         assert_eq!(
             dlg(&h).edit.unwrap().labels()[2],
             format!("Sans titre {}", t("(Submenu)"))

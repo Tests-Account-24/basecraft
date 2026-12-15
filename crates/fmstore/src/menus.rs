@@ -78,7 +78,7 @@ pub const STANDARD_MENUS: [&str; 24] = [
     "Ouvrir fichiers récents",
     "Importer des enregistrements",
     "Enregistrer/Envoyer en",
-    "Activer le modèle",
+    "Activer le Modèle",
     "Alignement",
     "Gérer",
     "Rechercher et remplacer",

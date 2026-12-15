@@ -3098,7 +3098,8 @@ impl StepEditor {
                 input.target = Target::None;
             }
             let def = at(o, [192.0, y - 4.0, 70.0, 23.0]);
-            let pick = wpf::button(ui, def, tw("Specify..."), on, false);
+            // VIS-31b: active unticked too (picking a target ticks it).
+            let pick = wpf::button(ui, def, tw("Specify..."), true, false);
             let target = at(o, [277.0, y, 296.0, 15.0]);
             wpf::region(ui, target, &format!("{} {n}", tw("target")));
             let mut f = match &input.target {

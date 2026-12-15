@@ -638,6 +638,9 @@ impl Designer {
                     PART_PAGE_BREAK_BEFORE, PART_RESTART_PAGE_NUMBERS,
                 };
                 let allow = e.options & PART_ALLOW_BREAK != 0;
+                // VIS-46: a title header's page breaks and break across
+                // pages greyed (🔸 the other parts' not measured).
+                let flows = e.kind != part::TITLE_HEADER;
                 for (x, y, w, label, bit, enabled) in [
                     (
                         25.0,
@@ -645,7 +648,7 @@ impl Designer {
                         224.0,
                         "Page break before each occurrence",
                         PART_PAGE_BREAK_BEFORE,
-                        true,
+                        flows,
                     ),
                     (
                         25.0,
@@ -653,7 +656,7 @@ impl Designer {
                         119.0,
                         "Page break after every",
                         PART_PAGE_BREAK_AFTER,
-                        true,
+                        flows,
                     ),
                     (
                         25.0,
@@ -669,7 +672,7 @@ impl Designer {
                         249.0,
                         "Allow part to break across page boundaries",
                         PART_ALLOW_BREAK,
-                        true,
+                        flows,
                     ),
                     (
                         41.0,
@@ -677,7 +680,7 @@ impl Designer {
                         238.0,
                         "Discard remainder of part before new page",
                         PART_DISCARD_REMAINDER,
-                        allow,
+                        flows && allow,
                     ),
                 ] {
                     let mut on = e.options & bit != 0;

@@ -4674,19 +4674,22 @@ impl Designer {
                         p.rect_stroke(pg, 0.0, (1.0, rgb(0x838383)), StrokeKind::Inside);
                         wpf::region(ui, r, s);
                     }
-                    // Width and height in points: empty (🔸 their use).
-                    for (x, s, k) in [
-                        (110.0, report::t("Width:"), report::t("Width")),
-                        (240.0, report::t("Height:"), report::t("Height")),
-                    ] {
-                        wpf::text(ui, o, x, 459.0, s, INK);
-                        let w = wpf::width(ui, s);
-                        let r = at(o, [x + w + 6.0, 455.0, 50.0, 23.0]);
-                        wpf::text_box(ui, r, &mut String::new(), k, false);
-                    }
-                    wpf::text(ui, o, 380.0, 459.0, report::t("points"), INK);
                     // The printer's Continue, greyed until a type is picked.
                     let printer = *device == Some(2);
+                    // Width and height in points: empty (🔸 their use);
+                    // VIS-45: not shown before a device is chosen.
+                    if device.is_some() {
+                        for (x, s, k) in [
+                            (110.0, report::t("Width:"), report::t("Width")),
+                            (240.0, report::t("Height:"), report::t("Height")),
+                        ] {
+                            wpf::text(ui, o, x, 459.0, s, INK);
+                            let w = wpf::width(ui, s);
+                            let r = at(o, [x + w + 6.0, 455.0, 50.0, 23.0]);
+                            wpf::text_box(ui, r, &mut String::new(), k, false);
+                        }
+                        wpf::text(ui, o, 380.0, 459.0, report::t("points"), INK);
+                    }
                     let finish = if printer {
                         report::t("Continue")
                     } else {

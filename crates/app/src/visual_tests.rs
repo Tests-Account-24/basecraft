@@ -6,7 +6,7 @@
 //!
 //! Needs a wgpu adapter, so ignored by default:
 //! `cargo test -p basecraft --bin basecraft visual -- --ignored`
-//! (`BASECRAFT_VIS=VIS-03` for one window).
+//! (`BASECRAFT_VIS=VIS-03` for one window, `VIS-03,VIS-04` for several).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -42,7 +42,11 @@ pub(crate) fn vis_file() -> Vec<u8> {
     let mut id_spec = FieldSpec::new("Id", DataType::Number);
     id_spec.auto_enter.serial = Some("1".into());
     let cid = db.add_field(&mut file, clients, &id_spec).unwrap();
-    let maj = FieldSpec::calculated("NomMaj", DataType::Text, "Upper ( Nom )");
+    let mut maj = FieldSpec::calculated("NomMaj", DataType::Text, "Upper ( Nom )");
+    // Made in FileMaker's dialog: « Pas de calcul si… » checked (VIS-13).
+    if let fmp12::schema_edit::FieldType::Calculated { skip_empty, .. } = &mut maj.field_type {
+        *skip_empty = true;
+    }
     let nom_maj = db.add_field(&mut file, clients, &maj).unwrap();
     let factures = db.add_table(&mut file, "Factures").unwrap();
     let fk = FieldSpec::new("ClientId", DataType::Number);
@@ -58,6 +62,12 @@ pub(crate) fn vis_file() -> Vec<u8> {
             ed.add_relationship(&RelationshipSpec::equal(c, cid, f, fk))?;
             Ok((c, f))
         })
+        .unwrap();
+    // VIS-23: Factures' box where the analyst's file has it (3 px right
+    // and 2 px lower than BaseCraft places a new occurrence).
+    let fo = db.occurrences.iter().find(|o| o.id == fto).unwrap();
+    let (frame, state) = ([fo.left + 3.0, fo.top + 2.0, fo.width, fo.height], fo.state);
+    db.edit_schema(&mut file, |ed| ed.set_occurrence_box(fto, frame, state))
         .unwrap();
     let liste = fmp12::valuelists::Source::Custom("Un\rDeux\rTrois".into());
     db.add_value_list(&mut file, "Liste", &liste).unwrap();
@@ -962,6 +972,17 @@ const WINDOWS: &[Vis] = &[
         open: |h| custom_menu_item(h, None),
     },
     Vis {
+        id: "VIS-87c",
+        crop: Crop::Area(|| modal("create_custom_menu")),
+        // Manage Custom Menus › Custom Menus › Create….
+        open: |h| {
+            let ctx = h.ctx.clone();
+            h.state_mut().open_custom_menus(&ctx);
+            h.run_steps(3);
+            h.get_by_label(custom_menus_ui::t("Create…")).click();
+        },
+    },
+    Vis {
         id: "VIS-88",
         crop: Crop::Area(|| modal("cm_define_shortcut")),
         open: |h| custom_menu_item(h, Some(custom_menus_ui::t("Keyboard Shortcut:"))),
@@ -969,12 +990,24 @@ const WINDOWS: &[Vis] = &[
     Vis {
         id: "VIS-89",
         crop: Crop::Area(|| modal("specify_fm_command")),
-        open: |h| custom_menu_item(h, Some(custom_menus_ui::t("Specify…"))),
+        open: |h| custom_menu_item(h, Some(custom_menus_ui::t("Based on existing command"))),
     },
     Vis {
         id: "VIS-90",
         crop: Crop::Area(|| modal("select_a_menu")),
-        open: |h| custom_menu_item(h, Some(custom_menus_ui::t("Submenu"))),
+        // Custom Menu Sets › Create… › Add….
+        open: |h| {
+            use custom_menus_ui::t;
+            let ctx = h.ctx.clone();
+            h.state_mut().open_custom_menus(&ctx);
+            h.run_steps(3);
+            h.get_by_role_and_label(egui::accesskit::Role::Tab, t("Custom Menu Sets"))
+                .click();
+            h.run_steps(3);
+            h.get_by_label(t("Create…")).click();
+            h.run_steps(3);
+            h.get_by_label(t("Add…")).click();
+        },
     },
     Vis {
         id: "VIS-91",
@@ -1100,7 +1133,7 @@ const WINDOWS: &[Vis] = &[
 ];
 
 /// Manage Custom Menus › Custom Menus › Create… › empty menu › OK: the
-/// menu editor; then a new item and, if given, its control `then`.
+/// menu editor with a new item; then, if given, its control `then`.
 fn custom_menu_item(h: &mut Harness<'static, App>, then: Option<&str>) {
     use custom_menus_ui::t;
     let ctx = h.ctx.clone();
@@ -1112,8 +1145,8 @@ fn custom_menu_item(h: &mut Harness<'static, App>, then: Option<&str>) {
     h.run_steps(3);
     h.get_all_by_label("OK").last().unwrap().click();
     h.run_steps(3);
-    let Some(then) = then else { return };
     h.get_by_label(t("Create")).click();
+    let Some(then) = then else { return };
     h.run_steps(3);
     h.get_all_by_label(then).last().unwrap().click();
 }
@@ -1411,7 +1444,10 @@ fn visual_snapshots() {
     i18n::set_french(Some(true));
     let bytes = vis_file();
     for vis in WINDOWS {
-        if only.as_deref().is_some_and(|o| o != vis.id) {
+        if only
+            .as_deref()
+            .is_some_and(|o| !o.split(",").any(|x| x == vis.id))
+        {
             continue;
         }
         let sheet = sheets
@@ -2009,10 +2045,9 @@ fn visual_self_check() {
 const SELF_CHECK_LEFT: &[&str] = &[
     // The standard menus' and commands' names are FileMaker's French
     // ones (fmstore::menus), in the English interface too.
+    "VIS-87c [en] French word",
     "VIS-89 [en] French word",
     "VIS-90 [en] French word",
-    // The MIT licence is English text.
-    "VIS-92 [fr] English word « of » in « MIT License",
     // 289 × 962 px, the Inspector's height: its own OS window on the
     // desktop, taller than the tests' 900 pt screen.
     "VIS-100 [fr] window does not fit",

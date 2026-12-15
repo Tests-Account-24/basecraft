@@ -135,16 +135,21 @@ pub fn hls_to_rgb([h, s, l]: [u16; 3]) -> [u8; 3] {
     [to(hue(h + HLS / 3)), to(hue(h)), to(hue(h - HLS / 3))]
 }
 
-/// *Couleurs de base*: 48 swatches, 6 rows of 8 (BaseCraft's own: hues
-/// by lightness, a row of greys last).
+/// *Couleurs de base*: 48 swatches, 6 rows of 8, as Windows' colour
+/// dialog has them (VIS-93).
 pub fn basic_colors() -> Vec<[u8; 3]> {
-    let hues = [0, 20, 40, 80, 120, 140, 160, 200];
-    let mut v = Vec::with_capacity(48);
-    for (lum, sat) in [(180, 240), (150, 240), (120, 240), (90, 240), (60, 240)] {
-        v.extend(hues.iter().map(|h| hls_to_rgb([*h, sat, lum])));
-    }
-    v.extend((0..8u16).map(|i| hls_to_rgb([0, 0, i * 240 / 7])));
-    v
+    const BASIC: [u32; 48] = [
+        0xFF8080, 0xFFFF80, 0x80FF80, 0x00FF80, 0x80FFFF, 0x0080FF, 0xFF80C0, 0xFF80FF, //
+        0xFF0000, 0xFFFF00, 0x80FF00, 0x00FF40, 0x00FFFF, 0x0080C0, 0x8080C0, 0xFF00FF, //
+        0x804040, 0xFF8040, 0x00FF00, 0x008080, 0x004080, 0x8080FF, 0x800040, 0xFF0080, //
+        0x800000, 0xFF8000, 0x008000, 0x008040, 0x0000FF, 0x0000A0, 0x800080, 0x8000FF, //
+        0x400000, 0x804000, 0x004000, 0x004040, 0x000080, 0x000040, 0x400040, 0x400080, //
+        0x000000, 0x808000, 0x808040, 0x808080, 0x408080, 0xC0C0C0, 0x400040, 0xFFFFFF,
+    ];
+    BASIC
+        .iter()
+        .map(|c| [(c >> 16) as u8, (c >> 8) as u8, *c as u8])
+        .collect()
 }
 
 /// The « Couleurs » dialog (§2.7): the field it colours and the colour.
@@ -168,18 +173,98 @@ impl ColorDialog {
     }
 }
 
-/// A clickable square of colour `c` (`None`: an empty custom box).
-fn swatch(ui: &mut egui::Ui, c: Option<[u8; 3]>, on: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(20.0, 16.0), egui::Sense::click());
+/// The font the « Couleurs » dialog declares (VIS-93).
+const SHELL: &str = "MS Shell Dlg";
+
+/// A colour box in cell `r` (`None`: an empty custom box), framed when
+/// `on`; clicked?
+fn swatch(ui: &egui::Ui, r: egui::Rect, c: Option<[u8; 3]>, on: bool, salt: (&str, usize)) -> bool {
+    let b = egui::Rect::from_min_size(r.min + egui::vec2(3.0, 3.0), egui::vec2(20.0, 16.0));
+    let resp = ui.interact(b, ui.scope_id().with(salt), egui::Sense::click());
     let fill = c.map_or(egui::Color32::WHITE, |[r, g, b]| {
         egui::Color32::from_rgb(r, g, b)
     });
-    ui.painter().rect_filled(rect, 0.0, fill);
-    let w = if on { 2.0 } else { 1.0 };
-    let stroke = egui::Stroke::new(w, egui::Color32::from_gray(if on { 0 } else { 150 }));
-    ui.painter()
-        .rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
+    let p = ui.painter();
+    if on {
+        p.rect_stroke(
+            b.expand(2.0),
+            0.0,
+            egui::Stroke::new(1.0, egui::Color32::BLACK),
+            egui::StrokeKind::Inside,
+        );
+    }
+    p.rect_filled(b, 0.0, fill);
+    p.rect_stroke(
+        b,
+        0.0,
+        egui::Stroke::new(1.0, egui::Color32::from_gray(160)),
+        egui::StrokeKind::Inside,
+    );
     resp.clicked()
+}
+
+/// A field `r` painted by `rgb(x, y)` (0..1 across and down); where it
+/// was clicked or dragged.
+fn gradient(
+    ui: &egui::Ui,
+    r: egui::Rect,
+    salt: (&str, usize),
+    rgb: impl Fn(f32, f32) -> [u8; 3],
+) -> Option<(f32, f32)> {
+    let (n, m) = (24, 12);
+    let mut mesh = egui::Mesh::default();
+    for j in 0..=m {
+        for i in 0..=n {
+            let (x, y) = (i as f32 / n as f32, j as f32 / m as f32);
+            let [cr, cg, cb] = rgb(x, y);
+            let pos = r.min + egui::vec2(x * r.width(), y * r.height());
+            mesh.colored_vertex(pos, egui::Color32::from_rgb(cr, cg, cb));
+        }
+    }
+    for j in 0..m {
+        for i in 0..n {
+            let k = (j * (n + 1) + i) as u32;
+            let w = (n + 1) as u32;
+            mesh.add_triangle(k, k + 1, k + w);
+            mesh.add_triangle(k + 1, k + w + 1, k + w);
+        }
+    }
+    ui.painter().add(mesh);
+    let resp = ui.interact(r, ui.scope_id().with(salt), egui::Sense::click_and_drag());
+    let pos = resp
+        .interact_pointer_pos()
+        .filter(|_| resp.clicked() || resp.dragged())?;
+    let v = ((pos - r.min) / r.size()).clamp(egui::Vec2::ZERO, egui::Vec2::splat(1.0));
+    Some((v.x, v.y))
+}
+
+/// A number box `r` in Tahoma 11 px, named by its value; changed?
+fn number(ui: &mut egui::Ui, r: egui::Rect, v: &mut i32, max: i32, salt: (&str, usize)) -> bool {
+    let mut s = v.to_string();
+    let edit = egui::TextEdit::singleline(&mut s)
+        .id(ui.scope_id().with(salt))
+        .font(crate::wpf::shell_font(ui))
+        .text_color(egui::Color32::BLACK)
+        .frame(
+            egui::Frame::NONE
+                .fill(egui::Color32::WHITE)
+                .stroke(egui::Stroke::new(1.0, crate::chrome::rgb(0x7A7A7A)))
+                .inner_margin(egui::Margin::symmetric(2, 2)),
+        )
+        .desired_width(r.width())
+        .min_size(r.size());
+    let resp = ui.put(r, edit);
+    let shown = s.clone();
+    ui.ctx()
+        .accesskit_node_builder(resp.id, |n| n.set_value(shown));
+    crate::fonts::note(ui.ctx(), resp.id, SHELL, 11.0);
+    match s.trim().parse::<i32>() {
+        Ok(n) if resp.changed() => {
+            *v = n.clamp(0, max);
+            true
+        }
+        _ => false,
+    }
 }
 
 // ------------------------------------------------------------- mail
@@ -515,42 +600,62 @@ impl App {
         if !self.app15.about {
             return;
         }
-        let r = egui::Modal::new(egui::Id::NULL.with("app15_about")).show(ctx, |ui| {
-            ui.set_width(420.0);
-            ui.heading("BaseCraft");
-            ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+        // VIS-92: a white box with no title; BaseCraft's own name where
+        // FileMaker has its logo, its lines below, three flat buttons.
+        let mut esc = false;
+        let shut = crate::wpf::dialog(ctx, "app15_about", "", [485.0, 383.0], |ui| {
+            use crate::wpf::at;
+            esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            let o = crate::wpf::origin(ui);
+            ui.painter()
+                .rect_filled(ui.max_rect(), 0.0, egui::Color32::WHITE);
+            let logo = at(o, [56.0, 71.0, 352.0, 76.0]);
+            ui.painter().text(
+                logo.left_center(),
+                egui::Align2::LEFT_CENTER,
+                "BaseCraft",
+                crate::chrome::font(40.0),
+                crate::chrome::rgb(0x202020),
+            );
             let os = match std::env::consts::OS {
                 "windows" => "Windows",
                 "macos" => "macOS",
                 "linux" => "Linux",
                 o => o,
             };
-            ui.label(format!(
-                "{} {os} {}",
-                l("Système", "System"),
-                std::env::consts::ARCH
-            ));
-            ui.label(l("Licence : MIT", "License: MIT"));
-            egui::ScrollArea::vertical()
-                .max_height(160.0)
-                .show(ui, |ui| ui.small(include_str!("../../../LICENSE")));
-            ui.horizontal(|ui| {
-                ui.add_enabled(
-                    false,
-                    egui::Button::new(l("Notes de publication", "Release Notes")),
-                );
-                if ui.button(l("Remerciements", "Acknowledgments")).clicked() {
-                    crate::script_ui::open_url(THANKS_URL);
-                }
-                if ui
-                    .button(l("Contrat de licence", "License Agreement"))
-                    .clicked()
-                {
-                    crate::script_ui::open_url(LICENSE_URL);
-                }
-            });
+            let lines = [
+                "BaseCraft".to_string(),
+                format!("Version {}", env!("CARGO_PKG_VERSION")),
+                format!("{} {os} {}", l("Système", "System"), std::env::consts::ARCH),
+                String::new(),
+                l("Licence : MIT", "License: MIT").to_string(),
+            ];
+            for (i, line) in lines.iter().enumerate() {
+                let y = 167.0 + 15.0 * i as f32;
+                crate::wpf::text(ui, o, 109.0, y, line, crate::wpf::INK);
+            }
+            let b = |x: f32, w: f32, s: &str, on: bool| {
+                crate::wpf::button(ui, at(o, [x, 367.0, w, 17.0]), s, on, false).clicked()
+            };
+            b(
+                42.0,
+                148.0,
+                l("Notes de publication", "Release Notes"),
+                false,
+            );
+            if b(196.0, 120.0, l("Remerciements", "Acknowledgments"), true) {
+                crate::script_ui::open_url(THANKS_URL);
+            }
+            if b(
+                322.0,
+                134.0,
+                l("Contrat de licence", "License Agreement"),
+                true,
+            ) {
+                crate::script_ui::open_url(LICENSE_URL);
+            }
         });
-        if r.should_close() {
+        if shut || esc {
             self.app15.about = false;
         }
     }
@@ -564,103 +669,177 @@ impl App {
         };
         let mut done = None;
         let mut custom = self.app15.custom;
-        egui::Window::new(l("Couleurs", "Color"))
-            .id(egui::Id::NULL.with("app15_color"))
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(l("Couleurs de base :", "Basic colors:"));
-                        egui::Grid::new("app15_basic")
-                            .spacing(egui::vec2(4.0, 4.0))
-                            .show(ui, |ui| {
-                                for (i, c) in basic_colors().into_iter().enumerate() {
-                                    if swatch(ui, Some(c), c == d.rgb) {
-                                        d.rgb = c;
-                                        d.hls = rgb_to_hls(c);
-                                    }
-                                    if i % 8 == 7 {
-                                        ui.end_row();
-                                    }
-                                }
-                            });
-                        ui.label(l("Couleurs personnalisées :", "Custom colors:"));
-                        egui::Grid::new("app15_custom")
-                            .spacing(egui::vec2(4.0, 4.0))
-                            .show(ui, |ui| {
-                                for (i, c) in custom.iter().enumerate() {
-                                    if swatch(ui, *c, *c == Some(d.rgb))
-                                        && let Some(c) = *c
-                                    {
-                                        d.rgb = c;
-                                        d.hls = rgb_to_hls(c);
-                                    }
-                                    if i % 8 == 7 {
-                                        ui.end_row();
-                                    }
-                                }
-                            });
-                    });
-                    // (A separator here would take the whole screen's height.)
-                    ui.add_space(12.0);
-                    ui.vertical(|ui| {
-                        let [r, g, b] = d.rgb;
-                        let mut c = egui::Color32::from_rgb(r, g, b);
-                        if egui::color_picker::color_picker_color32(
-                            ui,
-                            &mut c,
-                            egui::color_picker::Alpha::Opaque,
-                        ) {
-                            d.rgb = [c.r(), c.g(), c.b()];
-                            d.hls = rgb_to_hls(d.rgb);
-                        }
-                        let mut hls = d.hls.map(i32::from);
-                        let mut rgb = d.rgb.map(i32::from);
-                        let (mut hls_moved, mut rgb_moved) = (false, false);
-                        egui::Grid::new("app15_values").show(ui, |ui| {
-                            let rows = [
-                                (l("Teinte :", "Hue:"), l("Rouge :", "Red:")),
-                                (l("Satur. :", "Sat:"), l("Vert :", "Green:")),
-                                (l("Lum. :", "Lum:"), l("Bleu :", "Blue:")),
-                            ];
-                            for (i, (a, b)) in rows.into_iter().enumerate() {
-                                ui.label(a);
-                                let max = if i == 0 { 239 } else { 240 };
-                                hls_moved |= ui
-                                    .add(egui::DragValue::new(&mut hls[i]).range(0..=max))
-                                    .changed();
-                                ui.label(b);
-                                rgb_moved |= ui
-                                    .add(egui::DragValue::new(&mut rgb[i]).range(0..=255))
-                                    .changed();
-                                ui.end_row();
-                            }
-                        });
-                        if hls_moved {
-                            d.hls = hls.map(|v| v as u16);
-                            d.rgb = hls_to_rgb(d.hls);
-                        } else if rgb_moved {
-                            d.rgb = rgb.map(|v| v as u8);
-                            d.hls = rgb_to_hls(d.rgb);
-                        }
-                        if ui
-                            .button(l(
-                                "Ajouter aux couleurs personnalisées",
-                                "Add to Custom Colors",
-                            ))
-                            .clicked()
-                        {
-                            let i = custom.iter().position(Option::is_none).unwrap_or(0);
-                            custom[i] = Some(d.rgb);
-                        }
-                    });
-                });
-                if let Some(ok) = crate::wpf::ok_cancel_row(ui, "OK", true, l("Annuler", "Cancel"))
-                {
-                    done = Some(ok);
+        // VIS-93: Windows' « Couleurs » opened full, in « MS Shell Dlg »
+        // (Tahoma 11 px); capture pixels from `wpf::origin`.
+        let title = l("Couleurs", "Color");
+        let shut = crate::wpf::dialog(ctx, "app15_color", title, [447.0, 299.0], |ui| {
+            use crate::wpf::at;
+            let o = crate::wpf::origin(ui);
+            let label = |ui: &egui::Ui, r: [f32; 4], s: &str| {
+                let resp = crate::wpf::shell_text(ui, at(o, r), s, egui::Color32::BLACK);
+                crate::fonts::note(ui.ctx(), resp.id, SHELL, 11.0);
+            };
+            label(
+                ui,
+                [7.0, 38.0, 210.0, 15.0],
+                l("Couleurs de base :", "Basic colors:"),
+            );
+            for (i, c) in basic_colors().into_iter().enumerate() {
+                let (col, row) = ((i % 8) as f32, (i / 8) as f32);
+                let r = at(o, [7.0 + 26.25 * col, 54.0 + 23.3 * row, 26.0, 23.0]);
+                if swatch(ui, r, Some(c), c == d.rgb, ("basic", i)) {
+                    d.rgb = c;
+                    d.hls = rgb_to_hls(c);
                 }
+            }
+            label(
+                ui,
+                [7.0, 203.0, 210.0, 15.0],
+                l("Couleurs personnalisées :", "Custom colors:"),
+            );
+            for (i, c) in custom.iter().enumerate() {
+                let (col, row) = ((i % 8) as f32, (i / 8) as f32);
+                let r = at(o, [7.0 + 26.25 * col, 220.0 + 23.0 * row, 26.0, 23.0]);
+                if swatch(ui, r, *c, *c == Some(d.rgb), ("custom", i))
+                    && let Some(c) = *c
+                {
+                    d.rgb = c;
+                    d.hls = rgb_to_hls(c);
+                }
+            }
+            let define = l(
+                "Définir les couleurs personnalisées >>",
+                "Define Custom Colors >>",
+            );
+            let b = crate::wpf::shell_button(ui, at(o, [7.0, 275.0, 207.0, 23.0]), define, false);
+            crate::fonts::note(ui.ctx(), b.id, SHELL, 11.0);
+            // Hue across, saturation up, at mid luminance; the luminance
+            // of the colour down the bar beside it.
+            let spec = at(o, [229.0, 38.0, 177.0, 189.0]);
+            let [h, sat, lum] = d.hls;
+            let picked = gradient(ui, spec, ("spectrum", 0), |x, y| {
+                hls_to_rgb([(x * 239.0) as u16, ((1.0 - y) * 240.0) as u16, 120])
             });
+            if let Some((x, y)) = picked {
+                d.hls = [(x * 239.0) as u16, ((1.0 - y) * 240.0) as u16, lum];
+                d.rgb = hls_to_rgb(d.hls);
+            }
+            let p = ui.painter();
+            let c = spec.min
+                + egui::vec2(
+                    f32::from(h) / 239.0 * spec.width(),
+                    (1.0 - f32::from(sat) / 240.0) * spec.height(),
+                );
+            for (a, b) in [
+                (egui::vec2(-9.0, 0.0), egui::vec2(-3.0, 0.0)),
+                (egui::vec2(3.0, 0.0), egui::vec2(9.0, 0.0)),
+                (egui::vec2(0.0, -9.0), egui::vec2(0.0, -3.0)),
+                (egui::vec2(0.0, 3.0), egui::vec2(0.0, 9.0)),
+            ] {
+                p.line_segment([c + a, c + b], egui::Stroke::new(2.0, egui::Color32::BLACK));
+            }
+            let bar = at(o, [421.0, 38.0, 12.0, 189.0]);
+            let y = bar.top() + (1.0 - f32::from(lum) / 240.0) * bar.height();
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(bar.right() + 2.0, y),
+                    egui::pos2(bar.right() + 8.0, y - 5.0),
+                    egui::pos2(bar.right() + 8.0, y + 5.0),
+                ],
+                egui::Color32::BLACK,
+                egui::Stroke::NONE,
+            ));
+            if let Some((_, y)) = gradient(ui, bar, ("lum", 0), |_, y| {
+                hls_to_rgb([h, sat, ((1.0 - y) * 240.0) as u16])
+            }) {
+                d.hls = [h, sat, ((1.0 - y) * 240.0) as u16];
+                d.rgb = hls_to_rgb(d.hls);
+            }
+            let [r, g, b] = d.rgb;
+            let sample = at(o, [229.0, 233.0, 60.0, 42.0]);
+            ui.painter()
+                .rect_filled(sample, 0.0, egui::Color32::from_rgb(r, g, b));
+            ui.painter().rect_stroke(
+                sample,
+                0.0,
+                egui::Stroke::new(1.0, egui::Color32::BLACK),
+                egui::StrokeKind::Inside,
+            );
+            label(ui, [226.0, 276.0, 36.0, 15.0], l("Couleur", "Color"));
+            label(ui, [262.0, 276.0, 27.0, 15.0], l("/Unie", "|Solid"));
+            let rows = [
+                (
+                    [291.0, 236.0, 36.0],
+                    l("Teinte :", "Hue:"),
+                    [358.0, 236.0, 44.0],
+                    l("Rouge :", "Red:"),
+                ),
+                (
+                    [292.0, 259.0, 35.0],
+                    l("Satur. :", "Sat:"),
+                    [366.0, 259.0, 36.0],
+                    l("Vert :", "Green:"),
+                ),
+                (
+                    [297.0, 281.0, 30.0],
+                    l("Lum. :", "Lum:"),
+                    [366.0, 281.0, 36.0],
+                    l("Bleu :", "Blue:"),
+                ),
+            ];
+            let mut hls = d.hls.map(i32::from);
+            let mut rgb = d.rgb.map(i32::from);
+            let (mut hls_moved, mut rgb_moved) = (false, false);
+            for (i, (a, an, b, bn)) in rows.into_iter().enumerate() {
+                let y = [233.0, 255.0, 278.0][i];
+                label(ui, [a[0], a[1], a[2], 15.0], an);
+                label(ui, [b[0], b[1], b[2], 15.0], bn);
+                let max = if i == 0 { 239 } else { 240 };
+                hls_moved |= number(
+                    ui,
+                    at(o, [330.0, y, 27.0, 20.0]),
+                    &mut hls[i],
+                    max,
+                    ("hls", i),
+                );
+                rgb_moved |= number(
+                    ui,
+                    at(o, [405.0, y, 27.0, 20.0]),
+                    &mut rgb[i],
+                    255,
+                    ("rgb", i),
+                );
+            }
+            if hls_moved {
+                d.hls = hls.map(|v| v as u16);
+                d.rgb = hls_to_rgb(d.hls);
+            } else if rgb_moved {
+                d.rgb = rgb.map(|v| v as u8);
+                d.hls = rgb_to_hls(d.rgb);
+            }
+            let button = |r: [f32; 4], s: &str| {
+                let b = crate::wpf::shell_button(ui, at(o, r), s, true);
+                crate::fonts::note(ui.ctx(), b.id, SHELL, 11.0);
+                b.clicked()
+            };
+            if button([7.0, 301.0, 66.0, 23.0], "OK") {
+                done = Some(true);
+            }
+            if button([79.0, 301.0, 66.0, 23.0], l("Annuler", "Cancel")) {
+                done = Some(false);
+            }
+            let add = l(
+                "Ajouter aux couleurs personnalisées",
+                "Add to Custom Colors",
+            );
+            if button([229.0, 301.0, 213.0, 23.0], add) {
+                let i = custom.iter().position(Option::is_none).unwrap_or(0);
+                custom[i] = Some(d.rgb);
+            }
+        });
+        if shut {
+            done = Some(false);
+        }
         self.app15.custom = custom;
         match done {
             // 🔸 how FileMaker stores the colour: as the swatches' colours.

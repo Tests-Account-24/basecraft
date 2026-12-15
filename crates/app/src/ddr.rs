@@ -20,6 +20,7 @@ use engine::Database;
 use fmp12::schema::FieldKind;
 use fmp12::scripts::Script;
 
+use crate::wpf::{self, at};
 use crate::{App, i18n};
 
 fn l(fr: &'static str, en: &'static str) -> &'static str {
@@ -1872,67 +1873,122 @@ impl App {
             return;
         };
         let mut done = None;
-        egui::Window::new(l(
+        let title = l(
             "Rapport sur la structure des bases de données",
             "Database Design Report",
-        ))
-        .id(egui::Id::NULL.with("app15_ddr"))
-        .collapsible(false)
-        .resizable(false)
-        .show(ctx, |ui| {
-            ui.set_max_width(520.0);
-            ui.label(l(
+        );
+        // VIS-91: capture pixels from `wpf::origin`.
+        let shut = wpf::dialog(ctx, "app15_ddr", title, [585.0, 500.0], |ui| {
+            let o = wpf::origin(ui);
+            let intro = l(
                 "Créez un rapport XML ou HTML (compatible Web) sur la structure de vos bases de données. Seuls les fichiers ouverts avec toutes les autorisations peuvent être inclus. Un fichier est identifié par \"*\" lorsqu'un sous-ensemble de ses tables est sélectionné.",
                 "Create an XML or HTML (web compatible) report on the structure of your databases. Only files opened with full access can be included. A file is marked with \"*\" when a subset of its tables is selected.",
-            ));
-            ui.columns(2, |c| {
-                c[0].label(l("Fichiers disponibles :", "Available Files:"));
-                egui::Frame::group(c[0].style()).show(&mut c[0], |ui| {
-                    ui.set_min_height(80.0);
-                    ui.set_min_width(ui.available_width());
-                    for (name, on) in &mut dlg.files {
-                        ui.checkbox(on, name.as_str());
-                    }
-                });
-                c[1].label(l(
-                    "Incl. rubriques de tab. ds fichier sélec.:",
-                    "Include fields from tables in selected file:",
-                ));
-                // 🔸 whether it fills when a file line is selected.
-                egui::Frame::group(c[1].style()).show(&mut c[1], |ui| {
-                    ui.set_min_height(80.0);
-                    ui.set_min_width(ui.available_width());
-                });
-            });
-            ui.label(l("Inclure au rapport :", "Include in Report:"));
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+            );
+            let shown = l(
+                "Créez un rapport XML ou HTML (compatible Web) sur la structure de vos bases de données. Seuls les
+fichiers ouverts avec toutes les autorisations peuvent être inclus. Un fichier est identifié par \"*\" lorsqu'un
+sous-ensemble de ses tables est sélectionné.",
+                "Create an XML or HTML (web compatible) report on the structure of your databases. Only files opened with full access can be included. A file is marked with \"*\" when a subset of its tables is selected.",
+            );
+            wpf::para_lines(ui, at(o, [11.0, 42.0, 546.0, 45.0]), intro, shown);
+            for y in [238.0, 391.0, 456.0] {
+                wpf::separator(ui, at(o, [11.0, y, 564.0, 1.0]));
+            }
+            let checked = |on: bool, s: &str| match (i18n::french(), on) {
+                (true, true) => format!("Vérifié {s}"),
+                (true, false) => format!("Non vérifié {s}"),
+                (false, true) => format!("Checked {s}"),
+                (false, false) => format!("Unchecked {s}"),
+            };
+            let files = l("Fichiers disponibles :", "Available Files:");
+            let fields = l(
+                "Incl. rubriques de tab. ds fichier sélec.:",
+                "Include fields from tables in selected file:",
+            );
+            let include = l("Inclure au rapport :", "Include in Report:");
+            for (x, y, w, h, s) in [
+                (11.0, 109.0, 276.0, 117.0, files),
+                (301.0, 109.0, 274.0, 117.0, fields),
+                (11.0, 263.0, 564.0, 117.0, include),
+            ] {
+                wpf::ink(ui, o, x, y - 17.0, s, wpf::INK);
+                let r = at(o, [x, y, w, h]);
+                let line = if y < 200.0 && x < 100.0 {
+                    0xB7D9ED
+                } else {
+                    0x828790
+                };
+                wpf::list_box(ui, r, crate::chrome::rgb(line));
+                crate::chrome::region(ui, r, s);
+            }
+            // 🔸 whether the fields list fills when a file line is selected.
+            for (i, (name, on)) in dlg.files.iter_mut().enumerate() {
+                let y = 111.0 + 22.0 * i as f32;
+                if y > 200.0 {
+                    break;
+                }
+                wpf::named_row(ui, at(o, [13.0, y, 272.0, 21.0]), &checked(*on, name));
+                wpf::check_bare(ui, at(o, [17.0, y + 4.0, 16.0, 15.0]), name, on, true);
+                wpf::text(ui, o, 63.0, y + 3.0, name, wpf::INK);
+            }
+            let inner = at(o, [13.0, 265.0, 560.0, 113.0]);
+            let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+            rows.set_clip_rect(inner.intersect(ui.clip_rect()));
+            egui::ScrollArea::vertical()
+                .id_salt("ddr_include")
+                .auto_shrink(false)
+                .show(&mut rows, |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     for (i, (fr, en)) in INCLUDE.iter().enumerate() {
-                        ui.checkbox(&mut dlg.include[i], l(fr, en));
+                        let size = egui::vec2(543.0, 22.0);
+                        let (rr, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                        let s = l(fr, en);
+                        let on = &mut dlg.include[i];
+                        wpf::named_row(ui, rr.with_max_y(rr.bottom() - 1.0), &checked(*on, s));
+                        let ro = rr.min - egui::vec2(13.0, 265.0);
+                        wpf::check_bare(ui, at(ro, [17.0, 269.0, 16.0, 15.0]), s, on, true);
+                        wpf::text(ui, ro, 35.0, 268.0, s, wpf::ROW_INK);
                     }
                 });
-            });
-            ui.horizontal(|ui| {
-                ui.label(l("Format du rapport :", "Report Format:"));
-                ui.radio_value(&mut dlg.xml, false, "HTML");
-                ui.radio_value(&mut dlg.xml, true, "XML");
-            });
-            ui.horizontal(|ui| {
-                ui.label(l("Gestion des fichiers :", "File Handling:"));
-                ui.checkbox(
-                    &mut dlg.auto_open,
-                    l(
-                        "Ouverture automatique du rapport après sa création",
-                        "Automatically open report when done",
-                    ),
-                );
-            });
+            for (y, w, s) in [
+                (401.0, 103.0, l("Format du rapport :", "Report Format:")),
+                (461.0, 108.0, l("Gestion des fichiers :", "File Handling:")),
+            ] {
+                crate::chrome::region(ui, at(o, [13.0, y, 120.0, 16.0]), s);
+                wpf::text_in(ui, at(o, [13.0, y, w, 15.0]), s, s, wpf::INK);
+            }
+            if wpf::radio_in(
+                ui,
+                at(o, [158.0, 401.0, 90.0, 16.0]),
+                "HTML",
+                !dlg.xml,
+                true,
+            ) {
+                dlg.xml = false;
+            }
+            if wpf::radio_in(ui, at(o, [158.0, 424.0, 90.0, 16.0]), "XML", dlg.xml, true) {
+                dlg.xml = true;
+            }
+            let auto = l(
+                "Ouverture automatique du rapport après sa création",
+                "Automatically open report when done",
+            );
+            let r = at(o, [158.0, 461.0, 310.0, 16.0]);
+            wpf::check_in(ui, r, auto, true, &mut dlg.auto_open, true);
             let any = dlg.files.iter().any(|f| f.1);
-            let (create, cancel) = (l("Créer", "Create"), l("Annuler", "Cancel"));
-            if let Some(ok) = crate::wpf::ok_cancel_row(ui, create, any, cancel) {
-                done = Some(ok);
+            let b = |x: f32, s: &str, on: bool, default: bool| {
+                wpf::button(ui, at(o, [x, 489.0, 75.0, 22.0]), s, on, default).clicked()
+            };
+            if b(419.0, l("Créer", "Create"), any, true) {
+                done = Some(true);
+            }
+            if b(500.0, l("Annuler", "Cancel"), true, false) {
+                done = Some(false);
             }
         });
+        if shut {
+            done = Some(false);
+        }
         match done {
             Some(true) => self.create_ddr(&dlg),
             Some(false) => {}

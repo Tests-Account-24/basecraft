@@ -9,6 +9,7 @@
 use eframe::egui::{self, Color32};
 use fmstore::themes as th;
 
+use crate::wpf::{self, at};
 use crate::{App, i18n, tr};
 
 fn l(fr: &'static str, en: &'static str) -> &'static str {
@@ -129,67 +130,92 @@ impl App {
         let sel = rows.iter().find(|r| Some(r.id) == dl.sel);
         let [rename, duplicate, delete, default] = buttons(sel);
         let mut act = None;
-        egui::Window::new(title)
-            .id(egui::Id::NULL.with("bc_manage_themes"))
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                if blocked {
-                    ui.disable();
+        // VIS-84: capture pixels from `wpf::origin`. Not modal: the
+        // rename and import windows are egui's, over it.
+        let shut = wpf::modeless_dialog(ctx, "bc_manage_themes", &title, [610.0, 336.0], |ui| {
+            if blocked {
+                ui.disable();
+            }
+            let o = wpf::origin(ui);
+            let count = if i18n::french() {
+                format!("{} élément(s)", rows.len())
+            } else {
+                format!("{} item(s)", rows.len())
+            };
+            crate::chrome::region(ui, at(o, [11.0, 42.0, 150.0, 15.0]), &count);
+            wpf::text(ui, o, 11.0, 42.0, &count, wpf::INK);
+            if let Some(e) = &dl.error {
+                wpf::text(ui, o, 180.0, 42.0, e, Color32::from_rgb(190, 40, 40));
+            }
+            let frame = at(o, [11.0, 70.0, 589.0, 253.0]);
+            wpf::list_box(ui, frame, crate::chrome::rgb(0x828790));
+            crate::chrome::region(ui, frame, l("Liste de thèmes", "Theme list"));
+            let columns = [
+                (15.0, 259.0, l("Nom du thème", "Theme Name")),
+                (274.0, 160.0, l("# de modèles", "# of Layouts")),
+                (434.0, 160.0, l("Thème par défaut", "Default Theme")),
+            ];
+            wpf::header(ui, o, [15.0, 72.0, 581.0, 20.0], &columns);
+            for (i, r) in rows.iter().enumerate() {
+                let y = 92.0 + 20.0 * i as f32;
+                if y > 300.0 {
+                    break;
                 }
-                ui.set_min_width(460.0);
-                ui.label(if i18n::french() {
-                    format!("{} élément(s)", rows.len())
-                } else {
-                    format!("{} item(s)", rows.len())
-                });
-                egui::Grid::new("bc_theme_rows")
-                    .striped(true)
-                    .num_columns(3)
-                    .min_col_width(80.0)
-                    .show(ui, |ui| {
-                        ui.strong(l("Nom du thème", "Theme Name"));
-                        ui.strong(l("# de modèles", "# of Layouts"));
-                        ui.strong(l("Thème par défaut", "Default Theme"));
-                        ui.end_row();
-                        for r in &rows {
-                            if ui.selectable_label(dl.sel == Some(r.id), &r.name).clicked() {
-                                dl.sel = Some(r.id);
-                            }
-                            ui.label(r.layouts.to_string());
-                            ui.label(if r.default { l("Oui", "Yes") } else { "" });
-                            ui.end_row();
-                        }
-                    });
-                if let Some(e) = &dl.error {
-                    ui.colored_label(Color32::from_rgb(190, 40, 40), e);
+                let rr = at(o, [13.0, y, 585.0, 19.0]);
+                if dl.sel == Some(r.id) {
+                    ui.painter()
+                        .rect_filled(rr, 0.0, crate::chrome::rgb(0xDFF5FF));
                 }
-                ui.horizontal(|ui| {
-                    let b = |ui: &mut egui::Ui, on: bool, s: &str| {
-                        ui.add_enabled(on, egui::Button::new(s)).clicked()
-                    };
-                    if b(ui, true, l("Importer...", "Import...")) {
-                        act = Some(Act::Import);
-                    }
-                    if b(ui, rename, l("Renommer...", "Rename...")) {
-                        act = Some(Act::Rename);
-                    }
-                    if b(ui, duplicate, l("Dupliquer", "Duplicate")) {
-                        act = Some(Act::Duplicate);
-                    }
-                    if b(ui, delete, l("Supprimer", "Delete")) {
-                        act = Some(Act::Delete);
-                    }
-                    if b(ui, default, l("Définir par défaut", "Set as Default")) {
-                        act = Some(Act::Default);
-                    }
-                });
-                match crate::wpf::ok_cancel_row(ui, "OK", true, tr("Cancel")) {
-                    Some(true) => act = Some(Act::Ok),
-                    Some(false) => act = Some(Act::Cancel),
-                    None => {}
+                let n = r.layouts.to_string();
+                let yes = if r.default { l("Oui", "Yes") } else { "" };
+                let name = format!("{} {n} {yes}", r.name);
+                let mut hit = wpf::named_row(ui, rr, name.trim_end()).clicked();
+                for (x, w, s) in [
+                    (23.0, 243.0, r.name.as_str()),
+                    (282.0, 144.0, &n),
+                    (442.0, 144.0, yes),
+                ] {
+                    hit |=
+                        wpf::cell(ui, at(o, [x, y + 2.0, w, 15.0]), w, s, wpf::ROW_INK).clicked();
                 }
-            });
+                if hit {
+                    dl.sel = Some(r.id);
+                }
+            }
+            let b = |x: f32, w: f32, s: &str, on: bool, default: bool| {
+                wpf::button(ui, at(o, [x, 333.0, w, 22.0]), s, on, default).clicked()
+            };
+            if b(11.0, 72.0, l("Importer...", "Import..."), true, false) {
+                act = Some(Act::Import);
+            }
+            if b(88.0, 82.0, l("Renommer...", "Rename..."), rename, false) {
+                act = Some(Act::Rename);
+            }
+            if b(174.0, 72.0, l("Dupliquer", "Duplicate"), duplicate, false) {
+                act = Some(Act::Duplicate);
+            }
+            if b(251.0, 72.0, l("Supprimer", "Delete"), delete, false) {
+                act = Some(Act::Delete);
+            }
+            if b(
+                329.0,
+                110.0,
+                l("Définir par défaut", "Set as Default"),
+                default,
+                false,
+            ) {
+                act = Some(Act::Default);
+            }
+            if b(452.0, 72.0, "OK", true, true) {
+                act = Some(Act::Ok);
+            }
+            if b(529.0, 72.0, tr("Cancel"), true, false) {
+                act = Some(Act::Cancel);
+            }
+        });
+        if shut {
+            act = Some(Act::Cancel);
+        }
         let who = fmp12::save::AUTHOR;
         let sel_row = rows.iter().find(|r| Some(r.id) == dl.sel);
         match (act, sel_row) {
@@ -268,6 +294,7 @@ impl App {
             let mut done = None;
             egui::Window::new(tr("Import Themes"))
                 .id(egui::Id::NULL.with("bc_manage_themes_import"))
+                .order(egui::Order::Foreground)
                 .collapsible(false)
                 .show(ctx, |ui| {
                     ui.label(format!("{} “{name}”", tr("Themes in")));
