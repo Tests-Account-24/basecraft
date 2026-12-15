@@ -1310,7 +1310,10 @@ impl J {
         if let Some(key) = update {
             // The action over the arrow, a click on its caption.
             assert!(self.press_label("Add"), "the import action");
-            assert!(self.click("Update"), "Update matching records: {}", { let d = self.dump(); d[d.len().saturating_sub(1500)..].to_string() });
+            assert!(self.click("Update"), "Update matching records: {}", {
+                let d = self.dump();
+                d[d.len().saturating_sub(1500)..].to_string()
+            });
             self.h.key_press(egui::Key::Escape);
             self.run(2);
             assert!(
@@ -1358,7 +1361,11 @@ impl J {
         assert!(self.menu(&["File", "Export Records…"]), "Export Records…");
         assert!(self.click(records::t("Move All")), "Move All");
         assert!(self.click(records::t("Export")), "Export: {}", self.dump());
-        assert!(path.exists(), "nothing exported to {path:?}: {:?}", self.app().error);
+        assert!(
+            path.exists(),
+            "nothing exported to {path:?}: {:?}",
+            self.app().error
+        );
     }
 }
 
@@ -1377,7 +1384,11 @@ fn journey_import_export() {
     assert_eq!(j.values(&t, "Nom").len(), 7, "two records added");
     assert_eq!(j.values(&t, "Nom")[5..], ["Zoé", "Yves"]);
     assert_eq!(j.values(&t, "Ville")[6], "Metz");
-    assert_eq!(j.found_names(), ["Zoé", "Yves"], "the imported records found");
+    assert_eq!(
+        j.found_names(),
+        ["Zoé", "Yves"],
+        "the imported records found"
+    );
     // Tab file, Update on Nom: Anne and Zoé change age.
     assert!(j.menu(&["Records", "Show All Records"]));
     let tab = dir.join("upd.tab");
@@ -1385,7 +1396,11 @@ fn journey_import_export() {
     j.import(&tab, Some("Nom"));
     assert_eq!(j.values(&t, "Nom").len(), 7, "updated, nothing added");
     let ages = j.values(&t, "Age");
-    assert_eq!((ages[0].as_str(), ages[5].as_str()), ("35", "41"), "updated ages");
+    assert_eq!(
+        (ages[0].as_str(), ages[5].as_str()),
+        ("35", "41"),
+        "updated ages"
+    );
     // Export: CSV, tab, XLSX.
     assert!(j.menu(&["Records", "Show All Records"]));
     for ext in ["csv", "tab", "xlsx"] {
@@ -1402,7 +1417,10 @@ fn journey_import_export() {
         }
     }
     // Save/Send Records As › Excel… and PDF….
-    for (item, ext, magic) in [("Excel…", "xlsx", &b"PK"[..]), ("PDF…", "pdf", &b"%PDF"[..])] {
+    for (item, ext, magic) in [
+        ("Excel…", "xlsx", &b"PK"[..]),
+        ("PDF…", "pdf", &b"%PDF"[..]),
+    ] {
         let out = dir.join(format!("records.{ext}"));
         crate::launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(out.clone()));
         assert!(
@@ -1412,11 +1430,380 @@ fn journey_import_export() {
         j.click("Save");
         j.click("OK");
         let bytes = std::fs::read(&out).unwrap_or_else(|e| {
-            panic!("{item}: nothing written ({e}): {:?} {}", j.app().error, j.dump())
+            panic!(
+                "{item}: nothing written ({e}): {:?} {}",
+                j.app().error,
+                j.dump()
+            )
         });
         assert!(bytes.starts_with(magic), "{item}: not a {ext}");
     }
     j.reopen(&path);
     assert_eq!(j.values(&t, "Nom").len(), 7, "imports kept");
+    j.finish();
+}
+
+impl J {
+    /// The close box of the in-page window titled `title` (on its title
+    /// bar's row, right of it).
+    fn close_box(&mut self, title: &str) {
+        let t = self
+            .text_rect(title)
+            .unwrap_or_else(|| panic!("no window {title}"));
+        let x = self
+            .h
+            .query_all_by_label("Close window")
+            .map(|n| n.rect())
+            .filter(|r| (r.center().y - t.center().y).abs() < 12.0 && r.left() > t.left())
+            .min_by(|a, b| a.left().total_cmp(&b.left()))
+            .unwrap_or_else(|| panic!("no close box on {title}"));
+        press(&mut self.h, x.center());
+        self.run(3);
+        assert!(self.text_rect(title).is_none(), "{title} still open");
+    }
+
+    /// Script Workspace: step `id` from the palette (found by name).
+    fn ws_step(&mut self, id: u16) {
+        let name = workspace::step_label(id).unwrap();
+        self.h.get_by_label(workspace::tw("Find Step")).focus();
+        self.run(1);
+        self.h
+            .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        self.h
+            .get_by_label(workspace::tw("Find Step"))
+            .type_text(&name.to_lowercase());
+        self.run(2);
+        assert!(self.click(name), "step {name} not in the palette");
+    }
+
+    /// The step editor's text box labelled `label`, retyped.
+    fn ws_retype(&mut self, label: &str, text: &str) {
+        let n = self
+            .h
+            .query_all_by_label(label)
+            .next_back()
+            .unwrap_or_else(|| panic!("no {label} box: {}", self.dump()));
+        n.focus();
+        self.run(1);
+        self.h
+            .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        self.run(1);
+        self.h
+            .get_all_by_label(label)
+            .next_back()
+            .unwrap()
+            .type_text(text);
+        self.run(1);
+        self.h.key_press(egui::Key::Enter);
+        self.run(2);
+    }
+
+    /// Script Workspace › New Script named `name`.
+    fn ws_new(&mut self, name: &str) {
+        assert!(self.click("New Script"), "New Script");
+        self.h
+            .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        self.h.event(egui::Event::Text(name.into()));
+        self.h.key_press(egui::Key::Enter);
+        self.run(2);
+    }
+
+    /// Set Variable [`name`; `value`].
+    fn ws_set_var(&mut self, name: &str, value: &str) {
+        self.ws_step(fmp12::scripts::id::SET_VARIABLE);
+        self.ws_retype(tr("Name:"), name);
+        self.ws_retype(tr("Value:"), value);
+    }
+
+    /// The steps of script `name` in the workspace.
+    fn ws_ids(&self, name: &str) -> Vec<u16> {
+        let ws = &self.app().workspace;
+        let s = ws.scripts.iter().find(|s| s.name == name).unwrap();
+        s.steps.iter().map(|s| s.id).collect()
+    }
+
+    /// The check box left of the label `label` on its row.
+    fn check_left_of(&mut self, label: &str) -> bool {
+        let Some(l) = self.text_rect(label) else {
+            return false;
+        };
+        let b = self
+            .h
+            .query_all_by_role(Role::CheckBox)
+            .map(|n| n.rect())
+            .filter(|r| (r.center().y - l.center().y).abs() < 6.0 && r.right() <= l.left() + 4.0)
+            .max_by(|a, b| a.left().total_cmp(&b.left()));
+        let Some(b) = b else { return false };
+        press(&mut self.h, b.center());
+        self.run(2);
+        true
+    }
+}
+
+/// Script Workspace: a script with Set Variable, Loop / Exit Loop If /
+/// End Loop, If / Else / End If, Set Field, Perform Script with a
+/// parameter, Perform Find, Show Custom Dialog and Go to Layout, run from
+/// the Scripts menu; a button and two triggers (OnRecordLoad, OnObjectExit)
+/// running a script; the Script Debugger stepping through it.
+#[test]
+fn journey_scripts() {
+    use fmp12::scripts::id as sid;
+    let (mut j, path) = start("Scr");
+    j.add_fields(&[("Nom", "Text"), ("Compte", "Number")]);
+    j.record(&[("Nom", "Alpha")]);
+    j.record(&[("Nom", "Beta")]);
+    // A second layout for Go to Layout.
+    assert!(j.menu(&["File", "Manage", "Layouts…"]));
+    assert!(j.click("Scr"), "the layout in Manage Layouts");
+    assert!(j.click(manage_layouts::t("Duplicate")), "Duplicate");
+    j.close_box("Manage Layouts (Scr)");
+    let copy = j.app().doc.as_ref().unwrap().layouts[1].name.clone();
+    assert!(j.menu(&["Scripts", "Script Workspace…"]));
+    // Sub: $$sub = Get ( ScriptParameter ).
+    j.ws_new("Sub");
+    j.ws_set_var("$$sub", "Get ( ScriptParameter )");
+    workspace::click_menu(&mut j.h, "File", "Save");
+    // Main.
+    j.ws_new("Main");
+    j.ws_set_var("$i", "0");
+    j.ws_step(sid::LOOP);
+    let after_loop = j.ws_ids("Main");
+    j.ws_set_var("$i", "$i + 1");
+    j.ws_step(sid::EXIT_LOOP_IF);
+    j.ws_retype(tr("Calculation:"), "$i ≥ 3");
+    assert_eq!(
+        j.ws_ids("Main"),
+        [
+            sid::SET_VARIABLE,
+            sid::LOOP,
+            sid::SET_VARIABLE,
+            sid::EXIT_LOOP_IF,
+            sid::END_LOOP
+        ],
+        "the loop (after Loop: {after_loop:?})"
+    );
+    // After End Loop: select it, then If.
+    let end =
+        j.h.query_all_by_label_contains(workspace::step_label(sid::END_LOOP).unwrap())
+            .last()
+            .map(|n| n.rect().center())
+            .expect("End Loop in the script");
+    press(&mut j.h, end);
+    j.run(2);
+    j.ws_step(sid::IF);
+    j.ws_retype(tr("Calculation:"), "$i = 3");
+    j.ws_step(sid::SET_FIELD);
+    assert!(j.pick("?", "Nom"), "Set Field's field: {}", {
+        let d = j.dump();
+        d[d.len().saturating_sub(2500)..].to_string()
+    });
+    j.ws_retype(tr("Value:"), "\"Loop \" & $i");
+    j.ws_step(sid::ELSE);
+    j.ws_step(sid::SHOW_CUSTOM_DIALOG);
+    let ids = j.ws_ids("Main");
+    assert_eq!(
+        ids[5..],
+        [
+            sid::IF,
+            sid::SET_FIELD,
+            sid::ELSE,
+            sid::SHOW_CUSTOM_DIALOG,
+            sid::END_IF
+        ],
+        "the If: {ids:?}"
+    );
+    // After End If: Perform Script, Perform Find, Go to Layout.
+    let end =
+        j.h.query_all_by_label_contains(workspace::step_label(sid::END_IF).unwrap())
+            .last()
+            .map(|n| n.rect().center())
+            .expect("End If in the script");
+    press(&mut j.h, end);
+    j.run(2);
+    j.ws_step(sid::PERFORM_SCRIPT);
+    assert!(j.pick("?", "Sub"), "Perform Script's script");
+    j.ws_retype(tr("Parameter:"), "\"p\" & $i");
+    j.ws_step(sid::PERFORM_FIND);
+    assert!(
+        j.click(tr("Specify find requests")),
+        "Specify find requests"
+    );
+    assert!(j.click(tr("New Request")), "New Request");
+    assert!(j.click(tr("Add criterion")), "Add criterion");
+    let f =
+        j.h.query_all_by_role(Role::ComboBox)
+            .filter_map(|n| n.accesskit_node().value())
+            .last()
+            .unwrap();
+    if f != "Nom" {
+        assert!(j.pick(&f, "Nom"), "the criterion's field");
+    }
+    let at = j
+        .inputs()
+        .into_iter()
+        .max_by(|a, b| a.top().total_cmp(&b.top()));
+    j.type_at(at.unwrap().center(), "Beta");
+    j.ws_step(sid::GO_TO_LAYOUT);
+    let k =
+        j.h.query_all_by_role(Role::ComboBox)
+            .filter_map(|n| n.accesskit_node().value())
+            .last()
+            .unwrap();
+    assert!(j.pick(&k, tr("Layout")), "Go to Layout › Layout");
+    let cur =
+        j.h.query_all_by_role(Role::ComboBox)
+            .filter_map(|n| n.accesskit_node().value())
+            .last()
+            .unwrap();
+    if cur != copy {
+        assert!(j.pick(&cur, &copy), "the layout {copy}");
+    }
+    workspace::click_menu(&mut j.h, "File", "Save");
+    j.close_window("Script Workspace");
+    assert!(!j.app().workspace.open, "the workspace is still open");
+    // Run it from the Scripts menu, on the first record.
+    assert!(j.menu(&["Records", "Go to Record", "Go to…"]));
+    assert!(j.type_into("Go to record", "1"));
+    assert!(j.click("OK"));
+    assert!(j.menu(&["Scripts", "Main"]), "Scripts › Main");
+    j.run(6);
+    assert_eq!(
+        j.global("$$sub").as_deref(),
+        Some("p3"),
+        "Perform Script's parameter"
+    );
+    assert_eq!(j.values("Scr", "Nom")[0], "Loop 3", "Set Field in the If");
+    assert_eq!(j.found_names(), ["Beta"], "Perform Find");
+    assert_eq!(j.layout_name(), copy, "Go to Layout");
+
+    // A button running Sub with a parameter, on the first layout.
+    assert!(j.menu(&["View", "Go to Layout", "Scr"]));
+    assert!(j.menu(&["View", "Layout Mode"]));
+    assert!(j.click(tr("Button tool")), "Button tool");
+    j.draw_at(450.0, 40.0);
+    assert!(j.type_into("Label", "Go"), "button label");
+    assert!(
+        j.pick("Do Nothing", "Perform Script"),
+        "Perform Script action"
+    );
+    assert!(j.click("Sub"), "Sub in Specify Script");
+    let at = j
+        .input_right_of("Optional script parameter:")
+        .or_else(|| {
+            let l = j.text_rect("Optional script parameter:")?;
+            j.inputs()
+                .into_iter()
+                .filter(|r| r.top() >= l.bottom() - 2.0)
+                .min_by(|a, b| a.top().total_cmp(&b.top()))
+                .map(|r| r.center())
+        })
+        .expect("the parameter box");
+    j.type_at(at, "\"button\"");
+    assert!(j.click("OK"), "Specify Script OK");
+    j.click("Close ×");
+    // OnRecordLoad: Layout Setup › Script Triggers.
+    assert!(j.menu(&["Layouts", "Layout Setup…"]));
+    assert!(j.click("Script Triggers"), "Script Triggers tab");
+    assert!(j.check_left_of("OnRecordLoad"), "OnRecordLoad's box");
+    let s =
+        j.h.query_all_by_role(Role::ComboBox)
+            .filter_map(|n| n.accesskit_node().value())
+            .last()
+            .unwrap();
+    if s != "“Sub”" {
+        assert!(j.pick(&s, "Sub"), "the trigger's script");
+    }
+    let at = j.lowest_input();
+    let at =
+        j.h.query_all_by_role(Role::TextInput)
+            .last()
+            .map(|n| n.rect().center())
+            .or(at)
+            .unwrap();
+    j.type_at(at, "\"load\"");
+    assert!(j.click("OK"), "Layout Setup OK");
+    // OnObjectExit on Nom: Format › Set Script Triggers….
+    let nom_id = u64::from(j.table("Scr").unwrap().field_by_name("Nom").unwrap().id);
+    let nom = objects(&j)
+        .into_iter()
+        .find(|o| o.kind == K::FIELD && o.field.is_some_and(|f| f.1 == nom_id))
+        .expect("Nom on the layout");
+    j.select_object(nom.id);
+    assert!(
+        j.menu(&["Format", "Set Script Triggers…"]),
+        "Format › Set Script Triggers…"
+    );
+    assert!(j.check_left_of("OnObjectExit"), "OnObjectExit's box");
+    let s =
+        j.h.query_all_by_role(Role::ComboBox)
+            .filter_map(|n| n.accesskit_node().value())
+            .last()
+            .unwrap();
+    if s != "“Sub”" {
+        assert!(j.pick(&s, "Sub"), "the trigger's script");
+    }
+    let at =
+        j.h.query_all_by_role(Role::TextInput)
+            .last()
+            .map(|n| n.rect().center())
+            .unwrap();
+    j.type_at(at, "\"exit\"");
+    assert!(j.click("OK"), "Set Script Triggers OK");
+    assert!(j.menu(&["Layouts", "Save Layout"]));
+    assert!(j.menu(&["View", "Browse Mode"]));
+    j.click("Save");
+    // The button.
+    assert!(j.press_label("Go"), "the button");
+    j.run(4);
+    assert_eq!(j.global("$$sub").as_deref(), Some("button"), "button");
+    // OnRecordLoad: the next record.
+    assert!(j.menu(&["Records", "Show All Records"]));
+    assert!(
+        j.menu(&["Records", "Go to Record", "Next"])
+            || j.menu(&["Records", "Go to Record", "Previous"])
+    );
+    j.run(3);
+    assert_eq!(j.global("$$sub").as_deref(), Some("load"), "OnRecordLoad");
+    // OnObjectExit: in Nom, then Tab.
+    let at = j.fbox("Nom").unwrap();
+    press(&mut j.h, at);
+    j.run(2);
+    j.h.key_press(egui::Key::Tab);
+    j.run(4);
+    assert_eq!(j.global("$$sub").as_deref(), Some("exit"), "OnObjectExit");
+    // The Script Debugger: Main stops at its first step; Step steps.
+    assert!(
+        j.menu(&["Tools", "Script Debugger"]),
+        "Tools › Script Debugger: {}",
+        j.dump()
+    );
+    assert!(j.menu(&["Scripts", "Main"]));
+    j.run(3);
+    let dbg = |j: &J| {
+        j.app()
+            .active
+            .as_ref()
+            .and_then(|a| a.run.stack().last().map(|l| l.step))
+    };
+    assert_eq!(dbg(&j), Some(0), "the debugger stops at the first step");
+    for _ in 0..3 {
+        assert!(
+            j.click(debugger::t("Step")),
+            "the debugger's Step: {}",
+            j.dump()
+        );
+    }
+    assert_eq!(dbg(&j), Some(3), "three steps later");
+    j.reopen(&path);
+    let names: Vec<String> = j
+        .app()
+        .engine
+        .as_ref()
+        .unwrap()
+        .scripts
+        .iter()
+        .map(|s| s.name.clone())
+        .collect();
+    assert!(names.contains(&"Main".into()) && names.contains(&"Sub".into()));
     j.finish();
 }

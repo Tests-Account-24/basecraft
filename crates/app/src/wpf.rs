@@ -155,6 +155,8 @@ fn dialog_with(
         );
         if close_box {
             let xr = ui.interact(x, id.with("close"), Sense::click());
+            // Named as egui names a window's close button.
+            xr.widget_info(|| egui::WidgetInfo::labeled(Role::Button, true, "Close window"));
             if xr.hovered() {
                 p.rect_filled(x, 0.0, rgb(0xE81123));
             }
