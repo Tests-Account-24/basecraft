@@ -2126,11 +2126,13 @@ impl Designer {
     }
 
     /// Set Tab Order's arrows: the number each shows, by object.
+    #[cfg(test)]
     pub fn tab_edit(&self) -> Option<&BTreeMap<u64, u32>> {
         self.extra.tabs.as_ref().map(|t| &t.nums)
     }
 
     /// The arrow selected in Set Tab Order.
+    #[cfg(test)]
     pub fn tab_selected(&self) -> Option<u64> {
         self.extra.tabs.as_ref()?.sel.as_ref().map(|s| s.0)
     }
@@ -3444,7 +3446,8 @@ impl Designer {
                 done = Some(false);
             }
         });
-        if shut {
+        // Escape is Annuler (VIS-78 §2).
+        if shut || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             done = Some(false);
         }
         if let Some(kinds) = add {
