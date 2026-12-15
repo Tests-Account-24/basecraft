@@ -51,7 +51,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Replace" => "Remplacer",
         "Replace All" => "Remplacer tout",
         "Close" => "Fermer",
-        "No match found." => "Aucune correspondance trouvée.",
+        "current layout" => "modèle actif",
         "Replace Field Contents…" => "Remplacer le contenu de la rubrique…",
         "Replace Field Contents" => "Remplacer le contenu de la rubrique",
         "Field:" => "Rubrique :",
@@ -451,6 +451,8 @@ struct FindDialog {
     /// A search has run: Find Again and Replace & Find Again are enabled
     /// (APP-12 §2.1).
     searched: bool,
+    /// Replace All asks first (APP-12 v1.1 §2.5).
+    confirm_all: bool,
 }
 
 impl FindDialog {
@@ -467,6 +469,7 @@ impl FindDialog {
             focused: false,
             shown: false,
             searched: false,
+            confirm_all: false,
         }
     }
 }
@@ -1892,6 +1895,19 @@ impl App {
                 wpf::select_all(ui, label);
                 selected = true;
             }
+            // FND-05 v1.1 §2.6: digits only; a minus or a letter typed is
+            // refused, the text and its selection left as they were.
+            let id = ui.scope_id().with(("wpf_box", label));
+            if ui.memory(|m| m.has_focus(id)) {
+                ui.input_mut(|i| {
+                    i.events.retain(|e| match e {
+                        egui::Event::Text(x) | egui::Event::Paste(x) => {
+                            x.chars().all(|c| c.is_ascii_digit())
+                        }
+                        _ => true,
+                    })
+                });
+            }
             let r = wpf::text_box(ui, at(o, [50.0, 58.0, 73.0, 22.0]), &mut s, label, true);
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 done = Some(true);
@@ -2037,8 +2053,32 @@ impl App {
             }
         });
         st.shown = !shut && act != Some(9);
-        if let Some(a) = act.filter(|a| *a != 9) {
-            self.find_replace_do(ctx, &mut st, a, false);
+        match act {
+            Some(3) => st.confirm_all = true,
+            Some(a) if a != 9 => self.find_replace_do(ctx, &mut st, a, false),
+            _ => {}
+        }
+        // APP-12 v1.1 §2.5: Replace All asks first, OK / Cancel.
+        // ponytail: the alert's size was not measured; VIS-55's, taller.
+        if st.confirm_all {
+            let msg = replace_all_question(&st);
+            let done = wpf::alert(
+                ctx,
+                "m8_replace_all",
+                [367.0, 190.0],
+                (&msg, [61.0, 41.0]),
+                None,
+                &[
+                    ("OK", [218.0, 157.0, 70.0, 22.0]),
+                    (t("Cancel"), [296.0, 157.0, 60.0, 22.0]),
+                ],
+            );
+            if let Some(i) = done {
+                st.confirm_all = false;
+                if i == 0 {
+                    self.find_replace_do(ctx, &mut st, 3, false);
+                }
+            }
         }
         self.m8.find = Some(st);
     }
@@ -2062,9 +2102,8 @@ impl App {
                 && let Some(ds) = self.designer.as_mut()
             {
                 st.searched = true;
-                if !ds.find_text(&st.q) {
-                    st.status = t("No match found.").to_string();
-                }
+                // APP-12 v1.1 §2.5: no match shows nothing.
+                ds.find_text(&st.q);
             }
             return;
         }
@@ -2181,10 +2220,9 @@ impl App {
                 st.status = format!("{} {} — {name}", t("Record"), h.pos + 1);
                 st.last = Some(h);
             }
-            None => {
-                st.status = t("No match found.").to_string();
-                st.last = None;
-            }
+            // APP-12 v1.1 §2.5: no match shows nothing; the dialog
+            // stays as it was.
+            None => st.last = None,
         }
     }
 
@@ -3545,6 +3583,45 @@ pub(crate) fn save_bytes(
     });
 }
 
+/// APP-12 v1.1 §2.5: the Replace All question, its options line repeating
+/// the dialog's choices (search within, across, the layout, the
+/// direction). 🔸 Only the defaults and the French text were seen.
+fn replace_all_question(st: &FindDialog) -> String {
+    let lower = |s: &str| {
+        let mut c = s.chars();
+        c.next()
+            .map_or(String::new(), |f| f.to_lowercase().chain(c).collect())
+    };
+    let fields = if st.current_field {
+        "Current field"
+    } else {
+        "All fields"
+    };
+    let records = if st.current_only {
+        "Current record"
+    } else {
+        "All records"
+    };
+    let dir = match st.dir {
+        Direction::Forward => "Forward",
+        Direction::Backward => "Backward",
+        Direction::All => "All",
+    };
+    let opts = [fields, records, "current layout", dir]
+        .map(|s| lower(t(s)))
+        .join(", ");
+    let (f, r) = (&st.q.find, &st.q.replace);
+    if i18n::french() {
+        format!(
+            "Souhaitez-vous remplacer définitivement les occurrences de “{f}” par “{r}” ? Options : {opts}"
+        )
+    } else {
+        format!(
+            "Do you want to permanently replace all occurrences of “{f}” with “{r}”? Options: {opts}"
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3557,6 +3634,26 @@ mod tests {
         (0..t.records.len())
             .map(|r| db.value(t.id, r, f).to_text())
             .collect()
+    }
+
+    /// FND-05 v1.1 §2.6: Omit Multiple opens with 1; 0 omits nothing,
+    /// with no alert; Show Omitted Only with every record found gives an
+    /// empty found set, with no alert.
+    #[test]
+    fn omit_zero_and_show_omitted_of_all() {
+        let mut app = crate::ui_tests::shop_app();
+        let t = app.table().unwrap();
+        app.show_all();
+        let all = app.found(t).len();
+        assert!(all > 0);
+        app.ask_omit_multiple();
+        assert_eq!(app.m8.omit.as_ref().unwrap().0, "1");
+        app.m8.omit = None;
+        app.omit_multiple(0);
+        assert_eq!(app.found(t).len(), all);
+        app.show_omitted();
+        assert_eq!(app.found(t).len(), 0);
+        assert!(app.messages.is_empty() && app.error.is_none());
     }
 
     /// APP-12 R01–R09 on the Shop file: a calculation `Tag` (ClientName &
@@ -3612,6 +3709,13 @@ mod tests {
         let mut st = app.m8.find.take().unwrap();
         app.find_replace_do(&ctx, &mut st, 0, false);
         app.m8.find = Some(st);
+        // APP-12 v1.1 §2.5: Replace All's question, the dialog's options.
+        crate::i18n::set_french(Some(true));
+        assert_eq!(
+            replace_all_question(app.m8.find.as_ref().unwrap()),
+            "Souhaitez-vous remplacer définitivement les occurrences de “zz” par “” ? Options : toutes les rubriques, tous les enregistrements, modèle actif, vers l'avant"
+        );
+        crate::i18n::set_french(None);
         // R02: in the calculation of the first record; R03 enabled.
         let last = |app: &App| app.m8.find.as_ref().unwrap().last.clone().unwrap();
         assert_eq!((last(&app).pos, last(&app).field), (0, tag));
@@ -3647,6 +3751,16 @@ mod tests {
         assert_eq!(sel, Some((101, 1, 0, 3)));
         app.find_again(&ctx, true);
         assert_eq!(invoices(&app, "ClientName"), ["Ada", "Rob"]);
+        // APP-12 v1.1 §2.5: no match, no alert and no status.
+        let mut st = app.m8.find.take().unwrap();
+        let q = st.q.clone();
+        st.q.find = "qqzzqq".into();
+        let n = app.messages.len();
+        app.find_replace_do(&ctx, &mut st, 0, false);
+        assert!(st.status.is_empty() && st.last.is_none());
+        assert_eq!(app.messages.len(), n);
+        st.q = q;
+        app.m8.find = Some(st);
         // R07: Find Selected takes the selected text, keeps Replace with.
         let at = |a, b| {
             use egui::text::{CCursor, CCursorRange};
@@ -3660,6 +3774,8 @@ mod tests {
         app.menu_state.selection = at(0, 1);
         app.find_selected();
         assert_eq!(app.find_texts(), Some(("A".into(), "Rob".into())));
+        // APP-12 v1.1 §2.5: it opens no window.
+        assert!(!app.dialogs_open());
         // R08: Layout mode searches the labels, from the selection on, and
         // the texts are still there.
         app.menu_state.field = None;
