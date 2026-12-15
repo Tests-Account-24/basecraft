@@ -569,7 +569,7 @@ impl App {
             sub(
                 "Orientation du texte (Z)",
                 "Orientation",
-                orientation_items(self.designer.as_ref()),
+                orientation_items(self.designer.as_ref(), self.app15.orientation),
             ),
             Sep,
             Sep,

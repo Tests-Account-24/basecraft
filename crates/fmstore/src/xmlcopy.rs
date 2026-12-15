@@ -2952,13 +2952,22 @@ pub fn layout_objects(
         s: String::new(),
         depth,
     };
-    for o in ids.iter().filter_map(|id| objs.get(*id)) {
+    // LAY-14 v1.2 §2.8: a container's members are written inside it
+    // (a group's with bounds relative to it), not again at the top.
+    let inner = |id: &u32| objs.parent(*id).is_some_and(|p| ids.contains(&p));
+    for o in ids
+        .iter()
+        .filter(|id| !inner(id))
+        .filter_map(|id| objs.get(*id))
+    {
         // LAY-06 v1.5 §2.5 (V20): `type`, `key` (the stored id),
         // `LabelKey`, `name` (named objects only), `flags` (signed 32-bit,
         // the XML form), `rotation` (tenths of a degree). v1.6: `LabelKey`
         // is field 51 (0 without), `rotation` the style's entry 613.
         let ty = match o.kind {
             layouts::OBJ_FIELD => "Field".to_string(),
+            // LAY-14 v1.2 §2.8: a group on the clipboard.
+            layouts::OBJ_GROUP => "GroupButton".to_string(),
             _ => object_type(o),
         };
         let flags = layouts::flags_from_xml(o.flags) as u32 as i32;

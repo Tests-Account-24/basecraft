@@ -31,6 +31,10 @@ fn l(fr: &'static str, en: &'static str) -> &'static str {
 pub struct State {
     /// View › Ruler: one setting for every window of the file (§2.6).
     pub ruler: bool,
+    /// APP-15 v1.1 §2.7.1: Format › Orientation as last chosen in the
+    /// session (`true`: *Transversalement*); once chosen the items stay
+    /// enabled with nothing selected.
+    pub orientation: Option<bool>,
     pub about: bool,
     pub color: Option<ColorDialog>,
     /// The colour dialog's *Couleurs personnalisées*, kept for the session.

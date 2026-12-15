@@ -268,8 +268,12 @@ enum Act {
     PasteStyle,
     RevertStyle,
     FormatPainter,
-    /// LAY-14 §2.5, §2.6.
+    /// APP-15 v1.1 §2.7.1: Format › Orientation (`true`: vertical).
+    Orientation(bool),
+    /// LAY-14 §2.5, §2.6; v1.2 §2.8: Snap to Guides, Dynamic Guides.
     ShowGuides,
+    SnapGuides,
+    DynamicGuides,
     PageBreaks,
     Lock(bool),
     /// Arrange › Rotate (LAY-06 v1.7).
@@ -452,9 +456,10 @@ fn draw_in(
         },
         _ => None,
     };
+    let colors: Vec<[u8; 3]> = nodes.iter().filter_map(swatch).map(|s| s.0).collect();
     if let Some((_, on)) = nodes.iter().find_map(swatch) {
         ui.add_enabled_ui(on, |ui| {
-            if let Some(c) = crate::textstyle::swatches(ui) {
+            if let Some(c) = crate::textstyle::swatches(ui, &colors) {
                 *act = Some(Act::Fmt(crate::textstyle::Fmt::Color(c)));
                 ui.close();
             }
@@ -1371,14 +1376,30 @@ impl App {
                             ),
                             ds.show_guides,
                         ),
-                        grey(
-                            "Aligner sur les guides",
-                            "Snap to Guides",
-                            "Shift+Alt+Ctrl+X",
+                        checked(
+                            it(
+                                "Aligner sur les guides",
+                                "Snap to Guides",
+                                "Shift+Alt+Ctrl+X",
+                                true,
+                                Act::SnapGuides,
+                            ),
+                            ds.snap_guides,
                         ),
                     ],
                 ),
-                grey("Guides dynamiques", "Dynamic Guides", "Ctrl+Alt+B"),
+                // LAY-14 v1.2 §2.8: on by default. ponytail: 🔸 what it
+                // draws was not observed; only the setting is kept.
+                checked(
+                    it(
+                        "Guides dynamiques",
+                        "Dynamic Guides",
+                        "Ctrl+Alt+B",
+                        true,
+                        Act::DynamicGuides,
+                    ),
+                    ds.dynamic_guides,
+                ),
                 // APP-01 v1.2: FileMaker's View › Show submenu sits between
                 // these (no such options in BaseCraft).
                 Sep,
@@ -1651,23 +1672,34 @@ impl App {
     }
 
     fn format_menu(&self, ctx: &egui::Context) -> Vec<Node> {
-        use crate::textstyle::{ALIGNS, Fmt, SIZES, SWATCHES};
+        use crate::textstyle::{ALIGNS, Fmt, SIZES, swatch_colors};
         use fmstore::styled::{align, mask};
         // APP-11 §2.1: the text commands act on the field entered in
         // Browse mode, greyed otherwise; the style there is checked.
+        // v1.1 §2.6: in Layout mode, on the text objects selected (font,
+        // size, style and colour; alignment and spacing stay greyed).
         let field = self.format_field();
-        let cur = field.and_then(|f| self.current_style(ctx, f));
+        let layout = self.layout_text_style();
+        let cur = field
+            .and_then(|f| self.current_style(ctx, f))
+            .or_else(|| layout.as_ref().map(|l| l.0.clone()));
         let on = cur.is_some();
+        let para_on = on && field.is_some();
         let cmd = |fr: &str, en: &str, k: &str, c: bool, f: Fmt| {
             checked(it(fr, en, k, on, Act::Fmt(f)), c)
         };
         let is = |p: &dyn Fn(&crate::textstyle::Current) -> bool| cur.as_ref().is_some_and(p);
         // Police: the current font, checked, then the fonts.
         let mut fonts = Vec::new();
-        if let (Some(f), Some(c)) = (field, &cur) {
+        let families = match (field, &layout) {
+            (Some(f), _) => Some(self.font_families(ctx, f)),
+            (None, Some(l)) => Some(l.1.clone()),
+            _ => None,
+        };
+        if let (Some(names), Some(c)) = (families, &cur) {
             fonts.push(checked(item(c.family.clone(), "", on, Act::None), true));
             fonts.push(Sep);
-            for name in self.font_families(ctx, f) {
+            for name in names {
                 let pick = Act::Fmt(Fmt::Font(name.clone()));
                 fonts.push(item(name, "", on, pick));
             }
@@ -1705,8 +1737,12 @@ impl App {
                 true,
             ));
         }
-        let face =
-            |fr: &str, en: &str, k: &str, m: u16| cmd(fr, en, k, is(&|c| c.has(m)), Fmt::Face(m));
+        // Layout mode: the faces a text object's style has (the Inspector's).
+        let face = |fr: &str, en: &str, k: &str, m: u16| {
+            let c = is(&|c| c.has(m));
+            let face_on = field.is_some() || crate::design::LAYOUT_FACES.contains(&m);
+            checked(it(fr, en, k, on && face_on, Act::Fmt(Fmt::Face(m))), c)
+        };
         let style = vec![
             cmd(
                 "Texte brut",
@@ -1741,7 +1777,7 @@ impl App {
                 // 🔸 APP-11: *Justifié* not observed.
                 match *a {
                     align::JUSTIFY => checked(grey(fr, en, k), c),
-                    _ => cmd(fr, en, k, c, Fmt::Align(*a)),
+                    _ => checked(it(fr, en, k, para_on, Act::Fmt(Fmt::Align(*a))), c),
                 }
             })
             .collect();
@@ -1752,18 +1788,18 @@ impl App {
             grey("Centré", "Center", ""),
             grey("En bas", "Bottom", ""),
         ]);
+        let pcmd =
+            |fr: &str, en: &str, c: bool, f: Fmt| checked(it(fr, en, "", para_on, Act::Fmt(f)), c);
         let spacing = vec![
-            cmd(
+            pcmd(
                 "Simple",
                 "Single",
-                "",
                 is(&|c| c.spacing() == 1.0),
                 Fmt::Spacing(1),
             ),
-            cmd(
+            pcmd(
                 "Double",
                 "Double",
-                "",
                 is(&|c| c.spacing() == 2.0),
                 Fmt::Spacing(2),
             ),
@@ -1779,7 +1815,9 @@ impl App {
         ];
         // The swatches (items without a label, drawn as colours), then
         // *Autre couleur…*.
-        let mut colors: Vec<Node> = SWATCHES
+        // APP-15 v1.1 §2.7.1: 120 swatches in Browse mode, 168 in Layout.
+        let swatches = swatch_colors(self.mode() == Mode::Layout);
+        let mut colors: Vec<Node> = swatches
             .iter()
             .map(|c| {
                 checked(
@@ -1789,9 +1827,17 @@ impl App {
             })
             .collect();
         // APP-15 §2.7: checked when the colour is none of the swatches.
-        let other = cur.as_ref().is_some_and(|c| !SWATCHES.contains(&c.rgb));
+        // ponytail: its dialog colours a field's text; greyed in Layout
+        // mode, where the Inspector has a colour picker.
+        let other = cur.as_ref().is_some_and(|c| !swatches.contains(&c.rgb));
         colors.push(checked(
-            it("Autre couleur…", "Other Color…", "", on, Act::OtherColor),
+            it(
+                "Autre couleur…",
+                "Other Color…",
+                "",
+                para_on,
+                Act::OtherColor,
+            ),
             other,
         ));
         let color = sub("Couleur de texte", "Text Color", colors);
@@ -1800,7 +1846,11 @@ impl App {
             return v;
         };
         v.extend([
-            sub("Orientation", "Orientation", orientation_items(Some(ds))),
+            sub(
+                "Orientation",
+                "Orientation",
+                orientation_items(Some(ds), self.app15.orientation),
+            ),
             color,
             Sep,
             it(
@@ -1852,9 +1902,17 @@ impl App {
                 ds.can_popover_setup(),
                 Act::PopoverSetup,
             ),
-            // APP-09 v1.1 §2.5: its effect is 🔸 (no change seen; the
-            // popover is always drawn in Layout mode): kept greyed.
-            grey("Afficher popover", "Show Popover", ""),
+            // APP-09 v1.1 §2.5, v1.2 §2.6: enabled with a popover button
+            // selected, never checked; its effect is 🔸 (no change seen:
+            // the popover is always drawn in Layout mode), so it does
+            // nothing.
+            it(
+                "Afficher popover",
+                "Show Popover",
+                "",
+                ds.can_popover_setup(),
+                Act::None,
+            ),
             it(
                 "Configuration de la barre de boutons",
                 "Button Bar Setup",
@@ -2939,6 +2997,8 @@ impl App {
             Act::RevertStyle => ds.revert_style(),
             Act::FormatPainter => ds.toggle_painter(),
             Act::ShowGuides => ds.show_guides = !ds.show_guides,
+            Act::SnapGuides => ds.snap_guides ^= true,
+            Act::DynamicGuides => ds.dynamic_guides ^= true,
             Act::PageBreaks => ds.show_page_breaks = !ds.show_page_breaks,
             Act::Lock(on) => ds.set_locked(*on),
             Act::Rotate => ds.rotate(),
@@ -3063,6 +3123,7 @@ impl App {
             Act::Toolbar => self.win.toolbar = !self.win.toolbar,
             Act::FormattingBar => self.menu_state.formatting_bar ^= true,
             Act::Ruler => self.app15.ruler ^= true,
+            Act::Orientation(v) => self.app15.orientation = Some(v),
             Act::OtherColor => self.open_other_color(ctx),
             Act::Help(url) => crate::script_ui::open_url(url),
             Act::About => self.app15.about = true,
@@ -3072,6 +3133,12 @@ impl App {
             Act::Fmt(f) => {
                 if let Some(field) = self.format_field() {
                     self.format_text(ctx, field, &f);
+                } else if let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_ref())
+                    && ds.format_texts(d, &f)
+                {
+                    // APP-15 v1.1 §2.7.1: Orientation stays enabled from
+                    // then on.
+                    self.app15.orientation.get_or_insert(false);
                 }
             }
             Act::Customize => self.bar.customize = true,
@@ -3390,7 +3457,14 @@ fn style_items() -> Vec<Node> {
 /// Format › Orientation (Layout mode), APP-15 §2.7: enabled with a text
 /// object selected, *Horizontalement* checked. *Transversalement* stays
 /// greyed: what it does and how it is stored are 🔸.
-pub(crate) fn orientation_items(ds: Option<&crate::design::Designer>) -> Vec<Node> {
+/// APP-15 v1.1 §2.7.1: enabled with a text object selected, and from
+/// then on with nothing selected too, `last` (the last choice, `true`
+/// *Transversalement*) checked. ponytail: 🔸 its effect on Latin text is
+/// not known, so it only keeps the choice.
+pub(crate) fn orientation_items(
+    ds: Option<&crate::design::Designer>,
+    last: Option<bool>,
+) -> Vec<Node> {
     use fmp12::layouts::kind;
     let text = ds.is_some_and(|ds| {
         let sel = ds.selection();
@@ -3399,15 +3473,28 @@ pub(crate) fn orientation_items(ds: Option<&crate::design::Designer>) -> Vec<Nod
             .iter()
             .any(|o| o.kind == kind::TEXT && sel.contains(&o.id))
     });
+    let on = text || last.is_some();
+    let vertical = last == Some(true);
     vec![
         checked(
-            it("Horizontalement", "Horizontal", "", text, Act::None),
-            text,
+            it(
+                "Horizontalement",
+                "Horizontal",
+                "",
+                on,
+                Act::Orientation(false),
+            ),
+            on && !vertical,
         ),
-        grey(
-            "Transversalement (texte asiatique uniquement)",
-            "Vertical (Asian text only)",
-            "",
+        checked(
+            it(
+                "Transversalement (texte asiatique uniquement)",
+                "Vertical (Asian text only)",
+                "",
+                on,
+                Act::Orientation(true),
+            ),
+            vertical,
         ),
     ]
 }
@@ -3959,7 +4046,8 @@ mod tests {
         });
         ds.select([300]);
         assert_eq!(row(&mut app, &ctx, h), Some((false, true)));
-        assert_eq!(row(&mut app, &ctx, v), Some((true, false)));
+        // v1.1 §2.7.1: *Transversalement* enabled too.
+        assert_eq!(row(&mut app, &ctx, v), Some((false, false)));
         i18n::set_french(None);
     }
 

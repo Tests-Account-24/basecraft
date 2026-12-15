@@ -64,6 +64,10 @@ pub(super) struct Extra {
     pub(super) entry_calc: Option<(Vec<u64>, super::controls_ui::CalcEdit)>,
     /// LAY-09 v1.11 §2.1.4: *Insertion › Calcul du modèle…* open.
     pub(super) layout_calc: Option<super::controls_ui::CalcEdit>,
+    /// LAY-09 v1.12 §2.1.5: its « Le résultat du calcul est » choice, an
+    /// index of [`super::controls_ui::RESULT_TYPES`]. ponytail: 🔸 its
+    /// default and its storage are not known: Texte, kept for the session.
+    pub(super) layout_calc_result: usize,
     /// LAY-09 v1.11 §2.1.3: *Autre symbole…* open, the row selected.
     pub(super) symbol: Option<usize>,
     /// Scripts of the file (id, name), for the script trigger pickers.
@@ -1137,14 +1141,16 @@ impl Designer {
         id
     }
 
-    /// Insert › Popover Button: the button, and its popover under it.
+    /// Insert › Popover Button: the button, and its popover. APP-09 v1.2
+    /// §2.6: the popover 290 × 400, 11 pt right of the button and
+    /// starting 185 pt above it.
     pub(super) fn insert_popover_button(&mut self, rect: Bounds) {
         self.checkpoint();
         let pop = Bounds {
-            top: rect.bottom + 8.0,
-            left: rect.left,
-            bottom: rect.bottom + 208.0,
-            right: rect.left + 290.0,
+            top: rect.top - 185.0,
+            left: rect.right + 11.0,
+            bottom: rect.top + 215.0,
+            right: rect.right + 301.0,
         };
         let p = self.add(LayoutObject {
             kind: kind::POPOVER,
@@ -1215,18 +1221,16 @@ impl Designer {
             style_raw: new_style(BAR_TYPE),
             ..Default::default()
         });
-        let edges = fmstore::layouts::segment_edges(rect.right - rect.left, 3);
         for i in 0..3 {
             let label = format!("{} {}", tr("Button"), i + 1);
             self.add_child(
                 bar,
                 LayoutObject {
                     kind: kind::BUTTON,
+                    // Placed by `relayout_bar` below.
                     bounds: Bounds {
-                        top: 0.0,
-                        left: edges[i],
-                        bottom: rect.bottom - rect.top,
-                        right: edges[i + 1],
+                        left: f64::from(i as u8),
+                        ..Default::default()
                     },
                     options: ly::anchor::LEFT | ly::anchor::TOP | NEW_BUTTON_BIT,
                     style_raw: new_style(SEGMENT_TYPE),
@@ -1236,6 +1240,7 @@ impl Designer {
                 },
             );
         }
+        self.relayout_bar(bar);
         self.place_inside(bar);
         self.sel = [bar].into();
         // APP-09 v1.1 §2.5 (B14): its setup panel, « 1 sur 3 ».
@@ -1323,7 +1328,8 @@ impl Designer {
     }
 
     /// Segments share the bar's width equally, inset by 1 pt (LAY-10
-    /// §2.3, `fmstore::layouts::segment_edges`).
+    /// §2.3, `fmstore::layouts::segment_edges`); APP-09 v1.2 §2.6: and
+    /// by 1 pt at the top and bottom (99 × 42 at (1, 1) in a 300 × 44 bar).
     fn relayout_bar(&mut self, bar: u64) {
         let Some(b) = self.object(bar).map(|o| o.bounds.clone()) else {
             return;
@@ -1333,9 +1339,9 @@ impl Designer {
         for (i, id) in segs.into_iter().enumerate() {
             if let Some(o) = self.object_mut(id) {
                 o.bounds = Bounds {
-                    top: 0.0,
+                    top: 1.0,
                     left: edges[i],
-                    bottom: b.bottom - b.top,
+                    bottom: (b.bottom - b.top - 1.0).max(1.0),
                     right: edges[i + 1],
                 };
             }
@@ -2850,7 +2856,16 @@ impl Designer {
                 "This calculation will be evaluated in the context determined at runtime.",
             )
         };
-        let r = super::controls_ui::calc_dialog_titled(ctx, doc, &mut open, title, Some(note));
+        let mut result = self.extra.layout_calc_result;
+        let r = super::controls_ui::calc_dialog_titled(
+            ctx,
+            doc,
+            &mut open,
+            title,
+            Some(note),
+            Some(&mut result),
+        );
+        self.extra.layout_calc_result = result;
         if let Some(text) = r
             && !self.insert_layout_calc(doc, &text)
         {

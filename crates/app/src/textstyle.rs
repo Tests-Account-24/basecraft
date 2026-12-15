@@ -71,6 +71,24 @@ pub const SWATCHES: [[u8; 3]; 20] = [
     [0xFF, 0x99, 0xCC],
 ];
 
+/// APP-15 v1.1 §2.7.1: Format › Text Color's swatches, 120 in Browse
+/// mode and 168 in Layout mode, the first black. ponytail: FileMaker's
+/// grid colours were not read (APP-11 🔸 T21): [`SWATCHES`], then ten
+/// hues at ten lightnesses; Layout mode adds the 48 basic colours of
+/// « Couleurs » (🔸 what FileMaker's 48 extra ones are).
+pub fn swatch_colors(layout: bool) -> Vec<[u8; 3]> {
+    let mut v = SWATCHES.to_vec();
+    for l in 0..10u16 {
+        for h in 0..10u16 {
+            v.push(crate::app15::hls_to_rgb([h * 24, 180, 30 + l * 20]));
+        }
+    }
+    if layout {
+        v.extend(crate::app15::basic_colors());
+    }
+    v
+}
+
 /// The field's own text style, the context the runs fill unset
 /// attributes from (§2.3: « the field on the layout gave size 16 and
 /// colour `282828` »).
@@ -167,7 +185,7 @@ fn selection(ctx: &egui::Context, id: egui::Id) -> Range<usize> {
 }
 
 /// The next size of [`SIZES`] above (`up`) or below `s`.
-fn step(s: u16, up: bool) -> u16 {
+pub(crate) fn step(s: u16, up: bool) -> u16 {
     if up {
         SIZES.iter().copied().find(|&x| x > s).unwrap_or(s)
     } else {
@@ -183,6 +201,15 @@ impl App {
             .then_some(self.menu_state.field)
             .flatten()
             .filter(|f| f.record.is_some())
+    }
+
+    /// APP-11 v1.1 §2.6: Layout mode with a text object selected: its
+    /// style for the Format menu, and the font families it lists.
+    pub(crate) fn layout_text_style(&self) -> Option<(Current, Vec<String>)> {
+        if self.mode() != Mode::Layout {
+            return None;
+        }
+        self.designer.as_ref()?.text_style(self.doc.as_ref()?)
     }
 
     /// The formatting bar's field: the one last entered, in Browse mode
@@ -471,7 +498,7 @@ impl App {
                     cmd = Some(Fmt::Color(rgb));
                 }
                 ui.menu_button("▾", |ui| {
-                    if let Some(c) = swatches(ui) {
+                    if let Some(c) = swatches(ui, &swatch_colors(false)) {
                         cmd = Some(Fmt::Color(c));
                         ui.close();
                     }
@@ -517,13 +544,13 @@ impl App {
     }
 }
 
-/// The colour swatches in a grid of ten; the one clicked.
-pub fn swatches(ui: &mut egui::Ui) -> Option<[u8; 3]> {
+/// The colour swatches `colors` in a grid of twelve; the one clicked.
+pub fn swatches(ui: &mut egui::Ui, colors: &[[u8; 3]]) -> Option<[u8; 3]> {
     let mut picked = None;
     egui::Grid::new("app11_swatches")
         .spacing(egui::vec2(2.0, 2.0))
         .show(ui, |ui| {
-            for (i, c) in SWATCHES.iter().enumerate() {
+            for (i, c) in colors.iter().enumerate() {
                 let [r, g, b] = *c;
                 let (rect, resp) =
                     ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());
@@ -538,7 +565,7 @@ pub fn swatches(ui: &mut egui::Ui) -> Option<[u8; 3]> {
                 if resp.clicked() {
                     picked = Some(*c);
                 }
-                if i % 10 == 9 {
+                if i % 12 == 11 {
                     ui.end_row();
                 }
             }

@@ -984,6 +984,9 @@ fn journey_checkbox_and_radio_sets() {
     j.add_text_field("Tags");
     j.add_text_field("Pick");
     assert!(j.menu(&["View", "Layout Mode"]));
+    // A click on the empty layout first: with none, FileMaker puts the
+    // object right of the layout, without its label (LAY-13 v1.1 §2.3).
+    j.draw_at(450.0, 200.0);
     for (item, field, y) in [
         ("Checkbox Set", "Tags", 200.0),
         ("Radio Button Set", "Pick", 330.0),
@@ -1068,6 +1071,9 @@ fn journey_checkbox_and_radio_sets() {
 fn journey_popover_and_button_bar() {
     let (mut j, path) = start("Pop");
     assert!(j.menu(&["View", "Layout Mode"]));
+    // A click on the empty layout first: with none, FileMaker puts it
+    // right of the layout (APP-09 v1.2 §2.6).
+    j.draw_at(600.0, 250.0);
     assert!(
         j.menu(&["Insert", "Popover Button"]),
         "Insert › Popover Button"
@@ -1082,8 +1088,9 @@ fn journey_popover_and_button_bar() {
         .into_iter()
         .find(|o| o.kind == K::POPOVER_BUTTON)
         .expect("a popover button");
-    j.move_object(pb.id, 300.0);
+    // Its panel closed first (beside the 20 pt button, it covers it).
     j.click("Close ×");
+    j.move_object(pb.id, -300.0);
     assert!(j.menu(&["Insert", "Button Bar"]), "Insert › Button Bar");
     assert!(
         j.text_rect(crate::design::controls_ui::t("Button Bar Setup"))

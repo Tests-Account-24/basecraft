@@ -228,6 +228,8 @@ pub const OBJ_FIELD: u64 = 1;
 pub const OBJ_TEXT: u64 = 2;
 pub const OBJ_LINE: u64 = 4;
 pub const OBJ_RECTANGLE: u64 = 5;
+/// LAY-14 §2.3: a group (field 6 = its members, bounds relative).
+pub const OBJ_GROUP: u64 = 8;
 pub const OBJ_PORTAL: u64 = 9;
 pub const OBJ_BUTTON: u64 = 10;
 /// LAY-02 v1.3 §2.8 kinds. A button-bar segment is a button (10).

@@ -1540,11 +1540,10 @@ fn lay04_hover_and_focus_drawn() {
 fn insert_field_control_through_the_dialog() {
     let mut h = layout_mode_fast();
     let size = field_id(&h, "Size");
-    h.state_mut()
-        .designer
-        .as_mut()
-        .unwrap()
-        .open_insert_control(1);
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    // A click first: with none there is no label (LAY-13 v1.1 §2.3).
+    ds.set_place(egui::pos2(500.0, 100.0));
+    ds.open_insert_control(1);
     h.run_steps(2);
     assert!(
         h.query_by_label(tr("Create label")).is_some(),
@@ -1652,6 +1651,8 @@ fn tab_order_arrows_journey() {
     // A popover button (its arrow points left), its panel closed.
     let app = h.state_mut();
     let ds = app.designer.as_mut().unwrap();
+    // A click first: with none it lands right of the layout (APP-09 v1.2).
+    ds.set_place(egui::pos2(20.0, 20.0));
     ds.insert_now(crate::design::Tool::PopoverButton);
     ds.controls.popover = None;
     let pb = ds.selection()[0];

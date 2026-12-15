@@ -1337,6 +1337,10 @@ fn tab_order_state(h: &mut Harness<'static, App>) {
         .collect();
     fields.sort_by(|a, b| a.partial_cmp(b).unwrap());
     l.tab_order = fields.into_iter().map(|f| f.2).collect();
+    // A click left on the layout first: with none, APP-09 v1.2 puts the
+    // button right of the layout, off the snapshot; its popover opens
+    // 185 pt above it.
+    ds.set_place(egui::pos2(20.0, 200.0));
     ds.insert_now(design::Tool::PopoverButton);
     ds.insert_now(design::Tool::SlideControl);
     // The slide control below the portal (its panels follow it).
@@ -1362,7 +1366,11 @@ fn tab_order_state(h: &mut Harness<'static, App>) {
 fn setup_panel(h: &mut Harness<'static, App>, tool: design::Tool) {
     h.state_mut().enter_layout();
     h.run_steps(2);
-    h.state_mut().designer.as_mut().unwrap().insert_now(tool);
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    // A click first: with none, the object lands right of the layout
+    // (APP-09 v1.2 §2.6), its panel off the snapshot.
+    ds.set_place(egui::pos2(20.0, 20.0));
+    ds.insert_now(tool);
 }
 
 /// View › Inspectors: the New Inspector and the Accessibility Inspector
