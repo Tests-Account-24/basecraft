@@ -3174,11 +3174,13 @@ impl Designer {
                 Stroke::new(1.0, Color32::BLACK),
             );
         }
-        // Inline text editing.
+        // Inline text editing (the object may be new this frame: the text
+        // tool's click made it after `l` was taken).
         if let Some((id, buf)) = &mut self.text_edit {
             let id = *id;
-            if let Some(o) = l.objects.iter().find(|o| o.id == id) {
-                let r = to_screen(rect_of(&l.absolute(o)));
+            let lay = &self.layout;
+            if let Some(o) = lay.objects.iter().find(|o| o.id == id) {
+                let r = to_screen(rect_of(&lay.absolute(o)));
                 let edit = ui.put(
                     r.expand(2.0),
                     egui::TextEdit::multiline(buf).desired_rows(1),

@@ -366,7 +366,7 @@ pub fn draw(
                 // LAY-09 v1.5 §2.5: without the placeholder bit, drawn
                 // as stored.
                 let live = o.live_text();
-                let ink = lk.paint_styled_ink(&painter, r, o, |s| {
+                let shown = |s: &str| {
                     if !live {
                         return s.to_string();
                     }
@@ -380,8 +380,10 @@ pub fn draw(
                         layout_to,
                         band.record,
                     )
-                });
-                ink_node(ui, ink, o.text.as_deref().unwrap_or(""), lk);
+                };
+                let ink = lk.paint_styled_ink(&painter, r, o, shown);
+                // Named by what it prints (`Page 2`, not `Page {{1015}}`).
+                ink_node(ui, ink, &shown(o.text.as_deref().unwrap_or("")), lk);
                 continue;
             } else {
                 String::new()

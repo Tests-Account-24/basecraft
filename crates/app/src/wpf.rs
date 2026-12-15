@@ -854,7 +854,7 @@ pub fn check_bare(ui: &Ui, r: Rect, name: &str, on: &mut bool, enabled: bool) ->
 
 fn check_box_at(
     ui: &Ui,
-    resp: Response,
+    mut resp: Response,
     left: f32,
     r: Rect,
     on: &mut bool,
@@ -867,6 +867,7 @@ fn check_box_at(
     check_box(ui.painter(), b, *on, enabled);
     if resp.clicked() {
         *on = !*on;
+        resp.mark_changed();
     }
     resp
 }

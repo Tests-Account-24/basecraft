@@ -1807,3 +1807,219 @@ fn journey_scripts() {
     assert!(names.contains(&"Main".into()) && names.contains(&"Sub".into()));
     j.finish();
 }
+
+impl J {
+    /// The texts Preview mode prints (top to bottom).
+    fn printed(&self) -> Vec<String> {
+        let mut v: Vec<(f32, f32, String)> = self
+            .h
+            .root()
+            .query_all(egui_kittest::kittest::by())
+            .filter(|n| {
+                n.accesskit_node().role() == Role::GenericContainer
+                    && n.accesskit_node().value().is_some()
+            })
+            .map(|n| {
+                let r = n.rect();
+                (r.top(), r.left(), n.accesskit_node().value().unwrap())
+            })
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        v.into_iter().map(|x| x.2).collect()
+    }
+
+    /// A mouse drag between two layout points (Layout mode).
+    fn drag_layout(&mut self, a: (f32, f32), b: (f32, f32)) {
+        let (from, to) = (
+            self.canvas(a.0, a.1).unwrap(),
+            self.canvas(b.0, b.1).unwrap(),
+        );
+        self.h.event(egui::Event::PointerMoved(from));
+        self.h.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        self.run(1);
+        for i in 1..=6 {
+            self.h.event(egui::Event::PointerMoved(
+                from + (to - from) * (i as f32 / 6.0),
+            ));
+            self.run(1);
+        }
+        self.h.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        self.run(3);
+    }
+
+    fn layout_names(&self) -> Vec<String> {
+        let d = self.app().doc.as_ref().unwrap();
+        d.layouts.iter().map(|l| l.name.clone()).collect()
+    }
+}
+
+/// Manage Layouts: a new layout from a table, renamed, duplicated,
+/// deleted, moved up. Part Setup: a sub-summary when sorted by Ville with
+/// a summary field and a page break after it, a footer with the page
+/// number; Preview: the groups' totals, one group a page, Next page.
+#[test]
+fn journey_layouts_parts_preview() {
+    let (mut j, path) = start("Lay");
+    j.people();
+    // A summary field Total of Age.
+    assert!(j.menu(&["File", "Manage", "Database…"]));
+    assert!(j.click("Fields"));
+    j.new_field("Somme", "Summary");
+    assert!(j.click("Total of"), "Total of");
+    assert!(j.click("Age"), "Age in summary options");
+    assert!(j.click("OK"));
+    assert!(j.click("OK"), "Manage Database OK");
+    j.run(3);
+    // Manage Layouts › New › Layout/Report…: « Fiche » on Lay.
+    assert!(j.menu(&["File", "Manage", "Layouts…"]));
+    assert!(j.click(manage_layouts::t("New")), "New ▾");
+    assert!(
+        j.click(manage_layouts::t("Layout/Report…")),
+        "Layout/Report…"
+    );
+    assert!(j.type_into("Layout Name", "Fiche"), "the layout's name");
+    assert!(j.click(tr("Finish")), "Finish: {}", j.dump());
+    j.run(3);
+    if j.app().designer.is_some() {
+        // FileMaker opens the new layout in Layout mode.
+        assert!(j.menu(&["View", "Browse Mode"]));
+        j.click("Save");
+    }
+    assert!(
+        j.layout_names().contains(&"Fiche".to_string()),
+        "Fiche made"
+    );
+    if j.text_rect("Manage Layouts (Lay)").is_none() {
+        assert!(j.menu(&["File", "Manage", "Layouts…"]));
+    }
+    // Duplicate Fiche, delete the copy.
+    assert!(j.click("Fiche"), "Fiche in the list");
+    assert!(j.click(manage_layouts::t("Duplicate")));
+    let n = j.layout_names().len();
+    assert_eq!(n, 3, "duplicated: {:?}", j.layout_names());
+    let copy = j.layout_names()[2].clone();
+    assert!(j.click(&copy), "the copy in the list");
+    assert!(j.click(manage_layouts::t("Delete")), "Delete");
+    j.click(manage_layouts::t("Delete"));
+    assert_eq!(j.layout_names(), ["Lay", "Fiche"], "copy deleted");
+    // Fiche up: Ctrl+↑.
+    assert!(j.click("Fiche"));
+    j.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::ArrowUp);
+    j.run(3);
+    assert_eq!(j.layout_names(), ["Fiche", "Lay"], "Fiche moved up");
+    // Rename through Edit (Layout Setup).
+    assert!(j.click(manage_layouts::t("Edit")), "Edit");
+    assert!(
+        j.type_into(layout_setup::t("Layout Name"), "Carte"),
+        "Layout Name"
+    );
+    assert!(j.click("OK"), "Layout Setup OK");
+    // Edit opened it in Layout mode: the change is saved with the layout.
+    assert!(j.menu(&["Layouts", "Save Layout"]), "Save Layout");
+    assert_eq!(j.layout_names(), ["Carte", "Lay"], "renamed");
+    j.close_box("Manage Layouts (Lay)");
+    assert!(j.menu(&["View", "Browse Mode"]));
+    j.click("Save");
+    // Lay: a sub-summary by Ville with Somme, a page break after it.
+    assert!(j.menu(&["View", "Go to Layout", "Lay"]));
+    assert!(j.menu(&["View", "Layout Mode"]));
+    // The body shortened: its boundary dragged up in the part gutter.
+    let body = j.app().designer.as_ref().unwrap().layout.parts.clone();
+    let body = body.iter().find(|p| p.kind == 4).unwrap();
+    let bottom = (body.top + body.height) as f32;
+    j.drag_layout((-10.0, bottom), (-10.0, 300.0));
+    let body = j.app().designer.as_ref().unwrap().layout.parts.clone();
+    let body = body.iter().find(|p| p.kind == 4).unwrap();
+    assert!(
+        (body.top + body.height - 300.0).abs() < 2.0,
+        "the body's boundary dragged: {:?}",
+        (body.top, body.height)
+    );
+    assert!(j.menu(&["Layouts", "Part Setup…"]), "Part Setup…");
+    assert!(j.click(design::parts_ui::t("Create…")), "Create…");
+    assert!(j.click("Sub-summary when sorted by"), "sub-summary kind");
+    assert!(j.press_label("Ville"), "Ville in Part Definition");
+    assert!(j.click("Page break after every"), "page break after");
+    assert!(j.click("OK"), "Part Definition OK");
+    if j.dump().contains("Print Below") {
+        assert!(j.click("Print Below"));
+    }
+    assert!(j.click(design::parts_ui::t("Create…")), "Create… a footer");
+    assert!(j.click("Footer"), "Footer kind");
+    assert!(j.click("OK"), "Part Definition OK");
+    assert!(j.click(design::parts_ui::t("Done")), "Part Setup's Done");
+    let parts = j.app().designer.as_ref().unwrap().layout.parts.clone();
+    let part = |k: u64| parts.iter().find(|p| p.kind == k).cloned();
+    use fmp12::layouts::part;
+    let sub = part(part::TRAILING_SUB_SUMMARY).expect("a trailing sub-summary");
+    let foot = part(part::FOOTER).expect("a footer");
+    // Somme in the sub-summary, the page number in the footer.
+    assert!(j.click(tr("Field/Control tool")));
+    j.draw_at(160.0, (sub.top + 4.0) as f32);
+    assert!(j.press_label("Somme"), "Somme in Specify Field");
+    assert!(j.click("OK"));
+    assert!(j.click(tr("Text tool")), "Text tool");
+    j.draw_at(300.0, (foot.top + 4.0) as f32);
+    j.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    j.h.event(egui::Event::Text("Page ".into()));
+    j.run(2);
+    assert!(j.menu(&["Insert", "Page Number"]), "Insert › Page Number");
+    j.h.key_press(egui::Key::Escape);
+    j.run(2);
+    let texts: Vec<String> = objects(&j).into_iter().filter_map(|o| o.text).collect();
+    assert!(
+        texts.iter().any(|t| t.starts_with("Page ") && t.len() > 5),
+        "the footer's text: {texts:?}"
+    );
+    assert!(j.menu(&["Layouts", "Save Layout"]));
+    assert!(j.menu(&["View", "Browse Mode"]));
+    j.click("Save");
+    // Sorted by Ville, Preview.
+    j.sort(&[("Ville", "Ascending order")]);
+    assert!(j.menu(&["View", "Preview Mode"]), "Preview Mode");
+    assert_eq!(
+        j.app().pages,
+        3,
+        "one group a page: {:?} parts {:?} sorted {:?}",
+        j.printed(),
+        j.app().doc.as_ref().unwrap().layouts[j.app().layout]
+            .parts
+            .iter()
+            .map(|p| (p.kind, p.top, p.height, p.options))
+            .collect::<Vec<_>>(),
+        j.found_names()
+    );
+    let p1 = j.printed();
+    assert!(
+        p1.iter().any(|s| s == "56") && p1.iter().any(|s| s == "Page 1"),
+        "page 1: Lyon's total 56 and its number: {p1:?} {:?}",
+        objects(&j)
+            .into_iter()
+            .filter(|o| o.text.as_deref().is_some_and(|t| t.starts_with("Page")))
+            .map(|o| (o.text, o.text_flags))
+            .collect::<Vec<_>>()
+    );
+    assert!(j.menu(&["Records", "Go to Record", "Next"]), "next page");
+    let p2 = j.printed();
+    assert!(
+        p2.iter().any(|s| s == "19") && p2.iter().any(|s| s == "Page 2"),
+        "page 2: Nice's total 19: {p2:?}"
+    );
+    j.reopen(&path);
+    assert_eq!(
+        j.layout_names(),
+        ["Carte", "Lay"],
+        "layouts after reopening"
+    );
+    j.finish();
+}
