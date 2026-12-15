@@ -205,3 +205,24 @@ fn lay04v13_summary() {
     t.skip("T18 the button states: the app's manage_themes tests");
     t.report("LAY-04 v1.3");
 }
+
+/// LAY-04 v1.5 §2.10: after *Définir par défaut* on a second theme, a new
+/// layout takes it (not the lowest theme id).
+#[test]
+fn new_layout_takes_default_theme_v15() -> R {
+    let (mut f, _) = file()?;
+    let id = e(duplicate_theme(&mut f, 1, "Copie", WHO, st()))?;
+    e(set_default_theme(&mut f, id, st()))?;
+    let l = e(create_layout(
+        &mut f,
+        "M4",
+        D1,
+        NewKind::Form,
+        true,
+        None,
+        WHO,
+        st(),
+    ))?;
+    let k = val(&f, &[&[4], &[5], &[l as u8], &[0x0B]])?;
+    check(k == Some(vec![1, id as u8]), || format!("0B {k:?}"))
+}

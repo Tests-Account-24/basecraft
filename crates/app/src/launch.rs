@@ -362,6 +362,18 @@ pub(crate) fn blank_file(table: &str) -> Result<Vec<u8>, String> {
     Ok(file.bytes().to_vec())
 }
 
+/// APP-14 §2.3: the first table is named after the file, or « Table »
+/// when the file name is not a good table name (`2024 Sales #1`).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn blank_table_name(stem: &str) -> String {
+    let n = stem.trim();
+    if n.is_empty() || n.chars().count() > 100 || crate::manage_db::odd_name(n) {
+        "Table".into()
+    } else {
+        n.into()
+    }
+}
+
 impl App {
     /// Create › a template: asks where to save it (default name: the
     /// template's), writes it and opens it (ADD-03 §2.3). In the browser
@@ -433,7 +445,7 @@ impl App {
         let stem = p
             .file_stem()
             .map_or(String::new(), |s| s.to_string_lossy().into_owned());
-        let bytes = blank_file(&stem)?;
+        let bytes = blank_file(&blank_table_name(&stem))?;
         std::fs::write(p, &bytes).map_err(|e| e.to_string())?;
         self.open_path(p);
         if self.is_file(p) {

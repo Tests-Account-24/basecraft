@@ -239,8 +239,8 @@ pub struct Dialogs {
     /// FND-08 « Modifier les recherches enregistrées » (step 149, Records ›
     /// Saved Finds).
     pub finds_manager: Option<FindsManager>,
-    /// *Effacer toutes les recherches récentes*: this session only.
-    /// ponytail: one session for every file opened in this window.
+    /// *Effacer toutes les recherches récentes*: kept across restarts by
+    /// file path (FND-08 v1.2 §2.7, [`App::load_cleared_finds`]).
     find_session: sf::FindSession,
     /// The finds of the open file, read once per version of its bytes
     /// (the menu bar is built every frame).
@@ -747,6 +747,7 @@ impl App {
         });
         if let Some(id) = id {
             self.m5.find_session.shown(id);
+            self.keep_cleared_finds();
         }
     }
 
@@ -767,9 +768,46 @@ impl App {
     }
 
     /// *Effacer toutes les recherches récentes* (the file is not changed).
+    /// FND-08 v1.2 §2.7: still empty after a restart, so the cleared
+    /// entries are kept in the preferences, by file path.
     pub(crate) fn clear_recent_finds(&mut self) {
         let f = self.finds();
         self.m5.find_session.clear_recent(&f);
+        self.keep_cleared_finds();
+    }
+
+    fn cleared_finds_key(&self) -> Option<String> {
+        let p = self.doc.as_ref()?.path.as_ref()?;
+        let p = p.to_string_lossy().replace('=', "%3D");
+        Some(format!("cleared_finds:{p}"))
+    }
+
+    fn keep_cleared_finds(&self) {
+        let Some(k) = self.cleared_finds_key() else {
+            return;
+        };
+        let ids: Vec<_> = self
+            .m5
+            .find_session
+            .hidden
+            .iter()
+            .map(u32::to_string)
+            .collect();
+        let mut p = crate::prefs::get();
+        if p.value(&k) != ids.join(",") {
+            p.extra.insert(k, ids.join(","));
+            crate::prefs::set(p);
+        }
+    }
+
+    /// The file just opened: its recent finds cleared before.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn load_cleared_finds(&mut self) {
+        let Some(k) = self.cleared_finds_key() else {
+            return;
+        };
+        let v = crate::prefs::get().value(&k).to_string();
+        self.m5.find_session.hidden = v.split(',').filter_map(|x| x.parse().ok()).collect();
     }
 
     /// The Saved Finds menu (§2.1) in this session.

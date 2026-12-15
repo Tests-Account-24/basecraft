@@ -132,6 +132,43 @@ fn l(fr: &'static str, en: &'static str) -> &'static str {
     if i18n::french() { fr } else { en }
 }
 
+/// SCR-05 v1.1 §2.1: the alerts of a step's error with error capture
+/// off. 503 (and the codes the spec has not shown) give none.
+pub(crate) fn error_alerts(code: u32) -> Vec<script::Dialog> {
+    let alert = |message: &str, buttons: &[&str]| script::Dialog {
+        title: "BaseCraft".into(),
+        message: message.into(),
+        buttons: buttons.iter().map(|b| b.to_string()).collect(),
+        ..Default::default()
+    };
+    match code {
+        104 => vec![
+            alert(
+                l(
+                    "Ce script n'existe pas ou a été supprimé.",
+                    "This script does not exist or has been deleted.",
+                ),
+                &["OK"],
+            ),
+            alert(
+                l(
+                    "L'action précédente du script “Exécuter script” n'a pu être effectuée suite à une erreur. Continuer l'exécution du script ?",
+                    "The previous script step, “Perform Script”, could not be completed because of an error. Continue running the script?",
+                ),
+                &[l("Continuer", "Continue"), l("Annuler", "Cancel")],
+            ),
+        ],
+        201 => vec![alert(
+            l(
+                "Impossible d'effectuer cette opération car cette rubrique n'est pas modifiable.",
+                "This operation could not be completed because the target field is not modifiable.",
+            ),
+            &["OK"],
+        )],
+        _ => Vec::new(),
+    }
+}
+
 /// Schemes Open URL hands to the OS.
 const SCHEMES: [&str; 4] = ["http:", "https:", "mailto:", "ftp:"];
 
@@ -182,7 +219,7 @@ impl App {
             }
             // SCR-25 §2.7: the script waits while Manage Database is open.
             UiRequest::Dialog(d) if self.steps_ui.step_dialog == Some(*d) => {
-                if self.step_dialog_open(*d) {
+                if self.step_dialog_open(ctx, *d) {
                     return None;
                 }
                 self.steps_ui.step_dialog = None;
@@ -199,7 +236,7 @@ impl App {
                     script::AppDialog::EditSavedFinds => self.open_finds_manager(),
                     d => self.open_step_dialog(ctx, *d),
                 }
-                if self.step_dialog_open(*d) {
+                if self.step_dialog_open(ctx, *d) {
                     self.steps_ui.step_dialog = Some(*d);
                     return None;
                 }
@@ -352,10 +389,15 @@ impl App {
     /// The Open Menu Item and Spelling steps (SCR-20, SCR-12): what their
     /// menu command opens.
     /// Whether the dialog a step opened is still open, for the dialogs a
-    /// script waits on (SCR-25 §2.7 saw it for Open Manage Database).
-    fn step_dialog_open(&self, d: script::AppDialog) -> bool {
+    /// script waits on (SCR-25 v1.1 §2.9; Manage Layouts does not pause).
+    /// Closing one, OK or Annuler, goes on with error 0.
+    fn step_dialog_open(&self, ctx: &egui::Context, d: script::AppDialog) -> bool {
+        use script::AppDialog as D;
         match d {
-            script::AppDialog::ManageDatabase => self.manage_db.is_some(),
+            D::ManageDatabase => self.manage_db.is_some(),
+            D::ManageValueLists => crate::value_lists_ui::is_open(ctx),
+            D::ManageDataSources => crate::sources_ui::is_open(ctx),
+            D::ManageContainers => self.containers.is_some(),
             _ => false,
         }
     }

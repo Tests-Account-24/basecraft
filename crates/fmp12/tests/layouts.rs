@@ -586,8 +586,9 @@ fn lay02_o10_portal_option_bits() {
         &[],
     );
     let opts = |b: &[u8]| Msg::parse(b).unwrap().msg(15).unwrap().uint(3);
-    assert_eq!(opts(&new), Some(29));
-    assert_eq!(pf::NEW, 29);
+    // APP-07 v1.1 §2.4: a new portal's setup has every option off.
+    assert_eq!(opts(&new), Some(16));
+    assert_eq!(pf::NEW, 16);
     let mut m = MsgBuf(vec![(1, Field::Varint(9)), (2, Field::Varint(8))]);
     m.set_msg(
         15,

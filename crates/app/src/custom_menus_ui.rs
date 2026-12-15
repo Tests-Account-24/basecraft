@@ -669,8 +669,15 @@ for a custom menu, or create an empty menu.",
             Some(n) => mn::create_menu_from_standard(&mut b, n, who, st),
             None => {
                 let title = crate::design::objects::compile(d, "\"Sans titre\"")?;
+                // v1.7 §2.12: `Sans titre`, then `Sans titre 2`.
+                let taken = mn::read_menus(&b).map_err(|e| format!("{e:?}"))?;
+                let taken = |n: &str| taken.values().any(|m| m.name.eq_ignore_ascii_case(n));
+                let name = std::iter::once("Sans titre".to_string())
+                    .chain((2..).map(|i| format!("Sans titre {i}")))
+                    .find(|n| !taken(n))
+                    .unwrap_or_default();
                 let new = mn::NewMenu {
-                    name: "Sans titre",
+                    name: &name,
                     comment: "",
                     title: Some(calc(title)),
                     options: mn::encode_options(0, opt::TITLE | opt::STARTED_EMPTY | opt::MODES),
@@ -2247,6 +2254,20 @@ mod tests {
         assert_eq!(h.state().engine.as_ref().unwrap().default_menu_set, 1);
     }
 
+    /// SCH-08 v1.7 §2.12: two new empty menus are `Sans titre` and
+    /// `Sans titre 2`; *Mettre à jour* is greyed with only the standard set.
+    #[test]
+    fn empty_menu_names_v17() {
+        let mut h = opened();
+        assert!(h.get_by_label(t("Update")).accesskit_node().is_disabled());
+        assert_eq!(h.state_mut().create_custom_menu(None), Ok(25));
+        assert_eq!(h.state_mut().create_custom_menu(None), Ok(26));
+        let bytes = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        let all = mn::read_menus(&bytes).unwrap();
+        assert_eq!(all[&25].name, "Sans titre");
+        assert_eq!(all[&26].name, "Sans titre 2");
+    }
+
     /// SCH-08 v1.6 §2.10 (CM25, CM26) through the menu editor: the menu's
     /// *Installer si* `7 > 3`, and items with a shortcut (« Définir un
     /// Raccourci »), an action (« Définir une action de script »), a
@@ -2254,8 +2275,7 @@ mod tests {
     #[test]
     fn item_settings_v16() {
         let mut h = opened();
-        // A second empty menu would be « Sans titre » again (refused): the
-        // first is renamed `MS`.
+        // The first empty menu is renamed `MS`.
         assert_eq!(h.state_mut().create_custom_menu(None), Ok(25));
         let mut ms = h.state().begin_edit(25).unwrap();
         ms.name = "MS".into();

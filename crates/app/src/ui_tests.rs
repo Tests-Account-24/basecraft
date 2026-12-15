@@ -4103,7 +4103,7 @@ fn saved_finds_sub(h: &mut Harness<'_, App>, sub: &str) {
 
 /// FND-08: finds go to Records › Saved Finds › Recent Finds (in the
 /// file, newest first); one runs again from there; « Clear Recent
-/// Finds » empties the menu for the session only.
+/// Finds » empties the menu, and it stays empty after a restart (v1.2).
 #[test]
 fn find_appears_in_recent_finds() {
     let mut h = harness_for(people_app());
@@ -4127,6 +4127,8 @@ fn find_appears_in_recent_finds() {
     assert_eq!(finds(&h).finds.len(), 2, "not duplicated");
     // Clear Recent Finds: the menu empties, the file keeps them.
     let before = finds(&h);
+    let path = std::env::temp_dir().join("bc_fnd08_v12.fmp12");
+    h.state_mut().doc.as_mut().unwrap().path = Some(path.clone());
     saved_finds_menu(&mut h);
     h.get_by_label(fr_en(
         "Effacer toutes les recherches récentes",
@@ -4140,6 +4142,14 @@ fn find_appears_in_recent_finds() {
     let bytes = saved_bytes(h.state().doc.as_ref().unwrap(), None).unwrap();
     let back = fmstore::savedfinds::read_finds(&bytes).unwrap();
     assert_eq!(back.recent, before.recent);
+    // FND-08 v1.2 §2.7: the same file opened again (as after a restart):
+    // still cleared. The menu holds 10 entries.
+    let mut again = App::default();
+    again.open_more("People".into(), bytes);
+    again.doc.as_mut().unwrap().path = Some(path);
+    again.load_cleared_finds();
+    assert!(again.finds_menu().recent.is_empty());
+    assert_eq!(fmstore::savedfinds::SHOWN, 10);
 }
 
 /// FND-08 §2.3: Save Current Find… proposes the find's label as the
@@ -4942,4 +4952,62 @@ fn leave_layout_for_find_or_preview() {
     // Back in Browse mode, the record current before Layout mode.
     h.state_mut().browse_mode();
     assert_eq!(h.state().current[&t], 1);
+}
+
+/// SCR-25 v1.1 §2.9: Open Manage Database pauses the script and, after
+/// Annuler, it goes on with error 0; Open Manage Layouts does not pause.
+/// SCR-05 v1.1 §2.1: Perform Script of a missing script shows « Ce script
+/// n'existe pas… » [OK], then the « Continuer » question; Continuer goes on.
+#[test]
+fn manage_steps_pause_and_error_104_alerts() {
+    let fr = i18n::french();
+    let l = |a: &'static str, b: &'static str| if fr { a } else { b };
+    let mut app = App::default();
+    app.open_more("s".into(), fmp12::schema_edit::new_file("s").unwrap());
+    let mut h = harness_for(app);
+    h.run_steps(2);
+    add_script(
+        &mut h,
+        900,
+        "DM",
+        &[
+            (38, "", ""),
+            (id::SET_VARIABLE, "$$db", "Get ( LastError )"),
+            (151, "", ""),
+            (id::SET_VARIABLE, "$$lay", "Get ( LastError )"),
+            (id::PERFORM_SCRIPT, "", ""),
+            (id::SET_VARIABLE, "$$after", "Get ( LastError )"),
+        ],
+    );
+    h.state_mut()
+        .start_run(false, |e, host| e.start(host, 900, None));
+    h.run_steps(3);
+    assert!(h.state().manage_db.is_some());
+    assert_eq!(global(&h, "$$db"), None, "paused on the dialog");
+    h.get_all_by_label(l("Annuler", "Cancel"))
+        .last()
+        .unwrap()
+        .click();
+    h.run_steps(4);
+    assert_eq!(global(&h, "$$db").as_deref(), Some("0"));
+    assert_eq!(global(&h, "$$lay").as_deref(), Some("0"), "no pause");
+    h.get_by_label(l(
+        "Ce script n'existe pas ou a été supprimé.",
+        "This script does not exist or has been deleted.",
+    ));
+    h.get_all_by_label("OK").last().unwrap().click();
+    h.run_steps(3);
+    assert_eq!(global(&h, "$$after"), None);
+    h.get_by_label_contains(l("Continuer l'exécution", "Continue running"));
+    h.get_all_by_label(l("Continuer", "Continue"))
+        .last()
+        .unwrap()
+        .click();
+    h.run_steps(3);
+    assert_eq!(global(&h, "$$after").as_deref(), Some("104"));
+    assert!(h.state().active.is_none());
+    assert!(script_ui::error_alerts(503).is_empty(), "503: no alert");
+    let a = script_ui::error_alerts(201);
+    assert_eq!(a.len(), 1);
+    assert_eq!(a[0].buttons, ["OK"]);
 }

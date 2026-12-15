@@ -2,8 +2,7 @@
 //!
 //! - *Stockage*: the base folder (catalogue 38, entry 0) with *Créer…*,
 //!   *Modifier…* (« Modifier le répertoire de base ») and *Supprimer*;
-//!   *Transfert de données…* enabled only when a field stores data
-//!   externally.
+//!   *Transfert de données…* greyed on a local file (v1.8 §2.8).
 //! - *Miniatures*: « Générer et stocker les miniatures des images » and
 //!   *Stockage permanent* / *temporaire*, byte 16 of key `02 18`.
 //!
@@ -28,7 +27,7 @@ pub struct Dialog {
     pub selected: bool,
     /// « Modifier le répertoire de base » open, with its path text.
     pub edit: Option<String>,
-    /// A field stores its data externally (*Transfert de données…*).
+    /// A field stores its data externally (*Supprimer* greyed).
     pub external: bool,
     /// `None`: the file has no key `02 18` (the tab is greyed).
     pub thumbnails: Option<fmstore::file_options::Thumbnails>,
@@ -214,11 +213,11 @@ fn storage_tab(ui: &mut egui::Ui, o: egui::Pos2, dl: &mut Dialog) {
         dl.folder = None;
         dl.selected = false;
     }
-    // ponytail: « Transfert de données de conteneur » is not built; the
-    // button only shows whether a field stores externally.
+    // v1.8 §2.8: greyed on a local file, even with external data (🔸
+    // presumably enabled for a hosted file).
     let r = at(o, [316.0, 270.0, 140.0, 22.0]);
     let caption = l("Transfert de données…", "Transfer Data…");
-    wpf::button(ui, r, caption, sel && dl.external, false);
+    wpf::button(ui, r, caption, false, false);
 }
 
 fn thumbnails_tab(ui: &mut egui::Ui, o: egui::Pos2, dl: &mut Dialog) {
@@ -335,6 +334,11 @@ mod tests {
         h.get_all_by_label("OK").last().unwrap().click();
         h.run_steps(2);
         h.get_by_label(&shown("fnd/"));
+        // REC-08 v1.8 §2.8: still greyed with a base folder selected.
+        h.get_by_label(&shown("fnd/")).click();
+        h.run_steps(2);
+        let transfer = h.get_by_label(l("Transfert de données…", "Transfer Data…"));
+        assert!(transfer.accesskit_node().is_disabled());
         h.get_all_by_label(l("Miniatures", "Thumbnails"))
             .last()
             .unwrap()

@@ -102,8 +102,11 @@ pub mod portal_flags {
     /// « Afficher la barre de défilement : Pendant le défilement »; clear
     /// is « Systématiquement ».
     pub const WHEN_SCROLLING: u64 = 0x100;
-    /// A new portal: 29, scroll bar, deletion, sort, no reset (O10's base).
-    pub const NEW: u64 = SCROLL_BAR | ALLOW_DELETE | SORT | NO_RESET;
+    /// A new portal (APP-07 v1.1 §2.4, the setup's defaults): sort,
+    /// filter, deletion, scroll bar and reset all off, so only the
+    /// inverted [`NO_RESET`] is set (16). LAY-02 O10's 29 was the
+    /// analyst's portal, not a default.
+    pub const NEW: u64 = NO_RESET;
 }
 
 /// Portal row states (LAY-02 §2.6 v1.6): local properties of the

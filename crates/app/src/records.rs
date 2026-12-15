@@ -445,8 +445,9 @@ struct FindDialog {
     status: String,
     /// « Rechercher » has had the focus once (VIS-18 opens with it).
     focused: bool,
-    /// APP-12 §2.2: the dialog is shown. Closed, its texts and options
-    /// stay for the next opening, in every mode.
+    /// APP-12 §2.2: the dialog is shown. Closed, its texts and direction
+    /// stay for the next opening, in every mode (v1.2 §2.6: not Match
+    /// Case and Whole Word).
     shown: bool,
     /// A search has run: Find Again and Replace & Find Again are enabled
     /// (APP-12 §2.1).
@@ -706,12 +707,9 @@ impl App {
 
     /// Records › Delete Record…: asks first, as FileMaker does. With a
     /// portal row selected in a portal whose « Autoriser la suppression »
-    /// is off (LAY-02 §2.6, 15.3 `0x04`) nothing happens (🔸 FileMaker's
-    /// reaction is not in the spec).
+    /// is off (LAY-02 §2.6, 15.3 `0x04`) it is the parent record's
+    /// question and the parent record that goes (APP-07 v1.1 §2.4).
     pub fn confirm_delete(&mut self) {
-        if self.portal_row_locked() {
-            return;
-        }
         self.m8.confirm = Some(Confirm::Delete);
     }
 
@@ -817,6 +815,10 @@ impl App {
         if !st.shown {
             st.shown = true;
             st.focused = false;
+            // APP-12 v1.2 §2.6: the texts stay for the session; Match Case
+            // and Whole Word are off again at every opening.
+            st.q.match_case = false;
+            st.q.whole_word = false;
         }
     }
 
@@ -1791,7 +1793,9 @@ impl App {
         let Some(c) = self.m8.confirm else { return };
         let n = self.table().map_or(0, |t| self.found(t).len());
         // Delete Record with a portal row active deletes that row's record.
-        let row = self.portal_row().filter(|_| matches!(c, Confirm::Delete));
+        let row = self
+            .portal_row()
+            .filter(|_| matches!(c, Confirm::Delete) && !self.portal_row_locked());
         let (msg, ok) = match c {
             Confirm::Delete if row.is_some() => (
                 t("Permanently delete this related record?").to_string(),
@@ -3723,8 +3727,14 @@ mod tests {
         // R05: closed and reopened, the texts are kept.
         app.close_find();
         assert!(!app.dialogs_open());
+        app.m8.find.as_mut().unwrap().q.match_case = true;
+        app.m8.find.as_mut().unwrap().q.whole_word = true;
+        app.close_find();
         app.open_find_replace();
         assert_eq!(app.find_texts(), Some(("zz".into(), String::new())));
+        // APP-12 v1.2 §2.6: the check boxes are off again.
+        let q = &app.m8.find.as_ref().unwrap().q;
+        assert!(!q.match_case && !q.whole_word);
         app.close_find();
         // R04: Find Again goes on to the next record.
         app.find_again(&ctx, false);

@@ -80,3 +80,20 @@ fn cal22() {
     let n = VECTORS.len() + DERIVED.len();
     println!("CAL-22: {n}/{n} expressions pass");
 }
+
+/// CAL-01 v1.4.1 §2.9: the Data Viewer shows no error message; a refused
+/// formula is blank, and an unknown name reads `<Table manquante>`.
+#[test]
+fn cal01_v141_refused_formulas_blank() {
+    for src in [
+        "Zzz ( 1 )",
+        "1 2",
+        "Abs ( 1 ; 2 )",
+        "Abs ( 1",
+        "\"abc",
+        "1 +",
+    ] {
+        assert_eq!(dv(src), "", "{src}");
+    }
+    assert_eq!(dv("zzzField"), "<Table manquante>");
+}

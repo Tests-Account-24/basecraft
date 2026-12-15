@@ -63,8 +63,8 @@ pub fn t(key: &'static str) -> &'static str {
         }
         "Print Below" => "Au-dessous",
         "Print Above" => "Au-dessus",
-        "Delete this part and the objects in it?" => {
-            "Supprimer cet élément et les objets qu'il contient ?"
+        "Do you want to delete this part and everything in it?" => {
+            "Souhaitez-vous supprimer cet élément et tout ce qu'il contient ?"
         }
         _ => key,
     }
@@ -282,6 +282,18 @@ impl Designer {
     }
 
     /// Whether part `i` holds a top-level object.
+    /// APP-08 v1.1 §2.3: the Delete key on a selected part: a part with
+    /// objects asks first (« Souhaitez-vous supprimer cet élément et tout
+    /// ce qu'il contient ? »), an empty one goes at once.
+    pub(super) fn delete_selected_part(&mut self, i: usize) {
+        if self.part_has_objects(i) {
+            let st = self.parts_ui.get_or_insert_with(Parts::default);
+            st.confirm = Some(i);
+        } else {
+            self.delete_part(i);
+        }
+    }
+
     fn part_has_objects(&self, i: usize) -> bool {
         let Some(p) = self.layout.parts.get(i) else {
             return false;
@@ -378,7 +390,7 @@ impl Designer {
             let mut answer = None;
             egui::Modal::new(egui::Id::NULL.with("part_delete")).show(ctx, |ui| {
                 ui.set_max_width(420.0);
-                ui.label(t("Delete this part and the objects in it?"));
+                ui.label(t("Do you want to delete this part and everything in it?"));
                 ui.horizontal(|ui| {
                     if ui.button(t("Delete")).clicked() {
                         answer = Some(true);
@@ -748,5 +760,66 @@ impl Designer {
         if shut {
             *close = Some(false);
         }
+    }
+}
+
+#[cfg(test)]
+mod app08_tests {
+    use crate::ui_tests::{harness_for, shop_app};
+    use eframe::egui;
+    use egui_kittest::kittest::Queryable;
+
+    /// APP-08 v1.1 §2.3: a part selected by its label; Edit › Cut and
+    /// Clear do nothing to it; the Delete key asks for a part with
+    /// objects (*Annuler* keeps it, *Supprimer* deletes it and them) and
+    /// deletes an empty one at once.
+    #[test]
+    fn delete_key_on_a_part() {
+        let mut h = harness_for(shop_app());
+        h.run_steps(3);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+        h.run_steps(3);
+        let ds = h.state().designer.as_ref().unwrap();
+        let n = ds.layout.parts.len();
+        let full = (0..n)
+            .find(|&i| ds.part_has_objects(i))
+            .expect("a part with objects");
+        let objects = ds.layout.objects.len();
+        let ds = h.state_mut().designer.as_mut().unwrap();
+        ds.sel.clear();
+        ds.sel_part = Some(full);
+        assert!(!ds.has_selection(), "Cut and Clear greyed");
+        h.key_press(egui::Key::Delete);
+        h.run_steps(3);
+        let ask =
+            crate::design::parts_ui::t("Do you want to delete this part and everything in it?");
+        h.get_by_label(ask);
+        let cancel = crate::design::parts_ui::t("Cancel");
+        h.get_all_by_label(cancel).last().unwrap().click();
+        h.run_steps(3);
+        let ds = h.state().designer.as_ref().unwrap();
+        assert_eq!(
+            (ds.layout.parts.len(), ds.layout.objects.len()),
+            (n, objects)
+        );
+        h.state_mut().designer.as_mut().unwrap().sel_part = Some(full);
+        h.key_press(egui::Key::Delete);
+        h.run_steps(3);
+        h.get_all_by_label(crate::design::parts_ui::t("Delete"))
+            .last()
+            .unwrap()
+            .click();
+        h.run_steps(3);
+        let ds = h.state().designer.as_ref().unwrap();
+        assert_eq!(ds.layout.parts.len(), n - 1);
+        assert!(ds.layout.objects.len() < objects);
+        // An empty part: no question.
+        let ds = h.state_mut().designer.as_mut().unwrap();
+        ds.add_part(fmp12::layouts::part::TRAILING_SUB_SUMMARY, None);
+        let i = ds.sel_part.unwrap();
+        assert!(!ds.part_has_objects(i));
+        ds.delete_selection();
+        assert!(ds.parts_ui.is_none());
+        assert_eq!(ds.layout.parts.len(), n - 1);
     }
 }
