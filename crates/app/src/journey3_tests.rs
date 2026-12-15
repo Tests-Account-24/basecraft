@@ -15,6 +15,16 @@ use super::*;
 use crate::journey_tests::{J, press};
 
 /// A new file `name` in its own folder.
+fn objects(j: &J) -> Vec<fmp12::layouts::LayoutObject> {
+    match j.app().designer.as_ref() {
+        Some(ds) => ds.layout.objects.clone(),
+        None => {
+            let a = j.app();
+            a.doc.as_ref().unwrap().layouts[a.layout].objects.clone()
+        }
+    }
+}
+
 fn start(name: &str) -> (J, std::path::PathBuf) {
     let mut j = J::new();
     let dir = J::dir(name);
@@ -105,10 +115,12 @@ impl J {
         let d = a.doc.as_ref()?;
         let fid = d.db.table(t)?.field_by_name(field)?.id;
         let l = &d.layouts[a.layout];
-        let o = l
-            .objects
-            .iter()
-            .find(|o| o.kind == K::FIELD && o.field.is_some_and(|x| x.1 as u32 == fid))?;
+        let to = l.table_occurrence & 0xFFF;
+        let o = l.objects.iter().find(|o| {
+            o.kind == K::FIELD
+                && o.field
+                    .is_some_and(|x| x.1 as u32 == fid && x.0 & 0xFFF == to)
+        })?;
         let b = l.absolute(o);
         let origin: egui::Pos2 = self
             .h
@@ -929,5 +941,344 @@ fn journey_sort_and_views() {
     // A cell typed in Table view.
     assert!(j.menu(&["View", "View as Form"]), "View as Form");
     assert_eq!(j.app().view, View::Form);
+    j.finish();
+}
+
+impl J {
+    /// A click on layout object `id` (Layout mode).
+    fn select_object(&mut self, id: u64) {
+        let ds = self.app().designer.as_ref().unwrap();
+        let o = ds.layout.objects.iter().find(|o| o.id == id).unwrap();
+        let b = ds.layout.absolute(o);
+        // Its top edge's middle: a portal's inside is its rows.
+        let at = self
+            .canvas((b.left as f32 + b.right as f32) / 2.0, b.top as f32 + 2.0)
+            .unwrap();
+        press(&mut self.h, at);
+        self.run(2);
+    }
+
+    /// Manage Database › Fields: the table menu on `table`.
+    fn fields_of(&mut self, table: &str) {
+        assert!(self.click("Fields"), "Fields tab");
+        let cur = self
+            .h
+            .query_all_by_role(Role::ComboBox)
+            .filter_map(|n| n.accesskit_node().value())
+            .find(|v| v != table && self.table(v).is_some() || v == table)
+            .unwrap_or_default();
+        if cur != table {
+            assert!(self.pick_near("Table:", table), "table {table} in Fields");
+        }
+    }
+
+    /// Of the last two nodes labelled `label` (the front dialog's two
+    /// lists), the left or the right one, pressed.
+    fn press_at_x(&mut self, label: &str, left: bool) -> bool {
+        let all: Vec<egui::Rect> = self.h.query_all_by_label(label).map(|n| n.rect()).collect();
+        let r = all[all.len().saturating_sub(2)..]
+            .iter()
+            .copied()
+            .reduce(|a, b| if (b.left() < a.left()) == left { b } else { a });
+        let Some(r) = r else { return false };
+        press(&mut self.h, r.center());
+        self.run(2);
+        true
+    }
+
+    /// Screen y of the displayed values `v` (Browse mode), top to bottom.
+    fn shown_ys(&self, v: &str) -> Vec<f32> {
+        let mut ys: Vec<f32> = self
+            .h
+            .root()
+            .query_all(egui_kittest::kittest::by())
+            .filter(|n| {
+                let a = n.accesskit_node();
+                a.value().as_deref() == Some(v) || a.label().as_deref() == Some(v)
+            })
+            .filter(|n| n.rect().top() > 110.0)
+            .map(|n| n.rect().center().y)
+            .collect();
+        ys.sort_by(f32::total_cmp);
+        ys.dedup_by(|a, b| (*a - *b).abs() < 2.0);
+        ys
+    }
+}
+
+/// Manage Database: a second table, a relationship with two pairs
+/// (Id = RelId and Pays = Pays), creation and deletion through it; a
+/// looked-up value. A portal sorted (descending) and filtered; records
+/// created through it get both keys and the lookup; Relookup after the
+/// source changes; deleting the parent deletes its lines.
+#[test]
+fn journey_relationships_portal_lookup() {
+    let (mut j, path) = start("Rel");
+    assert!(j.menu(&["File", "Manage", "Database…"]));
+    assert!(j.click("Tables"), "Tables tab");
+    assert!(j.type_into("Name:", "Lignes"));
+    assert!(j.click("Create"), "Create table");
+    j.fields_of("Rel");
+    j.new_field("Id", "Number");
+    assert!(j.click("Options…"));
+    assert!(j.click("Auto-Enter"));
+    assert!(j.click("Serial number"));
+    assert!(j.click("OK"));
+    j.new_field("Pays", "Text");
+    j.new_field("Tarif", "Number");
+    j.fields_of("Lignes");
+    j.new_field("RelId", "Number");
+    j.new_field("Pays", "Text");
+    j.new_field("Montant", "Number");
+    j.new_field("Tarif", "Number");
+    // Rel::Id = Lignes::RelId and Rel::Pays = Lignes::Pays.
+    assert!(j.click("Relationships"));
+    assert!(j.click("Add Relationship"), "Add Relationship");
+    let tos: Vec<String> =
+        j.h.query_all_by_role(Role::ComboBox)
+            .filter_map(|n| n.accesskit_node().value())
+            .collect();
+    let (l, r) = (tos[tos.len() - 2].clone(), tos[tos.len() - 1].clone());
+    if r != "Lignes" {
+        assert!(j.pick(&r, "Lignes"), "right table");
+    }
+    if l != "Rel" {
+        assert!(j.pick(&l, "Rel"), "left table");
+    }
+    assert!(j.press_label("Id"), "Id in Edit Relationship");
+    assert!(j.press_label("RelId"), "RelId in Edit Relationship");
+    assert!(j.click("Add"), "Add a pair");
+    assert!(j.press_at_x("Pays", true), "left Pays");
+    assert!(j.press_at_x("Pays", false), "right Pays");
+    assert!(j.click("Add"), "Add a second pair");
+    for label in [
+        "Allow creation of records in this table via this relationship",
+        "Delete related records in this table when a record is deleted in the other table",
+    ] {
+        assert!(j.press_at_x(label, false), "{label} on the Lignes side");
+    }
+    assert!(j.click("OK"), "Edit Relationship OK");
+    // Lignes::Tarif looks up Rel::Tarif.
+    j.fields_of("Lignes");
+    assert!(j.press_label("Tarif"), "Lignes::Tarif in the list");
+    assert!(j.click("Options…"), "Options… for Tarif");
+    assert!(j.click("Auto-Enter"));
+    assert!(j.click("Looked-up value"), "Looked-up value");
+    j.h.query_all_by_label("Specify...").last().unwrap().click();
+    j.run(4);
+    let fields: Vec<String> =
+        j.h.query_all_by_role(Role::ComboBox)
+            .filter_map(|n| n.accesskit_node().value())
+            .collect();
+    let field = fields[fields.len() - 2].clone();
+    if field != "Tarif" {
+        assert!(j.pick(&field, "Tarif"), "Tarif in the lookup: {fields:?}");
+    }
+    assert!(j.click("OK"), "lookup OK");
+    assert!(j.click("OK"), "Options OK");
+    assert!(j.click("OK"), "Manage Database OK");
+    j.run(3);
+    assert!(j.app().manage_db.is_none(), "Manage Database still open");
+    {
+        let db = j.db();
+        let rel = db.relationships.last().expect("a relationship");
+        assert_eq!(rel.predicates.len(), 2, "two pairs");
+        assert!(rel.right_cascade_create(), "creation on the Lignes side");
+        assert!(
+            rel.flags() & fmp12::graph::RIGHT_DELETE != 0,
+            "delete on Lignes"
+        );
+        let t = j.table("Lignes").unwrap();
+        assert!(
+            t.field_by_name("Tarif").unwrap().def.auto_lookup(),
+            "lookup"
+        );
+    }
+    // The Rel layout: fields, a portal sorted and filtered.
+    j.place(&["Id", "Pays", "Tarif"]);
+    assert!(j.menu(&["View", "Layout Mode"]));
+    assert!(j.click(tr("Portal tool")), "Portal tool");
+    j.draw_at(160.0, 260.0);
+    assert!(j.pick("<Select>", "Lignes"), "Lignes in Portal Setup");
+    assert!(j.click("OK"), "Portal Setup OK");
+    // Montant is below the list's fold: scrolled to.
+    if let Some(r) = j.text_rect("::RelId") {
+        j.h.event(egui::Event::PointerMoved(r.center()));
+        j.h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -200.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        j.run(6);
+    }
+    assert!(
+        j.press_label("::Montant"),
+        "Montant in Add Fields to Portal"
+    );
+    assert!(j.click(tr("Move")));
+    assert!(j.click("OK"), "Add Fields to Portal OK");
+    // The new portal's setup has no sort nor filter (a gap): Format ›
+    // Portal Setup… on it.
+    let portal = objects(&j)
+        .into_iter()
+        .find(|o| o.kind == K::PORTAL)
+        .unwrap();
+    j.select_object(portal.id);
+    assert!(
+        j.menu(&["Format", "Portal Setup…"]),
+        "Format › Portal Setup…"
+    );
+    assert!(j.click(tr("Sort portal records")), "Sort portal records");
+    let first =
+        j.h.query_all_by_role(Role::ComboBox)
+            .filter_map(|n| n.accesskit_node().value())
+            .last()
+            .unwrap();
+    if first != "Montant" {
+        assert!(j.pick(&first, "Montant"), "Montant in the portal's sort");
+    }
+    assert!(j.click(tr("Descending order")), "Descending");
+    assert!(j.click(tr("OK")), "the portal sort's OK");
+    assert!(
+        j.click(tr("Filter portal records")),
+        "Filter portal records"
+    );
+    let at = j.lowest_input().expect("the filter's box");
+    j.type_at(at, "Lignes::Montant > 5");
+    assert!(j.click(tr("OK")), "the filter's OK");
+    assert!(j.click("OK"), "Portal Setup OK");
+    {
+        let p = objects(&j)
+            .into_iter()
+            .find(|o| o.kind == K::PORTAL)
+            .unwrap();
+        assert_eq!(p.portal_sort.len(), 1, "portal sort");
+        assert!(p.portal_filter.is_some(), "portal filter");
+    }
+    assert!(j.menu(&["Layouts", "Save Layout"]));
+    assert!(j.menu(&["View", "Browse Mode"]));
+    j.click("Save");
+    // A record, then three lines through the portal's creation row.
+    j.record(&[("Pays", "FR"), ("Tarif", "10")]);
+    for m in ["3", "20", "8"] {
+        let low = j
+            .inputs()
+            .into_iter()
+            .filter(|r| r.top() > 110.0)
+            .max_by(|a, b| a.top().total_cmp(&b.top()))
+            .expect("the portal's creation row");
+        j.type_at(low.center(), m);
+        j.commit();
+    }
+    assert_eq!(j.values("Lignes", "Montant"), ["3", "20", "8"], "lines");
+    assert_eq!(j.values("Lignes", "RelId"), ["1", "1", "1"], "first key");
+    assert_eq!(j.values("Lignes", "Pays"), ["FR", "FR", "FR"], "second key");
+    assert_eq!(j.values("Lignes", "Tarif"), ["10", "10", "10"], "lookup");
+    // The portal: 20 above 8, 3 filtered out.
+    let (y20, y8, y3) = (j.shown_ys("20"), j.shown_ys("8"), j.shown_ys("3"));
+    assert!(
+        !y20.is_empty() && !y8.is_empty() && y20[0] < y8[0],
+        "portal sorted descending: 20 at {y20:?}, 8 at {y8:?}"
+    );
+    assert!(
+        y3.iter().all(|y| *y < y20[0] - 30.0),
+        "3 is filtered out: {y3:?} (20 at {y20:?})"
+    );
+    // Tarif 12, then Relookup from the Lignes layout's RelId.
+    j.set("Tarif", "12");
+    j.commit();
+    assert!(
+        j.menu(&["View", "Go to Layout", "Lignes"]),
+        "the Lignes layout"
+    );
+    assert_eq!(j.layout_name(), "Lignes");
+    j.place(&["RelId", "Tarif"]);
+    let at = j.fbox("RelId").unwrap();
+    press(&mut j.h, at);
+    j.run(2);
+    assert!(
+        j.menu(&["Records", "Relookup Field Contents"]),
+        "Relookup Field Contents greyed"
+    );
+    assert!(j.click("OK"), "Relookup's confirmation");
+    assert_eq!(j.values("Lignes", "Tarif"), ["12", "12", "12"], "relookup");
+    // Deleting the client deletes its lines.
+    assert!(j.menu(&["View", "Go to Layout", "Rel"]));
+    assert!(j.menu(&["Records", "Delete Record…"]));
+    assert!(j.click("Delete"));
+    assert!(j.values("Lignes", "Montant").is_empty(), "lines deleted");
+    j.reopen(&path);
+    let rel = j.db().relationships.last().unwrap();
+    assert_eq!(rel.predicates.len(), 2, "two pairs after reopening");
+    let l = j
+        .app()
+        .doc
+        .as_ref()
+        .unwrap()
+        .layouts
+        .iter()
+        .find(|l| l.name == "Rel")
+        .unwrap();
+    assert!(l.objects.iter().any(|o| o.kind == K::PORTAL), "portal kept");
+    j.finish();
+}
+
+/// Records › Replace Field Contents…: a constant, serial numbers, a
+/// calculated result, over the found set.
+#[test]
+fn journey_replace_field_contents() {
+    let (mut j, path) = start("Rpl");
+    j.people();
+    let t = j.file_table();
+    // Two records omitted: only the found set changes.
+    assert!(j.menu(&["Records", "Go to Record", "Go to…"]));
+    assert!(j.type_into("Go to record", "5"));
+    assert!(j.click("OK"));
+    assert!(j.menu(&["Records", "Omit Record"]));
+    // Ville ← Nantes.
+    j.put("Ville", "Nantes");
+    assert!(
+        j.menu(&["Records", "Replace Field Contents…"]),
+        "Replace Field Contents…"
+    );
+    assert!(j.click("Replace"), "Replace: {}", j.dump());
+    assert_eq!(
+        j.values(&t, "Ville"),
+        ["Nantes", "Nantes", "Nantes", "Nantes", "Lyon"],
+        "constant"
+    );
+    // Age ← serial numbers 100, 110…
+    let at = j.fbox("Age").unwrap();
+    press(&mut j.h, at);
+    j.run(2);
+    assert!(j.menu(&["Records", "Replace Field Contents…"]));
+    assert!(j.click("Replace with serial numbers:"), "serial numbers");
+    assert!(j.type_into("Initial value:", "100"), "Initial value");
+    assert!(j.type_into("Increment by:", "10"), "Increment by");
+    assert!(j.click("Replace"));
+    assert_eq!(
+        j.values(&t, "Age"),
+        ["100", "110", "120", "130", "28"],
+        "serial numbers"
+    );
+    // Nom ← Upper ( Nom ).
+    let at = j.fbox("Nom").unwrap();
+    press(&mut j.h, at);
+    j.run(2);
+    assert!(j.menu(&["Records", "Replace Field Contents…"]));
+    assert!(j.click("Specify..."), "Specify... for a calculation");
+    let at = j.lowest_input().expect("the calculation box");
+    j.type_at(at, "Upper ( Nom )");
+    assert!(j.click("OK"), "Specify Calculation OK");
+    assert!(j.click("Replace"));
+    assert_eq!(
+        j.values(&t, "Nom"),
+        ["ANNE", "BRUNO", "CHLOÉ", "DAVID", "Emma"],
+        "calculated result"
+    );
+    j.reopen(&path);
+    assert_eq!(j.values(&t, "Age")[0], "100");
+    assert_eq!(j.values(&t, "Nom")[0], "ANNE");
     j.finish();
 }
