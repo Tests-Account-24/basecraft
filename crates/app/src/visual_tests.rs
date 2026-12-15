@@ -930,7 +930,211 @@ const WINDOWS: &[Vis] = &[
             h.state_mut().open_addons_in(none);
         },
     },
+    // VIS-84 to VIS-104: no FileMaker reference yet (docs/VISUAL.md).
+    Vis {
+        id: "VIS-84",
+        crop: Crop::Area(|| modal("bc_manage_themes")),
+        open: |h| h.state_mut().open_manage_themes(),
+    },
+    Vis {
+        id: "VIS-85",
+        crop: Crop::Area(|| modal("manage_custom_menus")),
+        open: |h| {
+            let ctx = h.ctx.clone();
+            h.state_mut().open_custom_menus(&ctx);
+        },
+    },
+    Vis {
+        id: "VIS-86",
+        crop: Crop::Area(|| modal("manage_custom_menus")),
+        open: |h| {
+            let ctx = h.ctx.clone();
+            h.state_mut().open_custom_menus(&ctx);
+            h.run_steps(3);
+            let tab = custom_menus_ui::t("Custom Menu Sets");
+            h.get_by_role_and_label(egui::accesskit::Role::Tab, tab)
+                .click();
+        },
+    },
+    Vis {
+        id: "VIS-87",
+        crop: Crop::Area(|| modal("edit_custom_menu")),
+        open: |h| custom_menu_item(h, None),
+    },
+    Vis {
+        id: "VIS-88",
+        crop: Crop::Area(|| modal("cm_define_shortcut")),
+        open: |h| custom_menu_item(h, Some(custom_menus_ui::t("Keyboard Shortcut:"))),
+    },
+    Vis {
+        id: "VIS-89",
+        crop: Crop::Area(|| modal("specify_fm_command")),
+        open: |h| custom_menu_item(h, Some(custom_menus_ui::t("Specify…"))),
+    },
+    Vis {
+        id: "VIS-90",
+        crop: Crop::Area(|| modal("select_a_menu")),
+        open: |h| custom_menu_item(h, Some(custom_menus_ui::t("Submenu"))),
+    },
+    Vis {
+        id: "VIS-91",
+        crop: Crop::Area(|| modal("app15_ddr")),
+        open: |h| h.state_mut().open_ddr(),
+    },
+    Vis {
+        id: "VIS-92",
+        crop: Crop::Area(|| modal("app15_about")),
+        open: |h| h.state_mut().app15.about = true,
+    },
+    Vis {
+        id: "VIS-93",
+        crop: Crop::Area(|| modal("app15_color")),
+        // Format › Text Color › Other Color… with the cursor in Nom.
+        open: |h| {
+            focus_nom(h);
+            let ctx = h.ctx.clone();
+            h.state_mut().open_other_color(&ctx);
+        },
+    },
+    Vis {
+        id: "VIS-94",
+        crop: Crop::Area(|| modal("app15_mail")),
+        open: |h| h.state_mut().open_mail(),
+    },
+    Vis {
+        id: "VIS-95",
+        crop: Crop::Area(|| modal("other_symbol")),
+        open: |h| {
+            h.state_mut().enter_layout();
+            h.run_steps(2);
+            h.state_mut().designer.as_mut().unwrap().open_other_symbol();
+        },
+    },
+    Vis {
+        id: "VIS-96",
+        crop: Crop::Area(|| modal("go_to_record")),
+        // Layouts › Go to Layout › Go to… in Layout mode.
+        open: |h| {
+            h.state_mut().enter_layout();
+            h.run_steps(2);
+            h.state_mut().ask_go(browse::GoTo::Layout);
+        },
+    },
+    Vis {
+        id: "VIS-97",
+        crop: Crop::Area(|| {
+            let title = design::controls_ui::t("Popover Button Setup");
+            egui::Id::NULL.with(("setup_panel", title))
+        }),
+        open: |h| setup_panel(h, design::Tool::PopoverButton),
+    },
+    Vis {
+        id: "VIS-98",
+        crop: Crop::Area(|| {
+            let title = design::controls_ui::t("Button Bar Setup");
+            egui::Id::NULL.with(("setup_panel", title))
+        }),
+        open: |h| setup_panel(h, design::Tool::ButtonBar),
+    },
+    Vis {
+        id: "VIS-99",
+        crop: Crop::Area(|| modal("bc_a11y_inspector")),
+        // Field Nom selected: its rows enabled.
+        open: |h| {
+            inspector(h, design::Tab::Position);
+            extra_inspectors(false, true);
+        },
+    },
+    Vis {
+        id: "VIS-100",
+        crop: Crop::Area(|| modal("bc_new_inspector")),
+        open: |h| {
+            inspector(h, design::Tab::Position);
+            extra_inspectors(true, false);
+        },
+    },
+    Vis {
+        id: "VIS-101",
+        crop: Crop::Area(|| modal("page_setup")),
+        open: |h| h.state_mut().open_page_setup(),
+    },
+    Vis {
+        id: "VIS-102",
+        crop: Crop::Area(|| modal("data_sources")),
+        // SCH-05 §2.6: a new source, Type ODBC.
+        open: |h| {
+            let ctx = h.ctx.clone();
+            h.state_mut().open_data_sources_as(&ctx, true);
+        },
+    },
+    Vis {
+        id: "VIS-103",
+        crop: Crop::Area(|| modal("odbc_dsn")),
+        // No DSN listed: the tests leave the driver manager alone.
+        open: |h| {
+            let ctx = h.ctx.clone();
+            h.state_mut().open_data_sources_as(&ctx, true);
+            h.run_steps(3);
+            let specify = if i18n::french() {
+                "Définir..."
+            } else {
+                "Specify..."
+            };
+            h.get_all_by_label(specify).next().unwrap().click();
+        },
+    },
+    Vis {
+        id: "VIS-104",
+        crop: Crop::Area(|| modal("edit_value_list")),
+        // Manage Value Lists › New… › Use value list from another file.
+        open: |h| {
+            let ctx = h.ctx.clone();
+            h.state_mut().open_value_lists(&ctx);
+            h.run_steps(3);
+            h.get_by_label(value_lists_ui::t("New…")).click();
+            h.run_steps(3);
+            h.get_by_label(value_lists_ui::t("Use value list from another file:"))
+                .click();
+        },
+    },
 ];
+
+/// Manage Custom Menus › Custom Menus › Create… › empty menu › OK: the
+/// menu editor; then a new item and, if given, its control `then`.
+fn custom_menu_item(h: &mut Harness<'static, App>, then: Option<&str>) {
+    use custom_menus_ui::t;
+    let ctx = h.ctx.clone();
+    h.state_mut().open_custom_menus(&ctx);
+    h.run_steps(3);
+    h.get_by_label(t("Create…")).click();
+    h.run_steps(3);
+    h.get_by_label(t("Start with an empty menu")).click();
+    h.run_steps(3);
+    h.get_all_by_label("OK").last().unwrap().click();
+    h.run_steps(3);
+    let Some(then) = then else { return };
+    h.get_by_label(t("Create")).click();
+    h.run_steps(3);
+    h.get_all_by_label(then).last().unwrap().click();
+}
+
+/// Layout mode, a popover button or button bar inserted: its setup panel.
+fn setup_panel(h: &mut Harness<'static, App>, tool: design::Tool) {
+    h.state_mut().enter_layout();
+    h.run_steps(2);
+    h.state_mut().designer.as_mut().unwrap().insert_now(tool);
+}
+
+/// View › Inspectors: the New Inspector and the Accessibility Inspector
+/// open or closed (the preferences keep them; the language stays).
+fn extra_inspectors(new: bool, a11y: bool) {
+    let mut p = prefs::get();
+    p.french = Some(i18n::french());
+    for (key, on) in [(prefs::NEW_INSPECTOR, new), (prefs::A11Y_INSPECTOR, a11y)] {
+        p.extra.insert(key.into(), on.to_string());
+    }
+    prefs::set(p);
+}
 
 /// VIS-02's state: Layout mode, field Nom (the topmost) selected, the
 /// Objects pane on Add-ons, the Inspector on `tab`.
@@ -1147,6 +1351,50 @@ fn widgets_json(
     out
 }
 
+/// The `vis` fixture in a harness of `client` logical points (default
+/// 1060 × 900) at scale `ppp`, `vis`'s window opened; the menu bar's
+/// height on top of the client area.
+fn opened(
+    vis: &Vis,
+    bytes: &[u8],
+    client: Option<[f32; 2]>,
+    ppp: f32,
+) -> (Harness<'static, App>, f32) {
+    // The Inspectors' windows only where a row opens them.
+    extra_inspectors(false, false);
+    let logical = client.unwrap_or([1060.0, 900.0]);
+    let mut app = App::default();
+    app.open("vis".into(), bytes.to_vec());
+    let mut h = Harness::builder()
+        .with_size(logical)
+        .with_pixels_per_point(ppp)
+        .with_step_dt(0.25)
+        .with_accessibility_check(false)
+        .with_context_setup(|ctx| {
+            fonts::install_ui_font(ctx);
+            fonts::install(ctx);
+            ctx.add_font_provider(std::sync::Arc::new(
+                egui_system_font_provider::SystemFontProvider::new(),
+            ));
+        })
+        .build_eframe(move |cc| {
+            cc.egui_ctx.set_visuals(egui::Visuals::light());
+            app
+        });
+    h.run_steps(3);
+    // The menu bar's height on top of the client area.
+    let menu = h.state().edits.menu_bar.map_or(0.0, |r| r.max.y);
+    if let Some([w, hh]) = client {
+        h.set_size(egui::vec2(w, hh + menu));
+        h.run_steps(2);
+    }
+    (vis.open)(&mut h);
+    // No mouse pointer in the picture.
+    h.event(egui::Event::PointerGone);
+    h.run_steps(6);
+    (h, menu)
+}
+
 /// Renders every window of [`WINDOWS`] (or `$BASECRAFT_VIS`'s).
 #[test]
 #[ignore = "needs a GPU; cargo test -p basecraft --bin basecraft visual -- --ignored"]
@@ -1179,36 +1427,7 @@ fn visual_snapshots() {
             (Crop::Frame, Some([w, h])) => Some([w / ppp, h / ppp]),
             _ => None,
         };
-        let logical = client.unwrap_or([1060.0, 900.0]);
-        let mut app = App::default();
-        app.open("vis".into(), bytes.clone());
-        let mut h = Harness::builder()
-            .with_size(logical)
-            .with_pixels_per_point(ppp)
-            .with_step_dt(0.25)
-            .with_accessibility_check(false)
-            .with_context_setup(|ctx| {
-                fonts::install_ui_font(ctx);
-                fonts::install(ctx);
-                ctx.add_font_provider(std::sync::Arc::new(
-                    egui_system_font_provider::SystemFontProvider::new(),
-                ));
-            })
-            .build_eframe(move |cc| {
-                cc.egui_ctx.set_visuals(egui::Visuals::light());
-                app
-            });
-        h.run_steps(3);
-        // The menu bar's height on top of the client area.
-        let menu = h.state().edits.menu_bar.map_or(0.0, |r| r.max.y);
-        if let Some([w, hh]) = client {
-            h.set_size(egui::vec2(w, hh + menu));
-            h.run_steps(2);
-        }
-        (vis.open)(&mut h);
-        // No mouse pointer in the picture.
-        h.event(egui::Event::PointerGone);
-        h.run_steps(6);
+        let (mut h, menu) = opened(vis, &bytes, client, ppp);
         let img = h.render().expect("render");
         let (iw, ih) = img.dimensions();
         let scope = match vis.crop {
@@ -1284,3 +1503,518 @@ fn windows_listed() {
         assert!(tsv.contains(&format!("\n{}\t", v.id)), "{}", v.id);
     }
 }
+
+/// Words only English has, as BaseCraft's dialogs write them (a French
+/// label holding one was left untranslated).
+const ENGLISH: &[&str] = &[
+    "Add",
+    "All",
+    "Apply",
+    "Available",
+    "Browse",
+    "Cancel",
+    "Change",
+    "Close",
+    "Color",
+    "Colors",
+    "Command",
+    "Create",
+    "Custom",
+    "Default",
+    "Delete",
+    "Done",
+    "Duplicate",
+    "Edit",
+    "Field",
+    "Fields",
+    "File",
+    "Files",
+    "Find",
+    "Help",
+    "Hide",
+    "Include",
+    "Insert",
+    "Layout",
+    "Layouts",
+    "Manage",
+    "Name",
+    "New",
+    "None",
+    "Open",
+    "Override",
+    "Paper",
+    "Print",
+    "Records",
+    "Remove",
+    "Save",
+    "Select",
+    "Send",
+    "Setup",
+    "Show",
+    "Size",
+    "Specify",
+    "Title",
+    "Untitled",
+    "Value",
+    "View",
+    "With",
+    "from",
+    "of",
+    "the",
+    "to",
+    "with",
+];
+
+/// Words only French has (an English label holding one was left in
+/// French); accented words count too.
+const FRENCH: &[&str] = &[
+    "Ajouter",
+    "Annuler",
+    "Aucun",
+    "Afficher",
+    "Créer",
+    "Couleurs",
+    "Définir",
+    "Dupliquer",
+    "Enregistrer",
+    "Fermer",
+    "Fichier",
+    "Fichiers",
+    "Modifier",
+    "Modèle",
+    "Nouveau",
+    "Oui",
+    "Rubrique",
+    "Rubriques",
+    "Supprimer",
+    "Sélectionner",
+    "Tout",
+    "Utiliser",
+    "avec",
+    "dans",
+    "de",
+    "des",
+    "du",
+    "et",
+    "le",
+    "les",
+    "pour",
+    "sur",
+    "un",
+    "une",
+];
+
+/// The fixture's own names (data, in French in both languages).
+const FIXTURE: &[&str] = &[
+    "vis",
+    "Clients",
+    "Factures",
+    "Nom",
+    "NomMaj",
+    "Id",
+    "ClientId",
+    "Montant",
+    "Total",
+    "Liste",
+    "Un",
+    "Deux",
+    "Trois",
+    "Dupont",
+    "Martin",
+    "Bleu",
+    "sommet",
+    "S",
+    "Français",
+];
+
+/// One problem a dialog shows by itself (on one line, long texts cut).
+fn offender(out: &mut Vec<String>, vis: &str, lang: &str, what: String) {
+    let what = what.lines().next().unwrap_or_default();
+    let what: String = match what.char_indices().nth(160) {
+        Some((i, _)) => format!("{}…", &what[..i]),
+        None => what.to_string(),
+    };
+    let line = format!("{vis} [{lang}] {what}");
+    if !out.contains(&line) {
+        out.push(line);
+    }
+}
+
+/// The text shapes of `layer` (its paint list kept by `graphics`), with
+/// their clip rectangle.
+fn texts(
+    graphics: &egui::layers::GraphicLayers,
+    id: egui::Id,
+) -> Vec<(String, egui::Rect, egui::Rect)> {
+    fn walk(s: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect, egui::Rect)>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+            egui::Shape::Text(t) if !t.galley.text().trim().is_empty() => {
+                let r = t.galley.rect.translate(t.pos.to_vec2());
+                out.push((t.galley.text().to_string(), r, clip));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    use egui::Order::{Background, Debug, Foreground, Middle, Tooltip};
+    for order in [Background, Middle, Foreground, Tooltip, Debug] {
+        if let Some(list) = graphics.get(egui::LayerId::new(order, id)) {
+            for c in list.all_entries() {
+                walk(&c.shape, c.clip_rect, &mut out);
+            }
+        }
+    }
+    out
+}
+
+/// `a` runs past `b` by more than a pixel.
+fn past(a: egui::Rect, b: egui::Rect) -> bool {
+    !b.expand(1.0).contains_rect(a)
+}
+
+/// The checks of `docs/VISUAL.md` § Self-check on one opened dialog.
+fn self_check(
+    h: &Harness<'_, App>,
+    vis: &str,
+    id: egui::Id,
+    graphics: &egui::layers::GraphicLayers,
+    out: &mut Vec<String>,
+) {
+    use egui::accesskit::Role;
+    let fr = i18n::french();
+    let lang = if fr { "fr" } else { "en" };
+    let Some(scope) = h.ctx.memory(|m| m.area_rect(id)) else {
+        return offender(out, vis, lang, "window not open".into());
+    };
+    let screen = h.ctx.content_rect();
+    if past(scope, screen) {
+        offender(
+            out,
+            vis,
+            lang,
+            format!(
+                "window does not fit: {:.0} × {:.0} at {:.0}, {:.0} on a {:.0} × {:.0} screen",
+                scope.width(),
+                scope.height(),
+                scope.min.x,
+                scope.min.y,
+                screen.width(),
+                screen.height()
+            ),
+        );
+    }
+    let r = |r: egui::accesskit::Rect| {
+        egui::Rect::from_min_max(
+            egui::pos2(r.x0 as f32, r.y0 as f32),
+            egui::pos2(r.x1 as f32, r.y1 as f32),
+        )
+    };
+    // The window's own node when there is one, else what lies inside it.
+    let root = h.root();
+    let win = root
+        .children_recursive()
+        .find(|n| n.accesskit_node().locate().0.0 == id.value())
+        .or_else(|| {
+            root.children_recursive().find(|n| {
+                n.accesskit_node().bounding_box().is_some_and(|b| {
+                    r(b).min.distance(scope.min) <= 1.5
+                        && (r(b).size() - scope.size()).length() <= 1.5
+                })
+            })
+        });
+    let nodes: Vec<(Role, String, egui::Rect)> = win
+        .unwrap_or(root)
+        .children_recursive()
+        .filter_map(|n| {
+            let a = n.accesskit_node();
+            let b = r(a.bounding_box()?);
+            let inside = win.is_some() || scope.expand(1.0).contains_rect(b);
+            (inside && b.width() > 0.0 && b.height() > 0.0)
+                .then(|| (a.role(), a.label().unwrap_or_default().to_string(), b))
+        })
+        .collect();
+    let texts = texts(graphics, id);
+    if std::env::var_os("BASECRAFT_SELF_DEBUG").is_some() {
+        println!("{vis} scope {scope:?} window node {}", win.is_some());
+        for t in &texts {
+            println!("  text {:?} {:?} clip {:?}", t.0, t.1, t.2);
+        }
+        for n in &nodes {
+            println!("  node {:?} {:?} {:?}", n.0, n.1, n.2);
+        }
+    }
+    // Text clipped by its clip rectangle, past the window, past its widget.
+    for (s, t, clip) in &texts {
+        if !t.intersects(scope) {
+            continue;
+        }
+        if t.intersects(*clip) && (t.left() < clip.left() - 1.0 || t.right() > clip.right() + 1.0) {
+            offender(
+                out,
+                vis,
+                lang,
+                format!(
+                    "text clipped: « {s} » ({:.0} px wide, {:.0} shown)",
+                    t.width(),
+                    t.intersect(*clip).width()
+                ),
+            );
+        } else if t.intersects(*clip) && t.height() <= 20.0 && clip.height() + 1.0 < t.height() {
+            offender(out, vis, lang, format!("text clipped vertically: « {s} »"));
+        }
+        if t.intersects(*clip) && past(t.intersect(*clip), scope) {
+            offender(out, vis, lang, format!("text past the window: « {s} »"));
+        }
+    }
+    let framed = |role: Role| {
+        matches!(
+            role,
+            Role::Button | Role::ComboBox | Role::Tab | Role::CheckBox | Role::RadioButton
+        )
+    };
+    // A widget scrolled out of its list: its caption not shown (egui
+    // leaves it unpainted, or clips it all away).
+    let hidden = |(role, label, _): &(Role, String, egui::Rect)| {
+        let captioned = matches!(
+            role,
+            Role::Button | Role::CheckBox | Role::RadioButton | Role::Tab
+        );
+        captioned
+            && !label.is_empty()
+            && !texts.iter().any(|t| &t.0 == label && t.1.intersects(t.2))
+    };
+    // What is shown of a widget scrolled half out: inside its caption's
+    // clip rectangle.
+    let nodes: Vec<_> = nodes
+        .into_iter()
+        .filter(|n| !hidden(n))
+        .map(|(role, label, b)| {
+            let clip = texts.iter().find(|t| t.0 == label && t.1.intersects(t.2));
+            let b = clip.map_or(b, |t| b.intersect(t.2));
+            (role, label, b)
+        })
+        .collect();
+    for (role, label, b) in nodes.iter().filter(|n| framed(n.0)) {
+        for (s, t, clip) in &texts {
+            let shown = t.intersect(*clip);
+            if b.contains(shown.center())
+                && t.intersects(*clip)
+                && (shown.left() < b.left() - 1.0 || shown.right() > b.right() + 1.0)
+            {
+                offender(
+                    out,
+                    vis,
+                    lang,
+                    format!(
+                        "text past its {role:?} « {label} »: « {s} » {:.0} px in {:.0}",
+                        t.width(),
+                        b.width()
+                    ),
+                );
+            }
+        }
+    }
+    // Widgets overlapping (not one inside the other).
+    let interactive = |role: Role| {
+        framed(role)
+            || matches!(
+                role,
+                Role::TextInput | Role::MultilineTextInput | Role::Slider | Role::SpinButton
+            )
+    };
+    let widgets: Vec<_> = nodes.iter().filter(|n| interactive(n.0)).collect();
+    for (i, a) in widgets.iter().enumerate() {
+        for b in &widgets[i + 1..] {
+            let x = a.2.intersect(b.2);
+            let nested = a.2.expand(1.0).contains_rect(b.2) || b.2.expand(1.0).contains_rect(a.2);
+            // A selected tab covers its neighbours' edges (Windows').
+            let tabs = a.0 == Role::Tab && b.0 == Role::Tab && x.width() <= 4.0;
+            if x.width() > 1.0 && x.height() > 1.0 && !nested && !tabs {
+                offender(
+                    out,
+                    vis,
+                    lang,
+                    format!("overlap: {:?} « {} » and {:?} « {} »", a.0, a.1, b.0, b.1),
+                );
+            }
+        }
+    }
+    for (i, (s, a, ca)) in texts.iter().enumerate() {
+        for (z, b, cb) in &texts[i + 1..] {
+            // What is shown of each.
+            let x = a.intersect(*ca).intersect(b.intersect(*cb));
+            let same = s == z && (a.min - b.min).length() <= 1.5;
+            if x.width() > 2.0 && x.height() > 2.0 && !same && a.intersects(scope) {
+                offender(out, vis, lang, format!("text overlap: « {s} » and « {z} »"));
+            }
+        }
+    }
+    // A label in the other language.
+    let (other, foreign): (&[&str], &str) = if fr {
+        (ENGLISH, "English")
+    } else {
+        (FRENCH, "French")
+    };
+    // What is shown (accessibility names, such as egui's « Close window »,
+    // are not).
+    let labels = texts
+        .iter()
+        .filter(|t| t.1.intersects(scope) && t.1.intersects(t.2))
+        .map(|t| t.0.as_str());
+    for label in labels {
+        let words = label.split(|c: char| !c.is_alphanumeric() && c != '\'');
+        let hit = words
+            .filter(|w| !FIXTURE.contains(w))
+            .find(|w| other.contains(w) || (!fr && w.chars().any(|c| "éèêàùçôîÉ".contains(c))));
+        if let Some(w) = hit {
+            offender(
+                out,
+                vis,
+                lang,
+                format!("{foreign} word « {w} » in « {label} »"),
+            );
+        }
+    }
+    // Buttons of one row: one top, one height; OK before Cancel, as wide.
+    let buttons: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.0 == Role::Button && n.1.chars().count() > 1 && n.2.width() >= 40.0)
+        .collect();
+    for (i, a) in buttons.iter().enumerate() {
+        for b in &buttons[i + 1..] {
+            let row = (a.2.center().y - b.2.center().y).abs() < 6.0;
+            if row
+                && ((a.2.top() - b.2.top()).abs() > 0.5
+                    || (a.2.height() - b.2.height()).abs() > 0.5)
+            {
+                offender(
+                    out,
+                    vis,
+                    lang,
+                    format!(
+                        "button row not aligned: « {} » {:.0}+{:.0}, « {} » {:.0}+{:.0}",
+                        a.1,
+                        a.2.top(),
+                        a.2.height(),
+                        b.1,
+                        b.2.top(),
+                        b.2.height()
+                    ),
+                );
+            }
+        }
+    }
+    let cancel = if fr { "Annuler" } else { "Cancel" };
+    for ok in buttons.iter().filter(|b| b.1 == "OK") {
+        for c in buttons
+            .iter()
+            .filter(|b| b.1 == cancel && (b.2.center().y - ok.2.center().y).abs() < 6.0)
+        {
+            if c.2.left() < ok.2.left() {
+                offender(out, vis, lang, "Cancel before OK".into());
+            }
+            if (c.2.width() - ok.2.width()).abs() > 0.5 {
+                offender(
+                    out,
+                    vis,
+                    lang,
+                    format!(
+                        "OK {:.0} px wide, {cancel} {:.0}",
+                        ok.2.width(),
+                        c.2.width()
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// `docs/VISUAL.md` § Self-check: every dialog of [`WINDOWS`] (or
+/// `$BASECRAFT_VIS`'s) opened in French then in English, checked by
+/// itself, no FileMaker reference needed; the offenders are printed and
+/// written to `target/visual/self-check.txt`. Every offender not listed
+/// in [`SELF_CHECK_LEFT`] fails the test.
+#[test]
+#[ignore = "slow; cargo test -p basecraft --bin basecraft visual_self_check -- --ignored"]
+fn visual_self_check() {
+    use std::sync::{Arc, Mutex};
+    let only = std::env::var("BASECRAFT_VIS").ok();
+    let _ = prefs::get();
+    let bytes = vis_file();
+    let mut out = Vec::new();
+    for fr in [true, false] {
+        for vis in WINDOWS {
+            let Crop::Area(id) = vis.crop else { continue };
+            if only.as_deref().is_some_and(|o| o != vis.id) {
+                continue;
+            }
+            i18n::set_french(Some(fr));
+            let mut p = prefs::get();
+            p.french = Some(fr);
+            prefs::set(p);
+            // An English pass of a row whose steps click French labels.
+            let open = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                opened(vis, &bytes, None, 1.0)
+            }));
+            let Ok((mut h, _)) = open else {
+                let lang = if fr { "fr" } else { "en" };
+                offender(&mut out, vis.id, lang, "not opened".into());
+                continue;
+            };
+            // The window's paint list at the end of the last pass.
+            let kept = Arc::new(Mutex::new(egui::layers::GraphicLayers::default()));
+            let k = kept.clone();
+            h.ctx.on_end_pass(
+                "self_check",
+                Arc::new(move |ui| *k.lock().unwrap() = ui.ctx().graphics(Clone::clone)),
+            );
+            h.run_steps(1);
+            let g = kept.lock().unwrap().clone();
+            self_check(&h, vis.id, id(), &g, &mut out);
+        }
+    }
+    i18n::set_french(Some(true));
+    let text = out.join("\n");
+    println!("{text}");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/visual");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("self-check.txt"), format!("{text}\n")).unwrap();
+    // A window verified against FileMaker has FileMaker's own layout: what
+    // the check finds there is the convention, not an offender.
+    let tsv = include_str!("../../../docs/visual/windows.tsv");
+    let verified = |o: &str| {
+        let id = o.split(' ').next().unwrap_or_default();
+        tsv.lines()
+            .map(|l| l.split('\t').collect::<Vec<_>>())
+            .any(|c| c[0] == id && c.get(4).is_some_and(|s| s.starts_with("verified")))
+    };
+    let new: Vec<_> = out
+        .iter()
+        .filter(|o| !verified(o) && !SELF_CHECK_LEFT.iter().any(|l| o.starts_with(l)))
+        .collect();
+    assert!(
+        new.is_empty(),
+        "{} offenders:\n{}",
+        new.len(),
+        new.iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+/// Offenders left as they are (docs/VISUAL.md § Self-check 2026-12-15):
+/// only a FileMaker reference can settle them. A prefix of the line.
+const SELF_CHECK_LEFT: &[&str] = &[
+    // The standard menus' and commands' names are FileMaker's French
+    // ones (fmstore::menus), in the English interface too.
+    "VIS-89 [en] French word",
+    "VIS-90 [en] French word",
+    // The MIT licence is English text.
+    "VIS-92 [fr] English word « of » in « MIT License",
+    // 289 × 962 px, the Inspector's height: its own OS window on the
+    // desktop, taller than the tests' 900 pt screen.
+    "VIS-100 [fr] window does not fit",
+    "VIS-100 [en] window does not fit",
+];
