@@ -250,13 +250,12 @@ fn journey_fields_options_validation() {
     );
     let at =
         j.h.query_all_by_label("Message")
-            .filter(|n| {
+            .rfind(|n| {
                 matches!(
                     n.accesskit_node().role(),
                     Role::TextInput | Role::MultilineTextInput
                 )
             })
-            .last()
             .map(|n| n.rect().center())
             .unwrap_or_else(|| panic!("Message box: {}", j.dump()));
     j.type_at(at, "Une note de 1 à 10");
@@ -461,7 +460,7 @@ impl J {
             // down until the click selects it (OK enabled).
             let ok_on = |j: &J| {
                 j.h.query_all_by_label("OK")
-                    .last()
+                    .next_back()
                     .is_some_and(|x| !x.accesskit_node().is_disabled())
             };
             for _ in 0..8 {
@@ -1063,7 +1062,10 @@ fn journey_relationships_portal_lookup() {
     assert!(j.click("Options…"), "Options… for Tarif");
     assert!(j.click("Auto-Enter"));
     assert!(j.click("Looked-up value"), "Looked-up value");
-    j.h.query_all_by_label("Specify...").last().unwrap().click();
+    j.h.query_all_by_label("Specify...")
+        .next_back()
+        .unwrap()
+        .click();
     j.run(4);
     let fields: Vec<String> =
         j.h.query_all_by_role(Role::ComboBox)
@@ -1133,7 +1135,7 @@ fn journey_relationships_portal_lookup() {
     let first =
         j.h.query_all_by_role(Role::ComboBox)
             .filter_map(|n| n.accesskit_node().value())
-            .last()
+            .next_back()
             .unwrap();
     if first != "Montant" {
         assert!(j.pick(&first, "Montant"), "Montant in the portal's sort");
@@ -1585,7 +1587,7 @@ fn journey_scripts() {
     // After End Loop: select it, then If.
     let end =
         j.h.query_all_by_label_contains(workspace::step_label(sid::END_LOOP).unwrap())
-            .last()
+            .next_back()
             .map(|n| n.rect().center())
             .expect("End Loop in the script");
     press(&mut j.h, end);
@@ -1615,7 +1617,7 @@ fn journey_scripts() {
     // After End If: Perform Script, Perform Find, Go to Layout.
     let end =
         j.h.query_all_by_label_contains(workspace::step_label(sid::END_IF).unwrap())
-            .last()
+            .next_back()
             .map(|n| n.rect().center())
             .expect("End If in the script");
     press(&mut j.h, end);
@@ -1633,7 +1635,7 @@ fn journey_scripts() {
     let f =
         j.h.query_all_by_role(Role::ComboBox)
             .filter_map(|n| n.accesskit_node().value())
-            .last()
+            .next_back()
             .unwrap();
     if f != "Nom" {
         assert!(j.pick(&f, "Nom"), "the criterion's field");
@@ -1647,13 +1649,13 @@ fn journey_scripts() {
     let k =
         j.h.query_all_by_role(Role::ComboBox)
             .filter_map(|n| n.accesskit_node().value())
-            .last()
+            .next_back()
             .unwrap();
     assert!(j.pick(&k, tr("Layout")), "Go to Layout › Layout");
     let cur =
         j.h.query_all_by_role(Role::ComboBox)
             .filter_map(|n| n.accesskit_node().value())
-            .last()
+            .next_back()
             .unwrap();
     if cur != copy {
         assert!(j.pick(&cur, &copy), "the layout {copy}");
@@ -1708,7 +1710,7 @@ fn journey_scripts() {
     let s =
         j.h.query_all_by_role(Role::ComboBox)
             .filter_map(|n| n.accesskit_node().value())
-            .last()
+            .next_back()
             .unwrap();
     if s != "“Sub”" {
         assert!(j.pick(&s, "Sub"), "the trigger's script");
@@ -1716,7 +1718,7 @@ fn journey_scripts() {
     let at = j.lowest_input();
     let at =
         j.h.query_all_by_role(Role::TextInput)
-            .last()
+            .next_back()
             .map(|n| n.rect().center())
             .or(at)
             .unwrap();
@@ -1737,14 +1739,14 @@ fn journey_scripts() {
     let s =
         j.h.query_all_by_role(Role::ComboBox)
             .filter_map(|n| n.accesskit_node().value())
-            .last()
+            .next_back()
             .unwrap();
     if s != "“Sub”" {
         assert!(j.pick(&s, "Sub"), "the trigger's script");
     }
     let at =
         j.h.query_all_by_role(Role::TextInput)
-            .last()
+            .next_back()
             .map(|n| n.rect().center())
             .unwrap();
     j.type_at(at, "\"exit\"");
@@ -2100,7 +2102,7 @@ fn journey_accounts() {
     j.type_at(at, "Saisie");
     let at =
         j.h.query_all_by_role(Role::PasswordInput)
-            .last()
+            .next_back()
             .map(|n| n.rect().center())
             .expect("the password box");
     j.type_at(at, "test123");
@@ -2112,7 +2114,7 @@ fn journey_accounts() {
     let set =
         j.h.query_all_by_role(Role::ComboBox)
             .filter_map(|n| n.accesskit_node().value())
-            .last()
+            .next_back()
             .unwrap();
     assert!(
         j.pick(&set, "Saisie sans suppression"),
@@ -2173,7 +2175,7 @@ fn journey_accounts() {
     j.type_at(at, "Saisie");
     let at =
         j.h.query_all_by_role(Role::PasswordInput)
-            .last()
+            .next_back()
             .map(|n| n.rect().center())
             .expect("the password box");
     j.type_at(at, "test123");
