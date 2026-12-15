@@ -1,10 +1,11 @@
-import json, subprocess, sys, re, collections
+import json, os, subprocess, sys, re, collections
+XMLDIFF=os.path.join(os.path.dirname(os.path.abspath(__file__)),'xmldiff.py')
 meta=json.load(open('meta.json'))
 base='../fm/Contacts.xml'
 tables=[130,131,132,133]
 out=collections.defaultdict(list)
 for name,muts in meta.items():
-    diff=subprocess.run([sys.executable,'-I','C:/Users/richard/Documents/Claude Workspace/filemaker_pro_26/tools/oracle/xmldiff.py',base,name+'.xml'],capture_output=True,text=True).stdout.splitlines()
+    diff=subprocess.run([sys.executable,'-I',XMLDIFF,base,name+'.xml'],capture_output=True,text=True).stdout.splitlines()
     for t,f,i,b in muts:
         ti=tables.index(t)
         hits=[]

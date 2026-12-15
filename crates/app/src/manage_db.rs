@@ -7030,7 +7030,12 @@ mod tests {
     fn filemaker_files() -> Vec<(String, Vec<u8>)> {
         let tpl = r"C:\Program Files\FileMaker\FileMaker Pro\DynamicTemplates";
         let paths = [
-            r"C:\Users\richard\Documents\Claude Workspace\basecraft-cleanroom\analyse\visual\vis.fmp12".to_string(),
+            crate::visual_tests::analyse_dir()
+                .unwrap_or_default()
+                .join("visual")
+                .join("vis.fmp12")
+                .display()
+                .to_string(),
             format!(r"{tpl}\Contacts\fr.fmp12"),
             format!(r"{tpl}\Assets\fr.fmp12"),
             format!(r"{tpl}\Content_Management\en.fmp12"),

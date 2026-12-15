@@ -4,3 +4,5 @@
 !crates/fmp12/assets/blank.fmp12
 /.claude/
 /crates/app/dist
+__pycache__/
+*.pyc
