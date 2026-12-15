@@ -150,7 +150,7 @@ Bugs the journey found, fixed with it:
 | Script folders | ✅ | Script Workspace › New Folder, ▲ ▼ | |
 | Run scripts (menu, buttons, triggers) | ✅ | Scripts menu, buttons, Layout Setup / File Options triggers | |
 | Debugger and Data Viewer | ✅ | Tools › Script Debugger / Data Viewer | |
-| Script steps | 🟡 | Script Workspace palette | 134 full + 28 partial of 222 steps; 60 return FileMaker's own desktop error (AI, server, plug-ins, iOS, and the Open Manage … steps whose dialogs BaseCraft now has) — see COVERAGE.md |
+| Script steps | 🟡 | Script Workspace palette | 162 full + 15 partial of 222 steps; 45 return FileMaker's own desktop error (AI, server, plug-ins, iOS) — see COVERAGE.md |
 | Close the Script Workspace with unsaved changes | ✅ | its window's close box | asks Save / Don't Save / Cancel (🔸 wording); a saved script is at once in Specify Script |
 | Custom menus | 🟡 | File › Manage › Custom Menus…; Layout Setup › Menu Set | custom menus can be created and edited (name, title, Install If, modes, items: command, sub-menu, separator, name, shortcut, action flag, Install If), menu sets created, edited, duplicated and deleted on the Custom Menu Sets tab, the file's default set chosen, a file's menu sets show in Browse / Find / Preview, and Tools › Custom Menus switches the window's set | the chosen action step is not kept (🔸), items cannot be moved, shortcuts are letters and digits only; the standard menus, their items and the names made (« Edition Copie », « Nouveau jeu de menus », « Sans titre ») are FileMaker French's in the English interface too (🔸 the English names were not observed) |
 

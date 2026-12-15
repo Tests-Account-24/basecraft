@@ -78,8 +78,8 @@ fn p19_p21_fixed_text() {
         "P26"
     );
     ds.place = Some(egui::pos2(517.0, 485.0));
-    ds.insert_layout_text(&d, "Richard", "Richard".into(), 0, None);
-    assert_eq!(by_text(&ds, "Richard").bounds.top, 478.0, "P21, P26");
+    ds.insert_layout_text(&d, "Ana", "Ana".into(), 0, None);
+    assert_eq!(by_text(&ds, "Ana").bounds.top, 478.0, "P21, P26");
     // P19: `T=` being edited, the insertion point at its end.
     let t = ds.insert_new_text("T=".into(), 0);
     ds.start_text_edit(&d, t);
@@ -88,7 +88,7 @@ fn p19_p21_fixed_text() {
     ds.insert_layout_text(&d, "10:11:56", "10:11:56".into(), 0, None);
     assert_eq!(ds.object(t).unwrap().text.as_deref(), Some("T=10:11:56"));
     let ds = save(&mut d, &mut ds);
-    for s in ["10:11:50", "Richard", "T=10:11:56"] {
+    for s in ["10:11:50", "Ana", "T=10:11:56"] {
         assert_eq!(by_text(&ds, s).text_flags, Some(0), "{s}");
     }
 }

@@ -38,6 +38,7 @@
   <a href="#clean-room-rework">Clean room</a> ·
   <a href="#command-line-for-scripts-and-ai-agents">Command line</a> ·
   <a href="#web-version">Web version</a> ·
+  <a href="#install">Install</a> ·
   <a href="#try-it">Try it</a> ·
   <a href="#testing">Testing</a>
 </p>
@@ -59,10 +60,10 @@ Early development. See **[PROGRESS.md](PROGRESS.md)** for the live feature matri
 |------|-------|
 | `.fmp12` reading: sectors, byte code, text, tables, fields, records | ✅ |
 | `.fmp12` reading: field options, relationships, scripts, value lists, layouts, calculations | ✅ (verified against FileMaker's XML) |
-| Calculation engine (`crates/calc`): all 234 functions; 1,934 of 1,987 oracle expressions match FileMaker Pro 26 | 🚧 |
+| Calculation engine (`crates/calc`): 220 full + 16 partial of 236 functions ([COVERAGE.md](docs/COVERAGE.md)); 1,934 of 1,987 oracle expressions match FileMaker Pro 26 | 🚧 |
 | Data engine (`crates/engine`): records, find, sort, calculated fields | 🚧 |
-| GUI (egui): read-only viewer, layouts drawn in form view | 🚧 |
-| `.fmp12` writing: unchanged rewrite, new/edited/deleted records | 🚧 |
+| GUI (egui): Browse, Find, Layout and Preview modes; 65 of 86 user capabilities usable from the UI ([USABILITY.md](docs/USABILITY.md)) | 🚧 |
+| `.fmp12` writing: new files, schema, layouts, scripts and records, saved in place page by page; FileMaker Pro opens the files written | 🚧 |
 | Look of the windows next to FileMaker Pro 26 ([VISUAL.md](docs/VISUAL.md)) | Visually verified: 92 of 110 windows |
 
 ## Progress to 1.0
@@ -549,7 +550,7 @@ file asks for, with the same fallback when no TrueType face is installed.
 ## Layout of the repository
 
 ```
-crates/fmp12   .fmp12 (HBAM7) reader, later writer
+crates/fmp12   .fmp12 (HBAM7) reader and writer
 crates/app     the BaseCraft desktop application (egui)
 crates/cli     basecraft-cli: JSON command line for scripts and AI agents
 crates/print   Preview-mode pagination and PDF output
@@ -559,8 +560,26 @@ tools/oracle   scripts that drive a real FileMaker Pro to produce test oracles
 docs/          format specification and reference lists
 ```
 
-Also: `crates/calc` (calculation language) and `crates/engine` (records,
-found sets, find, sort). Planned: `script` (script engine).
+Also: `crates/calc` (calculation language), `crates/engine` (records,
+found sets, find, sort), `crates/script` (script engine) and the clean-room
+crates (`fmstore`, `cal01`, `fmformula`, `find`, …; see [CLEANROOM.md](docs/CLEANROOM.md)).
+
+## Install
+
+Each [GitHub release](https://github.com/ripleyXLR8/basecraft/releases) carries
+these files (`<v>` is the version), with a `SHA256SUMS.txt` to check them:
+
+| Platform | Files |
+|----------|-------|
+| Windows x64, arm64 | `basecraft-<v>-windows-<arch>.msi` (installer), `basecraft-<v>-windows-<arch>-portable.zip` |
+| macOS (Apple silicon and Intel) | `basecraft-<v>-macos-universal.dmg` |
+| Linux x86_64, aarch64 | `basecraft-<v>-linux-<arch>.deb`, `.AppImage`, `.tar.gz` |
+
+Every package holds the app (`basecraft`) and the command line (`basecraft-cli`).
+The builds are not signed: Windows SmartScreen and macOS Gatekeeper warn on first
+launch (on macOS, Control-click the app › Open). On Linux the AppImage and the
+tar.gz need WebKitGTK 4.1 installed (see [Web viewers](#web-viewers)). The web
+version needs no install.
 
 ## Try it
 

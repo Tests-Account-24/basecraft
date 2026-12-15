@@ -1424,7 +1424,7 @@ fn field_options(h: &mut Harness<'static, App>, field: &str, tab: Option<&str>) 
 
 /// The analyst's folder: `$BASECRAFT_ANALYSE`, else `basecraft-cleanroom/
 /// analyse` beside one of this checkout's parent folders.
-fn analyse_dir() -> Option<PathBuf> {
+pub(crate) fn analyse_dir() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("BASECRAFT_ANALYSE") {
         return Some(p.into());
     }
