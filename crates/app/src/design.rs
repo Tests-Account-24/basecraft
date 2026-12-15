@@ -1102,7 +1102,11 @@ impl Designer {
     /// Keyboard: arrows move (Shift = 10 pt), Delete, Escape, undo/redo,
     /// clipboard, duplicate.
     pub fn keys(&mut self, ctx: &egui::Context) {
-        if self.dialog.is_some() || self.setup.is_some() || self.ask.is_some() {
+        if self.dialog.is_some()
+            || self.setup.is_some()
+            || self.ask.is_some()
+            || self.tab_order_open()
+        {
             return;
         }
         if self.text_edit.is_some() {
@@ -3035,6 +3039,11 @@ impl Designer {
             _ => {}
         }
 
+        // LAY-06 v1.10 §2.2.1: while Set Tab Order is open, clicks and
+        // keys go to its arrows; a click elsewhere does nothing.
+        if self.tab_arrows(ui, &painter, o0) {
+            return;
+        }
         // Interaction, in layout coordinates.
         let to_layout = |p: Pos2| (p - o0).to_pos2();
         let shift = ui.input(|i| i.modifiers.shift);
