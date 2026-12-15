@@ -414,10 +414,13 @@ impl FoundSet {
     /// *Ignorer enregistrements suivants* (FND-05 §2.2): omits `n` records
     /// from the current one, which is then the next remaining record, or
     /// the last one. The sort state is kept, even with « Conserver l'ordre
-    /// de tri » off. 🔸 n < 1 is refused like n > max.
+    /// de tri » off. 0 omits nothing, with no alert (v1.1 §2.6).
     pub fn omit_multiple(&mut self, n: usize) -> Result<(), OmitError> {
         let max = self.records.len().saturating_sub(self.current);
-        if n == 0 || n > max {
+        if n == 0 {
+            return Ok(());
+        }
+        if n > max {
             return Err(OmitError::OutOfRange { max });
         }
         self.records.drain(self.current..self.current + n);

@@ -31,6 +31,33 @@ pub trait SysClip {
     fn has_content(&self) -> Option<bool> {
         None
     }
+    /// Adds `rtf` as Rich Text Format, keeping what the clipboard holds.
+    fn add_rtf(&self, _rtf: &str) -> bool {
+        false
+    }
+}
+
+fn rtf_id() -> egui::Id {
+    egui::Id::NULL.with("app11_rtf")
+}
+
+/// APP-11 §2.5: a field's copied selection as RTF, added to the clipboard
+/// next frame, once egui has put the text there (which empties it).
+pub fn add_rtf_later(ctx: &egui::Context, rtf: String) {
+    let n = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(rtf_id(), (n, rtf)));
+}
+
+/// [`add_rtf_later`]'s RTF, from the next frame on.
+pub fn flush_rtf(ctx: &egui::Context) {
+    let n = ctx.cumulative_pass_nr();
+    let Some((at, rtf)) = ctx.data(|d| d.get_temp::<(u64, String)>(rtf_id())) else {
+        return;
+    };
+    if n > at {
+        ctx.data_mut(|d| d.remove::<(u64, String)>(rtf_id()));
+        sys().add_rtf(&rtf);
+    }
 }
 
 #[cfg(test)]
@@ -92,6 +119,18 @@ impl SysClip for Os {
             .filter_map(|k| raw::register_format(k.format_name()))
             .any(|f| raw::is_format_avail(f.get()));
         Some(fm || raw::is_format_avail(CF_UNICODETEXT))
+    }
+    fn add_rtf(&self, rtf: &str) -> bool {
+        use clipboard_win::{Clipboard, raw};
+        let Some(f) = raw::register_format("Rich Text Format") else {
+            return false;
+        };
+        let Ok(_open) = Clipboard::new_attempts(10) else {
+            return false;
+        };
+        let mut data = rtf.as_bytes().to_vec();
+        data.push(0);
+        raw::set_without_clear(f.get(), &data).is_ok()
     }
 }
 

@@ -773,6 +773,12 @@ impl Database {
         .0
     }
 
+    /// Whether the file's formats differ from the system's: Format › Use
+    /// System Formats is shown only then (LOC-01 v1.4 §2.10).
+    pub fn formats_differ(&self) -> bool {
+        self.file_locale() != fmlocale::system_locale()
+    }
+
     /// The active locale (LOC-01 §2.4.1): the system's in Use System
     /// Formats state 1, the file's in state 0. A formula the user types is
     /// read with it (its decimal separator).
@@ -3635,6 +3641,20 @@ pub(crate) mod tests {
             context: 0,
             def,
         }
+    }
+
+    /// LOC-01 v1.4 §2.10: Use System Formats is offered only when the
+    /// file's formats differ from the system's.
+    #[test]
+    fn formats_differ_from_the_system() {
+        let mut db = sample();
+        let system = fmlocale::system_locale();
+        db.locale.elements = Some(system);
+        assert!(!db.formats_differ());
+        let mut other = system.clone();
+        other.currency_symbol = format!("{}x", other.currency_symbol);
+        db.locale.elements = Some(Box::leak(Box::new(other)));
+        assert!(db.formats_differ());
     }
 
     /// People (Name, Amount, City, Born, Note) and their Pets, related by name.
