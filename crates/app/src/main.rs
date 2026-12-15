@@ -205,7 +205,8 @@ struct App {
     request: BTreeMap<u32, String>,
     /// Whether the request being edited omits records.
     omit: bool,
-    /// Find mode was entered: its first field takes the insertion point.
+    /// Find mode was entered or a record made: the first field drawn
+    /// takes the insertion point.
     find_focus: bool,
     /// All find requests (the one being edited is copied in on change).
     requests: Vec<(BTreeMap<u32, String>, bool)>,
@@ -2040,6 +2041,8 @@ impl App {
         self.current.insert(t, n - 1);
         self.created = Some((t, r));
         self.dirty = true;
+        // As FileMaker: typing goes into the new record's first field.
+        self.find_focus = true;
         self.fire(event::RECORD_LOAD);
     }
 
@@ -4342,6 +4345,17 @@ fn draw_field(
                                 let before = menus::context::before_editor(ui, edit_id);
                                 let resp = display::put_editor(ui, at, ed);
                                 menus::context::after_editor(ui, &resp, before);
+                                // New Record: the first field takes the focus.
+                                // ponytail: the first drawn, not the first in
+                                // the tab order.
+                                if entry != FieldEntry::Selectable
+                                    && ui
+                                        .ctx()
+                                        .data_mut(|d| d.remove_temp::<bool>(find_focus_id()))
+                                        .is_some()
+                                {
+                                    resp.request_focus();
+                                }
                                 // LAY-06 v1.9 V32: a rotated field entered by
                                 // a click: as if the click were in this box,
                                 // before the nearest character on its line,

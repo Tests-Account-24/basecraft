@@ -2366,3 +2366,17 @@ fn journey_controls_in_browse() {
     assert_eq!(j.values("Ctl", "Taille"), ["M"]);
     j.finish();
 }
+
+/// Records › New Record: typing goes into the new record's first field,
+/// as in FileMaker (no click first).
+#[test]
+fn journey_new_record_types_into_first_field() {
+    let (mut j, _) = start("Nrf");
+    j.add_fields(&[("Nom", "Text"), ("Ville", "Text")]);
+    assert!(j.menu(&["Records", "New Record"]));
+    j.h.event(egui::Event::Text("Alice".into()));
+    j.run(2);
+    j.commit();
+    assert_eq!(j.values("Nrf", "Nom"), ["Alice"], "typed after New Record");
+    j.finish();
+}
