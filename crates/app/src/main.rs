@@ -298,6 +298,8 @@ struct App {
     spell: spelling_ui::State,
     /// File › Manage › Database… (`manage_db.rs`).
     manage_db: Option<Box<manage_db::Dialog>>,
+    /// APP-05 §2.6: the tab Manage Database was left on (OK or Annuler).
+    manage_db_tab: Option<manage_db::Tab>,
     /// File › Manage › Containers… (`containers_ui.rs`).
     containers: Option<containers_ui::Dialog>,
     /// File › Manage › Themes… (`manage_themes.rs`).
@@ -777,6 +779,7 @@ impl App {
                         d.db.read_external_containers(dir);
                     }
                 }
+                self.load_cleared_finds();
                 // SCH-06: the lists of other files this file's lists show.
                 self.refresh_external_lists();
                 if let Some(l) = self.security.login.as_mut() {
@@ -861,6 +864,8 @@ impl App {
                     ..Default::default()
                 };
                 calc::functions::set_cache_number(self.cache_number);
+                // APP-15 v1.2 §2.6.1: the Browse ruler survives a restart.
+                self.app15.ruler = prefs::get().flag(prefs::BROWSE_RULER);
                 // The first window opens on File Options' "Switch to
                 // layout" (else the first layout): its layout triggers,
                 // then the file's OnFirstWindowOpen.
@@ -3103,6 +3108,7 @@ impl App {
             return;
         };
         ds.dialogs(ctx, d, &scripts);
+        ds.keep_view();
         let ops = std::mem::take(&mut ds.controls.script_ops);
         self.layout_script_ops(ops);
         let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_mut()) else {
@@ -3360,6 +3366,9 @@ struct AppHost<'a> {
 impl script::Host for AppHost<'_> {
     fn db(&mut self) -> &mut Database {
         self.db
+    }
+    fn error_alerts(&mut self, _: &fmp12::scripts::Step, code: u32) -> Vec<script::Dialog> {
+        script_ui::error_alerts(code)
     }
     fn other_windows(&mut self) -> Vec<(String, String, u64)> {
         self.other_windows.clone()

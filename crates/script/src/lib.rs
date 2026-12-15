@@ -346,6 +346,13 @@ pub trait Host {
         let _ = (step, code);
         true
     }
+    /// The alerts shown for `code` with error capture off (SCR-05 v1.1
+    /// §2.1), in order, answered through [`Suspend::Dialog`]: button 1 of
+    /// each goes on, another button halts the script. None by default.
+    fn error_alerts(&mut self, step: &Step, code: u32) -> Vec<Dialog> {
+        let _ = (step, code);
+        Vec::new()
+    }
     /// Insert Picture / Insert File: the file to insert, as (name, bytes);
     /// `None` when cancelled (the default: no file system).
     fn pick_file(&mut self, picture: bool) -> Option<(String, Vec<u8>)> {
@@ -769,6 +776,8 @@ enum Pending {
     },
     /// Re-Login's login dialog (button 1 logs in, 3 as guest).
     Relogin,
+    /// An error alert of [`Run::alerts`]: button 1 goes on.
+    Alert,
     /// Delete All Records / Truncate Table confirmation (button 1 deletes).
     Delete {
         table: u32,
@@ -887,6 +896,8 @@ pub struct Run {
     pub pause_on_error: bool,
     /// The window before the running step, for its post triggers.
     seen: Option<triggers::Seen>,
+    /// [`Host::error_alerts`] of the step that just ended, still to show.
+    alerts: std::collections::VecDeque<Dialog>,
 }
 
 /// One level of a run's call stack ([`Run::stack`]).
@@ -910,6 +921,7 @@ impl Run {
             stepping: None,
             resumed: false,
             pause_on_error: false,
+            alerts: Default::default(),
             seen: None,
         }
     }
@@ -951,7 +963,7 @@ impl Run {
             return false;
         }
         self.pending = None;
-        e.ret(self, host, Value::empty(), false);
+        e.ret(self, host, None, false);
         true
     }
 
@@ -1537,6 +1549,10 @@ impl Engine {
     fn drive(&mut self, run: &mut Run, host: &mut dyn Host) -> Status {
         let mut busy = 0;
         loop {
+            if let Some(d) = run.alerts.pop_front() {
+                run.pending = Some(Pending::Alert);
+                return Status::Suspended(Suspend::Dialog(d));
+            }
             // Post triggers of the step that just ended run before the next.
             if let Some(was) = run.seen.take()
                 && self.post_triggers(run, host, was)
@@ -1555,7 +1571,7 @@ impl Engine {
                 });
             };
             let Some(s) = top.body.code.steps.get(top.pc) else {
-                self.ret(run, host, Value::empty(), false);
+                self.ret(run, host, None, false);
                 continue;
             };
             if !s.enabled {
@@ -1640,6 +1656,9 @@ impl Engine {
                 Self::halt(run);
                 return;
             }
+            if alert {
+                run.alerts.extend(host.error_alerts(s, err));
+            }
             // REC-07 v1.3 §2.4: an error of a step that changes data
             // reverts an open transaction, unless revert on error is off
             // (`fmstore::transactions::reverts_on_error`); the detail names
@@ -1656,7 +1675,7 @@ impl Engine {
             Flow::Reverted(level, _) => self.after_revert(run, level),
             Flow::Next => top.pc += 1,
             Flow::Jump(j) => top.pc = j,
-            Flow::Exit(v) => self.ret(run, host, v, false),
+            Flow::Exit(v) => self.ret(run, host, Some(v), false),
             Flow::Halt => Self::halt(run),
             // The caller goes on after the Perform Script step when the
             // call returns ([`Engine::ret`]).
@@ -1761,9 +1780,23 @@ impl Engine {
         run.halted = true;
     }
 
-    /// Returns from the top call with `result`.
-    fn ret(&mut self, run: &mut Run, host: &mut dyn Host, result: Value, halted: bool) {
+    /// Returns from the top call with `result` (`None`: it ended without
+    /// *Fin de script*).
+    fn ret(&mut self, run: &mut Run, host: &mut dyn Host, exit: Option<Value>, halted: bool) {
         let kind = run.stack.frames.last().map(|c| c.body.kind);
+        // SCR-02 v1.1.2 §2.7: a sub-script without *Fin de script* leaves
+        // the caller's `Get ( ScriptResult )` as it was.
+        let kept = match &exit {
+            None => run
+                .stack
+                .frames
+                .iter()
+                .rev()
+                .nth(1)
+                .and_then(|c| c.result.clone()),
+            Some(_) => None,
+        };
+        let result = exit.unwrap_or_else(Value::empty);
         if run.stack.depth() <= 1 {
             let f = run.stack.pop();
             self.popped(f);
@@ -1780,7 +1813,9 @@ impl Engine {
         }
         // The caller reads the result and goes on after its Perform
         // Script, whose error is the sub-script's last one (SCR-03 §2.2).
-        let f = run.stack.ret((!result.is_empty()).then_some(result));
+        let f = run
+            .stack
+            .ret((!result.is_empty()).then_some(result).or(kept));
         self.popped(f);
         self.close_block(host, run.stack.depth());
         if let Some(top) = run.stack.top_mut() {
@@ -1859,6 +1894,12 @@ impl Engine {
             (Pending::ChangePassword { old, new }, a) => {
                 let err = Self::answer_change_password(host, &a, &old, &new);
                 self.complete(run, host, Flow::Next, err);
+            }
+            (Pending::Alert, Answer::Dialog(d)) if d.button == 1 => {}
+            (Pending::Alert, Answer::Continue) => {}
+            (Pending::Alert, _) => {
+                run.alerts.clear();
+                Self::halt(run);
             }
             (Pending::Relogin, a) => {
                 let err = Self::answer_relogin(host, &a);

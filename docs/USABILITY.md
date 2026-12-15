@@ -271,6 +271,32 @@ Left (not bugs, or not fixed here):
 * In the real application the dialogs in their own OS window (Manage Database, Sort,
   Export…) have no UI Automation tree; they were driven by position.
 
+## Sweep 2026-12-15, batch 2
+
+What a user now meets, from the analyst's sweep answers:
+
+* **Create › Blank** with a name such as « 2024 Sales #1 »: a table and a layout named
+  « Table » (5 standard fields). Manage Database opens on Fields in a fresh file, then on
+  the tab it was last left on (OK or Cancel).
+* **Value lists**: a second Duplicate of `vl` is `vl Copie2`; Delete removes a list at once.
+* **Custom menus**: new empty menus are `Sans titre`, `Sans titre 2`; Update stays greyed.
+* **Containers**: Transfer Data… greyed on a local file.
+* **Scripts**: Open Manage Database / Value Lists / Data Sources / Containers wait for the
+  dialog and go on with error 0 after Cancel; Open Manage Layouts does not wait; Re-Login
+  cancelled gives 1. With error capture off, Perform Script of a missing script shows
+  « Ce script n'existe pas ou a été supprimé. » then the « Continuer l'exécution du script ? »
+  question (Cancel halts), Set Field into a calculation field « … n'est pas modifiable. »;
+  a validation error 503 shows nothing. `Get ( ScriptResult )` keeps its value after a
+  sub-script without Exit Script.
+* **Kept across restarts** (preferences): Layout mode's Page Breaks, Rulers and Grid,
+  Browse mode's Ruler, a Clear Recent Finds (by file path). Find/Replace keeps its texts
+  for the session only, and Match Case / Whole Word are off at each opening.
+* **Layout mode**: New Layout/Report uses the file's default theme; a selected part goes
+  with the Delete key (a part holding objects asks « Souhaitez-vous supprimer cet élément
+  et tout ce qu'il contient ? »), Cut and Clear leave it.
+* **Portals**: a new portal's setup has every option off (deletion too); Ctrl+E in a
+  row of a portal that does not allow deletion asks about the whole parent record.
+
 ## Top gaps
 
 1. ~~No text formatting from the menus~~: done in Browse mode (APP-11), with the formatting bar; Layout mode still uses the Inspector.

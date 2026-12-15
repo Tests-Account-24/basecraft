@@ -624,8 +624,8 @@ fn app07_portal_rows_in_browse() {
     let b = lt.records[0].id;
     assert_eq!(sel, Some((lto, lt.id, b)), "{row0:?} {beside:?}");
     let ask = crate::records::t("Permanently delete this related record?");
-    // LAY-02 §2.6: « Autoriser la suppression » off (15.3 0x04 clear):
-    // Ctrl+E does nothing (🔸).
+    // APP-07 v1.1 §2.4: « Autoriser la suppression » off (15.3 0x04
+    // clear, the default): Ctrl+E asks the parent record's question.
     let set_flags = |h: &mut Harness<'_, App>, f: u64| {
         let st = h.state_mut();
         let li = st.layout;
@@ -637,11 +637,16 @@ fn app07_portal_rows_in_browse() {
             .portal_flags = f;
     };
     use fmp12::layouts::portal_flags as pf;
-    set_flags(&mut h, pf::NEW & !pf::ALLOW_DELETE);
+    set_flags(&mut h, pf::NEW);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::E);
     h.run_steps(2);
     assert!(h.query_by_label(ask).is_none());
-    set_flags(&mut h, pf::NEW);
+    h.get_by_label(crate::records::t("Permanently delete this ENTIRE record?"));
+    h.get_by_label(crate::records::t("Cancel")).click();
+    h.run_steps(2);
+    assert_eq!(lines(&h, lto).len(), 4);
+    assert_eq!(h.state().m8.portal_row, sel, "the row stays selected");
+    set_flags(&mut h, pf::NEW | pf::ALLOW_DELETE);
     // Ctrl+E: the related record question; Cancel keeps it.
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::E);
     h.run_steps(2);

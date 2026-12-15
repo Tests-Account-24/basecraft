@@ -2862,6 +2862,10 @@ impl App {
         match a {
             Act::Undo => ds.undo(),
             Act::Redo => ds.redo(),
+            // APP-08 v1.1 §2.3: Cut and Clear leave a selected part alone
+            // (greyed); the Delete key deletes it.
+            Act::Cut if !ds.has_selection() => {}
+            Act::Clear if !ds.has_selection() => {}
             Act::Cut => {
                 crate::fmclip::copy_layout(ds, d, None);
                 ds.copy();
@@ -3077,7 +3081,10 @@ impl App {
             Act::SetView(v) => self.set_view(v),
             Act::Toolbar => self.win.toolbar = !self.win.toolbar,
             Act::FormattingBar => self.menu_state.formatting_bar ^= true,
-            Act::Ruler => self.app15.ruler ^= true,
+            Act::Ruler => {
+                self.app15.ruler ^= true;
+                prefs::set_flag(prefs::BROWSE_RULER, self.app15.ruler);
+            }
             Act::OtherColor => self.open_other_color(ctx),
             Act::UseSystemFormats => {
                 let mut st = calc::functions::use_system_formats();
@@ -4683,5 +4690,38 @@ mod tests {
             app.menu_bar_model(&ctx).len() > 3,
             "back to the standard set"
         );
+    }
+}
+
+/// LAY-14 v1.3 §2.9 and APP-15 v1.2 §2.6.1: Layout mode's Page Breaks,
+/// Rulers and Grid, and Browse mode's Ruler, are kept in the preferences:
+/// a file opened again (as after a restart) has them on.
+#[cfg(test)]
+mod view_persistence_tests {
+    use super::*;
+
+    #[test]
+    fn layout_view_and_browse_ruler_kept() {
+        let mut h = crate::ui_tests::harness_for(crate::ui_tests::shop_app());
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        h.state_mut().run_menu(&ctx, Act::Ruler);
+        assert!(prefs::get().flag(prefs::BROWSE_RULER));
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+        h.run_steps(3);
+        for a in [Act::PageBreaks, Act::Rulers, Act::Grid] {
+            h.state_mut().run_menu(&ctx, a);
+        }
+        h.run_steps(2);
+        let p = prefs::get();
+        assert!(prefs::LAYOUT_VIEW.iter().all(|k| p.flag(k)));
+        // The file again, as after closing it and restarting.
+        let mut h = crate::ui_tests::harness_for(crate::ui_tests::shop_app());
+        h.run_steps(3);
+        assert!(h.state().app15.ruler);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+        h.run_steps(3);
+        let ds = h.state().designer.as_ref().unwrap();
+        assert!(ds.show_page_breaks && ds.show_rulers && ds.show_grid);
     }
 }

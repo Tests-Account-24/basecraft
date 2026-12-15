@@ -83,9 +83,10 @@
 //!   `11/0000/05/{04,05,06}` (O07's path); the portal filter is
 //!   `25/{04,05,06}` directly (§2.6's wording);
 //! - v1.2: a new layout gets theme 1 (`0B` = `01 01`) and width 1024.0
-//!   (property field 8, also on separators and folders); LAY-04: a new
-//!   layout takes the lowest theme of `06`, which gets BaseCraft's own
-//!   theme when empty ([`crate::themes`]); a new object's field 5 is
+//!   (property field 8, also on separators and folders); LAY-04 v1.5
+//!   §2.10: a new layout takes the file's default theme (`06/01` key
+//!   `18`), else the lowest of `06`, which gets BaseCraft's own theme
+//!   when empty ([`crate::themes`]); a new object's field 5 is
 //!   `{1: {1: {1: 1, 2: 1, 3: [613 = 0]}}, 3: class}`; [`set_layout_width`] changes the entry's
 //!   property block only, not header `07/<id>/02` (🔸).
 //!

@@ -351,6 +351,11 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// The dialog is open (SCR-25 §2.9: a script waits on it).
+pub(crate) fn is_open(ctx: &egui::Context) -> bool {
+    ctx.data(|m| m.get_temp::<Dialog>(dialog_id()).is_some())
+}
+
 pub(crate) fn dialog_id() -> egui::Id {
     egui::Id::NULL.with("manage_value_lists")
 }
@@ -363,6 +368,15 @@ fn free_name(rows: &[Row], base: &str) -> String {
     }
     (2..)
         .map(|i| format!("{base} {i}"))
+        .find(|n| !taken(n))
+        .unwrap_or_default()
+}
+
+/// APP-06 v1.2 §2.5: `vl Copie`, then `vl Copie2` (no space).
+fn copy_name(rows: &[Row], base: &str) -> String {
+    let taken = |n: &str| rows.iter().any(|r| r.name.eq_ignore_ascii_case(n));
+    std::iter::once(base.to_string())
+        .chain((2..).map(|i| format!("{base}{i}")))
         .find(|n| !taken(n))
         .unwrap_or_default()
 }
@@ -601,7 +615,7 @@ impl App {
                 && let Some(i) = sel
             {
                 let mut r = dlg.rows[i].clone();
-                r.name = free_name(&dlg.rows, &format!("{} {}", r.name, t("Copy")));
+                r.name = copy_name(&dlg.rows, &format!("{} {}", r.name, t("Copy")));
                 r.id = None;
                 r.changed = true;
                 dlg.rows.push(r);
@@ -1293,6 +1307,12 @@ mod tests {
         // V10: Dupliquer.
         click(&mut h, "Dupliquer");
         h.get_by_label("L1 Copie");
+        // APP-06 v1.2 §2.5: the next copy of L1 is « L1 Copie2 ».
+        click(&mut h, "L1");
+        click(&mut h, "Dupliquer");
+        h.get_by_label("L1 Copie2");
+        click(&mut h, "Supprimer");
+        assert_eq!(dialog(&h).unwrap().selected, Some(2), "L1 Copie");
         // V11: Supprimer removes the selected list (the copy) at once.
         click(&mut h, "Supprimer");
         assert!(h.query_by_label("L1 Copie").is_none());

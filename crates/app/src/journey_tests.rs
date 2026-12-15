@@ -489,6 +489,8 @@ fn from_scratch_user_journey() {
 
     // The Clients layout needs a field for the popup: Ville (text).
     assert!(j.menu(&["File", "Manage", "Database…"]));
+    // APP-05 v1.2 §2.6: it reopens on the tab last left (Relationships).
+    assert!(j.click("Fields"), "the Fields tab");
     assert!(j.pick_near("Table:", "Clients"));
     field(&mut j, "Ville", "Text");
     assert!(j.click("OK"));

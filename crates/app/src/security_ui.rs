@@ -1256,8 +1256,9 @@ fn accounts_list(ui: &mut egui::Ui, o: egui::Pos2, m: &mut Manage) {
             p.line_segment([c - egui::vec2(0.0, 4.0), c + egui::vec2(0.0, 4.0)], s);
         },
     );
-    // Painted only: a click on the caption is the button's.
-    wpf::ink(&ui, o, 32.0, 432.0, t("New"), INK);
+    // Hover only: a click on the caption is the button's (VIS-36 still
+    // measures it).
+    wpf::caption(&ui, o, 32.0, 432.0, t("New"), INK);
     if new.clicked() {
         let n = (1..)
             .map(|i| format!("{} {i}", t("Account")))

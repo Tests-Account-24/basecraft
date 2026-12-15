@@ -976,10 +976,15 @@ impl ThemeDialog {
     pub fn cancel(self) {}
 }
 
-/// The theme a new layout gets: the lowest id in `06`, or our
+/// The theme a new layout gets (LAY-04 v1.5 §2.10): the file's default
+/// theme (`06/01` key `18`), else the lowest id in `06`, or our
 /// [`basecraft_theme`] added to an empty catalogue.
 pub(crate) fn layout_theme_in(m: &mut Items, who: Author<'_>) -> Result<u32, ScriptError> {
-    match themes_of(m)?.into_keys().next() {
+    let themes = themes_of(m)?;
+    let set = get(m, header_key(DEFAULT_THEME))
+        .and_then(|v| parse_id_value(v))
+        .filter(|id| themes.contains_key(id));
+    match set.or(themes.into_keys().next()) {
         Some(id) => Ok(id),
         None => add_theme_in(m, &basecraft_theme(), who),
     }

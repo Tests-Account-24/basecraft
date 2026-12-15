@@ -363,6 +363,19 @@ pub fn text(ui: &Ui, o: Pos2, x: f32, y: f32, s: &str, ink: Color32) -> Response
     text_in(ui, r, s, s, ink)
 }
 
+/// [`text`] that takes no click (hover only): a caption drawn over a
+/// button, still named for the measurements; a click on it is the
+/// button's.
+pub fn caption(ui: &Ui, o: Pos2, x: f32, y: f32, s: &str, ink: Color32) {
+    let r = at(o, [x, y, width(ui, s), 15.0]);
+    let id = ui.scope_id().with(("wpf_caption", s, r.min.x as i32));
+    let resp = ui.interact(r, id, Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, s));
+    note_face(ui.ctx(), resp.id);
+    ui.painter()
+        .galley(r.min - vec2(0.0, 1.0), galley(ui, s, ink), ink);
+}
+
 /// `s` painted with its top-left at `(x, y)`, no widget: a caption
 /// FileMaker does not expose (a column header's, a drop-down's label).
 pub fn ink(ui: &Ui, o: Pos2, x: f32, y: f32, s: &str, ink: Color32) {

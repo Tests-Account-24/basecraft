@@ -471,6 +471,24 @@ fn perform_script_parameter_and_result() {
     assert_eq!((o.last_error, h.errors.as_slice()), (104, &[104][..]));
 }
 
+/// SCR-02 v1.1.2 §2.7: `SB` (no *Fin de script*) leaves the result empty,
+/// `SC` sets `c`, `SB` again keeps `c`.
+#[test]
+fn script_result_kept_without_exit() {
+    let main = vec![
+        perform(2, None),
+        var("$$r1", "Get(ScriptResult)"),
+        perform(3, None),
+        var("$$r2", "Get(ScriptResult)"),
+        perform(2, None),
+        exit("$$r1 & \"|\" & $$r2 & \"|\" & Get(ScriptResult)"),
+    ];
+    let sb = vec![var("$$b", "1")];
+    let sc = vec![exit("\"c\"")];
+    let (got, _, _) = run(vec![script(1, main), script(2, sb), script(3, sc)], "");
+    assert_eq!(got, "|c|c");
+}
+
 #[test]
 fn halt_stops_every_level() {
     let main = vec![perform(2, None), var("$$after", "1"), exit("\"no\"")];

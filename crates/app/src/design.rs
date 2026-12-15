@@ -448,6 +448,9 @@ pub struct Designer {
     pub show_guides: bool,
     /// LAY-14 §2.6: View › Page Breaks (off by default).
     pub show_page_breaks: bool,
+    /// LAY-14 v1.3 §2.9: page breaks, rulers and grid as last written to
+    /// the preferences (they survive a restart).
+    kept_view: [bool; 3],
     /// LAY-14 §2.4: the local overrides Edit › Copy Object Style took
     /// (`Some(None)`: a source without any).
     style_clip: Option<Option<Vec<u8>>>,
@@ -640,6 +643,8 @@ impl Designer {
             .unwrap_or(0)
             .max(last)
             + 1;
+        let p = crate::prefs::get();
+        let view = crate::prefs::LAYOUT_VIEW.map(|k| p.flag(k));
         Designer {
             index,
             saved: layout.clone(),
@@ -671,10 +676,11 @@ impl Designer {
             displays,
             fonts,
             next_id,
-            // FileMaker's defaults: no grid, no rulers (VIS-02).
-            show_grid: false,
+            // FileMaker's defaults: no grid, no rulers (VIS-02), then
+            // what was last chosen (LAY-14 v1.3 §2.9).
+            show_grid: view[2],
             snap_grid: false,
-            show_rulers: false,
+            show_rulers: view[1],
             show_inspector: true,
             show_objects: true,
             objects_tab: 0,
@@ -683,7 +689,8 @@ impl Designer {
             field_anchor: None,
             tool_locked: false,
             show_guides: true,
-            show_page_breaks: false,
+            show_page_breaks: view[0],
+            kept_view: view,
             style_clip: None,
             painter: None,
             member_pick: false,
@@ -691,6 +698,19 @@ impl Designer {
             extra: Default::default(),
             parts_ui: None,
             controls: Default::default(),
+        }
+    }
+
+    /// LAY-14 v1.3 §2.9: writes page breaks, rulers and grid to the
+    /// preferences once changed (application-wide, 🔸 per file not ruled
+    /// out).
+    pub(crate) fn keep_view(&mut self) {
+        let view = [self.show_page_breaks, self.show_rulers, self.show_grid];
+        if view != self.kept_view {
+            self.kept_view = view;
+            for (k, on) in crate::prefs::LAYOUT_VIEW.into_iter().zip(view) {
+                crate::prefs::set_flag(k, on);
+            }
         }
     }
 
@@ -1045,11 +1065,12 @@ impl Designer {
     }
 
     /// Deletes the selected objects and everything inside them (locked
-    /// objects stay), or the selected part.
+    /// objects stay), or the selected part (APP-08 v1.1 §2.3: one with
+    /// objects asks first).
     pub fn delete_selection(&mut self) {
         if self.sel.is_empty() {
             if let Some(p) = self.sel_part {
-                self.delete_part(p);
+                self.delete_selected_part(p);
             }
             return;
         }
@@ -1160,7 +1181,8 @@ impl Designer {
         if copy || cut {
             self.copy();
         }
-        if cut {
+        // APP-08 v1.1 §2.3: Cut leaves a selected part alone.
+        if cut && !self.sel.is_empty() {
             self.delete_selection();
         }
         if paste {

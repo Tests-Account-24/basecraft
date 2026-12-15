@@ -5264,8 +5264,8 @@ impl App {
             changed: false,
             discard: false,
             focus_name: true,
-            // 🔸 FileMaker opened on Rubriques in the tests.
-            tab: Tab::Fields,
+            // APP-05 §2.6: Rubriques in a fresh file, then the last tab.
+            tab: self.manage_db_tab.unwrap_or(Tab::Fields),
             alert: None,
             ask: None,
             table_sel: None,
@@ -5358,6 +5358,9 @@ impl App {
             close = Some(false);
         }
         dlg.options_dialog(ctx);
+        if close.is_some() {
+            self.manage_db_tab = Some(dlg.tab);
+        }
         match close {
             Some(true) => {
                 if let Err(e) = self.commit_manage_database(&dlg) {
@@ -6500,6 +6503,9 @@ mod tests {
         assert!(!h.state().dirty);
         h.state_mut().open_manage_database();
         h.run_steps(2);
+        // APP-05 v1.2 §2.6: back on Tables, the tab it was left on.
+        assert_eq!(dlg(&mut h).tab, Tab::Tables);
+        click(&mut h, l("Rubriques", "Fields"));
         assert!(shown(&h, l("0 rubrique", "0 field")));
     }
 
@@ -6575,6 +6581,47 @@ mod tests {
         assert_eq!((got.len(), got), (5, want));
         drop(app);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// APP-14 v1.1 §2.3: `2024 Sales #1` is not a good table name, so the
+    /// table and its layout are both « Table », with the 5 fields.
+    #[test]
+    fn blank_file_odd_name_gives_table() {
+        let dir = std::env::temp_dir().join(format!("bc_app14b_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("2024 Sales #1.fmp12");
+        let mut app = App::default();
+        app.create_blank_at(&p).unwrap();
+        let dlg = app.manage_db.as_ref().unwrap();
+        assert_eq!(dlg.tab, Tab::Fields);
+        assert_eq!(dlg.db.tables[0].name, "Table");
+        assert_eq!(dlg.db.tables[0].fields.len(), 5);
+        let d = app.doc.as_ref().unwrap();
+        assert_eq!(d.name, "2024 Sales #1");
+        assert_eq!(d.layouts[0].name, "Table");
+        assert_eq!(crate::launch::blank_table_name("Z3"), "Z3");
+        drop(app);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// APP-05 v1.2 §2.6: Rubriques in a fresh file, then the tab it was
+    /// left on, after Annuler and after OK.
+    #[test]
+    fn reopens_on_last_tab() {
+        let mut h = harness();
+        assert_eq!(dlg(&mut h).tab, Tab::Fields);
+        click(&mut h, "Tables");
+        click(&mut h, l("Annuler", "Cancel"));
+        assert!(h.state().manage_db.is_none());
+        h.state_mut().open_manage_database();
+        h.run_steps(4);
+        assert_eq!(dlg(&mut h).tab, Tab::Tables);
+        click(&mut h, l("Liens", "Relationships"));
+        click(&mut h, "OK");
+        assert!(h.state().manage_db.is_none());
+        h.state_mut().open_manage_database();
+        h.run_steps(4);
+        assert_eq!(dlg(&mut h).tab, Tab::Relationships);
     }
 
     /// APP-02 §2.2 (A01, A05): bit `8000` of the file options, on in a

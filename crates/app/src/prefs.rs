@@ -344,6 +344,12 @@ pub fn get() -> Prefs {
 pub const NEW_INSPECTOR: &str = "new_inspector";
 pub const A11Y_INSPECTOR: &str = "accessibility_inspector";
 
+/// LAY-14 v1.3 §2.9: Layout mode's *Sauts de page*, *Règles*, *Afficher
+/// la grille*, kept across restarts.
+pub const LAYOUT_VIEW: [&str; 3] = ["layout_page_breaks", "layout_rulers", "layout_grid"];
+/// APP-15 v1.2 §2.6.1: Browse mode's *Affichage › Règle*.
+pub const BROWSE_RULER: &str = "browse_ruler";
+
 /// Sets check box `key` of [`Prefs::extra`] and writes the settings file.
 pub fn set_flag(key: &str, on: bool) {
     let mut p = get();

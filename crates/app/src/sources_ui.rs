@@ -115,6 +115,11 @@ fn path_lines(paths: &str) -> Vec<SourcePath> {
         .collect()
 }
 
+/// The dialog is open (SCR-25 §2.9: a script waits on it).
+pub(crate) fn is_open(ctx: &egui::Context) -> bool {
+    ctx.data(|m| m.get_temp::<Dialog>(dialog_id()).is_some())
+}
+
 fn dialog_id() -> egui::Id {
     egui::Id::NULL.with("data_sources")
 }
