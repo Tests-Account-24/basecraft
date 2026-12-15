@@ -431,12 +431,28 @@ impl App {
                 self.insert_now(ctx, "Current User Name");
             }
         }
+        crate::fmclip::flush_rtf(ctx);
         if self.mode() != Mode::Browse || self.active.is_some() {
             return;
         }
+        // APP-11 v1.1 §2.6: what was typed after a style set at the
+        // insertion point takes it.
+        self.typing_style(ctx);
         let key = |m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         let field = last_focus(ctx).filter(|f| f.record.is_some()).map(|f| f.id);
         let focus = ctx.memory(|m| m.focused());
+        // APP-11 §2.5: Copy or Cut in a field also puts the selection on
+        // the clipboard as Rich Text Format.
+        if let Some(f) = last_focus(ctx).filter(|f| f.record.is_some() && Some(f.id) == focus)
+            && ctx.input(|i| {
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Copy | egui::Event::Cut))
+            })
+            && let Some(r) = self.selection_rtf(ctx, f)
+        {
+            crate::fmclip::add_rtf_later(ctx, r);
+        }
         // Edit › Spelling › Correct Word… (Ctrl+Shift+Y), LOC-03 §2.1.
         if field.is_some()
             && focus == field
@@ -464,13 +480,13 @@ impl App {
         // Ctrl+I, which they would match too).
         if let Some(f) = last_focus(ctx).filter(|f| f.record.is_some() && Some(f.id) == focus) {
             use crate::textstyle::Fmt;
-            use fmstore::styled::{align, mask};
+            use fmstore::styled::{align, attr};
             let cs = M::COMMAND | M::SHIFT;
             let cmd = [
                 (Key::P, Fmt::Plain),
-                (Key::B, Fmt::Face(mask::BOLD)),
-                (Key::I, Fmt::Face(mask::ITALIC)),
-                (Key::U, Fmt::Face(mask::UNDERLINE)),
+                (Key::B, Fmt::Face(attr::BOLD)),
+                (Key::I, Fmt::Face(attr::ITALIC)),
+                (Key::U, Fmt::Face(attr::UNDERLINE)),
                 (Key::L, Fmt::Align(align::LEFT)),
             ]
             .into_iter()

@@ -350,11 +350,11 @@ impl Step {
 // `<<n>>` as in FileMaker; within a few points elsewhere).
 /// APP-11 v1.1 §2.6: the faces Format › Style sets on a text object in
 /// Layout mode (its style's, as the Inspector's B I U S).
-pub(crate) const LAYOUT_FACES: [u16; 4] = [
-    fmstore::styled::mask::BOLD,
-    fmstore::styled::mask::ITALIC,
-    fmstore::styled::mask::UNDERLINE,
-    fmstore::styled::mask::STRIKE,
+pub(crate) const LAYOUT_FACES: [fmstore::styled::Attr; 4] = [
+    fmstore::styled::attr::BOLD,
+    fmstore::styled::attr::ITALIC,
+    fmstore::styled::attr::UNDERLINE,
+    fmstore::styled::attr::STRIKE,
 ];
 
 fn text_width(t: &str) -> f64 {
@@ -3809,16 +3809,16 @@ impl Designer {
     /// text (« 200 → 88 pt » after *Gras*). False with no text object.
     pub(crate) fn format_texts(&mut self, doc: &Doc, f: &crate::textstyle::Fmt) -> bool {
         use crate::textstyle::Fmt;
-        use fmstore::styled::mask;
+        use fmstore::styled::{Attr, attr};
         let ids = self.text_targets();
         let Some((cur, _)) = self.text_style(doc) else {
             return false;
         };
-        let face = |m: u16| match m {
-            mask::BOLD => Some((prop::FONT_WEIGHT, 2, 1, "bold")),
-            mask::ITALIC => Some((prop::FONT_STYLE, 2, 1, "italic")),
-            mask::UNDERLINE => Some((prop::UNDERLINE, 1, 0, "underline")),
-            mask::STRIKE => Some((prop::STRIKETHROUGH, 1, 0, "strike")),
+        let face = |a: Attr| match a {
+            attr::BOLD => Some((prop::FONT_WEIGHT, 2, 1, "bold")),
+            attr::ITALIC => Some((prop::FONT_STYLE, 2, 1, "italic")),
+            attr::UNDERLINE => Some((prop::UNDERLINE, 1, 0, "underline")),
+            attr::STRIKE => Some((prop::STRIKETHROUGH, 1, 0, "strike")),
             _ => None,
         };
         let size = |s: u16| Some(pt(f64::from(s)));

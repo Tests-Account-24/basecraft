@@ -325,6 +325,8 @@ enum Act {
     Ruler,
     /// APP-15 §2.7: Format › Text Color › Other Color…
     OtherColor,
+    /// Format › Use System Formats (LOC-01 §2.3 item 3).
+    UseSystemFormats,
     /// APP-15 §2.2: a Help item's web page; Help › About.
     Help(&'static str),
     About,
@@ -1673,7 +1675,7 @@ impl App {
 
     fn format_menu(&self, ctx: &egui::Context) -> Vec<Node> {
         use crate::textstyle::{ALIGNS, Fmt, SIZES, swatch_colors};
-        use fmstore::styled::{align, mask};
+        use fmstore::styled::attr;
         // APP-11 §2.1: the text commands act on the field entered in
         // Browse mode, greyed otherwise; the style there is checked.
         // v1.1 §2.6: in Layout mode, on the text objects selected (font,
@@ -1737,11 +1739,12 @@ impl App {
                 true,
             ));
         }
-        // Layout mode: the faces a text object's style has (the Inspector's).
-        let face = |fr: &str, en: &str, k: &str, m: u16| {
-            let c = is(&|c| c.has(m));
-            let face_on = field.is_some() || crate::design::LAYOUT_FACES.contains(&m);
-            checked(it(fr, en, k, on && face_on, Act::Fmt(Fmt::Face(m))), c)
+        // APP-11 v1.1 §2.6: every Style command acts in Browse mode,
+        // checked afterwards; Layout mode has only the Inspector's B I U S.
+        let face = |fr: &str, en: &str, k: &str, a| {
+            let c = is(&|c| c.has(a));
+            let face_on = field.is_some() || crate::design::LAYOUT_FACES.contains(&a);
+            checked(it(fr, en, k, on && face_on, Act::Fmt(Fmt::Face(a))), c)
         };
         let style = vec![
             cmd(
@@ -1751,34 +1754,35 @@ impl App {
                 is(&|c| c.plain()),
                 Fmt::Plain,
             ),
-            face("Gras", "Bold", "Ctrl+Shift+B", mask::BOLD),
-            face("Italique", "Italic", "Ctrl+Shift+I", mask::ITALIC),
-            face("Souligné", "Underline", "Ctrl+Shift+U", mask::UNDERLINE),
-            grey("Mots soulignés", "Word Underline", ""),
-            grey("Double souligné", "Double Underline", ""),
-            grey("Condensé", "Condense", ""),
-            grey("Etendu", "Extend", ""),
-            face("Barré", "Strikethrough", "", mask::STRIKE),
-            grey("Petites Majuscules", "Small Caps", ""),
+            face("Gras", "Bold", "Ctrl+Shift+B", attr::BOLD),
+            face("Italique", "Italic", "Ctrl+Shift+I", attr::ITALIC),
+            face("Souligné", "Underline", "Ctrl+Shift+U", attr::UNDERLINE),
+            face("Mots soulignés", "Word Underline", "", attr::WORD_UNDERLINE),
+            face(
+                "Double souligné",
+                "Double Underline",
+                "",
+                attr::DOUBLE_UNDERLINE,
+            ),
+            face("Condensé", "Condense", "", attr::CONDENSE),
+            face("Etendu", "Extend", "", attr::EXTEND),
+            face("Barré", "Strikethrough", "", attr::STRIKE),
+            face("Petites Majuscules", "Small Caps", "", attr::SMALL_CAPS),
             Sep,
-            face("Mettre en surbrillance", "Highlight", "", mask::HIGHLIGHT),
+            face("Mettre en surbrillance", "Highlight", "", attr::HIGHLIGHT),
             Sep,
-            face("MAJUSCULES", "UPPERCASE", "", mask::UPPER),
-            grey("minuscules", "lowercase", ""),
-            grey("Nom propre", "Title Case", ""),
+            face("MAJUSCULES", "UPPERCASE", "", attr::UPPER),
+            face("minuscules", "lowercase", "", attr::LOWER),
+            face("Nom propre", "Title Case", "", attr::TITLE),
             Sep,
-            face("Exposant", "Superscript", "", mask::SUPER),
-            grey("Indice", "Subscript", ""),
+            face("Exposant", "Superscript", "", attr::SUPER),
+            face("Indice", "Subscript", "", attr::SUB),
         ];
         let mut aligns: Vec<Node> = ALIGNS
             .iter()
             .map(|(fr, en, k, a)| {
                 let c = is(&|c| c.align() == *a);
-                // 🔸 APP-11: *Justifié* not observed.
-                match *a {
-                    align::JUSTIFY => checked(grey(fr, en, k), c),
-                    _ => checked(it(fr, en, k, para_on, Act::Fmt(Fmt::Align(*a))), c),
-                }
+                checked(it(fr, en, k, para_on, Act::Fmt(Fmt::Align(*a))), c)
             })
             .collect();
         // Greyed in Browse mode whatever the field (§2.1).
@@ -1843,6 +1847,21 @@ impl App {
         let color = sub("Couleur de texte", "Text Color", colors);
         let Some(ds) = self.designer.as_ref() else {
             v.push(color);
+            // LOC-01 v1.4 §2.10: only when the file's formats differ from
+            // the system's. 🔸 Its place in the menu was not seen: last.
+            if self.doc.as_ref().is_some_and(|d| d.db.formats_differ()) {
+                v.push(Sep);
+                v.push(checked(
+                    it(
+                        "Formats du système",
+                        "Use System Formats",
+                        "",
+                        true,
+                        Act::UseSystemFormats,
+                    ),
+                    calc::functions::use_system_formats().0,
+                ));
+            }
             return v;
         };
         v.extend([
@@ -3125,6 +3144,11 @@ impl App {
             Act::Ruler => self.app15.ruler ^= true,
             Act::Orientation(v) => self.app15.orientation = Some(v),
             Act::OtherColor => self.open_other_color(ctx),
+            Act::UseSystemFormats => {
+                let mut st = calc::functions::use_system_formats();
+                st.toggle();
+                calc::functions::set_use_system_formats(st.0);
+            }
             Act::Help(url) => crate::script_ui::open_url(url),
             Act::About => self.app15.about = true,
             Act::Snapshot => self.save_snapshot(),
@@ -3270,6 +3294,12 @@ impl App {
                 if let Some(mut st) = egui::TextEdit::load_state(ctx, f.id) {
                     st.cursor.set_char_range(self.menu_state.selection);
                     st.store(ctx, f.id);
+                }
+                // APP-11 §2.5: the copied selection as RTF too.
+                if matches!(a, Act::Copy | Act::Cut)
+                    && let Some(r) = self.selection_rtf(ctx, f)
+                {
+                    crate::fmclip::add_rtf_later(ctx, r);
                 }
                 return send_to_field(ctx, f, &a);
             }
@@ -3929,6 +3959,92 @@ mod tests {
             v.starts_with(&format!("{today} ")) && v.len() > today.len() + 1,
             "{v}"
         );
+    }
+
+    /// FND-01 v1.5 §2.9.1: in a number request field, Current Date and
+    /// Current Time insert the text in the file's formats (`15/12/2026`,
+    /// `20:16:41` in a French file), whatever the field's type.
+    #[test]
+    fn find_mode_insert_now_in_a_number_field() {
+        let ctx = egui::Context::default();
+        let mut app = a1();
+        let t = app.table().unwrap();
+        let d = app.doc.as_mut().unwrap();
+        d.db.locale.elements = Some(calc::value::preset(24));
+        let number =
+            d.db.table(t)
+                .unwrap()
+                .fields
+                .iter()
+                .find(|f| f.data_type == fmp12::schema::DataType::Number);
+        let key = number.map_or(1, |f| f.id);
+        app.enter_find();
+        let f = crate::toolbar::Focus {
+            id: egui::Id::NULL.with("find_number"),
+            record: None,
+            find: Some(key),
+        };
+        app.menu_state.field = Some(f);
+        crate::toolbar::set_focus(&ctx, f);
+        app.insert_now(&ctx, "Current Date");
+        let date = app.request[&key].clone();
+        let b = date.as_bytes();
+        assert!(
+            date.len() == 10 && b[2] == b'/' && b[5] == b'/',
+            "dd/mm/yyyy: {date}"
+        );
+        app.request.insert(key, String::new());
+        crate::toolbar::set_focus(&ctx, f);
+        app.insert_now(&ctx, "Current Time");
+        let time = &app.request[&key];
+        let b = time.as_bytes();
+        assert!(
+            time.len() == 8 && b[2] == b':' && b[5] == b':',
+            "hh:mm:ss: {time}"
+        );
+    }
+
+    /// LAY-07 v1.2 §2.7: list and table views not allowed by Layout Setup
+    /// are greyed in the View menu; Form view is checked.
+    #[test]
+    fn views_not_allowed_are_greyed() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        i18n::set_french(Some(false));
+        let mut app = a1();
+        app.enforce_view();
+        for (path, want) in [
+            ("View > View as Form", (false, true)),
+            ("View > View as List", (true, false)),
+            ("View > View as Table", (true, false)),
+        ] {
+            assert_eq!(row(&mut app, &ctx, path), Some(want), "{path}");
+        }
+        i18n::set_french(None);
+    }
+
+    /// LOC-01 v1.4 §2.10: Format › Use System Formats only when the file's
+    /// formats differ from the system's; it toggles the state, checked.
+    #[test]
+    fn use_system_formats_item() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        i18n::set_french(Some(false));
+        let mut app = a1();
+        let path = "Format > Use System Formats";
+        let differ = app.doc.as_ref().unwrap().db.formats_differ();
+        assert_eq!(row(&mut app, &ctx, path).is_some(), differ);
+        let d = app.doc.as_mut().unwrap();
+        let mut other = d.db.file_locale().clone();
+        other.currency_symbol.push('x');
+        d.db.locale.elements = Some(Box::leak(Box::new(other)));
+        calc::functions::set_use_system_formats(true);
+        assert_eq!(row(&mut app, &ctx, path), Some((false, true)));
+        app.run_menu(&ctx, Act::UseSystemFormats);
+        assert!(!calc::functions::use_system_formats().0);
+        assert_eq!(row(&mut app, &ctx, path), Some((false, false)));
+        calc::functions::set_use_system_formats(true);
+        i18n::set_french(None);
     }
 
     /// A row of the bar, by path: (greyed, checked).

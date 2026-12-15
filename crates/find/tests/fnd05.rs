@@ -151,7 +151,10 @@ fn uncertain_cases() {
     assert_eq!(win.omit_multiple(1), Err(OmitError::OutOfRange { max: 0 }));
     win.show_all(&table);
     assert_eq!((win.record_number(), win.current_record()), (1, Some(1)));
-    assert_eq!(win.omit_multiple(0), Err(OmitError::OutOfRange { max: 50 }));
+    // FND-05 v1.1 §2.6: 0 omits nothing, no alert; Show Omitted Only with
+    // every record found gives an empty found set.
+    assert_eq!(win.omit_multiple(0), Ok(()));
+    assert_eq!(win.records.len(), 50);
     win.show_omitted(&table);
     assert_eq!((win.records.len(), win.record_number()), (0, 0));
     let mut win = FoundSet::new(table.records());

@@ -1315,6 +1315,11 @@ fn records_menu_and_m8_dialogs() {
     shot(&mut h, "m8_03_find_replace");
     h.get_by_label(t("Replace All")).click();
     h.run_steps(2);
+    // APP-12 v1.1 §2.5: Replace All asks first; OK replaces.
+    assert_eq!(invoices(&h, "ClientName"), ["Ada", "Bob", "Ada", "Bob"]);
+    h.get_by_label_contains("“bob”");
+    h.get_by_label("OK").click();
+    h.run_steps(2);
     assert_eq!(
         invoices(&h, "ClientName"),
         ["Ada", "Robert", "Ada", "Robert"]
@@ -1330,7 +1335,9 @@ fn records_menu_and_m8_dialogs() {
     h.run_steps(1);
     h.get_by_label(t("Find Next")).click();
     h.run_steps(2);
-    h.get_by_label(t("No match found."));
+    // APP-12 v1.1 §2.5: no match shows nothing (the last status gone).
+    assert!(h.query_by_label_contains("occurrence").is_none());
+    assert!(h.state().messages.is_empty());
     h.state_mut().close_find();
     h.run_steps(2);
 
@@ -1365,7 +1372,16 @@ fn records_menu_and_m8_dialogs() {
         egui::Key::T,
     );
     h.run_steps(2);
-    // VIS-50: « 1 » selected on opening.
+    // VIS-50: « 1 » selected on opening. FND-05 v1.1 §2.6: digits only,
+    // `-` and `a` refused (the selection kept).
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, t("omit"))
+        .type_text("-a");
+    h.run_steps(1);
+    let omit_box = |h: &Harness<'_, App>| {
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, t("omit"))
+            .value()
+    };
+    assert_eq!(omit_box(&h).as_deref(), Some("1"));
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, t("omit"))
         .type_text("2");
     h.run_steps(1);

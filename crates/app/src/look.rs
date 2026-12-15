@@ -629,7 +629,16 @@ impl Look {
             if on(face::SUPERSCRIPT) {
                 fmt.valign = egui::Align::Min;
             }
-            let s = if on(face::UPPERCASE) {
+            // Condense and Extend: CAL-11's CSS (∓2 px letter spacing).
+            if on(face::CONDENSE) {
+                fmt.extra_letter_spacing = -2.0;
+            } else if on(face::EXTEND) {
+                fmt.extra_letter_spacing = 2.0;
+            }
+            let title = face::UPPERCASE | face::LOWERCASE;
+            let s = if f & title == title {
+                title_case(s)
+            } else if on(face::UPPERCASE) || on(face::SMALL_CAPS) {
                 s.to_uppercase()
             } else if on(face::LOWERCASE) {
                 s.to_lowercase()
@@ -680,6 +689,21 @@ fn stroke_sides(painter: &egui::Painter, r: Rect, rad: CornerRadius, sides: [(f3
     side(ri, r.right_top(), r.right_bottom());
     side(b, r.left_bottom(), r.right_bottom());
     side(le, r.left_top(), r.left_bottom());
+}
+
+/// *Nom propre*: each word's first letter upper case, the rest lower.
+fn title_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut start = true;
+    for c in s.chars() {
+        if start {
+            out.extend(c.to_uppercase());
+        } else {
+            out.extend(c.to_lowercase());
+        }
+        start = !c.is_alphanumeric();
+    }
+    out
 }
 
 #[cfg(test)]

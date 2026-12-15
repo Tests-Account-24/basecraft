@@ -290,7 +290,7 @@ fn format_menu_on_a_text_object() {
     let ds = app.designer.as_mut().unwrap();
     assert!(ds.format_texts(
         &doc,
-        &crate::textstyle::Fmt::Face(fmstore::styled::mask::BOLD)
+        &crate::textstyle::Fmt::Face(fmstore::styled::attr::BOLD)
     ));
     let o = ds.object(id).unwrap();
     let theme = doc.db.themes.iter().find(|t| t.number == ds.layout.theme);

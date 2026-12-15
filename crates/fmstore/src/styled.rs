@@ -38,6 +38,12 @@ pub mod mask {
     pub const STRIKE: u16 = 0x0400;
     pub const UPPER: u16 = 0x1000;
     pub const SUPER: u16 = 0x2000;
+    /// 🔸 *Petites Majuscules* (APP-11 v1.1 §2.6): its mask bit was not
+    /// read; BaseCraft's, in memory only, never written
+    /// ([`super::Styled::stored`]).
+    pub const SMALL_CAPS: u16 = 0x0800;
+    /// 🔸 *Condensé* / *Etendu* (§2.6): as above.
+    pub const WIDTH: u16 = 0x4000;
 }
 
 /// Face bits, the two face bytes read big-endian (§2.3: bold `01 00`,
@@ -50,17 +56,95 @@ pub mod face {
     pub const STRIKE: u16 = 0x0001;
     pub const SUPER: u16 = 0x0004;
     pub const UPPER: u16 = 0x0010;
+    // APP-11 v1.1 §2.6 adds the other commands of *Format › Style*. Their
+    // face bits were not read; they are taken from CAL-11 §2.3's style
+    // constants, which give the seven read above bit for bit (Bold 256 =
+    // `01 00`, Strikethrough 1 = `00 01`…).
+    pub const SMALL_CAPS: u16 = 0x0002;
+    pub const SUB: u16 = 0x0008;
+    pub const LOWER: u16 = 0x0020;
+    /// Titlecase = Uppercase + Lowercase (CAL-11).
+    pub const TITLE: u16 = 0x0030;
+    pub const WORD_UNDERLINE: u16 = 0x0040;
+    pub const DOUBLE_UNDERLINE: u16 = 0x0080;
+    pub const CONDENSE: u16 = 0x2000;
+    pub const EXTEND: u16 = 0x4000;
 }
 
-/// Each face attribute: its mask bit and its face bit.
-pub const FACES: [(u16, u16); 7] = [
+/// A face attribute, one command of *Format › Style*: its mask bit, its
+/// face bits, and the face bits of its group (the choices that exclude
+/// each other: the underlines, the cases, super- and subscript, condense
+/// and extend), which share the mask bit.
+///
+/// 🔸 The group's shared mask bit is BaseCraft's reading for the
+/// attributes APP-11 v1.1 §2.6 adds (only their RTF was read): the cases
+/// are one 2-bit field in CAL-11 (Titlecase = Uppercase + Lowercase), and
+/// the other groups are read the same way. Only the seven attributes of
+/// §2.3 are written ([`Styled::stored`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attr {
+    pub mask: u16,
+    pub face: u16,
+    pub group: u16,
+}
+
+/// The face attributes ([`Attr`]).
+pub mod attr {
+    use super::{Attr, face, mask};
+    const UL: u16 = face::UNDERLINE | face::WORD_UNDERLINE | face::DOUBLE_UNDERLINE;
+    const CASE: u16 = face::TITLE;
+    const SCRIPT: u16 = face::SUPER | face::SUB;
+    const WIDTH: u16 = face::CONDENSE | face::EXTEND;
+    const fn a(mask: u16, face: u16, group: u16) -> Attr {
+        Attr { mask, face, group }
+    }
+    pub const BOLD: Attr = a(mask::BOLD, face::BOLD, face::BOLD);
+    pub const ITALIC: Attr = a(mask::ITALIC, face::ITALIC, face::ITALIC);
+    pub const UNDERLINE: Attr = a(mask::UNDERLINE, face::UNDERLINE, UL);
+    pub const WORD_UNDERLINE: Attr = a(mask::UNDERLINE, face::WORD_UNDERLINE, UL);
+    pub const DOUBLE_UNDERLINE: Attr = a(mask::UNDERLINE, face::DOUBLE_UNDERLINE, UL);
+    pub const CONDENSE: Attr = a(mask::WIDTH, face::CONDENSE, WIDTH);
+    pub const EXTEND: Attr = a(mask::WIDTH, face::EXTEND, WIDTH);
+    pub const STRIKE: Attr = a(mask::STRIKE, face::STRIKE, face::STRIKE);
+    pub const SMALL_CAPS: Attr = a(mask::SMALL_CAPS, face::SMALL_CAPS, face::SMALL_CAPS);
+    pub const HIGHLIGHT: Attr = a(mask::HIGHLIGHT, face::HIGHLIGHT, face::HIGHLIGHT);
+    pub const UPPER: Attr = a(mask::UPPER, face::UPPER, CASE);
+    pub const LOWER: Attr = a(mask::UPPER, face::LOWER, CASE);
+    pub const TITLE: Attr = a(mask::UPPER, face::TITLE, CASE);
+    pub const SUPER: Attr = a(mask::SUPER, face::SUPER, SCRIPT);
+    pub const SUB: Attr = a(mask::SUPER, face::SUB, SCRIPT);
+    /// Every attribute; the first of each mask bit is the one
+    /// [`super::CharStyle::set_face_attr`] sets.
+    pub const ALL: [Attr; 15] = [
+        BOLD,
+        ITALIC,
+        UNDERLINE,
+        WORD_UNDERLINE,
+        DOUBLE_UNDERLINE,
+        CONDENSE,
+        EXTEND,
+        STRIKE,
+        SMALL_CAPS,
+        HIGHLIGHT,
+        UPPER,
+        LOWER,
+        TITLE,
+        SUPER,
+        SUB,
+    ];
+}
+
+/// Each face mask bit and the face bits it governs.
+pub const FACES: [(u16, u16); 9] = [
     (mask::BOLD, face::BOLD),
     (mask::ITALIC, face::ITALIC),
-    (mask::UNDERLINE, face::UNDERLINE),
+    (mask::UNDERLINE, attr::UNDERLINE.group),
     (mask::HIGHLIGHT, face::HIGHLIGHT),
     (mask::STRIKE, face::STRIKE),
-    (mask::SUPER, face::SUPER),
-    (mask::UPPER, face::UPPER),
+    (mask::SUPER, attr::SUPER.group),
+    (mask::UPPER, attr::UPPER.group),
+    (mask::SMALL_CAPS, face::SMALL_CAPS),
+    (mask::WIDTH, attr::CONDENSE.group),
 ];
 
 /// Mask bits of a paragraph style.
@@ -145,18 +229,28 @@ impl CharStyle {
             .filter(|(m, _)| self.has(*m))
             .fold(0, |f, (_, b)| f | (self.face() & b))
     }
-    /// Sets (`on`) or clears face attribute `m` and its face bit.
+    /// Sets (`on`) or clears face attribute `m` (a mask bit: the first
+    /// [`attr::ALL`] entry of it).
     pub fn set_face_attr(&mut self, m: u16, on: bool) {
-        let Some(&(_, b)) = FACES.iter().find(|(x, _)| *x == m) else {
-            return;
-        };
+        if let Some(a) = attr::ALL.iter().find(|a| a.mask == m) {
+            self.set_attr(*a, on);
+        }
+    }
+    /// Whether attribute `a` is on: its mask bit set and its group's face
+    /// bits equal to its own.
+    pub fn has_attr(&self, a: Attr) -> bool {
+        self.has(a.mask) && self.face() & a.group == a.face
+    }
+    /// Sets attribute `a` (replacing the others of its group), or clears
+    /// it when it is on.
+    pub fn set_attr(&mut self, a: Attr, on: bool) {
         let (mk, fc) = (self.mask(), self.face());
         if on {
-            self.set_mask(mk | m);
-            self.set_face(fc | b);
-        } else {
-            self.set_mask(mk & !m);
-            self.set_face(fc & !b);
+            self.set_mask(mk | a.mask);
+            self.set_face((fc & !a.group) | a.face);
+        } else if self.has_attr(a) {
+            self.set_mask(mk & !a.mask);
+            self.set_face(fc & !a.group);
         }
     }
     /// *Texte brut*: every attribute cleared, the context's size and colour.
@@ -366,6 +460,44 @@ impl Styled {
     /// (STO-04, [`crate::text::text_items`]) when [`Self::is_plain`], else
     /// the node: marker, header, text slices, marker `FF`, runs.
     pub fn items(&self, at: &[Key]) -> Result<Vec<Item>, EncodeError> {
+        self.stored().encode(at)
+    }
+
+    /// The runs as written: only the attributes whose stored form was
+    /// read (§2.3). 🔸 Those APP-11 v1.1 §2.6 adds (word and double
+    /// underline, condense, extend, small caps, lower and title case,
+    /// subscript) and *Justifié* have no read byte form: kept while the
+    /// file is open, dropped on saving (as CAL-11's, `engine::calc_styles`).
+    pub fn stored(&self) -> Styled {
+        const READ: [Attr; 7] = [
+            attr::BOLD,
+            attr::ITALIC,
+            attr::UNDERLINE,
+            attr::HIGHLIGHT,
+            attr::STRIKE,
+            attr::SUPER,
+            attr::UPPER,
+        ];
+        let mut s = self.clone();
+        for (_, c) in &mut s.chars {
+            for a in attr::ALL {
+                if c.has_attr(a) && !READ.contains(&a) {
+                    c.set_attr(a, false);
+                }
+            }
+        }
+        s.chars.dedup_by(|b, a| a.1 == b.1);
+        for (_, p) in &mut s.paras {
+            if p.mask() & para::ALIGN != 0 && p.align() == align::JUSTIFY {
+                p.set_mask(p.mask() & !para::ALIGN);
+                p.0[29] = align::LEFT;
+            }
+        }
+        s.paras.dedup_by(|b, a| a.1 == b.1);
+        s
+    }
+
+    fn encode(&self, at: &[Key]) -> Result<Vec<Item>, EncodeError> {
         if self.is_plain() {
             return crate::text::text_items(at, &self.text);
         }
@@ -617,6 +749,25 @@ mod tests {
         assert_eq!(r.chars, vec![(0, base), (1, bold()), (4, base)]);
         // Nothing in common: no style kept.
         assert!(s.fit("zz").is_none());
+    }
+
+    /// APP-11 v1.1 §2.6: the attributes with no read byte form (word
+    /// underline, justify…) are dropped on writing; bold is kept.
+    #[test]
+    fn unread_attributes_not_written() {
+        let base = CharStyle::plain(16, GREY);
+        let mut s = Styled::plain("abcd");
+        s.apply_chars(0..2, base, |c| c.set_attr(attr::WORD_UNDERLINE, true));
+        s.apply_chars(2..4, base, |c| c.set_attr(attr::BOLD, true));
+        let mut bold = base;
+        bold.set_attr(attr::BOLD, true);
+        assert_eq!(s.stored().chars, vec![(0, base), (2, bold)]);
+        let mut w = Styled::plain("ab");
+        w.apply_chars(0..2, base, |c| c.set_attr(attr::TITLE, true));
+        w.apply_paras(0..0, ParaStyle::new(0, 1.0, align::LEFT), |p| {
+            p.set_align(align::JUSTIFY)
+        });
+        assert!(!w.is_plain() && w.stored().is_plain());
     }
 
     #[test]
