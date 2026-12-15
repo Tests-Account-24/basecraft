@@ -1201,11 +1201,26 @@ const WINDOWS: &[Vis] = &[
     Vis {
         id: "VIS-78",
         crop: Crop::Area(|| modal("tab_order")),
-        open: |h| {
-            h.state_mut().enter_layout();
-            h.run_steps(2);
-            h.state_mut().designer.as_mut().unwrap().open_tab_order();
-        },
+        open: tab_order_state,
+    },
+    Vis {
+        id: "VIS-78b",
+        crop: Crop::Frame,
+        // The arrows on the layout, the panel open over it.
+        open: tab_order_state,
+    },
+    Vis {
+        id: "VIS-77",
+        crop: Crop::Area(|| {
+            let title = design::controls_ui::t("Slide Control Setup");
+            egui::Id::NULL.with(("setup_panel", title))
+        }),
+        open: |h| setup_panel(h, design::Tool::SlideControl),
+    },
+    Vis {
+        id: "VIS-70",
+        crop: Crop::Area(|| modal("save_record")),
+        open: |h| h.state_mut().ask_save(),
     },
     Vis {
         id: "VIS-79",
@@ -1279,6 +1294,71 @@ fn custom_menu_item(h: &mut Harness<'static, App>, then: Option<&str>) {
 }
 
 /// Layout mode, a popover button or button bar inserted: its setup panel.
+/// VIS-78 and VIS-78b's layout (VIS-78b §2): 21 fields in the tab order,
+/// a popover button and a slide control outside it, a text label; the
+/// fixture's fields completed with copies of Nom in a column. Then
+/// Layouts › Set Tab Order….
+fn tab_order_state(h: &mut Harness<'static, App>) {
+    use fmp12::layouts::kind;
+    h.state_mut().enter_layout();
+    h.run_steps(2);
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    let l = &mut ds.layout;
+    let nom = l
+        .objects
+        .iter()
+        .find(|o| o.kind == kind::FIELD && o.parent.is_none())
+        .unwrap()
+        .clone();
+    let first = l.objects.iter().map(|o| o.id).max().unwrap_or(0) + 1;
+    let have = l.objects.iter().filter(|o| o.kind == kind::FIELD).count();
+    for (i, id) in (0..21usize.saturating_sub(have)).zip(first..) {
+        let top = 160.0 + 28.0 * i as f64;
+        let mut f = nom.clone();
+        f.id = id;
+        f.name = String::new();
+        f.parent = None;
+        f.bounds = fmp12::layouts::Bounds {
+            top,
+            left: 620.0,
+            bottom: top + 22.0,
+            right: 860.0,
+        };
+        l.objects.push(f);
+    }
+    let mut fields: Vec<_> = l
+        .objects
+        .iter()
+        .filter(|o| o.kind == kind::FIELD)
+        .map(|o| {
+            let b = l.absolute(o);
+            (b.top, b.left, o.id)
+        })
+        .collect();
+    fields.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    l.tab_order = fields.into_iter().map(|f| f.2).collect();
+    ds.insert_now(design::Tool::PopoverButton);
+    ds.insert_now(design::Tool::SlideControl);
+    // The slide control below the portal (its panels follow it).
+    if let Some(sc) = ds
+        .layout
+        .objects
+        .iter_mut()
+        .find(|o| o.kind == kind::SLIDE_CONTROL)
+    {
+        sc.bounds = fmp12::layouts::Bounds {
+            top: 470.0,
+            left: 140.0,
+            bottom: 640.0,
+            right: 430.0,
+        };
+    }
+    ds.controls.popover = None;
+    ds.controls.slide = None;
+    ds.select([]);
+    ds.open_tab_order();
+}
+
 fn setup_panel(h: &mut Harness<'static, App>, tool: design::Tool) {
     h.state_mut().enter_layout();
     h.run_steps(2);

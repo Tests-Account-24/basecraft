@@ -12,10 +12,16 @@ FileMaker's additions to the last two are in BaseCraft's own dialog before
 the system's (Save a Copy As: the copy's type, open the copy after saving,
 e-mail it greyed; Recover: Check Consistency). BaseCraft's other windows follow from
 `VIS-70`; `VIS-84` to `VIS-104` (the dialogs asked of the analyst on
-2026-12-15) and the references delivered with them (`VIS-71`, `74`, `75`,
-`78` to `80`, `83`) have a snapshot, with three more states of known
-windows: `VIS-83s` (Manage Layouts as it opens), `VIS-102m` (Manage
-External Data Sources) and `VIS-104m` (Manage Value Lists). `VIS-76` and
+2026-12-15) and the references delivered with them (`VIS-70`, `71`, `74`,
+`75`, `77` to `80`, `83`) have a snapshot, with four more states of known
+windows: `VIS-78b` (Set Tab Order's arrows on the layout), `VIS-83s`
+(Manage Layouts as it opens), `VIS-102m` (Manage External Data Sources)
+and `VIS-104m` (Manage Value Lists). `VIS-78b`'s sheet measures drawn
+arrows, no controls: it stays a snapshot with a pixel score (the
+arrows' size and placement are checked by `tab_order_arrows_journey`).
+`VIS-78` and `VIS-78b` open on the sheet's layout: the fixture's fields
+completed to 21 in the tab order, a popover button and a slide control
+(« 21 sur 23 éléments »). `VIS-76` and
 `VIS-81` have no FileMaker window of their own (see their rows). Left out, as the user excluded
 them: the login and encryption password dialogs, Developer Utilities, ODBC
 and Open Remote.
@@ -354,14 +360,14 @@ The 14 snapshots that had moved on main, each against its reference:
 | VIS-45 | f6c9f38 (LAY-12): Largeur/Hauteur/points shown with no device | fixed: shown once a device is chosen |
 | VIS-46 | c439483 (part options): every page option active | fixed: a title header's page breaks greyed, as FileMaker |
 | VIS-53 | *Avancées...* active | accepted, closer (active in FileMaker) |
-| VIS-61 | dab0b35 (Debugger, SCR-02 v1.1 §2.6): the step buttons and the lock active while paused | accepted: the steps are active in FileMaker; the lock is greyed in the capture, active by SCR-02 (its test): for the analyst |
+| VIS-61 | dab0b35 (Debugger, SCR-02 v1.1 §2.6): the step buttons and the lock active while paused | accepted: the steps are active in FileMaker; the lock greyed in every state since SCR-02 v1.1.1, as the capture |
 
 ## Report
 
 Written by `tools/visual/compare.py`; numbers and text only.
 
 <!-- report:start -->
-Visually verified: 89 of 109 windows.
+Visually verified: 92 of 110 windows.
 
 ### VIS-01 — Main window, Browse mode (main.rs)
 
@@ -978,6 +984,15 @@ Status: **pass**
 
 Status: **fail**
 
+### VIS-70 — Save record? (browse.rs)
+
+- Pixels: mean absolute difference 9.5 / 255, 8.7% differ by more than 32 (not gating)
+- Window: FileMaker 347 × 132 px, BaseCraft 345 × 100 px (scale 1 / 1)
+- Controls: 4 of 4 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 1 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
+
 ### VIS-71 — XML Data Source (records.rs)
 
 - Pixels: mean absolute difference 4.8 / 255, 3.1% differ by more than 32 (not gating)
@@ -1009,11 +1024,29 @@ Status: **pass**
 
 Status: **no BaseCraft snapshot** (run the snapshot test).
 
+### VIS-77 — Slide Control Setup (design/controls_ui.rs)
+
+- Pixels: mean absolute difference 12.2 / 255, 10.1% differ by more than 32 (not gating)
+- Window: FileMaker 261 × 180 px, BaseCraft 261 × 180 px (scale 1 / 1)
+- Controls: 15 of 15 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 2 of 8 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
+
 ### VIS-78 — Set Tab Order (design/objects.rs)
 
-- Pixels: mean absolute difference 32.5 / 255, 22.2% differ by more than 32 (not gating)
-- Window: FileMaker 342 × 158 px, BaseCraft 340 × 260 px (scale 1 / 1)
-- Controls: 0 of 8 within ±2 px with the right label and font
+- Pixels: mean absolute difference 8.9 / 255, 8.1% differ by more than 32 (not gating)
+- Window: FileMaker 342 × 158 px, BaseCraft 340 × 126 px (scale 1 / 1)
+- Controls: 8 of 8 within ±2 px with the right label and font
+- Drawn elements and ink-measured captions: 0 of 0 inside their BaseCraft control, the rest left to the pixel score
+
+Status: **pass**
+
+### VIS-78b — Set Tab Order arrows (design/objects.rs)
+
+- Pixels: mean absolute difference 7.3 / 255, 2.8% differ by more than 32 (not gating)
+- Window: FileMaker 5120 × 1392 px, BaseCraft 5120 × 1349 px (scale 1 / 1)
+- Controls: 0 of 0 within ±2 px with the right label and font
 - Drawn elements and ink-measured captions: 0 of 0 inside their BaseCraft control, the rest left to the pixel score
 
 Status: **fail**

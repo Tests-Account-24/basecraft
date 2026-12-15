@@ -51,8 +51,8 @@ type TriggerEdit = (
 pub(super) struct Extra {
     /// Conditional Formatting: object, conditions being edited, selected row.
     cond: Option<(u64, Vec<CondRow>, usize)>,
-    /// Set Tab Order: the order being edited, the selected row.
-    tabs: Option<(Vec<u64>, usize)>,
+    /// Set Tab Order: its panel open, the arrows' numbers being edited.
+    pub(super) tabs: Option<TabEdit>,
     /// Web Viewer Setup: rectangle (or the object edited), address.
     web: Option<(Bounds, Option<u64>, String)>,
     /// Calculation text being typed per (object, slot).
@@ -103,6 +103,243 @@ struct ChartEdit {
     sel: usize,
     /// *Indiquer le calcul* open for a box ([`ChartEdit::text`]'s index).
     calc: Option<(u8, super::controls_ui::CalcEdit)>,
+}
+
+/// Objects that get a tab-order arrow (LAY-06 v1.10 §2.2.1: fields, the
+/// popover button, the slide control; 🔸 the other kinds as before).
+fn tab_kind(k: u64) -> bool {
+    matches!(
+        k,
+        kind::FIELD
+            | kind::BUTTON
+            | kind::BUTTON_BAR
+            | kind::POPOVER_BUTTON
+            | kind::TAB_CONTROL
+            | kind::SLIDE_CONTROL
+            | kind::EXTERNAL
+    )
+}
+
+/// *Ajouter restant :* choices and the kinds each adds (« Boutons
+/// uniquement » counts the popover button, §2.2.1).
+const ADD_CHOICES: [(&[u64], &str); 3] = [
+    (
+        &[
+            kind::FIELD,
+            kind::BUTTON,
+            kind::BUTTON_BAR,
+            kind::POPOVER_BUTTON,
+            kind::TAB_CONTROL,
+            kind::SLIDE_CONTROL,
+            kind::EXTERNAL,
+        ],
+        "Objects",
+    ),
+    (&[kind::FIELD], "Fields only"),
+    (
+        &[kind::BUTTON, kind::BUTTON_BAR, kind::POPOVER_BUTTON],
+        "Buttons only",
+    ),
+];
+
+/// *Supprimer :* choices.
+const REMOVE_CHOICES: [(&[u64], &str); 2] = [
+    (&[kind::FIELD], "All fields"),
+    (
+        &[kind::BUTTON, kind::BUTTON_BAR, kind::POPOVER_BUTTON],
+        "All buttons",
+    ),
+];
+
+/// LAY-06 v1.10 §2.2.1: Set Tab Order while its panel is open.
+#[derive(Default, Debug)]
+pub(super) struct TabEdit {
+    /// The number each object's arrow shows; an object absent has an
+    /// empty arrow.
+    pub(super) nums: BTreeMap<u64, u32>,
+    /// The arrow selected and what is typed in it (`None`: its number
+    /// shown selected, not typed over yet).
+    pub(super) sel: Option<(u64, Option<String>)>,
+    /// The *Ajouter restant :* and *Supprimer :* choices.
+    add: usize,
+    remove: usize,
+}
+
+impl TabEdit {
+    /// The number an arrow clicked or added next takes: after the highest
+    /// (🔸 whether the gaps *Supprimer* leaves are filled first).
+    fn next(&self) -> u32 {
+        self.nums.values().max().map_or(1, |m| m + 1)
+    }
+
+    /// What `id`'s arrow shows.
+    fn shown(&self, id: u64) -> String {
+        match &self.sel {
+            Some((s, Some(typed))) if *s == id => typed.clone(),
+            _ => self.nums.get(&id).map(u32::to_string).unwrap_or_default(),
+        }
+    }
+
+    /// A click on `id`'s arrow: an empty one takes the next number, a
+    /// numbered one keeps it; either is selected.
+    pub(super) fn click(&mut self, id: u64) {
+        self.commit();
+        if !self.nums.contains_key(&id) {
+            let n = self.next();
+            self.nums.insert(id, n);
+        }
+        self.sel = Some((id, None));
+    }
+
+    /// Digits typed over the selected number; letters are ignored.
+    pub(super) fn type_text(&mut self, s: &str) {
+        let Some((_, typed)) = &mut self.sel else {
+            return;
+        };
+        for c in s.chars().filter(char::is_ascii_digit) {
+            let t = typed.get_or_insert_with(String::new);
+            // ponytail: four digits, past any layout's object count.
+            if t.len() < 4 {
+                t.push(c);
+            }
+        }
+    }
+
+    /// Backspace or Delete: the selected number goes, else the last digit.
+    pub(super) fn erase(&mut self) {
+        if let Some((_, typed)) = &mut self.sel {
+            typed.get_or_insert_with(String::new).pop();
+        }
+    }
+
+    /// The typing done: no number takes the object out (the others keep
+    /// theirs); a number from 1 to the count moves it there, the ones
+    /// in between shifting by one; another is kept as typed.
+    pub(super) fn commit(&mut self) {
+        let Some((id, typed)) = &mut self.sel else {
+            return;
+        };
+        let (id, Some(typed)) = (*id, typed.take()) else {
+            return;
+        };
+        let Ok(n) = typed.parse::<u32>() else {
+            self.nums.remove(&id);
+            return;
+        };
+        let count = self.nums.len() as u32 + u32::from(!self.nums.contains_key(&id));
+        if (1..=count).contains(&n) {
+            let old = self.nums.get(&id).copied();
+            for (_, v) in self.nums.iter_mut().filter(|(k, _)| **k != id) {
+                match old {
+                    Some(o) if n > o && o < *v && *v <= n => *v -= 1,
+                    Some(o) if n < o && n <= *v && *v < o => *v += 1,
+                    None if *v >= n => *v += 1,
+                    _ => {}
+                }
+            }
+        }
+        self.nums.insert(id, n);
+    }
+
+    /// Tab: the arrow holding the next number after the one the edited
+    /// object had before the typing, numbers as they were.
+    pub(super) fn tab(&mut self) {
+        let Some((id, _)) = self.sel else {
+            return;
+        };
+        let from = self.nums.get(&id).copied().unwrap_or(0);
+        let by_num = |(k, v): (&u64, &u32)| (*v, *k);
+        let to = self
+            .nums
+            .iter()
+            .filter(|(k, v)| **v > from && **k != id)
+            .map(by_num)
+            .min()
+            .or_else(|| self.nums.iter().map(by_num).min())
+            .map(|(_, k)| k);
+        self.commit();
+        self.sel = to.map(|k| (k, None));
+    }
+
+    /// Enter: the typing done, the same arrow still selected.
+    pub(super) fn enter(&mut self) {
+        self.commit();
+    }
+
+    /// The order shown, by number: what OK keeps, numbered 1…n.
+    pub(super) fn order(&self) -> Vec<u64> {
+        let mut v: Vec<(u32, u64)> = self.nums.iter().map(|(k, n)| (*n, *k)).collect();
+        v.sort_unstable();
+        v.into_iter().map(|(_, k)| k).collect()
+    }
+}
+
+/// VIS-78b §3–4: the arrow of an object at `r` (screen): a 24 × 16 body
+/// and a 13 × 25 head, its top 1 px above the object's. Pointing right,
+/// the body ends at the object's left edge; pointing left (the popover
+/// button), its tip is there. The outline, and the body.
+fn arrow_shape(r: Rect, left: bool) -> (Vec<egui::Pos2>, Rect) {
+    use egui::pos2;
+    let (x, t) = (r.left(), r.top() - 1.0);
+    let (a, b) = (t + 4.0, t + 20.0);
+    if left {
+        let pts = vec![
+            pos2(x, t + 12.5),
+            pos2(x + 13.0, t),
+            pos2(x + 13.0, a),
+            pos2(x + 37.0, a),
+            pos2(x + 37.0, b),
+            pos2(x + 13.0, b),
+            pos2(x + 13.0, t + 25.0),
+        ];
+        (
+            pts,
+            Rect::from_min_max(pos2(x + 13.0, a), pos2(x + 37.0, b)),
+        )
+    } else {
+        let pts = vec![
+            pos2(x - 24.0, a),
+            pos2(x, a),
+            pos2(x, t),
+            pos2(x + 13.0, t + 12.5),
+            pos2(x, t + 25.0),
+            pos2(x, b),
+            pos2(x - 24.0, b),
+        ];
+        (pts, Rect::from_min_max(pos2(x - 24.0, a), pos2(x, b)))
+    }
+}
+
+/// VIS-78b §3, §5: white, a 2 px black outline, the number top-left in
+/// the body; selected, on #84B2D6 inside the outline.
+fn paint_arrow(p: &egui::Painter, outline: &[egui::Pos2], body: Rect, n: &str, selected: bool) {
+    let head = if outline[0].x < outline[1].x {
+        [outline[0], outline[1], outline[6]]
+    } else {
+        [outline[2], outline[3], outline[4]]
+    };
+    p.rect_filled(body, 0.0, Color32::WHITE);
+    p.add(egui::Shape::convex_polygon(
+        head.to_vec(),
+        Color32::WHITE,
+        Stroke::NONE,
+    ));
+    if selected {
+        p.rect_filled(body.shrink(1.0), 0.0, crate::chrome::rgb(0x84B2D6));
+    }
+    p.add(egui::Shape::closed_line(
+        outline.to_vec(),
+        Stroke::new(2.0, Color32::BLACK),
+    ));
+    if !n.is_empty() {
+        p.text(
+            body.min + Vec2::new(3.0, 2.0),
+            egui::Align2::LEFT_TOP,
+            n,
+            egui::FontId::proportional(10.0),
+            Color32::BLACK,
+        );
+    }
 }
 
 const CHART_KINDS: [(Kind, &str); 10] = [
@@ -963,6 +1200,9 @@ impl Designer {
         }
         self.place_inside(sc);
         self.sel = [sc].into();
+        // VIS-77: its setup panel opens at once.
+        self.open_panel(None, None);
+        self.controls.slide = Some((sc, 0));
     }
 
     /// Insert › Button Bar: three segments without actions (Button Setup
@@ -1866,11 +2106,135 @@ impl Designer {
         }
     }
 
-    /// Layouts › Set Tab Order…
+    /// Layouts › Set Tab Order… (LAY-06 v1.10 §2.2.1): the floating
+    /// panel, and an arrow on every object that can take part, numbered
+    /// from the layout's order.
     pub fn open_tab_order(&mut self) {
-        let mut order = self.layout.tab_order.clone();
-        order.retain(|id| self.object(*id).is_some());
-        self.extra.tabs = Some((order, 0));
+        self.end_text_edit();
+        let nums = self
+            .layout
+            .tab_order
+            .iter()
+            .filter(|id| self.object(**id).is_some())
+            .zip(1..)
+            .map(|(id, n)| (*id, n))
+            .collect();
+        self.extra.tabs = Some(TabEdit {
+            nums,
+            ..Default::default()
+        });
+    }
+
+    /// Set Tab Order's arrows: the number each shows, by object.
+    #[cfg(test)]
+    pub fn tab_edit(&self) -> Option<&BTreeMap<u64, u32>> {
+        self.extra.tabs.as_ref().map(|t| &t.nums)
+    }
+
+    /// The arrow selected in Set Tab Order.
+    #[cfg(test)]
+    pub fn tab_selected(&self) -> Option<u64> {
+        self.extra.tabs.as_ref()?.sel.as_ref().map(|s| s.0)
+    }
+
+    /// Whether Set Tab Order is open (the layout's own clicks and keys
+    /// are the arrows').
+    pub fn tab_order_open(&self) -> bool {
+        self.extra.tabs.is_some()
+    }
+
+    /// The arrows of Set Tab Order on the canvas (VIS-78b), `o0` the
+    /// layout's origin on screen: a click on one numbers or selects it,
+    /// typing renumbers the one selected. Whether the panel is open.
+    pub(super) fn tab_arrows(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        o0: egui::Pos2,
+    ) -> bool {
+        let Some(mut t) = self.extra.tabs.take() else {
+            return false;
+        };
+        let l = &self.layout;
+        let mut clicked = None;
+        let mut focus = None;
+        let mut arrows = Vec::new();
+        for o in l
+            .objects
+            .iter()
+            .filter(|o| tab_kind(o.kind) && super::visible(l, o))
+        {
+            let b = super::rect_of(&l.absolute(o)).translate(o0.to_vec2());
+            let (outline, body) = arrow_shape(b, o.kind == kind::POPOVER_BUTTON);
+            let hit = Rect::from_points(&outline);
+            let id = ui.scope_id().with(("tab_arrow", o.id));
+            let r = ui.interact(hit, id, egui::Sense::click());
+            arrows.push(id);
+            let shown = t.shown(o.id);
+            r.widget_info(|| {
+                let mut w = egui::WidgetInfo::labeled(
+                    egui::accesskit::Role::Button,
+                    true,
+                    format!("{} {}", tr("Tab order arrow"), o.id),
+                );
+                w.current_text_value = Some(shown.clone());
+                w
+            });
+            if r.clicked() {
+                clicked = Some(o.id);
+            }
+            let selected = t.sel.as_ref().is_some_and(|s| s.0 == o.id);
+            if selected {
+                focus = Some(r);
+            }
+            paint_arrow(painter, &outline, body, &shown, selected);
+        }
+        if let Some(id) = clicked {
+            t.click(id);
+        }
+        if let Some(r) = focus.filter(|_| clicked.is_none()) {
+            // The arrow keeps the keyboard: Tab is its own, not egui's.
+            let filter = egui::EventFilter {
+                tab: true,
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                escape: false,
+            };
+            // The keyboard is the arrows' unless another widget has it.
+            let ours = ui
+                .memory(|m| m.focused())
+                .is_none_or(|f| arrows.contains(&f));
+            if ours {
+                if r.has_focus() {
+                    ui.memory_mut(|m| m.set_focus_lock_filter(r.id, filter));
+                } else {
+                    r.request_focus();
+                }
+                let events = ui.input(|i| i.events.clone());
+                for e in events {
+                    match e {
+                        egui::Event::Text(s) => t.type_text(&s),
+                        egui::Event::Key {
+                            key,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if !modifiers.any() => match key {
+                            egui::Key::Backspace | egui::Key::Delete => t.erase(),
+                            egui::Key::Tab => t.tab(),
+                            egui::Key::Enter => t.enter(),
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                }
+            }
+        } else if let Some(c) = clicked {
+            let id = ui.scope_id().with(("tab_arrow", c));
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        self.extra.tabs = Some(t);
+        true
     }
 
     /// A calculation of the object, edited as text and compiled as it is
@@ -1961,6 +2325,16 @@ impl Designer {
         }
     }
 
+    /// The navigation dots' size of slide control `id`, in points: `.dot`
+    /// width and height, as the theme sets them.
+    pub(super) fn set_dot_size(&mut self, id: u64, size: f32) {
+        let v = super::pt(size.round() as f64);
+        self.set_styles(&[id], "dot_size", |s| {
+            let s = theme::with_local_prop(s, theme::DOT, NORMAL, theme::prop::WIDTH, Some(&v));
+            theme::with_local_prop(&s, theme::DOT, NORMAL, theme::prop::HEIGHT, Some(&v))
+        });
+    }
+
     /// Inspector › Position of a slide control (navigation dots, their
     /// size, swipe gestures, animations, panel names) or of a popover or
     /// its button (the popover's title bar and title calculation).
@@ -2009,24 +2383,7 @@ impl Designer {
                     });
                 });
                 if size != before {
-                    // `.dot` width and height, as the theme sets them.
-                    let v = super::pt(size.round() as f64);
-                    self.set_styles(&[id], "dot_size", |s| {
-                        let s = theme::with_local_prop(
-                            s,
-                            theme::DOT,
-                            NORMAL,
-                            theme::prop::WIDTH,
-                            Some(&v),
-                        );
-                        theme::with_local_prop(
-                            &s,
-                            theme::DOT,
-                            NORMAL,
-                            theme::prop::HEIGHT,
-                            Some(&v),
-                        )
-                    });
+                    self.set_dot_size(id, size);
                 }
                 ui.label(tr("Panel names"));
                 let panels: Vec<(u64, String)> = self
@@ -2994,120 +3351,147 @@ impl Designer {
         }
     }
 
+    /// LAY-06 v1.10 §2.2.1, VIS-78: the floating « Ordre de tabulation »
+    /// panel: the count, *Ajouter restant*, *Supprimer*, *Tout effacer*;
+    /// OK keeps the order shown, 1…n, Annuler drops it.
     fn tab_order_dialog(&mut self, ctx: &egui::Context) {
-        let Some((mut order, mut at)) = self.extra.tabs.take() else {
+        use crate::wpf::{self, at};
+        let Some(mut t) = self.extra.tabs.take() else {
             return;
         };
         let mut done = None;
-        let name = |o: &LayoutObject| -> String {
-            let what = match o.kind {
-                kind::FIELD => tr("Field"),
-                kind::BUTTON => tr("Button"),
-                kind::BUTTON_BAR => tr("Button bar"),
-                kind::POPOVER_BUTTON => tr("Popover button"),
-                kind::TAB_CONTROL => tr("Tab control"),
-                kind::SLIDE_CONTROL => tr("Slide control"),
-                kind::EXTERNAL => tr("Web viewer"),
-                _ => tr("Object"),
-            };
-            let n = if o.name.is_empty() {
-                o.text.clone().unwrap_or_default()
-            } else {
-                o.name.clone()
-            };
-            format!("{what} {} {n}", o.id)
+        let mut add = None;
+        let mut remove = None;
+        let n = t.nums.len();
+        let all = self
+            .layout
+            .objects
+            .iter()
+            .filter(|o| tab_kind(o.kind))
+            .count()
+            .max(n);
+        let count = if crate::i18n::french() {
+            format!("Ordre de tabulation : {n} sur {all} éléments")
+        } else {
+            format!("Tab order: {n} of {all} items")
         };
-        let candidates: Vec<(u64, String)> = self
-            .layout
-            .objects
-            .iter()
-            .filter(|o| {
-                matches!(
-                    o.kind,
-                    kind::FIELD
-                        | kind::BUTTON
-                        | kind::BUTTON_BAR
-                        | kind::POPOVER_BUTTON
-                        | kind::TAB_CONTROL
-                        | kind::SLIDE_CONTROL
-                        | kind::EXTERNAL
-                ) && !order.contains(&o.id)
-            })
-            .map(|o| (o.id, name(o)))
-            .collect();
-        let labels: BTreeMap<u64, String> = self
-            .layout
-            .objects
-            .iter()
-            .map(|o| (o.id, name(o)))
-            .collect();
-        egui::Window::new(tr("Set Tab Order"))
-            .id(egui::Id::NULL.with("tab_order"))
-            .collapsible(false)
-            .show(ctx, |ui| {
-                ui.label(tr("Objects in the tab order, first to last:"));
-                egui::ScrollArea::vertical()
-                    .max_height(300.0)
-                    .show(ui, |ui| {
-                        for (i, id) in order.iter().enumerate() {
-                            let t = format!(
-                                "{}. {}",
-                                i + 1,
-                                labels.get(id).cloned().unwrap_or_default()
-                            );
-                            if ui.selectable_label(i == at, t).clicked() {
-                                at = i;
-                            }
-                        }
-                    });
-                ui.horizontal(|ui| {
-                    let n = order.len();
-                    if ui
-                        .add_enabled(at > 0 && at < n, egui::Button::new("▲"))
-                        .clicked()
-                    {
-                        order.swap(at, at - 1);
-                        at -= 1;
-                    }
-                    if ui.add_enabled(at + 1 < n, egui::Button::new("▼")).clicked() {
-                        order.swap(at, at + 1);
-                        at += 1;
-                    }
-                    if ui
-                        .add_enabled(at < n, egui::Button::new(tr("Remove")))
-                        .clicked()
-                    {
-                        order.remove(at);
-                        at = at.min(order.len().saturating_sub(1));
-                    }
-                });
-                ui.menu_button(tr("Add…"), |ui| {
-                    for (id, n) in &candidates {
-                        if ui.button(n).clicked() {
-                            order.push(*id);
-                            ui.close();
-                        }
-                    }
-                });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button(tr("OK")).clicked() {
-                        done = Some(true);
-                    }
-                    if ui.button(tr("Cancel")).clicked() {
-                        done = Some(false);
-                    }
-                });
+        let shut = wpf::modeless_dialog(ctx, "tab_order", tr("Tab Order"), [340.0, 126.0], |ui| {
+            let o = wpf::origin(ui);
+            wpf::text_in(
+                ui,
+                at(o, [11.0, 42.0, 306.0, 15.0]),
+                &count,
+                &count,
+                wpf::INK,
+            );
+            for (y, label, key, names, pick, go) in [
+                (
+                    65.0,
+                    "Add remaining:",
+                    "tab_add",
+                    &ADD_CHOICES[..],
+                    &mut t.add,
+                    &mut add,
+                ),
+                (
+                    91.0,
+                    "Remove:",
+                    "tab_remove",
+                    &REMOVE_CHOICES[..],
+                    &mut t.remove,
+                    &mut remove,
+                ),
+            ] {
+                let caption = tr(label);
+                wpf::ink(ui, o, 11.0, y + 4.0, caption, wpf::INK);
+                let r = at(o, [101.0, y + 1.0, 157.0, 21.0]);
+                crate::chrome::region(ui, r, caption);
+                let items: Vec<_> = names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, n))| (i, tr(n), i == *pick))
+                    .collect();
+                if let Some(i) = wpf::combo(ui, r, key, tr(names[*pick].1), true, &items) {
+                    *pick = i;
+                }
+                let b = if y < 80.0 { "Add" } else { "Remove" };
+                if wpf::button(ui, at(o, [261.0, y, 75.0, 22.0]), tr(b), true, false).clicked() {
+                    *go = Some(names[*pick].0);
+                }
+            }
+            if wpf::button(
+                ui,
+                at(o, [11.0, 123.0, 96.0, 22.0]),
+                tr("Clear All"),
+                true,
+                false,
+            )
+            .clicked()
+            {
+                t.nums.clear();
+                t.sel = None;
+            }
+            if wpf::button(ui, at(o, [181.0, 123.0, 75.0, 22.0]), tr("OK"), true, true).clicked() {
+                done = Some(true);
+            }
+            if wpf::button(
+                ui,
+                at(o, [261.0, 123.0, 75.0, 22.0]),
+                tr("Cancel"),
+                true,
+                false,
+            )
+            .clicked()
+            {
+                done = Some(false);
+            }
+        });
+        // Escape is Annuler (VIS-78 §2).
+        if shut || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            done = Some(false);
+        }
+        if let Some(kinds) = add {
+            t.commit();
+            let mut free: Vec<(f64, f64, u64)> = self
+                .layout
+                .objects
+                .iter()
+                .filter(|o| kinds.contains(&o.kind) && !t.nums.contains_key(&o.id))
+                .map(|o| {
+                    let b = self.layout.absolute(o);
+                    (b.top, b.left, o.id)
+                })
+                .collect();
+            // Reading order: top to bottom, left to right on a row.
+            free.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            for (_, _, id) in free {
+                let n = t.next();
+                t.nums.insert(id, n);
+            }
+        }
+        if let Some(kinds) = remove {
+            t.commit();
+            let layout = &self.layout;
+            t.nums.retain(|id, _| {
+                layout
+                    .objects
+                    .iter()
+                    .find(|o| o.id == *id)
+                    .is_none_or(|o| !kinds.contains(&o.kind))
             });
+            t.sel = t.sel.filter(|s| t.nums.contains_key(&s.0));
+        }
         match done {
             Some(true) => {
+                t.commit();
+                let order = t.order();
                 if order != self.layout.tab_order {
                     self.checkpoint();
                     self.layout.tab_order = order;
                 }
             }
             Some(false) => {}
-            None => self.extra.tabs = Some((order, at)),
+            None => self.extra.tabs = Some(t),
         }
     }
 
@@ -4261,7 +4645,7 @@ pub(crate) mod tests {
     }
 
     /// Layout mode: the objects drawn, the Data tab's formats, the
-    /// Conditional Formatting and Set Tab Order dialogs.
+    /// Conditional Formatting dialog and Set Tab Order.
     #[test]
     fn objects_in_layout_mode() {
         use egui_kittest::kittest::Queryable;
@@ -4302,15 +4686,18 @@ pub(crate) mod tests {
         h.get_by_label(tr("Set Tab Order…")).click();
         h.run_steps(3);
         crate::ui_tests::shot(&mut h, "l7_13_tab_order");
-        // Moving the price first and OK changes the layout's tab order.
-        if let Some(ds) = h.state_mut().designer.as_mut()
-            && let Some((order, at)) = ds.extra.tabs.as_mut()
+        // The price's arrow renumbered 1 and OK changes the layout's
+        // tab order (LAY-06 v1.10 §2.2.1).
+        if let Some(t) = h
+            .state_mut()
+            .designer
+            .as_mut()
+            .and_then(|d| d.extra.tabs.as_mut())
         {
-            *at = 1;
-            assert_eq!(order[1], price);
+            assert_eq!(t.nums.get(&price), Some(&2));
+            t.click(price);
+            t.type_text("1");
         }
-        h.get_by_label("▲").click();
-        h.run_steps(2);
         h.get_by_label(tr("OK")).click();
         h.run_steps(2);
         let ds = h.state().designer.as_ref().unwrap();

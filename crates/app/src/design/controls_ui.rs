@@ -31,6 +31,7 @@ use super::{Designer, new_style, subtree};
 use crate::Doc;
 use crate::i18n;
 use crate::{chrome, wpf};
+use fmp12::theme::ObjectStyle;
 
 /// UI strings: English keys, French as APP-09 quotes FileMaker 26.
 pub fn t(key: &'static str) -> &'static str {
@@ -128,6 +129,15 @@ pub fn t(key: &'static str) -> &'static str {
         "Remove segment" => "Supprimer le segment",
         "Previous segment" => "Segment précédent",
         "Next segment" => "Segment suivant",
+        // VIS-77.
+        "Slide Control Setup" => "Configuration du panneau à volets",
+        "Add panel" => "Ajouter un panneau",
+        "Remove panel" => "Supprimer le panneau",
+        "Previous panel" => "Panneau précédent",
+        "Next panel" => "Panneau suivant",
+        "panel of" => "de",
+        "Enable swipe" => "Activer balayage",
+        "Show navigation dots" => "Afficher pts de navigation",
         "Segment label" => "Libellé du segment",
         "Segment type" => "Type de segment",
         "Button" => "Bouton",
@@ -236,6 +246,9 @@ pub(crate) struct Controls {
     /// The button bar whose « Configuration de la barre de boutons » is
     /// open, and the segment edited (from 0).
     pub(crate) bar: Option<(u64, usize)>,
+    /// VIS-77: the slide control whose « Configuration du panneau à
+    /// volets » is open, and the panel shown (from 0).
+    pub(crate) slide: Option<(u64, usize)>,
     /// *Définir…* of a panel's calculation: (object, its dialog).
     panel_calc: Option<(u64, CalcEdit)>,
 }
@@ -421,9 +434,12 @@ impl Designer {
         self.one_selected(&[kind::SLIDE_CONTROL]).is_some()
     }
 
-    /// Format › Slide Control Setup: its settings are in the Inspector.
+    /// Format › Slide Control Setup: the floating panel of VIS-77.
     pub fn open_slide_setup(&mut self) {
-        self.show_inspector = true;
+        if let Some(id) = self.one_selected(&[kind::SLIDE_CONTROL]) {
+            self.open_panel(None, None);
+            self.controls.slide = Some((id, 0));
+        }
     }
 
     /// The popover button selected, or its popover.
@@ -456,6 +472,7 @@ impl Designer {
         self.controls.button = None;
         self.controls.popover = popover;
         self.controls.bar = bar;
+        self.controls.slide = None;
     }
 
     /// The button bar selected (or the one of a selected segment).
@@ -663,6 +680,7 @@ impl Designer {
         self.button_popover(ctx, doc);
         self.popover_panel(ctx, doc);
         self.bar_panel(ctx, doc);
+        self.slide_panel(ctx, doc);
         let mut c = self.controls.panel_calc.as_ref().map(|x| x.1.clone());
         let text = calc_dialog(ctx, doc, &mut c);
         match (text, c) {
@@ -1251,6 +1269,195 @@ impl Designer {
         );
         if !open {
             self.controls.popover = None;
+        }
+    }
+
+    /// VIS-77: « Configuration du panneau à volets », floating beside the
+    /// slide control, no title bar: on a white box, the panel strip (+,
+    /// −, « 1 de 3 », < >), *Activer balayage*, *Afficher pts de
+    /// navigation* and the dots' size in points.
+    fn slide_panel(&mut self, ctx: &egui::Context, doc: &Doc) {
+        use crate::chrome::rgb;
+        use crate::wpf::{self, at};
+        let Some((sc, at_)) = self.controls.slide else {
+            return;
+        };
+        let n = self.slide_panels(sc).len();
+        if n == 0 {
+            self.controls.slide = None;
+            return;
+        }
+        let shown = at_.min(n - 1);
+        let mut to = shown;
+        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let open = self.panel(
+            ctx,
+            sc,
+            t("Slide Control Setup"),
+            [261.0, 180.0],
+            |d, ui, org| {
+                let host = at(org, [10.0, 29.0, 241.0, 141.0]);
+                ui.painter().rect_filled(host, 0.0, egui::Color32::WHITE);
+                ui.painter().rect_stroke(
+                    host,
+                    0.0,
+                    egui::Stroke::new(1.0, rgb(0xA3A3A3)),
+                    egui::StrokeKind::Inside,
+                );
+                // The strip; each glyph as its own text box, as UI Automation
+                // lists them.
+                let strip = |ui: &egui::Ui,
+                             r: [f32; 4],
+                             glyph: &str,
+                             name: &'static str,
+                             on: bool,
+                             label: [f32; 4]| {
+                    let ink = if on { rgb(0x606060) } else { rgb(0xB4B4B4) };
+                    let c = wpf::tool_button(
+                        ui,
+                        at(org, r),
+                        t(name),
+                        on,
+                        [rgb(0xF0F1F1), rgb(0xA3A3A3)],
+                        |p, r, _| {
+                            let g = p.layout_no_wrap(glyph.into(), crate::chrome::font(12.0), ink);
+                            p.galley((r.center() - g.size() / 2.0).round(), g, ink);
+                        },
+                    )
+                    .clicked();
+                    crate::chrome::region(ui, at(org, label), glyph);
+                    c
+                };
+                if strip(
+                    ui,
+                    [21.0, 40.0, 27.0, 25.0],
+                    "+",
+                    "Add panel",
+                    true,
+                    [52.0, 46.0, 8.0, 15.0],
+                ) {
+                    d.set_slide_panels(sc, n + 1);
+                    to = n;
+                }
+                // ponytail: − takes the last panel off while it is empty (as
+                // the Inspector's count), not the one shown.
+                if strip(
+                    ui,
+                    [46.0, 40.0, 26.0, 25.0],
+                    "-",
+                    "Remove panel",
+                    n > 1,
+                    [76.0, 46.0, 5.0, 15.0],
+                ) {
+                    d.set_slide_panels(sc, n - 1);
+                }
+                if strip(
+                    ui,
+                    [189.0, 40.0, 27.0, 25.0],
+                    "<",
+                    "Previous panel",
+                    shown > 0,
+                    [220.0, 46.0, 8.0, 15.0],
+                ) {
+                    to = shown - 1;
+                }
+                if strip(
+                    ui,
+                    [214.0, 40.0, 26.0, 25.0],
+                    ">",
+                    "Next panel",
+                    shown + 1 < n,
+                    [244.0, 46.0, 8.0, 15.0],
+                ) {
+                    to = shown + 1;
+                }
+                let of = format!("{} {} {n}", shown + 1, t("panel of"));
+                crate::chrome::region(ui, at(org, [77.0, 40.0, 108.0, 25.0]), &of);
+                let w = wpf::width(ui, &of);
+                wpf::text(ui, org, (131.0 - w / 2.0).round(), 45.0, &of, wpf::INK);
+                let Some(o) = d.object(sc).cloned() else {
+                    return;
+                };
+                let mut flags = o.flags;
+                for (bit, name, y, w) in [
+                    (ly::slide::NO_SWIPE, "Enable swipe", 75.0, 107.0),
+                    (ly::slide::NO_DOTS, "Show navigation dots", 96.0, 156.0),
+                ] {
+                    let mut on = flags & bit == 0;
+                    if wpf::check_in(
+                        ui,
+                        at(org, [21.0, y, w, 16.0]),
+                        t(name),
+                        true,
+                        &mut on,
+                        true,
+                    )
+                    .changed()
+                    {
+                        flags ^= bit;
+                    }
+                }
+                if flags != o.flags {
+                    d.touch("slide_options");
+                    if let Some(x) = d.object_mut(sc) {
+                        x.flags = flags;
+                    }
+                }
+                // The dots' size: a box with its spin arrows, then « pt ».
+                let dots = flags & ly::slide::NO_DOTS == 0;
+                let size = crate::look::resolve(theme, &ObjectStyle::parse(&o.style_raw)).dot;
+                let buf = d
+                    .extra
+                    .calcs
+                    .entry((sc, "dot_size"))
+                    .or_insert_with(|| format!("{}", size.round()));
+                let mut typed = buf.clone();
+                let changed =
+                    wpf::text_box(ui, at(org, [21.0, 122.0, 49.0, 25.0]), &mut typed, "", dots)
+                        .changed();
+                *buf = typed.clone();
+                let mut new = changed.then(|| typed.trim().parse::<f32>().ok()).flatten();
+                for (name, y, h, step, up) in [
+                    ("Increase", 122.0, 13.0, 1.0, true),
+                    ("Decrease", 135.0, 12.0, -1.0, false),
+                ] {
+                    let r = at(org, [58.0, y, 12.0, h]);
+                    let b = wpf::tool_button(
+                        ui,
+                        r,
+                        name,
+                        dots,
+                        [egui::Color32::WHITE, egui::Color32::WHITE],
+                        |p, r, ink| {
+                            let (c, k) = (r.center(), if up { 1.0 } else { -1.0 });
+                            let pts = vec![
+                                c + egui::vec2(-3.0, 1.5 * k),
+                                c + egui::vec2(3.0, 1.5 * k),
+                                c + egui::vec2(0.0, -1.5 * k),
+                            ];
+                            p.add(egui::Shape::convex_polygon(pts, ink, egui::Stroke::NONE));
+                        },
+                    );
+                    if b.clicked() {
+                        new = Some(size.round() + step);
+                    }
+                }
+                let r = at(org, [70.0, 121.0, 21.0, 25.0]);
+                crate::chrome::region(ui, r, "pt");
+                wpf::ink(ui, org, 75.0, 126.0, "pt", wpf::INK);
+                if let Some(v) = new.filter(|v| (1.0..=100.0).contains(v)) {
+                    d.extra
+                        .calcs
+                        .insert((sc, "dot_size"), format!("{}", v.round()));
+                    d.set_dot_size(sc, v);
+                }
+            },
+        );
+        if open {
+            self.controls.slide = Some((sc, to));
+        } else {
+            self.controls.slide = None;
+            self.extra.calcs.remove(&(sc, "dot_size"));
         }
     }
 
@@ -2604,7 +2811,8 @@ mod tests {
         assert_eq!(d.places(400.0), [(0, 200), (200, 200)]);
     }
 
-    /// APP-09 S01: three panels, no window; the Inspector's panel count.
+    /// APP-09 S01: three panels, no dialog; VIS-77: its floating setup
+    /// panel opens at once; the Inspector's panel count.
     #[test]
     fn app09_slide_control() {
         let mut h = layout_mode();
@@ -2614,6 +2822,13 @@ mod tests {
         assert_eq!(d.slide_panels(sc).len(), 3);
         assert!(d.controls.button.is_none() && d.controls.tabs.is_none());
         assert!(d.dialog.is_none() && d.parts_ui.is_none());
+        assert_eq!(d.controls.slide, Some((sc, 0)));
+        h.run_steps(3);
+        h.get_by_label(t("Slide Control Setup"));
+        h.get_by_label(t("Next panel")).click();
+        h.run_steps(3);
+        assert_eq!(ds_ref(&h).controls.slide, Some((sc, 1)));
+        let d = ds_ref(&h);
         assert!(d.can_slide_setup());
         ds(&mut h).set_slide_panels(sc, 4);
         assert_eq!(ds_ref(&h).slide_panels(sc).len(), 4);

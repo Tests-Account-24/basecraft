@@ -60,7 +60,7 @@ VIS-57	Validation message (main.rs)	Enter a value that fails validation	message	
 VIS-58	Save layout changes? (main.rs)	Layout mode › change › switch layout	message	verified
 VIS-59	Delete layout (design.rs, manage_layouts.rs)	Layouts › Delete Layout	message	verified
 VIS-60	Data Viewer (main.rs)	Tools › Data Viewer	Watch tab, empty	verified
-VIS-61	Script Debugger (debugger.rs)	Tools › Script Debugger	script S paused	verified (step lines as VIS-07)
+VIS-61	Script Debugger (debugger.rs)	Tools › Script Debugger	script S paused	verified (step lines as VIS-07; the lock greyed, SCR-02 v1.1.1)
 VIS-62	Customize Status Toolbar (toolbar.rs)	View › Customize Status Toolbar…	defaults	verified
 VIS-63	Save a Copy As (system dialog; menus.rs)	File › Save a Copy As…	copy of current file	system dialog, not drawn by BaseCraft; FileMaker's additions (Save a: Copy of current file, After saving: open the file, e-mail it) are in BaseCraft's own Save a Copy As dialog before it (e-mail greyed)
 VIS-64	Recover (system dialog; recover_ui.rs)	File › Recover…	file picked	system dialog, not drawn by BaseCraft; FileMaker's addition (Check Consistency...) is in BaseCraft's own Open Damaged File step before it
@@ -69,15 +69,16 @@ VIS-66	Check Spelling (spelling_ui.rs)	Edit › Spelling › Check Record…	a m
 VIS-67	Select Dictionaries (spelling_ui.rs)	Edit › Spelling › Select Dictionaries…	French	verified (the main dictionary is a word list named « Français »; the user dictionary path neutral, masked in the reference; Select... and Create... greyed: the user dictionary has a fixed place)
 VIS-68	Edit User Dictionary (spelling_ui.rs)	Edit › Spelling › Edit User Dictionary…	empty	verified
 VIS-69	Add-ons (addons_ui.rs)	Layout mode › Objects pane › Add-ons › +	none installed	snapshot, fails: 0 of 5 (FileMaker opened it 3824 px wide; at BaseCraft's 1000 × 600 px the search box, Choisir and Annuler are as far from the right and bottom edges as FileMaker's; the title « Extensions » is drawn in bold Segoe UI 14 px, wider than FileMaker's 66 px box; the add-ons and the Marketplace link are Claris content, excluded)
-VIS-70	Save record? (browse.rs)	Edit a field, then leave the record with auto-save off	message	no reference yet (not delivered: the analyst's capture was interrupted, another application in front)
+VIS-70	Save record? (browse.rs)	Edit a field, then leave the record with auto-save off	message	verified (the message box at the wrap width, 276 px, as measured)
 VIS-71	XML Data Source (records.rs)	File › Import Records › XML Data Source…	empty	verified
 VIS-72	Hosted script run (remote_ui.rs)	Hosted file › Scripts › a script	running	no reference yet (not applicable for the analyst: needs a hosted file)
 VIS-73	Uninstall add-on (addons_ui.rs)	Add-ons › Uninstall	message	no reference yet (not delivered: no add-on installed in the analyst's test file)
 VIS-74	Open URL (objects.rs, script_ui.rs)	A web link or Open URL step	the URL	verified (FileMaker's « Options « Ouvrir URL » »; the URL shown read-only)
 VIS-75	Custom Dialog (main.rs)	A Show Custom Dialog step	two buttons	verified (Annuler left of OK, as FileMaker draws button 2; the labels are the step's)
 VIS-76	Confirm file write (script_ui.rs)	A data file step that writes	message	no FileMaker window: FileMaker writes data files without asking (analyst, VIS-76); BaseCraft's confirmation outside the file's folder is its own
-VIS-77	Slide Control Setup (design/controls_ui.rs)	Format › Slide Control Setup…	defaults	no reference yet (not delivered: the panel is not reached from a menu command)
-VIS-78	Set Tab Order (design/objects.rs)	Layouts › Set Tab Order…	Clients	snapshot, fails: 0 of 8 (FileMaker sets the order on the layout, its dialog only adds, removes or clears; BaseCraft orders the objects in a list in the dialog, kept: no layout tab-order editing yet)
+VIS-77	Slide Control Setup (design/controls_ui.rs)	Insert › Slide Control (opens at once), or Format › Slide Control Setup	defaults	verified (a floating panel beside the control, no title bar, as APP-09's; the WPF host « Host (panneau) » left to the pixel score)
+VIS-78	Set Tab Order (design/objects.rs)	Layouts › Set Tab Order…	21 of 23 objects in the order (VIS-78b's layout)	verified (the floating panel; the order is set on the layout's arrows, VIS-78b)
+VIS-78b	Set Tab Order arrows (design/objects.rs)	Layouts › Set Tab Order…, the layout behind the panel	21 fields, a popover button and a slide control; 21 of 23 in the order	snapshot (no controls in the sheet: the arrows are drawn, not UI Automation elements; their size and placement are LAY-06 §2.2.1's and checked by tab_order_arrows_journey; pixel score only)
 VIS-79	Web Viewer Setup (design/objects.rs)	Layout mode › web viewer tool › draw	empty	verified (no site templates: the list holds the custom address; the MapQuest template's fields are Claris's, left to the pixel score; the options greyed, set in Inspector › Data)
 VIS-80	Change Theme (design/themes.rs)	Layouts › Change Theme…	current theme	verified (no theme preview: « Aperçu de thème introuvable »; theme names masked in the capture)
 VIS-81	Import Themes (design/themes.rs)	Change Theme › Import Themes…	no file	system dialog (Windows' « Ouvrir fichier »), not drawn by BaseCraft

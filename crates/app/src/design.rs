@@ -1102,7 +1102,11 @@ impl Designer {
     /// Keyboard: arrows move (Shift = 10 pt), Delete, Escape, undo/redo,
     /// clipboard, duplicate.
     pub fn keys(&mut self, ctx: &egui::Context) {
-        if self.dialog.is_some() || self.setup.is_some() || self.ask.is_some() {
+        if self.dialog.is_some()
+            || self.setup.is_some()
+            || self.ask.is_some()
+            || self.tab_order_open()
+        {
             return;
         }
         if self.text_edit.is_some() {
@@ -1963,24 +1967,26 @@ impl Designer {
     }
 
     /// APP-09 v1.1 §2.5 (B11, B14): *Insertion › Bouton popover* and
-    /// *Barre de boutons* make the object at once, with no drag, at the
+    /// *Barre de boutons* (and VIS-77's *Panneau à volets*) make the
+    /// object at once, with no drag, at the
     /// point last clicked (🔸 its size: the tool's click size), its setup
     /// panel open.
     pub fn insert_now(&mut self, tool: Tool) {
         let p = self.place.unwrap_or(egui::pos2(20.0, 20.0));
-        let w = if tool == Tool::ButtonBar {
-            300.0
-        } else {
-            100.0
+        let (w, h) = match tool {
+            Tool::ButtonBar => (300.0, 30.0),
+            Tool::SlideControl => (290.0, 170.0),
+            _ => (100.0, 30.0),
         };
         let rect = Bounds {
             top: f64::from(p.y),
             left: f64::from(p.x),
-            bottom: f64::from(p.y) + 30.0,
+            bottom: f64::from(p.y) + h,
             right: f64::from(p.x) + w,
         };
         match tool {
             Tool::ButtonBar => self.insert_button_bar(rect),
+            Tool::SlideControl => self.insert_slide_control(rect),
             _ => self.insert_popover_button(rect),
         }
     }
@@ -3035,6 +3041,11 @@ impl Designer {
             _ => {}
         }
 
+        // LAY-06 v1.10 §2.2.1: while Set Tab Order is open, clicks and
+        // keys go to its arrows; a click elsewhere does nothing.
+        if self.tab_arrows(ui, &painter, o0) {
+            return;
+        }
         // Interaction, in layout coordinates.
         let to_layout = |p: Pos2| (p - o0).to_pos2();
         let shift = ui.input(|i| i.modifiers.shift);

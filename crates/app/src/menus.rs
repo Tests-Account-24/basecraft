@@ -1529,7 +1529,14 @@ impl App {
                 ),
                 tool("Table externe…", "Portal…", Tool::Portal),
                 tool("Panneau à onglets…", "Tab Control…", Tool::TabControl),
-                tool("Panneau à volets", "Slide Control", Tool::SlideControl),
+                // VIS-77: made at once, its setup panel open.
+                it(
+                    "Panneau à volets",
+                    "Slide Control",
+                    "",
+                    true,
+                    Act::InsertAtOnce(Tool::SlideControl),
+                ),
                 tool("Web Viewer…", "Web Viewer…", Tool::WebViewer),
                 tool("Graphique…", "Chart…", Tool::Chart),
                 tool("Bouton", "Button", Tool::Button),

@@ -468,9 +468,6 @@ pub fn tr(key: &'static str) -> &'static str {
         "Non-zero" => "Non nul",
         "Number" => "Nombre",
         "Object" => "Objet",
-        "Objects in the tab order, first to last:" => {
-            "Objets dans l'ordre de tabulation, du premier au dernier :"
-        }
         "Open" => "Ouvrir",
         "Open in Browser…" => "Ouvrir dans le navigateur…",
         "Open this address in your web browser?" => {
@@ -493,6 +490,16 @@ pub fn tr(key: &'static str) -> &'static str {
         "Series" => "Série",
         "Series name" => "Nom de la série",
         "Set Tab Order" => "Définir l'ordre de tabulation",
+        // LAY-06 v1.10 §2.2.1, VIS-78.
+        "Tab Order" => "Ordre de tabulation",
+        "Tab order arrow" => "Flèche d'ordre de tabulation",
+        "Add remaining:" => "Ajouter restant :",
+        "Remove:" => "Supprimer :",
+        "Objects" => "Objets",
+        "Fields only" => "Rubriques uniquement",
+        "Buttons only" => "Boutons uniquement",
+        "All fields" => "Toutes les rubriques",
+        "All buttons" => "Tous les boutons",
         "Set Tab Order…" => "Définir l'ordre de tabulation…",
         "Set data formats" => "Définir les formats de données",
         "Show data points on chart" => "Afficher les points de données sur le graphique",

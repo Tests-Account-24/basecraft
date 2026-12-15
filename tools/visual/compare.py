@@ -256,8 +256,9 @@ def decorative(ctl, states):
     # button's arrow (« (texte) »).
     if label.strip() in ("(zone)", "(groupe)", "(onglets)", "(en-tête)", "(texte)"):
         return True
-    # « StackedWndCtrl (panneau) »: a Win32 container named by its class.
-    if label.endswith("(panneau)") and anonymous(label):
+    # « StackedWndCtrl (panneau) », « Host (panneau) » (VIS-77): a Win32
+    # or WPF container named by its class.
+    if label.endswith("(panneau)") and (anonymous(label) or plain(label) == "Host"):
         return True
     inner = label.strip().lstrip("(").lower()
     return label.strip().startswith("(") and inner.startswith(DECOR)

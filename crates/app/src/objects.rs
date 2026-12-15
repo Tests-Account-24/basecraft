@@ -553,6 +553,9 @@ pub fn tab_navigation(
         order[(i + 1) % n]
     };
     ui.ctx().data_mut(|d| d.insert_temp(focus_id(), next));
+    // The tab order's, not egui's widget order: its own move to the
+    // next widget (pending for the focused editor, drawn after) dropped.
+    ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
     st.focus = Some(next);
 }
 

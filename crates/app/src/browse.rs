@@ -63,7 +63,9 @@ pub fn t(key: &'static str) -> &'static str {
             "Souhaitez-vous annuler toutes les modifications apportées à cet enregistrement depuis son activation ?"
         }
         "Revert" => "Rétablir",
-        "Save changes to this record?" => "Enregistrer les modifications de cet enregistrement ?",
+        "Save changes to this record?" => {
+            "Souhaitez-vous enregistrer les modifications de cet enregistrement ?"
+        }
         "Save" => "Enregistrer",
         "Don't Save" => "Ne pas enregistrer",
         "Move" => "Ajouter",
@@ -1781,24 +1783,25 @@ recherche enregistrée ou en modifier les critères de recherche.",
         if !self.m5.ask_save {
             return;
         }
-        let mut done = None;
-        egui::Modal::new(egui::Id::NULL.with("save_record")).show(ctx, |ui| {
-            ui.label(t("Save changes to this record?"));
-            ui.horizontal(|ui| {
-                for (i, b) in ["Save", "Don't Save", "Cancel"].into_iter().enumerate() {
-                    if ui.button(t(b)).clicked() {
-                        done = Some(i);
-                    }
-                }
-            });
-        });
+        // VIS-70: 347 × 132 px, the message at (61, 39).
+        let done = crate::wpf::alert_wide(
+            ctx,
+            "save_record",
+            [347.0, 132.0],
+            (t("Save changes to this record?"), [61.0, 39.0], 276.0),
+            &[
+                (t("Don't Save"), [61.0, 99.0, 105.0, 22.0]),
+                (t("Save"), [198.0, 99.0, 70.0, 22.0]),
+                (t("Cancel"), [277.0, 99.0, 60.0, 22.0]),
+            ],
+        );
         let Some(i) = done else { return };
         self.m5.ask_save = false;
         match i {
-            0 => {
+            1 => {
                 self.commit_record();
             }
-            1 => self.revert_record(),
+            0 => self.revert_record(),
             _ => {}
         }
     }

@@ -1600,3 +1600,208 @@ fn insert_merge_field_dialog() {
     });
     assert!(t.is_some(), "a merge field text object");
 }
+
+/// Set Tab Order's panel (VIS-78): the button `label` (the layout's own
+/// panes may have one of the same name).
+fn tab_panel_button(h: &mut Harness<'_, App>, label: &str) {
+    h.get_all_by_label(label)
+        .rfind(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
+        .unwrap()
+        .click();
+    h.run_steps(2);
+}
+
+/// A click on the tab-order arrow of `id` (VIS-78b §4: a field's left of
+/// it, the popover button's over it).
+fn click_arrow(h: &mut Harness<'_, App>, id: u64) {
+    let d = designer(h);
+    let o = d.layout.objects.iter().find(|o| o.id == id).unwrap();
+    let b = d.layout.absolute(o);
+    let dx = if o.kind == fmp12::layouts::kind::POPOVER_BUTTON {
+        25.0
+    } else {
+        -12.0
+    };
+    let at = d.canvas_origin + egui::vec2(b.left as f32 + dx, b.top as f32 + 11.0);
+    click_at(h, at);
+}
+
+fn tab_nums(h: &Harness<'_, App>) -> Vec<(u64, u32)> {
+    let t = designer(h).tab_edit().unwrap();
+    t.iter().map(|(k, v)| (*k, *v)).collect()
+}
+
+/// Layouts › Set Tab Order… on the Invoices layout.
+fn open_tab_order(h: &mut Harness<'_, App>) {
+    h.get_by_label(tr("Layouts")).click();
+    h.run_steps(2);
+    h.get_by_label(tr("Set Tab Order…")).click();
+    h.run_steps(3);
+}
+
+/// LAY-06 v1.10 §2.2.1: Set Tab Order drawn as FileMaker's arrows. Tout
+/// effacer; clicks number the empty arrows 1, 2, 3; typing renumbers
+/// (the ones between shift), an out-of-range number stays as typed,
+/// erasing takes an object out, a letter is ignored, Tab goes to the
+/// next number; Ajouter restant in reading order; Supprimer without
+/// renumbering; OK compacts to 1…n. Saved: key 15 of the layout node
+/// (§2.3); reopened, Tab in Browse mode follows it.
+#[test]
+fn tab_order_arrows_journey() {
+    let mut h = layout_mode();
+    // A popover button (its arrow points left), its panel closed.
+    let app = h.state_mut();
+    let ds = app.designer.as_mut().unwrap();
+    ds.insert_now(crate::design::Tool::PopoverButton);
+    ds.controls.popover = None;
+    let pb = ds.selection()[0];
+    h.run_steps(2);
+    let (cid, cname, size) = (100, 101, 102);
+    open_tab_order(&mut h);
+    shot(&mut h, "lay06_tab_order_open");
+    assert!(designer(&h).tab_order_open());
+    tab_panel_button(&mut h, tr("Clear All"));
+    assert!(tab_nums(&h).is_empty());
+    // A click outside any arrow does nothing.
+    let o = designer(&h).canvas_origin;
+    click_at(&mut h, o + egui::vec2(600.0, 400.0));
+    assert!(tab_nums(&h).is_empty());
+    for id in [size, cid, cname] {
+        click_arrow(&mut h, id);
+    }
+    assert_eq!(tab_nums(&h), [(cid, 2), (cname, 3), (size, 1)]);
+    // A numbered arrow keeps its number; 1 typed moves it first.
+    click_arrow(&mut h, cname);
+    h.event(egui::Event::Text("1".into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert_eq!(tab_nums(&h), [(cid, 3), (cname, 1), (size, 2)]);
+    // Tab went to the arrow numbered after 3 before the edit: round to 1.
+    let sel = |h: &Harness<'_, App>| designer(h).tab_selected();
+    assert_eq!(sel(&h), Some(size));
+    // 9 is past the count: shown as typed, nothing else moves.
+    h.event(egui::Event::Text("9".into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert_eq!(tab_nums(&h), [(cid, 3), (cname, 1), (size, 9)]);
+    assert_eq!(sel(&h), Some(cid));
+    // The number erased: out of the order, the others kept.
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(1);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert_eq!(tab_nums(&h), [(cname, 1), (size, 9)]);
+    assert_eq!(sel(&h), Some(size));
+    // A letter is ignored; Enter keeps the arrow selected.
+    h.event(egui::Event::Text("a".into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(tab_nums(&h), [(cname, 1), (size, 9)]);
+    assert_eq!(sel(&h), Some(size));
+    // Ajouter restant (Objets): the others in reading order, after 9.
+    tab_panel_button(&mut h, tr("Add"));
+    assert_eq!(tab_nums(&h), [(cid, 11), (cname, 1), (size, 9), (pb, 10)]);
+    // Supprimer (Toutes les rubriques): the button keeps its 10.
+    tab_panel_button(&mut h, tr("Remove"));
+    assert_eq!(tab_nums(&h), [(pb, 10)]);
+    // Ajouter restant, Rubriques uniquement.
+    h.get_all_by_role(egui::accesskit::Role::ComboBox)
+        .find(|n| n.accesskit_node().value().as_deref() == Some(tr("Objects")))
+        .unwrap()
+        .click();
+    h.run_steps(2);
+    h.get_by_label(tr("Fields only")).click();
+    h.run_steps(2);
+    tab_panel_button(&mut h, tr("Add"));
+    assert_eq!(tab_nums(&h), [(cid, 11), (cname, 12), (size, 13), (pb, 10)]);
+    click_arrow(&mut h, size);
+    h.event(egui::Event::Text("1".into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert_eq!(tab_nums(&h), [(cid, 12), (cname, 13), (size, 1), (pb, 11)]);
+    shot(&mut h, "lay06_tab_order_edited");
+    // OK: 1…n in the order shown, no alert.
+    tab_panel_button(&mut h, "OK");
+    assert!(!designer(&h).tab_order_open());
+    let order = vec![size, pb, cid, cname];
+    assert_eq!(designer(&h).layout.tab_order, order);
+    save_layout(&mut h);
+    let lid = h.state().doc.as_ref().unwrap().layouts[h.state().layout].id;
+    let out = crate::saved_bytes(h.state().doc.as_ref().unwrap(), None).unwrap();
+    // Key 15: `0001`… = `00 02 01` + the object's id + `00000000 01`.
+    let at = [
+        vec![4],
+        vec![5],
+        fmstore::tables::key_number(lid).unwrap(),
+        vec![0x15],
+    ];
+    let mut stored: Vec<(Vec<u8>, Vec<u8>)> = fmstore::tree::scan_items(&out)
+        .unwrap()
+        .into_iter()
+        .filter(|(k, _)| k.full.len() == 5 && k.full[..4] == at)
+        .map(|(k, v)| (k.full[4].clone(), v))
+        .collect();
+    stored.sort();
+    let want: Vec<(Vec<u8>, Vec<u8>)> = (1u16..)
+        .zip(&order)
+        .map(|(pos, id)| {
+            let mut v = vec![0, 2];
+            v.extend(fmstore::tables::id_value(*id as u32).unwrap());
+            v.extend([0, 0, 0, 0, 1]);
+            (pos.to_be_bytes().to_vec(), v)
+        })
+        .collect();
+    assert_eq!(stored, want);
+    assert_eq!(
+        stored[2].1,
+        [0, 2, 1, 100, 0, 0, 0, 0, 1],
+        "000201640000000001"
+    );
+    // Reopened: the order, and Tab in Browse mode loops through the
+    // fields in it.
+    let mut app = App::default();
+    app.open("Shop".into(), out);
+    let d = app.doc.as_ref().unwrap();
+    app.layout = d.layouts.iter().position(|l| l.id == lid).unwrap();
+    assert_eq!(d.layouts[app.layout].tab_order, order);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    // In the first field of the order, entered as a click enters it.
+    h.ctx
+        .data_mut(|x| x.insert_temp(crate::objects::focus_id(), size));
+    h.run_steps(3);
+    assert_eq!(h.state().objs.focus, Some(size));
+    for want in [cid, cname, size, cid] {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        assert_eq!(h.state().objs.focus, Some(want));
+    }
+}
+
+/// LAY-06 v1.10 §2.2.1: Annuler drops every change; the saved file is
+/// the same, byte for byte.
+#[test]
+fn tab_order_cancel_leaves_file() {
+    let mut h = layout_mode();
+    save_layout(&mut h);
+    let before = crate::saved_bytes(h.state().doc.as_ref().unwrap(), None).unwrap();
+    let order = designer(&h).layout.tab_order.clone();
+    open_tab_order(&mut h);
+    click_arrow(&mut h, 101);
+    h.event(egui::Event::Text("1".into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    tab_panel_button(&mut h, tr("Clear All"));
+    click_arrow(&mut h, 102);
+    tab_panel_button(&mut h, tr("Cancel"));
+    assert!(!designer(&h).tab_order_open());
+    assert_eq!(designer(&h).layout.tab_order, order);
+    save_layout(&mut h);
+    let after = crate::saved_bytes(h.state().doc.as_ref().unwrap(), None).unwrap();
+    assert!(before == after, "Annuler changed the file");
+}
