@@ -537,6 +537,14 @@ fn t_step_numbers() -> R {
             return Err(format!("{bad} accepted"));
         }
     }
+    // A step without parts may have no number at all (older files, issue
+    // #1): it reads as 0, a step the next save numbers.
+    let mut r = e(encode_step(&halt_script()))?.to_vec();
+    r[..6].copy_from_slice(&hex("00 00 00 00 00 55"));
+    let s = e(decode_steps(&r))?.pop().ok_or("no step")?;
+    if s.number != 0 || s.code != halt_script().code {
+        return Err(format!("numberless step: {} {}", s.number, s.code));
+    }
     let mut f = sc1()?;
     let steps: Vec<Step> = [127u16, 187, 300]
         .into_iter()

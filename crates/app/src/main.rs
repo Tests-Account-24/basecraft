@@ -3046,6 +3046,14 @@ impl App {
         }
         if browse {
             objects::close_popover_on_click(ui, &mut self.objs);
+            // Going to another layout (a button in the popover) closes it.
+            if self
+                .objs
+                .popover
+                .is_some_and(|p| !layout.objects.iter().any(|o| o.id == p))
+            {
+                self.objs.popover = None;
+            }
             for (id, ev) in &self.obj_events {
                 if *ev == event::OBJECT_ENTER {
                     self.objs.focus = Some(*id);

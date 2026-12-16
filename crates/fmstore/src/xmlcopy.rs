@@ -409,6 +409,7 @@ pub fn object_type(o: &Object) -> String {
         layouts::OBJ_TEXT => "Text",
         layouts::OBJ_LINE => "Line",
         layouts::OBJ_RECTANGLE => "Rectangle",
+        layouts::OBJ_GROUP => "Group",
         layouts::OBJ_PORTAL => "Portal",
         layouts::OBJ_BUTTON => "Button",
         layouts::OBJ_TAB_CONTROL => "Tab Control",

@@ -694,9 +694,14 @@ pub fn decode_steps(b: &[u8]) -> Result<Vec<Step>, ScriptError> {
     }
     recs.iter()
         .map(|r| {
-            let u = |i: usize| u16::from_be_bytes([r[i], r[i + 1]]);
             let bad = || ScriptError::Malformed("step record");
             let n = usize::from(r[0]);
+            // A step with no parts may carry no number at all (`00 00 00
+            // 00`, seen in older files); it reads as 0, which
+            // `write_steps` numbers on the next save.
+            if r[..4] == [0; 4] {
+                return step_of_record(r, 0);
+            }
             let number = r
                 .get(1..1 + n)
                 .filter(|_| (2..=3).contains(&n) && r[1 + n..4].iter().all(|&b| b == 0))
@@ -706,28 +711,33 @@ pub fn decode_steps(b: &[u8]) -> Result<Vec<Step>, ScriptError> {
             if id_value(u32::from(number)).map(|v| v.len()) != Some(n) {
                 return Err(bad());
             }
-            let bytes: [u8; 10] = r[6..16].try_into().unwrap_or_default();
-            let (reference, left) = decode_ref(&bytes)?;
-            let code = u(20) as i16;
-            Ok(Step {
-                number,
-                code: code.unsigned_abs(),
-                enabled: code >= 0,
-                param: u(22),
-                param2: u(24),
-                reference,
-                repetition: u(18),
-                flags: u(26),
-                leftovers: [r[4], r[5], r[16], r[17], left],
-                uid: None,
-                parts: BTreeMap::new(),
-                sort: None,
-                requests: None,
-                source: None,
-                raw: BTreeMap::new(),
-            })
+            step_of_record(r, number)
         })
         .collect()
+}
+
+fn step_of_record(r: &[u8; STEP_LEN], number: u16) -> Result<Step, ScriptError> {
+    let u = |i: usize| u16::from_be_bytes([r[i], r[i + 1]]);
+    let bytes: [u8; 10] = r[6..16].try_into().unwrap_or_default();
+    let (reference, left) = decode_ref(&bytes)?;
+    let code = u(20) as i16;
+    Ok(Step {
+        number,
+        code: code.unsigned_abs(),
+        enabled: code >= 0,
+        param: u(22),
+        param2: u(24),
+        reference,
+        repetition: u(18),
+        flags: u(26),
+        leftovers: [r[4], r[5], r[16], r[17], left],
+        uid: None,
+        parts: BTreeMap::new(),
+        sort: None,
+        requests: None,
+        source: None,
+        raw: BTreeMap::new(),
+    })
 }
 
 fn step(code: u16, param: u16, flags: u16) -> Step {
@@ -2211,7 +2221,8 @@ fn scripts_of(m: &Items) -> Result<BTreeMap<u32, ScriptEntry>, ScriptError> {
         let at = entry_path(e.id)?;
         let mut parts = parts_of(m, &at);
         let mut steps = decode_steps(&read_cut(m, &join(&at, &[&[STEPS]]))?.unwrap_or_default())?;
-        for s in &mut steps {
+        // `05/00` is the last step number, not a step.
+        for s in steps.iter_mut().filter(|s| s.number != 0) {
             s.parts = parts.remove(&u32::from(s.number)).unwrap_or_default();
             let sk = key_number(u32::from(s.number)).ok_or(TableError::NoId)?;
             let sp = join(&at, &[&[CALCS], &sk]);

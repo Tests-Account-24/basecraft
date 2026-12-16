@@ -371,3 +371,34 @@ fn sch07_summary() {
     t.skip("K01–K11: evaluation, in cal01's and fmformula's sch07 tests");
     t.report("SCH-07 storage");
 }
+
+/// A formula longer than 1000 bytes is stored cut in pieces (`23/05/00`
+/// the length, then `01`, `02`…) and reads back whole (issue #1: such a
+/// function read as empty).
+#[test]
+fn long_formula_is_cut_and_read_back() {
+    let run = || -> R {
+        let mut f = e(build_items(Header::new(0x1000), &[], Layout::default()))?;
+        let source: Vec<u8> = (0..1619u32).map(|i| (i % 251) as u8).collect();
+        let long = CfDef {
+            source: source.clone(),
+            ..def("Long", &["a"], "", "25 N1 N2", true)
+        };
+        let id = e(create_custom_function(
+            &mut f,
+            &long,
+            WHO,
+            Layout::default(),
+        ))?;
+        is(&f, "10/05/01/23/05/00", Some("00000653"))?;
+        let back = e(read_custom_functions(&f))?;
+        let d = &back.get(&id).ok_or("missing")?.def;
+        if d.source != source || d.exec != hex("25 N1 N2") {
+            return Err(format!("read back {} bytes", d.source.len()));
+        }
+        Ok(())
+    };
+    if let Err(m) = run() {
+        panic!("{m}");
+    }
+}
