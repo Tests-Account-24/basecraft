@@ -437,7 +437,9 @@ impl Step {
                     LayoutDest::NumberByCalc(c) => (4, None, Some(c)),
                     LayoutDest::Layout(l) => (5, Some(*l), None),
                 };
-                p.set_calc(0, c);
+                // Parameter 5, where FileMaker writes it (and reads it).
+                p.set_calc(0, None);
+                p.set_calc(5, c);
                 calc = c.is_some();
                 // 0x8 marks an inline layout; FileMaker 26 also sets 0x2
                 // (older templates have 0x8 alone, kept when present).

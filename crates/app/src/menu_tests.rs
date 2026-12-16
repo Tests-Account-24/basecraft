@@ -385,3 +385,109 @@ fn issue1_field_button_and_popover_button() {
     click_at(&mut h, b[0]);
     assert_eq!(global(&h, "$$inner"), "yes");
 }
+
+/// A side menu as a vertical button bar: each segment performs one
+/// navigation script with the target layout's name as its parameter, the
+/// script going to the layout by name calculation, stored where FileMaker
+/// stores it (parameter 5). One segment is a popover button whose popover
+/// holds more items. A click goes to the layout; the popover closes with
+/// the layout it belongs to.
+#[test]
+fn issue1_side_menu_button_bar_goes_to_layout_by_name() {
+    let (app, _) = menu_app();
+    let src = compile(&app, "Get ( ScriptParameter )").0;
+    let exec = fmp12::calc::compiled(&src).unwrap();
+    let nav = fmstore::scripts::ScriptDef {
+        name: "Navigate".into(),
+        in_menu: true,
+        full_access: false,
+        steps: vec![fmstore::scripts::go_to_layout_by_name(
+            fmstore::scripts::Calc { source: src, exec },
+        )],
+    };
+    let who = fmstore::tables::Author {
+        user: "u",
+        account: "Admin",
+    };
+    let mut b = app.doc.as_ref().unwrap().file.bytes().to_vec();
+    let sid = fmstore::scripts::create_script(&mut b, &nav, None, who, Default::default()).unwrap();
+    let mut app = App::default();
+    app.open("Menu".into(), b);
+    let index = |app: &App, n: &str| {
+        let d = app.doc.as_ref().unwrap();
+        d.layouts.iter().position(|l| l.name == n).unwrap()
+    };
+    let (clients, menu) = (index(&app, "Clients"), index(&app, "Menu"));
+    app.layout = clients;
+    let go = |app: &App, to: &str| {
+        let mut s = Step::new(id::PERFORM_SCRIPT);
+        s.params = StepParams::PerformScript {
+            script: Some(sid),
+            parameter: Some(compile(app, &format!("\"{to}\""))),
+        };
+        s
+    };
+    let top = body_top(&app) + 320.0;
+    let bar = add(
+        &mut app,
+        LayoutObject {
+            kind: kind::BUTTON_BAR,
+            bounds: at(top, 20.0, 60.0, 80.0),
+            ..Default::default()
+        },
+    );
+    let item = go(&app, "Menu");
+    add(
+        &mut app,
+        button("Item", at(0.0, 0.0, 30.0, 80.0), Some(bar), item),
+    );
+    let pb = add(
+        &mut app,
+        LayoutObject {
+            kind: kind::POPOVER_BUTTON,
+            bounds: at(30.0, 0.0, 30.0, 80.0),
+            text: Some("More".into()),
+            parent: Some(bar),
+            ..Default::default()
+        },
+    );
+    let pop = add(
+        &mut app,
+        LayoutObject {
+            kind: kind::POPOVER,
+            bounds: at(top + 30.0, 110.0, 60.0, 160.0),
+            popover: Some(pb),
+            ..Default::default()
+        },
+    );
+    {
+        let li = app.layout;
+        let l = &mut app.doc.as_mut().unwrap().layouts[li];
+        l.objects.iter_mut().find(|o| o.id == pb).unwrap().popover = Some(pop);
+    }
+    let inner = go(&app, "Menu");
+    add(
+        &mut app,
+        button("Inner", at(15.0, 10.0, 24.0, 120.0), Some(pop), inner),
+    );
+    let mut h = browse(app);
+    let seg = buttons(&h, "Item");
+    assert_eq!(seg.len(), 1);
+    click_at(&mut h, seg[0]);
+    assert_eq!(h.state().layout, menu, "the segment went nowhere");
+    h.state_mut().layout = clients;
+    h.run_steps(2);
+    let more = buttons(&h, "More")[0];
+    click_at(&mut h, more);
+    assert_eq!(h.state().objs.popover, Some(pop));
+    let b = buttons(&h, "Inner");
+    assert_eq!(b.len(), 1);
+    click_at(&mut h, b[0]);
+    h.run_steps(2);
+    assert_eq!(h.state().layout, menu);
+    assert_eq!(h.state().objs.popover, None);
+    // Back on the menu's layout, the popover is closed.
+    h.state_mut().layout = clients;
+    h.run_steps(2);
+    assert!(buttons(&h, "Inner").is_empty());
+}

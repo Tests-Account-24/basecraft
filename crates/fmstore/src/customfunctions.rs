@@ -22,6 +22,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::scripts::{read_cut, write_cut};
 use crate::stream::{FileError, Key};
 use crate::tables::{
     Author, ENTRIES, HEADER, Items, Meta, NAME, NAME_INDEX, ORDER_INDEX, TableError, add_entry,
@@ -146,6 +147,14 @@ fn functions_of(m: &Items) -> BTreeMap<u32, CustomFunction> {
                 &[&[ENTRIES], &key_number(e.id).unwrap_or_default()],
             );
             let raw = |k: &[&[u8]]| get(m, join(&at, k)).cloned();
+            // A formula over 1000 bytes is cut in pieces (`23/05/00` its
+            // length, then `01`, `02`…), as a script's step list.
+            let cut = |k: u8| {
+                read_cut(m, &join(&at, &[&[FORMULA], &[k]]))
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+            };
             let params = get_text(m, &join(&at, &[&[PARAMS]]))
                 .map(|t| t.split(';').map(String::from).collect())
                 .unwrap_or_default();
@@ -154,8 +163,8 @@ fn functions_of(m: &Items) -> BTreeMap<u32, CustomFunction> {
                 def: CfDef {
                     name: e.name,
                     params,
-                    source: raw(&[&[FORMULA], &[SOURCE]]).unwrap_or_default(),
-                    exec: raw(&[&[FORMULA], &[EXEC]]).unwrap_or_default(),
+                    source: cut(SOURCE),
+                    exec: cut(EXEC),
                     all_accounts: raw(&[&[AVAILABILITY]]).as_deref() == Some(&[1]),
                 },
                 param_count: raw(&[&[PARAM_COUNT]])
@@ -189,8 +198,9 @@ fn write_def(m: &mut Items, e: &[Key], d: &CfDef) -> Result<(), TableError> {
     set_text(m, &join(e, &[&[PARAMS]]), &d.params.join(";"))?;
     let f = join(e, &[&[FORMULA]]);
     marker(m, &f);
-    m.insert(ItemKey::value(join(&f, &[&[SOURCE]])), d.source.clone());
-    m.insert(ItemKey::value(join(&f, &[&[EXEC]])), d.exec.clone());
+    for (k, v) in [(SOURCE, &d.source), (EXEC, &d.exec)] {
+        write_cut(m, &join(&f, &[&[k]]), v).map_err(|_| TableError::NoId)?;
+    }
     m.insert(
         ItemKey::value(join(e, &[&[AVAILABILITY]])),
         vec![u8::from(d.all_accounts)],

@@ -128,7 +128,13 @@ issue #1, among others:
   of their lists.
 - File › Save did not add a new file to Recent.
 - Dynamic menus: globals in layout calculations, buttons in portal rows and
-  popovers.
+  popovers. Go to Layout by name or number calculation read its
+  calculation where FileMaker stores it, so menus whose buttons go to a
+  layout named by a script parameter now work; a popover closes when its
+  layout is left.
+- Scripts whose steps without parameters carry no step number (older files)
+  no longer stop Save a Copy as XML, the command line's script runner and
+  script copying; custom functions over 1000 bytes no longer read as empty.
 - QA round 2: validation message, find with the file's locale, the Text tool,
   Part Definition boxes, New Record putting the typing into the new record's
   first field, among 11 bugs fixed.

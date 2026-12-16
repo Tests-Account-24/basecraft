@@ -518,7 +518,9 @@ impl Step {
                 select: o & opt::SELECT != 0,
             },
             id::GO_TO_LAYOUT => StepParams::GoToLayout {
-                dest: match (self.arg, p.calc(0)) {
+                // FileMaker keeps the calculation in parameter 5 (SCR-11
+                // §2.1); BaseCraft wrote parameter 0 before 2026-12.
+                dest: match (self.arg, p.calc(5).or_else(|| p.calc(0))) {
                     (3, Some(c)) => LayoutDest::NameByCalc(c),
                     (4, Some(c)) => LayoutDest::NumberByCalc(c),
                     (5, _) => LayoutDest::Layout(self.inline_id().unwrap_or(0)),
