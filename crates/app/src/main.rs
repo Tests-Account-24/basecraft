@@ -5554,8 +5554,8 @@ fn main() {
         web_sys::console::error_1(&msg.into());
         if let Some(e) = loading() {
             e.set_text_content(Some(&format!(
-                "{msg}
-Try a hard refresh (Ctrl+F5), or a recent Chrome, Edge, Firefox or Safari                  with hardware acceleration on."
+                "{msg}\nTry a hard refresh (Ctrl+F5), or a recent Chrome, Edge, Firefox \
+                 or Safari with hardware acceleration on."
             )));
         }
     };

@@ -21,6 +21,9 @@ jobs:
       - uses: jetli/trunk-action@v0.5.0
       - run: trunk build --release --public-url /basecraft/
         working-directory: crates/app
+      # The loading bar's total: the app's uncompressed size.
+      - run: sed -i "s/__WASM_SIZE__/$(stat -c%s dist/*_bg.wasm)/" dist/index.html
+        working-directory: crates/app
       - uses: actions/upload-pages-artifact@v3
         with:
           path: crates/app/dist

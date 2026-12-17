@@ -8,6 +8,9 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="BaseCraft">
+  <!-- The app's uncompressed size in bytes, filled in by pages.yml after
+       the build (the server gzips it, so Content-Length is not it). -->
+  <meta name="basecraft-wasm-size" content="__WASM_SIZE__">
   <title>BaseCraft</title>
   <link data-trunk rel="rust" data-bin="basecraft" />
   <link data-trunk rel="icon" href="../../assets/icon/basecraft-64.png" />
@@ -22,27 +25,67 @@
     }
     canvas { width: 100%; height: 100%; display: block; touch-action: none; }
     #loading {
-      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      position: fixed; inset: 0; display: flex; flex-direction: column; gap: 10px;
+      align-items: center; justify-content: center;
       padding: 2em; text-align: center; white-space: pre-line;
       font: 15px system-ui, sans-serif; color: #444;
     }
+    #loading progress { width: min(320px, 80vw); height: 8px; accent-color: #1a73e8; }
+    #loading small { color: #888; font-size: 12px; }
   </style>
   <script>
-    // Until the app takes over (main.rs removes #loading), say what is
-    // happening instead of a blank page; a failed download or start says so.
+    // Until the app takes over (main.rs removes #loading), show the
+    // download's progress instead of a blank page; a failure says why.
     function basecraftFailed(why) {
       var e = document.getElementById("loading");
-      if (e) e.textContent = "BaseCraft could not start in this browser.
-" + why +
-        "
-Try a hard refresh (Ctrl+F5), or a recent Chrome, Edge, Firefox or Safari.";
+      if (e) e.textContent = "BaseCraft could not start in this browser.\n" + why +
+        "\nTry a hard refresh (Ctrl+F5), or a recent Chrome, Edge, Firefox or Safari.";
     }
     addEventListener("error", function (e) { basecraftFailed(e.message || ""); });
     addEventListener("unhandledrejection", function (e) { basecraftFailed(String(e.reason)); });
+
+    // The app (*_bg.wasm) is fetched by the loader Trunk writes: wrap fetch
+    // to count its bytes as they arrive.
+    var realFetch = window.fetch;
+    window.fetch = function (input) {
+      var p = realFetch.apply(this, arguments);
+      var url = typeof input === "string" ? input : (input && input.url) || String(input);
+      if (!/_bg\.wasm(\?|$)/.test(url)) return p;
+      return p.then(function (res) {
+        var bar = document.getElementById("bar"), info = document.getElementById("bytes");
+        if (!res.ok || !res.body || !bar) return res;
+        var size = Number(document.querySelector("meta[name=basecraft-wasm-size]").content);
+        var total = size || (res.headers.get("content-encoding") ? 0
+          : Number(res.headers.get("content-length")) || 0);
+        if (total) bar.max = total; // no max: an indeterminate bar
+        var mb = function (n) { return (n / 1048576).toFixed(1); };
+        var done = 0, reader = res.body.getReader();
+        var body = new ReadableStream({
+          pull: function (c) {
+            return reader.read().then(function (r) {
+              if (r.done) {
+                info.textContent = "Starting…";
+                c.close();
+                return;
+              }
+              done += r.value.byteLength;
+              if (total) bar.value = Math.min(done, total);
+              info.textContent = mb(done) + (total ? " / " + mb(total) : "") + " MB";
+              c.enqueue(r.value);
+            });
+          }
+        });
+        return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+      });
+    };
   </script>
 </head>
 <body>
   <canvas id="basecraft"></canvas>
-  <div id="loading">Loading BaseCraft…</div>
+  <div id="loading">
+    <div>Loading BaseCraft…</div>
+    <progress id="bar"></progress>
+    <small id="bytes"></small>
+  </div>
 </body>
 </html>
