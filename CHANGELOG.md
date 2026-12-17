@@ -137,6 +137,13 @@ issue #1, among others:
   or other buttons in front of a background rectangle were drawn behind it,
   so side menus showed as an empty strip. Arrange's order is saved the same
   way.
+- Objects inside a group or another container are stacked by the
+  container's contents list, as FileMaker does: buttons and fields placed on
+  a panel's background rectangle (a list's column-heading buttons, a form
+  panel's fields) were drawn behind it and could not be clicked.
+- A portal on the layout's own table occurrence (a master-detail list)
+  shows the whole found set instead of only the current record, and a click
+  on one of its rows makes that record the current one.
 - Button icons written with the full SVG path syntax (relative commands,
   H / V, S, Q / T, arcs, numbers run together), group transforms and
   polygons are drawn; such icons (most imported ones) showed nothing.

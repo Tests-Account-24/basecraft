@@ -572,9 +572,10 @@ impl Bounds {
 /// top). FileMaker stacks by field 1 of the object list (top-level ids,
 /// back to front), not by the records' stored order: a top-level object
 /// listed there comes in that order, front first, each with its contents
-/// just in front of it (children in stored order, before their
-/// container). Top-level objects missing from `stacking` stay in front in
-/// stored order; without a stacking order the list is kept as stored.
+/// just in front of it (children in list order, before their container;
+/// [`layouts`] puts them front first by their container's field 6).
+/// Top-level objects missing from `stacking` stay in front in stored
+/// order; without a stacking order the list is kept as stored.
 pub fn front_to_back(objects: Vec<LayoutObject>, stacking: &[u64]) -> Vec<LayoutObject> {
     if stacking.is_empty() {
         return objects;
@@ -1369,6 +1370,25 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
             .flat_map(|l| &l.stacking)
             .map(|i| u64::from(*i))
             .collect();
+        // A container's list (field 6) is its contents back to front, as
+        // the stacking order is: siblings go front first.
+        if !stacking.is_empty() {
+            let at: BTreeMap<u64, usize> = objs
+                .iter()
+                .flat_map(|l| &l.objects)
+                .flat_map(|o| {
+                    o.record
+                        .all(6)
+                        .filter_map(|v| match v {
+                            fmstore::layouts::Value::Int(c) => Some(*c),
+                            _ => None,
+                        })
+                        .enumerate()
+                        .map(|(i, c)| (c, i))
+                })
+                .collect();
+            objects.sort_by_key(|o| std::cmp::Reverse(at.get(&o.id).map_or(0, |i| i + 1)));
+        }
         let objects = front_to_back(objects, &stacking);
         out.push(Layout {
             id,
@@ -2000,15 +2020,14 @@ pub fn encode_objects(blob: &[u8], old: &Layout, new: &Layout) -> Vec<u8> {
         })
         .collect();
     let olds: BTreeMap<u64, &LayoutObject> = old.objects.iter().map(|o| (o.id, o)).collect();
+    // A container's contents back to front (field 6), as [`layouts`] reads them.
     let children = |l: &Layout, id: u64| -> Vec<u64> {
-        let mut v: Vec<u64> = l
-            .objects
+        l.objects
             .iter()
+            .rev()
             .filter(|c| c.parent == Some(id))
             .map(|c| c.id)
-            .collect();
-        v.sort_unstable();
-        v
+            .collect()
     };
     let news: BTreeMap<u64, &LayoutObject> = new.objects.iter().map(|o| (o.id, o)).collect();
     let record_id = |v: &Field| match v {

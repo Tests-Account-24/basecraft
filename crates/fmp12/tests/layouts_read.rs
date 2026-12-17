@@ -324,15 +324,26 @@ mod old {
                     })
                     .collect();
                 stacking.insert(id, top.clone());
+                let stacked = !top.is_empty();
                 let top = top.into_iter().collect();
                 let mut kids: BTreeMap<u64, u64> = BTreeMap::new();
+                // Each child's place in its container's list (back to front).
+                let mut place: BTreeMap<u64, usize> = BTreeMap::new();
                 for o in list.msgs(2) {
                     let id = o.uint(2).unwrap_or(0);
+                    let mut n = 0;
                     for v in o.all(6) {
                         if let Value::Varint(c) = v {
                             kids.insert(*c, id);
+                            place.insert(*c, n);
+                            n += 1;
                         }
                     }
+                }
+                // Siblings front first, as `fmp12::layouts::layouts` puts them.
+                if stacked {
+                    objects
+                        .sort_by_key(|o| std::cmp::Reverse(place.get(&o.id).map_or(0, |i| i + 1)));
                 }
                 if kids.is_empty() {
                     link_parents(&mut objects, &top);

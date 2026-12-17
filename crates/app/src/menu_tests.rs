@@ -666,3 +666,139 @@ fn arranged_order_is_saved_as_the_stacking_order() {
     assert_eq!(order(&back)[0], rect);
     assert_eq!(order(&back), order(&app));
 }
+
+/// A panel stored as FileMaker stores one: its background rectangle
+/// recorded before the button on it, both listed in the container's
+/// field 6 back to front (rectangle first). Returns the file, the
+/// layout's id and the Menu layout's id.
+fn panel_file() -> (Vec<u8>, u32, u32) {
+    use fmstore::layouts as fl;
+    let (app, _) = menu_app();
+    let d = app.doc.as_ref().unwrap();
+    let lid = d.layouts[app.layout].id;
+    let menu = d.layouts.iter().find(|l| l.name == "Menu").unwrap().id;
+    let top = body_top(&app);
+    let at = |t: f64, l: f64, h: f64, w: f64| fl::Bounds {
+        top: t,
+        left: l,
+        bottom: t + h,
+        right: l + w,
+    };
+    let who = fmp12::save::AUTHOR;
+    let st = fmstore::update::Layout::default;
+    let mut b = d.file.bytes().to_vec();
+    let tabs = fl::tab_control_record(at(top + 10.0, 400.0, 200.0, 300.0));
+    let tabs = fl::add_object(&mut b, lid, tabs, fl::Place::Auto, who, st()).unwrap();
+    let panel = fl::tab_panel_record(at(0.0, 0.0, 200.0, 300.0), 0, 80);
+    let panel = fl::add_object(&mut b, lid, panel, fl::Place::Container(tabs), who, st()).unwrap();
+    let back = fl::shape_record(at(30.0, 0.0, 170.0, 300.0), fl::OBJ_RECTANGLE);
+    fl::add_object(&mut b, lid, back, fl::Place::Container(panel), who, st()).unwrap();
+    let step = fmstore::scripts::go_to_layout(menu);
+    let go = fl::button_record(at(60.0, 20.0, 30.0, 120.0), &step, Some("Header")).unwrap();
+    fl::add_object(&mut b, lid, go, fl::Place::Container(panel), who, st()).unwrap();
+    (b, lid, menu)
+}
+
+/// Issue #1: in a container, the objects listed later in its contents
+/// list (field 6) are in front: a button on a panel's opaque background
+/// rectangle is drawn over it and takes the click.
+#[test]
+fn container_contents_stack_by_their_list() {
+    let (bytes, lid, menu) = panel_file();
+    let mut app = App::default();
+    app.open("Menu".into(), bytes);
+    let doc = app.doc.as_mut().unwrap();
+    let li = doc.layouts.iter().position(|l| l.id == lid).unwrap();
+    app.layout = li;
+    use fmp12::theme::{NORMAL, SELF, Value, prop, with_local_prop};
+    let white = Value::Color(fmp12::theme::Rgba {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: 1.0,
+    });
+    let l = &mut doc.layouts[li];
+    for o in l.objects.iter_mut() {
+        if o.kind == fmstore::layouts::OBJ_RECTANGLE {
+            let fill = Some(&white);
+            o.style_raw = with_local_prop(&o.style_raw, SELF, NORMAL, prop::BACKGROUND_COLOR, fill);
+        }
+    }
+    // Read front to back: the button before the rectangle.
+    let at = |k: u64| l.objects.iter().position(|o| o.kind == k).unwrap();
+    assert!(at(kind::BUTTON) < at(fmstore::layouts::OBJ_RECTANGLE));
+    let menu = doc.layouts.iter().position(|l| l.id == menu).unwrap();
+    let mut h = browse(app);
+    let shapes = painted(&h);
+    let i = shapes
+        .iter()
+        .position(|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == "Header"))
+        .expect("no label drawn");
+    let glyphs = shapes[i].visual_bounding_rect();
+    assert!(!covered(&shapes, i, glyphs), "the button is painted over");
+    let b = buttons(&h, "Header");
+    assert_eq!(b.len(), 1);
+    click_at(&mut h, b[0]);
+    h.run_steps(2);
+    assert_eq!(h.state().layout, menu, "the button went nowhere");
+}
+
+/// A portal on the layout's own occurrence (a master-detail list) shows
+/// every record of the found set, one per row; a click on a row makes its
+/// record the current one.
+#[test]
+fn portal_on_own_occurrence_lists_found_set() {
+    let (mut app, _) = menu_app();
+    let doc = app.doc.as_mut().unwrap();
+    let l = &doc.layouts[app.layout];
+    let cto = (l.table_occurrence & 0xFFF) as u32;
+    let c = doc.db.table_of(cto).unwrap().id;
+    let name = doc.db.table(c).unwrap().field_by_name("Name").unwrap().id;
+    for n in ["Bob", "Cy"] {
+        let r = doc.db.new_record(c).unwrap();
+        doc.db.set_values(c, r, &[(name, n.into())]);
+    }
+    let top = body_top(&app) + 200.0;
+    let p = add(
+        &mut app,
+        LayoutObject {
+            kind: kind::PORTAL,
+            bounds: at(top, 20.0, 120.0, 300.0),
+            portal: Some((cto as u64, 4, 1)),
+            ..Default::default()
+        },
+    );
+    add(
+        &mut app,
+        LayoutObject {
+            kind: kind::FIELD,
+            bounds: at(4.0, 10.0, 20.0, 120.0),
+            field: Some((cto as u64, name as u64, 1)),
+            parent: Some(p),
+            ..Default::default()
+        },
+    );
+    let mut h = browse(app);
+    let shapes = painted(&h);
+    let row = |n: &str| {
+        shapes
+            .iter()
+            .find(|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == n))
+            .unwrap_or_else(|| panic!("{n}: no row drawn"))
+            .visual_bounding_rect()
+    };
+    let ys: Vec<f32> = ["Ada", "Bob", "Cy"]
+        .iter()
+        .map(|n| row(n).center().y)
+        .collect();
+    assert!(ys[0] < ys[1] && ys[1] < ys[2], "rows out of order: {ys:?}");
+    assert!(ys[0] > top as f32, "the rows are not in the portal");
+    // A click in row 3, right of its field.
+    let at = egui::pos2(row("Cy").right() + 150.0, ys[2]);
+    click_at(&mut h, at);
+    h.run_steps(2);
+    let st = h.state_mut();
+    let r = st.current_record().unwrap();
+    let db = &st.doc.as_ref().unwrap().db;
+    assert_eq!(db.value(c, r, name).to_text(), "Cy");
+}
