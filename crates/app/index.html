@@ -21,9 +21,28 @@
         env(safe-area-inset-bottom) env(safe-area-inset-left);
     }
     canvas { width: 100%; height: 100%; display: block; touch-action: none; }
+    #loading {
+      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      padding: 2em; text-align: center; white-space: pre-line;
+      font: 15px system-ui, sans-serif; color: #444;
+    }
   </style>
+  <script>
+    // Until the app takes over (main.rs removes #loading), say what is
+    // happening instead of a blank page; a failed download or start says so.
+    function basecraftFailed(why) {
+      var e = document.getElementById("loading");
+      if (e) e.textContent = "BaseCraft could not start in this browser.
+" + why +
+        "
+Try a hard refresh (Ctrl+F5), or a recent Chrome, Edge, Firefox or Safari.";
+    }
+    addEventListener("error", function (e) { basecraftFailed(e.message || ""); });
+    addEventListener("unhandledrejection", function (e) { basecraftFailed(String(e.reason)); });
+  </script>
 </head>
 <body>
   <canvas id="basecraft"></canvas>
+  <div id="loading">Loading BaseCraft…</div>
 </body>
 </html>

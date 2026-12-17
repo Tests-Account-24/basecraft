@@ -5543,7 +5543,22 @@ fn main() -> eframe::Result {
 #[cfg(target_arch = "wasm32")]
 fn main() {
     use wasm_bindgen::JsCast;
-    let fail = |msg: &str| web_sys::console::error_1(&msg.into());
+    // index.html's "Loading BaseCraft…" line: removed once the app runs,
+    // replaced by the reason when it cannot start.
+    let loading = || {
+        web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id("loading"))
+    };
+    let fail = move |msg: &str| {
+        web_sys::console::error_1(&msg.into());
+        if let Some(e) = loading() {
+            e.set_text_content(Some(&format!(
+                "{msg}
+Try a hard refresh (Ctrl+F5), or a recent Chrome, Edge, Firefox or Safari                  with hardware acceleration on."
+            )));
+        }
+    };
     wasm_bindgen_futures::spawn_local(async move {
         let Some(canvas) = web_sys::window()
             .and_then(|w| w.document())
@@ -5560,7 +5575,9 @@ fn main() {
             )
             .await
         {
-            fail(&format!("failed to start BaseCraft: {e:?}"));
+            fail(&format!("BaseCraft could not start in this browser: {e:?}"));
+        } else if let Some(e) = loading() {
+            e.remove();
         }
     });
 }
