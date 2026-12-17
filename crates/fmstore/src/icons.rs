@@ -12,8 +12,8 @@
 //! - BaseCraft ships no built-in drawings: a « built-in » icon is the
 //!   caller's SVG stored as [`DEFAULT_ICON_NAME`]; [`PLACEHOLDER_SVG`] is
 //!   BaseCraft's own neutral default (a disc).
-//! - [`svg_icon_paths`]: the SVG subset BaseCraft writes (`path` with
-//!   absolute M L C Z, `rect`, `circle`; `fill`, `stroke`, `stroke-width`
+//! - [`svg_icon_paths`]: the SVG subset BaseCraft draws (`path` with
+//!   any path data, `rect`, `circle`; `fill`, `stroke`, `stroke-width`
 //!   attributes; `viewBox`) to [`IconPath`]s for [`crate::pdf`].
 //!
 //! Choices, each 🔸 or silent in the spec:
@@ -234,6 +234,59 @@ struct Paint {
     fill: Option<[f64; 3]>,
     stroke: Option<[f64; 3]>,
     width: f64,
+    /// The `transform`s in force, as an affine `[a b c d e f]`.
+    m: [f64; 6],
+}
+
+const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// `m` then `n` applied inside it (`m × n`).
+fn compose(m: [f64; 6], n: [f64; 6]) -> [f64; 6] {
+    [
+        m[0] * n[0] + m[2] * n[1],
+        m[1] * n[0] + m[3] * n[1],
+        m[0] * n[2] + m[2] * n[3],
+        m[1] * n[2] + m[3] * n[3],
+        m[0] * n[4] + m[2] * n[5] + m[4],
+        m[1] * n[4] + m[3] * n[5] + m[5],
+    ]
+}
+
+/// An SVG `transform` list (matrix, translate, scale, rotate, skewX,
+/// skewY); `None` when it does not parse.
+fn transform(v: &str) -> Option<[f64; 6]> {
+    let mut m = IDENTITY;
+    let mut rest = v.trim();
+    while !rest.is_empty() {
+        let open = rest.find('(')?;
+        let close = rest.find(')')?;
+        let name = rest[..open].trim().trim_start_matches(',').trim();
+        let a = numbers(&rest[open + 1..close]);
+        let n = match (name, a.as_slice()) {
+            ("matrix", &[a, b, c, d, e, f]) => [a, b, c, d, e, f],
+            ("translate", &[x]) => [1.0, 0.0, 0.0, 1.0, x, 0.0],
+            ("translate", &[x, y]) => [1.0, 0.0, 0.0, 1.0, x, y],
+            ("scale", &[s]) => [s, 0.0, 0.0, s, 0.0, 0.0],
+            ("scale", &[x, y]) => [x, 0.0, 0.0, y, 0.0, 0.0],
+            ("rotate", &[r, ref c @ ..]) if c.is_empty() || c.len() == 2 => {
+                let (s, co) = r.to_radians().sin_cos();
+                let rot = [co, s, -s, co, 0.0, 0.0];
+                match c {
+                    &[x, y] => compose(
+                        compose([1.0, 0.0, 0.0, 1.0, x, y], rot),
+                        [1.0, 0.0, 0.0, 1.0, -x, -y],
+                    ),
+                    _ => rot,
+                }
+            }
+            ("skewX", &[t]) => [1.0, 0.0, t.to_radians().tan(), 1.0, 0.0, 0.0],
+            ("skewY", &[t]) => [1.0, t.to_radians().tan(), 0.0, 1.0, 0.0, 0.0],
+            _ => return None,
+        };
+        m = compose(m, n);
+        rest = rest[close + 1..].trim_start();
+    }
+    Some(m)
 }
 
 /// `<name attr="v" …>`: the name, the attributes, whether it closes.
@@ -309,51 +362,227 @@ fn numbers(s: &str) -> Vec<f64> {
         .collect()
 }
 
-/// A path `d` of absolute M L C Z; `None` for anything else.
-fn path_segs(d: &str) -> Option<Vec<Seg>> {
+/// The tokens of a path `d`: commands and numbers (`-1.5.5e2` is three
+/// numbers: a sign or a second point starts the next one).
+fn path_tokens(d: &str) -> Option<Vec<Result<char, f64>>> {
     let mut out = vec![];
-    let mut cmd = ' ';
-    let mut nums: Vec<f64> = vec![];
-    let flush = |cmd: char, nums: &mut Vec<f64>, out: &mut Vec<Seg>| -> Option<()> {
-        let arity = match cmd {
-            'M' | 'L' => 2,
-            'C' => 6,
-            'Z' | ' ' => return nums.is_empty().then_some(()),
-            _ => return None,
-        };
-        if nums.is_empty() || !nums.len().is_multiple_of(arity) {
+    let b = d.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c.is_ascii_alphabetic() && c != b'e' && c != b'E' {
+            out.push(Ok(char::from(c)));
+            i += 1;
+        } else if c.is_ascii_digit() || matches!(c, b'-' | b'+' | b'.') {
+            let start = i;
+            i += usize::from(matches!(c, b'-' | b'+'));
+            let mut dot = false;
+            while i < b.len() {
+                match b[i] {
+                    b'0'..=b'9' => i += 1,
+                    b'.' if !dot => {
+                        dot = true;
+                        i += 1;
+                    }
+                    b'e' | b'E' => {
+                        i += 1;
+                        i += usize::from(i < b.len() && matches!(b[i], b'-' | b'+'));
+                    }
+                    _ => break,
+                }
+            }
+            out.push(Err(d[start..i].parse().ok()?));
+        } else if c.is_ascii_whitespace() || c == b',' {
+            i += 1;
+        } else {
             return None;
         }
-        for (i, c) in nums.chunks(arity).enumerate() {
-            out.push(match (cmd, c) {
-                ('M', &[x, y]) if i == 0 => Seg::Move(x, y),
-                ('M' | 'L', &[x, y]) => Seg::Line(x, y),
-                (_, &[a, b, c, d, e, f]) => Seg::Curve(a, b, c, d, e, f),
-                _ => return None,
-            });
-        }
-        nums.clear();
-        Some(())
-    };
-    let mut token = String::new();
-    for ch in d.chars().chain([' ']) {
-        let ends = ch.is_ascii_alphabetic() || ch.is_whitespace() || ch == ',' || ch == '-';
-        if ends && !token.is_empty() {
-            nums.push(token.parse().ok()?);
-            token.clear();
-        }
-        if ch.is_ascii_alphabetic() {
-            flush(cmd, &mut nums, &mut out)?;
-            cmd = ch;
-            if ch == 'Z' {
-                out.push(Seg::Close);
-            }
-        } else if ch == '-' || ch == '.' || ch.is_ascii_digit() {
-            token.push(ch);
-        }
     }
-    flush(cmd, &mut nums, &mut out)?;
     Some(out)
+}
+
+/// A path `d` (SVG path data: M L H V C S Q T A Z, absolute and
+/// relative) as absolute moves, lines and cubic curves; `None` when it
+/// does not parse.
+fn path_segs(d: &str) -> Option<Vec<Seg>> {
+    let tokens = path_tokens(d)?;
+    let mut out = vec![];
+    let (mut cur, mut start) = ((0.0, 0.0), (0.0, 0.0));
+    // The last control point, for S (cubic) and T (quadratic).
+    let mut last_c: Option<(f64, f64)> = None;
+    let mut last_q: Option<(f64, f64)> = None;
+    let mut i = 0;
+    let mut cmd = ' ';
+    while i < tokens.len() {
+        if let Ok(c) = tokens[i] {
+            cmd = c;
+            i += 1;
+            if matches!(c, 'Z' | 'z') {
+                out.push(Seg::Close);
+                cur = start;
+                (last_c, last_q) = (None, None);
+                continue;
+            }
+        }
+        let arity = match cmd.to_ascii_uppercase() {
+            'M' | 'L' | 'T' => 2,
+            'H' | 'V' => 1,
+            'C' => 6,
+            'S' | 'Q' => 4,
+            'A' => 7,
+            _ => return None,
+        };
+        let mut n = Vec::with_capacity(arity);
+        for _ in 0..arity {
+            match tokens.get(i) {
+                Some(Err(v)) => n.push(*v),
+                _ => return None,
+            }
+            i += 1;
+        }
+        let rel = cmd.is_ascii_lowercase();
+        let pt = |k: usize| {
+            if rel {
+                (cur.0 + n[k], cur.1 + n[k + 1])
+            } else {
+                (n[k], n[k + 1])
+            }
+        };
+        let reflect =
+            |c: Option<(f64, f64)>| c.map_or(cur, |c| (2.0 * cur.0 - c.0, 2.0 * cur.1 - c.1));
+        let (mut nc, mut nq) = (None, None);
+        let to = match cmd.to_ascii_uppercase() {
+            'M' => {
+                let p = pt(0);
+                out.push(Seg::Move(p.0, p.1));
+                start = p;
+                // Further pairs are lines.
+                cmd = if rel { 'l' } else { 'L' };
+                p
+            }
+            'L' => {
+                let p = pt(0);
+                out.push(Seg::Line(p.0, p.1));
+                p
+            }
+            'H' => {
+                let p = (if rel { cur.0 + n[0] } else { n[0] }, cur.1);
+                out.push(Seg::Line(p.0, p.1));
+                p
+            }
+            'V' => {
+                let p = (cur.0, if rel { cur.1 + n[0] } else { n[0] });
+                out.push(Seg::Line(p.0, p.1));
+                p
+            }
+            'C' | 'S' => {
+                let (c1, c2, p) = if cmd.eq_ignore_ascii_case(&'C') {
+                    (pt(0), pt(2), pt(4))
+                } else {
+                    (reflect(last_c), pt(0), pt(2))
+                };
+                out.push(Seg::Curve(c1.0, c1.1, c2.0, c2.1, p.0, p.1));
+                nc = Some(c2);
+                p
+            }
+            'Q' | 'T' => {
+                let (q, p) = if cmd.eq_ignore_ascii_case(&'Q') {
+                    (pt(0), pt(2))
+                } else {
+                    (reflect(last_q), pt(0))
+                };
+                let c1 = (
+                    cur.0 + 2.0 / 3.0 * (q.0 - cur.0),
+                    cur.1 + 2.0 / 3.0 * (q.1 - cur.1),
+                );
+                let c2 = (p.0 + 2.0 / 3.0 * (q.0 - p.0), p.1 + 2.0 / 3.0 * (q.1 - p.1));
+                out.push(Seg::Curve(c1.0, c1.1, c2.0, c2.1, p.0, p.1));
+                nq = Some(q);
+                p
+            }
+            _ => {
+                let p = pt(5);
+                arc(
+                    &mut out,
+                    cur,
+                    (n[0], n[1]),
+                    n[2],
+                    n[3] != 0.0,
+                    n[4] != 0.0,
+                    p,
+                );
+                p
+            }
+        };
+        cur = to;
+        (last_c, last_q) = (nc, nq);
+    }
+    Some(out)
+}
+
+/// An elliptical arc from `p0` to `p` (SVG's endpoint form) as cubic
+/// curves of at most a quarter turn each; a line when a radius is 0.
+fn arc(
+    out: &mut Vec<Seg>,
+    p0: (f64, f64),
+    r: (f64, f64),
+    angle: f64,
+    large: bool,
+    sweep: bool,
+    p: (f64, f64),
+) {
+    let (mut rx, mut ry) = (r.0.abs(), r.1.abs());
+    if rx == 0.0 || ry == 0.0 || p0 == p {
+        out.push(Seg::Line(p.0, p.1));
+        return;
+    }
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let (dx, dy) = ((p0.0 - p.0) / 2.0, (p0.1 - p.1) / 2.0);
+    let (x1, y1) = (cos * dx + sin * dy, -sin * dx + cos * dy);
+    let l = x1 * x1 / (rx * rx) + y1 * y1 / (ry * ry);
+    if l > 1.0 {
+        (rx, ry) = (rx * l.sqrt(), ry * l.sqrt());
+    }
+    let num = rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1;
+    let den = rx * rx * y1 * y1 + ry * ry * x1 * x1;
+    let mut k = (num / den).max(0.0).sqrt();
+    if large == sweep {
+        k = -k;
+    }
+    let (cx1, cy1) = (k * rx * y1 / ry, -k * ry * x1 / rx);
+    let c = (
+        cos * cx1 - sin * cy1 + (p0.0 + p.0) / 2.0,
+        sin * cx1 + cos * cy1 + (p0.1 + p.1) / 2.0,
+    );
+    let ang = |ux: f64, uy: f64| uy.atan2(ux);
+    let t1 = ang((x1 - cx1) / rx, (y1 - cy1) / ry);
+    let mut dt = ang((-x1 - cx1) / rx, (-y1 - cy1) / ry) - t1;
+    let tau = std::f64::consts::TAU;
+    if sweep && dt < 0.0 {
+        dt += tau;
+    } else if !sweep && dt > 0.0 {
+        dt -= tau;
+    }
+    let parts = (dt.abs() / (tau / 4.0)).ceil().max(1.0);
+    let step = dt / parts;
+    let e = 4.0 / 3.0 * (step / 4.0).tan();
+    let point = |t: f64| {
+        let (s, co) = t.sin_cos();
+        (rx * co, ry * s)
+    };
+    let world = |(x, y): (f64, f64)| (c.0 + cos * x - sin * y, c.1 + sin * x + cos * y);
+    let mut t = t1;
+    for _ in 0..parts as usize {
+        let (a, b) = (point(t), point(t + step));
+        let c1 = world((a.0 - e * a.1 * rx / ry, a.1 + e * a.0 * ry / rx));
+        let c2 = world((b.0 + e * b.1 * rx / ry, b.1 - e * b.0 * ry / rx));
+        let end = world(b);
+        out.push(Seg::Curve(c1.0, c1.1, c2.0, c2.1, end.0, end.1));
+        t += step;
+    }
+    if let Some(Seg::Curve(.., x, y)) = out.last_mut() {
+        (*x, *y) = p;
+    }
 }
 
 /// A circle as four curves, control points at 0.552 of the radius, from
@@ -395,6 +624,7 @@ pub fn svg_icon_paths(svg: &str, icon_colour: [f64; 3]) -> (Vec<IconPath>, Vec<S
         fill: Some([0.0; 3]),
         stroke: None,
         width: 1.0,
+        m: IDENTITY,
     }];
     let (mut origin, mut scale) = ((0.0, 0.0), 1.0);
     for t in tags(svg) {
@@ -409,6 +639,7 @@ pub fn svg_icon_paths(svg: &str, icon_colour: [f64; 3]) -> (Vec<IconPath>, Vec<S
             fill: None,
             stroke: None,
             width: 1.0,
+            m: IDENTITY,
         });
         if t.name == "g" && attr("class").is_some_and(|c| c.split(' ').any(|c| c == "fm_fill")) {
             paint.fill = Some(icon_colour);
@@ -424,7 +655,11 @@ pub fn svg_icon_paths(svg: &str, icon_colour: [f64; 3]) -> (Vec<IconPath>, Vec<S
                     Ok(w) => paint.width = w,
                     Err(_) => notes.push(format!("<{}> stroke-width=\"{v}\" skipped", t.name)),
                 },
-                "style" | "transform" | "opacity" | "fill-opacity" | "stroke-opacity" => {
+                "transform" => match transform(v) {
+                    Some(n) => paint.m = compose(paint.m, n),
+                    None => notes.push(format!("<{}> transform=\"{v}\" skipped", t.name)),
+                },
+                "style" | "opacity" | "fill-opacity" | "stroke-opacity" => {
                     notes.push(format!("<{}> {k} skipped", t.name))
                 }
                 _ => {}
@@ -460,10 +695,27 @@ pub fn svg_icon_paths(svg: &str, icon_colour: [f64; 3]) -> (Vec<IconPath>, Vec<S
                 num("cy").unwrap_or(0.0),
                 num("r").unwrap_or(0.0),
             )),
+            "polygon" | "polyline" => {
+                let n = numbers(attr("points").unwrap_or(""));
+                let mut segs: Vec<Seg> = n
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| match i {
+                        0 => Seg::Move(p[0], p[1]),
+                        _ => Seg::Line(p[0], p[1]),
+                    })
+                    .collect();
+                if t.name == "polygon" && !segs.is_empty() {
+                    segs.push(Seg::Close);
+                }
+                Some(segs)
+            }
             "path" => {
                 let s = path_segs(attr("d").unwrap_or(""));
                 if s.is_none() {
-                    notes.push("<path> d outside M L C Z skipped".into());
+                    notes.push("<path> d not understood, skipped".into());
                 }
                 s
             }
@@ -473,7 +725,11 @@ pub fn svg_icon_paths(svg: &str, icon_colour: [f64; 3]) -> (Vec<IconPath>, Vec<S
             }
         };
         let Some(segs) = segs else { continue };
-        let at = |x: f64, y: f64| ((x - origin.0) * scale, (y - origin.1) * scale);
+        let m = paint.m;
+        let at = |x: f64, y: f64| {
+            let (x, y) = (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+            ((x - origin.0) * scale, (y - origin.1) * scale)
+        };
         let segs = segs
             .into_iter()
             .map(|s| match s {
