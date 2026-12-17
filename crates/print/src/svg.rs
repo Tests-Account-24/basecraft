@@ -207,6 +207,35 @@ mod tests {
         assert!(raster(b"not svg", 4, 4, [0; 3]).is_none());
     }
 
+    /// Issue #1: icons as FileMaker and icon sites write them: relative
+    /// commands, H / V, quadratic curves, arcs, numbers run together and
+    /// group transforms.
+    #[test]
+    fn full_path_data_and_transforms_rasterize() {
+        let ink = |svg: &str, x: usize, y: usize| {
+            raster(svg.as_bytes(), 24, 24, [0; 3]).unwrap()[y * 24 + x][3]
+        };
+        let svg = |body: &str| format!(r#"<svg viewBox="0 0 24 24">{body}</svg>"#);
+        // A relative square frame: its edge inked, its hole empty.
+        let frame = svg(r#"<path d="m2 2h20v20h-20zm2 2v16h16v-16z"/>"#);
+        assert_eq!(ink(&frame, 3, 12), 255);
+        assert_eq!(ink(&frame, 12, 12), 0);
+        // An arc: a disc of radius 5 around (12, 12).
+        let disc = svg(r#"<path d="M12 7a5 5 0 1 0 .01 0z"/>"#);
+        assert_eq!(ink(&disc, 12, 12), 255);
+        assert_eq!(ink(&disc, 12, 15), 255);
+        assert_eq!(ink(&disc, 3, 3), 0);
+        // A quadratic hump, numbers run together (`-.5.5`).
+        let hump = svg(r#"<path d="M2 20Q12 0 22 20l-.5.5z"/>"#);
+        assert_eq!(ink(&hump, 12, 15), 255);
+        assert_eq!(ink(&hump, 2, 4), 0);
+        // A band at the top, flipped to the bottom by its group.
+        let flip =
+            svg(r#"<g transform="translate(0,24) scale(1,-1)"><path d="M0 0H24V6H0Z"/></g>"#);
+        assert_eq!(ink(&flip, 12, 21), 255);
+        assert_eq!(ink(&flip, 12, 3), 0);
+    }
+
     #[test]
     fn layout_puts_the_label_beside_the_icon() {
         let (i, l) = layout((0.0, 0.0, 100.0, 20.0), 16.0, icon_position::LEFT);

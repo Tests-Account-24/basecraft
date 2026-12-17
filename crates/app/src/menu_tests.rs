@@ -491,3 +491,178 @@ fn issue1_side_menu_button_bar_goes_to_layout_by_name() {
     h.run_steps(2);
     assert!(buttons(&h, "Inner").is_empty());
 }
+
+/// An icon in relative path data, an arc and a group transform (as
+/// FileMaker's and imported icons are written): a square frame and a disc.
+const RELATIVE_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(0,24) scale(1,-1)"><path d="m2 2h20v20h-20zm2 2v16h16v-16z"/><path d="M12 7a5 5 0 1 0 0.01 0z"/></g></svg>"#;
+
+/// A side menu stored as FileMaker stores one: the object records in
+/// creation order, the stacking order (object list field 1) putting a
+/// button bar in front of the full-height background rectangle made
+/// before it. Two segments labelled by calculations, going to the Menu
+/// layout, and an icon in the file. Returns the file, the layout's id,
+/// the bar's id and the icon's number.
+fn side_menu_file() -> (Vec<u8>, u32, u64, u32) {
+    use fmstore::layouts as fl;
+    let (app, _) = menu_app();
+    let d = app.doc.as_ref().unwrap();
+    let lid = d.layouts[app.layout].id;
+    let menu = d.layouts.iter().find(|l| l.name == "Menu").unwrap().id;
+    let top = body_top(&app);
+    let calc = |s: &str| {
+        let source = compile(&app, s).0;
+        let exec = fmp12::calc::compiled(&source).unwrap();
+        fmstore::scripts::Calc { source, exec }
+    };
+    let at = |t: f64, l: f64, h: f64, w: f64| fl::Bounds {
+        top: t,
+        left: l,
+        bottom: t + h,
+        right: l + w,
+    };
+    let who = fmp12::save::AUTHOR;
+    let st = fmstore::update::Layout::default;
+    let mut b = d.file.bytes().to_vec();
+    let back = fl::shape_record(at(top, 0.0, 300.0, 90.0), fl::OBJ_RECTANGLE);
+    fl::add_object(&mut b, lid, back, fl::Place::Auto, who, st()).unwrap();
+    let bar = fl::button_bar_record(at(top + 10.0, 5.0, 120.0, 80.0));
+    let bar = fl::add_object(&mut b, lid, bar, fl::Place::Auto, who, st()).unwrap();
+    for (i, name) in ["Home", "Sales"].iter().enumerate() {
+        let step = fmstore::scripts::go_to_layout(menu);
+        let seg = fl::NewObject {
+            label: Some(calc(&format!("\"Go \" & \"{name}\""))),
+            ..fl::segment_record(at(i as f64 * 60.0, 0.0, 60.0, 80.0), &step)
+                .unwrap()
+                .into()
+        };
+        fl::add_object(&mut b, lid, seg, fl::Place::Container(bar), who, st()).unwrap();
+    }
+    let icon = fmstore::icons::add_icon(&mut b, RELATIVE_ICON, "menu.svg", who, st()).unwrap();
+    (b, lid, u64::from(bar), icon)
+}
+
+/// The shapes painted last frame, in paint order.
+fn painted(h: &Harness<'_, App>) -> Vec<egui::Shape> {
+    fn flat(s: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| flat(s, out)),
+            s => out.push(s.clone()),
+        }
+    }
+    let mut out = Vec::new();
+    for c in &h.output().shapes {
+        flat(&c.shape, &mut out);
+    }
+    out
+}
+
+/// Whether an opaque filled rectangle painted after shape `i` covers `r`.
+fn covered(shapes: &[egui::Shape], i: usize, r: egui::Rect) -> bool {
+    shapes[i + 1..].iter().any(|s| {
+        matches!(s, egui::Shape::Rect(b) if b.fill.a() == 255 && b.rect.expand(0.5).contains_rect(r))
+    })
+}
+
+/// Issue #1: the side menu's segments are drawn over the background
+/// rectangle behind them (their label calculations and their icons,
+/// relative path data included), and a click on one runs its action.
+#[test]
+fn side_menu_bar_draws_over_its_background_and_clicks() {
+    let (bytes, lid, bar, icon) = side_menu_file();
+    let mut app = App::default();
+    app.open("Menu".into(), bytes);
+    let doc = app.doc.as_mut().unwrap();
+    let li = doc.layouts.iter().position(|l| l.id == lid).unwrap();
+    app.layout = li;
+    // A dark background, and the segments' icons above their labels.
+    use fmp12::theme::{NORMAL, SELF, Value, prop, with_local_prop};
+    let navy = Value::Color(fmp12::theme::Rgba {
+        r: 0.0,
+        g: 0.1,
+        b: 0.2,
+        a: 1.0,
+    });
+    for o in doc.layouts[li].objects.iter_mut() {
+        if o.kind == fmstore::layouts::OBJ_RECTANGLE {
+            let fill = Some(&navy);
+            o.style_raw = with_local_prop(&o.style_raw, SELF, NORMAL, prop::BACKGROUND_COLOR, fill);
+        } else if o.parent == Some(bar) {
+            o.icon = Some(fmp12::layouts::Icon {
+                picture: icon,
+                size: 20,
+                position: fmp12::layouts::icon_position::TOP,
+            });
+        }
+    }
+    let menu = doc.layouts.iter().position(|l| l.name == "Menu").unwrap();
+    let mut h = browse(app);
+    let shapes = painted(&h);
+    for label in ["Go Home", "Go Sales"] {
+        let seg = h.get_by_label(label).rect();
+        let i = shapes
+            .iter()
+            .position(|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == label))
+            .unwrap_or_else(|| panic!("{label}: no label drawn"));
+        assert!(seg.contains_rect(shapes[i].visual_bounding_rect().shrink(1.0)));
+        let glyphs = shapes[i].visual_bounding_rect();
+        assert!(!covered(&shapes, i, glyphs), "{label}: painted over");
+        // The icon: a texture other than the fonts', in the segment.
+        let j = shapes
+            .iter()
+            .position(|s| {
+                matches!(s, egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default()
+                    && seg.contains_rect(m.calc_bounds()))
+            })
+            .unwrap_or_else(|| panic!("{label}: no icon drawn"));
+        assert!(
+            !covered(&shapes, j, shapes[j].visual_bounding_rect()),
+            "{label}: icon painted over"
+        );
+    }
+    let at = h.get_by_label("Go Sales").rect().center();
+    click_at(&mut h, at);
+    h.run_steps(2);
+    assert_eq!(h.state().layout, menu, "the segment went nowhere");
+}
+
+/// The list's order is saved as the stacking order (object list field 1),
+/// which FileMaker draws by; the object records keep their stored order.
+#[test]
+fn arranged_order_is_saved_as_the_stacking_order() {
+    let (bytes, lid, _, _) = side_menu_file();
+    let records = |b: &[u8]| -> Vec<u32> {
+        let o = fmstore::layouts::read_objects(b, lid).unwrap();
+        o.objects.iter().map(|o| o.id).collect()
+    };
+    let mut app = App::default();
+    app.open("Menu".into(), bytes.clone());
+    let li = app
+        .doc
+        .as_ref()
+        .unwrap()
+        .layouts
+        .iter()
+        .position(|l| l.id == lid)
+        .unwrap();
+    let order = |app: &App| -> Vec<u64> {
+        let l = &app.doc.as_ref().unwrap().layouts[li];
+        l.objects.iter().map(|o| o.id).collect()
+    };
+    // Read front to back: the segments, the bar, the rectangle behind.
+    let rect = *order(&app).last().unwrap();
+    // Arrange › Bring to Front on the rectangle (the shown layouts and
+    // the database's, which a save writes).
+    let doc = app.doc.as_mut().unwrap();
+    let id = doc.layouts[li].id;
+    let db = doc.db.layouts.iter_mut().find(|l| l.id == id).unwrap();
+    for objs in [&mut doc.layouts[li].objects, &mut db.objects] {
+        let r = objs.pop().unwrap();
+        objs.insert(0, r);
+    }
+    let saved = crate::saved_bytes(app.doc.as_ref().unwrap(), None).unwrap();
+    assert_eq!(records(&saved), records(&bytes));
+    let mut back = App::default();
+    back.open("Menu".into(), saved);
+    assert_eq!(order(&back)[0], rect);
+    assert_eq!(order(&back), order(&app));
+}

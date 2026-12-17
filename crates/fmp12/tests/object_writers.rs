@@ -51,8 +51,10 @@ struct Edits {
 /// contents, resizes the next, deletes the last.
 fn edit(l: &mut Layout) -> Edits {
     let next = l.objects.iter().map(|o| o.id).max().unwrap_or(0) + 1;
-    let proto = l
-        .objects
+    // Picked in id order (the list is front to back).
+    let mut by_id: Vec<LayoutObject> = l.objects.clone();
+    by_id.sort_by_key(|o| o.id);
+    let proto = by_id
         .iter()
         .find(|o| o.kind == 1 && o.parent.is_none())
         .cloned()
@@ -84,8 +86,7 @@ fn edit(l: &mut Layout) -> Edits {
             .unwrap_or_default(),
         ..Default::default()
     };
-    let tops: Vec<u64> = l
-        .objects
+    let tops: Vec<u64> = by_id
         .iter()
         .filter(|o| o.parent.is_none() && !l.objects.iter().any(|c| c.parent == Some(o.id)))
         .filter(|o| o.chart.is_none())

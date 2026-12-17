@@ -544,6 +544,11 @@ fn layouts_read_as_the_earlier_walker() {
         // more: names stored as a text node (CJK names, read by
         // `fmstore`'s text reader) and, without key `15`, the tab order
         // from the objects' own ranks (LAY-06 §2.3).
+        // Both stacked by field 1 (the earlier walker kept the stored order).
+        for o in old.iter_mut() {
+            let st = stacking.get(&o.id).cloned().unwrap_or_default();
+            o.objects = fmp12::layouts::front_to_back(std::mem::take(&mut o.objects), &st);
+        }
         for (o, n) in old.iter_mut().zip(&new) {
             if o.name.is_empty() {
                 o.name.clone_from(&n.name);

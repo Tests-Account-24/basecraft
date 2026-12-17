@@ -39,8 +39,10 @@ fn text(s: &str) -> Calc {
 fn charts_of_the_fixture() {
     let f = fixture();
     let l = fmp12::layouts::layouts(&f).unwrap();
-    let kinds: Vec<Kind> = l[0]
-        .objects
+    // In creation (id) order; the list itself is front to back.
+    let mut objects: Vec<_> = l[0].objects.iter().collect();
+    objects.sort_by_key(|o| o.id);
+    let kinds: Vec<Kind> = objects
         .iter()
         .filter_map(|o| settings(o.chart.as_deref()?).kind())
         .collect();

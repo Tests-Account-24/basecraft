@@ -986,7 +986,7 @@ Layout data is **Protocol Buffers** (schema-less reader in `pb.rs`):
   (P = 1…n, top to bottom) key 2 = part (1 kind, 2 = 0, 3 = 0, 4 top,
   5 height, 6 break field, 10 style, 11 alternate-row style), key 7 =
   the part's objects (below);
-* key 7 (or long value `[7]`) = object list, **front to back** (the first object is on top): repeated field 2 = object
+* key 7 (or long value `[7]`) = object list: repeated field 2 = object (in no z-order; field 1, below, stacks them)
   (1 kind, 2 id, 3 options, 4 bounds {1 top, 2 left, 3 bottom, 4 right},
   5 style {1 local rules, 2 style name, 3 theme object type, 4 display name} (§12),
   6 children (repeated), 7 text options, 8 field {2 {1 TO, 2 field, 3 repetition}},
@@ -1018,8 +1018,13 @@ such a file (`<<TO::Field>>` there) and FileMaker's display.
 ### Layout objects in detail
 
 * Object list field 1 (repeated varint) = ids of the **top-level** objects,
-  ascending in the templates; children of portals, tab panels and button
-  bars are not listed. Field 2 = the objects, front to back.
+  **back to front** (the stacking order FileMaker draws by; ascending in
+  the templates); children of portals, tab panels and button bars are not
+  listed, they are drawn in front of their container. Field 2 = the
+  object records, in an order that is not the z-order (issue #1's file:
+  creation order, a background rectangle listed before the button bar
+  stacked in front of it); `fmp12::layouts::front_to_back` orders the list
+  by field 1, and a save writes the list's order back into field 1.
 * **Containers list their direct children** in object field 6 (repeated
   varint, ascending): a portal its fields, a tab control its panels, a
   panel its objects, a button bar its segments, a group its members.

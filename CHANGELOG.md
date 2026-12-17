@@ -132,6 +132,14 @@ issue #1, among others:
   calculation where FileMaker stores it, so menus whose buttons go to a
   layout named by a script parameter now work; a popover closes when its
   layout is left.
+- Layout objects are stacked as FileMaker stacks them (the object list's
+  stacking order), not in the order their records are stored: a button bar
+  or other buttons in front of a background rectangle were drawn behind it,
+  so side menus showed as an empty strip. Arrange's order is saved the same
+  way.
+- Button icons written with the full SVG path syntax (relative commands,
+  H / V, S, Q / T, arcs, numbers run together), group transforms and
+  polygons are drawn; such icons (most imported ones) showed nothing.
 - Scripts whose steps without parameters carry no step number (older files)
   no longer stop Save a Copy as XML, the command line's script runner and
   script copying; custom functions over 1000 bytes no longer read as empty.

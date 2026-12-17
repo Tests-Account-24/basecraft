@@ -568,6 +568,60 @@ impl Bounds {
     }
 }
 
+/// The objects front to back, as the app draws them (last painted on
+/// top). FileMaker stacks by field 1 of the object list (top-level ids,
+/// back to front), not by the records' stored order: a top-level object
+/// listed there comes in that order, front first, each with its contents
+/// just in front of it (children in stored order, before their
+/// container). Top-level objects missing from `stacking` stay in front in
+/// stored order; without a stacking order the list is kept as stored.
+pub fn front_to_back(objects: Vec<LayoutObject>, stacking: &[u64]) -> Vec<LayoutObject> {
+    if stacking.is_empty() {
+        return objects;
+    }
+    let at: BTreeMap<u64, usize> = objects.iter().enumerate().map(|(i, o)| (o.id, i)).collect();
+    let mut kids: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    let mut roots = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        match o.parent.filter(|p| at.contains_key(p) && *p != o.id) {
+            Some(p) => kids.entry(p).or_default().push(i),
+            None => roots.push(i),
+        }
+    }
+    let rank: BTreeMap<u64, usize> = stacking
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(r, id)| (*id, r))
+        .collect();
+    // Not stacked first (stored order), then front to back.
+    roots.sort_by_key(|&i| rank.get(&objects[i].id).map_or((false, 0), |&r| (true, r)));
+    fn emit(
+        i: usize,
+        objects: &[LayoutObject],
+        kids: &BTreeMap<u64, Vec<usize>>,
+        seen: &mut [bool],
+        out: &mut Vec<usize>,
+    ) {
+        if std::mem::replace(&mut seen[i], true) {
+            return;
+        }
+        for &c in kids.get(&objects[i].id).into_iter().flatten() {
+            emit(c, objects, kids, seen, out);
+        }
+        out.push(i);
+    }
+    let mut seen = vec![false; objects.len()];
+    let mut order = Vec::with_capacity(objects.len());
+    for &i in &roots {
+        emit(i, &objects, &kids, &mut seen, &mut order);
+    }
+    // A parent cycle: what is left, as stored.
+    order.extend((0..objects.len()).filter(|&i| !seen[i]));
+    let mut slots: Vec<Option<LayoutObject>> = objects.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| slots[i].take()).collect()
+}
+
 /// Sets `parent` on every object. Children's bounds are relative to their
 /// container: use [`Layout::absolute`] for page coordinates. Ids are in pre-order and containers carry
 /// their first child; a container's subtree is the run of following ids
@@ -1310,6 +1364,12 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
                 o.parent = kids.get(&o.id).copied();
             }
         }
+        let stacking: Vec<u64> = objs
+            .iter()
+            .flat_map(|l| &l.stacking)
+            .map(|i| u64::from(*i))
+            .collect();
+        let objects = front_to_back(objects, &stacking);
         out.push(Layout {
             id,
             name: e.name.clone(),
@@ -1925,9 +1985,10 @@ pub fn new_object(proto: Option<&[u8]>, o: &LayoutObject, children: &[u64]) -> V
 /// The object list message of `new`, re-encoded from the list `blob` of
 /// `old` (the same objects: adding, deleting, moving and resizing are
 /// `fmstore`'s, LAY-02 v1.9 §2.10): each record patched where the object
-/// changed ([`patch_object`]), in `new`'s order; the other fields (the
-/// stacking order, field 1) as they are. Unchanged objects keep their
-/// bytes, so `encode_objects(b, l, l) == b`.
+/// changed ([`patch_object`]), in their stored order; the stacking order
+/// (field 1) in `new`'s list order ([`front_to_back`]); the other fields
+/// as they are. Unchanged objects keep their bytes, so
+/// `encode_objects(b, l, l) == b`.
 pub fn encode_objects(blob: &[u8], old: &Layout, new: &Layout) -> Vec<u8> {
     let top = MsgBuf::parse(blob).unwrap_or_default();
     let raws: BTreeMap<u64, &[u8]> = top
@@ -1949,29 +2010,55 @@ pub fn encode_objects(blob: &[u8], old: &Layout, new: &Layout) -> Vec<u8> {
         v.sort_unstable();
         v
     };
-    let objects: Vec<(u32, Field)> = new
+    let news: BTreeMap<u64, &LayoutObject> = new.objects.iter().map(|o| (o.id, o)).collect();
+    let record_id = |v: &Field| match v {
+        Field::Bytes(b) => Msg::parse(b).map(|m| m.uint(2).unwrap_or(0)),
+        _ => None,
+    };
+    // The stacking order (field 1) follows `new`'s list, front to back
+    // (an Arrange command), into the same slots.
+    let place: BTreeMap<u64, usize> = new
         .objects
         .iter()
-        .filter_map(|o| {
-            let (raw, prev) = (raws.get(&o.id)?, olds.get(&o.id)?);
-            let kids = children(new, o.id);
-            let changed = (kids != children(old, o.id)).then_some(kids.as_slice());
-            Some((2, Field::Bytes(patch_object(raw, prev, o, changed))))
+        .enumerate()
+        .map(|(i, o)| (o.id, i))
+        .collect();
+    let mut stack: Vec<u64> = top
+        .0
+        .iter()
+        .filter_map(|(f, v)| match (f, v) {
+            (1, Field::Varint(id)) => Some(*id),
+            _ => None,
         })
         .collect();
-    // The records where the first one was, the other fields in place.
+    stack.sort_by_key(|id| std::cmp::Reverse(place.get(id).copied().map_or(usize::MAX, |p| p + 1)));
+    let mut stack = stack.into_iter();
+    // The records in their stored order, each patched where it changed.
     let mut out = MsgBuf::default();
-    let mut done = false;
     for (f, v) in &top.0 {
-        if *f != 2 {
-            out.0.push((*f, v.clone()));
-        } else if !done {
-            out.0.extend(objects.iter().cloned());
-            done = true;
+        match f {
+            1 if matches!(v, Field::Varint(_)) => {
+                if let Some(id) = stack.next() {
+                    out.0.push((1, Field::Varint(id)));
+                }
+            }
+            2 => {
+                let Some(id) = record_id(v) else {
+                    out.0.push((*f, v.clone()));
+                    continue;
+                };
+                let (Some(raw), Some(prev), Some(o)) =
+                    (raws.get(&id), olds.get(&id), news.get(&id))
+                else {
+                    continue;
+                };
+                let kids = children(new, o.id);
+                let changed = (kids != children(old, o.id)).then_some(kids.as_slice());
+                out.0
+                    .push((2, Field::Bytes(patch_object(raw, prev, o, changed))));
+            }
+            _ => out.0.push((*f, v.clone())),
         }
-    }
-    if !done {
-        out.0.extend(objects);
     }
     out.encode()
 }
