@@ -1356,7 +1356,12 @@ impl App {
         let to = |o: &&fmp12::layouts::LayoutObject| o.portal.map(|p| (p.0 & 0xFFF) as u32);
         let p = l.objects.iter().find(|o| to(o) == Some(pto))?;
         let lto = (l.table_occurrence & 0xFFF) as u32;
-        let n = portal_rows(d, p, lto, rec, pto)
+        let found = self
+            .found
+            .get(&d.db.table_of(lto)?.id)
+            .cloned()
+            .unwrap_or_default();
+        let n = portal_rows(d, p, lto, rec, pto, &found)
             .iter()
             .position(|&x| x == ri)?;
         Some((pto, ri, n + 1))
@@ -2787,7 +2792,9 @@ impl App {
                             continue;
                         };
                         let related = match (mode, rec) {
-                            (Mode::Browse, Some(rr)) => portal_rows(doc, o, layout_to, rr, pto),
+                            (Mode::Browse, Some(rr)) => {
+                                portal_rows(doc, o, layout_to, rr, pto, &found)
+                            }
                             _ => Vec::new(),
                         };
                         let nrows = nrows.max(1) as usize;
@@ -2888,6 +2895,10 @@ impl App {
                                         }
                                     });
                                     self.m8.portal_row = Some((pto, ptable, id));
+                                    // A master-detail row makes its record the current one.
+                                    if pto == layout_to {
+                                        clicked_row = found.iter().position(|&x| Some(x) == rr);
+                                    }
                                 }
                             }
                             // Every object inside the portal, in this row's
@@ -2947,6 +2958,9 @@ impl App {
                                 // A button in a portal row makes the row active.
                                 if let Some(id) = prow.and_then(|w| w.id) {
                                     self.m8.portal_row = Some(id);
+                                    if id.0 == layout_to {
+                                        clicked_row = found.iter().position(|&x| Some(x) == rec);
+                                    }
                                 }
                                 self.pending_step = Some(step.clone());
                             }
@@ -3721,17 +3735,24 @@ fn turned_field(
 }
 
 /// A portal's rows: the related records, through its filter when it is
-/// on, in its sort (else the relationship's). ponytail: evaluated each
-/// frame, on top of the cached related set.
+/// on, in its sort (else the relationship's). A portal on the layout's
+/// own occurrence lists the found set (`found`), as FileMaker's
+/// master-detail portals do. ponytail: evaluated each frame, on top of
+/// the cached related set.
 fn portal_rows(
     doc: &Doc,
     o: &fmp12::layouts::LayoutObject,
     from: u32,
     record: usize,
     to: u32,
+    found: &[usize],
 ) -> Vec<usize> {
     use fmp12::layouts::portal_flags;
-    let mut v = doc.related(from, record, to);
+    let mut v = if to == from {
+        found.to_vec()
+    } else {
+        doc.related(from, record, to)
+    };
     let Some(t) = doc.db.table_of(to).map(|t| t.id) else {
         return v;
     };

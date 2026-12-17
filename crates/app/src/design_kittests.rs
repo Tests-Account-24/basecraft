@@ -510,7 +510,7 @@ fn portal_shows(h: &Harness<'_, App>, portal: u64, lto: u32, rec: usize) -> Vec<
     let from = (l.table_occurrence & 0xFFF) as u32;
     let t = d.db.table_of(lto).unwrap();
     let f = |n: &str| t.fields.iter().find(|f| f.name == n).unwrap().id;
-    crate::portal_rows(d, o, from, rec, lto)
+    crate::portal_rows(d, o, from, rec, lto, &[])
         .into_iter()
         .map(|r| {
             let v = |n| d.db.value(t.id, r, f(n)).to_text();
