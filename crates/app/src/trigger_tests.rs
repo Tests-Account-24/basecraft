@@ -635,3 +635,21 @@ fn file_options_from_the_file() {
         "A14 closing"
     );
 }
+
+/// A layout script that clears an already empty field (Set Field "") or
+/// global changes no data: the file has nothing unsaved. A real value
+/// does.
+#[test]
+fn clearing_an_empty_field_is_not_a_change() {
+    let app = shop_app();
+    let mut db = app.doc.as_ref().unwrap().db.clone();
+    let t = db.tables[0].id;
+    let r = db.new_record(t).unwrap();
+    let f = db.tables[0].fields[1].id;
+    let before = data_fingerprint(&db);
+    db.tables[0].records[r].values.insert(f, String::new());
+    db.tables[0].globals.insert(f, String::new());
+    assert_eq!(data_fingerprint(&db), before);
+    db.tables[0].records[r].values.insert(f, "x".into());
+    assert_ne!(data_fingerprint(&db), before);
+}

@@ -296,8 +296,14 @@ impl Database {
                 _ => return false,
             }
         };
+        // Related references are read from the calculation's own
+        // occurrence, as when it is evaluated.
+        let to = self
+            .table(table)
+            .and_then(|t| t.field(field))
+            .map_or(0, |f| f.context);
         let scope = Scope::default();
-        let mut ctx = RecordContext::new(self, table, 0, Some(record), &scope, None);
+        let mut ctx = RecordContext::new(self, table, to, Some(record), &scope, None);
         ctx.rep = rep;
         refs.iter().all(|r| {
             ctx.field(r.table.as_deref(), &r.name, 1)

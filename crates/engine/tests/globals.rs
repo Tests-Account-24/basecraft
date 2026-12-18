@@ -127,3 +127,55 @@ fn second_field_labels() {
     assert_eq!(labels["2"], "Oslo");
     assert!(db.value_list_labels(both).is_none());
 }
+
+/// An unstored `Count ( Related::field )` with « do not evaluate if all
+/// referenced fields are empty »: the related field is read from the
+/// calculation's occurrence, so related records give a count, none give
+/// no value.
+#[test]
+fn related_count_with_skip_if_empty_counts() {
+    use fmp12::schema_edit::FieldType;
+    let mut file =
+        fmp12::File::from_bytes(fmp12::schema_edit::new_file("Parents").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let p = db.tables[0].id;
+    let id = db
+        .add_field(&mut file, p, &FieldSpec::new("Id", DataType::Text))
+        .unwrap();
+    let k = db.add_table(&mut file, "Kids").unwrap();
+    let pid = db
+        .add_field(&mut file, k, &FieldSpec::new("ParentId", DataType::Text))
+        .unwrap();
+    let to = |db: &Database, n: &str| db.occurrences.iter().find(|o| o.name == n).unwrap().id;
+    let (pto, kto) = (to(&db, "Parents"), to(&db, "Kids"));
+    db.add_relationship(&mut file, &RelationshipSpec::equal(kto, pid, pto, id))
+        .unwrap();
+    let spec = FieldSpec {
+        field_type: FieldType::Calculated {
+            formula: "Count ( Kids::ParentId )".into(),
+            stored: false,
+            context: None,
+            skip_empty: true,
+        },
+        ..FieldSpec::new("KidCount", DataType::Number)
+    };
+    let n = db.add_field(&mut file, p, &spec).unwrap();
+    assert!(
+        db.tables[0]
+            .field(n)
+            .unwrap()
+            .def
+            .store_options()
+            .skip_if_refs_empty()
+    );
+    for v in ["1", "2"] {
+        let r = db.new_record(p).unwrap();
+        db.set_values(p, r, &[(id, v.into())]);
+    }
+    for v in ["1", "1"] {
+        let r = db.new_record(k).unwrap();
+        db.set_values(k, r, &[(pid, v.into())]);
+    }
+    assert_eq!(db.value(p, 0, n).to_text(), "2");
+    assert_eq!(db.value(p, 1, n).to_text(), "");
+}

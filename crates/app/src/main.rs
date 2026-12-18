@@ -3343,18 +3343,23 @@ fn owner_of(
 }
 
 /// Hash of every record value, to tell whether a script changed data.
+/// An empty value is no value: Set Field "" on an empty field (an
+/// OnLayoutEnter clearing a filter) changes nothing to save.
 fn data_fingerprint(db: &Database) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    let values = |m: &BTreeMap<u32, String>, h: &mut std::collections::hash_map::DefaultHasher| {
+        for (k, v) in m.iter().filter(|(_, v)| !v.is_empty()) {
+            k.hash(h);
+            v.hash(h);
+        }
+    };
     for t in &db.tables {
         t.id.hash(&mut h);
-        t.globals.hash(&mut h);
+        values(&t.globals, &mut h);
         for r in &t.records {
             r.id.hash(&mut h);
-            for (k, v) in &r.values {
-                k.hash(&mut h);
-                v.hash(&mut h);
-            }
+            values(&r.values, &mut h);
         }
     }
     h.finish()

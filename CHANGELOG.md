@@ -127,6 +127,16 @@ issue #1, among others:
 - Edit Relationship, Sort Records and Portal Setup showed only three fields
   of their lists.
 - File › Save did not add a new file to Recent.
+- An unstored calculation over related fields (such as `Count (
+  Related::id )`) with « do not evaluate if all referenced fields are
+  empty » showed no value: the related fields were read from no
+  occurrence instead of the calculation's own.
+- A line break typed inside quotes in a calculation (stored by FileMaker
+  as a private character) now evaluates as FileMaker compiles it, a
+  space, so ExecuteSQL queries written over several lines work.
+- « Unsaved changes » showed after only moving between layouts when a
+  layout's script cleared an already empty field: an empty value is no
+  change.
 - Dynamic menus: globals in layout calculations, buttons in portal rows and
   popovers. Go to Layout by name or number calculation read its
   calculation where FileMaker stores it, so menus whose buttons go to a

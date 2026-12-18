@@ -5,7 +5,7 @@
 
 use crate::Error;
 use crate::codes::{self, Code, Shape};
-use crate::token::{Num, Tok};
+use crate::token::{Num, Str, Tok};
 use crate::tree::Node;
 
 /// The `06` tokens of the `05` tokens `src`. `params` are a custom
@@ -156,6 +156,11 @@ impl P<'_> {
             Tok::Num(mut n) => {
                 n.exponent = false;
                 Node::leaf(Tok::Num(n))
+            }
+            // A line break typed inside quotes (U+E004 in `05`) is a space
+            // in `06`, as FileMaker compiles it.
+            Tok::Text(s) if s.as_str().contains('\u{E004}') => {
+                Node::leaf(Tok::Text(Str::new(&s.as_str().replace('\u{E004}', " "))))
             }
             Tok::Text(_) | Tok::Const(_) => Node::leaf(t),
             Tok::LParen => {

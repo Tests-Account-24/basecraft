@@ -188,6 +188,12 @@ pub fn lex(src: &str, dec: char) -> Vec<Token> {
                             s.push('\r');
                             i += 1;
                         }
+                        // A line break typed inside quotes is stored as
+                        // U+E004; FileMaker's compiled form has a space.
+                        (Some('\u{E004}'), _) => {
+                            s.push(' ');
+                            i += 1;
+                        }
                         (Some(c), _) => {
                             s.push(c);
                             i += 1;

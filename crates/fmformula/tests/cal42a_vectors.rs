@@ -560,3 +560,19 @@ fn property_roundtrip() -> R {
     }
     Ok(())
 }
+
+/// A line break typed inside quotes is stored as U+E004 in `05` and as a
+/// space in `06` (FileMaker Pro 26's own pair, fixtures/compiled.tsv of
+/// fmp12): `05` round-trips byte for byte, `06` is FileMaker's, and the
+/// literal evaluates as the space.
+#[test]
+fn line_break_in_text_literal() -> R {
+    let k5 = [0x13, 0x03, 0x3b, 0x41, 0x32, 0xde, 0x38, 0x00];
+    let k6 = [0x13, 0x03, 0x3b, 0x7a, 0x38, 0x00];
+    let toks = decode(&k5, Form::Source)?;
+    assert_eq!(encode(&toks, Form::Source)?, k5);
+    assert_eq!(encode(&exec_of_source(&toks, &[])?, Form::Exec)?, k6);
+    let e = cal01::parse("\"a\u{E004}b\"", loc(), &MemoryContext::default()).unwrap();
+    assert_eq!(eval(&e), "a b");
+    Ok(())
+}
