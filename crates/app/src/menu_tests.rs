@@ -802,3 +802,232 @@ fn portal_on_own_occurrence_lists_found_set() {
     let db = &st.doc.as_ref().unwrap().db;
     assert_eq!(db.value(c, r, name).to_text(), "Cy");
 }
+
+/// Protocol-buffer length-delimited field `f` holding `b`.
+fn pb(f: u8, b: &[u8]) -> Vec<u8> {
+    let mut out = vec![f << 3 | 2];
+    let mut n = b.len();
+    while n >= 0x80 {
+        out.push((n as u8 & 0x7F) | 0x80);
+        n >>= 7;
+    }
+    out.push(n as u8);
+    out.extend_from_slice(b);
+    out
+}
+
+const NAVY: fmp12::theme::Rgba = fmp12::theme::Rgba {
+    r: 0.0,
+    g: 0.1,
+    b: 0.2,
+    a: 1.0,
+};
+const WHITE: fmp12::theme::Rgba = fmp12::theme::Rgba {
+    r: 1.0,
+    g: 1.0,
+    b: 1.0,
+    a: 1.0,
+};
+const RED: fmp12::theme::Rgba = fmp12::theme::Rgba {
+    r: 1.0,
+    g: 0.0,
+    b: 0.0,
+    a: 1.0,
+};
+
+/// A popover (navy, "Show title bar" cleared) opened by a popover button,
+/// holding a button with an icon left of its label "Go Sales", styled by
+/// the layout's own named style "FM-POP" (white text, 1 pt red borders)
+/// among enough other styles that the layout stores them as a long value
+/// (`[L].[33]`). Built, saved by BaseCraft and opened again. Returns the
+/// app on that layout and the popover's id.
+fn popover_app() -> (App, u64) {
+    use fmp12::theme::{NORMAL, SELF, Value, local_rules, prop, with_local_prop, with_style_name};
+    use fmstore::layouts as fl;
+    let (app, _) = menu_app();
+    let d = app.doc.as_ref().unwrap();
+    let lid = d.layouts[app.layout].id;
+    let menu = d.layouts.iter().find(|l| l.name == "Menu").unwrap().id;
+    let top = body_top(&app);
+    let at = |t: f64, l: f64, h: f64, w: f64| fl::Bounds {
+        top: t,
+        left: l,
+        bottom: t + h,
+        right: l + w,
+    };
+    let who = fmp12::save::AUTHOR;
+    let st = fmstore::update::Layout::default;
+    let mut b = d.file.bytes().to_vec();
+    let place = (
+        at(top + 10.0, 10.0, 40.0, 40.0),
+        at(top + 10.0, 60.0, 60.0, 180.0),
+    );
+    let (_, pop) = fl::add_popover(&mut b, lid, place, None, fl::Place::Auto, who, st()).unwrap();
+    let step = fmstore::scripts::go_to_layout(menu);
+    let go = fl::button_record(at(15.0, 10.0, 30.0, 150.0), &step, Some("Go Sales")).unwrap();
+    let go = fl::add_object(&mut b, lid, go, fl::Place::Container(pop), who, st()).unwrap();
+    let icon = fmstore::icons::add_icon(&mut b, RELATIVE_ICON, "menu.svg", who, st()).unwrap();
+    // The named style's rules: white text, red borders, no fill.
+    let mut s = Vec::new();
+    s = with_local_prop(&s, SELF, NORMAL, prop::COLOR, Some(&Value::Color(WHITE)));
+    for i in 0..4 {
+        let w = Value::Length(fmp12::theme::Length {
+            value: 1.0,
+            unit: fmp12::theme::Unit::Pt,
+        });
+        s = with_local_prop(&s, SELF, NORMAL, prop::BORDER_WIDTH + i, Some(&w));
+        let c = Value::Color(RED);
+        s = with_local_prop(&s, SELF, NORMAL, prop::BORDER_COLOR + i, Some(&c));
+    }
+    let rules = local_rules(&s).unwrap();
+    let named = |name: &str| {
+        pb(
+            2,
+            &[pb(1, name.as_bytes()), pb(2, &rules), vec![3 << 3, 80]].concat(),
+        )
+    };
+    let mut styles: Vec<u8> = (0..30).flat_map(|i| named(&format!("FM-PAD{i}"))).collect();
+    styles.extend(named("FM-POP"));
+    assert!(styles.len() > 1000, "short enough to be stored inline");
+    let mut app = App::default();
+    app.open("Menu".into(), b);
+    let doc = app.doc.as_mut().unwrap();
+    let li = doc.layouts.iter().position(|l| l.id == lid).unwrap();
+    let db = doc.db.layouts.iter_mut().find(|l| l.id == lid).unwrap();
+    for l in [&mut doc.layouts[li], db] {
+        l.styles_raw = styles.clone();
+        for o in l.objects.iter_mut() {
+            if o.id == u64::from(pop) {
+                o.flags |= fmp12::layouts::popover::NO_TITLE_BAR;
+                let fill = Some(&Value::Color(NAVY));
+                o.style_raw =
+                    with_local_prop(&o.style_raw, SELF, NORMAL, prop::BACKGROUND_COLOR, fill);
+            } else if o.id == u64::from(go) {
+                o.style_raw = with_style_name(&o.style_raw, "FM-POP", "pop");
+                o.icon = Some(fmp12::layouts::Icon {
+                    picture: icon,
+                    size: 16,
+                    position: fmp12::layouts::icon_position::LEFT,
+                });
+            }
+        }
+    }
+    let saved = crate::saved_bytes(app.doc.as_ref().unwrap(), None).unwrap();
+    let mut app = App::default();
+    app.open("Menu".into(), saved);
+    let doc = app.doc.as_ref().unwrap();
+    app.layout = doc.layouts.iter().position(|l| l.id == lid).unwrap();
+    assert_eq!(
+        doc.layouts[app.layout].styles_raw, styles,
+        "the layout's styles"
+    );
+    (app, u64::from(pop))
+}
+
+/// Opens the popover through its button: the shapes painted then.
+fn open_popover(app: App) -> (Harness<'static, App>, Vec<egui::Shape>) {
+    let mut h = browse(app);
+    let pb = h.state().doc.as_ref().unwrap().layouts[h.state().layout]
+        .objects
+        .iter()
+        .find(|o| o.kind == kind::POPOVER_BUTTON)
+        .map(|o| o.bounds.right - o.bounds.left)
+        .unwrap();
+    // The button's label is empty: find it by the popover's rectangle.
+    let at = h
+        .query_all_by_role(egui::accesskit::Role::Button)
+        .map(|n| n.rect())
+        .find(|r| (r.width() - pb as f32).abs() < 1.0)
+        .expect("no popover button")
+        .center();
+    click_at(&mut h, at);
+    h.run_steps(2);
+    assert!(h.state().objs.popover.is_some(), "the popover did not open");
+    let shapes = painted(&h);
+    (h, shapes)
+}
+
+fn stroke_color(s: &egui::Shape) -> Option<Color32> {
+    match s {
+        egui::Shape::Rect(r) if r.stroke.width > 0.0 => Some(r.stroke.color),
+        egui::Shape::LineSegment { stroke, .. } => Some(stroke.color),
+        egui::Shape::Path(p) if p.stroke.width > 0.0 => match p.stroke.color {
+            egui::epaint::ColorMode::Solid(c) => Some(c),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Issue #1: a popover's button shows its icon, its label (in its named
+/// style's colour, the style kept in the layout's long value) and its
+/// border, all over the popover's fill; with "Show title bar" cleared
+/// no title bar covers it.
+#[test]
+fn popover_buttons_draw_icon_label_and_border() {
+    let (app, _) = popover_app();
+    let (h, shapes) = open_popover(app);
+    let fill = shapes
+        .iter()
+        .position(|s| matches!(s, egui::Shape::Rect(r) if r.fill == crate::look::color(NAVY)))
+        .expect("no popover fill");
+    let button = h.get_by_label("Go Sales").rect();
+    let i = shapes
+        .iter()
+        .position(|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == "Go Sales"))
+        .expect("no label drawn");
+    assert!(i > fill, "the label is under the popover");
+    let glyphs = shapes[i].visual_bounding_rect();
+    assert!(button.contains_rect(glyphs.shrink(1.0)));
+    assert!(!covered(&shapes, i, glyphs), "the label is painted over");
+    let egui::Shape::Text(t) = &shapes[i] else {
+        unreachable!()
+    };
+    assert_eq!(
+        t.fallback_color,
+        Color32::WHITE,
+        "the named style's text colour"
+    );
+    let icon = shapes
+        .iter()
+        .position(|s| {
+            matches!(s, egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default()
+                && button.contains_rect(m.calc_bounds()))
+        })
+        .expect("no icon drawn");
+    assert!(icon > fill, "the icon is under the popover");
+    assert!(
+        shapes[icon].visual_bounding_rect().max.x <= glyphs.min.x,
+        "the icon is left of the label"
+    );
+    let red = crate::look::color(RED);
+    assert!(
+        shapes[fill..].iter().any(|s| stroke_color(s) == Some(red)),
+        "no border drawn"
+    );
+    assert!(
+        !shapes
+            .iter()
+            .any(|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == "Popover")),
+        "a hidden title bar was drawn"
+    );
+}
+
+/// The popover's title bar follows its "Show title bar" flag (18.1 bit 2),
+/// not whether it has a title.
+#[test]
+fn popover_title_bar_follows_its_flag() {
+    let (mut app, pop) = popover_app();
+    let li = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[li];
+    let p = l.objects.iter_mut().find(|o| o.id == pop).unwrap();
+    assert!(p.label.is_some(), "the title is kept");
+    p.flags &= !fmp12::layouts::popover::NO_TITLE_BAR;
+    let (_, shapes) = open_popover(app);
+    assert!(
+        shapes
+            .iter()
+            .any(|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == "Popover")),
+        "no title bar"
+    );
+}

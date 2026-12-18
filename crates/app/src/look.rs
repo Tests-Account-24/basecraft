@@ -152,7 +152,7 @@ impl Default for Look {
     }
 }
 
-fn color(c: fmp12::theme::Rgba) -> Color32 {
+pub(crate) fn color(c: fmp12::theme::Rgba) -> Color32 {
     let u = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
     Color32::from_rgba_unmultiplied(u(c.r), u(c.g), u(c.b), u(c.a))
 }

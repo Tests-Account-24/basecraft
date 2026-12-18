@@ -1235,7 +1235,7 @@ impl Designer {
                     0,
                 );
                 if let Some(pop) = pop {
-                    let mut shown = d.object(pop).is_some_and(|p| p.label.is_some());
+                    let mut shown = d.object(pop).is_some_and(super::title_bar_shown);
                     if shown {
                         d.label_calc_box(ui, doc, pop, at(org, [17.0, 171.0, 223.0, 26.0]));
                     }
@@ -1250,11 +1250,8 @@ impl Designer {
                     wpf::check_in(ui, r, t("Show Title Bar"), true, &mut shown, true);
                     if shown != before {
                         d.touch("popover_title");
-                        d.extra.calcs.remove(&(pop, "label"));
                         if let Some(x) = d.object_mut(pop) {
-                            x.label = shown.then(|| {
-                                fmp12::save::text_literal_tokens(crate::i18n::tr("Popover"))
-                            });
+                            super::show_title_bar(x, shown, crate::i18n::tr("Popover"));
                         }
                     }
                 }

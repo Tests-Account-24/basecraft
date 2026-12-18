@@ -188,6 +188,13 @@ pub mod icon_position {
     pub const RIGHT: u32 = 5;
 }
 
+/// Popover option bits (object field 18.1, [`LayoutObject::flags`]).
+pub mod popover {
+    /// "Show title bar" cleared: FileMaker Pro 26 drew a popover with
+    /// flags 2 without its title bar, and with it at 0 and 1.
+    pub const NO_TITLE_BAR: u64 = 0x2;
+}
+
 /// Slide control option bits (object field 19.1, FileMaker Server's XML
 /// `<SlideControl><Options>`). ponytail: assumed, not yet matched with
 /// FileMaker Pro's Inspector (FORMAT.md §10 🔸).
@@ -1083,6 +1090,8 @@ pub fn paragraph_aligns(text: &str, runs: &[(usize, u8)]) -> Vec<u8> {
 struct Extra {
     /// Key 33.
     styles: Vec<u8>,
+    /// The long value `[33]` (key 33 too long to be inline): parts by key.
+    style_parts: BTreeMap<u32, Vec<u8>>,
     /// Text with style runs: `.[1]` key 1, whose header (key 0) has flags
     /// beyond STO-04's text form (4 + 1 character runs + 2 paragraph runs).
     texts: BTreeMap<u32, String>,
@@ -1111,6 +1120,14 @@ fn extras(file: &File) -> Result<BTreeMap<u32, Extra>, Error> {
             let Chunk::Kv { key, data } = c else { return };
             match p.as_slice() {
                 [4, 5, l] if *key == 33 => raw.entry(*l).or_default().styles = data.to_vec(),
+                // Too long to be inline: `[L].[33]`, key 0 its length,
+                // keys 1… its parts in order (as the theme's `[22]`).
+                [4, 5, l, 33] if *key >= 1 => {
+                    raw.entry(*l)
+                        .or_default()
+                        .style_parts
+                        .insert(*key, data.to_vec());
+                }
                 [4, 5, l] if *key == 0x16 => {
                     raw.entry(*l).or_default().guides = decode_guides(data).unwrap_or_default();
                 }
@@ -1399,7 +1416,13 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
             style_raw: header.bytes(5).unwrap_or_default().to_vec(),
             css_raw: header.bytes(7).unwrap_or_default().to_vec(),
             guides: x.as_ref().map(|x| x.guides.clone()).unwrap_or_default(),
-            styles_raw: x.map(|x| x.styles).unwrap_or_default(),
+            styles_raw: x.map_or_else(Vec::new, |x| {
+                if x.style_parts.is_empty() {
+                    x.styles
+                } else {
+                    x.style_parts.into_values().flatten().collect()
+                }
+            }),
             parts: e
                 .parts
                 .iter()

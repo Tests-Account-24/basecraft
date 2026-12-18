@@ -981,7 +981,7 @@ id).
 
 Layout data is **Protocol Buffers** (schema-less reader in `pb.rs`):
 
-* `[4].[5].[L]` key 2 = header (2 TO in XML form, 3 menu set, 5 style, 7 local CSS, 8 width, 11 print columns, 12 margins; see "Layout Setup" below), key 11 = theme (`01 n`), keys 240/241 = flags and options, key 33 = the layout's own named styles (the XML's `<LayoutCustomStyle>`, styles saved with the layout instead of the theme) in the theme's compiled form: repeated field 2 = `{1 name, 2 rules, 3 object type}` (§12); an object names one in its style field 2 like a theme style;
+* `[4].[5].[L]` key 2 = header (2 TO in XML form, 3 menu set, 5 style, 7 local CSS, 8 width, 11 print columns, 12 margins; see "Layout Setup" below), key 11 = theme (`01 n`), keys 240/241 = flags and options, key 33 (or, when longer, the long value `[L].[33]`: key 0 the length, keys 1… the parts) = the layout's own named styles (the XML's `<LayoutCustomStyle>`, styles saved with the layout instead of the theme) in the theme's compiled form: repeated field 2 = `{1 name, 2 rules, 3 object type}` (§12); an object names one in its style field 2 like a theme style;
 * `[4].[5].[L].[3]` key 0 = number of parts (length-prefixed); `[4].[5].[L].[3].[P]`
   (P = 1…n, top to bottom) key 2 = part (1 kind, 2 = 0, 3 = 0, 4 top,
   5 height, 6 break field, 10 style, 11 alternate-row style), key 7 =
@@ -1219,7 +1219,9 @@ such a file (`<<TO::Field>>` there) and FileMaker's display.
   dots, 4 = no animation (`slideFlagSet` of the clipboard XML), to be
   matched with FileMaker Pro's Inspector. The popover's title is its
   label calculation (node `.[2]`, XML `<Title>`, printed empty without
-  one); BaseCraft's "Show title bar" removes it. The navigation dot size
+  one); 18.1 bit 2 = "Show title bar" cleared (FileMaker
+  Pro 26 drew a popover without its title bar at 2, with it at 0 and 1),
+  the title being kept. The navigation dot size
   is the object's local style for `.dot` (element 26): `width` and
   `height` in points, as the themes set them (9 pt); FileMaker Server's
   `<LocalCSS>` prints `self:normal .dot {width: 14pt; height: 14pt}`.

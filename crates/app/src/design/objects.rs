@@ -2426,12 +2426,11 @@ impl Designer {
                 };
                 ui.separator();
                 ui.strong(tr("Popover"));
-                let mut shown = p.label.is_some();
+                let mut shown = super::title_bar_shown(&p);
                 if ui.checkbox(&mut shown, tr("Show title bar")).changed() {
                     self.touch("popover_title");
-                    self.extra.calcs.remove(&(pop, "label"));
                     if let Some(x) = self.object_mut(pop) {
-                        x.label = shown.then(|| fmp12::save::text_literal_tokens(tr("Popover")));
+                        super::show_title_bar(x, shown, tr("Popover"));
                     }
                 }
                 if shown {

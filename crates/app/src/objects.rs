@@ -249,7 +249,8 @@ pub fn popover_button(
     }
 }
 
-/// An open popover: its box, and its title bar when it has a title.
+/// An open popover: its box, and its title bar unless "Show title bar" is
+/// cleared ([`fmp12::layouts::popover::NO_TITLE_BAR`]).
 #[allow(clippy::too_many_arguments)]
 pub fn popover(
     ui: &mut egui::Ui,
@@ -276,8 +277,8 @@ pub fn popover(
         Stroke::new(1.0, Color32::from_gray(170)),
         egui::StrokeKind::Inside,
     );
-    let title = label(doc, o, c);
-    if !title.is_empty() {
+    if o.flags & fmp12::layouts::popover::NO_TITLE_BAR == 0 {
+        let title = label(doc, o, c);
         let bar = Rect::from_min_size(r.min, Vec2::new(r.width(), 26.0));
         painter.rect_filled(bar, 4.0, Color32::from_gray(238));
         painter.text(
