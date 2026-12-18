@@ -126,6 +126,16 @@ issue #1, among others:
 
 - Edit Relationship, Sort Records and Portal Setup showed only three fields
   of their lists.
+- Popovers: the buttons inside them were drawn in the theme's default
+  button style (white box, grey border, dark text) because a layout's own
+  named styles stored as a long value (`[L].[33]`) were not read; they are
+  now read, and saved back the same way. A popover whose « Show title bar »
+  is cleared (option bit 2, matched with FileMaker Pro 26) no longer shows
+  a « Popover » title bar over its first button; the bar follows that
+  option, not whether a title exists, in Browse mode and in the setup
+  panels.
+- A button with an icon and a plain text label (no label calculation)
+  showed its icon without its label in Browse mode.
 - File › Save did not add a new file to Recent.
 - An unstored calculation over related fields (such as `Count (
   Related::id )`) with « do not evaluate if all referenced fields are

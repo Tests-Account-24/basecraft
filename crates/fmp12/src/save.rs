@@ -1591,6 +1591,28 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             part_sets.push((l, parts));
         }
 
+        // LAY-04 v1.4 §2.9: key `21` (33), the theme changes held by the
+        // layout (its own named styles, a deleted style), inline or as a
+        // long value `[L].[33]` (as key 7); emptied to length 0.
+        if old.styles_raw != new.styles_raw {
+            entries.retain(|e| match (ipath(e).as_deref(), entry_kv(e)) {
+                (Some([4, 5, x]), Some((33, _))) => *x != l,
+                (Some([4, 5, x, 33, ..]), _) => *x != l,
+                _ => true,
+            });
+            let out = &new.styles_raw;
+            if out.len() <= INLINE_MAX {
+                add.push(kv_entry(&lp, 33, out.clone()));
+            } else {
+                let p = [4, 5, l, 33];
+                add.push(marker(&p));
+                add.push(kv_entry(&p, 0, (out.len() as u32).to_be_bytes().to_vec()));
+                for (i, c) in out.chunks(INLINE_MAX).enumerate() {
+                    add.push(kv_entry(&p, i as u32 + 1, c.to_vec()));
+                }
+            }
+        }
+
         // Header (key 2 of the layout and of its catalog entry): table
         // occurrence, width, menu set, printing; options (241) and flags
         // (240), kept in both places; name.
@@ -1620,16 +1642,6 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
                 e.item = write::encode(&Item::Kv {
                     key,
                     data: ly::encode_guides(&new.guides),
-                });
-                continue;
-            }
-            // LAY-04 v1.4 §2.9: key `21` (33), the theme changes held by
-            // the layout (a deleted style), emptied to length 0.
-            if header && key == 33 && old.styles_raw != new.styles_raw {
-                seen.insert((true, key));
-                e.item = write::encode(&Item::Kv {
-                    key,
-                    data: new.styles_raw.clone(),
                 });
                 continue;
             }
@@ -1666,9 +1678,6 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
         }
         if old.guides != new.guides && !seen.contains(&(true, 0x16)) {
             add.push(kv_entry(&lp, 0x16, ly::encode_guides(&new.guides)));
-        }
-        if old.styles_raw != new.styles_raw && !seen.contains(&(true, 33)) {
-            add.push(kv_entry(&lp, 33, new.styles_raw.clone()));
         }
         // FileMaker writes key 240 of a layout only once it is not 0.
         for (header, key, v) in [

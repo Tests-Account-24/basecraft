@@ -2968,7 +2968,9 @@ impl App {
                         let icon =
                             o.kind == 10 && svg::button_icon(o, &[&doc.db.pictures]).is_some();
                         if o.label.is_some() && matches!(o.kind, 10 | 18) || icon {
-                            let text = text.unwrap_or_default();
+                            // An icon button's label is its text when it
+                            // has no label calculation.
+                            let text = text.or_else(|| o.text.clone()).unwrap_or_default();
                             lk.paint_box(&painter, r);
                             objects::segment_highlight(&painter, &layout, o, r);
                             let w = (o.bounds.right - o.bounds.left) as f32;

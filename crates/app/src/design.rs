@@ -54,6 +54,24 @@ const LOCAL_613: [u8; 17] = [
     0x00,
 ];
 
+/// A popover's "Show title bar" (its flag; the title calculation stays).
+fn title_bar_shown(p: &LayoutObject) -> bool {
+    p.flags & fmp12::layouts::popover::NO_TITLE_BAR == 0
+}
+
+/// Sets a popover's "Show title bar"; a shown bar with no title gets
+/// `title`.
+fn show_title_bar(p: &mut LayoutObject, shown: bool, title: &str) {
+    if shown {
+        p.flags &= !fmp12::layouts::popover::NO_TITLE_BAR;
+        if p.label.is_none() {
+            p.label = Some(fmp12::save::text_literal_tokens(title));
+        }
+    } else {
+        p.flags |= fmp12::layouts::popover::NO_TITLE_BAR;
+    }
+}
+
 /// The data formats FileMaker 26 gives a field object it places: the
 /// file's own (FORMAT.md §10, "Data formatting").
 fn new_field_format(doc: &Doc) -> fmp12::formats::Format {
