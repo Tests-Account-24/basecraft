@@ -6,6 +6,26 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Charts: gradients, legend on the left or right, rounded legend frame and its
+  width, minor grid, text sizes and colours are read from the file and drawn.
+  Chart Setup › Styles offers the gradients, legend sides, rounded frame and
+  minor grid.
+
+### Changed
+
+- Charts: bar widths, gaps and axis scale follow FileMaker's measured charts.
+
+### Fixed
+
+- Charts with two or more Y series added in BaseCraft (0.1.0, 0.1.1) were
+  written with a settings block unlike FileMaker's; they are put right when
+  the chart is next edited.
+- Charts with several series made from XML were read at the wrong places.
+- A chart with settings BaseCraft does not understand is no longer edited at
+  guessed places.
+
 ## [0.1.1] - 2026-12-26
 
 ### Security
