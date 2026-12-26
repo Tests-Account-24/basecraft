@@ -302,3 +302,28 @@ fn set_field_fires_no_modify() {
     e.perform(&mut h, 1, None);
     assert_eq!(global(&e, "$$log"), "");
 }
+
+/// FileMaker 26: the triggers of a layout the account has no access to
+/// run as on any other.
+#[test]
+fn a_layout_without_access_has_its_triggers() {
+    use fmp12::security::{LAYOUTS, NO_ACCESS};
+    let mut h = host(&[
+        (event::LAYOUT_ENTER, None, 2),
+        (event::RECORD_LOAD, None, 3),
+        (event::VIEW_CHANGE, None, 4),
+        (event::LAYOUT_EXIT, None, 5),
+    ]);
+    h.h.db.access = super::privileges::access(|s| s.set_item(LAYOUTS, Some(2), NO_ACCESS, 0));
+    let to = |l| {
+        let dest = LayoutDest::Layout(l);
+        step(
+            id::GO_TO_LAYOUT,
+            StepParams::GoToLayout { dest, animation: 0 },
+        )
+    };
+    let main = vec![to(2), super::steps::rawp(sid::VIEW_AS, &[], 2, 3), to(1)];
+    let mut e = engine(main, true);
+    e.perform(&mut h, 1, None);
+    assert_eq!(global(&e, "$$log"), "DABCDAB");
+}

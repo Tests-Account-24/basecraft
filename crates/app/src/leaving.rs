@@ -1,0 +1,592 @@
+//! Leaving the record being edited. An action that has to commit it
+//! (another record, mode, layout or window, a script…) may raise the save
+//! alert, then the validation alert: it is kept in [`App::leaving`] and
+//! done, or dropped, according to the answers (FileMaker 26). The edit a
+//! window left open keeps while another window is worked in is here too.
+
+use crate::*;
+
+/// An action to do again once the record is left.
+pub(crate) type Again = Box<dyn FnOnce(&mut App)>;
+
+/// A field left by Tab: its object, the next one and the portal row of
+/// both when it is the same.
+pub(crate) type Tabbed = (u64, u64, Option<usize>);
+
+/// The record a background window has open, uncommitted. The database has
+/// its committed values meanwhile: finds, scripts, the other windows and
+/// the file see those.
+pub(crate) struct Parked {
+    /// [`script::Window::id`].
+    window: u32,
+    table: u32,
+    typed: engine::Record,
+    was: engine::Record,
+}
+
+/// What an alert's answer goes back to, once no alert is open: a field
+/// object, its portal row, and its editor when it was not really left.
+type Back = (u64, Option<usize>, Option<egui::Id>);
+
+#[derive(Default)]
+pub(crate) struct State {
+    again: Option<Again>,
+    /// The fields the validation alert is about: table, record id, field.
+    at_fault: Vec<(u32, u32, u32)>,
+    /// The alert came from Tab: nothing is committed.
+    tabbed: Option<Tabbed>,
+    back: Option<Back>,
+    /// The field a shortcut left: active again where the shortcut goes.
+    pub was_in: Option<u64>,
+    /// An alert that stopped quitting was answered: quit again.
+    pub quit: bool,
+    parked: Vec<Parked>,
+}
+
+fn record_of(app: &App, t: u32, r: usize) -> Option<&engine::Record> {
+    app.doc.as_ref()?.db.table(t)?.records.get(r)
+}
+
+/// The value keys in which `a` and `b` differ.
+fn differing(a: &engine::Record, b: &engine::Record) -> Vec<u32> {
+    let text = |r: &engine::Record, k: &u32| r.values.get(k).cloned().unwrap_or_default();
+    let keys: std::collections::BTreeSet<u32> = [&a.values, &b.values]
+        .into_iter()
+        .flat_map(|v| v.keys().copied())
+        .chain(
+            [&a.styles, &b.styles]
+                .into_iter()
+                .flat_map(|s| s.keys().copied()),
+        )
+        .collect();
+    let differ = |k: &u32| text(a, k) != text(b, k) || a.styles.get(k) != b.styles.get(k);
+    keys.into_iter().filter(differ).collect()
+}
+
+/// `to` takes the values and styles of `from` in `keys`.
+fn copy_values(to: &mut engine::Record, from: &engine::Record, keys: &[u32]) {
+    for k in keys {
+        match from.values.get(k) {
+            Some(v) => drop(to.values.insert(*k, v.clone())),
+            None => drop(to.values.remove(k)),
+        }
+        match from.styles.get(k) {
+            Some(s) => drop(to.styles.insert(*k, s.clone())),
+            None => drop(to.styles.remove(k)),
+        }
+    }
+}
+
+impl App {
+    /// The save alert or a validation alert waits for its answer.
+    pub(crate) fn asking(&self) -> bool {
+        self.m5.ask_save || self.alert.is_some()
+    }
+
+    /// `ok` is what a commit gave. When an alert says why not, `again` is
+    /// done once it is answered: the whole action from its start, whose
+    /// commit then has nothing left to do.
+    pub(crate) fn or_later(&mut self, ok: bool, again: impl FnOnce(&mut App) + 'static) -> bool {
+        if !ok && self.asking() && self.leaving.again.is_none() {
+            self.leaving.again = Some(Box::new(again));
+        }
+        ok
+    }
+
+    /// [`App::commit`] for an action: false, it is not done now
+    /// ([`Self::or_later`]).
+    pub(crate) fn commit_then(&mut self, again: impl FnOnce(&mut App) + 'static) -> bool {
+        let ok = self.commit();
+        self.or_later(ok, again)
+    }
+
+    /// The record was left (`ok`): the action kept is done. Refused, it
+    /// waits for the next alert, or is dropped when none came.
+    fn go_on(&mut self, ok: bool) {
+        if ok {
+            if let Some(f) = self.leaving.again.take() {
+                f(self);
+            }
+        } else if !self.asking() {
+            self.leaving.again = None;
+        }
+    }
+
+    /// The user stays in the record: the field he was in, or the one at
+    /// `fault`, is active again and the action is dropped.
+    fn stay(&mut self, ctx: &egui::Context, fault: bool) {
+        self.leaving.again = None;
+        self.leaving.was_in = None;
+        let at = |id: egui::Id| ctx.data(|d| d.get_temp::<(egui::Id, Option<usize>)>(id));
+        let exit = |o: u64| at(egui::Id::NULL.with(("bc_exit", o)));
+        let mut back = self.m8.focus.map(|o| (o, exit(o)));
+        if fault && let Some(&(t, id, f)) = self.leaving.at_fault.first() {
+            let record = self.layout_record();
+            let d = self.doc.as_ref();
+            let on = |o: &fmp12::layouts::LayoutObject| {
+                o.kind == 1
+                    && o.field.is_some_and(|(to, x, _)| {
+                        x as u32 == f
+                            && d.and_then(|d| d.db.table_of((to & 0xFFF) as u32))
+                                .is_some_and(|x| x.id == t)
+                    })
+            };
+            let l = d.and_then(|d| d.layouts.get(self.layout));
+            let objects = l.map_or(&[][..], |l| &l.objects);
+            let here = |o: &u64| objects.iter().any(|x| x.id == *o && on(x));
+            let o = self.m8.focus.filter(here);
+            if let Some(o) = o.or_else(|| Some(objects.iter().find(|o| on(o))?.id)) {
+                let r = d.and_then(|d| records::index_of(&d.db, t, id));
+                let row = r.filter(|r| Some((t, *r)) != record);
+                back = Some((o, exit(o).filter(|e| e.1 == row).or(None)));
+                if back.is_some_and(|b| b.1.is_none()) {
+                    self.leaving.back = Some((o, row, None));
+                    return;
+                }
+            }
+        }
+        let Some((o, left)) = back else { return };
+        if fault {
+            // Left again without a change, it is asked about again.
+            type Left = (egui::Id, egui::Id, Option<usize>);
+            let v = egui::Id::NULL.with(("bc_validate", o));
+            if let Some((_, m, _)) = ctx.data(|d| d.get_temp::<Left>(v)) {
+                ctx.data_mut(|d| d.insert_temp(m, true));
+            }
+        }
+        self.leaving.back = left.map(|(edit, row)| (o, row, Some(edit)));
+    }
+
+    /// Gives the focus an answer asked for ([`Self::stay`]); egui gives a
+    /// field none while an alert is the top layer.
+    pub(crate) fn back_in_field(&mut self, ctx: &egui::Context) {
+        if self.asking() {
+            return;
+        }
+        // An alert taken away without an answer.
+        self.leaving.again = None;
+        if ctx.memory(|m| m.top_modal_layer().is_some()) {
+            return;
+        }
+        let Some((o, row, edit)) = self.leaving.back.take() else {
+            return;
+        };
+        match edit {
+            Some(edit) if ctx.memory(|m| m.has_focus(edit)) => {}
+            Some(edit) => self.keep_field(ctx, o, edit, row),
+            None => {
+                self.objs.focus = Some(o);
+                ctx.data_mut(|d| {
+                    d.insert_temp(objects::focus_id(), o);
+                    match row {
+                        Some(r) => drop(d.insert_temp(objects::focus_row_id(), r)),
+                        None => drop(d.remove_temp::<usize>(objects::focus_row_id())),
+                    }
+                });
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// The save alert's answer: 0 Don't Save, 1 Save, 2 Cancel.
+    pub(crate) fn save_answer(&mut self, ctx: &egui::Context, i: usize) {
+        match i {
+            1 => {
+                let ok = self.commit_record();
+                self.go_on(ok);
+            }
+            0 => {
+                self.revert_record();
+                // OnRecordRevert's False keeps it open.
+                self.go_on(self.editing.is_none());
+            }
+            _ => self.stay(ctx, false),
+        }
+    }
+
+    /// Notes the fields `errs` (table, record) of a validation alert.
+    pub(crate) fn note_faults(&mut self, errs: &[(u32, usize, engine::Invalid)]) {
+        let id = |t, r| record_of(self, t, r).map(|x| x.id);
+        let faults = errs
+            .iter()
+            .filter_map(|(t, r, e)| Some((*t, id(*t, *r)?, e.field)));
+        self.leaving.at_fault = faults.collect();
+    }
+
+    /// The fields at fault that differ from their value before the edit,
+    /// with that value: (table, record, key, value).
+    fn faulty_edits(&self) -> Vec<(u32, usize, engine::Record, Vec<u32>)> {
+        let find = |&(t, id, f): &(u32, u32, u32)| {
+            let r = records::index_of(&self.doc.as_ref()?.db, t, id)?;
+            let own = self
+                .m5
+                .snapshot
+                .as_ref()
+                .filter(|s| s.2.id == id && s.0 == t);
+            let line = self.m8.lines.iter().find(|l| (l.0, l.1) == (t, id));
+            let was = own.map(|s| &s.2).or(line.and_then(|l| l.2.as_ref()))?;
+            let mut keys = differing(record_of(self, t, r)?, was);
+            keys.retain(|k| engine::split_rep_key(*k).0 == f);
+            (!keys.is_empty()).then(|| (t, r, was.clone(), keys))
+        };
+        self.leaving.at_fault.iter().filter_map(find).collect()
+    }
+
+    /// The validation alert (VIS-57: 293 × 145 px): « Rétablir la
+    /// rubrique » on the left, Oui (leave the value) and Non (back to the
+    /// field), or OK alone when the value may not stay. A field at fault
+    /// that this edit did not change has nothing to go back to: the record
+    /// is reverted instead.
+    pub(crate) fn validation_alert(&mut self, ctx: &egui::Context) {
+        let Some((msg, can_override)) = self.alert.clone() else {
+            return;
+        };
+        let edits = self.faulty_edits();
+        let label = match edits.is_empty() {
+            true => tr("Revert Record"),
+            false => tr("Revert Field"),
+        };
+        let mut buttons = vec![(label, [11.0, 115.0, 137.0, 22.0])];
+        let no = [224.0, 115.0, 60.0, 22.0];
+        if can_override {
+            buttons.push((tr("Yes"), [157.0, 115.0, 60.0, 22.0]));
+            buttons.push((tr("No"), no));
+        } else {
+            buttons.push(("OK", no));
+        }
+        let text = (msg.as_str(), [61.0, 42.0]);
+        let hit = wpf::alert(ctx, "validation", [293.0, 145.0], text, None, &buttons);
+        let Some(i) = hit else { return };
+        self.alert = None;
+        let tabbed = self.leaving.tabbed.take();
+        match i {
+            0 if edits.is_empty() => {
+                self.revert_record();
+                self.go_on(self.editing.is_none());
+                return;
+            }
+            0 => {
+                let Some(d) = self.doc.as_mut() else { return };
+                for (t, r, was, keys) in &edits {
+                    let old = |k: &u32| (*k, was.values.get(k).cloned().unwrap_or_default());
+                    // As typed again: lookups and calculations follow.
+                    d.db.set_values(*t, *r, &keys.iter().map(old).collect::<Vec<_>>());
+                    if let Some(x) = d.db.table_mut(*t, *r).and_then(|t| t.records.get_mut(*r)) {
+                        copy_values(x, was, keys);
+                    }
+                }
+            }
+            1 if can_override => {}
+            _ => return self.stay(ctx, true),
+        }
+        // Left by Tab: the next field, the record still open.
+        if let Some((o, next, row)) = tabbed {
+            self.obj_events.push((o, event::OBJECT_SAVE));
+            self.obj_events.push((o, event::OBJECT_EXIT));
+            self.leaving.back = Some((next, row, None));
+            return;
+        }
+        let ok = match (self.editing, i) {
+            (Some(_), 0) => self.commit_checked(),
+            (Some((t, r)), _) => self.finish_commit(t, r),
+            (None, 0) => self.commit_foreign(),
+            (None, _) => self.save_foreign(),
+        };
+        self.go_on(ok);
+    }
+
+    /// Field object `o`, changed, was left by Tab: its value is validated
+    /// at once (FileMaker 26). False with the alert, the field active.
+    // ponytail: a validation calculation waits for the commit, since it can
+    // depend on fields not entered yet; not observed in FileMaker.
+    pub(crate) fn tab_valid(&mut self, ctx: &egui::Context, o: u64) -> bool {
+        let Some(tabbed) = self.objs.left.take_if(|l| l.0 == o) else {
+            return true;
+        };
+        type Left = (egui::Id, egui::Id, Option<usize>);
+        let v = egui::Id::NULL.with(("bc_validate", o));
+        let row = ctx.data(|d| d.get_temp::<Left>(v)).and_then(|l| l.2);
+        let own = self.layout_record();
+        let Some(d) = self.doc.as_ref() else {
+            return true;
+        };
+        let l = d.layouts.get(self.layout);
+        let field = l.and_then(|l| l.objects.iter().find(|x| x.id == o)?.field);
+        let Some((to, f, _)) = field else { return true };
+        let t = d.db.table_of((to & 0xFFF) as u32).map(|t| t.id);
+        let (Some(t), Some(r)) = (t, row.or(own.map(|x| x.1))) else {
+            return true;
+        };
+        let mut errs = d.db.validate(t, r);
+        errs.retain(|e| e.field == f as u32 && e.rule != engine::Rule::Calculation);
+        if errs.is_empty() {
+            return true;
+        }
+        let errs: Vec<_> = errs.into_iter().map(|e| (t, r, e)).collect();
+        self.invalid(&errs);
+        self.leaving.tabbed = Some(tabbed);
+        // The next field was not entered: nothing leaves it.
+        if let Some(f) = toolbar::last_focus(ctx) {
+            ctx.data_mut(|d| d.remove_temp::<String>(f.id.with("before")));
+            ctx.memory_mut(|m| m.surrender_focus(f.id));
+        }
+        false
+    }
+
+    /// Whether what the user starts, script `id` or button `step`, has a
+    /// step that commits or reverts the record itself: the save alert does
+    /// not come before it.
+    // ponytail: FileMaker asks at the step that leaves the record, ours
+    // before the script; sub-scripts are not looked into.
+    pub(crate) fn settles_record(
+        &self,
+        id: Option<u32>,
+        step: Option<&fmp12::scripts::Step>,
+    ) -> bool {
+        use fmp12::scripts::{StepParams, id as sid};
+        let settles = |s: &fmp12::scripts::Step| matches!(s.id, sid::COMMIT | sid::REVERT_RECORD);
+        let id = id.or(match step.map(|s| &s.params) {
+            Some(StepParams::PerformScript { script, .. }) => *script,
+            _ => None,
+        });
+        let scripts = self.engine.iter().flat_map(|e| &e.scripts);
+        let mut steps = scripts.filter(|s| Some(s.id) == id).flat_map(|s| &s.steps);
+        step.is_some_and(settles) || steps.any(settles)
+    }
+
+    /// Whether the open edit can stay with its window while another one is
+    /// worked in: typing in this file's record alone. A new record, related
+    /// records and other files' are committed as the window is left.
+    fn can_park(&self) -> bool {
+        let snapshot = self.m5.snapshot.as_ref().map(|s| (s.0, s.1));
+        self.editing
+            .is_some_and(|e| Some(e) == snapshot && fmp12::graph::external_source(e.0).is_none())
+            && self.created.is_none()
+            && self.m8.lines.is_empty()
+            && self.m8.removed.is_empty()
+            && !self.foreign_pending()
+            && !self.hosted()
+    }
+
+    /// Whether leaving this window needs no commit ([`Self::park`]).
+    pub(crate) fn may_leave_window(&self) -> bool {
+        self.mode() == Mode::Layout || self.can_park()
+    }
+
+    /// The front window goes to the back: its open edit goes with it.
+    pub(crate) fn park(&mut self) {
+        if !self.can_park() {
+            return;
+        }
+        let window = self.win.id;
+        let (Some((t, r)), Some((.., was))) = (self.editing.take(), self.m5.snapshot.clone())
+        else {
+            return;
+        };
+        let Some(d) = self.doc.as_mut() else { return };
+        d.db.release(t, r);
+        if let Some(x) = d.db.table_mut(t, r).and_then(|t| t.records.get_mut(r)) {
+            let typed = std::mem::replace(x, was.clone());
+            let table = t;
+            self.leaving.parked.push(Parked {
+                window,
+                table,
+                typed,
+                was,
+            });
+        }
+    }
+
+    /// The front window's own open edit comes back. What was committed
+    /// elsewhere since stays in the fields it did not type in.
+    pub(crate) fn unpark(&mut self) {
+        let window = self.win.id;
+        let Some(i) = self.leaving.parked.iter().position(|p| p.window == window) else {
+            return;
+        };
+        let p = self.leaving.parked.remove(i);
+        if let Some(at) = self.merge(&p) {
+            let now = record_of(self, at.0, at.1).cloned();
+            self.m5.snapshot = now.map(|x| (at.0, at.1, x));
+            if let Some(d) = self.doc.as_mut() {
+                d.db.hold(at.0, at.1);
+                let keys = differing(&p.typed, &p.was);
+                if let Some(x) =
+                    d.db.table_mut(at.0, at.1)
+                        .and_then(|t| t.records.get_mut(at.1))
+                {
+                    match differing(x, &p.was).is_empty() {
+                        true => *x = p.typed,
+                        false => copy_values(x, &p.typed, &keys),
+                    }
+                }
+            }
+            self.editing = Some(at);
+        }
+    }
+
+    /// Where the record of `p` is; gone, the user is told.
+    fn merge(&mut self, p: &Parked) -> Option<(u32, usize)> {
+        let d = self.doc.as_ref()?;
+        let at = records::index_of(&d.db, p.table, p.typed.id);
+        if at.is_none() {
+            self.messages.push((String::new(), tr(RECORD_GONE).into()));
+        }
+        Some((p.table, at?))
+    }
+
+    /// After a script: the front window's edit comes back, and those of
+    /// the windows it closed are saved.
+    pub(crate) fn settle_parked(&mut self) {
+        if self.leaving.parked.is_empty() {
+            return;
+        }
+        if self.editing.is_none() {
+            self.unpark();
+            self.dirty |= self.editing.is_some();
+        }
+        let back = self.engine.iter().flat_map(|e| &e.windows);
+        let open: Vec<u32> = back.map(|w| w.id).chain([self.win.id]).collect();
+        let all = std::mem::take(&mut self.leaving.parked);
+        let (kept, gone): (Vec<_>, Vec<_>) =
+            all.into_iter().partition(|p| open.contains(&p.window));
+        self.leaving.parked = kept;
+        for p in gone {
+            let Some((t, r)) = self.merge(&p) else {
+                continue;
+            };
+            let keys = differing(&p.typed, &p.was);
+            let Some(d) = self.doc.as_mut() else { return };
+            let now = d.db.table(t).and_then(|x| x.records.get(r).cloned());
+            if let Some(x) = d.db.table_mut(t, r).and_then(|t| t.records.get_mut(r)) {
+                copy_values(x, &p.typed, &keys);
+            }
+            if d.db.validate(t, r).is_empty() {
+                d.db.commit_record(t, r);
+                self.changed(t);
+                continue;
+            }
+            if let (Some(x), Some(now)) =
+                (d.db.table_mut(t, r).and_then(|t| t.records.get_mut(r)), now)
+            {
+                *x = now;
+            }
+            self.messages.push((String::new(), tr(NOT_SAVED).into()));
+        }
+    }
+
+    /// Commits the record open in each window, the front one first; the
+    /// alert of another one's shows with that window in front.
+    pub(crate) fn commit_windows(&mut self) -> bool {
+        loop {
+            if !self.commit() {
+                return false;
+            }
+            let window = self.leaving.parked.first().map(|p| p.window);
+            let back = self.engine.iter().flat_map(|e| &e.windows);
+            let Some(w) = back.into_iter().find(|w| Some(w.id) == window) else {
+                return true;
+            };
+            let name = w.name.clone();
+            self.select_window(&name);
+            if Some(self.win.id) != window {
+                return false;
+            }
+        }
+    }
+
+    /// [`Self::commit_windows`] without the save alert.
+    pub(crate) fn commit_windows_unasked(&mut self) -> bool {
+        self.commit_record() && (!self.any_parked() || self.commit_windows())
+    }
+
+    /// A trigger keeps the field: the next one is not entered.
+    pub(crate) fn stay_in_field(&mut self) {
+        self.leaving.back = None;
+    }
+
+    /// Window id `w` has a record open in the background.
+    pub(crate) fn has_parked(&self, w: u32) -> bool {
+        self.leaving.parked.iter().any(|p| p.window == w)
+    }
+
+    /// Any background window has a record open.
+    pub(crate) fn any_parked(&self) -> bool {
+        !self.leaving.parked.is_empty()
+    }
+
+    /// Record `r` of table `t` is open in another window: the user is told
+    /// it cannot be modified here.
+    pub(crate) fn open_elsewhere(&mut self, t: u32, r: usize) -> bool {
+        let id = record_of(self, t, r).map(|x| x.id);
+        let mine = |p: &Parked| p.table == t && Some(p.typed.id) == id;
+        let hit = self.leaving.parked.iter().any(mine);
+        if hit {
+            self.messages.push((String::new(), tr(ELSEWHERE).into()));
+        }
+        hit
+    }
+
+    /// Typing changed record `at` of the layout or one of its related
+    /// records while another window has it open: the values come back.
+    /// True when nothing typed is left.
+    pub(crate) fn undo_elsewhere(&mut self, ctx: &egui::Context, at: (u32, usize)) -> bool {
+        if self.leaving.parked.is_empty() {
+            return false;
+        }
+        let parked: Vec<(u32, u32)> = self
+            .leaving
+            .parked
+            .iter()
+            .map(|p| (p.table, p.typed.id))
+            .collect();
+        let line = |l: &records::Line| parked.contains(&(l.0, l.1));
+        let bad = self.m8.lines.iter().find(|l| line(l)).cloned();
+        let own = self.editing.is_none()
+            && record_of(self, at.0, at.1).is_some_and(|x| parked.contains(&(at.0, x.id)));
+        if bad.is_none() && !own {
+            return false;
+        }
+        if own {
+            self.open_elsewhere(at.0, at.1);
+            self.revert_lines(None);
+            let was = self.m5.snapshot.clone().filter(|s| (s.0, s.1) == at);
+            if let (Some((t, r, was)), Some(d)) = (was, self.doc.as_mut()) {
+                d.db.release(t, r);
+                if let Some(x) = d.db.table_mut(t, r).and_then(|t| t.records.get_mut(r)) {
+                    *x = was;
+                }
+            }
+        } else if let Some((t, id, Some(was))) = bad {
+            let r = self
+                .doc
+                .as_ref()
+                .and_then(|d| records::index_of(&d.db, t, id));
+            if let Some(r) = r {
+                self.open_elsewhere(t, r);
+                if let Some(d) = self.doc.as_mut() {
+                    d.db.release(t, r);
+                    if let Some(x) = d.db.table_mut(t, r).and_then(|t| t.records.get_mut(r)) {
+                        *x = was;
+                    }
+                }
+            }
+            self.m8.lines.retain(|l| (l.0, l.1) != (t, id));
+        }
+        if let Some(f) = toolbar::last_focus(ctx) {
+            if let Some(at) = f.record {
+                let m = egui::Id::NULL.with(("modified", at.0, at.1, at.2));
+                ctx.data_mut(|d| d.remove_temp::<bool>(m));
+            }
+            ctx.memory_mut(|m| m.surrender_focus(f.id));
+        }
+        own || self.editing.is_none() && self.m8.lines.is_empty()
+    }
+}
+
+/// FileMaker 26's alert (observed in French).
+const ELSEWHERE: &str = "This record cannot be modified in this window because it is already being modified in a different window.";
+/// Our wording.
+const RECORD_GONE: &str =
+    "The record being modified in this window was deleted. Its changes are lost.";
+const NOT_SAVED: &str = "A window was closed with a record that does not pass its validation. Its changes were not saved.";

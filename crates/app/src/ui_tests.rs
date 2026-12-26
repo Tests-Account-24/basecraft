@@ -5240,7 +5240,7 @@ fn manage_steps_pause_and_error_104_alerts() {
         ],
     );
     h.state_mut()
-        .start_run(false, |e, host| e.start(host, 900, None));
+        .start_run(false, move |e, host| e.start(host, 900, None));
     h.run_steps(3);
     assert!(h.state().manage_db.is_some());
     assert_eq!(global(&h, "$$db"), None, "paused on the dialog");
@@ -5423,14 +5423,15 @@ fn a_layout_without_access_shows_nothing() {
     let d = app.doc.as_mut().unwrap();
     let name = d.db.table(t).unwrap().field_by_name("Name").unwrap().id;
     for l in d.layouts.iter_mut().chain(&mut d.db.layouts) {
+        let top = l.parts.iter().find(|p| p.kind == 4).unwrap().top;
         l.objects = vec![fmp12::layouts::LayoutObject {
             id: 5,
             kind: 1,
             field: Some((l.table_occurrence, u64::from(name), 1)),
             bounds: fmp12::layouts::Bounds {
-                top: 10.0,
+                top: top + 10.0,
                 left: 10.0,
-                bottom: 30.0,
+                bottom: top + 30.0,
                 right: 200.0,
             },
             ..Default::default()
@@ -5453,7 +5454,8 @@ fn a_layout_without_access_shows_nothing() {
         dest: fmp12::scripts::LayoutDest::Layout(77),
         animation: Default::default(),
     };
-    h.state_mut().start_run(false, |e, x| e.start_step(x, &go));
+    h.state_mut()
+        .start_run(false, move |e, x| e.start_step(x, &go));
     h.run_steps(3);
     assert_eq!(h.state().engine.as_ref().unwrap().session.last_error, 0);
     assert_eq!(h.state().win.layout, 77);
@@ -5485,6 +5487,28 @@ fn a_layout_without_access_shows_nothing() {
     a.new_record();
     let n = a.doc.as_ref().unwrap().db.tables[0].records.len();
     assert_eq!((n, a.messages.len()), (2, 0));
+    // FileMaker 26: the Print and PDF steps of a script with full access
+    // write the real layout, its own steps alone; the window goes on
+    // showing nothing.
+    let c = crate::script_ui::PrintChoice::default();
+    // The letters of its fonts' maps: B is in Bob, not in <No Access>.
+    let letter_b = |b: &[u8]| {
+        let rd = fmstore::pdf::PdfReader::parse(b).unwrap();
+        let mut objects = rd.xref.keys().filter_map(|&n| rd.object(n)?.decoded());
+        objects.any(|s| {
+            String::from_utf8_lossy(&s)
+                .to_lowercase()
+                .contains("<0042>")
+        })
+    };
+    assert!(a.pdf_bytes_as(None, &c).is_none());
+    let real = a.elevated(true, |a| a.pdf_bytes_as(None, &c)).unwrap();
+    assert!(letter_b(&real), "Bob");
+    assert!(a.no_access() && a.pdf_bytes_as(None, &c).is_none());
+    h.run_steps(2);
+    let after = drawn(&h);
+    assert!(!after.iter().any(|x| x.contains("Ada")), "{after:?}");
+    let a = h.state_mut();
     // A script goes on from there, the found set its occurrence's.
     let w = a.whole_window().unwrap();
     assert_eq!((w.layout, w.found.len()), (77, 2));
@@ -5609,14 +5633,14 @@ fn a_commit_in_the_app_closes_what_scripts_left_open() {
     }
     for next in [0, 1] {
         app.current.insert(app.on(ct), 0);
-        app.start_run(false, |e, h| e.start(h, 963, None));
+        app.start_run(false, move |e, h| e.start(h, 963, None));
         // The user types over it and leaves the record.
         let db = &mut app.doc.as_mut().unwrap().db;
         db.set_values(ct, 0, &[(name, "User".into())]);
         app.editing = Some((ct, 0));
         assert!(app.commit_record());
         app.current.insert(app.on(ct), next);
-        app.start_run(false, |e, h| e.start(h, 964, None));
+        app.start_run(false, move |e, h| e.start(h, 964, None));
         let db = &app.doc.as_ref().unwrap().db;
         let v = [0, 1].map(|r| db.value(ct, r, name).to_text());
         assert_eq!(v, ["User", "Bob"], "then on record {next}");
@@ -5990,7 +6014,7 @@ fn full_access_script_saves_every_value() {
             e.full_access.insert(900);
         }
         h.state_mut()
-            .start_run(false, |e, host| e.start(host, 900, None));
+            .start_run(false, move |e, host| e.start(host, 900, None));
         h.run_steps(4);
         assert!(h.state().active.is_none());
         let out = dir.join("out.xlsx");

@@ -483,7 +483,7 @@ impl App {
     /// « Créer un courrier » box are not drawn (no room in the system
     /// dialog); the found set is saved.
     pub(crate) fn save_snapshot(&mut self) {
-        if !self.commit() {
+        if !self.commit_then(Self::save_snapshot) {
             return;
         }
         let addresses = self.addresses();

@@ -471,11 +471,13 @@ impl App {
         // The commit can sort the records again (FND-04 §2.8).
         let pos = pos.min(n - 1);
         let to = self.found(o)[pos];
-        if !self.commit() {
+        if !self.commit_then(move |a| a.go_to(pos)) {
             return;
         }
         let pos = self.found(o).iter().position(|r| *r == to).unwrap_or(pos);
         self.current.insert(o, pos);
+        // FileMaker 26: the field a shortcut left stays the active one.
+        self.find_focus = self.leaving.was_in.take();
         self.fire(event::RECORD_LOAD);
     }
 
@@ -499,11 +501,11 @@ impl App {
                 }
             }
             // Next and previous of the record's place once committed.
-            (true, _) if self.commit() => {
+            (true, _) if self.commit_then(|a| a.step_record(true)) => {
                 let cur = self.current.get(&o).copied().unwrap_or(0);
                 self.go_to(cur + 1);
             }
-            (false, _) if cur > 0 && self.commit() => {
+            (false, _) if cur > 0 && self.commit_then(|a| a.step_record(false)) => {
                 let cur = self.current.get(&o).copied().unwrap_or(0);
                 self.go_to(cur.saturating_sub(1));
             }
@@ -1710,7 +1712,10 @@ impl App {
             }
             self.mode = Some(Mode::Browse);
             self.fire(event::MODE_ENTER);
-        } else if self.mode() != Mode::Layout && self.commit() && self.mode_exit() {
+        } else if self.mode() != Mode::Layout
+            && self.commit_then(Self::toggle_preview)
+            && self.mode_exit()
+        {
             self.mode = Some(Mode::Preview);
             self.page = 0;
             self.fire(event::MODE_ENTER);
@@ -1825,7 +1830,8 @@ impl App {
     /// whole table. Empty text (400) and no match (401) keep the found
     /// set; 401 shows the no-records alert.
     pub fn quick_find(&mut self, text: &str) {
-        if !self.commit() {
+        let typed = text.to_string();
+        if !self.commit_then(move |a| a.quick_find(&typed)) {
             return;
         }
         // FND-08 §2.6: the history, not the recent finds of §2.2. An

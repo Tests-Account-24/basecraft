@@ -584,11 +584,33 @@ impl App {
     /// choice (PRN-01 v1.9 §2.8, PRN-02 v1.4 §2.1a): the found set, the
     /// current record, or one blank record; the first page numbered as
     /// asked.
+    ///
+    /// FileMaker 26: the Print and PDF steps of a full-access script write
+    /// a layout the account has no access to as it is, while the window
+    /// goes on showing « <No Access> »: the layout itself takes the place of
+    /// [`App::no_access`]'s for as long as the step's PDF is made.
     pub(crate) fn pdf_bytes_as(
         &mut self,
         existing: Option<&[u8]>,
         c: &PrintChoice,
     ) -> Option<Vec<u8>> {
+        let hidden = self.no_access() && self.is_elevated();
+        let i = self.layout;
+        let d = self.doc.as_mut()?;
+        let own = d.layouts.get(i).map(|l| l.id);
+        let real = d.db.layouts.iter().find(|l| hidden && Some(l.id) == own);
+        let Some(real) = real.cloned() else {
+            return self.layout_pdf(existing, c);
+        };
+        let shown = std::mem::replace(&mut d.layouts[i], real);
+        let out = self.layout_pdf(existing, c);
+        if let Some(d) = self.doc.as_mut() {
+            d.layouts[i] = shown;
+        }
+        out
+    }
+
+    fn layout_pdf(&mut self, existing: Option<&[u8]>, c: &PrintChoice) -> Option<Vec<u8>> {
         let (o, t) = (self.occ()?, self.table()?);
         let mut found = match c.records {
             PrintRecords::Found => self.found(o).clone(),

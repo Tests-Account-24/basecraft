@@ -176,6 +176,7 @@ pub struct Extras {
     page: usize,
     last_sort: BTreeMap<crate::Occ, Vec<(u32, engine::Order)>>,
     kept_sorts: BTreeMap<crate::Occ, crate::browse::Kept>,
+    snapshot: Option<(u32, usize, engine::Record)>,
 }
 
 /// The windows of one open file.
@@ -353,6 +354,7 @@ impl App {
         swap(&mut self.page, &mut x.page);
         swap(&mut self.last_sort, &mut x.last_sort);
         swap(&mut self.kept_sorts, &mut x.kept_sorts);
+        swap(&mut self.m5.snapshot, &mut x.snapshot);
     }
 
     /// Exchanges the front window with background window `i`. Twice with
@@ -362,6 +364,10 @@ impl App {
             return false;
         };
         let front_name = front.name.clone();
+        if self.engine.as_ref().is_none_or(|e| i >= e.windows.len()) {
+            return false;
+        }
+        self.park();
         let Some(bg) = self
             .engine
             .as_mut()
@@ -374,6 +380,14 @@ impl App {
         self.swap_extras(&mut x);
         self.wins.extras.insert(front_name, x);
         self.apply_window(bg);
+        // Read again each frame while nothing is typed; its record may have
+        // moved since.
+        let d = self.doc.as_ref();
+        self.m5.snapshot.take_if(|(t, r, x)| {
+            d.and_then(|d| d.db.table(*t)?.records.get(*r))
+                .is_none_or(|now| now.id != x.id)
+        });
+        self.unpark();
         if self.designer.is_some() {
             self.mode = Some(Mode::Layout);
         }
@@ -382,13 +396,21 @@ impl App {
 
     /// Brings window `name` to the front (Window menu, a click in it).
     pub fn select_window(&mut self, name: &str) {
-        let Some(i) = self.bg_index(name) else { return };
-        if self.mode() != Mode::Layout && !self.commit() {
+        if self.bg_index(name).is_none() {
             return;
         }
+        // FileMaker 26: the record stays open in the window left.
+        let n = name.to_string();
+        if !self.may_leave_window() && !self.commit_then(move |a| a.select_window(&n)) {
+            return;
+        }
+        // The commit's trigger may have closed or renamed windows.
+        let Some(i) = self.bg_index(name) else { return };
         if self.swap_with(i)
             && let Some(e) = self.engine.as_mut()
         {
+            self.edits.undo.clear();
+            self.dirty |= self.editing.is_some();
             // The window left behind is now the most recently active.
             let w = e.windows.remove(i);
             e.windows.push(w);
@@ -406,7 +428,7 @@ impl App {
         }
         if self.designer.is_none() {
             let step = fmp12::scripts::Step::new(fmp12::scripts::id::NEW_WINDOW);
-            self.start_run(false, |e, h| e.start_step(h, &step));
+            self.start_run(false, move |e, h| e.start_step(h, &step));
             return;
         }
         // A script run leaves Layout mode, so the window is made here as
@@ -519,7 +541,11 @@ impl App {
         self.close_named(&front);
     }
 
-    fn close_named(&mut self, name: &str) {
+    pub(crate) fn close_named(&mut self, name: &str) {
+        // A record is open in it: its alerts show with it in front.
+        if self.win_of(name).is_some_and(|w| self.has_parked(w.id)) {
+            self.select_window(name);
+        }
         if self.designer.is_some() && name == self.front_name() {
             self.leave_layout(design::Then::Exit);
             return;
@@ -536,7 +562,12 @@ impl App {
             }
             return;
         }
-        if !self.commit() {
+        self.close_front();
+    }
+
+    /// The front window closes, OnWindowClose done.
+    fn close_front(&mut self) {
+        if !self.commit_then(Self::close_front) {
             return;
         }
         let next = self.engine.as_mut().and_then(|e| e.windows.pop());
@@ -558,8 +589,11 @@ impl App {
     /// ([`App::close_question`]).
     pub fn close_file(&mut self) {
         let foreign = |a: &App| a.doc.as_ref().is_some_and(|d| d.db.foreign_pending());
-        if foreign(self) && !self.commit() {
-            return;
+        if foreign(self) || self.any_parked() {
+            let ok = self.commit_windows();
+            if !self.or_later(ok, Self::close_file) {
+                return;
+            }
         }
         // Unsaved scripts: the workspace's question first.
         if self.workspace.dirty {
@@ -919,10 +953,15 @@ impl App {
         }
         let Some(i) = self.bg_index(name) else { return };
         if self.swap_with(i) {
+            // The field asked to take the keyboard is the front window's.
+            let first = self.find_focus.take();
+            let asked = crate::objects::take_focus(ui.ctx());
             ui.push_id(("bc_window", name), |ui| {
                 self.window_ui(ui, keys);
                 self.context_menu(ui.ctx());
             });
+            crate::objects::give_focus(ui.ctx(), asked);
+            self.find_focus = first;
             self.swap_with(i);
         }
     }
@@ -1057,7 +1096,8 @@ impl App {
             self.workspace.ask_close = true;
             return false;
         }
-        if !self.commit() {
+        let ok = self.commit_windows();
+        if !self.or_later(ok, |a| a.leaving.quit = true) {
             return false;
         }
         self.flush();
@@ -1071,12 +1111,14 @@ impl App {
 
     /// Closes all the windows of the file.
     fn close_all(&mut self) {
+        let ok = self.commit_windows();
+        if !self.or_later(ok, Self::close_all) {
+            return;
+        }
         if let Some(e) = self.engine.as_mut() {
             e.windows.clear();
         }
-        if self.commit() {
-            self.close_file();
-        }
+        self.close_file();
     }
 
     /// The Window menu's list of open windows, front first: label and

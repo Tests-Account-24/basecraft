@@ -126,6 +126,15 @@ pub fn tr(key: &'static str) -> &'static str {
         "Do you want to leave this field empty?" => "Voulez-vous laisser cette rubrique vide ?",
         "Revert Record" => "Rétablir l'enregistrement",
         "Revert Field" => "Rétablir la rubrique",
+        "This record cannot be modified in this window because it is already being modified in a different window." => {
+            "L'enregistrement n'est pas modifiable dans cette fenêtre car il est déjà en cours de modification dans une autre fenêtre."
+        }
+        "The record being modified in this window was deleted. Its changes are lost." => {
+            "L'enregistrement en cours de modification dans cette fenêtre a été supprimé. Ses modifications sont perdues."
+        }
+        "A window was closed with a record that does not pass its validation. Its changes were not saved." => {
+            "Une fenêtre a été fermée avec un enregistrement qui ne satisfait pas sa validation. Ses modifications ne sont pas enregistrées."
+        }
         "Today: " => "Aujourd'hui : ",
         "Save layout changes automatically (do not ask)" => {
             "Enregistrer automatiquement les modifications de modèle (sans confirmation)"

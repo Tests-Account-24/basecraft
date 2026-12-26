@@ -570,7 +570,9 @@ impl App {
         match to {
             GoTo::Record => {
                 if let Some(o) = self.occ()
-                    && self.commit()
+                    && self.commit_then(move |a| {
+                        a.go_to_number(to, k);
+                    })
                 {
                     self.current.insert(o, k - 1);
                     self.fire(fmp12::triggers::event::RECORD_LOAD);
@@ -763,7 +765,7 @@ impl App {
             return;
         };
         let reqs = self.unstored(&f.requests);
-        if reqs.is_empty() || !self.commit() {
+        if reqs.is_empty() || !self.commit_then(move |a| a.run_find(id)) {
             return;
         }
         self.requests = reqs;
@@ -852,7 +854,7 @@ impl App {
         }
         self.m5.clip = None;
         let step = fmp12::scripts::Step::new(fmp12::scripts::id::COPY_RECORD);
-        self.start_run(false, |e, h| e.start_step(h, &step));
+        self.start_run(false, move |e, h| e.start_step(h, &step));
     }
 
     /// Called once per frame before the layout is drawn: dialogs, the
@@ -917,7 +919,7 @@ impl App {
 
     /// Opens the Sort Records dialog on the last sort order.
     pub fn open_sort(&mut self, for_script: bool) {
-        if !for_script && !self.commit() {
+        if !for_script && !self.commit_then(|a| a.open_sort(false)) {
             return;
         }
         let kept = self.occ().and_then(|o| self.kept_sorts.get(&o));
@@ -937,7 +939,7 @@ impl App {
 
     /// Records › Unsort Records: creation order.
     pub fn unsort(&mut self) {
-        if !self.commit() {
+        if !self.commit_then(Self::unsort) {
             return;
         }
         let Some(o) = self.occ() else { return };
@@ -1837,10 +1839,7 @@ recherche enregistrée ou en modifier les critères de recherche.",
     }
 
     /// Leaving a modified record with automatic saving off: Save commits
-    /// it, Don't Save reverts it, Cancel stays in it.
-    ///
-    /// ponytail: the action that left the record is not done after the
-    /// answer (FileMaker goes on with it); the user does it again.
+    /// it, Don't Save reverts it, Cancel stays in it ([`Self::save_answer`]).
     fn save_ui(&mut self, ctx: &egui::Context) {
         if !self.m5.ask_save {
             return;
@@ -1859,13 +1858,7 @@ recherche enregistrée ou en modifier les critères de recherche.",
         );
         let Some(i) = done else { return };
         self.m5.ask_save = false;
-        match i {
-            1 => {
-                self.commit_record();
-            }
-            0 => self.revert_record(),
-            _ => {}
-        }
+        self.save_answer(ctx, i);
     }
 
     fn revert_ui(&mut self, ctx: &egui::Context) {

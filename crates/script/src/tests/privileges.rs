@@ -102,11 +102,11 @@ fn go_to_layout_without_access() {
             StepParams::GoToLayout { dest, animation: 0 },
         )
     };
-    // By its name it is not found; by number 🔸 9.
+    // By its name it is not found; its number is no layout's.
     let name = h.db.layouts[1].name.clone();
     let by_name = LayoutDest::NameByCalc(super::steps::calc(&h, &format!("\"{name}\"")));
     let by_number = LayoutDest::NumberByCalc(super::steps::calc(&h, "2"));
-    for (dest, code) in [(by_name, 105), (by_number, engine::PRIVILEGES)] {
+    for (dest, code) in [(by_name, 105), (by_number, 105)] {
         let (_, o) = go(&mut h, vec![to(dest)]);
         assert_eq!((o.last_error, h.win.layout), (code, 1));
         assert_eq!(h.win.found[..], [1, 2]);
@@ -114,8 +114,8 @@ fn go_to_layout_without_access() {
     let (_, o) = go(&mut h, vec![to(LayoutDest::Layout(2))]);
     assert_eq!((o.last_error, h.win.layout), (0, 2));
     assert_eq!(h.win.found.len(), 4);
-    // Nothing of it is told: its names, its objects, their fields.
-    let seen = "Get ( LayoutName ) & Get ( LayoutTableName )         & GetLayoutObjectAttribute ( \"Secret\" ; \"content\" )         & GetLayoutObjectAttribute ( \"Secret\" ; \"objectType\" )";
+    // Nothing of it is told: its name, its objects, their fields.
+    let seen = "Get ( LayoutName )         & GetLayoutObjectAttribute ( \"Secret\" ; \"content\" )         & GetLayoutObjectAttribute ( \"Secret\" ; \"objectType\" )";
     let show = |h: &mut TestHost| {
         let c = super::steps::calc(h, seen);
         let s = step(id::EXIT_SCRIPT, StepParams::ExitScript(Some(c)));
@@ -136,10 +136,138 @@ fn go_to_layout_without_access() {
     assert_eq!(e.clipboard.as_deref().unwrap_or(""), "");
     // The same with access, so that the test proves something.
     h.db.access = engine::Access::default();
+    assert_eq!(show(&mut h), format!("{name}Annfield"));
+}
+
+/// An account that may change every record, without access to layout 2
+/// (of the four People layouts here); what is in another script than the
+/// layout's is the account's own.
+fn layout_two_denied() -> TestHost {
+    let mut h = TestHost::new(PEOPLE);
+    let mut third = h.db.layouts[0].clone();
+    (third.id, third.name) = (3, "Third".into());
+    h.db.layouts.push(third);
+    h.db.access = access(|s| {
+        s.records = Some(security::RecordAccess::ALL);
+        s.tables.clear();
+        for l in [1, 3] {
+            s.set_item(security::LAYOUTS, Some(l), security::MODIFIABLE, 3);
+        }
+        s.set_item(security::LAYOUTS, Some(2), NO_ACCESS, 0);
+    });
+    h
+}
+
+fn to_layout(dest: LayoutDest) -> Step {
+    step(
+        id::GO_TO_LAYOUT,
+        StepParams::GoToLayout { dest, animation: 0 },
+    )
+}
+
+/// `Get ( LastError )` after each of `steps`, then `calc`.
+fn errors_then(h: &mut TestHost, steps: Vec<Step>, calc: &str) -> String {
+    let mut all = vec![step(id::SET_ERROR_CAPTURE, StepParams::Switch(true))];
+    for s in steps {
+        all.push(s);
+        let c = "$e & Get ( LastError ) & \" \"";
+        all.push(super::steps::var_c(h, "$e", c));
+    }
+    all.push(super::steps::exit_c(h, &format!("$e & {calc}")));
+    go(h, all).1.result.to_text()
+}
+
+/// FileMaker 26: the layouts of no access are not in LayoutNames nor
+/// LayoutIDs, and by number they do not count (too high a number: 105).
+#[test]
+fn layouts_without_access_are_not_counted() {
+    let mut h = layout_two_denied();
+    let by = |h: &TestHost, n: &str| to_layout(LayoutDest::NumberByCalc(super::steps::calc(h, n)));
+    let steps = vec![by(&h, "2"), by(&h, "3")];
+    let seen = "Get ( LayoutName ) & \"|\" & Get ( LayoutNumber ) & \"|\" \
+        & LayoutNames ( \"\" ) & \"|\" & LayoutIDs ( \"\" )";
     assert_eq!(
-        show(&mut h),
-        format!("{name}{}Annfield", h.db.tables[1].name)
+        errors_then(&mut h, steps, seen),
+        "0 105 Third|2|People\rThird|1\r3"
     );
+    h.db.access = engine::Access::default();
+    let steps = vec![by(&h, "2"), by(&h, "3")];
+    assert_eq!(
+        errors_then(&mut h, steps, seen),
+        "0 0 Third|3|People\rPeople List\rThird|1\r2\r3"
+    );
+}
+
+/// FileMaker 26, on a layout of no access: its name is empty, its number
+/// and its access 0; its table, the counts and the records are given;
+/// Set Field, Find and the moves work; New Record 200, Go to Field 9,
+/// Save Records as PDF 3.
+#[test]
+fn steps_on_a_layout_without_access() {
+    let mut h = layout_two_denied();
+    let pdf = || rawp(sid::SAVE_AS_PDF, &[], 0x80, 1);
+    let to_field = step(
+        id::GO_TO_FIELD,
+        StepParams::GoToField {
+            field: Some(field(NAME)),
+            select: false,
+        },
+    );
+    let steps = vec![
+        to_layout(LayoutDest::Layout(2)),
+        set_field(CITY, "\"Lyon\""),
+        plain(id::NEW_RECORD),
+        to_field,
+        pdf(),
+        plain(id::SHOW_ALL),
+        rawp(sid::VIEW_AS, &[], 2, 3),
+    ];
+    let seen = "Get ( LayoutName ) & \"|\" & Get ( LayoutNumber ) & \"|\" \
+        & Get ( LayoutTableName ) & \"|\" & Get ( LayoutAccess ) & \"|\" & Get ( RecordAccess ) \
+        & \"|\" & Get ( FoundCount ) & \"|\" & Get ( RecordNumber ) & \"|\" & People::City \
+        & \"|\" & Get ( ActiveFieldName )";
+    assert_eq!(
+        errors_then(&mut h, steps, seen),
+        "0 0 200 9 3 0 0 |0|People|0|2|4|1|Lyon|"
+    );
+    assert_eq!((h.win.layout, h.db.tables[0].records.len()), (2, 4));
+    // A layout with access takes the record.
+    let steps = vec![to_layout(LayoutDest::Layout(3)), plain(id::NEW_RECORD)];
+    assert_eq!(errors_then(&mut h, steps, "Get ( FoundCount )"), "0 0 5");
+}
+
+/// FileMaker 26: a script comes back to its « original layout », and New
+/// Window and Go to Related Record open one, without access to it.
+#[test]
+fn other_ways_to_a_layout_without_access() {
+    let mut h = layout_two_denied();
+    h.win = Window::new(&h.db, 2);
+    let steps = vec![
+        to_layout(LayoutDest::Layout(1)),
+        to_layout(LayoutDest::Original),
+    ];
+    assert_eq!(errors_then(&mut h, steps, "Get ( LayoutNumber )"), "0 0 0");
+    assert_eq!(h.win.layout, 2);
+
+    let on_two = |id: u16, options: u32| {
+        let mut s = rawp(id, &[], options, 5);
+        s.raw[6..9].copy_from_slice(&[2, 1, 2]);
+        let lo = T - 128;
+        let to = vec![3, 0xD0, (lo >> 8) as u8, lo as u8];
+        s.raw_params.kv.insert((vec![128], 17), to);
+        s
+    };
+    for (s, windows) in [
+        (on_two(sid::NEW_WINDOW, 0), 1),
+        (on_two(sid::GO_TO_RELATED_RECORD, 0x200_0000), 0),
+        (on_two(sid::GO_TO_RELATED_RECORD, 0x202_0000), 1),
+    ] {
+        h.win = Window::new(&h.db, 1);
+        let (e, o) = go(&mut h, vec![s]);
+        assert_eq!((o.last_error, h.win.layout), (0, 2));
+        assert_eq!(e.windows.len(), windows);
+        assert_eq!(h.win.found.len(), 4);
+    }
 }
 
 /// §2.2: a script with no access does not run, however it is started.

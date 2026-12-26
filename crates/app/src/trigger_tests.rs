@@ -515,7 +515,7 @@ fn script_steps_fire_triggers() {
         steps,
     });
     app.trigger_queue.clear();
-    app.start_run(false, |e, h| e.start(h, 95, None));
+    app.start_run(false, move |e, h| e.start(h, 95, None));
     assert_eq!(app.mode(), Mode::Browse);
     let g =
         |app: &App, v: &str| app.engine.as_ref().unwrap().session.globals[&(v.into(), 1)].to_text();

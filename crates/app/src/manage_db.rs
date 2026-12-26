@@ -5244,7 +5244,8 @@ impl App {
     /// that could not be written (a new file, Layout mode's) are in the
     /// file OK edits, as Save would write it.
     pub(crate) fn open_manage_database(&mut self) {
-        if !self.commit_record() {
+        let ok = self.commit_windows_unasked();
+        if !self.or_later(ok, Self::open_manage_database) {
             return;
         }
         self.flush();

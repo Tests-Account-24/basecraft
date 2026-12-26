@@ -85,7 +85,7 @@ impl App {
 
     /// Records › Sort by a column header (ascending, then descending).
     pub fn sort_by(&mut self, f: u32, order: Order) {
-        if !self.commit() {
+        if !self.commit_then(move |a| a.sort_by(f, order)) {
             return;
         }
         let o = match order {

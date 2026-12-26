@@ -643,7 +643,8 @@ fn script_of(j: &mut J, steps: Vec<Step>) {
 
 fn perform(j: &mut J, steps: Vec<Step>) {
     script_of(j, steps);
-    j.h.state_mut().start_run(false, |e, h| e.start(h, 1, None));
+    j.h.state_mut()
+        .start_run(false, move |e, h| e.start(h, 1, None));
     j.run(3);
 }
 

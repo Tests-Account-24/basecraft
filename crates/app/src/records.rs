@@ -629,7 +629,7 @@ pub(crate) fn note_line(
 }
 
 /// The index of record `id` in table `t`.
-fn index_of(d: &engine::Database, t: u32, id: u32) -> Option<usize> {
+pub(crate) fn index_of(d: &engine::Database, t: u32, id: u32) -> Option<usize> {
     d.table(t)?.records.iter().position(|r| r.id == id)
 }
 
@@ -735,7 +735,7 @@ impl App {
     /// Records › Relookup Field Contents: asks first, then does what the
     /// Relookup Field Contents step does on the found set.
     pub(crate) fn ask_relookup(&mut self) {
-        if self.commit() && self.focused_field().is_some() {
+        if self.commit_then(Self::ask_relookup) && self.focused_field().is_some() {
             self.m8.confirm = Some(Confirm::Relookup);
         }
     }
@@ -1039,7 +1039,7 @@ impl App {
 
     /// Records › Duplicate Record: the copy follows the original in the found set.
     pub fn duplicate_record(&mut self) {
-        if self.duplicate_row() || !self.commit() {
+        if self.duplicate_row() || !self.commit_then(Self::duplicate_record) {
             return;
         }
         let (Some(t), Some(src)) = (self.table(), self.current_record()) else {
@@ -1096,7 +1096,10 @@ impl App {
     /// (FND-05 §2.2).
     fn omit_multiple(&mut self, n: usize) -> Result<(), usize> {
         let Some(o) = self.occ() else { return Ok(()) };
-        if n == 0 || !self.commit() {
+        let again = move |a: &mut Self| {
+            let _ = a.omit_multiple(n);
+        };
+        if n == 0 || !self.commit_then(again) {
             return Ok(());
         }
         let mut pos = self.current.get(&o).copied().unwrap_or(0);
@@ -1111,7 +1114,7 @@ impl App {
             self.enter_find();
             return;
         }
-        if !self.commit() || !self.mode_exit() {
+        if !self.commit_then(Self::modify_last_find) || !self.mode_exit() {
             return;
         }
         self.mode = Some(Mode::Find);
@@ -1256,7 +1259,7 @@ impl App {
     }
 
     pub(crate) fn open_replace_contents(&mut self) {
-        if !self.commit() {
+        if !self.commit_then(Self::open_replace_contents) {
             return;
         }
         let field = self
@@ -1285,7 +1288,7 @@ impl App {
     }
 
     pub(crate) fn open_export(&mut self) {
-        if !self.commit() {
+        if !self.commit_then(Self::open_export) {
             return;
         }
         // The privilege set's "Allow exporting".
@@ -2264,11 +2267,22 @@ impl App {
             return;
         }
         if let Some((pt, r)) = row {
+            if self.open_elsewhere(pt, r) {
+                return;
+            }
             self.delete_row(pt, r);
             self.m8.portal_row = None;
             return;
         }
         let Some(tb) = self.table() else { return };
+        // One open in another window stays.
+        let going = match c {
+            Confirm::DeleteAll => self.occ().map_or(Vec::new(), |o| self.found(o).clone()),
+            _ => self.current_record().into_iter().collect(),
+        };
+        if going.into_iter().any(|r| self.open_elsewhere(tb, r)) {
+            return;
+        }
         match c {
             Confirm::Delete => {
                 if let Some(r) = self.current_record() {

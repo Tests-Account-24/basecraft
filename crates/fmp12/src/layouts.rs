@@ -474,6 +474,10 @@ pub struct LayoutObject {
     pub external: Option<(u64, u64)>,
     /// Popover button: its popover (field 17.3); popover: its button (18.4).
     pub popover: Option<u64>,
+    /// Popover: the side of its button it opens on (18.3), as FileMaker
+    /// 26 draws it: 0 right (left without room there), 1 below, 2 left,
+    /// 3 above.
+    pub popover_side: u64,
     /// Options of popovers (18.1), slide controls (19.1, see [`slide`]),
     /// slide panels (20.1) and button bars (21.1).
     pub flags: u64,
@@ -1344,6 +1348,7 @@ fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
         popover: sub(o, 17)
             .and_then(|x| x.uint(3))
             .or_else(|| sub(o, 18).and_then(|x| x.uint(4))),
+        popover_side: sub(o, 18).and_then(|x| x.uint(3)).unwrap_or(0),
         flags: [18, 19, 20, 21]
             .iter()
             .find_map(|f| sub(o, *f).and_then(|x| x.uint(1)))

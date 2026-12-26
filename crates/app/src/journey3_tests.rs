@@ -672,11 +672,17 @@ fn journey_save_record_prompt() {
     );
     assert!(j.click("Don't Save"));
     assert_eq!(j.values(&t, "Nom"), ["Un", "Deux"], "Don't Save");
+    // Then the record asked for; back to the second.
+    assert_eq!(j.cur("Nom"), "Un");
+    assert!(j.menu(&["Records", "Go to Record", "Next"]));
     // Save: kept.
     j.put("Nom", "Deux!");
     assert!(j.menu(&["Records", "Go to Record", "Previous"]));
     assert!(j.click("Save"), "the question's Save");
     assert_eq!(j.values(&t, "Nom"), ["Un", "Deux!"], "Save");
+    // Then the record asked for; back to the second.
+    assert_eq!(j.cur("Nom"), "Un");
+    assert!(j.menu(&["Records", "Go to Record", "Next"]));
     // Cancel: still editing.
     j.put("Nom", "Deux?");
     j.commit();

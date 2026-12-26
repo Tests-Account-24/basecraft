@@ -176,7 +176,10 @@ impl App {
         if !self.hosted() {
             return false;
         }
-        if self.commit_record() {
+        let ok = self.commit_record();
+        if self.or_later(ok, |a| {
+            a.remote_save();
+        }) {
             #[cfg(not(target_arch = "wasm32"))]
             self.remote_sync();
         }
@@ -433,7 +436,7 @@ impl App {
     /// Reloads the current layout's records (other users' changes, or
     /// after a conflict).
     fn remote_refresh(&mut self) {
-        if !self.commit() {
+        if !self.commit_then(Self::remote_refresh) {
             return;
         }
         self.remote_sync();

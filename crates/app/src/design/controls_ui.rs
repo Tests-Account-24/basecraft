@@ -2472,7 +2472,7 @@ mod tests {
         let doc = back.state().doc.as_ref().unwrap();
         assert_eq!(crate::design::objects::calc_text(doc, &p.0), "\"abc\"");
         back.state_mut()
-            .start_run(false, |e, host| e.start_step(host, &step));
+            .start_run(false, move |e, host| e.start_step(host, &step));
         back.run_steps(2);
         let g = &back.state().engine.as_ref().unwrap().session.globals;
         assert_eq!(
