@@ -24,6 +24,10 @@ All notable changes to BaseCraft are listed here. The format follows
   each window.
 - Go to Layout enters a layout the account cannot see and shows
   « <No Access> », as FileMaker Pro 26 does.
+- The files of the data sources open hidden with the file that uses them:
+  Window › Show Window opens their window, and each window shows the other's
+  saved changes. A missing file gives an alert, a dialog to find it, and
+  « <File Missing> » in its fields.
 - Large files: lookups of the next lower or higher value, GetSummary, and
   merge fields and conditional formatting on a summary no longer read the
   whole table for each record; an open drop-down list draws only the rows in
