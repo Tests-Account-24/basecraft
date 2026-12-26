@@ -43,6 +43,16 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- After a save or validation alert, the action that raised it (another
+  record, mode, layout, window, a script) goes on, or not, as in FileMaker
+  Pro 26. « Revert Field » puts back that field only, and Tab validates the
+  field left. An open edit stays with its window.
+- Tab enters containers and selection-only fields and skips view-only,
+  calculation and summary fields.
+- Popovers open centred on their button and stay inside the window. The wheel
+  scrolls only the portals that have a scroll bar.
+- A script with full access privileges prints a layout the account cannot
+  see.
 - Revert Record brings back a portal row of another file.
 - Merge fields, conditional formatting, hide conditions and calculation
   fields on a layout use the found set: a GetSummary field is no longer empty
