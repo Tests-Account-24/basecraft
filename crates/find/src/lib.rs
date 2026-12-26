@@ -424,6 +424,8 @@ enum Term {
 struct Phrase {
     words: Vec<Vec<Elem>>,
     gaps: Vec<Vec<u8>>,
+    /// All of it, when it holds a wildcard ([`wild_piece`]).
+    wild: Option<Vec<Elem>>,
 }
 
 #[derive(Debug, Clone)]
@@ -734,6 +736,67 @@ fn wild(p: &[Elem], w: &[char], lang: Language) -> bool {
     }
 }
 
+/// `p`, words and punctuation with a wildcard (`a-*`), somewhere in `text`:
+/// no space inside, and no word cut at either end. `*` and `@` take
+/// punctuation too: `a-*` finds `a--b` (seen in FileMaker 26).
+fn wild_piece(p: &[Elem], text: &str, lang: Language) -> bool {
+    let chars = chars_of(text, lang);
+    let classes: Vec<Class> = chars.iter().map(|&c| class_of(c)).collect();
+    let mut edge = vec![true; chars.len() + 1];
+    for r in word_ranges(&classes, lang) {
+        edge[r.start + 1..r.end].fill(false);
+    }
+    // The places (element, character) already seen to lead nowhere.
+    let mut seen = HashSet::new();
+    (0..chars.len()).any(|s| {
+        edge[s] && {
+            let space = classes[s..].iter().position(|c| *c == Class::Space);
+            let end = space.map_or(chars.len(), |n| s + n);
+            wild_from(p, 0, &chars[..end], s, &edge, lang, &mut seen)
+        }
+    })
+}
+
+/// `p` from element `i` on matches `w` from `at` up to an `edge`.
+fn wild_from(
+    p: &[Elem],
+    i: usize,
+    w: &[char],
+    at: usize,
+    edge: &[bool],
+    lang: Language,
+    seen: &mut HashSet<(usize, usize)>,
+) -> bool {
+    let Some(e) = p.get(i) else {
+        return edge[at];
+    };
+    if !seen.insert((i, at)) {
+        return false;
+    }
+    if *e == Elem::Star {
+        // Where an earlier start of this star went on, so did all that follow.
+        return (at..=w.len())
+            .take_while(|&j| !seen.contains(&(i + 1, j)))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .any(|j| wild_from(p, i + 1, w, j, edge, lang, seen));
+    }
+    let mut next = |i, at| wild_from(p, i, w, at, edge, lang, seen);
+    match e {
+        Elem::Star => false,
+        Elem::One => at < w.len() && next(i + 1, at + 1),
+        Elem::Digit => w.get(at).is_some_and(|c| c.is_numeric()) && next(i + 1, at + 1),
+        Elem::Ch(_) => {
+            let run = &p[i..];
+            let n = run.iter().take_while(|e| matches!(e, Elem::Ch(_))).count();
+            let k = key(lang, &literal(&run[..n]).unwrap_or_default());
+            // Texts of one key differ in length by their ligatures only.
+            (at + n.div_ceil(3)..=w.len().min(at + 3 * n))
+                .any(|j| key(lang, &w[at..j].iter().collect::<String>()) == k && next(i + n, j))
+        }
+    }
+}
+
 /// Splits criterion elements into words with the field's rule.
 fn elem_phrase(run: &[Elem], lang: Language) -> Phrase {
     let classes: Vec<Class> = run.iter().map(elem_class).collect();
@@ -741,6 +804,7 @@ fn elem_phrase(run: &[Elem], lang: Language) -> Phrase {
     let text = |r| literal(&run[r]).unwrap_or_default();
     Phrase {
         gaps: gaps(&ranges, run.len(), text, lang),
+        wild: literal(run).is_none().then(|| run.to_vec()),
         words: ranges.into_iter().map(|r| run[r].to_vec()).collect(),
     }
 }
@@ -868,18 +932,30 @@ fn text_match(tc: &TextCrit, raw: &str, lang: Language) -> bool {
             let k = &p.gaps[0];
             !k.is_empty() && gaps.iter().any(|g| g.windows(k.len()).any(|w| w == k))
         }
+        // With a wildcard, the last word is whole too (`*a-b`: not `a-bc`).
+        // Its punctuation is looked for first: most often it is not there.
+        Term::Phrase(
+            Phrase {
+                gaps: gs,
+                wild: Some(p),
+                ..
+            },
+            _,
+        ) => {
+            let texts = || gaps.iter().chain(words.iter().map(|w| &w.key));
+            let there =
+                |k: &Vec<u8>| k.is_empty() || texts().any(|t| t.windows(k.len()).any(|w| w == k));
+            gs.iter().all(there) && wild_piece(p, raw, lang)
+        }
         Term::Phrase(
             Phrase {
                 words: ws,
                 gaps: gs,
+                ..
             },
             any,
         ) => {
             let n = ws.len();
-            // With a wildcard, the last word is whole too (`*a-b`: not `a-bc`).
-            // ponytail: a wildcard matches letters and digits; FileMaker's also
-            // match punctuation next to it (`a-*` finds `a--b`).
-            let whole_last = whole_last || ws.iter().any(|w| literal(w).is_none());
             (0..(words.len() + 1).saturating_sub(n)).any(|i| {
                 gaps[i].ends_with(&gs[0])
                     && gaps[i + n].starts_with(&gs[n])
