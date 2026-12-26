@@ -562,13 +562,10 @@ impl Database {
         source: u32,
         file: &fmp12::File,
     ) -> Result<Database, fmp12::Error> {
-        let view = self.external.get(&source).and_then(|v| v.as_ref().ok());
-        let Some(s) = view.and_then(|v| v.access.session.clone()) else {
-            return Database::load(file);
-        };
-        let sec = crate::access::load_security(file)?;
-        let s = sec.resume(&s).ok_or(fmp12::Error::LoginRequired)?;
-        Database::load_except(file, Some(s), &BTreeSet::new())
+        match self.external.get(&source).and_then(|v| v.as_ref().ok()) {
+            Some(view) => view.read_again(file),
+            None => Database::load(file),
+        }
     }
 
     /// This database as the file of data source `source` of a file whose
@@ -660,6 +657,45 @@ impl Database {
         }
     }
 
+    /// Whether occurrence `to` shows a table of a file that could not be
+    /// opened (SCH-05 §2.7: missing, or its login refused).
+    pub fn file_missing(&self, to: u32) -> bool {
+        let o = self.occurrences.iter().find(|o| o.id == to);
+        o.is_some_and(|o| self.closed.iter().any(|t| t.id == o.base_table))
+    }
+
+    /// Takes the records of `fresh`, this file as another window of
+    /// BaseCraft just wrote it; the rest (layouts, session…) stays.
+    pub fn take_data(&mut self, fresh: Database) {
+        for mut t in fresh.tables {
+            let Some(own) = self.tables.iter_mut().find(|o| o.id == t.id) else {
+                continue;
+            };
+            own.records = std::mem::take(&mut t.records);
+            own.containers = std::mem::take(&mut t.containers);
+            own.next_record_id = t.next_record_id;
+            for f in t.fields {
+                if let Some(o) = own.fields.iter_mut().find(|o| o.id == f.id) {
+                    o.def.serial_next = f.def.serial_next;
+                }
+            }
+        }
+        self.saved = fresh.saved;
+        self.recalc = Default::default();
+        self.joins = Default::default();
+    }
+
+    /// This file as `file`, its new state on disk, has it, for the account
+    /// logged in. [`fmp12::Error::LoginRequired`] when the account is gone.
+    pub fn read_again(&self, file: &fmp12::File) -> Result<Database, fmp12::Error> {
+        let Some(s) = &self.access.session else {
+            return Database::load(file);
+        };
+        let sec = crate::access::load_security(file)?;
+        let s = sec.resume(s).ok_or(fmp12::Error::LoginRequired)?;
+        Database::load_except(file, Some(s), &BTreeSet::new())
+    }
+
     /// Why no record of occurrence `to` can be edited, whatever the
     /// account: the other file is closed, or its table is only read (201).
     pub fn write_error(&self, to: u32) -> Option<u32> {
@@ -678,6 +714,15 @@ impl Database {
         external: ExternalFiles,
     ) -> Result<(), fmp12::schema_edit::EditError> {
         self.external = external;
+        let closed = |o: &&fmp12::graph::TableOccurrence| {
+            matches!(self.external.get(&o.source()), Some(Err(_)))
+        };
+        let ids: BTreeSet<u32> = (self.occurrences.iter().filter(closed))
+            .map(|o| o.base_table)
+            .collect();
+        self.closed = (ids.into_iter())
+            .map(|id| Table::new(id, "", Vec::new()))
+            .collect();
         file.set_external_tables(self.external_schema());
         let kept = self.tables.iter().map(|t| t.id).collect();
         let fresh = Database::load_except(file, self.access.session.clone(), &kept)?;

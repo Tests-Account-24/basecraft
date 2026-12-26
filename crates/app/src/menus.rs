@@ -2158,7 +2158,7 @@ impl App {
                 "Nouvel enregistrement",
                 "New Record",
                 "Ctrl+N",
-                browse && !row && !self.no_access(),
+                browse && !row && !self.no_access() && !self.file_missing(),
                 Act::NewRecord,
             ),
             it(
@@ -2217,7 +2217,7 @@ impl App {
                 "Afficher tous les enregistrements",
                 "Show All Records",
                 "Ctrl+J",
-                both && found < total,
+                both && (found < total || self.file_missing()),
                 Act::ShowAll,
             ),
             it(
@@ -2259,7 +2259,7 @@ impl App {
                 "Trier les enregistrements…",
                 "Sort Records…",
                 "Ctrl+S",
-                both,
+                both && !self.file_missing(),
                 Act::Sort,
             ),
             it("Annuler tri", "Unsort", "", both && sorted, Act::Unsort),
@@ -2832,6 +2832,7 @@ impl App {
         let hidden: Vec<Node> = self
             .hidden_windows()
             .into_iter()
+            .chain(self.hidden_files())
             .enumerate()
             .map(|(k, n)| item(format!("{} {n}", k + 1), "", true, Act::ShowWindow(n)))
             .collect();

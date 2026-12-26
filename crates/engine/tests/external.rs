@@ -270,9 +270,11 @@ fn the_other_files_privileges_hold() {
     assert!(!x.db.can(Action::View, x.ext, Some(0)));
     assert_eq!(x.db.value(x.ext, 0, amount).to_text(), "");
 
-    // Login refused: no table, no record, and the error for scripts.
+    // Login refused: no field, no record, and the error for scripts.
     let x = two(&o, Err(212));
-    assert!(x.db.table_of(x.to).is_none());
+    let t = x.db.table_of(x.to).unwrap();
+    assert!(t.fields.is_empty() && t.records.is_empty());
+    assert!(x.db.file_missing(x.to) && !x.db.file_missing(x.here));
     assert_eq!(x.db.external_error(x.to), Some(212));
     assert_eq!(x.db.external_error(x.here), None);
 }

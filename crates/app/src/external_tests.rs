@@ -563,6 +563,9 @@ fn another_file_that_cannot_be_written_is_left_alone() {
     edit(&mut j, "301", "999");
     j.h.state_mut().open_path(&other);
     j.run(4);
+    let a = &mut j.h.state_mut().others[0];
+    a.editing = Some((a.table().unwrap(), 0));
+    j.run(2);
     refused(&mut j, "another window");
     // Closed there: the same record is now committed.
     j.h.state_mut().others.clear();
@@ -691,7 +694,7 @@ fn another_file_asks_for_its_own_login() {
     }
     j.run(3);
     assert!(j.app().security.login.is_none(), "a 5th attempt");
-    assert!(j.db().table_of(to).is_none());
+    assert!(j.db().table_of(to).unwrap().records.is_empty());
     assert_eq!(j.db().external_error(to), Some(212));
 
     open(&mut j, &main);
@@ -1160,5 +1163,330 @@ fn delete_record_follows_the_record_past_the_commits_script() {
     j.h.state_mut().delete_foreign(table, 0);
     j.run(3);
     assert!(amounts(&other).is_empty());
+    j.finish();
+}
+
+/// The window of file `name`: the first one's, or another's.
+fn window<'a>(j: &'a mut J, name: &str) -> &'a mut App {
+    let main = j.h.state_mut();
+    let is = |a: &App| a.doc.as_ref().is_some_and(|d| d.name == name);
+    if is(main) {
+        return main;
+    }
+    main.others.iter_mut().find(|a| is(a)).expect(name)
+}
+
+/// The amounts of the file orders as its own window has them, and its
+/// found count.
+fn in_window(j: &mut J) -> (Vec<String>, usize) {
+    let a = window(j, "orders");
+    let db = &a.doc.as_ref().unwrap().db;
+    let t = &db.tables[0];
+    let f = t.field_by_name("Amount").unwrap().id;
+    let v = (0..t.records.len()).map(|r| db.value(t.id, r, f).to_text());
+    let v = v.collect();
+    let o = a.occ().unwrap();
+    (v, a.found(o).len())
+}
+
+/// `src` evaluated by a script of the front file.
+fn eval(j: &mut J, src: &str) -> String {
+    let names = script::text::Names {
+        db: j.db(),
+        scripts: &[],
+    };
+    let c = names.compile(src).unwrap();
+    let v = j.h.state_mut().with_host(|e, h| e.evaluate(h, &c));
+    v.unwrap().unwrap().to_text().replace('\r', ",")
+}
+
+/// SCH-05 X20: the other file is opened hidden with this one; X23–X25:
+/// its own window, shown, has the same records after each commit, and this
+/// file has those its window commits.
+#[test]
+fn x20_x23_x24_x25_the_other_files_window_has_the_same_records() {
+    let (mut j, main, other) = start("ext_x20", Some(orders(None)));
+    open(&mut j, &main);
+    assert_eq!(eval(&mut j, "DatabaseNames"), "main,orders", "X20");
+    assert_eq!(eval(&mut j, "WindowNames"), "main", "X20: no window");
+    on_orders(&mut j, &main);
+    assert!(j.app().others.is_empty());
+    assert!(j.menu(&["Window", "Show Window", "1 orders"]), "X20");
+    j.run(6);
+    assert_eq!(j.app().others.len(), 1);
+    assert!(j.app().hidden_files().is_empty(), "listed while shown");
+    assert_eq!(eval(&mut j, "DatabaseNames"), "main,orders");
+    let want = |v: &[&str]| (v.iter().map(|s| s.to_string()).collect::<Vec<_>>(), v.len());
+    assert_eq!(in_window(&mut j), want(&["301", "502", "103"]));
+
+    let add = add_one(&j, "Orders");
+    perform(&mut j, vec![add]);
+    assert!(j.app().alert.is_none(), "{:?}", j.app().alert);
+    assert_eq!(in_window(&mut j), want(&["302", "502", "103"]), "X23");
+    assert_eq!(amounts(&other), ["302", "502", "103"], "X23 on disk");
+
+    j.h.state_mut().new_record();
+    let o = crate::Occ(orders_to(&j));
+    assert_eq!(j.h.state_mut().found(o).len(), 4, "X24 here");
+    assert!(j.h.state_mut().commit(), "{:?}", j.app().alert);
+    j.run(3);
+    assert_eq!(in_window(&mut j), want(&["302", "502", "103", ""]), "X24");
+    let id = j.db().table_of(o.0).unwrap().records[3].id;
+    assert_eq!(id, 4, "X24 record ID");
+
+    let t = j.app().table().unwrap();
+    j.h.state_mut().delete_foreign(t, 3);
+    j.run(3);
+    assert!(j.app().messages.is_empty(), "{:?}", j.app().messages);
+    assert_eq!(in_window(&mut j), want(&["302", "502", "103"]), "X25");
+    assert_eq!(j.h.state_mut().found(o).len(), 3, "X25 here");
+
+    // The other way round, several times: each window goes on from the
+    // other's commit.
+    for n in ["611", "612"] {
+        let a = window(&mut j, "orders");
+        let d = a.doc.as_mut().unwrap();
+        let t = d.db.tables[0].id;
+        let f = d.db.tables[0].field_by_name("Amount").unwrap().id;
+        d.db.set_values(t, 1, &[(f, n.into())]);
+        (a.dirty, a.editing) = (true, Some((t, 1)));
+        j.run(3);
+        assert_ne!(amounts(&other)[1], n, "written before the commit");
+        assert!(window(&mut j, "orders").commit());
+        j.run(4);
+        assert_eq!(amounts(&other)[1], n);
+        let t = j.db().table_of(o.0).unwrap();
+        assert_eq!(t.records[1].values[&f], n, "not seen here");
+        let add = add_one(&j, "Orders");
+        perform(&mut j, vec![add]);
+        assert!(j.app().alert.is_none(), "{:?}", j.app().alert);
+        assert_eq!(in_window(&mut j).0, amounts(&other));
+    }
+    // The last record is the current one since the deletion.
+    assert_eq!(amounts(&other), ["302", "612", "105"]);
+    // A record made there joins the found set here.
+    let a = window(&mut j, "orders");
+    a.new_record();
+    assert!(a.commit());
+    j.run(4);
+    assert_eq!(j.h.state_mut().found(o).len(), 4);
+    assert_eq!(amounts(&other).len(), 4);
+    j.finish();
+}
+
+/// SCH-05 X21, X22: a script's Set Field leaves the record open, and Revert
+/// Record gives the old value back, the other file unchanged.
+#[test]
+fn x21_x22_an_uncommitted_change_reverts() {
+    let (mut j, main, other) = start("ext_x21", Some(orders(None)));
+    on_orders(&mut j, &main);
+    let before = std::fs::read(&other).unwrap();
+    let var = |j: &J, name: &str, src: &str| {
+        let names = script::text::Names {
+            db: j.db(),
+            scripts: &[],
+        };
+        let mut s = Step::new(id::SET_VARIABLE);
+        s.params = StepParams::SetVariable {
+            name: name.into(),
+            value: Some(names.compile(src).unwrap()),
+            repetition: None,
+        };
+        s
+    };
+    let state = "Get ( RecordOpenState ) & \"/\" & Orders::Amount & \"/\" & Get ( LastError )";
+    let mut revert = Step::new(id::REVERT_RECORD);
+    revert.params = StepParams::Records {
+        dialog: false,
+        count: None,
+    };
+    let steps = vec![
+        add_one(&j, "Orders"),
+        var(&j, "$$set", state),
+        revert,
+        var(&j, "$$back", state),
+    ];
+    perform(&mut j, steps);
+    assert_eq!(j.global("$$set").as_deref(), Some("2/302/0"), "X21");
+    assert_eq!(j.global("$$back").as_deref(), Some("0/301/0"), "X22");
+    assert_eq!(std::fs::read(&other).unwrap(), before);
+    j.finish();
+}
+
+/// Both windows edit at once: neither writes over the other's commit.
+#[test]
+fn two_windows_never_write_over_each_other() {
+    let (mut j, main, other) = start("ext_both_windows", Some(orders(None)));
+    on_orders(&mut j, &main);
+    j.h.state_mut().show_window("orders");
+    j.run(4);
+    let set = |j: &mut J, r: usize, v: &str| {
+        let a = window(j, "orders");
+        let d = a.doc.as_mut().unwrap();
+        let t = d.db.tables[0].id;
+        let f = d.db.tables[0].field_by_name("Amount").unwrap().id;
+        d.db.set_values(t, r, &[(f, v.into())]);
+        (a.dirty, a.editing) = (true, Some((t, r)));
+        j.run(3);
+    };
+    // Here, by the database: that window is drawn over this one.
+    let here = |j: &mut J, v: &str| {
+        let a = j.h.state_mut();
+        let t = a.table().unwrap();
+        let d = a.doc.as_mut().unwrap();
+        let f = d.db.table(t).unwrap().field_by_name("Amount").unwrap().id;
+        d.db.set_values(t, 0, &[(f, v.into())]);
+        a.editing = Some((t, 0));
+        j.run(3);
+        assert!(j.app().foreign_pending());
+    };
+    // A record open there: the commit here waits, then what is committed
+    // there is kept.
+    here(&mut j, "999");
+    set(&mut j, 2, "777");
+    assert!(!j.h.state_mut().commit());
+    let text = j.app().alert.clone().unwrap().0;
+    assert!(text.contains("another window"), "{text}");
+    j.h.state_mut().alert = None;
+    assert!(window(&mut j, "orders").commit());
+    j.run(4);
+    assert_eq!(amounts(&other), ["301", "502", "777"]);
+    assert!(!j.h.state_mut().commit(), "written over 777");
+    j.run(3);
+    assert_eq!(amounts(&other), ["301", "502", "777"]);
+    revert(&mut j);
+    assert!(shows(&j, "301"), "{:?}", painted(&j));
+    here(&mut j, "998");
+    assert!(j.h.state_mut().commit(), "{:?}", j.app().alert);
+    j.run(3);
+    assert_eq!(amounts(&other), ["998", "502", "777"]);
+    // And that window goes on from it.
+    set(&mut j, 1, "555");
+    assert!(window(&mut j, "orders").commit());
+    j.run(4);
+    assert_eq!(amounts(&other), ["998", "555", "777"]);
+    j.finish();
+}
+
+/// Main with a layout on the other file's Amount, saved, closed.
+fn on_orders_saved(j: &mut J, main: &Path) {
+    on_orders(j, main);
+    j.h.state_mut().flush();
+    j.h.state_mut().close_now();
+    j.run(2);
+}
+
+/// What X26–X28 say of the layout on a file that is not open.
+fn no_file(j: &mut J, case: &str) {
+    assert!(shows(j, "<File Missing>"), "{case}: {:?}", painted(j));
+    assert!(shows(j, "0 / 0"), "{case}: {:?}", painted(j));
+    let on = |j: &J, name: &str| {
+        let n = j.h.query_all_by_label(name).next().unwrap();
+        !n.accesskit_node().is_disabled()
+    };
+    assert!(!on(j, "New Record"), "{case}");
+    assert!(!on(j, "Delete Record"), "{case}");
+    assert!(!on(j, "Sort"), "{case}");
+    assert!(on(j, "Show All"), "{case}");
+    assert!(j.app().hidden_files().is_empty(), "{case}");
+    assert_eq!(eval(j, "DatabaseNames"), "main", "{case}");
+    assert_eq!(eval(j, "Get ( FoundCount )"), "0", "{case}");
+    let mut go = Step::new(id::GO_TO_RECORD);
+    go.params = StepParams::GoToRecord {
+        dest: fmp12::scripts::RecordDest::First,
+        exit_after_last: false,
+        dialog: false,
+    };
+    perform(j, vec![go]);
+    let e = j.app().engine.as_ref().unwrap().last_error();
+    assert_eq!(e, 101, "X27 {case}");
+    j.h.state_mut().error = None;
+    // Orders::Amount as the file has it: no field name is known here.
+    let to = orders_to(j);
+    let l = &j.app().doc.as_ref().unwrap().layouts[j.app().layout];
+    let f = l.objects.iter().find_map(|o| o.field).unwrap().1 as u32;
+    let mut c = {
+        let mut db = j.db().clone();
+        db.closed.clear();
+        let mut t = Database::load(&fmp12::File::from_bytes(orders(None)).unwrap()).unwrap();
+        let base = db
+            .occurrences
+            .iter()
+            .find(|o| o.id == to)
+            .unwrap()
+            .base_table;
+        t.tables[0].id = base;
+        db.tables.push(t.tables.remove(0));
+        assert!(db.table(base).unwrap().field(f).is_some());
+        let names = script::text::Names {
+            db: &db,
+            scripts: &[],
+        };
+        Some(names.compile("Orders::Amount").unwrap())
+    };
+    let c = c.take().unwrap();
+    let v = j.h.state_mut().with_host(|e, h| e.evaluate(h, &c)).unwrap();
+    assert_eq!(v.map(|v| v.to_text()), Ok(String::new()), "X27 {case}");
+}
+
+/// SCH-05 X26, X27: the other file missing: the alert, the dialog to find
+/// it, cancelled; then the same found through the dialog.
+#[test]
+fn x26_x27_a_missing_file() {
+    use crate::value_lists_ui::OPEN_FILE;
+    let (mut j, main, other) = start("ext_x26", Some(orders(None)));
+    on_orders_saved(&mut j, &main);
+    let moved = other.with_file_name("moved.fmp12");
+    std::fs::rename(&other, &moved).unwrap();
+    open(&mut j, &main);
+    let said = j.app().messages.clone();
+    let text = "The file “orders.fmp12” could not be opened. (Not found)";
+    assert_eq!(said, [(String::new(), text.to_string())], "X26");
+    // The dialog waits for the alert's OK.
+    OPEN_FILE.with(|p| *p.borrow_mut() = Some(moved.clone()));
+    j.run(2);
+    assert!(OPEN_FILE.with(|p| p.borrow().is_some()), "before the OK");
+    OPEN_FILE.with(|p| *p.borrow_mut() = None);
+    assert!(j.click("OK"));
+    j.run(4);
+    assert!(j.app().messages.is_empty(), "asked again");
+    no_file(&mut j, "missing");
+
+    open(&mut j, &main);
+    OPEN_FILE.with(|p| *p.borrow_mut() = Some(moved.clone()));
+    assert!(j.click("OK"));
+    j.run(4);
+    assert!(OPEN_FILE.with(|p| p.borrow().is_none()), "no dialog");
+    assert!(shows(&j, "301"), "{:?}", painted(&j));
+    assert_eq!(eval(&mut j, "DatabaseNames"), "main,moved");
+    j.finish();
+}
+
+/// SCH-05 X28: the login refused: no alert, no second dialog, the same
+/// state; logged in, its window opens without another login.
+#[test]
+fn x28_a_login_cancelled() {
+    let (mut j, main, other) = start("ext_x28", Some(orders(None)));
+    on_orders_saved(&mut j, &main);
+    std::fs::write(&other, orders(Some(("clerk", false)))).unwrap();
+    open(&mut j, &main);
+    assert!(j.app().security.login.is_some());
+    assert!(j.click("Cancel"));
+    j.run(4);
+    assert!(j.app().messages.is_empty() && j.app().alert.is_none());
+    no_file(&mut j, "login cancelled");
+    assert!(j.app().security.login.is_none(), "asked again");
+
+    open(&mut j, &main);
+    assert!(j.type_into("Account Name:", "clerk"));
+    log_in(&mut j, "test123");
+    j.run(3);
+    assert!(shows(&j, "301"), "{:?}", painted(&j));
+    assert!(j.menu(&["Window", "Show Window", "1 orders"]));
+    j.run(4);
+    let a = window(&mut j, "orders");
+    assert!(a.security.login.is_none(), "a second login");
+    let s = a.doc.as_ref().unwrap().db.session().unwrap();
+    assert_eq!(s.account_name(), "clerk");
     j.finish();
 }

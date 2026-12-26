@@ -863,6 +863,10 @@ impl App {
                         108.0,
                         &format!("{total} {} ({})", tr("Total"), tr(s)),
                     );
+                } else if self.file_missing() {
+                    // SCH-05 §2.7: « 0 / 0 », « Trouvés (Non triés) ».
+                    line(ui, 9.0, 108.0, "0 / 0");
+                    line(ui, 24.0, 108.0, &format!("{} ({})", tx("Found"), tr(s)));
                 } else {
                     line(ui, 9.0, 108.0, &total.to_string());
                     line(ui, 24.0, 108.0, &format!("{} ({})", tr("Total"), tr(s)));
@@ -1020,7 +1024,8 @@ impl App {
         found: usize,
         total: usize,
     ) {
-        let access = !self.no_access();
+        let missing = self.file_missing();
+        let access = !self.no_access() && !missing;
         for x in [395.0, 686.0, 825.0] {
             chrome::line(ui, chrome::at(o, [x, 9.0, 1.0, 46.0]), chrome::SEPARATOR);
         }
@@ -1032,7 +1037,7 @@ impl App {
                 [346.0, 14.0, 16.0, 16.0],
                 321.0,
                 67.0,
-                found < total,
+                found < total || missing,
             ),
             (
                 "New Record",
