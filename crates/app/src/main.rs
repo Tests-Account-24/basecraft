@@ -66,6 +66,7 @@ mod lay02_tests;
 mod lay12_tests;
 mod layout_setup;
 mod layout_toolbar;
+mod leaving;
 mod look;
 #[cfg(test)]
 mod m4_tests;
@@ -186,9 +187,9 @@ struct App {
     request: BTreeMap<u32, String>,
     /// Whether the request being edited omits records.
     omit: bool,
-    /// Find mode was entered or a record made: the first field drawn
-    /// takes the insertion point.
-    find_focus: bool,
+    /// Find mode was entered or a record made: the first field drawn (0)
+    /// or this field object takes the insertion point.
+    find_focus: Option<u64>,
     /// All find requests (the one being edited is copied in on change).
     requests: Vec<(BTreeMap<u32, String>, bool)>,
     /// Index of the request being edited.
@@ -219,6 +220,9 @@ struct App {
     created: Option<(u32, usize)>,
     /// Validation failure waiting for the user: message and whether it may be overridden.
     alert: Option<(String, bool)>,
+    /// The action an alert holds back, and what is open in the background
+    /// windows (`leaving.rs`).
+    leaving: leaving::State,
     /// Script engine of the open file (keeps `$$globals` between runs).
     engine: Option<script::Engine>,
     /// Button action clicked this frame, run after drawing.
@@ -914,6 +918,12 @@ impl App {
         keep_open: bool,
         target: Option<std::path::PathBuf>,
     ) {
+        // Before the encryption is changed: it is the copy's alone.
+        let (c, e, to) = (ctx.clone(), enc.clone(), target.clone());
+        let ok = self.commit_record();
+        if !self.or_later(ok, move |a| a.save_copy_encrypted(&c, e, keep_open, to)) {
+            return;
+        }
         let Some(d) = self.doc.as_mut() else { return };
         let own = d.file.encryption().cloned();
         d.file.set_encryption(enc);
@@ -935,7 +945,12 @@ impl App {
         kind: CopyKind,
         keep_open: bool,
     ) {
-        if self.remote_save() || !self.commit_record() {
+        if self.remote_save() {
+            return;
+        }
+        let (c, to) = (ctx.clone(), target.clone());
+        let ok = self.commit_record();
+        if !self.or_later(ok, move |a| a.save_to(&c, as_copy, to, kind, keep_open)) {
             return;
         }
         let Some(d) = self.doc.as_mut() else { return };
@@ -1159,7 +1174,8 @@ impl App {
         if self.doc.as_ref().is_some_and(|d| !d.db.full_access()) {
             return self.deny();
         }
-        if !self.commit_record() {
+        let ok = self.commit_record();
+        if !self.or_later(ok, App::save_xml) {
             return;
         }
         let Some(d) = self.doc.as_mut() else { return };
@@ -1210,6 +1226,10 @@ impl App {
     /// "Save record changes automatically" off asks Save / Don't Save /
     /// Cancel first (`browse::save_ui`; false: the action is not done).
     fn commit(&mut self) -> bool {
+        // An alert already waits for its answer.
+        if self.asking() {
+            return false;
+        }
         if self.editing.is_some() && !self.auto_save() {
             self.ask_save();
             return false;
@@ -1236,6 +1256,11 @@ impl App {
         if !self.run_pre(trig, Default::default()) {
             return false;
         }
+        self.commit_checked()
+    }
+
+    /// [`Self::commit_record`] once OnRecordCommit allowed it.
+    fn commit_checked(&mut self) -> bool {
         // The trigger's script may have committed or reverted it.
         let Some((t, r)) = self.editing else {
             return self.commit_foreign();
@@ -1271,6 +1296,7 @@ impl App {
 
     /// The alert for fields (table, record) that fail validation.
     fn invalid(&mut self, errs: &[(u32, usize, engine::Invalid)]) {
+        self.note_faults(errs);
         let Some(d) = self.doc.as_ref() else { return };
         let msg: Vec<String> = errs
             .iter()
@@ -1614,6 +1640,7 @@ impl App {
         }
         self.take_found(window);
         self.find_open(open);
+        self.settle_parked();
         self.settle_lines();
         // FND-08: the script's Perform Finds join the recent finds (🔸
         // §5; fmstore's runtime records them too), on the layout now front.
@@ -1636,9 +1663,13 @@ impl App {
     fn start_run(
         &mut self,
         trigger: bool,
-        start: impl FnOnce(&mut script::Engine, &mut AppHost) -> script::Run,
+        start: impl FnOnce(&mut script::Engine, &mut AppHost) -> script::Run + 'static,
     ) {
-        if self.active.is_some() || !self.commit_record() {
+        if self.active.is_some() {
+            return;
+        }
+        if !self.commit_record() {
+            self.or_later(false, move |a| a.start_run(trigger, start));
             return;
         }
         self.from_trigger = trigger;
@@ -1662,6 +1693,15 @@ impl App {
         }
     }
 
+    /// The user's script `id` (Scripts menu, Script Workspace).
+    fn run_script(&mut self, id: u32) {
+        if self.active.is_none()
+            && (self.settles_record(Some(id), None) || self.commit_then(move |a| a.run_script(id)))
+        {
+            self.start_run(false, move |e, h| e.start(h, id, None));
+        }
+    }
+
     /// A button's step, clicked in Browse mode. While a script is paused,
     /// a Perform Script button's « current script » option (LAY-02 v1.14
     /// §2.5, 16.3.2) says what becomes of it: 1 halt it, 2 exit it (its
@@ -1672,6 +1712,13 @@ impl App {
     // open transaction is reverted when the button's script ends; keep one
     // per run if a spec shows FileMaker keeping it.
     fn run_button(&mut self, step: fmp12::scripts::Step, now: f64) {
+        let again = step.clone();
+        if self.active.is_none()
+            && !self.settles_record(None, Some(&step))
+            && !self.commit_then(move |a| a.run_button(again, now))
+        {
+            return;
+        }
         let paused = matches!(
             self.active.as_ref().map(|a| &a.wait),
             Some(script::Suspend::Pause(_))
@@ -1690,7 +1737,7 @@ impl App {
             }
             _ => {}
         }
-        self.start_run(false, |e, h| e.start_step(h, &step));
+        self.start_run(false, move |e, h| e.start_step(h, &step));
         if self.active.is_none() {
             self.unhold(now);
         }
@@ -1791,7 +1838,7 @@ impl App {
             },
         };
         app.take_written();
-        if app.active.is_some() {
+        if app.active.is_some() || app.asking() {
             webview::put_back((vp, name, parameter));
             return;
         }
@@ -1800,13 +1847,14 @@ impl App {
         }
         if let Some(id) = app.engine.as_ref().and_then(|e| e.script_named(&name)) {
             let p = calc::Value::text(parameter);
-            app.start_run(false, |e, h| e.start(h, id, Some(p)));
+            app.start_run(false, move |e, h| e.start(h, id, Some(p)));
         }
     }
 
     /// Starts the next triggered script when nothing runs.
     fn run_triggers(&mut self) {
-        if self.active.is_some() {
+        // An alert holds an action back: nothing starts before it.
+        if self.active.is_some() || self.asking() {
             return;
         }
         let Some((script, param)) = self.trigger_queue.pop_front() else {
@@ -1816,7 +1864,7 @@ impl App {
         if let Some(e) = self.engine.as_mut() {
             e.trigger = Default::default();
         }
-        self.start_run(true, |e, h| e.start(h, script, value));
+        self.start_run(true, move |e, h| e.start(h, script, value));
     }
 
     /// Does `f`, with [Full Access] when `full`: what a full-access
@@ -2348,7 +2396,7 @@ impl App {
     }
 
     fn new_record(&mut self) {
-        if !self.commit() {
+        if !self.commit_then(Self::new_record) {
             return;
         }
         let (Some(o), Some(t)) = (self.occ(), self.table()) else {
@@ -2365,12 +2413,13 @@ impl App {
         self.created = Some((t, r));
         self.changed(t);
         // As FileMaker: typing goes into the new record's first field.
-        self.find_focus = true;
+        self.find_focus = Some(0);
+        self.leaving.was_in = None;
         self.fire(event::RECORD_LOAD);
     }
 
     fn show_all(&mut self) {
-        if !self.commit() {
+        if !self.commit_then(Self::show_all) {
             return;
         }
         let (Some(o), Some(t)) = (self.occ(), self.table()) else {
@@ -2387,7 +2436,7 @@ impl App {
     }
 
     fn enter_find(&mut self) {
-        if !self.commit() || !self.mode_exit() {
+        if !self.commit_then(Self::enter_find) || !self.mode_exit() {
             return;
         }
         self.start_find();
@@ -2396,7 +2445,8 @@ impl App {
     /// Find mode: one empty request, its first field entered.
     fn start_find(&mut self) {
         self.mode = Some(Mode::Find);
-        self.find_focus = true;
+        // FileMaker 26: the field a shortcut left stays the active one.
+        self.find_focus = Some(self.leaving.was_in.take().unwrap_or(0));
         self.request.clear();
         self.omit = false;
         self.requests = vec![(BTreeMap::new(), false)];
@@ -2428,7 +2478,7 @@ impl App {
     /// Perform Find, recorded in the file's recent finds (FND-08 §2.2);
     /// `saved`: the saved find being run, which moves to the top.
     pub(crate) fn perform_find_as(&mut self, saved: Option<u32>) {
-        if !self.commit() {
+        if !self.commit_then(move |a| a.perform_find_as(saved)) {
             return;
         }
         let reqs = self.requests_now();
@@ -2440,7 +2490,7 @@ impl App {
     /// Records › Omit Record: removes the current record from the found set.
     fn omit_record(&mut self) {
         let Some(o) = self.occ() else { return };
-        if !self.commit() {
+        if !self.commit_then(Self::omit_record) {
             return;
         }
         let pos = *self.current.get(&o).unwrap_or(&0);
@@ -2454,7 +2504,7 @@ impl App {
         let (Some(o), Some(t)) = (self.occ(), self.table()) else {
             return;
         };
-        if !self.commit() {
+        if !self.commit_then(Self::show_omitted) {
             return;
         }
         let f = self.found(o).clone();
@@ -2474,7 +2524,7 @@ impl App {
         if self.phone
             || self.mode() == Mode::Layout
             || self.remote_refuses(tr("Layout Mode"))
-            || !self.commit()
+            || !self.commit_then(Self::enter_layout)
             || !self.mode_exit()
         {
             return;
@@ -2615,9 +2665,10 @@ impl App {
         };
         // The tab order's first field; when it did not take the insertion
         // point (hidden, view only), the first drawn.
-        let entry = std::mem::take(&mut self.find_focus)
-            .then(|| self.first_field())
-            .flatten();
+        let entry = match self.find_focus.take() {
+            Some(0) => self.first_field(),
+            o => o,
+        };
         ui.ctx().data_mut(|d| {
             if entry.is_some() || d.get_temp::<u64>(find_focus_id()).is_some() {
                 d.insert_temp(find_focus_id(), entry.unwrap_or(0));
@@ -2639,9 +2690,16 @@ impl App {
         doc.db.windows.globals = globals.clone();
         doc.db.access.layout = doc.layouts.get(self.layout).map(|l| l.id);
         doc.related_cache.refresh(&doc.db);
-        let Some(layout) = doc.layouts.get(self.layout).cloned() else {
+        let Some(mut layout) = doc.layouts.get(self.layout).cloned() else {
             return;
         };
+        // ponytail: in List and Table view a popover stays where the layout
+        // has it; its button is in each row.
+        if let Some(p) = self.objs.popover.filter(|_| view == View::Form) {
+            let origin = ui.next_widget_position().to_vec2();
+            objects::place_popover(&mut layout, p, ui.clip_rect().translate(-origin));
+        }
+        let layout = layout;
         if mode == Mode::Preview {
             self.pages = preview::draw(ui, doc, &layout, &found, &sort, self.page);
             self.page = self.page.min(self.pages.saturating_sub(1));
@@ -3266,20 +3324,23 @@ impl App {
                             past = to.min(max);
                         }
                         let mut wanted = None;
-                        skip += past.round() as usize;
+                        // By a distance: the first row shown can be cut.
+                        skip += past as usize;
+                        let cut = f64::from(past.fract());
+                        let nshown = nrows + usize::from(cut > 0.0);
                         // The empty last row of a relationship that creates
                         // records: typing in it creates one.
                         let new_row = creates
                             .map(|_| related.len().saturating_sub(skip))
-                            .filter(|n| *n < nrows);
+                            .filter(|n| *n < nshown);
                         // Equal rows inside the border.
                         let bw = display::style(lk, o.kind).border.map_or(0.0, |s| s.width);
                         let row_h = (o.bounds.bottom - o.bounds.top - 2.0 * bw) / nrows as f64;
                         // Windows' scroll column; the rows' fields are cut
                         // at its edge (VIS-01 §6).
                         let rows_right = chrome::portal_bar(&painter, o, r, bw as f32);
-                        // 🔸 Without the scroll bar option FileMaker's wheel
-                        // was not observed: such a portal stays as it is.
+                        // Without the scroll bar option the wheel scrolls
+                        // the layout (FileMaker 26).
                         if mode == Mode::Browse && o.portal_flags & pf::SCROLL_BAR != 0 {
                             let by = portal_scrolled(ui, o.id, r, rows_right, row_h as f32, max);
                             let to = (past + by).clamp(0.0, max);
@@ -3316,10 +3377,11 @@ impl App {
                             .filter(|&j| ancestors(&layout.objects[j]).iter().any(|a| a.id == o.id))
                             .collect();
                         let mut jobs = Vec::new();
-                        for row in 0..nrows {
+                        for row in 0..nshown {
+                            let from_top = bw + (row as f64 - cut) * row_h;
                             let related_rec = related.get(skip + row).copied();
                             // Rows start inside the border, their objects too.
-                            let y0 = r.top() + (bw + row as f64 * row_h) as f32;
+                            let y0 = r.top() + from_top as f32;
                             let child_rect = |c: &fmp12::layouts::LayoutObject| {
                                 Rect::from_min_size(
                                     egui::pos2(
@@ -3337,6 +3399,8 @@ impl App {
                                 (Some(rr), _) => Some(rr),
                                 (None, _) if mode == Mode::Find && row == 0 => None,
                                 (None, Some(from)) if new_row == Some(row) => {
+                                    let clip = ui.clip_rect();
+                                    ui.set_clip_rect(clip.intersect(painter.clip_rect()));
                                     for &ci in &children {
                                         let c = &layout.objects[ci];
                                         let made = new_portal_row(
@@ -3358,6 +3422,7 @@ impl App {
                                             None => {}
                                         }
                                     }
+                                    ui.set_clip_rect(clip);
                                     continue;
                                 }
                                 (None, _) => continue,
@@ -3369,7 +3434,8 @@ impl App {
                                 let band = Rect::from_min_size(
                                     egui::pos2(r.left(), y0),
                                     Vec2::new(r.width(), row_h as f32),
-                                );
+                                )
+                                .intersect(r);
                                 if self.m8.portal_row == Some((pto, ptable, id, o.id)) {
                                     let tint = Color32::from_rgba_unmultiplied(0, 90, 180, 40);
                                     painter.rect_filled(band, 0.0, tint);
@@ -3394,7 +3460,7 @@ impl App {
                             // over the band's click).
                             let w = PortalRow {
                                 dx: bw as f32,
-                                dy: dy + bw + row as f64 * row_h,
+                                dy: dy + from_top,
                                 table: ptable,
                                 to: pto,
                                 rec: rr,
@@ -4392,7 +4458,9 @@ fn steady(db: &Database, src: &str) -> bool {
 fn portal_scrolled(ui: &egui::Ui, id: u64, r: Rect, rows_right: f32, row_h: f32, max: f32) -> f32 {
     let mut by = 0.0;
     if max > 0.0 && ui.rect_contains_pointer(r) {
-        by -= ui.input(|i| i.smooth_scroll_delta().y) / row_h.max(1.0);
+        // A notch, 40 pt for the layout, moves the rows by 18.8 (3/4 of a
+        // 25 pt row in FileMaker 26).
+        by -= ui.input(|i| i.smooth_scroll_delta().y) * 0.47 / row_h.max(1.0);
         ui.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
     }
     let bar = Rect::from_x_y_ranges(rows_right..=r.right(), r.y_range());
@@ -4447,11 +4515,8 @@ fn tab_stop(
         return false;
     };
     let field = field as u32;
-    let entered = |f: &engine::Field| {
-        f.calc.is_none()
-            && f.kind != fmp12::schema::FieldKind::Summary
-            && f.data_type != fmp12::schema::DataType::Container
-    };
+    let entered =
+        |f: &engine::Field| f.calc.is_none() && f.kind != fmp12::schema::FieldKind::Summary;
     doc.db
         .table(t)
         .and_then(|x| x.field(field))
@@ -4507,6 +4572,27 @@ fn new_portal_row(
     st.store(ui.ctx(), to_id);
     ui.memory_mut(|m| m.request_focus(to_id));
     Some(true)
+}
+
+/// Field object `o` of record `rec` is the one to focus
+/// ([`objects::focus_id`]): asked for once.
+fn focus_wanted(
+    ctx: &egui::Context,
+    c: &DrawCtx,
+    o: &fmp12::layouts::LayoutObject,
+    rec: usize,
+) -> bool {
+    let (wanted, row) = ctx.data(|d| {
+        (
+            d.get_temp::<u64>(objects::focus_id()),
+            d.get_temp::<usize>(objects::focus_row_id()),
+        )
+    });
+    let mine = c.current && wanted == Some(o.id) && row.is_none_or(|r| r == rec);
+    if mine {
+        objects::focus_taken(ctx);
+    }
+    mine
 }
 
 /// One repetition of a field object.
@@ -4745,11 +4831,28 @@ fn draw_field(
         (Mode::Browse, Some(rec)) if is_container => {
             let v = doc.db.value_rep(t, rec, field, rep);
             // Scoped by object: a field shown twice is two widgets.
-            if let Some(a) = ui
-                .push_id(o.id, |ui| {
-                    container::draw(ui, painter, lk, r, &v, (t, rec, field, rep))
-                })
-                .inner
+            let drawn = ui.push_id(o.id, |ui| {
+                let target = (t, rec, field, rep);
+                if entry != FieldEntry::ViewOnly && !is_calc {
+                    let id = container::id(ui, target);
+                    if focus_wanted(ui.ctx(), c, o, rec) {
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
+                    let row = ((t, record) != (c.table, c.record)).then_some(rec);
+                    container::enter(ui, target, |ev| {
+                        let x = egui::Id::NULL.with(("bc_exit", o.id));
+                        if ev == event::OBJECT_EXIT {
+                            ui.data_mut(|d| d.insert_temp(x, (id, row)));
+                        }
+                        events.push((o.id, ev));
+                    });
+                    if ui.memory(|m| m.has_focus(id)) {
+                        note_focus(ui.ctx(), id, o, rep);
+                    }
+                }
+                container::draw(ui, painter, lk, r, &v, target)
+            });
+            if let Some(a) = drawn.inner
                 && let was = doc.db.table(t).and_then(|x| x.records.get(rec).cloned())
                 && container::perform(&mut doc.db, a, (t, rec, field, rep))
             {
@@ -4798,14 +4901,7 @@ fn draw_field(
                 let stored = doc.db.stored_rep(t, rec, field, rep);
                 objects::formatted(doc, o, &doc.db.value_rep(t, rec, field, rep), stored)
             };
-            let (wanted, row) = ui.ctx().data(|d| {
-                (
-                    d.get_temp::<u64>(objects::focus_id()),
-                    d.get_temp::<usize>(objects::focus_row_id()),
-                )
-            });
-            if c.current && wanted == Some(o.id) && row.is_none_or(|r| r == rec) {
-                objects::focus_taken(ui.ctx());
+            if focus_wanted(ui.ctx(), c, o, rec) {
                 ui.memory_mut(|m| m.request_focus(edit_id));
             }
             // APP-12 §2.3: a Find/Replace match, selected in the field.
@@ -4951,9 +5047,13 @@ fn draw_field(
                             let r = ui.interact(inner, edit_id, egui::Sense::click());
                             if r.clicked() {
                                 r.request_focus();
+                            }
+                            // By Tab too.
+                            if r.gained_focus() {
                                 events.push((o.id, event::OBJECT_ENTER));
                             }
                             if r.has_focus() {
+                                note_focus(ui.ctx(), edit_id, o, rep);
                                 painter.rect_stroke(
                                     r.rect,
                                     lk.radius,
@@ -5247,7 +5347,8 @@ fn draw_field(
                             .lost_focus()
                             .then(|| ui.data_mut(|d| d.remove_temp::<String>(was)))
                             .flatten();
-                        if r.changed() {
+                        // (egui says so of a read-only text too.)
+                        if r.changed() && entry != FieldEntry::Selectable {
                             changed = true;
                             events.push((o.id, event::OBJECT_MODIFY));
                             let after = (s.clone(), editing::selection(ui.ctx(), edit_id));
@@ -5687,6 +5788,11 @@ impl eframe::App for App {
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.file_frame(ui);
+        // Quitting, an alert came first: what is left is asked about.
+        let answered = |a: &mut App| std::mem::take(&mut a.leaving.quit);
+        if answered(self) | self.others.iter_mut().any(answered) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         #[cfg(target_arch = "wasm32")]
         web_unsaved_warning(std::iter::once(&*self).chain(&self.others).any(|a| a.dirty));
         // Web viewers live in the main window, the first file's.
@@ -5790,6 +5896,8 @@ impl App {
                         ctx.data_mut(|d| d.insert_temp(m, true));
                         self.keep_field(&ctx, o, edit, row);
                     }
+                } else if !self.tab_valid(&ctx, o) {
+                    kept = Some(o);
                 }
                 continue;
             }
@@ -5801,9 +5909,11 @@ impl App {
             }
             // OnObjectExit's False keeps the focus in the field.
             if ev == event::OBJECT_EXIT {
+                self.objs.left.take_if(|l| l.0 == o);
                 let t = self.object_trigger(o, ev);
                 if !self.run_pre(t, Default::default()) {
                     kept = Some(o);
+                    self.stay_in_field();
                     let x = egui::Id::NULL.with(("bc_exit", o));
                     type Left = (egui::Id, Option<usize>);
                     if let Some((edit, row)) = ctx.data(|d| d.get_temp::<Left>(x)) {
@@ -5828,7 +5938,7 @@ impl App {
             self.run_button(step, ctx.input(|i| i.time));
         }
         if let Some(id) = self.pending_script.take() {
-            self.start_run(false, |e, h| e.start(h, id, None));
+            self.run_script(id);
         }
         self.run_triggers();
         self.script_wait_ui(&ctx);
@@ -5893,42 +6003,8 @@ impl App {
                 }
             });
         }
-        if let Some((msg, can_override)) = self.alert.clone() {
-            // VIS-57: 293 × 145 px; Rétablir l'enregistrement on the left,
-            // Oui (leave the value) and Non (back to the field).
-            let revert = (tr("Revert Record"), [11.0, 115.0, 137.0, 22.0]);
-            let no = [224.0, 115.0, 60.0, 22.0];
-            let buttons = if can_override {
-                vec![
-                    revert,
-                    (tr("Yes"), [157.0, 115.0, 60.0, 22.0]),
-                    (tr("No"), no),
-                ]
-            } else {
-                vec![revert, ("OK", no)]
-            };
-            let hit = wpf::alert(
-                &ctx,
-                "validation",
-                [293.0, 145.0],
-                (&msg, [61.0, 42.0]),
-                None,
-                &buttons,
-            );
-            if let Some(i) = hit {
-                self.alert = None;
-                match i {
-                    0 => self.revert_record(),
-                    1 if can_override => {
-                        match self.editing {
-                            Some((t, r)) => self.finish_commit(t, r),
-                            None => self.save_foreign(),
-                        };
-                    }
-                    _ => {}
-                }
-            }
-        }
+        self.validation_alert(&ctx);
+        self.back_in_field(&ctx);
         self.refused_alert(&ctx);
         self.data_viewer_window(&ctx);
         self.launch_window(&ctx);
@@ -6335,7 +6411,11 @@ impl App {
                 && self.mode() == Mode::Browse
                 && let (Some(t), Some(r)) = (self.table(), self.current_record())
             {
-                self.editing = Some((t, r));
+                if self.undo_elsewhere(ui.ctx(), (t, r)) {
+                    self.dirty = false;
+                } else {
+                    self.editing = Some((t, r));
+                }
             }
             self.dirty |= self.dirty_before.take() == Some(true);
         });
@@ -6563,7 +6643,7 @@ pub(crate) mod tests {
             options: 0,
             steps: vec![d, set],
         });
-        app.start_run(false, |e, h| e.start(h, 99, None));
+        app.start_run(false, move |e, h| e.start(h, 99, None));
         let Some(Active {
             wait: script::Suspend::Dialog(dlg),
             ..

@@ -616,6 +616,7 @@ impl App {
         match self.write_foreign() {
             Ok(()) => true,
             Err(e) => {
+                self.note_faults(&[]);
                 self.alert = Some((e.text, false));
                 false
             }
@@ -679,12 +680,18 @@ impl App {
     /// the record stays when it cannot be. What is being edited is
     /// committed first: the two go to the same file.
     pub(crate) fn delete_foreign(&mut self, t: u32, r: usize) {
-        let records = |a: &Self| -> Vec<u32> {
+        let records = move |a: &Self| -> Vec<u32> {
             let t = a.doc.as_ref().and_then(|d| d.db.table(t));
             t.map_or(Vec::new(), |t| t.records.iter().map(|r| r.id).collect())
         };
         let id = records(self).get(r).copied();
-        if !self.commit_record() {
+        let ok = self.commit_record();
+        let again = move |a: &mut Self| {
+            if let Some(r) = records(a).iter().position(|x| Some(*x) == id) {
+                a.delete_foreign(t, r);
+            }
+        };
+        if !self.or_later(ok, again) {
             return;
         }
         // OnRecordCommit's script may have deleted records, this one too.

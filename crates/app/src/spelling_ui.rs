@@ -413,7 +413,7 @@ impl App {
 
     /// Edit › Spelling › Check Selection / Record / All: the dialog.
     pub(crate) fn open_spelling(&mut self, scope: Scope) {
-        if !self.commit() {
+        if !self.commit_then(move |a| a.open_spelling(scope)) {
             return;
         }
         let sources = match scope {
@@ -469,7 +469,8 @@ impl App {
     /// Check Selection from a script (SCR-12): characters `chars` of
     /// field `key` of record `r` of table `t`.
     pub(crate) fn open_spelling_range(&mut self, t: u32, r: usize, key: u32, chars: Range<usize>) {
-        if !self.commit() {
+        let again = chars.clone();
+        if !self.commit_then(move |a| a.open_spelling_range(t, r, key, again)) {
             return;
         }
         let Some(v) = self

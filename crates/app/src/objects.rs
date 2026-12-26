@@ -26,6 +26,8 @@ pub struct State {
     pub open_url: Option<String>,
     /// Field object holding the keyboard focus.
     pub focus: Option<u64>,
+    /// The field Tab just left, until its events are done.
+    pub(crate) left: Option<crate::leaving::Tabbed>,
 }
 
 /// Field object to focus this frame (Tab order), read by the field editor.
@@ -37,6 +39,23 @@ pub fn focus_id() -> egui::Id {
 /// stays in its row. Without it, the first instance takes the focus.
 pub fn focus_row_id() -> egui::Id {
     egui::Id::NULL.with("basecraft_tab_focus_row")
+}
+
+/// The focus asked for ([`focus_id`], [`focus_row_id`]), taken away while
+/// a window behind is drawn, and [`give_focus`]n back.
+pub fn take_focus(ctx: &egui::Context) -> (Option<u64>, Option<usize>) {
+    ctx.data_mut(|d| (d.remove_temp(focus_id()), d.remove_temp(focus_row_id())))
+}
+
+pub fn give_focus(ctx: &egui::Context, (o, row): (Option<u64>, Option<usize>)) {
+    ctx.data_mut(|d| {
+        if let Some(o) = o {
+            d.insert_temp(focus_id(), o);
+        }
+        if let Some(r) = row {
+            d.insert_temp(focus_row_id(), r);
+        }
+    });
 }
 
 /// Field `o` takes (or loses) the focus asked for with [`focus_id`].
@@ -285,11 +304,63 @@ pub fn popover_button(
     }
 }
 
+/// Where a popover of `size` opened by button `b` goes, on side `side`
+/// ([`LayoutObject::popover_side`]), its arrow between them: its middle at
+/// the button's, slid to stay 5 pt inside `room` (FileMaker 26). `room`'s
+/// bottom is not used: what FileMaker does near it is not clear.
+fn popover_place(b: Rect, size: Vec2, side: u64, room: Rect) -> Rect {
+    const ARROW: f32 = 11.0;
+    const IN: f32 = 5.0;
+    let x = (b.center().x - size.x / 2.0)
+        .min(room.right() - IN - size.x)
+        .max(room.left() + IN);
+    let y = (b.center().y - size.y / 2.0).max(room.top() + IN);
+    let right = b.right() + ARROW;
+    let at = match side {
+        1 => egui::pos2(x, b.bottom() + ARROW),
+        3 => egui::pos2(x, b.top() - ARROW - size.y),
+        0 if right + size.x + IN <= room.right() => egui::pos2(right, y),
+        _ => egui::pos2(b.left() - ARROW - size.x, y),
+    };
+    Rect::from_min_size(at, size)
+}
+
+/// Puts the open popover `id` of `l` where it shows ([`popover_place`]) in
+/// `window`, the part of the layout in sight; its objects go with it.
+/// A button in the body keeps it under the header.
+pub fn place_popover(l: &mut Layout, id: u64, window: Rect) {
+    let button = |b: &&LayoutObject| b.popover == Some(id) && b.id != id;
+    let (Some(i), Some(b)) = (
+        l.objects.iter().position(|o| o.id == id),
+        l.objects.iter().find(button),
+    ) else {
+        return;
+    };
+    let rect = |b: fmp12::layouts::Bounds| {
+        Rect::from_min_max(
+            egui::pos2(b.left as f32, b.top as f32),
+            egui::pos2(b.right as f32, b.bottom as f32),
+        )
+    };
+    let (now, b) = (rect(l.absolute(&l.objects[i])), rect(l.absolute(b)));
+    let body = l.parts.iter().find(|p| {
+        p.kind == fmp12::layouts::part::BODY
+            && f64::from(b.top()) >= p.top
+            && f64::from(b.top()) < p.top + p.height
+    });
+    let top = body.map_or(window.top(), |p| window.top().max(p.top as f32));
+    let o = &mut l.objects[i];
+    let by = popover_place(b, now.size(), o.popover_side, window.with_min_y(top)).min - now.min;
+    o.bounds.left += f64::from(by.x);
+    o.bounds.right += f64::from(by.x);
+    o.bounds.top += f64::from(by.y);
+    o.bounds.bottom += f64::from(by.y);
+}
+
 /// The arrow of popover `r` toward its button `b`: base, tip, base. It is on
 /// the side the button is on, level with the button's middle, or as near as
 /// the side allows; none when nothing is between them.
-/// 🔸 Its size is a plain choice: 11 pt long, the space a new popover
-/// leaves (APP-09 §2.6), and twice as wide.
+/// FileMaker 26's is 11 pt long and 22 pt wide.
 fn popover_arrow(r: Rect, b: Rect, scale: f32) -> Option<[egui::Pos2; 3]> {
     let half = 11.0 * scale;
     // The space on each side, and the way out of it.
@@ -667,10 +738,16 @@ pub fn tab_navigation(
         }
         Some(o.id)
     };
-    let row = crate::toolbar::last_focus(ui.ctx())
-        .and_then(|f| f.record)
-        .filter(|_| portal(cur).is_some() && portal(cur) == portal(next))
-        .map(|r| r.1);
+    let container = crate::container::active(ui.ctx());
+    let container = container.filter(|t| {
+        let field = by_id(l, cur).and_then(|o| o.field);
+        field.is_some_and(|f| f.1 as u32 == t.2) && !editing()
+    });
+    crate::container::leave(ui.ctx());
+    let text = crate::toolbar::last_focus(ui.ctx()).and_then(|f| f.record);
+    let row = (container.map(|t| t.1))
+        .or(text.map(|r| r.1))
+        .filter(|_| portal(cur).is_some() && portal(cur) == portal(next));
     ui.ctx().data_mut(|d| {
         d.insert_temp(focus_id(), next);
         match row {
@@ -682,6 +759,7 @@ pub fn tab_navigation(
     // next widget (pending for the focused editor, drawn after) dropped.
     ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
     st.focus = Some(next);
+    st.left = tab.then_some((cur, next, row));
     true
 }
 
@@ -736,6 +814,64 @@ mod tests {
         let clamped = v([(100.0, 104.0), (89.0, 115.0), (100.0, 126.0)]);
         assert_eq!(at(60.0, 95.0), clamped);
         assert_eq!(at(110.0, 250.0), None);
+    }
+
+    /// FileMaker 26's places, measured: a 400 pt wide popover centred on
+    /// its 60 pt button, slid to stay 5 pt inside the window; beside the
+    /// button, right, else left; under the header of a button in the body.
+    #[test]
+    fn popover_places() {
+        let room = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1000.0, 700.0));
+        let b = |x: f32, y: f32| Rect::from_min_size(egui::pos2(x, y), Vec2::new(60.0, 30.0));
+        let at = |x, y, side| {
+            let r = popover_place(b(x, y), Vec2::new(400.0, 200.0), side, room);
+            assert_eq!(r.size(), Vec2::new(400.0, 200.0));
+            (r.left(), r.top())
+        };
+        assert_eq!(at(400.0, 300.0, 1), (230.0, 341.0), "below");
+        assert_eq!(at(400.0, 300.0, 3), (230.0, 89.0), "above");
+        assert_eq!(at(20.0, 300.0, 1), (5.0, 341.0), "near the left edge");
+        assert_eq!(at(930.0, 300.0, 1), (595.0, 341.0), "near the right one");
+        assert_eq!(at(400.0, 300.0, 0), (471.0, 215.0), "right");
+        assert_eq!(at(600.0, 300.0, 0), (189.0, 215.0), "no room there");
+        assert_eq!(at(600.0, 300.0, 2), (189.0, 215.0), "left");
+        assert_eq!(at(400.0, 20.0, 0), (471.0, 5.0), "near the top");
+        // On a layout with a 44 pt header, the button in it or in the body.
+        for (kind, y, top) in [(1, 10.0, 5.0), (fmp12::layouts::part::BODY, 60.0, 49.0)] {
+            let object = |id, k, x: f64, y: f64, w: f64, h: f64| LayoutObject {
+                id,
+                kind: k,
+                popover: Some(1),
+                bounds: fmp12::layouts::Bounds {
+                    top: y,
+                    left: x,
+                    bottom: y + h,
+                    right: x + w,
+                },
+                ..Default::default()
+            };
+            let part = |kind, top, height| fmp12::layouts::Part {
+                kind,
+                top,
+                height,
+                ..Default::default()
+            };
+            let mut l = Layout {
+                objects: vec![
+                    object(1, kind::POPOVER, 700.0, 500.0, 400.0, 200.0),
+                    object(2, kind::POPOVER_BUTTON, 400.0, y, 60.0, 30.0),
+                ],
+                parts: vec![
+                    part(1, 0.0, 44.0),
+                    part(fmp12::layouts::part::BODY, 44.0, 600.0),
+                ],
+                ..Default::default()
+            };
+            l.objects[0].popover = Some(2);
+            place_popover(&mut l, 1, room);
+            let p = &l.objects[0].bounds;
+            assert_eq!((p.left, p.top), (471.0, top), "{kind}");
+        }
     }
 
     struct NoNames;

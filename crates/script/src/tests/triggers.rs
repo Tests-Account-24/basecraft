@@ -314,8 +314,7 @@ fn a_layout_without_access_has_its_triggers() {
         (event::VIEW_CHANGE, None, 4),
         (event::LAYOUT_EXIT, None, 5),
     ]);
-    h.h.db.access =
-        super::privileges::access(|s| s.set_item(LAYOUTS, Some(2), NO_ACCESS, 0));
+    h.h.db.access = super::privileges::access(|s| s.set_item(LAYOUTS, Some(2), NO_ACCESS, 0));
     let to = |l| {
         let dest = LayoutDest::Layout(l);
         step(

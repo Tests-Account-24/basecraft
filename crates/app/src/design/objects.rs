@@ -4918,7 +4918,13 @@ pub(crate) mod tests {
     #[test]
     fn objects_in_browse_mode() {
         use egui_kittest::kittest::Queryable;
-        let Some(app) = demo_app() else { return };
+        let Some(mut app) = demo_app() else { return };
+        // Its popover opens below the button.
+        let i = app.layout;
+        let objects = &mut app.doc.as_mut().unwrap().layouts[i].objects;
+        for o in objects.iter_mut().filter(|o| o.kind == kind::POPOVER) {
+            o.popover_side = 1;
+        }
         let l = demo_layout(&app);
         let mut h = crate::ui_tests::harness_for(app);
         h.run_steps(4);

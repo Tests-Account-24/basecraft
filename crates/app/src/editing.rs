@@ -153,6 +153,10 @@ impl App {
         if h.top_key().is_some_and(|k| Some(k) != here.as_ref()) && !menu {
             h.clear();
         }
+        // The shortcut did not go to another record or Find mode.
+        if self.edits.held.is_none() && !self.asking() {
+            self.leaving.was_in = None;
+        }
     }
 
     /// A shortcut that leaves the record or its mode while a field is
@@ -208,6 +212,13 @@ impl App {
             return;
         }
         self.edits.held = Some((window, held));
+        // Not a portal's: which row would it be (not observed).
+        let l = self.doc.as_ref().and_then(|d| d.layouts.get(self.layout));
+        let in_portal = |id: u64| {
+            let of = |id: u64| l?.objects.iter().find(|o| o.id == id);
+            std::iter::successors(of(id), |o| of(o.parent?)).any(|o| o.kind == 9)
+        };
+        self.leaving.was_in = self.m8.focus.filter(|o| !in_portal(*o));
         ctx.request_repaint();
         // Text typed in this very frame goes into the field first.
         if !ctx.input(|i| {
@@ -265,6 +276,10 @@ impl App {
         if !d.db.can_edit_field(t, rec, engine::split_rep_key(key).0) {
             return;
         }
+        if self.open_elsewhere(t, rec) {
+            return;
+        }
+        let Some(d) = self.doc.as_mut() else { return };
         let Some(tbl) = d.db.table_mut(t, rec) else {
             return;
         };

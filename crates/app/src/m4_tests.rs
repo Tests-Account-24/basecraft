@@ -173,7 +173,7 @@ fn windows_new_select_close() {
     assert_eq!(h.state().window_names().len(), 2);
     let step = fmp12::scripts::Step::new(fmp12::scripts::id::CLOSE_WINDOW);
     h.state_mut()
-        .start_run(false, |e, host| e.start_step(host, &step));
+        .start_run(false, move |e, host| e.start_step(host, &step));
     h.run_steps(2);
     assert_eq!(h.state().window_names(), ["Contacts"]);
 

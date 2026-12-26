@@ -537,9 +537,11 @@ fn portal_lines_commit_and_revert_with_their_parent() {
     ctrl(&mut h, Key::ArrowDown);
     assert_eq!(shown(&mut h).1, "B1", "not left");
     assert!(sees(&h, "Item"), "the validation alert names the field");
-    h.get_by_label(tr("Revert Record")).click();
+    h.get_by_label(tr("Revert Field")).click();
     h.run_steps(3);
     assert_eq!(values(&h, "Lines", "Item"), ["L1", "New"]);
+    assert_eq!(shown(&mut h).1, "B2", "then left");
+    ctrl(&mut h, Key::ArrowUp);
     // Undone in a line: it is still the bill's record that is open.
     enter(&mut h, 112, 0);
     retype(&mut h, "55");
@@ -736,7 +738,7 @@ fn tab_passes_a_creation_row_out_of_reach() {
     assert!(values(&h, "Lines", "Item").is_empty());
 }
 
-/// Tab passes a container and enters an empty portal's creation row; a
+/// Tab enters a container, nothing typed in it, and an empty portal's creation row; a
 /// field that did not take the focus never costs a later shortcut.
 #[test]
 fn tab_towards_a_field_that_cannot_be_entered() {
@@ -748,8 +750,11 @@ fn tab_towards_a_field_that_cannot_be_entered() {
     let mut h = run(app);
     enter(&mut h, 100, 0);
     key(&mut h, Key::Tab);
+    typed(&mut h, "x");
+    assert_eq!(values(&h, "Bills", "Ville")[0], "V2");
+    key(&mut h, Key::Tab);
     typed(&mut h, "1/31/2024");
-    assert_eq!(values(&h, "Bills", "Ne")[0], "1/31/2024", "Ville passed");
+    assert_eq!(values(&h, "Bills", "Ne")[0], "1/31/2024", "after Ville");
     key(&mut h, Key::Tab);
     key(&mut h, Key::Tab);
     typed(&mut h, "Pen");
@@ -853,7 +858,7 @@ fn a_scripts_sort_is_not_undone() {
         keys: vec![(field, SortOrder::Descending)],
     };
     h.state_mut()
-        .start_run(false, |e, x| e.start_step(x, &step));
+        .start_run(false, move |e, x| e.start_step(x, &step));
     h.run_steps(3);
     assert_eq!(shown(&mut h).0, ["B1", "B2", "B3"]);
     enter(&mut h, 102, 0);
@@ -960,7 +965,7 @@ fn a_line_left_open_by_a_script_counts_once() {
     };
     let before = count(&h);
     h.state_mut()
-        .start_run(false, |e, x| e.start_step(x, &step));
+        .start_run(false, move |e, x| e.start_step(x, &step));
     h.run_steps(3);
     assert_eq!(values(&h, "Lines", "Item"), ["Set"]);
     enter(&mut h, 111, 0);
@@ -1044,7 +1049,7 @@ fn a_scripts_sort_ends_the_kept_one_of_its_table() {
     }];
     a.last_sort
         .insert(a.on(l.base_table), vec![(item, Order::Ascending)]);
-    a.start_run(false, |e, x| e.start(x, 1, None));
+    a.start_run(false, move |e, x| e.start(x, 1, None));
     assert_eq!(a.table(), Some(l.base_table));
     assert!(!a.kept_sorts.contains_key(&a.on(b.base_table)));
     assert!(a.kept_sorts.contains_key(&a.on(l.base_table)));
@@ -1173,7 +1178,8 @@ fn a_paused_script_keeps_the_creation_row() {
         ..Default::default()
     }];
     let mut h = run(app);
-    h.state_mut().start_run(false, |e, x| e.start(x, 1, None));
+    h.state_mut()
+        .start_run(false, move |e, x| e.start(x, 1, None));
     for _ in 0..2 {
         h.run_steps(3);
         assert!(h.state().active.is_some());
@@ -1233,4 +1239,533 @@ fn duplicate_in_a_portal_row_copies_the_line() {
     assert_eq!(values(&h, "Bills", "Nom").len(), 2);
     h.state_mut().revert_record();
     assert_eq!(values(&h, "Lines", "Item"), ["L1", "L2"]);
+}
+
+/// The Bills layout with a number field Note (object 102, 5 in each bill)
+/// that takes 1 to 10, or another value when the user accepts it (`over`).
+/// `ask`: « Save record changes automatically » off.
+fn with_range(over: bool, ask: bool) -> App {
+    let mut app = no_portal(bills(4, 0, 1));
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap().id;
+    let mut note = FieldSpec::new("Note", DataType::Number);
+    note.validation.range = Some(("1".into(), "10".into()));
+    note.validation.allow_override = over;
+    let note = d.db.add_field(&mut d.file, b, &note).unwrap();
+    for r in 0..4 {
+        d.db.set_values(b, r, &[(note, "5".into())]);
+    }
+    let l = &mut d.layouts[li];
+    let o = l.objects.iter_mut().find(|o| o.id == 102).unwrap();
+    o.field.as_mut().unwrap().1 = u64::from(note);
+    if ask {
+        l.options |= fmp12::layouts::setup::NO_AUTO_SAVE;
+    }
+    let mut l2 = l.clone();
+    (l2.id, l2.name) = (90, "Other".into());
+    d.layouts.push(l2.clone());
+    d.db.layouts.push(l2);
+    app
+}
+
+fn click(h: &mut Harness<'_, App>, label: &'static str) {
+    h.get_by_label(tr(label)).click();
+    h.run_steps(5);
+}
+
+/// The script steps of a menu script: it goes to the layout « Other ».
+fn to_other() -> fmp12::scripts::Script {
+    use fmp12::scripts::{LayoutDest, Script, Step, StepParams, id};
+    let mut go = Step::new(id::GO_TO_LAYOUT);
+    go.params = StepParams::GoToLayout {
+        dest: LayoutDest::Layout(90),
+        animation: 0,
+    };
+    Script {
+        id: 77,
+        name: "Other".into(),
+        steps: vec![go],
+        ..Default::default()
+    }
+}
+
+/// What the user does next, and whether it was done.
+type Action = (
+    &'static str,
+    fn(&mut Harness<'_, App>),
+    fn(&mut Harness<'_, App>) -> bool,
+);
+
+const ACTIONS: [Action; 7] = [
+    (
+        "next",
+        |h| ctrl(h, Key::ArrowDown),
+        |h| h.state_mut().current_record() == Some(2),
+    ),
+    (
+        "new",
+        |h| ctrl(h, Key::N),
+        |h| h.state_mut().current_record() == Some(4) && values(h, "Bills", "Nom").len() == 5,
+    ),
+    (
+        "find",
+        |h| ctrl(h, Key::F),
+        |h| h.state().mode() == Mode::Find,
+    ),
+    (
+        "preview",
+        |h| ctrl(h, Key::U),
+        |h| h.state().mode() == Mode::Preview,
+    ),
+    (
+        "layout mode",
+        |h| ctrl(h, Key::L),
+        |h| h.state().mode() == Mode::Layout,
+    ),
+    (
+        "close",
+        |h| ctrl(h, Key::W),
+        |h| h.state().window_names().len() == 1,
+    ),
+    (
+        "script",
+        |h| {
+            h.state_mut().pending_script = Some(77);
+            h.run_steps(4);
+        },
+        |h| layout(h).id == 90,
+    ),
+];
+
+/// Bill B2 with `text` typed in field `id`, then `act`, in the front one of
+/// two windows.
+fn act_after(app: App, id: u64, text: &str, act: Action) -> Harness<'static, App> {
+    let mut h = run(app);
+    h.state_mut()
+        .engine
+        .as_mut()
+        .unwrap()
+        .scripts
+        .push(to_other());
+    h.state_mut().new_window();
+    h.run_steps(4);
+    assert_eq!(h.state().window_names().len(), 2);
+    ctrl(&mut h, Key::ArrowDown);
+    enter(&mut h, id, 0);
+    retype(&mut h, text);
+    (act.1)(&mut h);
+    assert!(h.state().asking(), "{}: an alert", act.0);
+    assert!(!(act.2)(&mut h), "{}: not done yet", act.0);
+    h
+}
+
+/// Still in the record B2, its field of value `v` active: typing goes on
+/// in it.
+fn stays(h: &mut Harness<'_, App>, act: Action, field: &str) {
+    assert!(!(act.2)(h), "{}: not done", act.0);
+    assert!(h.state().editing.is_some(), "{}: open", act.0);
+    retype(h, "7");
+    assert_eq!(values(h, "Bills", field)[1], "7", "{}: active", act.0);
+}
+
+/// FileMaker 26, the save alert: Save and Don't Save go on with what was
+/// asked, Cancel stays in the field.
+#[test]
+fn the_action_goes_on_after_the_save_alert() {
+    for act in ACTIONS {
+        let start = || act_after(with_range(true, true), 101, "Nice", act);
+        let mut h = start();
+        click(&mut h, "Save");
+        assert!((act.2)(&mut h), "{}: Save", act.0);
+        assert_eq!(values(&h, "Bills", "Ville")[1], "Nice", "{}", act.0);
+        let mut h = start();
+        click(&mut h, "Don't Save");
+        assert!((act.2)(&mut h), "{}: Don't Save", act.0);
+        assert_eq!(values(&h, "Bills", "Ville")[1], "V3", "{}", act.0);
+        let mut h = start();
+        click(&mut h, "Cancel");
+        assert_eq!(values(&h, "Bills", "Ville")[1], "Nice", "{}", act.0);
+        stays(&mut h, act, "Ville");
+    }
+}
+
+/// FileMaker 26, the validation alert: Yes and Revert Field go on, No and
+/// OK stay in that field.
+#[test]
+fn the_action_goes_on_after_the_validation_alert() {
+    for act in ACTIONS {
+        let start = |over| act_after(with_range(over, false), 102, "50", act);
+        let mut h = start(true);
+        click(&mut h, "Yes");
+        assert!((act.2)(&mut h), "{}: Yes", act.0);
+        assert_eq!(values(&h, "Bills", "Note")[1], "50", "{}", act.0);
+        for (over, stay) in [(true, "No"), (false, "OK")] {
+            let mut h = start(over);
+            click(&mut h, stay);
+            assert_eq!(values(&h, "Bills", "Note")[1], "50", "{}", act.0);
+            stays(&mut h, act, "Note");
+            let mut h = start(over);
+            click(&mut h, "Revert Field");
+            assert!((act.2)(&mut h), "{}: Revert Field", act.0);
+            assert_eq!(values(&h, "Bills", "Note")[1], "5", "{}", act.0);
+        }
+    }
+}
+
+/// FileMaker 26: the save alert comes before the validation one, whose
+/// Revert Field gives back that field alone. Don't Save asks nothing more.
+#[test]
+fn the_save_alert_comes_before_the_validation() {
+    let start = |button| {
+        let mut h = run(with_range(true, true));
+        enter(&mut h, 101, 0);
+        retype(&mut h, "Nice");
+        enter(&mut h, 102, 0);
+        retype(&mut h, "50");
+        ctrl(&mut h, Key::ArrowDown);
+        assert!(h.state().alert.is_none() && h.state().m5.ask_save);
+        click(&mut h, button);
+        h
+    };
+    let all = |h: &Harness<'_, App>| {
+        let v = |f| values(h, "Bills", f)[0].clone();
+        [v("Ville"), v("Note")]
+    };
+    let mut h = start("Don't Save");
+    assert!(h.state().alert.is_none());
+    assert_eq!(
+        (all(&h), shown(&mut h).1),
+        (["V4", "5"].map(String::from), "B2".into())
+    );
+    for (button, note, at) in [
+        ("Yes", "50", "B2"),
+        ("Revert Field", "5", "B2"),
+        ("No", "50", "B1"),
+    ] {
+        let mut h = start("Save");
+        assert!(h.state().alert.is_some(), "then the validation alert");
+        click(&mut h, button);
+        assert_eq!(all(&h), ["Nice", note], "{button}");
+        assert_eq!(shown(&mut h).1, at, "{button}");
+        assert_eq!(h.state().editing.is_some(), button == "No");
+    }
+}
+
+/// FileMaker 26: after a move to another record or to Find mode, the same
+/// field is the active one; New Record enters the first.
+#[test]
+fn the_field_stays_active_after_a_move() {
+    let mut h = run(with_range(true, false));
+    enter(&mut h, 101, 0);
+    retype(&mut h, "Nice");
+    ctrl(&mut h, Key::ArrowDown);
+    retype(&mut h, "Oslo");
+    assert_eq!(values(&h, "Bills", "Ville")[..2], ["Nice", "Oslo"]);
+    ctrl(&mut h, Key::F);
+    typed(&mut h, "Rome");
+    let d = h.state().doc.as_ref().unwrap();
+    let bills = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+    let ville = bills.field_by_name("Ville").unwrap().id;
+    assert_eq!(
+        h.state().request.get(&ville).map(String::as_str),
+        Some("Rome")
+    );
+}
+
+/// FileMaker 26: Tab out of an invalid field raises its alert at once. Yes
+/// and Revert Field go to the next field, the record still open; No and OK
+/// stay.
+#[test]
+fn tab_validates_the_field_left() {
+    for (over, button, note, next) in [
+        (true, "Yes", "50", true),
+        (true, "No", "50", false),
+        (true, "Revert Field", "5", true),
+        (false, "OK", "50", false),
+        (false, "Revert Field", "5", true),
+    ] {
+        let mut h = run(with_range(over, false));
+        enter(&mut h, 101, 0);
+        retype(&mut h, "Nice");
+        key(&mut h, Key::Tab);
+        retype(&mut h, "50");
+        key(&mut h, Key::Tab);
+        assert!(h.state().alert.is_some(), "{button}: at once");
+        click(&mut h, button);
+        assert_eq!(values(&h, "Bills", "Note")[0], note, "{button}");
+        assert!(h.state().editing.is_some(), "{button}: still open");
+        retype(&mut h, "9");
+        let v = |f| values(&h, "Bills", f)[0].clone();
+        let want = if next { [note, "9"] } else { ["9", ""] };
+        assert_eq!([v("Note"), v("Quand")], want, "{button}");
+        assert_eq!(v("Ville"), "Nice");
+    }
+}
+
+/// Quitting asks about a record that is not saved by itself, writes
+/// nothing before the answer, and asks to close again after it.
+#[test]
+fn quitting_asks_about_the_open_record() {
+    let mut h = run(with_range(true, true));
+    enter(&mut h, 101, 0);
+    retype(&mut h, "Nice");
+    assert!(!h.state_mut().quit());
+    assert!(!h.state_mut().quit(), "still asked");
+    h.run_steps(2);
+    click(&mut h, "Cancel");
+    assert!(h.state().editing.is_some() && !h.state().leaving.quit);
+    assert!(!h.state_mut().quit());
+    h.run_steps(2);
+    let modified = h.state().dirty;
+    click(&mut h, "Save");
+    assert!(modified && h.state().editing.is_none());
+    assert_eq!(values(&h, "Bills", "Ville")[0], "Nice");
+}
+
+/// FileMaker 26: a record left open in a window stays open there, unsaved,
+/// and cannot be modified in another window.
+#[test]
+fn a_record_open_in_a_window_is_locked_in_the_others() {
+    let mut h = run(with_range(true, false));
+    enter(&mut h, 101, 0);
+    retype(&mut h, "Nice");
+    let first = h.state().front_name();
+    // Made behind the open one, as a script's would be.
+    let mut w = h.state_mut().whole_window().unwrap();
+    (w.id, w.name) = (w.id + 1, "Two".into());
+    h.state_mut().engine.as_mut().unwrap().windows.push(w);
+    h.state_mut().select_window("Two");
+    h.run_steps(4);
+    assert_eq!(h.state().front_name(), "Two");
+    let ville = |h: &Harness<'_, App>| values(h, "Bills", "Ville");
+    assert!(!h.state().asking());
+    assert_eq!(
+        ville(&h)[0],
+        "V4",
+        "not committed: the others see it as it was"
+    );
+    // The other fields of that record too.
+    let (t, id) = {
+        let a = h.state();
+        let t = a.table().unwrap();
+        (
+            t,
+            a.doc
+                .as_ref()
+                .unwrap()
+                .db
+                .table(t)
+                .unwrap()
+                .field_by_name("Nom")
+                .unwrap()
+                .id,
+        )
+    };
+    let a = h.state_mut();
+    a.doc
+        .as_mut()
+        .unwrap()
+        .db
+        .set_values(t, 0, &[(id, "X".into())]);
+    assert!(a.undo_elsewhere(&egui::Context::default(), (t, 0)));
+    assert_eq!(values(&h, "Bills", "Nom")[0], "B1");
+    h.run_steps(2);
+    assert!(sees(&h, "already being modified in a different window"));
+    click(&mut h, "OK");
+    // Another record can be.
+    ctrl(&mut h, Key::ArrowDown);
+    h.state_mut()
+        .doc
+        .as_mut()
+        .unwrap()
+        .db
+        .set_values(t, 1, &[(id, "Y".into())]);
+    // Deleting it here is refused as well.
+    ctrl(&mut h, Key::ArrowUp);
+    ctrl(&mut h, Key::E);
+    key(&mut h, Key::Enter);
+    assert_eq!(ville(&h).len(), 4);
+    click(&mut h, "OK");
+    // Back in the first window: the edit goes on, and is committed.
+    h.state_mut().select_window(&first);
+    h.run_steps(4);
+    assert_eq!(ville(&h)[0], "Nice");
+    assert!(h.state().editing.is_some());
+    assert_eq!(values(&h, "Bills", "Nom")[1], "Y");
+    ctrl(&mut h, Key::ArrowDown);
+    assert_eq!(ville(&h)[0], "Nice");
+    assert!(h.state().editing.is_none());
+}
+
+/// Nothing typed is lost with the edit of a window behind: quitting shows
+/// its alert, its close saves it, a script that closes it too.
+#[test]
+fn an_edit_left_in_a_window_is_not_lost() {
+    let start = |ask, id, text: &str| {
+        let mut h = run(with_range(true, ask));
+        let mut w = h.state_mut().whole_window().unwrap();
+        (w.id, w.name) = (w.id + 1, "Two".into());
+        h.state_mut().engine.as_mut().unwrap().windows.push(w);
+        enter(&mut h, id, 0);
+        retype(&mut h, text);
+        h.state_mut().select_window("Two");
+        h.run_steps(3);
+        assert!(h.state().any_parked() && h.state().editing.is_none());
+        h
+    };
+    let mut h = start(true, 101, "Nice");
+    assert!(!h.state_mut().quit());
+    assert_ne!(h.state().front_name(), "Two");
+    h.run_steps(2);
+    click(&mut h, "Save");
+    assert_eq!(values(&h, "Bills", "Ville")[0], "Nice");
+    // The window closed.
+    let mut h = start(false, 101, "Nice");
+    let first = h.state().window_names()[1].clone();
+    h.state_mut().close_named(&first);
+    h.run_steps(3);
+    assert_eq!(h.state().window_names(), ["Two"]);
+    assert_eq!(values(&h, "Bills", "Ville")[0], "Nice");
+    // By a script.
+    for (id, text, field, kept) in [(101, "Nice", "Ville", "Nice"), (102, "50", "Note", "5")] {
+        let mut h = start(false, id, text);
+        h.state_mut().with_host(|e, _| e.windows.clear());
+        assert_eq!(values(&h, "Bills", field)[0], kept);
+        assert_eq!(h.state().messages.len(), usize::from(id == 102), "told");
+    }
+}
+
+/// FileMaker 26, Tab and Shift+Tab through one field of each kind: view
+/// only, calculation and summary fields are passed; round at both ends, on
+/// the same record, which is not opened.
+#[test]
+fn tab_enters_containers_and_selectable_fields() {
+    use fmp12::schema::SummaryOp;
+    use fmstore::layouts::FieldEntry;
+    let mut app = no_portal(bills(3, 0, 1));
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+    let (b, id) = (b.id, b.field_by_name("Id").unwrap().id);
+    let mut add = |f: FieldSpec| d.db.add_field(&mut d.file, b, &f).unwrap();
+    let mut glob = FieldSpec::new("Glob", DataType::Text);
+    glob.storage.global = true;
+    let mut auto = FieldSpec::new("Auto", DataType::Text);
+    auto.auto_enter.prohibit_modification = true;
+    let fields = [
+        ("T1", add(FieldSpec::new("T1", DataType::Text))),
+        ("Box", add(FieldSpec::new("Box", DataType::Container))),
+        (
+            "Calc",
+            add(FieldSpec::calculated("Calc", DataType::Number, "1 + 1")),
+        ),
+        ("View", add(FieldSpec::new("View", DataType::Text))),
+        ("Sel", add(FieldSpec::new("Sel", DataType::Text))),
+        ("Glob", add(glob)),
+        ("Auto", add(auto)),
+        ("Sum", add(FieldSpec::summary("Sum", SummaryOp::Total, id))),
+        ("T2", add(FieldSpec::new("T2", DataType::Text))),
+    ];
+    let l = &mut d.layouts[li];
+    l.parts.iter_mut().find(|p| p.kind == 4).unwrap().height = 320.0;
+    let model = l.objects.iter().find(|o| o.id == 100).unwrap().clone();
+    l.objects = fields
+        .iter()
+        .enumerate()
+        .map(|(i, (n, f))| {
+            let mut o = model.clone();
+            o.id = 200 + i as u64;
+            o.bounds.top += 30.0 * i as f64;
+            o.bounds.bottom += 30.0 * i as f64;
+            o.field.as_mut().unwrap().1 = u64::from(*f);
+            match *n {
+                "View" => o.field_flags = FieldEntry::ViewOnly.store(o.field_flags, false),
+                "Sel" => o.field_flags = FieldEntry::Selectable.store(o.field_flags, false),
+                _ => {}
+            }
+            o
+        })
+        .collect();
+    l.tab_order = (200..209).collect();
+    let mut h = run(app);
+    ctrl(&mut h, Key::ArrowDown);
+    enter(&mut h, 200, 0);
+    let active = |h: &Harness<'_, App>| {
+        let f = h.state().focus_seen.clone().map_or(0, |f| f.0.field);
+        fields.iter().find(|x| x.1 == f).map_or("", |x| x.0)
+    };
+    let walk = |h: &mut Harness<'_, App>, m: M| -> Vec<&str> {
+        (0..7)
+            .map(|_| {
+                h.key_press_modifiers(m, Key::Tab);
+                h.run_steps(4);
+                active(h)
+            })
+            .collect()
+    };
+    assert_eq!(active(&h), "T1");
+    let forth = ["Box", "Sel", "Glob", "Auto", "T2", "T1", "Box"];
+    assert_eq!(walk(&mut h, M::NONE), forth);
+    let back = ["T1", "T2", "Auto", "Glob", "Sel", "Box", "T1"];
+    assert_eq!(walk(&mut h, M::SHIFT), back);
+    assert_eq!(h.state().editing, None, "no record opened");
+    assert_eq!(shown(&mut h).1, "B2");
+    // Nothing typed goes into a container or a selectable field.
+    key(&mut h, Key::Tab);
+    typed(&mut h, "x");
+    key(&mut h, Key::Tab);
+    typed(&mut h, "y");
+    assert_eq!(values(&h, "Bills", "Box"), ["", "", ""]);
+    assert_eq!(values(&h, "Bills", "Sel"), ["", "", ""]);
+    assert_eq!(h.state().editing, None);
+}
+
+/// FileMaker 26's wheel over a portal: with the scroll bar option its rows
+/// move by a distance, the first one shown cut (one notch is 19 pt);
+/// without it, they stay and the layout scrolls.
+#[test]
+fn the_wheel_over_a_portal() {
+    let scrolled = |bar: bool| {
+        let mut app = bills(2, 6, 3);
+        let li = app.layout;
+        let l = &mut app.doc.as_mut().unwrap().layouts[li];
+        let p = l.objects.iter_mut().find(|o| o.id == 110).unwrap();
+        if bar {
+            p.portal_flags = portal_flags::SCROLL_BAR;
+        }
+        l.parts.iter_mut().find(|p| p.kind == 4).unwrap().height = 2000.0;
+        let mut h = run(app);
+        enter(&mut h, 112, 1);
+        let field = |h: &Harness<'_, App>| {
+            let mut all = h.get_all_by_role(Role::TextInput);
+            all.find(|n| n.accesskit_node().is_focused())
+                .unwrap()
+                .rect()
+        };
+        let at = field(&h).center();
+        wheel(&mut h, at, -40.0);
+        let id = windows::body_scroll_id(h.state().wins.file, &h.state().front_name());
+        let body = h.ctx.data(|d| d.get_temp::<[f64; 3]>(id)).unwrap()[0];
+        let rows = h.state().m8.portal_scroll.values().map(|s| s.1);
+        let rows = rows.fold(0.0, f32::max);
+        // The first row shown, cut by the portal's top.
+        let l = layout(&h);
+        let origin: egui::Pos2 = h
+            .ctx
+            .data(|d| d.get_temp(egui::Id::NULL.with("bc_browse_origin")))
+            .unwrap();
+        let p = l.objects.iter().find(|o| o.id == 110).unwrap();
+        let top = origin.y + p.bounds.top as f32;
+        press(&mut h, egui::pos2(origin.x + 170.0, top + 2.0));
+        h.run_steps(3);
+        retype(&mut h, "99");
+        (body, rows, values(&h, "Lines", "Qty"))
+    };
+    let (body, rows, qty) = scrolled(true);
+    assert_eq!(body, 0.0, "the layout stays");
+    assert!((rows * 30.0 - 18.8).abs() < 0.5, "{rows}");
+    assert_eq!(qty[0], "99", "the first row is still there, cut: {qty:?}");
+    let (body, rows, _) = scrolled(false);
+    assert!(body > 0.0 && rows == 0.0, "{body} {rows}");
 }

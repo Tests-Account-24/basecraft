@@ -57,6 +57,41 @@ pub fn shown(ctx: &egui::Context) -> Vec<(Rect, Target)> {
         .map_or(Vec::new(), |s| s.1)
 }
 
+/// The container's widget.
+pub fn id(ui: &egui::Ui, target: Target) -> egui::Id {
+    ui.scope_id().with(("container", target))
+}
+
+/// Entering and leaving the container, by Tab or a click: `event` gets
+/// OnObjectEnter and OnObjectExit. No text goes into it, so it is not the
+/// toolbar's field.
+pub fn enter(ui: &egui::Ui, target: Target, mut event: impl FnMut(u16)) {
+    let id = id(ui, target);
+    let (inside, pass) = (id.with("inside"), ui.ctx().cumulative_pass_nr());
+    // The pass it last had the keyboard in; not drawn since, it was left
+    // with its record.
+    let was = ui.data(|d| d.get_temp::<u64>(inside));
+    let was = was.is_some_and(|p| p + 2 >= pass);
+    if ui.memory(|m| m.has_focus(id)) {
+        ui.data_mut(|d| {
+            d.insert_temp(active_id(), target);
+            d.insert_temp(inside, pass);
+        });
+        let back = ui.data_mut(|d| d.remove_temp::<bool>(id.with("refocus")));
+        if !was && back.is_none() {
+            event(fmp12::triggers::event::OBJECT_ENTER);
+        }
+    } else if was {
+        ui.data_mut(|d| d.remove_temp::<u64>(inside));
+        event(fmp12::triggers::event::OBJECT_EXIT);
+    }
+}
+
+/// Tab leaves the container: no longer the one Insert fills.
+pub fn leave(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove_temp::<Target>(active_id()));
+}
+
 /// Draws a container; returns what its context menu asked for.
 pub fn draw(
     ui: &mut egui::Ui,
@@ -66,7 +101,7 @@ pub fn draw(
     v: &Value,
     target: Target,
 ) -> Option<Action> {
-    let resp = ui.interact(r, ui.scope_id().with(("container", target)), Sense::click());
+    let resp = ui.interact(r, id(ui, target), Sense::click());
     let pass = ui.ctx().cumulative_pass_nr();
     let visible = painter.clip_rect().intersect(r);
     let id = shown_id(ui.ctx());
@@ -79,6 +114,7 @@ pub fn draw(
     });
     if resp.clicked() || resp.secondary_clicked() {
         ui.ctx().data_mut(|d| d.insert_temp(active_id(), target));
+        resp.request_focus();
     }
     if let Value::Container(c) = v {
         let name = if c.path.is_empty() {

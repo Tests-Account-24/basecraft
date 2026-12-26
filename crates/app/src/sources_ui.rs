@@ -140,7 +140,12 @@ impl App {
     /// source de données ODBC... »).
     pub(crate) fn open_data_sources_as(&mut self, ctx: &egui::Context, odbc: bool) {
         // Editing a source reads its file again: nothing left pending in it.
-        if self.doc.is_some() && self.commit_record() {
+        if self.doc.is_none() {
+            return;
+        }
+        let ok = self.commit_windows_unasked();
+        let again = ctx.clone();
+        if self.or_later(ok, move |a| a.open_data_sources_as(&again, odbc)) {
             let d = Dialog {
                 odbc: odbc.then(Odbc::default),
                 editing: odbc,
