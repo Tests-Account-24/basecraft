@@ -6,6 +6,40 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Layouts an account has no access to were listed and could be opened after
+  its first change to a record was saved (0.1.0). They stay hidden.
+
+### Added
+
+- Popovers point at their button.
+- An open drop-down list has type-ahead and arrow, page, Home and End keys.
+- LookupNext and « next lower / higher value » lookups work through
+  relationships with several criteria.
+
+### Changed
+
+- Each table occurrence keeps its own found set, current record and sort in
+  each window.
+- Go to Layout enters a layout the account cannot see and shows
+  « <No Access> », as FileMaker Pro 26 does.
+- Large files: lookups of the next lower or higher value, GetSummary, and
+  merge fields and conditional formatting on a summary no longer read the
+  whole table for each record; an open drop-down list draws only the rows in
+  sight.
+
+### Fixed
+
+- Revert Record brings back a portal row of another file.
+- Merge fields, conditional formatting, hide conditions and calculation
+  fields on a layout use the found set: a GetSummary field is no longer empty
+  in Form and List views.
+- Go to Related Record gives FileMaker Pro 26's results in every case
+  compared.
+- Finds: a wildcard next to punctuation matches punctuation (`a-*` finds
+  `a--b`).
+
 ## [0.1.0] - 2026-12-25
 
 First public version, covering the work from 2026-11-27 to 2026-12-25.
