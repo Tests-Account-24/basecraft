@@ -1213,6 +1213,7 @@ impl App {
                 .and_then(|x| x.field(field))
                 .is_some_and(|f| f.kind == FieldKind::Normal)
                 && d.db.can_edit_field(t, record, field)
+                && !d.db.entry_prohibited(t, field)
         })
     }
 

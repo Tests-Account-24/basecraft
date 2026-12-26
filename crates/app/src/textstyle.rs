@@ -471,7 +471,8 @@ impl App {
         let field_family = fl.family();
         let names = self.font_names();
         let db = &self.doc.as_ref()?.db;
-        if !db.can_edit_field(t, rec, engine::split_rep_key(key).0) {
+        let field = engine::split_rep_key(key).0;
+        if !db.can_edit_field(t, rec, field) || db.entry_prohibited(t, field) {
             return None;
         }
         let tb = db.table(t)?;

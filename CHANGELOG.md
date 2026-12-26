@@ -47,6 +47,8 @@ All notable changes to BaseCraft are listed here. The format follows
   record, mode, layout, window, a script) goes on, or not, as in FileMaker
   Pro 26. « Revert Field » puts back that field only, and Tab validates the
   field left. An open edit stays with its window.
+- A field with « Prohibit modification of value during data entry » refuses
+  typing; scripts still write it.
 - Tab enters containers and selection-only fields and skips view-only,
   calculation and summary fields.
 - Popovers open centred on their button and stay inside the window. The wheel

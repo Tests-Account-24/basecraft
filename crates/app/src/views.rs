@@ -472,6 +472,7 @@ impl App {
                         .map(|x| (x, d.db.locale.clone()));
                 let edit_id = ui.scope_id().with(("cell", rec, f));
                 let refusing = crate::refusing(ui, edit_id);
+                let prohibited = d.db.entry_prohibited(t, f);
                 let Some(s) = d.db.table_mut(t, rec).and_then(|x| x.raw_edit(rec, f)) else {
                     continue;
                 };
@@ -479,9 +480,12 @@ impl App {
                 let focused = ui.memory(|m| m.has_focus(edit_id));
                 let held = crate::system_edit(ui, edit_id, s, sys_loc.as_ref());
                 let (family, font, size) = field_look(Some(f));
+                let copy = s.clone();
+                let mut ro = copy.as_str();
+                let buf: &mut dyn egui::TextBuffer = if prohibited { &mut ro } else { s };
                 let r = ui.put(
                     cell,
-                    egui::TextEdit::singleline(s)
+                    egui::TextEdit::singleline(buf)
                         .id(edit_id)
                         .frame(egui::Frame::NONE)
                         .margin(egui::Margin::symmetric(2, 0))
@@ -491,7 +495,8 @@ impl App {
                         .min_size(cell.size()),
                 );
                 crate::fonts::note(ui.ctx(), r.id, &family, size);
-                let mut changed = r.changed();
+                // (egui says so of a read-only text too.)
+                let mut changed = r.changed() && !prohibited;
                 let mut left = r.lost_focus() && !refusing;
                 let edit = (edit_id, (t, rec, f), focused, refusing);
                 let edit_before =

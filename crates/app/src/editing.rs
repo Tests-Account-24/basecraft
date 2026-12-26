@@ -273,7 +273,8 @@ impl App {
             return;
         };
         let Some(d) = self.doc.as_mut() else { return };
-        if !d.db.can_edit_field(t, rec, engine::split_rep_key(key).0) {
+        let field = engine::split_rep_key(key).0;
+        if !d.db.can_edit_field(t, rec, field) || d.db.entry_prohibited(t, field) {
             return;
         }
         if self.open_elsewhere(t, rec) {

@@ -470,6 +470,17 @@ impl Database {
             .map_or(security::MODIFIABLE, |s| s.field(table, field))
     }
 
+    /// « Prohibit modification of value during data entry »: the user enters
+    /// the field without changing it (FileMaker 26); scripts, lookups and
+    /// calculations write it all the same.
+    pub fn entry_prohibited(&self, table: u32, field: u32) -> bool {
+        self.table(table)
+            .and_then(|t| t.field(field))
+            .is_some_and(|f| {
+                f.kind == fmp12::schema::FieldKind::Normal && f.def.prohibit_modification()
+            })
+    }
+
     /// Whether the account may type into `field` of `record`.
     pub fn can_edit_field(&self, table: u32, record: usize, field: u32) -> bool {
         self.edit_denied(table, record, &[field]).is_none()

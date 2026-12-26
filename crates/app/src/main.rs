@@ -4503,6 +4503,7 @@ fn tab_stop(
                 // As `new_portal_row`, which draws no editor otherwise.
                 let modifiable = |t: &engine::Table| {
                     doc.db.field_access(t.id, field as u32) == fmp12::security::MODIFIABLE
+                        && !doc.db.entry_prohibited(t.id, field as u32)
                 };
                 return (to & 0xFFF) as u32 == pto
                     && doc.db.creates_related(layout_to, pto).is_some()
@@ -4544,7 +4545,10 @@ fn new_portal_row(
 ) -> Option<bool> {
     let (_, field, rep) = c.field.filter(|f| (f.0 & 0xFFF) as u32 == to)?;
     let field = field as u32;
-    if doc.db.field_access(doc.db.table_of(to)?.id, field) != fmp12::security::MODIFIABLE {
+    let table = doc.db.table_of(to)?.id;
+    if doc.db.field_access(table, field) != fmp12::security::MODIFIABLE
+        || doc.db.entry_prohibited(table, field)
+    {
         return None;
     }
     let id = ui.scope_id().with(("portal_new", portal, c.id));
@@ -4711,6 +4715,13 @@ fn draw_field(
             }
         }
         (e, ..) => e,
+    };
+    // « Prohibit modification »: entered and read only.
+    // ponytail: silent; whether FileMaker shows an alert is not observed.
+    let prohibited = c.mode == Mode::Browse && doc.db.entry_prohibited(t, field);
+    let entry = match entry {
+        FieldEntry::Editable if prohibited => FieldEntry::Selectable,
+        e => e,
     };
     let select_all = o.field_flags & ff::FO_SELECT_ALL != 0;
     match (c.mode, record) {

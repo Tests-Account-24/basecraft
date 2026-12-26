@@ -1716,6 +1716,16 @@ fn tab_enters_containers_and_selectable_fields() {
     typed(&mut h, "x");
     key(&mut h, Key::Tab);
     typed(&mut h, "y");
+    // Nor into one with « Prohibit modification », by the Insert menu neither.
+    key(&mut h, Key::Tab);
+    key(&mut h, Key::Tab);
+    assert_eq!(active(&h), "Auto");
+    typed(&mut h, "z");
+    let ctx = h.ctx.clone();
+    let f = toolbar::last_focus(&ctx).unwrap();
+    h.state_mut().insert_text(&ctx, f, "z");
+    h.run_steps(2);
+    assert_eq!(values(&h, "Bills", "Auto"), ["", "", ""]);
     assert_eq!(values(&h, "Bills", "Box"), ["", "", ""]);
     assert_eq!(values(&h, "Bills", "Sel"), ["", "", ""]);
     assert_eq!(h.state().editing, None);
