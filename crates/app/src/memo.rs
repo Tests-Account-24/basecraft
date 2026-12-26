@@ -20,9 +20,9 @@ use crate::{Doc, Globals};
 /// Related records by (from occurrence, record, to occurrence).
 type RelatedSets = BTreeMap<(u32, usize, u32), Vec<usize>>;
 
-/// Items of a value list, and what they show when it shows its second
-/// field only.
-pub(crate) type Items = Rc<(Vec<String>, BTreeMap<String, String>)>;
+/// Items of a value list, what they show when it shows its second field
+/// only, and the longest text shown.
+pub(crate) type Items = Rc<(Vec<String>, BTreeMap<String, String>, String)>;
 
 #[derive(Default)]
 pub(crate) struct Memo {
@@ -155,10 +155,11 @@ impl Doc {
         if let Some(v) = memo.now(&self.db, |k| k.items.get(&id).cloned()) {
             return v;
         }
-        let v = Rc::new((
-            self.db.value_list_values(id),
-            self.db.value_list_labels(id).unwrap_or_default(),
-        ));
+        let values = self.db.value_list_values(id);
+        let labels = self.db.value_list_labels(id).unwrap_or_default();
+        let shown = values.iter().map(|v| labels.get(v).unwrap_or(v));
+        let longest = shown.max_by_key(|s| s.chars().count()).cloned();
+        let v = Rc::new((values, labels, longest.unwrap_or_default()));
         memo.now(&self.db, |k| k.items.insert(id, v.clone()));
         v
     }

@@ -6,7 +6,7 @@
 
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use engine::work::reads;
 use fmp12::layouts::{Bounds, LayoutObject, Part, part};
 use fmp12::schema::{DataType, SummaryOp};
@@ -330,20 +330,148 @@ fn preview_lays_the_pages_out_once() {
     assert!(h.state().pages < pages);
 }
 
+/// Merge fields, conditional formats and GetSummary calculations on a
+/// summary show the found set's, worked out once for all the rows; a
+/// change of the data, a find and a sort show at once.
+#[test]
+fn rows_with_summaries_read_the_table_once() {
+    let run = |n: usize| {
+        let (mut app, i, group, part) = grouped(n, 0);
+        let names = fmp12::calc::FileNames::load(&app.doc.as_ref().unwrap().file).unwrap();
+        let hot = fmp12::calc::compile("Sum = 1234", i.big.1, &names).unwrap();
+        place(&mut app, (i.big.1, part), 10.0);
+        let o = place(&mut app, (i.big.1, i.total), 120.0);
+        (o.kind, o.field) = (fmp12::layouts::kind::TEXT, None);
+        o.text = Some("all <<Sum>>".into());
+        o.conditions = vec![condition(Some(hot.tokens))];
+        let mut h = shown_as(app, View::List);
+        let work = idle(&mut h);
+        (work, h, i, group)
+    };
+    let (few, ..) = run(1300);
+    let (many, mut h, i, group) = run(20_000);
+    assert!(many < 2 * few + 50, "{few} then {many}");
+    let shows = |h: &mut Harness<'_, App>, of: &str, text: &str| {
+        h.run_steps(2);
+        let all = drawn(h);
+        let n = |s: &str| all.iter().filter(|t| t.0 == s).count();
+        assert!(n(of) >= 20 && n(text) >= 20, "{of}, {text}: {all:?}");
+    };
+    shows(&mut h, "120", "all 20000");
+    let d = h.state_mut().doc.as_mut().unwrap();
+    d.db.set_values(i.big.0, 5, &[(i.amount, "11".into())]);
+    shows(&mut h, "130", "all 20010");
+    let o = h.state().on(i.big.0);
+    h.state_mut().found.insert(o, (100..1334).collect());
+    shows(&mut h, "20", "all 1234");
+    // The condition holds: bold, in another font.
+    let d = h.state().doc.as_ref().unwrap();
+    let o = d.layouts[h.state().layout].objects.last().unwrap();
+    let found: Vec<usize> = (100..1334).collect();
+    for (records, bold) in [(&found[..], true), (&found[1..], false)] {
+        let sort: &[u32] = &[group];
+        let table = i.big.0;
+        let set = engine::FoundSet {
+            table,
+            records,
+            sort,
+        };
+        let c = objects::context(table, i.big.1, Some(200), Some(set));
+        let style = print::objects::conditional_style(&d.db, o, &calc::Value::empty(), c);
+        assert_eq!(style != o.style_raw, bold);
+    }
+    // Unsorted: GetSummary is empty.
+    let app = h.state_mut();
+    app.last_sort.clear();
+    app.sorted.clear();
+    h.run_steps(2);
+    let all = drawn(&h);
+    assert!(all.iter().any(|t| t.0 == "all 1234"));
+    assert!(!all.iter().any(|t| t.0 == "20"), "{all:?}");
+}
+
+/// An open drop-down list of many values draws the rows in sight, the
+/// field's value among them; typing goes to a value, Enter and a click
+/// pick one.
+#[test]
+fn an_open_list_draws_the_rows_in_sight() {
+    let (mut app, i) = big(20_000, 0);
+    let o = place(&mut app, (i.big.1, i.name), 10.0);
+    (o.display, o.value_list) = (1, Some(i.list));
+    let on = app.on(i.big.0);
+    app.current.insert(on, 777);
+    let mut h = shown_as(app, View::Form);
+    h.state_mut().current.insert(on, 777);
+    h.run_steps(2);
+    fn combo(h: &Harness<'_, App>) -> egui::Rect {
+        let all = h.query_all_by_role(Role::ComboBox).map(|n| n.rect());
+        all.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap()
+    }
+    let open = |h: &mut Harness<'_, App>| {
+        let at = combo(h).center();
+        crate::journey_tests::press(h, at);
+        h.run_steps(3);
+    };
+    // The rows in the tree, and those in sight.
+    let rows = |h: &Harness<'_, App>| -> Vec<(String, egui::Rect)> {
+        let below = combo(h).bottom();
+        let all = h.root().query_all(egui_kittest::kittest::by());
+        all.filter_map(|n| Some((n.accesskit_node().label()?, n.rect())))
+            .filter(|(l, r)| l[1..].parse::<u32>().is_ok() && l.starts_with('r') && r.top() > below)
+            .collect()
+    };
+    let has = |h: &Harness<'_, App>, v: &str| rows(h).iter().any(|r| r.0 == v);
+    let value = |h: &Harness<'_, App>| {
+        let d = h.state().doc.as_ref().unwrap();
+        d.db.value(i.big.0, 777, i.name).to_text()
+    };
+    assert_eq!(value(&h), "r777");
+    // Closed, the list is not even read when the data changes.
+    let d = h.state_mut().doc.as_mut().unwrap();
+    d.db.set_values(i.big.0, 9, &[(i.amount, "2".into())]);
+    let (work, ()) = reads(|| h.run_steps(2));
+    assert!(work < 500, "{work} values read");
+
+    open(&mut h);
+    let n = rows(&h).len();
+    assert!((5..60).contains(&n), "{n} rows drawn");
+    assert!(has(&h, "r777"), "{:?}", rows(&h));
+    for c in ["R", "1", "9", "9", "9", "9"] {
+        h.event(egui::Event::Text(c.into()));
+    }
+    h.run_steps(5);
+    assert!(has(&h, "r19999") && !has(&h, "r777"), "{:?}", rows(&h));
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    // In the list's order: r19999, r2, r20.
+    assert_eq!(value(&h), "r2");
+    assert!(rows(&h).is_empty());
+
+    open(&mut h);
+    let at = rows(&h).into_iter().find(|r| r.0 == "r20").unwrap().1;
+    crate::journey_tests::press(&mut h, at.center());
+    h.run_steps(2);
+    assert_eq!(value(&h), "r20");
+    assert!(rows(&h).is_empty());
+    // A value just entered is in the list.
+    let d = h.state_mut().doc.as_mut().unwrap();
+    d.db.set_values(i.big.0, 3, &[(i.name, "r199990".into())]);
+    open(&mut h);
+    for c in ["r", "1", "9", "9", "9", "9", "0"] {
+        h.event(egui::Event::Text(c.into()));
+    }
+    h.run_steps(5);
+    assert!(has(&h, "r199990"), "{:?}", rows(&h));
+}
+
 /// Times to compare two versions of the program with:
 /// `cargo test -p basecraft --release large_timings -- --ignored --nocapture`
 #[test]
 #[ignore = "timing; run with --release --ignored --nocapture"]
 #[allow(clippy::print_stdout)]
 fn large_timings() {
-    use std::time::Instant;
-    fn time<T>(what: &str, times: u32, run: impl FnOnce() -> T) -> T {
-        let t = Instant::now();
-        let out = run();
-        let ms = t.elapsed().as_secs_f64() * 1000.0 / f64::from(times);
-        println!("{what}: {ms:.1} ms");
-        out
-    }
     for (view, mode) in [
         (View::Form, Mode::Browse),
         (View::List, Mode::Browse),
@@ -429,4 +557,225 @@ fn large_timings() {
     });
     let d = app.doc.as_ref().unwrap();
     assert_eq!(d.db.table(i.big.0).unwrap().records.len(), ids.len() - 5000);
+}
+
+#[allow(clippy::print_stdout)]
+fn time<T>(what: &str, times: u32, run: impl FnOnce() -> T) -> T {
+    let t = std::time::Instant::now();
+    let out = run();
+    let ms = t.elapsed().as_secs_f64() * 1000.0 / f64::from(times);
+    println!("{what}: {ms:.2} ms");
+    out
+}
+fn frames(what: &str, h: &mut Harness<'_, App>) {
+    time(&format!("{what}, first 3 frames"), 1, || h.run_steps(3));
+    time(&format!("{what}, a still frame"), 5, || h.run_steps(5));
+}
+const N: usize = 60_000;
+/// `n` records in groups of 120, sorted by group; `Part` is the
+/// group's total.
+fn grouped(n: usize, m: usize) -> (App, Ids, u32, u32) {
+    let (mut app, i) = big(n, m);
+    let d = app.doc.as_mut().unwrap();
+    let group = FieldSpec::new("Group", DataType::Text);
+    let group = d.db.add_field(&mut d.file, i.big.0, &group).unwrap();
+    let mut part = FieldSpec::calculated("Part", DataType::Number, "GetSummary ( Sum ; Group )");
+    if let fmp12::schema_edit::FieldType::Calculated { stored, .. } = &mut part.field_type {
+        *stored = false;
+    }
+    let part = d.db.add_field(&mut d.file, i.big.0, &part).unwrap();
+    let t = d.db.tables.iter_mut().find(|x| x.id == i.big.0).unwrap();
+    for (k, r) in t.records.iter_mut().enumerate() {
+        r.values.insert(group, format!("g{:03}", k / 120));
+    }
+    app.last_sort
+        .insert(app.on(i.big.0), vec![(group, Order::Ascending)]);
+    app.sorted.insert(app.on(i.big.0), true);
+    (app, i, group, part)
+}
+
+/// The slow cases on a table of 60 000 records, to compare two versions:
+/// `cargo test -p basecraft --release big_timings -- --ignored --nocapture`
+#[test]
+#[ignore = "timing; run with --release --ignored --nocapture"]
+#[allow(clippy::print_stdout)]
+fn big_timings() {
+    // The file.
+    let (app, i, group, _) = grouped(N, 0);
+    let d = app.doc.as_ref().unwrap();
+    let bytes = time("save 60 000 new records", 1, || d.db.save(&d.file).unwrap());
+    let mut again = App::default();
+    time("open the file", 1, || again.open("Big".into(), bytes));
+    let db = &d.db;
+    let find = |f: u32, c: &str| {
+        let criteria = vec![(f, c.to_string())];
+        let omit = false;
+        engine::find_from(db, i.big.1, &[engine::Request { criteria, omit }]).unwrap()
+    };
+    time("find a text", 1, || find(i.name, "r777"));
+    time("find a number", 1, || find(i.amount, "1"));
+    for (what, f) in [("text", i.name), ("number", i.amount)] {
+        let mut all: Vec<usize> = (0..N).rev().collect();
+        time(&format!("sort by a {what}"), 1, || {
+            engine::sort(db, i.big.0, &mut all, &[(f, Order::Ascending)])
+        });
+    }
+    let all: Vec<usize> = (0..N).collect();
+    let scope = engine::Scope {
+        found: Some(engine::FoundSet {
+            table: i.big.0,
+            records: &all,
+            sort: &[group],
+        }),
+        self_value: None,
+    };
+    time("GetSummary ( Sum ; Group ), each of 40 records", 40, || {
+        for r in 0..40 {
+            let src = "GetSummary ( Sum ; Group )";
+            let v = db.eval_source_in(src, i.big.0, i.big.1, Some(r * 1000), &scope);
+            assert_eq!(v.unwrap().to_text(), "120");
+        }
+    });
+
+    // The windows.
+    for (view, what) in [(View::List, "List"), (View::Table, "Table")] {
+        let (mut app, i, group, _) = grouped(N, 0);
+        for (k, f) in [i.name, i.amount, group].into_iter().enumerate() {
+            place(&mut app, (i.big.1, f), 10.0 + 110.0 * k as f64);
+        }
+        let mut h = shown_as(app, view);
+        frames(what, &mut h);
+        h.event(egui::Event::PointerMoved(egui::pos2(300.0, 400.0)));
+        time(&format!("{what}, a frame while scrolling"), 20, || {
+            for _ in 0..20 {
+                h.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -400.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Default::default(),
+                });
+                h.run_steps(1);
+            }
+        });
+        let at = drawn(&h)
+            .into_iter()
+            .find(|t| t.0.starts_with('r'))
+            .unwrap();
+        crate::journey_tests::press(&mut h, at.1 + egui::vec2(3.0, 5.0));
+        time(&format!("{what}, a character typed"), 5, || {
+            for c in ["a", "b", "c", "d", "e"] {
+                h.event(egui::Event::Text(c.into()));
+                h.run_steps(1);
+            }
+        });
+    }
+    for view in [View::List, View::Table] {
+        let (mut app, i, _, part) = grouped(N, 0);
+        place(&mut app, (i.big.1, part), 10.0);
+        let mut h = shown_as(app, view);
+        frames(&format!("GetSummary field, {view:?}"), &mut h);
+    }
+    let (mut app, i, ..) = grouped(N, 0);
+    let o = place(&mut app, (i.big.1, i.total), 10.0);
+    (o.kind, o.field) = (fmp12::layouts::kind::TEXT, None);
+    o.text = Some("<<Sum>>".into());
+    let mut h = shown_as(app, View::List);
+    frames("merge field on a summary, List", &mut h);
+    let (mut app, i, ..) = grouped(N, 0);
+    let names = fmp12::calc::FileNames::load(&app.doc.as_ref().unwrap().file).unwrap();
+    let calc = |s: &str| Some(fmp12::calc::compile(s, i.big.1, &names).unwrap().tokens);
+    let o = place(&mut app, (i.big.1, i.name), 10.0);
+    o.conditions = vec![condition(calc("Sum > 5"))];
+    let mut h = shown_as(app, View::List);
+    frames("conditional format on a summary, List", &mut h);
+}
+
+/// The rest of [`big_timings`]: a drop-down list, a portal, lookups.
+#[test]
+#[ignore = "timing; run with --release --ignored --nocapture"]
+#[allow(clippy::print_stdout)]
+fn big_timings_of_related_data() {
+    use fmp12::schema::{Lookup, NoMatch};
+    // A drop-down list of 60 000 values.
+    let (mut app, i, ..) = grouped(N, 0);
+    let o = place(&mut app, (i.big.1, i.name), 10.0);
+    (o.display, o.value_list) = (1, Some(i.list));
+    place(&mut app, (i.big.1, i.amount), 130.0);
+    let mut h = harness_for(app);
+    frames("drop-down list, closed", &mut h);
+    let combo = |h: &Harness<'_, App>| {
+        let all = h.query_all_by_role(Role::ComboBox).map(|n| n.rect());
+        all.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap()
+    };
+    let value = combo(&h).center();
+    let number = combo(&h).left_center() + egui::vec2(130.0, 0.0);
+    crate::journey_tests::press(&mut h, number);
+    time("a character typed next to a drop-down list", 5, || {
+        for c in ["1", "2", "3", "4", "5"] {
+            h.event(egui::Event::Text(c.into()));
+            h.run_steps(1);
+        }
+    });
+    time("drop-down list, opening", 1, || {
+        crate::journey_tests::press(&mut h, value)
+    });
+    time("drop-down list, a frame while open", 5, || h.run_steps(5));
+    println!("{} texts drawn", drawn(&h).len());
+
+    // A portal of 60 000 rows.
+    let (mut app, i, ..) = grouped(N, N);
+    place(&mut app, (i.big.1, i.amount), 10.0);
+    let o = place(&mut app, (i.small.1, i.owner), 130.0);
+    (o.kind, o.field) = (fmp12::layouts::kind::PORTAL, None);
+    o.portal = Some((0x104000 | u64::from(i.small.1), 5, 1));
+    let portal = o.id;
+    place(&mut app, (i.small.1, i.owner), 130.0).parent = Some(portal);
+    let mut h = harness_for(app);
+    frames("portal of 60 000 rows", &mut h);
+    let ones = drawn(&h).into_iter().filter(|t| t.0 == "1");
+    let at = ones.max_by(|a, b| a.1.y.total_cmp(&b.1.y)).unwrap().1;
+    crate::journey_tests::press(&mut h, at + egui::vec2(3.0, 5.0));
+    time("a character typed next to the portal", 5, || {
+        for c in ["1", "2", "3", "4", "5"] {
+            h.event(egui::Event::Text(c.into()));
+            h.run_steps(1);
+        }
+    });
+
+    // Lookups of the next lower and next higher value.
+    for no_match in [NoMatch::Lower, NoMatch::Higher] {
+        let (mut app, i, ..) = grouped(N, 40);
+        let d = app.doc.as_mut().unwrap();
+        let what = format!("lookup, {no_match:?}, each of 40 records");
+        let mut l = FieldSpec::new("Found", DataType::Text);
+        l.auto_enter.lookup = Some(Lookup {
+            context: i.small.1,
+            from: i.big.1,
+            field: i.name,
+            no_match,
+            copy_empty: false,
+        });
+        d.db.add_field(&mut d.file, i.small.0, &l).unwrap();
+        time(&what, 40, || {
+            for r in 0..40 {
+                d.db.set_values(i.small.0, r, &[(i.owner, format!("r{r}zz"))]);
+            }
+        });
+    }
+}
+
+/// A formula condition that paints the text bold.
+fn condition(calc: Option<Vec<u8>>) -> fmp12::layouts::Condition {
+    use fmp12::theme::{NORMAL, SELF, Value, prop, with_local_prop};
+    let style = with_local_prop(&[], SELF, NORMAL, prop::FONT_WEIGHT, Some(&Value::Enum(2)));
+    let k = fmp12::layouts::Condition {
+        op: fmp12::layouts::op::FORMULA,
+        calc,
+        ..Default::default()
+    };
+    fmp12::layouts::Condition {
+        format: k.with_style(&style, 1),
+        ..k
+    }
 }

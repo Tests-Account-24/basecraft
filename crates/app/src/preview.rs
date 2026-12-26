@@ -237,7 +237,7 @@ pub fn draw(
             if crate::chart::draw(ui.ctx(), &painter, doc, layout, o, r, found, band.record) {
                 continue;
             }
-            let oc = crate::objects::context(table, layout_to, band.record);
+            let oc = crate::objects::context(table, layout_to, band.record, Some(found_set));
             if print::objects::hidden(&doc.db, o, oc) {
                 continue;
             }
@@ -257,13 +257,16 @@ pub fn draw(
                 }?;
                 Some((tbl, rec, field as u32))
             });
+            // Calculations see the found set (GetSummary).
+            let own = (o.field).filter(|f| (f.0 & 0xFFF) as u32 == layout_to);
+            let own = own.map(|_| found_set);
             // As Browse mode: <No Access> for what the account cannot see.
             let unseen = match (at, o.field) {
                 (Some((t, r, f)), _) => !doc.db.can_see(t, r, f),
                 (None, Some(f)) => print::no_access(&doc.db, layout_to, f, band.record),
                 _ => false,
             };
-            let value = at.map(|(t, r, f)| doc.db.value(t, r, f));
+            let value = at.map(|(t, r, f)| doc.db.value_in(t, r, f, 1, own));
             let cond_look;
             let lk = if o.conditions.is_empty() || unseen {
                 lk
@@ -370,7 +373,7 @@ pub fn draw(
                         o.field.unwrap_or_default(),
                         &shown.sums,
                     ),
-                    (Some(tid), Some(r)) => doc.db.value(tid, r, field as u32).to_text(),
+                    (Some(tid), Some(r)) => doc.db.value_in(tid, r, field as u32, 1, own).to_text(),
                     _ => String::new(),
                 }
             } else if let Some(l) = o.label.as_ref().filter(|_| matches!(o.kind, 10 | 14 | 18)) {
@@ -394,6 +397,7 @@ pub fn draw(
                         o.merges_names(),
                         layout_to,
                         band.record,
+                        found_set,
                     )
                 };
                 let ink = lk.paint_styled_ink(&painter, r, o, shown);

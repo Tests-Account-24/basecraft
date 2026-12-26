@@ -2677,6 +2677,11 @@ impl App {
         // `flow_top`; the flowed sub-summaries show only as bands.
         let sort_fields: Vec<u32> = sort.iter().map(|k| k.0).collect();
         let sort_keys: &[(u32, Order)] = &sort;
+        let found_set = engine::FoundSet {
+            table: t,
+            records: &found,
+            sort: &sort_fields,
+        };
         let flow_kept = if list {
             let shown = doc.shown(t, &found, sort_keys);
             shown.flow(&doc.db, &layout, &sort_fields)
@@ -2925,7 +2930,7 @@ impl App {
                 current: rec == record,
                 globals: &globals,
                 layout_to,
-                found: &found,
+                found: found_set,
                 sort: sort_keys,
             }
         };
@@ -2979,7 +2984,7 @@ impl App {
         let browse = mode == Mode::Browse;
         let mut tabbed = false;
         if browse {
-            let oc = objects::context(t, layout_to, record);
+            let oc = objects::context(t, layout_to, record, Some(found_set));
             let (tabs, open) = (&self.tabs, self.objs.popover);
             tabbed = objects::tab_navigation(ui, &layout, &mut self.objs, |o| {
                 use fmstore::layouts::FieldEntry;
@@ -3051,11 +3056,15 @@ impl App {
                     Some(w) => Some((w.table, w.rec)),
                     None => owner_of(doc, o, t, layout_to, rec),
                 };
-                let oc = objects::context(ct, cto, rec);
+                let seen = (cto == layout_to).then_some(found_set);
+                let oc = objects::context(ct, cto, rec, seen);
                 let find = mode == Mode::Find;
                 // The conditions' context: in Find mode no record is
                 // behind the request (LAY-05 v1.2).
-                let cc = objects::context(ct, cto, if find { None } else { rec });
+                let cc = match find {
+                    true => objects::context(ct, cto, None, None),
+                    false => oc,
+                };
                 let skip = if browse {
                     objects::skipped(doc, &layout, o, &self.objs, &self.tabs, oc)
                 } else {
@@ -3112,7 +3121,7 @@ impl App {
                     let v = if find {
                         objects::request_value(&doc.db, o, t, &self.request)
                     } else {
-                        objects::object_value(doc, o, owner(doc))
+                        objects::object_value(doc, o, owner(doc), &row_ctx(lrec))
                     };
                     let s = state.as_ref().map_or(fmp12::theme::NORMAL, |s| s.0);
                     cond_look = objects::conditional_look(doc, theme.as_ref(), o, &v, cc, s);
@@ -3492,13 +3501,10 @@ impl App {
                                 // §2.1.4: symbols (the page number `?`)
                                 // and layout calculations.
                                 let s = s.replace("{{1015}}", "?");
-                                let found = engine::FoundSet {
-                                    table: t,
-                                    records: &found,
-                                    sort: &[],
-                                };
-                                let s = print::placeholders(&doc.db, o, &s, cto, rec, Some(found));
-                                merge_fields(doc, &globals, &s, o.merges_names(), cto, rec)
+                                let s =
+                                    print::placeholders(&doc.db, o, &s, cto, rec, Some(found_set));
+                                let by_name = o.merges_names();
+                                merge_fields(doc, &globals, &s, by_name, cto, rec, found_set)
                             });
                             continue;
                         }
@@ -3770,7 +3776,8 @@ fn draw_text(
 /// Replaces `<<Field>>` and `<<TO::Field>>` merge fields in layout text.
 /// LAY-09 v1.6 §2.5 (P07): only the stored identifier form is merged
 /// unless `by_name` ([`fmp12::layouts::LayoutObject::merges_names`]); a
-/// name form is then drawn as text.
+/// name form is then drawn as text. `found_set`: the window's found set, what
+/// a summary field summarises.
 fn merge_fields(
     doc: &Doc,
     globals: &Globals,
@@ -3778,6 +3785,7 @@ fn merge_fields(
     by_name: bool,
     layout_to: u32,
     rec: Option<usize>,
+    found_set: engine::FoundSet,
 ) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -3808,12 +3816,20 @@ fn merge_fields(
         };
         let value = found.and_then(|(to, f)| {
             let tbl = doc.db.table_of(to)?;
-            let r = if to == layout_to {
-                rec?
+            // A related summary field: over the related records.
+            let related;
+            let (r, set) = if to == layout_to {
+                (rec?, found_set)
             } else {
-                *doc.related(layout_to, rec?, to).first()?
+                related = doc.related(layout_to, rec?, to);
+                let set = engine::FoundSet {
+                    table: tbl.id,
+                    records: &related,
+                    sort: &[],
+                };
+                (*related.first()?, set)
             };
-            let v = doc.db.shown_value(tbl.id, r, f, 1, None);
+            let v = doc.db.shown_value(tbl.id, r, f, 1, Some(set));
             Some(v.map_or(tr(engine::NO_ACCESS_TEXT).into(), |v| v.to_text()))
         });
         out.push_str(&value.unwrap_or_default());
@@ -4087,7 +4103,7 @@ struct DrawCtx<'a> {
     /// The layout's occurrence, the found set and its sort: with `record`,
     /// what summary fields summarise.
     layout_to: u32,
-    found: &'a [usize],
+    found: engine::FoundSet<'a>,
     sort: &'a [(u32, Order)],
 }
 
@@ -4517,14 +4533,32 @@ fn summary_value(
 ) -> calc::Value {
     let to = o.field.map_or(0, |f| (f.0 & 0xFFF) as u32);
     if t == c.table && (to == c.layout_to || !doc.db.is_related(c.layout_to, to)) {
-        let sort: Vec<u32> = c.sort.iter().map(|k| k.0).collect();
-        let shown = doc.shown(t, c.found, c.sort);
-        return shown.sums.at(&doc.db, (t, field), rec, c.found, &sort);
+        let (found, sort) = (c.found.records, c.found.sort);
+        let shown = doc.shown(t, found, c.sort);
+        return shown.sums.at(&doc.db, (t, field), rec, found, sort);
     }
     let set = c
         .record
         .map_or_else(Vec::new, |r| doc.related(c.layout_to, r, to));
     engine::summarize(&doc.db, t, field, &set, &set)
+}
+
+/// The value field object `o` shows for repetition `rep` of `field` of
+/// record `rec`: a calculation of the layout's own record sees the found
+/// set (GetSummary).
+fn drawn_value(
+    doc: &Doc,
+    c: &DrawCtx,
+    o: &fmp12::layouts::LayoutObject,
+    (t, rec, field, rep): (u32, usize, u32, u32),
+) -> calc::Value {
+    let def = doc.db.table(t).and_then(|x| x.field(field));
+    if def.is_some_and(|f| f.kind == fmp12::schema::FieldKind::Summary) {
+        return summary_value(doc, c, o, (t, rec, field));
+    }
+    let own = o.field.is_some_and(|f| (f.0 & 0xFFF) as u32 == c.layout_to);
+    let found = own.then_some(c.found);
+    doc.db.value_in(t, rec, field, rep, found)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4713,11 +4747,7 @@ fn draw_field(
                 || entry == FieldEntry::ViewOnly
                 || !doc.db.can_edit_field(t, rec, field) =>
         {
-            let value = if summary {
-                summary_value(doc, c, o, (t, rec, field))
-            } else {
-                doc.db.value_rep(t, rec, field, rep)
-            };
+            let value = drawn_value(doc, c, o, (t, rec, field, rep));
             if controls::concealed(o) {
                 let n = value.to_text().chars().count();
                 text(painter, &"\u{2022}".repeat(n), lk);
@@ -4777,7 +4807,19 @@ fn draw_field(
             }
             // Pop-up menus and drop-down lists offer their value list.
             // So do checkbox sets and radio button sets.
+            // A closed list needs them only when it shows other texts than the
+            // values: they are read again after each change of the data.
+            let button = edit_id.with("list_button");
+            let open = ui
+                .data(|d| d.get_temp::<egui::Id>(button))
+                .is_some_and(|id| {
+                    let click = ui.ctx().read_response(id);
+                    egui::ComboBox::is_open(ui.ctx(), id) || click.is_some_and(|r| r.clicked())
+                });
             let choices = match (o.display, o.value_list) {
+                (1 | 2, Some(vl)) if !open && !doc.db.shows_second_only(vl) => {
+                    Some(Default::default())
+                }
                 (1..=4, Some(vl)) => Some(doc.list_items(vl)),
                 _ => None,
             };
@@ -4835,7 +4877,7 @@ fn draw_field(
                 doc.related_cache.refresh(&doc.db);
             }
             let choices = choices.map(|c| match (&editable, o.value_list) {
-                (Some(_), Some(vl)) => doc.list_items(vl),
+                (Some(_), Some(vl)) if open || o.display > 2 => doc.list_items(vl),
                 _ => c,
             });
             let mut changed = false;
@@ -4867,8 +4909,9 @@ fn draw_field(
                 let before = s.clone();
                 start = Some(before.clone());
                 match choices {
-                    Some(values) => {
-                        let values = &values.0;
+                    Some(list) => {
+                        let list = &list;
+                        let values = &list.0;
                         let mut picked = typed
                             .as_deref()
                             .map(|v| controls::with_other(o.display, s, values, v));
@@ -4927,15 +4970,16 @@ fn draw_field(
                                 } else {
                                     combo
                                 };
-                                combo
+                                let shown = combo
                                     .selected_text(egui::RichText::new(label(s)).font(lk.font()))
                                     .width(inner.width())
                                     .show_ui(ui, |ui| {
-                                        for v in values {
-                                            if ui.selectable_label(s == v, label(v)).clicked() {
-                                                picked = Some(v.clone());
-                                            }
+                                        // (Opened some other way.)
+                                        if !open {
+                                            ui.ctx().request_discard("the list's values");
                                         }
+                                        let pick = controls::list_rows(ui, list, s, label);
+                                        picked = pick.or(picked.take());
                                         if allow_other || editable.is_some() {
                                             ui.separator();
                                         }
@@ -4966,8 +5010,9 @@ fn draw_field(
                                                 values.join("\n"),
                                             );
                                         }
-                                    })
-                                    .response
+                                    });
+                                ui.data_mut(|d| d.insert_temp(button, shown.response.id));
+                                shown.response
                             });
                             if entry == FieldEntry::Selectable && r.clicked() {
                                 events.push((o.id, event::OBJECT_ENTER));

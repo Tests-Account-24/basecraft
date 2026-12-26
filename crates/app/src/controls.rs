@@ -25,6 +25,166 @@ pub fn t(key: &'static str) -> &'static str {
     }
 }
 
+/// An open list's row at hand and what was typed to reach it.
+#[derive(Clone, Default)]
+struct AtHand {
+    /// The last pass it was drawn in: a gap means it was closed.
+    pass: u64,
+    row: Option<usize>,
+    /// The pass to scroll to it at: a scroll shows two passes later, and
+    /// one asked for meanwhile would start from the wrong place.
+    scroll_at: Option<u64>,
+    typed: String,
+    typed_at: f64,
+    /// What had the keyboard before, given back after a choice by keyboard.
+    before: Option<egui::Id>,
+}
+
+/// The rows of an open drop-down list or pop-up menu, `label` giving what
+/// each value shows; the value picked. Only the rows in sight are drawn.
+/// The field's value `current` is at hand when the list opens; typing goes
+/// to the first value starting with what is typed (from the start again
+/// after a second), the arrow, page, Home and End keys move, Enter picks.
+pub(crate) fn list_rows(
+    ui: &mut egui::Ui,
+    list: &crate::memo::Items,
+    current: &str,
+    label: impl Fn(&String) -> String,
+) -> Option<String> {
+    let (values, _, longest) = &**list;
+    let id = ui.scope_id().with("at_hand");
+    let (pass, now) = (ui.ctx().cumulative_pass_nr(), ui.input(|i| i.time));
+    let mut at: AtHand = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let opened = at.pass + 1 < pass;
+    if opened {
+        let before = ui.memory(|m| m.focused());
+        at = AtHand {
+            row: values.iter().position(|v| v == current),
+            scroll_at: Some(pass),
+            before,
+            ..Default::default()
+        };
+        // Enter on the field's button would close the list instead.
+        if let Some(f) = before {
+            ui.memory_mut(|m| m.surrender_focus(f));
+        }
+    }
+    at.pass = pass;
+
+    let space = ui.spacing().item_spacing.y;
+    let pad = ui.spacing().button_padding;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let line = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * pad.y;
+    let step = line.max(ui.spacing().interact_size.y) + space;
+    let one_line = |s: &str| s.replace(['\r', '\n'], " ");
+    let widest = (ui.painter()).layout_no_wrap(one_line(longest), font, egui::Color32::BLACK);
+    let width = (widest.size().x + 2.0 * pad.x).max(ui.available_width());
+    let clip = ui.clip_rect();
+
+    let (mut picked, was) = (None, at.row);
+    // Not while a widget of the list has the keyboard (Tab).
+    if ui.memory(|m| m.focused()).is_none() {
+        use egui::Key;
+        // (egui gives a widget nearby the keyboard on an arrow.)
+        let arrows = [
+            Key::ArrowDown,
+            Key::ArrowUp,
+            Key::ArrowLeft,
+            Key::ArrowRight,
+        ];
+        if ui.input(|i| arrows.iter().any(|k| i.key_pressed(*k))) {
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
+        let key = |k| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
+        let last = values.len().saturating_sub(1);
+        let page = (clip.height() / step).max(1.0) as usize;
+        let row = at.row.unwrap_or(0);
+        for (k, to) in [
+            (Key::ArrowDown, at.row.map_or(0, |r| r + 1)),
+            (Key::ArrowUp, row.saturating_sub(1)),
+            (Key::PageDown, row + page),
+            (Key::PageUp, row.saturating_sub(page)),
+            (Key::Home, 0),
+            (Key::End, last),
+        ] {
+            if key(k) && !values.is_empty() {
+                at.row = Some(to.min(last));
+            }
+        }
+        if key(Key::Enter) {
+            picked = at.row.and_then(|r| values.get(r)).cloned();
+        }
+        let mut text = String::new();
+        ui.input_mut(|i| {
+            i.events.retain(|e| match e {
+                egui::Event::Text(t) => {
+                    text.push_str(t);
+                    false
+                }
+                _ => true,
+            })
+        });
+        if !text.is_empty() {
+            if now - at.typed_at > 1.0 {
+                at.typed.clear();
+            }
+            at.typed.push_str(&text.to_lowercase());
+            at.typed_at = now;
+            let starts = |v: &String| label(v).to_lowercase().starts_with(&at.typed);
+            at.row = values.iter().position(starts).or(at.row);
+        }
+    }
+
+    let n = values.len();
+    let size = Vec2::new(width, (n as f32 * step - space).max(0.0));
+    let (all, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let row_top = |i: usize| all.top() + i as f32 * step;
+    if at.row != was {
+        at.scroll_at = Some(pass + 2);
+    }
+    if at.scroll_at.is_some() {
+        ui.ctx().request_repaint();
+    }
+    if at.scroll_at.take_if(|p| *p <= pass).is_some()
+        && let Some(r) = at.row
+    {
+        let (top, bottom) = (row_top(r), row_top(r) + step - space);
+        let by = if opened {
+            clip.center().y - (top + bottom) / 2.0
+        } else {
+            (clip.top() - top).max(0.0) + (clip.bottom() - bottom).min(0.0)
+        };
+        let still = egui::style::ScrollAnimation::none();
+        ui.scroll_with_delta_animation(Vec2::new(0.0, by), still);
+    }
+    let row_at = |y: f32| (((y - all.top()) / step).max(0.0) as usize).min(n);
+    let first = row_at(clip.top());
+    // (A clip not known yet does not draw them all.)
+    let end = (row_at(clip.bottom()) + 1).min(n).min(first + 200);
+    let seen = Rect::from_min_max(
+        egui::pos2(all.left(), row_top(first)),
+        egui::pos2(all.right(), row_top(end)),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(seen), |ui| {
+        for (i, v) in values.iter().enumerate().take(end).skip(first) {
+            let text = one_line(&label(v));
+            // Named by its place: scrolling keeps a pressed row's id.
+            let row = ui.push_id(i, |ui| ui.selectable_label(at.row == Some(i), text));
+            if row.inner.clicked() {
+                picked = Some(v.clone());
+            }
+        }
+    });
+    if picked.is_some() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if let Some(f) = at.before {
+            ui.memory_mut(|m| m.request_focus(f));
+        }
+        ui.close();
+    }
+    ui.data_mut(|d| d.insert_temp(id, at));
+    picked
+}
+
 /// The two dialogs of "Other…" and "Edit…", keyed by the control's id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Ask {

@@ -1903,8 +1903,8 @@ impl App {
             }
         }
         // List and Table views: the arrows move between records when no
-        // field has the keyboard.
-        let free = ctx.memory(|m| m.focused().is_none());
+        // field nor open list has the keyboard.
+        let free = ctx.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ctx);
         if free && self.mode() == Mode::Browse && self.view != View::Form {
             if key(M::NONE, Key::ArrowUp) {
                 self.step_record(false);
