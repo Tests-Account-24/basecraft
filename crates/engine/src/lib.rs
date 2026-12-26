@@ -387,6 +387,9 @@ pub struct Database {
     /// The other files whose tables this file's occurrences show, set by
     /// the application ([`Database::attach_external`]).
     pub external: ExternalFiles,
+    /// SCH-05 §2.7: for each occurrence of a file that could not be opened,
+    /// a table with no field and no record, so that its layouts show 0 / 0.
+    pub closed: Vec<Table>,
     /// In the view of another file whose records can be changed: that file
     /// as it is written ([`Database::into_writable_external`]).
     pub origin: Option<Box<Origin>>,
@@ -654,11 +657,16 @@ struct EvalNames<'a> {
     tables: &'a [fmp12::schema::Table],
     tos: &'a [fmp12::graph::TableOccurrence],
     customs: Vec<(u32, String)>,
+    /// [`Database::closed`]'s tables: no field name is known there.
+    closed: &'a [Table],
 }
 
 impl fmp12::calc::Names for EvalNames<'_> {
     fn field(&self, to: u32, field: u32) -> Option<String> {
         let bt = self.tos.iter().find(|t| t.id == to)?.base_table;
+        if self.closed.iter().any(|t| t.id == bt) {
+            return Some(format!("${{field {field}}}"));
+        }
         let t = self.tables.iter().find(|t| t.id == bt)?;
         Some(format!("${{{}}}", t.fields.get(&field)?.name))
     }
@@ -738,6 +746,7 @@ impl Database {
                 .into_iter()
                 .map(|f| (f.id, f.name))
                 .collect(),
+            closed: &[],
         };
         let custom_functions = CustomFunctions::load(file, &names)?;
         let mut tables = Vec::new();
@@ -835,6 +844,7 @@ impl Database {
             windows: Windows::default(),
             external_lists: Default::default(),
             external: Default::default(),
+            closed: Vec::new(),
             origin: None,
             joins: Default::default(),
             tables,
@@ -879,6 +889,7 @@ impl Database {
             .iter()
             .find(|t| t.id == id)
             .or_else(|| self.foreign(id)?.table(id))
+            .or_else(|| self.closed.iter().find(|t| t.id == id))
     }
 
     /// The file locale (LOC-01): the preset nearest the file's language.
@@ -1025,6 +1036,7 @@ impl Database {
         }
         fresh.external_lists = std::mem::take(&mut self.external_lists);
         fresh.external = std::mem::take(&mut self.external);
+        fresh.closed = std::mem::take(&mut self.closed);
         // A full-access script's step or a layout command may reload twice.
         fresh.access.elevated = self.access.elevated;
         fresh.access.layout = self.access.layout;
@@ -1571,7 +1583,8 @@ impl Database {
     }
 
     /// Base table of a table occurrence; none for an occurrence of
-    /// another file's table (SCH-04 §2.5) while that file is not open.
+    /// another file's table (SCH-04 §2.5) while that file is not open; an
+    /// empty one once it could not be ([`Database::file_missing`]).
     pub fn table_of(&self, to: u32) -> Option<&Table> {
         let o = self.occurrences.iter().find(|o| o.id == to)?;
         self.table(o.base_table)
@@ -2098,6 +2111,7 @@ impl Database {
                 .iter()
                 .map(|f| (f.id, f.name.clone()))
                 .collect(),
+            closed: &self.closed,
         };
         fmp12::calc::decompile(tokens, to, &names)
             .map_err(|e| calc::EvalError::new(calc::error::code::GENERIC, e.to_string()))
@@ -3719,6 +3733,12 @@ impl RecordContext<'_, '_> {
         repetition: usize,
         extended: bool,
     ) -> Result<Value, calc::EvalError> {
+        // SCH-05 §2.7: a field of a file that could not be opened is empty.
+        let named = table.and_then(|n| self.db.to_named(n));
+        let id = named.map_or(self.table, |to| to.base_table);
+        if self.db.closed.iter().any(|t| t.id == id) {
+            return Ok(Value::empty());
+        }
         let (t, records, f, own) = self.resolve(table, name)?;
         if own && self.pending.contains(&f.id) {
             return Ok(Value::empty());
@@ -4375,6 +4395,7 @@ pub(crate) mod tests {
             windows: Default::default(),
             external_lists: Default::default(),
             external: Default::default(),
+            closed: Vec::new(),
             origin: None,
             joins: Default::default(),
         }

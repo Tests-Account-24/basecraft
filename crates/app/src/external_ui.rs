@@ -8,15 +8,24 @@
 //!
 //! Its records' changes wait in the open file's database for the commit,
 //! which writes the other file before the current one ([`State::save`]):
-//! whole, swapped in, and only over the bytes last read. A file open in
-//! another window or program, read-only, or changed since is left as it
-//! is, the changes still pending: the alert offers Revert Record.
+//! whole, swapped in, and only over the bytes last read. A file being
+//! edited in another window, open in another program, read-only, or
+//! changed since is left as it is, the changes still pending: the alert
+//! offers Revert Record.
 //!
-//! 🔸 FileMaker opens the other file when its data is first needed and
-//! keeps it open; here it is read when the current file opens, and again
-//! when it changed on disk while nothing is being edited. A file
-//! encrypted at rest is not asked for its password (802).
+//! SCH-05 §2.7: it is opened hidden with the current file (Show Window
+//! shows its window) and read again when it changed on disk while nothing
+//! is being edited. That window and this file never write over each
+//! other: the file on disk is what they share. A commit here is refused
+//! unless that window has nothing to write ([`App::publish`]), and that
+//! window reads the new bytes before it does anything else
+//! ([`App::take_written`]).
+// ponytail: so that window shows a change made here once committed, not
+// while it is pending (X21); one database for both would.
+//!
+//! 🔸 A file encrypted at rest is not asked for its password (802).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -27,6 +36,32 @@ use engine::{Database, ExternalFiles};
 use crate::sources_ui::{l, source_path};
 use crate::{App, i18n};
 
+thread_local! {
+    /// The files open in a window with nothing to write, and no handle on
+    /// them: another file's commit may write them.
+    static IDLE: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    /// The files whose tables an open file shows.
+    static SHOWN: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    /// The files open in a window that another file's commit just wrote.
+    static WROTE: RefCell<Vec<(PathBuf, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// For every open file, at the start of a frame.
+pub(crate) fn share(main: &mut App, open: &[PathBuf]) {
+    let apps = || std::iter::once(&*main).chain(&main.others);
+    let shown = apps().flat_map(|a| a.external.sources.values().map(|s| full(&s.path)));
+    SHOWN.set(shown.collect());
+    IDLE.with_borrow_mut(Vec::clear);
+    // No file shows another one: the usual case.
+    if SHOWN.with_borrow(Vec::is_empty) {
+        return WROTE.with_borrow_mut(Vec::clear);
+    }
+    let open: Vec<PathBuf> = open.iter().map(|p| full(p)).collect();
+    WROTE.with_borrow_mut(|w| w.retain(|(p, _)| open.contains(p)));
+    main.publish();
+    main.others.iter_mut().for_each(App::publish);
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     /// The files opened, by data source, or why one is not.
@@ -35,6 +70,8 @@ pub(crate) struct State {
     reread: BTreeSet<u32>,
     /// Changed since the open file and Manage Database were given them.
     changed: bool,
+    /// The source whose missing file the user is asked for.
+    locate: Option<u32>,
     /// Those opened since, whose found sets start again.
     fresh: BTreeSet<u32>,
     /// Those that can be written, as last read or written.
@@ -80,15 +117,15 @@ fn refusal(code: u32, name: &str, fr: &str, en: &str) -> Refusal {
 
 impl State {
     /// Writes the files of the changed records ([`Database::save_foreign`])
-    /// unless they are among `open`, the files open in BaseCraft. None is
+    /// unless they are among `busy` ([`App::busy_paths`]). None is
     /// written while one of them is seen not to be writable.
     // ponytail: a write that fails after those checks (disk full, a file
     // opened meanwhile) leaves the files before it written, and the
     // message names them; undoing them would need a journal.
-    pub(crate) fn save(&mut self, db: &mut Database, open: &[PathBuf]) -> Result<(), Refusal> {
+    pub(crate) fn save(&mut self, db: &mut Database, busy: &[PathBuf]) -> Result<(), Refusal> {
         for source in db.pending_sources() {
             if let Some(s) = self.sources.get_mut(&source) {
-                s.check(open)?;
+                s.check(busy)?;
             }
         }
         let mut saved: Vec<String> = Vec::new();
@@ -118,7 +155,6 @@ impl State {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn full(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
@@ -152,15 +188,15 @@ impl Source {
 
     /// Whether this file can be written now, over the bytes last read.
     #[cfg(not(target_arch = "wasm32"))]
-    fn check(&mut self, open: &[PathBuf]) -> Result<(), Refusal> {
+    fn check(&mut self, busy: &[PathBuf]) -> Result<(), Refusal> {
         let name = self.name();
         let no = |code, fr, en| refusal(code, &name, fr, en);
         let path = full(&self.path);
-        if open.iter().any(|p| full(p) == path) {
+        if busy.iter().any(|p| full(p) == path) {
             return Err(no(
                 300,
-                "est ouvert dans une autre fenêtre.",
-                "is open in another window.",
+                "a des modifications en cours dans une autre fenêtre.",
+                "has changes in progress in another window.",
             ));
         }
         let meta = std::fs::metadata(&path).map_err(|e| self.failed(e))?;
@@ -237,6 +273,14 @@ impl Source {
         }
         self.file = file;
         self.stamp = stamp(&self.path);
+        // Open in a window, which reads it before anything else.
+        let idle = IDLE.with_borrow(|i| i.contains(&path));
+        if idle {
+            WROTE.with_borrow_mut(|w| {
+                w.retain(|(p, _)| *p != path);
+                w.push((path, self.file.bytes().to_vec()));
+            });
+        }
         Ok(())
     }
 }
@@ -247,6 +291,7 @@ impl App {
     /// at a time, and gives them to both.
     pub(crate) fn external_tables(&mut self, ctx: &egui::Context) {
         self.reread_external(ctx);
+        self.locate_external();
         let Some(d) = self.doc.as_ref() else { return };
         // A file never saved has no folder, a hosted one and the web
         // version no other file at hand: no data there.
@@ -264,22 +309,224 @@ impl App {
         }
         let (bytes, dir) = (d.file.bytes().to_vec(), dir.to_path_buf());
         for source in used {
-            if self.security.login.is_some() {
+            if self.security.login.is_some() || self.external.locate.is_some() {
                 break;
             }
             match source_path(&bytes, Some(&dir), source) {
                 Ok(p) => self.open_external(source, &p),
                 Err(code) => {
-                    let name = fmstore::occurrences::read_sources(&bytes)
+                    let s = fmstore::occurrences::read_sources(&bytes)
                         .ok()
-                        .and_then(|mut s| s.remove(&source))
-                        .map_or(String::new(), |s| s.name);
+                        .and_then(|mut s| s.remove(&source));
+                    let file = s.as_ref().and_then(|s| s.paths.first());
+                    let name = match (code, file, &s) {
+                        (100, Some(p), _) => format!("{}.fmp12", p.name.trim_end_matches(".fmp12")),
+                        (_, _, Some(s)) => s.name.clone(),
+                        _ => String::new(),
+                    };
                     self.external_failed(source, code, &name);
+                    // Not for a file Manage Database alone looked for.
+                    let shown =
+                        |d: &crate::Doc| d.db.occurrences.iter().any(|o| o.source() == source);
+                    if code == 100 && self.doc.as_ref().is_some_and(shown) {
+                        self.external.locate = Some(source);
+                    }
                 }
             }
         }
         if std::mem::take(&mut self.external.changed) {
             self.attach_external();
+        }
+    }
+
+    /// SCH-05 §2.7: after the missing file's alert, « Ouvrir fichier » to
+    /// find it; Cancel leaves its occurrences without data.
+    // ponytail: the file found is used while this one is open; its path is
+    // not written into the data source (the spec does not say).
+    fn locate_external(&mut self) {
+        if !self.messages.is_empty() {
+            return;
+        }
+        let Some(source) = self.external.locate.take() else {
+            return;
+        };
+        let d = self.doc.as_ref();
+        let dir = d.and_then(|d| d.path.as_deref()).and_then(Path::parent);
+        if let Some(p) = crate::value_lists_ui::open_file(dir) {
+            self.open_external(source, &p);
+        }
+    }
+
+    /// Whether this file's window has nothing to write and nothing open
+    /// that other bytes on disk would upset.
+    fn idle(&self) -> bool {
+        !self.dirty
+            && !self.write_failed
+            && !self.workspace.dirty
+            && self.editing.is_none()
+            && self.created.is_none()
+            && self.active.is_none()
+            && self.held.is_empty()
+            && self.m8.lines.is_empty()
+            && self.m8.removed.is_empty()
+            && self.manage_db.is_none()
+            && self.security.login.is_none()
+            && !self.designer.as_ref().is_some_and(|ds| ds.changed())
+            && !self.foreign_pending()
+    }
+
+    /// Tells the other open files whether their commits may write this one
+    /// ([`Self::idle`]); if they show it, its handle on the disk is let go.
+    pub(crate) fn publish(&mut self) {
+        // No file shows another one: the usual case.
+        if SHOWN.with_borrow(Vec::is_empty) {
+            return;
+        }
+        let d = self.doc.as_ref();
+        let Some(path) = d.and_then(|d| d.path.as_deref()).map(full) else {
+            return;
+        };
+        let idle = self.idle() && SHOWN.with_borrow(|s| s.contains(&path));
+        #[cfg(not(target_arch = "wasm32"))]
+        if idle {
+            self.disk.close();
+        }
+        IDLE.with_borrow_mut(|i| {
+            i.retain(|p| *p != path);
+            if idle {
+                i.push(path);
+            }
+        });
+    }
+
+    /// The open files another file's commit must not write: this one, and
+    /// those with something of their own to write.
+    pub(crate) fn busy_paths(&self) -> Vec<PathBuf> {
+        let mut all = self.open_paths();
+        IDLE.with_borrow(|i| all.retain(|p| i.is_empty() || !i.contains(&full(p))));
+        all.extend(self.doc.as_ref().and_then(|d| d.path.clone()));
+        all
+    }
+
+    /// Reads this file again when another open file's commit wrote it: the
+    /// found sets and windows follow the record ids, and a found set of
+    /// every record takes the new ones (X24). True when it did.
+    pub(crate) fn take_written(&mut self) -> bool {
+        if WROTE.with_borrow(Vec::is_empty) {
+            return false;
+        }
+        let d = self.doc.as_ref();
+        let Some(path) = d.and_then(|d| d.path.clone()) else {
+            return false;
+        };
+        let at = full(&path);
+        let mine = WROTE.with_borrow_mut(|w| {
+            let i = w.iter().position(|(p, _)| *p == at)?;
+            Some(w.remove(i).1)
+        });
+        // Not idle: it changed since, so its own write will be refused
+        // ([`crate::OnDisk`]), never the other's lost.
+        let (Some(bytes), true) = (mine, self.idle()) else {
+            return false;
+        };
+        let Some(d) = self.doc.as_mut() else {
+            return false;
+        };
+        let Ok(file) = d.file.replaced(bytes) else {
+            return false;
+        };
+        let Ok(mut fresh) = d.db.read_again(&file) else {
+            return false;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(dir) = path.parent() {
+                fresh.read_external_containers(dir);
+            }
+            self.disk.close();
+            self.disk.saw(&path, file.bytes());
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = &mut fresh;
+        let ids = |db: &Database| -> Vec<(u32, Vec<u32>)> {
+            let ids = |t: &engine::Table| (t.id, t.records.iter().map(|r| r.id).collect());
+            db.tables.iter().map(ids).collect()
+        };
+        let was = ids(&d.db);
+        d.db.take_data(fresh);
+        let now = ids(&d.db);
+        d.file = file;
+        d.related_cache = Default::default();
+        self.records_followed(was, now);
+        self.edits.undo.clear();
+        true
+    }
+
+    /// Every window's found sets follow the tables' record ids, `was`
+    /// before and `now`.
+    fn records_followed(&mut self, was: Vec<(u32, Vec<u32>)>, now: Vec<(u32, Vec<u32>)>) {
+        let now: BTreeMap<u32, Vec<u32>> = now.into_iter().collect();
+        for (t, was) in was {
+            let Some(now) = now.get(&t).filter(|now| **now != was) else {
+                continue;
+            };
+            let m = script::Moved::new(&was, now);
+            self.back_windows_moved(t, &m);
+            self.found_moved(t, &m);
+        }
+    }
+
+    /// The files opened hidden (SCH-05 §2.4, §2.7), for Window › Show
+    /// Window: those with no window.
+    pub(crate) fn hidden_files(&self) -> Vec<String> {
+        let files = self.engine.iter().flat_map(|e| &e.more.open_sources);
+        let mut files = files.peekable();
+        if files.peek().is_none() {
+            return Vec::new();
+        }
+        let open: Vec<PathBuf> = self.open_paths().iter().map(|p| full(p)).collect();
+        files
+            .filter(|(_, p)| !open.contains(&full(p)))
+            .filter_map(|(_, p)| Some(p.file_stem()?.to_string_lossy().into_owned()))
+            .collect()
+    }
+
+    /// Window › Show Window › a file opened hidden: its window opens, for
+    /// the account it was opened with here.
+    pub(crate) fn show_hidden_file(&mut self, name: &str) {
+        #[cfg(target_arch = "wasm32")]
+        let _ = name;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut files = self.engine.iter().flat_map(|e| &e.more.open_sources);
+            let named = |p: &Path| p.file_stem().is_some_and(|s| s.to_string_lossy() == name);
+            let Some((source, path)) = files.find(|(_, p)| named(p)).cloned() else {
+                return;
+            };
+            let mut a = App::default();
+            a.load_path(&path);
+            let view = (self.doc.as_ref())
+                .and_then(|d| d.db.external.get(&source)?.as_deref().ok())
+                .filter(|_| {
+                    self.external
+                        .sources
+                        .get(&source)
+                        .is_some_and(|s| s.path == path)
+                });
+            if let Some(view) = view
+                && let Some(l) = a.security.login.as_ref()
+                && let Ok(db) = view.read_again(&l.file)
+            {
+                a.opened_from_login(db);
+                a.external.login.clone_from(&self.external.login);
+                if let Some(d) = a.doc.as_mut()
+                    && let Some(dir) = path.parent()
+                {
+                    d.db.read_external_containers(dir);
+                }
+            }
+            a.win.z = script::stack_stamp();
+            self.others.push(a);
         }
     }
 
@@ -296,9 +543,12 @@ impl App {
             return;
         };
         let focus = ctx.memory(|m| m.focused());
+        let open = self.open_paths();
+        // At once when the change was made in this program's window.
+        let now = |p: &Path| focus.is_none() || open.iter().any(|o| full(o) == full(p));
         let changed = |s: &Source| match s.stamp {
             None => true,
-            Some(was) => focus.is_none() && stamp(&s.path).is_some_and(|now| now != was),
+            Some(was) => stamp(&s.path).is_some_and(|x| x != was) && now(&s.path),
         };
         let sources: Vec<u32> = self
             .external
@@ -373,9 +623,9 @@ impl App {
     }
 
     fn write_foreign(&mut self) -> Result<(), Refusal> {
-        let open = self.open_paths();
+        let busy = self.busy_paths();
         match self.doc.as_mut() {
-            Some(d) => self.external.save(&mut d.db, &open),
+            Some(d) => self.external.save(&mut d.db, &busy),
             None => Ok(()),
         }
     }
@@ -537,6 +787,12 @@ impl App {
         let db = db.into_writable_external(source, &d.db.locale);
         if let Some(path) = path {
             let (path, stamp) = (path.to_path_buf(), stamp(path));
+            // SCH-05 §2.7 (X20): listed as Open File « masqué » does.
+            if let Some(e) = self.engine.as_mut()
+                && !e.more.open_sources.iter().any(|(_, p)| *p == path)
+            {
+                e.more.open_sources.push((source, path.clone()));
+            }
             let s = Source { path, file, stamp };
             self.external.sources.insert(source, s);
         }
@@ -549,12 +805,12 @@ impl App {
     /// readable, 212 login refused (no alert after the login dialog).
     pub(crate) fn external_failed(&mut self, source: u32, code: u32, name: &str) {
         if code != 212 {
-            // 🔸 The specs have the missing file's words for a PDF only.
+            // SCH-05 §2.7 (X26); 🔸 our English words.
             let text = match (code, i18n::french()) {
-                (100, true) => fmstore::pdfsteps::missing_text(name),
-                (100, false) => format!(
-                    "The file “{name}” is required to complete this operation but could not be found."
-                ),
+                (100, true) => {
+                    format!("Le fichier “{name}” n'a pas pu être ouvert. (Introuvable)")
+                }
+                (100, false) => format!("The file “{name}” could not be opened. (Not found)"),
                 _ => format!("{} “{name}”.", l("Impossible d'ouvrir", "Could not open")),
             };
             self.messages.push((String::new(), text));
@@ -568,11 +824,15 @@ impl App {
     /// again when an occurrence uses it.
     pub(crate) fn forget_external(&mut self, source: u32) {
         self.external.changed |= self.external.files.remove(&source).is_some();
-        self.external.sources.remove(&source);
+        if let Some(s) = self.external.sources.remove(&source)
+            && let Some(e) = self.engine.as_mut()
+        {
+            e.more.open_sources.retain(|(_, p)| *p != s.path);
+        }
     }
 
     fn attach_external(&mut self) {
-        let ids = self.found_ids();
+        let was = self.doc.as_ref().map(|d| script::foreign_ids(&d.db));
         let fresh = std::mem::take(&mut self.external.fresh);
         let reread = std::mem::take(&mut self.external.reread);
         let files = &mut self.external.files;
@@ -610,7 +870,7 @@ impl App {
             self.current.remove(o);
             self.sorted.remove(o);
         }
-        let ids = ids.into_iter().filter(|(o, _)| !gone.contains(o)).collect();
-        self.restore_found(ids);
+        let now = self.doc.as_ref().map(|d| script::foreign_ids(&d.db));
+        self.records_followed(was.unwrap_or_default(), now.unwrap_or_default());
     }
 }

@@ -222,6 +222,7 @@ fn db(people: &[(&str, &str, &str)]) -> Database {
         windows: Default::default(),
         external_lists: Default::default(),
         external: Default::default(),
+        closed: Vec::new(),
         origin: None,
         joins: Default::default(),
         layouts: vec![layout(1, "People"), layout(2, "People List")],

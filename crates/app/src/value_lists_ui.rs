@@ -320,7 +320,7 @@ const NEW_SOURCE: u32 = u32::MAX - 1;
 
 /// « Ouvrir fichier » on `dir` for a FileMaker file; `None` on Cancel. The
 /// tests answer with [`OPEN_FILE`] instead of the OS dialog.
-fn open_file(dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+pub(crate) fn open_file(dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     #[cfg(test)]
     {
         let _ = dir;

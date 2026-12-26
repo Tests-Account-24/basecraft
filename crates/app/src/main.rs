@@ -1536,7 +1536,7 @@ impl App {
         let mode = self.mode();
         let window = self.whole_window()?;
         let other_windows = self.other_windows();
-        let open_files = self.open_paths();
+        let open_files = self.busy_paths();
         let open = self.open_ids();
         let d = self.doc.as_mut()?;
         let mut engine = self.engine.take()?;
@@ -1788,6 +1788,7 @@ impl App {
                 None => return,
             },
         };
+        app.take_written();
         if app.active.is_some() {
             webview::put_back((vp, name, parameter));
             return;
@@ -2237,6 +2238,13 @@ impl App {
     /// Base table id of the current layout.
     fn table(&self) -> Option<u32> {
         self.table_in(self.occ()?)
+    }
+
+    /// The current layout shows a table of a file that could not be opened.
+    fn file_missing(&self) -> bool {
+        let d = self.doc.as_ref();
+        d.zip(self.occ())
+            .is_some_and(|(d, o)| d.db.file_missing(o.0))
     }
 
     /// The current layout is one the account has no access to: a script
@@ -3909,7 +3917,8 @@ struct AppHost<'a> {
     /// and files Close File closed, for [`App::other_files_changed`].
     raised: Vec<(String, String, u64)>,
     closed: Vec<std::path::PathBuf>,
-    /// The other files a commit writes, and the files open in BaseCraft.
+    /// The other files a commit writes, and those it may not
+    /// ([`App::busy_paths`]).
     external: external_ui::State,
     open_files: Vec<std::path::PathBuf>,
 }
@@ -4164,6 +4173,13 @@ fn draw_object(
     // an edit box's (other control styles keep the bit, not the style).
     if o.display == 0 && o.field_flags & fmp12::layouts::field_flags::FO_SCROLL_BAR != 0 {
         chrome::field_bar(painter, r);
+    }
+    // SCH-05 §2.7: a field of a file that could not be opened.
+    if c.mode == Mode::Browse
+        && let Some((to, ..)) = o.field
+        && doc.db.file_missing((to & 0xFFF) as u32)
+    {
+        return display::draw(painter, o, lk, r, Some(tr("<File Missing>")), false);
     }
     let (Some((_, field, first)), Some((t, record))) = (o.field, owner) else {
         return;
@@ -5641,6 +5657,12 @@ impl App {
         if let Some((name, bytes)) = picked {
             self.open_more(name, bytes);
         }
+        if self.take_written()
+            && let Some(f) = ctx.memory(|m| m.focused())
+        {
+            // The records moved: no field stays active.
+            ctx.memory_mut(|m| m.surrender_focus(f));
+        }
         self.external_tables(&ctx);
         // Get ( CacheFileName ) and Get ( EncryptionState ) of this file,
         // for every calculation.
@@ -5866,6 +5888,7 @@ impl App {
         self.windows_frame(ui);
         self.editing_end_frame(&ctx);
         self.flush();
+        self.publish();
         self.close_question(&ctx);
         self.others_frame(&ctx);
     }

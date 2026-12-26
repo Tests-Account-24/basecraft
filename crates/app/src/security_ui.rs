@@ -603,7 +603,7 @@ impl App {
     }
 
     /// Shows the file the login dialog opened, from its path.
-    fn opened_from_login(&mut self, db: Database) {
+    pub(crate) fn opened_from_login(&mut self, db: Database) {
         let Some(l) = self.security.login.take() else {
             return;
         };

@@ -282,8 +282,15 @@ pub fn draw(
             if let Some(p) = o.picture.and_then(|id| doc.db.pictures.get(&id)) {
                 crate::container::picture(ui.ctx(), &painter, r, p.data());
             }
-            if unseen {
-                let s = tr(engine::NO_ACCESS_TEXT);
+            let missing = o
+                .field
+                .is_some_and(|f| doc.db.file_missing((f.0 & 0xFFF) as u32));
+            if unseen || missing {
+                let s = tr(if missing {
+                    "<File Missing>"
+                } else {
+                    engine::NO_ACCESS_TEXT
+                });
                 let ink = lk.paint_text_ink(&painter, r, s);
                 ink_node(ui, ink, s, lk);
                 continue;

@@ -59,6 +59,8 @@ pub fn list_files(main: &mut App) {
         .own_paths()
         .chain(main.others.iter().flat_map(App::own_paths));
     PATHS.set(paths.collect());
+    let open = PATHS.with_borrow(Clone::clone);
+    crate::external_ui::share(main, &open);
     let lists: Vec<_> = std::iter::once(&*main)
         .chain(&main.others)
         .map(App::all_windows)
@@ -495,7 +497,7 @@ impl App {
     /// the front, its mode and layout unchanged (W04).
     pub fn show_window(&mut self, name: &str) {
         let Some(id) = self.win_of(name).map(|w| w.id) else {
-            return;
+            return self.show_hidden_file(name);
         };
         self.wins.hidden.remove(&id);
         if name == self.front_name() {

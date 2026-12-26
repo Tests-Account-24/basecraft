@@ -442,6 +442,7 @@ impl Remote {
             windows: Default::default(),
             external_lists: Default::default(),
             external: Default::default(),
+            closed: Vec::new(),
             origin: None,
             joins: Default::default(),
         };
