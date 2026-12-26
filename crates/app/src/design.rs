@@ -6206,6 +6206,27 @@ pub fn run_layout_op(d: &mut Doc, current: usize, op: &LayoutOp) -> Result<usize
     })
 }
 
+/// PRN-01 v1.11 §2.9 (PR34): the horizontal page breaks, from the layout's
+/// top: every printable height from the first part that prints (🔸 after the
+/// first one).
+fn page_breaks(l: &fmp12::layouts::Layout, setup: print::PageSetup) -> Vec<f64> {
+    use fmp12::layouts::part::{BOTTOM_NAVIGATION, TOP_NAVIGATION};
+    let paper = crate::preview::pdf_paper(setup, l);
+    let step = paper.height - paper.margins[0] - paper.margins[2];
+    let printed =
+        |p: &&fmp12::layouts::Part| ![TOP_NAVIGATION, BOTTOM_NAVIGATION].contains(&p.kind);
+    let top = l.parts.iter().find(printed).map_or(0.0, |p| p.top);
+    let end = l.parts.iter().filter(printed).map(|p| p.top + p.height);
+    let end = end.fold(0.0, f64::max);
+    // Fixed margins may leave no room on the page.
+    let n = if step >= 1.0 {
+        ((end - top) / step) as usize
+    } else {
+        0
+    };
+    (1..=n).map(|i| top + step * i as f64).collect()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -7654,25 +7675,4 @@ pub(crate) mod tests {
         assert_eq!(flags(&want), vec![Some(8)], "P17");
         assert_eq!(flags("gT"), vec![Some(0)], "P16");
     }
-}
-
-/// PRN-01 v1.11 §2.9 (PR34): the horizontal page breaks, from the layout's
-/// top: every printable height from the first part that prints (🔸 after the
-/// first one).
-fn page_breaks(l: &fmp12::layouts::Layout, setup: print::PageSetup) -> Vec<f64> {
-    use fmp12::layouts::part::{BOTTOM_NAVIGATION, TOP_NAVIGATION};
-    let paper = crate::preview::pdf_paper(setup, l);
-    let step = paper.height - paper.margins[0] - paper.margins[2];
-    let printed =
-        |p: &&fmp12::layouts::Part| ![TOP_NAVIGATION, BOTTOM_NAVIGATION].contains(&p.kind);
-    let top = l.parts.iter().find(printed).map_or(0.0, |p| p.top);
-    let end = l.parts.iter().filter(printed).map(|p| p.top + p.height);
-    let end = end.fold(0.0, f64::max);
-    // Fixed margins may leave no room on the page.
-    let n = if step >= 1.0 {
-        ((end - top) / step) as usize
-    } else {
-        0
-    };
-    (1..=n).map(|i| top + step * i as f64).collect()
 }
