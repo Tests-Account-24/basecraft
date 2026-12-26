@@ -2572,16 +2572,17 @@ impl Database {
     pub fn deletable(&self, table: u32, records: &[usize]) -> Vec<usize> {
         let may = |t: u32, r: usize| self.can(Action::Delete, t, Some(r));
         let mut out: Vec<usize> = records.iter().copied().filter(|&r| may(table, r)).collect();
-        if self.full_access() || self.foreign(table).is_some() {
+        // Another file has its own account.
+        let full = self.full_access();
+        if full && self.external.is_empty() || self.foreign(table).is_some() {
             return out;
         }
         let free = |rs: &[usize]| {
             let doomed = self.doomed(table, rs, true);
             // The first ones are `rs`.
-            doomed
-                .iter()
-                .skip(rs.len())
-                .all(|&(t, r, _)| self.may(Action::Delete, t, Some(r)))
+            doomed.iter().skip(rs.len()).all(|&(t, r, _)| {
+                full && self.foreign(t).is_none() || self.may(Action::Delete, t, Some(r))
+            })
         };
         if !free(&out) {
             out.retain(|&r| free(&[r]));
@@ -2606,15 +2607,32 @@ impl Database {
     }
 
     /// [`Self::remove_records`], giving the records themselves, for
-    /// [`Self::restore_records`].
+    /// [`Self::restore_records`]. Those of other files, which are pending
+    /// there, are not given.
     pub fn take_records(
         &mut self,
         table: u32,
         records: &[usize],
         cascade: bool,
     ) -> Vec<(u32, usize, Record)> {
+        let doomed = self.doomed_records(table, records, cascade);
+        match self.delete_doomed_foreign(&doomed) {
+            Some(_) => self.take_doomed(&doomed),
+            None => Vec::new(),
+        }
+    }
+
+    /// What [`Self::take_records`] takes, as (table, index, record id): a
+    /// caller that writes the other files at once deletes theirs first
+    /// ([`Self::delete_doomed_foreign`]), then [`Self::take_doomed`]s.
+    pub fn doomed_records(
+        &mut self,
+        table: u32,
+        records: &[usize],
+        cascade: bool,
+    ) -> Vec<(u32, usize, u32)> {
         let may;
-        let records = if cascade && !self.full_access() {
+        let records = if cascade && !(self.full_access() && self.external.is_empty()) {
             may = self.deletable(table, records);
             if may.len() < records.len() {
                 self.access.denied = Some(RECORD_DENIED);
@@ -2623,9 +2641,13 @@ impl Database {
         } else {
             records
         };
-        let gone = self.doomed(table, records, cascade);
+        self.doomed(table, records, cascade)
+    }
+
+    /// Takes this file's records of `gone`.
+    pub fn take_doomed(&mut self, gone: &[(u32, usize, u32)]) -> Vec<(u32, usize, Record)> {
         let mut at: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
-        for &(t, r, id) in &gone {
+        for &(t, r, id) in gone {
             at.entry(t).or_default().insert(r);
             self.access.open.remove(&(t, id));
         }
@@ -2643,8 +2665,8 @@ impl Database {
                 });
             }
         }
-        gone.into_iter()
-            .filter_map(|(t, r, _)| Some((t, r, taken.remove(&(t, r))?)))
+        gone.iter()
+            .filter_map(|&(t, r, _)| Some((t, r, taken.remove(&(t, r))?)))
             .collect()
     }
 
@@ -2684,8 +2706,7 @@ impl Database {
                     let Some(from) = from.filter(|_| delete) else {
                         continue;
                     };
-                    // Another file's records stay (docs/GAPS.md).
-                    let Some(tb) = self.table_of(b).filter(|t| self.foreign(t.id).is_none()) else {
+                    let Some(tb) = self.table_of(b) else {
                         continue;
                     };
                     for j in self.hop(a, from, b, rel) {

@@ -20,6 +20,8 @@
 //! unless that window has nothing to write ([`App::publish`]), and that
 //! window reads the new bytes before it does anything else
 //! ([`App::take_written`]).
+//! A record open in one of them is not to be edited in the other
+//! ([`App::open_in_other_files`], SCH-05 §2.8).
 // ponytail: so that window shows a change made here once committed, not
 // while it is pending (X21); one database for both would.
 //!
@@ -44,7 +46,14 @@ thread_local! {
     static SHOWN: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
     /// The files open in a window that another file's commit just wrote.
     static WROTE: RefCell<Vec<(PathBuf, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+    /// The records open, uncommitted, in the windows of each open file: a
+    /// record they share can be edited in one of them only (SCH-05 X33).
+    static OPEN: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
 }
+
+/// A record of [`OPEN`]: where it is open ([`crate::windows::State::file`]),
+/// its file, its table's id there and its own.
+type Open = (u64, PathBuf, u32, u32);
 
 /// For every open file, at the start of a frame.
 pub(crate) fn share(main: &mut App, open: &[PathBuf]) {
@@ -52,6 +61,7 @@ pub(crate) fn share(main: &mut App, open: &[PathBuf]) {
     let shown = apps().flat_map(|a| a.external.sources.values().map(|s| full(&s.path)));
     SHOWN.set(shown.collect());
     IDLE.with_borrow_mut(Vec::clear);
+    OPEN.with_borrow_mut(Vec::clear);
     // No file shows another one: the usual case.
     if SHOWN.with_borrow(Vec::is_empty) {
         return WROTE.with_borrow_mut(Vec::clear);
@@ -386,6 +396,7 @@ impl App {
         let Some(path) = d.and_then(|d| d.path.as_deref()).map(full) else {
             return;
         };
+        self.publish_open(&path);
         let idle = self.idle() && SHOWN.with_borrow(|s| s.contains(&path));
         #[cfg(not(target_arch = "wasm32"))]
         if idle {
@@ -397,6 +408,44 @@ impl App {
                 i.push(path);
             }
         });
+    }
+
+    /// The part of [`Self::publish`] for [`OPEN`]; `path` is this file's.
+    fn publish_open(&self, path: &Path) {
+        let me = self.wins.file;
+        let open = self.open_here().into_iter().filter_map(|(t, id)| {
+            let path = match fmp12::graph::external_source(t) {
+                Some(s) => full(&self.external.sources.get(&s)?.path),
+                None => path.to_path_buf(),
+            };
+            Some((me, path, fmp12::graph::native_id(t), id))
+        });
+        OPEN.with_borrow_mut(|o| {
+            o.retain(|x| x.0 != me);
+            o.extend(open);
+        });
+    }
+
+    /// The records open in the windows of the other open files, by the
+    /// table ids they have here.
+    pub(crate) fn open_in_other_files(&self) -> Vec<(u32, u32)> {
+        let mut all = OPEN.with_borrow(Clone::clone);
+        all.retain(|o| o.0 != self.wins.file);
+        if all.is_empty() {
+            return Vec::new();
+        }
+        let own = self.doc.as_ref().and_then(|d| d.path.as_deref()).map(full);
+        let sources = self.external.sources.iter();
+        let sources: Vec<(u32, PathBuf)> = sources.map(|(s, x)| (*s, full(&x.path))).collect();
+        let mut out = Vec::new();
+        for (_, path, t, id) in all {
+            if own.as_ref() == Some(&path) {
+                out.push((t, id));
+            }
+            let here = sources.iter().filter(|s| s.1 == path);
+            out.extend(here.map(|s| (fmp12::graph::external_id(s.0, t), id)));
+        }
+        out
     }
 
     /// The open files another file's commit must not write: this one, and
@@ -640,7 +689,7 @@ impl App {
 
     /// Runs `f`, which moves records of other files: every window's found
     /// sets and the open records follow.
-    fn change_foreign(&mut self, f: impl FnOnce(&mut Database)) {
+    pub(crate) fn change_foreign(&mut self, f: impl FnOnce(&mut Database)) {
         let open = self.open_ids();
         let Some(d) = self.doc.as_mut() else { return };
         let was = script::foreign_ids(&d.db);

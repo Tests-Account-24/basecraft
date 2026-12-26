@@ -55,7 +55,7 @@ fn protect(f: &fmp12::File, name: &str, must_change: bool) -> Vec<u8> {
 
 /// main.fmp12's bytes: Id (one record, 1; a new one too) and Total (Sum of
 /// the other file's amounts), occurrence « Orders » of table 1 of source
-/// « orders » at `path`, related by Id, creation allowed; its layout shows
+/// « orders » at `path`, related by Id, creation and cascade delete allowed; its layout shows
 /// Orders.
 fn main_file(path: &str) -> Vec<u8> {
     main_with(&[("Orders", path)])
@@ -101,6 +101,7 @@ fn main_with(others: &[(&str, &str)]) -> Vec<u8> {
         db.attach_external(&mut f, open.clone()).unwrap();
         let mut rel = RelationshipSpec::equal(here, id, to, cust);
         rel.right_options.create = true;
+        rel.right_options.delete = true;
         db.add_relationship(&mut f, &rel).unwrap();
     }
     let total = FieldSpec::calculated("Total", DataType::Number, "Sum ( Orders::Amount )");
@@ -1489,5 +1490,404 @@ fn x28_a_login_cancelled() {
     assert!(a.security.login.is_none(), "a second login");
     let s = a.doc.as_ref().unwrap().db.session().unwrap();
     assert_eq!(s.account_name(), "clerk");
+    j.finish();
+}
+
+/// Main with a second record, Id 3: no order.
+fn with_client_3(main: &Path) {
+    let f = fmp12::File::open(main).unwrap();
+    let mut db = Database::load(&f).unwrap();
+    let t = db.tables[0].id;
+    let id = db.tables[0].field_by_name("Id").unwrap().id;
+    let r = db.new_record(t).unwrap();
+    db.set_values(t, r, &[(id, "3".into())]);
+    std::fs::write(main, db.save(&f).unwrap()).unwrap();
+}
+
+/// Set Field [ Orders::Amount ; `value` ].
+fn set_amount(j: &J, value: &str) -> Step {
+    let mut s = add_one(j, "Orders");
+    let names = script::text::Names {
+        db: j.db(),
+        scripts: &[],
+    };
+    if let StepParams::SetField { value: v, .. } = &mut s.params {
+        *v = Some(names.compile(value).unwrap());
+    }
+    s
+}
+
+/// Set Variable [ `name` ; `src` ].
+fn var(j: &J, name: &str, src: &str) -> Step {
+    let names = script::text::Names {
+        db: j.db(),
+        scripts: &[],
+    };
+    let mut s = Step::new(id::SET_VARIABLE);
+    s.params = StepParams::SetVariable {
+        name: name.into(),
+        value: Some(names.compile(src).unwrap()),
+        repetition: None,
+    };
+    s
+}
+
+fn records(id: u16) -> Step {
+    let mut s = Step::new(id);
+    s.params = StepParams::Records {
+        dialog: false,
+        count: None,
+    };
+    s
+}
+
+fn commit_step() -> Step {
+    let mut s = Step::new(id::COMMIT);
+    s.params = StepParams::Commit {
+        skip_validation: false,
+        dialog: false,
+        force: false,
+    };
+    s
+}
+
+fn go(dest: fmp12::scripts::RecordDest) -> Step {
+    let mut s = Step::new(id::GO_TO_RECORD);
+    s.params = StepParams::GoToRecord {
+        dest,
+        exit_after_last: false,
+        dialog: false,
+    };
+    s
+}
+
+/// The last error, the records of Orders (SQL), those related, and Main's
+/// record's open state.
+const STATE: &str = "Get ( LastError ) & \"/\" & ExecuteSQL ( \"SELECT COUNT(*) FROM Orders\" ; \"\" ; \"\" ) & \"/\" & Count ( Orders::Cust ) & \"/\" & Get ( RecordOpenState )";
+
+fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
+    v.iter()
+        .map(|(c, a)| (c.to_string(), a.to_string()))
+        .collect()
+}
+
+/// SCH-05 X30, X32: Set Field through the relationship changes the first
+/// related record of the other file; with none it makes one, counted before
+/// the commit, which a revert takes away; Main's record is never open.
+#[test]
+fn x30_x32_set_field_through_the_relationship() {
+    let (mut j, main, other) = start("ext_x30", Some(orders(None)));
+    with_client_3(&main);
+    open(&mut j, &main);
+    let steps = vec![
+        set_amount(&j, "55"),
+        var(&j, "$$set", STATE),
+        commit_step(),
+        var(&j, "$$done", STATE),
+    ];
+    perform(&mut j, steps);
+    assert_eq!(j.global("$$set").as_deref(), Some("0/3/2/0"), "X30");
+    assert_eq!(j.global("$$done").as_deref(), Some("0/3/2/0"), "X30");
+    let mut want = pairs(&[("1", "55"), ("2", "502"), ("1", "103")]);
+    assert_eq!(rows(&other), want, "X30");
+
+    let before = std::fs::read(&other).unwrap();
+    let steps = vec![
+        go(fmp12::scripts::RecordDest::Last),
+        var(&j, "$$none", STATE),
+        set_amount(&j, "76"),
+        var(&j, "$$made", STATE),
+        records(id::REVERT_RECORD),
+        var(&j, "$$back", STATE),
+    ];
+    perform(&mut j, steps);
+    assert_eq!(j.global("$$none").as_deref(), Some("0/3/0/0"));
+    assert_eq!(j.global("$$made").as_deref(), Some("0/4/1/0"), "X32");
+    assert_eq!(j.global("$$back").as_deref(), Some("0/3/0/0"), "reverted");
+    assert_eq!(std::fs::read(&other).unwrap(), before, "written");
+
+    let steps = vec![
+        go(fmp12::scripts::RecordDest::Last),
+        set_amount(&j, "77"),
+        var(&j, "$$made", STATE),
+        commit_step(),
+        var(&j, "$$done", STATE),
+    ];
+    perform(&mut j, steps);
+    assert_eq!(j.global("$$made").as_deref(), Some("0/4/1/0"), "X32");
+    assert_eq!(j.global("$$done").as_deref(), Some("0/4/1/0"), "X32");
+    want.extend(pairs(&[("3", "77")]));
+    assert_eq!(rows(&other), want, "X32");
+    j.finish();
+}
+
+/// SCH-05 X31: deleting a record deletes those of the other file its
+/// relationship says to, by script and by the menu; when that file cannot
+/// be written nothing goes, there or here; a transaction reverted gives
+/// both back.
+#[test]
+fn x31_cascade_delete_into_the_other_file() {
+    let (mut j, main, other) = start("ext_x31", Some(orders(None)));
+    with_client_3(&main);
+    let (was, was_other) = (std::fs::read(&main).unwrap(), rows(&other));
+    let clients = |path: &Path| {
+        let db = Database::load(&fmp12::File::open(path).unwrap()).unwrap();
+        db.tables[0].records.len()
+    };
+    let tmp = other.with_file_name("orders.fmp12.basecraft-tmp");
+    for menu in [false, true] {
+        std::fs::write(&main, &was).unwrap();
+        std::fs::write(&other, orders(None)).unwrap();
+        open(&mut j, &main);
+        let delete = |j: &mut J| {
+            if menu {
+                assert!(j.menu(&["Records", "Delete Record…"]));
+                assert!(j.click("Delete"), "the confirmation");
+                j.run(3);
+            } else {
+                let steps = vec![records(id::DELETE_RECORD), var(j, "$$gone", STATE)];
+                perform(j, steps);
+            }
+        };
+        std::fs::create_dir(&tmp).unwrap();
+        delete(&mut j);
+        std::fs::remove_dir(&tmp).unwrap();
+        if menu {
+            let alert = j.app().alert.clone().expect("no alert").0;
+            assert!(alert.contains("were not saved"), "{alert}");
+            j.h.state_mut().alert = None;
+            j.run(2);
+        } else {
+            assert_eq!(j.global("$$gone").as_deref(), Some("800/3/2/0"));
+        }
+        assert_eq!(j.db().tables[0].records.len(), 2, "menu {menu}");
+        assert_eq!(total(&j), "404", "menu {menu}");
+        assert!(!j.app().foreign_pending());
+        assert_eq!(rows(&other), was_other, "menu {menu}");
+
+        if !menu {
+            let steps = vec![
+                Step::new(id::OPEN_TRANSACTION),
+                records(id::DELETE_RECORD),
+                var(&j, "$$in", STATE),
+                Step::new(207),
+                Step::new(id::COMMIT_TRANSACTION),
+            ];
+            perform(&mut j, steps);
+            assert_eq!(j.global("$$in").as_deref(), Some("0/1/0/0"));
+            assert_eq!(j.db().tables[0].records.len(), 2);
+            assert_eq!(rows(&other), was_other, "transaction reverted");
+            // The found set's place is the script's, not reverted.
+            perform(&mut j, vec![go(fmp12::scripts::RecordDest::First)]);
+        }
+
+        delete(&mut j);
+        assert!(j.app().alert.is_none(), "{:?}", j.app().alert);
+        if !menu {
+            assert_eq!(j.global("$$gone").as_deref(), Some("0/1/0/0"), "X31");
+        }
+        assert_eq!(rows(&other), pairs(&[("2", "502")]), "X31, menu {menu}");
+        j.h.state_mut().flush();
+        assert_eq!(clients(&main), 1, "menu {menu}");
+        j.h.state_mut().close_now();
+        j.run(2);
+    }
+    j.finish();
+}
+
+/// The file orders opened alone, its field Amount put on its layout.
+fn orders_layout(j: &mut J, other: &Path) {
+    open(j, other);
+    assert!(j.menu(&["View", "Layout Mode"]));
+    assert!(j.click(tr("Field/Control tool")), "the Field tool");
+    j.draw_at(300.0, 60.0);
+    assert!(j.click("Amount"), "Amount in Specify Field");
+    assert!(j.click("OK"), "Specify Field's OK");
+    assert!(j.menu(&["View", "Browse Mode"]));
+    j.click("Save");
+    j.run(3);
+    assert!(shows(j, "301"), "{:?}", painted(j));
+    j.h.state_mut().flush();
+}
+
+/// The box holding `text` drawn last: the front file's.
+fn front_box(j: &J, text: &str) -> egui::Pos2 {
+    let n =
+        j.h.query_all_by_role(Role::TextInput)
+            .chain(j.h.query_all_by_role(Role::MultilineTextInput));
+    let n = n.filter(|n| n.accesskit_node().value().as_deref() == Some(text));
+    let n = n.collect::<Vec<_>>().pop();
+    n.unwrap_or_else(|| panic!("no box with {text}: {:?}", painted(j)))
+        .rect()
+        .center()
+}
+
+/// SCH-05 X33: the record typed into in the window of file `first` cannot
+/// be typed into in the window of `second`, drawn over it: the alert, the
+/// text not taken, a script's Set Field 301. It can once it is reverted, or
+/// committed, in the first.
+fn one_window_at_a_time(j: &mut J, first: &str, second: &str, other: &Path) {
+    let alert = "already being modified in a different window";
+    let told = |a: &App| a.messages.iter().any(|m| m.1.contains(alert));
+    let refused = |j: &mut J, shown: &str| {
+        let before = std::fs::read(other).unwrap();
+        let at = front_box(j, shown);
+        j.type_at(at, "888");
+        let a = window(j, second);
+        assert!(told(a), "no alert in {second}");
+        assert!(a.editing.is_none() && !a.dirty && !a.foreign_pending());
+        j.run(3);
+        assert!(j.click("OK"), "the alert's OK");
+        j.run(2);
+        assert!(!shows(j, "888"), "{:?}", painted(j));
+        assert!(window(j, first).editing.is_some(), "the edit goes on");
+        // A script of that file.
+        let a = window(j, second);
+        let d = a.doc.as_ref().unwrap();
+        let o = a.occ().unwrap().0;
+        let field =
+            d.db.table_of(o)
+                .unwrap()
+                .field_by_name("Amount")
+                .unwrap()
+                .id;
+        let names = script::text::Names {
+            db: &d.db,
+            scripts: &[],
+        };
+        let mut set = Step::new(id::SET_FIELD);
+        set.params = StepParams::SetField {
+            field: Some(fmp12::scripts::FieldRef {
+                to: o,
+                field,
+                repetition: 1,
+            }),
+            value: Some(names.compile("889").unwrap()),
+            repetition: None,
+        };
+        a.start_run(false, move |e, h| e.start_step(h, &set));
+        assert_eq!(a.engine.as_ref().unwrap().last_error(), 301);
+        assert!(!a.foreign_pending() && !a.dirty);
+        a.error = None;
+        j.run(3);
+        window(j, second).messages.clear();
+        assert_eq!(std::fs::read(other).unwrap(), before, "written");
+    };
+    refused(j, "301");
+    window(j, first).revert_record();
+    j.run(3);
+    let at = front_box(j, "301");
+    j.type_at(at, "311");
+    assert!(!told(window(j, second)), "after the revert");
+    assert!(window(j, second).commit());
+    j.run(4);
+    assert_eq!(amounts(other), ["311", "502", "103"]);
+
+    // Open there again, as typing leaves it, then committed.
+    let a = window(j, first);
+    let (t, r) = (a.table().unwrap(), a.current_record().unwrap());
+    let d = a.doc.as_mut().unwrap();
+    let f = d.db.table(t).unwrap().field_by_name("Amount").unwrap().id;
+    d.db.set_values(t, r, &[(f, "312".into())]);
+    a.dirty |= fmp12::graph::external_source(t).is_none();
+    a.editing = Some((t, r));
+    j.run(2);
+    refused(j, "311");
+    assert!(window(j, first).commit());
+    j.run(4);
+    assert_eq!(amounts(other), ["312", "502", "103"]);
+    let at = front_box(j, "312");
+    j.type_at(at, "313");
+    assert!(!told(window(j, second)), "after the commit");
+    assert!(window(j, second).commit());
+    j.run(4);
+    assert_eq!(amounts(other), ["313", "502", "103"]);
+}
+
+#[test]
+fn x33_a_record_open_here_is_refused_in_the_other_files_window() {
+    let (mut j, main, other) = start("ext_x33", Some(orders(None)));
+    orders_layout(&mut j, &other);
+    on_orders(&mut j, &main);
+    let at = box_of(&j, "301");
+    j.type_at(at, "999");
+    assert!(j.app().foreign_pending());
+    j.h.state_mut().show_window("orders");
+    j.run(4);
+    assert!(j.app().foreign_pending(), "committed by Show Window");
+    one_window_at_a_time(&mut j, "main", "orders", &other);
+    j.finish();
+}
+
+#[test]
+fn x33_a_record_open_in_the_other_files_window_is_refused_here() {
+    let (mut j, main, other) = start("ext_x33b", Some(orders(None)));
+    on_orders_saved(&mut j, &main);
+    orders_layout(&mut j, &other);
+    let at = box_of(&j, "301");
+    j.type_at(at, "999");
+    assert!(j.app().editing.is_some());
+    j.h.state_mut().open_path(&main);
+    j.run(6);
+    assert!(j.app().editing.is_some(), "committed by the opening");
+    one_window_at_a_time(&mut j, "orders", "main", &other);
+    j.finish();
+}
+
+/// A portal row of the other file open in that file's window: the row typed
+/// into is refused, another row's change stays. A record just made here is
+/// not taken for one there with the same record id.
+#[test]
+fn x33_a_portal_row_open_in_the_other_files_window() {
+    let (mut j, main, other) = start("ext_x33c", Some(orders(None)));
+    orders_portal(&mut j, &main);
+    j.h.state_mut().flush();
+    j.h.state_mut().close_now();
+    j.run(2);
+    orders_layout(&mut j, &other);
+    let at = box_of(&j, "301");
+    j.type_at(at, "999");
+    j.h.state_mut().open_path(&main);
+    j.run(6);
+    let at = front_box(&j, "103");
+    j.type_at(at, "104");
+    assert!(window(&mut j, "main").messages.is_empty());
+    let at = front_box(&j, "301");
+    j.type_at(at, "888");
+    let a = window(&mut j, "main");
+    assert_eq!(a.messages.len(), 1);
+    assert!(
+        a.foreign_pending() && a.editing.is_some(),
+        "row 103 reverted"
+    );
+    j.run(3);
+    assert!(j.click("OK"));
+    j.run(2);
+    assert_eq!(amounts(&other), ["301", "502", "103"]);
+    window(&mut j, "orders").revert_record();
+    j.run(3);
+    // That window wrote its file meanwhile: this one reads it again before
+    // it edits the row.
+    window(&mut j, "main").revert_record();
+    j.run(4);
+    let at = front_box(&j, "301");
+    j.type_at(at, "888");
+    let ok = window(&mut j, "main").commit();
+    assert!(ok, "{:?}", window(&mut j, "main").alert);
+    j.run(4);
+    assert_eq!(amounts(&other), ["888", "502", "103"]);
+    // Record 4 made in both, committed in neither.
+    window(&mut j, "orders").new_record();
+    j.run(2);
+    let a = window(&mut j, "main");
+    let (here, to) = {
+        let o = &a.doc.as_ref().unwrap().db.occurrences;
+        (o[0].id, o.iter().find(|o| o.source() != 0).unwrap().id)
+    };
+    let db = &mut a.doc.as_mut().unwrap().db;
+    let r = db.new_related_record(here, 0, to, true).unwrap();
+    let t = db.table_of(to).unwrap().id;
+    j.run(2);
+    assert!(!window(&mut j, "main").open_elsewhere(t, r));
     j.finish();
 }

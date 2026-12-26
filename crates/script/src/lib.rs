@@ -620,6 +620,12 @@ pub trait Host {
     fn other_windows(&mut self) -> Vec<(String, String, u64)> {
         Vec::new()
     }
+    /// SCH-05 §2.8: record `id` of `table` is open, uncommitted, in the
+    /// window of another open file that has the same table.
+    fn open_elsewhere(&mut self, table: u32, id: u32) -> bool {
+        let _ = (table, id);
+        false
+    }
     /// SCH-05 v1.4 (X13): Select Window on another file's window `name`
     /// brings it to the front; false when no such window.
     fn raise_window(&mut self, name: &str) -> bool {
@@ -1703,6 +1709,13 @@ impl Engine {
         !open.is_empty()
     }
 
+    /// The records this file's scripts have open, new ones aside: table,
+    /// index.
+    pub fn open_records(&self) -> impl Iterator<Item = (u32, usize)> + '_ {
+        let old = self.open.iter().filter(|o| o.2.is_some());
+        old.map(|o| (o.0, o.1))
+    }
+
     /// Takes the app's open record ([`HostInfo::record_open`]) as the one
     /// the run has open, or drops the one taken earlier once the app has
     /// closed it.
@@ -2228,7 +2241,8 @@ impl Engine {
 
     /// Removes records (table indexes), with `cascade` those their
     /// relationships delete too; every window's found sets follow. The
-    /// privileges are the caller's to check. The records, by table.
+    /// privileges are the caller's to check. The records, by table (those
+    /// of other files by their ids alone).
     fn remove_records(
         &mut self,
         host: &mut dyn Host,
@@ -2236,12 +2250,48 @@ impl Engine {
         records: &[usize],
         cascade: bool,
     ) -> Vec<(u32, engine::Record)> {
-        let gone = host.db().take_records(table, records, cascade);
+        let doomed = host.db().doomed_records(table, records, cascade);
+        self.remove_doomed(host, &doomed, true)
+    }
+
+    /// [`Self::remove_records`] of `doomed` ([`Database::doomed_records`]).
+    /// Other files' records go first: with `now` their files are written
+    /// (inside a transaction, by its commit), else they wait for the commit
+    /// of the edit. Refused, nothing goes ([`Database::last_denied`]).
+    fn remove_doomed(
+        &mut self,
+        host: &mut dyn Host,
+        doomed: &[(u32, usize, u32)],
+        now: bool,
+    ) -> Vec<(u32, engine::Record)> {
+        let foreign = |t: u32| fmp12::graph::external_source(t).is_some();
+        let mut out = Vec::new();
+        if doomed.iter().any(|d| foreign(d.0)) {
+            if now && let Err(code) = self.commit_open_foreign(host) {
+                host.db().access.denied = Some(code);
+                return out;
+            }
+            let (ids, was) = (foreign_ids(host.db()), host.db().external.clone());
+            let Some(gone) = host.db().delete_doomed_foreign(doomed) else {
+                return out;
+            };
+            if now && self.transaction.is_some() {
+                host.db().settle_foreign();
+            } else if now && let Err((code, _)) = host.save_external() {
+                host.db().external = was;
+                host.db().access.denied = Some(code);
+                return out;
+            }
+            self.moved_foreign(host, &ids);
+            out.extend(gone.into_iter().map(id_alone));
+        }
+        let gone = host.db().take_doomed(doomed);
         let at: Vec<_> = gone.iter().map(|(t, r, x)| (*t, *r, x.id)).collect();
         for (t, del) in by_table(&at) {
             self.renumber(host, t, &|r| after_removal(&del, r));
         }
-        gone.into_iter().map(|(t, _, x)| (t, x)).collect()
+        out.extend(gone.into_iter().map(|(t, _, x)| (t, x)));
+        out
     }
 
     /// Delete Portal Row's record, with those its relationships delete:
@@ -2265,16 +2315,10 @@ impl Engine {
                 return Err(code);
             }
             self.moved_foreign(host, &ids);
-            let id = |(t, id)| {
-                let r = engine::Record {
-                    id,
-                    ..Default::default()
-                };
-                (t, r)
-            };
-            gone.into_iter().map(id).collect()
+            gone.into_iter().map(id_alone).collect()
         } else {
-            self.remove_records(host, table, &[r], true)
+            let doomed = db.doomed_records(table, &[r], true);
+            self.remove_doomed(host, &doomed, false)
         };
         for (t, rec) in gone {
             match before.iter().find(|o| o.0 == (t, rec.id)) {
@@ -2344,6 +2388,12 @@ impl Engine {
     /// when another window holds it (REC-07 §2.5, `fmstore`'s [`Locks`]).
     fn lock(&mut self, host: &mut dyn Host, table: u32, r: usize) -> Result<(), u16> {
         let me = host.window().id;
+        let id = host.db().table(table).and_then(|t| t.records.get(r));
+        if let Some(id) = id.map(|r| r.id)
+            && host.open_elsewhere(table, id)
+        {
+            return Err(fmstore::transactions::RECORD_LOCKED);
+        }
         // A window closed by the host since holds nothing.
         if let Some(w) = self.locks.holder(table, r as u32)
             && w != me
@@ -2894,16 +2944,25 @@ impl Engine {
         host.save_external().map_err(|e| e.0)
     }
 
+    /// [`Self::commit_foreign`]: the front window's records of other files
+    /// are open no more.
+    fn commit_open_foreign(&mut self, host: &mut dyn Host) -> Result<(), u32> {
+        self.commit_foreign(host, false)?;
+        let me = host.window().id;
+        for o in self.opened(me) {
+            if fmp12::graph::external_source(o.0).is_some() {
+                self.close_record(me, o.0, o.1);
+            }
+        }
+        Ok(())
+    }
+
     /// Deletes record `r` of another file's table and writes that file
     /// (inside a transaction, its commit does); the record stays when it
     /// cannot be written.
     fn delete_foreign(&mut self, host: &mut dyn Host, table: u32, r: usize) -> Result<(), u32> {
-        let foreign = |t: u32| fmp12::graph::external_source(t).is_some();
-        self.commit_foreign(host, false)?;
+        self.commit_open_foreign(host)?;
         let me = host.window().id;
-        for o in self.opened(me).iter().filter(|o| foreign(o.0)) {
-            self.close_record(me, o.0, o.1);
-        }
         // That file's cascades delete too.
         let before = foreign_ids(host.db());
         let gone = host.db().delete_record(table, r);
@@ -4379,6 +4438,15 @@ impl Engine {
         host.db().set_values(t, r, &[(key, text)]);
         host.window().selection = sel;
     }
+}
+
+/// A record of another file that is gone, by its id alone.
+fn id_alone((table, id): (u32, u32)) -> (u32, engine::Record) {
+    let r = engine::Record {
+        id,
+        ..Default::default()
+    };
+    (table, r)
 }
 
 /// The key of a criterion on `f` in a request of a layout on occurrence

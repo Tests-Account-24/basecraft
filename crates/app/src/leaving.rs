@@ -515,12 +515,44 @@ impl App {
         !self.leaving.parked.is_empty()
     }
 
+    /// The existing records open, uncommitted, in this file's windows: by
+    /// table and record id.
+    pub(crate) fn open_here(&self) -> Vec<(u32, u32)> {
+        let Some(d) = self.doc.as_ref() else {
+            return Vec::new();
+        };
+        let id = |(t, r): (u32, usize)| Some((t, d.db.table(t)?.records.get(r)?.id));
+        let mut out = d.db.open_foreign();
+        out.extend(
+            self.editing
+                .filter(|e| self.created != Some(*e))
+                .and_then(id),
+        );
+        let lines = self.m8.lines.iter().filter(|l| l.2.is_some());
+        out.extend(lines.map(|l| (l.0, l.1)));
+        out.extend(self.m8.removed.iter().map(|(t, x)| (*t, x.id)));
+        out.extend(self.leaving.parked.iter().map(|p| (p.table, p.typed.id)));
+        // What a script that ended left open is saved.
+        if self.active.is_some() || !self.held.is_empty() {
+            let open = self.engine.iter().flat_map(|e| e.open_records());
+            let own = open.filter(|o| fmp12::graph::external_source(o.0).is_none());
+            out.extend(own.filter_map(id));
+        }
+        out
+    }
+
+    /// The records open in another window, of this file or of another one:
+    /// by table and record id.
+    fn taken(&self) -> Vec<(u32, u32)> {
+        let parked = self.leaving.parked.iter().map(|p| (p.table, p.typed.id));
+        parked.chain(self.open_in_other_files()).collect()
+    }
+
     /// Record `r` of table `t` is open in another window: the user is told
     /// it cannot be modified here.
     pub(crate) fn open_elsewhere(&mut self, t: u32, r: usize) -> bool {
         let id = record_of(self, t, r).map(|x| x.id);
-        let mine = |p: &Parked| p.table == t && Some(p.typed.id) == id;
-        let hit = self.leaving.parked.iter().any(mine);
+        let hit = id.is_some_and(|id| self.taken().contains(&(t, id)));
         if hit {
             self.messages.push((String::new(), tr(ELSEWHERE).into()));
         }
@@ -531,31 +563,39 @@ impl App {
     /// records while another window has it open: the values come back.
     /// True when nothing typed is left.
     pub(crate) fn undo_elsewhere(&mut self, ctx: &egui::Context, at: (u32, usize)) -> bool {
-        if self.leaving.parked.is_empty() {
+        let taken = self.taken();
+        if taken.is_empty() {
             return false;
         }
-        let parked: Vec<(u32, u32)> = self
-            .leaving
-            .parked
-            .iter()
-            .map(|p| (p.table, p.typed.id))
-            .collect();
-        let line = |l: &records::Line| parked.contains(&(l.0, l.1));
+        let line = |l: &records::Line| taken.contains(&(l.0, l.1));
         let bad = self.m8.lines.iter().find(|l| line(l)).cloned();
         let own = self.editing.is_none()
-            && record_of(self, at.0, at.1).is_some_and(|x| parked.contains(&(at.0, x.id)));
-        if bad.is_none() && !own {
+            && record_of(self, at.0, at.1).is_some_and(|x| taken.contains(&(at.0, x.id)));
+        let mut foreign = (self.doc.as_ref()).map_or(Vec::new(), |d| d.db.open_foreign());
+        foreign.retain(|x| taken.contains(x));
+        if bad.is_none() && foreign.is_empty() && !own {
             return false;
         }
         if own {
             self.open_elsewhere(at.0, at.1);
             self.revert_lines(None);
-            let was = self.m5.snapshot.clone().filter(|s| (s.0, s.1) == at);
+            // Rows of other files typed into with it; not a script's edits.
+            if self.active.is_none() && self.held.is_empty() {
+                self.revert_foreign();
+            }
+            let native = fmp12::graph::external_source(at.0).is_none();
+            let was = self.m5.snapshot.clone();
+            let was = was.filter(|s| native && (s.0, s.1) == at);
             if let (Some((t, r, was)), Some(d)) = (was, self.doc.as_mut()) {
                 d.db.release(t, r);
                 if let Some(x) = d.db.table_mut(t, r).and_then(|t| t.records.get_mut(r)) {
                     *x = was;
                 }
+            }
+        } else if let Some(&(t, id)) = foreign.first() {
+            let r = (self.doc.as_ref()).and_then(|d| records::index_of(&d.db, t, id));
+            if let Some(r) = r {
+                self.open_elsewhere(t, r);
             }
         } else if let Some((t, id, Some(was))) = bad {
             let r = self
@@ -573,6 +613,9 @@ impl App {
             }
             self.m8.lines.retain(|l| (l.0, l.1) != (t, id));
         }
+        for (t, id) in foreign {
+            self.change_foreign(|db| db.revert_foreign_record(t, id));
+        }
         if let Some(f) = toolbar::last_focus(ctx) {
             if let Some(at) = f.record {
                 let m = egui::Id::NULL.with(("modified", at.0, at.1, at.2));
@@ -580,7 +623,7 @@ impl App {
             }
             ctx.memory_mut(|m| m.surrender_focus(f.id));
         }
-        own || self.editing.is_none() && self.m8.lines.is_empty()
+        own || self.editing.is_none() && self.m8.lines.is_empty() && !self.foreign_pending()
     }
 }
 

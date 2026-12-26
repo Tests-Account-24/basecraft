@@ -325,6 +325,112 @@ impl Database {
             .collect()
     }
 
+    /// Deletes the records of other files among `doomed`
+    /// ([`Database::doomed_records`]), with the cascades of those files'
+    /// own relationships: pending there. Those gone, as (table, record id);
+    /// `None` when a file refuses one, and then none goes.
+    // ponytail: this file's relationships from a record that only the other
+    // file's own cascade deletes are not followed.
+    pub fn delete_doomed_foreign(
+        &mut self,
+        doomed: &[(u32, usize, u32)],
+    ) -> Option<Vec<(u32, u32)>> {
+        let mut ids: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+        for (t, _, id) in doomed.iter().filter(|d| external_source(d.0).is_some()) {
+            ids.entry(*t).or_default().insert(*id);
+        }
+        if ids.is_empty() {
+            return Some(Vec::new());
+        }
+        let (was, denied) = (self.external.clone(), self.access.denied.take());
+        let mut gone = Vec::new();
+        for (table, ids) in ids {
+            let source = external_source(table).unwrap_or(0);
+            let del = self.change(table, |o, t| {
+                let rows = o.now.table(t).map_or(&[][..], |t| &t.records);
+                let at = rows.iter().enumerate().filter(|(_, r)| ids.contains(&r.id));
+                let at: Vec<usize> = at.map(|(i, _)| i).collect();
+                o.now.delete_records(t, &at)
+            });
+            if del.is_none() {
+                self.access.denied = Some(crate::RECORD_DENIED);
+            }
+            if self.access.denied.is_some() {
+                self.external = was;
+                return None;
+            }
+            let del = del.into_iter().flatten();
+            gone.extend(del.map(|(t, id)| (external_id(source, t), id)));
+        }
+        self.access.denied = denied;
+        Some(gone)
+    }
+
+    /// The records other files have on disk that are open here, changed or
+    /// deleted and not saved: (table, record id).
+    pub fn open_foreign(&self) -> Vec<(u32, u32)> {
+        let mut out = BTreeSet::new();
+        for (&s, (_, o)) in (self.external.keys()).filter_map(|s| Some((s, self.view(*s)?))) {
+            let made = |t: u32, id: u32| o.open.get(&(t, id)).is_some_and(|x| x.created);
+            let mut add = |t: u32, id: u32| {
+                if !made(t, id) {
+                    out.insert((external_id(s, t), id));
+                }
+            };
+            for &(t, id) in o.open.keys() {
+                add(t, id);
+            }
+            for x in self.typed_foreign(s) {
+                let t = native_id(x.table);
+                if let Some(id) = o.id(t, x.record) {
+                    add(t, id);
+                }
+            }
+            for was in o.before.iter().flat_map(|b| &b.tables) {
+                let now = o.now.table(was.id).map_or(&[][..], |t| &t.records);
+                let new = now.iter().filter(|r| made(was.id, r.id)).count();
+                if now.len() - new < was.records.len() {
+                    let now: BTreeSet<u32> = now.iter().map(|r| r.id).collect();
+                    let gone = was.records.iter().filter(|r| !now.contains(&r.id));
+                    gone.for_each(|r| add(was.id, r.id));
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Drops the pending changes of record `id` of another file's `table`,
+    /// what was typed included; the others stay pending.
+    pub fn revert_foreign_record(&mut self, table: u32, id: u32) {
+        let Some(source) = external_source(table) else {
+            return;
+        };
+        self.absorb(source, None);
+        let Some(view) = self.foreign_mut(source) else {
+            return;
+        };
+        let Some(mut o) = view.origin.take() else {
+            return;
+        };
+        let t = native_id(table);
+        let was = o.before.as_ref().and_then(|b| {
+            let r = Origin::position(b, t, id)?;
+            b.table(t)?.records.get(r).cloned()
+        });
+        let at = Origin::position(&o.now, t, id);
+        if let (Some(was), Some(r)) = (was, at)
+            && let Some(x) = o.now.tables.iter_mut().find(|x| x.id == t)
+        {
+            x.records[r] = was;
+            o.open.remove(&(t, id));
+        }
+        let rows = |db: &Database| -> usize { db.tables.iter().map(|t| t.records.len()).sum() };
+        if o.open.is_empty() && o.before.as_ref().is_some_and(|b| rows(b) == rows(&o.now)) {
+            (o.before, o.settled) = (None, None);
+        }
+        view.show(o);
+    }
+
     /// The table whose texts are typed into in place, for record `record`:
     /// this file's, or the view of another file's when its records can be
     /// changed (what is typed goes there at the next change or commit).

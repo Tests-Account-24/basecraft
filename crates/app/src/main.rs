@@ -1566,6 +1566,7 @@ impl App {
         let window = self.whole_window()?;
         let other_windows = self.other_windows();
         let open_files = self.busy_paths();
+        let open_records = self.open_in_other_files();
         let open = self.open_ids();
         let d = self.doc.as_mut()?;
         let mut engine = self.engine.take()?;
@@ -1590,6 +1591,7 @@ impl App {
             closed: Vec::new(),
             external: std::mem::take(&mut self.external),
             open_files,
+            open_records,
         };
         // Step 45 works on the field history the user's typing fills.
         engine.edits = std::mem::take(&mut self.edits.undo);
@@ -2028,6 +2030,7 @@ impl App {
                     // Nothing is committed here.
                     external: Default::default(),
                     open_files: Vec::new(),
+                    open_records: Vec::new(),
                 };
                 self.watches
                     .iter()
@@ -4006,6 +4009,8 @@ struct AppHost<'a> {
     /// ([`App::busy_paths`]).
     external: external_ui::State,
     open_files: Vec<std::path::PathBuf>,
+    /// [`App::open_in_other_files`].
+    open_records: Vec<(u32, u32)>,
 }
 
 impl script::Host for AppHost<'_> {
@@ -4021,6 +4026,9 @@ impl script::Host for AppHost<'_> {
     }
     fn other_windows(&mut self) -> Vec<(String, String, u64)> {
         self.other_windows.clone()
+    }
+    fn open_elsewhere(&mut self, table: u32, id: u32) -> bool {
+        self.open_records.contains(&(table, id))
     }
     fn raise_window(&mut self, name: &str) -> bool {
         let w = self

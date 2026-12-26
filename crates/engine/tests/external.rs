@@ -218,9 +218,11 @@ fn nothing_writes_the_other_file() {
     assert_eq!(format!("{:?}", now.tables), before);
     assert_eq!(format!("{:?}", db.tables), own);
     assert_eq!(db.save(&x.f).unwrap(), bytes);
-    // A cascade delete stops at the other file's records.
-    let gone = db.delete_record(x.own, 0);
-    assert_eq!(gone.len(), 1);
+    // A record whose cascade delete that file refuses stays (as FileMaker
+    // 26 does for a related record of the same file: 200).
+    assert!(db.delete_record(x.own, 0).is_empty());
+    assert_eq!(db.last_denied(), Some(engine::RECORD_DENIED));
+    assert_eq!(db.table(x.own).unwrap().records.len(), 2);
     assert_eq!(db.table(ext).unwrap().records.len(), 4);
 }
 
@@ -585,4 +587,33 @@ fn the_other_files_field_options_apply() {
     })
     .unwrap();
     assert_eq!(own, "1,5");
+}
+
+/// SCH-05 X31: a cascade delete takes the other file's records, pending
+/// there. One record's changes are dropped alone.
+#[test]
+fn a_cascade_delete_reaches_the_other_file() {
+    let o = orders();
+    let mut x = writable(&o, Database::load(&o).unwrap());
+    let (own, ext, amount) = (x.own, x.ext, field(&x, x.ext, "Amount"));
+    let ids = |x: &Two| -> Vec<u32> {
+        let t = x.db.table(ext).unwrap();
+        t.records.iter().map(|r| r.id).collect()
+    };
+    let was = ids(&x);
+    x.db.set_values(ext, 1, &[(amount, "6".into())]);
+    x.db.set_values(ext, 2, &[(amount, "11".into())]);
+    assert_eq!(x.db.open_foreign(), [(ext, was[1]), (ext, was[2])]);
+    x.db.revert_foreign_record(ext, was[2]);
+    assert_eq!(x.db.open_foreign(), [(ext, was[1])]);
+    assert_eq!(x.db.value(ext, 2, amount).to_text(), "10");
+    assert_eq!(x.db.value(ext, 1, amount).to_text(), "6");
+    x.db.revert_foreign_record(ext, was[1]);
+    assert!(!x.db.foreign_pending());
+
+    assert_eq!(x.db.delete_records(own, &[0]).len(), 1);
+    assert_eq!(ids(&x), [was[1]]);
+    assert_eq!(x.db.open_foreign().len(), 3, "deleted, not saved");
+    x.db.revert_foreign();
+    assert_eq!(ids(&x), was);
 }
