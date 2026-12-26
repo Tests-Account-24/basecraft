@@ -9,7 +9,7 @@
 use crate::Error;
 use crate::codes::{self, Code};
 use fmstore::tables::{id_value, key_number, parse_id_value, parse_key_number};
-use fmstore::text::{char_count, decode_text, encode_text};
+use fmstore::text::{char_count, decode_text, decode_text_units, encode_text};
 
 /// Which stored form: `05` (source) or `06` (executable).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -257,7 +257,15 @@ impl Tok {
 struct Reader<'a> {
     b: &'a [u8],
     i: usize,
+    /// Expressions open around the one being read ([`Reader::expr`]).
+    depth: usize,
 }
+
+/// Expressions of the executable form nested deeper than this do not read
+/// (a hostile file would exhaust the stack).
+/// ponytail: a chain of more operators is refused too, though the source
+/// form takes 2 000; the app reads that one only.
+pub(crate) const MAX_DEPTH: usize = 200;
 
 impl Reader<'_> {
     fn take(&mut self, n: usize) -> Result<&[u8], Error> {
@@ -298,7 +306,9 @@ impl Reader<'_> {
         let count = self.count()?;
         let long = self.i - start == 2;
         let rest = &self.b[self.i..];
-        for len in 0..=rest.len() {
+        let (_, least) = decode_text_units(rest, count).map_err(|_| Error::Truncated)?;
+        // Tags that write nothing may follow the text.
+        for len in least..=rest.len().min(least + 8) {
             if terminated && rest.get(len) != Some(&0) {
                 continue;
             }
@@ -473,7 +483,11 @@ impl Reader<'_> {
 
 /// Decodes a whole stored form into its tokens.
 pub fn decode(bytes: &[u8], form: Form) -> Result<Vec<Tok>, Error> {
-    let mut r = Reader { b: bytes, i: 0 };
+    let mut r = Reader {
+        b: bytes,
+        i: 0,
+        depth: 0,
+    };
     let mut out = Vec::new();
     while r.i < bytes.len() {
         r.one(form, &mut out)?;
@@ -512,6 +526,16 @@ impl Reader<'_> {
 
     /// One whole expression of `06`.
     fn expr(&mut self, form: Form, out: &mut Vec<Tok>) -> Result<(), Error> {
+        if self.depth > MAX_DEPTH {
+            return Err(Error::Malformed("nested too deeply"));
+        }
+        self.depth += 1;
+        let r = self.expr_in(form, out);
+        self.depth -= 1;
+        r
+    }
+
+    fn expr_in(&mut self, form: Form, out: &mut Vec<Tok>) -> Result<(), Error> {
         let at = out.len();
         self.one(form, out)?;
         let n = match &out[at] {

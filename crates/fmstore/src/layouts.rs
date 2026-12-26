@@ -169,6 +169,9 @@ use crate::update::Layout as Storage;
 
 /// The layout catalog `04`.
 pub const LAYOUTS: u8 = 0x04;
+/// The most rows a portal is drawn with: a damaged count would draw for
+/// ever.
+pub const MAX_PORTAL_ROWS: f64 = 10_000.0;
 /// The theme catalog `06`.
 pub const THEMES: u8 = 0x06;
 
@@ -1923,7 +1926,7 @@ fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
             occurrence: u32::try_from(p.int(2)?).ok()?,
             flags: p.int(3).unwrap_or(0),
             first_row: p.int(5),
-            rows: p.float(6),
+            rows: p.float(6).map(|n| n.min(MAX_PORTAL_ROWS)),
             first_object: r.int(6).and_then(|i| u32::try_from(i).ok()),
         })
     });

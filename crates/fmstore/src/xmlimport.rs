@@ -236,17 +236,14 @@ impl Parser {
         Ok(c)
     }
 
-    /// An element at `<`.
-    fn element(&mut self, depth: usize) -> Result<Element, ParseError> {
-        if depth > MAX_DEPTH {
-            return self.err("Excessive depth in document");
-        }
-        let open_at = self.at(self.i).0;
+    /// The start tag at `<`, and whether it closes itself.
+    fn start_tag(&mut self) -> Result<(Element, bool), ParseError> {
         self.i += 1;
         let mut e = Element {
             name: self.name()?,
             ..Element::default()
         };
+        let mut names = std::collections::HashSet::new();
         loop {
             let had_ws = self.peek().is_some_and(char::is_whitespace);
             self.skip_ws();
@@ -258,11 +255,11 @@ impl Parser {
                         return self.err("Expected '>'");
                     }
                     self.i += 1;
-                    return Ok(e);
+                    return Ok((e, true));
                 }
                 Some('>') => {
                     self.i += 1;
-                    break;
+                    return Ok((e, false));
                 }
                 Some(_) if !had_ws => return self.err("Attributes must be separated by spaces"),
                 Some(_) => {
@@ -284,20 +281,39 @@ impl Parser {
                         return self.err("AttValue: ' expected");
                     }
                     self.i += 1;
-                    if e.attrs.iter().any(|(a, _)| *a == n) {
+                    if !names.insert(n.clone()) {
                         return self.err(format!("Attribute {n} redefined"));
                     }
                     e.attrs.push((n, v));
                 }
             }
         }
+    }
+
+    /// An element at `<`. The open ones are kept in a list: a call for each
+    /// level would take most of a program's stack at [`MAX_DEPTH`].
+    fn element(&mut self) -> Result<Element, ParseError> {
+        // The elements around `e` and where they start. The line is counted
+        // for a message only: for every element it would read the document
+        // again.
+        let mut open: Vec<(Element, usize)> = Vec::new();
+        let mut start = self.i;
+        let (mut e, mut closed) = self.start_tag()?;
         let mut text = String::new();
         loop {
+            if closed {
+                let Some((mut parent, at)) = open.pop() else {
+                    return Ok(e);
+                };
+                parent.children.push(Node::El(e));
+                (e, start, closed) = (parent, at, false);
+            }
             match self.peek() {
                 None => {
                     return self.err(format!(
-                        "Premature end of data in tag {} line {open_at}",
-                        e.name
+                        "Premature end of data in tag {} line {}",
+                        e.name,
+                        self.at(start).0
                     ));
                 }
                 Some('<') if self.starts("</") => {
@@ -306,8 +322,9 @@ impl Parser {
                     let close = self.name()?;
                     if close != e.name {
                         return self.err(format!(
-                            "Opening and ending tag mismatch: {} line {open_at} and {close}",
-                            e.name
+                            "Opening and ending tag mismatch: {} line {} and {close}",
+                            e.name,
+                            self.at(start).0
                         ));
                     }
                     self.skip_ws();
@@ -315,7 +332,7 @@ impl Parser {
                         return self.err("Expected '>'");
                     }
                     self.i += 1;
-                    return Ok(e);
+                    closed = true;
                 }
                 Some('<') if self.starts("<![CDATA[") => {
                     self.i += 9;
@@ -326,8 +343,13 @@ impl Parser {
                 Some('<') if self.starts("<!--") || self.starts("<?") => self.skip_misc(false)?,
                 Some('<') => {
                     flush(&mut e, &mut text);
-                    let child = self.element(depth + 1)?;
-                    e.children.push(Node::El(child));
+                    if open.len() >= MAX_DEPTH {
+                        return self.err("Excessive depth in document");
+                    }
+                    let at = self.i;
+                    let (child, empty) = self.start_tag()?;
+                    open.push((std::mem::replace(&mut e, child), start));
+                    (start, closed) = (at, empty);
                 }
                 Some('&') => text.push(self.entity()?),
                 Some(c) => {
@@ -361,7 +383,7 @@ pub fn parse(text: &str) -> Result<Element, ParseError> {
         Some('<') => {}
         Some(_) => return p.err("Start tag expected, '<' not found"),
     }
-    let root = p.element(0)?;
+    let root = p.element()?;
     p.skip_misc(false)?;
     if p.peek().is_some() {
         return p.err("Extra content at the end of the document");

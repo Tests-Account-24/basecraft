@@ -289,7 +289,7 @@ fn hand_made_damage() {
             let Value::Bytes(b) = v else { continue };
             let mut o = Block::decode(b).unwrap();
             for &(id, child) in list {
-                if o.0.contains(&(1, Value::Int(id))) {
+                if o.0.contains(&(2, Value::Int(id))) {
                     o.0.retain(|(n, _)| *n != 6);
                     o.0.push((6, Value::Int(child)));
                 }
@@ -306,6 +306,36 @@ fn hand_made_damage() {
     };
     let own = cycle(&[(ids[1], ids[1])]);
     let two = cycle(&[(ids[1], ids[0]), (ids[0], ids[1])]);
+    // 120 groups one in the other by their places, no list of children; and
+    // a portal of endless rows.
+    let deep = {
+        use fmstore::layouts::{Block, Value};
+        let block = fmstore::layouts::read_objects(&good, l.id).unwrap().block;
+        let items = fmstore::tree::scan_items(&good).unwrap();
+        let (key, _) = items.iter().find(|i| i.1 == block.encode()).unwrap();
+        let mut o: Vec<_> = (1..=120)
+            .map(|id| Block(vec![(1, Value::Int(8)), (2, Value::Int(id))]))
+            .collect();
+        let rows = Block(vec![(2, Value::Int(1)), (6, Value::Float(f64::INFINITY))]);
+        o.push(Block(vec![
+            (1, Value::Int(9)),
+            (2, Value::Int(200)),
+            (15, Value::Bytes(rows.encode())),
+        ]));
+        let o = o.iter().map(|o| (2, Value::Bytes(o.encode()))).collect();
+        let mut b = good.clone();
+        put(&mut b, key.clone(), Block(o).encode(), Pages::default()).unwrap();
+        let ls = fmp12::layouts::layouts(&File::from_bytes(b.clone()).unwrap()).unwrap();
+        let l = ls.iter().find(|x| x.id == l.id).unwrap();
+        let up = |o: &&LayoutObject| l.objects.iter().find(|p| Some(p.id) == o.parent);
+        for o in &l.objects {
+            let above = std::iter::successors(Some(o), up).count();
+            assert!(above <= 102, "{above}");
+        }
+        let portal = l.objects.iter().find_map(|o| o.portal).unwrap();
+        assert!(portal.1 <= 10_000, "{portal:?}");
+        b
+    };
     // A calculation of 60 000 repetitions, all with a value.
     let mut ed = Editor::open(&f).unwrap();
     let t = ed.table_id("Shop").unwrap();
@@ -318,6 +348,7 @@ fn hand_made_damage() {
             ("many".into(), many),
             ("flags".into(), flags),
             ("own".into(), own),
+            ("deep".into(), deep),
             ("two".into(), two),
             ("good".into(), good),
         ],

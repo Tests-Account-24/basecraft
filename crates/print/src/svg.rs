@@ -88,9 +88,14 @@ fn near(rings: &[(Vec<(f64, f64)>, bool)], p: (f64, f64), half: f64) -> bool {
     })
 }
 
+/// The most sample and point pairs of [`raster`]: a second or so. An icon
+/// of 1 000 points at 256 × 256 takes a sixth.
+const MAX_WORK: usize = 4_000_000_000;
+
 /// `svg` drawn in a `w` × `h` RGBA image (unmultiplied, 3 × 3 samples a
 /// pixel), `colour` inside its `fm_fill` group; later paths over earlier
-/// ones. `None` when nothing in the SVG can be drawn.
+/// ones. `None` when nothing in the SVG can be drawn, or too much
+/// ([`MAX_WORK`]).
 pub fn raster(svg: &[u8], w: usize, h: usize, colour: [u8; 3]) -> Option<Vec<[u8; 4]>> {
     const N: usize = 3;
     let paths = icon_paths(svg, colour.map(|c| f64::from(c) / 255.0));
@@ -99,6 +104,13 @@ pub fn raster(svg: &[u8], w: usize, h: usize, colour: [u8; 3]) -> Option<Vec<[u8
     }
     let scale = (w as f64 / ICON_VIEW, h as f64 / ICON_VIEW);
     let shapes: Vec<_> = paths.iter().map(|p| (rings(p, scale), p)).collect();
+    // Every sample may look at every point: a drawing with a huge number
+    // of them would take minutes.
+    let points: usize = (shapes.iter().flat_map(|(r, _)| r)).map(|r| r.0.len()).sum();
+    let work = (w.saturating_mul(h).saturating_mul(N * N)).saturating_mul(points.max(1));
+    if work > MAX_WORK {
+        return None;
+    }
     let mut out = Vec::with_capacity(w * h);
     for y in 0..h {
         for x in 0..w {
@@ -234,6 +246,15 @@ mod tests {
             svg(r#"<g transform="translate(0,24) scale(1,-1)"><path d="M0 0H24V6H0Z"/></g>"#);
         assert_eq!(ink(&flip, 12, 21), 255);
         assert_eq!(ink(&flip, 12, 3), 0);
+    }
+
+    /// A drawing of very many points, or a huge size, is left out.
+    #[test]
+    fn endless_drawings_are_left_out() {
+        let path = |n: usize| format!(r#"<svg><path d="M0 0{}"/></svg>"#, "L9 9L0 9".repeat(n));
+        assert!(raster(path(1).as_bytes(), 24, 24, [0; 3]).is_some());
+        assert!(raster(path(400_000).as_bytes(), 24, 24, [0; 3]).is_none());
+        assert!(raster(path(1).as_bytes(), 1 << 20, 1 << 20, [0; 3]).is_none());
     }
 
     #[test]

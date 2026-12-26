@@ -271,14 +271,21 @@ fn run(ev: &mut Evaluator, a: &[Value]) -> Result<String, cal01::SqlError> {
         now,
     };
     let args: Vec<cal01::Value> = a[3..].iter().map(to_cal01).collect();
-    cal01::sql::execute(
-        &a[0].to_text(),
-        &a[1].to_text(),
-        &a[2].to_text(),
-        &args,
-        &host,
-        current_locale(),
-    )
+    let exec = || {
+        cal01::sql::execute(
+            &a[0].to_text(),
+            &a[1].to_text(),
+            &a[2].to_text(),
+            &args,
+            &host,
+            current_locale(),
+        )
+    };
+    // cal01 takes a chain of 2 000 operators, one call deeper each.
+    #[cfg(not(target_arch = "wasm32"))]
+    return stacker::maybe_grow(8 * 1024 * 1024, 16 * 1024 * 1024, exec);
+    #[cfg(target_arch = "wasm32")]
+    exec()
 }
 
 /// ExecuteSQL ( query ; fieldSeparator ; rowSeparator { ; arguments... } ):

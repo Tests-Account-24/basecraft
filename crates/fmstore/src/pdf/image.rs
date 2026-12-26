@@ -6,7 +6,7 @@
 //!   sample, colour types 0, 2, 3, 4, 6, not interlaced. 🔸 16-bit and
 //!   sub-byte depths and Adam7 are refused (`None`).
 
-use crate::xlsx::inflate;
+use crate::xlsx::{MAX_INFLATED, inflate_max};
 
 /// Decoded pixels: `color` has `channels` samples per pixel (1 grey,
 /// 3 RGB, 4 CMYK for JPEG); `alpha` one per pixel when the source has
@@ -42,7 +42,7 @@ pub fn jpeg_info(d: &[u8]) -> Option<(u32, u32, u8)> {
         let len = usize::from(u16::from_be_bytes([*d.get(at + 2)?, *d.get(at + 3)?]));
         // SOF0–SOF15 except DHT (C4), JPG (C8), DAC (CC).
         if (0xC0..=0xCF).contains(&m) && !matches!(m, 0xC4 | 0xC8 | 0xCC) {
-            let s = d.get(at + 4..at + 2 + len)?;
+            let s = d.get(at + 4..at + 2 + len).filter(|s| s.len() >= 6)?;
             let h = u16::from_be_bytes([s[1], s[2]]);
             let w = u16::from_be_bytes([s[3], s[4]]);
             return Some((u32::from(w), u32::from(h), *s.get(5)?));
@@ -92,9 +92,11 @@ pub fn decode_png(d: &[u8]) -> Option<Pixels> {
         _ => return None,
     };
     let (w, h) = (width as usize, height as usize);
-    let raw = inflate(idat.get(2..)?)?;
     let stride = w * bpp;
-    if raw.len() < h * (stride + 1) {
+    let need = h.checked_mul(stride + 1).filter(|n| *n <= MAX_INFLATED)?;
+    // A little more than the pixels is ignored.
+    let raw = inflate_max(idat.get(2..)?, need + 0x1_0000)?;
+    if raw.len() < need {
         return None;
     }
     let mut px = vec![0u8; h * stride];

@@ -673,9 +673,18 @@ impl Huff {
     }
 }
 
+/// The most bytes read out of one compressed file: a few packed kilobytes
+/// can otherwise hold more than the memory.
+pub(crate) const MAX_INFLATED: usize = 1 << 30;
+
 /// A raw DEFLATE stream (RFC 1951): stored, fixed and dynamic blocks.
-/// `None` when it is malformed.
+/// `None` when it is malformed or over [`MAX_INFLATED`].
 pub fn inflate(data: &[u8]) -> Option<Vec<u8>> {
+    inflate_max(data, MAX_INFLATED)
+}
+
+/// As [`inflate`], `None` when there are more than `max` bytes.
+pub(crate) fn inflate_max(data: &[u8], max: usize) -> Option<Vec<u8>> {
     const ORDER: [usize; 19] = [
         16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
     ];
@@ -722,6 +731,9 @@ pub fn inflate(data: &[u8]) -> Option<Vec<u8>> {
                     (Huff::new(&l[..nlen]), Huff::new(&l[nlen..]))
                 };
                 loop {
+                    if out.len() > max {
+                        return None;
+                    }
                     let s = usize::from(lit.decode(&mut r)?);
                     if s < 256 {
                         out.push(s as u8);
@@ -744,6 +756,9 @@ pub fn inflate(data: &[u8]) -> Option<Vec<u8>> {
             }
             _ => return None,
         }
+        if out.len() > max {
+            return None;
+        }
         if last {
             return Some(out);
         }
@@ -762,7 +777,7 @@ fn le32(b: &[u8], i: usize) -> Option<u32> {
 
 /// The entries of a ZIP archive (name, data), from its central directory,
 /// stored or deflated, each CRC checked. `None` when it is not a readable
-/// archive.
+/// archive, or holds more than [`MAX_INFLATED`] bytes in all.
 pub fn unzip(z: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
     let end = (0..z.len().checked_sub(21)?)
         .rev()
@@ -770,6 +785,7 @@ pub fn unzip(z: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
     let n = le16(z, end + 10)?;
     let mut at = le32(z, end + 16)? as usize;
     let mut out = vec![];
+    let mut left = MAX_INFLATED;
     for _ in 0..n {
         if le32(z, at)? != 0x0201_4B50 {
             return None;
@@ -788,9 +804,10 @@ pub fn unzip(z: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
         let packed = z.get(start..start + size)?;
         let data = match method {
             0 => packed.to_vec(),
-            8 => inflate(packed)?,
+            8 => inflate_max(packed, left)?,
             _ => return None,
         };
+        left = left.checked_sub(data.len())?;
         if crc32(&data) != crc {
             return None;
         }
@@ -820,7 +837,9 @@ fn unescape(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out += &rest[..i];
         rest = &rest[i..];
-        let Some(j) = rest.find(';') else { break };
+        // The `;` is looked for nearby only: many `&` without one would
+        // each read the rest of the text.
+        let j = rest.bytes().take(32).position(|b| b == b';').unwrap_or(1);
         let ent = &rest[1..j];
         let c = match ent {
             "amp" => Some('&'),
@@ -849,34 +868,37 @@ fn unescape(s: &str) -> String {
     out + rest
 }
 
-fn tokens(xml: &str) -> Vec<Tok> {
-    let mut out = vec![];
+/// The tokens one by one: a list of them takes many times the memory of
+/// the text.
+fn tokens(xml: &str) -> impl Iterator<Item = Tok> + '_ {
     let mut rest = xml;
+    std::iter::from_fn(move || next_token(&mut rest))
+}
+
+fn next_token(rest: &mut &str) -> Option<Tok> {
     while !rest.is_empty() {
-        let Some(i) = rest.find('<') else {
-            out.push(Tok::Text(unescape(rest)));
-            break;
-        };
+        let i = rest.find('<').unwrap_or(rest.len());
         if i > 0 {
-            out.push(Tok::Text(unescape(&rest[..i])));
+            let (text, after) = rest.split_at(i);
+            *rest = after;
+            return Some(Tok::Text(unescape(text)));
         }
-        rest = &rest[i..];
         if let Some(r) = rest.strip_prefix("<![CDATA[") {
             let e = r.find("]]>").unwrap_or(r.len());
-            out.push(Tok::Text(r[..e].to_string()));
-            rest = r.get(e + 3..).unwrap_or("");
-            continue;
+            *rest = r.get(e + 3..).unwrap_or("");
+            return Some(Tok::Text(r[..e].to_string()));
         }
         let close = if rest.starts_with("<!--") { "-->" } else { ">" };
-        let e = rest.find(close).map_or(rest.len(), |e| e + close.len());
-        let tag = &rest[1..e.saturating_sub(1).max(1)];
-        rest = &rest[e..];
+        let (tag, after) = match rest.find(close) {
+            Some(e) => (&rest[1..e + close.len() - 1], &rest[e + close.len()..]),
+            None => (&rest[1..], ""),
+        };
+        *rest = after;
         if tag.starts_with(['?', '!']) {
             continue;
         }
         if let Some(name) = tag.strip_prefix('/') {
-            out.push(Tok::Close(local(name.trim())));
-            continue;
+            return Some(Tok::Close(local(name.trim())));
         }
         let empty = tag.ends_with('/');
         let tag = tag.trim_end_matches('/');
@@ -887,14 +909,14 @@ fn tokens(xml: &str) -> Vec<Tok> {
             let key = local(a[..eq].trim());
             let v = a[eq + 1..].trim_start();
             let Some(q) = v.chars().next() else { break };
-            let v = &v[1..];
+            let v = &v[q.len_utf8()..];
             let end = v.find(q).unwrap_or(v.len());
             attrs.push((key, unescape(&v[..end])));
-            a = v.get(end + 1..).unwrap_or("");
+            a = v.get(end + q.len_utf8()..).unwrap_or("");
         }
-        out.push(Tok::Open(local(&tag[..name_end]), attrs, empty));
+        return Some(Tok::Open(local(&tag[..name_end]), attrs, empty));
     }
-    out
+    None
 }
 
 fn attr<'a>(attrs: &'a [(String, String)], k: &str) -> Option<&'a str> {
@@ -924,15 +946,23 @@ pub struct Workbook {
 /// a readable `.xlsx`.
 pub const CONVERT_ALERT: &str = "Impossible de convertir le fichier au format sélectionné.";
 
+/// Excel's last row, and its last column `XFD` (letters).
+const MAX_ROW: usize = 1_048_576;
+const MAX_COLUMN_LETTERS: usize = 3;
+
 /// The zero-based column and one-based row of `B12`.
 fn cell_ref(r: &str) -> Option<(usize, usize)> {
     let split = r.find(|c: char| c.is_ascii_digit())?;
     let (letters, digits) = r.split_at(split);
+    if letters.len() > MAX_COLUMN_LETTERS {
+        return None;
+    }
     let col = letters.bytes().try_fold(0usize, |a, b| {
         b.is_ascii_uppercase()
             .then(|| a * 26 + usize::from(b - b'A') + 1)
     })?;
-    Some((col.checked_sub(1)?, digits.parse().ok()?))
+    let row = digits.parse().ok().filter(|&r| r <= MAX_ROW)?;
+    Some((col.checked_sub(1)?, row))
 }
 
 /// `target` of a relationship of the part `base` (`xl/workbook.xml`) as a
@@ -966,15 +996,14 @@ pub fn read_xlsx(data: &[u8]) -> Option<Workbook> {
             .find(|e| e.0 == name)
             .map(|e| String::from_utf8_lossy(&e.1).into_owned())
     };
-    let types = tokens(&part("[Content_Types].xml")?);
-    let wb_path = types.iter().find_map(|t| match t {
+    let wb_path = tokens(&part("[Content_Types].xml")?).find_map(|t| match t {
         Tok::Open(n, a, _) if n == "Override" => {
-            let main = attr(a, "ContentType")?.ends_with(".sheet.main+xml");
-            main.then(|| attr(a, "PartName").map(|p| p.trim_start_matches('/').to_string()))?
+            let main = attr(&a, "ContentType")?.ends_with(".sheet.main+xml");
+            main.then(|| attr(&a, "PartName").map(|p| p.trim_start_matches('/').to_string()))?
         }
         _ => None,
     })?;
-    let (sheet, rid) = tokens(&part(&wb_path)?).into_iter().find_map(|t| match t {
+    let (sheet, rid) = tokens(&part(&wb_path)?).find_map(|t| match t {
         Tok::Open(n, a, _) if n == "sheet" => {
             Some((attr(&a, "name")?.to_string(), attr(&a, "id")?.to_string()))
         }
@@ -982,12 +1011,12 @@ pub fn read_xlsx(data: &[u8]) -> Option<Workbook> {
     })?;
     let file = wb_path.rsplit('/').next().unwrap_or_default();
     let rels_path = resolve(&wb_path, &format!("_rels/{file}.rels"));
-    let rels = tokens(&part(&rels_path).unwrap_or_default());
+    let rels = part(&rels_path).unwrap_or_default();
     // The target of the relationship whose `key` passes `pred`.
     let target = |key: &str, pred: &dyn Fn(&str) -> bool| {
-        rels.iter().find_map(|t| match t {
-            Tok::Open(n, a, _) if n == "Relationship" && attr(a, key).is_some_and(pred) => {
-                Some(resolve(&wb_path, attr(a, "Target")?))
+        tokens(&rels).find_map(|t| match t {
+            Tok::Open(n, a, _) if n == "Relationship" && attr(&a, key).is_some_and(pred) => {
+                Some(resolve(&wb_path, attr(&a, "Target")?))
             }
             _ => None,
         })
@@ -1027,12 +1056,16 @@ pub fn read_xlsx(data: &[u8]) -> Option<Workbook> {
     let (mut row, mut col) = (0usize, 0usize);
     let mut cell: Option<(String, String)> = None; // (type, text)
     let mut grab = false;
+    // What blank cells and repeated shared strings may still take: a few
+    // bytes of the file can ask for very many of either.
+    let mut left = MAX_INFLATED;
     for t in tokens(&part(&sheet_path)?) {
         match t {
             Tok::Open(n, a, e) => match n.as_str() {
                 "row" => {
                     row = attr(&a, "r")
                         .and_then(|r| r.parse().ok())
+                        .filter(|&r| r <= MAX_ROW)
                         .unwrap_or(row + 1);
                     col = 0;
                     if rows.len() < row {
@@ -1069,8 +1102,13 @@ pub fn read_xlsx(data: &[u8]) -> Option<Workbook> {
                             "str" | "inlineStr" | "e" => Some(XCell::Text(v)),
                             _ => (!v.is_empty()).then(|| XCell::Num(v.trim().to_string())),
                         };
+                        if let Some(XCell::Text(s)) = &x {
+                            left = left.checked_sub(s.len())?;
+                        }
                         let line = &mut rows[r];
                         if line.len() <= col {
+                            let blank = col - line.len();
+                            left = left.checked_sub(blank * size_of::<Option<XCell>>())?;
                             line.resize(col + 1, None);
                         }
                         line[col] = x;

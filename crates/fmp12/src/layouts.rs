@@ -1229,7 +1229,9 @@ fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
     let portal = r.block(15).map(|p| {
         (
             p.int(2).unwrap_or(0),
-            p.float(6).unwrap_or(1.0) as u32,
+            p.float(6)
+                .unwrap_or(1.0)
+                .min(fmstore::layouts::MAX_PORTAL_ROWS) as u32,
             p.int(5).unwrap_or(1) as u32,
         )
     });
@@ -1407,8 +1409,8 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
             for o in objects.iter_mut() {
                 o.parent = kids.get(&o.id).copied();
             }
-            bound_nesting(&mut objects);
         }
+        bound_nesting(&mut objects);
         let stacking: Vec<u64> = objs
             .iter()
             .flat_map(|l| &l.stacking)

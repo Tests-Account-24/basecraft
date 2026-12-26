@@ -334,7 +334,8 @@ impl Table {
 
     /// New Record: returns its index.
     pub fn new_record(&mut self) -> usize {
-        self.next_record_id += 1;
+        // A damaged file may say that every id is taken.
+        self.next_record_id = self.next_record_id.saturating_add(1);
         self.records.push(Record {
             id: self.next_record_id,
             ..Record::default()

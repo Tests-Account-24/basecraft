@@ -1900,7 +1900,11 @@ pub fn append_pdf(
     let mut w = Writer {
         buf,
         offsets: BTreeMap::new(),
-        next: u32::try_from(size).map_err(|_| BAD)?,
+        // Room above for the new objects.
+        next: u32::try_from(size)
+            .ok()
+            .filter(|n| *n < u32::MAX / 2)
+            .ok_or(BAD)?,
     };
     let (kids, node) = emit_pages(&mut w, pages, setup, &mut fonts);
     emit_fonts(&mut w, &fonts);
@@ -2056,7 +2060,13 @@ fn write_dict(d: &[(String, PdfObj)]) -> String {
 struct Lex<'a> {
     d: &'a [u8],
     at: usize,
+    /// Arrays and dictionaries open around the value being read.
+    depth: usize,
 }
+
+/// Values nested deeper than this do not read (a hostile file would
+/// exhaust the stack).
+const MAX_DEPTH: usize = 200;
 
 fn delim(c: u8) -> bool {
     c.is_ascii_whitespace() || c == 0 || b"()<>[]{}/%".contains(&c)
@@ -2088,7 +2098,8 @@ impl Lex<'_> {
         while self.d.get(self.at).is_some_and(|&c| !delim(c)) {
             self.at += 1;
         }
-        std::str::from_utf8(&self.d[s..self.at]).unwrap_or("")
+        // An offset of the file may start past its end.
+        std::str::from_utf8(self.d.get(s..self.at).unwrap_or_default()).unwrap_or("")
     }
 
     fn uint(&mut self) -> Option<u64> {
@@ -2096,6 +2107,16 @@ impl Lex<'_> {
     }
 
     fn value(&mut self) -> Option<PdfObj> {
+        if self.depth > MAX_DEPTH {
+            return None;
+        }
+        self.depth += 1;
+        let v = self.value_in();
+        self.depth -= 1;
+        v
+    }
+
+    fn value_in(&mut self) -> Option<PdfObj> {
         self.ws();
         let c = *self.d.get(self.at)?;
         match c {
@@ -2245,6 +2266,7 @@ impl<'a> PdfReader<'a> {
         let mut lx = Lex {
             d: data,
             at: sx + 9,
+            depth: 0,
         };
         let startxref = usize::try_from(lx.uint()?).ok()?;
         let mut xref = BTreeMap::new();
@@ -2255,7 +2277,11 @@ impl<'a> PdfReader<'a> {
             if !seen.insert(off) {
                 return None;
             }
-            let mut lx = Lex { d: data, at: off };
+            let mut lx = Lex {
+                d: data,
+                at: off,
+                depth: 0,
+            };
             if lx.word() != "xref" {
                 return None;
             }
@@ -2269,7 +2295,7 @@ impl<'a> PdfReader<'a> {
                 for i in 0..count {
                     let o = lx.uint()?;
                     lx.uint()?;
-                    let n = start + u32::try_from(i).ok()?;
+                    let n = start.checked_add(u32::try_from(i).ok()?)?;
                     if lx.word() == "n" {
                         xref.entry(n).or_insert(usize::try_from(o).ok()?);
                     }
@@ -2305,6 +2331,7 @@ impl<'a> PdfReader<'a> {
         let mut lx = Lex {
             d: self.data,
             at: *self.xref.get(&n)?,
+            depth: 0,
         };
         if lx.uint()? != u64::from(n) {
             return None;
@@ -2328,7 +2355,7 @@ impl<'a> PdfReader<'a> {
             PdfObj::Ref(l, _) if depth == 0 => self.object_at(*l, 1)?.int()?,
             o => o.int()?,
         };
-        let data = self.data.get(lx.at..lx.at + usize::try_from(len).ok()?)?;
+        let data = self.data.get(lx.at..)?.get(..usize::try_from(len).ok()?)?;
         Some(PdfObj::Stream(d, data.to_vec()))
     }
 

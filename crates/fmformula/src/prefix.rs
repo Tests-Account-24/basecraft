@@ -27,6 +27,8 @@ pub fn exec_of_source(src: &[Tok], params: &[String]) -> Result<Vec<Tok>, Error>
             .collect(),
         next: params.len() as u16,
         list: 0,
+        depth: 0,
+        height: 0,
     };
     let mut node = p.expr(0)?;
     if p.i != p.t.len() {
@@ -45,7 +47,17 @@ struct P<'a> {
     next: u16,
     /// Where the binding list being read starts in `scope`.
     list: usize,
+    /// Expressions open around the one being read.
+    depth: usize,
+    /// The height of the tree of the last expression read.
+    height: usize,
 }
+
+/// Source nested deeper than this, or whose tree is higher, is refused, as
+/// cal01 does: a hostile file would exhaust the stack.
+const MAX_NESTING: usize = 200;
+const MAX_HEIGHT: usize = 2000;
+const TOO_DEEP: Error = Error::Malformed("nested too deeply");
 
 fn one() -> Result<Node, Error> {
     Ok(Node::leaf(Tok::Num(
@@ -104,6 +116,7 @@ impl P<'_> {
     }
 
     fn expr(&mut self, min: u8) -> Result<Node, Error> {
+        let outer = std::mem::take(&mut self.height);
         let mut lhs = self.unary()?;
         while let Some(&Tok::Op(c)) = self.peek() {
             let Some(l) = level(c).filter(|&l| l >= min) else {
@@ -111,16 +124,32 @@ impl P<'_> {
             };
             self.i += 1;
             let rhs = self.expr(l + 1)?;
+            self.height += 1;
+            if self.height > MAX_HEIGHT {
+                return Err(TOO_DEEP);
+            }
             lhs = Node {
                 tok: Tok::Op(c),
                 args: vec![lhs, rhs],
             };
         }
+        self.height = outer.max(self.height);
         Ok(lhs)
     }
 
     /// `-` is `2C` and `+` is `GetAsNumber` `68` in `06` (CAL-42a §2.4).
     fn unary(&mut self) -> Result<Node, Error> {
+        if self.depth >= MAX_NESTING {
+            return Err(TOO_DEEP);
+        }
+        self.depth += 1;
+        let n = self.unary_in();
+        self.depth -= 1;
+        self.height += 1;
+        n
+    }
+
+    fn unary_in(&mut self) -> Result<Node, Error> {
         let tok = match self.peek() {
             Some(Tok::Op(0x26)) => Tok::Op(codes::NEG),
             Some(Tok::Op(0x25)) => Tok::func(Code::Byte(codes::GET_AS_NUMBER)),

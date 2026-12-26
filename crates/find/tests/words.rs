@@ -59,3 +59,20 @@ fn words_and_punctuation() {
         )
     );
 }
+
+/// Many `*` in one word: the time grew by a factor for each.
+#[test]
+fn many_wildcards() {
+    let mut t = MemTable::new(fmlocale::fr_fr());
+    t.add_field("w", FieldType::Text, Language::English);
+    t.add_record(1, &[("w", &"a".repeat(40))]);
+    t.add_record(2, &[("w", &format!("{}b", "a".repeat(40)))]);
+    let r = Request {
+        omit: false,
+        criteria: vec![("w".into(), format!("{}b", "*a".repeat(20)))],
+    };
+    let start = std::time::Instant::now();
+    let found: Vec<_> = find(&t, &[r], Scope::New, 1).into_iter().flatten().collect();
+    assert_eq!(found, [2]);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}

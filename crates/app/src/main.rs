@@ -57,6 +57,8 @@ mod journey3_tests;
 mod journey_tests;
 #[cfg(test)]
 mod large_tests;
+#[cfg(test)]
+mod hostile_tests;
 mod launch;
 #[cfg(test)]
 mod lay02_tests;

@@ -1582,3 +1582,48 @@ fn cal41b_summary() {
 fn cal41b_27_summary() {
     run("CAL-41b §2.7", cal41b_27());
 }
+
+/// Queries made to overflow the stack or never end: refused or answered.
+#[test]
+fn endless_queries() {
+    // A debug build takes 12 MB for the longest chain, a release one 2 of
+    // the 8 that calc gives.
+    let run = || {
+        let ctx = Sql::new();
+        let one = |what: &str| {
+            let q = format!("SELECT {what} FROM fnd WHERE id = 1");
+            cal01::sql::execute(&q, "", "", &[], &ctx, loc())
+        };
+        for open in ["(", "NOT ", "- ", "1 + ("] {
+            assert!(one(&open.repeat(50_000)).is_err(), "{open}");
+        }
+        assert_eq!(one(&vec!["1"; 1900].join("+")).unwrap(), "1900");
+        assert!(one(&vec!["1"; 50_000].join("+")).is_err());
+        assert_eq!(one("SPACE(1000000000000000000)").unwrap(), "");
+        assert_eq!(one("SPACE(3) || 'x'").unwrap(), "   x");
+        let _ = one("CAST('1e2000000000' AS NUMERIC)");
+        let like = |s: &str, p: &str| {
+            let q = format!("SELECT 1 FROM fnd WHERE id = 1 AND '{s}' LIKE '{p}'");
+            cal01::sql::execute(&q, "", "", &[], &ctx, loc()).unwrap() == "1"
+        };
+        let a = "a".repeat(60);
+        assert!(!like(&a, &format!("{}b", "%a".repeat(30))));
+        assert!(like(&a, &"%a".repeat(30)));
+        for (p, want) in [
+            ("abcabd", true),
+            ("%", true),
+            ("a%d", true),
+            ("%abd", true),
+            ("%ab%", true),
+            ("_b%_", true),
+            ("abcabd%", true),
+            ("%c", false),
+            ("abcabd_", false),
+            ("b%", false),
+        ] {
+            assert_eq!(like("abcabd", p), want, "{p}");
+        }
+    };
+    let t = std::thread::Builder::new().stack_size(16 << 20).spawn(run);
+    t.unwrap().join().unwrap();
+}

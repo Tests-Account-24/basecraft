@@ -4,7 +4,7 @@
 
 use crate::Error;
 use crate::codes::{self, Code, Shape};
-use crate::token::{Form, Tok, decode, encode};
+use crate::token::{Form, MAX_DEPTH, Tok, decode, encode};
 use std::collections::BTreeMap;
 
 /// An operator or function with its operands in stored order, or a leaf.
@@ -81,14 +81,22 @@ fn function_args(
 pub fn parse_exec(bytes: &[u8], hints: &BTreeMap<u8, usize>) -> Result<Node, Error> {
     let toks = decode(bytes, Form::Exec)?;
     let mut it = toks.into_iter();
-    let node = build(&mut it, hints)?;
+    let node = build(&mut it, hints, 0)?;
     match it.next() {
         None => Ok(node),
         Some(_) => Err(Error::Malformed("bytes after the expression")),
     }
 }
 
-fn build(it: &mut impl Iterator<Item = Tok>, hints: &BTreeMap<u8, usize>) -> Result<Node, Error> {
+fn build(
+    it: &mut impl Iterator<Item = Tok>,
+    hints: &BTreeMap<u8, usize>,
+    depth: usize,
+) -> Result<Node, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Malformed("nested too deeply"));
+    }
+    let depth = depth + 1;
     let tok = it.next().ok_or(Error::Truncated)?;
     if let Tok::Function {
         code: Code::Byte(codes::WHILE),
@@ -99,19 +107,21 @@ fn build(it: &mut impl Iterator<Item = Tok>, hints: &BTreeMap<u8, usize>) -> Res
         // loop bindings and the result (see [`codes::WHILE`]).
         let mut args = Vec::new();
         for _ in 0..=k {
-            args.push(build(it, hints)?);
+            args.push(build(it, hints, depth)?);
         }
         let Some(Tok::Count(m)) = it.next() else {
             return Err(Error::Malformed("While count"));
         };
         args.push(Node::leaf(Tok::Count(m)));
         for _ in 0..=m {
-            args.push(build(it, hints)?);
+            args.push(build(it, hints, depth)?);
         }
         return Ok(Node { tok, args });
     }
     let n = operands(&tok, hints)?;
-    let args = (0..n).map(|_| build(it, hints)).collect::<Result<_, _>>()?;
+    let args = (0..n)
+        .map(|_| build(it, hints, depth))
+        .collect::<Result<_, _>>()?;
     Ok(Node { tok, args })
 }
 
