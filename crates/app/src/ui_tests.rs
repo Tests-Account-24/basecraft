@@ -5378,6 +5378,9 @@ fn a_layout_without_access_shows_nothing() {
     restrict(&mut app, |s| s.set_item(LAYOUTS, Some(77), NO_ACCESS, 0));
     // As when the file is opened: not in the app's list.
     app.doc.as_mut().unwrap().layouts.retain(|l| l.id != 77);
+    // Nor after a commit writes the file and reads its layouts again.
+    crate::design::reload_layouts(app.doc.as_mut().unwrap());
+    assert!(app.doc.as_ref().unwrap().layouts.iter().all(|l| l.id != 77));
     let first = app.layout;
     let mut h = harness_for(app);
     h.run_steps(3);
@@ -5393,6 +5396,7 @@ fn a_layout_without_access_shows_nothing() {
     h.run_steps(3);
     assert_eq!(h.state().engine.as_ref().unwrap().session.last_error, 0);
     assert_eq!(h.state().win.layout, 77);
+    crate::design::reload_layouts(h.state_mut().doc.as_mut().unwrap());
     for mode in [Mode::Browse, Mode::Preview, Mode::Find] {
         h.state_mut().mode = Some(mode);
         h.run_steps(3);

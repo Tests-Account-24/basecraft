@@ -835,14 +835,7 @@ impl App {
         {
             {
                 // Layouts the account has no access to are not listed.
-                let layouts = db
-                    .layouts
-                    .iter()
-                    .filter(|l| {
-                        l.is_layout() && db.layout_access(l.id) != fmp12::security::NO_ACCESS
-                    })
-                    .cloned()
-                    .collect();
+                let layouts = design::shown_layouts(&db);
                 let engine = script::Engine::load(&file).ok();
                 let triggers = fmp12::triggers::triggers(&file).unwrap_or_default();
                 // APP-02 §2.2: « Masquer toutes les barres d'outils ».
