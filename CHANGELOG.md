@@ -6,6 +6,8 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-26
+
 ### Security
 
 - Layouts an account has no access to were listed and could be opened after
@@ -328,4 +330,6 @@ issue #1, among others:
   macOS and the web.
 - The builds are not code-signed.
 
-[Unreleased]: https://github.com/ripleyXLR8/basecraft/commits/main
+[Unreleased]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.1...main
+[0.1.1]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/ripleyXLR8/basecraft/releases/tag/v0.1.0
