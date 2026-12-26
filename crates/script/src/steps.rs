@@ -826,6 +826,11 @@ impl Engine {
                 })
             }
             SAVE_AS_PDF => (|| {
+                // FileMaker 26: a layout of no access gives no file.
+                let layout = host.window().layout;
+                if !crate::layout_seen(host.db(), layout) {
+                    return Err(error::UNAVAILABLE);
+                }
                 let (first_page, pages) = self.pdf_pages(host, frame, p)?;
                 ui(UiRequest::SavePdf {
                     path: stored_path(p),
@@ -1545,13 +1550,13 @@ impl Engine {
         // FileMaker 26: no related record (101) comes first, and the
         // layout of another table is shown all the same.
         if fits.is_err() {
-            self.go_to_layout(host, layout)?;
+            self.enter_layout(host, layout)?;
             fits?;
         }
         if s.options & bit::NEW_WINDOW != 0 {
             self.new_window(host, frame, s, None)?;
         }
-        self.go_to_layout(host, layout)?;
+        self.enter_layout(host, layout)?;
         // The layout's own occurrence: only the layout changes.
         if target == to {
             return Ok(Flow::Next);
@@ -1902,7 +1907,7 @@ impl Engine {
         let old = std::mem::replace(host.window(), w);
         self.windows.push(old);
         if let Some(l) = layout {
-            self.go_to_layout(host, l)?;
+            self.enter_layout(host, l)?;
         }
         Ok(Flow::Next)
     }

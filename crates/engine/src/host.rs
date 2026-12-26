@@ -117,6 +117,8 @@ impl Database {
                 .layouts
                 .iter()
                 .filter(|l| !l.is_folder() && (l.is_separator() || l.table_occurrence != 0))
+                // FileMaker 26: those of no access are left out.
+                .filter(|l| self.layout_access(l.id) != fmp12::security::NO_ACCESS)
                 .map(|l| cs::Layout {
                     id: l.id as u64,
                     name: l.name.clone(),

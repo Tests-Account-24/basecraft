@@ -1524,7 +1524,12 @@ fn layout_table(db: &Database, layout: u32) -> Option<(u32, &engine::Table)> {
 /// of it is seen.
 fn seen_layout(db: &Database, id: u32) -> Option<&fmp12::layouts::Layout> {
     let l = db.layouts.iter().find(|l| l.id == id)?;
-    (db.layout_access(id) != fmp12::security::NO_ACCESS).then_some(l)
+    layout_seen(db, id).then_some(l)
+}
+
+/// Whether the account has access to layout `id`.
+fn layout_seen(db: &Database, id: u32) -> bool {
+    db.layout_access(id) != fmp12::security::NO_ACCESS
 }
 
 /// Calculation environment of a step: the frame's locals, the engine's
@@ -2709,13 +2714,20 @@ impl Engine {
         );
         if let Some(l) = layout {
             flags.insert("layoutname", Value::text(&l.name));
-            let n = db.layouts.iter().position(|x| x.id == l.id).unwrap_or(0) + 1;
+            // The layouts of no access do not count (FileMaker 26).
+            let mut seen = db.layouts.iter().filter(|x| layout_seen(db, x.id));
+            let n = seen.position(|x| x.id == l.id).unwrap_or(0) + 1;
             flags.insert("layoutnumber", num(n));
             // Records via this layout: 0 none, 1 view only, 2 modifiable.
             let access = db.layout_records(l.id).saturating_sub(1);
             flags.insert("layoutaccess", num(access as usize));
+        } else {
+            // FileMaker 26, on a layout of no access.
+            flags.insert("layoutname", Value::empty());
+            flags.insert("layoutnumber", num(0));
+            flags.insert("layoutaccess", num(0));
         }
-        if let Some(t) = layout.and(db.table(table)) {
+        if let Some(t) = db.table(table) {
             flags.insert("layouttablename", Value::text(&t.name));
         }
         flags.insert("sortstate", num(w.sorted as usize));
@@ -3361,13 +3373,10 @@ impl Engine {
                         let name = self.eval(host, frame, c)?.to_text();
                         let db = host.db();
                         // FileMaker 26: 105 for one with no access.
-                        let open = |l: &&fmp12::layouts::Layout| {
-                            db.layout_access(l.id) != fmp12::security::NO_ACCESS
-                        };
                         let all = db
                             .layouts
                             .iter()
-                            .filter(open)
+                            .filter(|l| layout_seen(db, l.id))
                             .map(|l| (l.id, &l.name, l.is_layout()));
                         navsteps::layout_named(all, &name).unwrap_or(0)
                     }
@@ -3375,17 +3384,15 @@ impl Engine {
                         // SCR-11 §2.1: text is converted to a number.
                         let n = self.eval(host, frame, c)?.to_num().map(|n| n.to_f64());
                         let db = host.db();
-                        let all = db.layouts.iter().map(|l| (l.id, l.is_layout()));
+                        // FileMaker 26: those of no access do not count.
+                        let all = db.layouts.iter().filter(|l| layout_seen(db, l.id));
+                        let all = all.map(|l| (l.id, l.is_layout()));
                         navsteps::layout_numbered(all, n).unwrap_or(0)
                     }
                 };
-                match dest {
-                    // FileMaker 26: the one chosen in the list is entered
-                    // without access too, and shows nothing.
-                    LayoutDest::Layout(_) => self.enter_layout(host, target)?,
-                    // 🔸 By number, or the original layout.
-                    _ => self.go_to_layout(host, target)?,
-                }
+                // FileMaker 26: the one chosen in the list, or the original
+                // one, is entered without access too, and shows nothing.
+                self.enter_layout(host, target)?;
             }
             (
                 StepParams::GoToRecord {
@@ -3430,6 +3437,11 @@ impl Engine {
                 }
             }
             (StepParams::GoToField { field, select }, _) => {
+                let layout = host.window().layout;
+                if field.is_some() && !layout_seen(host.db(), layout) {
+                    host.window().field = None;
+                    return Err(engine::PRIVILEGES);
+                }
                 // SCR-11 v1.3 §2.2: the repetition given, or 1, provided
                 // some object on the layout shows it; otherwise 102 and no
                 // field active. Whether the field is on the layout at all
@@ -3605,6 +3617,10 @@ impl Engine {
                     w.requests.push(Request::default());
                     w.current_request = w.requests.len() - 1;
                 } else {
+                    let layout = host.window().layout;
+                    if !layout_seen(host.db(), layout) {
+                        return Err(engine::RECORD_DENIED);
+                    }
                     recordsteps::code(rs::new_record(&mut Recs::new(self, host)))?;
                 }
             }
