@@ -34,26 +34,39 @@ pub fn layout_numbered(
         .map(|l| l.0)
 }
 
-/// The found set a window shows on entering a layout (§2.1: each layout
-/// keeps its own).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Entered {
-    /// The one the layout had when it was left.
-    Saved,
-    /// The window's, on the same table.
-    Kept,
-    /// Every record of the layout's table.
-    All,
+/// Records `back` came to a table (made, or given back by a revert), `n`
+/// with them: a found set of all the others was every record and still is
+/// (FileMaker 26); one found or omitted stays without them. A sorted set
+/// takes them last. The current record stays.
+pub fn take_back<T: Ord + Copy>(
+    found: &mut Vec<T>,
+    current: &mut usize,
+    sorted: bool,
+    back: &[T],
+    n: usize,
+) {
+    if back.is_empty() || found.len() + back.len() != n {
+        return;
+    }
+    let at = found.get(*current).copied();
+    // New records are above the others: creation order needs no sort.
+    let between = found.last().is_some_and(|l| back.iter().any(|b| b < l));
+    let in_order = between && !sorted && found.is_sorted();
+    found.extend(back);
+    if in_order {
+        found.sort_unstable();
+        let at = at.and_then(|r| found.iter().position(|x| *x == r));
+        *current = at.unwrap_or(0);
+    } else if at.is_none() {
+        *current = 0;
+    }
 }
 
-/// What a window entering a layout on `table` from one on `here` shows;
-/// `saved` is the table of the found set the layout kept, if any.
-pub fn entered(saved: Option<u32>, table: u32, here: u32) -> Entered {
-    match saved {
-        Some(t) if t == table => Entered::Saved,
-        _ if table == here => Entered::Kept,
-        _ => Entered::All,
-    }
+/// Where a record just made goes in the found set it is made in (FileMaker
+/// 26): last, but just after the current record of a sorted set, whatever
+/// its sorted place.
+pub fn new_place(len: usize, current: usize, sorted: bool) -> usize {
+    if sorted { (current + 1).min(len) } else { len }
 }
 
 /// The repetition a field object showing `count` repetitions from
@@ -207,9 +220,6 @@ mod tests {
         assert_eq!(layout_numbered(n, Some(3.0)), Some(3));
         assert_eq!(layout_numbered(n, Some(2.0)), None);
         assert_eq!(layout_numbered(n, Some(1.7)), None);
-        assert_eq!(entered(Some(7), 7, 9), Entered::Saved);
-        assert_eq!(entered(Some(8), 7, 7), Entered::Kept);
-        assert_eq!(entered(None, 7, 9), Entered::All);
         // §2.2: repetition 2 of an object showing one.
         assert_eq!(shown_repetition(Some(2), 1, 1), None);
         assert_eq!(shown_repetition(None, 1, 1), Some(1));

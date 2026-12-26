@@ -56,54 +56,118 @@ fn nearest_key_and_related_ids() {
     assert_eq!(ids(1), "");
 }
 
-/// Several criteria: the nearest value of the last `=` one among the
-/// records the others hold for.
+/// Several criteria (FileMaker 26, facts N): the first criterion, in the
+/// relationship's order, that keeps no record moves to the nearest value
+/// among those kept before it; the later ones are ignored.
 #[test]
 fn nearest_key_with_several_criteria() {
     use fmp12::graph::{JoinOp, Predicate};
-    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Doc").unwrap()).unwrap();
-    let mut db = Database::load(&file).unwrap();
-    let d = db.tables[0].id;
-    let rl = db.add_table(&mut file, "Rl").unwrap();
-    let mut add = |db: &mut Database, t, n: &str| {
-        db.add_field(&mut file, t, &FieldSpec::new(n, DataType::Number))
-            .unwrap()
-    };
-    let [item, qty, top] = ["item", "qty", "top"].map(|n| add(&mut db, d, n));
-    let [ritem, rqty, v] = ["ritem", "rqty", "v"].map(|n| add(&mut db, rl, n));
-    let to = |db: &Database, n: &str| db.occurrences.iter().find(|o| o.name == n).unwrap().id;
-    let (dto, rto) = (to(&db, "Doc"), to(&db, "Rl"));
-    let on = |op, left_field, right_field| Predicate {
-        op,
-        left_field,
-        right_field,
-    };
-    let mut spec = RelationshipSpec::equal(dto, item, rto, ritem);
-    spec.predicates.push(on(JoinOp::Equal, qty, rqty));
-    spec.predicates.push(on(JoinOp::GreaterOrEqual, top, v));
-    db.add_relationship(&mut file, &spec).unwrap();
-    // Item 2 has the closest quantities; v 99 is over `top`.
-    for x in [[1, 10, 5], [1, 100, 6], [1, 45, 99], [2, 49, 7], [2, 51, 8]] {
-        let r = db.new_record(rl).unwrap();
-        let x = x.map(|n: i32| n.to_string());
-        let [a, b, c] = x;
-        db.set_values(rl, r, &[(ritem, a), (rqty, b), (v, c)]);
-    }
-    let r = db.new_record(d).unwrap();
-    let mut eval = |item_is: &str, src: &str| {
-        let set = [(item, item_is), (qty, "50"), (top, "20")].map(|(f, v)| (f, v.to_string()));
-        db.set_values(d, r, &set);
-        let scope = Default::default();
-        match db.eval_source_in(src, d, dto, Some(r), &scope) {
-            Ok(x) => x.to_text(),
-            Err(e) => format!("? {}", e.code),
+    let rates = [
+        ["a", "x", "10", "5"],
+        ["a", "x", "20", "15"],
+        ["a", "x", "30", "25"],
+        ["a", "y", "16", "50"],
+        ["b", "x", "12", "7"],
+        ["b", "x", "18", "40"],
+        ["c", "y", "15", "1"],
+        ["d", "x", "17", "3"],
+    ];
+    const NAMES: [&str; 4] = ["Grp", "Cat", "Qty", "Lim"];
+    // Four fields without a record.
+    const NONE: &str = "? ? ? ?";
+    let (group, qty) = (("Grp", JoinOp::Equal, "Grp"), ("Qty", JoinOp::Equal, "Qty"));
+    let less = ("Qty", JoinOp::Less, "Lim");
+    let more = ("Qty", JoinOp::Greater, "Lim");
+    let from = ("Qty", JoinOp::GreaterOrEqual, "Qty");
+    let cat = ("Cat", JoinOp::Equal, "Cat");
+    // Criteria; Grp, Cat, Qty; the record of the next lower, higher value.
+    type Row<'a> = (Vec<(&'a str, JoinOp, &'a str)>, [&'a str; 3], [&'a str; 2]);
+    let rows: Vec<Row> = vec![
+        (
+            vec![group, qty],
+            ["a", "", "17"],
+            ["a y 16 50", "a x 20 15"],
+        ),
+        (vec![qty, group], ["a", "", "17"], [NONE, "d x 17 3"]),
+        (vec![group, qty], ["c", "", "12"], [NONE, "c y 15 1"]),
+        (vec![group, qty], ["bb", "", "18"], ["b x 12 7", "c y 15 1"]),
+        (
+            vec![group, cat, qty],
+            ["a", "x", "17"],
+            ["a x 10 5", "a x 20 15"],
+        ),
+        (vec![group, less], ["c", "", "12"], ["c y 15 1", NONE]),
+        (vec![group, less], ["a", "", "99"], ["a y 16 50", NONE]),
+        (vec![group, more], ["a", "", "5"], [NONE, "a x 20 15"]),
+        (vec![group, from], ["c", "", "12"], [NONE, "c y 15 1"]),
+        (vec![more, group], ["a", "", "5"], [NONE, "c y 15 1"]),
+        // An empty key, first or last, moves nothing.
+        (vec![group, qty], ["", "", "17"], [NONE, NONE]),
+        (vec![group, qty], ["a", "", ""], [NONE, NONE]),
+        (vec![group, qty], ["bb", "", ""], [NONE, NONE]),
+        // All the criteria met: the first record made, both ways.
+        (
+            vec![group, qty],
+            ["b", "", "18"],
+            ["b x 18 40", "b x 18 40"],
+        ),
+        (
+            vec![group, less],
+            ["a", "", "12"],
+            ["a x 20 15", "a x 20 15"],
+        ),
+    ];
+    for (criteria, keys, want) in rows {
+        let file = fmp12::schema_edit::new_file("Doc").unwrap();
+        let mut file = fmp12::File::from_bytes(file).unwrap();
+        let mut db = Database::load(&file).unwrap();
+        let d = db.tables[0].id;
+        let rl = db.add_table(&mut file, "Rates").unwrap();
+        let mut fields = |db: &mut Database, t| {
+            NAMES.map(|n| {
+                let ty = match n {
+                    "Grp" | "Cat" => DataType::Text,
+                    _ => DataType::Number,
+                };
+                db.add_field(&mut file, t, &FieldSpec::new(n, ty)).unwrap()
+            })
+        };
+        let (left, right) = (fields(&mut db, d), fields(&mut db, rl));
+        let to = |db: &Database, n: &str| db.occurrences.iter().find(|o| o.name == n).unwrap().id;
+        let (dto, rto) = (to(&db, "Doc"), to(&db, "Rates"));
+        let at = |n: &str| NAMES.iter().position(|x| *x == n).unwrap();
+        let mut spec = RelationshipSpec::equal(dto, left[0], rto, right[0]);
+        let criterion = |&(l, op, r): &(&str, JoinOp, &str)| Predicate {
+            op,
+            left_field: left[at(l)],
+            right_field: right[at(r)],
+        };
+        spec.predicates = criteria.iter().map(criterion).collect();
+        db.add_relationship(&mut file, &spec).unwrap();
+        let mut add = |t, fields: &[u32], values: &[&str]| {
+            let r = db.new_record(t).unwrap();
+            let v = fields.iter().zip(values);
+            let v: Vec<_> = v.map(|(f, v)| (*f, v.to_string())).collect();
+            db.set_values(t, r, &v);
+            r
+        };
+        for x in &rates {
+            add(rl, &right, x);
         }
-    };
-    let (lower, higher) = (
-        "LookupNext ( Rl::v ; Lower )",
-        "LookupNext ( Rl::v ; Higher )",
-    );
-    assert_eq!([eval("1", lower), eval("1", higher)], ["5", "6"]);
-    assert_eq!([eval("2", lower), eval("2", higher)], ["7", "8"]);
-    assert_eq!([eval("3", lower), eval("3", higher)], ["? 401", "? 401"]);
+        let r = add(d, &left, &keys);
+        let all = NAMES.map(|n| format!("LookupNext ( Rates::{n} ; WAY )"));
+        let all = all.join(" & \" \" & ");
+        // Again with the index the first lookups leave.
+        for _ in 0..3 {
+            let got = ["Lower", "Higher"].map(|way| {
+                let scope = Default::default();
+                let src = all.replace("WAY", way);
+                match db.eval_source_in(&src, d, dto, Some(r), &scope) {
+                    Ok(x) => x.to_text(),
+                    Err(e) => format!("? {}", e.code),
+                }
+            });
+            assert_eq!(got, want, "{criteria:?} {keys:?}");
+        }
+    }
 }

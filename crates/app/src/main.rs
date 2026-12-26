@@ -16,6 +16,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use engine::{Database, Order};
 use fmp12::layouts::Layout;
 use fmstore::copies::CopyKind;
+use fmstore::runtime::navsteps;
 #[cfg(not(target_arch = "wasm32"))]
 use fmstore::session::{content_mark, same_file, write_atomic};
 
@@ -2280,39 +2281,37 @@ impl App {
     }
 
     /// Shows layout `i`. SCR-11 §2.1, as the script engine: its occurrence's
-    /// own found set comes back; one not shown yet takes the window's when
-    /// it is on the same table.
+    /// own found set comes back; one not shown yet shows every record,
+    /// unsorted ([`Self::found`]).
     pub(crate) fn show_layout(&mut self, i: usize) {
-        use fmstore::runtime::navsteps::{Entered, entered};
-        let from = self.window_occ();
-        if let Some(o) = from {
-            // No entry is every record: kept so for when it comes back.
+        if let Some(o) = self.window_occ() {
+            // Kept, with its current record, for the next script.
             self.found(o);
         }
         let l = self.doc.as_ref().and_then(|d| d.layouts.get(i));
         if let Some(id) = l.map(|l| l.id) {
             self.show_layout_id(id);
         }
-        let (Some(from), Some(to)) = (from, self.window_occ()) else {
-            return;
-        };
-        let (Some(here), Some(t)) = (self.table_in(from), self.table_in(to)) else {
-            return;
-        };
-        let saved = self.found.contains_key(&to).then_some(t);
-        if entered(saved, t, here) != Entered::Kept {
-            return;
-        }
-        fn copy<V: Clone>(m: &mut BTreeMap<Occ, V>, from: Occ, to: Occ) {
-            if let Some(v) = m.get(&from).cloned() {
-                m.insert(to, v);
+    }
+
+    /// Record `r` of table `t` was just made on occurrence `o`, whose found
+    /// set takes it at `at`: current there, and last in the other sets that
+    /// show every record, in every window (FileMaker 26).
+    pub(crate) fn join_sets(&mut self, o: Occ, t: u32, r: usize, at: usize) {
+        self.found(o).insert(at, r);
+        self.current.insert(o, at);
+        let Some(d) = self.doc.as_ref() else { return };
+        let n = d.db.table(t).map_or(0, |t| t.records.len());
+        for (x, f) in self.found.iter_mut().filter(|x| *x.0 != o) {
+            if d.db.table_of(x.0).is_some_and(|x| x.id == t) {
+                let sorted = self.sorted.get(x) == Some(&true);
+                let current = self.current.entry(*x).or_default();
+                navsteps::take_back(f, current, sorted, &[r], n);
             }
         }
-        copy(&mut self.found, from, to);
-        copy(&mut self.current, from, to);
-        copy(&mut self.sorted, from, to);
-        copy(&mut self.last_sort, from, to);
-        copy(&mut self.kept_sorts, from, to);
+        if let Some(e) = self.engine.as_mut() {
+            e.record_made(&d.db, t, r);
+        }
     }
 
     /// Occurrence `o`'s found set: every record until something changes it.
@@ -2354,14 +2353,16 @@ impl App {
         let (Some(o), Some(t)) = (self.occ(), self.table()) else {
             return;
         };
+        // Before the record is made: a set not read yet would list it.
+        let n = self.found(o).len();
         let Some(d) = self.doc.as_mut() else { return };
         let Some(r) = d.db.new_record(t) else {
             return;
         };
-        let f = self.found(o);
-        f.push(r);
-        let n = f.len();
-        self.current.insert(o, n - 1);
+        let pos = self.current.get(&o).copied().unwrap_or(0);
+        let sorted = self.sorted.get(&o) == Some(&true);
+        let at = navsteps::new_place(n, pos, sorted);
+        self.join_sets(o, t, r, at);
         self.created = Some((t, r));
         self.changed(t);
         // As FileMaker: typing goes into the new record's first field.

@@ -5,6 +5,7 @@
 use engine::Action;
 use fmstore::privileges::RecordOp;
 use fmstore::records::RecordError;
+use fmstore::runtime::navsteps;
 use fmstore::runtime::recordsteps::Records;
 
 use crate::{Engine, Host, error};
@@ -24,10 +25,18 @@ impl Recs<'_> {
     /// The found set without records that no longer exist.
     fn drop_missing(&mut self) {
         let table = Engine::context(self.host).0;
-        let n = self.host.db().table(table).map_or(0, |t| t.records.len());
+        let db = self.host.db();
+        let n = db.table(table).map_or(0, |t| t.records.len());
+        let foreign = db.foreign(table).is_some();
         let w = self.host.window();
         w.found.retain(|&r| r < n);
         w.current = w.current.min(w.found.len().saturating_sub(1));
+        // The other sets that took the record of another file.
+        if foreign {
+            let there = |r| (r < n).then_some(r);
+            w.renumber(None, table, &there);
+            self.e.renumber_back(self.host.db(), table, &there);
+        }
     }
 }
 
@@ -123,8 +132,9 @@ impl Records for Recs<'_> {
         Ok(0)
     }
 
-    /// A new record goes last in the found set, a copy right after its
-    /// original.
+    /// A new record goes in the found set by [`navsteps::new_place`], a copy
+    /// right after its original; the other sets that show every record take
+    /// it last (FileMaker 26).
     fn create(&mut self, copy: bool) -> Result<u16, RecordError> {
         let (table, _, rec) = Engine::context(self.host);
         let auto = self.e.auto_enter();
@@ -137,14 +147,12 @@ impl Records for Recs<'_> {
         let Some(r) = made else {
             return Ok(error::RECORD_MISSING as u16);
         };
+        let m = crate::Moved::made(self.host.db(), table, r);
         let w = self.host.window();
-        if copy {
-            w.found.insert(w.current + 1, r);
-            w.current += 1;
-        } else {
-            w.found.push(r);
-            w.current = w.found.len() - 1;
-        }
+        w.current = navsteps::new_place(w.found.len(), w.current, copy || w.sorted);
+        w.found.insert(w.current, r);
+        w.came_back(None, table, &m);
+        self.e.record_made(self.host.db(), table, r);
         self.e.open.push((table, r, None));
         Ok(0)
     }
@@ -206,7 +214,9 @@ impl Recs<'_> {
         let Some(t) = db.foreign(table).and_then(|d| d.table(table)) else {
             let gone = self.e.remove_records(self.host, table, &[r], cascade);
             if cascade {
-                self.e.touched(gone.iter().map(|(t, x)| (*t, x.id)));
+                let me = self.host.window().id;
+                self.e
+                    .touched(me, gone.iter().map(|(t, x)| (*t, x.id)), false);
             }
             return Ok(());
         };

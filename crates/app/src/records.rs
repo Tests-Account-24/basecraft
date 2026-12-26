@@ -1054,10 +1054,8 @@ impl App {
         };
         let Some(o) = self.occ() else { return };
         let pos = self.current.get(&o).copied().unwrap_or(0);
-        let f = self.found(o);
-        let at = (pos + 1).min(f.len());
-        f.insert(at, r);
-        self.current.insert(o, at);
+        let at = (pos + 1).min(self.found(o).len());
+        self.join_sets(o, t, r, at);
         // A new record: its serials on commit come at its commit (N08).
         self.created = Some((t, r));
         self.changed(t);

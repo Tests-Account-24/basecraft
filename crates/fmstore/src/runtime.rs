@@ -145,7 +145,8 @@
 //! (all records at the start, a new window copies its parent's) and,
 //! in find mode, its requests ([`Window::find`]). Record steps move in it:
 //! *Afficher enreg/requête/page* goes by position in the found set, a new
-//! or duplicated record is added last, a deleted one leaves it.
+//! or duplicated record is added last (after the current one in a sorted
+//! set, FileMaker 26), a deleted one leaves it.
 //! `Get ( FoundCount )`, `Get ( RecordNumber )`, `Get ( RecordID )`,
 //! `Get ( SortState )` and `Get ( WindowMode )` are [`Runtime::found_count`],
 //! [`Runtime::record_number`], [`Runtime::record_id`],
@@ -180,12 +181,13 @@
 //! entry options » sets the field's next serial value after the last one
 //! given. Insert From Index and Relookup go to [`Calc::step`].
 //!
-//! Navigation (SCR-11): each window keeps a found set per layout
+//! Navigation (SCR-11): each window keeps a found set per occurrence
 //! ([`Window::saved`]) and an [`Active`] field, repetition, object and
 //! portal row, read by `Get ( ActiveFieldName )` and the like. Choices,
 //! each 🔸 or silent in the spec:
-//! - a layout visited for the first time in a window shows the current
-//!   found set when it is on the same table, else all its table's records;
+//! - an occurrence shown for the first time in a window shows all its
+//!   table's records, unsorted (FileMaker 26); a record made joins, last,
+//!   the other sets that hold all the others, in every window;
 //!   changing layout commits the open record and leaves the active field;
 //! - Go to Layout [chosen layout] whose entry is missing keeps the table
 //!   and sets the layout (no error); [original layout] before any layout
@@ -581,7 +583,7 @@ pub struct Window {
     pub find: Option<Vec<Request>>,
     /// SCR-11: the active field, object and portal row.
     pub active: Active,
-    /// SCR-11 §2.1: layouts left → their table and found set.
+    /// SCR-11 §2.1: occurrences left → their table and found set.
     pub saved: BTreeMap<u32, (u32, FoundSet)>,
     /// SCR-16: the window's name; `None` = the file's name (the caller's
     /// default). `Some("")` after an empty Set Window Title.
@@ -2683,11 +2685,19 @@ impl Runtime {
     /// Records that are gone leave every found set; a window whose record
     /// went moves to the record now at its position, or the last one.
     fn settle(&mut self) -> Result<(), RecordError> {
+        let read = |t: u32| -> Result<HashSet<u64>, RecordError> {
+            let ids = record_ids(&self.file, t)?;
+            Ok(ids.into_iter().map(u64::from).collect())
+        };
         for w in &mut self.windows {
-            let ids: HashSet<u64> = record_ids(&self.file, w.record.table)?
-                .into_iter()
-                .map(u64::from)
-                .collect();
+            for (t, f) in w.saved.values_mut() {
+                let ids = read(*t)?;
+                let before = f.records.iter().take(f.current);
+                let at = before.filter(|r| ids.contains(r)).count();
+                f.records.retain(|r| ids.contains(r));
+                f.current = at.min(f.records.len().saturating_sub(1));
+            }
+            let ids = read(w.record.table)?;
             let f = &mut w.found;
             f.records.retain(|r| ids.contains(r));
             if ids.contains(&u64::from(w.record.id)) {
@@ -2703,11 +2713,27 @@ impl Runtime {
         Ok(())
     }
 
-    /// The front window's new record `id` (open): last in its found set.
-    fn add_found(&mut self, id: u32) {
+    /// The front window's new record `id` (open) goes in its found set
+    /// ([`navsteps::new_place`]) and joins the others that show every
+    /// record ([`navsteps::take_back`]).
+    fn add_found(&mut self, id: u32) -> Result<(), RecordError> {
+        let table = self.window().record.table;
+        let n = record_ids(&self.file, table)?.len();
+        let id = u64::from(id);
+        let front = self.windows.len() - 1;
+        let sorted = |f: &FoundSet| f.state != fmfind::sort::SortState::Unsorted;
+        for (i, w) in self.windows.iter_mut().enumerate() {
+            let saved = w.saved.values_mut().filter(|s| s.0 == table);
+            let shown = (i != front && w.record.table == table).then_some(&mut w.found);
+            for f in saved.map(|s| &mut s.1).chain(shown) {
+                let sorted = sorted(f);
+                navsteps::take_back(&mut f.records, &mut f.current, sorted, &[id], n);
+            }
+        }
         let f = &mut self.front().found;
-        f.records.push(u64::from(id));
-        f.current = f.records.len() - 1;
+        f.current = navsteps::new_place(f.records.len(), f.current, sorted(f));
+        f.records.insert(f.current, id);
+        Ok(())
     }
 
     /// The error a commit of the open record gives for a duplicate in a
@@ -4181,25 +4207,27 @@ impl Runtime {
             .ok()
             .and_then(|mut l| l.remove(&id));
         let here = self.window().record.table;
+        let from = self.context_occurrence();
         let view = entry.as_ref().map_or(0, |l| l.views().default);
-        let table = entry
+        let to = entry
             .and_then(|l| l.occurrence())
-            .and_then(|o| self.occurrence_table(o))
-            .unwrap_or(here);
-        let all = record_ids(&self.file, table)?;
-        let w = self.front();
-        if let Some(cur) = w.layout {
-            w.saved.insert(cur, (w.record.table, w.found.clone()));
+            .and_then(|o| Some((o, self.occurrence_table(o)?)));
+        let table = to.map_or(here, |t| t.1);
+        // Layouts of one occurrence share its found set.
+        if let Some((to, _)) = to.filter(|t| Some(t.0) != from) {
+            let all = record_ids(&self.file, table)?;
+            let w = self.front();
+            let saved = w.saved.remove(&to).filter(|s| s.0 == table);
+            let set = match saved {
+                Some((_, f)) => f,
+                None => FoundSet::new(all.into_iter().map(u64::from).collect()),
+            };
+            let left = std::mem::replace(&mut w.found, set);
+            if let Some(from) = from {
+                w.saved.insert(from, (here, left));
+            }
         }
-        let saved = w.saved.remove(&id);
-        w.found = match (
-            navsteps::entered(saved.as_ref().map(|s| s.0), table, here),
-            saved,
-        ) {
-            (navsteps::Entered::Saved, Some((_, f))) => f,
-            (navsteps::Entered::Kept, _) => w.found.clone(),
-            _ => FoundSet::new(all.into_iter().map(u64::from).collect()),
-        };
+        let w = self.front();
         let current = w.found.current_record().and_then(|r| u32::try_from(r).ok());
         w.record = Browse::go(table, current.unwrap_or(0));
         w.layout = Some(id);
@@ -4757,7 +4785,7 @@ impl recordsteps::Records for Runtime {
             self.with_tx(|tx, f, _, l| tx.create_record(f, table, &Record::default(), how, l))?
         };
         self.front().record = Browse::created(table, id);
-        self.add_found(id);
+        self.add_found(id)?;
         Ok(0)
     }
     fn discard(&mut self) {

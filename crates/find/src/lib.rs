@@ -749,7 +749,9 @@ fn wild(mut p: &[Elem], w: &[char], lang: Language) -> bool {
 
 /// `p`, words and punctuation with a wildcard (`a-*`), somewhere in `text`:
 /// no space inside, and no word cut at either end. `*` and `@` take
-/// punctuation too: `a-*` finds `a--b` (seen in FileMaker 26).
+/// punctuation too: `a-*` finds `a--b` (seen in FileMaker 26). But the
+/// hyphen of a leading `*-` before a digit or a `*` is one inside a word:
+/// `*-22` finds `06-01-22`, neither `a-22` nor `-22`.
 fn wild_piece(p: &[Elem], text: &str, lang: Language) -> bool {
     let chars = chars_of(text, lang);
     let classes: Vec<Class> = chars.iter().map(|&c| class_of(c)).collect();
@@ -757,15 +759,44 @@ fn wild_piece(p: &[Elem], text: &str, lang: Language) -> bool {
     for r in word_ranges(&classes, lang) {
         edge[r.start + 1..r.end].fill(false);
     }
+    let joined = match p {
+        [Elem::Star, Elem::Ch('-'), Elem::Star, ..] => true,
+        [Elem::Star, Elem::Ch('-'), Elem::Ch(c), ..] => c.is_numeric(),
+        _ => false,
+    };
+    // (The `*` before that hyphen holds from the start of its word.)
+    let (from, start): (_, &dyn Fn(usize) -> bool) = if joined {
+        (1, &|s| chars[s] == '-' && !edge[s] && !edge[s + 1])
+    } else {
+        (0, &|s| edge[s])
+    };
     // The places (element, character) already seen to lead nowhere.
     let mut seen = HashSet::new();
     (0..chars.len()).any(|s| {
-        edge[s] && {
+        start(s) && {
             let space = classes[s..].iter().position(|c| *c == Class::Space);
             let end = space.map_or(chars.len(), |n| s + n);
-            wild_from(p, 0, &chars[..end], s, &edge, lang, &mut seen)
+            wild_from(p, from, &chars[..end], s, &edge, lang, &mut seen)
         }
     })
+}
+
+/// `p` matches all of `text`, spaces too: `==06-*` finds the fields that
+/// start with `06-` (seen in FileMaker 26).
+fn wild_field(p: &[Elem], text: &str, lang: Language) -> bool {
+    let chars = chars_of(text, lang);
+    let mut edge = vec![false; chars.len()];
+    edge.push(true);
+    wild_from(p, 0, &chars, 0, &edge, lang, &mut HashSet::new())
+}
+
+/// Whether the `@` at `i` comes, alone or after others, after a digit and a
+/// hyphen: it is then no punctuation. `06-@` finds `06-a`, `06-@@` `06-01`,
+/// neither `06--1` (seen in FileMaker 26).
+fn after_digit_hyphen(p: &[Elem], i: usize) -> bool {
+    let ones = p[..i].iter().rev().take_while(|e| **e == Elem::One);
+    let before = &p[..i - ones.count()];
+    matches!(before, [.., Elem::Ch(d), Elem::Ch('-')] if d.is_numeric())
 }
 
 /// `p` from element `i` on matches `w` from `at` up to an `edge`.
@@ -795,7 +826,12 @@ fn wild_from(
     let mut next = |i, at| wild_from(p, i, w, at, edge, lang, seen);
     match e {
         Elem::Star => false,
-        Elem::One => at < w.len() && next(i + 1, at + 1),
+        Elem::One => {
+            let punct = |c: &char| matches!(class_of(*c), Class::Punct(_));
+            w.get(at)
+                .is_some_and(|c| !(punct(c) && after_digit_hyphen(p, i)))
+                && next(i + 1, at + 1)
+        }
         Elem::Digit => w.get(at).is_some_and(|c| c.is_numeric()) && next(i + 1, at + 1),
         Elem::Ch(_) => {
             let run = &p[i..];
@@ -920,6 +956,9 @@ fn text_match(tc: &TextCrit, raw: &str, lang: Language) -> bool {
         // `==jean` finds `jean`, not `Jean Dupont` (V01): the value key.
         if let Some(lit) = tc.literal.as_deref() {
             return key(lang, raw) == key(lang, lit);
+        }
+        if let [Term::Phrase(Phrase { wild: Some(p), .. }, _)] = &tc.terms[..] {
+            return wild_field(p, raw, lang);
         }
         let cw: Vec<&Vec<Elem>> = tc
             .terms
