@@ -896,15 +896,20 @@ impl App {
             d.db.restore_records(t, records);
             let m = script::Moved::new(&was, &ids(&d.db));
             self.back_windows_moved(t, &m);
-            let Some(d) = self.doc.as_ref() else { return };
-            for (o, f) in &mut self.found {
-                if d.db.table_of(o.0).is_some_and(|x| x.id == t) {
-                    let sorted = self.sorted.get(o) == Some(&true);
-                    m.found_set(f, self.current.entry(*o).or_default(), sorted);
-                }
-            }
+            self.found_moved(t, &m);
         }
         self.find_open(open);
+    }
+
+    /// Table `t`'s records moved: the found sets of its occurrences follow.
+    pub(crate) fn found_moved(&mut self, t: u32, m: &script::Moved) {
+        let Some(d) = self.doc.as_ref() else { return };
+        for (o, f) in &mut self.found {
+            if d.db.table_of(o.0).is_some_and(|x| x.id == t) {
+                let sorted = self.sorted.get(o) == Some(&true);
+                m.found_set(f, self.current.entry(*o).or_default(), sorted);
+            }
+        }
     }
 
     /// Delete Record on a portal row's record `r` of table `t`: part of the
@@ -958,6 +963,9 @@ impl App {
             return;
         }
         self.m8.removed.clear();
+        if self.foreign_pending() {
+            self.commit_foreign();
+        }
         if self.m8.lines.is_empty() {
             return;
         }
@@ -2253,7 +2261,7 @@ impl App {
         }
         let foreign = |t: u32| fmp12::graph::external_source(t).is_some();
         if let Some((pt, r)) = row.filter(|r| foreign(r.0)) {
-            self.delete_foreign(pt, r);
+            self.delete_foreign_row(pt, r);
             self.m8.portal_row = None;
             return;
         }

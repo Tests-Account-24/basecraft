@@ -1,7 +1,6 @@
 //! Words and punctuation in text finds: how many of the texts FileMaker Pro
 //! 26 found for each criterion, in a field indexed in English and in one
-//! indexed in French (criterion, English, French). Left out: `*-b`,
-//! `a-*` and `@-b`, whose wildcard matches punctuation in FileMaker only.
+//! indexed in French (criterion, English, French).
 
 #![allow(clippy::panic)]
 
@@ -24,7 +23,7 @@ const TEXTS_2: &[&str] = &[
 
 #[rustfmt::skip]
 const FOUND_2: &[(&str, usize, usize)] = &[
-    ("$45", 1, 1), ("45", 2, 2), ("100%", 1, 1), ("100", 2, 2), ("(12)", 1, 1), ("12", 2, 2), ("12)", 1, 1), ("C++", 1, 1), ("C", 4, 4), ("a-", 5, 5), ("a--b", 1, 1), ("a-b", 4, 4), ("a - b", 7, 7), ("a b", 12, 12), ("\"a-b\"", 4, 4), ("\"a b\"", 1, 1), ("a-b c", 2, 2), ("c a-b", 2, 2), ("=a-b", 3, 3), ("==a-b", 1, 1), ("==a b", 1, 1), ("a-b*", 4, 4), ("*a-b", 4, 4), ("jean-p", 2, 2), ("jean-pierre", 1, 1), ("=jean-pierre", 1, 1), ("pierre", 3, 3), ("jean pierre", 3, 3), ("l'e", 1, 1), ("d'a", 0, 0), ("aujourd'hui", 1, 1), ("06 01", 1, 1), ("&", 1, 1), ("%", 2, 2), ("-", 11, 11), ("a&b", 1, 1), ("a, b", 2, 2), ("a,b", 1, 1),
+    ("$45", 1, 1), ("45", 2, 2), ("100%", 1, 1), ("100", 2, 2), ("(12)", 1, 1), ("12", 2, 2), ("12)", 1, 1), ("C++", 1, 1), ("C", 4, 4), ("a-", 5, 5), ("a--b", 1, 1), ("a-b", 4, 4), ("a - b", 7, 7), ("a b", 12, 12), ("\"a-b\"", 4, 4), ("\"a b\"", 1, 1), ("a-b c", 2, 2), ("c a-b", 2, 2), ("=a-b", 3, 3), ("==a-b", 1, 1), ("==a b", 1, 1), ("*-b", 5, 5), ("a-*", 5, 5), ("a-b*", 4, 4), ("*a-b", 4, 4), ("@-b", 4, 4), ("jean-p", 2, 2), ("jean-pierre", 1, 1), ("=jean-pierre", 1, 1), ("pierre", 3, 3), ("jean pierre", 3, 3), ("l'e", 1, 1), ("d'a", 0, 0), ("aujourd'hui", 1, 1), ("06 01", 1, 1), ("&", 1, 1), ("%", 2, 2), ("-", 11, 11), ("a&b", 1, 1), ("a, b", 2, 2), ("a,b", 1, 1),
 ];
 
 #[test]
@@ -58,4 +57,21 @@ fn words_and_punctuation() {
 "
         )
     );
+}
+
+/// A wildcard piece in one long word is no deep recursion, and no slow one.
+#[test]
+fn wildcard_in_a_long_text() {
+    let mut t = MemTable::new(fmlocale::fr_fr());
+    t.add_field("w", FieldType::Text, Language::English);
+    t.add_record(1, &[("w", &"a-".repeat(4_000))]);
+    t.add_record(2, &[("w", "06-01-22")]);
+    for (c, want) in [("*-*z", None), ("*a-*-@", Some(1)), ("06-*", Some(2))] {
+        let r = Request {
+            omit: false,
+            criteria: vec![("w".into(), c.into())],
+        };
+        let got = find(&t, &[r], Scope::New, 1).ok();
+        assert_eq!(got, want.map(|id| vec![id]), "{c}");
+    }
 }
