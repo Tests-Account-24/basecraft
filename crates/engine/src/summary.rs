@@ -7,7 +7,7 @@
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use calc::Value;
 use calc::num;
@@ -16,8 +16,8 @@ use fmfind::summary::{self as fs, Operation, Summary};
 use fmfind::{FieldType, Language, RecordId};
 use fmp12::schema::{DataType, SummaryOp};
 
-use crate::Database;
 use crate::find::{Tbl, ids};
+use crate::{Database, Table};
 
 /// The table as `fmfind` summarises it: a date, time or timestamp field
 /// summarised (out of FND-06's scope, 🔸 §5) reads as its serial number,
@@ -244,9 +244,13 @@ pub struct Summaries {
     /// Position of each record in the found set.
     at: OnceCell<HashMap<usize, usize>>,
     /// Per field: the value on each record, or one for all of them.
-    each: RefCell<HashMap<u32, Rc<Vec<Value>>>>,
+    each: RefCell<HashMap<u32, Arc<Vec<Value>>>>,
     /// Per fraction field: the value of each sort group, by its range.
-    parts: RefCell<HashMap<u32, Rc<GroupValues>>>,
+    parts: RefCell<HashMap<u32, Arc<GroupValues>>>,
+    /// Per other field, the parts of the found set asked for so far.
+    ranges: RefCell<HashMap<u32, GroupValues>>,
+    /// The sort groups, by how many of the sort's fields make them.
+    groups: RefCell<HashMap<usize, Arc<Vec<Range<usize>>>>>,
 }
 
 impl Summaries {
@@ -272,7 +276,7 @@ impl Summaries {
     ) -> Value {
         let known = self.each.borrow().get(&field).cloned();
         let each = known.unwrap_or_else(|| {
-            let v = Rc::new(match def(db, table, field) {
+            let v = Arc::new(match def(db, table, field) {
                 None => Vec::new(),
                 Some((s, t)) if running(&s) || s.operation == Operation::Fraction => {
                     fs::per_record(&t, &s, &ids(found), &keys(sort))
@@ -327,7 +331,7 @@ impl Summaries {
                 {
                     parts.entry(g).or_insert_with(|| t.value(&s, v));
                 }
-                let parts = Rc::new(parts);
+                let parts = Arc::new(parts);
                 self.parts.borrow_mut().insert(field, parts.clone());
                 parts
             });
@@ -338,8 +342,173 @@ impl Summaries {
                 return v.clone();
             }
         }
-        summarize_sorted(db, table, field, group, found, sort)
+        let plain = || summarize_sorted(db, table, field, group, found, sort);
+        let start = group.first().and_then(|g| self.position(*g, found));
+        let part = start.map_or(0..0, |s| s..s + group.len());
+        if part.is_empty() || found.get(part.clone()) != Some(group) {
+            return plain();
+        }
+        let known = |s: &Self| s.ranges.borrow().get(&field)?.get(&part).cloned();
+        known(self).unwrap_or_else(|| {
+            let v = plain();
+            let mut ranges = self.ranges.borrow_mut();
+            ranges.entry(field).or_default().insert(part, v.clone());
+            v
+        })
     }
+
+    /// GetSummary on `record`: summary field `field` over the record's
+    /// group by the sort's field at `level`; empty outside the found set.
+    fn of_group(
+        &self,
+        db: &Database,
+        (table, field): (u32, u32),
+        level: usize,
+        record: usize,
+        found: &[usize],
+        sort: &[u32],
+    ) -> Value {
+        let Some(at) = self.position(record, found) else {
+            return Value::empty();
+        };
+        let known = self.groups.borrow().get(&level).cloned();
+        let groups = known.unwrap_or_else(|| {
+            let g = Arc::new(groups(db, table, found, &sort[..=level]));
+            self.groups.borrow_mut().insert(level, g.clone());
+            g
+        });
+        // In order, one after the other.
+        let group = groups.get(groups.partition_point(|g| g.end <= at));
+        let group = group.map_or(&[][..], |g| &found[g.clone()]);
+        self.over(db, (table, field), group, found, sort)
+    }
+}
+
+/// The [`Summaries`] of the last found sets asked about, for what has none
+/// at hand: a calculation reads a summary field or calls GetSummary on one
+/// record after the other. Only what depends on the table's records alone
+/// is kept, until one of them is written.
+#[derive(Default)]
+pub(crate) struct KeptSums(Mutex<Vec<KeptSet>>);
+
+/// Found sets kept: the window's stays while each of its records asks
+/// about a few sets of related records.
+const KEPT: usize = 4;
+
+struct KeptSet {
+    /// The table, its records' stamp, and the formats values are read in.
+    of: (u32, u64, calc::Locale, calc::Locale),
+    found: Vec<usize>,
+    sort: Vec<u32>,
+    /// Per field, [`Database::held`].
+    held: HashMap<u32, bool>,
+    sums: Summaries,
+}
+
+impl Database {
+    /// `f` on the summaries kept for `found` in its `sort`; `None` when
+    /// what `fields` hold may change, or be hidden, with no record written.
+    fn with_sums(
+        &self,
+        table: u32,
+        fields: &[u32],
+        found: &[usize],
+        sort: &[u32],
+        f: impl FnOnce(&Summaries) -> Value,
+    ) -> Option<Value> {
+        let t = self.table(table)?;
+        if self.limits_view(table) || !fields.iter().all(|f| self.reads_open(t, *f)) {
+            return None;
+        }
+        let now = calc::value::current_locale();
+        let of = (table, t.records.stamp(), self.active_locale(), now);
+        // Taken out meanwhile: a calculation evaluated on the way may ask too.
+        let slots = || (self.joins.sums.0.lock()).unwrap_or_else(PoisonError::into_inner);
+        let known = {
+            let mut all = slots();
+            let same = |k: &KeptSet| k.of == of && k.sort == sort && k.found == found;
+            all.iter().position(same).map(|i| all.remove(i))
+        };
+        let mut k = known.unwrap_or_else(|| KeptSet {
+            of,
+            found: found.to_vec(),
+            sort: sort.to_vec(),
+            held: HashMap::new(),
+            sums: Summaries::default(),
+        });
+        let mut held = |f: &u32| {
+            *k.held.entry(*f).or_insert_with(|| {
+                // (No field of the table, a related sort key: always empty.)
+                t.field(*f).is_none() || self.held(t, *f)
+            })
+        };
+        let steady = fields.iter().all(&mut held);
+        let v = steady.then(|| f(&k.sums));
+        let mut all = slots();
+        all.insert(0, k);
+        all.truncate(KEPT);
+        v
+    }
+
+    /// Whether who reads now sees every value of `field`, when the account
+    /// views all the records of `t` or none.
+    fn reads_open(&self, t: &Table, field: u32) -> bool {
+        let other = self.foreign(t.id);
+        other.unwrap_or(self).access.hidden.is_empty()
+            && !self.hides(t.id, 0, field)
+            && other.is_none_or(|d| d.field_access(t.id, field) != fmp12::security::NO_ACCESS)
+    }
+}
+
+/// The fields the value of summary field `field` is read from: `sort` only
+/// for a group, a restart or a subtotal.
+fn read(db: &Database, (table, field): (u32, u32), sort: &[u32], by_group: bool) -> Vec<u32> {
+    let f = db.table(table).and_then(|t| t.field(field));
+    let of = f.and_then(|f| Some(f.def.summary()?.field));
+    let by = f.and_then(|f| f.def.summary_second());
+    let sorted = by_group || by.is_some();
+    let sort = sort.iter().copied().filter(|_| sorted);
+    of.into_iter().chain(by).chain(sort).collect()
+}
+
+/// [`summary_at`], worked out once for all the records.
+pub(crate) fn kept_at(
+    db: &Database,
+    at: (u32, u32),
+    record: usize,
+    found: &[usize],
+    sort: &[u32],
+) -> Value {
+    let fields = read(db, at, sort, false);
+    db.with_sums(at.0, &fields, found, sort, |s| {
+        s.at(db, at, record, found, sort)
+    })
+    .unwrap_or_else(|| summary_at(db, at.0, at.1, record, found, sort))
+}
+
+/// [`summarize_sorted`] over the whole found set, worked out once.
+pub(crate) fn kept_over(db: &Database, at: (u32, u32), found: &[usize], sort: &[u32]) -> Value {
+    let fields = read(db, at, sort, false);
+    db.with_sums(at.0, &fields, found, sort, |s| {
+        s.over(db, at, found, found, sort)
+    })
+    .unwrap_or_else(|| summarize_sorted(db, at.0, at.1, found, found, sort))
+}
+
+/// GetSummary on `record` by the sort's field at `level`, each group worked
+/// out once.
+pub(crate) fn kept_group(
+    db: &Database,
+    at: (u32, u32),
+    level: usize,
+    record: usize,
+    found: &[usize],
+    sort: &[u32],
+) -> Value {
+    let fields = read(db, at, sort, true);
+    let group = |s: &Summaries| s.of_group(db, at, level, record, found, sort);
+    db.with_sums(at.0, &fields, found, sort, group)
+        .unwrap_or_else(|| group(&Summaries::default()))
 }
 
 /// Runs of consecutive records of a sorted found set with the same values
@@ -387,7 +556,7 @@ pub fn paginate(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::tests::{AMOUNT, CITY, T, sample, summary_field};
 
@@ -459,7 +628,7 @@ mod tests {
 
     /// Summary field of `op` over `field` with option byte `flags` and
     /// second field `by`, encoded as FileMaker stores them (FORMAT.md §5).
-    fn option_summary(
+    pub(crate) fn option_summary(
         db: &mut Database,
         name: &str,
         op: u8,

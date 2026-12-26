@@ -1913,6 +1913,11 @@ fn draw(
         table: t,
         to: layout_to(ctx.layout),
         record,
+        found: Some(engine::FoundSet {
+            table: t,
+            records: ctx.found,
+            sort: ctx.sort,
+        }),
     };
     if objects::hidden(ctx.db, o, oc) {
         return;

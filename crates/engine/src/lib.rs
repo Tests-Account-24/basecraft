@@ -1650,13 +1650,11 @@ impl Database {
             return Value::empty();
         }
         if f.kind == FieldKind::Summary {
-            // ponytail: O(n) per call, O(n²) for a running summary over
-            // every record of a found set.
             return match found {
-                Some(fs) => summary_at(self, table, field, record, fs.records, fs.sort),
+                Some(fs) => summary::kept_at(self, (table, field), record, fs.records, fs.sort),
                 None => {
                     let all: Vec<usize> = (0..t.records.len()).collect();
-                    summary_at(self, table, field, record, &all, &[])
+                    summary::kept_at(self, (table, field), record, &all, &[])
                 }
             };
         }
@@ -1969,6 +1967,14 @@ impl Database {
             return Vec::new();
         };
         fmstore::valuelists::items_of(&view, l, 0)
+    }
+
+    /// Whether fields showing value list `id` display other texts than
+    /// their values ([`Database::value_list_labels`]).
+    pub fn shows_second_only(&self, id: u32) -> bool {
+        use fmp12::valuelists::Source;
+        let list = self.value_lists.iter().find(|v| v.id == id);
+        list.is_some_and(|v| matches!(&v.source, Source::Field { second_only, .. } if *second_only))
     }
 
     /// What fields showing value list `id` display for their stored values
@@ -2427,6 +2433,9 @@ impl Database {
         let key = self.value(ta, record, fa);
         if key.is_empty() {
             return None;
+        }
+        if let Some(kept) = self.nearest_kept(tb, fb, &key, lower) {
+            return kept;
         }
         let mut best: Option<(Value, usize)> = None;
         for j in 0..tb.records.len() {
@@ -3612,10 +3621,13 @@ impl<'a, 'e> RecordContext<'a, 'e> {
     }
 
     /// The found set of this calculation's table, in order.
-    fn found_records(&self) -> Vec<usize> {
+    fn found_records(&self) -> std::borrow::Cow<'a, [usize]> {
         match self.found {
-            Some(f) => f.records.to_vec(),
-            None => (0..self.db.table(self.table).map_or(0, |t| t.records.len())).collect(),
+            Some(f) => f.records.into(),
+            None => {
+                let n = self.db.table(self.table).map_or(0, |t| t.records.len());
+                (0..n).collect()
+            }
         }
     }
 
@@ -3935,22 +3947,19 @@ impl calc::Context for RecordContext<'_, '_> {
         let found = self.found_records();
         let sort = self.found.map_or(&[][..], |f| f.sort);
         if sf == bf {
-            return Ok(summary::summarize_sorted(
-                self.db, t.id, sf, &found, &found, sort,
-            ));
+            return Ok(summary::kept_over(self.db, (t.id, sf), &found, sort));
         }
-        let (Some(level), Some(pos)) = (
-            sort.iter().position(|f| *f == bf),
-            found.iter().position(|r| *r == self.record),
-        ) else {
+        let Some(level) = sort.iter().position(|f| *f == bf) else {
             return Ok(Value::empty());
         };
-        let group = summary::groups(self.db, t.id, &found, &sort[..=level])
-            .into_iter()
-            .find(|g| g.contains(&pos))
-            .map_or_else(Vec::new, |g| found[g].to_vec());
-        Ok(summary::summarize_sorted(
-            self.db, t.id, sf, &group, &found, sort,
+        let at = (t.id, sf);
+        Ok(summary::kept_group(
+            self.db,
+            at,
+            level,
+            self.record,
+            &found,
+            sort,
         ))
     }
 

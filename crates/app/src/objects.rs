@@ -54,8 +54,18 @@ pub fn select_id() -> egui::Id {
 }
 
 /// Where an object's calculations are evaluated.
-pub fn context(table: u32, to: u32, record: Option<usize>) -> print::objects::Context {
-    print::objects::Context { table, to, record }
+pub fn context<'a>(
+    table: u32,
+    to: u32,
+    record: Option<usize>,
+    found: Option<engine::FoundSet<'a>>,
+) -> print::objects::Context<'a> {
+    print::objects::Context {
+        table,
+        to,
+        record,
+        found,
+    }
 }
 
 fn by_id(l: &Layout, id: u64) -> Option<&LayoutObject> {
@@ -196,10 +206,13 @@ pub fn object_value(
     doc: &Doc,
     o: &LayoutObject,
     owner: Option<(u32, Option<usize>)>,
+    c: &crate::DrawCtx,
 ) -> calc::Value {
     match (o.field, owner) {
         (Some((_, f, rep)), Some((t, Some(r)))) => {
-            let v = doc.db.shown_value(t, r, f as u32, rep.max(1) as u32, None);
+            let at = (t, r, f as u32, rep.max(1) as u32);
+            let seen = doc.db.can_see(t, r, f as u32);
+            let v = seen.then(|| crate::drawn_value(doc, c, o, at));
             v.unwrap_or_else(calc::Value::empty)
         }
         _ => calc::Value::text(o.text.clone().unwrap_or_default()),
@@ -666,6 +679,7 @@ mod tests {
             table: 0,
             to: 0,
             record: None,
+            found: None,
         };
         for (op, src) in [(op::FORMULA, "Self > 10"), (op::EQUAL, "12")] {
             let k = Condition {
@@ -713,6 +727,7 @@ mod tests {
             table: 0,
             to: 0,
             record: None,
+            found: None,
         };
         let mut style = Vec::new();
         for (id, v) in [(theme::prop::FONT_WEIGHT, 2), (theme::prop::UNDERLINE, 1)] {

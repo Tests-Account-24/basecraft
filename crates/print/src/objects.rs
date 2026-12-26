@@ -9,19 +9,21 @@ use fmp12::theme::{self, prop};
 use fmstore::layouts::{CondStyle, Effects};
 
 /// Where a calculation of the object is evaluated: table, layout
-/// occurrence, record.
+/// occurrence, record, and the window's found set (what a summary field
+/// and GetSummary summarise).
 #[derive(Clone, Copy)]
-pub struct Context {
+pub struct Context<'a> {
     pub table: u32,
     pub to: u32,
     pub record: Option<usize>,
+    pub found: Option<engine::FoundSet<'a>>,
 }
 
 /// "Hide object when": the calculation is true for the record (`Self`:
 /// the object's value).
 pub fn hidden(db: &Database, o: &LayoutObject, c: Context) -> bool {
     o.hide.as_ref().is_some_and(|h| {
-        db.eval_with_self(h, c.table, c.to, c.record, &self_value(db, o, c), None)
+        db.eval_with_self(h, c.table, c.to, c.record, &self_value(db, o, c), c.found)
             .truth()
     })
 }
@@ -33,7 +35,7 @@ fn self_value(db: &Database, o: &LayoutObject, c: Context) -> Value {
     match (o.field, c.record) {
         (Some((to, f, rep)), Some(r)) => {
             if db.table_of((to & 0xFFF) as u32).map(|t| t.id) == Some(c.table) {
-                db.shown_value(c.table, r, f as u32, rep.max(1) as u32, None)
+                db.shown_value(c.table, r, f as u32, rep.max(1) as u32, c.found)
                     .unwrap_or_else(Value::empty)
             } else {
                 Value::empty()
@@ -56,7 +58,7 @@ pub fn holds(db: &Database, k: &Condition, value: &Value, c: Context) -> bool {
         // LAY-05 v1.4: operators 13–20 store their whole test, as a formula.
         op::FORMULA | op::EMPTY..=op::LESS_DAYS_BEFORE => {
             return db
-                .eval_with_self(calc, c.table, c.to, c.record, value, None)
+                .eval_with_self(calc, c.table, c.to, c.record, value, c.found)
                 .truth();
         }
         _ => {
@@ -75,7 +77,7 @@ pub fn holds(db: &Database, k: &Condition, value: &Value, c: Context) -> bool {
         }
     };
     let scope = engine::Scope {
-        found: None,
+        found: c.found,
         self_value: Some(value.clone()),
     };
     src.and_then(|s| db.eval_source_in(&s, c.table, c.to, c.record, &scope).ok())

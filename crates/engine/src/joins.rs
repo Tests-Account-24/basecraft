@@ -5,6 +5,7 @@
 //! [`Database::hop`] then checks each one as it checks a whole table, so
 //! the answer is the same.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -14,12 +15,20 @@ use fmp12::schema::FieldKind;
 
 use crate::{Database, Table};
 
+/// What is worked out from the records and kept until they are written.
+#[derive(Default)]
+pub struct JoinIndexes {
+    equal: Slots<Index>,
+    /// For the nearest value below or above ([`Database::nearest`]).
+    ordered: Slots<Ordered>,
+    pub(crate) sums: crate::summary::KeptSums,
+}
+
 /// Per (table, field), its index and the records' stamp
 /// ([`crate::Tracked`]) it was built for; no index yet after a first
 /// lookup (records written between lookups would have it built each time).
-#[derive(Default)]
-pub struct JoinIndexes(Mutex<BTreeMap<(u32, u32), Slot>>);
-type Slot = (u64, Option<Option<Arc<Index>>>);
+type Slots<T> = Mutex<BTreeMap<(u32, u32), Slot<T>>>;
+type Slot<T> = (u64, Option<Option<Arc<T>>>);
 
 impl Clone for JoinIndexes {
     fn clone(&self) -> Self {
@@ -128,6 +137,98 @@ impl Index {
     }
 }
 
+/// The non-empty values of a match field in the order of
+/// [`calc::eval::compare`], equal ones in record order.
+enum Ordered {
+    /// By compared text.
+    Text(Vec<(String, usize)>),
+    /// All of one other type.
+    Typed(Vec<(Value, usize)>),
+}
+
+impl Ordered {
+    /// `None` when the values have no single order: a text among numbers
+    /// or dates is compared by its text with each of them.
+    fn build(db: &Database, t: &Table, field: u32) -> Option<Self> {
+        let mut v: Vec<(Value, usize)> = (0..t.records.len())
+            .map(|r| (db.open_value(t.id, r, field, 1, None), r))
+            .filter(|(v, _)| !v.is_empty())
+            .collect();
+        if v.iter().all(|(v, _)| crate::textual(v)) {
+            let text = |(v, r): (Value, usize)| (compared(&v), r);
+            let mut v: Vec<_> = v.into_iter().map(text).collect();
+            v.sort();
+            return Some(Ordered::Text(v));
+        }
+        if !v.iter().all(|(x, _)| like(x, &v[0].0)) {
+            return None;
+        }
+        v.sort_by(|a, b| calc::eval::compare(&a.0, &b.0));
+        Some(Ordered::Typed(v))
+    }
+
+    /// The first record, among those `seen`, of the value closest below
+    /// (above) `key`; the outer `None`: only reading them all can tell.
+    fn nearest(
+        &self,
+        key: &Value,
+        lower: bool,
+        seen: impl Fn(usize) -> bool,
+    ) -> Option<Option<usize>> {
+        match self {
+            Ordered::Text(v) => {
+                let key = compared(key);
+                Some(closest(v, |a| a.cmp(&key), Ord::cmp, lower, seen))
+            }
+            Ordered::Typed(v) => {
+                let cmp = calc::eval::compare;
+                like(key, &v.first()?.0).then(|| closest(v, |a| cmp(a, key), cmp, lower, seen))
+            }
+        }
+    }
+}
+
+/// The text [`calc::eval::compare`] compares a value by, next to a text.
+fn compared(v: &Value) -> String {
+    calc::eval::base_key(&v.plain_ref().to_text())
+}
+
+/// Whether two values that are no text are of the same type, and exact:
+/// they then have one order.
+fn like(a: &Value, b: &Value) -> bool {
+    match (a.plain_ref(), b.plain_ref()) {
+        (Value::Date(_), Value::Date(_)) => true,
+        (Value::Number(a), Value::Number(b))
+        | (Value::Time(a), Value::Time(b))
+        | (Value::Timestamp(a), Value::Timestamp(b)) => a.is_exact() && b.is_exact(),
+        _ => false,
+    }
+}
+
+/// In `v`, sorted by `cmp` then by record: the first `seen` record of the
+/// closest value `to` the key on the side asked.
+fn closest<K>(
+    v: &[(K, usize)],
+    to: impl Fn(&K) -> Ordering,
+    cmp: impl Fn(&K, &K) -> Ordering,
+    lower: bool,
+    seen: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let first = |v: &[(K, usize)]| v.iter().map(|x| x.1).find(|r| seen(*r));
+    if !lower {
+        return first(&v[v.partition_point(|x| to(&x.0).is_le())..]);
+    }
+    let mut below = &v[..v.partition_point(|x| to(&x.0).is_lt())];
+    while let Some(last) = below.last() {
+        let start = below.partition_point(|x| cmp(&x.0, &last.0).is_lt());
+        if let Some(r) = first(&below[start..]) {
+            return Some(r);
+        }
+        below = &below[..start];
+    }
+    None
+}
+
 impl Database {
     /// The records of `tb` that may match one of `values` (this side's
     /// `=` match values) in `field`, in record order. `None`: read them all.
@@ -137,7 +238,8 @@ impl Database {
         field: u32,
         values: impl ExactSizeIterator<Item = &'a Value>,
     ) -> Option<Vec<usize>> {
-        let index = self.join_index(tb, field, values.len() > 1)?;
+        let build = |db: &Database| Some(Index::build(db, tb, field));
+        let index = self.index(&self.joins.equal, tb, field, values.len() > 1, build)?;
         let mut out = index.other.clone();
         for v in values {
             index.propose(v, &mut out)?;
@@ -147,8 +249,32 @@ impl Database {
         Some(out)
     }
 
-    fn join_index(&self, tb: &Table, field: u32, many: bool) -> Option<Arc<Index>> {
-        let slots = || self.joins.0.lock().unwrap_or_else(PoisonError::into_inner);
+    /// The record of `tb` whose value of `field` is the closest below
+    /// (above) `key`, as reading them all gives it ([`Database::nearest`]);
+    /// the outer `None`: read them all.
+    pub(crate) fn nearest_kept(
+        &self,
+        tb: &Table,
+        field: u32,
+        key: &Value,
+        lower: bool,
+    ) -> Option<Option<usize>> {
+        let build = |db: &Database| Ordered::build(db, tb, field);
+        let index = self.index(&self.joins.ordered, tb, field, false, build)?;
+        index.nearest(key, lower, |r| !self.hides(tb.id, r, field))
+    }
+
+    /// The index of `field` in `slots`, built at the second lookup (`many`:
+    /// at the first).
+    fn index<T>(
+        &self,
+        slots: &Slots<T>,
+        tb: &Table,
+        field: u32,
+        many: bool,
+        build: impl FnOnce(&Database) -> Option<T>,
+    ) -> Option<Arc<T>> {
+        let slots = || slots.lock().unwrap_or_else(PoisonError::into_inner);
         let (at, stamp) = ((tb.id, field), tb.records.stamp());
         let known = slots().get(&at).filter(|s| s.0 == stamp).cloned();
         match known {
@@ -159,18 +285,23 @@ impl Database {
             }
             _ => {}
         }
-        // A calculation evaluated when read may change with no record
-        // changing; only values the records hold are indexed. The lock is
-        // not held meanwhile.
-        let owner = self.foreign(tb.id).unwrap_or(self);
-        let held = tb.field(field).is_some_and(|f| match f.kind {
-            FieldKind::Normal => true,
-            FieldKind::Calculated => (0..tb.records.len()).all(|r| owner.holds(tb.id, r, field)),
-            _ => false,
-        });
-        let x = held.then(|| Arc::new(Index::build(self, tb, field)));
+        // Only values the records hold are indexed. The lock is not held
+        // meanwhile.
+        let x = (self.held(tb, field).then(|| build(self)).flatten()).map(Arc::new);
         slots().insert(at, (stamp, Some(x.clone())));
         x
+    }
+
+    /// Whether the values of `field` change only when `tb`'s records do: a
+    /// calculation evaluated when read may change with none written, a
+    /// global is not in the records.
+    pub(crate) fn held(&self, tb: &Table, field: u32) -> bool {
+        let owner = self.foreign(tb.id).unwrap_or(self);
+        tb.field(field).is_some_and(|f| match f.kind {
+            FieldKind::Normal => !tb.is_global(field),
+            FieldKind::Calculated => (0..tb.records.len()).all(|r| owner.holds(tb.id, r, field)),
+            _ => false,
+        })
     }
 }
 
@@ -192,7 +323,7 @@ pub(crate) fn joins(op: JoinOp, left: &Value, right: &Value) -> bool {
 
 fn joins_key(op: JoinOp, left: &Value, right: &Value) -> bool {
     use JoinOp as J;
-    use std::cmp::Ordering as O;
+    use Ordering as O;
     if left.is_empty() || right.is_empty() {
         return false;
     }

@@ -720,7 +720,7 @@ fn stamp_secs(s: &security::Stamp) -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn blank() -> fmp12::File {
@@ -1237,7 +1237,7 @@ mod tests {
 
     /// `sample`, an unstored calculation of City added, seen by an account
     /// that may not view the field City (`by_field`), or the records of Rome.
-    fn romans_hidden(by_field: bool) -> (Database, u32) {
+    pub(crate) fn romans_hidden(by_field: bool) -> (Database, u32) {
         use crate::tests::{CITY, T};
         let mut db = crate::tests::sample();
         let calc = 60;

@@ -6,7 +6,7 @@ use calc::Value;
 use fmp12::graph::Predicate;
 
 use crate::import::{Mode, Options, import};
-use crate::tests::{AMOUNT, CITY, NAME, PETS, T, sample, summary_field};
+use crate::tests::{AMOUNT, BORN, CITY, NAME, PETS, T, field, sample, summary_field};
 use crate::{Database, Order, Request, related_key, work};
 
 /// `n` people `p0`…, `m` pets each owned by one of them.
@@ -289,4 +289,265 @@ fn an_import_updates_every_match_of_the_found_set() {
     let mut found = vec![0, 1, 2];
     crate::sort(&db, T, &mut found, &[(AMOUNT, Order::Ascending)]);
     assert_eq!(found, [1, 0, 2]);
+}
+
+/// Pseudo-random numbers, the same on each run.
+struct Dice(u64);
+impl Dice {
+    fn roll(&mut self, n: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 33) as usize % n
+    }
+    fn pick<'a>(&mut self, l: &[&'a str]) -> &'a str {
+        l[self.roll(l.len())]
+    }
+}
+
+const TEXTS: [&str; 9] = ["", "", "a", "A", "é", "b\rc", "10", "9", "zz"];
+const NUMBERS: [&str; 9] = ["", "", "1", "1.0", "-3", "007", "2,5", "2.5", "x"];
+const DATES: [&str; 7] = [
+    "",
+    "",
+    "1/2/2024",
+    "01/02/2024",
+    "3/1/2023",
+    "12/31/2025",
+    "?",
+];
+const TIMES: [&str; 5] = ["", "8:30", "8:30:00", "23:59:59", "0:00"];
+
+/// Values of a field of data type `ty` (text, number, date, time); `clean`:
+/// none of another type.
+fn values(ty: u8, clean: bool) -> Vec<&'static str> {
+    let all: &[&str] = match ty {
+        1 => &TEXTS,
+        2 => &NUMBERS,
+        3 => &DATES,
+        _ => &TIMES,
+    };
+    let bad = |v: &&str| !clean || !["x", "?"].contains(v);
+    all.iter().copied().filter(bad).collect()
+}
+
+/// "Copy next lower / higher value" through the kept order gives what
+/// reading every record gives, whatever the match fields hold.
+#[test]
+fn the_nearest_value_through_the_index_is_the_scans() {
+    let mut dice = Dice(7);
+    let mut ordered = 0;
+    for (left, right, clean) in (1..=4)
+        .flat_map(|l| (1..=4).map(move |r| (l, r)))
+        .flat_map(|(l, r)| [(l, r, true), (l, r, false)])
+    {
+        let mut db = sample();
+        for (t, f, ty) in [(0, NAME, left), (1, 1, right)] {
+            let i = db.tables[t].fields.iter().position(|x| x.id == f).unwrap();
+            db.tables[t].fields[i] = field(f, "Key", 1, ty);
+            db.tables[t].records.clear();
+            let of = values(ty, clean);
+            for _ in 0..25 {
+                let r = db.tables[t].new_record();
+                db.tables[t].records[r]
+                    .values
+                    .insert(f, dice.pick(&of).into());
+            }
+        }
+        let hops = db.path(T, PETS).unwrap();
+        for step in 0..6 {
+            for (r, lower) in (0..25).flat_map(|r| [(r, true), (r, false)]) {
+                // A copy has no index: its first lookup reads every record.
+                let scan = db.clone().nearest(&hops, r, lower);
+                db.nearest(&hops, r, lower);
+                let (reads, kept) = work::reads(|| db.nearest(&hops, r, lower));
+                ordered += usize::from(reads < 3 && scan.is_some());
+                let key = db.value(T, r, NAME);
+                assert_eq!(kept, scan, "{left}/{right} {clean} {lower}: {key:?}");
+            }
+            // The next lookups see each kind of write.
+            let at = dice.roll(db.tables[1].records.len());
+            let v = dice.pick(&values(right, clean)).to_string();
+            match step % 3 {
+                0 => db.set_values(PETS, at, &[(1, v)]),
+                1 => drop(db.delete_record(PETS, at)),
+                _ => {
+                    let r = db.new_record(PETS).unwrap();
+                    db.set_values(PETS, r, &[(1, v)]);
+                }
+            }
+        }
+    }
+    assert!(ordered > 1000, "{ordered} answered by the index");
+}
+
+/// Lookups of many records read the other table a few times, not once each.
+#[test]
+fn nearest_lookups_read_the_table_a_few_times() {
+    let n = 2000;
+    let db = large(n, n);
+    let hops = db.path(T, PETS).unwrap();
+    let (reads, _) = work::reads(|| {
+        for r in 0..n {
+            db.nearest(&hops, r, r % 2 == 0);
+        }
+    });
+    assert!(reads < 5 * n as u64, "{reads} values read");
+}
+
+/// What a calculation reads of summary field `f` on record `r`: the field
+/// itself, and GetSummary by each field.
+fn asked(db: &Database, f: u32, r: usize, found: &[usize], sort: &[u32]) -> Vec<Value> {
+    let t = db.table(T).unwrap();
+    let name = |f: u32| t.field(f).unwrap().name.clone();
+    let scope = crate::Scope {
+        found: Some(crate::FoundSet {
+            table: T,
+            records: found,
+            sort,
+        }),
+        self_value: None,
+    };
+    let get = |by| format!("GetSummary ( {} ; {} )", name(f), name(by));
+    [name(f), get(f), get(CITY), get(BORN)]
+        .iter()
+        .map(|src| db.eval_source_in(src, T, T, Some(r), &scope).unwrap())
+        .collect()
+}
+
+/// The same, each worked out from the records.
+fn worked_out(db: &Database, f: u32, r: usize, found: &[usize], sort: &[u32]) -> Vec<Value> {
+    let group = |by: u32| {
+        let level = sort.iter().position(|s| *s == by);
+        let at = found.iter().position(|x| *x == r);
+        let (Some(level), Some(at)) = (level, at) else {
+            return Value::empty();
+        };
+        let g = crate::groups(db, T, found, &sort[..=level]);
+        let g = g.into_iter().find(|g| g.contains(&at)).unwrap();
+        crate::summarize_sorted(db, T, f, &found[g], found, sort)
+    };
+    vec![
+        crate::summary_at(db, T, f, r, found, sort),
+        crate::summarize_sorted(db, T, f, found, found, sort),
+        group(CITY),
+        group(BORN),
+    ]
+}
+
+/// Summary fields and GetSummary kept from one record to the next are what
+/// the records give, after each kind of change.
+#[test]
+fn kept_summaries_are_the_records_summaries() {
+    use crate::summary::tests::option_summary;
+    let mut dice = Dice(11);
+    let mut db = sample();
+    let twice = 70;
+    let mut f = field(twice, "Twice", 2, 2);
+    f.calc = Some("${Amount} * 2 + $$add".into());
+    db.tables[0].fields.push(f);
+    // Amount and Born hold two repetitions.
+    for f in &mut db.tables[0].fields {
+        if [AMOUNT, BORN].contains(&f.id) {
+            f.def.options.resize(26, 0);
+            f.def.options[25] = 2;
+        }
+    }
+    let mut sums = Vec::new();
+    // (FORMAT.md §5) every operation, with and without their options.
+    for op in [1, 2, 3, 4, 5, 6, 7, 9] {
+        for flags in [0, 1, 2, 3] {
+            let of = [AMOUNT, BORN, NAME, twice][sums.len() % 4];
+            let name = format!("S{op}x{flags}");
+            sums.push(option_summary(&mut db, &name, op, of, flags, CITY));
+        }
+    }
+    let row = |db: &mut Database, r: usize, dice: &mut Dice| {
+        let v = [
+            (NAME, dice.pick(&TEXTS)),
+            (AMOUNT, dice.pick(&NUMBERS)),
+            (crate::rep_key(AMOUNT, 2), dice.pick(&NUMBERS)),
+            (CITY, dice.pick(&TEXTS)),
+            (BORN, dice.pick(&DATES)),
+        ];
+        db.set_values(T, r, &v.map(|(f, v)| (f, v.to_string())));
+    };
+    for _ in 0..15 {
+        let r = db.new_record(T).unwrap();
+        row(&mut db, r, &mut dice);
+    }
+    let before = db.tables[0].records.clone();
+    let mut found: Vec<usize> = (0..db.tables[0].records.len()).collect();
+    let mut sort = Vec::new();
+    for step in 0..60 {
+        let n = db.tables[0].records.len();
+        match step % 10 {
+            0 | 5 | 8 => row(&mut db, dice.roll(n), &mut dice),
+            1 => {
+                db.delete_record(T, dice.roll(n));
+            }
+            2 => {
+                let r = db.new_record(T).unwrap();
+                row(&mut db, r, &mut dice);
+            }
+            // A find.
+            3 => found = (0..n).filter(|_| dice.roll(3) > 0).collect(),
+            // A sort.
+            4 => sort = vec![CITY, BORN],
+            6 => sort = vec![BORN],
+            // A revert.
+            7 => db.tables[0].records = before.clone(),
+            _ => {
+                let v = Value::int(step);
+                db.windows.globals.insert(("$$add".into(), 1), v);
+            }
+        }
+        let n = db.tables[0].records.len();
+        found.retain(|r| *r < n);
+        if step % 10 == 9 {
+            sort.clear();
+        }
+        let keys: Vec<_> = sort.iter().map(|f| (*f, Order::Ascending)).collect();
+        crate::sort(&db, T, &mut found, &keys);
+        for &f in &sums {
+            for r in [0, n / 2, n - 1] {
+                let plain = worked_out(&db, f, r, &found, &sort);
+                for _ in 0..2 {
+                    let kept = asked(&db, f, r, &found, &sort);
+                    assert_eq!(kept, plain, "step {step}, field {f}, record {r}");
+                }
+            }
+        }
+    }
+}
+
+/// GetSummary and a running total on every record of a found set.
+#[test]
+fn summaries_on_each_record_read_the_table_a_few_times() {
+    let n = 2000;
+    let mut db = large(n, 1);
+    let total = summary_field(&mut db, fmp12::schema::SummaryOp::Total, AMOUNT);
+    let mut found: Vec<usize> = (0..n).collect();
+    crate::sort(&db, T, &mut found, &[(CITY, Order::Ascending)]);
+    let (reads, ()) = work::reads(|| {
+        for r in 0..n {
+            asked(&db, total, r, &found, &[CITY]);
+        }
+    });
+    // Some values per record are the calculations' own.
+    assert!(reads < 20 * n as u64, "{reads} values read");
+}
+
+/// What one reader's summaries keep is not given to another: an account
+/// that views some records only.
+#[test]
+fn kept_summaries_are_not_shared_between_accounts() {
+    let (mut db, _) = crate::access::tests::romans_hidden(false);
+    let total = summary_field(&mut db, fmp12::schema::SummaryOp::Total, AMOUNT);
+    let all: Vec<usize> = (0..5).collect();
+    for (full, sum) in [(true, "100"), (false, "60"), (true, "100")] {
+        db.access.elevated = full;
+        assert_eq!(asked(&db, total, 1, &all, &[])[0].to_text(), sum, "{full}");
+    }
 }
