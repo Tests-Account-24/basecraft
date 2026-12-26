@@ -855,7 +855,7 @@ mod tests {
         h.run_steps(2);
         let app = h.state();
         let d = app.doc.as_ref().unwrap();
-        let vals: Vec<String> = app.found[&t]
+        let vals: Vec<String> = app.found[&app.on(t)]
             .iter()
             .map(|&r| d.db.value_rep(t, r, se, 1).to_text())
             .collect();

@@ -206,7 +206,7 @@ fn contacts_opens_sorted() {
     let d = app.doc.as_ref().unwrap();
     assert_eq!(d.layouts[app.layout].name, "Contact Details");
     let t = app.table().unwrap();
-    assert_ne!(app.sorted.get(&t), Some(&true));
+    assert_ne!(app.sorted.get(&app.on(t)), Some(&true));
     let list = d
         .layouts
         .iter()
@@ -216,7 +216,7 @@ fn contacts_opens_sorted() {
     h.run_steps(4);
     let app = h.state_mut();
     let t = app.table().unwrap();
-    assert_eq!(app.sorted.get(&t), Some(&true));
+    assert_eq!(app.sorted.get(&app.on(t)), Some(&true));
     h.get_by_label_contains(tr("Sorted"));
 }
 
@@ -1256,7 +1256,7 @@ fn invoices(h: &Harness<'_, App>, field: &str) -> Vec<String> {
     let t = db.tables.iter().find(|t| t.name == "Invoices").unwrap();
     let f = t.field_by_name(field).unwrap().id;
     app.found
-        .get(&t.id)
+        .get(&app.on(t.id))
         .cloned()
         .unwrap_or_else(|| (0..t.records.len()).collect())
         .iter()
@@ -1760,7 +1760,7 @@ fn clients(h: &mut Harness<'_, App>) -> (u32, u32) {
 fn client_names(h: &mut Harness<'_, App>) -> Vec<String> {
     let app = h.state_mut();
     let t = app.table().unwrap();
-    let found = app.found(t).clone();
+    let found = app.found(app.on(t)).clone();
     let d = app.doc.as_ref().unwrap();
     let f = d.db.table(t).unwrap().field_by_name("Name").unwrap().id;
     found
@@ -1796,7 +1796,7 @@ fn records_and_view_menus_m5() {
         .click();
     h.run_steps(3);
     assert_eq!(client_names(&mut h), ["Bob", "Ada"]);
-    assert_eq!(h.state().sorted.get(&tbl), Some(&true));
+    assert_eq!(h.state().sorted.get(&h.state().on(tbl)), Some(&true));
     // APP-01: Records › Unsort.
     menu5(&mut h, "Records", t("Unsort"));
     assert_eq!(client_names(&mut h), ["Ada", "Bob"]);
@@ -1814,7 +1814,7 @@ fn records_and_view_menus_m5() {
     h.run_steps(1);
     h.get_by_label(t("OK")).click();
     h.run_steps(3);
-    assert_eq!(h.state().current.get(&tbl), Some(&1));
+    assert_eq!(h.state().current.get(&h.state().on(tbl)), Some(&1));
 
     // Saved Finds: a find for Bob, saved, run again after Show All.
     {
@@ -3887,7 +3887,7 @@ fn people_app() -> App {
 fn people(h: &mut Harness<'_, App>) -> Vec<String> {
     let app = h.state_mut();
     let t = app.table().unwrap();
-    let found = app.found(t).clone();
+    let found = app.found(app.on(t)).clone();
     let d = app.doc.as_ref().unwrap();
     let f = d.db.table(t).unwrap().field_by_name("Name").unwrap().id;
     found
@@ -5149,7 +5149,7 @@ fn leave_layout_for_find_or_preview() {
     let t = app.table().unwrap();
     let d = app.doc.as_mut().unwrap();
     d.db.new_record(t).unwrap();
-    app.current.insert(t, 1);
+    app.current.insert(app.on(t), 1);
     let layout = app.layout;
     let mut h = harness_for(app);
     h.run_steps(2);
@@ -5192,7 +5192,7 @@ fn leave_layout_for_find_or_preview() {
     h.run_steps(3);
     assert_eq!(h.state().mode(), Mode::Preview);
     assert_eq!((h.state().page, h.state().layout), (0, layout));
-    assert_eq!(h.state().current[&t], 1);
+    assert_eq!(h.state().current[&h.state().on(t)], 1);
     assert!(!saved(&h));
     // M11: Find Mode from the menu, Save: one request, the change saved.
     h.state_mut().browse_mode();
@@ -5211,7 +5211,7 @@ fn leave_layout_for_find_or_preview() {
     assert!(saved(&h));
     // Back in Browse mode, the record current before Layout mode.
     h.state_mut().browse_mode();
-    assert_eq!(h.state().current[&t], 1);
+    assert_eq!(h.state().current[&h.state().on(t)], 1);
 }
 
 /// SCR-25 v1.1 §2.9: Open Manage Database pauses the script and, after
@@ -5272,36 +5272,185 @@ fn manage_steps_pause_and_error_104_alerts() {
     assert_eq!(a[0].buttons, ["OK"]);
 }
 
+/// [`shop_app`] on Clients, with a layout (77) on « Clients 2 », a higher
+/// occurrence of the same table.
+fn two_occurrences() -> App {
+    let mut app = shop_app();
+    let d = app.doc.as_mut().unwrap();
+    let clients = d.layouts.iter().position(|l| l.name == "Clients").unwrap();
+    let mut o = d.db.occurrences.clone();
+    o.retain(|o| o.name == "Clients");
+    let mut o = o.remove(0);
+    o.id = d.db.occurrences.iter().map(|o| o.id).max().unwrap() + 1;
+    o.name = "Clients 2".into();
+    let mut l = d.layouts[clients].clone();
+    l.id = 77;
+    l.name = "Clients 2".into();
+    l.table_occurrence = 0x104000 | u64::from(o.id);
+    d.db.occurrences.push(o);
+    d.db.layouts.push(l.clone());
+    d.layouts.push(l);
+    app.layout = clients;
+    app
+}
+
+/// A find, a sort or an omitted record of the user's is the layout's
+/// occurrence's, not the table's (FileMaker 26); a record deleted leaves
+/// the found sets of all of them.
+#[test]
+fn each_occurrence_has_the_users_found_set() {
+    let mut app = two_occurrences();
+    let ct = app.table().unwrap();
+    app.doc.as_mut().unwrap().db.new_record(ct).unwrap();
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let at = |h: &Harness<'_, App>, n: &str| {
+        let d = h.state().doc.as_ref().unwrap();
+        d.layouts.iter().position(|l| l.name == n).unwrap()
+    };
+    let (one, two) = (at(&h, "Clients"), at(&h, "Clients 2"));
+    let state = |h: &mut Harness<'_, App>| {
+        let a = h.state_mut();
+        let o = a.occ().unwrap();
+        let sorted = a.current_sort().len();
+        (a.found(o).clone(), a.current_record(), sorted)
+    };
+    let name = h.state().doc.as_ref().unwrap().db.table(ct).unwrap();
+    let name = name.field_by_name("Name").unwrap().id;
+    // Clients: the first record omitted, on the last one.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::T);
+    h.run_steps(2);
+    h.state_mut().step_record(true);
+    assert_eq!(state(&mut h), (vec![1, 2], Some(2), 0));
+    // Clients 2, not shown yet, takes it; then has its own.
+    h.state_mut().go_to_layout(two);
+    h.run_steps(2);
+    assert_eq!(state(&mut h), (vec![1, 2], Some(2), 0));
+    h.state_mut().show_all();
+    h.state_mut().sort_by(name, Order::Ascending);
+    h.run_steps(2);
+    let sorted = state(&mut h);
+    assert_eq!((sorted.0.len(), sorted.2), (3, 1));
+    h.state_mut().go_to_layout(one);
+    h.run_steps(2);
+    assert_eq!(state(&mut h), (vec![1, 2], Some(2), 0));
+    h.state_mut().go_to_layout(two);
+    h.run_steps(2);
+    assert_eq!(state(&mut h), sorted);
+    // Record 1 deleted on Clients goes from both.
+    h.state_mut().go_to_layout(one);
+    h.state_mut().delete_records(&[1]);
+    h.run_steps(2);
+    assert_eq!(state(&mut h), (vec![1], Some(1), 0));
+    h.state_mut().go_to_layout(two);
+    let mut left = state(&mut h).0;
+    left.sort_unstable();
+    assert_eq!(left, [0, 1]);
+}
+
+/// FileMaker 26: a script's Go to Layout, the layout chosen in the list,
+/// enters one the account has no access to: a grey page with « <No
+/// Access> », no name in the layout menu, New and Delete Record, the view
+/// buttons and Quick Find off, the counter on 1. Nothing of it is drawn,
+/// printed or exported.
+#[test]
+fn a_layout_without_access_shows_nothing() {
+    use fmp12::security::{LAYOUTS, NO_ACCESS};
+    let mut app = two_occurrences();
+    // The Name field on both layouts.
+    let t = app.table().unwrap();
+    let d = app.doc.as_mut().unwrap();
+    let name = d.db.table(t).unwrap().field_by_name("Name").unwrap().id;
+    for l in d.layouts.iter_mut().chain(&mut d.db.layouts) {
+        l.objects = vec![fmp12::layouts::LayoutObject {
+            id: 5,
+            kind: 1,
+            field: Some((l.table_occurrence, u64::from(name), 1)),
+            bounds: fmp12::layouts::Bounds {
+                top: 10.0,
+                left: 10.0,
+                bottom: 30.0,
+                right: 200.0,
+            },
+            ..Default::default()
+        }];
+    }
+    restrict(&mut app, |s| s.set_item(LAYOUTS, Some(77), NO_ACCESS, 0));
+    // As when the file is opened: not in the app's list.
+    app.doc.as_mut().unwrap().layouts.retain(|l| l.id != 77);
+    // Nor after a commit writes the file and reads its layouts again.
+    crate::design::reload_layouts(app.doc.as_mut().unwrap());
+    assert!(app.doc.as_ref().unwrap().layouts.iter().all(|l| l.id != 77));
+    let first = app.layout;
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let drawn = |h: &Harness<'_, App>| crate::lay02_tests::painted(h);
+    let before = drawn(&h);
+    assert!(before.iter().any(|s| s.contains("Ada")), "{before:?}");
+    let mut go = Step::new(id::GO_TO_LAYOUT);
+    go.params = StepParams::GoToLayout {
+        dest: fmp12::scripts::LayoutDest::Layout(77),
+        animation: Default::default(),
+    };
+    h.state_mut().start_run(false, |e, x| e.start_step(x, &go));
+    h.run_steps(3);
+    assert_eq!(h.state().engine.as_ref().unwrap().session.last_error, 0);
+    assert_eq!(h.state().win.layout, 77);
+    crate::design::reload_layouts(h.state_mut().doc.as_mut().unwrap());
+    for mode in [Mode::Browse, Mode::Preview, Mode::Find] {
+        h.state_mut().mode = Some(mode);
+        h.run_steps(3);
+        let shown = drawn(&h);
+        let has = |s: &str| shown.iter().any(|x| x.contains(s));
+        assert!(has(tr(engine::NO_ACCESS_TEXT)), "{shown:?}");
+        assert!(!has("Ada") && !has("Bob") && !has("Clients"), "{shown:?}");
+    }
+    h.state_mut().mode = Some(Mode::Browse);
+    h.run_steps(3);
+    let tx = crate::toolbar::tx;
+    for off in [
+        "New Record",
+        "Delete Record",
+        "Form View",
+        "List View",
+        "Table View",
+    ] {
+        let n = h.get_all_by_label(tx(off)).next().unwrap();
+        assert!(n.accesskit_node().is_disabled(), "{off}");
+    }
+    let a = h.state_mut();
+    assert!(a.excel_bytes().is_none() && a.snapshot(&[]).is_none());
+    a.quick_find("Ada");
+    a.new_record();
+    let n = a.doc.as_ref().unwrap().db.tables[0].records.len();
+    assert_eq!((n, a.messages.len()), (2, 0));
+    // A script goes on from there, the found set its occurrence's.
+    let w = a.whole_window().unwrap();
+    assert_eq!((w.layout, w.found.len()), (77, 2));
+    // The user leaves it; it is not listed.
+    a.go_to_layout(first);
+    h.run_steps(3);
+    let a = h.state();
+    assert!(drawn(&h).iter().any(|s| s.contains("Ada")));
+    assert!(a.doc.as_ref().unwrap().layouts.iter().all(|l| l.id != 77));
+}
+
 /// Two occurrences of one table keep their own found sets through a
 /// script's dialog, and after the script the app shows the set found last,
 /// not the one of the occurrence with the highest id.
 #[test]
 fn found_sets_of_two_occurrences() {
     for suspend in [true, false] {
-        let mut app = shop_app();
-        let d = app.doc.as_mut().unwrap();
+        let mut app = two_occurrences();
+        let d = app.doc.as_ref().unwrap();
         let ct = d.db.tables.iter().find(|t| t.name == "Clients").unwrap().id;
         let on = |n: &str| d.layouts.iter().position(|l| l.name == n).unwrap();
         let (clients, invoices) = (on("Clients"), on("Invoices"));
-        // Clients 2: a higher occurrence of the same table.
-        let mut o =
-            d.db.occurrences
-                .iter()
-                .find(|o| o.name == "Clients")
-                .unwrap()
-                .clone();
-        o.id = d.db.occurrences.iter().map(|o| o.id).max().unwrap() + 1;
-        o.name = "Clients 2".into();
-        let mut l = d.layouts[clients].clone();
-        l.id = 77;
-        l.name = "Clients 2".into();
-        l.table_occurrence = 0x104000 | u64::from(o.id);
-        d.db.occurrences.push(o);
-        d.db.layouts.push(l.clone());
-        d.layouts.push(l);
+        let two = crate::Occ((d.layouts[on("Clients 2")].table_occurrence & 0xFFF) as u32);
         let ids = [clients, invoices].map(|l| d.layouts[l].id);
         app.layout = invoices;
-        app.found.insert(ct, vec![0, 1]);
+        app.found.insert(app.on(ct), vec![0, 1]);
+        app.found.insert(two, vec![0, 1]);
         let go = |l: u32| {
             let mut s = Step::new(id::GO_TO_LAYOUT);
             s.params = StepParams::GoToLayout {
@@ -5347,7 +5496,7 @@ fn found_sets_of_two_occurrences() {
             (g("$$one"), g("$$two")),
             (Some("1".into()), Some("1".into()))
         );
-        assert_eq!(h.state().found[&ct], [1]);
+        assert_eq!(h.state().found[&h.state().on(ct)], [1]);
         // Clients 2 still has both for the next script.
         let w = h.state_mut().whole_window().unwrap();
         let mut sizes: Vec<usize> = w.saved.values().map(|s| s.found.len()).collect();
@@ -5398,14 +5547,14 @@ fn a_commit_in_the_app_closes_what_scripts_left_open() {
         });
     }
     for next in [0, 1] {
-        app.current.insert(ct, 0);
+        app.current.insert(app.on(ct), 0);
         app.start_run(false, |e, h| e.start(h, 963, None));
         // The user types over it and leaves the record.
         let db = &mut app.doc.as_mut().unwrap().db;
         db.set_values(ct, 0, &[(name, "User".into())]);
         app.editing = Some((ct, 0));
         assert!(app.commit_record());
-        app.current.insert(ct, next);
+        app.current.insert(app.on(ct), next);
         app.start_run(false, |e, h| e.start(h, 964, None));
         let db = &app.doc.as_ref().unwrap().db;
         let v = [0, 1].map(|r| db.value(ct, r, name).to_text());
@@ -5427,8 +5576,8 @@ fn found_sets_across_layouts_and_windows() {
     let ct = d.db.tables.iter().find(|t| t.name == "Clients").unwrap().id;
     d.db.new_record(ct).unwrap();
     app.layout = clients;
-    app.found.insert(ct, vec![1, 2]);
-    app.current.insert(ct, 1);
+    app.found.insert(app.on(ct), vec![1, 2]);
+    app.current.insert(app.on(ct), 1);
     let go = |l: u32| {
         let mut s = Step::new(id::GO_TO_LAYOUT);
         s.params = StepParams::GoToLayout {
@@ -5451,21 +5600,27 @@ fn found_sets_across_layouts_and_windows() {
     h.run_steps(4);
     let app = h.state_mut();
     assert_eq!(app.layout, clients);
-    assert_eq!((&app.found[&ct], app.current[&ct]), (&vec![1, 2], 1));
+    assert_eq!(
+        (&app.found[&app.on(ct)], app.current[&app.on(ct)]),
+        (&vec![1, 2], 1)
+    );
     // A second window on the same records deletes Bob.
     let first = app.front_name();
     app.new_window();
-    app.current.insert(ct, 0);
+    app.current.insert(app.on(ct), 0);
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::E);
     h.run_steps(2);
     h.get_by_label("Delete").click();
     h.run_steps(3);
     let app = h.state_mut();
-    assert_eq!(app.found[&ct], [1]);
+    assert_eq!(app.found[&app.on(ct)], [1]);
     app.select_window(&first);
     // Of Ada and the new record, the latter is found, and current.
-    assert_eq!((&app.found[&ct], app.current[&ct]), (&vec![1], 0));
+    assert_eq!(
+        (&app.found[&app.on(ct)], app.current[&app.on(ct)]),
+        (&vec![1], 0)
+    );
 }
 
 /// Makes `app`'s open file one of an account with a copy of [Read-Only

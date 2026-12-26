@@ -196,9 +196,6 @@ pub struct FoundState {
     pub sort: Vec<u32>,
     /// [`Window::sorted_now`].
     pub sorted_now: bool,
-    /// When it was put aside ([`stack_stamp`]): of a table's sets, the one
-    /// shown last has the highest.
-    pub left: u64,
 }
 
 /// Records of a found set's table moved: `f` gives each index its new
@@ -287,7 +284,7 @@ impl Window {
     }
 
     /// The found set shown, on table `table`.
-    fn found_state(&self, table: u32) -> FoundState {
+    pub fn found_state(&self, table: u32) -> FoundState {
         FoundState {
             table,
             found: self.found.clone(),
@@ -295,7 +292,6 @@ impl Window {
             sorted: self.sorted,
             sort: self.sort.clone(),
             sorted_now: self.sorted_now,
-            left: stack_stamp(),
         }
     }
 
@@ -1523,6 +1519,14 @@ fn layout_table(db: &Database, layout: u32) -> Option<(u32, &engine::Table)> {
     Some((to, db.table_of(to)?))
 }
 
+/// Layout `id` with what it holds; `None` where the account has no access
+/// to it: Go to Layout enters it all the same (FileMaker 26), but nothing
+/// of it is seen.
+fn seen_layout(db: &Database, id: u32) -> Option<&fmp12::layouts::Layout> {
+    let l = db.layouts.iter().find(|l| l.id == id)?;
+    (db.layout_access(id) != fmp12::security::NO_ACCESS).then_some(l)
+}
+
 /// Calculation environment of a step: the frame's locals, the engine's
 /// globals and the `Get` flags only a script knows.
 struct ScriptEnv<'a> {
@@ -1590,7 +1594,7 @@ fn object_shows(first: u64, count: u64, r: u16) -> bool {
 fn field_objects(host: &mut dyn Host, to: u32, field: u32) -> Vec<(u64, u64)> {
     let layout = host.window().layout;
     let db = host.db();
-    let Some(l) = db.layouts.iter().find(|l| l.id == layout) else {
+    let Some(l) = seen_layout(db, layout) else {
         return vec![];
     };
     l.objects
@@ -2209,10 +2213,11 @@ impl Engine {
 
     /// Delete Portal Row's record, with those its relationships delete:
     /// the layout's record stays open and Revert Record brings them back.
-    /// 🔸 Another file's record is written at once.
+    /// Another file's stay in that file until the commit; `removed` has
+    /// their ids alone, [`Database::undo_foreign`] brings them back.
     fn delete_row(&mut self, host: &mut dyn Host, table: u32, r: usize) -> Result<(), u32> {
-        let db = host.db();
-        if db.foreign(table).is_some() || db.deletable(table, &[r]).is_empty() {
+        let foreign = host.db().foreign(table).is_some();
+        if !foreign && host.db().deletable(table, &[r]).is_empty() {
             return self.delete_records(host, table, &[r], true);
         }
         let me = host.window().id;
@@ -2220,7 +2225,25 @@ impl Engine {
         let before: Vec<_> = (self.opened(me).into_iter())
             .filter_map(|(t, r, was)| Some(((t, db.table(t)?.records.get(r)?.id), was)))
             .collect();
-        for (t, rec) in self.remove_records(host, table, &[r], true) {
+        let gone = if foreign {
+            let ids = foreign_ids(db);
+            let gone = db.delete_record(table, r);
+            if let Some(code) = db.last_denied() {
+                return Err(code);
+            }
+            self.moved_foreign(host, &ids);
+            let id = |(t, id)| {
+                let r = engine::Record {
+                    id,
+                    ..Default::default()
+                };
+                (t, r)
+            };
+            gone.into_iter().map(id).collect()
+        } else {
+            self.remove_records(host, table, &[r], true)
+        };
+        for (t, rec) in gone {
             match before.iter().find(|o| o.0 == (t, rec.id)) {
                 // Created in this edit: gone for good.
                 Some((_, None)) => {}
@@ -2229,6 +2252,22 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// Delete Record on the window's current record. The rows of other
+    /// files deleted in its edit are written first: they stay deleted.
+    fn delete_current(&mut self, host: &mut dyn Host) -> Result<(), u32> {
+        let me = host.window().id;
+        let row = |x: &(u32, u32, engine::Record)| {
+            x.0 == me && fmp12::graph::external_source(x.1).is_some()
+        };
+        let (table, _, r) = Self::context(host);
+        if self.removed.iter().any(row) && host.db().can(engine::Action::Delete, table, r) {
+            self.commit_foreign(host, false)?;
+            let done: Vec<_> = self.removed.extract_if(.., |x| row(x)).collect();
+            self.touched(done.iter().map(|x| (x.1, x.2.id)));
+        }
+        recordsteps::code(rs::delete_record(&mut Recs::new(self, host)))
     }
 
     /// Revert Record: the records of [`Self::removed`] come back.
@@ -2486,9 +2525,7 @@ impl Engine {
                         }
                         Err(e) => e,
                     },
-                    _ => recordsteps::code(rs::delete_record(&mut Recs::new(self, host)))
-                        .err()
-                        .unwrap_or(0),
+                    _ => self.delete_current(host).err().unwrap_or(0),
                 };
                 let denied = host.db().last_denied();
                 let err = if err == 0 { denied.unwrap_or(0) } else { err };
@@ -2560,7 +2597,7 @@ impl Engine {
         ws.file = own;
         ws.all = all.into_iter().map(|(_, f, n)| (f, n)).collect();
         let db = host.db();
-        let layout = db.layouts.iter().find(|l| l.id == w.layout);
+        let layout = seen_layout(db, w.layout);
         let total = db.table(table).map_or(0, |t| t.records.len());
         let mut flags: HashMap<&'static str, Value> = HashMap::new();
         flags.insert("scriptparameter", frame.param.clone());
@@ -2678,7 +2715,7 @@ impl Engine {
             let access = db.layout_records(l.id).saturating_sub(1);
             flags.insert("layoutaccess", num(access as usize));
         }
-        if let Some(t) = db.table(table) {
+        if let Some(t) = layout.and(db.table(table)) {
             flags.insert("layouttablename", Value::text(&t.name));
         }
         flags.insert("sortstate", num(w.sorted as usize));
@@ -3247,10 +3284,7 @@ impl Engine {
                     w.found.to_vec()
                 };
                 let db = host.db();
-                let mut fields: Vec<u32> = db
-                    .layouts
-                    .iter()
-                    .find(|l| l.id == w.layout)
+                let mut fields: Vec<u32> = seen_layout(db, w.layout)
                     .map(|l| {
                         l.objects
                             .iter()
@@ -3345,7 +3379,13 @@ impl Engine {
                         navsteps::layout_numbered(all, n).unwrap_or(0)
                     }
                 };
-                self.go_to_layout(host, target)?;
+                match dest {
+                    // FileMaker 26: the one chosen in the list is entered
+                    // without access too, and shows nothing.
+                    LayoutDest::Layout(_) => self.enter_layout(host, target)?,
+                    // 🔸 By number, or the original layout.
+                    _ => self.go_to_layout(host, target)?,
+                }
             }
             (
                 StepParams::GoToRecord {
@@ -3440,14 +3480,12 @@ impl Engine {
                 };
                 // SCR-11 §2.4: case ignored; 5 for no name, 116 for none.
                 let layout = host.window().layout;
-                let named = host.db().layouts.iter().find(|l| l.id == layout).map_or(
-                    Err(error::OBJECT_MISSING as u16),
-                    |l| {
+                let named =
+                    seen_layout(host.db(), layout).map_or(Err(error::OBJECT_MISSING as u16), |l| {
                         let all = l.objects.iter().map(|o| (o, Some(&o.name)));
                         navsteps::object_named(all, &n)
                             .map(|o| (o.name.clone(), o.field, o.repetitions))
-                    },
-                );
+                    });
                 let (n, field, shown) = named.map_err(u32::from)?;
                 // SCR-11 v1.4 §2.9: the repetition given, or the object's
                 // first shown one; otherwise 102 and no field, object or
@@ -3607,7 +3645,7 @@ impl Engine {
                     };
                     return Ok(Flow::Suspend(Suspend::Dialog(d), Pending::DeleteRecord));
                 } else {
-                    recordsteps::code(rs::delete_record(&mut Recs::new(self, host)))?;
+                    self.delete_current(host)?;
                 }
             }
             (StepParams::Records { dialog, .. }, id::DELETE_ALL_RECORDS) => {
@@ -3627,9 +3665,12 @@ impl Engine {
             }
             (_, id::REVERT_RECORD) => {
                 let me = host.window().id;
-                let back = self.removed.iter().filter(|x| x.0 == me);
+                let own = |t: u32| fmp12::graph::external_source(t).is_none();
+                let back = self.removed.iter().filter(|x| x.0 == me && own(x.1));
                 let back = back.cloned().collect();
+                let foreign = foreign_ids(host.db());
                 recordsteps::code(rs::revert_record(&mut Recs::new(self, host)))?;
+                self.moved_foreign(host, &foreign);
                 self.put_back(host, back);
                 host.window().portal_row = 0;
             }
@@ -3873,6 +3914,11 @@ impl Engine {
         if host.db().layout_access(layout) == fmp12::security::NO_ACCESS {
             return Err(engine::PRIVILEGES);
         }
+        self.enter_layout(host, layout)
+    }
+
+    /// [`Self::go_to_layout`], whatever the account's access to it.
+    fn enter_layout(&mut self, host: &mut dyn Host, layout: u32) -> Result<(), u32> {
         self.commit(host)?;
         let current = host.window().layout;
         let db = host.db();
@@ -4381,7 +4427,7 @@ fn confirm_delete(message: &str, p: Pending) -> Flow {
 }
 
 /// The record ids of each of the other files' tables.
-fn foreign_ids(db: &Database) -> Vec<(u32, Vec<u32>)> {
+pub fn foreign_ids(db: &Database) -> Vec<(u32, Vec<u32>)> {
     let ids = |t: &engine::Table| (t.id, t.records.iter().map(|r| r.id).collect());
     let files = db.external.values().flatten();
     files.flat_map(|d| d.tables.iter().map(ids)).collect()

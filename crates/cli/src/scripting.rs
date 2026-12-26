@@ -116,7 +116,9 @@ pub fn run(
         "halted": outcome.halted,
         "dialogs": dialogs,
         "window": {
-            "layout": layout.map(|l| l.name.clone()),
+            "layout": layout
+                .filter(|l| d.db.layout_access(l.id) != fmp12::security::NO_ACCESS)
+                .map(|l| l.name.clone()),
             "mode": format!("{:?}", window.mode),
             "found": window.found.len(),
             "current_record_id": current_id,

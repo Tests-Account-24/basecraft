@@ -82,8 +82,8 @@ fn big(n: usize, m: usize) -> (App, Ids) {
         ..Default::default()
     }];
     app.mode = Some(Mode::Browse);
-    app.found.insert(t, (0..n).collect());
-    app.current.insert(t, 0);
+    app.found.insert(app.on(t), (0..n).collect());
+    app.current.insert(app.on(t), 0);
     let ids = Ids {
         big: (t, to),
         small: (st, sto),
@@ -204,7 +204,7 @@ fn a_summary_field_shows_the_found_sets_total() {
     for view in [View::Form, View::Table] {
         let (mut app, i) = big(5000, 0);
         place(&mut app, (i.big.1, i.total), 10.0);
-        app.found.insert(i.big.0, (0..1234).collect());
+        app.found.insert(app.on(i.big.0), (0..1234).collect());
         let mut h = shown_as(app, view);
         assert!(idle(&mut h) < 500, "{view:?}");
         assert!(drawn(&h).iter().any(|t| t.0 == "1234"), "{view:?}");
@@ -315,8 +315,8 @@ fn preview_lays_the_pages_out_once() {
         ..Default::default()
     });
     app.last_sort
-        .insert(i.big.0, vec![(i.name, Order::Ascending)]);
-    app.sorted.insert(i.big.0, true);
+        .insert(app.on(i.big.0), vec![(i.name, Order::Ascending)]);
+    app.sorted.insert(app.on(i.big.0), true);
     app.mode = Some(Mode::Preview);
     let (first, mut h) = reads(|| shown_as(app, View::Form));
     assert!(first >= 4000);
@@ -324,7 +324,8 @@ fn preview_lays_the_pages_out_once() {
     assert!(work < 200, "{first} then {work}");
     let pages = h.state().pages;
     // Another found set: laid out again.
-    h.state_mut().found.insert(i.big.0, (0..100).collect());
+    let o = h.state().on(i.big.0);
+    h.state_mut().found.insert(o, (0..100).collect());
     h.run_steps(2);
     assert!(h.state().pages < pages);
 }
@@ -360,7 +361,8 @@ fn rows_with_summaries_read_the_table_once() {
     let d = h.state_mut().doc.as_mut().unwrap();
     d.db.set_values(i.big.0, 5, &[(i.amount, "11".into())]);
     shows(&mut h, "130", "all 20010");
-    h.state_mut().found.insert(i.big.0, (100..1334).collect());
+    let o = h.state().on(i.big.0);
+    h.state_mut().found.insert(o, (100..1334).collect());
     shows(&mut h, "20", "all 1234");
     // The condition holds: bold, in another font.
     let d = h.state().doc.as_ref().unwrap();
@@ -396,9 +398,10 @@ fn an_open_list_draws_the_rows_in_sight() {
     let (mut app, i) = big(20_000, 0);
     let o = place(&mut app, (i.big.1, i.name), 10.0);
     (o.display, o.value_list) = (1, Some(i.list));
-    app.current.insert(i.big.0, 777);
+    let on = app.on(i.big.0);
+    app.current.insert(on, 777);
     let mut h = shown_as(app, View::Form);
-    h.state_mut().current.insert(i.big.0, 777);
+    h.state_mut().current.insert(on, 777);
     h.run_steps(2);
     fn combo(h: &Harness<'_, App>) -> egui::Rect {
         let all = h.query_all_by_role(Role::ComboBox).map(|n| n.rect());
@@ -547,7 +550,7 @@ fn large_timings() {
         .iter()
         .map(|r| r.id)
         .collect();
-    app.current.insert(i.big.0, 0);
+    app.current.insert(app.on(i.big.0), 0);
     assert_eq!(app.table(), Some(i.big.0));
     time("delete 5000 of 10 000 records", 1, || {
         app.delete_records(&(0..5000).collect::<Vec<_>>())
@@ -586,8 +589,8 @@ fn grouped(n: usize, m: usize) -> (App, Ids, u32, u32) {
         r.values.insert(group, format!("g{:03}", k / 120));
     }
     app.last_sort
-        .insert(i.big.0, vec![(group, Order::Ascending)]);
-    app.sorted.insert(i.big.0, true);
+        .insert(app.on(i.big.0), vec![(group, Order::Ascending)]);
+    app.sorted.insert(app.on(i.big.0), true);
     (app, i, group, part)
 }
 

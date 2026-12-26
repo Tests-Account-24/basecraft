@@ -2132,7 +2132,7 @@ impl App {
         self.doc.is_some()
             && self.menu_state.field.is_none()
             && matches!(self.mode(), Mode::Browse | Mode::Preview)
-            && self.table().is_some_and(|t| self.found_or_all(t).0 > 0)
+            && self.occ().is_some_and(|o| self.found_or_all(o).0 > 0)
     }
 
     fn records_menu(&self) -> Vec<Node> {
@@ -2140,18 +2140,17 @@ impl App {
         let mode = self.mode();
         let browse = doc && mode == Mode::Browse;
         let both = doc && matches!(mode, Mode::Browse | Mode::Preview);
-        let t = self.table();
-        let total = t.map_or(0, |t| self.found_or_all(t).1);
-        let found = t.map_or(0, |t| self.found_or_all(t).0);
+        let o = self.occ();
+        let (found, total) = o.map_or((0, 0), |o| self.found_or_all(o));
         let (pos, count) = match mode {
             Mode::Preview => (self.page, self.pages.max(1)),
             _ => (
-                t.and_then(|t| self.current.get(&t).copied()).unwrap_or(0),
+                o.and_then(|o| self.current.get(&o).copied()).unwrap_or(0),
                 found,
             ),
         };
         let any = browse && found > 0;
-        let sorted = t.is_some_and(|t| self.sorted.get(&t).copied().unwrap_or(false));
+        let sorted = o.is_some_and(|o| self.sorted.get(&o) == Some(&true));
         // APP-07 §2.2: a portal row selected greys New and Duplicate.
         let row = self.m8.portal_row.is_some();
         vec![
@@ -2159,7 +2158,7 @@ impl App {
                 "Nouvel enregistrement",
                 "New Record",
                 "Ctrl+N",
-                browse && !row,
+                browse && !row && !self.no_access(),
                 Act::NewRecord,
             ),
             it(
@@ -2293,14 +2292,14 @@ impl App {
         ]
     }
 
-    /// Found count and record count of table `t`.
-    pub(crate) fn found_or_all(&self, t: u32) -> (usize, usize) {
+    /// Found count of occurrence `o` and record count of its table.
+    pub(crate) fn found_or_all(&self, o: crate::Occ) -> (usize, usize) {
         let total = self
             .doc
             .as_ref()
-            .and_then(|d| d.db.table(t))
+            .and_then(|d| d.db.table_of(o.0))
             .map_or(0, |x| x.records.len());
-        (self.found.get(&t).map_or(total, Vec::len), total)
+        (self.found.get(&o).map_or(total, Vec::len), total)
     }
 
     fn requests_menu(&self) -> Vec<Node> {
@@ -2903,7 +2902,7 @@ impl App {
             if !self.run_pre(t, Default::default()) {
                 return;
             }
-            self.layout = i;
+            self.show_layout(i);
             self.fire(fmp12::triggers::event::LAYOUT_ENTER);
             self.fire(fmp12::triggers::event::RECORD_LOAD);
         }
@@ -4251,7 +4250,7 @@ mod tests {
             match mode {
                 // Not on the first record: Previous is enabled.
                 "browse" => {
-                    app.current.insert(t, 1);
+                    app.current.insert(app.on(t), 1);
                 }
                 // Annex B has a find field active.
                 "find" => {

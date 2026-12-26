@@ -218,7 +218,7 @@ fn shown(h: &mut Harness<'_, App>) -> (Vec<String>, String) {
     let all = values(h, "Bills", "Nom");
     let a = h.state_mut();
     let t = a.table().unwrap();
-    let found = a.found(t).iter().map(|r| all[*r].clone()).collect();
+    let found = a.found(a.on(t)).iter().map(|r| all[*r].clone()).collect();
     let cur = a.current_record().map(|r| all[r].clone());
     (found, cur.unwrap_or_default())
 }
@@ -904,7 +904,7 @@ fn each_table_and_window_keeps_its_sort() {
     // Behind the other window's frame: typed by hand here.
     let a = h.state_mut();
     let t = a.table().unwrap();
-    a.current.insert(t, 0);
+    a.current.insert(a.on(t), 0);
     let r = a.current_record().unwrap();
     a.editing = Some((t, r));
     let db = &mut a.doc.as_mut().unwrap().db;
@@ -1017,9 +1017,9 @@ fn a_scripts_sort_ends_the_kept_one_of_its_table() {
     let (ville, item) = (field(b.base_table, "Ville"), field(l.base_table, "Item"));
     let mut h = run(app);
     sort(&mut h, "Ville");
-    let kept = h.state().kept_sorts[&b.base_table].clone();
+    let kept = h.state().kept_sorts[&h.state().on(b.base_table)].clone();
     let a = h.state_mut();
-    a.kept_sorts.insert(l.base_table, kept);
+    a.kept_sorts.insert(a.on(l.base_table), kept);
     let key = FieldRef {
         to: b.id,
         field: ville,
@@ -1043,12 +1043,12 @@ fn a_scripts_sort_ends_the_kept_one_of_its_table() {
         ..Default::default()
     }];
     a.last_sort
-        .insert(l.base_table, vec![(item, Order::Ascending)]);
+        .insert(a.on(l.base_table), vec![(item, Order::Ascending)]);
     a.start_run(false, |e, x| e.start(x, 1, None));
     assert_eq!(a.table(), Some(l.base_table));
-    assert!(!a.kept_sorts.contains_key(&b.base_table));
-    assert!(a.kept_sorts.contains_key(&l.base_table));
-    assert_eq!(a.last_sort[&b.base_table][0].0, ville);
+    assert!(!a.kept_sorts.contains_key(&a.on(b.base_table)));
+    assert!(a.kept_sorts.contains_key(&a.on(l.base_table)));
+    assert_eq!(a.last_sort[&a.on(b.base_table)][0].0, ville);
     // The next run knows the other table's sort.
     let w = a.whole_window().unwrap();
     assert_eq!(w.saved[&b.id].sort, [ville]);

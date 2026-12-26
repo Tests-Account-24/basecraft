@@ -382,13 +382,47 @@ impl App {
 
     /// Drops the changes of other files' records not saved yet.
     pub(crate) fn revert_foreign(&mut self) {
-        let ids = self.found_ids();
-        if let Some(d) = self.doc.as_mut() {
-            d.db.revert_foreign();
-        }
-        self.restore_found(ids);
+        self.change_foreign(|db| db.revert_foreign());
         self.created
             .take_if(|c| fmp12::graph::external_source(c.0).is_some());
+    }
+
+    /// Runs `f`, which moves records of other files: every window's found
+    /// sets and the open records follow.
+    fn change_foreign(&mut self, f: impl FnOnce(&mut Database)) {
+        let open = self.open_ids();
+        let Some(d) = self.doc.as_mut() else { return };
+        let was = script::foreign_ids(&d.db);
+        f(&mut d.db);
+        let now = script::foreign_ids(&d.db);
+        for ((t, was), (_, now)) in was.into_iter().zip(now).filter(|(a, b)| a != b) {
+            let m = script::Moved::new(&was, &now);
+            self.back_windows_moved(t, &m);
+            self.found_moved(t, &m);
+        }
+        self.find_open(open);
+    }
+
+    /// Delete Record on a portal row's record `r` of another file's table:
+    /// part of the edit of the layout's record, as [`Self::delete_row`]'s.
+    /// It is pending in that file, which the commit writes.
+    pub(crate) fn delete_foreign_row(&mut self, t: u32, r: usize) {
+        let at = self.layout_record();
+        // A master-detail row's record may be the layout's own.
+        if at.is_none_or(|at| at == (t, r)) {
+            return self.delete_foreign(t, r);
+        }
+        let was = self.editing;
+        self.editing = was.or(at);
+        self.change_foreign(|db| {
+            db.delete_record(t, r);
+        });
+        if (self.doc.as_ref()).is_some_and(|d| d.db.access.denied.is_some()) {
+            self.editing = was;
+        } else if self.editing.is_none() {
+            // That file's cascades took the layout's record too.
+            self.commit_foreign();
+        }
     }
 
     /// Deletes record `r` of another file's table and writes that file;
@@ -407,13 +441,14 @@ impl App {
         let Some(r) = records(self).iter().position(|x| Some(*x) == id) else {
             return;
         };
-        let ids = self.found_ids();
+        let (ids, current) = (self.found_ids(), self.current.clone());
         // Queued while the record can be read; refused, nothing went.
         let queued = self.trigger_queue.len();
         self.window_transaction("Deleted", t, &[r]);
-        let Some(d) = self.doc.as_mut() else { return };
-        d.db.delete_record(t, r);
-        if d.db.access.denied.is_some() {
+        self.change_foreign(|db| {
+            db.delete_record(t, r);
+        });
+        if (self.doc.as_ref()).is_some_and(|d| d.db.access.denied.is_some()) {
             self.trigger_queue.truncate(queued);
             return;
         }
@@ -421,8 +456,9 @@ impl App {
             self.trigger_queue.truncate(queued);
             self.revert_foreign();
             self.messages.push((String::new(), e.text));
+            self.current = current;
+            self.restore_found(ids);
         }
-        self.restore_found(ids);
     }
 
     /// The data of table `t` changed: this file is to be written, unless
@@ -565,10 +601,16 @@ impl App {
             fmp12::graph::external_source(*t)
                 .is_none_or(|s| files.contains_key(&s) && !fresh.contains(&s))
         };
-        self.found.retain(|t, _| kept(t));
-        self.current.retain(|t, _| kept(t));
-        self.sorted.retain(|t, _| kept(t));
-        let ids = ids.into_iter().filter(|(t, _)| kept(t)).collect();
+        let table = |o: &crate::Occ| Some(d.db.table_of(o.0)?.id);
+        let gone: Vec<crate::Occ> = (self.found.keys().copied())
+            .filter(|o| !table(o).is_some_and(|t| kept(&t)))
+            .collect();
+        for o in &gone {
+            self.found.remove(o);
+            self.current.remove(o);
+            self.sorted.remove(o);
+        }
+        let ids = ids.into_iter().filter(|(o, _)| !gone.contains(o)).collect();
         self.restore_found(ids);
     }
 }

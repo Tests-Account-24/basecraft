@@ -74,7 +74,7 @@ impl Run {
 /// showing the active field.
 fn focus(host: &mut dyn Host) -> Option<u64> {
     let w = host.window().clone();
-    let l = host.db().layouts.iter().find(|l| l.id == w.layout)?;
+    let l = crate::seen_layout(host.db(), w.layout)?;
     if !w.object.is_empty() {
         return l.objects.iter().find(|o| o.name == w.object).map(|o| o.id);
     }

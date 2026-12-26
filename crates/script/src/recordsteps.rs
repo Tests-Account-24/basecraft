@@ -210,7 +210,9 @@ impl Recs<'_> {
             }
             return Ok(());
         };
-        if r >= t.records.len() {
+        // A new one went with [`Database::undo_foreign`]: `r` may be
+        // another record by now.
+        if !cascade || r >= t.records.len() {
             self.drop_missing();
         } else if let Err(code) = self.e.delete_foreign(self.host, table, r) {
             self.host.db().access.denied = Some(code);

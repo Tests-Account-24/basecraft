@@ -6080,14 +6080,20 @@ fn new_kind(ui: &mut egui::Ui, kind: &mut NewKind, fields: &[(u32, String)]) {
         });
 }
 
-/// Layouts of `doc.db` that have a table occurrence (folders excluded).
+/// The layouts the app shows: those of `db` that have a table occurrence
+/// (folders excluded) and that the account has access to.
+pub fn shown_layouts(db: &engine::Database) -> Vec<Layout> {
+    let access = |l: &&Layout| db.layout_access(l.id) != fmp12::security::NO_ACCESS;
+    let all = db.layouts.iter().filter(|l| l.is_layout());
+    all.filter(access).cloned().collect()
+}
+
+/// [`shown_layouts`] again after a change of `doc.db`.
 pub fn reload_layouts(d: &mut Doc) {
-    d.layouts =
-        d.db.layouts
-            .iter()
-            .filter(|l| l.is_layout())
-            .cloned()
-            .collect();
+    // The stand-in of a layout without access stays while it is shown.
+    let stand_in = d.layouts.pop().filter(|l| l.table_occurrence == 0);
+    d.layouts = shown_layouts(&d.db);
+    d.layouts.extend(stand_in);
 }
 
 /// Writes the document's layouts (and their pictures and print setups)

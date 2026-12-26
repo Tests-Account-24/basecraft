@@ -239,6 +239,12 @@ fn label(doc: &Doc, o: &LayoutObject, c: print::objects::Context) -> String {
     }
 }
 
+/// The border of a popover whose style has none.
+const POPOVER_LINE: Stroke = Stroke {
+    width: 1.0,
+    color: Color32::from_gray(170),
+};
+
 /// A popover button: its label; a click opens (or closes) its popover.
 #[allow(clippy::too_many_arguments)]
 pub fn popover_button(
@@ -279,13 +285,44 @@ pub fn popover_button(
     }
 }
 
-/// An open popover: its box, and its title bar unless "Show title bar" is
-/// cleared ([`fmp12::layouts::popover::NO_TITLE_BAR`]).
+/// The arrow of popover `r` toward its button `b`: base, tip, base. It is on
+/// the side the button is on, level with the button's middle, or as near as
+/// the side allows; none when nothing is between them.
+/// 🔸 Its size is a plain choice: 11 pt long, the space a new popover
+/// leaves (APP-09 §2.6), and twice as wide.
+fn popover_arrow(r: Rect, b: Rect, scale: f32) -> Option<[egui::Pos2; 3]> {
+    let half = 11.0 * scale;
+    // The space on each side, and the way out of it.
+    let (gap, out) = [
+        (r.left() - b.right(), -Vec2::X),
+        (b.left() - r.right(), Vec2::X),
+        (r.top() - b.bottom(), -Vec2::Y),
+        (b.top() - r.bottom(), Vec2::Y),
+    ]
+    .into_iter()
+    .max_by(|x, y| x.0.total_cmp(&y.0))
+    .filter(|s| s.0 > 0.0)?;
+    // Clear of the corners.
+    let side = r.shrink((half + 4.0 * scale).min(r.width().min(r.height()) / 2.0));
+    let mid = side.clamp(b.center());
+    let edge = r.center() + out * r.size() / 2.0;
+    let base = match out.x == 0.0 {
+        true => egui::pos2(mid.x, edge.y),
+        false => egui::pos2(edge.x, mid.y),
+    };
+    let along = Vec2::new(out.y.abs(), out.x.abs()) * half;
+    Some([base - along, base + out * gap.min(half), base + along])
+}
+
+/// An open popover: its box with the arrow toward its button, and its title
+/// bar unless "Show title bar" is cleared
+/// ([`fmp12::layouts::popover::NO_TITLE_BAR`]).
 #[allow(clippy::too_many_arguments)]
 pub fn popover(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
     doc: &Doc,
+    l: &Layout,
     o: &LayoutObject,
     lk: &Look,
     r: Rect,
@@ -301,12 +338,11 @@ pub fn popover(
         painter.rect_filled(r, 4.0, Color32::WHITE);
     }
     lk.paint_box(painter, r);
-    painter.rect_stroke(
-        r,
-        4.0,
-        Stroke::new(1.0, Color32::from_gray(170)),
-        egui::StrokeKind::Inside,
-    );
+    let line = lk.borders.iter().find(|b| b.0 > 0.0);
+    let line = line.map(|b| Stroke::new(b.0, b.1));
+    if line.is_none() {
+        painter.rect_stroke(r, 4.0, POPOVER_LINE, egui::StrokeKind::Inside);
+    }
     if o.flags & fmp12::layouts::popover::NO_TITLE_BAR == 0 {
         let title = label(doc, o, c);
         let bar = Rect::from_min_size(r.min, Vec2::new(r.width(), 26.0));
@@ -318,6 +354,34 @@ pub fn popover(
             lk.font(),
             lk.color,
         );
+    }
+    // The button as drawn: in a list, the one of the popover's own row.
+    let ab = l.absolute(o);
+    let scale = r.width() / ((ab.right - ab.left) as f32).max(1.0);
+    let button = l
+        .objects
+        .iter()
+        .find(|b| b.popover == Some(o.id) && b.id != o.id);
+    let button = button.and_then(|b| {
+        let b = l.absolute(b);
+        let by = Vec2::new((b.left - ab.left) as f32, (b.top - ab.top) as f32);
+        let at = r.min + by * scale;
+        let far = |x: &Rect| x.min.distance_sq(at);
+        let drawn = st.popover_rects.iter().copied();
+        drawn.min_by(|x, y| far(x).total_cmp(&far(y)))
+    });
+    if let Some([a, tip, b]) = button.and_then(|b| popover_arrow(r, b, scale)) {
+        let line = line.unwrap_or(POPOVER_LINE);
+        // Its base covers the box's border.
+        let mid = a + (b - a) / 2.0;
+        let inside = (mid - tip).normalized() * line.width;
+        painter.add(egui::Shape::convex_polygon(
+            vec![a + inside, a, tip, b, b + inside],
+            lk.background.unwrap_or(Color32::WHITE),
+            Stroke::NONE,
+        ));
+        painter.line_segment([a, tip], line);
+        painter.line_segment([tip, b], line);
     }
     // Clicks inside the popover do not reach what is under it.
     let _ = ui.interact(r, ui.scope_id().with(("popover", o.id)), Sense::click());
@@ -647,6 +711,31 @@ mod tests {
         assert_eq!(paint_order(&l, &st), [2, 0, 1]);
         assert_eq!(popover_of(&l, &l.objects[1]), Some(1));
         assert_eq!(popover_of(&l, &l.objects[2]), None);
+    }
+
+    /// The arrow is on the button's side, points at its middle, stays on
+    /// the popover's edge when the button is past its end, and is not there
+    /// when the two overlap.
+    #[test]
+    fn popover_arrow_points_at_the_button() {
+        use egui::pos2;
+        let r = Rect::from_min_max(pos2(100.0, 100.0), pos2(300.0, 400.0));
+        let at = |x: f32, y: f32| {
+            let b = Rect::from_center_size(pos2(x, y), Vec2::splat(20.0));
+            popover_arrow(r, b, 1.0)
+        };
+        let v = |p: [(f32, f32); 3]| Some(p.map(|(x, y)| pos2(x, y)));
+        let left = v([(100.0, 239.0), (89.0, 250.0), (100.0, 261.0)]);
+        assert_eq!(at(60.0, 250.0), left);
+        let right = v([(300.0, 239.0), (305.0, 250.0), (300.0, 261.0)]);
+        assert_eq!(at(315.0, 250.0), right);
+        let top = v([(189.0, 100.0), (200.0, 89.0), (211.0, 100.0)]);
+        assert_eq!(at(200.0, 60.0), top);
+        let bottom = v([(189.0, 400.0), (200.0, 411.0), (211.0, 400.0)]);
+        assert_eq!(at(200.0, 440.0), bottom);
+        let clamped = v([(100.0, 104.0), (89.0, 115.0), (100.0, 126.0)]);
+        assert_eq!(at(60.0, 95.0), clamped);
+        assert_eq!(at(110.0, 250.0), None);
     }
 
     struct NoNames;

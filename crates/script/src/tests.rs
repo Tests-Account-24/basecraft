@@ -2363,12 +2363,28 @@ fn portal_row_survives_a_deletion_in_another_window() {
     assert_eq!(column(&h, tasks), ["x", "c"]);
 }
 
-/// Delete Portal Row on another file's table writes that file; one that
-/// cannot be written keeps the record and the row.
+/// Delete Portal Row on another file's table is part of the edit: Revert
+/// Record brings the row back, the commit writes that file, once; one that
+/// cannot be written keeps the edit open.
 #[test]
 fn delete_portal_row_of_another_file() {
     let (mut h, mut e) = writable();
-    let to = h.db.occurrences[0].id;
+    // A portal on every record of the same table, through ×.
+    let mut every = h.db.occurrences[0].clone();
+    let (own, to) = (every.id, every.id + 1);
+    every.id = to;
+    h.db.occurrences.push(every);
+    h.db.relationships.push(fmp12::graph::Relationship {
+        id: 1,
+        left: own,
+        right: to,
+        predicates: vec![fmp12::graph::Predicate {
+            op: fmp12::graph::JoinOp::Cartesian,
+            left_field: NAME,
+            right_field: NAME,
+        }],
+        ..Default::default()
+    });
     let layout = h.win.layout;
     let l = h.db.layouts.iter_mut().find(|l| l.id == layout).unwrap();
     l.objects = vec![fmp12::layouts::LayoutObject {
@@ -2376,15 +2392,51 @@ fn delete_portal_row_of_another_file() {
         portal: Some((to as u64, 3, 1)),
         ..Default::default()
     }];
-    assert_eq!(e.run_step(&mut h, &go_row(1)).last_error, 0);
-    assert_eq!(e.run_step(&mut h, &go_row(4)).last_error, 0);
+    let all = ["Ann", "Bob", "Cid", "Dee"];
+    let left = ["Ann", "Cid", "Dee"];
+    h.win.current = 3;
+    let mut last = |h: &mut TestHost, s: Step| e.run_step(h, &s).last_error;
+    let delete = |h: &mut TestHost, last: &mut dyn FnMut(&mut TestHost, Step) -> u32| {
+        for s in [go_row(1), go_row(4), delete_row()] {
+            assert_eq!(last(h, s), 0);
+        }
+        assert_eq!(shown(h), left);
+        assert_eq!((h.win.found.len(), h.win.current), (3, 2));
+        assert_eq!(h.win.portal_row, 0);
+    };
+    delete(&mut h, &mut last);
+    assert!(h.saved.is_empty(), "written before the commit");
+    assert_eq!(last(&mut h, plain(id::REVERT_RECORD)), 0);
+    assert_eq!(shown(&h), all);
+    assert_eq!((h.win.found.to_vec(), h.win.current), (vec![0, 1, 2, 3], 3));
+    assert!(!h.db.foreign_pending());
+
+    // With a new record: only that one goes.
+    assert_eq!(last(&mut h, plain(id::NEW_RECORD)), 0);
+    for s in [go_row(1), go_row(4), delete_row(), plain(id::REVERT_RECORD)] {
+        assert_eq!(last(&mut h, s), 0);
+    }
+    assert_eq!(shown(&h), all);
+    assert_eq!((h.win.found.to_vec(), h.win.current), (vec![0, 1, 2, 3], 3));
+    assert!(h.saved.is_empty() && !h.db.foreign_pending());
+
+    delete(&mut h, &mut last);
     h.saves = Err(300);
-    assert_eq!(e.run_step(&mut h, &delete_row()).last_error, 300);
-    assert_eq!((shown(&h).len(), h.win.portal_row), (4, 2));
+    assert_eq!(last(&mut h, plain(id::COMMIT)), 300);
+    assert!(h.saved.is_empty() && h.db.foreign_pending());
     h.saves = Ok(());
-    assert_eq!(e.run_step(&mut h, &delete_row()).last_error, 0);
-    assert_eq!(h.saved, [["Ann", "Cid", "Dee"]]);
-    assert_eq!((h.win.found.len(), h.win.portal_row), (3, 0));
+    assert_eq!(last(&mut h, plain(id::COMMIT)), 0);
+    assert_eq!(h.saved, [left]);
+    assert_eq!(last(&mut h, plain(id::REVERT_RECORD)), 0);
+    assert_eq!(shown(&h), left);
+
+    // Delete Record takes the current record, not one a row moved.
+    for s in [go_row(1), delete_row()] {
+        assert_eq!(last(&mut h, s), 0);
+    }
+    assert_eq!(last(&mut h, delete_step()), 0);
+    assert_eq!(shown(&h), ["Cid"]);
+    assert_eq!(h.saved.last().unwrap(), &["Cid"]);
 }
 
 /// The row hangs on the layout's record, whose index moves too: deleted in
