@@ -44,14 +44,20 @@ fn sheet_with_far_cells() {
         r#"<row r="1048576"><c r="XFD1048576"><v>1</v></c></row>"#,
     ))
     .unwrap();
-    assert_eq!((wb.rows.len(), wb.rows[1_048_575].len()), (1_048_576, 16_384));
+    assert_eq!(
+        (wb.rows.len(), wb.rows[1_048_575].len()),
+        (1_048_576, 16_384)
+    );
     // Rows and columns past it: the cell goes to the next place.
     for r in ["4000000000", "18446744073709551615", "99999999999999999999"] {
         let s = format!(r#"<row r="{r}"><c r="A{r}"><v>1</v></c></row><row><c><v>2</v></c></row>"#);
         let wb = read_xlsx(&xlsx(&s)).unwrap();
         assert_eq!(wb.rows, vec![vec![num("1")], vec![num("2")]], "{r}");
     }
-    let far = format!(r#"<row r="1"><c r="{}1"><v>1</v></c></row>"#, "Z".repeat(40));
+    let far = format!(
+        r#"<row r="1"><c r="{}1"><v>1</v></c></row>"#,
+        "Z".repeat(40)
+    );
     assert_eq!(read_xlsx(&xlsx(&far)).unwrap().rows, vec![vec![num("1")]]);
 }
 
@@ -68,7 +74,10 @@ fn sheet_with_broken_tags() {
         assert_eq!(wb.rows, vec![vec![Some(XCell::Num("1".into()))]], "{s}");
     }
     let t = Instant::now();
-    let s = format!("<row><c t=\"str\"><v>{};</v></c></row>", "&".repeat(400_000));
+    let s = format!(
+        "<row><c t=\"str\"><v>{};</v></c></row>",
+        "&".repeat(400_000)
+    );
     let wb = read_xlsx(&xlsx(&s)).unwrap();
     assert!(matches!(&wb.rows[0][0], Some(XCell::Text(v)) if v.len() == 400_001));
     assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
@@ -186,7 +195,12 @@ fn icons_with_odd_attributes() {
         icons::svg_icon_paths(&svg, [0.0; 3]).0.len()
     };
     // Three and six bytes, not as many characters; a `)` before the `(`.
-    for a in ["fill='#aé'", "fill='#é1é1'", "transform=')scale(2)'", "transform=')('"] {
+    for a in [
+        "fill='#aé'",
+        "fill='#é1é1'",
+        "transform=')scale(2)'",
+        "transform=')('",
+    ] {
         assert_eq!(paint(a), 1, "{a}");
     }
 }

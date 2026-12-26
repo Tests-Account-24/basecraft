@@ -13,7 +13,10 @@ fn endless_nesting() {
     let run = || {
         let none = Default::default();
         for unit in [&[NEG][..], &[0xF8, 0, 0, 0], &[PLUS]] {
-            assert!(parse_exec(&unit.repeat(100_000), &none).is_err(), "{unit:?}");
+            assert!(
+                parse_exec(&unit.repeat(100_000), &none).is_err(),
+                "{unit:?}"
+            );
         }
         let high = [vec![NEG; 190], vec![0x24]].concat();
         assert!(parse_exec(&high, &none).is_ok());

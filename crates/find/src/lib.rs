@@ -724,7 +724,9 @@ fn wild(mut p: &[Elem], w: &[char], lang: Language) -> bool {
         let ends = (0..at.len()).filter(|&i| at[i]);
         match e {
             Elem::Star => ends.take(1).for_each(|i| next[i..].fill(true)),
-            Elem::One => ends.filter(|&i| i < w.len()).for_each(|i| next[i + 1] = true),
+            Elem::One => ends
+                .filter(|&i| i < w.len())
+                .for_each(|i| next[i + 1] = true),
             Elem::Digit => ends
                 .filter(|&i| w.get(i).is_some_and(|c| c.is_numeric()))
                 .for_each(|i| next[i + 1] = true),

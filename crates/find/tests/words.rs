@@ -72,7 +72,10 @@ fn many_wildcards() {
         criteria: vec![("w".into(), format!("{}b", "*a".repeat(20)))],
     };
     let start = std::time::Instant::now();
-    let found: Vec<_> = find(&t, &[r], Scope::New, 1).into_iter().flatten().collect();
+    let found: Vec<_> = find(&t, &[r], Scope::New, 1)
+        .into_iter()
+        .flatten()
+        .collect();
     assert_eq!(found, [2]);
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }

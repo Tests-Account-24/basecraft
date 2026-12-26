@@ -253,11 +253,22 @@ mod tests {
     /// A few bytes of a file ask for four billion ids.
     #[test]
     fn endless_runs_are_cut() {
-        assert_eq!(unruns("7
+        assert_eq!(
+            unruns(
+                "7
 1-4294967295
-1-4294967295").len(), MAX_IDS);
-        assert_eq!(unruns("3-1
-1-3"), [1, 2, 3]);
+1-4294967295"
+            )
+            .len(),
+            MAX_IDS
+        );
+        assert_eq!(
+            unruns(
+                "3-1
+1-3"
+            ),
+            [1, 2, 3]
+        );
         let t = std::time::Instant::now();
         let s = format!(
             "<UniversalPathList></UniversalPathList><Rows baseTableId=\"1\">{}",

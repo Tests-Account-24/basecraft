@@ -89,36 +89,35 @@ fn near(rings: &[(Vec<(f64, f64)>, bool)], p: (f64, f64), half: f64) -> bool {
 }
 
 /// The most sample and point pairs of [`raster`]: a second or so. An icon
-/// of 1 000 points at 256 × 256 takes a sixth.
-const MAX_WORK: usize = 4_000_000_000;
+/// of 1 000 points at 256 × 256 takes half.
+const MAX_WORK: usize = 1_000_000_000;
 
 /// `svg` drawn in a `w` × `h` RGBA image (unmultiplied, 3 × 3 samples a
-/// pixel), `colour` inside its `fm_fill` group; later paths over earlier
+/// pixel, one in a very large drawing), `colour` inside its `fm_fill` group; later paths over earlier
 /// ones. `None` when nothing in the SVG can be drawn, or too much
 /// ([`MAX_WORK`]).
 pub fn raster(svg: &[u8], w: usize, h: usize, colour: [u8; 3]) -> Option<Vec<[u8; 4]>> {
-    const N: usize = 3;
     let paths = icon_paths(svg, colour.map(|c| f64::from(c) / 255.0));
     if paths.is_empty() || w == 0 || h == 0 {
         return None;
     }
     let scale = (w as f64 / ICON_VIEW, h as f64 / ICON_VIEW);
     let shapes: Vec<_> = paths.iter().map(|p| (rings(p, scale), p)).collect();
-    // Every sample may look at every point: a drawing with a huge number
-    // of them would take minutes.
-    let points: usize = (shapes.iter().flat_map(|(r, _)| r)).map(|r| r.0.len()).sum();
-    let work = (w.saturating_mul(h).saturating_mul(N * N)).saturating_mul(points.max(1));
-    if work > MAX_WORK {
-        return None;
-    }
+    // Every sample may look at every point: a drawing with a huge number of
+    // them would take minutes. One sample a pixel first, then nothing.
+    let points: usize = (shapes.iter().flat_map(|(r, _)| r))
+        .map(|r| r.0.len())
+        .sum();
+    let work = w.saturating_mul(h).saturating_mul(points.max(1));
+    let n = [3, 1].into_iter().find(|n| work <= MAX_WORK / (n * n))?;
     let mut out = Vec::with_capacity(w * h);
     for y in 0..h {
         for x in 0..w {
             let (mut sum, mut hits) = ([0.0f64; 3], 0usize);
-            for k in 0..N * N {
+            for k in 0..n * n {
                 let p = (
-                    x as f64 + ((k % N) as f64 + 0.5) / N as f64,
-                    y as f64 + ((k / N) as f64 + 0.5) / N as f64,
+                    x as f64 + ((k % n) as f64 + 0.5) / n as f64,
+                    y as f64 + ((k / n) as f64 + 0.5) / n as f64,
                 );
                 let hit = shapes.iter().rev().find_map(|(r, ip)| {
                     let stroke = ip
@@ -137,12 +136,12 @@ pub fn raster(svg: &[u8], w: usize, h: usize, colour: [u8; 3]) -> Option<Vec<[u8
                 }
             }
             let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-            let n = hits.max(1) as f64;
+            let inked = hits.max(1) as f64;
             out.push([
-                byte(sum[0] / n),
-                byte(sum[1] / n),
-                byte(sum[2] / n),
-                byte(hits as f64 / (N * N) as f64),
+                byte(sum[0] / inked),
+                byte(sum[1] / inked),
+                byte(sum[2] / inked),
+                byte(hits as f64 / (n * n) as f64),
             ]);
         }
     }

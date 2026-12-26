@@ -126,14 +126,16 @@ fn rich() -> Vec<u8> {
         ..Default::default()
     };
     db.add_custom_function(&mut file, &cf).unwrap();
-    let mut field = |db: &mut Database, spec: &FieldSpec| {
-        db.add_field(&mut file, t, spec).unwrap()
-    };
+    let mut field = |db: &mut Database, spec: &FieldSpec| db.add_field(&mut file, t, spec).unwrap();
     let png = include_bytes!("../../../assets/icon/basecraft-16.png").to_vec();
     let photo = field(&mut db, &FieldSpec::new("Photo", DataType::Container));
     let note = field(&mut db, &FieldSpec::new("Note", DataType::Text));
-    let calc = "Let ( [ a = Id * 2 ; b = \"x\" ] ; Case ( a > 1 ; Twice ( b ) ; Date ( 1 ; 2 ; 2003 ) ) )";
-    field(&mut db, &FieldSpec::calculated("Calc", DataType::Text, calc));
+    let calc =
+        "Let ( [ a = Id * 2 ; b = \"x\" ] ; Case ( a > 1 ; Twice ( b ) ; Date ( 1 ; 2 ; 2003 ) ) )";
+    field(
+        &mut db,
+        &FieldSpec::calculated("Calc", DataType::Text, calc),
+    );
     let mut global = FieldSpec::new("G", DataType::Text);
     global.storage.global = true;
     field(&mut db, &global);
@@ -141,7 +143,11 @@ fn rich() -> Vec<u8> {
     indexed.storage.indexing = fmp12::schema::Indexing::All;
     indexed.validation.calculation = Some("Length ( Self ) < 9".into());
     let indexed = field(&mut db, &indexed);
-    db.set_values(t, 0, &[(note, "word ".repeat(700)), (indexed, "été".into())]);
+    db.set_values(
+        t,
+        0,
+        &[(note, "word ".repeat(700)), (indexed, "été".into())],
+    );
     db.insert_file(t, 0, photo, 1, "p.png", png);
     file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
     file.bytes().to_vec()
@@ -320,7 +326,14 @@ fn file_of(page0: &[u8], mut items: Vec<Item>) -> Vec<u8> {
     items.sort_by(|a, b| a.0.cmp(&b.0));
     items.dedup_by(|a, b| a.0 == b.0);
     let header = fmstore::header::Header::from_page(&page0[..PAGE]).unwrap();
-    build_items(header, &items, Default::default()).unwrap()
+    loop {
+        match build_items(header.clone(), &items, Default::default()) {
+            Ok(b) => return b,
+            // Another the page writer refuses.
+            Err(fmstore::stream::EncodeError::BadEntry(i)) => drop(items.remove(i)),
+            Err(e) => panic!("{e:?}"),
+        }
+    }
 }
 
 fn damaged(seed: u64) -> Vec<u8> {
@@ -384,6 +397,9 @@ fn endless_pictures() {
     h.run_steps(1);
 }
 
+/// The damaged files that opened all the same.
+static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// What the app does with an opened file, and the readers it calls later.
 /// `draw`: the first frames of each layout too.
 fn use_file(bytes: Vec<u8>, draw: bool) {
@@ -408,6 +424,7 @@ fn use_file(bytes: Vec<u8>, draw: bool) {
     let Some(d) = app.doc.as_ref() else {
         return;
     };
+    OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let scripts = app.engine.as_ref().map_or(&[][..], |e| &e.scripts);
     let names = script::text::Names { db: &d.db, scripts };
     for step in scripts.iter().flat_map(|s| &s.steps) {
@@ -434,8 +451,17 @@ fn use_file(bytes: Vec<u8>, draw: bool) {
         return;
     }
     let _ = d.db.save(&d.file).map(fmp12::File::from_bytes);
+    let layouts = d.layouts.len().min(6);
     let mut h = crate::ui_tests::harness_for(app);
     h.run_steps(2);
+    for i in 0..layouts {
+        for mode in [Mode::Browse, Mode::Find, Mode::Preview, Mode::Layout] {
+            let app = h.state_mut();
+            app.go_to_layout(i);
+            app.mode = Some(mode);
+            h.run_steps(1);
+        }
+    }
 }
 
 /// Runs `f` on a thread named `name`; what went wrong, if anything did.
@@ -494,4 +520,8 @@ fn damaged_files_open_or_fail() {
     });
     let bad = bad.into_inner().unwrap();
     assert!(bad.is_empty(), "{} files: {bad:#?}", bad.len());
+    // Most of the damage gets behind the first checks.
+    let opened = OPENED.load(std::sync::atomic::Ordering::Relaxed);
+    println!("{opened} of {} opened", to - from);
+    assert!(2 * opened > to - from, "{opened} opened");
 }
