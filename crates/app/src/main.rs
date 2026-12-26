@@ -48,6 +48,8 @@ mod external_ui;
 mod fmclip;
 mod fonts;
 mod fr_names;
+#[cfg(test)]
+mod hostile_tests;
 mod i18n;
 #[cfg(test)]
 mod journey2_tests;

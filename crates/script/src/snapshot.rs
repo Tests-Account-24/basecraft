@@ -59,7 +59,10 @@ pub fn runs(ids: &[u32]) -> String {
     out.join("\n")
 }
 
-/// The inverse of [`runs`].
+/// The most ids [`unruns`] gives: `1-4294967295` is a few bytes of a file.
+const MAX_IDS: usize = 1 << 26;
+
+/// The inverse of [`runs`], down to [`MAX_IDS`].
 pub fn unruns(s: &str) -> Vec<u32> {
     let mut v = Vec::new();
     for line in s.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -68,7 +71,7 @@ pub fn unruns(s: &str) -> Vec<u32> {
                 if let (Ok(a), Ok(b)) = (a.parse::<u32>(), b.parse::<u32>())
                     && a <= b
                 {
-                    v.extend(a..=b);
+                    v.extend((a..=b).take(MAX_IDS - v.len().min(MAX_IDS)));
                 }
             }
             None => v.extend(line.parse::<u32>().ok()),
@@ -178,7 +181,9 @@ impl Snapshot {
         let mut rest = s;
         while let Some(i) = rest.find("<Sort ") {
             rest = &rest[i + 1..];
-            let el = rest.split("</Sort>").next().unwrap_or_default();
+            // Up to its end, or the next one when it has none.
+            let el = rest.split("<Sort ").next().unwrap_or_default();
+            let el = el.split("</Sort>").next().unwrap_or_default();
             let f = |n: &str| attr(el, "Field", n).unwrap_or_default();
             sort.push(SortField {
                 table_id: f("tableId").parse().unwrap_or(0),
@@ -244,6 +249,34 @@ pub fn fmpsl(w: &Window, table: u32, ids: &[u32]) -> String {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
+
+    /// A few bytes of a file ask for four billion ids.
+    #[test]
+    fn endless_runs_are_cut() {
+        assert_eq!(
+            unruns(
+                "7
+1-4294967295
+1-4294967295"
+            )
+            .len(),
+            MAX_IDS
+        );
+        assert_eq!(
+            unruns(
+                "3-1
+1-3"
+            ),
+            [1, 2, 3]
+        );
+        let t = std::time::Instant::now();
+        let s = format!(
+            "<UniversalPathList></UniversalPathList><Rows baseTableId=\"1\">{}",
+            "<Sort a>".repeat(100_000)
+        );
+        assert_eq!(Snapshot::parse(&s).unwrap().sort.len(), 100_000);
+        assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
+    }
 
     /// APP-15 §2.3.2: runs of consecutive ids in found-set order only.
     #[test]

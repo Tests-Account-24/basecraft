@@ -150,7 +150,9 @@ fn texture(ctx: &egui::Context, data: &[u8]) -> Option<egui::TextureHandle> {
         return t;
     }
     // Data that does not decode is remembered too, not retried each frame.
+    let max = ctx.input(|i| i.max_texture_side) as u32;
     let tex = print::picture::decode(data).map(|img| {
+        let img = print::picture::fit(img, max);
         let size = [img.width() as usize, img.height() as usize];
         let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
         ctx.load_texture("container", color, egui::TextureOptions::LINEAR)

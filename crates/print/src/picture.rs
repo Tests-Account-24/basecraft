@@ -13,6 +13,17 @@ pub fn decode(data: &[u8]) -> Option<image::RgbaImage> {
         .map(|i| i.to_rgba8())
 }
 
+/// `img` made smaller when a side is over `max` pixels, the longest a
+/// graphics card takes.
+pub fn fit(img: image::RgbaImage, max: u32) -> image::RgbaImage {
+    if img.width() <= max && img.height() <= max {
+        return img;
+    }
+    let k = f64::from(max) / f64::from(img.width().max(img.height()));
+    let side = |n: u32| ((f64::from(n) * k) as u32).clamp(1, max.max(1));
+    image::imageops::thumbnail(&img, side(img.width()), side(img.height()))
+}
+
 /// A device-independent bitmap without its 14-byte `BM` file header (as on
 /// the Windows clipboard) with one put in front. ponytail: no `BMPf` stream
 /// seen yet, so whether FileMaker stores the header is unverified; both work.
@@ -39,7 +50,7 @@ fn with_file_header(dib: &[u8]) -> Option<Vec<u8>> {
     } else {
         0
     };
-    let offset = 14 + header + masks + colors.checked_mul(entry)?;
+    let offset = (14 + header + masks).checked_add(colors.checked_mul(entry)?)?;
     let mut out = b"BM".to_vec();
     out.extend(u32::try_from(dib.len() + 14).ok()?.to_le_bytes());
     out.extend([0; 4]);
@@ -77,5 +88,12 @@ mod tests {
         }
         assert!(decode(b"GIF89a\x01\x00\x01\x00").is_none());
         assert!(decode(b"hello").is_none());
+        // A palette of 2³⁰ colours.
+        let mut d = dib();
+        d[32..36].copy_from_slice(&0x3FFF_FFFF_u32.to_le_bytes());
+        assert!(decode(&d).is_none());
+        // One pixel high, as long as a card's limit: still one pixel high.
+        let img = fit(image::RgbaImage::new(5000, 1), 2048);
+        assert_eq!(img.dimensions(), (2048, 1));
     }
 }

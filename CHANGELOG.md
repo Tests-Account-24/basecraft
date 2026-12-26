@@ -10,6 +10,10 @@ All notable changes to BaseCraft are listed here. The format follows
 
 - Layouts an account has no access to were listed and could be opened after
   its first change to a record was saved (0.1.0). They stay hidden.
+- Damaged or hostile files (.fmp12, .xlsx, XML, .fmaddon, PDF, pictures, SVG
+  icons, Snapshot Link) and extreme queries or finds: many cases that crashed
+  the app, froze it or filled the memory now give an error or a partly
+  readable file.
 
 ### Added
 

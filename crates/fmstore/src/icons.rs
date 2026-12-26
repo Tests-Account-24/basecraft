@@ -259,7 +259,7 @@ fn transform(v: &str) -> Option<[f64; 6]> {
     let mut rest = v.trim();
     while !rest.is_empty() {
         let open = rest.find('(')?;
-        let close = rest.find(')')?;
+        let close = open + rest[open..].find(')')?;
         let name = rest[..open].trim().trim_start_matches(',').trim();
         let a = numbers(&rest[open + 1..close]);
         let n = match (name, a.as_slice()) {
@@ -344,7 +344,7 @@ fn colour(v: &str) -> Option<Option<[f64; 3]>> {
         "white" => [1.0; 3],
         "red" => [1.0, 0.0, 0.0],
         _ => {
-            let h = v.strip_prefix('#')?;
+            let h = v.strip_prefix('#').filter(|h| h.is_ascii())?;
             let h: String = match h.len() {
                 3 => h.chars().flat_map(|c| [c, c]).collect(),
                 6 => h.into(),

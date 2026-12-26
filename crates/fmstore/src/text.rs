@@ -110,20 +110,26 @@ pub fn scsu_decode(bytes: &[u8]) -> Result<String, TextError> {
 /// As [`scsu_decode`], stopping once `chars` characters are decoded:
 /// the text and the number of bytes it took.
 pub fn scsu_decode_chars(bytes: &[u8], chars: usize) -> Result<(String, usize), TextError> {
+    scsu_decode_until(bytes, chars, |u| !(0xD800..0xDC00).contains(u))
+}
+
+/// [`scsu_decode`], stopping once `max` of the UTF-16 units that `counts`
+/// are decoded.
+fn scsu_decode_until(
+    bytes: &[u8],
+    max: usize,
+    counts: impl Fn(&u16) -> bool,
+) -> Result<(String, usize), TextError> {
     let mut units: Vec<u16> = Vec::with_capacity(bytes.len());
     let mut win = DYNAMIC;
     let mut active = 0usize;
     let mut unicode = false;
     let mut i = 0;
-    // Characters so far: units that do not open a surrogate pair.
     let (mut seen, mut done) = (0, 0);
     while i < bytes.len() {
-        done += units[seen..]
-            .iter()
-            .filter(|u| !(0xD800..0xDC00).contains(*u))
-            .count();
+        done += units[seen..].iter().filter(|u| counts(u)).count();
         seen = units.len();
-        if done >= chars {
+        if done >= max {
             break;
         }
         let at = i;
@@ -355,6 +361,17 @@ pub fn decode_text_chars(stored: &[u8], chars: usize) -> Result<(String, usize),
     let mut b = stored.to_vec();
     xor(&mut b);
     scsu_decode_chars(&b, chars)
+}
+
+/// As [`decode_text`], stopping once `units` UTF-16 units are decoded: the
+/// text and the number of stored bytes it took.
+pub fn decode_text_units(stored: &[u8], units: usize) -> Result<(String, usize), TextError> {
+    // A unit takes at most four bytes, with the change of window before it:
+    // the rest of a long value is not copied for each text in it.
+    let most = units.saturating_mul(4).saturating_add(16);
+    let mut b = stored[..most.min(stored.len())].to_vec();
+    xor(&mut b);
+    scsu_decode_until(&b, units, |_| true)
 }
 
 /// How a text value is stored under its field key (§2.4).

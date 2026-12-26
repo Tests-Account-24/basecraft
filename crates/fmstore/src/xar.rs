@@ -11,6 +11,7 @@
 //! order; the reader takes only these elements and verifies every
 //! checksum.
 
+use crate::xlsx::{MAX_INFLATED, inflate_max};
 use crate::xmlimport::{Element, parse};
 
 const MAGIC: &[u8; 4] = b"xar!";
@@ -47,8 +48,8 @@ fn zlib(data: &[u8]) -> Vec<u8> {
     out
 }
 
-fn unzlib(data: &[u8]) -> Option<Vec<u8>> {
-    let out = crate::xlsx::inflate(data.get(2..)?)?;
+fn unzlib(data: &[u8], max: usize) -> Option<Vec<u8>> {
+    let out = inflate_max(data.get(2..)?, max)?;
     let tail = data.get(data.len().checked_sub(4)?..)?;
     (tail == adler32(&out).to_be_bytes()).then_some(out)
 }
@@ -155,8 +156,9 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Member>, &'static str> {
     if be(24, 4) != Some(u64::from(SHA1)) {
         return Err("unsupported checksum");
     }
-    let ztoc = bytes.get(hlen..hlen + zlen).ok_or("short toc")?;
-    let toc = unzlib(ztoc).ok_or("bad toc")?;
+    let ztoc = bytes.get(hlen..).and_then(|b| b.get(..zlen));
+    let ztoc = ztoc.ok_or("short toc")?;
+    let toc = unzlib(ztoc, plain.min(MAX_INFLATED)).ok_or("bad toc")?;
     if toc.len() != plain {
         return Err("toc length");
     }
@@ -166,12 +168,12 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Member>, &'static str> {
     let toc = child(&root, "toc").ok_or("no toc")?;
     let ck = child(toc, "checksum").ok_or("no toc checksum")?;
     let (o, n) = (num(ck, "offset"), num(ck, "size"));
-    let stored = o.zip(n).and_then(|(o, n)| heap.get(o..o + n));
+    let stored = o.zip(n).and_then(|(o, n)| heap.get(o..)?.get(..n));
     if stored != Some(&sha1(ztoc)[..]) {
         return Err("toc checksum");
     }
-    let mut out = vec![];
-    collect(toc, "", heap, &mut out)?;
+    let (mut left, mut out) = (MAX_INFLATED, vec![]);
+    collect(toc, "", heap, &mut left, &mut out)?;
     Ok(out)
 }
 
@@ -179,6 +181,7 @@ fn collect(
     at: &Element,
     parent: &str,
     heap: &[u8],
+    left: &mut usize,
     out: &mut Vec<Member>,
 ) -> Result<(), &'static str> {
     for f in at.all("file") {
@@ -191,7 +194,7 @@ fn collect(
         let kind = child(f, "type").map(Element::text).unwrap_or_default();
         if kind == "directory" {
             out.push((path.clone(), None));
-            collect(f, &path, heap, out)?;
+            collect(f, &path, heap, left, out)?;
             continue;
         }
         let Some(d) = child(f, "data") else {
@@ -204,14 +207,17 @@ fn collect(
             off.ok_or("no offset")?,
             size.ok_or("no size")?,
         );
-        let z = heap.get(off..off + len).ok_or("data outside the heap")?;
+        let z = heap.get(off..).and_then(|h| h.get(..len));
+        let z = z.ok_or("data outside the heap")?;
+        // Members may share their heap data: the total is bounded too.
+        *left = left.checked_sub(size).ok_or("too large")?;
         let sum = |tag: &str| child(d, tag).map(|c| c.text().trim().to_ascii_lowercase());
         if sum("archived-checksum").is_some_and(|s| s != hex(&sha1(z))) {
             return Err("archived checksum");
         }
         let style = child(d, "encoding").and_then(|e| e.attr("style"));
         let data = match style {
-            Some(GZIP) => unzlib(z).ok_or("bad data")?,
+            Some(GZIP) => unzlib(z, size).ok_or("bad data")?,
             None | Some("application/octet-stream") => z.to_vec(),
             Some(_) => return Err("unsupported encoding"),
         };

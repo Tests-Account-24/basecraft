@@ -199,7 +199,7 @@ fn parse_num(s: &str) -> Option<Decimal> {
         None => (false, s.strip_prefix('+').unwrap_or(s)),
     };
     let (mant, exp) = match s.find(['e', 'E']) {
-        Some(i) => (&s[..i], s[i + 1..].parse::<i64>().ok()?),
+        Some(i) => (&s[..i], s[i + 1..].parse::<i16>().ok()?.into()),
         None => (s, 0),
     };
     let (int, frac) = mant.split_once('.').unwrap_or((mant, ""));
@@ -257,11 +257,24 @@ fn sort_cmp(a: &V, b: &V) -> Ordering {
 
 /// `LIKE`, case-sensitive: `%` any sequence, `_` one character.
 fn like(s: &[char], p: &[char]) -> bool {
-    match p.split_first() {
-        None => s.is_empty(),
-        Some(('%', rest)) => (0..=s.len()).any(|i| like(&s[i..], rest)),
-        Some((c, rest)) => s.first().is_some_and(|x| *c == '_' || x == c) && like(&s[1..], rest),
+    let (mut i, mut j) = (0, 0);
+    // The last `%` and where its text ends: only that one needs a retry.
+    let mut star = None;
+    while i < s.len() {
+        match (p.get(j), star) {
+            (Some('%'), _) => {
+                star = Some((j, i));
+                j += 1;
+            }
+            (Some(c), _) if *c == '_' || *c == s[i] => (i, j) = (i + 1, j + 1),
+            (_, Some((k, end))) => {
+                star = Some((k, end + 1));
+                (i, j) = (end + 1, k + 1);
+            }
+            _ => return false,
+        }
     }
+    p[j..].iter().all(|c| *c == '%')
 }
 
 // ----------------------------------------------------------------- lexer
@@ -581,7 +594,19 @@ struct Parser {
     toks: Vec<Token>,
     i: usize,
     params: usize,
+    /// Expressions open around the one being read.
+    depth: usize,
+    /// Operators read so far.
+    links: usize,
 }
+
+/// A query nested deeper than this, or with more operators, is refused:
+/// its evaluation would exhaust the stack. As cal01's formulas: 200 and
+/// 2 000 (here in the whole query, not in one chain).
+const MAX_DEPTH: usize = 200;
+const MAX_LINKS: usize = 2000;
+/// The longest text `SPACE` gives; NULL past it.
+const MAX_SPACES: usize = 1 << 26;
 
 /// A syntax error: (character index, final). A non-final error inside a
 /// clause moves to the clause's word.
@@ -832,18 +857,41 @@ impl Parser {
     fn or(&mut self) -> P<E> {
         let mut a = self.and()?;
         while self.kw("OR") {
-            a = E::Bin(Op::Or, Box::new(a), Box::new(self.and()?));
+            let b = self.and()?;
+            a = self.link(Op::Or, a, b)?;
         }
         Ok(a)
     }
     fn and(&mut self) -> P<E> {
         let mut a = self.not()?;
         while self.kw("AND") {
-            a = E::Bin(Op::And, Box::new(a), Box::new(self.not()?));
+            let b = self.not()?;
+            a = self.link(Op::And, a, b)?;
         }
         Ok(a)
     }
+    /// `f` one level deeper, refused past [`MAX_DEPTH`].
+    fn deeper(&mut self, f: impl FnOnce(&mut Self) -> P<E>) -> P<E> {
+        if self.depth >= MAX_DEPTH {
+            return Err((self.pos(), true));
+        }
+        self.depth += 1;
+        let r = f(self);
+        self.depth -= 1;
+        r
+    }
+    /// `a op b` in a chain of operators, refused past [`MAX_LINKS`].
+    fn link(&mut self, op: Op, a: E, b: E) -> P<E> {
+        self.links += 1;
+        if self.links > MAX_LINKS {
+            return Err((self.pos(), true));
+        }
+        Ok(E::Bin(op, Box::new(a), Box::new(b)))
+    }
     fn not(&mut self) -> P<E> {
+        self.deeper(Self::not_in)
+    }
+    fn not_in(&mut self) -> P<E> {
         if self.kw("NOT") {
             return Ok(E::Not(Box::new(self.not()?)));
         }
@@ -896,7 +944,8 @@ impl Parser {
     fn concat(&mut self) -> P<E> {
         let mut a = self.add()?;
         while self.sym("||") {
-            a = E::Bin(Op::Cat, Box::new(a), Box::new(self.add()?));
+            let b = self.add()?;
+            a = self.link(Op::Cat, a, b)?;
         }
         Ok(a)
     }
@@ -910,7 +959,8 @@ impl Parser {
             } else {
                 return Ok(a);
             };
-            a = E::Bin(op, Box::new(a), Box::new(self.mul()?));
+            let b = self.mul()?;
+            a = self.link(op, a, b)?;
         }
     }
     fn mul(&mut self) -> P<E> {
@@ -923,10 +973,14 @@ impl Parser {
             } else {
                 return Ok(a);
             };
-            a = E::Bin(op, Box::new(a), Box::new(self.unary()?));
+            let b = self.unary()?;
+            a = self.link(op, a, b)?;
         }
     }
     fn unary(&mut self) -> P<E> {
+        self.deeper(Self::unary_in)
+    }
+    fn unary_in(&mut self) -> P<E> {
         if self.sym("-") {
             return Ok(E::Neg(Box::new(self.unary()?)));
         }
@@ -2069,7 +2123,10 @@ fn function(name: &str, a: &[V]) -> V {
         "CHR" => int(0)
             .and_then(|n| char::from_u32(u32::try_from(n).ok()?))
             .map(|c| V::Text(c.into())),
-        "SPACE" => int(0).map(|n| V::Text(" ".repeat(usize::try_from(n).unwrap_or(0)))),
+        "SPACE" => int(0)
+            .map(|n| usize::try_from(n).unwrap_or(0))
+            .filter(|n| *n <= MAX_SPACES)
+            .map(|n| V::Text(" ".repeat(n))),
         "ABS" => num(0).map(|x| V::Num(x.abs())),
         "SIGN" => num(0).map(|x| {
             count(if x.is_zero() {
@@ -2152,6 +2209,8 @@ pub fn execute(
         toks,
         i: 0,
         params: 0,
+        depth: 0,
+        links: 0,
     };
     let mut query = parser
         .query()

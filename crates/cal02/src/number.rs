@@ -763,7 +763,7 @@ fn scientific(t: &str, dec: char) -> Option<Decimal> {
     let mut e: i64 = if ed.is_empty() {
         0
     } else {
-        ed.parse().unwrap_or(1 << 40)
+        ed.parse().map_or(1 << 40, |e: i64| e.min(1 << 40))
     };
     if eneg {
         e = -e;
@@ -774,6 +774,10 @@ fn scientific(t: &str, dec: char) -> Option<Decimal> {
         e - frac.len() as i64,
     ))
 }
+
+/// The digits [`scan`] keeps. More before the decimal point are out of
+/// range whatever they are; the work grows with the square of the count.
+const MAX_DIGITS: usize = 100_000;
 
 /// §2.4 rule 2: the character scan. Returns the value and the number of
 /// decimals written.
@@ -786,6 +790,9 @@ fn scan(t: &str, dec: char) -> Option<(Decimal, u32)> {
     let mut closed = false; // a `)` after that `(`
     for c in t.chars() {
         if let Some(d) = digit_value(c) {
+            if digits.len() >= MAX_DIGITS {
+                continue;
+            }
             digits.push(char::from(b'0' + d));
             if seen_dec {
                 frac_len += 1;
@@ -810,6 +817,23 @@ fn scan(t: &str, dec: char) -> Option<(Decimal, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Exponents at the end of i64, and a million digits (the work grows
+    /// with the square of their count).
+    #[test]
+    fn endless_numbers() {
+        let en = Locale::EN_US;
+        let max = i64::MAX;
+        for s in [format!("1.55e{max}"), format!("1.55e-{max}")] {
+            assert!(text_to_number(&s, &en).is_err(), "{s}");
+        }
+        let t = std::time::Instant::now();
+        assert!(text_to_number(&"9".repeat(1_000_000), &en).is_err());
+        let one = format!("1.{}", "0".repeat(1_000_000));
+        let one = text_to_number(&one, &en).map(|n| n.map(|n| n.to_text(&en)));
+        assert_eq!(one, Ok(Some("1".into())));
+        assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
+    }
 
     #[test]
     fn notation() {

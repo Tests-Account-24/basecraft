@@ -716,24 +716,35 @@ fn word_match(p: &[Elem], w: &FWord, lang: Language, whole: bool) -> bool {
 }
 
 /// `p` matches all of `w`; literal runs compare by key.
-/// ponytail: backtracking, exponential in the number of `*`; fine for
-/// typed criteria.
-fn wild(p: &[Elem], w: &[char], lang: Language) -> bool {
-    match p.first() {
-        None => w.is_empty(),
-        Some(Elem::Star) => (0..=w.len()).any(|i| wild(&p[1..], &w[i..], lang)),
-        Some(Elem::One) => !w.is_empty() && wild(&p[1..], &w[1..], lang),
-        Some(Elem::Digit) => {
-            w.first().is_some_and(|c| c.is_numeric()) && wild(&p[1..], &w[1..], lang)
+fn wild(mut p: &[Elem], w: &[char], lang: Language) -> bool {
+    // The places in `w` the elements read so far can end at.
+    let mut at = vec![false; w.len() + 1];
+    at[0] = true;
+    while let Some(e) = p.first() {
+        let mut next = vec![false; w.len() + 1];
+        let mut n = 1;
+        let ends = (0..at.len()).filter(|&i| at[i]);
+        match e {
+            Elem::Star => ends.take(1).for_each(|i| next[i..].fill(true)),
+            Elem::One => ends
+                .filter(|&i| i < w.len())
+                .for_each(|i| next[i + 1] = true),
+            Elem::Digit => ends
+                .filter(|&i| w.get(i).is_some_and(|c| c.is_numeric()))
+                .for_each(|i| next[i + 1] = true),
+            Elem::Ch(_) => {
+                n = p.iter().take_while(|e| matches!(e, Elem::Ch(_))).count();
+                let k = key(lang, &literal(&p[..n]).unwrap_or_default());
+                for i in ends {
+                    for j in i..=w.len() {
+                        next[j] |= key(lang, &w[i..j].iter().collect::<String>()) == k;
+                    }
+                }
+            }
         }
-        Some(Elem::Ch(_)) => {
-            let n = p.iter().take_while(|e| matches!(e, Elem::Ch(_))).count();
-            let k = key(lang, &literal(&p[..n]).unwrap_or_default());
-            (0..=w.len()).any(|j| {
-                key(lang, &w[..j].iter().collect::<String>()) == k && wild(&p[n..], &w[j..], lang)
-            })
-        }
+        (at, p) = (next, &p[n..]);
     }
+    at[w.len()]
 }
 
 /// `p`, words and punctuation with a wildcard (`a-*`), somewhere in `text`:

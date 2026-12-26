@@ -11,9 +11,10 @@ pub use print::svg::{Pictures, button_icon, raster};
 /// per content, size and colour, made once).
 pub fn paint(ctx: &egui::Context, painter: &egui::Painter, r: Rect, svg: &[u8], color: Color32) {
     let ppp = ctx.pixels_per_point();
+    let max = ctx.input(|i| i.max_texture_side);
     let (w, h) = (
-        (r.width() * ppp).round() as usize,
-        (r.height() * ppp).round() as usize,
+        ((r.width() * ppp).round() as usize).min(max),
+        ((r.height() * ppp).round() as usize).min(max),
     );
     let id = egui::Id::NULL.with(("basecraft-icon", svg, w, h, color));
     let tex = match ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id)) {
