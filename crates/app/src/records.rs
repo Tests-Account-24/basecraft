@@ -955,6 +955,9 @@ impl App {
             return;
         }
         self.m8.removed.clear();
+        if self.foreign_pending() {
+            self.commit_foreign();
+        }
         if self.m8.lines.is_empty() {
             return;
         }
@@ -2244,7 +2247,7 @@ impl App {
         }
         let foreign = |t: u32| fmp12::graph::external_source(t).is_some();
         if let Some((pt, r)) = row.filter(|r| foreign(r.0)) {
-            self.delete_foreign(pt, r);
+            self.delete_foreign_row(pt, r);
             self.m8.portal_row = None;
             return;
         }

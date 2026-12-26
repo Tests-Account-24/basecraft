@@ -337,6 +337,87 @@ fn on_orders(j: &mut J, main: &Path) -> u32 {
     table
 }
 
+/// Main opened, a portal on the other file's Amount drawn on its layout.
+fn orders_portal(j: &mut J, main: &Path) {
+    open(j, main);
+    assert!(j.menu(&["View", "Layout Mode"]));
+    assert!(j.click(tr("Portal tool")), "the Portal tool");
+    j.draw_at(300.0, 140.0);
+    assert!(j.pick("<Select>", "Orders"), "Orders in Portal Setup");
+    assert!(j.click("OK"), "Portal Setup's OK");
+    assert!(j.press_label("::Amount"), "the other file's Amount listed");
+    assert!(j.click(tr("Move")), "Add Fields to Portal's Move");
+    assert!(j.click("OK"), "Add Fields to Portal's OK");
+    assert!(j.menu(&["View", "Browse Mode"]));
+    j.click("Save");
+}
+
+/// A portal row deleted is part of the layout's record's edit: Revert Record
+/// brings it back, the commit writes the other file, and a commit that
+/// fails leaves both files as they were, the edit still open.
+#[test]
+fn a_deleted_portal_row_of_another_file_waits_for_the_commit() {
+    let (mut j, main, other) = start("ext_row", Some(orders(None)));
+    orders_portal(&mut j, &main);
+    let app = j.h.state_mut();
+    let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+    let portal = l.objects.iter_mut().find(|o| o.portal.is_some()).unwrap();
+    portal.portal_flags |= fmp12::layouts::portal_flags::ALLOW_DELETE;
+    j.run(3);
+    let table = j.db().table_of(orders_to(&j)).unwrap().id;
+    let found = |j: &mut J| j.h.state_mut().found(table).clone();
+    assert_eq!(found(&mut j), [0, 1, 2]);
+    let disk = |j: &J| {
+        let read = |p: &Path| std::fs::read(p).unwrap();
+        assert!(j.app().messages.is_empty());
+        (read(&main), read(&other))
+    };
+    let before = disk(&j);
+    let delete = |j: &mut J, amount: &str, left: &str| {
+        let at = box_of(j, amount);
+        press(&mut j.h, at);
+        j.run(2);
+        assert!(j.menu(&["Records", "Delete Record…"]));
+        assert!(j.app().portal_row().is_some() && !j.app().portal_row_locked());
+        assert!(j.click("Delete"), "the confirmation");
+        j.run(3);
+        assert!(!shows(j, amount), "{:?}", painted(j));
+        assert_eq!(total(j), left);
+        assert!(j.app().foreign_pending() && j.app().editing.is_some());
+    };
+    delete(&mut j, "301", "103");
+    assert_eq!(found(&mut j), [0, 1]);
+    assert_eq!(disk(&j), before, "written before the commit");
+    assert!(j.menu(&["Records", "Revert Record…"]));
+    assert!(j.click("Revert"), "the question's Revert");
+    j.run(3);
+    assert!(shows(&j, "301"), "{:?}", painted(&j));
+    assert_eq!((total(&j), found(&mut j)), ("404".into(), vec![0, 1, 2]));
+    assert!(!j.app().foreign_pending() && j.app().editing.is_none());
+
+    delete(&mut j, "301", "103");
+    let tmp = other.with_file_name("orders.fmp12.basecraft-tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    assert!(!j.h.state_mut().commit());
+    std::fs::remove_dir(&tmp).unwrap();
+    let alert = j.app().alert.clone().expect("no alert").0;
+    assert!(alert.contains("were not saved"), "{alert}");
+    assert_eq!(disk(&j), before);
+    j.h.state_mut().alert = None;
+    j.run(2);
+    assert!(j.h.state_mut().commit(), "{:?}", j.app().alert);
+    j.run(3);
+    assert_eq!(amounts(&other), ["502", "103"]);
+    assert_eq!(std::fs::read(&main).unwrap(), before.0, "Main was written");
+    // The layout's record deleted next: the row stays deleted.
+    delete(&mut j, "103", "");
+    j.h.state_mut().delete_records(&[0]);
+    j.run(2);
+    assert_eq!(amounts(&other), ["502"]);
+    assert!(!j.app().foreign_pending());
+    j.finish();
+}
+
 /// Types `text` over the amount shown, and leaves the field.
 fn edit(j: &mut J, was: &str, text: &str) {
     let at = box_of(j, was);
@@ -984,17 +1065,7 @@ fn a_new_records_serial_is_kept_when_only_the_portal_is_typed_into() {
     };
     fields::create_field(&mut b, t, "No", &spec, who, Default::default()).unwrap();
     std::fs::write(&main, b).unwrap();
-    open(&mut j, &main);
-    assert!(j.menu(&["View", "Layout Mode"]));
-    assert!(j.click(tr("Portal tool")), "the Portal tool");
-    j.draw_at(300.0, 140.0);
-    assert!(j.pick("<Select>", "Orders"), "Orders in Portal Setup");
-    assert!(j.click("OK"), "Portal Setup's OK");
-    assert!(j.press_label("::Amount"), "the other file's Amount listed");
-    assert!(j.click(tr("Move")), "Add Fields to Portal's Move");
-    assert!(j.click("OK"), "Add Fields to Portal's OK");
-    assert!(j.menu(&["View", "Browse Mode"]));
-    j.click("Save");
+    orders_portal(&mut j, &main);
     assert!(j.menu(&["Records", "New Record"]));
     j.run(3);
     assert!(!j.app().dirty && j.app().created.is_some());

@@ -2209,10 +2209,11 @@ impl Engine {
 
     /// Delete Portal Row's record, with those its relationships delete:
     /// the layout's record stays open and Revert Record brings them back.
-    /// 🔸 Another file's record is written at once.
+    /// Another file's stay in that file until the commit; `removed` has
+    /// their ids alone, [`Database::undo_foreign`] brings them back.
     fn delete_row(&mut self, host: &mut dyn Host, table: u32, r: usize) -> Result<(), u32> {
-        let db = host.db();
-        if db.foreign(table).is_some() || db.deletable(table, &[r]).is_empty() {
+        let foreign = host.db().foreign(table).is_some();
+        if !foreign && host.db().deletable(table, &[r]).is_empty() {
             return self.delete_records(host, table, &[r], true);
         }
         let me = host.window().id;
@@ -2220,7 +2221,25 @@ impl Engine {
         let before: Vec<_> = (self.opened(me).into_iter())
             .filter_map(|(t, r, was)| Some(((t, db.table(t)?.records.get(r)?.id), was)))
             .collect();
-        for (t, rec) in self.remove_records(host, table, &[r], true) {
+        let gone = if foreign {
+            let ids = foreign_ids(db);
+            let gone = db.delete_record(table, r);
+            if let Some(code) = db.last_denied() {
+                return Err(code);
+            }
+            self.moved_foreign(host, &ids);
+            let id = |(t, id)| {
+                let r = engine::Record {
+                    id,
+                    ..Default::default()
+                };
+                (t, r)
+            };
+            gone.into_iter().map(id).collect()
+        } else {
+            self.remove_records(host, table, &[r], true)
+        };
+        for (t, rec) in gone {
             match before.iter().find(|o| o.0 == (t, rec.id)) {
                 // Created in this edit: gone for good.
                 Some((_, None)) => {}
@@ -2229,6 +2248,22 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// Delete Record on the window's current record. The rows of other
+    /// files deleted in its edit are written first: they stay deleted.
+    fn delete_current(&mut self, host: &mut dyn Host) -> Result<(), u32> {
+        let me = host.window().id;
+        let row = |x: &(u32, u32, engine::Record)| {
+            x.0 == me && fmp12::graph::external_source(x.1).is_some()
+        };
+        let (table, _, r) = Self::context(host);
+        if self.removed.iter().any(row) && host.db().can(engine::Action::Delete, table, r) {
+            self.commit_foreign(host, false)?;
+            let done: Vec<_> = self.removed.extract_if(.., |x| row(x)).collect();
+            self.touched(done.iter().map(|x| (x.1, x.2.id)));
+        }
+        recordsteps::code(rs::delete_record(&mut Recs::new(self, host)))
     }
 
     /// Revert Record: the records of [`Self::removed`] come back.
@@ -2486,9 +2521,7 @@ impl Engine {
                         }
                         Err(e) => e,
                     },
-                    _ => recordsteps::code(rs::delete_record(&mut Recs::new(self, host)))
-                        .err()
-                        .unwrap_or(0),
+                    _ => self.delete_current(host).err().unwrap_or(0),
                 };
                 let denied = host.db().last_denied();
                 let err = if err == 0 { denied.unwrap_or(0) } else { err };
@@ -3607,7 +3640,7 @@ impl Engine {
                     };
                     return Ok(Flow::Suspend(Suspend::Dialog(d), Pending::DeleteRecord));
                 } else {
-                    recordsteps::code(rs::delete_record(&mut Recs::new(self, host)))?;
+                    self.delete_current(host)?;
                 }
             }
             (StepParams::Records { dialog, .. }, id::DELETE_ALL_RECORDS) => {
@@ -3627,9 +3660,12 @@ impl Engine {
             }
             (_, id::REVERT_RECORD) => {
                 let me = host.window().id;
-                let back = self.removed.iter().filter(|x| x.0 == me);
+                let own = |t: u32| fmp12::graph::external_source(t).is_none();
+                let back = self.removed.iter().filter(|x| x.0 == me && own(x.1));
                 let back = back.cloned().collect();
+                let foreign = foreign_ids(host.db());
                 recordsteps::code(rs::revert_record(&mut Recs::new(self, host)))?;
+                self.moved_foreign(host, &foreign);
                 self.put_back(host, back);
                 host.window().portal_row = 0;
             }
@@ -4381,7 +4417,7 @@ fn confirm_delete(message: &str, p: Pending) -> Flow {
 }
 
 /// The record ids of each of the other files' tables.
-fn foreign_ids(db: &Database) -> Vec<(u32, Vec<u32>)> {
+pub fn foreign_ids(db: &Database) -> Vec<(u32, Vec<u32>)> {
     let ids = |t: &engine::Table| (t.id, t.records.iter().map(|r| r.id).collect());
     let files = db.external.values().flatten();
     files.flat_map(|d| d.tables.iter().map(ids)).collect()
