@@ -111,16 +111,21 @@ pub fn object_named<I, S: AsRef<str>>(
 }
 
 /// The found set Go to Related Record leaves on the layout (§2.5): the
-/// related records `set` with « show only », or when the record made
-/// current (`chosen`) is not in the layout's `found` set; `None` keeps
-/// `found`.
+/// related records `set` with « show only »; else `all` records when the
+/// record made current (`chosen`) is not in the layout's `found` set
+/// (FileMaker 26); `None` keeps `found`.
 pub fn related_set<T: PartialEq>(
     found: &[T],
     set: Vec<T>,
+    all: impl FnOnce() -> Vec<T>,
     chosen: &T,
     show_only: bool,
 ) -> Option<Vec<T>> {
-    (show_only || !found.contains(chosen)).then_some(set)
+    if show_only {
+        Some(set)
+    } else {
+        (!found.contains(chosen)).then(all)
+    }
 }
 
 /// Go to Related Record's « table de l'occurrence liée » error
@@ -129,7 +134,8 @@ pub const WRONG_LAYOUT_TABLE: u16 = 414;
 
 /// Go to Related Record onto a layout whose table is `layout`, for
 /// related records of table `related` (SCR-11 v1.2 §2.5): 414 when the
-/// tables differ, before anything changes.
+/// tables differ. FileMaker 26: with no related record it is 101 instead,
+/// and a chosen layout is shown all the same.
 pub fn related_layout(layout: Option<u32>, related: Option<u32>) -> Result<(), u16> {
     (layout.is_some() && layout == related)
         .then_some(())
@@ -224,13 +230,14 @@ mod tests {
         assert_eq!(object_named(o, ""), Err(5));
         assert_eq!(object_named(o, "zz"), Err(116));
         // §2.5: show only, or a record outside the found set.
-        assert_eq!(related_set(&[1, 2, 3], vec![3, 9], &3, false), None);
+        let all = || vec![1, 2, 3, 9];
+        assert_eq!(related_set(&[1, 2, 3], vec![3, 9], all, &3, false), None);
         assert_eq!(
-            related_set(&[1, 2], vec![3, 9], &3, false),
-            Some(vec![3, 9])
+            related_set(&[1, 2], vec![3, 9], all, &3, false),
+            Some(all())
         );
         assert_eq!(
-            related_set(&[1, 2, 3], vec![9, 3], &3, true),
+            related_set(&[1, 2, 3], vec![9, 3], all, &3, true),
             Some(vec![9, 3])
         );
     }

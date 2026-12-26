@@ -1565,13 +1565,10 @@ impl Engine {
             return Ok(Flow::Next);
         }
         let show_only = s.options & bit::ONLY_RELATED != 0;
-        // Without « show only », a record outside the found set there
-        // shows all records.
-        if !show_only && !host.window().found.contains(&chosen) {
-            related = engine::show_all(host.db(), tt, &[], 0).0;
-        }
+        let n = host.db().table(tt).map_or(0, |t| t.records.len());
+        let all = || (0..n).collect();
         let w = host.window();
-        if let Some(set) = navsteps::related_set(&w.found, related, &chosen, show_only) {
+        if let Some(set) = navsteps::related_set(&w.found, related, all, &chosen, show_only) {
             w.found = set.into();
             w.sorted = false;
             w.sort.clear();

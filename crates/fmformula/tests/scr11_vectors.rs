@@ -691,37 +691,74 @@ fn related(t: &mut Tally, nav: &Nav) {
             || format!("{style:?} {}", rt.window().chrome.style),
         );
     }
-    // v1.2 N21: here `C` is a table of its own, so a layout of `fnd` is
+    // v1.2 N21: here `C` is a table of its own, so the current layout is
     // 414 and nothing changes (layout P, 50 records, record 1).
-    for (id, layout, external) in [
-        ("N21 current layout P", None, false),
-        ("N21 chosen layout fnd", Some(nav.l_fnd), false),
-        ("N21 current + external layouts", None, true),
-    ] {
+    let to = |table, layout, show_only, match_all| {
+        go_to_related_record(Related {
+            table,
+            layout,
+            show_only,
+            match_all,
+            ..Related::default()
+        })
+    };
+    for external_layouts in [false, true] {
         let s = go_to_related_record(Related {
             table: nav.c,
-            layout,
             show_only: true,
-            external_layouts: external,
+            external_layouts,
             ..Related::default()
         });
-        let rt = nav.run(vec![s]);
-        t.check(
-            id,
-            rt.layout_name().as_deref() == Some("P")
-                && rt.found_count() == 50
-                && rt.window().record.id == 1
-                && rt.last_error() == 414,
-            || {
-                format!(
-                    "{:?} {} {}",
-                    rt.layout_name(),
-                    rt.found_count(),
-                    rt.window().record.id
-                )
-            },
+        let id = format!("N21 current layout P, external {external_layouts}");
+        t.log(nav, &id, vec![s, nav.lg("a")], &line("a", "414/P//0/0//50/1"));
+    }
+    // As FileMaker 26 does (observed): a chosen layout of another table is
+    // shown, its found set unchanged; with no related record 101 comes
+    // first and nothing changes.
+    t.log(
+        nav,
+        "FM26 chosen layout of another table",
+        vec![
+            go_to_layout(nav.l_fnd),
+            nav.go(7),
+            scripts::omit_record(),
+            go_to_layout(nav.p),
+            nav.go(4),
+            to(nav.c, Some(nav.l_fnd), true, false),
+            nav.lg("a"),
+            nav.go(1),
+            to(nav.c, Some(nav.l_fnd), true, false),
+            nav.lg("b"),
+        ],
+        &(line("a", "101/P//0/0//50/4") + &line("b", "414/fnd//0/0//49/7")),
+    );
+    // The layout's own occurrence: found set and record stay.
+    for (show_only, match_all) in [(false, false), (true, false), (false, true), (true, true)] {
+        t.log(
+            nav,
+            &format!("FM26 own occurrence {show_only} {match_all}"),
+            vec![
+                nav.go(3),
+                to(nav.fnd, None, show_only, match_all),
+                nav.lg("a"),
+            ],
+            &line("a", "0/P//0/0//50/3"),
         );
     }
+    // Without « show only », a record outside the found set there: all.
+    t.log(
+        nav,
+        "FM26 record outside the found set there",
+        vec![
+            go_to_layout(nav.lc),
+            nav.go(10),
+            scripts::omit_record(),
+            go_to_layout(nav.p),
+            nav.related(lc, false, false),
+            nav.lg("a"),
+        ],
+        &line("a", "0/LC//0/0//50/10"),
+    );
 }
 
 /// The 28-byte record as `ref rep code param flags`.
