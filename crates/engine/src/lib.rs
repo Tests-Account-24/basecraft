@@ -2434,7 +2434,10 @@ impl Database {
         if key.is_empty() {
             return None;
         }
-        if let Some(kept) = self.nearest_kept(tb, fb, &key, lower) {
+        // (Other criteria would have to hold too: read them all.)
+        if rel.predicates.len() == 1
+            && let Some(kept) = self.nearest_kept(tb, fb, &key, lower)
+        {
             return kept;
         }
         let mut best: Option<(Value, usize)> = None;
