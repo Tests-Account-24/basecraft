@@ -95,3 +95,74 @@ fn many_wildcards() {
     assert_eq!(found, [2]);
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
+
+/// A wildcard next to a hyphen, on texts like numbers (FileMaker 26, facts
+/// O). `06-*22` is left out: FileMaker does not find `b 06-01-22` with it,
+/// for no known reason.
+#[test]
+fn wildcard_next_to_a_hyphen() {
+    let texts = [
+        "06-01-22",
+        "06 01",
+        "06-a",
+        "06-",
+        "06",
+        "06/01/22",
+        "06.01",
+        "06-01",
+        "a-22",
+        "22",
+        "-22",
+        "x 22",
+        "01-22",
+        "06-01-22 b",
+        "b 06-01-22",
+        "0601",
+        "06--1",
+        "106-01",
+        "06_a",
+        "06 -a",
+        "6-1",
+    ];
+    let long = ["06-01-22", "06-01-22 b", "b 06-01-22"];
+    let with = |more: &[&'static str]| [&long, more].concat();
+    let rows: Vec<(&str, Vec<&str>)> = vec![
+        ("06-*", with(&["06-a", "06-", "06-01", "06--1"])),
+        ("*-22", with(&["01-22"])),
+        (
+            "*22",
+            with(&["06/01/22", "a-22", "22", "-22", "x 22", "01-22"]),
+        ),
+        ("06-0*", with(&["06-01"])),
+        ("*-01-22", with(&[])),
+        ("06-@@-22", with(&[])),
+        ("06-@", vec!["06-a"]),
+        ("06-a*", vec!["06-a"]),
+        ("06-@@", vec!["06-01"]),
+        ("\"06-*\"", vec![]),
+        ("=06-*", with(&["06-a", "06-", "06-01", "06--1"])),
+        (
+            "==06-*",
+            vec!["06-01-22", "06-a", "06-", "06-01", "06-01-22 b", "06--1"],
+        ),
+        ("06/*", vec!["06/01/22"]),
+        ("*-*", with(&["06-01", "01-22", "106-01", "6-1"])),
+        ("-*", vec!["06-a", "06-", "a-22", "-22", "06--1", "06 -a"]),
+    ];
+    let mut t = MemTable::new(fmlocale::fr_fr());
+    t.add_field("t", FieldType::Text, Language::English);
+    for (i, s) in texts.iter().enumerate() {
+        t.add_record(i as u64, &[("t", s)]);
+    }
+    for (c, mut want) in rows {
+        let request = Request {
+            omit: false,
+            criteria: vec![("t".into(), c.into())],
+        };
+        let found = find(&t, &[request], Scope::New, 0).unwrap_or_default();
+        let mut found: Vec<&str> = found.iter().map(|r| texts[*r as usize]).collect();
+        found.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(found, want, "{c}");
+    }
+}
