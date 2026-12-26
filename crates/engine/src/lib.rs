@@ -2426,11 +2426,13 @@ impl Database {
         }
     }
 
-    /// "Copy next lower / higher value", LookupNext: the record through one
-    /// relationship whose match value is closest below (above) this
-    /// record's; the first created of several. 🔸 With several criteria
-    /// (own choice): the last `=` one is the value that may differ, the
-    /// others hold.
+    /// "Copy next lower / higher value", LookupNext, when no record matches
+    /// (FileMaker 26): the criteria are taken in the relationship's order,
+    /// each keeping the records it holds for. The first that keeps none is
+    /// the one that moves: the record, among those kept before it, whose
+    /// value is closest below (above) this record's, the first created of
+    /// several. The criteria after it are ignored. An empty key moves
+    /// nothing, wherever it is.
     /// ponytail: one hop only.
     fn nearest(&self, hops: &[(u32, u32, usize)], record: usize, lower: bool) -> Option<usize> {
         let [(a, b, i)] = hops else {
@@ -2440,34 +2442,42 @@ impl Database {
         if !self.follows(rel) {
             return None;
         }
-        let equal = |p: &fmp12::graph::Predicate| p.op == fmp12::graph::JoinOp::Equal;
-        let k = rel.predicates.iter().rposition(equal).unwrap_or(0);
-        let p = rel.predicates.get(k)?;
-        let mut others = rel.clone();
-        others.predicates.remove(k);
-        // Those the other criteria hold for, in record order.
-        let held = (!others.predicates.is_empty()).then(|| self.hop(*a, &[record], *b, &others));
-        let (fa, fb) = if rel.left == *a {
-            (p.left_field, p.right_field)
-        } else {
-            (p.right_field, p.left_field)
-        };
         let (ta, tb) = (self.table_of(*a)?.id, self.table_of(*b)?);
-        let key = self.value(ta, record, fa);
-        if key.is_empty() {
+        let fields = |p: &fmp12::graph::Predicate| match rel.left == *a {
+            true => (p.left_field, p.right_field),
+            false => (p.right_field, p.left_field),
+        };
+        // × and a global on the other side hold whatever the key.
+        let keyed = |p: &&fmp12::graph::Predicate| {
+            p.op != fmp12::graph::JoinOp::Cartesian && !tb.is_global(fields(p).1)
+        };
+        let mut keys = rel.predicates.iter().filter(keyed);
+        if keys.any(|p| self.value(ta, record, fields(p).0).is_empty()) {
             return None;
         }
-        // (Other criteria would have to hold too: read them all.)
-        if rel.predicates.len() == 1
+        // The records kept by the criteria before `k`, in record order.
+        let (mut held, mut k) = (None, 0);
+        let mut before = rel.clone();
+        while k + 1 < rel.predicates.len() {
+            before.predicates = rel.predicates[..=k].to_vec();
+            let kept = self.hop(*a, &[record], *b, &before);
+            if kept.is_empty() {
+                break;
+            }
+            (held, k) = (Some(kept), k + 1);
+        }
+        let (fa, fb) = fields(rel.predicates.get(k).filter(keyed)?);
+        let key = self.value(ta, record, fa);
+        // (The kept order is of the whole table.)
+        if held.is_none()
             && let Some(kept) = self.nearest_kept(tb, fb, &key, lower)
         {
             return kept;
         }
+        let among = held.unwrap_or_else(|| (0..tb.records.len()).collect());
         let mut best: Option<(Value, usize)> = None;
-        for j in 0..tb.records.len() {
-            if self.hides(tb.id, j, fb)
-                || held.as_ref().is_some_and(|h| h.binary_search(&j).is_err())
-            {
+        for j in among {
+            if self.hides(tb.id, j, fb) {
                 continue;
             }
             let v = self.value(tb.id, j, fb);
@@ -3935,8 +3945,7 @@ impl calc::Context for RecordContext<'_, '_> {
     /// CAL-17 §2.9, LK11, LK15: with no related record, the first record
     /// (in creation order) with the nearest key below or above this
     /// record's; 401 when there is none.
-    /// 🔸 Several criteria are [`Database::nearest`]'s choice; none with
-    /// `=` and a longer path are not specified: unavailable.
+    /// 🔸 A longer path is not specified: unavailable.
     fn lookup_next(
         &mut self,
         table: Option<&str>,
@@ -3946,11 +3955,7 @@ impl calc::Context for RecordContext<'_, '_> {
         let db = self.db;
         let to = table.and_then(|n| db.to_named(n)).map_or(0, |t| t.id);
         let hops = db.path(self.to, to).unwrap_or_default();
-        let equal = |&(_, _, i): &(u32, u32, usize)| {
-            let mut all = db.relationships[i].predicates.iter();
-            all.any(|p| p.op == fmp12::graph::JoinOp::Equal)
-        };
-        if hops.len() != 1 || !hops.iter().all(equal) {
+        if hops.len() != 1 {
             return Err(calc::eval::unavailable("LookupNext"));
         }
         let (t, _, f, _) = self.resolve(table, name)?;
