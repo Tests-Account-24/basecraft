@@ -166,7 +166,7 @@ FileMaker's code names a value `1` = AES-128, but no FileMaker tool writes it (F
 page layout (key bytes taken from the PBKDF2 output, IV and MAC) is not known; without a file
 to check against, BaseCraft refuses cipher 1 with "unsupported encryption" rather than guess.
 
-RecordOpenState and RecordOpenCount see a record a script opened, and the app's record
+RecordOpenState and RecordOpenCount: each window its own; in a transaction, records stay open after Commit Records and each Enter Find Mode counts. They see a record a script opened, and the app's record
 being edited when a script starts (an OnRecordCommit script sees it open: 1 new, 2
 modified).
 

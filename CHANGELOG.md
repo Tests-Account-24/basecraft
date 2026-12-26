@@ -19,13 +19,17 @@ All notable changes to BaseCraft are listed here. The format follows
 
 - Popovers point at their button.
 - An open drop-down list has type-ahead and arrow, page, Home and End keys.
-- LookupNext and « next lower / higher value » lookups work through
-  relationships with several criteria.
+- LookupNext and « next lower / higher value » lookups follow
+  FileMaker Pro 26's rule with several criteria.
 
 ### Changed
 
 - Each table occurrence keeps its own found set, current record and sort in
-  each window.
+  each window. Shown for the first time it has all records; new and
+  duplicated records join the other found sets that show every record, and
+  follow the current record in a sorted one.
+- `Get ( RecordOpenState )` and `Get ( RecordOpenCount )` in transactions as
+  FileMaker Pro 26.
 - Go to Layout enters a layout the account cannot see and shows
   « <No Access> », as FileMaker Pro 26 does.
 - The files of the data sources open hidden with the file that uses them:
@@ -46,7 +50,8 @@ All notable changes to BaseCraft are listed here. The format follows
 - Go to Related Record gives FileMaker Pro 26's results in every case
   compared.
 - Finds: a wildcard next to punctuation matches punctuation (`a-*` finds
-  `a--b`).
+  `a--b`), and `*-22`, `*-*`, `06-@` and `==06-*` find what FileMaker Pro 26
+  finds.
 
 ## [0.1.0] - 2026-12-25
 
