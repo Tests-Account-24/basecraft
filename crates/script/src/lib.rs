@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use fmstore::runtime::callstack::{self, Session, Stack};
 use fmstore::runtime::foundsteps::{self, Dest};
-use fmstore::runtime::navsteps;
+use fmstore::runtime::navsteps::{self, take_back};
 use fmstore::runtime::recordsteps as rs;
 use fmstore::runtime::{editsteps, fieldsteps};
 use fmstore::transactions::{Locks, reverts_on_error};
@@ -212,30 +212,6 @@ pub fn renumber_set(
     *current = at.min(found.len().saturating_sub(1));
 }
 
-/// Records `back` came back to a table, `n` with them: a found set of all
-/// the others was every record and still is (FileMaker 26); one found or
-/// omitted stays without them. The current record stays.
-/// 🔸 A sorted set takes them last.
-pub fn take_back<T: Ord + Copy>(
-    found: &mut Vec<T>,
-    current: &mut usize,
-    sorted: bool,
-    back: &[T],
-    n: usize,
-) {
-    if back.is_empty() || found.len() + back.len() != n {
-        return;
-    }
-    let at = found.get(*current).copied();
-    let in_order = !sorted && found.is_sorted();
-    found.extend(back);
-    if in_order {
-        found.sort_unstable();
-    }
-    let at = at.and_then(|r| found.iter().position(|x| *x == r));
-    *current = at.unwrap_or(0);
-}
-
 /// Where the records of a table went, from their ids before and after.
 pub struct Moved {
     at: Vec<Option<usize>>,
@@ -251,6 +227,13 @@ impl Moved {
         let mut back: Vec<usize> = left.into_values().collect();
         back.sort_unstable();
         let n = now.len();
+        Moved { at, back, n }
+    }
+
+    /// Record `r` of `table` was just made.
+    fn made(db: &Database, table: u32, r: usize) -> Moved {
+        let n = db.table(table).map_or(0, |t| t.records.len());
+        let (at, back) = (Vec::new(), vec![r]);
         Moved { at, back, n }
     }
 
@@ -297,23 +280,21 @@ impl Window {
 
     /// From a layout on occurrence and table `old` to one on `to`, whose
     /// table `table` has `n` records. SCR-11 §2.1: the found set left is
-    /// kept, the one of the layout entered comes back.
+    /// kept, the one of the layout entered comes back; an occurrence not
+    /// shown yet shows every record, unsorted (FileMaker 26).
     fn change_occurrence(&mut self, old: Option<(u32, u32)>, (to, table, n): (u32, u32, usize)) {
         if let Some((from, t)) = old {
             let set = Arc::new(self.found_state(t));
             self.saved.insert(from, set);
         }
-        let saved = self.saved.remove(&to);
-        let here = old.map_or(u32::MAX, |o| o.1);
-        let how = navsteps::entered(saved.as_ref().map(|s| s.table), table, here);
-        match (how, saved) {
-            (navsteps::Entered::Saved, Some(s)) => self.show_found(Arc::unwrap_or_clone(s)),
-            (navsteps::Entered::Kept, _) => {}
-            _ => self.show_found(FoundState {
+        let saved = self.saved.remove(&to).filter(|s| s.table == table);
+        self.show_found(saved.map_or_else(
+            || FoundState {
                 found: (0..n).collect::<Vec<_>>().into(),
                 ..Default::default()
-            }),
-        }
+            },
+            Arc::unwrap_or_clone,
+        ));
     }
 
     fn show_found(&mut self, s: FoundState) {
@@ -352,10 +333,13 @@ impl Window {
     /// After [`Self::renumber`]: records of `table` came back.
     fn came_back(&mut self, shown: Option<u32>, table: u32, m: &Moved) {
         let (back, n) = (&m.back, m.n);
-        if shown == Some(table) {
+        // Looked at first: a set taken mutably counts as changed.
+        let all = |found: &[usize]| found.len() + back.len() == n;
+        if shown == Some(table) && all(&self.found) {
             take_back(&mut self.found, &mut self.current, self.sorted, back, n);
         }
-        for s in self.saved.values_mut().filter(|s| s.table == table) {
+        let saved = self.saved.values_mut();
+        for s in saved.filter(|s| s.table == table && all(&s.found)) {
             let s = Arc::make_mut(s);
             take_back(&mut s.found, &mut s.current, s.sorted, back, n);
         }
@@ -1465,10 +1449,14 @@ struct Transaction {
     /// (table, record, field) put in by Insert Text, which counts as data
     /// entry: checked with the data-entry rules at commit (v1.3 §2.10).
     entered: Vec<(u32, usize, u32)>,
-    /// The records (table, id) created, changed or deleted in the block
-    /// and no longer in [`Engine::open`]: open until it ends, for
+    /// The records (window, table, id) created, changed or deleted in the
+    /// block and no longer in [`Engine::open`], and whether the block made
+    /// them: open until it ends, for `Get ( RecordOpenState )` and
     /// `Get ( RecordOpenCount )`.
-    touched: std::collections::BTreeSet<(u32, u32)>,
+    touched: BTreeMap<(u32, u32, u32), bool>,
+    /// How many times each window entered Find mode in the block: its
+    /// request counts as an open record, after the find too.
+    finds: BTreeMap<u32, usize>,
 }
 
 enum Flow {
@@ -1701,7 +1689,7 @@ impl Engine {
         let open = self.opened(me);
         for o in &open {
             if o.2.is_none() || !own.contains(&(o.0, o.1)) {
-                self.settle(db, o);
+                self.settle(db, me, o);
             }
         }
         self.close_open(me);
@@ -2056,22 +2044,52 @@ impl Engine {
 
     /// `Get ( RecordOpenCount )`: every record being edited, the related
     /// ones too, those deleted in the edit, and in a transaction those the
-    /// block worked on (FileMaker 26).
-    fn open_count(&self, db: &Database) -> usize {
-        let touched = self.transaction.as_ref().map(|t| &t.touched);
+    /// block worked on and its finds; each window its own (FileMaker 26).
+    fn open_count(&self, db: &Database, me: u32) -> usize {
+        let t = self.transaction.as_ref();
         let id = |t: u32, r: usize| Some(db.table(t)?.records.get(r)?.id);
-        let open = self.open.iter().map(|o| (o.0, id(o.0, o.1)));
-        let removed = self.removed.iter().map(|x| (x.1, Some(x.2.id)));
-        let new = |&(t, id): &(u32, Option<u32>)| {
-            !id.is_some_and(|id| touched.is_some_and(|s| s.contains(&(t, id))))
+        let open = self.open_in(me).map(|o| (o.0, id(o.0, o.1)));
+        let removed = self.removed.iter().filter(|x| x.0 == me);
+        let removed = removed.map(|x| (x.1, Some(x.2.id)));
+        let new = |&(table, id): &(u32, Option<u32>)| {
+            !id.is_some_and(|id| t.is_some_and(|t| t.touched.contains_key(&(me, table, id))))
         };
-        touched.map_or(0, |t| t.len()) + open.chain(removed).filter(new).count()
+        let block = t.map_or(0, |t| {
+            let mine = t.touched.keys().filter(|k| k.0 == me).count();
+            mine + t.finds.get(&me).copied().unwrap_or(0)
+        });
+        block + open.chain(removed).filter(new).count()
     }
 
-    /// The open transaction deleted, or committed the edit of, `records`.
-    fn touched(&mut self, records: impl IntoIterator<Item = (u32, u32)>) {
+    /// `Get ( RecordOpenState )` of record `r` of `table` in window `w`: 1
+    /// new, 2 being edited. In a transaction a record it worked on stays so
+    /// after its commit, and Find mode's request is a new record (FileMaker
+    /// 26).
+    fn open_state(&self, db: &Database, w: &Window, table: u32, r: Option<usize>) -> usize {
+        if self.transaction.is_some() && w.mode == Mode::Find {
+            return 1;
+        }
+        let Some(r) = r else { return 0 };
+        let id = db.table(table).and_then(|t| t.records.get(r)).map(|r| r.id);
+        let block = self.transaction.as_ref().zip(id);
+        let made = block.and_then(|(t, id)| t.touched.get(&(w.id, table, id)).copied());
+        // The record a script opened, or the app's one it was handed.
+        let open = self.open_in(w.id).find(|o| (o.0, o.1) == (table, r));
+        let new = open.map(|o| o.2.is_none() || self.host_new == Some((table, r)));
+        match (made, new) {
+            (None, None) => 0,
+            (Some(true), _) | (_, Some(true)) => 1,
+            _ => 2,
+        }
+    }
+
+    /// The open transaction deleted, or committed in window `me` the edit
+    /// of, `records`; `new`: it made them.
+    fn touched(&mut self, me: u32, records: impl IntoIterator<Item = (u32, u32)>, new: bool) {
         if let Some(t) = &mut self.transaction {
-            t.touched.extend(records);
+            for (table, id) in records {
+                *t.touched.entry((me, table, id)).or_default() |= new;
+            }
         }
     }
 
@@ -2093,8 +2111,12 @@ impl Engine {
     /// The records window `me` is editing: another window's are committed
     /// there (REC-07 §2.5).
     fn opened(&self, me: u32) -> Vec<Opened> {
-        let held = |o: &&Opened| self.locks.holder(o.0, o.1 as u32).is_none_or(|w| w == me);
-        self.open.iter().filter(held).cloned().collect()
+        self.open_in(me).cloned().collect()
+    }
+
+    fn open_in(&self, me: u32) -> impl Iterator<Item = &Opened> {
+        let held = move |o: &&Opened| self.locks.holder(o.0, o.1 as u32).is_none_or(|w| w == me);
+        self.open.iter().filter(held)
     }
 
     /// Window `me`'s open records are committed or dropped: their locks go.
@@ -2138,6 +2160,12 @@ impl Engine {
             let shown = layout_table(db, w.layout).map(|(_, t)| t.id);
             w.came_back(shown, table, m);
         }
+    }
+
+    /// Record `r` of `table` was made in the front window: the found sets
+    /// of the windows behind it take it when they show every record.
+    pub fn record_made(&mut self, db: &Database, table: u32, r: usize) {
+        self.came_back(db, table, &Moved::made(db, table, r));
     }
 
     /// The application moved the records of `table` outside a script: the
@@ -2265,7 +2293,7 @@ impl Engine {
         if self.removed.iter().any(row) && host.db().can(engine::Action::Delete, table, r) {
             self.commit_foreign(host, false)?;
             let done: Vec<_> = self.removed.extract_if(.., |x| row(x)).collect();
-            self.touched(done.iter().map(|x| (x.1, x.2.id)));
+            self.touched(me, done.iter().map(|x| (x.1, x.2.id)), false);
         }
         recordsteps::code(rs::delete_record(&mut Recs::new(self, host)))
     }
@@ -2302,7 +2330,8 @@ impl Engine {
         }
         db.access.denied = None;
         let gone = self.remove_records(host, table, records, cascade);
-        self.touched(gone.iter().map(|(t, x)| (*t, x.id)));
+        let me = host.window().id;
+        self.touched(me, gone.iter().map(|(t, x)| (*t, x.id)), false);
         host.db().last_denied().map_or(Ok(()), Err)
     }
 
@@ -2719,17 +2748,9 @@ impl Engine {
             flags.insert("layouttablename", Value::text(&t.name));
         }
         flags.insert("sortstate", num(w.sorted as usize));
-        // The record a script opened, or the app's one it was handed.
-        let open = self
-            .open
-            .iter()
-            .find(|o| (o.0, Some(o.1)) == (table, record));
-        let state = match open {
-            Some((t, r, old)) => 1 + (old.is_some() && self.host_new != Some((*t, *r))) as usize,
-            None => 0,
-        };
+        let state = self.open_state(db, &w, table, record);
         flags.insert("recordopenstate", num(state));
-        flags.insert("recordopencount", num(self.open_count(db)));
+        flags.insert("recordopencount", num(self.open_count(db, w.id)));
         let db: &Database = db;
         let mut env = ScriptEnv {
             locals: &mut frame.locals,
@@ -2883,7 +2904,7 @@ impl Engine {
             host.db().revert_foreign();
             return Err(code);
         }
-        self.touched(gone);
+        self.touched(me, gone, false);
         self.moved_foreign(host, &before);
         Ok(())
     }
@@ -2907,7 +2928,7 @@ impl Engine {
         }
         self.commit_foreign(host, skip)?;
         for o in &open {
-            self.settle(host.db(), o);
+            self.settle(host.db(), me, o);
         }
         self.settle_removed(me);
         self.close_open(me);
@@ -2919,11 +2940,11 @@ impl Engine {
     fn settle_removed(&mut self, me: u32) {
         let mine = self.removed.iter().filter(|x| x.0 == me);
         let mine: Vec<_> = mine.map(|x| (x.1, x.2.id)).collect();
-        self.touched(mine);
+        self.touched(me, mine, false);
     }
 
     /// What the commit of an open record leaves on it.
-    fn settle(&mut self, db: &mut Database, (table, r, old): &Opened) {
+    fn settle(&mut self, db: &mut Database, me: u32, (table, r, old): &Opened) {
         let (table, r) = (*table, *r);
         // Counted when an existing record changed (`old` is `None` for
         // a record this edit created).
@@ -2944,7 +2965,7 @@ impl Engine {
         db.release(table, r);
         self.last_visited = Some((table, r));
         let id = db.table(table).and_then(|t| t.records.get(r));
-        self.touched(id.map(|x| (table, x.id)));
+        self.touched(me, id.map(|x| (table, x.id)), old.is_none());
     }
 
     /// The validation a commit makes of open record `r` of `table`: the
@@ -3722,6 +3743,11 @@ impl Engine {
                 let (_, to, _) = Self::context(host);
                 let stored = self.requests(host, to, requests);
                 let w = host.window();
+                // 🔸 Not seen with stored finds, Modify Last Find,
+                // Constrain, Extend or Quick Find: they do not count.
+                if let Some(t) = self.transaction.as_mut().filter(|_| w.mode != Mode::Find) {
+                    *t.finds.entry(w.id).or_default() += 1;
+                }
                 w.mode = Mode::Find;
                 w.requests = if *restore && !stored.is_empty() {
                     stored

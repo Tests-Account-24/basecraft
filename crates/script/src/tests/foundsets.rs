@@ -188,6 +188,311 @@ fn layouts_keep_their_found_set() {
     assert_eq!(h.names(), ["Ann", "Dee"]);
 }
 
+/// Layouts LA (1) and LA2 (2) on occurrence People, LB (3) and LC (4) on
+/// two others of the same table.
+fn occurrences_host() -> TestHost {
+    let mut h = TestHost::new(PEOPLE);
+    for (l, to) in [(3, T + 1), (4, T + 2)] {
+        let mut o = h.db.occurrences[0].clone();
+        (o.id, o.name) = (to, format!("People {l}"));
+        h.db.occurrences.push(o);
+        let mut x = h.db.layouts[0].clone();
+        (x.id, x.name, x.table_occurrence) = (l, format!("L{l}"), 0x104000 | u64::from(to));
+        h.db.layouts.push(x);
+    }
+    h
+}
+
+/// FileMaker 26 (facts M): `Get ( RecordOpenState )` / `Get (
+/// RecordOpenCount )` around a transaction, after each step.
+#[test]
+fn open_records_in_a_transaction() {
+    let open = || rawp(sid::OPEN_TRANSACTION, &[], 0, 0);
+    let end = || rawp(sid::COMMIT_TRANSACTION, &[], 0, 0);
+    let window = rawp(
+        sid::NEW_WINDOW,
+        &[calc(&occurrences_host(), "\"W2\"")],
+        0x4002,
+        1,
+    );
+    let edit = |v: &str| set_field(NAME, v);
+    let at = |n: &str| to_record(&occurrences_host(), n);
+    let commit = || plain(id::COMMIT);
+    let find_mode = || find_step(id::ENTER_FIND_MODE, vec![]);
+    let perform = || {
+        let mut s = find_step(id::PERFORM_FIND, vec![]);
+        if let StepParams::Find { restore, .. } = &mut s.params {
+            *restore = false;
+        }
+        s
+    };
+    let browse = || step(id::ENTER_BROWSE_MODE, StepParams::Mode { pause: false });
+    let city = |v: &str| set_field(CITY, v);
+    let rows: Vec<Vec<(Step, &str)>> = vec![
+        vec![(edit("\"a\""), "2/1"), (open(), "0/0")],
+        vec![(rawp(sid::OPEN_RECORD, &[], 0, 0), "2/1")],
+        vec![
+            (open(), "0/0"),
+            (edit("\"a\""), "2/1"),
+            (commit(), "2/1"),
+            (at("2"), "0/1"),
+            (edit("\"b\""), "2/2"),
+            (edit("\"c\""), "2/2"),
+            (at("1"), "2/2"),
+            // The same record on another occurrence's layout.
+            (to_layout(3), "2/2"),
+            (to_layout(1), "2/2"),
+            // Its edit was committed in the block: nothing to undo.
+            (plain(id::REVERT_RECORD), "2/2"),
+            (plain(id::NEW_RECORD), "1/3"),
+            (commit(), "1/3"),
+            (at("2"), "2/3"),
+            (at("5"), "1/3"),
+            (at("3"), "0/3"),
+            (delete(id::DELETE_RECORD), "0/4"),
+            // Each window has its own.
+            (window, "0/0"),
+            (rawp(sid::CLOSE_WINDOW, &[], 0, 0), "0/4"),
+            (end(), "0/0"),
+        ],
+        // A find counts, nothing edited, also when it finds nothing.
+        vec![
+            (open(), "0/0"),
+            (find_mode(), "1/1"),
+            (city("\"Paris\""), "1/1"),
+            (perform(), "0/1"),
+            (find_mode(), "1/2"),
+            (city("\"Nowhere\""), "1/2"),
+            (perform(), "0/2"),
+            (find_mode(), "1/3"),
+            (browse(), "0/3"),
+            (plain(id::SHOW_ALL), "0/3"),
+            (end(), "0/0"),
+        ],
+        // An empty found set.
+        vec![
+            (find("Nowhere"), "0/0"),
+            (open(), "0/0"),
+            (plain(id::NEW_RECORD), "1/1"),
+            (rawp(sid::REVERT_TRANSACTION, &[], 0, 0), ""),
+            (end(), "0/0"),
+        ],
+        // Another occurrence's layout, no transaction.
+        vec![(edit("\"a\""), "2/1"), (to_layout(3), "0/0")],
+    ];
+    for (n, row) in rows.into_iter().enumerate() {
+        let mut h = occurrences_host();
+        let seen = "$$l & Get ( RecordOpenState ) & \"/\" & Get ( RecordOpenCount ) & \" \"";
+        let mut steps = Vec::new();
+        let mut want = String::new();
+        for (s, state) in row {
+            steps.push(s);
+            if !state.is_empty() {
+                steps.push(var_c(&h, "$$l", seen));
+                want += &format!("{state} ");
+            }
+        }
+        steps.push(exit_c(&h, "$$l"));
+        let (_, o) = go(&mut h, steps);
+        assert_eq!(o.result.to_text(), want, "{n}");
+    }
+}
+
+/// FileMaker 26 (facts L, S).
+#[test]
+fn found_sets_of_the_occurrences_of_a_table() {
+    let host = occurrences_host;
+    let sort = |to: u32| {
+        let f = FieldRef {
+            to,
+            field: NAME,
+            repetition: 1,
+        };
+        step(
+            id::SORT,
+            StepParams::Sort {
+                dialog: false,
+                restore: true,
+                keys: vec![(f, SortOrder::Descending)],
+            },
+        )
+    };
+    let find = |to: u32| {
+        let mut s = find("Paris");
+        if let StepParams::Find { requests, .. } = &mut s.params {
+            for r in requests.iter_mut() {
+                r.criteria.iter_mut().for_each(|c| c.0.to = to);
+            }
+        }
+        s
+    };
+    let window = |h: &TestHost| rawp(sid::NEW_WINDOW, &[calc(h, "\"W2\"")], 0x4002, 1);
+    let close = || rawp(sid::CLOSE_WINDOW, &[], 0, 0);
+    let (new, copy) = (|| plain(id::NEW_RECORD), || plain(id::DUPLICATE_RECORD));
+    let (all, omit) = (|| plain(id::SHOW_ALL), || plain(id::OMIT_RECORD));
+    let (a, b) = (T, T + 1);
+    let third = to_record(&host(), "3");
+    let go_to = to_layout;
+    // Steps; then the set shown, the current position and the sort state.
+    type Row = (&'static str, Vec<Step>, &'static [usize], usize, bool);
+    let rows: Vec<Row> = vec![
+        (
+            "LB after a find on LA",
+            vec![find(a), go_to(3)],
+            &[0, 1, 2, 3],
+            0,
+            false,
+        ),
+        (
+            "LA2 after it",
+            vec![find(a), go_to(3), go_to(2)],
+            &[0, 3],
+            0,
+            false,
+        ),
+        (
+            "LC after a sort on LA",
+            vec![sort(a), go_to(4)],
+            &[0, 1, 2, 3],
+            0,
+            false,
+        ),
+        (
+            "new, LB shows all",
+            vec![go_to(3), third.clone(), go_to(1), new(), go_to(3)],
+            &[0, 1, 2, 3, 4],
+            2,
+            false,
+        ),
+        (
+            "new, LB shows all, sorted",
+            vec![go_to(3), sort(b), go_to(1), new(), go_to(3)],
+            &[3, 2, 1, 0, 4],
+            3,
+            true,
+        ),
+        (
+            "new, LB a find",
+            vec![go_to(3), find(b), go_to(1), new(), go_to(3)],
+            &[0, 3],
+            0,
+            false,
+        ),
+        (
+            "new, LB a sorted find",
+            vec![go_to(3), find(b), sort(b), go_to(1), new(), go_to(3)],
+            &[3, 0],
+            1,
+            true,
+        ),
+        (
+            "new, LB all but one",
+            vec![go_to(3), omit(), go_to(1), new(), go_to(3)],
+            &[1, 2, 3],
+            0,
+            false,
+        ),
+        (
+            "new, LB empty",
+            vec![
+                go_to(3),
+                omit(),
+                omit(),
+                omit(),
+                omit(),
+                go_to(1),
+                new(),
+                go_to(3),
+            ],
+            &[],
+            0,
+            false,
+        ),
+        (
+            "copy, LB shows all",
+            vec![go_to(3), go_to(1), copy(), go_to(3)],
+            &[0, 1, 2, 3, 4],
+            0,
+            false,
+        ),
+        (
+            "delete on LA",
+            vec![go_to(3), go_to(1), delete(id::DELETE_RECORD), go_to(3)],
+            &[0, 1, 2],
+            0,
+            false,
+        ),
+        (
+            "new in W2, W1 shows all",
+            vec![window(&host()), new(), close()],
+            &[0, 1, 2, 3, 4],
+            0,
+            false,
+        ),
+        (
+            "new in W2, W1 sorted",
+            vec![sort(a), window(&host()), new(), close()],
+            &[3, 2, 1, 0, 4],
+            3,
+            true,
+        ),
+        (
+            "new in W2, W1 a find",
+            vec![
+                window(&host()),
+                all(),
+                close(),
+                find(a),
+                window(&host()),
+                new(),
+                close(),
+            ],
+            &[0, 3],
+            0,
+            false,
+        ),
+        ("new in a find", vec![find(a), new()], &[0, 3, 4], 2, false),
+        (
+            "new in a sorted set, committed",
+            vec![sort(a), to_record(&host(), "2"), new(), plain(id::COMMIT)],
+            &[3, 2, 4, 1, 0],
+            2,
+            true,
+        ),
+        (
+            "New Window",
+            vec![sort(a), to_record(&host(), "2"), window(&host())],
+            &[3, 2, 1, 0],
+            1,
+            true,
+        ),
+        (
+            "a new record reverted",
+            vec![
+                go_to(3),
+                go_to(1),
+                new(),
+                plain(id::REVERT_RECORD),
+                go_to(3),
+            ],
+            &[0, 1, 2, 3],
+            0,
+            false,
+        ),
+    ];
+    for (name, steps, found, current, sorted) in rows {
+        let mut h = host();
+        let (_, o) = go(&mut h, steps);
+        assert_eq!(o.last_error, 0, "{name}");
+        let w = &h.win;
+        assert_eq!(
+            (&**w.found, w.current, w.sorted),
+            (found, current, sorted),
+            "{name}"
+        );
+    }
+}
+
 /// A delete leaves every window's found set, not only the front one's.
 #[test]
 fn deletes_reach_every_window() {

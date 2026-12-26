@@ -19,7 +19,7 @@ use fmstore::header::Header;
 use fmstore::layouts::{
     Bounds, DISPLAY_EDIT, NewKind, Place, add_object, create_layout, field_record,
 };
-use fmstore::occurrences::read_occurrences;
+use fmstore::occurrences::{OccDef, create_occurrence, read_occurrences};
 use fmstore::record::Record;
 use fmstore::records::{FieldInfo, RecordError, create_record};
 use fmstore::runtime::{Calc, Runtime};
@@ -827,4 +827,59 @@ fn scr04_vectors() {
     during_script(&mut t, &mut g);
     t.skip("OnViewChange: not seen (🔸 §2.2), not fired");
     t.report("SCR-04");
+}
+
+/// FileMaker 26: an occurrence shown for the first time shows every record;
+/// a record made joins, last, the sets of the other occurrences and windows
+/// that show every record; in a sorted set it follows the current one.
+#[test]
+fn found_sets_of_two_occurrences() {
+    let mut g = trg();
+    let def = OccDef::new(0, T);
+    let two = ok(create_occurrence(&mut g.f, "two", &def, WHO, lay()));
+    let form = NewKind::Form;
+    let second = |f: &mut Vec<u8>| create_layout(f, "Q", two, form, true, None, WHO, lay());
+    let q = ok(second(&mut g.f));
+    let key = fmstore::scripts::SortEntry::new(two, g.n.field, true);
+    let sort = scripts::sort_records(Some(vec![key]), false);
+    let sort = script(&mut g.f, "Sort", vec![sort]);
+    let omit = script(&mut g.f, "Omit", vec![scripts::omit_record()]);
+    let lg = &mut Lg { n: 0 };
+    let mut rt = ok(Runtime::new(g.f.clone(), lay(), T));
+    ok(rt.enter_layout(g.fnd));
+    let all = rt.found_ids();
+    let [a, b, c] = all[..] else {
+        panic!("{all:?}")
+    };
+    // A find on `fnd`; `Q` shows all, `P`, of the same occurrence, the find.
+    ok(rt.run(omit, Value::empty(), lg));
+    ok(rt.enter_layout(q));
+    assert_eq!((rt.found_ids(), rt.sort_state()), (all.clone(), 0));
+    ok(rt.enter_layout(g.p));
+    assert_eq!(rt.found_ids(), [b, c]);
+    // `Q` sorted, on its second record; one made on `P` joins it last.
+    ok(rt.enter_layout(q));
+    ok(rt.run(sort, Value::empty(), lg));
+    ok(rt.user_go_to_record(2, lg));
+    ok(rt.enter_layout(g.p));
+    ok(rt.new_record());
+    let d = rt.found_ids()[2];
+    assert_eq!(rt.found_ids(), [b, c, d]);
+    ok(rt.enter_layout(q));
+    assert_eq!(rt.found_ids(), [c, b, a, d]);
+    assert_eq!((rt.record_number(), rt.sort_state()), (2, 1));
+    // Made in a window on the sorted set: after its current record there,
+    // last in the window behind; one deleted leaves both, and those kept.
+    rt.new_window();
+    assert_eq!((rt.record_number(), rt.sort_state()), (2, 1));
+    ok(rt.duplicate_record());
+    let e = rt.found_ids()[2];
+    assert_eq!(rt.found_ids(), [c, b, e, a, d]);
+    assert_eq!(rt.sort_state(), 1);
+    ok(rt.commit_records());
+    ok(rt.delete_record());
+    rt.close_window();
+    assert_eq!(rt.found_ids(), [c, b, a, d]);
+    ok(rt.enter_layout(g.p));
+    assert_eq!(rt.found_ids(), [b, c, d]);
 }

@@ -1070,6 +1070,7 @@ impl Engine {
                     skip_validation: o & 0x100 != 0,
                     entered: Vec::new(),
                     touched: Default::default(),
+                    finds: Default::default(),
                 });
                 Ok(Flow::Next)
             })(),

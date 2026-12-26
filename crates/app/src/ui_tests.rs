@@ -5322,11 +5322,10 @@ fn each_occurrence_has_the_users_found_set() {
     h.run_steps(2);
     h.state_mut().step_record(true);
     assert_eq!(state(&mut h), (vec![1, 2], Some(2), 0));
-    // Clients 2, not shown yet, takes it; then has its own.
+    // Clients 2, not shown yet, shows every record; then has its own.
     h.state_mut().go_to_layout(two);
     h.run_steps(2);
-    assert_eq!(state(&mut h), (vec![1, 2], Some(2), 0));
-    h.state_mut().show_all();
+    assert_eq!(state(&mut h), (vec![0, 1, 2], Some(0), 0));
     h.state_mut().sort_by(name, Order::Ascending);
     h.run_steps(2);
     let sorted = state(&mut h);
@@ -5346,6 +5345,68 @@ fn each_occurrence_has_the_users_found_set() {
     let mut left = state(&mut h).0;
     left.sort_unstable();
     assert_eq!(left, [0, 1]);
+}
+
+/// FileMaker 26 (facts L, S): Ctrl+N and Ctrl+D join, last, the sets of the
+/// table's other occurrences and windows that show every record, not a find;
+/// in a sorted set the new record comes just after the current one. New
+/// Window keeps the set, its sort and the current record.
+#[test]
+fn a_new_record_joins_the_sets_that_show_all() {
+    let mut app = two_occurrences();
+    let ct = app.table().unwrap();
+    app.doc.as_mut().unwrap().db.new_record(ct).unwrap();
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let a = h.state();
+    let d = a.doc.as_ref().unwrap();
+    let (one, two) = (a.layout, d.layouts.iter().position(|l| l.id == 77).unwrap());
+    let name = d.db.table(ct).unwrap().field_by_name("Name").unwrap().id;
+    let state = |h: &mut Harness<'_, App>| {
+        let a = h.state_mut();
+        let o = a.occ().unwrap();
+        let sorted = a.current_sort().len();
+        (a.found(o).clone(), a.current_record(), sorted)
+    };
+    let key = |h: &mut Harness<'_, App>, k| {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, k);
+        h.run_steps(3);
+    };
+    let to = |h: &mut Harness<'_, App>, l| {
+        h.state_mut().go_to_layout(l);
+        h.run_steps(2);
+    };
+    // Clients 2 sorted: "", Ada, Bob, on Ada.
+    to(&mut h, two);
+    h.state_mut().sort_by(name, Order::Ascending);
+    let set = state(&mut h);
+    assert_eq!((set.0.clone(), set.2), (vec![2, 0, 1], 1));
+    to(&mut h, one);
+    key(&mut h, egui::Key::N);
+    assert_eq!(state(&mut h), (vec![0, 1, 2, 3], Some(3), 0));
+    to(&mut h, two);
+    assert_eq!(state(&mut h), (vec![2, 0, 1, 3], set.1, 1));
+    // A new window: the same; a record made there joins the first one's.
+    h.state_mut().new_window();
+    h.run_steps(3);
+    assert_eq!(state(&mut h), (vec![2, 0, 1, 3], set.1, 1));
+    let at = h.state().current[&h.state().occ().unwrap()];
+    key(&mut h, egui::Key::N);
+    let mut want = vec![2, 0, 1, 3];
+    want.insert(at + 1, 4);
+    assert_eq!(state(&mut h), (want, Some(4), 1));
+    h.state_mut().close_window();
+    h.run_steps(3);
+    assert_eq!(state(&mut h), (vec![2, 0, 1, 3, 4], set.1, 1));
+    // One omitted there: a copy made on Clients stays out of it.
+    key(&mut h, egui::Key::T);
+    let omitted = state(&mut h);
+    to(&mut h, one);
+    assert_eq!(state(&mut h).0, [0, 1, 2, 3, 4]);
+    key(&mut h, egui::Key::D);
+    assert_eq!(state(&mut h).0.len(), 6);
+    to(&mut h, two);
+    assert_eq!(state(&mut h), omitted);
 }
 
 /// FileMaker 26: a script's Go to Layout, the layout chosen in the list,
