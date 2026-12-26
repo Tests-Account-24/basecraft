@@ -43,6 +43,10 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- Deleting a record also deletes the related records of another file when the
+  relationship says so; they were left behind.
+- A record being edited in one file's window can no longer be typed in from
+  another file's window; the conflict used to show only at the commit.
 - File › Print… in Find and Layout mode; View › Page Breaks also draws the
   horizontal lines.
 - After a save or validation alert, the action that raised it (another
