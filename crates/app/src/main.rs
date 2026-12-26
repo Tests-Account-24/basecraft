@@ -3060,7 +3060,9 @@ impl App {
                     // buttons: the app's own painting (not in LAY-08's
                     // display list yet).
                     14 => objects::popover_button(ui, &painter, doc, o, lk, r, &mut self.objs, oc),
-                    15 => objects::popover(ui, &painter, doc, o, lk, r, &mut self.objs, oc),
+                    15 => {
+                        objects::popover(ui, &painter, doc, &layout, o, lk, r, &mut self.objs, oc)
+                    }
                     16 => objects::slide_control(ui, &painter, &layout, o, lk, r, &mut self.tabs),
                     13 if objects::web_viewer(
                         ui,

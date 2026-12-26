@@ -4933,6 +4933,26 @@ pub(crate) mod tests {
         h.state_mut().objs.popover = Some(pop);
         h.run_steps(2);
         crate::ui_tests::shot(&mut h, "l7_02_popover");
+        // Its arrow, in the popover's fill, points up at the button.
+        let button = h.get_by_label("Details").rect();
+        let shapes = &h.output().shapes;
+        let arrow = shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Path(p) if p.closed && p.points.len() == 5 => Some(p),
+            _ => None,
+        });
+        let arrow = arrow.expect("no arrow");
+        let (base, tip) = (arrow.points[1], arrow.points[2]);
+        assert!(tip.y < base.y && (tip.y - button.bottom()).abs() < 1.0);
+        assert!(button.x_range().contains(tip.x), "{tip:?} {button:?}");
+        let boxed = shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Rect(r) => {
+                r.fill == arrow.fill
+                    && (r.rect.top() - base.y).abs() < 1.0
+                    && r.rect.height() > 99.0
+            }
+            _ => false,
+        });
+        assert!(boxed, "not the popover's fill");
         h.state_mut().objs.popover = None;
         // The second slide.
         let sc = l
