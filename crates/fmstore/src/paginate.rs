@@ -287,6 +287,12 @@ struct Sub<'a> {
     groups: Vec<Range<usize>>,
 }
 
+/// The most pages one part is cut on, and all parts of a report together;
+/// then the rest overflows. A damaged file gives heights without end, or no
+/// room on a page. A layout is 32 000 points at most.
+const MAX_CUTS: usize = 2_000;
+const MAX_ALL_CUTS: usize = 1 << 20;
+
 /// The pages being filled.
 struct Pages<'a> {
     parts: &'a [ReportPart],
@@ -296,6 +302,8 @@ struct Pages<'a> {
     count: Vec<u64>,
     /// « Saut de page après *n* »: the next part starts a page.
     pending: bool,
+    /// Pages started inside a part ([`MAX_ALL_CUTS`]).
+    cuts: usize,
     /// Pages holding a part that restarts the numbering.
     restart: Vec<bool>,
     /// The text lines of a placed part ([`paginate_lines`]).
@@ -362,7 +370,8 @@ impl Pages<'_> {
         let p = &self.parts[i];
         let mut brk = brk || std::mem::take(&mut self.pending);
         let mut from = 0.0;
-        loop {
+        let mut lines = None;
+        for turn in 0.. {
             let Some(page) = self.pages.last() else {
                 return;
             };
@@ -380,11 +389,14 @@ impl Pages<'_> {
             // its header is cut anyway, option 64 or not. A header that
             // leaves no room at all lets the part overflow instead of
             // looping (🔸).
-            let height = if rest <= room || (alone && room <= 0.0) {
+            self.cuts += usize::from(turn > 1);
+            let endless = turn > MAX_CUTS || self.cuts > MAX_ALL_CUTS;
+            let height = if rest <= room || (alone && room <= 0.0) || endless {
                 rest
             } else if (p.allows_break() || alone) && room > 0.0 {
                 let cut = from + room;
-                (self.lines)(&placed)
+                lines
+                    .get_or_insert_with(|| (self.lines)(&placed))
                     .iter()
                     .filter(|&&(top, bottom)| top > from && top < cut && bottom > cut)
                     .fold(cut, |c, l| c.min(l.0))
@@ -405,7 +417,7 @@ impl Pages<'_> {
                 clip: if height < rest { room } else { height },
             });
             from += height;
-            if from >= p.height || p.discards_remainder() {
+            if from >= p.height || p.discards_remainder() || endless {
                 break;
             }
             self.new_page();
@@ -500,6 +512,7 @@ pub fn paginate_lines<T: Table + ?Sized>(
         pages: Vec::new(),
         count: vec![0; parts.len()],
         pending: false,
+        cuts: 0,
         restart: Vec::new(),
         lines,
     };

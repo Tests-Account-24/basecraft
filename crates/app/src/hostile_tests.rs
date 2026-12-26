@@ -23,7 +23,7 @@ use super::*;
 
 const PAGE: usize = fmp12::SECTOR;
 /// What one file may take (debug build, loaded machine).
-const LIMIT: Duration = Duration::from_secs(60);
+const LIMIT: Duration = Duration::from_secs(20);
 
 /// xorshift64*.
 struct Rng(u64);
@@ -397,6 +397,49 @@ fn endless_pictures() {
     h.run_steps(1);
 }
 
+/// The app's window. A character no font has draws a box, as in the app:
+/// `ui_tests::harness_for` panics.
+fn window(app: App) -> egui_kittest::Harness<'static, App> {
+    egui_kittest::Harness::builder()
+        .with_size([1060.0, 900.0])
+        .with_accessibility_check(false)
+        .allow_missing_glyphs()
+        .build_eframe(|_| app)
+}
+
+/// A part without end, or a footer that leaves next to no room, previews
+/// on a limited number of pages.
+#[test]
+fn endless_pages() {
+    for (part, height) in [
+        (4, 1e300),
+        (4, f64::INFINITY),
+        (6, f64::NAN),
+        (6, 817.999_999),
+    ] {
+        let run = move || {
+            let mut app = App::default();
+            app.open("x".into(), bases()[0].bytes.clone());
+            let d = app.doc.as_mut().unwrap();
+            let l = (d.layouts.iter_mut())
+                .find(|l| l.parts.iter().any(|p| p.kind == 4))
+                .unwrap();
+            l.parts.retain(|p| p.kind == 4);
+            if part != 4 {
+                l.parts.push(l.parts[0].clone());
+            }
+            let p = l.parts.last_mut().unwrap();
+            (p.kind, p.height) = (part, height);
+            let id = l.id;
+            let i = d.layouts.iter().position(|l| l.id == id).unwrap();
+            app.go_to_layout(i);
+            app.mode = Some(Mode::Preview);
+            window(app).run_steps(2);
+        };
+        assert_eq!(guarded(format!("part {part}, {height} high"), run), None);
+    }
+}
+
 /// The damaged files that opened all the same.
 static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -452,7 +495,7 @@ fn use_file(bytes: Vec<u8>, draw: bool) {
     }
     let _ = d.db.save(&d.file).map(fmp12::File::from_bytes);
     let layouts = d.layouts.len().min(6);
-    let mut h = crate::ui_tests::harness_for(app);
+    let mut h = window(app);
     h.run_steps(2);
     for i in 0..layouts {
         for mode in [Mode::Browse, Mode::Find, Mode::Preview, Mode::Layout] {
@@ -480,7 +523,11 @@ fn guarded(name: String, f: impl FnOnce() + Send + 'static) -> Option<String> {
     use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
     match wait.recv_timeout(LIMIT) {
         Ok(()) => None,
-        Err(Timeout) => Some(format!("{name}: still running after {LIMIT:?}")),
+        // A thread cannot be stopped, and this one may be filling the memory.
+        Err(Timeout) => {
+            eprintln!("{name}: still running after {LIMIT:?}");
+            std::process::exit(1);
+        }
         Err(Disconnected) => {
             let _ = t.join();
             Some(format!("{name}: panicked"))

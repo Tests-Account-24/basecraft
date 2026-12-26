@@ -52,5 +52,5 @@ fn long_texts() {
     assert!(decode(&endless, Form::Source).is_err());
     let empty = [0x13, 0, 0].repeat(100_000);
     assert_eq!(decode(&empty, Form::Source).unwrap().len(), 100_000);
-    assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
+    assert!(t.elapsed().as_secs() < 10, "{:?}", t.elapsed());
 }

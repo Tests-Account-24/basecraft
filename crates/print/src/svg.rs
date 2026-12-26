@@ -252,7 +252,7 @@ mod tests {
     fn endless_drawings_are_left_out() {
         let path = |n: usize| format!(r#"<svg><path d="M0 0{}"/></svg>"#, "L9 9L0 9".repeat(n));
         assert!(raster(path(1).as_bytes(), 24, 24, [0; 3]).is_some());
-        assert!(raster(path(400_000).as_bytes(), 24, 24, [0; 3]).is_none());
+        assert!(raster(path(400_000).as_bytes(), 48, 48, [0; 3]).is_none());
         assert!(raster(path(1).as_bytes(), 1 << 20, 1 << 20, [0; 3]).is_none());
     }
 
