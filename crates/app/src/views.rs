@@ -92,7 +92,7 @@ impl App {
             Order::Ascending => fmp12::scripts::SortOrder::Ascending,
             Order::Descending => fmp12::scripts::SortOrder::Descending,
         };
-        let kept = self.table().and_then(|t| self.kept_sorts.get(&t));
+        let kept = self.occ().and_then(|o| self.kept_sorts.get(&o));
         let keep = kept.is_some_and(|k| k.keep);
         self.sort_records(vec![(f, o)], false, keep);
         self.views.sorted_by = Some((f, order));
@@ -112,8 +112,9 @@ impl App {
     ) {
         let lid = layout.id;
         let cols = self.table_columns(t, layout);
-        let cur = self.current.get(&t).copied().unwrap_or(0);
-        let sorted = self.sorted.get(&t).copied().unwrap_or(false);
+        let occ = self.occ();
+        let cur = occ.and_then(|o| self.current.get(&o).copied()).unwrap_or(0);
+        let sorted = occ.is_some_and(|o| self.sorted.get(&o) == Some(&true));
         let Some(d) = self.doc.as_ref() else { return };
         let Some(tbl) = d.db.table(t) else { return };
         let names: BTreeMap<u32, (String, bool, bool)> = tbl

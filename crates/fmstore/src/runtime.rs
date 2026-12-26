@@ -4531,8 +4531,6 @@ impl Runtime {
     /// *Activer enregistrements liés* (SCR-11 §2.5).
     fn go_to_related(&mut self, step: &Step) -> Result<u16, RecordError> {
         let r = related_of(step);
-        // SCR-11 v1.2 §2.5: a layout of another table is 414, nothing
-        // changes.
         let here = self.window().record.table;
         let dest = match r.layout {
             Some(l) => crate::layouts::read_layouts(&self.file)
@@ -4543,9 +4541,8 @@ impl Runtime {
                 .or(Some(here)),
             None => Some(here),
         };
-        if let Err(c) = navsteps::related_layout(dest, self.occurrence_table(r.table)) {
-            return Ok(c);
-        }
+        let fits = navsteps::related_layout(dest, self.occurrence_table(r.table));
+        let own = self.context_occurrence() == Some(r.table);
         let active = self.window().active.clone();
         let from_row = self
             .layout_objects()
@@ -4579,6 +4576,12 @@ impl Runtime {
         if c != 0 {
             return Ok(c);
         }
+        // FileMaker 26: no related record (101) comes first, and a chosen
+        // layout of another table is shown all the same.
+        if let Err(wrong) = fits {
+            let c = r.layout.map_or(Ok(0), |l| self.enter_layout(l))?;
+            return Ok(if c == 0 { wrong } else { c });
+        }
         if r.new_window {
             // SCR-16 v1.4 §2.4.1: New Window's style value, in the same
             // place (🔸 never set: run as Document).
@@ -4592,10 +4595,22 @@ impl Runtime {
                 return Ok(c);
             }
         }
+        // The layout's own occurrence: only the layout changes.
+        if own {
+            return Ok(0);
+        }
+        let all = record_ids(&self.file, self.window().record.table)?;
+        let ids64 = |v: Vec<u32>| -> Vec<u64> { v.into_iter().map(u64::from).collect() };
         let w = self.front();
         let to = u64::from(chosen);
-        let set = ids.into_iter().map(u64::from).collect();
-        if let Some(set) = navsteps::related_set(&w.found.records, set, &to, r.show_only) {
+        let set = navsteps::related_set(
+            &w.found.records,
+            ids64(ids),
+            || ids64(all),
+            &to,
+            r.show_only,
+        );
+        if let Some(set) = set {
             w.found = FoundSet::new(set);
         }
         w.found.current = w.found.records.iter().position(|&x| x == to).unwrap_or(0);

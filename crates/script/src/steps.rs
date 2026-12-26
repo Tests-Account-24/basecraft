@@ -579,7 +579,7 @@ impl Engine {
                 // found set (§2.4).
                 let layout = host.window().layout;
                 let db = host.db();
-                let hits = match db.layouts.iter().find(|l| l.id == layout) {
+                let hits = match crate::seen_layout(db, layout) {
                     Some(l) => engine::quick_find(db, l, &text),
                     None => Err(engine::fmfind::FindError::NoRecords),
                 };
@@ -937,11 +937,7 @@ impl Engine {
                 let name = text(self, host, 0)?;
                 let second = text(self, host, 1)?;
                 let layout = host.window().layout;
-                let found = host
-                    .db()
-                    .layouts
-                    .iter()
-                    .find(|l| l.id == layout)
+                let found = crate::seen_layout(host.db(), layout)
                     .is_some_and(|l| l.objects.iter().any(|o| o.name == name));
                 if !found {
                     return Err(error::OBJECT_MISSING);
@@ -1297,11 +1293,7 @@ impl Engine {
         self.publish_globals(host);
         let w = host.window().clone();
         let db = host.db();
-        let layout = db
-            .layouts
-            .iter()
-            .find(|l| l.id == w.layout)
-            .ok_or(error::LAYOUT_MISSING)?;
+        let layout = crate::seen_layout(db, w.layout).ok_or(error::UNAVAILABLE)?;
         let portals: Vec<&fmp12::layouts::LayoutObject> = layout
             .objects
             .iter()
@@ -1347,7 +1339,7 @@ impl Engine {
         self.publish_globals(host);
         let w = host.window().clone();
         let db = host.db();
-        let layout = db.layouts.iter().find(|l| l.id == w.layout)?;
+        let layout = crate::seen_layout(db, w.layout)?;
         let mut portals = layout.objects.iter().filter(|o| o.portal.is_some());
         let portal = portals.find(|o| is(layout, o))?;
         Some(Self::rows_of(db, &w, to, rec, portal))
@@ -1459,7 +1451,7 @@ impl Engine {
         // SCR-11 §2.3, CAL-34 §2.1: the step enters the row's first field,
         // the insertion point at its end, and no object is named.
         let layout = host.window().layout;
-        let first = host.db().layouts.iter().find(|l| l.id == layout);
+        let first = crate::seen_layout(host.db(), layout);
         let first = first.and_then(|l| {
             let mut inside = l.objects.iter().filter(|o| within(l, o, portal));
             inside.find_map(|o| o.field)
@@ -1565,13 +1557,10 @@ impl Engine {
             return Ok(Flow::Next);
         }
         let show_only = s.options & bit::ONLY_RELATED != 0;
-        // Without « show only », a record outside the found set there
-        // shows all records.
-        if !show_only && !host.window().found.contains(&chosen) {
-            related = engine::show_all(host.db(), tt, &[], 0).0;
-        }
+        let n = host.db().table(tt).map_or(0, |t| t.records.len());
+        let all = || (0..n).collect();
         let w = host.window();
-        if let Some(set) = navsteps::related_set(&w.found, related, &chosen, show_only) {
+        if let Some(set) = navsteps::related_set(&w.found, related, all, &chosen, show_only) {
             w.found = set.into();
             w.sorted = false;
             w.sort.clear();
@@ -1677,7 +1666,7 @@ impl Engine {
         };
         let layout = host.window().layout;
         let db = host.db();
-        let l = db.layouts.iter().find(|l| l.id == layout);
+        let l = crate::seen_layout(db, layout);
         // Repetition `rep` of field `f` of occurrence `occ` in record `r`
         // (`None`: the first related record's).
         let value = |occ: u32, f: u32, rep: u32, r: Option<usize>| {
@@ -1959,10 +1948,7 @@ fn ui(r: UiRequest) -> Result<Flow, u32> {
 /// order; ponytail: a custom tab order is not decoded).
 fn layout_fields(host: &mut dyn Host) -> Vec<FieldRef> {
     let layout = host.window().layout;
-    host.db()
-        .layouts
-        .iter()
-        .find(|l| l.id == layout)
+    crate::seen_layout(host.db(), layout)
         .map(|l| {
             l.objects
                 .iter()

@@ -51,7 +51,7 @@ fn contacts() -> Option<App> {
 
 fn values(app: &mut App, field: &str) -> Vec<String> {
     let t = app.table().unwrap();
-    let found = app.found(t).clone();
+    let found = app.found(app.on(t)).clone();
     let d = app.doc.as_ref().unwrap();
     let f = d.db.table(t).unwrap().field_by_name(field).unwrap().id;
     found
@@ -62,7 +62,7 @@ fn values(app: &mut App, field: &str) -> Vec<String> {
 
 fn pos(app: &App) -> usize {
     let t = app.table().unwrap();
-    app.current.get(&t).copied().unwrap_or(0)
+    app.current.get(&app.on(t)).copied().unwrap_or(0)
 }
 
 /// The topmost node with this label (the main window's, not one of an

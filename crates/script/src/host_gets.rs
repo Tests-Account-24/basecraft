@@ -130,7 +130,7 @@ impl Seen<'_> {
         if !w.object.is_empty() {
             return w.object.clone();
         }
-        let layout = self.db.layouts.iter().find(|l| l.id == w.layout);
+        let layout = crate::seen_layout(self.db, w.layout);
         w.field
             .and_then(|f| {
                 layout?.objects.iter().find(|o| {

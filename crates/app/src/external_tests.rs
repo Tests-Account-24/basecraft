@@ -360,7 +360,10 @@ fn menu_commands_write_another_files_table() {
     let (mut j, main, other) = start("ext_menu", Some(orders(None)));
     let table = on_orders(&mut j, &main);
     let own = std::fs::read(&main).unwrap();
-    let found = |j: &mut J| j.h.state_mut().found(table).len();
+    let found = |j: &mut J| {
+        let a = j.h.state_mut();
+        a.found(a.on(table)).len()
+    };
 
     edit(&mut j, "301", "302");
     assert_eq!(amounts(&other), ["301", "502", "103"]);

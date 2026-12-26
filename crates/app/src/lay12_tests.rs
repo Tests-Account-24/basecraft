@@ -334,7 +334,7 @@ fn n05_n06_report_and_script() {
     let l = &d.layouts[app.layout];
     assert_eq!(l.name, "R1");
     let tb = app.table().unwrap();
-    let found = app.found.get(&tb).unwrap().clone();
+    let found = app.found.get(&app.on(tb)).unwrap().clone();
     let value = |r: usize, f: u32| d.db.value(tb, r, f).to_text();
     // The groups of t, in order: "", a, b, c.
     let ts: Vec<String> = found.iter().map(|r| value(*r, t_id)).collect();

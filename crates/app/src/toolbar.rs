@@ -460,35 +460,28 @@ fn tool(ui: &mut egui::Ui, icon: Icon, label: &'static str, on: bool, labels: bo
 }
 
 impl App {
-    fn total(&self, t: u32) -> usize {
-        self.doc
-            .as_ref()
-            .and_then(|d| d.db.table(t))
-            .map_or(0, |x| x.records.len())
-    }
-
     /// Goes to record `pos` of the found set (0-based), as the book does.
     pub fn go_to(&mut self, pos: usize) {
-        let Some(t) = self.table() else { return };
-        let n = self.found(t).len();
-        let cur = self.current.get(&t).copied().unwrap_or(0);
+        let Some(o) = self.occ() else { return };
+        let n = self.found(o).len();
+        let cur = self.current.get(&o).copied().unwrap_or(0);
         if n == 0 || pos == cur {
             return;
         }
         // The commit can sort the records again (FND-04 §2.8).
         let pos = pos.min(n - 1);
-        let to = self.found(t)[pos];
+        let to = self.found(o)[pos];
         if !self.commit() {
             return;
         }
-        let pos = self.found(t).iter().position(|r| *r == to).unwrap_or(pos);
-        self.current.insert(t, pos);
+        let pos = self.found(o).iter().position(|r| *r == to).unwrap_or(pos);
+        self.current.insert(o, pos);
         self.fire(event::RECORD_LOAD);
     }
 
     pub(crate) fn step_record(&mut self, forward: bool) {
-        let Some(t) = self.table() else { return };
-        let cur = self.current.get(&t).copied().unwrap_or(0);
+        let Some(o) = self.occ() else { return };
+        let cur = self.current.get(&o).copied().unwrap_or(0);
         match (forward, self.mode()) {
             (_, Mode::Find) => {
                 let n = self.requests.len().max(self.req + 1);
@@ -507,11 +500,11 @@ impl App {
             }
             // Next and previous of the record's place once committed.
             (true, _) if self.commit() => {
-                let cur = self.current.get(&t).copied().unwrap_or(0);
+                let cur = self.current.get(&o).copied().unwrap_or(0);
                 self.go_to(cur + 1);
             }
             (false, _) if cur > 0 && self.commit() => {
-                let cur = self.current.get(&t).copied().unwrap_or(0);
+                let cur = self.current.get(&o).copied().unwrap_or(0);
                 self.go_to(cur.saturating_sub(1));
             }
             _ => {}
@@ -556,14 +549,21 @@ impl App {
             self.layout_toolbar(ui, o, w);
             return;
         }
-        let Some(t) = self.table() else { return };
-        let total = self.total(t);
-        let found = self.found(t).len();
+        // Without access to the layout the counter shows 1 (FileMaker 26).
+        let occ = self.occ();
+        let (found, total) = match (occ, self.no_access()) {
+            (Some(o), _) => self.found_or_all(o),
+            (None, true) => (1, 1),
+            (None, false) => return,
+        };
         let mode = self.mode();
         let (pos, count) = match mode {
             Mode::Find => (self.req, self.requests.len().max(self.req + 1)),
             Mode::Preview => (self.page, self.pages.max(1)),
-            _ => (*self.current.get(&t).unwrap_or(&0), found),
+            _ => {
+                let cur = occ.and_then(|o| self.current.get(&o).copied());
+                (cur.unwrap_or(0), found)
+            }
         };
         self.record_book(ui, o, pos, count, found, total);
         let labels = !self.bar.no_labels;
@@ -849,8 +849,8 @@ impl App {
                 caption(ui, tx("Find Requests"));
             }
             _ => {
-                let t = self.table().unwrap_or_default();
-                let s = if self.sorted.get(&t).copied().unwrap_or(false) {
+                let sorted = self.occ().and_then(|o| self.sorted.get(&o));
+                let s = if sorted == Some(&true) {
                     "Sorted"
                 } else {
                     "Unsorted"
@@ -1020,6 +1020,7 @@ impl App {
         found: usize,
         total: usize,
     ) {
+        let access = !self.no_access();
         for x in [395.0, 686.0, 825.0] {
             chrome::line(ui, chrome::at(o, [x, 9.0, 1.0, 46.0]), chrome::SEPARATOR);
         }
@@ -1039,7 +1040,7 @@ impl App {
                 [457.0, 17.0, 13.0, 13.0],
                 405.0,
                 120.0,
-                true,
+                access,
             ),
             (
                 "Delete Record",
@@ -1047,7 +1048,7 @@ impl App {
                 [601.0, 17.0, 13.0, 13.0],
                 535.0,
                 144.0,
-                found > 0,
+                access && found > 0,
             ),
             (
                 "Find",
@@ -1140,7 +1141,7 @@ impl App {
                 ui,
                 glass,
                 tx("Quick Find magnifier"),
-                true,
+                access,
                 look,
                 |p, r, c| {
                     chrome::glass(
@@ -1159,6 +1160,7 @@ impl App {
                 rect,
                 egui::TextEdit::singleline(&mut self.bar.quick)
                     .id_salt("bc_quick_find")
+                    .interactive(access)
                     .frame(egui::Frame::NONE)
                     .margin(egui::Margin::symmetric(4, 2))
                     .font(chrome::font(11.0))
@@ -1197,16 +1199,23 @@ impl App {
     ) {
         ui.spacing_mut().item_spacing.x = 6.0;
         let shown = |k: &str| !hidden.contains(&k);
+        let access = !self.no_access();
         match mode {
             Mode::Browse => {
                 if shown("Show All") && tool(ui, Icon::ShowAll, "Show All", found < total, labels) {
                     self.show_all();
                 }
-                if shown("New Record") && tool(ui, Icon::New, "New Record", true, labels) {
+                if shown("New Record") && tool(ui, Icon::New, "New Record", access, labels) {
                     self.new_record();
                 }
                 if shown("Delete Record")
-                    && tool(ui, Icon::Delete, "Delete Record", found > 0, labels)
+                    && tool(
+                        ui,
+                        Icon::Delete,
+                        "Delete Record",
+                        access && found > 0,
+                        labels,
+                    )
                 {
                     self.confirm_delete();
                 }
@@ -1231,6 +1240,7 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut self.bar.quick)
+                                .interactive(access)
                                 .hint_text(tx("Quick Find"))
                                 .desired_width(180.0)
                                 .id_salt("bc_quick_find"),
@@ -1478,7 +1488,10 @@ impl App {
         }
         let mut chosen = picked;
         self.enforce_view();
-        let views = self.views_allowed();
+        let views = match self.no_access() {
+            true => [false; 3],
+            false => self.views_allowed(),
+        };
         chrome::text(ui, at([209.0, 6.0, 93.0, 16.0]), tr("View As:"), 11.0, ink);
         for (i, ((v, label), ok)) in [
             (View::Form, "Form View"),
@@ -1749,8 +1762,8 @@ impl App {
     /// (FND-02 §2.1).
     /// Returns the found count when the find was performed.
     pub fn find_combined(&mut self, extend: Option<bool>) -> Option<usize> {
-        let t = self.table()?;
-        let before = self.found(t).clone();
+        let (o, t) = (self.occ()?, self.table()?);
+        let before = self.found(o).clone();
         let reqs = self.requests_now();
         let d = self.doc.as_ref()?;
         let l = d.layouts.get(self.layout)?;
@@ -1777,9 +1790,9 @@ impl App {
             return None;
         }
         let n = found.len();
-        self.found.insert(t, found);
-        self.sorted.insert(t, false);
-        self.current.insert(t, 0);
+        self.found.insert(o, found);
+        self.sorted.insert(o, false);
+        self.current.insert(o, 0);
         self.mode = Some(Mode::Browse);
         self.fire(event::MODE_ENTER);
         self.fire(event::RECORD_LOAD);
@@ -1817,7 +1830,7 @@ impl App {
             self.bar.quick_history.retain(|x| x != q);
             self.bar.quick_history.insert(0, q.to_string());
         }
-        let Some(t) = self.table() else { return };
+        let Some(o) = self.occ() else { return };
         let Some(d) = self.doc.as_ref() else { return };
         let Some(l) = d.layouts.get(self.layout) else {
             return;
@@ -1830,9 +1843,9 @@ impl App {
             }
             Err(_) => return,
         };
-        self.found.insert(t, hits);
-        self.sorted.insert(t, false);
-        self.current.insert(t, 0);
+        self.found.insert(o, hits);
+        self.sorted.insert(o, false);
+        self.current.insert(o, 0);
         self.fire(event::RECORD_LOAD);
     }
 

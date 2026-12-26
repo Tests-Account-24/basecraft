@@ -589,9 +589,9 @@ impl App {
         existing: Option<&[u8]>,
         c: &PrintChoice,
     ) -> Option<Vec<u8>> {
-        let t = self.table()?;
+        let (o, t) = (self.occ()?, self.table()?);
         let mut found = match c.records {
-            PrintRecords::Found => self.found(t).clone(),
+            PrintRecords::Found => self.found(o).clone(),
             PrintRecords::Current => self.current_record().into_iter().collect(),
             PrintRecords::Blank => Vec::new(),
         };
@@ -954,9 +954,9 @@ impl App {
     }
 
     /// Save Records as Excel: the layout's fields, found set in order.
-    fn excel_bytes(&mut self) -> Option<Vec<u8>> {
-        let t = self.table()?;
-        let mut found = self.found(t).to_vec();
+    pub(crate) fn excel_bytes(&mut self) -> Option<Vec<u8>> {
+        let (o, t) = (self.occ()?, self.table()?);
+        let mut found = self.found(o).to_vec();
         let d = self.doc.as_ref()?;
         // FileMaker 26: hidden records are left out; a denied field keeps
         // its column, empty, under « <No Access> ».

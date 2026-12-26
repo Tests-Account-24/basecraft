@@ -90,7 +90,7 @@ impl J {
         let n = self.db().table(t).unwrap().records.len();
         self.app()
             .found
-            .get(&t)
+            .get(&self.app().on(t))
             .cloned()
             .unwrap_or_else(|| (0..n).collect())
     }
@@ -101,7 +101,12 @@ impl J {
         let tb = self.db().table(t).unwrap();
         let f = tb.field_by_name(field).unwrap().id;
         let fs = self.found_set();
-        let i = self.app().current.get(&t).copied().unwrap_or(0);
+        let i = self
+            .app()
+            .current
+            .get(&self.app().on(t))
+            .copied()
+            .unwrap_or(0);
         fs.get(i)
             .map(|&r| self.db().value(t, r, f).to_text())
             .unwrap_or_default()

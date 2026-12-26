@@ -447,9 +447,11 @@ impl App {
         }
         s.synced = d.related_cache.fingerprint(&d.db);
         s.fetched.clear();
-        self.found.remove(&t);
-        self.sorted.remove(&t);
-        self.current.insert(t, 0);
+        if let Some(o) = self.occ() {
+            self.found.remove(&o);
+            self.sorted.remove(&o);
+            self.current.insert(o, 0);
+        }
     }
 
     fn open_run_dialog(&mut self) {

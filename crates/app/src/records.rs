@@ -748,7 +748,8 @@ impl App {
         let (Some(table), Some((to, f))) = (self.table(), self.focused_field_ref()) else {
             return;
         };
-        let found = self.found(table).clone();
+        let Some(o) = self.occ() else { return };
+        let found = self.found(o).clone();
         let Some(d) = self.doc.as_mut() else { return };
         if d.db.table_of(to).map(|t| t.id) != Some(table) {
             return;
@@ -758,16 +759,16 @@ impl App {
     }
 
     /// Record ids of every found set, to rebuild them after deletions.
-    pub(crate) fn found_ids(&self) -> BTreeMap<u32, Vec<u32>> {
+    pub(crate) fn found_ids(&self) -> BTreeMap<crate::Occ, Vec<u32>> {
         let Some(d) = self.doc.as_ref() else {
             return BTreeMap::new();
         };
         self.found
             .iter()
-            .filter_map(|(t, f)| {
-                let tbl = d.db.table(*t)?;
+            .filter_map(|(o, f)| {
+                let tbl = d.db.table_of(o.0)?;
                 Some((
-                    *t,
+                    *o,
                     f.iter()
                         .filter_map(|&r| tbl.records.get(r).map(|x| x.id))
                         .collect(),
@@ -776,13 +777,12 @@ impl App {
             .collect()
     }
 
-    pub(crate) fn restore_found(&mut self, ids: BTreeMap<u32, Vec<u32>>) {
+    pub(crate) fn restore_found(&mut self, ids: BTreeMap<crate::Occ, Vec<u32>>) {
         let Some(d) = self.doc.as_ref() else { return };
-        // Other files' records move without [`App::back_windows_forget`].
-        let own = |t: u32| fmp12::graph::external_source(t).is_none();
-        self.win.saved.retain(|_, s| own(s.table));
-        for (t, list) in ids {
-            let Some(tbl) = d.db.table(t) else { continue };
+        for (o, list) in ids {
+            let Some(tbl) = d.db.table_of(o.0) else {
+                continue;
+            };
             let idx: BTreeMap<u32, usize> = tbl
                 .records
                 .iter()
@@ -791,11 +791,11 @@ impl App {
                 .collect();
             let f: Vec<usize> = list.iter().filter_map(|id| idx.get(id).copied()).collect();
             // The current record stays, or the one after it is current.
-            let pos = self.current.get(&t).copied().unwrap_or(0);
+            let pos = self.current.get(&o).copied().unwrap_or(0);
             let before = list.iter().take(pos).filter(|id| idx.contains_key(id));
             let pos = before.count().min(f.len().saturating_sub(1));
-            self.current.insert(t, pos);
-            self.found.insert(t, f);
+            self.current.insert(o, pos);
+            self.found.insert(o, f);
         }
     }
 
@@ -896,9 +896,12 @@ impl App {
             d.db.restore_records(t, records);
             let m = script::Moved::new(&was, &ids(&d.db));
             self.back_windows_moved(t, &m);
-            let sorted = self.sorted.get(&t) == Some(&true);
-            if let Some(f) = self.found.get_mut(&t) {
-                m.found_set(f, self.current.entry(t).or_default(), sorted);
+            let Some(d) = self.doc.as_ref() else { return };
+            for (o, f) in &mut self.found {
+                if d.db.table_of(o.0).is_some_and(|x| x.id == t) {
+                    let sorted = self.sorted.get(o) == Some(&true);
+                    m.found_set(f, self.current.entry(*o).or_default(), sorted);
+                }
             }
         }
         self.find_open(open);
@@ -1041,11 +1044,12 @@ impl App {
         else {
             return;
         };
-        let pos = self.current.get(&t).copied().unwrap_or(0);
-        let f = self.found(t);
+        let Some(o) = self.occ() else { return };
+        let pos = self.current.get(&o).copied().unwrap_or(0);
+        let f = self.found(o);
         let at = (pos + 1).min(f.len());
         f.insert(at, r);
-        self.current.insert(t, at);
+        self.current.insert(o, at);
         // A new record: its serials on commit come at its commit (N08).
         self.created = Some((t, r));
         self.changed(t);
@@ -1085,13 +1089,13 @@ impl App {
     /// `Err(max)`: `n` is over the `max` records left, none is omitted
     /// (FND-05 §2.2).
     fn omit_multiple(&mut self, n: usize) -> Result<(), usize> {
-        let Some(t) = self.table() else { return Ok(()) };
+        let Some(o) = self.occ() else { return Ok(()) };
         if n == 0 || !self.commit() {
             return Ok(());
         }
-        let mut pos = self.current.get(&t).copied().unwrap_or(0);
-        engine::omit(self.found(t), &mut pos, n)?;
-        self.current.insert(t, pos);
+        let mut pos = self.current.get(&o).copied().unwrap_or(0);
+        engine::omit(self.found(o), &mut pos, n)?;
+        self.current.insert(o, pos);
         Ok(())
     }
 
@@ -1960,8 +1964,10 @@ impl App {
             odbc: imp.odbc,
         };
         let result = if !imp.new_table {
-            let Some(tb) = self.table() else { return };
-            let found = self.found(tb).clone();
+            let (Some(o), Some(tb)) = (self.occ(), self.table()) else {
+                return;
+            };
+            let found = self.found(o).clone();
             let Some(d) = self.doc.as_mut() else { return };
             // Not for a new table, which needs the account's own full access.
             d.db.access.elevated = imp.elevated;
@@ -1979,9 +1985,12 @@ impl App {
             Ok(None) => {}
             Ok(Some((tb, rep))) => {
                 let n = rep.added.len() + rep.updated.len();
-                self.found.insert(tb, rep.found.clone());
-                self.sorted.remove(&tb);
-                self.current.insert(tb, 0);
+                // A new table's records are all found.
+                if let Some(o) = self.occ().filter(|_| self.table() == Some(tb)) {
+                    self.found.insert(o, rep.found.clone());
+                    self.sorted.remove(&o);
+                    self.current.insert(o, 0);
+                }
                 self.dirty = true;
                 self.messages.push((
                     t("Import Summary").to_string(),
@@ -2060,8 +2069,8 @@ impl App {
     }
 
     fn export_file(&mut self, ex: &Export) -> Option<(String, Vec<u8>)> {
-        let t = self.table()?;
-        let found = self.found(t).clone();
+        let o = self.occ()?;
+        let found = self.found(o).clone();
         let d = self.doc.as_ref()?;
         let columns: Vec<engine::export::Column> = ex
             .fields
@@ -2185,7 +2194,7 @@ impl App {
 
     fn confirm_ui(&mut self, ctx: &egui::Context) {
         let Some(c) = self.m8.confirm else { return };
-        let n = self.table().map_or(0, |t| self.found(t).len());
+        let n = self.occ().map_or(0, |o| self.found(o).len());
         // Delete Record with a portal row active deletes that row's record.
         let row = self
             .portal_row()
@@ -2270,7 +2279,8 @@ impl App {
                 }
             }
             Confirm::DeleteAll => {
-                let all = self.found(tb).clone();
+                let Some(o) = self.occ() else { return };
+                let all = self.found(o).clone();
                 self.delete_records(&all);
             }
             Confirm::Relookup => {}
@@ -2535,13 +2545,15 @@ impl App {
         if self.mode() == Mode::Find {
             return;
         }
-        let Some(t0) = self.table() else { return };
+        let (Some(o), Some(t0)) = (self.occ(), self.table()) else {
+            return;
+        };
         let mut fields = self.layout_fields();
         if st.current_field {
             fields = self.focused_field().into_iter().collect();
         }
-        let pos = self.current.get(&t0).copied().unwrap_or(0);
-        let found = self.found(t0).clone();
+        let pos = self.current.get(&o).copied().unwrap_or(0);
+        let found = self.found(o).clone();
         let records: Vec<usize> = if st.current_only {
             found.get(pos).copied().into_iter().collect()
         } else {
@@ -2628,7 +2640,7 @@ impl App {
         match next {
             Some(h) => {
                 if !st.current_only {
-                    self.current.insert(t0, h.pos);
+                    self.current.insert(o, h.pos);
                 }
                 if let Some(&r) = records.get(h.pos) {
                     self.select_match(ctx, t0, r, &h);
@@ -2658,7 +2670,7 @@ impl App {
             return;
         };
         let fields = self.importable();
-        let n = self.table().map_or(0, |t| self.found(t).len());
+        let n = self.occ().map_or(0, |o| self.found(o).len());
         let mut done = None;
         let name = fields
             .iter()
@@ -2817,7 +2829,8 @@ définitivement le contenu de la rubrique \"{name}\"?"
                         to,
                     },
                 };
-                let found = self.found(tb).clone();
+                let Some(o) = self.occ() else { return };
+                let found = self.found(o).clone();
                 if let Some(d) = self.doc.as_mut() {
                     match engine::replace::replace_field_contents(
                         &mut d.db,
@@ -4118,15 +4131,15 @@ mod tests {
         let mut app = crate::ui_tests::shop_app();
         let t = app.table().unwrap();
         app.show_all();
-        let all = app.found(t).len();
+        let all = app.found(app.on(t)).len();
         assert!(all > 0);
         app.ask_omit_multiple();
         assert_eq!(app.m8.omit.as_ref().unwrap().0, "1");
         app.m8.omit = None;
         assert_eq!(app.omit_multiple(0), Ok(()));
-        assert_eq!(app.found(t).len(), all);
+        assert_eq!(app.found(app.on(t)).len(), all);
         app.show_omitted();
-        assert_eq!(app.found(t).len(), 0);
+        assert_eq!(app.found(app.on(t)).len(), 0);
         assert!(app.messages.is_empty() && app.error.is_none());
     }
 
@@ -4168,7 +4181,7 @@ mod tests {
             (tid, name, 99)
         };
         assert_eq!(invoices(&app, "ClientName"), ["Ada", "Bob"]);
-        app.current.insert(t, 0);
+        app.current.insert(app.on(t), 0);
         assert_eq!(invoices(&app, "Tag"), ["Adazz", "Bobzz"]);
         assert_eq!(
             (app.layout_fields().len(), app.layout_fields()[3]),
@@ -4208,7 +4221,7 @@ mod tests {
         app.close_find();
         // R04: Find Again goes on to the next record.
         app.find_again(&ctx, false);
-        assert_eq!((last(&app).pos, app.current[&t]), (1, 1));
+        assert_eq!((last(&app).pos, app.current[&app.on(t)]), (1, 1));
         // R06: Replace & Find Again in a calculation: the alert, nothing
         // replaced.
         app.find_again(&ctx, true);
@@ -4216,7 +4229,7 @@ mod tests {
         assert_eq!(last(&app).pos, 1);
         // R09: past the last record, the search starts again at the first.
         app.find_again(&ctx, false);
-        assert_eq!((last(&app).pos, app.current[&t]), (0, 0));
+        assert_eq!((last(&app).pos, app.current[&app.on(t)]), (0, 0));
         // Replace & Find Again in a normal field; the match was handed to
         // the field editor to select.
         app.m8.find.as_mut().unwrap().q = FindReplace {
