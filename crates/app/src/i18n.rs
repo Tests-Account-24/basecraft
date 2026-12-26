@@ -515,6 +515,7 @@ pub fn tr(key: &'static str) -> &'static str {
         "Show data points on chart" => "Afficher les points de données sur le graphique",
         "Show legend" => "Afficher la légende",
         "Major grid" => "Quadrillage principal",
+        "Minor grid" => "Quadrillage secondaire",
         "Change Theme" => "Modifier le thème",
         "Custom themes" => "Personnalisés",
         "Import Themes…" => "Importer thèmes…",
@@ -591,6 +592,19 @@ pub fn tr(key: &'static str) -> &'static str {
         "Legend frame" => "Cadre de la légende",
         "No frame" => "Aucun cadre",
         "Rectangular frame" => "Cadre rectangulaire",
+        "Rounded frame" => "Cadre arrondi",
+        "Linear gradient, upper left to lower right" => {
+            "Dégradé linéaire, du haut gauche au bas droit"
+        }
+        "Linear gradient, lower left to upper right" => {
+            "Dégradé linéaire, du bas gauche au haut droit"
+        }
+        "Linear gradient, top to bottom" => "Dégradé linéaire, de haut en bas",
+        "Linear gradient, left to right" => "Dégradé linéaire, de gauche à droite",
+        "Radial gradient, from lower left" => "Dégradé radial, depuis le bas gauche",
+        "Radial gradient, from lower right" => "Dégradé radial, depuis le bas droit",
+        "Radial gradient, from upper left" => "Dégradé radial, depuis le haut gauche",
+        "Radial gradient, from upper right" => "Dégradé radial, depuis le haut droit",
         "Frame color" => "Couleur du cadre",
         "Legend background" => "Fond de la légende",
         "Show values on chart" => "Afficher les valeurs sur le graphique",

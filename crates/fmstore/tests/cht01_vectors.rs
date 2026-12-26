@@ -74,11 +74,13 @@ fn check(ok: bool, what: impl FnOnce() -> String) -> R {
     if ok { Ok(()) } else { Err(what()) }
 }
 
-/// The synthetic template: `00000002`, then a byte pattern.
+/// The synthetic template: a one-series block with its own colours.
 fn template() -> Settings {
-    let mut b: Vec<u8> = (0..1110u32).map(|i| (i % 251) as u8 | 0x80).collect();
-    b[..4].copy_from_slice(&[0, 0, 0, 2]);
-    Settings::new(b)
+    Settings::default_block(&ChartTheme {
+        background: [0x91, 0x92, 0x93],
+        text: [[0x81, 0x82, 0x83]; 9],
+        ..ChartTheme::basecraft_default()
+    })
 }
 
 /// CAL-42a field reference `D00001` field `f`, repetition 1.
@@ -416,6 +418,7 @@ fn data_series() -> R {
         || format!("delimited {s:?}"),
     )?;
     e(st.set_source(Source::Related))?;
+    e(st.set_related_table(Some(1_065_090)))?;
     let mut related = ch.clone();
     related.settings = Some(st);
     let r = series(&related, &recs, Some(0), ev);

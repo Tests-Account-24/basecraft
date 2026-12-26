@@ -13,8 +13,8 @@
 
 use engine::Database;
 use fmstore::charts::{
-    Background, Chart, ChartKind as Kind, LegendFrame, LegendPosition, SUB_0004, Settings, Source,
-    TITLE, X_TITLE, Y_TITLE, series_name, series_related,
+    Background, Chart, ChartKind as Kind, Gradient, LegendFrame, LegendPosition, SUB_0004,
+    Settings, Source, TITLE, TextRole, X_TITLE, Y_TITLE, series_name, series_related,
 };
 use fmstore::scripts::{Calc, SortEntry};
 
@@ -223,6 +223,10 @@ pub enum Shape {
         h: f64,
         fill: Color,
         stroke: Option<Color>,
+        /// The stroke's, inside the rectangle.
+        width: f64,
+        /// Of its corners.
+        radius: f64,
     },
     Line {
         a: (f64, f64),
@@ -249,10 +253,14 @@ pub enum Shape {
         y: f64,
         angle: f32,
         size: f32,
+        bold: bool,
         color: Color,
         text: String,
     },
 }
+
+/// The width of a mark's outline.
+const OUTLINE: f64 = 0.75;
 
 fn rgba(c: [u8; 4]) -> Color {
     c.map(|b| f32::from(b) / 255.0)
@@ -290,14 +298,18 @@ fn edge(c: Color) -> Color {
     [c[0] * 0.75, c[1] * 0.75, c[2] * 0.75, 1.0]
 }
 
-/// A "nice" axis: (min, max, step) covering `lo..=hi` in about `n` steps.
+/// An axis from zero over `lo..=hi`: (min, max, step). CHT-02 v1.4 §2.7
+/// (C51): 40 gives 0–50 by 10, 95 gives 0–120 by 20. 🔸 The rule is
+/// deduced from these two: the step is 1, 2 or 5 times a power of ten,
+/// giving `n` (6) intervals or so, and the end the first multiple of the
+/// step from 1.1 × the largest value on; the same below zero.
 pub fn axis(lo: f64, hi: f64, n: usize) -> (f64, f64, f64) {
-    let (lo, hi) = (lo.min(0.0), hi.max(0.0));
+    let (lo, hi) = (lo.min(0.0) * 1.1, hi.max(0.0) * 1.1);
     let flat = hi - lo <= 1e-300;
     let span = if flat { 1.0 } else { hi - lo };
     let raw = span / n.max(1) as f64;
     let mag = 10f64.powf(raw.log10().floor());
-    let step = [1.0, 2.0, 2.5, 5.0, 10.0]
+    let step = [1.0, 2.0, 5.0, 10.0]
         .iter()
         .map(|m| m * mag)
         .find(|s| *s >= raw)
@@ -362,25 +374,195 @@ fn fit(s: &str, size: f32, max: f64) -> String {
     line(s)
 }
 
+/// How a role's text is drawn (CHT-02 v1.4 §2.6).
+#[derive(Clone, Copy)]
+struct Text {
+    size: f32,
+    bold: bool,
+    color: Color,
+}
+
+impl Text {
+    /// From the block, else the default block's `size`. 🔸 The font byte
+    /// is not read; of the face, bold only.
+    fn of(st: Option<&Settings>, role: TextRole, size: f32) -> Text {
+        match st.and_then(|s| s.text(role)) {
+            Some(t) => Text {
+                size: f32::from(t.size.max(1)),
+                bold: t.face & 1 != 0,
+                color: rgba(t.rgba),
+            },
+            None => Text {
+                size,
+                bold: false,
+                color: rgb(TEXT),
+            },
+        }
+    }
+
+    /// The size, for the layout.
+    fn pt(&self) -> f64 {
+        f64::from(self.size)
+    }
+
+    fn width(&self, s: &str) -> f64 {
+        f64::from(text_width(s, self.size, self.bold))
+    }
+
+    /// [`fit`]; bold is 5 % wider ([`text_width`]).
+    fn fit(&self, s: &str, max: f64) -> String {
+        fit(s, self.size, if self.bold { max / 1.05 } else { max })
+    }
+}
+
+type Point = (f64, f64);
+
+/// The part of a convex polygon where `inside` (linear) is not negative.
+fn clip(points: &[Point], inside: impl Fn(Point) -> f64) -> Vec<Point> {
+    let mut out = vec![];
+    for (i, &a) in points.iter().enumerate() {
+        let b = points[(i + 1) % points.len()];
+        let (da, db) = (inside(a), inside(b));
+        if da >= 0.0 {
+            out.push(a);
+        }
+        if (da < 0.0) != (db < 0.0) {
+            let f = da / (da - db);
+            out.push((a.0 + f * (b.0 - a.0), a.1 + f * (b.1 - a.1)));
+        }
+    }
+    out
+}
+
+/// A rectangle's outline, its corners rounded.
+fn outline((x, y, w, h): (f64, f64, f64, f64), radius: f64) -> Vec<Point> {
+    let r = radius.min(w / 2.0).min(h / 2.0);
+    if r <= 0.0 {
+        return vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+    }
+    let corners = [
+        (x + r, y + r),
+        (x + w - r, y + r),
+        (x + w - r, y + h - r),
+        (x + r, y + h - r),
+    ];
+    let mut out = vec![];
+    for (i, c) in corners.into_iter().enumerate() {
+        for k in 0..=8 {
+            let a = (180.0 + 90.0 * i as f64 + 11.25 * f64::from(k)).to_radians();
+            out.push((c.0 + r * a.cos(), c.1 + r * a.sin()));
+        }
+    }
+    out
+}
+
+/// A quarter disc of radius `r` about the corner `g` names, cut at the two
+/// far sides.
+fn quarter((x, y, w, h): (f64, f64, f64, f64), g: Gradient, r: f64) -> Vec<Point> {
+    let left = matches!(g, Gradient::FromLowerLeft | Gradient::FromUpperLeft);
+    let up = matches!(g, Gradient::FromUpperLeft | Gradient::FromUpperRight);
+    let (cx, sx) = if left { (x, 1.0) } else { (x + w, -1.0) };
+    let (cy, sy) = if up { (y, 1.0) } else { (y + h, -1.0) };
+    // The far corner's direction is one of the rays.
+    let far = h.atan2(w);
+    let rest = std::f64::consts::FRAC_PI_2 - far;
+    let part = |i: usize| i as f64 / 12.0;
+    let angles = (0..=12)
+        .map(|i| far * part(i))
+        .chain((1..=12).map(|i| far + rest * part(i)));
+    let mut points = vec![(cx, cy)];
+    points.extend(angles.map(|a| {
+        let side = (w / a.cos().max(1e-9)).min(h / a.sin().max(1e-9));
+        let r = r.min(side);
+        (cx + sx * r * a.cos(), cy + sy * r * a.sin())
+    }));
+    points
+}
+
+/// The flat bands a gradient is drawn in.
+const BANDS: usize = 32;
+
 struct Out(Vec<Shape>);
 
 impl Out {
-    fn text(&mut self, x: f64, base: f64, size: f32, s: &str, align: f64) {
-        self.turned((x, base), 0.0, size, s, align);
+    fn text(&mut self, x: f64, base: f64, t: Text, s: &str, align: f64) {
+        self.turned((x, base), 0.0, t, s, align);
     }
     /// Text turned `angle` degrees counter-clockwise about (x, base), its
     /// point at `align` (0 the start, 1 the end).
-    fn turned(&mut self, (x, base): (f64, f64), angle: f32, size: f32, s: &str, align: f64) {
-        let w = text_width(s, size, false) as f64 * align;
+    fn turned(&mut self, (x, base): (f64, f64), angle: f32, t: Text, s: &str, align: f64) {
+        // The PDF knows no opacity: nothing where there is none.
+        if t.color[3] <= 0.0 {
+            return;
+        }
+        let w = t.width(s) * align;
         let (sin, cos) = f64::from(angle).to_radians().sin_cos();
         self.0.push(Shape::Text {
             x: x - w * cos,
             y: base + w * sin,
             angle,
-            size,
-            color: rgb(TEXT),
+            size: t.size,
+            bold: t.bold,
+            color: t.color,
             text: s.to_string(),
         });
+    }
+    /// The background (CHT-02 v1.4 §2.6) of a rectangle with rounded
+    /// corners. A gradient goes from `color`, at the first place its name
+    /// gives (the top, the left, the centre), to white, the second colour
+    /// not being in the spec (🔸): bands each laid over the end of the one
+    /// before, the same in every painter, opaque as the PDF draws them.
+    fn back(
+        &mut self,
+        r: (f64, f64, f64, f64),
+        radius: f64,
+        kind: Option<Background>,
+        color: Color,
+    ) {
+        let (x, y, w, h) = r;
+        if color[3] <= 0.0 {
+            return;
+        }
+        let g = match kind {
+            None | Some(Background::Transparent) => return,
+            Some(Background::Gradient(g)) => g,
+            Some(Background::Solid | Background::Other(_)) => {
+                return self.0.push(Shape::Rect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    fill: color,
+                    stroke: None,
+                    width: 0.0,
+                    radius,
+                });
+            }
+        };
+        let shape = outline(r, radius);
+        let last = (BANDS - 1) as f32;
+        for i in 0..BANDS {
+            // Where the band starts; a radial one ends there, drawn from
+            // the outside in.
+            let f = i as f64 / BANDS as f64;
+            let (u, v) = (|p: Point| (p.0 - x) / w, |p: Point| (p.1 - y) / h);
+            let points = match g {
+                Gradient::UpperLeftToLowerRight => clip(&shape, |p| (u(p) + v(p)) / 2.0 - f),
+                Gradient::LowerLeftToUpperRight => clip(&shape, |p| (u(p) + 1.0 - v(p)) / 2.0 - f),
+                Gradient::UpDown => clip(&shape, |p| v(p) - f),
+                Gradient::LeftRight => clip(&shape, |p| u(p) - f),
+                _ => quarter(r, g, (1.0 - f) * w.hypot(h)),
+            };
+            let white = i as f32 / last;
+            let white = if g.radial() { 1.0 - white } else { white };
+            let c = |k: usize| color[k] + (1.0 - color[k]) * white;
+            if points.len() > 2 {
+                self.0.push(Shape::Polygon {
+                    points,
+                    fill: [c(0), c(1), c(2), 1.0],
+                });
+            }
+        }
     }
     fn rect(&mut self, x: f64, y: f64, w: f64, h: f64, fill: Color, stroke: Option<Color>) {
         self.0.push(Shape::Rect {
@@ -391,6 +573,8 @@ impl Out {
             fill,
             // The PDF knows no opacity: nothing where there is none.
             stroke: stroke.filter(|c| c[3] > 0.0),
+            width: OUTLINE,
+            radius: 0.0,
         });
     }
     fn line(&mut self, a: (f64, f64), b: (f64, f64), width: f64, color: Color) {
@@ -453,6 +637,8 @@ fn lit(m: &Shape, k: Kind) -> Option<Shape> {
                 h,
                 fill: up(fill),
                 stroke: None,
+                width: 0.0,
+                radius: 0.0,
             }
         }
         Shape::Circle { c, r, fill, .. } => Shape::Circle {
@@ -483,24 +669,26 @@ fn lit(m: &Shape, k: Kind) -> Option<Shape> {
     })
 }
 
+/// The default block's sizes.
 const TITLE_SIZE: f32 = 19.0;
 const LABEL_SIZE: f32 = 12.0;
 const AXIS_SIZE: f32 = 15.0;
 const LEGEND_SIZE: f32 = 11.0;
-const LEGEND_ROW: f64 = 14.0;
+/// A rounded frame's corners (🔸).
+const FRAME_RADIUS: f64 = 6.0;
 
 /// A legend entry: (series, name, width).
 type Entry = (usize, String, f64);
 
-/// The legend's rows, wrapped to `w`.
-fn legend_rows(series: &[(String, Vec<f64>)], w: f64) -> Vec<Vec<Entry>> {
+/// The legend's rows, wrapped to `w`, or (`column`) with one entry each.
+fn legend_rows(series: &[(String, Vec<f64>)], t: Text, w: f64, column: bool) -> Vec<Vec<Entry>> {
     let mut rows: Vec<Vec<Entry>> = vec![];
     let mut used = 0.0;
     for (i, (name, _)) in series.iter().enumerate() {
-        let name = fit(name, LEGEND_SIZE, w - 24.0);
-        let iw = text_width(&name, LEGEND_SIZE, false) as f64 + 12.0;
+        let name = t.fit(name, w - 24.0);
+        let iw = t.width(&name) + 12.0;
         match rows.last_mut() {
-            Some(r) if used + 14.0 + iw <= w - 12.0 => {
+            Some(r) if !column && used + 14.0 + iw <= w - 12.0 => {
                 used += 14.0 + iw;
                 r.push((i, name, iw));
             }
@@ -525,20 +713,19 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
     let data_points = on(Settings::data_labels);
     let colors = palette(st.and_then(Settings::colour_theme).map_or(3, u32::from));
     let color = |i: usize| colors[i % colors.len()];
-    // Byte 27 = 2 is transparent whatever byte 35 (charts pasted in
-    // FileMaker hold 2, 1); 🔸 a gradient is its flat colour.
-    let solid = !matches!(
-        st.and_then(Settings::background),
-        None | Some(Background::Transparent | Background::Other(2, _))
-    );
-    if let Some(bg) = st.and_then(Settings::background_colour).filter(|_| solid) {
-        o.rect(x, y, w, h, rgba(bg), None);
+    if let Some(bg) = st.and_then(Settings::background_colour) {
+        let fill = st.and_then(Settings::background);
+        o.back((x, y, w, h), 0.0, fill, rgba(bg));
     }
+    // The room left once the title, the legend and the axis titles have
+    // theirs.
+    let (mut x, mut w) = (x, w);
     let (mut top, mut bottom) = (y + 4.0, y + h - 4.0);
-    if !d.title.is_empty() && top + 26.0 <= bottom {
-        let t = fit(&d.title, TITLE_SIZE, w - 4.0);
-        o.text(x + w / 2.0, top + 17.0, TITLE_SIZE, &t, 0.5);
-        top += 26.0;
+    let t = Text::of(st, TextRole::Title, TITLE_SIZE);
+    if !d.title.is_empty() && top + t.pt() + 7.0 <= bottom {
+        let s = t.fit(&d.title, w - 4.0);
+        o.text(x + w / 2.0, top + t.pt() - 2.0, t, &s, 0.5);
+        top += t.pt() + 7.0;
     }
     // Positive/negative charts show their first series only.
     let series: &[(String, Vec<f64>)] = if k == Kind::PositiveNegativeColumn {
@@ -547,50 +734,89 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
         &d.series
     };
     let per_category = series.len() == 1;
-    let rows = match on(Settings::legend) {
-        true => legend_rows(series, w),
+    let place = st.and_then(Settings::legend_position);
+    let side = matches!(place, Some(LegendPosition::Left | LegendPosition::Right));
+    let t = Text::of(st, TextRole::Legend, LEGEND_SIZE);
+    let row_height = t.pt() + 3.0;
+    let frame = st.and_then(Settings::legend_frame);
+    let framed = frame.is_some_and(|f| f != LegendFrame::None);
+    // A frame wider than a point widens the box.
+    let line = st.and_then(Settings::legend_frame_width).unwrap_or(1);
+    let line = f64::from(if framed { line.clamp(1, 9) } else { 1 });
+    let pad = line - 1.0;
+    let mut rows = match on(Settings::legend) {
+        // 🔸 On a side, a column of 40 % of the chart at most.
+        true if side => legend_rows(series, t, w * 0.4 - 2.0 * pad, true),
+        true => legend_rows(series, t, w - 2.0 * pad, false),
         false => vec![],
     };
-    let lh = rows.len() as f64 * LEGEND_ROW + 4.0;
-    if !rows.is_empty() && top + lh + 2.0 <= bottom {
-        // 🔸 Left and right (codes 2 and 3 expected) stay on top.
-        let ly = if st.and_then(Settings::legend_position) == Some(LegendPosition::Bottom) {
+    if side {
+        let room = (bottom - top - 6.0 - 2.0 * pad) / row_height;
+        rows.truncate(room.max(0.0) as usize);
+    }
+    let width = |r: &[Entry]| r.iter().map(|i| i.2 + 14.0).sum::<f64>() - 14.0;
+    let lh = rows.len() as f64 * row_height + 4.0 + 2.0 * pad;
+    let lw = rows.iter().map(|r| width(r)).fold(0.0, f64::max) + 12.0 + 2.0 * pad;
+    let fits = top + lh + 2.0 <= bottom && (!side || lw + 6.0 <= w / 2.0);
+    if !rows.is_empty() && fits {
+        let (lx, ly) = if side {
+            w -= lw + 6.0;
+            let at = match place {
+                Some(LegendPosition::Left) => {
+                    x += lw + 6.0;
+                    x - lw - 4.0
+                }
+                _ => x + w + 4.0,
+            };
+            (at, (top + bottom - lh) / 2.0)
+        } else if place == Some(LegendPosition::Bottom) {
             bottom -= lh + 2.0;
-            bottom + 2.0
+            (x + (w - lw) / 2.0, bottom + 2.0)
         } else {
             top += lh + 2.0;
-            top - lh - 2.0
+            (x + (w - lw) / 2.0, top - lh - 2.0)
         };
-        let width = |r: &[Entry]| r.iter().map(|i| i.2 + 14.0).sum::<f64>() - 14.0;
-        let lw = rows.iter().map(|r| width(r)).fold(0.0, f64::max) + 12.0;
-        // 🔸 A rounded frame (code 2 expected) is a rectangle.
-        let frame = st
-            .filter(|s| s.legend_frame().is_some_and(|f| f != LegendFrame::None))
-            .and_then(Settings::legend_frame_colour);
+        let radius = match frame {
+            Some(LegendFrame::Rounded) => FRAME_RADIUS + pad,
+            _ => 0.0,
+        };
         let back = st.and_then(Settings::legend_background).map(rgba);
-        o.rect(
-            x + (w - lw) / 2.0,
-            ly,
-            lw,
-            lh,
-            back.unwrap_or([0.0; 4]),
-            frame.map(rgba),
-        );
+        let fill = st.and_then(Settings::legend_fill);
+        o.back((lx, ly, lw, lh), radius, fill, back.unwrap_or([0.0; 4]));
+        let ink = st.and_then(Settings::legend_frame_colour).map(rgba);
+        if let Some(c) = ink.filter(|c| framed && c[3] > 0.0) {
+            o.0.push(Shape::Rect {
+                x: lx,
+                y: ly,
+                w: lw,
+                h: lh,
+                fill: [0.0; 4],
+                stroke: Some(c),
+                width: line,
+                radius,
+            });
+        }
         for (n, row) in rows.iter().enumerate() {
-            let mut lx = x + (w - width(row)) / 2.0;
-            let base = ly + n as f64 * LEGEND_ROW + 13.0;
+            let mut at = match side {
+                true => lx + 6.0 + pad,
+                false => lx + (lw - width(row)) / 2.0,
+            };
+            let base = ly + pad + n as f64 * row_height + t.pt() + 2.0;
             for (i, name, iw) in row {
                 let col = color(*i);
-                o.rect(lx, base - 8.0, 8.0, 8.0, col, Some(edge(col)));
-                o.text(lx + 12.0, base, LEGEND_SIZE, name, 0.0);
-                lx += iw + 14.0;
+                // The square is at mid-height of the letters.
+                let mid = base - t.pt() * 4.0 / 11.0;
+                o.rect(at, mid - 4.0, 8.0, 8.0, col, Some(edge(col)));
+                o.text(at + 12.0, base, t, name, 0.0);
+                at += iw + 14.0;
             }
         }
     }
-    if !d.x_title.is_empty() && top + 18.0 <= bottom {
-        let t = fit(&d.x_title, AXIS_SIZE, w - 4.0);
-        o.text(x + w / 2.0, bottom - 2.0, AXIS_SIZE, &t, 0.5);
-        bottom -= 18.0;
+    let t = Text::of(st, TextRole::XTitle, AXIS_SIZE);
+    if !d.x_title.is_empty() && top + t.pt() + 3.0 <= bottom {
+        let s = t.fit(&d.x_title, w - 4.0);
+        o.text(x + w / 2.0, bottom - 2.0, t, &s, 0.5);
+        bottom -= t.pt() + 3.0;
     }
     if k == Kind::Pie {
         pie(&mut o, c, d, series, &colors, (x, top, w, bottom - top));
@@ -624,8 +850,21 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
             .filter(|v| k == Kind::Bubble && !v.is_empty())
             .unwrap_or(&shared)
     };
-    let steps = |len: f64| ((len / 40.0) as usize).clamp(2, 10);
-    let value_axis = axis(lo, hi, steps(if horizontal { w } else { bottom - top }));
+    let xl = Text::of(st, TextRole::XLabels, LABEL_SIZE);
+    let yl = Text::of(st, TextRole::YLabels, LABEL_SIZE);
+    let vl = Text::of(st, TextRole::DataLabels, LABEL_SIZE);
+    // Six intervals, fewer where their labels would touch (🔸).
+    let steps = |len: f64, label: f64| ((len / label) as usize).clamp(2, 6);
+    let wide = |t: Text| 40.0f64.max(t.pt() * 2.5);
+    let value_axis = match horizontal {
+        true => axis(lo, hi, steps(w, wide(yl))),
+        // Less the X labels and half a label above.
+        false => axis(
+            lo,
+            hi,
+            steps(bottom - top - xl.pt() - yl.pt(), yl.pt() + 4.0),
+        ),
+    };
     let (amin, amax, _) = value_axis;
     let values = ticks(value_axis);
     // Numeric X axis (scatter, bubble).
@@ -633,12 +872,16 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
     for v in (0..series.len()).flat_map(xs) {
         (xlo, xhi) = (xlo.min(*v), xhi.max(*v));
     }
-    let x_axis = axis(xlo, xhi, steps(w));
+    let x_axis = axis(xlo, xhi, steps(w, wide(xl)));
     // Byte 161: the X labels' angle, up to upright, rising to the right
     // (🔸 the direction).
     let angle = f32::from(st.and_then(Settings::x_label_angle).unwrap_or(0).min(90));
     let (sin, cos) = f64::from(angle).to_radians().sin_cos();
-    let size = f64::from(LABEL_SIZE);
+    // Byte 222: the Y labels' angle, the same way, on columns (🔸).
+    let y_angle = st.and_then(Settings::y_label_angle).unwrap_or(0).min(90);
+    let y_angle = f32::from(if horizontal { 0 } else { y_angle });
+    let (y_sin, y_cos) = f64::from(y_angle).to_radians().sin_cos();
+    let size = xl.pt();
     // The X labels (place, text, width), cut to 40 % of the chart.
     let room = match horizontal {
         true => (w * 0.4 - size * sin) / cos.max(0.01),
@@ -654,41 +897,45 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
     let names: Vec<(f64, String, f64)> = names
         .into_iter()
         .map(|(at, s)| {
-            let s = fit(&s, LABEL_SIZE, room);
-            let w = text_width(&s, LABEL_SIZE, false) as f64;
+            let s = xl.fit(&s, room);
+            let w = xl.width(&s);
             (at, s, w)
         })
         .collect();
     let nw = names.iter().map(|n| n.2).fold(0.0, f64::max);
     // Plot rectangle: value labels on both sides (top and bottom for bars).
-    let left_title = if d.y_title.is_empty() { 0.0 } else { 18.0 };
-    let vw = values
-        .iter()
-        .map(|v| text_width(&v.1, LABEL_SIZE, false) as f64)
-        .fold(0.0, f64::max);
+    let title = Text::of(st, TextRole::YTitle, AXIS_SIZE);
+    let left_title = if d.y_title.is_empty() {
+        0.0
+    } else {
+        title.pt() + 3.0
+    };
+    let vw = values.iter().map(|v| yl.width(&v.1)).fold(0.0, f64::max);
+    let vw = vw * y_cos + yl.pt() * y_sin;
     let (px0, py0, px1, py1);
     if horizontal {
         px0 = x + left_title + nw * cos + size * sin + 6.0;
         px1 = x + w - vw / 2.0 - 2.0;
-        py0 = top + 16.0;
-        py1 = bottom - 16.0;
+        py0 = top + yl.pt() + 4.0;
+        py1 = bottom - yl.pt() - 4.0;
     } else {
         let below = if angle > 0.0 {
             nw * sin + size * cos + 4.0
         } else {
-            16.0
+            size + 4.0
         };
         px0 = x + left_title + vw + 6.0;
         px1 = x + w - vw - 6.0;
-        py0 = top + 6.0;
+        py0 = top + yl.pt() / 2.0;
         py1 = bottom - below;
     }
     if px1 <= px0 || py1 <= py0 {
         return o.0;
     }
     if left_title > 0.0 {
-        let t = fit(&d.y_title, AXIS_SIZE, bottom - top);
-        o.turned((x + 14.0, (top + bottom) / 2.0), 90.0, AXIS_SIZE, &t, 0.5);
+        let s = title.fit(&d.y_title, bottom - top);
+        let at = (x + title.pt() - 1.0, (top + bottom) / 2.0);
+        o.turned(at, 90.0, title, &s, 0.5);
     }
     // Value scale: maps a value to a coordinate along the value axis.
     let vpos = |v: f64| {
@@ -704,28 +951,41 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
         o.rect(px0, py0, px1 - px0, zy - py0, rgb(0xCCCCFF), None);
         o.rect(px0, zy, px1 - px0, py1 - zy, rgb(0xFFCCCC), None);
     }
-    // Byte 398: a line at each value label, in the first grid colour (🔸).
-    if on(Settings::major_grid)
-        && let Some([major, _]) = st.and_then(Settings::grid_colours)
-    {
-        for (v, _) in &values {
-            let p = vpos(*v);
+    // Byte 398: a line at each value label, in the first grid colour, and
+    // one halfway to the next, in the second (🔸).
+    if let Some([major, minor]) = st.and_then(Settings::grid_colours) {
+        let mut grid = |v: f64, width: f64, c: [u8; 4]| {
+            let p = vpos(v);
             let (a, b) = match horizontal {
                 true => ((p, py0), (p, py1)),
                 false => ((px0, p), (px1, p)),
             };
-            o.line(a, b, 0.75, rgba(major));
+            o.line(a, b, width, rgba(c));
+        };
+        if on(Settings::minor_grid) {
+            for v in values.windows(2) {
+                grid(v[0].0 / 2.0 + v[1].0 / 2.0, 0.5, minor);
+            }
+        }
+        if on(Settings::major_grid) {
+            for (v, _) in &values {
+                grid(*v, 0.75, major);
+            }
         }
     }
     o.rect(px0, py0, px1 - px0, py1 - py0, [0.0; 4], Some(rgb(FRAME)));
+    // §2.7: the value axis is labelled on both sides.
+    let down = yl.pt() / 3.0;
     for (v, s) in &values {
         let p = vpos(*v);
         if horizontal {
-            o.text(p, py0 - 4.0, LABEL_SIZE, s, 0.5);
-            o.text(p, py1 + 13.0, LABEL_SIZE, s, 0.5);
+            o.text(p, py0 - 4.0, yl, s, 0.5);
+            o.text(p, py1 + yl.pt() + 1.0, yl, s, 0.5);
         } else {
-            o.text(px0 - 4.0, p + 4.0, LABEL_SIZE, s, 1.0);
-            o.text(px1 + 4.0, p + 4.0, LABEL_SIZE, s, 0.0);
+            let base = p + down * y_cos;
+            o.turned((px0 - 4.0, base), y_angle, yl, s, 1.0);
+            let right = px1 + 4.0 + 2.0 * down * y_sin;
+            o.turned((right, base), y_angle, yl, s, 0.0);
         }
     }
     let xpos = |v: f64| px0 + (v - x_axis.0) / (x_axis.1 - x_axis.0) * (px1 - px0);
@@ -749,12 +1009,12 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
         }
         free = p + half;
         if horizontal {
-            o.turned((px0 - 4.0, p + 4.0 * cos), angle, LABEL_SIZE, s, 1.0);
+            o.turned((px0 - 4.0, p + size / 3.0 * cos), angle, xl, s, 1.0);
         } else if angle > 0.0 {
-            let end = (p + 4.0 * sin, py1 + 4.0 + 9.0 * cos);
-            o.turned(end, angle, LABEL_SIZE, s, 1.0);
+            let end = (p + size / 3.0 * sin, py1 + 4.0 + size * 0.75 * cos);
+            o.turned(end, angle, xl, s, 1.0);
         } else {
-            o.text(p, py1 + 13.0, LABEL_SIZE, s, 0.5);
+            o.text(p, py1 + size + 1.0, xl, s, 0.5);
         }
     }
     if n == 0 {
@@ -806,7 +1066,7 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
                 }
                 if data_points {
                     for (p, v) in pts.iter().zip(v) {
-                        texts.text(p.0, p.1 - 6.0, LABEL_SIZE, &label(*v), 0.5);
+                        texts.text(p.0, p.1 - 6.0, vl, &label(*v), 0.5);
                     }
                 }
             }
@@ -836,17 +1096,18 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
                         // A bubble's own label, else its value (🔸).
                         let own = d.bubbles.get(si).and_then(|b| b.labels.get(i));
                         let own = own.filter(|s| k == Kind::Bubble && !s.is_empty());
-                        let t = own.map_or_else(|| label(*v), |s| fit(s, LABEL_SIZE, w));
-                        texts.text(p.0, p.1 - r - 2.0, LABEL_SIZE, &t, 0.5);
+                        let t = own.map_or_else(|| label(*v), |s| vl.fit(s, w));
+                        texts.text(p.0, p.1 - r - 2.0, vl, &t, 0.5);
                     }
                 }
             }
         }
         _ => {
-            // Columns and bars: side by side, or stacked.
-            let groups = if stacked { 1 } else { series.len().max(1) };
+            // Columns and bars: side by side, or stacked. §2.7: three
+            // quarters of the category, 0.2 of a bar between two.
+            let groups = if stacked { 1 } else { series.len().max(1) } as f64;
             let gap = band * 0.25;
-            let bw = (band - gap) / groups as f64;
+            let bw = (band - gap) / (groups + 0.2 * (groups - 1.0));
             for i in 0..n {
                 let (mut pos, mut neg) = (0.0, 0.0);
                 for (si, (_, v)) in series.iter().enumerate() {
@@ -861,7 +1122,7 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
                         (0.0, val)
                     };
                     let slot = if stacked { 0 } else { si };
-                    let a = center(i) - band / 2.0 + gap / 2.0 + bw * slot as f64;
+                    let a = center(i) - band / 2.0 + gap / 2.0 + 1.2 * bw * slot as f64;
                     let (v0, v1) = (vpos(from), vpos(to));
                     let (at, len) = (v0.min(v1), (v1 - v0).abs());
                     if horizontal {
@@ -872,10 +1133,11 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
                     if data_points {
                         let t = label(val);
                         if horizontal {
-                            texts.text(v1 + 3.0, a + bw / 2.0 + 4.0, LABEL_SIZE, &t, 0.0);
+                            let base = a + bw / 2.0 + vl.pt() / 3.0;
+                            texts.text(v1 + 3.0, base, vl, &t, 0.0);
                         } else {
-                            let ty = if val >= 0.0 { v1 - 3.0 } else { v1 + 12.0 };
-                            texts.text(a + bw / 2.0, ty, LABEL_SIZE, &t, 0.5);
+                            let ty = if val >= 0.0 { -3.0 } else { vl.pt() };
+                            texts.text(a + bw / 2.0, v1 + ty, vl, &t, 0.5);
                         }
                     }
                 }
@@ -923,6 +1185,7 @@ fn pie(
         return;
     }
     let mid = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
+    let vl = Text::of(st, TextRole::DataLabels, LABEL_SIZE);
     let (mut slices, mut texts) = (vec![], Out(vec![]));
     // From 12 o'clock, clockwise.
     let mut a = -std::f64::consts::FRAC_PI_2;
@@ -940,11 +1203,11 @@ fn pie(
         });
         let half = a + sweep / 2.0;
         let name = d.categories.get(i).map_or("", String::as_str);
-        let t = fit(&slice_text(st, name, *x, total), 11.0, r.2);
+        let t = vl.fit(&slice_text(st, name, *x, total), r.2);
         texts.text(
             mid.0 + rad * 0.65 * half.cos(),
-            mid.1 + rad * 0.65 * half.sin() + 4.0,
-            11.0,
+            mid.1 + rad * 0.65 * half.sin() + vl.pt() / 3.0,
+            vl,
             &t,
             0.5,
         );
@@ -962,8 +1225,10 @@ mod tests {
 
     #[test]
     fn nice_axes() {
-        assert_eq!(axis(0.0, 180.0, 4), (0.0, 200.0, 50.0));
-        assert_eq!(axis(-20.0, 80.0, 4), (-25.0, 100.0, 25.0));
+        // CHT-02 v1.4 C51.
+        assert_eq!(axis(0.0, 40.0, 6), (0.0, 50.0, 10.0));
+        assert_eq!(axis(0.0, 95.0, 6), (0.0, 120.0, 20.0));
+        assert_eq!(axis(-20.0, 80.0, 4), (-50.0, 100.0, 50.0));
         assert_eq!(label(2.50), "2.5");
     }
 
@@ -1027,7 +1292,7 @@ mod tests {
         });
         assert_eq!(fills(&shapes(&c, &d, AT))[0], rgba([255, 0, 0, 255]));
         // Charts pasted in FileMaker hold 2, 1: transparent.
-        let c = chart(|s| s.set_background(Background::Other(2, 1)).unwrap());
+        let c = chart(|s| s.bytes[35] = 1);
         assert_eq!(fills(&shapes(&c, &d, AT)).len(), 2);
 
         let legend = |p, f| {
@@ -1038,21 +1303,16 @@ mod tests {
                 s.set_legend_background([0, 255, 0, 255]).unwrap();
                 s.set_legend_frame_colour([0, 0, 255, 255]).unwrap();
             });
-            let green = rgba([0, 255, 0, 255]);
-            shapes(&c, &d, AT)
-                .into_iter()
-                .find_map(|s| match s {
-                    Shape::Rect {
-                        y, fill, stroke, ..
-                    } if fill == green => Some((y, stroke)),
-                    _ => None,
-                })
-                .unwrap()
+            let (green, blue) = (rgba([0, 255, 0, 255]), rgba([0, 0, 255, 255]));
+            let s = shapes(&c, &d, AT);
+            let y = rects(&s, |f, _| f == green)[0][1];
+            let frame = !rects(&s, |_, e| e == Some(blue)).is_empty();
+            (y, frame)
         };
         let (y, frame) = legend(LegendPosition::Top, LegendFrame::Rectangle);
-        assert!(y < 40.0 && frame == Some(rgba([0, 0, 255, 255])), "{y}");
+        assert!(y < 40.0 && frame, "{y}");
         let (y, frame) = legend(LegendPosition::Bottom, LegendFrame::None);
-        assert!(y > 160.0 && frame.is_none(), "{y}");
+        assert!(y > 160.0 && !frame, "{y}");
 
         let grid = |on| {
             let c = chart(|s| s.set_major_grid(on).unwrap());
@@ -1090,6 +1350,185 @@ mod tests {
         let flat = count(|_| {});
         assert_eq!(count(|s| s.set_shaded(true).unwrap()), flat + 2);
         assert_eq!(count(|s| s.set_three_d(true).unwrap()), flat + 10);
+    }
+
+    /// (x, y, w, h) of the rectangles whose fill and stroke `keep` takes.
+    fn rects(s: &[Shape], keep: impl Fn(Color, Option<Color>) -> bool) -> Vec<[f64; 4]> {
+        s.iter()
+            .filter_map(|s| match s {
+                Shape::Rect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    fill,
+                    stroke,
+                    ..
+                } if keep(*fill, *stroke) => Some([*x, *y, *w, *h]),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The plot's frame.
+    fn plot(s: &[Shape]) -> [f64; 4] {
+        rects(s, |_, e| e == Some(rgb(FRAME)))[0]
+    }
+
+    /// CHT-02 v1.4 §2.7 (C51): the bars, the axis and its labels on both
+    /// sides, the colours, for the spec's two charts.
+    #[test]
+    fn drawn_as_measured() {
+        let c = chart(|_| {});
+        let at = (0.0, 0.0, 500.0, 300.0);
+        let mut d = values(&[10.0, 20.0, 30.0, 40.0]);
+        for v in [[5.0, 15.0, 25.0, 35.0], [40.0, 30.0, 20.0, 10.0]] {
+            d.series.push(("S".into(), v.to_vec()));
+        }
+        let s = shapes(&c, &d, at);
+        let band = plot(&s)[2] / 4.0;
+        let first = |i: usize| rects(&s, |f, _| f == palette(3)[i])[0];
+        let (a, b, c3) = (first(0), first(1), first(2));
+        let near = |x: f64, y: f64| assert!((x - y).abs() < 1e-6, "{x} {y}");
+        near(b[0] - a[0], 1.2 * a[2]);
+        near(c3[0] + c3[2] - a[0], 0.75 * band);
+        let count = |s: &[Shape], t: &str| texts(s).iter().filter(|x| x.0 == t).count();
+        for t in ["0", "10", "20", "30", "40", "50"] {
+            assert_eq!(count(&s, t), 2, "{t}");
+        }
+        assert_eq!(count(&s, "60"), 0);
+        // One series: each category the next colour.
+        let s = shapes(&c, &values(&[3.0, 7.0, 12.0, 95.0]), at);
+        assert_eq!(fills(&s), palette(3)[..4]);
+        assert_eq!((count(&s, "100"), count(&s, "120")), (2, 2));
+        let bar = rects(&s, |f, _| f == palette(3)[0])[0];
+        near(bar[2], 0.75 * plot(&s)[2] / 4.0);
+    }
+
+    /// CHT-02 v1.4 §2.6: the legend on a side, and its frame.
+    #[test]
+    fn legend_on_a_side_and_frames() {
+        let d = values(&[120.0, 90.0]);
+        let blue = [0, 0, 255, 255];
+        let legend = |p, set: fn(&mut Settings)| {
+            let c = chart(|s| {
+                s.set_legend(true).unwrap();
+                s.set_legend_position(p).unwrap();
+                s.set_legend_frame_colour(blue).unwrap();
+                set(s);
+            });
+            let s = shapes(&c, &d, AT);
+            (rects(&s, |_, e| e == Some(rgba(blue)))[0], plot(&s), s)
+        };
+        let (l, p, _) = legend(LegendPosition::Left, |_| {});
+        assert!(l[0] >= 0.0 && l[0] + l[2] <= p[0], "{l:?} {p:?}");
+        let (l, p, _) = legend(LegendPosition::Right, |_| {});
+        assert!(l[0] >= p[0] + p[2] && l[0] + l[2] <= 400.0, "{l:?} {p:?}");
+        let (.., s) = legend(LegendPosition::Right, |s| {
+            s.set_legend_frame(LegendFrame::Rounded).unwrap();
+            s.set_legend_frame_width(4).unwrap();
+        });
+        let four = |s: &Shape| match s {
+            Shape::Rect { width, radius, .. } => *width == 4.0 && *radius > 0.0,
+            _ => false,
+        };
+        assert!(s.iter().any(four));
+    }
+
+    /// CHT-02 v1.4 §2.6: each gradient starts, in the stored colour, where
+    /// its name says, and fills the chart.
+    #[test]
+    fn gradients_are_drawn() {
+        let red = [255, 0, 0, 255];
+        for g in Gradient::ALL {
+            let c = chart(|s| {
+                s.set_background_colour(red).unwrap();
+                s.set_background(Background::Gradient(g)).unwrap();
+            });
+            let bands: Vec<(Vec<Point>, Color)> = shapes(&c, &values(&[1.0]), AT)
+                .into_iter()
+                .filter_map(|s| match s {
+                    Shape::Polygon { points, fill } => Some((points, fill)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(bands.len(), BANDS, "{g:?}");
+            let from = match g {
+                Gradient::LowerLeftToUpperRight | Gradient::FromLowerLeft => (0.0, 200.0),
+                Gradient::FromLowerRight => (400.0, 200.0),
+                Gradient::FromUpperRight => (400.0, 0.0),
+                _ => (0.0, 0.0),
+            };
+            // The last band laid over that corner.
+            let near = |p: &Point| (p.0 - from.0).hypot(p.1 - from.1) < 1e-6;
+            let last = bands.iter().rfind(|b| b.0.iter().any(near)).unwrap();
+            assert_eq!(last.1, rgba(red), "{g:?}");
+            let p = &bands[0].0;
+            let cross = |i: usize| {
+                let (a, b) = (p[i], p[(i + 1) % p.len()]);
+                a.0 * b.1 - b.0 * a.1
+            };
+            let area = (0..p.len()).map(cross).sum::<f64>().abs() / 2.0;
+            assert!((area - 80_000.0).abs() < 1.0, "{g:?} {area}");
+        }
+    }
+
+    /// CHT-02 v1.4 §2.6: the minor grid, the Y labels' angle, each role's
+    /// size and the title's style.
+    #[test]
+    fn minor_grid_and_text_styles_are_drawn() {
+        let d = values(&[120.0, 90.0]);
+        let lines = |set: fn(&mut Settings)| {
+            let s = shapes(&chart(set), &d, AT);
+            s.iter().filter(|s| matches!(s, Shape::Line { .. })).count()
+        };
+        let major = lines(|s| s.set_major_grid(true).unwrap());
+        assert_eq!(lines(|s| s.set_minor_grid(true).unwrap()), major - 1);
+
+        let c = chart(|s| s.set_y_label_angle(30).unwrap());
+        let t = texts(&shapes(&c, &d, AT));
+        assert_eq!(t.iter().filter(|t| t.0 == "50" && t.2 == 30.0).count(), 2);
+
+        let red = [255, 0, 0, 255];
+        let c = chart(|s| {
+            for i in 0..9 {
+                let mut t = s.text_style(i).unwrap();
+                t.size = 6 + i as u8;
+                if i == TextRole::Title as usize {
+                    (t.face, t.rgba) = (1, red);
+                }
+                s.set_text_style(i, t).unwrap();
+            }
+            s.set_legend(true).unwrap();
+            s.set_data_labels(true).unwrap();
+        });
+        let mut d = values(&[7.0, 3.5]);
+        (d.title, d.x_title, d.y_title) = ("T".into(), "X".into(), "Y".into());
+        let drawn = shapes(&c, &d, AT);
+        let style = |s: &str| {
+            drawn.iter().find_map(|x| match x {
+                Shape::Text {
+                    text,
+                    size,
+                    bold,
+                    color,
+                    ..
+                } if text == s => Some((*size, *bold, *color == rgba(red))),
+                _ => None,
+            })
+        };
+        let roles = [
+            ("S", 6.0),
+            ("T", 7.0),
+            ("Cat0", 8.0),
+            ("X", 9.0),
+            ("0", 10.0),
+            ("Y", 11.0),
+            ("3.5", 14.0),
+        ];
+        for (t, n) in roles {
+            assert_eq!(style(t), Some((n, t == "T", t == "T")), "{t}");
+        }
     }
 
     /// CHT-02 §2.5: byte 7 and the decimals of a pie; §2.2: the data points
@@ -1148,6 +1587,19 @@ mod tests {
                         s.set_three_d(true).unwrap();
                         let angle = if v.len() == 2 { 30 } else { 200 };
                         s.set_x_label_angle(angle).unwrap();
+                        s.set_y_label_angle(angle).unwrap();
+                        s.set_minor_grid(true).unwrap();
+                        // Sizes, places and gradients of any value.
+                        let n = code * 23 + (v.len() % 25) as u8;
+                        for i in 0..9 {
+                            let mut t = s.text_style(i).unwrap();
+                            t.size = [t.size, 0, 255][usize::from(n) % 3];
+                            s.set_text_style(i, t).unwrap();
+                        }
+                        (s.bytes[54], s.bytes[55]) = (n, n % 5);
+                        (s.bytes[80], s.bytes[88]) = (2, 1);
+                        let g = Gradient::ALL[usize::from(n) % 8];
+                        s.set_background(Background::Gradient(g)).unwrap();
                     });
                     let mut d = values(v);
                     d.title = "A long title over\rtwo lines".into();
@@ -1202,6 +1654,6 @@ mod tests {
         let cats = texts(&s).iter().filter(|t| t.0.starts_with("Cat")).count();
         assert!((2..=12).contains(&cats), "{cats}");
         // Small steps keep their digits.
-        assert_eq!(ticks(axis(0.0, 0.004, 4))[1].1, "0.001");
+        assert_eq!(ticks(axis(0.0, 0.004, 6))[1].1, "0.001");
     }
 }

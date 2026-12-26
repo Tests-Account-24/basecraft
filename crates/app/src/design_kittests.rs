@@ -520,6 +520,73 @@ fn chart_styles_are_set_and_drawn() {
     shot(&mut h, "cht_styles_layout");
 }
 
+/// Chart Setup › Styles: a gradient, the legend on the left in a rounded
+/// frame and the minor grid write CHT-02 v1.4's bytes (C40, C41, C43, C44)
+/// and no other; on a block with a tick increment's record what cannot be
+/// placed is greyed and Done keeps every byte.
+#[test]
+fn chart_gradient_side_legend_and_minor_grid() {
+    let mut h = charts_layout();
+    let before = chart_of(&h, 2).settings.unwrap().bytes;
+    chart_setup(&mut h, 2);
+    h.get_all_by_label("Styles").last().unwrap().click();
+    h.run_steps(2);
+    for (list, pick) in [
+        ("Chart background", "Radial gradient, from upper right"),
+        ("Legend position", "Left"),
+        ("Legend frame", "Rounded frame"),
+    ] {
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|n| n.accesskit_node().label().as_deref() == Some(tr(list)))
+            .unwrap_or_else(|| panic!("{list}"))
+            .click();
+        h.run_steps(2);
+        shot(&mut h, "cht_setup_list");
+        // The list is drawn last (the toolbar has a « Left » button too).
+        h.get_all_by_role(egui::accesskit::Role::Button)
+            .rfind(|n| n.accesskit_node().label().as_deref() == Some(tr(pick)))
+            .unwrap_or_else(|| panic!("{pick}"))
+            .click();
+        h.run_steps(2);
+    }
+    shot(&mut h, "cht_setup_gradient");
+    h.get_by_label(tr("Minor grid")).click();
+    h.run_steps(2);
+    chart_done(&mut h);
+    shot(&mut h, "cht_gradient_layout");
+    let after = chart_of(&h, 2).settings.unwrap().bytes;
+    let changed: Vec<(usize, u8)> = (0..before.len())
+        .filter(|&i| before[i] != after[i])
+        .map(|i| (i, after[i]))
+        .collect();
+    assert_eq!(before.len(), after.len());
+    // 398 is at 473 in a block of two series.
+    let grid = before[473] | 1;
+    let want = [(27, 1), (31, 1), (39, 3), (55, 2), (80, 2), (473, grid)];
+    assert_eq!(changed, want);
+
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    let o = ds.layout.objects.iter_mut().find(|o| o.id == 2).unwrap();
+    let s = o.chart.as_mut().unwrap().settings.as_mut().unwrap();
+    s.bytes[467] |= 1;
+    let mut record = [0; 16];
+    record[8] = 20;
+    s.bytes.splice(468..468, record);
+    let before = chart_of(&h, 2);
+    chart_setup(&mut h, 2);
+    h.get_all_by_label("Styles").last().unwrap().click();
+    h.run_steps(2);
+    assert!(
+        h.get_by_label(tr("Minor grid"))
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.get_by_label(tr("Minor grid")).click();
+    h.run_steps(2);
+    chart_done(&mut h);
+    assert_eq!(chart_of(&h, 2), before);
+}
+
 /// Layouts › Save Layout through the menu.
 fn save_layout(h: &mut Harness<'_, App>) {
     h.get_by_label(tr("Layouts")).click();
