@@ -719,7 +719,8 @@ fn related(t: &mut Tally, nav: &Nav) {
     }
     // As FileMaker 26 does (observed): a chosen layout of another table is
     // shown, its found set unchanged; with no related record 101 comes
-    // first and nothing changes.
+    // first and nothing changes. The two layouts are of one occurrence, so
+    // they share its found set and current record.
     t.log(
         nav,
         "FM26 chosen layout of another table",
@@ -735,7 +736,7 @@ fn related(t: &mut Tally, nav: &Nav) {
             to(nav.c, Some(nav.l_fnd), true, false),
             nav.lg("b"),
         ],
-        &(line("a", "101/P//0/0//50/4") + &line("b", "414/fnd//0/0//49/7")),
+        &(line("a", "101/P//0/0//49/4") + &line("b", "414/fnd//0/0//49/1")),
     );
     // The layout's own occurrence: found set and record stay.
     for (show_only, match_all) in [(false, false), (true, false), (false, true), (true, true)] {
