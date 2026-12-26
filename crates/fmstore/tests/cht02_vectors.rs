@@ -1,4 +1,4 @@
-//! CHT-02 v1.3 vectors D01–D19 on the settings block, the default block
+//! CHT-02 v1.4 vectors D01–D19 and C40–C49 on the settings block, the default block
 //! (annex A + a theme), the 2-series block of §2.3, the related source,
 //! its occurrence and sort (§2.4), the pie options (§2.5), and a write →
 //! read round trip through a file. `cht02_summary` prints them
@@ -10,10 +10,10 @@ mod common;
 use std::collections::BTreeMap;
 
 use fmstore::charts::{
-    Background, ChartDef, ChartError, ChartKind, ChartTheme, LegendFrame, LegendPosition,
-    SERIES_NAME, Settings, Source, TEXT_STYLES, TITLE, TextStyle, X_DATA, Y_DATA, add_chart,
-    add_series, annex_a, read_chart, remove_series, series, series_name, series_related,
-    update_chart, y_data,
+    Background, ChartDef, ChartError, ChartKind, ChartTheme, FormatType, Gradient, LegendFrame,
+    LegendPosition, SERIES_NAME, Settings, Source, TEXT_STYLES, TITLE, TextRole, TextStyle, X_DATA,
+    Y_DATA, add_chart, add_series, annex_a, read_chart, remove_series, series, series_name,
+    series_related, update_chart, y_data,
 };
 use fmstore::header::Header;
 use fmstore::layouts::{NewKind, Place, create_layout, text_calc};
@@ -151,15 +151,31 @@ fn d09() -> R {
 /// §2.3's 25-byte entry for series 2.
 const ENTRY2: &str = "00 00 00 00 0D 00 00 00 00 00 00 00 0C 00 00 00 FF 00 00 00 00 02 00 00 00";
 
-/// The 2-series block from §2.3's text: 25 bytes at 332, 50 at 358 (both
-/// one-series offsets), byte 299 = 2.
+/// Annex B's bytes 324–457: from the end of the first series' style to the
+/// end of the series part (383 in the one-series block).
+const ANNEX_B_324: &str = "00 00 00 00 01 00 00 00 00 00 00 00 0D 00 00 00 00 00 00 00 0C 00 00 00 FF 00 00 00     00 02 00 00 00 01 00 00 00 00 00 00 00 0D 00 00 00 00 00 00 00 0C 00 00 00 FF 00 00 00 00 01 00     00 00 00 00 00 00 0D 00 00 00 00 00 00 00 0C 00 00 00 FF 00 00 00 00 02 00 00 00 01 00 00 00 00     00 00 00 0D 00 00 00 00 00 00 00 0C 00 00 00 FF 00 00 00 00 01 00 00 00 00 00 00 00 0D 00 00 00     00 00 00 00 0C 00 00 00 FF 00";
+
+/// The 2-series block of annex B with `one`'s options, byte 299 = 2.
 fn two_series_by_spec(one: &[u8]) -> Vec<u8> {
-    let e = hex(ENTRY2);
-    let mut v = one.to_vec();
-    v.splice(358..358, e.iter().chain(&e).copied());
-    v.splice(332..332, e.iter().copied());
+    let mut v = [&one[..324], &hex(ANNEX_B_324), &one[383..]].concat();
     v[299] = 2;
     v
+}
+
+/// `n` series as BaseCraft 0.1 wrote them: §2.3's entry for each at 332,
+/// twice at 358 (both one-series offsets).
+fn old_series(n: u8) -> Settings {
+    let entry = |k: u8| {
+        let mut v = hex(ENTRY2);
+        v[21] = k;
+        v
+    };
+    let mut b = base().bytes;
+    let twice = (2..=n).flat_map(|k| [entry(k), entry(k)].concat());
+    b.splice(358..358, twice);
+    b.splice(332..332, (2..=n).flat_map(entry));
+    b[299] = n;
+    Settings::new(b)
 }
 
 fn d10_block() -> R {
@@ -173,7 +189,7 @@ fn d10_block() -> R {
         "2-series block ≠ spec".into()
     })?;
     // The rest shifted by 75: 299 changed, the tail kept.
-    check(s.bytes[433..] == one.bytes[358..], || "tail".into())?;
+    check(s.bytes[458..] == one.bytes[383..], || "tail".into())?;
     // Every getter past 332 follows the shift.
     check(
         s.text_styles() == one.text_styles() && s.text_styles().len() == 9,
@@ -277,6 +293,7 @@ fn map_defaults() -> R {
         s.text_style(8)
             == Some(TextStyle {
                 font: 0x78,
+                face: 0,
                 size: 12,
                 rgba: [0x48, 0x58, 0x68, 0xFF],
             }),
@@ -297,6 +314,7 @@ fn map_defaults() -> R {
 fn setters_local() -> R {
     let st = TextStyle {
         font: 9,
+        face: 0,
         size: 30,
         rgba: [1, 2, 3, 4],
     };
@@ -797,6 +815,318 @@ fn related_series() -> R {
     )
 }
 
+fn c40() -> R {
+    let mut on = base();
+    e(on.set_legend(true))?;
+    for (p, code) in [(LegendPosition::Left, 2), (LegendPosition::Right, 3)] {
+        vector(
+            on.clone(),
+            |s| e(s.set_legend_position(p)),
+            &[(55, 0, code)],
+        )?;
+    }
+    check(on.bytes[59] == 1, || "59".into())
+}
+
+fn c41() -> R {
+    let frame = |f| move |s: &mut Settings| e(s.set_legend_frame(f));
+    vector(base(), frame(LegendFrame::Rounded), &[(80, 1, 2)])?;
+    vector(base(), frame(LegendFrame::None), &[(80, 1, 0)])?;
+    vector(base(), |s| e(s.set_legend_frame_width(3)), &[(54, 1, 3)])?;
+    check(base().set_legend_frame_width(10).is_err(), || {
+        "width 10".into()
+    })
+}
+
+fn c42() -> R {
+    let up = Background::Gradient(Gradient::UpDown);
+    vector(
+        base(),
+        |s| e(s.set_background(up)),
+        &[(27, 0, 1), (35, 1, 2)],
+    )?;
+    // The legend's own, bytes 88 and 96.
+    vector(
+        base(),
+        |s| {
+            e(s.set_legend_fill(up))?;
+            check(s.legend_fill() == Some(up), || "legend".into())
+        },
+        &[(88, 0, 1), (96, 1, 2)],
+    )?;
+    let mut s = base();
+    let radial = Background::Gradient(Gradient::FromLowerLeft);
+    check(s.set_legend_fill(radial).is_err() && s == base(), || {
+        "the legend's radial centre is not in the spec".into()
+    })
+}
+
+fn c43() -> R {
+    let g = Background::Gradient(Gradient::FromUpperRight);
+    vector(
+        base(),
+        |s| e(s.set_background(g)),
+        &[(27, 0, 1), (31, 0, 1), (39, 0, 3)],
+    )?;
+    for g in Gradient::ALL {
+        let mut s = base();
+        e(s.set_background(Background::Gradient(g)))?;
+        check(s.background() == Some(Background::Gradient(g)), || {
+            format!("{g:?}")
+        })?;
+    }
+    Ok(())
+}
+
+fn c44() -> R {
+    vector(base(), |s| e(s.set_major_grid(true)), &[(398, 0, 2)])?;
+    vector(base(), |s| e(s.set_minor_grid(true)), &[(398, 0, 1)])?;
+    let mut s = base();
+    e(s.set_minor_grid(true))?;
+    e(s.set_major_grid(true))?;
+    e(s.set_major_grid(false))?;
+    check(
+        s.minor_grid() == Some(true) && s.major_grid() == Some(false),
+        || "each grid keeps the other".into(),
+    )
+}
+
+fn c45() -> R {
+    vector(base(), |s| e(s.set_shaded(true)), &[(15, 0, 1)])?;
+    vector(base(), |s| e(s.set_three_d(true)), &[(19, 0, 1)])
+}
+
+fn c46() -> R {
+    vector(
+        base(),
+        |s| {
+            let mut t = s.text(TextRole::Title).ok_or("title")?;
+            t.size = 25;
+            t.face = 1;
+            t.rgba = [0xC0, 0x10, 0x20, 0xFF];
+            e(s.set_text_style(TextRole::Title as usize, t))
+        },
+        &[
+            (141, 0, 1),
+            (143, 19, 0x19),
+            (144, 0x41, 0xC0),
+            (145, 0x51, 0x10),
+            (146, 0x61, 0x20),
+        ],
+    )?;
+    // §2.6's size bytes, role by role.
+    let roles = [
+        (TextRole::Legend, 71),
+        (TextRole::XLabels, 183),
+        (TextRole::XTitle, 204),
+        (TextRole::YLabels, 244),
+        (TextRole::YTitle, 265),
+        (TextRole::XSeriesTitle, 290),
+        (TextRole::SeriesTitle, 319),
+        (TextRole::DataLabels, 439),
+    ];
+    for (role, at) in roles {
+        let mut s = base();
+        s.bytes[at] = 77;
+        check(s.text(role).map(|t| t.size) == Some(77), || {
+            format!("{role:?}")
+        })?;
+    }
+    vector(base(), |s| e(s.set_y_label_angle(30)), &[(222, 0, 30)])
+}
+
+fn c47() -> R {
+    vector(base(), |s| e(s.set_y_log(true)), &[(392, 0, 0x04)])?;
+    vector(
+        base(),
+        |s| {
+            e(s.set_y_minimum(true))?;
+            e(s.set_y_maximum(true))?;
+            check(
+                s.y_minimum() == Some(true)
+                    && s.y_maximum() == Some(true)
+                    && s.y_log() == Some(false),
+                || "getters".into(),
+            )
+        },
+        &[(392, 0, 0x30)],
+    )
+}
+
+fn c48() -> R {
+    let types = [
+        (FormatType::Text, 0),
+        (FormatType::Date, 2),
+        (FormatType::Time, 4),
+        (FormatType::Timestamp, 8),
+    ];
+    // Annex A has *Nombre* there.
+    check(base().y_format() == Some(FormatType::Number), || {
+        "number".into()
+    })?;
+    for (f, code) in types {
+        vector(base(), |s| e(s.set_y_format(f)), &[(660, 1, code)])?;
+    }
+    vector(
+        base(),
+        |s| e(s.set_x_format(FormatType::Number)),
+        &[(448, 0, 1)],
+    )?;
+    vector(base(), |s| e(s.set_y_decimals(4)), &[(686, 2, 4)])?;
+    // Changing the type keeps an X format chosen.
+    let mut x = base();
+    e(x.set_x_format(FormatType::Date))?;
+    vector(x, |s| e(s.set_kind(ChartKind::Line)), &[(11, 0, 2)])
+}
+
+/// §2.6's record of a series made from XML.
+const XML_RECORD: &str =
+    "00 00 00 01 00 00 00 00 00 00 00 0D 3F B6 00 00 00 00 00 0B 28 28 28 FF 00";
+
+/// A block of `n` series made from XML: 25 bytes each after the first
+/// series' record, byte 299.
+fn from_xml(n: u8) -> Settings {
+    let mut b = base().bytes;
+    for _ in 1..n {
+        b.splice(325..325, hex(XML_RECORD));
+    }
+    b[299] = n;
+    Settings::new(b)
+}
+
+/// 4 series from XML and 2 from the dialog are both 1 185 bytes: each is
+/// read, edited and grown in its own form.
+fn c49() -> R {
+    let one = base();
+    for (n, len) in [(3u8, 1160), (4, 1185)] {
+        let s = from_xml(n);
+        check(s.bytes.len() == len, || format!("{} bytes", s.bytes.len()))?;
+        check(
+            s.y_series() == Some(n) && s.series_count() == Some(u16::from(n)),
+            || format!("{n}: {:?}", s.series_count()),
+        )?;
+        check(
+            s.text_styles() == one.text_styles()
+                && (0..3).all(|i| s.number_format(i) == one.number_format(i))
+                && s.grid_colours() == one.grid_colours()
+                && s.y_format() == one.y_format(),
+            || "getters follow".into(),
+        )?;
+        let at = 398 + 25 * (usize::from(n) - 1);
+        vector(s, |s| e(s.set_minor_grid(true)), &[(at, 0, 1)])?;
+    }
+    let mut s = from_xml(3);
+    check(e(s.add_y_series())? == 4 && s.bytes.len() == 1185, || {
+        "one record more".into()
+    })?;
+    check(s.text_styles() == one.text_styles(), || "after add".into())?;
+    check(e(s.remove_y_series())? == 4 && s == from_xml(3), || {
+        "and back".into()
+    })?;
+    // The dialog's form: three lists of three.
+    let mut s = one.clone();
+    e(s.add_y_series())?;
+    let two = s.clone();
+    check(two.series_count() == Some(2), || "dialog, 2".into())?;
+    e(s.add_y_series())?;
+    check(
+        s.bytes.len() == 1260
+            && s.series_count() == Some(3)
+            && [296, 375, 454].iter().all(|&i| s.bytes[i + 3] == 3)
+            && s.text_styles() == one.text_styles(),
+        || "dialog, 3".into(),
+    )?;
+    e(s.remove_y_series())?;
+    check(s == two, || "dialog, 3 → 2".into())
+}
+
+/// The blocks of 2 and more series BaseCraft 0.1 wrote: read as they are,
+/// put right by the first edit.
+fn old_blocks() -> R {
+    let mut want = base();
+    for n in 2..=4u8 {
+        let mut fewer = want.clone();
+        e(want.add_y_series())?;
+        let old = old_series(n);
+        check(
+            old.series_count() == Some(u16::from(n))
+                && old.text_styles() == base().text_styles()
+                && old.y_format() == base().y_format(),
+            || format!("read {n}"),
+        )?;
+        let mut s = old.clone();
+        e(s.set_legend(false))?;
+        check(s.bytes == want.bytes, || format!("{n} put right"))?;
+        let mut s = old;
+        check(e(s.remove_y_series())? == u16::from(n), || "remove".into())?;
+        check(s.bytes == fewer.bytes, || format!("{n} less one"))?;
+        e(fewer.add_y_series())?;
+        check(fewer == want, || "add".into())?;
+    }
+    Ok(())
+}
+
+/// A tick increment's record, and other blocks not understood: what comes
+/// before is read and set, what comes after is neither.
+fn unknown_shapes() -> R {
+    let mut b = base().bytes;
+    b[392] = 1;
+    b.splice(
+        393..393,
+        hex("02 00 01 00 10 00 00 00 14 00 00 00 00 00 00 00"),
+    );
+    let tick = Settings::new(b);
+    check(tick.bytes.len() == 1126, || "1 126".into())?;
+    // The same record without the flag: the length alone tells.
+    let mut unflagged = tick.clone();
+    unflagged.bytes[392] = 0;
+    for t in [tick, unflagged] {
+        check(
+            t.series_count() == Some(1)
+                && t.text(TextRole::YTitle).map(|s| s.size) == Some(15)
+                && t.y_log() == Some(false)
+                && t.major_grid().is_none()
+                && t.grid_colours().is_none()
+                && t.text(TextRole::DataLabels).is_none()
+                && t.y_format().is_none(),
+            || "getters".into(),
+        )?;
+        let mut s = t.clone();
+        check(
+            s.set_major_grid(true).is_err()
+                && s.set_y_decimals(1).is_err()
+                && s.set_kind(ChartKind::Scatter).is_err()
+                && s.add_y_series().is_err()
+                && s.remove_y_series().is_err()
+                && s == t,
+            || "refused, nothing changed".into(),
+        )?;
+        let kind = t.bytes[11];
+        vector(t, |s| e(s.set_kind(ChartKind::Line)), &[(11, kind, 2)])?;
+    }
+    // Damaged: counts of 0 and 4 billion, every byte `FF`, every length.
+    let mut zero = base().bytes;
+    zero[299] = 0;
+    let mut huge = base().bytes;
+    huge[296..300].fill(0xFF);
+    let cut = (0..1200).map(|n| base().bytes.into_iter().cycle().take(n).collect());
+    for b in [zero, huge, vec![0xFF; 1110]].into_iter().chain(cut) {
+        let whole = b == base().bytes;
+        let t = Settings::new(b);
+        check(whole || t.grid_colours().is_none(), || {
+            format!("{} bytes", t.bytes.len())
+        })?;
+        let mut s = t.clone();
+        check(whole || s.add_y_series().is_err() && s == t, || {
+            "series added".into()
+        })?;
+        let _ = (s.text_styles(), s.background(), s.legend_fill());
+        let _ = (s.number_format(2).is_some(), s.y_minimum());
+        let _ = s.set_y_label_angle(3);
+    }
+    Ok(())
+}
+
 type Vector = (&'static str, fn() -> R);
 
 const CHT02: &[Vector] = &[
@@ -829,6 +1159,18 @@ const CHT02: &[Vector] = &[
     ("D18/D19 key 00 04A3 / 04BB (file)", d18_d19_file),
     ("D19 sort field index 8B/0000 (file)", sort_index_file),
     ("related series: sort applied", related_series),
+    ("C40 legend Gauche / Droite: 55", c40),
+    ("C41 legend frame and width: 80, 54", c41),
+    ("C42 linear gradient: 27, 35 (legend 88, 96)", c42),
+    ("C43 radial gradient: 27, 31, 39", c43),
+    ("C44 grids: 398", c44),
+    ("C45 Ombré, 3D: 15, 19", c45),
+    ("C46 title 141–146, sizes of the roles, Y angle", c46),
+    ("C47 Y log, minimum, maximum: 392", c47),
+    ("C48 format types: 660, 448; decimals 686", c48),
+    ("C49 3 / 4 series from XML: 1 160 / 1 185", c49),
+    ("2 to 4 series as BaseCraft 0.1 wrote them", old_blocks),
+    ("tick increments, damaged blocks", unknown_shapes),
 ];
 
 #[test]
@@ -841,6 +1183,6 @@ fn cht02_summary() {
     t.skip("3+ Y series: 🔸 extrapolated, not checked against the spec");
     t.skip("sort field index's trailing 00 01: 🔸 meaning");
     t.skip("pie Type de données / Format: 🔸 not observed");
-    t.skip("gradients, Gauche / Droite, Cadre arrondi, text roles: 🔸");
-    t.report("CHT-02 v1.3");
+    t.skip("tick increments' record, legend radial centre: 🔸 not in the spec");
+    t.report("CHT-02 v1.4");
 }

@@ -1178,9 +1178,9 @@ impl Out {
     }
 
     /// One line of chart text, its baseline at `y`, in the default font.
-    fn chart_text(&mut self, x: f64, y: f64, size: f32, c: look::Color, text: &str) {
+    fn chart_text(&mut self, x: f64, y: f64, size: f32, bold: bool, c: look::Color, text: &str) {
         let size = f64::from(size);
-        let Some(run) = self.run(None, false, false, text, size, c, 0) else {
+        let Some(run) = self.run(None, bold, false, text, size, c, 0) else {
             return;
         };
         let top = y - self.fonts[run.font].ascent * size;
@@ -1229,12 +1229,14 @@ impl Out {
                     h,
                     fill,
                     stroke,
+                    width,
+                    radius,
                 } => self.shape(Shape::Path {
                     bounds: bounds((*x, *y, *w, *h)),
-                    geometry: Geometry::Rect { radius: 0.0 },
+                    geometry: Geometry::Rect { radius: *radius },
                     fill: (fill[3] > 0.0).then(|| rgb(*fill)),
                     stroke: stroke.map(|c| Stroke {
-                        width: 0.5,
+                        width: *width,
                         rgb: rgb(c),
                     }),
                     dash: Dash::Solid,
@@ -1258,11 +1260,12 @@ impl Out {
                     y,
                     angle,
                     size,
+                    bold,
                     color,
                     text,
                 } => {
                     let from = self.shape_count();
-                    self.chart_text(*x, *y, *size, *color, text);
+                    self.chart_text(*x, *y, *size, *bold, *color, text);
                     let tenths = (f64::from(*angle) * 10.0).round() as u64;
                     if tenths > 0 {
                         let about = bounds((*x - 1.0, *y - 1.0, 2.0, 2.0));

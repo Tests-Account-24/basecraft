@@ -1,4 +1,4 @@
-//! CHT-01 v1.1: charts, their definition and storage; CHT-02 v1.3: the
+//! CHT-01 v1.1: charts, their definition and storage; CHT-02 v1.4: the
 //! settings block.
 //!
 //! - A chart is a kind-13 object (as the web viewer) whose field 11.1 is
@@ -23,14 +23,20 @@
 //!   records through a caller's evaluator. No drawing.
 //!
 //! CHT-02 choices, each 🔸 or silent in the spec:
-//! - §2.3's second insertion « at offset 358 » is read in the one-series
-//!   block's offsets, like every offset of §2.2 (so 383 once the first 25
-//!   bytes are in);
-//! - the bytes after 332 are placed by the number of extra series the
-//!   block's length gives, `(len − 1 110) / 75`, not by byte 299;
-//! - series 3 and beyond (🔸 extrapolated): one more entry after the
-//!   previous ones at 332, two after the previous ones at 358, series
-//!   number = *k*; only the last series is removed;
+//! - the series part (one-series bytes 296–382) is three lists, each a
+//!   4-byte count and that many 25-byte records (deduced from annexes A
+//!   and B and C49, which it fits byte for byte): the dialog grows the
+//!   three (75 bytes a series), a chart made from XML only the first (25).
+//!   Offsets follow the lists' own counts, not the block's length, which
+//!   can be the same for both (1 185 bytes: two series or four);
+//! - a block with something else in it (a tick increment's record 🔸) is
+//!   read, and edited, only where the offsets are certain:
+//!   every other getter gives `None`, every other setter refuses;
+//! - series 3 and beyond (🔸 extrapolated): one more record at the end of
+//!   every list the dialog grows; only the last series is removed;
+//! - BaseCraft 0.1 took §2.3's « same shape » for the same bytes and
+//!   inserted them 3 bytes out of step with annex B in the second and third
+//!   lists: those blocks are still read, and put right by the first edit;
 //! - v1.2 §2.4: bytes 121… hold the related occurrence reference and the
 //!   related sort, in every block (annex A: `02 01 00 00000000`); every
 //!   offset after 121 is placed from the parsed lengths, then the series
@@ -178,9 +184,25 @@ pub fn annex_a() -> (Vec<u8>, Vec<usize>) {
 }
 
 /// CHT-02 §2.2: the nine text styles (`0D 3F B7 00`, font, `00 00 00`,
-/// size, RGBA) of a one-series block, in stored order (🔸 roles).
+/// size, RGBA) of a one-series block, in stored order ([`TextRole`]).
 pub const TEXT_STYLES: [usize; 9] = [63, 135, 175, 196, 236, 257, 282, 311, 431];
-const STYLE_MAGIC: [u8; 4] = [0x0D, 0x3F, 0xB7, 0x00];
+/// The start of a style record: `B7` everywhere but in the series added
+/// from XML (§2.6).
+const STYLE_MAGIC: [[u8; 4]; 2] = [[0x0D, 0x3F, 0xB7, 0x00], [0x0D, 0x3F, 0xB6, 0x00]];
+
+/// v1.4 §2.6: the text each of [`TEXT_STYLES`] draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextRole {
+    Legend,
+    Title,
+    XLabels,
+    XTitle,
+    YLabels,
+    YTitle,
+    XSeriesTitle,
+    SeriesTitle,
+    DataLabels,
+}
 /// §2.2: the three number-format sections, raw (🔸 X axis, Y axis,
 /// data labels), as one-series offset ranges.
 pub const NUMBER_FORMATS: [(usize, usize); 3] = [(450, 650), (650, 872), (872, 1094)];
@@ -188,6 +210,16 @@ pub const NUMBER_FORMATS: [(usize, usize); 3] = [(450, 650), (650, 872), (872, 1
 const SERIES_A: usize = 332;
 const SERIES_B: usize = 358;
 const ENTRY: usize = 25;
+/// The three series lists (module notes): where the first starts, where
+/// the last ends, and where the first one's first record ends.
+const LISTS: usize = 296;
+const LISTS_END: usize = 383;
+const FIRST_RECORD_END: usize = 325;
+/// The most Y series read: byte 299 holds the count.
+const MAX_SERIES: usize = 255;
+/// Where the X axis' own part starts, just after the title's style: a
+/// record in it would move what follows.
+const X_AXIS: usize = 148;
 /// §2.3: the bytes one more Y series adds.
 pub const SERIES_GROWTH: usize = 75;
 
@@ -195,16 +227,33 @@ const BYTE_LABELS: usize = 7;
 const BYTE_SHADED: usize = 15;
 const BYTE_3D: usize = 19;
 const BYTE_THEME: usize = 23;
-const BYTE_BG_MODE: [usize; 2] = [27, 35];
+/// Kind, gradient type, linear direction, radial centre.
+const BYTES_BACKGROUND: [usize; 4] = [27, 31, 35, 39];
+/// The legend's kind, gradient type and linear direction (its radial
+/// centre is not in the spec).
+const BYTES_LEGEND_BG: [usize; 3] = [88, 92, 96];
 const RGBA_BACKGROUND: usize = 44;
+const BYTE_FRAME_WIDTH: usize = 54;
 const BYTE_LEGEND_POS: usize = 55;
 const BYTE_LEGEND: usize = 59;
 const BYTE_FRAME: usize = 80;
 const RGBA_FRAME: usize = 81;
 const RGBA_LEGEND_BG: usize = 105;
 const BYTE_ANGLE: usize = 161;
+const BYTE_Y_ANGLE: usize = 222;
 const BYTE_SERIES: usize = 299;
+/// v1.4 §2.6: the Y axis' flags, then its format type and decimals.
+const BYTE_Y_FLAGS: usize = 392;
+const Y_MINIMUM: u8 = 0x10;
+const Y_MAXIMUM: u8 = 0x20;
+const Y_LOG: u8 = 0x04;
+/// Major, minor tick increment: a record follows the flags (🔸 grammar).
+const Y_INCREMENTS: u8 = 0x03;
+const BYTE_Y_FORMAT: usize = 660;
+const BYTE_Y_DECIMALS: usize = 686;
 const BYTE_GRID: usize = 398;
+const MAJOR_GRID: u8 = 0x02;
+const MINOR_GRID: u8 = 0x01;
 const RGBA_GRID: [usize; 2] = [403, 411];
 
 pub type Rgb = [u8; 3];
@@ -342,15 +391,57 @@ impl ChartTheme {
     }
 }
 
-/// §2.2 bytes 27 and 35.
+/// v1.4 §2.6: a gradient's type and direction: the linear ones, then the
+/// radial ones by their centre, each in stored order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gradient {
+    UpperLeftToLowerRight,
+    LowerLeftToUpperRight,
+    UpDown,
+    LeftRight,
+    FromLowerLeft,
+    FromLowerRight,
+    FromUpperLeft,
+    FromUpperRight,
+}
+
+impl Gradient {
+    pub const ALL: [Self; 8] = [
+        Self::UpperLeftToLowerRight,
+        Self::LowerLeftToUpperRight,
+        Self::UpDown,
+        Self::LeftRight,
+        Self::FromLowerLeft,
+        Self::FromLowerRight,
+        Self::FromUpperLeft,
+        Self::FromUpperRight,
+    ];
+
+    pub fn radial(self) -> bool {
+        self as u8 >= 4
+    }
+
+    /// The direction (linear) or centre (radial) byte.
+    fn place(self) -> u8 {
+        self as u8 % 4
+    }
+
+    fn from_codes(kind: u8, place: u8) -> Option<Self> {
+        (kind < 2 && place < 4).then(|| Self::ALL[usize::from(4 * kind + place)])
+    }
+}
+
+/// v1.4 §2.6 bytes 27, 31, 35 and 39 (chart), 88, 92 and 96 (legend).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Background {
-    /// *Fond plein*: 0, 1.
+    /// *Fond plein*: 0.
     Solid,
-    /// *Transparent*: 2, 0.
+    /// *Transparent*: 2.
     Transparent,
-    /// 🔸 the gradients.
-    Other(u8, u8),
+    /// 1.
+    Gradient(Gradient),
+    /// Another kind, or a gradient whose codes are not known; the kind.
+    Other(u8),
 }
 
 /// §2.2 byte 55.
@@ -358,9 +449,7 @@ pub enum Background {
 pub enum LegendPosition {
     Top,
     Bottom,
-    /// 🔸 expected 2.
     Left,
-    /// 🔸 expected 3.
     Right,
     Other(u8),
 }
@@ -392,7 +481,6 @@ impl LegendPosition {
 pub enum LegendFrame {
     None,
     Rectangle,
-    /// 🔸 expected 2.
     Rounded,
     Other(u8),
 }
@@ -417,23 +505,83 @@ impl LegendFrame {
     }
 }
 
+/// v1.4 §2.6 bytes 448 (X axis) and 660 (Y axis).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatType {
+    /// *Texte*, no format.
+    Text,
+    Number,
+    Date,
+    Time,
+    Timestamp,
+    Other(u8),
+}
+
+impl FormatType {
+    pub fn code(self) -> u8 {
+        match self {
+            Self::Text => 0,
+            Self::Number => 1,
+            Self::Date => 2,
+            Self::Time => 4,
+            Self::Timestamp => 8,
+            Self::Other(c) => c,
+        }
+    }
+
+    pub fn from_code(c: u8) -> Self {
+        match c {
+            0 => Self::Text,
+            1 => Self::Number,
+            2 => Self::Date,
+            4 => Self::Time,
+            8 => Self::Timestamp,
+            _ => Self::Other(c),
+        }
+    }
+}
+
 /// A §2.2 text-style record (13 bytes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextStyle {
     /// The theme byte (🔸 a font).
     pub font: u8,
+    /// 1 = bold (§2.6; 🔸 checked on the title only).
+    pub face: u8,
     pub size: u8,
     pub rgba: Rgba,
 }
 
-/// A §2.3 series entry for series `k`.
-fn series_entry(k: u8) -> [u8; ENTRY] {
+/// The record a new series gets in each list (§2.3, annex B).
+const NEW_RECORD: [u8; ENTRY] = {
+    let mut e = [0u8; ENTRY];
+    e[3] = 1;
+    e[11] = 0x0D;
+    e[19] = 0x0C;
+    e[23] = 0xFF;
+    e
+};
+
+/// The 25 bytes BaseCraft 0.1 inserted for series `k`.
+fn old_entry(k: u8) -> [u8; ENTRY] {
     let mut e = [0u8; ENTRY];
     e[4] = 0x0D;
     e[12] = 0x0C;
     e[16] = 0xFF;
     e[21] = k;
     e
+}
+
+/// Where the parts of a block are ([`Settings::shape`]).
+struct Shape {
+    /// The related reference and the whole related part (§2.4); `None`
+    /// when unreadable.
+    related: Option<(usize, usize)>,
+    /// Records in each series list.
+    lists: Option<[usize; 3]>,
+    /// The extra bytes before what follows the lists, when the rest of the
+    /// block has nothing that would move it.
+    tail: Option<usize>,
 }
 
 /// What a kind-13 object is, by its 11.1 code.
@@ -579,11 +727,14 @@ impl Settings {
         self.bytes.get(BYTE_SOURCE).map(|&c| Source::from_code(c))
     }
 
-    /// Byte 11, and byte 448 = 1 for Scatter and Bubble, 0 otherwise.
+    /// Byte 11, and byte 448 = 1 for Scatter and Bubble, 0 when leaving
+    /// them (between two other types the X format stays).
     pub fn set_kind(&mut self, k: ChartKind) -> Result<(), ChartError> {
-        self.put(BYTE_KIND, k.code())?;
-        let points = matches!(k, ChartKind::Scatter | ChartKind::Bubble);
-        self.put(BYTE_POINTS, u8::from(points))
+        let points = |k| matches!(k, ChartKind::Scatter | ChartKind::Bubble);
+        if points(k) || self.kind().is_some_and(points) {
+            self.put(BYTE_POINTS, u8::from(points(k)))?;
+        }
+        self.put(BYTE_KIND, k.code())
     }
 
     /// Byte 120.
@@ -617,43 +768,119 @@ impl Settings {
         Some((occ, sort, ref_len, all.len() - r.len()))
     }
 
-    /// (reference length, whole related part length), the default 3, 7
-    /// when unparsable.
-    fn related_len(&self) -> (usize, usize) {
-        self.related_part()
-            .map_or((RELATED_REF, RELATED_DEFAULT), |p| (p.2, p.3))
+    /// `k`, the series BaseCraft 0.1 added to a block of `len` more bytes
+    /// than one series, when it is exactly as it wrote it: entries 2 … k + 1
+    /// at 332, each of them twice at 358.
+    fn old_series(&self, grow: usize) -> Option<usize> {
+        let more = self.bytes.len().checked_sub(SETTINGS_LEN + grow)?;
+        let k = more / SERIES_GROWTH;
+        if !more.is_multiple_of(SERIES_GROWTH) || !(1..MAX_SERIES).contains(&k) {
+            return None;
+        }
+        let b = self.bytes.get(grow..)?;
+        let entries = |at: usize, n: usize| {
+            b.get(at..at + n * k * ENTRY).is_some_and(|v| {
+                v.chunks(ENTRY)
+                    .enumerate()
+                    .all(|(i, e)| e == old_entry((i / n + 2) as u8))
+            })
+        };
+        let ok = usize::from(*b.get(BYTE_SERIES)?) == k + 1
+            && entries(SERIES_A, 1)
+            && entries(SERIES_B + ENTRY * k, 2);
+        ok.then_some(k)
     }
 
-    /// The related part's growth over its default 7 bytes.
-    fn grow(&self) -> usize {
-        self.related_len().1.saturating_sub(RELATED_DEFAULT)
-    }
-
-    /// Extra Y series by the block's length: `(len − 1 110 − grow) / 75`,
-    /// 0 when the length is not of that form.
-    fn extra(&self, grow: usize) -> usize {
-        match self.bytes.len().checked_sub(SETTINGS_LEN + grow) {
-            Some(d) if d.is_multiple_of(SERIES_GROWTH) => d / SERIES_GROWTH,
-            _ => 0,
+    /// Puts [`Self::old_series`] right: the same series, in FileMaker's
+    /// lists.
+    fn repair(&mut self) {
+        let Some((_, t)) = self.shape().related else {
+            return;
+        };
+        let g = t - RELATED_DEFAULT;
+        let Some(k) = self.old_series(g) else { return };
+        let b = SERIES_B + ENTRY * k + g;
+        let mut s = self.clone();
+        s.bytes.drain(b..b + 2 * ENTRY * k);
+        s.bytes.drain(SERIES_A + g..SERIES_A + ENTRY * k + g);
+        s.bytes[BYTE_SERIES + g] = 1;
+        if (0..k).all(|_| s.add_y_series().is_ok()) {
+            *self = s;
         }
     }
 
-    /// Where the one-series offset `base` is in this block (§2.3, §2.4).
-    fn at(&self, base: usize) -> usize {
-        let (r, t) = self.related_len();
-        let grow = t.saturating_sub(RELATED_DEFAULT);
-        let k = self.extra(grow);
-        let series = match base {
-            b if b >= SERIES_B => b + SERIES_GROWTH * k,
-            b if b >= SERIES_A => b + ENTRY * k,
-            b => b,
-        };
-        series
-            + match base {
-                b if b >= BYTE_RELATED + RELATED_DEFAULT => grow,
-                b if b >= BYTE_RELATED + RELATED_REF => r.saturating_sub(RELATED_REF),
-                _ => 0,
+    /// The records of each series list, the lists starting at `at`.
+    fn lists(&self, mut at: usize) -> Option<[usize; 3]> {
+        let mut n = [0; 3];
+        for n in &mut n {
+            let c = self.bytes.get(at..at + 4)?;
+            *n = usize::try_from(u32::from_be_bytes(c.try_into().ok()?)).ok()?;
+            if !(1..=MAX_SERIES).contains(n) {
+                return None;
             }
+            let records = self.bytes.get(at + 4..at + 4 + *n * ENTRY)?;
+            if records.chunks(ENTRY).any(|r| r[8..12] != [0, 0, 0, 0x0D]) {
+                return None;
+            }
+            at += 4 + *n * ENTRY;
+        }
+        n[1..].iter().all(|x| *x == 1 || *x == n[0]).then_some(n)
+    }
+
+    fn shape(&self) -> Shape {
+        let related = self.related_part().map(|p| (p.2, p.3));
+        let mut s = Shape {
+            related,
+            lists: None,
+            tail: None,
+        };
+        let Some((_, t)) = related.filter(|r| r.1 >= RELATED_DEFAULT) else {
+            s.related = None;
+            return s;
+        };
+        let grow = t - RELATED_DEFAULT;
+        if let Some(k) = self.old_series(grow) {
+            s.tail = Some(grow + SERIES_GROWTH * k);
+            return s;
+        }
+        s.lists = self.lists(LISTS + grow);
+        let Some(n) = s.lists else { return s };
+        let more = grow + ENTRY * (n.iter().sum::<usize>() - 3);
+        let plain = self
+            .bytes
+            .get(BYTE_Y_FLAGS + more)
+            .is_some_and(|f| f & Y_INCREMENTS == 0);
+        s.tail = (plain && self.bytes.len() == SETTINGS_LEN + more).then_some(more);
+        s
+    }
+
+    /// Where the one-series offset `base` is in this block (§2.3, §2.4);
+    /// `None` when something not understood may have moved it.
+    fn at(&self, base: usize) -> Option<usize> {
+        if base < BYTE_RELATED {
+            return Some(base);
+        }
+        let s = self.shape();
+        let (r, t) = s.related?;
+        if base < BYTE_RELATED + RELATED_DEFAULT {
+            // The sort count follows the reference.
+            let after = base >= BYTE_RELATED + RELATED_REF;
+            return Some(if after { base + r - RELATED_REF } else { base });
+        }
+        let grow = t - RELATED_DEFAULT;
+        if base < X_AXIS || (base < FIRST_RECORD_END && (s.lists.is_some() || s.tail.is_some())) {
+            return Some(base + grow);
+        }
+        if base >= LISTS_END {
+            // The flags come before any increment's record.
+            let flags = |n: [usize; 3]| grow + ENTRY * (n.iter().sum::<usize>() - 3);
+            let more = s.tail.or_else(|| {
+                let n = s.lists.filter(|_| base <= BYTE_Y_FLAGS)?;
+                Some(flags(n))
+            })?;
+            return Some(base + more);
+        }
+        None
     }
 
     /// v1.2 §2.4: the related table occurrence, `None` for `<inconnu>`
@@ -690,22 +917,21 @@ impl Settings {
     }
 
     fn byte(&self, base: usize) -> Option<u8> {
-        self.bytes.get(self.at(base)).copied()
+        self.bytes.get(self.at(base)?).copied()
     }
 
     fn put(&mut self, base: usize, v: u8) -> Result<(), ChartError> {
-        let at = self.at(base);
-        *self.bytes.get_mut(at).ok_or(ChartError::ShortSettings)? = v;
-        Ok(())
+        self.put_range(base, &[v])
     }
 
     fn range(&self, base: usize, len: usize) -> Option<&[u8]> {
-        let at = self.at(base);
+        let at = self.at(base)?;
         self.bytes.get(at..at + len)
     }
 
     fn put_range(&mut self, base: usize, v: &[u8]) -> Result<(), ChartError> {
-        let at = self.at(base);
+        self.repair();
+        let at = self.at(base).ok_or(ChartError::ShortSettings)?;
         self.bytes
             .get_mut(at..at + v.len())
             .ok_or(ChartError::ShortSettings)?
@@ -721,42 +947,42 @@ impl Settings {
         self.byte(base).map(|b| b != 0)
     }
 
-    fn bit(&self, m: u8) -> Option<bool> {
-        self.byte(BYTE_LABELS).map(|b| b & m != 0)
+    fn bit(&self, base: usize, m: u8) -> Option<bool> {
+        self.byte(base).map(|b| b & m != 0)
     }
 
-    fn set_bit(&mut self, m: u8, on: bool) -> Result<(), ChartError> {
-        let b = self.byte(BYTE_LABELS).ok_or(ChartError::ShortSettings)?;
-        self.put(BYTE_LABELS, if on { b | m } else { b & !m })
+    fn set_bit(&mut self, base: usize, m: u8, on: bool) -> Result<(), ChartError> {
+        let b = self.byte(base).ok_or(ChartError::ShortSettings)?;
+        self.put(base, if on { b | m } else { b & !m })
     }
 
     /// Byte 7 bit `01`: « Afficher les points de données sur le
     /// graphique », for a pie « Afficher les valeurs sur le graphique ».
     pub fn data_labels(&self) -> Option<bool> {
-        self.bit(LABELS_ON)
+        self.bit(BYTE_LABELS, LABELS_ON)
     }
 
     pub fn set_data_labels(&mut self, on: bool) -> Result<(), ChartError> {
-        self.set_bit(LABELS_ON, on)
+        self.set_bit(BYTE_LABELS, LABELS_ON, on)
     }
 
     /// Byte 7 bit `02`: the pie's *Valeurs réelles* (its *Type de
     /// données* and *Format* 🔸).
     pub fn real_values(&self) -> Option<bool> {
-        self.bit(REAL_VALUES)
+        self.bit(BYTE_LABELS, REAL_VALUES)
     }
 
     pub fn set_real_values(&mut self, on: bool) -> Result<(), ChartError> {
-        self.set_bit(REAL_VALUES, on)
+        self.set_bit(BYTE_LABELS, REAL_VALUES, on)
     }
 
     /// Byte 7 bit `04`: the pie's *Pourcentages*.
     pub fn percentages(&self) -> Option<bool> {
-        self.bit(PERCENTAGES)
+        self.bit(BYTE_LABELS, PERCENTAGES)
     }
 
     pub fn set_percentages(&mut self, on: bool) -> Result<(), ChartError> {
-        self.set_bit(PERCENTAGES, on)
+        self.set_bit(BYTE_LABELS, PERCENTAGES, on)
     }
 
     /// The pie's *Nombre fixe de décimales* (§2.2: byte 474 of a
@@ -796,25 +1022,69 @@ impl Settings {
         self.put(BYTE_THEME, i)
     }
 
-    /// Bytes 27 and 35.
+    /// Bytes 27, 31, 35 and 39.
     pub fn background(&self) -> Option<Background> {
-        let [a, b] = BYTE_BG_MODE;
-        Some(match (self.byte(a)?, self.byte(b)?) {
-            (0, 1) => Background::Solid,
-            (2, 0) => Background::Transparent,
-            (x, y) => Background::Other(x, y),
+        let [kind, radial, linear, centre] = BYTES_BACKGROUND;
+        Some(match self.byte(kind)? {
+            0 => Background::Solid,
+            2 => Background::Transparent,
+            1 => {
+                let radial = self.byte(radial)?;
+                let place = self.byte(if radial == 1 { centre } else { linear })?;
+                Gradient::from_codes(radial, place)
+                    .map_or(Background::Other(1), Background::Gradient)
+            }
+            k => Background::Other(k),
         })
     }
 
+    /// *Fond plein* is stored 27 = 0, 35 = 1, *Transparent* 2, 0 (§2.2).
     pub fn set_background(&mut self, bg: Background) -> Result<(), ChartError> {
-        let (x, y) = match bg {
-            Background::Solid => (0, 1),
-            Background::Transparent => (2, 0),
-            Background::Other(x, y) => (x, y),
-        };
-        let [a, b] = BYTE_BG_MODE;
-        self.put(a, x)?;
-        self.put(b, y)
+        let [kind, radial, linear, centre] = BYTES_BACKGROUND;
+        match bg {
+            Background::Solid => {
+                self.put(kind, 0)?;
+                self.put(linear, 1)
+            }
+            Background::Transparent => {
+                self.put(kind, 2)?;
+                self.put(linear, 0)
+            }
+            Background::Gradient(g) => {
+                self.put(kind, 1)?;
+                self.put(radial, u8::from(g.radial()))?;
+                self.put(if g.radial() { centre } else { linear }, g.place())
+            }
+            Background::Other(_) => Err(ChartError::ShortSettings),
+        }
+    }
+
+    /// Bytes 88, 92 and 96. A radial one is `Other(1)`: the byte of its
+    /// centre is not in the spec.
+    pub fn legend_fill(&self) -> Option<Background> {
+        let [kind, radial, linear] = BYTES_LEGEND_BG;
+        Some(match self.byte(kind)? {
+            0 => Background::Solid,
+            2 => Background::Transparent,
+            1 if self.byte(radial)? == 0 => Gradient::from_codes(0, self.byte(linear)?)
+                .map_or(Background::Other(1), Background::Gradient),
+            k => Background::Other(k),
+        })
+    }
+
+    /// Refuses a radial gradient, as [`Self::legend_fill`].
+    pub fn set_legend_fill(&mut self, bg: Background) -> Result<(), ChartError> {
+        let [kind, radial, linear] = BYTES_LEGEND_BG;
+        match bg {
+            Background::Solid => self.put(kind, 0),
+            Background::Transparent => self.put(kind, 2),
+            Background::Gradient(g) if !g.radial() => {
+                self.put(kind, 1)?;
+                self.put(radial, 0)?;
+                self.put(linear, g.place())
+            }
+            _ => Err(ChartError::ShortSettings),
+        }
     }
 
     /// Bytes 44–47.
@@ -853,6 +1123,18 @@ impl Settings {
         self.put(BYTE_FRAME, f.code())
     }
 
+    /// Byte 54: the legend frame's width, 1 to 9 points.
+    pub fn legend_frame_width(&self) -> Option<u8> {
+        self.byte(BYTE_FRAME_WIDTH)
+    }
+
+    pub fn set_legend_frame_width(&mut self, w: u8) -> Result<(), ChartError> {
+        if !(1..=9).contains(&w) {
+            return Err(ChartError::ShortSettings);
+        }
+        self.put(BYTE_FRAME_WIDTH, w)
+    }
+
     /// Bytes 81–84.
     pub fn legend_frame_colour(&self) -> Option<Rgba> {
         self.rgba(RGBA_FRAME)
@@ -880,9 +1162,79 @@ impl Settings {
         self.put(BYTE_ANGLE, a)
     }
 
-    /// v1.1 §2.4's *n*: 1 + the extra series the block's length gives.
-    pub fn series_count(&self) -> u16 {
-        u16::try_from(1 + self.extra(self.grow())).unwrap_or(u16::MAX)
+    /// Byte 222: the Y-axis label angle.
+    pub fn y_label_angle(&self) -> Option<u8> {
+        self.byte(BYTE_Y_ANGLE)
+    }
+
+    pub fn set_y_label_angle(&mut self, a: u8) -> Result<(), ChartError> {
+        self.put(BYTE_Y_ANGLE, a)
+    }
+
+    /// Byte 392 bit `10`: the Y axis has a minimum (🔸 where its
+    /// calculation is stored).
+    pub fn y_minimum(&self) -> Option<bool> {
+        self.bit(BYTE_Y_FLAGS, Y_MINIMUM)
+    }
+
+    pub fn set_y_minimum(&mut self, on: bool) -> Result<(), ChartError> {
+        self.set_bit(BYTE_Y_FLAGS, Y_MINIMUM, on)
+    }
+
+    /// Byte 392 bit `20`: a maximum, as [`Self::y_minimum`].
+    pub fn y_maximum(&self) -> Option<bool> {
+        self.bit(BYTE_Y_FLAGS, Y_MAXIMUM)
+    }
+
+    pub fn set_y_maximum(&mut self, on: bool) -> Result<(), ChartError> {
+        self.set_bit(BYTE_Y_FLAGS, Y_MAXIMUM, on)
+    }
+
+    /// Byte 392 bit `04`: a logarithmic Y scale.
+    pub fn y_log(&self) -> Option<bool> {
+        self.bit(BYTE_Y_FLAGS, Y_LOG)
+    }
+
+    pub fn set_y_log(&mut self, on: bool) -> Result<(), ChartError> {
+        self.set_bit(BYTE_Y_FLAGS, Y_LOG, on)
+    }
+
+    /// Byte 448. Scatter and Bubble hold *Nombre* ([`Self::set_kind`]).
+    pub fn x_format(&self) -> Option<FormatType> {
+        self.byte(BYTE_POINTS).map(FormatType::from_code)
+    }
+
+    pub fn set_x_format(&mut self, f: FormatType) -> Result<(), ChartError> {
+        self.put(BYTE_POINTS, f.code())
+    }
+
+    /// Byte 660.
+    pub fn y_format(&self) -> Option<FormatType> {
+        self.byte(BYTE_Y_FORMAT).map(FormatType::from_code)
+    }
+
+    pub fn set_y_format(&mut self, f: FormatType) -> Result<(), ChartError> {
+        self.put(BYTE_Y_FORMAT, f.code())
+    }
+
+    /// Byte 686: the Y axis' decimal places.
+    pub fn y_decimals(&self) -> Option<u8> {
+        self.byte(BYTE_Y_DECIMALS)
+    }
+
+    pub fn set_y_decimals(&mut self, n: u8) -> Result<(), ChartError> {
+        self.put(BYTE_Y_DECIMALS, n)
+    }
+
+    /// v1.1 §2.4's *n*: the first series list's count; `None` when the
+    /// lists cannot be read.
+    pub fn series_count(&self) -> Option<u16> {
+        let s = self.shape();
+        let old = || {
+            let k = self.old_series(s.related?.1 - RELATED_DEFAULT)?;
+            Some(k + 1)
+        };
+        u16::try_from(s.lists.map(|n| n[0]).or_else(old)?).ok()
     }
 
     /// Byte 299: the number of Y series.
@@ -890,13 +1242,22 @@ impl Settings {
         self.byte(BYTE_SERIES)
     }
 
-    /// Byte 398: the major grid (0 off, 2 on).
+    /// Byte 398 bit `02`: *Quadrillage principal*.
     pub fn major_grid(&self) -> Option<bool> {
-        self.flag(BYTE_GRID)
+        self.bit(BYTE_GRID, MAJOR_GRID)
     }
 
     pub fn set_major_grid(&mut self, on: bool) -> Result<(), ChartError> {
-        self.put(BYTE_GRID, if on { 2 } else { 0 })
+        self.set_bit(BYTE_GRID, MAJOR_GRID, on)
+    }
+
+    /// Byte 398 bit `01`: the minor grid.
+    pub fn minor_grid(&self) -> Option<bool> {
+        self.bit(BYTE_GRID, MINOR_GRID)
+    }
+
+    pub fn set_minor_grid(&mut self, on: bool) -> Result<(), ChartError> {
+        self.set_bit(BYTE_GRID, MINOR_GRID, on)
     }
 
     /// Bytes 403–406 and 411–414.
@@ -912,11 +1273,20 @@ impl Settings {
     /// Text style `i` of [`TEXT_STYLES`], if its record is there.
     pub fn text_style(&self, i: usize) -> Option<TextStyle> {
         let r = self.range(*TEXT_STYLES.get(i)?, 13)?;
-        (r.get(..4)? == STYLE_MAGIC).then_some(TextStyle {
-            font: *r.get(4)?,
-            size: *r.get(8)?,
-            rgba: r.get(9..13)?.try_into().ok()?,
-        })
+        STYLE_MAGIC
+            .iter()
+            .any(|m| r.starts_with(m))
+            .then_some(TextStyle {
+                font: *r.get(4)?,
+                face: *r.get(6)?,
+                size: *r.get(8)?,
+                rgba: r.get(9..13)?.try_into().ok()?,
+            })
+    }
+
+    /// The style of a role (§2.6).
+    pub fn text(&self, role: TextRole) -> Option<TextStyle> {
+        self.text_style(role as usize)
     }
 
     /// Every text style found, in [`TEXT_STYLES`] order.
@@ -926,12 +1296,13 @@ impl Settings {
             .collect()
     }
 
-    /// Writes font, size and RGBA of text style `i`; its record must be
+    /// Writes font, face, size and RGBA of text style `i`; its record must be
     /// there.
     pub fn set_text_style(&mut self, i: usize, t: TextStyle) -> Result<(), ChartError> {
         self.text_style(i).ok_or(ChartError::ShortSettings)?;
         let base = TEXT_STYLES[i];
         self.put(base + 4, t.font)?;
+        self.put(base + 6, t.face)?;
         self.put(base + 8, t.size)?;
         self.put_range(base + 9, &t.rgba)
     }
@@ -951,39 +1322,54 @@ impl Settings {
         self.put_range(a, v)
     }
 
-    /// §2.3: one more Y series, the 75 bytes and byte 299; returns the
-    /// new series' number. Beyond 2 series 🔸 (module notes).
-    pub fn add_y_series(&mut self) -> Result<u16, ChartError> {
-        let g = self.grow();
-        let k = self.extra(g);
-        let n = u8::try_from(k + 2).map_err(|_| ChartError::ShortSettings)?;
-        let a = SERIES_A + ENTRY * k + g;
-        let b = SERIES_B + SERIES_GROWTH * k + ENTRY + g;
-        if self.bytes.len() != SETTINGS_LEN + SERIES_GROWTH * k + g {
-            return Err(ChartError::ShortSettings);
+    /// The series lists of a wholly understood block, and where they start.
+    fn own_lists(&self) -> Result<(usize, [usize; 3]), ChartError> {
+        let s = self.shape();
+        match (s.related, s.lists, s.tail) {
+            (Some((_, t)), Some(n), Some(_)) => Ok((LISTS + t - RELATED_DEFAULT, n)),
+            _ => Err(ChartError::ShortSettings),
         }
-        let e = series_entry(n);
-        self.bytes.splice(a..a, e);
-        self.bytes.splice(b..b, e.iter().chain(&e).copied());
-        self.put(BYTE_SERIES, n)?;
-        Ok(u16::from(n))
     }
 
-    /// Removes the last Y series' 75 bytes and decrements byte 299;
-    /// returns the removed series' number. Needs 2 series or more.
+    /// §2.3: one more Y series: a record at the end of every list as long
+    /// as the first (all three in the dialog's form, 75 bytes; the first
+    /// only in the XML's, 25) and its count; returns the new series'
+    /// number. Beyond 2 series 🔸 (module notes).
+    pub fn add_y_series(&mut self) -> Result<u16, ChartError> {
+        self.repair();
+        let (mut at, n) = self.own_lists()?;
+        let new = u8::try_from(n[0] + 1).map_err(|_| ChartError::ShortSettings)?;
+        for c in n {
+            let end = at + 4 + c * ENTRY;
+            if c == n[0] {
+                self.bytes.splice(end..end, NEW_RECORD);
+                self.bytes[at + 3] = new;
+                at += ENTRY;
+            }
+            at += 4 + c * ENTRY;
+        }
+        Ok(u16::from(new))
+    }
+
+    /// Removes the last Y series' records and counts; returns the removed
+    /// series' number. Needs 2 series or more.
     pub fn remove_y_series(&mut self) -> Result<u16, ChartError> {
-        let g = self.grow();
-        let k = self.extra(g);
-        if k == 0 {
+        self.repair();
+        let (mut at, n) = self.own_lists()?;
+        let last = u8::try_from(n[0]).map_err(|_| ChartError::ShortSettings)?;
+        if last < 2 {
             return Err(ChartError::ShortSettings);
         }
-        let b = SERIES_B + SERIES_GROWTH * k + g;
-        let a = SERIES_A + ENTRY * k + g;
-        self.bytes.drain(b - 2 * ENTRY..b);
-        self.bytes.drain(a - ENTRY..a);
-        let n = u8::try_from(k).map_err(|_| ChartError::ShortSettings)?;
-        self.put(BYTE_SERIES, n)?;
-        Ok(u16::from(n) + 1)
+        for c in n {
+            let mut end = at + 4 + c * ENTRY;
+            if c == n[0] {
+                self.bytes.drain(end - ENTRY..end);
+                self.bytes[at + 3] = last - 1;
+                end -= ENTRY;
+            }
+            at = end;
+        }
+        Ok(u16::from(last))
     }
 }
 
@@ -1006,13 +1392,13 @@ impl Chart {
 
     /// §2.4's *n*: the block's count, else the consecutive Y pairs.
     pub fn series_count(&self) -> u16 {
-        match &self.settings {
-            Some(s) => s.series_count(),
-            None => (2u16..)
+        let block = self.settings.as_ref().and_then(Settings::series_count);
+        block.unwrap_or_else(|| {
+            (2..=MAX_SERIES as u16)
                 .take_while(|&k| self.calc(y_data(k)).or(self.calc(series_name(k))).is_some())
                 .last()
-                .unwrap_or(1),
-        }
+                .unwrap_or(1)
+        })
     }
 
     /// The series in list order (§2.4).
@@ -1069,9 +1455,9 @@ pub struct ChartDef {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChartError {
     NotAChart(u32),
-    /// The settings block is shorter than a byte to set, or not of the
-    /// `1 110 + 75 k` form a series change needs, or has a single series
-    /// to remove.
+    /// The settings block is shorter than a byte to set, or holds something
+    /// not understood that may have moved it, or has a single series to
+    /// remove, or the value has no known code.
     ShortSettings,
     /// [`series`] for a source not specified (related records 🔸).
     UnsupportedSource(Source),
@@ -1296,11 +1682,13 @@ pub fn update_chart(
     }
     if let Some(s) = settings {
         write_settings(&mut m, &join(&on, &SETTINGS), s)?;
-        let at = join(&on, &SORT_INDEX);
-        let key = sort_index_key(&s.related_sort().unwrap_or_default())
-            .ok_or(ChartError::ShortSettings)?;
-        if !key.is_empty() || get(&m, at.clone()).is_some() {
-            put(&mut m, at, key);
+        // A related part that cannot be read keeps its key.
+        if let Some(sort) = s.related_sort() {
+            let at = join(&on, &SORT_INDEX);
+            let key = sort_index_key(&sort).ok_or(ChartError::ShortSettings)?;
+            if !key.is_empty() || get(&m, at.clone()).is_some() {
+                put(&mut m, at, key);
+            }
         }
     }
     crate::tables::touch(&mut m, &layouts::entry_path(layout)?, who).map_err(TableError::from)?;

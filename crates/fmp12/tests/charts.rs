@@ -87,6 +87,17 @@ fn charts_of_the_fixture() {
     let rel = chart(&f, 14);
     assert_eq!(settings(&rel).source(), Some(Source::Related));
     assert!(settings(&rel).related_table().is_some());
+    // FileMaker's own blocks are wholly understood, whatever their series:
+    // the last bytes read are at their place.
+    for o in &objects {
+        let c = o.chart.as_deref().unwrap();
+        let s = settings(c);
+        let n = s.series_count().unwrap();
+        assert_eq!(Some(n), s.y_series().map(u16::from), "chart {}", o.id);
+        assert!(c.calc(y_data(n)).is_some() && c.calc(y_data(n + 1)).is_none() || n > 1);
+        assert_eq!(s.text_styles().len(), 9, "chart {}", o.id);
+        assert!(s.major_grid().is_some() && s.y_decimals().is_some());
+    }
     let one = chart(&f, 1);
     let one = settings(&one);
     assert_eq!(

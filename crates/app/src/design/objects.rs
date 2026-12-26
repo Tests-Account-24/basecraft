@@ -737,7 +737,8 @@ fn chart_source_rows(ui: &mut egui::Ui, doc: &Doc, e: &mut ChartEdit, related: &
 }
 
 /// A labelled list of Chart Setup's Styles; the choice made. A value that
-/// is not listed shows as « — » and stays as stored.
+/// is not listed shows as « — » and stays as stored; one that cannot be
+/// read is greyed.
 fn chart_pick<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     label: &'static str,
@@ -748,8 +749,13 @@ fn chart_pick<T: Copy + PartialEq>(
     ui.horizontal(|ui| {
         let name = ui.label(tr(label));
         let shown = items.iter().find(|i| Some(i.0) == cur);
+        if cur.is_none() {
+            ui.disable();
+        }
         egui::ComboBox::from_id_salt(("chart_pick", label))
             .selected_text(shown.map_or("—", |i| tr(i.1)))
+            // The backgrounds, all in view.
+            .height(300.0)
             .show_ui(ui, |ui| {
                 for (v, n) in items {
                     if ui.selectable_label(Some(*v) == cur, tr(n)).clicked() {
@@ -767,7 +773,7 @@ type Setter<T> = fn(&mut ch::Settings, T) -> Result<(), ch::ChartError>;
 
 /// Chart Setup's options in the block (CHT-02 §2.2, §2.5): style, colours,
 /// background, legend, data points, and the pie's labels or the other
-/// types' major grid. Only the values the spec gives are offered. A setter
+/// types' grids. Only the values the spec gives are offered. A setter
 /// refuses only an unreadable block: then nothing changes.
 fn chart_options(ui: &mut egui::Ui, s: &mut ch::Settings, kind: Kind) {
     use ch::{Background, LegendFrame, LegendPosition, Rgba};
@@ -778,8 +784,11 @@ fn chart_options(ui: &mut egui::Ui, s: &mut ch::Settings, kind: Kind) {
         get: fn(&ch::Settings) -> Option<bool>,
         set: Setter<bool>,
     ) {
-        let mut on = get(s).unwrap_or(false);
-        if ui.checkbox(&mut on, tr(label)).changed() {
+        let stored = get(s);
+        let mut on = stored.unwrap_or(false);
+        // Greyed where the block cannot be read.
+        let b = ui.add_enabled(stored.is_some(), egui::Checkbox::new(&mut on, tr(label)));
+        if b.changed() {
             let _ = set(s, on);
         }
     }
@@ -822,16 +831,27 @@ fn chart_options(ui: &mut egui::Ui, s: &mut ch::Settings, kind: Kind) {
     if let Some(t) = chart_pick(ui, "Color scheme", s.colour_theme(), &themes) {
         let _ = s.set_colour_theme(t);
     }
-    let backs = [
+    let mut backs = vec![
         (Background::Transparent, "Transparent"),
         (Background::Solid, "Solid fill"),
     ];
-    // Charts pasted in FileMaker hold 2, 1: transparent too, kept as stored.
-    let back = s.background().map(|b| match b {
-        Background::Other(2, _) => Background::Transparent,
-        b => b,
-    });
-    if let Some(b) = chart_pick(ui, "Chart background", back, &backs) {
+    let gradients = [
+        "Linear gradient, upper left to lower right",
+        "Linear gradient, lower left to upper right",
+        "Linear gradient, top to bottom",
+        "Linear gradient, left to right",
+        "Radial gradient, from lower left",
+        "Radial gradient, from lower right",
+        "Radial gradient, from upper left",
+        "Radial gradient, from upper right",
+    ];
+    backs.extend(
+        ch::Gradient::ALL
+            .map(Background::Gradient)
+            .into_iter()
+            .zip(gradients),
+    );
+    if let Some(b) = chart_pick(ui, "Chart background", s.background(), &backs) {
         let _ = s.set_background(b);
     }
     colour(
@@ -852,6 +872,8 @@ fn chart_options(ui: &mut egui::Ui, s: &mut ch::Settings, kind: Kind) {
     let places = [
         (LegendPosition::Top, "Top"),
         (LegendPosition::Bottom, "Bottom"),
+        (LegendPosition::Left, "Left"),
+        (LegendPosition::Right, "Right"),
     ];
     if let Some(p) = chart_pick(ui, "Legend position", s.legend_position(), &places) {
         let _ = s.set_legend_position(p);
@@ -859,6 +881,7 @@ fn chart_options(ui: &mut egui::Ui, s: &mut ch::Settings, kind: Kind) {
     let frames = [
         (LegendFrame::None, "No frame"),
         (LegendFrame::Rectangle, "Rectangular frame"),
+        (LegendFrame::Rounded, "Rounded frame"),
     ];
     if let Some(f) = chart_pick(ui, "Legend frame", s.legend_frame(), &frames) {
         let _ = s.set_legend_frame(f);
@@ -897,6 +920,13 @@ fn chart_options(ui: &mut egui::Ui, s: &mut ch::Settings, kind: Kind) {
             "Major grid",
             ch::Settings::major_grid,
             ch::Settings::set_major_grid,
+        );
+        check(
+            ui,
+            s,
+            "Minor grid",
+            ch::Settings::minor_grid,
+            ch::Settings::set_minor_grid,
         );
         return;
     }

@@ -81,14 +81,17 @@ pub fn paint(painter: &egui::Painter, shapes: &[Shape]) {
                 h,
                 fill,
                 stroke,
+                width,
+                radius,
             } => {
+                let round = egui::CornerRadius::from(*radius as f32);
                 let r = Rect::from_min_size(pos((*x, *y)), egui::vec2(*w as f32, *h as f32));
-                painter.rect_filled(r, 0.0, color(*fill));
+                painter.rect_filled(r, round, color(*fill));
                 if let Some(s) = stroke {
                     painter.rect_stroke(
                         r,
-                        0.0,
-                        Stroke::new(0.75, color(*s)),
+                        round,
+                        Stroke::new(*width as f32, color(*s)),
                         egui::StrokeKind::Inside,
                     );
                 }
@@ -125,6 +128,7 @@ pub fn paint(painter: &egui::Painter, shapes: &[Shape]) {
                 y,
                 angle,
                 size,
+                bold,
                 color: c,
                 text,
             } => {
@@ -134,7 +138,14 @@ pub fn paint(painter: &egui::Painter, shapes: &[Shape]) {
                 let turn = -angle.to_radians();
                 let top = egui::vec2(0.0, *size * 0.22 - g.size().y);
                 let at = pos((*x, *y)) + egui::emath::Rot2::from_angle(turn) * top;
-                painter.add(egui::epaint::TextShape::new(at, g, color(*c)).with_angle(turn));
+                let text = egui::epaint::TextShape::new(at, g, color(*c)).with_angle(turn);
+                // Bold as `display` fakes it.
+                if *bold {
+                    let mut again = text.clone();
+                    again.pos += egui::emath::Rot2::from_angle(turn) * egui::vec2(0.6, 0.0);
+                    painter.add(again);
+                }
+                painter.add(text);
             }
         }
     }
