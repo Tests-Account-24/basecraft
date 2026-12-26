@@ -940,10 +940,13 @@ impl App {
         let Some(t) = self.table() else { return };
         // OnWindowTransaction reads the records before they go.
         let may = self.deletable(t, records);
+        let queued = self.trigger_queue.len();
         if !may.is_empty() {
             self.window_transaction("Deleted", t, &may);
         }
-        self.remove_records(t, records);
+        if self.remove_records(t, records).is_empty() {
+            self.trigger_queue.truncate(queued);
+        }
     }
 
     /// Those of `records` the account may delete.
@@ -1002,7 +1005,31 @@ impl App {
         if may.len() < records.len() {
             d.db.access.denied = Some(engine::RECORD_DENIED);
         }
-        let gone = d.db.take_records(t, &may, true);
+        let doomed = d.db.doomed_records(t, &may, true);
+        if doomed
+            .iter()
+            .any(|d| fmp12::graph::external_source(d.0).is_some())
+        {
+            // The other files' go first: refused, nothing goes. They wait
+            // for the commit when the record being edited stays.
+            let was = d.db.external.clone();
+            let mut ok = false;
+            self.change_foreign(|db| ok = db.delete_doomed_foreign(&doomed).is_some());
+            let stays = (self.editing).is_some_and(|e| !doomed.iter().any(|d| (d.0, d.1) == e));
+            if ok && !stays && !self.commit_foreign() {
+                self.change_foreign(|db| db.external = was);
+                ok = false;
+            }
+            if !ok {
+                self.find_open(open);
+                self.restore_found(ids);
+                return Vec::new();
+            }
+        }
+        let Some(d) = self.doc.as_mut() else {
+            return Vec::new();
+        };
+        let gone = d.db.take_doomed(&doomed);
         let at: Vec<_> = gone.iter().map(|(t, r, x)| (*t, *r, x.id)).collect();
         for (t, del) in script::by_table(&at) {
             self.back_windows_forget(t, &del);
@@ -2262,16 +2289,14 @@ impl App {
             return;
         }
         let foreign = |t: u32| fmp12::graph::external_source(t).is_some();
-        if let Some((pt, r)) = row.filter(|r| foreign(r.0)) {
-            self.delete_foreign_row(pt, r);
-            self.m8.portal_row = None;
-            return;
-        }
         if let Some((pt, r)) = row {
             if self.open_elsewhere(pt, r) {
                 return;
             }
-            self.delete_row(pt, r);
+            match foreign(pt) {
+                true => self.delete_foreign_row(pt, r),
+                false => self.delete_row(pt, r),
+            }
             self.m8.portal_row = None;
             return;
         }
