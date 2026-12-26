@@ -532,8 +532,8 @@ impl App {
     /// Records › Go to Record › Go to…
     pub(crate) fn ask_go_to(&mut self) {
         let n = self
-            .table()
-            .and_then(|t| self.current.get(&t).copied())
+            .occ()
+            .and_then(|o| self.current.get(&o).copied())
             .map_or(1, |i| i + 1);
         self.m5.goto = Some((n.to_string(), false, GoTo::Record));
     }
@@ -554,7 +554,7 @@ impl App {
     /// N04) or requests the « Numéro » dialog counts.
     pub(crate) fn go_count(&self, to: GoTo) -> usize {
         match to {
-            GoTo::Record => self.table().map_or(0, |t| self.found_or_all(t).0),
+            GoTo::Record => self.occ().map_or(0, |o| self.found_or_all(o).0),
             GoTo::Layout => self.doc.as_ref().map_or(0, |d| d.layouts.len()),
             GoTo::Request => self.requests.len().max(self.req + 1),
         }
@@ -569,10 +569,10 @@ impl App {
         }
         match to {
             GoTo::Record => {
-                if let Some(tb) = self.table()
+                if let Some(o) = self.occ()
                     && self.commit()
                 {
-                    self.current.insert(tb, k - 1);
+                    self.current.insert(o, k - 1);
                     self.fire(fmp12::triggers::event::RECORD_LOAD);
                 }
             }
@@ -920,7 +920,7 @@ impl App {
         if !for_script && !self.commit() {
             return;
         }
-        let kept = self.table().and_then(|t| self.kept_sorts.get(&t));
+        let kept = self.occ().and_then(|o| self.kept_sorts.get(&o));
         let kept = kept.cloned().unwrap_or_default();
         self.m5.sort = Some(SortDialog {
             pick: None,
@@ -940,30 +940,30 @@ impl App {
         if !self.commit() {
             return;
         }
-        let Some(tb) = self.table() else { return };
-        self.found(tb).sort_unstable();
-        self.sorted.insert(tb, false);
-        self.current.insert(tb, 0);
-        self.last_sort.remove(&tb);
+        let Some(o) = self.occ() else { return };
+        self.found(o).sort_unstable();
+        self.sorted.insert(o, false);
+        self.current.insert(o, 0);
+        self.last_sort.remove(&o);
     }
 
     /// Sorts by `keys`, which the kept sort and the dialog then use.
     pub(crate) fn sort_records(&mut self, keys: Vec<Key>, blank_last: bool, keep: bool) {
-        let Some(t) = self.table() else { return };
+        let Some(o) = self.occ() else { return };
         self.apply_sort(&keys, blank_last);
         let kept = Kept {
             keys,
             blank_last,
             keep,
         };
-        self.kept_sorts.insert(t, kept);
+        self.kept_sorts.insert(o, kept);
     }
 
     /// FND-04 §2.8 « Conserver l'ordre de tri »: after a commit the found
     /// set is sorted again, while it still is the one that was sorted (not
     /// after a find, Show All or a script's sort).
     pub(crate) fn keep_sort(&mut self) {
-        let kept = self.table().and_then(|t| self.kept_sorts.get(&t));
+        let kept = self.occ().and_then(|o| self.kept_sorts.get(&o));
         let Some(k) = kept.filter(|k| k.keep && !k.keys.is_empty()).cloned() else {
             return;
         };
@@ -976,36 +976,30 @@ impl App {
     /// Sorts the found set by `keys` (fields of the current table); the
     /// current record stays current (FND-04 §2.1).
     fn apply_sort(&mut self, keys: &[Key], blank_last: bool) {
-        let Some(tb) = self.table() else { return };
-        let Some(to) = self
-            .doc
-            .as_ref()
-            .and_then(|d| d.layouts.get(self.layout))
-            .map(|l| (l.table_occurrence & 0xFFF) as u32)
-        else {
+        let Some(o @ crate::Occ(to)) = self.occ() else {
             return;
         };
         let refs: Vec<(FieldRef, SortOrder)> = keys
             .iter()
-            .map(|(f, o)| {
+            .map(|(f, order)| {
                 // A related field's key: its occurrence above the field.
                 let r = FieldRef {
                     to: if f >> 16 == 0 { to } else { f >> 16 },
                     field: f & 0xFFFF,
                     repetition: 1,
                 };
-                (r, *o)
+                (r, *order)
             })
             .collect();
         let current = self.current_record();
-        let mut found = self.found(tb).clone();
+        let mut found = self.found(o).clone();
         if let Some(d) = &self.doc {
             script::sort(&d.db, to, &mut found, &refs, blank_last);
         }
         let at = found.iter().position(|r| Some(*r) == current);
-        self.found.insert(tb, found);
-        self.sorted.insert(tb, !keys.is_empty());
-        self.current.insert(tb, at.unwrap_or(0));
+        self.found.insert(o, found);
+        self.sorted.insert(o, !keys.is_empty());
+        self.current.insert(o, at.unwrap_or(0));
         let last = keys
             .iter()
             .map(|(f, o)| {
@@ -1016,7 +1010,7 @@ impl App {
                 (*f, o)
             })
             .collect();
-        self.last_sort.insert(tb, last);
+        self.last_sort.insert(o, last);
     }
 
     /// The Sort dialog (« Tri »), drawn as FileMaker's WPF dialog as
@@ -1302,7 +1296,7 @@ pouvez également modifier les critères qui seront enregistrés.",
             None => self.m5.save_name = Some(name),
             Some(true) => {
                 let reqs = std::mem::take(&mut self.m5.save_reqs);
-                let found = self.table().map_or(0, |t| self.found(t).len());
+                let found = self.occ().map_or(0, |o| self.found(o).len());
                 let found = u32::try_from(found).unwrap_or(u32::MAX);
                 let name = name.trim().to_string();
                 let lay = fmstore::update::Layout::default();

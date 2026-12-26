@@ -825,7 +825,7 @@ impl App {
         if let Some(i) = edit_at {
             // *Modifier*: Format de modèle, in Layout mode on that layout.
             if self.designer.is_none() {
-                self.layout = i;
+                self.show_layout(i);
                 self.enter_layout();
             } else if self.layout != i {
                 self.leave_layout(design::Then::Switch(i));

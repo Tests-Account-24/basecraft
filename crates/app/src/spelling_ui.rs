@@ -453,9 +453,9 @@ impl App {
                 }
                 _ => return,
             },
-            Scope::FoundSet => match self.table() {
-                Some(t) => self
-                    .found(t)
+            Scope::FoundSet => match self.occ().zip(self.table()) {
+                Some((o, t)) => self
+                    .found(o)
                     .clone()
                     .into_iter()
                     .flat_map(|r| self.spell_record(t, r))

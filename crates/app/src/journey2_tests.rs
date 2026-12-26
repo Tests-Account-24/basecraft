@@ -635,7 +635,11 @@ fn journey_go_to_numbers_and_requests() {
         "Requests › Perform Find"
     );
     let t = j.table("Num").unwrap().id;
-    assert_eq!(j.app().found.get(&t).map(Vec::len), Some(2), "Anne or Bob");
+    assert_eq!(
+        j.app().found.get(&j.app().on(t)).map(Vec::len),
+        Some(2),
+        "Anne or Bob"
+    );
     j.finish();
 }
 
@@ -1184,7 +1188,7 @@ fn journey_ddr_snapshot_ruler_about() {
     assert!(j.menu(&["File", "Open…"]), "File › Open…");
     let t = j.table("Rep").unwrap().id;
     assert_eq!(
-        j.app().found.get(&t).map(Vec::len),
+        j.app().found.get(&j.app().on(t)).map(Vec::len),
         Some(1),
         "the snapshot's found set in {}",
         j.app().front_name()

@@ -196,9 +196,6 @@ pub struct FoundState {
     pub sort: Vec<u32>,
     /// [`Window::sorted_now`].
     pub sorted_now: bool,
-    /// When it was put aside ([`stack_stamp`]): of a table's sets, the one
-    /// shown last has the highest.
-    pub left: u64,
 }
 
 /// Records of a found set's table moved: `f` gives each index its new
@@ -287,7 +284,7 @@ impl Window {
     }
 
     /// The found set shown, on table `table`.
-    fn found_state(&self, table: u32) -> FoundState {
+    pub fn found_state(&self, table: u32) -> FoundState {
         FoundState {
             table,
             found: self.found.clone(),
@@ -295,7 +292,6 @@ impl Window {
             sorted: self.sorted,
             sort: self.sort.clone(),
             sorted_now: self.sorted_now,
-            left: stack_stamp(),
         }
     }
 
@@ -1523,6 +1519,14 @@ fn layout_table(db: &Database, layout: u32) -> Option<(u32, &engine::Table)> {
     Some((to, db.table_of(to)?))
 }
 
+/// Layout `id` with what it holds; `None` where the account has no access
+/// to it: Go to Layout enters it all the same (FileMaker 26), but nothing
+/// of it is seen.
+fn seen_layout(db: &Database, id: u32) -> Option<&fmp12::layouts::Layout> {
+    let l = db.layouts.iter().find(|l| l.id == id)?;
+    (db.layout_access(id) != fmp12::security::NO_ACCESS).then_some(l)
+}
+
 /// Calculation environment of a step: the frame's locals, the engine's
 /// globals and the `Get` flags only a script knows.
 struct ScriptEnv<'a> {
@@ -1590,7 +1594,7 @@ fn object_shows(first: u64, count: u64, r: u16) -> bool {
 fn field_objects(host: &mut dyn Host, to: u32, field: u32) -> Vec<(u64, u64)> {
     let layout = host.window().layout;
     let db = host.db();
-    let Some(l) = db.layouts.iter().find(|l| l.id == layout) else {
+    let Some(l) = seen_layout(db, layout) else {
         return vec![];
     };
     l.objects
@@ -2560,7 +2564,7 @@ impl Engine {
         ws.file = own;
         ws.all = all.into_iter().map(|(_, f, n)| (f, n)).collect();
         let db = host.db();
-        let layout = db.layouts.iter().find(|l| l.id == w.layout);
+        let layout = seen_layout(db, w.layout);
         let total = db.table(table).map_or(0, |t| t.records.len());
         let mut flags: HashMap<&'static str, Value> = HashMap::new();
         flags.insert("scriptparameter", frame.param.clone());
@@ -2678,7 +2682,7 @@ impl Engine {
             let access = db.layout_records(l.id).saturating_sub(1);
             flags.insert("layoutaccess", num(access as usize));
         }
-        if let Some(t) = db.table(table) {
+        if let Some(t) = layout.and(db.table(table)) {
             flags.insert("layouttablename", Value::text(&t.name));
         }
         flags.insert("sortstate", num(w.sorted as usize));
@@ -3247,10 +3251,7 @@ impl Engine {
                     w.found.to_vec()
                 };
                 let db = host.db();
-                let mut fields: Vec<u32> = db
-                    .layouts
-                    .iter()
-                    .find(|l| l.id == w.layout)
+                let mut fields: Vec<u32> = seen_layout(db, w.layout)
                     .map(|l| {
                         l.objects
                             .iter()
@@ -3345,7 +3346,13 @@ impl Engine {
                         navsteps::layout_numbered(all, n).unwrap_or(0)
                     }
                 };
-                self.go_to_layout(host, target)?;
+                match dest {
+                    // FileMaker 26: the one chosen in the list is entered
+                    // without access too, and shows nothing.
+                    LayoutDest::Layout(_) => self.enter_layout(host, target)?,
+                    // 🔸 By number, or the original layout.
+                    _ => self.go_to_layout(host, target)?,
+                }
             }
             (
                 StepParams::GoToRecord {
@@ -3440,14 +3447,12 @@ impl Engine {
                 };
                 // SCR-11 §2.4: case ignored; 5 for no name, 116 for none.
                 let layout = host.window().layout;
-                let named = host.db().layouts.iter().find(|l| l.id == layout).map_or(
-                    Err(error::OBJECT_MISSING as u16),
-                    |l| {
+                let named =
+                    seen_layout(host.db(), layout).map_or(Err(error::OBJECT_MISSING as u16), |l| {
                         let all = l.objects.iter().map(|o| (o, Some(&o.name)));
                         navsteps::object_named(all, &n)
                             .map(|o| (o.name.clone(), o.field, o.repetitions))
-                    },
-                );
+                    });
                 let (n, field, shown) = named.map_err(u32::from)?;
                 // SCR-11 v1.4 §2.9: the repetition given, or the object's
                 // first shown one; otherwise 102 and no field, object or
@@ -3873,6 +3878,11 @@ impl Engine {
         if host.db().layout_access(layout) == fmp12::security::NO_ACCESS {
             return Err(engine::PRIVILEGES);
         }
+        self.enter_layout(host, layout)
+    }
+
+    /// [`Self::go_to_layout`], whatever the account's access to it.
+    fn enter_layout(&mut self, host: &mut dyn Host, layout: u32) -> Result<(), u32> {
         self.commit(host)?;
         let current = host.window().layout;
         let db = host.db();

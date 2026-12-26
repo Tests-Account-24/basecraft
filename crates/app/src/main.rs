@@ -149,6 +149,11 @@ struct Active {
 
 use script::View;
 
+/// A table occurrence, the key of a window's found sets: each occurrence
+/// has its own (FileMaker 26), with its current record and its sort.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Occ(u32);
+
 /// A find request as the app keeps it: criteria by field, omit.
 type FindRequest = (BTreeMap<u32, String>, bool);
 
@@ -169,10 +174,11 @@ struct App {
     doc: Option<Doc>,
     error: Option<String>,
     layout: usize,
-    /// Found set per base table (record indexes), and the current position.
-    found: BTreeMap<u32, Vec<usize>>,
-    current: BTreeMap<u32, usize>,
-    sorted: BTreeMap<u32, bool>,
+    /// Found set per table occurrence (record indexes), and the current
+    /// position.
+    found: BTreeMap<Occ, Vec<usize>>,
+    current: BTreeMap<Occ, usize>,
+    sorted: BTreeMap<Occ, bool>,
     mode: Option<Mode>,
     /// Find request being edited: field id → criterion.
     request: BTreeMap<u32, String>,
@@ -235,11 +241,11 @@ struct App {
     /// The running script was started by a trigger: its layout changes do
     /// not fire more triggers (no trigger loops).
     from_trigger: bool,
-    /// Sort last applied to each table's found set, read through
+    /// Sort last applied to each found set, read through
     /// [`App::current_sort`] (sub-summaries, exports).
-    last_sort: BTreeMap<u32, Vec<(u32, Order)>>,
-    /// The user's last sort of each table: the Sort dialog opens on it.
-    kept_sorts: BTreeMap<u32, browse::Kept>,
+    last_sort: BTreeMap<Occ, Vec<(u32, Order)>>,
+    /// The user's last sort of each occurrence: the Sort dialog opens on it.
+    kept_sorts: BTreeMap<Occ, browse::Kept>,
     /// Preview mode: current page and page count.
     page: usize,
     pages: usize,
@@ -1363,8 +1369,9 @@ impl App {
 
     /// The window as scripts see it: layout, mode, found set, record.
     fn script_window(&mut self) -> Option<script::Window> {
-        let t = self.table()?;
-        let found = self.found(t).clone();
+        let o = self.window_occ()?;
+        let t = self.table_in(o)?;
+        let found = self.found(o).clone();
         let d = self.doc.as_ref()?;
         let mut window = script::Window {
             view: self.view,
@@ -1379,9 +1386,9 @@ impl App {
             window.name = d.name.clone();
         }
         window.found = found.into();
-        window.current = *self.current.get(&t).unwrap_or(&0);
-        window.sorted = self.sorted.get(&t).copied().unwrap_or(false);
-        window.sort = self.current_sort().iter().map(|(f, _)| *f).collect();
+        window.current = *self.current.get(&o).unwrap_or(&0);
+        window.sorted = self.sorted.get(&o).copied().unwrap_or(false);
+        window.sort = self.sort_of(o).iter().map(|(f, _)| *f).collect();
         window.host = script::HostInfo {
             file_name: d.name.clone(),
             file_path: d.path.as_ref().map_or_else(String::new, |p| {
@@ -1434,99 +1441,60 @@ impl App {
         Some(window)
     }
 
-    /// [`App::script_window`] with the found sets of the other tables, for
-    /// the layouts a script goes to (SCR-11 §2.1).
-    // ponytail: the app keeps one found set per table, the script engine
-    // one per occurrence ([`script::Window::saved`], kept in `win`): once
-    // the user changes a table's set, its occurrences share it.
+    /// [`App::script_window`] with the found sets of the other occurrences,
+    /// for the layouts a script goes to (SCR-11 §2.1).
     fn whole_window(&mut self) -> Option<script::Window> {
         let mut w = self.script_window()?;
-        let t = self.table();
-        let d = self.doc.as_ref()?;
-        let db = &d.db;
-        let here = (d.layouts.get(self.layout)?.table_occurrence & 0xFFF) as u32;
-        // Each table's set as the last run left it: the one then shown, or
-        // the last one put aside.
-        let mut last: BTreeMap<u32, (u32, &Vec<usize>)> = BTreeMap::new();
-        for (to, s) in in_order(&self.win.saved) {
-            last.insert(s.table, (to, &s.found));
-        }
-        if let Some(l) = db.layouts.iter().find(|l| l.id == self.win.layout) {
-            let to = (l.table_occurrence & 0xFFF) as u32;
-            if let Some(b) = db.table_of(to) {
-                last.insert(b.id, (to, &self.win.found));
-            }
-        }
-        for l in &db.layouts {
-            let to = (l.table_occurrence & 0xFFF) as u32;
-            if to == here || w.saved.contains_key(&to) {
-                continue;
-            }
-            let Some(b) = db.table_of(to).map(|x| x.id) else {
+        let here = self.window_occ()?;
+        for (&o, found) in self.found.iter().filter(|x| *x.0 != here) {
+            let Some(table) = self.table_in(o) else {
                 continue;
             };
-            let Some(found) = self.found.get(&b) else {
-                continue;
+            let set = script::FoundState {
+                table,
+                found: found.clone().into(),
+                current: self.current.get(&o).copied().unwrap_or(0),
+                sorted: self.sorted.get(&o) == Some(&true),
+                sort: self.sort_of(o).iter().map(|k| k.0).collect(),
+                sorted_now: false,
             };
-            let own = self.win.saved.get(&to).filter(|s| s.table == b);
-            // The last one is the app's, with its current record.
-            let kept = own.filter(|_| last.get(&b).is_some_and(|l| l.0 != to && l.1 == found));
-            // Another occurrence of the layout's table without one takes the
-            // window's when it is shown.
-            if kept.is_none() && Some(b) == t {
-                continue;
-            }
-            let set = kept.cloned().unwrap_or_else(|| {
-                let sorted = self.sorted.get(&b) == Some(&true);
-                let sort = self.last_sort.get(&b).filter(|_| sorted);
-                std::sync::Arc::new(script::FoundState {
-                    table: b,
-                    found: found.clone().into(),
-                    current: self.current.get(&b).copied().unwrap_or(0),
-                    sorted,
-                    sort: sort.map_or(Vec::new(), |s| s.iter().map(|k| k.0).collect()),
-                    sorted_now: false,
-                    left: script::stack_stamp(),
-                })
-            });
-            w.saved.insert(to, set);
+            w.saved.insert(o.0, std::sync::Arc::new(set));
         }
         Some(w)
     }
 
-    /// Takes a window's found sets back: its layout's and, of the other
-    /// tables, the last one shown.
+    /// Takes a window's found sets back, all of them ([`Self::whole_window`]).
     fn take_found(&mut self, window: script::Window) {
-        let t = self.table();
-        for (_, s) in in_order(&window.saved).filter(|(_, s)| Some(s.table) != t) {
-            self.found.insert(s.table, s.found.to_vec());
-            self.current.insert(s.table, s.current);
-            self.sorted.insert(s.table, s.sorted);
-            self.take_sort(s.table, s.sorted.then_some(&s.sort), s.sorted_now);
+        let Some(here) = self.window_occ() else {
+            return;
+        };
+        self.found.clear();
+        self.current.clear();
+        self.sorted.clear();
+        let shown = window.found_state(self.table_in(here).unwrap_or(0));
+        let saved = window.saved.into_iter();
+        let saved = saved.map(|(to, s)| (Occ(to), std::sync::Arc::unwrap_or_clone(s)));
+        for (o, s) in saved.chain([(here, shown)]) {
+            self.take_sort(o, s.sorted.then_some(&s.sort), s.sorted_now);
+            self.found.insert(o, s.found.into_inner());
+            self.current.insert(o, s.current);
+            self.sorted.insert(o, s.sorted);
         }
-        if let Some(t) = t {
-            self.found.insert(t, window.found.into_inner());
-            self.current.insert(t, window.current);
-            self.sorted.insert(t, window.sorted);
-            let sort = window.sorted.then_some(&window.sort);
-            self.take_sort(t, sort, window.sorted_now);
-        }
-        // Read once: a sort the user makes later is his.
+        // Read once: a sort the user makes later is his. The other found
+        // sets are the app's now.
         self.win.sorted_now = false;
-        for s in self.win.saved.values_mut().filter(|s| s.sorted_now) {
-            std::sync::Arc::make_mut(s).sorted_now = false;
-        }
+        self.win.saved.clear();
     }
 
-    /// LAY-12 §2.4: the script's sort of table `t` (its fields; none when
+    /// LAY-12 §2.4: the script's sort of occurrence `o` (its fields; none when
     /// unsorted) is the found set's (sub-summaries in List view and
     /// Preview). `now`: a script made it, so the order is not the one the
     /// user kept.
-    fn take_sort(&mut self, t: u32, sort: Option<&Vec<u32>>, now: bool) {
+    fn take_sort(&mut self, o: Occ, sort: Option<&Vec<u32>>, now: bool) {
         if now {
-            self.kept_sorts.remove(&t);
+            self.kept_sorts.remove(&o);
         }
-        let last = self.last_sort.entry(t).or_default();
+        let last = self.last_sort.entry(o).or_default();
         match sort {
             None => last.clear(),
             // ponytail: `sort` has no directions; the groups only need the
@@ -1547,11 +1515,7 @@ impl App {
         let l = d.layouts.get(self.layout)?;
         let p = l.objects.iter().find(|o| o.id == portal)?;
         let lto = (l.table_occurrence & 0xFFF) as u32;
-        let found = self
-            .found
-            .get(&d.db.table_of(lto)?.id)
-            .cloned()
-            .unwrap_or_default();
+        let found = self.found.get(&Occ(lto)).cloned().unwrap_or_default();
         let row = script::PortalRecord {
             to: pto,
             record: id,
@@ -1625,13 +1589,10 @@ impl App {
         if window.id != self.win.id {
             self.leave_sorts();
         }
-        let d = self.doc.as_ref()?;
         self.view = window.view;
         (self.page, self.pages) = (window.page, window.pages);
         self.win = window.clone();
-        if let Some(i) = d.layouts.iter().position(|l| l.id == window.layout) {
-            self.layout = i;
-        }
+        self.show_layout_id(window.layout);
         self.mode = Some(match window.mode {
             script::Mode::Find => Mode::Find,
             script::Mode::Preview => Mode::Preview,
@@ -2244,35 +2205,138 @@ impl App {
         self.data_viewer = open;
     }
 
-    /// Base table id of the current layout.
-    fn table(&self) -> Option<u32> {
+    /// Table occurrence of the current layout; none on one the account has
+    /// no access to ([`Self::no_access`]).
+    fn occ(&self) -> Option<Occ> {
         let d = self.doc.as_ref()?;
         let l = d.layouts.get(self.layout)?;
-        Some(d.db.table_of((l.table_occurrence & 0xFFF) as u32)?.id)
+        let to = (l.table_occurrence & 0xFFF) as u32;
+        d.db.table_of(to).map(|_| Occ(to))
     }
 
-    fn found(&mut self, t: u32) -> &mut Vec<usize> {
+    /// [`Self::occ`], that of a layout without access too: what scripts
+    /// work on.
+    fn window_occ(&self) -> Option<Occ> {
+        self.occ().or_else(|| {
+            let d = self.doc.as_ref()?;
+            let id = d.layouts.get(self.layout)?.id;
+            let l = d.db.layouts.iter().find(|l| l.id == id)?;
+            let to = (l.table_occurrence & 0xFFF) as u32;
+            d.db.table_of(to).map(|_| Occ(to))
+        })
+    }
+
+    /// Base table id of occurrence `o`.
+    fn table_in(&self, o: Occ) -> Option<u32> {
+        Some(self.doc.as_ref()?.db.table_of(o.0)?.id)
+    }
+
+    /// Occurrence whose found set a test on table `t` means: the current
+    /// layout's, else the first layout's on `t`.
+    #[cfg(test)]
+    fn on(&self, t: u32) -> Occ {
+        let ls = self.doc.iter().flat_map(|d| &d.layouts);
+        let all = ls.map(|l| Occ((l.table_occurrence & 0xFFF) as u32));
+        let mut all = self.occ().into_iter().chain(all);
+        all.find(|o| self.table_in(*o) == Some(t)).unwrap()
+    }
+
+    /// Base table id of the current layout.
+    fn table(&self) -> Option<u32> {
+        self.table_in(self.occ()?)
+    }
+
+    /// The current layout is one the account has no access to: a script
+    /// went there ([`Self::show_layout_id`]).
+    fn no_access(&self) -> bool {
+        let d = self.doc.as_ref();
+        d.and_then(|d| d.layouts.get(self.layout))
+            .is_some_and(|l| l.table_occurrence == 0)
+    }
+
+    /// Shows layout `id`, where a script went. One the account has no
+    /// access to is not in the app's list: while it is shown, an empty one
+    /// with no name, no table and no object stands for it at the end.
+    fn show_layout_id(&mut self, id: u32) {
+        let Some(d) = self.doc.as_mut() else { return };
+        d.layouts.retain(|l| l.table_occurrence != 0);
+        let mut i = d.layouts.iter().position(|l| l.id == id);
+        if i.is_none()
+            && d.db.layout_access(id) == fmp12::security::NO_ACCESS
+            && d.db.layouts.iter().any(|l| l.id == id && l.is_layout())
+        {
+            i = Some(d.layouts.len());
+            d.layouts.push(Layout {
+                id,
+                flags: fmp12::layouts::setup::HIDDEN,
+                ..Default::default()
+            });
+        }
+        let last = d.layouts.len().saturating_sub(1);
+        self.layout = i.unwrap_or(self.layout.min(last));
+    }
+
+    /// Shows layout `i`. SCR-11 §2.1, as the script engine: its occurrence's
+    /// own found set comes back; one not shown yet takes the window's when
+    /// it is on the same table.
+    pub(crate) fn show_layout(&mut self, i: usize) {
+        use fmstore::runtime::navsteps::{Entered, entered};
+        let from = self.window_occ();
+        if let Some(o) = from {
+            // No entry is every record: kept so for when it comes back.
+            self.found(o);
+        }
+        let l = self.doc.as_ref().and_then(|d| d.layouts.get(i));
+        if let Some(id) = l.map(|l| l.id) {
+            self.show_layout_id(id);
+        }
+        let (Some(from), Some(to)) = (from, self.window_occ()) else {
+            return;
+        };
+        let (Some(here), Some(t)) = (self.table_in(from), self.table_in(to)) else {
+            return;
+        };
+        let saved = self.found.contains_key(&to).then_some(t);
+        if entered(saved, t, here) != Entered::Kept {
+            return;
+        }
+        fn copy<V: Clone>(m: &mut BTreeMap<Occ, V>, from: Occ, to: Occ) {
+            if let Some(v) = m.get(&from).cloned() {
+                m.insert(to, v);
+            }
+        }
+        copy(&mut self.found, from, to);
+        copy(&mut self.current, from, to);
+        copy(&mut self.sorted, from, to);
+        copy(&mut self.last_sort, from, to);
+        copy(&mut self.kept_sorts, from, to);
+    }
+
+    /// Occurrence `o`'s found set: every record until something changes it.
+    fn found(&mut self, o: Occ) -> &mut Vec<usize> {
         let n = self
             .doc
             .as_ref()
-            .and_then(|d| d.db.table(t))
+            .and_then(|d| d.db.table_of(o.0))
             .map_or(0, |t| t.records.len());
-        self.found.entry(t).or_insert_with(|| (0..n).collect())
+        self.found.entry(o).or_insert_with(|| (0..n).collect())
     }
 
-    /// The sort the current table's found set is in; none when it is not
-    /// sorted (any more).
+    /// The sort the current found set is in; none when it is not sorted
+    /// (any more).
     fn current_sort(&self) -> &[(u32, Order)] {
-        self.table()
-            .filter(|t| self.sorted.get(t) == Some(&true))
-            .and_then(|t| self.last_sort.get(&t))
-            .map_or(&[], Vec::as_slice)
+        self.occ().map_or(&[], |o| self.sort_of(o))
+    }
+
+    fn sort_of(&self, o: Occ) -> &[(u32, Order)] {
+        let sorted = self.sorted.get(&o) == Some(&true);
+        (self.last_sort.get(&o).filter(|_| sorted)).map_or(&[], Vec::as_slice)
     }
 
     fn current_record(&mut self) -> Option<usize> {
-        let t = self.table()?;
-        let pos = *self.current.get(&t).unwrap_or(&0);
-        self.found(t).get(pos).copied()
+        let o = self.occ()?;
+        let pos = *self.current.get(&o).unwrap_or(&0);
+        self.found(o).get(pos).copied()
     }
 
     /// The current layout's table and current record.
@@ -2284,15 +2348,17 @@ impl App {
         if !self.commit() {
             return;
         }
-        let Some(t) = self.table() else { return };
+        let (Some(o), Some(t)) = (self.occ(), self.table()) else {
+            return;
+        };
         let Some(d) = self.doc.as_mut() else { return };
         let Some(r) = d.db.new_record(t) else {
             return;
         };
-        let f = self.found(t);
+        let f = self.found(o);
         f.push(r);
         let n = f.len();
-        self.current.insert(t, n - 1);
+        self.current.insert(o, n - 1);
         self.created = Some((t, r));
         self.changed(t);
         // As FileMaker: typing goes into the new record's first field.
@@ -2304,15 +2370,17 @@ impl App {
         if !self.commit() {
             return;
         }
-        let Some(t) = self.table() else { return };
-        let pos = *self.current.get(&t).unwrap_or(&0);
-        let found = self.found(t).clone();
+        let (Some(o), Some(t)) = (self.occ(), self.table()) else {
+            return;
+        };
+        let pos = *self.current.get(&o).unwrap_or(&0);
+        let found = self.found(o).clone();
         let Some(d) = self.doc.as_ref() else { return };
         let (_, pos) = engine::show_all(&d.db, t, &found, pos);
         // No entry is every record, in creation order.
-        self.found.remove(&t);
-        self.sorted.remove(&t);
-        self.current.insert(t, pos);
+        self.found.remove(&o);
+        self.sorted.remove(&o);
+        self.current.insert(o, pos);
     }
 
     fn enter_find(&mut self) {
@@ -2368,28 +2436,30 @@ impl App {
 
     /// Records › Omit Record: removes the current record from the found set.
     fn omit_record(&mut self) {
-        let Some(t) = self.table() else { return };
+        let Some(o) = self.occ() else { return };
         if !self.commit() {
             return;
         }
-        let pos = *self.current.get(&t).unwrap_or(&0);
+        let pos = *self.current.get(&o).unwrap_or(&0);
         let mut pos = pos;
-        let _ = engine::omit(self.found(t), &mut pos, 1);
-        self.current.insert(t, pos);
+        let _ = engine::omit(self.found(o), &mut pos, 1);
+        self.current.insert(o, pos);
     }
 
     /// Records › Show Omitted Only: swaps the found set with its complement.
     fn show_omitted(&mut self) {
-        let Some(t) = self.table() else { return };
+        let (Some(o), Some(t)) = (self.occ(), self.table()) else {
+            return;
+        };
         if !self.commit() {
             return;
         }
-        let f = self.found(t).clone();
+        let f = self.found(o).clone();
         let Some(d) = self.doc.as_ref() else { return };
         let omitted = engine::show_omitted(&d.db, t, &f);
-        self.found.insert(t, omitted);
-        self.sorted.remove(&t);
-        self.current.insert(t, 0);
+        self.found.insert(o, omitted);
+        self.sorted.remove(&o);
+        self.current.insert(o, 0);
     }
 
     /// View › Layout Mode: edits a copy of the current layout.
@@ -2450,7 +2520,7 @@ impl App {
             }
             design::Then::Switch(i) if !self.may_edit_layout(i) => self.deny(),
             design::Then::Switch(i) => {
-                self.layout = i;
+                self.show_layout(i);
                 self.designer = self.doc.as_ref().map(|d| design::Designer::new(d, i));
             }
             // Layouts menu: written to the file (unsaved edits of the
@@ -2534,7 +2604,12 @@ impl App {
     /// Draws the current layout: form (current record), list (body part
     /// repeated per record) or table (one row per record).
     fn content(&mut self, ui: &mut egui::Ui) {
-        let Some(t) = self.table() else { return };
+        if self.no_access() {
+            return no_access_page(ui);
+        }
+        let (Some(o), Some(t)) = (self.occ(), self.table()) else {
+            return;
+        };
         // The tab order's first field; when it did not take the insertion
         // point (hidden, view only), the first drawn.
         let entry = std::mem::take(&mut self.find_focus)
@@ -2546,8 +2621,8 @@ impl App {
             }
         });
         let record = self.current_record();
-        let found = self.found(t).clone();
-        let pos = self.current.get(&t).copied().unwrap_or(0);
+        let found = self.found(o).clone();
+        let pos = self.current.get(&o).copied().unwrap_or(0);
         let mode = self.mode();
         let view = self.view;
         let globals = self
@@ -3803,14 +3878,17 @@ fn data_fingerprint(db: &Database) -> u64 {
     h.finish()
 }
 
-/// The found sets a window keeps ([`script::Window::saved`]), the one shown
-/// last at the end.
-fn in_order(
-    saved: &BTreeMap<u32, std::sync::Arc<script::FoundState>>,
-) -> impl Iterator<Item = (u32, &script::FoundState)> {
-    let mut v: Vec<_> = saved.iter().map(|(to, s)| (*to, &**s)).collect();
-    v.sort_by_key(|s| s.1.left);
-    v.into_iter()
+/// A layout the account has no access to, as FileMaker 26 shows it: a grey
+/// page with a boxed « <No Access> » at the top left.
+fn no_access_page(ui: &mut egui::Ui) {
+    ui.painter()
+        .rect_filled(ui.max_rect(), 0.0, Color32::from_gray(192));
+    egui::Frame::NONE
+        .stroke(egui::Stroke::new(1.0, Color32::BLACK))
+        .inner_margin(4.0)
+        .show(ui, |ui| {
+            ui.colored_label(Color32::BLACK, tr(engine::NO_ACCESS_TEXT))
+        });
 }
 
 /// The app as a script host. Dialogs and pauses suspend the run (see
@@ -6378,8 +6456,7 @@ pub(crate) mod tests {
         app.go_to_layout(list);
         assert_eq!(app.trigger_queue.front().map(|t| t.0), Some(3));
         app.run_triggers();
-        let t = app.table().unwrap();
-        assert_eq!(app.sorted.get(&t), Some(&true));
+        assert_eq!(app.sorted.get(&app.occ().unwrap()), Some(&true));
         assert!(app.active.is_none());
     }
 

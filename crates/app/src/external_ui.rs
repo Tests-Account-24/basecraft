@@ -565,10 +565,16 @@ impl App {
             fmp12::graph::external_source(*t)
                 .is_none_or(|s| files.contains_key(&s) && !fresh.contains(&s))
         };
-        self.found.retain(|t, _| kept(t));
-        self.current.retain(|t, _| kept(t));
-        self.sorted.retain(|t, _| kept(t));
-        let ids = ids.into_iter().filter(|(t, _)| kept(t)).collect();
+        let table = |o: &crate::Occ| Some(d.db.table_of(o.0)?.id);
+        let gone: Vec<crate::Occ> = (self.found.keys().copied())
+            .filter(|o| !table(o).is_some_and(|t| kept(&t)))
+            .collect();
+        for o in &gone {
+            self.found.remove(o);
+            self.current.remove(o);
+            self.sorted.remove(o);
+        }
+        let ids = ids.into_iter().filter(|(o, _)| !gone.contains(o)).collect();
         self.restore_found(ids);
     }
 }

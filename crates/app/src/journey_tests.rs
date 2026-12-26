@@ -890,7 +890,7 @@ fn from_scratch_user_journey() {
     j.h.key_press(egui::Key::Enter);
     j.run(4);
     let t = j.table("Clients").unwrap().id;
-    let found = j.app().found.get(&t).cloned();
+    let found = j.app().found.get(&j.app().on(t)).cloned();
     assert_eq!(found, Some(vec![0]), "step 7: find Alice");
     assert!(
         j.menu(&["Records", "Show All Records"]),
@@ -904,7 +904,7 @@ fn from_scratch_user_journey() {
     assert!(j.click(browse::t("Move")), "step 7: Move");
     assert!(j.click(browse::t("Descending order")), "step 7: Descending");
     assert!(j.click(browse::t("Sort")), "step 7: Sort button");
-    let sorted = j.app().found.get(&t).cloned();
+    let sorted = j.app().found.get(&j.app().on(t)).cloned();
     assert_eq!(sorted, Some(vec![1, 0]), "step 7: sorted descending");
     // (Show All Records was done before sorting: FileMaker greys it while
     // every record is shown.)

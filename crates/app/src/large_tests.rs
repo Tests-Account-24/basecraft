@@ -82,8 +82,8 @@ fn big(n: usize, m: usize) -> (App, Ids) {
         ..Default::default()
     }];
     app.mode = Some(Mode::Browse);
-    app.found.insert(t, (0..n).collect());
-    app.current.insert(t, 0);
+    app.found.insert(app.on(t), (0..n).collect());
+    app.current.insert(app.on(t), 0);
     let ids = Ids {
         big: (t, to),
         small: (st, sto),
@@ -204,7 +204,7 @@ fn a_summary_field_shows_the_found_sets_total() {
     for view in [View::Form, View::Table] {
         let (mut app, i) = big(5000, 0);
         place(&mut app, (i.big.1, i.total), 10.0);
-        app.found.insert(i.big.0, (0..1234).collect());
+        app.found.insert(app.on(i.big.0), (0..1234).collect());
         let mut h = shown_as(app, view);
         assert!(idle(&mut h) < 500, "{view:?}");
         assert!(drawn(&h).iter().any(|t| t.0 == "1234"), "{view:?}");
@@ -315,8 +315,8 @@ fn preview_lays_the_pages_out_once() {
         ..Default::default()
     });
     app.last_sort
-        .insert(i.big.0, vec![(i.name, Order::Ascending)]);
-    app.sorted.insert(i.big.0, true);
+        .insert(app.on(i.big.0), vec![(i.name, Order::Ascending)]);
+    app.sorted.insert(app.on(i.big.0), true);
     app.mode = Some(Mode::Preview);
     let (first, mut h) = reads(|| shown_as(app, View::Form));
     assert!(first >= 4000);
@@ -324,7 +324,8 @@ fn preview_lays_the_pages_out_once() {
     assert!(work < 200, "{first} then {work}");
     let pages = h.state().pages;
     // Another found set: laid out again.
-    h.state_mut().found.insert(i.big.0, (0..100).collect());
+    let o = h.state().on(i.big.0);
+    h.state_mut().found.insert(o, (0..100).collect());
     h.run_steps(2);
     assert!(h.state().pages < pages);
 }
@@ -421,7 +422,7 @@ fn large_timings() {
         .iter()
         .map(|r| r.id)
         .collect();
-    app.current.insert(i.big.0, 0);
+    app.current.insert(app.on(i.big.0), 0);
     assert_eq!(app.table(), Some(i.big.0));
     time("delete 5000 of 10 000 records", 1, || {
         app.delete_records(&(0..5000).collect::<Vec<_>>())

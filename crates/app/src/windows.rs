@@ -160,13 +160,10 @@ impl App {
     }
 }
 
-/// What a window keeps besides its `script::Window`: the found sets of the
-/// other tables, the find requests being edited, Layout mode.
+/// What a window keeps besides its `script::Window` (which has its found
+/// sets): the find requests being edited, the sorts, Layout mode.
 #[derive(Default)]
 pub struct Extras {
-    found: BTreeMap<u32, Vec<usize>>,
-    current: BTreeMap<u32, usize>,
-    sorted: BTreeMap<u32, bool>,
     designer: Option<design::Designer>,
     request: BTreeMap<u32, String>,
     omit: bool,
@@ -175,8 +172,8 @@ pub struct Extras {
     req_was: Option<(usize, crate::FindRequest)>,
     tabs: BTreeMap<u64, u64>,
     page: usize,
-    last_sort: BTreeMap<u32, Vec<(u32, engine::Order)>>,
-    kept_sorts: BTreeMap<u32, crate::browse::Kept>,
+    last_sort: BTreeMap<crate::Occ, Vec<(u32, engine::Order)>>,
+    kept_sorts: BTreeMap<crate::Occ, crate::browse::Kept>,
 }
 
 /// The windows of one open file.
@@ -304,13 +301,7 @@ impl App {
     pub fn apply_window(&mut self, window: script::Window) {
         self.view = window.view;
         self.win = window.clone();
-        if let Some(i) = self
-            .doc
-            .as_ref()
-            .and_then(|d| d.layouts.iter().position(|l| l.id == window.layout))
-        {
-            self.layout = i;
-        }
+        self.show_layout_id(window.layout);
         self.mode = Some(match window.mode {
             script::Mode::Find => Mode::Find,
             script::Mode::Preview => Mode::Preview,
@@ -326,12 +317,6 @@ impl App {
             e.records_removed(&d.db, t, del);
             self.win.records_removed(&d.db, t, del);
         }
-        for x in self.wins.extras.values_mut() {
-            if let Some(f) = x.found.get_mut(&t) {
-                let at = x.current.entry(t).or_default();
-                script::renumber_set(f, at, &|r| script::after_removal(del, r));
-            }
-        }
     }
 
     /// [`Self::back_windows_forget`] when records of `t` moved.
@@ -339,12 +324,6 @@ impl App {
         if let (Some(e), Some(d)) = (self.engine.as_mut(), self.doc.as_ref()) {
             e.records_moved(&d.db, t, m);
             self.win.records_moved(&d.db, t, m);
-        }
-        for x in self.wins.extras.values_mut() {
-            if let Some(f) = x.found.get_mut(&t) {
-                let sorted = x.sorted.get(&t) == Some(&true);
-                m.found_set(f, x.current.entry(t).or_default(), sorted);
-            }
         }
     }
 
@@ -362,9 +341,6 @@ impl App {
 
     fn swap_extras(&mut self, x: &mut Extras) {
         use std::mem::swap;
-        swap(&mut self.found, &mut x.found);
-        swap(&mut self.current, &mut x.current);
-        swap(&mut self.sorted, &mut x.sorted);
         swap(&mut self.designer, &mut x.designer);
         swap(&mut self.request, &mut x.request);
         swap(&mut self.omit, &mut x.omit);
@@ -456,9 +432,6 @@ impl App {
         e.windows.push(front.clone());
         let mut x = Extras::default();
         self.swap_extras(&mut x);
-        self.found.clone_from(&x.found);
-        self.current.clone_from(&x.current);
-        self.sorted.clone_from(&x.sorted);
         self.request.clone_from(&x.request);
         self.omit = x.omit;
         self.requests.clone_from(&x.requests);

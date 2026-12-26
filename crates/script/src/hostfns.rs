@@ -50,7 +50,7 @@ impl Seen<'_> {
     }
 
     fn layout(&self) -> Option<&Layout> {
-        self.db.layouts.iter().find(|l| l.id == self.window.layout)
+        crate::seen_layout(self.db, self.window.layout)
     }
 
     /// GetLayoutObjectAttribute ( objectName ; attributeName ;

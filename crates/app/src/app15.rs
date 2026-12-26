@@ -421,9 +421,9 @@ impl App {
 
     /// The snapshot of the window (§2.3.2), `None` without a file.
     pub(crate) fn snapshot(&mut self, addresses: &[String]) -> Option<Snapshot> {
-        let t = self.table()?;
-        let found = self.found(t).clone();
-        let pos = self.current.get(&t).copied().unwrap_or(0);
+        let (o, t) = (self.occ()?, self.table()?);
+        let found = self.found(o).clone();
+        let pos = self.current.get(&o).copied().unwrap_or(0);
         let d = self.doc.as_ref()?;
         let tb = d.db.table(t)?;
         let l = d.layouts.get(self.layout)?;
@@ -583,10 +583,13 @@ impl App {
             .get(&s.selected)
             .and_then(|r| found.iter().position(|x| x == r))
             .unwrap_or(0);
-        let t = s.base_table;
-        self.found.insert(t, found);
-        self.current.insert(t, pos);
-        self.sorted.insert(t, !s.sort.is_empty());
+        let here = self.table() == Some(s.base_table);
+        let Some(o) = self.occ().filter(|_| here) else {
+            return;
+        };
+        self.found.insert(o, found);
+        self.current.insert(o, pos);
+        self.sorted.insert(o, !s.sort.is_empty());
         let keys = s
             .sort
             .iter()
@@ -599,7 +602,7 @@ impl App {
                 (f.id, o)
             })
             .collect();
-        self.last_sort.insert(t, keys);
+        self.last_sort.insert(o, keys);
         self.set_view(match s.view.as_str() {
             "list" => View::List,
             "table" => View::Table,
@@ -1044,10 +1047,10 @@ impl App {
 
     /// The `mailto:` URLs of dialog `m` on this window's records.
     pub(crate) fn mail_urls(&mut self, m: &Mail) -> Vec<String> {
-        let Some(t) = self.table() else {
+        let (Some(o), Some(t)) = (self.occ(), self.table()) else {
             return Vec::new();
         };
-        let found = self.found(t).clone();
+        let found = self.found(o).clone();
         let current = self.current_record();
         let Some(d) = self.doc.as_ref() else {
             return Vec::new();
@@ -1098,8 +1101,9 @@ mod tests {
         let file = dir.join("shop.fmp12");
         app.doc.as_mut().unwrap().path = Some(file.clone());
         let before = app.doc.as_ref().unwrap().file.bytes().to_vec();
-        app.found.insert(t, vec![4, 0, 1, 2]);
-        app.current.insert(t, 1);
+        let o = app.occ().unwrap();
+        app.found.insert(o, vec![4, 0, 1, 2]);
+        app.current.insert(o, 1);
         let ids: Vec<u32> = {
             let tb = app.doc.as_ref().unwrap().db.table(t).unwrap();
             [4, 0, 1, 2].iter().map(|r| tb.records[*r].id).collect()
@@ -1121,13 +1125,13 @@ mod tests {
         app.browse_mode();
         let link = dir.join("S1.fmpsl");
         std::fs::write(&link, &text).unwrap();
-        app.found.remove(&t);
-        app.current.insert(t, 0);
+        app.found.remove(&o);
+        app.current.insert(o, 0);
         app.open_snapshot(&link);
         assert_eq!(app.front_name(), "S1", "S03");
         assert_eq!(app.window_names().len(), 2);
-        assert_eq!(app.found[&t], [4, 0, 1, 2]);
-        assert_eq!(app.current[&t], 1);
+        assert_eq!(app.found[&o], [4, 0, 1, 2]);
+        assert_eq!(app.current[&o], 1);
         assert_eq!(app.mode(), Mode::Browse);
         assert_eq!(app.doc.as_ref().unwrap().file.bytes(), &before[..]);
         std::fs::remove_dir_all(&dir).unwrap();

@@ -600,6 +600,7 @@ impl Export<'_> {
                 .layouts
                 .iter()
                 .find(|l| Some(l.id) == self.layout)
+                .filter(|l| self.db.layout_access(l.id) != fmp12::security::NO_ACCESS)
                 .map_or("", |l| l.name.as_str()),
             false => "",
         };

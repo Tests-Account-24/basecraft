@@ -710,7 +710,12 @@ fn related(t: &mut Tally, nav: &Nav) {
             ..Related::default()
         });
         let id = format!("N21 current layout P, external {external_layouts}");
-        t.log(nav, &id, vec![s, nav.lg("a")], &line("a", "414/P//0/0//50/1"));
+        t.log(
+            nav,
+            &id,
+            vec![s, nav.lg("a")],
+            &line("a", "414/P//0/0//50/1"),
+        );
     }
     // As FileMaker 26 does (observed): a chosen layout of another table is
     // shown, its found set unchanged; with no related record 101 comes

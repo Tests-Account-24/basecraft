@@ -71,10 +71,10 @@ fn full_access_script_is_not_refused() {
     assert!(!h.db.full_access());
 }
 
-/// §2.2: a layout with no access is not reached; window and found set
-/// stay.
+/// FileMaker 26: a layout with no access, chosen in the list, is entered
+/// with no error, and nothing of it is seen; by its name it is not found.
 #[test]
-fn go_to_layout_needs_access() {
+fn go_to_layout_without_access() {
     let mut h = TestHost::new(PEOPLE);
     h.db.access = access(|s| s.set_item(security::LAYOUTS, Some(2), NO_ACCESS, 0));
     let mut other = h.db.tables[0].clone();
@@ -86,27 +86,60 @@ fn go_to_layout_needs_access() {
         base_table: T + 1,
         ..Default::default()
     });
-    h.db.layouts[1].table_occurrence = 0x104000 | u64::from(T + 1);
+    let l = &mut h.db.layouts[1];
+    l.table_occurrence = 0x104000 | u64::from(T + 1);
+    l.objects = vec![fmp12::layouts::LayoutObject {
+        id: 5,
+        kind: 1,
+        name: "Secret".into(),
+        field: Some((0x104000 | u64::from(T + 1), u64::from(NAME), 1)),
+        ..Default::default()
+    }];
     h.win.found = vec![1, 2].into();
-    let s = step(
-        id::GO_TO_LAYOUT,
-        StepParams::GoToLayout {
-            dest: LayoutDest::Layout(2),
-            animation: 0,
+    let to = |dest| {
+        step(
+            id::GO_TO_LAYOUT,
+            StepParams::GoToLayout { dest, animation: 0 },
+        )
+    };
+    // By its name it is not found; by number 🔸 9.
+    let name = h.db.layouts[1].name.clone();
+    let by_name = LayoutDest::NameByCalc(super::steps::calc(&h, &format!("\"{name}\"")));
+    let by_number = LayoutDest::NumberByCalc(super::steps::calc(&h, "2"));
+    for (dest, code) in [(by_name, 105), (by_number, engine::PRIVILEGES)] {
+        let (_, o) = go(&mut h, vec![to(dest)]);
+        assert_eq!((o.last_error, h.win.layout), (code, 1));
+        assert_eq!(h.win.found[..], [1, 2]);
+    }
+    let (_, o) = go(&mut h, vec![to(LayoutDest::Layout(2))]);
+    assert_eq!((o.last_error, h.win.layout), (0, 2));
+    assert_eq!(h.win.found.len(), 4);
+    // Nothing of it is told: its names, its objects, their fields.
+    let seen = "Get ( LayoutName ) & Get ( LayoutTableName )         & GetLayoutObjectAttribute ( \"Secret\" ; \"content\" )         & GetLayoutObjectAttribute ( \"Secret\" ; \"objectType\" )";
+    let show = |h: &mut TestHost| {
+        let c = super::steps::calc(h, seen);
+        let s = step(id::EXIT_SCRIPT, StepParams::ExitScript(Some(c)));
+        go(h, vec![s]).1.result.to_text()
+    };
+    assert_eq!(show(&mut h), "");
+    let object = step(
+        id::GO_TO_OBJECT,
+        StepParams::GoToObject {
+            name: Some(super::steps::calc(&h, "\"Secret\"")),
+            repetition: None,
         },
     );
-    let (_, o) = go(&mut h, vec![s]);
-    assert_eq!(o.last_error, engine::PRIVILEGES);
-    assert_eq!((h.win.layout, &h.win.found[..]), (1, &[1, 2][..]));
-    // By its name it is not found (FileMaker 26).
-    let name = h.db.layouts[1].name.clone();
-    let dest = LayoutDest::NameByCalc(super::steps::calc(&h, &format!("\"{name}\"")));
-    let s = step(
-        id::GO_TO_LAYOUT,
-        StepParams::GoToLayout { dest, animation: 0 },
+    let (_, o) = go(&mut h, vec![object]);
+    assert_eq!((o.last_error, h.win.field), (116, None));
+    let copy = rawp(sid::COPY, &[], crate::steps::bit::SELECT, 0);
+    let (e, _) = go(&mut h, vec![copy]);
+    assert_eq!(e.clipboard.as_deref().unwrap_or(""), "");
+    // The same with access, so that the test proves something.
+    h.db.access = engine::Access::default();
+    assert_eq!(
+        show(&mut h),
+        format!("{name}{}Annfield", h.db.tables[1].name)
     );
-    let (_, o) = go(&mut h, vec![s]);
-    assert_eq!((o.last_error, h.win.layout), (105, 1));
 }
 
 /// §2.2: a script with no access does not run, however it is started.
