@@ -365,3 +365,30 @@ fn g13_view_toggles() {
     let paper = crate::preview::paper(d.page_setup, &ds.layout);
     assert_eq!(paper.width - paper.margins[1] - paper.margins[3], 572.0);
 }
+
+/// PRN-01 v1.11 PR34: horizontal page breaks, the navigation part not counted.
+#[test]
+fn pr34_horizontal_page_breaks() {
+    use fmp12::layouts::part;
+    let d = doc();
+    let mut l = designer(&d).layout.clone();
+    let body = l
+        .parts
+        .iter()
+        .find(|p| p.kind == part::BODY)
+        .unwrap()
+        .clone();
+    let mut nav = body.clone();
+    (nav.kind, nav.top, nav.height) = (part::TOP_NAVIGATION, 0.0, 110.0);
+    let mut body = body;
+    (body.top, body.height) = (110.0, 2500.0);
+    l.parts = vec![nav, body];
+    let at = page_breaks(&l, d.page_setup);
+    let near = |a: f64, b: f64| (a - b).abs() < 1.0;
+    assert!(
+        at.len() == 3 && near(at[0], 928.0) && near(at[1], 1746.0),
+        "{at:?}"
+    );
+    l.parts[1].height = 500.0;
+    assert!(page_breaks(&l, d.page_setup).is_empty());
+}

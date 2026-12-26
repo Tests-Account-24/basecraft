@@ -3052,12 +3052,15 @@ impl Designer {
         if self.show_page_breaks {
             let paper = crate::preview::paper(doc.page_setup, &l);
             let x = page.left() + (paper.width - paper.margins[1] - paper.margins[3]) as f32;
-            painter.extend(egui::Shape::dashed_line(
-                &[egui::pos2(x, page.top()), egui::pos2(x, page.bottom())],
-                Stroke::new(2.0, Color32::from_gray(60)),
-                2.0,
-                2.0,
-            ));
+            let line = |from: egui::Pos2, to: egui::Pos2| {
+                let ink = Stroke::new(2.0, Color32::from_gray(60));
+                painter.extend(egui::Shape::dashed_line(&[from, to], ink, 2.0, 2.0));
+            };
+            line(egui::pos2(x, page.top()), egui::pos2(x, page.bottom()));
+            for y in page_breaks(&l, doc.page_setup) {
+                let y = page.top() + y as f32;
+                line(egui::pos2(page.left(), y), egui::pos2(page.right(), y));
+            }
         }
         // LAY-14 §2.5: guides, thin blue lines across the whole view.
         let guide = Stroke::new(1.0, Color32::from_rgb(40, 120, 230));
@@ -7651,4 +7654,25 @@ pub(crate) mod tests {
         assert_eq!(flags(&want), vec![Some(8)], "P17");
         assert_eq!(flags("gT"), vec![Some(0)], "P16");
     }
+}
+
+/// PRN-01 v1.11 §2.9 (PR34): the horizontal page breaks, from the layout's
+/// top: every printable height from the first part that prints (🔸 after the
+/// first one).
+fn page_breaks(l: &fmp12::layouts::Layout, setup: print::PageSetup) -> Vec<f64> {
+    use fmp12::layouts::part::{BOTTOM_NAVIGATION, TOP_NAVIGATION};
+    let paper = crate::preview::pdf_paper(setup, l);
+    let step = paper.height - paper.margins[0] - paper.margins[2];
+    let printed =
+        |p: &&fmp12::layouts::Part| ![TOP_NAVIGATION, BOTTOM_NAVIGATION].contains(&p.kind);
+    let top = l.parts.iter().find(printed).map_or(0.0, |p| p.top);
+    let end = l.parts.iter().filter(printed).map(|p| p.top + p.height);
+    let end = end.fold(0.0, f64::max);
+    // Fixed margins may leave no room on the page.
+    let n = if step >= 1.0 {
+        ((end - top) / step) as usize
+    } else {
+        0
+    };
+    (1..=n).map(|i| top + step * i as f64).collect()
 }

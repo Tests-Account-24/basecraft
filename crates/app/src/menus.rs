@@ -927,7 +927,8 @@ impl App {
                 "Imprimer…",
                 "Print…",
                 "Ctrl+P",
-                doc && matches!(self.mode(), Mode::Browse | Mode::Preview) && can_print,
+                // PRN-01 v1.11 PR30: in every mode.
+                doc && can_print,
                 Act::Print,
             ),
             Sep,

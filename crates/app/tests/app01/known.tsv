@@ -23,8 +23,6 @@ preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherch
 *	Fichier > Enregistrer	extra	BaseCraft saves by itself as FileMaker does; Save names a new file (FileMaker names it at creation) and writes a file that could not be written
 *	Outils > Créer une extension...	enabled	writes an add-on package (ADD-01) into a folder the user picks; the annex greys it on its files (its condition is not known)
 *	Outils > Extensions...	extra	BaseCraft's add-on install / uninstall dialog (FileMaker's is the Objects pane's Add-ons tab)
-find	Fichier > Imprimer...	grey	BaseCraft lacks it: no printing from Find or Layout mode
-layout	Fichier > Imprimer...	grey	BaseCraft lacks it: no printing from Find or Layout mode
 find	Edition > Couper	enabled	annex B's active find field is empty, nothing selected; BaseCraft enables Cut, Copy and Clear whenever a field is active
 find	Edition > Copier	enabled	annex B's active find field is empty, nothing selected; BaseCraft enables Cut, Copy and Clear whenever a field is active
 find	Edition > Effacer	enabled	annex B's active find field is empty, nothing selected; BaseCraft enables Cut, Copy and Clear whenever a field is active

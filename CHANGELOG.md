@@ -43,6 +43,8 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- File › Print… in Find and Layout mode; View › Page Breaks also draws the
+  horizontal lines.
 - After a save or validation alert, the action that raised it (another
   record, mode, layout, window, a script) goes on, or not, as in FileMaker
   Pro 26. « Revert Field » puts back that field only, and Tab validates the

@@ -2246,6 +2246,24 @@ fn print_and_dialog_steps() {
     let (path, dialog) = h.state().steps_ui.printed.clone().expect("printed");
     assert!(dialog);
     let _ = std::fs::remove_file(&path);
+    // PRN-01 v1.11 PR30, PR31: the same dialog in Find and Layout mode.
+    for mode in [Mode::Find, Mode::Layout] {
+        h.state_mut().steps_ui.printed = None;
+        match mode {
+            Mode::Find => h.state_mut().enter_find(),
+            _ => h.state_mut().enter_layout(),
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().mode(), mode);
+        menu5(&mut h, "File", tr("Print…"));
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+        let (path, _) = h.state().steps_ui.printed.clone().expect("printed");
+        assert!(std::fs::read(&path).unwrap().starts_with(b"%PDF"));
+        let _ = std::fs::remove_file(&path);
+        h.state_mut().browse_mode();
+        h.run_steps(3);
+    }
 }
 
 /// PRN-01 v1.9 §2.8, File › Print…: « Imprimer : » the found set (two

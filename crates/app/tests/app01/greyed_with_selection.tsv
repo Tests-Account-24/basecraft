@@ -8,7 +8,6 @@
 *	File > Sharing > Share with Other Users...	BaseCraft lacks it: no sharing or hosting
 *	File > Sharing > Enable ODBC/JDBC...	BaseCraft lacks it: no sharing or hosting
 *	File > Sharing > Configure for the Web...	BaseCraft lacks it: no sharing or hosting
-*	File > Print...	BaseCraft lacks it: no printing from Layout mode
 *	File > Send > Mail...	state: Browse mode only (APP-15 §2.5; Layout mode not observed)
 *	File > Send > Link...	BaseCraft lacks it: Send Link was not observed (APP-15 🔸)
 *	Edit > Can't Undo	state: nothing to undo yet
