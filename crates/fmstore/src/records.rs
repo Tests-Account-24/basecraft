@@ -93,7 +93,9 @@ use crate::options::{AutoValue, Options, next_serial};
 use crate::postings::{
     RecordSet, add_id, grid_set, is_valid, read_table_set, remove_id, set_ids, write_table_set,
 };
-use crate::record::{MOD_COUNT_KEY, Record, field_key, record_from, record_of, write_record};
+use crate::record::{
+    MOD_COUNT_KEY, Record, field_key, record_from, record_of, respelled, write_record,
+};
 use crate::stream::{EncodeError, FileError, FullKey, Key};
 use crate::tables::{
     TABLES, commit, get, get_text, id_value, items, join, key_number, marker, parse_id_value,
@@ -895,21 +897,14 @@ pub fn duplicate_record_with(
     let t = table_key(file, table)?;
     let from = record_path(table, src).ok_or(RecordError::NotFound(src))?;
     let before = items(file)?;
-    let copy: Vec<(ItemKey, Vec<u8>)> = before
-        .iter()
-        .filter(|(k, _)| k.full.len() > from.len() && k.full.starts_with(&from))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
+    let copy = children(&before, &from);
     if !before.contains_key(&ItemKey::marker(from.clone())) && copy.is_empty() {
         return Err(RecordError::NotFound(src));
     }
     let mut m = before.clone();
     let (id, path) = next_id(&mut m, &t)?;
     reindex_all(&mut m, &t, src, Some(id))?;
-    for (k, v) in copy {
-        let full = path.iter().chain(&k.full[from.len()..]).cloned().collect();
-        m.insert(ItemKey { full, kind: k.kind }, v);
-    }
+    put_children(&mut m, &path, copy);
     let mut renumbered = None;
     if how.auto.is_some() {
         let old = record_of(&m, &path);
@@ -1051,9 +1046,10 @@ pub fn read_global_rep(
     field: u16,
     rep: u16,
 ) -> Result<Option<String>, RecordError> {
-    let t = table_key(file, table)?;
-    let at = vec![t, vec![GLOBALS], field_key(field, rep)?];
-    Ok(get_text(&items(file)?, &at))
+    let node = [table_key(file, table)?, vec![GLOBALS]];
+    let mut m = crate::tables::items_under(file, &node)?;
+    respell(&mut m, &node);
+    Ok(get_text(&m, &join(&node, &[&field_key(field, rep)?])))
 }
 
 /// Every global value of table `table`, read from `t/08` as a record
@@ -1089,14 +1085,81 @@ pub fn write_global_rep(
     text: &str,
     layout: Layout,
 ) -> Result<(), RecordError> {
-    let t = table_key(file, table)?;
-    let node = vec![t, vec![GLOBALS]];
-    let before = items(file)?;
+    let value = GlobalValue {
+        field,
+        rep,
+        text,
+        styled: None,
+    };
+    write_global_values(file, table, &[value], layout)
+}
+
+/// One repetition [`write_global_values`] sets.
+#[derive(Debug, Clone, Copy)]
+pub struct GlobalValue<'a> {
+    pub field: u16,
+    pub rep: u16,
+    /// Empty: the repetition is cleared.
+    pub text: &'a str,
+    /// APP-11: its style runs, written when they are made for `text`.
+    pub styled: Option<&'a crate::styled::Styled>,
+}
+
+/// [`write_global_rep`] and [`write_global_styled`] for many repetitions in
+/// one commit. The table's global values in the old spelling
+/// ([`crate::record::current_key`]) are respelled with it.
+pub fn write_global_values(
+    file: &mut Vec<u8>,
+    table: u32,
+    values: &[GlobalValue<'_>],
+    layout: Layout,
+) -> Result<(), RecordError> {
+    let node = [table_key(file, table)?, vec![GLOBALS]];
+    let before = crate::tables::items_under(file, &node)?;
     let mut m = before.clone();
+    respell(&mut m, &node);
     marker(&mut m, &node);
-    set_text(&mut m, &join(&node, &[&field_key(field, rep)?]), text)?;
+    for v in values {
+        let at = join(&node, &[&field_key(v.field, v.rep)?]);
+        let runs = v.styled.filter(|s| s.text == v.text && !s.is_plain());
+        match runs.filter(|_| !v.text.is_empty()) {
+            Some(s) => {
+                remove_under(&mut m, &at);
+                m.extend(s.items(&at)?);
+            }
+            None => set_text(&mut m, &at, v.text)?,
+        }
+    }
     commit(file, &before, &m, layout)?;
     Ok(())
+}
+
+type Child = (FullKey, (ItemKind, Vec<u8>));
+
+/// The items strictly under `path`, their keys relative to it.
+fn children(m: &Items, path: &[Key]) -> Vec<Child> {
+    crate::tables::under(m, path)
+        .filter(|(k, _)| k.full.len() > path.len())
+        .map(|(k, v)| (k.full[path.len()..].to_vec(), (k.kind, v.clone())))
+        .collect()
+}
+
+/// Puts [`children`] under `path`, their keys in FileMaker's spelling.
+fn put_children(m: &mut Items, path: &[Key], items: Vec<Child>) {
+    for (k, (kind, v)) in respelled(items, |(kind, _)| *kind == ItemKind::Value) {
+        let full = path.iter().cloned().chain(k).collect();
+        m.insert(ItemKey { full, kind }, v);
+    }
+}
+
+/// The values under `path` (a record, or `t/08`) in FileMaker's spelling.
+fn respell(m: &mut Items, path: &[Key]) {
+    let items = children(m, path);
+    for (k, (kind, _)) in &items {
+        let full = path.iter().chain(k).cloned().collect();
+        m.remove(&ItemKey { full, kind: *kind });
+    }
+    put_children(m, path, items);
 }
 
 /// [`write_global_rep`] with style runs (APP-11 §2.3): the value as a
@@ -1109,19 +1172,13 @@ pub fn write_global_styled(
     styled: &crate::styled::Styled,
     layout: Layout,
 ) -> Result<(), RecordError> {
-    if styled.is_plain() || styled.text.is_empty() {
-        return write_global_rep(file, table, field, rep, &styled.text, layout);
-    }
-    let t = table_key(file, table)?;
-    let node = vec![t, vec![GLOBALS]];
-    let before = items(file)?;
-    let mut m = before.clone();
-    marker(&mut m, &node);
-    let at = join(&node, &[&field_key(field, rep)?]);
-    remove_under(&mut m, &at);
-    m.extend(styled.items(&at)?);
-    commit(file, &before, &m, layout)?;
-    Ok(())
+    let value = GlobalValue {
+        field,
+        rep,
+        text: &styled.text,
+        styled: Some(styled),
+    };
+    write_global_values(file, table, &[value], layout)
 }
 
 /// Clears repetition `rep` of global field `field`: its key goes.

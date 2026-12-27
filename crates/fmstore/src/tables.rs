@@ -339,7 +339,10 @@ pub(crate) fn get_text(m: &Items, at: &[Key]) -> Option<String> {
 
 /// Removes every item at `prefix` or below it.
 pub(crate) fn remove_under(m: &mut Items, prefix: &[Key]) {
-    m.retain(|k, _| !k.full.starts_with(prefix));
+    let gone: Vec<ItemKey> = under(m, prefix).map(|(k, _)| k.clone()).collect();
+    for k in &gone {
+        m.remove(k);
+    }
 }
 
 pub(crate) fn set_text(m: &mut Items, at: &[Key], text: &str) -> Result<(), EncodeError> {

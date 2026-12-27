@@ -1,9 +1,9 @@
-//! STO-04 v1.2 §2.1: a record's field values.
+//! STO-04 v1.3 §2.1: a record's field values.
 //!
 //! A record is a node; each field value is stored under its field number
 //! (key-number form of §2.5), repetition n ≥ 2 under that key followed by
-//! one byte n (v1.2: `80 1F 03` for field 159, a node of that name when
-//! the text needs one), as text ([`crate::text`]). An empty field has no
+//! n in the same form (`80 1F 03` for field 159; v1.3: `05 80 7E` for
+//! repetition 254; a node of that name when the text needs one), as text ([`crate::text`]). An empty field has no
 //! value. Values stay text: numbers, dates and times are interpreted by
 //! the calc and locale layers (§2.2), not here.
 //!
@@ -25,7 +25,7 @@ use crate::stream::{EncodeError, FullKey, Key, View, join_slices};
 use crate::tables::{key_number, parse_key_number};
 use crate::text::{decode_text, load_text, text_items};
 use crate::tree::{ItemKey, ItemKind, scan_items};
-use crate::update::{Layout, UpdateError, delete, put};
+use crate::update::{Changes, Layout, UpdateError, apply};
 
 /// Record key `FC`: a length byte, then the modification count in the
 /// key-number form (§2.1; REC-01 v1.3 V30: `02 80AC` = 300).
@@ -44,32 +44,89 @@ pub struct Record {
     pub other: BTreeMap<FullKey, Vec<u8>>,
 }
 
-/// The key of (field, repetition) (v1.2): the field number in the
-/// key-number form (§2.5), then for repetition n ≥ 2 one byte n (`11 03`;
-/// field 159 → `80 1F 03`, E37). n ≤ 255 (🔸 above 127 not observed);
-/// anything else is [`EncodeError::KeyOverflow`].
+/// The last repetition written: 32 000 (🔸 SCH-02 §2.3: expected, not
+/// observed; E40 goes to 300).
+pub const LAST_REPETITION: u16 = 32_000;
+
+/// The key of (field, repetition): the field number in the key-number form
+/// (§2.5), then for repetition n ≥ 2 the key number of n (`11 03`; field
+/// 159 → `80 1F 03`, E37; repetition 254 of field 5 → `05 80 7E`, E40).
+/// 🔸 A field and a repetition both from 128 on: both 2-byte forms
+/// (expected, not observed). Past [`LAST_REPETITION`]:
+/// [`EncodeError::KeyOverflow`].
 pub fn field_key(field: u16, rep: u16) -> Result<Key, EncodeError> {
-    let k = key_number(u32::from(field)).ok_or(EncodeError::KeyOverflow)?;
+    let k = |n: u16| key_number(u32::from(n)).ok_or(EncodeError::KeyOverflow);
     match (field, rep) {
-        (1.., 1) => Ok(k),
-        (1.., 2..=255) => Ok([k, vec![rep as u8]].concat()),
+        (1.., 1) => k(field),
+        (1.., 2..=LAST_REPETITION) => Ok([k(field)?, k(rep)?].concat()),
         _ => Err(EncodeError::KeyOverflow),
     }
 }
 
-/// The (field, repetition) of a key, if it is a [`field_key`].
+/// The (field, repetition) of a key, if it is a [`field_key`], or the
+/// spelling BaseCraft 0.1.0 and 0.1.1 wrote for repetitions 128 to 255:
+/// one byte (`05 FE`), which no key number is. [`current_key`] tells the
+/// two apart.
 pub fn parse_field_key(k: &[u8]) -> Option<(u16, u16)> {
-    let field = |k: &[u8]| {
-        parse_key_number(k)
-            .and_then(|f| u16::try_from(f).ok())
-            .filter(|&f| f >= 1)
+    let (field, rep) = split_key(k)?;
+    let number = |k: &[u8]| parse_key_number(k).and_then(|n| u16::try_from(n).ok());
+    let rep = match *rep {
+        [] => 1,
+        [n @ 0x80..=0xFF] => u16::from(n),
+        _ => number(rep).filter(|&n| n >= 2)?,
     };
-    match *k {
-        [0x01..=0x7F] | [0x80..=0xBF, _] | [0xC0..=0xFF, _, _] => Some((field(k)?, 1)),
-        [f @ 0x01..=0x7F, n @ 2..=0xFF] => Some((u16::from(f), u16::from(n))),
-        [a @ 0x80..=0xBF, b, n @ 2..=0xFF] => Some((field(&[a, b])?, u16::from(n))),
-        _ => None,
+    Some((number(field).filter(|&f| f >= 1)?, rep))
+}
+
+/// `k` cut after its first key number: the field's, then the repetition's.
+fn split_key(k: &[u8]) -> Option<(&[u8], &[u8])> {
+    k.split_at_checked(match k.first()? {
+        0x00..=0x7F => 1,
+        0x80..=0xBF => 2,
+        0xC0.. => 3,
+    })
+}
+
+/// The [`field_key`] of a key in the spelling of BaseCraft 0.1.0 and 0.1.1
+/// (`05 FE` → `05 80 7E`); `None` for any other key.
+pub fn current_key(k: &[u8]) -> Option<Key> {
+    let (field, [n @ 0x80..=0xFF]) = split_key(k)? else {
+        return None;
+    };
+    Some([field, &key_number(u32::from(*n))?].concat())
+}
+
+/// `items` (keys relative to a record or to `t/08`) with every old
+/// spelling replaced ([`current_key`]). An item under an old key is dropped
+/// when `is_value` finds a value under FileMaker's key for the same
+/// repetition: that one wins.
+pub(crate) fn respelled<T>(
+    items: Vec<(FullKey, T)>,
+    is_value: impl Fn(&T) -> bool,
+) -> Vec<(FullKey, T)> {
+    let old = |k: &FullKey| k.first().and_then(|k| current_key(k));
+    // The common case: nothing to do.
+    let renamed: BTreeSet<Key> = items.iter().filter_map(|(k, _)| old(k)).collect();
+    if renamed.is_empty() {
+        return items;
     }
+    let taken: BTreeSet<Key> = items
+        .iter()
+        .filter(|(k, v)| is_value(v) && renamed.contains(&k[0]))
+        .map(|(k, _)| k[0].clone())
+        .collect();
+    items
+        .into_iter()
+        .filter_map(|(mut k, v)| {
+            if let Some(new) = old(&k) {
+                if taken.contains(&new) {
+                    return None;
+                }
+                k[0] = new;
+            }
+            Some((k, v))
+        })
+        .collect()
 }
 
 /// Reads the record at `path`: every value under it, a direct value or a
@@ -97,8 +154,11 @@ pub fn record_of(m: &BTreeMap<ItemKey, Vec<u8>>, path: &[Key]) -> Record {
 }
 
 /// The record whose values are `raw` (key relative to the record →
-/// stored bytes, in key order), as [`record_of`] reads it.
+/// stored bytes), as [`record_of`] reads it. Keys in the old spelling are
+/// read, and kept in [`Record::other`], as FileMaker's ([`respelled`]): a
+/// record written back has no other.
 pub(crate) fn record_from(raw: Vec<(FullKey, Vec<u8>)>) -> Record {
+    let raw = respelled(raw, |_| true);
     // Only direct values: nothing to join (the common case, read fast).
     if raw.iter().all(|(k, _)| k.len() == 1) {
         let mut rec = Record::default();
@@ -155,8 +215,10 @@ pub(crate) fn record_from(raw: Vec<(FullKey, Vec<u8>)>) -> Record {
         } else {
             // The header and the slices that were joined into it.
             used.extend(
-                raw.keys()
-                    .filter(|r| r.len() == 2 && r[0] == k[0])
+                raw.range(k[..1].to_vec()..)
+                    .map(|(r, _)| r)
+                    .take_while(|r| r[0] == k[0])
+                    .filter(|r| r.len() == 2)
                     .filter(|r| r == &k || !joined.contains_key(*r))
                     .cloned(),
             );
@@ -173,9 +235,6 @@ pub(crate) fn record_from(raw: Vec<(FullKey, Vec<u8>)>) -> Record {
 /// node markers strictly under `path` that are neither wanted nor have a
 /// value below them; the marker of the record itself is left alone.
 /// Unchanged items are not rewritten.
-///
-/// ponytail: one [`put`] / [`delete`] per changed item; a batch writer
-/// when whole records are rewritten often.
 pub fn write_record(
     file: &mut Vec<u8>,
     path: &[Key],
@@ -209,27 +268,28 @@ pub fn write_record(
         .into_iter()
         .filter(|(k, _)| k.full.len() > path.len() && k.full.starts_with(path))
         .collect();
+    let mut changes = Changes::new();
     for (k, _) in &current {
         let stale = match k.kind {
             ItemKind::Value => !want.contains_key(k),
             ItemKind::Marker => {
                 !want.contains_key(k)
-                    && !want.keys().any(|w| {
-                        w.kind == ItemKind::Value
-                            && w.full.len() > k.full.len()
-                            && w.full.starts_with(&k.full)
-                    })
+                    && !want
+                        .range(k..)
+                        .take_while(|(w, _)| w.full.starts_with(&k.full))
+                        .any(|(w, _)| w.kind == ItemKind::Value && w.full.len() > k.full.len())
             }
         };
         if stale {
-            delete(file, k, layout)?;
+            changes.insert(k.clone(), None);
         }
     }
     let have: BTreeMap<ItemKey, Vec<u8>> = current.into_iter().collect();
     for (k, v) in want {
         if have.get(&k) != Some(&v) {
-            put(file, k, v, layout)?;
+            changes.insert(k, Some(v));
         }
     }
+    apply(file, &changes, layout)?;
     Ok(())
 }

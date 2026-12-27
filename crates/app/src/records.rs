@@ -126,7 +126,7 @@ pub fn t(key: &'static str) -> &'static str {
             "Il n'y a aucune colonne à importer : la table n'est pas créée."
         }
         engine::import::TOO_MANY_REPETITIONS => {
-            "Une valeur source compte plus de 255 répétitions, plus qu'un fichier ne peut en stocker : rien n'est importé."
+            "Une valeur source compte plus de 32000 répétitions, plus qu'un fichier ne peut en stocker : rien n'est importé."
         }
         "Total records added / updated:" => "Total des enregistrements ajoutés/mis à jour :",
         "Total records skipped due to errors:" => {

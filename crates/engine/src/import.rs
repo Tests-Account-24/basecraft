@@ -374,10 +374,10 @@ pub struct Report {
 }
 
 /// The refusal of a source value the file has no key for.
-pub const TOO_MANY_REPETITIONS: &str = "A source value has more than 255 repetitions, more than a file can store: nothing is imported.";
+pub const TOO_MANY_REPETITIONS: &str = "A source value has more than 32000 repetitions, more than a file can store: nothing is imported.";
 
 /// The last repetition a file can store (`fmstore::record::field_key`).
-pub(crate) const LAST_REPETITION: u32 = 255;
+pub(crate) const LAST_REPETITION: u32 = fmstore::record::LAST_REPETITION as u32;
 
 /// Imports `rows` into `table`. `found` is the found set that Update and
 /// Replace act on.
@@ -969,17 +969,17 @@ mod tests {
                 .iter()
                 .all(|&i| db.tables[0].records[i].values[&NAME] == "Zed")
         );
-        // A field of 300 repetitions: value 256 has no key in the file.
+        // Value 32 001 has no key in the file (🔸 the limit).
         let mut db = crate::export::tests::repeating_sample();
-        db.tables[0].fields[4].def.options[24..26].copy_from_slice(&300u16.to_be_bytes());
-        assert_eq!(repetitions(&db.tables[0].fields[4]), 300);
+        db.tables[0].fields[4].def.options[24..26].copy_from_slice(&u16::MAX.to_be_bytes());
+        assert_eq!(repetitions(&db.tables[0].fields[4]), 65_535);
         let count = db.tables[0].records.len();
         let mut of = |n: usize| {
             let rows = vec![vec!["Note".into()], vec![vec!["a"; n].join("\u{1d}")]];
             import(&mut db, T, &[], rows, &opts(Format::Csv, Mode::Add)).map(|r| r.added.len())
         };
-        assert_eq!(of(256), Err(TOO_MANY_REPETITIONS.into()));
-        assert_eq!(of(255), Ok(1));
+        assert_eq!(of(32_001), Err(TOO_MANY_REPETITIONS.into()));
+        assert_eq!(of(32_000), Ok(1));
         assert_eq!(db.tables[0].records.len(), count + 1);
         // A row with empty match fields updates nothing.
         let mut db = sample();
