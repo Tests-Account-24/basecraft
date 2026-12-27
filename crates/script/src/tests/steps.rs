@@ -1857,3 +1857,100 @@ fn modified_fields_and_modification_count() {
     let (_, o) = go(&mut h, steps);
     assert_eq!(o.result.to_text(), "City,tU/Name,City,tU//1");
 }
+
+/// SCH-03 v1.4 §2.8 (O53–O55): in a field with « Prohibit modification »
+/// the Insert… steps, and 🔸 Cut, Paste and Clear, give 201, write
+/// nothing and open nothing; Set Field writes it.
+#[test]
+fn insert_steps_and_a_field_not_modifiable() {
+    use fmp12::schema::DataType;
+    use fmp12::schema_edit::FieldSpec;
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("P").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let mut add = |n: &str, ty| {
+        let mut f = FieldSpec::new(n, ty);
+        f.auto_enter.prohibit_modification = true;
+        db.add_field(&mut file, t, &f).unwrap()
+    };
+    let (pc, pk) = (add("pc", DataType::Text), add("pk", DataType::Container));
+    let free = FieldSpec::new("free", DataType::Text);
+    let free = db.add_field(&mut file, t, &free).unwrap();
+    db.new_record(t).unwrap();
+    let to = db.occurrences[0].id;
+    let object = |f: u32| fmp12::layouts::LayoutObject {
+        kind: 1,
+        field: Some((u64::from(to), u64::from(f), 1)),
+        ..Default::default()
+    };
+    db.layouts[0].objects = vec![object(pc), object(pk), object(free)];
+    let win = Window::new(&db, db.layouts[0].id);
+    let mut h = TestHost {
+        db,
+        win,
+        ..TestHost::new(PEOPLE)
+    };
+    let mut e = Engine::new(vec![]);
+    let at = |field| FieldRef {
+        to,
+        field,
+        repetition: 1,
+    };
+    let insert = |f| {
+        step(
+            id::INSERT_TEXT,
+            StepParams::InsertText {
+                target: fmp12::scripts::Target::Field(at(f)),
+                text: "zz".into(),
+                select: true,
+            },
+        )
+    };
+    let select = fmp12::scripts::opt::SELECT;
+    let mut steps = vec![insert(pc)];
+    for s in [
+        id::INSERT_CALCULATED_RESULT,
+        id::INSERT_CURRENT_DATE,
+        id::INSERT_CURRENT_TIME,
+        id::INSERT_CURRENT_USER_NAME,
+        id::PASTE,
+        sid::INSERT_FROM_INDEX,
+        sid::INSERT_FROM_LAST_VISITED,
+        sid::CUT,
+        sid::CLEAR,
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::net::INSERT_FROM_URL,
+    ] {
+        steps.push(raw_step(s, to, pc, &[c("\"ic\"")], select));
+    }
+    for s in [INSERT_PICTURE, INSERT_FILE, 158, 159] {
+        steps.push(raw_step(s, to, pk, &[], 0));
+    }
+    for before in ["", "abc"] {
+        h.db.set_values(t, 0, &[(pc, before.into())]);
+        e.clipboard = Some("kept".into());
+        for s in &steps {
+            assert_eq!(e.run_step(&mut h, s).last_error, 201, "step {}", s.id);
+            assert_eq!(h.db.value(t, 0, pc).to_text(), before, "step {}", s.id);
+            assert!(h.db.value(t, 0, pk).is_empty());
+            assert!(e.open.is_empty(), "step {} opened the record", s.id);
+        }
+        assert_eq!(e.clipboard.as_deref(), Some("kept"));
+    }
+    // Copy reads it, a field without the option takes the text.
+    let copy = raw_step(sid::COPY, to, pc, &[], select);
+    assert_eq!(e.run_step(&mut h, &copy).last_error, 0);
+    assert_eq!(e.clipboard.as_deref(), Some("abc"));
+    let set = step(
+        id::SET_FIELD,
+        StepParams::SetField {
+            field: Some(at(pc)),
+            value: Some(c("\"sf\"")),
+            repetition: None,
+        },
+    );
+    assert_eq!(e.run_step(&mut h, &set).last_error, 0);
+    assert_eq!(h.db.value(t, 0, pc).to_text(), "sf");
+    assert_eq!(e.run_step(&mut h, &insert(free)).last_error, 0);
+    assert_eq!(h.db.value(t, 0, free).to_text(), "zz");
+}

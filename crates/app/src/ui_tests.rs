@@ -806,7 +806,7 @@ fn dates_app() -> (App, u32, [u32; 3]) {
 
 /// A file dropped by the system (tests).
 #[derive(Debug)]
-struct Dropped(std::path::PathBuf, Vec<u8>);
+pub(crate) struct Dropped(pub(crate) std::path::PathBuf, pub(crate) Vec<u8>);
 
 impl egui::DroppedFile for Dropped {
     fn path(&self) -> &std::path::Path {

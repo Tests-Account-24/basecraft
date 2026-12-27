@@ -714,7 +714,15 @@ impl App {
                 if let Some(c) = self.spell.check.take()
                     && let Some(d) = self.doc.as_mut()
                 {
-                    let changes = c.changes(&d.db);
+                    let mut changes = c.changes(&d.db);
+                    // 🔸 SCH-03 v1.4 §2.8: a correction is data entry.
+                    let n = changes.len();
+                    changes.retain(|(t, _, key, _)| {
+                        !d.db.entry_prohibited(*t, engine::split_rep_key(*key).0)
+                    });
+                    if changes.len() < n {
+                        crate::editing::refuse(ctx, None);
+                    }
                     for (t, r, key, v) in &changes {
                         d.db.set_values(*t, *r, &[(*key, v.clone())]);
                     }
@@ -1488,6 +1496,42 @@ mod tests {
         assert!(c.walk.finished());
         assert_eq!(c.walk.questionable_count(), 0);
         assert!(with(|d| d.user.as_ref().unwrap().contains("zqx")));
+    }
+
+    /// 🔸 SCH-03 v1.4 §2.8: a correction in a field not modifiable is
+    /// refused with its alert.
+    #[test]
+    fn spelling_leaves_a_field_not_modifiable() {
+        set_main(Some(WordList::parse(
+            "bonjour
+le
+monde
+",
+        )));
+        let mut app = notes_app("Bonjour le mond");
+        let d = app.doc.as_mut().unwrap();
+        let t = d.db.tables[0].id;
+        let mut auto = fmp12::schema_edit::FieldSpec::new("Auto", fmp12::schema::DataType::Text);
+        auto.auto_enter.prohibit_modification = true;
+        let auto = d.db.add_field(&mut d.file, t, &auto).unwrap();
+        let body = d.db.tables[0].field_by_name("Body").unwrap().id;
+        let v = [(body, String::new()), (auto, "Bonjour le mond".into())];
+        d.db.set_values(t, 0, &v);
+        let mut h = harness_for(app);
+        h.run_steps(2);
+        h.state_mut().open_spelling(Scope::Record);
+        h.run_steps(2);
+        h.get_by_label("monde").click();
+        h.run_steps(2);
+        h.get_by_label(l("Remplacer", "Replace")).click();
+        h.run_steps(2);
+        h.get_by_label(l("Fin", "Done")).click();
+        h.run_steps(3);
+        let app = h.state();
+        assert_eq!(app.messages.len(), 1);
+        assert_eq!(app.messages[0].1, crate::tr(crate::editing::NOT_MODIFIABLE));
+        let t = &app.doc.as_ref().unwrap().db.tables[0];
+        assert_eq!(t.raw(0, auto).unwrap(), "Bonjour le mond");
     }
 
     /// Edit › Spelling › Correct Word… (LOC-03 §2.1): the word at the

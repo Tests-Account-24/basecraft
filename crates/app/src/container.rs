@@ -200,15 +200,10 @@ fn texture(ctx: &egui::Context, data: &[u8]) -> Option<egui::TextureHandle> {
 /// Runs Insert Picture/File (a file picked from disk goes into the
 /// container) or Export Field Contents (the container's file saved to
 /// disk). Returns whether the record changed.
-pub fn perform(db: &mut Database, action: Action, (t, rec, field, rep): Target) -> bool {
+pub fn perform(ctx: &egui::Context, db: &mut Database, action: Action, target: Target) -> bool {
+    let (t, rec, field, rep) = target;
     match action {
-        Action::Insert => match pick_file(false) {
-            Some((name, data)) => {
-                db.insert_file(t, rec, field, rep, &name, data);
-                true
-            }
-            None => false,
-        },
+        Action::Insert => insert(ctx, db, target, || pick_file(false)),
         Action::Export if !db.can_export() => {
             db.access.denied = Some(engine::PRIVILEGES);
             false
@@ -222,6 +217,26 @@ pub fn perform(db: &mut Database, action: Action, (t, rec, field, rep): Target) 
             false
         }
     }
+}
+
+/// The user puts `file` into a container; not into one with « Prohibit
+/// modification » (SCH-03 v1.4 §2.8; 🔸 the alert). Returns whether the
+/// record changed.
+pub fn insert(
+    ctx: &egui::Context,
+    db: &mut Database,
+    (t, rec, field, rep): Target,
+    file: impl FnOnce() -> Option<(String, Vec<u8>)>,
+) -> bool {
+    if db.entry_prohibited(t, field) {
+        crate::editing::refuse(ctx, None);
+        return false;
+    }
+    let Some((name, data)) = file() else {
+        return false;
+    };
+    db.insert_file(t, rec, field, rep, &name, data);
+    true
 }
 
 /// A file chosen by the user, as (name, bytes).

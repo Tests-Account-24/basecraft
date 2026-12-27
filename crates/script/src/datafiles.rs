@@ -153,6 +153,7 @@ impl Engine {
                     .inline_field()
                     .or(host.window().field)
                     .ok_or(error::UNAVAILABLE)?;
+                crate::may_enter(host, f)?;
                 let (name, data) = host.pick_file(false).ok_or(error::USER_CANCELED)?;
                 let file = calc::value::Container {
                     name,

@@ -394,6 +394,7 @@ impl Engine {
                     .inline_field()
                     .or(host.window().field)
                     .ok_or(error::FIELD_MISSING)?;
+                crate::may_enter(host, f)?;
                 let db = host.db();
                 let t = db.table_of(f.to).ok_or(error::FIELD_MISSING)?;
                 t.field(f.field).ok_or(error::FIELD_MISSING)?;
@@ -411,9 +412,7 @@ impl Engine {
                 // SCR-13 v1.3 §2.4, V14: a field not on the layout is 102,
                 // nothing written; with no earlier value, 0 and nothing
                 // changed, the field entered.
-                if crate::off_layout(host, f) {
-                    return Err(error::FIELD_MISSING);
-                }
+                crate::may_insert(host, f)?;
                 let Some((t, r)) = self.last_visited else {
                     host.window().field = Some(f);
                     host.window().object.clear();
@@ -1612,6 +1611,9 @@ impl Engine {
         // Cutting or pasting in a text one does not see would lose it.
         if op != Edit::Copy && !Self::sees(host, f) {
             return Err(engine::FIELD_DENIED);
+        }
+        if op != Edit::Copy {
+            crate::may_enter(host, f)?;
         }
         let v = self
             .shown_field_value(host, f)

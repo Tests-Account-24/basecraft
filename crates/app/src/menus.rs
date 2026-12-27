@@ -1634,9 +1634,14 @@ impl App {
         }
         // The container field last clicked, the field last edited.
         let browse = self.mode() == Mode::Browse;
-        let target = browse && container::active(ctx).is_some();
-        let field = self.insert_target(ctx).is_some();
-        let indexed = field && !self.in_global(ctx);
+        // SCH-03 v1.4 §2.8: greyed on a field not modifiable, but Index….
+        let target = browse
+            && container::active(ctx).is_some_and(|(t, _, f, _)| {
+                let d = self.doc.as_ref();
+                d.is_some_and(|d| !d.db.entry_prohibited(t, f))
+            });
+        let field = self.insert_writable(ctx).is_some();
+        let indexed = self.insert_target(ctx).is_some() && !self.in_global(ctx);
         // FND-01 §2.9: in Find mode, while a request field is active.
         let find =
             self.mode() == Mode::Find && self.menu_state.field.is_some_and(|f| f.find.is_some());
@@ -3120,7 +3125,7 @@ impl App {
                     container::Action::Insert
                 };
                 if let (Some(tg), Some(d)) = (container::active(ctx), self.doc.as_mut())
-                    && container::perform(&mut d.db, what, tg)
+                    && container::perform(ctx, &mut d.db, what, tg)
                 {
                     self.dirty = true;
                 }
@@ -3304,7 +3309,7 @@ impl App {
                     st.store(ctx, f.id);
                 }
                 // APP-11 §2.5: the copied selection as RTF too.
-                if matches!(a, Act::Copy | Act::Cut)
+                if (matches!(a, Act::Copy) || matches!(a, Act::Cut) && !self.prohibited(f))
                     && let Some(r) = self.selection_rtf(ctx, f)
                 {
                     crate::fmclip::add_rtf_later(ctx, r);

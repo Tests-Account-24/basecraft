@@ -682,8 +682,9 @@ impl App {
             match f.bytes() {
                 Ok(data) => {
                     if let Some(d) = self.doc.as_mut() {
-                        d.db.insert_file(t, rec, field, rep, &name, data);
-                        self.dirty = true;
+                        let target = (t, rec, field, rep);
+                        self.dirty |=
+                            container::insert(ctx, &mut d.db, target, || Some((name, data)));
                     }
                 }
                 Err(e) => self.error = Some(e),
@@ -4520,7 +4521,6 @@ fn tab_stop(
                 // As `new_portal_row`, which draws no editor otherwise.
                 let modifiable = |t: &engine::Table| {
                     doc.db.field_access(t.id, field as u32) == fmp12::security::MODIFIABLE
-                        && !doc.db.entry_prohibited(t.id, field as u32)
                 };
                 return (to & 0xFFF) as u32 == pto
                     && doc.db.creates_related(layout_to, pto).is_some()
@@ -4563,9 +4563,7 @@ fn new_portal_row(
     let (_, field, rep) = c.field.filter(|f| (f.0 & 0xFFF) as u32 == to)?;
     let field = field as u32;
     let table = doc.db.table_of(to)?.id;
-    if doc.db.field_access(table, field) != fmp12::security::MODIFIABLE
-        || doc.db.entry_prohibited(table, field)
-    {
+    if doc.db.field_access(table, field) != fmp12::security::MODIFIABLE {
         return None;
     }
     let id = ui.scope_id().with(("portal_new", portal, c.id));
@@ -4574,7 +4572,13 @@ fn new_portal_row(
         ui.memory_mut(|m| m.request_focus(id));
     }
     let mut s = String::new();
-    display::put_editor(ui, display::edit_rect(c, lk, r, &s), lk.edit(&mut s).id(id));
+    let at = display::edit_rect(c, lk, r, &s);
+    if doc.db.entry_prohibited(table, field) {
+        editing::refuse_entry(ui, id, c.field_flags);
+        display::put_editor(ui, at, lk.edit(&mut "").id(id));
+        return None;
+    }
+    display::put_editor(ui, at, lk.edit(&mut s).id(id));
     if s.is_empty() {
         return None;
     }
@@ -4733,9 +4737,11 @@ fn draw_field(
         }
         (e, ..) => e,
     };
-    // « Prohibit modification »: entered and read only.
-    // ponytail: silent; whether FileMaker shows an alert is not observed.
-    let prohibited = c.mode == Mode::Browse && doc.db.entry_prohibited(t, field);
+    // « Prohibit modification » (SCH-03 v1.4 §2.8): entered and read only;
+    // what would change it raises an alert.
+    let prohibited = c.mode == Mode::Browse
+        && entry == FieldEntry::Editable
+        && doc.db.entry_prohibited(t, field);
     let entry = match entry {
         FieldEntry::Editable if prohibited => FieldEntry::Selectable,
         e => e,
@@ -4883,7 +4889,7 @@ fn draw_field(
             });
             if let Some(a) = drawn.inner
                 && let was = doc.db.table(t).and_then(|x| x.records.get(rec).cloned())
-                && container::perform(&mut doc.db, a, (t, rec, field, rep))
+                && container::perform(ui.ctx(), &mut doc.db, a, (t, rec, field, rep))
             {
                 if (t, Some(rec)) != (c.table, c.record) {
                     records::note_line(ui.ctx(), &doc.db, (t, rec), was);
@@ -4980,6 +4986,7 @@ fn draw_field(
             // is under the pointer, so that a click can reach it).
             let list_id = edit_id.with("complete");
             let completions = if o.display == 0
+                && !prohibited
                 && o.field_flags & fmp12::layouts::field_flags::AUTO_COMPLETE != 0
                 && (ui.memory(|m| m.has_focus(edit_id))
                     || ui.data(|d| d.get_temp::<bool>(list_id)).unwrap_or(false))
@@ -5068,7 +5075,7 @@ fn draw_field(
                             {
                                 picked = Some(v);
                             }
-                        } else if o.display == 2 && entry == FieldEntry::Selectable {
+                        } else if o.display == 2 && entry == FieldEntry::Selectable && !prohibited {
                             // LAY-02 v1.17 §2.11.2: a selectable-only pop-up
                             // menu is entered by a click (focus ring), no
                             // menu opens.
@@ -5167,6 +5174,10 @@ fn draw_field(
                         }
                         // v1.17 §2.11.2: selectable only, no list control
                         // changes the field (view only has no control).
+                        if prohibited && picked.is_some() {
+                            // 🔸 The controls were not observed.
+                            editing::refuse(ui.ctx(), None);
+                        }
                         if let Some(v) = picked.filter(|_| entry != FieldEntry::Selectable) {
                             *s = v;
                             changed = true;
@@ -5230,6 +5241,9 @@ fn draw_field(
                                     lk.color,
                                     h[lk.align as usize],
                                 );
+                                if prohibited {
+                                    editing::refuse_entry(ui, edit_id, o.field_flags);
+                                }
                                 // LAY-02 v1.15 §2.11.1 (X44, X45).
                                 if entry != FieldEntry::Selectable
                                     && typed_breaks(ui, edit_id, o.field_flags, s)
@@ -5266,7 +5280,7 @@ fn draw_field(
                                 let resp = display::put_editor(ui, at, ed);
                                 menus::context::after_editor(ui, &resp, before);
                                 // New Record: the first field takes the focus.
-                                if entry != FieldEntry::Selectable
+                                if (entry != FieldEntry::Selectable || prohibited)
                                     && c.current
                                     && take_find_focus(ui.ctx(), o.id)
                                 {
@@ -5330,7 +5344,11 @@ fn draw_field(
                                     .to_date();
                                 let (pick, over) = controls::calendar(ui, cal_id, inner, day);
                                 cal_over = over;
-                                if let Some(d) = pick {
+                                if pick.is_some() && prohibited {
+                                    editing::refuse(ui.ctx(), None);
+                                    cal_over = false;
+                                    ui.memory_mut(|m| m.surrender_focus(edit_id));
+                                } else if let Some(d) = pick {
                                     let v = engine::stored_text(&calc::Value::Date(d), loc);
                                     *s = v;
                                     changed = true;
@@ -5372,8 +5390,7 @@ fn draw_field(
                             textstyle::remember(ui.ctx(), edit_id, lk);
                         }
                         // egui can report the loss twice: the field is left once.
-                        let leaving = r
-                            .lost_focus()
+                        let leaving = (r.lost_focus() && !refusing)
                             .then(|| ui.data_mut(|d| d.remove_temp::<String>(was)))
                             .flatten();
                         // (egui says so of a read-only text too.)
@@ -5623,6 +5640,7 @@ pub(crate) fn commit_entry(
 pub(crate) fn refusing(ui: &egui::Ui, edit_id: egui::Id) -> bool {
     ui.data(|d| d.get_temp::<Refused>(refused_id()))
         .is_some_and(|x| x.edit == edit_id)
+        || editing::refused_in(ui) == Some(edit_id)
 }
 /// Once a field changed and is left (or a value is picked), lookups
 /// matching on it copy again, as in FileMaker. `read`: the text is the
@@ -6002,6 +6020,7 @@ impl App {
             }
             self.pending_script = Some(id);
         }
+        self.take_refusal(&ctx);
         if let Some((title, msg)) = self.messages.first().cloned() {
             // FND-01 §2.8, alerts A and R: *Annuler* goes back to the found
             // set before. ponytail: OK stands for *Continuer*, whose effect
@@ -6034,6 +6053,7 @@ impl App {
         }
         self.validation_alert(&ctx);
         self.back_in_field(&ctx);
+        self.back_after_refusal(&ctx);
         self.refused_alert(&ctx);
         self.data_viewer_window(&ctx);
         self.launch_window(&ctx);
@@ -6429,6 +6449,7 @@ impl App {
             .map(f64::from);
             ctx.data_mut(|d| d.insert_temp(seen, now));
             self.take_lines(ui.ctx());
+            self.take_refusal(ui.ctx());
             // Typing into a global opens no record (REC-02 §2.2).
             let global = ui
                 .ctx()

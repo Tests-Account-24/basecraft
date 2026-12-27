@@ -1716,15 +1716,17 @@ fn tab_enters_containers_and_selectable_fields() {
     typed(&mut h, "x");
     key(&mut h, Key::Tab);
     typed(&mut h, "y");
-    // Nor into one with « Prohibit modification », by the Insert menu neither.
+    // Nor into one with « Prohibit modification », which says so.
     key(&mut h, Key::Tab);
     key(&mut h, Key::Tab);
     assert_eq!(active(&h), "Auto");
     typed(&mut h, "z");
+    told(&mut h, 1);
     let ctx = h.ctx.clone();
     let f = toolbar::last_focus(&ctx).unwrap();
     h.state_mut().insert_text(&ctx, f, "z");
     h.run_steps(2);
+    told(&mut h, 1);
     assert_eq!(values(&h, "Bills", "Auto"), ["", "", ""]);
     assert_eq!(values(&h, "Bills", "Box"), ["", "", ""]);
     assert_eq!(values(&h, "Bills", "Sel"), ["", "", ""]);
@@ -1778,4 +1780,316 @@ fn the_wheel_over_a_portal() {
     assert_eq!(qty[0], "99", "the first row is still there, cut: {qty:?}");
     let (body, rows, _) = scrolled(false);
     assert!(body > 0.0 && rows == 0.0, "{body} {rows}");
+}
+
+/// Bills with « Prohibit modification » on Lock (auto-enter `abc`; `abc`
+/// in the first record, empty in the second), Box (container) and Day, and
+/// on Lines::Shut: objects 101, 102, 103 and the portal's 112.
+fn locked() -> App {
+    let mut app = bills(2, 1, 2);
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let id = |d: &Doc, n: &str| d.db.tables.iter().find(|t| t.name == n).unwrap().id;
+    let (b, l) = (id(d, "Bills"), id(d, "Lines"));
+    let mut add = |t, n: &str, ty, data: Option<&str>| {
+        let mut f = FieldSpec::new(n, ty);
+        f.auto_enter.prohibit_modification = true;
+        // (The engine does not fill in auto-enter Data.)
+        f.auto_enter.calculation = data.map(Into::into);
+        d.db.add_field(&mut d.file, t, &f).unwrap()
+    };
+    let lock = add(b, "Lock", DataType::Text, Some("\"abc\""));
+    let at = [
+        (101, lock),
+        (102, add(b, "Box", DataType::Container, None)),
+        (103, add(b, "Day", DataType::Date, None)),
+        (112, add(l, "Shut", DataType::Text, None)),
+    ];
+    d.db.set_values(b, 0, &[(lock, "abc".into())]);
+    for (o, f) in at {
+        let l = &mut d.layouts[li];
+        let o = l.objects.iter_mut().find(|x| x.id == o).unwrap();
+        o.field.as_mut().unwrap().1 = u64::from(f);
+    }
+    app
+}
+
+/// The « not modifiable » alert is open `n` times; it is closed.
+fn told(h: &mut Harness<'_, App>, n: usize) {
+    let msg = tr(editing::NOT_MODIFIABLE);
+    let all: Vec<_> = h.state().messages.iter().map(|m| m.1.as_str()).collect();
+    assert_eq!(all, vec![msg; n]);
+    if n > 0 {
+        h.get_by_label("OK").click();
+        h.run_steps(5);
+        assert!(h.state().messages.is_empty(), "no alert loop");
+    }
+}
+
+/// The text of the field being edited.
+fn editor(h: &Harness<'_, App>) -> Option<String> {
+    h.query_all_by_role(Role::TextInput)
+        .find(|n| n.accesskit_node().is_focused())
+        .map(|n| n.accesskit_node().value().unwrap_or_default())
+}
+
+/// SCH-03 v1.4 O44, O45, O48: a character, Delete, Backspace, an input
+/// method's text and Return raise one alert each and write nothing; the
+/// field stays active, leaving it raises nothing, the record is not opened.
+#[test]
+fn typing_in_a_field_not_modifiable() {
+    let mut h = run(locked());
+    let ime = egui::Event::Ime(egui::ImeEvent::Commit("é".into()));
+    for (view, row) in [(View::Form, 0), (View::List, 0), (View::List, 1)] {
+        h.state_mut().set_view(view);
+        h.run_steps(3);
+        enter(&mut h, 101, row);
+        let was = ["abc", ""][row];
+        assert_eq!(editor(&h).as_deref(), Some(was));
+        // Two characters in one frame: one alert.
+        h.event(egui::Event::Text("x".into()));
+        typed(&mut h, "y");
+        told(&mut h, 1);
+        assert_eq!(editor(&h).as_deref(), Some(was), "still active");
+        h.key_press_modifiers(M::COMMAND, Key::A);
+        h.run_steps(1);
+        for k in [Key::Delete, Key::Backspace, Key::Enter] {
+            key(&mut h, k);
+            told(&mut h, 1);
+        }
+        h.event(ime.clone());
+        h.run_steps(3);
+        told(&mut h, 1);
+        // Undo has nothing to bring back.
+        ctrl(&mut h, Key::Z);
+        assert_eq!(values(&h, "Bills", "Lock"), ["abc", ""]);
+        assert_eq!(h.state().editing, None, "not opened");
+        // Entered once, and left without a word.
+        let f = |h: &Harness<'_, App>| h.state().m8.focus;
+        assert_eq!(f(&h), Some(101));
+        key(&mut h, Key::Tab);
+        assert_eq!(f(&h), Some(102));
+        told(&mut h, 0);
+    }
+    // Table view: its cell.
+    h.state_mut().set_view(View::Table);
+    h.run_steps(3);
+    let cell = h.query_all_by_role(Role::TextInput);
+    let mut cell = cell.filter(|n| n.accesskit_node().value().as_deref() == Some("abc"));
+    let at = cell.next().unwrap().rect().center();
+    drop(cell);
+    press(&mut h, at);
+    h.run_steps(3);
+    for _ in 0..2 {
+        typed(&mut h, "x");
+        told(&mut h, 1);
+        assert_eq!(editor(&h).as_deref(), Some("abc"));
+    }
+    key(&mut h, Key::Delete);
+    told(&mut h, 1);
+    assert_eq!(values(&h, "Bills", "Lock"), ["abc", ""]);
+    assert_eq!(h.state().editing, None);
+}
+
+/// The same in a portal's row and in its creation row, which makes no line.
+#[test]
+fn typing_in_a_portal_field_not_modifiable() {
+    let mut h = run(locked());
+    for row in [0, 1] {
+        enter(&mut h, 112, row);
+        assert_eq!(editor(&h).as_deref(), Some(""));
+        for _ in 0..2 {
+            typed(&mut h, "x");
+            told(&mut h, 1);
+            assert_eq!(editor(&h).as_deref(), Some(""), "row {row}");
+        }
+        h.event(egui::Event::Paste("zz".into()));
+        h.run_steps(3);
+        told(&mut h, 0);
+    }
+    assert_eq!(values(&h, "Lines", "Shut"), [""]);
+    assert_eq!(h.state().editing, None);
+}
+
+/// O46, O47: Paste and Cut do nothing and say nothing; Cut leaves the
+/// clipboard as it was, Copy works.
+#[test]
+fn clipboard_in_a_field_not_modifiable() {
+    let mut h = run(locked());
+    let copied = |h: &mut Harness<'_, App>, e: egui::Event| {
+        h.event(e);
+        let mut out = Vec::new();
+        for _ in 0..3 {
+            h.run_steps(1);
+            for c in &h.output().platform_output.commands {
+                if let egui::OutputCommand::CopyText(t) = c {
+                    out.push(t.clone());
+                }
+            }
+        }
+        out
+    };
+    enter(&mut h, 101, 0);
+    h.key_press_modifiers(M::COMMAND, Key::A);
+    h.run_steps(1);
+    assert!(copied(&mut h, egui::Event::Cut).is_empty());
+    told(&mut h, 0);
+    assert!(copied(&mut h, egui::Event::Paste("zz".into())).is_empty());
+    told(&mut h, 0);
+    assert_eq!(copied(&mut h, egui::Event::Copy), ["abc"], "still selected");
+    assert_eq!(values(&h, "Bills", "Lock"), ["abc", ""]);
+    assert_eq!(h.state().editing, None);
+}
+
+/// Whether the Insert menu's item `label` is enabled.
+fn insertable(h: &mut Harness<'_, App>, label: &str) -> bool {
+    h.get_by_label(tr("Insert")).click();
+    h.run_steps(2);
+    let on = !h
+        .get_by_label_contains(label)
+        .accesskit_node()
+        .is_disabled();
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    on
+}
+
+/// O49, O50: the Insert menu in such a field, and in one that has not the
+/// option; the index's value is refused, the shortcuts do nothing.
+#[test]
+fn insert_menu_in_a_field_not_modifiable() {
+    let mut h = run(locked());
+    let now = [
+        "Current Date",
+        "Current Time",
+        "Current User Name",
+        "From Last Visited Record",
+    ];
+    // The record visited last, for From Last Visited Record.
+    ctrl(&mut h, Key::ArrowDown);
+    ctrl(&mut h, Key::ArrowUp);
+    for (o, on) in [(100, true), (101, false)] {
+        for label in now {
+            enter(&mut h, o, 0);
+            assert_eq!(insertable(&mut h, label), on, "{label} in {o}");
+        }
+        enter(&mut h, o, 0);
+        assert!(insertable(&mut h, "From Index"), "{o}");
+    }
+    enter(&mut h, 101, 0);
+    for k in [Key::Minus, Key::Semicolon, Key::Quote] {
+        ctrl(&mut h, k);
+        told(&mut h, 0);
+    }
+    ctrl(&mut h, Key::I);
+    h.get_all_by_label("abc").last().unwrap().click();
+    h.run_steps(2);
+    h.get_by_label(tr("Paste")).click();
+    h.run_steps(3);
+    told(&mut h, 1);
+    assert_eq!(values(&h, "Bills", "Lock"), ["abc", ""]);
+    assert_eq!(h.state().editing, None);
+}
+
+/// O50 and 🔸 a file dropped: nothing goes into a container not
+/// modifiable, by the Insert menu, its own menu or a drop.
+#[test]
+fn a_container_not_modifiable_takes_no_file() {
+    let mut app = locked();
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap().id;
+    let free = FieldSpec::new("Free", DataType::Container);
+    let free = d.db.add_field(&mut d.file, b, &free).unwrap();
+    let o = d.layouts[app.layout].objects.iter_mut();
+    let o = o.into_iter().find(|o| o.id == 100).unwrap();
+    o.field.as_mut().unwrap().1 = u64::from(free);
+    let mut h = run(app);
+    for (o, on) in [(100, true), (102, false)] {
+        enter(&mut h, o, 0);
+        for label in ["Picture…", "Audio/Video…", "PDF…", "File…"] {
+            assert_eq!(insertable(&mut h, label), on, "{label} in {o}");
+        }
+    }
+    let shown = container::shown(&h.ctx);
+    let lock = values(&h, "Bills", "Box");
+    let &(r, target) = shown.iter().find(|(_, t)| t.2 != free).unwrap();
+    h.hover_at(r.center());
+    h.run_steps(1);
+    let file = ui_tests::Dropped("note.txt".into(), b"hello".to_vec());
+    h.input_mut().dropped_files.push(std::sync::Arc::new(file));
+    h.run_steps(3);
+    told(&mut h, 1);
+    // Its own menu's Insert Picture or File…: no file is asked for.
+    let ctx = h.ctx.clone();
+    let db = &mut h.state_mut().doc.as_mut().unwrap().db;
+    assert!(!container::perform(
+        &ctx,
+        db,
+        container::Action::Insert,
+        target
+    ));
+    h.run_steps(3);
+    told(&mut h, 1);
+    assert_eq!(values(&h, "Bills", "Box"), lock);
+    assert!(h.state().others.is_empty(), "not opened as a file either");
+    assert_eq!(h.state().editing, None);
+}
+
+/// O51: New Record enters the tab order's first field, not modifiable, the
+/// cursor after the value entered automatically.
+#[test]
+fn new_record_enters_a_field_not_modifiable() {
+    let mut app = locked();
+    let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+    l.tab_order = vec![101, 100, 102, 103];
+    let mut h = run(app);
+    ctrl(&mut h, Key::N);
+    assert_eq!(h.state().m8.focus, Some(101));
+    assert_eq!(editor(&h).as_deref(), Some("abc"));
+    let f = toolbar::last_focus(&h.ctx).unwrap();
+    assert_eq!(editing::selection(&h.ctx, f.id), (3, 0));
+    typed(&mut h, "x");
+    told(&mut h, 1);
+    assert_eq!(editor(&h).as_deref(), Some("abc"));
+    assert_eq!(values(&h, "Bills", "Lock"), ["abc", "", "abc"]);
+}
+
+/// 🔸 The other controls: a value picked is refused with the same alert.
+#[test]
+fn controls_of_a_field_not_modifiable() {
+    let app = |display| {
+        let mut app = no_portal(locked());
+        let d = app.doc.as_mut().unwrap();
+        d.db.value_lists.push(fmp12::valuelists::ValueList {
+            id: 900,
+            name: "Colours".into(),
+            source: fmp12::valuelists::Source::Custom("Red\rBlue".into()),
+            raw: Vec::new(),
+        });
+        let o = d.layouts[app.layout].objects.iter_mut();
+        let id = if display == 6 { 103 } else { 101 };
+        let o = o.into_iter().find(|o| o.id == id).unwrap();
+        o.bounds.bottom += 40.0;
+        o.display = display;
+        o.value_list = (display < 5).then_some(900);
+        app
+    };
+    for display in 1..=4 {
+        let mut h = run(app(display));
+        if display < 3 {
+            enter(&mut h, 101, 0);
+        }
+        h.get_by_label("Blue").click();
+        h.run_steps(3);
+        told(&mut h, 1);
+        assert_eq!(values(&h, "Bills", "Lock"), ["abc", ""], "{display}");
+        assert_eq!(h.state().editing, None);
+    }
+    let mut h = run(app(6));
+    enter(&mut h, 103, 0);
+    h.get_by_label("15").click();
+    h.run_steps(3);
+    told(&mut h, 1);
+    assert_eq!(values(&h, "Bills", "Day"), ["", ""]);
+    assert_eq!(h.state().editing, None);
 }

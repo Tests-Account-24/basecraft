@@ -480,6 +480,15 @@ impl App {
                 let focused = ui.memory(|m| m.has_focus(edit_id));
                 let held = crate::system_edit(ui, edit_id, s, sys_loc.as_ref());
                 let (family, font, size) = field_look(Some(f));
+                if prohibited {
+                    // Tab and Return go on from a cell.
+                    crate::editing::refuse_entry(
+                        ui,
+                        edit_id,
+                        fmp12::layouts::field_flags::FO_DEFAULT
+                            | fmp12::layouts::field_flags::FO_NEXT_RETURN,
+                    );
+                }
                 let copy = s.clone();
                 let mut ro = copy.as_str();
                 let buf: &mut dyn egui::TextBuffer = if prohibited { &mut ro } else { s };
