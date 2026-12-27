@@ -1,78 +1,124 @@
 # Contributing to BaseCraft
 
-Thank you for helping! You do not need to write code: testing BaseCraft with
-your version of FileMaker Pro is just as useful.
+BaseCraft is an open-source app that aims to do what FileMaker Pro does and to
+read and write its `.fmp12` files. Everyone is welcome: FileMaker users and
+developers, testers, writers, translators, designers and programmers.
 
-* [Test without coding](#test-without-coding)
+* [Ways to help](#ways-to-help)
+* [Ask, report or suggest](#ask-report-or-suggest)
 * [Rules](#rules)
-* [Change the code](#change-the-code)
-* [Use Claude Code](#use-claude-code)
+* [Change the code or the docs](#change-the-code-or-the-docs)
+* [Work with an AI assistant](#work-with-an-ai-assistant)
 
-## Test without coding
+## Ways to help
 
-BaseCraft is an early test version. **Work on copies, never on your originals.**
+| You want to | Start here |
+|---|---|
+| Try BaseCraft and say what you think | The [web version](README.md#web-version) needs no install; [packages](README.md#install) exist for Windows, macOS and Linux |
+| Test it on real tasks | Repeat your usual FileMaker work on a copy of a file, and report what is missing, different or awkward |
+| Check compatibility | Open files saved by BaseCraft in your version of FileMaker Pro, and the reverse |
+| Explain how FileMaker behaves | Describe exactly what FileMaker does in a case BaseCraft gets wrong. This knowledge is precious, and needs no code |
+| Suggest a feature or a better design | [Open an issue](#ask-report-or-suggest) |
+| Improve accessibility | Try it with the keyboard or a screen reader, and report what blocks you |
+| Improve the texts | Fix the documentation, or the English and French of the app |
+| Write code | Take a [`good first issue`](https://github.com/ripleyXLR8/basecraft/labels/good%20first%20issue) or [`help wanted`](https://github.com/ripleyXLR8/basecraft/labels/help%20wanted) issue if there is one, a gap from [docs/GAPS.md](docs/GAPS.md), or a bug you met yourself |
 
-1. In FileMaker Pro, create a small file with invented data, and close it.
-2. Make a copy. Open the copy in BaseCraft, make one kind of change (a record,
-   a table, a value list…) and save.
-3. Open the copy in FileMaker Pro and check the data. Then run
-   **File › Recover** on it (Recover writes a new file).
-4. [Open an issue](https://github.com/ripleyXLR8/basecraft/issues) with:
-   * what you changed in BaseCraft;
-   * the exact message, if FileMaker showed one, and what Recover reported;
-   * anything missing or different;
-   * the versions of BaseCraft and FileMaker Pro, and your operating system.
+BaseCraft is an early test version. **Open copies of your files, never the
+originals.**
 
-"Everything worked" is a useful report too, above all with a FileMaker version
-nobody has tested yet.
+## Ask, report or suggest
 
-Issues are public. Attach only files made of invented data, and never post a
-password.
+Use the [issues](https://github.com/ripleyXLR8/basecraft/issues) for everything:
+questions, bugs and ideas. Search first, in case the subject is already there.
+English is preferred, but French is fine.
+
+**For a bug**, give:
+
+* what you did, step by step, starting from a new file if possible;
+* what you expected (what FileMaker does, if you know) and what happened, with
+  the exact message;
+* the version of BaseCraft, your operating system or browser, and the version of
+  FileMaker Pro if it is involved.
+
+**For an idea**, describe what you are trying to do and what stops you today,
+before the solution you have in mind.
+
+Issues are public: remove private data from texts, screenshots and files.
+A small file with invented data that shows the problem helps a lot.
 
 ## Rules
 
-* **Clean sources only.** Learn the file format from this repository, from
-  public documentation, and by observing FileMaker and comparing files it
-  saved. Do not decompile, disassemble or debug FileMaker for a contribution,
-  and do not use code or documents obtained that way. If you have already done
-  so, say it in an issue before you write code. See
-  [docs/CLEANROOM.md](docs/CLEANROOM.md).
-* **No private data.** No real FileMaker files, names, passwords or personal
+* **Be kind.** Discuss the work, not the person.
+* **Clean sources only.** Learn how FileMaker works from this repository, from
+  public documentation, and by using FileMaker and comparing files it saved. Do
+  not decompile, disassemble or debug it for a contribution, and do not use code
+  or documents obtained that way. If you have already done so, say it in an
+  issue before you write code. See [docs/CLEANROOM.md](docs/CLEANROOM.md).
+* **No private data.** No real customer files, names, passwords or personal
   paths in code, tests, issues or pull requests.
-* **No FileMaker material.** Do not commit its screenshots, icons, templates or
-  sample files.
+* **No FileMaker material** in the repository: no screenshots, icons, templates
+  or sample files.
 * **No bypass** of passwords, file protection or licensing.
-* **New dependencies** are discussed in an issue first. `unsafe` code is not
-  accepted.
-* AI tools are welcome. Say so in the pull request, and check the result
-  yourself.
+* **AI tools are welcome.** Say so in the pull request. You remain responsible
+  for what you send: read it, understand it and test it.
 
 Contributions are published under the project's [MIT licence](LICENSE).
 
-## Change the code
+## Change the code or the docs
 
-For anything bigger than a small fix, open an issue first, so that two people
-do not do the same work. [docs/GAPS.md](docs/GAPS.md) lists what is missing, and
-[docs/FORMAT.md](docs/FORMAT.md) describes the file format.
+A small fix can go straight to a pull request. For anything bigger, open an
+issue first: you may save yourself work that is already under way, or that does
+not fit the project.
 
-You need git and stable [Rust](https://rustup.rs) with `clippy` and `rustfmt`.
-On Windows, Rust also needs the Visual Studio C++ Build Tools. On Linux, install
-the packages listed in [ci.yml](.github/workflows/ci.yml). A full build and test
-can take more than 12 GB of disk; `cargo clean` frees it.
+### Set up
+
+For documentation only, GitHub's web editor is enough. For code you need git and
+stable [Rust](https://rustup.rs) with `clippy` and `rustfmt`. On Windows, Rust
+also needs the Visual Studio C++ Build Tools. On Linux, install the packages
+listed in [ci.yml](.github/workflows/ci.yml). A full build and test can take
+more than 12 GB of disk; `cargo clean` frees it.
 
 ```sh
 # fork the repository on GitHub first
 git clone https://github.com/YOUR-NAME/basecraft
 cd basecraft
-git switch -c fix/short-description
-cargo run -p basecraft -- copy.fmp12
+git switch -c short-description
+cargo run -p basecraft
 ```
 
-Keep each pull request to one subject. Fix the cause rather than the symptom,
-and add a test that fails without your change. Build test data in code where
-possible, not from a `.fmp12` file.
+### Find your way
 
-Run the same checks as the CI before you push:
+| Part | Where |
+|---|---|
+| App: windows, menus, dialogs | `crates/app` |
+| App texts, English and French | `crates/app/src/i18n.rs` |
+| Records, finds and sorts | `crates/engine`, `crates/find` |
+| Calculations | `crates/calc`, `crates/cal01`, `crates/cal02`, `crates/cal15` |
+| Scripts | `crates/script` |
+| `.fmp12` files | `crates/fmstore`, `crates/fmp12`, [docs/FORMAT.md](docs/FORMAT.md) |
+| Preview and PDF | `crates/print` |
+| Files hosted by FileMaker Server | `crates/remote` |
+| Command line and MCP server | `crates/cli` |
+
+The README describes the [whole repository](README.md#layout-of-the-repository).
+The server is [another project](https://github.com/ripleyXLR8/basecraft-server),
+and the two share no code.
+
+### Make the change
+
+* One subject per pull request, and the smallest change that does the job.
+* Fix the cause rather than the symptom, in the style of the code around it.
+* When BaseCraft copies a FileMaker behaviour, say how you know it: a
+  documentation page, or what you observed and in which version.
+* Add a test that fails without your change. Build test data in code where
+  possible.
+* Texts shown in the app exist in English and in French. If you do not speak one
+  of them, say so and we will complete it.
+* Discuss new dependencies in an issue first. `unsafe` code is not accepted.
+* If you change how files are written, open the result in FileMaker Pro if you
+  have it. `basecraft-cli check` helps, but it does not find every problem.
+
+Run the same checks as the CI:
 
 ```sh
 cargo fmt --all --check
@@ -80,68 +126,56 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-If you change how files are written, also open the result in FileMaker Pro.
-`basecraft-cli check` helps, but it does not find every problem.
+### Open the pull request
 
-In the pull request (in English), give:
+Write it in English and say:
 
-* the problem and how to reproduce it;
-* the cause and the fix;
-* the tests you ran and their real results, with your FileMaker version and
-  operating system;
-* what you did not test.
+* what changes, and why (link the issue if there is one);
+* how you tested it, with real results, and what you did not test;
+* for a visible change, a screenshot of BaseCraft with invented data.
 
-## Use Claude Code
+A draft pull request is fine if you want an opinion early.
 
-Paste this into [Claude Code](https://claude.com/claude-code). It guides you
-from the download to the pull request, and asks you before anything is made
-public.
+## Work with an AI assistant
+
+You can contribute with [Claude Code](https://claude.com/claude-code) or a
+similar tool, even if you do not program. Paste this prompt and fill in the
+first line:
 
 ```text
-Help me contribute to BaseCraft, an open-source Rust app that reads and writes
-FileMaker .fmp12 files: https://github.com/ripleyXLR8/basecraft
+What I want to do: [a bug, an idea, a test, a text to improve, or "help me choose"]
 
-Goal: check that files saved by BaseCraft open correctly in my version of
-FileMaker Pro. If we find a bug, fix it and open a pull request.
+Help me contribute to BaseCraft, an open-source Rust app that aims to do what
+FileMaker Pro does: https://github.com/ripleyXLR8/basecraft
 
-Explain each step in plain words: I may not know Rust or git. Ask me before you
-install anything, and before anything public (fork, push, pull request, issue
-or comment): show me the exact text first. Never say that a test passed if you
-did not run it or I did not confirm it. Never open my real FileMaker files.
+How to work with me:
+- Explain each step in plain words. I may not know Rust, git or GitHub.
+- Ask me before you install anything, and before anything public (fork, push,
+  issue, comment, pull request). Show me the exact text first.
+- Never say that something works if you did not run it or I did not confirm it.
+- Do not open my real FileMaker files. Use files with invented data.
 
-1. SETUP. Tell me what is installed and what is missing (git, GitHub CLI,
-   Rust). If the GitHub CLI is not signed in, ask me to run `gh auth login`
-   myself. After my OK, fork and clone the repository. Read CONTRIBUTING.md and
-   follow its rules throughout; also read README.md, docs/FORMAT.md and
-   docs/GAPS.md. Check the free disk space, then run
-   `cargo build --release -p basecraft -p basecraft-cli` and
-   `cargo test --workspace`. Tell me about any failure before changing code.
-
-2. TEST. Ask me for my FileMaker version and for a small file with invented
-   data, made in FileMaker and closed. Keep it untouched, outside the
-   repository. With target/release/basecraft-cli, make one kind of change per
-   fresh copy: change a record, add a record, add a table without fields, add a
-   table with fields, add a value list, add a relationship. Then make one copy
-   with all of them. Run `basecraft-cli check` on each. Ask me to open each copy
-   in FileMaker, check the data, run File > Recover, and give you the exact
-   messages. Keep the results in a table.
-
-3. DECIDE. If everything works, do not invent a code change: draft an issue with
-   the table, the versions, my operating system and the BaseCraft commit, then
-   stop. If something fails, look for an existing issue and find the smallest
-   change that reproduces it. Make the same change in FileMaker on another copy
-   and compare both files with `cargo run -p fmdump -- FILE chunks`. Explain the
-   likely cause and your plan, and wait for my OK.
-
-4. FIX. Work on a new branch. Fix the cause with the smallest change and add a
-   test that fails without it. Run the three checks in CONTRIBUTING.md, repeat
-   the failing case, and ask me to confirm the result in FileMaker.
-
-5. PULL REQUEST. Explain `git diff` to me and check that it holds no private
-   data or unrelated change. Commit, then after my OK push to my fork and open a
-   pull request with the details CONTRIBUTING.md asks for. Say that Claude
-   helped. Watch the checks and fix failures we caused; report the others. Do
-   not merge.
+1. UNDERSTAND. Read CONTRIBUTING.md in the repository and follow its rules
+   throughout, then the documents it links that matter for my goal. Search the
+   existing issues and pull requests. If I asked for help to choose, ask what I
+   know and which tools I have (such as FileMaker Pro), then suggest three small
+   tasks.
+2. PLAN. Tell me whether my goal needs code at all. A good issue, a test report
+   or a text fix may be enough. Propose a short plan and wait for my OK.
+3. SET UP, only if the plan needs it. Tell me what is installed and what is
+   missing. If the GitHub CLI is not signed in, ask me to run `gh auth login`
+   myself. Fork and clone the repository, create a branch, build, and run the
+   tests once before you change anything.
+4. DO IT. For a bug, reproduce it first. Make the smallest change that solves
+   the cause, with a test. When only I can check something, for example in
+   FileMaker, tell me exactly what to do and what to report back.
+5. CHECK. Run the checks listed in CONTRIBUTING.md. Show me the diff, explain
+   it, and make sure it holds no private data or unrelated change.
+6. SEND. After my OK, commit, push to my fork and open the pull request, or post
+   the issue. Say that an AI assistant helped. Watch the automatic checks, fix
+   the failures we caused and report the others. Do not merge.
 
 Start with step 1.
 ```
+
+Thank you for helping!
