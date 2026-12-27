@@ -12,13 +12,20 @@ All notable changes to BaseCraft are listed here. The format follows
   width, minor grid, text sizes and colours are read from the file and drawn.
   Chart Setup › Styles offers the gradients, legend sides, rounded frame and
   minor grid.
+- Charts: the Y axis' minimum and maximum stored in the file are used, and
+  gradients end in their second colour.
 
 ### Changed
 
 - Charts: bar widths, gaps and axis scale follow FileMaker's measured charts.
+- Fields can hold up to 32,000 repetitions (255 before).
 
 ### Fixed
 
+- Repetitions 128 to 255 of a field were stored in a form FileMaker does not
+  use, and FileMaker's were not read (0.1.0, 0.1.1). Files from these versions
+  are still read; each record is put right when BaseCraft next writes it.
+- Charts: the colours of the major and minor grids were swapped.
 - Charts with two or more Y series added in BaseCraft (0.1.0, 0.1.1) were
   written with a settings block unlike FileMaker's; they are put right when
   the chart is next edited.
