@@ -2,7 +2,7 @@
 //! Server's consistency check (`tools/oracle/fms_batch.sh`).
 //! `cargo run -p fmp12 --example fmscorpus -- <in.fmp12> <out dir> [prefix]`
 //! Writes `<prefix>-<edit>.fmp12` for each edit: `rt` (unchanged rewrite),
-//! `tadd`/`tren`/`tdel` (tables), `fadd`/`fren`/`fdel` (fields of the first
+//! `tadd`/`tbare`/`tren`/`tdel` (tables), `vadd` (a value list), `fadd`/`fren`/`fdel` (fields of the first
 //! table), `ladd`/`ldup`/`lren`/`ldel` (layouts), `sadd`/`sren`/`sdel`
 //! (scripts). Prints `ERR <edit>: <error>` for an edit that does not apply.
 //! Edits made through the app and written by File › Save's path (globals,
@@ -56,6 +56,18 @@ fn main() {
                 e.add_field(t, &FieldSpec::new("BC Num", DataType::Number))
                     .map_err(s)?;
                 Ok(())
+            }),
+        ),
+        // Neither fields nor values around them (issue #2).
+        (
+            "tbare",
+            edit(&f, |e| e.add_table("BC Bare").map(|_| ()).map_err(s)),
+        ),
+        (
+            "vadd",
+            edit(&f, |e| {
+                let values = fmp12::valuelists::Source::Custom("a\rb".into());
+                e.add_value_list("BC List", &values).map(|_| ()).map_err(s)
             }),
         ),
         (

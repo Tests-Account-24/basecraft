@@ -1102,7 +1102,8 @@ fn tree_sound(file: &[u8]) -> bool {
 fn compact(file: &[u8], m: Items) -> Option<Vec<u8>> {
     let mut h = Header::parse(file).ok()?;
     h.set_counter(LOW_COUNTER);
-    let items: Vec<_> = m.into_iter().collect();
+    let mut items: Vec<_> = m.into_iter().collect();
+    crate::tree::declare_nodes(&mut items);
     build_items(h, &items, Layout::default()).ok()
 }
 

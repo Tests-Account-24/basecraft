@@ -24,7 +24,7 @@ use crate::stream::{
     restated_path,
 };
 use crate::tree::{
-    IndexEntry, Item, ItemKey, ItemKind, Start, child_page, encode_entries, entries_of,
+    IndexEntry, Item, ItemKey, ItemKind, Start, child_page, encode_entries, entries_of, has_item,
     index_entries, lcp, leaf_items, push, split_entries, stream_items,
 };
 
@@ -140,6 +140,36 @@ pub fn apply(
         }
     }
     change(file, changes, layout)
+}
+
+/// [`apply`] for a writer of file content: the nodes above a put item are
+/// declared when they are not yet. FileMaker's consistency check refuses a
+/// page with an item below a node that has no marker (error 805).
+pub fn commit(
+    file: &mut Vec<u8>,
+    changes: &Changes,
+    layout: Layout,
+) -> Result<Written, UpdateError> {
+    let mut all = Changes::new();
+    // Keys come sorted: the nodes shared with the previous one are done.
+    let mut done: &[Key] = &[];
+    for (key, _) in changes.iter().filter(|(_, v)| v.is_some()) {
+        let known = lcp(done, key.path());
+        done = key.path();
+        for n in known + 1..=key.path().len() {
+            let node = ItemKey::marker(key.path()[..n].to_vec());
+            if !matches!(changes.get(&node), Some(Some(_))) && !has_item(file, &node)? {
+                all.insert(node, Some(Vec::new()));
+            }
+        }
+    }
+    if all.is_empty() {
+        return apply(file, changes, layout);
+    }
+    for (k, v) in changes {
+        all.entry(k.clone()).or_insert_with(|| v.clone());
+    }
+    apply(file, &all, layout)
 }
 
 /// One page of the tree being rewritten.

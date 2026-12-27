@@ -128,6 +128,10 @@ fn encrypts_full_sectors() {
     let disk = fmp12::ear::encrypt(&plain, &enc).unwrap();
     assert!(disk.len() >= plain.len());
     let back = File::from_encrypted_bytes(disk, "Cle\u{301}").unwrap();
-    assert_eq!(fmp12::write::entries(&back).unwrap(), es);
+    let plain = File::from_bytes(plain).unwrap();
+    assert_eq!(
+        fmp12::write::entries(&back).unwrap(),
+        fmp12::write::entries(&plain).unwrap()
+    );
     back.walk(|_, _| {}).unwrap();
 }
