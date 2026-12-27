@@ -992,7 +992,7 @@ fn bubbles_use_their_own_data() {
 }
 
 /// CHT-02 v1.5 §2.8: the Y axis' limits are evaluated, only while their
-/// flags say so, and not from a number a *Bulles* series has.
+/// flags say so, after the calculations of a *Bulles* chart's series too.
 #[test]
 fn chart_limits_are_evaluated() {
     let f = fmp12::File::open(concat!(
@@ -1006,7 +1006,7 @@ fn chart_limits_are_evaluated() {
     let limits = |id: u64, flags: bool, v: [&str; 2]| {
         let o = l.objects.iter().find(|o| o.id == id).unwrap();
         let mut c = o.chart.as_deref().unwrap().clone();
-        for (sub, v) in fmstore::charts::Y_LIMITS.into_iter().zip(v) {
+        for (sub, v) in c.y_limit_subs().into_iter().zip(v) {
             let source = fmp12::save::text_literal_tokens(v);
             let exec = fmp12::calc::compiled(&source).unwrap();
             c.set_calc(sub, Some(fmstore::scripts::Calc { source, exec }));
@@ -1019,7 +1019,7 @@ fn chart_limits_are_evaluated() {
     assert_eq!(limits(2, true, ["10", "200"]), [Some(10.0), Some(200.0)]);
     assert_eq!(limits(2, true, ["", "none"]), [None, None]);
     assert_eq!(limits(2, false, ["10", "200"]), [None, None]);
-    assert_eq!(limits(11, true, ["10", "200"]), [None, None]);
+    assert_eq!(limits(11, true, ["10", "200"]), [Some(10.0), Some(200.0)]);
 }
 
 /// CHT-02 §2.2, byte 161: a chart's X labels at 45° in the PDF, turned about

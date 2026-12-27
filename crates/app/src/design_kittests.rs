@@ -376,7 +376,7 @@ fn bubble_series_edited_and_saved() {
     assert_eq!((s.bytes.len(), s.y_series()), (1110 + 2 * 75, Some(3)));
 }
 
-/// The Y axis' limits (CHT-02 v1.5, sub-nodes `000e` and `000f`) of a
+/// The Y axis' limits (CHT-02 v1.6 §2.8) of a
 /// two-series chart: Done keeps them, unchanged and with one more series.
 #[test]
 fn chart_limits_are_kept_by_setup() {
@@ -385,7 +385,7 @@ fn chart_limits_are_kept_by_setup() {
     let ds = h.state_mut().designer.as_mut().unwrap();
     let o = ds.layout.objects.iter_mut().find(|o| o.id == 2).unwrap();
     let c = o.chart.as_mut().unwrap();
-    for (sub, k) in fmstore::charts::Y_LIMITS.into_iter().zip(&limits) {
+    for (sub, k) in c.y_limit_subs().into_iter().zip(&limits) {
         c.set_calc(sub, Some(k.clone()));
     }
     let s = c.settings.as_mut().unwrap();

@@ -328,8 +328,8 @@ fn step(span: f64, n: usize) -> f64 {
 }
 
 /// [`axis`] with the chart's own ends (CHT-02 v1.5 §2.8), one of them or
-/// both; as it was when they leave no room between them. 🔸 The labels
-/// start at the minimum, by the same rule for the step.
+/// both; as it was when they leave no room between them. The labels
+/// start at the minimum (v1.6 §2.8), 🔸 by the same rule for the step.
 fn limited(auto: (f64, f64, f64), [min, max]: [Option<f64>; 2], n: usize) -> (f64, f64, f64) {
     let (a, b) = (min.unwrap_or(auto.0), max.unwrap_or(auto.1));
     // Not when too near each other to be told apart either.
@@ -881,12 +881,14 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
     let yl = Text::of(st, TextRole::YLabels, LABEL_SIZE);
     let vl = Text::of(st, TextRole::DataLabels, LABEL_SIZE);
     // Six intervals, fewer where their labels would touch (🔸).
-    let steps = |len: f64, label: f64| ((len / label) as usize).clamp(2, 6);
+    // Ten with limits: C67's steps, 20 from 10 to 200 and 10 from 7 to 93.
+    let most = if d.y_limits == [None; 2] { 6 } else { 10 };
+    let steps = |len: f64, label: f64, most: usize| ((len / label) as usize).clamp(2, most);
     let wide = |t: Text| 40.0f64.max(t.pt() * 2.5);
     let intervals = match horizontal {
-        true => steps(w, wide(yl)),
+        true => steps(w, wide(yl), most),
         // Less the X labels and half a label above.
-        false => steps(bottom - top - xl.pt() - yl.pt(), yl.pt() + 4.0),
+        false => steps(bottom - top - xl.pt() - yl.pt(), yl.pt() + 4.0, most),
     };
     let value_axis = limited(axis(lo, hi, intervals), d.y_limits, intervals);
     let (amin, amax, _) = value_axis;
@@ -896,7 +898,7 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
     for v in (0..series.len()).flat_map(xs) {
         (xlo, xhi) = (xlo.min(*v), xhi.max(*v));
     }
-    let x_axis = axis(xlo, xhi, steps(w, wide(xl)));
+    let x_axis = axis(xlo, xhi, steps(w, wide(xl), 6));
     // Byte 161: the X labels' angle, up to upright, rising to the right
     // (🔸 the direction).
     let angle = f32::from(st.and_then(Settings::x_label_angle).unwrap_or(0).min(90));
@@ -1643,6 +1645,24 @@ mod tests {
             assert!(s.len() < 60, "{}", s.len());
         }
         assert_eq!((numeric(""), numeric("abc")), (None, None));
+    }
+
+    /// CHT-02 v1.6 C67: labels from the minimum, by the step; the maximum
+    /// has none.
+    #[test]
+    fn labels_start_at_the_minimum() {
+        for (min, max, want) in [
+            (10.0, 200.0, (10..=190).step_by(20)),
+            (7.0, 93.0, (7..=87).step_by(10)),
+        ] {
+            let mut d = values(&[50.0]);
+            d.y_limits = [Some(min), Some(max)];
+            let s = shapes(&chart(|_| {}), &d, (0.0, 0.0, 400.0, 400.0));
+            let mut got: Vec<i32> = texts(&s).iter().filter_map(|t| t.0.parse().ok()).collect();
+            got.sort_unstable();
+            got.dedup();
+            assert_eq!(got, want.collect::<Vec<i32>>());
+        }
     }
 
     /// CHT-02 v1.4 §2.6: the minor grid, the Y labels' angle, each role's

@@ -1,4 +1,4 @@
-//! CHT-01 v1.1: charts, their definition and storage; CHT-02 v1.5: the
+//! CHT-01 v1.1: charts, their definition and storage; CHT-02 v1.7: the
 //! settings block.
 //!
 //! - A chart is a kind-13 object (as the web viewer) whose field 11.1 is
@@ -52,12 +52,11 @@
 //!   related records from the caller, sorted here by the block's sort
 //!   through the caller's per-criterion comparison.
 //!
-//! - v1.5 §2.8: the Y axis' minimum and maximum are the sub-nodes `000e`
-//!   and `000f` while their flags are set ([`Chart::y_limits`]). 🔸 The
-//!   same numbers belong to series 5 and 6, and to the *Bulles* slots of 2
-//!   series and more: there the series has them, and a limit whose number a
-//!   new series takes goes, with its flag (where FileMaker keeps the limits
-//!   of such a chart is not observed).
+//! - v1.7 §2.8: the calculations are numbered through the three series
+//!   lists of the block, two for each record (data and name; X; radius and
+//!   labels), then the X axis' minimum and maximum (kept, not used), one
+//!   not seen, and the Y axis' ([`Chart::y_limit_subs`]). What follows the
+//!   lists moves as a whole when they grow;
 //!
 //! CHT-01 choices, each 🔸 or silent in the spec:
 //! Choices, each 🔸 or silent in the spec:
@@ -114,8 +113,6 @@ pub const X_DATA: u16 = 0x0003;
 pub const SUB_0004: u16 = 0x0004;
 pub const Y_DATA: u16 = 0x0005;
 pub const SERIES_NAME: u16 = 0x0006;
-/// v1.5 §2.8: the Y axis' minimum and maximum ([`Chart::y_limits`]).
-pub const Y_LIMITS: [u16; 2] = [0x000E, 0x000F];
 
 const PER_OBJECT: u8 = 0x05;
 const SETTINGS: [&[u8]; 2] = [&[0x8B], &[0x00, 0x0A]];
@@ -314,14 +311,19 @@ pub struct SeriesCalcs {
 }
 
 impl SeriesCalcs {
-    fn slots(n: u16, p: u16) -> [u16; 6] {
+    /// The numbers of series `p` in lists of `n` records; `None` past the
+    /// end of a list.
+    fn slots(n: [u16; 3], p: u16) -> [Option<u16>; 6] {
+        let x = y_data(n[0] + 1);
+        let radius = x + 2 * n[1];
+        let at = |base: u16, len: u16| (p <= len).then(|| base + 2 * (p - 1));
         [
-            y_data(p),
-            series_name(p),
-            bubble_x(n, p),
-            bubble_unseen(n, p),
-            bubble_radius(n, p),
-            bubble_labels(n, p),
+            at(Y_DATA, n[0]),
+            at(SERIES_NAME, n[0]),
+            at(x, n[1]),
+            at(x + 1, n[1]),
+            at(radius, n[2]),
+            at(radius + 1, n[2]),
         ]
     }
 
@@ -337,20 +339,29 @@ impl SeriesCalcs {
     }
 }
 
-/// Every series sub-node of `list` (§2.4), numbered from the whole list.
+/// The sub-node of each calculation of `list`, in lists of the same length
+/// (the dialog's form, v1.1 §2.4).
 pub fn series_calcs(list: &[SeriesCalcs]) -> Vec<(u16, Calc)> {
     let n = u16::try_from(list.len()).unwrap_or(u16::MAX);
-    let mut v: Vec<(u16, Calc)> = (1u16..)
-        .zip(list)
-        .flat_map(|(p, s)| {
-            SeriesCalcs::slots(n, p)
-                .into_iter()
-                .zip(s.calcs())
-                .filter_map(|(k, c)| Some((k, c.clone()?)))
-        })
-        .collect();
+    numbered(list, [n; 3]).unwrap_or_default()
+}
+
+/// [`series_calcs`] in lists of `n` records; `None` when a calculation has
+/// no place in them, or there are more than a block can count.
+fn numbered(list: &[SeriesCalcs], n: [u16; 3]) -> Option<Vec<(u16, Calc)>> {
+    if n.iter().any(|&n| usize::from(n) > MAX_SERIES) {
+        return None;
+    }
+    let mut v = vec![];
+    for (p, s) in (1u16..).zip(list) {
+        for (k, c) in SeriesCalcs::slots(n, p).into_iter().zip(s.calcs()) {
+            if let Some(c) = c {
+                v.push((k?, c.clone()));
+            }
+        }
+    }
     v.sort_by_key(|x| x.0);
-    v
+    Some(v)
 }
 
 /// The 46 bytes of a default block that come from the layout theme
@@ -1248,15 +1259,23 @@ impl Settings {
         self.put(BYTE_Y_DECIMALS, n)
     }
 
-    /// v1.1 §2.4's *n*: the first series list's count; `None` when the
+    /// The records of each series list (v1.5 §2.8), those of an old block
+    /// ([`Self::old_series`]) as its repair makes them; `None` when the
     /// lists cannot be read.
-    pub fn series_count(&self) -> Option<u16> {
+    fn list_counts(&self) -> Option<[u16; 3]> {
         let s = self.shape();
         let old = || {
             let k = self.old_series(s.related?.1 - RELATED_DEFAULT)?;
-            Some(k + 1)
+            Some([k + 1; 3])
         };
-        u16::try_from(s.lists.map(|n| n[0]).or_else(old)?).ok()
+        let n = s.lists.or_else(old)?;
+        // At most `MAX_SERIES` each.
+        Some(n.map(|n| n as u16))
+    }
+
+    /// v1.1 §2.4's *n*: the first series list's count.
+    pub fn series_count(&self) -> Option<u16> {
+        self.list_counts().map(|n| n[0])
     }
 
     /// Byte 299: the number of Y series.
@@ -1423,78 +1442,72 @@ impl Chart {
         })
     }
 
-    /// The numbers that `n` series of this chart's type have for
-    /// themselves: values and names, and for *Bulles* the four others.
-    fn is_series_slot(&self, n: u16, sub: u16) -> bool {
-        let kind = self.settings.as_ref().and_then(Settings::kind);
-        let each: u16 = if kind == Some(ChartKind::Bubble) {
-            6
-        } else {
-            2
-        };
-        (Y_DATA..Y_DATA.saturating_add(each.saturating_mul(n))).contains(&sub)
+    fn list_counts(&self) -> [u16; 3] {
+        let own = self.settings.as_ref().and_then(Settings::list_counts);
+        own.unwrap_or_else(|| [self.series_count().min(MAX_SERIES as u16); 3])
     }
 
-    /// v1.5 §2.8: the calculations of the Y axis' minimum and maximum,
-    /// where their flag is set and the number is not a series' (🔸 module
-    /// notes).
+    /// The first number after the series' own.
+    fn series_end(&self) -> u16 {
+        Y_DATA + 2 * self.list_counts().iter().sum::<u16>()
+    }
+
+    /// v1.7 §2.8: where the Y axis' minimum and maximum are.
+    pub fn y_limit_subs(&self) -> [u16; 2] {
+        let end = self.series_end();
+        [end + 3, end + 4]
+    }
+
+    /// The calculations of the Y axis' minimum and maximum, where their flag
+    /// is set.
     pub fn y_limits(&self) -> [Option<&Calc>; 2] {
         let s = self.settings.as_ref();
-        let n = self.series_count();
-        let of = |on: Option<bool>, sub: u16| {
-            self.calc(sub)
-                .filter(|_| on == Some(true) && !self.is_series_slot(n, sub))
-        };
+        let [min, max] = self.y_limit_subs();
+        let of = |on: Option<bool>, sub| self.calc(sub).filter(|_| on == Some(true));
         [
-            of(s.and_then(Settings::y_minimum), Y_LIMITS[0]),
-            of(s.and_then(Settings::y_maximum), Y_LIMITS[1]),
+            of(s.and_then(Settings::y_minimum), min),
+            of(s.and_then(Settings::y_maximum), max),
         ]
     }
 
-    /// The sub-nodes [`Self::y_limits`] takes.
-    fn limit_subs(&self) -> [Option<u16>; 2] {
-        let [min, max] = self.y_limits();
-        [min.map(|_| Y_LIMITS[0]), max.map(|_| Y_LIMITS[1])]
-    }
-
-    /// Replaces the series calculations with `list`'s, renumbered (§2.4).
-    /// The axis limits stay, but those whose number the new list takes. The
-    /// block's own series are the caller's to add or remove, after this.
+    /// Replaces the series with `list`'s: the block's records and the
+    /// calculations, renumbered (§2.4). The calculations after the series'
+    /// (the axis limits) move with them. Refused, and nothing changed, when
+    /// the block's lists have no place for one of the calculations.
     pub fn set_series(&mut self, list: &[SeriesCalcs]) -> Result<(), ChartError> {
-        let limits = self.limit_subs();
-        // The six slots of every series follow each other.
-        let slots = Y_DATA..Y_DATA + 6 * self.series_count();
-        self.calcs
-            .retain(|c| !slots.contains(&c.0) || limits.contains(&Some(c.0)));
-        let new = series_calcs(list);
-        let n = u16::try_from(list.len()).unwrap_or(u16::MAX);
-        for sub in limits.into_iter().flatten() {
-            if !self.is_series_slot(n, sub) && new.iter().all(|c| c.0 != sub) {
-                continue;
+        let mut new = self.clone();
+        let blocks = usize::from(self.series_count());
+        if blocks != list.len() {
+            let s = new.settings.as_mut().ok_or(ChartError::ShortSettings)?;
+            for _ in blocks..list.len() {
+                s.add_y_series()?;
             }
-            self.set_calc(sub, None);
-            if let Some(s) = &mut self.settings {
-                match sub == Y_LIMITS[0] {
-                    true => s.set_y_minimum(false)?,
-                    false => s.set_y_maximum(false)?,
-                }
+            for _ in list.len()..blocks {
+                s.remove_y_series()?;
             }
         }
-        for (sub, c) in new {
-            self.set_calc(sub, Some(c));
+        let own = numbered(list, new.list_counts()).ok_or(ChartError::ShortSettings)?;
+        let (old_end, new_end) = (self.series_end(), new.series_end());
+        new.calcs.retain(|c| !(Y_DATA..old_end).contains(&c.0));
+        for c in new.calcs.iter_mut().filter(|c| c.0 >= old_end) {
+            c.0 = (c.0 - old_end)
+                .checked_add(new_end)
+                .ok_or(ChartError::ShortSettings)?;
         }
+        for (sub, c) in own {
+            new.set_calc(sub, Some(c));
+        }
+        *self = new;
         Ok(())
     }
 
     /// The series in list order (§2.4).
     pub fn series_list(&self) -> Vec<SeriesCalcs> {
-        let n = self.series_count();
-        let limits = self.limit_subs();
-        let own = |k: u16| self.calc(k).filter(|_| !limits.contains(&Some(k)));
-        (1..=n)
+        let n = self.list_counts();
+        (1..=n[0])
             .map(|p| {
                 let [data, name, x, unseen, radius, labels] =
-                    SeriesCalcs::slots(n, p).map(|k| own(k).cloned());
+                    SeriesCalcs::slots(n, p).map(|k| self.calc(k?).cloned());
                 SeriesCalcs {
                     data,
                     name,
@@ -1878,8 +1891,7 @@ pub fn insert_series(
     let mut list = ch.series_list();
     let p = after.min(u16::try_from(list.len()).unwrap_or(u16::MAX));
     list.insert(usize::from(p), new);
-    let grow = Settings::add_y_series;
-    rewrite_series(file, layout, object, &ch, &list, grow, who, storage)?;
+    rewrite_series(file, layout, object, &ch, &list, who, storage)?;
     Ok(p + 1)
 }
 
@@ -1896,13 +1908,12 @@ pub fn remove_series(
     let ch = read_chart(file, layout, object)?;
     let mut list = ch.series_list();
     list.pop();
-    let shrink = Settings::remove_y_series;
-    rewrite_series(file, layout, object, &ch, &list, shrink, who, storage)
+    rewrite_series(file, layout, object, &ch, &list, who, storage)?;
+    Ok(ch.series_count())
 }
 
 /// Replaces `ch`'s series sub-nodes (as numbered by its current list)
-/// with `list`'s, and grows or shrinks its block with `block`, whose number
-/// it returns.
+/// and its block with `list`'s ([`Chart::set_series`]).
 #[allow(clippy::too_many_arguments)]
 fn rewrite_series(
     file: &mut Vec<u8>,
@@ -1910,13 +1921,11 @@ fn rewrite_series(
     object: u32,
     ch: &Chart,
     list: &[SeriesCalcs],
-    block: fn(&mut Settings) -> Result<u16, ChartError>,
     who: Author<'_>,
     storage: Storage,
-) -> Result<u16, ChartError> {
+) -> Result<(), ChartError> {
     let mut c = ch.clone();
     c.set_series(list)?;
-    let k = block(c.settings.as_mut().ok_or(ChartError::ShortSettings)?)?;
     // Each slot emptied before another calculation takes it.
     let old = ch.calcs.iter().filter(|x| c.calc(x.0) != Some(&x.1));
     let new = c.calcs.iter().filter(|x| ch.calc(x.0) != Some(&x.1));
@@ -1924,8 +1933,7 @@ fn rewrite_series(
     let new = new.map(|x| (x.0, Some(x.1.clone())));
     let calcs: Vec<_> = old.chain(new).collect();
     let s = c.settings.as_ref();
-    update_chart(file, layout, object, &calcs, s, who, storage)?;
-    Ok(k)
+    update_chart(file, layout, object, &calcs, s, who, storage)
 }
 
 /// One Y series of [`Series`].

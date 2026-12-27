@@ -900,8 +900,8 @@ fn c61_c62() -> R {
     )
 }
 
-/// C64: the Y axis' limits in the file; they stay while series come and go,
-/// until a series takes their number (🔸).
+/// C64, C66: the Y axis' limits in the file, after the series' numbers; they
+/// move with them as series come and go.
 fn c64() -> R {
     let (mut f, id, c) = built()?;
     let l = Layout::default();
@@ -932,29 +932,29 @@ fn c64() -> R {
     let add = |f: &mut Vec<u8>, k: u8, name| {
         e(add_series(f, id, c, field_ref(k), name, WHO, l)).map(|_| ())
     };
-    for k in 2..=4 {
+    for k in 2..=6 {
         add(&mut f, k, None)?;
         let got = limits(&f)?;
         check(got == (true, true, 1), || format!("{k} series: {got:?}"))?;
     }
-    add(&mut f, 5, None)?;
-    let got = limits(&f)?;
-    check(got == (false, true, 1), || format!("5 series: {got:?}"))?;
-    add(&mut f, 6, Some(tc("Série 6")?))?;
-    let got = limits(&f)?;
-    check(got == (false, false, 2), || format!("6 series: {got:?}"))?;
-    let ch = e(read_chart(&f, id, c))?;
-    let s = ch.settings.as_ref().ok_or("settings")?;
-    check(
-        s.y_minimum() == Some(false)
-            && s.y_maximum() == Some(false)
-            && ch.calc(y_data(6)) == Some(&field_ref(6)),
-        || "the flags go with them".into(),
-    )?;
-    // Down again: nothing comes back.
     e(remove_series(&mut f, id, c, WHO, l))?;
     let got = limits(&f)?;
-    check(got == (false, false, 1), || format!("back to 5: {got:?}"))
+    check(got == (true, true, 1), || format!("back to 5: {got:?}"))?;
+    // C66: only the first list longer, as in the clipboard XML.
+    let mut ch = e(read_chart(&f, id, c))?;
+    for (n, want) in [(1u8, 0x0E), (2, 0x10), (6, 0x18)] {
+        let mut s = base();
+        let entry = s.bytes[300..325].to_vec();
+        s.bytes[299] = n;
+        for _ in 1..n {
+            s.bytes.splice(325..325, entry.clone());
+        }
+        ch.settings = Some(s);
+        check(ch.y_limit_subs() == [want, want + 1], || {
+            format!("C66 {n}: {:?}", ch.y_limit_subs())
+        })?;
+    }
+    Ok(())
 }
 
 fn c43() -> R {

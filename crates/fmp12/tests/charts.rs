@@ -157,8 +157,8 @@ fn chart_edits_are_saved() {
     }
 }
 
-/// CHT-02 v1.5 C64: the Y axis' limits, sub-nodes `000e` and `000f`, are
-/// kept by a save that changes another part of the chart.
+/// CHT-02 v1.7 §2.8: the Y axis' limits of a two-series chart (C68: `0014`,
+/// `0015`) are kept by a save that changes another part of the chart.
 #[test]
 fn y_limits_stay_on_save() {
     let mut layouts = fmp12::layouts::layouts(&fixture()).unwrap();
@@ -173,8 +173,10 @@ fn y_limits_stay_on_save() {
         let s = c.settings.as_mut().unwrap();
         s.set_y_minimum(true).unwrap();
         s.set_y_maximum(true).unwrap();
-        c.set_calc(0x0E, Some(text("10")));
-        c.set_calc(0x0F, Some(text("200")));
+        let [min, max] = c.y_limit_subs();
+        assert_eq!((min, max), (0x14, 0x15));
+        c.set_calc(min, Some(text("10")));
+        c.set_calc(max, Some(text("200")));
     });
     let g = edit(&f, &|c| c.set_calc(TITLE, Some(text("New title"))));
     for f in [f, g] {
