@@ -25,6 +25,11 @@ All notable changes to BaseCraft are listed here. The format follows
 
 - Charts: bar widths, gaps and axis scale follow FileMaker's measured charts.
 - Fields can hold up to 32,000 repetitions (255 before).
+- A file that requires full access to be used by other files (the default for
+  new files) is no longer used silently when another file shows its tables or
+  value lists. BaseCraft asks each time the other file is opened, and needs an
+  account with full access in both files. It never changes the list of
+  authorized files.
 - Import Records: a menu on each field chooses import, don't import or match.
   The character set is guessed from the file.
 
@@ -36,6 +41,9 @@ All notable changes to BaseCraft are listed here. The format follows
 - Import Records: the record being edited is saved before the import. Updating
   without a match field shows a message and keeps the dialog open. An .xls file
   is refused instead of being read as text.
+- A file that asks for an account or an encryption password when it opens now
+  also loads its externally stored containers, and the value lists it takes
+  from other files.
 - Charts: the colours of the major and minor grids were swapped.
 - Charts with two or more Y series added in BaseCraft (0.1.0, 0.1.1) were
   written with a settings block unlike FileMaker's; they are put right when

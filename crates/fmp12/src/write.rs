@@ -320,6 +320,7 @@ pub(crate) fn build_in(header: &[u8], entries: &[Entry], cap: usize) -> Result<V
     items.reverse();
     items.dedup_by(|a, b| a.0 == b.0);
     items.reverse();
+    fmstore::tree::declare_nodes(&mut items);
     // Pages stamped 1, 2, … and the header counter kept when it is above
     // them (any stamp up to the counter is valid, STO-03c §2.3): page 0
     // stays FileMaker's.
@@ -401,7 +402,7 @@ mod tests {
                 path,
                 item: encode(&Item::Kv {
                     key: i,
-                    data: vec![7; (i % 300) as usize],
+                    data: vec![7; (i % 299) as usize],
                 }),
             });
         }
@@ -415,6 +416,41 @@ mod tests {
             .filter(|p| p.kind() == 0 && p.free() < 3)
             .count();
         assert!(full > 0, "no leaf filled up: the test proves nothing");
+    }
+
+    /// Every node on the way to an item is declared, once, by the rewrite
+    /// and by the write in place: FileMaker's consistency check gives error
+    /// 805 otherwise (issue #2: a table without fields, a value list).
+    #[test]
+    fn every_node_is_declared() {
+        use fmstore::tree::{ItemKey, declare_nodes, scan_items};
+        let undeclared = |file: &[u8]| {
+            let items = scan_items(file).unwrap();
+            let mut all = items.clone();
+            declare_nodes(&mut all);
+            all.len() - items.len()
+        };
+        let blank = include_bytes!("../assets/blank.fmp12");
+        assert_eq!(undeclared(blank), 0);
+        let mut entries = entries(&File::from_bytes(blank.to_vec()).unwrap()).unwrap();
+        let deep = vec![vec![21], vec![5], vec![1]];
+        entries.push(Entry {
+            path: deep.clone(),
+            item: encode(&Item::Kv {
+                key: 2,
+                data: vec![1],
+            }),
+        });
+        sort(&mut entries);
+        let out = build(&blank[..SECTOR], &entries).unwrap();
+        assert_eq!(undeclared(&out), 0);
+
+        let mut out = blank.to_vec();
+        let key = ItemKey::value([deep.as_slice(), &[vec![2]]].concat());
+        let change = [(key, Some(vec![1]))].into();
+        fmstore::update::commit(&mut out, &change, Default::default()).unwrap();
+        assert_eq!(undeclared(&out), 0);
+        assert!(fmstore::update::check_layout(&out).unwrap().is_empty());
     }
 
     #[test]

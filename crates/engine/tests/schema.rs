@@ -706,3 +706,23 @@ fn missing_field_use_tree_opens_and_recalculates() {
         );
     }
 }
+
+/// Auto-enter « Data »: a new record gets the value; a duplicate keeps the
+/// copied one, even when it was emptied.
+#[test]
+fn auto_enter_data_fills_new_records() {
+    let bytes = fmp12::schema_edit::new_file("Data").unwrap();
+    let mut file = fmp12::File::from_bytes(bytes).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let mut spec = FieldSpec::new("Status", DataType::Text);
+    spec.auto_enter.constant = Some("Open".into());
+    let f = db.add_field(&mut file, t, &spec).unwrap();
+    let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let r = db.new_record(t).unwrap();
+    assert_eq!(db.value(t, r, f).to_text(), "Open");
+    db.set_values(t, r, &[(f, String::new())]);
+    let copy = db.duplicate_record(t, r).unwrap();
+    assert!(db.value(t, copy, f).is_empty());
+}

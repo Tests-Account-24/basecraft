@@ -36,7 +36,7 @@ use std::fmt;
 use crate::stream::{EncodeError, FileError, FullKey, Key, View, join_slices};
 use crate::text::{char_count, decode_text, load_text, text_items};
 use crate::tree::{ItemKey, ItemKind, scan_items, scan_under};
-use crate::update::{Changes, Layout, UpdateError, apply};
+use crate::update::{self, Changes, Layout, UpdateError};
 
 /// The first base table identifier (`BaseTableIDs`, §2.1).
 pub const FIRST_TABLE_ID: u32 = 129;
@@ -625,7 +625,7 @@ pub(crate) fn commit(
             changes.insert(k.clone(), Some(v.clone()));
         }
     }
-    apply(file, &changes, layout)?;
+    update::commit(file, &changes, layout)?;
     Ok(())
 }
 

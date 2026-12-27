@@ -653,7 +653,7 @@ fn save_edits(
 
 /// [`save_edits`] as FileMaker writes a commit (STO-03c §2.4): only the
 /// items that change, in the leaves that hold them
-/// ([`fmstore::update::apply`]), then each edited table's indexes for the
+/// ([`fmstore::update::commit`]), then each edited table's indexes for the
 /// edited records only ([`fmstore::index::update_indexes`]). The same
 /// items as the rewrite, read back. `None` when the file does not allow
 /// it (a record spelled otherwise, an index `fmstore` refuses …): the
@@ -664,7 +664,7 @@ fn save_in_place(
     counts: &BTreeMap<u32, BTreeMap<u32, u32>>,
 ) -> Option<Vec<u8>> {
     use fmstore::tree::{ItemKey, lookup, scan_under};
-    use fmstore::update::{Changes, Layout, apply};
+    use fmstore::update::{Changes, Layout, commit};
     let b = file.bytes();
     let mut ch = Changes::new();
     let put = |e: &Entry, ch: &mut Changes| -> Option<()> {
@@ -783,7 +783,7 @@ fn save_in_place(
         }
     }
     let mut out = b.to_vec();
-    apply(&mut out, &ch, Layout::default()).ok()?;
+    commit(&mut out, &ch, Layout::default()).ok()?;
     for e in edits {
         let ids = e.records.keys().copied().collect();
         fmstore::index::update_indexes(&mut out, e.table.id, &ids, Layout::default()).ok()?;

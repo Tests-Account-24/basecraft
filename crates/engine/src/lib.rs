@@ -2216,9 +2216,9 @@ impl Database {
             })
             .map(|f| f.id)
             .collect();
-        t.records[r]
-            .values
-            .extend(src.into_iter().filter(|(f, _)| !auto.contains(f)));
+        let values = &mut t.records[r].values;
+        values.retain(|f, _| auto.contains(f));
+        values.extend(src.into_iter().filter(|(f, _)| !auto.contains(f)));
         t.records[r].modifications = mods;
         // Its stored calculations follow its own values.
         self.settle(table, r);
@@ -2854,7 +2854,12 @@ impl Database {
         if !creating {
             return None;
         }
-        self.auto_calc_value(table, record, f)
+        // « Data »: a value given as is, unless a serial number is there.
+        let data = || {
+            let on = f.def.auto_constant() && !f.def.global() && !f.def.auto_data.is_empty();
+            (on && self.value(table, record, f.id).is_empty()).then(|| f.def.auto_data.clone())
+        };
+        self.auto_calc_value(table, record, f).or_else(data)
     }
 
     /// The auto-enter calculation of `f` for `record`; `Self` is the

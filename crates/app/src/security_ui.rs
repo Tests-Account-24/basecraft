@@ -543,6 +543,7 @@ impl App {
                 self.open_file(p.name, file);
                 if let Some(d) = self.doc.as_mut() {
                     d.path = p.path.clone();
+                    self.read_beside();
                 }
                 if let Some(l) = self.security.login.as_mut() {
                     l.path = p.path;
@@ -643,6 +644,7 @@ impl App {
                 .is_some_and(|m| m.permissions().readonly());
             d.path = l.path;
         }
+        self.read_beside();
     }
 
     /// The login dialog is given up: another file's tables stay without

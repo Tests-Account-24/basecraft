@@ -25,7 +25,7 @@ use crate::stream::{EncodeError, FullKey, Key, View, join_slices};
 use crate::tables::{key_number, parse_key_number};
 use crate::text::{decode_text, load_text, text_items};
 use crate::tree::{ItemKey, ItemKind, scan_items};
-use crate::update::{Changes, Layout, UpdateError, apply};
+use crate::update::{Changes, Layout, UpdateError, commit};
 
 /// Record key `FC`: a length byte, then the modification count in the
 /// key-number form (§2.1; REC-01 v1.3 V30: `02 80AC` = 300).
@@ -290,6 +290,6 @@ pub fn write_record(
             changes.insert(k, Some(v));
         }
     }
-    apply(file, &changes, layout)?;
+    commit(file, &changes, layout)?;
     Ok(())
 }

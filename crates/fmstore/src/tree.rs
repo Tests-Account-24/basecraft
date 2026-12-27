@@ -400,6 +400,39 @@ pub fn lookup(file: &[u8], path: &[Key], key: &[u8]) -> Result<Option<Vec<u8>>, 
         .map(|(_, v)| v))
 }
 
+/// Whether the file holds leaf item `key` ([`lookup`]'s descent).
+pub(crate) fn has_item(file: &[u8], key: &ItemKey) -> Result<bool, FileError> {
+    let mut page = Page::read(file, ROOT_PAGE)?;
+    while page.kind() != KIND_LEAF {
+        let entries = index_entries(&page)?;
+        let Some(e) = entries.iter().rev().find(|e| e.start.le_item(key)) else {
+            return Ok(false);
+        };
+        page = child_page(file, &page, e.child)?;
+    }
+    Ok(leaf_items(&page)?.iter().any(|(k, _)| k == key))
+}
+
+/// Declares the nodes that the sorted `items` use without a marker (every
+/// node of FileMaker's files has one; its consistency check gives error
+/// 805 otherwise).
+pub fn declare_nodes(items: &mut Vec<Item>) {
+    let mut out: Vec<Item> = Vec::with_capacity(items.len());
+    let mut open: Vec<Key> = Vec::new();
+    for (key, value) in items.drain(..) {
+        let path = key.path();
+        open.truncate(lcp(&open, path));
+        while open.len() < path.len() {
+            open.push(path[open.len()].clone());
+            if key.kind == ItemKind::Value || open.len() < path.len() {
+                out.push((ItemKey::marker(open.clone()), Vec::new()));
+            }
+        }
+        out.push((key, value));
+    }
+    *items = out;
+}
+
 /// The leaf with the lowest keys: from page 1, the first entry of each
 /// index page down to a leaf. Any page may be that leaf (STO-03c §2.3).
 pub fn lowest_leaf(file: &[u8]) -> Result<u32, FileError> {
