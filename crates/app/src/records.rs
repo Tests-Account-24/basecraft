@@ -14,7 +14,7 @@ use engine::export::Format;
 use engine::replace::{Direction, FindReplace, Hit, ReplaceWith};
 use fmp12::schema::FieldKind;
 
-use crate::{App, Mode, i18n};
+use crate::{App, Mode, Occ, i18n};
 
 /// The folder import dialog's introduction (IO-06 §2.1).
 const FOLDER_INTRO: &str = "You can import picture and movie files or text files from a specific folder into your database.";
@@ -97,21 +97,37 @@ pub fn t(key: &'static str) -> &'static str {
         "Target fields" => "Rubriques cibles",
         "Matching names" => "Noms correspondants",
         "Creation order" => "Ordre de création",
-        "Don't import first record (contains field names)" => {
-            "Ne pas importer le premier enregistrement (noms de rubriques)"
+        // IO-04 v1.1 §2.1, §2.1a (🔸 the English of its new texts).
+        "Field type" => "Type de rubrique",
+        "Custom order" => "Tri perso.",
+        "Use as field names" => "Utiliser comme noms de rubriques",
+        "Excluded" => "Exclu",
+        "Import this field" => "Importer cette rubrique",
+        "Don't import this field" => "Ne pas importer cette rubrique",
+        "Match records based on this field" => "Enreg. concordants en fonction de cette rubrique",
+        "Manage Database..." => "Gérer la base de données...",
+        "Japanese (Shift-JIS)" => "Japonais (Maj-JIS)",
+        "Simplified Chinese (GB)" => "Chinois simplifié (GB)",
+        "Traditional Chinese (Big-5)" => "Chinois traditionnel (Big-5)",
+        "Korean (EUC-KR)" => "Coréen (EUC-KR)",
+        NO_MATCH_FIELD => {
+            "Vous devez indiquer au moins deux rubriques concordantes pour l'option Mettre à jour."
+        }
+        NO_XLS => {
+            "BaseCraft ne lit pas les classeurs Excel 95-2004 (.xls). Enregistrez le classeur au format .xlsx."
         }
         "Add" => "Ajouter",
         "Update" => "Mettre à jour",
-        "Add new records" => "Ajouter de nouveaux enregistrements",
+        "Add new records" => {
+            "Ajouter les données sources provenant des rubriques sélectionnées sous forme de nouveaux enregistrements dans la table cible."
+        }
         "Update matching records in the found set when match fields are equal" => {
-            "Mettre à jour les enregistrements correspondants de l'ensemble trouvé lorsque les rubriques de correspondance sont égales"
+            "Mettre à jour les rubriques sélectionnées dans le jeu d'enregistrements trouvés de la cible avec les données sources lorsque les rubriques sources sont identiques."
         }
         "Replace the found set's data in record order" => {
-            "Remplacer les données de l'ensemble trouvé dans l'ordre des enregistrements"
+            "Remplacer les rubriques sélectionnées dans le jeu d'enregistrements trouvés de la cible par les données sources dans l'ordre des enregistrements actifs."
         }
-        "Add remaining data as new records" => {
-            "Ajouter les données restantes en tant que nouveaux enregistrements"
-        }
+        "Add remaining data as new records" => "Ajouter données restantes en tant que nouv. enreg.",
         "Perform auto-enter options while importing" => {
             "Activer les options d'entrée automatique pour les rubriques pendant l'importation"
         }
@@ -279,6 +295,95 @@ enum Action {
     Update,
 }
 
+/// What the source's first record is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstRecord {
+    Names,
+    Data,
+    /// Neither imported nor the names.
+    Excluded,
+}
+
+impl FirstRecord {
+    const ALL: [(FirstRecord, &str); 3] = [
+        (FirstRecord::Names, "Use as field names"),
+        (FirstRecord::Data, "Data"),
+        (FirstRecord::Excluded, "Excluded"),
+    ];
+}
+
+/// The order of the target fields; the source's columns take them in turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Arrange {
+    Matching,
+    /// As in the last import into this occurrence since the file was
+    /// opened; 🔸 the creation order when there was none.
+    Last,
+    Creation,
+    Name,
+    Type,
+    /// As the user mapped them.
+    Custom,
+}
+
+impl Arrange {
+    const ALL: [(Arrange, &str); 6] = [
+        (Arrange::Matching, "Matching names"),
+        (Arrange::Last, "Last order"),
+        (Arrange::Creation, "Creation order"),
+        (Arrange::Name, "Name"),
+        (Arrange::Type, "Field type"),
+        (Arrange::Custom, "Custom order"),
+    ];
+}
+
+/// An entry of the target-table menu.
+enum Target {
+    Occurrence(Occ),
+    New,
+    ManageDatabase,
+}
+
+/// The source character sets, in FileMaker's order; `Err`: one BaseCraft
+/// cannot read, shown greyed.
+const SOURCE_CHARSETS: [Result<Charset, &str>; 10] = [
+    Ok(Charset::WindowsAnsi),
+    Ok(Charset::Ascii),
+    Ok(Charset::MacRoman),
+    Ok(Charset::Utf16),
+    Ok(Charset::Utf16Mac),
+    Ok(Charset::Utf8),
+    Err("Japanese (Shift-JIS)"),
+    Err("Simplified Chinese (GB)"),
+    Err("Traditional Chinese (Big-5)"),
+    Err("Korean (EUC-KR)"),
+];
+
+const NO_MATCH_FIELD: &str = "You must specify at least two matching fields for the Update option.";
+const NO_XLS: &str =
+    "BaseCraft cannot read Excel 95-2004 workbooks (.xls). Save the workbook as .xlsx.";
+
+/// The open dialog's types (IO-04 §2.1a), French and English names; its
+/// *Classeur Excel 95-2004* is left out: BaseCraft does not read them.
+#[cfg(not(target_arch = "wasm32"))]
+const IMPORT_TYPES: [(&str, &str, &[&str]); 7] = [
+    ("Tout format", "All formats", &["*"]),
+    ("FileMaker", "FileMaker", &["fmp12"]),
+    (
+        "Valeurs séparées par un caractère personnalisé",
+        "Custom-Separated Values",
+        &["tab", "txt"],
+    ),
+    (
+        "Valeurs séparées par des virgules",
+        "Comma-Separated Values",
+        &["csv", "txt"],
+    ),
+    ("Mailing", "Merge", &["mer"]),
+    ("Classeur Excel", "Excel Workbooks", &["xlsx"]),
+    ("dBase", "dBase", &["dbf"]),
+];
+
 struct Import {
     name: String,
     format: Format,
@@ -286,7 +391,12 @@ struct Import {
     tables: Vec<engine::import::SourceTable>,
     src_table: usize,
     rows: Vec<Vec<String>>,
-    header: bool,
+    first: FirstRecord,
+    order: Arrange,
+    /// The occurrence imported into: the layout's until another is picked.
+    to: Option<Occ>,
+    /// Manage Database is open over the dialog.
+    managing: bool,
     /// The target is a new table; `targets` are then column numbers.
     new_table: bool,
     /// The new table's fields, one per source column ([`App::arrange`]).
@@ -317,6 +427,15 @@ struct Import {
 }
 
 impl Import {
+    /// The arrangement for a target just chosen: a source with field names
+    /// by those (🔸 FileMaker opens on the last order).
+    fn default_order(&self) -> Arrange {
+        match self.first {
+            FirstRecord::Names => Arrange::Matching,
+            _ => Arrange::Last,
+        }
+    }
+
     /// The new table's name: the source's (a FileMaker source's table, a
     /// file's name without its extension, a folder, a data source).
     fn table_name(&self) -> &str {
@@ -353,7 +472,8 @@ impl Import {
                 let v = v.trim_end_matches(engine::export::GROUP_SEPARATOR);
                 v.split(engine::export::GROUP_SEPARATOR).count()
             };
-            let rows = self.rows.iter().skip(usize::from(self.header));
+            let first = usize::from(self.first != FirstRecord::Data);
+            let rows = self.rows.iter().skip(first);
             let n = rows.map(reps).max().unwrap_or(1);
             f.storage.repetitions = u16::try_from(n).unwrap_or(u16::MAX);
         }
@@ -567,6 +687,9 @@ pub struct Dialogs {
     find: Option<FindDialog>,
     replace: Option<ReplaceContents>,
     import: Option<Import>,
+    /// The last imports' mappings by target occurrence (« Last order »),
+    /// until the file closes.
+    last_import: BTreeMap<Occ, Vec<(Option<u32>, Arrow)>>,
     folder: Option<FolderDialog>,
     xml: Option<XmlDialog>,
     odbc: Option<OdbcDialog>,
@@ -1346,12 +1469,11 @@ impl App {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn pick_import_file(&mut self, _ctx: &egui::Context) {
-        let Some(p) = crate::launch::pick_file(rfd::FileDialog::new().add_filter(
-            "BaseCraft",
-            &[
-                "csv", "tab", "txt", "tsv", "mer", "xlsx", "xml", "dbf", "fmp12",
-            ],
-        )) else {
+        let mut dlg = rfd::FileDialog::new();
+        for (fr, en, ext) in IMPORT_TYPES {
+            dlg = dlg.add_filter(if i18n::french() { fr } else { en }, ext);
+        }
+        let Some(p) = crate::launch::pick_file(dlg) else {
             return;
         };
         match fmstore::session::read_path(&p) {
@@ -1390,7 +1512,13 @@ impl App {
     /// Reads an import source and opens the field mapping dialog.
     pub fn start_import(&mut self, name: String, bytes: Vec<u8>) {
         let Some(d) = self.doc.as_ref() else { return };
+        if name.to_ascii_lowercase().ends_with(".xls") {
+            let msg = t(NO_XLS).to_string();
+            self.messages.push((t("Import Records").to_string(), msg));
+            return;
+        }
         let fmp = name.to_ascii_lowercase().ends_with(".fmp12");
+        let mut charset = Charset::Utf8;
         let (format, tables, rows) = if fmp {
             match engine::import::fmp12_source(&bytes, &d.db.locale) {
                 Ok(tables) => {
@@ -1406,7 +1534,10 @@ impl App {
             let format = Format::from_name(&name)
                 .filter(|f| *f != Format::Fmp12)
                 .unwrap_or(Format::Csv);
-            match engine::import::read_rows(format, &bytes) {
+            if matches!(format, Format::Csv | Format::Tab | Format::Merge) {
+                charset = engine::charset::detect(&bytes);
+            }
+            match engine::import::read_rows_in(format, &bytes, charset, None) {
                 Ok(rows) => (format, Vec::new(), rows),
                 Err(e) => {
                     self.error = Some(e);
@@ -1417,6 +1548,9 @@ impl App {
         // Formats that retain field names.
         let header = fmp || matches!(format, Format::Merge | Format::Xml | Format::Dbf);
         self.open_mapping(name, format, tables, rows, header, bytes, BTreeMap::new());
+        if let Some(imp) = self.m8.import.as_mut() {
+            imp.charset = charset;
+        }
     }
 
     /// Opens the field mapping dialog for rows read from a source.
@@ -1437,7 +1571,13 @@ impl App {
             tables,
             src_table: 0,
             rows,
-            header,
+            first: match header {
+                true => FirstRecord::Names,
+                false => FirstRecord::Data,
+            },
+            order: Arrange::Last,
+            to: self.occ(),
+            managing: false,
             new_table: false,
             new_names: Vec::new(),
             targets: Vec::new(),
@@ -1455,7 +1595,8 @@ impl App {
             odbc: false,
             elevated: self.is_elevated(),
         };
-        self.arrange(&mut imp, !header);
+        let order = imp.default_order();
+        self.arrange(&mut imp, order);
         self.m8.import = Some(imp);
     }
 
@@ -1582,7 +1723,7 @@ impl App {
                     src.pictures,
                 );
                 if let Some(mut imp) = self.m8.import.take() {
-                    self.arrange(&mut imp, true);
+                    self.arrange(&mut imp, Arrange::Creation);
                     imp.skipped_files = src.skipped;
                     self.m8.import = Some(imp);
                 }
@@ -1890,9 +2031,10 @@ impl App {
         }
     }
 
-    /// Importable fields of the current table (normal fields), in creation order.
-    fn importable(&self) -> Vec<(u32, String)> {
-        let (Some(d), Some(t)) = (self.doc.as_ref(), self.table()) else {
+    /// Importable fields of occurrence `o`'s table (normal fields), in
+    /// creation order.
+    fn importable(&self, o: Option<Occ>) -> Vec<(u32, String)> {
+        let (Some(d), Some(t)) = (self.doc.as_ref(), o.and_then(|o| self.table_in(o))) else {
             return Vec::new();
         };
         d.db.table(t).map_or(Vec::new(), |x| {
@@ -1904,29 +2046,119 @@ impl App {
         })
     }
 
-    /// The fields the mapping dialog maps to: the current table's, or the
+    /// The fields the mapping dialog maps to: the target table's, or the
     /// new table's by column number.
     fn target_fields(&self, imp: &Import) -> Vec<(u32, String)> {
         match imp.new_table {
             true => (0..).zip(imp.new_names.iter().cloned()).collect(),
-            false => self.importable(),
+            false => self.importable(imp.to),
         }
     }
 
-    /// Arrange by matching names (or by creation order).
-    fn arrange(&self, imp: &mut Import, creation: bool) {
-        // A new table has a field per column, whatever the order asked.
-        let creation = creation || imp.new_table;
-        let n = imp.rows.iter().map(|r| r.len()).max().unwrap_or(0);
+    /// The target-table menu's occurrences other than `o`: those related
+    /// to it, then the others; `false`: a table BaseCraft cannot import
+    /// into, shown greyed.
+    fn import_targets(&self, o: Option<Occ>) -> [Vec<(Occ, String, bool)>; 2] {
+        let Some(d) = self.doc.as_ref() else {
+            return Default::default();
+        };
+        // The server takes the records of the tables its layouts show.
+        let hosted = self.hosted();
+        let sent = |t: u32| {
+            let on = |l: &fmp12::layouts::Layout| {
+                let to = (l.table_occurrence & 0xFFF) as u32;
+                d.db.table_of(to).is_some_and(|x| x.id == t)
+            };
+            !hosted || d.layouts.iter().any(on)
+        };
+        let mut all: Vec<_> = (d.db.occurrences.iter())
+            .filter(|x| Some(Occ(x.id)) != o)
+            .map(|x| {
+                // Another file's table: engine::import refuses it.
+                let own = fmp12::graph::external_source(x.base_table).is_none();
+                (Occ(x.id), x.name.clone(), own && sent(x.base_table))
+            })
+            .collect();
+        all.sort_by_key(|x| x.1.to_lowercase());
+        let related = |x: Occ| o.is_some_and(|o| d.db.is_related(o.0, x.0));
+        let (rel, unrel) = all.into_iter().partition(|x| related(x.0));
+        [rel, unrel]
+    }
+
+    /// Back from Manage Database over the dialog: the mapping keeps what
+    /// still exists; an arrangement not made by hand gives the columns
+    /// without a field one that was added.
+    fn after_manage_database(&self, imp: &mut Import) {
         if imp.new_table {
-            let header = imp.rows.first().filter(|_| imp.header);
-            imp.new_names = crate::launch::column_names(header.map_or(&[], |r| r), n);
+            return;
+        }
+        if !imp.to.is_some_and(|o| self.table_in(o).is_some()) {
+            imp.to = self.occ();
+            let order = imp.default_order();
+            return self.arrange(imp, order);
         }
         let fields = self.target_fields(imp);
+        for t in &mut imp.targets {
+            *t = t.filter(|t| fields.iter().any(|f| f.0 == *t));
+        }
+        let (kept, arrows) = (imp.targets.clone(), imp.arrows.clone());
+        self.arrange(imp, imp.order);
+        for (i, was) in kept.iter().enumerate() {
+            if was.is_some() {
+                (imp.targets[i], imp.arrows[i]) = (*was, arrows[i]);
+            } else if kept.contains(&imp.targets[i]) {
+                (imp.targets[i], imp.arrows[i]) = (None, Arrow::Skip);
+            }
+        }
+    }
+
+    /// Gives each source column its target field, in `order`.
+    fn arrange(&self, imp: &mut Import, order: Arrange) {
+        imp.order = order;
+        let n = imp.rows.iter().map(|r| r.len()).max().unwrap_or(0);
+        if imp.new_table {
+            let names = imp.first == FirstRecord::Names;
+            let header = imp.rows.first().filter(|_| names);
+            imp.new_names = crate::launch::column_names(header.map_or(&[], |r| r), n);
+        }
+        let mut fields = self.target_fields(imp);
+        // A new table has a field per column, whatever the order asked.
+        if !imp.new_table {
+            if order == Arrange::Custom {
+                imp.targets.resize(n, None);
+                imp.arrows.resize(n, Arrow::Skip);
+                return;
+            }
+            let last = imp.to.and_then(|o| self.m8.last_import.get(&o));
+            if let Some(last) = last.filter(|_| order == Arrange::Last) {
+                let there = |t: u32| fields.iter().any(|f| f.0 == t);
+                (imp.targets, imp.arrows) = (0..n)
+                    .map(|i| match last.get(i) {
+                        Some(&(Some(t), a)) if there(t) => (Some(t), a),
+                        _ => (None, Arrow::Skip),
+                    })
+                    .unzip();
+                return;
+            }
+            let d = self.doc.as_ref();
+            let table = d.zip(imp.to).and_then(|(d, o)| d.db.table_of(o.0));
+            match order {
+                Arrange::Name => fields.sort_by_key(|f| f.1.to_lowercase()),
+                Arrange::Type => fields.sort_by_key(|f| {
+                    use fmp12::schema::DataType::*;
+                    let ty = table.and_then(|t| t.field(f.0)).map(|f| f.data_type);
+                    [Text, Number, Date, Time, Timestamp, Container]
+                        .iter()
+                        .position(|t| Some(*t) == ty)
+                }),
+                _ => {}
+            }
+        }
+        let by_name = order == Arrange::Matching && !imp.new_table;
         let names = imp.rows.first().cloned().unwrap_or_default();
         imp.targets = (0..n)
             .map(|i| {
-                if creation {
+                if !by_name {
                     return fields.get(i).map(|f| f.0);
                 }
                 let n = names.get(i).map_or("", |s| s.trim());
@@ -1989,7 +2221,8 @@ impl App {
         };
         let opts = engine::import::Options {
             format: imp.format,
-            first_row_names: imp.header,
+            // Its names are not used: the mapping is by order.
+            first_row_names: imp.first != FirstRecord::Data,
             mapping: engine::import::Mapping::ByOrder(names),
             mode,
             auto_enter: imp.auto_enter,
@@ -2001,29 +2234,42 @@ impl App {
             odbc: imp.odbc,
         };
         let result = if !imp.new_table {
-            let (Some(o), Some(tb)) = (self.occ(), self.table()) else {
+            let Some((o, tb)) = imp.to.and_then(|o| Some((o, self.table_in(o)?))) else {
                 return;
             };
             let found = self.found(o).clone();
             let Some(d) = self.doc.as_mut() else { return };
+            let ids = |d: &engine::Database| -> Vec<u32> {
+                let t = d.table(tb).map(|t| t.records.iter().map(|r| r.id));
+                t.into_iter().flatten().collect()
+            };
+            let was = ids(&d.db);
             // Not for a new table, which needs the account's own full access.
             d.db.access.elevated = imp.elevated;
             let rep = engine::import::import(&mut d.db, tb, &found, imp.rows.clone(), &opts);
             d.db.access.elevated = false;
-            rep.map(|rep| Some((tb, rep)))
+            // The table's other found sets, as for a record made.
+            let m = script::Moved::new(&was, &ids(&d.db));
+            self.back_windows_moved(tb, &m);
+            self.found_moved(tb, &m);
+            rep.map(|rep| Some((Some(o), rep)))
         } else if made.is_empty() {
             Err(t("There is no column to import: the table is not created.").to_string())
         } else {
             self.import_new_table(imp.table_name(), made, |db, tb| {
                 engine::import::import(db, tb, &[], imp.rows.clone(), &opts)
             })
+            // A new table's records are all found.
+            .map(|made| made.map(|(_, rep)| (None, rep)))
         };
         match result {
             Ok(None) => {}
-            Ok(Some((tb, rep))) => {
+            Ok(Some((o, rep))) => {
                 let n = rep.added.len() + rep.updated.len();
-                // A new table's records are all found.
-                if let Some(o) = self.occ().filter(|_| self.table() == Some(tb)) {
+                // IO-04 §2.2, 🔸 for a target that is not the layout's.
+                if let Some(o) = o {
+                    let map = imp.targets.iter().copied().zip(imp.arrows.iter().copied());
+                    self.m8.last_import.insert(o, map.collect());
                     self.found.insert(o, rep.found.clone());
                     self.sorted.remove(&o);
                     self.current.insert(o, 0);
@@ -2715,7 +2961,7 @@ impl App {
         let Some(mut st) = self.m8.replace.take() else {
             return;
         };
-        let fields = self.importable();
+        let fields = self.importable(self.occ());
         let n = self.occ().map_or(0, |o| self.found(o).len());
         let mut done = None;
         let name = fields
@@ -2902,15 +3148,30 @@ définitivement le contenu de la rubrique \"{name}\"?"
         let Some(mut imp) = self.m8.import.take() else {
             return;
         };
+        // Manage Database opened from the target menu: the import waits.
+        if self.manage_db.is_some() {
+            imp.managing = true;
+            self.m8.import = Some(imp);
+            return;
+        }
+        if std::mem::take(&mut imp.managing) {
+            self.after_manage_database(&mut imp);
+        }
+        let layout_to = self.occ();
+        let targets = self.import_targets(layout_to);
         let fields = self.target_fields(&imp);
         let full = self.doc.as_ref().is_some_and(|d| d.db.full_access());
         let hosted = self.hosted();
         let mut refused = false;
-        let mut no_new_table = false;
-        let target_name = self
-            .table()
-            .and_then(|tb| self.doc.as_ref()?.db.table(tb))
-            .map_or(String::new(), |x| x.name.clone());
+        let mut not_hosted = None;
+        let mut manage = false;
+        let occurrence = |o: Option<Occ>| {
+            let mut all = self.doc.iter().flat_map(|d| &d.db.occurrences);
+            all.find(|x| Some(Occ(x.id)) == o)
+                .map_or(String::new(), |x| x.name.clone())
+        };
+        let layout_name = occurrence(layout_to);
+        let target_name = occurrence(imp.to);
         let mut done = None;
         let mut arrange = None;
         let mut reread = false;
@@ -3018,7 +3279,7 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 if let Some(i) = wpf::combo_look(ui, r, "imp_src", cur, true, &items, true) {
                     imp.src_table = i;
                     imp.rows = imp.tables[i].1.clone();
-                    arrange = Some(false);
+                    arrange = Some(Arrange::Matching);
                 }
             }
             let action = match imp.action {
@@ -3070,29 +3331,62 @@ définitivement le contenu de la rubrique \"{name}\"?"
                     ),
                 );
             });
-            let cur = format!("{} (“{target_name}”)", t("Current Table"));
-            let new = format!("{} (“{}”)", t("New Table"), imp.table_name());
-            let items = [
-                (false, cur.as_str(), !imp.new_table),
-                (true, new.as_str(), imp.new_table),
-            ];
-            let picked = wpf::combo_look(
-                ui,
-                at(o, [706.0, 102.0, 212.0, 22.0]),
-                "imp_target",
-                if imp.new_table { &new } else { &cur },
-                true,
-                &items,
-                true,
-            );
+            let cur = format!("{} (“{layout_name}”)", t("Current Table"));
+            let new = format!("{} (\"{}\")", t("New Table"), imp.table_name());
+            let shown = match imp.new_table {
+                true => &new,
+                false if imp.to == layout_to => &cur,
+                false => &target_name,
+            };
+            let r = at(o, [706.0, 102.0, 212.0, 22.0]);
+            let mut picked = None;
+            wpf::combo_menu(ui, r, "imp_target", shown, true, true, |ui| {
+                let on = |x: Option<Occ>| !imp.new_table && x == imp.to;
+                if let Some(x) = layout_to
+                    && ui.selectable_label(on(layout_to), &cur).clicked()
+                {
+                    picked = Some(Target::Occurrence(x));
+                }
+                ui.separator();
+                let none = [(Occ(0), t("<None>").to_string(), false)];
+                for (head, list) in ["Related Tables", "Unrelated Tables"].iter().zip(&targets) {
+                    ui.add_enabled(false, egui::Button::selectable(false, t(head)));
+                    let list = if list.is_empty() { &none[..] } else { list };
+                    for (x, name, enabled) in list {
+                        ui.horizontal(|ui| {
+                            ui.add_space(12.0);
+                            let b = egui::Button::selectable(on(Some(*x)), name);
+                            if ui.add_enabled(*enabled, b).clicked() {
+                                picked = Some(Target::Occurrence(*x));
+                            }
+                        });
+                    }
+                }
+                ui.separator();
+                if ui.selectable_label(imp.new_table, &new).clicked() {
+                    picked = Some(Target::New);
+                }
+                ui.separator();
+                let s = t("Manage Database...");
+                if ui.selectable_label(false, s).clicked() {
+                    picked = Some(Target::ManageDatabase);
+                }
+            });
             match picked {
-                // As Manage Database: full access only.
-                Some(true) if !full => refused = true,
-                Some(true) if hosted => no_new_table = true,
-                Some(v) if v != imp.new_table => {
-                    imp.new_table = v;
+                // Both need the account's own full access.
+                Some(Target::New | Target::ManageDatabase) if !full => refused = true,
+                Some(Target::New) if hosted => not_hosted = Some("New Table"),
+                Some(Target::ManageDatabase) if hosted => not_hosted = Some("Manage Database..."),
+                Some(Target::ManageDatabase) => manage = true,
+                Some(Target::New) if !imp.new_table => {
+                    imp.new_table = true;
                     imp.action = Action::Add;
-                    arrange = Some(!imp.header);
+                    arrange = Some(imp.default_order());
+                }
+                Some(Target::Occurrence(x)) if imp.new_table || imp.to != Some(x) => {
+                    imp.new_table = false;
+                    imp.to = Some(x);
+                    arrange = Some(imp.default_order());
                 }
                 _ => {}
             }
@@ -3104,13 +3398,17 @@ définitivement le contenu de la rubrique \"{name}\"?"
             p.rect_filled(at(o, [12.0, 162.0, 185.0, 203.0]), 0.0, rgb(0xF0F0F0));
             crate::chrome::region(ui, at(o, [15.0, 163.0, 921.0, 24.0]), "en-tête de colonnes");
             // The header's drop-downs: the source column, the arrangement.
+            let first = FirstRecord::ALL.iter().find(|x| x.0 == imp.first);
+            let first = first.map_or("", |x| t(x.1));
+            let order = Arrange::ALL.iter().find(|x| x.0 == imp.order);
+            let order = order.map_or("", |x| t(x.1));
             for (x, w, region, shown) in [
-                (15.0, 181.0, name("liste Données", "Data list"), t("Data")),
+                (15.0, 181.0, name("liste Données", "Data list"), first),
                 (
                     790.0,
                     140.0,
                     name("liste Ordre précédent", "Arrange by list"),
-                    t("Last order"),
+                    order,
                 ),
             ] {
                 let r = at(o, [x, 164.0, w, 21.0]);
@@ -3131,18 +3429,19 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 p.line_segment([c + vec2(0.0, 2.0), c + vec2(4.0, -2.0)], s);
                 egui::Popup::menu(&h).show(|ui| {
                     if x < 100.0 {
-                        let s = t("Don't import first record (contains field names)");
-                        if ui.checkbox(&mut imp.header, s).changed() {
-                            arrange = Some(!imp.header);
+                        let was = imp.first;
+                        for (v, s) in FirstRecord::ALL {
+                            ui.radio_value(&mut imp.first, v, t(s));
+                        }
+                        let names = FirstRecord::Names;
+                        if (was == names) != (imp.first == names) {
+                            arrange = Some(imp.default_order());
                         }
                     } else {
-                        if ui.button(t("Matching names")).clicked() {
-                            arrange = Some(false);
-                            ui.close();
-                        }
-                        if ui.button(t("Creation order")).clicked() {
-                            arrange = Some(true);
-                            ui.close();
+                        for (v, s) in Arrange::ALL {
+                            if ui.radio(imp.order == v, t(s)).clicked() {
+                                arrange = Some(v);
+                            }
                         }
                     }
                 });
@@ -3177,7 +3476,8 @@ définitivement le contenu de la rubrique \"{name}\"?"
                             INK_OFF,
                         );
                         // The source field's name, else where it comes from.
-                        match names.get(i).filter(|_| imp.header) {
+                        let named = imp.first == FirstRecord::Names;
+                        match names.get(i).filter(|_| named) {
                             Some(n) => {
                                 wpf::text_right(ui, o, 497.0, 191.0, n);
                             }
@@ -3206,14 +3506,17 @@ définitivement le contenu de la rubrique \"{name}\"?"
                         let b =
                             ui.interact(br, ui.scope_id().with(("imp_arrow", i)), Sense::click());
                         b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
-                        // Clicking cycles Import → (match) → Don't import.
-                        if b.clicked() {
-                            imp.arrows[i] = match (imp.arrows[i], imp.action) {
-                                (Arrow::Import, Action::Update) => Arrow::Match,
-                                (Arrow::Import, _) | (Arrow::Match, _) => Arrow::Skip,
-                                (Arrow::Skip, _) => Arrow::Import,
-                            };
-                        }
+                        egui::Popup::menu(&b).show(|ui| {
+                            for (v, s) in [
+                                (Arrow::Import, "Import this field"),
+                                (Arrow::Skip, "Don't import this field"),
+                                (Arrow::Match, "Match records based on this field"),
+                            ] {
+                                if v != Arrow::Match || imp.action == Action::Update {
+                                    ui.selectable_value(&mut imp.arrows[i], v, t(s));
+                                }
+                            }
+                        });
                         let target = fields
                             .iter()
                             .find(|f| Some(f.0) == imp.targets[i])
@@ -3224,12 +3527,16 @@ définitivement le contenu de la rubrique \"{name}\"?"
                         if imp.new_table {
                             continue;
                         }
+                        let was = imp.targets[i];
                         egui::Popup::menu(&tr).show(|ui| {
                             ui.selectable_value(&mut imp.targets[i], None, "—");
                             for (id, n) in &fields {
                                 ui.selectable_value(&mut imp.targets[i], Some(*id), n);
                             }
                         });
+                        if imp.targets[i] != was {
+                            imp.order = Arrange::Custom;
+                        }
                     }
                 });
             // Options d'importation (always unfolded here).
@@ -3328,8 +3635,8 @@ définitivement le contenu de la rubrique \"{name}\"?"
         if shut {
             done = Some(false);
         }
-        if no_new_table {
-            self.remote_refuses(t("New Table"));
+        if let Some(what) = not_hosted {
+            self.remote_refuses(t(what));
         }
         if refused {
             let msg = crate::security_ui::denied().to_string();
@@ -3340,7 +3647,7 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 Ok(rows) => {
                     imp.rows = rows;
                     imp.sample = 0;
-                    arrange = Some(!imp.header);
+                    arrange = Some(imp.order);
                 }
                 Err(e) => self.error = Some(e),
             }
@@ -3350,13 +3657,27 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 *a = Arrow::Import;
             }
         }
-        if let Some(creation) = arrange {
-            self.arrange(&mut imp, creation);
+        if let Some(order) = arrange {
+            self.arrange(&mut imp, order);
+        }
+        if done == Some(true) {
+            let matched = |(f, a): (&Option<u32>, &Arrow)| f.is_some() && *a == Arrow::Match;
+            if imp.action == Action::Update && !imp.targets.iter().zip(&imp.arrows).any(matched) {
+                let msg = t(NO_MATCH_FIELD).to_string();
+                self.messages.push((t("Import Records").to_string(), msg));
+                done = None;
+            } else if !self.commit_windows_unasked() {
+                // The open record's alert first; the dialog stays.
+                done = None;
+            }
         }
         match done {
             None => self.m8.import = Some(imp),
             Some(false) => {}
             Some(true) => self.run_import(&imp),
+        }
+        if manage {
+            self.open_manage_database();
         }
     }
 
@@ -3936,14 +4257,15 @@ fn source_options(ui: &mut egui::Ui, o: egui::Pos2, imp: &mut Import) -> bool {
         t("Character set for the source file:"),
         INK,
     );
-    let cs: Vec<_> = Charset::ALL
-        .iter()
-        .map(|&c| (c, c.label(), c == imp.charset))
-        .collect();
     let r = wpf::at(o, [233.0, 398.0, 221.0, 25.0]);
-    if let Some(c) = wpf::combo(ui, r, "imp_cs", imp.charset.label(), on, &cs) {
-        imp.charset = c;
-    }
+    wpf::combo_menu(ui, r, "imp_cs", imp.charset.label(), on, false, |ui| {
+        for c in SOURCE_CHARSETS {
+            match c {
+                Ok(c) => ui.selectable_value(&mut imp.charset, c, c.label()),
+                Err(s) => ui.add_enabled(false, egui::Button::selectable(false, t(s))),
+            };
+        }
+    });
     if matches!(imp.format, Csv | Tab) {
         wpf::text(
             ui,
@@ -3954,11 +4276,10 @@ fn source_options(ui: &mut egui::Ui, o: egui::Pos2, imp: &mut Import) -> bool {
             INK,
         );
         let presets = [
-            (',', t("Comma")),
             ('\t', t("Tab")),
+            (',', t("Comma")),
             (';', t("Semicolon")),
             (' ', t("Space")),
-            ('|', "|"),
         ];
         let current = imp
             .delimiter
@@ -3978,7 +4299,7 @@ fn source_options(ui: &mut egui::Ui, o: egui::Pos2, imp: &mut Import) -> bool {
             .iter()
             .map(|&(c, s)| (c, s, Some(&(c, s)) == preset))
             .collect();
-        let shown = preset.map_or(presets[0].1, |p| p.1);
+        let shown = preset.map_or(presets[1].1, |p| p.1);
         let r = at(o, [46.0, 460.0, 200.0, 21.0]);
         if let Some(c) = wpf::combo(ui, r, "imp_delim", shown, on && preset.is_some(), &items) {
             imp.delimiter = Some(c);
@@ -4158,11 +4479,22 @@ fn replace_all_question(st: &FindDialog) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::journey_tests::J;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use std::sync::mpsc;
 
     fn invoices(app: &App, field: &str) -> Vec<String> {
+        rows_of(app, "Invoices", field)
+    }
+
+    fn occ_of(app: &App, name: &str) -> Occ {
+        let all = &app.doc.as_ref().unwrap().db.occurrences;
+        Occ(all.iter().find(|o| o.name == name).unwrap().id)
+    }
+
+    fn rows_of(app: &App, table: &str, field: &str) -> Vec<String> {
         let db = &app.doc.as_ref().unwrap().db;
-        let t = db.tables.iter().find(|t| t.name == "Invoices").unwrap();
+        let t = db.tables.iter().find(|t| t.name == table).unwrap();
         let f = t.field_by_name(field).unwrap().id;
         (0..t.records.len())
             .map(|r| db.value(t.id, r, f).to_text())
@@ -4338,6 +4670,331 @@ mod tests {
         assert_eq!(app.designer.as_ref().unwrap().selection(), [300]);
     }
 
+    /// The Shop file on its Clients layout, with a table Stock no
+    /// relationship leads to.
+    fn stock() -> J {
+        use fmp12::schema::DataType as T;
+        let shop = crate::ui_tests::shop_app();
+        let bytes = shop.doc.as_ref().unwrap().file.bytes().to_vec();
+        let mut file = fmp12::File::from_bytes(bytes).unwrap();
+        let mut db = engine::Database::load(&file).unwrap();
+        let s = db.add_table(&mut file, "Stock").unwrap();
+        for (n, ty) in [("Zone", T::Number), ("Article", T::Text), ("Mois", T::Date)] {
+            let f = fmp12::schema_edit::FieldSpec::new(n, ty);
+            db.add_field(&mut file, s, &f).unwrap();
+        }
+        let mut app = App::default();
+        app.open("Shop".into(), db.save(&file).unwrap());
+        let d = app.doc.as_ref().unwrap();
+        app.layout = d.layouts.iter().position(|l| l.name == "Clients").unwrap();
+        let mut j = J::new();
+        j.h = crate::ui_tests::harness_for(app);
+        j.run(3);
+        j
+    }
+
+    impl J {
+        fn source(&mut self, name: &str, bytes: &[u8]) {
+            self.h.state_mut().start_import(name.into(), bytes.to_vec());
+            self.run(3);
+        }
+
+        /// The mapping dialog's target field per source column.
+        fn mapped(&self) -> Vec<String> {
+            let imp = self.app().m8.import.as_ref().expect("the mapping dialog");
+            let fields = self.app().target_fields(imp);
+            let name = |t: &Option<u32>| {
+                let f = fields.iter().find(|f| Some(f.0) == *t);
+                f.map_or("—".to_string(), |f| f.1.clone())
+            };
+            imp.targets.iter().map(name).collect()
+        }
+
+        /// The dialog's Import button, below the arrows of the same name.
+        fn import_button(&mut self) {
+            let all = self.h.query_all_by_label("Import").map(|n| n.rect());
+            let b = all.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+            crate::journey_tests::press(&mut self.h, b.center());
+            self.run(4);
+        }
+
+        fn choose(&mut self, menu: &str, entry: &str) {
+            assert!(self.click(menu), "{menu}");
+            assert!(self.click(entry), "{entry}");
+        }
+    }
+
+    /// IO-04 v1.1 §2.1a: the menus' entries, in order, in French; what
+    /// cannot be picked is greyed.
+    #[test]
+    fn import_menus() {
+        let mut j = stock();
+        i18n::set_french(Some(true));
+        // An occurrence of another file's table.
+        let db = &mut j.h.state_mut().doc.as_mut().unwrap().db;
+        let mut o = db.occurrences[0].clone();
+        (o.id, o.name) = (900, "Ailleurs".into());
+        o.base_table = 0x8001_0081;
+        assert!(fmp12::graph::external_source(o.base_table).is_some());
+        db.occurrences.push(o);
+        j.source("imp.csv", "Nom;Valeur\r\nA;1\r\n".as_bytes());
+        // Opens the drop-down showing `value`; its entries, top to bottom,
+        // and whether they can be picked.
+        let listed = |j: &mut J, value: &str, want: &[(&str, bool)]| {
+            let role = egui::accesskit::Role::ComboBox;
+            let all = j.h.query_all_by_role(role);
+            let shows = |n: &egui_kittest::Node<'_>| {
+                let a = n.accesskit_node();
+                a.value().as_deref() == Some(value) || a.label().as_deref() == Some(value)
+            };
+            all.into_iter().find(shows).expect(value).click();
+            j.run(3);
+            let mut above = f32::MIN;
+            for (s, on) in want {
+                let n = j.h.query_all_by_label(s).next_back().expect(s);
+                assert_eq!(!n.accesskit_node().is_disabled(), *on, "{s}");
+                assert!(n.rect().top() > above, "{s} is not below the one before");
+                above = n.rect().top();
+            }
+            j.h.key_press(egui::Key::Escape);
+            j.run(3);
+            assert!(j.app().m8.import.is_some(), "Escape closed the dialog");
+        };
+        listed(
+            &mut j,
+            "Table active (“Clients”)",
+            &[
+                ("Table active (“Clients”)", true),
+                ("Tables liées", false),
+                ("Invoices", true),
+                ("Tables non liées", false),
+                ("Ailleurs", false),
+                ("Stock", true),
+                ("Nouvelle table (\"imp\")", true),
+                ("Gérer la base de données...", true),
+            ],
+        );
+        listed(
+            &mut j,
+            "liste Données",
+            &[
+                ("Utiliser comme noms de rubriques", true),
+                ("Données", true),
+                ("Exclu", true),
+            ],
+        );
+        listed(
+            &mut j,
+            "liste Ordre précédent",
+            &[
+                ("Noms correspondants", true),
+                ("Ordre précédent", true),
+                ("Ordre de création", true),
+                ("Nom", true),
+                ("Type de rubrique", true),
+                ("Tri perso.", true),
+            ],
+        );
+        listed(
+            &mut j,
+            "Unicode (UTF-8)",
+            &[
+                ("Windows (ANSI)", true),
+                ("ASCII (DOS)", true),
+                ("Macintosh", true),
+                ("Unicode (UTF-16)", true),
+                ("Unicode (UTF-16, Macintosh)", true),
+                ("Unicode (UTF-8)", true),
+                ("Japonais (Maj-JIS)", false),
+                ("Chinois simplifié (GB)", false),
+                ("Chinois traditionnel (Big-5)", false),
+                ("Coréen (EUC-KR)", false),
+            ],
+        );
+        listed(
+            &mut j,
+            "Virgule",
+            &[
+                ("Tabulation", true),
+                ("Virgule", true),
+                ("Point-virgule", true),
+                ("Espace", true),
+            ],
+        );
+        // No related occurrence.
+        let app = j.h.state_mut();
+        app.doc.as_mut().unwrap().db.relationships.clear();
+        j.run(2);
+        listed(
+            &mut j,
+            "Table active (“Clients”)",
+            &[
+                ("Tables liées", false),
+                ("<Aucune>", false),
+                ("Invoices", true),
+            ],
+        );
+        // The open dialog's types; .xls is not one, and is refused.
+        let types: Vec<_> = IMPORT_TYPES.iter().map(|x| (x.0, x.2.join(" "))).collect();
+        assert_eq!(types[0], ("Tout format", "*".into()));
+        assert_eq!(types[2].1, "tab txt");
+        j.h.state_mut().m8.import = None;
+        j.source("old.xls", b"\xD0\xCF\x11\xE0");
+        assert!(j.app().m8.import.is_none());
+        assert_eq!(j.app().messages.last().unwrap().1, t(NO_XLS));
+        i18n::set_french(None);
+    }
+
+    /// An import into a related table lands there, with its auto-enter
+    /// options; the layout shown, its table and found set stay.
+    #[test]
+    fn import_into_a_related_table() {
+        let mut j = stock();
+        let clients = rows_of(j.app(), "Clients", "Name");
+        let (layout, to) = (j.app().layout, j.app().occ().unwrap());
+        let of = occ_of(j.app(), "Invoices");
+        // The record open is committed first.
+        let t = j.app().table().unwrap();
+        j.h.state_mut().editing = Some((t, 0));
+        j.source("new.csv", b"ClientId,Size\r\n2,S\r\n1,L\r\n");
+        j.choose("Data list", "Use as field names");
+        assert_eq!(j.mapped(), ["—", "—"], "no such fields in Clients");
+        assert!(j.pick("Current Table (“Clients”)", "Invoices"));
+        assert_eq!(j.mapped(), ["ClientId", "Size"]);
+        j.import_button();
+        assert!(j.click("OK"), "the summary");
+        assert_eq!(invoices(j.app(), "Size"), ["M", "S", "L"]);
+        assert_eq!(invoices(j.app(), "ClientName")[1..], ["Bob", "Ada"]);
+        assert_eq!(rows_of(j.app(), "Clients", "Name"), clients);
+        assert_eq!((j.app().layout, j.app().editing), (layout, None));
+        // The target's found set is the records imported.
+        let a = j.h.state_mut();
+        assert_eq!(a.found(of), &[1, 2]);
+        assert_eq!(a.found(to), &[0, 1]);
+        // Update asks for a match field; the dialog stays.
+        j.source("upd.csv", b"ClientId,Size\r\n2,XL\r\n");
+        j.choose("Data list", "Use as field names");
+        assert!(j.pick("Current Table (“Clients”)", "Invoices"));
+        assert!(j.press_label("Add"));
+        assert!(j.click("Update"));
+        j.import_button();
+        assert_eq!(j.app().messages.last().unwrap().1, NO_MATCH_FIELD);
+        assert!(j.click("OK"));
+        let arrow = j.h.query_all_by_label("Import").map(|n| n.rect());
+        let arrow = arrow.min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+        crate::journey_tests::press(&mut j.h, arrow.center());
+        j.run(2);
+        assert!(j.click("Match records based on this field"));
+        j.import_button();
+        assert!(j.click("OK"), "the summary");
+        assert_eq!(invoices(j.app(), "Size"), ["M", "XL", "L"]);
+        j.finish();
+    }
+
+    /// The record open does not validate: its alert is answered over the
+    /// dialog, which stays; nothing is imported meanwhile.
+    #[test]
+    fn import_waits_for_a_valid_record() {
+        let mut j = J::new();
+        j.h = crate::ui_tests::harness_for(crate::ui_tests::shop_app());
+        let app = j.h.state_mut();
+        let t = app.table().unwrap();
+        let db = &mut app.doc.as_mut().unwrap().db;
+        let size = db.table(t).unwrap().field_by_name("Size").unwrap().id;
+        db.set_values(t, 0, &[(size, "Q".into())]);
+        app.editing = Some((t, 0));
+        j.source(
+            "a.csv", b"1
+",
+        );
+        j.import_button();
+        assert!(j.app().alert.is_some() && j.app().m8.import.is_some());
+        assert_eq!(invoices(j.app(), "Size"), ["Q"]);
+        assert!(j.click("OK") || j.click("Yes"), "the alert's button");
+        assert!(j.app().alert.is_none() && j.app().m8.import.is_some());
+        j.finish();
+    }
+
+    /// The target arrangements, the user's own, and the last import's
+    /// the next time.
+    #[test]
+    fn import_arrangements() {
+        let mut j = stock();
+        let csv = b"1,2,3\r\n";
+        j.source("a.csv", csv);
+        assert!(j.pick("Current Table (“Clients”)", "Stock"));
+        // No import yet: the creation order.
+        assert_eq!(j.mapped(), ["Zone", "Article", "Mois"]);
+        for (order, want) in [
+            ("Name", ["Article", "Mois", "Zone"]),
+            ("Field type", ["Article", "Zone", "Mois"]),
+            ("Matching names", ["—", "—", "—"]),
+            ("Creation order", ["Zone", "Article", "Mois"]),
+        ] {
+            j.choose("Arrange by list", order);
+            assert_eq!(j.mapped(), want, "{order}");
+        }
+        // The first column by hand: Custom, which changes nothing.
+        assert!(j.press_label("Zone"));
+        assert!(j.click("—"));
+        assert_eq!(j.mapped(), ["—", "Article", "Mois"]);
+        assert_eq!(j.app().m8.import.as_ref().unwrap().order, Arrange::Custom);
+        j.choose("Arrange by list", "Custom order");
+        assert_eq!(j.mapped(), ["—", "Article", "Mois"]);
+        j.import_button();
+        assert!(j.click("OK"), "the summary");
+        assert_eq!(rows_of(j.app(), "Stock", "Article"), ["2"]);
+        // The last order, of that table only.
+        j.source("b.csv", csv);
+        assert_eq!(j.mapped(), ["Id", "Name", "—"]);
+        assert!(j.pick("Current Table (“Clients”)", "Stock"));
+        assert_eq!(j.mapped(), ["—", "Article", "Mois"]);
+        j.finish();
+    }
+
+    /// The first record excluded, a Macintosh file and a delimiter typed.
+    #[test]
+    fn import_excluded_charset_delimiter() {
+        let mut j = stock();
+        j.source("m.csv", b"Titre|x\r\n7|Caf\x8E\r\n");
+        assert!(j.pick("Current Table (“Clients”)", "Stock"));
+        // Not UTF-8: Windows ANSI until told otherwise.
+        assert!(j.pick("Windows (ANSI)", "Macintosh"));
+        assert!(j.type_into("Other delimiter character", "|"));
+        assert_eq!(j.mapped(), ["Zone", "Article"]);
+        j.choose("Data list", "Excluded");
+        j.import_button();
+        assert!(j.click("OK"), "the summary");
+        assert_eq!(rows_of(j.app(), "Stock", "Article"), ["Café"]);
+        assert_eq!(rows_of(j.app(), "Stock", "Zone"), ["7"]);
+        j.finish();
+    }
+
+    /// Manage Database… from the target menu: the import waits behind it
+    /// and takes the field added.
+    #[test]
+    fn import_waits_for_manage_database() {
+        let mut j = stock();
+        j.source("a.csv", b"5,Eve,x\r\n");
+        // Not imported, whatever happens to the schema.
+        j.h.state_mut().m8.import.as_mut().unwrap().arrows[0] = Arrow::Skip;
+        assert_eq!(j.mapped(), ["Id", "Name", "—"]);
+        assert!(j.pick("Current Table (“Clients”)", "Manage Database..."));
+        assert!(j.app().manage_db.is_some() && j.app().m8.import.is_some());
+        assert!(j.click("Fields"));
+        assert!(j.type_into("Name:", "Extra"));
+        assert!(j.click("Create"));
+        assert!(j.click("OK"));
+        j.run(3);
+        assert!(j.app().manage_db.is_none());
+        assert_eq!(j.mapped(), ["Id", "Name", "Extra"]);
+        j.import_button();
+        assert!(j.click("OK"), "the summary");
+        assert_eq!(rows_of(j.app(), "Clients", "Extra")[2], "x");
+        assert_eq!(rows_of(j.app(), "Clients", "Id")[2], "");
+        j.finish();
+    }
+
     /// CAL-30 §2.3: the Export and Import dialogs a full-access script
     /// opens work with [Full Access], those of the menu with the account's
     /// set.
@@ -4369,10 +5026,18 @@ mod tests {
                 a.start_import("i.csv".into(), b"Size\nXL\n".to_vec())
             });
             let mut imp = app.m8.import.take().unwrap();
-            imp.header = true;
-            app.arrange(&mut imp, false);
+            imp.first = FirstRecord::Names;
+            app.arrange(&mut imp, Arrange::Matching);
             app.run_import(&imp);
             assert_eq!(invoices(&app, "Size").len(), had + usize::from(full));
+            // Into another table: its own privileges.
+            let had = rows_of(&app, "Clients", "Name").len();
+            imp.to = Some(occ_of(&app, "Clients"));
+            imp.rows[0] = vec!["Name".into()];
+            app.arrange(&mut imp, Arrange::Matching);
+            app.run_import(&imp);
+            let now = rows_of(&app, "Clients", "Name").len();
+            assert_eq!(now, had + usize::from(full));
             assert!(!app.is_elevated());
         }
     }
@@ -4439,7 +5104,7 @@ mod tests {
         assert_eq!(imp.rows[0], fmstore::folderimport::PICTURE_SOURCES);
         assert_eq!(imp.rows[1][0], "image:/imp/a.png");
         // Image → ClientName, Nom du fichier → Size; the rest skipped.
-        let fields = app.importable();
+        let fields = app.importable(app.occ());
         let id = |n: &str| fields.iter().find(|f| f.1 == n).map(|f| f.0);
         imp.targets = vec![id("ClientName"), id("Size"), None, None];
         imp.arrows = vec![Arrow::Import, Arrow::Import, Arrow::Skip, Arrow::Skip];

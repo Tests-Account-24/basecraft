@@ -795,6 +795,27 @@ pub fn combo_look<T: Copy>(
     items: &[(T, &str, bool)],
     white: bool,
 ) -> Option<T> {
+    let mut picked = None;
+    combo_menu(ui, r, id, current, enabled, white, |ui| {
+        for &(v, name, on) in items {
+            if ui.selectable_label(on, name).clicked() {
+                picked = Some(v);
+            }
+        }
+    });
+    picked
+}
+
+/// [`combo_look`] whose list `menu` draws (separators, greyed entries).
+pub fn combo_menu(
+    ui: &mut Ui,
+    r: Rect,
+    id: &str,
+    current: &str,
+    enabled: bool,
+    white: bool,
+    menu: impl FnOnce(&mut Ui),
+) {
     let line = match (white, enabled) {
         (false, _) => TAB_LINE,
         (true, true) => rgb(0xABADB3),
@@ -805,7 +826,6 @@ pub fn combo_look<T: Copy>(
     } else {
         gradient(ui.painter(), r, rgb(0xEFEFEF), rgb(0xE6E6E6));
     }
-    let mut picked = None;
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(r)
@@ -848,14 +868,7 @@ pub fn combo_look<T: Copy>(
         .height(400.0)
         .icon(|ui, r, _, _| chevron(ui.painter(), r.center(), rgb(0x606060)))
         .selected_text(current)
-        .show_ui(&mut child, |ui| {
-            for &(v, name, on) in items {
-                if ui.selectable_label(on, name).clicked() {
-                    picked = Some(v);
-                }
-            }
-        });
-    picked
+        .show_ui(&mut child, menu);
 }
 
 /// A check box at `(x, y)`: the 13 px box, then its caption 18 px in.
