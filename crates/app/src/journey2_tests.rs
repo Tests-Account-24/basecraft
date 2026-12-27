@@ -918,6 +918,9 @@ fn journey_value_list_from_another_file_and_sources() {
         j.click("Add FileMaker Data Source…"),
         "the file menu's « Add FileMaker Data Source… »"
     );
+    // Villes, a new file, requires full access (SEC-06 §2.2).
+    j.run(3);
+    assert!(j.click("Yes"), "the protected file's question");
     assert!(
         j.pick("<unknown>", "Cities"),
         "the other file's list « Cities »"
@@ -954,6 +957,8 @@ fn journey_value_list_from_another_file_and_sources() {
     assert!(j.type_into("Name:", "Towns"), "the Name box");
     assert!(j.click("OK"), "the source editor's OK");
     assert_eq!(sources(&j), ["Towns"], "renamed");
+    j.run(3);
+    assert!(j.click("Yes"), "the source edited: asked again");
     assert!(j.click("New..."), "New...");
     assert!(j.type_into("Name:", "Tmp"));
     assert!(j.type_into("File Path", "file:Tmp.fmp12"));

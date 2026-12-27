@@ -15,8 +15,9 @@ use std::collections::BTreeMap;
 use common::Tally;
 use fmstore::fileaccess::{
     AccessPrompt, AccessSession, AccessStore, FileAccess, FileRef, NOT_AUTHORIZED, ProtectedFile,
-    check_open, check_stored, prompt_text,
+    check_open, check_stored, is_protected, prompt_text,
 };
+use fmstore::tree::ItemKey;
 
 const CREATED: &str = "30/11/2026 10:00:00";
 const F5_NOW: &str = "02/12/2026 15:30:00";
@@ -236,4 +237,21 @@ fn sec06_vectors() {
 
     t.report("SEC-06");
     assert!(t.fail.is_empty(), "{:?}", t.fail);
+}
+
+/// SCH-05 X40, X41: the option in node `17/04/01`.
+#[test]
+fn the_option_is_read_from_the_file() {
+    let new = common::base();
+    assert!(!is_protected(&new));
+    let with = |v: &[u8]| {
+        let mut b = new.clone();
+        let key = [0x17, 0x04, 0x01, 0xF0].map(|k| vec![k]).to_vec();
+        fmstore::update::put(&mut b, ItemKey::value(key), v.into(), Default::default()).unwrap();
+        is_protected(&b)
+    };
+    assert!(with(&[0, 0, 0, 1]));
+    assert!(with(&[0, 0, 0, 2]), "an unknown value");
+    assert!(!with(&[0; 4]));
+    assert!(is_protected(b"not a file"));
 }

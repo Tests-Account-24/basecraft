@@ -794,9 +794,18 @@ impl Database {
     /// This file as `file`, its new state on disk, has it, for the account
     /// logged in. [`fmp12::Error::LoginRequired`] when the account is gone.
     pub fn read_again(&self, file: &fmp12::File) -> Result<Database, fmp12::Error> {
-        let Some(s) = &self.access.session else {
-            return Database::load(file);
-        };
+        match &self.access.session {
+            Some(s) => Database::load_resumed(file, s),
+            None => Database::load(file),
+        }
+    }
+
+    /// `file` for the account of `s`, logged in to it before.
+    /// [`fmp12::Error::LoginRequired`] when the account is gone.
+    pub fn load_resumed(
+        file: &fmp12::File,
+        s: &fmp12::security::Session,
+    ) -> Result<Database, fmp12::Error> {
         let sec = crate::access::load_security(file)?;
         let s = sec.resume(s).ok_or(fmp12::Error::LoginRequired)?;
         Database::load_except(file, Some(s), &BTreeSet::new())

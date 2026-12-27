@@ -303,6 +303,8 @@ pub struct Login {
     /// The file is that of this data source of the open file
     /// (`external_ui.rs`), not one to show.
     pub source: Option<u32>,
+    /// Only an account with full access is accepted (SCH-05 §2.8).
+    pub full: bool,
 }
 
 /// The forced password change dialog (SEC-01 §2.4).
@@ -448,6 +450,13 @@ fn access_combo(
     *v != before
 }
 
+pub(crate) fn full_access_needed() -> &'static str {
+    l(
+        "Un compte disposant des privilèges d'accès intégral est requis.",
+        "An account with full access privileges is required.",
+    )
+}
+
 impl App {
     /// Opens a file that needs a login: keeps it for the login dialog.
     pub(crate) fn ask_login(&mut self, name: String, file: fmp12::File) {
@@ -467,6 +476,7 @@ impl App {
             change: None,
             error: None,
             source: None,
+            full: false,
         });
     }
 
@@ -604,10 +614,22 @@ impl App {
 
     /// Shows the file the login dialog opened, from its path.
     pub(crate) fn opened_from_login(&mut self, db: Database) {
+        if let Some(l) = self.security.login.as_mut()
+            && l.full
+            && !db.own_full_access()
+        {
+            l.password.clear();
+            l.error = Some(full_access_needed().to_string());
+            return;
+        }
         let Some(l) = self.security.login.take() else {
             return;
         };
         if let Some(source) = l.source {
+            // The current file's account, only verified: its session stays.
+            if self.external.question.is_some() {
+                return self.reference_allowed();
+            }
             return self.external_opened(source, l.path.as_deref(), db, l.file);
         }
         self.opened(l.name, db, l.file);

@@ -6,8 +6,13 @@
 //! être sur le même hôte », and the authorized rows (*Fichiers*, *Date
 //! d'autorisation*, *Autorisé par*).
 //!
-//! The spec gives no storage keys: persistence goes through
-//! [`AccessStore`] (🔸), implemented for a `BTreeMap` by file name.
+//! Storage (SCH-05 v1.8 §2.9), read only: [`is_protected`] reads the option
+//! from node `17/04/01`. The authorized rows (`17/04/05/<n>`) are not read:
+//! how FileMaker pairs one with the file that refers is not specified, and
+//! a name is easily imitated. The application therefore asks at every
+//! opening and never writes an authorization (`external_ui.rs`); the rows,
+//! [`check_open`] and [`AccessStore`] (a `BTreeMap` by file name) model the
+//! observed behaviour, in memory only.
 //!
 //! §2.2 (🔸 inferred): a new file is protected and authorizes its own
 //! identity ([`FileAccess::new_file`]). Rows are keyed by a file identity
@@ -33,10 +38,27 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::tables::items_under;
+use crate::tree::ItemKey;
+
 /// §2.3: B is not authorized to open protected file A.
 pub const NOT_AUTHORIZED: u16 = 825;
 /// §2.2: the author of a new file's own row.
 pub const ADMIN: &str = "Admin";
+
+/// SCH-05 §2.9: whether the file `bytes` requires full access to be used
+/// by reference: key `f0` of `17/04/01`, `00000001` when on and absent when
+/// off. Any other value but zero, or a node that cannot be read, counts as
+/// protected (🔸).
+pub fn is_protected(bytes: &[u8]) -> bool {
+    let node = vec![vec![0x17], vec![0x04], vec![0x01]];
+    let Ok(m) = items_under(bytes, &node) else {
+        return true;
+    };
+    let key = [node, vec![vec![0xF0]]].concat();
+    m.get(&ItemKey::value(key))
+        .is_some_and(|v| v.is_empty() || v.iter().any(|b| *b != 0))
+}
 
 /// One row of the authorized list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,7 +165,7 @@ pub struct ProtectedFile {
     pub access: FileAccess,
 }
 
-/// Persistence of the settings (🔸 the spec gives no storage).
+/// Persistence of the settings in the model: never the file's own bytes.
 pub trait AccessStore {
     fn load(&self, name: &str) -> Option<ProtectedFile>;
     fn save(&mut self, file: &ProtectedFile);
@@ -177,12 +199,20 @@ pub trait AccessPrompt {
     fn full_access(&self, name: &str) -> bool;
 }
 
+/// §2.4: the alert after *Non*, also the prompt's first sentence.
+pub fn refused_text(opener: &str, protected: &str) -> String {
+    format!(
+        "\u{201C}{opener}.fmp12\u{201D} n'est pas autorisé à ouvrir le fichier protégé \
+         \u{201C}{protected}.fmp12\u{201D}."
+    )
+}
+
 /// §2.3: the prompt, word for word.
 pub fn prompt_text(opener: &str, protected: &str) -> String {
     format!(
-        "\u{201C}{opener}.fmp12\u{201D} n'est pas autorisé à ouvrir le fichier protégé \
-         \u{201C}{protected}.fmp12\u{201D}. Voulez-vous l'autoriser? (L'autorisation est une \
-         opération unique qui requiert des privilèges d'accès intégral pour les deux fichiers)"
+        "{} Voulez-vous l'autoriser? (L'autorisation est une \
+         opération unique qui requiert des privilèges d'accès intégral pour les deux fichiers)",
+        refused_text(opener, protected)
     )
 }
 
