@@ -1,4 +1,4 @@
-//! CHT-02 v1.4 vectors D01–D19 and C40–C49 on the settings block, the default block
+//! CHT-02 v1.5 vectors D01–D19, C40–C49 and C60–C64 on the settings block, the default block
 //! (annex A + a theme), the 2-series block of §2.3, the related source,
 //! its occurrence and sort (§2.4), the pie options (§2.5), and a write →
 //! read round trip through a file. `cht02_summary` prints them
@@ -853,12 +853,108 @@ fn c42() -> R {
             check(s.legend_fill() == Some(up), || "legend".into())
         },
         &[(88, 0, 1), (96, 1, 2)],
-    )?;
+    )
+}
+
+fn c60() -> R {
+    for (g, centre) in [
+        (Gradient::FromUpperRight, 3),
+        (Gradient::FromUpperLeft, 2),
+        (Gradient::FromLowerRight, 1),
+        (Gradient::FromLowerLeft, 0),
+    ] {
+        let mut start = base();
+        start.bytes[100] = 9;
+        let g = Background::Gradient(g);
+        vector(
+            start,
+            |s| {
+                e(s.set_legend_fill(g))?;
+                check(s.legend_fill() == Some(g), || format!("{g:?}"))
+            },
+            &[(88, 0, 1), (92, 0, 1), (100, 9, centre)],
+        )?;
+    }
+    Ok(())
+}
+
+/// C61 and C62: the two colours of each background.
+fn c61_c62() -> R {
+    let (red, blue) = ([0xFF, 0, 0, 0xFF], [0, 0, 0xFF, 0xFF]);
     let mut s = base();
-    let radial = Background::Gradient(Gradient::FromLowerLeft);
-    check(s.set_legend_fill(radial).is_err() && s == base(), || {
-        "the legend's radial centre is not in the spec".into()
-    })
+    check(
+        s.background_colour_2() == Some([0xFF; 4]) && s.legend_background_2() == Some([0xFF; 4]),
+        || "white by default".into(),
+    )?;
+    e(s.set_background_colour(red))?;
+    check(s.bytes[44..52] == hex("FF0000FF FFFFFFFF"), || "C61".into())?;
+    e(s.set_background_colour_2(blue))?;
+    check(s.bytes[44..52] == hex("FF0000FF 0000FFFF"), || "C62".into())?;
+    e(s.set_legend_background(blue))?;
+    e(s.set_legend_background_2(red))?;
+    check(
+        s.bytes[105..113] == hex("0000FFFF FF0000FF")
+            && s.background_colour_2() == Some(blue)
+            && s.legend_background_2() == Some(red),
+        || "legend".into(),
+    )
+}
+
+/// C64: the Y axis' limits in the file; they stay while series come and go,
+/// until a series takes their number (🔸).
+fn c64() -> R {
+    let (mut f, id, c) = built()?;
+    let l = Layout::default();
+    let mut s = e(read_chart(&f, id, c))?.settings.ok_or("settings")?;
+    e(s.set_y_minimum(true))?;
+    e(s.set_y_maximum(true))?;
+    let calcs = [(0x0E, Some(tc("10")?)), (0x0F, Some(tc("200")?))];
+    e(update_chart(&mut f, id, c, &calcs, Some(&s), WHO, l))?;
+    let n = format!("04/05/{id:02X}/05/{c:02X}");
+    for (sub, v) in [("000E", "10"), ("000F", "200")] {
+        check(
+            value(&f, &format!("{n}/{sub}/05/05"))? == Some(tc(v)?.source),
+            || sub.into(),
+        )?;
+    }
+    // Whether each limit is there, and the series with a name.
+    let (min, max) = (tc("10")?, tc("200")?);
+    let limits = |f: &[u8]| {
+        let ch = e(read_chart(f, id, c))?;
+        let list = ch.series_list();
+        check(list.iter().all(|s| s.labels.is_none()), || {
+            "a limit read as a series' calculation".into()
+        })?;
+        let named = list.iter().filter(|s| s.name.is_some()).count();
+        let [a, b] = ch.y_limits();
+        Ok::<_, String>((a == Some(&min), b == Some(&max), named))
+    };
+    let add = |f: &mut Vec<u8>, k: u8, name| {
+        e(add_series(f, id, c, field_ref(k), name, WHO, l)).map(|_| ())
+    };
+    for k in 2..=4 {
+        add(&mut f, k, None)?;
+        let got = limits(&f)?;
+        check(got == (true, true, 1), || format!("{k} series: {got:?}"))?;
+    }
+    add(&mut f, 5, None)?;
+    let got = limits(&f)?;
+    check(got == (false, true, 1), || format!("5 series: {got:?}"))?;
+    add(&mut f, 6, Some(tc("Série 6")?))?;
+    let got = limits(&f)?;
+    check(got == (false, false, 2), || format!("6 series: {got:?}"))?;
+    let ch = e(read_chart(&f, id, c))?;
+    let s = ch.settings.as_ref().ok_or("settings")?;
+    check(
+        s.y_minimum() == Some(false)
+            && s.y_maximum() == Some(false)
+            && ch.calc(y_data(6)) == Some(&field_ref(6)),
+        || "the flags go with them".into(),
+    )?;
+    // Down again: nothing comes back.
+    e(remove_series(&mut f, id, c, WHO, l))?;
+    let got = limits(&f)?;
+    check(got == (false, false, 1), || format!("back to 5: {got:?}"))
 }
 
 fn c43() -> R {
@@ -1169,6 +1265,9 @@ const CHT02: &[Vector] = &[
     ("C47 Y log, minimum, maximum: 392", c47),
     ("C48 format types: 660, 448; decimals 686", c48),
     ("C49 3 / 4 series from XML: 1 160 / 1 185", c49),
+    ("C60 legend radial centre: 100", c60),
+    ("C61, C62 second colours: 48–51, 109–112", c61_c62),
+    ("C64 Y minimum and maximum: 000e, 000f (file)", c64),
     ("2 to 4 series as BaseCraft 0.1 wrote them", old_blocks),
     ("tick increments, damaged blocks", unknown_shapes),
 ];
@@ -1183,6 +1282,6 @@ fn cht02_summary() {
     t.skip("3+ Y series: 🔸 extrapolated, not checked against the spec");
     t.skip("sort field index's trailing 00 01: 🔸 meaning");
     t.skip("pie Type de données / Format: 🔸 not observed");
-    t.skip("tick increments' record, legend radial centre: 🔸 not in the spec");
-    t.report("CHT-02 v1.4");
+    t.skip("tick increments' record: 🔸 not in the spec");
+    t.report("CHT-02 v1.5");
 }

@@ -376,6 +376,38 @@ fn bubble_series_edited_and_saved() {
     assert_eq!((s.bytes.len(), s.y_series()), (1110 + 2 * 75, Some(3)));
 }
 
+/// The Y axis' limits (CHT-02 v1.5, sub-nodes `000e` and `000f`) of a
+/// two-series chart: Done keeps them, unchanged and with one more series.
+#[test]
+fn chart_limits_are_kept_by_setup() {
+    let mut h = charts_layout();
+    let limits = [calc_from(&h, "10"), calc_from(&h, "200")];
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    let o = ds.layout.objects.iter_mut().find(|o| o.id == 2).unwrap();
+    let c = o.chart.as_mut().unwrap();
+    for (sub, k) in fmstore::charts::Y_LIMITS.into_iter().zip(&limits) {
+        c.set_calc(sub, Some(k.clone()));
+    }
+    let s = c.settings.as_mut().unwrap();
+    s.set_y_minimum(true).unwrap();
+    s.set_y_maximum(true).unwrap();
+    let before = chart_of(&h, 2);
+    chart_setup(&mut h, 2);
+    chart_done(&mut h);
+    assert_eq!(chart_of(&h, 2), before);
+    chart_setup(&mut h, 2);
+    let fr = crate::i18n::french();
+    let l = |en: &'static str, f: &'static str| if fr { f } else { en };
+    h.get_by_label(l("Add Y Series", "Ajouter une série de Y"))
+        .click();
+    h.run_steps(2);
+    retype(&mut h, l("Y-axis data", "Données de l’axe Y"), "3");
+    chart_done(&mut h);
+    let c = chart_of(&h, 2);
+    assert_eq!(c.series_count(), 3);
+    assert_eq!(c.y_limits(), [Some(&limits[0]), Some(&limits[1])]);
+}
+
 /// The size earlier BaseCraft versions wrote in sub-node 0004: shown as each
 /// series' radius, kept as stored without a change; clearing one series'
 /// radius moves it to the other's and removes 0004.

@@ -991,6 +991,37 @@ fn bubbles_use_their_own_data() {
     assert!(a.x.len() == 3 && b.x.is_empty());
 }
 
+/// CHT-02 v1.5 §2.8: the Y axis' limits are evaluated, only while their
+/// flags say so, and not from a number a *Bulles* series has.
+#[test]
+fn chart_limits_are_evaluated() {
+    let f = fmp12::File::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fmp12/tests/fixtures/charts.fmp12"
+    ))
+    .unwrap();
+    let db = engine::Database::load(&f).unwrap();
+    let l = db.layouts.iter().find(|l| l.name == "Sales").unwrap();
+    let to = (l.table_occurrence & 0xFFF) as u32;
+    let limits = |id: u64, flags: bool, v: [&str; 2]| {
+        let o = l.objects.iter().find(|o| o.id == id).unwrap();
+        let mut c = o.chart.as_deref().unwrap().clone();
+        for (sub, v) in fmstore::charts::Y_LIMITS.into_iter().zip(v) {
+            let source = fmp12::save::text_literal_tokens(v);
+            let exec = fmp12::calc::compiled(&source).unwrap();
+            c.set_calc(sub, Some(fmstore::scripts::Calc { source, exec }));
+        }
+        let s = c.settings.as_mut().unwrap();
+        s.set_y_minimum(flags).unwrap();
+        s.set_y_maximum(flags).unwrap();
+        chart::data(&db, &c, to, &[0, 1, 2], Some(0)).y_limits
+    };
+    assert_eq!(limits(2, true, ["10", "200"]), [Some(10.0), Some(200.0)]);
+    assert_eq!(limits(2, true, ["", "none"]), [None, None]);
+    assert_eq!(limits(2, false, ["10", "200"]), [None, None]);
+    assert_eq!(limits(11, true, ["10", "200"]), [None, None]);
+}
+
 /// CHT-02 §2.2, byte 161: a chart's X labels at 45° in the PDF, turned about
 /// their start; its Y title a quarter turn.
 #[test]

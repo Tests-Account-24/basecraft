@@ -1,4 +1,4 @@
-//! CHT-01 v1.1: charts, their definition and storage; CHT-02 v1.4: the
+//! CHT-01 v1.1: charts, their definition and storage; CHT-02 v1.5: the
 //! settings block.
 //!
 //! - A chart is a kind-13 object (as the web viewer) whose field 11.1 is
@@ -51,6 +51,13 @@
 //! - [`series`] refuses [`Source::Related`]; [`series_related`] takes the
 //!   related records from the caller, sorted here by the block's sort
 //!   through the caller's per-criterion comparison.
+//!
+//! - v1.5 §2.8: the Y axis' minimum and maximum are the sub-nodes `000e`
+//!   and `000f` while their flags are set ([`Chart::y_limits`]). 🔸 The
+//!   same numbers belong to series 5 and 6, and to the *Bulles* slots of 2
+//!   series and more: there the series has them, and a limit whose number a
+//!   new series takes goes, with its flag (where FileMaker keeps the limits
+//!   of such a chart is not observed).
 //!
 //! CHT-01 choices, each 🔸 or silent in the spec:
 //! Choices, each 🔸 or silent in the spec:
@@ -107,6 +114,8 @@ pub const X_DATA: u16 = 0x0003;
 pub const SUB_0004: u16 = 0x0004;
 pub const Y_DATA: u16 = 0x0005;
 pub const SERIES_NAME: u16 = 0x0006;
+/// v1.5 §2.8: the Y axis' minimum and maximum ([`Chart::y_limits`]).
+pub const Y_LIMITS: [u16; 2] = [0x000E, 0x000F];
 
 const PER_OBJECT: u8 = 0x05;
 const SETTINGS: [&[u8]; 2] = [&[0x8B], &[0x00, 0x0A]];
@@ -229,16 +238,16 @@ const BYTE_3D: usize = 19;
 const BYTE_THEME: usize = 23;
 /// Kind, gradient type, linear direction, radial centre.
 const BYTES_BACKGROUND: [usize; 4] = [27, 31, 35, 39];
-/// The legend's kind, gradient type and linear direction (its radial
-/// centre is not in the spec).
-const BYTES_LEGEND_BG: [usize; 3] = [88, 92, 96];
-const RGBA_BACKGROUND: usize = 44;
+/// The legend's, the same (v1.5 §2.8 for the centre).
+const BYTES_LEGEND_BG: [usize; 4] = [88, 92, 96, 100];
+/// Colour 1, then a gradient's second (v1.5 §2.8).
+const RGBA_BACKGROUND: [usize; 2] = [44, 48];
 const BYTE_FRAME_WIDTH: usize = 54;
 const BYTE_LEGEND_POS: usize = 55;
 const BYTE_LEGEND: usize = 59;
 const BYTE_FRAME: usize = 80;
 const RGBA_FRAME: usize = 81;
-const RGBA_LEGEND_BG: usize = 105;
+const RGBA_LEGEND_BG: [usize; 2] = [105, 109];
 const BYTE_ANGLE: usize = 161;
 const BYTE_Y_ANGLE: usize = 222;
 const BYTE_SERIES: usize = 299;
@@ -254,6 +263,7 @@ const BYTE_Y_DECIMALS: usize = 686;
 const BYTE_GRID: usize = 398;
 const MAJOR_GRID: u8 = 0x02;
 const MINOR_GRID: u8 = 0x01;
+/// The minor grid's, then the major one's (v1.5 §2.8).
 const RGBA_GRID: [usize; 2] = [403, 411];
 
 pub type Rgb = [u8; 3];
@@ -379,9 +389,9 @@ impl ChartTheme {
     pub fn bytes(&self) -> Vec<(usize, u8)> {
         let rgb = |at: usize, c: Rgb| (at..at + 3).zip(c);
         let mut v = vec![(BYTE_THEME, self.colour_theme)];
-        v.extend(rgb(RGBA_BACKGROUND, self.background));
+        v.extend(rgb(RGBA_BACKGROUND[0], self.background));
         v.extend(rgb(RGBA_FRAME, self.frame));
-        v.extend(rgb(RGBA_LEGEND_BG, self.legend_background));
+        v.extend(rgb(RGBA_LEGEND_BG[0], self.legend_background));
         for ((&at, c), &f) in TEXT_STYLES.iter().zip(self.text).zip(&self.fonts) {
             v.push((at + 4, f));
             v.extend(rgb(at + 9, c));
@@ -431,7 +441,7 @@ impl Gradient {
     }
 }
 
-/// v1.4 §2.6 bytes 27, 31, 35 and 39 (chart), 88, 92 and 96 (legend).
+/// v1.4 §2.6 bytes 27, 31, 35 and 39 (chart), 88, 92, 96 and 100 (legend).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Background {
     /// *Fond plein*: 0.
@@ -1022,9 +1032,8 @@ impl Settings {
         self.put(BYTE_THEME, i)
     }
 
-    /// Bytes 27, 31, 35 and 39.
-    pub fn background(&self) -> Option<Background> {
-        let [kind, radial, linear, centre] = BYTES_BACKGROUND;
+    fn fill(&self, at: [usize; 4]) -> Option<Background> {
+        let [kind, radial, linear, centre] = at;
         Some(match self.byte(kind)? {
             0 => Background::Solid,
             2 => Background::Transparent,
@@ -1038,9 +1047,21 @@ impl Settings {
         })
     }
 
+    fn set_gradient(&mut self, at: [usize; 4], g: Gradient) -> Result<(), ChartError> {
+        let [kind, radial, linear, centre] = at;
+        self.put(kind, 1)?;
+        self.put(radial, u8::from(g.radial()))?;
+        self.put(if g.radial() { centre } else { linear }, g.place())
+    }
+
+    /// Bytes 27, 31, 35 and 39.
+    pub fn background(&self) -> Option<Background> {
+        self.fill(BYTES_BACKGROUND)
+    }
+
     /// *Fond plein* is stored 27 = 0, 35 = 1, *Transparent* 2, 0 (§2.2).
     pub fn set_background(&mut self, bg: Background) -> Result<(), ChartError> {
-        let [kind, radial, linear, centre] = BYTES_BACKGROUND;
+        let [kind, _, linear, _] = BYTES_BACKGROUND;
         match bg {
             Background::Solid => {
                 self.put(kind, 0)?;
@@ -1050,50 +1071,42 @@ impl Settings {
                 self.put(kind, 2)?;
                 self.put(linear, 0)
             }
-            Background::Gradient(g) => {
-                self.put(kind, 1)?;
-                self.put(radial, u8::from(g.radial()))?;
-                self.put(if g.radial() { centre } else { linear }, g.place())
-            }
+            Background::Gradient(g) => self.set_gradient(BYTES_BACKGROUND, g),
             Background::Other(_) => Err(ChartError::ShortSettings),
         }
     }
 
-    /// Bytes 88, 92 and 96. A radial one is `Other(1)`: the byte of its
-    /// centre is not in the spec.
+    /// Bytes 88, 92, 96 and 100.
     pub fn legend_fill(&self) -> Option<Background> {
-        let [kind, radial, linear] = BYTES_LEGEND_BG;
-        Some(match self.byte(kind)? {
-            0 => Background::Solid,
-            2 => Background::Transparent,
-            1 if self.byte(radial)? == 0 => Gradient::from_codes(0, self.byte(linear)?)
-                .map_or(Background::Other(1), Background::Gradient),
-            k => Background::Other(k),
-        })
+        self.fill(BYTES_LEGEND_BG)
     }
 
-    /// Refuses a radial gradient, as [`Self::legend_fill`].
     pub fn set_legend_fill(&mut self, bg: Background) -> Result<(), ChartError> {
-        let [kind, radial, linear] = BYTES_LEGEND_BG;
         match bg {
-            Background::Solid => self.put(kind, 0),
-            Background::Transparent => self.put(kind, 2),
-            Background::Gradient(g) if !g.radial() => {
-                self.put(kind, 1)?;
-                self.put(radial, 0)?;
-                self.put(linear, g.place())
-            }
-            _ => Err(ChartError::ShortSettings),
+            Background::Solid => self.put(BYTES_LEGEND_BG[0], 0),
+            Background::Transparent => self.put(BYTES_LEGEND_BG[0], 2),
+            Background::Gradient(g) => self.set_gradient(BYTES_LEGEND_BG, g),
+            Background::Other(_) => Err(ChartError::ShortSettings),
         }
     }
 
-    /// Bytes 44–47.
+    /// Bytes 44–47: colour 1.
     pub fn background_colour(&self) -> Option<Rgba> {
-        self.rgba(RGBA_BACKGROUND)
+        self.rgba(RGBA_BACKGROUND[0])
     }
 
     pub fn set_background_colour(&mut self, c: Rgba) -> Result<(), ChartError> {
-        self.put_range(RGBA_BACKGROUND, &c)
+        self.put_range(RGBA_BACKGROUND[0], &c)
+    }
+
+    /// Bytes 48–51: the colour a gradient ends in; a solid fill does not
+    /// use it.
+    pub fn background_colour_2(&self) -> Option<Rgba> {
+        self.rgba(RGBA_BACKGROUND[1])
+    }
+
+    pub fn set_background_colour_2(&mut self, c: Rgba) -> Result<(), ChartError> {
+        self.put_range(RGBA_BACKGROUND[1], &c)
     }
 
     /// Byte 55.
@@ -1144,13 +1157,22 @@ impl Settings {
         self.put_range(RGBA_FRAME, &c)
     }
 
-    /// Bytes 105–108.
+    /// Bytes 105–108: colour 1.
     pub fn legend_background(&self) -> Option<Rgba> {
-        self.rgba(RGBA_LEGEND_BG)
+        self.rgba(RGBA_LEGEND_BG[0])
     }
 
     pub fn set_legend_background(&mut self, c: Rgba) -> Result<(), ChartError> {
-        self.put_range(RGBA_LEGEND_BG, &c)
+        self.put_range(RGBA_LEGEND_BG[0], &c)
+    }
+
+    /// Bytes 109–112, as [`Self::background_colour_2`].
+    pub fn legend_background_2(&self) -> Option<Rgba> {
+        self.rgba(RGBA_LEGEND_BG[1])
+    }
+
+    pub fn set_legend_background_2(&mut self, c: Rgba) -> Result<(), ChartError> {
+        self.put_range(RGBA_LEGEND_BG[1], &c)
     }
 
     /// Byte 161: the X-axis label angle.
@@ -1171,8 +1193,8 @@ impl Settings {
         self.put(BYTE_Y_ANGLE, a)
     }
 
-    /// Byte 392 bit `10`: the Y axis has a minimum (🔸 where its
-    /// calculation is stored).
+    /// Byte 392 bit `10`: the Y axis has a minimum, whose calculation
+    /// [`Chart::y_limits`] gives.
     pub fn y_minimum(&self) -> Option<bool> {
         self.bit(BYTE_Y_FLAGS, Y_MINIMUM)
     }
@@ -1260,7 +1282,7 @@ impl Settings {
         self.set_bit(BYTE_GRID, MINOR_GRID, on)
     }
 
-    /// Bytes 403–406 and 411–414.
+    /// Bytes 403–406, the minor grid's, and 411–414, the major one's.
     pub fn grid_colours(&self) -> Option<[Rgba; 2]> {
         Some([self.rgba(RGBA_GRID[0])?, self.rgba(RGBA_GRID[1])?])
     }
@@ -1401,13 +1423,78 @@ impl Chart {
         })
     }
 
+    /// The numbers that `n` series of this chart's type have for
+    /// themselves: values and names, and for *Bulles* the four others.
+    fn is_series_slot(&self, n: u16, sub: u16) -> bool {
+        let kind = self.settings.as_ref().and_then(Settings::kind);
+        let each: u16 = if kind == Some(ChartKind::Bubble) {
+            6
+        } else {
+            2
+        };
+        (Y_DATA..Y_DATA.saturating_add(each.saturating_mul(n))).contains(&sub)
+    }
+
+    /// v1.5 §2.8: the calculations of the Y axis' minimum and maximum,
+    /// where their flag is set and the number is not a series' (🔸 module
+    /// notes).
+    pub fn y_limits(&self) -> [Option<&Calc>; 2] {
+        let s = self.settings.as_ref();
+        let n = self.series_count();
+        let of = |on: Option<bool>, sub: u16| {
+            self.calc(sub)
+                .filter(|_| on == Some(true) && !self.is_series_slot(n, sub))
+        };
+        [
+            of(s.and_then(Settings::y_minimum), Y_LIMITS[0]),
+            of(s.and_then(Settings::y_maximum), Y_LIMITS[1]),
+        ]
+    }
+
+    /// The sub-nodes [`Self::y_limits`] takes.
+    fn limit_subs(&self) -> [Option<u16>; 2] {
+        let [min, max] = self.y_limits();
+        [min.map(|_| Y_LIMITS[0]), max.map(|_| Y_LIMITS[1])]
+    }
+
+    /// Replaces the series calculations with `list`'s, renumbered (§2.4).
+    /// The axis limits stay, but those whose number the new list takes. The
+    /// block's own series are the caller's to add or remove, after this.
+    pub fn set_series(&mut self, list: &[SeriesCalcs]) -> Result<(), ChartError> {
+        let limits = self.limit_subs();
+        // The six slots of every series follow each other.
+        let slots = Y_DATA..Y_DATA + 6 * self.series_count();
+        self.calcs
+            .retain(|c| !slots.contains(&c.0) || limits.contains(&Some(c.0)));
+        let new = series_calcs(list);
+        let n = u16::try_from(list.len()).unwrap_or(u16::MAX);
+        for sub in limits.into_iter().flatten() {
+            if !self.is_series_slot(n, sub) && new.iter().all(|c| c.0 != sub) {
+                continue;
+            }
+            self.set_calc(sub, None);
+            if let Some(s) = &mut self.settings {
+                match sub == Y_LIMITS[0] {
+                    true => s.set_y_minimum(false)?,
+                    false => s.set_y_maximum(false)?,
+                }
+            }
+        }
+        for (sub, c) in new {
+            self.set_calc(sub, Some(c));
+        }
+        Ok(())
+    }
+
     /// The series in list order (§2.4).
     pub fn series_list(&self) -> Vec<SeriesCalcs> {
         let n = self.series_count();
+        let limits = self.limit_subs();
+        let own = |k: u16| self.calc(k).filter(|_| !limits.contains(&Some(k)));
         (1..=n)
             .map(|p| {
                 let [data, name, x, unseen, radius, labels] =
-                    SeriesCalcs::slots(n, p).map(|k| self.calc(k).cloned());
+                    SeriesCalcs::slots(n, p).map(|k| own(k).cloned());
                 SeriesCalcs {
                     data,
                     name,
@@ -1788,12 +1875,11 @@ pub fn insert_series(
     storage: Storage,
 ) -> Result<u16, ChartError> {
     let ch = read_chart(file, layout, object)?;
-    let mut s = ch.settings.clone().ok_or(ChartError::ShortSettings)?;
     let mut list = ch.series_list();
     let p = after.min(u16::try_from(list.len()).unwrap_or(u16::MAX));
     list.insert(usize::from(p), new);
-    s.add_y_series()?;
-    rewrite_series(file, layout, object, &ch, &list, &s, who, storage)?;
+    let grow = Settings::add_y_series;
+    rewrite_series(file, layout, object, &ch, &list, grow, who, storage)?;
     Ok(p + 1)
 }
 
@@ -1808,16 +1894,15 @@ pub fn remove_series(
     storage: Storage,
 ) -> Result<u16, ChartError> {
     let ch = read_chart(file, layout, object)?;
-    let mut s = ch.settings.clone().ok_or(ChartError::ShortSettings)?;
-    let k = s.remove_y_series()?;
     let mut list = ch.series_list();
-    list.truncate(usize::from(k - 1));
-    rewrite_series(file, layout, object, &ch, &list, &s, who, storage)?;
-    Ok(k)
+    list.pop();
+    let shrink = Settings::remove_y_series;
+    rewrite_series(file, layout, object, &ch, &list, shrink, who, storage)
 }
 
 /// Replaces `ch`'s series sub-nodes (as numbered by its current list)
-/// with `list`'s, and its block with `s`.
+/// with `list`'s, and grows or shrinks its block with `block`, whose number
+/// it returns.
 #[allow(clippy::too_many_arguments)]
 fn rewrite_series(
     file: &mut Vec<u8>,
@@ -1825,17 +1910,22 @@ fn rewrite_series(
     object: u32,
     ch: &Chart,
     list: &[SeriesCalcs],
-    s: &Settings,
+    block: fn(&mut Settings) -> Result<u16, ChartError>,
     who: Author<'_>,
     storage: Storage,
-) -> Result<(), ChartError> {
-    let n = ch.series_count();
-    let old = (1..=n)
-        .flat_map(|p| SeriesCalcs::slots(n, p))
-        .map(|k| (k, None));
-    let new = series_calcs(list).into_iter().map(|(k, c)| (k, Some(c)));
+) -> Result<u16, ChartError> {
+    let mut c = ch.clone();
+    c.set_series(list)?;
+    let k = block(c.settings.as_mut().ok_or(ChartError::ShortSettings)?)?;
+    // Each slot emptied before another calculation takes it.
+    let old = ch.calcs.iter().filter(|x| c.calc(x.0) != Some(&x.1));
+    let new = c.calcs.iter().filter(|x| ch.calc(x.0) != Some(&x.1));
+    let old = old.map(|x| (x.0, None));
+    let new = new.map(|x| (x.0, Some(x.1.clone())));
     let calcs: Vec<_> = old.chain(new).collect();
-    update_chart(file, layout, object, &calcs, Some(s), who, storage)
+    let s = c.settings.as_ref();
+    update_chart(file, layout, object, &calcs, s, who, storage)?;
+    Ok(k)
 }
 
 /// One Y series of [`Series`].

@@ -586,13 +586,8 @@ impl ChartEdit {
             });
         }
         let blocks = usize::from(c.series_count());
-        for (sub, _) in ch::series_calcs(&c.series_list()) {
-            c.set_calc(sub, None);
-        }
-        for (sub, k) in ch::series_calcs(&list) {
-            c.set_calc(sub, Some(k));
-        }
         let err = |e: ch::ChartError| e.to_string();
+        c.set_series(&list).map_err(err)?;
         let s = c.settings.as_mut().ok_or("no chart settings")?;
         for _ in blocks..list.len() {
             s.add_y_series().map_err(err)?;

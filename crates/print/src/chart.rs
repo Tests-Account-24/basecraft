@@ -58,6 +58,9 @@ pub struct Data {
     pub series: Vec<(String, Vec<f64>)>,
     /// *Bulles*: each series' own data.
     pub bubbles: Vec<Bubbles>,
+    /// The Y axis' minimum and maximum (CHT-02 v1.5 §2.8), where set and
+    /// numbers.
+    pub y_limits: [Option<f64>; 2],
 }
 
 /// One *Bulles* series' own data (CHT-01 v1.1 §2.4).
@@ -73,12 +76,12 @@ pub struct Bubbles {
 const BIGGEST: f64 = 1e150;
 
 fn number(s: &str) -> f64 {
-    calc::Value::text(s)
-        .to_num()
-        .map(|n| n.to_f64())
-        .filter(|f| f.is_finite())
-        .unwrap_or(0.0)
-        .clamp(-BIGGEST, BIGGEST)
+    numeric(s).unwrap_or(0.0)
+}
+
+fn numeric(s: &str) -> Option<f64> {
+    let f = calc::Value::text(s).to_num()?.to_f64();
+    f.is_finite().then(|| f.clamp(-BIGGEST, BIGGEST))
 }
 
 /// The chart's type (Column when unreadable).
@@ -109,15 +112,13 @@ type Row = (u32, u32, usize);
 /// size before CHT-01 v1.1.
 pub fn data(db: &Database, c: &Chart, to: u32, found: &[usize], record: Option<usize>) -> Data {
     let table = db.table_of(to).map_or(0, |t| t.id);
-    let one = |sub: u16| {
-        c.calc(sub)
-            .map(|k| db.eval_tokens(&k.source, table, to, record).to_text())
-            .unwrap_or_default()
-    };
+    let text = |k: &Calc| db.eval_tokens(&k.source, table, to, record).to_text();
+    let one = |sub: u16| c.calc(sub).map(text).unwrap_or_default();
     let mut d = Data {
         title: one(TITLE),
         x_title: one(X_TITLE),
         y_title: one(Y_TITLE),
+        y_limits: c.y_limits().map(|k| numeric(&text(k?))),
         ..Data::default()
     };
     let source = c.settings.as_ref().and_then(Settings::source);
@@ -185,9 +186,11 @@ pub fn data(db: &Database, c: &Chart, to: u32, found: &[usize], record: Option<u
 
 /// Layout mode's sample data (CHT-01 §2.1: columns `A`…`E`; the values are
 /// BaseCraft's own), with the chart's titles and series names as they
-/// evaluate without a record.
+/// evaluate without a record. 🔸 The axis' own limits, meant for other
+/// values, are left out.
 pub fn sample(db: &Database, c: &Chart, to: u32) -> Data {
     let mut d = data(db, c, to, &[], None);
+    d.y_limits = [None; 2];
     let table = db.table_of(to).map_or(0, |t| t.id);
     let names = match kind(c) {
         Kind::Scatter => ["1", "2", "3", "4", "5"],
@@ -306,23 +309,41 @@ fn edge(c: Color) -> Color {
 pub fn axis(lo: f64, hi: f64, n: usize) -> (f64, f64, f64) {
     let (lo, hi) = (lo.min(0.0) * 1.1, hi.max(0.0) * 1.1);
     let flat = hi - lo <= 1e-300;
-    let span = if flat { 1.0 } else { hi - lo };
-    let raw = span / n.max(1) as f64;
-    let mag = 10f64.powf(raw.log10().floor());
-    let step = [1.0, 2.0, 5.0, 10.0]
-        .iter()
-        .map(|m| m * mag)
-        .find(|s| *s >= raw)
-        .unwrap_or(10.0 * mag);
+    let step = step(if flat { 1.0 } else { hi - lo }, n);
     if flat {
         return (0.0, (1.0 / step).ceil() * step, step);
     }
     ((lo / step).floor() * step, (hi / step).ceil() * step, step)
 }
 
+/// 1, 2 or 5 times a power of ten, dividing `span` in `n` or fewer.
+fn step(span: f64, n: usize) -> f64 {
+    let raw = span / n.max(1) as f64;
+    let mag = 10f64.powf(raw.log10().floor());
+    [1.0, 2.0, 5.0, 10.0]
+        .iter()
+        .map(|m| m * mag)
+        .find(|s| *s >= raw)
+        .unwrap_or(10.0 * mag)
+}
+
+/// [`axis`] with the chart's own ends (CHT-02 v1.5 §2.8), one of them or
+/// both; as it was when they leave no room between them. 🔸 The labels
+/// start at the minimum, by the same rule for the step.
+fn limited(auto: (f64, f64, f64), [min, max]: [Option<f64>; 2], n: usize) -> (f64, f64, f64) {
+    let (a, b) = (min.unwrap_or(auto.0), max.unwrap_or(auto.1));
+    // Not when too near each other to be told apart either.
+    let room = b - a > 1e-300 && b - a > a.abs().max(b.abs()) * 1e-9;
+    if (min, max) == (None, None) || !room {
+        return auto;
+    }
+    (a, b, step(b - a, n))
+}
+
 /// The values and labels of an axis' ticks.
 fn ticks((min, max, step): (f64, f64, f64)) -> Vec<(f64, String)> {
-    (0..=((max - min) / step).round() as usize)
+    // The step may not end on the maximum ([`limited`]).
+    (0..=((max - min) / step + 1e-6) as usize)
         .map(|i| {
             let v = min + i as f64 * step;
             // Rounding left over at zero.
@@ -507,38 +528,39 @@ impl Out {
             text: s.to_string(),
         });
     }
-    /// The background (CHT-02 v1.4 §2.6) of a rectangle with rounded
-    /// corners. A gradient goes from `color`, at the first place its name
-    /// gives (the top, the left, the centre), to white, the second colour
-    /// not being in the spec (🔸): bands each laid over the end of the one
-    /// before, the same in every painter, opaque as the PDF draws them.
+    /// The background (CHT-02 §2.6, v1.5 §2.8) of a rectangle with rounded
+    /// corners: `one` alone when solid. A gradient goes from `one`, at the
+    /// first place its name gives (the top, the left, the centre), to `two`:
+    /// bands each laid over the end of the one before, the same in every
+    /// painter, opaque as the PDF draws them (🔸 an invisible end is white).
     fn back(
         &mut self,
         r: (f64, f64, f64, f64),
         radius: f64,
         kind: Option<Background>,
-        color: Color,
+        colours: [Option<[u8; 4]>; 2],
     ) {
         let (x, y, w, h) = r;
-        if color[3] <= 0.0 {
-            return;
-        }
+        let [one, two] = colours.map(|c| c.map(rgba).filter(|c| c[3] > 0.0));
         let g = match kind {
             None | Some(Background::Transparent) => return,
+            Some(Background::Gradient(_)) if one.or(two).is_none() => return,
             Some(Background::Gradient(g)) => g,
             Some(Background::Solid | Background::Other(_)) => {
+                let Some(fill) = one else { return };
                 return self.0.push(Shape::Rect {
                     x,
                     y,
                     w,
                     h,
-                    fill: color,
+                    fill,
                     stroke: None,
                     width: 0.0,
                     radius,
                 });
             }
         };
+        let [one, two] = [one, two].map(|c| c.unwrap_or([1.0; 4]));
         let shape = outline(r, radius);
         let last = (BANDS - 1) as f32;
         for i in 0..BANDS {
@@ -553,9 +575,9 @@ impl Out {
                 Gradient::LeftRight => clip(&shape, |p| u(p) - f),
                 _ => quarter(r, g, (1.0 - f) * w.hypot(h)),
             };
-            let white = i as f32 / last;
-            let white = if g.radial() { 1.0 - white } else { white };
-            let c = |k: usize| color[k] + (1.0 - color[k]) * white;
+            let far = i as f32 / last;
+            let far = if g.radial() { 1.0 - far } else { far };
+            let c = |k: usize| one[k] + (two[k] - one[k]) * far;
             if points.len() > 2 {
                 self.0.push(Shape::Polygon {
                     points,
@@ -713,10 +735,12 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
     let data_points = on(Settings::data_labels);
     let colors = palette(st.and_then(Settings::colour_theme).map_or(3, u32::from));
     let color = |i: usize| colors[i % colors.len()];
-    if let Some(bg) = st.and_then(Settings::background_colour) {
-        let fill = st.and_then(Settings::background);
-        o.back((x, y, w, h), 0.0, fill, rgba(bg));
-    }
+    let colours = [
+        st.and_then(Settings::background_colour),
+        st.and_then(Settings::background_colour_2),
+    ];
+    let fill = st.and_then(Settings::background);
+    o.back((x, y, w, h), 0.0, fill, colours);
     // The room left once the title, the legend and the axis titles have
     // theirs.
     let (mut x, mut w) = (x, w);
@@ -780,9 +804,12 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
             Some(LegendFrame::Rounded) => FRAME_RADIUS + pad,
             _ => 0.0,
         };
-        let back = st.and_then(Settings::legend_background).map(rgba);
+        let colours = [
+            st.and_then(Settings::legend_background),
+            st.and_then(Settings::legend_background_2),
+        ];
         let fill = st.and_then(Settings::legend_fill);
-        o.back((lx, ly, lw, lh), radius, fill, back.unwrap_or([0.0; 4]));
+        o.back((lx, ly, lw, lh), radius, fill, colours);
         let ink = st.and_then(Settings::legend_frame_colour).map(rgba);
         if let Some(c) = ink.filter(|c| framed && c[3] > 0.0) {
             o.0.push(Shape::Rect {
@@ -856,15 +883,12 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
     // Six intervals, fewer where their labels would touch (🔸).
     let steps = |len: f64, label: f64| ((len / label) as usize).clamp(2, 6);
     let wide = |t: Text| 40.0f64.max(t.pt() * 2.5);
-    let value_axis = match horizontal {
-        true => axis(lo, hi, steps(w, wide(yl))),
+    let intervals = match horizontal {
+        true => steps(w, wide(yl)),
         // Less the X labels and half a label above.
-        false => axis(
-            lo,
-            hi,
-            steps(bottom - top - xl.pt() - yl.pt(), yl.pt() + 4.0),
-        ),
+        false => steps(bottom - top - xl.pt() - yl.pt(), yl.pt() + 4.0),
     };
+    let value_axis = limited(axis(lo, hi, intervals), d.y_limits, intervals);
     let (amin, amax, _) = value_axis;
     let values = ticks(value_axis);
     // Numeric X axis (scatter, bubble).
@@ -937,9 +961,10 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
         let at = (x + title.pt() - 1.0, (top + bottom) / 2.0);
         o.turned(at, 90.0, title, &s, 0.5);
     }
-    // Value scale: maps a value to a coordinate along the value axis.
+    // Value scale: maps a value to a coordinate along the value axis; one
+    // beyond the chart's own limits is at the edge.
     let vpos = |v: f64| {
-        let f = (v - amin) / (amax - amin);
+        let f = (v.clamp(amin, amax) - amin) / (amax - amin);
         if horizontal {
             px0 + f * (px1 - px0)
         } else {
@@ -951,9 +976,9 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
         o.rect(px0, py0, px1 - px0, zy - py0, rgb(0xCCCCFF), None);
         o.rect(px0, zy, px1 - px0, py1 - zy, rgb(0xFFCCCC), None);
     }
-    // Byte 398: a line at each value label, in the first grid colour, and
-    // one halfway to the next, in the second (🔸).
-    if let Some([major, minor]) = st.and_then(Settings::grid_colours) {
+    // Byte 398: a line at each value label, and one halfway to the next
+    // (CHT-02 v1.5 §2.8, C65).
+    if let Some([minor, major]) = st.and_then(Settings::grid_colours) {
         let mut grid = |v: f64, width: f64, c: [u8; 4]| {
             let p = vpos(v);
             let (a, b) = match horizontal {
@@ -1021,25 +1046,34 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
         return o.0;
     }
     let center = |i: usize| if horizontal { py0 } else { px0 } + band * (i as f64 + 0.5);
-    let zero = vpos(0.0f64.clamp(amin, amax));
+    let zero = 0.0f64.clamp(amin, amax);
+    let shown = |v: f64| (amin..=amax).contains(&v);
+    // The part within the axis of a line or an area, given as (place,
+    // value), on the page.
+    let within = |p: &[Point]| -> Vec<Point> {
+        let p = clip(&clip(p, |q| q.1 - amin), |q| amax - q.1);
+        p.into_iter().map(|q| (q.0, vpos(q.1))).collect()
+    };
     // The values go over every mark.
     let (mut marks, mut texts) = (Out(vec![]), Out(vec![]));
     match k {
         Kind::Line | Kind::Area => {
             for (si, (_, v)) in series.iter().enumerate().rev() {
                 let col = color(si);
-                let pts: Vec<(f64, f64)> = v
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| (center(i), vpos(*v)))
-                    .collect();
+                let pts: Vec<(f64, f64)> =
+                    v.iter().enumerate().map(|(i, v)| (center(i), *v)).collect();
                 if k == Kind::Area {
                     // One trapezoid per segment, two triangles where it
                     // crosses zero: convex, so every painter can fill it
                     // as a triangle fan.
                     for p in pts.windows(2) {
                         let (a, b) = (p[0], p[1]);
-                        let mut fill = |points| marks.0.push(Shape::Polygon { points, fill: col });
+                        let mut fill = |points: Vec<Point>| {
+                            let points = within(&points);
+                            if points.len() > 2 {
+                                marks.0.push(Shape::Polygon { points, fill: col });
+                            }
+                        };
                         if (a.1 - zero) * (b.1 - zero) < 0.0 {
                             let f = (zero - a.1) / (b.1 - a.1);
                             let m = (a.0 + f * (b.0 - a.0), zero);
@@ -1051,11 +1085,16 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
                     }
                 }
                 for p in pts.windows(2) {
-                    marks.line(p[0], p[1], 1.5, edge(col));
+                    if let [a, b, ..] = within(p)[..] {
+                        marks.line(a, b, 1.5, edge(col));
+                    }
                 }
+                let one = pts.len() == 1;
+                let seen = pts.into_iter().filter(|p| shown(p.1));
+                let pts: Vec<(Point, f64)> = seen.map(|p| ((p.0, vpos(p.1)), p.1)).collect();
                 // An area of one point has no segment: its point shows.
-                if k == Kind::Line || pts.len() == 1 {
-                    for p in &pts {
+                if k == Kind::Line || one {
+                    for (p, _) in &pts {
                         marks.0.push(Shape::Circle {
                             c: *p,
                             r: 4.0,
@@ -1065,7 +1104,7 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
                     }
                 }
                 if data_points {
-                    for (p, v) in pts.iter().zip(v) {
+                    for (p, v) in &pts {
                         texts.text(p.0, p.1 - 6.0, vl, &label(*v), 0.5);
                     }
                 }
@@ -1078,7 +1117,7 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
                 .fold(0.0f64, |m, s| m.max(s.abs()));
             for (si, (_, v)) in series.iter().enumerate() {
                 let col = color(si);
-                for (i, v) in v.iter().enumerate() {
+                for (i, v) in v.iter().enumerate().filter(|v| shown(*v.1)) {
                     let r = match radii(si).get(i) {
                         Some(s) if k == Kind::Bubble && smax > 0.0 => {
                             (s.abs() / smax).sqrt() * band.min(py1 - py0) / 3.0 + 2.0
@@ -1316,7 +1355,7 @@ mod tests {
 
         let grid = |on| {
             let c = chart(|s| s.set_major_grid(on).unwrap());
-            let aa = rgba([0xAA, 0xAA, 0xAA, 255]);
+            let aa = rgba([0x66, 0x66, 0x66, 255]);
             shapes(&c, &d, AT)
                 .iter()
                 .filter(|s| matches!(s, Shape::Line { color, .. } if *color == aa))
@@ -1473,6 +1512,139 @@ mod tests {
         }
     }
 
+    /// CHT-02 v1.5 §2.8 (C61, C62): a solid fill in colour 1 only, a
+    /// gradient from colour 1 to colour 2, on the chart and the legend.
+    #[test]
+    fn gradients_end_in_the_second_colour() {
+        let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+        let c = |bg| {
+            chart(|s| {
+                s.set_background_colour(red).unwrap();
+                s.set_background_colour_2(blue).unwrap();
+                s.set_background(bg).unwrap();
+            })
+        };
+        let d = values(&[1.0]);
+        let s = shapes(&c(Background::Solid), &d, AT);
+        assert_eq!(rects(&s, |f, _| f == rgba(red)), [[0.0, 0.0, 400.0, 200.0]]);
+        assert!(!fills(&s).contains(&rgba(blue)));
+        let bands = |s: &[Shape]| -> Vec<(f64, Color)> {
+            let top = |p: &[Point]| p.iter().map(|p| p.1).fold(f64::MAX, f64::min);
+            s.iter()
+                .filter_map(|s| match s {
+                    Shape::Polygon { points, fill } => Some((top(points), *fill)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let up_down = c(Background::Gradient(Gradient::UpDown));
+        let b = bands(&shapes(&up_down, &d, AT));
+        assert_eq!((b[0], b.len()), ((0.0, rgba(red)), BANDS));
+        assert!(b[BANDS - 1].0 > 190.0 && b[BANDS - 1].1 == rgba(blue));
+        // The legend's, radial: its last band, at the centre, is colour 1.
+        let c = chart(|s| {
+            s.set_legend(true).unwrap();
+            s.set_legend_background(red).unwrap();
+            s.set_legend_background_2(blue).unwrap();
+            s.set_legend_fill(Background::Gradient(Gradient::FromUpperRight))
+                .unwrap();
+        });
+        let b = bands(&shapes(&c, &d, AT));
+        assert_eq!((b[0].1, b[BANDS - 1].1), (rgba(blue), rgba(red)));
+    }
+
+    /// CHT-02 v1.5 C65: on an axis 0–120 by 20, a major line at each label
+    /// and a minor one between two, each in its own colour.
+    #[test]
+    fn grids_alternate_in_their_colours() {
+        let c = chart(|s| {
+            s.set_major_grid(true).unwrap();
+            s.set_minor_grid(true).unwrap();
+        });
+        let mut lines: Vec<(f64, Color)> = shapes(&c, &values(&[95.0]), AT)
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Line { a, color, .. } => Some((a.1, *color)),
+                _ => None,
+            })
+            .collect();
+        lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(lines.len(), 13);
+        for (i, l) in lines.iter().enumerate() {
+            let c = if i.is_multiple_of(2) { 0x66 } else { 0xAA };
+            assert_eq!(l.1, rgba([c, c, c, 255]), "{i}");
+            let gap = (lines[12].0 - lines[0].0) / 12.0;
+            assert!((l.0 - lines[0].0 - gap * i as f64).abs() < 1e-6, "{i}");
+        }
+    }
+
+    /// CHT-02 v1.5 §2.8: the axis ends where its limits say; what is beyond
+    /// is cut; limits that leave no axis are not used.
+    #[test]
+    fn y_limits_are_the_axis_ends() {
+        let at = |limits, v: &[f64], k: Kind| {
+            let mut d = values(v);
+            d.y_limits = limits;
+            shapes(&chart(|s| s.set_kind(k).unwrap()), &d, AT)
+        };
+        let count = |s: &[Shape], t: &str| texts(s).iter().filter(|x| x.0 == t).count();
+        let v = [5.0, 105.0, 500.0];
+        let s = at([Some(10.0), Some(200.0)], &v, Kind::Column);
+        assert_eq!((count(&s, "10"), count(&s, "0")), (2, 0));
+        let p = plot(&s);
+        let bars: Vec<f64> = palette(3)[..3]
+            .iter()
+            .map(|c| rects(&s, |f, _| f == *c)[0][3])
+            .collect();
+        assert!(bars[0] == 0.0 && (bars[1] - p[3] / 2.0).abs() < 1e-6);
+        assert!((bars[2] - p[3]).abs() < 1e-6, "{bars:?} {p:?}");
+        for k in [Kind::Line, Kind::Area, Kind::Scatter] {
+            let s = at([Some(10.0), Some(200.0)], &v, k);
+            let inside = |y: f64| y >= p[1] - 1e-6 && y <= p[1] + p[3] + 1e-6;
+            let mut circles = 0;
+            let mut right = 0.0f64;
+            for s in &s {
+                match s {
+                    Shape::Circle { .. } => circles += 1,
+                    Shape::Line { a, b, .. } => {
+                        assert!(inside(a.1) && inside(b.1));
+                        right = right.max(b.0);
+                    }
+                    Shape::Polygon { points, .. } => {
+                        assert!(points.iter().all(|p| inside(p.1)));
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(circles, usize::from(k != Kind::Area), "{k:?}");
+            // The line to 500 leaves by the top, before its point.
+            assert!(right < p[0] + p[2] * 0.7);
+            assert_eq!(right > 0.0, k != Kind::Scatter);
+        }
+        // One alone: the other end stays automatic.
+        let s = at([None, Some(300.0)], &v, Kind::Column);
+        assert_eq!((count(&s, "0"), count(&s, "300")), (2, 2));
+        let auto = at([None; 2], &v, Kind::Column);
+        for (a, b) in [
+            (Some(200.0), Some(10.0)),
+            (Some(10.0), Some(10.0)),
+            (Some(1e6), None),
+            (Some(0.0), Some(5e-324)),
+            (Some(1e15), Some(1e15 + 1.0)),
+        ] {
+            assert_eq!(at([a, b], &v, Kind::Column), auto, "{a:?} {b:?}");
+        }
+        for (a, b) in [
+            (-BIGGEST, BIGGEST),
+            (1e-290, 2e-290),
+            (BIGGEST / 2.0, BIGGEST),
+        ] {
+            let s = at([Some(a), Some(b)], &v, Kind::Line);
+            assert!(s.len() < 60, "{}", s.len());
+        }
+        assert_eq!((numeric(""), numeric("abc")), (None, None));
+    }
+
     /// CHT-02 v1.4 §2.6: the minor grid, the Y labels' angle, each role's
     /// size and the title's style.
     #[test]
@@ -1604,6 +1776,9 @@ mod tests {
                     let mut d = values(v);
                     d.title = "A long title over\rtwo lines".into();
                     (d.x_title, d.y_title) = ("X".into(), "Y".into());
+                    if v.len() % 2 == 1 {
+                        d.y_limits = [Some(-0.5), v.first().copied()];
+                    }
                     d.bubbles = vec![Bubbles {
                         radius: v.to_vec(),
                         ..Bubbles::default()
