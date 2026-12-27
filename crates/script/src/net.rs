@@ -201,10 +201,13 @@ mod native {
             // SCR-13 v1.3 §2.4: a named field the layout does not show is
             // 102 and nothing written, checked before any request (v1.4
             // V15: none is made).
-            if let Target::Field(f) = target(s)
-                && crate::off_layout(host, f)
-            {
-                return Err(error::FIELD_MISSING);
+            let into = match target(s) {
+                Target::Field(f) => Some(f),
+                Target::None => host.window().field,
+                Target::Variable(_) => None,
+            };
+            if let Some(f) = into {
+                crate::may_insert(host, f)?;
             }
             let p = &s.raw_params;
             let url = match p.calc(0) {

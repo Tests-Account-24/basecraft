@@ -1611,6 +1611,29 @@ fn off_layout(host: &mut dyn Host, f: FieldRef) -> bool {
     host.window().field != Some(f) && field_objects(host, f.to, f.field).is_empty()
 }
 
+/// SCH-03 v1.4 §2.8 (O53, O55): a step that acts as data entry (Insert…,
+/// 🔸 Cut, Paste, Clear) does not change a field with « Prohibit
+/// modification »: 201, nothing written, the record not opened. In Find
+/// mode the step writes the request.
+pub(crate) fn may_enter(host: &mut dyn Host, f: FieldRef) -> Result<(), u32> {
+    let find = host.window().mode == Mode::Find;
+    let db = host.db();
+    let refused = |t: &engine::Table| db.entry_prohibited(t.id, f.field);
+    if !find && db.table_of(f.to).is_some_and(refused) {
+        return Err(engine::FIELD_DENIED);
+    }
+    Ok(())
+}
+
+/// [`may_enter`] for the steps that need the field on the layout first
+/// (102).
+pub(crate) fn may_insert(host: &mut dyn Host, f: FieldRef) -> Result<(), u32> {
+    if off_layout(host, f) {
+        return Err(error::FIELD_MISSING);
+    }
+    may_enter(host, f)
+}
+
 /// FileMaker's Get ( LastErrorLocation ), and Get ( LastErrorDetail ) of a
 /// transaction that fails or reverts: script ¶ step ¶ line (REC-07 v1.3).
 fn location(f: &Frame, s: &Step) -> String {
@@ -4085,6 +4108,7 @@ impl Engine {
             return Err(error::UNAVAILABLE);
         }
         if s.id != EXPORT_FIELD_CONTENTS {
+            may_enter(host, f)?;
             let file = match self.insert_stored(host, frame, s) {
                 Some(r) => r?,
                 None => {
@@ -4148,9 +4172,7 @@ impl Engine {
         text: &str,
         select: bool,
     ) -> Result<(), u32> {
-        if off_layout(host, f) {
-            return Err(error::FIELD_MISSING);
-        }
+        may_insert(host, f)?;
         self.insert(host, f, text, select)
     }
 

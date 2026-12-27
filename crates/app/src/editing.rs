@@ -76,6 +76,8 @@ pub struct State {
     /// APP-04 §2.3: the layout history kept over a trip to Browse mode
     /// (layout id, history).
     pub layout: Option<(u32, crate::design::LayoutUndo)>,
+    /// The field to go back to once the « not modifiable » alert is gone.
+    refused: Option<egui::Id>,
     /// Where the menu bar was drawn last.
     pub menu_bar: Option<egui::Rect>,
     /// Record shown now and the one shown before (From Last Visited).
@@ -112,6 +114,79 @@ pub fn record(ctx: &egui::Context, key: FieldKey, before: FieldState, after: Fie
     });
 }
 
+/// SCH-03 v1.4 §2.8: the alert for a change refused in a field with
+/// « Prohibit modification ».
+pub(crate) const NOT_MODIFIABLE: &str =
+    "This operation could not be completed because the target field is not modifiable.";
+
+fn new_refusal_id() -> egui::Id {
+    egui::Id::NULL.with("bc_new_refusal")
+}
+
+fn refused_in_id() -> egui::Id {
+    egui::Id::NULL.with("bc_refused_in")
+}
+
+/// The editor the « not modifiable » alert keeps active while it is open.
+pub(crate) fn refused_in(ui: &egui::Ui) -> Option<egui::Id> {
+    ui.data(|d| d.get_temp(refused_in_id()))
+}
+
+/// Asks for [`NOT_MODIFIABLE`]'s alert, shown by [`App::take_refusal`];
+/// after it, editor `edit` has the keyboard again.
+pub(crate) fn refuse(ctx: &egui::Context, edit: Option<egui::Id>) {
+    ctx.data_mut(|d| d.insert_temp(new_refusal_id(), edit));
+    ctx.request_repaint();
+}
+
+/// Before the editor `id` (field flags `flags`) of a field with « Prohibit
+/// modification »: this frame's typing, Delete and Backspace are taken from
+/// it and raise the alert; Cut and Paste do nothing (SCH-03 v1.4 §2.8).
+pub(crate) fn refuse_entry(ui: &egui::Ui, id: egui::Id, flags: u64) {
+    use egui::{Event, ImeEvent, Key};
+    use fmp12::layouts::field_flags as ff;
+    if !ui.memory(|m| m.has_focus(id)) {
+        return;
+    }
+    let mut refused = false;
+    ui.input_mut(|i| {
+        i.events.retain(|e| {
+            let typing = match e {
+                Event::Cut | Event::Paste(_) => return false,
+                Event::Text(s)
+                | Event::Ime(ImeEvent::Commit(s) | ImeEvent::Preedit { text: s, .. }) => {
+                    !s.is_empty()
+                }
+                Event::Ime(ImeEvent::DeleteSurrounding { .. }) => true,
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => match key {
+                    Key::Delete | Key::Backspace => true,
+                    // They type a character unless they go to the next field.
+                    Key::Enter => modifiers.is_none() && flags & ff::FO_NEXT_RETURN == 0,
+                    Key::Tab => modifiers.is_none() && flags & ff::FO_NEXT_TAB == 0,
+                    _ => false,
+                },
+                Event::AccessKitActionRequest(r) => {
+                    r.action == egui::accesskit::Action::ReplaceSelectedText
+                        && r.target_node == id.accesskit_id()
+                }
+                _ => false,
+            };
+            refused |= typing;
+            !typing
+        });
+    });
+    if refused {
+        // Neither left nor entered again.
+        ui.data_mut(|d| d.insert_temp(id.with("refocus"), true));
+        refuse(ui.ctx(), Some(id));
+    }
+}
+
 /// The field being edited in Browse mode: its text edit has the focus.
 fn field_here(ctx: &egui::Context) -> Option<FieldKey> {
     last_focus(ctx)
@@ -138,6 +213,46 @@ impl App {
             self.edits.last = self.edits.now.replace((t, r));
         }
         self.index_dialog(ctx);
+    }
+
+    /// The alert of a change refused this frame ([`refuse`]), once.
+    pub(crate) fn take_refusal(&mut self, ctx: &egui::Context) {
+        let new = ctx.data_mut(|d| d.remove_temp::<Option<egui::Id>>(new_refusal_id()));
+        let Some(edit) = new else { return };
+        let msg = crate::tr(NOT_MODIFIABLE);
+        if !self.messages.iter().any(|m| m.1 == msg) {
+            self.messages.push((String::new(), msg.to_string()));
+        }
+        if let Some(edit) = edit {
+            self.edits.refused = Some(edit);
+            ctx.data_mut(|d| d.insert_temp(refused_in_id(), edit));
+        }
+    }
+
+    /// That alert closed, its field is active again (egui gives a field no
+    /// focus while the alert is the top layer).
+    pub(crate) fn back_after_refusal(&mut self, ctx: &egui::Context) {
+        let msg = crate::tr(NOT_MODIFIABLE);
+        if self.edits.refused.is_none() || self.messages.iter().any(|m| m.1 == msg) {
+            return;
+        }
+        ctx.request_repaint();
+        if ctx.memory(|m| m.top_modal_layer().is_none())
+            && let Some(edit) = self.edits.refused.take()
+        {
+            ctx.data_mut(|d| d.remove::<egui::Id>(refused_in_id()));
+            ctx.memory_mut(|m| m.request_focus(edit));
+        }
+    }
+
+    /// Whether the user may not change field `f`'s value (« Prohibit
+    /// modification »).
+    pub(crate) fn prohibited(&self, f: Focus) -> bool {
+        let field = |(t, _, key)| (t, engine::split_rep_key(key).0);
+        let d = self.doc.as_ref();
+        f.record
+            .map(field)
+            .is_some_and(|(t, f)| d.is_some_and(|d| d.db.entry_prohibited(t, f)))
     }
 
     /// After drawing: the field's history is emptied once the field is
@@ -238,6 +353,11 @@ impl App {
             return;
         };
         let (t, rec, key) = e.key;
+        // The option may have been set since.
+        let field = engine::split_rep_key(key).0;
+        if (self.doc.as_ref()).is_some_and(|d| d.db.entry_prohibited(t, field)) {
+            return;
+        }
         let (text, (a, n)) = if redo { &e.after } else { &e.before }.clone();
         let Some(d) = self.doc.as_mut() else { return };
         let Some(s) = d.db.table_mut(t, rec).and_then(|x| x.raw_mut(rec, key)) else {
@@ -267,6 +387,12 @@ impl App {
         .then_some(f)
     }
 
+    /// [`Self::insert_target`] unless its value may not be changed: what
+    /// the Insert menu's date, time, user name and last visited record need.
+    pub(crate) fn insert_writable(&mut self, ctx: &egui::Context) -> Option<Focus> {
+        self.insert_target(ctx).filter(|f| !self.prohibited(*f))
+    }
+
     /// Inserts `text` at the cursor of the field last edited.
     pub(crate) fn insert_text(&mut self, ctx: &egui::Context, f: Focus, text: &str) {
         let Some((t, rec, key)) = f.record else {
@@ -274,8 +400,12 @@ impl App {
         };
         let Some(d) = self.doc.as_mut() else { return };
         let field = engine::split_rep_key(key).0;
-        if !d.db.can_edit_field(t, rec, field) || d.db.entry_prohibited(t, field) {
+        if !d.db.can_edit_field(t, rec, field) {
             return;
+        }
+        if d.db.entry_prohibited(t, field) {
+            // 🔸 From the index, or a suggested spelling.
+            return refuse(ctx, Some(f.id));
         }
         if self.open_elsewhere(t, rec) {
             return;
@@ -316,7 +446,7 @@ impl App {
             let s = self.request.entry(field).or_default();
             return insert_at_cursor(ctx, f.id, s, &text);
         }
-        let Some(f) = self.insert_target(ctx) else {
+        let Some(f) = self.insert_writable(ctx) else {
             return;
         };
         let Some(d) = self.doc.as_ref() else { return };
@@ -488,7 +618,7 @@ impl App {
 
     /// Insert › From Last Visited Record: the field's value there.
     pub(crate) fn insert_last_visited(&mut self, ctx: &egui::Context) {
-        let Some(f) = self.insert_target(ctx) else {
+        let Some(f) = self.insert_writable(ctx) else {
             return;
         };
         let (Some((t, _, key)), Some((lt, lr)), Some(d)) =
@@ -532,9 +662,10 @@ impl App {
         // the clipboard as Rich Text Format.
         if let Some(f) = last_focus(ctx).filter(|f| f.record.is_some() && Some(f.id) == focus)
             && ctx.input(|i| {
+                let cut = !self.prohibited(f);
                 i.events
                     .iter()
-                    .any(|e| matches!(e, egui::Event::Copy | egui::Event::Cut))
+                    .any(|e| matches!(e, egui::Event::Copy) || cut && matches!(e, egui::Event::Cut))
             })
             && let Some(r) = self.selection_rtf(ctx, f)
         {
