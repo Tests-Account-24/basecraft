@@ -1814,7 +1814,9 @@ file, so a writer must store them.
 
 **Repeating fields** (from records set by Set Field in FileMaker Pro 26):
 repetition 1 is stored like any value, at key = field id. Repetition
-*n* ≥ 2 adds a byte *n* to the key: `07 02` = field 7, repetition 2 (a
+*n* ≥ 2 adds the key number of *n* (one byte below 128, then `80 nn`:
+`05 80 7E` = field 5, repetition 254; BaseCraft 0.1.0 and 0.1.1 wrote
+`05 FE`, still read) to the key: `07 02` = field 7, repetition 2 (a
 2-byte key whose top bit is clear, ops 09–0F); `80 03 03` = field 131,
 repetition 3 (3-byte key, ops 10–17). Empty repetitions are not stored.
 Long values move to the sub-path spelled the same way

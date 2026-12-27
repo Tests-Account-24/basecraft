@@ -156,3 +156,29 @@ fn chart_edits_are_saved() {
         assert_eq!((&a.calcs, bytes(&a)), (&b.calcs, bytes(b)));
     }
 }
+
+/// CHT-02 v1.5 C64: the Y axis' limits, sub-nodes `000e` and `000f`, are
+/// kept by a save that changes another part of the chart.
+#[test]
+fn y_limits_stay_on_save() {
+    let mut layouts = fmp12::layouts::layouts(&fixture()).unwrap();
+    let mut edit = |f: &fmp12::File, set: &dyn Fn(&mut Chart)| {
+        let l = layouts.iter_mut().find(|l| l.id == 1).unwrap();
+        let o = l.objects.iter_mut().find(|o| o.id == 2).unwrap();
+        set(o.chart.as_mut().unwrap());
+        let out = fmp12::save::save_layouts(f, &layouts).unwrap();
+        fmp12::File::from_bytes(out).unwrap()
+    };
+    let f = edit(&fixture(), &|c| {
+        let s = c.settings.as_mut().unwrap();
+        s.set_y_minimum(true).unwrap();
+        s.set_y_maximum(true).unwrap();
+        c.set_calc(0x0E, Some(text("10")));
+        c.set_calc(0x0F, Some(text("200")));
+    });
+    let g = edit(&f, &|c| c.set_calc(TITLE, Some(text("New title"))));
+    for f in [f, g] {
+        let c = chart(&f, 2);
+        assert_eq!(c.y_limits(), [Some(&text("10")), Some(&text("200"))]);
+    }
+}

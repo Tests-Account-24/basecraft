@@ -79,8 +79,8 @@ pub enum Error {
         path: Vec<Vec<u8>>,
         len: usize,
     },
-    /// A value past repetition 255 of a field, which the record keys known
-    /// cannot store (STO-04 v1.2 §2.1): nothing is written.
+    /// A value past [`fmstore::record::LAST_REPETITION`] of a field, which
+    /// no record key stores: nothing is written.
     Repetition {
         field: u32,
         rep: u32,
@@ -118,7 +118,8 @@ impl std::fmt::Display for Error {
             ),
             Error::Repetition { field, rep } => write!(
                 f,
-                "repetition {rep} of field {field} holds a value: only the first 255 can be saved, the file is not written"
+                "repetition {rep} of field {field} holds a value: only the first {} can be saved, the file is not written",
+                fmstore::record::LAST_REPETITION
             ),
             Error::Unreached(n) => write!(
                 f,

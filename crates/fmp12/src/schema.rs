@@ -469,10 +469,10 @@ pub fn split_rep_key(key: u32) -> (u32, u32) {
 }
 
 /// Key bytes of a value in a record node: `fmstore::record::field_key`
-/// (STO-04 v1.2 §2.1: the field's key number, then for repetition n ≥ 2
-/// a byte n, `07 02`, `80 1F 03`). The same bytes name the sub-path of a
-/// long value. A key fmstore has no form for (repetitions above 255,
-/// 🔸) gets an empty key, which no reader takes for a value.
+/// (STO-04 v1.3 §2.1: the field's key number, then for repetition n ≥ 2
+/// that of n, `07 02`, `80 1F 03`, `05 80 7E`). The same bytes name the
+/// sub-path of a long value. A key fmstore has no form for (past its
+/// `LAST_REPETITION`) gets an empty key, which no reader takes for a value.
 pub fn value_key_bytes(field: u32, rep: u32) -> Vec<u8> {
     u16::try_from(field)
         .ok()
@@ -489,6 +489,23 @@ pub fn value_key(raw: &[u8], table: &Table) -> Option<u32> {
     let (f, r) = fmstore::record::parse_field_key(raw)?;
     let def = table.fields.get(&u32::from(f))?;
     (r == 1 || def.max_repetitions() >= r).then(|| rep_key(f.into(), r.into()))
+}
+
+/// The key under which a value of an edited record that is no value of its
+/// fields ([`value_key`]) stays: a repetition past the number the field now
+/// has, in FileMaker's spelling, or another 1- or 2-byte key. `None`: a
+/// value, the modification count (252), written anew, or a key the writer
+/// does not keep.
+pub(crate) fn kept_key(raw: &[u8], table: &Table) -> Option<Vec<u8>> {
+    if value_key(raw, table).is_some() || raw == [252] {
+        return None;
+    }
+    if fmstore::record::parse_field_key(raw)
+        .is_some_and(|(f, r)| r > 1 && table.fields.contains_key(&f.into()))
+    {
+        return Some(fmstore::record::current_key(raw).unwrap_or_else(|| raw.to_vec()));
+    }
+    (raw.len() <= 2).then(|| raw.to_vec())
 }
 
 /// The base tables and their fields, read by `fmstore`: the catalog

@@ -206,23 +206,24 @@ fn write_globals(
     }
     let keys: BTreeSet<u32> = disk.keys().chain(want.keys()).copied().collect();
     let differs = |k: &u32| disk.get(k) != want.get(k) || disk_styles.get(k) != want_styles.get(k);
+    let mut values = Vec::new();
     for k in keys.into_iter().filter(differs) {
-        let (f, r) = split_rep_key(k);
-        let (Ok(f), Ok(r)) = (u16::try_from(f), u16::try_from(r)) else {
+        let (field, rep) = split_rep_key(k);
+        if rep > import::LAST_REPETITION {
+            return Err(fmp12::Error::Repetition { field, rep });
+        }
+        let (Ok(field), Ok(rep)) = (u16::try_from(field), u16::try_from(rep)) else {
             continue;
         };
-        let text = want.get(&k).map_or("", String::as_str);
-        let done = match want_styles.get(&k) {
-            Some(s) => {
-                fmstore::records::write_global_styled(bytes, table, f, r, s, Default::default())
-            }
-            None => {
-                fmstore::records::write_global_rep(bytes, table, f, r, text, Default::default())
-            }
-        };
-        done.map_err(fmp12::Error::Record)?;
+        values.push(fmstore::records::GlobalValue {
+            field,
+            rep,
+            text: want.get(&k).map_or("", String::as_str),
+            styled: want_styles.get(&k),
+        });
     }
-    Ok(())
+    fmstore::records::write_global_values(bytes, table, &values, Default::default())
+        .map_err(fmp12::Error::Record)
 }
 
 impl Table {
@@ -1399,15 +1400,29 @@ impl Database {
                 };
                 if !old.get(&r.id).is_some_and(|(o, _)| typed(o)) {
                     for c in &calcs {
+                        // Results the record keeps are read at once: the
+                        // check hashes the whole record, too much for each
+                        // of 32 000 repetitions.
+                        let held = self.foreign(t.id).is_none()
+                            && !self.reads_empty(t.id, i, c.id)
+                            && self.holds(t.id, i, c.id);
                         for n in 1..=repetitions(c) {
-                            let v = stored_text(&self.value_rep(t.id, i, c.id, n), &self.locale);
+                            let key = rep_key(c.id, n);
+                            if held && values.get(&key).is_none_or(String::is_empty) {
+                                continue;
+                            }
+                            let v = match held {
+                                true => self.raw_value(t.id, i, c.id, n),
+                                false => self.value_rep(t.id, i, c.id, n),
+                            };
+                            let v = stored_text(&v, &self.locale);
                             // Refused by the writer below, but only after
                             // the others (up to 65535, minutes).
                             if n > import::LAST_REPETITION && !v.is_empty() {
                                 let (field, rep) = (c.id, n);
                                 return Err(fmp12::Error::Repetition { field, rep });
                             }
-                            values.insert(rep_key(c.id, n), v);
+                            values.insert(key, v);
                         }
                     }
                 }

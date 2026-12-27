@@ -1,4 +1,4 @@
-//! STO-04 v1.0–v1.2 vectors (§2.1, §2.3, §2.4, §3, E37–E39), UTS #6 decoder cases, and
+//! STO-04 v1.0–v1.3 vectors (§2.1, §2.3, §2.4, §3, E37–E42), UTS #6 decoder cases, and
 //! the round-trip property test. Run with `--nocapture` for the summary.
 #![allow(clippy::panic)]
 
@@ -9,15 +9,23 @@ use std::collections::BTreeMap;
 use common::{Rng, Tally};
 use fmstore::header::Header;
 use fmstore::record::{
-    MOD_COUNT_KEY, Record, field_key, parse_field_key, read_record, write_record,
+    LAST_REPETITION, MOD_COUNT_KEY, Record, current_key, field_key, parse_field_key, read_record,
+    write_record,
 };
+use fmstore::records::{GlobalValue, read_global_rep, write_global_values};
 use fmstore::stream::{FullKey, Key, SliceHeader, View, join_slices, parse_header, slice_value};
+use fmstore::tables::{Author, create_table};
 use fmstore::text::{
     TextError, TextValue, char_count, decode_text, encode_text, fm_line_breaks, load_text,
     scsu_decode, scsu_encode, store_text,
 };
 use fmstore::tree::{Item, ItemKey, build_items, scan, scan_items};
 use fmstore::update::{Layout, put};
+
+const WHO: Author<'static> = Author {
+    user: "user1ab",
+    account: "Admin",
+};
 
 fn ok<T, E: std::fmt::Debug>(r: Result<T, E>) -> T {
     match r {
@@ -365,6 +373,100 @@ fn sto04_vectors() {
     );
     let back = ok(read_record(&h39, &p3));
     t.check("E39 read back", back == r39, || format!("{back:?}"));
+
+    // v1.3 E40: field 05, repetitions 254 to 300 holding their number.
+    let mut r40 = Record::default();
+    r40.fields
+        .insert(5, (254..=300).map(|n| (n, n.to_string())).collect());
+    let mut h40 = empty_file();
+    ok(write_record(&mut h40, &p3, &r40, Layout::default()));
+    let got = raw(&h40, &p3);
+    let want = [
+        ("05807E", "254"),
+        ("05807F", "255"),
+        ("058080", "256"),
+        ("0580AC", "300"),
+    ];
+    t.check(
+        "E40 stored",
+        got.len() == 47
+            && want
+                .iter()
+                .all(|(k, v)| got.get(&vec![hex(k)]) == Some(&xor(v.as_bytes()))),
+        || format!("{got:02X?}"),
+    );
+    let back = ok(read_record(&h40, &p3));
+    t.check("E40 read back", back == r40, || format!("{back:?}"));
+    // v1.3.1 E41: the same keys in the table's globals, `t/08`.
+    let texts: Vec<String> = (254..=300).map(|n| n.to_string()).collect();
+    let values: Vec<_> = (254u16..)
+        .zip(&texts)
+        .map(|(rep, text)| GlobalValue {
+            field: 6,
+            rep,
+            text,
+            styled: None,
+        })
+        .collect();
+    let mut h41 = ok(build_items(Header::new(0x1000), &[], Layout::default()));
+    let t41 = ok(create_table(&mut h41, "fnd", WHO, Layout::default())).id;
+    ok(write_global_values(
+        &mut h41,
+        t41,
+        &values,
+        Layout::default(),
+    ));
+    let got = raw(&h41, &[vec![0x80, 0x01], vec![0x08]]);
+    t.check(
+        "E41 globals",
+        got.len() == 47
+            && [("06807E", "254"), ("0680AC", "300")]
+                .iter()
+                .all(|(k, v)| got.get(&vec![hex(k)]) == Some(&xor(v.as_bytes())))
+            && ok(read_global_rep(&h41, t41, 6, 300)).as_deref() == Some("300"),
+        || format!("{got:02X?}"),
+    );
+    // v1.3.1 E42: 2 000 characters in repetition 300 of field 09, a node.
+    let mut r42 = Record::default();
+    r42.fields
+        .insert(9, BTreeMap::from([(300, "L".repeat(2000))]));
+    let mut h42 = empty_file();
+    ok(write_record(&mut h42, &p3, &r42, Layout::default()));
+    let got = raw(&h42, &p3);
+    let at = |s: u8| got.get(&vec![hex("0980AC"), vec![s]]).cloned();
+    let slice = Some(vec![b'L' ^ 0x5A; 1000]);
+    t.check(
+        "E42 node",
+        got.len() == 3
+            && at(0) == Some(hex("000007D0 000007D0 00000004"))
+            && at(1) == slice
+            && at(2) == slice
+            && ok(read_record(&h42, &p3)) == r42,
+        || format!("{:02X?}", got.keys().collect::<Vec<_>>()),
+    );
+    // 🔸 Both numbers from 128 on; the last repetition; the old one-byte
+    // spelling, read only.
+    t.check(
+        "field keys, repetitions from 128",
+        field_key(5, 127) == Ok(hex("057F"))
+            && field_key(5, 128) == Ok(hex("058000"))
+            && field_key(159, 254) == Ok(hex("801F807E"))
+            && field_key(5, LAST_REPETITION) == Ok(hex("05C03C80"))
+            && field_key(5, LAST_REPETITION + 1).is_err()
+            && [(5, 128), (159, 254), (5, LAST_REPETITION), (17_000, 200)]
+                .iter()
+                .all(|&(f, r)| {
+                    let k = ok(field_key(f, r));
+                    parse_field_key(&k) == Some((f, r)) && current_key(&k).is_none()
+                })
+            && parse_field_key(&hex("05FE")) == Some((5, 254))
+            && parse_field_key(&hex("801F80")) == Some((159, 128))
+            && current_key(&hex("05FE")) == Some(hex("05807E"))
+            && current_key(&hex("801F80")) == Some(hex("801F8000"))
+            && current_key(&hex("801F")).is_none()
+            && parse_field_key(&hex("05807E00")).is_none(),
+        String::new,
+    );
 
     // A record written by FileMaker with the 12-byte form on a short text
     // (`ÿĀ`) and a 1 001-byte text, read back.

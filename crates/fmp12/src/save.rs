@@ -79,8 +79,12 @@ pub fn encode_text(s: &str) -> Vec<u8> {
 }
 
 /// A Kv item whose key is spelled `key` (1, 2 or 3 bytes: ops 01–07,
-/// 09–0F, 10–17).
+/// 09–0F, 10–17; longer, as repetition 128 of field 128: 19–1F).
 pub fn kv_raw(key: &[u8], data: &[u8]) -> Vec<u8> {
+    if key.len() > 3 {
+        let (key, data) = (key.to_vec(), data.to_vec());
+        return write::encode(&Item::KvLong { key, data });
+    }
     let n = data.len();
     let (fixed, short, long) = match key.len() {
         1 => (0x01, 0x06, 0x07),
@@ -491,7 +495,7 @@ fn save_edits(
     let values = edits.iter().flat_map(|e| e.records.values().flatten());
     for (key, _) in values.flatten().filter(|(_, v)| !v.is_empty()) {
         let (field, rep) = schema::split_rep_key(*key);
-        if rep > 255 {
+        if rep > u32::from(fmstore::record::LAST_REPETITION) {
             return Err(Error::Repetition { field, rep });
         }
     }
@@ -516,12 +520,11 @@ fn save_edits(
         let tp = path_elem(t);
         // Drop what is regenerated; keep other non-field keys of edited
         // records (key 252, the modification count, is written below).
-        let mut kept_meta: BTreeMap<u32, Vec<Entry>> = BTreeMap::new();
+        let mut kept_meta: BTreeMap<u32, BTreeMap<Vec<u8>, Vec<u8>>> = BTreeMap::new();
         entries.retain(|e| {
             // Compare spelled elements: a TO reference `D0 00 02` also reads as 130.
             let int = |i: usize| e.path.get(i).and_then(|x| crate::path_int(x));
             let key = item_int_key(&e.item);
-            let value_key = item_raw_key(&e.item).and_then(|k| schema::value_key(k, table));
             if e.path.first() == Some(&tp) {
                 return match (e.path.len(), int(1)) {
                     // [T] key 0: last record id.
@@ -534,11 +537,20 @@ fn save_edits(
                             .and_then(|x| key_int(x))
                             .filter(|r| changed.contains(r)) =>
                     {
-                        let meta = e.path.len() == 3
-                            && key.is_some_and(|k| k != 252)
-                            && value_key.is_none();
-                        if meta && new(&r).is_some() {
-                            kept_meta.entry(r).or_default().push(e.clone());
+                        if e.path.len() == 3
+                            && new(&r).is_some()
+                            && let Some((k, v)) = entry_item(e)
+                            && k.kind == fmstore::tree::ItemKind::Value
+                            && let Some(raw) = k.full.last()
+                            && let Some(at) = schema::kept_key(raw, table)
+                        {
+                            // Two spellings of one key: FileMaker's wins.
+                            let kept = kept_meta.entry(r).or_default();
+                            if at == *raw {
+                                kept.insert(at, v);
+                            } else {
+                                kept.entry(at).or_insert(v);
+                            }
                         }
                         false
                     }
@@ -605,7 +617,12 @@ fn save_edits(
                     entries.extend(styled_entries(&rec, *f, v, st));
                 }
             }
-            entries.extend(kept_meta.remove(r).unwrap_or_default());
+            for (k, v) in kept_meta.remove(r).unwrap_or_default() {
+                entries.push(Entry {
+                    path: rec.clone(),
+                    item: kv_raw(&k, &v),
+                });
+            }
             let kept = given.and_then(|c| c.get(r)).copied().unwrap_or(0);
             let count = if e.before.contains(r) {
                 kept.max(old_counts.get(r).copied().unwrap_or(0) + 1)
@@ -671,22 +688,26 @@ fn save_in_place(
                 return None;
             }
             let mut count = 0;
+            let mut kept_meta: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
             for (k, v) in old {
                 let key = (k.kind == fmstore::tree::ItemKind::Value && k.full.len() == 4)
                     .then(|| k.full[3].as_slice());
-                let int = key.and_then(|k| match k {
-                    [x] => Some(u32::from(*x)),
-                    [_, _] => crate::path_int(k),
-                    _ => None,
-                });
-                if int == Some(252) {
+                if key == Some(&[252]) {
                     count = read_mod_count(&v);
                 }
                 // Other non-field keys of an edited record stay.
-                let meta = int.is_some_and(|k| k != 252)
-                    && key.and_then(|k| schema::value_key(k, table)).is_none();
-                if !(meta && new.is_some()) {
-                    ch.insert(k, None);
+                let at = key.and_then(|k| schema::kept_key(k, table));
+                match at.filter(|_| new.is_some()) {
+                    Some(at) if key == Some(&at) => {
+                        kept_meta.insert(at, v);
+                    }
+                    Some(at) => {
+                        kept_meta.entry(at).or_insert(v);
+                        ch.insert(k, None);
+                    }
+                    None => {
+                        ch.insert(k, None);
+                    }
                 }
             }
             let Some(values) = new else { continue };
@@ -697,6 +718,10 @@ fn save_in_place(
                 },
                 &mut ch,
             )?;
+            for (k, v) in kept_meta {
+                let full = [rec.as_slice(), &[k]].concat();
+                ch.insert(ItemKey::value(full), Some(v));
+            }
             for (f, v) in values.iter().filter(|(_, v)| !v.is_empty()) {
                 let st = e.styles.get(r).and_then(|s| s.get(f));
                 for x in styled_entries(&rec, *f, v, st) {
@@ -2004,6 +2029,74 @@ mod tests {
         assert_eq!(read_counter(&[0x02, 0x01, 0x2C]), Some(300));
     }
 
+    /// Values under the key BaseCraft 0.1.1 wrote for repetitions 128 to
+    /// 255, in a record edited in place or by the rewrite: gone or
+    /// respelled. A repetition past the number the field now has keeps its
+    /// value, under FileMaker's key.
+    #[test]
+    fn old_repetition_keys_go_with_an_edit() {
+        use crate::schema_edit::{Editor, FieldSpec};
+        use fmstore::tree::ItemKey;
+        let new = crate::schema_edit::new_file("T").unwrap();
+        let mut ed = Editor::open(&File::from_bytes(new).unwrap()).unwrap();
+        let t = ed.table_id("T").unwrap();
+        let mut add = |name: &str, reps| {
+            let mut spec = FieldSpec::new(name, schema::DataType::Text);
+            spec.storage.repetitions = reps;
+            ed.add_field(t, &spec).unwrap()
+        };
+        let (long, short) = (add("Long", 300), add("Short", 100));
+        let f = File::from_bytes(ed.finish().unwrap()).unwrap();
+        let rec = Values::from([(long, "1".into()), (schema::rep_key(long, 250), "n".into())]);
+        let none = BTreeMap::new();
+        let base = save_records_in(&f, &[(t, [(1, rec)].into())].into(), &none, true).unwrap();
+        let at = |k: &[u8]| ItemKey::value(vec![path_elem(t), vec![5], vec![1], k.to_vec()]);
+        let key = |f: u32, n: u8| at(&[f as u8, n]);
+        let new_key = |f, r| at(&schema::value_key_bytes(f, r));
+        let mut base = base;
+        let put = [
+            (key(long, 250), "o"),
+            (key(long, 254), "p"),
+            (key(short, 200), "hidden"),
+            (key(short, 201), "old"),
+            (new_key(short, 201), "hidden 2"),
+        ];
+        let put = put.map(|(k, v)| (k, Some(encode_text(v))));
+        fmstore::update::apply(&mut base, &put.into(), Default::default()).unwrap();
+        let base = File::from_bytes(base).unwrap();
+        let table = &schema::tables(&base).unwrap()[0];
+        let read = |f: &File| schema::records(f, table).unwrap()[&1].clone();
+        let r = |n| schema::rep_key(long, n);
+        let mut now = read(&base);
+        assert_eq!(
+            now,
+            Values::from([
+                (long, "1".into()),
+                (r(250), "n".into()),
+                (r(254), "p".into())
+            ])
+        );
+        now.insert(long, "2".into());
+        now.remove(&r(250));
+        for in_place in [true, false] {
+            let data = [(t, [(1, now.clone())].into())].into();
+            let out = save_records_in(&base, &data, &none, in_place).unwrap();
+            let items: BTreeMap<_, _> = fmstore::tree::scan_items(&out)
+                .unwrap()
+                .into_iter()
+                .collect();
+            for k in [(long, 250), (long, 254), (short, 200), (short, 201)] {
+                assert!(!items.contains_key(&key(k.0, k.1)), "{k:?} {in_place}");
+            }
+            let get = |f, n| items.get(&new_key(f, n)).cloned();
+            assert_eq!(get(long, 250), None);
+            assert_eq!(get(long, 254), Some(encode_text("p")));
+            assert_eq!(get(short, 200), Some(encode_text("hidden")));
+            assert_eq!(get(short, 201), Some(encode_text("hidden 2")));
+            assert_eq!(read(&File::from_bytes(out).unwrap()), now);
+        }
+    }
+
     #[test]
     fn values_inline_or_in_subpath() {
         let rec = vec![vec![0x80, 2], vec![5], vec![1]];
@@ -2017,6 +2110,15 @@ mod tests {
         assert_eq!(e[0].item, [0x09, 0x07, 0x02, 0x38]);
         let e = value_entries(&rec, schema::rep_key(131, 3), "u3");
         assert_eq!(e[0].item, [0x12, 0x80, 0x03, 0x03, 0x2F, 0x69]);
+        // STO-04 v1.3 E40, and both numbers from 128 on (🔸): 4 bytes.
+        let e = value_entries(&rec, schema::rep_key(5, 254), "x");
+        assert_eq!(e[0].item, [0x11, 0x05, 0x80, 0x7E, 0x22]);
+        for v in ["x", "xy", "xyz", "abcd"] {
+            let e = value_entries(&rec, schema::rep_key(131, 254), v);
+            let (k, got) = entry_item(&e[0]).unwrap();
+            assert_eq!(k.full.last(), Some(&vec![0x80, 0x03, 0x80, 0x7E]));
+            assert_eq!(got, encode_text(v));
+        }
         let e = value_entries(&rec, schema::rep_key(12, 2), "04\u{E000}");
         assert_eq!(e[0].path.last(), Some(&vec![0x0C, 0x02]));
         // An em dash takes 2 bytes: sub-path with byte and character counts.
@@ -2032,12 +2134,12 @@ mod tests {
         assert_eq!(e.len(), 4);
     }
     #[test]
-    fn a_value_past_repetition_255_is_refused() {
+    fn a_value_past_the_last_repetition_is_refused() {
         let new = crate::schema_edit::new_file("T").unwrap();
         let mut ed = crate::schema_edit::Editor::open(&File::from_bytes(new).unwrap()).unwrap();
         let id = ed.table_id("T").unwrap();
         let mut spec = crate::schema_edit::FieldSpec::new("F", schema::DataType::Text);
-        spec.storage.repetitions = 300;
+        spec.storage.repetitions = u16::MAX;
         let f = ed.add_field(id, &spec).unwrap();
         let file = File::from_bytes(ed.finish().unwrap()).unwrap();
         let t = schema::tables(&file).unwrap()[0].clone();
@@ -2045,10 +2147,10 @@ mod tests {
             let rec = BTreeMap::from([(schema::rep_key(f, rep), v.to_string())]);
             save_records(&file, &BTreeMap::from([(t.id, BTreeMap::from([(1, rec)]))]))
         };
-        assert!(save(255, "x").is_ok() && save(256, "").is_ok());
-        let e = save(256, "x");
+        assert!(save(32_000, "x").is_ok() && save(32_001, "").is_ok());
+        let e = save(32_001, "x");
         assert!(
-            matches!(e, Err(Error::Repetition { rep: 256, .. })),
+            matches!(e, Err(Error::Repetition { rep: 32_001, .. })),
             "{e:?}"
         );
     }

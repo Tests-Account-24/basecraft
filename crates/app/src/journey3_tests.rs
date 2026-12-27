@@ -1582,17 +1582,17 @@ fn journey_import_new_table() {
         let v: Vec<_> = (1..=n).map(|i| format!("v{i}")).collect();
         format!("a,{}\r\n", v.join("\u{1d}"))
     };
-    for n in [3, 255] {
+    for n in [3, 300] {
         let src = dir.join(format!("reps{n}.csv"));
         std::fs::write(&src, reps(n)).unwrap();
         j.import_as_new(&src, &format!("reps{n}"));
         j.run_mapping();
     }
-    let src = dir.join("reps256.csv");
-    std::fs::write(&src, reps(256)).unwrap();
+    let src = dir.join("reps32001.csv");
+    std::fs::write(&src, reps(32_001)).unwrap();
     let before = j.schema();
-    j.import_as_new(&src, "reps256");
-    assert!(j.run_mapping().contains("more than 255 repetitions"));
+    j.import_as_new(&src, "reps32001");
+    assert!(j.run_mapping().contains("more than 32000 repetitions"));
     assert!(j.schema() == before, "refused, but the schema changed");
 
     // The other kinds of files, made by Export Records.
@@ -1659,7 +1659,7 @@ fn journey_import_new_table() {
     assert_eq!(j.values("my.imp", "Nom du fichier"), ["a.png"]);
     assert_eq!(j.table("my.imp").unwrap().containers.len(), 1);
     assert_eq!(j.values("eleves 3", "f1"), ["Zoé"]);
-    for n in [3, 255] {
+    for n in [3, 300] {
         let tb = j.table(&format!("reps{n}")).unwrap();
         let f = tb.field_by_name("f2").unwrap();
         assert_eq!(engine::repetitions(f), n);
