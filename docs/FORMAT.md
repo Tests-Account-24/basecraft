@@ -77,6 +77,14 @@ leaf of the 66 templates ends that way; BaseCraft's packer
 rewrite in five (14 of the 66 templates, and files FileMaker had edited,
 e.g. after a layout's window was resized) got such a sector.
 
+**Every node is declared.** Each path element that is pushed for the first
+time in store order is followed by the marker `80` of that node, before
+anything below it (66 of 66 templates). A node with content below it and no
+marker of its own is a bad block for the consistency check (error 805).
+BaseCraft's writers add the missing ones (`tree::declare_nodes`,
+`update::commit`); 0.1.0 and 0.1.1 left one out for a first value list
+(`[21].[5]`) and for a table without fields (`[T].[3]`).
+
 **Sort order.** Store order is byte order on the sequence of path elements
 followed by the chunk's key bytes. A key is just one more element:
 `[04.05.03.05.11.03] key 6` sorts before `[04.05.03.05.11] key 7` because

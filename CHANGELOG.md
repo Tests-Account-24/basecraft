@@ -32,9 +32,20 @@ All notable changes to BaseCraft are listed here. The format follows
   authorized files.
 - Import Records: a menu on each field chooses import, don't import or match.
   The character set is guessed from the file.
+- Fields set to « Prohibit modification of value during data entry » behave as
+  in FileMaker: typing or deleting shows « This operation could not be
+  completed because the target field is not modifiable. », Paste and Cut do
+  nothing, the Insert menu's commands are greyed (except From Index…),
+  containers take no file, New Record can start in such a field, and the
+  Insert… script steps give error 201. Set Field still writes them.
 
 ### Fixed
 
+- Adding a value list to a file that had none, or a table without fields, left
+  an undeclared entry in the file (0.1.0, 0.1.1): Claris's consistency check
+  reports it as damaged (error 805). To put such a file right, change anything
+  in Manage Database or Manage Value Lists and save it, or use File › Recover….
+- New records now get the fixed value of a field's auto-enter option « Data ».
 - Repetitions 128 to 255 of a field were stored in a form FileMaker does not
   use, and FileMaker's were not read (0.1.0, 0.1.1). Files from these versions
   are still read; each record is put right when BaseCraft next writes it.
