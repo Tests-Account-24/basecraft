@@ -619,6 +619,7 @@ To work today on a file hosted by FileMaker Server, use [Remote files](#remote-f
 
 ## Documentation
 
+* [CONTRIBUTING.md](CONTRIBUTING.md): how to test BaseCraft, report a problem or change the code.
 * [docs/FORMAT.md](docs/FORMAT.md): our specification of the `.fmp12` format.
 * [docs/reference/](docs/reference): lists of calculation and `Get()` functions, used to measure coverage.
 * [docs/CLEANROOM.md](docs/CLEANROOM.md): the clean-room rework, milestone by milestone, and its progress.
