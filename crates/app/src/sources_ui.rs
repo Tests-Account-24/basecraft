@@ -106,10 +106,16 @@ pub(crate) fn source_path(bytes: &[u8], dir: Option<&Path>, id: u32) -> Result<P
         .map_err(u32::from)
 }
 
-/// [`source_path`]'s file, read; `None` when missing or not readable.
-pub(crate) fn source_file(bytes: &[u8], dir: Option<&Path>, id: u32) -> Option<fmp12::File> {
-    let b = fmstore::session::read_path(source_path(bytes, dir, id).ok()?).ok()?;
-    fmp12::File::from_bytes(b).ok()
+/// [`source_path`]'s file, read for its value lists
+/// ([`crate::external_ui::State::lists_file`]); `None` when missing, not
+/// readable, or protected and not allowed (yet).
+pub(crate) fn source_file(
+    external: &mut crate::external_ui::State,
+    bytes: &[u8],
+    dir: Option<&Path>,
+    id: u32,
+) -> Option<crate::external_ui::Reference> {
+    external.lists_file(id, &source_path(bytes, dir, id).ok()?)
 }
 
 fn path_lines(paths: &str) -> Vec<SourcePath> {
@@ -192,8 +198,8 @@ impl App {
         if let Some(e) = self.engine.as_mut() {
             e.more.sources.insert(id, lines);
         }
-        self.refresh_external_lists();
         self.forget_external(id);
+        self.refresh_external_lists();
         Ok(())
     }
 
@@ -250,8 +256,11 @@ impl App {
                 continue;
             };
             let db = files.entry(source).or_insert_with(|| {
-                let f = source_file(d.file.bytes(), dir, source)?;
-                engine::Database::load(&f).ok()
+                let r = source_file(&mut self.external, d.file.bytes(), dir, source)?;
+                match &r.session {
+                    Some(s) => engine::Database::load_resumed(&r.file, s).ok(),
+                    None => engine::Database::load(&r.file).ok(),
+                }
             });
             if let Some(db) = db {
                 out.insert((source, list), db.value_list_values(list));

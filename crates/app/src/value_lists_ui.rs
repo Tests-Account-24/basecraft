@@ -472,6 +472,7 @@ impl App {
             ctx.data_mut(|m| m.remove::<Dialog>(dialog_id()));
             return;
         };
+        let external = &mut self.external;
         let db = &d.db;
         let title = format!("{} \"{}\"", t("Manage Value Lists for"), d.name);
         let mut close = None;
@@ -663,13 +664,15 @@ impl App {
             for src in wanted {
                 let dir = d.path.as_deref().and_then(std::path::Path::parent);
                 let file = match dlg.new_sources.iter().find(|n| n.0 == src) {
-                    Some(n) => fmstore::session::read_path(&n.3)
-                        .ok()
-                        .and_then(|b| fmp12::File::from_bytes(b).ok()),
-                    None => crate::sources_ui::source_file(d.file.bytes(), dir, src),
+                    Some(n) => external.lists_file(src, &n.3),
+                    None => crate::sources_ui::source_file(external, d.file.bytes(), dir, src),
                 };
+                // Protected: read once the user has answered.
+                if external.asking(src) {
+                    continue;
+                }
                 let lists = file
-                    .and_then(|f| fmp12::valuelists::value_lists(&f).ok())
+                    .and_then(|r| fmp12::valuelists::value_lists(&r.file).ok())
                     .unwrap_or_default();
                 let lists = lists.into_iter().map(|l| (l.id, l.name)).collect();
                 dlg.lists_of.insert(src, lists);
@@ -737,7 +740,9 @@ impl App {
         // catalog `20`; their lists then point at their ids.
         let mut ids = std::collections::BTreeMap::new();
         for (tmp, name, line, _) in &dlg.new_sources {
-            ids.insert(*tmp, self.add_data_source(name, line)?);
+            let id = self.add_data_source(name, line)?;
+            self.external.answered_as(*tmp, id);
+            ids.insert(*tmp, id);
         }
         let Some(d) = self.doc.as_mut() else {
             return Ok(());
@@ -1558,6 +1563,12 @@ mod tests {
             "a source and a list first"
         );
         with_edit(&mut h, |e| e.other = Some((src, 0)));
+        h.run_steps(4);
+        // A new file is protected (SEC-06 §2.2): asked, in FileMaker's
+        // words but for how long the answer holds.
+        h.get_by_label("“vls.fmp12” n'est pas autorisé à ouvrir le fichier protégé “vlx.fmp12”. Voulez-vous l'autoriser pour cette session ? (Les privilèges d'accès intégral sont requis pour les deux fichiers)");
+        assert!(dialog(&h).unwrap().edit.unwrap().other_lists.is_none());
+        click(&mut h, "Oui");
         h.run_steps(2);
         let e = dialog(&h).unwrap().edit.unwrap();
         let names = e.other_lists.unwrap();
@@ -1649,6 +1660,9 @@ mod tests {
         h.run_steps(3);
         OPEN_FILE.with(|p| *p.borrow_mut() = Some(dir.join("W10.fmp12")));
         click(&mut h, "Ajouter source de données FileMaker…");
+        h.run_steps(3);
+        click(&mut h, "Oui");
+        h.run_steps(2);
         // V12: the popup shows `W10`, the list `<inconnu>`, OK greyed.
         let dlg = dialog(&h).unwrap();
         let (src, list) = dlg.edit.as_ref().unwrap().other.unwrap();

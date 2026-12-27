@@ -25,6 +25,12 @@
 // ponytail: so that window shows a change made here once committed, not
 // while it is pending (X21); one database for both would.
 //!
+//! SCH-05 §2.8, §2.9: a protected file ([`fmstore::fileaccess`]) is used
+//! only after the user says yes, with full access in both files, at every
+//! opening of the current one: the list of authorized files it holds is not
+//! trusted, and nothing is written in either. [`State::reference`] is the
+//! one way to another file's data by reference.
+//!
 //! 🔸 A file encrypted at rest is not asked for its password (802).
 
 use std::cell::RefCell;
@@ -34,6 +40,8 @@ use std::sync::Arc;
 
 use eframe::egui;
 use engine::{Database, ExternalFiles};
+use fmp12::security::Session;
+use fmstore::fileaccess::NOT_AUTHORIZED;
 
 use crate::sources_ui::{l, source_path};
 use crate::{App, i18n};
@@ -86,9 +94,51 @@ pub(crate) struct State {
     fresh: BTreeSet<u32>,
     /// Those that can be written, as last read or written.
     sources: BTreeMap<u32, Source>,
+    /// The file each source was allowed to use, or not, since the current
+    /// file was opened.
+    access: BTreeMap<u32, (PathBuf, Access)>,
+    /// The protected files not answered for yet.
+    ask: BTreeMap<u32, PathBuf>,
+    /// The one the user is being asked about.
+    pub question: Option<Question>,
     /// The account name and password typed to open the current file, in
     /// memory only, to try on the other files.
     pub login: Option<(String, String)>,
+}
+
+#[derive(Clone)]
+enum Access {
+    /// Not protected when first read (SEC-06 F3: not checked again).
+    Open,
+    /// Allowed by the user, for this full-access account of that file.
+    Allowed(Option<Session>),
+    /// No, or no answer yet.
+    Refused,
+}
+
+pub(crate) struct Question {
+    source: u32,
+    path: PathBuf,
+    /// The protected file's name.
+    pub name: String,
+    file: fmp12::File,
+}
+
+/// Another file that may be read.
+pub(crate) struct Reference {
+    pub file: fmp12::File,
+    /// The user allowed it: only full access opens it.
+    full: bool,
+    /// The account it was allowed for.
+    pub session: Option<Session>,
+}
+
+/// Why [`State::reference`] gives no file.
+enum Closed {
+    Unreadable,
+    /// Protected, and the user was not asked yet.
+    Ask(Box<fmp12::File>),
+    Refused,
 }
 
 struct Source {
@@ -126,6 +176,61 @@ fn refusal(code: u32, name: &str, fr: &str, en: &str) -> Refusal {
 }
 
 impl State {
+    /// The file at `path` for data source `source`. Every use of another
+    /// file's data by reference comes through here (but
+    /// [`App::reread_external`], for a file in use already).
+    fn reference(&mut self, source: u32, path: &Path) -> Result<Reference, Closed> {
+        let file = fmstore::session::read_path(path)
+            .ok()
+            .filter(|b| !fmp12::ear::is_encrypted(b))
+            .and_then(|b| fmp12::File::from_bytes(b).ok())
+            .ok_or(Closed::Unreadable)?;
+        let path = full(path);
+        let known = self.access.get(&source).filter(|(p, _)| *p == path);
+        let (full, session) = match known.map(|(_, a)| a.clone()) {
+            Some(Access::Open) => (false, None),
+            Some(Access::Allowed(s)) => (true, s),
+            Some(Access::Refused) => return Err(Closed::Refused),
+            None if fmstore::fileaccess::is_protected(file.bytes()) => {
+                return Err(Closed::Ask(Box::new(file)));
+            }
+            None => {
+                self.access.insert(source, (path, Access::Open));
+                (false, None)
+            }
+        };
+        Ok(Reference {
+            file,
+            full,
+            session,
+        })
+    }
+
+    /// [`Self::reference`] for value lists: a protected file gives none
+    /// until the user, asked at the next frame, allows it.
+    pub(crate) fn lists_file(&mut self, source: u32, path: &Path) -> Option<Reference> {
+        if self.asking(source) {
+            return None;
+        }
+        let r = self.reference(source, path);
+        if let Err(Closed::Ask(_)) = r {
+            self.ask.insert(source, path.to_path_buf());
+        }
+        r.ok()
+    }
+
+    /// Whether the user is still to answer for `source`.
+    pub(crate) fn asking(&self, source: u32) -> bool {
+        self.ask.contains_key(&source)
+    }
+
+    /// The source asked about as `tmp` is now `source` of the file.
+    pub(crate) fn answered_as(&mut self, tmp: u32, source: u32) {
+        if let Some(a) = self.access.remove(&tmp) {
+            self.access.insert(source, a);
+        }
+    }
+
     /// Writes the files of the changed records ([`Database::save_foreign`])
     /// unless they are among `busy` ([`App::busy_paths`]). None is
     /// written while one of them is seen not to be writable.
@@ -163,6 +268,14 @@ impl State {
             e
         })
     }
+}
+
+/// SEC-06 §2.4; 🔸 our English words.
+fn refused_text(opener: &str, protected: &str) -> String {
+    if i18n::french() {
+        return fmstore::fileaccess::refused_text(opener, protected);
+    }
+    format!("“{opener}.fmp12” is not authorized to open the protected file “{protected}.fmp12”.")
 }
 
 fn full(p: &Path) -> PathBuf {
@@ -302,24 +415,27 @@ impl App {
     pub(crate) fn external_tables(&mut self, ctx: &egui::Context) {
         self.reread_external(ctx);
         self.locate_external();
+        self.external_question(ctx);
+        let ask = self.external.ask.first_key_value();
+        if let Some((source, path)) = ask.map(|(s, p)| (*s, p.clone()))
+            && !self.asking_external()
+        {
+            self.open_external(source, &path);
+        }
         let Some(d) = self.doc.as_ref() else { return };
         // A file never saved has no folder, a hosted one and the web
         // version no other file at hand: no data there.
         let Some(dir) = d.path.as_deref().and_then(Path::parent) else {
             return;
         };
-        let mut used: BTreeSet<u32> = d.db.occurrences.iter().map(|o| o.source()).collect();
-        if let Some(m) = &self.manage_db {
-            used.extend(m.external_sources());
-        }
-        used.remove(&0);
+        let mut used = self.table_sources();
         used.retain(|s| !self.external.files.contains_key(s));
         if used.is_empty() && !self.external.changed {
             return;
         }
         let (bytes, dir) = (d.file.bytes().to_vec(), dir.to_path_buf());
         for source in used {
-            if self.security.login.is_some() || self.external.locate.is_some() {
+            if self.asking_external() {
                 break;
             }
             match source_path(&bytes, Some(&dir), source) {
@@ -346,6 +462,96 @@ impl App {
         }
         if std::mem::take(&mut self.external.changed) {
             self.attach_external();
+        }
+    }
+
+    /// The data sources whose tables the open file or Manage Database use.
+    fn table_sources(&self) -> BTreeSet<u32> {
+        let own = self.doc.iter().flat_map(|d| &d.db.occurrences);
+        let mut used: BTreeSet<u32> = own.map(|o| o.source()).collect();
+        if let Some(m) = &self.manage_db {
+            used.extend(m.external_sources());
+        }
+        used.remove(&0);
+        used
+    }
+
+    /// A dialog about another file is open: the next one waits.
+    fn asking_external(&self) -> bool {
+        self.security.login.is_some()
+            || self.external.locate.is_some()
+            || self.external.question.is_some()
+    }
+
+    /// SCH-05 §2.8: whether the current file may use a protected one, after
+    /// the alerts and before the logins it leads to.
+    fn external_question(&mut self, ctx: &egui::Context) {
+        if !self.messages.is_empty() || self.security.login.is_some() {
+            return;
+        }
+        let (Some(q), Some(d)) = (self.external.question.as_ref(), self.doc.as_ref()) else {
+            return;
+        };
+        // FileMaker's words but the last: it asks once and for all.
+        let text = format!(
+            "{} {}",
+            refused_text(&d.name, &q.name),
+            l(
+                "Voulez-vous l'autoriser pour cette session ? (Les privilèges d'accès intégral sont requis pour les deux fichiers)",
+                "Do you want to authorize it for this session? (Full access privileges are required for both files)",
+            )
+        );
+        let (mut yes, mut no) = (false, false);
+        egui::Modal::new(egui::Id::NULL.with("external_question")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.label(text);
+            no = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            ui.horizontal(|ui| {
+                yes = ui.button(l("Oui", "Yes")).clicked();
+                no |= ui.button(l("Non", "No")).clicked();
+            });
+        });
+        if no {
+            let (source, name) = (q.source, q.name.clone());
+            self.external_failed(source, u32::from(NOT_AUTHORIZED), &name);
+        } else if yes && d.db.own_full_access() {
+            self.reference_allowed();
+        } else if yes {
+            // An account of the current file, only to verify it.
+            let (source, name) = (q.source, d.name.clone());
+            match d.file.replaced(d.file.bytes().to_vec()) {
+                Ok(file) => self.ask_full_login(source, None, name, file),
+                Err(_) => self.external_failed(source, 802, &name),
+            }
+        }
+    }
+
+    /// The question answered yes, with full access in the current file: the
+    /// protected one's own login.
+    pub(crate) fn reference_allowed(&mut self) {
+        if let Some(q) = self.external.question.take() {
+            let r = Reference {
+                file: q.file,
+                full: true,
+                session: None,
+            };
+            self.log_in_external(q.source, &q.path, q.name, r);
+        }
+    }
+
+    fn ask_full_login(
+        &mut self,
+        source: u32,
+        path: Option<&Path>,
+        name: String,
+        file: fmp12::File,
+    ) {
+        self.ask_login(name, file);
+        if let Some(l) = self.security.login.as_mut() {
+            l.path = path.map(Path::to_path_buf);
+            l.source = Some(source);
+            l.full = true;
+            l.error = Some(crate::security_ui::full_access_needed().to_string());
         }
     }
 
@@ -640,7 +846,7 @@ impl App {
                     self.external.reread.insert(source);
                 }
                 // The account is gone, or its password changed.
-                Err(fmp12::Error::LoginRequired) => self.forget_external(source),
+                Err(fmp12::Error::LoginRequired) => self.close_external(source),
                 Err(_) => {}
             }
         }
@@ -786,22 +992,45 @@ impl App {
         let name = path
             .file_stem()
             .map_or(String::new(), |s| s.to_string_lossy().into_owned());
-        let file = fmstore::session::read_path(path)
-            .ok()
-            .filter(|b| !fmp12::ear::is_encrypted(b))
-            .and_then(|b| fmp12::File::from_bytes(b).ok());
-        let Some(file) = file else {
-            return self.external_failed(source, 802, &name);
-        };
-        let opened = match Database::load(&file) {
-            Err(fmp12::Error::LoginRequired) => self
+        match self.external.reference(source, path) {
+            Ok(r) => self.log_in_external(source, path, name, r),
+            Err(Closed::Unreadable) => self.external_failed(source, 802, &name),
+            Err(Closed::Refused) => self.external_closed(source, u32::from(NOT_AUTHORIZED)),
+            Err(Closed::Ask(file)) => {
+                let refused = (full(path), Access::Refused);
+                self.external.access.insert(source, refused);
+                self.external.ask.insert(source, path.to_path_buf());
+                self.external.question = Some(Question {
+                    source,
+                    path: path.to_path_buf(),
+                    name,
+                    file: *file,
+                });
+            }
+        }
+    }
+
+    /// Opens a file that may be read: its automatic login, else the current
+    /// session's account, else the login dialog.
+    fn log_in_external(&mut self, source: u32, path: &Path, name: String, r: Reference) {
+        let Reference {
+            file,
+            full,
+            session,
+        } = r;
+        let enough = |db: &Database| !full || db.own_full_access();
+        let resumed = session.and_then(|s| Database::load_resumed(&file, &s).ok());
+        let opened = match resumed.map_or_else(|| Database::load(&file), Ok) {
+            Ok(db) if enough(&db) => Some(db),
+            Ok(_) | Err(fmp12::Error::LoginRequired) => self
                 .session_login()
-                .and_then(|(a, p)| Database::load_as(&file, &a, &p).ok()),
-            Ok(db) => Some(db),
+                .and_then(|(a, p)| Database::load_as(&file, &a, &p).ok())
+                .filter(enough),
             Err(_) => return self.external_failed(source, 802, &name),
         };
         match opened {
             Some(db) => self.external_opened(source, Some(path), db, file),
+            None if full => self.ask_full_login(source, Some(path), name, file),
             None => {
                 self.ask_login(name, file);
                 if let Some(l) = self.security.login.as_mut() {
@@ -833,6 +1062,17 @@ impl App {
         mut db: Database,
         file: fmp12::File,
     ) {
+        // Refused until now: the user has just allowed it.
+        if let Some((_, a @ Access::Refused)) = self.external.access.get_mut(&source) {
+            *a = Access::Allowed(db.session().cloned());
+        }
+        if self.external.ask.remove(&source).is_some() {
+            self.refresh_external_lists();
+        }
+        // Asked for its value lists alone.
+        if !self.table_sources().contains(&source) {
+            return;
+        }
         let Some(d) = self.doc.as_ref() else { return };
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(dir) = path.and_then(Path::parent) {
@@ -858,11 +1098,14 @@ impl App {
     }
 
     /// The file of data source `source` stays closed: 100 missing, 802 not
-    /// readable, 212 login refused (no alert after the login dialog).
+    /// readable, 212 login refused (no alert after the login dialog), 825
+    /// protected and not allowed (SEC-06 §2.4).
     pub(crate) fn external_failed(&mut self, source: u32, code: u32, name: &str) {
         if code != 212 {
             // SCH-05 §2.7 (X26); 🔸 our English words.
+            let opener = self.doc.as_ref().map_or("", |d| &d.name);
             let text = match (code, i18n::french()) {
+                (825, _) => refused_text(opener, name),
                 (100, true) => {
                     format!("Le fichier “{name}” n'a pas pu être ouvert. (Introuvable)")
                 }
@@ -871,14 +1114,30 @@ impl App {
             };
             self.messages.push((String::new(), text));
         }
+        self.external_closed(source, code);
+    }
+
+    fn external_closed(&mut self, source: u32, code: u32) {
+        self.external.ask.remove(&source);
+        self.external.question.take_if(|q| q.source == source);
+        if !self.table_sources().contains(&source) {
+            return;
+        }
         self.external.files.insert(source, Err(code));
         self.external.fresh.insert(source);
         self.external.changed = true;
     }
 
     /// Data source `source` was edited or deleted: its file is looked for
-    /// again when an occurrence uses it.
+    /// again when an occurrence uses it, and asked about if protected.
     pub(crate) fn forget_external(&mut self, source: u32) {
+        self.external.access.remove(&source);
+        self.external.ask.remove(&source);
+        self.external.question.take_if(|q| q.source == source);
+        self.close_external(source);
+    }
+
+    fn close_external(&mut self, source: u32) {
         self.external.changed |= self.external.files.remove(&source).is_some();
         if let Some(s) = self.external.sources.remove(&source)
             && let Some(e) = self.engine.as_mut()

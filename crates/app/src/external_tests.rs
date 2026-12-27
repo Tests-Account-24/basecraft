@@ -17,9 +17,11 @@ use super::*;
 use crate::journey_tests::{J, press};
 
 /// orders.fmp12's bytes: Cust, Amount; `account` replaces its automatic
-/// login with accounts Admin and that one (password test123).
+/// login with accounts Admin and that one (password test123). Not
+/// protected, unlike a new file ([`require_full_access`]).
 fn orders(account: Option<(&str, bool)>) -> Vec<u8> {
-    let f = fmp12::File::from_bytes(fmp12::schema_edit::new_file("orders").unwrap()).unwrap();
+    let b = fmp12::schema_edit::new_file("orders").unwrap();
+    let f = fmp12::File::from_bytes(set_protection(b, false)).unwrap();
     let t = fmp12::schema::tables(&f).unwrap()[0].id;
     let mut ed = Editor::open(&f).unwrap();
     let mut add = |n| {
@@ -774,7 +776,8 @@ fn the_other_file_may_be_missing_encrypted_or_a_cycle() {
     assert_eq!(state(&j), (Some(802), 1), "encrypted");
 
     // The other file is itself a main file whose source is this one.
-    std::fs::write(&other, main_file("file:main")).unwrap();
+    let cycle = set_protection(main_file("file:main"), false);
+    std::fs::write(&other, cycle).unwrap();
     open(&mut j, &main);
     assert_eq!(state(&j), (Some(201), 0), "cycle");
     assert_eq!(j.db().table_of(to).unwrap().records.len(), 1);
@@ -1889,5 +1892,333 @@ fn x33_a_portal_row_open_in_the_other_files_window() {
     let t = db.table_of(to).unwrap().id;
     j.run(2);
     assert!(!window(&mut j, "main").open_elsewhere(t, r));
+    j.finish();
+}
+
+/// `b` with « Exiger les privilèges d'accès intégral… » on or off (SCH-05
+/// §2.9). BaseCraft itself never writes it: a new file has it on.
+fn set_protection(mut b: Vec<u8>, on: bool) -> Vec<u8> {
+    let key = [0x17, 0x04, 0x01, 0xF0].map(|k| vec![k]).to_vec();
+    let value = on.then(|| vec![0, 0, 0, 1]);
+    let change = [(fmstore::tree::ItemKey::value(key), value)].into();
+    fmstore::update::apply(&mut b, &change, Default::default()).unwrap();
+    assert_eq!(fmstore::fileaccess::is_protected(&b), on);
+    b
+}
+
+fn require_full_access(b: Vec<u8>) -> Vec<u8> {
+    set_protection(b, true)
+}
+
+/// `b` with Admin (full access) and clerk (read-only), password test123,
+/// and no automatic login.
+fn with_limited_clerk(b: Vec<u8>) -> Vec<u8> {
+    let f = fmp12::File::from_bytes(b).unwrap();
+    let f = f.replaced(protect(&f, "boss", false)).unwrap();
+    let s = Security::load(&f).unwrap();
+    let boss = s.login("boss", "test123").unwrap();
+    let mut new = s.clone();
+    let limited = s.sets.iter().find(|s| !s.full_access()).unwrap().id;
+    new.add_account(Account::new("clerk", "test123", limited));
+    fmp12::security::save(&f, &boss, &new).unwrap()
+}
+
+fn asked(j: &J) -> bool {
+    j.app().external.question.is_some()
+}
+
+fn log_in_as(j: &mut J, account: &str) {
+    assert!(j.type_into("Account Name:", account));
+    log_in(j, "test123");
+    j.run(4);
+}
+
+/// SCH-05 X35, X37 but for the owner's rule: the question comes back at
+/// every opening, and neither file is written.
+#[test]
+fn a_protected_file_is_asked_about_at_each_opening() {
+    let before = require_full_access(orders(None));
+    let (mut j, main, other) = start("ext_x35", Some(before.clone()));
+    let mine = std::fs::read(&main).unwrap();
+    open(&mut j, &main);
+    let to = orders_to(&j);
+    let text = "“main.fmp12” is not authorized to open the protected file “orders.fmp12”. Do you want to authorize it for this session? (Full access privileges are required for both files)";
+    assert!(shows(&j, text), "{:?}", painted(&j));
+    assert!(j.db().table_of(to).is_none(), "data before the answer");
+    assert!(j.click("Yes"));
+    j.run(3);
+    assert!(!asked(&j) && j.app().security.login.is_none());
+    assert_eq!(total(&j), "404");
+    assert_eq!(std::fs::read(&other).unwrap(), before);
+    assert_eq!(std::fs::read(&main).unwrap(), mine);
+
+    // Read again: not asked.
+    elsewhere(&other, 0, "1301");
+    j.run(6);
+    assert_eq!(total(&j), "1404");
+    assert!(!asked(&j), "asked for a file in use");
+
+    j.h.state_mut().close_now();
+    j.run(2);
+    open(&mut j, &main);
+    assert!(asked(&j), "the answer was kept");
+    assert!(j.db().table_of(to).is_none());
+    assert!(j.click("Yes"));
+    j.run(3);
+    assert_eq!(total(&j), "1404");
+
+    // The source edited: asked again.
+    let source = *j.db().external.keys().next().unwrap();
+    (j.h.state_mut()
+        .set_data_source(source, "orders", "file:orders"))
+    .unwrap();
+    j.run(3);
+    assert!(asked(&j), "a source edited");
+    j.finish();
+}
+
+/// SEC-06 F3: the option turned on while the file is in use.
+#[test]
+fn a_file_protected_while_in_use_is_not_asked_about() {
+    let (mut j, main, other) = start("ext_f3", Some(orders(None)));
+    open(&mut j, &main);
+    assert!(!asked(&j), "a file that is not protected");
+    assert_eq!(total(&j), "404");
+    elsewhere(&other, 0, "1301");
+    let b = require_full_access(std::fs::read(&other).unwrap());
+    std::fs::write(&other, b).unwrap();
+    j.run(6);
+    assert!(!asked(&j));
+    assert_eq!(total(&j), "1404");
+    open(&mut j, &main);
+    assert!(asked(&j));
+    j.finish();
+}
+
+/// SCH-05 X36, SEC-06 §2.4: No: the second alert, then a file that is not
+/// open, without the dialog to find it; the current file still works.
+#[test]
+fn x36_a_protected_file_refused() {
+    use crate::value_lists_ui::OPEN_FILE;
+    let (mut j, main, other) = start("ext_x36", Some(orders(None)));
+    on_orders_saved(&mut j, &main);
+    let before = require_full_access(orders(None));
+    std::fs::write(&other, &before).unwrap();
+    open(&mut j, &main);
+    OPEN_FILE.with(|p| *p.borrow_mut() = Some(other.clone()));
+    assert!(j.click("No"));
+    let text = "“main.fmp12” is not authorized to open the protected file “orders.fmp12”.";
+    let said = j.app().messages.clone();
+    assert_eq!(said, [(String::new(), text.to_string())]);
+    assert!(j.click("OK"));
+    j.run(4);
+    assert!(
+        OPEN_FILE.with(|p| p.borrow_mut().take()).is_some(),
+        "asked to find it"
+    );
+    assert!(j.app().messages.is_empty() && !asked(&j));
+    assert_eq!(j.db().external_error(orders_to(&j)), Some(825));
+    no_file(&mut j, "refused");
+
+    // The current file's own records: an edit, reverted, then committed.
+    let (t, id) = {
+        let t = &j.db().tables[0];
+        (t.id, t.field_by_name("Id").unwrap().id)
+    };
+    let a = j.h.state_mut();
+    a.doc
+        .as_mut()
+        .unwrap()
+        .db
+        .set_values(t, 0, &[(id, "5".into())]);
+    a.changed(t);
+    a.revert_foreign();
+    assert!(a.commit() && a.commit_foreign(), "{:?}", a.alert);
+    j.h.state_mut().flush();
+    j.run(3);
+    let saved = Database::load(&fmp12::File::open(&main).unwrap()).unwrap();
+    assert_eq!(saved.value(t, 0, id).to_text(), "5");
+    assert_eq!(std::fs::read(&other).unwrap(), before);
+    j.finish();
+}
+
+/// Yes is not enough: both files need an account with full access, which
+/// for the current file is only verified.
+#[test]
+fn a_protected_file_needs_full_access_in_both_files() {
+    // The protected file's side.
+    let before = require_full_access(with_limited_clerk(orders(None)));
+    let (mut j, main, other) = start("ext_full", Some(before.clone()));
+    open(&mut j, &main);
+    let to = orders_to(&j);
+    assert!(j.click("Yes"));
+    log_in_as(&mut j, "clerk");
+    let l = j.app().security.login.as_ref().expect("clerk got in");
+    assert!(l.name == "orders" && l.error.is_some());
+    assert!(j.db().table_of(to).is_none());
+    assert!(j.click("Cancel"));
+    j.run(4);
+    assert!(
+        !asked(&j) && j.app().security.login.is_none(),
+        "asked again"
+    );
+    assert_eq!(j.db().external_error(to), Some(212));
+    open(&mut j, &main);
+    assert!(j.click("Yes"));
+    log_in_as(&mut j, "Admin");
+    assert_eq!(total(&j), "404");
+    assert_eq!(std::fs::read(&other).unwrap(), before);
+
+    // The current file's side; clerk is tried on the other one too.
+    let f = with_limited_clerk(std::fs::read(&main).unwrap());
+    std::fs::write(&main, f).unwrap();
+    let start = |j: &mut J| {
+        open(j, &main);
+        log_in_as(j, "clerk");
+        assert!(j.click("Yes"));
+        let l = j.app().security.login.as_ref().expect("no login");
+        assert_eq!(l.name, "main");
+    };
+    start(&mut j);
+    log_in_as(&mut j, "clerk");
+    assert_eq!(j.app().security.login.as_ref().unwrap().name, "main");
+    assert!(j.click("Cancel"));
+    j.run(4);
+    assert_eq!(j.db().external_error(to), Some(212));
+    start(&mut j);
+    log_in_as(&mut j, "Admin");
+    let l = j
+        .app()
+        .security
+        .login
+        .as_ref()
+        .expect("clerk opened orders");
+    assert_eq!(l.name, "orders");
+    assert!(j.db().table_of(to).is_none());
+    log_in_as(&mut j, "boss");
+    assert!(j.app().security.login.is_none() && !asked(&j));
+    assert!(!j.db().table_of(to).unwrap().records.is_empty());
+    let s = j.db().session().unwrap();
+    assert_eq!(s.account_name(), "clerk", "the session changed");
+    j.finish();
+}
+
+/// Two protected files: one question at a time, each its own answer.
+#[test]
+fn two_protected_files_are_asked_about_in_turn() {
+    let (mut j, main, first, more) = start_two("ext_two_prot");
+    for p in [&first, &more] {
+        std::fs::write(p, require_full_access(orders(None))).unwrap();
+    }
+    open(&mut j, &main);
+    let name = |j: &J| j.app().external.question.as_ref().map(|q| q.name.clone());
+    assert_eq!(name(&j).as_deref(), Some("orders"));
+    assert!(j.click("No"));
+    assert!(!shows(&j, "Yes"), "a question over the alert");
+    assert!(j.click("OK"));
+    j.run(2);
+    assert_eq!(name(&j).as_deref(), Some("more"));
+    assert!(j.click("Yes"));
+    j.run(3);
+    assert!(!asked(&j));
+    let of = |n: &str| j.db().occurrences.iter().find(|o| o.name == n).unwrap().id;
+    assert_eq!(j.db().external_error(of("Orders")), Some(825));
+    assert_eq!(j.db().table_of(of("More")).unwrap().records.len(), 3);
+    j.finish();
+}
+
+/// A value list of a protected file has no values, at opening and after an
+/// edit of the source, until the user allows it; its names are not listed
+/// in Manage Value Lists either.
+#[test]
+fn a_protected_files_value_lists_wait_for_the_answer() {
+    use fmp12::valuelists::Source;
+    let mut j = J::new();
+    let dir = J::dir("ext_lists");
+    j.tmp.push(dir.clone());
+    let (main, other) = (dir.join("main.fmp12"), dir.join("towns.fmp12"));
+    let f = fmp12::File::from_bytes(crate::launch::blank_file("towns").unwrap()).unwrap();
+    let mut ed = Editor::open(&f).unwrap();
+    ed.add_value_list("Cities", &Source::Custom("Paris\rLyon".into()))
+        .unwrap();
+    // As every new file, FileMaker's or ours (SEC-06 §2.2).
+    let b = ed.finish().unwrap();
+    assert!(fmstore::fileaccess::is_protected(&b));
+    std::fs::write(&other, &b).unwrap();
+
+    // Added in Manage Value Lists.
+    j.blank(&main);
+    assert!(j.menu(&["File", "Manage", "Value Lists…"]));
+    assert!(j.click("New…"));
+    assert!(j.type_into("Value List Name:", "Mine"));
+    assert!(j.click("Use value list from another file:"));
+    crate::value_lists_ui::OPEN_FILE.with(|p| *p.borrow_mut() = Some(other.clone()));
+    let menu =
+        j.h.query_all_by_role(Role::ComboBox)
+            .find(|n| n.accesskit_node().value().as_deref() == Some("<unknown>"))
+            .map(|n| n.rect().center());
+    press(&mut j.h, menu.unwrap());
+    assert!(j.click("Add FileMaker Data Source…"));
+    j.run(3);
+    assert!(asked(&j), "its lists were read unasked");
+    assert!(j.click("Yes"));
+    j.run(3);
+    assert!(j.pick("<unknown>", "Cities"), "allowed, no lists");
+    assert!(j.click("OK") && j.click("OK"));
+    j.run(3);
+    assert!(!asked(&j), "asked twice in one opening");
+    let values = |j: &J| {
+        let v = j.db().value_lists.iter().find(|v| v.name == "Mine");
+        j.db().value_list_values(v.unwrap().id)
+    };
+    assert_eq!(values(&j), ["Paris", "Lyon"]);
+
+    j.reopen(&main);
+    assert!(asked(&j) && values(&j).is_empty(), "{:?}", values(&j));
+    assert!(j.click("No"));
+    assert!(j.click("OK"));
+    j.h.state_mut().refresh_external_lists();
+    j.run(3);
+    assert!(!asked(&j) && values(&j).is_empty());
+
+    j.reopen(&main);
+    assert!(j.click("Yes"));
+    j.run(3);
+    assert_eq!(values(&j), ["Paris", "Lyon"]);
+    // Not opened as a table's file is.
+    assert!(j.db().external.is_empty());
+    assert_eq!(std::fs::read(&other).unwrap(), b);
+    j.finish();
+}
+
+/// Manage Database's Specify Table lists a protected file's tables only
+/// once it is allowed.
+#[test]
+fn specify_table_asks_about_a_protected_file() {
+    let mut j = J::new();
+    let dir = J::dir("ext_specify");
+    j.tmp.push(dir.clone());
+    let (main, other) = (dir.join("Main.fmp12"), dir.join("orders.fmp12"));
+    std::fs::write(&other, require_full_access(orders(None))).unwrap();
+    j.blank(&main);
+    j.h.state_mut()
+        .add_data_source("Shop", "file:orders")
+        .unwrap();
+    assert!(j.menu(&["File", "Manage", "Database…"]));
+    assert!(j.click("Relationships"));
+    assert!(j.press_label("occurrence Main"));
+    assert!(j.click("Duplicate"));
+    j.run(20);
+    for _ in 0..2 {
+        j.h.get_by_label("occurrence Main 2").click();
+    }
+    j.run(4);
+    assert!(j.pick("Current File (\"Main\")", "Shop"));
+    j.run(3);
+    assert!(asked(&j));
+    assert!(!shows(&j, "orders"), "its tables listed unasked");
+    assert!(j.click("Yes"));
+    j.run(3);
+    assert!(j.click("orders"), "the other file's table");
     j.finish();
 }
