@@ -14,17 +14,28 @@ All notable changes to BaseCraft are listed here. The format follows
   minor grid.
 - Charts: the Y axis' minimum and maximum stored in the file are used, and
   gradients end in their second colour.
+- Import Records: records can be imported into any table of the file, not only
+  the layout's. Manage Database… opens from the target menu without losing the
+  import.
+- Import Records: the first record can be left out, and the target fields
+  arranged by last order, name, type or custom order. Unicode (UTF-16,
+  Macintosh) files are read.
 
 ### Changed
 
 - Charts: bar widths, gaps and axis scale follow FileMaker's measured charts.
 - Fields can hold up to 32,000 repetitions (255 before).
+- Import Records: a menu on each field chooses import, don't import or match.
+  The character set is guessed from the file.
 
 ### Fixed
 
 - Repetitions 128 to 255 of a field were stored in a form FileMaker does not
   use, and FileMaker's were not read (0.1.0, 0.1.1). Files from these versions
   are still read; each record is put right when BaseCraft next writes it.
+- Import Records: the record being edited is saved before the import. Updating
+  without a match field shows a message and keeps the dialog open. An .xls file
+  is refused instead of being read as text.
 - Charts: the colours of the major and minor grids were swapped.
 - Charts with two or more Y series added in BaseCraft (0.1.0, 0.1.1) were
   written with a settings block unlike FileMaker's; they are put right when
