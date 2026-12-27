@@ -2191,6 +2191,39 @@ fn a_protected_files_value_lists_wait_for_the_answer() {
     j.finish();
 }
 
+/// A file that asks for its own login shows other files' value lists after
+/// it, as one opened at once does.
+#[test]
+fn other_files_value_lists_are_read_after_the_login() {
+    use fmp12::valuelists::Source;
+    let mut j = J::new();
+    let dir = J::dir("ext_lists_login");
+    j.tmp.push(dir.clone());
+    let (main, other) = (dir.join("main.fmp12"), dir.join("towns.fmp12"));
+    let f = fmp12::File::from_bytes(orders(None)).unwrap();
+    let mut ed = Editor::open(&f).unwrap();
+    let list = ed
+        .add_value_list("Cities", &Source::Custom("Paris\rLyon".into()))
+        .unwrap();
+    std::fs::write(&other, ed.finish().unwrap()).unwrap();
+    let f = fmp12::File::from_bytes(main_file("file:towns")).unwrap();
+    let source = *fmstore::occurrences::read_sources(f.bytes())
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap();
+    let mut ed = Editor::open(&f).unwrap();
+    ed.add_value_list("Mine", &Source::External { source, list })
+        .unwrap();
+    let f = f.replaced(ed.finish().unwrap()).unwrap();
+    std::fs::write(&main, protect(&f, "clerk", false)).unwrap();
+    open(&mut j, &main);
+    log_in_as(&mut j, "clerk");
+    let v = j.db().value_lists.iter().find(|v| v.name == "Mine");
+    assert_eq!(j.db().value_list_values(v.unwrap().id), ["Paris", "Lyon"]);
+    j.finish();
+}
+
 /// Manage Database's Specify Table lists a protected file's tables only
 /// once it is allowed.
 #[test]

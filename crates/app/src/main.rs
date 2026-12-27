@@ -763,6 +763,21 @@ impl App {
             .is_some_and(|q| fmstore::session::same_file(q, p))
     }
 
+    /// What a file just opened from its path takes from outside it, at once
+    /// or after its login or encryption password.
+    pub(crate) fn read_beside(&mut self) {
+        // Container files kept in external storage.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(d) = self.doc.as_mut()
+            && let Some(dir) = d.path.as_deref().and_then(std::path::Path::parent)
+        {
+            d.db.read_external_containers(dir);
+        }
+        self.load_cleared_finds();
+        // SCH-06: the lists of other files this file's lists show.
+        self.refresh_external_lists();
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn load_path(&mut self, p: &std::path::Path) {
         // A commit cut by a crash is undone first.
@@ -794,14 +809,8 @@ impl App {
                     d.path = Some(p.to_path_buf());
                     // SEC-01 v1.2 L20: account steps give 6.
                     d.db.access.read_only = !writable;
-                    // Container files kept in open external storage.
-                    if let Some(dir) = p.parent() {
-                        d.db.read_external_containers(dir);
-                    }
+                    self.read_beside();
                 }
-                self.load_cleared_finds();
-                // SCH-06: the lists of other files this file's lists show.
-                self.refresh_external_lists();
                 if let Some(l) = self.security.login.as_mut() {
                     l.path = Some(p.to_path_buf());
                 }
