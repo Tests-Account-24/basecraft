@@ -11,6 +11,8 @@ pub enum Charset {
     Utf8,
     /// Little endian with a byte order mark on export.
     Utf16,
+    /// « Unicode (UTF-16, Macintosh) »: 🔸 big endian. Import only.
+    Utf16Mac,
     /// Windows code page 1252 (a superset of ISO-8859-1).
     WindowsAnsi,
     /// Mac OS Roman.
@@ -22,6 +24,7 @@ pub enum Charset {
 }
 
 impl Charset {
+    /// The export dialog's sets.
     pub const ALL: [Charset; 5] = [
         Charset::Utf8,
         Charset::Utf16,
@@ -35,6 +38,7 @@ impl Charset {
         match self {
             Charset::Utf8 => "Unicode (UTF-8)",
             Charset::Utf16 => "Unicode (UTF-16)",
+            Charset::Utf16Mac => "Unicode (UTF-16, Macintosh)",
             Charset::WindowsAnsi => "Windows (ANSI)",
             Charset::MacRoman => "Macintosh",
             Charset::Ascii => "ASCII (DOS)",
@@ -52,6 +56,7 @@ impl Charset {
         Some(match k.as_str() {
             "utf8" | "unicodeutf8" => Charset::Utf8,
             "utf16" | "unicodeutf16" | "unicode" => Charset::Utf16,
+            "utf16be" | "unicodeutf16macintosh" => Charset::Utf16Mac,
             "windows" | "ansi" | "windowsansi" | "latin1" | "iso88591" | "cp1252"
             | "windows1252" => Charset::WindowsAnsi,
             "mac" | "macintosh" | "macroman" => Charset::MacRoman,
@@ -89,6 +94,20 @@ fn decode_byte(b: u8, cs: Charset) -> char {
     }
 }
 
+/// The character set a text source seems to be in: its byte order mark's,
+/// else UTF-8 when it reads as such, else (🔸) Windows ANSI.
+pub fn detect(bytes: &[u8]) -> Charset {
+    if bytes.starts_with(b"\xFF\xFE") {
+        Charset::Utf16
+    } else if bytes.starts_with(b"\xFE\xFF") {
+        Charset::Utf16Mac
+    } else if std::str::from_utf8(bytes).is_ok() {
+        Charset::Utf8
+    } else {
+        Charset::WindowsAnsi
+    }
+}
+
 /// Text of a source file in `cs`; a byte order mark (UTF-8, UTF-16 LE or
 /// BE) overrides `cs`. Invalid sequences become U+FFFD.
 pub fn decode(bytes: &[u8], cs: Charset) -> String {
@@ -119,6 +138,7 @@ pub fn decode(bytes: &[u8], cs: Charset) -> String {
         Charset::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
         // Without a byte order mark: little endian.
         Charset::Utf16 => utf16(bytes, true),
+        Charset::Utf16Mac => utf16(bytes, false),
         _ => bytes.iter().map(|&b| decode_byte(b, cs)).collect(),
     }
 }
@@ -131,6 +151,11 @@ pub fn encode(s: &str, cs: Charset) -> Vec<u8> {
         Charset::Utf16 => {
             let mut out = vec![0xFF, 0xFE];
             out.extend(s.encode_utf16().flat_map(u16::to_le_bytes));
+            out
+        }
+        Charset::Utf16Mac => {
+            let mut out = vec![0xFE, 0xFF];
+            out.extend(s.encode_utf16().flat_map(u16::to_be_bytes));
             out
         }
         _ => s.chars().map(|c| encode_char(c, cs)).collect(),
@@ -162,9 +187,24 @@ mod tests {
     #[test]
     fn round_trips_and_boms() {
         let s = "Café “déjà” €5 – Ω";
-        for cs in [Charset::Utf8, Charset::Utf16, Charset::MacRoman] {
+        for cs in [
+            Charset::Utf8,
+            Charset::Utf16,
+            Charset::Utf16Mac,
+            Charset::MacRoman,
+        ] {
             assert_eq!(decode(&encode(s, cs), cs), s, "{cs:?}");
         }
+        for cs in [
+            Charset::Utf8,
+            Charset::Utf16,
+            Charset::Utf16Mac,
+            Charset::WindowsAnsi,
+        ] {
+            assert_eq!(detect(&encode(s, cs)), cs);
+        }
+        // Without a byte order mark.
+        assert_eq!(decode(b"\x00A\x00\xE9", Charset::Utf16Mac), "Aé");
         // Ω is not in code page 1252.
         assert_eq!(
             decode(&encode(s, Charset::WindowsAnsi), Charset::WindowsAnsi),

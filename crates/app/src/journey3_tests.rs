@@ -1312,10 +1312,7 @@ impl J {
             self.app().error
         );
         assert!(self.click("Data list"), "the Data list's menu");
-        assert!(
-            self.click("Don't import first record (contains field names)"),
-            "the field-names check"
-        );
+        assert!(self.click("Use as field names"), "the field-names entry");
         assert!(self.click("Arrange by list"), "Arrange by");
         assert!(self.click("Matching names"), "Matching names");
         if let Some(key) = update {
@@ -1330,7 +1327,7 @@ impl J {
                 "the action is not Update: {}",
                 self.dump()
             );
-            // The arrow on the key's row: Import → =.
+            // The arrow on the key's row, its menu.
             let row = self.text_rect(key).expect("the key's source row");
             let arrow = self
                 .h
@@ -1340,6 +1337,7 @@ impl J {
                 .expect("the key's arrow");
             press(&mut self.h, arrow.center());
             self.run(2);
+            assert!(self.click("Match records based on this field"));
         }
         // The Import button (bottom right, after the arrows).
         let b = self
@@ -1463,8 +1461,18 @@ impl J {
 
     fn pick_new_table(&mut self, table: &str) {
         let cur = format!("Current Table (“{}”)", self.file_table());
-        let new = format!("New Table (“{table}”)");
-        assert!(self.pick(&cur, &new), "no {new}: {}", self.dump());
+        let new = format!("New Table (\"{table}\")");
+        let role = Role::ComboBox;
+        let menu = self.h.query_all_by_role(role);
+        let menu = menu
+            .into_iter()
+            .rfind(|n| n.accesskit_node().value().as_deref() == Some(&cur));
+        menu.expect("the target menu").click();
+        self.run(3);
+        // A long list of tables scrolls.
+        self.h.get_by_label(&new).scroll_to_me();
+        self.run(10);
+        assert!(self.click(&new), "no {new}: {}", self.dump());
         assert!(self.pick(&new, &new), "{new} is not chosen");
     }
 
@@ -1530,7 +1538,7 @@ fn journey_import_new_table() {
     // CSV, the first record as the field names.
     j.import_as_new(&csv, "clients");
     assert!(j.click("Data list"));
-    assert!(j.click("Don't import first record (contains field names)"));
+    assert!(j.click("Use as field names"));
     assert!(j.run_mapping().contains("updated: 2"));
     let fields = |j: &J, t: &str| -> Vec<String> {
         let t = j.table(t).unwrap_or_else(|| panic!("no table {t}"));
@@ -1558,6 +1566,7 @@ fn journey_import_new_table() {
             .expect("its arrow");
     press(&mut j.h, arrow.center());
     j.run(2);
+    assert!(j.click("Don't import this field"));
     j.run_mapping();
     assert_eq!(fields(&j, "clients 2"), ["f1", "f3", "f4", "f5"]);
     assert_eq!(j.values("clients 2", "f1"), ["Nom", "Zoé", "Yves"]);

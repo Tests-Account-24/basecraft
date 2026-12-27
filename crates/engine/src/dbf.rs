@@ -40,7 +40,7 @@ pub fn write(
     cs: Charset,
 ) -> Result<Vec<u8>, String> {
     // UTF-16 has no place in a DBF file: Windows ANSI instead.
-    let cs = if cs == Charset::Utf16 {
+    let cs = if matches!(cs, Charset::Utf16 | Charset::Utf16Mac) {
         Charset::WindowsAnsi
     } else {
         cs

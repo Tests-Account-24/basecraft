@@ -1290,8 +1290,7 @@ fn records_menu_and_m8_dialogs() {
     // (the options of the list header's drop-downs).
     h.get_by_label("Data list").click();
     h.run_steps(2);
-    h.get_by_label(t("Don't import first record (contains field names)"))
-        .click();
+    h.get_by_label(t("Use as field names")).click();
     h.run_steps(2);
     h.get_by_label("Arrange by list").click();
     h.run_steps(2);
@@ -2794,7 +2793,7 @@ fn import_new_table_needs_full_access() {
         .unwrap()
         .click();
     h.run_steps(3);
-    h.get_by_label(&format!("{} (“clients”)", records::t("New Table")))
+    h.get_by_label(&format!("{} (\"clients\")", records::t("New Table")))
         .click();
     h.run_steps(3);
     h.get_by_label(security_ui::denied());
