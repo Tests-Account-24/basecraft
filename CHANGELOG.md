@@ -6,6 +6,8 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-27
+
 ### Added
 
 - Charts: gradients, legend on the left or right, rounded legend frame and its
@@ -387,6 +389,7 @@ issue #1, among others:
   macOS and the web.
 - The builds are not code-signed.
 
-[Unreleased]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.1...main
+[Unreleased]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.2...main
+[0.1.2]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ripleyXLR8/basecraft/releases/tag/v0.1.0
