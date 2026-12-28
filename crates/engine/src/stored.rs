@@ -43,6 +43,16 @@ impl Recalc {
     }
 }
 
+/// An auto-enter calculation or a lookup.
+pub(crate) struct Auto {
+    pub id: u32,
+    /// The fields the calculation reads, and the record's own among them.
+    pub refs: Vec<Ref>,
+    pub reads: Vec<u32>,
+    /// The lookup's match fields.
+    pub keys: Vec<u32>,
+}
+
 /// One table's model.
 pub(crate) struct Plan {
     /// Table 0: the table's fields, in the engine's order; then one table
@@ -56,6 +66,9 @@ pub(crate) struct Plan {
     all: Vec<usize>,
     /// Position of each calculation in the evaluation order.
     rank: HashMap<usize, usize>,
+    /// The fields with an auto-enter calculation or a lookup, each after
+    /// those it reads.
+    pub(crate) auto: Vec<Auto>,
     /// The stored calculations depending on a field, by field.
     deps: Mutex<HashMap<usize, Vec<usize>>>,
 }
@@ -79,6 +92,33 @@ impl Plan {
             let f = db.custom_functions.by_name.get(&n.to_lowercase())?;
             Some((f.params.clone(), f.formula.clone()))
         };
+        // The calculation's own occurrence is its record.
+        let own = |o: &str, f: &crate::Field| {
+            db.to_named(o)
+                .is_some_and(|x| x.id == f.context || (f.context == 0 && x.base_table == table))
+        };
+        let mut auto: Vec<Auto> = Vec::new();
+        for f in t.fields.iter().filter(|f| f.kind == FieldKind::Normal) {
+            let lookup = f.def.lookup().and_then(|l| db.lookup_path(&l));
+            if f.auto_calc.is_none() && lookup.is_none() {
+                continue;
+            }
+            let refs = f.auto_calc.as_ref().map(|s| calc::parser::references(s, &custom));
+            let refs: Vec<Ref> = (refs.into_iter().flatten())
+                .map(|(table, name)| Ref { table, name })
+                .collect();
+            let mine = refs
+                .iter()
+                .filter(|r| r.table.as_deref().is_none_or(|o| own(o, f)));
+            auto.push(Auto {
+                id: f.id,
+                reads: (mine.filter_map(|r| t.field_by_name(&r.name)))
+                    .map(|f| f.id)
+                    .collect(),
+                refs,
+                keys: lookup.map_or_else(Vec::new, |l| l.1),
+            });
+        }
         // Related references: occurrence → field names.
         let mut related: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for f in &t.fields {
@@ -87,12 +127,7 @@ impl Plan {
                 let refs = calc::parser::references(src, &custom)
                     .into_iter()
                     .map(|(to, name)| {
-                        // The calculation's own occurrence is its record.
-                        let to = to.filter(|o| {
-                            db.to_named(o).is_none_or(|x| {
-                                !(x.id == f.context || (f.context == 0 && x.base_table == table))
-                            })
-                        });
+                        let to = to.filter(|o| !own(o, f));
                         if let Some(o) = &to {
                             related.entry(o.clone()).or_default().push(name.clone());
                         }
@@ -131,7 +166,11 @@ impl Plan {
                 });
             }
         }
-        Plan::from(m, t.fields.iter().map(|f| f.id).collect())
+        let plan = Plan::from(m, t.fields.iter().map(|f| f.id).collect());
+        Plan {
+            auto: in_order(auto),
+            ..plan
+        }
     }
 
     fn from(m: recalc::Db, ids: Vec<u32>) -> Plan {
@@ -156,6 +195,7 @@ impl Plan {
             stored,
             all,
             rank,
+            auto: Vec::new(),
             deps: Mutex::new(HashMap::new()),
         }
     }
@@ -183,6 +223,27 @@ impl Plan {
         out.dedup();
         out
     }
+}
+
+/// `all` with each after those that fill a field it reads (in a circle,
+/// wherever it is entered first).
+fn in_order(all: Vec<Auto>) -> Vec<Auto> {
+    fn visit(i: usize, all: &[Auto], out: &mut Vec<usize>, seen: &mut HashSet<usize>) {
+        if seen.insert(i) {
+            for k in all[i].reads.iter().chain(&all[i].keys) {
+                if let Some(j) = all.iter().position(|a| a.id == *k) {
+                    visit(j, all, out, seen);
+                }
+            }
+            out.push(i);
+        }
+    }
+    let (mut order, mut seen) = (Vec::new(), HashSet::new());
+    for i in 0..all.len() {
+        visit(i, &all, &mut order, &mut seen);
+    }
+    let mut all: Vec<Option<Auto>> = all.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| all[i].take()).collect()
 }
 
 /// A record of the engine, as the model's rules see it.
@@ -269,7 +330,7 @@ impl Slots for Rec<'_> {
 
 impl Database {
     /// The model of `table`, built on first use.
-    fn plan(&self, table: u32) -> Arc<Plan> {
+    pub(crate) fn plan(&self, table: u32) -> Arc<Plan> {
         let mut plans = self.recalc.lock();
         plans
             .entry(table)
@@ -283,7 +344,6 @@ impl Database {
     /// context (REC-02 v1.3 §2.4, K01–K06; the stored ones are
     /// `cal01::recalc`'s).
     pub(crate) fn refs_all_empty(&self, table: u32, record: usize, field: u32, rep: u32) -> bool {
-        use calc::Context;
         let plan = self.plan(table);
         let Some(i) = plan.ids.iter().position(|x| *x == field) else {
             return false;
@@ -302,6 +362,20 @@ impl Database {
             .table(table)
             .and_then(|t| t.field(field))
             .map_or(0, |f| f.context);
+        self.all_empty(table, record, to, rep, &refs)
+    }
+
+    /// Whether every field `refs`, read from occurrence `to` in
+    /// repetition `rep`, is empty in `record`.
+    pub(crate) fn all_empty(
+        &self,
+        table: u32,
+        record: usize,
+        to: u32,
+        rep: u32,
+        refs: &[Ref],
+    ) -> bool {
+        use calc::Context;
         let scope = Scope::default();
         let mut ctx = RecordContext::new(self, table, to, Some(record), &scope, None);
         ctx.rep = rep;

@@ -18,7 +18,7 @@ use fmstore::textio::FolderOptions;
 
 use crate::charset::{self, Charset};
 use crate::export::{Format, GROUP_SEPARATOR, VERTICAL_TAB};
-use crate::{Database, Rule, rep_key, repetitions, stored_text};
+use crate::{Database, Enter, Rule, rep_key, repetitions, stored_text};
 
 /// Parses a UTF-8 source file into rows of cells (see [`read_rows_in`]).
 pub fn read_rows(format: Format, bytes: &[u8]) -> Result<Vec<Vec<String>>, String> {
@@ -624,9 +624,10 @@ pub fn import(
                 }
             }
             if opts.auto_enter {
-                // Lookups whose match fields were imported, as FileMaker does.
+                // What reads the imported fields follows, as FileMaker does.
                 let changed: Vec<u32> = values.iter().map(|(f, _, _)| *f).collect();
-                db.apply_lookups(table, r, Some(&changed));
+                let how = if new { Enter::Imported } else { Enter::Set };
+                db.auto_enter(table, r, &changed, how);
                 if !new {
                     db.touch(table, r);
                 }

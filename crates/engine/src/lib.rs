@@ -126,6 +126,23 @@ pub struct Table {
     next_record_id: u32,
 }
 
+/// Why auto-entered values are filled ([`Database::auto_enter`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Enter {
+    /// A new record: every calculation and lookup.
+    New,
+    /// Fields were given a value: what reads them follows, a calculation
+    /// into an empty field or when it replaces the existing value.
+    Set,
+    /// A lookup was asked for again on a match field.
+    Relookup,
+    /// An import gave a new record its values: what was calculated on
+    /// the empty record is calculated again.
+    Imported,
+    /// A duplicated record: the fields that are the copy's own.
+    Copied,
+}
+
 /// [`Database::known`]: by unique or existing-value field, how many records
 /// hold each value; by value list, its items. In lower case (ASCII).
 #[derive(Default)]
@@ -2186,7 +2203,7 @@ impl Database {
                     self.tables[ti].records[r].values.insert(f.id, v);
                 }
             }
-            self.apply_lookups(table, r, None);
+            self.auto_enter(table, r, &[], Enter::New);
             self.touch(table, r);
         }
         self.settle(table, r);
@@ -2195,8 +2212,10 @@ impl Database {
 
     /// Duplicate Record: a new record (auto-enter applied) with the values
     /// of `record`, except the auto-entered ones (serials on creation,
-    /// stamps, auto-enter calculations), which stay those of the new
-    /// record. A serial on commit keeps the copied value until the commit
+    /// stamps, auto-enter calculations that read no field), which stay
+    /// those of the new record. 🔸 Other auto-enter calculations are
+    /// evaluated on the copy when they replace a value or read one that
+    /// is the new record's; otherwise the copy keeps the value. A serial on commit keeps the copied value until the commit
     /// replaces it (REC-06 §2.1, N07–N08). Returns its index.
     pub fn duplicate_record(&mut self, table: u32, record: usize) -> Option<usize> {
         // The copy could be one the account may view.
@@ -2211,14 +2230,16 @@ impl Database {
         // REC-01 v1.1: the copy keeps the modification count (`FC`).
         let (src, mods) = (from.values.clone(), from.modifications);
         let r = self.new_record(table)?;
+        let plan = self.plan(table);
         let t = self.tables.iter_mut().find(|t| t.id == table)?;
+        let alone = |id| (plan.auto.iter()).any(|a| a.id == id && a.refs.is_empty());
         let auto: Vec<u32> = t
             .fields
             .iter()
             .filter(|f| {
                 f.def.store_options().serial_on_create()
                     || f.def.auto_stamp().is_some()
-                    || f.def.auto_calculation()
+                    || f.auto_calc.is_some() && alone(f.id)
             })
             .map(|f| f.id)
             .collect();
@@ -2226,6 +2247,7 @@ impl Database {
         values.retain(|f, _| auto.contains(f));
         values.extend(src.into_iter().filter(|(f, _)| !auto.contains(f)));
         t.records[r].modifications = mods;
+        self.auto_enter(table, r, &auto, Enter::Copied);
         // Its stored calculations follow its own values.
         self.settle(table, r);
         Some(r)
@@ -2278,8 +2300,7 @@ impl Database {
         if auto {
             // What lookups, auto-enter and stamps change too.
             let before = rec.calc_basis.map(|_| rec.values.clone());
-            self.apply_lookups(table, record, Some(&changed));
-            self.reevaluate_auto(table, record, &changed);
+            self.auto_enter(table, record, &changed, Enter::Set);
             self.touch(table, record);
             if let Some(before) = before
                 && let Some(after) = self.table(table).and_then(|t| t.records.get(record))
@@ -2290,52 +2311,63 @@ impl Database {
         self.recalc(table, record, &changed);
     }
 
-    /// Auto-enter calculations that use a changed field evaluate again, as
-    /// in FileMaker: into an empty field, or over its value when "Do not
-    /// replace existing value" is unticked.
-    // A field is "used" when the formula references it (CAL-03
-    // `references`, custom function bodies included).
-    // ponytail: matched by name, so a same-named related field counts too;
-    // one pass, no cascade.
-    fn reevaluate_auto(&mut self, table: u32, record: usize, changed: &[u32]) {
-        let Some(t) = self.table(table) else {
-            return;
-        };
-        let names: Vec<String> = changed
-            .iter()
-            .filter_map(|c| t.field(split_rep_key(*c).0))
-            .map(|f| f.name.to_lowercase())
-            .collect();
-        let custom = |n: &str| {
-            let f = self.custom_functions.by_name.get(&n.to_lowercase())?;
-            Some((f.params.clone(), f.formula.clone()))
-        };
-        let empty = |f: &Field| {
-            t.records
-                .get(record)
-                .is_none_or(|r| r.values.get(&f.id).is_none_or(|v| v.is_empty()))
-        };
-        let updates: Vec<(u32, String)> = t
-            .fields
-            .iter()
-            .filter(|f| !changed.contains(&f.id))
-            .filter(|f| {
-                f.auto_calc.as_ref().is_some_and(|s| {
-                    calc::parser::references(s, &custom)
-                        .iter()
-                        .any(|(_, n)| names.contains(&n.to_lowercase()))
-                })
-            })
-            .filter(|f| f.def.auto_overwrite() || empty(f))
-            .filter_map(|f| Some((f.id, self.auto_calc_value(table, record, f)?)))
-            .collect();
-        if let Some(r) = self
-            .tables
-            .iter_mut()
-            .find(|t| t.id == table)
+    /// Fills the auto-enter calculations and the lookups `how` calls for,
+    /// `set` being the fields just given a value: one follows a field
+    /// another has just filled, so they go in the order they read each
+    /// other, each at most once.
+    fn auto_enter(&mut self, table: u32, record: usize, set: &[u32], how: Enter) {
+        let set: Vec<u32> = set.iter().map(|k| split_rep_key(*k).0).collect();
+        let mut dirty = set.clone();
+        let plan = self.plan(table);
+        for a in &plan.auto {
+            let Some(f) = self.table(table).and_then(|t| t.field(a.id)).cloned() else {
+                continue;
+            };
+            let held = |db: &Self| {
+                let t = db.table(table)?;
+                t.raw(record, f.id).cloned().filter(|v| !v.is_empty())
+            };
+            let was = held(self);
+            // What a Relookup is asked for has not changed itself.
+            let hit = |ids: &[u32]| {
+                let mut ids = ids.iter();
+                ids.any(|i| dirty.contains(i) && !(how == Enter::Relookup && set.contains(i)))
+            };
+            let calc = f.auto_calc.is_some()
+                && !set.contains(&f.id)
+                && match how {
+                    Enter::New => f.def.auto_stamp().is_none(),
+                    Enter::Set | Enter::Relookup => {
+                        hit(&a.reads) && (f.def.auto_overwrite() || was.is_none())
+                    }
+                    Enter::Imported => hit(&a.reads),
+                    Enter::Copied => hit(&a.reads) || f.def.auto_overwrite(),
+                };
+            if calc && let Some(v) = self.auto_calc_value(table, record, &f, &a.refs) {
+                self.put(table, record, &f, &v);
+            }
+            // A value given with the match field is looked up again too.
+            let keys: &[u32] = if set.contains(&f.id) { &set } else { &dirty };
+            if let Some(l) = f.def.lookup()
+                && (how == Enter::New || a.keys.iter().any(|k| keys.contains(k)))
+                && let Some(v) = self.looked_up(record, &l, f.data_type)
+                && (!v.is_empty() || l.copy_empty)
+            {
+                self.put(table, record, &f, &v);
+            }
+            if held(self) != was {
+                dirty.push(f.id);
+            }
+        }
+    }
+
+    /// Stores `v` in field `f` of a record, as [`Self::store_value`] does.
+    fn put(&mut self, table: u32, record: usize, f: &Field, v: &Value) {
+        let text = self.store_value(table, f.id, v);
+        if let Some(r) = (self.tables.iter_mut().find(|t| t.id == table))
             .and_then(|t| t.records.get_mut(record))
         {
-            r.values.extend(updates);
+            r.values.insert(f.id, text);
         }
     }
 
@@ -2354,7 +2386,7 @@ impl Database {
                     .map(|x| x.values.clone())
             };
             let before = values(self);
-            self.apply_lookups(table, r, Some(&[field]));
+            self.auto_enter(table, r, &[field], Enter::Relookup);
             if before != values(self) {
                 self.touch(table, r);
                 let after = values(self).unwrap_or_default();
@@ -2364,68 +2396,55 @@ impl Database {
         }
     }
 
-    /// Copies the looked-up values of a record: every lookup (`changed` =
-    /// `None`, a new record) or those whose first relationship matches on
-    /// a field of `changed`, as FileMaker does when a match field changes.
-    pub fn apply_lookups(&mut self, table: u32, record: usize, changed: Option<&[u32]>) {
-        use fmp12::schema::NoMatch;
-        let Some(ti) = self.tables.iter().position(|t| t.id == table) else {
-            return;
+    /// The hops of lookup `l` and its match fields: this record's side of
+    /// the first relationship.
+    pub(crate) fn lookup_path(
+        &self,
+        l: &fmp12::schema::Lookup,
+    ) -> Option<(Vec<(u32, u32, usize)>, Vec<u32>)> {
+        let hops = self.path(l.context, l.from)?;
+        let &(a, _, i) = hops.first()?;
+        let rel = &self.relationships[i];
+        let mine = |p: &fmp12::graph::Predicate| match rel.left == a {
+            true => p.left_field,
+            false => p.right_field,
         };
-        let fields = self.tables[ti].fields.clone();
-        for f in &fields {
-            let Some(l) = f.def.lookup() else {
-                continue;
-            };
-            let Some(hops) = self.path(l.context, l.from) else {
-                continue;
-            };
-            let Some(&(a, _, i)) = hops.first() else {
-                continue;
-            };
-            let rel = &self.relationships[i];
-            // Match fields on this record's side of the first relationship.
-            let keys: Vec<u32> = rel
-                .predicates
-                .iter()
-                .map(|p| {
-                    if rel.left == a {
-                        p.left_field
-                    } else {
-                        p.right_field
-                    }
-                })
-                .collect();
-            if changed.is_some_and(|c| !keys.iter().any(|k| c.contains(k))) {
-                continue;
+        let keys = rel.predicates.iter().map(mine).collect();
+        Some((hops, keys))
+    }
+
+    /// What lookup `l` gives a field of type `dt` of `record`; `None`:
+    /// nothing is copied.
+    fn looked_up(&self, record: usize, l: &fmp12::schema::Lookup, dt: DataType) -> Option<Value> {
+        use fmp12::schema::NoMatch;
+        let (hops, _) = self.lookup_path(l)?;
+        let src = self.table_of(l.from)?.id;
+        // No lookup through or from a field the account may not view;
+        // records it may not view are skipped (Claris help, « Editing
+        // record access privileges »).
+        if self.field_access(src, l.field) == fmp12::security::NO_ACCESS
+            || !hops.iter().all(|h| self.follows(&self.relationships[h.2]))
+        {
+            return None;
+        }
+        // The text as stored, unless the types differ: a container is in
+        // its own table's store.
+        let from = self.table(src)?.field(l.field).map(|f| f.data_type);
+        let read = |r: usize| match from {
+            Some(x) if x != DataType::Container && (x == dt || dt == DataType::Text) => {
+                Value::Text(self.stored(src, r, l.field))
             }
-            let Some(src) = self.table_of(l.from).map(|t| t.id) else {
-                continue;
-            };
-            // No lookup through or from a field the account may not view;
-            // records it may not view are skipped (Claris help, « Editing
-            // record access privileges »).
-            if self.field_access(src, l.field) == fmp12::security::NO_ACCESS
-                || !hops.iter().all(|h| self.follows(&self.relationships[h.2]))
-            {
-                continue;
-            }
-            let found = self.related(l.context, record, l.from);
-            let value = match found.first() {
-                Some(&r) => Some(self.stored(src, r, l.field)),
-                None => match &l.no_match {
-                    NoMatch::DontCopy => None,
-                    NoMatch::Constant(c) => Some(c.clone()),
-                    NoMatch::Lower | NoMatch::Higher => self
-                        .nearest(&hops, record, l.no_match == NoMatch::Lower)
-                        .map(|r| self.stored(src, r, l.field)),
-                },
-            };
-            if let Some(v) = value.filter(|v| !v.is_empty() || l.copy_empty)
-                && let Some(rec) = self.tables[ti].records.get_mut(record)
-            {
-                rec.values.insert(f.id, v);
-            }
+            _ => self.value(src, r, l.field),
+        };
+        match self.related(l.context, record, l.from).first() {
+            Some(&r) => Some(read(r)),
+            None => match &l.no_match {
+                NoMatch::DontCopy => None,
+                NoMatch::Constant(c) => Some(Value::text(c.clone())),
+                NoMatch::Lower | NoMatch::Higher => self
+                    .nearest(&hops, record, l.no_match == NoMatch::Lower)
+                    .map(read),
+            },
         }
     }
 
@@ -2850,38 +2869,45 @@ impl Database {
                 CreationDate | ModificationDate => now("CurrentDate"),
                 CreationTime | ModificationTime => now("CurrentTime"),
                 CreationTimestamp | ModificationTimestamp => now("CurrentTimestamp"),
-                CreationName | ModificationName | CreationAccountName | ModificationAccountName => {
-                    self.session()
-                        .map_or("Admin", |s| s.account_name())
-                        .to_string()
-                }
+                CreationName | ModificationName => now("UserName"),
+                CreationAccountName | ModificationAccountName => self
+                    .session()
+                    .map_or("Admin", |s| s.account_name())
+                    .to_string(),
             });
         }
         if !creating {
             return None;
         }
         // « Data »: a value given as is, unless a serial number is there.
-        let data = || {
-            let on = f.def.auto_constant() && !f.def.global() && !f.def.auto_data.is_empty();
-            (on && self.value(table, record, f.id).is_empty()).then(|| f.def.auto_data.clone())
-        };
-        self.auto_calc_value(table, record, f).or_else(data)
+        let on = f.def.auto_constant() && !f.def.global() && !f.def.auto_data.is_empty();
+        (on && self.value(table, record, f.id).is_empty()).then(|| f.def.auto_data.clone())
     }
 
     /// The auto-enter calculation of `f` for `record`; `Self` is the
-    /// field's current value.
-    fn auto_calc_value(&self, table: u32, record: usize, f: &Field) -> Option<String> {
+    /// field's current value. `None` while every field it reads (`refs`)
+    /// is empty, unless it is always evaluated (FORMAT.md, byte 11 bit 5).
+    fn auto_calc_value(
+        &self,
+        table: u32,
+        record: usize,
+        f: &Field,
+        refs: &[cal01::recalc::Ref],
+    ) -> Option<Value> {
         let src = f.auto_calc.as_ref()?;
         let _file = access::ForFile::enter();
+        if !f.def.auto_always_evaluate()
+            && !refs.is_empty()
+            && self.all_empty(table, record, f.context, 1, refs)
+        {
+            return None;
+        }
         let scope = Scope {
             found: None,
             self_value: Some(self.value(table, record, f.id)),
         };
-        let v = self
-            .eval_source_in(src, table, f.context, Some(record), &scope)
-            .unwrap_or_else(|_| Value::text("?"));
-        // In the file's form, as a script sets it (LAY-03 v1.11 §2.11.1).
-        Some(stored_text(&as_type(v, f.data_type, &self.locale), &self.locale))
+        let v = self.eval_source_in(src, table, f.context, Some(record), &scope);
+        Some(v.unwrap_or_else(|_| Value::text("?")))
     }
 
     /// Checks a record against its fields' validation options, as FileMaker
