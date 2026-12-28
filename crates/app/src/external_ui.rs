@@ -385,6 +385,12 @@ impl Source {
         // conditional rename), nor is one that read it and keeps no handle
         // on it.
         let (path, mut why) = (full(&self.path), None);
+        // The files of its containers first: the records refer to them.
+        let (dir, mut kept) = (path.parent().unwrap_or(&path), Vec::new());
+        if let Err(e) = db.place_external_containers(dir, &mut kept) {
+            engine::remove_placed(dir, kept);
+            return Err(self.failed(e));
+        }
         let written = fmstore::session::write_atomic_if(&path, file.bytes(), || {
             self.unchanged().map_err(|e| {
                 why = Some(e);
@@ -392,6 +398,7 @@ impl Source {
             })
         });
         if let Err(e) = written {
+            engine::remove_placed(dir, kept);
             return Err(why.unwrap_or_else(|| self.failed(e)));
         }
         self.file = file;
@@ -878,7 +885,15 @@ impl App {
         }
     }
 
+    /// Writes the other files' pending changes; while a paused script has a
+    /// transaction open they wait for its end, as this file's do.
     fn write_foreign(&mut self) -> Result<(), Refusal> {
+        if self.engine.as_ref().is_some_and(|e| e.in_transaction()) {
+            if let Some(d) = self.doc.as_mut() {
+                d.db.settle_foreign();
+            }
+            return Ok(());
+        }
         let busy = self.busy_paths();
         match self.doc.as_mut() {
             Some(d) => self.external.save(&mut d.db, &busy),
@@ -900,6 +915,13 @@ impl App {
         let Some(d) = self.doc.as_mut() else { return };
         let was = script::foreign_ids(&d.db);
         f(&mut d.db);
+        self.foreign_moved(was, open);
+    }
+
+    /// The other files' records were `was` ([`script::foreign_ids`]), and
+    /// the open ones `open` ([`Self::open_ids`]).
+    fn foreign_moved(&mut self, was: Vec<(u32, Vec<u32>)>, open: [Option<(u32, u32)>; 3]) {
+        let Some(d) = self.doc.as_ref() else { return };
         let now = script::foreign_ids(&d.db);
         for ((t, was), (_, now)) in was.into_iter().zip(now).filter(|(a, b)| a != b) {
             let m = script::Moved::new(&was, &now);
@@ -907,6 +929,72 @@ impl App {
             self.found_moved(t, &m);
         }
         self.find_open(open);
+    }
+
+    /// Runs `f`, which changes many of the `records` of another file's
+    /// table `t`, then writes that file: with all of it, or nothing
+    /// changes and a message says why. `entry`: each record passes the
+    /// validation of data entry, no exception allowed. (Else only the
+    /// fields validated « always », as [`engine::import::import`] did.)
+    pub(crate) fn bulk_foreign(
+        &mut self,
+        t: u32,
+        records: &[usize],
+        entry: bool,
+        f: impl FnOnce(&mut Database),
+    ) -> bool {
+        if self.any_elsewhere(t, records) || self.foreign_pending() && !self.commit_record() {
+            return false;
+        }
+        let open = self.open_ids();
+        let Some(d) = self.doc.as_mut() else {
+            return false;
+        };
+        let (was, ids) = (d.db.external.clone(), script::foreign_ids(&d.db));
+        d.db.foreign_batch(t, true);
+        f(&mut d.db);
+        d.db.foreign_batch(t, false);
+        let mut errs = d.db.validate_foreign(true);
+        errs.retain(|e| entry || e.2.always);
+        let why = match errs.first() {
+            Some(e) => Some(self.faults_text(std::slice::from_ref(e))),
+            None => self.write_foreign().err().map(|e| e.text),
+        };
+        // No window's found set follows before that.
+        let Some(why) = why else {
+            self.foreign_moved(ids, open);
+            return true;
+        };
+        if let Some(d) = self.doc.as_mut() {
+            d.db.external = was;
+        }
+        self.messages.push((String::new(), why));
+        false
+    }
+
+    /// Delete All Records on another file's table: its found set.
+    pub(crate) fn delete_found_foreign(&mut self) {
+        let ok = self.commit_record();
+        if !self.or_later(ok, Self::delete_found_foreign) {
+            return;
+        }
+        let (Some(t), Some(o)) = (self.table(), self.occ()) else {
+            return;
+        };
+        let all = self.found(o).clone();
+        let Some(d) = self.doc.as_ref() else { return };
+        let may = d.db.deletable(t, &all);
+        // Queued while the records can be read.
+        let queued = self.trigger_queue.len();
+        if !may.is_empty() {
+            self.window_transaction("Deleted", t, &may);
+        }
+        let done = self.bulk_foreign(t, &all, true, |db| {
+            db.delete_records(t, &all);
+        });
+        if !done {
+            self.trigger_queue.truncate(queued);
+        }
     }
 
     /// Delete Record on a portal row's record `r` of another file's table:

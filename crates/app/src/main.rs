@@ -685,8 +685,9 @@ impl App {
                 Ok(data) => {
                     if let Some(d) = self.doc.as_mut() {
                         let target = (t, rec, field, rep);
-                        self.dirty |=
-                            container::insert(ctx, &mut d.db, target, || Some((name, data)));
+                        if container::insert(ctx, &mut d.db, target, || Some((name, data))) {
+                            typed(ctx, t, &mut self.dirty);
+                        }
                     }
                 }
                 Err(e) => self.error = Some(e),
@@ -1155,6 +1156,7 @@ impl App {
                 return;
             }
             if !as_copy {
+                d.db.containers_placed();
                 d.path = Some(t);
                 self.write_failed = false;
             }
@@ -1253,7 +1255,15 @@ impl App {
     /// The alert for fields (table, record) that fail validation.
     fn invalid(&mut self, errs: &[(u32, usize, engine::Invalid)]) {
         self.note_faults(errs);
-        let Some(d) = self.doc.as_ref() else { return };
+        let msg = self.faults_text(errs);
+        self.alert = Some((msg, errs.iter().all(|e| e.2.can_override)));
+    }
+
+    /// Why the fields (table, record) fail validation, a line for each.
+    fn faults_text(&self, errs: &[(u32, usize, engine::Invalid)]) -> String {
+        let Some(d) = self.doc.as_ref() else {
+            return String::new();
+        };
         let msg: Vec<String> = errs
             .iter()
             .map(|(t, r, e)| {
@@ -1299,7 +1309,7 @@ impl App {
                 format!("\u{201C}{name}\u{201D} {rule}")
             })
             .collect();
-        self.alert = Some((msg.join("\n"), errs.iter().all(|e| e.2.can_override)));
+        msg.join("\n")
     }
 
     /// Records of other files have changes not saved.
@@ -3468,7 +3478,7 @@ impl App {
                                             related.is_empty(),
                                         );
                                         match made {
-                                            Some(true) => typed(ui, ptable, &mut self.dirty),
+                                            Some(true) => typed(ui.ctx(), ptable, &mut self.dirty),
                                             Some(false) => self.messages.push((
                                                 String::new(),
                                                 tr("This operation could not be completed because the target field is not modifiable.")
@@ -4991,7 +5001,7 @@ fn draw_field(
                 if (t, Some(rec)) != (c.table, c.record) {
                     records::note_line(ui.ctx(), &doc.db, (t, rec), was);
                 }
-                *dirty = true;
+                typed(ui.ctx(), t, dirty);
             }
         }
         // Calculations, and fields the privileges make read-only.
@@ -5561,7 +5571,7 @@ fn draw_field(
                 tb.changed();
             }
             if changed {
-                self::typed(ui, t, dirty);
+                self::typed(ui.ctx(), t, dirty);
                 let global = doc.db.table(t).is_some_and(|x| x.is_global(key));
                 // A related record: open with the layout's, as it was.
                 if (t, Some(rec)) != (c.table, c.record) && !global {
@@ -5605,9 +5615,9 @@ fn draw_field(
 
 /// A record of table `t` was typed into: this file is to be written, or,
 /// for another file's record, its commit writes that file.
-pub(crate) fn typed(ui: &egui::Ui, t: u32, dirty: &mut bool) {
+pub(crate) fn typed(ctx: &egui::Context, t: u32, dirty: &mut bool) {
     if fmp12::graph::external_source(t).is_some() {
-        ui.data_mut(|d| d.insert_temp(foreign_typed_id(), true));
+        ctx.data_mut(|d| d.insert_temp(foreign_typed_id(), true));
     } else {
         *dirty = true;
     }

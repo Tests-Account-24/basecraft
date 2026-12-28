@@ -2398,10 +2398,10 @@ impl Engine {
     ) -> Result<(), u32> {
         let db = host.db();
         if db.foreign(table).is_some() {
-            // Several are not done on another file's table (docs/GAPS.md).
-            return match records {
-                [r] if cascade => self.delete_foreign(host, table, *r),
-                _ => Err(engine::RECORD_DENIED),
+            // Truncate Table names a table of its own file.
+            return match cascade {
+                true => self.delete_foreign(host, table, records),
+                false => Err(engine::RECORD_DENIED),
             };
         }
         db.access.denied = None;
@@ -2942,6 +2942,11 @@ impl Engine {
             .join("\r")
     }
 
+    /// Whether a script's transaction is open.
+    pub fn in_transaction(&self) -> bool {
+        self.transaction.is_some()
+    }
+
     /// Auto-enter applies, unless Open Transaction skips it.
     fn auto_enter(&self) -> bool {
         !self.transaction.as_ref().is_some_and(|t| t.skip_auto)
@@ -2984,26 +2989,141 @@ impl Engine {
         Ok(())
     }
 
-    /// Deletes record `r` of another file's table and writes that file
-    /// (inside a transaction, its commit does); the record stays when it
-    /// cannot be written.
-    fn delete_foreign(&mut self, host: &mut dyn Host, table: u32, r: usize) -> Result<(), u32> {
-        self.commit_open_foreign(host)?;
+    /// 301 when another window has one of `records` of `table` open.
+    fn free(&self, host: &mut dyn Host, table: u32, records: &[usize]) -> Result<(), u32> {
         let me = host.window().id;
-        // That file's cascades delete too.
-        let before = foreign_ids(host.db());
-        let gone = host.db().delete_record(table, r);
-        if let Some(code) = host.db().last_denied() {
+        for &r in records {
+            let id = host.db().table(table).and_then(|t| t.records.get(r));
+            let id = id.map(|r| r.id);
+            let held = self.locks.holder(table, r as u32);
+            if held.is_some_and(|w| w != me && self.windows.iter().any(|x| x.id == w))
+                || id.is_some_and(|id| host.open_elsewhere(table, id))
+            {
+                return Err(fmstore::transactions::RECORD_LOCKED.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs `f`, which changes many of the `records` of another file's
+    /// `table`, then writes that file (inside a transaction, its commit
+    /// does): with all of it, or nothing changes, when a record is open in
+    /// another window, fails its validation (`skip` as in
+    /// [`Self::commit_foreign`]) or the file cannot be written. Those the
+    /// account may not change stay, as in this file
+    /// ([`Database::last_denied`]).
+    fn bulk_foreign(
+        &mut self,
+        host: &mut dyn Host,
+        table: u32,
+        records: &[usize],
+        skip: bool,
+        f: impl FnOnce(&mut Self, &mut dyn Host) -> Result<(), u32>,
+    ) -> Result<(), u32> {
+        self.free(host, table, records)?;
+        self.commit_open_foreign(host)?;
+        let (ids, was) = (foreign_ids(host.db()), host.db().external.clone());
+        host.db().access.denied = None;
+        host.db().foreign_batch(table, true);
+        let r = f(self, host);
+        host.db().foreign_batch(table, false);
+        let denied = host.db().last_denied();
+        let r = r.map_err(|e| denied.unwrap_or(e));
+        if let Err(code) = r.and_then(|()| self.commit_foreign(host, skip)) {
+            host.db().external = was;
             return Err(code);
         }
-        if self.transaction.is_some() {
-            host.db().settle_foreign();
-        } else if let Err((code, _)) = host.save_external() {
-            host.db().revert_foreign();
-            return Err(code);
-        }
+        self.moved_foreign(host, &ids);
+        host.db().access.denied = denied;
+        Ok(())
+    }
+
+    /// [`Self::delete_records`] in another file's table.
+    fn delete_foreign(
+        &mut self,
+        host: &mut dyn Host,
+        table: u32,
+        records: &[usize],
+    ) -> Result<(), u32> {
+        let mut gone = Vec::new();
+        self.bulk_foreign(host, table, records, true, |_, host| {
+            gone = host.db().delete_records(table, records);
+            Ok(())
+        })?;
+        let me = host.window().id;
         self.touched(me, gone, false);
-        self.moved_foreign(host, &before);
+        host.db().last_denied().map_or(Ok(()), Err)
+    }
+
+    /// Replace Field Contents on field `f` of the found set.
+    fn replace_contents(
+        &mut self,
+        host: &mut dyn Host,
+        frame: &mut Frame,
+        s: &Step,
+        f: FieldRef,
+    ) -> Result<(), u32> {
+        let (table, _, rec) = Self::context(host);
+        let p = &s.raw_params;
+        let auto_enter = p.byte(6).is_none_or(|b| b != 0);
+        let w = host.window().clone();
+        let db = host.db();
+        let field = db.table(table).and_then(|t| t.field(f.field)).cloned();
+        if p.byte(1) == Some(3) {
+            // Evaluated per record, with the script's variables.
+            let c = calcs(s).into_iter().next().ok_or(error::UNAVAILABLE)?;
+            for i in 0..w.found.len() {
+                host.window().current = i;
+                let v = match self.eval(host, frame, &c) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        host.window().current = w.current;
+                        return Err(e);
+                    }
+                };
+                let db = host.db();
+                let text = engine::stored_text(&v, &db.locale);
+                let with = ReplaceWith::Value(text);
+                let one = [w.found[i]];
+                let _ = replace_field_contents(db, table, &one, f.field, &with, auto_enter);
+            }
+            host.window().current = w.current;
+            return Ok(());
+        }
+        if p.byte(1) == Some(2) {
+            let (initial, increment) = match &field {
+                // "Use Entry Options": the field's next serial and increment.
+                Some(fd) if p.byte(5) == Some(1) => (
+                    fd.def.serial_next.clone(),
+                    u16::try_from(fd.def.serial_increment()).unwrap_or(u16::MAX),
+                ),
+                _ => (
+                    p.text(3).unwrap_or_else(|| "1".into()),
+                    p.byte(2).map_or(1, u16::from),
+                ),
+            };
+            // SCR-13 §2.2 through fmstore::runtime::fieldsteps.
+            let (values, next) = fieldsteps::serials(&initial, increment, w.found.len());
+            let mut n = 0;
+            for (&r, v) in w.found.iter().zip(values) {
+                let with = ReplaceWith::Value(v);
+                let db = host.db();
+                n += replace_field_contents(db, table, &[r], f.field, &with, auto_enter)
+                    .map_err(|_| error::FIELD_MISSING)?;
+            }
+            let db = host.db();
+            if p.byte(4) == Some(1) && n > 0 {
+                db.set_next_serial(table, f.field, next);
+            }
+            return Ok(());
+        }
+        let with = {
+            let r = rec.ok_or(error::RECORD_MISSING)?;
+            let v = db.value(table, r, f.field);
+            ReplaceWith::Value(engine::stored_text(&v, &db.locale))
+        };
+        replace_field_contents(host.db(), table, &w.found, f.field, &with, auto_enter)
+            .map_err(|_| error::FIELD_MISSING)?;
         Ok(())
     }
 
@@ -3283,85 +3403,26 @@ impl Engine {
                 // [134] perform auto-enter.
                 self.commit(host)?;
                 let f = s.inline_field().ok_or(error::FIELD_MISSING)?;
-                let (table, _, rec) = Self::context(host);
-                let p = &s.raw_params;
-                let auto_enter = p.byte(6).is_none_or(|b| b != 0);
-                let w = host.window().clone();
+                let table = Self::context(host).0;
                 // 🔸 Find mode shows no record to replace in.
-                if w.mode == Mode::Find {
+                if host.window().mode == Mode::Find {
                     return Err(error::RECORD_MISSING);
                 }
                 let db = host.db();
-                if let Some(code) = db.external_error(f.to) {
+                if let Some(code) = db.write_error(f.to) {
                     return Err(code);
                 }
                 if db.table_of(f.to).map(|t| t.id) != Some(table) {
                     return Err(error::FIELD_MISSING);
                 }
-                let field = db.table(table).and_then(|t| t.field(f.field)).cloned();
-                if p.byte(1) == Some(3) {
-                    // Evaluated per record, with the script's variables.
-                    let c = calcs(s).into_iter().next().ok_or(error::UNAVAILABLE)?;
-                    for i in 0..w.found.len() {
-                        host.window().current = i;
-                        let v = match self.eval(host, frame, &c) {
-                            Ok(v) => v,
-                            Err(e) => {
-                                host.window().current = w.current;
-                                return Err(e);
-                            }
-                        };
-                        let db = host.db();
-                        let text = engine::stored_text(&v, &db.locale);
-                        let with = ReplaceWith::Value(text);
-                        let one = [w.found[i]];
-                        let _ = replace_field_contents(db, table, &one, f.field, &with, auto_enter);
-                    }
-                    host.window().current = w.current;
+                if db.foreign(table).is_none() {
+                    self.replace_contents(host, frame, s, f)?;
                     return Ok(Flow::Next);
                 }
-                if p.byte(1) == Some(2) {
-                    let (initial, increment) = match &field {
-                        // "Use Entry Options": the field's next serial and increment.
-                        Some(fd) if p.byte(5) == Some(1) => (
-                            fd.def.serial_next.clone(),
-                            u16::try_from(fd.def.serial_increment()).unwrap_or(u16::MAX),
-                        ),
-                        _ => (
-                            p.text(3).unwrap_or_else(|| "1".into()),
-                            p.byte(2).map_or(1, u16::from),
-                        ),
-                    };
-                    // SCR-13 §2.2 through fmstore::runtime::fieldsteps.
-                    let (values, next) = fieldsteps::serials(&initial, increment, w.found.len());
-                    let mut n = 0;
-                    for (&r, v) in w.found.iter().zip(values) {
-                        let with = ReplaceWith::Value(v);
-                        let db = host.db();
-                        n += replace_field_contents(db, table, &[r], f.field, &with, auto_enter)
-                            .map_err(|_| error::FIELD_MISSING)?;
-                    }
-                    let db = host.db();
-                    if p.byte(4) == Some(1)
-                        && n > 0
-                        && let Some(fd) = db
-                            .tables
-                            .iter_mut()
-                            .find(|t| t.id == table)
-                            .and_then(|t| t.fields.iter_mut().find(|x| x.id == f.field))
-                            .filter(|fd| fd.def.auto_serial())
-                    {
-                        fd.def.serial_next = next;
-                    }
-                    return Ok(Flow::Next);
-                }
-                let with = {
-                    let r = rec.ok_or(error::RECORD_MISSING)?;
-                    let v = db.value(table, r, f.field);
-                    ReplaceWith::Value(engine::stored_text(&v, &db.locale))
-                };
-                replace_field_contents(host.db(), table, &w.found, f.field, &with, auto_enter)
-                    .map_err(|_| error::FIELD_MISSING)?;
+                let found = host.window().found.clone();
+                self.bulk_foreign(host, table, &found, false, |e, host| {
+                    e.replace_contents(host, frame, s, f)
+                })?;
             }
             (StepParams::Other, id::PERFORM_FIND_REPLACE) => {
                 // SCR-12 §2.7: [128] k3 = operation (0 Find Next, 1
@@ -3464,13 +3525,20 @@ impl Engine {
                 let (table, _, _) = Self::context(host);
                 let found = host.window().found.clone();
                 let db = host.db();
-                if let Some(code) = db.external_error(f.to) {
+                if let Some(code) = db.write_error(f.to) {
                     return Err(code);
                 }
                 if db.table_of(f.to).map(|t| t.id) != Some(table) {
                     return Err(error::FIELD_MISSING);
                 }
-                db.relookup(table, &found, f.field);
+                if db.foreign(table).is_none() {
+                    db.relookup(table, &found, f.field);
+                    return Ok(Flow::Next);
+                }
+                self.bulk_foreign(host, table, &found, false, |_, host| {
+                    host.db().relookup(table, &found, f.field);
+                    Ok(())
+                })?;
             }
             (StepParams::GoToLayout { dest, .. }, _) => {
                 let target = match dest {
