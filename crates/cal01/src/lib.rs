@@ -237,7 +237,7 @@ pub trait Context {
     /// The field `GetField` names: fields only, not the constants a host
     /// also reads as bare names.
     fn named_field(&self, table: Option<&str>, name: &str, rep: i64) -> Result<Value, u32> {
-        self.field_rep(table, name, rep)
+        self.field_rep(table, name, rep.max(1))
     }
     /// Whether the account's privileges hide field `name`; with `n`, in
     /// record `n` of its records ([`Context::record_field`]). `GetField`

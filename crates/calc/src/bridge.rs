@@ -187,7 +187,7 @@ impl cal01::Context for Bridge<'_> {
     }
 
     fn field(&self, table: Option<&str>, name: &str) -> Result<cal01::Value, u32> {
-        self.field_rep(table, name, 1)
+        self.field_rep(table, name, 0)
     }
 
     fn field_rep(&self, table: Option<&str>, name: &str, rep: i64) -> Result<cal01::Value, u32> {

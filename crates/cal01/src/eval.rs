@@ -1264,9 +1264,9 @@ impl<'c> Eval<'c> {
         let (name, rep) = match name.strip_suffix(']').and_then(|n| n.rsplit_once('[')) {
             Some((n, r)) => {
                 let r = self.number(&Value::Text(r.into())).ok().flatten();
-                (n.trim_end(), r.map_or(1, |r| to_i64(&r)))
+                (n.trim_end(), r.map_or(1, |r| to_i64(&r).max(1)))
             }
-            None => (name, 1),
+            None => (name, 0),
         };
         let (table, field) = match name.split_once("::") {
             Some((t, f)) => (Some(t), f),

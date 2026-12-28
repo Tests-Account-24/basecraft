@@ -3905,17 +3905,16 @@ impl RecordContext<'_, '_> {
         Ok((t, records, f, own))
     }
 
-    /// Repetition `repetition` of a field; in repetition n of a repeating
-    /// calculation, a plain reference (`repetition` 1) means repetition n
-    /// of a repeating field, and nothing for a non-repeating one unless
-    /// `extended`.
-    // ponytail: an explicit `Field[1]` inside repetition n reads as plain.
     /// The calculation's table, occurrence and record, for [`FrontWindow`].
     fn at(&self) -> (u32, u32, Option<usize>) {
         let r = (self.record != usize::MAX).then_some(self.record);
         (self.table, self.to, r)
     }
 
+    /// Repetition `repetition` of a field; in repetition n of a repeating
+    /// calculation, a plain reference (`repetition` 0) means repetition n
+    /// of a repeating field, and nothing for a non-repeating one unless
+    /// `extended`.
     fn rep_value(
         &self,
         table: Option<&str>,
@@ -3934,9 +3933,9 @@ impl RecordContext<'_, '_> {
             return Ok(Value::empty());
         }
         let rep = match (repetition, self.rep) {
-            (1, n) if n > 1 && repetitions(f) > 1 => n,
-            (1, n) if n > 1 && !extended => return Ok(Value::empty()),
-            (r, _) => r as u32,
+            (0, n) if repetitions(f) > 1 => n,
+            (0, n) if n > 1 && !extended => return Ok(Value::empty()),
+            (r, _) => r.max(1) as u32,
         };
         // A related summary field summarizes the related records.
         let found = if own {
@@ -3998,7 +3997,7 @@ impl calc::Context for RecordContext<'_, '_> {
     }
 
     fn extended(&mut self, table: Option<&str>, name: &str) -> Result<Value, calc::EvalError> {
-        self.rep_value(table, name, 1, true)
+        self.rep_value(table, name, 0, true)
     }
 
     /// The related records' values, or a repeating field's repetitions.

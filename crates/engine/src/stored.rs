@@ -274,7 +274,7 @@ impl Slots for Rec<'_> {
     fn field(&self, r: &Ref, rep: usize, pending: &[usize]) -> Option<Value> {
         use calc::Context;
         self.ctx(0, rep, pending)
-            .field(r.table.as_deref(), &r.name, 1)
+            .field(r.table.as_deref(), &r.name, 0)
             .ok()
     }
 
@@ -380,7 +380,7 @@ impl Database {
         let mut ctx = RecordContext::new(self, table, to, Some(record), &scope, None);
         ctx.rep = rep;
         refs.iter().all(|r| {
-            ctx.field(r.table.as_deref(), &r.name, 1)
+            ctx.field(r.table.as_deref(), &r.name, 0)
                 .is_ok_and(|v| v.is_empty())
         })
     }
