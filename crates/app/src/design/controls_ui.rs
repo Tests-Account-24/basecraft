@@ -172,7 +172,7 @@ fn action_of(o: &LayoutObject) -> ActionKind {
 }
 
 /// A calculation dialog over a text box: (text, occurrence, search).
-pub(super) type CalcEdit = (String, u32, String);
+pub(crate) type CalcEdit = (String, u32, String);
 
 /// *Définir le script* for button `id`.
 #[derive(Clone, Debug, Default)]
@@ -2182,7 +2182,7 @@ pub(crate) const RESULT_TYPES: [(&str, &str); 5] = [
 /// [`calc_dialog`] under `title`, with `note` above the formula (LAY-09
 /// v1.11 §2.1.4's « Calcul »), and with `result` its « Le résultat du
 /// calcul est » list ([`RESULT_TYPES`], v1.12 §2.1.5).
-pub(super) fn calc_dialog_titled(
+pub(crate) fn calc_dialog_titled(
     ctx: &egui::Context,
     doc: &Doc,
     c: &mut Option<CalcEdit>,

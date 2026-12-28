@@ -649,6 +649,10 @@ impl App {
         use egui::Modifiers as M;
         use fmstore::menus::modifier;
         for (k, m, act) in self.menu_state.custom_keys.clone() {
+            // Without Ctrl it would take what is typed.
+            if m & modifier::CTRL == 0 {
+                continue;
+            }
             let Some(key) = egui::Key::from_name(&char::from(k).to_string()) else {
                 continue;
             };
