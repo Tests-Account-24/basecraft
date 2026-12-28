@@ -445,6 +445,9 @@ pub fn draw(
                         band.record,
                         found_set,
                         Some(&|f| {
+                            if print::no_access(&doc.db, layout_to, f, band.record) {
+                                return tr(engine::NO_ACCESS_TEXT).into();
+                            }
                             print::field_text(&doc.db, layout, found, sort, band, f, shown_sums)
                         }),
                     )

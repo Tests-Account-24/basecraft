@@ -168,6 +168,41 @@ fn a_merged_summary_in_preview_is_its_groups() {
     assert_eq!(seen, want.into());
 }
 
+/// Summaries in Preview, merged in text or in a field object, are not for
+/// an account that sees no record through the layout, nor the table.
+#[test]
+fn a_summary_in_preview_needs_the_right_to_the_records() {
+    use fmp12::security::{LAYOUTS, Level, NO_ACCESS, RecordAccess, TableAccess, VIEW_ONLY};
+    for (through, view, seen) in [
+        (VIEW_ONLY, Level::Yes, true),
+        (NO_ACCESS, Level::Yes, false),
+        (VIEW_ONLY, Level::No, false),
+    ] {
+        let (mut app, i, group, _) = grouped(300, 0);
+        sub_summary(&mut app, &i, group);
+        place(&mut app, (i.big.1, i.total), 130.0);
+        let id = app.doc.as_ref().unwrap().layouts[app.layout].id;
+        crate::ui_tests::restrict(&mut app, |s| {
+            let mut access = RecordAccess::ALL;
+            access.view = view;
+            let a = TableAccess {
+                access,
+                ..Default::default()
+            };
+            s.tables.insert(i.big.0, a);
+            s.set_item(LAYOUTS, Some(id), VIEW_ONLY, through);
+        });
+        let mut h = shown_as(app, View::List);
+        h.run_steps(2);
+        let texts: BTreeSet<_> = drawn(&h).into_iter().map(|t| t.0).collect();
+        let no = tr(engine::NO_ACCESS_TEXT);
+        for (value, refused) in [("300", no.to_string()), ("T 300", format!("T {no}"))] {
+            let has = (texts.contains(value), texts.contains(&refused));
+            assert_eq!(has, (seen, !seen), "{through} {view:?} {value}: {texts:?}");
+        }
+    }
+}
+
 /// List view and Table view draw the rows in sight only; the row being
 /// typed in stays in use when scrolled away.
 #[test]

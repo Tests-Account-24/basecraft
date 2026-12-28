@@ -495,6 +495,14 @@ impl Database {
         !self.blind() && self.may_read(table, record, field)
     }
 
+    /// [`Database::can_see`] for summary field `field`, which is of no one
+    /// record.
+    pub fn can_see_summary(&self, table: u32, field: u32) -> bool {
+        !self.blind()
+            && !self.unseen_table(table)
+            && self.field_access(table, field) != security::NO_ACCESS
+    }
+
     /// [`Database::can_see`] whatever the layout: what a calculation reads
     /// (Claris help, « Editing layouts privileges »: a layout protects what
     /// it shows, not other uses of the data).
