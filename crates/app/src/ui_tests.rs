@@ -559,7 +559,7 @@ fn busy_script_locks_the_window_and_long_pre_triggers_finish() {
         parameter: None,
     };
     assert!(
-        !h.state_mut().run_pre(Some(t), Default::default()),
+        !h.state_mut().run_pre(Some(t), None, Default::default()),
         "a pre-trigger past BUSY_STEPS lets the event happen"
     );
     assert!(h.state().active.is_none());
@@ -5476,7 +5476,7 @@ fn manage_steps_pause_and_error_104_alerts() {
         ],
     );
     h.state_mut()
-        .start_run(false, move |e, host| e.start(host, 900, None));
+        .start_run(move |e, host| e.start(host, 900, None));
     h.run_steps(3);
     assert!(h.state().manage_db.is_some());
     assert_eq!(global(&h, "$$db"), None, "paused on the dialog");
@@ -5690,8 +5690,7 @@ fn a_layout_without_access_shows_nothing() {
         dest: fmp12::scripts::LayoutDest::Layout(77),
         animation: Default::default(),
     };
-    h.state_mut()
-        .start_run(false, move |e, x| e.start_step(x, &go));
+    h.state_mut().start_run(move |e, x| e.start_step(x, &go));
     h.run_steps(3);
     assert_eq!(h.state().engine.as_ref().unwrap().session.last_error, 0);
     assert_eq!(h.state().win.layout, 77);
@@ -5869,14 +5868,14 @@ fn a_commit_in_the_app_closes_what_scripts_left_open() {
     }
     for next in [0, 1] {
         app.current.insert(app.on(ct), 0);
-        app.start_run(false, move |e, h| e.start(h, 963, None));
+        app.start_run(move |e, h| e.start(h, 963, None));
         // The user types over it and leaves the record.
         let db = &mut app.doc.as_mut().unwrap().db;
         db.set_values(ct, 0, &[(name, "User".into())]);
         app.editing = Some((ct, 0));
         assert!(app.commit_record());
         app.current.insert(app.on(ct), next);
-        app.start_run(false, move |e, h| e.start(h, 964, None));
+        app.start_run(move |e, h| e.start(h, 964, None));
         let db = &app.doc.as_ref().unwrap().db;
         let v = [0, 1].map(|r| db.value(ct, r, name).to_text());
         assert_eq!(v, ["User", "Bob"], "then on record {next}");
@@ -6250,7 +6249,7 @@ fn full_access_script_saves_every_value() {
             e.full_access.insert(900);
         }
         h.state_mut()
-            .start_run(false, move |e, host| e.start(host, 900, None));
+            .start_run(move |e, host| e.start(host, 900, None));
         h.run_steps(4);
         assert!(h.state().active.is_none());
         let out = dir.join("out.xlsx");

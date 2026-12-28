@@ -1317,7 +1317,7 @@ impl App {
             self.enter_find();
             return;
         }
-        if !self.commit_then(Self::modify_last_find) || !self.mode_exit() {
+        if !self.commit_then(Self::modify_last_find) || !self.mode_exit(Self::modify_last_find) {
             return;
         }
         self.mode = Some(Mode::Find);

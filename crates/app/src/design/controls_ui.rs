@@ -2496,7 +2496,7 @@ mod tests {
         let doc = back.state().doc.as_ref().unwrap();
         assert_eq!(crate::design::objects::calc_text(doc, &p.0), "\"abc\"");
         back.state_mut()
-            .start_run(false, move |e, host| e.start_step(host, &step));
+            .start_run(move |e, host| e.start_step(host, &step));
         back.run_steps(2);
         let g = &back.state().engine.as_ref().unwrap().session.globals;
         assert_eq!(
@@ -2666,7 +2666,7 @@ mod tests {
             e.scripts = vec![paused.clone(), button.clone()];
             e.session.globals.clear();
             app.active = None;
-            app.start_run(false, |e, h| e.start(h, 9001, None));
+            app.start_run(|e, h| e.start(h, 9001, None));
             assert!(app.active.is_some(), "{opt}: paused");
             let mut step = fmp12::scripts::targeted_step(step_id::PERFORM_SCRIPT, 9002);
             step.params = StepParams::PerformScript {

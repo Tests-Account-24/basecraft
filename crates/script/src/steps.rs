@@ -1513,16 +1513,14 @@ impl Engine {
             });
     }
 
-    /// Go to Related Record: `[128]` key 17 = the related occurrence;
-    /// the inline layout (bytes 22–23 = 5) or the current one (1).
-    fn go_to_related(
-        &mut self,
+    /// Go to Related Record's occurrence and layout, and whether the
+    /// layout shows that table (SCR-11 v1.2 §2.5: 414 when not).
+    pub(crate) fn related_to(
         host: &mut dyn Host,
-        frame: &mut Frame,
         s: &Step,
-    ) -> Result<Flow, u32> {
-        let p = &s.raw_params;
-        let target = p
+    ) -> Result<(u32, u32, Result<(), u32>), u32> {
+        let target = s
+            .raw_params
             .get(&[128], 17)
             .and_then(|b| fmp12::graph::to_ref(&b))
             .ok_or(err::TABLE_MISSING)?;
@@ -1530,21 +1528,28 @@ impl Engine {
             Some(l) => l,
             None => host.window().layout,
         };
-        // SCR-11 v1.2 §2.5: a layout of another table is 414.
         let db = host.db();
         let tt = db.table_of(target).ok_or(err::TABLE_MISSING)?.id;
         let lt = layout_table(db, layout).map(|(_, t)| t.id);
         let fits = navsteps::related_layout(lt, Some(tt)).map_err(u32::from);
-        self.commit(host)?;
+        Ok((target, layout, fits))
+    }
+
+    /// The records of occurrence `target` Go to Related Record goes to,
+    /// and the one it shows; 101 when there is none.
+    pub(crate) fn related_records(
+        host: &mut dyn Host,
+        s: &Step,
+        target: u32,
+    ) -> Result<(Vec<usize>, usize), u32> {
         let (_, to, rec) = Self::context(host);
-        let w = host.window().clone();
-        let db = host.db();
         let match_all = s.options & bit::MATCH_ALL != 0;
         let from: Vec<usize> = if match_all {
-            w.found.to_vec()
+            host.window().found.to_vec()
         } else {
             rec.into_iter().collect()
         };
+        let db = host.db();
         let mut related: Vec<usize> = from
             .iter()
             .flat_map(|&r| db.related(to, r, target))
@@ -1555,10 +1560,23 @@ impl Engine {
         // row's record.
         let row = db.windows.portal_row.filter(|_| !match_all);
         let chosen = row.filter(|r| r.0 == target && r.1 != engine::CREATION_ROW);
-        let chosen = chosen.map(|r| r.1);
-        let Some(chosen) = chosen.or(related.first().copied()) else {
-            return Err(error::RECORD_MISSING);
-        };
+        let chosen = chosen.map(|r| r.1).or(related.first().copied());
+        Ok((related, chosen.ok_or(error::RECORD_MISSING)?))
+    }
+
+    /// Go to Related Record: `[128]` key 17 = the related occurrence;
+    /// the inline layout (bytes 22–23 = 5) or the current one (1).
+    fn go_to_related(
+        &mut self,
+        host: &mut dyn Host,
+        frame: &mut Frame,
+        s: &Step,
+    ) -> Result<Flow, u32> {
+        let (target, layout, fits) = Self::related_to(host, s)?;
+        self.commit(host)?;
+        let (related, chosen) = Self::related_records(host, s, target)?;
+        let to = Self::context(host).1;
+        let tt = host.db().table_of(target).ok_or(err::TABLE_MISSING)?.id;
         // FileMaker 26: no related record (101) comes first, and the
         // layout of another table is shown all the same.
         if fits.is_err() {
@@ -1832,7 +1850,7 @@ impl Engine {
 
     /// The window named `name` ([`windowsteps::target`]): `None` the
     /// front (the host's) one, else back window `i`; 112 when none is.
-    fn window_at(&self, host: &mut dyn Host, name: &str) -> Result<Option<usize>, u32> {
+    pub(crate) fn window_at(&self, host: &mut dyn Host, name: &str) -> Result<Option<usize>, u32> {
         let front = host.window().name.clone();
         let mut names: Vec<&str> = self.windows.iter().map(|w| w.name.as_str()).collect();
         names.push(&front);

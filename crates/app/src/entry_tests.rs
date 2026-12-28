@@ -850,8 +850,7 @@ fn a_scripts_sort_is_not_undone() {
         restore: true,
         keys: vec![(field, SortOrder::Descending)],
     };
-    h.state_mut()
-        .start_run(false, move |e, x| e.start_step(x, &step));
+    h.state_mut().start_run(move |e, x| e.start_step(x, &step));
     h.run_steps(3);
     assert_eq!(shown(&mut h).0, ["B1", "B2", "B3"]);
     enter(&mut h, 102, 0);
@@ -957,8 +956,7 @@ fn a_line_left_open_by_a_script_counts_once() {
         db.table(t).unwrap().records[0].modifications
     };
     let before = count(&h);
-    h.state_mut()
-        .start_run(false, move |e, x| e.start_step(x, &step));
+    h.state_mut().start_run(move |e, x| e.start_step(x, &step));
     h.run_steps(3);
     assert_eq!(values(&h, "Lines", "Item"), ["Set"]);
     enter(&mut h, 111, 0);
@@ -1042,7 +1040,7 @@ fn a_scripts_sort_ends_the_kept_one_of_its_table() {
     }];
     a.last_sort
         .insert(a.on(l.base_table), vec![(item, Order::Ascending)]);
-    a.start_run(false, move |e, x| e.start(x, 1, None));
+    a.start_run(move |e, x| e.start(x, 1, None));
     assert_eq!(a.table(), Some(l.base_table));
     assert!(!a.kept_sorts.contains_key(&a.on(b.base_table)));
     assert!(a.kept_sorts.contains_key(&a.on(l.base_table)));
@@ -1171,8 +1169,7 @@ fn a_paused_script_keeps_the_creation_row() {
         ..Default::default()
     }];
     let mut h = run(app);
-    h.state_mut()
-        .start_run(false, move |e, x| e.start(x, 1, None));
+    h.state_mut().start_run(move |e, x| e.start(x, 1, None));
     for _ in 0..2 {
         h.run_steps(3);
         assert!(h.state().active.is_some());

@@ -607,7 +607,7 @@ impl App {
         step.raw = vec![0; 28];
         step.raw[6..16].copy_from_slice(&r);
         step.raw[18..20].copy_from_slice(&f.repetition.to_be_bytes());
-        self.start_run(false, move |e, h| e.start_step(h, &step));
+        self.start_run(move |e, h| e.start_step(h, &step));
     }
 
     /// *Copier requête* (§2.3): the request's criteria as Copy Record
