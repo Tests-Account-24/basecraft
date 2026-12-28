@@ -435,6 +435,7 @@ impl Remote {
             access: Default::default(),
             custom_functions: Default::default(),
             base_folder: String::new(),
+            container_dir: None,
             encrypted_at_rest: false,
             pictures: Default::default(),
             saved: Default::default(),

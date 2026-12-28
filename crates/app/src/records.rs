@@ -384,6 +384,7 @@ const IMPORT_TYPES: [(&str, &str, &[&str]); 7] = [
     ("dBase", "dBase", &["dbf"]),
 ];
 
+#[derive(Clone)]
 struct Import {
     name: String,
     format: Format,
@@ -2240,6 +2241,14 @@ impl App {
             let Some((o, tb)) = imp.to.and_then(|o| Some((o, self.table_in(o)?))) else {
                 return;
             };
+            // What is being edited goes to the same file; its commit's
+            // script may move the records found.
+            if fmp12::graph::external_source(tb).is_some() {
+                let (ok, again) = (self.commit_record(), imp.clone());
+                if !self.or_later(ok, move |a| a.run_import(&again)) {
+                    return;
+                }
+            }
             let found = self.found(o).clone();
             let import = |db: &mut engine::Database| {
                 // Not for a new table, which needs the account's own full
@@ -3154,7 +3163,11 @@ définitivement le contenu de la rubrique \"{name}\"?"
                     done = replace(&mut d.db);
                     self.dirty |= done.is_ok();
                 }
-                if let Err(e) = done {
+                // The refused action's own alert says it.
+                if let Err(e) = done.map(|_| ()).or_else(|e| match e.as_str() {
+                    engine::DENIED_MESSAGE => Ok(()),
+                    _ => Err(e),
+                }) {
                     self.messages.push((String::new(), e));
                 }
             }

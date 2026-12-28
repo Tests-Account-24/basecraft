@@ -2938,6 +2938,11 @@ impl Engine {
             .join("\r")
     }
 
+    /// Whether a script's transaction is open.
+    pub fn in_transaction(&self) -> bool {
+        self.transaction.is_some()
+    }
+
     /// Auto-enter applies, unless Open Transaction skips it.
     fn auto_enter(&self) -> bool {
         !self.transaction.as_ref().is_some_and(|t| t.skip_auto)
@@ -3015,7 +3020,9 @@ impl Engine {
         self.commit_open_foreign(host)?;
         let (ids, was) = (foreign_ids(host.db()), host.db().external.clone());
         host.db().access.denied = None;
+        host.db().foreign_batch(table, true);
         let r = f(self, host);
+        host.db().foreign_batch(table, false);
         let denied = host.db().last_denied();
         let r = r.map_err(|e| denied.unwrap_or(e));
         if let Err(code) = r.and_then(|()| self.commit_foreign(host, skip)) {

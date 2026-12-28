@@ -734,6 +734,240 @@ fn a_file_goes_into_another_files_container() {
     j.finish();
 }
 
+/// orders.fmp12 whose container Doc stores its files outside, in open or
+/// (`secure`) encrypted storage.
+fn orders_outside(secure: bool) -> Vec<u8> {
+    use fmp12::save::{kv_raw, path_elem};
+    let f = fmp12::File::from_bytes(orders_with_options()).unwrap();
+    let db = Database::load(&f).unwrap();
+    let t = &db.tables[0];
+    let doc = t.field_by_name("Doc").unwrap();
+    let mut o = doc.def.options.clone();
+    let was = kv_raw(&[2], &o);
+    o[10] |= if secure { 0x10 } else { 0x30 };
+    let at = [path_elem(t.id), vec![3], vec![5], path_elem(doc.id)];
+    let mut entries = fmp12::write::entries_to_rewrite(&f).unwrap();
+    let mut mine = entries.iter_mut().filter(|e| e.path == at && e.item == was);
+    mine.next().expect("Doc's options").item = kv_raw(&[2], &o);
+    fmp12::write::build(&f.bytes()[..fmp12::SECTOR], &entries).unwrap()
+}
+
+/// Every file and folder under `dir`, with the files' bytes.
+fn tree(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        out.push((p.clone(), std::fs::read(&p).unwrap_or_default()));
+        if p.is_dir() {
+            out.extend(tree(&p));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// What the containers Doc of the file at `path` hold, read from disk.
+fn docs(path: &Path) -> Vec<String> {
+    let mut db = Database::load(&fmp12::File::open(path).unwrap()).unwrap();
+    db.read_external_containers(path.parent().unwrap());
+    let t = &db.tables[0];
+    let doc = t.field_by_name("Doc").unwrap().id;
+    let text = |r| match db.value(t.id, r, doc) {
+        calc::Value::Container(c) => String::from_utf8(c.data).unwrap(),
+        _ => String::new(),
+    };
+    (0..t.records.len()).map(text).collect()
+}
+
+/// Files of the other file's containers kept outside it: written with it,
+/// or, when it or one of them cannot be, the folder is as it was. A file
+/// inserted after another of its name was deleted is not lost.
+#[test]
+fn containers_outside_another_file_are_written_with_it() {
+    for secure in [false, true] {
+        let name = format!("ext_outside_{secure}");
+        let (mut j, main, other) = start(&name, Some(orders_outside(secure)));
+        let table = on_orders(&mut j, &main);
+        j.h.state_mut().flush();
+        let dir = other.parent().unwrap().to_path_buf();
+        let doc = {
+            let t = j.db().table(table).unwrap();
+            t.field_by_name("Doc").unwrap().id
+        };
+        let insert = |j: &mut J, files: &[(usize, &str, &str)]| {
+            let done = j.h.state_mut().bulk_foreign(table, &[], true, |db| {
+                for (r, name, data) in files {
+                    db.insert_file(table, *r, doc, 1, name, data.as_bytes().to_vec());
+                }
+            });
+            j.run(3);
+            done
+        };
+        let two = [(0, "a.txt", "one"), (1, "b.txt", "two")];
+        let before = tree(&dir);
+        let tmp = other.with_file_name("orders.fmp12.basecraft-tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        assert!(!insert(&mut j, &two));
+        std::fs::remove_dir(&tmp).unwrap();
+        assert_eq!(j.app().messages.len(), 1);
+        j.h.state_mut().messages.clear();
+        assert!(tree(&dir) == before, "{:?}", tree(&dir));
+        assert!(!j.app().foreign_pending());
+
+        assert!(insert(&mut j, &two), "{:?}", j.app().messages);
+        assert_eq!(docs(&other), ["one", "two", ""]);
+        let written = tree(&dir);
+        // The second of two files cannot be written.
+        if !secure {
+            let b = written.iter().find(|x| x.0.ends_with("b.txt")).unwrap();
+            let tmp = b.0.with_file_name("d.txt.basecraft-tmp");
+            std::fs::create_dir(&tmp).unwrap();
+            assert!(!insert(&mut j, &[(0, "c.txt", "3"), (2, "d.txt", "4")]));
+            std::fs::remove_dir(&tmp).unwrap();
+            j.h.state_mut().messages.clear();
+            assert!(tree(&dir) == written, "{:?}", tree(&dir));
+        }
+
+        // The first record goes, its file stays on disk; both files are
+        // opened again, and the same names and contents come back.
+        assert!(j.h.state_mut().bulk_foreign(table, &[0], true, |db| {
+            db.delete_records(table, &[0]);
+        }));
+        open(&mut j, &main);
+        assert!(insert(&mut j, &[(1, "a.txt", "other")]));
+        assert_eq!(docs(&other), ["two", "other"], "secure: {secure}");
+        assert!(insert(&mut j, &[(0, "a.txt", "one")]));
+        assert_eq!(docs(&other), ["one", "other"], "secure: {secure}");
+        open(&mut j, &main);
+        assert_eq!(docs(&other), ["one", "other"]);
+        assert!(j.app().messages.is_empty(), "{:?}", j.app().messages);
+        j.finish();
+    }
+}
+
+/// Delete All refused by the disk: the found sets of every window of this
+/// file, their current records too, are as before.
+#[test]
+fn a_refused_delete_all_keeps_every_windows_found_set() {
+    let (mut j, main, other) = start("ext_bulk_windows", Some(orders(None)));
+    on_orders(&mut j, &main);
+    assert!(j.menu(&["Records", "Omit Record"]));
+    assert!(j.menu(&["Window", "New Window"]));
+    j.run(4);
+    let state = |j: &mut J| {
+        let a = j.h.state_mut();
+        let o = a.occ().unwrap();
+        let back = a.engine.as_ref().unwrap().windows.iter();
+        let back: Vec<_> = back.map(|w| (w.found.to_vec(), w.current)).collect();
+        (a.found(o).clone(), a.current.get(&o).copied(), back)
+    };
+    let was = state(&mut j);
+    assert_eq!(was.0.len(), 2);
+    assert!(was.2.iter().any(|w| w.0.len() == 2), "{was:?}");
+    let before = std::fs::read(&other).unwrap();
+    let tmp = other.with_file_name("orders.fmp12.basecraft-tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    j.h.state_mut().delete_found_foreign();
+    std::fs::remove_dir(&tmp).unwrap();
+    assert_eq!(j.app().messages.len(), 1);
+    assert_eq!(state(&mut j), was);
+    assert_eq!(std::fs::read(&other).unwrap(), before);
+    j.h.state_mut().messages.clear();
+    j.h.state_mut().delete_found_foreign();
+    j.run(3);
+    assert_eq!(amounts(&other).len(), 1);
+    assert!(state(&mut j).2.iter().all(|w| w.0.is_empty()));
+    j.finish();
+}
+
+/// While a paused script has a transaction open, the user's bulk change
+/// waits for its end, and goes when it is reverted.
+#[test]
+fn a_bulk_change_during_a_paused_transaction_waits_for_it() {
+    const REVERT_TRANSACTION: u16 = 207;
+    for revert in [false, true] {
+        let name = format!("ext_bulk_paused_{revert}");
+        let (mut j, main, other) = start(&name, Some(orders(None)));
+        let table = on_orders(&mut j, &main);
+        let before = std::fs::read(&other).unwrap();
+        let mut pause = Step::new(id::PAUSE_RESUME);
+        pause.params = StepParams::Pause(None);
+        let mut steps = vec![
+            Step::new(id::OPEN_TRANSACTION),
+            add_one(&j, "Orders"),
+            commit_step(),
+            pause,
+        ];
+        if revert {
+            steps.push(Step::new(REVERT_TRANSACTION));
+        }
+        steps.push(Step::new(id::COMMIT_TRANSACTION));
+        perform(&mut j, steps);
+        assert!(j.app().active.is_some(), "not paused");
+        assert!(j.h.state_mut().bulk_foreign(table, &[2], true, |db| {
+            db.delete_records(table, &[2]);
+        }));
+        assert!(j.h.state_mut().commit());
+        assert!(std::fs::read(&other).unwrap() == before, "written too soon");
+        j.h.state_mut().answer(script::Answer::Continue, 0.0);
+        j.run(3);
+        if revert {
+            assert!(std::fs::read(&other).unwrap() == before);
+            assert_eq!(total(&j), "404");
+        } else {
+            assert_eq!(amounts(&other), ["302", "502"]);
+        }
+        assert!(!j.app().foreign_pending());
+        j.finish();
+    }
+}
+
+/// Import « replace » from the menu, a record being edited: it is
+/// committed first, and the found set is the one its script leaves.
+#[test]
+fn an_import_replaces_the_records_found_in_another_file() {
+    let (mut j, main, other) = start("ext_import_replace", Some(orders(None)));
+    let table = on_orders(&mut j, &main);
+    let mut delete = Step::new(id::DELETE_RECORD);
+    delete.params = StepParams::Records {
+        dialog: false,
+        count: None,
+    };
+    script_of(&mut j, vec![delete]);
+    let app = j.h.state_mut();
+    let layout = app.doc.as_ref().unwrap().layouts[app.layout].id;
+    let on_commit = fmp12::triggers::Trigger {
+        event: event::RECORD_COMMIT,
+        script: 1,
+        modes: fmp12::triggers::mode::BROWSE,
+        parameter: None,
+    };
+    let d = app.doc.as_mut().unwrap();
+    d.triggers.layouts.insert(layout, vec![on_commit]);
+    edit(&mut j, "301", "999");
+    let csv = b"Amount\r\n900\r\n901\r\n902\r\n".to_vec();
+    j.h.state_mut().start_import("in.csv".into(), csv);
+    j.run(3);
+    assert!(j.click("Data list"), "the Data list's menu");
+    assert!(j.click("Use as field names"));
+    assert!(j.click("Arrange by list"));
+    assert!(j.click("Matching names"));
+    assert!(j.click("Add"), "the action");
+    assert!(j.click("Replace"));
+    let all = j.h.query_all_by_label("Import").map(|n| n.rect());
+    let b = all.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+    press(&mut j.h, b.center());
+    j.run(4);
+    // The script deleted the first record; the other two are replaced.
+    assert_eq!(rows(&other), pairs(&[("2", "900"), ("1", "901")]));
+    let a = j.h.state_mut();
+    assert_eq!(*a.found(a.on(table)), [0, 1]);
+    assert!(!a.dirty && !a.foreign_pending());
+    let said = &a.messages.last().expect("no summary").1;
+    assert!(said.contains(" 2\n") && said.ends_with(" 1"), "{said}");
+    j.finish();
+}
+
 /// A file that is read-only, held by another program, open in another
 /// window, or that cannot be replaced: the commit says so, both files stay
 /// as they were, and the record can be reverted or committed later.

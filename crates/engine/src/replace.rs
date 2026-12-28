@@ -369,6 +369,7 @@ pub fn replace_field_contents(
     // ponytail: the text of a file is no file: containers one by one there.
     let file = f.data_type == fmp12::schema::DataType::Container;
     if foreign && (file || db.origin_of(table).is_none()) {
+        db.access.denied = Some(crate::FIELD_DENIED);
         return Err(crate::DENIED_MESSAGE.into());
     }
     let global = f.def.global();

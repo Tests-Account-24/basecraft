@@ -127,6 +127,7 @@ fn db(rows: &[(&str, &str, &str)]) -> Database {
         relationships: vec![],
         custom_functions: Default::default(),
         base_folder: String::new(),
+        container_dir: None,
         encrypted_at_rest: false,
         pictures: Default::default(),
         saved: Default::default(),

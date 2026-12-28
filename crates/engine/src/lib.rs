@@ -367,6 +367,10 @@ pub struct Database {
     /// database's folder (REC-08 v1.3 §2.1,
     /// [`fmstore::containers::base_folder`]).
     pub base_folder: String,
+    /// Where external storage lies on disk, once read from there
+    /// ([`Database::read_external_containers`]): a new file takes no name
+    /// in use there.
+    pub container_dir: Option<std::path::PathBuf>,
     /// The file is protected with encryption at rest (FORMAT.md §17): new
     /// secure-storage containers then take AES-256 keys (`REMO` flag 2).
     pub encrypted_at_rest: bool,
@@ -869,6 +873,7 @@ impl Database {
             occurrences,
             custom_functions,
             base_folder: fmstore::containers::base_folder(file.bytes()).unwrap_or_default(),
+            container_dir: None,
             encrypted_at_rest: file.is_encrypted(),
             pictures: fmp12::containers::layout_pictures(file)?,
             access: Access {
@@ -1089,6 +1094,7 @@ impl Database {
     pub fn read_external_containers(&mut self, dir: &std::path::Path) {
         use fmstore::containers::{DirDisk, Disk, md5};
         let base = self.external_base(dir);
+        self.container_dir = Some(base.clone());
         let disk = DirDisk(base);
         for t in self.tables.iter_mut() {
             for s in t.containers.values_mut() {
@@ -1118,10 +1124,26 @@ impl Database {
         &self,
         dir: &std::path::Path,
     ) -> std::io::Result<Vec<std::path::PathBuf>> {
+        let mut out = Vec::new();
+        self.place_external_containers(dir, &mut out)?;
+        Ok(out.into_iter().map(|x| x.0).collect())
+    }
+
+    /// [`Self::write_external_containers`]; the files written go to `out`,
+    /// with the bytes they replaced, also when one fails
+    /// ([`remove_placed`] undoes them). `Err` too, once the others are
+    /// written, when a new file finds another one under its name: neither
+    /// is lost without a word.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn place_external_containers(
+        &self,
+        dir: &std::path::Path,
+        out: &mut Placed,
+    ) -> std::io::Result<()> {
         use fmstore::containers::{DirDisk, Disk};
         let base = self.external_base(dir);
         let mut disk = DirDisk(base.clone());
-        let mut out = Vec::new();
+        let mut taken = None;
         for t in &self.tables {
             for s in t.containers.values() {
                 let (Some(p), Some(data)) = (
@@ -1137,14 +1159,46 @@ impl Database {
                     continue;
                 };
                 let path = base.join(&p);
+                let mut old = None;
                 if path.exists() {
-                    continue;
+                    // Read from there, or seen there since.
+                    if s.uid.is_some() {
+                        continue;
+                    }
+                    let there = disk.read(&p)?;
+                    if s.streams.contains_key(b"ENCR") {
+                        // The same content, left by a deleted record under
+                        // a key nothing holds any more.
+                        if s.decrypt_secure(&there) == s.external_data {
+                            continue;
+                        }
+                        old = Some(there);
+                    } else {
+                        if there != data {
+                            let e = std::io::ErrorKind::AlreadyExists;
+                            let why = format!("another file is there: {}", path.display());
+                            taken = Some(std::io::Error::new(e, why));
+                        }
+                        continue;
+                    }
                 }
                 disk.write(&p, &data)?;
-                out.push(path);
+                out.push((path, old));
             }
         }
-        Ok(out)
+        taken.map_or(Ok(()), Err)
+    }
+
+    /// The files of the external containers were written with the database
+    /// ([`Self::place_external_containers`]): not looked at again.
+    pub fn containers_placed(&mut self) {
+        for t in self.tables.iter_mut() {
+            let new = |s: &Stored| s.uid.is_none() && s.external_data.is_some();
+            if t.containers.values().any(new) {
+                let all = t.containers.values_mut();
+                all.filter(|s| new(s)).for_each(|s| s.uid = Some(s.hash()));
+            }
+        }
     }
 
     /// Carries the containers kept outside over to a copy with
@@ -1739,6 +1793,7 @@ impl Database {
             return self.store_foreign(table, field, v);
         }
         let loc = self.locale.clone();
+        let base = self.container_dir.clone();
         let Some(t) = self.tables.iter_mut().find(|t| t.id == table) else {
             return stored_text(v, &loc);
         };
@@ -1763,7 +1818,7 @@ impl Database {
                     // a folder calculation of the field is not evaluated.
                     let fname = t.field(field).map(|f| f.name.clone()).unwrap_or_default();
                     let dir = format!("{}/{}/", t.name, fname);
-                    let file = external_name(t, &dir, &c.name, &c.data);
+                    let file = external_name(t, base.as_deref(), &dir, &c.name, &c.data);
                     Stored::new_open(&c.name, &file, &dir, c.data.clone())
                 } else {
                     Stored::new(&c.name, c.data.clone())
@@ -3448,18 +3503,53 @@ pub fn stored_text(v: &Value, loc: &fmp12::schema::Locale) -> String {
 /// File name for `data` in folder `dir` of open external storage: its own
 /// name, or `name_1.ext`, `name_2.ext`… when another file has it (as
 /// FileMaker Pro 26 names a second red.png red_1.png).
-fn external_name(t: &Table, dir: &str, name: &str, data: &[u8]) -> String {
+/// One left on disk under `base` by a deleted record keeps its name too.
+fn external_name(
+    t: &Table,
+    base: Option<&std::path::Path>,
+    dir: &str,
+    name: &str,
+    data: &[u8],
+) -> String {
+    let on_disk = |f: &str| {
+        let p = base.map(|b| b.join(dir).join(f)).filter(|p| p.exists());
+        p.is_some_and(|p| std::fs::read(p).ok().as_deref() != Some(data))
+    };
     let taken = |f: &str| {
-        t.containers.values().any(|s| {
-            s.external().is_some_and(|x| {
-                x.dir == dir
-                    && x.file.eq_ignore_ascii_case(f)
-                    && s.external_data.as_deref() != Some(data)
+        on_disk(f)
+            || t.containers.values().any(|s| {
+                s.external().is_some_and(|x| {
+                    x.dir == dir
+                        && x.file.eq_ignore_ascii_case(f)
+                        && s.external_data.as_deref() != Some(data)
+                })
             })
-        })
     };
     // REC-08 v1.3 §2.5 (H06): `p_1.png`.
     fmstore::containers::free_name(name, taken)
+}
+
+/// Files written outside the database, each with the bytes it replaced.
+pub type Placed = Vec<(std::path::PathBuf, Option<Vec<u8>>)>;
+
+/// Undoes [`Database::place_external_containers`] in folder `dir`, the
+/// folders left empty included.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn remove_placed(dir: &std::path::Path, files: Placed) {
+    for (p, old) in files {
+        if let Some(old) = old {
+            let _ = fmstore::session::write_atomic(&p, &old);
+            continue;
+        }
+        let _ = std::fs::remove_file(&p);
+        let mut up = p.parent();
+        while let Some(x) = up.filter(|x| *x != dir && x.starts_with(dir)) {
+            if std::fs::remove_dir(x).is_err() {
+                break;
+            }
+            up = x.parent();
+        }
+    }
 }
 
 /// Number of repetitions of a field (1 for a non-repeating one).
@@ -4428,6 +4518,7 @@ pub(crate) mod tests {
             data_entry: Default::default(),
             custom_functions: Default::default(),
             base_folder: String::new(),
+            container_dir: None,
             encrypted_at_rest: false,
             pictures: BTreeMap::new(),
             saved: Default::default(),

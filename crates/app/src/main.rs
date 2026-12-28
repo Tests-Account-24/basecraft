@@ -1154,6 +1154,7 @@ impl App {
                 return;
             }
             if !as_copy {
+                d.db.containers_placed();
                 d.path = Some(t);
                 self.write_failed = false;
             }

@@ -47,6 +47,8 @@ pub struct Origin {
     open: Opened,
     /// Records of the view (table, index) given out to be typed into.
     drafts: BTreeSet<(u32, usize)>,
+    /// Many records are being changed ([`Database::foreign_batch`]).
+    batch: bool,
 }
 
 type Opened = BTreeMap<(u32, u32), Open>;
@@ -103,6 +105,39 @@ impl Origin {
                     || f.validation_calc.is_some()
                     || lists(f).is_some()
             })
+    }
+
+    /// Whether deleting records of `table` may delete some of a further
+    /// file, which is not opened: they would stay with no parent.
+    // ponytail: refused for the whole table, whatever its records; open
+    // that file to delete there.
+    fn cascades_beyond(&self, table: u32) -> bool {
+        let db = &self.now;
+        let to = |id: u32| db.occurrences.iter().find(|o| o.id == id);
+        if db.occurrences.iter().all(|o| o.source() == 0) {
+            return false;
+        }
+        let (mut seen, mut next) = (BTreeSet::from([table]), vec![table]);
+        while let Some(t) = next.pop() {
+            for rel in &db.relationships {
+                for (a, b, delete) in [
+                    (rel.left, rel.right, rel.right_cascade_delete()),
+                    (rel.right, rel.left, rel.left_cascade_delete()),
+                ] {
+                    let from = to(a).is_some_and(|o| o.source() == 0 && o.base_table == t);
+                    let Some(o) = to(b).filter(|_| delete && from) else {
+                        continue;
+                    };
+                    if o.source() != 0 {
+                        return true;
+                    }
+                    if seen.insert(o.base_table) {
+                        next.push(o.base_table);
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// [`Database::validation_message`] of the view's `table`.
@@ -240,6 +275,7 @@ impl Database {
             settled: None,
             open: BTreeMap::new(),
             drafts: BTreeSet::new(),
+            batch: false,
         };
         let mut view = self.into_external(source, locale);
         view.origin = Some(Box::new(origin));
@@ -261,13 +297,19 @@ impl Database {
         let now = &o.now;
         // What may be viewed of the others can depend on it.
         let limited = now.tables.iter().any(|t| now.limits_view(t.id));
-        let Some((t, rec)) =
-            (now.table(table).filter(|_| !limited)).and_then(|t| Some((t, t.records.get(record)?)))
+        let Some((t, rec)) = (now.table(table).filter(|_| !limited || o.batch))
+            .and_then(|t| Some((t, t.records.get(record)?)))
         else {
             return self.show(o);
         };
         let mut rec = rec.clone();
         let id = external_id(o.source, table);
+        if limited {
+            match now.can(Action::View, table, Some(record)) {
+                true => self.access.hidden.remove(&(id, record)),
+                false => self.access.hidden.insert((id, record)),
+            };
+        }
         let hidden = self.access.hidden.contains(&(id, record));
         Outside::new(now, t, &self.locale).record(&mut rec, hidden);
         let shown = self.tables.iter_mut().find(|t| t.id == id);
@@ -275,6 +317,23 @@ impl Database {
             *r = rec;
         }
         self.origin = Some(o);
+    }
+
+    /// Around the changes of many records of `table`, another file's, one
+    /// after the other: what an account with a limited view sees of the
+    /// records not changed is worked out again at the end (`on` false),
+    /// not after each one.
+    pub fn foreign_batch(&mut self, table: u32, on: bool) {
+        let view = external_source(table).and_then(|s| self.foreign_mut(s));
+        let Some((view, mut o)) = view.and_then(|v| v.origin.take().map(|o| (v, o))) else {
+            return;
+        };
+        o.batch = on;
+        if !on && o.before.is_some() && o.now.tables.iter().any(|t| o.now.limits_view(t.id)) {
+            view.show(o);
+        } else {
+            view.origin = Some(o);
+        }
     }
 
     fn foreign_mut(&mut self, source: u32) -> Option<&mut Database> {
@@ -291,8 +350,10 @@ impl Database {
     }
 
     pub(crate) fn origin_can(&self, action: Action, table: u32, record: Option<usize>) -> bool {
-        self.origin_of(table)
-            .is_some_and(|o| o.now.can(action, native_id(table), record))
+        let t = native_id(table);
+        self.origin_of(table).is_some_and(|o| {
+            o.now.can(action, t, record) && !(action == Action::Delete && o.cascades_beyond(t))
+        })
     }
 
     /// The access of a field that can be changed; `None` where it is only
@@ -859,6 +920,7 @@ impl Database {
                 view.origin = Some(o);
                 return Err(e);
             }
+            next.containers_placed();
             o.now = next;
             o.before = None;
             o.settled = None;
