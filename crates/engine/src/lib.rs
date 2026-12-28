@@ -143,11 +143,35 @@ pub(crate) enum Enter {
     Copied,
 }
 
+/// Tells whether two texts of a field are one value, as its value index
+/// does (REC-03a, REC-04): `1,50` and `1,5`, `É` and `é`.
+pub(crate) struct Same {
+    dt: DataType,
+    language: Option<calc::collate::Language>,
+    locale: fmp12::schema::Locale,
+}
+
+impl Same {
+    /// The same for equal values.
+    pub(crate) fn key(&self, text: &str) -> Vec<u8> {
+        let lower = |s: &str| s.to_lowercase().into_bytes();
+        match self.language {
+            // Characters without a weight only (`-`): told by themselves.
+            Some(l) => match calc::collate::primary(l, text) {
+                k if k.is_empty() => [&[0], lower(text).as_slice()].concat(),
+                k => k,
+            },
+            None => lower(&typed_in(text.trim(), self.dt, &self.locale).to_text()),
+        }
+    }
+}
+
 /// [`Database::known`]: by unique or existing-value field, how many records
-/// hold each value; by value list, its items. In lower case (ASCII).
+/// hold each value ([`Same::key`]); by value list, its items, in lower case
+/// (ASCII).
 #[derive(Default)]
 pub(crate) struct Known {
-    values: HashMap<u32, HashMap<String, usize>>,
+    values: HashMap<u32, (Same, HashMap<Vec<u8>, usize>)>,
     lists: HashMap<u32, HashSet<String>>,
 }
 
@@ -158,15 +182,17 @@ impl Known {
         old: Option<&BTreeMap<u32, String>>,
         new: Option<&BTreeMap<u32, String>>,
     ) {
-        for (f, n) in &mut self.values {
-            if let Some(c) = old
-                .and_then(|v| v.get(f))
-                .and_then(|s| n.get_mut(&s.to_ascii_lowercase()))
-            {
+        for (f, (same, n)) in &mut self.values {
+            let old = old.and_then(|v| v.get(f));
+            let new = new.and_then(|v| v.get(f));
+            if old == new {
+                continue;
+            }
+            if let Some(c) = old.and_then(|s| n.get_mut(&same.key(s))) {
                 *c = c.saturating_sub(1);
             }
-            if let Some(s) = new.and_then(|v| v.get(f)) {
-                *n.entry(s.to_ascii_lowercase()).or_default() += 1;
+            if let Some(s) = new {
+                *n.entry(same.key(s)).or_default() += 1;
             }
         }
     }
@@ -2930,6 +2956,14 @@ impl Database {
         self.validate_with(table, record, true, Some(k))
     }
 
+    pub(crate) fn same_values(&self, table: u32, f: &Field) -> Same {
+        Same {
+            dt: f.data_type,
+            language: find::text_language(self, table, f.id),
+            locale: self.locale.clone(),
+        }
+    }
+
     /// What validating many records of `table` one after the other needs,
     /// read once.
     pub(crate) fn known(&self, table: u32) -> Known {
@@ -2941,10 +2975,12 @@ impl Database {
         for f in t.fields.iter().filter(|f| f.kind == FieldKind::Normal) {
             let v = f.def.validation();
             if v.unique || v.existing {
-                let n = k.values.entry(f.id).or_default();
+                let same = self.same_values(table, f);
+                let mut n: HashMap<Vec<u8>, usize> = HashMap::new();
                 for s in t.records.iter().filter_map(|r| r.values.get(&f.id)) {
-                    *n.entry(s.to_ascii_lowercase()).or_default() += 1;
+                    *n.entry(same.key(s)).or_default() += 1;
                 }
+                k.values.insert(f.id, (same, n));
             }
             // ponytail: a list of this very table's values follows the
             // records written, so it is read again for each.
@@ -3018,15 +3054,18 @@ impl Database {
         let v = f.def.validation();
         let typed = typed_in(text, f.data_type, &self.locale);
         let set = !text.trim().is_empty();
-        let same = |o: &Record| {
-            o.values
-                .get(&f.id)
-                .is_some_and(|x| x.eq_ignore_ascii_case(text))
-        };
         // Whether another record holds the value (this one does).
+        // ponytail: every record's key is made each time; look in the
+        // field's index if committing into large tables gets slow.
         let elsewhere = || match known.and_then(|k| k.values.get(&f.id)) {
-            Some(n) => n.get(&text.to_ascii_lowercase()).is_some_and(|n| *n > 1),
+            Some((same, n)) => n.get(&same.key(text)).is_some_and(|n| *n > 1),
             None => {
+                let by = self.same_values(t.id, f);
+                let key = by.key(text);
+                let same = |o: &Record| {
+                    let x = o.values.get(&f.id);
+                    x.is_some_and(|x| x == text || by.key(x) == key)
+                };
                 let mut others = t.records.iter().enumerate().filter(|(i, _)| *i != record);
                 others.any(|(_, o)| {
                     work::read();
