@@ -296,7 +296,7 @@ web build returns 3).
 | Record modification count (key 252) written on save | ✅ verified in FileMaker Pro 26 (`Get ( RecordModificationCount )`) |
 | 8-byte index keys pushed as `38 08` (`20 FE` there failed FileMaker Server's consistency check, also for a plain rewrite of a FileMaker file with a 12-digit number indexed) | ✅ |
 | Files saved by BaseCraft, edited and saved again by FileMaker, read back | ✅ verified |
-| Auto-enter values (serials, UUIDs, stamps) on records created by BaseCraft | ⏳ |
+| Auto-enter values (serials, UUIDs, stamps) on records created by BaseCraft | ✅ |
 | Repeating fields and container data (`Database::save`, `containers::save_containers`: new files, shared copies, use counts) | ✅ verified in FileMaker: it reads the repetitions and pictures BaseCraft wrote (GetContainerAttribute MD5), adds its own records, repetitions and files after them, and BaseCraft reads those back |
 | Files marked cleanly closed (page 0 flag 0x800 = `AC`, file sequence number) | ✅ verified: FileMaker opens and closes them unchanged (an unclean file gets checked and rewritten) |
 | Calculation compiler: source text → token stream (key 5) and compiled form (key 6) FileMaker evaluates (`fmp12::calc::compile`) | ✅ 1,890 FileMaker-compiled calculations and all 5,214 template calculations (fields, scripts, layouts, comments included) byte for byte; one compiler for schema and scripts |
