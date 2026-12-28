@@ -399,6 +399,9 @@ impl engine::FrontWindow for FrontWindow {
     }
 
     fn get(&self, db: &Database, at: (u32, u32, Option<usize>), flag: &str) -> Option<Value> {
+        if flag.eq_ignore_ascii_case("SortState") {
+            return Some(Value::int(self.0.sort_state() as i64));
+        }
         crate::host_gets::get(&mut self.seen(db, at), flag)
     }
 }

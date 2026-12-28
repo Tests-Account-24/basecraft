@@ -205,42 +205,6 @@ fn literal(c: &Calc) -> Option<String> {
     crate::calc::literal(&c.0)
 }
 
-/// `u32 count`, then the stored sort entries, encoded by `fmstore`
-/// (SCR-15 §2.2, FND-04 §2.9): no summary field, no language. A value
-/// list order is written with direction `02`, reversed with `01` (FND-04
-/// v1.2 §2.9.1).
-fn encode_sort(keys: &[(FieldRef, SortOrder)]) -> Vec<u8> {
-    use fmstore::relations::SortEntry;
-    let mut list = Vec::new();
-    let mut n = 0u32;
-    for (f, o) in keys {
-        let mut e = SortEntry::new(
-            crate::valuelists::occ(f.to),
-            f.field,
-            *o == SortOrder::Descending,
-        );
-        e.rep = f.repetition.to_be_bytes();
-        match o {
-            SortOrder::Custom(v) => {
-                e.value_list = Some(*v);
-                e.direction = fmstore::relations::VALUE_LIST;
-            }
-            SortOrder::CustomReversed(v) => {
-                e.value_list = Some(*v);
-                e.direction = fmstore::relations::DESCENDING;
-            }
-            _ => {}
-        }
-        // An identifier too large for a key number is left out.
-        let mut b = Vec::new();
-        if e.encode(&mut b).is_some() {
-            list.extend(b);
-            n += 1;
-        }
-    }
-    [n.to_be_bytes().to_vec(), list].concat()
-}
-
 /// `04 03 D0 hi lo`: a table occurrence slot.
 fn to_slot(to: u32) -> Vec<u8> {
     let mut out = vec![4, 3, 0xD0];
@@ -383,9 +347,18 @@ impl Step {
                 }
             }
             StepParams::Sort { keys, .. } => {
-                for (f, o) in keys {
-                    *f = m.field(*f)?;
-                    if let SortOrder::Custom(v) | SortOrder::CustomReversed(v) = o {
+                for k in keys {
+                    let f = m.field(k.at())?;
+                    (k.to, k.field) = (f.to, f.field);
+                    if let Some((to, field)) = &mut k.summary {
+                        let f = m.field(FieldRef {
+                            to: *to,
+                            field: *field,
+                            repetition: 1,
+                        })?;
+                        (*to, *field) = (f.to, f.field);
+                    }
+                    if let SortOrder::Custom(v) | SortOrder::CustomReversed(v) = &mut k.order {
                         *v = m.value_list(*v)?;
                     }
                 }
@@ -745,7 +718,7 @@ impl Step {
                 if !same {
                     p.kv.remove(&(vec![], 10));
                     if !keys.is_empty() {
-                        p.put(&[], 10, encode_sort(keys));
+                        p.put(&[], 10, crate::graph::sort_bytes(keys));
                     }
                 }
             }
@@ -1175,18 +1148,15 @@ fn rename(entries: &mut Vec<Entry>, add: &mut Vec<Entry>, s: &Script) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scripts::SortOrder;
 
     /// FND-04 v1.2 §2.9.1: a value-list key is written with direction
     /// `02`, its reverse with `01`, and both read back.
     #[test]
     fn value_list_sort_directions() {
-        let f = FieldRef {
-            to: 130,
-            field: 4,
-            repetition: 1,
-        };
-        let keys = [(f, SortOrder::Custom(2)), (f, SortOrder::CustomReversed(2))];
-        let b = encode_sort(&keys);
+        let keys = [SortOrder::Custom(2), SortOrder::CustomReversed(2)]
+            .map(|o| crate::graph::SortKey::new(130, 4, o));
+        let b = crate::graph::sort_bytes(&keys);
         let entry = |dir: u8| [2, 1, 2, dir, 0, 0, 0, 0];
         assert!(b.windows(8).any(|w| w == entry(2)));
         assert!(b.ends_with(&entry(1)));
@@ -1200,7 +1170,7 @@ mod tests {
         let sort = StepParams::Sort {
             dialog: false,
             restore: true,
-            keys: vec![(FieldRef::default(), SortOrder::Ascending)],
+            keys: vec![(FieldRef::default(), SortOrder::Ascending).into()],
         };
         let find = StepParams::Find {
             pause: false,

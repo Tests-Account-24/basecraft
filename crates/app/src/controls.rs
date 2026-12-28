@@ -130,6 +130,9 @@ pub(crate) fn list_rows(
         }
     }
     at.pass = pass;
+    // Values gone while it is open (a script, another window).
+    at.row = at.row.filter(|r| *r < n);
+    at.sorted = at.sorted.filter(|s| s.len() == values.len());
 
     if typing.is_none() {
         // Room for the check mark.
@@ -519,12 +522,13 @@ fn rest_of<'a>(value: &'a str, typed: &str) -> Option<&'a str> {
 /// LAY-15 §2.5, *Auto-complete using value list*: the text `s` just typed
 /// in the editor `edit` of a closed list, completed with the first value of
 /// `list`, in its order, that starts with it, an exact one first: the text
-/// to show, and that value.
+/// to show, and that value. `form`: a value as the editor writes it.
 pub(crate) fn completion(
     ui: &egui::Ui,
     edit: egui::Id,
     list: &crate::memo::Items,
     s: &str,
+    form: impl Fn(&String) -> String,
 ) -> Option<(String, String)> {
     use egui::{Event, ImeEvent, Key};
     // Not what Backspace left.
@@ -544,9 +548,15 @@ pub(crate) fn completion(
     if s.is_empty() || typed != Some(true) || !at_end {
         return None;
     }
-    let exact = || list.0.iter().find(|v| rest_of(v, s) == Some(""));
-    let value = exact().or_else(|| list.0.iter().find(|v| rest_of(v, s).is_some()))?;
-    Some((format!("{s}{}", rest_of(value, s)?), value.clone()))
+    let mut first = None;
+    for value in list.0.iter().map(form) {
+        match rest_of(&value, s) {
+            Some("") => return Some((s.to_string(), value)),
+            Some(rest) if first.is_none() => first = Some((format!("{s}{rest}"), value)),
+            _ => {}
+        }
+    }
+    first
 }
 
 /// The text of `edit` is `done`'s ([`completion`]) after `typed` characters:

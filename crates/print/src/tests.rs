@@ -134,6 +134,7 @@ fn db(rows: &[(&str, &str, &str)]) -> Database {
         recalc: Default::default(),
         windows: Default::default(),
         external_lists: Default::default(),
+        scripts: Vec::new(),
         external: Default::default(),
         closed: Vec::new(),
         origin: None,
@@ -2134,11 +2135,8 @@ fn portal_prints_sorted_rows() {
     portal.kind = 9;
     portal.bounds.bottom = 50.0;
     portal.portal = Some((T as u64, 2, 1));
-    portal.portal_sort = vec![fmp12::graph::SortKey {
-        to: T,
-        field: NAME,
-        descending: true,
-    }];
+    let descending = fmp12::scripts::SortOrder::Descending;
+    portal.portal_sort = vec![fmp12::graph::SortKey::new(T, NAME, descending)];
     let mut name = obj(2, 0.0, 0.0, Some(NAME), None);
     name.parent = Some(1);
     let mut unprinted = obj(3, 0.0, 130.0, None, Some("Delete"));

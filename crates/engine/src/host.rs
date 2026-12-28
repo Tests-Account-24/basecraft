@@ -1,7 +1,10 @@
 //! Describes the database to the calculation engine (design functions,
 //! ExecuteSQL, GetNthRecord…).
 
+use std::collections::BTreeSet;
+
 use calc::schema as cs;
+use fmp12::layouts::{Layout, LayoutObject, field_flags, kind};
 use fmp12::schema::{DataType, FieldKind};
 use fmp12::valuelists::Source;
 
@@ -18,7 +21,91 @@ fn data_type(d: DataType) -> cs::DataType {
     }
 }
 
+/// FieldStyle's word for a field object's control style.
+fn field_style(o: &LayoutObject) -> &'static str {
+    match o.display {
+        0 if o.field_flags & field_flags::FO_SCROLL_BAR != 0 => "Scrolling",
+        1 => "Popuplist",
+        2 => "Popupmenu",
+        3 => "Checkbox",
+        4 => "RadioButton",
+        6 => "Calendar",
+        _ => "Standard",
+    }
+}
+
 impl Database {
+    /// The objects of `s`'s layouts, which [`Self::calc_schema`] leaves out
+    /// (GetNextSerialValue and ExecuteSQL do not need them).
+    pub(crate) fn describe_objects(&self, s: &mut cs::Schema) {
+        for d in &mut s.layouts {
+            if let Some(l) = self.layouts.iter().find(|l| l.id as u64 == d.id) {
+                // A popover is listed inside its button (LAY-02 §2.9).
+                let held: BTreeSet<u64> = (l.objects.iter())
+                    .filter(|o| o.kind == kind::POPOVER_BUTTON)
+                    .filter_map(|o| o.popover)
+                    .collect();
+                let top = |o: &&LayoutObject| o.parent.is_none() && !held.contains(&o.id);
+                d.objects = (l.objects.iter().filter(top))
+                    .map(|o| self.describe_object(l, &held, o, 0))
+                    .collect();
+            }
+        }
+    }
+
+    fn describe_object(
+        &self,
+        l: &Layout,
+        held: &BTreeSet<u64>,
+        o: &LayoutObject,
+        depth: usize,
+    ) -> cs::LayoutObject {
+        let mine = |x: &LayoutObject| match held.contains(&x.id) {
+            true => o.kind == kind::POPOVER_BUTTON && o.popover == Some(x.id),
+            false => x.parent == Some(o.id),
+        };
+        let field = o.field.and_then(|(to, f, _)| {
+            let to = (to & 0xFFF) as u32;
+            let name = &self.occurrences.iter().find(|x| x.id == to)?.name;
+            Some(format!(
+                "{name}::{}",
+                self.table_of(to)?.field(f as u32)?.name
+            ))
+        });
+        let list = o.value_list.filter(|_| o.field.is_some());
+        let b = l.absolute(o);
+        cs::LayoutObject {
+            name: o.name.clone(),
+            field,
+            bounds: [b.left, b.top, b.right, b.bottom],
+            rotation: fmstore::themes::style_rotation(&o.style_raw) as f64 / 10.0,
+            style: field_style(o).into(),
+            value_list: list
+                .and_then(|id| self.value_lists.iter().find(|v| v.id == id))
+                .map_or(String::new(), |v| v.name.clone()),
+            repetitions_shown: o.repetitions.max(1) as u32,
+            // 🔸 Where FileMaker stores « horizontal » is not known: the
+            // default, as BaseCraft draws them.
+            vertical: true,
+            is_group: matches!(
+                o.kind,
+                8 | kind::PORTAL
+                    | kind::TAB_CONTROL
+                    | kind::TAB_PANEL
+                    | kind::POPOVER_BUTTON
+                    | kind::POPOVER
+                    | kind::SLIDE_CONTROL
+                    | kind::SLIDE_PANEL
+                    | kind::BUTTON_BAR
+            ),
+            // (A damaged file may hold an object that is its own parent.)
+            children: (l.objects.iter())
+                .filter(|x| depth < 32 && x.id != o.id && mine(x))
+                .map(|x| self.describe_object(l, held, x, depth + 1))
+                .collect(),
+        }
+    }
+
     /// Schema description for calc's design functions.
     pub fn calc_schema(&self, file: &str) -> cs::Schema {
         let to_name = |id: u32| {
@@ -123,11 +210,20 @@ impl Database {
                     id: l.id as u64,
                     name: l.name.clone(),
                     occurrence: to_name((l.table_occurrence & 0xFFF) as u32),
-                    // ponytail: objects (names, nesting) not described yet.
+                    // [`Self::describe_objects`].
                     objects: Vec::new(),
                 })
                 .collect(),
-            scripts: Vec::new(),
+            scripts: self
+                .scripts
+                .iter()
+                // One of no access is not listed.
+                .filter(|(id, _)| self.script_access(*id) != fmp12::security::NO_ACCESS)
+                .map(|(id, name)| cs::Named {
+                    id: *id as u64,
+                    name: name.clone(),
+                })
+                .collect(),
             value_lists: self
                 .value_lists
                 .iter()

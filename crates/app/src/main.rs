@@ -255,6 +255,9 @@ struct App {
     last_sort: BTreeMap<Occ, Vec<(u32, Order)>>,
     /// The user's last sort of each occurrence: the Sort dialog opens on it.
     kept_sorts: BTreeMap<Occ, browse::Kept>,
+    /// Occurrences whose sorted found set had a sort key changed since
+    /// ([`script::Window::sort_stale`]).
+    stale_sorts: BTreeSet<Occ>,
     /// Preview mode: current page and page count.
     page: usize,
     pages: usize,
@@ -982,6 +985,7 @@ impl App {
             && let Some(e) = self.engine.as_mut()
         {
             e.scripts = self.workspace.scripts.clone();
+            d.db.set_scripts(&e.scripts);
             self.workspace.dirty = false;
         }
         let _ = ctx;
@@ -1083,6 +1087,7 @@ impl App {
                 // Scripts as written (steps get their parameter nodes).
                 if let (Some(e), Ok(list)) = (self.engine.as_mut(), fmp12::scripts::scripts(&f)) {
                     e.scripts = list;
+                    d.db.set_scripts(&e.scripts);
                     if !self.workspace.dirty {
                         self.workspace.scripts = e.scripts.clone();
                     }
@@ -1347,7 +1352,8 @@ impl App {
             return false;
         }
         let mut all = self.open_lines();
-        all.push((t, r, self.created.take() == Some((t, r))));
+        let new = self.created.take() == Some((t, r));
+        all.push((t, r, new));
         self.m8.lines.clear();
         self.m8.removed.clear();
         for &(at, i, new) in &all {
@@ -1368,6 +1374,10 @@ impl App {
         // APP-04 §2.2: a commit empties the field's history.
         self.edits.undo.clear();
         self.window_transaction("Modified", t, &[r]);
+        // A record just made leaves the sort state as it was.
+        if !new {
+            self.note_sort_key(t, r);
+        }
         self.keep_sort();
         true
     }
@@ -1393,6 +1403,8 @@ impl App {
         window.found = found.into();
         window.current = *self.current.get(&o).unwrap_or(&0);
         window.sorted = self.sorted.get(&o).copied().unwrap_or(false);
+        window.sort_stale = self.stale_sorts.contains(&o);
+        window.sort_kept = self.kept_sort(o).is_some();
         window.sort = self.sort_of(o).iter().map(|(f, _)| *f).collect();
         window.host = script::HostInfo {
             file_name: d.name.clone(),
@@ -1460,6 +1472,8 @@ impl App {
                 found: found.clone().into(),
                 current: self.current.get(&o).copied().unwrap_or(0),
                 sorted: self.sorted.get(&o) == Some(&true),
+                sort_stale: self.stale_sorts.contains(&o),
+                sort_kept: self.kept_sort(o).is_some(),
                 sort: self.sort_of(o).iter().map(|k| k.0).collect(),
                 sorted_now: false,
             };
@@ -1476,6 +1490,7 @@ impl App {
         self.found.clear();
         self.current.clear();
         self.sorted.clear();
+        self.stale_sorts.clear();
         let shown = window.found_state(self.table_in(here).unwrap_or(0));
         let saved = window.saved.into_iter();
         let saved = saved.map(|(to, s)| (Occ(to), std::sync::Arc::unwrap_or_clone(s)));
@@ -1484,6 +1499,9 @@ impl App {
             self.found.insert(o, s.found.into_inner());
             self.current.insert(o, s.current);
             self.sorted.insert(o, s.sorted);
+            if s.sort_stale {
+                self.stale_sorts.insert(o);
+            }
         }
         // Read once: a sort the user makes later is his. The other found
         // sets are the app's now.
@@ -1648,6 +1666,9 @@ impl App {
                 self.park_new(front, t, r);
             }
         }
+        // « Conserver l'ordre de tri »: a script changed a key of the
+        // user's sort.
+        self.keep_sorts();
         self.settle_parked();
         self.settle_lines();
         // FND-08: the script's Perform Finds join the recent finds (🔸
@@ -2652,6 +2673,7 @@ impl App {
                             && list.len() != e.scripts.len()
                         {
                             e.scripts = list;
+                            d.db.set_scripts(&e.scripts);
                             if !self.workspace.dirty {
                                 self.workspace.scripts = e.scripts.clone();
                             }
@@ -4873,7 +4895,7 @@ fn new_portal_row(
         let more = list_more(ui.ctx(), doc, c, id, dirty);
         let (items, auto) = drop_items(ui, doc, c, id, vl);
         if auto && e.changed() {
-            completed = controls::completion(ui, id, &items, &s);
+            completed = controls::completion(ui, id, &items, &s, String::clone);
         }
         let field = (id, display::text_box(lk, c.kind, r), c.field_flags);
         let keys = (&keys[..], file_language(doc));
@@ -5302,7 +5324,7 @@ fn draw_field(
                     if *auto
                         && editable
                         && e.changed()
-                        && let Some(done) = controls::completion(ui, id, list, s)
+                        && let Some(done) = controls::completion(ui, id, list, s, String::clone)
                     {
                         let typed = s.chars().count();
                         s.clone_from(&done.0);
@@ -5428,7 +5450,13 @@ fn draw_field(
                 .map(|l| doc.db.eval_tokens(l, c.at.0, c.at.1, c.at.2).to_text());
             // Data formats show while the field is not being edited.
             let edit_id = field_id(ui.scope_id(), o.id, c.row(), rep);
-            let shown = if ui.memory(|m| m.has_focus(edit_id)) || controls::concealed(o) {
+            // (Its editor is drawn once more after it: it tells the field is
+            // left, which the formatted text does not.)
+            let entered = ui.data(|d| d.get_temp::<String>(edit_id.with("before")));
+            let shown = if ui.memory(|m| m.has_focus(edit_id))
+                || controls::concealed(o)
+                || entered.is_some()
+            {
                 None
             } else {
                 let stored = doc.db.stored_rep(t, rec, field, rep);
@@ -5610,7 +5638,7 @@ fn draw_field(
                         let keys = controls::drop_keys(ui, edit_id);
                         // Showing only its second field, a list names the
                         // value there while the field is not entered.
-                        let named = (dropped.as_ref().filter(|_| !focused))
+                        let named = (dropped.as_ref().filter(|_| !focused && entered.is_none()))
                             .and_then(|l| Some((l.1.get(&*s)?.clone(), None)));
                         let shown = named.or(shown);
                         let held = system_edit(ui, edit_id, s, sys_loc.as_ref());
@@ -5764,9 +5792,14 @@ fn draw_field(
                                 *s = v;
                                 changed = true;
                             }
+                            // The edit box holds the system's form.
+                            let form = |v: &String| match &sys_loc {
+                                Some((d, loc)) if held.is_some() => system_form(v, *d, loc),
+                                _ => v.clone(),
+                            };
                             if auto
                                 && r.changed()
-                                && let Some(done) = controls::completion(ui, edit_id, list, s)
+                                && let Some(done) = controls::completion(ui, edit_id, list, s, form)
                             {
                                 let typed = s.chars().count();
                                 s.clone_from(&done.0);
@@ -5784,11 +5817,8 @@ fn draw_field(
                                 Some(controls::Pick::Value(v)) => Some(v),
                                 None => None,
                             };
-                            // The edit box holds the system's form.
-                            if let (Some(v), Some((d, loc)), true) =
-                                (&mut pick, &sys_loc, held.is_some())
-                            {
-                                *v = system_form(v, *d, loc);
+                            if let Some(v) = &mut pick {
+                                *v = form(v);
                             }
                             if pick.as_ref().is_some_and(|v| v != s) && prohibited {
                                 ui.data_mut(|d| d.insert_temp(edit_id.with("refocus"), true));
@@ -5887,6 +5917,10 @@ fn draw_field(
                         let leaving = (r.lost_focus() && !refusing)
                             .then(|| ui.data_mut(|d| d.remove_temp::<String>(was)))
                             .flatten();
+                        // Not drawn when it was left: the format is back.
+                        if !(r.has_focus() || r.lost_focus() || refusing) {
+                            ui.data_mut(|d| d.remove::<String>(was));
+                        }
                         // (egui says so of a read-only text too.)
                         if r.changed() && entry != FieldEntry::Selectable {
                             changed = true;
@@ -6494,6 +6528,9 @@ impl App {
             && let Some(e) = self.engine.as_mut()
         {
             e.scripts = self.workspace.scripts.clone();
+            if let Some(d) = self.doc.as_mut() {
+                d.db.set_scripts(&e.scripts);
+            }
             self.workspace.dirty = false;
             self.dirty = true;
         }

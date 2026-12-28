@@ -79,7 +79,9 @@ fn main() {
         ),
         (
             "tdel",
-            edit(&f, |e| e.delete_table(tlast.ok_or_else(none)?).map_err(s)),
+            edit(&f, |e| {
+                e.delete_table(tlast.ok_or_else(none)?, true).map_err(s)
+            }),
         ),
         (
             "fadd",

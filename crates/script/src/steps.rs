@@ -4,6 +4,7 @@
 //! was read from steps pasted into FileMaker Pro 26 (FORMAT.md §8).
 
 use super::*;
+use fmp12::scripts::SortOrder;
 use fmstore::runtime::editsteps::Edit;
 use fmstore::runtime::windowsteps;
 
@@ -1062,11 +1063,13 @@ impl Engine {
                 };
                 let (table, to, _) = Self::context(host);
                 let mut found = host.window().found.clone();
-                sort(host.db(), to, &mut found, &[(f, o)], false);
+                engine::sort_stored(host.db(), to, &mut found, &[(f, o).into()], false);
                 let fields = crate::sort_fields(host.db(), table, std::iter::once(f));
                 let w = host.window();
                 w.reorder(found);
                 w.sorted = true;
+                w.sort_stale = false;
+                w.sort_kept = false;
                 w.sorted_now = true;
                 w.sort = fields;
                 Ok(Flow::Next)

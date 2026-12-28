@@ -96,6 +96,8 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Changed
 
+- `basecraft-cli schema delete … table` keeps the table's occurrences;
+  `--with-occurrences` deletes them too.
 - Large tables: typing in a field, typing next to a large portal and lookups
   are much faster. Opening a file and saving after each commit take about a
   third of the time (measured with 60,000 records).
@@ -245,6 +247,32 @@ All notable changes to BaseCraft are listed here. The format follows
   dialog has a menu of the sheets when there are several.
 - Containers stored as a reference show their picture and can be exported; Export
   Field Contents without a stored file saves the container's file, not its name.
+- Relationships, portals and the Sort Records step sorted by a value list, with a
+  language or regrouped by a summary field now sort that way. OK in Edit
+  Relationship no longer drops these options from the file.
+- A sort by a related number or date field compares numbers and dates, in French
+  files too; portals can be sorted by a related field.
+- Manage Database: deleting a table keeps its occurrences and relationships unless
+  « Also delete occurrences of these tables in the graph » is checked, as in
+  FileMaker. They can then be pointed to another table.
+- Manage Database: BaseCraft asks before a field becomes a calculation or a
+  summary, or stops being a container, since its content is replaced or lost.
+- Finds: `//` is today's date in comparisons and ranges; finds and Quick Find look
+  in every repetition of a field.
+- `Get ( SortState )` returns 2 when a sort field was changed after the sort and the
+  records were not sorted again; it stays 1 while « Keep records in sorted order »
+  is on, and when a record is created.
+- `GetNextSerialValue`, `RelationInfo`, `LayoutObjectNames`, `FieldAnnotation` and
+  `FieldDisplayNames` accept `Get ( FileName )`; the design functions on scripts,
+  fields and layout objects answer for the file's own.
+- Pasting layout objects whose popovers are nested very deeply no longer crashes;
+  pasted objects with impossible positions are brought back within limits.
+- Auto-complete in a date, time or timestamp drop-down list uses the system's form
+  when the file uses system formats, so the right date is stored.
+- Return in a pop-up menu whose value list got shorter while it was open no longer
+  crashes.
+- A field showing a formatted value, or the second field of its value list, runs
+  OnObjectExit each time it is left.
 - Send Mail: several recipients are separate addresses again, line breaks reach
   the message, and a mail too long to hand over is reported instead of lost.
 - Sorting from the context menu on a related field sorts by that field.

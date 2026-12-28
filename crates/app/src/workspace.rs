@@ -2662,16 +2662,18 @@ impl StepEditor {
                 ui.checkbox(dialog, tr("With dialog"));
                 ui.checkbox(restore, tr("Specify sort order"));
                 let mut remove = None;
-                for (i, (f, o)) in keys.iter_mut().enumerate() {
+                for (i, k) in keys.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
-                        let mut ff = Some(*f);
+                        let mut ff = Some(k.at());
                         field_picker(ui, ("sort", i), doc, &mut ff);
-                        if let Some(x) = ff {
-                            *f = x;
+                        // Another field: without this one's language and
+                        // summary field.
+                        if let Some(x) = ff.filter(|x| *x != k.at()) {
+                            *k = (x, k.order).into();
                         }
-                        let mut desc = *o == SortOrder::Descending;
+                        let mut desc = k.order == SortOrder::Descending;
                         if ui.checkbox(&mut desc, tr("Descending")).changed() {
-                            *o = if desc {
+                            k.order = if desc {
                                 SortOrder::Descending
                             } else {
                                 SortOrder::Ascending
@@ -2688,7 +2690,7 @@ impl StepEditor {
                 if ui.button(tr("Add sort field")).clicked()
                     && let Some(f) = first_field(doc)
                 {
-                    keys.push((f, SortOrder::Ascending));
+                    keys.push((f, SortOrder::Ascending).into());
                     *restore = true;
                 }
             }

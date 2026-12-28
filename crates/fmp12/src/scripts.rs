@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::graph::to_ref;
+use crate::graph::{SortKey, to_ref};
 use crate::{Chunk, Error, File, int_path, path_int, pb::Msg, text};
 
 /// Size of one step record in key 4 of a script node. The last record of
@@ -392,7 +392,7 @@ pub enum StepParams {
     Sort {
         dialog: bool,
         restore: bool,
-        keys: Vec<(FieldRef, SortOrder)>,
+        keys: Vec<SortKey>,
     },
     RefreshWindow {
         flush_joins: bool,
@@ -660,30 +660,16 @@ pub fn find_requests(p: &RawParams) -> Vec<FindRequest> {
 }
 
 /// Sort specification (step key `0A`, SCR-15 §2.2): u32 count, then the
-/// stored sort entries, read by `fmstore` (FND-04 §2.9). The summary
-/// field and language of an entry are not kept.
-pub(crate) fn sort_spec(b: &[u8]) -> Vec<(FieldRef, SortOrder)> {
-    use fmstore::scripts::SortEntry;
+/// stored sort entries, read by `fmstore` (FND-04 §2.9).
+pub(crate) fn sort_spec(b: &[u8]) -> Vec<SortKey> {
     let mut r = b.get(4..).unwrap_or_default();
     let mut out = Vec::new();
     for _ in 0..be(b.get(..4).unwrap_or_default()) {
-        let Some((e, rest)) = SortEntry::take(r) else {
+        let Some((e, rest)) = fmstore::scripts::SortEntry::take(r) else {
             break;
         };
         r = rest;
-        use fmstore::runtime::foundsteps::{SortDir, sort_order};
-        let order = match sort_order(&e) {
-            SortDir::ValueList(v) => SortOrder::Custom(crate::store_id(v)),
-            SortDir::ReversedValueList(v) => SortOrder::CustomReversed(crate::store_id(v)),
-            SortDir::Descending => SortOrder::Descending,
-            SortDir::Ascending => SortOrder::Ascending,
-        };
-        let field = FieldRef {
-            to: crate::store_id(e.occ),
-            field: crate::store_id(e.field),
-            repetition: u16::from_be_bytes(e.rep),
-        };
-        out.push((field, order));
+        out.push(SortKey::read(&e));
     }
     out
 }
@@ -752,6 +738,15 @@ struct RawScript {
 }
 
 pub fn scripts(file: &File) -> Result<Vec<Script>, Error> {
+    read_scripts(file, true)
+}
+
+/// [`scripts`] without their steps' parameters: names, ids and folders.
+pub fn scripts_outline(file: &File) -> Result<Vec<Script>, Error> {
+    read_scripts(file, false)
+}
+
+fn read_scripts(file: &File, params: bool) -> Result<Vec<Script>, Error> {
     let mut out: BTreeMap<u32, Script> = BTreeMap::new();
     let mut raw: BTreeMap<u32, RawScript> = BTreeMap::new();
     // Display order: `[17].[1].[3]` maps a u32 position to a script id.
@@ -793,7 +788,7 @@ pub fn scripts(file: &File) -> Result<Vec<Script>, Error> {
                         .long_list
                         .insert(*key, data.to_vec());
                 }
-                ([17, 5, id, 5, n, rest @ ..], c) => {
+                ([17, 5, id, 5, n, rest @ ..], c) if params => {
                     raw.entry(*id)
                         .or_default()
                         .params
@@ -1029,23 +1024,9 @@ mod tests {
         .concat());
         assert_eq!(
             sort_spec(&b),
-            vec![
-                (
-                    FieldRef {
-                        to: 130,
-                        field: 1,
-                        repetition: 1
-                    },
-                    SortOrder::Ascending
-                ),
-                (
-                    FieldRef {
-                        to: 130,
-                        field: 4,
-                        repetition: 1
-                    },
-                    SortOrder::Custom(2)
-                ),
+            [
+                SortKey::new(130, 1, SortOrder::Ascending),
+                SortKey::new(130, 4, SortOrder::Custom(2)),
             ]
         );
     }

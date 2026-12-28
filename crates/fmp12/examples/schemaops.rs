@@ -45,7 +45,7 @@ fn main() {
             }
             "delete-table" => {
                 let tid = t(p[1]);
-                ed.delete_table(tid).unwrap()
+                ed.delete_table(tid, true).unwrap()
             }
             "rename-field" => {
                 let tid = t(p[1]);

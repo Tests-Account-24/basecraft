@@ -61,8 +61,9 @@ use engine::replace::{
     Direction, FindReplace, Hit, ReplaceWith, find_next, replace_field_contents,
 };
 use engine::{Database, Request};
+use fmp12::graph::SortKey;
 use fmp12::scripts::{
-    Calc, FieldRef, LayoutDest, RecordDest, Script, SortOrder, Step, StepParams, Target, id,
+    Calc, FieldRef, LayoutDest, RecordDest, Script, Step, StepParams, Target, id,
 };
 
 /// FileMaker error codes the engine reports.
@@ -126,6 +127,13 @@ pub struct Window {
     /// Current record: index into `found`.
     pub current: usize,
     pub sorted: bool,
+    /// A sort key of a record was changed and the found set not sorted
+    /// again since: `Get ( SortState )` is 2 (FND-04 §2.8, M07).
+    pub sort_stale: bool,
+    /// The user's sort, « Keep records in sorted order » on: the host sorts
+    /// the set again once the script is done, and the state stays 1 (§2.8,
+    /// M03).
+    pub sort_kept: bool,
     /// Fields of the layout's table the found set is sorted by, in order
     /// (GetSummary needs its break field among them); empty when unsorted.
     pub sort: Vec<u32>,
@@ -197,6 +205,10 @@ pub struct FoundState {
     pub found: engine::Tracked<Vec<usize>>,
     pub current: usize,
     pub sorted: bool,
+    /// [`Window::sort_stale`].
+    pub sort_stale: bool,
+    /// [`Window::sort_kept`].
+    pub sort_kept: bool,
     pub sort: Vec<u32>,
     /// [`Window::sorted_now`].
     pub sorted_now: bool,
@@ -270,6 +282,15 @@ impl Window {
         self.style() >= fmstore::windows::STYLE_DIALOG
     }
 
+    /// `Get ( SortState )`: 0 unsorted, 1 sorted, 2 partly sorted.
+    pub(crate) fn sort_state(&self) -> usize {
+        match (self.sorted, self.sort_stale && !self.sort_kept) {
+            (false, _) => 0,
+            (true, false) => 1,
+            (true, true) => 2,
+        }
+    }
+
     /// The found set shown, on table `table`.
     pub fn found_state(&self, table: u32) -> FoundState {
         FoundState {
@@ -277,6 +298,8 @@ impl Window {
             found: self.found.clone(),
             current: self.current,
             sorted: self.sorted,
+            sort_stale: self.sort_stale,
+            sort_kept: self.sort_kept,
             sort: self.sort.clone(),
             sorted_now: self.sorted_now,
         }
@@ -305,6 +328,8 @@ impl Window {
         self.found = s.found;
         self.current = s.current;
         self.sorted = s.sorted;
+        self.sort_stale = s.sort_stale;
+        self.sort_kept = s.sort_kept;
         self.sort = s.sort;
         self.sorted_now = s.sorted_now;
     }
@@ -441,6 +466,8 @@ impl Default for Window {
             found: Default::default(),
             current: 0,
             sorted: false,
+            sort_stale: false,
+            sort_kept: false,
             sort: Vec::new(),
             sorted_now: false,
             requests: Vec::new(),
@@ -2945,7 +2972,7 @@ impl Engine {
         if let Some(t) = db.table(table) {
             flags.insert("layouttablename", Value::text(&t.name));
         }
-        flags.insert("sortstate", num(w.sorted as usize));
+        flags.insert("sortstate", num(w.sort_state()));
         let state = self.open_state(db, &w, table, record);
         flags.insert("recordopenstate", num(state));
         flags.insert("recordopencount", num(self.open_count(db, w.id)));
@@ -3285,6 +3312,22 @@ impl Engine {
             self.check_commit(host, o, skip)?;
         }
         self.commit_foreign(host, skip)?;
+        for (table, r, old) in &open {
+            let (shown, ..) = Self::context(host);
+            let w = host.window();
+            // Looked for only while the order holds.
+            if let Some(old) = old
+                && shown == *table
+                && w.sorted
+                && !w.sort_stale
+            {
+                let sort = w.sort.clone();
+                if sort_key_changed(host.db(), *table, *r, old, &sort) {
+                    let w = host.window();
+                    w.sort_stale = w.found.contains(r);
+                }
+            }
+        }
         for o in &open {
             self.settle(host.db(), me, o);
         }
@@ -4146,15 +4189,17 @@ impl Engine {
             }
             (StepParams::Sort { keys, dialog, .. }, id::SORT) => {
                 self.commit(host)?;
-                may_sort(host.db(), keys.iter().map(|k| k.0))?;
+                may_sort(host.db(), keys.iter().map(|k| k.at()))?;
                 if !keys.is_empty() {
                     let (table, to, _) = Self::context(host);
                     let mut found = host.window().found.clone();
-                    sort(host.db(), to, &mut found, keys, false);
-                    let fields = sort_fields(host.db(), table, keys.iter().map(|k| k.0));
+                    engine::sort_stored(host.db(), to, &mut found, keys, false);
+                    let fields = sort_fields(host.db(), table, keys.iter().map(SortKey::at));
                     let w = host.window();
                     w.reorder(found);
                     w.sorted = true;
+                    w.sort_stale = false;
+                    w.sort_kept = false;
                     w.sorted_now = true;
                     w.sort = fields;
                 }
@@ -4898,46 +4943,46 @@ pub fn after_removal(del: &[usize], r: usize) -> Option<usize> {
     del.binary_search(&r).err().map(|n| r - n)
 }
 
+/// Whether record `r` of `table`, `old` before it was edited, has another
+/// value in one of the fields `sort` (related keys are not looked at).
+pub fn sort_key_changed(
+    db: &Database,
+    table: u32,
+    r: usize,
+    old: &engine::Record,
+    sort: &[u32],
+) -> bool {
+    let Some((t, now)) = db.table(table).and_then(|t| Some((t, t.records.get(r)?))) else {
+        return false;
+    };
+    let edited: std::collections::BTreeSet<u32> = (old.values.iter())
+        .filter(|(k, v)| now.values.get(k) != Some(v))
+        .chain(
+            now.values
+                .iter()
+                .filter(|(k, _)| !old.values.contains_key(k)),
+        )
+        .map(|(k, _)| engine::split_rep_key(*k).0)
+        .collect();
+    if edited.is_empty() {
+        return false;
+    }
+    let deps = db.stored_dependents(table, &edited.into_iter().collect::<Vec<_>>());
+    sort.iter().any(|f| {
+        let key = engine::rep_key(*f, 1);
+        // ponytail: an unstored calculation counts as changed with any
+        // edit of its record; its value before the edit is not known.
+        old.values.get(&key) != now.values.get(&key)
+            || deps.contains(f)
+            || (t.field(*f)).is_some_and(|f| f.calc.is_some() && !f.def.stored())
+    })
+}
+
 /// The fields of `table` among sort keys, for [`Window::sort`].
 pub fn sort_fields(db: &Database, table: u32, keys: impl Iterator<Item = FieldRef>) -> Vec<u32> {
     keys.filter(|f| db.table_of(f.to).is_some_and(|t| t.id == table))
         .map(|f| f.field)
         .collect()
-}
-
-/// Sorts a found set of the table of occurrence `from` (the layout's) by
-/// stored sort keys through [`engine::sort_from`]: fields of `from`, and
-/// fields of other occurrences as related fields followed from `from`
-/// (FND-04 §2.5). Custom orders follow the value list. `blanks_last`: empty
-/// values last in ascending order too (FND-04 §2.2).
-pub fn sort(
-    db: &Database,
-    from: u32,
-    found: &mut [usize],
-    keys: &[(FieldRef, SortOrder)],
-    blanks_last: bool,
-) {
-    use engine::fmfind::sort::Order;
-    let keys: Vec<(u32, Order)> = keys
-        .iter()
-        .map(|(f, o)| {
-            let o = match o {
-                SortOrder::Ascending => Order::Ascending,
-                SortOrder::Descending => Order::Descending,
-                SortOrder::Custom(v) => Order::ValueList(db.value_list_values_from(*v, None)),
-                SortOrder::CustomReversed(v) => {
-                    Order::ReversedValueList(db.value_list_values_from(*v, None))
-                }
-            };
-            let key = if f.to == from {
-                f.field
-            } else {
-                engine::related_key(f.to, f.field)
-            };
-            (key, o)
-        })
-        .collect();
-    engine::sort_from(db, from, found, &keys, blanks_last);
 }
 
 #[cfg(test)]

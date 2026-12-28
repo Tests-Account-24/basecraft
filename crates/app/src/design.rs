@@ -14,7 +14,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use fmp12::graph::SortKey;
 use fmp12::layouts::{Bounds, Layout, LayoutObject, Part, anchor, field_flags, part};
+use fmp12::scripts::SortOrder;
 use fmp12::theme::{self, Length, NORMAL, ObjectStyle, PropsExt, Rgba, SELF, TEXT, Unit, prop};
 
 use crate::Doc;
@@ -43,6 +45,11 @@ pub(crate) mod report;
 #[cfg(test)]
 mod sweep_tests;
 pub(crate) mod themes;
+
+/// A portal sort key the dialog adds.
+fn ascending(to: u32, field: u32) -> SortKey {
+    SortKey::new(to, field, SortOrder::Ascending)
+}
 
 const RULER: f32 = 18.0;
 /// Left margin holding the part labels (VIS-02: 20 pt, vertical text).
@@ -308,7 +315,7 @@ enum Dialog {
         /// « Nombre de rangées » and « Rangée initiale » as typed.
         rows: String,
         first: String,
-        sort: Vec<fmp12::graph::SortKey>,
+        sort: Vec<SortKey>,
         filter_on: bool,
         filter: String,
         /// Field 15.3 as edited (deletion, scroll bar bits); sort and
@@ -5159,11 +5166,7 @@ impl Designer {
                         {
                             sort.clear();
                             if sorted && let Some(f) = fields_of(*to).first() {
-                                sort.push(fmp12::graph::SortKey {
-                                    to: *to,
-                                    field: f.0,
-                                    descending: false,
-                                });
+                                sort.push(ascending(*to, f.0));
                                 *sub = 1;
                             }
                         }
@@ -5173,11 +5176,7 @@ impl Designer {
                             if sort.is_empty()
                                 && let Some(f) = fields_of(*to).first()
                             {
-                                sort.push(fmp12::graph::SortKey {
-                                    to: *to,
-                                    field: f.0,
-                                    descending: false,
-                                });
+                                sort.push(ascending(*to, f.0));
                             }
                             *sub = 1;
                         }
@@ -5303,6 +5302,7 @@ impl Designer {
                                         let mut drop = None;
                                         for (i, k) in sort.iter_mut().enumerate() {
                                             ui.horizontal(|ui| {
+                                                let field = k.field;
                                                 egui::ComboBox::from_id_salt(("pe_sort", i))
                                                     .selected_text(
                                                         fields
@@ -5319,10 +5319,21 @@ impl Designer {
                                                             );
                                                         }
                                                     });
-                                                ui.checkbox(
-                                                    &mut k.descending,
-                                                    tr("Descending order"),
-                                                );
+                                                // Another field: without this
+                                                // one's language and summary.
+                                                if k.field != field {
+                                                    *k = SortKey::new(*to, k.field, k.order);
+                                                }
+                                                let mut desc = k.order == SortOrder::Descending;
+                                                if ui
+                                                    .checkbox(&mut desc, tr("Descending order"))
+                                                    .changed()
+                                                {
+                                                    k.order = match desc {
+                                                        true => SortOrder::Descending,
+                                                        false => SortOrder::Ascending,
+                                                    };
+                                                }
                                                 if ui.button("−").clicked() {
                                                     drop = Some(i);
                                                 }
@@ -5334,11 +5345,7 @@ impl Designer {
                                         if ui.button("+").clicked()
                                             && let Some(f) = fields.first()
                                         {
-                                            sort.push(fmp12::graph::SortKey {
-                                                to: *to,
-                                                field: f.0,
-                                                descending: false,
-                                            });
+                                            sort.push(ascending(*to, f.0));
                                         }
                                         ok = ui.button(tr("OK")).clicked();
                                     },
@@ -6154,7 +6161,7 @@ impl Designer {
         &mut self,
         id: u64,
         (to, rows, first): (u32, u32, u32),
-        sort: Vec<fmp12::graph::SortKey>,
+        sort: Vec<SortKey>,
         filter_on: bool,
         filter: Option<Vec<u8>>,
         (flags, alt_row, active_row): (u64, bool, bool),

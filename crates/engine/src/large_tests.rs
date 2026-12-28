@@ -112,6 +112,49 @@ fn a_find_and_a_sort_on_a_related_field_read_each_record_a_few_times() {
     assert!(db.related(T, 0, PETS).is_empty());
 }
 
+/// A relationship sorted by a value list of a field: the list is read once,
+/// not for each record the relationship is followed from, and again once a
+/// record or the list changed.
+#[test]
+fn a_sort_by_a_field_s_value_list_reads_the_list_once() {
+    use fmp12::graph::SortKey;
+    use fmp12::scripts::SortOrder;
+    use fmp12::valuelists::{Source, ValueList};
+    let (n, m) = (200, 2000);
+    let mut db = large(n, m);
+    let list = |field| Source::Field {
+        to: PETS,
+        field,
+        second: None,
+        second_only: false,
+        sort_by_second: false,
+        related_from: None,
+        resort: None,
+    };
+    db.value_lists.push(ValueList {
+        id: 1,
+        name: "Pets".into(),
+        source: list(2),
+        raw: Vec::new(),
+    });
+    db.relationships[0].right_sort = vec![SortKey::new(PETS, 2, SortOrder::Custom(1))];
+    let all =
+        |db: &Database| -> Vec<Vec<usize>> { (0..n).map(|r| db.related(T, r, PETS)).collect() };
+    // A copy keeps nothing.
+    let fresh = |db: &Database| all(&db.clone());
+    let (reads, sets) = work::reads(|| all(&db));
+    assert!(reads < 12 * (n + m) as u64, "{reads} values read");
+    assert_eq!(sets[0].len(), 10);
+    let first = sets[0][0];
+    let last = sets[0][9];
+    db.tables[1].records[last].values.insert(2, "a".into());
+    assert_eq!(db.related(T, 0, PETS)[..2], [last, first]);
+    assert_eq!(all(&db), fresh(&db));
+    // The list of another field: the owners tie, in creation order.
+    db.value_lists[0].source = list(1);
+    assert_eq!(all(&db), fresh(&db));
+}
+
 /// Another predicate next to the `=`, and one without any.
 #[test]
 fn other_predicates_are_still_checked() {

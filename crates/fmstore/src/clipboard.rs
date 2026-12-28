@@ -1165,7 +1165,11 @@ fn num<T: std::str::FromStr>(e: &Element, attr: &str) -> Option<T> {
 /// An `Object`'s `Bounds`.
 fn bounds(o: &Element) -> Bounds {
     let b = kid(o, "Bounds");
-    let side = |n| b.and_then(|b| num(b, n)).unwrap_or(0.0);
+    // (NaN is not equal to itself: the layout would never be saved.)
+    let side = |n| {
+        let v = b.and_then(|b| num::<f64>(b, n)).filter(|v| v.is_finite());
+        v.map_or(0.0, |v| v.clamp(-32_767.0, 32_767.0))
+    };
     Bounds {
         top: side("top"),
         left: side("left"),
@@ -2055,14 +2059,18 @@ impl Paster<'_> {
         let b = bounds(o);
         let mut popover = None;
         let t = o.attr("type").unwrap_or_default();
-        let kind: u64 = num(o, "kind").unwrap_or(match t {
+        // What has a `PopoverObj` is a popover, whatever it says: taken for a
+        // button, it would go down its own popovers without [`Self::objects`].
+        let is_popover = kid(o, "PopoverObj").is_some();
+        let kind = num(o, "kind").filter(|_| !is_popover);
+        let kind: u64 = kind.unwrap_or(match t {
+            _ if is_popover => layouts::OBJ_POPOVER,
             "Text" => layouts::OBJ_TEXT,
             "Line" => layouts::OBJ_LINE,
             "Rectangle" => layouts::OBJ_RECTANGLE,
             "Button" => layouts::OBJ_BUTTON,
             "Popover Button" | "PopoverButton" => layouts::OBJ_POPOVER_BUTTON,
             "ButtonBar" => layouts::OBJ_BUTTON_BAR,
-            _ if kid(o, "PopoverObj").is_some() => layouts::OBJ_POPOVER,
             _ if kid(o, "Field").is_some() || kid(o, "FieldObj").is_some() => layouts::OBJ_FIELD,
             _ => 0,
         });

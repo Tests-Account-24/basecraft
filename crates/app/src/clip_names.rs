@@ -207,6 +207,16 @@ impl Carry<'_> {
             *to = occ(*to, t);
         }
         o.portal_sort.retain_mut(|k| {
+            use fmp12::scripts::SortOrder;
+            k.summary = k.summary.and_then(|(to, f)| self.field_of(to, f));
+            // A key whose value list is missing is left out, as one whose
+            // field is.
+            if let SortOrder::Custom(v) | SortOrder::CustomReversed(v) = &mut k.order {
+                match self.value_list(*v) {
+                    Some(new) => *v = new,
+                    None => return false,
+                }
+            }
             let new = self.field_of(k.to, k.field);
             new.map(|f| (k.to, k.field) = f).is_some()
         });

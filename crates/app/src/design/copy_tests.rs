@@ -252,11 +252,11 @@ fn objects_pasted_into_another_file_follow_the_names() {
     let portal = ds.add(LayoutObject {
         kind: kind::PORTAL,
         portal: Some((0x104000 | u64::from(clients), 1, 2)),
-        portal_sort: vec![fmp12::graph::SortKey {
-            to: clients,
-            field: name,
-            descending: true,
-        }],
+        portal_sort: vec![fmp12::graph::SortKey::new(
+            clients,
+            name,
+            fmp12::scripts::SortOrder::CustomReversed(sizes),
+        )],
         bounds: at(300.0),
         ..Default::default()
     });
@@ -324,6 +324,12 @@ fn objects_pasted_into_another_file_follow_the_names() {
     let p = new.iter().find(|o| o.portal.is_some()).unwrap();
     assert_eq!(p.portal.unwrap().0 & 0xFFF, u64::from(t));
     assert_eq!((p.portal_sort[0].to, p.portal_sort[0].field), (t, f));
+    // Sorted by the value list of the same name.
+    let list = d.db.value_lists.iter().find(|v| v.name == "Sizes").unwrap();
+    assert_eq!(
+        p.portal_sort[0].order,
+        fmp12::scripts::SortOrder::CustomReversed(list.id)
+    );
     let row = new.iter().find(|o| o.parent == Some(p.id)).unwrap();
     let field = row.field.unwrap();
     assert_eq!((field.0 & 0xFFF, field.1), (t.into(), f.into()));

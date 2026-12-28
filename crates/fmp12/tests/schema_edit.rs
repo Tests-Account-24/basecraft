@@ -191,7 +191,7 @@ fn rename_and_delete() {
             .any(|l| l.name == "Persons")
     );
     let mut ed = Editor::open(&f).unwrap();
-    ed.delete_table(t).unwrap();
+    ed.delete_table(t, true).unwrap();
     let f = reopen(ed.finish().unwrap());
     assert!(!fmp12::schema::tables(&f).unwrap().iter().any(|x| x.id == t));
     assert!(
@@ -256,8 +256,9 @@ fn shop() -> (Editor, [u32; 4]) {
 
 #[test]
 fn occurrences_relationships_and_value_lists_round_trip() {
-    use fmp12::graph::{JoinOp, Predicate};
+    use fmp12::graph::{JoinOp, Predicate, SortKey};
     use fmp12::schema_edit::{RelSide, RelationshipSpec};
+    use fmp12::scripts::SortOrder;
     use fmp12::valuelists::Source;
     let (mut ed, [c, cto, i, ito]) = shop();
     let f = |ed: &Editor, t: u32, n: &str| ed.field_id(t, n).unwrap();
@@ -268,9 +269,9 @@ fn occurrences_relationships_and_value_lists_round_trip() {
     spec.right_options = RelSide {
         create: true,
         delete: true,
-        sort: vec![(amount, true)],
+        sort: vec![SortKey::new(ito, amount, SortOrder::Descending)],
     };
-    spec.left_options.sort = vec![(name, false)];
+    spec.left_options.sort = vec![SortKey::new(cto, name, SortOrder::Ascending)];
     let r1 = ed.add_relationship(&spec).unwrap();
     // A second occurrence of Invoices, named differently, with every operator.
     let big = ed.add_occurrence(i, "Big invoices").unwrap();
@@ -358,8 +359,8 @@ fn occurrences_relationships_and_value_lists_round_trip() {
     assert!(a.right_cascade_create() && a.right_cascade_delete());
     assert!(!a.left_cascade_create() && !a.left_cascade_delete());
     assert_eq!(a.right_sort.len(), 1);
-    assert!(a.right_sort[0].descending && a.right_sort[0].field == amount);
-    assert_eq!(a.left_sort[0].field, name);
+    assert_eq!(a.right_sort, spec.right_options.sort);
+    assert_eq!(a.left_sort, spec.left_options.sort);
     let b = rels.iter().find(|r| r.id == r2).unwrap();
     assert_eq!(b.predicates, preds);
     assert!(b.left_cascade_delete());
@@ -648,7 +649,7 @@ fn new_and_deleted_tables_pass_the_check() {
         .add_field(b, &FieldSpec::new("X", DataType::Text))
         .unwrap();
     assert_eq!(f, 6);
-    ed.delete_table(a).unwrap();
+    ed.delete_table(a, true).unwrap();
     let bytes = ed.finish().unwrap();
     let report = fmstore::recover::check(&bytes);
     assert!(report.ok(), "{:?}", report.codes());
@@ -930,7 +931,7 @@ fn occurrence_of_a_data_source_table() {
     let mut ed = Editor::open(&f2).unwrap();
     let d = ed.add_occurrence(new.base_table, "dsT 2").unwrap();
     assert!(ed.rename_table(new.base_table, "x").is_err());
-    assert!(ed.delete_table(new.base_table).is_err());
+    assert!(ed.delete_table(new.base_table, true).is_err());
     let g = reopen(ed.finish().unwrap());
     let tos = fmp12::graph::table_occurrences(&g).unwrap();
     let two = tos.iter().find(|o| o.id == d).unwrap();

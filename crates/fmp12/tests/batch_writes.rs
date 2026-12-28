@@ -182,7 +182,7 @@ fn schema_edits_written_alike() {
             .unwrap();
         ed.add_value_list("List", &fmp12::valuelists::Source::Custom("a\rb".into()))
             .unwrap();
-        ed.delete_table(t2).unwrap();
+        ed.delete_table(t2, true).unwrap();
         ed.finish().unwrap()
     };
     let new = edits(Editor::open(&f).unwrap());
@@ -214,7 +214,7 @@ fn schema_edits_written_alike() {
 
     // The table deleted with its records and indexes.
     let gone = |mut ed: Editor| -> Vec<u8> {
-        ed.delete_table(t).unwrap();
+        ed.delete_table(t, true).unwrap();
         ed.finish().unwrap()
     };
     let (new, old) = (

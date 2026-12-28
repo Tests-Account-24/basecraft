@@ -67,8 +67,11 @@ fn object(s: &Schema, o: &LayoutObject, to: &str) -> d::LayoutObject {
 }
 
 /// The current file's design, named by `Get ( FileName )`.
-pub(super) fn schema_design(ctx: &mut dyn Context) -> Option<SchemaDesign> {
-    let schema = ctx.schema("")?;
+pub(super) fn schema_design(ctx: &mut dyn Context, objects: bool) -> Option<SchemaDesign> {
+    let schema = match objects {
+        true => ctx.schema_with_objects()?,
+        false => ctx.schema("")?,
+    };
     let file = ctx
         .get("FileName")
         .map(|v| v.to_text())
@@ -260,7 +263,7 @@ impl cal01::Context for SqlHost<'_> {
 
 fn run(ev: &mut Evaluator, a: &[Value]) -> Result<String, cal01::SqlError> {
     let ctx = &mut *ev.ctx;
-    let design = schema_design(ctx);
+    let design = schema_design(ctx, false);
     let now = ctx
         .get("CurrentTimestamp")
         .or_else(|| builtin_get("CurrentTimestamp"))
@@ -305,7 +308,12 @@ pub fn design(ev: &mut Evaluator, name: &str, a: &[Value]) -> R {
     {
         return r;
     }
-    let d = schema_design(&mut *ev.ctx);
+    // Those a layout's objects answer.
+    let objects = matches!(
+        name,
+        "FieldNames" | "FieldIDs" | "FieldBounds" | "FieldRepetitions" | "FieldStyle"
+    );
+    let d = schema_design(&mut *ev.ctx, objects);
     let args: Vec<String> = a.iter().map(Value::to_text).collect();
     Ok(Value::Text(cal01::design::call(
         name,

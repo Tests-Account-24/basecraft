@@ -303,7 +303,7 @@ fn deleting_a_field_or_the_table_takes_every_spelling() {
             }
         }
         let (mut file, mut db) = load(bytes);
-        db.delete_table(&mut file, c.t).unwrap();
+        db.delete_table(&mut file, c.t, true).unwrap();
         let bytes = db.save(&file).unwrap();
         for r in 0..=2 {
             assert_eq!(keys(&bytes, r), Default::default());

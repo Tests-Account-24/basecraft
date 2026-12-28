@@ -1076,6 +1076,60 @@ fn date_entry_in_the_system_form_and_refusal() {
     calc::functions::set_use_system_formats(true);
 }
 
+/// LAY-15 §2.5 under the system's settings: a date is completed in the
+/// system's form, the one its text is read in; the list's own form (M-D-Y)
+/// would be read as another day.
+#[test]
+fn a_date_is_completed_in_the_system_form() {
+    use fmp12::layouts::field_flags as ff;
+    let (mut app, t, [d, ..]) = dates_app();
+    let li = app.layout;
+    let doc = app.doc.as_mut().unwrap();
+    let days = fmp12::valuelists::Source::Custom("3/4/2020\r12/25/2020".into());
+    let vl = doc.db.add_value_list(&mut doc.file, "Days", &days).unwrap();
+    // (The change read the new file's own form again.)
+    doc.db.locale = fmp12::schema::Locale::default();
+    let o = doc.layouts[li].objects.iter_mut().find(|o| o.id == 100);
+    let o = o.unwrap();
+    (o.display, o.value_list) = (1, Some(vl));
+    o.field_flags |= ff::ARROW | ff::AUTO_COMPLETE;
+    let mut h = harness_for(app);
+    calc::functions::set_use_system_formats(true);
+    h.run_steps(3);
+    for (typed, want) in [
+        ("04", "3/4/2020"),
+        ("25", "12/25/2020"),
+        ("3/4/2021", "4/3/2021"),
+    ] {
+        h.ctx
+            .data_mut(|x| x.insert_temp(objects::focus_id(), 100u64));
+        h.run_steps(3);
+        assert_eq!(h.state().objs.focus, Some(100), "entered again");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        for c in typed.chars() {
+            h.event(egui::Event::Text(c.into()));
+            h.run_steps(2);
+        }
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        let db = &h.state().doc.as_ref().unwrap().db;
+        assert_eq!(db.stored_rep(t, 0, d, 1).unwrap_or_default(), want);
+    }
+    // What starts as a value of the list written its own way is not it.
+    h.ctx
+        .data_mut(|x| x.insert_temp(objects::focus_id(), 100u64));
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("3/4".into()));
+    h.run_steps(3);
+    let f = toolbar::last_focus(&h.ctx).unwrap();
+    assert_eq!(
+        editing::selection(&h.ctx, f.id),
+        (3, 0),
+        "nothing completed"
+    );
+}
+
 /// LAY-03 v1.13 V71, V72: in Table view, under the system's settings, a
 /// timestamp typed without a time shows the same alert (515 × 152,
 /// « Rétablir la rubrique » 117 × 22 at 23, « OK » 75 × 22 at 424); OK

@@ -24,7 +24,7 @@ fn set_variable_of_a_failed_evaluation() {
 #[test]
 fn sort_by_a_field_of_no_access() {
     let sort = |f| {
-        let keys = vec![(field(f), SortOrder::Descending)];
+        let keys = vec![fmp12::graph::SortKey::new(T, f, SortOrder::Descending)];
         let params = StepParams::Sort {
             dialog: false,
             restore: true,

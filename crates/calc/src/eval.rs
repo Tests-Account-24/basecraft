@@ -125,6 +125,13 @@ pub trait Context {
         None
     }
 
+    /// The current file's design with its layouts' objects, for the
+    /// functions that read them. A host whose [`Self::schema`] leaves them
+    /// out (describing them takes time) gives them here.
+    fn schema_with_objects(&mut self) -> Option<Arc<Schema>> {
+        self.schema("")
+    }
+
     /// The table occurrence unqualified field names resolve in.
     fn current_occurrence(&mut self) -> Option<String> {
         None

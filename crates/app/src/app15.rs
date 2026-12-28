@@ -693,6 +693,7 @@ impl App {
         self.found.insert(o, found);
         self.current.insert(o, pos);
         self.sorted.insert(o, !s.sort.is_empty());
+        self.stale_sorts.remove(&o);
         let keys = s
             .sort
             .iter()

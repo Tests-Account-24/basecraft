@@ -162,7 +162,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | SCR-17 File steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Write and Read formats, what a read takes (`datasteps`) |
 | APP-02 File options | ✅ v1.1 | ✅ `fmstore` | ✅ key `02 18` read and written through `fmstore` (File Options dialog, the 32-byte form), the named open layout, hidden toolbars, default fields, file triggers |
 | FND-06 Summary fields | ✅ v1.1 | ✅ `fmfind` + `fmstore` | 🟡 `engine` |
-| CAL-20 Design functions | ✅ v1.0 | ✅ `cal01` | 🟡 `calc` (partial: name and ID lists, value list items, field functions; not LayoutObjectNames, RelationInfo) |
+| CAL-20 Design functions | ✅ v1.0 | ✅ `cal01` | 🟡 `calc` (names and IDs, value list items, field functions, layout objects, RelationInfo; no file name for another file's occurrence, repetitions always vertical) |
 | CAL-11 Text formatting | ✅ v1.1 | ✅ `cal01` | ✅ `calc` |
 | CAL-13 / 14 Trigonometry and finance | ✅ v1.1 | ✅ `cal01` | ✅ `calc` |
 | CAL-19 Containers and encodings | ✅ v1.3 | ✅ `cal01` | 🟡 `calc` (encodings, digests and ReadQRCode) |
@@ -384,7 +384,7 @@ basecraft-cli schema set-options Shop.fmp12 Orders Amount --not-empty --index al
 basecraft-cli schema rename      Shop.fmp12 field Orders Amount Price --in-place
 basecraft-cli schema rename      Shop.fmp12 table Orders Sales --in-place
 basecraft-cli schema delete      Shop.fmp12 field Sales Label --in-place
-basecraft-cli schema delete      Shop.fmp12 table Sales --in-place
+basecraft-cli schema delete      Shop.fmp12 table Sales --in-place   # its occurrences stay; --with-occurrences deletes them too
 ```
 
 ```sh
