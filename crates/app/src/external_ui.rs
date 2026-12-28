@@ -488,6 +488,7 @@ fn full(p: &Path) -> PathBuf {
 }
 
 /// A file before it was written, and the files placed beside it.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 struct Before {
     file: fmp12::File,
     placed: engine::Placed,
