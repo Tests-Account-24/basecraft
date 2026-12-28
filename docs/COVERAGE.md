@@ -348,8 +348,8 @@ the user's; the file name is BaseCraft's):
 When the print verb or `lp` fails (no handler registers "print", no CUPS), the PDF opens in
 the viewer instead. Gaps: no print dialog of BaseCraft's own (FileMaker's shows printer,
 copies, records being browsed / current record / blank record). File › Print Setup… sets
-the open file's paper (A4, Letter, Legal, A3, A5) and orientation, A4 portrait by default,
-for Preview, Print and Save Records as PDF; it is not saved into the file. A Print
+the open file's paper (A4, Letter, Legal, A3, A5, A6, B5, Executive, Tabloid, or the step's own) and orientation, A4 portrait by default,
+for Preview, Print and Save Records as PDF; it is saved into the file (`02/87`). A Print
 step's stored paper and orientation are used for its job; its stored printer and copies are not. An
 account without the "Allow printing" privilege gets FileMaker's privilege message, and the
 File › Print… item is off. Tests never reach the OS.

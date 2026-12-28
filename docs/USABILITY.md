@@ -161,7 +161,7 @@ Bugs the journey found, fixed with it:
 |------------|:------:|-----------------|-----|
 | Preview mode | 🟡 | View › Preview Mode | portal rows shown as in the PDF (boxes, field values, merge text and button labels, without data formatting or pictures); layouts wider than the page are cut at the printable width |
 | Print | 🟡 | File › Print… (every mode) | BaseCraft's PDF handed to the OS viewer; its Print dialog picks records being browsed / current / blank and the first page number; printer and copies are the OS viewer's; a Print step's stored paper and orientation are used |
-| Page setup (paper size, orientation) | 🟡 | File › Print Setup…, Preview toolbar | paper (A4, Letter, Legal, A3, A5, A6, B5, Executive, Tabloid, or a step's own size) and orientation for Preview, Print and PDF; also set by the Print Setup step's stored setup; kept while the file is open, not saved in it; no printer choice or scale |
+| Page setup (paper size, orientation) | 🟡 | File › Print Setup…, Preview toolbar | paper (A4, Letter, Legal, A3, A5, A6, B5, Executive, Tabloid, or a step's own size) and orientation for Preview, Print and PDF; also set by the Print Setup step's stored setup; saved in the file, as FileMaker does; no printer choice or scale |
 | Save records as PDF or Excel | ✅ | File › Save/Send Records As | Excel: found set or current record, name row, worksheet, title, subject, author; fields in portals are left out |
 | Save a copy as XML | ✅ | Tools › Save a Copy as XML… | files and catalogues are chosen; analysis details, binary data and one file per catalogue are greyed (not specified) |
 | Snapshot links, send mail or link | 🟡 | File › Save/Send Records As › Snapshot Link…, File › Send › Mail…, File › Open… | a `.fmpsl` of the found set (Browse, Layout, Preview mode) and opening one in a new window with that found set, layout, view, sort and toolbar; Mail… builds `mailto:` URLs for the mail client (typed text or a field's values, one mail or one per record); no SMTP, no attachments, no current-record-only snapshot; Send › Link… greyed (not observed) |
@@ -300,7 +300,7 @@ What a user now meets, from the analyst's sweep answers:
 ## Top gaps
 
 1. ~~No text formatting from the menus~~: done in Browse and Layout mode (APP-11), with the formatting bar.
-2. ~~No Print Setup~~: done (paper and orientation; not saved in the file).
+2. ~~No Print Setup~~: done (paper and orientation; saved in the file).
 3. ~~No whole-record copy~~: done (Edit › Copy with no field active).
 4. ~~No Find Again / Replace & Find Again~~: done (APP-12).
 5. ~~Merge Field…, Insert › Picture… and Insert › Field/Control greyed in Layout mode~~:

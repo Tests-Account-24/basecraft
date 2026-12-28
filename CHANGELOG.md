@@ -62,6 +62,11 @@ All notable changes to BaseCraft are listed here. The format follows
   saves it.
 - `GetTextFromPDF` returns the text of a PDF in a container field (empty for an
   encrypted or damaged file).
+- Print Setup: the paper and orientation are saved in the file, where FileMaker
+  keeps them, and are there again when it is reopened; the Print Setup step saves
+  its own too. The printer settings FileMaker stored are left as they are. A
+  read-only or hosted file, or an account without full access, keeps the choice
+  until the file is closed.
 - Print Setup: A6, B5 (JIS), Executive and Tabloid; a paper size stored by a
   Print or Print Setup step that is not in the list is used as it is.
 - Manage Custom Menus: items, and the menus of a set, can be moved (by their
@@ -203,6 +208,8 @@ All notable changes to BaseCraft are listed here. The format follows
   the window in front of it is closed.
 - Layout mode: changing the font, size or style of a text object fits it to its
   styled parts and the names of its merge fields; centred text stays centred.
+- Print and Print Setup steps with a landscape page stored by FileMaker are used in
+  landscape; they were read as portrait.
 - Send Mail: several recipients are separate addresses again, line breaks reach
   the message, and a mail too long to hand over is reported instead of lost.
 - Sorting from the context menu on a related field sorts by that field.
