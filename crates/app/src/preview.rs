@@ -4,27 +4,66 @@
 use eframe::egui::{self, Color32, Rect, Stroke, Vec2};
 use fmp12::layouts::Layout;
 
-use crate::look::{self, Look};
-use crate::{Doc, chrome, merge_fields, tr};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use fmstore::pdf::{Shape, TextBlock};
+
+use crate::{Doc, chrome, display, tr};
+
+/// The page on show, drawn by `print` once, as it prints; painted at every
+/// frame.
+/// ponytail: what [`crate::memo`] does not track (the clock, Get functions)
+/// follows when the page is turned or Preview entered again.
+#[derive(Default)]
+pub(crate) struct Sheet {
+    /// The pages it is one of, which one, in French.
+    of: Option<(Rc<Vec<print::Page>>, usize, bool)>,
+    /// The last pass it was painted in.
+    pass: u64,
+    drawn: print::Out,
+    fonts: Vec<Arc<display::Font>>,
+}
 
 /// Printed text named by its words over its glyphs' ink (VIS-34
-/// measures the ink), in the look's font.
-fn ink_node(ui: &egui::Ui, ink: Rect, s: &str, lk: &Look) {
-    if !ink.is_positive() {
-        return;
+/// measures the ink).
+struct Said {
+    /// The text box: the same for the lines of one text.
+    of: (f64, f64, f64),
+    ink: Rect,
+    text: String,
+    /// Its font and size.
+    font: (usize, f64),
+}
+
+impl Said {
+    fn node(&self, ui: &egui::Ui, fonts: &[print::FontFile]) {
+        let (ink, s) = (self.ink, self.text.as_str());
+        if !ink.is_positive() {
+            return;
+        }
+        let id = ui
+            .scope_id()
+            .with(("bc_print_ink", s, ink.min.x as i32, ink.min.y as i32));
+        let r = ui.interact(ink, id, egui::Sense::hover());
+        r.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(egui::Role::GenericContainer, true, s);
+            info.label = None;
+            info.current_text_value = Some(s.to_owned());
+            info
+        });
+        let family = fonts.get(self.font.0).map_or("Segoe UI", |f| &f.family);
+        crate::fonts::note(ui.ctx(), r.id, family, self.font.1 as f32);
     }
-    let id = ui
-        .scope_id()
-        .with(("bc_print_ink", s, ink.min.x as i32, ink.min.y as i32));
-    let r = ui.interact(ink, id, egui::Sense::hover());
-    r.widget_info(|| {
-        let mut info = egui::WidgetInfo::labeled(egui::Role::GenericContainer, true, s);
-        info.label = None;
-        info.current_text_value = Some(s.to_owned());
-        info
-    });
-    let family = lk.family.as_deref().and_then(|f| f.split(',').next());
-    crate::fonts::note(ui.ctx(), r.id, family.unwrap_or("Segoe UI"), lk.font_size);
+}
+
+fn block(s: &Shape) -> Option<&TextBlock> {
+    match s {
+        Shape::Block(b) => Some(b),
+        Shape::Rotated { shapes, .. } => shapes.iter().find_map(block),
+        Shape::Faded { shape, .. } => block(shape),
+        _ => None,
+    }
 }
 
 /// The page Preview lays out: the paper of File › Print Setup… (A4
@@ -73,27 +112,11 @@ pub fn draw(
         .map_or(0, |t| t.id);
     let shown = doc.shown(table, found, sort);
     let pages = shown.pages(&doc.db, layout, &paper);
-    let Some(p) = pages.get(page.min(pages.len().saturating_sub(1))) else {
+    let at = page.min(pages.len().saturating_sub(1));
+    let Some(p) = pages.get(at) else {
         ui.label("—");
         return 0;
     };
-    let layout_to = (layout.table_occurrence & 0xFFF) as u32;
-    // The page's printed number (PRN-01 v1.3: restarted by « N° de page
-    // initial… ») for `{{NuméroPage}}`; PageCount only while printing.
-    calc::functions::set_page(p.number, None);
-    let sort_fields: Vec<u32> = sort.iter().map(|(f, _)| *f).collect();
-    let found_set = engine::FoundSet {
-        table,
-        records: found,
-        sort: &sort_fields,
-    };
-    let theme = fmp12::theme::of_layout(&doc.db.themes, layout);
-    let theme = theme.as_deref();
-    let looks: Vec<Look> = layout
-        .objects
-        .iter()
-        .map(|o| look::resolve(theme, &fmp12::theme::ObjectStyle::parse(&o.style_raw)))
-        .collect();
     // VIS-34 v1.1: the page from the content area's corner at 100 %, its
     // non-printable bands #F0F0F0, the printable area white inside a
     // dotted #787878 line; a black line after the page, #C0C0C0 beyond.
@@ -154,359 +177,93 @@ pub fn draw(
     );
     // Objects past the printable area are cut, as on paper.
     // ponytail: pages across are not specified (nor printed in the PDF).
-    let painter = painter.with_clip_rect(area);
-    // Front panel of each tab control: field 6, else its first panel.
-    let front = |tc: u64| {
-        let t = layout.objects.iter().find(|o| o.id == tc)?;
-        t.active_child.or_else(|| {
-            layout
-                .objects
-                .iter()
-                .filter(|x| x.parent == Some(tc) && matches!(x.kind, 12 | 17))
-                .map(|x| x.id)
-                .min()
-        })
+    let area = area.intersect(window);
+
+    let of = Some((pages.clone(), at, crate::i18n::french()));
+    let same = |a: &Option<(Rc<Vec<print::Page>>, usize, bool)>| match (a, &of) {
+        (Some(a), Some(b)) => Rc::ptr_eq(&a.0, &b.0) && (a.1, a.2) == (b.1, b.2),
+        _ => false,
     };
-    let visible = |o: &fmp12::layouts::LayoutObject| {
-        let mut p = o.parent;
-        while let Some(id) = p {
-            let Some(a) = layout.objects.iter().find(|x| x.id == id) else {
-                break;
-            };
-            // A portal draws its own rows. Popovers do not print; tab and
-            // slide panels only the front one.
-            if matches!(a.kind, 9 | 15)
-                || (matches!(a.kind, 12 | 17) && a.parent.and_then(front) != Some(a.id))
-            {
-                return false;
-            }
-            p = a.parent;
-        }
-        !matches!(o.kind, 12 | 15 | 17)
-    };
-    for band in &p.bands {
-        let part = &layout.parts[band.part];
-        let dy = mt + band.y - part.top - band.from;
-        // PRN-01 v1.6 §2.7 (PR13): a cut band draws the whole part moved up
-        // by `from`, clipped to the piece (objects 1 px in, as below); v1.7
-        // (PR14) down to the page's limit when the cut was raised to a
-        // line's top (line positions are the PDF writer's, `print`).
-        // ponytail: egui paints a text object whole, so the lower part of a
-        // line above a raised cut also shows at the next page's top.
-        let painter = if band.cut(part) {
-            let top = page_rect.min.y + (mt + band.y) as f32 + 1.0;
-            let clip = Rect::from_x_y_ranges(page_rect.x_range(), top..=top + band.clip as f32);
-            painter.with_clip_rect(clip.intersect(painter.clip_rect()))
-        } else {
-            painter.clone()
+    let dots = ui.pixels_per_point() * crate::phone::zoom(&painter);
+    let pass = ui.ctx().cumulative_pass_nr();
+    let mut sheet = shown.sheet.borrow_mut();
+    if !same(&sheet.of) || sheet.drawn.dots != dots || sheet.pass + 1 < pass {
+        sheet.drawn.dots = dots;
+        let print = print::PrintOptions {
+            references: Some(&crate::container::references(doc)),
+            tr,
+            ..Default::default()
         };
-        // The part's fill, as printed.
-        let style = fmp12::theme::ObjectStyle::parse(&part.style_raw);
-        let pl = look::resolve(theme, &style);
-        let r = Rect::from_min_size(
-            egui::pos2(area.left(), page_rect.min.y + (part.top + dy) as f32),
-            Vec2::new(layout.width as f32, part.height as f32),
-        );
-        if let Some(bg) = pl.background {
-            painter.rect_filled(r, 0.0, bg);
-        }
-        pl.paint_under(&painter, r, false);
-        // As printed: not those that would cover all of it.
-        let [t, _, b, _] = pl.insets();
-        if t + b < r.height() {
-            pl.paint_borders(&painter, r);
-        }
-        // PRN-01 §2.5: hide when printing, slide left.
-        let at = print::printed(
+        print::preview(
+            &mut sheet.drawn,
+            &doc.db,
             layout,
-            layout.objects.iter().filter(|o| {
-                let b = layout.absolute(o);
-                band.meets(part, b.top, b.bottom) && visible(o)
-            }),
-            |o| {
-                o.field
-                    .map(|f| print::field_text(&doc.db, layout, found, sort, band, f, &shown.sums))
-            },
-            |o, s| {
-                let lk = layout
-                    .objects
-                    .iter()
-                    .position(|x| x.id == o.id)
-                    .map(|i| &looks[i]);
-                lk.map_or(0.0, |lk| {
-                    f64::from(print::chart::text_width(s, lk.font_size, lk.bold))
-                })
-            },
+            (found, sort),
+            &shown.sums,
+            p,
+            &paper,
+            &print,
         );
-        for (o, lk) in layout.objects.iter().zip(&looks).rev() {
-            let Some(b) = at.get(&o.id).cloned() else {
-                continue;
-            };
-            // VIS-34 v1.1: objects 1 px right of and below the printable
-            // area's corner (the portal at 151, 277 for 12 + 138, 146 + 130).
-            let r = Rect::from_min_max(
-                page_rect.min + Vec2::new((b.left + ml) as f32, (b.top + dy) as f32),
-                page_rect.min + Vec2::new((b.right + ml) as f32, (b.bottom + dy) as f32),
-            )
-            .translate(Vec2::splat(1.0));
-            // LAY-06 v1.7: a rotated object is drawn turned, text included.
-            let (r, _turn) = crate::display::Turn::start(&painter, o, r);
-            if crate::chart::draw(ui.ctx(), &painter, doc, layout, o, r, found, band.record) {
-                continue;
-            }
-            let oc = crate::objects::context(table, layout_to, band.record, Some(found_set));
-            if print::objects::hidden(&doc.db, o, oc) {
-                continue;
-            }
-            let at = o.field.and_then(|(to, field, _)| {
-                let to = (to & 0xFFF) as u32;
-                let tbl = doc.db.table_of(to)?.id;
-                // Summaries are computed over the band's records below.
-                let kind = doc.db.table(tbl)?.field(field as u32)?.kind;
-                if kind == fmp12::schema::FieldKind::Summary {
-                    return None;
-                }
-                let rec = doc.db.row_record(layout_to, band.record?, to)?;
-                Some((tbl, rec, field as u32))
-            });
-            // Calculations see the found set (GetSummary).
-            let own = (o.field).filter(|f| (f.0 & 0xFFF) as u32 == layout_to);
-            let own = own.map(|_| found_set);
-            // As Browse mode: <No Access> for what the account cannot see.
-            let unseen = match (at, o.field) {
-                (Some((t, r, f)), _) => !doc.db.can_see(t, r, f),
-                (None, Some(f)) => print::no_access(&doc.db, layout_to, f, band.record),
-                _ => false,
-            };
-            let value = at.map(|(t, r, f)| doc.db.value_in(t, r, f, 1, own));
-            let cond_look;
-            let lk = if o.conditions.is_empty() || unseen {
-                lk
-            } else {
-                let v = value
-                    .clone()
-                    .unwrap_or_else(|| calc::Value::text(o.text.clone().unwrap_or_default()));
-                cond_look =
-                    crate::objects::conditional_look(doc, theme, o, &v, oc, fmp12::theme::NORMAL);
-                &cond_look
-            };
-            // A line or an oval, not their box.
-            if matches!(o.kind, 4 | 7) {
-                crate::display::draw(&painter, o, lk, r, None, true);
-                continue;
-            }
-            lk.paint_box(&painter, r);
-            if let Some((_, rows, first)) = o.portal {
-                let [t, ri, b, le] = lk.insets();
-                let inner = Rect::from_min_max(r.min + Vec2::new(le, t), r.max - Vec2::new(ri, b));
-                let style = fmp12::theme::ObjectStyle::parse(&o.style_raw);
-                let h = inner.height() / rows.max(1) as f32;
-                let skip = first.saturating_sub(1) as usize;
-                for n in 0..rows.max(1) as usize {
-                    if let Some(row) = look::portal_row(theme, &style, skip + n, false) {
-                        let top = inner.top() + n as f32 * h;
-                        row.paint_box(
-                            &painter,
-                            Rect::from_x_y_ranges(inner.x_range(), top..=top + h),
-                        );
-                    }
-                }
-            }
-            if o.kind == fmp12::layouts::kind::PORTAL {
-                chrome::region(ui, r.intersect(ui.clip_rect()), tr("Portal"));
-                let (Some((pto, ..)), Some(rec)) = (o.portal, band.record) else {
-                    continue;
-                };
-                let related =
-                    crate::portal_rows(doc, o, layout_to, rec, (pto & 0xFFF) as u32, found);
-                for cell in
-                    print::portal_cells(&doc.db, layout, o, lk.insets(), rec, &related, found_set)
-                {
-                    let row = (cell.to, Some(cell.record));
-                    doc.db.windows.drawn.set((layout_to, Some(rec)), row);
-                    let (c, lk) = (&layout.objects[cell.object], &looks[cell.object]);
-                    let (x, y, w, h) = cell.rect;
-                    let cr = Rect::from_min_size(
-                        r.min + Vec2::new(x as f32, y as f32),
-                        Vec2::new(w as f32, h as f32),
-                    );
-                    lk.paint_box(&painter, cr);
-                    if let Some(s) = cell.text.as_deref() {
-                        let unseen = s == engine::NO_ACCESS_TEXT;
-                        let s = if unseen {
-                            tr(engine::NO_ACCESS_TEXT)
-                        } else {
-                            s
-                        };
-                        let ink = lk.paint_text_ink(&painter, cr, s);
-                        ink_node(ui, ink, s, lk);
-                    } else if let Some(s) = &c.text {
-                        let (to, rec, names) = (cell.to, Some(cell.record), c.merges_names());
-                        let shown = |s: &str| {
-                            if !c.live_text() {
-                                return s.to_string();
-                            }
-                            let s = print::placeholders(&doc.db, c, s, to, rec, None);
-                            let vars = Default::default();
-                            merge_fields(doc, &vars, &s, names, to, rec, found_set, None)
-                        };
-                        let ink = lk.paint_styled_ink(&painter, cr, c, shown);
-                        ink_node(ui, ink, &shown(s), lk);
-                    }
-                }
-                doc.db.windows.drawn.clear();
-                continue;
-            }
-            if let Some(p) = o.picture.and_then(|id| doc.db.pictures.get(&id)) {
-                crate::container::picture(ui.ctx(), &painter, r, p.data());
-            }
-            let missing = o
-                .field
-                .is_some_and(|f| doc.db.file_missing((f.0 & 0xFFF) as u32));
-            if unseen || missing {
-                let s = tr(if missing {
-                    "<File Missing>"
-                } else {
-                    engine::NO_ACCESS_TEXT
-                });
-                let ink = lk.paint_text_ink(&painter, r, s);
-                ink_node(ui, ink, s, lk);
-                continue;
-            }
-            if let Some(f) = o.field.filter(|_| print::objects::concealed(o)) {
-                let s = print::field_text(&doc.db, layout, found, sort, band, f, &shown.sums);
-                let s = print::objects::bullets(&s);
-                let ink = lk.paint_text_ink(&painter, r, &s);
-                ink_node(ui, ink, &s, lk);
-                continue;
-            }
-            // LAY-08 v1.2 §2.7: a checkbox or radio set draws its items.
-            if let (3 | 4, Some(vl), Some(v)) = (o.display, o.value_list, value.as_ref()) {
-                let values = doc.list_items(vl, band.record.map(|r| (layout_to, r)));
-                crate::controls::paint_set(&painter, lk, r, o.display, &values.0, &v.to_text());
-                continue;
-            }
-            if let Some(u) = o.url.as_ref() {
-                let url = doc
-                    .db
-                    .eval_tokens(u, table, layout_to, band.record)
-                    .to_text();
-                lk.paint_text(&painter, r, &url);
-                continue;
-            }
-            // APP-11: a styled value is drawn with its runs (formatted, in
-            // its first run's style).
-            let styled = at.and_then(|(t, r, f)| doc.db.styled_rep(t, r, f, 1));
-            if let Some((s, color)) = value.as_ref().and_then(|v| {
-                let stored = at.and_then(|(t, r, f)| doc.db.stored_rep(t, r, f, 1));
-                crate::objects::formatted(doc, o, v, stored)
-            }) {
-                let mut l2 = lk.clone();
-                l2.color = color.unwrap_or(lk.color);
-                if let Some(st) = styled.as_ref().filter(|_| color.is_none()) {
-                    l2.paint_value(&painter, r, &st.whole(&s));
-                    continue;
-                }
-                let ink = l2.paint_text_ink(&painter, r, &s);
-                ink_node(ui, ink, &s, lk);
-                continue;
-            }
-            if let Some(st) = &styled {
-                lk.paint_value(&painter, r, st);
-                continue;
-            }
-            // Buttons and popover buttons with an icon: the icon in the
-            // icon colour, the label beside it (as printed, `print::svg`).
-            if matches!(o.kind, 10 | 14)
-                && crate::svg::button_icon(o, &[&doc.db.pictures]).is_some()
-            {
-                let label = match &o.label {
-                    Some(l) => doc
-                        .db
-                        .eval_tokens(l, table, layout_to, band.record)
-                        .to_text(),
-                    None => o.text.clone().unwrap_or_default(),
-                };
-                let ctx = ui.ctx().clone();
-                crate::svg::paint_button(
-                    &ctx,
-                    &painter,
-                    lk,
-                    o,
-                    &[&doc.db.pictures],
-                    r,
-                    1.0,
-                    &label,
-                );
-                continue;
-            }
-            let text = if let Some((to, field, _)) = o.field {
-                let to = (to & 0xFFF) as u32;
-                let rec = band.record;
-                let tbl = doc.db.table_of(to).map(|x| x.id);
-                let r = rec.and_then(|r| doc.db.row_record(layout_to, r, to));
-                let summary = tbl
-                    .and_then(|t| doc.db.table(t)?.field(field as u32))
-                    .is_some_and(|f| f.kind == fmp12::schema::FieldKind::Summary);
-                match (tbl, r) {
-                    _ if summary => print::field_text(
-                        &doc.db,
-                        layout,
-                        found,
-                        sort,
-                        band,
-                        o.field.unwrap_or_default(),
-                        &shown.sums,
-                    ),
-                    (Some(tid), Some(r)) => doc.db.value_in(tid, r, field as u32, 1, own).to_text(),
-                    _ => String::new(),
-                }
-            } else if let Some(l) = o.label.as_ref().filter(|_| matches!(o.kind, 10 | 14 | 18)) {
-                doc.db
-                    .eval_tokens(l, table, layout_to, band.record)
-                    .to_text()
-            } else if o.text.is_some() {
-                // LAY-09 v1.5 §2.5: without the placeholder bit, drawn
-                // as stored.
-                let live = o.live_text();
-                let shown_sums = &shown.sums;
-                let shown = |s: &str| {
-                    if !live {
-                        return s.to_string();
-                    }
-                    let s =
-                        print::placeholders(&doc.db, o, s, layout_to, band.record, Some(found_set));
-                    merge_fields(
-                        doc,
-                        &Default::default(),
-                        &s,
-                        o.merges_names(),
-                        layout_to,
-                        band.record,
-                        found_set,
-                        Some(&|f| {
-                            if print::no_access(&doc.db, layout_to, f, band.record) {
-                                return tr(engine::NO_ACCESS_TEXT).into();
-                            }
-                            print::field_text(&doc.db, layout, found, sort, band, f, shown_sums)
-                        }),
-                    )
-                };
-                let ink = lk.paint_styled_ink(&painter, r, o, shown);
-                // Named by what it prints (`Page 2`, not `Page {{1015}}`).
-                ink_node(ui, ink, &shown(o.text.as_deref().unwrap_or("")), lk);
-                continue;
-            } else {
-                String::new()
-            };
-            if !text.is_empty() {
-                // FileMaker's line breaks (`\r`) break lines, as in Browse.
-                let ink = lk.paint_text_ink(&painter, r, &text);
-                ink_node(ui, ink, &text, lk);
-            }
-        }
+        sheet.fonts = display::printed(&sheet.drawn.fonts);
+        sheet.of = of;
     }
-    calc::functions::set_page(0, None);
+    sheet.pass = pass;
+
+    // VIS-34 v1.1: objects 1 px right of and below the printable
+    // area's corner (the portal at 151, 277 for 12 + 138, 146 + 130).
+    let origin = page_rect.min + Vec2::splat(1.0);
+    for &(x, y, w, h) in &sheet.drawn.portals {
+        let r = Rect::from_min_size(
+            origin + Vec2::new(x as f32, y as f32),
+            Vec2::new(w as f32, h as f32),
+        );
+        chrome::region(ui, r.intersect(window), tr("Portal"));
+    }
+    let mut said: Vec<Said> = Vec::new();
+    for g in sheet.drawn.pages.iter().flat_map(|p| &p.groups) {
+        // Painted from the group's corner, then moved to its place.
+        let place = display::rect(&g.bounds).translate(origin.to_vec2());
+        let by = place.min.to_vec2();
+        let mut p = painter.clone();
+        p.set_clip_rect(place.translate(-by));
+        let from = display::mark(&p);
+        for s in &g.shapes {
+            let from = display::mark(&p);
+            display::paint(&p, s.bounds(), s, &sheet.fonts);
+            let Some(b) = block(s) else { continue };
+            let of = (b.bounds.left, b.bounds.right, b.bounds.bottom);
+            if said.last().is_none_or(|l| l.of != of) {
+                said.push(Said {
+                    of,
+                    ink: Rect::NOTHING,
+                    text: String::new(),
+                    font: b.runs.first().map_or((0, 0.0), |r| (r.font, r.size)),
+                });
+            }
+            let Some(all) = said.last_mut() else { continue };
+            display::since(&p, from, |c| {
+                let egui::Shape::Text(t) = &c.shape else {
+                    return;
+                };
+                let ink = t.visual_bounding_rect().intersect(c.clip_rect);
+                if ink.is_positive() {
+                    all.ink = all.ink.union(ink.translate(by));
+                }
+                // A line broken between words ends with its space.
+                if !all.text.is_empty() && !all.text.ends_with(' ') {
+                    all.text.push('\n');
+                }
+                all.text.push_str(t.galley.text());
+            });
+        }
+        display::since(&p, from, |c| {
+            c.shape.translate(by);
+            c.clip_rect = c.clip_rect.translate(by).intersect(area);
+        });
+    }
+    for s in said {
+        s.node(ui, &sheet.drawn.fonts);
+    }
     pages.len()
 }
 
@@ -601,14 +358,296 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let images = out
-            .shapes
-            .iter()
-            .filter(|c| matches!(&c.shape, egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default()))
-            .count();
+        // The disc's outline.
+        let disc = |c: &&egui::epaint::ClippedShape| matches!(&c.shape, egui::Shape::Path(p) if p.points.len() > 8);
+        let images = out.shapes.iter().filter(disc).count();
         out.textures_delta.clear();
         assert!(texts.iter().any(|t| t == "Label 901"), "{texts:?}");
         assert!(!texts.iter().any(|t| t == "Label 902"), "{texts:?}");
         assert_eq!(images, 2);
+    }
+
+    /// `n` people, one body of 100 points each: the name (red when it is
+    /// « B1 »), a picture of the person's own, a concealed field; at the right
+    /// a portal on the found people, two rows with the picture, a checkbox
+    /// set of the city and the name again, with the same condition.
+    fn people(n: usize) -> crate::App {
+        use fmp12::layouts::{Bounds, Condition, LayoutObject, Part, kind, part};
+        use fmp12::schema::DataType;
+        use fmp12::theme;
+        let bytes = fmp12::schema_edit::new_file("People").unwrap();
+        let file = fmp12::File::from_bytes(bytes).unwrap();
+        let mut ed = fmp12::schema_edit::Editor::open(&file).unwrap();
+        let t = ed.table_id("People").unwrap();
+        let to = ed.occurrence_id("People").unwrap();
+        let mut add = |n: &str, ty| {
+            let f = fmp12::schema_edit::FieldSpec::new(n, ty);
+            ed.add_field(t, &f).unwrap()
+        };
+        let [name, city, secret] = ["Name", "City", "Secret"].map(|n| add(n, DataType::Text));
+        let photo = add("Photo", DataType::Container);
+        let cities = fmp12::valuelists::Source::Custom("Rome\rOslo".into());
+        let cities = ed.add_value_list("Cities", &cities).unwrap();
+        ed.new_layout(to, "Test").unwrap();
+        let mut app = crate::App::default();
+        app.open("People".into(), ed.finish().unwrap());
+        app.layout = (app.doc.as_ref().unwrap().layouts.iter())
+            .position(|l| l.name == "Test")
+            .unwrap();
+        let on = app.on(t);
+        app.found.insert(on, (0..n).collect());
+        app.current.insert(on, 0);
+        let d = app.doc.as_mut().unwrap();
+        for i in 0..n {
+            let picture = image::RgbImage::from_fn(120, 90, |x, y| {
+                image::Rgb([x as u8 * 2, y as u8 * 2, (i * 40) as u8])
+            });
+            let mut data = std::io::Cursor::new(Vec::new());
+            let kind = image::ImageFormat::Png;
+            picture.write_to(&mut data, kind).unwrap();
+            let held = calc::value::Container {
+                name: format!("p{i}.png"),
+                data: data.into_inner(),
+                ..Default::default()
+            };
+            let held = d.db.store_value(t, photo, &calc::Value::Container(held));
+            let tb = d.db.tables.iter_mut().find(|x| x.id == t).unwrap();
+            let r = tb.new_record();
+            tb.records[r].values = [
+                (name, format!("B{i}")),
+                (city, "Oslo".into()),
+                (secret, "hunter2".into()),
+                (photo, held),
+            ]
+            .into();
+        }
+        let red = theme::Value::Color(theme::Rgba {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        });
+        let fill = theme::prop::BACKGROUND_COLOR;
+        let fill = theme::with_local_prop(&[], theme::SELF, theme::NORMAL, fill, Some(&red));
+        let names = fmp12::calc::FileNames::load(&d.file).unwrap();
+        let is_b1 = fmp12::calc::compile("Self = \"B1\"", to, &names).unwrap();
+        let k = Condition {
+            op: fmp12::layouts::op::FORMULA,
+            calc: Some(is_b1.tokens),
+            ..Default::default()
+        };
+        let red = Condition {
+            format: k.with_style(&fill, 5),
+            ..k
+        };
+        let o = |id, f: u32, [top, left, h, w]: [f64; 4], parent| LayoutObject {
+            id,
+            kind: kind::FIELD,
+            field: Some((u64::from(to), f.into(), 1)),
+            bounds: Bounds {
+                top,
+                left,
+                bottom: top + h,
+                right: left + w,
+            },
+            parent,
+            ..Default::default()
+        };
+        let portal = LayoutObject {
+            kind: kind::PORTAL,
+            field: None,
+            portal: Some((to.into(), 2, 1)),
+            ..o(5, 0, [5.0, 230.0, 90.0, 300.0], None)
+        };
+        let mut objects = vec![
+            o(1, name, [5.0, 5.0, 20.0, 100.0], None),
+            o(2, photo, [5.0, 110.0, 80.0, 110.0], None),
+            o(3, secret, [30.0, 5.0, 20.0, 100.0], None),
+            portal,
+            o(6, photo, [2.0, 2.0, 40.0, 60.0], Some(5)),
+            o(7, city, [2.0, 70.0, 40.0, 80.0], Some(5)),
+            o(8, name, [2.0, 160.0, 20.0, 80.0], Some(5)),
+            o(9, secret, [24.0, 160.0, 20.0, 80.0], Some(5)),
+        ];
+        for i in [0, 6] {
+            objects[i].conditions = vec![red.clone()];
+        }
+        for i in [2, 7] {
+            objects[i].field_flags = fmp12::layouts::field_flags::CONCEALED;
+        }
+        (objects[5].display, objects[5].value_list) = (3, Some(cities));
+        let l = &mut d.layouts[app.layout];
+        l.objects = objects;
+        l.width = 540.0;
+        l.parts = vec![Part {
+            kind: part::BODY,
+            height: 100.0,
+            ..Default::default()
+        }];
+        app
+    }
+
+    /// `n` people in Preview.
+    fn preview(n: usize) -> egui_kittest::Harness<'static, crate::App> {
+        let mut app = people(n);
+        app.mode = Some(crate::Mode::Preview);
+        let mut h = crate::ui_tests::harness_for(app);
+        if std::env::var_os("BASECRAFT_SHOTS").is_some() {
+            crate::fonts::install(&h.ctx);
+        }
+        h.run_steps(3);
+        h
+    }
+
+    /// The shapes in sight.
+    fn seen(h: &egui_kittest::Harness<'_, crate::App>) -> Vec<egui::Shape> {
+        let shapes = h.output().shapes.iter().filter(|c| {
+            let r = c.shape.visual_bounding_rect().intersect(c.clip_rect);
+            r.is_positive()
+        });
+        shapes.map(|c| c.shape.clone()).collect()
+    }
+
+    fn texts(h: &egui_kittest::Harness<'_, crate::App>) -> Vec<String> {
+        let text = |s| match s {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        };
+        seen(h).into_iter().filter_map(text).collect()
+    }
+
+    /// The pictures drawn `width` points wide.
+    fn pictures(h: &egui_kittest::Harness<'_, crate::App>, width: f32) -> usize {
+        let wide = |s: &&egui::Shape| match s {
+            egui::Shape::Mesh(m) => {
+                m.texture_id != egui::TextureId::default()
+                    && (m.calc_bounds().width() - width).abs() < 0.5
+            }
+            _ => false,
+        };
+        seen(h).iter().filter(wide).count()
+    }
+
+    fn reds(h: &egui_kittest::Harness<'_, crate::App>) -> usize {
+        let red =
+            |s: &&egui::Shape| matches!(s, egui::Shape::Rect(r) if r.fill == egui::Color32::RED);
+        seen(h).iter().filter(red).count()
+    }
+
+    /// A container field shows its picture, reduced to fit, not its name.
+    #[test]
+    fn container_picture() {
+        let mut h = preview(2);
+        crate::ui_tests::shot(&mut h, "prev_people");
+        // 120 × 90 pixels in 110 × 80 points.
+        assert_eq!(pictures(&h, 80.0 / 90.0 * 120.0), 2);
+        let texts = texts(&h);
+        assert!(!texts.iter().any(|t| t.contains(".png")), "{texts:?}");
+    }
+
+    /// A portal's rows have their pictures, checkbox sets and conditional
+    /// fills.
+    #[test]
+    fn portal_row_objects() {
+        let h = preview(2);
+        // Two rows on each of the two records.
+        assert_eq!(pictures(&h, 40.0 / 90.0 * 120.0), 4);
+        let texts = texts(&h);
+        let n = |s: &str| texts.iter().filter(|t| *t == s).count();
+        assert_eq!((n("Rome"), n("Oslo")), (4, 4), "{texts:?}");
+        assert_eq!(reds(&h), 3, "B1's own name, and its row twice");
+    }
+
+    /// Zoomed (a phone's, which scales the layout alone), the text is laid
+    /// out at its size on the screen, not enlarged.
+    #[test]
+    fn text_sharp_when_zoomed() {
+        let mut h = preview(2);
+        h.set_size(egui::vec2(400.0, 900.0));
+        let mut name = |zoom| {
+            h.run_steps(1);
+            h.state_mut().win.zoom = zoom;
+            h.run_steps(3);
+            let texts = seen(&h).into_iter().filter_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == "B0" => Some((
+                    t.galley.job.sections[0].format.font_id.size,
+                    t.visual_bounding_rect().width(),
+                )),
+                _ => None,
+            });
+            texts.into_iter().next().unwrap()
+        };
+        let ((size, width), (twice, wide)) = (name(100), name(200));
+        assert_eq!(twice, 2.0 * size);
+        assert!((wide - 2.0 * width).abs() < 2.0, "{width} {wide}");
+    }
+
+    #[test]
+    fn concealed_in_body_and_rows() {
+        let texts = texts(&preview(2));
+        let n = |s: &str| texts.iter().filter(|t| *t == s).count();
+        assert_eq!((n("\u{2022}".repeat(7).as_str()), n("hunter2")), (6, 0));
+    }
+
+    /// A part's borders show in Form view, and around each body in List view,
+    /// as they print.
+    #[test]
+    fn part_borders_in_browse() {
+        use fmp12::theme::{self, prop};
+        let mut app = people(2);
+        let width = theme::Value::Length(theme::Length {
+            value: 3.0,
+            unit: theme::Unit::Pt,
+        });
+        let blue = theme::Value::Color(theme::Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 1.0,
+            a: 1.0,
+        });
+        let mut style = Vec::new();
+        for (p, v) in [
+            (prop::BORDER_WIDTH, &width),
+            (prop::BORDER_COLOR, &blue),
+            (prop::BORDER_STYLE, &theme::Value::Enum(5)),
+        ] {
+            style = theme::with_local_prop(&style, theme::SELF, theme::NORMAL, p, Some(v));
+        }
+        app.doc.as_mut().unwrap().layouts[app.layout].parts[0].style_raw = style;
+        let mut h = crate::ui_tests::harness_for(app);
+        // Its top border only.
+        let lines = |h: &egui_kittest::Harness<'_, crate::App>| {
+            let blue = format!("{:?}", egui::Color32::BLUE);
+            let shapes = &h.output().shapes;
+            let n = shapes.iter().map(|c| format!("{:?}", c.shape));
+            n.filter(|s| s.contains(&blue)).count()
+        };
+        h.run_steps(3);
+        assert_eq!(lines(&h), 1, "form");
+        h.state_mut().view = crate::View::List;
+        h.run_steps(3);
+        assert_eq!(lines(&h), 2, "list");
+    }
+
+    /// Entering Preview and turning a page, on 2 000 people:
+    /// `cargo test -p basecraft --release preview_timings -- --ignored --nocapture`
+    #[test]
+    #[ignore = "timing; run with --release --ignored --nocapture"]
+    #[allow(clippy::print_stdout)]
+    fn preview_timings() {
+        let mut h = crate::ui_tests::harness_for(people(2000));
+        h.run_steps(3);
+        let mut time = |what: &str, n: u32, act: &dyn Fn(&mut crate::App)| {
+            let t = std::time::Instant::now();
+            for _ in 0..n {
+                act(h.state_mut());
+                h.run_steps(1);
+            }
+            let ms = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
+            println!("{what}: {ms:.2} ms");
+        };
+        time("enter Preview", 1, &|a| a.mode = Some(crate::Mode::Preview));
+        time("a still frame", 20, &|_| {});
+        time("turn a page", 20, &|a| a.page += 1);
     }
 }

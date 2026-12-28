@@ -299,11 +299,10 @@ pub fn popover_button(
     (at, current, top): (Instance, bool, f32),
 ) {
     lk.paint_box(painter, r);
-    let ctx = ui.ctx().clone();
     let w = (o.bounds.right - o.bounds.left) as f32;
     let scale = if w > 0.0 { r.width() / w } else { 1.0 };
     let text = label(doc, o, c);
-    crate::svg::paint_button(&ctx, painter, lk, o, &[&doc.db.pictures], r, scale, &text);
+    crate::svg::paint_button(painter, lk, o, &[&doc.db.pictures], r, scale, &text);
     let resp = ui
         .interact(
             r,

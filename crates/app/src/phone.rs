@@ -124,6 +124,11 @@ pub fn to_global(ui: &egui::Ui) -> TSTransform {
         .unwrap_or(TSTransform::IDENTITY)
 }
 
+/// What `painter`'s layer is scaled by on the screen ([`to_global`]).
+pub fn zoom(painter: &egui::Painter) -> f32 {
+    (painter.ctx().layer_transform_to_global(painter.layer_id())).map_or(1.0, |t| t.scaling)
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_phone;

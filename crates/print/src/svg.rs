@@ -98,6 +98,11 @@ const MAX_WORK: usize = 1_000_000_000;
 /// ([`MAX_WORK`]).
 pub fn raster(svg: &[u8], w: usize, h: usize, colour: [u8; 3]) -> Option<Vec<[u8; 4]>> {
     let paths = icon_paths(svg, colour.map(|c| f64::from(c) / 255.0));
+    raster_paths(&paths, w, h)
+}
+
+/// [`raster`] of an icon's outlines.
+pub fn raster_paths(paths: &[IconPath], w: usize, h: usize) -> Option<Vec<[u8; 4]>> {
     if paths.is_empty() || w == 0 || h == 0 {
         return None;
     }

@@ -248,6 +248,14 @@ pub struct Group {
     pub cut: Option<f64>,
 }
 
+impl Group {
+    /// Where a text line's top may be for it to be drawn ([`shown`]), from
+    /// the group's top.
+    pub fn lines(&self) -> Range<f64> {
+        0.0..self.cut.unwrap_or(self.bounds.bottom) - self.bounds.top
+    }
+}
+
 /// One object, in its part's coordinates, clipped to `bounds`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shape {
@@ -857,10 +865,23 @@ fn content(page: &PdfPage, setup: &PageSetup, fonts: &mut [FontUse], sizes: Size
     o
 }
 
+/// The cosine and sine of [`Shape::Rotated`]'s turn by `tenths`: y is down,
+/// q clockwise quarter turns about the centre are (x, y) →
+/// (x cos − y sin, x sin + y cos). Other angles (a chart's axis labels)
+/// turn the same way.
+pub fn turn(tenths: u64) -> (f64, f64) {
+    match crate::layouts::clockwise_quarters(tenths) {
+        Some(q) => [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][usize::from(q)],
+        None => {
+            let a = -((tenths % 3600) as f64 / 10.0).to_radians();
+            (a.cos(), a.sin())
+        }
+    }
+}
+
 /// One shape of group `g`, clipped to its bounds; a rotated object's
 /// shapes inside its turn.
 fn put_shape(o: &mut Out, shape: &Shape, g: &Group, fonts: &mut [FontUse]) {
-    let b = &g.bounds;
     if let Shape::Faded { alpha, shape } = shape {
         let a = num(*alpha);
         let k = o.alphas.iter().position(|x| *x == a).unwrap_or_else(|| {
@@ -878,16 +899,7 @@ fn put_shape(o: &mut Out, shape: &Shape, g: &Group, fonts: &mut [FontUse]) {
         shapes,
     } = shape
     {
-        // y is down here: q clockwise quarter turns about the centre are
-        // (x, y) → (x cos − y sin, x sin + y cos).
-        // Other angles (a chart's axis labels) turn the same way.
-        let (cos, sin) = match crate::layouts::clockwise_quarters(*tenths) {
-            Some(q) => [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][usize::from(q)],
-            None => {
-                let a = -((*tenths % 3600) as f64 / 10.0).to_radians();
-                (a.cos(), a.sin())
-            }
-        };
+        let (cos, sin) = turn(*tenths);
         let (cx, cy) = (
             (bounds.left + bounds.right) / 2.0,
             (bounds.top + bounds.bottom) / 2.0,
@@ -923,7 +935,8 @@ fn put_shape(o: &mut Out, shape: &Shape, g: &Group, fonts: &mut [FontUse]) {
     let _ = write!(o.s, "1 0 0 1 {} cm\r\n", pt(bounds.left, bounds.top));
     // Where text lines may start, in the shape's coordinates: the
     // others are left out (PRN-01 v1.6–1.7, a cut part).
-    let vis = -bounds.top..g.cut.unwrap_or(b.bottom) - b.top - bounds.top;
+    let vis = g.lines();
+    let vis = vis.start - bounds.top..vis.end - bounds.top;
     match shape {
         Shape::Fill { rgb: c, .. } => {
             o.s += &rgb(c);
@@ -986,7 +999,7 @@ fn put_shape(o: &mut Out, shape: &Shape, g: &Group, fonts: &mut [FontUse]) {
 /// Whether a text line whose top is `top` is drawn in `vis`: PRN-01 v1.7
 /// (PR14, PR15), a line is drawn whole on the page holding its top, and
 /// not written on the others.
-fn shown(top: f64, vis: &Range<f64>) -> bool {
+pub fn shown(top: f64, vis: &Range<f64>) -> bool {
     top > vis.start - 1e-6 && top < vis.end - 1e-6
 }
 

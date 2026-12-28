@@ -7,20 +7,38 @@ use eframe::egui::{self, Color32, Rect};
 
 pub use print::svg::{Pictures, button_icon, raster};
 
-/// Draws icon `svg` in `r`, `color` inside its `fm_fill` group (a texture
-/// per content, size and colour, made once).
-pub fn paint(ctx: &egui::Context, painter: &egui::Painter, r: Rect, svg: &[u8], color: Color32) {
-    let ppp = ctx.pixels_per_point();
+/// Draws icon `svg` in `r`, `color` inside its `fm_fill` group.
+pub fn paint(painter: &egui::Painter, r: Rect, svg: &[u8], color: Color32) {
+    let rgb = [color.r(), color.g(), color.b()];
+    textured(painter, r, egui::Id::NULL.with((svg, color)), |w, h| {
+        raster(svg, w, h, rgb)
+    });
+}
+
+/// Draws an icon's outlines in `r`.
+pub fn paint_paths(painter: &egui::Painter, r: Rect, paths: &[fmstore::pdf::IconPath]) {
+    let id = egui::Id::NULL.with(format!("{paths:?}"));
+    textured(painter, r, id, |w, h| print::svg::raster_paths(paths, w, h));
+}
+
+/// Draws in `r` the pixels `make` gives for its size on the screen, made
+/// once per icon `id` and size.
+fn textured(
+    painter: &egui::Painter,
+    r: Rect,
+    id: egui::Id,
+    make: impl FnOnce(usize, usize) -> Option<Vec<[u8; 4]>>,
+) {
+    let ctx = painter.ctx();
+    let ppp = ctx.pixels_per_point() * crate::phone::zoom(painter);
     let max = ctx.input(|i| i.max_texture_side);
-    let (w, h) = (
-        ((r.width() * ppp).round() as usize).min(max),
-        ((r.height() * ppp).round() as usize).min(max),
-    );
-    let id = egui::Id::NULL.with(("basecraft-icon", svg, w, h, color));
+    let side = |v: f32| ((v * ppp).round() as usize).min(max);
+    let (w, h) = (side(r.width()), side(r.height()));
+    let id = id.with(("basecraft-icon", w, h));
     let tex = match ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id)) {
         Some(t) => t,
         None => {
-            let t = raster(svg, w, h, [color.r(), color.g(), color.b()]).map(|a| {
+            let t = make(w, h).map(|a| {
                 let px: Vec<Color32> = a
                     .iter()
                     .map(|p| Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]))
@@ -50,7 +68,6 @@ pub fn layout(r: Rect, size: f32, position: u32) -> (Rect, Rect) {
 /// an icon-only button). `scale` = screen points per layout point.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_button(
-    ctx: &egui::Context,
     painter: &egui::Painter,
     lk: &crate::look::Look,
     o: &fmp12::layouts::LayoutObject,
@@ -64,7 +81,7 @@ pub fn paint_button(
         return;
     };
     let (ir, lr) = layout(r, i.size as f32 * scale, i.position);
-    paint(ctx, painter, ir, svg, lk.icon_color.unwrap_or(lk.color));
+    paint(painter, ir, svg, lk.icon_color.unwrap_or(lk.color));
     if i.position != fmp12::layouts::icon_position::ICON_ONLY {
         lk.paint_text(painter, lr, label);
     }

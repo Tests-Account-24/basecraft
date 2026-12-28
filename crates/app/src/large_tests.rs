@@ -377,9 +377,8 @@ fn preview_lays_the_pages_out_once() {
     app.sorted.insert(app.on(i.big.0), true);
     app.mode = Some(Mode::Preview);
     let (first, mut h) = reads(|| shown_as(app, View::Form));
-    assert!(first >= 4000);
     let work = idle(&mut h);
-    assert!(work < 200, "{first} then {work}");
+    assert!(first >= 4000 && work < 200, "{first} then {work}");
     let pages = h.state().pages;
     // Another found set: laid out again.
     let o = h.state().on(i.big.0);

@@ -2858,27 +2858,6 @@ fn portal_rows_print_their_own_records_values() {
     let (id, objects) = (l.id, l.objects.clone());
     let kept = d.db.layouts.iter_mut().find(|x| x.id == id).unwrap();
     kept.objects = objects;
-    let kept = kept.clone();
-    let portal = kept.objects.iter().find(|o| o.id == 110).unwrap();
-    let texts: Vec<_> = print::portal_cells(
-        &d.db,
-        &kept,
-        portal,
-        [0.0; 4],
-        0,
-        &[0, 1, 2],
-        engine::FoundSet {
-            table: 0,
-            records: &[],
-            sort: &[],
-        },
-    )
-    .into_iter()
-    .filter_map(|c| c.text)
-    .collect();
-    let count = |s: &str| texts.iter().filter(|t| *t == s).count();
-    assert_eq!([count("B1"), count("B2"), count("B3")], [3, 0, 0]);
-    assert_eq!([count("bL1"), count("bL3")], [1, 1]);
     let mut h = run(app);
     h.state_mut().mode = Some(Mode::Preview);
     h.run_steps(3);
@@ -2893,6 +2872,7 @@ fn portal_rows_print_their_own_records_values() {
     };
     // Each bill's own field, and bill 1's three rows.
     assert_eq!([painted("B1"), painted("B2")], [4, 1]);
+    assert_eq!([painted("bL1"), painted("bL3")], [1, 1]);
     for s in ["m", "b"] {
         assert_eq!(y(&format!("{s}L3")) - y(&format!("{s}L1")), 60.0);
     }
@@ -4009,24 +3989,6 @@ fn the_layouts_own_field_in_a_portal_row() {
     let o = d.layouts[i].objects.iter_mut().find(|o| o.id == 113);
     let o = o.unwrap();
     (o.acc_title, o.hide) = (title, hide);
-    let l = d.layouts[i].clone();
-    let portal = l.objects.iter().find(|o| o.id == 110).unwrap();
-    let cells = print::portal_cells(
-        &d.db,
-        &l,
-        portal,
-        [0.0; 4],
-        1,
-        &[0, 1],
-        engine::FoundSet {
-            table: 0,
-            records: &[],
-            sort: &[],
-        },
-    );
-    let own = cells.iter().filter(|c| l.objects[c.object].id == 111);
-    let own: Vec<_> = own.map(|c| c.text.as_deref().unwrap()).collect();
-    assert_eq!(own, ["B2", "B2"], "PDF and Preview");
     let mut h = run(app);
     assert_eq!(["B1", "B2"].map(|s| painted(&h, s)), [0, 10]);
     let told = |n: &str| h.query_all_by_role_and_label(Role::TextInput, n).count();
@@ -4039,6 +4001,10 @@ fn the_layouts_own_field_in_a_portal_row() {
     assert_eq!(all_lines(&h), before);
     key(&mut h, Key::Tab);
     assert_eq!([painted(&h, "Top"), painted(&h, "B1")], [10, 0]);
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    // Each of the two bills has its own name only, and as often.
+    assert_eq!([painted(&h, "Top"), painted(&h, "B1")], [5, 5]);
 }
 
 /// The rows Save Records as Excel writes, its names row first, an absent
@@ -4135,17 +4101,6 @@ fn a_summary_in_a_portal_is_the_records_own() {
     assert_eq!(rows, want);
     let d = app.doc.as_ref().unwrap();
     let lay = &d.layouts[i];
-    let portal = lay.objects.iter().find(|o| o.id == 110).unwrap();
-    // Only bill 1 is in the found set.
-    let found = engine::FoundSet {
-        table: b,
-        records: &[0],
-        sort: &[],
-    };
-    let cells = print::portal_cells(&d.db, lay, portal, [0.0; 4], 0, &[0, 1, 2], found);
-    let mut texts: Vec<_> = cells.iter().filter_map(|c| c.text.as_deref()).collect();
-    texts.sort_unstable();
-    assert_eq!(texts, ["1", "1", "1", "4", "4", "4"]);
     let to = (lay.table_occurrence & 0xFFF) as u32;
     let o = engine::export::Options {
         fields: vec!["Nom".into(), "Lines::Tot".into()],
@@ -4158,8 +4113,15 @@ fn a_summary_in_a_portal_is_the_records_own() {
     let o = objects.iter_mut().find(|o| o.id == 113).unwrap();
     (o.kind, o.field) = (K::TEXT, None);
     o.text = Some("T<<Lines::Tot>>".into());
-    let h = run(app);
+    let mut h = run(app);
     assert_eq!([painted(&h, "T4"), painted(&h, "T13")], [3, 0]);
+    // Printed: the found set's bills, only the first one here.
+    let on = h.state().on(b);
+    h.state_mut().found.insert(on, vec![0]);
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    // (The toolbar's page number is a "1" too.)
+    assert_eq!(["1", "2", "T4"].map(|s| painted(&h, s)), [4, 0, 3]);
 }
 
 /// 🔸 A portal on the layout's own occurrence lists the found set: each

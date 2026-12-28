@@ -389,10 +389,10 @@ fn endless_pictures() {
     let png = png.into_inner();
     let mut h = egui_kittest::Harness::new_ui(move |ui| {
         let r = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(50.0, 50.0));
-        crate::container::picture(ui.ctx(), ui.painter(), r, &png);
+        crate::container::picture(ui.painter(), r, &png, true);
         let far = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1e9, 1e9));
         let svg = fmstore::icons::PLACEHOLDER_SVG.as_bytes();
-        crate::svg::paint(ui.ctx(), ui.painter(), far, svg, egui::Color32::RED);
+        crate::svg::paint(ui.painter(), far, svg, egui::Color32::RED);
     });
     h.run_steps(1);
 }

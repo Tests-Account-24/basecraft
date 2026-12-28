@@ -230,12 +230,27 @@ pub(crate) fn content(
     }
 }
 
-/// A graphic layout object's picture, as large as the object's bounds allow
-/// in its proportions, centred, as the PDF's (`fmstore::pdf::Shape::Picture`).
-pub fn picture(ctx: &egui::Context, painter: &egui::Painter, r: Rect, data: &[u8]) {
-    if let Some(tex) = texture(ctx, data) {
+/// Reads the picture of a container of `doc` stored by reference, to print
+/// it ([`print::PrintOptions::references`]).
+pub fn references(doc: &crate::Doc) -> impl Fn(&str) -> Option<Vec<u8>> + use<> {
+    let folder = doc.path.as_deref().and_then(Path::parent);
+    let folder = folder.map(Path::to_path_buf);
+    move |paths| {
+        let (p, _) = script::files::reference_picture(paths, folder.as_deref())?;
+        std::fs::read(p).ok()
+    }
+}
+
+/// A picture centred in `r`, as the PDF's: with `fit` as large as `r` allows
+/// in its proportions (`fmstore::pdf::Shape::Picture`), else one point per
+/// pixel (`Shape::Image`).
+pub fn picture(painter: &egui::Painter, r: Rect, data: &[u8], fit: bool) {
+    if let Some(tex) = texture(painter.ctx(), data) {
         let size = tex.size_vec2();
-        let k = (r.width() / size.x).min(r.height() / size.y);
+        let k = match fit {
+            true => (r.width() / size.x).min(r.height() / size.y),
+            false => 1.0,
+        };
         let r = Rect::from_center_size(r.center(), size * k);
         let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         painter.image(tex.id(), r, uv, Color32::WHITE);
