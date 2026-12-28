@@ -684,6 +684,67 @@ pub(crate) mod tests {
         assert_eq!(ds.layout.objects.len(), had);
     }
 
+    /// APP-09 v1.4 §2.8–2.9: a snippet laid out as FileMaker's (no
+    /// `Options`, no BaseCraft element), with a popover button as a
+    /// segment; a popover with no button is left out.
+    #[test]
+    fn filemaker_popover_pasted() {
+        use fmp12::layouts::kind;
+        let _one = ONE.lock();
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        let had: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+        let b = |t: i32, l: i32, b: i32, r: i32| {
+            format!(r#"<Bounds top="{t}" left="{l}" bottom="{b}" right="{r}"></Bounds>"#)
+        };
+        let popover = |key: u32, button: u32, inside: &str| {
+            format!(
+                r#"<Object type="Popover" key="{key}">{}<Styles></Styles><TitleCalc><Calculation>"Titre"</Calculation></TitleCalc><PopoverObj flags="0" position="1" key="{button}">{inside}</PopoverObj></Object>"#,
+                b(308, 621, 708, 911)
+            )
+        };
+        let button = |key: u32, at: String, p: String| {
+            format!(
+                r#"<Object type="PopoverButton" key="{key}">{at}<TextObj flags="0"></TextObj><PopoverButtonObj buttonFlags="0" key="9" iconSize="16" displayType="0">{p}</PopoverButtonObj></Object>"#
+            )
+        };
+        let text = format!(
+            r#"<Object type="Text" key="3">{}</Object>"#,
+            b(184, 89, 207, 147)
+        );
+        let bar = format!(
+            r#"<Object type="ButtonBar" key="4">{}<ButtonBarObj flags="1">{}<Object type="Button" key="7">{}</Object></ButtonBarObj></Object>"#,
+            b(277, 450, 365, 550),
+            button(5, b(1, 1, 44, 99), popover(6, 5, "")),
+            b(44, 1, 87, 99),
+        );
+        let xml = format!(
+            r#"<fmxmlsnippet type="LayoutObjectList"><Layout>{}{bar}{}</Layout></fmxmlsnippet>"#,
+            button(1, b(493, 590, 523, 610), popover(2, 1, &text)),
+            popover(8, 1, ""),
+        );
+        // Two buttons with their popovers, the text, the bar, its button.
+        assert_eq!(paste_layout(&mut ds, d, &xml), 7);
+        let os = &ds.layout.objects;
+        let new = |k: u64| -> Vec<_> {
+            let new = os.iter().filter(|o| !had.contains(&o.id));
+            new.filter(|o| o.kind == k).collect()
+        };
+        let (pops, bars) = (new(kind::POPOVER), new(kind::BUTTON_BAR));
+        assert_eq!((pops.len(), bars.len(), bars[0].flags), (2, 1, 1));
+        let text = new(kind::TEXT)[0];
+        let holder = pops.iter().find(|p| text.parent == Some(p.id)).unwrap();
+        assert_eq!((text.bounds.top, text.bounds.left), (184.0, 89.0));
+        assert_eq!((holder.popover_side, holder.bounds.left), (1, 621.0));
+        for b in new(kind::POPOVER_BUTTON) {
+            let p = pops.iter().find(|p| Some(p.id) == b.popover).unwrap();
+            assert_eq!(p.popover, Some(b.id));
+            assert_eq!(b.parent.is_none(), p.id == holder.id);
+            assert!(b.parent.is_none() || b.parent == Some(bars[0].id));
+        }
+    }
+
     /// LAY-09 v1.4 §2.4, v1.5 §2.5 (P06): a text object pasted as layout
     /// XML without `<TextObj flags="8">` is stored as given, bit 08 clear,
     /// and is drawn literally; with it, `{{NuméroPage}}` is stored as

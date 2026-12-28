@@ -1826,4 +1826,24 @@ fn vertical_bar_in_browse() {
         click_at(&mut h, at);
         assert_eq!(global(&h, "$$seg"), n);
     }
+    // Preview draws them stacked too.
+    let d = h.state().doc.as_ref().unwrap();
+    let l = d.layouts.iter().find(|l| l.id == id).unwrap();
+    let mut out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+        crate::preview::draw(ui, d, l, &[0], &[], 0);
+    });
+    let place = |n: &str| {
+        let mut shapes = out.shapes.iter();
+        shapes.find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == n => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let c = ["One", "Two", "Three"].map(|n| place(n).expect(n));
+    out.textures_delta.clear();
+    // Labels of other widths, one column.
+    assert!((c[0].x - c[2].x).abs() < 10.0, "{c:?}");
+    assert!(c[0].y + 40.0 < c[1].y && c[1].y + 40.0 < c[2].y, "{c:?}");
 }
