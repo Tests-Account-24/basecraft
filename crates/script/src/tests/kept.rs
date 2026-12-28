@@ -95,7 +95,7 @@ impl Keep {
         FieldRef {
             to: self.to,
             field,
-            repetition: repetition.into(),
+            repetition,
         }
     }
     /// The text record `r` stores.
@@ -777,4 +777,23 @@ fn data_api_writes_the_files_formats() {
         assert_eq!(got["Echu"], "02/03/2026");
         assert_eq!(got["Prix"], 12.75);
     }
+}
+
+/// Insert from Index and auto-complete offer the values as the file
+/// writes them: what is chosen is inserted.
+#[test]
+fn the_index_lists_the_files_formats() {
+    let k = keep();
+    let index = k.on(sid::INSERT_FROM_INDEX, k.echu, 1, &[], WHOLE);
+    let (t, echu) = (k.t, k.echu);
+    let mut h = on_disk("index-fr", k);
+    let mut e = Engine::new(Vec::new());
+    assert_eq!(run(&mut e, &mut h, index), 1);
+    match h.ui.last() {
+        Some(UiRequest::Index { values, .. }) => {
+            assert_eq!(values, &["12/05/2026", "05/12/2026", "31/12/2026"])
+        }
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(h.h.db.completions(t, echu, "05"), ["05/12/2026"]);
 }

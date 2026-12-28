@@ -709,10 +709,12 @@ pub fn decode_text(content_type: Option<&str>, body: &[u8]) -> String {
         Charset::Byte(of) => body.iter().map(|&b| of(b)).collect(),
         Charset::Utf16 { big } => {
             let units: Vec<u16> = body
-                .chunks_exact(2)
-                .map(|c| match big {
-                    true => u16::from_be_bytes([c[0], c[1]]),
-                    false => u16::from_le_bytes([c[0], c[1]]),
+                .as_chunks()
+                .0
+                .iter()
+                .map(|&c| match big {
+                    true => u16::from_be_bytes(c),
+                    false => u16::from_le_bytes(c),
                 })
                 .collect();
             let t = String::from_utf16_lossy(&units);
