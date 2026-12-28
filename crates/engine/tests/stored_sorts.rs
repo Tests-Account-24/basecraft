@@ -198,7 +198,7 @@ fn numbers_and_dates_sort_by_value_in_both_formats() {
             ..Default::default()
         };
         let mut rows = vec![0, 1, 2, 3];
-        j.db.filter_portal(&portal, j.tasks.id, &mut rows);
+        j.db.filter_portal(&portal, j.tasks.id, (j.jobs.id, Some(0)), &mut rows);
         assert_eq!(j.names(&rows), "cadb", "{lang}");
         j.sort_related(vec![up(&j.tasks, cost)]);
         assert_eq!(

@@ -99,8 +99,8 @@ type Named = (String, u32, u32);
 /// A layout's fields and portals as the Data API shows them.
 struct Shape {
     fields: Vec<Named>,
-    /// (portal name, occurrence, its fields).
-    portals: Vec<(String, u32, Vec<Named>)>,
+    /// (portal name, occurrence, its fields, object id).
+    portals: Vec<(String, u32, Vec<Named>, u64)>,
 }
 
 fn layout<'a>(db: &'a Database, name: &str) -> Result<&'a fmp12::layouts::Layout, u32> {
@@ -171,19 +171,25 @@ fn shape(db: &Database, l: &fmp12::layouts::Layout) -> Shape {
             .filter(|o| o.parent == Some(p.id))
             .filter_map(|o| field_of(o, true))
             .collect();
-        s.portals.push((name, to, fields));
+        s.portals.push((name, to, fields, p.id));
     }
     s
 }
 
-/// A field's value as the Data API gives it: numbers as JSON numbers,
-/// containers as their file name, the rest as text.
-fn json_value(db: &Database, table: u32, record: usize, field: u32) -> Json {
+/// What field `field` of occurrence `to` shows on `record` of occurrence
+/// `from` ([`Database::row_value`]) as the Data API gives it: numbers as
+/// JSON numbers, containers as their file name, the rest as text.
+fn json_value(
+    db: &Database,
+    (from, record): (u32, usize),
+    (to, field): (u32, u32),
+    found: engine::FoundSet,
+) -> Json {
     let v = db
-        .shown_value(table, record, field, 1, None)
+        .row_value(from, record, to, field, found)
         .unwrap_or_else(Value::empty);
     let dt = db
-        .table(table)
+        .table_of(to)
         .and_then(|t| t.field(field))
         .map(|f| f.data_type);
     match (dt, &v) {
@@ -525,7 +531,7 @@ fn metadata(db: &Database, l: &fmp12::layouts::Layout, home: u32) -> String {
         fields.extend(entry(to, f as u32, &name));
     }
     let sh = shape(db, l);
-    let pm = sh.portals.iter().map(|(pname, _, pf)| {
+    let pm = sh.portals.iter().map(|(pname, _, pf, _)| {
         let list = pf.iter().filter_map(|(n, to, f)| entry(*to, *f, n));
         (pname.clone(), arr(list))
     });
@@ -629,22 +635,20 @@ fn read(
         Some(_) => return Err(BAD_VALUE),
         None => None,
     };
+    let set = engine::FoundSet {
+        table,
+        records: &found,
+        sort: &[],
+    };
     let mut data = Vec::new();
     for &r in found.iter().skip(offset - 1).take(limit) {
         let mut fd = Vec::new();
         for (name, to, f) in &sh.fields {
-            let v = if *to == home {
-                json_value(db, table, r, *f)
-            } else {
-                match (db.table_of(*to), db.related(home, r, *to).first()) {
-                    (Some(t), Some(&x)) => json_value(db, t.id, x, *f),
-                    _ => Json::String(String::new()),
-                }
-            };
+            let v = json_value(db, (home, r), (*to, *f), set);
             fd.push((name.clone(), v.to_string()));
         }
         let mut pd = Vec::new();
-        for (pname, to, fields) in &sh.portals {
+        for (pname, to, fields, id) in &sh.portals {
             if wanted.as_ref().is_some_and(|w| !w.contains(pname)) {
                 continue;
             }
@@ -653,22 +657,24 @@ fn read(
             };
             let po = number(req, &format!("offset.{pname}"), 1)?.max(1);
             let pl = number(req, &format!("limit.{pname}"), 50)?;
-            let rows: Vec<String> = db
-                .related(home, r, *to)
+            // 🔸 As the portal lists them: its filter, its sort.
+            let mut rows = db.related(home, r, *to);
+            if let Some(o) = out_layout.objects.iter().find(|o| o.id == *id) {
+                db.filter_portal(o, *to, (home, Some(r)), &mut rows);
+            }
+            let drawn = &db.windows.drawn;
+            let rows: Vec<String> = rows
                 .into_iter()
                 .skip(po - 1)
                 .take(pl)
                 .map(|x| {
                     let mut row = vec![("recordId".to_string(), q(&record_id(db, pt, x)))];
+                    drawn.set((home, Some(r)), (*to, Some(x)));
                     for (n, of, f) in fields {
-                        // The row's record, or the one its field shows.
-                        let at = db.row_field_record((home, r), (*to, x), *of);
-                        let at = db.table_of(*of).zip(at);
-                        let v = at.map_or(Json::String(String::new()), |(t, r)| {
-                            json_value(db, t.id, r, *f)
-                        });
+                        let v = json_value(db, (*to, x), (*of, *f), set);
                         row.push((n.clone(), v.to_string()));
                     }
+                    drawn.clear();
                     row.push(("modId".into(), q(&mod_id(db, pt, x))));
                     obj(row)
                 })

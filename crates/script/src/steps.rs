@@ -1430,7 +1430,7 @@ impl Engine {
             Some(r) => db.related(to, r, pto),
             None => Vec::new(),
         };
-        db.filter_portal(portal, pto, &mut related);
+        db.filter_portal(portal, pto, (to, rec), &mut related);
         PortalRows {
             to: pto,
             portal: portal.id,
@@ -1708,7 +1708,7 @@ impl Engine {
     /// record's value, empty with no relationship (F21); hidden tab
     /// panels included.
     fn copy_records(&mut self, host: &mut dyn Host, all: bool) -> Result<Flow, u32> {
-        let (_, to, rec) = Self::context(host);
+        let (table, to, rec) = Self::context(host);
         let records = if all {
             host.window().found.to_vec()
         } else {
@@ -1718,9 +1718,22 @@ impl Engine {
         let layout = w.layout;
         let db = host.db();
         let l = crate::seen_layout(db, layout);
+        let set = engine::FoundSet {
+            table,
+            records: &w.found,
+            sort: &w.sort,
+        };
         // Repetition `rep` of field `f` of occurrence `occ` in record `r`
-        // (`None`: the first related record's).
-        let value = |occ: u32, f: u32, rep: u32, r: Option<usize>| {
+        // (`None`: the first related record's); a summary field's total on
+        // the layout's record and the portal row `at`.
+        type At = (usize, Option<(u32, usize)>);
+        let value = |at: At, occ: u32, f: u32, rep: u32, r: Option<usize>| {
+            if let Some(v) = db.summary_shown((to, at.0), at.1, (occ, f), set) {
+                let own = rep <= 1;
+                return own
+                    .then(|| engine::stored_text(&v, &db.locale))
+                    .unwrap_or_default();
+            }
             let (Some(t), Some(r)) = (db.table_of(occ), r) else {
                 return String::new();
             };
@@ -1745,7 +1758,10 @@ impl Engine {
                     && let Some(text) = &o.text
                 {
                     for (occ, f) in editsteps::merge_fields(text, |s| db.merge_field(s, to)) {
-                        columns.push(((top, 0.0), vec![value(occ, f, 1, source(occ, r))]));
+                        columns.push((
+                            (top, 0.0),
+                            vec![value((r, None), occ, f, 1, source(occ, r))],
+                        ));
                     }
                     continue;
                 }
@@ -1767,8 +1783,9 @@ impl Engine {
                             // The row's record, or the one its field shows.
                             let row = ((pto & 0xFFF) as u32, rr);
                             let at = db.row_field_record((to, r), row, occ);
-                            let shown: Vec<String> =
-                                (rep..rep + n).map(|i| value(occ, f, i, at)).collect();
+                            let shown: Vec<String> = (rep..rep + n)
+                                .map(|i| value((r, Some(row)), occ, f, i, at))
+                                .collect();
                             editsteps::repetitions_value(&shown)
                         })
                         .collect();
@@ -1779,8 +1796,9 @@ impl Engine {
                 } else {
                     let from = source(occ, r);
                     let n = o.repetitions.max(1) as u32;
-                    let shown: Vec<String> =
-                        (rep..rep + n).map(|i| value(occ, f, i, from)).collect();
+                    let shown: Vec<String> = (rep..rep + n)
+                        .map(|i| value((r, None), occ, f, i, from))
+                        .collect();
                     columns.push(((top, 0.0), vec![editsteps::repetitions_value(&shown)]));
                 }
             }

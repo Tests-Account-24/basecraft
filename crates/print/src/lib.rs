@@ -2397,7 +2397,8 @@ fn portal(
     } else {
         ctx.db.related(from, rec, pto)
     };
-    ctx.db.filter_portal(o, pto, &mut related);
+    ctx.db
+        .filter_portal(o, pto, (from, Some(rec)), &mut related);
     let found = engine::FoundSet {
         table: ctx.db.table_of(from).map_or(0, |t| t.id),
         records: ctx.found,

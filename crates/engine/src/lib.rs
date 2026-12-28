@@ -499,6 +499,22 @@ pub struct Database {
     /// During an import: the target table's fields whose auto-enter options
     /// it leaves out ([`import::Options::auto_off`]).
     pub auto_off: BTreeSet<u32>,
+    /// The fields typed in since their record was opened, by table, record
+    /// id and value key ([`Database::set_typed`]).
+    pub typed: BTreeMap<(u32, u32, u32), Typed>,
+}
+
+/// A field typed in, in an edit not committed yet.
+#[derive(Debug, Clone, Default)]
+pub struct Typed {
+    /// Typed in and not left yet: the record holds what was typed, not set.
+    now: bool,
+    /// The value it was last set to, or had before: the one the
+    /// calculations and lookups reading it have seen.
+    was: String,
+    /// The auto-enter calculations and lookups of its record before it was
+    /// first set and after it was last ([`Database::revert_typed`]).
+    followed: Option<(BTreeMap<u32, String>, BTreeMap<u32, String>)>,
 }
 
 /// SCH-05 v1.4 (X13): this file's name and every open file's windows as
@@ -1034,6 +1050,7 @@ impl Database {
             joins: Default::default(),
             visited: Default::default(),
             auto_off: Default::default(),
+            typed: Default::default(),
             tables,
             relationships: fmp12::graph::relationships(file)?,
             layouts: fmp12::layouts::layouts(file)?,
@@ -2684,6 +2701,7 @@ impl Database {
     /// it is the table's last visited one. 🔸 One opened then reverted, or
     /// made by an import, is not.
     pub fn visit(&mut self, table: u32, record: usize) {
+        self.forget_typed(table, record);
         if self.foreign(table).is_some() {
             return self.visit_foreign(table, record);
         }
@@ -2798,6 +2816,21 @@ impl Database {
         if self.refuse_edit(table, record, &keys) {
             return;
         }
+        // The fields being typed in, set by a script or left empty: the
+        // record already holds the text typed, what follows them has seen
+        // the value before.
+        let mut seen = Vec::new();
+        if !self.typed.is_empty() {
+            for (k, v) in values {
+                let at = self.typed_at(table, record, *k);
+                if let Some(x) = self.typed.get_mut(&at) {
+                    if x.now && !x.was.is_empty() {
+                        seen.push(*k);
+                    }
+                    x.was.clone_from(v);
+                }
+            }
+        }
         if self.foreign(table).is_some() {
             return self.set_foreign(table, record, values, auto);
         }
@@ -2817,7 +2850,7 @@ impl Database {
         let mut emptied = Vec::new();
         for (f, v) in &values {
             let was = rec.values.insert(*f, v.clone());
-            if v.is_empty() && was.is_some_and(|w| !w.is_empty()) {
+            if v.is_empty() && (seen.contains(f) || was.is_some_and(|w| !w.is_empty())) {
                 emptied.push(*f);
             }
             refit(&mut rec.styles, *f, v);
@@ -2838,6 +2871,112 @@ impl Database {
             }
         }
         self.recalc(table, record, &changed);
+    }
+
+    fn typed_at(&self, table: u32, record: usize, key: u32) -> (u32, u32, u32) {
+        (table, self.id_of(table, record).unwrap_or(0), key)
+    }
+
+    /// Value `at` (table, record, key) is typed in, in place, to be set by
+    /// [`Self::set_typed`] when the field is left. `was`: its text before,
+    /// kept from the `first` change on.
+    pub fn typing(&mut self, at: (u32, usize, u32), was: String, first: bool) {
+        let at = self.typed_at(at.0, at.1, at.2);
+        if first || !self.typed.contains_key(&at) {
+            self.typed.entry(at).or_default().was = was;
+        }
+        if let Some(x) = self.typed.get_mut(&at) {
+            x.now = true;
+        }
+    }
+
+    /// Sets value `at` (table, record, key) as typed: its record may hold
+    /// the text already ([`Self::typing`]).
+    pub fn set_typed(&mut self, at: (u32, usize, u32), v: String) {
+        let (table, record, key) = at;
+        let id = self.typed_at(table, record, key);
+        // A field emptied is seen as such by the calculations that read it
+        // only from its former value.
+        let was = self.typed.get(&id).filter(|x| x.now);
+        let was = was.map(|x| x.was.clone());
+        if let Some(w) = was.filter(|w| v.is_empty() && !w.is_empty())
+            && let Some(s) = self
+                .table_mut(table, record)
+                .and_then(|x| x.raw_mut(record, key))
+        {
+            *s = w;
+        }
+        let now = self.followers(table, record);
+        self.set_values(table, record, &[(key, v.clone())]);
+        let after = self.followers(table, record);
+        let before = match self.typed.get(&id).and_then(|x| x.followed.as_ref()) {
+            None => now,
+            // Set again: the values from before the first time, but those
+            // typed since; one calculated since from another field is
+            // calculated again.
+            Some((before, after)) => (now.into_iter())
+                .filter_map(|(k, v)| {
+                    if self.is_typed(table, record, k, &v) {
+                        Some((k, v))
+                    } else if after.get(&k) == Some(&v) {
+                        Some((k, before.get(&k)?.clone()))
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
+        };
+        let x = self.typed.entry(id).or_default();
+        x.was = v;
+        x.now = false;
+        x.followed = Some((before, after));
+    }
+
+    /// Whether field `key`'s value `v` is the one last typed there.
+    fn is_typed(&self, table: u32, record: usize, key: u32, v: &str) -> bool {
+        let x = self.typed.get(&self.typed_at(table, record, key));
+        x.is_some_and(|x| x.followed.is_some() && x.was == v)
+    }
+
+    /// The values of a record that follow others: its auto-enter
+    /// calculations and lookups.
+    fn followers(&self, table: u32, record: usize) -> BTreeMap<u32, String> {
+        let Some(t) = self.table(table) else {
+            return BTreeMap::new();
+        };
+        let follows = |f: &&Field| f.auto_calc.is_some() || f.def.lookup().is_some();
+        let text = |f: &Field| (f.id, t.raw(record, f.id).cloned().unwrap_or_default());
+        t.fields.iter().filter(follows).map(text).collect()
+    }
+
+    /// Revert Field: `values` (by value key) are those from before the
+    /// edit. What follows them is calculated again, but 🔸 a value typed
+    /// earlier over a calculation, which the reverted entry had replaced,
+    /// comes back, and one typed since stays.
+    pub fn revert_typed(&mut self, table: u32, record: usize, values: &[(u32, String)]) {
+        let now = self.followers(table, record);
+        let mut back = BTreeMap::new();
+        for (key, _) in values {
+            let x = self.typed.get(&self.typed_at(table, record, *key));
+            let Some((before, after)) = x.and_then(|x| x.followed.as_ref()) else {
+                continue;
+            };
+            let same = before.iter().filter(|(k, _)| after.get(k) == now.get(k));
+            back.extend(same.map(|(k, v)| (*k, v.clone())));
+        }
+        for (k, v) in now {
+            if self.is_typed(table, record, k, &v) {
+                back.insert(k, v);
+            }
+        }
+        self.set_values(table, record, values);
+        let now = self.followers(table, record);
+        let may = |k: u32| self.field_access(table, k) == fmp12::security::MODIFIABLE;
+        back.retain(|k, v| now.get(k) != Some(v) && !values.iter().any(|x| x.0 == *k) && may(*k));
+        if !back.is_empty() {
+            let back: Vec<_> = back.into_iter().collect();
+            self.set_values_with(table, record, &back, false);
+        }
     }
 
     /// Fills the auto-enter calculations and the lookups `how` calls for,
@@ -3503,25 +3642,56 @@ impl Database {
         new: bool,
         entry: bool,
     ) -> Vec<Invalid> {
+        let all = self.validate_commits(&[(table, record, new)], entry);
+        all.into_iter().map(|e| e.2).collect()
+    }
+
+    /// [`Self::validate_commit`] of the records (table, record, new) one
+    /// commit takes, in the order [`Database::assign_serials`] will be
+    /// called: each new one is checked with the numbers it will get, not
+    /// all with the same next one.
+    pub fn validate_commits(
+        &mut self,
+        records: &[(u32, usize, bool)],
+        entry: bool,
+    ) -> Vec<(u32, usize, Invalid)> {
         let on_commit = |f: &Field| f.def.store_options().serial_on_commit();
-        let t = self.tables.iter().find(|t| t.id == table);
-        let kept = t
-            .filter(|t| new && t.fields.iter().any(on_commit))
-            .and_then(|t| Some((t.records.get(record)?.values.clone(), t.next_serials())));
-        let Some((values, next)) = kept else {
-            return self.validate_with(table, record, entry, None);
-        };
-        let open = self.access.open.clone();
-        // (Not committed yet: not visited.)
-        self.take_serials(table, record, When::Commit);
-        // What the account made it may still read.
-        self.access.open = open;
-        let out = self.validate_with(table, record, entry, None);
-        if let Some(t) = self.tables.iter_mut().find(|t| t.id == table) {
-            let refused: Vec<u32> = out.iter().map(|e| e.field).collect();
-            t.restore_serials(next, &refused);
-            if let Some(r) = t.records.get_mut(record) {
-                r.values = values;
+        let mut next = BTreeMap::new();
+        let mut kept = Vec::new();
+        for &(table, r, _) in records.iter().filter(|x| x.2) {
+            let t = self.tables.iter().find(|t| t.id == table);
+            if let Some(t) = t.filter(|t| t.fields.iter().any(on_commit))
+                && let Some(x) = t.records.get(r)
+            {
+                next.entry(table).or_insert_with(|| t.next_serials());
+                kept.push((table, r, x.values.clone()));
+            }
+        }
+        if !kept.is_empty() {
+            let open = self.access.open.clone();
+            // (Not committed yet: not visited.)
+            for &(table, r, _) in &kept {
+                self.take_serials(table, r, When::Commit);
+            }
+            // What the account made it may still read.
+            self.access.open = open;
+        }
+        let mut out = Vec::new();
+        for &(table, r, _) in records {
+            let errs = self.validate_with(table, r, entry, None);
+            out.extend(errs.into_iter().map(|e| (table, r, e)));
+        }
+        for (table, next) in next {
+            let new = |e: &&(u32, usize, Invalid)| records.contains(&(table, e.1, true));
+            let refused = out.iter().filter(|e| e.0 == table).filter(new);
+            let refused: Vec<u32> = refused.map(|e| e.2.field).collect();
+            if let Some(t) = self.tables.iter_mut().find(|t| t.id == table) {
+                t.restore_serials(next, &refused);
+            }
+        }
+        for (table, r, values) in kept {
+            if let Some(t) = self.tables.iter_mut().find(|t| t.id == table) {
+                t.records[r].values = values;
             }
         }
         out
@@ -3842,6 +4012,10 @@ impl Database {
             return Some(Value::empty());
         };
         let (table, row) = (t.id, (from, record));
+        if t.is_global(field) {
+            // The table's, related record or not.
+            return self.shown_value(table, 0, field, 1, None);
+        }
         let summary = (t.field(field)).is_some_and(|f| f.kind == FieldKind::Summary);
         let over = |record, set: &[usize]| {
             let seen = self.can_see(table, record, field);
@@ -3892,9 +4066,40 @@ impl Database {
         self.windows.portal_row_in(to, records)
     }
 
+    /// The total field `field` of occurrence `to` shows on the record
+    /// `layout` of a layout, or in the portal row on `row` there
+    /// ([`Self::row_value`]); `None` for a field that is no summary.
+    pub fn summary_shown(
+        &self,
+        layout: (u32, usize),
+        row: Option<(u32, usize)>,
+        (to, field): (u32, u32),
+        found: FoundSet,
+    ) -> Option<Value> {
+        let f = self.table_of(to)?.field(field)?;
+        if f.kind != FieldKind::Summary {
+            return None;
+        }
+        let drawn = &self.windows.drawn;
+        let was = drawn.get();
+        let (from, record) = row.unwrap_or(layout);
+        drawn.set((layout.0, Some(layout.1)), (from, Some(record)));
+        let v = self.row_value(from, record, to, field, found);
+        *drawn.lock() = was;
+        Some(v.unwrap_or_else(Value::empty))
+    }
+
     /// Keeps the related records `rows` a portal shows, in its order: its
-    /// filter when it is on, its sort.
-    pub fn filter_portal(&self, o: &fmp12::layouts::LayoutObject, to: u32, rows: &mut Vec<usize>) {
+    /// filter when it is on, its sort. In the filter, a field of the
+    /// layout's occurrence is that of its record `layout`, not of the first
+    /// record the row is related to.
+    pub fn filter_portal(
+        &self,
+        o: &fmp12::layouts::LayoutObject,
+        to: u32,
+        layout: (u32, Option<usize>),
+        rows: &mut Vec<usize>,
+    ) {
         let Some(t) = self.table_of(to).map(|t| t.id) else {
             return;
         };
@@ -3902,7 +4107,17 @@ impl Database {
             && let Some(f) = &o.portal_filter
         {
             match self.calc_source(f, to) {
-                Ok(src) => rows.retain(|&r| self.eval_source(&src, t, to, Some(r)).truth()),
+                Ok(src) => {
+                    let drawn = &self.windows.drawn;
+                    let was = drawn.get();
+                    rows.retain(|&r| {
+                        drawn.set(layout, (to, Some(r)));
+                        let at = Scope::default();
+                        let v = self.eval_layout_source(&src, t, to, Some(r), &at, None);
+                        v.unwrap_or_else(|_| Value::text("?")).truth()
+                    });
+                    *drawn.lock() = was;
+                }
                 // Not readable: `?` for each, which is no.
                 Err(_) => rows.retain(|_| Value::text("?").truth()),
             }
@@ -5400,6 +5615,7 @@ pub(crate) mod tests {
             joins: Default::default(),
             visited: Default::default(),
             auto_off: Default::default(),
+            typed: Default::default(),
         }
     }
 

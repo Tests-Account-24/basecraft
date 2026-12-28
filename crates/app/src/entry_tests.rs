@@ -4445,3 +4445,150 @@ fn a_self_joins_field_in_preview_and_find_mode() {
     h.run_steps(3);
     assert_eq!(shown(&mut h).0, ["B1"]);
 }
+
+/// Two new lines committed together are checked with the numbers each will
+/// get: the second one's is taken, so nothing is saved, and the next commit
+/// tries others.
+#[test]
+fn two_new_rows_are_checked_with_their_own_serials() {
+    let mut app = bills(1, 1, 4);
+    let d = app.doc.as_mut().unwrap();
+    let l = d.db.tables.iter().find(|t| t.name == "Lines").unwrap();
+    let (l, ser) = (l.id, l.field_by_name("Ser").unwrap().id);
+    let ed = fmp12::schema_edit::Editor::open(&d.file).unwrap();
+    let mut spec = ed.field_spec(l, ser).unwrap();
+    spec.validation.unique = true;
+    spec.validation.allow_override = false;
+    d.db.set_field(&mut d.file, l, ser, &spec).unwrap();
+    d.db.set_values(l, 0, &[(ser, "8".into())]);
+    let mut h = run(app);
+    for row in [1, 2] {
+        enter(&mut h, 111, row);
+        typed(&mut h, "a");
+    }
+    key(&mut h, Key::Tab);
+    assert!(!h.state_mut().commit_record(), "7 is free, 8 is taken");
+    h.run_steps(2);
+    click(&mut h, "OK");
+    assert!(h.state_mut().commit_record());
+    assert_eq!(values(&h, "Lines", "Ser"), ["8", "9", "10"]);
+}
+
+/// Set Field [ Nom ; `value` ] when the user changes Nom (object 100).
+fn sets_nom(app: &mut App, value: &str) {
+    use crate::trigger_tests::{on_object, trigger};
+    use fmp12::scripts::{FieldRef, Script, Step, StepParams, id};
+    let d = app.doc.as_ref().unwrap();
+    let to = d.layouts[app.layout].objects[0].field.unwrap();
+    let names = script::text::Names {
+        db: &d.db,
+        scripts: &[],
+    };
+    let mut set = Step::new(id::SET_FIELD);
+    set.params = StepParams::SetField {
+        field: Some(FieldRef {
+            to: (to.0 & 0xFFF) as u32,
+            field: to.1 as u32,
+            repetition: 1,
+        }),
+        value: Some(names.compile_typed(value).unwrap()),
+        repetition: None,
+    };
+    app.engine.as_mut().unwrap().scripts.push(Script {
+        id: 90,
+        name: "Sets".into(),
+        options: 0,
+        steps: vec![set],
+    });
+    on_object(app, 100, trigger(event::OBJECT_MODIFY, 90));
+}
+
+/// The field being typed in, set meanwhile by its OnObjectModify script,
+/// then emptied: the calculation that read the script's value is emptied.
+#[test]
+fn a_field_a_script_set_then_emptied_empties_what_follows_it() {
+    // The script still there, or gone, when the field is emptied; its value
+    // may be the very text typed.
+    for (stays, letter) in [(true, "a"), (false, "a"), (false, "A")] {
+        let mut app = with_autos(no_portal(bills(1, 0, 1)));
+        let d = app.doc.as_mut().unwrap();
+        let t = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+        let (t, nom) = (t.id, t.field_by_name("Nom").unwrap().id);
+        d.db.set_values(t, 0, &[(nom, String::new())]);
+        sets_nom(&mut app, "Upper ( Bills::Nom )");
+        let mut h = run(app);
+        let now = |h: &Harness<'_, App>| ["Nom", "nR"].map(|f| values(h, "Bills", f).remove(0));
+        enter(&mut h, 100, 0);
+        typed(&mut h, letter);
+        assert_eq!(now(&h), ["A", "A|x"], "the script's");
+        if !stays {
+            h.state_mut().doc.as_mut().unwrap().triggers.objects.clear();
+        }
+        h.key_press_modifiers(M::COMMAND, Key::A);
+        h.run_steps(1);
+        key(&mut h, Key::Delete);
+        key(&mut h, Key::Tab);
+        assert_eq!(now(&h), ["", ""], "{stays} {letter}");
+    }
+}
+
+/// Revert Field gives back that field alone: a value typed before over a
+/// calculation that follows it, and one typed since, are not lost.
+#[test]
+fn revert_field_keeps_what_was_typed_over_a_calculation() {
+    let start = || {
+        let mut app = with_range(false, false);
+        let li = app.layout;
+        let d = app.doc.as_mut().unwrap();
+        let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap().id;
+        for (o, n) in [(103, "Free"), (101, "Calc")] {
+            let mut f = FieldSpec::new(n, DataType::Text);
+            f.auto_enter.calculation = Some("\"n\" & Note".into());
+            f.auto_enter.replace_existing = true;
+            let f = d.db.add_field(&mut d.file, b, &f).unwrap();
+            d.db.set_values(b, 0, &[(f, "n5".into())]);
+            let o = d.layouts[li].objects.iter_mut().find(|x| x.id == o);
+            o.unwrap().field.as_mut().unwrap().1 = u64::from(f);
+        }
+        run(app)
+    };
+    let now =
+        |h: &Harness<'_, App>| ["Note", "Free", "Calc"].map(|f| values(h, "Bills", f).remove(0));
+    // Typed before.
+    let mut h = start();
+    enter(&mut h, 103, 0);
+    retype(&mut h, "mine");
+    enter(&mut h, 102, 0);
+    retype(&mut h, "50");
+    key(&mut h, Key::Tab);
+    assert_eq!(now(&h), ["50", "n50", "n50"]);
+    click(&mut h, "Revert Field");
+    assert_eq!(now(&h), ["5", "mine", "n5"]);
+    // Typed since.
+    let mut h = start();
+    enter(&mut h, 102, 0);
+    retype(&mut h, "50");
+    enter(&mut h, 103, 0);
+    retype(&mut h, "late");
+    ctrl(&mut h, Key::ArrowDown);
+    assert!(h.state().alert.is_some());
+    click(&mut h, "Revert Field");
+    assert_eq!(now(&h), ["5", "late", "n5"]);
+}
+
+/// Records › Replace Field Contents from a portal's empty last row has no
+/// value to give: it writes nothing, where it emptied the field of every
+/// related record.
+#[test]
+fn replace_from_an_empty_portal_row_writes_nothing() {
+    let mut h = run(bills(1, 2, 4));
+    enter(&mut h, 111, 0);
+    enter(&mut h, 111, 2);
+    h.state_mut().open_replace_contents();
+    h.run_steps(3);
+    h.get_by_label("Replace").click();
+    h.run_steps(3);
+    assert_eq!(values(&h, "Lines", "Item"), ["L1", "L2"]);
+    let told: Vec<_> = h.state().messages.iter().map(|m| m.1.as_str()).collect();
+    assert_eq!(told, ["Record is missing"]);
+}

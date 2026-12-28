@@ -24,7 +24,7 @@ use fmstore::styled::Styled;
 use crate::access::ForFile;
 use crate::import::{Options, Report, import_from};
 use crate::{
-    Action, DENIED_MESSAGE, Database, FIELD_DENIED, Invalid, RECORD_DENIED, Record, Table,
+    Action, DENIED_MESSAGE, Database, FIELD_DENIED, Invalid, RECORD_DENIED, Record, Rule, Table,
     split_rep_key, stored_text, typed_in,
 };
 
@@ -55,7 +55,7 @@ pub struct Origin {
 
 type Opened = BTreeMap<(u32, u32), Open>;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Default)]
 struct Open {
     created: bool,
     /// Auto-enter applies (a new record's serials on commit).
@@ -63,6 +63,9 @@ struct Open {
     /// When it was last opened for editing, from 1; 0: only imported, or
     /// in [`Database::visited`] since [`Database::settle_foreign`].
     at: usize,
+    /// The required serial fields its import left empty, which do not
+    /// refuse it (REC-06 v1.5 §2.1b).
+    unnumbered: Vec<u32>,
 }
 
 /// Values about to be set: table, record, values by key.
@@ -443,8 +446,11 @@ impl Database {
                 })
                 .collect();
             o.now.set_values_with(t, record, &own, auto);
-            let (created, at) = (false, 0);
-            o.opened(t, record, Open { created, auto, at });
+            let open = Open {
+                auto,
+                ..Default::default()
+            };
+            o.opened(t, record, open);
         });
     }
 
@@ -493,8 +499,12 @@ impl Database {
                 Some(r) => o.now.duplicate_record(t, r),
                 None => o.now.new_record_with(t, auto),
             }?;
-            let (created, at) = (true, 0);
-            o.opened(t, r, Open { created, auto, at });
+            let open = Open {
+                created: true,
+                auto,
+                ..Default::default()
+            };
+            o.opened(t, r, open);
             Some(r)
         })?
     }
@@ -600,8 +610,11 @@ impl Database {
                 denied |= o.now.access.denied.take().is_some();
                 if values(o) != was {
                     any = true;
-                    let (created, auto, at) = (false, true, 0);
-                    o.opened(t, r, Open { created, auto, at });
+                    let open = Open {
+                        auto: true,
+                        ..Default::default()
+                    };
+                    o.opened(t, r, open);
                 }
             }
             ((), any)
@@ -656,10 +669,11 @@ impl Database {
                     for id in ids {
                         // The import gave the new records their serials on
                         // commit already.
+                        let own = rep.unnumbered.iter().filter(|x| x.0 == *id);
                         let open = Open {
                             created,
-                            auto: false,
-                            at: 0,
+                            unnumbered: own.map(|x| x.1).collect(),
+                            ..Default::default()
                         };
                         o.open.entry((t, *id)).or_insert(open);
                     }
@@ -750,6 +764,7 @@ impl Database {
     /// Drops the pending changes of record `id` of another file's `table`,
     /// what was typed included; the others stay pending.
     pub fn revert_foreign_record(&mut self, table: u32, id: u32) {
+        self.forget_foreign_typed();
         let Some(source) = external_source(table) else {
             return;
         };
@@ -910,23 +925,32 @@ impl Database {
                 (*t, several.then(|| o.now.known(*t)))
             };
             let known: BTreeMap<u32, _> = at.keys().map(known).collect();
-            // A copy to try new records' serials on commit in.
-            let mut trial: Option<Database> = None;
+            // A copy to try new records' serials on commit in, all of them
+            // together, in the order [`Self::save_foreign`] gives them.
+            let row = |t: &u32, id: &u32| at.get(t).and_then(|at| at.get(id)).copied();
+            let serial = |f: &crate::Field| f.def.store_options().serial_on_commit();
+            let numbered = |t: u32| o.now.table(t).is_some_and(|t| t.fields.iter().any(serial));
+            let new = |t: u32, x: &Open| x.created && x.auto && numbered(t);
+            let all = o.open.iter().filter(|((t, _), x)| new(*t, x));
+            let all: Vec<_> = all
+                .filter_map(|((t, id), _)| Some((*t, row(t, id)?, true)))
+                .collect();
+            let mut trial = (!all.is_empty()).then(|| o.now.clone());
+            let tried = trial.as_mut().map(|d| d.validate_commits(&all, entry));
+            let tried = tried.unwrap_or_default();
             for ((t, id), open) in &o.open {
-                let Some(&r) = at.get(t).and_then(|at| at.get(id)) else {
+                let Some(r) = row(t, id) else {
                     continue;
                 };
                 let known = known.get(t).and_then(Option::as_ref);
-                let serial = |f: &crate::Field| f.def.store_options().serial_on_commit();
-                let new = open.created
-                    && open.auto
-                    && (o.now.table(*t)).is_some_and(|t| t.fields.iter().any(serial));
-                let errs = match new {
-                    true => trial
-                        .get_or_insert_with(|| o.now.clone())
-                        .validate_commit(*t, r, true, entry),
+                let mut errs = match new(*t, open) {
+                    true => {
+                        let own = tried.iter().filter(|e| (e.0, e.1) == (*t, r));
+                        own.map(|e| e.2).collect()
+                    }
                     false => o.now.validate_with(*t, r, entry, known),
                 };
+                errs.retain(|e| e.rule != Rule::NotEmpty || !open.unnumbered.contains(&e.field));
                 out.extend(errs.into_iter().map(|e| (external_id(s, *t), r, e)));
             }
             // A number refused is used up here too.
@@ -978,6 +1002,7 @@ impl Database {
             o.open.clear();
             view.show(o);
         }
+        self.forget_foreign_typed();
         Ok(())
     }
 
@@ -1010,6 +1035,7 @@ impl Database {
     }
 
     fn rewind(&mut self, all: bool) {
+        self.forget_foreign_typed();
         for s in self.pending_sources() {
             let Some(view) = self.foreign_mut(s) else {
                 continue;

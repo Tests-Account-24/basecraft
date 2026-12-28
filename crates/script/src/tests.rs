@@ -229,6 +229,7 @@ fn db(people: &[(&str, &str, &str)]) -> Database {
         joins: Default::default(),
         visited: Default::default(),
         auto_off: Default::default(),
+        typed: Default::default(),
         layouts: vec![layout(1, "People"), layout(2, "People List")],
         themes: vec![],
         accounts: vec![],
@@ -2425,6 +2426,10 @@ fn staff_host() -> (TestHost, u32, u32, [u32; 3], [u32; 2]) {
     };
     let who = add(&mut db, t, "Who", DataType::Number);
     let title = add(&mut db, t, "Title", DataType::Text);
+    for (t, of) in [(s, name), (t, title)] {
+        let n = FieldSpec::summary("Count", fmp12::schema::SummaryOp::Count, of);
+        db.add_field(&mut file, t, &n).unwrap();
+    }
     let to = |db: &Database, n: &str| db.occurrences.iter().find(|o| o.name == n).unwrap().id;
     let (sto, tto) = (to(&db, "Staff"), to(&db, "Tasks"));
     let mto = db.add_occurrence(&mut file, s, "Manager").unwrap();

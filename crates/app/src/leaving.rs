@@ -296,7 +296,7 @@ impl App {
                 for (t, r, was, keys) in &edits {
                     let old = |k: &u32| (*k, was.values.get(k).cloned().unwrap_or_default());
                     // As typed again: lookups and calculations follow.
-                    d.db.set_values(*t, *r, &keys.iter().map(old).collect::<Vec<_>>());
+                    d.db.revert_typed(*t, *r, &keys.iter().map(old).collect::<Vec<_>>());
                     if let Some(x) = d.db.table_mut(*t, *r).and_then(|t| t.records.get_mut(*r)) {
                         copy_values(x, was, keys);
                     }

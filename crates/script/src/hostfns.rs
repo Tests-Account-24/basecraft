@@ -246,6 +246,10 @@ impl Seen<'_> {
                 let (to, pto) = ((to & 0xFFF) as u32, p.to);
                 // As the portal lists them: its filter, its sort.
                 let shown = p.rows.get(row.max(1) - 1);
+                let at = shown.map(|&r| (pto, r));
+                if let Some(v) = at.and_then(|at| self.total(outer, Some(at), to, f as u32)) {
+                    return Value::Text(v.to_text());
+                }
                 let at =
                     shown.and_then(|&r| self.db.row_field_record((self.to, outer), (pto, r), to));
                 let v = self.db.table_of(to).zip(at).map(|(t, r)| {
@@ -287,12 +291,26 @@ impl Seen<'_> {
         let (to, f) = ((to & 0xFFF) as u32, f as u32);
         let r = self.record?;
         let t = self.db.table_of(to)?;
+        if let Some(v) = self.total(r, None, to, f) {
+            return Some(v);
+        }
         let at = if to == self.to || t.id == self.table && to == 0 {
             r
         } else {
             *self.db.related(self.to, r, to).get(row.max(1) - 1)?
         };
         Some(self.db.value_rep(t.id, at, f, rep as u32))
+    }
+
+    /// What summary field `f` of occurrence `to` shows on the layout's
+    /// `record`, or in its portal row on `row`.
+    fn total(&self, record: usize, row: Option<(u32, usize)>, to: u32, f: u32) -> Option<Value> {
+        let found = engine::FoundSet {
+            table: self.table,
+            records: &self.window.found,
+            sort: &self.window.sort,
+        };
+        (self.db).summary_shown((self.to, record), row, (to, f), found)
     }
 
     fn merged(&self, text: &str, l: &Layout) -> String {

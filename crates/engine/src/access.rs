@@ -632,12 +632,31 @@ impl Database {
 
     /// Record `record` is committed or reverted.
     pub fn release(&mut self, table: u32, record: usize) {
+        self.forget_typed(table, record);
         if let Some(id) = self.id_of(table, record) {
             self.access.open.remove(&(table, id));
         }
     }
 
-    fn id_of(&self, table: u32, record: usize) -> Option<u32> {
+    /// The edit of a record is over: what was typed in it is not to be
+    /// reverted alone any more.
+    pub(crate) fn forget_typed(&mut self, table: u32, record: usize) {
+        if !self.typed.is_empty()
+            && let Some(id) = self.id_of(table, record)
+        {
+            let own = self.typed.range_mut((table, id, 0)..=(table, id, u32::MAX));
+            own.for_each(|(_, x)| x.followed = None);
+        }
+    }
+
+    /// [`Self::forget_typed`] for the other files' records.
+    pub(crate) fn forget_foreign_typed(&mut self) {
+        let other = |t: u32| fmp12::graph::external_source(t).is_some();
+        let own = self.typed.iter_mut().filter(|(k, _)| other(k.0));
+        own.for_each(|(_, x)| x.followed = None);
+    }
+
+    pub(crate) fn id_of(&self, table: u32, record: usize) -> Option<u32> {
         Some(self.table(table)?.records.get(record)?.id)
     }
 
