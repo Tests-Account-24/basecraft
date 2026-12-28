@@ -2994,7 +2994,7 @@ impl App {
                 ds.copy();
             }
             Act::Paste => {
-                if !crate::fmclip::paste_foreign(ds, d, None) {
+                if !crate::fmclip::paste_foreign(ds, d, None, &mut self.error) {
                     ds.paste();
                 }
             }

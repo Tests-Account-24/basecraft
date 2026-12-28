@@ -28,6 +28,7 @@ mod app15;
 mod browse;
 mod chart;
 mod chrome;
+mod clip_names;
 mod container;
 mod containers_ui;
 mod controls;
@@ -6515,7 +6516,7 @@ impl App {
                 .exact_size(16.0)
                 .show(ui, app15::ruler);
         }
-        if let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_ref()) {
+        if let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_mut()) {
             // View › Inspectors › Inspector.
             // The Objects pane and the Inspector at FileMaker's widths.
             let pane = |id: &str, left: bool, w: f32| {
@@ -6556,7 +6557,7 @@ impl App {
                     .show(ui, |ui| ds.canvas(ui, d));
             });
             if keys {
-                fmclip::layout_keys(ds, d, &ctx);
+                fmclip::layout_keys(ds, d, &ctx, &mut self.error);
                 ds.keys(&ctx);
             }
             return;

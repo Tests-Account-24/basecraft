@@ -18,6 +18,9 @@ use fmstore::clipboard::{self as fc, CalcSite, Kind, Pasted, Selection, Target};
 /// The last copy: its format's data (length + snippet).
 static CLIP: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 
+/// What the numbers in Layout mode's last copy are called in its file.
+static FROM: Mutex<Option<crate::clip_names::Names>> = Mutex::new(None);
+
 /// The OS clipboard's FileMaker formats.
 pub trait SysClip {
     /// Puts `data` in `kind`'s format and `text` as text on the clipboard,
@@ -295,6 +298,9 @@ pub fn copy_layout(ds: &crate::design::Designer, d: &crate::Doc, ctx: Option<&eg
     let Some(ids) = ds.clip_ids().filter(|i| !i.is_empty()) else {
         return;
     };
+    if let Ok(mut f) = FROM.lock() {
+        *f = crate::clip_names::Names::of(d, ds, &ds.copies());
+    }
     if let Some(file) = layout_bytes(ds, d).and_then(|b| d.file.replaced(b).ok()) {
         let sel = Selection::LayoutObjects {
             layout: ds.layout.id,
@@ -306,20 +312,28 @@ pub fn copy_layout(ds: &crate::design::Designer, d: &crate::Doc, ctx: Option<&eg
 
 /// Pastes a `Mac-XML2` snippet onto the layout being edited: the objects
 /// `fmstore` creates join it as new objects, selected. The number pasted.
+#[cfg(test)]
 pub fn paste_layout(ds: &mut crate::design::Designer, d: &crate::Doc, xml: &str) -> usize {
+    paste_xml(ds, d, xml).0
+}
+
+/// [`paste_layout`], and what was left out.
+fn paste_xml(ds: &mut crate::design::Designer, d: &crate::Doc, xml: &str) -> (usize, Vec<String>) {
+    let none = |e: &str| (0, vec![e.to_string()]);
     let Some(mut bytes) = layout_bytes(ds, d) else {
-        return 0;
+        return none("?");
     };
     let id = ds.layout.id;
-    if paste(&mut bytes, xml, Target::Layout(id), &d.db).is_err() {
-        return 0;
-    }
+    let skipped = match paste(&mut bytes, xml, Target::Layout(id), &d.db) {
+        Ok(p) => p.skipped,
+        Err(e) => return none(&e),
+    };
     let Some(l) = fmp12::File::from_bytes(bytes)
         .and_then(|f| fmp12::layouts::layouts(&f))
         .ok()
         .and_then(|all| all.into_iter().find(|l| l.id == id))
     else {
-        return 0;
+        return none("?");
     };
     let new: Vec<_> = l
         .objects
@@ -328,20 +342,46 @@ pub fn paste_layout(ds: &mut crate::design::Designer, d: &crate::Doc, xml: &str)
         .collect();
     let n = new.len();
     ds.paste_objects(new, 0.0);
-    n
+    (n, skipped)
 }
 
-/// Layout mode's Paste of a snippet (`text` as for [`snippet`]) that is
-/// not BaseCraft's own last copy (FileMaker's, say) through `fmstore`.
-/// False: no such snippet (the canvas pastes its own object list).
-pub fn paste_foreign(ds: &mut crate::design::Designer, d: &crate::Doc, text: Option<&str>) -> bool {
-    match snippet(text) {
-        Some(xml) if Some(&xml) != own().as_ref() => {
-            paste_layout(ds, d, &xml);
-            true
+/// Layout mode's Paste of what another file copied (`text` as for
+/// [`snippet`]): a snippet that is not BaseCraft's own last copy
+/// (FileMaker's, say) through `fmstore`, BaseCraft's own object list by
+/// names ([`crate::clip_names`]). What the file does not have goes to
+/// `error`. False: neither (the canvas pastes its own object list).
+pub fn paste_foreign(
+    ds: &mut crate::design::Designer,
+    d: &mut crate::Doc,
+    text: Option<&str>,
+    error: &mut Option<String>,
+) -> bool {
+    let missing = match snippet(text) {
+        Some(xml) if Some(&xml) != own().as_ref() => paste_xml(ds, d, &xml).1,
+        None if text.is_some() => return false,
+        _ => {
+            let from = FROM.lock();
+            let Ok(Some(from)) = from.as_deref() else {
+                return false;
+            };
+            if from.same_file(d) {
+                return false;
+            }
+            let objs = crate::design::Designer::clipboard();
+            match crate::clip_names::carry(objs, from, ds, d) {
+                Some((objs, missing)) => {
+                    ds.paste_objects(objs, 0.0);
+                    missing
+                }
+                None => vec!["?".into()],
+            }
         }
-        _ => false,
+    };
+    if !missing.is_empty() {
+        let what = crate::i18n::tr("Pasted without what this file does not have:");
+        *error = Some(format!("{what} {}", missing.join(", ")));
     }
+    true
 }
 
 /// Layout mode's Copy and Paste keys, before the canvas's own: Copy also
@@ -349,7 +389,12 @@ pub fn paste_foreign(ds: &mut crate::design::Designer, d: &crate::Doc, text: Opt
 /// own copy goes through `fmstore` (texts, fields, rectangles and lines),
 /// and the paste is then consumed so the internal clipboard is not
 /// pasted too.
-pub fn layout_keys(ds: &mut crate::design::Designer, d: &crate::Doc, ctx: &egui::Context) {
+pub fn layout_keys(
+    ds: &mut crate::design::Designer,
+    d: &mut crate::Doc,
+    ctx: &egui::Context,
+    error: &mut Option<String>,
+) {
     if ds.clip_ids().is_none() {
         return;
     }
@@ -359,7 +404,7 @@ pub fn layout_keys(ds: &mut crate::design::Designer, d: &crate::Doc, ctx: &egui:
     }
     let Some(text) = pasted else { return };
     // BaseCraft's own copy: the canvas pastes its object list.
-    if !paste_foreign(ds, d, text.as_deref()) {
+    if !paste_foreign(ds, d, text.as_deref(), error) {
         if snippet(text.as_deref()).is_some() {
             return;
         }

@@ -2837,18 +2837,14 @@ impl Designer {
         if let Some(id) = found {
             return id;
         }
-        let id = doc
-            .db
-            .pictures
-            .keys()
-            .chain(self.extra.pictures.keys())
-            .max()
-            .copied()
-            .unwrap_or(0)
-            + 1;
-        self.extra
-            .pictures
-            .insert(id, fmp12::containers::Stored::new_icon(name, svg));
+        self.new_picture(doc, fmp12::containers::Stored::new_icon(name, svg))
+    }
+
+    /// `p` as a new entry of the picture store; its id.
+    pub(super) fn new_picture(&mut self, doc: &Doc, p: fmp12::containers::Stored) -> u32 {
+        let ids = doc.db.pictures.keys().chain(self.extra.pictures.keys());
+        let id = ids.max().copied().unwrap_or(0) + 1;
+        self.extra.pictures.insert(id, p);
         id
     }
 

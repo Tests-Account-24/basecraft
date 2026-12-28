@@ -1421,7 +1421,7 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             let key = entry_kv(e).map(|x| x.0);
             match p.len() {
                 5 => match key {
-                    Some(1) => o.text == n.text,
+                    Some(1) => o.text == n.text && o.text_runs == n.text_runs,
                     Some(13) => o.format == n.format,
                     Some(10) if n.portal.is_some() => o.portal_sort == n.portal_sort,
                     _ => true,

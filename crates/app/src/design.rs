@@ -26,6 +26,8 @@ use fmstore::undo::Action;
 mod accessibility;
 pub(crate) mod controls_ui;
 #[cfg(test)]
+mod copy_tests;
+#[cfg(test)]
 mod fms_corpus;
 #[cfg(test)]
 mod lay09_tests;
@@ -450,6 +452,49 @@ fn set_styled_text(o: &mut LayoutObject, st: fmstore::styled::Styled) {
     }
 }
 
+/// Text object `o` now reads `t` (as stored): its style runs follow the
+/// characters kept (LAY-02 §2.3), those typed take their neighbour's.
+/// A text replaced as a whole keeps the style it starts with.
+pub(crate) fn retype(o: &mut LayoutObject, t: String) {
+    let st = styled_text(o).map(|old| {
+        old.fit(&t).unwrap_or_else(|| {
+            let mut new = old.clone();
+            new.splice(0..old.text.chars().count(), t.chars().count());
+            new.text = t.clone();
+            new
+        })
+    });
+    o.text = Some(t);
+    match st {
+        Some(st) => set_styled_text(o, st),
+        None => o.text_runs.clear(),
+    }
+}
+
+/// The fonts (of the font catalogue) text object `o`'s runs set.
+pub(crate) fn run_fonts(o: &LayoutObject) -> Vec<u16> {
+    let has = |c: &fmstore::styled::CharStyle| c.has(fmstore::styled::mask::FONT);
+    let st = styled_text(o).unwrap_or_default();
+    let of = st.chars.iter().filter(|(_, c)| has(c));
+    of.map(|(_, c)| c.font()).collect()
+}
+
+/// `o`'s runs with their fonts numbered by `fonts`; one it lacks goes.
+pub(crate) fn set_run_fonts(o: &mut LayoutObject, fonts: &BTreeMap<u16, u16>) {
+    use fmstore::styled::mask::FONT;
+    if run_fonts(o).is_empty() {
+        return;
+    }
+    let Some(mut st) = styled_text(o) else { return };
+    for (_, c) in st.chars.iter_mut().filter(|(_, c)| c.has(FONT)) {
+        match fonts.get(&c.font()) {
+            Some(f) => c.set_font(*f),
+            None => c.set_mask(c.mask() & !FONT),
+        }
+    }
+    set_styled_text(o, st);
+}
+
 /// The width the Insert menu gives a one-line text (LAY-09 v1.10–v1.11).
 // ponytail: Helvetica widths at 12 points + 12 (43 and 47 pt for `<<t>>`,
 // `<<n>>` as in FileMaker; within a few points elsewhere).
@@ -852,8 +897,7 @@ impl Designer {
         {
             let t = self.stored_text(t);
             if o.text.as_deref() != Some(t.as_str()) {
-                o.text = Some(t);
-                o.text_runs.clear();
+                retype(o, t);
             }
         }
         l
@@ -914,7 +958,8 @@ impl Designer {
             if let Some(o) = self.layout.objects.iter_mut().find(|o| o.id == id)
                 && let Some(t) = &o.text
             {
-                o.text = Some(doc.db.merge_stored(t, to));
+                let t = doc.db.merge_stored(t, to);
+                retype(o, t);
             }
         }
         doc.layouts[self.index] = self.layout.clone();
@@ -1402,7 +1447,7 @@ impl Designer {
                     } else {
                         fmstore::layouts::TEXT_CALC
                     };
-                    o.text = Some(t);
+                    retype(o, t);
                     // LAY-09 v1.5 §2.5: typed text sets the placeholder
                     // bit by what it holds.
                     o.text_flags = o
@@ -1410,9 +1455,6 @@ impl Designer {
                         .filter(|_| new)
                         .map(|f| f & fmstore::layouts::TEXT_WRAP | placeholders | calc);
                     self.typed.insert(id);
-                    // ponytail: style runs index the old text; an edited
-                    // text loses them (FileMaker keeps them per character).
-                    o.text_runs.clear();
                 }
             }
         }
@@ -2793,7 +2835,7 @@ impl Designer {
 
     /// The selected objects with their contents, top ones at their place
     /// on the layout.
-    fn copies(&self) -> Vec<LayoutObject> {
+    pub(crate) fn copies(&self) -> Vec<LayoutObject> {
         let l = &self.layout;
         let top = self.movable_or_locked();
         let ids = with_contents(l, top.iter().copied());
@@ -2802,8 +2844,9 @@ impl Designer {
             .filter(|o| ids.contains(&o.id))
             .map(|o| {
                 let mut o = o.clone();
-                // Copied objects keep their place on the layout.
-                if top.contains(&o.id) {
+                // Copied objects keep their place on the layout, a
+                // button's popover too.
+                if o.parent.is_none_or(|p| !ids.contains(&p)) {
                     o.bounds = l.absolute(&o);
                     o.parent = None;
                 }
@@ -2826,8 +2869,42 @@ impl Designer {
     /// the layout they came from, they land 10 points down and right of
     /// any object still at their place.
     pub fn paste(&mut self) {
-        let objs = CLIPBOARD.lock().map(|c| c.clone()).unwrap_or_default();
+        let objs = Self::clipboard();
         self.paste_objects(objs, 0.0);
+    }
+
+    /// The objects last copied, in any file.
+    pub(crate) fn clipboard() -> Vec<LayoutObject> {
+        CLIPBOARD.lock().map(|c| c.clone()).unwrap_or_default()
+    }
+
+    /// Picture `id` of the file, or added since the layout was opened.
+    pub(crate) fn stored_picture(&self, doc: &Doc, id: u32) -> Option<fmp12::containers::Stored> {
+        let new = self.extra.pictures.get(&id);
+        new.or_else(|| doc.db.pictures.get(&id)).cloned()
+    }
+
+    /// The id of picture `p` in this file, added when it has none like it.
+    pub(crate) fn add_picture(&mut self, doc: &Doc, p: &fmp12::containers::Stored) -> u32 {
+        let mut all = doc.db.pictures.iter().chain(&self.extra.pictures);
+        match all.find(|(_, x)| x.streams == p.streams) {
+            Some((id, _)) => *id,
+            None => self.new_picture(doc, p.clone()),
+        }
+    }
+
+    /// The catalogue id of a font in `doc`'s file, added when missing.
+    pub(crate) fn ensure_font(
+        &mut self,
+        doc: &mut Doc,
+        name: &str,
+        face: Option<&str>,
+    ) -> Option<u16> {
+        let id = crate::textstyle::ensure_font(doc, name, face)?;
+        if !self.fonts.iter().any(|f| f.0 == i64::from(id)) {
+            self.fonts.push((i64::from(id), name.to_string()));
+        }
+        Some(id)
     }
 
     /// The ids Copy takes (the selection with its contents), or `None`
@@ -2874,6 +2951,8 @@ impl Designer {
                 o.id = map[&o.id];
                 o.parent = o.parent.and_then(|p| map.get(&p).copied());
                 o.active_child = o.active_child.and_then(|p| map.get(&p).copied());
+                // A button bar's active segment (LAY-02 field 21.2).
+                o.selected = o.selected.and_then(|p| map.get(&p).copied());
                 // A popover and its button, pasted together.
                 o.popover = o.popover.and_then(|p| map.get(&p).copied());
                 // LAY-06 v1.7 (V23): a label pasted with its field gets
@@ -2900,16 +2979,7 @@ impl Designer {
 
     /// Edit › Duplicate (Ctrl+D): a copy 10 points down and right.
     pub fn duplicate(&mut self) {
-        let before = CLIPBOARD.lock().map(|c| c.clone()).unwrap_or_default();
-        self.copy();
-        let objs = CLIPBOARD.lock().map(|c| c.clone()).unwrap_or_default();
-        if let Ok(mut c) = CLIPBOARD.lock() {
-            *c = before;
-        }
-        if self.sel.is_empty() {
-            return;
-        }
-        self.paste_objects(objs, 10.0);
+        self.paste_objects(self.copies(), 10.0);
     }
 
     // ---- Parts -------------------------------------------------------
@@ -5453,18 +5523,7 @@ impl Designer {
     /// second insertion of the same image makes a second entry.
     pub fn insert_picture(&mut self, doc: &Doc, name: &str, data: Vec<u8>) -> Option<u64> {
         let (w, h) = fmstore::containers::image_info(&data)?.size;
-        let pic = doc
-            .db
-            .pictures
-            .keys()
-            .chain(self.extra.pictures.keys())
-            .max()
-            .copied()
-            .unwrap_or(0)
-            + 1;
-        self.extra
-            .pictures
-            .insert(pic, fmp12::containers::Stored::new(name, data));
+        let pic = self.new_picture(doc, fmp12::containers::Stored::new(name, data));
         self.end_text_edit();
         self.checkpoint();
         let id = self.add(LayoutObject {
@@ -6410,6 +6469,17 @@ pub fn reload_layouts(d: &mut Doc) {
     let stand_in = d.layouts.pop().filter(|l| l.table_occurrence == 0);
     d.layouts = shown_layouts(&d.db);
     d.layouts.extend(stand_in);
+    // Scripts fire from `Doc::triggers`: those of a layout just added too.
+    let all = &d.db.layouts;
+    d.triggers.layouts = (all.iter())
+        .filter(|l| !l.triggers.is_empty())
+        .map(|l| (l.id, l.triggers.clone()))
+        .collect();
+    d.triggers.objects = (all.iter())
+        .flat_map(|l| l.objects.iter().map(move |o| ((l.id, o.id), &o.triggers)))
+        .filter(|(_, t)| !t.is_empty())
+        .map(|(at, t)| (at, t.clone()))
+        .collect();
 }
 
 /// Writes the document's layouts (and their pictures and print setups)

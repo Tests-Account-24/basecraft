@@ -325,6 +325,31 @@ pub fn compiled(tokens: &[u8]) -> Result<Vec<u8>, CompileError> {
         })
 }
 
+/// A source form with its fields (occurrence, field) and custom functions
+/// renumbered for another file; `None` when it names one `field` or
+/// `function` has no number for.
+pub fn renumber(
+    tokens: &[u8],
+    field: &dyn Fn(u32, u32) -> Option<(u32, u32)>,
+    function: &dyn Fn(u32) -> Option<u32>,
+) -> Option<Vec<u8>> {
+    let mut toks = fmformula::decode(tokens, Form::Source).ok()?;
+    for t in &mut toks {
+        match t {
+            Tok::Field { r, .. } => {
+                let (to, f) = field(to_of(r.occurrence), r.field)?;
+                *r = FieldRef {
+                    occurrence: occ(to),
+                    field: f,
+                };
+            }
+            Tok::Custom { id, .. } => *id = function(*id)?,
+            _ => {}
+        }
+    }
+    fmformula::encode(&toks, Form::Source).ok()
+}
+
 /// The text of a source form that is one text constant.
 pub(crate) fn literal(tokens: &[u8]) -> Option<String> {
     match fmformula::decode(tokens, Form::Source).ok()?.as_slice() {
