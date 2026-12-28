@@ -20,47 +20,46 @@
 *	Edit > Spelling > Check Selection...	state: greyed in Layout mode in every state FileMaker was tried in (LOC-03 v1.2 §2.1.1)
 *	Edit > Spelling > Correct Word...	state: greyed in Layout mode in every state FileMaker was tried in (LOC-03 v1.2 §2.1.1)
 *	View > Page Margins	state: greyed in every state FileMaker was tried in (LAY-14 §2.6)
-*	View > Formatting Bar	BaseCraft lacks it: no formatting bar
 *	View > Actual Size	state: the zoom is already 100 %
-*	Insert > Merge Variable	BaseCraft lacks it: no merge variable insertion
-*	Format > Size > 6	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Size > 8	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Size > 9	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Size > 10	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Size > 11	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Size > 12	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Size > 13	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Size > 14	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Size > 18	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Size > 24	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Size > 36	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Size > 48	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Size > 72	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Size > Increase Size	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Size > Decrease Size	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Size > Other...	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Style > Plain Text	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Style > Bold	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Style > Italic	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Style > Underline	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Style > Word Underline	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Style > Double Underline	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Style > Condense	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Style > Extend	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Style > Strikethrough	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Style > Small Caps	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Style > Highlight	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Style > UPPERCASE	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Style > lowercase	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Style > Title Case	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Style > Superscript	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Style > Subscript	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Line Spacing > Single	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Line Spacing > Double	BaseCraft lacks it: no text formatting from the menu (Inspector only)
-*	Format > Line Spacing > Other...	BaseCraft lacks it: no text formatting from the menu (Inspector only)
+*	Insert > Merge Variable	state: an object is selected (LAY-09 v1.4)
+portal	Format > Size > 6	state: a portal shows no text of its own
+portal	Format > Size > 8	state: a portal shows no text of its own
+portal	Format > Size > 9	state: a portal shows no text of its own
+portal	Format > Size > 10	state: a portal shows no text of its own
+portal	Format > Size > 11	state: a portal shows no text of its own
+portal	Format > Size > 12	state: a portal shows no text of its own
+portal	Format > Size > 13	state: a portal shows no text of its own
+portal	Format > Size > 14	state: a portal shows no text of its own
+portal	Format > Size > 18	state: a portal shows no text of its own
+portal	Format > Size > 24	state: a portal shows no text of its own
+portal	Format > Size > 36	state: a portal shows no text of its own
+portal	Format > Size > 48	state: a portal shows no text of its own
+portal	Format > Size > 72	state: a portal shows no text of its own
+portal	Format > Size > Increase Size	state: a portal shows no text of its own
+portal	Format > Size > Decrease Size	state: a portal shows no text of its own
+portal	Format > Size > Other...	state: a portal shows no text of its own
+portal	Format > Style > Plain Text	state: a portal shows no text of its own
+portal	Format > Style > Bold	state: a portal shows no text of its own
+portal	Format > Style > Italic	state: a portal shows no text of its own
+portal	Format > Style > Underline	state: a portal shows no text of its own
+portal	Format > Style > Word Underline	state: a portal shows no text of its own
+portal	Format > Style > Double Underline	state: a portal shows no text of its own
+portal	Format > Style > Condense	state: a portal shows no text of its own
+portal	Format > Style > Extend	state: a portal shows no text of its own
+portal	Format > Style > Strikethrough	state: a portal shows no text of its own
+portal	Format > Style > Small Caps	state: a portal shows no text of its own
+*	Format > Style > Highlight	BaseCraft lacks it: no known object property for it (APP-11)
+portal	Format > Style > UPPERCASE	state: a portal shows no text of its own
+*	Format > Style > lowercase	BaseCraft lacks it: no known object property for it (APP-11)
+*	Format > Style > Title Case	BaseCraft lacks it: no known object property for it (APP-11)
+*	Format > Style > Superscript	BaseCraft lacks it: no known object property for it (APP-11)
+*	Format > Style > Subscript	BaseCraft lacks it: no known object property for it (APP-11)
+portal	Format > Line Spacing > Single	state: a portal shows no text of its own
+portal	Format > Line Spacing > Double	state: a portal shows no text of its own
+portal	Format > Line Spacing > Other...	state: a portal shows no text of its own
 *	Format > Orientation > Horizontal	state: no text object selected (APP-15 §2.7)
 *	Format > Orientation > Vertical (Asian text only)	BaseCraft lacks it: what vertical text does is not specified (APP-15 🔸)
-*	Format > Text Color > Other Color...	BaseCraft lacks it: text colour from the menu in Browse mode only (APP-15 §2.7 observed it there)
+portal	Format > Text Color > Other Color...	state: a portal shows no text of its own
 *	Format > Portal Setup...	state: the selection is not a portal
 *	Format > Tab Control Setup...	state: the selection is not a tab control
 *	Format > Slide Control Setup	state: the selection is not a slide control
@@ -73,8 +72,8 @@ field,portal	Format > Button Setup	state: the selection is not a button
 *	Layouts > Go to Layout > Next	state: the last layout is shown
 *	Arrange > Group	state: one object selected (needs two)
 *	Arrange > Ungroup	state: the selection is not a group
-*	Arrange > Add to Group	BaseCraft lacks it: no Add to Group
-*	Arrange > Remove from Group	BaseCraft lacks it: no Remove from Group
+*	Arrange > Add to Group	state: the selection is not one group and other objects (LAY-14 §2.3)
+*	Arrange > Remove from Group	state: no group member selected alone (LAY-14 §2.3)
 portal	Arrange > Rotate	state: FileMaker greys Rotation for a portal, tab control, web viewer and chart (LAY-06 v1.8 V31)
 *	Arrange > Align > Left Edges	state: one object selected (needs two)
 *	Arrange > Align > Centers	state: one object selected (needs two)
@@ -96,20 +95,19 @@ portal	Arrange > Rotate	state: FileMaker greys Rotation for a portal, tab contro
 *	Help > Keyboard Shortcuts	BaseCraft lacks it: BaseCraft has no page for it (APP-15 §2.2)
 *	Help > Learning Resources	BaseCraft lacks it: BaseCraft has no page for it (APP-15 §2.2)
 *	Help > Check for Updates...	BaseCraft lacks it: no update check (APP-15 §2.2)
-*	Format > Alignment > Align Left	BaseCraft lacks it: no text formatting from the menu
-*	Format > Alignment > Center	BaseCraft lacks it: no text formatting from the menu
-*	Format > Alignment > Align Right	BaseCraft lacks it: no text formatting from the menu
-*	Format > Alignment > Full Justify	BaseCraft lacks it: no text formatting from the menu
-*	Format > Alignment > Top	BaseCraft lacks it: no text formatting from the menu
-*	Format > Alignment > Center #2	BaseCraft lacks it: no text formatting from the menu
-*	Format > Alignment > Bottom	BaseCraft lacks it: no text formatting from the menu
+portal	Format > Alignment > Align Left	state: a portal shows no text of its own
+portal	Format > Alignment > Center	state: a portal shows no text of its own
+portal	Format > Alignment > Align Right	state: a portal shows no text of its own
+portal	Format > Alignment > Full Justify	state: a portal shows no text of its own
+portal	Format > Alignment > Top	state: a portal shows no text of its own
+portal	Format > Alignment > Center #2	state: a portal shows no text of its own
+portal	Format > Alignment > Bottom	state: a portal shows no text of its own
 *	Tools > Debugging Controls > Step Over	state: no script stopped in the debugger
 *	Tools > Debugging Controls > Step Into	state: no script stopped in the debugger
 *	Tools > Debugging Controls > Step Out	state: no script stopped in the debugger
 *	Tools > Debugging Controls > Continue	state: no script stopped in the debugger
 *	Tools > Debugging Controls > Halt Script	state: no script stopped in the debugger
-*	Tools > Debugging Controls > Set Next Step	BaseCraft lacks it: not from the menu
-*	Tools > Debugging Controls > Set Breakpoint	BaseCraft lacks it: not from the menu
-*	Tools > Debugging Controls > Remove Breakpoints	BaseCraft lacks it: not from the menu
-*	Tools > Debugging Controls > Edit Script...	BaseCraft lacks it: not from the menu
-*	Tools > Debugging Controls > Disable Script Triggers	BaseCraft lacks it: script triggers cannot be turned off from the debugger
+*	Tools > Debugging Controls > Set Next Step	state: no script stopped in the debugger
+*	Tools > Debugging Controls > Set Breakpoint	state: no script stopped in the debugger
+*	Tools > Debugging Controls > Remove Breakpoints	state: no script stopped in the debugger
+*	Tools > Debugging Controls > Edit Script...	state: no script stopped in the debugger

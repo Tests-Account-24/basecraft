@@ -1897,3 +1897,36 @@ fn pdf_leaves_unseen_values_out() {
         assert_eq!(has(&bytes, s), there, "{s}");
     }
 }
+
+/// An object style's faces other than bold and italic, and its line
+/// spacing, are printed.
+#[test]
+fn object_faces_and_line_spacing() {
+    use fmp12::layouts::face;
+    let blocks = |lk: &Look| {
+        let mut out = Out {
+            pages: Vec::new(),
+            fonts: Vec::new(),
+            keys: Default::default(),
+        };
+        out.page(&Paper::letter());
+        out.text(lk, (0.0, 0.0, 200.0, 100.0), "ab\rcd");
+        let shapes = out.pages.remove(0).groups.remove(0).shapes;
+        let blocks = shapes.into_iter().filter_map(|s| match s {
+            Shape::Block(b) => Some((b.bounds.top, b.runs[0].text.clone(), b.runs[0].face)),
+            _ => None,
+        });
+        blocks.collect::<Vec<_>>()
+    };
+    let plain = blocks(&Look::default());
+    let lk = Look {
+        faces: face::UNDERLINE | face::UPPERCASE,
+        spacing: 2.0,
+        ..Default::default()
+    };
+    let b = blocks(&lk);
+    assert_eq!((b[0].1.as_str(), b[1].1.as_str()), ("AB", "CD"));
+    assert_eq!(b[0].2, fp::FACE_UNDERLINE);
+    let pitch = |b: &[(f64, String, u16)]| b[1].0 - b[0].0;
+    assert!((pitch(&b) - 2.0 * pitch(&plain)).abs() < 1e-6);
+}

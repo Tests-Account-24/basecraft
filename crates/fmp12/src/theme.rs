@@ -40,8 +40,12 @@ pub mod prop {
     pub const FONT_FAMILY: u32 = 64;
     /// `Enum`: 1 normal, 2 bold.
     pub const FONT_WEIGHT: u32 = 65;
+    /// `font-stretch`, `Enum`: 2 wider, 3 narrower.
+    pub const FONT_STRETCH: u32 = 66;
     /// `Enum`: 1 normal, 2 italic.
     pub const FONT_STYLE: u32 = 67;
+    /// `font-variant`, `Enum`: 2 small-caps.
+    pub const FONT_VARIANT: u32 = 68;
     pub const FONT_SIZE: u32 = 69;
     pub const COLOR: u32 = 70;
     pub const LINE_HEIGHT: u32 = 72;
