@@ -223,8 +223,8 @@ fn layout_exit_enter_load() {
 }
 
 /// Go to Field: OnObjectExit of the active field (False keeps it), then
-/// OnObjectEnter of the new one. A triggered script's own steps fire no
-/// triggers.
+/// OnObjectEnter of the new one. A triggered script's own steps fire
+/// triggers too, but not the one it runs for.
 #[test]
 fn object_exit_keeps_focus() {
     let go = |f| {
@@ -253,13 +253,13 @@ fn object_exit_keeps_focus() {
     assert_eq!(global(&e, "$$log"), "BAC");
     assert_eq!(h.h.win.field, Some(field(AGE)));
 
-    // Script 2 (OnObjectExit) itself goes to Age: no trigger fires for
-    // it, and the step then finds the focus already there.
+    // Script 2 (OnObjectExit) itself goes to Age: OnObjectEnter fires, and
+    // the step then finds the focus already there.
     let mut h = host(&on);
     let mut e = engine(vec![go(NAME), go(AGE)], true);
     e.scripts[1].steps.insert(0, go(AGE));
     e.perform(&mut h, 1, None);
-    assert_eq!(global(&e, "$$log"), "BA");
+    assert_eq!(global(&e, "$$log"), "BCA");
     assert_eq!(h.h.win.field, Some(field(AGE)));
 }
 
@@ -326,4 +326,232 @@ fn a_layout_without_access_has_its_triggers() {
     let mut e = engine(main, true);
     e.perform(&mut h, 1, None);
     assert_eq!(global(&e, "$$log"), "DABCDAB");
+}
+
+/// Every step that commits the open record runs OnRecordCommit first;
+/// False cancels the step, the record stays open.
+#[test]
+fn steps_that_commit_fire_record_commit() {
+    let find = |id, restore| {
+        step(
+            id,
+            StepParams::Find {
+                pause: false,
+                restore,
+                requests: vec![],
+            },
+        )
+    };
+    let omit = step(
+        id::OMIT_MULTIPLE,
+        StepParams::Records {
+            dialog: false,
+            count: None,
+        },
+    );
+    let sort = step(
+        id::SORT,
+        StepParams::Sort {
+            dialog: false,
+            restore: true,
+            keys: vec![],
+        },
+    );
+    let steps = [
+        plain(id::NEW_RECORD),
+        plain(id::DUPLICATE_RECORD),
+        plain(id::SHOW_ALL),
+        plain(id::SHOW_OMITTED),
+        plain(id::OMIT_RECORD),
+        omit,
+        sort,
+        plain(id::UNSORT),
+        find(id::PERFORM_FIND, true),
+        plain(sid::MODIFY_LAST_FIND),
+        plain(id::RELOOKUP),
+        plain(sid::QUICK_FIND),
+    ];
+    for s in steps {
+        let what = s.id;
+        let main = vec![
+            set_field(NAME, "\"Zed\""),
+            s,
+            var("$$err", "Get(LastError)"),
+        ];
+        let mut h = host(&[(event::RECORD_COMMIT, None, 2)]);
+        let mut e = engine(main, false);
+        e.session.capture = true;
+        e.perform(&mut h, 1, None);
+        assert_eq!(global(&e, "$$log"), "A", "step {what}");
+        assert_eq!(global(&e, "$$err"), "20", "step {what}");
+        assert!(!e.open.is_empty(), "step {what}: still uncommitted");
+        assert_eq!(h.h.db.tables[0].records.len(), 4, "step {what}");
+        assert_eq!(h.h.win.mode, Mode::Browse, "step {what}");
+    }
+}
+
+/// Show All and Perform Find from Find mode leave it: OnModeExit, then
+/// OnModeEnter. A find without criteria (400) stays there.
+#[test]
+fn finds_leave_find_mode() {
+    let enter = |id, restore| {
+        step(
+            id,
+            StepParams::Find {
+                pause: false,
+                restore,
+                requests: vec![],
+            },
+        )
+    };
+    let on = [(event::MODE_EXIT, None, 2), (event::MODE_ENTER, None, 3)];
+    let run = |then: Vec<Step>| {
+        let mut h = host(&on);
+        let mut main = vec![enter(id::ENTER_FIND_MODE, false)];
+        main.extend(then);
+        let mut e = engine(main, true);
+        e.session.capture = true;
+        e.perform(&mut h, 1, None);
+        (global(&e, "$$log"), h.h.win.mode)
+    };
+    assert_eq!(
+        run(vec![plain(id::SHOW_ALL)]),
+        ("ABAB".into(), Mode::Browse)
+    );
+    let find = enter(id::PERFORM_FIND, false);
+    let all = vec![set_field(NAME, "\"Ann\""), find.clone()];
+    assert_eq!(run(all), ("ABAB".into(), Mode::Browse));
+    assert_eq!(run(vec![find]), ("AB".into(), Mode::Find));
+}
+
+/// Go to Layout by a name no layout has (105) fires nothing (seen in
+/// FileMaker); by the name of another one it does.
+#[test]
+fn go_to_layout_by_name_fires_when_it_goes() {
+    let by = |n: &str| {
+        let dest = LayoutDest::NameByCalc(c(&format!("\"{n}\"")));
+        step(
+            id::GO_TO_LAYOUT,
+            StepParams::GoToLayout { dest, animation: 0 },
+        )
+    };
+    let mut h = host(&[(event::LAYOUT_EXIT, None, 2)]);
+    let other =
+        h.h.db
+            .layouts
+            .iter()
+            .find(|l| l.id == 2)
+            .unwrap()
+            .name
+            .clone();
+    let mut e = engine(vec![by("No such layout")], true);
+    e.perform(&mut h, 1, None);
+    assert_eq!(global(&e, "$$log"), "");
+    let mut e = engine(vec![by(&other)], true);
+    e.perform(&mut h, 1, None);
+    assert_eq!((global(&e, "$$log"), h.h.win.layout), ("A".into(), 2));
+}
+
+/// New Window: OnLayoutEnter, OnModeEnter and OnRecordLoad in the new
+/// window, no OnLayoutExit; Close Window: OnLayoutExit only (seen in
+/// FileMaker), whose False keeps the window.
+#[test]
+fn new_window_enters_its_layout() {
+    let on = [
+        (event::LAYOUT_ENTER, None, 2),
+        (event::MODE_ENTER, None, 3),
+        (event::RECORD_LOAD, None, 4),
+        (event::LAYOUT_EXIT, None, 5),
+    ];
+    let main = vec![
+        plain(sid::NEW_WINDOW),
+        var("$$new", "$$log"),
+        plain(sid::CLOSE_WINDOW),
+    ];
+    let mut h = host(&on);
+    let mut e = engine(main.clone(), true);
+    e.perform(&mut h, 1, None);
+    assert_eq!(global(&e, "$$new"), "ABC");
+    assert_eq!(global(&e, "$$log"), "ABCD");
+    assert_eq!(e.windows.len(), 0);
+    let mut h = host(&on);
+    let mut e = engine(main, false);
+    e.session.capture = true;
+    e.perform(&mut h, 1, None);
+    assert_eq!(e.windows.len(), 1, "kept open");
+}
+
+/// SCR-04 §2.6: Go to Record with a field active: OnObjectExit,
+/// OnRecordCommit, OnRecordLoad, OnObjectEnter. Delete Record: the record
+/// that takes its place is loaded.
+#[test]
+fn another_record_is_loaded_and_its_field_entered() {
+    let go = step(
+        id::GO_TO_FIELD,
+        StepParams::GoToField {
+            field: Some(field(NAME)),
+            select: false,
+        },
+    );
+    let on = [
+        (event::OBJECT_EXIT, Some(10), 2),
+        (event::RECORD_COMMIT, None, 3),
+        (event::RECORD_LOAD, None, 4),
+        (event::OBJECT_ENTER, Some(10), 5),
+    ];
+    let mut h = host(&on);
+    let mut e = engine(vec![go, set_field(NAME, "\"Zed\""), next_record()], true);
+    e.perform(&mut h, 1, None);
+    assert_eq!(global(&e, "$$log"), "DABCD");
+    let delete = step(
+        id::DELETE_RECORD,
+        StepParams::Records {
+            dialog: false,
+            count: None,
+        },
+    );
+    let mut h = host(&on);
+    let mut e = engine(vec![delete], true);
+    e.perform(&mut h, 1, None);
+    assert_eq!(global(&e, "$$log"), "C");
+}
+
+/// Go to Related Record: OnLayoutExit when it changes the layout, not when
+/// nothing is related (101) nor from the window a new one leaves behind.
+#[test]
+fn go_to_related_record_leaves_the_layout() {
+    let (h, _) = lookup_host();
+    let to = |n: &str| h.db.occurrences.iter().find(|o| o.name == n).unwrap().id;
+    let layout = |n: &str| h.db.layouts.iter().find(|l| l.name == n).unwrap().id;
+    let (cto, clients, invoices) = (to("Clients"), layout("Clients"), layout("Invoices"));
+    let gtrr = |options| {
+        let lo = (cto - 128) as u16;
+        let mut s = super::steps::rawp(sid::GO_TO_RELATED_RECORD, &[], options, 5);
+        s.raw[6..9].copy_from_slice(&[2, 1, clients as u8]);
+        s.raw_params
+            .kv
+            .insert((vec![128], 17), vec![3, 0xD0, (lo >> 8) as u8, lo as u8]);
+        s
+    };
+    let on = vec![
+        (event::LAYOUT_EXIT, None, 2),
+        (event::LAYOUT_ENTER, None, 3),
+    ];
+    let mut t = Trig { h, on };
+    let win = t.h.win.clone();
+    for (options, related, log) in [
+        (0x200_0000, true, "AB"),
+        (0x202_0000, true, "B"),
+        (0x200_0000, false, ""),
+    ] {
+        t.h.win = win.clone();
+        assert_eq!(t.h.win.layout, invoices);
+        if !related {
+            t.h.win.found.clear();
+        }
+        let mut e = engine(vec![gtrr(options)], true);
+        e.session.capture = true;
+        e.perform(&mut t, 1, None);
+        assert_eq!(global(&e, "$$log"), log, "{options:#x} {related}");
+    }
 }
