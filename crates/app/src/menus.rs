@@ -575,8 +575,9 @@ impl App {
                 };
                 match key {
                     Key::F3 => false,
-                    // Insert › Current Date… , Records › Next, Previous.
-                    Key::Minus | Key::Semicolon | Key::Equals => !m.command,
+                    // Insert › Current Date…, From Last Visited Record;
+                    // Records › Replace Field Contents, Next, Previous.
+                    Key::Minus | Key::Semicolon | Key::Equals | Key::Quote => !m.command,
                     Key::ArrowUp | Key::ArrowDown => !m.command || m.shift,
                     // Open, Favorites, Hosts, Open Quickly, Close, Exit.
                     Key::O | Key::K | Key::W | Key::Q => true,
@@ -2234,6 +2235,7 @@ impl App {
     /// mode, a current record (SCR-12 §2.5).
     pub(crate) fn copy_record_on(&self) -> bool {
         self.doc.is_some()
+            && kept(self.menus_allowed(), &Act::Copy)
             && self.menu_state.field.is_none()
             && matches!(self.mode(), Mode::Browse | Mode::Preview)
             && self.occ().is_some_and(|o| self.found_or_all(o).0 > 0)

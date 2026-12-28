@@ -314,7 +314,10 @@ impl Database {
         let mut sec = self.access.security.clone().ok_or(PRIVILEGES)?;
         let set = sec.set_named(set).ok_or(INVALID)?.id;
         self.may_manage(set)?;
-        if sec.account_named(name).is_some() {
+        // The guest's name is taken too, though no account is looked up by
+        // it: a file with two is refused when written.
+        let lower = name.to_lowercase();
+        if sec.accounts.iter().any(|a| a.name.to_lowercase() == lower) {
             return Err(NAME_EXISTS);
         }
         if name.trim().is_empty() {
@@ -322,7 +325,12 @@ impl Database {
         }
         let mut a = security::Account::new(name, password, set);
         a.must_change = must_change;
-        sec.add_account(a);
+        // 🔸 Neither a number from 128 (SEC-01 §4) nor a name whose index
+        // key passes 255 bytes can be written; FileMaker's errors there are
+        // unknown.
+        if sec.add_account(a) >= 0x80 || fmstore::tables::collation_key(name).0.len() > 255 {
+            return Err(INVALID);
+        }
         self.store(sec)
     }
 
@@ -988,6 +996,62 @@ pub(crate) mod tests {
         assert!(s.account_named("Admin").is_none());
         let db = Database::load_as(&out, "boss", "test123").unwrap();
         assert!(db.tables.iter().any(|t| t.name == "More"));
+    }
+
+    /// An account the file cannot hold is refused by the step: kept, it
+    /// would make every later save and schema edit fail.
+    #[test]
+    fn an_account_added_can_always_be_written() {
+        let mut f = protected();
+        let mut db = Database::load_as(&f, "Admin", "test123").unwrap();
+        let ro = ro_set(&db);
+        for name in ["[Guest]", "[GUEST]"] {
+            assert_eq!(
+                db.add_account(name, "test123", &ro, false),
+                Err(NAME_EXISTS)
+            );
+        }
+        assert!(!db.accounts_unsaved());
+        // The longest name of each kind that is taken can be written.
+        for c in ["a", "\u{e9}", "\u{4e2d}", "\u{1f600}"] {
+            let long = (1..300)
+                .rev()
+                .find(|n| db.add_account(&c.repeat(*n), "test123", &ro, false).is_ok());
+            assert!(long.is_some_and(|n| n > 30 && n < 299), "{c} {long:?}");
+            db.save(&f).unwrap();
+        }
+        // Numbers are not used again: they run out after 127.
+        let mut n = 0;
+        while db.add_account("temp", "test123", &ro, false).is_ok() {
+            db.delete_account("temp").unwrap();
+            n += 1;
+            assert!(n < 128, "a number the file cannot hold");
+        }
+        assert!(n > 100, "{n}");
+        db.add_table(&mut f, "Extra").unwrap();
+        let out = fmp12::File::from_bytes(db.save(&f).unwrap()).unwrap();
+        assert!(Security::check(&out).unwrap().is_empty());
+    }
+
+    /// An account made after one added and deleted keeps its number in the
+    /// file: its own later changes are written.
+    #[test]
+    fn a_new_account_keeps_its_number() {
+        let f = protected();
+        let mut db = Database::load_as(&f, "Admin", "test123").unwrap();
+        let full = full_set(&db);
+        db.add_account("a", "test123", &full, false).unwrap();
+        db.delete_account("a").unwrap();
+        db.add_account("b", "test123", &full, false).unwrap();
+        db.relogin("b", "test123").unwrap();
+        db.change_password("test123", "test1234").unwrap();
+        let out = fmp12::File::from_bytes(db.save(&f).unwrap()).unwrap();
+        assert!(Security::check(&out).unwrap().is_empty());
+        let again = Database::load_as(&out, "b", "test1234").unwrap();
+        assert_eq!(
+            again.session().unwrap().account_id(),
+            db.session().unwrap().account_id()
+        );
     }
 
     /// SCR-18 §2.4: 217 for deactivating or deleting the current account,

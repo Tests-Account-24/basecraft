@@ -486,7 +486,7 @@ fn i05_round_trip() {
     };
     let mut f = std::fs::read(&path).unwrap();
     let add = |f: &mut Vec<u8>, n: &str, p: &str, s: u32| {
-        accounts::create_account(f, n, &accounts::new_verifier(p), s, now(), who)
+        accounts::create_account(f, n, &accounts::new_verifier(p), s, 0, now(), who)
     };
     assert_eq!(add(&mut f, "k1", "pw1", 3), Ok(3));
     assert_eq!(add(&mut f, "k2", "é€😀", 2), Ok(4));
@@ -495,14 +495,14 @@ fn i05_round_trip() {
     assert_eq!(add(&mut f, "", "x", 3), Err(AccountError::EmptyName));
     // v1.2 (L17): a verifier without its tail is written as it is.
     let short = &hex(P01_VERIFIER)[..31]; // N = 5, tail cut
-    let k9 = accounts::create_account(&mut f, "k9", short, 3, now(), who).unwrap();
+    let k9 = accounts::create_account(&mut f, "k9", short, 3, 0, now(), who).unwrap();
     let a9 = accounts::read_accounts(&f).unwrap();
     assert_eq!(accounts::find(&a9, "k9").unwrap().verifier, short);
     assert_eq!(accounts::check_tags(&f).unwrap(), Vec::<u32>::new());
     accounts::delete_account(&mut f, k9, who).unwrap();
     let bad = [&[2u8][..], &short[1..]].concat();
     assert!(matches!(
-        accounts::create_account(&mut f, "k8", &bad, 3, now(), who),
+        accounts::create_account(&mut f, "k8", &bad, 3, 0, now(), who),
         Err(AccountError::Unsupported(_))
     ));
     let guest_before = accounts::read_accounts(&f).unwrap()[0].clone();
@@ -512,7 +512,7 @@ fn i05_round_trip() {
         .map(|i| accounts::make_verifier("z", &[i; 10]))
         .find(|v| v.len() == 31)
         .unwrap();
-    let kz = accounts::create_account(&mut f, "kz", &zero, 3, now(), who).unwrap();
+    let kz = accounts::create_account(&mut f, "kz", &zero, 3, 0, now(), who).unwrap();
     accounts::delete_account(&mut f, kz, who).unwrap();
     change(
         &mut f,
@@ -654,7 +654,7 @@ fn l22_account_numbers() {
     };
     let mut f = blank();
     let add = |f: &mut Vec<u8>, n: &str| {
-        accounts::create_account(f, n, &accounts::new_verifier("x"), 3, now(), who).unwrap()
+        accounts::create_account(f, n, &accounts::new_verifier("x"), 3, 0, now(), who).unwrap()
     };
     for i in 3..=9 {
         assert_eq!(add(&mut f, &format!("k{i}")), i);
