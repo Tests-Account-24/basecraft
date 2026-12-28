@@ -24,13 +24,16 @@ type RelatedSets = BTreeMap<(u32, usize, u32), Vec<usize>>;
 /// only, and the longest text shown.
 pub(crate) type Items = Rc<(Vec<String>, BTreeMap<String, String>, String)>;
 
+/// [`Database::value_list_record`].
+type Start = Option<(u32, usize)>;
+
 #[derive(Default)]
 pub(crate) struct Memo {
     kept: RefCell<Kept>,
     /// The data's stamp and [`crate::data_fingerprint`].
     print: Cell<Option<(u64, u64)>>,
-    /// [`Doc::drop_items`]'s, by editor.
-    dropped: RefCell<Option<(eframe::egui::Id, Items)>>,
+    /// [`Doc::drop_items`]'s, by editor, and the record they start from.
+    dropped: RefCell<Option<(eframe::egui::Id, Start, Items)>>,
 }
 
 #[derive(Default)]
@@ -46,7 +49,7 @@ struct Kept {
     related: RelatedSets,
     /// By value list and, for one of related values only, the record it
     /// starts from.
-    items: BTreeMap<(u32, Option<(u32, usize)>), Items>,
+    items: BTreeMap<(u32, Start), Items>,
     completions: Option<((u32, u32, String), Vec<String>)>,
     /// By portal object, from, record, to.
     portals: HashMap<(u64, u32, usize, u32), Portal>,
@@ -183,14 +186,15 @@ impl Doc {
         open: bool,
     ) -> Items {
         // (A creation row's editor is the same one on every record.)
-        let edit = edit.with(self.db.value_list_record(id, at));
+        let from = self.db.value_list_record(id, at);
         let mut kept = self.related_cache.dropped.borrow_mut();
-        let mine = kept.as_ref().filter(|k| k.0 == edit).map(|k| k.1.clone());
+        let mine = kept.as_ref().filter(|k| k.0 == edit);
+        let mine = mine.map(|k| (k.1, k.2.clone()));
         match (open, mine) {
-            (true, Some(items)) => items,
-            (true, None) => {
+            (true, Some((f, items))) if f == from => items,
+            (true, _) => {
                 let items = self.list_items(id, at);
-                *kept = Some((edit, items.clone()));
+                *kept = Some((edit, from, items.clone()));
                 items
             }
             (false, mine) => {
