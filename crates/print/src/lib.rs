@@ -18,6 +18,7 @@ pub mod raster;
 pub mod svg;
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use engine::{Database, Order};
 use fmp12::layouts::{Layout, LayoutObject, part};
@@ -326,9 +327,11 @@ pub fn paginate(
     // PRN-01 v1.7 (PR14): the text lines of a part being cut, as drawn
     // (`text_lines`); looked up only when a cut is made.
     let sums = engine::Summaries::default();
+    let out = std::cell::RefCell::new(Out::default());
     let lines = |placed: &Placed| {
         locate(placed, &[]).map_or_else(Vec::new, |(part, record, group)| {
             text_lines(
+                &mut out.borrow_mut(),
                 db,
                 layout,
                 (found, &sort_fields, &sums),
@@ -468,6 +471,8 @@ pub fn field_text(
         sort: &sort,
         sums,
         placeholders: false,
+        row: None,
+        references: None,
     };
     let group = found.get(band.group.clone()).unwrap_or_default();
     let body = layout
@@ -509,9 +514,19 @@ struct Ctx<'a> {
     sums: &'a engine::Summaries,
     /// PRN-02 v1.6 §2.1a: empty fields draw their placeholder text.
     placeholders: bool,
+    /// In a portal row: its occurrence and record.
+    row: Option<(u32, usize)>,
+    /// See [`PrintOptions::references`].
+    references: Option<&'a References>,
 }
 
 impl Ctx<'_> {
+    /// The occurrence its objects are drawn from: the layout's or the
+    /// portal row's.
+    fn to(&self) -> u32 {
+        self.row.map_or(layout_to(self.layout), |r| r.0)
+    }
+
     fn find(&self, id: u64) -> Option<&LayoutObject> {
         self.layout.objects.iter().find(|o| o.id == id)
     }
@@ -563,12 +578,37 @@ impl Ctx<'_> {
         group: &[usize],
         body: bool,
     ) -> String {
-        if no_access(self.db, layout_to(self.layout), field, record) {
-            return engine::NO_ACCESS_TEXT.into();
+        match self.shown(field, record, group, body) {
+            Ok(v) => v.map(|v| self.text(&v)).unwrap_or_default(),
+            Err(no) => no.into(),
         }
-        self.field_value(field, record, group, body)
-            .map(|v| self.text(&v))
-            .unwrap_or_default()
+    }
+
+    /// The value a field object shows for `record` (a portal row's as
+    /// [`Database::row_value`]); `Err`: the text in its place, where the
+    /// account may not see it.
+    fn shown(
+        &self,
+        field: (u64, u64, u64),
+        record: Option<usize>,
+        group: &[usize],
+        body: bool,
+    ) -> Result<Option<calc::Value>, &'static str> {
+        let from = layout_to(self.layout);
+        if let Some((to, row)) = self.row {
+            let found = engine::FoundSet {
+                table: self.db.table_of(from).map_or(0, |t| t.id),
+                records: self.found,
+                sort: self.sort,
+            };
+            let (ft, f) = ((field.0 & 0xFFF) as u32, field.1 as u32);
+            let v = self.db.row_value(to, row, ft, f, found);
+            return v.map(Some).ok_or(engine::NO_ACCESS_TEXT);
+        }
+        if no_access(self.db, from, field, record) {
+            return Err(engine::NO_ACCESS_TEXT);
+        }
+        Ok(self.field_value(field, record, group, body))
     }
 
     /// Value a field object shows for `record`, summary fields over `group`.
@@ -599,9 +639,12 @@ impl Ctx<'_> {
                 }
             });
         }
-        engine::export::values_through(self.db, from, record?, to, fid, self.found)
-            .into_iter()
-            .next()
+        let r = if to == from {
+            record?
+        } else {
+            self.db.related(from, record?, to).first().copied()?
+        };
+        self.db.shown_value(t.id, r, fid, 1, None)
     }
 
     /// The record's stored text of a field object's value, which « as
@@ -611,7 +654,7 @@ impl Ctx<'_> {
     fn field_stored(&self, field: Option<(u64, u64, u64)>, record: Option<usize>) -> Option<&str> {
         let (to, fid, _) = field?;
         let to = (to & 0xFFF) as u32;
-        if to != layout_to(self.layout) {
+        if to != self.to() {
             return None;
         }
         self.db
@@ -627,7 +670,7 @@ impl Ctx<'_> {
     ) -> Option<engine::Styled> {
         let (to, fid, _) = field?;
         let to = (to & 0xFFF) as u32;
-        if to != layout_to(self.layout) {
+        if to != self.to() {
             return None;
         }
         self.db
@@ -646,14 +689,14 @@ impl Ctx<'_> {
         body: bool,
         by_name: bool,
     ) -> String {
-        let to = layout_to(self.layout);
-        let found = engine::FoundSet {
+        let to = self.to();
+        let found = self.row.is_none().then(|| engine::FoundSet {
             table: self.db.table_of(to).map_or(0, |t| t.id),
             records: self.found,
             sort: self.sort,
-        };
-        let text = layout_calcs(self.db, calcs, text, to, record, Some(found));
-        let text = symbols(self.db, &text, to, record, Some(found));
+        });
+        let text = layout_calcs(self.db, calcs, text, to, record, found);
+        let text = symbols(self.db, &text, to, record, found);
         merge_refs(self.db, &text, to, by_name, |to, f| {
             self.field_text((to as u64, f as u64, 1), record, group, body)
         })
@@ -868,6 +911,9 @@ struct FontFile {
     stand_in: bool,
 }
 
+/// A picture file's bytes, shared by the shapes that draw it.
+type File = Arc<[u8]>;
+
 /// The pages drawn as `fmstore::pdf` shapes (a group per page in page
 /// coordinates, and one per cut band, clipped to it), and the installed
 /// fonts they use.
@@ -879,7 +925,25 @@ struct Out {
     keys: std::collections::HashMap<(String, bool, bool), Option<usize>>,
     /// Shadows and gradients drawn so far, by what they are: where each
     /// goes from its box's corner, and its PNG.
-    rasters: std::collections::HashMap<String, Option<(Rect, Vec<u8>)>>,
+    rasters: std::collections::HashMap<String, Option<(Rect, File)>>,
+    /// Picture files drawn so far and what the PDF holds for them
+    /// ([`Out::file`]); `None`: not a picture.
+    files: std::collections::HashMap<File, Option<File>>,
+    /// The pictures of containers stored by reference, by their paths.
+    references: std::collections::HashMap<String, Option<File>>,
+}
+
+/// Where text is broken into lines besides `\r` / `\n`.
+#[derive(Clone, Copy, PartialEq)]
+enum Wrap {
+    No,
+    /// LAY-09 v1.7 §2.5 (P09), a text object: between words to the text
+    /// box's width; the lines past its bottom, but the first, are not drawn.
+    Object,
+    /// PRN-02 §2.8.5, a field's value: between words, 🔸 a word longer than
+    /// the line between letters (as on screen, LAY-08 §2.6); the lines past
+    /// the text box are written, and hidden by its clip.
+    Field,
 }
 
 impl Out {
@@ -939,17 +1003,6 @@ impl Out {
         if let Some(g) = self.pages.last_mut().and_then(|p| p.groups.last_mut()) {
             g.shapes.push(s);
         }
-    }
-
-    fn fill_rect(&mut self, r: Rect, c: look::Color) {
-        let fill = Shape::Path {
-            bounds: bounds(r),
-            geometry: Geometry::Rect { radius: 0.0 },
-            fill: Some(rgb(c)),
-            stroke: None,
-            dash: Dash::Solid,
-        };
-        self.faded(c, |out| out.shape(fill));
     }
 
     fn line(&mut self, a: (f64, f64), b: (f64, f64), width: f64, c: look::Color) {
@@ -1118,10 +1171,7 @@ impl Out {
     /// padding, aligned vertically as `lk` says, one text block per line.
     /// PRN-02 v1.7 §2.1a (F31–F32): each line is clipped across and at the
     /// bottom to the text box, a field's value and its placeholder alike.
-    /// LAY-09 v1.7 §2.5 (P09): with `wrap`, each line is broken between
-    /// words to the text box's width, and the lines after the first that
-    /// pass the text box's bottom are not drawn.
-    fn lines(&mut self, lk: &Look, r: Rect, lines: Vec<(Vec<Run>, Align, f64)>, wrap: bool) {
+    fn lines(&mut self, lk: &Look, r: Rect, lines: Vec<(Vec<Run>, Align, f64)>, wrap: Wrap) {
         let (x, y, w, h) = r;
         let inset = lk.insets();
         let [pt, pr, pb, pl] = [0, 1, 2, 3].map(|i| f64::from(lk.padding[i] + inset[i]));
@@ -1131,13 +1181,10 @@ impl Out {
             (w - pl - pr).max(0.0),
             (h - pt - pb).max(0.0),
         );
-        let lines = if wrap {
+        let lines = if wrap == Wrap::No {
             lines
-                .into_iter()
-                .flat_map(|l| self.wrapped(l, cw))
-                .collect()
         } else {
-            lines
+            self.wrapped(lines, cw, wrap == Wrap::Field)
         };
         let pitch = fp::LEADING * f64::from(lk.spacing);
         let heights: Vec<f64> = lines.iter().map(|l| l.2 * pitch).collect();
@@ -1161,13 +1208,13 @@ impl Out {
             0 => cy,
             // Text of several lines that does not fit starts at the top
             // (P09; LAY-08 §2.3: the first line of a field shows).
-            _ if (wrap || lines.len() > 1) && block > ch => cy,
+            _ if (wrap == Wrap::Object || lines.len() > 1) && block > ch => cy,
             2 => cy + ch - lbox + shift,
             _ => cy + (ch - lbox) / 2.0 + shift,
         };
         let bottom = cy + ch;
         for (i, ((runs, align, _), lh)) in lines.into_iter().zip(heights).enumerate() {
-            if wrap && i > 0 && top + lh > bottom + 1e-6 {
+            if wrap == Wrap::Object && i > 0 && top + lh > bottom + 1e-6 {
                 break;
             }
             if !runs.is_empty() {
@@ -1208,58 +1255,61 @@ impl Out {
             })
     }
 
-    /// One line broken between words to `width` (`fmstore::pdf::wrap_runs`),
-    /// measured in the embedded fonts.
+    /// Lines broken to `width` between words, with `split` in the words
+    /// longer than it too (`fmstore::pdf::wrap_runs_split`), measured in the
+    /// embedded fonts.
     fn wrapped(
         &self,
-        (runs, align, size): (Vec<Run>, Align, f64),
+        lines: Vec<(Vec<Run>, Align, f64)>,
         width: f64,
+        split: bool,
     ) -> Vec<(Vec<Run>, Align, f64)> {
         let tts: Vec<Option<fp::TrueType>> = self
             .fonts
             .iter()
             .map(|f| fp::TrueType::parse(&f.data))
             .collect();
-        let b = fp::TextBlock {
-            bounds: bounds((0.0, 0.0, width, 0.0)),
-            runs,
-            align,
-            wrap: true,
-        };
         let adv = |r: &Run, c: char| {
             tts.get(r.font)
                 .and_then(Option::as_ref)
                 .map_or(0.0, |t| fp::run_advance(t, r, c))
         };
-        fp::wrap_runs(&b, adv)
-            .into_iter()
-            .map(|row| {
-                let mut out: Vec<(usize, String)> = vec![];
+        let mut out = Vec::new();
+        for (runs, align, size) in lines {
+            let b = fp::TextBlock {
+                bounds: bounds((0.0, 0.0, width, 0.0)),
+                runs,
+                align,
+                wrap: true,
+            };
+            for row in fp::wrap_runs_split(&b, adv, split) {
+                let mut runs: Vec<Run> = vec![];
+                let mut last = None;
                 for (i, c) in row {
-                    match out.last_mut() {
-                        Some((j, s)) if *j == i => s.push(c),
-                        _ => out.push((i, c.to_string())),
+                    if last != Some(i) {
+                        last = Some(i);
+                        runs.push(Run {
+                            text: String::new(),
+                            ..b.runs[i].clone()
+                        });
+                    }
+                    if let Some(r) = runs.last_mut() {
+                        r.text.push(c);
                     }
                 }
-                let runs = out
-                    .into_iter()
-                    .map(|(i, text)| Run {
-                        text,
-                        ..b.runs[i].clone()
-                    })
-                    .collect();
-                (runs, align, size)
-            })
-            .collect()
+                out.push((runs, align, size));
+            }
+        }
+        out
     }
 
     /// Text in `lk`'s font, size and colour, one line per `\r` / `\n`.
     fn text(&mut self, lk: &Look, r: Rect, text: &str) {
-        self.text_wrapped(lk, r, text, false);
+        self.text_wrapped(lk, r, text, Wrap::No);
     }
 
-    /// [`Self::text`], broken between words with `wrap` (LAY-09 P09).
-    fn text_wrapped(&mut self, lk: &Look, r: Rect, text: &str, wrap: bool) {
+    /// [`Self::text`], broken into lines as `wrap` says.
+    fn text_wrapped(&mut self, lk: &Look, r: Rect, text: &str, wrap: Wrap) {
         if text.is_empty() {
             return;
         }
@@ -1304,9 +1354,13 @@ impl Out {
         }));
     }
 
-    /// A layout's picture file, as JPEG or PNG (others converted to PNG),
-    /// as large as `r` allows ([`Shape::Picture`]).
-    fn image(&mut self, data: &[u8], r: Rect) {
+    /// Picture file `data` as a JPEG or PNG `fmstore::pdf` reads, any other
+    /// converted to PNG; `None` when it is no picture.
+    /// ponytail: a JPEG is judged by its header; its pixels are not decoded.
+    fn file(&mut self, data: &[u8]) -> Option<File> {
+        if let Some(f) = self.files.get(data) {
+            return f.clone();
+        }
         let png = |data: &[u8]| {
             let img = picture::decode(data)?;
             let mut out = std::io::Cursor::new(Vec::new());
@@ -1318,14 +1372,96 @@ impl Out {
             img.write_to(&mut out, image::ImageFormat::Png).ok()?;
             Some(out.into_inner())
         };
-        let kept = data.starts_with(&[0xFF, 0xD8]) || data.starts_with(b"\x89PNG");
-        let Some(data) = (if kept { Some(data.to_vec()) } else { png(data) }) else {
-            return;
+        let own: File = data.into();
+        // (A CMYK JPEG's inks may be stored inverted: as its RGB pixels.)
+        let kept = match fp::image::jpeg_info(data) {
+            Some((_, _, parts)) => parts != 4,
+            None => fp::image::decode_png(data).is_some(),
         };
-        self.shape(Shape::Picture {
-            bounds: bounds(r),
-            data,
-        });
+        let file = if kept {
+            Some(own.clone())
+        } else {
+            png(data).map(File::from)
+        };
+        self.files.insert(own, file.clone());
+        file
+    }
+
+    /// A graphic object's picture, as large as `r` allows
+    /// ([`Shape::Picture`]).
+    fn image(&mut self, data: &[u8], r: Rect) {
+        if let Some(data) = self.file(data) {
+            let bounds = bounds(r);
+            self.shape(Shape::Picture { bounds, data });
+        }
+    }
+
+    /// What a container field holds, as on screen: its picture at 1 point
+    /// per pixel, centred inside the border and reduced to fit (PRN-02
+    /// §2.8.2, whose 126 × 94 points are taken as a 128 × 96 field less a
+    /// border of 1), else an icon and its file's name.
+    // ponytail: the field's graphic format (`Format::graphic`: enlarge,
+    // crop, alignment) is not decoded in the specs, nor used on screen.
+    fn container(&mut self, ctx: &Ctx, lk: &Look, r: Rect, c: &calc::value::Container) {
+        let (x, y, w, h) = r;
+        let file = if c.data.is_empty() && !c.path.is_empty() {
+            match self.references.get(&c.path) {
+                Some(f) => f.clone(),
+                None => {
+                    let read = ctx.references.and_then(|read| read(&c.path));
+                    let f = read.and_then(|b| self.file(&b));
+                    self.references.insert(c.path.clone(), f.clone());
+                    f
+                }
+            }
+        } else {
+            self.file(&c.data)
+        };
+        if let Some(data) = file {
+            let [t, ri, b, le] = lk.insets().map(f64::from);
+            let inside = (x + le, y + t, (w - le - ri).max(0.0), (h - t - b).max(0.0));
+            if inside.2 <= 0.0 || inside.3 <= 0.0 {
+                return;
+            }
+            // 🔸 (A larger picture is not in the specs.)
+            let (pw, ph) = fp::image::jpeg_info(&data).map_or_else(
+                || fp::image::png_size(&data).unwrap_or_default(),
+                |(w, h, _)| (w, h),
+            );
+            let fits = f64::from(pw) <= inside.2 && f64::from(ph) <= inside.3;
+            let bounds = bounds(inside);
+            return self.shape(if fits {
+                Shape::Image { bounds, data }
+            } else {
+                Shape::Picture { bounds, data }
+            });
+        }
+        // The screen's icon, a page with a folded corner (its font is not in
+        // every build of this crate).
+        let side = (h * 0.5).clamp(10.0, 32.0);
+        let (ix, iy) = (x + (w - side) / 2.0, y + 2.0);
+        let at = |(px, py): (f64, f64)| (ix + px * side, iy + py * side);
+        let stroke = Stroke {
+            width: side / 16.0,
+            rgb: [90.0 / 255.0; 3],
+        };
+        let page = [
+            (0.2, 0.05),
+            (0.6, 0.05),
+            (0.8, 0.25),
+            (0.8, 0.95),
+            (0.2, 0.95),
+        ];
+        self.poly(&page.map(at), true, None, Some(stroke));
+        for y in [0.45, 0.6, 0.75] {
+            self.poly(&[(0.32, y), (0.68, y)].map(at), false, None, Some(stroke));
+        }
+        let name = if c.path.is_empty() {
+            &c.name
+        } else {
+            fmp12::containers::ref_name(&c.path)
+        };
+        self.text_wrapped(lk, (x, y + h / 2.0, w, h / 2.0), name, Wrap::Field);
     }
 
     /// A shadow or gradient of the box `r`, made once per look and size.
@@ -1344,7 +1480,7 @@ impl Out {
             let mut png = std::io::Cursor::new(Vec::new());
             img.write_to(&mut png, image::ImageFormat::Png).ok()?;
             let at = (f64::from(x), f64::from(y), f64::from(w), f64::from(h));
-            Some((at, png.into_inner()))
+            Some((at, png.into_inner().into()))
         });
         if let Some(((x, y, w, h), data)) = made {
             let s = Shape::Image {
@@ -1658,7 +1794,10 @@ fn paint_styled(out: &mut Out, lk: &Look, r: Rect, o: &LayoutObject, f: impl Fn(
     let text = o.text.as_deref().unwrap_or("");
     // LAY-09 v1.7 §2.5 (P09): bit 02 wraps; without a stored 7.1, one
     // line per paragraph as before.
-    let wrap = o.wraps() == Some(true);
+    let wrap = match o.wraps() {
+        Some(true) => Wrap::Object,
+        _ => Wrap::No,
+    };
     paint_runs(
         out,
         lk,
@@ -1678,7 +1817,7 @@ fn paint_runs(
     r: Rect,
     text: &str,
     (runs, aligns): (&[(usize, fmp12::layouts::CharStyle)], &[u8]),
-    wrap: bool,
+    wrap: Wrap,
     f: impl Fn(&str) -> String,
 ) {
     use fmp12::layouts::{CharStyle, face};
@@ -1794,9 +1933,13 @@ pub enum Appearance {
     Placeholder,
 }
 
+/// Reads the picture of a container stored by reference, given its paths
+/// (`script::files::reference_picture`); `None`: it cannot be read.
+pub type References = dyn Fn(&str) -> Option<Vec<u8>>;
+
 /// FileMaker's own print options (PRN-01 v1.9 §2.8, PRN-02 v1.2 §2.1a).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PrintOptions {
+#[derive(Clone, Copy)]
+pub struct PrintOptions<'a> {
     /// « Numéroter les pages à partir de : » (1).
     pub first_page: usize,
     /// The fields' look; meant for a blank record.
@@ -1804,14 +1947,17 @@ pub struct PrintOptions {
     /// PRN-02 v1.5 §2.1b: only the pages *From* to *To* (1-based
     /// positions in the output); `None`: all.
     pub pages: Option<(usize, usize)>,
+    /// Without it, those containers show an icon and a name.
+    pub references: Option<&'a References>,
 }
 
-impl Default for PrintOptions {
+impl Default for PrintOptions<'_> {
     fn default() -> Self {
         Self {
             first_page: 1,
             appearance: Appearance::AsFormatted,
             pages: None,
+            references: None,
         }
     }
 }
@@ -1894,6 +2040,8 @@ fn drawn(
         sort: &sort_fields,
         sums: &sums,
         placeholders: print.appearance == Appearance::Placeholder,
+        row: None,
+        references: print.references,
     };
     let looks: Vec<Look> = layout
         .objects
@@ -1968,26 +2116,33 @@ fn draw_band(
         }
     }
     let dy = mt + band.y - p.top - band.from - oy;
-    let plook = resolve(ctx.theme, &ObjectStyle::parse(&p.style_raw));
-    let area = (ml, mt + band.y - oy, layout.width.max(1.0), band.height);
-    if let Some(bg) = plook.background {
-        out.fill_rect(area, bg);
+    let mut plook = resolve(ctx.theme, &ObjectStyle::parse(&p.style_raw));
+    // 🔸 Not the borders that would cover all of it (the specs have none).
+    let [t, _, b, _] = plook.insets();
+    if f64::from(t + b) >= p.height {
+        (plook.borders, plook.inner_borders) = Default::default();
     }
-    if let Some(g) = &plook.fx.gradient {
-        let b = raster::Shape {
-            size: (area.2 as f32, area.3 as f32),
-            radii: [0.0; 4],
-            oval: false,
-        };
-        out.raster(area, &(g, b), |k| raster::gradient(g, &b, k));
-    }
+    // The whole part, cut by the band's clip like a box (PR13).
+    let area = (ml, p.top + dy, layout.width.max(1.0), p.height);
+    paint_box(out, &plook, area);
     let at = printed(
         layout,
         layout.objects.iter().filter(|o| {
             let b = layout.absolute(o);
             band.meets(p, b.top, b.bottom) && !ctx.skipped(o)
         }),
-        |o| o.field.map(|f| ctx.field_text(f, band.record, group, body)),
+        |o| {
+            let v = ctx.shown(o.field?, band.record, group, body);
+            let s = match v {
+                Ok(Some(calc::Value::Container(_))) => return None,
+                Ok(v) => v.map(|v| ctx.text(&v)).unwrap_or_default(),
+                Err(no) => return Some(no.into()),
+            };
+            Some(match objects::concealed(o) {
+                true => objects::bullets(&s),
+                false => s,
+            })
+        },
         |o, s| {
             let lk = layout
                 .objects
@@ -2020,30 +2175,39 @@ fn draw_band(
             }
             continue;
         }
-        // LAY-06 v1.7 §2.5: a rotated object is drawn in its unrotated
-        // rectangle, then turned about the centre (a transform matrix).
-        let tenths = fmstore::themes::style_rotation(&o.style_raw);
-        let from = out.shape_count();
-        let ur = bounds(r).unrotated(tenths);
-        let fr = (ur.left, ur.top, ur.right - ur.left, ur.bottom - ur.top);
-        draw(out, ctx, o, lk, fr, band.record, group, body);
-        if o.kind == 9 {
-            portal(out, ctx, o, looks, fr, band.record);
-        }
-        // An object turns by quarters only (LAY-06 v1.7).
-        if !tenths.is_multiple_of(3600) && tenths.is_multiple_of(900) {
-            out.turn_since(from, bounds(r), tenths);
-        }
+        turned(out, o, r, |out, r| {
+            draw(out, ctx, o, lk, r, band.record, group, body);
+            if o.kind == 9 {
+                portal(out, ctx, o, looks, r, band.record);
+            }
+        });
     }
     if cut {
         out.group(bounds((0.0, 0.0, paper.right(), paper.height)));
     }
 }
 
+/// LAY-06 v1.7 §2.5: `draw`s object `o`, at `r` once rotated, in its
+/// unrotated rectangle, then turns it about the centre (a transform matrix).
+fn turned(out: &mut Out, o: &LayoutObject, r: Rect, draw: impl FnOnce(&mut Out, Rect)) {
+    let tenths = fmstore::themes::style_rotation(&o.style_raw);
+    let from = out.shape_count();
+    let ur = bounds(r).unrotated(tenths);
+    let fr = (ur.left, ur.top, ur.right - ur.left, ur.bottom - ur.top);
+    draw(out, fr);
+    // An object turns by quarters only (LAY-06 v1.7).
+    if !tenths.is_multiple_of(3600) && tenths.is_multiple_of(900) {
+        out.turn_since(from, bounds(r), tenths);
+    }
+}
+
 /// PRN-01 v1.7 (PR14): the text lines (top, bottom), from the part's top,
 /// of layout part `part` showing `record`, laid out as [`pdf`] draws them
-/// (one line per `\r` / `\n`, `LEADING` × size tall); charts left out.
+/// (`LEADING` × size tall), without those a field's text box hides;
+/// charts left out. `out` keeps fonts and pictures from call to call.
+#[allow(clippy::too_many_arguments)]
 fn text_lines(
+    out: &mut Out,
     db: &Database,
     layout: &Layout,
     (found, sort, sums): (&[usize], &[u32], &engine::Summaries),
@@ -2064,6 +2228,8 @@ fn text_lines(
         sort,
         sums,
         placeholders: false,
+        row: None,
+        references: None,
     };
     let looks: Vec<Look> = layout
         .objects
@@ -2085,15 +2251,15 @@ fn text_lines(
         margins: [0.0; 4],
         ..*paper
     };
-    let mut out = Out::default();
+    out.pages.clear();
     out.page(&flat);
-    draw_band(&mut out, &ctx, &looks, None, &band, &flat);
+    draw_band(out, &ctx, &looks, None, &band, &flat);
     out.pages
         .iter()
         .flat_map(|pg| &pg.groups)
         .flat_map(|g| &g.shapes)
         .filter_map(|s| match s {
-            Shape::Block(b) => {
+            Shape::Block(b) if b.bounds.bottom > b.bounds.top => {
                 let size = b.runs.iter().map(|r| r.size).fold(0.0, f64::max);
                 Some((b.bounds.top, b.bounds.top + size * fp::LEADING))
             }
@@ -2151,12 +2317,13 @@ fn draw(
     group: &[usize],
     body: bool,
 ) {
-    let t = ctx.db.table_of(layout_to(ctx.layout)).map_or(0, |t| t.id);
+    let to = ctx.to();
+    let t = ctx.db.table_of(to).map_or(0, |t| t.id);
     let oc = objects::Context {
         table: t,
-        to: layout_to(ctx.layout),
+        to,
         record,
-        found: Some(engine::FoundSet {
+        found: ctx.row.is_none().then_some(engine::FoundSet {
             table: t,
             records: ctx.found,
             sort: ctx.sort,
@@ -2165,15 +2332,19 @@ fn draw(
     if objects::hidden(ctx.db, o, oc) {
         return;
     }
-    if o.field
-        .is_some_and(|f| no_access(ctx.db, layout_to(ctx.layout), f, record))
-    {
-        paint_box(out, lk, r);
-        return out.text(lk, r, engine::NO_ACCESS_TEXT);
-    }
-    let value = o
-        .field
-        .and_then(|f| ctx.field_value(f, record, group, body));
+    // One slid left is as narrow as its value on one line (PRN-01 §2.5),
+    // which that width only estimates.
+    let own = &o.bounds;
+    let slid = r.2 + r.3 + 1e-6 < own.right - own.left + own.bottom - own.top;
+    let wrap = if slid { Wrap::No } else { Wrap::Field };
+    let value = match o.field.map(|f| ctx.shown(f, record, group, body)) {
+        Some(Err(no)) => {
+            paint_box(out, lk, r);
+            return out.text_wrapped(lk, r, no, wrap);
+        }
+        Some(Ok(v)) => v,
+        None => None,
+    };
     let shown = value
         .clone()
         .unwrap_or_else(|| calc::Value::text(o.text.clone().unwrap_or_default()));
@@ -2207,11 +2378,19 @@ fn draw(
     {
         out.image(p.data(), r);
     }
+    match value.as_ref().filter(|v| !v.is_empty()) {
+        Some(calc::Value::Container(c)) => return out.container(ctx, lk, r, c),
+        Some(v) if objects::concealed(o) => {
+            let s = objects::bullets(&ctx.text(v));
+            return out.text_wrapped(lk, r, &s, wrap);
+        }
+        _ => {}
+    }
     if o.kind == fmp12::layouts::kind::EXTERNAL
         && let Some(u) = &o.url
     {
         // Web viewers print their address (no browser engine here).
-        let url = ctx.db.eval_tokens(u, t, layout_to(ctx.layout), record);
+        let url = ctx.db.eval_tokens(u, t, to, record);
         out.text(lk, r, &url.to_text());
         return;
     }
@@ -2219,10 +2398,7 @@ fn draw(
         && let Some((i, data)) = svg::button_icon(o, &[&ctx.db.pictures])
     {
         let label = match &o.label {
-            Some(l) => ctx
-                .db
-                .eval_tokens(l, t, layout_to(ctx.layout), record)
-                .to_text(),
+            Some(l) => ctx.db.eval_tokens(l, t, to, record).to_text(),
             None => o.text.clone().unwrap_or_default(),
         };
         let f = |v: f64| v as f32;
@@ -2245,7 +2421,7 @@ fn draw(
         && let Some(vl) = o.value_list
     {
         let checked = value.as_ref().map(|v| ctx.text(v)).unwrap_or_default();
-        let at = record.map(|r| (layout_to(ctx.layout), r));
+        let at = record.map(|r| (to, r));
         let at = ctx.db.value_list_record(vl, at);
         let values = ctx.db.value_list_shown(vl, at);
         return paint_set(out, lk, r, o.display == 4, &values, &checked);
@@ -2258,7 +2434,7 @@ fn draw(
                     Some((s, Some(c))) => {
                         let mut red = lk.clone();
                         red.color = look::rgb(c);
-                        out.text(&red, r, &s);
+                        out.text_wrapped(&red, r, &s, wrap);
                         return;
                     }
                     Some((s, None)) => s,
@@ -2269,9 +2445,7 @@ fn draw(
             (None, _) => String::new(),
         }
     } else if let Some(l) = o.label.as_ref().filter(|_| matches!(o.kind, 10 | 14 | 18)) {
-        ctx.db
-            .eval_tokens(l, t, layout_to(ctx.layout), record)
-            .to_text()
+        ctx.db.eval_tokens(l, t, to, record).to_text()
     } else if o.text.is_some() {
         // LAY-09 v1.5 §2.5: placeholders are replaced only with the bit.
         if !o.live_text() {
@@ -2290,22 +2464,24 @@ fn draw(
         && ctx.placeholders
         && let Some(ph) = &o.placeholder
     {
-        let s = ctx
-            .db
-            .eval_tokens(ph, t, layout_to(ctx.layout), record)
-            .to_text();
+        let s = ctx.db.eval_tokens(ph, t, to, record).to_text();
         let mut grey = lk.clone();
         grey.color = look::rgb([0xCC; 3]);
-        out.text(&grey, r, &s);
+        out.text_wrapped(&grey, r, &s, wrap);
         return;
     }
     // APP-11: a styled value prints with its runs (shown as stored).
     if let Some(s) = ctx.field_styled(o.field, record).filter(|s| s.text == text) {
         let runs = fmp12::layouts::value_char_runs(&s);
         let aligns = fmp12::layouts::value_paragraph_aligns(&s);
-        return paint_runs(out, lk, r, &text, (&runs, &aligns), false, str::to_string);
+        let runs = (&runs[..], &aligns[..]);
+        return paint_runs(out, lk, r, &text, runs, wrap, str::to_string);
     }
-    out.text(lk, r, &text);
+    let wrap = match o.field {
+        Some(_) => wrap,
+        None => Wrap::No,
+    };
+    out.text_wrapped(lk, r, &text, wrap);
 }
 
 /// An object of a portal row as it prints.
@@ -2322,22 +2498,9 @@ pub struct PortalCell {
     pub text: Option<String>,
 }
 
-/// [`Database::row_value`] as the text printed.
-fn row_value(
-    db: &Database,
-    (from, record): (u32, usize),
-    (to, field): (u32, u32),
-    found: engine::FoundSet,
-) -> String {
-    let v = db.row_value(from, record, to, field, found);
-    v.map_or(engine::NO_ACCESS_TEXT.into(), |v| {
-        engine::stored_text(&v, &db.locale)
-    })
-}
-
 /// What portal `o` prints for its related records `related` of the
 /// layout's `record` in the found set `found`, in paint order, inside its
-/// borders `inset` ([`Look::insets`]): the PDF's and Preview's rows.
+/// borders `inset` ([`Look::insets`]): Preview's rows, with their texts.
 pub fn portal_cells(
     db: &Database,
     layout: &Layout,
@@ -2346,6 +2509,40 @@ pub fn portal_cells(
     record: usize,
     related: &[usize],
     found: engine::FoundSet,
+) -> Vec<PortalCell> {
+    let drawn = &db.windows.drawn;
+    let mut cells = row_cells(db, layout, o, inset, record, related);
+    for cell in &mut cells {
+        let (c, to, rec) = (&layout.objects[cell.object], cell.to, cell.record);
+        drawn.set((layout_to(layout), Some(record)), (to, Some(rec)));
+        cell.text = match (c.field, &c.label) {
+            (Some((ft, f, _)), _) => {
+                let v = db.row_value(to, rec, (ft & 0xFFF) as u32, f as u32, found);
+                Some(match v.map(|v| engine::stored_text(&v, &db.locale)) {
+                    Some(s) if objects::concealed(c) => objects::bullets(&s),
+                    Some(s) => s,
+                    None => engine::NO_ACCESS_TEXT.into(),
+                })
+            }
+            (None, Some(l)) if matches!(c.kind, 10 | 14 | 18) => {
+                let table = db.table_of(to).map_or(0, |t| t.id);
+                Some(db.eval_tokens(l, table, to, Some(rec)).to_text())
+            }
+            _ => None,
+        };
+    }
+    drawn.clear();
+    cells
+}
+
+/// [`portal_cells`] without their texts: the PDF's rows.
+fn row_cells(
+    db: &Database,
+    layout: &Layout,
+    o: &LayoutObject,
+    inset: [f32; 4],
+    record: usize,
+    related: &[usize],
 ) -> Vec<PortalCell> {
     let Some((pto, rows, first)) = o.portal else {
         return Vec::new();
@@ -2374,16 +2571,6 @@ pub fn portal_cells(
             {
                 continue;
             }
-            let text = match (c.field, &c.label) {
-                (Some((ft, f, _)), _) => {
-                    let field = ((ft & 0xFFF) as u32, f as u32);
-                    Some(row_value(db, (to, rr), field, found))
-                }
-                (None, Some(l)) if matches!(c.kind, 10 | 14 | 18) => {
-                    Some(db.eval_tokens(l, table, to, Some(rr)).to_text())
-                }
-                _ => None,
-            };
             cells.push(PortalCell {
                 object,
                 rect: (
@@ -2394,7 +2581,7 @@ pub fn portal_cells(
                 ),
                 record: rr,
                 to,
-                text,
+                text: None,
             });
         }
     }
@@ -2403,7 +2590,8 @@ pub fn portal_cells(
 }
 
 /// Portal rows: the related records of `record`, one row each, by the
-/// portal's filter and sort as in Browse mode (PRN-01 §2.9).
+/// portal's filter and sort as in Browse mode (PRN-01 §2.9), their objects
+/// drawn as any other ([`draw`]).
 fn portal(
     out: &mut Out,
     ctx: &Ctx,
@@ -2437,32 +2625,18 @@ fn portal(
     };
     ctx.db
         .filter_portal(o, pto, (from, Some(rec)), &mut related);
-    let found = engine::FoundSet {
-        table: ctx.db.table_of(from).map_or(0, |t| t.id),
-        records: ctx.found,
-        sort: ctx.sort,
-    };
-    for cell in portal_cells(ctx.db, ctx.layout, o, inset, rec, &related, found) {
+    for cell in row_cells(ctx.db, ctx.layout, o, inset, rec, &related) {
         let at = (cell.to, Some(cell.record));
         ctx.db.windows.drawn.set((from, Some(rec)), at);
         let (c, lk) = (&ctx.layout.objects[cell.object], &looks[cell.object]);
+        let ctx = Ctx {
+            row: Some((cell.to, cell.record)),
+            ..*ctx
+        };
         let (x, y, w, h) = cell.rect;
-        let cr = (r.0 + x, r.1 + y, w, h);
-        paint_box(out, lk, cr);
-        match cell.text {
-            Some(s) => out.text(lk, cr, &s),
-            None if c.text.is_some() => paint_styled(out, lk, cr, c, |s| {
-                if !c.live_text() {
-                    return s.to_string();
-                }
-                let (db, to, rec) = (ctx.db, cell.to, cell.record);
-                let s = placeholders(db, c, s, to, Some(rec), None);
-                merge_refs(db, &s, to, c.merges_names(), |t, f| {
-                    row_value(db, (to, rec), (t, f), found)
-                })
-            }),
-            None => {}
-        }
+        turned(out, c, (r.0 + x, r.1 + y, w, h), |out, r| {
+            draw(out, &ctx, c, lk, r, at.1, &[], false);
+        });
     }
     ctx.db.windows.drawn.clear();
 }

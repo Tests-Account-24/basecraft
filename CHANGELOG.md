@@ -191,6 +191,11 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- Concealed fields print as bullets in PDFs and in Preview; their value was shown
+  in clear.
+- PDFs: long field values wrap; pictures in container fields print, other files
+  show an icon and their name; portal rows print pictures, conditional formats,
+  checkbox and radio sets; part borders print.
 - The background a theme gives a header, footer or other part is drawn; it was
   lost when the theme also styles the texts inside that part (« Enlightened »:
   white text on white).

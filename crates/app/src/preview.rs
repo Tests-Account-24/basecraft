@@ -204,13 +204,18 @@ pub fn draw(
         let style = fmp12::theme::ObjectStyle::parse(&part.style_raw);
         let pl = look::resolve(theme, &style);
         let r = Rect::from_min_size(
-            egui::pos2(area.left(), page_rect.min.y + (mt + band.y) as f32),
-            Vec2::new(layout.width as f32, band.height as f32),
+            egui::pos2(area.left(), page_rect.min.y + (part.top + dy) as f32),
+            Vec2::new(layout.width as f32, part.height as f32),
         );
         if let Some(bg) = pl.background {
             painter.rect_filled(r, 0.0, bg);
         }
         pl.paint_under(&painter, r, false);
+        // As printed: not those that would cover all of it.
+        let [t, _, b, _] = pl.insets();
+        if t + b < r.height() {
+            pl.paint_borders(&painter, r);
+        }
         // PRN-01 §2.5: hide when printing, slide left.
         let at = print::printed(
             layout,
@@ -366,6 +371,13 @@ pub fn draw(
                 });
                 let ink = lk.paint_text_ink(&painter, r, s);
                 ink_node(ui, ink, s, lk);
+                continue;
+            }
+            if let Some(f) = o.field.filter(|_| print::objects::concealed(o)) {
+                let s = print::field_text(&doc.db, layout, found, sort, band, f, &shown.sums);
+                let s = print::objects::bullets(&s);
+                let ink = lk.paint_text_ink(&painter, r, &s);
+                ink_node(ui, ink, &s, lk);
                 continue;
             }
             // LAY-08 v1.2 §2.7: a checkbox or radio set draws its items.

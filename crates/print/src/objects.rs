@@ -8,6 +8,16 @@ use fmp12::layouts::{Condition, LayoutObject, op};
 use fmp12::theme::{self, prop};
 use fmstore::layouts::{CondStyle, Effects};
 
+/// A concealed edit box: an edit box that shows bullets, not its text.
+pub fn concealed(o: &LayoutObject) -> bool {
+    o.display == 0 && o.field_flags & fmp12::layouts::field_flags::CONCEALED != 0
+}
+
+/// What a [`concealed`] field shows for `text`.
+pub fn bullets(text: &str) -> String {
+    "\u{2022}".repeat(text.chars().count())
+}
+
 /// Where a calculation of the object is evaluated: table, layout
 /// occurrence, record, and the window's found set (what a summary field
 /// and GetSummary summarise).

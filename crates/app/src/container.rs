@@ -99,39 +99,15 @@ pub fn leave(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove_temp::<Target>(active_id()));
 }
 
-/// The largest file read only to draw it.
-const MAX_DRAWN: u64 = 100 << 20;
-
-/// `p` in full when it is on a drive. Nothing is read from another computer
-/// just because a record is shown: that sends it the user's Windows
-/// credentials.
-pub(crate) fn on_this_computer(p: &Path) -> Option<std::path::PathBuf> {
-    use std::path::{Component, Prefix};
-    let p = std::path::absolute(p).ok()?;
-    let drive = match p.components().next()? {
-        Component::Prefix(x) => matches!(x.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)),
-        _ => !cfg!(windows),
-    };
-    drive.then_some(p)
-}
-
-/// The picture a container stored by reference shows: that of the first of
-/// its files there is, read again when the file changes. A file inserted
-/// with Insert File (`file:`, not `image:`) has no picture (🔸).
+/// The picture a container stored by reference shows
+/// ([`script::files::reference_picture`]), read again when the file changes.
 // ponytail: read on the UI thread; on its own thread if slow disks matter.
 fn reference_texture(
     ctx: &egui::Context,
     reference: &str,
     folder: Option<&Path>,
 ) -> Option<egui::TextureHandle> {
-    if !script::files::candidates(reference).any(|l| l.starts_with("image")) {
-        return None;
-    }
-    let (path, meta) = script::files::reference_files(reference).find_map(|l| {
-        let p = on_this_computer(&script::files::resolve(&l, folder)?.0)?;
-        let m = std::fs::metadata(&p).ok()?;
-        (m.is_file() && m.len() <= MAX_DRAWN).then_some((p, m))
-    })?;
+    let (path, meta) = script::files::reference_picture(reference, folder)?;
     let id = egui::Id::NULL.with(("bc-reference", &path, meta.len(), meta.modified().ok()));
     if let Some(t) = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id)) {
         return t;
@@ -224,9 +200,13 @@ pub(crate) fn content(
         };
         match tex {
             Some(tex) => {
-                // Reduced to fit, centred, never enlarged.
+                // Reduced to fit inside the border, centred, never enlarged,
+                // as printed (PRN-02 §2.8.2).
+                let [t, ri, b, le] = lk.insets();
+                let r = Rect::from_min_max(r.min + egui::vec2(le, t), r.max - egui::vec2(ri, b));
                 let size = tex.size_vec2();
-                let scale = (r.width() / size.x).min(r.height() / size.y).min(1.0);
+                let scale = (r.width() / size.x).min(r.height() / size.y);
+                let scale = scale.clamp(0.0, 1.0);
                 let img = Rect::from_center_size(r.center(), size * scale);
                 painter.image(
                     tex.id(),

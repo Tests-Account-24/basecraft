@@ -601,7 +601,7 @@ fn f09(t: &mut Tally) {
     let field = b(100.0, 50.0, 194.0, 176.0); // 126 × 94
     let img = Shape::Image {
         bounds: field,
-        data: jpg.clone(),
+        data: jpg.clone().into(),
     };
     let frame = Shape::Fill {
         bounds: b(0.0, 0.0, 1.0, 10.0),
@@ -703,14 +703,14 @@ fn f09(t: &mut Tally) {
                     frame.clone(),
                     Shape::Image {
                         bounds: field,
-                        data: jpg.clone(),
+                        data: jpg.clone().into(),
                     },
                     frame.clone(),
                 ]),
                 page(vec![frame.clone()]),
                 page(vec![Shape::Image {
                     bounds: field,
-                    data: jpg,
+                    data: jpg.into(),
                 }]),
             ],
             &[],
@@ -789,7 +789,7 @@ fn f10(t: &mut Tally) {
         let pdf = write(
             &[page(vec![Shape::Image {
                 bounds: b(0.0, 0.0, 100.0, 100.0),
-                data: file,
+                data: file.into(),
             }])],
             &[],
         );
@@ -878,7 +878,7 @@ fn f10(t: &mut Tally) {
                 && !doc(&write(
                     &[page(vec![Shape::Image {
                         bounds: b(0.0, 0.0, 10.0, 10.0),
-                        data: p,
+                        data: p.into(),
                     }])],
                     &[],
                 ))

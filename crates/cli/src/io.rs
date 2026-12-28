@@ -296,7 +296,18 @@ pub fn print_pdf(d: &Doc, layout: &str, o: &Opts) -> Res<Json> {
     let out = o.out.as_deref().ok_or("print-pdf needs -o <file.pdf>")?;
     // The layouts carry their charts (`fmstore::charts`).
     let charts = print::Charts::new();
-    let (bytes, pages) = print::pdf(&d.db, &charts, l.id, &found, &sort, &paper, None)?;
+    let folder = std::path::Path::new(&d.path).parent();
+    let folder = folder.map(std::path::Path::to_path_buf);
+    let references = move |paths: &str| {
+        let (p, _) = script::files::reference_picture(paths, folder.as_deref())?;
+        std::fs::read(p).ok()
+    };
+    let print = print::PrintOptions {
+        references: Some(&references),
+        ..Default::default()
+    };
+    let (bytes, pages) =
+        print::pdf_from(&d.db, &charts, l.id, &found, &sort, &paper, None, &print)?;
     std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
     Ok(json!({ "path": out, "pages": pages, "records": found.len(), "layout": l.name }))
 }
@@ -307,6 +318,63 @@ mod tests {
 
     fn args(v: &[&str]) -> crate::Opts {
         opts(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+
+    /// PRN-02 §2.8.2: a picture kept beside the file prints; that file gone,
+    /// or on another computer, the page prints all the same.
+    #[test]
+    fn prints_the_picture_of_a_reference() {
+        let dir = std::env::temp_dir().join(format!("basecraft-refpdf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = |n: &str| dir.join(n).to_str().unwrap().to_string();
+        let mut file =
+            fmp12::File::from_bytes(fmp12::schema_edit::new_file("Docs").unwrap()).unwrap();
+        let mut db = engine::Database::load(&file).unwrap();
+        let t = db.tables[0].id;
+        let spec = fmp12::schema_edit::FieldSpec::new("Pic", fmp12::schema::DataType::Container);
+        let pic = db.add_field(&mut file, t, &spec).unwrap();
+        let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+        let mut layouts = fmp12::layouts::layouts(&file).unwrap();
+        let l = &mut layouts[0];
+        let top = l.parts.iter().find(|p| p.kind == 4).unwrap().top;
+        l.objects.push(fmp12::layouts::LayoutObject {
+            id: 100,
+            kind: 1,
+            bounds: fmp12::layouts::Bounds {
+                top,
+                left: 10.0,
+                bottom: top + 100.0,
+                right: 130.0,
+            },
+            field: Some((l.table_occurrence, u64::from(pic), 1)),
+            ..Default::default()
+        });
+        let bytes = fmp12::save::save_layouts(&file, &layouts).unwrap();
+        std::fs::write(p("db.fmp12"), bytes).unwrap();
+        let mut d = Doc::open(&p("db.fmp12"), None).unwrap();
+        // A 1 × 1 BMP.
+        let mut bmp = b"BM".to_vec();
+        for v in [58u32, 0, 54, 40, 1, 1, 24 << 16 | 1] {
+            bmp.extend(v.to_le_bytes());
+        }
+        bmp.resize(58, 0);
+        std::fs::write(p("p.bmp"), bmp).unwrap();
+        let mut pictures = |reference: &str| {
+            let new = run(&mut d, "new", &args(&["Docs", reference])).unwrap();
+            let id = new["record"]["id"].to_string();
+            let layout = d.db.layouts[0].name.clone();
+            let out = p("out.pdf");
+            let r = run(&mut d, "print-pdf", &args(&[&layout, "-o", &out])).unwrap();
+            assert!(r["pages"].as_u64() > Some(0), "{r}");
+            run(&mut d, "delete", &args(&["Docs", &id])).unwrap();
+            let bytes = std::fs::read(&out).unwrap();
+            let image = b"/Subtype /Image";
+            bytes.windows(image.len()).filter(|w| w == image).count()
+        };
+        assert_eq!(pictures("Pic=image:p.bmp"), 1);
+        assert_eq!(pictures("Pic=image:gone.bmp"), 0);
+        assert_eq!(pictures("Pic=image://host/share/p.bmp"), 0);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// `import --xsl`: an XML source of another grammar through a style

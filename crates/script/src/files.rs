@@ -124,6 +124,39 @@ pub fn reference_files(reference: &str) -> impl Iterator<Item = String> {
     })
 }
 
+/// The largest file read only to draw it.
+const MAX_DRAWN: u64 = 100 << 20;
+
+/// `p` in full when it is on a drive. Nothing is read from another computer
+/// just because a record is shown: that sends it the user's Windows
+/// credentials.
+pub fn on_this_computer(p: &Path) -> Option<PathBuf> {
+    use std::path::Prefix;
+    let p = std::path::absolute(p).ok()?;
+    let drive = match p.components().next()? {
+        Component::Prefix(x) => matches!(x.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)),
+        _ => !cfg!(windows),
+    };
+    drive.then_some(p)
+}
+
+/// The file whose picture a container stored by reference shows, on screen
+/// and printed: the first of its files there is. A file inserted with Insert
+/// File (`file:`, not `image:`) has no picture (🔸).
+pub fn reference_picture(
+    reference: &str,
+    folder: Option<&Path>,
+) -> Option<(PathBuf, std::fs::Metadata)> {
+    if !candidates(reference).any(|l| l.starts_with("image")) {
+        return None;
+    }
+    reference_files(reference).find_map(|l| {
+        let p = on_this_computer(&resolve(&l, folder)?.0)?;
+        let m = std::fs::metadata(&p).ok()?;
+        (m.is_file() && m.len() <= MAX_DRAWN).then_some((p, m))
+    })
+}
+
 /// Removes `.` and `..` without touching the disk.
 fn normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();

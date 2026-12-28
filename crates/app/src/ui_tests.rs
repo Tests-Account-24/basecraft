@@ -966,7 +966,7 @@ fn a_reference_on_the_network_is_not_drawn() {
     let local = |r: &str| {
         let l = script::files::reference_files(r).next().unwrap();
         let (p, _) = script::files::resolve(&l, Some(&dir)).unwrap();
-        container::on_this_computer(&p)
+        script::files::on_this_computer(&p)
     };
     for r in [
         "image://host/share/x.png",
@@ -6431,6 +6431,17 @@ fn unseen_values_are_drawn_nowhere() {
     h.run_steps(3);
     assert!(h.state().mode() == Mode::Preview);
     check(&h, "Preview");
+}
+
+/// A concealed edit box shows bullets in Preview too.
+#[test]
+fn preview_conceals_as_browse() {
+    let mut h = harness_for(controls_app());
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    let shown = crate::lay02_tests::painted(&h);
+    assert!(!shown.iter().any(|x| x.contains("hunter2")), "{shown:?}");
+    assert!(shown.iter().any(|x| x.contains("\u{2022}\u{2022}")));
 }
 
 /// « Enregistrements via ce modèle » (Claris help, « Editing layouts
