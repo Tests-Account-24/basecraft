@@ -41,7 +41,7 @@ pub struct State {
     widths: BTreeMap<(u32, u32), f32>,
     hidden: BTreeSet<(u32, u32)>,
     pub(crate) added: BTreeMap<u32, Vec<u32>>,
-    pub(crate) totals: BTreeSet<(u32, u32)>,
+    totals: BTreeSet<(u32, u32)>,
     /// Column the found set is sorted by from its header, and the order.
     sorted_by: Option<(u32, Order)>,
 }
@@ -660,14 +660,12 @@ impl App {
                 let total = known.unwrap_or_else(|| {
                     // Only the values the account may see count.
                     let seen = |r: &usize| d.db.shown_value(t, *r, f, 1, None);
-                    let values = found.iter().filter_map(seen);
+                    let texts = found.iter().filter_map(seen).map(|v| v.to_text());
                     let total = if num {
-                        // The number, whatever its text's decimal separator.
-                        let of = |v: calc::Value| Some(v.plain_ref().to_num()?.to_f64());
-                        values.filter_map(of).sum::<f64>().to_string()
+                        let sum: f64 = texts.filter_map(|s| s.trim().parse::<f64>().ok()).sum();
+                        sum.to_string()
                     } else {
-                        let filled = values.filter(|v| !v.to_text().is_empty());
-                        filled.count().to_string()
+                        texts.filter(|s| !s.is_empty()).count().to_string()
                     };
                     shown.totals.borrow_mut().insert(f, total.clone());
                     total

@@ -4667,8 +4667,7 @@ fn a_second_file_keeps_its_formats_to_itself() {
     calc::functions::set_use_system_formats(false);
 }
 
-/// A Table view shows a value as its cell will once entered, and its total
-/// is of the numbers, also with a decimal comma.
+/// A Table view shows a value as its cell will once entered.
 #[test]
 fn table_view_in_the_system_form() {
     let mut h = french_typing(1);
@@ -4691,27 +4690,6 @@ fn table_view_in_the_system_form() {
     calc::functions::set_use_system_formats(false);
     h.run_steps(4);
     assert!(cells(&h).contains(&"4/3/2026".to_string()));
-}
-
-/// Table view's total counts `1,5` in a file with a decimal comma.
-#[test]
-fn a_total_of_numbers_with_a_decimal_comma() {
-    let mut app = no_portal(bills(2, 0, 1));
-    let n = app.layout;
-    let d = app.doc.as_mut().unwrap();
-    d.db.locale.decimal = ',';
-    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
-    let (b, id) = (b.id, b.field_by_name("Id").unwrap().id);
-    d.db.set_values(b, 0, &[(id, "1,5".into())]);
-    let l = &mut d.layouts[n];
-    let o = l.objects.iter_mut().find(|o| o.id == 101).unwrap();
-    o.field = o.field.map(|f| (f.0, u64::from(id), 1));
-    let lid = l.id;
-    app.views.totals.insert((lid, id));
-    let mut h = run(app);
-    h.state_mut().set_view(View::Table);
-    h.run_steps(4);
-    h.get_by_label("Total 3.5");
 }
 
 /// A date of a value list goes into a request in the form requests are
