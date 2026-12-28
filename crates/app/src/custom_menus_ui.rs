@@ -2976,6 +2976,55 @@ mod tests {
         assert_eq!(x.as_deref(), Some("Bonjour"));
     }
 
+    /// Every step the list offers comes back as it was chosen; long texts
+    /// and high script ids too.
+    #[test]
+    fn every_step_offered_is_kept() {
+        use fmp12::scripts::{StepParams, id};
+        let mut h = editor_with(vec![named("A")]);
+        let mut steps: Vec<Step> = (crate::workspace::palette_steps())
+            .map(crate::workspace::fresh_step)
+            .collect();
+        let doc = h.state().doc.as_ref().unwrap();
+        let names = script::text::Names {
+            db: &doc.db,
+            scripts: &[],
+        };
+        let long = format!("\"{}\"", "Été ".repeat(400));
+        let long = Some(names.compile(&long).unwrap());
+        let mut set = Step::new(id::SET_VARIABLE);
+        set.params = StepParams::SetVariable {
+            name: "$$x".into(),
+            value: long.clone(),
+            repetition: None,
+        };
+        steps.push(set);
+        for n in [1, 127, 128, 300, 16_000] {
+            let mut p = Step::new(id::PERFORM_SCRIPT);
+            p.params = StepParams::PerformScript {
+                script: Some(n),
+                parameter: long.clone(),
+            };
+            steps.push(p);
+        }
+        for st in steps {
+            // As a script's: written once, a step reads back the same.
+            let (record, params) = fmp12::scripts_save::menu_action_items(&st).unwrap();
+            let mut e = h.state().begin_edit(25).unwrap();
+            e.rows[0].step = Some(st.clone());
+            (e.rows[0].action, e.rows[0].step_set, e.rows[0].changed) = (true, true, true);
+            h.state_mut().apply_menu_edit(&e).unwrap();
+            let back = h.state().begin_edit(25).unwrap().rows.remove(0).step;
+            let back = back.unwrap_or_else(|| panic!("step {} not read", st.id));
+            assert_eq!((back.id, back.arg), (st.id, st.arg));
+            let (r, mut p) = fmp12::scripts_save::menu_action_items(&back).unwrap();
+            let mut params = params;
+            p.sort();
+            params.sort();
+            assert_eq!((r, p), (record, params), "step {}", st.id);
+        }
+    }
+
     /// An action BaseCraft does not understand: greyed in the bar, shown
     /// as unknown, and its bytes stay through OK, a new name and a move.
     /// A menu closed with OK as it was leaves the file as it was.

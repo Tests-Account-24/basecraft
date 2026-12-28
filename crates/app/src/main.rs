@@ -4893,7 +4893,7 @@ fn new_portal_row(
         let more = list_more(ui.ctx(), doc, c, id, dirty);
         let (items, auto) = drop_items(ui, doc, c, id, vl);
         if auto && e.changed() {
-            completed = controls::completion(ui, id, &items, &s);
+            completed = controls::completion(ui, id, &items, &s, String::clone);
         }
         let field = (id, display::text_box(lk, c.kind, r), c.field_flags);
         let keys = (&keys[..], file_language(doc));
@@ -5322,7 +5322,7 @@ fn draw_field(
                     if *auto
                         && editable
                         && e.changed()
-                        && let Some(done) = controls::completion(ui, id, list, s)
+                        && let Some(done) = controls::completion(ui, id, list, s, String::clone)
                     {
                         let typed = s.chars().count();
                         s.clone_from(&done.0);
@@ -5448,7 +5448,13 @@ fn draw_field(
                 .map(|l| doc.db.eval_tokens(l, c.at.0, c.at.1, c.at.2).to_text());
             // Data formats show while the field is not being edited.
             let edit_id = field_id(ui.scope_id(), o.id, c.row(), rep);
-            let shown = if ui.memory(|m| m.has_focus(edit_id)) || controls::concealed(o) {
+            // (Its editor is drawn once more after it: it tells the field is
+            // left, which the formatted text does not.)
+            let entered = ui.data(|d| d.get_temp::<String>(edit_id.with("before")));
+            let shown = if ui.memory(|m| m.has_focus(edit_id))
+                || controls::concealed(o)
+                || entered.is_some()
+            {
                 None
             } else {
                 let stored = doc.db.stored_rep(t, rec, field, rep);
@@ -5630,7 +5636,7 @@ fn draw_field(
                         let keys = controls::drop_keys(ui, edit_id);
                         // Showing only its second field, a list names the
                         // value there while the field is not entered.
-                        let named = (dropped.as_ref().filter(|_| !focused))
+                        let named = (dropped.as_ref().filter(|_| !focused && entered.is_none()))
                             .and_then(|l| Some((l.1.get(&*s)?.clone(), None)));
                         let shown = named.or(shown);
                         let held = system_edit(ui, edit_id, s, sys_loc.as_ref());
@@ -5784,9 +5790,14 @@ fn draw_field(
                                 *s = v;
                                 changed = true;
                             }
+                            // The edit box holds the system's form.
+                            let form = |v: &String| match &sys_loc {
+                                Some((d, loc)) if held.is_some() => system_form(v, *d, loc),
+                                _ => v.clone(),
+                            };
                             if auto
                                 && r.changed()
-                                && let Some(done) = controls::completion(ui, edit_id, list, s)
+                                && let Some(done) = controls::completion(ui, edit_id, list, s, form)
                             {
                                 let typed = s.chars().count();
                                 s.clone_from(&done.0);
@@ -5804,11 +5815,8 @@ fn draw_field(
                                 Some(controls::Pick::Value(v)) => Some(v),
                                 None => None,
                             };
-                            // The edit box holds the system's form.
-                            if let (Some(v), Some((d, loc)), true) =
-                                (&mut pick, &sys_loc, held.is_some())
-                            {
-                                *v = system_form(v, *d, loc);
+                            if let Some(v) = &mut pick {
+                                *v = form(v);
                             }
                             if pick.as_ref().is_some_and(|v| v != s) && prohibited {
                                 ui.data_mut(|d| d.insert_temp(edit_id.with("refocus"), true));
@@ -5907,6 +5915,10 @@ fn draw_field(
                         let leaving = (r.lost_focus() && !refusing)
                             .then(|| ui.data_mut(|d| d.remove_temp::<String>(was)))
                             .flatten();
+                        // Not drawn when it was left: the format is back.
+                        if !(r.has_focus() || r.lost_focus() || refusing) {
+                            ui.data_mut(|d| d.remove::<String>(was));
+                        }
                         // (egui says so of a read-only text too.)
                         if r.changed() && entry != FieldEntry::Selectable {
                             changed = true;
