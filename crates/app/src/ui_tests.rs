@@ -7064,11 +7064,10 @@ fn disable_script_triggers() {
         let m = bar.iter().find(|m| m.label == path[0]).unwrap();
         find(&m.items, path[2]).unwrap()
     };
-    // SCR-02 v1.3 §2.6.2: greyed with the debugger closed; no check mark;
+    // SCR-02 v1.3 §2.6.2: no effect with the debugger closed; no check mark;
     // off again once it closes, and after it reopens (D24, D25).
-    assert_eq!(item(&mut h), (false, false));
-    h.state_mut()
-        .debug_command(crate::debugger::DebugCmd::Triggers);
+    assert_eq!(item(&mut h), (true, false));
+    h.state_mut().run_item(&ctx, &path);
     assert!(!h.state().debugger.no_triggers);
     h.state_mut().debugger.open = true;
     h.run_steps(2);

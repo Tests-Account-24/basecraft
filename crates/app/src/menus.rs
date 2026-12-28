@@ -2897,12 +2897,13 @@ impl App {
                     on && self.may_edit_scripts(),
                     Act::Debug(DebugCmd::EditScript),
                 ),
-                // No check mark, on or off (SCR-02 v1.3 §2.6.2).
+                // No check mark, on or off (SCR-02 v1.3 §2.6.2); enabled
+                // (APP-01), without effect, while the debugger is closed.
                 it(
                     "Désactiver les déclencheurs de script",
                     "Disable Script Triggers",
                     "",
-                    self.debugger.open && self.may_edit_scripts(),
+                    self.may_edit_scripts(),
                     Act::Debug(DebugCmd::Triggers),
                 ),
                 Sep,
