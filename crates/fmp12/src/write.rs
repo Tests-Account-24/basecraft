@@ -423,13 +423,8 @@ mod tests {
     /// 805 otherwise (issue #2: a table without fields, a value list).
     #[test]
     fn every_node_is_declared() {
-        use fmstore::tree::{ItemKey, declare_nodes, scan_items};
-        let undeclared = |file: &[u8]| {
-            let items = scan_items(file).unwrap();
-            let mut all = items.clone();
-            declare_nodes(&mut all);
-            all.len() - items.len()
-        };
+        use fmstore::tree::{ItemKey, undeclared_nodes};
+        let undeclared = |file: &[u8]| undeclared_nodes(file).unwrap().len();
         let blank = include_bytes!("../assets/blank.fmp12");
         assert_eq!(undeclared(blank), 0);
         let mut entries = entries(&File::from_bytes(blank.to_vec()).unwrap()).unwrap();

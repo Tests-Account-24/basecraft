@@ -18,7 +18,7 @@
 use crate::header::{Damage, Header, HeaderError};
 use crate::pages::{KIND_LEAF, Page, ROOT_PAGE, ascending_from, page_count};
 use crate::stream::{
-    EncodeError, Event, FileError, FullKey, Instr, Key, decode, decode_index, encode_event,
+    EncodeError, Event, FileError, FullKey, Instr, Key, decode, decode_index, encode_event, walk,
 };
 use crate::update::Layout;
 
@@ -431,6 +431,34 @@ pub fn declare_nodes(items: &mut Vec<Item>) {
         out.push((key, value));
     }
     *items = out;
+}
+
+/// The nodes [`declare_nodes`] would declare in `file`, each with the page
+/// of the first item below it. Copies nothing: the whole file is walked.
+pub fn undeclared_nodes(file: &[u8]) -> Result<Vec<(u32, ItemKey)>, FileError> {
+    let mut out = Vec::new();
+    let mut open: Vec<&[u8]> = Vec::new();
+    for page in ascending_from(file, lowest_leaf(file)?, KIND_LEAF) {
+        let n = page.number();
+        walk(Page::read(file, n)?.data(), false, |_, _, event, path| {
+            let value = match event {
+                Event::Value { .. } => true,
+                Event::Marker => false,
+                _ => return,
+            };
+            let same = open.iter().zip(path).take_while(|(a, b)| **a == b.0);
+            open.truncate(same.count());
+            while open.len() < path.len() {
+                open.push(path[open.len()].0);
+                if value || open.len() < path.len() {
+                    let node = open.iter().map(|k| k.to_vec()).collect();
+                    out.push((n, ItemKey::marker(node)));
+                }
+            }
+        })
+        .map_err(|error| FileError::Stream { page: n, error })?;
+    }
+    Ok(out)
 }
 
 /// The leaf with the lowest keys: from page 1, the first entry of each
