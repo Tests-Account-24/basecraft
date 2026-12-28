@@ -6076,6 +6076,15 @@ pub(crate) fn system_edit_end(
     Some(std::mem::replace(s, typed))
 }
 
+/// [`commit_entry`]'s editor, its `edit_before` and `start`, and the type
+/// and formats of a value edited in the system's form.
+type Edit<'a> = (
+    egui::Id,
+    Option<String>,
+    Option<String>,
+    Option<&'a (fmp12::schema::DataType, fmp12::schema::Locale)>,
+);
+
 /// [`commit_field`] for an editor `edit_id` (form or Table view):
 /// `state` is (changed, left, read, refusing), `edit_before` the
 /// record's text before the edit when known, `start` at the start of this
@@ -6087,12 +6096,7 @@ pub(crate) fn commit_entry(
     db: &mut Database,
     (t, rec, key): (u32, usize, u32),
     (changed, left, read, refusing): (bool, bool, bool, bool),
-    (edit_id, edit_before, start, sys_loc): (
-        egui::Id,
-        Option<String>,
-        Option<String>,
-        Option<&(fmp12::schema::DataType, fmp12::schema::Locale)>,
-    ),
+    (edit_id, edit_before, start, sys_loc): Edit<'_>,
 ) {
     let first = edit_id.with("refused_was");
     let Some(msg) = commit_field(ui, db, (t, rec, key), (changed, start), left, read) else {
