@@ -507,3 +507,68 @@ fn g24_equal_gaps() {
     let none = dynamic::dynamic_guides(&b, &above, dynamic::WHOLE, NEAR);
     assert_eq!(none, (0.0, 0.0, vec![]));
 }
+
+/// Each step of a drag of 1,000 objects in a tab panel stays quick: what
+/// they hold is looked up once for all of them.
+#[test]
+fn a_drag_of_many_objects_in_a_panel_stays_quick() {
+    let mut d = doc();
+    let o = |id: u64, kind, parent, bounds| LayoutObject {
+        id,
+        kind,
+        parent,
+        bounds,
+        ..Default::default()
+    };
+    let mut objects: Vec<_> = (0..1000u64)
+        .map(|i| {
+            let (y, x) = ((i / 40) as f64 * 32.0, (i % 40) as f64 * 32.0);
+            o(i + 10, 5, Some(2), at(y, x, y + 30.0, x + 30.0))
+        })
+        .collect();
+    objects.push(o(2, kind::TAB_PANEL, Some(1), at(20.0, 0.0, 900.0, 1300.0)));
+    objects.push(o(1, kind::TAB_CONTROL, None, at(0.0, 0.0, 920.0, 1300.0)));
+    d.layouts[0].objects = objects;
+    let mut ds = designer(&d);
+    ds.select(10..1010);
+    let start = std::time::Instant::now();
+    ds.press(egui::pos2(15.0, 35.0), false, false, false, None);
+    ds.drag_to(egui::pos2(65.0, 75.0));
+    let took = start.elapsed();
+    ds.release();
+    assert_eq!(ds.object(10).unwrap().bounds.left, 50.0);
+    assert!(took.as_secs() < 3, "{took:?}");
+}
+
+/// A group dragged and let go where it was stays selected: only a click
+/// picks its member.
+#[test]
+fn a_group_dragged_back_stays_selected() {
+    let mut d = doc();
+    let o = |id, kind, parent, bounds| LayoutObject {
+        id,
+        kind,
+        parent,
+        bounds,
+        ..Default::default()
+    };
+    d.layouts[0].objects = vec![
+        o(2, 5, Some(1), at(0.0, 0.0, 40.0, 100.0)),
+        o(3, 5, Some(1), at(0.0, 200.0, 40.0, 300.0)),
+        o(1, kind::GROUP, None, at(100.0, 100.0, 140.0, 400.0)),
+        // Its left edge brings the group back.
+        o(4, 5, None, at(300.0, 100.0, 340.0, 190.0)),
+    ];
+    let mut ds = designer(&d);
+    ds.select([1]);
+    let p = egui::pos2(150.0, 120.0);
+    ds.press(p, false, false, false, None);
+    ds.drag_to(egui::pos2(180.0, 120.0));
+    ds.drag_to(egui::pos2(154.0, 120.0));
+    ds.release();
+    assert_eq!(ds.object(1).unwrap().bounds.left, 100.0);
+    assert_eq!(ds.selection(), [1]);
+    ds.press(p, false, false, false, None);
+    ds.release();
+    assert_eq!(ds.selection(), [2]);
+}
