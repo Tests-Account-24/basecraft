@@ -167,7 +167,11 @@ impl Font {
         match self.unicode.get(&code) {
             Some(t) => t.clone(),
             None if self.utf16 => char::from_u32(code).map_or(String::new(), String::from),
-            None => self.encoding.get(code as usize).cloned().unwrap_or_default(),
+            None => self
+                .encoding
+                .get(code as usize)
+                .cloned()
+                .unwrap_or_default(),
         }
     }
 
@@ -355,9 +359,7 @@ impl<'a> Doc<'a> {
             let Some(PdfObj::Array(a)) = lookup(&d, key) else {
                 return None;
             };
-            a.iter()
-                .map(|v| usize::try_from(v.int()?).ok())
-                .collect()
+            a.iter().map(|v| usize::try_from(v.int()?).ok()).collect()
         };
         let &[a, b, c] = ints("W")?.as_slice() else {
             return None;

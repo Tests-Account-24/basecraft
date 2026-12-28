@@ -65,7 +65,10 @@ const HELVETICA: &str =
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
 
 fn shown(content: &str) -> String {
-    text(&classic(&page(content.as_bytes(), &[HELVETICA], vec![]), ""))
+    text(&classic(
+        &page(content.as_bytes(), &[HELVETICA], vec![]),
+        "",
+    ))
 }
 
 /// One line per line of text, a space for a gap, every way to move.
@@ -73,13 +76,12 @@ fn shown(content: &str) -> String {
 fn lines_and_spaces() {
     let s = r"BT /F1 12 Tf 14 TL 72 700 Td (Caf\351 \200) Tj T* (second) Tj 0 -14 Td [(thi) 20 (rd) -300 (line)] TJ (next) ' ET
         BT /F1 12 Tf 1 0 0 1 72 600 Tm (left) Tj 1 0 0 1 300 600 Tm (right) Tj 1 0 0 1 330 604 Tm (2) Tj ET";
-    assert_eq!(
-        shown(s),
-        "Café €\rsecond\rthird line\rnext\rleft right 2"
-    );
+    assert_eq!(shown(s), "Café €\rsecond\rthird line\rnext\rleft right 2");
     // The matrix, a rotated page, an inline image, no font.
     assert_eq!(
-        shown("q 0 1 -1 0 500 0 cm BT /F1 10 Tf 5 5 Td (up) Tj ( ward) Tj 0 -12 Td (two) Tj ET Q BI /W 1 ID \x01(x) Tj EI BT (none) Tj ET"),
+        shown(
+            "q 0 1 -1 0 500 0 cm BT /F1 10 Tf 5 5 Td (up) Tj ( ward) Tj 0 -12 Td (two) Tj ET Q BI /W 1 ID \x01(x) Tj EI BT (none) Tj ET"
+        ),
         "up ward\rtwo"
     );
     assert_eq!(shown("BT /F1 12 Tf (one) Tj (two) Tj ET"), "onetwo");
@@ -107,7 +109,10 @@ fn fonts_forms_and_pages() {
     o.push(b"<< /Type /Page /Contents [11 0 R 12 0 R] >>".to_vec());
     o.extend(fonts.iter().map(|f| f.as_bytes().to_vec()));
     o.push(stream("/Filter [/FlateDecode]", &zlib(cmap.as_bytes())));
-    o.push(stream("", b"BT /F3 12 Tf 10 100 Td <0003001000110012002000210099> Tj"));
+    o.push(stream(
+        "",
+        b"BT /F3 12 Tf 10 100 Td <0003001000110012002000210099> Tj",
+    ));
     // « ET /X Do » in ASCII85.
     o.push(stream("/Filter /ASCII85Decode", b"78tB_=<L\"M~>"));
     let got = text(&classic(&o, ""));
@@ -121,7 +126,8 @@ fn fonts_forms_and_pages() {
 #[test]
 fn compressed_cross_reference() {
     let objects = page(b"", &[HELVETICA], vec![]);
-    let packed: Vec<(usize, &Vec<u8>)> = [1, 2, 3, 5].iter().map(|&n| (n, &objects[n - 1])).collect();
+    let packed: Vec<(usize, &Vec<u8>)> =
+        [1, 2, 3, 5].iter().map(|&n| (n, &objects[n - 1])).collect();
     let (mut head, mut data) = (String::new(), vec![]);
     for (n, o) in &packed {
         head += &format!("{n} {} ", data.len());
@@ -129,7 +135,10 @@ fn compressed_cross_reference() {
         data.push(b' ');
     }
     let pack = stream(
-        &format!("/Type /ObjStm /N 4 /First {} /Filter /FlateDecode", head.len()),
+        &format!(
+            "/Type /ObjStm /N 4 /First {} /Filter /FlateDecode",
+            head.len()
+        ),
         &zlib(&[head.as_bytes(), &data].concat()),
     );
     let content = stream(
@@ -164,7 +173,10 @@ fn compressed_cross_reference() {
         last = r;
     }
     let table = |filter: &str, d: &[u8]| {
-        stream(&format!("/Type /XRef /Size 8 /W [1 2 1] /Root 1 0 R {filter}"), d)
+        stream(
+            &format!("/Type /XRef /Size 8 /W [1 2 1] /Root 1 0 R {filter}"),
+            d,
+        )
     };
     let x = place(
         7,
