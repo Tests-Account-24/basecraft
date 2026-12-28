@@ -726,7 +726,7 @@ fn themes_of(m: &Items) -> Result<BTreeMap<u32, Theme>, ScriptError> {
 
 /// Every theme of `06`, by id.
 pub fn read_theme_catalogue(file: &[u8]) -> Result<BTreeMap<u32, Theme>, ScriptError> {
-    themes_of(&items(file)?)
+    themes_of(&crate::tables::items_under(file, &theme_base())?)
 }
 
 /// Writes `t` at `06/05/<t.id>` (its old keys replaced; `D8` kept or
@@ -1062,7 +1062,7 @@ fn fonts_of(m: &Items) -> BTreeMap<u16, Font> {
 
 /// The font catalogue `19`, by id.
 pub fn read_fonts(file: &[u8]) -> Result<BTreeMap<u16, Font>, ScriptError> {
-    Ok(fonts_of(&items(file)?))
+    Ok(fonts_of(&crate::tables::items_under(file, &[vec![FONTS]])?))
 }
 
 pub(crate) fn ensure_font_in(

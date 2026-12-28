@@ -2989,6 +2989,7 @@ impl App {
                 frames,
                 plain,
                 record: rec,
+                at: (t, layout_to, rec),
                 current: rec == record,
                 globals: &globals,
                 layout_to,
@@ -3176,10 +3177,11 @@ impl App {
                 let r = placed.unwrap_or(r);
                 // The layout's record (a portal row's record is `rec`).
                 let lrec = prow.map_or(rec, |w| w.outer);
-                let owner = |doc: &Doc| match prow {
-                    Some(w) => Some((w.table, w.rec)),
-                    None => owner_of(doc, o, t, layout_to, rec),
+                let row_ctx = |rec| DrawCtx {
+                    at: (ct, cto, prow.map_or(rec, |w| w.rec)),
+                    ..row_ctx(rec)
                 };
+                let owner = |doc: &Doc| owner_of(doc, o, ct, cto, prow.map_or(rec, |w| w.rec));
                 let seen = (cto == layout_to).then_some(found_set);
                 let oc = objects::context(ct, cto, rec, seen);
                 let find = mode == Mode::Find;
@@ -3207,7 +3209,7 @@ impl App {
                 // rectangle outlined in dots.
                 let rotated = r;
                 let turned = (browse && prow.is_none())
-                    .then(|| turned_field(ui, doc, o, (t, layout_to, rec), r))
+                    .then(|| turned_field(ui, doc, &row_ctx(rec), o, r))
                     .flatten();
                 let editing = turned
                     .as_ref()
@@ -3234,7 +3236,7 @@ impl App {
                 // LAY-04 v1.2 §2.6: the object's own hover, pressed and
                 // focus rules (a button's from its theme and style too).
                 let state = browse
-                    .then(|| object_state(ui, doc, theme.as_ref(), o, (ct, cto, rec), r))
+                    .then(|| object_state(ui, doc, theme.as_ref(), &row_ctx(lrec), o, r))
                     .flatten();
                 // LAY-05 v1.2 §2.5: conditional formatting applies in
                 // Find mode too, `Self` being the typed request; it stays
@@ -3243,7 +3245,7 @@ impl App {
                 let cond_look;
                 let lk = if (browse || find) && !o.conditions.is_empty() {
                     let v = if find {
-                        objects::request_value(&doc.db, o, t, &self.request)
+                        objects::request_value(&doc.db, o, layout_to, &self.request)
                     } else {
                         objects::object_value(doc, o, owner(doc), &row_ctx(lrec))
                     };
@@ -3421,8 +3423,10 @@ impl App {
                                 // The field being edited in it is left first,
                                 // this frame; its row goes on the next.
                                 if let Some(f) = toolbar::last_focus(ui.ctx())
-                                    && f.record.is_some_and(|x| x.0 == ptable)
                                     && ui.memory(|m| m.has_focus(f.id))
+                                    && focused_object(ui.ctx())
+                                        .and_then(|id| layout.objects.get(*by_id.get(&id)?))
+                                        .is_some_and(|x| ancestors(x).iter().any(|a| a.id == o.id))
                                 {
                                     ui.memory_mut(|m| m.surrender_focus(f.id));
                                     wanted = Some(to);
@@ -3582,16 +3586,15 @@ impl App {
                             let focus = toolbar::last_focus(ui.ctx())
                                 .filter(|f| ui.memory(|m| m.has_focus(f.id)))
                                 .filter(|f| {
-                                    let Some((ft, r, key)) = f.record else {
+                                    let Some((_, _, key)) = f.record else {
                                         return false;
                                     };
                                     let rep = engine::split_rep_key(key).1;
-                                    let id = |j: usize| {
-                                        let o = layout.objects[j].id;
-                                        ui.scope_id().with(("field", o, r, rep))
-                                    };
-                                    (ft, Some(r)) == (ptable, rr)
-                                        && inside.iter().any(|&j| id(j) == f.id)
+                                    let row = row_key(rec, layout_to, (ptable, pto, rr));
+                                    inside.iter().any(|&j| {
+                                        field_id(ui.scope_id(), layout.objects[j].id, row, rep)
+                                            == f.id
+                                    })
                                 });
                             if let Some(id) = id {
                                 if let Some(f) = focus {
@@ -3974,14 +3977,17 @@ fn live_words(
 ) -> String {
     let s = s.replace("{{1015}}", "?");
     let s = print::placeholders(&doc.db, o, &s, cto, rec, Some(found_set));
-    merge_fields(doc, globals, &s, o.merges_names(), cto, rec, found_set)
+    let by_name = o.merges_names();
+    merge_fields(doc, globals, &s, by_name, cto, rec, found_set, None)
 }
 
 /// Replaces `<<Field>>` and `<<TO::Field>>` merge fields in layout text.
 /// LAY-09 v1.6 §2.5 (P07): only the stored identifier form is merged
 /// unless `by_name` ([`fmp12::layouts::LayoutObject::merges_names`]); a
 /// name form is then drawn as text. `found_set`: the window's found set, what
-/// a summary field summarises.
+/// a summary field summarises, unless `summary` gives its text (Preview:
+/// over the records of the part's group).
+#[allow(clippy::too_many_arguments)]
 fn merge_fields(
     doc: &Doc,
     globals: &Globals,
@@ -3990,6 +3996,7 @@ fn merge_fields(
     layout_to: u32,
     rec: Option<usize>,
     found_set: engine::FoundSet,
+    summary: Option<&dyn Fn((u64, u64, u64)) -> String>,
 ) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -4020,6 +4027,11 @@ fn merge_fields(
         };
         let value = found.and_then(|(to, f)| {
             let tbl = doc.db.table_of(to)?;
+            if let Some(text) = summary
+                && tbl.field(f)?.kind == fmp12::schema::FieldKind::Summary
+            {
+                return Some(text((to.into(), f.into(), 1)));
+            }
             // A related summary field: over the related records.
             let related;
             let (r, set) = if to == layout_to {
@@ -4046,8 +4058,10 @@ fn merge_fields(
 /// `$$` variables of the script engine, by (lower-case name, repetition).
 pub(crate) type Globals = std::collections::HashMap<(String, i64), calc::Value>;
 
-/// Table and record whose value a field object shows: the layout's own
-/// record, or the first related record for a field of another occurrence.
+/// Table and record whose value a field object shows, seen from record
+/// `rec` of occurrence `layout_to` (table `t`), the layout's or the portal
+/// row's: that record, or the first related one for a field of another
+/// occurrence.
 fn owner_of(
     doc: &Doc,
     o: &fmp12::layouts::LayoutObject,
@@ -4308,6 +4322,9 @@ struct DrawCtx<'a> {
     plain: bool,
     /// The layout's record behind this instance (a list row's).
     record: Option<usize>,
+    /// Where the object's fields and calculations are seen from: the
+    /// portal row's record, else the layout's.
+    at: At,
     /// This instance is in the current record's row: a field given the
     /// focus by its object takes it here.
     current: bool,
@@ -4318,6 +4335,36 @@ struct DrawCtx<'a> {
     layout_to: u32,
     found: engine::FoundSet<'a>,
     sort: &'a [(u32, Order)],
+}
+
+/// Table, occurrence and record.
+type At = (u32, u32, Option<usize>);
+
+/// What tells apart the instances of an object drawn on `at`, the layout
+/// (on occurrence `layout_to`) being on record `outer`: the row's record,
+/// not its field's (two rows can show one related record). Not `outer` in
+/// a master-detail portal: entering its row changes it.
+type RowKey = (Option<usize>, Option<usize>);
+
+fn row_key(outer: Option<usize>, layout_to: u32, (_, to, rec): At) -> RowKey {
+    (outer.filter(|_| to != layout_to), rec)
+}
+
+/// The editor of repetition `rep` of field object `o` in row `row`.
+fn field_id(scope: egui::Id, o: u64, row: RowKey, rep: u32) -> egui::Id {
+    scope.with(("field", o, row, rep))
+}
+
+impl DrawCtx<'_> {
+    fn row(&self) -> RowKey {
+        row_key(self.record, self.layout_to, self.at)
+    }
+
+    /// The portal row's record, to go back to its field (`keep_field`).
+    fn left_row(&self) -> Option<usize> {
+        let (t, _, rec) = self.at;
+        rec.filter(|_| (t, rec) != (self.table, self.record))
+    }
 }
 
 /// The script globals as a calculation's variables (read only), and
@@ -4339,24 +4386,18 @@ impl engine::Env for GlobalsEnv<'_> {
 }
 
 /// LAY-02 v1.19 §2.11: *Défini par calcul* in Browse mode: the field is
-/// entered while its calculation is true for record `rec`. Evaluated as
+/// entered while its calculation is true for its row's record. Evaluated as
 /// the user tries to enter it: an entered field (`editing`) stays
 /// entered; without a calculation the field is editable. v1.21: the same
 /// in Find mode (no record), an entry condition only.
-fn entry_allowed(
-    doc: &Doc,
-    c: &DrawCtx,
-    o: &fmp12::layouts::LayoutObject,
-    t: u32,
-    rec: Option<usize>,
-    editing: bool,
-) -> bool {
+fn entry_allowed(doc: &Doc, c: &DrawCtx, o: &fmp12::layouts::LayoutObject, editing: bool) -> bool {
     let Some(calc) = o.entry_calc.as_ref().filter(|_| !editing) else {
         return true;
     };
     let mut env = GlobalsEnv(c.globals, None);
+    let (t, to, rec) = c.at;
     doc.db
-        .eval_tokens_in(calc, t, 0, rec, Some(&mut env))
+        .eval_tokens_in(calc, t, to, rec, Some(&mut env))
         .is_ok_and(|v| v.truth())
 }
 
@@ -4439,7 +4480,7 @@ fn draw_object(
 }
 
 /// LAY-04 v1.2 §2.6: the state Browse mode draws object `o` in (shown
-/// at `r` for record `rec`), with its style, when a rule of `theme`, its
+/// at `r` in `c`'s row), with its style, when a rule of `theme`, its
 /// named style or its own overrides changes its look in it: focus (one of
 /// its editors, as [`draw_field`] names them, has the focus), pressed (the
 /// mouse button down over it), hover (the pointer over it).
@@ -4447,8 +4488,8 @@ fn object_state(
     ui: &egui::Ui,
     doc: &Doc,
     theme: Option<&fmp12::theme::Theme>,
+    c: &DrawCtx,
     o: &fmp12::layouts::LayoutObject,
-    (t, layout_to, rec): (u32, u32, Option<usize>),
     r: Rect,
 ) -> Option<(u32, fmp12::theme::ObjectStyle)> {
     let over = ui.rect_contains_pointer(r);
@@ -4459,13 +4500,14 @@ fn object_state(
     let has = |s| look::state_differs(theme, &style, s);
     let focus = || {
         let (_, field, _) = o.field?;
-        let (ft, Some(record)) = owner_of(doc, o, t, layout_to, rec)? else {
+        let (t, to, rec) = c.at;
+        let (ft, Some(_)) = owner_of(doc, o, t, to, rec)? else {
             return None;
         };
         let reps = (doc.db.table(ft))
             .and_then(|x| x.field(field as u32))
             .map_or(1, engine::repetitions);
-        let id = |rep: u32| ui.scope_id().with(("field", o.id, record, rep));
+        let id = |rep: u32| field_id(ui.scope_id(), o.id, c.row(), rep);
         (1..=reps)
             .any(|rep| ui.memory(|m| m.has_focus(id(rep))))
             .then_some(())
@@ -4483,14 +4525,14 @@ fn object_state(
 }
 
 /// LAY-06 v1.8 (V30): for field object `o` turned by quarters, shown at
-/// `r` (its rotated rectangle) for record `rec`: the ids of its
+/// `r` (its rotated rectangle) in `c`'s row: the ids of its
 /// repetitions' editors (as [`draw_field`] names them), the one a click
 /// enters (its first shown repetition), and its unrotated size.
 fn turned_field(
     ui: &egui::Ui,
     doc: &Doc,
+    c: &DrawCtx,
     o: &fmp12::layouts::LayoutObject,
-    (t, layout_to, rec): (u32, u32, Option<usize>),
     r: Rect,
 ) -> Option<(Vec<egui::Id>, egui::Id, Vec2)> {
     if o.kind != 1 {
@@ -4499,7 +4541,8 @@ fn turned_field(
     let tenths = fmstore::themes::style_rotation(&o.style_raw);
     let q = fmstore::layouts::clockwise_quarters(tenths).filter(|q| *q != 0)?;
     let (_, field, first) = o.field?;
-    let (ft, Some(record)) = owner_of(doc, o, t, layout_to, rec)? else {
+    let (t, to, rec) = c.at;
+    let (ft, Some(_)) = owner_of(doc, o, t, to, rec)? else {
         return None;
     };
     let reps = doc
@@ -4507,7 +4550,7 @@ fn turned_field(
         .table(ft)
         .and_then(|x| x.field(field as u32))
         .map_or(1, engine::repetitions);
-    let id = |rep: u32| ui.scope_id().with(("field", o.id, record, rep));
+    let id = |rep: u32| field_id(ui.scope_id(), o.id, c.row(), rep);
     let ids = (1..=reps).map(id).collect();
     let size = if q % 2 == 1 {
         Vec2::new(r.height(), r.width())
@@ -4614,7 +4657,8 @@ fn portal_scrolled(ui: &egui::Ui, id: u64, r: Rect, rows_right: f32, row_h: f32,
 
 /// Whether Tab can give field `o` (its ancestors `anc`) the insertion
 /// point: [`draw_field`] draws an editor for it. A portal's field is
-/// judged on the first row, or is in the row that creates a record.
+/// judged on the first row showing a record of its table, or is in the row
+/// that creates a record.
 fn tab_stop(
     doc: &Doc,
     o: &fmp12::layouts::LayoutObject,
@@ -4640,7 +4684,10 @@ fn tab_stop(
                     && doc.db.creates_related(layout_to, pto).is_some()
                     && doc.db.table_of(pto).is_some_and(modifiable);
             }
-            doc.db.table_of(pto).map(|x| (x.id, rows.first().copied()))
+            doc.db.table_of(pto).and_then(|x| {
+                let owner = |&r| owner_of(doc, o, x.id, pto, Some(r));
+                rows.iter().filter_map(owner).find(|w| w.1.is_some())
+            })
         }
         _ => None,
     };
@@ -4715,7 +4762,8 @@ fn new_portal_row(
     doc.db.set_values(t, nr, &[(field, s.clone())]);
     records::note_line(ui.ctx(), &doc.db, (t, nr), None);
     // The new row's field (as `draw_field` names it), the cursor after the text.
-    let to_id = ui.scope_id().with(("field", c.id, nr, (rep as u32).max(1)));
+    let row = row_key(Some(record), from, (t, to, Some(nr)));
+    let to_id = field_id(ui.scope_id(), c.id, row, (rep as u32).max(1));
     let mut st = egui::TextEdit::load_state(ui.ctx(), to_id).unwrap_or_default();
     let end = egui::text::CCursor::new(s.chars().count());
     st.cursor
@@ -4728,21 +4776,16 @@ fn new_portal_row(
     Some(true)
 }
 
-/// Field object `o` of record `rec` is the one to focus
+/// Field object `o` in `c`'s row is the one to focus
 /// ([`objects::focus_id`]): asked for once.
-fn focus_wanted(
-    ctx: &egui::Context,
-    c: &DrawCtx,
-    o: &fmp12::layouts::LayoutObject,
-    rec: usize,
-) -> bool {
+fn focus_wanted(ctx: &egui::Context, c: &DrawCtx, o: &fmp12::layouts::LayoutObject) -> bool {
     let (wanted, row) = ctx.data(|d| {
         (
             d.get_temp::<u64>(objects::focus_id()),
             d.get_temp::<usize>(objects::focus_row_id()),
         )
     });
-    let mine = c.current && wanted == Some(o.id) && row.is_none_or(|r| r == rec);
+    let mine = c.current && wanted == Some(o.id) && row.is_none_or(|r| Some(r) == c.at.2);
     if mine {
         objects::focus_taken(ctx);
     }
@@ -4751,16 +4794,39 @@ fn focus_wanted(
 
 /// One repetition of a field object.
 /// The field object being edited, as scripts see it (CAL-34): its text
-/// edit, the field with its occurrence and repetition, the object's name.
+/// edit, the field with its occurrence and repetition, the object's name;
+/// the object and its row's record.
 #[derive(Clone)]
-struct FocusedField(egui::Id, fmp12::scripts::FieldRef, String);
+struct FocusedField(
+    egui::Id,
+    fmp12::scripts::FieldRef,
+    String,
+    (u64, Option<usize>),
+);
 
 fn focused_key() -> egui::Id {
     egui::Id::NULL.with("bc_focused_field")
 }
 
-/// Remembers field object `o` (repetition `rep`) as the one being edited.
-fn note_focus(ctx: &egui::Context, id: egui::Id, o: &fmp12::layouts::LayoutObject, rep: u32) {
+/// The field object last edited, and the record of the row it was in.
+fn focused_object(ctx: &egui::Context) -> Option<u64> {
+    ctx.data(|d| d.get_temp::<FocusedField>(focused_key()))
+        .map(|f| f.3.0)
+}
+
+fn focused_row(ctx: &egui::Context) -> Option<usize> {
+    ctx.data(|d| d.get_temp::<FocusedField>(focused_key()))?.3.1
+}
+
+/// Remembers field object `o` (repetition `rep`) as the one being edited,
+/// in the row on record `row`.
+fn note_focus(
+    ctx: &egui::Context,
+    id: egui::Id,
+    o: &fmp12::layouts::LayoutObject,
+    rep: u32,
+    row: Option<usize>,
+) {
     let Some((to, field, _)) = o.field else {
         return;
     };
@@ -4769,7 +4835,8 @@ fn note_focus(ctx: &egui::Context, id: egui::Id, o: &fmp12::layouts::LayoutObjec
         field: field as u32,
         repetition: u16::try_from(rep).unwrap_or(1),
     };
-    ctx.data_mut(|d| d.insert_temp(focused_key(), FocusedField(id, f, o.name.clone())));
+    let f = FocusedField(id, f, o.name.clone(), (o.id, row));
+    ctx.data_mut(|d| d.insert_temp(focused_key(), f));
 }
 
 /// CAL-34: the field the user is in (it still has the keyboard), with its
@@ -4782,7 +4849,9 @@ fn app_focus(ctx: &egui::Context) -> Option<(fmp12::scripts::FieldRef, String, (
 
 /// What summary field `field` shows: the found set's value (FND-06 §2.3;
 /// a running one up to the record), or for a field of another occurrence,
-/// that of the records related to the layout's.
+/// that of the records related to the layout's. In a portal row, a field
+/// of the row's table: that of all the related records; of another one:
+/// that of the records related to the row's.
 fn summary_value(
     doc: &Doc,
     c: &DrawCtx,
@@ -4790,14 +4859,19 @@ fn summary_value(
     (t, rec, field): (u32, usize, u32),
 ) -> calc::Value {
     let to = o.field.map_or(0, |f| (f.0 & 0xFFF) as u32);
-    if t == c.table && (to == c.layout_to || !doc.db.is_related(c.layout_to, to)) {
+    let (at_t, at_to, at_rec) = c.at;
+    let own = to == at_to || t == at_t && !doc.db.is_related(at_to, to);
+    if own && at_to == c.layout_to {
         let (found, sort) = (c.found.records, c.found.sort);
         let shown = doc.shown(t, found, c.sort);
         return shown.sums.at(&doc.db, (t, field), rec, found, sort);
     }
-    let set = c
-        .record
-        .map_or_else(Vec::new, |r| doc.related(c.layout_to, r, to));
+    let (from, rec, to) = if own {
+        (c.layout_to, c.record, at_to)
+    } else {
+        (at_to, at_rec, to)
+    };
+    let set = rec.map_or_else(Vec::new, |r| doc.related(from, r, to));
     engine::summarize(&doc.db, t, field, &set, &set)
 }
 
@@ -4815,7 +4889,7 @@ fn drawn_value(
         return summary_value(doc, c, o, (t, rec, field));
     }
     let own = o.field.is_some_and(|f| (f.0 & 0xFFF) as u32 == c.layout_to);
-    let found = own.then_some(c.found);
+    let found = (own && c.at.1 == c.layout_to).then_some(c.found);
     doc.db.value_in(t, rec, field, rep, found)
 }
 
@@ -4854,10 +4928,10 @@ fn draw_field(
     ) {
         // A field set up as a button runs its action instead (`content`).
         (_, Mode::Browse, _) if o.button.is_some() => FieldEntry::ViewOnly,
-        (FieldEntry::Calculated, Mode::Browse, Some(rec)) => {
-            let id = ui.scope_id().with(("field", o.id, rec, rep));
+        (FieldEntry::Calculated, Mode::Browse, Some(_)) => {
+            let id = field_id(ui.scope_id(), o.id, c.row(), rep);
             let editing = ui.memory(|m| m.has_focus(id));
-            if entry_allowed(doc, c, o, t, Some(rec), editing) {
+            if entry_allowed(doc, c, o, editing) {
                 FieldEntry::Editable
             } else {
                 FieldEntry::ViewOnly
@@ -4879,11 +4953,8 @@ fn draw_field(
         (Mode::Find, _) if rep == 1 => {
             let plain = field;
             // Related fields: criteria keyed by their occurrence.
-            let field = o
-                .field
-                .map(|(to, _, _)| (to & 0xFFF) as u32)
-                .filter(|_| t != c.table)
-                .map_or(field, |to| engine::related_key(to, field));
+            let to = o.field.map_or(c.layout_to, |f| (f.0 & 0xFFF) as u32);
+            let field = script::criterion_key(&doc.db, c.layout_to, to, field);
             let s = request.entry(field).or_default();
             let id = ui.scope_id().with(("find", o.id, field));
             // LAY-02 v1.15 §2.11.1 (X46): a placeholder shown in Find mode
@@ -4899,7 +4970,7 @@ fn draw_field(
                 .placeholder
                 .as_ref()
                 .filter(|_| o.placeholder_in_find() && s.is_empty())
-                .map(|l| doc.db.eval_tokens(l, t, 0, None).to_text());
+                .map(|l| doc.db.eval_tokens(l, c.at.0, c.at.1, None).to_text());
             if let Some(ph) = &placeholder {
                 let mut l2 = lk.clone();
                 l2.color = lk.placeholder.unwrap_or(Color32::from_gray(170));
@@ -4910,9 +4981,7 @@ fn draw_field(
                 display::draw(painter, o, &l2, at, Some(ph), false);
             }
             // *Visualisable uniquement*: no entry.
-            if entry == FieldEntry::ViewOnly
-                || by_calc && !entry_allowed(doc, c, o, t, record, entered)
-            {
+            if entry == FieldEntry::ViewOnly || by_calc && !entry_allowed(doc, c, o, entered) {
                 text(painter, s, lk);
                 return;
             }
@@ -4999,7 +5068,7 @@ fn draw_field(
                             find: Some(field),
                         },
                     );
-                    note_focus(ui.ctx(), id, o, rep);
+                    note_focus(ui.ctx(), id, o, rep, None);
                 }
             }
         }
@@ -5010,15 +5079,15 @@ fn draw_field(
         }
         (Mode::Browse, Some(rec)) if is_container => {
             let v = doc.db.value_rep(t, rec, field, rep);
-            // Scoped by object: a field shown twice is two widgets.
-            let drawn = ui.push_id(o.id, |ui| {
+            // Scoped by object and row: a field shown twice is two widgets.
+            let drawn = ui.push_id((o.id, c.row()), |ui| {
                 let target = (t, rec, field, rep);
                 if entry != FieldEntry::ViewOnly && !is_calc {
                     let id = container::id(ui, target);
-                    if focus_wanted(ui.ctx(), c, o, rec) {
+                    if focus_wanted(ui.ctx(), c, o) {
                         ui.memory_mut(|m| m.request_focus(id));
                     }
-                    let row = ((t, record) != (c.table, c.record)).then_some(rec);
+                    let row = c.left_row();
                     container::enter(ui, target, |ev| {
                         let x = egui::Id::NULL.with(("bc_exit", o.id));
                         if ev == event::OBJECT_EXIT {
@@ -5027,7 +5096,7 @@ fn draw_field(
                         events.push((o.id, ev));
                     });
                     if ui.memory(|m| m.has_focus(id)) {
-                        note_focus(ui.ctx(), id, o, rep);
+                        note_focus(ui.ctx(), id, o, rep, c.at.2);
                     }
                 }
                 container::draw(ui, painter, lk, r, &v, target)
@@ -5068,20 +5137,20 @@ fn draw_field(
             let placeholder = o
                 .placeholder
                 .as_ref()
-                .map(|l| doc.db.eval_tokens(l, t, 0, Some(rec)).to_text());
+                .map(|l| doc.db.eval_tokens(l, c.at.0, c.at.1, c.at.2).to_text());
             let tip = o
                 .tooltip
                 .as_ref()
-                .map(|l| doc.db.eval_tokens(l, t, 0, Some(rec)).to_text());
+                .map(|l| doc.db.eval_tokens(l, c.at.0, c.at.1, c.at.2).to_text());
             // Data formats show while the field is not being edited.
-            let edit_id = ui.scope_id().with(("field", o.id, rec, rep));
+            let edit_id = field_id(ui.scope_id(), o.id, c.row(), rep);
             let shown = if ui.memory(|m| m.has_focus(edit_id)) || controls::concealed(o) {
                 None
             } else {
                 let stored = doc.db.stored_rep(t, rec, field, rep);
                 objects::formatted(doc, o, &doc.db.value_rep(t, rec, field, rep), stored)
             };
-            if focus_wanted(ui.ctx(), c, o, rec) {
+            if focus_wanted(ui.ctx(), c, o) {
                 ui.memory_mut(|m| m.request_focus(edit_id));
             }
             // APP-12 §2.3: a Find/Replace match, selected in the field.
@@ -5241,7 +5310,7 @@ fn draw_field(
                                 events.push((o.id, event::OBJECT_ENTER));
                             }
                             if r.has_focus() {
-                                note_focus(ui.ctx(), edit_id, o, rep);
+                                note_focus(ui.ctx(), edit_id, o, rep, c.at.2);
                                 painter.rect_stroke(
                                     r.rect,
                                     lk.radius,
@@ -5251,7 +5320,7 @@ fn draw_field(
                             }
                         } else {
                             let r = ui.put(inner, |ui: &mut egui::Ui| {
-                                let shown = egui::ComboBox::from_id_salt(("vl", o.id, rec, rep))
+                                let shown = egui::ComboBox::from_id_salt(("vl", edit_id))
                                     .selected_text(egui::RichText::new(label(s)).font(lk.font()))
                                     .width(inner.width())
                                     .show_ui(ui, |ui| {
@@ -5532,7 +5601,7 @@ fn draw_field(
                                     find: None,
                                 },
                             );
-                            note_focus(ui.ctx(), edit_id, o, rep);
+                            note_focus(ui.ctx(), edit_id, o, rep, c.at.2);
                             // APP-11: the field's own style, the runs' context.
                             textstyle::remember(ui.ctx(), edit_id, lk);
                         }
@@ -5586,7 +5655,7 @@ fn draw_field(
                         }
                         if leaving.is_some() {
                             // A portal's row, to go back to (`keep_field`).
-                            let row = ((t, record) != (c.table, c.record)).then_some(rec);
+                            let row = c.left_row();
                             // A modified field: OnObjectValidate (which can
                             // keep the focus in it), then OnObjectSave.
                             let m = egui::Id::NULL.with(("modified", t, rec, key));
@@ -5606,7 +5675,7 @@ fn draw_field(
                 wrote = *s != before;
             }
             if wrote && let Some(tb) = doc.db.table_mut(t, rec) {
-                tb.changed();
+                tb.changed_at(rec, key);
             }
             if changed {
                 self::typed(ui.ctx(), t, dirty);

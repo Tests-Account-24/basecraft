@@ -5,7 +5,7 @@
 //! summary fields and found sets to it.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -14,7 +14,7 @@ use calc::num;
 use fmfind::sort::{Order as FindOrder, SortKey};
 use fmfind::summary::{self as fs, Operation, Summary};
 use fmfind::{FieldType, Language, RecordId};
-use fmp12::schema::{DataType, SummaryOp};
+use fmp12::schema::{DataType, FieldKind, SummaryOp};
 
 use crate::find::{Tbl, ids};
 use crate::{Database, Table};
@@ -386,8 +386,13 @@ impl Summaries {
 
 /// The [`Summaries`] of the last found sets asked about, for what has none
 /// at hand: a calculation reads a summary field or calls GetSummary on one
-/// record after the other. Only what depends on the table's records alone
-/// is kept, until one of them is written.
+/// record after the other. What depends on the table's records alone is
+/// kept until they are written, and the groups a written record is not in
+/// after that ([`KeptSet::follow`]); what calculations evaluated when read
+/// make of the file's records, until any of them, or a global, is written
+/// ([`Database::steady`]).
+/// Memory, for each set of 60 000 records: 0.5 MB, 2 MB for the records'
+/// positions, 2 MB for each running total or fraction.
 #[derive(Default)]
 pub(crate) struct KeptSums(Mutex<Vec<KeptSet>>);
 
@@ -396,8 +401,13 @@ pub(crate) struct KeptSums(Mutex<Vec<KeptSet>>);
 const KEPT: usize = 4;
 
 struct KeptSet {
-    /// The table, its records' stamp, and the formats values are read in.
-    of: (u32, u64, calc::Locale, calc::Locale),
+    /// The table and the formats values are read in.
+    of: (u32, calc::Locale, calc::Locale),
+    /// The table's records' stamp.
+    stamp: u64,
+    /// When values are read that are not in the table's records: the whole
+    /// file's stamp, and the active portal row.
+    file: Option<(u64, Option<(u32, usize)>)>,
     found: Vec<usize>,
     sort: Vec<u32>,
     /// Per field, [`Database::held`].
@@ -405,9 +415,53 @@ struct KeptSet {
     sums: Summaries,
 }
 
+impl KeptSet {
+    /// The set after some records of `t` were written: without the values
+    /// they are in. `None` when the groups are no longer the same.
+    fn follow(mut self, db: &Database, t: &Table) -> Option<KeptSet> {
+        let written: BTreeSet<usize> = t.records.since(self.stamp)?.collect();
+        let mut at = Vec::new();
+        for r in written {
+            let still =
+                |(f, held): (&u32, &bool)| !held || t.field(*f).is_none() || db.held_in(t, *f, r);
+            if !self.held.iter().all(still) {
+                return None;
+            }
+            at.extend(self.sums.position(r, &self.found));
+        }
+        for (level, known) in self.sums.groups.get_mut() {
+            for &p in &at {
+                // A group starts or ends between two records.
+                let near = p.saturating_sub(1)..(p + 2).min(self.found.len());
+                let now = groups(db, t.id, &self.found[near.clone()], &self.sort[..=*level]);
+                let was = known.partition_point(|g| g.end <= near.start);
+                let was = known[was..].iter().take_while(|g| g.start < near.end);
+                let was = was.map(|g| {
+                    g.start.max(near.start) - near.start..g.end.min(near.end) - near.start
+                });
+                if !was.eq(now) {
+                    return None;
+                }
+            }
+        }
+        if !at.is_empty() {
+            self.sums.each.get_mut().clear();
+            self.sums.parts.get_mut().clear();
+            for (f, known) in self.sums.ranges.get_mut() {
+                // A fraction divides by the whole found set.
+                let own = def(db, t.id, *f)
+                    .is_some_and(|(s, _)| !running(&s) && s.operation != Operation::Fraction);
+                known.retain(|g, _| own && !at.iter().any(|p| g.contains(p)));
+            }
+        }
+        self.stamp = t.records.stamp();
+        Some(self)
+    }
+}
+
 impl Database {
     /// `f` on the summaries kept for `found` in its `sort`; `None` when
-    /// what `fields` hold may change, or be hidden, with no record written.
+    /// what `fields` hold may change, or be hidden, with nothing written.
     fn with_sums(
         &self,
         table: u32,
@@ -421,26 +475,51 @@ impl Database {
             return None;
         }
         let now = calc::value::current_locale();
-        let of = (table, t.records.stamp(), self.active_locale(), now);
+        let of = (table, self.active_locale(), now);
+        let stamp = t.records.stamp();
+        // (No field of the table, a related sort key: always empty.)
+        // (By the first record's: those built in code keep no result.)
+        let owner = self.foreign(table).unwrap_or(self);
+        let stored = |f: &u32| {
+            (t.field(*f)).is_none_or(|x| {
+                x.kind == FieldKind::Normal && !t.is_global(*f)
+                    || x.kind == FieldKind::Calculated && owner.holds(table, 0, *f)
+            })
+        };
+        let file = if fields.iter().all(stored) {
+            None
+        } else if fields.iter().all(|f| stored(f) || self.steady(table, *f)) {
+            Some((self.data_stamp(), self.windows.portal_row))
+        } else {
+            return None;
+        };
         // Taken out meanwhile: a calculation evaluated on the way may ask too.
         let slots = || (self.joins.sums.0.lock()).unwrap_or_else(PoisonError::into_inner);
         let known = {
             let mut all = slots();
-            let same = |k: &KeptSet| k.of == of && k.sort == sort && k.found == found;
+            let same = |k: &KeptSet| {
+                (k.of, k.file, k.sort.as_slice()) == (of, file, sort)
+                    && (k.stamp == stamp || file.is_none() && t.records.since(k.stamp).is_some())
+                    && k.found == found
+            };
             all.iter().position(same).map(|i| all.remove(i))
         };
+        let known = known.and_then(|k| match k.stamp == stamp {
+            true => Some(k),
+            false => k.follow(self, t),
+        });
         let mut k = known.unwrap_or_else(|| KeptSet {
             of,
+            stamp,
+            file,
             found: found.to_vec(),
             sort: sort.to_vec(),
             held: HashMap::new(),
             sums: Summaries::default(),
         });
         let mut held = |f: &u32| {
-            *k.held.entry(*f).or_insert_with(|| {
-                // (No field of the table, a related sort key: always empty.)
-                t.field(*f).is_none() || self.held(t, *f)
-            })
+            let held = || file.is_some() || t.field(*f).is_none() || self.held(t, *f);
+            *k.held.entry(*f).or_insert_with(held)
         };
         let steady = fields.iter().all(&mut held);
         let v = steady.then(|| f(&k.sums));

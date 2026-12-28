@@ -352,7 +352,7 @@ fn lists_of(m: &Items) -> BTreeMap<u32, ValueList> {
 
 /// The header of the catalog `21`.
 pub fn read_value_list_header(file: &[u8]) -> Result<VlHeader, FileError> {
-    Ok(header_of(&items(file)?))
+    Ok(header_of(&items_under(file, &base())?))
 }
 
 /// Every value list of the file, by id.

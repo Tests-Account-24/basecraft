@@ -180,12 +180,12 @@ fn functions_of(m: &Items) -> BTreeMap<u32, CustomFunction> {
 
 /// The header of the catalog `10`.
 pub fn read_custom_function_header(file: &[u8]) -> Result<CfHeader, FileError> {
-    Ok(header_of(&items(file)?))
+    Ok(header_of(&crate::tables::items_under(file, &base())?))
 }
 
 /// Every custom function of the file, by id.
 pub fn read_custom_functions(file: &[u8]) -> Result<BTreeMap<u32, CustomFunction>, FileError> {
-    Ok(functions_of(&items(file)?))
+    Ok(functions_of(&crate::tables::items_under(file, &base())?))
 }
 
 /// Writes `20`, `21`, `23/05`, `23/06` and `24` of entry `e`.
