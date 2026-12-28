@@ -444,6 +444,7 @@ fn fields_beyond_the_portals_occurrence() {
     }
     assert_eq!(e.run_step(&mut h, &set).last_error, 0);
     assert_eq!(column(&h, [n, who]), ["10", "11", "13"]);
+    assert_eq!(h.win.portal_row, 2, "still active");
     // Task c has no note, the creation row no task.
     for row in ["3", "4"] {
         let s = at_row(&h, row);
@@ -451,6 +452,15 @@ fn fields_beyond_the_portals_occurrence() {
         assert_eq!(e.run_step(&mut h, &set).last_error, 101, "row {row}");
     }
     assert_eq!(column(&h, [n, who]), ["10", "11", "13"]);
+    // No active row: the first task's first note, then none (Bob).
+    for (to, error) in [(1, 0), (2, 101)] {
+        for s in [plain(id::COMMIT), to_record(to)] {
+            assert_eq!(e.run_step(&mut h, &s).last_error, 0);
+        }
+        assert_eq!(h.win.portal_row, 0);
+        assert_eq!(e.run_step(&mut h, &set).last_error, error, "{to}");
+    }
+    assert_eq!(column(&h, [n, who]), ["11", "11", "13"]);
 }
 
 /// LAY-02 §2.12: Replace Field Contents on a field of the portal changes
