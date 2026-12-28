@@ -31,6 +31,8 @@ mod fms_corpus;
 mod lay09_tests;
 #[cfg(test)]
 mod lay14_tests;
+#[cfg(test)]
+mod loc03_tests;
 pub(crate) mod objects;
 pub(crate) mod panes;
 pub(crate) mod parts_ui;
@@ -1189,6 +1191,104 @@ impl Designer {
             self.sel_part = None;
         }
         hit.is_some()
+    }
+
+    /// Check Layout… opens (LOC-03 v1.4 §2.1.3): the text being typed is
+    /// done, and what the check changes is an undo step of its own.
+    /// Returns the text objects, stored, in the order they were made;
+    /// those in groups, tab panels and buttons too (🔸), but not the
+    /// labels of button objects nor the tabs' names (🔸).
+    pub(crate) fn start_spelling(&mut self) -> Vec<(u64, String)> {
+        self.end_text_edit();
+        self.touched = None;
+        self.spelling_texts()
+    }
+
+    fn spelling_texts(&self) -> Vec<(u64, String)> {
+        let texts = self.layout.objects.iter();
+        let mut texts: Vec<_> = texts
+            .filter(|o| o.kind == kind::TEXT)
+            .filter_map(|o| Some((o.id, o.text.clone()?)))
+            .collect();
+        texts.sort_by_key(|t| t.0);
+        texts
+    }
+
+    /// 🔸 Locked objects, or those inside one, are checked but not changed.
+    fn held(&self, o: &LayoutObject) -> bool {
+        let up = |id: &u64| self.object(*id).is_some_and(Self::locked);
+        Self::locked(o) || ancestors(&self.layout, o).iter().any(up)
+    }
+
+    /// The check stops on a word of text object `id`: it is fitted to its
+    /// text, whatever the answer.
+    pub(crate) fn spelling_stop(&mut self, doc: &Doc, id: u64) {
+        if self.object(id).is_some_and(|o| !self.held(o)) {
+            // FileMaker cannot undo a check (§2.1.3). BaseCraft can, on
+            // purpose: one step for all it changed.
+            self.touch("spelling");
+            self.fit_spelled(doc, &[id], false);
+        }
+    }
+
+    /// *Remplacer*: `old` becomes `new` wherever it stands in the text
+    /// objects, in the style of its first character (🔸 with several
+    /// runs), and the objects changed are fitted. False when one holding
+    /// it was left as it is (locked, or its styles not read).
+    pub(crate) fn replace_word(&mut self, doc: &Doc, old: &str, new: &str) -> bool {
+        if old == new {
+            return true;
+        }
+        self.touch("spelling");
+        let mut all = true;
+        // Those whose text held in their width follow it when it grows;
+        // a text wrapped on several lines keeps its width.
+        let (mut inside, mut wrapped) = (Vec::new(), Vec::new());
+        for (id, mut text) in self.spelling_texts() {
+            if fmstore::spelling::occurrences(&text, old).is_empty() {
+                continue;
+            }
+            let Some(o) = self.object(id) else { continue };
+            let Some(mut st) = styled_text(o).filter(|_| !self.held(o)) else {
+                all = false;
+                continue;
+            };
+            // (Without the margin of 12 a fitted text gets.)
+            let fits = self.text_fit(doc, o).0 - 12.0 <= o.bounds.right - o.bounds.left;
+            for r in fmstore::spelling::occurrences(&text, old).into_iter().rev() {
+                let at = text[..r.start].chars().count();
+                st.splice(at..at + old.chars().count(), new.chars().count());
+                text.replace_range(r, new);
+                st.text.clone_from(&text);
+            }
+            if let Some(o) = self.object_mut(id) {
+                o.text = Some(text);
+                if !o.text_runs.is_empty() {
+                    set_styled_text(o, st);
+                }
+            }
+            if fits { &mut inside } else { &mut wrapped }.push(id);
+        }
+        self.fit_spelled(doc, &inside, true);
+        self.fit_spelled(doc, &wrapped, false);
+        all
+    }
+
+    /// [`Designer::fit_texts`], and the groups around those resized fitted
+    /// to them.
+    fn fit_spelled(&mut self, doc: &Doc, ids: &[u64], grow: bool) {
+        for &id in ids {
+            let was = self.object(id).map(|o| o.bounds.clone());
+            self.fit_texts(doc, &[id], grow);
+            let Some(o) = self.object(id).filter(|o| Some(&o.bounds) != was.as_ref()) else {
+                continue;
+            };
+            for g in ancestors(&self.layout, o) {
+                if self.object(g).is_some_and(|g| g.kind == kind::GROUP) {
+                    self.refit_group(g);
+                }
+            }
+        }
     }
 
     fn locked(o: &LayoutObject) -> bool {
@@ -4155,7 +4255,7 @@ impl Designer {
             f,
             Fmt::Font(_) | Fmt::Size(_) | Fmt::Grow(_) | Fmt::Face(_) | Fmt::Plain
         ) {
-            self.fit_texts(doc, ids);
+            self.fit_texts(doc, ids, false);
         }
         true
     }
@@ -4223,34 +4323,71 @@ impl Designer {
 
     /// APP-11 v1.1 §2.6: text objects `ids` as wide as their longest
     /// line in their font (a right-aligned one keeps its right edge). A
-    /// wrapping text keeps a width its lines do not fill. ponytail: the
-    /// width of Helvetica at the text's size and weight, as [`text_width`].
-    fn fit_texts(&mut self, doc: &Doc, ids: &[u64]) {
-        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
-        let theme = theme.as_deref();
-        for o in self
-            .layout
-            .objects
-            .iter_mut()
-            .filter(|o| ids.contains(&o.id))
-        {
-            let lk = look::resolve(theme, &ObjectStyle::parse(&o.style_raw));
-            let text = o.text.clone().unwrap_or_default();
-            let w = text
-                .split(['\r', '\n'])
-                .map(|l| f64::from(print::chart::text_width(l, lk.font_size, lk.bold).round()))
-                .fold(0.0, f64::max)
-                + 12.0;
+    /// wrapping text keeps a width its lines do not fill, unless `grow`.
+    /// 🔸 A centred one keeps its centre; a rotated one its bounds.
+    fn fit_texts(&mut self, doc: &Doc, ids: &[u64], grow: bool) {
+        for id in ids {
+            let Some(o) = self.object(*id) else { continue };
+            let (w, align) = self.text_fit(doc, o);
             let wraps = o.text_flags.unwrap_or(0) & fmstore::layouts::TEXT_WRAP != 0;
-            if wraps && w > o.bounds.right - o.bounds.left {
+            if wraps && !grow && w > o.bounds.right - o.bounds.left
+                || fmstore::themes::style_rotation(&o.style_raw) != 0
+            {
                 continue;
             }
-            if lk.align == 2 {
-                o.bounds.left = o.bounds.right - w;
-            } else {
-                o.bounds.right = o.bounds.left + w;
+            let Some(o) = self.object_mut(*id) else {
+                continue;
+            };
+            let b = &mut o.bounds;
+            match align {
+                1 => b.left = ((b.left + b.right - w) / 2.0).round(),
+                2 => b.left = b.right - w,
+                _ => {}
             }
+            b.right = b.left + w;
         }
+    }
+
+    /// The width text object `o` takes fitted to its text (its longest
+    /// line as Layout mode shows it, each style run at its own size and
+    /// weight), and its alignment (0 left, 1 centre, 2 right; the first
+    /// paragraph's). ponytail: Helvetica's widths, as [`text_width`].
+    fn text_fit(&self, doc: &Doc, o: &LayoutObject) -> (f64, u8) {
+        use fmstore::styled::{CharStyle, face, mask, para};
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let lk = look::resolve(theme.as_deref(), &ObjectStyle::parse(&o.style_raw));
+        let to = (self.layout.table_occurrence & 0xFFF) as u32;
+        let st = styled_text(o).unwrap_or_default();
+        let per = st.per_char(CharStyle::plain(0, [0; 4]));
+        let (mut at, mut line, mut longest) = (0, 0.0f32, 0.0f32);
+        let mut rest = o.text.as_deref().unwrap_or_default();
+        while let Some(c) = rest.chars().next() {
+            // A merge field is as wide as its name.
+            let field = rest.starts_with("<<").then(|| rest.find(">>"));
+            let end = field.flatten().map_or(c.len_utf8(), |b| b + 2);
+            let (piece, after) = rest.split_at(end);
+            let s = per.get(at);
+            let size = s.filter(|s| s.has(mask::SIZE));
+            let size = size.map_or(lk.font_size, |s| f32::from(s.size()));
+            let bold = s.filter(|s| s.has(mask::BOLD));
+            let bold = bold.map_or(lk.bold, |s| s.face() & face::BOLD != 0);
+            if matches!(c, '\r' | '\n') {
+                line = 0.0;
+            } else if end > c.len_utf8() {
+                let name = doc.db.merge_names(piece, to);
+                line += print::chart::text_width(&name, size, bold);
+            } else {
+                line += print::chart::text_width(piece, size, bold);
+            }
+            longest = longest.max(line);
+            at += piece.chars().count();
+            rest = after;
+        }
+        let align = match st.paras.first().filter(|p| p.1.mask() & para::ALIGN != 0) {
+            Some((_, p)) => p.align().saturating_sub(1) % 3,
+            None => lk.align,
+        };
+        (f64::from(longest.round()) + 12.0, align)
     }
 
     fn data_tab(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
