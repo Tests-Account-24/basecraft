@@ -132,19 +132,41 @@ pub(crate) fn over_calculation(
     let clicked = ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary));
     if clicked
         && ui.rect_contains_pointer(r)
-        && let Some((name, global, _, to)) = info
+        && let Some(info) = info
     {
-        let t = Target::Field(FieldTarget {
-            focus,
-            field,
-            to,
-            name,
-            global,
-            unstored_calc: true,
-            size,
-        });
+        let t = calculation(focus, field, info, size);
         ui.ctx().data_mut(|d| d.insert_temp(target_id(), t));
     }
+}
+
+/// [`offer`] for a calculation with a widget of its own (Table view).
+pub(crate) fn offer_calculation(
+    resp: &egui::Response,
+    focus: toolbar::Focus,
+    field: u32,
+    info: Option<&Info>,
+    size: f32,
+) {
+    offer(resp, || {
+        Some(calculation(focus, field, info?.clone(), size))
+    });
+}
+
+fn calculation(
+    focus: toolbar::Focus,
+    field: u32,
+    (name, global, _, to): Info,
+    size: f32,
+) -> Target {
+    Target::Field(FieldTarget {
+        focus,
+        field,
+        to,
+        name,
+        global,
+        unstored_calc: true,
+        size,
+    })
 }
 
 /// A field editor's state before a right press: egui's editors take any
@@ -1140,7 +1162,7 @@ mod tests {
     #[test]
     fn export_a_text_field() {
         let (mut h, ..) = harness();
-        let dir = tempdir();
+        let dir = tempdir("text");
         let to = dir.join("sE.txt");
         crate::launch::SAVE_AS.with(|p| *p.borrow_mut() = Some(to.clone()));
         let p = at(&h, "CP::sE");
@@ -1156,8 +1178,8 @@ mod tests {
         assert!(matches!(n, Node::Item(i) if i.on));
     }
 
-    fn tempdir() -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("bc_ctx_export_{}", std::process::id()));
+    fn tempdir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("bc_ctx_export_{name}_{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -1609,6 +1631,112 @@ mod tests {
         assert_eq!(rows(&menu(&mut h)), strs(&C01));
         click_item(&mut h, "Rechercher les enregistrements correspondants");
         assert_eq!(found(&h, t, se), ["a"]);
+    }
+
+    /// Table view: the cell entered, its text selected, has the entered
+    /// field's menu on the first right-click; Ctrl+Z still undoes there.
+    #[test]
+    fn table_view_cell_entered() {
+        let (mut h, t, se) = harness();
+        h.state_mut().set_view(View::Table);
+        h.run_steps(3);
+        let p = at(&h, "sE") + egui::vec2(0.0, 12.0 + 11.0);
+        h.hover_at(p);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.run_steps(2);
+        let value = |h: &Harness<'_, App>| {
+            let d = h.state().doc.as_ref().unwrap();
+            d.db.value(t, 0, se).to_text()
+        };
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text("bac".into()));
+        h.run_steps(2);
+        assert_eq!(value(&h), "bac");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run_steps(3);
+        assert_eq!(value(&h), "b", "undone");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        let mut e = h.state_mut().edit_menu(&ctx);
+        assert!(matches!(cmd!(e, Act::ExportField), Node::Item(i) if i.on));
+        right_click(&mut h, p);
+        let m = menu(&mut h);
+        let r = rows(&m);
+        assert!(r.contains(&"Couper".to_string()), "{r:?}");
+        assert!(r.contains(&"Copier".to_string()), "{r:?}");
+        assert_eq!(sub_rows(&m, "Style")[1], "Gras");
+    }
+
+    /// `harness` in Table view, with field `spec` on the layout too.
+    fn with_field(spec: &fmp12::schema_edit::FieldSpec) -> (Harness<'static, App>, u32, u32, u32) {
+        let (mut app, t, se) = cp();
+        let d = app.doc.as_mut().unwrap();
+        let f = d.db.add_field(&mut d.file, t, spec).unwrap();
+        let lay = &mut d.layouts[app.layout];
+        let mut o = lay.objects[0].clone();
+        o.id = 300;
+        o.bounds.top += 200.0;
+        o.bounds.bottom += 200.0;
+        o.field = o.field.map(|x| (x.0, u64::from(f), 1));
+        lay.objects.push(o);
+        let mut h = harness_for(app);
+        i18n::set_french(Some(true));
+        h.state_mut().set_view(View::Table);
+        h.run_steps(3);
+        (h, t, se, f)
+    }
+
+    /// Table view, C15: a calculation's cell has the field's menu.
+    #[test]
+    fn table_view_calculation() {
+        use fmp12::schema::DataType;
+        use fmp12::schema_edit::FieldSpec;
+        let (mut h, t, se, _) =
+            with_field(&FieldSpec::calculated("kG", DataType::Text, "sE & \"!\""));
+        let p = at(&h, "kG") + egui::vec2(0.0, 12.0 + 22.0 + 11.0);
+        right_click(&mut h, p);
+        let r = rows(&menu(&mut h));
+        assert!(!r.iter().any(|x| x.starts_with("Insertion")), "{r:?}");
+        click_item(&mut h, "Rechercher les enregistrements correspondants");
+        assert_eq!(found(&h, t, se), ["a"]);
+    }
+
+    /// Table view: a container's cell has no text menu, and exporting a
+    /// container writes its own bytes, never its name.
+    #[test]
+    fn container_exported_as_its_file() {
+        use fmp12::schema::DataType;
+        use fmp12::schema_edit::FieldSpec;
+        let (mut h, t, _, pic) = with_field(&FieldSpec::new("pic", DataType::Container));
+        let p = at(&h, "pic") + egui::vec2(0.0, 12.0 + 11.0);
+        right_click(&mut h, p);
+        assert!(
+            !egui::Popup::is_any_open(&h.ctx),
+            "text menu on a container"
+        );
+        let dir = tempdir("pic");
+        let to = dir.join("out.png");
+        crate::launch::SAVE_AS.with(|p| *p.borrow_mut() = Some(to.clone()));
+        let app = h.state_mut();
+        let db = &mut app.doc.as_mut().unwrap().db;
+        db.insert_file(t, 0, pic, 1, "photo.png", b"PNGDATA".to_vec());
+        app.menu_state.field = Some(toolbar::Focus {
+            id: egui::Id::NULL.with("pic"),
+            record: Some((t, 0, pic)),
+            find: None,
+        });
+        let ctx = egui::Context::default();
+        app.run_menu(&ctx, Act::ExportField);
+        assert_eq!(std::fs::read(&to).unwrap(), b"PNGDATA");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// C16: sE being edited, a right-click on gT leaves sE and enters gT;

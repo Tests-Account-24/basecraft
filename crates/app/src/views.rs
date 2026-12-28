@@ -144,7 +144,7 @@ impl App {
             .collect();
         // The font and ink of a field's layout object (else the first
         // field's), for its column.
-        let field_look = |f: Option<u32>| {
+        let look = |f: Option<u32>| {
             let i = layout
                 .objects
                 .iter()
@@ -152,7 +152,10 @@ impl App {
                     o.kind == 1 && f.is_none_or(|f| o.field.is_some_and(|x| x.1 as u32 == f))
                 })
                 .or_else(|| layout.objects.iter().position(|o| o.kind == 1));
-            let lk = i.and_then(|i| looks.get(i));
+            i.and_then(|i| looks.get(i))
+        };
+        let field_look = |f: Option<u32>| {
+            let lk = look(f);
             let family = lk
                 .and_then(|l| l.family.as_deref())
                 .and_then(|f| f.split(',').next())
@@ -475,7 +478,18 @@ impl App {
                         d.db.value_in(t, rec, f, 1, Some(fs))
                     };
                     let v = v.to_text();
-                    cell_text(ui, cell, &v, &name, f);
+                    let r = cell_text(ui, cell, &v, &name, f);
+                    // APP-10 C15, as in the other views: a calculation has
+                    // the field's menu, a summary none.
+                    if is_calc && !sums.contains(&f) {
+                        let focus = crate::toolbar::Focus {
+                            id: r.id,
+                            record: Some((t, rec, f)),
+                            find: None,
+                        };
+                        let info = infos.get(k).and_then(Option::as_ref);
+                        context::offer_calculation(&r, focus, f, info, field_look(Some(f)).2);
+                    }
                     continue;
                 }
                 // LAY-03 v1.13 V72: dates, times and timestamps are edited
@@ -492,6 +506,8 @@ impl App {
                 let edit_id = ui.scope_id().with(("cell", rec, f));
                 let refusing = crate::refusing(ui, edit_id);
                 let prohibited = d.db.entry_prohibited(t, f);
+                let container = (d.db.table(t).and_then(|x| x.field(f)))
+                    .is_some_and(|x| x.data_type == Dt::Container);
                 let Some(s) = d.db.table_mut(t, rec).and_then(|x| x.raw_edit(rec, f)) else {
                     continue;
                 };
@@ -509,6 +525,7 @@ impl App {
                     );
                 }
                 let before = context::before_editor(ui, edit_id);
+                let typed_from = (s.clone(), crate::editing::selection(ui.ctx(), edit_id));
                 let copy = s.clone();
                 let mut ro = copy.as_str();
                 let buf: &mut dyn egui::TextBuffer = if prohibited { &mut ro } else { s };
@@ -530,11 +547,24 @@ impl App {
                     record: Some((t, rec, f)),
                     find: None,
                 };
-                let info = infos.get(k).and_then(Option::as_ref);
-                context::offer_field(&r, focus, f, info, size);
+                // (No text goes into a container: not the toolbar's field.)
+                if !container {
+                    let info = infos.get(k).and_then(Option::as_ref);
+                    context::offer_field(&r, focus, f, info, size);
+                    if r.has_focus() {
+                        crate::toolbar::set_focus(ui.ctx(), focus);
+                        if let Some(lk) = look(Some(f)) {
+                            crate::textstyle::remember(ui.ctx(), edit_id, lk);
+                        }
+                    }
+                }
                 crate::fonts::note(ui.ctx(), r.id, &family, size);
                 // (egui says so of a read-only text too.)
                 let mut changed = r.changed() && !prohibited;
+                if changed && !container {
+                    let after = (s.clone(), crate::editing::selection(ui.ctx(), edit_id));
+                    crate::editing::record(ui.ctx(), (t, rec, f), typed_from, after);
+                }
                 let mut left = r.lost_focus() && !refusing;
                 let edit = (edit_id, (t, rec, f), focused, refusing);
                 let edit_before =

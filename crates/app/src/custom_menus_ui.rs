@@ -827,12 +827,21 @@ for a custom menu, or create an empty menu.",
         };
         let used = dlg.set_menus.iter().filter(|s| s.1.contains(&e.id)).count();
         let mut ok = None;
+        let front = e.in_front();
         let shut = wpf::dialog(
             ctx,
             "edit_custom_menu",
             t("Edit Custom Menu"),
             [757.0, 520.0],
             |ui| {
+                // On the desktop it is an OS window of its own, which its
+                // dialogs do not cover: what they fill in is for the item
+                // they were opened on.
+                if !front {
+                    ui.disable();
+                    // (Not dimmed.)
+                    ui.set_opacity(1.0);
+                }
                 // VIS-87: capture pixels.
                 let o = wpf::origin(ui);
                 let intro = t(
@@ -1010,7 +1019,7 @@ for a custom menu, or create an empty menu.",
             }
         }
         dlg.edit = Some(e.clone());
-        match ok.or(shut.then_some(false)) {
+        match ok.or((shut && front).then_some(false)) {
             Some(true) => match self.apply_menu_edit(&e) {
                 Ok(()) => {
                     dlg.edit = None;
@@ -2516,6 +2525,13 @@ mod tests {
         put(&mut h, d);
         h.get_by_label(t("Define…(w)")).click();
         h.run_steps(2);
+        // On the desktop the editor is a window of its own, which
+        // « Calcul » does not cover: it takes no click meanwhile.
+        let off = |h: &Harness<'_, App>| {
+            let n = h.get_by_label(t("Define…(w)"));
+            n.accesskit_node().is_disabled()
+        };
+        assert!(off(&h));
         let mut d = dlg(&h);
         let c = d.edit.as_mut().unwrap().calc.as_mut().expect("« Calcul »");
         assert_eq!((c.0, c.1.0.as_str()), (CalcBox::Install, "7 > 3"));
@@ -2525,6 +2541,8 @@ mod tests {
         let e = dlg(&h).edit.unwrap();
         assert!(e.calc.is_none());
         assert_eq!(e.install, "1 > 3");
+        h.run_steps(1);
+        assert!(!off(&h));
         let mut d = dlg(&h);
         d.edit.as_mut().unwrap().keys = Some(None);
         put(&mut h, d);

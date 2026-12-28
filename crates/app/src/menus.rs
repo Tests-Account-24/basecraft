@@ -1217,7 +1217,7 @@ impl App {
                 "",
                 // APP-15 §2.5: with an active field, in Find mode a
                 // request's.
-                (browse && container::active(ctx).is_some()) || self.export_text().is_some(),
+                (browse && container::active(ctx).is_some()) || self.export_data().is_some(),
                 Act::ExportField,
             ),
             Sep,
@@ -3129,7 +3129,8 @@ impl App {
             Act::FindAgain => self.find_again(ctx, false),
             Act::ReplaceFindAgain => self.find_again(ctx, true),
             Act::FindSelected => self.find_selected(),
-            Act::ExportField if self.export_text().is_some() => self.export_active_field(),
+            // (Never the container last clicked while a field is active.)
+            Act::ExportField if self.menu_state.field.is_some() => self.export_active_field(),
             Act::ExportField | Act::InsertContainer => {
                 let what = if matches!(a, Act::ExportField) {
                     container::Action::Export
