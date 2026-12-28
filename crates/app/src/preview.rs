@@ -304,8 +304,17 @@ pub fn draw(
                         let ink = lk.paint_text_ink(&painter, cr, s);
                         ink_node(ui, ink, s, lk);
                     } else if let Some(s) = &c.text {
-                        let ink = lk.paint_styled_ink(&painter, cr, c, str::to_string);
-                        ink_node(ui, ink, s, lk);
+                        let (to, rec, names) = (cell.to, Some(cell.record), c.merges_names());
+                        let shown = |s: &str| {
+                            if !c.live_text() {
+                                return s.to_string();
+                            }
+                            let s = print::placeholders(&doc.db, c, s, to, rec, None);
+                            let vars = Default::default();
+                            merge_fields(doc, &vars, &s, names, to, rec, found_set)
+                        };
+                        let ink = lk.paint_styled_ink(&painter, cr, c, shown);
+                        ink_node(ui, ink, &shown(s), lk);
                     }
                 }
                 continue;

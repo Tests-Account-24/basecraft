@@ -1919,11 +1919,15 @@ fn portal_prints_sorted_rows() {
     let mut unprinted = obj(3, 0.0, 130.0, None, Some("Delete"));
     unprinted.parent = Some(1);
     unprinted.options = fmstore::layouts::OBJ_HIDE_WHEN_PRINTING;
-    l.objects = vec![portal, name, unprinted];
+    let mut merged = obj(4, 0.0, 260.0, None, Some("of <<City>>"));
+    merged.parent = Some(1);
+    l.objects = vec![portal, name, unprinted, merged];
     let found: Vec<usize> = (0..5).collect();
     let paper = Paper::letter();
     let (bytes, _) = pdf(&db, &Charts::new(), 1, &found, &[], &paper, None).unwrap();
     assert!(has(&bytes, "(Ed) Tj") && has(&bytes, "(Di) Tj"));
     assert!(!has(&bytes, "(Ada) Tj") && !has(&bytes, "(Cy) Tj"));
     assert!(!has(&bytes, "(Delete) Tj"));
+    // A row's merge fields: that record's values.
+    assert!(has(&bytes, "(of Rome) Tj") && has(&bytes, "(of Oslo) Tj"));
 }

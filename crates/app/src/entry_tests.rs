@@ -2235,3 +2235,74 @@ fn preview_draws_portal_rows() {
     assert_eq!(two - three, egui::vec2(0.0, 30.0));
     assert!(at("3").expect("Qty").x > three.x + 100.0);
 }
+
+/// In a portal row, Preview and the PDF show another table's field through
+/// its relationship from the row's record (not that table's record of the
+/// same rank), and replace a text's merge fields and a button's label
+/// calculation for the row.
+#[test]
+fn portal_rows_print_their_own_records_values() {
+    let mut app = bills(3, 3, 3);
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let nom = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+    let nom = nom.field_by_name("Nom").unwrap().id;
+    let names = script::text::Names {
+        db: &d.db,
+        scripts: &[],
+    };
+    let label = names.compile_typed("\"b\" & Lines::Item").unwrap().0;
+    let l = &mut d.layouts[i];
+    let bto = l.objects[0].field.unwrap().0;
+    let parent = l.objects.iter_mut().find(|o| o.id == 112).unwrap();
+    parent.field = Some((bto, u64::from(nom), 1));
+    let own = |id, kind, left| LayoutObject {
+        id,
+        kind,
+        bounds: Bounds {
+            top: 4.0,
+            left,
+            bottom: 26.0,
+            right: left + 60.0,
+        },
+        parent: Some(110),
+        ..Default::default()
+    };
+    l.objects.push(LayoutObject {
+        text: Some("m<<Item>>".into()),
+        ..own(113, K::TEXT, 180.0)
+    });
+    l.objects.push(LayoutObject {
+        label: Some(label),
+        ..own(114, K::BUTTON, 240.0)
+    });
+    let (id, objects) = (l.id, l.objects.clone());
+    let kept = d.db.layouts.iter_mut().find(|x| x.id == id).unwrap();
+    kept.objects = objects;
+    let kept = kept.clone();
+    let portal = kept.objects.iter().find(|o| o.id == 110).unwrap();
+    let texts: Vec<_> = print::portal_cells(&d.db, &kept, portal, &[0, 1, 2])
+        .into_iter()
+        .filter_map(|c| c.text)
+        .collect();
+    let count = |s: &str| texts.iter().filter(|t| *t == s).count();
+    assert_eq!([count("B1"), count("B2"), count("B3")], [3, 0, 0]);
+    assert_eq!([count("bL1"), count("bL3")], [1, 1]);
+    let mut h = run(app);
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    let y = |s: &str| painted_at(&h, s).unwrap_or_else(|| panic!("no {s}")).y;
+    let painted = |s: &str| {
+        let shapes = h.output().shapes.iter();
+        let same = shapes.filter(|c| match &c.shape {
+            egui::Shape::Text(t) => t.galley.text() == s,
+            _ => false,
+        });
+        same.count()
+    };
+    // Each bill's own field, and bill 1's three rows.
+    assert_eq!([painted("B1"), painted("B2")], [4, 1]);
+    for s in ["m", "b"] {
+        assert_eq!(y(&format!("{s}L3")) - y(&format!("{s}L1")), 60.0);
+    }
+}

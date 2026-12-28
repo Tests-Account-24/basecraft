@@ -621,30 +621,45 @@ impl Ctx<'_> {
         };
         let text = layout_calcs(self.db, calcs, text, to, record, Some(found));
         let text = symbols(self.db, &text, to, record, Some(found));
-        let mut out = String::new();
-        let mut rest = text.as_str();
-        while let Some(a) = rest.find("<<") {
-            out.push_str(&rest[..a]);
-            let Some(b) = rest[a..].find(">>") else {
-                break;
-            };
-            let name = &rest[a + 2..a + b];
-            let found = match fmp12::layouts::merge_ref(name) {
-                None if !by_name && !name.starts_with("$$") => {
-                    out.push_str(&rest[a..a + b + 2]);
-                    None
-                }
-                None => self.db.merge_field(name, layout_to(self.layout)),
-                r => r,
-            };
-            if let Some((to, f)) = found {
-                out.push_str(&self.field_text((to as u64, f as u64, 1), record, group, body));
-            }
-            rest = &rest[a + b + 2..];
-        }
-        out.push_str(rest);
-        out
+        merge_refs(self.db, &text, to, by_name, |to, f| {
+            self.field_text((to as u64, f as u64, 1), record, group, body)
+        })
     }
+}
+
+/// `text` with each merge field replaced by `show(occurrence, field)`, a
+/// name (`by_name`) being looked up from occurrence `from`.
+fn merge_refs(
+    db: &Database,
+    text: &str,
+    from: u32,
+    by_name: bool,
+    show: impl Fn(u32, u32) -> String,
+) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(a) = rest.find("<<") {
+        out.push_str(&rest[..a]);
+        rest = &rest[a..];
+        let Some(b) = rest.find(">>") else {
+            break;
+        };
+        let name = &rest[2..b];
+        let found = match fmp12::layouts::merge_ref(name) {
+            None if !by_name && !name.starts_with("$$") => {
+                out.push_str(&rest[..b + 2]);
+                None
+            }
+            None => db.merge_field(name, from),
+            r => r,
+        };
+        if let Some((to, f)) = found {
+            out.push_str(&show(to, f));
+        }
+        rest = &rest[b + 2..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// LAY-08 v1.2 §2.7: a checkbox or radio set item's box with the space
@@ -2062,8 +2077,42 @@ pub struct PortalCell {
     pub object: usize,
     /// Left, top, width and height from the portal's top-left corner.
     pub rect: (f64, f64, f64, f64),
-    /// A field's text; `None`: the object's own text, if any.
+    /// The row's record and its occurrence.
+    pub record: usize,
+    pub to: u32,
+    /// A field's text or a button's label calculation; `None`: the
+    /// object's own text, if any.
     pub text: Option<String>,
+}
+
+/// What field `field` of occurrence `to` shows in a portal row on `record`
+/// of occurrence `from`: the row's own value, or the first related one
+/// from that record (as [`Database::field_record`], without the active
+/// row).
+/// 🔸 A field of the layout's own occurrence goes through the relationship
+/// too, not by the layout's record.
+fn row_value(db: &Database, from: u32, record: usize, to: u32, field: u32) -> String {
+    let Some(t) = db.table_of(to).map(|t| t.id) else {
+        return String::new();
+    };
+    let same = db.table_of(from).map(|t| t.id) == Some(t);
+    let v = if to == from || same && !db.is_related(from, to) {
+        db.shown_value(t, record, field, 1, None)
+    } else {
+        let related = db.related(from, record, to);
+        let Some(&first) = related.first() else {
+            return String::new();
+        };
+        let set = engine::FoundSet {
+            table: t,
+            records: &related,
+            sort: &[],
+        };
+        db.shown_value(t, first, field, 1, Some(set))
+    };
+    v.map_or(engine::NO_ACCESS_TEXT.into(), |v| {
+        engine::stored_text(&v, &db.locale)
+    })
 }
 
 /// What portal `o` prints for its related records `related`, in paint
@@ -2098,13 +2147,13 @@ pub fn portal_cells(
             {
                 continue;
             }
-            let text = c.field.and_then(|(to, f, _)| {
-                let t = db.table_of((to & 0xFFF) as u32)?;
-                let v = db.shown_value(t.id, rr, f as u32, 1, None);
-                Some(v.map_or(engine::NO_ACCESS_TEXT.into(), |v| {
-                    engine::stored_text(&v, &db.locale)
-                }))
-            });
+            let text = match (c.field, &c.label) {
+                (Some((ft, f, _)), _) => Some(row_value(db, to, rr, (ft & 0xFFF) as u32, f as u32)),
+                (None, Some(l)) if matches!(c.kind, 10 | 14 | 18) => {
+                    Some(db.eval_tokens(l, table, to, Some(rr)).to_text())
+                }
+                _ => None,
+            };
             cells.push(PortalCell {
                 object,
                 rect: (
@@ -2113,6 +2162,8 @@ pub fn portal_cells(
                     c.bounds.right - c.bounds.left,
                     c.bounds.bottom - c.bounds.top,
                 ),
+                record: rr,
+                to,
                 text,
             });
         }
@@ -2147,7 +2198,16 @@ fn portal(
         paint_box(out, lk, cr);
         match cell.text {
             Some(s) => out.text(lk, cr, &s),
-            None if c.text.is_some() => paint_styled(out, lk, cr, c, str::to_string),
+            None if c.text.is_some() => paint_styled(out, lk, cr, c, |s| {
+                if !c.live_text() {
+                    return s.to_string();
+                }
+                let (db, to, rec) = (ctx.db, cell.to, cell.record);
+                let s = placeholders(db, c, s, to, Some(rec), None);
+                merge_refs(db, &s, to, c.merges_names(), |t, f| {
+                    row_value(db, to, rec, t, f)
+                })
+            }),
             None => {}
         }
     }
