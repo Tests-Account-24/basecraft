@@ -555,3 +555,26 @@ fn go_to_related_record_leaves_the_layout() {
         assert_eq!(global(&e, "$$log"), log, "{options:#x} {related}");
     }
 }
+
+/// A loop that ends on error 101 ends with OnObjectEnter on the active
+/// field: a Go to Record that went nowhere does not enter it again, so
+/// its error stays the last one.
+#[test]
+fn a_go_to_record_that_fails_enters_nothing() {
+    let go = step(
+        id::GO_TO_FIELD,
+        StepParams::GoToField {
+            field: Some(field(NAME)),
+            select: false,
+        },
+    );
+    let mut h = host(&[(event::OBJECT_ENTER, Some(10), 2)]);
+    let main = vec![go, next_record(), next_record(), next_record()];
+    let main = [main, vec![next_record(), var("$$err", "Get(LastError)")]].concat();
+    let mut e = engine(main, true);
+    e.session.capture = true;
+    e.perform(&mut h, 1, None);
+    assert_eq!(h.h.win.current, 3);
+    assert_eq!(global(&e, "$$err"), "101");
+    assert_eq!(global(&e, "$$log"), "AAAA", "the field, then three records");
+}

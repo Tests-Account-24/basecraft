@@ -1603,6 +1603,8 @@ impl App {
             external: std::mem::take(&mut self.external),
             open_files,
             open_records,
+            lent: lent.and_then(|_| open[1]),
+            refused: false,
         };
         // Step 45 works on the field history the user's typing fills.
         engine.edits = std::mem::take(&mut self.edits.undo);
@@ -1616,6 +1618,7 @@ impl App {
         let finds = host.finds;
         let window = host.window;
         let (raised, closed) = (host.raised, host.closed);
+        let refused = host.refused;
         d.db.windows.portal_row = None;
         let row = window.portal_record.filter(|_| window.portal_row > 0);
         self.m8.portal_row = row.and_then(|p| {
@@ -1657,13 +1660,18 @@ impl App {
         }
         self.take_found(window);
         self.find_open(open);
-        // The new record is the app's again, unless a step committed it or
-        // it stays with the window left behind.
+        // The new record is the app's again, unless a step committed it; it
+        // stays with the window left behind.
         if lent.is_some()
             && let (Some((t, r)), Some(e)) = (self.created, self.engine.as_mut())
-            && (self.win.id != front || !e.take_new(t, r))
         {
-            self.created = None;
+            let open = e.take_new(t, r);
+            if !open || self.win.id != front {
+                self.created = None;
+            }
+            if open && self.win.id != front {
+                self.park_new(front, t, r);
+            }
         }
         self.settle_parked();
         self.settle_lines();
@@ -1681,6 +1689,10 @@ impl App {
             self.dirty = true;
         }
         self.other_files_changed(&raised, &closed);
+        if refused && self.untouched() {
+            self.editing = self.created;
+            self.commit_checked();
+        }
         Some(out)
     }
 
@@ -1769,7 +1781,15 @@ impl App {
             }
             _ => {}
         }
+        // One step, which the new record's validation refused: done after
+        // the alert. ponytail: a script stops there and is not gone on with.
+        let alone = self.untouched() && step.id != fmp12::scripts::id::PERFORM_SCRIPT;
+        let again = step.clone();
         self.start_run(move |e, h| e.start_step(h, &step));
+        if alone && self.created.is_some() {
+            let ok = !self.asking();
+            self.or_later(ok, move |a| a.run_button(again, now));
+        }
         if self.active.is_none() {
             self.unhold(now);
         }
@@ -1811,7 +1831,7 @@ impl App {
         match st {
             script::Status::Finished(o) => {
                 // A user's abort (Esc, Cancel: 1) is no error to show.
-                if o.last_error > 1 && o.halted {
+                if o.last_error > 1 && o.halted && self.alert.is_none() {
                     self.error = Some(format!("{} {}", tr("Script error"), o.last_error));
                 }
                 // Other files' records the script left uncommitted: saved,
@@ -2077,6 +2097,8 @@ impl App {
                     external: Default::default(),
                     open_files: Vec::new(),
                     open_records: Vec::new(),
+                    lent: None,
+                    refused: false,
                 };
                 self.watches
                     .iter()
@@ -3685,11 +3707,17 @@ impl App {
             self.m8.portal_row = None;
         }
         self.panel_switches(&tabs_before);
+        // The field left tells so on the next frame, before the commit.
+        let me = self.win.id;
+        if self.leaving.background.take_if(|w| *w == me).is_some() {
+            self.obj_events.push((0, event::RECORD_COMMIT));
+        }
         if background_click && self.editing.is_some() {
             if let Some(id) = ui.memory(|m| m.focused()) {
                 ui.memory_mut(|m| m.surrender_focus(id));
             }
-            self.commit();
+            self.leaving.background = Some(me);
+            ui.ctx().request_repaint();
         }
         // Tab's field did not take the focus: no later one has it.
         if tabbed {
@@ -4057,6 +4085,10 @@ struct AppHost<'a> {
     open_files: Vec<std::path::PathBuf>,
     /// [`App::open_in_other_files`].
     open_records: Vec<(u32, u32)>,
+    /// The untouched new record the run was lent (table, record id), and
+    /// whether a step that commits it was refused by its validation.
+    lent: Option<(u32, u32)>,
+    refused: bool,
 }
 
 impl script::Host for AppHost<'_> {
@@ -4066,6 +4098,21 @@ impl script::Host for AppHost<'_> {
     fn save_external(&mut self) -> Result<(), (u32, String)> {
         let r = self.external.save(self.db, &self.open_files);
         r.map_err(|e| (e.code, e.text))
+    }
+    /// The user's new record fails its validation: the run stops, and the
+    /// alert shows as for any other way of leaving it
+    /// ([`App::with_host`]).
+    // 🔸 FileMaker's own alert for a script's 504 was not observed
+    // (SCR-05 §2.1), nor whether the script goes on.
+    fn error(&mut self, _: &fmp12::scripts::Step, code: u32) -> bool {
+        let db = &*self.db;
+        let invalid = |(t, id)| {
+            let r = records::index_of(db, t, id)?;
+            Some(db.validate(t, r).iter().any(|e| e.rule.code() == code))
+        };
+        let refused = self.lent.and_then(invalid) == Some(true);
+        self.refused |= refused;
+        !refused
     }
     fn error_alerts(&mut self, _: &fmp12::scripts::Step, code: u32) -> Vec<script::Dialog> {
         script_ui::error_alerts(code)

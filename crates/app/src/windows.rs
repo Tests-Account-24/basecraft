@@ -583,6 +583,8 @@ impl App {
                 let mut x = self.wins.extras.remove(&w.name).unwrap_or_default();
                 self.swap_extras(&mut x);
                 self.apply_window(w);
+                // The record it has open comes back.
+                self.settle_parked();
                 if self.designer.is_some() {
                     self.mode = Some(Mode::Layout);
                 }

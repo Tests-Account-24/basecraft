@@ -57,9 +57,6 @@ pub(crate) struct Seen {
     record: Option<(u32, u32)>,
     view: View,
     focus: Option<u64>,
-    /// The object the step left: still active after it, it is entered
-    /// again (SCR-04 §2.6, Go to Record).
-    left: Option<u64>,
 }
 
 /// An event and the layout object it is on (`None`: the layout's or the
@@ -120,7 +117,6 @@ fn seen(e: &Engine, host: &mut dyn Host) -> Seen {
         record: record.filter(|_| w.mode != Mode::Find),
         view: w.view,
         focus,
-        left: None,
     }
 }
 
@@ -134,10 +130,6 @@ impl Engine {
         if top.body.pres.is_none() {
             let s = top.body.code.steps[top.pc].clone();
             let evs = self.pre_events(host, top, &s);
-            top.body.left = evs
-                .iter()
-                .find(|e| e.0 == event::OBJECT_EXIT)
-                .and_then(|e| e.1);
             top.body.pres = Some(evs);
         }
         loop {
@@ -342,12 +334,8 @@ impl Engine {
     }
 
     /// What the post triggers compare after the step about to run.
-    pub(crate) fn watch(&self, run: &Run, host: &mut dyn Host) -> Seen {
-        let left = run.stack.frames.last().and_then(|f| f.body.left);
-        Seen {
-            left,
-            ..seen(self, host)
-        }
+    pub(crate) fn watch(&self, host: &mut dyn Host) -> Seen {
+        seen(self, host)
     }
 
     /// After a step: pushes the post triggers of what it changed (the
@@ -380,8 +368,9 @@ impl Engine {
             if now.view != was.view {
                 evs.push((event::VIEW_CHANGE, None));
             }
-            let left = was.left.is_some() && now.focus == was.left;
-            let again = now.mode == was.mode && (left || now.record != was.record);
+            // Another record: its field is entered again (SCR-04 §2.6). Not
+            // after a step that moved nothing: its error stays the last one.
+            let again = now.mode == was.mode && now.record != was.record;
             let entered = now.focus != was.focus || layout || again;
             if let Some(o) = now.focus.filter(|_| entered) {
                 evs.push((event::OBJECT_ENTER, Some(o)));

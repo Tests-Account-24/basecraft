@@ -22,6 +22,8 @@ pub(crate) struct Parked {
     table: u32,
     typed: engine::Record,
     was: engine::Record,
+    /// A new record nobody typed in: there as it is.
+    new: bool,
 }
 
 /// What an alert's answer goes back to, once no alert is open: a field
@@ -51,6 +53,9 @@ pub(crate) struct State {
     pub shortcut: Option<(u32, Vec<egui::Event>)>,
     /// Keystrokes a trigger held back, for the editor that had the focus.
     pub replay: Option<(Option<egui::Id>, Vec<egui::Event>)>,
+    /// The window ([`script::Window::id`]) whose background was clicked: its
+    /// record is committed after the events of the field left.
+    pub background: Option<u32>,
     parked: Vec<Parked>,
 }
 
@@ -391,6 +396,11 @@ impl App {
 
     /// The front window goes to the back: its open edit goes with it.
     pub(crate) fn park(&mut self) {
+        if let Some((t, r)) = self.created.filter(|_| self.editing.is_none())
+            && self.park_new(self.win.id, t, r)
+        {
+            self.created = None;
+        }
         if !self.can_park() {
             return;
         }
@@ -409,8 +419,27 @@ impl App {
                 table,
                 typed,
                 was,
+                new: false,
             });
         }
+    }
+
+    /// The new record `r` of `t`, which nobody typed in, stays open in
+    /// `window`, left behind: it is committed when that window's record is.
+    /// False for another file's, saved with that file's records.
+    pub(crate) fn park_new(&mut self, window: u32, t: u32, r: usize) -> bool {
+        let native = fmp12::graph::external_source(t).is_none();
+        if let Some(x) = record_of(self, t, r).filter(|_| native).cloned() {
+            self.leaving.parked.push(Parked {
+                window,
+                table: t,
+                typed: x.clone(),
+                was: x,
+                new: true,
+            });
+            return true;
+        }
+        false
     }
 
     /// The front window's own open edit comes back. What was committed
@@ -422,6 +451,10 @@ impl App {
         };
         let p = self.leaving.parked.remove(i);
         if let Some(at) = self.merge(&p) {
+            if p.new {
+                self.created = Some(at);
+                return;
+            }
             let now = record_of(self, at.0, at.1).cloned();
             self.m5.snapshot = now.map(|x| (at.0, at.1, x));
             if let Some(d) = self.doc.as_mut() {
@@ -478,8 +511,21 @@ impl App {
                 copy_values(x, &p.typed, &keys);
             }
             if d.db.validate(t, r).is_empty() {
-                d.db.commit_record(t, r);
+                match p.new {
+                    true => d.db.assign_serials(t, r, engine::When::Commit),
+                    false => d.db.commit_record(t, r),
+                }
                 self.changed(t);
+                continue;
+            }
+            if p.new {
+                // The front window's own related records stay as they are.
+                let lines = std::mem::take(&mut self.m8.lines);
+                let removed = std::mem::take(&mut self.m8.removed);
+                self.revert_lines(Some((t, r)));
+                (self.m8.lines, self.m8.removed) = (lines, removed);
+                self.changed(t);
+                self.messages.push((String::new(), tr(NOT_SAVED).into()));
                 continue;
             }
             if let (Some(x), Some(now)) =
@@ -547,7 +593,8 @@ impl App {
         let lines = self.m8.lines.iter().filter(|l| l.2.is_some());
         out.extend(lines.map(|l| (l.0, l.1)));
         out.extend(self.m8.removed.iter().map(|(t, x)| (*t, x.id)));
-        out.extend(self.leaving.parked.iter().map(|p| (p.table, p.typed.id)));
+        let parked = self.leaving.parked.iter().filter(|p| !p.new);
+        out.extend(parked.map(|p| (p.table, p.typed.id)));
         // What a script that ended left open is saved.
         if self.active.is_some() || !self.held.is_empty() {
             let open = self.engine.iter().flat_map(|e| e.open_records());

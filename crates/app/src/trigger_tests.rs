@@ -1054,3 +1054,267 @@ fn started_scripts_fire_triggers() {
         ("1".into(), "1".into())
     );
 }
+
+/// Yes to OnRecordCommit's question on closing the application commits the
+/// record and quits, the script run once; No stays.
+#[test]
+fn quitting_goes_on_after_the_answer() {
+    use egui::{ViewportCommand, ViewportEvent, ViewportId};
+    let mut app = shop_app();
+    asker(&mut app, 90, "asked");
+    on_layout(&mut app, trigger(event::RECORD_COMMIT, 90));
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    retype(&mut h, 2, "S");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    // The commands the application window gets in the next frames.
+    let sent = |h: &mut Harness<'_, App>| {
+        let mut all = Vec::new();
+        for _ in 0..5 {
+            h.step();
+            let out = &h.output().viewport_output;
+            all.extend(out.get(&ViewportId::ROOT).unwrap().commands.clone());
+        }
+        all
+    };
+    let close = |h: &mut Harness<'_, App>| {
+        let root = h.input_mut().viewports.entry(ViewportId::ROOT);
+        root.or_default().events.push(ViewportEvent::Close);
+        sent(h)
+    };
+    for (n, answer) in ["No", "Yes"].into_iter().enumerate() {
+        assert!(close(&mut h).contains(&ViewportCommand::CancelClose));
+        assert!(h.state().active.is_some() && h.state().editing.is_some());
+        h.get_by_label(answer).click();
+        let quits = sent(&mut h).contains(&ViewportCommand::Close);
+        assert_eq!(quits, answer == "Yes");
+        assert_eq!(h.state().editing.is_none(), quits);
+        assert_eq!(global(&h, "$$asked"), (n + 1).to_string());
+    }
+    // All that is left is where to save this file, made in memory.
+    close(&mut h);
+    assert!(h.state().ask_close);
+    assert_eq!(global(&h, "$$asked"), "2");
+    assert_eq!(invoice(&h, "Size"), "S");
+}
+
+/// Without automatic saving: Save, then Yes to OnRecordCommit's question,
+/// and the action is done, each asked once.
+#[test]
+fn the_save_alert_then_the_question_are_asked_once() {
+    let mut app = shop_app();
+    asker(&mut app, 90, "asked");
+    on_layout(&mut app, trigger(event::RECORD_COMMIT, 90));
+    let l = app.layout;
+    app.doc.as_mut().unwrap().layouts[l].options |= fmp12::layouts::setup::NO_AUTO_SAVE;
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let there = usize::from(l == 0);
+    retype(&mut h, 2, "S");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    h.state_mut().go_to_layout(there);
+    h.run_steps(3);
+    h.get_by_label("Save").click();
+    h.run_steps(4);
+    choose(&mut h, "Yes");
+    assert!(!h.state().asking() && h.state().editing.is_none());
+    assert_eq!(h.state().layout, there);
+    assert_eq!(global(&h, "$$asked"), "1");
+}
+
+/// One question for each window's record on closing the file.
+#[test]
+fn each_window_s_record_is_asked_about() {
+    let mut app = shop_app();
+    asker(&mut app, 90, "asked");
+    on_layout(&mut app, trigger(event::RECORD_COMMIT, 90));
+    let t = app.table().unwrap();
+    app.new_record();
+    app.created = None;
+    app.trigger_queue.clear();
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let first = h.state().front_name();
+    h.state_mut().new_window();
+    h.run_steps(4);
+    // Size typed in the front window's record.
+    let size = |h: &mut Harness<'_, App>, v: &str| {
+        let app = h.state_mut();
+        let r = app.current_record().unwrap();
+        let tb = app.doc.as_mut().unwrap().db.table_mut(t, r).unwrap();
+        let f = tb.field_by_name("Size").unwrap().id;
+        tb.records[r].values.insert(f, v.into());
+        app.editing = Some((t, r));
+        h.run_steps(3);
+        r
+    };
+    let one = size(&mut h, "S");
+    h.state_mut().select_window(&first);
+    h.run_steps(3);
+    h.state_mut().go_to(1 - one);
+    h.run_steps(3);
+    let other = size(&mut h, "L");
+    assert_eq!(h.state().editing, Some((t, other)));
+    assert!(h.state().any_parked());
+    h.state_mut().close_file();
+    h.run_steps(3);
+    choose_first(&mut h, "Yes");
+    assert_eq!(global(&h, "$$asked"), "2");
+    assert_eq!(
+        h.state().editing,
+        Some((t, one)),
+        "the other record is asked about"
+    );
+    choose(&mut h, "No");
+    assert!(h.state().doc.is_some() && h.state().editing == Some((t, one)));
+}
+
+/// A button on a new record nobody typed in, which its validation refuses:
+/// the alert shows, and Revert Record goes on with the button's step. A
+/// script stops at the step that commits the record.
+#[test]
+fn a_button_on_an_untouched_new_record_shows_the_alert() {
+    let mut app = strict_app();
+    script(&mut app, 95, "after", "1", None);
+    let e = app.engine.as_mut().unwrap();
+    let s = e.scripts.iter_mut().find(|s| s.id == 95).unwrap();
+    s.steps.insert(0, Step::new(id::SHOW_ALL));
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    ctrl(&mut h, egui::Key::D);
+    h.state_mut().pending_script = Some(95);
+    h.run_steps(4);
+    let alert = h.state().alert.clone().expect("the script's alert").0;
+    assert!(alert.contains("Prix") && alert.contains("Le"), "{alert}");
+    assert_eq!(global(&h, "$$after"), "", "the script stops");
+    assert!(h.state().error.is_none() && h.state().active.is_none());
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert!(h.state().created.is_some() && h.state().alert.is_none());
+    h.state_mut().revert_record();
+    h.run_steps(4);
+    assert_eq!(records(&h), 1);
+    // A button's own step.
+    ctrl(&mut h, egui::Key::D);
+    h.state_mut().pending_step = Some(Step::new(id::NEW_RECORD));
+    h.run_steps(4);
+    assert!(h.state().alert.is_some(), "the button's alert");
+    assert_eq!(records(&h), 2);
+    let dup = h.state().created;
+    h.get_by_label(tr("Revert Record")).click();
+    h.run_steps(5);
+    assert_eq!(records(&h), 2, "the duplicate went, New Record was done");
+    assert!(dup.is_some() && h.state().alert.is_none());
+    let d = h.state().doc.as_ref().unwrap();
+    let nom = d.db.tables[0].field_by_name("Nom").unwrap().id;
+    assert_eq!(d.db.value(d.db.tables[0].id, 1, nom).to_text(), "");
+}
+
+/// Window › New Window on such a record: it stays open in its own window,
+/// and is validated when it is left there, or when the application quits.
+#[test]
+fn a_new_window_leaves_the_new_record_open() {
+    let mut h = harness_for(strict_app());
+    h.run_steps(3);
+    ctrl(&mut h, egui::Key::D);
+    let new = h.state().created;
+    assert!(new.is_some());
+    h.state_mut().new_window();
+    h.run_steps(4);
+    let s = h.state();
+    assert_eq!(
+        (s.created, s.any_parked(), s.window_names().len()),
+        (None, true, 2)
+    );
+    assert!(!h.state_mut().quit(), "asked about on quitting");
+    h.run_steps(3);
+    assert!(h.state().alert.is_some());
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    // In its window again; the other one closes.
+    assert_eq!(h.state().created, new);
+    let other = h.state().window_names()[1].clone();
+    h.state_mut().close_named(&other);
+    h.run_steps(3);
+    assert_eq!(h.state().window_names().len(), 1);
+    ctrl(&mut h, egui::Key::ArrowUp);
+    assert!(h.state().alert.is_some(), "validated when left");
+    h.get_by_label(tr("Revert Record")).click();
+    h.run_steps(4);
+    assert_eq!(records(&h), 1);
+
+    // The new window closed first.
+    ctrl(&mut h, egui::Key::D);
+    h.state_mut().new_window();
+    h.run_steps(4);
+    h.state_mut().close_window();
+    h.run_steps(3);
+    assert!(h.state().created.is_some() && !h.state().any_parked());
+    ctrl(&mut h, egui::Key::ArrowUp);
+    assert!(h.state().alert.is_some());
+}
+
+/// SCR-04 §2.4: a click on the background leaves the field first
+/// (OnObjectValidate, OnObjectSave, OnObjectExit), then commits. No to any
+/// of the three keeps the field, the record uncommitted.
+#[test]
+fn a_background_click_leaves_the_field_then_commits() {
+    let field = [
+        (event::OBJECT_VALIDATE, "V"),
+        (event::OBJECT_SAVE, "S"),
+        (event::OBJECT_EXIT, "X"),
+    ];
+    for asked in 0..3 {
+        let mut app = shop_app();
+        for (n, (ev, tag)) in field.into_iter().enumerate() {
+            let sid = 90 + n as u32;
+            asker(&mut app, sid, "log");
+            script(&mut app, 99, "log", &format!("$$log & \"{tag}\""), None);
+            let e = app.engine.as_mut().unwrap();
+            let log = e.scripts.pop().unwrap().steps;
+            let s = e.scripts.iter_mut().find(|s| s.id == sid).unwrap();
+            s.steps[0] = log[0].clone();
+            if n != asked {
+                s.steps.truncate(1);
+            }
+            on_object(&mut app, 100, trigger(ev, sid));
+        }
+        script(&mut app, 95, "log", "$$log & \"C\"", None);
+        on_layout(&mut app, trigger(event::RECORD_COMMIT, 95));
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        let background = |h: &mut Harness<'_, App>| {
+            let inputs = h.get_all_by_role(egui::accesskit::Role::TextInput);
+            let low = inputs.map(|i| i.rect().bottom()).fold(0.0, f32::max);
+            let pos = egui::pos2(300.0, low + 60.0);
+            h.hover_at(pos);
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            h.run_steps(5);
+        };
+        retype(&mut h, 0, "2");
+        background(&mut h);
+        let before = &"VSX"[..=asked];
+        assert_eq!(global(&h, "$$log"), before);
+        assert!(h.state().editing.is_some(), "not committed yet");
+        choose(&mut h, "No");
+        assert_eq!(global(&h, "$$log"), before);
+        assert!(h.state().editing.is_some(), "No: still open");
+        assert!(in_field(&h) && h.state().m8.focus == Some(100));
+        background(&mut h);
+        choose(&mut h, "Yes");
+        let log = global(&h, "$$log");
+        assert!(log.ends_with(&"VSXC"[asked..]), "{asked}: {log}");
+        assert_eq!(log.matches('C').count(), 1);
+        assert!(h.state().editing.is_none(), "{asked}");
+        assert_eq!(invoice(&h, "ClientId"), "2");
+    }
+}

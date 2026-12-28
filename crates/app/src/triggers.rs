@@ -164,13 +164,17 @@ impl App {
             return;
         }
         self.leaving.passed.push(key);
-        match again {
-            Some(f) => f(self),
-            // A click on the background: nothing but the commit.
-            None if key.0 == event::RECORD_COMMIT => {
-                self.commit_record();
+        // The commit itself, then what it was for. Another window's record
+        // is another event, asked about on its own.
+        let done = key.0 != event::RECORD_COMMIT || self.commit_record();
+        self.leaving.passed.retain(|k| k.0 != event::RECORD_COMMIT);
+        if done {
+            if let Some(f) = again {
+                f(self);
             }
-            None => {}
+        } else if self.asking() {
+            // A validation alert now, answered first.
+            self.leaving.again = again;
         }
         if self.pre_runs() {
             // Another trigger of the same action waits now.
@@ -222,7 +226,9 @@ impl App {
     }
 
     /// The events of field objects, in order: OnObjectValidate, OnObjectSave
-    /// and OnObjectExit, which can keep the field, then the others.
+    /// and OnObjectExit, which can keep the field, then the others; and the
+    /// commit a click on the background asks for once the field is left
+    /// (SCR-04 §2.4).
     pub(crate) fn object_events(&mut self, ctx: &egui::Context, events: Vec<(u64, u16)>) {
         let mut kept = None;
         let mut entered = Vec::new();
@@ -276,6 +282,12 @@ impl App {
                     }
                 }
                 event::OBJECT_ENTER => entered.push(o),
+                // The click on the background that left the field.
+                event::RECORD_COMMIT => {
+                    if kept.is_none() {
+                        self.commit();
+                    }
+                }
                 _ => self.fire_object(o, ev),
             }
         }

@@ -1088,8 +1088,6 @@ struct Body {
     /// Pre triggers of the current step still to run (`None`: not
     /// looked at yet).
     pres: Option<Vec<(u16, Option<u64>)>>,
-    /// The active object, when the current step leaves it.
-    left: Option<u64>,
     /// The trigger the script runs for.
     fired: Option<triggers::Fired>,
     /// The layout when the call started (Go to Layout [original layout]).
@@ -1112,7 +1110,6 @@ fn bare_frame(layout: u32) -> Frame {
         code: Code::new(Vec::new()),
         kind: Default::default(),
         pres: None,
-        left: None,
         fired: None,
         original_layout: layout,
         caller_revert_on_error: true,
@@ -1926,7 +1923,6 @@ impl Engine {
             code: Code::new(script.steps.clone()),
             kind: Default::default(),
             pres: None,
-            left: None,
             fired: None,
             original_layout: host.window().layout,
             caller_revert_on_error: std::mem::replace(&mut self.revert_on_error, true),
@@ -1994,7 +1990,7 @@ impl Engine {
             if self.pre_trigger(run, host) {
                 continue;
             }
-            run.seen = Some(self.watch(run, host));
+            run.seen = Some(self.watch(host));
             let Some(top) = run.stack.top_mut() else {
                 continue;
             };
