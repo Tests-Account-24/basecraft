@@ -15,7 +15,8 @@
 //!   §2.5.1): a Windows-1252 word list, merged into the dialog's list and
 //!   written to the `.upr` on OK; « Importation terminée. » /
 //!   « Exportation terminée. ».
-//! - Not done: Check Layout, Correct Word, and the Spelling script steps.
+//! - Check Layout… (v1.4 §2.1.3) changes the text objects of the layout
+//!   at once, *Annuler* included ([`crate::design::Designer::replace_word`]).
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -23,7 +24,7 @@ use std::ops::Range;
 use eframe::egui;
 use fmstore::spelling::{
     Dictionary, DictionaryMode, SpellCheck, SpellReport, SpellSession, UserDictionary, WordList,
-    check,
+    check, occurrences, without_placeholders,
 };
 
 use eframe::egui::Color32;
@@ -192,7 +193,7 @@ struct Seg {
 pub struct Check {
     segs: Vec<Seg>,
     text: String,
-    walk: SpellCheck,
+    pub(crate) walk: SpellCheck,
     /// *Mot :*.
     word: String,
     suggestions: Vec<String>,
@@ -200,8 +201,12 @@ pub struct Check {
     shown: Option<usize>,
     /// The suggestion selected (the first, as the word is shown).
     pick: Option<usize>,
-    /// Replacements in `text`, made on *Fin*.
+    /// Replacements in `text`, made on *Fin*; Check Layout's at once.
     reps: Vec<(Range<usize>, String)>,
+    /// Check Layout: how many of `reps` are made, and the text object of
+    /// the last stop.
+    made: usize,
+    stop: Option<u64>,
     error: Option<String>,
 }
 
@@ -261,6 +266,7 @@ fn suggest(word: &str) -> Vec<String> {
 impl Check {
     fn new(sources: Vec<(u32, usize, u32, Range<usize>, String)>) -> Self {
         let mut text = String::new();
+        let mut checked = String::new();
         let mut segs = Vec::new();
         for (table, record, key, value, s) in sources {
             segs.push(Seg {
@@ -272,8 +278,14 @@ impl Check {
             });
             text.push_str(&s);
             text.push('\n');
+            if table == NO_TABLE {
+                checked.push_str(&without_placeholders(&s));
+            } else {
+                checked.push_str(&s);
+            }
+            checked.push('\n');
         }
-        let report = with(|d| report(&text, d));
+        let report = with(|d| report(&checked, d));
         let mut c = Check {
             segs,
             text,
@@ -283,6 +295,8 @@ impl Check {
             shown: None,
             pick: None,
             reps: Vec::new(),
+            made: 0,
+            stop: None,
             error: None,
         };
         c.refresh();
@@ -310,14 +324,65 @@ impl Check {
         let line_end = self.text[word.end..]
             .find('\n')
             .map_or(self.text.len(), |i| word.end + i);
-        let before: Vec<char> = self.text[line_start..word.start].chars().collect();
+        // Check Layout's replacements are made already.
+        let now = |s: &str| {
+            let mut s = s.to_string();
+            for (r, new) in &self.reps[..self.made] {
+                for at in occurrences(&s, &self.text[r.clone()]).into_iter().rev() {
+                    s.replace_range(at, new);
+                }
+            }
+            s
+        };
+        let before: Vec<char> = now(&self.text[line_start..word.start]).chars().collect();
         let before: String = before[before.len().saturating_sub(30)..].iter().collect();
-        let after: String = self.text[word.end..line_end].chars().take(30).collect();
+        let after = now(&self.text[word.end..line_end]);
+        let after: String = after.chars().take(30).collect();
         (before, after)
     }
 
+    /// Whether this is Check Layout….
+    fn layout(&self) -> bool {
+        self.segs.first().is_some_and(|s| s.table == NO_TABLE)
+    }
+
+    /// Check Layout (v1.4 §2.1.3): what was just replaced goes into the
+    /// text objects, and the one stopped on is fitted to its text. True
+    /// when the layout may have changed.
+    fn apply_to_layout(&mut self, ds: &mut crate::design::Designer, doc: &crate::Doc) -> bool {
+        if !self.layout() {
+            return false;
+        }
+        let from = self.made;
+        for (r, new) in &self.reps[from..] {
+            self.error = (!ds.replace_word(doc, &self.text[r.clone()], new)).then(|| {
+                l(
+                    "Un objet n'a pas été modifié (verrouillé ?).",
+                    "An object was not changed (locked?).",
+                )
+                .to_string()
+            });
+        }
+        self.made = self.reps.len();
+        let stop = self.walk.current().and_then(|q| {
+            let i = self.segs.partition_point(|s| s.at <= q.range.start);
+            Some(self.segs.get(i.checked_sub(1)?)?.record as u64)
+        });
+        let moved = stop != self.stop;
+        self.stop = stop;
+        if let Some(id) = stop.filter(|_| moved) {
+            ds.spelling_stop(doc, id);
+        }
+        moved || self.made > from
+    }
+
     fn replace(&mut self) {
-        if let Some(q) = self.walk.replace() {
+        let q = if self.layout() {
+            self.walk.replace_all()
+        } else {
+            self.walk.replace()
+        };
+        if let Some(q) = q {
             self.reps.push((q.range, self.word.clone()));
         }
         self.refresh();
@@ -325,6 +390,7 @@ impl Check {
 
     fn ignore_all(&mut self) {
         with(|d| self.walk.ignore_all(&mut d.session));
+        self.error = None;
         self.refresh();
     }
 
@@ -427,26 +493,15 @@ impl App {
                 (Some(t), Some(r)) => self.spell_record(t, r),
                 _ => Vec::new(),
             },
-            // LOC-03 v1.2 §2.1.1: the text objects in object order (the
+            // LOC-03 v1.4 §2.1.3: the text objects in object order (the
             // order they were made), as Layout mode shows them.
-            // ponytail: 🔸 *Remplacer* does not change the text object
-            // (not observed), and the re-measuring of the checked labels
-            // is not done (the spec gives no rule for it); field objects,
-            // buttons and tab names are not checked (🔸).
-            Scope::Layout => match (self.designer.as_ref(), self.doc.as_ref()) {
+            Scope::Layout => match (self.designer.as_mut(), self.doc.as_ref()) {
                 (Some(ds), Some(d)) => {
                     let to = (ds.layout.table_occurrence & 0xFFF) as u32;
-                    let mut texts: Vec<_> = ds
-                        .layout
-                        .objects
-                        .iter()
-                        .filter(|o| o.kind == fmp12::layouts::kind::TEXT)
-                        .filter_map(|o| Some((o.id, d.db.merge_names(o.text.as_ref()?, to))))
-                        .collect();
-                    texts.sort_by_key(|t| t.0);
-                    texts
+                    ds.start_spelling()
                         .into_iter()
                         .map(|(id, t)| {
+                            let t = d.db.merge_names(&t, to);
                             (NO_TABLE, id as usize, 0, 0..t.len(), t.replace('\r', "\n"))
                         })
                         .collect()
@@ -646,8 +701,9 @@ impl App {
             if wpf::button(ui, b(125.0), l("Enregistrer", "Learn"), on, false).clicked() {
                 c.save();
             }
-            // *Annuler* drops the replacements; once one is made or the
-            // check is over, *Fin* writes them.
+            // *Annuler* drops the replacements (Check Layout's stay, as
+            // on *Fin*); once one is made or the check is over, *Fin*
+            // writes them.
             if !on || !c.reps.is_empty() {
                 if wpf::button(ui, b(151.0), l("Fin", "Done"), true, true).clicked() {
                     close = Some(true);
@@ -708,6 +764,12 @@ impl App {
         });
         if shut {
             close = Some(false);
+        }
+        if let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_ref())
+            && c.apply_to_layout(ds, d)
+        {
+            // The layout is drawn before the dialog.
+            ctx.request_repaint();
         }
         match close {
             Some(true) => {
