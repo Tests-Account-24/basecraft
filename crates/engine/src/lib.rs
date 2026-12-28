@@ -155,12 +155,22 @@ impl Same {
     /// The same for equal values.
     pub(crate) fn key(&self, text: &str) -> Vec<u8> {
         let lower = |s: &str| s.to_lowercase().into_bytes();
+        // Characters without a weight only (`-`): told by themselves.
+        let weighed = |l, s: &str| match calc::collate::primary(l, s) {
+            k if k.is_empty() => [&[0], lower(s).as_slice()].concat(),
+            k => k,
+        };
         match self.language {
-            // Characters without a weight only (`-`): told by themselves.
-            Some(l) => match calc::collate::primary(l, text) {
-                k if k.is_empty() => [&[0], lower(text).as_slice()].concat(),
-                k => k,
-            },
+            // 🔸 Line breaks and tabs have no weight either, but `a¶b` is
+            // not `ab`: the key goes from one to the next.
+            Some(l) => (text.split_inclusive(char::is_control))
+                .flat_map(|s| {
+                    let k = weighed(l, s.trim_end_matches(char::is_control));
+                    let end = s.chars().next_back().filter(|c| c.is_control());
+                    let end = end.map_or(0, |c| c as u8);
+                    [(k.len() as u32).to_be_bytes().as_slice(), &k, &[end]].concat()
+                })
+                .collect(),
             None => lower(&typed_in(text.trim(), self.dt, &self.locale).to_text()),
         }
     }
@@ -1834,8 +1844,16 @@ impl Database {
                 } else {
                     Stored::new(&c.name, c.data.clone())
                 };
-                let hash = s.hash();
-                let id = match t.containers.iter().find(|(_, o)| o.hash() == hash) {
+                // Hashing them all for each new file took minutes: only one
+                // of the same name and bytes can be the same.
+                // ponytail: still looks at each entry's name and size; an
+                // index by hash if tables of 100,000 files get slow.
+                let same = |o: &Stored| {
+                    o.streams.get(b"FNAM") == s.streams.get(b"FNAM")
+                        && o.data() == s.data()
+                        && o.hash() == s.hash()
+                };
+                let id = match t.containers.iter().find(|(_, o)| same(o)) {
                     Some((id, _)) => *id,
                     None => {
                         // ponytail: a store id freed by FileMaker above the
@@ -2284,9 +2302,9 @@ impl Database {
         let t = self.tables.iter_mut().find(|t| t.id == table)?;
         // (`Self` is no reference: a formula on it needs the copied value.)
         let alone = |f: &Field| {
-            let of_self = |s: &String| s.to_lowercase().contains("self");
-            !f.auto_calc.as_ref().is_none_or(of_self)
-                && (plan.auto.iter()).any(|a| a.id == f.id && a.refs.is_empty())
+            let mut autos = plan.auto.iter();
+            f.auto_calc.is_some()
+                && autos.any(|a| a.id == f.id && a.refs.is_empty() && !a.reads_self)
         };
         let auto: Vec<u32> = t
             .fields
@@ -2415,7 +2433,14 @@ impl Database {
     }
 
     /// Stores `v` in field `f` of a record, as [`Self::store_value`] does.
+    /// A container whose file was not read ([`Self::read_external_containers`])
+    /// has nothing to store: the field stays as it is.
     fn put(&mut self, table: u32, record: usize, f: &Field, v: &Value) {
+        if f.data_type == DataType::Container
+            && matches!(v, Value::Container(c) if c.data.is_empty() && c.path.is_empty() && !c.name.is_empty())
+        {
+            return;
+        }
         let text = self.store_value(table, f.id, v);
         if let Some(r) =
             (self.tables.iter_mut().find(|t| t.id == table)).and_then(|t| t.records.get_mut(record))

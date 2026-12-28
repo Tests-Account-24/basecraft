@@ -181,6 +181,22 @@ fn tree(
 /// `cal01::recalc::references`). `custom` gives a custom function's
 /// parameters and formula. Empty when the formula does not parse.
 pub fn references(src: &str, custom: Bodies) -> Vec<(Option<String>, String)> {
+    let refs = walked(src, custom, cal01::recalc::references).unwrap_or_default();
+    refs.into_iter().map(|r| (r.table, r.name)).collect()
+}
+
+/// Whether a stored formula, or a custom function it calls, uses `Self`
+/// (not in a comment or a text).
+pub fn reads_self(src: &str, custom: Bodies) -> bool {
+    walked(src, custom, cal01::recalc::reads_self).unwrap_or(false)
+}
+
+/// What `walk` finds in a stored formula; `None` when it does not parse.
+fn walked<T>(
+    src: &str,
+    custom: Bodies,
+    walk: fn(&Expr, Locale, &dyn cal01::Context) -> T,
+) -> Option<T> {
     let cf = |n: &str| {
         let (params, body) = custom(n)?;
         Some(cal01::CustomFunction {
@@ -194,15 +210,8 @@ pub fn references(src: &str, custom: Bodies) -> Vec<(Option<String>, String)> {
         deferred: true,
     };
     let loc = fmlocale::en_us();
-    cal01::parse(src, loc, &names).map_or_else(
-        |_| Vec::new(),
-        |e| {
-            cal01::recalc::references(&e, loc, &names)
-                .into_iter()
-                .map(|r| (r.table, r.name))
-                .collect()
-        },
-    )
+    let e = cal01::parse(src, loc, &names).ok()?;
+    Some(walk(&e, loc, &names))
 }
 
 /// What the parser asks of a file: every field exists (checked when

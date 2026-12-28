@@ -184,6 +184,8 @@ fn duplicate_keeps_auto_entered_values() {
             auto("Uuid", DataType::Text, "Get ( UUID )", false),
             auto("Code", DataType::Text, "\"C\" & Id", false),
             auto("Trimmed", DataType::Text, "Trim ( Self )", true),
+            auto("Key", DataType::Text, "Get ( UUID ) /* itself */", false),
+            auto("Myself", DataType::Text, "Get ( UUID ) & \"-self\"", true),
         ],
     );
     let r = db.new_record(t).unwrap();
@@ -197,8 +199,11 @@ fn duplicate_keeps_auto_entered_values() {
     assert_eq!(raw(&db, t, c, f[4]), "by hand");
     assert_eq!(raw(&db, t, c, f[6]), "C2");
     assert_eq!(raw(&db, t, c, f[7]), "typed");
-    let uuid = raw(&db, t, c, f[5]);
-    assert!(!uuid.is_empty() && uuid != raw(&db, t, r, f[5]));
+    // `Self` in a comment or a text is not the field's value.
+    for i in [5, 8, 9] {
+        let uuid = raw(&db, t, c, f[i]);
+        assert!(!uuid.is_empty() && uuid != raw(&db, t, r, f[i]), "{i}");
+    }
 }
 
 /// Products (Id, Price, Region, Photo) and Regions (Id, Rate), looked up
@@ -348,6 +353,85 @@ fn lookup_copies_a_container() {
     let db =
         Database::load(&fmp12::File::from_bytes(s.db.save(&s.file).unwrap()).unwrap()).unwrap();
     assert_eq!(photo(&db, r), ("two.txt".into(), b"two".to_vec()));
+}
+
+/// A container whose file was not read (kept outside the file, missing) is
+/// not looked up: the field keeps its own.
+#[test]
+fn lookup_of_an_unread_container_erases_nothing() {
+    let mut s = lines(Locale::default());
+    let (t, l) = (s.lines, s.l.clone());
+    let r = s.db.new_record(t).unwrap();
+    s.db.insert_file(t, r, l[6], 1, "own.txt", b"own".to_vec());
+    s.db.insert_file(s.products, 0, s.p[3], 1, "one.txt", b"one".to_vec());
+    let products = s.db.tables.iter_mut().find(|x| x.id == s.products);
+    for c in products.unwrap().containers.values_mut() {
+        let one = b"one".to_vec();
+        *c = fmp12::containers::Stored::new_open("one.txt", "one.txt", "P/Photo/", one);
+        c.external_data = None;
+    }
+    s.db.set_values(t, r, &[(l[0], "1".into())]);
+    assert_eq!(raw(&s.db, t, r, l[3]), "10");
+    match s.db.value(t, r, l[6]) {
+        calc::Value::Container(c) => {
+            assert_eq!((c.name, c.data), ("own.txt".into(), b"own".to_vec()))
+        }
+        v => panic!("{v:?}"),
+    }
+}
+
+/// Files join the container store without all those before being hashed
+/// again (75 s for these before), each distinct one once.
+#[test]
+fn many_containers_import_quickly() {
+    let (mut file, mut db, t) = new_file();
+    let photo = FieldSpec::new("Photo", DataType::Container);
+    add(&mut db, &mut file, t, &[photo]);
+    let mut rows = vec![vec!["Photo".to_string()]];
+    let mut o = Options {
+        first_row_names: true,
+        ..Default::default()
+    };
+    // The last one is the first again.
+    for i in 0..=200usize {
+        let name = format!("{}.bin", i % 200);
+        let mut data = vec![7; 100_000];
+        data[99_999] = (i % 200) as u8;
+        rows.push(vec![name.clone()]);
+        o.containers.insert((i + 2, 0, 1), (name, data));
+    }
+    let start = std::time::Instant::now();
+    import(&mut db, t, &[], rows, &o).unwrap();
+    let took = start.elapsed();
+    let table = db.table(t).unwrap();
+    assert_eq!((table.records.len(), table.containers.len()), (201, 200));
+    assert!(took.as_secs() < 20, "{took:?}");
+}
+
+/// A text is not the same as one without its line breaks or tabs.
+#[test]
+fn unique_tells_line_breaks_apart() {
+    let (mut file, mut db, t) = new_file();
+    let mut u = FieldSpec::new("U", DataType::Text);
+    u.validation.unique = true;
+    u.validation.always = true;
+    let f = add(&mut db, &mut file, t, &[u]);
+    for _ in 0..2 {
+        db.new_record(t).unwrap();
+    }
+    for (one, other, same) in [
+        ("a\rb", "ab", false),
+        ("a\rb", "a\r\rb", false),
+        ("a\rb", "\rab", false),
+        ("a\tb", "ab", false),
+        ("a\tb", "a\rb", false),
+        ("a\r-", "a\r", false),
+        ("Éa\rb", "éA\rB", true),
+    ] {
+        db.set_values(t, 0, &[(f[0], one.into())]);
+        db.set_values(t, 1, &[(f[0], other.into())]);
+        assert_eq!(!db.validate(t, 1).is_empty(), same, "{one:?} {other:?}");
+    }
 }
 
 /// Unique and existing values are told by the field's value, not by the

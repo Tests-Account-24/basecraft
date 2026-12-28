@@ -49,6 +49,8 @@ pub(crate) struct Auto {
     /// The fields the calculation reads, and the record's own among them.
     pub refs: Vec<Ref>,
     pub reads: Vec<u32>,
+    /// Whether the calculation uses `Self`.
+    pub reads_self: bool,
     /// The lookup's match fields.
     pub keys: Vec<u32>,
 }
@@ -118,6 +120,8 @@ impl Plan {
                 reads: (mine.filter_map(|r| t.field_by_name(&r.name)))
                     .map(|f| f.id)
                     .collect(),
+                reads_self: (f.auto_calc.as_ref())
+                    .is_some_and(|s| calc::parser::reads_self(s, &custom)),
                 refs,
                 keys: lookup.unwrap_or_default(),
             });
