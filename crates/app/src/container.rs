@@ -1,6 +1,8 @@
 //! Container fields in Browse mode: pictures (PNG, JPEG, BMP), other files as an
 //! icon and a name; Insert Picture/File and Export Field Contents.
 
+use std::path::Path;
+
 use calc::Value;
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, StrokeKind};
 use engine::Database;
@@ -97,7 +99,67 @@ pub fn leave(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove_temp::<Target>(active_id()));
 }
 
-/// Draws a container; returns what its context menu asked for.
+/// The largest file read only to draw it.
+const MAX_DRAWN: u64 = 100 << 20;
+
+/// `p` in full when it is on a drive. Nothing is read from another computer
+/// just because a record is shown: that sends it the user's Windows
+/// credentials.
+pub(crate) fn on_this_computer(p: &Path) -> Option<std::path::PathBuf> {
+    use std::path::{Component, Prefix};
+    let p = std::path::absolute(p).ok()?;
+    let drive = match p.components().next()? {
+        Component::Prefix(x) => matches!(x.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)),
+        _ => !cfg!(windows),
+    };
+    drive.then_some(p)
+}
+
+/// The picture a container stored by reference shows: that of the first of
+/// its files there is, read again when the file changes. A file inserted
+/// with Insert File (`file:`, not `image:`) has no picture (🔸).
+// ponytail: read on the UI thread; on its own thread if slow disks matter.
+fn reference_texture(
+    ctx: &egui::Context,
+    reference: &str,
+    folder: Option<&Path>,
+) -> Option<egui::TextureHandle> {
+    if !script::files::candidates(reference).any(|l| l.starts_with("image")) {
+        return None;
+    }
+    let (path, meta) = script::files::reference_files(reference).find_map(|l| {
+        let p = on_this_computer(&script::files::resolve(&l, folder)?.0)?;
+        let m = std::fs::metadata(&p).ok()?;
+        (m.is_file() && m.len() <= MAX_DRAWN).then_some((p, m))
+    })?;
+    let id = egui::Id::NULL.with(("bc-reference", &path, meta.len(), meta.modified().ok()));
+    if let Some(t) = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id)) {
+        return t;
+    }
+    let tex = std::fs::read(&path).ok().and_then(|b| texture(ctx, &b));
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    tex
+}
+
+/// The file a container holds or refers to, and its name; `Err`: the name
+/// of the file it refers to, which is not there.
+fn file_of(c: calc::value::Container, folder: Option<&Path>) -> Result<(String, Vec<u8>), String> {
+    if c.path.is_empty() {
+        return Ok((c.name, c.data));
+    }
+    let name = fmp12::containers::ref_name(&c.path).to_string();
+    if !c.data.is_empty() {
+        return Ok((name, c.data));
+    }
+    let data = script::files::reference_files(&c.path).find_map(|l| {
+        let (p, _) = script::files::resolve(&l, folder)?;
+        std::fs::read(p).ok()
+    });
+    data.map(|d| (name.clone(), d)).ok_or(name)
+}
+
+/// Draws a container; returns what its context menu asked for. `folder`:
+/// the database's, for a file stored by reference.
 pub fn draw(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
@@ -105,6 +167,7 @@ pub fn draw(
     r: Rect,
     v: &Value,
     target: Target,
+    folder: Option<&Path>,
 ) -> Option<Action> {
     let resp = ui.interact(r, id(ui, target), Sense::click());
     let pass = ui.ctx().cumulative_pass_nr();
@@ -127,7 +190,11 @@ pub fn draw(
         } else {
             fmp12::containers::ref_name(&c.path)
         };
-        match texture(ui.ctx(), &c.data) {
+        let tex = match c.data.is_empty() && !c.path.is_empty() {
+            true => reference_texture(ui.ctx(), &c.path, folder),
+            false => texture(ui.ctx(), &c.data),
+        };
+        match tex {
             Some(tex) => {
                 // Reduced to fit, centred, never enlarged.
                 let size = tex.size_vec2();
@@ -205,7 +272,13 @@ fn texture(ctx: &egui::Context, data: &[u8]) -> Option<egui::TextureHandle> {
 /// Runs Insert Picture/File (a file picked from disk goes into the
 /// container) or Export Field Contents (the container's file saved to
 /// disk). Returns whether the record changed.
-pub fn perform(ctx: &egui::Context, db: &mut Database, action: Action, target: Target) -> bool {
+pub fn perform(
+    ctx: &egui::Context,
+    db: &mut Database,
+    action: Action,
+    target: Target,
+    folder: Option<&Path>,
+) -> bool {
     let (t, rec, field, rep) = target;
     match action {
         Action::Insert => insert(ctx, db, target, || pick_file(false)),
@@ -214,10 +287,17 @@ pub fn perform(ctx: &egui::Context, db: &mut Database, action: Action, target: T
             false
         }
         Action::Export => {
-            if let Value::Container(c) = db.value_rep(t, rec, field, rep)
-                && !c.data.is_empty()
-            {
-                save_file(&c.name, &c.data);
+            if let Value::Container(c) = db.value_rep(t, rec, field, rep) {
+                match file_of(c, folder) {
+                    Ok((_, data)) if data.is_empty() => {}
+                    Ok((name, data)) => {
+                        save_file(&name, &data);
+                    }
+                    Err(name) => {
+                        let msg = tr("The file this field refers to cannot be found:");
+                        crate::editing::tell(ctx, format!("{msg} {name}"));
+                    }
+                }
             }
             false
         }
@@ -326,7 +406,8 @@ mod tests {
             let mut out = ctx.run_ui(input, |ui| {
                 if let Some(t) = target {
                     let p = ui.painter().clone();
-                    draw(ui, &p, &Look::default(), r, &Value::Text(String::new()), t);
+                    let v = Value::Text(String::new());
+                    draw(ui, &p, &Look::default(), r, &v, t, None);
                 }
             });
             out.textures_delta.clear();

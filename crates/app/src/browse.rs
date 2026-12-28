@@ -262,7 +262,7 @@ pub struct Dialogs {
     /// The Sort dialog a script opened was closed: OK or not.
     pub script_sort: Option<bool>,
     /// Last text the engine copied, given to the OS clipboard.
-    clip: Option<String>,
+    pub(crate) clip: Option<String>,
     zoom: u32,
     /// Install OnTimer Script: when the timer last fired (egui time).
     timer_at: Option<f64>,
@@ -857,7 +857,7 @@ impl App {
         }
         self.m5.clip = None;
         let step = fmp12::scripts::Step::new(fmp12::scripts::id::COPY_RECORD);
-        self.start_run(false, move |e, h| e.start_step(h, &step));
+        self.start_run(move |e, h| e.start_step(h, &step));
     }
 
     /// Called once per frame before the layout is drawn: dialogs, the
@@ -888,7 +888,8 @@ impl App {
                 let since = *self.m5.timer_at.get_or_insert(now);
                 if now - since >= tm.interval {
                     if self.active.is_none() && self.trigger_queue.is_empty() {
-                        self.trigger_queue.push_back((tm.script, tm.parameter));
+                        self.trigger_queue
+                            .push_back((tm.script, tm.parameter, (0, None)));
                     }
                     self.m5.timer_at = Some(now);
                 }
@@ -1985,8 +1986,21 @@ recherche enregistrée ou en modifier les critères de recherche.",
 
     /// Puts back the values the record had before its first change.
     pub fn revert_record(&mut self) {
+        if !self.revertible() {
+            return;
+        }
+        if !self.record_revert() {
+            // What was to follow the revert follows it then.
+            let next = self.leaving.again.take();
+            self.or_later(false, move |a| {
+                a.revert_record();
+                a.leaving.again = next;
+                a.go_on(a.editing.is_none());
+            });
+            return;
+        }
         // OnRecordRevert's script may move, commit or delete the record.
-        if !self.revertible() || !self.record_revert() || !self.revertible() {
+        if !self.revertible() {
             return;
         }
         // Other files' records go back with it (a portal's rows), or alone.

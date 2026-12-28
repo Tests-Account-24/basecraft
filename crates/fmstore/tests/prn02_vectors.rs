@@ -1173,5 +1173,14 @@ fn prn01_v17_line_across_the_cut() {
         once,
         || format!("{texts:?}"),
     );
+    let lines: Vec<String> = fmstore::pdf::text::text(&bytes)
+        .split('\r')
+        .map(str::to_string)
+        .collect();
+    t.check(
+        "GetTextFromPDF reads the same lines",
+        lines == texts.concat(),
+        || format!("{lines:?}"),
+    );
     t.report("PRN-01 v1.7");
 }

@@ -517,7 +517,7 @@ impl Remote {
                     .collect();
                 // Files put in container fields: uploaded once the record
                 // exists on the server.
-                let uploads: Vec<(String, u32, String, Vec<u8>)> = r
+                let uploads: Vec<(u32, String, u32, String, Vec<u8>)> = r
                     .values
                     .iter()
                     .filter(|(k, v)| {
@@ -532,7 +532,7 @@ impl Remote {
                         let (_, name, _) = l.fields.iter().find(|x| x.0 == f)?;
                         match db.value_rep(l.table, index, f, rep) {
                             calc::Value::Container(c) if !c.data.is_empty() => {
-                                Some((name.clone(), rep, c.name.clone(), c.data.clone()))
+                                Some((*k, name.clone(), rep, c.name.clone(), c.data.clone()))
                             }
                             _ => None,
                         }
@@ -549,27 +549,36 @@ impl Remote {
                         .map(|m| (o.remote_id, m)),
                     None => self.client.create(&l.name, &changed),
                 };
-                let done = done.and_then(|(remote_id, mut mod_id)| {
-                    for (field, rep, name, data) in &uploads {
-                        mod_id = self
-                            .client
-                            .upload(&l.name, remote_id, field, *rep, name, data)?;
+                let (remote_id, mut mod_id) = match done {
+                    Ok(d) => d,
+                    Err(e) => {
+                        errors.push(e);
+                        continue;
                     }
-                    Ok((remote_id, mod_id))
-                });
-                match done {
-                    Ok((remote_id, mod_id)) => {
-                        l.known.insert(
-                            r.id,
-                            Known {
-                                remote_id,
-                                mod_id,
-                                values: r.values.clone(),
-                            },
-                        );
+                };
+                // The server has the record now, whatever its files do: one
+                // that does not go keeps its old value here and is sent
+                // again, alone, by the next sync.
+                let mut values = r.values.clone();
+                for (k, field, rep, name, data) in &uploads {
+                    let sent = (self.client).upload(&l.name, remote_id, field, *rep, name, data);
+                    match sent {
+                        Ok(m) => mod_id = m,
+                        Err(e) => {
+                            errors.push(e);
+                            match before.get(k) {
+                                Some(v) => values.insert(*k, v.clone()),
+                                None => values.remove(k),
+                            };
+                        }
                     }
-                    Err(e) => errors.push(e),
                 }
+                let known = Known {
+                    remote_id,
+                    mod_id,
+                    values,
+                };
+                l.known.insert(r.id, known);
             }
         }
         errors
@@ -617,19 +626,25 @@ impl Remote {
                 v.starts_with("http").then(|| (f.id, v.clone()))
             })
             .collect();
+        let values = |db: &Database| -> Option<(u32, BTreeMap<u32, String>)> {
+            let r = db.table(table)?.records.get(record)?;
+            Some((r.id, r.values.clone()))
+        };
         for (f, url) in &urls {
             let data = self.client.container(url)?;
             let path = url.split('?').next().unwrap_or(url);
             let name = path.rsplit('/').next().unwrap_or("file").to_string();
+            let before = values(db);
             db.insert_file(table, record, *f, 1, &name, data);
-        }
-        // What the server has now: nothing to upload back.
-        if let (Some(l), Some(r)) = (
-            self.layouts.iter_mut().find(|l| l.table == table),
-            db.table(table).and_then(|t| t.records.get(record)),
-        ) && let Some(k) = l.known.get_mut(&r.id)
-        {
-            k.values = r.values.clone();
+            // What came is not sent back; anything else that waits to be
+            // sent (a file whose upload failed) still is.
+            if let (Some((_, before)), Some((id, now))) = (before, values(db))
+                && let Some(l) = self.layouts.iter_mut().find(|l| l.table == table)
+                && let Some(k) = l.known.get_mut(&id)
+            {
+                let new = now.into_iter().filter(|(f, v)| before.get(f) != Some(v));
+                k.values.extend(new);
+            }
         }
         Ok(urls.len())
     }

@@ -180,7 +180,7 @@ impl Engine {
                 let set = inline_set(s)
                     .and_then(|id| db.privilege_sets.iter().find(|p| p.id == id))
                     .map(|p| p.name.clone())
-                    .ok_or(engine::PRIVILEGES)?;
+                    .unwrap_or_default();
                 db.add_account(&name, &password, &set, flag(s))
             }
             DELETE_ACCOUNT => db.delete_account(&name),
@@ -293,6 +293,33 @@ mod tests {
         assert!(!a("vec3").active);
         assert!(a("vec4").check_password("test456"));
         assert!(sec.account_named("vec5").is_none() && sec.account_named("vec6").is_none());
+    }
+
+    /// SCR-18 §2.4 (A05): Add Account with no privilege set gives 5.
+    #[test]
+    fn add_account_without_a_set() {
+        let blank =
+            fmp12::File::from_bytes(include_bytes!("../../fmp12/assets/blank.fmp12").to_vec())
+                .unwrap();
+        let db = Database::load(&blank).unwrap();
+        let win = Window::new(&db, db.layouts.first().map_or(0, |l| l.id));
+        let mut h = H {
+            db,
+            win,
+            errors: Vec::new(),
+        };
+        let mut e = Engine::new(vec![Script {
+            id: 1,
+            name: "accounts".into(),
+            options: 8,
+            steps: vec![
+                step(ADD_ACCOUNT, "vec1", Some("test123"), 0, false),
+                step(ENABLE_ACCOUNT, "Admin", None, 0, true),
+                step(DELETE_ACCOUNT, "Admin", None, 0, false),
+            ],
+        }]);
+        e.perform(&mut h, 1, None);
+        assert_eq!(h.errors, [5, 217, 217]);
     }
 
     /// CAL-30 G02 / G06: inside a full-access script the current set is

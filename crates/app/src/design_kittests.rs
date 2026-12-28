@@ -2989,3 +2989,238 @@ fn lay04_new_theme_takes_pending_changes() {
     assert!(l.theme != from && l.styles_raw.is_empty());
     assert_eq!(th::read_theme_catalogue(&out).unwrap()[&from], before);
 }
+
+/// LAY-14 v1.4 §2.10 (G18, G21, G25): a drag held on the canvas shows the
+/// tooltip and a blue line, and drops the object on the alignment, one
+/// undo step; without Dynamic Guides it stays where it was let go; a few
+/// pixels are no drag, and leave no copy with Ctrl.
+#[test]
+fn lay14_dynamic_guides_drag() {
+    use fmp12::layouts::{Bounds, LayoutObject};
+    const BLUE: egui::Color32 = egui::Color32::from_rgb(30, 56, 246);
+    let mut app = shop_app();
+    let i = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[i];
+    l.objects.clear();
+    let top = l.parts.iter().find(|p| p.kind == 4).unwrap().top + 40.0;
+    for (id, top, left) in [(900, top, 60.0), (901, top + 60.0, 260.0)] {
+        l.objects.push(LayoutObject {
+            id,
+            kind: 5,
+            bounds: Bounds {
+                top,
+                left,
+                bottom: top + 40.0,
+                right: left + 100.0,
+            },
+            ..Default::default()
+        });
+    }
+    let mut h = layout_mode_in(harness_for(app));
+    let bounds = |h: &Harness<'_, App>, id: u64| {
+        let o = designer(h).layout.objects.iter().find(|o| o.id == id);
+        let b = &o.unwrap().bounds;
+        (b.top, b.left, b.bottom, b.right)
+    };
+    let blue = |h: &Harness<'_, App>| {
+        let on = |s: &egui::Shape| matches!(s, egui::Shape::LineSegment { stroke, .. } if stroke.color == BLUE);
+        all_shapes(h).iter().filter(|s| on(s)).count()
+    };
+    let button = |pos, pressed, modifiers| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers,
+    };
+    // Presses at a layout point, moves by `by` and holds; then lets go.
+    let hold = |h: &mut Harness<'_, App>, from: (f64, f64), by: (f32, f32)| {
+        let a = designer(h).canvas_origin + egui::vec2(from.0 as f32, from.1 as f32);
+        h.event(egui::Event::PointerMoved(a));
+        h.run_steps(1);
+        h.event(button(a, true, egui::Modifiers::NONE));
+        h.run_steps(1);
+        let b = a + egui::vec2(by.0, by.1);
+        h.event(egui::Event::PointerMoved(b));
+        h.run_steps(3);
+        b
+    };
+    let drop = |h: &mut Harness<'_, App>, at: egui::Pos2| {
+        h.event(button(at, false, egui::Modifiers::NONE));
+        h.run_steps(2);
+    };
+    let tip = |h: &Harness<'_, App>, s: String| h.query_all_by_label(&s).count();
+
+    // 57 pt up: 3 pt off, then on the line.
+    let p = hold(&mut h, (300.0, top + 80.0), (0.0, -57.0));
+    assert_eq!(blue(&h), 1);
+    assert_eq!(tip(&h, format!("x: 260 pt\ny: {top} pt")), 1);
+    drop(&mut h, p);
+    assert_eq!(bounds(&h, 901).0, top);
+    assert_eq!(blue(&h), 0);
+    h.state_mut().designer.as_mut().unwrap().undo();
+    h.run_steps(1);
+    assert_eq!(bounds(&h, 901).0, top + 60.0);
+
+    // Up to 9 px: a click.
+    let p = hold(&mut h, (300.0, top + 80.0), (9.0, 0.0));
+    assert_eq!(
+        (
+            blue(&h),
+            tip(&h, format!("x: 260 pt\ny: {} pt", top + 60.0))
+        ),
+        (0, 0)
+    );
+    drop(&mut h, p);
+    assert_eq!(bounds(&h, 901).1, 260.0);
+    let a = designer(&h).canvas_origin + egui::vec2(300.0, top as f32 + 80.0);
+    drag_with(
+        &mut h,
+        a,
+        a + egui::vec2(9.0, 0.0),
+        egui::Modifiers::COMMAND,
+    );
+    assert_eq!(designer(&h).layout.objects.len(), 2);
+    assert_eq!(designer(&h).selection(), [901]);
+
+    // The bottom handle (the object is selected), and Dynamic Guides off.
+    h.state_mut().designer.as_mut().unwrap().dynamic_guides = false;
+    let p = hold(&mut h, (310.0, top + 100.0), (0.0, 20.0));
+    assert_eq!(blue(&h), 0);
+    assert_eq!(tip(&h, "w: 100 pt\nh: 60 pt".into()), 1);
+    let cyan = egui::Color32::from_rgb(0, 255, 255);
+    let held = |s: &egui::Shape| matches!(s, egui::Shape::Rect(r) if r.fill == cyan);
+    assert_eq!(all_shapes(&h).iter().filter(|s| held(s)).count(), 1);
+    drop(&mut h, p);
+    assert_eq!(bounds(&h, 901).2, top + 120.0);
+    let p = hold(&mut h, (300.0, top + 80.0), (0.0, -57.0));
+    assert_eq!(blue(&h), 0);
+    assert_eq!(tip(&h, format!("x: 260 pt\ny: {} pt", top + 3.0)), 1);
+    drop(&mut h, p);
+    assert_eq!(bounds(&h, 901).0, top + 3.0);
+}
+
+/// LAY-14 G26, G28: page-break lines, mid grey; one vertical line however
+/// wide the layout is.
+#[test]
+fn lay14_page_break_lines() {
+    let mut app = shop_app();
+    let i = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[i];
+    l.width = 1576.0;
+    l.parts.last_mut().unwrap().height += 2400.0;
+    let mut h = layout_mode_in(harness_for(app));
+    h.state_mut().designer.as_mut().unwrap().show_page_breaks = true;
+    h.run_steps(2);
+    let o = designer(&h).canvas_origin;
+    let (mut xs, mut ys) = (
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+    );
+    for s in all_shapes(&h) {
+        if let egui::Shape::LineSegment {
+            points: [a, b],
+            stroke,
+        } = s
+            && stroke == egui::Stroke::new(2.0, egui::Color32::from_gray(102))
+        {
+            if a.x == b.x {
+                xs.insert((a.x - o.x).round() as i32);
+            } else {
+                ys.insert((a.y - o.y).round() as i32);
+            }
+        }
+    }
+    assert_eq!(xs.into_iter().collect::<Vec<_>>(), [572]);
+    let ys: Vec<i32> = ys.into_iter().collect();
+    assert!(ys.len() >= 2 && (ys[1] - ys[0] - 818).abs() <= 1, "{ys:?}");
+}
+
+/// APP-09 v1.4 §2.9–2.10, B31–B33, with the mouse and the menus: a text
+/// typed after a click in an open popover goes into it, at bounds relative
+/// to it, in the file its field 6; the popover's × hides it and what it
+/// holds, Format › Show Popover shows it again, twice too.
+#[test]
+fn popover_contents_and_cross() {
+    let mut h = layout_mode();
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.show_inspector = false;
+    ds.set_place(egui::pos2(100.0, 250.0));
+    ds.insert_now(crate::design::Tool::PopoverButton);
+    ds.controls.popover = None;
+    let pb = ds.selection()[0];
+    let get = |h: &Harness<'_, App>, id: u64| {
+        let l = &designer(h).layout;
+        l.objects.iter().find(|o| o.id == id).unwrap().clone()
+    };
+    let pop = get(&h, pb).popover.unwrap();
+    h.run_steps(2);
+    let p = get(&h, pop).bounds;
+    let at = |h: &Harness<'_, App>, x: f64, y: f64| {
+        let b = &p;
+        designer(h).canvas_origin + egui::vec2((b.left + x) as f32, (b.top + y) as f32)
+    };
+    // B31: the insertion point is 50 pt left of the click and 7 above.
+    let inside = at(&h, 139.0, 191.0);
+    click_at(&mut h, inside);
+    h.state_mut().designer.as_mut().unwrap().insert_text_point();
+    h.run_steps(1);
+    h.event(egui::Event::Text("Dedans".into()));
+    h.run_steps(2);
+    let text = designer(&h)
+        .layout
+        .objects
+        .iter()
+        .find(|o| o.kind == fmp12::layouts::kind::TEXT && o.parent == Some(pop));
+    let text = text.expect("the text is in the popover").id;
+    let away = at(&h, 20.0, 380.0);
+    click_at(&mut h, away);
+    let b = get(&h, text).bounds;
+    assert_eq!((b.top, b.left, b.bottom), (184.0, 89.0, 207.0));
+    // B32: its ×.
+    let undo = |h: &mut Harness<'_, App>| h.state_mut().designer.as_mut().unwrap().undo_steps().0;
+    let before = undo(&mut h);
+    let on_text = at(&h, 95.0, 195.0);
+    click_at(&mut h, on_text);
+    assert_eq!(designer(&h).selection(), [text]);
+    let cross = at(&h, 12.0, 11.0);
+    click_at(&mut h, cross);
+    assert!(h.query_by_label(tr("Hide Popover")).is_none(), "not hidden");
+    assert!(designer(&h).selection().is_empty());
+    click_at(&mut h, on_text);
+    assert!(!designer(&h).selection().contains(&text), "still picked");
+    assert_eq!(undo(&mut h), before, "not an edit");
+    // B33: shown again, and still shown.
+    let o = designer(&h).canvas_origin;
+    for _ in 0..2 {
+        click_at(&mut h, o + egui::vec2(110.0, 265.0));
+        assert_eq!(designer(&h).selection(), [pb]);
+        h.get_by_label(tr("Format")).click();
+        h.run_steps(2);
+        h.get_by_label(tr("Show Popover")).click();
+        h.run_steps(3);
+        assert!(h.query_by_label(tr("Hide Popover")).is_some(), "not shown");
+    }
+    click_at(&mut h, on_text);
+    assert_eq!(designer(&h).selection(), [text]);
+    // The file: 6 = the text, 17.3 and 18.4 link the two.
+    let app = h.state_mut();
+    let (ds, doc) = (app.designer.as_mut().unwrap(), app.doc.as_mut().unwrap());
+    ds.apply(doc);
+    let id = ds.layout.id;
+    let bytes = crate::saved_bytes(doc, None).unwrap();
+    let os = fmstore::layouts::read_objects(&bytes, id).unwrap();
+    let text = os
+        .objects
+        .iter()
+        .find(|o| o.text.as_deref() == Some("Dedans"))
+        .unwrap();
+    let holder = os.get(os.parent(text.id).unwrap()).unwrap();
+    assert_eq!(holder.kind, fmstore::layouts::OBJ_POPOVER);
+    assert_eq!(holder.children, [text.id]);
+    let b = text.bounds.unwrap();
+    assert_eq!((b.top, b.left, b.bottom), (184.0, 89.0, 207.0));
+    assert_eq!(
+        holder.record.block(18).unwrap().int(4),
+        os.button_of(holder.id).map(u64::from)
+    );
+}

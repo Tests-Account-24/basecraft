@@ -712,12 +712,14 @@ fn check_verifier_form(v: &[u8]) -> Result<Vec<u8>, AccountError> {
 
 /// *+ Nouveau* with a name, verifier ([`new_verifier`]) and privilege set
 /// (§2.1): a FileMaker account, active, no change required, no
-/// description; `0A` is `now`. Returns its number.
+/// description; `0A` is `now`. Returns its number: the next one, or `first`
+/// when numbers up to it were used since (accounts added, then deleted).
 pub fn create_account(
     file: &mut Vec<u8>,
     name: &str,
     verifier: &[u8],
     privilege_set: u32,
+    first: u32,
     now: SetTime,
     who: Author<'_>,
 ) -> Result<u32, AccountError> {
@@ -728,7 +730,7 @@ pub fn create_account(
     check_name(&m, name, 0)?;
     let set = privilege_value(privilege_set)?;
     let verifier = check_verifier_form(verifier)?;
-    let (id, at) = add_entry(&mut m, &cat, GUEST, name, None, who)?;
+    let (id, at) = add_entry(&mut m, &cat, first.max(GUEST), name, None, who)?;
     if id >= 0x80 {
         return Err(AccountError::Unsupported("record key ≥ 128 (§4)"));
     }

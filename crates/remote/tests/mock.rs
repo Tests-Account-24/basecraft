@@ -649,3 +649,77 @@ fn source_containers_fetch_and_upload() {
     assert!(up.body.contains("filename=\"new.txt\"") && up.body.contains("\r\n\r\nabc\r\n"));
     assert!(remote.sync(&db).is_empty());
 }
+
+/// A file that does not go up leaves its record on the server: the next
+/// syncs send the file again, not the record, with the last modification
+/// id.
+#[test]
+fn failed_upload_does_not_create_the_record_again() {
+    let records = "/fmi/data/vLatest/databases/BC%20Remote/layouts/Clients/records";
+    let (url, seen) = serve(vec![
+        login_route(),
+        (
+            "POST",
+            "/fmi/data/vLatest/databases/BC%20Remote/layouts/Clients/records/7/containers/Photo/1",
+            500,
+            error(1631, "upload"),
+        ),
+        (
+            "PATCH",
+            "/fmi/data/vLatest/databases/BC%20Remote/layouts/Clients/records/7",
+            200,
+            ok(r#"{"modId":"4"}"#),
+        ),
+        ("POST", records, 200, ok(r#"{"recordId":"7","modId":"3"}"#)),
+        (
+            "GET",
+            records,
+            200,
+            ok(r#"{"dataInfo":{"totalRecordCount":0,"foundCount":0,"returnedCount":0},"data":[]}"#),
+        ),
+        (
+            "GET",
+            "/fmi/data/vLatest/databases/BC%20Remote/layouts/Clients",
+            200,
+            ok(
+                r#"{"fieldMetaData":[{"name":"Name","type":"normal","result":"text","global":false,"maxRepeat":1},{"name":"Photo","type":"normal","result":"container","global":false,"maxRepeat":1}],"portalMetaData":{}}"#,
+            ),
+        ),
+        (
+            "GET",
+            "/fmi/data/vLatest/databases/BC%20Remote/layouts",
+            200,
+            ok(r#"{"layouts":[{"name":"Clients","table":"Clients"}]}"#),
+        ),
+    ]);
+    let c = Client::login(&target(&url), "api", "test123", Options::default()).unwrap();
+    let (mut remote, mut db) = remote::source::Remote::open(c).unwrap();
+    let t = db.tables[0].id;
+    let field = |n: &str| db.tables[0].field_by_name(n).unwrap().id;
+    let (name, photo) = (field("Name"), field("Photo"));
+    let r = db.new_record(t).unwrap();
+    db.set_values(t, r, &[(name, "Ada".into())]);
+    db.insert_file(t, r, photo, 1, "a.pdf", b"abc".to_vec());
+    assert_eq!(remote.sync(&db).len(), 1);
+    // Showing the record downloads nothing: the file still has to go.
+    assert_eq!(remote.fetch_containers(&mut db, t, r).unwrap(), 0);
+    assert_eq!(remote.sync(&db).len(), 1);
+    db.set_values(t, r, &[(name, "Ada L".into())]);
+    assert_eq!(remote.sync(&db).len(), 1);
+    let sent = |method: &str, end: &str| -> Vec<Seen> {
+        let all = seen.lock().unwrap();
+        (all.iter())
+            .filter(|s| s.method == method && s.path.ends_with(end))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(sent("POST", "/records").len(), 1);
+    assert_eq!(sent("POST", "/records/7/containers/Photo/1").len(), 3);
+    let edits = sent("PATCH", "/records/7");
+    assert_eq!(edits.len(), 1);
+    assert!(
+        edits[0].body.contains(r#""modId":"3""#),
+        "{}",
+        edits[0].body
+    );
+}

@@ -19,11 +19,12 @@
 //! Name and Show Custom Dialog's input fields (they change the data, not
 //! a layout object).
 //!
-//! ponytail: no trigger fires while a triggered script runs (no trigger
-//! loops; FileMaker fires them and can loop); the host's [`Host::trigger`]
-//! finds the scripts.
+//! A triggered script's own steps fire triggers too, as do those of the
+//! opening and OnTimer scripts; the host's [`Host::trigger`] finds the
+//! scripts. ponytail: not one whose script still runs for the same event
+//! on the same layout (🔸 FileMaker may loop there; not observed).
 
-use fmp12::scripts::{Calc, Step, StepParams, id};
+use fmp12::scripts::{Calc, LayoutDest, Step, StepParams, id};
 use fmp12::triggers::event;
 
 use crate::steps::sid;
@@ -51,7 +52,9 @@ pub(crate) struct Seen {
     windows: usize,
     layout: u32,
     mode: Mode,
-    record: Option<usize>,
+    /// Table and record id: a record that takes a deleted one's place is
+    /// another record.
+    record: Option<(u32, u32)>,
     view: View,
     focus: Option<u64>,
 }
@@ -60,13 +63,22 @@ pub(crate) struct Seen {
 /// file's).
 type Ev = (u16, Option<u64>);
 
+/// The trigger a script runs for: its event, and the layout it is on (0
+/// for the file's).
+pub(crate) type Fired = (Ev, u32);
+
+fn fired(ev: Ev, host: &mut dyn Host) -> Fired {
+    let file = ev.0 >= event::FIRST_WINDOW_OPEN;
+    (ev, if file { 0 } else { host.window().layout })
+}
+
 impl Run {
-    /// A triggered script is running.
-    fn in_trigger(&self) -> bool {
-        self.stack
-            .frames
-            .iter()
-            .any(|c| c.body.kind != Kind::Script)
+    /// The host started this run's script for a trigger: event `ev` of
+    /// `object` (`None`: the layout's or the file's).
+    pub fn fired_by(&mut self, host: &mut dyn Host, ev: u16, object: Option<u64>) {
+        if let Some(f) = self.stack.top_mut() {
+            f.body.fired = Some(fired((ev, object), host));
+        }
     }
 }
 
@@ -88,15 +100,21 @@ fn focus(host: &mut dyn Host) -> Option<u64> {
         .map(|o| o.id)
 }
 
+/// Layout `to` exists and is not the one shown.
+fn other_layout(host: &mut dyn Host, to: u32) -> bool {
+    to != host.window().layout && crate::layout_table(host.db(), to).is_some()
+}
+
 fn seen(e: &Engine, host: &mut dyn Host) -> Seen {
     let focus = focus(host);
+    let record = Engine::place(host);
     let w: &Window = host.window();
     Seen {
         name: w.name.clone(),
         windows: e.windows.len(),
         layout: w.layout,
         mode: w.mode,
-        record: w.record().filter(|_| w.mode != Mode::Find),
+        record: record.filter(|_| w.mode != Mode::Find),
         view: w.view,
         focus,
     }
@@ -106,9 +124,6 @@ impl Engine {
     /// Before the top call's current step: runs its next pre trigger.
     /// True when a trigger's script was pushed (the step waits for it).
     pub(crate) fn pre_trigger(&mut self, run: &mut Run, host: &mut dyn Host) -> bool {
-        if run.in_trigger() {
-            return false;
-        }
         let Some(top) = run.stack.top_mut() else {
             return false;
         };
@@ -176,12 +191,121 @@ impl Engine {
                 commit(&mut v);
             }
             (StepParams::GoToLayout { dest, .. }, _) => {
-                let same = matches!(dest, fmp12::scripts::LayoutDest::Layout(l)
-                    if *l == host.window().layout);
-                if !same {
+                // Its calculation is worked out here only for a trigger.
+                let calc = matches!(
+                    dest,
+                    LayoutDest::NameByCalc(_) | LayoutDest::NumberByCalc(_)
+                );
+                let evs = [
+                    (event::OBJECT_EXIT, obj),
+                    (event::RECORD_COMMIT, None),
+                    (event::LAYOUT_EXIT, None),
+                ];
+                if calc && !evs.iter().any(|e| host.trigger(e.0, e.1).is_some()) {
+                    return v;
+                }
+                let Ok(to) = self.layout_dest(host, frame, dest) else {
+                    return v;
+                };
+                // The layout shown, or none (105): the record is committed
+                // and nothing else happens.
+                let goes = other_layout(host, to);
+                if goes {
                     leave(&mut v);
-                    commit(&mut v);
+                }
+                commit(&mut v);
+                if goes {
                     v.push((event::LAYOUT_EXIT, None));
+                }
+            }
+            // The steps that commit the open record first. 🔸 That they
+            // leave the active object too, as Go to Record.
+            (_, id::DUPLICATE_RECORD)
+                if mode != Mode::Find && Self::related_row(host).is_some() => {}
+            (
+                _,
+                id::NEW_RECORD
+                | id::DUPLICATE_RECORD
+                | id::OMIT_RECORD
+                | id::OMIT_MULTIPLE
+                | id::SHOW_OMITTED
+                | id::SORT
+                | id::UNSORT
+                | id::RELOOKUP
+                | id::REPLACE_FIELD_CONTENTS
+                | id::PERFORM_FIND_REPLACE
+                | sid::SORT_BY_FIELD
+                | sid::QUICK_FIND
+                | sid::FIND_MATCHING
+                | sid::IMPORT_RECORDS
+                | sid::EXPORT_RECORDS,
+            ) => {
+                leave(&mut v);
+                commit(&mut v);
+            }
+            (_, id::SHOW_ALL) => {
+                leave(&mut v);
+                commit(&mut v);
+                if mode != Mode::Browse {
+                    v.push((event::MODE_EXIT, None));
+                }
+            }
+            (_, sid::MODIFY_LAST_FIND) => {
+                leave(&mut v);
+                commit(&mut v);
+                if mode != Mode::Find {
+                    v.push((event::MODE_EXIT, None));
+                }
+            }
+            (_, id::PERFORM_FIND | sid::CONSTRAIN | sid::EXTEND) => {
+                leave(&mut v);
+                commit(&mut v);
+                // No criteria (400): Find mode stays.
+                let finds = s.options & fmp12::scripts::opt::RESTORE != 0
+                    || matches!(&s.params, StepParams::Find { restore: true, .. })
+                    || host
+                        .window()
+                        .requests
+                        .iter()
+                        .any(|r| !r.criteria.is_empty());
+                if mode != Mode::Browse && finds {
+                    v.push((event::MODE_EXIT, None));
+                }
+            }
+            (_, sid::GO_TO_RELATED_RECORD) => {
+                let Ok((target, layout, fits)) = Self::related_to(host, s) else {
+                    return v;
+                };
+                // A new window: the one left behind keeps its layout.
+                let stays = s.options & crate::steps::bit::NEW_WINDOW != 0 && fits.is_ok();
+                if !stays {
+                    leave(&mut v);
+                }
+                commit(&mut v);
+                if !stays
+                    && other_layout(host, layout)
+                    && host.trigger(event::LAYOUT_EXIT, None).is_some()
+                    && Self::related_records(host, s, target).is_ok()
+                {
+                    v.push((event::LAYOUT_EXIT, None));
+                }
+            }
+            (_, crate::datafiles::GO_TO_LIST_OF_RECORDS) => {
+                leave(&mut v);
+                commit(&mut v);
+                let to = s.inline_id().filter(|_| s.arg == 5);
+                if to.is_some_and(|l| {
+                    other_layout(host, l)
+                        && host.db().layout_access(l) != fmp12::security::NO_ACCESS
+                }) {
+                    v.push((event::LAYOUT_EXIT, None));
+                }
+            }
+            // The field stays active in the window left behind.
+            (_, sid::SELECT_WINDOW) if open => {
+                let name = self.window_name(host, frame, s).ok().flatten();
+                if name.is_some_and(|n| matches!(self.window_at(host, &n), Ok(Some(_)))) {
+                    commit(&mut v);
                 }
             }
             (StepParams::GoToField { field, .. }, _) => {
@@ -197,6 +321,7 @@ impl Engine {
                 if front {
                     leave(&mut v);
                     commit(&mut v);
+                    v.push((event::LAYOUT_EXIT, None));
                 }
                 v.push((event::WINDOW_CLOSE, None));
                 if front && self.windows.is_empty() {
@@ -208,22 +333,27 @@ impl Engine {
         v
     }
 
-    /// What the post triggers compare after the step about to run;
-    /// `None` while a triggered script runs.
-    pub(crate) fn watch(&self, run: &Run, host: &mut dyn Host) -> Option<Seen> {
-        (!run.in_trigger()).then(|| seen(self, host))
+    /// What the post triggers compare after the step about to run.
+    pub(crate) fn watch(&self, host: &mut dyn Host) -> Seen {
+        seen(self, host)
     }
 
     /// After a step: pushes the post triggers of what it changed (the
     /// first event's script on top, so it runs first). True if any.
     pub(crate) fn post_triggers(&mut self, run: &mut Run, host: &mut dyn Host, was: Seen) -> bool {
-        if run.stack.is_empty() || run.in_trigger() {
+        if run.stack.is_empty() {
             return false;
         }
         let now = seen(self, host);
         let mut evs: Vec<Ev> = Vec::new();
         if now.windows > was.windows {
+            // 🔸 OnWindowOpen first: the order of the two kinds was not seen.
             evs.push((event::WINDOW_OPEN, None));
+            evs.push((event::LAYOUT_ENTER, None));
+            evs.push((event::MODE_ENTER, None));
+            if now.record.is_some() {
+                evs.push((event::RECORD_LOAD, None));
+            }
         } else if now.name == was.name && now.windows == was.windows {
             let layout = now.layout != was.layout;
             if layout {
@@ -238,7 +368,11 @@ impl Engine {
             if now.view != was.view {
                 evs.push((event::VIEW_CHANGE, None));
             }
-            if let Some(o) = now.focus.filter(|_| now.focus != was.focus || layout) {
+            // Another record: its field is entered again (SCR-04 §2.6). Not
+            // after a step that moved nothing: its error stays the last one.
+            let again = now.mode == was.mode && now.record != was.record;
+            let entered = now.focus != was.focus || layout || again;
+            if let Some(o) = now.focus.filter(|_| entered) {
                 evs.push((event::OBJECT_ENTER, Some(o)));
             }
         }
@@ -254,6 +388,10 @@ impl Engine {
         let Some((script, param)) = host.trigger(ev.0, ev.1) else {
             return false;
         };
+        let by = Some(fired(ev, host));
+        if run.stack.frames.iter().any(|f| f.body.fired == by) {
+            return false;
+        }
         let Some(i) = self.scripts.iter().position(|s| s.id == script) else {
             return false;
         };
@@ -274,6 +412,7 @@ impl Engine {
         let saved = file.then(|| self.session.save());
         if let Some(c) = run.stack.top_mut() {
             c.body.kind = kind;
+            c.body.fired = by;
             c.body.saved = saved;
         }
         if file {

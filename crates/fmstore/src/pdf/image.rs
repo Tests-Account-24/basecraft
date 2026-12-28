@@ -60,6 +60,40 @@ pub fn png_size(d: &[u8]) -> Option<(u32, u32)> {
     Some((be(16)?, be(20)?))
 }
 
+/// The rows of `stride` bytes under PNG's filters (a byte before each
+/// row), `bpp` bytes a pixel; bytes past the last whole row are left out.
+pub(super) fn unfilter(raw: &[u8], stride: usize, bpp: usize) -> Option<Vec<u8>> {
+    let mut px = vec![0u8; raw.len() / (stride + 1) * stride];
+    for (y, row) in raw.chunks_exact(stride + 1).enumerate() {
+        let (f, src) = row.split_first()?;
+        let (done, cur) = px.split_at_mut(y * stride);
+        let prev = if y > 0 {
+            &done[(y - 1) * stride..]
+        } else {
+            &[][..]
+        };
+        let cur = &mut cur[..stride];
+        for i in 0..stride {
+            let a = if i >= bpp { cur[i - bpp] } else { 0 };
+            let b = prev.get(i).copied().unwrap_or(0);
+            let c = if i >= bpp {
+                prev.get(i - bpp).copied().unwrap_or(0)
+            } else {
+                0
+            };
+            cur[i] = src[i].wrapping_add(match f {
+                0 => 0,
+                1 => a,
+                2 => b,
+                3 => ((u16::from(a) + u16::from(b)) / 2) as u8,
+                4 => paeth(a, b, c),
+                _ => return None,
+            });
+        }
+    }
+    Some(px)
+}
+
 /// Decodes a PNG (see the module notes for what is supported).
 pub fn decode_png(d: &[u8]) -> Option<Pixels> {
     let (width, height) = png_size(d)?;
@@ -99,35 +133,7 @@ pub fn decode_png(d: &[u8]) -> Option<Pixels> {
     if raw.len() < need {
         return None;
     }
-    let mut px = vec![0u8; h * stride];
-    for y in 0..h {
-        let f = raw[y * (stride + 1)];
-        let src = &raw[y * (stride + 1) + 1..(y + 1) * (stride + 1)];
-        let (done, cur) = px.split_at_mut(y * stride);
-        let prev = if y > 0 {
-            &done[(y - 1) * stride..]
-        } else {
-            &[][..]
-        };
-        let cur = &mut cur[..stride];
-        for i in 0..stride {
-            let a = if i >= bpp { cur[i - bpp] } else { 0 };
-            let b = prev.get(i).copied().unwrap_or(0);
-            let c = if i >= bpp {
-                prev.get(i - bpp).copied().unwrap_or(0)
-            } else {
-                0
-            };
-            cur[i] = src[i].wrapping_add(match f {
-                0 => 0,
-                1 => a,
-                2 => b,
-                3 => ((u16::from(a) + u16::from(b)) / 2) as u8,
-                4 => paeth(a, b, c),
-                _ => return None,
-            });
-        }
-    }
+    let px = unfilter(&raw[..need], stride, bpp)?;
     let split = |n: usize| -> (Vec<u8>, Vec<u8>) {
         let mut color = Vec::with_capacity(w * h * n);
         let mut alpha = Vec::with_capacity(w * h);

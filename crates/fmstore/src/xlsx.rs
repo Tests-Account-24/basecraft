@@ -932,7 +932,7 @@ pub enum XCell {
     Num(String),
 }
 
-/// The first sheet of an `.xlsx` workbook.
+/// A sheet of an `.xlsx` workbook.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Workbook {
     pub sheet: String,
@@ -985,30 +985,54 @@ fn resolve(base: &str, target: &str) -> String {
     parts.join("/")
 }
 
-/// Reads an `.xlsx` file (module notes): `[Content_Types].xml` names the
-/// workbook, whose first sheet is read with the shared strings. `None`
-/// when it is not one.
-pub fn read_xlsx(data: &[u8]) -> Option<Workbook> {
-    let entries = unzip(data)?;
-    let part = |name: &str| {
-        entries
-            .iter()
-            .find(|e| e.0 == name)
-            .map(|e| String::from_utf8_lossy(&e.1).into_owned())
-    };
-    let wb_path = tokens(&part("[Content_Types].xml")?).find_map(|t| match t {
+/// The part `name` of an archive, as text.
+fn part_of(entries: &[(String, Vec<u8>)], name: &str) -> Option<String> {
+    let e = entries.iter().find(|e| e.0 == name)?;
+    Some(String::from_utf8_lossy(&e.1).into_owned())
+}
+
+/// The workbook's path in the archive (`[Content_Types].xml` names it) and
+/// its sheets, in order: name and relationship.
+type Sheets = (String, Vec<(String, String)>);
+fn sheets_of(entries: &[(String, Vec<u8>)]) -> Option<Sheets> {
+    let wb_path = tokens(&part_of(entries, "[Content_Types].xml")?).find_map(|t| match t {
         Tok::Open(n, a, _) if n == "Override" => {
             let main = attr(&a, "ContentType")?.ends_with(".sheet.main+xml");
             main.then(|| attr(&a, "PartName").map(|p| p.trim_start_matches('/').to_string()))?
         }
         _ => None,
     })?;
-    let (sheet, rid) = tokens(&part(&wb_path)?).find_map(|t| match t {
-        Tok::Open(n, a, _) if n == "sheet" => {
-            Some((attr(&a, "name")?.to_string(), attr(&a, "id")?.to_string()))
-        }
-        _ => None,
-    })?;
+    let sheets = tokens(&part_of(entries, &wb_path)?)
+        .filter_map(|t| match t {
+            Tok::Open(n, a, _) if n == "sheet" => {
+                Some((attr(&a, "name")?.to_string(), attr(&a, "id")?.to_string()))
+            }
+            _ => None,
+        })
+        .collect();
+    Some((wb_path, sheets))
+}
+
+/// The names of an `.xlsx` file's sheets, in order; none when it is not one.
+pub fn sheet_names(data: &[u8]) -> Vec<String> {
+    let sheets = unzip(data).and_then(|e| sheets_of(&e));
+    sheets.map_or_else(Vec::new, |s| s.1.into_iter().map(|s| s.0).collect())
+}
+
+/// [`read_sheet`] of the first sheet.
+pub fn read_xlsx(data: &[u8]) -> Option<Workbook> {
+    read_sheet(data, None)
+}
+
+/// Reads an `.xlsx` file (module notes): its sheet `name`, or the first
+/// one, with the shared strings. `None` when it is not one, or has no such
+/// sheet.
+pub fn read_sheet(data: &[u8], name: Option<&str>) -> Option<Workbook> {
+    let entries = unzip(data)?;
+    let part = |name: &str| part_of(&entries, name);
+    let (wb_path, sheets) = sheets_of(&entries)?;
+    let named = |s: &(String, String)| name.is_none_or(|n| s.0.to_lowercase() == n.to_lowercase());
+    let (sheet, rid) = sheets.into_iter().find(named)?;
     let file = wb_path.rsplit('/').next().unwrap_or_default();
     let rels_path = resolve(&wb_path, &format!("_rels/{file}.rels"));
     let rels = part(&rels_path).unwrap_or_default();

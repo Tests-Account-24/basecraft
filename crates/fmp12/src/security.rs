@@ -1665,7 +1665,7 @@ fn write_accounts(
             ));
         }
         let now = time(&a.stamp);
-        let id = store::create_account(out, &a.name, &a.password, a.privilege_set, now, who)
+        let id = store::create_account(out, &a.name, &a.password, a.privilege_set, a.id, now, who)
             .map_err(e)?;
         let c = AccountChange {
             active: (!a.active).then_some(false),

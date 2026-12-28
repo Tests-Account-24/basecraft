@@ -219,7 +219,8 @@ pub mod field_flags {
     };
     /// Drop-down list: "Include arrow icon to show and hide list"; drop-down
     /// calendar: "Include icon to show and hide calendar" (FileMaker 26 drew
-    /// no icon once it was cleared on a template copy).
+    /// no icon once it was cleared on a template copy). Not `0x80000`, set
+    /// with it on new objects (LAY-15 §2.1).
     pub const ARROW: u64 = 0x400;
     /// Edit box: "Auto-complete using previously entered values"; drop-down
     /// list: "Auto-complete using value list".
@@ -229,8 +230,8 @@ pub mod field_flags {
     pub const CONCEALED: u64 = 0x200000;
     /// "Include field for Quick Find" unchecked (Inspector › Data › Behavior).
     pub const NO_QUICK_FIND: u64 = 0x8000;
-    /// Checkbox set, radio button set, pop-up menu, drop-down list: "Allow
-    /// entry of other values" (the "Other…" item). FileMaker 26 on a copy of
+    /// Checkbox set, radio button set, pop-up menu: "Allow entry of other
+    /// values" (the "Other…" item, LAY-15 §2.1). FileMaker 26 on a copy of
     /// Contacts' Title: pop-up `0xA0421` → `0xA0420` cleared, checkbox set
     /// `0x20020` → `0x20021` set; a radio button set `0x1200E0` →
     /// `0x1200E1` set.

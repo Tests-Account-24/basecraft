@@ -59,9 +59,9 @@
 //!   (the union of the objects' bounds); one element per line, tabs; no
 //!   trailing line break. Pasted: texts, fields (by occurrence and field
 //!   name), rectangles and lines, at their bounds, in the part holding
-//!   their top, popover buttons with their popover (its size and side,
-//!   APP-09 v1.3 §2.7; 🔸 not its title nor its contents); other objects
-//!   are skipped. `Object`'s `flags` attribute
+//!   their top, popover buttons with their popover (its size, side, title
+//!   and contents, APP-09 v1.3 §2.7, v1.4 §2.9), button bars (orientation
+//!   and segments, §2.8); other objects are skipped. `Object`'s `flags` attribute
 //!   maps to the stored flags through [`layouts::flags_from_xml`] (LAY-06
 //!   v1.3 §2.5), both ways; `findMode` is not applied (LAY-05 v1.4 🔸).
 //!   An `Object` carries `type`, `key`, `LabelKey`, `name`, `flags`,
@@ -1175,7 +1175,8 @@ fn bounds(o: &Element) -> Bounds {
 }
 
 /// The popover inside popover button `e`: the `Object` with a
-/// `PopoverObj` (APP-09 v1.3 §2.7), at any depth (🔸 its exact place).
+/// `PopoverObj` (APP-09 v1.4 §2.9: in `PopoverButtonObj`; at any depth, as
+/// BaseCraft wrote it before).
 fn popover_in(e: &Element) -> Option<&Element> {
     e.children.iter().find_map(|c| match c {
         crate::xmlimport::Node::El(c) if c.name == "Object" && kid(c, "PopoverObj").is_some() => {
@@ -1184,6 +1185,13 @@ fn popover_in(e: &Element) -> Option<&Element> {
         crate::xmlimport::Node::El(c) => popover_in(c),
         crate::xmlimport::Node::Text(_) => None,
     })
+}
+
+/// The label in button `o`'s `TextObj` (APP-09 v1.4 §2.9; 🔸 its children,
+/// read as `xmlcopy` writes them).
+fn label_text(o: &Element) -> Option<String> {
+    let t = kid(kid(kid(o, "TextObj")?, "StyledText")?, "Data")?.text();
+    (!t.is_empty()).then_some(t)
 }
 
 fn is_true(e: Option<&Element>, attr: &str) -> bool {
@@ -1208,6 +1216,8 @@ struct Paster<'a> {
     out: Pasted,
     /// Scripts created by this paste: XML name → id.
     scripts: BTreeMap<String, u32>,
+    /// How deep [`Paster::objects`] is.
+    nested: u8,
 }
 
 impl Paster<'_> {
@@ -2000,9 +2010,48 @@ impl Paster<'_> {
         scripts::replace_steps(self.file, script, &steps, self.who, self.storage).map_err(file_err)
     }
 
-    /// Pastes `o`; returns its XML `key`, its new id and its
-    /// non-zero `LabelKey` ([`PastedObject`]).
-    fn object(&mut self, layout: u32, o: &Element) -> Result<Option<PastedObject>, ClipError> {
+    /// Pastes the `Object`s of `holder` (`Layout`, `PopoverObj`,
+    /// `ButtonBarObj`) at `place`, into `pasted`. A popover with no button
+    /// is skipped.
+    fn objects(
+        &mut self,
+        layout: u32,
+        holder: &Element,
+        place: Place,
+        pasted: &mut Vec<PastedObject>,
+    ) -> Result<(), ClipError> {
+        // Popovers in popovers: a hand-made snippet could exhaust the stack.
+        if self.nested >= 8 {
+            self.out.skipped.push("objects nested too deep".into());
+            return Ok(());
+        }
+        self.nested += 1;
+        let segments = holder.name == "ButtonBarObj";
+        for o in kids(holder, "Object") {
+            let t = o.attr("type").unwrap_or_default();
+            // A segment is a button or a popover button.
+            let fits = !segments || matches!(t, "Button" | "PopoverButton");
+            if kid(o, "PopoverObj").is_some() || !fits {
+                self.out.skipped.push(format!("layout object {t}"));
+                continue;
+            }
+            self.object(layout, o, place, segments, pasted)?;
+        }
+        self.nested -= 1;
+        Ok(())
+    }
+
+    /// Pastes `o` and what it holds at `place` (`segment`: a button bar's),
+    /// adding to `pasted` its XML `key`, its new id and its non-zero
+    /// `LabelKey` ([`PastedObject`]). Its new id, unless skipped.
+    fn object(
+        &mut self,
+        layout: u32,
+        o: &Element,
+        place: Place,
+        segment: bool,
+        pasted: &mut Vec<PastedObject>,
+    ) -> Result<Option<u32>, ClipError> {
         let b = bounds(o);
         let mut popover = None;
         let t = o.attr("type").unwrap_or_default();
@@ -2012,6 +2061,8 @@ impl Paster<'_> {
             "Rectangle" => layouts::OBJ_RECTANGLE,
             "Button" => layouts::OBJ_BUTTON,
             "Popover Button" | "PopoverButton" => layouts::OBJ_POPOVER_BUTTON,
+            "ButtonBar" => layouts::OBJ_BUTTON_BAR,
+            _ if kid(o, "PopoverObj").is_some() => layouts::OBJ_POPOVER,
             _ if kid(o, "Field").is_some() || kid(o, "FieldObj").is_some() => layouts::OBJ_FIELD,
             _ => 0,
         });
@@ -2039,6 +2090,26 @@ impl Paster<'_> {
             }
             layouts::OBJ_LINE | layouts::OBJ_RECTANGLE => layouts::shape_record(b, kind).into(),
             layouts::OBJ_BUTTON => self.button(o, b)?,
+            // APP-09 v1.4 §2.8: 21.1, the orientation.
+            layouts::OBJ_BUTTON_BAR if kid(o, "ButtonBarObj").is_some() => {
+                let flags = kid(o, "ButtonBarObj").and_then(|x| num::<u64>(x, "flags"));
+                layouts::button_bar_record(b, flags.unwrap_or(0)).into()
+            }
+            // v1.3 §2.7 the side, v1.4 §2.9 the options and the title.
+            layouts::OBJ_POPOVER => {
+                let n = |k| kid(o, "PopoverObj").and_then(|x| num::<u64>(x, k));
+                let side = n("position").filter(|s| *s <= 3).unwrap_or(0);
+                let title = kid(o, "TitleCalc").and_then(|t| kid(t, "Calculation"));
+                let label = match title.map(Element::text) {
+                    None => Some(layouts::text_calc("Popover").map_err(file_err)?),
+                    Some(t) if t.is_empty() => None,
+                    Some(t) => self.compile(&t, CalcSite::Step, "popover title"),
+                };
+                NewObject {
+                    label,
+                    ..layouts::popover_record(b, n("flags").unwrap_or(0), side).into()
+                }
+            }
             layouts::OBJ_POPOVER_BUTTON => {
                 let Some(p) = popover_in(o) else {
                     self.out
@@ -2046,17 +2117,15 @@ impl Paster<'_> {
                         .push(format!("layout object {t}: no popover"));
                     return Ok(None);
                 };
-                let side = kid(p, "PopoverObj").and_then(|x| num::<u64>(x, "position"));
-                let side = side.filter(|s| *s <= 3).unwrap_or(0);
-                let title = layouts::text_calc("Popover").map_err(file_err)?;
-                let p = NewObject {
-                    label: Some(title),
-                    ..layouts::popover_record(bounds(p), side).into()
+                // The popover first (LAY-02 v1.4 §2.9), in layout coordinates.
+                let Some(p) = self.object(layout, p, Place::Auto, false, pasted)? else {
+                    return Ok(None);
                 };
-                let p = add_object(self.file, layout, p, Place::Auto, self.who, self.storage)
-                    .map_err(file_err)?;
                 popover = Some(p);
-                layouts::popover_button_record(b, p).into()
+                NewObject {
+                    text: label_text(o),
+                    ..layouts::popover_button_record(b, p).into()
+                }
             }
             layouts::OBJ_FIELD => {
                 let fe = kid(o, "Field");
@@ -2118,6 +2187,12 @@ impl Paster<'_> {
         if kind == layouts::OBJ_FIELD {
             self.field_options(o, &mut obj);
         }
+        if segment {
+            let style = ObjectStyle::default_for(crate::themes::CLASS_SEGMENT);
+            obj.record
+                .set(5, layouts::Value::Bytes(style.encode().encode()));
+            obj.text = label_text(o);
+        }
         // APP-13 v1.3 §2.6: the accessibility title and help.
         let mut acc = |name: &str| {
             let t = kid(o, name).and_then(|e| kid(e, "Calculation"))?.text();
@@ -2146,10 +2221,12 @@ impl Paster<'_> {
                 .set(5, layouts::Value::Bytes(s.encode().encode()));
         }
         // LAY-02 v1.15 §2.11.1: a field's `LocalCSS` is in `FieldObj` ›
-        // `Styles` (LAY-04 v1.2 §2.6; `FullCSS` is not read).
+        // `Styles` (LAY-04 v1.2 §2.6; `FullCSS` is not read); APP-09 v1.4
+        // §2.9: a popover's in its own `Styles`.
         let css = kid(o, "LocalCSS").or_else(|| {
-            kid(o, "FieldObj")
-                .and_then(|f| kid(f, "Styles"))
+            kid(o, "Styles")
+                .filter(|_| kind == layouts::OBJ_POPOVER)
+                .or_else(|| kid(o, "FieldObj").and_then(|f| kid(f, "Styles")))
                 .and_then(|s| kid(s, "LocalCSS"))
         });
         if let Some(css) = css.map(Element::text).filter(|c| !c.trim().is_empty()) {
@@ -2159,12 +2236,11 @@ impl Paster<'_> {
             obj.record
                 .set(5, layouts::Value::Bytes(s.encode().encode()));
         }
-        let id = add_object(self.file, layout, obj, Place::Auto, self.who, self.storage)
-            .map_err(file_err)?;
+        let id =
+            add_object(self.file, layout, obj, place, self.who, self.storage).map_err(file_err)?;
         if let Some(p) = popover {
             layouts::set_popover_button(self.file, layout, (id, p), self.who, self.storage)
                 .map_err(file_err)?;
-            self.out.created.push(("Object".into(), p, String::new()));
         }
         let given = o.attr("name").unwrap_or_default();
         if !given.is_empty() {
@@ -2180,7 +2256,17 @@ impl Paster<'_> {
                 .map_err(file_err)?;
         }
         self.out.created.push(("Object".into(), id, given.into()));
-        Ok(Some((num(o, "key"), id, label)))
+        pasted.push((num(o, "key"), id, label));
+        // v1.4 §2.8–2.9: the objects of a popover and a bar's segments.
+        let holder = match kind {
+            layouts::OBJ_POPOVER => kid(o, "PopoverObj"),
+            layouts::OBJ_BUTTON_BAR => kid(o, "ButtonBarObj"),
+            _ => None,
+        };
+        if let Some(h) = holder {
+            self.objects(layout, h, Place::Container(id), pasted)?;
+        }
+        Ok(Some(id))
     }
 
     /// LAY-04 v1.2 §2.6: `LocalCSS` rules into `s`'s override blocks:
@@ -2305,9 +2391,7 @@ impl Paster<'_> {
                 return Err(ClipError::Target("a layout"));
             };
             let mut pasted = vec![];
-            for o in kids(l, "Object") {
-                pasted.extend(self.object(layout, o)?);
-            }
+            self.objects(layout, l, Place::Auto, &mut pasted)?;
             // LAY-06 v1.7 (V23): a `LabelKey` naming an object pasted with
             // it becomes that object's new id; any other is dropped.
             for (_, field, label) in &pasted {
@@ -2347,6 +2431,7 @@ pub fn paste(
         storage,
         out: Pasted::default(),
         scripts: BTreeMap::new(),
+        nested: 0,
     };
     let done = p.run(&root, target);
     let out = p.out;

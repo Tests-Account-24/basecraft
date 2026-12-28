@@ -132,6 +132,16 @@ pub(crate) fn refused_in(ui: &egui::Ui) -> Option<egui::Id> {
     ui.data(|d| d.get_temp(refused_in_id()))
 }
 
+fn told_id() -> egui::Id {
+    egui::Id::NULL.with("bc_told")
+}
+
+/// Asks for an alert with `msg`, shown by [`App::take_refusal`].
+pub(crate) fn tell(ctx: &egui::Context, msg: String) {
+    ctx.data_mut(|d| d.insert_temp(told_id(), msg));
+    ctx.request_repaint();
+}
+
 /// Asks for [`NOT_MODIFIABLE`]'s alert, shown by [`App::take_refusal`];
 /// after it, editor `edit` has the keyboard again.
 pub(crate) fn refuse(ctx: &egui::Context, edit: Option<egui::Id>) {
@@ -217,6 +227,9 @@ impl App {
 
     /// The alert of a change refused this frame ([`refuse`]), once.
     pub(crate) fn take_refusal(&mut self, ctx: &egui::Context) {
+        if let Some(msg) = ctx.data_mut(|d| d.remove_temp::<String>(told_id())) {
+            self.messages.push((String::new(), msg));
+        }
         let new = ctx.data_mut(|d| d.remove_temp::<Option<egui::Id>>(new_refusal_id()));
         let Some(edit) = new else { return };
         let msg = crate::tr(NOT_MODIFIABLE);
@@ -269,7 +282,8 @@ impl App {
             h.clear();
         }
         // The shortcut did not go to another record or Find mode.
-        if self.edits.held.is_none() && !self.asking() {
+        let waits = self.asking() || self.pre_runs() || self.leaving.shortcut.is_some();
+        if self.edits.held.is_none() && !waits {
             self.leaving.was_in = None;
         }
     }

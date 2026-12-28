@@ -408,6 +408,9 @@ struct Import {
     tables: Vec<engine::import::SourceTable>,
     src_table: usize,
     rows: Vec<Vec<String>>,
+    /// Excel source: the names of its sheets, and the one read.
+    sheets: Vec<String>,
+    sheet: usize,
     first: FirstRecord,
     order: Arrange,
     /// The occurrence imported into: the layout's until another is picked.
@@ -1317,7 +1320,7 @@ impl App {
             self.enter_find();
             return;
         }
-        if !self.commit_then(Self::modify_last_find) || !self.mode_exit() {
+        if !self.commit_then(Self::modify_last_find) || !self.mode_exit(Self::modify_last_find) {
             return;
         }
         self.mode = Some(Mode::Find);
@@ -1583,6 +1586,7 @@ impl App {
                     let rows = tables.first().map(|x| x.rows.clone()).unwrap_or_default();
                     (Format::Tab, tables, rows)
                 }
+                Err(e) if e == engine::DENIED_MESSAGE => return self.deny(),
                 Err(e) => {
                     self.error = Some(e);
                     return;
@@ -1629,6 +1633,11 @@ impl App {
             tables,
             src_table: 0,
             rows,
+            sheets: match format {
+                Format::Xlsx => fmstore::xlsx::sheet_names(&bytes),
+                _ => Vec::new(),
+            },
+            sheet: 0,
             first: match header {
                 true => FirstRecord::Names,
                 false => FirstRecord::Data,
@@ -2297,6 +2306,8 @@ impl App {
             pictures: imp.pictures.clone(),
             containers: source.map_or_else(Default::default, |t| t.containers.clone()),
             stylesheet: None,
+            // The rows are read already.
+            sheet: None,
             odbc: imp.odbc,
         };
         let result = if !imp.new_table {
@@ -3427,6 +3438,8 @@ définitivement le contenu de la rubrique \"{name}\"?"
         let mut done = None;
         let mut arrange = None;
         let mut reread = false;
+        // The sheet the rows are of.
+        let read = imp.sheet;
         let rgb = crate::chrome::rgb;
         let fr = i18n::french();
         let name = |fr_s: &'static str, en: &'static str| if fr { fr_s } else { en };
@@ -3535,6 +3548,18 @@ définitivement le contenu de la rubrique \"{name}\"?"
                     imp.src_table = i;
                     imp.rows = imp.tables[i].rows.clone();
                     arrange = Some(Arrange::Matching);
+                }
+            }
+            // 🔸 FileMaker's own prompt for a file of several sheets.
+            if imp.sheets.len() > 1 {
+                let items: Vec<_> = (imp.sheets.iter().enumerate())
+                    .map(|(i, x)| (i, x.as_str(), i == imp.sheet))
+                    .collect();
+                let cur = imp.sheets.get(imp.sheet).map_or("", |x| x.as_str());
+                let r = at(o, [300.0, 124.0, 136.0, 22.0]);
+                if let Some(i) = wpf::combo_look(ui, r, "imp_sheet", cur, true, &items, true) {
+                    imp.sheet = i;
+                    reread = true;
                 }
             }
             let action = match imp.action {
@@ -3809,7 +3834,7 @@ définitivement le contenu de la rubrique \"{name}\"?"
             ));
             wpf::text(ui, o, 36.0, 380.0, s, INK);
             crate::chrome::line(ui, at(o, [472.0, 398.0, 1.0, 130.0]), rgb(0xD5DFE5));
-            reread = source_options(ui, o, &mut imp);
+            reread |= source_options(ui, o, &mut imp);
             let s = t("Perform auto-enter options while importing");
             wpf::check_bare(
                 ui,
@@ -3898,13 +3923,22 @@ définitivement le contenu de la rubrique \"{name}\"?"
             self.messages.push((String::new(), msg));
         }
         if reread {
-            match engine::import::read_rows_in(imp.format, &imp.bytes, imp.charset, imp.delimiter) {
+            let rows = match imp.sheets.get(imp.sheet) {
+                Some(s) => engine::import::xlsx_rows(&imp.bytes, Some(s)),
+                None => {
+                    engine::import::read_rows_in(imp.format, &imp.bytes, imp.charset, imp.delimiter)
+                }
+            };
+            match rows {
                 Ok(rows) => {
                     imp.rows = rows;
                     imp.sample = 0;
                     arrange = Some(imp.order);
                 }
-                Err(e) => self.error = Some(e),
+                Err(e) => {
+                    self.error = Some(e);
+                    imp.sheet = read;
+                }
             }
         }
         if imp.action != Action::Update {
@@ -5254,6 +5288,83 @@ mod tests {
         assert_eq!(rows_of(j.app(), "Clients", "Extra")[2], "x");
         assert_eq!(rows_of(j.app(), "Clients", "Id")[2], "");
         j.finish();
+    }
+
+    /// An Excel file of several sheets: the first one's rows, and a menu
+    /// of the others under the file's name.
+    #[test]
+    fn another_sheet_of_an_excel_file() {
+        let sheet = |a: &str| {
+            format!(r#"<worksheet><row r="1"><c t="str"><v>{a}</v></c></row></worksheet>"#)
+        };
+        let (a, b) = (sheet("1"), sheet("2,5"));
+        // The third sheet's part is not there.
+        let parts = [
+            (
+                "[Content_Types].xml",
+                r#"<Types><Override PartName="/xl/workbook.xml" ContentType="a.sheet.main+xml"/></Types>"#,
+            ),
+            (
+                "xl/workbook.xml",
+                r#"<workbook><sheets><sheet name="Janvier" r:id="r1"/><sheet name="Mars" r:id="r2"/><sheet name="Avril" r:id="r3"/></sheets></workbook>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                r#"<R><Relationship Id="r1" Target="a.xml"/><Relationship Id="r2" Target="b.xml"/></R>"#,
+            ),
+            ("xl/a.xml", &a),
+            ("xl/b.xml", &b),
+        ];
+        let parts = parts.map(|(n, x)| (n, x.as_bytes().to_vec()));
+        let mut j = stock();
+        j.source("Ventes.xlsx", &fmstore::xlsx::zip(&parts, (0, 0)));
+        assert_eq!(j.app().m8.import.as_ref().unwrap().rows, [["1"]]);
+        assert!(j.pick("Janvier", "Mars"));
+        assert_eq!(j.app().m8.import.as_ref().unwrap().rows, [["2,5"]]);
+        // One that cannot be read: told, and the menu names the sheet whose
+        // rows are there.
+        assert!(j.pick("Mars", "Avril"));
+        assert!(j.h.state_mut().error.take().is_some());
+        let imp = j.app().m8.import.as_ref().unwrap();
+        assert_eq!(imp.sheets[imp.sheet], "Mars");
+        assert_eq!(imp.rows, [["2,5"]]);
+        j.run(2);
+        j.import_button();
+        assert!(j.click("OK"), "the summary");
+        // Two and a half: read in the file's (French) formats.
+        assert_eq!(rows_of(j.app(), "Clients", "Id")[2], "2.5");
+        j.finish();
+    }
+
+    /// Claris help: importing from a FileMaker file needs « Allow
+    /// exporting » in that file: refused, no dialog.
+    #[test]
+    fn import_from_a_file_that_forbids_exporting() {
+        use fmp12::security::{Account, Security, flag, save};
+        let blank = include_bytes!("../../fmp12/assets/blank.fmp12").to_vec();
+        let f = fmp12::File::from_bytes(blank).unwrap();
+        for export in [true, false] {
+            let mut sec = Security::load(&f).unwrap();
+            let admin = sec.login("Admin", "").unwrap();
+            let mut set = sec.sets[2].clone();
+            set.name = "Limited".into();
+            set.set_flag(flag::EXPORT, export);
+            let id = sec.add_set(set);
+            // The file logs in as Admin by itself: now a limited account.
+            for a in sec.accounts.iter_mut().filter(|a| a.name == "Admin") {
+                a.privilege_set = id;
+            }
+            sec.add_account(Account::new("Boss", "test123", 1));
+            let bytes = save(&f, &admin, &sec).unwrap();
+            let mut app = crate::ui_tests::shop_app();
+            app.start_import("src.fmp12".into(), bytes);
+            assert_eq!(app.m8.import.is_some(), export);
+            let said = app
+                .messages
+                .iter()
+                .any(|m| m.1 == crate::security_ui::denied());
+            assert_eq!(said, !export);
+        }
     }
 
     /// CAL-30 §2.3: the Export and Import dialogs a full-access script

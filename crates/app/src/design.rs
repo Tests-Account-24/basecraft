@@ -28,11 +28,16 @@ use fmstore::undo::Action;
 mod accessibility;
 pub(crate) mod controls_ui;
 #[cfg(test)]
+mod copy_tests;
+mod dynamic;
+#[cfg(test)]
 mod fms_corpus;
 #[cfg(test)]
 mod lay09_tests;
 #[cfg(test)]
 mod lay14_tests;
+#[cfg(test)]
+mod loc03_tests;
 pub(crate) mod objects;
 pub(crate) mod panes;
 pub(crate) mod parts_ui;
@@ -108,8 +113,8 @@ pub(crate) const CONTROLS: [(u64, u32, &str); 7] = [
 /// LAY-13 §2.1: what *Insertion › Rubrique/Contrôle* gives each item of
 /// [`CONTROLS`] (8.1, height; all 253 wide). 8.1 without `0x100000`,
 /// which FileMaker sets on the edit box and the pop-up menu but whose
-/// meaning is 🔸; `0x80000` with [`field_flags::ARROW`] is the arrow or
-/// calendar icon option (🔸 which of the two bits).
+/// meaning is 🔸; [`field_flags::ARROW`] is the arrow or calendar icon
+/// option (LAY-15 §2.1), `0x80000` a bit set with it (🔸 its meaning).
 const INSERTED: [(u64, f64); 7] = [
     (field_flags::FO_DEFAULT, 32.0),
     (
@@ -250,6 +255,8 @@ enum Drag {
         /// LAY-14 §2.3: the group member under a press on the group
         /// already selected alone; a click (no move) selects it alone.
         member: Option<u64>,
+        /// The selection before an Alt-drag's copies took its place.
+        sel: BTreeSet<u64>,
     },
     Resize {
         id: u64,
@@ -457,6 +464,49 @@ fn set_styled_text(o: &mut LayoutObject, st: fmstore::styled::Styled) {
     }
 }
 
+/// Text object `o` now reads `t` (as stored): its style runs follow the
+/// characters kept (LAY-02 §2.3), those typed take their neighbour's.
+/// A text replaced as a whole keeps the style it starts with.
+pub(crate) fn retype(o: &mut LayoutObject, t: String) {
+    let st = styled_text(o).map(|old| {
+        old.fit(&t).unwrap_or_else(|| {
+            let mut new = old.clone();
+            new.splice(0..old.text.chars().count(), t.chars().count());
+            new.text = t.clone();
+            new
+        })
+    });
+    o.text = Some(t);
+    match st {
+        Some(st) => set_styled_text(o, st),
+        None => o.text_runs.clear(),
+    }
+}
+
+/// The fonts (of the font catalogue) text object `o`'s runs set.
+pub(crate) fn run_fonts(o: &LayoutObject) -> Vec<u16> {
+    let has = |c: &fmstore::styled::CharStyle| c.has(fmstore::styled::mask::FONT);
+    let st = styled_text(o).unwrap_or_default();
+    let of = st.chars.iter().filter(|(_, c)| has(c));
+    of.map(|(_, c)| c.font()).collect()
+}
+
+/// `o`'s runs with their fonts numbered by `fonts`; one it lacks goes.
+pub(crate) fn set_run_fonts(o: &mut LayoutObject, fonts: &BTreeMap<u16, u16>) {
+    use fmstore::styled::mask::FONT;
+    if run_fonts(o).is_empty() {
+        return;
+    }
+    let Some(mut st) = styled_text(o) else { return };
+    for (_, c) in st.chars.iter_mut().filter(|(_, c)| c.has(FONT)) {
+        match fonts.get(&c.font()) {
+            Some(f) => c.set_font(*f),
+            None => c.set_mask(c.mask() & !FONT),
+        }
+    }
+    set_styled_text(o, st);
+}
+
 /// The width the Insert menu gives a one-line text (LAY-09 v1.10–v1.11).
 // ponytail: Helvetica widths at 12 points + 12 (43 and 47 pt for `<<t>>`,
 // `<<n>>` as in FileMaker; within a few points elsewhere).
@@ -564,6 +614,8 @@ pub struct Designer {
     /// Dynamic Guides, both on by default.
     pub snap_guides: bool,
     pub dynamic_guides: bool,
+    /// LAY-14 v1.4 §2.10: the press has moved far enough to be a drag.
+    dragging: bool,
     /// LAY-14 §2.6: View › Page Breaks (off by default).
     pub show_page_breaks: bool,
     /// LAY-14 v1.3 §2.9: page breaks, rulers and grid as last written to
@@ -652,15 +704,28 @@ fn subtree(l: &Layout, id: u64) -> BTreeSet<u64> {
 
 /// `ids` with their contents, a popover button's popover included.
 fn with_contents(l: &Layout, ids: impl IntoIterator<Item = u64>) -> BTreeSet<u64> {
-    let mut all: BTreeSet<u64> = ids.into_iter().flat_map(|id| subtree(l, id)).collect();
-    let popovers = l
-        .objects
-        .iter()
-        .filter(|o| o.kind == fmp12::layouts::kind::POPOVER_BUTTON && all.contains(&o.id))
-        .filter_map(|o| o.popover);
-    let popovers: BTreeSet<u64> = popovers.flat_map(|p| subtree(l, p)).collect();
-    all.extend(popovers);
-    all
+    let within = |ids: BTreeSet<u64>| -> BTreeSet<u64> {
+        (l.objects.iter())
+            .filter(|o| ids.contains(&o.id) || ancestors(l, o).iter().any(|a| ids.contains(a)))
+            .map(|o| o.id)
+            .collect()
+    };
+    let mut all = within(ids.into_iter().collect());
+    // Again for the popover buttons in a popover.
+    loop {
+        let popovers: BTreeSet<u64> = l
+            .objects
+            .iter()
+            .filter(|o| o.kind == fmp12::layouts::kind::POPOVER_BUTTON && all.contains(&o.id))
+            .filter_map(|o| o.popover.filter(|p| !all.contains(p)))
+            .collect();
+        // A popover that is not on the layout adds nothing.
+        let more = within(popovers);
+        if more.is_empty() {
+            return all;
+        }
+        all.extend(more);
+    }
 }
 
 /// Front panel of a tab control: field 6, else its first panel.
@@ -822,6 +887,7 @@ impl Designer {
             show_guides: true,
             snap_guides: true,
             dynamic_guides: true,
+            dragging: false,
             show_page_breaks: view[0],
             kept_view: view,
             style_clip: None,
@@ -859,8 +925,7 @@ impl Designer {
         {
             let t = self.stored_text(t);
             if o.text.as_deref() != Some(t.as_str()) {
-                o.text = Some(t);
-                o.text_runs.clear();
+                retype(o, t);
             }
         }
         l
@@ -921,7 +986,8 @@ impl Designer {
             if let Some(o) = self.layout.objects.iter_mut().find(|o| o.id == id)
                 && let Some(t) = &o.text
             {
-                o.text = Some(doc.db.merge_stored(t, to));
+                let t = doc.db.merge_stored(t, to);
+                retype(o, t);
             }
         }
         doc.layouts[self.index] = self.layout.clone();
@@ -1198,6 +1264,104 @@ impl Designer {
         hit.is_some()
     }
 
+    /// Check Layout… opens (LOC-03 v1.4 §2.1.3): the text being typed is
+    /// done, and what the check changes is an undo step of its own.
+    /// Returns the text objects, stored, in the order they were made;
+    /// those in groups, tab panels and buttons too (🔸), but not the
+    /// labels of button objects nor the tabs' names (🔸).
+    pub(crate) fn start_spelling(&mut self) -> Vec<(u64, String)> {
+        self.end_text_edit();
+        self.touched = None;
+        self.spelling_texts()
+    }
+
+    fn spelling_texts(&self) -> Vec<(u64, String)> {
+        let texts = self.layout.objects.iter();
+        let mut texts: Vec<_> = texts
+            .filter(|o| o.kind == kind::TEXT)
+            .filter_map(|o| Some((o.id, o.text.clone()?)))
+            .collect();
+        texts.sort_by_key(|t| t.0);
+        texts
+    }
+
+    /// 🔸 Locked objects, or those inside one, are checked but not changed.
+    fn held(&self, o: &LayoutObject) -> bool {
+        let up = |id: &u64| self.object(*id).is_some_and(Self::locked);
+        Self::locked(o) || ancestors(&self.layout, o).iter().any(up)
+    }
+
+    /// The check stops on a word of text object `id`: it is fitted to its
+    /// text, whatever the answer.
+    pub(crate) fn spelling_stop(&mut self, doc: &Doc, id: u64) {
+        if self.object(id).is_some_and(|o| !self.held(o)) {
+            // FileMaker cannot undo a check (§2.1.3). BaseCraft can, on
+            // purpose: one step for all it changed.
+            self.touch("spelling");
+            self.fit_spelled(doc, &[id], false);
+        }
+    }
+
+    /// *Remplacer*: `old` becomes `new` wherever it stands in the text
+    /// objects, in the style of its first character (🔸 with several
+    /// runs), and the objects changed are fitted. False when one holding
+    /// it was left as it is (locked, or its styles not read).
+    pub(crate) fn replace_word(&mut self, doc: &Doc, old: &str, new: &str) -> bool {
+        if old == new {
+            return true;
+        }
+        self.touch("spelling");
+        let mut all = true;
+        // Those whose text held in their width follow it when it grows;
+        // a text wrapped on several lines keeps its width.
+        let (mut inside, mut wrapped) = (Vec::new(), Vec::new());
+        for (id, mut text) in self.spelling_texts() {
+            if fmstore::spelling::occurrences(&text, old).is_empty() {
+                continue;
+            }
+            let Some(o) = self.object(id) else { continue };
+            let Some(mut st) = styled_text(o).filter(|_| !self.held(o)) else {
+                all = false;
+                continue;
+            };
+            // (Without the margin of 12 a fitted text gets.)
+            let fits = self.text_fit(doc, o).0 - 12.0 <= o.bounds.right - o.bounds.left;
+            for r in fmstore::spelling::occurrences(&text, old).into_iter().rev() {
+                let at = text[..r.start].chars().count();
+                st.splice(at..at + old.chars().count(), new.chars().count());
+                text.replace_range(r, new);
+                st.text.clone_from(&text);
+            }
+            if let Some(o) = self.object_mut(id) {
+                o.text = Some(text);
+                if !o.text_runs.is_empty() {
+                    set_styled_text(o, st);
+                }
+            }
+            if fits { &mut inside } else { &mut wrapped }.push(id);
+        }
+        self.fit_spelled(doc, &inside, true);
+        self.fit_spelled(doc, &wrapped, false);
+        all
+    }
+
+    /// [`Designer::fit_texts`], and the groups around those resized fitted
+    /// to them.
+    fn fit_spelled(&mut self, doc: &Doc, ids: &[u64], grow: bool) {
+        for &id in ids {
+            let was = self.object(id).map(|o| o.bounds.clone());
+            self.fit_texts(doc, &[id], grow);
+            let Some(o) = self.object(id).filter(|o| Some(&o.bounds) != was.as_ref()) else {
+                continue;
+            };
+            for g in ancestors(&self.layout, o) {
+                if self.object(g).is_some_and(|g| g.kind == kind::GROUP) {
+                    self.refit_group(g);
+                }
+            }
+        }
+    }
+
     fn locked(o: &LayoutObject) -> bool {
         o.options & fmp12::layouts::LOCKED != 0
     }
@@ -1409,7 +1573,7 @@ impl Designer {
                     } else {
                         fmstore::layouts::TEXT_CALC
                     };
-                    o.text = Some(t);
+                    retype(o, t);
                     // LAY-09 v1.5 §2.5: typed text sets the placeholder
                     // bit by what it holds.
                     o.text_flags = o
@@ -1417,9 +1581,6 @@ impl Designer {
                         .filter(|_| new)
                         .map(|f| f & fmstore::layouts::TEXT_WRAP | placeholders | calc);
                     self.typed.insert(id);
-                    // ponytail: style runs index the old text; an edited
-                    // text loses them (FileMaker keeps them per character).
-                    o.text_runs.clear();
                 }
             }
         }
@@ -1550,7 +1711,7 @@ impl Designer {
             // slide panel dragged alone came out of its control).
             .filter(|o| {
                 !matches!(o.kind, kind::TAB_PANEL | kind::SLIDE_PANEL | kind::GROUP)
-                    && visible(l, o)
+                    && self.shown(l, o)
             })
             .filter(|o| rect_of(&l.absolute(o)).expand(3.0).contains(p))
             .max_by_key(|o| {
@@ -1592,7 +1753,7 @@ impl Designer {
     fn handle_at(&self, p: Pos2) -> Option<(u64, usize)> {
         for id in &self.sel {
             let Some(o) = self.object(*id) else { continue };
-            if Self::locked(o) {
+            if Self::locked(o) || self.in_hidden_popover(&self.layout, o) {
                 continue;
             }
             let r = rect_of(&self.layout.absolute(o));
@@ -1637,6 +1798,7 @@ impl Designer {
         self.caret = None;
         self.text_point = None;
         self.touched = None;
+        self.dragging = false;
         if let Some(vertical) = ruler {
             let at = if vertical { p.x } else { p.y } as f64;
             self.layout.guides.push(Guide { vertical, at });
@@ -1657,6 +1819,10 @@ impl Designer {
                 start: p,
                 orig: self.layout.clone(),
             });
+            return;
+        }
+        // APP-09 v1.4 §2.10 (B32): a popover's × hides it.
+        if self.hide_popover_at(p) {
             return;
         }
         if let Some(index) = self
@@ -1712,6 +1878,14 @@ impl Designer {
             .filter(|i| self.object(*i).and_then(|o| o.parent) == hit);
         match hit {
             Some(id) => {
+                // APP-09 v1.4 §2.9 (B31): a click in an open popover places
+                // what Insert makes next.
+                if self
+                    .object(id)
+                    .is_some_and(|o| o.kind == fmp12::layouts::kind::POPOVER)
+                {
+                    self.place = Some(p);
+                }
                 if shift {
                     if !self.sel.remove(&id) {
                         self.sel.insert(id);
@@ -1720,6 +1894,7 @@ impl Designer {
                     self.sel = BTreeSet::from([id]);
                 }
                 let before = self.layout.clone();
+                let sel = self.sel.clone();
                 if dup {
                     // The copies, in place and selected: the drag moves them,
                     // one « Nouveau » step (the originals stay).
@@ -1731,6 +1906,7 @@ impl Designer {
                     orig: self.layout.clone(),
                     before: Box::new(before),
                     member,
+                    sel,
                 });
             }
             None => {
@@ -1771,8 +1947,9 @@ impl Designer {
     }
 
     /// The move (dx, dy) adjusted so that the moved box snaps: its
-    /// left/top corner to the grid, its edges to the guides.
-    fn snapped(&self, b: &Bounds, dx: f64, dy: f64) -> (f64, f64) {
+    /// left/top corner to the grid, its edges to the guides, then to the
+    /// `others` around it (Dynamic Guides).
+    fn snapped(&self, b: &Bounds, others: &[Bounds], dx: f64, dy: f64) -> (f64, f64) {
         let (mut dx, mut dy) = (dx, dy);
         let g = GRID as f64;
         if self.snap_grid {
@@ -1788,7 +1965,11 @@ impl Designer {
             .iter()
             .filter_map(|v| snap_to(*v, &ys))
             .min_by(|a, b| a.abs().total_cmp(&b.abs()));
-        (dx + sx.unwrap_or(0.0), dy + sy.unwrap_or(0.0))
+        let (dx, dy) = (dx + sx.unwrap_or(0.0), dy + sy.unwrap_or(0.0));
+        let mut b = b.clone();
+        shift(&mut b, dx, dy);
+        let (gx, gy) = self.dynamic_snap(&b, others, dynamic::WHOLE);
+        (dx + gx, dy + gy)
     }
 
     /// A point snapped to the grid and the guides (creation, resizing).
@@ -1807,6 +1988,7 @@ impl Designer {
     }
 
     fn drag_to(&mut self, p: Pos2) {
+        self.dragging = true;
         let movable = self.movable();
         match &self.drag {
             Some(Drag::Move { start, orig, .. }) => {
@@ -1820,7 +2002,10 @@ impl Designer {
                         .map(|o| l.absolute(o)),
                 );
                 let (dx, dy) = match bb {
-                    Some(b) => self.snapped(&b, d.x as f64, d.y as f64),
+                    Some(b) => {
+                        let others = dynamic::targets(&l, &(&movable | &self.controls.hidden));
+                        self.snapped(&b, &others, d.x as f64, d.y as f64)
+                    }
                     None => (d.x as f64, d.y as f64),
                 };
                 for o in l.objects.iter_mut().filter(|o| movable.contains(&o.id)) {
@@ -1843,28 +2028,31 @@ impl Designer {
                 let abs = l.absolute(o);
                 let (ox, oy) = (abs.left - o.bounds.left, abs.top - o.bounds.top);
                 let mut b = abs;
+                let moved = dynamic::handle_moves(handle);
+                let [[left, _, right], [top, _, bottom]] = moved;
                 let (x, y) = self.snap_point(
-                    if matches!(handle, 0 | 6 | 7) {
-                        b.left
-                    } else {
-                        b.right
-                    } + d.x as f64,
-                    if matches!(handle, 0..=2) {
-                        b.top
-                    } else {
-                        b.bottom
-                    } + d.y as f64,
+                    if left { b.left } else { b.right } + d.x as f64,
+                    if top { b.top } else { b.bottom } + d.y as f64,
                 );
-                if matches!(handle, 0 | 6 | 7) {
+                let set = |b: &Bounds, x: f64, y: f64| Bounds {
+                    left: if left { x } else { b.left },
+                    right: if right { x } else { b.right },
+                    top: if top { y } else { b.top },
+                    bottom: if bottom { y } else { b.bottom },
+                };
+                let others = dynamic::targets(&l, &(&BTreeSet::from([id]) | &self.controls.hidden));
+                let (gx, gy) = self.dynamic_snap(&set(&b, x, y), &others, moved);
+                let (x, y) = (x + gx, y + gy);
+                if left {
                     b.left = x.min(b.right - 1.0);
                 }
-                if matches!(handle, 2..=4) {
+                if right {
                     b.right = x.max(b.left + 1.0);
                 }
-                if matches!(handle, 0..=2) {
+                if top {
                     b.top = y.min(b.bottom);
                 }
-                if matches!(handle, 4..=6) {
+                if bottom {
                     b.bottom = y.max(b.top);
                 }
                 if let Some(o) = l.objects.iter_mut().find(|o| o.id == id) {
@@ -1872,6 +2060,7 @@ impl Designer {
                     o.bounds = b;
                 }
                 self.layout = l;
+                self.relayout_bar(id);
             }
             Some(Drag::Part { index, start, orig }) => {
                 let p0 = &orig.parts[*index];
@@ -1897,8 +2086,13 @@ impl Designer {
 
     fn release(&mut self) {
         match self.drag.take() {
+            // Not moved far enough: a click, an Alt-drag's copies go.
+            Some(Drag::Move { before, sel, .. }) if !self.dragging && *before != self.layout => {
+                self.layout = *before;
+                self.sel = sel;
+            }
             Some(Drag::Move { before, member, .. }) => {
-                if let Some(m) = member.filter(|_| *before == self.layout) {
+                if let Some(m) = member.filter(|_| !self.dragging) {
                     self.sel = BTreeSet::from([m]);
                     self.member_pick = true;
                 }
@@ -1932,7 +2126,7 @@ impl Designer {
                     .objects
                     .iter()
                     .filter(|o| {
-                        !matches!(o.kind, kind::TAB_PANEL | kind::SLIDE_PANEL) && visible(l, o)
+                        !matches!(o.kind, kind::TAB_PANEL | kind::SLIDE_PANEL) && self.shown(l, o)
                     })
                     .filter(|o| m.contains_rect(rect_of(&l.absolute(o))))
                     .map(|o| self.outer_group(o.id))
@@ -1967,7 +2161,7 @@ impl Designer {
                     kind::PORTAL | kind::TAB_PANEL | kind::SLIDE_PANEL | 15
                 )
             })
-            .filter(|c| !not.contains(&c.id) && visible(l, c))
+            .filter(|c| !not.contains(&c.id) && self.shown(l, c))
             .filter(|c| rect_of(&l.absolute(c)).expand(0.5).contains_rect(r))
             // The innermost, then the frontmost (first in the list).
             .max_by_key(|c| {
@@ -2406,6 +2600,7 @@ impl Designer {
                     o.bounds.bottom = o.bounds.top + h;
                 }
             }
+            self.relayout_bar(id);
         }
     }
 
@@ -2800,7 +2995,7 @@ impl Designer {
 
     /// The selected objects with their contents, top ones at their place
     /// on the layout.
-    fn copies(&self) -> Vec<LayoutObject> {
+    pub(crate) fn copies(&self) -> Vec<LayoutObject> {
         let l = &self.layout;
         let top = self.movable_or_locked();
         let ids = with_contents(l, top.iter().copied());
@@ -2809,8 +3004,9 @@ impl Designer {
             .filter(|o| ids.contains(&o.id))
             .map(|o| {
                 let mut o = o.clone();
-                // Copied objects keep their place on the layout.
-                if top.contains(&o.id) {
+                // Copied objects keep their place on the layout, a
+                // button's popover too.
+                if o.parent.is_none_or(|p| !ids.contains(&p)) {
                     o.bounds = l.absolute(&o);
                     o.parent = None;
                 }
@@ -2833,8 +3029,42 @@ impl Designer {
     /// the layout they came from, they land 10 points down and right of
     /// any object still at their place.
     pub fn paste(&mut self) {
-        let objs = CLIPBOARD.lock().map(|c| c.clone()).unwrap_or_default();
+        let objs = Self::clipboard();
         self.paste_objects(objs, 0.0);
+    }
+
+    /// The objects last copied, in any file.
+    pub(crate) fn clipboard() -> Vec<LayoutObject> {
+        CLIPBOARD.lock().map(|c| c.clone()).unwrap_or_default()
+    }
+
+    /// Picture `id` of the file, or added since the layout was opened.
+    pub(crate) fn stored_picture(&self, doc: &Doc, id: u32) -> Option<fmp12::containers::Stored> {
+        let new = self.extra.pictures.get(&id);
+        new.or_else(|| doc.db.pictures.get(&id)).cloned()
+    }
+
+    /// The id of picture `p` in this file, added when it has none like it.
+    pub(crate) fn add_picture(&mut self, doc: &Doc, p: &fmp12::containers::Stored) -> u32 {
+        let mut all = doc.db.pictures.iter().chain(&self.extra.pictures);
+        match all.find(|(_, x)| x.streams == p.streams) {
+            Some((id, _)) => *id,
+            None => self.new_picture(doc, p.clone()),
+        }
+    }
+
+    /// The catalogue id of a font in `doc`'s file, added when missing.
+    pub(crate) fn ensure_font(
+        &mut self,
+        doc: &mut Doc,
+        name: &str,
+        face: Option<&str>,
+    ) -> Option<u16> {
+        let id = crate::textstyle::ensure_font(doc, name, face)?;
+        if !self.fonts.iter().any(|f| f.0 == i64::from(id)) {
+            self.fonts.push((i64::from(id), name.to_string()));
+        }
+        Some(id)
     }
 
     /// The ids Copy takes (the selection with its contents), or `None`
@@ -2881,6 +3111,8 @@ impl Designer {
                 o.id = map[&o.id];
                 o.parent = o.parent.and_then(|p| map.get(&p).copied());
                 o.active_child = o.active_child.and_then(|p| map.get(&p).copied());
+                // A button bar's active segment (LAY-02 field 21.2).
+                o.selected = o.selected.and_then(|p| map.get(&p).copied());
                 // A popover and its button, pasted together.
                 o.popover = o.popover.and_then(|p| map.get(&p).copied());
                 // LAY-06 v1.7 (V23): a label pasted with its field gets
@@ -2907,16 +3139,7 @@ impl Designer {
 
     /// Edit › Duplicate (Ctrl+D): a copy 10 points down and right.
     pub fn duplicate(&mut self) {
-        let before = CLIPBOARD.lock().map(|c| c.clone()).unwrap_or_default();
-        self.copy();
-        let objs = CLIPBOARD.lock().map(|c| c.clone()).unwrap_or_default();
-        if let Ok(mut c) = CLIPBOARD.lock() {
-            *c = before;
-        }
-        if self.sel.is_empty() {
-            return;
-        }
-        self.paste_objects(objs, 10.0);
+        self.paste_objects(self.copies(), 10.0);
     }
 
     // ---- Parts -------------------------------------------------------
@@ -3084,7 +3307,7 @@ impl Designer {
         let layout_to = (l.table_occurrence & 0xFFF) as u32;
         let table = doc.db.table_of(layout_to).map(|t| t.id).unwrap_or(0);
         for o in l.objects.iter().rev() {
-            if !visible(&l, o) || matches!(o.kind, kind::TAB_PANEL | kind::GROUP) {
+            if !self.shown(&l, o) || matches!(o.kind, kind::TAB_PANEL | kind::GROUP) {
                 continue;
             }
             let lk = look::resolve(theme, &ObjectStyle::parse(&o.style_raw));
@@ -3107,6 +3330,9 @@ impl Designer {
             let (r, _turn) = crate::display::Turn::start(&painter, o, r);
             paint_object(&painter, doc, &pics, &l, o, &lk, r, table, layout_to);
             crate::chrome::object_node(ui, doc, o, &lk, r);
+            if o.kind == fmp12::layouts::kind::POPOVER {
+                objects::popover_cross(ui, &painter, o.id, r);
+            }
         }
         // Part boundaries and labels: a 20 pt column, the name upright.
         let font = egui::FontId::proportional(9.0);
@@ -3167,8 +3393,11 @@ impl Designer {
             let paper = crate::preview::paper(doc.page_setup, &l);
             let x = page.left() + (paper.width - paper.margins[1] - paper.margins[3]) as f32;
             let line = |from: egui::Pos2, to: egui::Pos2| {
-                let ink = Stroke::new(2.0, Color32::from_gray(60));
-                painter.extend(egui::Shape::dashed_line(&[from, to], ink, 2.0, 2.0));
+                // v1.4 §2.10: 2 px on, 2 px off at any zoom. 🔸 The
+                // vertical line is taken to look like the horizontal ones.
+                let ink = Stroke::new(2.0, Color32::from_gray(102));
+                let dash = 2.0 / ui.ctx().zoom_factor();
+                painter.extend(egui::Shape::dashed_line(&[from, to], ink, dash, dash));
             };
             line(egui::pos2(x, page.top()), egui::pos2(x, page.bottom()));
             for y in page_breaks(&l, doc.page_setup) {
@@ -3195,6 +3424,9 @@ impl Designer {
             let Some(o) = l.objects.iter().find(|o| o.id == *id) else {
                 continue;
             };
+            if self.in_hidden_popover(&l, o) {
+                continue;
+            }
             let r = to_screen(rect_of(&l.absolute(o)));
             let (frame, c) = if Self::locked(o) {
                 (Color32::from_gray(140), Color32::from_gray(140))
@@ -3205,7 +3437,11 @@ impl Designer {
             // Corners white, middles light blue (VIS-02 §5).
             for (i, h) in handles(r).into_iter().enumerate() {
                 let hr = Rect::from_center_size(h, Vec2::splat(HANDLE));
-                let fill = if i % 2 == 0 {
+                let held = matches!(&self.drag, Some(Drag::Resize { id: d, handle, .. })
+                    if self.dragging && d == id && *handle == i);
+                let fill = if held {
+                    Color32::from_rgb(0, 255, 255)
+                } else if i % 2 == 0 {
                     Color32::WHITE
                 } else {
                     crate::chrome::rgb(0xD4E6FB)
@@ -3214,6 +3450,7 @@ impl Designer {
                 painter.rect_stroke(hr, 0.0, Stroke::new(1.0, c), StrokeKind::Inside);
             }
         }
+        self.paint_drag(ui, &painter, &l);
         match &self.drag {
             Some(Drag::Marquee { start, now, .. }) => {
                 let r = to_screen(Rect::from_two_pos(*start, *now));
@@ -3270,7 +3507,15 @@ impl Designer {
         if resp.dragged()
             && let Some(p) = resp.interact_pointer_pos()
         {
-            self.drag_to(to_layout(p));
+            // LAY-14 v1.4 §2.10: a move or a resize needs a few pixels to
+            // start (🔸 the other drags are as they were).
+            let from = ui.input(|i| i.pointer.press_origin());
+            let far =
+                from.is_none_or(|o| o.distance(p) * ui.ctx().zoom_factor() > dynamic::DRAG_START);
+            let waits = matches!(self.drag, Some(Drag::Move { .. } | Drag::Resize { .. }));
+            if self.dragging || far || !waits {
+                self.drag_to(to_layout(p));
+            }
         }
         if resp.drag_stopped() || resp.clicked() {
             self.release();
@@ -4162,7 +4407,7 @@ impl Designer {
             f,
             Fmt::Font(_) | Fmt::Size(_) | Fmt::Grow(_) | Fmt::Face(_) | Fmt::Plain
         ) {
-            self.fit_texts(doc, ids);
+            self.fit_texts(doc, ids, false);
         }
         true
     }
@@ -4230,34 +4475,71 @@ impl Designer {
 
     /// APP-11 v1.1 §2.6: text objects `ids` as wide as their longest
     /// line in their font (a right-aligned one keeps its right edge). A
-    /// wrapping text keeps a width its lines do not fill. ponytail: the
-    /// width of Helvetica at the text's size and weight, as [`text_width`].
-    fn fit_texts(&mut self, doc: &Doc, ids: &[u64]) {
-        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
-        let theme = theme.as_deref();
-        for o in self
-            .layout
-            .objects
-            .iter_mut()
-            .filter(|o| ids.contains(&o.id))
-        {
-            let lk = look::resolve(theme, &ObjectStyle::parse(&o.style_raw));
-            let text = o.text.clone().unwrap_or_default();
-            let w = text
-                .split(['\r', '\n'])
-                .map(|l| f64::from(print::chart::text_width(l, lk.font_size, lk.bold).round()))
-                .fold(0.0, f64::max)
-                + 12.0;
+    /// wrapping text keeps a width its lines do not fill, unless `grow`.
+    /// 🔸 A centred one keeps its centre; a rotated one its bounds.
+    fn fit_texts(&mut self, doc: &Doc, ids: &[u64], grow: bool) {
+        for id in ids {
+            let Some(o) = self.object(*id) else { continue };
+            let (w, align) = self.text_fit(doc, o);
             let wraps = o.text_flags.unwrap_or(0) & fmstore::layouts::TEXT_WRAP != 0;
-            if wraps && w > o.bounds.right - o.bounds.left {
+            if wraps && !grow && w > o.bounds.right - o.bounds.left
+                || fmstore::themes::style_rotation(&o.style_raw) != 0
+            {
                 continue;
             }
-            if lk.align == 2 {
-                o.bounds.left = o.bounds.right - w;
-            } else {
-                o.bounds.right = o.bounds.left + w;
+            let Some(o) = self.object_mut(*id) else {
+                continue;
+            };
+            let b = &mut o.bounds;
+            match align {
+                1 => b.left = ((b.left + b.right - w) / 2.0).round(),
+                2 => b.left = b.right - w,
+                _ => {}
             }
+            b.right = b.left + w;
         }
+    }
+
+    /// The width text object `o` takes fitted to its text (its longest
+    /// line as Layout mode shows it, each style run at its own size and
+    /// weight), and its alignment (0 left, 1 centre, 2 right; the first
+    /// paragraph's). ponytail: Helvetica's widths, as [`text_width`].
+    fn text_fit(&self, doc: &Doc, o: &LayoutObject) -> (f64, u8) {
+        use fmstore::styled::{CharStyle, face, mask, para};
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let lk = look::resolve(theme.as_deref(), &ObjectStyle::parse(&o.style_raw));
+        let to = (self.layout.table_occurrence & 0xFFF) as u32;
+        let st = styled_text(o).unwrap_or_default();
+        let per = st.per_char(CharStyle::plain(0, [0; 4]));
+        let (mut at, mut line, mut longest) = (0, 0.0f32, 0.0f32);
+        let mut rest = o.text.as_deref().unwrap_or_default();
+        while let Some(c) = rest.chars().next() {
+            // A merge field is as wide as its name.
+            let field = rest.starts_with("<<").then(|| rest.find(">>"));
+            let end = field.flatten().map_or(c.len_utf8(), |b| b + 2);
+            let (piece, after) = rest.split_at(end);
+            let s = per.get(at);
+            let size = s.filter(|s| s.has(mask::SIZE));
+            let size = size.map_or(lk.font_size, |s| f32::from(s.size()));
+            let bold = s.filter(|s| s.has(mask::BOLD));
+            let bold = bold.map_or(lk.bold, |s| s.face() & face::BOLD != 0);
+            if matches!(c, '\r' | '\n') {
+                line = 0.0;
+            } else if end > c.len_utf8() {
+                let name = doc.db.merge_names(piece, to);
+                line += print::chart::text_width(&name, size, bold);
+            } else {
+                line += print::chart::text_width(piece, size, bold);
+            }
+            longest = longest.max(line);
+            at += piece.chars().count();
+            rest = after;
+        }
+        let align = match st.paras.first().filter(|p| p.1.mask() & para::ALIGN != 0) {
+            Some((_, p)) => p.align().saturating_sub(1) % 3,
+            None => lk.align,
+        };
+        (f64::from(longest.round()) + 12.0, align)
     }
 
     fn data_tab(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
@@ -4359,6 +4641,10 @@ impl Designer {
                 };
                 x.style_raw = theme::with_object_type(&x.style_raw, ty);
                 x.field_flags &= !field_flags::CONCEALED;
+                if display == 6 {
+                    // LAY-15 §2.1.
+                    x.field_flags &= !(field_flags::AUTO_COMPLETE | field_flags::EDIT_VALUES);
+                }
                 if i == last {
                     x.field_flags |= field_flags::CONCEALED;
                 }
@@ -4400,6 +4686,35 @@ impl Designer {
                 {
                     x.value_list = vl;
                 }
+            }
+        }
+        // LAY-15 §2.1: the options of a list control and of a calendar.
+        let arrow = "Include arrow to show and hide list";
+        let edit = ("Allow editing of value list", field_flags::EDIT_VALUES);
+        let options: &[(&str, u64)] = match o.display {
+            1 => &[
+                (arrow, field_flags::ARROW),
+                ("Auto-complete using value list", field_flags::AUTO_COMPLETE),
+                edit,
+            ],
+            2 => &[
+                (arrow, field_flags::ARROW),
+                ("Allow entry of other values", field_flags::OTHER),
+                edit,
+            ],
+            6 => &[("Include icon to show and hide calendar", field_flags::ARROW)],
+            _ => &[],
+        };
+        for &(name, bit) in options {
+            let mut on = o.field_flags & bit != 0;
+            if ui.checkbox(&mut on, panes::t(name)).changed() {
+                self.each_field(ids, "list_option", |x| {
+                    x.field_flags = if on {
+                        x.field_flags | bit
+                    } else {
+                        x.field_flags & !bit
+                    };
+                });
             }
         }
         // FND-07 §2.1: Behavior › « Inclure la rubrique dans la recherche
@@ -5460,18 +5775,7 @@ impl Designer {
     /// second insertion of the same image makes a second entry.
     pub fn insert_picture(&mut self, doc: &Doc, name: &str, data: Vec<u8>) -> Option<u64> {
         let (w, h) = fmstore::containers::image_info(&data)?.size;
-        let pic = doc
-            .db
-            .pictures
-            .keys()
-            .chain(self.extra.pictures.keys())
-            .max()
-            .copied()
-            .unwrap_or(0)
-            + 1;
-        self.extra
-            .pictures
-            .insert(pic, fmp12::containers::Stored::new(name, data));
+        let pic = self.new_picture(doc, fmp12::containers::Stored::new(name, data));
         self.end_text_edit();
         self.checkpoint();
         let id = self.add(LayoutObject {
@@ -6171,8 +6475,9 @@ fn paint_object(
             // checkboxes, a circle for radio buttons, a calendar mark.
             let c = lk.content_rect(r);
             let mark = Stroke::new(1.0, Color32::from_gray(90));
+            let arrow = o.field_flags & field_flags::ARROW != 0;
             match o.display {
-                1 | 2 => {
+                1 | 2 if arrow => {
                     let x = c.right() - 6.0;
                     let y = c.center().y;
                     painter.add(egui::Shape::convex_polygon(
@@ -6195,7 +6500,7 @@ fn paint_object(
                 4 => {
                     painter.circle_stroke(c.left_center() + Vec2::new(5.0, 0.0), 5.0, mark);
                 }
-                6 => {
+                6 if arrow => {
                     let b = Rect::from_center_size(
                         egui::pos2(c.right() - 7.0, c.center().y),
                         Vec2::splat(10.0),
@@ -6417,6 +6722,17 @@ pub fn reload_layouts(d: &mut Doc) {
     let stand_in = d.layouts.pop().filter(|l| l.table_occurrence == 0);
     d.layouts = shown_layouts(&d.db);
     d.layouts.extend(stand_in);
+    // Scripts fire from `Doc::triggers`: those of a layout just added too.
+    let all = &d.db.layouts;
+    d.triggers.layouts = (all.iter())
+        .filter(|l| !l.triggers.is_empty())
+        .map(|l| (l.id, l.triggers.clone()))
+        .collect();
+    d.triggers.objects = (all.iter())
+        .flat_map(|l| l.objects.iter().map(move |o| ((l.id, o.id), &o.triggers)))
+        .filter(|(_, t)| !t.is_empty())
+        .map(|(at, t)| (at, t.clone()))
+        .collect();
 }
 
 /// Writes the document's layouts (and their pictures and print setups)
@@ -6602,6 +6918,8 @@ pub(crate) mod tests {
     fn edit_with_the_mouse_and_save() {
         let Some(mut d) = doc() else { return };
         let mut ds = designer(&d, "Contact List");
+        // The plain mouse moves; LAY-14 §2.10's snapping has its own tests.
+        ds.dynamic_guides = false;
         // Field 9 (Last Name) spans (112, 366)–(156, 632): click and drag it.
         let p = egui::pos2(400.0, 130.0);
         ds.press(p, false, false, false, None);

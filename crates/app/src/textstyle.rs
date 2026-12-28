@@ -464,18 +464,7 @@ impl App {
     /// §2.3), `None` when no such face is installed.
     fn font_id(&mut self, family: &str, bold: bool, italic: bool) -> Option<u16> {
         let (name, ps) = crate::fonts::postscript(family, bold, italic)?;
-        let d = self.doc.as_mut()?;
-        let mut bytes = d.file.bytes().to_vec();
-        let id =
-            fmstore::themes::ensure_font(&mut bytes, &name, Some(&ps), Default::default()).ok()?;
-        if bytes != d.file.bytes() {
-            d.file = d.file.replaced(bytes).ok()?;
-            // The new face's family, for drawing the runs.
-            if let Ok(th) = fmp12::theme::themes(&d.file) {
-                d.db.themes = th;
-            }
-        }
-        Some(id)
+        ensure_font(self.doc.as_mut()?, &name, Some(&ps))
     }
 
     /// Applies `cmd` to the selection of field `f`, stores the runs and
@@ -893,6 +882,20 @@ impl egui::Widget for AlignIcon {
         }
         resp
     }
+}
+
+/// The id of font `name` / `face` in `d`'s font table, added when missing.
+pub(crate) fn ensure_font(d: &mut crate::Doc, name: &str, face: Option<&str>) -> Option<u16> {
+    let mut bytes = d.file.bytes().to_vec();
+    let id = fmstore::themes::ensure_font(&mut bytes, name, face, Default::default()).ok()?;
+    if bytes != d.file.bytes() {
+        d.file = d.file.replaced(bytes).ok()?;
+        // The new face's family, for drawing the runs.
+        if let Ok(th) = fmp12::theme::themes(&d.file) {
+            d.db.themes = th;
+        }
+    }
+    Some(id)
 }
 
 /// [`App::font_ids`]'s answer for one face.

@@ -16,8 +16,8 @@ use crate::save::{
     read_id_ref, read_len_int, spelled, value_entries,
 };
 use crate::scripts::{
-    Calc, FieldRef, LayoutDest, RawParams, RecordDest, STEP_LEN, Script, Step, StepParams, Target,
-    id, opt, step_number,
+    Calc, FieldRef, LayoutDest, RawParams, RecordDest, STEP_LEN, Script, SortOrder, Step,
+    StepParams, Target, id, opt, step_number,
 };
 use crate::write::{self, Entry, Item};
 use crate::{Error, File};
@@ -181,6 +181,17 @@ fn default_options(step: u16) -> u32 {
     }
 }
 
+/// Where another file has what a step names: each `None` when it has not.
+pub trait Renumber {
+    /// Always a calculation: what is missing there is the caller's to
+    /// report.
+    fn calc(&self, c: &Calc) -> Calc;
+    fn field(&self, f: FieldRef) -> Option<FieldRef>;
+    fn script(&self, id: u32) -> Option<u32>;
+    fn layout(&self, id: u32) -> Option<u32>;
+    fn value_list(&self, id: u32) -> Option<u32>;
+}
+
 fn set_bit(o: &mut u32, bit: u32, on: bool) {
     if on {
         *o |= bit;
@@ -247,6 +258,142 @@ impl Step {
         s.raw[24..28].copy_from_slice(&s.options.to_be_bytes());
         s.decode();
         s
+    }
+
+    /// The step as another file writes it. `None` when that file misses
+    /// something it names, or when it stores what is not known to be free
+    /// of references: a wrong target is worse than none.
+    pub fn renumbered(&self, m: &dyn Renumber) -> Option<Step> {
+        // A script or a window of another file (data source, key `20`).
+        if self.raw_params.kv.contains_key(&(Vec::new(), 0x20)) {
+            return None;
+        }
+        let mut s = self.clone();
+        s.pad();
+        let calc = |c: &mut Calc| *c = m.calc(c);
+        let opt = |c: &mut Option<Calc>| c.iter_mut().for_each(calc);
+        let field = |f: &mut Option<FieldRef>| -> Option<()> {
+            if let Some(f) = f {
+                *f = m.field(*f)?;
+            }
+            Some(())
+        };
+        let target = |t: &mut Target| -> Option<()> {
+            if let Target::Field(f) = t {
+                *f = m.field(*f)?;
+            }
+            Some(())
+        };
+        match &mut s.params {
+            StepParams::Comment(_)
+            | StepParams::Switch(_)
+            | StepParams::Commit { .. }
+            | StepParams::Mode { .. }
+            | StepParams::RefreshWindow { .. } => {}
+            StepParams::Condition(c) | StepParams::ExitScript(c) | StepParams::Pause(c) => opt(c),
+            StepParams::PerformScript { script, parameter } => {
+                *script = Some(m.script((*script)?)?);
+                opt(parameter);
+            }
+            StepParams::SetVariable {
+                value, repetition, ..
+            } => {
+                opt(value);
+                opt(repetition);
+            }
+            StepParams::SetField {
+                field: f,
+                value,
+                repetition,
+            } => {
+                field(f)?;
+                opt(value);
+                opt(repetition);
+            }
+            StepParams::InsertText { target: t, .. } => target(t)?,
+            StepParams::GoToLayout { dest, .. } => match dest {
+                LayoutDest::Original => {}
+                LayoutDest::Layout(l) => *l = m.layout(*l)?,
+                LayoutDest::NameByCalc(c) | LayoutDest::NumberByCalc(c) => calc(c),
+            },
+            StepParams::GoToRecord { dest, .. } => {
+                if let RecordDest::ByCalc(c) = dest {
+                    calc(c);
+                }
+            }
+            StepParams::GoToField { field: f, .. } => field(f)?,
+            StepParams::GoToObject { name, repetition } => {
+                opt(name);
+                opt(repetition);
+            }
+            StepParams::ShowCustomDialog {
+                title,
+                message,
+                buttons,
+                inputs,
+            } => {
+                opt(title);
+                opt(message);
+                buttons.iter_mut().for_each(|b| opt(&mut b.label));
+                for i in inputs {
+                    target(&mut i.target)?;
+                    opt(&mut i.label);
+                }
+            }
+            StepParams::Records { count, .. } => opt(count),
+            StepParams::Find { requests, .. } => {
+                for (f, _) in requests.iter_mut().flat_map(|q| &mut q.criteria) {
+                    *f = m.field(*f)?;
+                }
+            }
+            StepParams::Sort { keys, .. } => {
+                for k in keys {
+                    let f = m.field(k.at())?;
+                    (k.to, k.field) = (f.to, f.field);
+                    if let Some((to, field)) = &mut k.summary {
+                        let f = m.field(FieldRef {
+                            to: *to,
+                            field: *field,
+                            repetition: 1,
+                        })?;
+                        (*to, *field) = (f.to, f.field);
+                    }
+                    if let SortOrder::Custom(v) | SortOrder::CustomReversed(v) = &mut k.order {
+                        *v = m.value_list(*v)?;
+                    }
+                }
+            }
+            StepParams::None | StepParams::Other => {
+                // Texts, numbers and calculations of the parameters, and
+                // the step's own identifiers (`D8`, `D9`).
+                let known = |(path, key): &(Vec<u32>, u32)| match path[..] {
+                    [] => matches!(key, 216 | 217),
+                    [128..=u32::MAX] => matches!(key, 0 | 1 | 3),
+                    [128..=u32::MAX, 5] => matches!(key, 4..=6),
+                    _ => false,
+                };
+                if !s.raw_params.long.is_empty() || !s.raw_params.kv.keys().all(known) {
+                    return None;
+                }
+                let params: BTreeSet<u32> = (s.raw_params.kv.keys())
+                    .filter(|(path, _)| path.len() == 2)
+                    .map(|(path, _)| path[0] - 128)
+                    .collect();
+                for p in params {
+                    let c = s.raw_params.calc(p).map(|c| m.calc(&c));
+                    s.raw_params.set_calc(p, c.as_ref());
+                }
+                if s.inline_id().is_some_and(|id| id != 0) {
+                    return None;
+                }
+                if let Some(f) = s.inline_field() {
+                    let f = m.field(f)?;
+                    s.set_inline_field(Some(f));
+                }
+            }
+        }
+        s.sync();
+        Some(s)
     }
 
     fn pad(&mut self) {
@@ -589,6 +736,40 @@ impl Step {
         }
         self.options = o;
     }
+}
+
+/// `step` as `fmstore::menus::set_item_action` takes it (SCH-08 v1.8
+/// §2.13): its 28-byte record and its options, keys relative to its node.
+/// `None` when a menu item cannot keep it: it names a field, a layout or
+/// another object whose place in the item is not known.
+pub fn menu_action_items(step: &Step) -> Option<([u8; STEP_LEN], Vec<fmstore::tree::Item>)> {
+    use fmstore::{stream::Event, tree::ItemKey};
+    let mut s = step.clone();
+    s.sync();
+    let record = s.raw.get(..STEP_LEN)?.try_into().ok()?;
+    if !fmstore::menus::step_fits(&record) {
+        return None;
+    }
+    let mut out = Vec::new();
+    // (The step's own node is the item's, already there.)
+    let entries = s.raw_params.entries(&[]);
+    for e in entries
+        .into_iter()
+        .filter(|e| !e.path.is_empty() || e.item != [0x80])
+    {
+        for i in fmstore::stream::decode(&e.item).ok()? {
+            let mut full = e.path.clone();
+            match i.event {
+                Event::Marker => out.push((ItemKey::marker(full), Vec::new())),
+                Event::Value { key, value, .. } => {
+                    full.push(key);
+                    out.push((ItemKey::value(full), value));
+                }
+                _ => return None,
+            }
+        }
+    }
+    Some((record, out))
 }
 
 /// The jump targets of the block steps (SCR-10 §2.2), by

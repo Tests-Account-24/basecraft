@@ -525,7 +525,7 @@ fn side_menu_file() -> (Vec<u8>, u32, u64, u32) {
     let mut b = d.file.bytes().to_vec();
     let back = fl::shape_record(at(top, 0.0, 300.0, 90.0), fl::OBJ_RECTANGLE);
     fl::add_object(&mut b, lid, back, fl::Place::Auto, who, st()).unwrap();
-    let bar = fl::button_bar_record(at(top + 10.0, 5.0, 120.0, 80.0));
+    let bar = fl::button_bar_record(at(top + 10.0, 5.0, 120.0, 80.0), 0);
     let bar = fl::add_object(&mut b, lid, bar, fl::Place::Auto, who, st()).unwrap();
     for (i, name) in ["Home", "Sales"].iter().enumerate() {
         let step = fmstore::scripts::go_to_layout(menu);
@@ -1781,4 +1781,69 @@ fn popover_on_a_zoomed_layout() {
     assert_eq!(h.state().objs.popover, Some(pop));
     click_at(&mut h, inner + egui::vec2(200.0, 0.0));
     assert_eq!(h.state().objs.popover, None);
+}
+
+/// APP-09 v1.4 §2.8 in Browse mode, saved and opened again: a vertical
+/// bar's segments are drawn stacked and each takes its own click.
+#[test]
+fn vertical_bar_in_browse() {
+    let (mut app, _) = menu_app();
+    let top = body_top(&app) + 200.0;
+    let bar = add(
+        &mut app,
+        LayoutObject {
+            kind: kind::BUTTON_BAR,
+            bounds: at(top, 20.0, 132.0, 100.0),
+            flags: fmstore::layouts::BAR_VERTICAL,
+            ..Default::default()
+        },
+    );
+    for (t, h, n) in [
+        (1.0, 43.0, "One"),
+        (44.0, 44.0, "Two"),
+        (88.0, 43.0, "Three"),
+    ] {
+        let s = set_var(&app, "$$seg", &format!("\"{n}\""));
+        add(&mut app, button(n, at(t, 1.0, h, 98.0), Some(bar), s));
+    }
+    sync_layout(&mut app);
+    let id = app.doc.as_ref().unwrap().layouts[app.layout].id;
+    let saved = crate::saved_bytes(app.doc.as_ref().unwrap(), None).unwrap();
+    let mut app = App::default();
+    app.open("Menu".into(), saved);
+    let ls = &app.doc.as_ref().unwrap().layouts;
+    app.layout = ls.iter().position(|l| l.id == id).unwrap();
+    let b = ls[app.layout]
+        .objects
+        .iter()
+        .find(|o| o.kind == kind::BUTTON_BAR);
+    assert_eq!(b.unwrap().flags, 1);
+    let mut h = browse(app);
+    let c = ["One", "Two", "Three"].map(|n| buttons(&h, n)[0]);
+    assert!(c[0].x == c[1].x && c[1].x == c[2].x, "{c:?}");
+    assert!(c[0].y + 40.0 < c[1].y && c[1].y + 40.0 < c[2].y, "{c:?}");
+    for (at, n) in c.into_iter().zip(["One", "Two", "Three"]) {
+        click_at(&mut h, at);
+        assert_eq!(global(&h, "$$seg"), n);
+    }
+    // Preview draws them stacked too.
+    let d = h.state().doc.as_ref().unwrap();
+    let l = d.layouts.iter().find(|l| l.id == id).unwrap();
+    let mut out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+        crate::preview::draw(ui, d, l, &[0], &[], 0);
+    });
+    let place = |n: &str| {
+        let mut shapes = out.shapes.iter();
+        shapes.find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == n => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let c = ["One", "Two", "Three"].map(|n| place(n).expect(n));
+    out.textures_delta.clear();
+    // Labels of other widths, one column.
+    assert!((c[0].x - c[2].x).abs() < 10.0, "{c:?}");
+    assert!(c[0].y + 40.0 < c[1].y && c[1].y + 40.0 < c[2].y, "{c:?}");
 }

@@ -230,7 +230,7 @@ Every catalog follows the same pattern:
 
 | Path | XML catalog | Status |
 |------|-------------|--------|
-| `[2]` | file-level settings; key 13 = locale (§13), key 134 = data formats (§14) | 🔍 |
+| `[2]` | file-level settings; key 13 = locale (§13), key 134 = data formats (§14), key 135 = page setup, key 136 = print job (PRN-01 v1.12) | 🔍 |
 | `[3].[16]` | BaseTableCatalog; `[3].[16].[5].[T]` key 251 = change counter (§13) | ✅ read, written (§14) |
 | `[3].[17]` | TableOccurrenceCatalog; `[3].[17].[1].[14].[T]` = evaluation plan cache (§7) | ✅ read, written (§14) |
 | `[3].[251]` | RelationshipCatalog (251 spelled as one byte `FB`, §7) | ✅ read, written (§14) |

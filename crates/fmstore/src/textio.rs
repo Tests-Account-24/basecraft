@@ -418,6 +418,13 @@ fn xlsx_source_code(x: &XlsxSource) -> Option<Vec<u8>> {
     Some(v)
 }
 
+/// The sheet an Import Records step's key `86` names, if it is an `.xlsx`
+/// import's.
+pub fn xlsx_sheet(key: &[u8]) -> Option<String> {
+    let source = key.starts_with(b"XLSX").then(|| xlsx_source_of(key))??;
+    Some(source.sheet).filter(|s| !s.is_empty())
+}
+
 fn xlsx_source_of(mut r: &[u8]) -> Option<XlsxSource> {
     take(&mut r, 4)?;
     let names_row = take(&mut r, 6)?[0] == 0;

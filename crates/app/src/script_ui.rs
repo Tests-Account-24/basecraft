@@ -139,15 +139,22 @@ fn l(fr: &'static str, en: &'static str) -> &'static str {
     if i18n::french() { fr } else { en }
 }
 
-/// SCR-05 v1.1 §2.1: the alerts of a step's error with error capture
-/// off. 503 (and the codes the spec has not shown) give none.
-pub(crate) fn error_alerts(code: u32) -> Vec<script::Dialog> {
-    let alert = |message: &str, buttons: &[&str]| script::Dialog {
+/// The Print step.
+pub(crate) const PRINT: u16 = 43;
+
+/// A step's error message, with its buttons.
+pub(crate) fn alert(message: &str, buttons: &[&str]) -> script::Dialog {
+    script::Dialog {
         title: "BaseCraft".into(),
         message: message.into(),
         buttons: buttons.iter().map(|b| b.to_string()).collect(),
         ..Default::default()
-    };
+    }
+}
+
+/// SCR-05 v1.1 §2.1: the alerts of a step's error with error capture
+/// off. 503 (and the codes the spec has not shown) give none.
+pub(crate) fn error_alerts(code: u32) -> Vec<script::Dialog> {
     match code {
         104 => vec![
             alert(
@@ -216,8 +223,8 @@ impl App {
             // step's stored setup if any; without dialog that one is set.
             UiRequest::PrintSetup { dialog, setup } => {
                 if !dialog {
-                    if let (Some(s), Some(d)) = (setup, self.doc.as_mut()) {
-                        d.page_setup = *s;
+                    if let Some(s) = setup {
+                        self.set_page_setup(*s);
                     }
                     return Some(Answer::Continue);
                 }
@@ -530,7 +537,10 @@ impl App {
         }
         let yes = answer?;
         if yes {
-            open_url(url.trim());
+            if !open_url(url.trim()) {
+                self.error = Some(url_refused());
+                return Some(Answer::Cancel);
+            }
             self.steps_ui.opened = Some(url.trim().to_string());
         }
         Some(if yes {
@@ -847,6 +857,34 @@ impl App {
             Some(self.doc.as_ref().map(|d| d.page_setup).unwrap_or_default());
     }
 
+    /// The file's paper and orientation, written into it when they change
+    /// (PRN-01 v1.12 §2.8.1). A hosted or read-only file, or an account
+    /// without full access (🔸 as File Options), keeps them for the session.
+    fn set_page_setup(&mut self, c: print::PageSetup) {
+        let hosted = self.hosted();
+        let Some(d) = self.doc.as_mut().filter(|d| d.page_setup != c) else {
+            return;
+        };
+        d.page_setup = c;
+        if hosted || d.db.access.read_only || !d.db.full_access() {
+            return;
+        }
+        let (w, h) = c.upright();
+        let mut b = d.file.bytes().to_vec();
+        let lay = fmstore::update::Layout::default();
+        let size = (w as f32, h as f32);
+        let r = fmstore::file_options::write_page_setup(&mut b, size, c.landscape, lay)
+            .map_err(|e| e.to_string())
+            .and_then(|()| d.file.replaced(b).map_err(|e| e.to_string()));
+        match r {
+            Ok(f) => {
+                d.file = f;
+                self.dirty = true;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
     /// File › Print Setup… (PRN-01 v1.9 §2.8): *Papier* (*Taille*,
     /// *Source*) and *Orientation*; OK sets the file's paper, which
     /// Preview, Print and Save Records as PDF use. The system dialog's
@@ -866,10 +904,6 @@ impl App {
             wpf::set_face(ui.ctx(), "MS Shell Dlg", "Microsoft Sans Serif", 11.0);
             let o = wpf::origin(ui);
             let fr = crate::i18n::french();
-            let name = |i: usize| {
-                let p = print::PAPER_SIZES[i];
-                if fr { p.0 } else { p.1 }
-            };
             let label = |ui: &egui::Ui, r: [f32; 4], s: &str| {
                 wpf::text_in(ui, at(o, r), s, s, INK);
             };
@@ -900,12 +934,18 @@ impl App {
             );
             group(ui, [13.0, 181.0, 246.0, 91.0], l("Papier", "Paper"));
             label(ui, [22.0, 207.0, 54.0, 13.0], l("Taille :", "Size:"));
-            let items: Vec<_> = (0..print::PAPER_SIZES.len())
-                .map(|i| (i, name(i), i == c.size))
+            // A step's own paper is shown, the list alone can be chosen.
+            let shown = c.name(fr);
+            let items: Vec<_> = (0..)
+                .zip(&print::PAPER_SIZES)
+                .map(|(i, p)| {
+                    let on = c.custom.is_none() && i == c.size;
+                    (i, if fr { p.0 } else { p.1 }, on)
+                })
                 .collect();
             let r = at(o, [79.0, 203.0, 168.0, 21.0]);
-            if let Some(v) = wpf::combo(ui, r, "page_size", name(c.size.min(4)), true, &items) {
-                c.size = v;
+            if let Some(v) = wpf::combo(ui, r, "page_size", &shown, true, &items) {
+                (c.size, c.custom) = (v, None);
             }
             label(ui, [22.0, 239.0, 54.0, 13.0], l("Source :", "Source:"));
             // ponytail: the sources are the printer's; one fixed entry.
@@ -961,8 +1001,8 @@ impl App {
         }
         let Some(ok) = close else { return };
         let c = self.steps_ui.page_setup.take();
-        if let (Some(c), Some(d), true) = (c, self.doc.as_mut(), ok) {
-            d.page_setup = c;
+        if let Some(c) = c.filter(|_| ok) {
+            self.set_page_setup(c);
         }
         self.steps_ui.setup_done = Some(ok);
     }
@@ -1217,26 +1257,43 @@ pub(crate) fn open_file(path: &std::path::Path) {
     open_url(&format!("file:///{}", p.trim_start_matches('/')));
 }
 
-/// Hands a URL to the OS (no shell: the URL is one argument).
+/// The longest URL handed over: it is an argument of a command, and
+/// Windows' command lines end at 32,767 characters.
+pub(crate) const MAX_URL: usize = 32_000;
+
+/// What is said of a URL [`open_url`] could not hand over.
+pub(crate) fn url_refused() -> String {
+    l(
+        "Cette adresse ou ce courrier n'a pas pu être ouvert : il est peut-être trop long.",
+        "This address or email could not be opened: it may be too long.",
+    )
+    .into()
+}
+
+/// Hands a URL to the OS (no shell: the URL is one argument); whether it
+/// could be.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn open_url(url: &str) {
-    #[cfg(test)]
-    {
-        let _ = url;
+pub(crate) fn open_url(url: &str) -> bool {
+    if url.len() > MAX_URL {
+        return false;
     }
+    #[cfg(test)]
+    return true;
     #[cfg(all(not(test), target_os = "windows"))]
-    let _ = std::process::Command::new("rundll32")
+    return std::process::Command::new("rundll32")
         .args(["url.dll,FileProtocolHandler", url])
-        .spawn();
+        .spawn()
+        .is_ok();
     #[cfg(all(not(test), target_os = "macos"))]
-    let _ = std::process::Command::new("open").arg(url).spawn();
+    return std::process::Command::new("open").arg(url).spawn().is_ok();
     #[cfg(all(not(test), unix, not(target_os = "macos")))]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    return std::process::Command::new("xdg-open")
+        .arg(url)
+        .spawn()
+        .is_ok();
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn open_url(url: &str) {
-    if let Some(w) = web_sys::window() {
-        let _ = w.open_with_url_and_target(url, "_blank");
-    }
+pub(crate) fn open_url(url: &str) -> bool {
+    web_sys::window().is_some_and(|w| w.open_with_url_and_target(url, "_blank").is_ok())
 }

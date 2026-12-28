@@ -60,10 +60,15 @@ pub fn tr(key: &'static str) -> &'static str {
         "Help" => "Aide",
         "Open…" => "Ouvrir…",
         "Close" => "Fermer",
+        "Hide Popover" => "Masquer popover",
         "Exit" => "Quitter",
         "Not implemented yet" => "Pas encore implémenté",
         "Picture or File…" => "Image ou fichier…",
         "Pictures" => "Images",
+        "The file this field refers to cannot be found:" => {
+            "Le fichier auquel cette rubrique fait référence est introuvable :"
+        }
+        "Pasted without what this file does not have:" => "Collé sans ce que ce fichier n'a pas :",
         "Insert Picture" => "Insérer image",
         "All Pictures" => "Toutes les images",
         "Insert Picture or File…" => "Insérer une image ou un fichier…",

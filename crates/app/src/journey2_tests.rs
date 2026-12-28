@@ -270,7 +270,7 @@ fn unused(_: Role) {
 /// Copy / Paste Object Style and the Format Painter. Saved, reopened.
 #[test]
 fn journey_layout_inserts_guides_styles() {
-    let (mut j, path) = start("Lay");
+    let (mut j, path) = start("Lgs");
     assert!(j.menu(&["View", "Layout Mode"]));
     let texts = |j: &J| {
         objects(j)
@@ -708,10 +708,11 @@ fn journey_styled_text() {
     j.finish();
 }
 
-/// File › Print Setup…: Letter, Landscape; Preview follows.
+/// File › Print Setup…: Letter, Landscape; Preview follows, and both are
+/// there again once the file is closed and reopened (PRN-01 v1.12, PR37).
 #[test]
 fn journey_print_setup() {
-    let (mut j, _) = start("Prt");
+    let (mut j, path) = start("Prt");
     assert!(j.menu(&["File", "Print Setup…"]), "File › Print Setup…");
     assert!(j.pick("A4", "Letter"), "Size: Letter");
     assert!(j.click("Landscape"), "Landscape");
@@ -719,7 +720,14 @@ fn journey_print_setup() {
     let ps = j.app().doc.as_ref().unwrap().page_setup;
     assert!(ps.landscape, "landscape");
     assert_eq!(print::PAPER_SIZES[ps.size].1, "Letter", "paper");
+    j.reopen(&path);
+    let again = j.app().doc.as_ref().unwrap().page_setup;
+    assert_eq!(again, ps, "after reopening");
+    let r = fmstore::recover::check(&std::fs::read(&path).unwrap());
+    assert!(r.ok(), "consistency check: {:?}", r.errors);
     assert!(j.menu(&["View", "Preview Mode"]), "View › Preview Mode");
+    let page = j.text_rect("Grey band above the page").expect("the page");
+    assert_eq!(page.width(), 792.0, "Letter, landscape");
     assert!(
         j.menu(&["File", "Print Setup…"]),
         "File › Print Setup… in Preview"

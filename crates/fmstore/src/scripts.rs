@@ -230,7 +230,7 @@ pub const PDF_FLAGS: u16 = 0x00A0;
 
 /// PRN-02 v1.5 §2.1b: Print's values under the step node, each a
 /// sequence of tagged blocks ([`print_blocks`]): `87` the page setup
-/// ([`page_setup_size`]), `88` the print job.
+/// ([`PageComm`]), `88` the print job.
 pub const PAGE_SETUP: u8 = 0x87;
 pub const PRINT_JOB: u8 = 0x88;
 /// Print with stored options: parameter `0001`, flags `8080`; without,
@@ -312,17 +312,99 @@ impl PrintJob {
     }
 }
 
-/// The paper of a value [`PAGE_SETUP`] (PRN-02 v1.5 §2.1b), width and
-/// height in points: its `Comm` block is one byte, then seven big-endian
-/// floats, `1.0`, −12, −12, 583, 830, 571, 818 for A4 portrait. 🔸 Only
-/// that one was observed: 2–5 are taken as the paper's left, top, right
-/// and bottom, and a first float other than `1.0` (a scale?) gives `None`.
-pub fn page_setup_size(v: &[u8]) -> Option<(f32, f32)> {
-    let blocks = print_blocks(v)?;
-    let (_, b) = blocks.iter().find(|(t, _)| *t == PrintJob::TAG)?;
-    let b: &[u8; 29] = b.as_slice().try_into().ok()?;
-    let f = |i: usize| f32::from_be_bytes(std::array::from_fn(|k| b[1 + 4 * i + k]));
-    (f(0) == 1.0).then(|| (f(3) - f(1), f(4) - f(2)))
+/// The sides a stored paper may have, in points: an inch to a PDF page's
+/// 200 inches. Any other is taken as damage.
+const PAPER_SIDES: std::ops::RangeInclusive<f32> = 72.0..=14_400.0;
+
+/// The `Comm` block of a value [`PAGE_SETUP`] (PRN-01 v1.12 §2.8.1), a
+/// step's or the file's ([`crate::file_options::read_page_setup`]): 29
+/// bytes, the orientation (`0` portrait, `2` landscape), then big-endian
+/// floats: the scale (🔸 only `1.0` seen), [`Self::paper`] and
+/// [`Self::printable`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageComm {
+    pub landscape: bool,
+    /// The paper's left, top, right and bottom from the printable area's
+    /// corner, in points, always upright.
+    pub paper: [f32; 4],
+    /// The printable width and height in the current orientation.
+    pub printable: [f32; 2],
+}
+
+impl Default for PageComm {
+    /// A4, portrait, 12-point margins (PR35).
+    fn default() -> Self {
+        Self {
+            landscape: false,
+            paper: [-12.0, -12.0, 583.0, 830.0],
+            printable: [571.0, 818.0],
+        }
+    }
+}
+
+impl PageComm {
+    /// `None` for another form, an orientation or scale not seen, a paper
+    /// out of `PAPER_SIDES` or a printable area that is not on it.
+    pub fn parse(b: &[u8]) -> Option<Self> {
+        let b: &[u8; 29] = b.try_into().ok()?;
+        let f = |i: usize| f32::from_be_bytes(std::array::from_fn(|k| b[1 + 4 * i + k]));
+        let landscape = match b[0] {
+            0 => false,
+            2 => true,
+            _ => return None,
+        };
+        let c = Self {
+            landscape,
+            paper: std::array::from_fn(|i| f(1 + i)),
+            printable: std::array::from_fn(|i| f(5 + i)),
+        };
+        let ((w, h), (pw, ph)) = (c.size(), c.upright());
+        let fits = |side: f32, p: f32| PAPER_SIDES.contains(&side) && p > 0.0 && p <= side + 1.0;
+        (f(0) == 1.0 && fits(w, pw) && fits(h, ph)).then_some(c)
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut v = vec![if self.landscape { 2 } else { 0 }];
+        for f in [1.0].iter().chain(&self.paper).chain(&self.printable) {
+            v.extend(f.to_be_bytes());
+        }
+        v
+    }
+
+    /// The setup of a value `87`: its `Comm` block.
+    pub fn of_value(v: &[u8]) -> Option<Self> {
+        let blocks = print_blocks(v)?;
+        let (_, b) = blocks.iter().find(|(t, _)| *t == PrintJob::TAG)?;
+        Self::parse(b)
+    }
+
+    /// The upright paper's width and height.
+    pub fn size(&self) -> (f32, f32) {
+        let [l, t, r, b] = self.paper;
+        (r - l, b - t)
+    }
+
+    /// The printable width and height on the upright paper.
+    fn upright(&self) -> (f32, f32) {
+        let [w, h] = self.printable;
+        if self.landscape { (h, w) } else { (w, h) }
+    }
+
+    /// This setup on an upright paper `w` × `h`, its margins kept, or 12
+    /// points when they do not fit there. `None`: no such paper.
+    pub fn with(&self, w: f32, h: f32, landscape: bool) -> Option<Self> {
+        [*self, Self::default()].iter().find_map(|c| {
+            let ((cw, ch), (pw, ph)) = (c.size(), c.upright());
+            let [l, t, ..] = c.paper;
+            let (pw, ph) = (pw + w - cw, ph + h - ch);
+            let c = Self {
+                landscape,
+                paper: [l, t, l + w, t + h],
+                printable: if landscape { [ph, pw] } else { [pw, ph] },
+            };
+            Self::parse(&c.encode())
+        })
+    }
 }
 
 /// Window steps (SCR-16 §2.1); [`NEW_WINDOW`] and [`CLOSE_WINDOW`] above.

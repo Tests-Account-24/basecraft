@@ -60,30 +60,27 @@ pub fn read_rows_in(
             &text(),
             fmstore::textio::Format::Tab,
         )),
-        // IO-02 §2.6: the first sheet; a cell as written (a number's
-        // digits), typed per field in `convert`. A missing cell is empty.
-        (Format::Xlsx, _) => {
-            use fmstore::xlsx::{CONVERT_ALERT, XCell, read_xlsx};
-            let wb = read_xlsx(bytes).ok_or(CONVERT_ALERT)?;
-            Ok(wb
-                .rows
-                .into_iter()
-                .map(|r| {
-                    r.into_iter()
-                        .map(|c| match c {
-                            Some(XCell::Text(s) | XCell::Num(s)) => s,
-                            None => String::new(),
-                        })
-                        .collect()
-                })
-                .collect())
-        }
+        (Format::Xlsx, _) => xlsx_rows(bytes, None),
         (Format::Xml, _) => xml_rows(bytes).map_err(|e| e.alert()),
         (Format::Dbf, _) => crate::dbf::read(bytes, cs),
         (Format::Json | Format::Html | Format::Fmp12, _) => Err(format!(
             "importing {format:?} is not supported here (FileMaker files: fmp12_source)"
         )),
     }
+}
+
+/// Rows of an Excel file's sheet `name`, or of its first one (IO-02 §2.6):
+/// a cell as written (a number's digits), typed per field in `convert`. A
+/// missing cell is empty.
+pub fn xlsx_rows(bytes: &[u8], name: Option<&str>) -> Result<Vec<Vec<String>>, String> {
+    use fmstore::xlsx::{CONVERT_ALERT, XCell, read_sheet};
+    let wb = read_sheet(bytes, name).ok_or(CONVERT_ALERT)?;
+    let text = |c| match c {
+        Some(XCell::Text(s) | XCell::Num(s)) => s,
+        None => String::new(),
+    };
+    let rows = wb.rows.into_iter();
+    Ok(rows.map(|r| r.into_iter().map(text).collect()).collect())
 }
 
 /// Rows of an FMPXMLRESULT document (IO-03 v1.2 §2.4, read by
@@ -178,18 +175,35 @@ pub fn fmp12_source(
     bytes: &[u8],
     locale: &fmp12::schema::Locale,
 ) -> Result<Vec<SourceTable>, String> {
-    let file = fmp12::File::from_bytes(bytes.to_vec()).map_err(|e| e.to_string())?;
-    let src = Database::load(&file).map_err(|e| e.to_string())?;
+    let src = fmp12_open(bytes)?;
     let tables = src.tables.iter().map(|t| {
-        let fields: Vec<_> = t.fields.iter().filter(|f| readable(f)).map(Some).collect();
+        let fields: Vec<_> = t
+            .fields
+            .iter()
+            .filter(|f| readable(&src, t, f))
+            .map(Some)
+            .collect();
         source_table(&src, t, &fields, locale)
     });
     Ok(tables.collect())
 }
 
-/// The fields an import can read.
-fn readable(f: &crate::Field) -> bool {
-    f.kind != FieldKind::Summary
+/// A FileMaker import source, opened with the account it logs in by itself.
+fn fmp12_open(bytes: &[u8]) -> Result<Database, String> {
+    let file = fmp12::File::from_bytes(bytes.to_vec()).map_err(|e| e.to_string())?;
+    let src = Database::load(&file).map_err(|e| e.to_string())?;
+    // Claris help, « Editing other privileges »: importing from a
+    // FileMaker file is one of the things « Allow exporting » allows.
+    if !src.can_export() {
+        return Err(crate::DENIED_MESSAGE.into());
+    }
+    Ok(src)
+}
+
+/// The fields an import can read: no summary, and none that the source's
+/// account may not see (their values are read raw).
+fn readable(src: &Database, t: &crate::Table, f: &crate::Field) -> bool {
+    f.kind != FieldKind::Summary && src.field_access(t.id, f.id) != fmp12::security::NO_ACCESS
 }
 
 /// `fields` of table `t` of `src` as an import source; `None`: a column
@@ -203,7 +217,9 @@ fn source_table(
     let (mut containers, mut unread) = (Files::new(), BTreeSet::new());
     let name = |f: &Option<&crate::Field>| f.map_or(String::new(), |f| f.name.clone());
     let mut rows = vec![fields.iter().map(name).collect::<Vec<_>>()];
-    rows.extend((0..t.records.len()).map(|r| {
+    let mut seen: Vec<usize> = (0..t.records.len()).collect();
+    src.retain_viewable(t.id, &mut seen);
+    rows.extend(seen.into_iter().enumerate().map(|(line, r)| {
         let columns = fields.iter().enumerate();
         columns
             .map(|(col, f)| {
@@ -221,7 +237,7 @@ fn source_table(
                             unread.insert(f.name.clone());
                         }
                         let file = (c.name.clone(), c.data.clone());
-                        containers.insert((r + 2, col, n), file);
+                        containers.insert((line + 2, col, n), file);
                         return c.name.clone();
                     }
                     stored_text(&v, locale)
@@ -229,7 +245,7 @@ fn source_table(
                 let mut reps: Vec<String> = (1..=repetitions(f)).map(&mut cell).collect();
                 while reps.len() > 1
                     && reps.last().is_some_and(|s| s.is_empty())
-                    && !containers.contains_key(&(r + 2, col, reps.len() as u32))
+                    && !containers.contains_key(&(line + 2, col, reps.len() as u32))
                 {
                     reps.pop();
                 }
@@ -254,12 +270,11 @@ pub fn fmp12_rows(
     from: &fmstore::textio::FmSource,
     locale: &Locale,
 ) -> Result<SourceTable, String> {
-    let file = fmp12::File::from_bytes(bytes.to_vec()).map_err(|e| e.to_string())?;
-    let src = Database::load(&file).map_err(|e| e.to_string())?;
+    let src = fmp12_open(bytes)?;
     let t = src
         .table_of(from.occurrence & 0xFFF)
         .ok_or("no such occurrence")?;
-    let of = |&f: &_| t.field(f).filter(|f| readable(f));
+    let of = |&f: &_| t.field(f).filter(|f| readable(&src, t, f));
     let fields: Vec<Option<&crate::Field>> = from.fields.iter().map(of).collect();
     Ok(source_table(&src, t, &fields, locale))
 }
@@ -358,6 +373,8 @@ pub struct Options {
     pub pictures: BTreeMap<usize, (String, Vec<u8>)>,
     /// A FileMaker source's container files ([`SourceTable::containers`]).
     pub containers: Files,
+    /// Excel source: the sheet read (the first one when not given).
+    pub sheet: Option<String>,
     /// XML source: the XSL style sheet applied before reading (its text).
     pub stylesheet: Option<String>,
     /// An ODBC source (IO-05 §2.5): text into a date, time or timestamp
@@ -371,6 +388,9 @@ pub fn read_source(opts: &Options, bytes: &[u8]) -> Result<Vec<Vec<String>>, Str
     if let (Format::Xml, Some(xsl)) = (opts.format, &opts.stylesheet) {
         let out = xslt(&charset::decode(bytes, opts.charset), xsl)?;
         return xml_rows(out.as_bytes()).map_err(|e| e.alert());
+    }
+    if opts.format == Format::Xlsx {
+        return xlsx_rows(bytes, opts.sheet.as_deref());
     }
     read_rows_in(opts.format, bytes, opts.charset, opts.delimiter)
 }

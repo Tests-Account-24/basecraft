@@ -534,8 +534,7 @@ fn a_script_sees_whether_the_sort_is_kept() {
         sort_with(&mut h, "Ville", off);
         let r = h.state_mut().found(o)[3];
         assert_eq!(h.state_mut().current_record(), Some(r));
-        h.state_mut()
-            .start_run(false, move |e, x| e.start(x, 1, None));
+        h.state_mut().start_run(move |e, x| e.start(x, 1, None));
         h.run_steps(3);
         let want = if keep { "S1" } else { "S2" };
         assert_eq!(values(&h, "Bills", "Nom")[r], want);
@@ -982,8 +981,7 @@ fn a_scripts_sort_is_not_undone() {
         restore: true,
         keys: vec![(field, SortOrder::Descending).into()],
     };
-    h.state_mut()
-        .start_run(false, move |e, x| e.start_step(x, &step));
+    h.state_mut().start_run(move |e, x| e.start_step(x, &step));
     h.run_steps(3);
     assert_eq!(shown(&mut h).0, ["B1", "B2", "B3"]);
     enter(&mut h, 102, 0);
@@ -1089,8 +1087,7 @@ fn a_line_left_open_by_a_script_counts_once() {
         db.table(t).unwrap().records[0].modifications
     };
     let before = count(&h);
-    h.state_mut()
-        .start_run(false, move |e, x| e.start_step(x, &step));
+    h.state_mut().start_run(move |e, x| e.start_step(x, &step));
     h.run_steps(3);
     assert_eq!(values(&h, "Lines", "Item"), ["Set"]);
     enter(&mut h, 111, 0);
@@ -1174,7 +1171,7 @@ fn a_scripts_sort_ends_the_kept_one_of_its_table() {
     }];
     a.last_sort
         .insert(a.on(l.base_table), vec![(item, Order::Ascending)]);
-    a.start_run(false, move |e, x| e.start(x, 1, None));
+    a.start_run(move |e, x| e.start(x, 1, None));
     assert_eq!(a.table(), Some(l.base_table));
     assert!(!a.kept_sorts.contains_key(&a.on(b.base_table)));
     assert!(a.kept_sorts.contains_key(&a.on(l.base_table)));
@@ -1303,8 +1300,7 @@ fn a_paused_script_keeps_the_creation_row() {
         ..Default::default()
     }];
     let mut h = run(app);
-    h.state_mut()
-        .start_run(false, move |e, x| e.start(x, 1, None));
+    h.state_mut().start_run(move |e, x| e.start(x, 1, None));
     for _ in 0..2 {
         h.run_steps(3);
         assert!(h.state().active.is_some());
@@ -1954,6 +1950,7 @@ fn told(h: &mut Harness<'_, App>, n: usize) {
 /// The text of the field being edited.
 fn editor(h: &Harness<'_, App>) -> Option<String> {
     h.query_all_by_role(Role::TextInput)
+        .chain(h.query_all_by_role(Role::MultilineTextInput))
         .find(|n| n.accesskit_node().is_focused())
         .map(|n| n.accesskit_node().value().unwrap_or_default())
 }
@@ -2116,6 +2113,37 @@ fn insert_menu_in_a_field_not_modifiable() {
     assert_eq!(h.state().editing, None);
 }
 
+/// SEC-02 §2.2: Ctrl+' and, with no field active, Ctrl+C do nothing where
+/// the account's menus leave out their commands.
+#[test]
+fn last_visited_and_copy_record_follow_the_menus() {
+    use fmp12::security::{Menus, RecordAccess};
+    for menus in [Menus::All, Menus::EditingOnly, Menus::Minimum] {
+        let mut app = bills(3, 0, 1);
+        ui_tests::restrict(&mut app, |s| {
+            s.records = Some(RecordAccess::ALL);
+            s.set_menus(menus);
+        });
+        let mut h = run(app);
+        h.state_mut().engine.as_mut().unwrap().clipboard = None;
+        h.event(egui::Event::Copy);
+        h.run_steps(3);
+        let copied = h.state().engine.as_ref().unwrap().clipboard.is_some();
+        assert_eq!(copied, menus != Menus::Minimum, "{menus:?} Ctrl+C");
+        h.state_mut().step_record(true);
+        h.run_steps(3);
+        h.state_mut().step_record(false);
+        h.run_steps(3);
+        let was = values(&h, "Bills", "Nom");
+        enter(&mut h, 100, 0);
+        ctrl(&mut h, Key::Quote);
+        h.state_mut().commit_record();
+        h.run_steps(3);
+        let same = values(&h, "Bills", "Nom") == was;
+        assert_eq!(same, menus != Menus::All, "{menus:?} Ctrl+'");
+    }
+}
+
 /// O50 and 🔸 a file dropped: nothing goes into a container not
 /// modifiable, by the Insert menu, its own menu or a drop.
 #[test]
@@ -2151,7 +2179,8 @@ fn a_container_not_modifiable_takes_no_file() {
         &ctx,
         db,
         container::Action::Insert,
-        target
+        target,
+        None
     ));
     h.run_steps(3);
     told(&mut h, 1);
@@ -2537,68 +2566,414 @@ fn drop_downs(flags: u64) -> App {
     app
 }
 
-/// The rows of the open list.
-fn listed(h: &Harness<'_, App>) -> Vec<&'static str> {
-    let all = ["Red", "Blue", "Black"].into_iter();
-    all.filter(|v| {
-        h.query_all_by_role_and_label(Role::Button, v)
-            .next()
-            .is_some()
-    })
-    .collect()
+/// LAY-15 §2's value list.
+const LISTE: [&str; 20] = [
+    "Un",
+    "Deux",
+    "Trois",
+    "Quatre",
+    "Cinq",
+    "Six",
+    "Sept",
+    "Huit",
+    "Neuf",
+    "Dix",
+    "Onze",
+    "Douze",
+    "Treize",
+    "Quatorze",
+    "Quinze",
+    "Seize",
+    "Une",
+    "Deuxième",
+    "Trente",
+    "Quarante",
+];
+
+/// [`drop_downs`] with `Ville` (101) on the list `Liste`, control style
+/// `display`, field flags `flags` added, its value `value`.
+fn liste(display: u64, flags: u64, value: &str) -> App {
+    let mut app = drop_downs(0);
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let source = fmp12::valuelists::Source::Custom(LISTE.join("\r"));
+    let vl = (d.db.add_value_list(&mut d.file, "Liste", &source)).unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+    let (t, ville) = (b.id, b.field_by_name("Ville").unwrap().id);
+    let ed = fmp12::schema_edit::Editor::open(&d.file).unwrap();
+    let mut spec = ed.field_spec(t, ville).unwrap();
+    spec.validation.value_list = None;
+    d.db.set_field(&mut d.file, t, ville, &spec).unwrap();
+    d.db.set_values(t, 0, &[(ville, value.into())]);
+    let o = d.layouts[li].objects.iter_mut().find(|x| x.id == 101);
+    let o = o.unwrap();
+    (o.display, o.value_list) = (display, Some(vl));
+    o.field_flags |= flags;
+    app
 }
 
-/// A drop-down list is a text field with its list: it opens on entry; the
-/// arrows and Return pick, typing goes to its value, Escape closes and
-/// opens it, a click closes it; Tab leaves with what was typed.
+fn ville(h: &Harness<'_, App>) -> String {
+    values(h, "Bills", "Ville")[0].clone()
+}
+
+/// The rows drawn of the open list, top to bottom, and the highlighted one.
+fn rows(h: &Harness<'_, App>) -> (Vec<String>, Option<String>) {
+    let more = ["Red", "Blue", "Black", "Vingt", "Edit…", "Other…"];
+    let known = |l: &str| LISTE.contains(&l) || more.contains(&l);
+    let mut all: Vec<_> = (h.query_all_by_role(Role::Button))
+        .filter_map(|n| Some((n.accesskit_node().label()?, n)))
+        .filter(|(l, _)| known(l))
+        .collect();
+    all.sort_by(|a, b| a.1.rect().top().total_cmp(&b.1.rect().top()));
+    let on = |n: &egui_kittest::Node<'_>| {
+        n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    let hand = all.iter().find(|(_, n)| on(n)).map(|x| x.0.clone());
+    (all.into_iter().map(|x| x.0).collect(), hand)
+}
+
+fn at_hand(h: &Harness<'_, App>) -> String {
+    rows(h).1.unwrap_or_default()
+}
+
+fn is_open(h: &Harness<'_, App>) -> bool {
+    !rows(h).0.is_empty()
+}
+
+/// A click on the arrow of the first list.
+fn arrow(h: &mut Harness<'_, App>) {
+    let all = h.get_all_by_label(controls::t("Show List"));
+    let at = all.map(|n| n.rect().center());
+    let at = at.min_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
+    press(h, at.unwrap());
+    h.run_steps(3);
+}
+
+/// The selection of the field entered: its start, its length.
+fn selected(h: &Harness<'_, App>) -> (usize, usize) {
+    let f = toolbar::last_focus(&h.ctx).unwrap();
+    editing::selection(&h.ctx, f.id)
+}
+
+fn click_row(h: &mut Harness<'_, App>, label: &str) {
+    h.get_by_role_and_label(Role::Button, label).click();
+    h.run_steps(5);
+}
+
+/// LAY-15 L01–L14, L30: the open list. Typing moves the highlight, Return
+/// and a click take it and leave the field, Tab and Escape do not take it.
 #[test]
-fn a_drop_down_list_is_typed_in() {
-    let mut h = run(drop_downs(0));
-    let ville = |h: &Harness<'_, App>| values(h, "Bills", "Ville")[0].clone();
-    assert!(listed(&h).is_empty());
+fn an_open_drop_down_list() {
+    let mut h = run(liste(1, ff::ARROW, ""));
     enter(&mut h, 101, 0);
-    assert_eq!(editor(&h).as_deref(), Some("Red"));
-    assert_eq!(listed(&h).len(), 3, "open on entry");
+    assert_eq!(editor(&h).as_deref(), Some(""), "L01");
+    assert!(!is_open(&h), "L01");
+    arrow(&mut h);
+    let all = rows(&h);
+    assert_eq!(
+        (all.0, all.1),
+        (LISTE.map(String::from).to_vec(), None),
+        "L02"
+    );
     assert!(crate::webview::covered(&h.ctx), "no web viewer over it");
+    // 🔸 Nothing highlighted: Return only closes the list.
+    key(&mut h, Key::Enter);
+    assert_eq!((ville(&h).as_str(), is_open(&h)), ("", false));
+    assert_eq!(h.state().m8.focus, Some(101));
+    assert!(!crate::webview::covered(&h.ctx));
+    arrow(&mut h);
+    typed(&mut h, "D");
+    assert_eq!(
+        (at_hand(&h).as_str(), ville(&h).as_str()),
+        ("Deux", ""),
+        "L03"
+    );
+    h.run_steps(5);
+    typed(&mut h, "o");
+    assert_eq!(at_hand(&h), "Onze", "L04");
+    key(&mut h, Key::Enter);
+    assert_eq!((ville(&h).as_str(), is_open(&h)), ("Onze", false), "L05");
+    assert_eq!(h.state().m8.focus, Some(102), "L05");
+    key(&mut h, Key::Escape);
+
+    arrow(&mut h);
+    assert_eq!((at_hand(&h).as_str(), selected(&h)), ("Onze", (0, 4)));
+    for c in ["D", "o"] {
+        h.event(egui::Event::Text(c.into()));
+    }
+    h.run_steps(3);
+    assert_eq!(at_hand(&h), "Douze", "L06");
+    // What would change the text does not.
+    key(&mut h, Key::Backspace);
+    key(&mut h, Key::Escape);
+    assert_eq!((ville(&h).as_str(), is_open(&h)), ("Onze", false), "L07");
+    assert_eq!(editor(&h).as_deref(), Some("Onze"), "L07");
+    assert_eq!(selected(&h), (0, 4), "L07");
+    key(&mut h, Key::ArrowDown);
+    assert!(!is_open(&h), "L14");
+    arrow(&mut h);
+    typed(&mut h, "Z");
+    key(&mut h, Key::Enter);
+    assert_eq!(ville(&h), "Quarante", "L08");
+    arrow(&mut h);
+    for (c, want) in [
+        ("A", "Cinq"),
+        ("E", "Huit"),
+        ("R", "Seize"),
+        ("P", "Quarante"),
+        ("Q", "Quarante"),
+        ("T", "Treize"),
+    ] {
+        h.run_steps(5);
+        typed(&mut h, c);
+        assert_eq!(at_hand(&h), want, "L09 {c}");
+    }
+
+    let mut h = run(liste(1, ff::ARROW, "Six"));
+    arrow(&mut h);
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::ArrowDown);
+    assert_eq!(at_hand(&h), "Huit", "L10");
+    key(&mut h, Key::Tab);
+    assert_eq!((ville(&h).as_str(), is_open(&h)), ("Six", false), "L11");
+    assert_eq!(h.state().m8.focus, Some(102), "L11");
+    key(&mut h, Key::Escape);
+    arrow(&mut h);
+    key(&mut h, Key::ArrowUp);
+    key(&mut h, Key::Enter);
+    assert_eq!(ville(&h), "Cinq", "L12");
+    arrow(&mut h);
+    click_row(&mut h, "Trois");
+    assert_eq!(ville(&h), "Trois", "L13");
+    assert_eq!(h.state().m8.focus, Some(102), "L13");
+    assert!(editor(&h).is_some(), "L13");
+    // *Bas* on the last row stays there; the arrow closes the list.
+    arrow(&mut h);
+    key(&mut h, Key::End);
+    key(&mut h, Key::ArrowDown);
+    assert_eq!(at_hand(&h), "Quarante");
+    arrow(&mut h);
+    assert!(!is_open(&h));
+
+    let mut h = run(liste(1, 0, "Six"));
+    enter(&mut h, 101, 0);
+    assert_eq!((at_hand(&h).as_str(), selected(&h)), ("Six", (0, 3)), "L30");
+    let arrows = h.query_all_by_label(controls::t("Show List"));
+    assert_eq!(arrows.count(), 0, "L30");
+}
+
+/// LAY-15 L15–L20: typing in a closed list.
+#[test]
+fn a_closed_drop_down_list() {
+    let mut h = run(liste(1, ff::ARROW, "Six"));
+    enter(&mut h, 101, 0);
+    retype(&mut h, "Tr");
+    assert_eq!(ville(&h), "Tr");
+    key(&mut h, Key::Enter);
+    assert_eq!((ville(&h).as_str(), is_open(&h)), ("Tr\r", false), "L15");
+
+    let auto = || run(liste(1, ff::ARROW | ff::AUTO_COMPLETE, "Six"));
+    let mut h = auto();
+    enter(&mut h, 101, 0);
+    retype(&mut h, "T");
+    assert_eq!((ville(&h).as_str(), selected(&h)), ("Trois", (1, 4)), "L16");
+    typed(&mut h, "r");
+    assert_eq!((ville(&h).as_str(), selected(&h)), ("Trois", (2, 3)), "L16");
+    typed(&mut h, "e");
+    assert_eq!(
+        (ville(&h).as_str(), selected(&h)),
+        ("Treize", (3, 3)),
+        "L16"
+    );
+    assert!(!is_open(&h));
+    key(&mut h, Key::Tab);
+    assert_eq!(ville(&h), "Treize", "L17");
+    assert_eq!(h.state().m8.focus, Some(102), "L17");
+
+    enter(&mut h, 101, 0);
+    retype(&mut h, "q");
+    assert_eq!(editor(&h).as_deref(), Some("quatre"), "L18");
+    key(&mut h, Key::Enter);
+    assert_eq!(ville(&h), "Quatre", "L18");
+    assert_eq!(editor(&h).as_deref(), Some("Quatre"), "L18: still in it");
+    // Backspace takes the completion away; Tab gives it its own case.
+    retype(&mut h, "q");
+    key(&mut h, Key::Backspace);
+    assert_eq!(ville(&h), "q");
+    retype(&mut h, "q");
+    key(&mut h, Key::Tab);
+    assert_eq!(ville(&h), "Quatre");
+    for (text, want) in [("Z", "Z"), ("Deux", "Deux")] {
+        enter(&mut h, 101, 0);
+        retype(&mut h, text);
+        key(&mut h, Key::Tab);
+        assert_eq!(ville(&h), want, "L19, L20");
+    }
+}
+
+/// LAY-15 L21–L25: « Edit… » and its dialog, in Browse and Find mode; the
+/// account's right to the list. A pick in Find mode goes on as Tab does.
+#[test]
+fn a_value_list_edited_from_its_field() {
+    let mut h = run(liste(1, ff::ARROW | ff::EDIT_VALUES, "Six"));
+    arrow(&mut h);
+    assert_eq!(rows(&h).0.last().unwrap(), "Edit…", "L21");
+    click_row(&mut h, "Edit…");
+    assert!(sees(&h, "Edit Value List \"Liste\""), "L22");
+    assert_eq!(editor(&h), Some(LISTE.join("\n")), "L22");
+    typed(&mut h, "\nVingt");
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert_eq!(ville(&h), "Six", "L23");
+    // By the keyboard, and cancelled.
+    arrow(&mut h);
+    let all = rows(&h).0;
+    assert_eq!(all[all.len() - 3..], ["Quarante", "Vingt", "Edit…"], "L23");
+    key(&mut h, Key::End);
+    key(&mut h, Key::Enter);
+    typed(&mut h, "x");
+    h.get_by_label("Cancel").click();
+    h.run_steps(4);
+    assert_eq!(ville(&h), "Six");
+
+    ctrl(&mut h, Key::F);
+    assert_eq!(h.state().mode(), Mode::Find);
+    arrow(&mut h);
+    assert_eq!(rows(&h), (all, None), "L24");
+    click_row(&mut h, "Edit…");
+    assert!(sees(&h, "Edit Value List \"Liste\""), "L24");
+    h.get_by_label("Cancel").click();
+    h.run_steps(4);
+    arrow(&mut h);
+    click_row(&mut h, "Trois");
+    let request = |h: &Harness<'_, App>| h.state().request.values().cloned().collect::<Vec<_>>();
+    let filled = |h: &Harness<'_, App>| {
+        let r = request(h);
+        r.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>()
+    };
+    assert_eq!(filled(&h), ["Trois"], "L25");
+    assert!(!is_open(&h) || at_hand(&h).is_empty());
+    let next = crate::focused_object(&h.ctx);
+    assert_eq!(next, Some(102), "L25");
+    assert!(editor(&h).is_some(), "L25: in the next field");
+
+    // Only seen, or not at all: no « Edit… ».
+    use fmp12::security::{NO_ACCESS, VALUE_LISTS, VIEW_ONLY};
+    for (access, n) in [(VIEW_ONLY, 20), (NO_ACCESS, 0)] {
+        let mut app = liste(1, ff::ARROW | ff::EDIT_VALUES, "Six");
+        let lists = &app.doc.as_ref().unwrap().db.value_lists;
+        let vl = lists.iter().find(|v| v.name == "Liste").unwrap().id;
+        crate::ui_tests::restrict(&mut app, |s| {
+            s.set_item(VALUE_LISTS, Some(vl), access, 0);
+            for t in s.tables.values_mut() {
+                t.access = fmp12::security::RecordAccess::ALL;
+            }
+        });
+        let mut h = run(app);
+        ctrl(&mut h, Key::F);
+        arrow(&mut h);
+        assert_eq!(rows(&h).0.len(), n);
+    }
+}
+
+/// LAY-15 L26–L28: a pop-up menu over its field, with « Other… » and its
+/// dialog, in Browse and Find mode; it keeps the focus.
+#[test]
+fn a_pop_up_menu_with_other_values() {
+    let mut h = run(liste(2, ff::ARROW | ff::OTHER, "Deux"));
+    let field = |h: &Harness<'_, App>| {
+        let all = h.query_all_by_role(Role::ComboBox);
+        let mut all = all.filter(|n| n.rect().width() < 130.0 && n.rect().width() > 100.0);
+        let n = all.next().unwrap();
+        (n.rect(), n.accesskit_node().is_focused())
+    };
+    enter(&mut h, 101, 0);
+    let (r, _) = field(&h);
+    assert_eq!(at_hand(&h), "Deux", "L26");
+    let first = h.get_by_role_and_label(Role::Button, "Un").rect();
+    assert!(r.contains(first.center()), "L26: {first:?} over {r:?}");
+    key(&mut h, Key::End);
+    assert_eq!(rows(&h).0.last().unwrap(), "Other…", "L26");
+    click_row(&mut h, "Other…");
+    assert_eq!(editor(&h).as_deref(), Some("Deux"), "L28");
+    h.key_press_modifiers(M::COMMAND, Key::A);
+    typed(&mut h, "Hors liste");
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert_eq!(
+        (ville(&h).as_str(), field(&h).1),
+        ("Hors liste", true),
+        "L28"
+    );
+    // Tab goes on from it.
+    key(&mut h, Key::Tab);
+    assert_eq!(h.state().m8.focus, Some(102));
+
+    assert_eq!(h.state().objs.focus, Some(102));
+
+    ctrl(&mut h, Key::F);
+    enter(&mut h, 101, 0);
+    assert_eq!(at_hand(&h), "");
+    // Return picks there, it does not find.
     key(&mut h, Key::ArrowDown);
     key(&mut h, Key::Enter);
-    assert_eq!(editor(&h).as_deref(), Some("Blue"), "still in the field");
-    assert_eq!(ville(&h), "Blue");
-    assert!(listed(&h).is_empty(), "closed by the choice");
-    assert!(!crate::webview::covered(&h.ctx));
-    // Closed, the keys are the text's.
-    key(&mut h, Key::ArrowUp);
-    retype(&mut h, "bl");
-    assert!(listed(&h).is_empty());
-    assert_eq!(ville(&h), "bl");
-    key(&mut h, Key::Escape);
-    assert_eq!(listed(&h).len(), 3, "Escape opens it");
-    typed(&mut h, "a");
-    key(&mut h, Key::Enter);
-    assert_eq!(ville(&h), "Black", "the value typed to");
-    key(&mut h, Key::Escape);
-    assert_eq!(listed(&h).len(), 3);
-    key(&mut h, Key::Escape);
-    assert!(listed(&h).is_empty(), "and closes it");
-    assert_eq!(editor(&h).as_deref(), Some("Black"), "still entered");
-    key(&mut h, Key::Escape);
+    assert_eq!(h.state().mode(), Mode::Find);
+    assert!(h.state().request.values().any(|s| s == "Un"));
+    h.state_mut().request.clear();
+    h.run_steps(2);
     enter(&mut h, 101, 0);
-    assert!(listed(&h).is_empty(), "a click closes it too");
-    // The mouse.
-    key(&mut h, Key::Escape);
-    h.get_by_role_and_label(Role::Button, "Red").click();
+    key(&mut h, Key::End);
+    click_row(&mut h, "Other…");
+    assert_eq!(editor(&h).as_deref(), Some(""), "L27");
+    typed(&mut h, "Tr*");
+    h.get_by_label("OK").click();
     h.run_steps(4);
-    assert_eq!((ville(&h).as_str(), listed(&h).len()), ("Red", 0));
-    assert_eq!(editor(&h).as_deref(), Some("Red"));
-    // Return with nothing at hand only closes the list.
-    key(&mut h, Key::Escape);
-    retype(&mut h, "Bla ck");
-    key(&mut h, Key::Enter);
-    assert_eq!((ville(&h).as_str(), listed(&h).len()), ("Bla ck", 0));
-    // Not a member of the value list: refused as it is left.
-    assert!(h.state().alert.is_none());
-    key(&mut h, Key::Tab);
-    assert!(h.state().alert.is_some(), "member of the value list");
+    let r = h.state().request.values().any(|s| s == "Tr*");
+    assert_eq!((r, field(&h).1), (true, true), "L27");
+}
+
+/// LAY-15 L29, L31, L32: the options in the Inspector.
+#[test]
+fn list_options_in_the_inspector() {
+    let mut h = run(liste(1, 0, ""));
+    ctrl(&mut h, Key::L);
+    let designer = |h: &mut Harness<'_, App>, display: u64, flags: u64| {
+        let ds = h.state_mut().designer.as_mut().unwrap();
+        ds.select([101]);
+        let o = ds.layout.objects.iter_mut().find(|o| o.id == 101).unwrap();
+        (o.display, o.field_flags) = (display, flags);
+        h.run_steps(2);
+    };
+    designer(&mut h, 1, 0x20);
+    h.get_by_label(tr("Data")).click();
+    h.run_steps(2);
+    h.get_by_label(design::panes::t("Field")).click();
+    h.run_steps(2);
+    let on = |h: &Harness<'_, App>, label: &str| {
+        let n = h.get_by_label(design::panes::t(label.to_string().leak()));
+        n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    let arrow = "Include arrow to show and hide list";
+    for (flags, want) in [(0x80020, false), (0x420, true), (0x20, false)] {
+        designer(&mut h, 1, flags);
+        assert_eq!(on(&h, arrow), want, "L29 {flags:#x}");
+    }
+    let tick = |h: &mut Harness<'_, App>, label: &str| {
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        let ds = h.state().designer.as_ref().unwrap();
+        let o = ds.layout.objects.iter().find(|o| o.id == 101).unwrap();
+        o.field_flags
+    };
+    designer(&mut h, 1, 0x80420);
+    assert_eq!(
+        tick(&mut h, "Auto-complete using value list"),
+        0x80C20,
+        "L31"
+    );
+    assert_eq!(tick(&mut h, "Allow editing of value list"), 0x80C28, "L31");
+    designer(&mut h, 2, 0x80420);
+    assert_eq!(tick(&mut h, "Allow entry of other values"), 0x80421, "L32");
 }
 
 /// A layout left with its list open does not keep the web viewers hidden.
@@ -2606,7 +2981,7 @@ fn a_drop_down_list_is_typed_in() {
 fn a_drop_down_list_gone_with_its_layout() {
     let mut h = run(drop_downs(0));
     enter(&mut h, 101, 0);
-    assert_eq!(listed(&h).len(), 3);
+    assert_eq!(rows(&h).0.len(), 3);
     let app = h.state_mut();
     let l = app.layout;
     app.doc.as_mut().unwrap().layouts[l].objects.clear();
@@ -2614,53 +2989,75 @@ fn a_drop_down_list_gone_with_its_layout() {
     assert!(!crate::webview::covered(&h.ctx));
 }
 
-/// Tab keeps a member typed in full and goes on; with *Retour*, Return
-/// picks the row at hand, then goes to the next field.
+/// The triggers of a field left by a pick: each once, in order; a keystroke
+/// refused leaves the highlight, a refused save the field.
 #[test]
-fn leaving_a_drop_down_list() {
-    let mut h = run(drop_downs(ff::FO_NEXT_RETURN));
+fn a_drop_down_list_and_its_triggers() {
+    use crate::trigger_tests::{on_object, script, trigger};
+    let mut app = drop_downs(ff::FO_NEXT_RETURN);
+    let keys = "Get ( TriggerKeystroke ) <> \"b\"";
+    script(&mut app, 90, "k", "1", Some(keys));
+    for (id, ev, letter) in [
+        (91, event::OBJECT_MODIFY, "M"),
+        (92, event::OBJECT_VALIDATE, "V"),
+        (94, event::OBJECT_EXIT, "X"),
+    ] {
+        script(&mut app, id, "log", &format!("$$log & \"{letter}\""), None);
+        on_object(&mut app, 101, trigger(ev, id));
+    }
+    script(&mut app, 93, "log", "$$log & \"S\"", Some("$$stop <> 1"));
+    on_object(&mut app, 101, trigger(event::OBJECT_SAVE, 93));
+    on_object(&mut app, 101, trigger(event::OBJECT_KEYSTROKE, 90));
+    let mut h = run(app);
+    let set = |h: &mut Harness<'_, App>, n: i64| {
+        let g = &mut h.state_mut().engine.as_mut().unwrap().session.globals;
+        g.insert(("$$stop".into(), 1), calc::Value::int(n));
+        g.remove(&("$$log".into(), 1));
+    };
+    let log = |h: &Harness<'_, App>| {
+        let g = &h.state().engine.as_ref().unwrap().session.globals;
+        g.get(&("$$log".into(), 1)).map(|v| v.to_text())
+    };
     enter(&mut h, 101, 0);
-    retype(&mut h, "Black");
-    key(&mut h, Key::Tab);
-    assert!(h.state().alert.is_none());
-    assert_eq!(h.state().m8.focus, Some(102));
-    assert_eq!(values(&h, "Bills", "Ville")[0], "Black");
-    assert!(listed(&h).is_empty(), "left, it closes");
-    enter(&mut h, 101, 0);
-    key(&mut h, Key::ArrowUp);
+    typed(&mut h, "b");
+    assert_eq!(at_hand(&h), "Red", "refused");
+    set(&mut h, 1);
+    key(&mut h, Key::ArrowDown);
     key(&mut h, Key::Enter);
-    assert_eq!(values(&h, "Bills", "Ville")[0], "Blue");
+    assert_eq!(log(&h).as_deref(), Some("MVS"));
+    assert_eq!((ville(&h).as_str(), is_open(&h)), ("Blue", false));
+    assert_eq!(editor(&h).as_deref(), Some("Blue"), "kept");
     assert_eq!(h.state().m8.focus, Some(101));
-    key(&mut h, Key::Enter);
+    set(&mut h, 0);
+    key(&mut h, Key::Tab);
+    assert_eq!(h.state().m8.focus, Some(102));
+    key(&mut h, Key::Escape);
+    set(&mut h, 0);
+    enter(&mut h, 101, 0);
+    click_row(&mut h, "Black");
+    assert_eq!(log(&h).as_deref(), Some("MVSX"));
     assert_eq!(h.state().m8.focus, Some(102));
 }
 
-/// « Include arrow to show and hide list »: the arrow opens and closes the
-/// list, entering the field does not.
+/// A field not modifiable shows its list; a pick is refused.
 #[test]
-fn a_drop_down_list_with_its_arrow() {
-    let mut h = run(drop_downs(ff::ARROW));
+fn a_drop_down_list_not_modifiable() {
+    let mut app = locked();
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let colours = fmp12::valuelists::Source::Custom("Red\rBlue".into());
+    let vl = (d.db.add_value_list(&mut d.file, "Colours", &colours)).unwrap();
+    let o = d.layouts[li].objects.iter_mut().find(|o| o.id == 101);
+    let o = o.unwrap();
+    (o.display, o.value_list) = (1, Some(vl));
+    let mut h = run(app);
     enter(&mut h, 101, 0);
-    assert_eq!(editor(&h).as_deref(), Some("Red"));
-    assert!(listed(&h).is_empty());
-    let arrow = |h: &mut Harness<'_, App>| {
-        let all = h.get_all_by_label(controls::t("Show List"));
-        let at = all.map(|n| n.rect().center());
-        let at = at.min_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
-        press(h, at.unwrap());
-        h.run_steps(3);
-    };
-    arrow(&mut h);
-    assert_eq!(listed(&h).len(), 3);
-    arrow(&mut h);
-    assert!(listed(&h).is_empty());
-    key(&mut h, Key::Tab);
-    // From out of the field.
-    arrow(&mut h);
-    assert_eq!(listed(&h).len(), 3);
-    key(&mut h, Key::End);
+    typed(&mut h, "r");
+    told(&mut h, 0);
+    assert_eq!(at_hand(&h), "Red");
     key(&mut h, Key::Enter);
-    assert_eq!(values(&h, "Bills", "Ville")[0], "Black");
+    told(&mut h, 1);
+    assert_eq!(values(&h, "Bills", "Lock")[0], "abc");
 }
 
 /// A list showing only its second field: the field shows that one's value
@@ -2676,41 +3073,50 @@ fn a_drop_down_list_of_second_values() {
     enter(&mut h, 102, 0);
     assert_eq!(editor(&h).as_deref(), Some("1"));
     assert!(named(&h, "B1") && named(&h, "B2"));
-    retype(&mut h, "b2");
+    typed(&mut h, "b2");
     key(&mut h, Key::Enter);
     assert_eq!(values(&h, "Bills", "Id")[0], "2");
-    assert_eq!(editor(&h).as_deref(), Some("2"));
+    assert_eq!(h.state().m8.focus, Some(103));
 }
 
-/// The same field in Find mode and in a portal, its empty last row too.
+/// In a portal, its empty last row too: a pick makes the line and goes to
+/// its next field; completed there as elsewhere.
 #[test]
-fn drop_down_lists_in_find_mode_and_portals() {
-    let mut h = run(drop_downs(0));
+fn drop_down_lists_in_portals() {
+    let mut h = run(drop_downs(ff::AUTO_COMPLETE));
     enter(&mut h, 111, 0);
-    assert_eq!(listed(&h).len(), 3);
+    assert_eq!(rows(&h).0.len(), 3);
     key(&mut h, Key::ArrowDown);
     key(&mut h, Key::ArrowDown);
     key(&mut h, Key::Enter);
     assert_eq!(values(&h, "Lines", "Item"), ["Blue"]);
+    assert_eq!(h.state().m8.focus, Some(112));
     enter(&mut h, 111, 1);
-    assert_eq!(listed(&h).len(), 3, "the creation row");
-    h.get_by_role_and_label(Role::Button, "Red").click();
-    h.run_steps(4);
-    assert_eq!(values(&h, "Lines", "Item"), ["Blue", "Red"]);
-    assert_eq!(editor(&h).as_deref(), Some("Red"));
-    assert!(listed(&h).is_empty());
-
-    let mut h = run(drop_downs(0));
-    ctrl(&mut h, Key::F);
-    assert_eq!(h.state().mode(), Mode::Find);
-    enter(&mut h, 101, 0);
-    assert_eq!(listed(&h).len(), 3);
-    typed(&mut h, "r");
-    key(&mut h, Key::Enter);
-    assert_eq!(editor(&h).as_deref(), Some("Red"));
-    h.state_mut().perform_find();
+    assert_eq!(rows(&h).0.len(), 3, "the creation row");
+    click_row(&mut h, "Red");
     h.run_steps(3);
-    assert_eq!(shown(&mut h).0, ["B1"]);
+    assert_eq!(values(&h, "Lines", "Item"), ["Blue", "Red"]);
+    assert!(!is_open(&h));
+    assert_eq!(h.state().m8.focus, Some(112));
+    retype(&mut h, "7");
+    assert_eq!(values(&h, "Lines", "Qty"), ["1", "7"], "the same row's");
+    // A formatted value entered by a click (Qty) is left as another.
+    enter(&mut h, 100, 0);
+    enter(&mut h, 112, 0);
+    assert_eq!(h.state().m8.focus, Some(112));
+}
+
+/// The creation row, its list closed: the first key is completed.
+#[test]
+fn a_creation_row_completes() {
+    let mut h = run(drop_downs(ff::ARROW | ff::AUTO_COMPLETE));
+    enter(&mut h, 111, 1);
+    typed(&mut h, "b");
+    assert_eq!(values(&h, "Lines", "Item"), ["L1", "blue"]);
+    typed(&mut h, "la");
+    assert_eq!(editor(&h).as_deref(), Some("black"));
+    key(&mut h, Key::Tab);
+    assert_eq!(values(&h, "Lines", "Item"), ["L1", "Black"]);
 }
 
 /// Bill 1's four lines in a portal showing, before each line's Item

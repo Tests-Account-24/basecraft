@@ -166,8 +166,7 @@ mod err {
 /// 🔸 The spec shows it on Print; Print Setup is read the same way.
 fn stored_page_setup(p: &fmp12::scripts::RawParams) -> Option<print::PageSetup> {
     let v = p.get(&[], u32::from(fmstore::scripts::PAGE_SETUP))?;
-    let (w, h) = fmstore::scripts::page_setup_size(&v)?;
-    print::PageSetup::of_size(w.into(), h.into())
+    fmstore::scripts::PageComm::of_value(&v).map(|c| print::PageSetup::stored(&c))
 }
 
 /// PRN-02 v1.5 §2.1b: Save Records as PDF's page numbering: the first
@@ -432,12 +431,21 @@ impl Engine {
             })(),
             EXPORT_FIELD | SAVE_AS_EXCEL if !host.db().can_export() => Err(engine::PRIVILEGES),
             // 🔸 Which right governs it: printing, as `print-pdf`.
-            SAVE_AS_PDF if !host.db().can_print() => Err(engine::PRIVILEGES),
+            SAVE_AS_PDF | PRINT if !host.db().can_print() => Err(engine::PRIVILEGES),
             EXPORT_FIELD => (|| {
                 if let Some(r) = self.export_field_stored(host, frame, s) {
                     return r;
                 }
                 let f = s.inline_field().ok_or(error::FIELD_MISSING)?;
+                // A container: its file, where the user says.
+                let (t, r) = Self::field_record(host, f).map_err(|_| error::RECORD_MISSING)?;
+                let rep = f.repetition.max(1).into();
+                if Self::sees(host, f)
+                    && let Value::Container(_) = host.db().value_rep(t, r, f.field, rep)
+                {
+                    self.container_step(host, frame, s)?;
+                    return Ok(Flow::Next);
+                }
                 let text = self
                     .shown_field_value(host, f)
                     .ok_or(error::RECORD_MISSING)?;
@@ -876,7 +884,7 @@ impl Engine {
                 match self.paths(frame, s).into_iter().next() {
                     Some(path) => {
                         let folders = o & 0x200 != 0;
-                        crate::datafiles::write_result(
+                        crate::datafiles::output_result(
                             host.file_write(&path, xml.as_bytes(), folders),
                             &path,
                         )
@@ -920,19 +928,7 @@ impl Engine {
                         None => String::new(),
                     })
                 };
-                let to = part(0)?;
-                let q: Vec<String> = [("cc", 1), ("bcc", 2), ("subject", 3), ("body", 4)]
-                    .into_iter()
-                    .filter_map(|(k, i)| match part(i) {
-                        Ok(v) if !v.is_empty() => Some(Ok(format!("{k}={}", url_escape(&v)))),
-                        Ok(_) => None,
-                        Err(e) => Some(Err(e)),
-                    })
-                    .collect::<Result<_, u32>>()?;
-                let mut url = format!("mailto:{}", url_escape(&to));
-                if !q.is_empty() {
-                    url = format!("{url}?{}", q.join("&"));
-                }
+                let url = mailto(&[part(0)?, part(1)?, part(2)?, part(3)?, part(4)?]);
                 ui(UiRequest::OpenUrl { url, dialog })
             })(),
             GET_FOLDER_PATH => (|| {
@@ -1057,6 +1053,7 @@ impl Engine {
                     .inline_field()
                     .or(host.window().field)
                     .ok_or(error::FIELD_MISSING)?;
+                crate::may_sort(host.db(), [f])?;
                 // ponytail: ascending; the stored order (bytes 22–23 read
                 // as 2 = descending) was not seen in a file.
                 let o = if s.arg == 2 {
@@ -1527,16 +1524,14 @@ impl Engine {
             });
     }
 
-    /// Go to Related Record: `[128]` key 17 = the related occurrence;
-    /// the inline layout (bytes 22–23 = 5) or the current one (1).
-    fn go_to_related(
-        &mut self,
+    /// Go to Related Record's occurrence and layout, and whether the
+    /// layout shows that table (SCR-11 v1.2 §2.5: 414 when not).
+    pub(crate) fn related_to(
         host: &mut dyn Host,
-        frame: &mut Frame,
         s: &Step,
-    ) -> Result<Flow, u32> {
-        let p = &s.raw_params;
-        let target = p
+    ) -> Result<(u32, u32, Result<(), u32>), u32> {
+        let target = s
+            .raw_params
             .get(&[128], 17)
             .and_then(|b| fmp12::graph::to_ref(&b))
             .ok_or(err::TABLE_MISSING)?;
@@ -1544,21 +1539,28 @@ impl Engine {
             Some(l) => l,
             None => host.window().layout,
         };
-        // SCR-11 v1.2 §2.5: a layout of another table is 414.
         let db = host.db();
         let tt = db.table_of(target).ok_or(err::TABLE_MISSING)?.id;
         let lt = layout_table(db, layout).map(|(_, t)| t.id);
         let fits = navsteps::related_layout(lt, Some(tt)).map_err(u32::from);
-        self.commit(host)?;
+        Ok((target, layout, fits))
+    }
+
+    /// The records of occurrence `target` Go to Related Record goes to,
+    /// and the one it shows; 101 when there is none.
+    pub(crate) fn related_records(
+        host: &mut dyn Host,
+        s: &Step,
+        target: u32,
+    ) -> Result<(Vec<usize>, usize), u32> {
         let (_, to, rec) = Self::context(host);
-        let w = host.window().clone();
-        let db = host.db();
         let match_all = s.options & bit::MATCH_ALL != 0;
         let from: Vec<usize> = if match_all {
-            w.found.to_vec()
+            host.window().found.to_vec()
         } else {
             rec.into_iter().collect()
         };
+        let db = host.db();
         let mut related: Vec<usize> = from
             .iter()
             .flat_map(|&r| db.related(to, r, target))
@@ -1569,10 +1571,23 @@ impl Engine {
         // row's record.
         let row = db.windows.portal_row.filter(|_| !match_all);
         let chosen = row.filter(|r| r.0 == target && r.1 != engine::CREATION_ROW);
-        let chosen = chosen.map(|r| r.1);
-        let Some(chosen) = chosen.or(related.first().copied()) else {
-            return Err(error::RECORD_MISSING);
-        };
+        let chosen = chosen.map(|r| r.1).or(related.first().copied());
+        Ok((related, chosen.ok_or(error::RECORD_MISSING)?))
+    }
+
+    /// Go to Related Record: `[128]` key 17 = the related occurrence;
+    /// the inline layout (bytes 22–23 = 5) or the current one (1).
+    fn go_to_related(
+        &mut self,
+        host: &mut dyn Host,
+        frame: &mut Frame,
+        s: &Step,
+    ) -> Result<Flow, u32> {
+        let (target, layout, fits) = Self::related_to(host, s)?;
+        self.commit(host)?;
+        let (related, chosen) = Self::related_records(host, s, target)?;
+        let to = Self::context(host).1;
+        let tt = host.db().table_of(target).ok_or(err::TABLE_MISSING)?.id;
         // FileMaker 26: no related record (101) comes first, and the
         // layout of another table is shown all the same.
         if fits.is_err() {
@@ -1846,7 +1861,7 @@ impl Engine {
 
     /// The window named `name` ([`windowsteps::target`]): `None` the
     /// front (the host's) one, else back window `i`; 112 when none is.
-    fn window_at(&self, host: &mut dyn Host, name: &str) -> Result<Option<usize>, u32> {
+    pub(crate) fn window_at(&self, host: &mut dyn Host, name: &str) -> Result<Option<usize>, u32> {
         let front = host.window().name.clone();
         let mut names: Vec<&str> = self.windows.iter().map(|w| w.name.as_str()).collect();
         names.push(&front);
@@ -2000,6 +2015,44 @@ fn layout_fields(host: &mut dyn Host) -> Vec<FieldRef> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The `mailto:` URL (RFC 6068) of `[to, cc, bcc, subject, body]`.
+/// Addresses are separated by commas; 🔸 semicolons and returns between
+/// them are read as such too. The message's returns are CR LF, the
+/// subject has none.
+pub fn mailto(p: &[String; 5]) -> String {
+    let addresses = |s: &str| {
+        let mut quoted = false;
+        s.split(|c: char| {
+            quoted ^= c == '"';
+            !quoted && matches!(c, ',' | ';' | '\r' | '\n')
+        })
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(url_escape)
+        .collect::<Vec<_>>()
+        .join(",")
+    };
+    let lines = |s: &str, end: &str| {
+        let s = s.replace("\r\n", "\r").replace('\n', "\r");
+        url_escape(&s.replace('\r', end))
+    };
+    let q: Vec<String> = [
+        ("cc", addresses(&p[1])),
+        ("bcc", addresses(&p[2])),
+        ("subject", lines(&p[3], " ")),
+        ("body", lines(&p[4], "\r\n")),
+    ]
+    .into_iter()
+    .filter(|(_, v)| !v.is_empty())
+    .map(|(k, v)| format!("{k}={v}"))
+    .collect();
+    let to = addresses(&p[0]);
+    if q.is_empty() {
+        return format!("mailto:{to}");
+    }
+    format!("mailto:{to}?{}", q.join("&"))
 }
 
 /// Percent-encodes a `mailto:` part.
