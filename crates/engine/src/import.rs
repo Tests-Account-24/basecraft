@@ -166,6 +166,11 @@ pub fn fmp12_source(
 ) -> Result<Vec<SourceTable>, String> {
     let file = fmp12::File::from_bytes(bytes.to_vec()).map_err(|e| e.to_string())?;
     let src = Database::load(&file).map_err(|e| e.to_string())?;
+    // Claris help, « Editing other privileges »: importing from a
+    // FileMaker file is one of the things « Allow exporting » allows.
+    if !src.can_export() {
+        return Err(crate::DENIED_MESSAGE.into());
+    }
     Ok(src
         .tables
         .iter()

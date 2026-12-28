@@ -971,7 +971,9 @@ impl Database {
     }
 
     fn reload(&mut self, file: &mut fmp12::File, bytes: Vec<u8>) -> Result<(), EditError> {
-        let new = file.replaced(bytes)?;
+        // The accounts changed by script steps go in with the edit: the new
+        // database reads them from the file.
+        let new = file.replaced(self.save_security(bytes)?)?;
         let kept = self.tables.iter().map(|t| t.id).collect();
         let mut fresh = Database::load_except(&new, self.access.session.clone(), &kept)?;
         // Calculations defined or changed, by table (CAL-03 §2.1).
@@ -1042,6 +1044,7 @@ impl Database {
         // A full-access script's step or a layout command may reload twice.
         fresh.access.elevated = self.access.elevated;
         fresh.access.layout = self.access.layout;
+        fresh.access.read_only = self.access.read_only;
         *self = fresh;
         *file = new;
         for (t, fields) in defined {
@@ -2948,6 +2951,8 @@ impl Database {
             return Vec::new();
         };
         let _file = access::ForFile::enter();
+        // « Allow user to override data validation warnings » (SEC-02 §2.1).
+        let may_override = self.allows(fmp12::security::flag::OVERRIDE_VALIDATION);
         let mut out = Vec::new();
         for f in &t.fields {
             if f.kind != FieldKind::Normal {
@@ -2960,7 +2965,7 @@ impl Database {
                 out.push(Invalid {
                     field: f.id,
                     rule,
-                    can_override: v.allow_override,
+                    can_override: v.allow_override && may_override,
                     always: v.always,
                 });
             }

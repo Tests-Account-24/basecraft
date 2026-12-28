@@ -322,6 +322,7 @@ impl Doc {
                 .map_err(|e| format!("{out}: container files: {e}"))?;
         }
         self.file = self.file.replaced(bytes).map_err(|e| e.to_string())?;
+        self.db.accounts_saved();
         Ok(json!({ "saved": out }))
     }
 }
@@ -402,6 +403,9 @@ fn value_json(v: &calc::Value) -> Json {
 
 fn info(d: &Doc) -> Json {
     let db = &d.db;
+    // SEC-02 §2.1: the design (formulas, relationships) is shown where the
+    // account could open the dialog that shows it.
+    let full = db.full_access();
     let to_name = |id: u32| {
         db.occurrences
             .iter()
@@ -417,8 +421,8 @@ fn info(d: &Doc) -> Json {
                 "name": f.name,
                 "type": format!("{:?}", f.data_type),
                 "kind": format!("{:?}", f.kind),
-                "calculation": f.calc,
-                "auto_enter": f.auto_calc,
+                "calculation": f.calc.as_ref().filter(|_| full),
+                "auto_enter": f.auto_calc.as_ref().filter(|_| full),
                 "comment": f.def.comment,
             })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
@@ -426,12 +430,12 @@ fn info(d: &Doc) -> Json {
             "name": o.name,
             "table": db.table(o.base_table).map(|t| t.name.clone()),
         })).collect::<Vec<_>>(),
-        "relationships": db.relationships.iter().map(|r| schema::relationship_json(db, r)).collect::<Vec<_>>(),
+        "relationships": db.relationships.iter().filter(|_| full).map(|r| schema::relationship_json(db, r)).collect::<Vec<_>>(),
         "layouts": db.layouts.iter().filter(|l| l.table_occurrence != 0 && db.layout_access(l.id) != fmp12::security::NO_ACCESS).map(|l| json!({
             "name": l.name,
             "occurrence": to_name((l.table_occurrence & 0xFFF) as u32),
         })).collect::<Vec<_>>(),
-        "accounts": if db.full_access() { db.accounts.iter().map(|a| json!({
+        "accounts": if full { db.accounts.iter().map(|a| json!({
             "name": a.name,
             "privilege_set": db.privilege_sets.iter().find(|p| p.id == a.privilege_set).map(|p| p.name.clone()),
         })).collect::<Vec<_>>() } else { Vec::new() },
@@ -440,7 +444,7 @@ fn info(d: &Doc) -> Json {
             "privilege_set": s.privileges().name,
             "extended_privileges": s.extended(),
         })),
-        "value_lists": db.value_lists.iter().map(|v| schema::value_list_json(db, v)).collect::<Vec<_>>(),
+        "value_lists": db.value_lists.iter().filter(|v| db.value_list_access(v.id) != fmp12::security::NO_ACCESS).map(|v| schema::value_list_json(db, v)).collect::<Vec<_>>(),
     })
 }
 

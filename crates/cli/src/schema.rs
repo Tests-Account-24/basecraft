@@ -510,6 +510,8 @@ pub fn value_list_json(db: &engine::Database, v: &fmp12::valuelists::ValueList) 
         )
     };
     let source = match &v.source {
+        // SEC-02 §2.1: a list the account only views is not defined to it.
+        _ if db.value_list_access(v.id) != fmp12::security::MODIFIABLE => Json::Null,
         Source::Custom(_) => json!("custom"),
         Source::Field {
             to,

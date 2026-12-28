@@ -265,7 +265,10 @@ fn apply(d: &mut Doc, new: &Security) -> Res<()> {
     Ok(())
 }
 
-fn load(d: &Doc) -> Res<Security> {
+/// The accounts and sets, script steps' changes included.
+fn load(d: &mut Doc) -> Res<Security> {
+    d.db.settle_accounts(&mut d.file)
+        .map_err(|e| e.to_string())?;
     Security::load(&d.file).map_err(|e| e.to_string())
 }
 

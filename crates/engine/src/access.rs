@@ -153,6 +153,28 @@ impl Database {
         Ok(())
     }
 
+    /// Whether account changes made here are not in the file yet.
+    pub fn accounts_unsaved(&self) -> bool {
+        !self.access.pending.is_empty()
+    }
+
+    /// The account changes are in the file now ([`Database::save`]'s bytes
+    /// were kept): the next save does not write them again.
+    pub fn accounts_saved(&mut self) {
+        self.access.pending.clear();
+    }
+
+    /// Writes the account changes not saved yet into `file`, before
+    /// something else edits its accounts: Manage Security starts from it.
+    pub fn settle_accounts(&mut self, file: &mut fmp12::File) -> Result<(), fmp12::Error> {
+        if self.accounts_unsaved() {
+            let new = file.replaced(self.save_security(file.bytes().to_vec())?)?;
+            self.refresh_security(&new)?;
+            *file = new;
+        }
+        Ok(())
+    }
+
     fn set_security(&mut self, sec: Security) {
         if let Some(s) = self.access.session.as_ref().and_then(|s| sec.resume(s)) {
             self.access.session = Some(s);
@@ -286,19 +308,34 @@ impl Database {
         set: &str,
         must_change: bool,
     ) -> Result<(), u32> {
+        // SCR-18 §2.4: no privilege set gives 5, like an empty name; the
+        // account's own right comes first (SEC-01 v1.4 L26).
+        self.may_manage_accounts()?;
         let mut sec = self.access.security.clone().ok_or(PRIVILEGES)?;
-        let set = sec.set_named(set).ok_or(PRIVILEGES)?.id;
+        let set = sec.set_named(set).ok_or(INVALID)?.id;
         self.may_manage(set)?;
         if sec.account_named(name).is_some() {
             return Err(NAME_EXISTS);
         }
         if name.trim().is_empty() {
-            return Err(crate::access::INVALID);
+            return Err(INVALID);
         }
         let mut a = security::Account::new(name, password, set);
         a.must_change = must_change;
         sec.add_account(a);
         self.store(sec)
+    }
+
+    /// SCR-18 §2.4: the account logged in is neither deleted nor
+    /// deactivated (217).
+    fn not_own_account(&self, name: &str) -> Result<(), u32> {
+        let id = self
+            .security()
+            .and_then(|s| Some(s.account_named(name)?.id));
+        match id.is_some() && id == self.session().map(|s| s.account_id()) {
+            true => Err(ADMIN_ACCOUNT),
+            false => Ok(()),
+        }
     }
 
     /// Delete Account (not the account logged in).
@@ -308,9 +345,7 @@ impl Database {
         let a = sec.account_named(name).ok_or(NO_ACCOUNT)?;
         self.may_manage(a.privilege_set)?;
         let id = a.id;
-        if self.session().is_some_and(|s| s.account_id() == id) {
-            return Err(PRIVILEGES);
-        }
+        self.not_own_account(name)?;
         sec.accounts.retain(|a| a.id != id);
         self.store(sec)
     }
@@ -330,16 +365,31 @@ impl Database {
 
     /// Enable Account: activate or deactivate.
     pub fn enable_account(&mut self, name: &str, active: bool) -> Result<(), u32> {
+        if !active {
+            self.may_manage_accounts()?;
+            self.not_own_account(name)?;
+        }
         self.edit_account(name, |a| a.active = active)
     }
 
     /// Writes the accounts changed by script steps into `bytes` (the rest
     /// of [`Database::save`]), as the logged-in account.
     pub(crate) fn save_security(&self, mut bytes: Vec<u8>) -> Result<Vec<u8>, fmp12::Error> {
-        for (s, sec) in &self.access.pending {
+        let pending = &self.access.pending;
+        if pending.is_empty() {
+            return Ok(bytes);
+        }
+        // Those `bytes` hold already (made by an earlier save) are done.
+        let held = load_security(&fmp12::File::from_bytes(bytes.clone())?)?.accounts;
+        let done = pending.iter().rposition(|(_, s)| s.accounts == held);
+        for (s, sec) in &pending[done.map_or(0, |i| i + 1)..] {
             let file = fmp12::File::from_bytes(bytes)?;
-            bytes =
-                security::save(&file, s, sec).map_err(|e| fmp12::Error::Security(e.to_string()))?;
+            // The steps change accounts only: the sets, and the login of
+            // File Options, are the file's, edited since perhaps.
+            let mut new = load_security(&file)?;
+            new.accounts = sec.accounts.clone();
+            bytes = security::save(&file, s, &new)
+                .map_err(|e| fmp12::Error::Security(e.to_string()))?;
         }
         Ok(bytes)
     }
@@ -372,6 +422,12 @@ impl Database {
     /// One of the set's other privileges ([`security::flag`]).
     pub fn allows(&self, flag: u16) -> bool {
         self.set().is_none_or(|s| s.allows(flag))
+    }
+
+    /// « Available menu commands » (SEC-02 §2.2) of the account itself, in
+    /// a full-access script too: the menus are the user's.
+    pub fn menus(&self) -> security::Menus {
+        self.own_set().map_or(security::Menus::All, |s| s.menus())
     }
 
     pub fn can_print(&self) -> bool {
@@ -749,6 +805,12 @@ pub(crate) mod tests {
             .clone()
     }
 
+    /// The name of [Accès intégral] (set 1) in the file.
+    fn full_set(db: &Database) -> String {
+        let s = db.privilege_sets.iter().find(|p| p.id == 1);
+        s.unwrap().name.clone()
+    }
+
     /// A blank file with "clerk" (view only, no export) and "ro" ([Read-Only Access]).
     fn protected() -> fmp12::File {
         let f = blank();
@@ -894,6 +956,83 @@ pub(crate) mod tests {
         assert_eq!(db.delete_account("clerk"), Err(PRIVILEGES));
         let mut db = Database::load_as(&f, "Admin", "test123").unwrap();
         assert_eq!(db.delete_account("nope"), Err(NO_ACCOUNT));
+    }
+
+    /// Accounts changed by script steps outlive a schema edit and are
+    /// saved once: by the account that made each change, the sets and the
+    /// tables as edited since. A read-only file stays one.
+    #[test]
+    fn account_changes_outlive_schema_edits() {
+        let mut f = protected();
+        let mut db = Database::load_as(&f, "Admin", "test123").unwrap();
+        let ro = ro_set(&db);
+        db.add_account("dave", "test123", &ro, false).unwrap();
+        db.add_table(&mut f, "Extra").unwrap();
+        assert!(!db.accounts_unsaved());
+        assert!(db.security().unwrap().account_named("dave").is_some());
+        // Two accounts' changes, on bytes that hold them already.
+        db.add_account("boss", "test123", &full_set(&db), false)
+            .unwrap();
+        db.relogin("boss", "test123").unwrap();
+        db.delete_account("Admin").unwrap();
+        let bytes = db.save(&f).unwrap();
+        db.reload_schema(&mut f, bytes).unwrap();
+        db.enable_account("dave", false).unwrap();
+        db.access.read_only = true;
+        db.add_table(&mut f, "More").unwrap();
+        assert_eq!(db.enable_account("dave", true), Err(READ_ONLY));
+        let out = fmp12::File::from_bytes(db.save(&f).unwrap()).unwrap();
+        assert!(Security::check(&out).unwrap().is_empty());
+        let s = Security::load(&out).unwrap();
+        assert!(!s.account_named("dave").unwrap().active);
+        assert!(s.account_named("Admin").is_none());
+        let db = Database::load_as(&out, "boss", "test123").unwrap();
+        assert!(db.tables.iter().any(|t| t.name == "More"));
+    }
+
+    /// SCR-18 §2.4: 217 for deactivating or deleting the current account,
+    /// another full-access account or not; 5 for no privilege set, after
+    /// the account's own right (9).
+    #[test]
+    fn scr18_current_account_and_missing_set() {
+        let f = protected();
+        let mut db = Database::load_as(&f, "Admin", "test123").unwrap();
+        db.add_account("boss", "test123", &full_set(&db), false)
+            .unwrap();
+        let before = db.security().cloned();
+        // The name in another case is the same account.
+        assert_eq!(db.enable_account("ADMIN", false), Err(ADMIN_ACCOUNT));
+        assert_eq!(db.delete_account("admin"), Err(ADMIN_ACCOUNT));
+        assert_eq!(db.enable_account("Admin", true), Ok(()));
+        assert_eq!(db.enable_account("nobody", false), Err(NO_ACCOUNT));
+        assert_eq!(db.add_account("k9", "x", "", false), Err(INVALID));
+        assert_eq!(db.security().cloned(), before);
+        db.relogin("ro", "test123").unwrap();
+        assert_eq!(db.add_account("k9", "x", "", false), Err(PRIVILEGES));
+        assert_eq!(db.enable_account("ro", false), Err(PRIVILEGES));
+    }
+
+    /// SEC-02 §2.1: only a set that may override validation warnings
+    /// leaves a value its field's rules refuse.
+    #[test]
+    fn override_needs_the_privilege() {
+        use crate::tests::{AMOUNT, T};
+        let mut db = crate::tests::sample();
+        let f = db.tables[0].fields.iter_mut().find(|f| f.id == AMOUNT);
+        f.unwrap().validation_calc = Some("1 = 2".into());
+        let f = db.tables[0].fields.iter_mut().find(|f| f.id == AMOUNT);
+        f.unwrap().def.options.resize(26, 0);
+        let over = |db: &Database| -> Vec<bool> {
+            let v = db.validate(T, 0);
+            v.iter().map(|e| e.can_override).collect()
+        };
+        assert_eq!(over(&db), [true]);
+        db.access = access(|_| {});
+        assert_eq!(over(&db), [false]);
+        db.access.elevated = true;
+        assert_eq!(over(&db), [true]);
+        db.access = access(|s| s.set_flag(security::flag::OVERRIDE_VALIDATION, true));
+        assert_eq!(over(&db), [true]);
     }
 
     /// SEC-01 v1.3 L23: an account added now has key `0A` in local time

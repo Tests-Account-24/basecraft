@@ -37,13 +37,15 @@ impl Host for Headless<'_> {
     }
 }
 
+/// The scripts the account may run; the steps of those it may modify.
 pub fn list(d: &Doc) -> Res<Json> {
+    use fmp12::security::MODIFIABLE;
     let engine = d.engine()?;
     Ok(
         json!({ "scripts": engine.scripts.iter().filter(|s| !s.is_folder() && !s.steps.is_empty() && d.db.script_access(s.id) != fmp12::security::NO_ACCESS).map(|s| json!({
         "id": s.id,
         "name": s.name,
-        "steps": s.steps.iter().map(|st| fmp12::scripts::step_name(st.id).unwrap_or("?")).collect::<Vec<_>>(),
+        "steps": s.steps.iter().filter(|_| d.db.script_access(s.id) == MODIFIABLE).map(|st| fmp12::scripts::step_name(st.id).unwrap_or("?")).collect::<Vec<_>>(),
     })).collect::<Vec<_>>() }),
     )
 }
