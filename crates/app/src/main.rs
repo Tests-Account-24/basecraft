@@ -5779,6 +5779,7 @@ impl eframe::App for App {
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.file_frame(ui);
+        self.run_with_open_files(ui.ctx());
         // Quitting, an alert came first: what is left is asked about.
         let answered = |a: &mut App| std::mem::take(&mut a.leaving.quit);
         if answered(self) | self.others.iter_mut().any(answered) {

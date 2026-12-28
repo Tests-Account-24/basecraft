@@ -68,7 +68,7 @@ const LABELS: [(&str, &str, &str); 19] = [
 
 /// The dialog: the files that can be saved and the catalogues, checked.
 pub(crate) struct Dialog {
-    files: Vec<(String, bool)>,
+    files: Vec<crate::ddr::Listed>,
     catalogs: [bool; LABELS.len()],
 }
 
@@ -126,15 +126,11 @@ impl App {
         if let Some(ds) = self.designer.as_mut() {
             ds.apply(d);
         }
-        let files = self
-            .ddr_files()
-            .iter()
-            .filter_map(|a| a.doc.as_ref())
-            .map(|d| (format!("{}.fmp12", d.name), true))
-            .collect();
-        self.app15.xml = Some(Dialog {
-            files,
-            catalogs: [true; LABELS.len()],
+        self.with_open_files(|a| {
+            a.app15.xml = Some(Dialog {
+                files: a.listed_files(),
+                catalogs: [true; LABELS.len()],
+            });
         });
     }
 
@@ -170,7 +166,7 @@ impl App {
             let cats = l("Catalogues à inclure :", "Catalogs to Include:");
             let b = &mut dlg.catalogs;
             let rows = LABELS.iter().zip(b).map(|(x, on)| (l(x.1, x.2), on));
-            let names = dlg.files.iter_mut().map(|(n, on)| (n.as_str(), on));
+            let names = (dlg.files.iter_mut()).map(|f| (f.name.as_str(), &mut f.on));
             list(ui, at(o, [11.0, 115.0, 276.0, 225.0]), files, names);
             list(ui, at(o, [299.0, 115.0, 276.0, 225.0]), cats, rows);
             for (y, s, mut on) in [
@@ -209,7 +205,7 @@ impl App {
             ] {
                 wpf::check(ui, o, 11.0, y, s, &mut on, false);
             }
-            let any = dlg.files.iter().any(|f| f.1);
+            let any = dlg.files.iter().any(|f| f.on);
             let b = |x: f32, s: &str, on: bool, default: bool| {
                 wpf::button(ui, at(o, [x, 459.0, 75.0, 22.0]), s, on, default).clicked()
             };
@@ -224,7 +220,7 @@ impl App {
             done = Some(false);
         }
         match done {
-            Some(true) => self.create_xml(&dlg),
+            Some(true) => self.with_open_files(move |a| a.create_xml(&dlg)),
             Some(false) => {}
             None => self.app15.xml = Some(dlg),
         }
@@ -236,7 +232,7 @@ impl App {
     fn create_xml(&mut self, dlg: &Dialog) {
         let without = dlg.without();
         let mut out = Vec::new();
-        for (a, _) in self.ddr_files().iter().zip(&dlg.files).filter(|(_, f)| f.1) {
+        for a in self.checked_files(&dlg.files) {
             let Some(d) = a.doc.as_ref() else { continue };
             match a.xml_copy(&without) {
                 Ok(x) => out.push((d.name.clone(), d.path.clone(), x)),
@@ -285,7 +281,7 @@ impl App {
         }
     }
 
-    /// The browser has one file open.
+    /// The browser saves this window's file.
     #[cfg(target_arch = "wasm32")]
     fn create_xml(&mut self, dlg: &Dialog) {
         let name = self.doc.as_ref().map_or("", |d| d.name.as_str());
@@ -399,5 +395,93 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("b.xml")).unwrap(), b"kept");
         h.state_mut().others.clear();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Files a, b and c open, saved in a folder of their own.
+    fn three_files(test: &str) -> (PathBuf, egui_kittest::Harness<'static, App>) {
+        let dir = std::env::temp_dir().join(format!("bc_{test}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let [mut a, b, c] = ["a", "b", "c"].map(|n| {
+            let mut app = crate::ui_tests::shop_app();
+            let d = app.doc.as_mut().unwrap();
+            d.path = Some(dir.join(format!("{n}.fmp12")));
+            d.name = n.into();
+            app
+        });
+        a.others = vec![b, c];
+        let mut h = crate::ui_tests::harness_for(a);
+        h.run_steps(2);
+        (dir, h)
+    }
+
+    /// Clicks *Créer* and gives the folder's files, sorted.
+    fn create(h: &mut egui_kittest::Harness<'_, App>, dir: &Path, to: &str) -> Vec<String> {
+        use egui_kittest::kittest::Queryable;
+        crate::launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(dir.join(to)));
+        h.get_by_label(l("Créer", "Create")).click();
+        h.run_steps(3);
+        let mut all: Vec<_> = (std::fs::read_dir(dir).unwrap())
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        all.sort();
+        all
+    }
+
+    type Open = fn(&mut App);
+    const DIALOGS: [(&str, Open); 2] = [("xml", App::save_xml), ("ddr", App::open_ddr)];
+
+    /// A file closed while the dialog is open takes no other file's check
+    /// mark with it: c, unchecked, is not saved.
+    #[test]
+    fn closed_file_keeps_the_others_checks() {
+        use egui_kittest::kittest::Queryable;
+        for (what, open) in DIALOGS {
+            let (dir, mut h) = three_files(&format!("closed_{what}"));
+            open(h.state_mut());
+            h.run_steps(3);
+            let is_box = egui::accesskit::Role::CheckBox;
+            h.get_by_role_and_label(is_box, "c.fmp12").click();
+            h.run_steps(2);
+            h.state_mut().others[0].close_window();
+            h.run_steps(2);
+            assert_eq!(h.state().others.len(), 1);
+            let all = create(&mut h, &dir, "one.out");
+            assert!(!all.iter().any(|f| f.starts_with("c")), "{all:?}");
+            match what {
+                "xml" => assert_eq!(all, ["one.out"]),
+                _ => assert!(all.contains(&"a_ddr".into()), "{all:?}"),
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// §2.1, §2.5.7: from the second file's window, the dialogs list and
+    /// save every open file, and each file stays in its own window.
+    #[test]
+    fn second_window_lists_every_file() {
+        use egui_kittest::kittest::Queryable;
+        for (what, open) in DIALOGS {
+            let (dir, mut h) = three_files(&format!("second_{what}"));
+            open(&mut h.state_mut().others[0]);
+            h.run_steps(3);
+            let is_box = egui::accesskit::Role::CheckBox;
+            for f in ["a.fmp12", "b.fmp12", "c.fmp12"] {
+                h.get_by_role_and_label(is_box, f);
+            }
+            let all = create(&mut h, &dir, "sum.out");
+            for f in ["a", "b", "c"] {
+                let f = match what {
+                    "xml" => format!("{f}.xml"),
+                    _ => format!("{f}_ddr"),
+                };
+                assert!(all.contains(&f), "{f}: {all:?}");
+            }
+            let a = h.state();
+            let apps = std::iter::once(a).chain(&a.others);
+            let names: Vec<_> = apps.map(|a| &a.doc.as_ref().unwrap().name).collect();
+            assert_eq!(names, ["a", "b", "c"]);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 }

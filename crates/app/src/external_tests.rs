@@ -917,7 +917,7 @@ fn xml_copy_and_design_report_name_another_files_fields() {
             ..Default::default()
         });
     let dlg = crate::ddr::Dialog {
-        files: vec![("main.fmp12".into(), true)],
+        files: app.listed_files(),
         include: [true; 7],
         xml: true,
         auto_open: false,

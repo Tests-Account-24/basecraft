@@ -742,6 +742,32 @@ pub(crate) fn shop_app() -> App {
     app
 }
 
+/// IO-02 §2.5.1: Save Records as Excel orders the columns by place on the
+/// page; the bounds of a field in a group are the group's.
+#[test]
+fn excel_columns_of_grouped_fields() {
+    let mut app = shop_app();
+    let i = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[i];
+    let group = fmp12::layouts::LayoutObject {
+        id: 200,
+        kind: 8,
+        bounds: fmp12::layouts::Bounds {
+            top: 900.0,
+            left: 0.0,
+            bottom: 940.0,
+            right: 140.0,
+        },
+        ..Default::default()
+    };
+    l.objects.push(group);
+    let o = l.objects.iter_mut().find(|o| o.id == 100).unwrap();
+    (o.parent, o.bounds.top, o.bounds.bottom) = (Some(200), 5.0, 27.0);
+    let bytes = app.excel_bytes(false, Default::default()).unwrap();
+    let rows = engine::import::read_rows(engine::export::Format::Xlsx, &bytes).unwrap();
+    assert_eq!(rows[0], ["ClientName", "Size", "ClientId"]);
+}
+
 /// A new English file (M-D-Y, 12-hour) whose table Dates holds D (date),
 /// TS (timestamp) and T (time), shown by objects 100–102 with the default
 /// formats (« as entered »); one record `1/2/2003` (2 January),

@@ -1019,12 +1019,11 @@ impl App {
         let l = d.layouts.get(self.layout)?;
         let to = (l.table_occurrence & 0xFFF) as u32;
         let mut columns: Vec<engine::export::Column> = Vec::new();
-        let mut objects: Vec<_> = l.objects.iter().filter(|o| o.kind == 1).collect();
-        objects.sort_by(|a, b| {
-            let (a, b) = (&a.bounds, &b.bounds);
-            a.top.total_cmp(&b.top).then(a.left.total_cmp(&b.left))
-        });
-        for o in objects {
+        // On the page: a field in a group or a panel has bounds of its own.
+        let fields = l.objects.iter().filter(|o| o.kind == 1);
+        let mut objects: Vec<_> = fields.map(|o| (l.absolute(o), o)).collect();
+        objects.sort_by(|(a, _), (b, _)| a.top.total_cmp(&b.top).then(a.left.total_cmp(&b.left)));
+        for (_, o) in objects {
             let Some((fto, f, _)) = o.field else { continue };
             if in_portal(l, o) {
                 continue;

@@ -48,11 +48,19 @@ const MENUS: usize = 6;
 
 /// The dialog's state (§2.1.1).
 pub struct Dialog {
-    /// The open files with full access: name, checked.
-    pub files: Vec<(String, bool)>,
+    /// The open files with full access.
+    pub files: Vec<Listed>,
     pub include: [bool; 7],
     pub xml: bool,
     pub auto_open: bool,
+}
+
+/// A line of « Fichiers disponibles »: which open file
+/// ([`crate::windows::State::file`]), its name, checked.
+pub struct Listed {
+    pub file: u64,
+    pub name: String,
+    pub on: bool,
 }
 
 /// One file of the report.
@@ -1795,26 +1803,43 @@ pub fn write(dir: &Path, files: &[(String, Vec<u8>)]) -> std::io::Result<()> {
 impl App {
     /// The files the report can include: this window's and the other open
     /// files, opened with full access (§2.1.1).
-    pub(crate) fn ddr_files(&self) -> Vec<&App> {
+    /// Whole in [`App::with_open_files`] only. The browser saves this
+    /// window's file.
+    fn ddr_files(&self) -> impl Iterator<Item = &App> {
+        let others = self.others.iter();
         std::iter::once(self)
-            .chain(self.others.iter())
+            .chain(others.filter(|_| cfg!(not(target_arch = "wasm32"))))
             .filter(|a| a.doc.as_ref().is_some_and(|d| d.db.full_access()))
+    }
+
+    /// Those files, all checked.
+    pub(crate) fn listed_files(&self) -> Vec<Listed> {
+        self.ddr_files()
+            .filter_map(|a| Some((a.wins.file, a.doc.as_ref()?)))
+            .map(|(file, d)| Listed {
+                file,
+                name: format!("{}.fmp12", d.name),
+                on: true,
+            })
+            .collect()
+    }
+
+    /// The files checked in `list` that are still open.
+    pub(crate) fn checked_files(&self, list: &[Listed]) -> Vec<&App> {
+        self.ddr_files()
+            .filter(|a| list.iter().any(|f| f.on && f.file == a.wins.file))
             .collect()
     }
 
     /// Tools › Database Design Report… (§2.1.1).
     pub(crate) fn open_ddr(&mut self) {
-        let files = self
-            .ddr_files()
-            .iter()
-            .filter_map(|a| a.doc.as_ref())
-            .map(|d| (format!("{}.fmp12", d.name), true))
-            .collect();
-        self.app15.ddr = Some(Dialog {
-            files,
-            include: [true; 7],
-            xml: false,
-            auto_open: true,
+        self.with_open_files(|a| {
+            a.app15.ddr = Some(Dialog {
+                files: a.listed_files(),
+                include: [true; 7],
+                xml: false,
+                auto_open: true,
+            });
         });
     }
 
@@ -1826,7 +1851,7 @@ impl App {
         date: &str,
         time: &str,
     ) -> Vec<(String, Vec<u8>)> {
-        let apps = self.ddr_files();
+        let apps = self.checked_files(&dlg.files);
         let scripts: Vec<Vec<Script>> = apps
             .iter()
             .map(|a| match (&a.engine, a.workspace.dirty) {
@@ -1838,9 +1863,7 @@ impl App {
         let models: Vec<Model<'_>> = apps
             .iter()
             .zip(&scripts)
-            .zip(&dlg.files)
-            .filter(|(_, (_, on))| *on)
-            .filter_map(|((a, s), _)| {
+            .filter_map(|(a, s)| {
                 let d = a.doc.as_ref()?;
                 let bytes =
                     crate::saved_bytes(d, Some(s)).unwrap_or_else(|_| d.file.bytes().to_vec());
@@ -1949,7 +1972,7 @@ sous-ensemble de ses tables est sélectionné.",
                 crate::chrome::region(ui, r, s);
             }
             // 🔸 whether the fields list fills when a file line is selected.
-            for (i, (name, on)) in dlg.files.iter_mut().enumerate() {
+            for (i, Listed { name, on, .. }) in dlg.files.iter_mut().enumerate() {
                 let y = 111.0 + 22.0 * i as f32;
                 if y > 200.0 {
                     break;
@@ -2002,7 +2025,7 @@ sous-ensemble de ses tables est sélectionné.",
             );
             let r = at(o, [158.0, 461.0, 310.0, 16.0]);
             wpf::check_in(ui, r, auto, true, &mut dlg.auto_open, true);
-            let any = dlg.files.iter().any(|f| f.1);
+            let any = dlg.files.iter().any(|f| f.on);
             let b = |x: f32, s: &str, on: bool, default: bool| {
                 wpf::button(ui, at(o, [x, 489.0, 75.0, 22.0]), s, on, default).clicked()
             };
@@ -2017,7 +2040,7 @@ sous-ensemble de ses tables est sélectionné.",
             done = Some(false);
         }
         match done {
-            Some(true) => self.create_ddr(&dlg),
+            Some(true) => self.with_open_files(move |a| a.create_ddr(&dlg)),
             Some(false) => {}
             None => self.app15.ddr = Some(dlg),
         }
@@ -2066,9 +2089,8 @@ mod tests {
 
     fn report(xml: bool, include: [bool; 7]) -> Vec<(String, Vec<u8>)> {
         let app = crate::ui_tests::shop_app();
-        let name = app.doc.as_ref().unwrap().name.clone();
         let dlg = Dialog {
-            files: vec![(format!("{name}.fmp12"), true)],
+            files: app.listed_files(),
             include,
             xml,
             auto_open: false,
@@ -2339,7 +2361,7 @@ mod tests {
         let f = app.doc.as_ref().unwrap().name.clone();
         let report = |xml: bool| {
             let dlg = Dialog {
-                files: vec![(format!("{f}.fmp12"), true)],
+                files: app.listed_files(),
                 include: [true; 7],
                 xml,
                 auto_open: false,

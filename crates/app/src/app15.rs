@@ -42,6 +42,8 @@ pub struct State {
     pub mail: Option<Mail>,
     pub ddr: Option<crate::ddr::Dialog>,
     pub xml: Option<crate::xml_ui::Dialog>,
+    /// Waits for the end of the frame ([`App::with_open_files`]).
+    pub(crate) with_files: Option<crate::leaving::Again>,
 }
 
 // ------------------------------------------------------------ the ruler
