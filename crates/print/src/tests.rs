@@ -2240,12 +2240,7 @@ fn portal_prints_sorted_rows() {
 fn object_faces_and_line_spacing() {
     use fmp12::layouts::face;
     let blocks = |lk: &Look| {
-        let mut out = Out {
-            pages: Vec::new(),
-            fonts: Vec::new(),
-            keys: Default::default(),
-            rasters: Default::default(),
-        };
+        let mut out = Out::default();
         out.page(&Paper::letter());
         out.text(lk, (0.0, 0.0, 200.0, 100.0), "ab\rcd");
         let shapes = out.pages.remove(0).groups.remove(0).shapes;
@@ -2362,4 +2357,281 @@ fn characters_the_font_lacks() {
     };
     let pitch = base(&blocks[1]) - base(&blocks[0]);
     assert!((pitch - fp::LEADING * 12.0).abs() < 1e-6, "{pitch}");
+}
+
+/// Record `r`'s container field `PHOTO` of a table that has one, holding `c`.
+const PHOTO: u32 = 9;
+fn hold(db: &mut Database, r: usize, c: calc::value::Container) {
+    if db.tables[0].field(PHOTO).is_none() {
+        db.tables[0].fields.push(field(PHOTO, "Photo", 1, 6));
+        assert_eq!(
+            db.tables[0].field(PHOTO).unwrap().data_type,
+            fmp12::schema::DataType::Container
+        );
+    }
+    let text = db.store_value(T, PHOTO, &calc::Value::Container(c));
+    db.tables[0].records[r].values.insert(PHOTO, text);
+}
+
+/// A PNG file of `w` × `h` pixels, 8 or 16 bits per component.
+fn png(w: u32, h: u32, deep: bool) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    let kind = image::ImageFormat::Png;
+    if deep {
+        image::DynamicImage::new_rgb16(w, h).write_to(&mut out, kind)
+    } else {
+        image::DynamicImage::new_rgb8(w, h).write_to(&mut out, kind)
+    }
+    .unwrap();
+    out.into_inner()
+}
+
+fn file(name: &str, data: Vec<u8>) -> calc::value::Container {
+    calc::value::Container {
+        name: name.into(),
+        data,
+        ..Default::default()
+    }
+}
+
+/// The body alone, `h` high, with `objects`.
+fn body_only(db: &mut Database, h: f64, objects: Vec<LayoutObject>) {
+    let l = &mut db.layouts[0];
+    l.parts = vec![part(part::BODY, 0.0, h)];
+    l.objects = objects;
+}
+
+fn print_records(db: &Database, found: &[usize]) -> (Out, String) {
+    let (paper, o) = (Paper::letter(), PrintOptions::default());
+    let (out, _, _) = drawn(db, &Charts::new(), 1, found, &[], &paper, &o).unwrap();
+    let (bytes, _) = pdf(db, &Charts::new(), 1, found, &[], &paper, None).unwrap();
+    (out, view(&bytes))
+}
+
+/// PRN-02 §2.8.5: a field's value wraps to its text box, a word longer than
+/// the line between letters; the lines past the box are written too, under
+/// the field's clip.
+#[test]
+fn field_values_wrap() {
+    let text = "one two three four five six seven eight nine ten Donaudampfschifffahrt end";
+    let mut db = db(&[(text, "", "")]);
+    let mut o = obj(1, 0.0, 0.0, Some(NAME), None);
+    (o.bounds.right, o.bounds.bottom) = (60.0, 40.0);
+    body_only(&mut db, 60.0, vec![o]);
+    let (out, _) = print_records(&db, &[0]);
+    let b = blocks(&out);
+    assert!(b.len() > 6, "{b:?}");
+    let letters = |s: &str| s.replace(' ', "");
+    let all: String = b.iter().map(|b| b.0.as_str()).collect();
+    assert_eq!(letters(&all), letters(text), "nothing lost");
+    assert!(b.windows(2).all(|w| w[0].1.top <= w[1].1.top));
+    assert!(
+        b.iter()
+            .all(|b| b.1.bottom <= 36.0 + 40.0 || b.1.bottom == b.1.top),
+        "clip: {b:?}"
+    );
+    assert!(!b.iter().any(|b| b.0.contains("Donaudampfschifffahrt")));
+}
+
+/// PRN-02 §2.8.2: a container's picture prints at 1 point per pixel, centred,
+/// a larger one reduced to fit; one used by several records is stored once.
+/// What the PDF writer cannot embed (16 bits) is converted.
+#[test]
+fn container_pictures_print() {
+    let mut db = db(&PEOPLE[..4]);
+    hold(&mut db, 0, file("a.png", png(10, 20, false)));
+    hold(&mut db, 1, file("a.png", png(10, 20, false)));
+    hold(&mut db, 2, file("big.png", png(400, 100, false)));
+    hold(&mut db, 3, file("deep.png", png(12, 6, true)));
+    let mut o = obj(1, 0.0, 0.0, Some(PHOTO), None);
+    (o.bounds.right, o.bounds.bottom) = (100.0, 50.0);
+    body_only(&mut db, 60.0, vec![o]);
+    let (_, v) = print_records(&db, &[0, 1, 2, 3]);
+    assert_eq!(v.matches(" Do").count(), 4, "one per record");
+    assert_eq!(v.matches("/Subtype /Image").count(), 3, "stored once");
+    assert_eq!(v.matches("q\n1 0 0 -1 45 35 cm").count(), 2, "{v}");
+    assert!(v.contains("q\n0.25 0 0 -0.25 0 37.5 cm"), "reduced");
+    assert!(v.contains("q\n1 0 0 -1 44 28 cm"), "16-bit");
+    assert!(!v.contains("a.png"));
+}
+
+/// Another file prints as on screen, an icon and its name; so does a picture
+/// kept outside the file that cannot be read.
+#[test]
+fn other_containers_print_an_icon_and_a_name() {
+    let mut db = db(&PEOPLE[..3]);
+    hold(&mut db, 0, file("notes.pdf", b"%PDF-1.4".to_vec()));
+    for (r, path) in [(1, "image:here.png"), (2, "image:gone.png")] {
+        let path = path.to_string();
+        let c = calc::value::Container {
+            path,
+            ..Default::default()
+        };
+        hold(&mut db, r, c);
+    }
+    let mut o = obj(1, 0.0, 0.0, Some(PHOTO), None);
+    (o.bounds.right, o.bounds.bottom) = (100.0, 50.0);
+    body_only(&mut db, 60.0, vec![o]);
+    let references = |p: &str| p.contains("here.png").then(|| png(10, 10, false));
+    let print = PrintOptions {
+        references: Some(&references),
+        ..Default::default()
+    };
+    let paper = Paper::letter();
+    let found = [0, 1, 2];
+    let (bytes, _) = pdf_from(&db, &Charts::new(), 1, &found, &[], &paper, None, &print).unwrap();
+    let v = view(&bytes);
+    assert!(v.contains("(notes.pdf) Tj") && v.contains("(gone.png) Tj"));
+    let (out, _, _) = drawn(&db, &Charts::new(), 1, &found, &[], &paper, &print).unwrap();
+    let shapes = out
+        .pages
+        .iter()
+        .flat_map(|p| &p.groups)
+        .flat_map(|g| &g.shapes);
+    let page = |s: &&Shape| matches!(s, Shape::Icon { paths, .. } if paths[0].segs.len() == 6);
+    assert_eq!(shapes.filter(page).count(), 2, "two page icons");
+
+    assert!(v.matches(" Do").count() == 1 && !v.contains("here.png"));
+}
+
+/// A portal's rows print as any object does: pictures, conditional formats,
+/// checkbox sets, and each row's own value.
+#[test]
+fn portal_rows_print_as_other_objects() {
+    use fmp12::theme::{self, prop};
+    let mut db = db(&PEOPLE);
+    db.themes = vec![theme::Theme {
+        number: db.layouts[0].theme,
+        ..Default::default()
+    }];
+    hold(&mut db, 0, file("a.png", png(10, 20, false)));
+    hold(&mut db, 1, file("b.txt", b"b".to_vec()));
+    db.value_lists.push(fmp12::valuelists::ValueList {
+        id: 1,
+        name: "cities".into(),
+        source: fmp12::valuelists::Source::Custom("Rome\rParis".into()),
+        raw: Vec::new(),
+    });
+    let mut portal = obj(1, 0.0, 0.0, None, None);
+    portal.kind = 9;
+    portal.bounds.right = 500.0;
+    portal.bounds.bottom = 100.0;
+    portal.portal = Some((T as u64, 2, 1));
+    let ascending = fmp12::scripts::SortOrder::Ascending;
+    portal.portal_sort = vec![fmp12::graph::SortKey::new(T, NAME, ascending)];
+    let mut photo = obj(2, 0.0, 0.0, Some(PHOTO), None);
+    photo.bounds.bottom = 40.0;
+    let mut set = obj(3, 0.0, 130.0, Some(CITY), None);
+    (set.display, set.value_list) = (3, Some(1));
+    let mut name = obj(4, 0.0, 260.0, Some(NAME), None);
+    let red = theme::Value::Color(theme::Rgba {
+        r: 1.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
+    });
+    let fill = theme::with_local_prop(
+        &[],
+        theme::SELF,
+        theme::NORMAL,
+        prop::BACKGROUND_COLOR,
+        Some(&red),
+    );
+    let calc = fmp12::calc::compile("Self = \"Bob\"", 0, &NoNames).unwrap();
+    let k = fmp12::layouts::Condition {
+        op: fmp12::layouts::op::FORMULA,
+        calc: Some(calc.tokens),
+        ..Default::default()
+    };
+    name.conditions = vec![fmp12::layouts::Condition {
+        format: k.with_style(&fill, 5),
+        ..k
+    }];
+    for o in [&mut photo, &mut set, &mut name] {
+        o.parent = Some(1);
+    }
+    body_only(&mut db, 120.0, vec![portal, photo, set, name]);
+    // On its own occurrence: the found records, on each of their two bodies.
+    let (out, v) = print_records(&db, &[0, 1]);
+    assert_eq!(v.matches(" Do").count(), 2, "the first row's picture");
+    assert!(v.contains("(b.txt) Tj"), "its file: {:?}", blocks(&out));
+    // Each row's set lists both items.
+    assert_eq!(v.matches("(Paris) Tj").count(), 4);
+    let reds: Vec<f64> = (out.pages[0].groups.iter().flat_map(|g| &g.shapes))
+        .filter_map(|s| match s {
+            Shape::Path {
+                bounds,
+                fill: Some([1.0, 0.0, 0.0]),
+                ..
+            } => Some(bounds.top),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reds, [86.0, 206.0], "Bob's row alone");
+}
+
+/// A part's borders print.
+#[test]
+fn part_borders_print() {
+    use fmp12::theme::{self as th, Length, NORMAL, Rgba, SELF, Unit, Value, prop};
+    let mut db = db(&PEOPLE[..1]);
+    let mut theme = th::Theme::default();
+    theme.number = db.layouts[0].theme;
+    db.themes = vec![theme];
+    body_only(&mut db, 60.0, vec![]);
+    let red = Value::Color(Rgba {
+        r: 1.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
+    });
+    let two = Value::Length(Length {
+        value: 2.0,
+        unit: Unit::Pt,
+    });
+    let mut s = Vec::new();
+    for (id, v) in [
+        (prop::BORDER_WIDTH + 2, two),
+        (prop::BORDER_STYLE + 2, Value::Enum(look::DASHED)),
+        (prop::BORDER_COLOR + 2, red),
+    ] {
+        s = th::with_local_prop(&s, SELF, NORMAL, id, Some(&v));
+    }
+    db.layouts[0].parts[0].style_raw = s;
+    let (out, _) = print_records(&db, &[0]);
+    let lines: Vec<_> = (out.pages[0].groups.iter().flat_map(|g| &g.shapes))
+        .filter_map(|s| match s {
+            Shape::Path {
+                bounds,
+                stroke: Some(k),
+                ..
+            } => Some((bounds.top, bounds.right - bounds.left, k.width, k.rgb)),
+            _ => None,
+        })
+        .collect();
+    // 🔸 Borders that would cover the whole part are left out.
+    db.layouts[0].parts[0].height = 2.0;
+    let (thin, _) = print_records(&db, &[0]);
+    assert!(!format!("{:?}", thin.pages).contains("stroke: Some"));
+    // Inside the part's bottom edge, across the layout's width (less the
+    // stroke's half width at each end, as an object's).
+    assert_eq!(lines, [(36.0 + 60.0 - 1.0, 498.0, 2.0, [1.0, 0.0, 0.0])]);
+}
+
+/// A concealed field prints bullets, in the body and in a portal's rows.
+#[test]
+fn concealed_fields_print_bullets() {
+    let mut db = db(&PEOPLE[..1]);
+    let mut o = obj(1, 0.0, 0.0, Some(NAME), None);
+    o.field_flags = fmp12::layouts::field_flags::CONCEALED;
+    let mut portal = obj(2, 20.0, 0.0, None, None);
+    portal.kind = 9;
+    portal.portal = Some((T as u64, 1, 1));
+    let mut row = obj(3, 0.0, 0.0, Some(NAME), None);
+    row.field_flags = o.field_flags;
+    row.parent = Some(2);
+    body_only(&mut db, 60.0, vec![o, portal, row]);
+    let (_, v) = print_records(&db, &[0]);
+    assert!(!v.contains("Ada"));
+    assert_eq!(v.matches("(\u{2022}\u{2022}\u{2022}) Tj").count(), 2);
 }

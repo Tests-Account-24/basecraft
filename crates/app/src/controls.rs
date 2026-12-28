@@ -8,10 +8,7 @@ use calc::collate::{Language, primary};
 
 use crate::look::Look;
 
-/// A concealed edit box: an edit box that shows bullets, not its text.
-pub(crate) fn concealed(o: &fmp12::layouts::LayoutObject) -> bool {
-    o.display == 0 && o.field_flags & fmp12::layouts::field_flags::CONCEALED != 0
-}
+pub(crate) use print::objects::concealed;
 
 pub fn t(key: &'static str) -> &'static str {
     if !crate::i18n::french() {

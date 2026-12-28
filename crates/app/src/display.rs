@@ -301,7 +301,7 @@ pub fn image(painter: &egui::Painter, o: &LayoutObject, r: Rect, data: &[u8]) {
         clip: bounds(r),
         shape: Shape::Picture {
             bounds: bounds(r),
-            data: data.to_vec(),
+            data: data.into(),
         },
     };
     paint(painter, &it, &[]);

@@ -651,12 +651,19 @@ impl App {
             },
             _ => print::Appearance::AsFormatted,
         };
+        let d = self.doc.as_ref()?;
+        let folder = d.path.as_deref().and_then(std::path::Path::parent);
+        let folder = folder.map(std::path::Path::to_path_buf);
+        let references = move |paths: &str| {
+            let (p, _) = script::files::reference_picture(paths, folder.as_deref())?;
+            std::fs::read(p).ok()
+        };
         let opts = print::PrintOptions {
             first_page: c.first_page.trim().parse().unwrap_or(1),
             appearance,
             pages: c.pages,
+            references: Some(&references),
         };
-        let d = self.doc.as_ref()?;
         let l = d.layouts.get(self.layout)?;
         let blank;
         let db = if c.records == PrintRecords::Blank {

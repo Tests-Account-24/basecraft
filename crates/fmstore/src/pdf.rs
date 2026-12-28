@@ -33,9 +33,10 @@
 //! (both values equal; on append, the first is kept and the second is the
 //! MD5 of the whole new file before its xref).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::ops::Range;
+use std::sync::Arc;
 
 use fmfind::sort::FoundSet;
 use fmfind::{RecordId, Table};
@@ -279,13 +280,13 @@ pub enum Shape {
     /// centred in `bounds`. Unreadable data draws nothing.
     Image {
         bounds: Bounds,
-        data: Vec<u8>,
+        data: Arc<[u8]>,
     },
     /// A layout's own picture (JPEG or PNG), as large as `bounds` allows in
     /// its proportions, centred. 🔸 LAY-13 §2.2: what 10.2 (3 or 7) says.
     Picture {
         bounds: Bounds,
-        data: Vec<u8>,
+        data: Arc<[u8]>,
     },
     /// §2.8.6: a chart's raster (`rgba`, 4 bytes per pixel, rendered by
     /// the caller at [`CHART_PX_PER_PT`]) from the top-left corner. The
@@ -779,7 +780,7 @@ fn pt(x: f64, y: f64) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Pic {
     /// A JPEG or PNG file.
-    File(Vec<u8>),
+    File(Arc<[u8]>),
     /// RGBA pixels, width, height.
     Raster(Vec<u8>, u32, u32),
 }
@@ -797,7 +798,12 @@ struct Out {
     /// Opacities in `/GS` order, as written.
     alphas: Vec<String>,
     text: bool,
+    sizes: Sizes,
 }
+
+/// The size in pixels of each picture drawn so far, by where its bytes are
+/// (the pages being written keep them there); `None`: unreadable.
+type Sizes = HashMap<*const u8, Option<(u32, u32)>>;
 
 impl Out {
     fn font(&mut self, f: usize) -> usize {
@@ -826,9 +832,10 @@ impl Out {
 }
 
 /// A page's content stream (§2.3, §2.8).
-fn content(page: &PdfPage, setup: &PageSetup, fonts: &mut [FontUse]) -> Out {
+fn content(page: &PdfPage, setup: &PageSetup, fonts: &mut [FontUse], sizes: Sizes) -> Out {
     let mut o = Out {
         s: format!("1 0 0 -1 0 {} cm\r\n", num(setup.height)),
+        sizes,
         ..Out::default()
     };
     o.s += &rect(&Bounds {
@@ -938,9 +945,11 @@ fn put_shape(o: &mut Out, shape: &Shape, g: &Group, fonts: &mut [FontUse]) {
         } => o.s += &path(*geometry, w, h, *fill, *stroke, *dash),
         Shape::Block(blk) => block(o, blk, fonts, &vis),
         Shape::Image { data, .. } | Shape::Picture { data, .. } => {
-            let size = jpeg_info(data)
-                .map(|(a, b, _)| (a, b))
-                .or_else(|| decode_png(data).map(|p| (p.width, p.height)));
+            let size = *o.sizes.entry(data.as_ptr()).or_insert_with(|| {
+                jpeg_info(data)
+                    .map(|(a, b, _)| (a, b))
+                    .or_else(|| decode_png(data).map(|p| (p.width, p.height)))
+            });
             if let Some((pw, ph)) = size {
                 let (pw, ph) = (f64::from(pw), f64::from(ph));
                 let k = match shape {
@@ -1654,8 +1663,10 @@ fn emit_pages(
     let mut parent = None;
     let mut kids = vec![];
     let mut forms: BTreeMap<Pic, u32> = BTreeMap::new();
+    let mut sizes = Sizes::new();
     for p in pages {
-        let out = content(p, setup, fonts);
+        let mut out = content(p, setup, fonts, sizes);
+        sizes = std::mem::take(&mut out.sizes);
         let c = w.alloc();
         let l = w.alloc();
         for &f in &out.fonts {
