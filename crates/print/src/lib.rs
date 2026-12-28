@@ -454,9 +454,11 @@ pub fn no_access(db: &Database, from: u32, field: (u64, u64, u64), record: Optio
     let Some(t) = db.table_of(to) else {
         return false;
     };
-    let summary = t.field(f).is_some_and(|x| x.kind == FieldKind::Summary);
-    if summary || db.field_access(t.id, f) == fmp12::security::NO_ACCESS {
-        return db.field_access(t.id, f) == fmp12::security::NO_ACCESS;
+    if t.field(f).is_some_and(|x| x.kind == FieldKind::Summary) {
+        return !db.can_see_summary(t.id, f);
+    }
+    if db.field_access(t.id, f) == fmp12::security::NO_ACCESS {
+        return true;
     }
     let shown = match record {
         Some(r) if to != from => db.related(from, r, to).first().copied(),

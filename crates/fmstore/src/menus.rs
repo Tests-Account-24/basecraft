@@ -656,7 +656,7 @@ fn menus_of(m: &Items) -> Result<BTreeMap<u32, Menu>, ScriptError> {
 
 /// Every menu, the standard ones (1–24) included, by id.
 pub fn read_menus(file: &[u8]) -> Result<BTreeMap<u32, Menu>, ScriptError> {
-    menus_of(&items(file)?)
+    menus_of(&crate::tables::items_under(file, &base(MENUS))?)
 }
 
 fn sets_of(m: &Items) -> Result<BTreeMap<u32, MenuSet>, ScriptError> {
@@ -697,7 +697,7 @@ fn sets_of(m: &Items) -> Result<BTreeMap<u32, MenuSet>, ScriptError> {
 
 /// Every set, the standard set 1 included, by id.
 pub fn read_menu_sets(file: &[u8]) -> Result<BTreeMap<u32, MenuSet>, ScriptError> {
-    sets_of(&items(file)?)
+    sets_of(&crate::tables::items_under(file, &base(MENU_SETS))?)
 }
 
 /// `07` of a set: 2-byte count, then each id as `02 01 <id>`.
@@ -1239,9 +1239,12 @@ fn default_set_key() -> FullKey {
 /// The file's default set; the standard set when the key is absent or
 /// unreadable (a new file has `01 01`).
 pub fn read_default_set(file: &[u8]) -> Result<u32, ScriptError> {
-    Ok(get(&items(file)?, default_set_key())
-        .and_then(|v| crate::tables::parse_id_value(v))
-        .unwrap_or(STANDARD_SET))
+    Ok(get(
+        &crate::tables::items_under(file, &base(MENU_SETS))?,
+        default_set_key(),
+    )
+    .and_then(|v| crate::tables::parse_id_value(v))
+    .unwrap_or(STANDARD_SET))
 }
 
 /// Sets the file's default set (the bottom pop-up of *Gérer les menus

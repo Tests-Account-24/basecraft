@@ -307,7 +307,7 @@ pub fn draw(
                             }
                             let s = print::placeholders(&doc.db, c, s, to, rec, None);
                             let vars = Default::default();
-                            merge_fields(doc, &vars, &s, names, to, rec, found_set)
+                            merge_fields(doc, &vars, &s, names, to, rec, found_set, None)
                         };
                         let ink = lk.paint_styled_ink(&painter, cr, c, shown);
                         ink_node(ui, ink, &shown(s), lk);
@@ -420,6 +420,7 @@ pub fn draw(
                 // LAY-09 v1.5 §2.5: without the placeholder bit, drawn
                 // as stored.
                 let live = o.live_text();
+                let shown_sums = &shown.sums;
                 let shown = |s: &str| {
                     if !live {
                         return s.to_string();
@@ -434,6 +435,12 @@ pub fn draw(
                         layout_to,
                         band.record,
                         found_set,
+                        Some(&|f| {
+                            if print::no_access(&doc.db, layout_to, f, band.record) {
+                                return tr(engine::NO_ACCESS_TEXT).into();
+                            }
+                            print::field_text(&doc.db, layout, found, sort, band, f, shown_sums)
+                        }),
                     )
                 };
                 let ink = lk.paint_styled_ink(&painter, r, o, shown);
