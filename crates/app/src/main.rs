@@ -4841,7 +4841,8 @@ fn draw_field(
                     find: Some(field),
                 };
                 let info = menus::context::field_info(&doc.db, t, plain);
-                menus::context::offer_field(&e, focus, plain, info.as_ref(), lk.font().size);
+                let at = (o.field.map_or(0, |f| (f.0 & 0xFFF) as u32), plain);
+                menus::context::offer_field(&e, focus, at, info.as_ref(), lk.font().size);
                 if take_find_focus(ui.ctx(), o.id) {
                     e.request_focus();
                 }
@@ -4903,6 +4904,17 @@ fn draw_field(
                 || entry == FieldEntry::ViewOnly
                 || !doc.db.can_edit_field(t, rec, field) =>
         {
+            // APP-10 C15: a calculation has the field's menu.
+            if is_calc && !summary && entry != FieldEntry::ViewOnly {
+                let focus = toolbar::Focus {
+                    id: ui.scope_id().with(("field", o.id, rec, rep)),
+                    record: Some((t, rec, key)),
+                    find: None,
+                };
+                let at = (o.field.map_or(0, |f| (f.0 & 0xFFF) as u32), field);
+                let info = menus::context::field_info(&doc.db, t, field);
+                menus::context::over_calculation(ui, r, focus, at, info, lk.font().size);
+            }
             let value = drawn_value(doc, c, o, (t, rec, field, rep));
             if controls::concealed(o) {
                 let n = value.to_text().chars().count();
@@ -5319,7 +5331,8 @@ fn draw_field(
                             find: None,
                         };
                         let size = lk.font().size;
-                        menus::context::offer_field(&r, focus, field, info.as_ref(), size);
+                        let at = (o.field.map_or(0, |f| (f.0 & 0xFFF) as u32), field);
+                        menus::context::offer_field(&r, focus, at, info.as_ref(), size);
                         // Drop-down calendar: the icon (Inspector "Include
                         // icon…", bit 0x400) and the month below the field
                         // while it is active.

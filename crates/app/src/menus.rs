@@ -138,6 +138,8 @@ enum Act {
     Copy,
     /// APP-10 §2.2: *Copier enregistrement*, the record's context menu.
     CopyRecord,
+    /// APP-10 §2.3: *Copier requête*, the request's context menu.
+    CopyRequest,
     Paste,
     Clear,
     Duplicate,
@@ -308,6 +310,10 @@ enum Act {
     /// APP-10: the field right-clicked sorted (`true`: descending), as
     /// Table view's column header does.
     SortBy(u32, bool),
+    /// APP-10 §2.1: *Trier par liste de valeurs* › this list.
+    SortByList(u32, u32),
+    /// APP-10 §2.1: find, constrain or extend from the field's value.
+    MatchField(fmp12::scripts::FieldRef, u16),
     /// APP-10: Find mode's Insert › Operators.
     Operator(&'static str),
     /// APP-10: a spelling suggestion replaces the selection's word;
@@ -1209,8 +1215,9 @@ impl App {
                 "Exporter le contenu de la rubrique…",
                 "Export Field Contents…",
                 "",
-                // APP-15 §2.5: in Find mode while a request field is active.
-                (browse && container::active(ctx).is_some()) || self.request_field().is_some(),
+                // APP-15 §2.5: with an active field, in Find mode a
+                // request's.
+                (browse && container::active(ctx).is_some()) || self.export_text().is_some(),
                 Act::ExportField,
             ),
             Sep,
@@ -3114,6 +3121,7 @@ impl App {
             Act::Redo => self.undo_redo(ctx, true),
             Act::Copy if self.copy_record_on() => self.copy_record(),
             Act::CopyRecord => self.copy_record(),
+            Act::CopyRequest => self.copy_request(),
             Act::Cut | Act::Copy | Act::Paste | Act::Clear | Act::SelectAll => {
                 self.edit_field(&a);
             }
@@ -3121,7 +3129,7 @@ impl App {
             Act::FindAgain => self.find_again(ctx, false),
             Act::ReplaceFindAgain => self.find_again(ctx, true),
             Act::FindSelected => self.find_selected(),
-            Act::ExportField if self.request_field().is_some() => self.export_request_field(),
+            Act::ExportField if self.export_text().is_some() => self.export_active_field(),
             Act::ExportField | Act::InsertContainer => {
                 let what = if matches!(a, Act::ExportField) {
                     container::Action::Export
@@ -3287,6 +3295,8 @@ impl App {
                 };
                 self.sort_by(f, o);
             }
+            Act::SortByList(f, list) => self.sort_by_list(f, list),
+            Act::MatchField(f, how) => self.find_matching(f, how),
             Act::Operator(op) => self.insert_operator(ctx, op),
             Act::SpellPick(w) => self.spell_pick(ctx, &w),
             Act::SpellIgnore(w) => spelling_ui::ignore_word(&w),
@@ -3454,51 +3464,6 @@ fn send_to_field(ctx: &egui::Context, f: toolbar::Focus, a: &Act) {
         _ => return ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
     };
     ctx.input_mut(|i| i.events.push(event));
-}
-
-/// Format › Size (the context menus' *Corps*).
-// ponytail: no text formatting of a field's text in Browse mode, nor from
-// this menu in Layout mode (the inspector does it): the text items stay
-// greyed.
-fn size_items() -> Vec<Node> {
-    let sizes = [6, 8, 9, 10, 11, 12, 13, 14, 18, 24, 36, 48, 72];
-    let mut size: Vec<Node> = sizes
-        .iter()
-        .map(|s| item(s.to_string(), "", false, Act::None))
-        .collect();
-    size.extend([
-        Sep,
-        grey("Agrandir la taille", "Increase Size", "Ctrl+Shift+."),
-        grey("Réduire la taille", "Decrease Size", "Ctrl+Shift+,"),
-        Sep,
-        grey("Autre…", "Other…", ""),
-    ]);
-    size
-}
-
-/// Format › Style.
-fn style_items() -> Vec<Node> {
-    vec![
-        grey("Texte brut", "Plain Text", "Ctrl+Shift+P"),
-        grey("Gras", "Bold", "Ctrl+Shift+B"),
-        grey("Italique", "Italic", "Ctrl+Shift+I"),
-        grey("Souligné", "Underline", "Ctrl+Shift+U"),
-        grey("Mots soulignés", "Word Underline", ""),
-        grey("Double souligné", "Double Underline", ""),
-        grey("Condensé", "Condense", ""),
-        grey("Etendu", "Extend", ""),
-        grey("Barré", "Strikethrough", ""),
-        grey("Petites Majuscules", "Small Caps", ""),
-        Sep,
-        grey("Mettre en surbrillance", "Highlight", ""),
-        Sep,
-        grey("MAJUSCULES", "UPPERCASE", ""),
-        grey("minuscules", "lowercase", ""),
-        grey("Nom propre", "Title Case", ""),
-        Sep,
-        grey("Exposant", "Superscript", ""),
-        grey("Indice", "Subscript", ""),
-    ]
 }
 
 /// Format › Orientation (Layout mode), APP-15 §2.7: enabled with a text

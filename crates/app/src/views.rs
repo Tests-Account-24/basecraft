@@ -12,6 +12,7 @@ use fmp12::layouts::Layout;
 
 use crate::chrome::{self, rgb};
 use crate::look::Look;
+use crate::menus::context;
 use crate::{App, i18n, tr};
 
 pub fn tv(key: &'static str) -> &'static str {
@@ -96,6 +97,21 @@ impl App {
         let keep = kept.is_some_and(|k| k.keep);
         self.sort_records(vec![(f, o)], false, keep);
         self.views.sorted_by = Some((f, order));
+    }
+
+    /// APP-10 §2.1: *Trier par liste de valeurs* › `list`, on field `f`.
+    pub(crate) fn sort_by_list(&mut self, f: u32, list: u32) {
+        if !self.commit_then(move |a| a.sort_by_list(f, list)) {
+            return;
+        }
+        let kept = self.occ().and_then(|o| self.kept_sorts.get(&o));
+        let keep = kept.is_some_and(|k| k.keep);
+        self.sort_records(
+            vec![(f, fmp12::scripts::SortOrder::Custom(list))],
+            false,
+            keep,
+        );
+        self.views.sorted_by = None;
     }
 
     /// Table view (VIS-33): a 25 pt header of the column titles, 22 pt rows
@@ -350,6 +366,9 @@ impl App {
             .filter(|f| f.kind == fmp12::schema::FieldKind::Summary)
             .map(|f| f.id)
             .collect();
+        let infos: Vec<_> = (cols.iter())
+            .map(|f| context::field_info(&d.db, t, *f))
+            .collect();
         let mut clicked_row = None;
         let mut dirty = false;
         let row_w = MARGIN + total_w;
@@ -489,6 +508,7 @@ impl App {
                             | fmp12::layouts::field_flags::FO_NEXT_RETURN,
                     );
                 }
+                let before = context::before_editor(ui, edit_id);
                 let copy = s.clone();
                 let mut ro = copy.as_str();
                 let buf: &mut dyn egui::TextBuffer = if prohibited { &mut ro } else { s };
@@ -503,6 +523,15 @@ impl App {
                         .text_color(rgb(0x282828))
                         .min_size(cell.size()),
                 );
+                // APP-10 §2.1: the field's menu, as in the other views.
+                context::after_editor(ui, &r, before);
+                let focus = crate::toolbar::Focus {
+                    id: edit_id,
+                    record: Some((t, rec, f)),
+                    find: None,
+                };
+                let info = infos.get(k).and_then(Option::as_ref);
+                context::offer_field(&r, focus, (layout_to, f), info, size);
                 crate::fonts::note(ui.ctx(), r.id, &family, size);
                 // (egui says so of a read-only text too.)
                 let mut changed = r.changed() && !prohibited;
