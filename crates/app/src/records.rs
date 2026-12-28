@@ -709,6 +709,9 @@ pub(crate) struct ReplaceContents {
     rep: u32,
     pub(crate) kind: u8,
     value: String,
+    /// Why there is no value to replace with (the error code): no record
+    /// shows one (a portal's empty last row), or the account may not see it.
+    no_value: Option<u32>,
     initial: String,
     increment: String,
     update: bool,
@@ -1521,22 +1524,31 @@ impl App {
             .map_or(1, |_| self.m8.focus_rep.max(1));
         // What the field shows: in a portal, the active row's.
         let (record, row) = (self.current_record(), self.seen_row());
-        let shown = |(to, f): (u32, u32)| {
+        let shown = |(to, f): (u32, u32)| -> Option<Result<String, u32>> {
             let db = &mut self.doc.as_mut()?.db;
-            db.windows.portal_row = row;
-            let r = db.field_record(lto, record?, to);
-            db.windows.portal_row = None;
-            let (t, r) = (db.table_of(to)?, r?);
             // (A global field's is the table's, not in the record.)
+            let global = db.table_of(to)?.is_global(f);
+            db.windows.portal_row = row;
+            let r = record.and_then(|r| db.field_record(lto, r, to));
+            db.windows.portal_row = None;
+            let (t, r) = (db.table_of(to)?, r.or(global.then_some(0))?);
             let v = || t.raw(r, engine::rep_key(f, rep)).cloned();
-            db.can_see(t.id, r, f).then(v)?
+            let seen = db.can_see(t.id, r, f);
+            Some(
+                seen.then(|| v().unwrap_or_default())
+                    .ok_or(engine::FIELD_DENIED),
+            )
         };
-        let value = field.and_then(shown).unwrap_or_default();
+        // As the step: 101, where it would empty the field everywhere.
+        let value = field.and_then(shown).unwrap_or(Err(101));
+        let no_value = value.as_ref().err().copied();
+        let value = value.unwrap_or_default();
         self.m8.replace = Some(ReplaceContents {
             field,
             rep,
             kind: 0,
             value,
+            no_value,
             initial: "1".into(),
             increment: "1".into(),
             update: false,
@@ -3311,6 +3323,8 @@ impl App {
                 How::Calc => 2,
             },
             value: current.to_string(),
+            // The step tells.
+            no_value: None,
             initial: choice.initial.clone(),
             increment: choice.increment.to_string(),
             update: choice.update,
@@ -3508,6 +3522,13 @@ définitivement le contenu de la rubrique \"{name}\"?"
         match self.replace_dialog(ctx, "m8_replace", &mut st) {
             None => self.m8.replace = Some(st),
             Some(false) => {}
+            Some(true) if st.kind == 0 && st.no_value.is_some() => match st.no_value {
+                Some(101) => {
+                    let msg = crate::debugger::t("Record is missing");
+                    self.messages.push((String::new(), msg.to_string()));
+                }
+                _ => self.deny(),
+            },
             Some(true) => {
                 let (Some(o), Some((fto, field))) = (self.occ(), st.field) else {
                     return;

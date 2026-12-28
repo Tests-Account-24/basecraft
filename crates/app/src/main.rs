@@ -1255,12 +1255,11 @@ impl App {
             return true;
         };
         let new = self.created == Some((t, r));
-        let own = std::iter::once((t, r, new)).chain(lines);
-        let mut errs: Vec<(u32, usize, engine::Invalid)> = Vec::new();
-        for (t, r, new) in own {
-            let found = d.db.validate_commit(t, r, new, true);
-            errs.extend(found.into_iter().map(|e| (t, r, e)));
-        }
+        // In the order [`Self::finish_commit`] numbers them; the alert
+        // names the layout's record first.
+        let all: Vec<_> = lines.into_iter().chain([(t, r, new)]).collect();
+        let mut errs = d.db.validate_commits(&all, true);
+        errs.sort_by_key(|e| (e.0, e.1) != (t, r));
         errs.extend(d.db.validate_foreign(true));
         if errs.is_empty() {
             return self.finish_commit(t, r);
@@ -4860,7 +4859,7 @@ fn portal_rows(
         } else {
             doc.related(from, record, to)
         };
-        doc.db.filter_portal(o, to, &mut v);
+        doc.db.filter_portal(o, to, (from, Some(record)), &mut v);
         v
     };
     if filter.iter().flatten().all(|src| steady(&doc.db, src)) {
@@ -6374,16 +6373,20 @@ pub(crate) fn refusing(ui: &egui::Ui, edit_id: egui::Id) -> bool {
 }
 
 /// The value `at` (table, record, key) is changed in place, to be set when
-/// its field is left ([`commit_field`]); `was`: its text before, kept from
-/// the first change on.
-pub(crate) fn note_modified(ctx: &egui::Context, at: (u32, usize, u32), was: String) {
+/// its field is left ([`commit_field`]); `was`: its text before.
+pub(crate) fn note_modified(
+    ctx: &egui::Context,
+    db: &mut Database,
+    at: (u32, usize, u32),
+    was: String,
+) {
     let key = egui::Id::NULL.with(("modified", at.0, at.1, at.2));
-    ctx.data_mut(|d| {
-        if d.get_temp::<bool>(key).is_none() {
-            d.insert_temp(key.with("was"), was);
-        }
+    let first = ctx.data_mut(|d| {
+        let first = d.get_temp::<bool>(key).is_none();
         d.insert_temp(key, true);
+        first
     });
+    db.typing(at, was, first);
 }
 
 /// Once a field changed and is left (or a value is picked), lookups
@@ -6401,9 +6404,8 @@ fn commit_field(
     read: bool,
 ) -> Option<String> {
     let key = egui::Id::NULL.with(("modified", t, rec, field));
-    let was = key.with("was");
     if changed {
-        note_modified(ui.ctx(), (t, rec, field), start.unwrap_or_default());
+        note_modified(ui.ctx(), db, (t, rec, field), start.unwrap_or_default());
         // The field could be modified before; a global opens no record.
         if db.table(t).is_some_and(|x| !x.is_global(field)) {
             db.hold(t, rec);
@@ -6428,20 +6430,7 @@ fn commit_field(
     } else {
         v
     };
-    // Typing wrote in the record: a field emptied is seen as such by the
-    // calculations that read it only from its former value.
-    let was = ui.data_mut(|d| {
-        let old = d.get_temp::<String>(was);
-        d.insert_temp(was, v.clone());
-        old.filter(|o| v.is_empty() && !o.is_empty())
-    });
-    if let (Some(w), Some(s)) = (
-        was,
-        db.table_mut(t, rec).and_then(|x| x.raw_mut(rec, field)),
-    ) {
-        *s = w;
-    }
-    db.set_values(t, rec, &[(field, v)]);
+    db.set_typed((t, rec, field), v);
     None
 }
 

@@ -218,10 +218,10 @@ fn put_text(
     let (t, rec, key) = at;
     let s = db.table_mut(t, rec)?.raw_mut(rec, key)?;
     if here {
-        crate::note_modified(ctx, at, s.clone());
-        *s = text;
+        let was = std::mem::replace(s, text);
+        crate::note_modified(ctx, db, at, was);
     } else {
-        db.set_values(t, rec, &[(key, text)]);
+        db.set_typed(at, text);
     }
     Some(())
 }
@@ -488,7 +488,7 @@ impl App {
         );
         if here || edited.is_some() {
             // Set when the field is left, as what is typed.
-            crate::note_modified(ctx, (t, rec, key), s.clone());
+            let was = s.clone();
             match edited {
                 // A date or time edited in the system's form
                 // ([`crate::system_edit`]): in its edit box.
@@ -497,9 +497,10 @@ impl App {
                 }
                 None => s.clone_from(&after),
             }
+            crate::note_modified(ctx, &mut d.db, (t, rec, key), was);
         } else {
             // The menu or the index had left it, and it may not come back.
-            d.db.set_values(t, rec, &[(key, after.clone())]);
+            d.db.set_typed((t, rec, key), after.clone());
         }
         let (before, after) = ((before, sel), (after, selection(ctx, f.id)));
         d.db.touch(t, rec);

@@ -558,3 +558,121 @@ fn a_filtered_portals_rows() {
     assert_eq!(e.run_step(&mut h, &copy).last_error, 0);
     assert_eq!(e.clipboard.as_deref(), Some("b\rc"));
 }
+
+/// In a portal's filter, a field of the layout's occurrence is that of the
+/// layout's record, not of the first one the row is related to.
+#[test]
+fn a_portals_filter_reads_the_layouts_record() {
+    use fmp12::layouts::portal_flags;
+    let (mut h, mut e, [tto, _], [sto, _], _) = host();
+    let staff = h.db.table_of(sto).unwrap();
+    let (s, id) = (staff.id, staff.field_by_name("Id").unwrap().id);
+    // Two people with one Id.
+    h.db.set_values(s, 1, &[(id, "1".into())]);
+    let filter = calc(&h, "Staff::Name = \"Bob\"").0;
+    let layout = h.win.layout;
+    let l = h.db.layouts.iter_mut().find(|l| l.id == layout).unwrap();
+    l.objects[0].portal_flags |= portal_flags::FILTER;
+    l.objects[0].portal_filter = Some(filter);
+    let portal = l.objects[0].clone();
+    for (n, rows) in [(1, vec![]), (2, vec![0, 1, 2])] {
+        e.run_step(&mut h, &to_record(n));
+        let rec = Some(n - 1);
+        let got = Engine::rows_of(&h.db, &h.win, sto, rec, &portal);
+        assert_eq!((got.to, got.rows), (tto, rows), "record {n}");
+    }
+}
+
+/// The Data API's portalData are the rows the portal lists, by its filter
+/// and its sort.
+#[test]
+fn the_data_api_gives_the_portals_own_rows() {
+    use fmp12::graph::SortKey;
+    use fmp12::layouts::portal_flags;
+    use fmp12::scripts::SortOrder;
+    let (mut h, mut e, [tto, title], ..) = host();
+    let filter = calc(&h, "Tasks::Title <> \"b\"").0;
+    let layout = h.win.layout;
+    let l = h.db.layouts.iter_mut().find(|l| l.id == layout).unwrap();
+    let p = &mut l.objects[0];
+    p.portal_flags |= portal_flags::FILTER | portal_flags::SORT;
+    p.portal_filter = Some(filter);
+    p.portal_sort = vec![SortKey::new(tto, title, SortOrder::Descending)];
+    let req = r#"{"layouts":"Staff","limit":1}"#;
+    let (code, j, _) = crate::net::dataapi::execute(&mut e, &mut h, "Staff", req);
+    let j: serde_json::Value = serde_json::from_str(&j).unwrap();
+    let rows = j["response"]["data"][0]["portalData"]["po"].as_array();
+    let titles: Vec<&str> = rows
+        .unwrap()
+        .iter()
+        .map(|r| r["Tasks::Title"].as_str().unwrap())
+        .collect();
+    assert_eq!((code, titles), (0, vec!["c", "a"]));
+}
+
+/// A related summary field is the total of the related records, not of the
+/// whole table: outside a portal and in one, for Copy Record,
+/// GetLayoutObjectAttribute and the Data API; the layout's own, that of the
+/// found set.
+#[test]
+fn related_totals_are_of_the_related_records() {
+    use fmp12::layouts::LayoutObject;
+    let (mut h, mut e, [tto, _], [sto, _], tasks) = host();
+    let count = |to: u32| {
+        let f = h.db.table_of(to).unwrap().field_by_name("Count").unwrap();
+        Some((u64::from(to), u64::from(f.id), 1))
+    };
+    let (theirs, own) = (count(tto), count(sto));
+    // Two of the four tasks are nobody's or Bob's.
+    let who =
+        h.db.table(tasks[0])
+            .unwrap()
+            .field_by_name("Who")
+            .unwrap()
+            .id;
+    let r = h.db.new_record(tasks[0]).unwrap();
+    h.db.set_values(tasks[0], r, &[(who, "7".into())]);
+    h.db.set_values(tasks[0], 2, &[(who, "2".into())]);
+    let layout = h.win.layout;
+    let l = h.db.layouts.iter_mut().find(|l| l.id == layout).unwrap();
+    l.objects.truncate(1);
+    l.objects[0].kind = 9;
+    let parent = Some(l.objects[0].id);
+    for (id, name, parent, field) in [
+        (40, "out", None, theirs),
+        (41, "row", parent, theirs),
+        (42, "own", None, own),
+    ] {
+        l.objects.push(LayoutObject {
+            id,
+            kind: 1,
+            name: name.into(),
+            parent,
+            field,
+            ..Default::default()
+        });
+    }
+    h.win.found = vec![0].into();
+    for (name, want) in [("out", "2"), ("row", "2"), ("own", "1")] {
+        let c = format!("GetLayoutObjectAttribute ( \"{name}\" ; \"content\" ; 1 ; 1 )");
+        let c = calc(&h, &c);
+        assert_eq!(e.evaluate(&mut h, &c).unwrap().to_text(), want, "{name}");
+    }
+    let copy = super::steps::rawp(id::COPY_RECORD, &[], 0, 0);
+    assert_eq!(e.run_step(&mut h, &copy).last_error, 0);
+    let copied = e.clipboard.clone().unwrap();
+    let mut copied: Vec<&str> = copied.split(['\t', '\r']).collect();
+    // (The second row's line has no value for the others.)
+    copied.retain(|v| !v.is_empty());
+    copied.sort();
+    assert_eq!(copied, ["1", "2", "2", "2"], "own, out, two rows");
+    let req = r#"{"layouts":"Staff","query":[{"Name":"Ann"}]}"#;
+    let (code, j, _) = crate::net::dataapi::execute(&mut e, &mut h, "Staff", req);
+    let j: serde_json::Value = serde_json::from_str(&j).unwrap();
+    let d = &j["response"]["data"][0];
+    assert_eq!((code, &d["fieldData"]["Tasks::Count"]), (0, &2.into()));
+    assert_eq!(d["fieldData"]["Count"], 1);
+    let rows = d["portalData"]["po"].as_array().unwrap();
+    let rows: Vec<_> = rows.iter().map(|r| &r["Tasks::Count"]).collect();
+    assert_eq!(rows, [&serde_json::Value::from(2), &2.into()]);
+}

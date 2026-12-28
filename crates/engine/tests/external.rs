@@ -1504,3 +1504,65 @@ fn an_import_leaves_out_the_records_the_source_hides() {
     ];
     assert_eq!(files, want);
 }
+
+/// Two new records of the other file committed together are checked with
+/// the numbers each will get, not both with the next one.
+#[test]
+fn two_new_records_of_the_other_file_take_two_serials() {
+    let mut o = orders();
+    let mut db = Database::load(&o).unwrap();
+    let t = db.tables[0].id;
+    let mut no = FieldSpec::new("No", DataType::Number);
+    no.auto_enter.serial = Some("100".into());
+    no.auto_enter.serial_on_commit = true;
+    no.validation.unique = true;
+    let no = db.add_field(&mut o, t, &no).unwrap();
+    db.set_values(t, 0, &[(no, "101".into())]);
+    let o = o.replaced(db.save(&o).unwrap()).unwrap();
+    let mut x = writable(&o, Database::load(&o).unwrap());
+    x.db.new_record(x.ext).unwrap();
+    x.db.new_record(x.ext).unwrap();
+    assert_eq!(x.db.validate_foreign(true).len(), 1, "101 is taken");
+    assert!(x.db.validate_foreign(true).is_empty());
+    let got = Database::load(&save(&mut x, &o)).unwrap();
+    let got = column(&got, "No");
+    assert_eq!(got[got.len() - 2..], ["102", "103"]);
+}
+
+/// REC-06 v1.5 §2.1b in the other file: a row whose required serial is
+/// empty, its auto-enter options off, is imported; another required field
+/// left empty still refuses it.
+#[test]
+fn an_import_without_auto_enter_keeps_rows_without_serial() {
+    use engine::import::{Mapping, Options, import};
+    let mut o = orders();
+    let mut db = Database::load(&o).unwrap();
+    let t = db.tables[0].id;
+    let mut no = FieldSpec::new("No", DataType::Number);
+    no.auto_enter.serial = Some("100".into());
+    no.auto_enter.serial_on_commit = true;
+    no.validation.not_empty = true;
+    no.validation.always = true;
+    let no = db.add_field(&mut o, t, &no).unwrap();
+    let mut must = FieldSpec::new("Must", DataType::Text);
+    must.validation.not_empty = true;
+    must.validation.always = true;
+    db.add_field(&mut o, t, &must).unwrap();
+    let o = o.replaced(db.save(&o).unwrap()).unwrap();
+    let had = db.tables[0].records.len();
+    let mut x = writable(&o, Database::load(&o).unwrap());
+    let opts = Options {
+        mapping: Mapping::ByOrder(vec!["Amount".into(), "Must".into()]),
+        auto_enter: true,
+        auto_off: [no].into(),
+        ..Default::default()
+    };
+    let rows = [["7", "a"], ["8", ""], ["9", "c"]];
+    let rows = rows.map(|r| r.map(String::from).to_vec()).to_vec();
+    let rep = import(&mut x.db, x.ext, &[], rows, &opts).unwrap();
+    assert_eq!((rep.added.len(), rep.skipped), (2, 1));
+    assert!(x.db.validate_foreign(true).is_empty());
+    let got = Database::load(&save(&mut x, &o)).unwrap();
+    assert_eq!(column(&got, "Amount")[had..], ["7", "9"]);
+    assert_eq!(column(&got, "No")[had..], ["", ""]);
+}

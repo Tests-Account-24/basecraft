@@ -466,6 +466,9 @@ pub struct Report {
     /// Records that failed validation and were not updated ([`NOT_UPDATED`]).
     pub not_updated: usize,
     pub errors: Vec<RowError>,
+    /// The required serial fields left empty with their auto-enter options
+    /// off (record id, field), which did not refuse the record.
+    pub unnumbered: Vec<(u32, u32)>,
     /// Indexes of the imported records: the found set FileMaker shows after an import.
     pub found: Vec<usize>,
 }
@@ -821,12 +824,12 @@ fn import_rows(
                 // §2.1b: a required serial field left empty, its auto-enter
                 // options off, does not refuse the row. 🔸 Not observed for
                 // other fields.
-                // ponytail: into another file's table the row is still left
-                // out, as that file's validation would refuse all of them.
                 let serial = db.tables[ti].field(e.field);
                 let serial = serial.is_some_and(|f| f.def.auto_serial());
                 let off = !opts.auto_enter || opts.auto_off.contains(&e.field);
-                if new && off && serial && e.rule == Rule::NotEmpty && from.is_none() {
+                if new && off && serial && e.rule == Rule::NotEmpty {
+                    let id = db.tables[ti].records[r].id;
+                    report.unnumbered.push((id, e.field));
                     continue;
                 }
                 rejected |= e.always;

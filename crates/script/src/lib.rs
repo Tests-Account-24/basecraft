@@ -3404,9 +3404,7 @@ impl Engine {
             }
             return Ok(());
         }
-        for o in &open {
-            self.check_commit(host, o, skip)?;
-        }
+        self.check_commit(host, &open, skip)?;
         self.commit_foreign(host, skip)?;
         for (table, r, old) in &open {
             let (shown, ..) = Self::context(host);
@@ -3466,40 +3464,31 @@ impl Engine {
         self.touched(me, id.map(|x| (table, x.id)), old.is_none());
     }
 
-    /// The validation a commit makes of open record `r` of `table`: the
-    /// first failing rule's code.
-    fn check_commit(
-        &self,
-        host: &mut dyn Host,
-        &(table, r, ref old): &Opened,
-        skip: bool,
-    ) -> Result<(), u32> {
-        // It takes its serials on commit, as in [`Self::settle`].
-        let new = old.is_none() && self.auto_enter();
+    /// The validation a commit makes of the `open` records: the first
+    /// failing rule's code.
+    fn check_commit(&self, host: &mut dyn Host, open: &[Opened], skip: bool) -> Result<(), u32> {
+        // They take their serials on commit, as in [`Self::settle`].
+        let auto = self.auto_enter();
+        let all: Vec<_> = (open.iter())
+            .map(|(table, r, old)| (*table, *r, old.is_none() && auto))
+            .collect();
         let skip = skip || self.transaction.as_ref().is_some_and(|t| t.skip_validation);
-        if let Some(e) = host
-            .db()
-            .validate_commit(table, r, new, false)
-            .into_iter()
-            .find(|e| rs::validates(skip, e.always))
-        {
+        let errs = host.db().validate_commits(&all, false);
+        if let Some((.., e)) = errs.iter().find(|e| rs::validates(skip, e.2.always)) {
             return Err(e.rule.code());
         }
         // Fields Insert Text put in during a block: the data-entry rules
         // (REC-07 v1.3 §2.10, X44–X48).
-        if let Some(t) = &self.transaction {
-            let entered: Vec<u32> = t
-                .entered
-                .iter()
-                .filter(|e| (e.0, e.1) == (table, r))
-                .map(|e| e.2)
-                .collect();
-            if !entered.is_empty()
-                && let Some(e) = host
-                    .db()
-                    .validate_commit(table, r, new, true)
-                    .into_iter()
-                    .find(|e| entered.contains(&e.field) && rs::validates(skip, e.always))
+        let entered = self.transaction.iter().flat_map(|t| &t.entered);
+        let entered: Vec<_> = entered
+            .filter(|e| all.iter().any(|x| (x.0, x.1) == (e.0, e.1)))
+            .collect();
+        if !entered.is_empty() {
+            let errs = host.db().validate_commits(&all, true);
+            let typed =
+                |t: u32, r: usize, f: u32| entered.iter().any(|e| (e.0, e.1, e.2) == (t, r, f));
+            if let Some((.., e)) = (errs.iter())
+                .find(|(t, r, e)| typed(*t, *r, e.field) && rs::validates(skip, e.always))
             {
                 return Err(e.rule.code());
             }

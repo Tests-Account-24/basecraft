@@ -185,6 +185,20 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- Replace Field Contents from a portal's empty last row no longer empties the
+  field in all related records.
+- Two new records committed together are each checked with their own next serial
+  number, so a unique serial can no longer be stored twice.
+- A field set by its OnObjectModify script and then emptied empties the
+  calculations that follow it. Revert Field no longer loses a value typed over a
+  calculation.
+- Importing into another file keeps rows whose required serial is empty when
+  auto-enter is off.
+- Portal filters read the layout's current record; the Data API's `portalData`
+  follows the portal's filter and sort.
+- Related summary fields total the related records in the Data API, Copy Record
+  and GetLayoutObjectAttribute.
+- A global field of another table occurrence is exported exactly once per record.
 - Characters missing from a text's font are drawn in another installed font, on
   screen and in PDFs, instead of empty boxes; Japanese and Chinese text wraps
   between characters.

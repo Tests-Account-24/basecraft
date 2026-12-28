@@ -141,9 +141,9 @@ pub fn columns(db: &Database, to: u32, names: &[String]) -> Result<Vec<Column>, 
 }
 
 /// Values of `field` of occurrence `field_to` for record `record` seen from
-/// occurrence `from`: one value for the record's own field, one per related
-/// record otherwise. Summary fields summarize `found` (running ones up to
-/// the record), a related one the related records. A value the account may not see is empty (🔸 FileMaker's
+/// occurrence `from`: one value for the record's own field or a global one,
+/// one per related record otherwise. Summary fields summarize `found`
+/// (running ones up to the record), a related one the related records. A value the account may not see is empty (🔸 FileMaker's
 /// own output is not in the specs).
 pub fn values_through(
     db: &Database,
@@ -166,6 +166,11 @@ pub fn values_through(
         } else {
             db.value(t.id, record, field)
         }];
+    }
+    if t.is_global(field) {
+        // The table's one value, whatever the related records.
+        let v = db.shown_value(t.id, 0, field, 1, None);
+        return vec![v.unwrap_or_else(Value::empty)];
     }
     let related = db.related(from, record, field_to);
     if t.field(field).is_some_and(|f| f.kind == FieldKind::Summary) {
@@ -820,7 +825,8 @@ impl Export<'_> {
             true => listed.to_vec(),
             false => self.db.related(self.to, record, to),
         };
-        self.db.filter_portal(o, to, &mut rows);
+        self.db
+            .filter_portal(o, to, (self.to, Some(record)), &mut rows);
         (to, rows)
     }
 
@@ -967,6 +973,41 @@ pub(crate) mod tests {
         for (format, names, want) in cases {
             assert_eq!(run(format, names, false), want, "{format:?} {names:?}");
         }
+    }
+
+    /// A global field reached through a relationship is the table's one
+    /// value on each record: related to none, to one or to several.
+    #[test]
+    fn a_global_of_another_occurrence() {
+        use crate::tests::PETS;
+        let mut db = sample();
+        let pets = db.tables.iter_mut().find(|t| t.id == PETS).unwrap();
+        let mut g = pets.fields[0].clone();
+        (g.id, g.name) = (9, "G".into());
+        let o = fmstore::options::Options::PLAIN.with_global(true);
+        g.def.options.truncate(2);
+        g.def.options.extend(o.bytes());
+        pets.fields.push(g);
+        pets.globals.insert(9, "all".into());
+        for r in 0..3 {
+            let v = values_through(&db, T, r, PETS, 9, &[0, 1, 2]);
+            assert_eq!(v.iter().map(Value::to_text).collect::<Vec<_>>(), ["all"]);
+        }
+        let names = ["Name".to_string(), "Pets::G".into()];
+        let cols = columns(&db, T, &names).unwrap();
+        let e = Export {
+            db: &db,
+            to: T,
+            found: &[0, 1],
+            columns: &cols,
+            formatted: false,
+            file_name: "People.fmp12",
+            group_by: &[],
+            charset: Default::default(),
+            layout: None,
+        };
+        let csv = String::from_utf8(e.write(Format::Csv).unwrap()).unwrap();
+        assert_eq!(csv, "\"Ada\",\"all\"\r\n\"Bob \"\"B\"\"\",\"all\"\r\n");
     }
 
     #[test]
