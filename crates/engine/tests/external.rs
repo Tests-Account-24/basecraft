@@ -1232,3 +1232,63 @@ fn an_import_reads_as_the_source_s_account() {
     let denied = || Err(engine::DENIED_MESSAGE.to_string());
     assert_eq!(read(false, security::Level::Yes), (denied(), denied()));
 }
+
+/// The same with a view limited by a calculation: the hidden records give
+/// no row, and the files of the others stay with their own rows.
+#[test]
+fn an_import_leaves_out_the_records_the_source_hides() {
+    let mut o = orders_with_all();
+    let mut db = Database::load(&o).unwrap();
+    let t = db.tables[0].id;
+    let pic = FieldSpec::new("Pic", DataType::Container);
+    db.add_field(&mut o, t, &pic).unwrap();
+    let id = |db: &Database, n: &str| db.tables[0].field_by_name(n).unwrap().id;
+    let pic = id(&db, "Pic");
+    for r in 0..4 {
+        let c = calc::value::Container {
+            name: format!("p{r}.txt"),
+            data: vec![b'0' + r as u8; 3].into(),
+            ..Default::default()
+        };
+        let v = db.store_value(t, pic, &calc::Value::Container(c));
+        db.set_values(t, r, &[(pic, v)]);
+    }
+    let o = o.replaced(db.save(&o).unwrap()).unwrap();
+    // The set of « some », for the account the file logs in with by itself.
+    let limited = Security::load(&with_limited_view(&o, "Amount < 25")).unwrap();
+    let set = limited.sets.iter().find(|s| s.name == "some").unwrap();
+    let mut new = Security::load(&o).unwrap();
+    let admin = new.login("Admin", "").unwrap();
+    let sid = new.add_set(set.clone());
+    new.add_account(security::Account::new("boss", "test123", 1));
+    let a = new.accounts.iter_mut().find(|a| a.name == "Admin").unwrap();
+    a.privilege_set = sid;
+    let limited = o
+        .replaced(security::save(&o, &admin, &new).unwrap())
+        .unwrap();
+    let from = fmstore::textio::FmSource {
+        occurrence: db.occurrences[0].id,
+        tag: Default::default(),
+        fields: vec![id(&db, "Secret"), id(&db, "Twice"), pic],
+    };
+    let s = engine::import::fmp12_rows(limited.bytes(), &from, &db.locale).unwrap();
+    let rows: Vec<Vec<&str>> = (s.rows.iter())
+        .map(|r| r.iter().map(String::as_str).collect())
+        .collect();
+    let want = [
+        ["Secret", "Twice", "Pic"],
+        ["s2", "10", "p1.txt"],
+        ["s3", "20", "p2.txt"],
+        ["s4", "40", "p3.txt"],
+    ];
+    assert_eq!(rows, want);
+    let files: Vec<_> = (s.containers.iter())
+        .map(|(k, v)| (*k, v.0.as_str(), v.1[0]))
+        .collect();
+    let want = [
+        ((2, 2, 1), "p1.txt", b'1'),
+        ((3, 2, 1), "p2.txt", b'2'),
+        ((4, 2, 1), "p3.txt", b'3'),
+    ];
+    assert_eq!(files, want);
+}
