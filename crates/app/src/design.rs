@@ -44,6 +44,8 @@ pub(crate) mod parts_ui;
 pub(crate) mod report;
 #[cfg(test)]
 mod sweep_tests;
+#[cfg(test)]
+mod text_style_tests;
 pub(crate) mod themes;
 
 /// A portal sort key the dialog adds.
@@ -381,9 +383,10 @@ impl Step {
 /// APP-11 v1.1 §2.6: the faces Format › Style sets on an object in
 /// Layout mode (FORMAT.md §12): the property, its value on and off
 /// (`None`: the property removed, its normal value not being known).
-// ponytail: lowercase, title case, superscript, subscript and highlight
-// have no known object property (🔸): greyed.
-const LAYOUT_FACES: [(fmstore::styled::Attr, u32, i64, Option<i64>); 10] = {
+// ponytail: lowercase, title case, subscript and highlight have no known
+// object property (🔸): a text object has them as runs over all its text
+// (LAY-04 v1.7 §2.12), the other kinds do not (greyed).
+const LAYOUT_FACES: [(fmstore::styled::Attr, u32, i64, Option<i64>); 11] = {
     use fmstore::styled::attr;
     [
         (attr::BOLD, prop::FONT_WEIGHT, 2, Some(1)),
@@ -396,8 +399,42 @@ const LAYOUT_FACES: [(fmstore::styled::Attr, u32, i64, Option<i64>); 10] = {
         (attr::STRIKE, prop::STRIKETHROUGH, 1, Some(0)),
         (attr::SMALL_CAPS, prop::FONT_VARIANT, 2, None),
         (attr::UPPER, prop::TEXT_TRANSFORM, 3, Some(1)),
+        (attr::SUPER, prop::GLYPH_VARIANT, 2, None),
     ]
 };
+
+/// The installed family that family list `f` names, `None` when it names
+/// none (another font is drawn then).
+fn installed(f: &str) -> Option<String> {
+    let found = print::fonts::find(f, false, false)?.family;
+    let named = |n: &str| n.trim().eq_ignore_ascii_case(&found);
+    f.split(',').any(named).then_some(found)
+}
+
+/// Family lists `a` and `b` are the same font.
+fn same_family(a: &str, b: &str) -> bool {
+    a == b || installed(a).is_some_and(|f| installed(b) == Some(f))
+}
+
+/// The faces an object of look `lk` draws.
+fn own_faces(lk: &look::Look) -> u16 {
+    use fmstore::styled::face;
+    let b = if lk.bold { face::BOLD } else { 0 };
+    lk.faces | b | if lk.italic { face::ITALIC } else { 0 }
+}
+
+/// The faces a run `c` shows on an object whose own are `own`.
+fn run_faces(c: &fmstore::styled::CharStyle, own: u16) -> u16 {
+    let over = fmstore::styled::FACES.iter().filter(|f| c.has(f.0));
+    own & !over.fold(0, |m, f| m | f.1) | c.faces()
+}
+
+/// Run `c` sets the faces of `m`'s group to `want`, or leaves them to the
+/// object.
+fn set_run_face(c: &mut fmstore::styled::CharStyle, m: fmstore::styled::Attr, want: Option<u16>) {
+    c.set_face(c.face() & !m.group | want.unwrap_or(0));
+    c.set_mask(c.mask() & !m.mask | if want.is_some() { m.mask } else { 0 });
+}
 
 /// The characters of stored text `text` shown as `sel`, its merge fields
 /// spelled by `name`: one partly selected is taken whole.
@@ -4255,12 +4292,23 @@ impl Designer {
         let mut size = lk.font_size.round().clamp(1.0, 999.0) as u16;
         let mut rgb = [r, g, b];
         let mut chars = CharStyle::plain(size, [r, g, b, a]);
-        for (a, p, yes, _) in LAYOUT_FACES {
-            // Strikethrough: any value but 0 (FORMAT.md §12).
-            let v = props.enum_value(p).unwrap_or(0);
-            if v == yes || p == prop::STRIKETHROUGH && v != 0 {
-                chars.set_attr(a, true);
+        let own = own_faces(&lk);
+        // A text's runs over the object's: at the selection's start, or
+        // what all the text has.
+        let runs = o.char_runs();
+        let shown: Vec<u16> = match &part {
+            Some((_, sel)) => {
+                let at = runs.iter().rev().find(|x| x.0 <= sel.start);
+                vec![at.map_or(own, |x| x.1.faces(own))]
             }
+            None => {
+                let first = runs.first().is_none_or(|r| r.0 > 0).then_some(own);
+                let runs = runs.iter().map(|r| r.1.faces(own));
+                first.into_iter().chain(runs).collect()
+            }
+        };
+        for a in attr::ALL {
+            chars.set_attr(a, shown.iter().all(|f| f & a.group == a.face));
         }
         let align = match props.enum_value(prop::TEXT_ALIGN) {
             Some(4) => 4,
@@ -4282,14 +4330,6 @@ impl Designer {
                 let id = i64::from(c.font());
                 list = self.fonts.iter().find(|f| f.0 == id).map(|f| f.1.clone());
             }
-            // The faces its runs draw, over the object's.
-            let runs = o.char_runs();
-            let at = runs.iter().rev().find(|x| x.0 <= sel.start);
-            if let Some(f) = at.and_then(|x| x.1.face) {
-                for a in attr::ALL {
-                    chars.set_attr(a, f & a.group == a.face);
-                }
-            }
             chars.set_mask(chars.mask() | c.mask() & (mask::SIZE | mask::COLOR | mask::FONT));
             let p = st.para_starts().iter().rposition(|p| *p <= sel.start);
             if let Some(p) = p.and_then(|p| st.per_para(par).get(p).copied())
@@ -4299,20 +4339,29 @@ impl Designer {
             }
         }
         let family = |f: &str| f.split(',').next().unwrap_or_default().trim().to_string();
+        let texts = self.text_targets();
+        let texts = texts.iter().filter_map(|id| self.object(*id));
+        let all_texts = texts.into_iter().all(|o| o.kind == kind::TEXT);
+        let height = props.length(prop::LINE_HEIGHT);
         let cur = crate::textstyle::Current {
             chars,
             para: par,
+            points: height
+                .filter(|l| l.unit == Unit::Pt)
+                .map(|l| l.value as f32),
+            line: {
+                let s = theme::with_local_prop(&o.style_raw, SELF, NORMAL, prop::FONT_SIZE, None);
+                look::resolve(theme, &ObjectStyle::parse(&s)).font_size
+            },
             family: list
                 .as_deref()
                 .map_or_else(|| tr("Default").to_string(), family),
             size,
             rgb,
             valign: Some(lk.valign),
-            // ponytail: the face bits of a text's runs are 🔸 (LAY-02
-            // v1.11 and APP-11 §2.3 differ): none on part of a text.
-            faces: match part {
-                Some(_) => Vec::new(),
-                None => LAYOUT_FACES.iter().map(|f| f.0).collect(),
+            faces: match all_texts {
+                true => attr::ALL.to_vec(),
+                false => LAYOUT_FACES.iter().map(|f| f.0).collect(),
             },
             part: part.is_some(),
         };
@@ -4326,7 +4375,7 @@ impl Designer {
     /// objects selected, as the Inspector's text settings (a text object
     /// then fits its text, « 200 → 88 pt » after *Gras*), or on the text
     /// selected inside one. False when nothing takes it.
-    pub(crate) fn format_texts(&mut self, doc: &Doc, f: &crate::textstyle::Fmt) -> bool {
+    pub(crate) fn format_texts(&mut self, doc: &mut Doc, f: &crate::textstyle::Fmt) -> bool {
         use crate::textstyle::Fmt;
         self.end_text_edit();
         let ids = self.text_targets();
@@ -4336,20 +4385,29 @@ impl Designer {
         };
         let font = match f {
             Fmt::Font(name) => {
-                let found = self.fonts.iter().find_map(|(i, n)| {
-                    let first = n.split(',').next().unwrap_or_default().trim();
-                    first.eq_ignore_ascii_case(name).then_some(*i)
+                let first = |n: &str| n.split(',').next().unwrap_or_default().trim().to_string();
+                let same = self
+                    .fonts
+                    .iter()
+                    .filter(|f| first(&f.1).eq_ignore_ascii_case(name));
+                let found: Vec<i64> = same.map(|f| f.0).collect();
+                // Several faces of the family: the one of the text's weight
+                // and slant.
+                let face = (found.len() > 1).then(|| {
+                    let [b, i] = [fmstore::styled::attr::BOLD, fmstore::styled::attr::ITALIC];
+                    self.face_font(doc, name, cur.has(b), cur.has(i))
                 });
-                if found.is_none() {
+                let face = face.flatten().map(i64::from);
+                let Some(font) = face.or_else(|| found.first().copied()) else {
                     return false;
-                }
-                found
+                };
+                Some(font)
             }
             _ => None,
         };
         self.touched = None;
         let done = match part {
-            Some((id, sel)) => self.format_part(id, sel, f, &cur, font),
+            Some((id, sel)) => self.format_part(doc, id, sel, f, &cur, font),
             None => self.format_whole(doc, &ids, f, &cur, font),
         };
         self.touched = None;
@@ -4360,32 +4418,23 @@ impl Designer {
     /// style, `font` the number of [`Fmt::Font`]'s.
     fn format_whole(
         &mut self,
-        doc: &Doc,
+        doc: &mut Doc,
         ids: &[u64],
         f: &crate::textstyle::Fmt,
         cur: &crate::textstyle::Current,
         font: Option<i64>,
     ) -> bool {
-        use crate::textstyle::{Fmt, step};
-        use fmstore::styled::{mask, para};
+        use crate::textstyle::{Fmt, Height, step};
+        use fmstore::styled::{attr, mask, para};
         let size = |s: u16| Some(pt(f64::from(s)));
         let en = |v: i64| Some(theme::Value::Enum(v));
         match f {
             Fmt::Font(_) => self.set_prop(ids, "font", prop::FONT_FAMILY, font.and_then(en)),
             Fmt::Size(s) => self.set_prop(ids, "size", prop::FONT_SIZE, size(*s)),
             Fmt::Grow(up) => self.set_prop(ids, "size", prop::FONT_SIZE, size(step(cur.size, *up))),
-            Fmt::Face(m) => {
-                let Some((_, p, yes, no)) = LAYOUT_FACES.into_iter().find(|x| x.0 == *m) else {
-                    return false;
-                };
-                let v = if cur.has(*m) { no } else { Some(yes) };
-                self.set_prop(ids, "face", p, v.and_then(en));
-            }
-            Fmt::Plain => {
-                for (_, p, _, no) in LAYOUT_FACES {
-                    self.set_prop(ids, "plain", p, no.and_then(en));
-                }
-            }
+            // Below, over the runs.
+            Fmt::Face(m) if !cur.faces.contains(m) => return false,
+            Fmt::Face(_) | Fmt::Plain => self.touch("face"),
             Fmt::Color([r, g, b]) => {
                 let v = theme::Value::Color(rgba(Color32::from_rgb(*r, *g, *b)));
                 self.set_styles(ids, "text", |s| {
@@ -4402,6 +4451,21 @@ impl Designer {
                 });
                 self.set_prop(ids, "spacing", prop::LINE_HEIGHT, Some(v));
             }
+            Fmt::Paragraph(a, h) => {
+                if let Some(a) = a {
+                    self.set_prop(ids, "paragraph", prop::TEXT_ALIGN, en(i64::from(*a)));
+                }
+                if let Some(h) = h {
+                    let (value, unit) = match *h {
+                        Height::Lines(n) => (n, Unit::Line),
+                        Height::Points(n) => (n, Unit::Pt),
+                    };
+                    // As typed: 1.1, not the nearest f32.
+                    let value = value.to_string().parse().unwrap_or(f64::from(value));
+                    let v = theme::Value::Length(Length { value, unit });
+                    self.set_prop(ids, "paragraph", prop::LINE_HEIGHT, Some(v));
+                }
+            }
         }
         // The runs of a text give way to what was set on all of it.
         let (chars, paras) = match f {
@@ -4409,7 +4473,7 @@ impl Designer {
             Fmt::Size(_) => (mask::SIZE, 0),
             Fmt::Color(_) => (mask::COLOR, 0),
             Fmt::Plain => (u16::MAX, 0),
-            Fmt::Align(_) => (0, para::ALIGN),
+            Fmt::Align(_) | Fmt::Paragraph(Some(_), _) => (0, para::ALIGN),
             _ => (0, 0),
         };
         for id in ids {
@@ -4432,20 +4496,154 @@ impl Designer {
             }
             set_styled_text(o, st);
         }
-        if matches!(
-            f,
-            Fmt::Font(_) | Fmt::Size(_) | Fmt::Grow(_) | Fmt::Face(_) | Fmt::Plain
-        ) {
+        for id in ids {
+            match f {
+                Fmt::Face(m) => self.set_face(doc, *id, *m, !cur.has(*m), cur.chars),
+                Fmt::Plain => {
+                    for m in attr::ALL {
+                        self.set_face(doc, *id, m, false, cur.chars);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if f.resizes() {
             self.fit_texts(doc, ids, false);
         }
         true
     }
 
+    /// LAY-04 v1.7 §2.12: face `m` on or off on all of object `id`: its
+    /// property, removed when off (or set to its normal value over a style
+    /// that has it); on a text, runs say what no known property can, the
+    /// others give way. Bold and italic also set the font's face.
+    fn set_face(
+        &mut self,
+        doc: &mut Doc,
+        id: u64,
+        m: fmstore::styled::Attr,
+        on: bool,
+        base: fmstore::styled::CharStyle,
+    ) {
+        use fmstore::styled::face;
+        let Some(mut o) = self.object(id).cloned() else {
+            return;
+        };
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let look =
+            |o: &LayoutObject| look::resolve(theme.as_deref(), &ObjectStyle::parse(&o.style_raw));
+        let set = |o: &mut LayoutObject, p: u32, v: Option<i64>| {
+            let v = v.map(theme::Value::Enum);
+            o.style_raw = theme::with_local_prop(&o.style_raw, SELF, NORMAL, p, v.as_ref());
+        };
+        let was = look(&o);
+        let want = if on { m.face } else { 0 };
+        let known = || LAYOUT_FACES.iter().filter(|f| f.0.mask == m.mask);
+        if let Some(p) = known().next().map(|f| f.1)
+            && (on || own_faces(&was) & m.group != 0)
+        {
+            let v = known().find(|f| on && f.0 == m).map(|f| f.2);
+            set(&mut o, p, v);
+            let normal = known().find_map(|f| f.3);
+            if v.is_none() && normal.is_some() && own_faces(&look(&o)) & m.group != 0 {
+                set(&mut o, p, normal);
+            }
+        }
+        let lk = look(&o);
+        let own = own_faces(&lk);
+        let font = |lk: &look::Look| own_faces(lk) & (face::BOLD | face::ITALIC);
+        // The font the object has with no local one.
+        let plain = theme::with_local_prop(&o.style_raw, SELF, NORMAL, prop::FONT_FAMILY, None);
+        let plain = look::resolve(theme.as_deref(), &ObjectStyle::parse(&plain)).family;
+        drop(theme);
+        if font(&was) != font(&lk)
+            && let Some(family) = &lk.family
+        {
+            let (b, i) = (lk.bold, lk.italic);
+            if !b && !i && plain.is_some_and(|p| same_family(&p, family)) {
+                set(&mut o, prop::FONT_FAMILY, None);
+            } else if let Some(n) = self.face_font(doc, family, b, i) {
+                set(&mut o, prop::FONT_FAMILY, Some(i64::from(n)));
+            }
+        }
+        if o.kind == kind::TEXT
+            && let Some(old) = styled_text(&o)
+        {
+            let want = (own & m.group != want).then_some(want);
+            let mut st = old.clone();
+            let all = 0..st.text.chars().count();
+            let mut base = base;
+            base.set_mask(0);
+            base.set_face(0);
+            st.apply_chars(all.clone(), base, |c| set_run_face(c, m, want));
+            self.run_faces_fonts(doc, &mut st, all, base, &lk, m);
+            if st != old {
+                set_styled_text(&mut o, st);
+            }
+        }
+        if let Some(x) = self.object_mut(id) {
+            *x = o;
+        }
+    }
+
+    /// The id of `family`'s face in this weight and slant, added to the
+    /// file's catalogue when missing; `None` when it is not installed.
+    fn face_font(&mut self, doc: &mut Doc, family: &str, bold: bool, italic: bool) -> Option<u16> {
+        installed(family)?;
+        let (name, face) = crate::fonts::postscript(family, bold, italic)?;
+        self.ensure_font(doc, &name, Some(&face))
+    }
+
+    /// APP-11 §2.3, LAY-04 v1.7 T44: after a change of face `m`, bold or
+    /// italic, the runs of `sel` name the font's face too, unless it is the
+    /// one of the object, of look `lk`.
+    fn run_faces_fonts(
+        &mut self,
+        doc: &mut Doc,
+        st: &mut fmstore::styled::Styled,
+        sel: std::ops::Range<usize>,
+        base: fmstore::styled::CharStyle,
+        lk: &look::Look,
+        m: fmstore::styled::Attr,
+    ) {
+        use fmstore::styled::{CharStyle, face, mask};
+        if m.mask & (mask::BOLD | mask::ITALIC) == 0 {
+            return;
+        }
+        let own = own_faces(lk);
+        let mut picks: Vec<(CharStyle, crate::textstyle::FontPick)> = Vec::new();
+        for c in st.per_char(base).get(sel.clone()).unwrap_or_default() {
+            if picks.iter().any(|p| p.0 == *c) {
+                continue;
+            }
+            let id = i64::from(c.font());
+            let named = self.fonts.iter().find(|f| c.has(mask::FONT) && f.0 == id);
+            let family = named.map(|f| f.1.clone()).or_else(|| lk.family.clone());
+            let Some(family) = family else { continue };
+            let f = run_faces(c, own);
+            let bits = face::BOLD | face::ITALIC;
+            let same = lk.family.as_ref().is_some_and(|l| same_family(l, &family));
+            let pick = if same && f & bits == own & bits {
+                Some(None)
+            } else {
+                self.face_font(doc, &family, f & face::BOLD != 0, f & face::ITALIC != 0)
+                    .map(Some)
+            };
+            picks.push((*c, pick));
+        }
+        st.apply_chars(sel, base, |c| {
+            if let Some(p) = picks.iter().find(|p| p.0 == *c) {
+                crate::textstyle::set_font(c, p.1);
+            }
+        });
+    }
+
     /// [`Designer::format_texts`] on characters `sel` of text `id`: its
     /// style runs (LAY-02 v1.9 §2.4), an alignment on the paragraphs they
-    /// touch. ponytail: the object keeps its size.
+    /// touch. The object's own style stays (LAY-04 v1.7 §2.12).
     fn format_part(
         &mut self,
+        doc: &mut Doc,
         id: u64,
         sel: std::ops::Range<usize>,
         f: &crate::textstyle::Fmt,
@@ -4453,7 +4651,7 @@ impl Designer {
         font: Option<i64>,
     ) -> bool {
         use crate::textstyle::{Fmt, step};
-        use fmstore::styled::mask;
+        use fmstore::styled::{attr, mask};
         let Some(mut st) = self.object(id).and_then(styled_text) else {
             return false;
         };
@@ -4466,7 +4664,6 @@ impl Designer {
         let font = font.and_then(|i| u16::try_from(i).ok());
         match f {
             Fmt::Align(a) => st.apply_paras(sel, pbase, |p| p.set_align(*a)),
-            Fmt::Plain => st.apply_chars(sel, base, |c| c.clear(base)),
             Fmt::Color([r, g, b]) => st.apply_chars(sel, base, |c| {
                 c.set_mask(c.mask() | mask::COLOR);
                 c.set_rgba([*r, *g, *b, 0xFF]);
@@ -4487,7 +4684,39 @@ impl Designer {
                     c.set_font(i);
                 });
             }
-            Fmt::Face(_) | Fmt::Spacing(_) => return false,
+            Fmt::Face(_) | Fmt::Plain => {
+                let Some(o) = self.object(id) else {
+                    return false;
+                };
+                let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+                let lk = look::resolve(theme.as_deref(), &ObjectStyle::parse(&o.style_raw));
+                drop(theme);
+                let own = own_faces(&lk);
+                let Fmt::Face(m) = f else {
+                    // Over the faces of the object too.
+                    st.apply_chars(sel.clone(), base, |c| {
+                        c.clear(base);
+                        for m in attr::ALL {
+                            set_run_face(c, m, (own & m.group != 0).then_some(0));
+                        }
+                    });
+                    self.run_faces_fonts(doc, &mut st, sel, base, &lk, attr::BOLD);
+                    self.touch("runs");
+                    if let Some(o) = self.object_mut(id) {
+                        set_styled_text(o, st);
+                    }
+                    self.fit_texts(doc, &[id], false);
+                    return true;
+                };
+                let per = st.per_char(base);
+                let chars = per.get(sel.clone()).unwrap_or_default();
+                let on = !(chars.iter()).all(|c| run_faces(c, own) & m.group == m.face);
+                let want = if on { m.face } else { 0 };
+                let want = (own & m.group != want).then_some(want);
+                st.apply_chars(sel.clone(), base, |c| set_run_face(c, *m, want));
+                self.run_faces_fonts(doc, &mut st, sel, base, &lk, *m);
+            }
+            Fmt::Spacing(_) | Fmt::Paragraph(..) => return false,
             // A box has one vertical alignment.
             Fmt::VAlign(a) => {
                 let v = Some(theme::Value::Enum(i64::from(*a)));
@@ -4498,6 +4727,10 @@ impl Designer {
         self.touch("runs");
         if let Some(o) = self.object_mut(id) {
             set_styled_text(o, st);
+        }
+        // LOC-03 v1.4 §2.1.3: an edited text is fitted the same way.
+        if f.resizes() {
+            self.fit_texts(doc, &[id], false);
         }
         true
     }
@@ -4534,35 +4767,38 @@ impl Designer {
     /// weight), and its alignment (0 left, 1 centre, 2 right; the first
     /// paragraph's). ponytail: Helvetica's widths, as [`text_width`].
     fn text_fit(&self, doc: &Doc, o: &LayoutObject) -> (f64, u8) {
-        use fmstore::styled::{CharStyle, face, mask, para};
+        use fmp12::layouts::face;
+        use fmstore::styled::para;
         let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
         let lk = look::resolve(theme.as_deref(), &ObjectStyle::parse(&o.style_raw));
         let to = (self.layout.table_occurrence & 0xFFF) as u32;
         let st = styled_text(o).unwrap_or_default();
-        let per = st.per_char(CharStyle::plain(0, [0; 4]));
-        let (mut at, mut line, mut longest) = (0, 0.0f32, 0.0f32);
-        let mut rest = o.text.as_deref().unwrap_or_default();
-        while let Some(c) = rest.chars().next() {
-            // A merge field is as wide as its name.
-            let field = rest.starts_with("<<").then(|| rest.find(">>"));
-            let end = field.flatten().map_or(c.len_utf8(), |b| b + 2);
-            let (piece, after) = rest.split_at(end);
-            let s = per.get(at);
-            let size = s.filter(|s| s.has(mask::SIZE));
-            let size = size.map_or(lk.font_size, |s| f32::from(s.size()));
-            let bold = s.filter(|s| s.has(mask::BOLD));
-            let bold = bold.map_or(lk.bold, |s| s.face() & face::BOLD != 0);
-            if matches!(c, '\r' | '\n') {
-                line = 0.0;
-            } else if end > c.len_utf8() {
-                let name = doc.db.merge_names(piece, to);
-                line += print::chart::text_width(&name, size, bold);
-            } else {
-                line += print::chart::text_width(piece, size, bold);
+        let (mut line, mut longest) = (0.0f32, 0.0f32);
+        let text = o.text.as_deref().unwrap_or_default();
+        for (piece, s) in fmp12::layouts::styled_pieces(text, &o.char_runs()) {
+            let f = s.faces(own_faces(&lk));
+            let on = |bits| f & bits != 0;
+            let mut size = s.size.map_or(lk.font_size, f32::from);
+            // As drawn ([`look::Look::paint_styled`]).
+            if on(face::SUPERSCRIPT | face::SUBSCRIPT) {
+                size *= 0.6;
             }
-            longest = longest.max(line);
-            at += piece.chars().count();
-            rest = after;
+            let more = if on(face::CONDENSE) { -2.0 } else { 2.0 };
+            let more = if on(face::CONDENSE | face::EXTEND) {
+                more
+            } else {
+                0.0
+            };
+            // A merge field is as wide as its name.
+            let shown = print::look::cased(&doc.db.merge_names(piece, to), f);
+            for (i, l) in shown.split(['\r', '\n']).enumerate() {
+                if i > 0 {
+                    line = 0.0;
+                }
+                line += print::chart::text_width(l, size, on(face::BOLD));
+                line += more * l.chars().count() as f32;
+                longest = longest.max(line);
+            }
         }
         let align = match st.paras.first().filter(|p| p.1.mask() & para::ALIGN != 0) {
             Some((_, p)) => p.align().saturating_sub(1) % 3,

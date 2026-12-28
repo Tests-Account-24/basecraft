@@ -8,6 +8,12 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Added
 
+- Layout mode: superscript, subscript, lowercase, title case and highlight on
+  text objects, and every Format › Style item on part of a text. Styles are
+  copied and pasted as XML. Format › Size › Other… takes whole numbers from 1 to
+  500. Format › Line Spacing › Other… opens the Paragraph dialog (alignment;
+  height in lines, points, inches or cm); heights in points are drawn and
+  printed.
 - Charts: Chart Setup › Styles offers FileMaker's 20 colour themes, and charts
   are drawn in the colours of their theme on screen, in Preview and in PDF.
   *Solid color* is not offered yet.
@@ -162,6 +168,8 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- A styled part of a layout text no longer loses the object's other styles, and
+  its bold, italic and underline are read as FileMaker writes them.
 - A refused commit or import row uses up only the serial number that was refused;
   Tab uses up none. A number already taken in another file no longer blocks the
   commit for ever.

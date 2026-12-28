@@ -1660,7 +1660,7 @@ fn paint_runs(
     }
     let size_of = |s: &CharStyle| f64::from(s.size.map_or(lk.font_size, f32::from).max(4.0));
     let face_of = |s: &CharStyle| {
-        s.face.unwrap_or(
+        s.faces(
             lk.faces
                 | if lk.bold { face::BOLD } else { 0 }
                 | if lk.italic { face::ITALIC } else { 0 },

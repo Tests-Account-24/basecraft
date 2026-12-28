@@ -4154,7 +4154,9 @@ pub fn delete_objects(
 
 /// v1.9 §2.4: [`CharStyle::mask`] with every attribute set.
 pub const STYLE_ALL: u16 = 0x7FB7;
-/// v1.9 §2.4: face bit « bold ».
+/// v1.9 §2.4: face bit « bold », as pasted in X01. LAY-04 v1.7 §2.12: a
+/// text made bold in FileMaker has `0100` ([`crate::styled::face`], what
+/// is drawn and written).
 pub const FACE_BOLD: u16 = 0x0001;
 /// v1.11 §2.4 (X13): face bit « italic ».
 pub const FACE_ITALIC: u16 = 0x0002;
@@ -4228,6 +4230,32 @@ impl StyledText {
             v.extend(s.0);
         }
         v
+    }
+
+    /// The runs of `st` (LAY-04 v1.7 §2.12); `None` when none sets
+    /// anything.
+    pub fn of(st: &crate::styled::Styled) -> Option<StyledText> {
+        let set = st.chars.iter().any(|r| r.1.mask() != 0);
+        let runs: Vec<_> = st.chars.iter().map(|(c, s)| (*c, s.0)).collect();
+        set.then(|| Self::decode(&st.text, &crate::styled::encode_runs(&runs)))?
+    }
+
+    /// The text with one style per run.
+    pub fn to_styled(&self) -> crate::styled::Styled {
+        use crate::styled::{CharStyle, Styled};
+        let style = |i: u32| self.styles.get(i as usize);
+        let run = |&(c, i): &(u32, u32)| {
+            let s = style(i)?;
+            Some((
+                c,
+                CharStyle::new(s.mask(), s.font(), s.face(), s.size(), s.rgba()),
+            ))
+        };
+        Styled {
+            text: self.text.clone(),
+            chars: self.runs.iter().filter_map(run).collect(),
+            paras: vec![],
+        }
     }
 
     /// `text` with the runs and styles of an `FF/01` value.

@@ -50,9 +50,10 @@
 //!   has `name` / `id` as the example; the file's default set is not
 //!   written (SCH-08 🔸);
 //! - `LocalCSS` is written for an object with a local property other
-//!   than 613; only 64 (font), 65 = 2 (bold), the colours of
-//!   [`CSS_COLORS`] and 122 (`box-shadow`, LAY-08 v1.3 §2.8) are mapped,
-//!   the others are left out; a font without a
+//!   than 613; only 64 (font), the text styles of [`CSS_TEXT`], 69 and 72
+//!   (size, line height), the colours of [`CSS_COLORS`] and 122
+//!   (`box-shadow`, LAY-08 v1.3 §2.8) are mapped, the others are left out;
+//!   a font without a
 //!   face gives `-fm-font-family(<family>)`; LAY-04 v1.2 §2.6: one rule
 //!   `self:<state> .<part>` per override block, (1, 1) first, colours as
 //!   `rgba(r%,g%,b%,a)` ([`parse_local_css`] reads them back);
@@ -1612,10 +1613,10 @@ impl Ctx<'_> {
         }
         x.text("Options", &[], &o.flags.to_string());
         self.object_kind(x, layout, objs, o);
-        if let Some(css) = crate::themes::object_style(o)
+        let css = crate::themes::object_style(o)
             .filter(|s| s.has_local())
-            .map(|s| local_css(&s, &self.fonts))
-        {
+            .map(|s| local_css(&s, &self.fonts));
+        if let Some(css) = self.whole_css(o, css) {
             x.cdata(
                 "LocalCSS",
                 at!["type" => "ObjectCustomStyle", "name" => "", "displayName" => ""],
@@ -1771,10 +1772,94 @@ impl Ctx<'_> {
         }
     }
 
-    /// A text object's text as written to XML: with bit 08 of 7.1, its
-    /// placeholders by name (LAY-09 v1.5 §2.5, ADD-01 v1.1 §2.4.1).
+    /// `css`, `o`'s `LocalCSS`, with the [`CSS_RUNS`] styles all of its text
+    /// has.
+    fn whole_css(&self, o: &Object, css: Option<String>) -> Option<String> {
+        let more = whole_runs(o).filter(|_| self.clipboard);
+        let more: String = more.map(|c| format!("	{}: {};\n", c.1, c.2)).collect();
+        if more.is_empty() {
+            return css;
+        }
+        let css = css.unwrap_or_default();
+        let rule = "self:normal .self\n{\n";
+        Some(match css.contains(rule) {
+            true => css.replacen(rule, &format!("{rule}{more}"), 1),
+            false => format!("{rule}{more}}}\n{css}"),
+        })
+    }
+
+    /// LAY-04 v1.7 §2.12, clipboard only: in `TextObj`, the object's own
+    /// `CharacterStyle`, then the text's runs, one `Style` each, and its
+    /// paragraphs as one run that sets nothing.
+    // ponytail: the paragraph runs are not written (their XML 🔸).
+    fn text_styles(&self, x: &mut X, o: &Object) {
+        use crate::styled::{CharStyle, mask};
+        let text = o.text.as_deref().unwrap_or_default();
+        let local = crate::themes::object_style(o).unwrap_or_default().local;
+        let int = |n| match local.get(&n) {
+            Some(layouts::Prop::Int(v)) => *v,
+            _ => 0,
+        };
+        let own = CSS_TEXT.iter().filter(|c| int(c.0) == c.1);
+        let own = own.fold(0, |f, c| f | c.4);
+        let own = whole_runs(o).fold(own, |f, c| f & !c.0.group | c.0.face);
+        let size = local.get(&PROP_SIZE).and_then(length_of).map(|l| l.0);
+        let color = match local.get(&layouts::PROP_TEXT_COLOR) {
+            Some(layouts::Prop::Color(c)) => c.map(|v| (v * 255.0).round() as u8),
+            _ => [0, 0, 0, 255],
+        };
+        // Without a size or colour of its own: the placeholders seen.
+        let size = size.map_or(12, |s| s.round().clamp(1.0, 500.0) as u16);
+        let font = u16::try_from(int(crate::themes::PROP_FONT)).unwrap_or(0);
+        let own = CharStyle::new(0, font, own, size, color);
+        let write = |x: &mut X, c: &CharStyle| {
+            x.el("CharacterStyle", at!["mask" => c.mask()], |x| {
+                if let Some(f) = self.fonts.get(&c.font()).filter(|_| c.font() != 0) {
+                    x.text("font-family", &[], f.face.as_ref().unwrap_or(&f.name));
+                }
+                x.text("Font-size", &[], &c.size().to_string());
+                x.text("Face", &[], &c.face().to_string());
+                let [r, g, b, _] = c.rgba();
+                x.text("Color", &[], &format!("#{r:02X}{g:02X}{b:02X}"));
+            });
+        };
+        x.el("ExtendedAttributes", &[], |x| write(x, &own));
+        x.el("CharacterStyleVector", &[], |x| {
+            let runs = o.styled.as_ref().map(|s| s.to_styled().chars);
+            let mut runs = runs.unwrap_or_default();
+            if runs.first().is_none_or(|r| r.0 > 0) {
+                runs.insert(0, (0, own));
+            }
+            let chars: Vec<char> = text.chars().collect();
+            for (i, (from, c)) in runs.iter().enumerate() {
+                let to = runs.get(i + 1).map_or(chars.len(), |r| r.0 as usize);
+                let to = to.min(chars.len());
+                let t: String = chars[(*from as usize).min(to)..to].iter().collect();
+                x.el("Style", &[], |x| {
+                    x.cdata("Data", &[], &self.shown(o, &t));
+                    // A run alone that sets nothing has the object's face.
+                    let alone = runs.len() == 1 && c.mask() & !mask::FONT == 0;
+                    write(x, if alone { &own } else { c });
+                });
+            }
+        });
+        x.el("ParagraphStyleVector", &[], |x| {
+            x.el("Style", &[], |x| {
+                x.cdata("Data", &[], &self.shown_text(o));
+                x.empty("ParagraphStyle", at!["mask" => 0]);
+            });
+        });
+    }
+
+    /// A text object's text as written to XML ([`Self::shown`]).
     fn shown_text(&self, o: &Object) -> String {
-        let stored = o.text.as_deref().unwrap_or_default();
+        self.shown(o, o.text.as_deref().unwrap_or_default())
+    }
+
+    /// `stored`, a part of text object `o`'s text, as written to XML: with
+    /// bit 08 of 7.1, its placeholders by name (LAY-09 v1.5 §2.5, ADD-01
+    /// v1.1 §2.4.1).
+    fn shown(&self, o: &Object, stored: &str) -> String {
         if layouts::text_flags(o).unwrap_or(0) & layouts::TEXT_PLACEHOLDERS == 0 {
             return stored.to_string();
         }
@@ -1800,7 +1885,7 @@ impl Ctx<'_> {
                 x.el("StyledText", &[], |x| x.cdata("Data", &[], &text));
             });
             if self.clipboard {
-                x.empty("TextObj", at!["flags" => flags]);
+                x.el("TextObj", at!["flags" => flags], |x| self.text_styles(x, o));
             }
         }
         if self.clipboard {
@@ -2441,6 +2526,83 @@ pub const CSS_COLORS: [(u64, &str); 6] = [
     (layouts::PROP_TEXT_COLOR, "color"),
 ];
 
+const PROP_SIZE: u64 = 69;
+/// The lengths `LocalCSS` maps.
+pub const CSS_LENGTHS: [(u64, &str); 2] = [(PROP_SIZE, "font-size"), (72, "line-height")];
+
+/// LAY-04 v1.7 §2.12: the text styles `LocalCSS` maps whose property is
+/// known: its number, its value, the CSS and the `Face` bit.
+pub const CSS_TEXT: [(u64, u64, &str, &str, u16); 4] = {
+    use crate::styled::face;
+    [
+        (layouts::PROP_BOLD, 2, "font-weight", "bold", face::BOLD),
+        (68, 2, "font-variant", "small-caps", face::SMALL_CAPS),
+        (75, 3, "text-transform", "uppercase", face::UPPER),
+        (506, 2, "-fm-glyph-variant", "superscript", face::SUPER),
+    ]
+};
+
+/// Those whose property's number or value no specification gives: an
+/// object has them as runs over all its text.
+pub const CSS_RUNS: [(crate::styled::Attr, &str, &str); 4] = {
+    use crate::styled::attr;
+    [
+        (attr::LOWER, "text-transform", "lowercase"),
+        (attr::TITLE, "text-transform", "capitalize"),
+        (attr::SUB, "-fm-glyph-variant", "subscript"),
+        (
+            attr::HIGHLIGHT,
+            "-fm-highlight-color",
+            "rgba(100%,100%,0%,1)",
+        ),
+    ]
+};
+
+/// The [`CSS_RUNS`] every character of text object `o` has.
+fn whole_runs(
+    o: &Object,
+) -> impl Iterator<Item = (crate::styled::Attr, &'static str, &'static str)> {
+    let runs = o.styled.as_ref().map(|s| s.to_styled().chars);
+    let runs = runs.unwrap_or_default();
+    CSS_RUNS.into_iter().filter(move |c| {
+        runs.first().is_some_and(|r| r.0 == 0) && runs.iter().all(|r| r.1.has_attr(c.0))
+    })
+}
+
+/// A stored length property: its value and unit (6 points, 9 lines).
+fn length_of(p: &layouts::Prop) -> Option<(f64, u64)> {
+    let layouts::Prop::Other(b) = p else {
+        return None;
+    };
+    let l = layouts::Block::decode(b)?.block(6)?;
+    let v = l.0.iter().find(|x| x.0 == 1).map(|x| &x.1)?;
+    match v {
+        layouts::Value::Float(v) => Some((*v, l.int(2)?)),
+        _ => None,
+    }
+}
+
+/// `20pt` or `1.5line` as property `n`.
+pub fn css_length(n: u64, v: &str) -> Option<layouts::Prop> {
+    let (v, unit) = match v.strip_suffix("line") {
+        Some(v) => (v, 9),
+        None => (v.strip_suffix("pt")?, 6),
+    };
+    let v: f64 = v
+        .trim()
+        .parse()
+        .ok()
+        .filter(|v: &f64| *v > 0.0 && v.is_finite())?;
+    let int = layouts::Value::Int;
+    let l = layouts::Block(vec![
+        (1, layouts::Value::Float(v)),
+        (2, int(unit)),
+        (3, int(0)),
+    ]);
+    let b = layouts::Block(vec![(1, int(n)), (6, layouts::Value::Bytes(l.encode()))]);
+    Some(layouts::Prop::Other(b.encode()))
+}
+
 /// `x` with at most 4 decimals, trailing zeros dropped.
 fn short(x: f64) -> String {
     let s = format!("{x:.4}");
@@ -2557,10 +2719,10 @@ pub fn parse_css_shadow(v: &str) -> Option<layouts::Prop> {
 }
 
 /// `LocalCSS` text (§2.5.6) of an object's local properties: 64 (the
-/// font, by catalogue `19`), 65 = 2 (bold), the [`CSS_COLORS`] and the
-/// shadow; others left out (🔸). LAY-04 v1.2 §2.6: one rule per override
-/// block, (1, 1) first, then by part and state; a block with nothing
-/// mapped is left out, except (1, 1) with local properties.
+/// font, by catalogue `19`), the [`CSS_TEXT`], 69, 72, the [`CSS_COLORS`]
+/// and the shadow; others left out (🔸). LAY-04 v1.2 §2.6: one rule per
+/// override block, (1, 1) first, then by part and state; a block with
+/// nothing mapped is left out, except (1, 1) with local properties.
 pub fn local_css(
     style: &crate::themes::ObjectStyle,
     fonts: &BTreeMap<u16, crate::themes::Font>,
@@ -2590,11 +2752,16 @@ pub fn local_css(
 "
             ));
         }
-        if int(layouts::PROP_BOLD) == Some(2) {
-            body.push_str(
-                "	font-weight: bold;
-",
-            );
+        for (n, v, css, value, _) in CSS_TEXT {
+            if int(n) == Some(v) {
+                body.push_str(&format!("	{css}: {value};\n"));
+            }
+        }
+        for (n, css) in CSS_LENGTHS {
+            if let Some((v, u @ (6 | 9))) = local.get(&n).and_then(length_of) {
+                let unit = if u == 6 { "pt" } else { "line" };
+                body.push_str(&format!("	{css}: {}{unit};\n", short(v)));
+            }
         }
         for (n, css) in CSS_COLORS {
             if let Some(layouts::Prop::Color(c)) = local.get(&n) {

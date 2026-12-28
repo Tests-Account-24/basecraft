@@ -8,6 +8,9 @@ use fmp12::theme::{INNER_BORDER, NORMAL, ObjectStyle, PropsExt, SELF, TEXT, Them
 /// LAY-08 §2.6: the default padding, top, right, bottom, left.
 pub const PADDING: [f32; 4] = [3.0, 6.0, 2.0, 6.0];
 
+/// The height of a single line, per point of size.
+const LEADING: f64 = 1.2;
+
 /// Paint attributes of one layout object (or part, or layout background).
 #[derive(Debug, Clone)]
 pub struct Look {
@@ -224,7 +227,7 @@ fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: 
         .iter()
         .any(|x| x.enum_value(prop::FONT_STYLE) == Some(2));
     l.faces = print::look::text_faces(&p, &text);
-    l.spacing = print::look::line_spacing(&p, &text);
+    l.spacing = print::look::line_spacing(&p, &text, font_size, LEADING);
     l.family = text
         .enum_value(prop::FONT_FAMILY)
         .or_else(|| p.enum_value(prop::FONT_FAMILY))
@@ -601,7 +604,7 @@ impl Look {
         let mut job = LayoutJob::default();
         let mut bold = LayoutJob::default();
         for (s, st) in pieces {
-            let f = st.face.unwrap_or(
+            let f = st.faces(
                 self.faces
                     | if self.bold { face::BOLD } else { 0 }
                     | if self.italic { face::ITALIC } else { 0 },
@@ -638,7 +641,7 @@ impl Look {
                 } else {
                     Color32::TRANSPARENT
                 },
-                line_height: Some(size * 1.2 * self.spacing),
+                line_height: Some(size * LEADING as f32 * self.spacing),
                 ..Default::default()
             };
             // Small text on the row's top reads as superscript (egui

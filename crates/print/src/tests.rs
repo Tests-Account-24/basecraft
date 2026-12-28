@@ -528,9 +528,9 @@ fn pdf_styled_text() {
             block(
                 &[(0, 0), (3, 1)],
                 &[
-                    // LAY-02 v1.10: stored face bits, bold 1, italic 2.
-                    style(0x16, 1, 24, [255, 0, 0, 255]),
-                    style(0x10, 2, 0, [0; 4]),
+                    // LAY-04 v1.7 §2.12: bold 256, italic 512.
+                    style(0x16, 256, 24, [255, 0, 0, 255]),
+                    style(0x20, 512, 0, [0; 4]),
                 ],
             ),
         ),
@@ -2230,4 +2230,59 @@ fn object_faces_and_line_spacing() {
     assert_eq!(b[0].2, fp::FACE_UNDERLINE);
     let pitch = |b: &[(f64, String, u16)]| b[1].0 - b[0].0;
     assert!((pitch(&b) - 2.0 * pitch(&plain)).abs() < 1e-6);
+}
+
+/// LAY-04 v1.7 §2.12: a superscript object (property 506 = 2) with one word
+/// in lower case and highlighted: the word keeps the object's style. A line
+/// height in points is that whatever the size.
+#[test]
+fn runs_over_an_objects_faces() {
+    use fmp12::layouts::face;
+    use fmp12::theme::{Length, Props, Unit, Value, prop};
+    use fmstore::styled::{CharStyle, attr, encode_runs};
+    let mut own = Props::new();
+    own.insert(prop::GLYPH_VARIANT, Value::Enum(2));
+    let (value, unit) = (30.0, Unit::Pt);
+    own.insert(prop::LINE_HEIGHT, Value::Length(Length { value, unit }));
+    let lk = Look {
+        faces: look::text_faces(&own, &Props::new()),
+        spacing: look::line_spacing(&own, &Props::new(), 20.0, fp::LEADING),
+        font_size: 20.0,
+        ..Default::default()
+    };
+    assert_eq!(lk.faces, face::SUPERSCRIPT);
+    let mut run = CharStyle::plain(20, [0, 0, 0, 255]);
+    let plain = run;
+    run.set_attr(attr::LOWER, true);
+    run.set_attr(attr::HIGHLIGHT, true);
+    let o = LayoutObject {
+        text: Some("Alpha Beta\rGamma".into()),
+        text_runs: vec![(1, encode_runs(&[(0, run.0), (5, plain.0)]))],
+        ..Default::default()
+    };
+    let mut out = Out {
+        pages: Vec::new(),
+        fonts: Vec::new(),
+        keys: Default::default(),
+        rasters: Default::default(),
+    };
+    out.page(&Paper::letter());
+    let rect = (0.0, 0.0, 300.0, 100.0);
+    paint_styled(&mut out, &lk, rect, &o, str::to_string);
+    let shapes = out.pages.remove(0).groups.remove(0).shapes;
+    let blocks = shapes.into_iter().filter_map(|s| match s {
+        Shape::Block(b) => Some(b),
+        _ => None,
+    });
+    let blocks: Vec<_> = blocks.collect();
+    let runs = blocks.iter().flat_map(|b| &b.runs);
+    let runs: Vec<_> = runs.map(|r| (r.text.as_str(), r.face)).collect();
+    let up = fp::FACE_SUPERSCRIPT;
+    let want = [
+        ("alpha", up | fp::FACE_HIGHLIGHT),
+        (" Beta", up),
+        ("Gamma", up),
+    ];
+    assert_eq!(runs, want);
+    assert!((blocks[1].bounds.top - blocks[0].bounds.top - 30.0).abs() < 1e-3);
 }

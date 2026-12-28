@@ -69,6 +69,8 @@ pub mod prop {
     /// `-fm-underline`, `Enum`: 0 none, 1 underline, 2 word-underline,
     /// 3 double-underline.
     pub const UNDERLINE: u32 = 505;
+    /// `-fm-glyph-variant`, `Enum`: 2 superscript (🔸 subscript's value).
+    pub const GLYPH_VARIANT: u32 = 506;
     /// `-fm-icon-color` (a button's icon colour, on the `.icon` element).
     pub const ICON_COLOR: u32 = 514;
     /// `box-shadow` ([`super::Value::Shadow`]): the outer one on `.self`,

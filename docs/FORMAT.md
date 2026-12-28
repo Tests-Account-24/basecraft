@@ -1707,7 +1707,7 @@ written into a local style and read back from FileMaker's XML
 | 69 | font-size | length | ✅ |
 | 70 | color | colour | ✅ |
 | 71 | direction | 2 rtl | ✅ |
-| 72 | line-height | length (`line`) | ✅ |
+| 72 | line-height | length (`line` or `pt`) | ✅ |
 | 73 | block-progression | 2 rl, 3 lr | ✅ |
 | 74 | text-align | 1 left, 2 center, 3 right, 4 justify | ✅ |
 | 75 | text-transform | 1 none, 3 uppercase | 🔸 |

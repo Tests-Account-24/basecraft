@@ -269,7 +269,7 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
         .or_else(|| p.enum_value(prop::FONT_STYLE))
         == Some(2);
     l.faces = text_faces(&p, &text);
-    l.spacing = line_spacing(&p, &text);
+    l.spacing = line_spacing(&p, &text, font_size, fmstore::pdf::LEADING);
     l.family = text
         .enum_value(prop::FONT_FAMILY)
         .or_else(|| p.enum_value(prop::FONT_FAMILY))
@@ -351,18 +351,24 @@ pub fn text_faces(own: &Props, text: &Props) -> u16 {
             | is(prop::FONT_STRETCH, 3, face::CONDENSE)
             | is(prop::FONT_VARIANT, 2, face::SMALL_CAPS)
             | is(prop::TEXT_TRANSFORM, 3, face::UPPERCASE)
+            | is(prop::GLYPH_VARIANT, 2, face::SUPERSCRIPT)
             | if strike { face::STRIKETHROUGH } else { 0 }
     };
     of(own) | of(text)
 }
 
-/// An object's line spacing, in lines: 1 when its style sets none.
-pub fn line_spacing(own: &Props, text: &Props) -> f32 {
+/// An object's line spacing, in lines: 1 when its style sets none. LAY-04
+/// v1.7 §2.12: a height in points is that of the lines of its
+/// `font_size`, `line` times it apart when single.
+pub fn line_spacing(own: &Props, text: &Props, font_size: f64, line: f64) -> f32 {
     let l = (own.length(prop::LINE_HEIGHT)).or_else(|| text.length(prop::LINE_HEIGHT));
     match l {
         Some(l) if l.unit == Unit::Line && l.value > 0.0 => l.value.clamp(0.1, 100.0) as f32,
         Some(l) if l.unit == Unit::Percent && l.value > 0.0 => {
             (l.value / 100.0).clamp(0.1, 100.0) as f32
+        }
+        Some(l) if l.unit == Unit::Pt && l.value > 0.0 && font_size > 0.0 => {
+            (l.value / (font_size * line)).clamp(0.1, 100.0) as f32
         }
         _ => 1.0,
     }
