@@ -1021,6 +1021,46 @@ fn io02v15_two_portals() {
     }
 }
 
+/// A portal holding only a field of the layout's own table still gives its
+/// rows, and one on the layout's own occurrence the record's.
+#[test]
+fn io02v15_own_field_alone_in_a_portal() {
+    let l = Layout::default();
+    let (f, x, c, _) = db();
+    for (on, count) in [(c, 10), (x, 1)] {
+        let mut f = f.clone();
+        let q = ok(create_layout(
+            &mut f,
+            "Q",
+            x,
+            NewKind::Form,
+            true,
+            None,
+            WHO,
+            l,
+        ));
+        let frame = Bounds {
+            top: 150.0,
+            left: 10.0,
+            bottom: 175.0,
+            right: 400.0,
+        };
+        let portal = portal_record(frame, on, 1, 1.0, 1);
+        let portal = ok(add_object(&mut f, q, portal, Place::Auto, WHO, l));
+        let own = FieldRef {
+            occurrence: x,
+            field: 6,
+        };
+        let rec = field_record(b(155.0, 20.0), own, DISPLAY_EDIT, None);
+        ok(add_object(&mut f, q, rec, Place::Portal(portal), WHO, l));
+        let (mut rt, _) = runtime(&f, vec![]);
+        ok(rt.enter_layout(q));
+        let ids = ok(record_ids(&f, T));
+        let (_, rows) = ok(rt.layout_rows(&ids[1..2]));
+        assert_eq!(rows, vec![vec!["Jean Dupont".to_string()]; count]);
+    }
+}
+
 /// SCR-12 v1.5 F15–F17 through the runtime on layout `P`: `C::t` placed
 /// on the layout copies the first related record's value; the portal
 /// (5 rows) gives one line per related record; with none, one line.

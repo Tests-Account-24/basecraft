@@ -3857,7 +3857,14 @@ fn excel_writes_the_rows_of_portals() {
     objects.splice(0..0, [out, second, field]);
     let rows = excel_rows(&mut app, false);
     let want = [
-        ["Nom", "Nom", "Products::Name", "Lines::Item", "Lines::Item", "Lines::Item"],
+        [
+            "Nom",
+            "Nom",
+            "Products::Name",
+            "Lines::Item",
+            "Lines::Item",
+            "Lines::Item",
+        ],
         ["B1", "B1", "P1", "L1", "L1", "L1"],
         ["", "B1", "P2", "L2", "L2", ""],
         ["", "B1", "P1", "L3", "L3", ""],

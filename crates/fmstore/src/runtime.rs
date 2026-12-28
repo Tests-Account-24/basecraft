@@ -3369,7 +3369,7 @@ impl Runtime {
         for &(occ, _, portal) in &cols {
             let to = portal.and_then(|p| p.portal).map_or(occ, |p| p.occurrence);
             for (from, to) in ctx.map(|c| (c, to)).into_iter().chain([(to, occ)]) {
-                if from != occ && !routes.contains_key(&(from, to)) {
+                if (portal.is_some() || from != to) && !routes.contains_key(&(from, to)) {
                     routes.insert((from, to), self.hops_from(from, to));
                 }
             }
