@@ -12,9 +12,11 @@
 //!   grammar for `16` (the spec leaves it to the implementation): field 2 =
 //!   [`STYLE_MAGIC`], repeated field 1 = one style `{1: class, 2: custom
 //!   style id, 3: property list, 4: name}`, properties as in LAY-05. A
-//!   theme whose `16` does not decode this way is not ours. Lengths
+//!   theme whose `16` does not decode this way is not ours. Field 5 =
+//!   the override blocks saved into the style (v1.6), any part, state
+//!   and value. In field 3 lengths
 //!   (border widths [`PROP_BORDER_WIDTH`]…, radii [`PROP_RADIUS`]…, font
-//!   size, padding) are whole points in field 3; no element or state.
+//!   size, padding) are whole points; no element or state.
 //! - [`ObjectStyle`]: an object's field 5 (5.1 local properties, 5.2 the
 //!   `FM-` id, 5.3 class, 5.4 the name, written twice); [`style_class`];
 //!   [`set_object_style`], [`set_local_bold`]. v1.2 §2.6: 5.1 is a list
@@ -23,6 +25,9 @@
 //! - v1.2 §2.7: [`without_local`] (*Restaurer modif. dans Style*, and a
 //!   theme style applied), [`save_as_new_theme`] (*Enreg. sous nv
 //!   thème…*), [`rename_theme`] (*Renommer thème…*).
+//! - v1.4 §2.9, v1.6 §2.11, what a layout holds until its theme is
+//!   saved: key `21` ([`with_deleted_style`], [`with_style_change`]) and
+//!   key `17` ([`with_style_renamed`]); [`save_theme_changes`].
 //! - [`Font`], [`read_fonts`], [`ensure_font`]: the font catalogue `19`.
 //! - [`save_style_to_theme`]: *Enreg. sous Nv style…* then *Enreg. modif.
 //!   dans thème*, in one operation, on our own themes only.
@@ -464,6 +469,9 @@ pub struct Style {
     pub custom: Option<String>,
     pub name: Option<String>,
     pub props: BTreeMap<u64, Prop>,
+    /// v1.6 §2.11: override blocks saved into the style, in the form of
+    /// an object's 5.1, over [`Style::props`]; empty for none.
+    pub rules: Vec<u8>,
 }
 
 /// Our `16` (module notes).
@@ -477,6 +485,9 @@ pub fn encode_styles(styles: &[Style]) -> Vec<u8> {
         r.0.push((3, nested(&encode_props(&s.props))));
         if let Some(n) = &s.name {
             r.0.push((4, Value::Bytes(n.as_bytes().to_vec())));
+        }
+        if !s.rules.is_empty() {
+            r.0.push((5, Value::Bytes(s.rules.clone())));
         }
         b.0.push((1, nested(&r)));
     }
@@ -497,6 +508,7 @@ pub fn decode_styles(v: &[u8]) -> Option<Vec<Style>> {
                 custom: text(&r, 2),
                 name: text(&r, 4),
                 props: decode_props(&r.block(3)?)?,
+                rules: r.bytes(5).unwrap_or_default().to_vec(),
             })
         })
         .collect()
@@ -564,6 +576,7 @@ pub fn neutral_styles() -> Vec<Style> {
                 custom: None,
                 name: None,
                 props,
+                rules: Vec::new(),
             }
         })
         .collect()
@@ -1160,6 +1173,7 @@ pub fn save_style_to_theme(
             custom: Some(id.clone()),
             name: Some(name.to_string()),
             props,
+            rules: Vec::new(),
         });
         t.style = encode_styles(&styles);
         t.metadata = encode_metadata(&styles);
@@ -1347,9 +1361,9 @@ pub fn delete_theme(
 
 // ---------------------------------------------------------------- §2.9
 
-/// v1.4 §2.9: key `21` of a layout entry `04/05/<layout>`, the theme
-/// changes the layout holds until *Enreg. modif. dans thème*.
-pub const PENDING: u8 = 0x21;
+// Key `21` of a layout entry `04/05/<layout>` (v1.4 §2.9) holds the style
+// changes, key `17` (v1.6 §2.11) the style names, until *Enreg. modif.
+// dans thème*.
 
 /// The styles key `21` holds as deleted: each field 3 { 1 = the style's
 /// key, 3 = a number, `54` in the test (🔸; BaseCraft writes the style's
@@ -1379,49 +1393,298 @@ pub fn with_deleted_style(raw: &[u8], key: &str, class: u64) -> Vec<u8> {
     [raw, &Block(vec![(3, nested(&e))]).encode()].concat()
 }
 
-/// v1.4 §2.9 *Enreg. modif. dans thème*, *Enregistrer*, on layout
-/// `layout`: the styles its key `21` deletes leave its theme's `16` /
-/// `17` (BaseCraft's themes only: a Claris theme's style data is not
-/// read), and key `21` is emptied (length 0). The theme entry is
-/// rewritten in place (id and `0A` kept); a theme not yet made in the
-/// file becomes one: `0D` = [`CUSTOM_FAMILY`], a new `10`, `18` = the old
-/// `10`, `19` = `00000001`, its name index entry rewritten. 🔸 The preview
-/// `0E` is kept as it was (BaseCraft draws none).
+/// The group of key `17` (and of a compiled theme's `17`) with the
+/// styles' displayed names.
+pub const NAMED_STYLES: &str = "namedstyles";
+
+fn is_text(b: &Block, n: u8, s: &str) -> bool {
+    b.bytes(n) == Some(s.as_bytes())
+}
+
+fn text_value(s: &str) -> Value {
+    Value::Bytes(s.as_bytes().to_vec())
+}
+
+/// `v` as a nested block.
+fn sub_block(v: &Value) -> Option<Block> {
+    sub_blocks(v)?.pop()
+}
+
+/// The first field `n` of `b` whose nested block passes `is`: its index
+/// and the block.
+fn find_nested(b: &Block, n: u8, is: impl Fn(&Block) -> bool) -> Option<(usize, Block)> {
+    b.0.iter().enumerate().find_map(|(i, (f, v))| {
+        let x = sub_block(v).filter(|_| *f == n)?;
+        is(&x).then_some((i, x))
+    })
+}
+
+/// Puts `x` as field `n` of `b`: at `at`, else after the others.
+fn put_nested(b: &mut Block, at: Option<usize>, n: u8, x: &Block) {
+    match at {
+        Some(i) => b.0[i] = (n, nested(x)),
+        None => {
+            let i = b.0.iter().position(|f| f.0 > n).unwrap_or(b.0.len());
+            b.0.insert(i, (n, nested(x)));
+        }
+    }
+}
+
+/// `base`'s override blocks (`{1: {1: part, 2: state, 3: properties}}`)
+/// with those of `over` merged in, property by property; the rotation
+/// (613 of block (1, 1)) is an object's own and is left out.
+fn merge_rules(base: &mut Block, over: &Block) {
+    let number = |v: &Value| sub_block(v).and_then(|p| p.int(1));
+    for r in over.all(1).filter_map(sub_block) {
+        let at = (r.int(1), r.int(2));
+        let (i, mut rule) = match find_nested(base, 1, |b| (b.int(1), b.int(2)) == at) {
+            Some((i, b)) => (Some(i), b),
+            None => {
+                let mut b = r.clone();
+                b.0.retain(|f| f.0 != 3);
+                (None, b)
+            }
+        };
+        let mut props = rule.block(3).unwrap_or_default();
+        let mut any = false;
+        for p in r.block(3).unwrap_or_default().all(1) {
+            let id = number(p);
+            if id.is_none() || id == Some(PROP_ROTATION) && at == (Some(1), Some(1)) {
+                continue;
+            }
+            any = true;
+            match props.0.iter().position(|(_, v)| number(v) == id) {
+                Some(i) => props.0[i].1 = p.clone(),
+                None => {
+                    let i = props.0.iter().position(|(_, v)| number(v) > id);
+                    props.0.insert(i.unwrap_or(props.0.len()), (1, p.clone()));
+                }
+            }
+        }
+        if any {
+            rule.set(3, nested(&props));
+            put_nested(base, i, 1, &rule);
+        }
+    }
+}
+
+/// Merges `rules` into the style (`class`, `key`; an empty key is the
+/// class's default) of `top`: field 1 `{1: class, 2: rules}`, or field 2
+/// `{1: key, 2: rules, 3: class}`. Key `21` and a compiled `16` alike.
+fn merge_style(top: &mut Block, key: &str, class: u64, rules: &Block) {
+    let (n, found, new) = if key.is_empty() {
+        let found = find_nested(top, 1, |b| b.int(1) == Some(class));
+        (1, found, vec![(1, Value::Int(class))])
+    } else {
+        let is = |b: &Block| is_text(b, 1, key) && b.int(3) == Some(class);
+        let new = vec![(1, text_value(key)), (3, Value::Int(class))];
+        (2, find_nested(top, 2, is), new)
+    };
+    let (at, mut s) = match found {
+        Some((i, s)) => (Some(i), s),
+        None => (None, Block(new)),
+    };
+    let mut r = s.block(2).unwrap_or_default();
+    merge_rules(&mut r, rules);
+    s.set(2, nested(&r));
+    put_nested(top, at, n, &s);
+}
+
+/// The style changes key `21` holds: (key, class, rules).
+fn style_changes(raw: &Block) -> Vec<(String, u64, Block)> {
+    raw.0
+        .iter()
+        .filter(|f| matches!(f.0, 1 | 2))
+        .filter_map(|(n, v)| {
+            let s = sub_block(v)?;
+            let rules = s.block(2).unwrap_or_default();
+            Some(match n {
+                1 => (String::new(), s.int(1)?, rules),
+                _ => {
+                    let key = String::from_utf8_lossy(s.bytes(1)?).into_owned();
+                    (key, s.int(3).unwrap_or(0), rules)
+                }
+            })
+        })
+        .collect()
+}
+
+/// v1.6 §2.11 *Enregistrer modif. dans style actuel*: key `21` with the
+/// overrides of `object_style` (an object's field 5 bytes) added to the
+/// style `key` of `class` (empty: the class's default); the rest kept.
+/// `None` when either does not decode.
+pub fn with_style_change(
+    raw: &[u8],
+    key: &str,
+    class: u64,
+    object_style: &[u8],
+) -> Option<Vec<u8>> {
+    let mut top = Block::decode(raw)?;
+    for rules in Block::decode(object_style)?.all(1) {
+        merge_style(&mut top, key, class, &sub_block(rules)?);
+    }
+    Some(top.encode())
+}
+
+/// Sets `value` for `key` in `group` of key `17`'s form: repeated field 1
+/// `{1: group, 2: {1: key, 2: value}}`.
+fn put_pair(top: &mut Block, group: &str, key: &str, value: &Value) {
+    let (at, mut g) = match find_nested(top, 1, |b| is_text(b, 1, group)) {
+        Some((i, g)) => (Some(i), g),
+        None => (None, Block(vec![(1, text_value(group))])),
+    };
+    let (i, mut e) = match find_nested(&g, 2, |b| is_text(b, 1, key)) {
+        Some((i, e)) => (Some(i), e),
+        None => (None, Block(vec![(1, text_value(key))])),
+    };
+    e.set(2, value.clone());
+    put_nested(&mut g, i, 2, &e);
+    put_nested(top, at, 1, &g);
+}
+
+/// v1.6 §2.11 *Renommer style...*: key `17` with `name` for the style
+/// `key` (T40), the rest kept. `None` when it does not decode.
+pub fn with_style_renamed(raw: &[u8], key: &str, name: &str) -> Option<Vec<u8>> {
+    let mut top = Block::decode(raw)?;
+    put_pair(&mut top, NAMED_STYLES, key, &text_value(name));
+    Some(top.encode())
+}
+
+/// The pairs of `17`: (group, key, value).
+fn pairs(top: &Block) -> Vec<(String, String, Value)> {
+    let text = |b: &Block| b.bytes(1).map(|t| String::from_utf8_lossy(t).into_owned());
+    let mut out = Vec::new();
+    for g in top.all(1).filter_map(sub_block) {
+        for e in g.all(2).filter_map(sub_block) {
+            if let (Some(group), Some(key), Some(v)) = (text(&g), text(&e), e.get(2)) {
+                out.push((group, key, v.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// The styles' displayed names, by key, in `17` of a layout or of a
+/// compiled theme.
+pub fn style_names(raw: &[u8]) -> BTreeMap<String, String> {
+    pairs(&Block::decode(raw).unwrap_or_default())
+        .into_iter()
+        .filter(|p| p.0 == NAMED_STYLES)
+        .filter_map(|(_, k, v)| match v {
+            Value::Bytes(b) => Some((k, String::from_utf8_lossy(&b).into_owned())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What *Enreg. modif. dans thème* leaves of a layout's keys `21` and
+/// `17`: the fields BaseCraft does not know (without any, both are empty,
+/// as FileMaker leaves them).
+pub fn unknown_changes(styles: &[u8], names: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let rest = |raw: &[u8], known: &[u8]| {
+        let Some(mut b) = Block::decode(raw) else {
+            return raw.to_vec();
+        };
+        b.0.retain(|f| !known.contains(&f.0));
+        b.encode()
+    };
+    (rest(styles, &[1, 2, 3]), rest(names, &[1]))
+}
+
+/// Applies a layout's keys `21` and `17` to `t`'s style data and names.
+fn apply_changes(t: &mut Theme, styles: &[u8], names: &[u8]) -> Result<(), ScriptError> {
+    if styles.is_empty() && names.is_empty() {
+        return Ok(());
+    }
+    let held = Block::decode(styles).ok_or(malformed("layout key 21"))?;
+    let renamed = Block::decode(names).ok_or(malformed("layout key 17"))?;
+    let gone = deleted_styles(styles);
+    if let Some(mut list) = t.styles() {
+        for (key, class, rules) in style_changes(&held) {
+            let is = |s: &Style| s.class == class && s.custom.as_deref().unwrap_or("") == key;
+            let i = list.iter().position(is).unwrap_or_else(|| {
+                list.push(Style {
+                    class,
+                    custom: Some(key.clone()).filter(|k| !k.is_empty()),
+                    ..Style::default()
+                });
+                list.len() - 1
+            });
+            let mut own = Block::decode(&list[i].rules).unwrap_or_default();
+            merge_rules(&mut own, &rules);
+            list[i].rules = own.encode();
+        }
+        let new = style_names(names);
+        for s in &mut list {
+            if let Some(n) = s.custom.as_ref().and_then(|k| new.get(k)) {
+                s.name = Some(n.clone());
+            }
+        }
+        list.retain(|s| {
+            let key = s.custom.as_ref();
+            !key.is_some_and(|c| gone.iter().any(|g| g.0 == *c))
+        });
+        t.style = encode_styles(&list);
+        t.metadata = encode_metadata(&list);
+        return Ok(());
+    }
+    // A compiled theme: the layout's keys have its form (docs/FORMAT.md
+    // §12); whatever is not changed is kept as stored.
+    let mut top = Block::decode(&t.style).ok_or(malformed("theme styles"))?;
+    for (key, class, rules) in style_changes(&held) {
+        merge_style(&mut top, &key, class, &rules);
+    }
+    top.0.retain(|(n, v)| {
+        let s = sub_block(v).filter(|_| *n == 2);
+        !s.is_some_and(|s| {
+            gone.iter()
+                .any(|(k, c)| is_text(&s, 1, k) && s.int(3) == Some(*c))
+        })
+    });
+    t.style = top.encode();
+    if !names.is_empty() {
+        let mut meta = Block::decode(&t.metadata).ok_or(malformed("theme names"))?;
+        for (group, key, v) in pairs(&renamed) {
+            put_pair(&mut meta, &group, &key, &v);
+        }
+        t.metadata = meta.encode();
+    }
+    Ok(())
+}
+
+/// v1.4 §2.9 / v1.6 §2.11 *Enreg. modif. dans thème*, *Enregistrer*: the
+/// changes a layout holds (its key `21`, `styles`, and key `17`, `names`)
+/// go into theme `id`; the caller empties the keys
+/// ([`unknown_changes`]). The theme entry is rewritten in place (id and
+/// `0A` kept); a theme not yet made in the file becomes one: `0D` =
+/// [`CUSTOM_FAMILY`], a new `10`, `18` = the old `10`, `19` = `00000001`,
+/// its name index entry rewritten. 🔸 The preview `0E` is kept as it was
+/// (BaseCraft draws none).
 pub fn save_theme_changes(
     file: &mut Vec<u8>,
-    layout: u32,
+    id: u32,
+    styles: &[u8],
+    names: &[u8],
     who: Author<'_>,
     storage: Storage,
 ) -> Result<(), ScriptError> {
-    layouts::edit_layout(file, layout, who, storage, |m, e| {
-        let pending = join(e, &[&[PENDING]]);
-        let gone: Vec<String> = get(m, pending.clone())
-            .map(|v| deleted_styles(v))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(k, _)| k)
-            .collect();
-        let theme = get(m, join(e, &[&[K0B]]))
-            .and_then(|v| parse_id_value(v))
-            .ok_or(malformed("layout theme"))?;
-        let mut t = theme_at(m, theme)?;
-        if let Some(mut styles) = t.styles() {
-            styles.retain(|s| !s.custom.as_ref().is_some_and(|c| gone.contains(c)));
-            t.style = encode_styles(&styles);
-            t.metadata = encode_metadata(&styles);
-        }
-        if !t.personal() {
-            let old =
-                std::mem::replace(&mut t.internal_id, format!("{CUSTOM_ID_PREFIX}{}", guid()));
-            unindex(m, t.id)?;
-            t.previous_id = Some(old);
-            t.k19 = Some(vec![0, 0, 0, 1]);
-            t.family = CUSTOM_FAMILY.into();
-        }
-        put_theme(m, &t, who)?;
-        m.insert(ItemKey::value(pending), Vec::new());
-        Ok(())
-    })
+    let before = items(file)?;
+    let mut m = before.clone();
+    if !themes_of(&m)?.contains_key(&id) {
+        return Err(TableError::NotFound(id).into());
+    }
+    let mut t = theme_at(&m, id)?;
+    apply_changes(&mut t, styles, names)?;
+    if !t.personal() {
+        let old = std::mem::replace(&mut t.internal_id, format!("{CUSTOM_ID_PREFIX}{}", guid()));
+        unindex(&mut m, id)?;
+        t.previous_id = Some(old);
+        t.k19 = Some(vec![0, 0, 0, 1]);
+        t.family = CUSTOM_FAMILY.into();
+    }
+    put_theme(&mut m, &t, who)?;
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1453,16 +1716,15 @@ mod tests {
         assert!(deleted_styles(&[]).is_empty());
     }
 
-    /// T26 / T28: a style deleted on layout `CP` leaves the theme entry
-    /// as it was; *Enreg. modif. dans thème* drops the style, keeps the
+    /// T28: *Enreg. modif. dans thème* drops the style, keeps the
     /// id and `0A`, makes the theme the file's own (`0D`, new `10`, `18` =
-    /// the old `10`, `19` = 1, name index entry moved) and empties key
-    /// `21` (length 0).
+    /// the old `10`, `19` = 1, name index entry moved) and leaves nothing
+    /// for key `21`.
     #[test]
     fn t28_save_theme_changes() {
         let st = Storage::default();
         let mut f = build_items(Header::new(0x1000), &[], st).unwrap();
-        let l = create_layout(&mut f, "CP", 1_065_089, NewKind::Form, true, None, WHO, st).unwrap();
+        create_layout(&mut f, "CP", 1_065_089, NewKind::Form, true, None, WHO, st).unwrap();
         let (id, mut t) = read_theme_catalogue(&f).unwrap().pop_first().unwrap();
         let mut styles = t.styles().unwrap();
         let key = new_style_id();
@@ -1470,25 +1732,16 @@ mod tests {
             class: CLASS_RECTANGLE,
             custom: Some(key.clone()),
             name: Some("Noir".into()),
-            props: BTreeMap::new(),
+            ..Style::default()
         });
         t.style = encode_styles(&styles);
         t.metadata = encode_metadata(&styles);
         write_theme(&mut f, &t, WHO, st).unwrap();
         let before = read_theme_catalogue(&f).unwrap().remove(&id).unwrap();
         assert!(!before.personal());
-        let mut pending = FullKey::new();
-        layouts::edit_layout(&mut f, l, WHO, st, |m, e| {
-            pending = join(e, &[&[PENDING]]);
-            m.insert(
-                ItemKey::value(pending.clone()),
-                with_deleted_style(&[], &key, 51),
-            );
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(read_theme_catalogue(&f).unwrap()[&id], before);
-        save_theme_changes(&mut f, l, WHO, st).unwrap();
+        let gone = with_deleted_style(&[], &key, 51);
+        save_theme_changes(&mut f, id, &gone, &[], WHO, st).unwrap();
+        assert_eq!(unknown_changes(&gone, &[]), (vec![], vec![]));
         let after = read_theme_catalogue(&f).unwrap().remove(&id).unwrap();
         assert_eq!(after.name, before.name);
         assert_eq!(after.family, CUSTOM_FAMILY);
@@ -1505,7 +1758,6 @@ mod tests {
         );
         assert_eq!(left.len(), styles.len() - 1);
         let m = items(&f).unwrap();
-        assert_eq!(get(&m, pending), Some(&Vec::new()));
         let index = |n: &str| {
             let k = join(
                 &theme_base(),
@@ -1530,5 +1782,96 @@ mod tests {
             assert!(listed.len() > 1 || base != theme_base());
         }
         assert!(new > id);
+    }
+
+    /// v1.6 T31 / T34 / T40: the bytes of keys `21` and `17`; what they
+    /// hold already, unknown fields too, is kept.
+    #[test]
+    fn t31_t40_pending_bytes() {
+        let bold = ObjectStyle {
+            local: BTreeMap::from([
+                (PROP_FONT, Prop::Int(9)),
+                (layouts::PROP_BOLD, Prop::Int(2)),
+                (PROP_ROTATION, Prop::Int(0)),
+            ]),
+            ..ObjectStyle::default_for(CLASS_FIELD)
+        };
+        // `{1: {1: 61, 2: {1: {1: 1, 2: 1, 3: {{64, 9}, {65, 2}}}}}}`.
+        let list = [0x0A, 4, 8, 64, 0x18, 9, 0x0A, 4, 8, 65, 0x18, 2];
+        let block = [&[8, 1, 0x10, 1, 0x1A, 12][..], &list].concat();
+        let want = [&[0x0A, 24, 8, 61, 0x12, 20, 0x0A, 18][..], &block].concat();
+        let raw = with_style_change(&[], "", CLASS_FIELD, &bold.encode().encode()).unwrap();
+        assert_eq!(raw, want);
+        // An unknown field 9 and a deletion stay; a later change replaces
+        // its own property only.
+        let odd = [&raw[..], &[0x48, 5], &with_deleted_style(&[], "k", 54)].concat();
+        let mut off = bold.clone();
+        off.local.remove(&PROP_FONT);
+        off.local.insert(layouts::PROP_BOLD, Prop::Int(1));
+        let two = with_style_change(&odd, "", CLASS_FIELD, &off.encode().encode()).unwrap();
+        let mut expect = odd.clone();
+        expect[want.len() - 1] = 1;
+        assert_eq!(two, expect);
+        assert_eq!(unknown_changes(&two, &[]).0, [0x48, 5]);
+
+        let key = "abcdefghijklmnopqrs";
+        let name = with_style_renamed(&[], key, "StR").unwrap();
+        let head = b"\x0A\x29\x0A\x0Bnamedstyles\x12\x1A\x0A\x13";
+        let want = [&head[..], key.as_bytes(), b"\x12\x03StR"].concat();
+        assert_eq!(name, want);
+        let odd = [&name[..], &[0x48, 5]].concat();
+        let again = with_style_renamed(&odd, key, "StX").unwrap();
+        assert_eq!(style_names(&again)[key], "StX");
+        assert_eq!(again.len(), odd.len());
+        assert_eq!(unknown_changes(&[], &again).1, [0x48, 5]);
+    }
+
+    /// A compiled (FileMaker's) theme takes the changes in its own form,
+    /// everything else kept as stored; a theme that does not decode
+    /// refuses them, so that the layout keeps them.
+    #[test]
+    fn compiled_theme_takes_changes() {
+        let rule = |id: u64, v: u64| {
+            let p = Block(vec![(1, layouts::prop_block(id, Prop::Int(v)))]);
+            let r = Block(vec![
+                (1, Value::Int(1)),
+                (2, Value::Int(1)),
+                (3, nested(&p)),
+            ]);
+            Block(vec![(1, nested(&r))])
+        };
+        let named = |k: &str| {
+            let s = vec![
+                (1, text_value(k)),
+                (2, nested(&rule(67, 2))),
+                (3, Value::Int(61)),
+            ];
+            (2, nested(&Block(s)))
+        };
+        let default = Block(vec![(1, Value::Int(61)), (2, nested(&rule(65, 1)))]);
+        let mut t = Theme {
+            style: Block(vec![(1, nested(&default)), named("a"), named("b")]).encode(),
+            metadata: Block(vec![(3, Value::Int(7))]).encode(),
+            ..Theme::default()
+        };
+        let o = |id| ObjectStyle {
+            local: BTreeMap::from([(id, Prop::Int(2))]),
+            ..ObjectStyle::default_for(61)
+        };
+        let raw = with_style_change(&[], "", 61, &o(65).encode().encode()).unwrap();
+        let raw = with_style_change(&raw, "a", 61, &o(505).encode().encode()).unwrap();
+        let raw = with_deleted_style(&raw, "b", 61);
+        let names = with_style_renamed(&[], "a", "StR").unwrap();
+        apply_changes(&mut t, &raw, &names).unwrap();
+        let got = style_changes(&Block::decode(&t.style).unwrap());
+        assert_eq!(got.len(), 2, "b is gone");
+        assert_eq!(got[0], (String::new(), 61, rule(65, 2)));
+        let mut both = rule(67, 2);
+        merge_rules(&mut both, &rule(505, 2));
+        assert_eq!(got[1], ("a".into(), 61, both));
+        assert_eq!(style_names(&t.metadata)["a"], "StR");
+        assert_eq!(Block::decode(&t.metadata).unwrap().int(3), Some(7));
+        t.style = vec![0xFF];
+        assert!(apply_changes(&mut t, &raw, &names).is_err());
     }
 }

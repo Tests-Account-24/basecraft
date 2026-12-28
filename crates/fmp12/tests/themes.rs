@@ -35,6 +35,10 @@ fn every_template_theme_decodes() {
             for th in &themes {
                 assert!(th.id.starts_with("com.filemaker.theme."), "{}", th.id);
                 assert!(th.styles.len() >= 30, "{}: {}", f.display(), th.name);
+                // Every named style has its displayed name (key 23).
+                for (_, key) in th.styles.keys().filter(|k| !k.1.is_empty()) {
+                    assert!(th.names.contains_key(key), "{}: {key}", th.name);
+                }
             }
             for l in fmp12::layouts::layouts(&file).unwrap() {
                 if l.theme == 0 {

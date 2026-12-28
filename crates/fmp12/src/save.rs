@@ -1624,20 +1624,25 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             part_sets.push((l, parts));
         }
 
-        // LAY-04 v1.4 §2.9: key `21` (33), the theme changes held by the
-        // layout (its own named styles, a deleted style), inline or as a
-        // long value `[L].[33]` (as key 7); emptied to length 0.
-        if old.styles_raw != new.styles_raw {
+        // LAY-04 v1.4 §2.9, v1.6 §2.11: keys `21` (33) and `17` (23), the
+        // theme changes and style names held by the layout, inline or as
+        // a long value `[L].[33]` (as key 7); emptied to length 0.
+        for (k, was, out) in [
+            (33, &old.styles_raw, &new.styles_raw),
+            (23, &old.names_raw, &new.names_raw),
+        ] {
+            if was == out {
+                continue;
+            }
             entries.retain(|e| match (ipath(e).as_deref(), entry_kv(e)) {
-                (Some([4, 5, x]), Some((33, _))) => *x != l,
-                (Some([4, 5, x, 33, ..]), _) => *x != l,
+                (Some([4, 5, x]), Some((key, _))) => (*x, key) != (l, k),
+                (Some([4, 5, x, key, ..]), _) => (*x, *key) != (l, k),
                 _ => true,
             });
-            let out = &new.styles_raw;
             if out.len() <= INLINE_MAX {
-                add.push(kv_entry(&lp, 33, out.clone()));
+                add.push(kv_entry(&lp, k, out.clone()));
             } else {
-                let p = [4, 5, l, 33];
+                let p = [4, 5, l, k];
                 add.push(marker(&p));
                 add.push(kv_entry(&p, 0, (out.len() as u32).to_be_bytes().to_vec()));
                 for (i, c) in out.chunks(INLINE_MAX).enumerate() {

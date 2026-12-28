@@ -1663,10 +1663,11 @@ fn drawn(
     }
     let sort_fields: Vec<u32> = sort.iter().map(|(f, _)| *f).collect();
     let sums = engine::Summaries::default();
+    let theme = fmp12::theme::of_layout(&db.themes, layout);
     let ctx = Ctx {
         db,
         layout,
-        theme: db.themes.iter().find(|t| t.number == layout.theme),
+        theme: theme.as_deref(),
         found,
         sort: &sort_fields,
         sums: &sums,
@@ -1822,10 +1823,11 @@ fn text_lines(
     let Some(p) = layout.parts.get(part) else {
         return Vec::new();
     };
+    let theme = fmp12::theme::of_layout(&db.themes, layout);
     let ctx = Ctx {
         db,
         layout,
-        theme: db.themes.iter().find(|t| t.number == layout.theme),
+        theme: theme.as_deref(),
         found,
         sort,
         sums,

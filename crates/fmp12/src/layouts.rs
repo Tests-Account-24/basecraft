@@ -715,10 +715,12 @@ pub struct Layout {
     /// see [`crate::theme::ObjectStyle::of_layout`].
     pub style_raw: Vec<u8>,
     pub css_raw: Vec<u8>,
-    /// The layout's own named styles (key 33, styles saved with the
-    /// layout rather than the theme), in the theme's compiled form:
-    /// [`crate::theme::Theme::parse_styles`].
+    /// The style changes the layout holds until its theme is saved (key
+    /// 33, LAY-04 v1.6 §2.11), in the theme's compiled form:
+    /// [`crate::theme::of_layout`].
     pub styles_raw: Vec<u8>,
+    /// The style names it holds so (key 23): `fmstore::themes::style_names`.
+    pub names_raw: Vec<u8>,
     pub parts: Vec<Part>,
     pub objects: Vec<LayoutObject>,
     /// Tab order (`[L].[21]`): object ids, first to last.
@@ -1115,13 +1117,12 @@ pub fn paragraph_aligns(text: &str, runs: &[(usize, u8)]) -> Vec<u8> {
 
 /// What a layout holds beyond LAY-01 / LAY-02 (🔸 not in either spec),
 /// still read here: styled text, tooltips, placeholders, a button's step
-/// parameters and the layout's own named styles.
+/// parameters and the style changes the layout holds.
 #[derive(Default)]
 struct Extra {
-    /// Key 33.
-    styles: Vec<u8>,
-    /// The long value `[33]` (key 33 too long to be inline): parts by key.
-    style_parts: BTreeMap<u32, Vec<u8>>,
+    /// Keys 33 and 23, inline (part 0) or as a long value `[33]`, `[23]`
+    /// (parts 1…), by (key, part).
+    held: BTreeMap<(u32, u32), Vec<u8>>,
     /// Text with style runs: `.[1]` key 1, whose header (key 0) has flags
     /// beyond STO-04's text form (4 + 1 character runs + 2 paragraph runs).
     texts: BTreeMap<u32, String>,
@@ -1149,14 +1150,15 @@ fn extras(file: &File) -> Result<BTreeMap<u32, Extra>, Error> {
             }
             let Chunk::Kv { key, data } = c else { return };
             match p.as_slice() {
-                [4, 5, l] if *key == 33 => raw.entry(*l).or_default().styles = data.to_vec(),
+                [4, 5, l] if matches!(key, 23 | 33) => {
+                    let held = &mut raw.entry(*l).or_default().held;
+                    held.insert((*key, 0), data.to_vec());
+                }
                 // Too long to be inline: `[L].[33]`, key 0 its length,
                 // keys 1… its parts in order (as the theme's `[22]`).
-                [4, 5, l, 33] if *key >= 1 => {
-                    raw.entry(*l)
-                        .or_default()
-                        .style_parts
-                        .insert(*key, data.to_vec());
+                [4, 5, l, k @ (23 | 33)] if *key >= 1 => {
+                    let held = &mut raw.entry(*l).or_default().held;
+                    held.insert((*k, *key), data.to_vec());
                 }
                 [4, 5, l] if *key == 0x16 => {
                     raw.entry(*l).or_default().guides = decode_guides(data).unwrap_or_default();
@@ -1441,6 +1443,10 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
             objects.sort_by_key(|o| std::cmp::Reverse(at.get(&o.id).map_or(0, |i| i + 1)));
         }
         let objects = front_to_back(objects, &stacking);
+        let held = |k: u32| -> Vec<u8> {
+            let parts = x.iter().flat_map(|x| &x.held).filter(|p| p.0.0 == k);
+            parts.flat_map(|p| p.1.iter().copied()).collect()
+        };
         out.push(Layout {
             id,
             name: e.name.clone(),
@@ -1450,13 +1456,8 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
             style_raw: header.bytes(5).unwrap_or_default().to_vec(),
             css_raw: header.bytes(7).unwrap_or_default().to_vec(),
             guides: x.as_ref().map(|x| x.guides.clone()).unwrap_or_default(),
-            styles_raw: x.map_or_else(Vec::new, |x| {
-                if x.style_parts.is_empty() {
-                    x.styles
-                } else {
-                    x.style_parts.into_values().flatten().collect()
-                }
-            }),
+            styles_raw: held(33),
+            names_raw: held(23),
             parts: e
                 .parts
                 .iter()

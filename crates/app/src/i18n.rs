@@ -531,6 +531,15 @@ pub fn tr(key: &'static str) -> &'static str {
         "Enter a name for the theme:" => "Entrer un nom pour le thème :",
         "Save Changes to Current Style" => "Enregistrer modif. dans style actuel",
         "Rename Style…" => "Renommer style…",
+        "You must specify a name of no more than 100 characters for this item." => {
+            "Vous devez indiquer un nom ne comportant pas plus de 100 caractères pour cet élément."
+        }
+        "This name is already in use. Please specify a unique name." => {
+            "Ce nom est déjà utilisé. Veuillez indiquer un nom unique."
+        }
+        "The theme changes this layout holds cannot be read." => {
+            "Les modifications de thème conservées par ce modèle ne peuvent pas être lues."
+        }
         "Revert Changes to Style" => "Restaurer modif. dans Style",
         "Delete Style" => "Supprimer style",
         "Save Changes to Theme" => "Enreg. modif. dans thème",

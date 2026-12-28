@@ -3002,7 +3002,8 @@ impl Designer {
         self.canvas_origin = o0;
         let to_screen = |r: Rect| r.translate(o0.to_vec2());
         let page = Rect::from_min_size(o0, Vec2::new(l.width as f32, total));
-        let theme = doc.db.themes.iter().find(|t| t.number == l.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &l);
+        let theme = theme.as_deref();
         // Outside the layout: grey, like FileMaker's pasteboard.
         painter.rect_filled(resp.rect, 0.0, crate::chrome::rgb(0xD8D8D8));
         let bg = look::resolve(theme, &ObjectStyle::of_layout(&l))
@@ -3708,7 +3709,8 @@ impl Designer {
         let Some(o) = self.object(ids[0]).cloned() else {
             return;
         };
-        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let theme = theme.as_deref();
         if let Some(t) = theme {
             ui.label(format!("{}: {}", tr("Theme"), t.name));
         }
@@ -3731,10 +3733,7 @@ impl Designer {
             if n.is_empty() {
                 tr("Default").to_string()
             } else {
-                self.displays
-                    .get(n)
-                    .cloned()
-                    .unwrap_or_else(|| n.to_string())
+                self.style_shown(theme, n)
             }
         };
         let mut pick = None;
@@ -3748,7 +3747,7 @@ impl Designer {
                 }
             });
         if let Some(n) = pick {
-            let d = self.displays.get(&n).cloned().unwrap_or_else(|| n.clone());
+            let d = self.style_shown(theme, &n);
             self.set_styles(ids, "style", |s| {
                 fmstore::themes::without_local(&theme::with_style_name(s, &n, &d))
             });
@@ -3773,7 +3772,8 @@ impl Designer {
         let Some(o) = self.object(ids[0]).cloned() else {
             return;
         };
-        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let theme = theme.as_deref();
         let style = ObjectStyle::parse(&o.style_raw);
         let lk = look::resolve(theme, &style);
         let props = theme
@@ -3935,7 +3935,8 @@ impl Designer {
         use fmstore::styled::{CharStyle, ParaStyle, attr, mask, para};
         let part = self.text_part(doc);
         let o = self.object(*self.text_targets().first()?)?;
-        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let theme = theme.as_deref();
         let style = ObjectStyle::parse(&o.style_raw);
         let lk = look::resolve(theme, &style);
         let props = theme
@@ -4197,7 +4198,8 @@ impl Designer {
     /// wrapping text keeps a width its lines do not fill. ponytail: the
     /// width of Helvetica at the text's size and weight, as [`text_width`].
     fn fit_texts(&mut self, doc: &Doc, ids: &[u64]) {
-        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let theme = theme.as_deref();
         for o in self
             .layout
             .objects
@@ -5534,7 +5536,8 @@ impl Designer {
             .map(|t| t.1.clone())
             .unwrap_or_default();
         self.end_text_edit();
-        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let theme = theme.as_deref();
         if let Some(o) = self.object_mut(id) {
             let w = text_width(&full);
             let right = look::resolve(theme, &ObjectStyle::parse(&o.style_raw)).align == 2;

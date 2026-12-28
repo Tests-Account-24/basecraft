@@ -87,7 +87,8 @@ pub fn draw(
         records: found,
         sort: &sort_fields,
     };
-    let theme = doc.db.themes.iter().find(|x| x.number == layout.theme);
+    let theme = fmp12::theme::of_layout(&doc.db.themes, layout);
+    let theme = theme.as_deref();
     let looks: Vec<Look> = layout
         .objects
         .iter()

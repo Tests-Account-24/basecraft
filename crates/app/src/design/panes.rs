@@ -1030,7 +1030,8 @@ impl Designer {
         let Some(obj) = self.object(ids[0]).cloned() else {
             return;
         };
-        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let theme = theme.as_deref();
         let style = fmp12::theme::ObjectStyle::parse(&obj.style_raw);
         let ty = style.object_type;
         // Named styles of the object's type (shapes share type 54), by
@@ -1045,14 +1046,12 @@ impl Designer {
                             && !deleted.contains(n)
                             && (*t2 == ty || matches!(ty, 50..=53) && *t2 == 54)
                     })
-                    .map(|(t2, n)| {
-                        let d = self.displays.get(n).cloned().unwrap_or_else(|| n.clone());
-                        (d, n.clone(), *t2)
-                    })
+                    .map(|(t2, n)| (self.style_shown(theme, n), n.clone(), *t2))
                     .collect()
             })
             .unwrap_or_default();
-        names.sort();
+        // §2.11: in alphabetical order, *Default* first.
+        names.sort_by_cached_key(|n| (fmstore::tables::collation_key(&n.0).0, n.clone()));
         names.dedup_by(|a, b| (&a.0, &a.1) == (&b.0, &b.1));
         names.insert(0, (tr("Default").to_string(), String::new(), ty));
         let rows = names.len() as f32;
@@ -1182,13 +1181,13 @@ impl Designer {
                 });
             }
             egui::Popup::menu(&badge)
-                .show(|ui| self.style_menu(ui, ids, (name, *class), on, (local, own)));
+                .show(|ui| self.style_menu(ui, ids, (name, *class), &names, on, (local, own)));
             if resp.clicked() && !badge.clicked() {
                 pick = Some(name.clone());
             }
         }
         if let Some(n) = pick {
-            let d = self.displays.get(&n).cloned().unwrap_or_else(|| n.clone());
+            let d = self.style_shown(theme, &n);
             // LAY-04 v1.2 §2.7: 5.2 and 5.4, the overrides removed.
             self.set_styles(ids, "style", |s| {
                 fmstore::themes::without_local(&fmp12::theme::with_style_name(s, &n, &d))
@@ -1202,12 +1201,13 @@ impl Designer {
         let Some(obj) = self.object(ids[0]).cloned() else {
             return;
         };
-        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let theme = theme.as_deref();
         let style = fmp12::theme::ObjectStyle::parse(&obj.style_raw);
         let shown = if style.name.is_empty() {
             tr("Default").to_string()
         } else {
-            (self.displays.get(&style.name).cloned()).unwrap_or_else(|| style.name.clone())
+            self.style_shown(theme, &style.name)
         };
         for (y, cw, cap, name, menu) in [
             (
@@ -1583,7 +1583,8 @@ impl Designer {
         let Some(obj) = self.object(ids[0]).cloned() else {
             return;
         };
-        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let theme = theme.as_deref();
         let style = th::ObjectStyle::parse(&obj.style_raw);
         let lk = crate::look::resolve(theme, &style);
         let props = theme
