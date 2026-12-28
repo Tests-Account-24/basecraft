@@ -860,9 +860,21 @@ pub(crate) fn without_idle_none(theme: Option<&theme::Theme>, raw: &[u8]) -> Vec
             continue;
         }
         let less = theme::with_local_prop(&raw, e, NORMAL, prop::BOX_SHADOW, None);
+        // It takes off the theme's shadow of the other states too.
+        let none = theme::Theme::default();
+        let states = fmstore::themes::STATES.map(|s| s.0 as u32);
+        let drawn = |raw: &[u8], state: u32| {
+            let p = theme
+                .unwrap_or(&none)
+                .resolve(&ObjectStyle::parse(raw), e, state);
+            p.get(&prop::BOX_SHADOW)
+                .filter(|v| **v != theme::Value::None)
+                .cloned()
+        };
         if [0, 1]
             .iter()
             .all(|&i| shadow_of(theme, &less, i).0 == shadow_of(theme, &raw, i).0)
+            && states.iter().all(|&s| drawn(&less, s) == drawn(&raw, s))
         {
             raw = less;
         }
@@ -880,6 +892,13 @@ fn with_shadow(theme: Option<&theme::Theme>, raw: &[u8], i: usize, on: bool) -> 
     let set =
         |raw: &[u8], p, v| theme::with_local_prop(raw, [SELF, INNER_BORDER][i], NORMAL, p, Some(v));
     let Some(drawn) = drawn else {
+        // The outer one takes the place of an inner one on `.self`.
+        let raw = &match shadow_of(theme, raw, 1).0.filter(|_| i == 0) {
+            Some(inner) => {
+                theme::with_local_prop(raw, INNER_BORDER, NORMAL, prop::BOX_SHADOW, Some(&inner))
+            }
+            None => raw.to_vec(),
+        };
         // Ticked for the first time: all 0, black, opacity 100.
         let zero = Length {
             value: 0.0,

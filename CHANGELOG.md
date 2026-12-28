@@ -196,6 +196,16 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- A hidden portal's rows, a hidden group's objects and a hidden chart no longer
+  print or go into PDFs.
+- Deleting every object of a layout no longer drops the unused object records
+  FileMaker left in the file.
+- JPEGs of no size or with an unsupported number of colours are left out of PDFs;
+  a PNG's transparent colour prints transparent. A very long word in a wrapping
+  text no longer stalls printing.
+- Bold, italic and underline taken off an object stay off when it is copied and
+  pasted as XML. Ticking the outer shadow keeps the inner one; a pasted
+  `box-shadow: none` keeps the theme's hover shadow off.
 - Dates, times and numbers follow the computer's regional format (they were always
   shown the French way): Windows' settings, the language and region on macOS and
   Linux, else the file's own format. It also decides how typed dates and decimals

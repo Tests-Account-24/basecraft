@@ -2555,14 +2555,17 @@ pub const CSS_LENGTHS: [(u64, &str); 2] = [(PROP_SIZE, "font-size"), (72, "line-
 
 /// LAY-04 v1.8 §2.12, §2.12.1: the text styles `LocalCSS` maps: the
 /// property's number and value, the CSS and the `Face` bits. The CSS of 66,
-/// 67 and 505 is docs/FORMAT.md §12's.
-pub const CSS_TEXT: [(u64, u64, &str, &str, u16); 13] = {
+/// 67 and 505 is docs/FORMAT.md §12's, as the known values that take off a
+/// style of the theme.
+pub const CSS_TEXT: [(u64, u64, &str, &str, u16); 16] = {
     use crate::styled::face;
     const UL: u64 = layouts::PROP_UNDERLINE;
     [
+        (layouts::PROP_BOLD, 1, "font-weight", "normal", 0),
         (layouts::PROP_BOLD, 2, "font-weight", "bold", face::BOLD),
         (66, 2, "font-stretch", "wider", face::EXTEND),
         (66, 3, "font-stretch", "narrower", face::CONDENSE),
+        (layouts::PROP_ITALIC, 1, "font-style", "normal", 0),
         (
             layouts::PROP_ITALIC,
             2,
@@ -2574,6 +2577,7 @@ pub const CSS_TEXT: [(u64, u64, &str, &str, u16); 13] = {
         (75, 2, "text-transform", "capitalize", face::TITLE),
         (75, 3, "text-transform", "uppercase", face::UPPER),
         (75, 4, "text-transform", "lowercase", face::LOWER),
+        (UL, 0, "-fm-underline", "none", 0),
         (UL, 1, "-fm-underline", "underline", face::UNDERLINE),
         (
             UL,

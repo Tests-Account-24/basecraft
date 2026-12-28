@@ -1539,25 +1539,24 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
             .map(|i| u64::from(*i))
             .collect();
         // Records left behind: in no container, not stacked, and marked so.
-        // They are on no part ([`encode_objects`] keeps them in the file).
-        if !stacking.is_empty() {
-            let left = |o: &&LayoutObject| {
-                o.parent.is_none() && o.options & LEFT_BEHIND != 0 && !stacking.contains(&o.id)
-            };
-            let mut gone: std::collections::BTreeSet<u64> =
-                objects.iter().filter(left).map(|o| o.id).collect();
-            // With what they contain.
-            loop {
-                let before = gone.len();
-                let inside = |o: &&LayoutObject| o.parent.is_some_and(|p| gone.contains(&p));
-                let more: Vec<u64> = objects.iter().filter(inside).map(|o| o.id).collect();
-                gone.extend(more);
-                if gone.len() == before {
-                    break;
-                }
+        // They are on no part ([`encode_objects`] keeps them in the file),
+        // even once every other object is deleted.
+        let left = |o: &&LayoutObject| {
+            o.parent.is_none() && o.options & LEFT_BEHIND != 0 && !stacking.contains(&o.id)
+        };
+        let mut gone: std::collections::BTreeSet<u64> =
+            objects.iter().filter(left).map(|o| o.id).collect();
+        // With what they contain.
+        loop {
+            let before = gone.len();
+            let inside = |o: &&LayoutObject| o.parent.is_some_and(|p| gone.contains(&p));
+            let more: Vec<u64> = objects.iter().filter(inside).map(|o| o.id).collect();
+            gone.extend(more);
+            if gone.len() == before {
+                break;
             }
-            objects.retain(|o| !gone.contains(&o.id));
         }
+        objects.retain(|o| !gone.contains(&o.id));
         // A container's list (field 6) is its contents back to front, as
         // the stacking order is: siblings go front first.
         if !stacking.is_empty() {
