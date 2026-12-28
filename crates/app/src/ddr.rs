@@ -199,6 +199,23 @@ const NAV: [(&str, &str, &str, Option<usize>); 17] = [
 ];
 
 impl Model<'_> {
+    /// The file's default menu set (SCH-08 §2.4).
+    fn default_set(&self, fr: bool) -> String {
+        let id = fmstore::menus::read_default_set(&self.bytes).ok();
+        match id.and_then(|id| self.sets.get(&id)) {
+            Some(s) if !s.standard => s.name.clone(),
+            _ if fr => "[Menus standard]".into(),
+            _ => "[Standard Menus]".into(),
+        }
+    }
+
+    /// The file's default theme (LAY-04 §2.8).
+    fn default_theme(&self) -> &str {
+        let id = fmstore::themes::default_theme(&self.bytes).ok().flatten();
+        let t = self.db.themes.iter().find(|t| Some(t.number) == id);
+        t.or(self.db.themes.first()).map_or("", |t| t.name.as_str())
+    }
+
     fn layouts(&self) -> impl Iterator<Item = &fmp12::layouts::Layout> {
         self.layouts.iter().filter(|l| l.table_occurrence != 0)
     }
@@ -496,11 +513,11 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
                 "Jeu de menus personnalisés par défaut",
                 "Default custom menu set",
             )),
-            h(fe("[Menus standard]", "[Standard Menus]")),
+            h(&m.default_set(fr)),
         ],
         vec![
             h(fe("Thème par défaut", "Default theme")),
-            h(db.themes.first().map_or("", |x| x.name.as_str())),
+            h(m.default_theme()),
         ],
         vec![
             h(fe("Version minimale autorisée", "Minimum allowed version")),
@@ -1491,6 +1508,14 @@ fn report_xml(stem: &str, m: &Model<'_>, o: &Options, version: &str) -> String {
             "Layout",
             &[
                 ("width", l.width.to_string()),
+                (
+                    "quickFind",
+                    tf(l.options & fmp12::layouts::setup::NO_QUICK_FIND == 0),
+                ),
+                (
+                    "includeInMenu",
+                    tf(l.flags & fmp12::layouts::setup::HIDDEN == 0),
+                ),
                 ("id", l.id.to_string()),
                 ("name", l.name.clone()),
             ],
@@ -1550,13 +1575,17 @@ fn report_xml(stem: &str, m: &Model<'_>, o: &Options, version: &str) -> String {
     // ScriptCatalog: each step as on the clipboard, with its StepText.
     x.open("ScriptCatalog", &[]);
     let sn = m.names();
+    let stored = fmstore::scripts::read_scripts(&m.bytes).unwrap_or_default();
     for s in m.scripts() {
         x.open(
             "Script",
             &[
                 ("includeInMenu", tf(s.in_menu())),
                 ("SiriShortcutVisible", tf(false)),
-                ("runFullAccess", tf(false)),
+                (
+                    "runFullAccess",
+                    tf(stored.get(&s.id).is_some_and(|x| x.full_access())),
+                ),
                 ("id", s.id.to_string()),
                 ("name", s.name.clone()),
             ],
@@ -1711,16 +1740,8 @@ fn report_xml(stem: &str, m: &Model<'_>, o: &Options, version: &str) -> String {
     x.open("OnOpen", &[]);
     x.text("MinimumAllowedVersion", &[], "12.0");
     x.close("OnOpen");
-    x.text(
-        "DefaultCustomMenuSet",
-        &[],
-        l("[Menus standard]", "[Standard Menus]"),
-    );
-    x.text(
-        "DefaultTheme",
-        &[],
-        db.themes.first().map_or("", |t| t.name.as_str()),
-    );
+    x.text("DefaultCustomMenuSet", &[], &m.default_set(i18n::french()));
+    x.text("DefaultTheme", &[], m.default_theme());
     x.close("Options");
     x.open("ThemeCatalog", &[]);
     for t in &db.themes {
@@ -1774,7 +1795,7 @@ pub fn write(dir: &Path, files: &[(String, Vec<u8>)]) -> std::io::Result<()> {
 impl App {
     /// The files the report can include: this window's and the other open
     /// files, opened with full access (§2.1.1).
-    fn ddr_files(&self) -> Vec<&App> {
+    pub(crate) fn ddr_files(&self) -> Vec<&App> {
         std::iter::once(self)
             .chain(self.others.iter())
             .filter(|a| a.doc.as_ref().is_some_and(|d| d.db.full_access()))
@@ -1864,7 +1885,7 @@ impl App {
     }
 
     /// The local date and time (the file's formats).
-    fn ddr_now(&self) -> (String, String) {
+    pub(crate) fn ddr_now(&self) -> (String, String) {
         let (Some(d), Some(t)) = (self.doc.as_ref(), self.table()) else {
             return Default::default();
         };
@@ -2030,14 +2051,7 @@ sous-ensemble de ses tables est sélectionné.",
             return;
         }
         if dlg.auto_open {
-            let path = dir.join(format!("{stem}.{ext}"));
-            let url = format!(
-                "file:///{}",
-                path.to_string_lossy()
-                    .replace('\\', "/")
-                    .trim_start_matches('/')
-            );
-            crate::script_ui::open_url(&url);
+            crate::script_ui::open_file(&dir.join(format!("{stem}.{ext}")));
         }
     }
 
@@ -2288,6 +2302,63 @@ mod tests {
             r.contains("<Object type=\"Field\""),
             "layout objects as on the clipboard"
         );
+    }
+
+    /// §2.1.3: a layout's `quickFind` and `includeInMenu`, a script's
+    /// `runFullAccess`, and the file's default menu set.
+    #[test]
+    fn stored_options() {
+        let mut app = crate::ui_tests::shop_app();
+        let d = app.doc.as_mut().unwrap();
+        let l = d
+            .layouts
+            .iter_mut()
+            .find(|l| l.table_occurrence != 0)
+            .unwrap();
+        l.flags |= fmp12::layouts::setup::HIDDEN;
+        l.options |= fmp12::layouts::setup::NO_QUICK_FIND;
+        d.db.layouts = d.layouts.clone();
+        let mut b = d.file.bytes().to_vec();
+        let lay = fmstore::update::Layout::default();
+        let who = fmstore::tables::Author {
+            user: "u",
+            account: "Admin",
+        };
+        let set = fmstore::menus::create_menu_set(&mut b, "MSX", "", &[3], who, lay).unwrap();
+        fmstore::menus::write_default_set(&mut b, set, lay).unwrap();
+        let def = fmstore::scripts::ScriptDef {
+            name: "Full".into(),
+            in_menu: true,
+            full_access: true,
+            steps: vec![],
+        };
+        fmstore::scripts::create_script(&mut b, &def, None, who, lay).unwrap();
+        d.file = d.file.replaced(b).unwrap();
+        let list = fmp12::scripts::scripts(&d.file).unwrap();
+        app.engine = Some(script::Engine::new(list));
+        let f = app.doc.as_ref().unwrap().name.clone();
+        let report = |xml: bool| {
+            let dlg = Dialog {
+                files: vec![(format!("{f}.fmp12"), true)],
+                include: [true; 7],
+                xml,
+                auto_open: false,
+            };
+            app.ddr_report("S", &dlg, "", "")
+        };
+        let r = text(&report(true), &format!("{f}_fmp12.xml"));
+        assert!(r.contains("quickFind=\"False\" includeInMenu=\"False\""));
+        assert_eq!(r.matches("runFullAccess=\"True\"").count(), 1);
+        assert!(r.contains("<DefaultCustomMenuSet>MSX</DefaultCustomMenuSet>"));
+        let h = text(&report(false), &format!("{f}_ddr/{f}.html"));
+        assert!(h.contains("MSX"));
+        // Save a Copy as XML names the default set too (IO-07 §2.5.5).
+        let file = &app.doc.as_ref().unwrap().file;
+        let x = script::xmlcopy::save_as_xml(file, "f", false, false, &[]).unwrap();
+        let sets = x.split_once("<CustomMenuSetCatalog").unwrap().1;
+        assert!(sets.contains(&format!(
+            "<CustomMenuSetReference id=\"{set}\" name=\"MSX\""
+        )));
     }
 
     #[test]
