@@ -2989,3 +2989,148 @@ fn lay04_new_theme_takes_pending_changes() {
     assert!(l.theme != from && l.styles_raw.is_empty());
     assert_eq!(th::read_theme_catalogue(&out).unwrap()[&from], before);
 }
+
+/// LAY-14 v1.4 §2.10 (G18, G21, G25): a drag held on the canvas shows the
+/// tooltip and a blue line, and drops the object on the alignment, one
+/// undo step; without Dynamic Guides it stays where it was let go; a few
+/// pixels are no drag, and leave no copy with Ctrl.
+#[test]
+fn lay14_dynamic_guides_drag() {
+    use fmp12::layouts::{Bounds, LayoutObject};
+    const BLUE: egui::Color32 = egui::Color32::from_rgb(30, 56, 246);
+    let mut app = shop_app();
+    let i = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[i];
+    l.objects.clear();
+    let top = l.parts.iter().find(|p| p.kind == 4).unwrap().top + 40.0;
+    for (id, top, left) in [(900, top, 60.0), (901, top + 60.0, 260.0)] {
+        l.objects.push(LayoutObject {
+            id,
+            kind: 5,
+            bounds: Bounds {
+                top,
+                left,
+                bottom: top + 40.0,
+                right: left + 100.0,
+            },
+            ..Default::default()
+        });
+    }
+    let mut h = layout_mode_in(harness_for(app));
+    let bounds = |h: &Harness<'_, App>, id: u64| {
+        let o = designer(h).layout.objects.iter().find(|o| o.id == id);
+        let b = &o.unwrap().bounds;
+        (b.top, b.left, b.bottom, b.right)
+    };
+    let blue = |h: &Harness<'_, App>| {
+        let on = |s: &egui::Shape| matches!(s, egui::Shape::LineSegment { stroke, .. } if stroke.color == BLUE);
+        all_shapes(h).iter().filter(|s| on(s)).count()
+    };
+    let button = |pos, pressed, modifiers| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers,
+    };
+    // Presses at a layout point, moves by `by` and holds; then lets go.
+    let hold = |h: &mut Harness<'_, App>, from: (f64, f64), by: (f32, f32)| {
+        let a = designer(h).canvas_origin + egui::vec2(from.0 as f32, from.1 as f32);
+        h.event(egui::Event::PointerMoved(a));
+        h.run_steps(1);
+        h.event(button(a, true, egui::Modifiers::NONE));
+        h.run_steps(1);
+        let b = a + egui::vec2(by.0, by.1);
+        h.event(egui::Event::PointerMoved(b));
+        h.run_steps(3);
+        b
+    };
+    let drop = |h: &mut Harness<'_, App>, at: egui::Pos2| {
+        h.event(button(at, false, egui::Modifiers::NONE));
+        h.run_steps(2);
+    };
+    let tip = |h: &Harness<'_, App>, s: String| h.query_all_by_label(&s).count();
+
+    // 57 pt up: 3 pt off, then on the line.
+    let p = hold(&mut h, (300.0, top + 80.0), (0.0, -57.0));
+    assert_eq!(blue(&h), 1);
+    assert_eq!(tip(&h, format!("x: 260 pt\ny: {top} pt")), 1);
+    drop(&mut h, p);
+    assert_eq!(bounds(&h, 901).0, top);
+    assert_eq!(blue(&h), 0);
+    h.state_mut().designer.as_mut().unwrap().undo();
+    h.run_steps(1);
+    assert_eq!(bounds(&h, 901).0, top + 60.0);
+
+    // Up to 9 px: a click.
+    let p = hold(&mut h, (300.0, top + 80.0), (9.0, 0.0));
+    assert_eq!(
+        (
+            blue(&h),
+            tip(&h, format!("x: 260 pt\ny: {} pt", top + 60.0))
+        ),
+        (0, 0)
+    );
+    drop(&mut h, p);
+    assert_eq!(bounds(&h, 901).1, 260.0);
+    let a = designer(&h).canvas_origin + egui::vec2(300.0, top as f32 + 80.0);
+    drag_with(
+        &mut h,
+        a,
+        a + egui::vec2(9.0, 0.0),
+        egui::Modifiers::COMMAND,
+    );
+    assert_eq!(designer(&h).layout.objects.len(), 2);
+    assert_eq!(designer(&h).selection(), [901]);
+
+    // The bottom handle (the object is selected), and Dynamic Guides off.
+    h.state_mut().designer.as_mut().unwrap().dynamic_guides = false;
+    let p = hold(&mut h, (310.0, top + 100.0), (0.0, 20.0));
+    assert_eq!(blue(&h), 0);
+    assert_eq!(tip(&h, "w: 100 pt\nh: 60 pt".into()), 1);
+    let cyan = egui::Color32::from_rgb(0, 255, 255);
+    let held = |s: &egui::Shape| matches!(s, egui::Shape::Rect(r) if r.fill == cyan);
+    assert_eq!(all_shapes(&h).iter().filter(|s| held(s)).count(), 1);
+    drop(&mut h, p);
+    assert_eq!(bounds(&h, 901).2, top + 120.0);
+    let p = hold(&mut h, (300.0, top + 80.0), (0.0, -57.0));
+    assert_eq!(blue(&h), 0);
+    assert_eq!(tip(&h, format!("x: 260 pt\ny: {} pt", top + 3.0)), 1);
+    drop(&mut h, p);
+    assert_eq!(bounds(&h, 901).0, top + 3.0);
+}
+
+/// LAY-14 G26, G28: page-break lines, mid grey; one vertical line however
+/// wide the layout is.
+#[test]
+fn lay14_page_break_lines() {
+    let mut app = shop_app();
+    let i = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[i];
+    l.width = 1576.0;
+    l.parts.last_mut().unwrap().height += 2400.0;
+    let mut h = layout_mode_in(harness_for(app));
+    h.state_mut().designer.as_mut().unwrap().show_page_breaks = true;
+    h.run_steps(2);
+    let o = designer(&h).canvas_origin;
+    let (mut xs, mut ys) = (
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+    );
+    for s in all_shapes(&h) {
+        if let egui::Shape::LineSegment {
+            points: [a, b],
+            stroke,
+        } = s
+            && stroke == egui::Stroke::new(2.0, egui::Color32::from_gray(102))
+        {
+            if a.x == b.x {
+                xs.insert((a.x - o.x).round() as i32);
+            } else {
+                ys.insert((a.y - o.y).round() as i32);
+            }
+        }
+    }
+    assert_eq!(xs.into_iter().collect::<Vec<_>>(), [572]);
+    let ys: Vec<i32> = ys.into_iter().collect();
+    assert!(ys.len() >= 2 && (ys[1] - ys[0] - 818).abs() <= 1, "{ys:?}");
+}
