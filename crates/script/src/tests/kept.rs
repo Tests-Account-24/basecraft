@@ -954,3 +954,219 @@ fn the_index_lists_the_files_formats() {
     }
     assert_eq!(h.h.db.completions(t, echu, "05"), ["05/12/2026"]);
 }
+
+/// SCH-03 v1.6 §2.10's tables on disk: Clients (1 Dupont, 2 Martin, 3 with
+/// no Nom) and Factures, on whose layout the window is: ClientId, Montant,
+/// Total, Lk (lookup of Nom), cR (`ClientId & "|x"`, replacing), No (a
+/// serial number). The host, the ids of Factures and its occurrence, and
+/// its fields' ids in that order.
+fn factures(name: &str) -> (FileHost, u32, u32, Vec<u32>) {
+    use fmp12::schema::{Lookup, NoMatch};
+    use fmp12::schema_edit::RelationshipSpec;
+    calc::functions::set_use_system_formats(false);
+    let new = fmp12::schema_edit::new_file("Clients").unwrap();
+    let mut file = fmp12::File::from_bytes(new).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let c = db.tables[0].id;
+    let t = db.add_table(&mut file, "Factures").unwrap();
+    let text = |n: &str| FieldSpec::new(n, DataType::Text);
+    let id = db.add_field(&mut file, c, &text("Id")).unwrap();
+    let nom = db.add_field(&mut file, c, &text("Nom")).unwrap();
+    let mut f: Vec<u32> = ["ClientId", "Montant", "Total"]
+        .iter()
+        .map(|n| db.add_field(&mut file, t, &text(n)).unwrap())
+        .collect();
+    let occ = |db: &Database, t| {
+        db.occurrences
+            .iter()
+            .find(|o| o.base_table == t)
+            .unwrap()
+            .id
+    };
+    let (from, to) = (occ(&db, c), occ(&db, t));
+    let rel = RelationshipSpec::equal(from, id, to, f[0]);
+    db.add_relationship(&mut file, &rel).unwrap();
+    let mut lk = text("Lk");
+    lk.auto_enter.lookup = Some(Lookup {
+        context: to,
+        from,
+        field: nom,
+        no_match: NoMatch::DontCopy,
+        copy_empty: false,
+    });
+    let mut cr = text("cR");
+    cr.auto_enter.calculation = Some("ClientId & \"|x\"".into());
+    cr.auto_enter.replace_existing = true;
+    let mut no = text("No");
+    no.auto_enter.serial = Some("1".into());
+    for s in [lk, cr, no] {
+        f.push(db.add_field(&mut file, t, &s).unwrap());
+    }
+    for (i, n) in [("1", "Dupont"), ("2", "Martin"), ("3", "")] {
+        let r = db.new_record(c).unwrap();
+        db.set_values(c, r, &[(id, i.into()), (nom, n.into())]);
+    }
+    let layout = db.layouts.iter().find(|l| l.name == "Factures").unwrap().id;
+    let win = Window::new(&db, layout);
+    let mut h = host(name);
+    h.h = TestHost {
+        win,
+        db,
+        ..TestHost::new(&[])
+    };
+    (h, t, to, f)
+}
+
+/// Import Records of `path`, no dialog, *Ajouter*: root key 134 `kind`,
+/// `options` ([`crate::io::import_opt`]), entries `(field, kind)` and, if
+/// given, each one's `FieldOptions`.
+fn import_order(
+    path: &str,
+    (arg, kind): (u16, &[u8]),
+    to: u32,
+    options: u8,
+    map: &[(u32, u8)],
+    field_options: Option<&[u8]>,
+) -> Step {
+    let mut s = st(35, SILENT, arg, Some(path), None, &[]);
+    let mut b = vec![4, 3, 0xD0, 0, (to - 128) as u8];
+    b.extend([0, options, 5, 0, map.len() as u8]);
+    for &(f, k) in map {
+        b.extend([2, 1, f as u8, k]);
+    }
+    s.raw_params.put(&[], 132, b);
+    s.raw_params.put(&[], 134, kind.to_vec());
+    if let Some(o) = field_options {
+        let mut b = vec![0, 0, o.len() as u8];
+        for (&(f, _), &o) in map.iter().zip(o) {
+            b.extend([2, 1, f as u8, o]);
+        }
+        s.raw_params.put(&[], 240, b);
+    }
+    s
+}
+
+const CSV: (u16, &[u8]) = (1, b"COMS\0\x01");
+
+/// The found set's records, `fields` joined with commas.
+fn found_rows(h: &FileHost, t: u32, fields: &[u32]) -> Vec<String> {
+    let t = h.h.db.table(t).unwrap();
+    let get = |r: usize, f: &u32| t.records[r].values.get(f).cloned().unwrap_or_default();
+    let row = |&r: &usize| {
+        fields
+            .iter()
+            .map(|f| get(r, f))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    h.h.win.found.iter().map(row).collect()
+}
+
+/// §2.10's import: `auto` its `FieldOptions` (`None`: no root key 240) with
+/// the option byte `general`; ClientId, Lk, cR and No of each new record,
+/// and the next serial number.
+fn import_factures(mapped: bool, general: u8, auto: Option<u8>) -> (Vec<String>, String) {
+    let (mut h, t, to, f) = factures(&format!("auto-{mapped}-{general}-{auto:?}"));
+    let dir = h.disk.folder.clone().unwrap();
+    let csv = "1,E1,EC1\r\n99,E2,EC2\r\n,E3,EC3\r\n3,E4,EC4\r\n";
+    std::fs::write(dir.join("in.csv"), csv).unwrap();
+    let skip = u8::from(!mapped);
+    let map = [(f[0], 0), (f[3], skip), (f[4], skip), (f[5], 1)];
+    let auto = auto.map(|a| [0, a, a, a]);
+    let auto = auto.as_ref().map(|a| &a[..]);
+    let s = import_order("file:in.csv", CSV, to, general, &map, auto);
+    assert_eq!(run(&mut Engine::new(Vec::new()), &mut h, s), 0);
+    let serial = h.h.db.table(t).unwrap().field(f[5]).unwrap();
+    let next = serial.def.serial_next.clone();
+    (found_rows(&h, t, &[f[0], f[3], f[4], f[5]]), next)
+}
+
+/// SCH-03 v1.6 §2.10 (O61–O64): `FieldOptions` 2 performs the field's
+/// auto-enter options over the value imported, 0 does not, whatever the
+/// option byte says; a step without root key 240 follows that byte.
+#[test]
+fn import_auto_enter_is_per_field() {
+    use crate::io::import_opt::AUTO_ENTER;
+    for (general, auto) in [(0, Some(2)), (AUTO_ENTER, None)] {
+        let (mut rows, next) = import_factures(true, general, auto);
+        // cR of the empty ClientId: the test below.
+        assert!(rows.remove(2).starts_with(",E3,"));
+        assert_eq!(rows, ["1,Dupont,1|x,1", "99,E2,99|x,2", "3,E4,3|x,4"]);
+        assert_eq!(next, "5");
+        let (rows, _) = import_factures(false, general, auto);
+        assert_eq!(rows, ["1,Dupont,1|x,1", "99,,99|x,2", ",,,3", "3,,3|x,4"]);
+    }
+    for (general, auto) in [(AUTO_ENTER, Some(0)), (0, None)] {
+        let (rows, next) = import_factures(true, general, auto);
+        assert_eq!(rows, ["1,E1,EC1,", "99,E2,EC2,", ",E3,EC3,", "3,E4,EC4,"]);
+        assert_eq!(next, "1");
+        let (rows, _) = import_factures(false, general, auto);
+        assert_eq!(rows, ["1,,,", "99,,,", ",,,", "3,,,"]);
+    }
+}
+
+/// §2.10's row with an empty ClientId: cR is emptied (`EC3` is lost).
+#[test]
+#[ignore = "needs SCH-03 v1.5 §2.9"]
+fn import_empties_a_calculation_with_empty_references() {
+    let (rows, _) = import_factures(true, 0, Some(2));
+    assert_eq!(rows[2], ",E3,,3");
+}
+
+/// IO-01 v1.2 §2.6.1: the target at position *k* receives source column
+/// *k*, one marked Don't import too, from a text or an XML file; by name,
+/// a column goes to its field unless that one is not imported.
+#[test]
+fn import_mapping_is_by_position() {
+    let (mut h, t, to, f) = factures("position");
+    let dir = h.disk.folder.clone().unwrap();
+    let map: Vec<_> = f[..5]
+        .iter()
+        .zip([0, 0, 1, 0, 0])
+        .map(|(f, k)| (*f, k))
+        .collect();
+    let mut e = Engine::new(Vec::new());
+    let four = ["ClientId", "Montant", "Lk", "cR"];
+    let five = ["ClientId", "Montant", "Total", "Lk", "cR"];
+    let mut import = |cols: &[&str], xml: bool, options: u8| {
+        let values: Vec<String> = cols.iter().map(|c| format!("v{c}")).collect();
+        let each = |a: &str, v: &[String], b: &str| -> String {
+            v.iter().map(|v| format!("{a}{v}{b}")).collect()
+        };
+        let names: Vec<String> = cols.iter().map(|c| c.to_string()).collect();
+        let (file, text) = match xml {
+            false => ("in.csv", values.join(",") + "\r\n"),
+            true => (
+                "in.xml",
+                format!(
+                    "<FMPXMLRESULT><METADATA>{}</METADATA><RESULTSET><ROW>{}</ROW></RESULTSET></FMPXMLRESULT>",
+                    each("<FIELD NAME=\"", &names, "\"/>"),
+                    each("<COL><DATA>", &values, "</DATA></COL>")
+                ),
+            ),
+        };
+        std::fs::write(dir.join(file), text).unwrap();
+        // The XML source: a file, named in the path list; no style sheet.
+        let kind: (u16, &[u8]) = match xml {
+            false => CSV,
+            true => (crate::io::XML, b"XML \0\x01\x01\0\0"),
+        };
+        let s = import_order(
+            &format!("file:{file}"),
+            kind,
+            to,
+            options,
+            &map,
+            Some(&[0; 5]),
+        );
+        assert_eq!(run(&mut e, &mut h, s), 0);
+        found_rows(&h, t, &f[..5]).join(" ")
+    };
+    for xml in [false, true] {
+        assert_eq!(import(&four, xml, 0), "vClientId,vMontant,,vcR,");
+        assert_eq!(import(&five, xml, 0), "vClientId,vMontant,,vLk,vcR");
+    }
+    let by_name = crate::io::import_opt::MATCH_NAMES;
+    let moved = ["cR", "Total", "Lk", "other", "ClientId"];
+    assert_eq!(import(&moved, true, by_name), "vClientId,,,vLk,vcR");
+}

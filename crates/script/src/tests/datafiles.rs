@@ -830,8 +830,9 @@ fn import_stored_excel_sheet() {
 
 /// Import Records [No dialog; folder "file:imp/"; pictures by reference,
 /// no subfolders] (IO-06, `fmstore::folderimport`): one record per
-/// picture by name, the first two source fields on the fields marked
-/// Import, 700 for the text file; a missing folder 100.
+/// picture by name, source field *n* on the *n*-th field of the mapping
+/// (IO-06 v1.0.1: one skipped uses up its source field), 700 for the text
+/// file; a missing folder 100.
 #[test]
 fn import_stored_folder() {
     let mut h = host("folder");
@@ -844,7 +845,7 @@ fn import_stored_folder() {
     let mut imp = st(35, 0x80, crate::io::FOLDER, Some("file:imp/"), None, &[]);
     let to = [4, 3, 0xD0, 0, (T - 128) as u8];
     let mut b = to.to_vec();
-    // Add; UTF-8; City ← Image, Age skipped, Name ← Nom du fichier.
+    // Add; UTF-8; City ← Image, Age skipped, Name ← the path.
     b.extend([0, 0, 5, 0, 3]);
     b.extend([2, 1, CITY as u8, 0, 2, 1, AGE as u8, 1, 2, 1, NAME as u8, 0]);
     imp.raw_params.kv.insert((vec![], 132), b);
@@ -852,7 +853,11 @@ fn import_stored_folder() {
         .kv
         .insert((vec![], 134), b"BTCH\x00\x01\x01\x01\x00".to_vec());
     assert_eq!(run(&mut e, &mut h, imp.clone()), 700);
-    assert_eq!(h.h.names(), ["a.png", "b.jpg"]);
+    let names = h.h.names();
+    assert_eq!(names.len(), 2);
+    for (n, end) in names.iter().zip(["/imp/a.png", "/imp/b.jpg"]) {
+        assert!(n.starts_with("file://") && n.ends_with(end), "{n}");
+    }
     let t = &h.h.db.tables[0];
     let city = &t.records[h.h.win.found[0]].values[&CITY];
     assert!(

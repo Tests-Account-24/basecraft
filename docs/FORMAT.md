@@ -775,8 +775,10 @@ file, then bytes overwritten in a copy and read back the same way):
   ANSI, 1 DOS, 2 Mac Roman, 3 Unicode, 5 UTF-8 (clipboard `Windows`,
   `DOS`, `Macintosh`, `Unicode`, `UTF-8`).
 * Import, root key 240: `00 | u16 n | n × (len 01 field, u8)`, the
-  target fields of the mapping with their `FieldOptions` (1, 2 seen; not
-  used).
+  target fields of the mapping with their `FieldOptions`: 2 the field's
+  auto-enter options are performed during the import, 0 they are not,
+  whatever the auto-enter option bit says (IO-01 v1.2 §2.6.1); 1 seen, not
+  understood.
 * Import, root keys 134 and 135: the source's format profile (clipboard
   `<Profile DataType FieldDelimiter IsPredefined FieldNameRow>`). Key 134
   = the 4-character `DataType` (`TABS` tab-separated text; `XLS `/`XLSX`

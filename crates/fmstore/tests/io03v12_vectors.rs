@@ -21,7 +21,7 @@ use fmstore::runtime::{Calc, MemFs, Runtime};
 use fmstore::scripts::{self, SHOW_ALL, ScriptDef, Step, create_script, set_error_capture};
 use fmstore::tables::{Author, create_table};
 use fmstore::textio::{
-    BY_NAME, Charset, ExportOptions, Format, Grammar, ImportOptions, Transfer, XmlMeta,
+    BY_NAME, Charset, ExportOptions, Format, Grammar, ImportOptions, Map, Transfer, XmlMeta,
     calc_locale, display, export_xml, import_records_step, transfer_of,
 };
 use fmstore::tree::build_items;
@@ -260,6 +260,9 @@ fn io03_v12_xml_import() {
 
     let by_order = xml_opts(occ, false, false, "r1.xml");
     let by_name = xml_opts(occ, true, false, "r3.xml");
+    // IO-01 v1.2 §2.6.1: t not imported uses up the first COL.
+    let mut skip = xml_opts(occ, false, false, "r3.xml");
+    skip.mapping[0].1 = Map::Skip;
     let s = |name: &str| step(&xml_opts(occ, false, false, name), name);
     let (mut rt, ids) = runtime(
         &f,
@@ -277,6 +280,7 @@ fn io03_v12_xml_import() {
             (false, vec![s("d1.xml")]),
             (false, vec![s("bad.xml")]),
             (true, vec![show_all()]),
+            (true, vec![step(&skip, "r3.xml")]),
         ],
     );
     for (n, x) in [
@@ -367,6 +371,12 @@ fn io03_v12_xml_import() {
             && b[0] == "B"
             && b[1].is_empty(),
         || format!("{r:?} {a:?} {r_name:?} {b:?}"),
+    );
+    let (r, a) = (run(&mut rt, 13), nth(&rt, 0));
+    t.check(
+        "IO-01 §2.6.1",
+        r == (0, 1) && a[0].is_empty() && a[1] == "B",
+        || format!("{r:?} {a:?}"),
     );
 
     // §2.4: a ROW with fewer COLs.

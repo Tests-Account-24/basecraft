@@ -630,10 +630,15 @@ impl Database {
             let mut any = false;
             if let Ok(rep) = &out {
                 any = !(rep.added.is_empty() && rep.updated.is_empty());
-                let auto = opts.auto_enter;
                 for (ids, created) in [(&rep.added, true), (&rep.updated, false)] {
                     for id in ids {
-                        o.open.entry((t, *id)).or_insert(Open { created, auto });
+                        // The import gave the new records their serials on
+                        // commit already.
+                        let open = Open {
+                            created,
+                            auto: false,
+                        };
+                        o.open.entry((t, *id)).or_insert(open);
                     }
                 }
             }

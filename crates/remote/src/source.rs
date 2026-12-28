@@ -447,6 +447,7 @@ impl Remote {
             origin: None,
             joins: Default::default(),
             visited: None,
+            auto_off: Default::default(),
         };
         let mut layouts = Vec::new();
         for name in names {

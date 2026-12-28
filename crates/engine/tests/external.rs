@@ -992,6 +992,41 @@ fn bulk_changes_write_what_the_file_itself_would() {
     assert_eq!(next(&got), next(&own));
 }
 
+/// Serials on commit of an import into another file: one per record, the
+/// value imported kept; with the field's auto-enter options off, none.
+#[test]
+fn an_import_gives_serials_on_commit_once() {
+    use engine::import::{Mapping, Options, import};
+    let mut o = orders();
+    let mut db = Database::load(&o).unwrap();
+    let t = db.tables[0].id;
+    let mut no = FieldSpec::new("No", DataType::Number);
+    no.auto_enter.serial = Some("100".into());
+    no.auto_enter.serial_on_commit = true;
+    let no = db.add_field(&mut o, t, &no).unwrap();
+    let o = o.replaced(db.save(&o).unwrap()).unwrap();
+    let had = db.tables[0].records.len();
+    let run = |map: &[&str], off: bool| {
+        let mut x = writable(&o, Database::load(&o).unwrap());
+        let opts = Options {
+            mapping: Mapping::ByOrder(map.iter().map(|s| s.to_string()).collect()),
+            auto_enter: true,
+            auto_off: off.then_some(no).into_iter().collect(),
+            ..Default::default()
+        };
+        let rows = vec![vec!["7".to_string()], vec!["8".into()]];
+        import(&mut x.db, x.ext, &[], rows, &opts).unwrap();
+        let got = Database::load(&save(&mut x, &o)).unwrap();
+        let next = got.tables[0].field(no).unwrap().def.serial_next.clone();
+        (column(&got, "No")[had..].to_vec(), next)
+    };
+    let is = |a: &str, b: &str, next: &str| (vec![a.to_string(), b.to_string()], next.to_string());
+    assert_eq!(run(&["Amount"], false), is("100", "101", "102"));
+    assert_eq!(run(&["No"], false), is("7", "8", "102"));
+    assert_eq!(run(&["Amount"], true), is("", "", "100"));
+    assert_eq!(run(&["No"], true), is("7", "8", "100"));
+}
+
 /// Dates and numbers of an import go from this file's formats to the
 /// other's, and match what is stored there.
 #[test]

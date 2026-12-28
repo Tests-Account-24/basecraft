@@ -227,6 +227,7 @@ fn db(people: &[(&str, &str, &str)]) -> Database {
         origin: None,
         joins: Default::default(),
         visited: None,
+        auto_off: Default::default(),
         layouts: vec![layout(1, "People"), layout(2, "People List")],
         themes: vec![],
         accounts: vec![],

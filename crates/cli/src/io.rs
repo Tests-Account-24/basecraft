@@ -225,6 +225,7 @@ pub fn import_file(d: &mut Doc, table: &str, source: Option<&str>, o: &Opts) -> 
         mapping,
         mode,
         auto_enter: !o.no_auto_enter,
+        auto_off: Default::default(),
         charset: cs,
         delimiter: o.delimiter,
         split_repetitions: o.split_repetitions,

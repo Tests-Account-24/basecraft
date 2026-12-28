@@ -5,9 +5,11 @@
 //! * Import Records: bytes 22–23 the source (1 a file, 2 a folder, 4 XML,
 //!   5 ODBC; the XML and ODBC sources in root key 134, [`import_source`]);
 //!   step root key 132 = `len TO | action | options | charset | u16 n |
-//!   n × (len 01 field, kind)`, one entry per source column, kind 0
-//!   import, 1 skip, 2 match; root key 240 = `00 | u16 n | n × (len 01
-//!   field, u8)` (a per-field option, not used); root key 134 = the
+//!   n × (len 01 field, kind)`, entry *k* for source column *k* whatever
+//!   its kind (IO-01 v1.2 §2.6.1): 0 import, 1 skip, 2 match (ODBC: 1
+//!   import, 0 skip, IO-05 I14); root key 240 = `00 | u16 n | n × (len 01
+//!   field, u8)`, 2 = the field's auto-enter options are performed, 0 =
+//!   they are not, whatever the options byte says; root key 134 = the
 //!   source type (`TABS`…) and whether the first row is data, root key
 //!   135 bytes 0–1 = the field names row (i16, -1 none).
 //! * Export Records: root key 133 = `u16 n | n × (len TO, len 01 field,
@@ -67,6 +69,10 @@ pub struct ImportSpec {
     pub charset: u8,
     /// Per source column: the target field and 0 import, 1 skip, 2 match.
     pub map: Vec<(u32, u8)>,
+    /// Root key 240: the fields whose auto-enter options are performed.
+    /// `None`: no such key (FileMaker always writes it), so that
+    /// [`import_opt::AUTO_ENTER`] stands for every field.
+    pub auto_fields: Option<Vec<u32>>,
     /// The source row (0-based) holding field names, root key 135 bytes
     /// 0–1 (clipboard `<Profile FieldNameRow>`, -1 or no key: none). It
     /// and the rows before it are not imported: row 0 is the old "Don't
@@ -294,14 +300,28 @@ pub fn import_spec(p: &RawParams) -> Option<ImportSpec> {
         options: r.u8()?,
         charset: r.u8()?,
         map: Vec::new(),
+        auto_fields: p.get(&[], 240).map(|b| auto_fields(&b)),
         field_name_row: p
             .get(&[], 135)
             .and_then(|b| u16::try_from(i16::from_be_bytes([*b.first()?, *b.get(1)?])).ok()),
     };
+    // IO-05 v1.2 I14: an ODBC source's codes 0 and 1 are the other way round.
+    let odbc = p.get(&[], 134).is_some_and(|b| b.starts_with(b"ODBC"));
     for _ in 0..r.u16()? {
-        s.map.push((r.field()?, r.u8()?));
+        let (f, kind) = (r.field()?, r.u8()?);
+        s.map
+            .push((f, if odbc && kind < 2 { 1 - kind } else { kind }));
     }
     Some(s)
+}
+
+/// The fields root key 240 marks 2 (`FieldOptions="2"`).
+fn auto_fields(b: &[u8]) -> Vec<u32> {
+    let mut r = Reader(b.get(3..).unwrap_or_default());
+    std::iter::from_fn(|| Some((r.field()?, r.u8()?)))
+        .filter(|e| e.1 == 2)
+        .map(|e| e.0)
+        .collect()
 }
 
 pub fn export_spec(p: &RawParams) -> Option<ExportSpec> {
@@ -454,7 +474,7 @@ impl Engine {
 
     /// Import Records with no dialog from a stored folder (IO-06, through
     /// `fmstore::folderimport`): the first line of the path list that
-    /// exists; source field *n* goes to the *n*-th field marked Import.
+    /// exists; source field *n* goes to the *n*-th field of the mapping.
     /// 700 after importing when files of the other kind were skipped.
     fn import_folder(
         &mut self,
@@ -464,8 +484,7 @@ impl Engine {
     ) -> Option<Result<Flow, u32>> {
         let k86 = s.raw_params.get(&[], 134)?;
         let o = fmstore::textio::folder_options(&k86)?;
-        let mut spec = import_spec(&s.raw_params)?;
-        spec.map.retain(|m| m.1 != Map::Skip as u8);
+        let spec = import_spec(&s.raw_params)?;
         let mut src = Err(crate::files::FILE_MISSING);
         for p in self.paths(frame, s) {
             src = host.folder_source(&p, o);
@@ -614,7 +633,8 @@ impl Engine {
 
     /// Imports `rows` with the stored mapping, or (none stored) into the
     /// current table by field names. IO-03: a stored "match field names"
-    /// maps a source with a names row by name.
+    /// maps a source with a names row by name, a field marked Don't import
+    /// left out.
     /// `source`: the rows' format, and whether they come from ODBC.
     fn import_rows(
         &mut self,
@@ -643,14 +663,27 @@ impl Engine {
             },
             Some(spec) => {
                 let name = |f: u32| t.field(f).map_or(String::new(), |x| x.name.clone());
-                let names: Vec<String> = spec
-                    .map
-                    .iter()
-                    .map(|&(f, k)| match k == Map::Skip as u8 {
-                        true => String::new(),
-                        false => name(f),
-                    })
-                    .collect();
+                let by_name = format == Format::Xml && spec.options & import_opt::MATCH_NAMES != 0;
+                let skipped = |f: u32| spec.map.contains(&(f, Map::Skip as u8));
+                let names: Vec<String> = match rows.first().filter(|_| by_name) {
+                    // (No name at all would stand for the creation order.)
+                    Some(header) if header.is_empty() => vec![String::new()],
+                    Some(header) => (header.iter())
+                        .map(|n| t.field_by_name(n.trim()))
+                        .map(|f| {
+                            f.filter(|f| {
+                                f.kind == fmp12::schema::FieldKind::Normal && !skipped(f.id)
+                            })
+                        })
+                        .map(|f| f.map_or(String::new(), |f| f.name.clone()))
+                        .collect(),
+                    None => (spec.map.iter())
+                        .map(|&(f, k)| match k == Map::Skip as u8 {
+                            true => String::new(),
+                            false => name(f),
+                        })
+                        .collect(),
+                };
                 let matching: Vec<String> = spec
                     .map
                     .iter()
@@ -666,16 +699,24 @@ impl Engine {
                     },
                     _ => engine::import::Mode::Add,
                 };
-                let by_name = format == Format::Xml && spec.options & import_opt::MATCH_NAMES != 0;
+                // IO-01 v1.2 §2.6.1: each field's own switch decides. 🔸
+                // *Update matching* not observed: the general one.
+                let on = match &spec.auto_fields {
+                    Some(on) if spec.action != 2 => Some(on),
+                    _ => None,
+                };
+                let general = spec.options & import_opt::AUTO_ENTER != 0;
+                let auto_off = |on: &Vec<u32>| {
+                    let ids = t.fields.iter().map(|f| f.id);
+                    ids.filter(|f| !on.contains(f)).collect()
+                };
                 engine::import::Options {
                     format,
                     first_row_names,
-                    mapping: match by_name {
-                        true => engine::import::Mapping::ByName,
-                        false => engine::import::Mapping::ByOrder(names),
-                    },
+                    mapping: engine::import::Mapping::ByOrder(names),
                     mode,
-                    auto_enter: spec.options & import_opt::AUTO_ENTER != 0 && auto_enter,
+                    auto_enter: auto_enter && on.map_or(general, |on| !on.is_empty()),
+                    auto_off: on.map(auto_off).unwrap_or_default(),
                     charset: step_charset(spec.charset),
                     split_repetitions: spec.options & import_opt::SPLIT_REPETITIONS != 0,
                     ..Default::default()
@@ -1001,6 +1042,24 @@ mod tests {
             );
             assert_eq!(import_spec(&p).unwrap().field_name_row, row);
         }
+    }
+
+    /// IO-05 v1.2 I14: an ODBC step's codes are 1 import, 0 skip, 2 match;
+    /// its XML pasted (`t` imported, `n` not) reads as such.
+    #[test]
+    fn odbc_mapping_codes() {
+        let k84 = "0403d000010006000003020106010201070002010802";
+        let mut p = raw(132, k84);
+        p.kv.insert((vec![], 134), b"ODBC\0\0".to_vec());
+        let s = import_spec(&p).unwrap();
+        assert_eq!(s.map, vec![(6, 0), (7, 1), (8, 2)]);
+        p.kv.insert((vec![], 134), b"TABS\0\x01".to_vec());
+        let s = import_spec(&p).unwrap();
+        assert_eq!(s.map, vec![(6, 1), (7, 0), (8, 2)]);
+        // Root key 240, as FileMaker writes it.
+        assert_eq!(s.auto_fields, None);
+        p.kv.insert((vec![], 240), vec![0, 0, 2, 2, 1, 6, 2, 2, 1, 7, 0]);
+        assert_eq!(import_spec(&p).unwrap().auto_fields, Some(vec![6]));
     }
 
     /// Export Records [file:o.htm; DOS; Task; grouped by Status, Category]

@@ -274,8 +274,8 @@
 //! XML import (IO-03 v1.2 §2.4, [`Runtime::import_xml`],
 //! [`crate::xmlimport`]): FMPXMLRESULT only (else 717), a file that does
 //! not parse 718 (the parser's message in the alert), both leaving the
-//! found set. COL `n` goes to the `n`-th target marked *Import*, or by
-//! name (case-insensitive, 🔸) with [`BY_NAME`], unknown names skipped.
+//! found set. COL `n` goes to the `n`-th target (none when that one is not
+//! imported, IO-01 v1.2 §2.6.1), or by name (case-insensitive, 🔸) with [`BY_NAME`], unknown names skipped.
 //! The DATA text is stored as it is (CR LF and LF as ¶), typed fields
 //! reading it with the file's locale; a plain field keeps the first DATA,
 //! a repeating field one DATA per repetition (🔸 not observed).
@@ -319,9 +319,8 @@
 //! updated (*Remplacer*: the found set itself). An empty source value
 //! clears an updated field; a record added by *Ajouter données restantes*
 //! gets the match fields too (🔸). Auto-enter has no clock here, so the source's
-//! creation and modification values are always kept, which is what the
-//! per-field option `02` (🔸 « do not auto-enter ») asks; it is stored
-//! only. Errors (the found set and the records unchanged): no source file
+//! creation and modification values are always kept; the per-field switch
+//! (`F0`, `02` = perform the field's auto-enter options) is stored only. Errors (the found set and the records unchanged): no source file
 //! or source occurrence 100; *Remplacer* with a count other than the found
 //! set's [`IMPORT_COUNT_MISMATCH`] (🔸); *Mettre à jour* without a match
 //! field or no source in key `86`: 5 (🔸; the dialog refuses it with
@@ -3719,16 +3718,8 @@ impl Runtime {
                 })
                 .collect()
         } else {
-            let marked: Vec<u32> = o
-                .mapping
-                .iter()
-                .filter(|m| m.1 == Map::Import)
-                .map(|m| m.0)
-                .collect();
-            let n = x.rows.iter().map(Vec::len).max().unwrap_or(0);
-            (0..n.max(x.fields.len()))
-                .map(|j| marked.get(j).copied())
-                .collect()
+            let target = |m: &(u32, Map)| (m.1 == Map::Import).then_some(m.0);
+            o.mapping.iter().map(target).collect()
         };
         let reps = |f: u32| {
             let def = fc.fields.get(&f).and_then(|f| f.definition);

@@ -2299,7 +2299,9 @@ impl App {
             first_row_names: imp.first != FirstRecord::Data,
             mapping: engine::import::Mapping::ByOrder(names),
             mode,
+            // Ticked: every target field that has an auto-enter option.
             auto_enter: imp.auto_enter,
+            auto_off: Default::default(),
             charset: imp.charset,
             delimiter: imp.delimiter,
             split_repetitions: imp.split,
@@ -5017,6 +5019,80 @@ mod tests {
             assert!(self.click(menu), "{menu}");
             assert!(self.click(entry), "{entry}");
         }
+    }
+
+    /// The mapping dialog's *Importer* on SCH-03 v1.6 §2.10's rows, columns
+    /// ClientId, ClientName (a lookup) and, last, Ref (a replacing
+    /// calculation); `skip`: the target of column 2 is set to « Don't
+    /// import ». ClientId, ClientName, Size and Ref of the new records.
+    fn dialog_import(csv: &str, auto: bool, skip: bool) -> Vec<String> {
+        use fmp12::schema::DataType as T;
+        let shop = crate::ui_tests::shop_app();
+        let mut file =
+            fmp12::File::from_bytes(shop.doc.as_ref().unwrap().file.bytes().to_vec()).unwrap();
+        let mut db = engine::Database::load(&file).unwrap();
+        let t = db.tables.iter().find(|t| t.name == "Invoices").unwrap().id;
+        let mut f = fmp12::schema_edit::FieldSpec::new("Ref", T::Text);
+        f.auto_enter.calculation = Some("ClientId & \"|x\"".into());
+        f.auto_enter.replace_existing = true;
+        db.add_field(&mut file, t, &f).unwrap();
+        // Client 3 has no name.
+        let c = db.tables.iter().find(|t| t.name == "Clients").unwrap();
+        let (ct, id) = (c.id, c.field_by_name("Id").unwrap().id);
+        let r = db.new_record(ct).unwrap();
+        db.set_values(ct, r, &[(id, "3".into())]);
+        let mut app = App::default();
+        app.open("Shop".into(), db.save(&file).unwrap());
+        let d = app.doc.as_ref().unwrap();
+        app.layout = d.layouts.iter().position(|l| l.name == "Invoices").unwrap();
+        let had = invoices(&app, "Ref").len();
+        let mut j = J::new();
+        j.h = crate::ui_tests::harness_for(app);
+        j.run(3);
+        j.source("in.csv", csv.as_bytes());
+        assert_eq!(j.mapped(), ["ClientId", "ClientName", "Size", "Ref"]);
+        if skip {
+            let row = j.text_rect("ClientName").expect("its row");
+            let arrows = j.h.query_all_by_label("Import").map(|n| n.rect());
+            let mut arrows = arrows.filter(|r| (r.center().y - row.center().y).abs() < 8.0);
+            let at = arrows.next().expect("its arrow").center();
+            crate::journey_tests::press(&mut j.h, at);
+            j.run(2);
+            assert!(j.click("Don't import this field"));
+        }
+        if !auto {
+            assert!(j.click("Perform auto-enter options"));
+        }
+        j.import_button();
+        let cols = ["ClientId", "ClientName", "Size", "Ref"].map(|f| invoices(j.app(), f));
+        (had..cols[0].len())
+            .map(|r| cols.each_ref().map(|c| c[r].clone()).join(","))
+            .collect()
+    }
+
+    /// SCH-03 v1.6 §2.10 through the dialog: ticked, a lookup that finds a
+    /// name and a replacing calculation win over the values imported;
+    /// unticked, these are stored as they are. IO-01 v1.2 §2.6.1: a target
+    /// not imported uses up its column.
+    #[test]
+    fn import_dialog_auto_enter_and_positions() {
+        let csv = "1,E1,S,R1\r\n99,E2,S,R2\r\n3,E4,S,R4\r\n";
+        assert_eq!(
+            dialog_import(csv, true, false),
+            ["1,Ada,S,1|x", "99,E2,S,99|x", "3,E4,S,3|x"]
+        );
+        assert_eq!(
+            dialog_import(csv, false, false),
+            ["1,E1,S,R1", "99,E2,S,R2", "3,E4,S,R4"]
+        );
+        assert_eq!(
+            dialog_import(csv, true, true),
+            ["1,Ada,S,1|x", "99,,S,99|x", "3,,S,3|x"]
+        );
+        assert_eq!(
+            dialog_import(csv, false, true),
+            ["1,,S,R1", "99,,S,R2", "3,,S,R4"]
+        );
     }
 
     /// IO-04 v1.1 §2.1a: the menus' entries, in order, in French; what

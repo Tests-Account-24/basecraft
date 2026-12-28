@@ -137,8 +137,10 @@ pub(crate) enum Enter {
     /// A lookup was asked for again on a match field.
     Relookup,
     /// An import gave a new record its values: what was calculated on
-    /// the empty record is calculated again.
-    Imported,
+    /// the empty record is calculated again. `over`: a replacing
+    /// calculation wins over the value imported (SCH-03 §2.10; 🔸 not for
+    /// the rows *Update matching* adds, not observed).
+    Imported { over: bool },
     /// A duplicated record: the fields that are the copy's own.
     Copied,
 }
@@ -468,6 +470,9 @@ pub struct Database {
     /// record: the next one made copies its « last visited » fields (SCH-03
     /// `last_visited`). Taken by that creation, whatever its table.
     pub visited: Option<(u32, usize)>,
+    /// During an import: the target table's fields whose auto-enter options
+    /// it leaves out ([`import::Options::auto_off`]).
+    pub auto_off: BTreeSet<u32>,
 }
 
 /// SCH-05 v1.4 (X13): this file's name and every open file's windows as
@@ -957,6 +962,7 @@ impl Database {
             origin: None,
             joins: Default::default(),
             visited: None,
+            auto_off: Default::default(),
             tables,
             relationships: fmp12::graph::relationships(file)?,
             layouts: fmp12::layouts::layouts(file)?,
@@ -2469,7 +2475,10 @@ impl Database {
             return;
         };
         let on = |f: &&Field| {
-            f.kind == FieldKind::Normal && f.def.auto_last_visited() && !f.def.global()
+            f.kind == FieldKind::Normal
+                && f.def.auto_last_visited()
+                && !f.def.global()
+                && !self.auto_off.contains(&f.id)
         };
         let ids: Vec<u32> = (t.fields.iter().filter(on).map(|f| f.id))
             .filter(|&f| self.can_see(t.id, from, f))
@@ -2601,6 +2610,9 @@ impl Database {
         let mut dirty = set.clone();
         let plan = self.plan(table);
         for a in &plan.auto {
+            if self.auto_off.contains(&a.id) {
+                continue;
+            }
             let Some(f) = self.table(table).and_then(|t| t.field(a.id)).cloned() else {
                 continue;
             };
@@ -2614,14 +2626,16 @@ impl Database {
                 let mut ids = ids.iter();
                 ids.any(|i| dirty.contains(i) && !(how == Enter::Relookup && set.contains(i)))
             };
+            let imported = set.contains(&f.id);
+            let over = how == Enter::Imported { over: true } && f.def.auto_overwrite();
             let calc = f.auto_calc.is_some()
-                && !set.contains(&f.id)
+                && (!imported || over)
                 && match how {
                     Enter::New => f.def.auto_stamp().is_none(),
                     Enter::Set | Enter::Relookup => {
                         hit(&a.reads) && (f.def.auto_overwrite() || was.is_none())
                     }
-                    Enter::Imported => hit(&a.reads),
+                    Enter::Imported { .. } => hit(&a.reads) || imported && a.reads_self,
                     Enter::Copied => hit(&a.reads) || f.def.auto_overwrite(),
                 };
             if calc && let Some(v) = self.auto_calc_value(table, record, &f, &a.refs) {
@@ -3040,6 +3054,7 @@ impl Database {
             .fields
             .iter()
             .filter(|f| f.kind == FieldKind::Normal && f.def.auto_serial() && !f.def.global())
+            .filter(|f| !self.auto_off.contains(&f.id))
             .filter_map(|f| {
                 Some(fmstore::records::AutoField {
                     id: u16::try_from(f.id).ok()?,
@@ -3119,6 +3134,9 @@ impl Database {
 
     fn auto_value(&self, table: u32, record: usize, f: &Field, creating: bool) -> Option<String> {
         use fmp12::schema::AutoStamp::*;
+        if self.auto_off.contains(&f.id) {
+            return None;
+        }
         let now = |what: &str| {
             let v = self.eval_source(&format!("Get ( {what} )"), table, f.context, Some(record));
             stored_text(&v, &self.locale)
@@ -4934,6 +4952,7 @@ pub(crate) mod tests {
             origin: None,
             joins: Default::default(),
             visited: None,
+            auto_off: Default::default(),
         }
     }
 

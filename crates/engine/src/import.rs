@@ -359,6 +359,10 @@ pub struct Options {
     /// Apply auto-enter options (serials, stamps, calculations) to new and
     /// changed records.
     pub auto_enter: bool,
+    /// With `auto_enter`: the target fields it leaves out (IO-01 v1.2
+    /// §2.6.1, the switch is per field). Their imported value is stored as
+    /// it is, and one that is not mapped stays empty.
+    pub auto_off: BTreeSet<u32>,
     /// Source character set (text formats, DBF); a byte order mark wins.
     pub charset: Charset,
     /// Custom-separated values: the field delimiter.
@@ -488,6 +492,20 @@ pub fn import(
 /// [`import`] into a table of `db` itself; `from`: the formats of the
 /// other file that imports into this one.
 pub(crate) fn import_from(
+    db: &mut Database,
+    table: u32,
+    found: &[usize],
+    rows: Vec<Vec<String>>,
+    opts: &Options,
+    from: Option<&Locale>,
+) -> Result<Report, String> {
+    db.auto_off.clone_from(&opts.auto_off);
+    let out = import_rows(db, table, found, rows, opts, from);
+    db.auto_off.clear();
+    out
+}
+
+fn import_rows(
     db: &mut Database,
     table: u32,
     found: &[usize],
@@ -761,7 +779,12 @@ pub(crate) fn import_from(
             if opts.auto_enter {
                 // What reads the imported fields follows, as FileMaker does.
                 let changed: Vec<u32> = values.iter().map(|(f, _, _)| *f).collect();
-                let how = if new { Enter::Imported } else { Enter::Set };
+                let over = !matches!(opts.mode, Mode::Update { .. });
+                let how = if new {
+                    Enter::Imported { over }
+                } else {
+                    Enter::Set
+                };
                 db.auto_enter(table, r, &changed, how);
                 if !new {
                     db.touch(table, r);

@@ -228,8 +228,8 @@ pub struct ImportOptions {
     /// Every field of the table in the mapping dialog's order, with its
     /// state: source column (or source field) `i` goes to entry `i`.
     pub mapping: Vec<(u32, Map)>,
-    /// Key `F0`: each field's auto-enter option byte (🔸 `02` for the five
-    /// fields made with the table, `00` for the others).
+    /// Key `F0`: each field's auto-enter switch (IO-01 v1.2 §2.6.1), `02`
+    /// its options are performed during the import, `00` they are not.
     pub auto_enter: Vec<(u32, u8)>,
     /// Key `86` of a [`Format::FileMaker`] import.
     pub source: Option<FmSource>,

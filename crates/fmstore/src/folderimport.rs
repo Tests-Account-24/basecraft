@@ -4,8 +4,8 @@
 //! `BTCH`, 🔸); the folder is the step's path list (`file:imp/`). [`scan`]
 //! lists the folder through [`FileSystem::list_dir`] and builds one source
 //! row per file of the chosen kind; [`Runtime::import_folder`] maps the
-//! rows positionally (source field *n* → the *n*-th target marked
-//! *Importer*) and creates the records.
+//! rows positionally (source field *n* → the *n*-th target, one not
+//! imported using up its source field) and creates the records.
 //!
 //! Source fields (§2.2): pictures [image, name, `file://` path,
 //! thumbnail]; text [text, name, path].
@@ -194,18 +194,14 @@ impl Runtime {
             let def = fc.fields.get(&f).and_then(|f| f.definition);
             def.and_then(|d| d.data_type()) == Some(DataType::Container)
         };
-        let marked: Vec<u32> = o
-            .mapping
-            .iter()
-            .filter(|m| m.1 == Map::Import)
-            .map(|m| m.0)
-            .collect();
         let how = import_how(o);
         let mut ids = vec![];
         for row in scan.rows {
             let mut rec = Record::default();
-            for (cell, &f) in row.into_iter().zip(&marked) {
-                let Ok(fid) = u16::try_from(f) else { continue };
+            for (cell, &(f, m)) in row.into_iter().zip(&o.mapping) {
+                let (Ok(fid), Map::Import) = (u16::try_from(f), m) else {
+                    continue;
+                };
                 let v = match cell {
                     Cell::Text(t) => t,
                     Cell::Embed { name, .. } if !container(f) => name,

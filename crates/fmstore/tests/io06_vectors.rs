@@ -23,7 +23,7 @@ use fmstore::runtime::{Calc, MemFs, Runtime};
 use fmstore::scripts::{self, SHOW_ALL, ScriptDef, Step, create_script, set_error_capture};
 use fmstore::tables::{Author, create_table};
 use fmstore::textio::{
-    Charset, FolderOptions, Format, ImportOptions, Transfer, import_records_step, transfer_of,
+    Charset, FolderOptions, Format, ImportOptions, Map, Transfer, import_records_step, transfer_of,
 };
 use fmstore::tree::build_items;
 use fmstore::update::Layout;
@@ -193,6 +193,9 @@ fn io06_folder_import() {
     let d01 = opts(occ, pic(true, true));
     let d02 = opts(occ, pic(false, false));
     let d03 = opts(occ, text);
+    // v1.0.1: the name's target, not imported, uses up its source field.
+    let mut skip = d01.clone();
+    skip.mapping[1].1 = Map::Skip;
     let (mut rt, ids) = runtime(
         &f,
         vec![
@@ -203,6 +206,7 @@ fn io06_folder_import() {
             (true, vec![step(&d03, "file:imp/sub/")]),
             (false, vec![step(&d01, "file:imp/")]),
             (false, vec![step(&d03, "file:imp/sub/")]),
+            (true, vec![step(&skip, "file:imp/")]),
         ],
     );
     let run = |rt: &mut Runtime, i: usize| {
@@ -320,6 +324,14 @@ fn io06_folder_import() {
         "extensions",
         PICTURE_EXT.contains(&"png") && TEXT_EXT == ["txt"],
         String::new,
+    );
+
+    let r = run(&mut rt, 7);
+    let got = rows(&rt);
+    t.check(
+        "position",
+        r == (700, 5) && got[0] == ["image:/C:/db/imp/a.png", "", "file://C:/db/imp/a.png"],
+        || format!("{r:?} {got:?}"),
     );
 
     t.report("IO-06");
