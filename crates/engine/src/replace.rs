@@ -348,6 +348,50 @@ pub fn serial_add(initial: &str, n: i64) -> String {
     )
 }
 
+/// The records Replace Field Contents changes in a field of occurrence `to`,
+/// for the found set `found` of the layout's occurrence `from`: its own, or
+/// every one related to them, once, in that order (LAY-02 §2.12); each with
+/// the found record it is reached from.
+pub fn replaced_records(db: &Database, from: u32, found: &[usize], to: u32) -> Vec<(usize, usize)> {
+    if db.same_record(from, to) {
+        return found.iter().map(|&r| (r, r)).collect();
+    }
+    let mut seen = std::collections::HashSet::new();
+    let related = |&p: &usize| db.related(from, p, to).into_iter().map(move |r| (p, r));
+    let all = found.iter().flat_map(related);
+    all.filter(|x| seen.insert(x.1)).collect()
+}
+
+/// [`replace_field_contents`] on a layout on occurrence `from`, in value key
+/// `field` of occurrence `to`, over `records` ([`replaced_records`]).
+/// 🔸 A calculation sees each related record as the active portal row.
+pub fn replace_from_layout(
+    db: &mut Database,
+    from: u32,
+    records: &[(usize, usize)],
+    (to, field): (u32, u32),
+    with: &ReplaceWith,
+    auto_enter: bool,
+) -> Result<usize, String> {
+    let table = |o| db.table_of(o).map(|t| t.id).ok_or("no such table");
+    let (home, table) = (table(from)?, table(to)?);
+    let own = db.same_record(from, to);
+    if let (ReplaceWith::Calc { source, to: seen }, false) = (with, own) {
+        let mut n = 0;
+        for &(p, r) in records {
+            db.windows.portal_row = Some((to, r));
+            let v = db.eval_source(source, home, *seen, Some(p));
+            db.windows.portal_row = None;
+            let v = db.store_value(table, crate::split_rep_key(field).0, &v);
+            let with = ReplaceWith::Value(v);
+            n += replace_field_contents(db, table, &[r], field, &with, auto_enter)?;
+        }
+        return Ok(n);
+    }
+    let records: Vec<usize> = records.iter().map(|x| x.1).collect();
+    replace_field_contents(db, table, &records, field, with, auto_enter)
+}
+
 /// Replace Field Contents over `records` (indexes into `table`), in value
 /// key `field` ([`crate::rep_key`]: a field, or one repetition). With
 /// `auto_enter` ("Perform auto-enter options while replacing"), lookups

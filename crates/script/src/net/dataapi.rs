@@ -662,7 +662,8 @@ fn read(
                     let mut row = vec![("recordId".to_string(), q(&record_id(db, pt, x)))];
                     for (n, of, f) in fields {
                         // The row's record, or the one its field shows.
-                        let at = db.table_of(*of).zip(db.row_record(*to, x, *of));
+                        let at = db.row_field_record((home, r), (*to, x), *of);
+                        let at = db.table_of(*of).zip(at);
                         let v = at.map_or(Json::String(String::new()), |(t, r)| {
                             json_value(db, t.id, r, *f)
                         });

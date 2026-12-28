@@ -314,7 +314,9 @@ pub fn draw(
                 };
                 let related =
                     crate::portal_rows(doc, o, layout_to, rec, (pto & 0xFFF) as u32, found);
-                for cell in print::portal_cells(&doc.db, layout, o, lk.insets(), &related) {
+                for cell in print::portal_cells(&doc.db, layout, o, lk.insets(), rec, &related) {
+                    let row = (cell.to, Some(cell.record));
+                    doc.db.windows.drawn.set((layout_to, Some(rec)), row);
                     let (c, lk) = (&layout.objects[cell.object], &looks[cell.object]);
                     let (x, y, w, h) = cell.rect;
                     let cr = Rect::from_min_size(
@@ -345,6 +347,7 @@ pub fn draw(
                         ink_node(ui, ink, &shown(s), lk);
                     }
                 }
+                doc.db.windows.drawn.clear();
                 continue;
             }
             if let Some(p) = o.picture.and_then(|id| doc.db.pictures.get(&id)) {

@@ -2150,7 +2150,7 @@ fn portal_prints_sorted_rows() {
     l.objects = vec![portal, name, unprinted, merged];
     // Inside a border: equal rows in what it leaves.
     let l = &db.layouts[0];
-    let cells = portal_cells(&db, l, &l.objects[0], [4.0, 1.0, 6.0, 3.0], &[0, 1]);
+    let cells = portal_cells(&db, l, &l.objects[0], [4.0, 1.0, 6.0, 3.0], 0, &[0, 1]);
     let names = cells.iter().filter(|c| c.object == 1);
     let at: Vec<_> = names.map(|c| (c.rect.0, c.rect.1)).collect();
     let row = (l.objects[0].bounds.bottom - l.objects[0].bounds.top - 10.0) / 2.0;

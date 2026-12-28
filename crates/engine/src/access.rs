@@ -509,7 +509,9 @@ impl Database {
                 }
                 let _file = ForFile::enter();
                 let to = fmp12::calc::context(&l.context).unwrap_or(0);
-                let v = self.eval_tokens_in(&l.tokens, table, to, record, None);
+                let src = self.calc_source(&l.tokens, to);
+                let scope = crate::Scope::default();
+                let v = src.and_then(|s| self.eval_source_in(&s, table, to, record, &scope));
                 DECIDING.with(|d| d.set(false));
                 v.is_ok_and(|v: Value| v.truth())
             }

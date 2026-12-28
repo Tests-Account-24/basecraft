@@ -145,13 +145,26 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- **A field of the layout's own table in a portal row could show, and change, another
+  record**: with two parent records matching the row, the first one's. It is now
+  always the current record's, on screen, in calculations, Preview and PDF, and
+  it shows in the portal's empty last row too, where typing in it creates no
+  related record.
+- Replace Field Contents on a related field changes every record related to the
+  found set, from the menu and in scripts; it replaced nothing.
+- With the cursor in a portal's empty last row, a script's Set Field creates a
+  related record; it changed the first one.
+- A script trigger's parameter sees the active portal row.
+- A portal row's field whose related record does not exist, and may not be created,
+  can be typed in; as in FileMaker, the text is dropped at the commit.
+- Hide object when: `Self` is the field's value for related fields too.
 - **A field of another table placed in a portal row was read, and written, in
   the wrong table**: typing in it silently changed the portal's own table's
   field with the same internal number. It is now read and edited in the record
   related to that row. Rows showing one related record no longer share an
   editor. Set Field with a portal row active, Copy Record,
   GetLayoutObjectAttribute and the Data API's `portalData` follow the row too.
-- Replace Field Contents and Find/Replace no longer take a related field for
+- Find/Replace no longer takes a related field for
   one of the layout's table.
 - A file inserted in external container storage could be lost when a deleted
   record had left a file with the same name.

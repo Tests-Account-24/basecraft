@@ -65,14 +65,19 @@ impl App {
         }
     }
 
-    /// A trigger's optional parameter, evaluated on the current record.
+    /// A trigger's optional parameter, evaluated on the current record and
+    /// the active portal row.
     pub(crate) fn trigger_value(&mut self, param: Option<Calc>) -> Option<calc::Value> {
         let c = param?;
         let t = self.table()?;
         let rec = self.current_record();
-        let d = self.doc.as_ref()?;
+        let row = self.seen_row();
+        let d = self.doc.as_mut()?;
         let to = (d.layouts.get(self.layout)?.table_occurrence & 0xFFF) as u32;
-        Some(d.db.eval_tokens(&c.0, t, to, rec))
+        d.db.windows.portal_row = row;
+        let v = d.db.eval_tokens(&c.0, t, to, rec);
+        d.db.windows.portal_row = None;
+        Some(v)
     }
 
     /// Runs a "pre" trigger's script now, before its event. False when the

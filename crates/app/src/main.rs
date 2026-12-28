@@ -1227,6 +1227,7 @@ impl App {
         // A new record left without typing is open too (SCR-14 §2.2).
         self.editing = self.editing.or(self.created);
         if self.editing.is_none() {
+            self.m8.drafts.clear();
             return self.commit_foreign();
         }
         // OnRecordCommit runs before the commit, the record still open: a
@@ -1356,6 +1357,7 @@ impl App {
         all.push((t, r, new));
         self.m8.lines.clear();
         self.m8.removed.clear();
+        self.m8.drafts.clear();
         for &(at, i, new) in &all {
             let Some(d) = self.doc.as_mut() else {
                 return true;
@@ -1546,13 +1548,14 @@ impl App {
             layout: l.id,
             parent: rec,
         };
-        // The creation row, or a record its portal does not show (its
-        // filter): still the row the script left.
+        // A record its portal does not show (its filter): still the row the
+        // script left.
         let left = (self.win.portal_record == Some(row)).then_some(self.win.portal_row);
-        let n = portal_rows(d, p, lto, rec, pto, &found)
-            .iter()
-            .position(|&x| Some(x) == ri)
+        let rows = portal_rows(d, p, lto, rec, pto, &found);
+        let n = (rows.iter().position(|&x| Some(x) == ri))
             .map(|n| n + 1)
+            // 🔸 The cursor in the creation row: as Go to Portal Row there.
+            .or((id == 0).then_some(rows.len() + 1))
             .or(left.filter(|n| *n > 0))?;
         Some((row, n))
     }
@@ -3060,6 +3063,7 @@ impl App {
             v.sort_by_key(|e| e.1);
             v
         };
+        let drafts = std::cell::RefCell::new(std::mem::take(&mut self.m8.drafts));
         let row_ctx = |rec: Option<usize>| {
             let (frames, plain) = if mode == Mode::Browse {
                 let list = view == View::List;
@@ -3076,6 +3080,7 @@ impl App {
                 at: (t, layout_to, rec),
                 current: rec == record,
                 globals: &globals,
+                drafts: &drafts,
                 layout_to,
                 found: found_set,
                 sort: sort_keys,
@@ -3283,6 +3288,9 @@ impl App {
                 let r = placed.unwrap_or(r);
                 // The layout's record (a portal row's record is `rec`).
                 let lrec = prow.map_or(rec, |w| w.outer);
+                // (In Find mode no record is behind the request.)
+                let outer = lrec.filter(|_| browse);
+                doc.db.windows.drawn.set((layout_to, outer), (cto, rec));
                 let row_ctx = |rec| DrawCtx {
                     at: (ct, cto, prow.map_or(rec, |w| w.rec)),
                     ..row_ctx(rec)
@@ -3607,7 +3615,16 @@ impl App {
                                 (None, Some(from)) if new_row == Some(row) => {
                                     let clip = ui.clip_rect();
                                     ui.set_clip_rect(clip.intersect(painter.clip_rect()));
-                                    for &ci in &children {
+                                    // The layout's own fields: as in any row.
+                                    let own = |j: usize| {
+                                        layout.objects[j].field.is_some_and(|f| {
+                                            let to = (f.0 & 0xFFF) as u32;
+                                            doc.db.row_shows_layout(layout_to, pto, to)
+                                        })
+                                    };
+                                    let own: Vec<usize> =
+                                        inside.iter().copied().filter(|&j| own(j)).collect();
+                                    for &ci in children.iter().filter(|j| !own.contains(j)) {
                                         let c = &layout.objects[ci];
                                         if accessibility::speaks(c) {
                                             let id = ("portal_new", o.id, c.id);
@@ -3641,6 +3658,30 @@ impl App {
                                         }
                                     }
                                     ui.set_clip_rect(clip);
+                                    let id = (pto, ptable, 0, o.id);
+                                    let w = PortalRow {
+                                        dx: dx + bl as f32,
+                                        dy: dy + from_top,
+                                        table: ptable,
+                                        to: pto,
+                                        rec: None,
+                                        outer: rec,
+                                        id: Some(id),
+                                        clip: painter.clip_rect(),
+                                    };
+                                    jobs.extend(own.iter().map(|&j| (j, Some(w))));
+                                    // With the cursor in it, it is the active
+                                    // row: Set Field makes a record, and does
+                                    // not write in the first one.
+                                    let key = row_key(rec, layout_to, (ptable, pto, None));
+                                    let typing = children.iter().any(|&j| {
+                                        let c = ("portal_new", o.id, layout.objects[j].id);
+                                        ui.memory(|m| m.has_focus(ui.scope_id().with(c)))
+                                    });
+                                    if typing || focus_in_row(ui, &layout, &own, key).is_some() {
+                                        self.m8.portal_row = Some(id);
+                                        rows_shown.push(id);
+                                    }
                                     continue;
                                 }
                                 (None, _) => continue,
@@ -3690,19 +3731,8 @@ impl App {
                             // one, in the portal holding that field: another
                             // may show the same record.
                             let id = rid;
-                            let focus = toolbar::last_focus(ui.ctx())
-                                .filter(|f| ui.memory(|m| m.has_focus(f.id)))
-                                .filter(|f| {
-                                    let Some((_, _, key)) = f.record else {
-                                        return false;
-                                    };
-                                    let rep = engine::split_rep_key(key).1;
-                                    let row = row_key(rec, layout_to, (ptable, pto, rr));
-                                    inside.iter().any(|&j| {
-                                        field_id(ui.scope_id(), layout.objects[j].id, row, rep)
-                                            == f.id
-                                    })
-                                });
+                            let key = row_key(rec, layout_to, (ptable, pto, rr));
+                            let focus = focus_in_row(ui, &layout, &inside, key);
                             if let Some(id) = id {
                                 if let Some(f) = focus {
                                     self.m8.portal_row = Some((pto, ptable, id, o.id));
@@ -3837,6 +3867,7 @@ impl App {
                 }
             }
         }
+        self.m8.drafts = drafts.into_inner();
         ui.set_clip_rect(window);
         // APP-13 §2.6: the objects' titles, helps and labels, once every
         // widget is drawn.
@@ -3850,8 +3881,11 @@ impl App {
         };
         for s in &spoken {
             let find = mode == Mode::Find;
+            let outer = (s.outer.1, s.outer.2.filter(|_| browse));
+            doc.db.windows.drawn.set(outer, (s.calc.1, s.calc.2));
             accessibility::speak(ui, doc, &layout, s, find, &globals, found_set, &words);
         }
+        doc.db.windows.drawn.clear();
         if let Some(i) = clicked_row.filter(|i| *i != pos) {
             self.go_to(i);
         }
@@ -3869,7 +3903,7 @@ impl App {
         if self.leaving.background.take_if(|w| *w == me).is_some() {
             self.obj_events.push((0, event::RECORD_COMMIT));
         }
-        if background_click && self.editing.is_some() {
+        if background_click && (self.editing.is_some() || !self.m8.drafts.is_empty()) {
             if let Some(id) = ui.memory(|m| m.focused()) {
                 ui.memory_mut(|m| m.surrender_focus(id));
             }
@@ -4182,7 +4216,8 @@ pub(crate) type Globals = std::collections::HashMap<(String, i64), calc::Value>;
 /// Table and record whose value a field object shows, seen from record
 /// `rec` of occurrence `layout_to` (table `t`), the layout's or the portal
 /// row's: that record, or the first related one for a field of another
-/// occurrence.
+/// occurrence; the layout's record, from a portal row, for a field of its
+/// occurrence ([`Database::drawn_from`]).
 fn owner_of(
     doc: &Doc,
     o: &fmp12::layouts::LayoutObject,
@@ -4199,7 +4234,11 @@ fn owner_of(
     if to == layout_to || same && !doc.db.is_related(layout_to, to) {
         return Some((t, rec));
     }
-    let first = rec.and_then(|r| doc.related(layout_to, r, to).first().copied());
+    let at = doc
+        .db
+        .drawn_from(layout_to, rec.unwrap_or(engine::CREATION_ROW), to);
+    let first = Some(at).filter(|at| at.1 != engine::CREATION_ROW);
+    let first = first.and_then(|(from, r)| doc.related(from, r, to).first().copied());
     Some((ft, first))
 }
 
@@ -4474,6 +4513,8 @@ struct DrawCtx<'a> {
     current: bool,
     /// The script globals (`$$`), for LAY-02 v1.19's entry calculation.
     globals: &'a Globals,
+    /// [`records::Dialogs::drafts`].
+    drafts: &'a std::cell::RefCell<std::collections::HashMap<egui::Id, String>>,
     /// The layout's occurrence, the found set and its sort: with `record`,
     /// what summary fields summarise.
     layout_to: u32,
@@ -4492,6 +4533,20 @@ type RowKey = (Option<usize>, Option<usize>);
 
 fn row_key(outer: Option<usize>, layout_to: u32, (_, to, rec): At) -> RowKey {
     (outer.filter(|_| to != layout_to), rec)
+}
+
+/// The editor with the focus when it is that of one of `objects` in portal
+/// row `row`.
+fn focus_in_row(
+    ui: &egui::Ui,
+    layout: &fmp12::layouts::Layout,
+    objects: &[usize],
+    row: RowKey,
+) -> Option<toolbar::Focus> {
+    let f = toolbar::last_focus(ui.ctx()).filter(|f| ui.memory(|m| m.has_focus(f.id)))?;
+    let rep = engine::split_rep_key(f.record?.2).1;
+    let id = |j: &usize| field_id(ui.scope_id(), layout.objects[*j].id, row, rep);
+    objects.iter().any(|j| id(j) == f.id).then_some(f)
 }
 
 /// The editor of repetition `rep` of field object `o` in row `row`.
@@ -4819,7 +4874,13 @@ fn tab_stop(
         (Some(p), Some((pto, ..)), Some(rec)) => {
             let pto = (pto & 0xFFF) as u32;
             let rows = portal_rows(doc, p, layout_to, rec, pto, found);
-            if rows.is_empty() {
+            if rows.is_empty() && doc.db.row_shows_layout(layout_to, pto, (to & 0xFFF) as u32) {
+                // The creation row shows the layout's own fields.
+                if doc.db.creates_related(layout_to, pto).is_none() {
+                    return false;
+                }
+                owner_of(doc, o, t, layout_to, record)
+            } else if rows.is_empty() {
                 // As `new_portal_row`, which draws no editor otherwise.
                 let modifiable = |t: &engine::Table| {
                     doc.db.field_access(t.id, field as u32) == fmp12::security::MODIFIABLE
@@ -4827,11 +4888,18 @@ fn tab_stop(
                 return (to & 0xFFF) as u32 == pto
                     && doc.db.creates_related(layout_to, pto).is_some()
                     && doc.db.table_of(pto).is_some_and(modifiable);
+            } else {
+                doc.db.table_of(pto).and_then(|x| {
+                    let drawn = &doc.db.windows.drawn;
+                    let owner = |&r| {
+                        drawn.set((layout_to, record), (pto, Some(r)));
+                        owner_of(doc, o, x.id, pto, Some(r))
+                    };
+                    let w = rows.iter().filter_map(owner).find(|w| w.1.is_some());
+                    drawn.clear();
+                    w
+                })
             }
-            doc.db.table_of(pto).and_then(|x| {
-                let owner = |&r| owner_of(doc, o, x.id, pto, Some(r));
-                rows.iter().filter_map(owner).find(|w| w.1.is_some())
-            })
         }
         _ => None,
     };
@@ -5095,6 +5163,18 @@ fn app_focus(ctx: &egui::Context) -> Option<(fmp12::scripts::FieldRef, String, (
         .then(|| (f.1, f.2, editing::selection(ctx, f.0)))
 }
 
+/// Whether field object `o`, without a record, is in a portal's row and of
+/// an occurrence beyond the portal's that typing does not create records
+/// of. 🔸 One whose relationship does is not entered.
+fn takes_draft(doc: &Doc, c: &DrawCtx, o: &fmp12::layouts::LayoutObject) -> bool {
+    let (_, pto, row) = c.at;
+    let to = o.field.map_or(0, |f| (f.0 & 0xFFF) as u32);
+    pto != c.layout_to
+        && row.is_some()
+        && !doc.db.row_shows_layout(c.layout_to, pto, to)
+        && doc.db.creates_related(pto, to).is_none()
+}
+
 /// What summary field `field` shows: the found set's value (FND-06 §2.3;
 /// a running one up to the record), or for a field of another occurrence,
 /// that of the records related to the layout's. In a portal row, a field
@@ -5109,7 +5189,7 @@ fn summary_value(
     let to = o.field.map_or(0, |f| (f.0 & 0xFFF) as u32);
     let (at_t, at_to, at_rec) = c.at;
     let own = to == at_to || t == at_t && !doc.db.is_related(at_to, to);
-    if own && at_to == c.layout_to {
+    if to == c.layout_to || own && at_to == c.layout_to {
         let (found, sort) = (c.found.records, c.found.sort);
         let shown = doc.shown(t, found, c.sort);
         return shown.sums.at(&doc.db, (t, field), rec, found, sort);
@@ -5363,6 +5443,40 @@ fn draw_field(
                     );
                     note_focus(ui.ctx(), id, o, rep, None);
                 }
+            }
+        }
+        // LAY-02 §2.12: a portal row's field with no related record, that no
+        // relationship makes, takes the typing and loses it at the commit,
+        // without a message.
+        (Mode::Browse, None)
+            if entry == FieldEntry::Editable
+                && matches!(o.display, 0 | 1)
+                && !is_calc
+                && !is_container
+                && takes_draft(doc, c, o)
+                && doc.db.field_access(t, field) == fmp12::security::MODIFIABLE =>
+        {
+            let id = field_id(ui.scope_id(), o.id, c.row(), rep);
+            if focus_wanted(ui.ctx(), c, o) {
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+            let mut s = c.drafts.borrow().get(&id).cloned().unwrap_or_default();
+            let at = display::edit_rect(o, lk, r, &s);
+            let e = display::put_editor(ui, at, lk.edit(&mut s).id(id));
+            if e.changed() {
+                c.drafts.borrow_mut().insert(id, s);
+            }
+            // Its row is the active one.
+            if e.gained_focus() {
+                events.push((o.id, event::OBJECT_ENTER));
+            }
+            if e.has_focus() {
+                note_focus(ui.ctx(), id, o, rep, c.at.2);
+            }
+            if e.lost_focus() {
+                let x = egui::Id::NULL.with(("bc_exit", o.id));
+                ui.data_mut(|d| d.insert_temp(x, (id, c.left_row())));
+                events.push((o.id, event::OBJECT_EXIT));
             }
         }
         (Mode::Find | Mode::Layout | Mode::Preview, _) | (Mode::Browse, None) => {}

@@ -2003,6 +2003,7 @@ recherche enregistrée ou en modifier les critères de recherche.",
         if !self.revertible() {
             return;
         }
+        self.m8.drafts.clear();
         // Other files' records go back with it (a portal's rows), or alone.
         let foreign = self.foreign_pending();
         // SCR-14 §2: a new record is removed.

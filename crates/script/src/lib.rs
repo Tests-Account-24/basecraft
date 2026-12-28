@@ -3220,43 +3220,66 @@ impl Engine {
         host.db().last_denied().map_or(Ok(()), Err)
     }
 
-    /// Replace Field Contents on field `f` of the found set.
+    /// Replace Field Contents on field `f` of `records`
+    /// ([`engine::replace::replaced_records`]).
     fn replace_contents(
         &mut self,
         host: &mut dyn Host,
         frame: &mut Frame,
         s: &Step,
         f: FieldRef,
+        records: &[(usize, usize)],
     ) -> Result<(), u32> {
-        let (table, _, rec) = Self::context(host);
+        let to = Self::context(host).1;
         let p = &s.raw_params;
         let auto_enter = p.byte(6).is_none_or(|b| b != 0);
         let w = host.window().clone();
         let db = host.db();
+        let table = db.table_of(f.to).ok_or(error::FIELD_MISSING)?.id;
+        let own = db.same_record(to, f.to);
         let rep = f.repetition.max(1).into();
         let key = engine::rep_key(f.field, rep);
         let field = db.table(table).and_then(|t| t.field(f.field)).cloned();
         if p.byte(1) == Some(3) {
             // Evaluated per record, with the script's variables.
             let c = calcs(s).into_iter().next().ok_or(error::UNAVAILABLE)?;
-            for i in 0..w.found.len() {
+            let (mut i, mut done) = (0, Ok(()));
+            for &(parent, r) in records {
+                // In the found set's order.
+                while w.found.get(i).is_some_and(|&x| x != parent) {
+                    i += 1;
+                }
                 host.window().current = i;
+                if !own {
+                    // 🔸 A related record is seen as the active portal row.
+                    let id = host.db().table(table).and_then(|t| t.records.get(r));
+                    let record = id.map_or(0, |x| x.id);
+                    host.window().portal_row = 1;
+                    host.window().portal_record = Some(PortalRecord {
+                        to: f.to,
+                        record,
+                        portal: 0,
+                        layout: w.layout,
+                        parent,
+                    });
+                }
                 let v = match self.eval(host, frame, &c) {
                     Ok(v) => v,
                     // An unreadable formula: on the first record.
                     Err(e) => {
-                        host.window().current = w.current;
-                        return Err(e);
+                        done = Err(e);
+                        break;
                     }
                 };
                 let db = host.db();
                 let text = db.store_value(table, f.field, &v);
                 let with = ReplaceWith::Value(text);
-                let one = [w.found[i]];
-                let _ = replace_field_contents(db, table, &one, key, &with, auto_enter);
+                let _ = replace_field_contents(db, table, &[r], key, &with, auto_enter);
             }
-            host.window().current = w.current;
-            return Ok(());
+            let now = host.window();
+            now.current = w.current;
+            (now.portal_row, now.portal_record) = (w.portal_row, w.portal_record);
+            return done;
         }
         if p.byte(1) == Some(2) {
             let (initial, increment) = match &field {
@@ -3271,9 +3294,9 @@ impl Engine {
                 ),
             };
             // SCR-13 §2.2 through fmstore::runtime::fieldsteps.
-            let (values, next) = fieldsteps::serials(&initial, increment, w.found.len());
+            let (values, next) = fieldsteps::serials(&initial, increment, records.len());
             let mut n = 0;
-            for (&r, v) in w.found.iter().zip(values) {
+            for (&(_, r), v) in records.iter().zip(values) {
                 let with = ReplaceWith::Value(v);
                 let db = host.db();
                 n += replace_field_contents(db, table, &[r], key, &with, auto_enter)
@@ -3286,13 +3309,16 @@ impl Engine {
             return Ok(());
         }
         let with = {
-            let r = rec.ok_or(error::RECORD_MISSING)?;
+            // The active portal row's, else the first related one's.
+            let r = Self::field_record(host, f)?.1;
+            let db = host.db();
             // As stored: a container's text is its file in the store.
             let seen = db.can_see(table, r, f.field);
             let text = db.stored_rep(table, r, f.field, rep).filter(|_| seen);
             ReplaceWith::Value(text.unwrap_or_default().to_string())
         };
-        replace_field_contents(host.db(), table, &w.found, key, &with, auto_enter)
+        let records: Vec<usize> = records.iter().map(|x| x.1).collect();
+        replace_field_contents(host.db(), table, &records, key, &with, auto_enter)
             .map_err(|_| error::FIELD_MISSING)?;
         Ok(())
     }
@@ -3597,7 +3623,7 @@ impl Engine {
                 // [134] perform auto-enter.
                 self.commit(host)?;
                 let f = s.inline_field().ok_or(error::FIELD_MISSING)?;
-                let table = Self::context(host).0;
+                let to = Self::context(host).1;
                 // 🔸 Find mode shows no record to replace in.
                 if host.window().mode == Mode::Find {
                     return Err(error::RECORD_MISSING);
@@ -3606,9 +3632,10 @@ impl Engine {
                 if let Some(code) = db.write_error(f.to) {
                     return Err(code);
                 }
-                if db.table_of(f.to).map(|t| t.id) != Some(table) {
+                if !db.same_record(to, f.to) && !db.is_related(to, f.to) {
                     return Err(error::FIELD_MISSING);
                 }
+                let table = db.table_of(f.to).ok_or(error::FIELD_MISSING)?.id;
                 // 🔸 A calculation or summary field: as Set Field (SCR-05).
                 let field = db.table(table).and_then(|t| t.field(f.field));
                 if field.is_some_and(|x| x.kind != fmp12::schema::FieldKind::Normal) {
@@ -3623,12 +3650,14 @@ impl Engine {
                 if let Some(q) = self.confirm(s.options & io::NO_DIALOG == 0, &ask, "Replace") {
                     return Ok(q);
                 }
+                let records = engine::replace::replaced_records(host.db(), to, &found, f.to);
                 if host.db().foreign(table).is_none() {
-                    self.replace_contents(host, frame, s, f)?;
+                    self.replace_contents(host, frame, s, f, &records)?;
                     return Ok(Flow::Next);
                 }
-                self.bulk_foreign(host, table, &found, false, |e, host| {
-                    e.replace_contents(host, frame, s, f)
+                let changed: Vec<usize> = records.iter().map(|x| x.1).collect();
+                self.bulk_foreign(host, table, &changed, false, |e, host| {
+                    e.replace_contents(host, frame, s, f, &records)
                 })?;
             }
             (StepParams::Other, id::PERFORM_FIND_REPLACE) => {

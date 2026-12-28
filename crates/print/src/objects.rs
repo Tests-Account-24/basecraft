@@ -28,18 +28,29 @@ pub fn hidden(db: &Database, o: &LayoutObject, c: Context) -> bool {
     })
 }
 
-/// `Self` of an object: its field's value for the record, else its text.
-/// ponytail: a related field (another table) reads as empty; callers that
-/// know the related record pass the value to [`conditional_style`].
+/// `Self` of an object: the value its field shows for the record (a field
+/// of another occurrence: the related record's), else its text.
 fn self_value(db: &Database, o: &LayoutObject, c: Context) -> Value {
     match (o.field, c.record) {
         (Some((to, f, rep)), Some(r)) => {
-            if db.table_of((to & 0xFFF) as u32).map(|t| t.id) == Some(c.table) {
-                db.shown_value(c.table, r, f as u32, rep.max(1) as u32, c.found)
-                    .unwrap_or_else(Value::empty)
-            } else {
-                Value::empty()
+            let to = (to & 0xFFF) as u32;
+            let Some(t) = db.table_of(to).map(|t| t.id) else {
+                return Value::empty();
+            };
+            let show = |r, found| db.shown_value(t, r, f as u32, rep.max(1) as u32, found);
+            // (Without a context occurrence, the table says it is its own.)
+            if t == c.table && (c.to == 0 || db.same_record(c.to, to)) {
+                return show(r, c.found).unwrap_or_else(Value::empty);
             }
+            let (from, r) = db.drawn_from(c.to, r, to);
+            let related = db.related(from, r, to);
+            let set = engine::FoundSet {
+                table: t,
+                records: &related,
+                sort: &[],
+            };
+            let first = related.first().and_then(|&r| show(r, Some(set)));
+            first.unwrap_or_else(Value::empty)
         }
         (Some(_), None) => Value::empty(),
         _ => Value::text(o.text.clone().unwrap_or_default()),
@@ -80,8 +91,11 @@ pub fn holds(db: &Database, k: &Condition, value: &Value, c: Context) -> bool {
         found: c.found,
         self_value: Some(value.clone()),
     };
-    src.and_then(|s| db.eval_source_in(&s, c.table, c.to, c.record, &scope).ok())
-        .is_some_and(|v| v.truth())
+    src.and_then(|s| {
+        db.eval_layout_source(&s, c.table, c.to, c.record, &scope, None)
+            .ok()
+    })
+    .is_some_and(|v| v.truth())
 }
 
 /// A stored value (`01`, `06`) as an operand: a month/day/year date as

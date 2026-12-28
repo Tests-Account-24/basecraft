@@ -286,8 +286,8 @@ fn journey_portal_on_another_files_table() {
     let db = Database::load(&f).unwrap();
     assert_eq!(db.tables.len(), 1);
     assert_eq!(db.tables[0].records.len(), 1);
-    let bytes = format!("{:?}", db.tables[0].records);
-    assert!(!bytes.contains("350") && !bytes.contains("103"));
+    let mut kept = db.tables[0].records[0].values.values();
+    assert!(!kept.any(|v| v == "350" || v == "103"));
     j.finish();
 }
 

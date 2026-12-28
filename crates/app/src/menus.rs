@@ -2296,7 +2296,7 @@ impl App {
         let any = browse && found > 0;
         let sorted = o.is_some_and(|o| self.sorted.get(&o) == Some(&true));
         // APP-07 §2.2: a portal row selected greys New and Duplicate.
-        let row = self.m8.portal_row.is_some();
+        let row = self.m8.portal_row.is_some_and(|r| r.2 != 0);
         vec![
             it(
                 "Nouvel enregistrement",

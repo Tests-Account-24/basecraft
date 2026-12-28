@@ -1764,7 +1764,8 @@ impl Engine {
                         .filter_map(|i| related.get(i as usize - 1))
                         .map(|&rr| {
                             // The row's record, or the one its field shows.
-                            let at = db.row_record((pto & 0xFFF) as u32, rr, occ);
+                            let row = ((pto & 0xFFF) as u32, rr);
+                            let at = db.row_field_record((to, r), row, occ);
                             let shown: Vec<String> =
                                 (rep..rep + n).map(|i| value(occ, f, i, at)).collect();
                             editsteps::repetitions_value(&shown)
