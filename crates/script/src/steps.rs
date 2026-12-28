@@ -547,23 +547,8 @@ impl Engine {
                     return Err(error::FIELD_MISSING);
                 }
                 let v = self.field_value(host, f).ok_or(error::RECORD_MISSING)?;
-                let is_text = host
-                    .db()
-                    .table(table)
-                    .and_then(|t| t.field(f.field))
-                    .is_some_and(|x| x.data_type == fmp12::schema::DataType::Text);
                 let crit = if v.is_empty() {
                     "=".to_string()
-                } else if is_text {
-                    // FND-01: `\` makes an operator literal text.
-                    let mut c = String::from("==");
-                    for x in v.chars() {
-                        if !x.is_alphanumeric() && !x.is_whitespace() {
-                            c.push('\\');
-                        }
-                        c.push(x);
-                    }
-                    c
                 } else {
                     format!("=={v}")
                 };
