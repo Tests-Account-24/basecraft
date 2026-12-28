@@ -209,7 +209,11 @@ pub fn quick_find(
     }
     let hit = |f: &QField, k: usize, id: RecordId| {
         let m = &f.matchers[k];
-        let one = |r: RecordId| env.quick_hit(m, f.ty, f.lang, &f.table.value(r, f.name));
+        // Any repetition, as a find does.
+        let one = |r: RecordId| {
+            (1..=f.table.repetitions(f.name))
+                .any(|n| env.quick_hit(m, f.ty, f.lang, &f.table.repetition(r, f.name, n)))
+        };
         match f.occurrence {
             None => one(id),
             Some(o) => ctx.related(id, o).into_iter().any(one),

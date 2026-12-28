@@ -342,11 +342,6 @@ pub fn find_related<T: Table + ?Sized>(
         }
         compiled.push((r.omit, own, related));
     }
-    let meets = |t: &dyn Table, crits: &[Compiled], id: RecordId| {
-        crits
-            .iter()
-            .all(|(f, ty, lang, c)| env.matches(c, *ty, *lang, id, &t.value(id, f)))
-    };
     let all = table.records();
     let mut found: HashSet<RecordId> = match compiled.first() {
         Some((true, ..)) => all.iter().copied().collect(),
@@ -354,13 +349,11 @@ pub fn find_related<T: Table + ?Sized>(
     };
     for (omit, own, related) in &compiled {
         for &id in &all {
-            let hit = own
-                .iter()
-                .all(|(f, ty, lang, c)| env.matches(c, *ty, *lang, id, &table.value(id, f)))
+            let hit = own.iter().all(|c| env.meets(table, c, id))
                 && related.iter().all(|(occ, t, crits)| {
                     ctx.related(id, occ)
                         .into_iter()
-                        .any(|child| meets(*t, crits, child))
+                        .any(|child| crits.iter().all(|c| env.meets(*t, c, child)))
                 });
             if hit && *omit {
                 found.remove(&id);
@@ -1127,6 +1120,15 @@ impl Env {
         Some((us, us + span - 1))
     }
 
+    /// A date operand of a comparison or a range: `//` is today there too
+    /// (FND-01 §2.1), else [`Self::date_period`].
+    fn date_operand(&self, s: &str) -> Result<(i64, i64), ()> {
+        match s {
+            "//" => Ok((self.today, self.today)),
+            s => self.date_period(s),
+        }
+    }
+
     /// The days a date criterion names: a year (`2020`), a month
     /// (`01/2020`) or a day. `Err` is alert V.
     fn date_period(&self, s: &str) -> Result<(i64, i64), ()> {
@@ -1208,7 +1210,7 @@ impl Env {
         if !self.date_like(d) && !year {
             return Ok(None);
         }
-        let days = self.date_period(d)?;
+        let days = self.date_operand(d)?;
         if rest.is_empty() {
             return Ok(Some((days, None)));
         }
@@ -1238,7 +1240,7 @@ impl Env {
                 _ => None,
             },
             FieldType::Date => {
-                let (a, b) = self.date_period(s).map_err(invalid)?;
+                let (a, b) = self.date_operand(s).map_err(invalid)?;
                 Some(int((a.into(), b.into())))
             }
             FieldType::Time => Some(int(self.time_period(s).ok_or_else(|| {
@@ -1248,6 +1250,23 @@ impl Env {
             })?)),
             FieldType::Timestamp => self.timestamp_period(s).map_err(invalid)?.map(int),
         })
+    }
+
+    /// Whether record `id` of `table` meets a criterion: with one of the
+    /// field's repetitions (REC-04 §2.5: the index holds a value written in
+    /// any of them), and for `=` with every repetition empty (🔸).
+    fn meets<T: Table + ?Sized>(
+        &self,
+        table: &T,
+        (field, ty, lang, c): &Compiled,
+        id: RecordId,
+    ) -> bool {
+        let mut reps = 1..=table.repetitions(field);
+        let hit = |r: usize| self.matches(c, *ty, *lang, id, &table.repetition(id, field, r));
+        match c {
+            Crit::Empty => reps.all(hit),
+            _ => reps.any(hit),
+        }
     }
 
     fn compile<T: Table + ?Sized>(
