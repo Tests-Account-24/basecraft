@@ -11,10 +11,24 @@ use crate::value::Value;
 use serde_json::{Map, Value as J};
 use std::sync::Arc;
 
+/// `""` and the file's own name are the current file (CAL-20 §2.1).
+fn is_here(ev: &mut Evaluator, file: &str) -> bool {
+    file.is_empty()
+        || (ev.ctx.get("FileName"))
+            .is_some_and(|n| n.to_text().to_lowercase() == file.to_lowercase())
+}
+
 fn schema(ev: &mut Evaluator, file: &str) -> Result<Arc<Schema>, EvalError> {
+    let file = if is_here(ev, file) { "" } else { file };
     ev.ctx
         .schema(file)
         .ok_or_else(|| EvalError::new(code::FILE_MISSING, format!("file {file} is not open")))
+}
+
+fn with_objects(ev: &mut Evaluator) -> Result<Arc<Schema>, EvalError> {
+    ev.ctx
+        .schema_with_objects()
+        .ok_or_else(|| EvalError::new(code::FILE_MISSING, "no file is open"))
 }
 
 fn lines<I: IntoIterator<Item = String>>(items: I) -> R {
@@ -128,7 +142,12 @@ fn object_names(objects: &[LayoutObject], out: &mut Vec<String>) {
 }
 
 pub fn layout_object_names(ev: &mut Evaluator, a: &[Value]) -> R {
-    let s = schema(ev, &txt(a, 0))?;
+    let file = txt(a, 0);
+    let s = if is_here(ev, &file) {
+        with_objects(ev)?
+    } else {
+        schema(ev, &file)?
+    };
     let name = txt(a, 1);
     if name.is_empty() {
         return Ok(Value::empty());
@@ -144,7 +163,7 @@ pub fn layout_object_names(ev: &mut Evaluator, a: &[Value]) -> R {
 // Find mode" off, Quick Find, privileges) need data the schema does not
 // carry; only summary, global and container fields are left out.
 pub fn get_fields_on_layout(ev: &mut Evaluator, a: &[Value]) -> R {
-    let s = schema(ev, "")?;
+    let s = with_objects(ev)?;
     let l = layout(&s, &txt(a, 0))?;
     let mut fields = Map::new();
     for f in layout_fields(l) {
@@ -207,6 +226,12 @@ pub fn relation_info(ev: &mut Evaluator, a: &[Value]) -> R {
             format!("table {me} is missing"),
         ));
     }
+    let here = Some(s.file.clone())
+        .filter(|f| !f.is_empty())
+        .or_else(|| ev.ctx.get("FileName").map(|v| v.to_text()))
+        .unwrap_or_default();
+    // An occurrence of another file has the host's `source` or none.
+    let local = |o: &Occurrence| o.table == 0 || s.base_tables.iter().any(|t| t.id == o.table);
     let mut blocks = vec![];
     for r in &s.relationships {
         let mine_left = r.left.eq_ignore_ascii_case(&me);
@@ -220,9 +245,11 @@ pub fn relation_info(ev: &mut Evaluator, a: &[Value]) -> R {
         };
         let source = s
             .occurrence(other)
-            .map(|o| o.source.clone())
-            .filter(|x| !x.is_empty())
-            .unwrap_or_else(|| s.file.clone());
+            .map(|o| match o.source.as_str() {
+                "" if local(o) => here.clone(),
+                x => x.to_string(),
+            })
+            .unwrap_or_default();
         let words: Vec<&str> = [
             (opts.delete, "Delete"),
             (opts.create, "Create"),
