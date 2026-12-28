@@ -18,6 +18,10 @@ use fmp12::triggers::{Trigger, event};
 
 use crate::{App, Mode};
 
+/// A trigger that runs: its event and the layout object it is on (`None`:
+/// the layout's or the file's).
+pub(crate) type Fired = (u16, Option<u64>);
+
 impl App {
     /// The current layout's trigger for `ev` in the current mode (none in
     /// Layout mode).
@@ -51,7 +55,7 @@ impl App {
     pub(crate) fn fire_file(&mut self, ev: u16) {
         if let Some(t) = self.doc.as_ref().and_then(|d| d.triggers.file(ev)) {
             self.trigger_queue
-                .push_back((t.script, t.parameter.clone()));
+                .push_back((t.script, t.parameter.clone(), (ev, None)));
         }
     }
 
@@ -67,23 +71,32 @@ impl App {
 
     /// Runs a "pre" trigger's script now, before its event. False when the
     /// script returns False (a non-empty result that is not true), which
-    /// cancels the event, as in FileMaker. No trigger, or a script already
-    /// running, lets the event happen.
-    ///
-    /// ponytail: a script that waits (a dialog, a pause) lets the event
-    /// happen at once instead of after its answer.
-    pub(crate) fn run_pre(&mut self, t: Option<Trigger>, info: script::TriggerInfo) -> bool {
+    /// cancels the event, as in FileMaker, and when it waits (a dialog, a
+    /// pause): the event is then held back ([`App::pre_runs`]) and the
+    /// caller gives [`App::or_later`] what does it again once the script
+    /// ended. No trigger, or another script already running, lets the event
+    /// happen.
+    pub(crate) fn run_pre(
+        &mut self,
+        t: Option<Trigger>,
+        object: Option<u64>,
+        info: script::TriggerInfo,
+    ) -> bool {
         let Some(t) = t else { return true };
-        if self.active.is_some() || self.engine.is_none() {
+        let key = (t.event, object);
+        if self.leaving.passed.contains(&key) {
             return true;
+        }
+        if self.active.is_some() || self.engine.is_none() {
+            return !self.pre_asks();
         }
         let value = self.trigger_value(t.parameter);
         if let Some(e) = self.engine.as_mut() {
             e.trigger = info;
         }
-        let was = std::mem::replace(&mut self.from_trigger, true);
         let r = self.with_host(|e, h| {
             let mut run = e.start(h, t.script, value);
+            run.fired_by(h, key.0, key.1);
             let mut st = run.resume(e, h, script::Answer::Start);
             // A long pre-trigger runs to its end: its result decides.
             while matches!(st, script::Status::Suspended(script::Suspend::Busy)) {
@@ -91,52 +104,255 @@ impl App {
             }
             (run, st)
         });
-        let Some((run, st)) = r else {
-            self.from_trigger = was;
-            return true;
+        let Some((run, st)) = r else { return true };
+        let (ok, waits) = match &st {
+            script::Status::Finished(o) => (o.result.is_empty() || o.result.truth(), None),
+            script::Status::Suspended(_) => (false, Some(key)),
         };
-        let ok = match &st {
-            script::Status::Finished(o) => {
-                self.from_trigger = was;
-                o.result.is_empty() || o.result.truth()
-            }
-            script::Status::Suspended(_) => true,
-        };
-        self.after(run, st, 0.0);
+        self.after(run, st, 0.0, waits);
         ok
     }
 
-    /// OnModeExit, before leaving the current mode: false keeps it.
-    pub(crate) fn mode_exit(&mut self) -> bool {
+    /// [`App::run_pre`] for the triggers of one event, until one says no.
+    fn run_pres(
+        &mut self,
+        list: impl IntoIterator<Item = (Option<Trigger>, Option<u64>)>,
+        info: &script::TriggerInfo,
+    ) -> bool {
+        let mut ran = Vec::new();
+        for (t, object) in list {
+            let key = t.as_ref().map(|t| (t.event, object));
+            if !self.run_pre(t, object, info.clone()) {
+                if self.pre_runs() {
+                    self.leaving.passed.append(&mut ran);
+                }
+                return false;
+            }
+            ran.extend(key);
+        }
+        true
+    }
+
+    /// The script of a "pre" trigger waits, and its event with it.
+    pub(crate) fn pre_runs(&self) -> bool {
+        self.active.as_ref().is_some_and(|a| a.pre.is_some())
+    }
+
+    /// [`App::pre_runs`], for the user: what he does meanwhile that such an
+    /// event comes before is not done. Not so for the script's own
+    /// requests to the application (Save a Copy as, Print).
+    pub(crate) fn pre_asks(&self) -> bool {
+        let user = |w: &script::Suspend| {
+            matches!(w, script::Suspend::Dialog(_) | script::Suspend::Pause(_))
+        };
+        self.pre_runs() && self.active.as_ref().is_some_and(|a| user(&a.wait))
+    }
+
+    /// The script the event of trigger `key` waited for ended: `ok`, what
+    /// was held back is done again, without running the trigger again.
+    pub(crate) fn pre_done(&mut self, key: Fired, ok: bool) {
+        let again = self.leaving.again.take();
+        let refused = self.leaving.refused.take();
+        let clicked = std::mem::take(&mut self.leaving.clicked);
+        if !ok {
+            self.leaving.passed.clear();
+            self.leaving.shortcut = None;
+            self.leaving.was_in = None;
+            if let Some(f) = refused {
+                f(self);
+            }
+            return;
+        }
+        self.leaving.passed.push(key);
+        match again {
+            Some(f) => f(self),
+            // A click on the background: nothing but the commit.
+            None if key.0 == event::RECORD_COMMIT => {
+                self.commit_record();
+            }
+            None => {}
+        }
+        if self.pre_runs() {
+            // Another trigger of the same action waits now.
+            self.leaving.clicked = clicked;
+        } else {
+            if self.leaving.replay.is_none() {
+                self.leaving.passed.clear();
+            }
+            (self.pending_step, self.pending_script) = clicked;
+        }
+    }
+
+    /// OnModeExit, before leaving the current mode: false keeps it;
+    /// `again` changes the mode once the script has been answered.
+    pub(crate) fn mode_exit(&mut self, again: impl FnOnce(&mut App) + 'static) -> bool {
         let t = self.layout_trigger(event::MODE_EXIT);
-        self.run_pre(t, Default::default())
+        let ok = self.run_pre(t, None, Default::default());
+        self.or_later(ok, again)
     }
 
     /// OnRecordRevert, before Revert Record: false keeps the changes.
     pub(crate) fn record_revert(&mut self) -> bool {
         let t = self.layout_trigger(event::RECORD_REVERT);
-        self.run_pre(t, Default::default())
+        self.run_pre(t, None, Default::default())
     }
 
-    /// OnWindowClose (and OnLastWindowClose for the file's last window),
-    /// before window `name` closes: false keeps it open.
+    /// Before window `name` closes: OnLayoutExit when it is the front one,
+    /// OnWindowClose, and OnLastWindowClose for the file's last window.
+    /// False keeps it open; `again` closes it once a script has been
+    /// answered.
     ///
-    /// ponytail: the script runs in the front window, also when a
-    /// background window closes.
-    pub(crate) fn window_close(&mut self, name: &str) -> bool {
-        let last = self.window_names().len() == 1 && name == self.front_name();
-        let t = self
-            .doc
-            .as_ref()
-            .and_then(|d| d.triggers.file(event::WINDOW_CLOSE).cloned());
-        if !self.run_pre(t, Default::default()) {
-            return false;
+    /// ponytail: the scripts run in the front window, also when a
+    /// background window closes (without OnLayoutExit then).
+    pub(crate) fn window_close(
+        &mut self,
+        name: &str,
+        again: impl FnOnce(&mut App) + 'static,
+    ) -> bool {
+        let front = name == self.front_name();
+        let last = front && self.window_names().len() == 1;
+        let file = |ev| self.doc.as_ref().and_then(|d| d.triggers.file(ev).cloned());
+        let list = [
+            self.layout_trigger(event::LAYOUT_EXIT).filter(|_| front),
+            file(event::WINDOW_CLOSE),
+            file(event::LAST_WINDOW_CLOSE).filter(|_| last),
+        ];
+        let ok = self.run_pres(list.map(|t| (t, None)), &Default::default());
+        self.or_later(ok, again)
+    }
+
+    /// The events of field objects, in order: OnObjectValidate, OnObjectSave
+    /// and OnObjectExit, which can keep the field, then the others.
+    pub(crate) fn object_events(&mut self, ctx: &egui::Context, events: Vec<(u64, u16)>) {
+        let mut kept = None;
+        let mut entered = Vec::new();
+        let tabbed = self.objs.left;
+        let mut events = events.into_iter();
+        while let Some((o, ev)) = events.next() {
+            if kept == Some(o) {
+                continue;
+            }
+            match ev {
+                event::OBJECT_VALIDATE | event::OBJECT_SAVE | event::OBJECT_EXIT => {
+                    // ponytail: OnObjectSave waits for no other script.
+                    if ev == event::OBJECT_SAVE && self.active.is_some() {
+                        self.fire_object(o, ev);
+                        continue;
+                    }
+                    let t = self.object_trigger(o, ev);
+                    let ok = self.run_pre(t, Some(o), Default::default());
+                    if self.pre_runs() {
+                        // This event and what follows it wait.
+                        let enter = |o| (o, event::OBJECT_ENTER);
+                        let rest = [(o, ev)].into_iter().chain(events);
+                        let rest = rest.chain(entered.into_iter().map(enter)).collect();
+                        self.objs.left = tabbed;
+                        return self.hold_events(ctx, o, ev, rest);
+                    }
+                    match ev {
+                        event::OBJECT_VALIDATE if ok => {
+                            if !self.tab_valid(ctx, o) {
+                                kept = Some(o);
+                            }
+                        }
+                        event::OBJECT_VALIDATE | event::OBJECT_SAVE if !ok => {
+                            // The field keeps the focus and stays modified;
+                            // its later events do not fire (SCR-04 §2.4).
+                            kept = Some(o);
+                            self.stay_in_field();
+                            self.still_modified(ctx, o);
+                            self.keep_left(ctx, o);
+                        }
+                        event::OBJECT_EXIT => {
+                            // OnObjectExit's False keeps the focus in the field.
+                            self.objs.left.take_if(|l| l.0 == o);
+                            if !ok {
+                                kept = Some(o);
+                                self.stay_in_field();
+                                self.keep_left(ctx, o);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                event::OBJECT_ENTER => entered.push(o),
+                _ => self.fire_object(o, ev),
+            }
         }
-        let t = self
-            .doc
-            .as_ref()
-            .and_then(|d| d.triggers.file(event::LAST_WINDOW_CLOSE).cloned());
-        !last || self.run_pre(t, Default::default())
+        // Entering another field, unless the one left kept the focus.
+        for o in entered.into_iter().filter(|_| kept.is_none()) {
+            self.m8.focus = Some(o);
+            self.m8.portal_row = self.m8.entered_row;
+            self.fire_object(o, event::OBJECT_ENTER);
+        }
+    }
+
+    /// The trigger `ev` of field object `o` waits: `rest`, that event first,
+    /// goes on once its script lets it, with the click or the shortcut that
+    /// left the field. Its False gives the field the focus back.
+    fn hold_events(&mut self, ctx: &egui::Context, o: u64, ev: u16, rest: Vec<(u64, u16)>) {
+        self.leaving.clicked = (self.pending_step.take(), self.pending_script.take());
+        self.leaving.shortcut = self.edits.held.take();
+        self.stay_in_field();
+        let c = ctx.clone();
+        self.leaving.again = Some(Box::new(move |a| {
+            let tabbed = a.objs.left.filter(|l| l.0 == o);
+            let mut queue = rest.iter().chain(&a.obj_events);
+            match queue.find(|e| e.1 == event::OBJECT_ENTER).map(|e| e.0) {
+                // The field entered lost the focus to the dialog.
+                Some(next) => {
+                    let out = (next, event::OBJECT_EXIT);
+                    if a.obj_events.contains(&out) {
+                        a.obj_events.retain(|e| *e != out);
+                        a.back_to(&c, next);
+                    }
+                }
+                // Tab's next field took no focus under the dialog.
+                None => a.leaving.back = tabbed.map(|(_, next, row)| (next, row, None)),
+            }
+            a.object_events(&c, rest);
+        }));
+        let c = ctx.clone();
+        self.leaving.refused = Some(Box::new(move |a| {
+            a.obj_events.clear();
+            a.objs.left = None;
+            if ev != event::OBJECT_EXIT {
+                a.still_modified(&c, o);
+            }
+            // The next field was not entered: nothing leaves it.
+            if let Some(f) = crate::toolbar::last_focus(&c) {
+                c.data_mut(|d| d.remove_temp::<String>(f.id.with("before")));
+                c.memory_mut(|m| m.surrender_focus(f.id));
+            }
+            a.back_to(&c, o);
+        }));
+    }
+
+    /// Field object `o`, left: its editor and its portal row.
+    fn left_at(ctx: &egui::Context, o: u64) -> Option<(egui::Id, Option<usize>)> {
+        ctx.data(|d| d.get_temp(egui::Id::NULL.with(("bc_exit", o))))
+    }
+
+    fn keep_left(&mut self, ctx: &egui::Context, o: u64) {
+        if let Some((edit, row)) = Self::left_at(ctx, o) {
+            self.keep_field(ctx, o, edit, row);
+        }
+    }
+
+    /// [`App::keep_left`] once no dialog is open.
+    fn back_to(&mut self, ctx: &egui::Context, o: u64) {
+        self.leaving.back = Self::left_at(ctx, o).map(|(edit, row)| (o, row, Some(edit)));
+        ctx.request_repaint();
+    }
+
+    /// Field object `o`, whose value was not accepted, is validated again
+    /// when it is left again.
+    fn still_modified(&self, ctx: &egui::Context, o: u64) {
+        type Left = (egui::Id, egui::Id, Option<usize>);
+        let v = egui::Id::NULL.with(("bc_validate", o));
+        if let Some((_, m, _)) = ctx.data(|d| d.get_temp::<Left>(v)) {
+            ctx.data_mut(|d| d.insert_temp(m, true));
+        }
     }
 
     /// OnObjectKeystroke (the field with the focus) then OnLayoutKeystroke,
@@ -149,6 +365,21 @@ impl App {
         if self.active.is_some() {
             return;
         }
+        // The keystrokes held back, their trigger answered.
+        let replay = self.leaving.replay.take();
+        if let Some((edit, keys)) = replay.clone() {
+            if let Some(edit) = edit {
+                ctx.memory_mut(|m| m.request_focus(edit));
+            }
+            ctx.input_mut(|i| drop(i.events.splice(0..0, keys)));
+        }
+        self.filter_keystrokes(ctx);
+        if replay.is_some() && !self.pre_runs() {
+            self.leaving.passed.clear();
+        }
+    }
+
+    fn filter_keystrokes(&mut self, ctx: &egui::Context) {
         let focused =
             crate::toolbar::last_focus(ctx).is_some_and(|f| ctx.memory(|m| m.has_focus(f.id)));
         let obj = self
@@ -163,16 +394,27 @@ impl App {
         let (events, mods) = ctx.input(|i| (i.events.clone(), i.modifiers));
         let mut drop = Vec::new();
         for (n, e) in events.iter().enumerate() {
-            let Some((keystroke, m)) = keystroke(e, mods) else {
+            let Some((key, m)) = keystroke(e, mods) else {
                 continue;
             };
             let info = script::TriggerInfo {
-                keystroke,
+                keystroke: key,
                 modifier_keys: modifier_keys(m),
                 ..Default::default()
             };
-            if !(self.run_pre(obj.clone(), info.clone()) && self.run_pre(lay.clone(), info)) {
-                drop.push(n);
+            let list = [(obj.clone(), self.objs.focus), (lay.clone(), None)];
+            if self.run_pres(list, &info) {
+                // The next one is another keystroke.
+                self.leaving.passed.clear();
+                continue;
+            }
+            drop.push(n);
+            if self.pre_runs() {
+                // This keystroke and the next ones wait for the answer.
+                let more = (n + 1..events.len()).filter(|&k| keystroke(&events[k], mods).is_some());
+                drop.extend(more);
+                self.hold_keys(ctx, drop.iter().map(|&k| events[k].clone()));
+                break;
             }
         }
         if !drop.is_empty() {
@@ -184,6 +426,37 @@ impl App {
                 });
             });
         }
+    }
+
+    /// The keystrokes `keys` wait for a trigger's script; the field keeps
+    /// the focus whatever it answers.
+    fn hold_keys(&mut self, ctx: &egui::Context, keys: impl Iterator<Item = egui::Event>) {
+        let edit = crate::toolbar::last_focus(ctx).map(|f| f.id);
+        let edit = edit.filter(|e| ctx.memory(|m| m.has_focus(*e)));
+        let keys: Vec<_> = keys.collect();
+        let c = ctx.clone();
+        let stay = move |a: &mut App| {
+            // Its editor lost the focus to the dialog.
+            let left = |e: &(u64, u16)| {
+                e.1 == event::OBJECT_EXIT
+                    && Self::left_at(&c, e.0).is_some_and(|x| Some(x.0) == edit)
+            };
+            let Some(o) = a.obj_events.iter().find(|e| left(e)).map(|e| e.0) else {
+                return;
+            };
+            if a.obj_events.contains(&(o, event::OBJECT_VALIDATE)) {
+                a.still_modified(&c, o);
+            }
+            a.obj_events.retain(|e| e.0 != o);
+            a.objs.left = None;
+            a.back_to(&c, o);
+        };
+        let again = stay.clone();
+        self.leaving.again = Some(Box::new(move |a| {
+            again(a);
+            a.leaving.replay = Some((edit, keys));
+        }));
+        self.leaving.refused = Some(Box::new(stay));
     }
 
     /// OnPanelSwitch of the tab and slide controls whose front panel changed
@@ -225,7 +498,10 @@ impl App {
                 ..Default::default()
             };
             let t = self.object_trigger(tc, event::PANEL_SWITCH);
-            if !self.run_pre(t, info) {
+            if !self.run_pre(t, Some(tc), info) {
+                self.or_later(false, move |a| {
+                    a.tabs.insert(tc, to);
+                });
                 match before.get(&tc) {
                     Some(p) => self.tabs.insert(tc, *p),
                     None => self.tabs.remove(&tc),
@@ -275,8 +551,9 @@ impl App {
             rows.join(",")
         );
         let script = trig.script;
+        let param = Calc(fmp12::save::text_literal_tokens(&param));
         self.trigger_queue
-            .push_back((script, Some(Calc(fmp12::save::text_literal_tokens(&param)))));
+            .push_back((script, Some(param), (event::WINDOW_TRANSACTION, None)));
     }
 }
 

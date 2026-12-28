@@ -1707,14 +1707,14 @@ impl App {
 
     pub fn toggle_preview(&mut self) {
         if self.mode() == Mode::Preview {
-            if !self.mode_exit() {
+            if !self.mode_exit(Self::toggle_preview) {
                 return;
             }
             self.mode = Some(Mode::Browse);
             self.fire(event::MODE_ENTER);
         } else if self.mode() != Mode::Layout
             && self.commit_then(Self::toggle_preview)
-            && self.mode_exit()
+            && self.mode_exit(Self::toggle_preview)
         {
             self.mode = Some(Mode::Preview);
             self.page = 0;
@@ -1727,7 +1727,7 @@ impl App {
         match self.mode() {
             Mode::Layout => self.leave_layout(design::Then::Exit),
             Mode::Browse => {}
-            _ if !self.mode_exit() => {}
+            _ if !self.mode_exit(Self::browse_mode) => {}
             _ => {
                 self.mode = Some(Mode::Browse);
                 self.fire(event::MODE_ENTER);
@@ -1736,7 +1736,7 @@ impl App {
     }
 
     pub(crate) fn cancel_find(&mut self) {
-        if !self.mode_exit() {
+        if !self.mode_exit(Self::cancel_find) {
             return;
         }
         self.mode = Some(Mode::Browse);
@@ -1796,7 +1796,13 @@ impl App {
                 return None;
             }
         };
-        if !self.mode_exit() {
+        let again = move |a: &mut Self| match extend {
+            None => a.perform_find(),
+            Some(_) => {
+                a.find_combined(extend);
+            }
+        };
+        if !self.mode_exit(again) {
             return None;
         }
         let n = found.len();

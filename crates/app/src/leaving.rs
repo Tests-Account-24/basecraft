@@ -30,16 +30,27 @@ type Back = (u64, Option<usize>, Option<egui::Id>);
 
 #[derive(Default)]
 pub(crate) struct State {
-    again: Option<Again>,
+    pub again: Option<Again>,
     /// The fields the validation alert is about: table, record id, field.
     at_fault: Vec<(u32, u32, u32)>,
     /// The alert came from Tab: nothing is committed.
     tabbed: Option<Tabbed>,
-    back: Option<Back>,
+    pub back: Option<Back>,
     /// The field a shortcut left: active again where the shortcut goes.
     pub was_in: Option<u64>,
     /// An alert that stopped quitting was answered: quit again.
     pub quit: bool,
+    /// The "pre" triggers whose event may happen: not run again while the
+    /// action they held back is done again.
+    pub passed: Vec<triggers::Fired>,
+    /// What a held back event's False does.
+    pub refused: Option<Again>,
+    /// The button step, script and shortcut that made the user leave the
+    /// field whose trigger waits.
+    pub clicked: (Option<fmp12::scripts::Step>, Option<u32>),
+    pub shortcut: Option<(u32, Vec<egui::Event>)>,
+    /// Keystrokes a trigger held back, for the editor that had the focus.
+    pub replay: Option<(Option<egui::Id>, Vec<egui::Event>)>,
     parked: Vec<Parked>,
 }
 
@@ -83,11 +94,12 @@ impl App {
         self.m5.ask_save || self.alert.is_some()
     }
 
-    /// `ok` is what a commit gave. When an alert says why not, `again` is
-    /// done once it is answered: the whole action from its start, whose
-    /// commit then has nothing left to do.
+    /// `ok` is what a commit or a "pre" trigger gave. When an alert says
+    /// why not, or the trigger's script waits, `again` is done once it is
+    /// answered: the whole action from its start, whose commit then has
+    /// nothing left to do.
     pub(crate) fn or_later(&mut self, ok: bool, again: impl FnOnce(&mut App) + 'static) -> bool {
-        if !ok && self.asking() && self.leaving.again.is_none() {
+        if !ok && (self.asking() || self.pre_runs()) && self.leaving.again.is_none() {
             self.leaving.again = Some(Box::new(again));
         }
         ok
@@ -102,12 +114,12 @@ impl App {
 
     /// The record was left (`ok`): the action kept is done. Refused, it
     /// waits for the next alert, or is dropped when none came.
-    fn go_on(&mut self, ok: bool) {
+    pub(crate) fn go_on(&mut self, ok: bool) {
         if ok {
             if let Some(f) = self.leaving.again.take() {
                 f(self);
             }
-        } else if !self.asking() {
+        } else if !self.asking() && !self.pre_runs() {
             self.leaving.again = None;
         }
     }
@@ -160,7 +172,7 @@ impl App {
     /// Gives the focus an answer asked for ([`Self::stay`]); egui gives a
     /// field none while an alert is the top layer.
     pub(crate) fn back_in_field(&mut self, ctx: &egui::Context) {
-        if self.asking() {
+        if self.asking() || self.pre_runs() {
             return;
         }
         // An alert taken away without an answer.
@@ -168,11 +180,14 @@ impl App {
         if ctx.memory(|m| m.top_modal_layer().is_some()) {
             return;
         }
+        if let Some(held) = self.leaving.shortcut.take() {
+            self.edits.held = Some(held);
+        }
         let Some((o, row, edit)) = self.leaving.back.take() else {
             return;
         };
         match edit {
-            Some(edit) if ctx.memory(|m| m.has_focus(edit)) => {}
+            Some(edit) if ctx.memory(|m| m.has_focus(edit)) => self.objs.focus = Some(o),
             Some(edit) => self.keep_field(ctx, o, edit, row),
             None => {
                 self.objs.focus = Some(o);
@@ -325,6 +340,7 @@ impl App {
         let errs: Vec<_> = errs.into_iter().map(|e| (t, r, e)).collect();
         self.invalid(&errs);
         self.leaving.tabbed = Some(tabbed);
+        self.leaving.back = None;
         // The next field was not entered: nothing leaves it.
         if let Some(f) = toolbar::last_focus(ctx) {
             ctx.data_mut(|d| d.remove_temp::<String>(f.id.with("before")));

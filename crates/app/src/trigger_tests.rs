@@ -515,7 +515,7 @@ fn script_steps_fire_triggers() {
         steps,
     });
     app.trigger_queue.clear();
-    app.start_run(false, move |e, h| e.start(h, 95, None));
+    app.start_run(move |e, h| e.start(h, 95, None));
     assert_eq!(app.mode(), Mode::Browse);
     let g =
         |app: &App, v: &str| app.engine.as_ref().unwrap().session.globals[&(v.into(), 1)].to_text();
@@ -652,4 +652,405 @@ fn clearing_an_empty_field_is_not_a_change() {
     assert_eq!(data_fingerprint(&db), before);
     db.tables[0].records[r].values.insert(f, "x".into());
     assert_ne!(data_fingerprint(&db), before);
+}
+
+/// Script `sid`: `$$<var>` + 1, « Yes » / « No », then
+/// Exit Script [ Yes was chosen ].
+fn asker(app: &mut App, sid: u32, var: &str) {
+    script(
+        app,
+        sid,
+        var,
+        &format!("$${var} + 1"),
+        Some("Get ( LastMessageChoice ) = 1"),
+    );
+    let button = |l: &str| fmp12::scripts::DialogButton {
+        label: Some(calc(app, l)),
+        commit: true,
+    };
+    let mut ask = Step::new(id::SHOW_CUSTOM_DIALOG);
+    ask.params = StepParams::ShowCustomDialog {
+        title: None,
+        message: Some(calc(app, "\"Sure?\"")),
+        buttons: vec![button("\"Yes\""), button("\"No\"")],
+        inputs: Default::default(),
+    };
+    let e = app.engine.as_mut().unwrap();
+    let s = e.scripts.iter_mut().find(|s| s.id == sid).unwrap();
+    s.steps.insert(1, ask);
+}
+
+fn choose(h: &mut Harness<'_, App>, button: &str) {
+    assert!(h.state().active.is_some(), "the script asks");
+    h.get_by_label(button).click();
+    h.run_steps(5);
+    assert!(h.state().active.is_none());
+}
+
+fn ctrl(h: &mut Harness<'_, App>, k: egui::Key) {
+    h.key_press_modifiers(egui::Modifiers::COMMAND, k);
+    h.run_steps(5);
+}
+
+/// OnRecordCommit's script asks: nothing is committed before the answer.
+/// No keeps the record open and drops what was to follow the commit; Yes
+/// commits and does it, the script run once.
+#[test]
+fn record_commit_waits_for_a_dialog() {
+    let mut app = shop_app();
+    asker(&mut app, 90, "asked");
+    script(&mut app, 91, "tx", "$$tx + 1", None);
+    on_layout(&mut app, trigger(event::RECORD_COMMIT, 90));
+    app.doc.as_mut().unwrap().triggers.file = vec![trigger(event::WINDOW_TRANSACTION, 91)];
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let (here, there) = (h.state().layout, usize::from(h.state().layout == 0));
+    retype(&mut h, 2, "S");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    // A click on the background commits, and nothing else.
+    assert!(!h.state_mut().commit());
+    h.run_steps(3);
+    assert!(h.state().editing.is_some());
+    assert_eq!(global(&h, "$$tx"), "", "not committed before the answer");
+    choose(&mut h, "No");
+    assert!(h.state().editing.is_some());
+    assert_eq!(global(&h, "$$tx"), "");
+    // Another layout: No stays on this one.
+    h.state_mut().go_to_layout(there);
+    h.run_steps(3);
+    assert_eq!(h.state().layout, here);
+    choose(&mut h, "No");
+    assert_eq!(h.state().layout, here);
+    assert!(h.state().editing.is_some());
+    h.state_mut().go_to_layout(there);
+    h.run_steps(3);
+    choose(&mut h, "Yes");
+    assert_eq!(h.state().layout, there);
+    assert!(h.state().editing.is_none());
+    assert_eq!(
+        (global(&h, "$$asked"), global(&h, "$$tx")),
+        ("3".into(), "1".into())
+    );
+    assert_eq!(invoice(&h, "Size"), "S");
+}
+
+/// The same with a background click alone: Yes commits.
+#[test]
+fn a_commit_alone_follows_the_answer() {
+    let mut app = shop_app();
+    asker(&mut app, 90, "asked");
+    on_layout(&mut app, trigger(event::RECORD_COMMIT, 90));
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    retype(&mut h, 2, "S");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(!h.state_mut().commit());
+    h.run_steps(3);
+    choose(&mut h, "Yes");
+    assert!(h.state().editing.is_none());
+    assert_eq!(global(&h, "$$asked"), "1");
+}
+
+/// OnModeExit, OnLayoutExit and the window's triggers wait for their
+/// script's answer too.
+#[test]
+fn mode_layout_and_window_wait_for_a_dialog() {
+    let mut app = shop_app();
+    asker(&mut app, 90, "mode");
+    asker(&mut app, 91, "layout");
+    script(&mut app, 92, "close", "$$close + 1", None);
+    asker(&mut app, 93, "last");
+    on_layout(&mut app, trigger(event::MODE_EXIT, 90));
+    on_layout(&mut app, trigger(event::LAYOUT_EXIT, 91));
+    app.doc.as_mut().unwrap().triggers.file = vec![
+        trigger(event::WINDOW_CLOSE, 92),
+        trigger(event::LAST_WINDOW_CLOSE, 93),
+    ];
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    ctrl(&mut h, egui::Key::F);
+    assert_eq!(h.state().mode(), Mode::Browse, "not before the answer");
+    choose(&mut h, "No");
+    assert_eq!(h.state().mode(), Mode::Browse);
+    ctrl(&mut h, egui::Key::F);
+    choose(&mut h, "Yes");
+    assert_eq!(h.state().mode(), Mode::Find);
+    assert_eq!(global(&h, "$$mode"), "2");
+    h.state_mut().cancel_find();
+    h.run_steps(3);
+    let (here, there) = (h.state().layout, usize::from(h.state().layout == 0));
+    h.state_mut().go_to_layout(there);
+    h.run_steps(3);
+    assert_eq!(h.state().layout, here);
+    choose(&mut h, "Yes");
+    assert_eq!(h.state().layout, there);
+    assert_eq!(global(&h, "$$layout"), "1");
+    h.state_mut().show_layout(here);
+    // Closing: the layout's trigger, the window's (no question), the last
+    // window's; those that let it are not run again.
+    ctrl(&mut h, egui::Key::W);
+    choose_first(&mut h, "Yes");
+    assert_eq!(global(&h, "$$close"), "1");
+    choose(&mut h, "No");
+    assert!(h.state().doc.is_some());
+    assert_eq!(
+        (
+            global(&h, "$$layout"),
+            global(&h, "$$close"),
+            global(&h, "$$last")
+        ),
+        ("2".into(), "1".into(), "1".into())
+    );
+}
+
+/// [`choose`] when another trigger asks after it.
+fn choose_first(h: &mut Harness<'_, App>, button: &str) {
+    h.get_by_label(button).click();
+    h.run_steps(5);
+    assert!(h.state().active.is_some());
+}
+
+/// OnObjectValidate's script asks after Tab: No keeps the field, modified;
+/// Yes goes on with OnObjectSave, OnObjectExit and the next field.
+#[test]
+fn object_validate_waits_for_a_dialog() {
+    let mut app = shop_app();
+    asker(&mut app, 90, "v");
+    script(&mut app, 91, "log", "$$log & \"S\"", None);
+    script(&mut app, 92, "log", "$$log & \"X\"", None);
+    script(&mut app, 93, "log", "$$log & \"E\"", None);
+    on_object(&mut app, 100, trigger(event::OBJECT_VALIDATE, 90));
+    on_object(&mut app, 100, trigger(event::OBJECT_SAVE, 91));
+    on_object(&mut app, 100, trigger(event::OBJECT_EXIT, 92));
+    on_object(&mut app, 101, trigger(event::OBJECT_ENTER, 93));
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    retype(&mut h, 0, "2");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    assert_eq!(global(&h, "$$log"), "");
+    choose(&mut h, "No");
+    assert_eq!(
+        (global(&h, "$$v"), global(&h, "$$log")),
+        ("1".into(), "".into())
+    );
+    assert_eq!(h.state().m8.focus, Some(100));
+    assert!(in_field(&h), "the field keeps the focus");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    choose(&mut h, "Yes");
+    assert_eq!(
+        (global(&h, "$$v"), global(&h, "$$log")),
+        ("2".into(), "SXE".into())
+    );
+    assert_eq!(h.state().m8.focus, Some(101));
+    assert!(in_field(&h), "the next field has the focus");
+}
+
+/// OnObjectKeystroke's script asks: the character waits for the answer,
+/// in the field where it was typed.
+#[test]
+fn a_keystroke_waits_for_a_dialog() {
+    let mut app = shop_app();
+    asker(&mut app, 90, "k");
+    script(&mut app, 91, "x", "$$x + 1", None);
+    on_object(&mut app, 101, trigger(event::OBJECT_KEYSTROKE, 90));
+    on_object(&mut app, 101, trigger(event::OBJECT_EXIT, 91));
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let before = invoice(&h, "ClientName");
+    click_input(&mut h, 1);
+    for (c, answer) in [("q", "No"), ("w", "Yes")] {
+        h.event(egui::Event::Text(c.into()));
+        h.run_steps(3);
+        assert_eq!(invoice(&h, "ClientName"), before);
+        choose(&mut h, answer);
+    }
+    assert_eq!(global(&h, "$$k"), "2");
+    assert_eq!(invoice(&h, "ClientName").len(), before.len() + 1);
+    assert!(invoice(&h, "ClientName").contains('w'));
+    assert!(in_field(&h));
+    assert_eq!(global(&h, "$$x"), "", "the field was not left");
+}
+
+/// OnRecordRevert's script asks: the values stay until Yes.
+#[test]
+fn revert_waits_for_a_dialog() {
+    let mut app = shop_app();
+    asker(&mut app, 90, "r");
+    on_layout(&mut app, trigger(event::RECORD_REVERT, 90));
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    retype(&mut h, 2, "S");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    for (answer, size) in [("No", "S"), ("Yes", "M")] {
+        h.state_mut().revert_record();
+        h.run_steps(3);
+        assert_eq!(invoice(&h, "Size"), "S");
+        choose(&mut h, answer);
+        assert_eq!(invoice(&h, "Size"), size);
+    }
+    assert!(h.state().editing.is_none());
+    assert_eq!(global(&h, "$$r"), "2");
+}
+
+/// A French file (D/M/Y, decimal comma), saved and read again: Prix and
+/// Le unique, Nom not empty, always and without override; one record.
+fn strict_app() -> App {
+    use fmp12::schema::DataType;
+    use fmp12::schema_edit::{FieldSpec, new_file};
+    let mut file = fmp12::File::from_bytes(new_file("Strict").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let mut add = |n: &str, ty, unique| {
+        let mut f = FieldSpec::new(n, ty);
+        f.validation.always = true;
+        f.validation.allow_override = false;
+        f.validation.unique = unique;
+        f.validation.not_empty = !unique;
+        db.add_field(&mut file, t, &f).unwrap()
+    };
+    let prix = add("Prix", DataType::Number, true);
+    let le = add("Le", DataType::Date, true);
+    let nom = add("Nom", DataType::Text, false);
+    let r = db.new_record(t).unwrap();
+    db.set_values(
+        t,
+        r,
+        &[
+            (prix, "1,5".into()),
+            (le, "31/12/2026".into()),
+            (nom, "A".into()),
+        ],
+    );
+    let mut app = App::default();
+    app.open("Strict".into(), db.save(&file).unwrap());
+    app.trigger_queue.clear();
+    app
+}
+
+fn records(h: &Harness<'_, App>) -> usize {
+    h.state().doc.as_ref().unwrap().db.tables[0].records.len()
+}
+
+/// A new or duplicated record left without typing is committed as any
+/// other: OnRecordCommit, then validation, whose alert keeps it open.
+#[test]
+fn an_untouched_new_record_is_validated() {
+    let mut app = strict_app();
+    script(&mut app, 90, "rc", "$$rc + 1", None);
+    on_layout(&mut app, trigger(event::RECORD_COMMIT, 90));
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    for (n, key) in [egui::Key::D, egui::Key::N].into_iter().enumerate() {
+        ctrl(&mut h, key);
+        assert_eq!(records(&h), 2);
+        ctrl(&mut h, egui::Key::ArrowUp);
+        let msg = h.state().alert.clone().expect("a validation alert").0;
+        let fields = [&["Prix", "Le"][..], &["Nom"][..]][n];
+        assert!(fields.iter().all(|f| msg.contains(f)), "{msg}");
+        assert_eq!(global(&h, "$$rc"), (n + 1).to_string());
+        assert!(h.state().created.is_some(), "still open");
+        h.get_by_label(tr("Revert Record")).click();
+        h.run_steps(4);
+        assert_eq!(records(&h), 1, "the record went");
+        assert!(h.state().created.is_none() && h.state().editing.is_none());
+    }
+}
+
+/// A script started on such a record finds it open (state 1): OnRecordLoad
+/// commits nothing, Revert Record removes it, Commit Records leaves
+/// nothing open.
+#[test]
+fn a_script_finds_an_untouched_new_record_open() {
+    let mut app = strict_app();
+    script(&mut app, 90, "state", "Get ( RecordOpenState )", None);
+    on_layout(&mut app, trigger(event::RECORD_LOAD, 90));
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    ctrl(&mut h, egui::Key::N);
+    assert_eq!(global(&h, "$$state"), "1");
+    assert!(h.state().alert.is_none());
+    assert!(h.state().created.is_some());
+    h.state_mut().pending_step = Some(Step::new(id::REVERT_RECORD));
+    h.run_steps(4);
+    assert_eq!(records(&h), 1);
+    assert!(h.state().created.is_none());
+    ctrl(&mut h, egui::Key::N);
+    let app = h.state_mut();
+    let nom = app.doc.as_ref().unwrap().db.tables[0]
+        .field_by_name("Nom")
+        .unwrap()
+        .id;
+    let mut set = Step::new(id::SET_FIELD);
+    set.params = StepParams::SetField {
+        field: Some(fmp12::scripts::FieldRef {
+            to: app.occ().unwrap().0,
+            field: nom,
+            repetition: 1,
+        }),
+        value: Some(calc(app, "\"B\"")),
+        repetition: None,
+    };
+    let steps = vec![set, Step::new(id::COMMIT)];
+    app.engine.as_mut().unwrap().scripts.push(Script {
+        id: 95,
+        name: "Fill".into(),
+        options: 0,
+        steps,
+    });
+    app.run_script(95);
+    h.run_steps(3);
+    assert_eq!(records(&h), 2);
+    assert!(h.state().created.is_none() && h.state().editing.is_none());
+    let r = &h.state().doc.as_ref().unwrap().db.tables[0].records[1];
+    assert_eq!(r.modifications, 0, "the commit that made it");
+}
+
+/// The opening script and an OnTimer script fire layout triggers, and so
+/// does a script a trigger started; none starts itself again.
+#[test]
+fn started_scripts_fire_triggers() {
+    use fmp12::scripts::LayoutDest;
+    let mut app = shop_app();
+    let home = usize::from(app.layout == 0);
+    let to = app.doc.as_ref().unwrap().layouts[home].id;
+    let back = layout_id(&app);
+    script(&mut app, 90, "enter", "$$enter + 1", None);
+    script(&mut app, 91, "start", "$$enter", None);
+    let go = |l| {
+        let mut s = Step::new(id::GO_TO_LAYOUT);
+        s.params = StepParams::GoToLayout {
+            dest: LayoutDest::Layout(l),
+            animation: 0,
+        };
+        s
+    };
+    let e = app.engine.as_mut().unwrap();
+    e.scripts
+        .iter_mut()
+        .find(|s| s.id == 91)
+        .unwrap()
+        .steps
+        .insert(0, go(to));
+    // OnLayoutEnter goes there again: not run inside itself.
+    let s = e.scripts.iter_mut().find(|s| s.id == 90).unwrap();
+    s.steps.extend([go(back), go(to)]);
+    let d = app.doc.as_mut().unwrap();
+    d.triggers.file = vec![trigger(event::FIRST_WINDOW_OPEN, 91)];
+    d.triggers
+        .layouts
+        .insert(to, vec![trigger(event::LAYOUT_ENTER, 90)]);
+    app.trigger_queue.clear();
+    app.fire_file(event::FIRST_WINDOW_OPEN);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    assert_eq!(h.state().layout, home);
+    assert_eq!(
+        (global(&h, "$$enter"), global(&h, "$$start")),
+        ("1".into(), "1".into())
+    );
 }

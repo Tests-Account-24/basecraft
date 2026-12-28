@@ -149,6 +149,8 @@ struct Active {
     inputs: Vec<String>,
     /// When a timed pause started (seconds, `egui` input time).
     since: f64,
+    /// The "pre" trigger whose event waits for the script's result.
+    pre: Option<triggers::Fired>,
 }
 
 use script::View;
@@ -240,14 +242,11 @@ struct App {
     held: Vec<(Active, bool)>,
     /// Scripts started by triggers, run one after the other: (script,
     /// parameter calculation).
-    trigger_queue: VecDeque<(u32, Option<fmp12::scripts::Calc>)>,
+    trigger_queue: VecDeque<(u32, Option<fmp12::scripts::Calc>, triggers::Fired)>,
     /// Field object events of this frame (object id, trigger event).
     obj_events: Vec<(u64, u16)>,
     /// Script Workspace window.
     workspace: workspace::Workspace,
-    /// The running script was started by a trigger: its layout changes do
-    /// not fire more triggers (no trigger loops).
-    from_trigger: bool,
     /// Sort last applied to each found set, read through
     /// [`App::current_sort`] (sub-summaries, exports).
     last_sort: BTreeMap<Occ, Vec<(u32, Order)>>,
@@ -1252,19 +1251,19 @@ impl App {
     /// validation like FileMaker. Returns false when the trigger returns
     /// False or validation fails (with a message).
     fn commit_record(&mut self) -> bool {
+        // The script of a trigger on this very edit asks something first.
+        if self.pre_asks() {
+            return false;
+        }
+        // A new record left without typing is open too (SCR-14 §2.2).
+        self.editing = self.editing.or(self.created);
         if self.editing.is_none() {
-            // A new record left without typing is committed too.
-            if let (Some((t, r)), Some(d)) = (self.created.take(), self.doc.as_mut()) {
-                d.db.assign_serials(t, r, engine::When::Commit);
-                self.committed(t);
-                self.keep_sort();
-            }
             return self.commit_foreign();
         }
         // OnRecordCommit runs before the commit, the record still open: a
         // False result keeps it open and uncommitted, as in FileMaker.
         let trig = self.layout_trigger(event::RECORD_COMMIT);
-        if !self.run_pre(trig, Default::default()) {
+        if !self.run_pre(trig, None, Default::default()) {
             return false;
         }
         self.commit_checked()
@@ -1586,15 +1585,17 @@ impl App {
             .path
             .as_ref()
             .and_then(|p| p.parent().map(|x| x.to_path_buf()));
-        // Steps fire triggers (`script::triggers`), except in a script a
-        // trigger started (no trigger loops).
+        // Its index is the engine's to follow while the script runs.
+        let lent = self.created.filter(|_| self.editing.is_none());
+        let front = self.win.id;
+        // Steps fire triggers (`script::triggers`).
         let mut host = AppHost {
             db: &mut d.db,
             file: &d.file,
             window,
             disk,
             finds: Vec::new(),
-            triggers: (!self.from_trigger).then_some(&d.triggers),
+            triggers: Some(&d.triggers),
             page_setup: d.page_setup,
             other_windows,
             raised: Vec::new(),
@@ -1605,6 +1606,9 @@ impl App {
         };
         // Step 45 works on the field history the user's typing fills.
         engine.edits = std::mem::take(&mut self.edits.undo);
+        if let Some((t, r)) = lent {
+            engine.lend_new(&mut host, t, r);
+        }
         let out = f(&mut engine, &mut host);
         self.edits.undo = std::mem::take(&mut engine.edits);
         self.steps_ui.disk = host.disk;
@@ -1653,6 +1657,14 @@ impl App {
         }
         self.take_found(window);
         self.find_open(open);
+        // The new record is the app's again, unless a step committed it or
+        // it stays with the window left behind.
+        if lent.is_some()
+            && let (Some((t, r)), Some(e)) = (self.created, self.engine.as_mut())
+            && (self.win.id != front || !e.take_new(t, r))
+        {
+            self.created = None;
+        }
         self.settle_parked();
         self.settle_lines();
         // FND-08: the script's Perform Finds join the recent finds (🔸
@@ -1672,20 +1684,24 @@ impl App {
         Some(out)
     }
 
+    /// A new record nobody typed in is open: a script starts with it open,
+    /// and commits or reverts it (SCR-14 §2.2, state 1).
+    fn untouched(&self) -> bool {
+        self.created.is_some() && self.editing.is_none()
+    }
+
     /// Starts a script or a button step and runs it until it ends or waits.
     fn start_run(
         &mut self,
-        trigger: bool,
         start: impl FnOnce(&mut script::Engine, &mut AppHost) -> script::Run + 'static,
     ) {
         if self.active.is_some() {
             return;
         }
-        if !self.commit_record() {
-            self.or_later(false, move |a| a.start_run(trigger, start));
+        if !self.untouched() && !self.commit_record() {
+            self.or_later(false, move |a| a.start_run(start));
             return;
         }
-        self.from_trigger = trigger;
         // Tools › Script Debugger open: stop at the first step and at
         // the workspace's breakpoints.
         let debug = self
@@ -1702,16 +1718,18 @@ impl App {
             (run, st)
         });
         if let Some((run, st)) = r {
-            self.after(run, st, 0.0);
+            self.after(run, st, 0.0, None);
         }
     }
 
     /// The user's script `id` (Scripts menu, Script Workspace).
     fn run_script(&mut self, id: u32) {
         if self.active.is_none()
-            && (self.settles_record(Some(id), None) || self.commit_then(move |a| a.run_script(id)))
+            && (self.settles_record(Some(id), None)
+                || self.untouched()
+                || self.commit_then(move |a| a.run_script(id)))
         {
-            self.start_run(false, move |e, h| e.start(h, id, None));
+            self.start_run(move |e, h| e.start(h, id, None));
         }
     }
 
@@ -1728,6 +1746,7 @@ impl App {
         let again = step.clone();
         if self.active.is_none()
             && !self.settles_record(None, Some(&step))
+            && !self.untouched()
             && !self.commit_then(move |a| a.run_button(again, now))
         {
             return;
@@ -1750,7 +1769,7 @@ impl App {
             }
             _ => {}
         }
-        self.start_run(false, move |e, h| e.start_step(h, &step));
+        self.start_run(move |e, h| e.start_step(h, &step));
         if self.active.is_none() {
             self.unhold(now);
         }
@@ -1777,11 +1796,18 @@ impl App {
             return;
         };
         if let Some(st) = self.with_host(|e, h| act.run.resume(e, h, a)) {
-            self.after(act.run, st, now);
+            self.after(act.run, st, now, act.pre);
         }
     }
 
-    fn after(&mut self, run: script::Run, st: script::Status, now: f64) {
+    /// `pre`: the trigger whose event waited for the run's result.
+    fn after(
+        &mut self,
+        run: script::Run,
+        st: script::Status,
+        now: f64,
+        pre: Option<triggers::Fired>,
+    ) {
         match st {
             script::Status::Finished(o) => {
                 // A user's abort (Esc, Cancel: 1) is no error to show.
@@ -1793,6 +1819,9 @@ impl App {
                 // they go with its commit.
                 if self.editing.is_none() && self.held.is_empty() && self.foreign_pending() {
                     self.commit_foreign();
+                }
+                if let Some(key) = pre {
+                    self.pre_done(key, o.result.is_empty() || o.result.truth());
                 }
                 self.unhold(now);
             }
@@ -1806,6 +1835,7 @@ impl App {
                     wait,
                     inputs,
                     since: now,
+                    pre,
                 });
             }
         }
@@ -1814,14 +1844,16 @@ impl App {
     /// Queues the current layout's trigger for `ev` (in the current mode).
     fn fire(&mut self, ev: u16) {
         if let Some(t) = self.layout_trigger(ev) {
-            self.trigger_queue.push_back((t.script, t.parameter));
+            self.trigger_queue
+                .push_back((t.script, t.parameter, (ev, None)));
         }
     }
 
     /// Queues an object's trigger for `ev`.
     fn fire_object(&mut self, object: u64, ev: u16) {
         if let Some(t) = self.object_trigger(object, ev) {
-            self.trigger_queue.push_back((t.script, t.parameter));
+            self.trigger_queue
+                .push_back((t.script, t.parameter, (ev, Some(object))));
         }
     }
 
@@ -1860,7 +1892,7 @@ impl App {
         }
         if let Some(id) = app.engine.as_ref().and_then(|e| e.script_named(&name)) {
             let p = calc::Value::text(parameter);
-            app.start_run(false, move |e, h| e.start(h, id, Some(p)));
+            app.start_run(move |e, h| e.start(h, id, Some(p)));
         }
     }
 
@@ -1870,14 +1902,18 @@ impl App {
         if self.active.is_some() || self.asking() {
             return;
         }
-        let Some((script, param)) = self.trigger_queue.pop_front() else {
+        let Some((script, param, (ev, object))) = self.trigger_queue.pop_front() else {
             return;
         };
         let value = self.trigger_value(param);
         if let Some(e) = self.engine.as_mut() {
             e.trigger = Default::default();
         }
-        self.start_run(true, move |e, h| e.start(h, script, value));
+        self.start_run(move |e, h| {
+            let mut run = e.start(h, script, value);
+            run.fired_by(h, ev, object);
+            run
+        });
     }
 
     /// Does `f`, with [Full Access] when `full`: what a full-access
@@ -2450,7 +2486,7 @@ impl App {
     }
 
     fn enter_find(&mut self) {
-        if !self.commit_then(Self::enter_find) || !self.mode_exit() {
+        if !self.commit_then(Self::enter_find) || !self.mode_exit(Self::enter_find) {
             return;
         }
         self.start_find();
@@ -2539,7 +2575,7 @@ impl App {
             || self.mode() == Mode::Layout
             || self.remote_refuses(tr("Layout Mode"))
             || !self.commit_then(Self::enter_layout)
-            || !self.mode_exit()
+            || !self.mode_exit(Self::enter_layout)
         {
             return;
         }
@@ -5925,61 +5961,11 @@ impl App {
         self.recover_dialog(&ctx);
         self.prefs_dialog(&ctx);
         self.editing_frame(&ctx);
-        let mut kept = None;
-        let mut entered = Vec::new();
-        for (o, ev) in std::mem::take(&mut self.obj_events) {
-            if kept == Some(o) {
-                continue;
-            }
-            if ev == event::OBJECT_VALIDATE {
-                let t = self.object_trigger(o, ev);
-                if !self.run_pre(t, Default::default()) {
-                    // The field keeps the focus and stays modified; its
-                    // OnObjectSave and OnObjectExit do not fire.
-                    kept = Some(o);
-                    let v = egui::Id::NULL.with(("bc_validate", o));
-                    type Left = (egui::Id, egui::Id, Option<usize>);
-                    if let Some((edit, m, row)) = ctx.data(|d| d.get_temp::<Left>(v)) {
-                        ctx.data_mut(|d| d.insert_temp(m, true));
-                        self.keep_field(&ctx, o, edit, row);
-                    }
-                } else if !self.tab_valid(&ctx, o) {
-                    kept = Some(o);
-                }
-                continue;
-            }
-            // OnObjectSave runs now, so that it comes before OnObjectExit.
-            if ev == event::OBJECT_SAVE && self.active.is_none() {
-                let t = self.object_trigger(o, ev);
-                self.run_pre(t, Default::default());
-                continue;
-            }
-            // OnObjectExit's False keeps the focus in the field.
-            if ev == event::OBJECT_EXIT {
-                self.objs.left.take_if(|l| l.0 == o);
-                let t = self.object_trigger(o, ev);
-                if !self.run_pre(t, Default::default()) {
-                    kept = Some(o);
-                    self.stay_in_field();
-                    let x = egui::Id::NULL.with(("bc_exit", o));
-                    type Left = (egui::Id, Option<usize>);
-                    if let Some((edit, row)) = ctx.data(|d| d.get_temp::<Left>(x)) {
-                        self.keep_field(&ctx, o, edit, row);
-                    }
-                }
-                continue;
-            }
-            if ev == event::OBJECT_ENTER {
-                entered.push(o);
-                continue;
-            }
-            self.fire_object(o, ev);
-        }
-        // Entering another field, unless the one left kept the focus.
-        for o in entered.into_iter().filter(|_| kept.is_none()) {
-            self.m8.focus = Some(o);
-            self.m8.portal_row = self.m8.entered_row;
-            self.fire_object(o, event::OBJECT_ENTER);
+        // Those of a field entered while a "pre" trigger's script asks
+        // something wait for its answer.
+        if !self.pre_runs() {
+            let events = std::mem::take(&mut self.obj_events);
+            self.object_events(&ctx, events);
         }
         if let Some(step) = self.pending_step.take() {
             self.run_button(step, ctx.input(|i| i.time));
@@ -6070,6 +6056,8 @@ impl App {
     /// it was left for is dropped.
     fn keep_field(&mut self, ctx: &egui::Context, o: u64, edit: egui::Id, row: Option<usize>) {
         self.edits.held = None;
+        // Tab goes on from it.
+        self.objs.focus = Some(o);
         objects::focus_taken(ctx);
         ctx.data_mut(|d| {
             d.insert_temp(edit.with("refocus"), true);
@@ -6693,7 +6681,7 @@ pub(crate) mod tests {
             options: 0,
             steps: vec![d, set],
         });
-        app.start_run(false, move |e, h| e.start(h, 99, None));
+        app.start_run(move |e, h| e.start(h, 99, None));
         let Some(Active {
             wait: script::Suspend::Dialog(dlg),
             ..

@@ -2906,7 +2906,8 @@ impl App {
     pub(crate) fn go_to_layout(&mut self, i: usize) {
         if i != self.layout && self.commit_then(move |a| a.go_to_layout(i)) {
             let t = self.layout_trigger(fmp12::triggers::event::LAYOUT_EXIT);
-            if !self.run_pre(t, Default::default()) {
+            let ok = self.run_pre(t, None, Default::default());
+            if !self.or_later(ok, move |a| a.go_to_layout(i)) {
                 return;
             }
             self.show_layout(i);

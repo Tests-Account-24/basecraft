@@ -646,8 +646,7 @@ fn script_of(j: &mut J, steps: Vec<Step>) {
 
 fn perform(j: &mut J, steps: Vec<Step>) {
     script_of(j, steps);
-    j.h.state_mut()
-        .start_run(false, move |e, h| e.start(h, 1, None));
+    j.h.state_mut().start_run(move |e, h| e.start(h, 1, None));
     j.run(3);
 }
 
@@ -1768,7 +1767,7 @@ fn one_window_at_a_time(j: &mut J, first: &str, second: &str, other: &Path) {
             value: Some(names.compile("889").unwrap()),
             repetition: None,
         };
-        a.start_run(false, move |e, h| e.start_step(h, &set));
+        a.start_run(move |e, h| e.start_step(h, &set));
         assert_eq!(a.engine.as_ref().unwrap().last_error(), 301);
         assert!(!a.foreign_pending() && !a.dirty);
         a.error = None;
