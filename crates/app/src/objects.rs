@@ -198,19 +198,18 @@ pub fn hidden_in_find(
 
 /// Find mode (LAY-05 v1.2 §2.5): what a field object's conditional
 /// formats test, the text typed in the request (`request`, keyed as the
-/// find request keys it; `table` is the layout's).
+/// find request keys it; `layout_to` is the layout's occurrence).
 pub fn request_value(
     db: &engine::Database,
     o: &LayoutObject,
-    table: u32,
+    layout_to: u32,
     request: &BTreeMap<u32, String>,
 ) -> calc::Value {
     let Some((to, f, _)) = o.field else {
         return calc::Value::text(o.text.clone().unwrap_or_default());
     };
     let (to, f) = ((to & 0xFFF) as u32, f as u32);
-    let own = db.table_of(to).map(|x| x.id) == Some(table);
-    let key = if own { f } else { engine::related_key(to, f) };
+    let key = script::criterion_key(db, layout_to, to, f);
     calc::Value::text(request.get(&key).cloned().unwrap_or_default())
 }
 
@@ -810,15 +809,8 @@ pub fn tab_navigation(
         }
         Some(o.id)
     };
-    let container = crate::container::active(ui.ctx());
-    let container = container.filter(|t| {
-        let field = by_id(l, cur).and_then(|o| o.field);
-        field.is_some_and(|f| f.1 as u32 == t.2) && !editing()
-    });
     crate::container::leave(ui.ctx());
-    let text = crate::toolbar::last_focus(ui.ctx()).and_then(|f| f.record);
-    let row = (container.map(|t| t.1))
-        .or(text.map(|r| r.1))
+    let row = crate::focused_row(ui.ctx())
         .filter(|_| portal(cur).is_some() && portal(cur) == portal(next));
     ui.ctx().data_mut(|d| {
         d.insert_temp(focus_id(), next);

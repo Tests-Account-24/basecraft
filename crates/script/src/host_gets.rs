@@ -104,7 +104,7 @@ impl Seen<'_> {
                 .find(|o| o.id == f.to)
                 .map(|o| o.name.clone()),
             _ if w.mode == Mode::Find => {
-                let key = crate::criterion_key(db, self.to, f);
+                let key = crate::criterion_key(db, self.to, f.to, f.field);
                 w.requests
                     .get(w.current_request)
                     .and_then(|r| r.criteria.iter().find(|c| c.0 == key))

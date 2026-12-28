@@ -4255,7 +4255,8 @@ impl Engine {
         // ([`foundsteps::requests`]); every field has a key here.
         let stored: Vec<fmstore::scripts::StoredRequest> = stored.iter().map(Into::into).collect();
         let key = |f: fmstore::scripts::FieldRef| {
-            Ok::<_, std::convert::Infallible>(Some(criterion_key(db, to, f.into())))
+            let f: FieldRef = f.into();
+            Ok::<_, std::convert::Infallible>(Some(criterion_key(db, to, f.to, f.field)))
         };
         let reqs = match foundsteps::requests(&stored, key) {
             Ok(Ok(r)) => r,
@@ -4450,7 +4451,7 @@ impl Engine {
             return Err(engine::Rule::Range.code());
         }
         if mode == Mode::Find {
-            let (key, text) = (criterion_key(db, to, f), db.typed_text(&v));
+            let (key, text) = (criterion_key(db, to, f.to, f.field), db.typed_text(&v));
             let w = host.window();
             let q = w
                 .requests
@@ -4698,15 +4699,16 @@ fn with_variables(c: &str, value: &dyn Fn(&str, i64) -> String) -> String {
     out + rest
 }
 
-/// The key of a criterion on `f` in a request of a layout on occurrence
-/// `to`: the field of its table, else [`engine::related_key`], also for a
-/// related occurrence of the same table (a self-join).
-fn criterion_key(db: &Database, to: u32, f: FieldRef) -> u32 {
+/// The key of a criterion on `field` of occurrence `of` in a request of a
+/// layout on occurrence `to`: the field of its table, else
+/// [`engine::related_key`], also for a related occurrence of the same table
+/// (a self-join).
+pub fn criterion_key(db: &Database, to: u32, of: u32, field: u32) -> u32 {
     let table = |to: u32| db.table_of(to).map(|t| t.id);
-    if f.to == to || (table(f.to) == table(to) && !db.is_related(to, f.to)) {
-        f.field
+    if of == to || (table(of) == table(to) && !db.is_related(to, of)) {
+        field
     } else {
-        engine::related_key(f.to, f.field)
+        engine::related_key(of, field)
     }
 }
 

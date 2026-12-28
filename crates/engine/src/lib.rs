@@ -3285,12 +3285,46 @@ impl Database {
     /// 🔸 An occurrence of the same table without a relationship stands for
     /// `record` itself.
     pub fn field_record(&self, from: u32, record: usize, to: u32) -> Option<usize> {
-        let table = |o| self.table_of(o).map(|t| t.id);
-        if from == to || (table(from) == table(to) && !self.is_related(from, to)) {
+        if self.same_record(from, to) {
             return Some(record);
         }
         let v = self.related(from, record, to);
-        self.windows.portal_row_in(to, &v)
+        self.active_record(from, record, to, &v)
+    }
+
+    /// 🔸 An occurrence of the same table without a relationship stands for
+    /// the record itself.
+    fn same_record(&self, from: u32, to: u32) -> bool {
+        let table = |o| self.table_of(o).map(|t| t.id);
+        from == to || table(from) == table(to) && !self.is_related(from, to)
+    }
+
+    /// [`Self::field_record`] without the active portal row: what a field
+    /// of occurrence `to` shows on a layout's or a portal row's `record`.
+    pub fn row_record(&self, from: u32, record: usize, to: u32) -> Option<usize> {
+        if self.same_record(from, to) {
+            return Some(record);
+        }
+        self.related(from, record, to).first().copied()
+    }
+
+    /// Of `records`, those of `to` related to `record` of `from`: the
+    /// active portal row's; 🔸 for an occurrence reached through the
+    /// portal's, the first one related to that row's record (as the row
+    /// shows it); else the first.
+    fn active_record(&self, from: u32, record: usize, to: u32, records: &[usize]) -> Option<usize> {
+        if let Some((pto, row)) = self.windows.portal_row.filter(|p| p.0 != from && p.0 != to)
+            && let Some(hops) = self.path(from, to)
+            && hops.iter().any(|h| h.1 == pto)
+        {
+            if row == CREATION_ROW {
+                return None;
+            }
+            if self.related(from, record, pto).contains(&row) {
+                return self.row_record(pto, row, to);
+            }
+        }
+        self.windows.portal_row_in(to, records)
     }
 
     /// Keeps the related records `rows` a portal shows, in its order: its
@@ -4020,7 +4054,7 @@ impl RecordContext<'_, '_> {
         };
         let to = table.filter(|_| !own).and_then(|n| self.db.to_named(n));
         let pick = match to {
-            Some(to) => self.db.windows.portal_row_in(to.id, &records),
+            Some(to) => (self.db).active_record(self.to, self.record, to.id, &records),
             None => records.first().copied(),
         };
         let Some(r) = pick.as_ref() else {

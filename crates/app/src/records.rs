@@ -873,6 +873,17 @@ impl App {
         self.focused_field_ref().map(|(_, f)| f)
     }
 
+    /// The active field when it is one of the layout's own records; `None`
+    /// for a related one, whose id means another field there.
+    fn focused_own_field(&self) -> Option<u32> {
+        let (to, f) = self.focused_field_ref()?;
+        let lto = self.occ()?.0;
+        let db = &self.doc.as_ref()?.db;
+        let table = |to| db.table_of(to).map(|t| t.id);
+        let own = to == lto || table(to) == table(lto) && !db.is_related(lto, to);
+        own.then_some(f)
+    }
+
     /// The active field object's occurrence and field.
     fn focused_field_ref(&self) -> Option<(u32, u32)> {
         let d = self.doc.as_ref()?;
@@ -899,15 +910,12 @@ impl App {
     /// ponytail: a related field (portal) does nothing, as the step
     /// refuses it; FileMaker's behaviour there is not checked.
     fn relookup(&mut self) {
-        let (Some(table), Some((to, f))) = (self.table(), self.focused_field_ref()) else {
+        let (Some(table), Some(f)) = (self.table(), self.focused_own_field()) else {
             return;
         };
         let Some(o) = self.occ() else { return };
         let found = self.found(o).clone();
         let Some(d) = self.doc.as_mut() else { return };
-        if d.db.table_of(to).map(|t| t.id) != Some(table) {
-            return;
-        }
         if d.db.foreign(table).is_some() {
             self.bulk_foreign(table, &found, true, |db| db.relookup(table, &found, f));
             return;
@@ -1448,9 +1456,13 @@ impl App {
         if !self.commit_then(Self::open_replace_contents) {
             return;
         }
-        let field = self
-            .focused_field()
-            .or_else(|| self.layout_fields().first().copied());
+        // ponytail: with a related field active the dialog has no field and
+        // replaces nothing; FileMaker's behaviour there is not checked.
+        let field = if self.focused_field().is_some() {
+            self.focused_own_field()
+        } else {
+            self.layout_fields().first().copied()
+        };
         let value = match (self.table(), self.current_record(), field, &self.doc) {
             (Some(t), Some(r), Some(f), Some(d)) => {
                 d.db.table(t)
@@ -3056,7 +3068,7 @@ impl App {
         };
         let mut fields = self.layout_fields();
         if st.current_field {
-            fields = self.focused_field().into_iter().collect();
+            fields = self.focused_own_field().into_iter().collect();
         }
         let pos = self.current.get(&o).copied().unwrap_or(0);
         let found = self.found(o).clone();

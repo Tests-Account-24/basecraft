@@ -1450,3 +1450,17 @@ fn insert_from_url_form_files_and_reply_charsets() {
         assert_eq!(g(&e, "$$r"), want);
     }
 }
+
+/// A portal's field of another table: that of the record related to the
+/// row's.
+#[test]
+fn data_api_portal_fields_of_other_tables() {
+    let mut h = data_host("api_far");
+    let mut o = h.h.db.layouts[0].objects[1].clone();
+    (o.id, o.parent) = (5, Some(3));
+    h.h.db.layouts[0].objects.push(o);
+    let mut e = Engine::new(Vec::new());
+    let (_, j) = api(&mut e, &mut h, r#"{"layouts":"People","limit":1}"#);
+    let pets = &j["response"]["data"][0]["portalData"]["Pets"];
+    assert_eq!([&pets[0]["People::Age"], &pets[1]["People::Age"]], [34, 34]);
+}
