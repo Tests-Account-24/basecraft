@@ -2148,11 +2148,13 @@ fn a_drop_down_list_is_typed_in() {
     enter(&mut h, 101, 0);
     assert_eq!(editor(&h).as_deref(), Some("Red"));
     assert_eq!(listed(&h).len(), 3, "open on entry");
+    assert!(crate::webview::covered(&h.ctx), "no web viewer over it");
     key(&mut h, Key::ArrowDown);
     key(&mut h, Key::Enter);
     assert_eq!(editor(&h).as_deref(), Some("Blue"), "still in the field");
     assert_eq!(ville(&h), "Blue");
     assert!(listed(&h).is_empty(), "closed by the choice");
+    assert!(!crate::webview::covered(&h.ctx));
     // Closed, the keys are the text's.
     key(&mut h, Key::ArrowUp);
     retype(&mut h, "bl");
@@ -2186,6 +2188,19 @@ fn a_drop_down_list_is_typed_in() {
     assert!(h.state().alert.is_none());
     key(&mut h, Key::Tab);
     assert!(h.state().alert.is_some(), "member of the value list");
+}
+
+/// A layout left with its list open does not keep the web viewers hidden.
+#[test]
+fn a_drop_down_list_gone_with_its_layout() {
+    let mut h = run(drop_downs(0));
+    enter(&mut h, 101, 0);
+    assert_eq!(listed(&h).len(), 3);
+    let app = h.state_mut();
+    let l = app.layout;
+    app.doc.as_mut().unwrap().layouts[l].objects.clear();
+    h.run_steps(4);
+    assert!(!crate::webview::covered(&h.ctx));
 }
 
 /// Tab keeps a member typed in full and goes on; with *Retour*, Return

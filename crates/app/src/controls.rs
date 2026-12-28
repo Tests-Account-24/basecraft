@@ -224,6 +224,11 @@ pub(crate) fn drop_open(ctx: &egui::Context, edit: egui::Id) -> bool {
     drop_now(ctx).is_some_and(|d| d.0 == edit)
 }
 
+/// A drop-down list is on the screen (one whose field is gone is not).
+pub(crate) fn drop_shown(ctx: &egui::Context) -> bool {
+    drop_now(ctx).is_some_and(|d| ctx.memory(|m| m.has_focus(d.0)))
+}
+
 /// Return picks the open list's row at hand: it does not leave the field.
 pub(crate) fn drop_takes_return(ctx: &egui::Context) -> bool {
     drop_now(ctx).is_some_and(|d| d.1 && ctx.memory(|m| m.has_focus(d.0)))

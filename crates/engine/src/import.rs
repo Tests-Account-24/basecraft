@@ -658,9 +658,18 @@ pub fn import(
                 continue;
             }
             // The row is committed: its on-commit serials (REC-06 §2.1).
+            // 🔸 An imported field keeps its source value, as with a serial
+            // on creation: the number is used up, not written.
             if new && opts.auto_enter {
                 let was = db.tables[ti].records[r].values.clone();
                 db.assign_serials(table, r, crate::When::Commit);
+                let vals = &mut db.tables[ti].records[r].values;
+                for (f, _, _) in &values {
+                    match was.get(f) {
+                        Some(v) => vals.insert(*f, v.clone()),
+                        None => vals.remove(f),
+                    };
+                }
                 let keys = crate::stored::changed_keys(&was, &db.tables[ti].records[r].values);
                 db.recalc(table, r, &keys);
                 known.moved(Some(&was), Some(&db.tables[ti].records[r].values));
@@ -901,6 +910,31 @@ B,Oslo
         import(&mut db, T, &[], rows, &opts(Format::Csv, Mode::Add)).unwrap();
         let got = |r: usize| db.tables[0].records[r].values[&AMOUNT].clone();
         assert_eq!((got(7), got(8)), ("43".into(), "44".into()));
+        // An imported value stays, in an added record and in a remaining
+        // one of an update.
+        let rows = read_rows(
+            Format::Csv,
+            b"Name,Amount
+C,501
+D,502
+",
+        )
+        .unwrap();
+        import(&mut db, T, &[], rows, &opts(Format::Csv, Mode::Add)).unwrap();
+        let rows = read_rows(
+            Format::Csv,
+            b"Name,Amount
+E,503
+",
+        )
+        .unwrap();
+        let update = Mode::Update {
+            match_fields: vec!["Amount".into()],
+            add_remaining: true,
+        };
+        import(&mut db, T, &[9, 10], rows, &opts(Format::Csv, update)).unwrap();
+        let got = |r: usize| db.tables[0].records[r].values[&AMOUNT].as_str();
+        assert_eq!([got(9), got(10), got(11)], ["501", "502", "503"]);
     }
 
     #[test]
