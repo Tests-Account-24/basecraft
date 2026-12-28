@@ -1051,10 +1051,19 @@ pub struct CharStyle {
     pub font: Option<u32>,
     /// Points.
     pub size: Option<u16>,
-    /// Bits of [`face`].
+    /// Bits of [`face`], `None` when the run sets none.
     pub face: Option<u16>,
+    /// The bits the run decides, on or off; the others are the object's.
+    pub over: u16,
     /// RGBA.
     pub color: Option<[u8; 4]>,
+}
+
+impl CharStyle {
+    /// The faces drawn over an object whose own are `own`.
+    pub fn faces(&self, own: u16) -> u16 {
+        own & !self.over | self.face.unwrap_or(0)
+    }
 }
 
 /// Text style bits of [`CharStyle::face`] (FileMaker's `TextStyleAdd`
@@ -1096,43 +1105,17 @@ fn run_list(b: &[u8]) -> Option<Vec<(usize, &[u8])>> {
         .collect()
 }
 
-/// Character runs (`.[1].[255]` key 1), read by
-/// `fmstore::layouts::StyledText::decode` (LAY-02 v1.9 §2.4). How
-/// the style is applied is BaseCraft's (🔸): mask bits 1 font, 2 size, 4
-/// colour, 0x10 face; the font id − 128. LAY-02 v1.11: the stored face is
-/// the IO-08 `Face` bits (bold 1, italic 2, underline 4, X13), turned into
-/// [`face`]'s bits for drawing; the other bits are not drawn (🔸, X14) but
-/// stay in the stored runs ([`LayoutObject::text_runs`]), written back as
-/// read.
+/// Character runs (`.[1].[255]` key 1; LAY-02 v1.9 §2.4). LAY-04 v1.7
+/// §2.12: their masks and face bits are those of a styled field value
+/// (T44: bold `0100` under mask `0011`, superscript `0004` under `2000`),
+/// not the low bits LAY-02 v1.11 X13 read in a pasted text.
 pub fn char_runs(b: &[u8]) -> Vec<(usize, CharStyle)> {
-    let faces = |stored: u16| {
-        [
-            (fmstore::layouts::FACE_BOLD, face::BOLD),
-            (fmstore::layouts::FACE_ITALIC, face::ITALIC),
-            (fmstore::layouts::FACE_UNDERLINE, face::UNDERLINE),
-        ]
-        .into_iter()
-        .filter(|(bit, _)| stored & bit != 0)
-        .fold(0, |f, (_, ours)| f | ours)
-    };
-    let Some(fmstore::layouts::StyledText { runs, styles, .. }) =
-        fmstore::layouts::StyledText::decode("", b)
-    else {
-        return Vec::new();
-    };
-    runs.into_iter()
-        .filter_map(|(start, i)| {
-            let s = styles.get(i as usize)?;
-            let on = |bit: u16| s.mask() & bit != 0;
-            let style = CharStyle {
-                font: on(1).then(|| u32::from(s.font()) + 128),
-                size: on(2).then(|| s.size()),
-                face: on(0x10).then(|| faces(s.face())),
-                color: on(4).then(|| s.rgba()),
-            };
-            Some((start as usize, style))
-        })
-        .collect()
+    use fmstore::styled::{CharStyle as Run, Styled, decode_runs};
+    let runs = decode_runs(b).unwrap_or_default().into_iter();
+    value_char_runs(&Styled {
+        chars: runs.map(|(at, s)| (at, Run(s))).collect(),
+        ..Default::default()
+    })
 }
 
 /// APP-11 §2.3: the character runs of a styled field value, for drawing:
@@ -1141,14 +1124,16 @@ pub fn char_runs(b: &[u8]) -> Vec<(usize, CharStyle)> {
 /// the font number as in [`char_runs`] (+ 128).
 pub fn value_char_runs(s: &fmstore::styled::Styled) -> Vec<(usize, CharStyle)> {
     use fmstore::styled::{FACES, mask};
-    let faces = FACES.iter().fold(0, |m, (b, _)| m | b);
     s.chars
         .iter()
         .map(|(start, c)| {
+            let set = FACES.iter().filter(|f| c.has(f.0));
+            let over = set.fold(0, |m, f| m | f.1);
             let style = CharStyle {
                 font: c.has(mask::FONT).then(|| u32::from(c.font()) + 128),
                 size: c.has(mask::SIZE).then(|| c.size()),
-                face: (c.mask() & faces != 0).then(|| c.faces()),
+                face: (over != 0).then(|| c.faces()),
+                over,
                 color: c.has(mask::COLOR).then(|| c.rgba()),
             };
             (*start as usize, style)

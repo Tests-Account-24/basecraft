@@ -53,8 +53,7 @@ fn sample() -> (String, Vec<u8>) {
         &[(0, 2), (2, 0), (24, 1)],
         &[
             cs(0, 0, 0, 12, [0, 0, 0, 255]),
-            // LAY-02 v1.10: bold is stored as `00 01`.
-            cs(0x13, 5, fmstore::layouts::FACE_BOLD, 24, [0, 0, 0, 255]),
+            cs(0x13, 5, face::BOLD, 24, [0, 0, 0, 255]),
             cs(0x04, 0, 0, 12, [255, 39, 18, 255]),
         ],
     );
@@ -74,6 +73,7 @@ fn runs_decode() {
         font: Some(133),
         size: Some(24),
         face: Some(face::BOLD),
+        over: face::BOLD,
         color: None,
     };
     assert_eq!(runs, vec![(0, red), (2, CharStyle::default()), (24, bold)]);
@@ -86,19 +86,20 @@ fn runs_decode() {
     assert!(cut[1].0.starts_with("<<"));
 }
 
-/// LAY-02 v1.11 X13–X14: italic 2, underline 4, bold + italic 3 are
-/// drawn; a higher bit (8) is not drawn.
+/// LAY-04 v1.7 §2.12 (T44): a run's face bits count where its mask says,
+/// over an uppercase object's.
 #[test]
 fn face_bits() {
-    for (stored, drawn) in [
-        (2, face::ITALIC),
-        (4, face::UNDERLINE),
-        (3, face::BOLD | face::ITALIC),
-        (8, 0),
-        (0x4005, face::BOLD | face::UNDERLINE),
+    let own = face::UPPERCASE;
+    for (mask, stored, drawn) in [
+        (0x11, 256, own | face::BOLD),
+        (0x2000, 4, own | face::SUPERSCRIPT),
+        (0x1000, 48, own | face::LOWERCASE),
+        (0x1000, 0, 0),
+        (0, 256, own),
     ] {
-        let b = block(&[(0, 0)], &[cs(0x10, 0, stored, 12, [0, 0, 0, 255])]);
-        assert_eq!(char_runs(&b)[0].1.face, Some(drawn), "{stored:#06x}");
+        let b = block(&[(0, 0)], &[cs(mask, 0, stored, 12, [0, 0, 0, 255])]);
+        assert_eq!(char_runs(&b)[0].1.faces(own), drawn, "{stored:#06x}");
     }
 }
 

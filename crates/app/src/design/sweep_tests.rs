@@ -17,7 +17,7 @@ fn doc() -> Doc {
 }
 
 /// The shop file in Layout mode.
-fn layout_app() -> App {
+pub(super) fn layout_app() -> App {
     let mut app = crate::ui_tests::shop_app();
     app.enter_layout();
     assert_eq!(app.mode(), Mode::Layout);
@@ -26,7 +26,7 @@ fn layout_app() -> App {
 
 /// Item or sub-menu `path` of the menu bar: (enabled, checked, the
 /// sub-menu's items).
-fn menu_node(app: &mut App, path: &[&str]) -> (bool, bool, Vec<(String, bool, bool)>) {
+pub(super) fn menu_node(app: &mut App, path: &[&str]) -> (bool, bool, Vec<(String, bool, bool)>) {
     let ctx = egui::Context::default();
     ctx.set_embed_viewports(false);
     let bar = app.menu_bar_model(&ctx);
@@ -287,10 +287,10 @@ fn format_menu_on_a_text_object() {
     let swatches = colors.iter().filter(|c| c.0.is_empty()).count();
     assert_eq!(swatches, 168);
     assert_eq!(crate::textstyle::swatch_colors(true)[0], [0, 0, 0]);
-    let doc = app.doc.take().unwrap();
+    let mut doc = app.doc.take().unwrap();
     let ds = app.designer.as_mut().unwrap();
     assert!(ds.format_texts(
-        &doc,
+        &mut doc,
         &crate::textstyle::Fmt::Face(fmstore::styled::attr::BOLD)
     ));
     let o = ds.object(id).unwrap();
@@ -305,7 +305,7 @@ fn format_menu_on_a_text_object() {
     assert_eq!(o.bounds.left, 500.0);
     // The first swatch: black.
     let black = crate::textstyle::Fmt::Color([0, 0, 0]);
-    assert!(ds.format_texts(&doc, &black));
+    assert!(ds.format_texts(&mut doc, &black));
     assert!(ds.text_style(&doc).unwrap().0.rgb == [0, 0, 0]);
     app.doc = Some(doc);
     let (_, _, style) = menu_node(&mut app, &["Format", "Style"]);
@@ -382,7 +382,7 @@ fn new_window_from_layout_mode_maximised() {
 }
 
 /// The layout saved, the file reopened: its designer in the new app.
-fn reopened(app: &mut App) -> App {
+pub(super) fn reopened(app: &mut App) -> App {
     let (ds, d) = (app.designer.as_mut().unwrap(), app.doc.as_mut().unwrap());
     let index = ds.index;
     ds.apply(d);
@@ -394,7 +394,7 @@ fn reopened(app: &mut App) -> App {
     back
 }
 
-fn look_of(app: &App, id: u64) -> look::Look {
+pub(super) fn look_of(app: &App, id: u64) -> look::Look {
     let ds = app.designer.as_ref().unwrap();
     let themes = &app.doc.as_ref().unwrap().db.themes;
     let theme = themes.iter().find(|t| t.number == ds.layout.theme);
@@ -433,6 +433,7 @@ fn format_menu_on_layout_objects() {
         ["Format", "Style", "UPPERCASE"],
         ["Format", "Style", "Condense"],
         ["Format", "Style", "Extend"],
+        ["Format", "Style", "Superscript"],
         ["Format", "Style", "Double Underline"],
         ["Format", "Style", "Word Underline"],
         ["Format", "Style", "Plain Text"],
@@ -458,13 +459,7 @@ fn format_menu_on_layout_objects() {
         let i = items.iter().find(|i| i.0 == path[2]).unwrap();
         assert!(i.2, "{path:?} checked");
     }
-    for greyed in [
-        "lowercase",
-        "Title Case",
-        "Superscript",
-        "Subscript",
-        "Highlight",
-    ] {
+    for greyed in ["lowercase", "Title Case", "Subscript", "Highlight"] {
         assert!(!menu_node(&mut app, &["Format", "Style", greyed]).0);
     }
     app.format_any(&ctx, &crate::textstyle::Fmt::Color([1, 2, 3]));
@@ -483,7 +478,7 @@ fn format_menu_on_layout_objects() {
 /// Characters selected inside a text object (after a merge field, whose
 /// name is longer than its stored form): size and colour on them only,
 /// the alignment on their paragraph; kept when the file is opened again;
-/// Plain Text removes them. Faces and line spacing are greyed there.
+/// Plain Text removes them. Line spacing is greyed there.
 #[test]
 fn format_menu_on_part_of_a_text() {
     crate::i18n::set_french(Some(false));
@@ -507,9 +502,7 @@ fn format_menu_on_part_of_a_text() {
     app.run_item(&ctx, &["Format", "Alignment", "Align Right"]);
     app.format_any(&ctx, &crate::textstyle::Fmt::Color([1, 2, 3]));
     assert!(menu_node(&mut app, &["Format", "Size", "24"]).1);
-    for (menu, item) in [("Style", "Bold"), ("Line Spacing", "Double")] {
-        assert!(!menu_node(&mut app, &["Format", menu, item]).0, "{item}");
-    }
+    assert!(!menu_node(&mut app, &["Format", "Line Spacing", "Double"]).0);
     assert_eq!(look_of(&app, id).font_size, 12.0, "the object's own size");
     let mut back = reopened(&mut app);
     let ds = back.designer.as_mut().unwrap();

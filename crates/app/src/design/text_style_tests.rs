@@ -1,0 +1,391 @@
+//! LAY-04 v1.7 §2.12 (T43–T46): Format › Style, Size › Other… and Line
+//! Spacing › Other… on a text object and on part of its text: what is
+//! stored, copied, pasted, read back and drawn.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use super::sweep_tests::{layout_app, look_of, menu_node, reopened};
+use super::*;
+use crate::App;
+use egui_kittest::kittest::{NodeT, Queryable};
+use fmstore::styled::{face, mask};
+
+/// `Alpha Beta Gamma`, 200 pt wide, in Arial, selected.
+fn text(app: &mut App) -> u64 {
+    let (ds, doc) = (app.designer.as_mut().unwrap(), app.doc.as_mut().unwrap());
+    let font = ds.ensure_font(doc, "Arial", None).unwrap();
+    let font = theme::Value::Enum(i64::from(font));
+    let style = new_style(70);
+    let id = ds.add(LayoutObject {
+        kind: kind::TEXT,
+        bounds: Bounds {
+            top: 100.0,
+            left: 200.0,
+            bottom: 123.0,
+            right: 400.0,
+        },
+        style_raw: theme::with_local_prop(&style, SELF, NORMAL, prop::FONT_FAMILY, Some(&font)),
+        text: Some("Alpha Beta Gamma".into()),
+        text_flags: Some(0),
+        ..Default::default()
+    });
+    ds.select([id]);
+    id
+}
+
+fn object(app: &App, id: u64) -> &LayoutObject {
+    app.designer.as_ref().unwrap().object(id).unwrap()
+}
+
+/// The clipboard XML of the selection.
+fn copied(app: &App) -> String {
+    let (ds, d) = (app.designer.as_ref().unwrap(), app.doc.as_ref().unwrap());
+    crate::fmclip::copy_layout(ds, d, None);
+    crate::fmclip::snippet(None).unwrap()
+}
+
+/// `(mask, Face)` of each `CharacterStyle` of `xml`, the object's first.
+fn faces(xml: &str) -> Vec<(u16, u16)> {
+    let cut = |s: &str, a: &str, b: &str| -> u16 {
+        let s = &s[s.find(a).unwrap() + a.len()..];
+        s[..s.find(b).unwrap()].parse().unwrap()
+    };
+    let styles = xml.split("<CharacterStyle ").skip(1);
+    styles
+        .map(|s| (cut(s, "mask=\"", "\""), cut(s, "<Face>", "<")))
+        .collect()
+}
+
+/// The pieces of text object `o` as the canvas and Browse mode draw them:
+/// text, size, raised, highlighted.
+fn drawn(app: &App, id: u64) -> Vec<(String, f32, bool, bool)> {
+    let (lk, o) = (look_of(app, id), object(app, id).clone());
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(Default::default(), |ui| {
+        let r = Rect::from_min_size(Pos2::ZERO, egui::vec2(300.0, 40.0));
+        lk.paint_styled(ui.painter(), r, &o, str::to_string);
+    });
+    out.textures_delta.clear();
+    let mut texts = out.shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Text(t) => Some(&t.galley.job),
+        _ => None,
+    });
+    // The last one: the first is the synthesized bold's.
+    let job = texts.next_back().unwrap();
+    let piece = |s: &egui::text::LayoutSection| {
+        (
+            job.text[s.byte_range.start.0..s.byte_range.end.0].to_string(),
+            s.format.font_id.size,
+            s.format.valign == egui::Align::Min,
+            s.format.background == Color32::YELLOW,
+        )
+    };
+    job.sections.iter().map(piece).collect()
+}
+
+/// T43 and the table: each style on the whole object: `Face` and
+/// `LocalCSS` of the copy, pasted back alike; the object fitted to its
+/// text; read again from the file; drawn; then *Texte brut* leaves nothing.
+#[test]
+fn styles_on_a_whole_text_object() {
+    let _one = crate::fmclip::tests::ONE.lock();
+    crate::prefs::get();
+    crate::i18n::set_french(Some(true));
+    let ctx = egui::Context::default();
+    let mut app = layout_app();
+    let id = text(&mut app);
+    let plain = object(&app, id).style_raw.clone();
+    let cases = [
+        ("Petites Majuscules", 2, "font-variant: small-caps;"),
+        ("Exposant", 4, "-fm-glyph-variant: superscript;"),
+        ("Indice", 8, "-fm-glyph-variant: subscript;"),
+        ("MAJUSCULES", 16, "text-transform: uppercase;"),
+        ("minuscules", 32, "text-transform: lowercase;"),
+        ("Nom propre", 48, "text-transform: capitalize;"),
+        ("Gras", 256, "font-weight: bold;"),
+        (
+            "Mettre en surbrillance",
+            4096,
+            "-fm-highlight-color: rgba(100%,100%,0%,1);",
+        ),
+    ];
+    for (item, bits, css) in cases {
+        app.run_item(&ctx, &["Format", "Style", item]);
+        assert!(menu_node(&mut app, &["Format", "Style", item]).1, "{item}");
+        let o = object(&app, id).clone();
+        assert_eq!(o.bounds.left, 200.0, "{item}");
+        let w = o.bounds.right - o.bounds.left;
+        assert!(w > 50.0 && w < 150.0, "{item} fitted: {w}");
+        let xml = copied(&app);
+        let all = faces(&xml);
+        assert!(all.iter().all(|f| f.1 == bits), "{item}: {all:?}");
+        assert_eq!(all.len(), 2, "{item}: one run");
+        let rule = "self:normal .self\n{\n";
+        assert_eq!(xml.matches(rule).count(), 1, "{item}: {xml}");
+        assert!(xml.contains(css), "{item}: {xml}");
+        // The font and the style.
+        assert_eq!(xml.matches(": ").count(), 2, "{item}: {xml}");
+        if bits == 256 && installed("Arial").is_some() {
+            let font = "font-family: -fm-font-family(Arial,Arial-BoldMT);";
+            assert!(xml.contains(font), "{xml}");
+        }
+        // Pasted: the same style, or the same runs.
+        let (ds, d) = (app.designer.as_mut().unwrap(), app.doc.as_ref().unwrap());
+        let had: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+        assert_eq!(crate::fmclip::paste_layout(ds, d, &xml), 1);
+        let new = ds.layout.objects.iter().find(|o| !had.contains(&o.id));
+        let new = new.unwrap().clone();
+        let (a, b) = (look_of(&app, id), look_of(&app, new.id));
+        assert_eq!(own_faces(&a), own_faces(&b), "{item} pasted");
+        let f = |o: &LayoutObject| -> Vec<u16> {
+            let r = o.char_runs();
+            r.iter().map(|r| r.1.faces(0)).collect()
+        };
+        assert_eq!(f(&o), f(&new), "{item} pasted");
+        app.designer.as_mut().unwrap().undo();
+        // From the file.
+        let back = reopened(&mut app);
+        let r = object(&back, id);
+        assert_eq!((&r.style_raw, f(r)), (&o.style_raw, f(&o)), "{item}");
+        let own = own_faces(&look_of(&back, id));
+        let shown = r.char_runs().first().map_or(own, |r| r.1.faces(own));
+        assert_eq!(shown, bits, "{item} read back");
+        let [(t, size, up, yellow)] = &drawn(&back, id)[..] else {
+            panic!("{item}: one piece");
+        };
+        let want = match bits {
+            2 | 16 => "ALPHA BETA GAMMA",
+            32 => "alpha beta gamma",
+            _ => "Alpha Beta Gamma",
+        };
+        assert_eq!(t, want, "{item}");
+        assert_eq!(*size < 12.0, bits & 12 != 0, "{item}: {size}");
+        assert_eq!((*up, *yellow), (bits == 4, bits == 4096), "{item}");
+        app.designer.as_mut().unwrap().select([id]);
+        app.run_item(&ctx, &["Format", "Style", "Texte brut"]);
+        let o = object(&app, id);
+        assert!(o.text_runs.is_empty(), "{item}");
+        let local = |raw: &[u8]| ObjectStyle::parse(raw).local;
+        assert_eq!(
+            local(&o.style_raw).get(&(SELF, NORMAL)).map(|p| p.len()),
+            local(&plain).get(&(SELF, NORMAL)).map(|p| p.len()),
+            "{item}: nothing left"
+        );
+        let xml = copied(&app);
+        assert!(faces(&xml).iter().all(|f| *f == (0, 0)), "{item}: {xml}");
+        assert_eq!(xml.matches(": ").count(), 1, "{item}: {xml}");
+    }
+    // A member of a group takes the place of another, stored one way or
+    // the other.
+    for (item, bits) in [("MAJUSCULES", 16), ("minuscules", 32), ("MAJUSCULES", 16)] {
+        app.run_item(&ctx, &["Format", "Style", item]);
+        assert!(faces(&copied(&app)).iter().all(|f| f.1 == bits), "{item}");
+    }
+    app.run_item(&ctx, &["Format", "Style", "MAJUSCULES"]);
+    assert_eq!(faces(&copied(&app)), [(0, 0); 2]);
+    crate::i18n::set_french(None);
+}
+
+/// T44: the first word *Gras*, the second *Exposant*: three runs, the
+/// object's own style untouched; copied, pasted and read back.
+#[test]
+fn styles_on_part_of_a_text() {
+    let _one = crate::fmclip::tests::ONE.lock();
+    crate::prefs::get();
+    crate::i18n::set_french(Some(true));
+    let ctx = egui::Context::default();
+    let mut app = layout_app();
+    let id = text(&mut app);
+    let style = object(&app, id).style_raw.clone();
+    for (sel, item) in [((0, 5), "Gras"), ((5, 5), "Exposant")] {
+        app.designer.as_mut().unwrap().caret = Some((id, sel.0, sel.1));
+        app.run_item(&ctx, &["Format", "Style", item]);
+        assert!(menu_node(&mut app, &["Format", "Style", item]).1, "{item}");
+    }
+    let o = object(&app, id).clone();
+    assert_eq!(o.style_raw, style);
+    assert!(o.bounds.right < 400.0, "fitted");
+    let runs = |o: &LayoutObject| -> Vec<(u32, u16, u16)> {
+        let st = styled_text(o).unwrap().chars;
+        st.iter().map(|(p, c)| (*p, c.mask(), c.face())).collect()
+    };
+    // The bold face of the font, where it is installed.
+    let font = installed("Arial").is_some();
+    let bold = mask::BOLD | if font { mask::FONT } else { 0 };
+    let want = [(0, bold, face::BOLD), (5, 8192, face::SUPER), (10, 0, 0)];
+    assert_eq!(runs(&o), want);
+    let xml = copied(&app);
+    assert_eq!(faces(&xml), [(0, 0), (bold, 256), (8192, 4), (0, 0)]);
+    assert_eq!(xml.matches(": ").count(), 1, "the font only: {xml}");
+    for t in ["Alpha", " Beta", " Gamma"] {
+        assert!(
+            xml.contains(&format!("<Data><![CDATA[{t}]]></Data>")),
+            "{t}"
+        );
+    }
+    let (ds, d) = (app.designer.as_mut().unwrap(), app.doc.as_ref().unwrap());
+    let had: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+    // As FileMaker's own copy may have it: the text in its runs only.
+    let a = xml.find("<Text>").unwrap();
+    let b = xml.find("</Text>").unwrap() + "</Text>".len();
+    let xml = format!("{}{}", &xml[..a], &xml[b..]);
+    assert_eq!(crate::fmclip::paste_layout(ds, d, &xml), 1);
+    let new = ds.layout.objects.iter().find(|o| !had.contains(&o.id));
+    let new = new.unwrap();
+    assert_eq!(new.text, o.text);
+    assert_eq!(runs(new), want, "pasted");
+    ds.undo();
+    let back = reopened(&mut app);
+    assert_eq!(object(&back, id).text_runs, o.text_runs);
+    let d = drawn(&back, id);
+    let pieces: Vec<_> = d.iter().map(|p| (p.0.as_str(), p.2)).collect();
+    assert_eq!(
+        pieces,
+        [("Alpha", false), (" Beta", true), (" Gamma", false)]
+    );
+    // The same command again on the word: off, and the run goes.
+    app.designer.as_mut().unwrap().select([id]);
+    app.designer.as_mut().unwrap().caret = Some((id, 0, 5));
+    app.run_item(&ctx, &["Format", "Style", "Gras"]);
+    assert_eq!(
+        runs(object(&app, id)),
+        [(0, 0, 0), (5, 8192, face::SUPER), (10, 0, 0)]
+    );
+    // A bold object: its word made plain, the others bold.
+    app.designer.as_mut().unwrap().select([id]);
+    app.designer.as_mut().unwrap().caret = None;
+    app.run_item(&ctx, &["Format", "Style", "Gras"]);
+    app.designer.as_mut().unwrap().caret = Some((id, 0, 5));
+    app.run_item(&ctx, &["Format", "Style", "Gras"]);
+    let own = own_faces(&look_of(&app, id));
+    assert_eq!(own, face::BOLD);
+    let shown: Vec<u16> = (object(&app, id).char_runs().iter())
+        .map(|r| r.1.faces(own))
+        .collect();
+    assert_eq!(shown, [0, face::BOLD | face::SUPER, face::BOLD]);
+    app.designer.as_mut().unwrap().caret = Some((id, 5, 5));
+    app.run_item(&ctx, &["Format", "Style", "Texte brut"]);
+    let shown: Vec<(usize, u16)> = (object(&app, id).char_runs().iter())
+        .map(|r| (r.0, r.1.faces(own)))
+        .collect();
+    // One run now: Alpha and Beta are alike.
+    let want = [(0, 0), (10, face::BOLD)];
+    assert_eq!(shown, want, "plain over the bold object");
+    crate::i18n::set_french(None);
+}
+
+fn type_over(h: &mut egui_kittest::Harness<'_, App>, s: &str) {
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text(s.into()));
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+}
+
+/// T45: *Taille › Autre…*: 0 and 600 are told, the dialog stays; 17,5,
+/// 17.5 and abc do nothing; 20 is set.
+#[test]
+fn other_size_dialog() {
+    let _one = crate::fmclip::tests::ONE.lock();
+    crate::prefs::get();
+    crate::i18n::set_french(Some(true));
+    let mut app = layout_app();
+    let id = text(&mut app);
+    let size = look_of(&app, id).font_size;
+    let mut h = crate::ui_tests::harness_for(app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_item(&ctx, &["Format", "Taille", "Autre…"]);
+    h.run_steps(3);
+    h.get_by_label("Autre");
+    h.get_by_label("pt");
+    let shown = |h: &egui_kittest::Harness<'_, App>| {
+        h.state().app15.number.as_ref().map(|n| n.text.clone())
+    };
+    assert_eq!(shown(&h), Some(size.to_string()));
+    let msg = "La valeur doit être comprise entre 1 et 500 inclus.";
+    for bad in ["0", "600", "-3"] {
+        type_over(&mut h, bad);
+        assert!(h.state().app15.number.as_ref().unwrap().alert, "{bad}");
+        h.get_by_label(msg);
+        let ok = h.get_all_by_label("OK").last().unwrap();
+        ok.click();
+        h.run_steps(4);
+        assert!(h.query_by_label(msg).is_none(), "{bad}: closed");
+        assert_eq!(shown(&h).as_deref(), Some(bad));
+    }
+    for bad in ["17,5", "17.5", "abc"] {
+        type_over(&mut h, bad);
+        assert!(!h.state().app15.number.as_ref().unwrap().alert, "{bad}");
+        assert_eq!(shown(&h).as_deref(), Some(bad));
+    }
+    assert_eq!(look_of(h.state(), id).font_size, size);
+    type_over(&mut h, "20");
+    assert_eq!(shown(&h), None);
+    let xml = copied(h.state());
+    assert!(xml.contains("\tfont-size: 20pt;\n"), "{xml}");
+    assert!(xml.contains("<Font-size>20</Font-size>"), "{xml}");
+    let back = reopened(h.state_mut());
+    assert_eq!(look_of(&back, id).font_size, 20.0);
+    crate::i18n::set_french(None);
+}
+
+/// T46: *Interligne › Autre…*: 1,5 lines; in points 24,00 for a line of 16
+/// although the text is at 20; 30 points; *Tester* keeps the dialog.
+#[test]
+fn paragraph_dialog() {
+    let _one = crate::fmclip::tests::ONE.lock();
+    crate::prefs::get();
+    crate::i18n::set_french(Some(true));
+    let mut app = layout_app();
+    let id = text(&mut app);
+    let line = look_of(&app, id).font_size;
+    let ctx = egui::Context::default();
+    app.format_any(&ctx, &crate::textstyle::Fmt::Size(20));
+    let mut h = crate::ui_tests::harness_for(app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    let open = ["Format", "Interligne", "Autre…"];
+    h.state_mut().run_item(&ctx, &open);
+    h.run_steps(3);
+    h.get_by_label("Paragraphe");
+    for l in ["Centré", "Justifié", "Retrait", "Tabulations…", "Tester"] {
+        h.get_by_label(l);
+    }
+    let d = h.state().app15.paragraph.as_ref().unwrap();
+    assert_eq!((d.height.as_str(), d.unit), ("1,00", 0));
+    type_over(&mut h, "1,5");
+    assert!(h.state().app15.paragraph.is_none());
+    let xml = copied(h.state());
+    assert!(xml.contains("\tline-height: 1.5line;\n"), "{xml}");
+    assert!(!xml.contains("text-align"), "{xml}");
+    assert_eq!(look_of(h.state(), id).spacing, 1.5);
+    h.state_mut().run_item(&ctx, &open);
+    h.run_steps(3);
+    h.get_all_by_role(egui::accesskit::Role::ComboBox)
+        .find(|n| n.accesskit_node().value().as_deref() == Some("lignes"))
+        .unwrap()
+        .click();
+    h.run_steps(3);
+    h.get_by_label("points").click();
+    h.run_steps(3);
+    let d = h.state().app15.paragraph.as_ref().unwrap();
+    let want = format!("{:.2}", line * 1.5).replace('.', ",");
+    assert_eq!((d.height.as_str(), d.unit), (want.as_str(), 1));
+    h.state_mut().app15.paragraph.as_mut().unwrap().height = "30".into();
+    h.get_by_label("Tester").click();
+    h.run_steps(3);
+    assert!(h.state().app15.paragraph.is_some(), "Tester");
+    let xml = copied(h.state());
+    assert!(xml.contains("\tline-height: 30pt;\n"), "{xml}");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    // Drawn 30 points apart, whatever the size; read back and pasted.
+    let back = reopened(h.state_mut());
+    assert!((look_of(&back, id).spacing * 20.0 * 1.2 - 30.0).abs() < 1e-3);
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.undo();
+    assert_eq!(look_of(h.state(), id).spacing, 1.5, "one undo step");
+    crate::i18n::set_french(None);
+}

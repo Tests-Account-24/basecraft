@@ -73,7 +73,8 @@
 //!   even when they are not); the flags' bit
 //!   [`layouts::SELECTED_AT_SAVE`] is dropped (v1.7); LAY-04 v1.2 §2.6:
 //!   `LocalCSS`'s rules are stored as the override blocks of field 5.1
-//!   ([`crate::xmlcopy::parse_local_css`]: fonts, bold and colours), and
+//!   ([`crate::xmlcopy::parse_local_css`]: fonts, text styles, sizes and
+//!   colours; v1.7 §2.12: a text's runs from `CharacterStyleVector`), and
 //!   copying writes them back the same;
 //! - a third copy of a name gives « 3 » (§4 🔸, the add-on rule).
 
@@ -2082,11 +2083,14 @@ impl Paster<'_> {
         });
         let mut obj: NewObject = match kind {
             layouts::OBJ_TEXT => {
+                let runs = kid(o, "TextObj").and_then(|t| kid(t, "CharacterStyleVector"));
+                let runs: Vec<&Element> = runs.iter().flat_map(|v| kids(v, "Style")).collect();
+                let data = |s: &&Element| kid(s, "Data").map(Element::text).unwrap_or_default();
                 let text = kid(o, "Text")
                     .and_then(|t| kid(t, "StyledText"))
                     .and_then(|s| kid(s, "Data"))
                     .map(Element::text)
-                    .unwrap_or_default();
+                    .unwrap_or_else(|| runs.iter().map(data).collect());
                 // LAY-09 v1.5 §2.5 (P06): `<TextObj flags>` is 7.1; with
                 // bit 08 the text is converted as typed text, without it
                 // (or with no `TextObj`) it stays literal.
@@ -2097,8 +2101,13 @@ impl Paster<'_> {
                     .and_then(layouts::LayoutEntry::occurrence);
                 let mut record = layouts::text_record(b);
                 layouts::set_text_flags(&mut record, flags);
+                let text = crate::merge::pasted(self.file, own, flags, &text);
+                let runs = (runs.iter())
+                    .map(|s| (crate::merge::pasted(self.file, own, flags, &data(s)), *s))
+                    .collect::<Vec<_>>();
                 NewObject {
-                    text: Some(crate::merge::pasted(self.file, own, flags, &text)),
+                    styled: self.pasted_runs(o, &text, &runs)?,
+                    text: Some(text),
                     ..record.into()
                 }
             }
@@ -2283,8 +2292,79 @@ impl Paster<'_> {
         Ok(Some(id))
     }
 
+    /// LAY-04 v1.7 §2.12: the runs of a pasted text: its `Style`s (`runs`,
+    /// each with its text; not used when they are not all of `text`), then
+    /// the [`xmlcopy::CSS_RUNS`] of its `LocalCSS` over all of it.
+    fn pasted_runs(
+        &mut self,
+        o: &Element,
+        text: &str,
+        runs: &[(String, &Element)],
+    ) -> Result<Option<layouts::StyledText>, ClipError> {
+        use crate::styled::{CharStyle, Styled, mask};
+        let mut st = Styled::plain(text);
+        if runs.iter().map(|r| r.0.as_str()).collect::<String>() == text {
+            let mut at = 0;
+            for (t, s) in runs {
+                let start = at;
+                at += u32::try_from(t.chars().count()).unwrap_or(u32::MAX);
+                let Some(c) = kid(s, "CharacterStyle").filter(|_| !t.is_empty()) else {
+                    continue;
+                };
+                let get = |n: &str| kid(c, n).map(Element::text);
+                let n = |k: &str| get(k).and_then(|v| v.trim().parse::<u16>().ok());
+                let mut m = num::<u16>(c, "mask").unwrap_or(0);
+                let mut font = 0;
+                if m & mask::FONT != 0 {
+                    match get("font-family").filter(|f| !f.is_empty()) {
+                        Some(f) => font = self.pasted_font(&f)?,
+                        None => m &= !mask::FONT,
+                    }
+                }
+                let color = get("Color").and_then(|v| xmlcopy::parse_css_color(v.trim().get(..7)?));
+                let color = color.map(|c| c.map(|v| (v * 255.0).round() as u8));
+                // A bit without its value sets nothing.
+                let size = n("Font-size").filter(|s| (1..=500).contains(s));
+                for (bit, given) in [(mask::SIZE, size.is_some()), (mask::COLOR, color.is_some())] {
+                    m &= if given { u16::MAX } else { !bit };
+                }
+                let color = color.unwrap_or([0, 0, 0, 255]);
+                let face = n("Face").unwrap_or(0);
+                let c = CharStyle::new(m, font, face, size.unwrap_or(12), color);
+                st.chars.push((start, c));
+            }
+        }
+        let css = kid(o, "LocalCSS").map(Element::text).unwrap_or_default();
+        for (_, decls) in xmlcopy::parse_local_css(&css)
+            .iter()
+            .filter(|r| r.0 == (1, 1))
+        {
+            for (a, k, v) in xmlcopy::CSS_RUNS {
+                // Any highlight is the one yellow.
+                let on = |d: &(String, String)| d.0 == k && (d.1 == v || k.contains("highlight"));
+                if decls.iter().any(on) {
+                    let all = 0..text.chars().count();
+                    st.apply_chars(all, CharStyle::plain(12, [0, 0, 0, 255]), |c| {
+                        c.set_attr(a, true)
+                    });
+                }
+            }
+        }
+        Ok(layouts::StyledText::of(&st))
+    }
+
+    /// The font a run names: by its face or its name, added when missing.
+    fn pasted_font(&mut self, name: &str) -> Result<u16, ClipError> {
+        let fonts = crate::themes::read_fonts(self.file).map_err(file_err)?;
+        let by_face = fonts.values().find(|f| f.face.as_deref() == Some(name));
+        match by_face.or_else(|| fonts.values().find(|f| f.name == name)) {
+            Some(f) => Ok(f.id),
+            None => ensure_font(self.file, name, None, self.storage).map_err(file_err),
+        }
+    }
+
     /// LAY-04 v1.2 §2.6: `LocalCSS` rules into `s`'s override blocks:
-    /// the [`xmlcopy::CSS_COLORS`], `font-weight: bold` (65 = 2) and
+    /// the [`xmlcopy::CSS_COLORS`], the [`xmlcopy::CSS_TEXT`], sizes and
     /// `-fm-font-family(name,face)` (64, the face added to `19`); other
     /// declarations are left out. (1, 1) keeps 613.
     fn local_css(&mut self, css: &str, s: &mut ObjectStyle) -> Result<(), ClipError> {
@@ -2296,8 +2376,10 @@ impl Paster<'_> {
                     if let Some(c) = xmlcopy::parse_css_color(&v) {
                         props.insert(n, Prop::Color(c));
                     }
-                } else if k == "font-weight" && v == "bold" {
-                    props.insert(layouts::PROP_BOLD, Prop::Int(2));
+                } else if let Some(t) = (xmlcopy::CSS_TEXT.iter()).find(|t| t.2 == k && t.3 == v) {
+                    props.insert(t.0, Prop::Int(t.1));
+                } else if let Some(&(n, _)) = xmlcopy::CSS_LENGTHS.iter().find(|c| c.1 == k) {
+                    props.extend(xmlcopy::css_length(n, &v).map(|p| (n, p)));
                 } else if k == "font-family"
                     && let Some(f) = v
                         .strip_prefix("-fm-font-family(")

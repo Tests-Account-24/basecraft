@@ -38,6 +38,7 @@ pub struct State {
     pub about: bool,
     pub color: Option<ColorDialog>,
     pub number: Option<NumberDialog>,
+    pub paragraph: Option<ParagraphDialog>,
     /// The colour dialog's *Couleurs personnalisées*, kept for the session.
     pub custom: [Option<[u8; 3]>; 16],
     pub mail: Option<Mail>,
@@ -184,28 +185,114 @@ impl ColorDialog {
     }
 }
 
-/// Format › Size › Other… or Line Spacing › Other…: a number for the
-/// field entered or the layout objects selected (`None`).
+/// Format › Size › Other… (LAY-04 v1.7 §2.12): a size for the field
+/// entered or the layout objects selected (`None`).
 pub struct NumberDialog {
     field: Option<Focus>,
     sel: Option<egui::text::CCursorRange>,
-    spacing: bool,
     pub text: String,
     selected: bool,
+    /// The range's alert is open over it.
+    pub alert: bool,
 }
 
 impl NumberDialog {
-    /// The command for the number typed, `None` when it is not one: a
-    /// size of 1 to 500 points (the Inspector's largest), a spacing of
-    /// 0.1 to 100 lines.
-    fn command(&self) -> Option<Fmt> {
-        let n: f32 = self.text.trim().replace(',', ".").parse().ok()?;
-        if self.spacing {
-            (0.1..=100.0).contains(&n).then_some(Fmt::Spacing(n))
-        } else {
-            let n = n.round();
-            (1.0..=500.0).contains(&n).then_some(Fmt::Size(n as u16))
+    /// OK: the size typed, 1 to 500; a whole number out of it is told, what
+    /// is not one does nothing.
+    fn command(&mut self) -> Option<Fmt> {
+        let n: i64 = self.text.trim().parse().ok()?;
+        self.alert = !(1..=500).contains(&n);
+        (!self.alert).then_some(Fmt::Size(n as u16))
+    }
+}
+
+/// The units of the *Paragraphe* dialog's heights, with their points (none:
+/// lines).
+const UNITS: [(&str, &str, Option<f32>); 4] = [
+    ("lignes", "lines", None),
+    ("points", "points", Some(1.0)),
+    ("pouces", "inches", Some(72.0)),
+    ("cm", "cm", Some(72.0 / 2.54)),
+];
+
+/// Format › Line Spacing › Other… (LAY-04 v1.7 §2.12): *Paragraphe*.
+pub struct ParagraphDialog {
+    field: Option<Focus>,
+    sel: Option<egui::text::CCursorRange>,
+    pub align: u8,
+    /// *Hauteur* and its unit in [`UNITS`].
+    pub height: String,
+    pub unit: usize,
+    /// The three as they are on the text.
+    was: (u8, String, usize),
+    /// The points of one line.
+    line: f32,
+    selected: bool,
+}
+
+/// `v` as the dialog shows it: `1,00`.
+fn decimals(v: f32) -> String {
+    let s = format!("{v:.2}");
+    if i18n::french() {
+        s.replace('.', ",")
+    } else {
+        s
+    }
+}
+
+impl ParagraphDialog {
+    fn new(cur: &crate::textstyle::Current) -> Self {
+        let (height, unit) = match cur.points {
+            Some(p) => (p, 1),
+            None => (cur.spacing(), 0),
+        };
+        let height = decimals(height);
+        Self {
+            field: None,
+            sel: None,
+            align: cur.align(),
+            was: (cur.align(), height.clone(), unit),
+            height,
+            unit,
+            line: cur.line,
+            selected: false,
         }
+    }
+
+    /// The height typed, in its unit.
+    fn value(&self) -> Option<f32> {
+        let n: f32 = self.height.trim().replace(',', ".").parse().ok()?;
+        (n.is_finite() && n > 0.0).then_some(n)
+    }
+
+    /// The points of unit `u`.
+    fn points(&self, u: usize) -> f32 {
+        UNITS[u].2.unwrap_or(self.line)
+    }
+
+    /// Another unit: the height shown is converted.
+    fn set_unit(&mut self, u: usize) {
+        if let Some(n) = self.value() {
+            self.height = decimals(n * self.points(self.unit) / self.points(u));
+        }
+        self.unit = u;
+    }
+
+    /// What OK and *Tester* do; `None` when the height is not one.
+    // ponytail: 🔸 how inches and centimetres are stored: as points.
+    fn command(&self) -> Option<Fmt> {
+        use crate::textstyle::Height;
+        let n = self.value()?;
+        let h = match UNITS[self.unit].2 {
+            None => Height::Lines(n),
+            Some(1.0) => Height::Points(n),
+            Some(p) => Height::Points((n * p * 100.0).round() / 100.0),
+        };
+        let height = (self.height != self.was.1 || self.unit != self.was.2).then_some(h);
+        Some(Fmt::Paragraph(
+            (self.align != self.was.0).then_some(self.align),
+            height,
+        ))
     }
 }
 
@@ -444,53 +531,48 @@ impl App {
     }
 
     /// Format › Size › Other… or (`spacing`) Line Spacing › Other…: the
-    /// dialog opens on the current number.
+    /// dialog opens on the current values.
     pub(crate) fn open_other_number(&mut self, ctx: &egui::Context, spacing: bool) {
         let Some(cur) = self.format_state(ctx) else {
             return;
         };
-        let text = match spacing {
-            true => cur.spacing().to_string(),
-            false => cur.size.to_string(),
-        };
+        let (field, sel) = (self.format_field(), self.menu_state.selection);
+        if spacing {
+            let d = ParagraphDialog::new(&cur);
+            self.app15.paragraph = Some(ParagraphDialog { field, sel, ..d });
+            return;
+        }
         self.app15.number = Some(NumberDialog {
-            field: self.format_field(),
-            sel: self.menu_state.selection,
-            spacing,
-            text: match i18n::french() {
-                true => text.replace('.', ","),
-                false => text,
-            },
+            field,
+            sel,
+            text: cur.size.to_string(),
             selected: false,
+            alert: false,
         });
     }
 
-    // ponytail: 🔸 FileMaker's two dialogs were not observed (APP-11): one
-    // number, OK and Cancel; a number that cannot be set keeps it open.
     fn number_ui(&mut self, ctx: &egui::Context) {
         use crate::wpf::{self, INK, at};
         let Some(mut d) = self.app15.number.take() else {
             return;
         };
         let mut done = None;
-        let (title, label) = match d.spacing {
-            true => (l("Interligne", "Line Spacing"), l("Lignes :", "Lines:")),
-            false => (l("Taille", "Size"), l("Points :", "Points:")),
-        };
+        let (title, label) = (l("Autre", "Other"), l("Autre taille :", "Other size:"));
         let shut = wpf::dialog(ctx, "app15_number", title, [253.0, 87.0], |ui| {
             let o = wpf::origin(ui);
             wpf::text(ui, o, 8.0, 45.0, label, INK);
+            wpf::text(ui, o, 168.0, 45.0, "pt", INK);
             if !d.selected {
                 wpf::select_all(ui, label);
                 d.selected = true;
             }
-            let r = at(o, [70.0, 42.0, 73.0, 22.0]);
+            let r = at(o, [90.0, 42.0, 73.0, 22.0]);
             let r = wpf::text_box(ui, r, &mut d.text, label, true);
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 done = Some(true);
             }
             let ok = at(o, [119.0, 92.0, 60.0, 22.0]);
-            if wpf::button(ui, ok, "OK", d.command().is_some(), true).clicked() {
+            if wpf::button(ui, ok, "OK", true, true).clicked() {
                 done = Some(true);
             }
             let no = at(o, [185.0, 92.0, 58.0, 22.0]);
@@ -498,14 +580,135 @@ impl App {
                 done = Some(false);
             }
         });
-        if shut {
-            done = Some(false);
+        if d.alert {
+            let ok = [("OK", [269.0, 103.0, 60.0, 22.0])];
+            let msg = crate::browse::range_message(500);
+            let msg = (msg.as_str(), [58.0, 39.0]);
+            let hit = wpf::alert(ctx, "app15_range", [339.0, 134.0], msg, None, &ok);
+            d.alert = hit.is_none();
+            d.selected = d.alert;
+        } else if shut || done == Some(false) {
+            return;
+        } else if done == Some(true) {
+            if let Some(c) = d.command() {
+                return self.format_from_dialog(ctx, d.field, d.sel, &c);
+            }
+            // Refused: ready to be typed over.
+            d.selected = false;
         }
-        match (done, d.command()) {
-            (Some(false), _) => {}
-            (Some(true), Some(c)) => self.format_from_dialog(ctx, d.field, d.sel, &c),
-            _ => self.app15.number = Some(d),
+        self.app15.number = Some(d);
+    }
+
+    // ponytail: the indents, the space above and below and the tabs are
+    // greyed: neither their CSS nor their storage is known (§2.12 🔸).
+    fn paragraph_ui(&mut self, ctx: &egui::Context) {
+        use crate::wpf::{self, INK, at};
+        let Some(mut d) = self.app15.paragraph.take() else {
+            return;
+        };
+        /// The dialog's buttons.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Hit {
+            Ok,
+            Apply,
+            Cancel,
         }
+        let mut hit = None;
+        let title = l("Paragraphe", "Paragraph");
+        let shut = wpf::dialog(ctx, "app15_paragraph", title, [420.0, 232.0], |ui| {
+            use fmstore::styled::align;
+            let o = wpf::origin(ui);
+            wpf::text(ui, o, 12.0, 42.0, l("Alignement", "Alignment"), INK);
+            for (i, (name, a)) in [
+                (l("Gauche", "Left"), align::LEFT),
+                (l("Centré", "Center"), align::CENTER),
+                (l("Droite", "Right"), align::RIGHT),
+                (l("Justifié", "Full"), align::JUSTIFY),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let y = 64.0 + 22.0 * i as f32;
+                if wpf::radio(ui, o, 20.0, y, name, d.align == a, true) {
+                    d.align = a;
+                }
+            }
+            wpf::text(ui, o, 116.0, 42.0, l("Retrait", "Indent"), INK);
+            for (i, (name, label)) in [
+                (l("Gauche", "Left"), l("Retrait gauche", "Left indent")),
+                (l("Droite", "Right"), l("Retrait droite", "Right indent")),
+                (l("Premier", "First"), l("Retrait premier", "First indent")),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let y = 64.0 + 26.0 * i as f32;
+                wpf::ink(ui, o, 124.0, y, name, INK);
+                let r = at(o, [172.0, y - 3.0, 46.0, 22.0]);
+                wpf::text_box(ui, r, &mut decimals(0.0), label, false);
+                wpf::ink(ui, o, 222.0, y, "pt", INK);
+            }
+            wpf::text(ui, o, 252.0, 42.0, l("Interligne", "Line Spacing"), INK);
+            let units = UNITS.map(|u| l(u.0, u.1));
+            for (i, name) in [
+                l("Hauteur", "Height"),
+                l("Avant", "Above"),
+                l("Après", "Below"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let y = 64.0 + 26.0 * i as f32;
+                wpf::ink(ui, o, 260.0, y, name, INK);
+                let r = at(o, [310.0, y - 3.0, 46.0, 22.0]);
+                let menu = at(o, [360.0, y - 3.0, 56.0, 22.0]);
+                if i > 0 {
+                    wpf::text_box(ui, r, &mut decimals(0.0), name, false);
+                    wpf::combo::<usize>(ui, menu, name, units[0], false, &[]);
+                    continue;
+                }
+                if !d.selected {
+                    wpf::select_all(ui, name);
+                    d.selected = true;
+                }
+                let r = wpf::text_box(ui, r, &mut d.height, name, true);
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    hit = Some(Hit::Ok);
+                }
+                let items: Vec<_> = (0..4).map(|u| (u, units[u], u == d.unit)).collect();
+                if let Some(u) = wpf::combo(ui, menu, "app15_unit", units[d.unit], true, &items) {
+                    d.set_unit(u);
+                }
+            }
+            let tabs = at(o, [12.0, 226.0, 100.0, 22.0]);
+            wpf::button(ui, tabs, l("Tabulations…", "Tabs…"), false, false);
+            let can = d.command().is_some();
+            for (x, name, on, h) in [
+                (218.0, "OK", can, Hit::Ok),
+                (284.0, l("Annuler", "Cancel"), true, Hit::Cancel),
+                (350.0, l("Tester", "Apply"), can, Hit::Apply),
+            ] {
+                let r = at(o, [x, 226.0, 60.0, 22.0]);
+                if wpf::button(ui, r, name, on, h == Hit::Ok).clicked() {
+                    hit = Some(h);
+                }
+            }
+        });
+        if shut || hit == Some(Hit::Cancel) {
+            return;
+        }
+        if hit.is_some()
+            && let Some(c) = d.command()
+        {
+            if c != Fmt::Paragraph(None, None) {
+                self.format_from_dialog(ctx, d.field, d.sel, &c);
+            }
+            if hit == Some(Hit::Ok) {
+                return;
+            }
+            d.was = (d.align, d.height.clone(), d.unit);
+        }
+        self.app15.paragraph = Some(d);
     }
 
     /// A dialog's command, on the field and selection it was opened for
@@ -725,6 +928,7 @@ impl App {
         self.about_ui(ctx);
         self.color_ui(ctx);
         self.number_ui(ctx);
+        self.paragraph_ui(ctx);
         self.mail_ui(ctx);
         self.mails_ui(ctx);
         self.ddr_ui(ctx);

@@ -40,8 +40,26 @@ pub enum Fmt {
     Align(u8),
     /// Line spacing, in lines: *Simple* 1, *Double* 2.
     Spacing(f32),
+    /// The *Paragraphe* dialog (LAY-04 v1.7 §2.12): what it changed, the
+    /// alignment and the line height.
+    Paragraph(Option<u8>, Option<Height>),
     /// Layout mode: a vertical alignment, 0 top, 1 centre, 2 bottom.
     VAlign(u8),
+}
+
+impl Fmt {
+    /// A text object is fitted to its text afterwards.
+    pub fn resizes(&self) -> bool {
+        use Fmt::*;
+        matches!(self, Font(_) | Size(_) | Grow(_) | Face(_) | Plain)
+    }
+}
+
+/// A line height ([`Fmt::Paragraph`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Height {
+    Lines(f32),
+    Points(f32),
 }
 
 /// Format › Size's sizes.
@@ -158,6 +176,11 @@ pub struct Current {
     pub family: String,
     pub size: u16,
     pub rgb: [u8; 3],
+    /// The line height when set in points.
+    pub points: Option<f32>,
+    /// The points of one line, to convert a line height: the size without
+    /// the object's own one (LAY-04 v1.7 §2.12: 16 on a text set to 20 🔸).
+    pub line: f32,
     /// The vertical alignment ([`Fmt::VAlign`]), in Layout mode.
     pub valign: Option<u8>,
     /// The face attributes that can be set here.
@@ -363,7 +386,7 @@ impl App {
     pub(crate) fn format_any(&mut self, ctx: &egui::Context, f: &Fmt) {
         if let Some(field) = self.format_field() {
             self.format_text(ctx, field, f);
-        } else if let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_ref())
+        } else if let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_mut())
             && ds.format_texts(d, f)
             && ds.text_selected()
         {
@@ -453,6 +476,8 @@ impl App {
             family,
             size,
             rgb: [c[0], c[1], c[2]],
+            points: None,
+            line: fl.size,
             valign: None,
             faces: attr::ALL.to_vec(),
             part: false,
@@ -521,6 +546,20 @@ impl App {
                 st.apply_paras(sel, pbase, |p| p.set_spacing(*n));
                 return self.store_styled(t, rec, key, st);
             }
+            Fmt::Paragraph(a, h) => {
+                st.apply_paras(sel, pbase, |p| {
+                    if let Some(a) = a {
+                        p.set_align(*a);
+                    }
+                    // A value's paragraphs count in lines (APP-11 §2.3).
+                    match h {
+                        Some(Height::Lines(n)) => p.set_spacing(*n),
+                        Some(Height::Points(n)) => p.set_spacing(n / fl.size.max(1.0)),
+                        None => {}
+                    }
+                });
+                return self.store_styled(t, rec, key, st);
+            }
             Fmt::VAlign(_) => return None,
             _ => {}
         }
@@ -536,7 +575,7 @@ impl App {
         };
         let mut after = chosen.clone();
         match cmd {
-            Fmt::Align(_) | Fmt::Spacing(_) | Fmt::VAlign(_) => {}
+            Fmt::Align(_) | Fmt::Spacing(_) | Fmt::Paragraph(..) | Fmt::VAlign(_) => {}
             Fmt::Plain => after.iter_mut().for_each(|c| c.clear(base)),
             Fmt::Size(n) => after.iter_mut().for_each(|c| {
                 c.set_mask(c.mask() | mask::SIZE);
@@ -899,10 +938,10 @@ pub(crate) fn ensure_font(d: &mut crate::Doc, name: &str, face: Option<&str>) ->
 }
 
 /// [`App::font_ids`]'s answer for one face.
-type FontPick = Option<Option<u16>>;
+pub(crate) type FontPick = Option<Option<u16>>;
 
 /// Sets `c`'s font from [`App::font_ids`]'s answer.
-fn set_font(c: &mut CharStyle, id: FontPick) {
+pub(crate) fn set_font(c: &mut CharStyle, id: FontPick) {
     match id {
         Some(Some(n)) => {
             c.set_mask(c.mask() | mask::FONT);
