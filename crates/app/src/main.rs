@@ -960,6 +960,8 @@ impl App {
         keep_open: bool,
     ) {
         if self.remote_save() {
+            // Nothing is copied from a hosted file.
+            self.steps_ui.saved = as_copy.then_some(script::error::UNAVAILABLE);
             return;
         }
         let (c, to) = (ctx.clone(), target.clone());
@@ -980,7 +982,13 @@ impl App {
             self.workspace.dirty = false;
         }
         let _ = ctx;
-        self.write(as_copy, target, kind, keep_open);
+        self.error = None;
+        let done = self.write(as_copy, target, kind, keep_open);
+        self.steps_ui.saved = Some(match (done, &self.error) {
+            (true, _) => 0,
+            (false, None) => script::error::USER_CANCELED,
+            (false, Some(_)) => script::files::FILE_WRITE,
+        });
         // A saved file is in Recent (a new one was not); not at each flush.
         #[cfg(not(target_arch = "wasm32"))]
         if !as_copy
@@ -1028,23 +1036,26 @@ impl App {
     }
 
     /// Writes the file as it is (or a copy), atomically: a temporary file
-    /// next to the target, then renamed over it.
+    /// next to the target, then renamed over it. False: not written, `error`
+    /// says why (`None`: the dialog was cancelled).
     fn write(
         &mut self,
         as_copy: bool,
         target: Option<std::path::PathBuf>,
         kind: CopyKind,
         keep_open: bool,
-    ) {
+    ) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         let open = self.open_paths();
-        let Some(d) = self.doc.as_mut() else { return };
+        let Some(d) = self.doc.as_mut() else {
+            return false;
+        };
         let scripts = self.engine.as_ref().map(|e| e.scripts.clone());
         let bytes = match saved_bytes(d, scripts.as_deref()) {
             Ok(b) => b,
             Err(e) => {
                 self.error = Some(e.to_string());
-                return;
+                return false;
             }
         };
         // A clone (Save a Copy as) has the schema and no records. A copy
@@ -1056,7 +1067,7 @@ impl App {
                 Ok(c) => c,
                 Err(e) => {
                     self.error = Some(e);
-                    return;
+                    return false;
                 }
             }
         } else {
@@ -1086,7 +1097,7 @@ impl App {
             }
             Err(e) => {
                 self.error = Some(e.to_string());
-                return;
+                return false;
             }
         }
 
@@ -1094,7 +1105,7 @@ impl App {
             Ok(b) => b,
             Err(e) => {
                 self.error = Some(e.to_string());
-                return;
+                return false;
             }
         };
         let file_name = format!("{}.fmp12", d.name);
@@ -1117,13 +1128,13 @@ impl App {
                     t
                 }
             };
-            let Some(t) = target else { return };
+            let Some(t) = target else { return false };
             // A copy over an open file (this one or another window's), or
             // this file over another open one, would lose that file.
             let own = d.path.as_deref();
             if windows::is_open(&open, &t) && (as_copy || own.is_none_or(|p| !same_file(p, &t))) {
                 self.error = Some(windows::open_already(&t));
-                return;
+                return false;
             }
             // The file's own pages in place (STO-05, the default); a whole
             // new file swapped in with in-place saves off. Copies, new and
@@ -1144,7 +1155,7 @@ impl App {
             };
             if let Err(e) = r {
                 self.error = Some(e.to_string());
-                return;
+                return false;
             }
             if let Some(dir) = t.parent()
                 && let Err(e) = copy_db
@@ -1153,7 +1164,7 @@ impl App {
                     .write_external_containers(dir)
             {
                 self.error = Some(e.to_string());
-                return;
+                return false;
             }
             if !as_copy {
                 d.db.containers_placed();
@@ -1178,6 +1189,7 @@ impl App {
         // A copy leaves the file's own changes to write.
         self.dirty &= as_copy;
         self.error = None;
+        true
     }
 
     /// Leaves the record being edited: commits it, or with Layout Setup's
@@ -2659,6 +2671,10 @@ impl App {
         let pos = self.current.get(&o).copied().unwrap_or(0);
         let mode = self.mode();
         let view = self.view;
+        // `$$` the last frame's calculations set are the file's.
+        if let (Some(e), Some(d)) = (self.engine.as_mut(), self.doc.as_mut()) {
+            e.take_globals(&mut d.db);
+        }
         let globals = self
             .engine
             .as_ref()
@@ -4219,6 +4235,9 @@ impl script::Host for AppHost<'_> {
     ) -> Result<engine::import::FolderSource, u32> {
         self.disk.folder(path, o)
     }
+    fn file_target(&mut self, path: &str, folders: bool) -> Result<std::path::PathBuf, u32> {
+        self.disk.target(path, folders)
+    }
     fn file_write(&mut self, path: &str, data: &[u8], folders: bool) -> Result<(), u32> {
         self.disk.write(path, data, folders)
     }
@@ -5100,7 +5119,7 @@ fn draw_field(
                 && (ui.memory(|m| m.has_focus(edit_id))
                     || ui.data(|d| d.get_temp::<bool>(list_id)).unwrap_or(false))
             {
-                let typed = doc.db.value_rep(t, rec, field, rep).to_text();
+                let typed = doc.db.field_text(t, rec, field, rep);
                 doc.completions(t, field, &typed)
             } else {
                 Vec::new()

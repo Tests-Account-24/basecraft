@@ -169,15 +169,6 @@ fn stored_page_setup(p: &fmp12::scripts::RawParams) -> Option<print::PageSetup> 
     print::PageSetup::of_size(w.into(), h.into())
 }
 
-/// The output path stored in parameter `[128]` key 130 (the first of
-/// its path list, [`crate::files::decode_path_list`]): `file:out.txt` as
-/// FileMaker shows it.
-pub fn stored_path(p: &fmp12::scripts::RawParams) -> Option<String> {
-    crate::files::decode_path_list(&p.get(&[128], 130)?)
-        .into_iter()
-        .next()
-}
-
 /// PRN-02 v1.5 §2.1b: Save Records as PDF's page numbering: the first
 /// page's number (*NumberFrom*, part `0004`; 1 without) and, when part
 /// `0001` key `03` is `00`, the *From* / *To* range (parts `0005`, `0006`).
@@ -372,6 +363,7 @@ impl Engine {
                 if let Some(code) = db.external_error(f.to) {
                     return Err(code);
                 }
+                let text = engine::stored_text(&v, &db.locale);
                 let tid = db.table_of(f.to).ok_or(error::FIELD_MISSING)?.id;
                 let t = db
                     .tables
@@ -386,7 +378,7 @@ impl Engine {
                 if !fd.def.auto_serial() {
                     return Err(err::COMMAND_INVALID);
                 }
-                fd.def.serial_next = v.to_text();
+                fd.def.serial_next = text;
                 Ok(Flow::Next)
             })(),
             INSERT_FROM_INDEX => (|| {
@@ -429,8 +421,11 @@ impl Engine {
                     _ if ft == Some(t) => (t, r),
                     _ => return Err(error::RECORD_MISSING),
                 };
-                let v = db.shown_value(t, r, f.field, 1, None);
-                let v = v.map_or(String::new(), |v| v.to_text());
+                let rep = f.repetition.max(1).into();
+                let v = match db.can_see(t, r, f.field) {
+                    true => db.field_text(t, r, f.field, rep),
+                    false => String::new(),
+                };
                 self.insert(host, f, &v, o & bit::SELECT != 0)?;
                 Ok(Flow::Next)
             })(),
@@ -445,10 +440,7 @@ impl Engine {
                 let text = self
                     .shown_field_value(host, f)
                     .ok_or(error::RECORD_MISSING)?;
-                ui(UiRequest::ExportField {
-                    path: stored_path(p),
-                    text,
-                })
+                self.output(host, frame, s, |path| UiRequest::ExportField { path, text })
             })(),
             // Records.
             OPEN_RECORD => {
@@ -527,7 +519,7 @@ impl Engine {
                 let (_, to, _) = Self::context(host);
                 let reqs = if o & fmp12::scripts::opt::RESTORE != 0 {
                     let stored = fmp12::scripts::find_requests(p);
-                    self.requests(host, to, &stored)
+                    self.requests(host, frame, to, &stored)
                 } else {
                     host.window().requests.clone()
                 };
@@ -546,11 +538,24 @@ impl Engine {
                 if host.db().table_of(f.to).map(|t| t.id) != Some(table) {
                     return Err(error::FIELD_MISSING);
                 }
-                let v = self.field_value(host, f).ok_or(error::RECORD_MISSING)?;
-                let crit = if v.is_empty() {
-                    "=".to_string()
-                } else {
-                    format!("=={v}")
+                // Criteria are on repetition 1, in the active locale.
+                let (t, r) = Self::field_record(host, f)?;
+                let db = host.db();
+                let v = db.value(t, r, f.field);
+                let crit = match db.typed_text(&v) {
+                    t if t.is_empty() => "=".to_string(),
+                    // FND-01 §2.2: `\\` makes the next character plain.
+                    t if matches!(v, calc::Value::Text(_)) => {
+                        let mut c = String::from("==");
+                        for x in t.chars() {
+                            if "\\*@#\"~?!=<>\u{2264}\u{2265}./".contains(x) {
+                                c.push('\\');
+                            }
+                            c.push(x);
+                        }
+                        c
+                    }
+                    t => format!("=={t}"),
                 };
                 let reqs = vec![Request {
                     criteria: vec![(f.field, crit)],
@@ -570,7 +575,10 @@ impl Engine {
             QUICK_FIND => (|| {
                 self.commit(host)?;
                 let text = match p.calc(0) {
-                    Some(c) => self.eval(host, frame, &c)?.to_text(),
+                    Some(c) => {
+                        let v = self.eval(host, frame, &c)?;
+                        host.db().typed_text(&v)
+                    }
                     None => String::new(),
                 };
                 // FND-07: the front layout's quick-find fields, even with
@@ -756,17 +764,17 @@ impl Engine {
                 Pending::Ui(UiPending::Halt),
             )),
             // Bytes 22–23: 1 copy, 2 compacted, 3 clone, 4 self-contained.
-            SAVE_A_COPY_AS => ui(UiRequest::SaveCopy {
-                path: stored_path(p),
+            SAVE_A_COPY_AS => self.output(host, frame, s, |path| UiRequest::SaveCopy {
+                path,
                 kind: s.arg,
-                folders: o & 0x200 != 0,
             }),
             // SCR-24 §2.8 (R01): without dialog, the stored file recovered
             // with the default options into `<name> Récupéré.fmp12` next to
             // it, and `Recuperer.log` there (`fmstore::recover`, STO-06).
             // 🔸 The error codes; with its dialog BaseCraft refuses it (3).
             RECOVER_FILE if !dialog => (|| {
-                let path = stored_path(p).ok_or(error::UNAVAILABLE)?;
+                let path = self.paths(frame, s).into_iter().next();
+                let path = path.ok_or(error::UNAVAILABLE)?;
                 let bytes = host.file_read(&path)?;
                 let cut = path
                     .rfind('/')
@@ -831,8 +839,8 @@ impl Engine {
                     return Err(error::UNAVAILABLE);
                 }
                 let (first_page, pages) = self.pdf_pages(host, frame, p)?;
-                ui(UiRequest::SavePdf {
-                    path: stored_path(p),
+                let save = |path| UiRequest::SavePdf {
+                    path,
                     dialog,
                     // ponytail: the stored bit of « Append to existing PDF »
                     // is not decoded (FORMAT.md); read it here once known.
@@ -840,7 +848,11 @@ impl Engine {
                     source: s.arg,
                     first_page,
                     pages,
-                })
+                };
+                match dialog {
+                    true => ui(save(None)),
+                    false => self.output(host, frame, s, save),
+                }
             })(),
             // SCR-24 §2.7: the APP-15 §2.3.2 file of the found set (`01`)
             // or the current record (`02`, bytes 22–23); e-mail ignored.
@@ -860,7 +872,7 @@ impl Engine {
                     .collect();
                 let xml = crate::snapshot::fmpsl(&w, table, &ids);
                 let name = format!("{}.fmpsl", w.host.file_name);
-                match stored_path(p) {
+                match self.paths(frame, s).into_iter().next() {
                     Some(path) => {
                         let folders = o & 0x200 != 0;
                         crate::datafiles::write_result(
@@ -874,11 +886,17 @@ impl Engine {
             })(),
             // IO-02 §2.5: 🔸 title, subject and author in 2–4.
             SAVE_AS_EXCEL => match self.excel_options(host, frame, p, [0, 2, 3, 4]) {
-                Ok(excel) => ui(UiRequest::SaveExcel {
-                    path: stored_path(p),
+                Ok(excel) if dialog => ui(UiRequest::SaveExcel {
+                    path: None,
                     dialog,
                     current: p.byte(1) == Some(2),
                     excel,
+                }),
+                Ok(excel) => self.output(host, frame, s, |path| UiRequest::SaveExcel {
+                    path,
+                    dialog,
+                    current: p.byte(1) == Some(2),
+                    excel: excel.clone(),
                 }),
                 Err(e) => Err(e),
             },
@@ -1050,8 +1068,7 @@ impl Engine {
                 sort(host.db(), to, &mut found, &[(f, o)], false);
                 let fields = crate::sort_fields(host.db(), table, std::iter::once(f));
                 let w = host.window();
-                w.found = found;
-                w.current = 0;
+                w.reorder(found);
                 w.sorted = true;
                 w.sorted_now = true;
                 w.sort = fields;
@@ -1293,7 +1310,7 @@ impl Engine {
 
     /// Portal filters see the script's `$$` variables, not those of the
     /// last frame drawn.
-    fn publish_globals(&self, host: &mut dyn Host) {
+    pub(crate) fn publish_globals(&self, host: &mut dyn Host) {
         host.db().windows.globals = self.session.globals.clone();
     }
 
@@ -1687,8 +1704,10 @@ impl Engine {
             let (Some(t), Some(r)) = (db.table_of(occ), r) else {
                 return String::new();
             };
-            let v = db.shown_value(t.id, r, f, rep.max(1), None);
-            v.map_or(String::new(), |v| v.to_text().replace('\r', "\u{b}"))
+            match db.can_see(t.id, r, f) {
+                true => db.field_text(t.id, r, f, rep.max(1)).replace('\r', "\u{b}"),
+                false => String::new(),
+            }
         };
         let source = |occ: u32, r: usize| {
             if occ == to {

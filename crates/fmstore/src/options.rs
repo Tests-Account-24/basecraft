@@ -283,8 +283,8 @@ impl Options {
 /// §2.2, CAL-10a §2.13). The last run of digits grows, keeping its width,
 /// the text around it kept: `INV-0099` → `INV-0100`, `-3` + 2 → `-5` (the
 /// `-` is text), `abc` → `abc1`. A number field keeps the text as typed.
-pub fn next_serial(s: &str, by: u16) -> String {
-    cal01::serial_increment(s, &cal02::Decimal::from_i64(i64::from(by.max(1))))
+pub fn next_serial(s: &str, by: impl Into<i64>) -> String {
+    cal01::serial_increment(s, &cal02::Decimal::from_i64(by.into().max(1)))
 }
 
 /// The alert of the options dialog for an increment out of range (REC-06

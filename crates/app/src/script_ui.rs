@@ -60,6 +60,10 @@ pub struct State {
     /// with OK or not.
     setup_open: bool,
     setup_done: Option<bool>,
+    /// What the last [`App::save_to`] gave (0, or the step's error), and
+    /// whether Save a Copy as waits for it.
+    pub(crate) saved: Option<u32>,
+    saving: bool,
     /// A step opened this dialog: the script waits until it closes
     /// (SCR-25 §2.7).
     step_dialog: Option<script::AppDialog>,
@@ -267,8 +271,7 @@ impl App {
                     pages: *pages,
                     ..PrintChoice::of_pdf_source(*source)
                 };
-                self.save_pdf_as(ctx, path.as_deref(), *dialog, *append, &c);
-                Some(Answer::Continue)
+                Some(self.save_pdf_as(ctx, path.as_deref(), *dialog, *append, &c))
             }
             UiRequest::SaveExcel {
                 path,
@@ -276,26 +279,34 @@ impl App {
                 current,
                 excel,
             } => {
-                let bytes = self.excel_bytes(*current, excel.clone())?;
-                self.write_output(ctx, path.as_deref(), *dialog, "xlsx", bytes);
-                Some(Answer::Continue)
+                let Some(bytes) = self.excel_bytes(*current, excel.clone()) else {
+                    return Some(Answer::Error(script::error::UNAVAILABLE));
+                };
+                Some(self.write_output(ctx, path.as_deref(), *dialog, "xlsx", bytes))
             }
             UiRequest::ExportField { path, text } => {
                 let bytes = text.replace('\r', "\r\n").into_bytes();
-                self.write_output(ctx, path.as_deref(), path.is_none(), "txt", bytes);
-                Some(Answer::Continue)
+                Some(self.write_output(ctx, path.as_deref(), path.is_none(), "txt", bytes))
             }
-            // A stored path in the file's folder is used with no dialog.
-            UiRequest::SaveCopy {
-                path,
-                kind,
-                folders,
-            } => {
-                let target = self.stored_target(path.as_deref(), *folders);
-                let kind = fmstore::copies::CopyKind::from_param(*kind)
-                    .unwrap_or(fmstore::copies::CopyKind::Copy);
-                self.save_to(ctx, true, target, kind, true);
-                Some(Answer::Continue)
+            // A stored path is used with no dialog.
+            UiRequest::SaveCopy { path, kind } => {
+                if !std::mem::replace(&mut self.steps_ui.saving, true) {
+                    let kind = fmstore::copies::CopyKind::from_param(*kind)
+                        .unwrap_or(fmstore::copies::CopyKind::Copy);
+                    self.steps_ui.saved = None;
+                    self.save_to(ctx, true, path.as_ref().map(Into::into), kind, true);
+                }
+                let code = self.steps_ui.saved.take();
+                // The open record's alert is still to be answered.
+                if code.is_none() && self.asking() {
+                    return None;
+                }
+                self.steps_ui.saving = false;
+                Some(match code {
+                    Some(0) => Answer::Continue,
+                    Some(e) => Answer::Error(e),
+                    None => Answer::Cancel,
+                })
             }
             // An XML or ODBC source: its dialog, filled with the step's
             // stored source.
@@ -371,8 +382,7 @@ impl App {
             // Print PDF and Close PDF without a path: saved where the user
             // says (BaseCraft prints to PDF).
             UiRequest::PdfDocument { path, data, .. } => {
-                self.write_output(ctx, path.as_deref(), true, "pdf", data.clone());
-                Some(Answer::Continue)
+                Some(self.write_output(ctx, path.as_deref(), true, "pdf", data.clone()))
             }
             UiRequest::Arrange(how) => {
                 self.arrange_windows(ctx, *how);
@@ -681,22 +691,17 @@ impl App {
         dialog: bool,
         append: bool,
         c: &PrintChoice,
-    ) {
+    ) -> Answer {
         #[cfg(not(target_arch = "wasm32"))]
-        let existing = append
-            .then(|| {
-                let rel = path.and_then(relative_path)?;
-                let dir = self.doc.as_ref()?.path.as_ref()?.parent()?.to_path_buf();
-                std::fs::read(dir.join(rel)).ok()
-            })
-            .flatten();
+        let existing = path.filter(|_| append).and_then(|p| std::fs::read(p).ok());
         #[cfg(target_arch = "wasm32")]
         let existing: Option<Vec<u8>> = {
             let _ = append;
             None
         };
-        if let Some(b) = self.pdf_bytes_as(existing.as_deref(), c) {
-            self.write_output(ctx, path, dialog, "pdf", b);
+        match self.pdf_bytes_as(existing.as_deref(), c) {
+            Some(b) => self.write_output(ctx, path, dialog, "pdf", b),
+            None => Answer::Error(script::error::UNAVAILABLE),
         }
     }
 
@@ -973,7 +978,8 @@ impl App {
             return self.deny();
         }
         if !excel {
-            return self.save_pdf(ctx, None, true, false);
+            self.save_pdf(ctx, None, true, false);
+            return;
         }
         #[cfg(not(target_arch = "wasm32"))]
         let path = {
@@ -1066,20 +1072,9 @@ impl App {
         Some(out.xlsx(&x))
     }
 
-    /// A stored `file:` path inside the open file's folder (its folders
-    /// made when `folders`); `None`: ask.
-    fn stored_target(&self, path: Option<&str>, folders: bool) -> Option<std::path::PathBuf> {
-        let rel = path.and_then(relative_path)?;
-        let p = self.doc.as_ref()?.path.as_ref()?.parent()?.join(rel);
-        if folders && let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        Some(p)
-    }
-
-    /// Writes a script's output file: next to the open file when the step
-    /// names a plain relative `file:` path and has no dialog; otherwise a
-    /// save dialog (a download in the browser) asks where.
+    /// Writes a script's output file: at `path` (`Host::file_target`'s)
+    /// with no dialog; otherwise a save dialog (a download in the browser)
+    /// asks where. Cancelled or not written: the step's error.
     fn write_output(
         &mut self,
         ctx: &egui::Context,
@@ -1087,26 +1082,33 @@ impl App {
         dialog: bool,
         ext: &str,
         bytes: Vec<u8>,
-    ) {
+    ) -> Answer {
         let name = self
             .doc
             .as_ref()
             .map_or("Untitled".into(), |d| d.name.clone());
         #[cfg(not(target_arch = "wasm32"))]
-        if !dialog
-            && let Some(rel) = path.and_then(relative_path)
-            && let Some(dir) = self
-                .doc
-                .as_ref()
-                .and_then(|d| d.path.as_ref()?.parent().map(|p| p.to_path_buf()))
-        {
-            if let Err(e) = std::fs::write(dir.join(rel), &bytes) {
-                self.error = Some(e.to_string());
-            }
-            return;
+        if !dialog && let Some(p) = path {
+            return match fmstore::session::write_atomic(p.as_ref(), &bytes) {
+                Ok(()) => Answer::Continue,
+                Err(e) => {
+                    self.error = Some(e.to_string());
+                    Answer::Error(script::files::FILE_WRITE)
+                }
+            };
         }
         let _ = (path, dialog);
-        crate::records::save_bytes(ctx, format!("{name}.{ext}"), ext, bytes, &mut self.error);
+        let mut error = None;
+        let saved =
+            crate::records::save_bytes(ctx, format!("{name}.{ext}"), ext, bytes, &mut error);
+        match (saved, error) {
+            (true, _) => Answer::Continue,
+            (false, None) => Answer::Cancel,
+            (false, e) => {
+                self.error = e;
+                Answer::Error(script::files::FILE_WRITE)
+            }
+        }
     }
 }
 
@@ -1124,18 +1126,6 @@ fn in_portal(l: &fmp12::layouts::Layout, o: &fmp12::layouts::LayoutObject) -> bo
         up = p.parent;
     }
     false
-}
-
-/// `file:out.pdf` → `out.pdf`; `None` for absolute paths, other kinds
-/// (`filewin:`…) and paths leaving the file's folder.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub fn relative_path(stored: &str) -> Option<&str> {
-    let rel = stored.strip_prefix("file:")?;
-    let bad = rel.is_empty()
-        || rel.starts_with(['/', '\\'])
-        || rel.contains(':')
-        || rel.split(['/', '\\']).any(|p| p == "..");
-    (!bad).then_some(rel)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1248,24 +1238,5 @@ pub(crate) fn open_url(url: &str) {
 pub(crate) fn open_url(url: &str) {
     if let Some(w) = web_sys::window() {
         let _ = w.open_with_url_and_target(url, "_blank");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn output_paths_stay_next_to_the_file() {
-        use super::relative_path as r;
-        assert_eq!(r("file:out.pdf"), Some("out.pdf"));
-        assert_eq!(r("file:sub/out.pdf"), Some("sub/out.pdf"));
-        for bad in [
-            "file:../x",
-            "file:/etc/x",
-            "filewin:/C:/x",
-            "file:C:/x",
-            "file:",
-        ] {
-            assert_eq!(r(bad), None, "{bad}");
-        }
     }
 }

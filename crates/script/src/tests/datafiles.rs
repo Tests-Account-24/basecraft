@@ -13,6 +13,8 @@ pub(super) struct FileHost {
     pub(super) ui: Vec<UiRequest>,
     /// [`Host::file_bytes`].
     pub(super) file: Option<Vec<u8>>,
+    /// Save a Copy as cannot write.
+    pub(super) fail_copies: bool,
 }
 
 impl Host for FileHost {
@@ -41,6 +43,9 @@ impl Host for FileHost {
     ) -> Result<engine::import::FolderSource, u32> {
         self.disk.folder(path, o)
     }
+    fn file_target(&mut self, path: &str, folders: bool) -> Result<std::path::PathBuf, u32> {
+        self.disk.target(path, folders)
+    }
     fn file_write(&mut self, path: &str, data: &[u8], folders: bool) -> Result<(), u32> {
         self.disk.write(path, data, folders)
     }
@@ -63,6 +68,7 @@ impl Host for FileHost {
     fn ui(&mut self, r: &UiRequest) -> Answer {
         self.ui.push(r.clone());
         match r {
+            UiRequest::SaveCopy { .. } if self.fail_copies => Answer::Error(800),
             UiRequest::Index { .. } | UiRequest::FolderPath { .. } => Answer::Cancel,
             _ => Answer::Continue,
         }
@@ -87,6 +93,7 @@ pub(super) fn host(name: &str) -> FileHost {
         asked: Vec::new(),
         ui: Vec::new(),
         file: None,
+        fail_copies: false,
     }
 }
 

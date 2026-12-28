@@ -224,6 +224,20 @@ pub fn import_source(p: &RawParams) -> Option<StoredSource> {
     }
 }
 
+/// The first path of `paths` that can be read, with its bytes, or the last
+/// error. `None`: no path, or no file system.
+fn read_first(host: &mut dyn Host, paths: Vec<String>) -> Option<Result<(String, Vec<u8>), u32>> {
+    let mut last = None;
+    for p in paths {
+        match host.file_read(&p) {
+            Ok(b) => return Some(Ok((p, b))),
+            Err(error::UNAVAILABLE) => return None,
+            Err(e) => last = Some(Err(e)),
+        }
+    }
+    last
+}
+
 /// The bytes of a FileMaker path list's first readable file, or of an
 /// HTTP URL (GET).
 fn read_source(host: &mut dyn Host, src: &str, verify: bool) -> Result<Vec<u8>, u32> {
@@ -356,18 +370,34 @@ impl Engine {
         if s.arg != 1 {
             return None;
         }
-        let spec = import_spec(&s.raw_params)?;
-        let path = self.paths(frame, s).into_iter().next()?;
-        let bytes = match host.file_read(&path) {
-            // No file system (the web build): the dialog.
-            Err(error::UNAVAILABLE) => return None,
-            r => r,
-        };
+        let mut spec = import_spec(&s.raw_params)?;
+        // No file system (the web build): the dialog.
+        let read = read_first(host, self.paths(frame, s))?;
         Some((|| {
+            let (path, bytes) = read?;
+            // IO-04 §2.3: source field `i` goes to entry `i` of the mapping.
+            let key = s.raw_params.get(&[], 134).unwrap_or_default();
+            if let Some(src) = fmstore::textio::fm_source(&key) {
+                let locale = &host.db().locale;
+                let rows = engine::import::fmp12_rows(&bytes, &src, locale)
+                    .map_err(|_| crate::files::FILE_MISSING)?;
+                // What the source cannot give is not written; a match field
+                // among them would match other records (🔸 its code).
+                for (m, name) in spec.map.iter_mut().zip(&rows[0]) {
+                    if name.is_empty() {
+                        if spec.action == 2 && m.1 == Map::Match as u8 {
+                            return Err(error::FIELD_MISSING);
+                        }
+                        m.1 = Map::Skip as u8;
+                    }
+                }
+                let tab = (Format::Tab, false);
+                return self.import_rows(host, Some(&spec), rows, tab, true, Default::default());
+            }
             let format = Format::from_name(&path).unwrap_or(Format::Tab);
             let format = stored_format(&s.raw_params).unwrap_or(format);
             if format == Format::Xml {
-                let rows = engine::import::xml_rows(&bytes?).map_err(|e| u32::from(e.code()))?;
+                let rows = engine::import::xml_rows(&bytes).map_err(|e| u32::from(e.code()))?;
                 let src = (format, false);
                 return self.import_rows(host, Some(&spec), rows, src, true, Default::default());
             }
@@ -376,7 +406,7 @@ impl Engine {
                 charset: step_charset(spec.charset),
                 ..Default::default()
             };
-            let mut rows = engine::import::read_source(&o, &bytes?).map_err(|_| 100u32)?;
+            let mut rows = engine::import::read_source(&o, &bytes).map_err(|_| 100u32)?;
             // Rows before the field names row are excluded too.
             let before = spec.field_name_row.unwrap_or(0) as usize;
             rows.drain(..before.min(rows.len()));
@@ -763,6 +793,7 @@ impl Engine {
         let db = host.db();
         let rep = f.repetition.max(1) as u32;
         let v = db.shown_value(t, r, f.field, rep, None);
+        let text = db.field_text(t, r, f.field, rep);
         let data = match v.unwrap_or_else(Value::empty) {
             Value::Container(c) if c.data.is_empty() && !c.path.is_empty() => {
                 // A reference: the first of its paths that reads.
@@ -784,7 +815,7 @@ impl Engine {
                 }
             }
             Value::Container(c) => c.data,
-            v => utf16_text(&v.to_text()),
+            _ => utf16_text(&text),
         };
         let folders = s.options & CREATE_FOLDERS != 0;
         match host.file_write(&path, &data, folders) {
@@ -802,24 +833,25 @@ impl Engine {
         frame: &Frame,
         s: &Step,
     ) -> Option<Result<calc::value::Container, u32>> {
-        let path = self.paths(frame, s).into_iter().next()?;
+        let mut paths = self.paths(frame, s);
+        if paths.is_empty() {
+            return None;
+        }
         let reference = s.options & REFERENCE != 0;
         // REC-08 v1.3 R06: Insert Picture by reference refuses a file path;
         // SCR-24 §2.4 (I04): embedded too.
         let picture = s.id == crate::INSERT_PICTURE;
-        if picture && path.starts_with("file") {
+        paths.retain(|p| !(picture && p.starts_with("file")));
+        if paths.is_empty() {
             return Some(Err(crate::files::FILE_MISSING));
         }
-        let path = match path.strip_prefix("image") {
-            Some(rest) => format!("file{rest}"),
-            None => path,
-        };
-        let data = match host.file_read(&path) {
-            Err(error::UNAVAILABLE) => return None,
-            r => r,
-        };
-        let data = match data {
-            Ok(d) => d,
+        for p in &mut paths {
+            if let Some(rest) = p.strip_prefix("image") {
+                *p = format!("file{rest}");
+            }
+        }
+        let (path, data) = match read_first(host, paths)? {
+            Ok(r) => r,
             Err(e) => return Some(Err(e)),
         };
         let name = path_name(&path).to_string();

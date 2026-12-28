@@ -170,29 +170,69 @@ pub fn fmp12_source(
         .tables
         .iter()
         .map(|t| {
-            let fields: Vec<&crate::Field> = t
-                .fields
-                .iter()
-                .filter(|f| f.kind != FieldKind::Summary && f.data_type != DataType::Container)
-                .collect();
+            let fields: Vec<&crate::Field> = t.fields.iter().filter(|f| as_text(f)).collect();
             let mut rows = vec![fields.iter().map(|f| f.name.clone()).collect()];
             rows.extend((0..t.records.len()).map(|r| {
                 fields
                     .iter()
-                    .map(|f| {
-                        let mut reps: Vec<String> = (1..=repetitions(f))
-                            .map(|n| stored_text(&src.value_rep(t.id, r, f.id, n), locale))
-                            .collect();
-                        while reps.len() > 1 && reps.last().is_some_and(|s| s.is_empty()) {
-                            reps.pop();
-                        }
-                        reps.join(&GROUP_SEPARATOR.to_string())
-                    })
+                    .map(|f| cell(&src, t.id, r, f, locale))
                     .collect()
             }));
             (t.name.clone(), rows)
         })
         .collect())
+}
+
+/// The fields of [`fmp12_source`]'s rows.
+fn as_text(f: &crate::Field) -> bool {
+    f.kind != FieldKind::Summary && f.data_type != DataType::Container
+}
+
+/// A field's repetitions in `locale`, joined with the group separator.
+fn cell(
+    src: &Database,
+    table: u32,
+    record: usize,
+    f: &crate::Field,
+    locale: &fmp12::schema::Locale,
+) -> String {
+    let mut reps: Vec<String> = (1..=repetitions(f))
+        .map(|n| stored_text(&src.value_rep(table, record, f.id, n), locale))
+        .collect();
+    while reps.len() > 1 && reps.last().is_some_and(|s| s.is_empty()) {
+        reps.pop();
+    }
+    reps.join(&GROUP_SEPARATOR.to_string())
+}
+
+/// The rows ([`fmp12_source`]'s) of an Import Records step's stored source
+/// (IO-04 §2.3): the fields of its occurrence, in the mapping's order. A
+/// field that is gone, a summary or a container cannot be read: its name
+/// is empty, and the caller must not write its column.
+pub fn fmp12_rows(
+    bytes: &[u8],
+    from: &fmstore::textio::FmSource,
+    locale: &fmp12::schema::Locale,
+) -> Result<Vec<Vec<String>>, String> {
+    let file = fmp12::File::from_bytes(bytes.to_vec()).map_err(|e| e.to_string())?;
+    let src = Database::load(&file).map_err(|e| e.to_string())?;
+    let t = src
+        .table_of(from.occurrence & 0xFFF)
+        .ok_or("no such occurrence")?;
+    let fields: Vec<Option<&crate::Field>> = from
+        .fields
+        .iter()
+        .map(|&f| t.field(f).filter(|f| as_text(f)))
+        .collect();
+    let name = |f: &Option<&crate::Field>| f.map_or(String::new(), |f| f.name.clone());
+    let mut rows = vec![fields.iter().map(name).collect::<Vec<_>>()];
+    rows.extend((0..t.records.len()).map(|r| {
+        fields
+            .iter()
+            .map(|f| f.map_or(String::new(), |f| cell(&src, t.id, r, f, locale)))
+            .collect()
+    }));
+    Ok(rows)
 }
 
 /// Values separated by `delim` (comma-separated values): quoted values may
