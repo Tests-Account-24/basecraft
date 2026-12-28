@@ -891,8 +891,6 @@ mod tests {
             radius: 100.0,
             radii: [100.0; 4],
             background: Some(Color32::RED),
-            // (Spelled apart: [`font`] may have cached it without the provider.)
-            family: Some("Arial , sans-serif".into()),
             ..Look::default()
         };
         assert_eq!(lk.corners(r), egui::CornerRadius::same(10));
@@ -905,7 +903,6 @@ mod tests {
             ..Default::default()
         };
         let ctx = egui::Context::default();
-        crate::fonts::install(&ctx);
         let mut out = ctx.run_ui(Default::default(), |ui| {
             draw(ui.painter(), &o, &lk, r, None, true);
             image(ui.painter(), &o, r, png.get_ref());
@@ -929,19 +926,38 @@ mod tests {
         });
         assert_eq!(picture, Some(square));
 
+        // (The fonts given: `render` finds the installed ones only with the
+        // app's font provider, a global other tests must not see.)
         let kana = '\u{3042}';
-        if print::fonts::covering(kana, false, false).is_none() {
+        let file = |family: &str| {
+            let face = print::fonts::find(family, false, false)?;
+            Some(print::fonts::pdf_font(&face, false, false)?.1)
+        };
+        let Some(files) = print::fonts::covering(kana, false, false)
+            .and_then(|other| Some([file("arial,sans-serif")?, file(&other)?]))
+        else {
+            return;
+        };
+        let fonts = files.each_ref().map(|f| TrueType::parse(f).unwrap());
+        if fonts[0].glyph(kana) != 0 {
             return;
         }
         let wide = Rect::from_min_size(r.min, Vec2::new(300.0, 30.0));
-        let (items, fonts) = render(&o, &lk, wide, Some(&format!("a{kana}b")));
+        let items = render_layout(
+            &[Object::new(2, 1, bounds(wide))],
+            &|_, _| Some(format!("a{kana}b")),
+            0,
+            &|_| vec![],
+            &fonts,
+            &|_| style(&lk, 2),
+        );
         let Some(Shape::Block(b)) = items.last().map(|i| &i.shape) else {
             panic!("no text")
         };
         let texts: Vec<&str> = b.runs.iter().map(|r| r.text.as_str()).collect();
         assert_eq!(texts, ["a", "\u{3042}", "b"]);
         for run in &b.runs {
-            let tt = TrueType::parse(&fonts[run.font].data).unwrap();
+            let tt = &fonts[run.font];
             assert!(run.text.chars().all(|c| tt.glyph(c) != 0));
         }
     }
