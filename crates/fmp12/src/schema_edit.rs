@@ -289,8 +289,9 @@ pub struct RelSide {
     /// Delete this side's records when a related record of the other side
     /// is deleted.
     pub delete: bool,
-    /// Sort this side's records: (field of this side's table, descending).
-    pub sort: Vec<(u32, bool)>,
+    /// Sort this side's records by fields of this side's table; the keys'
+    /// occurrence is written as this side's.
+    pub sort: Vec<SortKey>,
 }
 
 /// A relationship, for [`Editor::add_relationship`] and
@@ -1704,10 +1705,11 @@ impl Editor {
             .collect()
     }
 
-    /// Deletes table `t` with its fields and records, its table
-    /// occurrences and their relationships. Layouts are kept (FileMaker
-    /// shows them as based on a missing table).
-    pub fn delete_table(&mut self, t: u32) -> Res<()> {
+    /// Deletes table `t` with its fields and records. Its occurrences and
+    /// their relationships go too with `drop_occurrences`; else (FileMaker's
+    /// default, SCH-01 §2.5) they stay, with no base table, until
+    /// [`Self::set_occurrence_source`] gives them one. Layouts are kept.
+    pub fn delete_table(&mut self, t: u32, drop_occurrences: bool) -> Res<()> {
         Self::check_own(t)?;
         let names = self.names();
         if !names.tables.iter().any(|x| x.id == t) {
@@ -1717,6 +1719,7 @@ impl Editor {
         self.store(&[&[3], &[t, 3]], |b| {
             Ok(fmstore::tables::delete_table(b, t, AUTHOR, storage())?)
         })?;
+        self.drop_table_uses(t);
         // Its records and indexes, left out of fmstore's image.
         self.remove_tree(&sp(&[t]));
         let tos: Vec<u32> = names
@@ -1725,8 +1728,10 @@ impl Editor {
             .filter(|o| o.base_table == t)
             .map(|o| o.id)
             .collect();
-        for to in &tos {
-            self.drop_occurrence(*to);
+        if drop_occurrences {
+            for to in &tos {
+                self.drop_occurrence(*to);
+            }
         }
         Ok(())
     }
@@ -1835,7 +1840,7 @@ impl Editor {
             .iter()
             .find(|o| o.id == to)
             .ok_or_else(|| EditError::NotFound(format!("table occurrence {to}")))?;
-        if crate::graph::external_source(o.base_table).is_none()
+        if names.tables.iter().any(|t| t.id == o.base_table)
             && !names
                 .occurrences
                 .iter()
@@ -1940,7 +1945,7 @@ impl Editor {
         let side = |create: bool, delete: bool, sort: &[SortKey]| RelSide {
             create,
             delete,
-            sort: sort.iter().map(|k| (k.field, k.descending)).collect(),
+            sort: sort.to_vec(),
         };
         Ok(RelationshipSpec {
             left: r.left,
@@ -2000,8 +2005,8 @@ impl Editor {
             }
         }
         for (s, t) in [(&spec.left_options, lt), (&spec.right_options, rt)] {
-            for (f, _) in &s.sort {
-                field(t, *f)?;
+            for k in &s.sort {
+                field(t, k.field)?;
             }
         }
         let equal = spec.predicates.iter().all(|p| p.op == JoinOp::Equal);
@@ -2098,14 +2103,7 @@ impl Editor {
         self.drop_uses_of(&occs);
         let node = rels_path(&[5, id]);
         let sort = |to: u32, s: &RelSide| -> Vec<SortKey> {
-            s.sort
-                .iter()
-                .map(|(field, descending)| SortKey {
-                    to,
-                    field: *field,
-                    descending: *descending,
-                })
-                .collect()
+            s.sort.iter().map(|k| SortKey { to, ..*k }).collect()
         };
         let (l, r) = (&spec.left_options, &spec.right_options);
         let flag = |on: bool, f: u8| if on { f } else { 0 };

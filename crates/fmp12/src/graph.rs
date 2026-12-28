@@ -1,5 +1,8 @@
 //! Relationship graph: table occurrences (`[3].[17]`) and relationships (`[3].[251]`).
 
+use fmstore::relations::SortEntry;
+
+use crate::scripts::{FieldRef, SortOrder};
 use crate::{Error, File, path_int, store_id};
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -144,13 +147,93 @@ pub struct Predicate {
     pub right_field: u32,
 }
 
-/// One key of a relationship's sort order: a field of the sorted side.
+/// One key of a stored sort order (FND-04 §2.9): a relationship's side, a
+/// portal's, or a Sort Records step's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SortKey {
     /// Table occurrence of the field (the sorted side).
     pub to: u32,
     pub field: u32,
-    pub descending: bool,
+    pub repetition: u16,
+    pub order: SortOrder,
+    /// « Retrier selon rubrique de type Statistique »: the occurrence and
+    /// id of the summary field.
+    pub summary: Option<(u32, u32)>,
+    /// « Ignorer la langue de la rubrique »: the language's W3 code, 0 for
+    /// the field's own.
+    pub language: u32,
+}
+
+impl SortKey {
+    /// A key without a summary field or a language.
+    pub fn new(to: u32, field: u32, order: SortOrder) -> Self {
+        SortKey {
+            to,
+            field,
+            repetition: 1,
+            order,
+            summary: None,
+            language: 0,
+        }
+    }
+
+    pub fn at(&self) -> FieldRef {
+        FieldRef {
+            to: self.to,
+            field: self.field,
+            repetition: self.repetition,
+        }
+    }
+
+    /// The stored entry as a key.
+    pub(crate) fn read(e: &SortEntry) -> Self {
+        use fmstore::runtime::foundsteps::{SortDir, sort_order};
+        SortKey {
+            to: store_id(e.occ),
+            field: store_id(e.field),
+            repetition: u16::from_be_bytes(e.rep),
+            order: match sort_order(e) {
+                SortDir::ValueList(v) => SortOrder::Custom(store_id(v)),
+                SortDir::ReversedValueList(v) => SortOrder::CustomReversed(store_id(v)),
+                SortDir::Descending => SortOrder::Descending,
+                SortDir::Ascending => SortOrder::Ascending,
+            },
+            summary: e.summary.map(|(o, f)| (store_id(o), store_id(f))),
+            language: e.language,
+        }
+    }
+
+    /// The stored entry. A value-list order is written with direction `02`,
+    /// reversed with `01` (FND-04 v1.2 §2.9.1).
+    fn entry(&self) -> SortEntry {
+        use crate::valuelists::occ;
+        let descending = self.order == SortOrder::Descending;
+        let mut e = SortEntry::new(occ(self.to), self.field, descending);
+        e.rep = self.repetition.to_be_bytes();
+        match self.order {
+            SortOrder::Custom(v) => {
+                e.value_list = Some(v);
+                e.direction = fmstore::relations::VALUE_LIST;
+            }
+            SortOrder::CustomReversed(v) => {
+                e.value_list = Some(v);
+                e.direction = fmstore::relations::DESCENDING;
+            }
+            _ => {}
+        }
+        e.summary = self.summary.map(|(o, f)| (occ(o), f));
+        e.language = self.language;
+        e
+    }
+}
+
+impl From<(FieldRef, SortOrder)> for SortKey {
+    fn from((f, order): (FieldRef, SortOrder)) -> Self {
+        SortKey {
+            repetition: f.repetition,
+            ..SortKey::new(f.to, f.field, order)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -243,33 +326,20 @@ pub fn predicate_bytes(p: &Predicate) -> Vec<u8> {
     [vec![p.op.code()], fref(p.left_field), fref(p.right_field)].concat()
 }
 
-/// A sort order: u32 count, then per key `len TO | len 01 field | 00 01 |
-/// 02 01 00 | 02 01 00 | 00 01 | value list (00: none) | order | u32 0`.
+/// A sort order: u32 count, then the stored entries, encoded by `fmstore`
+/// (SCH-04 §2.3, SCR-15 §2.2).
 pub(crate) fn sort_bytes(keys: &[SortKey]) -> Vec<u8> {
-    let mut b = (keys.len() as u32).to_be_bytes().to_vec();
+    let mut list = Vec::new();
+    let mut n = 0u32;
     for k in keys {
-        b.extend(len_to(k.to));
-        b.extend(fref(k.field));
-        b.extend([
-            0,
-            1,
-            2,
-            1,
-            0,
-            2,
-            1,
-            0,
-            0,
-            1,
-            0,
-            k.descending as u8,
-            0,
-            0,
-            0,
-            0,
-        ]);
+        // An identifier too large for a key number is left out.
+        let mut b = Vec::new();
+        if k.entry().encode(&mut b).is_some() {
+            list.extend(b);
+            n += 1;
+        }
     }
-    b
+    [n.to_be_bytes().to_vec(), list].concat()
 }
 
 /// Reads a sort order at the start of `b`; returns it and the rest.
@@ -277,26 +347,10 @@ pub(crate) fn parse_sort(b: &[u8]) -> Option<(Vec<SortKey>, &[u8])> {
     let n = u32::from_be_bytes(b.get(..4)?.try_into().ok()?);
     let mut rest = &b[4..];
     let mut keys = Vec::new();
-    // Length-prefixed item.
-    let item = |r: &[u8]| -> Option<usize> { Some(1 + *r.first()? as usize) };
     for _ in 0..n {
-        let tl = item(rest)?;
-        let to = to_ref(rest.get(1..tl)?)?;
-        rest = rest.get(tl..)?;
-        let (field, r) = field_ref(rest)?;
-        rest = r.get(2..)?; // repetition
-        for _ in 0..2 {
-            rest = rest.get(item(rest)?..)?;
-        }
-        rest = rest.get(2..)?;
-        rest = rest.get(item(rest)?..)?; // value list
-        let descending = *rest.first()? == 1;
-        rest = rest.get(5..)?;
-        keys.push(SortKey {
-            to,
-            field,
-            descending,
-        });
+        let (e, r) = SortEntry::take(rest)?;
+        rest = r;
+        keys.push(SortKey::read(&e));
     }
     Some((keys, rest))
 }
@@ -405,16 +459,8 @@ pub fn with_box(d: &[u8], frame: [f32; 4], state: u32) -> Option<Vec<u8>> {
 
 /// The relationships, by id, read by `fmstore` (SCH-04 §2.3).
 pub fn relationships(file: &File) -> Result<Vec<Relationship>, Error> {
-    use fmstore::relations::{DESCENDING, SortEntry, read_relationships};
-    let sort = |s: &[SortEntry]| -> Vec<SortKey> {
-        s.iter()
-            .map(|e| SortKey {
-                to: store_id(e.occ),
-                field: store_id(e.field),
-                descending: e.direction == DESCENDING,
-            })
-            .collect()
-    };
+    use fmstore::relations::read_relationships;
+    let sort = |s: &[SortEntry]| -> Vec<SortKey> { s.iter().map(SortKey::read).collect() };
     Ok(read_relationships(file.subset(|a, _| a == 3)?.bytes())?
         .rels
         .into_values()
@@ -461,13 +507,10 @@ mod tests {
         let mut r = Relationship::default();
         read_relationship(&mut r, &b);
         assert_eq!((r.left, r.right), (129, 130));
-        let k = |to, field, descending| SortKey {
-            to,
-            field,
-            descending,
-        };
-        assert_eq!(r.right_sort, [k(130, 3, true), k(130, 4, false)]);
-        assert_eq!(r.left_sort, [k(129, 7, false)]);
+        use SortOrder::*;
+        let k = SortKey::new;
+        assert_eq!(r.right_sort, [k(130, 3, Descending), k(130, 4, Ascending)]);
+        assert_eq!(r.left_sort, [k(129, 7, Ascending)]);
         assert!(r.right_cascade_create() && r.right_cascade_delete());
         assert!(!r.left_cascade_create() && !r.left_cascade_delete());
         assert_eq!(
@@ -479,6 +522,24 @@ mod tests {
         read_relationship(&mut r, &b);
         assert!(r.left_cascade_delete() && r.right_sort.is_empty());
         assert_eq!(relationship_bytes(129, 131, &[], &[], 2), b);
+    }
+
+    /// The five entries of FND-04 §2.9 and the reversed list of §2.9.1:
+    /// value list, summary field and language are read and written back.
+    #[test]
+    fn every_part_of_a_sort_entry_round_trips() {
+        for h in [
+            "0403D00004 020106 0001 020100 020100 0001 020101 02 00000000",
+            "0403D00004 020106 0001 020100 020100 0001 020101 01 00000000",
+            "0403D00004 020107 0001 020100 020100 0001 00 01 00000000",
+            "0403D00004 02010C 0001 020100 020100 0001 00 00 00000018",
+            "0403D00004 02010E 0001 0403D00004 020110 0001 00 00 00000018",
+        ] {
+            let b = [vec![0, 0, 0, 1], hex(&h.replace(' ', ""))].concat();
+            let (keys, rest) = parse_sort(&b).unwrap();
+            assert_eq!((keys.len(), rest.len()), (1, 0), "{h}");
+            assert_eq!(sort_bytes(&keys), b, "{h}");
+        }
     }
 
     #[test]

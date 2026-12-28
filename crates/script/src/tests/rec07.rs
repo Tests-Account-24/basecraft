@@ -18,7 +18,7 @@ const GS: u32 = 12;
 /// `vR`: a number validated « always » to 1–10, without override.
 const VR: u32 = 13;
 
-fn field_def(id: u32, name: &str, kind: u8, dt: u8, o: Options) -> engine::Field {
+pub(super) fn field_def(id: u32, name: &str, kind: u8, dt: u8, o: Options) -> engine::Field {
     let mut options = vec![kind, dt];
     options.extend(o.bytes());
     let def = fmp12::schema::Field {

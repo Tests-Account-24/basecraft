@@ -444,6 +444,43 @@ fn a_kept_sort_ends_with_its_found_set() {
     assert_eq!(f, values(&h, "Bills", "Nom"), "a find's order");
 }
 
+/// FND-04 §2.8 (M07): with « Conserver l'ordre de tri » off, a changed key
+/// leaves the order and `Get ( SortState )` is 2 until the next sort; on,
+/// the set is sorted again and it stays 1.
+#[test]
+fn a_changed_key_of_a_sort_not_kept_shows_in_sort_state() {
+    let state = |h: &mut Harness<'_, App>| {
+        let a = h.state_mut();
+        let names = script::text::Names {
+            db: &a.doc.as_ref().unwrap().db,
+            scripts: &[],
+        };
+        let c = names.compile("Get ( SortState )").unwrap();
+        let v = a.with_host(|e, x| e.evaluate(x, &c));
+        v.unwrap().unwrap().to_text()
+    };
+    let mut h = run(bills(4, 0, 1));
+    sort(&mut h, "Ville");
+    assert_eq!(state(&mut h), "1");
+    enter(&mut h, 101, 0);
+    retype(&mut h, "V9");
+    ctrl(&mut h, Key::ArrowDown);
+    assert_eq!(state(&mut h), "1", "kept in order");
+    sort_with(&mut h, "Ville", Some("Keep records in sorted order"));
+    let order = shown(&mut h).0;
+    enter(&mut h, 100, 0);
+    retype(&mut h, "Other");
+    ctrl(&mut h, Key::ArrowDown);
+    assert_eq!(state(&mut h), "1", "not a sort key");
+    enter(&mut h, 101, 0);
+    retype(&mut h, "V00");
+    ctrl(&mut h, Key::ArrowUp);
+    assert_eq!(state(&mut h), "2");
+    assert_eq!(shown(&mut h).0.len(), order.len());
+    sort(&mut h, "Ville");
+    assert_eq!(state(&mut h), "1");
+}
+
 fn wheel(h: &mut Harness<'_, App>, at: egui::Pos2, dy: f32) {
     h.event(egui::Event::PointerMoved(at));
     h.event(egui::Event::MouseWheel {
@@ -848,7 +885,7 @@ fn a_scripts_sort_is_not_undone() {
     step.params = StepParams::Sort {
         dialog: false,
         restore: true,
-        keys: vec![(field, SortOrder::Descending)],
+        keys: vec![(field, SortOrder::Descending).into()],
     };
     h.state_mut()
         .start_run(false, move |e, x| e.start_step(x, &step));
@@ -1027,7 +1064,7 @@ fn a_scripts_sort_ends_the_kept_one_of_its_table() {
     by.params = StepParams::Sort {
         dialog: false,
         restore: true,
-        keys: vec![(key, SortOrder::Descending)],
+        keys: vec![(key, SortOrder::Descending).into()],
     };
     let mut go = Step::new(id::GO_TO_LAYOUT);
     go.params = StepParams::GoToLayout {
@@ -2209,11 +2246,7 @@ fn preview_draws_portal_rows() {
     let portal = d.layouts[i].objects.iter_mut().find(|o| o.id == 110);
     let portal = portal.unwrap();
     let to = (portal.portal.unwrap().0 & 0xFFF) as u32;
-    let key = fmp12::graph::SortKey {
-        to,
-        field: qty,
-        descending: true,
-    };
+    let key = fmp12::graph::SortKey::new(to, qty, fmp12::scripts::SortOrder::Descending);
     portal.portal_sort = vec![key];
     let mut h = run(app);
     h.state_mut().mode = Some(Mode::Preview);

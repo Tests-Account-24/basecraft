@@ -12,6 +12,7 @@
 //! schema rename           <file> table|occurrence|valuelist <Old> <New>  |  field <Table> <Old> <New>
 //! schema delete           <file> table|occurrence|valuelist <Name>  |  field <Table> <Field>
 //!                                |  relationship <LeftTO> <RightTO>
+//!                                (a table's occurrences stay without `--with-occurrences`)
 //! new-file <out.fmp12> [--table Name]
 //! ```
 //!
@@ -39,9 +40,11 @@
 //! Value list options: `--from-field TO::Field`, `--second TO::Field`,
 //! `--second-only`, `--sort-second`, `--related-from TO`.
 
+use fmp12::graph::SortKey;
 use fmp12::graph::{JoinOp, Predicate};
 use fmp12::schema::{AutoStamp, DataType, Indexing, Lookup, NoMatch, SummaryOp};
 use fmp12::schema_edit::{FieldSpec, FieldType, RelSide, RelationshipSpec};
+use fmp12::scripts::SortOrder;
 use fmp12::valuelists::Source;
 use serde_json::{Value as Json, json};
 
@@ -425,13 +428,13 @@ fn predicate(d: &Doc, left: u32, right: u32, s: &str) -> Res<Predicate> {
 fn relationship_options(d: &Doc, spec: &mut RelationshipSpec, args: &[String]) -> Res<()> {
     let mut preds = Vec::new();
     let mut it = args.iter();
-    let sort_key = |to: u32, v: &str| -> Res<(u32, bool)> {
-        let (f, desc) = match v.rsplit_once(':') {
-            Some((f, "desc")) => (f, true),
-            Some((f, "asc")) => (f, false),
-            _ => (v, false),
+    let sort_key = |to: u32, v: &str| -> Res<SortKey> {
+        let (f, order) = match v.rsplit_once(':') {
+            Some((f, "desc")) => (f, SortOrder::Descending),
+            Some((f, "asc")) => (f, SortOrder::Ascending),
+            _ => (v, SortOrder::Ascending),
         };
-        Ok((to_field_of(d, to, f)?, desc))
+        Ok(SortKey::new(to, to_field_of(d, to, f)?, order))
     };
     let (l, r) = (spec.left, spec.right);
     while let Some(a) = it.next() {
@@ -476,13 +479,18 @@ pub fn relationship_json(db: &engine::Database, r: &fmp12::graph::Relationship) 
             .and_then(|t| t.field(id))
             .map_or(String::new(), |f| f.name.clone())
     };
-    let sort = |keys: &[fmp12::graph::SortKey]| -> Vec<String> {
+    let sort = |keys: &[SortKey]| -> Vec<String> {
         keys.iter()
             .map(|k| {
                 format!(
                     "{}{}",
                     f(k.to, k.field),
-                    if k.descending { ":desc" } else { "" }
+                    match k.order {
+                        SortOrder::Ascending => "",
+                        SortOrder::Descending => ":desc",
+                        SortOrder::Custom(_) => ":list",
+                        SortOrder::CustomReversed(_) => ":list:desc",
+                    }
                 )
             })
             .collect()
@@ -798,7 +806,8 @@ pub fn run(d: &mut Doc, args: &[String]) -> Res<Json> {
             "table" => {
                 let name = arg(2, "table")?;
                 let t = table_id(d, &name)?;
-                d.db.delete_table(&mut d.file, t).map_err(e)?;
+                let all = args.iter().any(|a| a == "--with-occurrences");
+                d.db.delete_table(&mut d.file, t, all).map_err(e)?;
                 Ok(json!({ "deleted_table": name }))
             }
             "field" => {

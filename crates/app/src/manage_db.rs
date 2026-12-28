@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui;
 use engine::Database;
-use fmp12::graph::{JoinOp, Predicate};
+use fmp12::graph::{JoinOp, Predicate, SortKey};
 use fmp12::schema::{AutoStamp, DataType, FieldKind, Indexing, SummaryOp};
 use fmp12::schema_edit::{
     EditError, Editor, FieldSpec, FieldType, Lookup, NoMatch, RelSide, RelationshipSpec, StrictType,
@@ -166,12 +166,18 @@ enum Then {
 /// A question before an edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ask {
-    DeleteTable(u32),
+    /// The table; « Supprimer également les occurrences… » checked.
+    DeleteTable(u32, bool),
     DeleteField(u32),
     /// The name is awkward in formulas: continue anyway?
     OddName(Target),
     /// A field becoming Date or Timestamp.
     DateSwitch,
+    /// A field whose content the change of type replaces or empties:
+    /// becoming a calculation or a summary, or no longer a container.
+    ContentLost {
+        container: bool,
+    },
     /// « Enregistrer d'abord les modifications apportées à … ? »
     SaveFirst(Then),
     /// Annuler with changes.
@@ -227,17 +233,8 @@ fn empty_spec(left: u32, right: u32) -> RelationshipSpec {
 }
 
 /// A side's sort as the Sort dialog holds it.
-fn sort_keys(sort: &[(u32, bool)]) -> Vec<(u32, SortOrder)> {
-    sort.iter()
-        .map(|(f, d)| {
-            let o = if *d {
-                SortOrder::Descending
-            } else {
-                SortOrder::Ascending
-            };
-            (*f, o)
-        })
-        .collect()
+fn sort_keys(sort: &[SortKey]) -> Vec<(u32, SortOrder)> {
+    sort.iter().map(|k| (k.field, k.order)).collect()
 }
 
 /// « Modifier le lien » (APP-05 §2.4.1): the relationship being edited,
@@ -537,13 +534,7 @@ fn unread_message(db: &Database, unread: &BTreeSet<u32>) -> String {
 fn lost(before: &Database, after: &Database, deleted: &[Gone]) -> Option<String> {
     let gone_table = |t: u32| deleted.contains(&Gone::Table(t));
     let gone_field = |t: u32, f: u32| gone_table(t) || deleted.contains(&Gone::Field(t, f));
-    let gone_to = |to: u32| {
-        deleted.contains(&Gone::Occurrence(to))
-            || before
-                .occurrences
-                .iter()
-                .any(|o| o.id == to && gone_table(o.base_table))
-    };
+    let gone_to = |to: u32| deleted.contains(&Gone::Occurrence(to));
     let gone_key = |to: u32, f: u32| {
         before
             .occurrences
@@ -644,6 +635,21 @@ fn date_message() -> &'static str {
         "Si la rubrique acquiert le type Date ou Horodatage, BaseCraft étendra les dates partielles au format année à quatre chiffres. Poursuivre malgré tout ?",
         "If the field becomes a Date or Timestamp field, BaseCraft will expand partial dates to four-digit years. Continue anyway?",
     )
+}
+
+/// SCH-02 §2.9.
+fn content_message(container: bool) -> &'static str {
+    if container {
+        l(
+            "Si la rubrique perd le type Conteneur, toutes ses données non textuelles seront supprimées. Poursuivre malgré tout ?",
+            "If the field is no longer a Container field, all its non-text data will be deleted. Continue anyway?",
+        )
+    } else {
+        l(
+            "Si la rubrique acquiert le type Calcul ou Statistique, son contenu sera remplacé par le résultat de la formule. Poursuivre malgré tout ?",
+            "If the field becomes a Calculation or Summary field, its contents will be replaced by the result of the formula. Continue anyway?",
+        )
+    }
 }
 
 fn cancel_all_message() -> &'static str {
@@ -1182,7 +1188,7 @@ impl Dialog {
         .clicked()
             && let Some(t) = sel
         {
-            self.ask = Some(Ask::DeleteTable(t));
+            self.ask = Some(Ask::DeleteTable(t, false));
         }
         if wpf::button(
             ui,
@@ -1622,7 +1628,7 @@ impl Dialog {
     /// Modifier: the name, type and comment of the selected field. A
     /// field becoming a calculation or a summary gets its options first.
     /// Returns whether it was written.
-    fn modify_field(&mut self, warned: bool, date_ok: bool) -> bool {
+    fn modify_field(&mut self, warned: bool, confirmed: bool) -> bool {
         let Some(f) = self.field_sel else {
             return false;
         };
@@ -1634,7 +1640,17 @@ impl Dialog {
             return false;
         }
         let old = self.field(f).map(Ty::of);
-        if !date_ok && matches!(self.ty, Ty::Date | Ty::Timestamp) && old != Some(self.ty) {
+        let content = match (old, self.ty) {
+            (Some(Ty::Calc | Ty::Summary) | None, _) | (Some(Ty::Container), Ty::Container) => None,
+            (_, Ty::Calc | Ty::Summary) => Some(false),
+            (Some(Ty::Container), _) => Some(true),
+            _ => None,
+        };
+        if let Some(container) = content.filter(|_| !confirmed) {
+            self.ask = Some(Ask::ContentLost { container });
+            return false;
+        }
+        if !confirmed && matches!(self.ty, Ty::Date | Ty::Timestamp) && old != Some(self.ty) {
             self.ask = Some(Ask::DateSwitch);
             return false;
         }
@@ -2794,18 +2810,19 @@ impl Dialog {
                     format!("Table active (“{}”)", table.map_or("", |t| &t.name)),
                     format!("Current Table (“{}”)", table.map_or("", |t| &t.name)),
                 );
+                let lists: Vec<(u32, String)> = (db.value_lists.iter())
+                    .map(|v| (v.id, v.name.clone()))
+                    .collect();
                 // VIS-43: VIS-08's dialog, from a relationship.
                 let shut =
                     wpf::dialog(ui.ctx(), "md_rel_sort", l("Tri", "Sort"), SORT_SIZE, |ui| {
-                        // ponytail: no value lists: RelSide keeps (field,
-                        // descending); a value-list order needs SortKey to carry it.
                         let end = crate::browse::sort_body(
                             ui,
                             &mut st,
                             &list,
                             &greyed,
                             &name,
-                            &[],
+                            &lists,
                             &[(true, source.clone())],
                             0,
                             true,
@@ -2816,11 +2833,15 @@ impl Dialog {
                     None => e.sort = Some((i, st)),
                     Some(false) => {}
                     Some(true) => {
-                        e.side(i).sort = st
-                            .order
-                            .iter()
-                            .map(|(f, o)| (*f, *o == SortOrder::Descending))
-                            .collect();
+                        // A field still sorted by keeps what the dialog does
+                        // not offer: its summary field and its language.
+                        let old = std::mem::take(&mut e.side(i).sort);
+                        let key = |&(f, order): &(u32, SortOrder)| {
+                            let was = old.iter().find(|k| k.field == f);
+                            let was = was.copied().unwrap_or(SortKey::new(to, f, order));
+                            SortKey { order, ..was }
+                        };
+                        e.side(i).sort = st.order.iter().map(key).collect();
                     }
                 }
             }
@@ -2857,7 +2878,7 @@ impl Dialog {
         let cancel = l("Annuler", "Cancel");
         let delete = l("Supprimer", "Delete");
         match ask {
-            Ask::DeleteTable(_) => (
+            Ask::DeleteTable(..) => (
                 Some(l("Supprimer des tables", "Delete Tables")),
                 l(
                     "Souhaitez-vous supprimer définitivement la(les) 1 table(s) FileMaker sélectionnée(s) ainsi que toutes les rubriques et données d'enregistrement associées?",
@@ -2877,6 +2898,9 @@ impl Dialog {
             ),
             Ask::OddName(_) => (None, odd_name_message().into(), vec![cancel, "OK"]),
             Ask::DateSwitch => (None, date_message().into(), vec![cancel, "OK"]),
+            Ask::ContentLost { container } => {
+                (None, content_message(container).into(), vec![cancel, "OK"])
+            }
             Ask::SaveFirst(_) => (
                 None,
                 {
@@ -3059,18 +3083,12 @@ impl Dialog {
                 ui.heading(t);
             }
             ui.label(text);
-            if let Ask::DeleteTable(_) = ask {
-                // ponytail: the engine always deletes the table's
-                // occurrences; FileMaker can keep them (unchecked there).
-                let mut on = true;
-                ui.add_enabled(
-                    false,
-                    egui::Checkbox::new(
-                        &mut on,
-                        l(
-                            "Supprimer également les occurrences de ces tables dans le graphique",
-                            "Also delete occurrences of these tables in the graph",
-                        ),
+            if let Some(Ask::DeleteTable(_, occurrences)) = &mut self.ask {
+                ui.checkbox(
+                    occurrences,
+                    l(
+                        "Supprimer également les occurrences de ces tables dans le graphique",
+                        "Also delete occurrences of these tables in the graph",
                     ),
                 );
             }
@@ -3100,9 +3118,17 @@ impl Dialog {
                 }
             },
             _ if !go => {}
-            Ask::DeleteTable(t) => {
-                if self.edit(move |ed| ed.delete_table(t)).is_some() {
+            Ask::DeleteTable(t, occurrences) => {
+                let tos = self.db.occurrences.iter().filter(|o| o.base_table == t);
+                let tos: Vec<Gone> = tos.map(|o| Gone::Occurrence(o.id)).collect();
+                if self
+                    .edit(move |ed| ed.delete_table(t, occurrences))
+                    .is_some()
+                {
                     self.deleted.push(Gone::Table(t));
+                    if occurrences {
+                        self.deleted.extend(tos);
+                    }
                     let first = self.db.tables.first().map_or(0, |x| x.id);
                     self.table_sel = None;
                     self.table_name.clear();
@@ -3141,7 +3167,7 @@ impl Dialog {
             Ask::OddName(Target::RenameTable) => {
                 self.rename_table(true);
             }
-            Ask::DateSwitch => {
+            Ask::DateSwitch | Ask::ContentLost { .. } => {
                 self.modify_field(true, true);
             }
             Ask::CancelAll => self.discard = true,
@@ -6488,7 +6514,8 @@ mod tests {
         h.run_steps(4);
         rel_edit(&mut h).sort.as_mut().unwrap().1.order = vec![(by, SortOrder::Descending)];
         click(&mut h, "OK");
-        assert_eq!(rel_edit(&mut h).spec.right_options.sort, [(by, true)]);
+        let sort = rel_edit(&mut h).spec.right_options.sort.clone();
+        assert_eq!(sort_keys(&sort), [(by, SortOrder::Descending)]);
         // Back to the `=` pair only: creation and delete on T3; OK, no message.
         {
             let e = rel_edit(&mut h);
@@ -6525,6 +6552,215 @@ mod tests {
         assert!(made.is_some());
         assert_eq!(d.db.related(occ2, rec, t3_to).len(), 1);
         assert!(d.db.new_related_record(t3_to, 0, occ2, true).is_none());
+    }
+
+    /// The open file, saved and read again.
+    fn reopened(h: &mut Harness<'_, App>) -> Database {
+        let d = h.state_mut().doc.as_mut().unwrap();
+        let bytes = d.db.save(&d.file).unwrap();
+        Database::load(&fmp12::File::from_bytes(bytes).unwrap()).unwrap()
+    }
+
+    /// Two tables, `B` sorted by a value list, in a language, regrouped by
+    /// a summary; returns (first table, B, B's occurrence, B's sort).
+    fn sorted_relationship(h: &mut Harness<'_, App>) -> (u32, u32, u32, SortKey) {
+        let first = dlg(h).db.tables[0].id;
+        let field = |name: &str| FieldSpec::new(name, DataType::Text);
+        dlg(h)
+            .edit(move |ed| {
+                let k = ed.add_field(first, &field("k"))?;
+                let (b, b_to, _) = ed.add_table("B")?;
+                let kb = ed.add_field(b, &field("kb"))?;
+                let prio = ed.add_field(b, &field("Prio"))?;
+                let n = ed.add_field(b, &FieldSpec::new("n", DataType::Number))?;
+                let sum = ed.add_field(b, &FieldSpec::summary("sum", SummaryOp::Total, n))?;
+                let list = fmp12::valuelists::Source::Custom("High\rLow".into());
+                let list = ed.add_value_list("Prios", &list)?;
+                let mut key = SortKey::new(b_to, prio, SortOrder::CustomReversed(list));
+                key.language = 0x18;
+                key.summary = Some((b_to, sum));
+                let a_to = ed.add_occurrence(first, "A")?;
+                let mut r = RelationshipSpec::equal(a_to, k, b_to, kb);
+                r.right_options.sort = vec![key];
+                ed.add_relationship(&r)?;
+                Ok((first, b, b_to, key))
+            })
+            .unwrap()
+    }
+
+    /// « Modifier le lien » opened on a relationship and OK clicked, its
+    /// sort dialog too: the value list, the language and the summary of
+    /// its sort are in the saved file.
+    #[test]
+    fn a_relationships_sort_survives_its_dialogs() {
+        let mut h = harness_dt(0.02);
+        let (.., key) = sorted_relationship(&mut h);
+        click(&mut h, l("Liens", "Relationships"));
+        h.run_steps(20);
+        for _ in 0..2 {
+            h.get_by_label("A::k = B::kb").click();
+        }
+        h.run_steps(4);
+        assert!(rel_shown(&h));
+        let id = rel_edit(&mut h).id;
+        // « Définir... » of the right side, OK.
+        h.get_all_by_label(l("Définir...", "Specify..."))
+            .last()
+            .unwrap()
+            .click();
+        h.run_steps(4);
+        assert!(rel_edit(&mut h).sort.is_some());
+        click(&mut h, "OK");
+        assert!(rel_edit(&mut h).sort.is_none());
+        // (The options are written with another change.)
+        rel_edit(&mut h).spec.right_options.delete = true;
+        h.run_steps(20);
+        click(&mut h, "OK");
+        assert!(alert(&mut h).is_none() && dlg(&mut h).rel_edit.is_none());
+        click(&mut h, "OK");
+        let db = reopened(&mut h);
+        let r = db.relationships.iter().find(|r| Some(r.id) == id).unwrap();
+        assert!(r.right_cascade_delete());
+        assert_eq!(r.right_sort, [key]);
+    }
+
+    /// SCH-01 §2.5 (D03): « Supprimer des tables » with its box unchecked,
+    /// as it opens, keeps the table's occurrence and relationship, in the
+    /// saved file too; « Sélectionner la table » gives it another table.
+    #[test]
+    fn deleting_a_table_keeps_its_occurrences() {
+        let mut h = harness();
+        let (first, b, b_to, key) = sorted_relationship(&mut h);
+        click(&mut h, "Tables");
+        dlg(&mut h).select_table(b);
+        h.run_steps(4);
+        click(&mut h, l("Supprimer", "Delete"));
+        assert_eq!(dlg(&mut h).ask, Some(Ask::DeleteTable(b, false)));
+        click(&mut h, l("Supprimer", "Delete"));
+        assert!(alert(&mut h).is_none(), "{:?}", alert(&mut h));
+        assert_eq!(dlg(&mut h).db.tables.len(), 1);
+        // The graph shows the box and the line.
+        click(&mut h, l("Liens", "Relationships"));
+        h.run_steps(4);
+        click(&mut h, "OK");
+        assert!(h.state().manage_db.is_none(), "{:?}", alert(&mut h));
+        let db = reopened(&mut h);
+        assert!(db.table(b).is_none());
+        let o = db.occurrences.iter().find(|o| o.id == b_to).unwrap();
+        assert_eq!((o.name.as_str(), o.base_table), ("B", b));
+        assert_eq!(db.relationships.len(), 1);
+        assert_eq!(db.relationships[0].right_sort, [key]);
+        // Browse on its layout, then the occurrence on the first table.
+        let at = (h.state().doc.as_ref().unwrap().layouts.iter())
+            .position(|l| (l.table_occurrence & 0xFFF) as u32 == b_to);
+        h.state_mut().layout = at.unwrap();
+        h.run_steps(4);
+        h.state_mut().open_manage_database();
+        h.run_steps(4);
+        dlg(&mut h).edit(move |ed| ed.set_occurrence_source(b_to, 0, first, "B"));
+        assert!(alert(&mut h).is_none());
+        click(&mut h, "OK");
+        let db = reopened(&mut h);
+        assert_eq!(db.table_of(b_to).unwrap().id, first);
+        assert_eq!(db.relationships.len(), 1);
+    }
+
+    /// The box checked: the occurrence and its relationship go too.
+    #[test]
+    fn deleting_a_table_with_its_occurrences() {
+        let mut h = harness();
+        let (_, b, b_to, _) = sorted_relationship(&mut h);
+        click(&mut h, "Tables");
+        dlg(&mut h).select_table(b);
+        h.run_steps(4);
+        click(&mut h, l("Supprimer", "Delete"));
+        click(
+            &mut h,
+            l(
+                "Supprimer également les occurrences de ces tables dans le graphique",
+                "Also delete occurrences of these tables in the graph",
+            ),
+        );
+        click(&mut h, l("Supprimer", "Delete"));
+        click(&mut h, "OK");
+        assert!(h.state().manage_db.is_none(), "{:?}", alert(&mut h));
+        let db = reopened(&mut h);
+        assert!(db.occurrences.iter().all(|o| o.id != b_to));
+        assert!(db.relationships.is_empty());
+    }
+
+    /// SCH-02 §2.9 (K02): FileMaker's question before a type that replaces
+    /// or empties the field's content; none for the changes that keep it.
+    #[test]
+    fn a_type_that_loses_the_content_asks_first() {
+        let mut h = harness();
+        create(&mut h, "txt", Ty::Text);
+        create(&mut h, "pic", Ty::Container);
+        let kind = |h: &mut Harness<'_, App>, n: &str| {
+            let f = dlg(h).field_by(n);
+            Ty::of(dlg(h).field(f).unwrap())
+        };
+        for (name, to, container) in [
+            ("txt", Ty::Calc, false),
+            ("txt", Ty::Summary, false),
+            ("pic", Ty::Calc, false),
+            ("pic", Ty::Text, true),
+            ("pic", Ty::Date, true),
+        ] {
+            let was = kind(&mut h, name);
+            click(&mut h, name);
+            boxes(&mut h, name, to);
+            click(&mut h, l("Modifier", "Change"));
+            assert_eq!(dlg(&mut h).ask, Some(Ask::ContentLost { container }));
+            assert!(shown(&h, content_message(container)));
+            click(&mut h, l("Annuler", "Cancel"));
+            assert!(dlg(&mut h).ask.is_none() && dlg(&mut h).options.is_none());
+            assert_eq!(kind(&mut h, name), was);
+            dlg(&mut h).ty = was;
+            h.run_steps(1);
+        }
+        // OK goes on: the options of a calculation, the new type at once.
+        click(&mut h, "pic");
+        boxes(&mut h, "pic", Ty::Text);
+        click(&mut h, l("Modifier", "Change"));
+        click(&mut h, "OK");
+        assert_eq!(kind(&mut h, "pic"), Ty::Text);
+        // Text to container: no question.
+        boxes(&mut h, "pic", Ty::Container);
+        click(&mut h, l("Modifier", "Change"));
+        assert!(dlg(&mut h).ask.is_none());
+        assert_eq!(kind(&mut h, "pic"), Ty::Container);
+        click(&mut h, "txt");
+        boxes(&mut h, "txt", Ty::Calc);
+        click(&mut h, l("Modifier", "Change"));
+        click(&mut h, "OK");
+        assert!(dlg(&mut h).options.is_some());
+    }
+
+    /// Dupliquer copies every option of the field, « Type de données
+    /// strict » and a serial number given on commit with them.
+    #[test]
+    fn duplicate_keeps_every_option() {
+        let mut h = harness();
+        create(&mut h, "n", Ty::Number);
+        let (t, f) = (dlg(&mut h).table, dlg(&mut h).field_by("n"));
+        let mut spec = dlg(&mut h).spec(f).unwrap();
+        spec.validation.strict = Some(StrictType::Numeric);
+        spec.auto_enter.serial = Some("7".into());
+        spec.auto_enter.serial_on_commit = true;
+        let set = spec.clone();
+        dlg(&mut h)
+            .edit(move |ed| ed.set_field(t, f, &set))
+            .unwrap();
+        click(&mut h, "n");
+        click(&mut h, l("Dupliquer", "Duplicate"));
+        click(&mut h, "OK");
+        let db = reopened(&mut h);
+        let fields = &db.table(t).unwrap().fields;
+        let (a, b) = (&fields[0].def, &fields[1].def);
+        assert_eq!(a.options, b.options);
+        assert!(b.validation().strict_numeric && b.store_options().serial_on_commit());
+        assert_eq!(b.serial_next, "7");
     }
 
     /// G14: Annuler → Supprimer discards every change; reopened, the file

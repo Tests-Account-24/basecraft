@@ -39,7 +39,7 @@ pub enum Refusal {
 pub use find::Scope as FindScope;
 pub use find::{
     Found, Request, find, find_from, find_in, omit, quick_find, related_key, show_all,
-    show_omitted, sort, sort_from,
+    show_omitted, sort, sort_from, sort_stored,
 };
 pub use fmfind;
 pub use fmp12::containers::Stored;
@@ -414,6 +414,9 @@ pub struct Database {
     pub occurrences: Vec<fmp12::graph::TableOccurrence>,
     pub relationships: Vec<fmp12::graph::Relationship>,
     pub layouts: Vec<fmp12::layouts::Layout>,
+    /// The scripts' (id, name) in script order, no folder or separator:
+    /// ScriptNames, ScriptIDs ([`Self::set_scripts`]).
+    pub scripts: Vec<(u32, String)>,
     pub themes: Vec<fmp12::theme::Theme>,
     pub value_lists: Vec<fmp12::valuelists::ValueList>,
     pub accounts: Vec<fmp12::security::Account>,
@@ -960,6 +963,12 @@ impl Database {
             tables,
             relationships: fmp12::graph::relationships(file)?,
             layouts: fmp12::layouts::layouts(file)?,
+            // [`Self::reload`] keeps those in memory.
+            scripts: if kept.is_empty() {
+                script_names(&fmp12::scripts::scripts_outline(file)?)
+            } else {
+                Vec::new()
+            },
             themes: fmp12::theme::themes(file)?,
             value_lists: fmp12::valuelists::value_lists(file)?,
             accounts: fmp12::security::accounts(file)?,
@@ -1079,6 +1088,11 @@ impl Database {
         Err(EditError::Invalid(DENIED_MESSAGE.into()))
     }
 
+    /// The scripts were edited: `list` is what the file will hold.
+    pub fn set_scripts(&mut self, list: &[fmp12::scripts::Script]) {
+        self.scripts = script_names(list);
+    }
+
     fn reload(&mut self, file: &mut fmp12::File, bytes: Vec<u8>) -> Result<(), EditError> {
         let new = file.replaced(bytes)?;
         let kept = self.tables.iter().map(|t| t.id).collect();
@@ -1147,6 +1161,7 @@ impl Database {
         }
         fresh.external_lists = std::mem::take(&mut self.external_lists);
         fresh.external = std::mem::take(&mut self.external);
+        fresh.scripts = std::mem::take(&mut self.scripts);
         fresh.closed = std::mem::take(&mut self.closed);
         // A full-access script's step or a layout command may reload twice.
         fresh.access.elevated = self.access.elevated;
@@ -1390,8 +1405,14 @@ impl Database {
         self.edit_schema(file, |ed| ed.rename_table(table, name))
     }
 
-    pub fn delete_table(&mut self, file: &mut fmp12::File, table: u32) -> Result<(), EditError> {
-        self.edit_schema(file, |ed| ed.delete_table(table))
+    /// [`Editor::delete_table`].
+    pub fn delete_table(
+        &mut self,
+        file: &mut fmp12::File,
+        table: u32,
+        drop_occurrences: bool,
+    ) -> Result<(), EditError> {
+        self.edit_schema(file, |ed| ed.delete_table(table, drop_occurrences))
     }
 
     pub fn rename_field(
@@ -2121,10 +2142,11 @@ impl Database {
                 calc::value::to_cal(v).to_text(el)
             }
             Value::Number(_) => {
-                // A number field's own text is in the file's formats.
+                // A number field's own text is in the file's formats, another
+                // number's in the running calculation's.
                 let own = match v {
                     Value::Shown { .. } => self.locale.decimal,
-                    _ => '.',
+                    _ => calc::value::current_locale().decimal_sep,
                 };
                 let to = el.decimal_sep;
                 let text = v.to_text();
@@ -2235,11 +2257,44 @@ impl Database {
         self.list_items(id, record, false)
     }
 
+    /// The values of value list `id` as the user types them, for a sort by
+    /// the list: numbers and dates of a field in the active locale, where a
+    /// sort reads values.
+    pub(crate) fn value_list_typed(&self, id: u32) -> Vec<String> {
+        let _file = access::ForFile::enter();
+        let _plain = calc::value::LocaleScope::enter(fmlocale::en_us());
+        let items = self.items_in(id, None, false, true);
+        let list = self.value_lists.iter().find(|v| v.id == id);
+        let ty = list.and_then(|v| match &v.source {
+            fmp12::valuelists::Source::Field { to, field, .. } => {
+                Some(self.table_of(*to)?.field(*field)?.data_type)
+            }
+            _ => None,
+        });
+        match ty {
+            Some(ty) if ty != DataType::Text => (items.iter())
+                .map(|s| self.typed_text(&typed(s, ty)))
+                .collect(),
+            _ => items,
+        }
+    }
+
     fn list_items(&self, id: u32, record: Option<(u32, usize)>, shown: bool) -> Vec<String> {
+        self.items_in(id, record, shown, false)
+    }
+
+    fn items_in(
+        &self,
+        id: u32,
+        record: Option<(u32, usize)>,
+        shown: bool,
+        plain: bool,
+    ) -> Vec<String> {
         let view = ValueListView {
             db: self,
             record,
             shown,
+            plain,
         };
         let lists = fmstore::valuelists::ValueListFile::value_lists(&view);
         let Some(l) = lists.get(&id) else {
@@ -3397,26 +3452,15 @@ impl Database {
         for &(a, b, i) in &hops {
             set = self.hop(a, &set, b, &self.relationships[i]);
         }
-        if let (Some(&(_, b, i)), Some(t)) = (hops.last(), self.table_of(to)) {
+        if let Some(&(_, b, i)) = hops.last() {
             let r = &self.relationships[i];
             let keys = if r.right == b {
                 &r.right_sort
             } else {
                 &r.left_sort
             };
-            let keys: Vec<(u32, Order)> = keys
-                .iter()
-                .map(|k| {
-                    let o = if k.descending {
-                        Order::Descending
-                    } else {
-                        Order::Ascending
-                    };
-                    (k.field, o)
-                })
-                .collect();
-            if !keys.is_empty() {
-                sort(self, t.id, &mut set, &keys);
+            if !keys.is_empty() && set.len() > 1 {
+                sort_stored(self, to, &mut set, keys, false);
             }
         }
         set
@@ -3487,19 +3531,7 @@ impl Database {
             }
         }
         if !o.portal_sort.is_empty() {
-            let keys: Vec<(u32, Order)> = o
-                .portal_sort
-                .iter()
-                .map(|k| {
-                    let o = if k.descending {
-                        Order::Descending
-                    } else {
-                        Order::Ascending
-                    };
-                    (k.field, o)
-                })
-                .collect();
-            sort(self, t, rows, &keys);
+            sort_stored(self, to, rows, &o.portal_sort, false);
         }
     }
 
@@ -4096,6 +4128,13 @@ pub trait Env {
     }
 }
 
+fn script_names(list: &[fmp12::scripts::Script]) -> Vec<(u32, String)> {
+    list.iter()
+        .filter(|s| !s.is_folder() && !s.is_separator())
+        .map(|s| (s.id, s.name.clone()))
+        .collect()
+}
+
 /// A window's found set: record indexes of `table` in the order shown, and
 /// the fields it is sorted by (empty when unsorted).
 #[derive(Debug, Clone, Copy)]
@@ -4394,6 +4433,12 @@ impl calc::Context for RecordContext<'_, '_> {
         (file.is_empty()).then(|| std::sync::Arc::new(self.db.calc_schema("")))
     }
 
+    fn schema_with_objects(&mut self) -> Option<std::sync::Arc<calc::schema::Schema>> {
+        let mut s = self.db.calc_schema("");
+        self.db.describe_objects(&mut s);
+        Some(std::sync::Arc::new(s))
+    }
+
     fn current_occurrence(&mut self) -> Option<String> {
         self.db
             .occurrences
@@ -4673,6 +4718,8 @@ struct ValueListView<'a> {
     record: Option<(u32, usize)>,
     /// Only the values the account may see.
     shown: bool,
+    /// Numbers, dates and times without the text they were typed as.
+    plain: bool,
 }
 
 impl fmstore::valuelists::ValueListFile for ValueListView<'_> {
@@ -4769,7 +4816,11 @@ impl fmstore::valuelists::ValueListFile for ValueListView<'_> {
         if self.shown && !self.db.can_see(t.id, r, field) {
             return String::new();
         }
-        self.db.value(t.id, r, field).to_text()
+        let v = self.db.value(t.id, r, field);
+        match self.plain {
+            true => v.plain().to_text(),
+            false => v.to_text(),
+        }
     }
 
     fn related(&self, from: u32, occurrence: u32) -> Vec<fmstore::valuelists::RecordId> {
@@ -4899,6 +4950,7 @@ pub(crate) mod tests {
                 ..Default::default()
             }],
             layouts: vec![],
+            scripts: vec![],
             themes: vec![],
             value_lists: vec![],
             accounts: vec![],

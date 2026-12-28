@@ -101,7 +101,7 @@ fn rename_and_delete_through_the_engine() {
     db.delete_field(&mut file, t, f).unwrap();
     assert!(db.tables[0].records[0].values.is_empty());
     let t2 = db.add_table(&mut file, "Other").unwrap();
-    db.delete_table(&mut file, t2).unwrap();
+    db.delete_table(&mut file, t2, true).unwrap();
     assert_eq!(db.tables.len(), 1);
 }
 
@@ -155,7 +155,11 @@ fn shop() -> Shop {
     rel.right_options = RelSide {
         create: true,
         delete: true,
-        sort: vec![(f["Amount"], true)],
+        sort: vec![fmp12::graph::SortKey::new(
+            ito,
+            f["Amount"],
+            fmp12::scripts::SortOrder::Descending,
+        )],
     };
     db.add_relationship(&mut file, &rel).unwrap();
     let big = db.add_occurrence(&mut file, i, "Big invoices").unwrap();

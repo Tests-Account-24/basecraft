@@ -313,7 +313,7 @@ fn found_sets_of_the_occurrences_of_a_table() {
             StepParams::Sort {
                 dialog: false,
                 restore: true,
-                keys: vec![(f, SortOrder::Descending)],
+                keys: vec![(f, SortOrder::Descending).into()],
             },
         )
     };
@@ -667,7 +667,7 @@ fn sort_keeps_the_current_record() {
         StepParams::Sort {
             dialog: false,
             restore: true,
-            keys: vec![(field(NAME), SortOrder::Descending)],
+            keys: vec![(field(NAME), SortOrder::Descending).into()],
         },
     );
     let at = "Get ( RecordNumber ) & People::Name";
@@ -807,4 +807,41 @@ fn layout_number_from_text() {
         let (_, o) = go(&mut h, vec![s]);
         assert_eq!((h.win.layout, o.last_error), want, "{n}");
     }
+}
+
+/// FND-04 §2.8 (M07): once a sort key of a record of the sorted set is
+/// changed, `Get ( SortState )` is 2, until the next sort; another field, a
+/// new record, or a key of an unsorted set leaves it.
+#[test]
+fn a_changed_sort_key_leaves_the_set_partly_sorted() {
+    let mut h = TestHost::new(PEOPLE);
+    let sort = step(
+        id::SORT,
+        StepParams::Sort {
+            dialog: false,
+            restore: true,
+            keys: vec![(field(NAME), SortOrder::Ascending).into()],
+        },
+    );
+    let state = |h: &TestHost, n: &str| var_c(h, n, "Get ( SortState )");
+    let steps = vec![
+        set_field(NAME, "\"Zed\""),
+        plain(id::COMMIT),
+        state(&h, "$a"),
+        sort.clone(),
+        state(&h, "$b"),
+        set_field(CITY, "\"Nice\""),
+        plain(id::COMMIT),
+        state(&h, "$c"),
+        set_field(NAME, "\"Yan\""),
+        plain(id::COMMIT),
+        state(&h, "$d"),
+        sort.clone(),
+        plain(id::NEW_RECORD),
+        set_field(NAME, "\"Abe\""),
+        plain(id::COMMIT),
+        exit_c(&h, "$a & $b & $c & $d & Get ( SortState )"),
+    ];
+    let (_, o) = go(&mut h, steps);
+    assert_eq!(o.result.to_text(), "01121");
 }

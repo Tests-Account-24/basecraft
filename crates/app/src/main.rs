@@ -255,6 +255,9 @@ struct App {
     last_sort: BTreeMap<Occ, Vec<(u32, Order)>>,
     /// The user's last sort of each occurrence: the Sort dialog opens on it.
     kept_sorts: BTreeMap<Occ, browse::Kept>,
+    /// Occurrences whose sorted found set had a sort key changed since
+    /// ([`script::Window::sort_stale`]).
+    stale_sorts: BTreeSet<Occ>,
     /// Preview mode: current page and page count.
     page: usize,
     pages: usize,
@@ -979,6 +982,7 @@ impl App {
             && let Some(e) = self.engine.as_mut()
         {
             e.scripts = self.workspace.scripts.clone();
+            d.db.set_scripts(&e.scripts);
             self.workspace.dirty = false;
         }
         let _ = ctx;
@@ -1080,6 +1084,7 @@ impl App {
                 // Scripts as written (steps get their parameter nodes).
                 if let (Some(e), Ok(list)) = (self.engine.as_mut(), fmp12::scripts::scripts(&f)) {
                     e.scripts = list;
+                    d.db.set_scripts(&e.scripts);
                     if !self.workspace.dirty {
                         self.workspace.scripts = e.scripts.clone();
                     }
@@ -1362,6 +1367,7 @@ impl App {
         // APP-04 §2.2: a commit empties the field's history.
         self.edits.undo.clear();
         self.window_transaction("Modified", t, &[r]);
+        self.note_sort_key(t, r);
         self.keep_sort();
         true
     }
@@ -1387,6 +1393,7 @@ impl App {
         window.found = found.into();
         window.current = *self.current.get(&o).unwrap_or(&0);
         window.sorted = self.sorted.get(&o).copied().unwrap_or(false);
+        window.sort_stale = self.stale_sorts.contains(&o);
         window.sort = self.sort_of(o).iter().map(|(f, _)| *f).collect();
         window.host = script::HostInfo {
             file_name: d.name.clone(),
@@ -1454,6 +1461,7 @@ impl App {
                 found: found.clone().into(),
                 current: self.current.get(&o).copied().unwrap_or(0),
                 sorted: self.sorted.get(&o) == Some(&true),
+                sort_stale: self.stale_sorts.contains(&o),
                 sort: self.sort_of(o).iter().map(|k| k.0).collect(),
                 sorted_now: false,
             };
@@ -1470,6 +1478,7 @@ impl App {
         self.found.clear();
         self.current.clear();
         self.sorted.clear();
+        self.stale_sorts.clear();
         let shown = window.found_state(self.table_in(here).unwrap_or(0));
         let saved = window.saved.into_iter();
         let saved = saved.map(|(to, s)| (Occ(to), std::sync::Arc::unwrap_or_clone(s)));
@@ -1478,6 +1487,9 @@ impl App {
             self.found.insert(o, s.found.into_inner());
             self.current.insert(o, s.current);
             self.sorted.insert(o, s.sorted);
+            if s.sort_stale {
+                self.stale_sorts.insert(o);
+            }
         }
         // Read once: a sort the user makes later is his. The other found
         // sets are the app's now.
@@ -1621,6 +1633,11 @@ impl App {
         }
         self.take_found(window);
         self.find_open(open);
+        // « Conserver l'ordre de tri »: a script changed a key of the
+        // user's sort.
+        if self.occ().is_some_and(|o| self.stale_sorts.contains(&o)) {
+            self.keep_sort();
+        }
         self.settle_parked();
         self.settle_lines();
         // FND-08: the script's Perform Finds join the recent finds (🔸
@@ -2588,6 +2605,7 @@ impl App {
                             && list.len() != e.scripts.len()
                         {
                             e.scripts = list;
+                            d.db.set_scripts(&e.scripts);
                             if !self.workspace.dirty {
                                 self.workspace.scripts = e.scripts.clone();
                             }
@@ -6227,6 +6245,9 @@ impl App {
             && let Some(e) = self.engine.as_mut()
         {
             e.scripts = self.workspace.scripts.clone();
+            if let Some(d) = self.doc.as_mut() {
+                d.db.set_scripts(&e.scripts);
+            }
             self.workspace.dirty = false;
             self.dirty = true;
         }

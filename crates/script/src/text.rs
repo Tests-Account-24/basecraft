@@ -634,14 +634,14 @@ pub fn indents(steps: &[Step]) -> Vec<usize> {
 }
 
 /// Sort keys as text, for the Sort Records editor.
-pub fn sort_key_text(k: &(FieldRef, SortOrder), n: &Names) -> String {
-    let o = match k.1 {
+pub fn sort_key_text(k: &fmp12::graph::SortKey, n: &Names) -> String {
+    let o = match k.order {
         SortOrder::Ascending => "ascending",
         SortOrder::Descending => "descending",
         SortOrder::Custom(_) => "custom",
         SortOrder::CustomReversed(_) => "custom, reversed",
     };
-    format!("{} ({o})", n.field_ref(&k.0))
+    format!("{} ({o})", n.field_ref(&k.at()))
 }
 
 #[cfg(test)]

@@ -1420,11 +1420,11 @@ fn focused_field_names_its_own_portal() {
             o.portal_flags = pf::NEW | pf::ALLOW_DELETE;
             o.bounds.top += 100.0;
             o.bounds.bottom += 100.0;
-            o.portal_sort = vec![fmp12::graph::SortKey {
-                to: mto,
-                field: label,
-                descending: true,
-            }];
+            o.portal_sort = vec![fmp12::graph::SortKey::new(
+                mto,
+                label,
+                fmp12::scripts::SortOrder::Descending,
+            )];
         }
     }
     sync_layout(&mut app);

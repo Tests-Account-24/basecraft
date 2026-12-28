@@ -710,13 +710,13 @@ fn check_step(
                 .filter(|c| c.has_tag_name("Sort"))
                 .collect();
             assert_eq!(keys.len(), sorts.len(), "{ctx}");
-            for ((f, o), x) in keys.iter().zip(&sorts) {
+            for (k, x) in keys.iter().zip(&sorts) {
                 let fr = x
                     .descendants()
                     .find(|c| c.has_tag_name("FieldReference"))
                     .unwrap();
-                assert_eq!((f.to, f.field), (xml_to(fr), id_of(fr)), "{ctx}");
-                let ty = match o {
+                assert_eq!((k.to, k.field), (xml_to(fr), id_of(fr)), "{ctx}");
+                let ty = match k.order {
                     SortOrder::Ascending => "Ascending",
                     SortOrder::Descending => "Descending",
                     SortOrder::Custom(v) | SortOrder::CustomReversed(v) => {
@@ -724,7 +724,7 @@ fn check_step(
                             .descendants()
                             .find(|c| c.has_tag_name("ValueListReference"))
                             .unwrap();
-                        assert_eq!(*v, id_of(vl), "{ctx}");
+                        assert_eq!(v, id_of(vl), "{ctx}");
                         "Custom"
                     }
                 };

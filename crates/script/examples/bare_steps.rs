@@ -122,7 +122,7 @@ fn main() {
                         s.params = StepParams::Sort {
                             dialog: false,
                             restore: true,
-                            keys: vec![(field(rest), SortOrder::Ascending)],
+                            keys: vec![(field(rest), SortOrder::Ascending).into()],
                         };
                         s.rewrite();
                         steps.push(s);

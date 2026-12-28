@@ -577,7 +577,7 @@ fn edit_and_save(d: &mut Doc) -> usize {
     }
     let _ = db.edit_schema(&mut file, |ed| ed.new_layout(1, "Another"));
     if let Some((t, _)) = tables.last() {
-        let _ = db.delete_table(&mut file, *t);
+        let _ = db.delete_table(&mut file, *t, true);
     }
     let _ = db.save(&file).map(|b| opens("schema", b));
     written.get()

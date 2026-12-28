@@ -1387,12 +1387,7 @@ fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
             .iter()
             .flatten()
             .filter(|_| portal.is_some())
-            .map(|s| crate::graph::SortKey {
-                to: crate::store_id(s.occ),
-                field: crate::store_id(s.field),
-                // SCH-04: direction 1 is descending.
-                descending: s.direction == 1,
-            })
+            .map(crate::graph::SortKey::read)
             .collect(),
         portal_filter: portal.and_then(|_| src(&o.filter)),
         tab: o.tab.map(|(a, b)| (a as u32, b as u32)),

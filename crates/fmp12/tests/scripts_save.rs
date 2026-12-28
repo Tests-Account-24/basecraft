@@ -195,7 +195,7 @@ fn edited_and_new_scripts_read_back() {
     s.steps.extend([if_, set, end, beep]);
     for st in &mut s.steps {
         if let StepParams::Sort { keys, .. } = &mut st.params {
-            keys[0].1 = SortOrder::Descending;
+            keys[0].order = SortOrder::Descending;
         }
     }
     s.name = "Sort by Name (edited)".into();
@@ -259,7 +259,7 @@ fn edited_and_new_scripts_read_back() {
         "Get ( FoundCount ) & \" tasks\""
     );
     assert!(ed.steps.iter().any(|s| matches!(&s.params,
-        StepParams::Sort { keys, .. } if keys[0].1 == SortOrder::Descending)));
+        StepParams::Sort { keys, .. } if keys[0].order == SortOrder::Descending)));
     let new = back.iter().find(|s| s.name == "New Script").unwrap();
     assert_eq!(new.id, new_id);
     let StepParams::ShowCustomDialog { buttons, title, .. } = &new.steps[0].params else {

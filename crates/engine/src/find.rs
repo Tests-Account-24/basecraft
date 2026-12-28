@@ -74,6 +74,13 @@ impl fmfind::Table for Tbl<'_> {
         Some((ty, lang))
     }
     fn value(&self, record: RecordId, field: &str) -> String {
+        self.repetition(record, field, 1)
+    }
+    fn repetitions(&self, field: &str) -> usize {
+        self.def(field)
+            .map_or(1, |f| crate::repetitions(f) as usize)
+    }
+    fn repetition(&self, record: RecordId, field: &str, rep: usize) -> String {
         let Ok(f) = field.parse() else {
             return String::new();
         };
@@ -82,7 +89,7 @@ impl fmfind::Table for Tbl<'_> {
             return String::new();
         }
         // In the locale criteria are typed in.
-        let v = self.db.value(self.table, record as usize, f);
+        let v = (self.db).value_rep(self.table, record as usize, f, rep as u32);
         self.db.typed_text(&v)
     }
     /// The active locale (LOC-01 §2.4.1): criteria are typed in its
@@ -112,6 +119,36 @@ struct Related<'a> {
     from: u32,
     /// By occurrence id in decimal.
     occurrences: HashMap<String, Tbl<'a>>,
+    /// The found set being sorted (a fraction of total divides by it).
+    found: Vec<usize>,
+}
+
+thread_local! {
+    /// The value lists `(0, id)` and summary fields (occurrence, field) the
+    /// stored sorts being done now are reading, by database.
+    static RESOLVING: std::cell::RefCell<Vec<(usize, (u32, u32))>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// While held, `RESOLVING` has its key: a sort whose own list or summary
+/// goes through the same sort does without it instead of never ending.
+struct Resolving;
+
+impl Resolving {
+    fn enter(db: &Database, key: (u32, u32)) -> Option<Self> {
+        let key = (std::ptr::from_ref(db) as usize, key);
+        RESOLVING.with_borrow_mut(|v| {
+            (!v.contains(&key)).then(|| {
+                v.push(key);
+                Resolving
+            })
+        })
+    }
+}
+
+impl Drop for Resolving {
+    fn drop(&mut self) {
+        RESOLVING.with_borrow_mut(|v| v.pop());
+    }
 }
 
 impl fmfind::FindContext for Related<'_> {
@@ -129,17 +166,33 @@ impl fmfind::FindContext for Related<'_> {
 }
 
 /// Related sort keys (FND-04 §2.5): the field of the first related
-/// record, in the relationship's order. Summary regroups are not used.
+/// record, in the relationship's order; summaries (§2.7) over the groups
+/// of the sorted table.
 impl fmfind::sort::SortContext for Related<'_> {
     fn related_field(&self, occurrence: &str, field: &str) -> Option<(FieldType, Language)> {
         use fmfind::Table;
         self.occurrences.get(occurrence)?.field(field)
     }
     fn related_value(&self, record: RecordId, occurrence: &str, field: &str) -> Option<String> {
+        use fmfind::Table;
         let to: u32 = occurrence.parse().ok()?;
-        let t = self.db.table_of(to)?.id;
+        let table = self.db.table_of(to)?.id;
         let first = *self.db.related(self.from, record as usize, to).first()?;
-        Some(self.db.value(t, first, field.parse().ok()?).to_text())
+        Some(Tbl { db: self.db, table }.value(first as RecordId, field))
+    }
+    /// 🔸 A summary field of another table than the sorted one: none.
+    fn summary(&self, field: &str, records: &[RecordId]) -> Option<calc::num::Num> {
+        let (to, f) = field.split_once("::")?;
+        let (to, f) = (to.parse().ok()?, f.parse().ok()?);
+        let table = self.db.table_of(self.from)?.id;
+        if self.db.table_of(to)?.id != table {
+            return None;
+        }
+        let group = indexes(records);
+        // Not while this summary is being worked out: a calculation it reads
+        // may go through the same sorted relationship.
+        let _here = Resolving::enter(self.db, (to, f))?;
+        crate::summarize(self.db, table, f, &group, &self.found).to_num()
     }
 }
 
@@ -200,6 +253,7 @@ fn run(db: &Database, table: u32, from: u32, requests: &[Request], scope: Scope<
         db,
         from,
         occurrences: HashMap::new(),
+        found: Vec::new(),
     };
     // Requests without criteria are skipped (all of them empty is
     // FileMaker's error 400, for the caller).
@@ -286,6 +340,7 @@ pub fn quick_find(db: &Database, layout: &fmp12::layouts::Layout, text: &str) ->
         db,
         from,
         occurrences: HashMap::new(),
+        found: Vec::new(),
     };
     let mut fields = Vec::new();
     for o in &layout.objects {
@@ -316,18 +371,18 @@ pub fn quick_find(db: &Database, layout: &fmp12::layouts::Layout, text: &str) ->
 
 /// Sorts a found set (record indexes) by fields of `table`.
 pub fn sort(db: &Database, table: u32, found: &mut [usize], keys: &[(u32, Order)]) {
-    let keys: Vec<_> = keys
+    let keys = keys
         .iter()
         .map(|&(f, o)| {
             let o = match o {
                 Order::Ascending => fmfind::sort::Order::Ascending,
                 Order::Descending => fmfind::sort::Order::Descending,
             };
-            (f, o)
+            (f, SortKey::new("", o))
         })
         .collect();
     let from = db.occurrences.iter().find(|o| o.base_table == table);
-    sort_in(db, table, from.map_or(0, |o| o.id), found, &keys, false);
+    sort_in(db, table, from.map_or(0, |o| o.id), found, keys, false);
 }
 
 /// Sorts a found set of the table of occurrence `from` (a layout's) by
@@ -343,35 +398,83 @@ pub fn sort_from(
     blanks_last: bool,
 ) {
     if let Some(t) = db.table_of(from) {
-        sort_in(db, t.id, from, found, keys, blanks_last);
+        let keys = keys.iter().map(|(k, o)| (*k, SortKey::new("", o.clone())));
+        sort_in(db, t.id, from, found, keys.collect(), blanks_last);
     }
 }
 
+/// [`sort_from`] by stored keys (FND-04 §2.9): of a Sort Records step, a
+/// relationship or a portal, with their value list, language and summary
+/// field.
+pub fn sort_stored(
+    db: &Database,
+    from: u32,
+    found: &mut [usize],
+    keys: &[fmp12::graph::SortKey],
+    blanks_last: bool,
+) {
+    use fmfind::sort::Order as By;
+    use fmp12::scripts::SortOrder;
+    let Some(t) = db.table_of(from) else { return };
+    let list = |v: u32| match Resolving::enter(db, (0, v)) {
+        Some(_here) => db.value_list_typed(v),
+        None => Vec::new(),
+    };
+    let keys = keys
+        .iter()
+        .map(|k| {
+            let order = match k.order {
+                SortOrder::Ascending => By::Ascending,
+                SortOrder::Descending => By::Descending,
+                SortOrder::Custom(v) => By::ValueList(list(v)),
+                SortOrder::CustomReversed(v) => By::ReversedValueList(list(v)),
+            };
+            let mut key = SortKey::new("", order);
+            // 0 is none; 🔸 a language not known sorts in the field's own.
+            key.language = u16::try_from(k.language)
+                .ok()
+                .filter(|l| *l != 0)
+                .and_then(Language::from_w3);
+            key.regroup = k.summary.map(|(to, f)| format!("{to}::{f}"));
+            let field = match k.to == from {
+                true => k.field,
+                false => related_key(k.to, k.field),
+            };
+            (field, key)
+        })
+        .collect();
+    sort_in(db, t.id, from, found, keys, blanks_last);
+}
+
+/// `keys`: the field (or [`related_key`]) of each, whose name is set here.
 fn sort_in(
     db: &Database,
     table: u32,
     from: u32,
     found: &mut [usize],
-    keys: &[(u32, fmfind::sort::Order)],
+    keys: Vec<(u32, SortKey)>,
     blanks_last: bool,
 ) {
     let mut ctx = Related {
         db,
         from,
         occurrences: HashMap::new(),
+        found: found.to_vec(),
     };
+    let sorts = !keys.is_empty();
     let mut spec = SortSpec::new(
-        keys.iter()
-            .map(|(k, o)| {
+        keys.into_iter()
+            .map(|(k, mut key)| {
                 let (to, f) = (k >> 16, k & 0xFFFF);
-                if to == 0 {
-                    return SortKey::new(&f.to_string(), o.clone());
+                key.field = f.to_string();
+                if to != 0 {
+                    if let Some(t) = db.table_of(to) {
+                        ctx.occurrences
+                            .insert(to.to_string(), Tbl { db, table: t.id });
+                    }
+                    key.field = format!("{to}::{f}");
                 }
-                if let Some(t) = db.table_of(to) {
-                    ctx.occurrences
-                        .insert(to.to_string(), Tbl { db, table: t.id });
-                }
-                SortKey::new(&format!("{to}::{f}"), o.clone())
+                key
             })
             .collect(),
     );
@@ -382,7 +485,7 @@ fn sort_in(
         }
         // FileMaker 26: the records the account may not view come last
         // (🔸 in descending order too).
-        if keys.is_empty() || !db.limits_view(table) {
+        if !sorts || !db.limits_view(table) {
             return;
         }
         found.sort_by_cached_key(|&r| !db.can(crate::Action::View, table, Some(r)));

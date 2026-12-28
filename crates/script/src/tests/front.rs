@@ -2,6 +2,7 @@
 //! ([`crate::FrontWindow`]) answers a layout calculation's
 //! GetLayoutObjectAttribute and the active field's `Get` flags.
 
+use super::steps::{exit_c, go};
 use super::*;
 
 #[test]
@@ -81,4 +82,56 @@ fn window_uuid_desktop_and_formatting_bar() {
     assert_eq!(get(&mut h, "WindowDesktopWidth"), "1800");
     assert_eq!(get(&mut h, "WindowDesktopHeight"), "1130");
     assert_eq!(get(&mut h, "AllowFormattingBarState"), "1");
+}
+
+/// REC-06 N12, CAL-20 §2.1: the file named by `Get ( FileName )` is the
+/// current one for every design function, `RelationInfo` gives its name.
+#[test]
+fn design_functions_take_the_files_own_name() {
+    const SN: u32 = 20;
+    let mut h = TestHost::new(PEOPLE);
+    h.win.host.file_name = "Été".into();
+    let serial = fmstore::options::Options::PLAIN.with_serial_on_create(true);
+    let mut f = rec07::field_def(SN, "sN", 1, 1, serial);
+    f.def.serial_next = "5".into();
+    h.db.tables[0].fields.push(f);
+    let other = fmp12::graph::TableOccurrence {
+        id: T + 1,
+        name: "Friends".into(),
+        base_table: T,
+        ..Default::default()
+    };
+    h.db.occurrences.push(other);
+    h.db.relationships.push(fmp12::graph::Relationship {
+        id: 1,
+        left: T,
+        right: T + 1,
+        predicates: vec![fmp12::graph::Predicate {
+            op: fmp12::graph::JoinOp::Equal,
+            left_field: CITY,
+            right_field: CITY,
+        }],
+        ..Default::default()
+    });
+    h.db.layouts[0].objects = vec![fmp12::layouts::LayoutObject {
+        id: 1,
+        kind: 1,
+        name: "n".into(),
+        field: Some((0x10_4000 | T as u64, NAME as u64, 1)),
+        ..Default::default()
+    }];
+    for (src, want) in [
+        ("GetNextSerialValue ( Get ( FileName ) ; \"sN\" )", "5"),
+        ("GetNextSerialValue ( \"éTé\" ; \"People::sN\" )", "5"),
+        ("GetNextSerialValue ( \"Other\" ; \"sN\" )", ""),
+        ("LayoutObjectNames ( Get ( FileName ) ; \"People\" )", "n"),
+        (
+            "RelationInfo ( Get ( FileName ) ; \"Friends\" )",
+            "Source:Été\rTable:People\rOptions:\rPeople::City = Friends::City",
+        ),
+    ] {
+        let steps = vec![exit_c(&h, src)];
+        let (_, o) = go(&mut h, steps);
+        assert_eq!(o.result.to_text(), want, "{src}");
+    }
 }

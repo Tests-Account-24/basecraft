@@ -7,7 +7,8 @@
 use std::collections::BTreeMap;
 
 use eframe::egui;
-use fmp12::scripts::{FieldRef, SortOrder};
+use fmp12::graph::SortKey;
+use fmp12::scripts::SortOrder;
 use fmstore::savedfinds as sf;
 use fmstore::scripts::StoredRequest;
 
@@ -963,6 +964,22 @@ impl App {
         self.kept_sorts.insert(o, kept);
     }
 
+    /// Record `r` of table `t` was committed: with another value in a sort
+    /// key, the found set is no longer in order until sorted again
+    /// ([`Self::keep_sort`] does at once when the order is kept).
+    pub(crate) fn note_sort_key(&mut self, t: u32, r: usize) {
+        let Some(o) = self.occ().filter(|o| self.table_in(*o) == Some(t)) else {
+            return;
+        };
+        let keys: Vec<u32> = self.sort_of(o).iter().map(|k| k.0).collect();
+        if let Some((_, _, was)) = self.m5.snapshot.as_ref().filter(|s| (s.0, s.1) == (t, r))
+            && let Some(d) = &self.doc
+            && script::sort_key_changed(&d.db, t, r, was, &keys)
+        {
+            self.stale_sorts.insert(o);
+        }
+    }
+
     /// FND-04 §2.8 « Conserver l'ordre de tri »: after a commit the found
     /// set is sorted again, while it still is the one that was sorted (not
     /// after a find, Show All or a script's sort).
@@ -983,26 +1000,23 @@ impl App {
         let Some(o @ crate::Occ(to)) = self.occ() else {
             return;
         };
-        let refs: Vec<(FieldRef, SortOrder)> = keys
+        let refs: Vec<SortKey> = keys
             .iter()
             .map(|(f, order)| {
                 // A related field's key: its occurrence above the field.
-                let r = FieldRef {
-                    to: if f >> 16 == 0 { to } else { f >> 16 },
-                    field: f & 0xFFFF,
-                    repetition: 1,
-                };
-                (r, *order)
+                let of = if f >> 16 == 0 { to } else { f >> 16 };
+                SortKey::new(of, f & 0xFFFF, *order)
             })
             .collect();
         let current = self.current_record();
         let mut found = self.found(o).clone();
         if let Some(d) = &self.doc {
-            script::sort(&d.db, to, &mut found, &refs, blank_last);
+            engine::sort_stored(&d.db, to, &mut found, &refs, blank_last);
         }
         let at = found.iter().position(|r| Some(*r) == current);
         self.found.insert(o, found);
         self.sorted.insert(o, !keys.is_empty());
+        self.stale_sorts.remove(&o);
         self.current.insert(o, at.unwrap_or(0));
         let last = keys
             .iter()

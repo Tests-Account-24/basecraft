@@ -89,11 +89,11 @@ mod old {
             rest = rest.get(item(rest)?..)?;
             let descending = *rest.first()? == 1;
             rest = rest.get(5..)?;
-            keys.push(fmp12::graph::SortKey {
-                to,
-                field,
-                descending,
-            });
+            let order = match descending {
+                true => fmp12::scripts::SortOrder::Descending,
+                false => fmp12::scripts::SortOrder::Ascending,
+            };
+            keys.push(fmp12::graph::SortKey::new(to, field, order));
         }
         Some(keys)
     }

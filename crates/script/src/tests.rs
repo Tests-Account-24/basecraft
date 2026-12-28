@@ -2,7 +2,7 @@
 //! steps, and a test host that records dialogs and answers them.
 
 use super::*;
-use fmp12::scripts::{DialogButton, DialogInput, FindRequest};
+use fmp12::scripts::{DialogButton, DialogInput, FindRequest, SortOrder};
 use std::collections::VecDeque;
 
 const T: u32 = 130; // table and occurrence "People"
@@ -222,6 +222,7 @@ fn db(people: &[(&str, &str, &str)]) -> Database {
         recalc: Default::default(),
         windows: Default::default(),
         external_lists: Default::default(),
+        scripts: Vec::new(),
         external: Default::default(),
         closed: Vec::new(),
         origin: None,
@@ -741,7 +742,10 @@ fn sort_omit_and_show_all() {
             StepParams::Sort {
                 dialog: false,
                 restore: true,
-                keys: keys.into_iter().map(|(f, o)| (field(f), o)).collect(),
+                keys: keys
+                    .into_iter()
+                    .map(|(f, o)| (field(f), o).into())
+                    .collect(),
             },
         )
     };
@@ -813,7 +817,7 @@ fn calculations_see_the_found_set() {
         StepParams::Sort {
             dialog: false,
             restore: true,
-            keys: vec![(field(NAME), SortOrder::Descending)],
+            keys: vec![(field(NAME), SortOrder::Descending).into()],
         },
     );
     let report = step(
@@ -2495,11 +2499,11 @@ fn delete_portal_row_of_a_sorted_portal() {
     let (mut h, _, tto, _, [t, title]) = staff_host();
     let layout = h.win.layout;
     let l = h.db.layouts.iter_mut().find(|l| l.id == layout).unwrap();
-    l.objects[0].portal_sort = vec![fmp12::graph::SortKey {
-        to: tto,
-        field: title,
-        descending: true,
-    }];
+    l.objects[0].portal_sort = vec![fmp12::graph::SortKey::new(
+        tto,
+        title,
+        SortOrder::Descending,
+    )];
     let mut e = Engine::new(vec![]);
     let first = Step {
         arg: 1,

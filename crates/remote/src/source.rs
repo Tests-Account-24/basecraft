@@ -442,6 +442,7 @@ impl Remote {
             recalc: Default::default(),
             windows: Default::default(),
             external_lists: Default::default(),
+            scripts: Vec::new(),
             external: Default::default(),
             closed: Vec::new(),
             origin: None,
