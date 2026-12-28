@@ -30,7 +30,11 @@ All notable changes to BaseCraft are listed here. The format follows
   them to every layout using the theme, Revert Theme Changes drops them.
 - Accessibility Inspector: an object's label, title and help can be set (typed
   text or a formula), are saved in the file, and follow the object when it is
-  copied, pasted or duplicated. Screen readers get them in Browse and Find mode.
+  copied, pasted or duplicated. Screen readers get them in Browse and Find mode:
+  the label's text, else the title, names the object, and the help describes it.
+  Fields that cannot be typed in and the layout's texts are told too. Deleting a
+  label and undoing it brings its link back, even after a save. Save a Copy as
+  XML writes them.
 - Popovers open where FileMaker Pro 26 opens them, in Browse and Find mode,
   form and list view: beside their button, on the side chosen in Popover Button
   Setup, which is now saved. Near the window's edges they slide, go to the

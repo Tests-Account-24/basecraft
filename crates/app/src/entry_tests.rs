@@ -3866,6 +3866,14 @@ fn portal_rows_tell_their_own_fields() {
     h.run_steps(2);
     let told = |n: &str| h.query_all_by_role_and_label(Role::TextInput, n).count();
     assert_eq!(["of L1", "of L2", "of L3"].map(told), [1, 0, 1]);
+    // APP-13 v1.4 §2.6.2: a row's field without a label nor a title has no
+    // name.
+    let name = |s: &str| {
+        let mut all = h.query_all_by_role(Role::TextInput);
+        let n = all.find(|n| n.accesskit_node().value().as_deref() == Some(s));
+        n.unwrap().accesskit_node().label()
+    };
+    assert_eq!(["L1", "L2"].map(name), [None, None]);
     assert_eq!([painted(&h, "P1"), painted(&h, "P2")], [4, 0]);
 }
 

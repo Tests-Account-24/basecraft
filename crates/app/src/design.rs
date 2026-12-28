@@ -1010,9 +1010,6 @@ impl Designer {
     pub fn apply(&mut self, doc: &mut Doc) {
         self.end_text_edit();
         self.store_accessibility(doc, None);
-        if self.layout.objects != self.saved.objects {
-            self.drop_dead_labels();
-        }
         // LAY-06 v1.7 (V24): saved from layout mode, bit 00400000 marks
         // the selected objects, and only them.
         let sel = fmstore::layouts::SELECTED_AT_SAVE;
@@ -1683,6 +1680,11 @@ impl Designer {
     fn alloc_id(&mut self) -> u64 {
         let max = self.layout.objects.iter().map(|o| o.id).max().unwrap_or(0);
         self.next_id = self.next_id.max(max + 1);
+        // APP-13 v1.4 §2.6.2: a deleted label's id stays in the objects it
+        // labelled; a new object must not become their label.
+        while (self.layout.objects.iter()).any(|o| o.label_key == Some(self.next_id)) {
+            self.next_id += 1;
+        }
         self.next_id += 1;
         self.next_id - 1
     }

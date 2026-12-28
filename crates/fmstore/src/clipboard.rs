@@ -705,6 +705,12 @@ impl Src<'_> {
                 st(w, "NoInteract", flag(scripts::NO_DIALOG));
                 paths(w, &[]);
             }
+            // APP-13 v1.4 §2.6.2.
+            scripts::SAVE_A_COPY_AS_XML => {
+                st(w, "SpecifyJSONOptions", flag(XML_JSON));
+                paths(w, &[]);
+                calc(w, "JSONOptions", XML_JSON_PART);
+            }
             scripts::PERFORM_JAVASCRIPT => {
                 calc(w, "ObjectName", 0);
                 calc(w, "FunctionName", 1);
@@ -1196,6 +1202,10 @@ mod scr24 {
         ("Subject", 3),
         ("Author", 4),
     ];
+    /// Save a Copy as XML's flag *Spécifier les options au format JSON*,
+    /// and the part of its calculation (docs/FORMAT.md).
+    pub const XML_JSON: u16 = 0x8000;
+    pub const XML_JSON_PART: u16 = 1;
     /// Perform JavaScript's first parameter (part `000A`; the count is
     /// part `0000` key `03`).
     pub const JS_PARAMETERS: u16 = 10;
@@ -1813,6 +1823,7 @@ impl Paster<'_> {
                 | SAVE_AS_SNAPSHOT
                 | RECOVER
                 | scripts::SAVE_RECORDS_AS_EXCEL
+                | scripts::SAVE_A_COPY_AS_XML
         ) && let Some(l) = kid(e, "UniversalPathList")
         {
             let paths: Vec<_> = l
@@ -1923,6 +1934,18 @@ impl Paster<'_> {
                         n += 1;
                     }
                     s.parts.entry(0).or_default().k03 = Some(n.to_be_bytes().to_vec());
+                }
+                if s.parts.values().any(|p| p.calc.is_some()) {
+                    f |= scripts::HAS_CALC;
+                }
+            }
+            scripts::SAVE_A_COPY_AS_XML => {
+                if on("SpecifyJSONOptions") {
+                    f |= XML_JSON;
+                }
+                let c = kid(e, "JSONOptions").and_then(|j| kid(j, "Calculation"));
+                if let Some(c) = c.and_then(|c| self.compile(&c.text(), CalcSite::Step, what)) {
+                    s.parts.entry(XML_JSON_PART).or_default().calc = Some(c);
                 }
                 if s.parts.values().any(|p| p.calc.is_some()) {
                     f |= scripts::HAS_CALC;

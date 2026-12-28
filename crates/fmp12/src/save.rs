@@ -1043,8 +1043,9 @@ fn store_text(t: &str, runs: &[(u32, Vec<u8>)]) -> Option<Option<fmstore::layout
 
 /// The ids `fmstore` gives the objects added to a layout (LAY-02 v1.9
 /// §2.10, `NewObject::id`), in `order`: the app's id when above `last`
-/// and not given yet, else one above every id so far.
-fn new_ids(last: u32, order: &[u64]) -> BTreeMap<u64, u32> {
+/// and not given yet, else one above every id so far, but for those of
+/// `dead`: the deleted labels some objects still name (APP-13 v1.4 §2.6.2).
+fn new_ids(last: u32, order: &[u64], dead: &BTreeSet<u64>) -> BTreeMap<u64, u32> {
     let floor = u64::from(last);
     let mut top = floor;
     let mut given = BTreeSet::new();
@@ -1054,7 +1055,11 @@ fn new_ids(last: u32, order: &[u64]) -> BTreeMap<u64, u32> {
             let n = if id > floor && !given.contains(&id) {
                 id
             } else {
-                top + 1
+                let mut n = top + 1;
+                while dead.contains(&n) {
+                    n += 1;
+                }
+                n
             };
             top = top.max(n);
             given.insert(n);
@@ -1210,7 +1215,9 @@ fn object_edits(
                 .unwrap_or(0)
         });
         let ids: Vec<u64> = order.iter().map(|o| o.id).collect();
-        let map = new_ids(last, &ids);
+        let labels = new.objects.iter().filter_map(|o| o.label_key);
+        let dead = labels.filter(|k| !alive.contains(k)).collect();
+        let map = new_ids(last, &ids, &dead);
         let id_of = |id: u64| map.get(&id).copied().unwrap_or(id as u32);
         for n in &order {
             let t = ty(&n.style_raw);

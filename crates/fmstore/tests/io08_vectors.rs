@@ -18,7 +18,7 @@ use fmstore::fields::{DataType, Kind as FieldKind, NewField, create_field, read_
 use fmstore::header::Header;
 use fmstore::layouts::{
     Bounds, NewKind, NewObject, OBJ_FIELD, OBJ_RECTANGLE, Place, SELECTED_AT_SAVE, add_object,
-    create_layout, field_record, read_objects, shape_record, text_record,
+    create_layout, delete_objects, field_record, read_objects, shape_record, text_record,
 };
 use fmstore::scripts::{
     Calc, FieldRef, ScriptDef, comment, create_script, read_scripts, set_variable,
@@ -861,6 +861,55 @@ fn io08_vectors() {
                 && i.is_some_and(|i| flat[..i].trim_end().ends_with("</Bounds>"))
         }),
         || back.clone(),
+    );
+    // APP-13 v1.4 §2.6.2 (I22, I23): Save as XML's `Accessibility`, last in
+    // its object and only with a value; a deleted label's id stays there,
+    // is `0` on the clipboard, and no new object gets it.
+    let exported = |f: &[u8]| {
+        let o = fmstore::xmlcopy::Options {
+            calc_text: Some(&calc_text),
+            ..Default::default()
+        };
+        ok(fmstore::xmlcopy::save_as_xml(f, &o)).replace('\t', "")
+    };
+    let acc = [
+        "<Accessibility>\n<Title>\n<Text><![CDATA[\"TA\"]]></Text>\n</Title>\n</Accessibility>\n</LayoutObject>",
+        "<Accessibility>\n<Description>\n<Text><![CDATA[\"HB\"]]></Text>\n</Description>\n</Accessibility>\n</LayoutObject>",
+        &format!(
+            "<Accessibility>\n<Label>{}</Label>\n</Accessibility>\n</LayoutObject>",
+            all[3]
+        ),
+    ];
+    let x = exported(&a);
+    t.check(
+        "APP-13 v1.4 I23 Accessibility in Save as XML",
+        acc.iter().all(|s| x.matches(s).count() == 1) && x.matches("<Accessibility>").count() == 3,
+        || x.clone(),
+    );
+    ok(delete_objects(&mut a, fx.layout, &[all[3]], WHO, lay));
+    let one = Selection::LayoutObjects {
+        layout: fx.layout,
+        ids: &all[4..],
+    };
+    let (x, clip) = (exported(&a), copied(&a, one).1);
+    t.check(
+        "APP-13 v1.4 I22 a deleted label",
+        x.contains(acc[2]) && clip.contains(" LabelKey=\"0\" "),
+        || clip.clone(),
+    );
+    let mut rec = ok(read_objects(&a, fx.layout))
+        .objects
+        .into_iter()
+        .find(|o| o.id == all[4])
+        .map(|o| o.record)
+        .expect("the text");
+    rec.set(51, fmstore::layouts::Value::Int(u64::from(all[4]) + 2));
+    let add = |f: &mut Vec<u8>, rec| ok(add_object(f, fx.layout, rec, Place::Auto, WHO, lay));
+    let (n1, n2) = (add(&mut a, rec.clone()), add(&mut a, rec));
+    t.check(
+        "APP-13 v1.4 a deleted label's id is not given again",
+        (n1, n2) == (all[4] + 1, all[4] + 3),
+        || format!("{all:?} {n1} {n2}"),
     );
     // Writing the object's style back (Gras on, then off; a new style
     // from it) keeps 613.
@@ -1914,6 +1963,19 @@ fn scr24_scr25_step_trees_xml() {
     assert_eq!(attr(&c, "FineTuneFormat", "state").as_deref(), Some("True"));
     let sp = find(&c, "SystemPrompt").expect("SystemPrompt");
     assert_eq!(text(sp, "Calculation"), "\"sys\"");
+    // APP-13 v1.4 §2.6.2: Save a Copy as XML's file and JSON options.
+    let (s, c) = step_round_trip(
+        &fx,
+        r#"<Step enable="True" id="3" name="Enregistrer en XML"><SpecifyJSONOptions state="True"></SpecifyJSONOptions><UniversalPathList>file:x.xml</UniversalPathList><JSONOptions><Calculation><![CDATA["{}"]]></Calculation></JSONOptions></Step>"#,
+    );
+    assert_eq!(s.flags, 0xC020);
+    assert_eq!(
+        calc_text(&s.parts[&1].calc.as_ref().unwrap().source),
+        "\"{}\""
+    );
+    assert_eq!(text(&c, "UniversalPathList"), "file:x.xml");
+    let j = find(&c, "JSONOptions").expect("JSONOptions");
+    assert_eq!(text(j, "Calculation"), "\"{}\"");
     // §2.7: Save Records as Snapshot Link: CurrentRecord 02 in param
     // byte 2, e-mail 0x40 in byte 3, folders 0200, path 0020.
     let (s, c) = step_round_trip(

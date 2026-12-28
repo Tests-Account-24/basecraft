@@ -69,7 +69,7 @@
 //! - not modelled in this crate, so written as empty shells or left out:
 //!   `BaseDirectory`, `FileAccessCatalog`'s authorizations, `PageSetup`'s
 //!   children, sharing / sign-in flags (`False`), `Minimum`,
-//!   `ExtendedAttributes`, `Accessibility`, `TableView`, `GridStyle`,
+//!   `ExtendedAttributes`, `TableView`, `GridStyle`,
 //!   `ClientType`;
 //! - English names the spec does not give: part and object types are the
 //!   LAY-01 / LAY-02 English wording in title case; step names come from
@@ -1607,7 +1607,6 @@ impl Ctx<'_> {
         let (uid, _) = self.node(&path);
         x.text("UUID", &[], &uuid_text(uid.as_deref()));
         bounds(x, o);
-        // 🔸 Not known for IO-07's export: the clipboard's only.
         if self.clipboard {
             self.accessibility(x, o);
         }
@@ -1623,6 +1622,30 @@ impl Ctx<'_> {
                 &css,
             );
         }
+        if !self.clipboard {
+            self.exported_accessibility(x, o);
+        }
+    }
+
+    /// APP-13 v1.4 §2.6.2: the export's `Accessibility`, only with a value;
+    /// `Label` is the id stored, a deleted text's too. 🔸 The order of a
+    /// label with a title or a help.
+    fn exported_accessibility(&self, x: &mut X, o: &Object) {
+        let label = o.label_key().filter(|k| *k != 0);
+        let calcs = [("Title", &o.acc_title), ("Description", &o.acc_help)];
+        if label.is_none() && calcs.iter().all(|c| c.1.is_none()) {
+            return;
+        }
+        x.el("Accessibility", &[], |x| {
+            for (name, c) in calcs {
+                if let Some(c) = c {
+                    x.el(name, &[], |x| x.cdata("Text", &[], &self.calc(&c.source)));
+                }
+            }
+            if let Some(k) = label {
+                x.text("Label", &[], &k.to_string());
+            }
+        });
     }
 
     /// APP-09 v1.4 §2.9, clipboard only: a popover's children: `Bounds`
@@ -3369,10 +3392,12 @@ fn clip_object(ctx: &Ctx<'_>, x: &mut X, layout: u32, objs: &LayoutObjects, o: &
         _ => object_type(o),
     };
     let flags = layouts::flags_from_xml(o.flags) as u32 as i32;
+    // APP-13 v1.4 §2.6.2: a deleted label is none.
+    let label = o.label_key().filter(|k| objs.get(*k).is_some());
     let mut attrs = vec![
         ("type", ty),
         ("key", o.id.to_string()),
-        ("LabelKey", o.label_key().unwrap_or(0).to_string()),
+        ("LabelKey", label.unwrap_or(0).to_string()),
     ];
     if let Some(n) = o.name.as_deref().filter(|n| !n.is_empty()) {
         attrs.push(("name", n.to_string()));

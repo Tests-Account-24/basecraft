@@ -297,9 +297,30 @@ pub fn object_id(ui: &Ui, o: &fmp12::layouts::LayoutObject, r: Rect) -> egui::Id
         .with(("bc_object", o.id, r.min.x as i32, r.min.y as i32))
 }
 
+/// Text object `o`'s words as shown at `r`, for screen readers (APP-13
+/// v1.4 §2.6.2: a text element with its own text).
+pub fn text_node(
+    ui: &Ui,
+    o: &fmp12::layouts::LayoutObject,
+    lk: &crate::look::Look,
+    r: Rect,
+    words: impl FnOnce() -> String,
+) {
+    let id = object_id(ui, o, r);
+    let resp = ui.interact(r, id, Sense::hover());
+    // Merge fields are read again only when someone listens.
+    if ui.ctx().accesskit_node_builder(id, |_| ()).is_some() {
+        let words = words();
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &words));
+    }
+    let family = lk.family.as_deref().and_then(|f| f.split(',').next());
+    crate::fonts::note(ui.ctx(), id, family.unwrap_or("Segoe UI"), lk.font_size);
+}
+
 /// A layout object for screen readers and the visual tests: a text object
-/// as a label, a field by its occurrence and name, a portal by its
-/// occurrence (`r`: where it is drawn).
+/// as a label, a field by its occurrence and name (a generic container:
+/// the tests' only, AccessKit leaves it out), a portal by its occurrence
+/// (`r`: where it is drawn).
 pub fn object_node(
     ui: &Ui,
     doc: &crate::Doc,

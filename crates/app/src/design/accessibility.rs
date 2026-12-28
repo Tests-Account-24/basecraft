@@ -1,4 +1,4 @@
-//! *Inspecteur d'accessibilité* (APP-13 v1.3.1 §2.6): the label link, the
+//! *Inspecteur d'accessibilité* (APP-13 v1.4 §2.6): the label link, the
 //! title and the help of the object selected.
 
 use std::collections::BTreeMap;
@@ -206,16 +206,6 @@ impl Designer {
         true
     }
 
-    /// Links to text objects no longer on the layout go when it is saved:
-    /// a new object could get the identifier.
-    pub(super) fn drop_dead_labels(&mut self) {
-        let ids: std::collections::BTreeSet<u64> =
-            self.layout.objects.iter().map(|o| o.id).collect();
-        for o in &mut self.layout.objects {
-            o.label_key = o.label_key.filter(|k| ids.contains(k));
-        }
-    }
-
     /// The inspector's three rows; `ui`: its client area.
     pub(super) fn accessibility_rows(&mut self, ui: &mut egui::Ui, doc: &Doc) {
         // VIS-99: 243 × 120 px, Segoe UI 9 px as the Inspector.
@@ -233,7 +223,8 @@ impl Designer {
         }
         caption(ui, [6.0, 45.0, 38.0, 12.0], t("A11y label"));
         self.label_row(ui, doc, obj.as_ref(), several);
-        // 🔸 What the « ? » button does is not known.
+        // FileMaker's « ? » opens a help page in the web browser (§2.6.2);
+        // here it does nothing.
         let r = at(o, [204.0, 42.0, 23.0, 18.0]);
         wpf::button(ui, r, "...", obj.is_some(), false);
 
