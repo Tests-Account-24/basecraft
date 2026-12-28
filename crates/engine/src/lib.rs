@@ -1367,14 +1367,16 @@ impl Database {
             let same = |r: &Record| {
                 known.is_some_and(|k| k.get(&r.id) == Some(&record_print(&r.values, &r.styles)))
             };
+            let same: Vec<bool> = t.records.iter().map(same).collect();
             // The file's values of the other records.
             let old = match known {
                 Some(_) => {
                     let ids: Vec<u32> = t
                         .records
                         .iter()
-                        .filter(|r| !same(r))
-                        .map(|r| r.id)
+                        .zip(&same)
+                        .filter(|(_, same)| !**same)
+                        .map(|(r, _)| r.id)
                         .collect();
                     fmp12::schema::records_of(original, s, &ids)?
                 }
@@ -1401,7 +1403,7 @@ impl Database {
             };
             let mut changed = BTreeMap::new();
             for (i, r) in t.records.iter().enumerate() {
-                if same(r) {
+                if same[i] {
                     continue;
                 }
                 let mut values = r.values.clone();
