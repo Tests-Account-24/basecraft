@@ -1163,7 +1163,7 @@ fn insert_by_reference() {
     }
     // Export Field Contents, no file stored: the host's dialog gets the
     // file referred to; that file gone, error 100.
-    insert(&mut h, 56, &format!("image:{rel}"));
+    insert(&mut h, 56, &format!("image:../{src_name}/pn.png"));
     let export = raw_step(132, T, C, &[], 0);
     assert_eq!(e.run_step(&mut h, &export).last_error, 0);
     assert_eq!(h.saved, [("pn.png".to_string(), png)]);
