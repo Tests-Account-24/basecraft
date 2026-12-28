@@ -267,6 +267,7 @@ impl Rec<'_> {
         let mut ctx = RecordContext::new(self.db, self.table, to, Some(self.record), &scope, None);
         ctx.rep = rep as u32;
         ctx.pending = pending.iter().map(|i| self.ids[*i]).collect();
+        ctx.of_field = true;
         ctx
     }
 

@@ -176,6 +176,13 @@ impl RawParams {
     pub fn byte(&self, p: u32) -> Option<u8> {
         self.get(&[128 + p], 3)?.last().copied()
     }
+
+    /// The whole number in key 3 of parameter `p`, its last four bytes.
+    pub fn number(&self, p: u32) -> Option<u32> {
+        let v = self.get(&[128 + p], 3)?;
+        let tail = &v[v.len().saturating_sub(4)..];
+        Some(tail.iter().fold(0, |a, &b| a << 8 | u32::from(b)))
+    }
 }
 
 /// A calculation stored in a step: its token stream (key 5). The context

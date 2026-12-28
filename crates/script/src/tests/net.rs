@@ -1397,3 +1397,56 @@ fn open_record_follows_a_delete() {
     assert_eq!(cities, [("Bob", "Oslo"), ("Cid", "Rome"), ("Dee", "Paris")]);
     assert_eq!((&h.h.win.found[..], h.h.win.current), (&[0, 1, 2][..], 1));
 }
+
+/// `--form name=@$var` sends the variable as a file (a container's name
+/// and bytes), `<$var` as text; `;type=` and `;filename=` as curl reads
+/// them. The reply in windows-1252 is read as such.
+#[test]
+fn insert_from_url_form_files_and_reply_charsets() {
+    let (url, seen) = serve(vec![
+        (
+            "200 OK",
+            "Content-Type: text/plain; charset=windows-1252\r\n",
+            b"\x80 5 \x96 \xe9t\xe9".to_vec(),
+        ),
+        (
+            "200 OK",
+            "Content-Type: text/plain; charset=\"ISO-8859-15\"\r\n",
+            b"\xa4\xbd".to_vec(),
+        ),
+        (
+            "200 OK",
+            "Content-Type: text/plain; charset=utf-16\r\n",
+            b"\xff\xfeh\0\xe9\0".to_vec(),
+        ),
+    ]);
+    let mut h = host("url-form");
+    let mut e = Engine::new(Vec::new());
+    e.session.globals.insert(
+        ("$$doc".into(), 1),
+        Value::Container(calc::value::Container {
+            name: "note.txt".into(),
+            data: b"line 1\r\nline 2".to_vec(),
+            ..Default::default()
+        }),
+    );
+    set_global(&mut e, "$$t", "plain");
+    let curl = r#"--form file=@$$doc --form t=<$$t --form "u=@$$t;type=text/csv;filename=u.csv" --form v=@$$t"#;
+    let s = fetch(&url, curl, true);
+    assert_eq!(run(&mut e, &mut h, s), 0);
+    assert_eq!(g(&e, "$$r"), "€ 5 – été");
+    let body = seen.lock().unwrap()[0].body.clone();
+    for part in [
+        "name=\"file\"; filename=\"note.txt\"\r\nContent-Type: application/octet-stream\r\n\r\nline 1\r\nline 2\r\n",
+        "name=\"t\"\r\n\r\nplain\r\n",
+        "name=\"u\"; filename=\"u.csv\"\r\nContent-Type: text/csv\r\n\r\nplain\r\n",
+        "name=\"v\"; filename=\"t\"\r\nContent-Type: application/octet-stream\r\n\r\nplain\r\n",
+    ] {
+        assert!(body.contains(part), "{part:?} in {body:?}");
+    }
+    for want in ["€œ", "hé"] {
+        let s = fetch(&url, "", true);
+        assert_eq!(run(&mut e, &mut h, s), 0);
+        assert_eq!(g(&e, "$$r"), want);
+    }
+}

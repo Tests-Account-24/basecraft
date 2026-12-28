@@ -404,13 +404,20 @@ fn an_open_list_draws_the_rows_in_sight() {
     h.state_mut().current.insert(on, 777);
     h.run_steps(2);
     fn combo(h: &Harness<'_, App>) -> egui::Rect {
-        let all = h.query_all_by_role(Role::ComboBox).map(|n| n.rect());
+        let all = h.query_all_by_role(Role::TextInput).map(|n| n.rect());
         all.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap()
     }
     let open = |h: &mut Harness<'_, App>| {
-        let at = combo(h).center();
-        crate::journey_tests::press(h, at);
+        // Entering the field opens it; in the field, Escape.
+        if h.ctx.memory(|m| m.focused()).is_some() {
+            h.key_press(egui::Key::Escape);
+        } else {
+            let at = combo(h).center();
+            crate::journey_tests::press(h, at);
+        }
         h.run_steps(3);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
     };
     // The rows in the tree, and those in sight.
     let rows = |h: &Harness<'_, App>| -> Vec<(String, egui::Rect)> {
@@ -705,8 +712,10 @@ fn big_timings_of_related_data() {
     let mut h = harness_for(app);
     frames("drop-down list, closed", &mut h);
     let combo = |h: &Harness<'_, App>| {
-        let all = h.query_all_by_role(Role::ComboBox).map(|n| n.rect());
-        all.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap()
+        let all = h.query_all_by_role(Role::TextInput).map(|n| n.rect());
+        (all.filter(|r| r.left() < 100.0)
+            .max_by(|a, b| a.top().total_cmp(&b.top())))
+        .unwrap()
     };
     let value = combo(&h).center();
     let number = combo(&h).left_center() + egui::vec2(130.0, 0.0);

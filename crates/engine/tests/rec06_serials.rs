@@ -3,8 +3,7 @@
 //! `assign_serials` (the commit of a new record), `delete_record`, and
 //! `GetNextSerialValue` evaluated by the engine; then the next values
 //! (`0C`) written by `Database::save` and read back with `fmstore`.
-//! The serial fields are made with `fmstore::fields::create_field` (an
-//! « on commit » serial has no Manage Database option yet).
+//! The serial fields are made with `fmstore::fields::create_field`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

@@ -5,18 +5,16 @@
 *	Fichier > Partage > Upload vers hôte...	grey	no sharing (needs a server)
 *	Fichier > Partage > Activer ODBC/JDBC...	grey	no sharing (needs a server)
 *	Fichier > Envoyer > Lien...	grey	no mail or link sending
-layout	Affichage > Barre de texte	grey	no formatting bar yet
-find	Format > Alignement > A gauche	unchecked	check marks of the active text in the annex; no text formatting from the menu
-layout	Format > Alignement > En haut	unchecked	check marks of the active text in the annex; no text formatting from the menu
-browse	Format > Interligne > Autre...	unchecked	check marks of the active text in the annex; no text formatting from the menu
-layout	Format > Interligne > Autre...	unchecked	check marks of the active text in the annex; no text formatting from the menu
-preview	Format > Interligne > Autre...	unchecked	check marks of the active text in the annex; no text formatting from the menu
+find	Format > Alignement > A gauche	unchecked	check marks of the active text in the annex; no text formatting in find requests
+layout	Format > Alignement > En haut	unchecked	check marks of the active text in the annex; nothing is selected in the test
+browse	Format > Interligne > Autre...	unchecked	check marks of the active text in the annex; nothing is selected in the test
+layout	Format > Interligne > Autre...	unchecked	check marks of the active text in the annex; nothing is selected in the test
+preview	Format > Interligne > Autre...	unchecked	check marks of the active text in the annex; nothing is selected in the test
 browse	Enregistrements > Rafraîchir fenêtre	grey	BaseCraft lacks it: no hosted files, so nothing to refresh
 preview	Enregistrements > Rafraîchir fenêtre	grey	BaseCraft lacks it: no hosted files, so nothing to refresh
 browse	Enregistrements > Recherches enregistrées > Enregistrer la recherche active...	grey	greyed until a find was done
 browse	Enregistrements > Recherches enregistrées > Effacer toutes les recherches récentes	grey	greyed while the file has no recent finds (the test file has none)
 preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherches récentes	grey	greyed while the file has no recent finds (the test file has none)
-*	Outils > Commandes de débogage > Désactiver les déclencheurs de script	grey	BaseCraft lacks it: script triggers cannot be turned off from the debugger
 *	Aide > Raccourcis clavier	grey	BaseCraft has no page for it (APP-15 §2.2: its web items open BaseCraft's own pages)
 *	Aide > Ressources d'apprentissage	grey	BaseCraft has no page for it (APP-15 §2.2: its web items open BaseCraft's own pages)
 *	Aide > Rechercher les mises à jour...	grey	BaseCraft has no page for it (APP-15 §2.2: its web items open BaseCraft's own pages)
@@ -26,11 +24,10 @@ preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherch
 find	Edition > Couper	enabled	annex B's active find field is empty, nothing selected; BaseCraft enables Cut, Copy and Clear whenever a field is active
 find	Edition > Copier	enabled	annex B's active find field is empty, nothing selected; BaseCraft enables Cut, Copy and Clear whenever a field is active
 find	Edition > Effacer	enabled	annex B's active find field is empty, nothing selected; BaseCraft enables Cut, Copy and Clear whenever a field is active
-find	Insertion > Index...	grey	BaseCraft lacks it: no From Index into find requests
-find	Format > Taille > 12	unchecked	check marks of the active text in the annex; no text formatting from the menu
-find	Format > Style > Texte brut	unchecked	check marks of the active text in the annex; no text formatting from the menu
-find	Format > Interligne > Simple	unchecked	check marks of the active text in the annex; no text formatting from the menu
-layout	Affichage > Afficher	missing	BaseCraft lacks it: no View › Show options (buttons, sample data, text and field boundaries…) in Layout mode
+find	Format > Taille > 12	unchecked	check marks of the active text in the annex; no text formatting in find requests
+find	Format > Style > Texte brut	unchecked	check marks of the active text in the annex; no text formatting in find requests
+find	Format > Interligne > Simple	unchecked	check marks of the active text in the annex; no text formatting in find requests
+layout	Affichage > Afficher	missing	BaseCraft lacks it: no View › Show options (buttons, sample data, text and field boundaries…) in Layout mode: no spec describes what they draw
 layout	Affichage > Objets > Onglet Rubriques	checked	BaseCraft opens Layout mode with the Objects pane shown on its Fields tab
 layout	Modèles > Supprimer le modèle...	grey	the test file has one layout
 layout	Modèles > Activer le Modèle > Suivant	grey	the test file has one layout

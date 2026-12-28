@@ -13,6 +13,8 @@ pub(super) struct FileHost {
     pub(super) ui: Vec<UiRequest>,
     /// [`Host::file_bytes`].
     pub(super) file: Option<Vec<u8>>,
+    /// Save a Copy as cannot write.
+    pub(super) fail_copies: bool,
 }
 
 impl Host for FileHost {
@@ -21,6 +23,9 @@ impl Host for FileHost {
     }
     fn window(&mut self) -> &mut Window {
         &mut self.h.win
+    }
+    fn save_external(&mut self) -> Result<(), (u32, String)> {
+        self.h.save_external()
     }
     fn file_stat(&mut self, path: &str) -> Result<Option<crate::FileStat>, u32> {
         self.disk.stat(path)
@@ -37,6 +42,9 @@ impl Host for FileHost {
         o: fmstore::textio::FolderOptions,
     ) -> Result<engine::import::FolderSource, u32> {
         self.disk.folder(path, o)
+    }
+    fn file_target(&mut self, path: &str, folders: bool) -> Result<std::path::PathBuf, u32> {
+        self.disk.target(path, folders)
     }
     fn file_write(&mut self, path: &str, data: &[u8], folders: bool) -> Result<(), u32> {
         self.disk.write(path, data, folders)
@@ -60,6 +68,7 @@ impl Host for FileHost {
     fn ui(&mut self, r: &UiRequest) -> Answer {
         self.ui.push(r.clone());
         match r {
+            UiRequest::SaveCopy { .. } if self.fail_copies => Answer::Error(800),
             UiRequest::Index { .. } | UiRequest::FolderPath { .. } => Answer::Cancel,
             _ => Answer::Continue,
         }
@@ -84,6 +93,7 @@ pub(super) fn host(name: &str) -> FileHost {
         asked: Vec::new(),
         ui: Vec::new(),
         file: None,
+        fail_copies: false,
     }
 }
 
@@ -809,6 +819,29 @@ Dog
     assert_eq!(h.h.names(), people);
 }
 
+/// Import Records into another file's table: written once with every row,
+/// the found set those added; when that file cannot be written, none.
+#[test]
+fn import_stored_into_another_file() {
+    let mut h = host("otherfile");
+    (h.h, _) = writable();
+    let dir = h.disk.folder.clone().unwrap();
+    std::fs::write(dir.join("in.csv"), "Eve,50\r\nFay,60\r\n").unwrap();
+    let mut imp = st(35, 0x80, 1, Some("file:in.csv"), None, &[]);
+    let mut b = vec![4, 3, 0xD0, 0, (T - 128) as u8];
+    b.extend([0, 2, 5, 0, 2, 2, 1, NAME as u8, 0, 2, 1, AGE as u8, 0]);
+    imp.raw_params.kv.insert((vec![], 132), b);
+    let mut e = Engine::new(Vec::new());
+    h.h.saves = Err(300);
+    assert_eq!(run(&mut e, &mut h, imp.clone()), 300);
+    assert_eq!((shown(&h.h).len(), h.h.win.found.len()), (4, 4));
+    assert!(!h.h.db.foreign_pending());
+    h.h.saves = Ok(());
+    assert_eq!(run(&mut e, &mut h, imp), 0);
+    assert_eq!(h.h.saved, [["Ann", "Bob", "Cid", "Dee", "Eve", "Fay"]]);
+    assert_eq!(*h.h.win.found, [4, 5]);
+}
+
 /// Import Records [No dialog; XML data source "people.xml" through the
 /// style sheet "people.xsl"] as FileMaker 26 stored it (root key 134), no
 /// mapping stored: the columns go to the fields of the same name.
@@ -1014,6 +1047,45 @@ fn insert_by_reference() {
         "R06"
     );
     let _ = std::fs::remove_dir_all(&src);
+}
+
+/// IO-02 §2.1: Export Records with the stored type `XLXE` and the four
+/// *Options Excel* calculations; key `03` = `01`: no name row.
+#[test]
+fn stored_excel_options() {
+    let mut h = host("xlxe");
+    let mut e = Engine::new(Vec::new());
+    let dir = h.disk.folder.clone().unwrap();
+    let calcs = ["\"Fe\" & 1", "\"Ti1\"", "\"Ob1\"", "\"Au1\""];
+    for names in [0u8, 1] {
+        let mut exp = st(36, 0x80, 0, Some("file:o.txt"), None, &calcs);
+        let mut b = vec![0, 1, 4, 3, 0xD0, 0, (T - 128) as u8];
+        b.extend([2, 1, NAME as u8, 0, 1, 2, 1, 0, 2, 1, 0, 0, 1]);
+        b.extend([0, 0, 0, 4, 1]);
+        exp.raw_params.kv.insert((vec![], 133), b);
+        exp.raw_params
+            .kv
+            .insert((vec![], 134), b"XLXE\x00\x01".to_vec());
+        exp.raw_params.kv.insert((vec![128], 3), vec![names]);
+        assert_eq!(run(&mut e, &mut h, exp), 0);
+        let z = std::fs::read(dir.join("o.txt")).unwrap();
+        let rows = engine::import::read_rows(engine::export::Format::Xlsx, &z).unwrap();
+        assert_eq!(rows[0][0] == "Name", names == 0, "{rows:?}");
+        let parts = fmstore::xlsx::unzip(&z).unwrap();
+        let has = |s: &str| {
+            parts
+                .iter()
+                .any(|p| String::from_utf8_lossy(&p.1).contains(s))
+        };
+        for s in [
+            "<sheet name=\"Fe1\"",
+            "<dc:title>Ti1<",
+            "<dc:subject>Ob1<",
+            "<dc:creator>Au1<",
+        ] {
+            assert!(has(s), "{s}");
+        }
+    }
 }
 
 /// IO-01 v1.1 §2.6: the file type stored in key `86` (`TABS`, `COMS`,

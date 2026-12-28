@@ -12,7 +12,7 @@
 //! [`Database::revert_foreign`] drops them. Without an origin
 //! ([`Database::into_external`] alone) the tables are read-only.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use fmp12::graph::{external_id, external_source, native_id};
@@ -21,7 +21,12 @@ use fmp12::security;
 
 use fmstore::styled::Styled;
 
-use crate::{Action, Database, FIELD_DENIED, Invalid, Table, split_rep_key, stored_text, typed_in};
+use crate::access::ForFile;
+use crate::import::{Options, Report, import_from};
+use crate::{
+    Action, DENIED_MESSAGE, Database, FIELD_DENIED, Invalid, RECORD_DENIED, Record, Table,
+    split_rep_key, stored_text, typed_in,
+};
 
 /// The files of the FileMaker data sources in use, by source id, or the
 /// error that keeps one closed: 100 file missing, 212 login refused…
@@ -42,6 +47,8 @@ pub struct Origin {
     open: Opened,
     /// Records of the view (table, index) given out to be typed into.
     drafts: BTreeSet<(u32, usize)>,
+    /// Many records are being changed ([`Database::foreign_batch`]).
+    batch: bool,
 }
 
 type Opened = BTreeMap<(u32, u32), Open>;
@@ -100,6 +107,39 @@ impl Origin {
             })
     }
 
+    /// Whether deleting records of `table` may delete some of a further
+    /// file, which is not opened: they would stay with no parent.
+    // ponytail: refused for the whole table, whatever its records; open
+    // that file to delete there.
+    fn cascades_beyond(&self, table: u32) -> bool {
+        let db = &self.now;
+        let to = |id: u32| db.occurrences.iter().find(|o| o.id == id);
+        if db.occurrences.iter().all(|o| o.source() == 0) {
+            return false;
+        }
+        let (mut seen, mut next) = (BTreeSet::from([table]), vec![table]);
+        while let Some(t) = next.pop() {
+            for rel in &db.relationships {
+                for (a, b, delete) in [
+                    (rel.left, rel.right, rel.right_cascade_delete()),
+                    (rel.right, rel.left, rel.left_cascade_delete()),
+                ] {
+                    let from = to(a).is_some_and(|o| o.source() == 0 && o.base_table == t);
+                    let Some(o) = to(b).filter(|_| delete && from) else {
+                        continue;
+                    };
+                    if o.source() != 0 {
+                        return true;
+                    }
+                    if seen.insert(o.base_table) {
+                        next.push(o.base_table);
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// [`Database::validation_message`] of the view's `table`.
     pub(crate) fn message(&self, table: u32, record: usize, field: u32) -> Option<String> {
         self.now.validation_message(native_id(table), record, field)
@@ -108,6 +148,20 @@ impl Origin {
     /// The index of record `id` of `table`, `None` once deleted.
     fn position(db: &Database, table: u32, id: u32) -> Option<usize> {
         db.table(table)?.records.iter().position(|r| r.id == id)
+    }
+
+    /// The index in `db` of every record of the tables of [`Self::open`],
+    /// by table and id.
+    fn positions(&self, db: &Database) -> BTreeMap<u32, HashMap<u32, usize>> {
+        let tables: BTreeSet<u32> = self.open.keys().map(|k| k.0).collect();
+        let rows = |t: &u32| {
+            let rows = db.table(*t).map_or(&[][..], |t| &t.records);
+            (
+                *t,
+                rows.iter().enumerate().map(|(i, r)| (r.id, i)).collect(),
+            )
+        };
+        tables.iter().map(rows).collect()
     }
 
     fn id(&self, table: u32, record: usize) -> Option<u32> {
@@ -135,14 +189,80 @@ pub(crate) fn converted(v: &str, ty: DataType, own: &Locale, to: &Locale) -> Str
     match ty {
         DataType::Text | DataType::Container => v.to_string(),
         _ if own == to => v.to_string(),
-        DataType::Number if own.decimal == to.decimal => v.to_string(),
-        DataType::Number => v
-            .chars()
-            .filter(|c| *c != to.decimal)
-            .map(|c| if c == own.decimal { to.decimal } else { c })
-            .collect(),
+        DataType::Number => typed_for(v, ty, own, to),
         _ => stored_text(&typed_in(v, ty, own), to),
     }
+}
+
+/// How another file's records show the fields of one of its tables.
+struct Outside {
+    /// Its file's formats, and those of the file that shows it.
+    own: Locale,
+    to: Locale,
+    /// The fields its account may not view.
+    denied: BTreeSet<u32>,
+    /// Records keep dates, times and numbers in their file's formats.
+    types: BTreeMap<u32, DataType>,
+}
+
+impl Outside {
+    fn new(db: &Database, t: &Table, to: &Locale) -> Outside {
+        let no = |f: &&crate::Field| db.field_access(t.id, f.id) == security::NO_ACCESS;
+        let typed =
+            |f: &&crate::Field| !matches!(f.data_type, DataType::Text | DataType::Container);
+        Outside {
+            own: db.locale.clone(),
+            to: to.clone(),
+            denied: t.fields.iter().filter(no).map(|f| f.id).collect(),
+            types: (t.fields.iter().filter(typed))
+                .map(|f| (f.id, f.data_type))
+                .collect(),
+        }
+    }
+
+    fn shows(&self, key: u32) -> bool {
+        !self.denied.contains(&split_rep_key(key).0)
+    }
+
+    fn convert(&self, key: u32, v: &mut String) {
+        if self.own != self.to
+            && let Some(ty) = self.types.get(&split_rep_key(key).0)
+        {
+            *v = converted(v, *ty, &self.own, &self.to);
+        }
+    }
+
+    fn record(&self, r: &mut Record, hidden: bool) {
+        // Results stay those the file keeps, not made again from what is
+        // left of the record.
+        if r.calc_basis
+            .is_some_and(|b| b == crate::values_print(&r.values))
+        {
+            r.calc_basis = Some(crate::stored::FROM_FILE);
+        }
+        if hidden {
+            r.values.clear();
+        }
+        r.values.retain(|k, _| self.shows(*k));
+        r.styles.retain(|k, _| r.values.contains_key(k));
+        r.calc_styles.retain(|k, _| r.values.contains_key(k));
+        r.values.iter_mut().for_each(|(k, v)| self.convert(*k, v));
+    }
+}
+
+/// [`converted`] for a value typed here: a number keeps its other
+/// characters (`12 kg`).
+pub(crate) fn typed_for(v: &str, ty: DataType, here: &Locale, own: &Locale) -> String {
+    if ty != DataType::Number {
+        return converted(v, ty, here, own);
+    }
+    if here.decimal == own.decimal {
+        return v.to_string();
+    }
+    v.chars()
+        .filter(|c| *c != own.decimal)
+        .map(|c| if c == here.decimal { own.decimal } else { c })
+        .collect()
 }
 
 impl Database {
@@ -157,6 +277,7 @@ impl Database {
             settled: None,
             open: BTreeMap::new(),
             drafts: BTreeSet::new(),
+            batch: false,
         };
         let mut view = self.into_external(source, locale);
         view.origin = Some(Box::new(origin));
@@ -170,6 +291,51 @@ impl Database {
         let locale = self.locale.clone();
         *self = o.now.clone().into_external(o.source, &locale);
         self.origin = Some(o);
+    }
+
+    /// [`Self::show`] when only the values of record `record` of the
+    /// file's own `table` may have changed.
+    fn show_record(&mut self, o: Box<Origin>, table: u32, record: usize) {
+        let now = &o.now;
+        // What may be viewed of the others can depend on it.
+        let limited = now.tables.iter().any(|t| now.limits_view(t.id));
+        let Some((t, rec)) = (now.table(table).filter(|_| !limited || o.batch))
+            .and_then(|t| Some((t, t.records.get(record)?)))
+        else {
+            return self.show(o);
+        };
+        let mut rec = rec.clone();
+        let id = external_id(o.source, table);
+        if limited {
+            match now.can(Action::View, table, Some(record)) {
+                true => self.access.hidden.remove(&(id, record)),
+                false => self.access.hidden.insert((id, record)),
+            };
+        }
+        let hidden = self.access.hidden.contains(&(id, record));
+        Outside::new(now, t, &self.locale).record(&mut rec, hidden);
+        let shown = self.tables.iter_mut().find(|t| t.id == id);
+        if let Some(r) = shown.and_then(|t| t.records.get_mut(record)) {
+            *r = rec;
+        }
+        self.origin = Some(o);
+    }
+
+    /// Around the changes of many records of `table`, another file's, one
+    /// after the other: what an account with a limited view sees of the
+    /// records not changed is worked out again at the end (`on` false),
+    /// not after each one.
+    pub fn foreign_batch(&mut self, table: u32, on: bool) {
+        let view = external_source(table).and_then(|s| self.foreign_mut(s));
+        let Some((view, mut o)) = view.and_then(|v| v.origin.take().map(|o| (v, o))) else {
+            return;
+        };
+        o.batch = on;
+        if !on && o.before.is_some() && o.now.tables.iter().any(|t| o.now.limits_view(t.id)) {
+            view.show(o);
+        } else {
+            view.origin = Some(o);
+        }
     }
 
     fn foreign_mut(&mut self, source: u32) -> Option<&mut Database> {
@@ -186,22 +352,35 @@ impl Database {
     }
 
     pub(crate) fn origin_can(&self, action: Action, table: u32, record: Option<usize>) -> bool {
-        self.origin_of(table)
-            .is_some_and(|o| o.now.can(action, native_id(table), record))
+        let t = native_id(table);
+        self.origin_of(table).is_some_and(|o| {
+            o.now.can(action, t, record) && !(action == Action::Delete && o.cascades_beyond(t))
+        })
     }
 
     /// The access of a field that can be changed; `None` where it is only
-    /// read: containers (they have files of their own) and globals too.
+    /// read: globals too.
+    // ponytail: setting a global opens no record, so neither a commit nor
+    // Revert Record would settle one here; they need a rule of their own.
     pub(crate) fn origin_access(&self, table: u32, field: u32) -> Option<u8> {
         let (o, t) = (self.origin_of(table)?, native_id(table));
         let f = o.now.table(t)?.field(field)?;
-        (f.data_type != DataType::Container && !f.def.global())
-            .then(|| o.now.field_access(t, field))
+        (!f.def.global()).then(|| o.now.field_access(t, field))
     }
 
     /// Runs `f` on the origin of `table` (given its own id), after what was
     /// typed into the view, then shows the result.
     fn change<T>(&mut self, table: u32, f: impl FnOnce(&mut Origin, u32) -> T) -> Option<T> {
+        self.change_in(table, None, f)
+    }
+
+    /// [`Self::change`]; `one`: only this record's values.
+    fn change_in<T>(
+        &mut self,
+        table: u32,
+        one: Option<usize>,
+        f: impl FnOnce(&mut Origin, u32) -> T,
+    ) -> Option<T> {
         let source = external_source(table)?;
         self.absorb(source, None);
         let view = self.foreign_mut(source)?;
@@ -217,7 +396,10 @@ impl Database {
         if first && denied.is_some() {
             o.before = None;
         }
-        view.show(o);
+        match one {
+            Some(r) => view.show_record(o, native_id(table), r),
+            None => view.show(o),
+        }
         if denied.is_some() {
             self.access.denied = denied;
         }
@@ -236,18 +418,38 @@ impl Database {
             self.absorb(source, Some((table, record, values)));
         }
         let here = self.locale.clone();
-        self.change(table, |o, t| {
+        self.change_in(table, Some(record), |o, t| {
             let own: Vec<(u32, String)> = values
                 .iter()
                 .filter_map(|(k, v)| {
                     let ty = o.type_of(t, *k)?;
-                    Some((*k, converted(v, ty, &here, &o.now.locale)))
+                    Some((*k, typed_for(v, ty, &here, &o.now.locale)))
                 })
                 .collect();
             o.now.set_values_with(t, record, &own, auto);
             let created = false;
             o.opened(t, record, Open { created, auto });
         });
+    }
+
+    /// [`Database::store_value`] in another file's table. A file no record
+    /// refers to is not saved, so nothing is pending yet.
+    pub(crate) fn store_foreign(&mut self, table: u32, field: u32, v: &calc::Value) -> String {
+        let source = external_source(table).unwrap_or(0);
+        let Some(view) = self.foreign_mut(source) else {
+            return String::new();
+        };
+        let Some(mut o) = view.origin.take() else {
+            return String::new();
+        };
+        let t = native_id(table);
+        let text = o.now.store_value(t, field, v);
+        let shown = view.tables.iter_mut().find(|x| x.id == table);
+        if let (Some(shown), Some(now)) = (shown, o.now.table(t)) {
+            shown.containers.clone_from(&now.containers);
+        }
+        view.origin = Some(o);
+        text
     }
 
     /// [`Database::store_styles`] on another file's table, after the value
@@ -263,14 +465,16 @@ impl Database {
     }
 
     /// [`Database::new_record_with`], or the duplicate of record `of`, in
-    /// another file's table.
+    /// another file's table; `visited` as [`Database::visited`].
     pub(crate) fn new_foreign(
         &mut self,
         table: u32,
         of: Option<usize>,
         auto: bool,
+        visited: Option<(u32, usize)>,
     ) -> Option<usize> {
         self.change(table, |o, t| {
+            o.now.visited = visited.map(|v| (t, v.1));
             let r = match of {
                 Some(r) => o.now.duplicate_record(t, r),
                 None => o.now.new_record_with(t, auto),
@@ -306,15 +510,139 @@ impl Database {
         });
     }
 
-    /// [`Database::delete_record`] in another file's table, with the
-    /// cascades of that file's own relationships.
-    pub(crate) fn delete_foreign(&mut self, table: u32, record: usize) -> Vec<(u32, u32)> {
+    /// Those of `records` of another file's table, which its account may
+    /// delete, that can go: with their cascades there. One whose deletion
+    /// a relationship of this file would follow stays.
+    pub(crate) fn deletable_foreign(&self, table: u32, records: &[usize]) -> Vec<usize> {
+        let Some(o) = self.origin_of(table) else {
+            return Vec::new();
+        };
+        let mut out = o.now.deletable(native_id(table), records);
+        let _file = ForFile::enter();
+        let cascades = |rs: &[usize]| {
+            self.relationships.iter().any(|rel| {
+                [
+                    (rel.left, rel.right, rel.right_cascade_delete()),
+                    (rel.right, rel.left, rel.left_cascade_delete()),
+                ]
+                .into_iter()
+                .any(|(a, b, delete)| {
+                    delete
+                        && self.table_of(a).is_some_and(|x| x.id == table)
+                        && !self.hop(a, rs, b, rel).is_empty()
+                })
+            })
+        };
+        if cascades(&out) {
+            out.retain(|&r| !cascades(&[r]));
+        }
+        out
+    }
+
+    /// [`Database::delete_records`] in another file's table, with the
+    /// cascades of that file's own relationships: pending there.
+    pub(crate) fn delete_foreign(&mut self, table: u32, records: &[usize]) -> Vec<(u32, u32)> {
+        let n = self.table(table).map_or(0, |t| t.records.len());
+        let asked: Vec<usize> = records.iter().copied().filter(|&r| r < n).collect();
+        let may = self.deletable(table, &asked);
+        if may.len() < asked.len() {
+            self.access.denied = Some(RECORD_DENIED);
+        }
+        if may.is_empty() {
+            return Vec::new();
+        }
         let source = external_source(table).unwrap_or(0);
-        self.change(table, |o, t| o.now.delete_record(t, record))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(t, id)| (external_id(source, t), id))
-            .collect()
+        let gone = self.change(table, |o, t| {
+            let gone = o.now.delete_records(t, &may);
+            (gone, o.now.access.denied.take())
+        });
+        let (gone, denied) = gone.unwrap_or_default();
+        if denied.is_some() {
+            self.access.denied = denied;
+        }
+        let gone = gone.into_iter();
+        gone.map(|(t, id)| (external_id(source, t), id)).collect()
+    }
+
+    /// [`Database::relookup`] in another file's table.
+    pub(crate) fn relookup_foreign(&mut self, table: u32, records: &[usize], field: u32) {
+        let can = |r: &usize| self.can(Action::Edit, table, Some(*r));
+        let may: Vec<usize> = records.iter().copied().filter(can).collect();
+        let mut denied = may.len() < records.len();
+        self.change_some(table, |o, t| {
+            let mut any = false;
+            for r in may {
+                let values = |o: &Origin| Some(o.now.table(t)?.records.get(r)?.values.clone());
+                let was = values(o);
+                o.now.relookup(t, &[r], field);
+                denied |= o.now.access.denied.take().is_some();
+                if values(o) != was {
+                    any = true;
+                    let (created, auto) = (false, true);
+                    o.opened(t, r, Open { created, auto });
+                }
+            }
+            ((), any)
+        });
+        if denied {
+            self.access.denied = Some(RECORD_DENIED);
+        }
+    }
+
+    /// [`Database::set_next_serial`] in another file's table.
+    pub(crate) fn change_serial_foreign(&mut self, table: u32, field: u32, next: String) {
+        self.change(table, |o, t| o.now.set_next_serial(t, field, next));
+    }
+
+    /// [`Self::change`] by an `f` that tells whether it changed anything:
+    /// if not, nothing is pending.
+    fn change_some<T>(
+        &mut self,
+        table: u32,
+        f: impl FnOnce(&mut Origin, u32) -> (T, bool),
+    ) -> Option<T> {
+        let was = self.external.clone();
+        let (out, any) = self.change(table, f)?;
+        if !any {
+            self.external = was;
+        }
+        Some(out)
+    }
+
+    /// [`crate::import::import`] into another file's table: the source's
+    /// values are read in this file's formats. Refused, nothing changes.
+    pub(crate) fn import_foreign(
+        &mut self,
+        table: u32,
+        found: &[usize],
+        rows: Vec<Vec<String>>,
+        opts: &Options,
+    ) -> Result<Report, String> {
+        if self.origin_of(table).is_none() || self.through() != security::MODIFIABLE {
+            self.access.denied = Some(RECORD_DENIED);
+            return Err(DENIED_MESSAGE.into());
+        }
+        let here = self.locale.clone();
+        let mut denied = None;
+        let out = self.change_some(table, |o, t| {
+            let out = import_from(&mut o.now, t, found, rows, opts, Some(&here));
+            denied = o.now.access.denied.take();
+            let mut any = false;
+            if let Ok(rep) = &out {
+                any = !(rep.added.is_empty() && rep.updated.is_empty());
+                let auto = opts.auto_enter;
+                for (ids, created) in [(&rep.added, true), (&rep.updated, false)] {
+                    for id in ids {
+                        o.open.entry((t, *id)).or_insert(Open { created, auto });
+                    }
+                }
+            }
+            (out, any)
+        });
+        if denied.is_some() {
+            self.access.denied = denied;
+        }
+        out.unwrap_or_else(|| Err(DENIED_MESSAGE.into()))
     }
 
     /// Deletes the records of other files among `doomed`
@@ -546,14 +874,20 @@ impl Database {
             let Some((_, o)) = self.view(s) else {
                 continue;
             };
+            let at = o.positions(&o.now);
+            // Read once when there are several records to check.
+            let known = |t: &u32| {
+                let _file = ForFile::enter();
+                let several = o.open.keys().filter(|k| k.0 == *t).nth(1).is_some();
+                (*t, several.then(|| o.now.known(*t)))
+            };
+            let known: BTreeMap<u32, _> = at.keys().map(known).collect();
             for (t, id) in o.open.keys() {
-                let Some(r) = Origin::position(&o.now, *t, *id) else {
+                let Some(&r) = at.get(t).and_then(|at| at.get(id)) else {
                     continue;
                 };
-                let errs = match entry {
-                    true => o.now.validate(*t, r),
-                    false => o.now.validate_script(*t, r),
-                };
+                let known = known.get(t).and_then(Option::as_ref);
+                let errs = o.now.validate_with(*t, r, entry, known);
                 out.extend(errs.into_iter().map(|e| (external_id(s, *t), r, e)));
             }
         }
@@ -578,8 +912,9 @@ impl Database {
                 continue;
             };
             let mut next = o.now.clone();
+            let at = o.positions(&next);
             for ((t, id), open) in &o.open {
-                match Origin::position(&next, *t, *id) {
+                match at.get(t).and_then(|at| at.get(id)).copied() {
                     Some(r) if !open.created => next.commit_record(*t, r),
                     Some(r) if open.auto => next.assign_serials(*t, r, crate::When::Commit),
                     _ => {}
@@ -589,6 +924,7 @@ impl Database {
                 view.origin = Some(o);
                 return Err(e);
             }
+            next.containers_placed();
             o.now = next;
             o.before = None;
             o.settled = None;
@@ -672,55 +1008,23 @@ impl Database {
     // ponytail: its own data sources are not followed (their occurrences
     // have no table), so two files that refer to each other cannot loop.
     pub fn into_external(mut self, source: u32, locale: &Locale) -> Database {
-        let own = self.locale.clone();
         let hidden: BTreeSet<(u32, usize)> = self
             .tables
             .iter()
             .flat_map(|t| (0..t.records.len()).map(|r| (t.id, r)))
             .filter(|(t, r)| !self.can(Action::View, *t, Some(*r)))
             .collect();
-        let denied: BTreeSet<(u32, u32)> = self
-            .tables
-            .iter()
-            .flat_map(|t| t.fields.iter().map(|f| (t.id, f.id)))
-            .filter(|(t, f)| self.field_access(*t, *f) == security::NO_ACCESS)
+        let shown: Vec<Outside> = (self.tables.iter())
+            .map(|t| Outside::new(&self, t, locale))
             .collect();
-        for t in self.tables.iter_mut() {
+        for (t, shown) in self.tables.iter_mut().zip(shown) {
             let id = t.id;
-            let shown = |k: &u32| !denied.contains(&(id, split_rep_key(*k).0));
-            // Records keep dates, times and numbers in their file's formats.
-            let types: BTreeMap<u32, DataType> = t
-                .fields
-                .iter()
-                .filter(|f| !matches!(f.data_type, DataType::Text | DataType::Container))
-                .map(|f| (f.id, f.data_type))
-                .collect();
-            let convert = |k: &u32, v: &mut String| {
-                if own != *locale
-                    && let Some(ty) = types.get(&split_rep_key(*k).0)
-                {
-                    *v = converted(v, *ty, &own, locale);
-                }
-            };
             for (i, r) in t.records.iter_mut().enumerate() {
-                // Results stay those the file keeps, not made again from
-                // what is left of the record.
-                if r.calc_basis
-                    .is_some_and(|b| b == crate::values_print(&r.values))
-                {
-                    r.calc_basis = Some(crate::stored::FROM_FILE);
-                }
-                if hidden.contains(&(id, i)) {
-                    r.values.clear();
-                }
-                r.values.retain(|k, _| shown(k));
-                r.styles.retain(|k, _| r.values.contains_key(k));
-                r.calc_styles.retain(|k, _| r.values.contains_key(k));
-                r.values.iter_mut().for_each(|(k, v)| convert(k, v));
+                shown.record(r, hidden.contains(&(id, i)));
             }
-            t.globals.retain(|k, _| shown(k));
+            t.globals.retain(|k, _| shown.shows(*k));
             t.global_styles.retain(|k, _| t.globals.contains_key(k));
-            t.globals.iter_mut().for_each(|(k, v)| convert(k, v));
+            t.globals.iter_mut().for_each(|(k, v)| shown.convert(*k, v));
             t.id = external_id(source, id);
         }
         for o in self.occurrences.iter_mut() {
@@ -744,8 +1048,8 @@ impl Database {
 
     /// Why occurrence `to` cannot be changed, when its table is in another
     /// file: the error that keeps that file closed, else 201, for what is
-    /// not done on another file's tables (Replace Field Contents,
-    /// Relookup…). [`Database::write_error`] is for record edits.
+    /// not done on another file's tables (Set Next Serial Value).
+    /// [`Database::write_error`] is for changes of records.
     pub fn external_error(&self, to: u32) -> Option<u32> {
         let o = self.occurrences.iter().find(|o| o.id == to)?;
         match self.external.get(&external_source(o.base_table)?) {

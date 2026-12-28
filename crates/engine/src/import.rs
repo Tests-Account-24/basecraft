@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
-use fmp12::schema::{DataType, FieldKind};
+use fmp12::schema::{DataType, FieldKind, Locale};
 use fmstore::runtime::FileSystem;
 use fmstore::textio::FolderOptions;
 
@@ -180,59 +180,88 @@ pub fn fmp12_source(
 ) -> Result<Vec<SourceTable>, String> {
     let file = fmp12::File::from_bytes(bytes.to_vec()).map_err(|e| e.to_string())?;
     let src = Database::load(&file).map_err(|e| e.to_string())?;
-    Ok(src
-        .tables
-        .iter()
-        .map(|t| {
-            let fields: Vec<&crate::Field> = t
-                .fields
-                .iter()
-                .filter(|f| f.kind != FieldKind::Summary)
-                .collect();
-            let (mut containers, mut unread) = (Files::new(), BTreeSet::new());
-            let mut rows = vec![fields.iter().map(|f| f.name.clone()).collect()];
-            rows.extend((0..t.records.len()).map(|r| {
-                fields
-                    .iter()
-                    .enumerate()
-                    .map(|(col, f)| {
-                        let mut cell = |n: u32| {
-                            if f.kind == FieldKind::Normal && f.data_type != DataType::Container {
-                                let raw = t.raw(r, rep_key(f.id, n)).map_or("", String::as_str);
-                                return converted(raw, f.data_type, &src.locale, locale);
-                            }
-                            let v = src.value_rep(t.id, r, f.id, n);
-                            if let calc::Value::Container(c) = &v
-                                && c.path.is_empty()
-                            {
-                                if c.data.is_empty() {
-                                    unread.insert(f.name.clone());
-                                }
-                                let file = (c.name.clone(), c.data.clone());
-                                containers.insert((r + 2, col, n), file);
-                                return c.name.clone();
-                            }
-                            stored_text(&v, locale)
-                        };
-                        let mut reps: Vec<String> = (1..=repetitions(f)).map(&mut cell).collect();
-                        while reps.len() > 1
-                            && reps.last().is_some_and(|s| s.is_empty())
-                            && !containers.contains_key(&(r + 2, col, reps.len() as u32))
-                        {
-                            reps.pop();
+    let tables = src.tables.iter().map(|t| {
+        let fields: Vec<_> = t.fields.iter().filter(|f| readable(f)).map(Some).collect();
+        source_table(&src, t, &fields, locale)
+    });
+    Ok(tables.collect())
+}
+
+/// The fields an import can read.
+fn readable(f: &crate::Field) -> bool {
+    f.kind != FieldKind::Summary
+}
+
+/// `fields` of table `t` of `src` as an import source; `None`: a column
+/// with no name, that has nothing.
+fn source_table(
+    src: &Database,
+    t: &crate::Table,
+    fields: &[Option<&crate::Field>],
+    locale: &Locale,
+) -> SourceTable {
+    let (mut containers, mut unread) = (Files::new(), BTreeSet::new());
+    let name = |f: &Option<&crate::Field>| f.map_or(String::new(), |f| f.name.clone());
+    let mut rows = vec![fields.iter().map(name).collect::<Vec<_>>()];
+    rows.extend((0..t.records.len()).map(|r| {
+        let columns = fields.iter().enumerate();
+        columns
+            .map(|(col, f)| {
+                let Some(f) = f else { return String::new() };
+                let mut cell = |n: u32| {
+                    if f.kind == FieldKind::Normal && f.data_type != DataType::Container {
+                        let raw = t.raw(r, rep_key(f.id, n)).map_or("", String::as_str);
+                        return converted(raw, f.data_type, &src.locale, locale);
+                    }
+                    let v = src.value_rep(t.id, r, f.id, n);
+                    if let calc::Value::Container(c) = &v
+                        && c.path.is_empty()
+                    {
+                        if c.data.is_empty() {
+                            unread.insert(f.name.clone());
                         }
-                        reps.join(&GROUP_SEPARATOR.to_string())
-                    })
-                    .collect()
-            }));
-            SourceTable {
-                name: t.name.clone(),
-                rows,
-                containers,
-                unread,
-            }
-        })
-        .collect())
+                        let file = (c.name.clone(), c.data.clone());
+                        containers.insert((r + 2, col, n), file);
+                        return c.name.clone();
+                    }
+                    stored_text(&v, locale)
+                };
+                let mut reps: Vec<String> = (1..=repetitions(f)).map(&mut cell).collect();
+                while reps.len() > 1
+                    && reps.last().is_some_and(|s| s.is_empty())
+                    && !containers.contains_key(&(r + 2, col, reps.len() as u32))
+                {
+                    reps.pop();
+                }
+                reps.join(&GROUP_SEPARATOR.to_string())
+            })
+            .collect()
+    }));
+    SourceTable {
+        name: t.name.clone(),
+        rows,
+        containers,
+        unread,
+    }
+}
+
+/// The source ([`fmp12_source`]'s) of an Import Records step's stored one
+/// (IO-04 §2.3): the fields of its occurrence, in the mapping's order. A
+/// field that is gone or a summary cannot be read: its name is empty, and
+/// the caller must not write its column.
+pub fn fmp12_rows(
+    bytes: &[u8],
+    from: &fmstore::textio::FmSource,
+    locale: &Locale,
+) -> Result<SourceTable, String> {
+    let file = fmp12::File::from_bytes(bytes.to_vec()).map_err(|e| e.to_string())?;
+    let src = Database::load(&file).map_err(|e| e.to_string())?;
+    let t = src
+        .table_of(from.occurrence & 0xFFF)
+        .ok_or("no such occurrence")?;
+    let of = |&f: &_| t.field(f).filter(|f| readable(f));
+    let fields: Vec<Option<&crate::Field>> = from.fields.iter().map(of).collect();
+    Ok(source_table(&src, t, &fields, locale))
 }
 
 /// Values separated by `delim` (comma-separated values): quoted values may
@@ -427,8 +456,24 @@ pub fn import(
     db: &mut Database,
     table: u32,
     found: &[usize],
+    rows: Vec<Vec<String>>,
+    opts: &Options,
+) -> Result<Report, String> {
+    if db.foreign(table).is_some() {
+        return db.import_foreign(table, found, rows, opts);
+    }
+    import_from(db, table, found, rows, opts, None)
+}
+
+/// [`import`] into a table of `db` itself; `from`: the formats of the
+/// other file that imports into this one.
+pub(crate) fn import_from(
+    db: &mut Database,
+    table: u32,
+    found: &[usize],
     mut rows: Vec<Vec<String>>,
     opts: &Options,
+    from: Option<&Locale>,
 ) -> Result<Report, String> {
     let t = db.table(table).ok_or("no such table")?;
     let header = if opts.first_row_names && !rows.is_empty() {
@@ -496,14 +541,13 @@ pub fn import(
     // the rows that match would tell its values.
     let access = |f: u32| db.field_access(table, f);
     let fixed: BTreeSet<u32> = (targets.iter().flatten().map(|x| x.0))
-        .filter(|&f| access(f) != fmp12::security::MODIFIABLE)
+        .filter(|&f| access(f) != fmp12::security::MODIFIABLE || from.is_some() && t.is_global(f))
         .collect();
     let no_access = |&f: &u32| access(f) == fmp12::security::NO_ACCESS;
     let denied = if match_ids.iter().any(no_access) {
         Some(crate::FIELD_DENIED)
     } else {
-        (db.foreign(table).is_some() || adds && !db.can(crate::Action::Create, table, None))
-            .then_some(crate::RECORD_DENIED)
+        (adds && !db.can(crate::Action::Create, table, None)).then_some(crate::RECORD_DENIED)
     };
     if denied.is_some() {
         db.access.denied = denied;
@@ -556,7 +600,8 @@ pub fn import(
     if rows.iter().any(|r| targets.iter().zip(r).any(beyond)) {
         return Err(TOO_MANY_REPETITIONS.into());
     }
-    let loc = db.locale.clone();
+    let own = db.locale.clone();
+    let loc = from.unwrap_or(&own).clone();
     let mut report = Report::default();
     let mut known = db.known(table);
     // 🔸 A typed match field is compared by value (`01200` and `1200`), a
@@ -620,7 +665,7 @@ pub fn import(
                 let file = picture
                     .or_else(|| file(parts[k] + i + 1))
                     .or_else(|| file(1));
-                texts.push(match file {
+                let text = match file {
                     Some((name, data)) => {
                         let c = calc::value::Container {
                             name: name.clone(),
@@ -635,7 +680,9 @@ pub fn import(
                         crate::odbc::entry(p, dt, &loc)
                     }
                     None => convert(p, dt, opts.format, &loc),
-                });
+                };
+                // (A container's text stays as it is.)
+                texts.push(crate::external::typed_for(&text, dt, &loc, &own));
             }
             values.push((f, reps, texts));
         }
@@ -725,6 +772,23 @@ pub fn import(
                     db.tables[ti].records[r].values = before;
                 }
                 continue;
+            }
+            // The row is committed: its on-commit serials (REC-06 §2.1).
+            // 🔸 An imported field keeps its source value, as with a serial
+            // on creation: the number is used up, not written.
+            if new && opts.auto_enter {
+                let was = db.tables[ti].records[r].values.clone();
+                db.assign_serials(table, r, crate::When::Commit);
+                let vals = &mut db.tables[ti].records[r].values;
+                for (f, _, _) in &values {
+                    match was.get(f) {
+                        Some(v) => vals.insert(*f, v.clone()),
+                        None => vals.remove(f),
+                    };
+                }
+                let keys = crate::stored::changed_keys(&was, &db.tables[ti].records[r].values);
+                db.recalc(table, r, &keys);
+                known.moved(Some(&was), Some(&db.tables[ti].records[r].values));
             }
             // A lookup or an auto-enter calculation may write a match field.
             if let Some(at) = place.get(&r) {
@@ -945,6 +1009,48 @@ mod tests {
         o.auto_enter = false;
         import(&mut db, T, &[], rows, &o).unwrap();
         assert!(!db.tables[0].records[6].values.contains_key(&AMOUNT));
+        // On commit (REC-06 §2.1): the row's commit gives it, a refused
+        // row takes none.
+        let amount = &mut db.tables[0].fields[1].def.options;
+        amount[11] &= !(1 << 1);
+        amount[10] |= 1 << 1;
+        let rows = read_rows(
+            Format::Csv,
+            b"Name,City
+,No
+A,Oslo
+B,Oslo
+",
+        )
+        .unwrap();
+        import(&mut db, T, &[], rows, &opts(Format::Csv, Mode::Add)).unwrap();
+        let got = |r: usize| db.tables[0].records[r].values[&AMOUNT].clone();
+        assert_eq!((got(7), got(8)), ("43".into(), "44".into()));
+        // An imported value stays, in an added record and in a remaining
+        // one of an update.
+        let rows = read_rows(
+            Format::Csv,
+            b"Name,Amount
+C,501
+D,502
+",
+        )
+        .unwrap();
+        import(&mut db, T, &[], rows, &opts(Format::Csv, Mode::Add)).unwrap();
+        let rows = read_rows(
+            Format::Csv,
+            b"Name,Amount
+E,503
+",
+        )
+        .unwrap();
+        let update = Mode::Update {
+            match_fields: vec!["Amount".into()],
+            add_remaining: true,
+        };
+        import(&mut db, T, &[9, 10], rows, &opts(Format::Csv, update)).unwrap();
+        let got = |r: usize| db.tables[0].records[r].values[&AMOUNT].as_str();
+        assert_eq!([got(9), got(10), got(11)], ["501", "502", "503"]);
     }
 
     #[test]

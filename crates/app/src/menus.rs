@@ -292,6 +292,8 @@ enum Act {
     Debugger,
     /// Tools › Debugging Controls: go on from a breakpoint (`None`: halt).
     DebugGo(Option<script::Stepping>),
+    /// The other Debugging Controls.
+    Debug(debugger::DebugCmd),
     PauseOnError,
     DataViewer,
     SaveXml,
@@ -325,6 +327,8 @@ enum Act {
     Ruler,
     /// APP-15 §2.7: Format › Text Color › Other Color…
     OtherColor,
+    /// Format › Size › Other…, or (`true`) Line Spacing › Other….
+    OtherNumber(bool),
     /// Format › Use System Formats (LOC-01 §2.3 item 3).
     UseSystemFormats,
     /// APP-15 §2.2: a Help item's web page; Help › About.
@@ -1295,19 +1299,17 @@ impl App {
                 true,
                 Act::Customize,
             ),
-            // APP-11 §2.2: Browse mode only (BaseCraft has no bar in
-            // Layout mode); not after Allow Formatting Bar [Off].
+            // APP-11 §2.2: Browse and Layout mode; not after Allow
+            // Formatting Bar [Off].
             checked(
                 it(
                     "Barre de texte",
                     "Formatting Bar",
                     "",
-                    self.mode() == Mode::Browse && self.formatting_bar_allowed(),
+                    self.formatting_bar_on(),
                     Act::FormattingBar,
                 ),
-                self.menu_state.formatting_bar
-                    && self.mode() == Mode::Browse
-                    && self.formatting_bar_allowed(),
+                self.menu_state.formatting_bar && self.formatting_bar_on(),
             ),
         ];
         let zoom = self.win.zoom;
@@ -1641,10 +1643,14 @@ impl App {
                 d.is_some_and(|d| !d.db.entry_prohibited(t, f))
             });
         let field = self.insert_writable(ctx).is_some();
-        let indexed = self.insert_target(ctx).is_some() && !self.in_global(ctx);
         // FND-01 §2.9: in Find mode, while a request field is active.
         let find =
             self.mode() == Mode::Find && self.menu_state.field.is_some_and(|f| f.find.is_some());
+        let index_of = match find {
+            true => self.menu_state.field,
+            false => self.insert_target(ctx),
+        };
+        let indexed = index_of.and_then(|f| self.index_field(f)).is_some();
         let last = field
             && self
                 .edits
@@ -1684,15 +1690,14 @@ impl App {
         use fmstore::styled::attr;
         // APP-11 §2.1: the text commands act on the field entered in
         // Browse mode, greyed otherwise; the style there is checked.
-        // v1.1 §2.6: in Layout mode, on the text objects selected (font,
-        // size, style and colour; alignment and spacing stay greyed).
+        // v1.1 §2.6: in Layout mode, on the objects selected that show
+        // text, or the text selected inside one.
         let field = self.format_field();
         let layout = self.layout_text_style();
         let cur = field
             .and_then(|f| self.current_style(ctx, f))
             .or_else(|| layout.as_ref().map(|l| l.0.clone()));
         let on = cur.is_some();
-        let para_on = on && field.is_some();
         let cmd = |fr: &str, en: &str, k: &str, c: bool, f: Fmt| {
             checked(it(fr, en, k, on, Act::Fmt(f)), c)
         };
@@ -1736,7 +1741,7 @@ impl App {
                 Fmt::Grow(false),
             ),
             Sep,
-            grey("Autre…", "Other…", ""),
+            it("Autre…", "Other…", "", on, Act::OtherNumber(false)),
         ]);
         // The size at the insertion point, as an extra checked line.
         if let Some(c) = &cur {
@@ -1746,11 +1751,11 @@ impl App {
             ));
         }
         // APP-11 v1.1 §2.6: every Style command acts in Browse mode,
-        // checked afterwards; Layout mode has only the Inspector's B I U S.
+        // checked afterwards; Layout mode has those an object can store.
         let face = |fr: &str, en: &str, k: &str, a| {
             let c = is(&|c| c.has(a));
-            let face_on = field.is_some() || crate::design::LAYOUT_FACES.contains(&a);
-            checked(it(fr, en, k, on && face_on, Act::Fmt(Fmt::Face(a))), c)
+            let face_on = is(&|c| c.faces.contains(&a));
+            checked(it(fr, en, k, face_on, Act::Fmt(Fmt::Face(a))), c)
         };
         let style = vec![
             cmd(
@@ -1788,16 +1793,24 @@ impl App {
             .iter()
             .map(|(fr, en, k, a)| {
                 let c = is(&|c| c.align() == *a);
-                checked(it(fr, en, k, para_on, Act::Fmt(Fmt::Align(*a))), c)
+                checked(it(fr, en, k, on, Act::Fmt(Fmt::Align(*a))), c)
             })
             .collect();
         // Greyed in Browse mode whatever the field (§2.1).
+        let valign = |fr, en, a| {
+            let v_on = is(&|c| c.valign.is_some());
+            let c = is(&|c| c.valign == Some(a));
+            checked(it(fr, en, "", v_on, Act::Fmt(Fmt::VAlign(a))), c)
+        };
         aligns.extend([
             Sep,
-            grey("En haut", "Top", ""),
-            grey("Centré", "Center", ""),
-            grey("En bas", "Bottom", ""),
+            valign("En haut", "Top", 0),
+            valign("Centré", "Center", 1),
+            valign("En bas", "Bottom", 2),
         ]);
+        // ponytail: a text object's own line spacing only, not that of
+        // paragraphs selected inside it.
+        let para_on = is(&|c| !c.part);
         let pcmd =
             |fr: &str, en: &str, c: bool, f: Fmt| checked(it(fr, en, "", para_on, Act::Fmt(f)), c);
         let spacing = vec![
@@ -1805,16 +1818,19 @@ impl App {
                 "Simple",
                 "Single",
                 is(&|c| c.spacing() == 1.0),
-                Fmt::Spacing(1),
+                Fmt::Spacing(1.0),
             ),
             pcmd(
                 "Double",
                 "Double",
                 is(&|c| c.spacing() == 2.0),
-                Fmt::Spacing(2),
+                Fmt::Spacing(2.0),
             ),
             Sep,
-            grey("Autre…", "Other…", ""),
+            checked(
+                it("Autre…", "Other…", "", para_on, Act::OtherNumber(true)),
+                is(&|c| ![1.0, 2.0].contains(&c.spacing())),
+            ),
         ];
         let mut v = vec![
             sub("Police", "Font", vec![Node::Dyn(fonts)]),
@@ -1837,17 +1853,9 @@ impl App {
             })
             .collect();
         // APP-15 §2.7: checked when the colour is none of the swatches.
-        // ponytail: its dialog colours a field's text; greyed in Layout
-        // mode, where the Inspector has a colour picker.
         let other = cur.as_ref().is_some_and(|c| !swatches.contains(&c.rgb));
         colors.push(checked(
-            it(
-                "Autre couleur…",
-                "Other Color…",
-                "",
-                para_on,
-                Act::OtherColor,
-            ),
+            it("Autre couleur…", "Other Color…", "", on, Act::OtherColor),
             other,
         ));
         let color = sub("Couleur de texte", "Text Color", colors);
@@ -2664,6 +2672,7 @@ impl App {
     /// Tools › Debugging Controls (APP-01 v1.2): the debugger's commands
     /// while a script is stopped in it.
     fn debug_commands(&self) -> Node {
+        use crate::debugger::DebugCmd;
         use script::Stepping;
         let on = self.at_break();
         let go = |fr: &str, en: &str, k: &str, how| it(fr, en, k, on, Act::DebugGo(how));
@@ -2693,23 +2702,44 @@ impl App {
                 go("Continuer", "Continue", "Alt+F8", Some(Stepping::Run)),
                 go("Interrompre script", "Halt Script", "Ctrl+F8", None),
                 Sep,
-                grey(
+                it(
                     "Définir l'action suivante",
                     "Set Next Step",
                     "Ctrl+Shift+F5",
+                    on && self.debugger.selected.is_some(),
+                    Act::Debug(DebugCmd::NextStep),
                 ),
-                grey("Définir le point d'arrêt", "Set Breakpoint", "Ctrl+F9"),
-                grey(
+                it(
+                    "Définir le point d'arrêt",
+                    "Set Breakpoint",
+                    "Ctrl+F9",
+                    on,
+                    Act::Debug(DebugCmd::Breakpoint),
+                ),
+                it(
                     "Supprimer les points d'arrêt",
                     "Remove Breakpoints",
                     "Ctrl+Shift+F9",
+                    on && !self.workspace.breakpoints.is_empty(),
+                    Act::Debug(DebugCmd::ClearBreakpoints),
                 ),
                 Sep,
-                grey("Modifier le script…", "Edit Script…", "Ctrl+F10"),
-                grey(
-                    "Désactiver les déclencheurs de script",
-                    "Disable Script Triggers",
-                    "",
+                it(
+                    "Modifier le script…",
+                    "Edit Script…",
+                    "Ctrl+F10",
+                    on && self.may_edit_scripts(),
+                    Act::Debug(DebugCmd::EditScript),
+                ),
+                checked(
+                    it(
+                        "Désactiver les déclencheurs de script",
+                        "Disable Script Triggers",
+                        "",
+                        self.may_edit_scripts(),
+                        Act::Debug(DebugCmd::Triggers),
+                    ),
+                    self.triggers_off(),
                 ),
                 Sep,
                 checked(
@@ -2921,6 +2951,26 @@ impl App {
         }
     }
 
+    /// Runs the menu bar's enabled item at `path` (labels), as a click.
+    #[cfg(test)]
+    pub(crate) fn run_item(&mut self, ctx: &egui::Context, path: &[&str]) {
+        fn find(nodes: &[Node], path: &[&str]) -> Option<(bool, Act)> {
+            nodes.iter().find_map(|n| match n {
+                Node::Item(i) if path.len() == 1 && i.label == path[0] => {
+                    Some((i.on, i.act.clone()))
+                }
+                Node::Sub { label, items, .. } if label == path[0] => find(items, &path[1..]),
+                Node::Dyn(v) => find(v, path),
+                _ => None,
+            })
+        }
+        let bar = self.menu_bar_model(ctx);
+        let m = bar.iter().find(|m| m.label == path[0]).expect(path[0]);
+        let (on, act) = find(&m.items, &path[1..]).unwrap_or_else(|| panic!("no {path:?}"));
+        assert!(on, "{path:?} is greyed");
+        self.run_menu(ctx, act);
+    }
+
     /// Layout mode commands, on the layout being edited. False when `a`
     /// is not one, or no layout is being edited.
     fn run_layout_command(&mut self, a: &Act) -> bool {
@@ -3045,6 +3095,11 @@ impl App {
         self.engine.as_ref().is_none_or(|e| e.allow_formatting_bar)
     }
 
+    /// Whether the formatting bar can be shown now.
+    pub(crate) fn formatting_bar_on(&self) -> bool {
+        matches!(self.mode(), Mode::Browse | Mode::Layout) && self.formatting_bar_allowed()
+    }
+
     fn run_app(&mut self, ctx: &egui::Context, a: Act) {
         let mode = self.mode();
         match a {
@@ -3127,7 +3182,7 @@ impl App {
                 if let (Some(tg), Some(d)) = (container::active(ctx), self.doc.as_mut())
                     && container::perform(ctx, &mut d.db, what, tg)
                 {
-                    self.dirty = true;
+                    crate::typed(ctx, tg.0, &mut self.dirty);
                 }
             }
             Act::Preferences => self.prefs = Some(prefs::get()),
@@ -3157,6 +3212,7 @@ impl App {
             }
             Act::Orientation(v) => self.app15.orientation = Some(v),
             Act::OtherColor => self.open_other_color(ctx),
+            Act::OtherNumber(spacing) => self.open_other_number(ctx, spacing),
             Act::UseSystemFormats => {
                 let mut st = calc::functions::use_system_formats();
                 st.toggle();
@@ -3167,17 +3223,7 @@ impl App {
             Act::Snapshot => self.save_snapshot(),
             Act::Mail => self.open_mail(),
             Act::Ddr => self.open_ddr(),
-            Act::Fmt(f) => {
-                if let Some(field) = self.format_field() {
-                    self.format_text(ctx, field, &f);
-                } else if let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_ref())
-                    && ds.format_texts(d, &f)
-                {
-                    // APP-15 v1.1 §2.7.1: Orientation stays enabled from
-                    // then on.
-                    self.app15.orientation.get_or_insert(false);
-                }
-            }
+            Act::Fmt(f) => self.format_any(ctx, &f),
             Act::Customize => self.bar.customize = true,
             Act::Zoom(z) => {
                 self.win.zoom = z.map_or(100, |up| crate::browse::zoom_step(self.win.zoom, up));
@@ -3252,6 +3298,7 @@ impl App {
                 self.debugger.open = !self.debugger.open;
                 focus_tool_window(ctx, debugger::KEY);
             }
+            Act::Debug(c) => self.debug_command(c),
             Act::DebugGo(how) => self.debug_go(how, ctx.input(|i| i.time)),
             Act::PauseOnError => {
                 let on = !self.debugger.pause_on_error;
@@ -3508,14 +3555,7 @@ pub(crate) fn orientation_items(
     ds: Option<&crate::design::Designer>,
     last: Option<bool>,
 ) -> Vec<Node> {
-    use fmp12::layouts::kind;
-    let text = ds.is_some_and(|ds| {
-        let sel = ds.selection();
-        ds.layout
-            .objects
-            .iter()
-            .any(|o| o.kind == kind::TEXT && sel.contains(&o.id))
-    });
+    let text = ds.is_some_and(crate::design::Designer::text_selected);
     let on = text || last.is_some();
     let vertical = last == Some(true);
     vec![
@@ -4228,7 +4268,7 @@ mod tests {
         app.run_menu(&ctx, Act::OtherColor);
         let dlg = app.app15.color.take().unwrap();
         assert_eq!(dlg.rgb, [40, 40, 40], "C03");
-        app.format_text(&ctx, dlg.field, &Fmt::Color([1, 2, 3]));
+        app.format_text(&ctx, dlg.field.unwrap(), &Fmt::Color([1, 2, 3]));
         let st = app
             .doc
             .as_ref()

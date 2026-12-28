@@ -609,6 +609,10 @@ fn a_number_field_keeps_its_text_in_calculations() {
         assert_eq!(eval("Max ( Zip ; 0 ) + 1"), sum);
         assert_eq!(raw(&db, t, r, f[1]), format!("{typed} x"));
         assert_eq!(raw(&db, t, r, f[2]), typed);
+        // As a find criterion too (the file's formats are the active ones).
+        calc::functions::set_use_system_formats(false);
+        let zip = db.eval_source("Zip", t, to, Some(r));
+        assert_eq!(db.typed_text(&zip), typed);
         let sql = |what: &str| {
             let q = format!("SELECT {what} FROM \\\"{name}\\\"");
             eval(&format!("ExecuteSQL ( \"{q}\" ; \"\" ; \"\" )"))

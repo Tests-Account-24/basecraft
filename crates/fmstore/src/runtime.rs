@@ -2553,8 +2553,7 @@ impl Runtime {
                 let next = field.side.next_serial.clone().unwrap_or_default();
                 fieldsteps::serials(&next, field.options().serial_increment(), n)
             } else {
-                let by = u16::try_from(*increment).unwrap_or(u16::MAX);
-                fieldsteps::serials(start, by, n)
+                fieldsteps::serials(start, *increment, n)
             }),
             _ => None,
         };

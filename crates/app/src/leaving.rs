@@ -551,8 +551,14 @@ impl App {
     /// Record `r` of table `t` is open in another window: the user is told
     /// it cannot be modified here.
     pub(crate) fn open_elsewhere(&mut self, t: u32, r: usize) -> bool {
-        let id = record_of(self, t, r).map(|x| x.id);
-        let hit = id.is_some_and(|id| self.taken().contains(&(t, id)));
+        self.any_elsewhere(t, &[r])
+    }
+
+    /// [`Self::open_elsewhere`] for one of `records`.
+    pub(crate) fn any_elsewhere(&mut self, t: u32, records: &[usize]) -> bool {
+        let taken = self.taken();
+        let open = |r: &usize| record_of(self, t, *r).is_some_and(|x| taken.contains(&(t, x.id)));
+        let hit = !taken.is_empty() && records.iter().any(open);
         if hit {
             self.messages.push((String::new(), tr(ELSEWHERE).into()));
         }

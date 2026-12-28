@@ -281,7 +281,14 @@ impl App {
         if let Some((id, mut name)) = dl.rename.take() {
             let (title, label) = ("Set Theme Name", "Enter a name for the theme:");
             let err = dl.error.clone();
-            match crate::design::themes::name_window(ctx, title, label, &mut name, err.as_ref()) {
+            match crate::design::themes::name_window(
+                ctx,
+                title,
+                label,
+                &mut name,
+                err.as_ref(),
+                false,
+            ) {
                 Some(true) => {
                     let r = th::rename_theme(&mut dl.work, id, name.trim(), who, storage());
                     dl.error = r.err().map(|e| e.to_string());

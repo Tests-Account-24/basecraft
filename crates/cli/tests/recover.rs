@@ -115,6 +115,52 @@ fn recover_never_writes_the_source() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Nodes left without their marker (BaseCraft 0.1.0 and 0.1.1): the check
+/// reports them, the file opens, and any save in place declares them.
+#[test]
+fn a_save_declares_the_undeclared_nodes() {
+    use fmstore::tree::{ItemKey, undeclared_nodes};
+    let dir = std::env::temp_dir().join(format!("basecraft-undeclared-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let good = fmp12::schema_edit::new_file("T").unwrap();
+    assert!(fmstore::recover::check(&good).ok());
+    let mut bad = good.clone();
+    // The table catalog's node and a deeper one.
+    let nodes = [
+        ItemKey::marker(vec![vec![3], vec![16]]),
+        ItemKey::marker(vec![vec![3], vec![16], vec![5]]),
+    ];
+    for n in &nodes {
+        fmstore::update::delete(&mut bad, n, LOOSE).unwrap();
+    }
+    let found: Vec<_> = undeclared_nodes(&bad).unwrap();
+    assert_eq!(
+        found.iter().map(|x| &x.1).collect::<Vec<_>>(),
+        [&nodes[0], &nodes[1]]
+    );
+    // A save without a change, and a new record.
+    for (name, cmd) in [("a", &["save"][..]), ("b", &["new", "T", "--in-place"])] {
+        let p = dir.join(format!("{name}.fmp12"));
+        std::fs::write(&p, &bad).unwrap();
+        let s = p.to_str().unwrap();
+        let (ok, r) = cli(&["check", s]);
+        assert!(ok && r["ok"] == false && r["bad_blocks"] == 1, "{r}");
+        let log = r["log"].to_string();
+        assert!(log.contains("nœud 03.10.05 non déclaré"), "{log}");
+        let args = [&[cmd[0], s], &cmd[1..]].concat();
+        let (ok, r) = cli(&args);
+        assert!(ok, "{r}");
+        let (ok, r) = cli(&["check", s]);
+        assert!(ok && r["ok"] == true, "{r}");
+        assert!(
+            fmstore::update::check_layout(&std::fs::read(&p).unwrap())
+                .unwrap()
+                .is_empty()
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn log_time_from_unix() {
     let t = LogTime::from_unix_millis(1_764_597_478_592, 60);
