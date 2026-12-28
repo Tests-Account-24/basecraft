@@ -217,6 +217,12 @@ impl<K: PartialEq, S> History<K, S> {
         *self = Self::default();
     }
 
+    /// Every state kept, to undo and to redo.
+    pub fn states_mut(&mut self) -> impl Iterator<Item = &mut S> {
+        let all = self.undo.iter_mut().chain(&mut self.redo);
+        all.flat_map(|e| [&mut e.before, &mut e.after])
+    }
+
     /// The key of the most recent step (undo side first).
     pub fn top_key(&self) -> Option<&K> {
         self.undo.last().or(self.redo.last()).map(|e| &e.key)

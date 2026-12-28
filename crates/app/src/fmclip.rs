@@ -314,12 +314,17 @@ pub fn copy_layout(ds: &crate::design::Designer, d: &crate::Doc, ctx: Option<&eg
 /// `fmstore` creates join it as new objects, selected. The number pasted.
 #[cfg(test)]
 pub fn paste_layout(ds: &mut crate::design::Designer, d: &crate::Doc, xml: &str) -> usize {
-    paste_xml(ds, d, xml).0
+    paste_xml(ds, d, xml).0.len()
 }
 
-/// [`paste_layout`], and what was left out.
-fn paste_xml(ds: &mut crate::design::Designer, d: &crate::Doc, xml: &str) -> (usize, Vec<String>) {
-    let none = |e: &str| (0, vec![e.to_string()]);
+/// Pastes `xml` as `paste_layout`: the objects, as made in a copy of the
+/// file, the fonts that copy got for them, and what was left out.
+fn paste_xml(
+    ds: &mut crate::design::Designer,
+    d: &crate::Doc,
+    xml: &str,
+) -> (Vec<u64>, Vec<fmstore::themes::Font>, Vec<String>) {
+    let none = |e: &str| (vec![], vec![], vec![e.to_string()]);
     let Some(mut bytes) = layout_bytes(ds, d) else {
         return none("?");
     };
@@ -328,6 +333,10 @@ fn paste_xml(ds: &mut crate::design::Designer, d: &crate::Doc, xml: &str) -> (us
         Ok(p) => p.skipped,
         Err(e) => return none(&e),
     };
+    let fonts = |b: &[u8]| fmstore::themes::read_fonts(b).unwrap_or_default();
+    let had = fonts(d.file.bytes());
+    let mut fonts = fonts(&bytes);
+    fonts.retain(|id, _| !had.contains_key(id));
     let Some(l) = fmp12::File::from_bytes(bytes)
         .and_then(|f| fmp12::layouts::layouts(&f))
         .ok()
@@ -340,9 +349,9 @@ fn paste_xml(ds: &mut crate::design::Designer, d: &crate::Doc, xml: &str) -> (us
         .into_iter()
         .filter(|o| !ds.layout.objects.iter().any(|x| x.id == o.id))
         .collect();
-    let n = new.len();
+    let ids = new.iter().map(|o| o.id).collect();
     ds.paste_objects(new, 0.0);
-    (n, skipped)
+    (ids, fonts.into_values().collect(), skipped)
 }
 
 /// Layout mode's Paste of what another file copied (`text` as for
@@ -357,7 +366,14 @@ pub fn paste_foreign(
     error: &mut Option<String>,
 ) -> bool {
     let missing = match snippet(text) {
-        Some(xml) if Some(&xml) != own().as_ref() => paste_xml(ds, d, &xml).1,
+        Some(xml) if Some(&xml) != own().as_ref() => {
+            let (_, fonts, missing) = paste_xml(ds, d, &xml);
+            // In the order of their numbers: they get the same ones here.
+            for f in fonts {
+                ds.ensure_font(d, &f.name, f.face.as_deref());
+            }
+            missing
+        }
         None if text.is_some() => return false,
         _ => {
             let from = FROM.lock();

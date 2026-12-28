@@ -2407,7 +2407,7 @@ impl Paster<'_> {
 
     /// LAY-04 v1.7 §2.12: the runs of a pasted text: its `Style`s (`runs`,
     /// each with its text; not used when they are not all of `text`), then
-    /// the [`xmlcopy::CSS_RUNS`] of its `LocalCSS` over all of it.
+    /// the [`xmlcopy::CSS_RUNS`] of its `LocalCSS` where no run says else.
     fn pasted_runs(
         &mut self,
         o: &Element,
@@ -2453,12 +2453,17 @@ impl Paster<'_> {
             .filter(|r| r.0 == (1, 1))
         {
             for (a, k, v) in xmlcopy::CSS_RUNS {
-                // Any highlight is the one yellow.
-                let on = |d: &(String, String)| d.0 == k && (d.1 == v || k.contains("highlight"));
+                // Any highlight is the one yellow, but for `none`.
+                let any =
+                    |v: &str| k.contains("highlight") && xmlcopy::parse_css_color(v).is_some();
+                let on = |d: &(String, String)| d.0 == k && (d.1 == v || any(&d.1));
                 if decls.iter().any(on) {
                     let all = 0..text.chars().count();
                     st.apply_chars(all, CharStyle::plain(12, [0, 0, 0, 255]), |c| {
-                        c.set_attr(a, true)
+                        // What a run sets, it keeps.
+                        if !c.has(a.mask) {
+                            c.set_attr(a, true)
+                        }
                     });
                 }
             }

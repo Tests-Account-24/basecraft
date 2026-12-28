@@ -8,7 +8,7 @@ use super::sweep_tests::{layout_app, look_of, menu_node, reopened};
 use super::*;
 use crate::App;
 use egui_kittest::kittest::{NodeT, Queryable};
-use fmstore::styled::{face, mask};
+use fmstore::styled::{attr, face, mask};
 
 /// `Alpha Beta Gamma`, 200 pt wide, in Arial, selected.
 fn text(app: &mut App) -> u64 {
@@ -388,4 +388,220 @@ fn paragraph_dialog() {
     ds.undo();
     assert_eq!(look_of(h.state(), id).spacing, 1.5, "one undo step");
     crate::i18n::set_french(None);
+}
+
+/// A field beside the text keeps its size when both are made bold (or
+/// resized): only a text object is fitted.
+#[test]
+fn only_texts_are_fitted() {
+    let ctx = egui::Context::default();
+    let mut app = layout_app();
+    let id = text(&mut app);
+    let was = object(&app, 100).bounds.clone();
+    for sel in [vec![100], vec![100, id]] {
+        app.designer.as_mut().unwrap().select(sel);
+        app.format_any(&ctx, &crate::textstyle::Fmt::Face(attr::BOLD));
+        assert_eq!(object(&app, 100).bounds, was);
+        app.format_any(&ctx, &crate::textstyle::Fmt::Size(20));
+        assert_eq!(object(&app, 100).bounds, was);
+    }
+    assert_ne!(object(&app, id).bounds.right, 400.0);
+}
+
+/// A text in a group made bold: the group is refitted round its members.
+#[test]
+fn a_group_follows_a_text_fitted() {
+    let ctx = egui::Context::default();
+    let mut app = layout_app();
+    let a = text(&mut app);
+    let b = text(&mut app);
+    let ds = app.designer.as_mut().unwrap();
+    shift(&mut ds.object_mut(b).unwrap().bounds, 20.0, 40.0);
+    ds.select([a, b]);
+    ds.group();
+    let g = *ds.sel.first().unwrap();
+    ds.select([b]);
+    app.format_any(&ctx, &crate::textstyle::Fmt::Size(40));
+    ds_check(&app, g, &[a, b]);
+    app.designer.as_mut().unwrap().select([a]);
+    app.format_any(&ctx, &crate::textstyle::Fmt::Size(8));
+    ds_check(&app, g, &[a, b]);
+}
+
+fn ds_check(app: &App, g: u64, members: &[u64]) {
+    let l = &app.designer.as_ref().unwrap().layout;
+    let at = |id: u64| l.absolute(l.objects.iter().find(|o| o.id == id).unwrap());
+    assert_eq!(Some(at(g)), union(members.iter().map(|m| at(*m))));
+}
+
+/// The font set on all the characters of a text (its runs, not the
+/// object's style) is in its copy, and comes back with it.
+#[test]
+fn the_font_of_one_run_is_copied() {
+    let _one = crate::fmclip::tests::ONE.lock();
+    let mut app = layout_app();
+    let id = text(&mut app);
+    let (ds, doc) = (app.designer.as_mut().unwrap(), app.doc.as_mut().unwrap());
+    ds.ensure_font(doc, "Courier New", None).unwrap();
+    ds.caret = Some((id, 0, 16));
+    let ctx = egui::Context::default();
+    app.format_any(&ctx, &crate::textstyle::Fmt::Font("Courier New".into()));
+    let want = run_fonts(object(&app, id));
+    assert_eq!(want.len(), 1);
+    let xml = copied(&app);
+    let (ds, d) = (app.designer.as_mut().unwrap(), app.doc.as_ref().unwrap());
+    let had: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+    assert_eq!(crate::fmclip::paste_layout(ds, d, &xml), 1);
+    let new = ds.layout.objects.iter().find(|o| !had.contains(&o.id));
+    assert_eq!(run_fonts(new.unwrap()), want, "{xml}");
+}
+
+/// A snippet of FileMaker's naming a font this file has not: the font is
+/// added to the file, under the number the pasted object has.
+#[test]
+fn a_font_pasted_is_added_to_the_file() {
+    let _one = crate::fmclip::tests::ONE.lock();
+    let mut app = layout_app();
+    let id = text(&mut app);
+    let xml = copied(&app).replace("(Arial)", "(Papyrus,Papyrus-Regular)");
+    let xml = xml.replace(
+        "<Style>",
+        "<Style><CharacterStyle mask=\"1\"><font-family>Impact</font-family><Font-size>12</Font-size><Face>0</Face><Color>#000000</Color></CharacterStyle>",
+    );
+    app.designer.as_mut().unwrap().select([id]);
+    let (ds, d) = (app.designer.as_mut().unwrap(), app.doc.as_mut().unwrap());
+    let mut error = None;
+    let from = format!("{xml}\n");
+    assert!(crate::fmclip::paste_foreign(ds, d, Some(&from), &mut error));
+    let new = *ds.sel.first().unwrap();
+    assert_ne!(new, id);
+    let app = reopened(&mut app);
+    let o = object(&app, new);
+    let fonts = fmstore::themes::read_fonts(app.doc.as_ref().unwrap().file.bytes()).unwrap();
+    let name = |id: u16| fonts.get(&id).map(|f| f.name.clone());
+    let runs: Vec<_> = run_fonts(o).into_iter().map(name).collect();
+    assert_eq!(runs, [Some("Impact".to_string())]);
+    let style = ObjectStyle::parse(&o.style_raw).local;
+    let Some(theme::Value::Enum(f)) = style[&(SELF, NORMAL)].get(&prop::FONT_FAMILY) else {
+        panic!("no font");
+    };
+    assert_eq!(name(*f as u16).as_deref(), Some("Papyrus"));
+}
+
+/// A deleted text put back after a save is another object in the file
+/// (its id is not given again): it is still copied, pasting adds what was
+/// copied only, and undo and redo go on with it.
+#[test]
+fn undone_after_a_save() {
+    let _one = crate::fmclip::tests::ONE.lock();
+    let mut app = layout_app();
+    let id = text(&mut app);
+    let save = |app: &mut App| {
+        let (ds, d) = (app.designer.as_mut().unwrap(), app.doc.as_mut().unwrap());
+        ds.apply(d);
+        let b = crate::saved_bytes(d, None).unwrap();
+        d.file = d.file.replaced(b).unwrap();
+        d.db.layouts = fmp12::layouts::layouts(&d.file).unwrap();
+        crate::design::reload_layouts(d);
+        ds.note_file_ids(d);
+        ds.reloaded(d);
+    };
+    save(&mut app);
+    fn ds(app: &mut App) -> &mut Designer {
+        app.designer.as_mut().unwrap()
+    }
+    let texts = |app: &mut App| -> Vec<(u64, f64)> {
+        let all = ds(app).layout.objects.iter();
+        all.filter(|o| o.text.as_deref() == Some("Alpha Beta Gamma"))
+            .map(|o| (o.id, o.bounds.top))
+            .collect()
+    };
+    ds(&mut app).select([id]);
+    ds(&mut app).delete_selection();
+    save(&mut app);
+    ds(&mut app).undo();
+    let back = texts(&mut app)[0].0;
+    ds(&mut app).select([back]);
+    let xml = copied(&app);
+    assert!(xml.contains("Alpha Beta Gamma"), "{xml}");
+    let (to, d) = (app.designer.as_mut().unwrap(), app.doc.as_ref().unwrap());
+    assert_eq!(crate::fmclip::paste_layout(to, d, &xml), 1);
+    ds(&mut app).undo();
+    // Another text, then a save: undone, it goes, not the first.
+    let other = text(&mut app);
+    ds(&mut app).object_mut(other).unwrap().bounds.top = 300.0;
+    save(&mut app);
+    let ids: Vec<u64> = texts(&mut app).iter().map(|t| t.0).collect();
+    assert_eq!(ids, [other, back], "the file keeps the ids");
+    ds(&mut app).select([other]);
+    ds(&mut app).delete_selection();
+    assert_eq!(texts(&mut app), [(back, 100.0)]);
+    save(&mut app);
+    ds(&mut app).undo();
+    assert_eq!(texts(&mut app).len(), 2);
+    ds(&mut app).redo();
+    assert_eq!(texts(&mut app), [(back, 100.0)], "deleted again");
+}
+
+/// An object's shadow, its styles, its title and its label's link, all at
+/// once, come back from the clipboard XML.
+#[test]
+fn everything_at_once_is_copied() {
+    let _one = crate::fmclip::tests::ONE.lock();
+    let ctx = egui::Context::default();
+    let mut app = layout_app();
+    let label = text(&mut app);
+    let id = text(&mut app);
+    let pt = |v: f64| Length {
+        value: v,
+        unit: Unit::Pt,
+    };
+    let shadow = theme::Value::Shadow {
+        inset: false,
+        color: theme::Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 1.0,
+            a: 0.5,
+        },
+        x: pt(-3.0),
+        y: pt(4.5),
+        blur: pt(100.0),
+        spread: pt(2.0),
+    };
+    let title = fmp12::calc::compile(
+        "\"T\"",
+        0,
+        &fmp12::calc::FileNames::load(&app.doc.as_ref().unwrap().file).unwrap(),
+    );
+    let ds = app.designer.as_mut().unwrap();
+    ds.select([id]);
+    ds.set_prop(&[id], "shadow", prop::BOX_SHADOW, Some(shadow));
+    let o = ds.object_mut(id).unwrap();
+    o.acc_title = Some(title.unwrap().tokens);
+    o.label_key = Some(label);
+    for m in [attr::BOLD, attr::LOWER, attr::HIGHLIGHT, attr::SUPER] {
+        app.format_any(&ctx, &crate::textstyle::Fmt::Face(m));
+    }
+    app.designer.as_mut().unwrap().caret = Some((id, 0, 5));
+    app.format_any(&ctx, &crate::textstyle::Fmt::Color([255, 0, 0]));
+    app.format_any(&ctx, &crate::textstyle::Fmt::Size(30));
+    app.designer.as_mut().unwrap().caret = None;
+    let o = object(&app, id).clone();
+    app.designer.as_mut().unwrap().select([label, id]);
+    let xml = copied(&app);
+    let (ds, d) = (app.designer.as_mut().unwrap(), app.doc.as_ref().unwrap());
+    let had: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+    assert_eq!(crate::fmclip::paste_layout(ds, d, &xml), 2);
+    let new: Vec<_> = (ds.layout.objects.iter())
+        .filter(|o| !had.contains(&o.id))
+        .collect();
+    let n = new.iter().find(|o| o.acc_title.is_some()).unwrap();
+    let l = new.iter().find(|o| o.acc_title.is_none()).unwrap();
+    assert_eq!(n.label_key, Some(l.id));
+    assert_eq!(n.acc_title, o.acc_title);
+    let local = |o: &LayoutObject| ObjectStyle::parse(&o.style_raw).local;
+    assert_eq!(local(n), local(&o), "{xml}");
+    let runs = |o: &LayoutObject| styled_text(o).unwrap().chars;
+    assert_eq!(runs(n), runs(&o), "{xml}");
 }

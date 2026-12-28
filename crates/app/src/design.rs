@@ -552,6 +552,18 @@ fn text_width(t: &str) -> f64 {
     f64::from(print::chart::text_width(t, 12.0, false).round()) + 12.0
 }
 
+/// The ids of the objects of layout `l` in `doc`'s file, and the last one
+/// given there.
+fn file_ids(doc: &Doc, l: u32) -> (BTreeSet<u64>, u64) {
+    let o = fmstore::layouts::read_objects(doc.file.bytes(), l).ok();
+    let last = o.as_ref().and_then(|o| o.last_id).map_or(0, u64::from);
+    let ids: BTreeSet<u64> = (o.iter().flat_map(|o| &o.objects))
+        .map(|o| u64::from(o.id))
+        .collect();
+    let last = ids.last().copied().unwrap_or(0).max(last);
+    (ids, last)
+}
+
 /// A history key for object `id`.
 fn undo_key(id: u64) -> u32 {
     u32::try_from(id).unwrap_or(u32::MAX)
@@ -577,6 +589,8 @@ pub struct Designer {
     /// APP-04: Nouveau, Déplacer, Supprimer and the other edits
     /// (`fmstore::undo`).
     history: LayoutUndo,
+    /// [`file_ids`] of the layout in the file last written.
+    file_ids: (BTreeSet<u64>, u64),
     /// The layout before the edit a checkpoint announced (recorded in
     /// `history` by [`Designer::settle`]).
     undo_from: Option<Layout>,
@@ -867,12 +881,10 @@ impl Designer {
             .filter(|(id, _)| *id >= 128)
             .map(|(id, f)| (id as i64 - 128, f))
             .collect();
+        let file_ids = file_ids(doc, layout.id);
         // LAY-02 v1.9 §2.10: above the layout's last object id (`05/00`),
         // as the ids of deleted objects are not reused.
-        let last = fmstore::layouts::read_objects(doc.file.bytes(), layout.id)
-            .ok()
-            .and_then(|o| o.last_id)
-            .map_or(0, u64::from);
+        let last = file_ids.1;
         let next_id = layout
             .objects
             .iter()
@@ -890,6 +902,7 @@ impl Designer {
             sel: BTreeSet::new(),
             sel_part: None,
             history: LayoutUndo::default(),
+            file_ids,
             undo_from: None,
             undo_as: None,
             tool: Tool::Select,
@@ -1061,6 +1074,43 @@ impl Designer {
         }
     }
 
+    /// The file was written: the ids of its objects now.
+    pub fn note_file_ids(&mut self, doc: &Doc) {
+        self.file_ids = file_ids(doc, self.layout.id);
+    }
+
+    /// Objects put back after the file was written without them: their ids
+    /// are not given again there (LAY-02 v1.9 §2.10). They get new ones
+    /// here, in the history too, which the file will keep.
+    fn renew_ids(&mut self) {
+        let (kept, last) = &self.file_ids;
+        let gone = |id: &u64| *id <= *last && !kept.contains(id);
+        let old: Vec<u64> = (self.layout.objects.iter())
+            .map(|o| o.id)
+            .filter(gone)
+            .collect();
+        if old.is_empty() {
+            return;
+        }
+        let map: BTreeMap<u64, u32> = old
+            .into_iter()
+            .map(|id| (id, self.alloc_id() as u32))
+            .collect();
+        fmp12::save::renumber(&mut self.layout, &map);
+        for s in self.history.states_mut().flatten() {
+            match s {
+                Snap::Layout(l) => fmp12::save::renumber(l, &map),
+                Snap::Objs(v) => {
+                    fmp12::save::renumber_objects(v.iter_mut().map(|(_, o)| o), &map);
+                }
+            }
+        }
+        self.shadows_kept = std::mem::take(&mut self.shadows_kept)
+            .into_iter()
+            .map(|((id, i), s)| ((map.get(&id).map_or(id, |n| u64::from(*n)), i), s))
+            .collect();
+    }
+
     /// Before an edit: what it changes is recorded once it is done.
     fn checkpoint(&mut self) {
         self.checkpoint_for(None);
@@ -1169,6 +1219,7 @@ impl Designer {
     fn restore(&mut self, out: Option<Snap>, back: Option<Snap>) {
         if let Some(Snap::Layout(l)) = back {
             self.layout = *l;
+            self.renew_ids();
             self.prune_selection();
             return;
         }
@@ -1183,6 +1234,7 @@ impl Designer {
             let i = i.min(self.layout.objects.len());
             self.layout.objects.insert(i, o);
         }
+        self.renew_ids();
         self.prune_selection();
     }
 
@@ -4512,7 +4564,7 @@ impl Designer {
             }
         }
         if f.resizes() {
-            self.fit_texts(doc, ids, false);
+            self.fit_spelled(doc, ids, false);
         }
         true
     }
@@ -4709,7 +4761,7 @@ impl Designer {
                     if let Some(o) = self.object_mut(id) {
                         set_styled_text(o, st);
                     }
-                    self.fit_texts(doc, &[id], false);
+                    self.fit_spelled(doc, &[id], false);
                     return true;
                 };
                 let per = st.per_char(base);
@@ -4734,7 +4786,7 @@ impl Designer {
         }
         // LOC-03 v1.4 §2.1.3: an edited text is fitted the same way.
         if f.resizes() {
-            self.fit_texts(doc, &[id], false);
+            self.fit_spelled(doc, &[id], false);
         }
         true
     }
@@ -4745,7 +4797,10 @@ impl Designer {
     /// 🔸 A centred one keeps its centre; a rotated one its bounds.
     fn fit_texts(&mut self, doc: &Doc, ids: &[u64], grow: bool) {
         for id in ids {
-            let Some(o) = self.object(*id) else { continue };
+            // A field, a button or a bar keeps its size.
+            let Some(o) = self.object(*id).filter(|o| o.kind == kind::TEXT) else {
+                continue;
+            };
             let (w, align) = self.text_fit(doc, o);
             let wraps = o.text_flags.unwrap_or(0) & fmstore::layouts::TEXT_WRAP != 0;
             if wraps && !grow && w > o.bounds.right - o.bounds.left

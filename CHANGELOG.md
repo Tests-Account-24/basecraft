@@ -181,6 +181,12 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- Text pasted from FileMaker keeps the styles of its own parts, and the fonts it
+  names are added to the file; the font of a wholly restyled text is copied.
+- An object put back by Undo after a save is copied, undone and redone correctly.
+- Format › Style, Size and Font fit only texts to their contents, and a group
+  follows its texts.
+- A label hidden with its group is no longer told to screen readers.
 - **Records › Replace Field Contents**: with the cursor in a repetition, it
   overwrote the first repetition of every record; on a global field, it proposed
   an empty value.

@@ -1070,13 +1070,24 @@ fn new_ids(last: u32, order: &[u64], dead: &BTreeSet<u64>) -> BTreeMap<u64, u32>
 
 /// The layouts as `new_ids` renumbered them: object ids and the references
 /// between objects (parent, label, popover, front child, tab order).
-fn renumber(l: &mut crate::layouts::Layout, map: &BTreeMap<u64, u32>) {
+pub fn renumber(l: &mut crate::layouts::Layout, map: &BTreeMap<u64, u32>) {
+    renumber_objects(&mut l.objects, map);
+    for id in &mut l.tab_order {
+        *id = map.get(id).map_or(*id, |n| u64::from(*n));
+    }
+}
+
+/// [`renumber`] on objects.
+pub fn renumber_objects<'a>(
+    objects: impl IntoIterator<Item = &'a mut crate::layouts::LayoutObject>,
+    map: &BTreeMap<u64, u32>,
+) {
     let m = |id: &mut u64| {
         if let Some(n) = map.get(id) {
             *id = u64::from(*n);
         }
     };
-    for o in &mut l.objects {
+    for o in objects {
         m(&mut o.id);
         for r in [
             &mut o.parent,
@@ -1091,7 +1102,6 @@ fn renumber(l: &mut crate::layouts::Layout, map: &BTreeMap<u64, u32>) {
             m(r);
         }
     }
-    l.tab_order.iter_mut().for_each(m);
 }
 
 /// LAY-02 v1.9 §2.10, LAY-01 v1.5 §2.3: the objects deleted, moved or
