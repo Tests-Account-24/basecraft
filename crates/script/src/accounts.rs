@@ -81,6 +81,7 @@ impl Engine {
             inputs: vec![input(L[1], &old), input(L[2], &new), input(L[4], &new)],
             password: vec![true; 3],
             account: Some(account.unwrap_or_default()),
+            ask: None,
         };
         Ok(crate::Flow::Suspend(
             crate::Suspend::Dialog(d),
@@ -120,6 +121,7 @@ impl Engine {
             ],
             password: vec![false, true],
             account: None,
+            ask: None,
         };
         Ok(crate::Flow::Suspend(
             crate::Suspend::Dialog(d),

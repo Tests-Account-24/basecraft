@@ -1889,12 +1889,263 @@ fn relookup_menu_looks_up_again() {
     }
     click_input(&mut h, 0);
     menu5(&mut h, "Records", "Relookup Field Contents");
-    // Nothing yet: the confirmation is up.
+    // Nothing yet: the confirmation is up, the step's own.
+    let ask = script::relookup_question("ClientId", 1);
+    assert!(h.query_by_label(&ask).is_some());
     assert_eq!(invoices(&h, "ClientName"), ["kept"]);
     h.get_all_by_label("OK").last().unwrap().click();
     h.run_steps(3);
     assert_eq!(invoices(&h, "ClientName"), ["Ada"]);
     assert!(h.state().dirty);
+}
+
+/// Step `id`, « With dialog » as `dialog`, on field `name` of the layout's
+/// table; `$$after` is then the error, the open state and the field.
+fn asking_steps(app: &App, step: u16, name: &str, dialog: bool) -> Vec<Step> {
+    let d = app.doc.as_ref().unwrap();
+    let to = (d.layouts[app.layout].table_occurrence & 0xFFF) as u32;
+    let field = d.db.table_of(to).unwrap().field_by_name(name).unwrap().id;
+    let mut s = Step::new(step);
+    if step == id::REVERT_RECORD {
+        s.params = StepParams::Records {
+            dialog,
+            count: None,
+        };
+    } else {
+        let mut on = Step::new(id::SET_FIELD);
+        on.params = StepParams::SetField {
+            field: Some(fmp12::scripts::FieldRef {
+                to,
+                field,
+                repetition: 1,
+            }),
+            value: None,
+            repetition: None,
+        };
+        on.rewrite();
+        s.raw.resize(28, 0);
+        s.raw[6..20].copy_from_slice(&on.raw[6..20]);
+        s.options = if dialog { 0 } else { 0x80 };
+    }
+    let names = script::text::Names {
+        db: &d.db,
+        scripts: &[],
+    };
+    let mut after = Step::new(id::SET_VARIABLE);
+    let of = format!("Invoices::{name}");
+    let src = format!("Get ( LastError ) & \"/\" & Get ( RecordOpenState ) & \"/\" & {of}");
+    after.params = StepParams::SetVariable {
+        name: "$$after".into(),
+        value: Some(names.compile(&src).unwrap()),
+        repetition: None,
+    };
+    vec![s, after]
+}
+
+/// Runs `steps` as script 970, whose user abort is off.
+fn run_970(h: &mut Harness<'_, App>, steps: Vec<Step>) {
+    let mut abort = Step::new(id::ALLOW_USER_ABORT);
+    abort.params = StepParams::Switch(false);
+    let app = h.state_mut();
+    let e = app.engine.as_mut().unwrap();
+    e.session.globals.clear();
+    e.scripts.retain(|s| s.id != 970);
+    e.scripts.push(fmp12::scripts::Script {
+        id: 970,
+        name: "Asks".into(),
+        options: 0,
+        steps: [vec![abort], steps].concat(),
+    });
+    app.pending_script = Some(970);
+    h.run_steps(3);
+}
+
+/// The shop with a second invoice, whose client does not exist.
+fn two_invoices() -> App {
+    let mut app = shop_app();
+    let db = &mut app.doc.as_mut().unwrap().db;
+    let t = db.tables.iter().find(|t| t.name == "Invoices").unwrap();
+    let f = |n: &str| t.field_by_name(n).unwrap().id;
+    let (t, cid, name) = (t.id, f("ClientId"), f("ClientName"));
+    let r = db.new_record(t).unwrap();
+    db.set_values(t, r, &[(cid, "9".into())]);
+    for (r, v) in [(0, "tmp"), (r, "kept")] {
+        db.set_values(t, r, &[(name, v.into())]);
+    }
+    // Every record is found.
+    let o = app.occ().unwrap();
+    *app.found(o) = vec![0, 1];
+    app
+}
+
+/// SCR-13 v1.6 F44, SCR-14 v1.1 R10: Relookup and Revert « With dialog:
+/// On » show FileMaker's alerts, the script waiting; Annuler and Escape
+/// give 1 and change nothing, the button 0. Without dialog, no question.
+#[test]
+fn relookup_and_revert_steps_ask_as_their_commands() {
+    let mut h = harness_for(two_invoices());
+    i18n::set_french(Some(true));
+    h.run_steps(3);
+    let ask = "Dans les 2 enregistrements en cours d'utilisation, copier des nouvelles valeurs pour chaque rubrique comportant une référence externe basée sur la rubrique “ClientId” ?";
+    let relookup = asking_steps(h.state(), id::RELOOKUP, "ClientId", true);
+    for no in ["Annuler", "Escape"] {
+        run_970(&mut h, relookup.clone());
+        assert!(h.query_by_label(ask).is_some());
+        assert_eq!(global(&h, "$$after"), None, "the script waits");
+        match no {
+            "Escape" => h.key_press(egui::Key::Escape),
+            b => h.get_by_label(b).click(),
+        }
+        h.run_steps(3);
+        assert_eq!(global(&h, "$$after").as_deref(), Some("1/0/1"), "{no}");
+        assert_eq!(invoices(&h, "ClientName"), ["tmp", "kept"]);
+        assert!(h.state().active.is_none());
+    }
+    run_970(&mut h, relookup);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(global(&h, "$$after").as_deref(), Some("0/0/1"));
+    assert_eq!(invoices(&h, "ClientName"), ["Ada", "kept"]);
+    let silent = asking_steps(h.state(), id::RELOOKUP, "ClientId", false);
+    run_970(&mut h, silent);
+    assert_eq!(global(&h, "$$after").as_deref(), Some("0/0/1"));
+
+    let ask = "Souhaitez-vous annuler toutes les modifications apportées à cet enregistrement depuis son activation ?";
+    for (dialog, button, after) in [
+        (true, "Annuler", "1/2/new"),
+        (true, "Escape", "1/2/new"),
+        (true, "Rétablir", "0/0/Ada"),
+        (false, "", "0/0/Ada"),
+    ] {
+        let mut steps = asking_steps(h.state(), id::REVERT_RECORD, "ClientName", dialog);
+        let mut set = Step::new(id::SET_FIELD);
+        let app = h.state();
+        let d = app.doc.as_ref().unwrap();
+        let to = app.occ().unwrap().0;
+        let field = d.db.table_of(to).unwrap().field_by_name("ClientName");
+        let names = script::text::Names {
+            db: &d.db,
+            scripts: &[],
+        };
+        set.params = StepParams::SetField {
+            field: Some(fmp12::scripts::FieldRef {
+                to,
+                field: field.unwrap().id,
+                repetition: 1,
+            }),
+            value: Some(names.compile("\"new\"").unwrap()),
+            repetition: None,
+        };
+        steps.insert(0, set);
+        // What the refused Revert left open goes at the end.
+        steps.push(Step::new(id::REVERT_RECORD));
+        if let Some(StepParams::Records { dialog, .. }) = steps.last_mut().map(|s| &mut s.params) {
+            *dialog = false;
+        }
+        run_970(&mut h, steps);
+        assert_eq!(h.query_by_label(ask).is_some(), dialog);
+        if dialog {
+            match button {
+                "Escape" => h.key_press(egui::Key::Escape),
+                b => h.get_by_label(b).click(),
+            }
+            h.run_steps(3);
+        }
+        assert_eq!(global(&h, "$$after").as_deref(), Some(after), "{button}");
+        assert_eq!(invoices(&h, "ClientName"), ["Ada", "kept"]);
+    }
+    i18n::set_french(None);
+}
+
+/// SCR-13 v1.6 F43: Replace Field Contents « With dialog: On » opens the
+/// menu command's dialog, the step's choice preselected; what the user
+/// changes there is what is done.
+#[test]
+fn replace_step_opens_the_commands_dialog() {
+    let mut h = harness_for(two_invoices());
+    i18n::set_french(Some(true));
+    h.run_steps(3);
+    let ask = "Dans les 2 enregistrements en cours d'utilisation, remplacer définitivement le contenu de la rubrique \"ClientName\"?";
+    let kind = |h: &Harness<'_, App>| {
+        let a = h.state().active.as_ref().unwrap();
+        a.replace.as_ref().unwrap().kind
+    };
+    let steps = asking_steps(h.state(), id::REPLACE_FIELD_CONTENTS, "ClientName", true);
+    let with = |how: u8, calc: Option<&str>| {
+        let mut steps = steps.clone();
+        let p = &mut steps[0].raw_params;
+        p.put(&[129], 3, vec![0, 0, 0, how]);
+        p.put(&[130], 3, vec![0, 0, 0, 5]);
+        p.set_text(3, Some("A10"));
+        let d = two_invoices().doc.unwrap();
+        let names = script::text::Names {
+            db: &d.db,
+            scripts: &[],
+        };
+        let calc = calc.map(|c| names.compile(c).unwrap());
+        p.set_calc(0, calc.as_ref());
+        steps
+    };
+    let calc = "$x & Invoices::ClientId";
+    for (how, calc, done) in [
+        (1, None, ["tmp", "tmp"]),
+        (2, None, ["A10", "A15"]),
+        (3, Some(calc), ["1", "9"]),
+    ] {
+        for no in ["Annuler", "Escape", ""] {
+            let was = invoices(&h, "ClientName");
+            run_970(&mut h, with(how, calc));
+            assert!(h.query_by_label(ask).is_some(), "{how}");
+            let first = format!("Remplacer par\u{a0}: \"{}\"", was[0]);
+            assert!(h.query_by_label(&first).is_some(), "{first}");
+            assert_eq!(kind(&h) + 1, how);
+            assert_eq!(global(&h, "$$after"), None);
+            match no {
+                "Escape" => h.key_press(egui::Key::Escape),
+                "" => h.get_by_label("Remplacer").click(),
+                b => h.get_by_label(b).click(),
+            }
+            h.run_steps(3);
+            let after = global(&h, "$$after").unwrap();
+            if no.is_empty() {
+                assert_eq!(after, format!("0/0/{}", done[0]));
+                assert_eq!(invoices(&h, "ClientName"), done);
+            } else {
+                assert_eq!(after, format!("1/0/{}", was[0]), "{no}");
+                assert_eq!(invoices(&h, "ClientName"), was);
+            }
+        }
+    }
+    // Another choice than the step's, then another formula.
+    run_970(&mut h, with(1, None));
+    h.get_by_label("Remplacer par num. de série :").click();
+    h.run_steps(2);
+    h.get_by_label("Remplacer").click();
+    h.run_steps(3);
+    assert_eq!(invoices(&h, "ClientName"), ["A10", "A15"]);
+    run_970(&mut h, with(3, Some(calc)));
+    let edit = |h: &mut Harness<'_, App>, src: &str| {
+        let a = h.state_mut().active.as_mut().unwrap();
+        a.replace.as_mut().unwrap().calc = src.into();
+        h.run_steps(1);
+        h.get_by_label("Remplacer").click();
+        h.run_steps(3);
+    };
+    edit(&mut h, "Upper (");
+    assert_eq!(h.state().messages.len(), 1, "the formula is refused");
+    assert!(h.state().active.is_some(), "and the dialog stays");
+    h.state_mut().messages.clear();
+    h.run_steps(2);
+    edit(&mut h, "\"n\" & Invoices::ClientId");
+    assert_eq!(global(&h, "$$after").as_deref(), Some("0/0/n1"));
+    assert_eq!(invoices(&h, "ClientName"), ["n1", "n9"]);
+    // Without dialog, nothing is shown.
+    let mut steps = with(3, Some(calc));
+    steps[0].options |= 0x80;
+    run_970(&mut h, steps);
+    assert_eq!(global(&h, "$$after").as_deref(), Some("0/0/1"));
+    assert_eq!(invoices(&h, "ClientName"), ["1", "9"]);
+    i18n::set_french(None);
 }
 
 /// Clicks a top menu, then an item whose label contains `item`.

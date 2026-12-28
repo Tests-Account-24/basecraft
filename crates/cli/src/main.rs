@@ -1042,6 +1042,50 @@ mod tests {
         (dir, p)
     }
 
+    /// No user here: a Replace Field Contents step « With dialog: On » is
+    /// answered at once by `--answer`, its question in the log.
+    #[test]
+    fn a_step_with_dialog_does_not_wait() {
+        use fmp12::scripts::{FieldRef, Script, Step, StepParams, id};
+        let (dir, p) = temp("asks");
+        let mut d = Doc::open(&p, None).unwrap();
+        let t = d.db.tables[0].id;
+        let to = d.db.occurrences[0].id;
+        let spec = fmp12::schema_edit::FieldSpec::new("City", fmp12::schema::DataType::Text);
+        let f = d.db.add_field(&mut d.file, t, &spec).unwrap();
+        let mut s = Step::new(id::SET_FIELD);
+        s.params = StepParams::SetField {
+            field: Some(FieldRef {
+                to,
+                field: f,
+                repetition: 1,
+            }),
+            value: None,
+            repetition: None,
+        };
+        s.rewrite();
+        (s.id, s.options, s.params) = (id::REPLACE_FIELD_CONTENTS, 0, StepParams::Other);
+        d.engine = Some(script::Engine::new(vec![Script {
+            id: 1,
+            name: "Same".into(),
+            options: 0,
+            steps: vec![s],
+        }]));
+        for (answer, error, second) in [(2, 1, "Oslo"), (1, 0, "Paris")] {
+            d.db.tables[0].records.clear();
+            for city in ["Paris", "Oslo"] {
+                let r = d.db.new_record(t).unwrap();
+                d.db.set_values(t, r, &[(f, city.into())]);
+            }
+            let o = scripting::run(&mut d, "1", None, None, answer).unwrap();
+            assert_eq!(o["last_error"], error);
+            let asked = script::replace_question("City", 2);
+            assert_eq!(o["dialogs"][0]["message"], asked.as_str());
+            assert_eq!(d.db.value(t, 1, f).to_text(), second);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Two sessions on one file: the second to save is refused, and the
     /// first can save again.
     #[test]

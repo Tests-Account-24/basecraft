@@ -147,11 +147,11 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | SCR-02 Script execution | ✅ v1.1 (§2.6 Script Debugger) | ✅ `fmstore::runtime` | ✅ call stack, variables (`callstack`); Script Debugger: Pause on Error, Set Next Step |
 | SCR-03 / SCR-05 Errors | ✅ v1.0 | ✅ `fmstore::runtime` | 🟡 `LastError`, error capture, alerts, the error state around trigger scripts (`callstack`) |
 | SCR-10 Control steps | ✅ v1.0 | ✅ `fmstore` | ✅ |
-| SCR-14 Records steps | ✅ v1.0 | ✅ `fmstore` | 🟡 New, Duplicate, Open, Delete, Revert; Commit's « skip validation »; Set Field By Name's names (`recordsteps`) |
+| SCR-14 Records steps | ✅ v1.1 | ✅ `fmstore` | 🟡 New, Duplicate, Open, Delete, Revert; Commit's « skip validation »; Set Field By Name's names (`recordsteps`) |
 | CAL-33 / CAL-36 Get functions | ✅ v1.0 | ✅ `cal01` | ✅ `calc`: result types and outside-a-script values from `cal01`, the record, window and script values from `engine` and `script` |
 | CAL-16 Aggregate functions | ✅ v1.0 | ✅ `cal01` | 🟡 all on cal01, Min and Max included |
 | CAL-18 JSON functions | ✅ v1.3 | ✅ `cal01` | ✅ `calc` |
-| SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0, v1.5 | ✅ `fmstore` | 🟡 Omit Multiple's count, stored sort orders and find requests, Modify Last Find (`foundsteps`); Replace Field Contents' serials (`fieldsteps`); where insert steps write (`editsteps`) |
+| SCR-13 / SCR-15 Fields and found-set steps | ✅ SCR-13 v1.6, SCR-15 v1.0 | ✅ `fmstore` | 🟡 Omit Multiple's count, stored sort orders and find requests, Modify Last Find (`foundsteps`); Replace Field Contents' serials (`fieldsteps`); where insert steps write (`editsteps`) |
 | LAY-01 Layouts and parts | ✅ v1.5 | ✅ `fmstore` | 🟡 reading (catalogue order, entries, property block, theme, parts) through `fmstore`; parts, part lists, width and the layout trigger count written by `fmstore` (catalogue edits, menu set and print settings still `fmp12`) |
 | SCR-11 Navigation steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Go to Record's destination (`foundsteps`); Go to Layout, Portal Row, Object and Related Record rules (`navsteps`) |
 | REC-04 Number and date index keys | ✅ v1.0 | ✅ `fmstore` | 🟡 record saves (fr-FR keys) |

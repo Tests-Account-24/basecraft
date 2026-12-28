@@ -60,7 +60,7 @@ pub fn t(key: &'static str) -> &'static str {
         "New Saved Find" => "Nouvelle recherche enregistrée",
         "Name:" => "Nom\u{a0}:",
         "Revert Record…" => "Rétablir l'enregistrement…",
-        "Revert record to last saved version?" => {
+        script::REVERT_QUESTION => {
             "Souhaitez-vous annuler toutes les modifications apportées à cet enregistrement depuis son activation ?"
         }
         "Revert" => "Rétablir",
@@ -1924,21 +1924,9 @@ recherche enregistrée ou en modifier les critères de recherche.",
         if !self.m5.revert {
             return;
         }
-        // VIS-56: 339 × 134 px, the message at (58, 39).
-        let done = crate::wpf::alert(
-            ctx,
-            "revert_record",
-            [339.0, 134.0],
-            (t("Revert record to last saved version?"), [58.0, 39.0]),
-            None,
-            &[
-                (t("Revert"), [205.0, 103.0, 60.0, 22.0]),
-                (t("Cancel"), [274.0, 103.0, 60.0, 22.0]),
-            ],
-        );
-        if let Some(i) = done {
+        if let Some(yes) = revert_alert(ctx, "revert_record") {
             self.m5.revert = false;
-            if i == 0 {
+            if yes {
                 self.revert_record();
             }
         }
@@ -2052,4 +2040,22 @@ pub(crate) fn zoom_step(z: u32, up: bool) -> u32 {
     } else {
         LEVELS.iter().rev().copied().find(|l| *l < z).unwrap_or(25)
     }
+}
+
+/// The question of Revert Record, the menu command and the step (SCR-14
+/// v1.1): whether the user agreed.
+pub(crate) fn revert_alert(ctx: &egui::Context, key: &'static str) -> Option<bool> {
+    // VIS-56: 339 × 134 px, the message at (58, 39).
+    let done = crate::wpf::alert(
+        ctx,
+        key,
+        [339.0, 134.0],
+        (t(script::REVERT_QUESTION), [58.0, 39.0]),
+        None,
+        &[
+            (t("Revert"), [205.0, 103.0, 60.0, 22.0]),
+            (t("Cancel"), [274.0, 103.0, 60.0, 22.0]),
+        ],
+    );
+    done.map(|i| i == 0)
 }

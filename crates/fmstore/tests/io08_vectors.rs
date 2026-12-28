@@ -1933,6 +1933,25 @@ fn scr24_scr25_step_trees_xml() {
     );
     assert_eq!(s.flags, 0x00A0);
     assert_eq!(attr(&c, "NoInteract", "state").as_deref(), Some("True"));
+    // SCR-13 v1.6, SCR-14 v1.1: « Avec boîte de dialogue », as copied by
+    // FileMaker.
+    for (id, name, field) in [
+        (40, "Mettre à jour contenu rubrique", true),
+        (91, "Remplacer contenu rubrique", true),
+        (51, "Rétablir enreg./requête", false),
+    ] {
+        for (state, flags) in [("False", 0), ("True", 0x80)] {
+            let f = r#"<Field table="fnd" id="1" name="t"></Field>"#;
+            let f = if field { f } else { "" };
+            let xml = format!(
+                r#"<Step enable="True" id="{id}" name="{name}"><NoInteract state="{state}"></NoInteract>{f}</Step>"#
+            );
+            let (s, c) = step_round_trip(&fx, &xml);
+            assert_eq!((s.code, s.flags), (id, flags), "{name}");
+            assert_eq!(s.reference.is_some(), field);
+            assert_eq!(attr(&c, "NoInteract", "state").as_deref(), Some(state));
+        }
+    }
     // SCR-25 §2.2 (W01, W02): one `P` per parameter; other children dropped.
     let js = |params: &str| {
         format!(

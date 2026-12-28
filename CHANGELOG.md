@@ -103,6 +103,11 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Changed
 
+- Replace Field Contents, Relookup Field Contents and Revert Record/Request steps
+  with « With dialog: On » show the same dialogs as the menu commands. Replace
+  opens its whole dialog with the step's choice preselected, and the user can
+  change it. Escape cancels (error 1). Records › Relookup Field Contents… names
+  the match field and the number of records.
 - `basecraft-cli schema delete … table` keeps the table's occurrences;
   `--with-occurrences` deletes them too.
 - Large tables: typing in a field, typing next to a large portal and lookups
@@ -219,6 +224,9 @@ All notable changes to BaseCraft are listed here. The format follows
   find a value and calculations that replace the existing value win over the
   value imported, also in records updated by *Update matching*; such a
   calculation whose fields are all empty empties the field.
+- The Script Workspace lists the options of Replace Field Contents and Relookup
+  Field Contents. « With dialog » of these two steps and of Revert Record is kept
+  when steps are copied and pasted as XML.
 - *Update matching*: a text match field is compared as its index does (accents as
   well as case ignored in French); a record matched by several rows is listed
   once in the found set. In an Excel source, empty cells at the end of a row

@@ -278,6 +278,24 @@ pub fn step_text_in(s: &Step, n: &Names, fr: bool) -> String {
             Some(d) => format!("{}{}", w("Duration (seconds): "), n.calc(d)),
             None => w("Indefinitely").into(),
         }),
+        // SCR-13 v1.6. 🔸 How the serial numbers are listed.
+        StepParams::Other if matches!(s.id, id::RELOOKUP | id::REPLACE_FIELD_CONTENTS) => {
+            let dialog = s.options & crate::io::NO_DIALOG == 0;
+            args.push(format!("{}{}", w("With dialog: "), on(dialog)));
+            if let Some(f) = s.inline_field() {
+                args.push(n.field_ref(&f));
+            }
+            if s.id == id::REPLACE_FIELD_CONTENTS {
+                args.push(match s.raw_params.byte(1) {
+                    Some(3) => c(&s.raw_params.calc(0)),
+                    Some(2) => w("Serial numbers").into(),
+                    _ => w("Current contents").into(),
+                });
+                if s.raw_params.byte(6) == Some(0) {
+                    args.push(w("Skip auto-enter options").into());
+                }
+            }
+        }
         StepParams::None | StepParams::Other => {}
     }
     // IO-05 v1.1 I11: `Importer enregistrements [Avec boîte de
@@ -373,6 +391,10 @@ fn label_fr(en: &'static str) -> &'static str {
         // IO-05 v1.1 I11.
         "Table: " => "Table: ",
         "Add" => "Ajouter",
+        // SCR-13 v1.6.
+        "Current contents" => "Contenu actuel",
+        "Serial numbers" => "Numéros de série",
+        "Skip auto-enter options" => "Ignorer les options de saisie automatique",
         "Replace" => "Remplacer",
         "Update" => "Mettre à jour",
         "DOS" => "DOS OEM",
