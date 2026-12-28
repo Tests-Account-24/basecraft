@@ -224,6 +224,13 @@ pub fn import_source(p: &RawParams) -> Option<StoredSource> {
     }
 }
 
+/// The files that come with a source's rows ([`engine::import::Options`]).
+#[derive(Default)]
+struct Files {
+    pictures: std::collections::BTreeMap<usize, (String, Vec<u8>)>,
+    containers: engine::import::Files,
+}
+
 /// The first path of `paths` that can be read, with its bytes, or the last
 /// error. `None`: no path, or no file system.
 fn read_first(host: &mut dyn Host, paths: Vec<String>) -> Option<Result<(String, Vec<u8>), u32>> {
@@ -378,21 +385,34 @@ impl Engine {
             // IO-04 §2.3: source field `i` goes to entry `i` of the mapping.
             let key = s.raw_params.get(&[], 134).unwrap_or_default();
             if let Some(src) = fmstore::textio::fm_source(&key) {
-                let locale = &host.db().locale;
-                let rows = engine::import::fmp12_rows(&bytes, &src, locale)
+                let db = host.db();
+                let src = engine::import::fmp12_rows(&bytes, &src, &db.locale)
                     .map_err(|_| crate::files::FILE_MISSING)?;
+                let to = db.table_of(spec.to);
+                let container = |f: u32| {
+                    let f = to.and_then(|t| t.field(f));
+                    f.is_some_and(|f| f.data_type == fmp12::schema::DataType::Container)
+                };
                 // What the source cannot give is not written; a match field
-                // among them would match other records (🔸 its code).
-                for (m, name) in spec.map.iter_mut().zip(&rows[0]) {
+                // among them, or a file, would match other records (🔸 its
+                // code).
+                for (m, name) in spec.map.iter_mut().zip(&src.rows[0]) {
+                    if spec.action == 2
+                        && m.1 == Map::Match as u8
+                        && (name.is_empty() || container(m.0))
+                    {
+                        return Err(error::FIELD_MISSING);
+                    }
                     if name.is_empty() {
-                        if spec.action == 2 && m.1 == Map::Match as u8 {
-                            return Err(error::FIELD_MISSING);
-                        }
                         m.1 = Map::Skip as u8;
                     }
                 }
+                let files = Files {
+                    containers: src.containers,
+                    ..Default::default()
+                };
                 let tab = (Format::Tab, false);
-                return self.import_rows(host, Some(&spec), rows, tab, true, Default::default());
+                return self.import_rows(host, Some(&spec), src.rows, tab, true, files);
             }
             let format = Format::from_name(&path).unwrap_or(Format::Tab);
             let format = stored_format(&s.raw_params).unwrap_or(format);
@@ -442,7 +462,11 @@ impl Engine {
         }
         Some(src.and_then(|src| {
             let tab = (Format::Tab, false);
-            let flow = self.import_rows(host, Some(&spec), src.rows, tab, true, src.pictures)?;
+            let files = Files {
+                pictures: src.pictures,
+                ..Default::default()
+            };
+            let flow = self.import_rows(host, Some(&spec), src.rows, tab, true, files)?;
             match src.skipped {
                 0 => Ok(flow),
                 _ => Err(u32::from(fmstore::folderimport::SKIPPED)),
@@ -574,7 +598,7 @@ impl Engine {
 
     /// Imports `rows` with the stored mapping, or (none stored) into the
     /// current table by field names. IO-03: a stored "match field names"
-    /// maps a source with a names row by name. `pictures`: a folder's.
+    /// maps a source with a names row by name.
     /// `source`: the rows' format, and whether they come from ODBC.
     fn import_rows(
         &mut self,
@@ -583,7 +607,7 @@ impl Engine {
         rows: Vec<Vec<String>>,
         source: (Format, bool),
         first_row_names: bool,
-        pictures: std::collections::BTreeMap<usize, (String, Vec<u8>)>,
+        files: Files,
     ) -> Result<Flow, u32> {
         let (format, odbc) = source;
         self.commit(host)?;
@@ -643,7 +667,8 @@ impl Engine {
             }
         };
         let opts = engine::import::Options {
-            pictures,
+            pictures: files.pictures,
+            containers: files.containers,
             odbc,
             ..opts
         };

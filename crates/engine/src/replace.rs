@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use fmp12::schema::FieldKind;
 
-use crate::{Database, stored_text};
+use crate::Database;
 
 /// What Find/Replace looks for.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -391,7 +391,7 @@ pub fn replace_field_contents(
             } => serial_add(initial, increment * i as i64),
             ReplaceWith::Calc { source, to } => {
                 let v = db.eval_source(source, table, *to, Some(r));
-                stored_text(&v, &db.locale)
+                db.store_value(table, crate::split_rep_key(field).0, &v)
             }
         };
         db.set_values_with(table, r, &[(field, v)], auto_enter);

@@ -679,6 +679,12 @@ fn replace_field_contents_in_the_other_file() {
     // 31 + 5 + 11 + 21, then 68 + 5 + 11 + 21.
     assert_eq!(x.db.value(ext, 0, amount).to_text(), "68");
     assert_eq!(x.db.value(ext, 1, amount).to_text(), "105");
+    // In the field's type: a date is its day number.
+    let source = "Date ( 12 ; 28 ; 2026 )".to_string();
+    let with = ReplaceWith::Calc { source, to: x.to };
+    replace_field_contents(&mut x.db, ext, &[0], amount, &with, true).unwrap();
+    let day = calc::value::day_number(2026, 12, 28).to_string();
+    assert_eq!(x.db.value(ext, 0, amount).to_text(), day);
 }
 
 /// Relookup in the other file's table, through that file's relationship.

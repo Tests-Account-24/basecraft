@@ -3176,7 +3176,7 @@ impl Engine {
                     }
                 };
                 let db = host.db();
-                let text = engine::stored_text(&v, &db.locale);
+                let text = db.store_value(table, f.field, &v);
                 let with = ReplaceWith::Value(text);
                 let one = [w.found[i]];
                 let _ = replace_field_contents(db, table, &one, key, &with, auto_enter);
@@ -3213,7 +3213,10 @@ impl Engine {
         }
         let with = {
             let r = rec.ok_or(error::RECORD_MISSING)?;
-            ReplaceWith::Value(db.field_text(table, r, f.field, rep))
+            // As stored: a container's text is its file in the store.
+            let seen = db.can_see(table, r, f.field);
+            let text = db.stored_rep(table, r, f.field, rep).filter(|_| seen);
+            ReplaceWith::Value(text.unwrap_or_default().to_string())
         };
         replace_field_contents(host.db(), table, &w.found, key, &with, auto_enter)
             .map_err(|_| error::FIELD_MISSING)?;
@@ -4411,16 +4414,17 @@ impl Engine {
     /// (REC-07 v1.1 X17, X18; fmstore's runtime does the same).
     fn out_of_range(host: &mut dyn Host, f: FieldRef, v: &Value) -> bool {
         let db = host.db();
-        let Some(fd) = db.table_of(f.to).and_then(|t| t.field(f.field)) else {
+        let t = db.table_of(f.to);
+        let Some((t, fd)) = t.and_then(|t| Some((t.id, t.field(f.field)?.clone()))) else {
             return false;
         };
         let o = fd.def.store_options();
-        let text = engine::stored_text(v, &db.locale);
-        o.in_range()
-            && o.validate_always()
-            && o.no_override()
-            && !text.trim().is_empty()
-            && !db.in_range(fd, &engine::typed_in(&text, fd.data_type, &db.locale))
+        if !(o.in_range() && o.validate_always() && o.no_override()) {
+            return false;
+        }
+        let text = db.store_value(t, f.field, v);
+        !text.trim().is_empty()
+            && !db.in_range(&fd, &engine::typed_in(&text, fd.data_type, &db.locale))
     }
 
     fn set_field(&mut self, host: &mut dyn Host, f: FieldRef, v: Value) -> Result<(), u32> {

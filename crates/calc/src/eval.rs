@@ -42,7 +42,9 @@ impl CustomFunction {
 /// What the engine needs from its host. Field and table names arrive as
 /// written in the formula; FileMaker treats them case-insensitively.
 pub trait Context {
-    /// One repetition (1-based) of a field.
+    /// One repetition (from 1) of a field; 0 is a reference without an
+    /// index: in repetition n of a repeating calculation, repetition n of
+    /// a repeating field (CAL-03 §2.7), else the first.
     fn field(&mut self, table: Option<&str>, name: &str, repetition: usize) -> R {
         let _ = repetition;
         Err(EvalError::new(
@@ -58,7 +60,7 @@ pub trait Context {
     /// records' values for a related field, or the repetitions of a repeating
     /// field. Defaults to the single value.
     fn field_values(&mut self, table: Option<&str>, name: &str) -> Result<Vec<Value>, EvalError> {
-        Ok(vec![self.field(table, name, 1)?])
+        Ok(vec![self.field(table, name, 0)?])
     }
 
     /// CAL-16: the repetitions of a field of the current record, which an
@@ -94,7 +96,7 @@ pub trait Context {
     /// value of a non-repeating field (which a plain reference only sees in
     /// repetition 1). Defaults to the plain reference.
     fn extended(&mut self, table: Option<&str>, name: &str) -> R {
-        self.field(table, name, 1)
+        self.field(table, name, 0)
     }
 
     /// The file's custom function `name` (case-insensitive).
@@ -299,7 +301,7 @@ impl Context for MemoryContext {
     fn field(&mut self, table: Option<&str>, name: &str, repetition: usize) -> R {
         match self.fields.get(&field_key(table, name)) {
             Some(v) => Ok(v
-                .get(repetition.wrapping_sub(1))
+                .get(repetition.max(1) - 1)
                 .cloned()
                 .unwrap_or_else(Value::empty)),
             None => Err(self.missing(table, name)),
@@ -505,12 +507,12 @@ impl<'a> Evaluator<'a> {
                 rep: None,
             } => match self.local(name) {
                 Some(v) => Ok(v),
-                None => self.ctx.field(None, name, 1),
+                None => self.ctx.field(None, name, 0),
             },
             Expr::Field { table, name, rep } => {
                 let table = table.as_deref();
                 match rep {
-                    None => self.ctx.field(table, name, 1),
+                    None => self.ctx.field(table, name, 0),
                     Some(e) => {
                         let n = to_index(&self.eval(e)?)?;
                         self.repetition(table, name, n)

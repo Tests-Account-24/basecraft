@@ -18,7 +18,8 @@ use fmstore::textio::FolderOptions;
 
 use crate::charset::{self, Charset};
 use crate::export::{Format, GROUP_SEPARATOR, VERTICAL_TAB};
-use crate::{Database, Rule, rep_key, repetitions, stored_text};
+use crate::external::converted;
+use crate::{Database, Enter, Rule, rep_key, repetitions, stored_text};
 
 /// Parses a UTF-8 source file into rows of cells (see [`read_rows_in`]).
 pub fn read_rows(format: Format, bytes: &[u8]) -> Result<Vec<Vec<String>>, String> {
@@ -151,88 +152,116 @@ pub fn read_folder(fs: &dyn FileSystem, dir: &Path, o: FolderOptions) -> Result<
     Ok(src)
 }
 
-/// A table of a FileMaker import source: its name and rows.
-pub type SourceTable = (String, Vec<Vec<String>>);
+/// The files of a source's container cells, by source line (the names row
+/// is line 1), column (from 0) and repetition (from 1): name and bytes.
+pub type Files = BTreeMap<(usize, usize, u32), (String, Vec<u8>)>;
 
-/// A FileMaker file as an import source: per table, its name and rows (a
-/// row of field names, then one row per record). Values are written in
+/// A table of a FileMaker import source.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SourceTable {
+    pub name: String,
+    /// A row of field names, then one row per record.
+    pub rows: Vec<Vec<String>>,
+    /// Give them to [`Options::containers`]; their cells hold their names.
+    pub containers: Files,
+    /// The container fields with a file that cannot be read from here
+    /// (kept in external storage).
+    pub unread: BTreeSet<String>,
+}
+
+/// A FileMaker file as an import source: its tables. Values are written in
 /// `locale` (the destination file's formats), so dates and numbers keep
-/// their meaning between files of different languages; a repeating field's
-/// repetitions are joined with the group separator. Summary and container
-/// fields are left out.
+/// their meaning between files of different languages, a number the text
+/// typed with it; a repeating field's repetitions are joined with the
+/// group separator. Summary fields are left out.
 pub fn fmp12_source(
     bytes: &[u8],
     locale: &fmp12::schema::Locale,
 ) -> Result<Vec<SourceTable>, String> {
     let file = fmp12::File::from_bytes(bytes.to_vec()).map_err(|e| e.to_string())?;
     let src = Database::load(&file).map_err(|e| e.to_string())?;
-    Ok(src
-        .tables
-        .iter()
-        .map(|t| {
-            let fields: Vec<&crate::Field> = t.fields.iter().filter(|f| as_text(f)).collect();
-            let mut rows = vec![fields.iter().map(|f| f.name.clone()).collect()];
-            rows.extend((0..t.records.len()).map(|r| {
-                fields
-                    .iter()
-                    .map(|f| cell(&src, t.id, r, f, locale))
-                    .collect()
-            }));
-            (t.name.clone(), rows)
-        })
-        .collect())
+    let tables = src.tables.iter().map(|t| {
+        let fields: Vec<_> = t.fields.iter().filter(|f| readable(f)).map(Some).collect();
+        source_table(&src, t, &fields, locale)
+    });
+    Ok(tables.collect())
 }
 
-/// The fields of [`fmp12_source`]'s rows.
-fn as_text(f: &crate::Field) -> bool {
-    f.kind != FieldKind::Summary && f.data_type != DataType::Container
+/// The fields an import can read.
+fn readable(f: &crate::Field) -> bool {
+    f.kind != FieldKind::Summary
 }
 
-/// A field's repetitions in `locale`, joined with the group separator.
-fn cell(
+/// `fields` of table `t` of `src` as an import source; `None`: a column
+/// with no name, that has nothing.
+fn source_table(
     src: &Database,
-    table: u32,
-    record: usize,
-    f: &crate::Field,
-    locale: &fmp12::schema::Locale,
-) -> String {
-    let mut reps: Vec<String> = (1..=repetitions(f))
-        .map(|n| stored_text(&src.value_rep(table, record, f.id, n), locale))
-        .collect();
-    while reps.len() > 1 && reps.last().is_some_and(|s| s.is_empty()) {
-        reps.pop();
+    t: &crate::Table,
+    fields: &[Option<&crate::Field>],
+    locale: &Locale,
+) -> SourceTable {
+    let (mut containers, mut unread) = (Files::new(), BTreeSet::new());
+    let name = |f: &Option<&crate::Field>| f.map_or(String::new(), |f| f.name.clone());
+    let mut rows = vec![fields.iter().map(name).collect::<Vec<_>>()];
+    rows.extend((0..t.records.len()).map(|r| {
+        let columns = fields.iter().enumerate();
+        columns
+            .map(|(col, f)| {
+                let Some(f) = f else { return String::new() };
+                let mut cell = |n: u32| {
+                    if f.kind == FieldKind::Normal && f.data_type != DataType::Container {
+                        let raw = t.raw(r, rep_key(f.id, n)).map_or("", String::as_str);
+                        return converted(raw, f.data_type, &src.locale, locale);
+                    }
+                    let v = src.value_rep(t.id, r, f.id, n);
+                    if let calc::Value::Container(c) = &v
+                        && c.path.is_empty()
+                    {
+                        if c.data.is_empty() {
+                            unread.insert(f.name.clone());
+                        }
+                        let file = (c.name.clone(), c.data.clone());
+                        containers.insert((r + 2, col, n), file);
+                        return c.name.clone();
+                    }
+                    stored_text(&v, locale)
+                };
+                let mut reps: Vec<String> = (1..=repetitions(f)).map(&mut cell).collect();
+                while reps.len() > 1
+                    && reps.last().is_some_and(|s| s.is_empty())
+                    && !containers.contains_key(&(r + 2, col, reps.len() as u32))
+                {
+                    reps.pop();
+                }
+                reps.join(&GROUP_SEPARATOR.to_string())
+            })
+            .collect()
+    }));
+    SourceTable {
+        name: t.name.clone(),
+        rows,
+        containers,
+        unread,
     }
-    reps.join(&GROUP_SEPARATOR.to_string())
 }
 
-/// The rows ([`fmp12_source`]'s) of an Import Records step's stored source
+/// The source ([`fmp12_source`]'s) of an Import Records step's stored one
 /// (IO-04 §2.3): the fields of its occurrence, in the mapping's order. A
-/// field that is gone, a summary or a container cannot be read: its name
-/// is empty, and the caller must not write its column.
+/// field that is gone or a summary cannot be read: its name is empty, and
+/// the caller must not write its column.
 pub fn fmp12_rows(
     bytes: &[u8],
     from: &fmstore::textio::FmSource,
-    locale: &fmp12::schema::Locale,
-) -> Result<Vec<Vec<String>>, String> {
+    locale: &Locale,
+) -> Result<SourceTable, String> {
     let file = fmp12::File::from_bytes(bytes.to_vec()).map_err(|e| e.to_string())?;
     let src = Database::load(&file).map_err(|e| e.to_string())?;
     let t = src
         .table_of(from.occurrence & 0xFFF)
         .ok_or("no such occurrence")?;
-    let fields: Vec<Option<&crate::Field>> = from
-        .fields
-        .iter()
-        .map(|&f| t.field(f).filter(|f| as_text(f)))
-        .collect();
-    let name = |f: &Option<&crate::Field>| f.map_or(String::new(), |f| f.name.clone());
-    let mut rows = vec![fields.iter().map(name).collect::<Vec<_>>()];
-    rows.extend((0..t.records.len()).map(|r| {
-        fields
-            .iter()
-            .map(|f| f.map_or(String::new(), |f| cell(&src, t.id, r, f, locale)))
-            .collect()
-    }));
-    Ok(rows)
+    let of = |&f: &_| t.field(f).filter(|f| readable(f));
+    let fields: Vec<Option<&crate::Field>> = from.fields.iter().map(of).collect();
+    Ok(source_table(&src, t, &fields, locale))
 }
 
 /// Values separated by `delim` (comma-separated values): quoted values may
@@ -327,6 +356,8 @@ pub struct Options {
     /// the first column of their line goes into a container field as the
     /// picture, into another field as its name.
     pub pictures: BTreeMap<usize, (String, Vec<u8>)>,
+    /// A FileMaker source's container files ([`SourceTable::containers`]).
+    pub containers: Files,
     /// XML source: the XSL style sheet applied before reading (its text).
     pub stylesheet: Option<String>,
     /// An ODBC source (IO-05 §2.5): text into a date, time or timestamp
@@ -529,18 +560,21 @@ pub(crate) fn import_from(
         .ok_or("no such table")?;
     // Source line of each row (1-based, header included).
     let mut lines: Vec<usize> = (0..rows.len()).map(|k| first_row + k).collect();
+    // Which repetition of its line a row split off holds (from 0).
+    let mut parts = vec![0; rows.len()];
     if opts.split_repetitions {
         let mut split = Vec::new();
         let mut split_lines = Vec::new();
+        parts.clear();
         for (row, line) in rows.iter().zip(&lines) {
-            let parts: Vec<Vec<&str>> = row
+            let cells: Vec<Vec<&str>> = row
                 .iter()
                 .map(|c| c.split(GROUP_SEPARATOR).collect())
                 .collect();
-            let n = parts.iter().map(|p| p.len()).max().unwrap_or(1);
+            let n = cells.iter().map(|p| p.len()).max().unwrap_or(1);
             for i in 0..n {
                 split.push(
-                    parts
+                    cells
                         .iter()
                         .map(|p| match p.as_slice() {
                             [one] => one.to_string(),
@@ -549,6 +583,7 @@ pub(crate) fn import_from(
                         .collect(),
                 );
                 split_lines.push(*line);
+                parts.push(i);
             }
         }
         rows = split;
@@ -569,18 +604,26 @@ pub(crate) fn import_from(
     let loc = from.unwrap_or(&own).clone();
     let mut report = Report::default();
     let mut known = db.known(table);
+    // 🔸 A typed match field is compared by value (`01200` and `1200`), a
+    // text without regard to case.
+    let by_value: Vec<Option<crate::Same>> = match_ids
+        .iter()
+        .map(|id| db.table(table)?.field(*id))
+        .map(|f| f.filter(|f| f.data_type != DataType::Text))
+        .map(|f| f.map(|f| db.same_values(table, f)))
+        .collect();
+    let match_key = |i: usize, s: &str| match &by_value[i] {
+        Some(same) => same.key(s),
+        None => s.to_ascii_lowercase().into_bytes(),
+    };
     // Update mode: the found set's positions by match values, in order, so
     // that a row does not look at every record.
-    let key_of = |vals: &BTreeMap<u32, String>| -> Vec<String> {
-        match_ids
-            .iter()
-            .map(|f| {
-                vals.get(f)
-                    .map_or_else(String::new, |s| s.to_ascii_lowercase())
-            })
+    let key_of = |vals: &BTreeMap<u32, String>| -> Vec<Vec<u8>> {
+        let ids = match_ids.iter().enumerate();
+        ids.map(|(i, f)| match_key(i, vals.get(f).map_or("", |s| s.as_str())))
             .collect()
     };
-    let mut by_key: HashMap<Vec<String>, BTreeSet<usize>> = HashMap::new();
+    let mut by_key: HashMap<Vec<Vec<u8>>, BTreeSet<usize>> = HashMap::new();
     let mut place: HashMap<usize, Vec<usize>> = HashMap::new();
     if matches!(opts.mode, Mode::Update { .. }) {
         for (i, &r) in found.iter().enumerate() {
@@ -600,13 +643,29 @@ pub(crate) fn import_from(
         let mut values: Vec<(u32, u32, Vec<String>)> = Vec::new();
         for (col, (tg, v)) in targets.iter().zip(row).enumerate() {
             let Some((f, dt, reps)) = *tg else { continue };
+            // A file that could not be read leaves the field as it is.
+            let mut files = opts
+                .containers
+                .range((line, col, 0)..=(line, col, u32::MAX));
+            if dt == DataType::Container && files.any(|(_, c)| c.1.is_empty()) {
+                continue;
+            }
             let picture = opts
                 .pictures
                 .get(&line)
                 .filter(|_| col == 0 && dt == DataType::Container);
             let mut texts = Vec::new();
-            for p in v.split(GROUP_SEPARATOR).take(reps as usize) {
-                let text = match picture {
+            for (i, p) in v.split(GROUP_SEPARATOR).take(reps as usize).enumerate() {
+                // The file of this repetition, or the one repeated in every
+                // record a row was split into.
+                let file = |n: usize| {
+                    let c = opts.containers.get(&(line, col, n as u32));
+                    c.filter(|c| dt == DataType::Container && c.0 == p)
+                };
+                let file = picture
+                    .or_else(|| file(parts[k] + i + 1))
+                    .or_else(|| file(1));
+                let text = match file {
                     Some((name, data)) => {
                         let c = calc::value::Container {
                             name: name.clone(),
@@ -622,10 +681,8 @@ pub(crate) fn import_from(
                     }
                     None => convert(p, dt, opts.format, &loc),
                 };
-                texts.push(match picture {
-                    None if own != loc => crate::external::typed_for(&text, dt, &loc, &own),
-                    _ => text,
-                });
+                // (A container's text stays as it is.)
+                texts.push(crate::external::typed_for(&text, dt, &loc, &own));
             }
             values.push((f, reps, texts));
         }
@@ -642,10 +699,8 @@ pub(crate) fn import_from(
             Mode::Add => Vec::new(),
             Mode::Update { .. } if no_match => Vec::new(),
             Mode::Update { .. } => {
-                let key: Vec<String> = match_ids
-                    .iter()
-                    .map(|&f| get(f).to_ascii_lowercase())
-                    .collect();
+                let ids = match_ids.iter().enumerate();
+                let key: Vec<Vec<u8>> = ids.map(|(i, &f)| match_key(i, get(f))).collect();
                 let hits = by_key.get(&key).into_iter().flatten();
                 hits.map(|&i| found[i]).collect()
             }
@@ -684,9 +739,10 @@ pub(crate) fn import_from(
                 }
             }
             if opts.auto_enter {
-                // Lookups whose match fields were imported, as FileMaker does.
+                // What reads the imported fields follows, as FileMaker does.
                 let changed: Vec<u32> = values.iter().map(|(f, _, _)| *f).collect();
-                db.apply_lookups(table, r, Some(&changed));
+                let how = if new { Enter::Imported } else { Enter::Set };
+                db.auto_enter(table, r, &changed, how);
                 if !new {
                     db.touch(table, r);
                 }

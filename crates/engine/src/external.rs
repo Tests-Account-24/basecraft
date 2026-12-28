@@ -183,11 +183,13 @@ impl Origin {
     }
 }
 
-/// A value of a file whose formats are `own`, in the formats `to`.
-fn converted(v: &str, ty: DataType, own: &Locale, to: &Locale) -> String {
+/// A value of a file whose formats are `own`, in the formats `to`; a number
+/// keeps its other characters (`0120`, `12 kg`).
+pub(crate) fn converted(v: &str, ty: DataType, own: &Locale, to: &Locale) -> String {
     match ty {
         DataType::Text | DataType::Container => v.to_string(),
         _ if own == to => v.to_string(),
+        DataType::Number => typed_for(v, ty, own, to),
         _ => stored_text(&typed_in(v, ty, own), to),
     }
 }

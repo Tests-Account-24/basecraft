@@ -266,6 +266,8 @@ fn set_field_checks_ranges_in_the_files_formats() {
         (k.echu, "Date ( 12 ; 15 ; 2026 )", 0),
         (k.echu, "Date ( 1 ; 12 ; 2027 )", 503),
         (k.echu, "Date ( 5 ; 12 ; 2026 )", 503),
+        // Its day number, 1, is what is stored.
+        (k.prix, "Date ( 1 ; 1 ; 1 )", 0),
         (k.prix, "5.5", 0),
         (k.prix, "\"5,5\"", 0),
         (k.prix, "9.75", 503),
@@ -394,6 +396,34 @@ fn replace_writes_the_repetition_it_names() {
     let s = replace(&k, k.prix, 2, 3, &["Keep::Prix + 1"], SILENT);
     go(&mut k.h, vec![s]);
     assert_eq!(reps(&k), ["1,5 2,5", "15 16", "2,25 3,25"]);
+    // In the field's type, as in repetition 1: a date is its day number.
+    let day = calc::value::day_number(2026, 12, 5).to_string();
+    let s = replace(&k, k.prix, 2, 3, &["Date ( 12 ; 5 ; 2026 )"], SILENT);
+    go(&mut k.h, vec![s]);
+    assert_eq!(k.text(1, k.prix, 2), day);
+    let (source, to) = ("Keep::Echu".to_string(), k.to);
+    let with = engine::replace::ReplaceWith::Calc { source, to };
+    let key = engine::rep_key(k.prix, 3);
+    engine::replace::replace_field_contents(&mut k.h.db, k.t, &[0], key, &with, true).unwrap();
+    assert_eq!(k.text(0, k.prix, 3), day);
+}
+
+/// « Current contents » of a container: its file, not its name.
+#[test]
+fn replace_gives_every_record_the_file() {
+    let mut k = keep();
+    let f = k.h.db.tables[0].fields.iter_mut();
+    f.filter(|f| f.id == k.nom)
+        .for_each(|f| f.data_type = DataType::Container);
+    (0..3).for_each(|r| k.put(r, k.nom, 1, ""));
+    k.h.db
+        .insert_file(k.t, 0, k.nom, 2, "a.txt", b"first".to_vec());
+    let s = replace(&k, k.nom, 2, 0, &[], SILENT);
+    go(&mut k.h, vec![s]);
+    match k.h.db.value_rep(k.t, 2, k.nom, 2) {
+        Value::Container(c) => assert_eq!((c.name, c.data), ("a.txt".into(), b"first".to_vec())),
+        v => panic!("{v:?}"),
+    }
 }
 
 /// SCR-13 §2.1: the serial increment is four bytes.
@@ -595,9 +625,10 @@ fn import_fmp12(to: u32, action: u8, map: &[(u32, u8)], src_to: u32, from: &[u32
     s
 }
 
-/// Import Records from a .fmp12 file, updating and replacing: a mapped
-/// field whose source is a container or is gone keeps its value, and a
-/// match field that is gone refuses the import.
+/// Import Records from a .fmp12 file, updating and replacing: a container
+/// comes with its file; a mapped field whose source is a file kept
+/// outside, a summary or gone keeps its value, and a match field that is
+/// gone, or a container, refuses the import.
 #[test]
 fn import_keeps_fields_the_source_cannot_give() {
     let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Src").unwrap()).unwrap();
@@ -607,6 +638,8 @@ fn import_keeps_fields_the_source_cannot_give() {
     let name = add("Name", DataType::Text);
     let due = add("Due", DataType::Date);
     let pic = add("Pic", DataType::Container);
+    let total = FieldSpec::summary("Total", fmp12::schema::SummaryOp::Count, name);
+    let total = db.add_field(&mut file, t, &total).unwrap();
     let container = |name: &str, data: &[u8]| {
         Value::Container(calc::value::Container {
             name: name.into(),
@@ -623,14 +656,28 @@ fn import_keeps_fields_the_source_cannot_give() {
     );
     let bytes = db.save(&file).unwrap();
     let src_to = db.occurrences[0].id;
+    // The same source, its file kept outside and not there.
+    for c in db.tables[0].containers.values_mut() {
+        *c = fmp12::containers::Stored::new_open("new.txt", "new.txt", "S/Pic/", b"new".to_vec());
+        c.external_data = None;
+    }
+    let outside = db.save(&file).unwrap();
 
     let gone = 99;
     let photo = 90;
-    // (action, codes of Nom and Prix, error, Echu after)
-    for (i, (action, nom_code, prix_code, code, date)) in [
-        (2, 2, 0, 0, "01/02/2027"),
-        (1, 0, 0, 0, "01/02/2027"),
-        (2, 2, 2, 102, "05/12/2026"),
+    let (new, old) = (("new.txt", &b"new"[..]), ("old.txt", &b"old"[..]));
+    let (was, now) = ("05/12/2026", "01/02/2027");
+    // (source, action, codes of Nom, Photo and Prix, Prix's source, error,
+    // Echu and Photo after)
+    for (i, (bytes, action, codes, from, code, date, file)) in [
+        (&bytes, 2, [2, 0, 0], gone, 0, now, new),
+        (&bytes, 1, [0, 0, 0], total, 0, now, new),
+        (&outside, 2, [2, 0, 0], total, 0, now, old),
+        (&outside, 1, [0, 0, 0], gone, 0, now, old),
+        (&bytes, 2, [2, 0, 2], gone, 102, was, old),
+        (&bytes, 2, [2, 0, 2], total, 102, was, old),
+        (&bytes, 2, [2, 2, 0], gone, 102, was, old),
+        (&outside, 2, [2, 2, 0], gone, 102, was, old),
     ]
     .into_iter()
     .enumerate()
@@ -641,25 +688,27 @@ fn import_keeps_fields_the_source_cannot_give() {
         let mut f = fields.last().unwrap().clone();
         (f.id, f.name, f.data_type) = (photo, "Photo".into(), DataType::Container);
         fields.push(f);
-        let old =
-            k.h.db
-                .store_value(tid, photo, &container("old.txt", b"old"));
-        k.put(0, photo, 1, &old);
+        let own = container("old.txt", b"old");
+        let own = k.h.db.store_value(tid, photo, &own);
+        k.put(0, photo, 1, &own);
         let mut h = on_disk(&format!("fmp-import-kept-{i}"), k);
         let dir = h.disk.folder.clone().unwrap();
-        std::fs::write(dir.join("src.fmp12"), &bytes).unwrap();
-        let map = [(nom, nom_code), (echu, 0), (photo, 0), (prix, prix_code)];
-        let s = import_fmp12(to, action, &map, src_to, &[name, due, pic, gone]);
+        std::fs::write(dir.join("src.fmp12"), bytes).unwrap();
+        let map = [
+            (nom, codes[0]),
+            (echu, 0),
+            (photo, codes[1]),
+            (prix, codes[2]),
+        ];
+        let s = import_fmp12(to, action, &map, src_to, &[name, due, pic, from]);
         let mut e = Engine::new(Vec::new());
-        assert_eq!(run(&mut e, &mut h, s), code, "action {action}");
+        assert_eq!(run(&mut e, &mut h, s), code, "case {i}");
         let values = &h.h.db.table(tid).unwrap().records[0].values;
         assert_eq!(values.get(&echu).map(String::as_str), Some(date));
         assert_eq!(values.get(&prix).map(String::as_str), Some("1,5"));
         match h.h.db.value(tid, 0, photo) {
-            Value::Container(c) => {
-                assert_eq!((c.name.as_str(), &c.data[..]), ("old.txt", &b"old"[..]))
-            }
-            v => panic!("action {action}: {v:?}"),
+            Value::Container(c) => assert_eq!((c.name.as_str(), &c.data[..]), file, "case {i}"),
+            v => panic!("case {i}: {v:?}"),
         }
     }
 }
