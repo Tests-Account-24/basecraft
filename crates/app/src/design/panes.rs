@@ -1917,6 +1917,10 @@ impl Designer {
                 right: b.right - dx,
             };
         }
+        // A bar resized: its segments with it.
+        if i > 1 {
+            self.relayout_bar(id);
+        }
     }
 
     /// The autosizing diagram: an object in a frame, a lock on each side

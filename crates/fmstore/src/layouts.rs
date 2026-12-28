@@ -3175,11 +3175,11 @@ pub fn popover_button_record(b: Bounds, popover: u32) -> Block {
     r
 }
 
-/// A popover: 18 = `{1: 0, 3: side, 4: button}` (APP-09 v1.3 §2.7: the
+/// A popover: 18 = `{1: flags, 3: side, 4: button}` (APP-09 v1.3 §2.7: the
 /// side of its button it opens on, 0 right, 1 below, 2 left, 3 above; its
 /// button's id, written by [`set_popover_button`] once there is one).
-pub fn popover_record(b: Bounds, side: u64) -> Block {
-    kind_record(OBJ_POPOVER, b, 18, &[(1, 0), (3, side), (4, 0)])
+pub fn popover_record(b: Bounds, flags: u64, side: u64) -> Block {
+    kind_record(OBJ_POPOVER, b, 18, &[(1, flags), (3, side), (4, 0)])
 }
 
 /// APP-09 v1.3 §2.7: 18.4 of `popover` = its button's id.
@@ -3198,9 +3198,13 @@ pub(crate) fn set_popover_button(
     })
 }
 
-/// A button bar: 21 = `{1: 0}`.
-pub fn button_bar_record(b: Bounds) -> Block {
-    kind_record(OBJ_BUTTON_BAR, b, 21, &[(1, 0)])
+/// APP-09 v1.4 §2.8: a button bar's 21.1, its segments stacked (bit 1; 🔸
+/// the other bits, kept).
+pub const BAR_VERTICAL: u64 = 1;
+
+/// A button bar: 21 = `{1: flags}` ([`BAR_VERTICAL`]).
+pub fn button_bar_record(b: Bounds, flags: u64) -> Block {
+    kind_record(OBJ_BUTTON_BAR, b, 21, &[(1, flags)])
 }
 
 /// A button-bar segment (a button, bounds relative to its bar):
@@ -3315,7 +3319,7 @@ pub fn add_popover(
 ) -> Result<(u32, u32), ScriptError> {
     let p = NewObject {
         label: Some(title.map_or_else(|| text_calc("Popover"), Ok)?),
-        ..NewObject::from(popover_record(popover, 0))
+        ..NewObject::from(popover_record(popover, 0, 0))
     };
     let p = add_object(file, layout, p, place, who, storage)?;
     let r = popover_button_record(b, p);
@@ -3372,7 +3376,7 @@ pub fn add_button_bar_with_labels(
             })
         })
         .collect::<Result<_, ScriptError>>()?;
-    let c = button_bar_record(b).into();
+    let c = button_bar_record(b, 0).into();
     add_group(file, layout, c, segments, place, who, storage)
 }
 

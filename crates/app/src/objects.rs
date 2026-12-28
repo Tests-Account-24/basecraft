@@ -340,10 +340,10 @@ pub fn popover_button(
 /// on side `side` ([`LayoutObject::popover_side`]): centred on the button,
 /// 5 pt or more inside `room`. Beside the button it slides to fit; without
 /// room above, below or beside, it goes to the other side; one taller than
-/// the room shrinks to it.
-/// 🔸 Not measured: a right or left popover with room on neither side, and
-/// one that fits neither above nor below: the roomier side, over the
-/// button if need be.
+/// the room shrinks to it. v1.4 (B28): with room on neither side of the
+/// button, a right or left one goes above it.
+/// 🔸 Not measured: one that fits neither above nor below: the roomier
+/// side, over the button if need be.
 fn popover_place(b: Rect, size: Vec2, side: u64, room: Rect) -> Rect {
     let room = room.shrink(5.0);
     let size = egui::vec2(size.x, size.y.min(room.height().max(40.0)));
@@ -354,7 +354,12 @@ fn popover_place(b: Rect, size: Vec2, side: u64, room: Rect) -> Rect {
     let above = b.top() - 12.0 - size.y - room.top();
     let first = |a: f32, b: f32| a >= 0.0 || a >= b;
     let mid = b.center() - size / 2.0;
-    let at = match side {
+    let beside = matches!(side, 0 | 2 | 4..);
+    let at = match if beside && right.max(left) < 0.0 {
+        3
+    } else {
+        side
+    } {
         0 | 2 | 4.. => {
             let on_right = match side {
                 0 => first(right, left),
@@ -938,6 +943,27 @@ mod tests {
         let b = r(300.0, 330.0, 900.0, 920.0);
         let got = popover_place(b, egui::vec2(290.0, 100.0), 0, r(0.0, 800.0, 0.0, 1000.0));
         assert_eq!(got.right(), 889.0);
+    }
+
+    /// APP-09 v1.4 §2.7: B27 (a left popover with no room there) and B28
+    /// (wider than the room on both sides: above, slid to the left limit).
+    #[test]
+    fn popover_places_with_no_room_beside() {
+        let r =
+            |t: f32, b: f32, l: f32, r: f32| Rect::from_min_max(egui::pos2(l, t), egui::pos2(r, b));
+        let room = r(109.0, 1264.0, 0.0, 5130.0);
+        let b = r(643.0, 673.0, 0.0, 20.0);
+        let got = popover_place(b, egui::vec2(290.0, 300.0), 2, room);
+        // The spec's 507–806 is 1 pt off, as B17 is.
+        assert_eq!(got, r(508.0, 808.0, 31.0, 321.0), "B27");
+        assert_eq!(popover_arrow(got, b).unwrap()[1], egui::pos2(20.0, 658.0));
+        let b = r(691.0, 721.0, 400.0, 420.0);
+        for side in [0, 2] {
+            let got = popover_place(b, egui::vec2(4900.0, 300.0), side, room);
+            assert_eq!(got, r(379.0, 679.0, 5.0, 4905.0), "B28");
+            let tip = popover_arrow(got, b).unwrap()[1];
+            assert_eq!(tip, egui::pos2(410.0, 690.0));
+        }
     }
 
     #[test]

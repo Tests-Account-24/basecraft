@@ -110,6 +110,8 @@ enum Act {
     ButtonSetup,
     /// Format › Popover Button Setup (the Inspector's popover settings).
     PopoverSetup,
+    /// Format › Show Popover (APP-09 v1.4 §2.10).
+    ShowPopover,
     /// Format › Button Bar Setup (the Inspector's button bar settings).
     ButtonBarSetup,
     Security,
@@ -2046,15 +2048,13 @@ impl App {
                 Act::PopoverSetup,
             ),
             // APP-09 v1.1 §2.5, v1.2 §2.6: enabled with a popover button
-            // selected, never checked; its effect is 🔸 (no change seen:
-            // the popover is always drawn in Layout mode), so it does
-            // nothing.
+            // selected, never checked; v1.4 §2.10: shows its popover again.
             it(
                 "Afficher popover",
                 "Show Popover",
                 "",
                 ds.can_popover_setup(),
-                Act::None,
+                Act::ShowPopover,
             ),
             it(
                 "Configuration de la barre de boutons",
@@ -3163,6 +3163,7 @@ impl App {
             Act::SlideSetup => ds.open_slide_setup(),
             Act::ButtonSetup => ds.open_button_setup_selected(),
             Act::PopoverSetup => ds.open_popover_setup(),
+            Act::ShowPopover => ds.show_popover(),
             Act::ButtonBarSetup => ds.open_button_bar_setup(),
             Act::WebSetup => ds.open_web_setup_selected(d),
             Act::PortalSetup => ds.open_portal_setup_selected(d),
