@@ -21,8 +21,9 @@ use super::image::unfilter;
 use super::{Dict, Lex, MAX_VALUES, PdfObj, find_last, lookup};
 use crate::xlsx::inflate_max;
 
-/// The most bytes read out of one file, streams read twice counted twice:
-/// it bounds the time and the memory. Past it the text read so far stands.
+/// The most work done for one file, some unit per byte read, value copied
+/// or entry built, streams read twice counted twice: it bounds the time and
+/// the memory. Past it the text read so far stands.
 const MAX_WORK: usize = 64 << 20;
 /// Form XObjects nested deeper than this are not drawn.
 const MAX_FORMS: u8 = 8;
@@ -216,6 +217,17 @@ fn matrix_of(d: &PdfObj, key: &str) -> Option<Matrix> {
     }
 }
 
+/// The values and bytes of `o`: what a copy costs.
+fn weight(o: &PdfObj) -> usize {
+    1 + match o {
+        PdfObj::Name(n) => n.len(),
+        PdfObj::Str(s) => s.len(),
+        PdfObj::Array(a) => a.iter().map(weight).sum(),
+        PdfObj::Dict(d) => d.iter().map(|(k, v)| k.len() + weight(v)).sum(),
+        _ => 0,
+    }
+}
+
 enum Token {
     Value(PdfObj),
     Operator(String),
@@ -321,6 +333,11 @@ impl<'a> Doc<'a> {
         left.map(|_| ())
     }
 
+    /// [`Doc::spend`] for all that `lx` went through since `from`.
+    fn spend_read(&mut self, lx: &Lex, from: usize) -> Option<()> {
+        self.spend(lx.at.max(lx.far).saturating_sub(from))
+    }
+
     /// Reads the cross-reference section at `at`; its trailer.
     fn section(&mut self, at: usize) -> Option<Dict> {
         let mut lx = Lex::new(self.data, at);
@@ -382,6 +399,7 @@ impl<'a> Doc<'a> {
                     2 => Loc::In(u32::try_from(place).ok()?, number(&row[a + b..]) as usize),
                     _ => continue,
                 };
+                self.spend(16)?;
                 self.objects.entry(n).or_insert(loc);
             }
         }
@@ -399,7 +417,7 @@ impl<'a> Doc<'a> {
                 let at = pack.index.get(i).filter(|e| e.0 == n)?.1;
                 let mut lx = Lex::new(&pack.data, at);
                 let v = lx.value();
-                self.spend(lx.at.saturating_sub(at))?;
+                self.spend_read(&lx, at)?;
                 Some((v?, None))
             }
         }
@@ -408,18 +426,22 @@ impl<'a> Doc<'a> {
     /// The object written at `at`, which must be object `n` if given.
     fn object_at(&mut self, at: usize, n: Option<u32>, depth: u8) -> Option<Found<'a>> {
         let mut lx = Lex::new(self.data, at);
-        let found = lx.uint()?;
-        if n.is_some_and(|n| u64::from(n) != found) {
-            return None;
-        }
-        lx.uint()?;
-        if lx.word() != "obj" {
-            return None;
-        }
-        let v = lx.value();
-        self.spend(lx.at.saturating_sub(at))?;
-        let v = v?;
-        if !matches!(v, PdfObj::Dict(_)) || lx.word() != "stream" {
+        let head = (|| {
+            let found = lx.uint()?;
+            if n.is_some_and(|n| u64::from(n) != found) {
+                return None;
+            }
+            lx.uint()?;
+            if lx.word() != "obj" {
+                return None;
+            }
+            let v = lx.value()?;
+            let stream = matches!(v, PdfObj::Dict(_)) && lx.word() == "stream";
+            Some((v, stream))
+        })();
+        self.spend_read(&lx, at)?;
+        let (v, stream) = head?;
+        if !stream {
             return Some((v, None));
         }
         let from = match self.data.get(lx.at..)? {
@@ -463,8 +485,18 @@ impl<'a> Doc<'a> {
     fn resolve(&mut self, o: &PdfObj) -> Option<PdfObj> {
         match o {
             PdfObj::Ref(n, _) => Some(self.object(*n, 0)?.0),
-            o => Some(o.clone()),
+            o => {
+                self.spend(weight(o))?;
+                Some(o.clone())
+            }
         }
+    }
+
+    /// Entry `name` of a dictionary that a content stream looks up any
+    /// number of times; `None` when the work ran out.
+    fn named<'d>(&mut self, d: &'d PdfObj, name: &str) -> Option<Option<&'d PdfObj>> {
+        self.spend(d.dict().map_or(0, <[_]>::len))?;
+        Some(d.get(name))
     }
 
     /// Entry `key` of `o`, resolved.
@@ -501,7 +533,11 @@ impl<'a> Doc<'a> {
                     let p = params.get(i).and_then(|p| self.resolve(p));
                     unpredict(out?, &p.unwrap_or(PdfObj::Null))?
                 }
-                "ASCII85Decode" => ascii85(&data)?,
+                "ASCII85Decode" => {
+                    let out = ascii85(&data, self.left);
+                    self.spend(out.as_ref().map_or(data.len(), Vec::len))?;
+                    out?
+                }
                 _ => return None,
             };
         }
@@ -611,7 +647,10 @@ impl<'a> Doc<'a> {
                     st.size = n(1);
                     if let Some(name) = args.first().and_then(PdfObj::name) {
                         if !fonts.contains_key(name) {
-                            let f = font_dict.get(name).and_then(|f| self.font(f));
+                            let Some(f) = self.named(&font_dict, name) else {
+                                return;
+                            };
+                            let f = f.and_then(|f| self.font(f));
                             fonts.insert(name.into(), f);
                         }
                         st.font = fonts.get(name).cloned().flatten();
@@ -635,8 +674,11 @@ impl<'a> Doc<'a> {
                     }
                 }
                 "Do" if forms < MAX_FORMS => {
-                    let form = args.first().and_then(PdfObj::name);
-                    let form = form.and_then(|n| form_dict.get(n)?.reference());
+                    let name = args.first().and_then(PdfObj::name).unwrap_or("");
+                    let Some(form) = self.named(&form_dict, name) else {
+                        return;
+                    };
+                    let form = form.and_then(PdfObj::reference);
                     if let Some((form, Some(raw))) = form.and_then(|n| self.object(n, 0))
                         && form.get("Subtype").and_then(PdfObj::name) == Some("Form")
                         && let Some(body) = form.dict().and_then(|d| self.decode(d, raw))
@@ -681,7 +723,7 @@ impl<'a> Doc<'a> {
                 let (code, len) = font.code(rest);
                 rest = rest.get(len..).unwrap_or_default();
                 let t = font.text(code);
-                self.spend(t.len() + 1)?;
+                self.spend(t.len() + 1 + font.spaces.len())?;
                 out.push(&t);
                 let mut w = font.advance(code) * st.size + st.char_gap;
                 if len == 1 && code == 32 {
@@ -753,9 +795,10 @@ impl<'a> Doc<'a> {
         };
         match op {
             "endcodespacerange" => {
-                for r in args.as_chunks::<2>().0.iter().take(100) {
+                for r in args.as_chunks::<2>().0 {
                     if let (PdfObj::Str(a), PdfObj::Str(b)) = (&r[0], &r[1])
                         && (1..=4).contains(&a.len())
+                        && map.spaces.len() < 100
                     {
                         map.spaces.push((a.len(), number(a), number(b)));
                     }
@@ -863,6 +906,8 @@ impl<'a> Doc<'a> {
     }
 
     fn simple(&mut self, d: &PdfObj) -> Option<Font> {
+        // Its 256 codes.
+        self.spend(4096)?;
         let kind = d.get("Subtype")?.name()?;
         let name = d.get("BaseFont").and_then(PdfObj::name).unwrap_or("");
         let encoding = self.entry(d, "Encoding");
@@ -888,7 +933,7 @@ impl<'a> Doc<'a> {
                 match o {
                     PdfObj::Num(v) => at = *v as usize,
                     PdfObj::Name(n) => {
-                        self.spend(256)?;
+                        self.spend(256 * n.split('_').count())?;
                         if let Some(c) = codes.get_mut(at) {
                             *c = glyph_text(n);
                         }
@@ -981,7 +1026,8 @@ fn unpredict(mut data: Vec<u8>, p: &PdfObj) -> Option<Vec<u8>> {
     Some(data)
 }
 
-fn ascii85(data: &[u8]) -> Option<Vec<u8>> {
+/// `None` past `max` bytes, too.
+fn ascii85(data: &[u8], max: usize) -> Option<Vec<u8>> {
     let mut out = vec![];
     let mut group: Vec<u32> = vec![];
     let value = |g: &[u32]| {
@@ -990,6 +1036,9 @@ fn ascii85(data: &[u8]) -> Option<Vec<u8>> {
             .to_be_bytes()
     };
     for &c in data {
+        if out.len() > max {
+            return None;
+        }
         match c {
             b'~' => break,
             b'z' if group.is_empty() => out.extend([0; 4]),

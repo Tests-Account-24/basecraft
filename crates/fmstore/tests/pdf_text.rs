@@ -236,3 +236,104 @@ fn hostile_files() {
     text(&classic(&o, ""));
     assert!(start.elapsed().as_secs() < 120, "{:?}", start.elapsed());
 }
+
+/// `text` in bounded time; what each of these files costs is far over the
+/// limit when one of its steps is not counted as work.
+fn bounded(what: &str, objects: &[Vec<u8>]) {
+    let start = std::time::Instant::now();
+    text(&classic(objects, ""));
+    let took = start.elapsed();
+    eprintln!("{what}: {took:?}");
+    assert!(took.as_secs() < 30, "{what}: {took:?}");
+}
+
+fn flate(dict: &str, data: &[u8]) -> Vec<u8> {
+    stream(&format!("{dict} /Filter /FlateDecode"), &zlib(data))
+}
+
+/// The codespace ranges of a whole map, not of one operator.
+#[test]
+fn hostile_codespace() {
+    let map = "1 begincodespacerange <01> <00> endcodespacerange ".repeat(20_000);
+    let content = format!("BT /F1 1 Tf <{}> Tj ET", "41".repeat(200_000));
+    let font = "<< /Subtype /Type0 /ToUnicode 6 0 R >>";
+    let mut o = page(b"", &[font], vec![flate("", map.as_bytes())]);
+    o[3] = flate("", content.as_bytes());
+    bounded("codespace", &o);
+}
+
+/// Forms drawn over and over: the page's resources, the look-ups in them,
+/// a font read again, blanks around the form's object.
+#[test]
+fn hostile_draws() {
+    let page_of = |resources: &str, draws: usize, x: Vec<u8>| {
+        let mut o = page(b"", &[], vec![x]);
+        o[1] = format!("<< /Kids [3 0 R] /Resources << {resources} >> >>").into_bytes();
+        o[3] = flate("", &b"/X Do ".repeat(draws));
+        o
+    };
+    let x = "/XObject << /X 5 0 R >>";
+    let form = || stream("/Subtype /Form", b" ");
+    let big = format!("{x} /A [{}]", "0 ".repeat(40_000));
+    bounded("resources", &page_of(&big, 40_000, form()));
+    let names: String = (0..100_000).map(|i| format!("/N{i} 0 ")).collect();
+    let all = format!("/XObject << {names} >>");
+    bounded("look-ups", &page_of(&all, 200_000, form()));
+    let font = "/Subtype /Form /Resources << /Font << /F << /Subtype /Type1 >> >> >>";
+    bounded("fonts", &page_of(x, 200_000, stream(font, b"/F 1 Tf")));
+    for object in ["<< >>", "5"] {
+        let blank = [object.as_bytes(), &vec![b' '; 4 << 20]].concat();
+        bounded("blanks", &page_of(x, 100_000, blank));
+    }
+}
+
+#[test]
+fn hostile_glyph_names() {
+    let name = format!("/{} ", "g1_".repeat(20_000));
+    let list = format!("<< /Differences [0 {}] >>", name.repeat(300));
+    let font = "<< /Subtype /Type1 /Encoding 6 0 R >>";
+    let o = page(b"/F1 1 Tf", &[font], vec![list.into_bytes()]);
+    bounded("glyph names", &o);
+}
+
+/// What `ASCII85Decode` and a cross-reference stream build counts too.
+#[test]
+fn hostile_memory() {
+    let ascii85 = |zeros: usize| {
+        let mut a = vec![b'z'; zeros];
+        for g in b"BT /F1 1 Tf (x) Tj ET   ".as_chunks::<4>().0 {
+            let n = u32::from_be_bytes(*g);
+            a.extend((0..5).rev().map(|i| b'!' + (n / 85u32.pow(i) % 85) as u8));
+        }
+        let mut o = page(b"", &[HELVETICA], vec![]);
+        o[3] = stream("/Filter [/FlateDecode /ASCII85Decode]", &zlib(&a));
+        text(&classic(&o, ""))
+    };
+    assert_eq!(ascii85(10), "x");
+    assert_eq!(ascii85(17 << 20), "");
+
+    let table = |rows: usize| {
+        let (mut out, at) = body(&page(b"BT /F1 1 Tf (x) Tj ET", &[HELVETICA], vec![]));
+        let mut d: Vec<u8> = at.iter().flat_map(|&a| (a as u16).to_be_bytes()).collect();
+        d.resize(2 * rows, 0);
+        let x = out.len();
+        out.extend(
+            b"6 0 obj
+",
+        );
+        let dict = format!("/W [0 2 0] /Index [1 {rows}] /Root 1 0 R");
+        out.extend(flate(&dict, &d));
+        out.extend(
+            format!(
+                "
+startxref
+{x}
+"
+            )
+            .bytes(),
+        );
+        text(&out)
+    };
+    assert_eq!(table(1000), "x");
+    assert_eq!(table(5_000_000), "");
+}

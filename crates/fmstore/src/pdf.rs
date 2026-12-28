@@ -2061,6 +2061,8 @@ fn write_dict(d: &[(String, PdfObj)]) -> String {
 struct Lex<'a> {
     d: &'a [u8],
     at: usize,
+    /// The furthest it looked for `n g R`, before going back to `at`.
+    far: usize,
     /// Arrays and dictionaries open around the value being read.
     depth: usize,
     /// The values it may still read.
@@ -2083,6 +2085,7 @@ impl<'a> Lex<'a> {
         Lex {
             d,
             at,
+            far: at,
             depth: 0,
             left: MAX_VALUES,
         }
@@ -2257,6 +2260,7 @@ impl<'a> Lex<'a> {
                 {
                     return Some(PdfObj::Ref(n, u16::try_from(g).ok()?));
                 }
+                self.far = self.far.max(self.at);
                 self.at = back;
                 Some(PdfObj::Num(v))
             }
