@@ -716,7 +716,9 @@ pub struct Step {
     /// Bytes 22–23 (Go to Record 1 / 2 / 5, If / Else positions, Go to
     /// Layout 5).
     pub param: u16,
-    /// Bytes 24–25 (Set Error Capture On: 3).
+    /// Byte 25 bit `10`: a breakpoint (SCR-02 v1.3.1 §2.6.1).
+    pub breakpoint: bool,
+    /// Bytes 24–25 (Set Error Capture On: 3), without [`BREAKPOINT`].
     pub param2: u16,
     /// Bytes 6–15.
     pub reference: Option<ObjRef>,
@@ -744,6 +746,9 @@ pub struct Step {
     /// raw, kept as read.
     pub raw: BTreeMap<u8, Vec<u8>>,
 }
+
+/// [`Step::breakpoint`] in bytes 24–25.
+const BREAKPOINT: u16 = 0x0010;
 
 /// One stored find request (SCR-15 §2.3): criteria combined with AND.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -776,7 +781,8 @@ pub fn encode_step(s: &Step) -> Result<[u8; STEP_LEN], ScriptError> {
     r[18..20].copy_from_slice(&s.repetition.to_be_bytes());
     r[20..22].copy_from_slice(&code.to_be_bytes());
     r[22..24].copy_from_slice(&s.param.to_be_bytes());
-    r[24..26].copy_from_slice(&s.param2.to_be_bytes());
+    let param2 = s.param2 | if s.breakpoint { BREAKPOINT } else { 0 };
+    r[24..26].copy_from_slice(&param2.to_be_bytes());
     r[26..].copy_from_slice(&s.flags.to_be_bytes());
     Ok(r)
 }
@@ -821,7 +827,8 @@ fn step_of_record(r: &[u8; STEP_LEN], number: u16) -> Result<Step, ScriptError> 
         code: code.unsigned_abs(),
         enabled: code >= 0,
         param: u(22),
-        param2: u(24),
+        breakpoint: u(24) & BREAKPOINT != 0,
+        param2: u(24) & !BREAKPOINT,
         reference,
         repetition: u(18),
         flags: u(26),

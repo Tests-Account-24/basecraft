@@ -123,8 +123,12 @@ All notable changes to BaseCraft are listed here. The format follows
 - Script breakpoints are set in the Script Workspace's margin only while the
   Script Debugger is open, and belong to the script's unsaved changes until it is
   saved. They stay on their step when steps are added, moved or deleted. Remove
-  Breakpoints clears those of the paused script only. Breakpoints last for the
-  session: they are not written to the file.
+  Breakpoints clears those of the paused script only. Breakpoints are saved in
+  the file, with the script, as FileMaker stores them; setting or removing one
+  from the debugger needs the right to edit scripts.
+- Disable Script Triggers works only while the Script Debugger is open, and is off
+  again once it closes; the menu item has no check mark. Closing the debugger lets
+  a stopped script run to its end without stopping at breakpoints.
 - ODBC import steps pasted with `FieldOptions="0"` import without auto-enter, as
   in FileMaker; 0.1.0 to 0.1.2 followed the `AutoEnter` attribute.
 - Replace Field Contents, Relookup Field Contents and Revert Record/Request steps

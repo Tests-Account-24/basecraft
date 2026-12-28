@@ -134,7 +134,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-12 Number functions | ✅ v1.0 | ✅ `cal01`: 314 rows | 🟡 `calc` (not Pi, SetPrecision) |
 | CAL-17 Logical functions | ✅ v1.0 | ✅ `cal01`: 303 rows | 🟡 If/Case/Choose, While, Evaluate, IsValid… on cal01 |
 | REC-03c Full weight table | ✅ v1.0 | ✅ `fmcollate` | ✅ `calc`, `engine`, `fmp12` |
-| FND-01 Find requests | ✅ v1.1 | ✅ `fmfind`: 186 vectors | ✅ `engine` |
+| FND-01 Find requests | ✅ v1.1, v1.6 (J20) | ✅ `fmfind`: 186 vectors | ✅ `engine` |
 | FND-04 Record sort | ✅ v1.0 | ✅ `fmfind`: 73 vectors | ✅ `engine` |
 | FND-03 Related finds | ✅ v1.0 | ✅ `fmfind`: 41 vectors | ✅ `engine` |
 | FND-05 Found sets | ✅ v1.0 | ✅ `fmfind`: 34 vectors | ✅ `engine` |
@@ -143,8 +143,8 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | REC-06 Serials and UUIDs | ✅ v1.5 | ✅ `fmstore` + `cal01` | ✅ `engine` (creation, commit, duplicate, `0C` on save), app, scripts, `Get ( UUID )`; v1.3 `Length` of a text serial in a number field; serials on commit given before validation |
 | REC-02 Global fields | ✅ v1.3 | ✅ `fmstore` + `fmfind` | ✅ `t/08` read and written by `fmstore`, no record opening, unstored calculations, relationships (a typed global on field exit), finds; « Ne pas évaluer… » honoured in every context |
 | REC-07 Locking and transactions | ✅ v1.5 | ✅ `fmstore` | ✅ `script` (revert on error by the v1.3 rule, editor check, locks between windows, Revert and Open options, errors at commit; records copied at Open Transaction; v1.5: the Script Workspace adds Open Transaction with its Commit Transaction) |
-| SCR-01 Script storage | ✅ v1.1 | ✅ `fmstore` | 🟡 branch positions, stored sort orders, name index keys |
-| SCR-02 Script execution | ✅ v1.2 (§2.6 Script Debugger, §2.6.1 breakpoints) | ✅ `fmstore::runtime` | ✅ call stack, variables (`callstack`); Script Debugger: Pause on Error, Set Next Step, breakpoints (session only) |
+| SCR-01 Script storage | ✅ v1.1, v1.3.2 | ✅ `fmstore` | 🟡 branch positions, stored sort orders, name index keys |
+| SCR-02 Script execution | ✅ v1.3.1 (§2.6 Script Debugger, §2.6.1 breakpoints) | ✅ `fmstore::runtime` | ✅ call stack, variables (`callstack`); Script Debugger: Pause on Error, Set Next Step, breakpoints (saved in the file), Disable Script Triggers |
 | SCR-03 / SCR-05 Errors | ✅ v1.0 | ✅ `fmstore::runtime` | 🟡 `LastError`, error capture, alerts, the error state around trigger scripts (`callstack`) |
 | SCR-10 Control steps | ✅ v1.0 | ✅ `fmstore` | ✅ |
 | SCR-14 Records steps | ✅ v1.1 | ✅ `fmstore` | 🟡 New, Duplicate, Open, Delete, Revert; Commit's « skip validation »; Set Field By Name's names (`recordsteps`) |

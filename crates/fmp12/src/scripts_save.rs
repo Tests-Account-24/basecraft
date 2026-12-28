@@ -473,7 +473,11 @@ impl Step {
         };
         self.raw[20..22].copy_from_slice(&signed.to_be_bytes());
         self.raw[22..24].copy_from_slice(&self.arg.to_be_bytes());
-        self.raw[24..28].copy_from_slice(&self.options.to_be_bytes());
+        let mut o = self.options;
+        if self.breakpoint {
+            o |= opt::BREAKPOINT;
+        }
+        self.raw[24..28].copy_from_slice(&o.to_be_bytes());
     }
 
     fn write_params(&mut self) {
@@ -1161,6 +1165,64 @@ mod tests {
         assert!(b.windows(8).any(|w| w == entry(2)));
         assert!(b.ends_with(&entry(1)));
         assert_eq!(crate::scripts::sort_spec(&b), keys);
+    }
+
+    /// SCR-02 v1.3.1 §2.6.1, D23: its two records of Go to Record [First].
+    /// A breakpoint is byte 25 bit `10`, not an option; an edit of another
+    /// step or a copy of the script keeps it.
+    #[test]
+    fn breakpoints_are_stored_in_the_record() {
+        let hex = |s: &str| -> Vec<u8> {
+            (0..s.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+                .collect()
+        };
+        let plain = hex("02010200000000000000000000000000000000000010000100000082");
+        let marked = hex("02010200000000000000000000000000000000000010000100100082");
+        let blank = File::from_bytes(include_bytes!("../assets/blank.fmp12").to_vec()).unwrap();
+        let first = crate::scripts::step_from(plain.clone(), RawParams::default());
+        let save = |f: &File, s: Vec<Script>| {
+            let b = save_scripts(f, &s).unwrap();
+            let f = File::from_bytes(b).unwrap();
+            let s = crate::scripts::scripts(&f).unwrap();
+            (f, s)
+        };
+        let script = Script {
+            id: 1,
+            name: "TT".into(),
+            options: 0,
+            steps: vec![Step::new(id::BEEP), first],
+        };
+        let (f, mut s) = save(&blank, vec![script]);
+        assert_eq!(s[0].steps[1].raw[4..], plain[4..]);
+        s[0].steps[1].breakpoint = true;
+        let (f, mut s) = save(&f, s);
+        let st = &s[0].steps[1];
+        assert_eq!(st.raw, marked);
+        assert_eq!((st.breakpoint, st.options, st.arg), (true, 0x82, 1));
+        // Nothing edited: the same bytes. Another step edited: kept.
+        assert_eq!(save_scripts(&f, &s).unwrap(), f.bytes());
+        s[0].steps[0].enabled = false;
+        s[0].steps.insert(0, Step::new(id::BEEP));
+        // A copy of the script has it too.
+        let mut copy = s[0].clone();
+        (copy.id, copy.name) = (2, "TT Copy".into());
+        s.push(copy);
+        let (f, mut s) = save(&f, s);
+        for s in &s {
+            let on: Vec<bool> = s.steps.iter().map(|s| s.breakpoint).collect();
+            assert_eq!(on, [false, false, true], "{}", s.name);
+            assert_eq!(s.steps[2].raw, marked);
+        }
+        // `fmstore` reads and writes it apart from the parameter.
+        let r = fmstore::scripts::decode_steps(&marked).unwrap();
+        assert_eq!((r[0].breakpoint, r[0].param, r[0].param2), (true, 1, 0));
+        assert_eq!(fmstore::scripts::encode_step(&r[0]).unwrap()[..], marked);
+        s[0].steps[2].breakpoint = false;
+        let (_, s) = save(&f, s);
+        assert_eq!(s[0].steps[2].raw, plain);
+        assert!(s[1].steps[2].breakpoint);
     }
 
     /// FileMaker 26 ignores a stored sort order and refuses stored finds

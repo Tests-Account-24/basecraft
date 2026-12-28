@@ -449,7 +449,7 @@ The trailing zeros of the last record are trimmed.
 | 6–19 | inline references (below); bytes between them are uninitialised |
 | 20–21 | step id, i16 BE; **negative = disabled** (`FF A3` = disabled Beep) |
 | 22–23 | u16: index (0-based) of the step closing the block for If, Else If, Else, Loop, Exit Loop If (End Loop: its Loop); destination kind for Go to Layout (1 original, 3 name by calculation, 4 number by calculation, 5 layout) and Go to Record/Request/Page (1 first, 2 last, 3 previous, 4 next, 5 by calculation) |
-| 24–27 | u32 options = XML `<Options>` |
+| 24–27 | u32 options = XML `<Options>`. Bit `0x10_0000` (byte 25 bit `10`) of a script's step = a breakpoint, not part of the XML `<Options>` (SCR-02 v1.3.1 §2.6.1; seen on Go to Record; no known step uses it as an option) |
 
 Inline references are length-prefixed: an object id is the length of its
 path integer, then the path integer (`02 01 0B` = 11, `03 02 80 00` =

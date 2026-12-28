@@ -110,6 +110,11 @@ pub mod opt {
     /// Enter Find/Browse Mode: pause; Perform Find/Sort/Enter Find Mode: restore.
     pub const PAUSE: u32 = 0x100_0000;
     pub const RESTORE: u32 = 0x200_0000;
+    /// Script Debugger: a breakpoint on a script's step, record byte 25
+    /// bit `10` (SCR-02 v1.3.1 §2.6.1; 🔸 seen on Go to Record only). No
+    /// known step has an option there. In [`Step::breakpoint`](super::Step),
+    /// never in its options.
+    pub const BREAKPOINT: u32 = 0x10_0000;
 }
 
 /// The parameter sub-tree of one step: `[S].[5].[n]` (or `[obj].[17]` for a
@@ -410,6 +415,8 @@ pub struct Step {
     /// Script step type id (e.g. 39 = Sort Records), see [`step_name`].
     pub id: u16,
     pub enabled: bool,
+    /// A breakpoint of the Script Debugger ([`opt::BREAKPOINT`]).
+    pub breakpoint: bool,
     /// Step option bits as shown in FileMaker's XML `<Options>` ([`opt`]).
     pub options: u32,
     /// Record bytes 22–23: index (0-based) of the step closing the block for
@@ -683,6 +690,7 @@ pub(crate) fn step_from(raw: Vec<u8>, raw_params: RawParams) -> Step {
     let mut s = Step {
         id: signed.unsigned_abs(),
         enabled: signed >= 0,
+        breakpoint: false,
         arg: u16::from_be_bytes([r[22], r[23]]),
         options: u32::from_be_bytes([r[24], r[25], r[26], r[27]]),
         raw,
@@ -827,7 +835,10 @@ fn read_scripts(file: &File, params: bool) -> Result<Vec<Script>, Error> {
             .map(|(i, c)| {
                 let n = step_number(c).or(Some(i as u32 + 1).filter(|n| !named.contains(n)));
                 let params = n.and_then(|n| r.params.remove(&n)).unwrap_or_default();
-                step_from(c.to_vec(), params)
+                let mut st = step_from(c.to_vec(), params);
+                st.breakpoint = st.options & opt::BREAKPOINT != 0;
+                st.options &= !opt::BREAKPOINT;
+                st
             })
             .collect();
     }
