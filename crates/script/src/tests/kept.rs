@@ -1,0 +1,780 @@
+//! Values a step reads, writes back or passes on, in a French file (D/M/Y
+//! dates, decimal comma) and on a repetition other than the first: none is
+//! changed or lost on the way.
+
+use super::datafiles::{FileHost, host, run, st};
+use super::steps::{calc, exit_c, go, rawp, var_c};
+use super::*;
+use crate::files::encode_path_list;
+use crate::steps::sid;
+use fmp12::schema::{DataType, DateOrder, Locale};
+use fmp12::schema_edit::FieldSpec;
+
+const WHOLE: u32 = 0x1000;
+const SILENT: u32 = 0x80;
+
+/// A French file made with the schema editor: `Keep` with Nom (text),
+/// Echu (date) and Prix (number), three repetitions each. Three records.
+struct Keep {
+    h: TestHost,
+    t: u32,
+    to: u32,
+    nom: u32,
+    echu: u32,
+    prix: u32,
+}
+
+fn french() -> Locale {
+    Locale {
+        language: 24,
+        date_order: DateOrder::Dmy,
+        decimal: ',',
+        am: String::new(),
+        pm: String::new(),
+        ..Locale::default()
+    }
+}
+
+fn keep_with(change: impl Fn(&mut FieldSpec)) -> Keep {
+    // The file's formats are the active ones (LOC-01 §2.4.1).
+    calc::functions::set_use_system_formats(false);
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Keep").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let mut add = |name: &str, dt| {
+        let mut s = FieldSpec::new(name, dt);
+        s.storage.repetitions = 3;
+        change(&mut s);
+        db.add_field(&mut file, t, &s).unwrap()
+    };
+    let nom = add("Nom", DataType::Text);
+    let echu = add("Echu", DataType::Date);
+    let prix = add("Prix", DataType::Number);
+    db.locale = french();
+    for (n, e, p) in [
+        ("a", "05/12/2026", "1,5"),
+        ("b", "31/12/2026", "15"),
+        ("c", "12/05/2026", "2,25"),
+    ] {
+        let r = db.new_record(t).unwrap();
+        db.set_values(t, r, &[(nom, n.into()), (echu, e.into()), (prix, p.into())]);
+    }
+    let to = db.occurrences[0].id;
+    let layout = db.layouts[0].id;
+    db.layouts[0].objects = [nom, echu, prix]
+        .iter()
+        .map(|&f| fmp12::layouts::LayoutObject {
+            id: u64::from(f),
+            kind: 1,
+            field: Some((0x104000 | u64::from(to), f.into(), 1)),
+            ..Default::default()
+        })
+        .collect();
+    let win = Window::new(&db, layout);
+    let h = TestHost {
+        win,
+        db,
+        ..TestHost::new(&[])
+    };
+    Keep {
+        h,
+        t,
+        to,
+        nom,
+        echu,
+        prix,
+    }
+}
+
+fn keep() -> Keep {
+    keep_with(|_| {})
+}
+
+impl Keep {
+    fn at(&self, field: u32, repetition: u16) -> FieldRef {
+        FieldRef {
+            to: self.to,
+            field,
+            repetition: repetition.into(),
+        }
+    }
+    /// The text record `r` stores.
+    fn text(&self, r: usize, f: u32, rep: u32) -> String {
+        let t = self.h.db.table(self.t).unwrap();
+        let v = t.records[r].values.get(&engine::rep_key(f, rep));
+        v.cloned().unwrap_or_default()
+    }
+    fn put(&mut self, r: usize, f: u32, rep: u32, v: &str) {
+        let key = engine::rep_key(f, rep);
+        self.h.db.set_values(self.t, r, &[(key, v.into())]);
+    }
+    /// A raw step on repetition `rep` of field `f`.
+    fn on(&self, id: u16, f: u32, rep: u8, calcs: &[&str], options: u32) -> Step {
+        let calcs: Vec<Calc> = calcs.iter().map(|c| calc(&self.h, c)).collect();
+        let mut s = raw_step(id, self.to, f, &calcs, options);
+        s.raw[19] = rep;
+        s
+    }
+    fn set(&self, f: u32, src: &str) -> Step {
+        step(
+            id::SET_FIELD,
+            StepParams::SetField {
+                field: Some(self.at(f, 1)),
+                value: Some(calc(&self.h, src)),
+                repetition: None,
+            },
+        )
+    }
+    fn find(&self, id: u16, requests: &[&[(u32, &str)]]) -> Step {
+        let one = |c: &&[(u32, &str)]| FindRequest {
+            omit: false,
+            criteria: c
+                .iter()
+                .map(|&(f, t)| (self.at(f, 1), t.to_string()))
+                .collect(),
+        };
+        find_step(id, requests.iter().map(one).collect())
+    }
+    fn found(&self) -> String {
+        let f = self.h.win.found.iter();
+        f.map(|&r| self.text(r, self.nom, 1)).collect()
+    }
+}
+
+fn input(target: Target) -> DialogInput {
+    DialogInput {
+        target,
+        label: None,
+        password: false,
+    }
+}
+
+fn dialog(inputs: [DialogInput; 3]) -> Step {
+    let ok = DialogButton {
+        label: Some(c("\"OK\"")),
+        commit: true,
+    };
+    step(
+        id::SHOW_CUSTOM_DIALOG,
+        StepParams::ShowCustomDialog {
+            title: None,
+            message: None,
+            buttons: vec![ok],
+            inputs,
+        },
+    )
+}
+
+/// Show Custom Dialog, OK with nothing typed: a date, a decimal number, a
+/// second repetition and a date variable are as they were.
+#[test]
+fn a_dialog_accepted_as_is_changes_nothing() {
+    let mut k = keep();
+    k.put(0, k.nom, 2, "deux");
+    let d = dialog([
+        input(Target::Field(k.at(k.echu, 1))),
+        input(Target::Field(k.at(k.prix, 1))),
+        input(Target::Field(k.at(k.nom, 2))),
+    ]);
+    let (_, o) = go(&mut k.h, vec![d]);
+    assert_eq!(o.last_error, 0);
+    let shown: Vec<&str> = k.h.dialogs[0].inputs.iter().map(|i| i.2.as_str()).collect();
+    assert_eq!(shown, ["05/12/2026", "1,5", "deux"]);
+    assert_eq!(k.text(0, k.echu, 1), "05/12/2026");
+    assert_eq!(k.text(0, k.prix, 1), "1,5");
+    assert_eq!([k.text(0, k.nom, 1), k.text(0, k.nom, 2)], ["a", "deux"]);
+    // A variable holding a date: put back in the field, 5 December.
+    let mut k = keep();
+    let steps = vec![
+        var_c(&k.h, "$d", "Keep::Echu"),
+        dialog([
+            input(Target::Variable("$d".into())),
+            DialogInput::default(),
+            DialogInput::default(),
+        ]),
+        k.set(k.echu, "$d"),
+    ];
+    go(&mut k.h, steps);
+    assert_eq!(k.text(0, k.echu, 1), "05/12/2026");
+}
+
+/// Copy, Cut, Clear and Paste: the field's own text, of its repetition.
+#[test]
+fn the_clipboard_keeps_the_files_formats_and_the_repetition() {
+    let mut k = keep();
+    for (f, from, to) in [(k.echu, 0, 2), (k.prix, 0, 1)] {
+        let text = k.text(from, f, 1);
+        k.h.win.current = from;
+        let copy = k.on(sid::COPY, f, 1, &[], WHOLE);
+        let (e, _) = go(&mut k.h, vec![copy]);
+        assert_eq!(e.clipboard.as_deref(), Some(text.as_str()));
+        let go_to = step(
+            id::GO_TO_RECORD,
+            StepParams::GoToRecord {
+                dest: fmp12::scripts::RecordDest::ByCalc(c(&(to + 1).to_string())),
+                exit_after_last: false,
+                dialog: false,
+            },
+        );
+        k.h.win.current = from;
+        let steps = vec![
+            k.on(sid::COPY, f, 1, &[], WHOLE),
+            go_to,
+            k.on(id::PASTE, f, 1, &[], WHOLE),
+        ];
+        go(&mut k.h, steps);
+        assert_eq!(k.text(to, f, 1), text);
+    }
+    k.h.win.current = 0;
+    k.put(0, k.nom, 2, "deux");
+    let cut = k.on(sid::CUT, k.nom, 2, &[], WHOLE);
+    let (e, _) = go(&mut k.h, vec![cut]);
+    assert_eq!(e.clipboard.as_deref(), Some("deux"));
+    assert_eq!([k.text(0, k.nom, 1), k.text(0, k.nom, 2)], ["a", ""]);
+    k.put(0, k.nom, 2, "deux");
+    let clear = k.on(sid::CLEAR, k.nom, 2, &[], WHOLE);
+    go(&mut k.h, vec![clear]);
+    assert_eq!([k.text(0, k.nom, 1), k.text(0, k.nom, 2)], ["a", ""]);
+}
+
+/// Insert Calculated Result with no selection adds to repetition 2's own
+/// text.
+#[test]
+fn an_insert_on_repetition_two_keeps_its_text() {
+    let mut k = keep();
+    k.put(0, k.nom, 2, "deux");
+    let ins = k.on(id::INSERT_CALCULATED_RESULT, k.nom, 2, &["\"!\""], 0);
+    let (_, o) = go(&mut k.h, vec![ins]);
+    assert_eq!(o.last_error, 0);
+    assert_eq!([k.text(0, k.nom, 1), k.text(0, k.nom, 2)], ["a", "deux!"]);
+}
+
+/// Validation « in range », always and strict, on dates and decimals in
+/// the file's formats.
+#[test]
+fn set_field_checks_ranges_in_the_files_formats() {
+    let mut k = keep_with(|s| {
+        s.validation.always = true;
+        s.validation.allow_override = false;
+        s.validation.range = match s.data_type {
+            DataType::Date => Some(("01/12/2026".into(), "31/12/2026".into())),
+            DataType::Number => Some(("0,5".into(), "9,5".into())),
+            _ => None,
+        };
+    });
+    for (f, src, want) in [
+        (k.echu, "Date ( 12 ; 15 ; 2026 )", 0),
+        (k.echu, "Date ( 1 ; 12 ; 2027 )", 503),
+        (k.echu, "Date ( 5 ; 12 ; 2026 )", 503),
+        (k.prix, "5.5", 0),
+        (k.prix, "\"5,5\"", 0),
+        (k.prix, "9.75", 503),
+        (k.prix, "0.25", 503),
+    ] {
+        let s = k.set(f, src);
+        let (_, o) = go(&mut k.h, vec![s]);
+        assert_eq!(o.last_error, want, "{src}");
+    }
+    assert_eq!(k.text(0, k.echu, 1), "15/12/2026");
+    assert_eq!(k.text(0, k.prix, 1), "5,5");
+}
+
+/// A calculation giving `?`: the variable, the field, the parameter and
+/// the result are `?`, not the value they had.
+#[test]
+fn an_error_result_replaces_the_old_value() {
+    let mut k = keep();
+    let steps = vec![
+        var_c(&k.h, "$v", "\"old\""),
+        var_c(&k.h, "$v", "1 / 0"),
+        k.set(k.nom, "1 / 0"),
+        exit_c(&k.h, "$v & \"|\" & Get ( LastError )"),
+    ];
+    let (_, o) = go(&mut k.h, steps);
+    assert_eq!(o.result.to_text(), "?|0");
+    assert_eq!(k.text(0, k.nom, 1), "?");
+    let call = step(
+        id::PERFORM_SCRIPT,
+        StepParams::PerformScript {
+            script: Some(2),
+            parameter: Some(calc(&k.h, "1 / 0")),
+        },
+    );
+    let sub = vec![
+        var_c(&k.h, "$$p", "Get ( ScriptParameter )"),
+        exit_c(&k.h, "1 / 0"),
+    ];
+    let main = vec![call, exit_c(&k.h, "$$p & Get ( ScriptResult )")];
+    let mut e = Engine::new(vec![script(1, main), script(2, sub)]);
+    let o = e.perform(&mut k.h, 1, None);
+    assert_eq!(o.result.to_text(), "??");
+}
+
+/// Replace Field Contents: `with` as [`RawParams`] key 3 of `[129]`.
+fn replace(k: &Keep, f: u32, rep: u8, with: u8, calcs: &[&str], options: u32) -> Step {
+    let mut s = k.on(id::REPLACE_FIELD_CONTENTS, f, rep, calcs, options);
+    set_byte(&mut s, 1, with);
+    s
+}
+
+/// « With dialog: On »: Replace, Relookup and Revert ask first; Cancel is
+/// error 1 and leaves the data.
+#[test]
+fn steps_with_dialog_ask_before_they_overwrite() {
+    let mut k = keep();
+    let relookup = k.on(id::RELOOKUP, k.nom, 1, &[], 0);
+    for (s, silent) in [
+        (replace(&k, k.nom, 1, 3, &["\"z\""], 0), false),
+        (replace(&k, k.nom, 1, 3, &["\"z\""], SILENT), true),
+        (relookup, false),
+    ] {
+        k.h.dialogs.clear();
+        k.h.answers = VecDeque::from([DialogAnswer {
+            button: 2,
+            inputs: vec![],
+        }]);
+        let (_, o) = go(&mut k.h, vec![s.clone()]);
+        assert_eq!(k.h.dialogs.len(), usize::from(!silent), "{s:?}");
+        assert_eq!(o.last_error, u32::from(!silent));
+        let want = if silent { "zzz" } else { "abc" };
+        assert_eq!(k.found(), want);
+        for (r, n) in ["a", "b", "c"].iter().enumerate() {
+            k.put(r, k.nom, 1, n);
+        }
+    }
+    // Agreed: done, one question.
+    k.h.dialogs.clear();
+    k.h.answers.clear();
+    let s = replace(&k, k.nom, 1, 3, &["\"z\""], 0);
+    let (_, o) = go(&mut k.h, vec![s.clone(), s]);
+    assert_eq!((o.last_error, k.h.dialogs.len()), (0, 2));
+    assert_eq!(k.found(), "zzz");
+    // Revert: the change stays when refused, goes when agreed.
+    let revert = |dialog| {
+        step(
+            id::REVERT_RECORD,
+            StepParams::Records {
+                dialog,
+                count: None,
+            },
+        )
+    };
+    for (button, want) in [(2, "new"), (1, "z")] {
+        k.put(0, k.nom, 1, "z");
+        k.h.dialogs.clear();
+        k.h.answers = VecDeque::from([DialogAnswer {
+            button,
+            inputs: vec![],
+        }]);
+        let steps = vec![
+            k.set(k.nom, "\"new\""),
+            revert(true),
+            exit_c(&k.h, "Keep::Nom"),
+        ];
+        let (_, o) = go(&mut k.h, steps);
+        assert_eq!(o.result.to_text(), want);
+        assert_eq!(k.h.dialogs.len(), 1);
+    }
+}
+
+/// Replace Field Contents on repetition 2: with a calculation, with the
+/// current contents, with serial numbers; repetition 1 is untouched.
+#[test]
+fn replace_writes_the_repetition_it_names() {
+    let mut k = keep();
+    k.put(0, k.prix, 2, "7,5");
+    let s = replace(&k, k.prix, 2, 0, &[], SILENT);
+    go(&mut k.h, vec![s]);
+    let reps = |k: &Keep| -> Vec<String> {
+        (0..3)
+            .map(|r| format!("{} {}", k.text(r, k.prix, 1), k.text(r, k.prix, 2)))
+            .collect()
+    };
+    assert_eq!(reps(&k), ["1,5 7,5", "15 7,5", "2,25 7,5"]);
+    let s = replace(&k, k.prix, 2, 3, &["Keep::Prix + 1"], SILENT);
+    go(&mut k.h, vec![s]);
+    assert_eq!(reps(&k), ["1,5 2,5", "15 16", "2,25 3,25"]);
+}
+
+/// SCR-13 §2.1: the serial increment is four bytes.
+#[test]
+fn replace_with_serials_keeps_a_large_increment() {
+    let mut k = keep();
+    for (by, want) in [(1000u32, "2000"), (256, "512"), (70_000, "140000")] {
+        let mut s = replace(&k, k.prix, 1, 2, &[], SILENT);
+        s.raw_params.put(&[130], 3, by.to_be_bytes().to_vec());
+        let zero = "0".bytes().map(|b| b ^ fmp12::XOR).collect();
+        s.raw_params.put(&[131], 1, zero);
+        go(&mut k.h, vec![s]);
+        let last = k.text(2, k.prix, 1);
+        assert_eq!(last, want);
+    }
+}
+
+/// Sort Records by Field: the current record stays the current one.
+#[test]
+fn sort_by_field_stays_on_the_record() {
+    let mut k = keep();
+    k.h.win.current = 1;
+    let sort = k.on(sid::SORT_BY_FIELD, k.prix, 1, &[], 0);
+    let steps = vec![sort, exit_c(&k.h, "Keep::Nom & Get ( RecordNumber )")];
+    let (_, o) = go(&mut k.h, steps);
+    assert_eq!(o.result.to_text(), "b3");
+    assert_eq!(k.found(), "acb");
+}
+
+/// FND-08 §2.3.1: variables in stored criteria, in Perform Find, Enter
+/// Find Mode, Constrain and Extend.
+#[test]
+fn stored_criteria_read_variables() {
+    let k = keep();
+    let vars = [
+        ("$nom", "\"b\""),
+        ("$$jour", "Date ( 12 ; 5 ; 2026 )"),
+        ("$fin", "Date ( 12 ; 31 ; 2026 )"),
+        ("$prix", "1.5"),
+    ];
+    let vars: Vec<Step> = vars.iter().map(|(n, v)| var_c(&k.h, n, v)).collect();
+    for (f, criterion, want, code) in [
+        (k.nom, "$nom", "b", 0),
+        (k.nom, "==$NOM", "b", 0),
+        (k.echu, "$$jour", "a", 0),
+        (k.echu, "$$jour...$fin", "ab", 0),
+        (k.prix, ">$prix", "bc", 0),
+        (k.prix, "$prix", "a", 0),
+        (k.nom, "\\$nom", "", 401),
+    ] {
+        let mut k = keep();
+        let mut steps = vars.clone();
+        steps.push(k.find(id::PERFORM_FIND, &[&[(f, criterion)]]));
+        let (_, o) = go(&mut k.h, steps);
+        assert_eq!(o.last_error, code, "{criterion}");
+        if code == 0 {
+            assert_eq!(k.found(), want, "{criterion}");
+        }
+    }
+    let mut k = keep();
+    let mut steps = vars;
+    steps.push(k.find(id::ENTER_FIND_MODE, &[&[(k.prix, ">$prix")]]));
+    let mut perform = find_step(id::PERFORM_FIND, vec![]);
+    if let StepParams::Find { restore, .. } = &mut perform.params {
+        *restore = false;
+    }
+    steps.push(perform);
+    let (_, o) = go(&mut k.h, steps);
+    assert_eq!((o.last_error, k.found()), (0, "bc".into()));
+}
+
+/// Find Matching Records in the file's formats, and text with operator
+/// characters found as it is.
+#[test]
+fn find_matching_uses_the_value_as_it_is() {
+    for (r, f, want) in [(0, 1, "a"), (2, 1, "c"), (0, 2, "a"), (1, 1, "b")] {
+        let mut k = keep();
+        let field = [k.nom, k.echu, k.prix][f];
+        k.h.win.current = r;
+        let s = k.on(sid::FIND_MATCHING, field, 1, &[], 0);
+        let (_, o) = go(&mut k.h, vec![s]);
+        assert_eq!((o.last_error, k.found()), (0, want.to_string()));
+    }
+    for odd in [
+        "#1",
+        "<b",
+        "a*",
+        "x@y.fr",
+        "a...b",
+        "!",
+        "=",
+        "say \"hi\"",
+        "\\",
+    ] {
+        let mut k = keep();
+        k.put(1, k.nom, 1, odd);
+        k.h.win.current = 1;
+        let s = k.on(sid::FIND_MATCHING, k.nom, 1, &[], 0);
+        let (_, o) = go(&mut k.h, vec![s]);
+        assert_eq!((o.last_error, k.found()), (0, odd.to_string()));
+    }
+}
+
+/// A `$$` variable set in a calculation field is the session's.
+#[test]
+fn a_calculation_field_sets_globals() {
+    let mut k = keep();
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Calc").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let n = db
+        .add_field(&mut file, t, &FieldSpec::new("N", DataType::Number))
+        .unwrap();
+    let mut live = FieldSpec::calculated("Live", DataType::Text, "Let ( $$live = N * 2 ; N )");
+    live.field_type = fmp12::schema_edit::FieldType::Calculated {
+        formula: "Let ( $$live = N * 2 ; N )".into(),
+        stored: false,
+        context: None,
+        skip_empty: true,
+    };
+    db.add_field(&mut file, t, &live).unwrap();
+    let kept = "Let ( $$kept = N * 3 ; N )";
+    db.add_field(
+        &mut file,
+        t,
+        &FieldSpec::calculated("Kept", DataType::Text, kept),
+    )
+    .unwrap();
+    db.new_record(t).unwrap();
+    let to = db.occurrences[0].id;
+    k.h.win = Window::new(&db, db.layouts[0].id);
+    k.h.db = db;
+    let set = step(
+        id::SET_FIELD,
+        StepParams::SetField {
+            field: Some(FieldRef {
+                to,
+                field: n,
+                repetition: 1,
+            }),
+            value: Some(calc(&k.h, "7")),
+            repetition: None,
+        },
+    );
+    let steps = vec![
+        set,
+        var_c(&k.h, "$x", "Calc::Live & Calc::Kept"),
+        exit_c(&k.h, "$$live & \"/\" & $$kept"),
+    ];
+    let (e, o) = go(&mut k.h, steps);
+    assert_eq!(o.result.to_text(), "14/21");
+    let global = |n: &str| e.session.globals.get(&(n.into(), 1)).map(|v| v.to_text());
+    assert_eq!(global("$$live").as_deref(), Some("14"));
+}
+
+/// Quick Find takes a date in the file's formats too.
+#[test]
+fn quick_find_reads_a_date_value() {
+    let mut k = keep();
+    let day = calc(&k.h, "Date ( 12 ; 5 ; 2026 )");
+    let (_, o) = go(&mut k.h, vec![rawp(sid::QUICK_FIND, &[day], 0x4000, 0)]);
+    assert_eq!((o.last_error, k.found()), (0, "a".into()));
+}
+
+/// A French host with a folder of its own.
+fn on_disk(name: &str, k: Keep) -> FileHost {
+    FileHost {
+        h: k.h,
+        ..host(name)
+    }
+}
+
+/// The path list of a step.
+fn paths(s: &mut Step, list: &[&str]) {
+    s.raw_params
+        .kv
+        .insert((vec![128], 130), encode_path_list(list));
+}
+
+/// Import Records from a stored .fmp12 file (IO-04 §2.3): the source
+/// fields in the mapping's order, a French file's dates and numbers in
+/// the English file's formats, the found set the records imported. The
+/// first file of the list that can be read is used.
+#[test]
+fn import_from_a_stored_filemaker_file() {
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Src").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let mut add = |n: &str, dt| db.add_field(&mut file, t, &FieldSpec::new(n, dt)).unwrap();
+    let price = add("Price", DataType::Number);
+    let due = add("Due", DataType::Date);
+    let name = add("Name", DataType::Text);
+    assert_eq!(db.locale.date_order, DateOrder::Dmy);
+    for (n, d, p) in [("x", "05/12/2026", "1,5"), ("y", "31/12/2026", "4")] {
+        let r = db.new_record(t).unwrap();
+        db.set_values(
+            t,
+            r,
+            &[(name, n.into()), (due, d.into()), (price, p.into())],
+        );
+    }
+    let bytes = db.save(&file).unwrap();
+    let src_to = db.occurrences[0].id;
+
+    let mut k = keep();
+    k.h.db.locale = Locale::default();
+    let (nom, echu, prix, tid, to) = (k.nom, k.echu, k.prix, k.t, k.to);
+    let mut h = on_disk("fmp-import", k);
+    let dir = h.disk.folder.clone().unwrap();
+    std::fs::write(dir.join("src.fmp12"), bytes).unwrap();
+    let mut s = st(35, SILENT, 1, Some("file:src.fmp12"), None, &[]);
+    let occ = |to: u32| [4, 3, 0xD0, 0, (to - 128) as u8];
+    let mut map = occ(to).to_vec();
+    map.extend([0, 2, 5, 0, 3]);
+    for f in [nom, echu, prix] {
+        map.extend([2, 1, f as u8, 0]);
+    }
+    s.raw_params.put(&[], 132, map);
+    let mut from = b"FMPR\0\x01".to_vec();
+    from.extend(occ(src_to));
+    from.extend([
+        0xF3, 0xDB, 0xDA, 0x7E, 0, 0, 0, 2, 3, 2, 0x80, 1, 0, 0, 0, 3,
+    ]);
+    for f in [name, due, price] {
+        from.extend([2, 1, f as u8]);
+    }
+    s.raw_params.put(&[], 134, from);
+    let mut e = Engine::new(Vec::new());
+    let check = |h: &FileHost| {
+        let t = h.h.db.table(tid).unwrap();
+        let get = |r: usize, f| t.records[r].values.get(&f).cloned().unwrap_or_default();
+        let found = h.h.win.found.iter();
+        found
+            .map(|&r| format!("{} {} {}", get(r, nom), get(r, echu), get(r, prix)))
+            .collect::<Vec<_>>()
+    };
+    let want = ["x 12/5/2026 1.5", "y 12/31/2026 4"];
+    assert_eq!(run(&mut e, &mut h, s.clone()), 0);
+    assert_eq!(check(&h), want);
+    assert_eq!(h.h.db.table(tid).unwrap().records.len(), 5);
+    paths(&mut s, &["file:gone.fmp12", "file:src.fmp12"]);
+    assert_eq!(run(&mut e, &mut h, s.clone()), 0);
+    assert_eq!(check(&h), want);
+    paths(&mut s, &["file:gone.fmp12", "file:lost.fmp12"]);
+    assert_eq!(run(&mut e, &mut h, s), 100);
+}
+
+/// Insert File from the second line of its path list.
+#[test]
+fn insert_file_tries_every_line() {
+    let mut h = host("insert-list");
+    h.h.db.tables[0].fields[CITY as usize - 1].data_type = DataType::Container;
+    with_layout(&mut h);
+    let dir = h.disk.folder.clone().unwrap();
+    std::fs::write(dir.join("b.txt"), "here").unwrap();
+    let mut s = st(131, 0, 0, None, None, &[]);
+    s.raw[6..11].copy_from_slice(&[4, 3, 0xD0, 0, (T - 128) as u8]);
+    s.raw[12..15].copy_from_slice(&[2, 1, CITY as u8]);
+    s.raw[18..20].copy_from_slice(&[0, 1]);
+    paths(&mut s, &["file:a.txt", "file:b.txt"]);
+    let mut e = Engine::new(Vec::new());
+    assert_eq!(run(&mut e, &mut h, s), 0);
+    match h.h.db.value(T, 0, CITY) {
+        Value::Container(c) => assert_eq!((c.name.as_str(), &c.data[..]), ("b.txt", &b"here"[..])),
+        v => panic!("{v:?}"),
+    }
+}
+
+fn with_layout(h: &mut FileHost) {
+    super::steps::with_fields(&mut h.h);
+}
+
+/// Save a Copy as: a variable's path, resolved; one outside the folder is
+/// asked for; a host that cannot write gives its error.
+#[test]
+fn save_a_copy_follows_its_path() {
+    let mut h = host("copy");
+    let dir = h.disk.folder.clone().unwrap();
+    let copy = |p: &str| st(sid::SAVE_A_COPY_AS, 0x200, 1, Some(p), None, &[]);
+    let mut e = Engine::new(Vec::new());
+    let globals = &mut e.session.globals;
+    globals.insert(("$$p".into(), 1), Value::text("file:new/copy.fmp12"));
+    assert_eq!(run(&mut e, &mut h, copy("$$p")), 0);
+    let target = |h: &FileHost| match h.ui.last() {
+        Some(UiRequest::SaveCopy { path, .. }) => path.clone().map(std::path::PathBuf::from),
+        r => panic!("{r:?}"),
+    };
+    assert_eq!(target(&h), Some(dir.join("new").join("copy.fmp12")));
+    assert!(dir.join("new").is_dir());
+    // Outside the file's folder: asked, then the absolute path.
+    let out = super::datafiles::folder("copy-out").join("c.fmp12");
+    let fm = format!("/{}", out.to_string_lossy().replace('\\', "/")).replacen("//", "/", 1);
+    assert_eq!(run(&mut e, &mut h, copy(&fm)), 0);
+    assert_eq!(h.asked, [fm]);
+    assert_eq!(target(&h), Some(out));
+    h.fail_copies = true;
+    assert_eq!(run(&mut e, &mut h, copy("$$p")), 800);
+}
+
+/// Export Field Contents of a date and a decimal number, as the field
+/// shows them.
+#[test]
+fn export_field_contents_in_the_files_formats() {
+    let k = keep();
+    let steps = [(k.echu, "05/12/2026"), (k.prix, "1,5")].map(|(f, want)| {
+        let mut s = st(132, 0, 0, Some("file:v.txt"), None, &[]);
+        s.raw = k.on(132, f, 1, &[], 0).raw;
+        (s, want)
+    });
+    let mut h = on_disk("export-field", k);
+    let dir = h.disk.folder.clone().unwrap();
+    let mut e = Engine::new(Vec::new());
+    for (s, want) in steps {
+        assert_eq!(run(&mut e, &mut h, s), 0);
+        let b = std::fs::read(dir.join("v.txt")).unwrap();
+        let units: Vec<u16> = b[2..]
+            .chunks(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        assert_eq!(String::from_utf16_lossy(&units), want);
+    }
+}
+
+/// The Data API step writes US dates and numbers in the file's formats,
+/// and reads the same back (SCR-25 §2.1).
+#[test]
+fn data_api_writes_the_files_formats() {
+    use super::datafiles::g;
+    let k = keep();
+    let (t, echu, prix) = (k.t, k.echu, k.prix);
+    let layout = k.h.db.layouts[0].name.clone();
+    let mut h = on_disk("api-fr", k);
+    let mut e = Engine::new(Vec::new());
+    let mut api = |h: &mut FileHost, req: serde_json::Value| {
+        let key = ("$$req".to_string(), 1);
+        e.session.globals.insert(key, Value::text(req.to_string()));
+        let s = st(
+            crate::net::DATA_API,
+            WHOLE,
+            0,
+            None,
+            Some("$$out"),
+            &["$$req"],
+        );
+        let code = run(&mut e, h, s);
+        let out: serde_json::Value = serde_json::from_str(&g(&e, "$$out")).unwrap();
+        (code, out)
+    };
+    let stored = |h: &FileHost, r: usize| {
+        let v = &h.h.db.table(t).unwrap().records[r].values;
+        (v[&echu].clone(), v[&prix].clone())
+    };
+    let data = serde_json::json!({"Nom": "d", "Echu": "02/03/2026", "Prix": 12.75});
+    let (code, _) = api(
+        &mut h,
+        serde_json::json!({"layouts": layout, "action": "create", "fieldData": data}),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(stored(&h, 3), ("03/02/2026".into(), "12,75".into()));
+    let id = h.h.db.table(t).unwrap().records[0].id.to_string();
+    let data = serde_json::json!({"Echu": "12/31/2026", "Prix": "0.5"});
+    let (code, _) = api(
+        &mut h,
+        serde_json::json!({"layouts": layout, "action": "update", "recordId": id, "fieldData": data}),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(stored(&h, 0), ("31/12/2026".into(), "0,5".into()));
+    // Read back, and found, in the same formats.
+    for (field, q) in [
+        ("Echu", "02/03/2026"),
+        ("Prix", "12.75"),
+        ("Echu", "<03/01/2026"),
+    ] {
+        let query = serde_json::json!([{field: q, "Nom": "d"}]);
+        let (code, j) = api(
+            &mut h,
+            serde_json::json!({"layouts": layout, "query": query}),
+        );
+        assert_eq!(code, 0, "{q}");
+        let got = &j["response"]["data"][0]["fieldData"];
+        assert_eq!(got["Echu"], "02/03/2026");
+        assert_eq!(got["Prix"], 12.75);
+    }
+}

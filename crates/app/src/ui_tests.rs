@@ -4789,6 +4789,99 @@ fn open_files_are_not_replaced() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A `$$` variable a calculation field sets while the window shows it is
+/// there for the next script.
+#[test]
+fn a_calculation_shown_sets_a_global() {
+    use fmp12::schema_edit::FieldSpec;
+    let mut app = shop_app();
+    let d = app.doc.as_mut().unwrap();
+    let t = d.db.tables[0].id;
+    let formula = "Let ( $$seen = 7 ; $$seen )";
+    let mut spec = FieldSpec::calculated("Seen", fmp12::schema::DataType::Number, formula);
+    if let fmp12::schema_edit::FieldType::Calculated {
+        stored, skip_empty, ..
+    } = &mut spec.field_type
+    {
+        (*stored, *skip_empty) = (false, false);
+    }
+    let f = d.db.add_field(&mut d.file, t, &spec).unwrap();
+    if d.db.tables[0].records.is_empty() {
+        d.db.new_record(t).unwrap();
+    }
+    assert_eq!(d.db.value(t, 0, f).to_text(), "7");
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    assert_eq!(global(&h, "$$seen").as_deref(), Some("7"));
+}
+
+/// Save a Copy as in a script: a variable's path is written with no
+/// dialog; an open file or a folder that is not there gives an error, and
+/// so does a cancelled dialog (1).
+#[test]
+fn save_a_copy_step_reports_what_it_did() {
+    let (dir, p, bytes) = shop_on_disk("copy_step");
+    let mut app = App::default();
+    app.open_path(&p);
+    let d = app.doc.as_ref().unwrap();
+    let names = script::text::Names {
+        db: &d.db,
+        scripts: &[],
+    };
+    let set = |name: &str, src: &str| {
+        let mut s = Step::new(id::SET_VARIABLE);
+        s.params = StepParams::SetVariable {
+            name: name.into(),
+            value: Some(names.compile(src).unwrap()),
+            repetition: None,
+        };
+        s
+    };
+    let copy = |list: Option<&str>| {
+        let mut s = Step::new(fmstore::scripts::SAVE_A_COPY_AS);
+        s.arg = 1;
+        if let Some(l) = list {
+            let list = script::files::encode_path_list(&[l]);
+            s.raw_params.kv.insert((vec![128], 130), list);
+        }
+        s
+    };
+    let steps = vec![
+        set("$p", "\"file:Copied.fmp12\""),
+        copy(Some("$p")),
+        set("$$ok", "Get ( LastError )"),
+        copy(Some("file:Shop.fmp12")),
+        set("$$open", "Get ( LastError )"),
+        copy(Some("file:none/x.fmp12")),
+        set("$$folder", "Get ( LastError )"),
+        copy(None),
+        set("$$cancel", "Get ( LastError )"),
+    ];
+    let mut capture = Step::new(id::SET_ERROR_CAPTURE);
+    capture.params = StepParams::Switch(true);
+    let steps = [vec![capture], steps].concat();
+    app.engine
+        .as_mut()
+        .unwrap()
+        .scripts
+        .push(fmp12::scripts::Script {
+            id: 903,
+            name: "copies".into(),
+            options: 0,
+            steps,
+        });
+    app.pending_script = Some(903);
+    let mut h = harness_for(app);
+    h.run_steps(20);
+    let got = ["$$ok", "$$open", "$$folder", "$$cancel"].map(|n| global(&h, n).unwrap_or_default());
+    assert_eq!(got, ["0", "800", "100", "1"]);
+    let copied = std::fs::read(dir.join("Copied.fmp12")).unwrap();
+    assert!(fmp12::File::from_bytes(copied).is_ok());
+    assert_eq!(std::fs::read(&p).unwrap().len(), bytes.len());
+    drop(h);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A commit cut after some of its pages, through the app's open path: the
 /// file opens without a message on the state before the commit, is whole on
 /// the disk again, and its journal is gone.

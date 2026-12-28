@@ -1529,6 +1529,7 @@ fn perf_script_loop() {
 mod datafiles;
 mod foundsets;
 mod front;
+mod kept;
 mod large;
 #[cfg(not(target_arch = "wasm32"))]
 mod net;

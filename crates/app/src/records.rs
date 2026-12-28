@@ -4398,6 +4398,7 @@ impl Export {
 }
 
 /// Saves `bytes`: a save dialog on desktop, a download in the browser.
+/// False: cancelled, or not written (`error`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn save_bytes(
     _ctx: &egui::Context,
@@ -4405,17 +4406,20 @@ pub(crate) fn save_bytes(
     ext: &str,
     bytes: Vec<u8>,
     error: &mut Option<String>,
-) {
+) -> bool {
     let Some(p) = crate::launch::save_file(
         rfd::FileDialog::new()
             .add_filter(ext, &[ext])
             .set_file_name(&name),
     ) else {
-        return;
+        return false;
     };
-    if let Err(e) = std::fs::write(p, bytes) {
+    let r = std::fs::write(p, bytes);
+    let ok = r.is_ok();
+    if let Err(e) = r {
         *error = Some(e.to_string());
     }
+    ok
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -4425,7 +4429,7 @@ pub(crate) fn save_bytes(
     _ext: &str,
     bytes: Vec<u8>,
     _error: &mut Option<String>,
-) {
+) -> bool {
     wasm_bindgen_futures::spawn_local(async move {
         if let Some(h) = rfd::AsyncFileDialog::new()
             .set_file_name(&name)
@@ -4435,6 +4439,7 @@ pub(crate) fn save_bytes(
             let _ = h.write(&bytes).await;
         }
     });
+    true
 }
 
 /// APP-12 v1.1 §2.5: the Replace All question, its options line repeating
