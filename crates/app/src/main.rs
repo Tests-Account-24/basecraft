@@ -2025,6 +2025,9 @@ impl App {
             return;
         }
         let mut alert = None;
+        // (A find request keeps what is typed.)
+        let find = self.mode.unwrap_or(Mode::Browse) == Mode::Find;
+        let db = self.doc.as_ref().filter(|_| !find).map(|d| &d.db);
         match &act.wait {
             script::Suspend::Dialog(d) if d.account.is_some() => {
                 if let Some(a) = security_ui::change_password_step_ui(ctx, d, &mut act.inputs) {
@@ -2075,6 +2078,24 @@ impl App {
                         let x = 220.0 - 104.0 * i as f32;
                         let r = at(o, [x, y + 4.0, 100.0, 22.0]);
                         if wpf::button(ui, r, b, true, i == 0).clicked() || i == 0 && enter {
+                            // As in its field, a date that is none is asked
+                            // for again.
+                            let ok = d.commits.get(i) == Some(&true);
+                            if let Some(db) = db.filter(|_| ok) {
+                                let refused = |(x, v): (&(_, _, String), &String)| {
+                                    let x: &(fmp12::scripts::FieldRef, String, String) = x;
+                                    let t = db.table_of(x.0.to)?.id;
+                                    if *v == x.2 {
+                                        return None;
+                                    }
+                                    db.entered_text(t, x.0.field, v).err()
+                                };
+                                let refused = d.inputs.iter().zip(&act.inputs).find_map(refused);
+                                if let Some(r) = refused {
+                                    alert = Some(refusal_text(&r));
+                                    continue;
+                                }
+                            }
                             answer = Some(script::Answer::Dialog(script::DialogAnswer {
                                 button: i + 1,
                                 inputs: act.inputs.clone(),
@@ -4300,7 +4321,8 @@ fn merge_fields(
                 (false, _) => (*related.first()?, set),
             };
             let v = doc.db.shown_value(tbl.id, r, f, 1, Some(set));
-            Some(v.map_or(tr(engine::NO_ACCESS_TEXT).into(), |v| v.to_text()))
+            let text = |v| doc.db.plain_text(&v);
+            Some(v.map_or(tr(engine::NO_ACCESS_TEXT).into(), text))
         });
         out.push_str(&value.unwrap_or_default());
         rest = &rest[a + b + 2..];
@@ -5690,7 +5712,7 @@ fn draw_field(
                     l2.color = color.unwrap_or(lk.color);
                     text(painter, &s, &l2);
                 }
-                None => text(painter, &value.to_text(), lk),
+                None => text(painter, &doc.db.plain_text(&value), lk),
             }
         }
         (Mode::Browse, Some(rec)) => {
@@ -5893,6 +5915,8 @@ fn draw_field(
                             .and_then(|l| Some((l.1.get(&*s)?.clone(), None)));
                         let shown = named.or(shown);
                         let held = system_edit(ui, edit_id, s, sys_loc.as_ref());
+                        // The edit box's text, before what is typed now.
+                        let boxed = s.clone();
                         if let Some(ph) = placeholder.as_ref().filter(|_| s.is_empty()) {
                             let mut l2 = lk.clone();
                             // LAY-04 v1.2 §2.6: the placeholder state's colour.
@@ -6081,7 +6105,7 @@ fn draw_field(
                                     events.push((o.id, event::OBJECT_MODIFY));
                                     set_cursor(ui.ctx(), edit_id, s.chars().count());
                                     let after = (s.clone(), editing::selection(ui.ctx(), edit_id));
-                                    let was = (before.clone(), sel);
+                                    let was = (boxed.clone(), sel);
                                     editing::record(ui.ctx(), (t, rec, key), was, after);
                                 }
                                 controls::leave(ui.ctx(), edit_id);
@@ -6182,7 +6206,7 @@ fn draw_field(
                             changed = true;
                             events.push((o.id, event::OBJECT_MODIFY));
                             let after = (s.clone(), editing::selection(ui.ctx(), edit_id));
-                            editing::record(ui.ctx(), (t, rec, key), (before.clone(), sel), after);
+                            editing::record(ui.ctx(), (t, rec, key), (boxed.clone(), sel), after);
                         }
                         let mut over = false;
                         if !completions.is_empty() {
@@ -6315,6 +6339,8 @@ fn pop_up_in_id() -> egui::Id {
 fn global_typed_id() -> egui::Id {
     egui::Id::NULL.with("bc_global_typed")
 }
+
+pub(crate) use engine::format::edit_text as system_form;
 
 /// The type of `field` of `table` when its values are typed and shown in
 /// another form than they are stored in: under the system's settings a date,
@@ -6645,15 +6671,6 @@ fn set_cursor(ctx: &egui::Context, id: egui::Id, at: usize) {
     st.cursor
         .set_char_range(Some(egui::text::CCursorRange::one(c)));
     st.store(ctx, id);
-}
-
-/// The text the edit box of a date, time, timestamp or number shows under the
-/// system's settings: the display's « as entered » text (LAY-03 v1.12
-/// V66), else the stored text.
-fn system_form(raw: &str, dt: fmp12::schema::DataType, loc: &fmp12::schema::Locale) -> String {
-    let v = engine::typed_in(raw, dt, loc);
-    let f = fmp12::formats::Format::new_default();
-    print::format::apply_stored(&f, &v, Some(raw), loc).map_or_else(|| raw.to_string(), |x| x.0)
 }
 
 /// SCR-21 v1.2 §2.3.2: a password input gives accessibility no text (read

@@ -131,6 +131,14 @@ pub fn apply_stored(
     }
 }
 
+/// The text an edit box shows for the stored text `raw` of a `dt` field: a
+/// date, a time, a timestamp or a number in the active locale's form (LAY-03
+/// v1.12 V66, LOC-01 §3.4), any other as stored.
+pub fn edit_text(raw: &str, dt: fmp12::schema::DataType, loc: &Locale) -> String {
+    let v = crate::typed_in(raw, dt, loc);
+    apply_stored(&Format::new_default(), &v, Some(raw), loc).map_or_else(|| raw.into(), |x| x.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -87,6 +87,8 @@ pub mod error {
     pub const NOT_A_PICTURE: u32 = 735;
     pub const NO_CRITERIA: u32 = 400;
     pub const NO_MATCH: u32 = 401;
+    /// A dialog's text its date or timestamp field refuses.
+    pub const NOT_A_DATE: u32 = 500;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -526,6 +528,8 @@ pub struct Dialog {
     pub message: String,
     /// Button labels, left to right as FileMaker numbers them (1 = default).
     pub buttons: Vec<String>,
+    /// By button, whether it writes the inputs (« valider »).
+    pub commits: [bool; 3],
     /// Input fields: (field, label, current value).
     pub inputs: Vec<(FieldRef, String, String)>,
     /// Show Custom Dialog (SCR-21 v1.1 §2.3.1): the inputs shown with the
@@ -2789,8 +2793,11 @@ impl Engine {
                             {
                                 err = error::RECORD_MISSING;
                             }
+                            // Read as in the field's edit box.
                             Target::Field(f) => {
-                                if let Err(e) = self.set_field(host, *f, Value::text(v)) {
+                                let v = self.retyped(host, *f, &v);
+                                let set = |v| self.set_field(host, *f, Value::text(v));
+                                if let Err(e) = v.and_then(set) {
                                     err = e;
                                 }
                             }
@@ -4049,8 +4056,10 @@ impl Engine {
                 for i in inputs.iter().filter(|i| i.target != Target::None) {
                     let label = self.eval_shown(host, frame, &i.label)?;
                     let (f, value) = match &i.target {
+                        // As its edit box shows it.
                         Target::Field(f) => {
-                            (*f, self.shown_field_value(host, *f).unwrap_or_default())
+                            let v = self.shown_field_value(host, *f).unwrap_or_default();
+                            (*f, Self::edit_text(host, *f, &v))
                         }
                         Target::Variable(n) => {
                             let v = datafiles::variable(&self.session.globals, frame, n);
@@ -4064,6 +4073,7 @@ impl Engine {
                     targets.push(i.target.clone());
                 }
                 let inputs = targets;
+                d.commits = std::array::from_fn(|i| commits.get(i) == Some(&true));
                 return Ok(Flow::Suspend(
                     Suspend::Dialog(d),
                     Pending::Dialog { inputs, commits },
@@ -4598,6 +4608,27 @@ impl Engine {
         } else {
             String::new()
         })
+    }
+
+    /// `v`, stored in field `f`, as its edit box shows it
+    /// ([`Database::edit_text`]).
+    fn edit_text(host: &mut dyn Host, f: FieldRef, v: &str) -> String {
+        let db = host.db();
+        let t = db.table_of(f.to).map_or(0, |t| t.id);
+        db.edit_text(t, f.field, v)
+    }
+
+    /// The text to store for `typed` in field `f`'s edit box
+    /// ([`Database::retyped`]); a find request keeps what is typed.
+    fn retyped(&mut self, host: &mut dyn Host, f: FieldRef, typed: &str) -> Result<String, u32> {
+        if host.window().mode == Mode::Find {
+            return Ok(typed.to_string());
+        }
+        let was = self.shown_field_value(host, f).unwrap_or_default();
+        let db = host.db();
+        let t = db.table_of(f.to).map_or(0, |t| t.id);
+        db.retyped(t, f.field, &was, typed)
+            .map_err(|_| error::NOT_A_DATE)
     }
 
     /// Insert Text, Insert Calculated Result, Insert Current Date, Time

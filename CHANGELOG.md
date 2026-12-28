@@ -196,9 +196,13 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- Regional formats: dialogs, merge fields, printing, Find/Replace, copy and paste,
+  undo, DBF import and the command line read and write numbers and dates correctly
+  when the computer and the file differ; German formats for Austria and Luxembourg
+  on macOS and Linux.
 - **A number typed with the computer's decimal separator is stored as the file's:**
-  `1,5` typed on a French or German computer in an English file (every file
-  BaseCraft creates) is 1.5; it was read as 15. Numbers typed that way before keep
+  `1,5` typed on a French or German computer in a file with English formats is
+  1.5; it was read as 15. Numbers typed that way before keep
   their stored text and are now shown as they are read (15): check them.
 - Dates typed in a drop-down calendar field, inserted or picked in a find request
   are read in the form shown (`03/04/2026` could become 4 March instead of 3

@@ -1666,9 +1666,11 @@ impl Engine {
         if op != Edit::Copy {
             crate::may_enter(host, f)?;
         }
-        let v = self
+        let stored = self
             .shown_field_value(host, f)
             .ok_or(error::RECORD_MISSING)?;
+        // What its edit box holds is copied, and pasted into.
+        let v = Self::edit_text(host, f, &stored);
         let len = u32::try_from(v.chars().count()).unwrap_or(u32::MAX);
         let w = host.window();
         let active = (w.field == Some(f)).then(|| {
@@ -1693,7 +1695,8 @@ impl Engine {
             // v1.2 F05, v1.3 F11: Clear of an empty selection marks the
             // record modified, whether the field was active or not.
             if op == Edit::Clear {
-                self.edit_field(host, f, Value::text(v), fmstore::undo::Action::Clear, None)?;
+                let v = Value::text(stored);
+                self.edit_field(host, f, v, fmstore::undo::Action::Clear, None)?;
             }
             return Ok(());
         };
@@ -1703,6 +1706,7 @@ impl Engine {
             _ => fmstore::undo::Action::Paste,
         };
         let sels = Some((zero(sel), zero(e.selection)));
+        let text = self.retyped(host, f, &text)?;
         self.edit_field(host, f, Value::text(text), action, sels)
     }
 
@@ -1739,7 +1743,7 @@ impl Engine {
         let value = |at: At, occ: u32, f: u32, rep: u32, r: Option<usize>| {
             if let Some(v) = db.summary_shown((to, at.0), at.1, (occ, f), set) {
                 return match rep {
-                    0 | 1 => engine::stored_text(&v, &db.locale),
+                    0 | 1 => db.plain_text(&v),
                     _ => String::new(),
                 };
             }
@@ -1747,7 +1751,10 @@ impl Engine {
                 return String::new();
             };
             match db.can_see(t.id, r, f) {
-                true => db.field_text(t.id, r, f, rep.max(1)).replace('\r', "\u{b}"),
+                // As shown, and read where it is pasted.
+                true => db
+                    .edit_text(t.id, f, &db.field_text(t.id, r, f, rep.max(1)))
+                    .replace('\r', "\u{b}"),
                 false => String::new(),
             }
         };

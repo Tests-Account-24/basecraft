@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 use eframe::egui;
@@ -1501,28 +1502,36 @@ impl App {
     /// Edit › Find/Replace › Find Selected: the selected text becomes the
     /// dialog's *Rechercher*; *Remplacer par* is kept (APP-12 §2.3).
     pub(crate) fn find_selected(&mut self) {
-        let Some((.., range, v)) = self.field_text(false) else {
+        let Some((.., range, v)) = self.boxed_selection().filter(|x| !x.1.is_empty()) else {
             return;
         };
         let st = self.m8.find.get_or_insert_with(FindDialog::new);
         st.q.find = v[range].to_string();
     }
 
+    /// The selection of the field being edited: the field, its bytes and
+    /// the text they are in, the edit box's.
+    fn boxed_selection(&self) -> Option<(script::FieldKey, Range<usize>, String)> {
+        let at @ (t, r, key) = self.menu_state.field?.record?;
+        let sel = self.menu_state.selection?;
+        let [a, b] = sel.sorted_cursors().map(|c| c.index.0);
+        let db = &self.doc.as_ref()?.db;
+        let v = db.edit_text(t, key, db.table(t)?.raw(r, key)?);
+        let byte = |c: usize| v.char_indices().nth(c).map_or(v.len(), |(b, _)| b);
+        Some((at, byte(a)..byte(b), v))
+    }
+
     /// The selection of the field being edited as a match position in
     /// `records` (its first repetition only).
     fn selection_hit(&self, t0: u32, records: &[usize]) -> Option<Hit> {
-        let (t, r, key) = self.menu_state.field?.record?;
-        let sel = self.menu_state.selection?;
+        let ((t, r, key), range, _) = self.boxed_selection()?;
         if t != t0 || key >> 16 != 0 {
             return None;
         }
-        let [a, b] = sel.sorted_cursors().map(|c| c.index.0);
-        let v = self.doc.as_ref()?.db.table(t)?.raw(r, key)?;
-        let byte = |c: usize| v.char_indices().nth(c).map_or(v.len(), |(b, _)| b);
         Some(Hit {
             pos: records.iter().position(|x| *x == r)?,
             field: key,
-            range: byte(a)..byte(b),
+            range,
         })
     }
 
@@ -1571,7 +1580,7 @@ impl App {
         let Some(v) = self
             .doc
             .as_ref()
-            .and_then(|d| d.db.table(t)?.raw(record, h.field).cloned())
+            .map(|d| engine::replace::text_of(&d.db, t, record, h.field, false))
         else {
             return;
         };
@@ -3248,8 +3257,8 @@ impl App {
             && let Some(h) = &target
             && let Some(&r) = records.get(h.pos)
             && self.doc.as_ref().is_some_and(|d| {
-                st.q.matches(&d.db.value(t0, r, h.field).to_text())
-                    .contains(&h.range)
+                let text = engine::replace::text_of(&d.db, t0, r, h.field, true);
+                st.q.matches(&text).contains(&h.range)
             })
             && !self.modifiable(t0, r, h.field)
         {
@@ -3382,6 +3391,11 @@ impl App {
         let source = own.map_or(String::new(), |(c, d)| {
             crate::fr_names::display(&names(&d.db).calc(c))
         });
+        let (table, shown_initial) = {
+            let db = &self.doc.as_ref()?.db;
+            let t = db.table_of(field.0).map_or(0, |t| t.id);
+            (t, db.edit_text(t, field.1, &choice.initial))
+        };
         let st = self.active.as_mut()?.replace.take();
         let mut st = st.unwrap_or_else(|| ReplaceContents {
             field: Some(field),
@@ -3394,7 +3408,7 @@ impl App {
             value: current.to_string(),
             // The step tells.
             no_value: None,
-            initial: choice.initial.clone(),
+            initial: shown_initial,
             increment: choice.increment.to_string(),
             update: choice.update,
             calc: source.clone(),
@@ -3421,6 +3435,15 @@ impl App {
         if !yes {
             return Some(script::Answer::Cancel);
         }
+        let db = &self.doc.as_ref()?.db;
+        let initial = match db.retyped(table, field.1, &choice.initial, &st.initial) {
+            Err(e) if st.kind == 1 => {
+                self.messages.push((String::new(), crate::refusal_text(&e)));
+                self.active.as_mut()?.replace = Some(st);
+                return None;
+            }
+            v => v.unwrap_or_default(),
+        };
         Some(script::Answer::Replace(script::ReplaceChoice {
             how: match st.kind {
                 0 => How::Current,
@@ -3428,7 +3451,7 @@ impl App {
                 _ => How::Calc,
             },
             increment: st.increment.trim().parse().unwrap_or(1),
-            initial: st.initial,
+            initial,
             update: st.update,
             calc,
             typed,
@@ -3472,10 +3495,16 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 (q.clone(), q)
             };
             wpf::para_lines(ui, at(o, [11.0, 39.0, 360.0, 30.0]), &q, &shown);
+            let value = match (db, st.field) {
+                (Some(d), Some((to, f))) => {
+                    d.edit_text(d.table_of(to).map_or(0, |t| t.id), f, &st.value)
+                }
+                _ => st.value.clone(),
+            };
             let current = if i18n::french() {
-                format!("Remplacer par\u{a0}: \"{}\"", st.value)
+                format!("Remplacer par\u{a0}: \"{value}\"")
             } else {
-                format!("Replace with: \"{}\"", st.value)
+                format!("Replace with: \"{value}\"")
             };
             if wpf::radio(ui, o, 13.0, 89.0, &current, st.kind == 0, true) {
                 st.kind = 0;
@@ -3607,10 +3636,17 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 let Some(tb) = d.db.table_of(fto).map(|t| t.id) else {
                     return;
                 };
+                // Typed: in the system's form, as in the field.
+                let initial = match d.db.entered_text(tb, field, &st.initial) {
+                    Err(e) if st.kind == 1 => {
+                        return self.messages.push((String::new(), crate::refusal_text(&e)));
+                    }
+                    v => v.unwrap_or_default(),
+                };
                 let with = match st.kind {
                     0 => ReplaceWith::Value(st.value.clone()),
                     1 => ReplaceWith::Serial {
-                        initial: st.initial.clone(),
+                        initial,
                         increment: st.increment.trim().parse().unwrap_or(1),
                         update_entry: st.update,
                     },

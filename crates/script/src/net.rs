@@ -398,7 +398,7 @@ mod native {
                     let c = completion.map(|f| f.field);
                     let shown = |f| {
                         db.shown_value(tid, r, f, 1, None)
-                            .map_or(String::new(), |v| v.to_text())
+                            .map_or(String::new(), |v| engine::stored_text(&v, &db.locale))
                     };
                     let answer = c.map(shown).unwrap_or_default();
                     if answer.is_empty() {

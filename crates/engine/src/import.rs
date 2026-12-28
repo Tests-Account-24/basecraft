@@ -897,6 +897,10 @@ fn convert(v: &str, dt: DataType, format: Format, loc: &fmp12::schema::Locale) -
             return stored_text(&calc::Value::Date(day), loc);
         }
     }
+    // Its numbers are written with a point, whatever the file's locale.
+    if format == Format::Dbf && dt == DataType::Number && v.trim().parse::<f64>().is_ok() {
+        return crate::external::with_decimal(v, '.', loc.decimal);
+    }
     // ponytail: the rows keep no cell types, so a text cell holding a
     // number is read as a number cell; keep XCell in the rows if that matters.
     if format != Format::Xlsx || v.parse::<f64>().is_err() {

@@ -561,7 +561,7 @@ impl App {
             .filter_map(|&r| {
                 let id = tbl.records.get(r)?.id;
                 let v = field
-                    .map(|f| d.db.value(t, r, f).to_text())
+                    .map(|f| d.db.field_text(t, r, f, 1))
                     .unwrap_or_default();
                 Some(format!("[{},{id},{}]", json(op), json(&v)))
             })

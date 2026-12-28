@@ -1416,7 +1416,7 @@ impl App {
         };
         m.urls(&found, current, &|f, r| {
             let v = d.db.shown_value(t, r, f, 1, None);
-            v.map_or(String::new(), |v| v.to_text())
+            v.map_or(String::new(), |v| d.db.plain_text(&v))
         })
     }
 }

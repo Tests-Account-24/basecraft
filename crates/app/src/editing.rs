@@ -99,7 +99,9 @@ fn new_edits_id() -> egui::Id {
 }
 
 /// A change typed into field `key` while drawing (collected by
-/// [`App::editing_frame`]): a cut or a paste this frame, else typing.
+/// [`App::editing_frame`]): a cut or a paste this frame, else typing. Both
+/// texts as its edit box shows them; the history keeps them as they are
+/// stored, as a script's steps do.
 pub fn record(ctx: &egui::Context, key: FieldKey, before: FieldState, after: FieldState) {
     let action = ctx.input(|i| {
         i.events.iter().find_map(|e| match e {
@@ -218,7 +220,18 @@ fn put_text(
     let (t, rec, key) = at;
     let s = db.table_mut(t, rec)?.raw_mut(rec, key)?;
     if here {
-        let was = std::mem::replace(s, text);
+        // Edited in the system's form ([`crate::system_edit`]): there.
+        let form = last_focus(ctx).map(|f| f.id.with("system_form"));
+        let edited = form.and_then(|x| Some((x, ctx.data(|d| d.get_temp::<(String, String)>(x))?)));
+        let was = match edited {
+            Some((x, (init, _))) => {
+                let was = s.clone();
+                let text = db.edit_text(t, key, &text);
+                ctx.data_mut(|d| d.insert_temp(x, (init, text)));
+                was
+            }
+            None => std::mem::replace(s, text),
+        };
         crate::note_modified(ctx, db, at, was);
     } else {
         db.set_typed(at, text);
@@ -232,7 +245,17 @@ impl App {
     pub fn editing_frame(&mut self, ctx: &egui::Context) {
         let new: Vec<Change> = ctx.data_mut(|d| d.remove_temp(new_edits_id()).unwrap_or_default());
         let h = &mut self.edits.undo;
-        for (action, key, before, after) in new {
+        for (action, key, mut before, mut after) in new {
+            let (t, _, k) = key;
+            if let Some(d) = self.doc.as_ref()
+                && crate::system_type(&d.db, t, engine::split_rep_key(k).0).is_some()
+            {
+                for x in [&mut before.0, &mut after.0] {
+                    if let Ok(s) = d.db.entered_text(t, k, x) {
+                        *x = s;
+                    }
+                }
+            }
             if h.top_key() != Some(&key) {
                 h.clear();
             }
@@ -514,7 +537,12 @@ impl App {
             // The menu or the index had left it, and it may not come back.
             d.db.set_typed((t, rec, key), after.clone());
         }
-        let (before, after) = ((before, sel), (after, selection(ctx, f.id)));
+        let (mut before, mut after) = ((before, sel), (after, selection(ctx, f.id)));
+        if ctx.data(|x| x.get_temp::<(String, String)>(form).is_none()) {
+            for x in [&mut before.0, &mut after.0] {
+                *x = d.db.edit_text(t, key, x);
+            }
+        }
         d.db.touch(t, rec);
         self.changed(t);
         self.editing = Some((t, rec));
@@ -844,8 +872,9 @@ fn format_key(ctx: &egui::Context) -> Option<crate::textstyle::Fmt> {
     .map(|x| x.1)
 }
 
-/// Text of the value at `key` (field and repetition) of a record.
+/// Text of the value at `key` (field and repetition) of a record, in the
+/// file's formats.
 fn value_of(db: &engine::Database, t: u32, r: usize, key: u32) -> String {
     let (field, rep) = engine::split_rep_key(key);
-    db.value_rep(t, r, field, rep).to_text()
+    db.field_text(t, r, field, rep)
 }
