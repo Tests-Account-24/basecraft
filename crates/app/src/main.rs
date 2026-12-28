@@ -138,8 +138,8 @@ struct Doc {
     /// What drawing keeps until the data changes ([`Doc::related`]…).
     related_cache: memo::Memo,
     /// File › Print Setup…: the paper and orientation (PRN-01 v1.9 §2.8).
-    /// ponytail: kept while the file is open, not written into it (the
-    /// specs give no storage for it outside the Print step).
+    /// The file's own ([`fmstore::file_options::read_page_setup`]), set
+    /// with [`App::set_page_setup`].
     page_setup: print::PageSetup,
 }
 
@@ -862,6 +862,9 @@ impl App {
                     .ok()
                     .flatten()
                     .is_some_and(|o| o.flags.hide_toolbars);
+                let page_setup = fmstore::file_options::read_page_setup(file.bytes())
+                    .map(|c| print::PageSetup::stored(&c))
+                    .unwrap_or_default();
                 let win = script::Window {
                     name: name.clone(),
                     ..Default::default()
@@ -880,7 +883,7 @@ impl App {
                         path: None,
                         triggers,
                         related_cache: Default::default(),
-                        page_setup: Default::default(),
+                        page_setup,
                     }),
                     incoming: self.incoming.clone(),
                     others: std::mem::take(&mut self.others),

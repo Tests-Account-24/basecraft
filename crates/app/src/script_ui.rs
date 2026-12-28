@@ -223,8 +223,8 @@ impl App {
             // step's stored setup if any; without dialog that one is set.
             UiRequest::PrintSetup { dialog, setup } => {
                 if !dialog {
-                    if let (Some(s), Some(d)) = (setup, self.doc.as_mut()) {
-                        d.page_setup = *s;
+                    if let Some(s) = setup {
+                        self.set_page_setup(*s);
                     }
                     return Some(Answer::Continue);
                 }
@@ -857,6 +857,34 @@ impl App {
             Some(self.doc.as_ref().map(|d| d.page_setup).unwrap_or_default());
     }
 
+    /// The file's paper and orientation, written into it when they change
+    /// (PRN-01 v1.12 §2.8.1). A hosted or read-only file, or an account
+    /// without full access (🔸 as File Options), keeps them for the session.
+    fn set_page_setup(&mut self, c: print::PageSetup) {
+        let hosted = self.hosted();
+        let Some(d) = self.doc.as_mut().filter(|d| d.page_setup != c) else {
+            return;
+        };
+        d.page_setup = c;
+        if hosted || d.db.access.read_only || !d.db.full_access() {
+            return;
+        }
+        let (w, h) = c.upright();
+        let mut b = d.file.bytes().to_vec();
+        let lay = fmstore::update::Layout::default();
+        let size = (w as f32, h as f32);
+        let r = fmstore::file_options::write_page_setup(&mut b, size, c.landscape, lay)
+            .map_err(|e| e.to_string())
+            .and_then(|()| d.file.replaced(b).map_err(|e| e.to_string()));
+        match r {
+            Ok(f) => {
+                d.file = f;
+                self.dirty = true;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
     /// File › Print Setup… (PRN-01 v1.9 §2.8): *Papier* (*Taille*,
     /// *Source*) and *Orientation*; OK sets the file's paper, which
     /// Preview, Print and Save Records as PDF use. The system dialog's
@@ -973,8 +1001,8 @@ impl App {
         }
         let Some(ok) = close else { return };
         let c = self.steps_ui.page_setup.take();
-        if let (Some(c), Some(d), true) = (c, self.doc.as_mut(), ok) {
-            d.page_setup = c;
+        if let Some(c) = c.filter(|_| ok) {
+            self.set_page_setup(c);
         }
         self.steps_ui.setup_done = Some(ok);
     }
