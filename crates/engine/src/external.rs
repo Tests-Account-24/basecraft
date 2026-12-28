@@ -911,8 +911,6 @@ impl Database {
             };
             let known: BTreeMap<u32, _> = at.keys().map(known).collect();
             // A copy to try new records' serials on commit in.
-            // ponytail: a refused number is not used up there, so the next
-            // commit tries it again; give it in `now` if that is met.
             let mut trial: Option<Database> = None;
             for ((t, id), open) in &o.open {
                 let Some(&r) = at.get(t).and_then(|at| at.get(id)) else {
@@ -930,6 +928,13 @@ impl Database {
                     false => o.now.validate_with(*t, r, entry, known),
                 };
                 out.extend(errs.into_iter().map(|e| (external_id(s, *t), r, e)));
+            }
+            // A number refused is used up here too.
+            let Some(trial) = trial else { continue };
+            if let Some(o) = self.foreign_mut(s).and_then(|v| v.origin.as_mut()) {
+                for (t, tried) in o.now.tables.iter_mut().zip(&trial.tables) {
+                    t.restore_serials(tried.next_serials(), &[]);
+                }
             }
         }
         out

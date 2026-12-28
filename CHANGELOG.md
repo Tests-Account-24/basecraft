@@ -106,6 +106,8 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Changed
 
+- ODBC import steps pasted with `FieldOptions="0"` import without auto-enter, as
+  in FileMaker; 0.1.0 to 0.1.2 followed the `AutoEnter` attribute.
 - Replace Field Contents, Relookup Field Contents and Revert Record/Request steps
   with « With dialog: On » show the same dialogs as the menu commands. Replace
   opens its whole dialog with the step's choice preselected, and the user can
@@ -160,6 +162,13 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- A refused commit or import row uses up only the serial number that was refused;
+  Tab uses up none. A number already taken in another file no longer blocks the
+  commit for ever.
+- The last visited value is no longer lost after a new record is refused and
+  reverted.
+- Import steps perform the auto-enter options of fields added after the step was
+  set up, when the step has them on.
 - **A value list that includes only related values was empty.** It now shows the
   values of the record: in drop-down lists, pop-up menus, checkbox and radio
   button sets, in List view, portal rows, Preview and PDF. It follows a match

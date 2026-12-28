@@ -291,9 +291,12 @@ impl Table {
         self.fields.iter().map(next).collect()
     }
 
-    pub(crate) fn restore_serials(&mut self, next: Vec<String>) {
+    /// Gives back the numbers taken since, but those of the fields `used`.
+    pub(crate) fn restore_serials(&mut self, next: Vec<String>, used: &[u32]) {
         for (f, n) in self.fields.iter_mut().zip(next) {
-            f.def.serial_next = n;
+            if !used.contains(&f.id) {
+                f.def.serial_next = n;
+            }
         }
     }
 
@@ -2702,9 +2705,8 @@ impl Database {
     /// the last visited one, not from its calculation (SCH-03 v1.7 §2.11).
     fn takes_visited(&self, table: u32, f: &Field) -> bool {
         copies_visited(f)
-            && self
-                .table(table)
-                .is_some_and(|t| self.visited_in(t).is_some())
+            && (self.table(table).and_then(|t| self.visited_in(t)))
+                .is_some_and(|r| self.can_see(table, r, f.id))
     }
 
     /// « Value from last visited record »: new record `r` of table `ti`
@@ -3510,15 +3512,14 @@ impl Database {
             return self.validate_with(table, record, entry, None);
         };
         let open = self.access.open.clone();
-        self.assign_serials(table, record, When::Commit);
+        // (Not committed yet: not visited.)
+        self.take_serials(table, record, When::Commit);
         // What the account made it may still read.
         self.access.open = open;
         let out = self.validate_with(table, record, entry, None);
         if let Some(t) = self.tables.iter_mut().find(|t| t.id == table) {
-            let refused = |e: &Invalid| t.field(e.field).is_some_and(on_commit);
-            if !out.iter().any(refused) {
-                t.restore_serials(next);
-            }
+            let refused: Vec<u32> = out.iter().map(|e| e.field).collect();
+            t.restore_serials(next, &refused);
             if let Some(r) = t.records.get_mut(record) {
                 r.values = values;
             }

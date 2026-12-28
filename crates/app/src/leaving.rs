@@ -354,7 +354,7 @@ impl App {
         let row = ctx.data(|d| d.get_temp::<Left>(v)).and_then(|l| l.2);
         let own = self.current_record();
         let at = self.field_owner(own, o, row);
-        let Some(d) = self.doc.as_mut() else {
+        let Some(d) = self.doc.as_ref() else {
             return true;
         };
         let l = d.layouts.get(self.layout);
@@ -362,8 +362,16 @@ impl App {
         let (Some((_, f, _)), Some((t, r))) = (field, at) else {
             return true;
         };
-        let new = self.created == Some((t, r));
-        let mut errs = d.db.validate_commit(t, r, new, true);
+        // The commit gives a new record's serial number on commit.
+        let serial = |f: &engine::Field| f.def.store_options().serial_on_commit();
+        let given =
+            d.db.table(t)
+                .and_then(|x| x.field(f as u32))
+                .is_some_and(serial);
+        if given && self.created == Some((t, r)) {
+            return true;
+        }
+        let mut errs = d.db.validate(t, r);
         errs.retain(|e| e.field == f as u32 && e.rule != engine::Rule::Calculation);
         if errs.is_empty() {
             return true;

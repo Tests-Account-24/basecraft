@@ -1586,6 +1586,32 @@ pub(crate) mod tests {
         }
     }
 
+    /// The last visited record is one the account may not view: nothing is
+    /// copied from it, and the field's calculation applies as without one.
+    #[test]
+    fn a_hidden_last_visited_record_gives_nothing() {
+        use crate::tests::{NOTE, T};
+        let (mut db, _) = romans_hidden(false);
+        let f = db.tables[0].fields.iter_mut().find(|f| f.id == NOTE);
+        let f = f.unwrap();
+        let o = f
+            .def
+            .store_options()
+            .with_last_visited(true)
+            .with_auto_calc(true);
+        f.def.options.splice(2.., o.bytes().iter().copied());
+        f.auto_calc = Some("\"C\"".into());
+        db.recalc = Default::default();
+        for (seen, want) in [(1, "seen"), (0, "C")] {
+            db.tables[0].records[seen]
+                .values
+                .insert(NOTE, "seen".into());
+            db.visit(T, seen);
+            let r = db.new_record(T).unwrap();
+            assert_eq!(db.tables[0].records[r].values[&NOTE], want);
+        }
+    }
+
     /// A record privilege's calculation that asks for the access it
     /// decides ends, and gives none.
     #[test]

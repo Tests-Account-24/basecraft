@@ -1160,6 +1160,28 @@ fn an_import_gives_serials_on_commit_once() {
     assert_eq!(run(&["No"], true), is("7", "8", "100"));
 }
 
+/// A number on commit that is taken in the other file is refused and used
+/// up there too: the next commit tries another.
+#[test]
+fn a_taken_serial_on_commit_is_used_up_in_the_other_file() {
+    let mut o = orders();
+    let mut db = Database::load(&o).unwrap();
+    let t = db.tables[0].id;
+    let mut no = FieldSpec::new("No", DataType::Number);
+    no.auto_enter.serial = Some("100".into());
+    no.auto_enter.serial_on_commit = true;
+    no.validation.unique = true;
+    let no = db.add_field(&mut o, t, &no).unwrap();
+    db.set_values(t, 0, &[(no, "100".into())]);
+    let o = o.replaced(db.save(&o).unwrap()).unwrap();
+    let mut x = writable(&o, Database::load(&o).unwrap());
+    x.db.new_record(x.ext).unwrap();
+    assert_eq!(x.db.validate_foreign(true).len(), 1);
+    assert!(x.db.validate_foreign(true).is_empty(), "101 is free");
+    let got = Database::load(&save(&mut x, &o)).unwrap();
+    assert_eq!(column(&got, "No").last().unwrap(), "101");
+}
+
 /// REC-06 v1.5 §2.1b: a serial number on commit is given before the other
 /// file's validation; none is used up by it.
 #[test]
