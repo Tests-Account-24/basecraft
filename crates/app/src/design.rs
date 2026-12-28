@@ -652,13 +652,19 @@ fn subtree(l: &Layout, id: u64) -> BTreeSet<u64> {
 
 /// `ids` with their contents, a popover button's popover included.
 fn with_contents(l: &Layout, ids: impl IntoIterator<Item = u64>) -> BTreeSet<u64> {
-    let mut all: BTreeSet<u64> = ids.into_iter().flat_map(|id| subtree(l, id)).collect();
+    let within = |ids: BTreeSet<u64>| -> BTreeSet<u64> {
+        (l.objects.iter())
+            .filter(|o| ids.contains(&o.id) || ancestors(l, o).iter().any(|a| ids.contains(a)))
+            .map(|o| o.id)
+            .collect()
+    };
+    let mut all = within(ids.into_iter().collect());
     let popovers = l
         .objects
         .iter()
         .filter(|o| o.kind == fmp12::layouts::kind::POPOVER_BUTTON && all.contains(&o.id))
         .filter_map(|o| o.popover);
-    let popovers: BTreeSet<u64> = popovers.flat_map(|p| subtree(l, p)).collect();
+    let popovers = within(popovers.collect());
     all.extend(popovers);
     all
 }
@@ -2017,7 +2023,7 @@ impl Designer {
                 self.sel = sel;
             }
             Some(Drag::Move { before, member, .. }) => {
-                if let Some(m) = member.filter(|_| *before == self.layout) {
+                if let Some(m) = member.filter(|_| !self.dragging) {
                     self.sel = BTreeSet::from([m]);
                     self.member_pick = true;
                 }

@@ -260,3 +260,60 @@ fn check_layout_fits() {
     assert!(w(&j, 905) < 200.0 && (c.1 + c.2 - 400.0).abs() <= 1.0);
     set_main(None);
 }
+
+/// Characters outside the basic plane before the word, a word twice in one
+/// text, nested groups in a portal, and a word replaced by nothing.
+#[test]
+fn check_layout_odd_texts() {
+    let mut two = text(901, "\u{1f600} zqa, zqa fin", 20.0, 400.0, false);
+    let red = CharStyle::new(mask::COLOR, 0, 0, 12, [255, 0, 0, 255]);
+    let plain = CharStyle::plain(12, [0, 0, 0, 255]);
+    let st = Styled {
+        chars: vec![(0, plain), (7, red)],
+        ..Styled::plain(two.text.as_deref().unwrap())
+    };
+    set_styled_text(&mut two, st);
+    let boxed = |id: u64, kind, parent, left: f64, right: f64| LayoutObject {
+        kind,
+        text: None,
+        parent,
+        bounds: Bounds {
+            top: 0.0,
+            left,
+            bottom: 22.0,
+            right,
+        },
+        ..text(id, "", 0.0, 0.0, false)
+    };
+    let mut inner = text(905, "zqa", 0.0, 200.0, true);
+    (inner.bounds.top, inner.bounds.bottom, inner.parent) = (0.0, 22.0, Some(904));
+    let mut j = layout_with(
+        vec![
+            two,
+            inner,
+            boxed(904, kind::GROUP, Some(903), 0.0, 200.0),
+            boxed(903, kind::GROUP, Some(902), 30.0, 230.0),
+            boxed(902, kind::PORTAL, None, 100.0, 500.0),
+        ],
+        "fin\n",
+    );
+    check_layout(&mut j);
+    assert!(j.type_into("Word", "le"));
+    assert!(j.click("Replace"));
+    assert_eq!(shown(&j, 901).0, "\u{1f600} le, le fin");
+    let st = styled_text(ds(&j).object(901).unwrap()).unwrap();
+    assert_eq!(st.chars, [(0, plain), (6, red)]);
+    // The right edge of the right-aligned text stays at 100 + 30 + 200.
+    let abs = |j: &J, id| ds(j).layout.absolute(ds(j).object(id).unwrap());
+    let b = abs(&j, 905);
+    assert!(b.right == 330.0 && b.left > 280.0, "{b:?}");
+    assert_eq!((abs(&j, 904), abs(&j, 903)), (b.clone(), b));
+    assert!(j.click("Close window"));
+    // Nothing in place of a word.
+    let mut d = Designer::new(j.app().doc.as_ref().unwrap(), 0);
+    d.layout = ds(&j).layout.clone();
+    assert!(d.replace_word(j.app().doc.as_ref().unwrap(), "le", ""));
+    let t = |id| d.object(id).unwrap().text.as_deref().unwrap();
+    assert_eq!((t(905), t(901)), ("", "\u{1f600} ,  fin"));
+    set_main(None);
+}
