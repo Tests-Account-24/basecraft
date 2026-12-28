@@ -20,6 +20,7 @@ use fmstore::runtime::navsteps;
 #[cfg(not(target_arch = "wasm32"))]
 use fmstore::session::{content_mark, same_file, write_atomic};
 
+mod accessibility;
 mod addons_ui;
 #[cfg(test)]
 mod app13_tests;
@@ -108,6 +109,7 @@ mod webview;
 mod windows;
 mod workspace;
 mod wpf;
+mod xml_ui;
 use fmp12::triggers::event;
 use i18n::tr;
 use look::Look;
@@ -1176,63 +1178,6 @@ impl App {
         self.error = None;
     }
 
-    /// Tools › Save a Copy as XML (IO-07): the file as it would be saved,
-    /// as `fmstore::xmlcopy` writes it; the open file is not written.
-    /// ponytail: FileMaker's dialog options (details for analysis tools,
-    /// binary data) are left off; add a dialog when they are wanted.
-    fn save_xml(&mut self) {
-        // IO-07 §2: files open with full access only.
-        if self.doc.as_ref().is_some_and(|d| !d.db.full_access()) {
-            return self.deny();
-        }
-        let ok = self.commit_record();
-        if !self.or_later(ok, App::save_xml) {
-            return;
-        }
-        let Some(d) = self.doc.as_mut() else { return };
-        if let Some(ds) = self.designer.as_mut() {
-            ds.apply(d);
-        }
-        let scripts = match (&self.engine, self.workspace.dirty) {
-            (_, true) => Some(self.workspace.scripts.clone()),
-            (Some(e), false) => Some(e.scripts.clone()),
-            (None, false) => None,
-        };
-        let xml = saved_bytes(d, scripts.as_deref())
-            .and_then(|b| d.file.replaced(b))
-            .map_err(|e| e.to_string())
-            .and_then(|f| {
-                script::xmlcopy::save_as_xml(&f, &format!("{}.fmp12", d.name), false, false)
-            });
-        let xml = match xml {
-            Ok(x) => x.into_bytes(),
-            Err(e) => {
-                self.error = Some(e);
-                return;
-            }
-        };
-        let name = format!("{}.xml", d.name);
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(t) = rfd::FileDialog::new()
-            .add_filter("XML", &["xml"])
-            .set_file_name(&name)
-            .save_file()
-            && let Err(e) = std::fs::write(&t, &xml)
-        {
-            self.error = Some(e.to_string());
-        }
-        #[cfg(target_arch = "wasm32")]
-        wasm_bindgen_futures::spawn_local(async move {
-            if let Some(h) = rfd::AsyncFileDialog::new()
-                .set_file_name(&name)
-                .save_file()
-                .await
-            {
-                let _ = h.write(&xml).await;
-            }
-        });
-    }
-
     /// Leaves the record being edited: commits it, or with Layout Setup's
     /// "Save record changes automatically" off asks Save / Don't Save /
     /// Cancel first (`browse::save_ui`; false: the action is not done).
@@ -1578,6 +1523,7 @@ impl App {
         let open_files = self.busy_paths();
         let open_records = self.open_in_other_files();
         let open = self.open_ids();
+        let triggers_off = self.triggers_off();
         let d = self.doc.as_mut()?;
         let mut engine = self.engine.take()?;
         let before = d.related_cache.fingerprint(&d.db);
@@ -1594,7 +1540,7 @@ impl App {
             window,
             disk,
             finds: Vec::new(),
-            triggers: (!self.from_trigger).then_some(&d.triggers),
+            triggers: (!self.from_trigger && !triggers_off).then_some(&d.triggers),
             page_setup: d.page_setup,
             other_windows,
             raised: Vec::new(),
@@ -2416,7 +2362,9 @@ impl App {
         };
         // Before the record is made: a set not read yet would list it.
         let n = self.found(o).len();
+        let from = self.current_record();
         let Some(d) = self.doc.as_mut() else { return };
+        d.db.visited = from.map(|r| (t, r));
         let Some(r) = d.db.new_record(t) else {
             return;
         };
@@ -2661,6 +2609,14 @@ impl App {
         }
     }
 
+    /// The Script Workspace on script `id` (the debugger's Edit Script).
+    fn open_workspace_on(&mut self, id: u32) {
+        self.open_workspace();
+        if self.may_edit_scripts() {
+            self.workspace.show_script(id);
+        }
+    }
+
     /// The first field of the current layout's tab order, 0 without one.
     fn first_field(&self) -> Option<u64> {
         let l = self.doc.as_ref()?.layouts.get(self.layout)?;
@@ -2707,30 +2663,23 @@ impl App {
         let Some(mut layout) = doc.layouts.get(self.layout).cloned() else {
             return;
         };
-        // ponytail: in List and Table view a popover stays where the layout
-        // has it; its button is in each row.
-        if let Some(p) = self.objs.popover.filter(|_| view == View::Form) {
-            let origin = ui.next_widget_position().to_vec2();
-            objects::place_popover(&mut layout, p, ui.clip_rect().translate(-origin));
-        }
+        // LAY-06: autosizing, in Browse and Find mode's form view. What is
+        // drawn, clicked and edited below follows the moved objects.
+        // ponytail: not in List view, where the specs measured nothing.
+        let down = if view == View::Form && mode != Mode::Preview {
+            let area = ui.clip_rect().size();
+            layout.resize((f64::from(area.x), f64::from(area.y)))
+        } else {
+            Vec::new()
+        };
         let layout = layout;
         if mode == Mode::Preview {
             self.pages = preview::draw(ui, doc, &layout, &found, &sort, self.page);
             self.page = self.page.min(self.pages.saturating_sub(1));
             return;
         }
-        let theme = doc
-            .db
-            .themes
-            .iter()
-            .find(|x| x.number == layout.theme)
-            .cloned()
-            // With the styles saved in the layout itself.
-            .map(|mut t| {
-                let own = fmp12::theme::Theme::parse_styles(&layout.styles_raw);
-                t.styles.extend(own);
-                t
-            });
+        // With the style changes the layout holds.
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &layout).map(|t| t.into_owned());
         let looks: Vec<Look> = layout
             .objects
             .iter()
@@ -2862,7 +2811,7 @@ impl App {
                 free.max.y = free.max.y.min(origin.y + shift(a) as f32 + dy);
             }
         }
-        let full = painter.clone();
+        let full = painter.with_clip_rect(window);
         let painter = painter.with_clip_rect(free);
         for (pi, p) in layout.parts.iter().enumerate() {
             if flowed.contains(&pi) {
@@ -2960,6 +2909,8 @@ impl App {
                 && let p = phone::to_global(ui).inverse() * g
                 && resp.rect.contains(p)
                 && free.contains(p)
+                // Not through the open popover, over other rows.
+                && !(self.objs.popover.and(self.objs.popover_box)).is_some_and(|r| r.contains(p))
             {
                 let y = (p.y - origin.y) as f64;
                 clicked_row = body_y.iter().position(|t| y >= *t && y < t + bh);
@@ -3052,6 +3003,7 @@ impl App {
             })
         };
         let mut clicked_tab = None;
+        let mut spoken: Vec<accessibility::Spoken> = Vec::new();
         // Portal rows drawn: (occurrence, table, record id).
         let mut rows_shown: Vec<(u32, u32, u32, u64)> = Vec::new();
         // A field of the layout's own record entered: no portal row is active.
@@ -3094,17 +3046,61 @@ impl App {
                 continue;
             }
             let ab = layout.absolute(o);
-            let pinned = pin(ab.top);
-            // A pinned part's objects are not cut by its own edges.
-            ui.set_clip_rect(if pinned.is_some() { window } else { free });
-            let in_body = ab.top >= btop && ab.top < btop + bh;
+            // The part it is in: the one it was drawn in, before autosizing.
+            let outer = anc
+                .last()
+                .and_then(|a| by_id.get(&a.id))
+                .copied()
+                .unwrap_or(i);
+            let home = ab.top - down.get(outer).unwrap_or(&0.0);
+            let pinned = pin(home);
+            // APP-09 v1.3 §2.7: the open popover and its contents, over
+            // everything, once, beside the button that opened it. `inner`:
+            // a row's object of a portal in the popover, placed by it.
+            let over = (self.objs.popover)
+                .filter(|p| objects::popover_of(&layout, o) == Some(*p))
+                .and_then(|p| by_id.get(&p))
+                .map(|&i| &layout.objects[i]);
+            let holder = anc.iter().find(|a| matches!(a.kind, 9 | 15));
+            let inner = prow.is_some() && o.kind != 15 && holder.is_some_and(|a| a.kind == 9);
+            let mut at = Vec2::ZERO;
+            let mut placed = None;
+            if let Some(p) = over {
+                let Some(b) = self.objs.opener else {
+                    continue;
+                };
+                // Its own portal's rows: the opener's only.
+                if !inner && prow.is_some_and(|w| (w.outer, w.rec) != b.at) {
+                    continue;
+                }
+                ui.set_clip_rect(window);
+                if o.id == p.id {
+                    placed = self.objs.place_popover(ui, o, window);
+                }
+                let Some((to, clip)) = self.objs.popover_inside(p, window) else {
+                    continue;
+                };
+                let pb = layout.absolute(p);
+                at = to - origin.to_vec2() - Vec2::new(pb.left as f32, pb.top as f32);
+                if placed.is_none() {
+                    ui.set_clip_rect(clip);
+                }
+            } else {
+                // A pinned part's objects are not cut by its own edges.
+                ui.set_clip_rect(if pinned.is_some() { window } else { free });
+            }
+            let in_body = home >= btop && home < btop + bh;
             // In List view an object of the body or of a flowed
             // sub-summary is drawn in each of its part's rows.
             let in_flow = flowed.iter().copied().find(|&i| {
                 let p = &layout.parts[i];
                 ab.top >= p.top && ab.top < p.top + p.height
             });
-            let instances: Vec<(f64, Option<usize>)> = if let Some(w) = prow {
+            let instances: Vec<(f64, Option<usize>)> = if over.is_some() && !inner {
+                let b = self.objs.opener.map(|b| b.at);
+                let rec = prow.map_or(b.and_then(|b| b.0), |w| w.rec);
+                vec![(f64::from(at.y), rec)]
+            } else if let Some(w) = prow {
                 vec![(w.dy, w.rec)]
             } else if list && (in_body || in_flow.is_some()) {
                 let (part, top) = match in_flow {
@@ -3120,18 +3116,35 @@ impl App {
                 vec![(0.0, record)]
             } else {
                 let dy = pinned.unwrap_or(0.0) as f64;
-                vec![(shift(ab.top) - ab.top + dy, record)]
+                vec![(shift(home) - home + dy, record)]
             };
             // A portal row's object: its calculations in the row's record.
             let (ct, cto) = prow.map_or((t, layout_to), |w| (w.table, w.to));
-            let dx = prow.map_or(0.0, |w| w.dx);
-            let painter = if pinned.is_some() { &full } else { &painter };
-            let painter = prow.map_or_else(|| painter.clone(), |w| painter.with_clip_rect(w.clip));
+            let dx = match prow {
+                Some(w) if over.is_none() || inner => w.dx,
+                _ => at.x,
+            };
+            let painter = match (over, pinned) {
+                (Some(_), _) => ui.painter(),
+                (None, Some(_)) => &full,
+                (None, None) => &painter,
+            };
+            let clip = prow.filter(|_| over.is_none() || inner).map(|w| w.clip);
+            let painter = clip.map_or_else(|| painter.clone(), |c| painter.with_clip_rect(c));
+            // §2.7 (B26): a popover button beyond the layout's width, as
+            // designed, is not shown.
+            if o.kind == 14
+                && let Some(l) = doc.layouts.get(self.layout)
+                && (l.objects.get(i)).is_some_and(|o| l.absolute(o).left >= l.width)
+            {
+                continue;
+            }
             for (dy, rec) in instances {
                 let r = Rect::from_min_max(
                     origin + Vec2::new(ab.left as f32 + dx, (ab.top + dy) as f32),
                     origin + Vec2::new(ab.right as f32 + dx, (ab.bottom + dy) as f32),
                 );
+                let r = placed.unwrap_or(r);
                 // The layout's record (a portal row's record is `rec`).
                 let lrec = prow.map_or(rec, |w| w.outer);
                 let owner = |doc: &Doc| match prow {
@@ -3214,14 +3227,31 @@ impl App {
                 } else {
                     lk
                 };
+                if (browse || find) && accessibility::speaks(o) {
+                    spoken.push(accessibility::Spoken {
+                        o,
+                        rect: r,
+                        calc: (ct, cto, rec),
+                        outer: (t, layout_to, lrec),
+                        owner: owner(doc),
+                        widget: None,
+                    });
+                }
                 match o.kind {
                     // Popovers, slide controls, web viewers, charts and
                     // buttons: the app's own painting (not in LAY-08's
                     // display list yet).
-                    14 => objects::popover_button(ui, &painter, doc, o, lk, r, &mut self.objs, oc),
-                    15 => {
-                        objects::popover(ui, &painter, doc, &layout, o, lk, r, &mut self.objs, oc)
+                    14 => {
+                        // Under the navigation part, and the body's top for
+                        // a button in the body.
+                        let mut top = if pinned.is_some() { window } else { free }.top();
+                        if in_body || in_flow.is_some() {
+                            top = top.max(origin.y + btop.min(flow_top) as f32);
+                        }
+                        let at = ((lrec, rec), lrec == record, top);
+                        objects::popover_button(ui, &painter, doc, o, lk, r, &mut self.objs, oc, at)
                     }
+                    15 => objects::popover(ui, &painter, doc, o, lk, r, &self.objs, oc),
                     16 => objects::slide_control(ui, &painter, &layout, o, lk, r, &mut self.tabs),
                     13 if objects::web_viewer(
                         ui,
@@ -3236,7 +3266,7 @@ impl App {
                             || mode == Mode::Find
                                 && o.external
                                     .is_some_and(|e| e.1 & fmp12::layouts::web::FIND_MODE != 0))
-                        .then_some((layout.id, o.id, dy as i64)),
+                        .then_some((layout.id, o.id, if over.is_some() { 0 } else { dy as i64 })),
                     ) => {}
                     // Tab control: one clickable tab per panel. The app's own
                     // painting: tab panels are not in LAY-08's display list.
@@ -3417,6 +3447,17 @@ impl App {
                                     ui.set_clip_rect(clip.intersect(painter.clip_rect()));
                                     for &ci in &children {
                                         let c = &layout.objects[ci];
+                                        if accessibility::speaks(c) {
+                                            let id = ("portal_new", o.id, c.id);
+                                            spoken.push(accessibility::Spoken {
+                                                o: c,
+                                                rect: child_rect(c),
+                                                calc: (ptable, pto, None),
+                                                outer: (t, layout_to, rec),
+                                                owner: Some((ptable, None)),
+                                                widget: Some(ui.scope_id().with(id)),
+                                            });
+                                        }
                                         let made = new_portal_row(
                                             ui,
                                             doc,
@@ -3473,7 +3514,7 @@ impl App {
                             // record, after the row bands (a button wins
                             // over the band's click).
                             let w = PortalRow {
-                                dx: bw as f32,
+                                dx: dx + bw as f32,
                                 dy: dy + from_top,
                                 table: ptable,
                                 to: pto,
@@ -3518,6 +3559,12 @@ impl App {
                                 rows_shown.push((pto, ptable, id, o.id));
                             }
                         }
+                        // An open popover of the rows: over everything.
+                        let (last, jobs): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|j| {
+                            let p = objects::popover_of(&layout, &layout.objects[j.0]);
+                            over.is_none() && p.is_some() && p == self.objs.popover
+                        });
+                        queue.extend(last);
                         for j in jobs.into_iter().rev() {
                             queue.push_front(j);
                         }
@@ -3587,14 +3634,7 @@ impl App {
                                 if !live {
                                     return s.to_string();
                                 }
-                                // LAY-09 §2.2 (M02, M03), v1.11 §2.1.3–
-                                // §2.1.4: symbols (the page number `?`)
-                                // and layout calculations.
-                                let s = s.replace("{{1015}}", "?");
-                                let s =
-                                    print::placeholders(&doc.db, o, &s, cto, rec, Some(found_set));
-                                let by_name = o.merges_names();
-                                merge_fields(doc, &globals, &s, by_name, cto, rec, found_set)
+                                live_words(doc, &globals, o, s, cto, rec, found_set)
                             });
                             continue;
                         }
@@ -3637,6 +3677,20 @@ impl App {
             }
         }
         ui.set_clip_rect(window);
+        // APP-13 §2.6: the objects' titles, helps and labels, once every
+        // widget is drawn.
+        let words = |o: &fmp12::layouts::LayoutObject, cto: u32, rec: Option<usize>| {
+            let s = o.text.as_deref().unwrap_or_default();
+            if o.live_text() {
+                live_words(doc, &globals, o, s, cto, rec, found_set)
+            } else {
+                s.to_string()
+            }
+        };
+        for s in &spoken {
+            let find = mode == Mode::Find;
+            accessibility::speak(ui, doc, &layout, s, find, &globals, found_set, &words);
+        }
         if let Some(i) = clicked_row.filter(|i| *i != pos) {
             self.go_to(i);
         }
@@ -3659,16 +3713,8 @@ impl App {
         if tabbed {
             objects::focus_taken(ui.ctx());
         }
+        objects::close_popover_on_click(ui, &mut self.objs);
         if browse {
-            objects::close_popover_on_click(ui, &mut self.objs);
-            // Going to another layout (a button in the popover) closes it.
-            if self
-                .objs
-                .popover
-                .is_some_and(|p| !layout.objects.iter().any(|o| o.id == p))
-            {
-                self.objs.popover = None;
-            }
             for (id, ev) in &self.obj_events {
                 if *ev == event::OBJECT_ENTER {
                     self.objs.focus = Some(*id);
@@ -3737,7 +3783,7 @@ impl App {
         let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_mut()) else {
             return;
         };
-        ds.theme_actions(d);
+        self.dirty |= ds.theme_actions(d);
         if std::mem::take(&mut ds.open_addons) {
             self.open_addons();
             return;
@@ -3861,6 +3907,23 @@ fn draw_text(
         lk.paint_box(painter, r);
         lk.paint_styled(painter, r, o, f);
     }
+}
+
+/// Text object `o`'s text `s` as Browse and Find mode show it. LAY-09
+/// §2.2 (M02, M03), v1.11 §2.1.3–§2.1.4: symbols (the page number `?`)
+/// and layout calculations, then merge fields.
+fn live_words(
+    doc: &Doc,
+    globals: &Globals,
+    o: &fmp12::layouts::LayoutObject,
+    s: &str,
+    cto: u32,
+    rec: Option<usize>,
+    found_set: engine::FoundSet,
+) -> String {
+    let s = s.replace("{{1015}}", "?");
+    let s = print::placeholders(&doc.db, o, &s, cto, rec, Some(found_set));
+    merge_fields(doc, globals, &s, o.merges_names(), cto, rec, found_set)
 }
 
 /// Replaces `<<Field>>` and `<<TO::Field>>` merge fields in layout text.
@@ -4203,8 +4266,9 @@ struct DrawCtx<'a> {
     sort: &'a [(u32, Order)],
 }
 
-/// The script globals as a calculation's variables (read only).
-struct GlobalsEnv<'a>(&'a Globals);
+/// The script globals as a calculation's variables (read only), and
+/// `Get ( LayoutName )` when it is known.
+struct GlobalsEnv<'a>(&'a Globals, Option<&'a str>);
 
 impl engine::Env for GlobalsEnv<'_> {
     fn variable(&mut self, name: &str, repetition: usize) -> calc::Value {
@@ -4213,8 +4277,10 @@ impl engine::Env for GlobalsEnv<'_> {
             .unwrap_or_else(calc::Value::empty)
     }
     fn set_variable(&mut self, _: &str, _: usize, _: calc::Value) {}
-    fn get(&mut self, _: &str) -> Option<calc::Value> {
-        None
+    fn get(&mut self, flag: &str) -> Option<calc::Value> {
+        self.1
+            .filter(|_| flag.eq_ignore_ascii_case("LayoutName"))
+            .map(calc::Value::text)
     }
 }
 
@@ -4234,7 +4300,7 @@ fn entry_allowed(
     let Some(calc) = o.entry_calc.as_ref().filter(|_| !editing) else {
         return true;
     };
-    let mut env = GlobalsEnv(c.globals);
+    let mut env = GlobalsEnv(c.globals, None);
     doc.db
         .eval_tokens_in(calc, t, 0, rec, Some(&mut env))
         .is_ok_and(|v| v.truth())
@@ -4578,7 +4644,18 @@ fn new_portal_row(
         display::put_editor(ui, at, lk.edit(&mut "").id(id));
         return None;
     }
-    display::put_editor(ui, at, lk.edit(&mut s).id(id));
+    let list = c.value_list.filter(|_| c.display == 1);
+    let keys = list.map(|_| controls::drop_keys(ui, id));
+    let e = display::put_editor(ui, at, lk.edit(&mut s).id(id));
+    let mut picked = false;
+    if let (Some(vl), Some(keys)) = (list, keys) {
+        let open = controls::drop_open(ui.ctx(), id);
+        let items = doc.drop_items(id, vl, open);
+        let field = (id, display::text_box(lk, c.kind, r), c.field_flags);
+        let v = controls::drop_list(ui, &e, field, (&items, ""), (&keys, false), |_| false);
+        picked = v.is_some() && s.is_empty();
+        s = v.filter(|_| picked).unwrap_or(s);
+    }
     if s.is_empty() {
         return None;
     }
@@ -4597,6 +4674,9 @@ fn new_portal_row(
         .set_char_range(Some(egui::text::CCursorRange::one(end)));
     st.store(ui.ctx(), to_id);
     ui.memory_mut(|m| m.request_focus(to_id));
+    if picked {
+        controls::drop_entered(ui.ctx(), to_id);
+    }
     Some(true)
 }
 
@@ -4816,6 +4896,13 @@ fn draw_field(
                     *s = v;
                 }
             } else {
+                // A drop-down list: typed in, or picked from its list.
+                let list = o.value_list.filter(|_| o.display == 1);
+                let list = list.map(|vl| {
+                    let open = controls::drop_open(ui.ctx(), id);
+                    doc.drop_items(id, vl, open)
+                });
+                let keys = list.as_ref().map(|_| controls::drop_keys(ui, id));
                 let before = menus::context::before_editor(ui, id);
                 let at = display::edit_rect(o, lk, r, s);
                 // *Sélectionnable uniquement*: selected, not typed in.
@@ -4835,6 +4922,16 @@ fn draw_field(
                     select_all_text(ui.ctx(), id, shown.chars().count());
                 }
                 menus::context::after_editor(ui, &e, before);
+                if let (Some(list), Some(keys)) = (&list, keys) {
+                    let at = (id, inner, o.field_flags);
+                    let typed = (&keys[..], e.changed() && entry != FieldEntry::Selectable);
+                    let pick =
+                        controls::drop_list(ui, &e, at, (list, s.as_str()), typed, |_| false);
+                    if let Some(v) = pick.filter(|_| entry != FieldEntry::Selectable) {
+                        set_cursor(ui.ctx(), id, v.chars().count());
+                        *s = v;
+                    }
+                }
                 let focus = toolbar::Focus {
                     id,
                     record: None,
@@ -4959,16 +5056,18 @@ fn draw_field(
             // A closed list needs them only when it shows other texts than the
             // values: they are read again after each change of the data.
             let button = edit_id.with("list_button");
-            let open = ui
-                .data(|d| d.get_temp::<egui::Id>(button))
-                .is_some_and(|id| {
-                    let click = ui.ctx().read_response(id);
-                    egui::ComboBox::is_open(ui.ctx(), id) || click.is_some_and(|r| r.clicked())
-                });
+            // A drop-down list is typed in, its list under it.
+            let drops = o.display == 1 && o.value_list.is_some();
+            let open = controls::drop_open(ui.ctx(), edit_id)
+                || ui
+                    .data(|d| d.get_temp::<egui::Id>(button))
+                    .is_some_and(|id| {
+                        let click = ui.ctx().read_response(id);
+                        egui::ComboBox::is_open(ui.ctx(), id) || click.is_some_and(|r| r.clicked())
+                    });
             let choices = match (o.display, o.value_list) {
-                (1 | 2, Some(vl)) if !open && !doc.db.shows_second_only(vl) => {
-                    Some(Default::default())
-                }
+                (1, Some(vl)) => Some(doc.drop_items(edit_id, vl, open)),
+                (2, Some(vl)) if !open && !doc.db.shows_second_only(vl) => Some(Default::default()),
                 (1..=4, Some(vl)) => Some(doc.list_items(vl)),
                 _ => None,
             };
@@ -5027,9 +5126,14 @@ fn draw_field(
                 doc.related_cache.refresh(&doc.db);
             }
             let choices = choices.map(|c| match (&editable, o.value_list) {
-                (Some(_), Some(vl)) if open || o.display > 2 => doc.list_items(vl),
+                (Some(_), Some(vl)) if !drops && (open || o.display > 2) => doc.list_items(vl),
                 _ => c,
             });
+            let (choices, dropped) = if drops {
+                (None, choices)
+            } else {
+                (choices, None)
+            };
             let mut changed = false;
             let mut left = false;
             // LAY-03 v1.12 V66: under the system's settings a date, time
@@ -5075,7 +5179,7 @@ fn draw_field(
                             {
                                 picked = Some(v);
                             }
-                        } else if o.display == 2 && entry == FieldEntry::Selectable && !prohibited {
+                        } else if entry == FieldEntry::Selectable && !prohibited {
                             // LAY-02 v1.17 §2.11.2: a selectable-only pop-up
                             // menu is entered by a click (focus ring), no
                             // menu opens.
@@ -5098,33 +5202,8 @@ fn draw_field(
                                 );
                             }
                         } else {
-                            // A drop-down list without "Include arrow icon"
-                            // looks like an edit box (the field's own look).
-                            let plain = o.display == 1
-                                && o.field_flags & fmp12::layouts::field_flags::ARROW == 0;
-                            // v1.17 §2.11.2: a selectable-only drop-down list
-                            // is entered by the click that opens it.
                             let r = ui.put(inner, |ui: &mut egui::Ui| {
-                                if plain {
-                                    let w = &mut ui.visuals_mut().widgets;
-                                    for v in [
-                                        &mut w.inactive,
-                                        &mut w.hovered,
-                                        &mut w.active,
-                                        &mut w.open,
-                                    ] {
-                                        v.weak_bg_fill = Color32::TRANSPARENT;
-                                        v.bg_stroke = Stroke::NONE;
-                                        v.fg_stroke.color = lk.color;
-                                    }
-                                }
-                                let combo = egui::ComboBox::from_id_salt(("vl", o.id, rec, rep));
-                                let combo = if plain {
-                                    combo.icon(|_, _, _, _| {})
-                                } else {
-                                    combo
-                                };
-                                let shown = combo
+                                let shown = egui::ComboBox::from_id_salt(("vl", o.id, rec, rep))
                                     .selected_text(egui::RichText::new(label(s)).font(lk.font()))
                                     .width(inner.width())
                                     .show_ui(ui, |ui| {
@@ -5132,38 +5211,15 @@ fn draw_field(
                                         if !open {
                                             ui.ctx().request_discard("the list's values");
                                         }
-                                        let pick = controls::list_rows(ui, list, s, label);
+                                        let pick = controls::list_rows(ui, list, s, None, label).0;
                                         picked = pick.or(picked.take());
-                                        if allow_other || editable.is_some() {
-                                            ui.separator();
-                                        }
-                                        let other = controls::item(controls::Ask::Other);
-                                        if allow_other
-                                            && ui.selectable_label(false, other).clicked()
-                                        {
-                                            let cur = if values.contains(s) {
-                                                String::new()
-                                            } else {
-                                                s.clone()
-                                            };
-                                            controls::open(
-                                                ui.ctx(),
-                                                ask_id,
-                                                controls::Ask::Other,
-                                                cur,
-                                            );
-                                        }
-                                        let edit = controls::item(controls::Ask::EditValues);
-                                        if editable.is_some()
-                                            && ui.selectable_label(false, edit).clicked()
-                                        {
-                                            controls::open(
-                                                ui.ctx(),
-                                                ask_id,
-                                                controls::Ask::EditValues,
-                                                values.join("\n"),
-                                            );
-                                        }
+                                        let more = (allow_other, editable.is_some());
+                                        controls::more_items(
+                                            ui,
+                                            ask_id,
+                                            more,
+                                            (values, s.as_str()),
+                                        );
                                     });
                                 ui.data_mut(|d| d.insert_temp(button, shown.response.id));
                                 shown.response
@@ -5187,6 +5243,12 @@ fn draw_field(
                     }
                     None => {
                         let focused = ui.memory(|m| m.has_focus(edit_id));
+                        let keys = dropped.as_ref().map(|_| controls::drop_keys(ui, edit_id));
+                        // Showing only its second field, a list names the
+                        // value there while the field is not entered.
+                        let named = (dropped.as_ref().filter(|_| !focused))
+                            .and_then(|l| Some((l.1.get(&*s)?.clone(), None)));
+                        let shown = named.or(shown);
                         let held = system_edit(ui, edit_id, s, sys_loc.as_ref());
                         if let Some(ph) = placeholder.as_ref().filter(|_| s.is_empty()) {
                             let mut l2 = lk.clone();
@@ -5320,6 +5382,43 @@ fn draw_field(
                         };
                         let size = lk.font().size;
                         menus::context::offer_field(&r, focus, field, info.as_ref(), size);
+                        if let (Some(list), Some(keys)) = (&dropped, keys) {
+                            let more = (allow_other, editable.is_some());
+                            let pick = controls::drop_list(
+                                ui,
+                                &r,
+                                (edit_id, inner, o.field_flags),
+                                (list, s.as_str()),
+                                (&keys, r.changed() && entry != FieldEntry::Selectable),
+                                |ui| controls::more_items(ui, ask_id, more, (&list.0, s.as_str())),
+                            );
+                            let other = typed.as_deref();
+                            let other = other.map(|v| controls::with_other(1, s, &list.0, v));
+                            let mut pick = pick.or(other);
+                            // The edit box holds the system's form.
+                            if let (Some(v), Some((d, loc)), true) =
+                                (&mut pick, &sys_loc, held.is_some())
+                            {
+                                *v = system_form(v, *d, loc);
+                            }
+                            let pick = pick.filter(|v| v != s);
+                            if pick.is_some() && prohibited {
+                                ui.data_mut(|d| d.insert_temp(edit_id.with("refocus"), true));
+                                editing::refuse(ui.ctx(), Some(edit_id));
+                            } else if entry != FieldEntry::Selectable
+                                && let Some(v) = pick
+                            {
+                                *s = v;
+                                changed = true;
+                                events.push((o.id, event::OBJECT_MODIFY));
+                                set_cursor(ui.ctx(), edit_id, s.chars().count());
+                                let after = (s.clone(), editing::selection(ui.ctx(), edit_id));
+                                let was = (before.clone(), sel);
+                                editing::record(ui.ctx(), (t, rec, key), was, after);
+                                // « Other… » is answered out of the field.
+                                left |= !ui.memory(|m| m.has_focus(edit_id));
+                            }
+                        }
                         // Drop-down calendar: the icon (Inspector "Include
                         // icon…", bit 0x400) and the month below the field
                         // while it is active.
@@ -5835,6 +5934,7 @@ impl eframe::App for App {
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.file_frame(ui);
+        self.run_with_open_files(ui.ctx());
         // Quitting, an alert came first: what is left is asked about.
         let answered = |a: &mut App| std::mem::take(&mut a.leaving.quit);
         if answered(self) | self.others.iter_mut().any(answered) {
@@ -6275,11 +6375,7 @@ impl App {
             });
         }
         // APP-11 §2.2: View › Formatting Bar, under the layout bar.
-        if self.doc.is_some()
-            && !card
-            && self.mode() == Mode::Browse
-            && self.menu_state.formatting_bar
-            && self.formatting_bar_allowed()
+        if self.doc.is_some() && !card && self.menu_state.formatting_bar && self.formatting_bar_on()
         {
             egui::Panel::top("format_bar")
                 .frame(

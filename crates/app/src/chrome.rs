@@ -291,6 +291,12 @@ pub fn popup(
     picked
 }
 
+/// [`object_node`]'s id for object `o` drawn at `r`.
+pub fn object_id(ui: &Ui, o: &fmp12::layouts::LayoutObject, r: Rect) -> egui::Id {
+    ui.scope_id()
+        .with(("bc_object", o.id, r.min.x as i32, r.min.y as i32))
+}
+
 /// A layout object for screen readers and the visual tests: a text object
 /// as a label, a field by its occurrence and name, a portal by its
 /// occurrence (`r`: where it is drawn).
@@ -327,9 +333,7 @@ pub fn object_node(
         _ => return,
     };
     let Some(label) = label else { return };
-    let id = ui
-        .scope_id()
-        .with(("bc_object", o.id, r.min.x as i32, r.min.y as i32));
+    let id = object_id(ui, o, r);
     let resp = ui.interact(r, id, Sense::hover());
     resp.widget_info(|| {
         let mut info = egui::WidgetInfo::labeled(role, true, &label);

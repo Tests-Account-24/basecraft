@@ -73,8 +73,22 @@ impl Seen<'_> {
         else {
             return Value::empty();
         };
-        let b = l.absolute(o);
         let w = self.window;
+        // LAY-06: Browse and Find mode's form view places the objects by
+        // their anchors, in the content less Windows' 17 pt scroll bars
+        // (the horizontal one when the layout is too wide).
+        let live = matches!(w.mode, crate::Mode::Browse | crate::Mode::Find);
+        let b = match w
+            .host
+            .content
+            .filter(|_| live && w.view == crate::View::Form)
+        {
+            Some((cw, ch)) => {
+                let below = if l.width + 17.0 > cw { 17.0 } else { 0.0 };
+                l.absolute_in(o, (cw - 17.0, ch - below))
+            }
+            None => l.absolute(o),
+        };
         let (dx, dy) = match w.host.content {
             Some((_, ch)) => (w.left, w.top + (w.height - ch).max(0.0)),
             None => (w.left, w.top),

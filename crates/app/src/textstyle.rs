@@ -8,7 +8,8 @@
 //! A character command with only an insertion point sets the style of
 //! what is typed next there (APP-11 v1.1 §2.6). Edit › Copy in a field
 //! also puts the selection on the clipboard as Rich Text Format (§2.5,
-//! §2.6, [`rtf`]). The three *Autre…* dialogs stay greyed (🔸).
+//! §2.6, [`rtf`]). In Layout mode the same commands act on the objects
+//! selected ([`crate::design::Designer::format_texts`]).
 
 use std::ops::Range;
 
@@ -38,7 +39,9 @@ pub enum Fmt {
     /// A paragraph alignment ([`align`]).
     Align(u8),
     /// Line spacing, in lines: *Simple* 1, *Double* 2.
-    Spacing(u8),
+    Spacing(f32),
+    /// Layout mode: a vertical alignment, 0 top, 1 centre, 2 bottom.
+    VAlign(u8),
 }
 
 /// Format › Size's sizes.
@@ -155,6 +158,12 @@ pub struct Current {
     pub family: String,
     pub size: u16,
     pub rgb: [u8; 3],
+    /// The vertical alignment ([`Fmt::VAlign`]), in Layout mode.
+    pub valign: Option<u8>,
+    /// The face attributes that can be set here.
+    pub faces: Vec<Attr>,
+    /// Characters selected inside a text object (Layout mode).
+    pub part: bool,
 }
 
 impl Current {
@@ -331,13 +340,36 @@ impl App {
             .filter(|f| f.record.is_some())
     }
 
-    /// APP-11 v1.1 §2.6: Layout mode with a text object selected: its
-    /// style for the Format menu, and the font families it lists.
+    /// APP-11 v1.1 §2.6: Layout mode with an object that has text
+    /// selected: its style for the Format menu, and the font families it
+    /// lists.
     pub(crate) fn layout_text_style(&self) -> Option<(Current, Vec<String>)> {
         if self.mode() != Mode::Layout {
             return None;
         }
         self.designer.as_ref()?.text_style(self.doc.as_ref()?)
+    }
+
+    /// The style the Format menu shows: of the field entered or of the
+    /// layout objects selected.
+    pub(crate) fn format_state(&self, ctx: &egui::Context) -> Option<Current> {
+        self.format_field()
+            .and_then(|f| self.current_style(ctx, f))
+            .or_else(|| self.layout_text_style().map(|l| l.0))
+    }
+
+    /// A Format command, on the field entered or in Layout mode on the
+    /// objects selected.
+    pub(crate) fn format_any(&mut self, ctx: &egui::Context, f: &Fmt) {
+        if let Some(field) = self.format_field() {
+            self.format_text(ctx, field, f);
+        } else if let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_ref())
+            && ds.format_texts(d, f)
+            && ds.text_selected()
+        {
+            // APP-15 v1.1 §2.7.1: Orientation stays enabled from then on.
+            self.app15.orientation.get_or_insert(false);
+        }
     }
 
     /// The formatting bar's field: the one last entered, in Browse mode
@@ -421,6 +453,9 @@ impl App {
             family,
             size,
             rgb: [c[0], c[1], c[2]],
+            valign: None,
+            faces: attr::ALL.to_vec(),
+            part: false,
         })
     }
 
@@ -494,9 +529,10 @@ impl App {
                 return self.store_styled(t, rec, key, st);
             }
             Fmt::Spacing(n) => {
-                st.apply_paras(sel, pbase, |p| p.set_spacing(f32::from(*n)));
+                st.apply_paras(sel, pbase, |p| p.set_spacing(*n));
                 return self.store_styled(t, rec, key, st);
             }
+            Fmt::VAlign(_) => return None,
             _ => {}
         }
         // §2.6: with only an insertion point, the style of what is typed
@@ -511,7 +547,7 @@ impl App {
         };
         let mut after = chosen.clone();
         match cmd {
-            Fmt::Align(_) | Fmt::Spacing(_) => {}
+            Fmt::Align(_) | Fmt::Spacing(_) | Fmt::VAlign(_) => {}
             Fmt::Plain => after.iter_mut().for_each(|c| c.clear(base)),
             Fmt::Size(n) => after.iter_mut().for_each(|c| {
                 c.set_mask(c.mask() | mask::SIZE);
@@ -705,13 +741,19 @@ impl App {
     /// APP-11 §2.2: the formatting bar, a grey band under the layout bar:
     /// font, size, text colour (with its menu), highlight, B, I, U, the
     /// four alignments. Its controls show the style at the insertion
-    /// point of the field last entered and act on it.
+    /// point of the field last entered and act on it; in Layout mode,
+    /// those of the objects selected.
     pub(crate) fn formatting_bar(&mut self, ui: &mut egui::Ui) {
         let field = self.bar_field(ui.ctx());
-        let cur = field.and_then(|f| self.current_style(ui.ctx(), f));
-        let fonts = field
-            .map(|f| self.font_families(ui.ctx(), f))
-            .unwrap_or_default();
+        let (cur, fonts) = match (field, self.layout_text_style()) {
+            (_, Some((cur, fonts))) => (Some(cur), fonts),
+            (Some(f), None) => (
+                self.current_style(ui.ctx(), f),
+                self.font_families(ui.ctx(), f),
+            ),
+            (None, None) => (None, Vec::new()),
+        };
+        let layout = self.mode() == Mode::Layout;
         let mut cmd = None;
         ui.add_enabled_ui(cur.is_some(), |ui| {
             ui.horizontal_centered(|ui| {
@@ -748,16 +790,17 @@ impl App {
                     cmd = Some(Fmt::Color(rgb));
                 }
                 ui.menu_button("▾", |ui| {
-                    if let Some(c) = swatches(ui, &swatch_colors(false)) {
+                    if let Some(c) = swatches(ui, &swatch_colors(layout)) {
                         cmd = Some(Fmt::Color(c));
                         ui.close();
                     }
                 });
                 let on = |a: Attr| cur.as_ref().is_some_and(|c| c.has(a));
+                let can = |a: Attr| cur.as_ref().is_some_and(|c| c.faces.contains(&a));
                 let hl = egui::Button::new(egui::RichText::new("T").strong())
                     .fill(egui::Color32::YELLOW)
                     .selected(on(attr::HIGHLIGHT));
-                if ui.add(hl).clicked() {
+                if ui.add_enabled(can(attr::HIGHLIGHT), hl).clicked() {
                     cmd = Some(Fmt::Face(attr::HIGHLIGHT));
                 }
                 for (t, m) in [
@@ -771,7 +814,8 @@ impl App {
                         attr::ITALIC => txt.italics(),
                         _ => txt.underline(),
                     };
-                    if ui.add(egui::Button::new(txt).selected(on(m))).clicked() {
+                    let b = egui::Button::new(txt).selected(on(m));
+                    if ui.add_enabled(can(m), b).clicked() {
                         cmd = Some(Fmt::Face(m));
                     }
                 }
@@ -785,9 +829,12 @@ impl App {
                 }
             });
         });
-        if let (Some(f), Some(c)) = (field, cmd) {
+        if let Some(c) = cmd {
             let ctx = ui.ctx().clone();
-            self.format_text(&ctx, f, &c);
+            match field {
+                Some(f) => self.format_text(&ctx, f, &c),
+                None => self.format_any(&ctx, &c),
+            }
         }
     }
 }

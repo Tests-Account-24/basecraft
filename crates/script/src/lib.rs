@@ -802,6 +802,10 @@ pub enum UiRequest {
     SaveExcel {
         path: Option<String>,
         dialog: bool,
+        /// *Enregistrement actif* (IO-02 §2.5), else the found set.
+        current: bool,
+        /// The options, their calculations evaluated.
+        excel: engine::export::Excel,
     },
     ExportField {
         path: Option<String>,

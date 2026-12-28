@@ -1497,3 +1497,288 @@ fn script_row_of_a_hidden_portal_outlives_a_dialog() {
     // Not drawn, the row goes once the script has ended.
     assert_eq!(h.state().m8.portal_row, None);
 }
+
+/// Clients with four records and, on its layout (a navigation part 0–109,
+/// a body to `bottom`, 1 022 wide), a popover button at `b` whose popover
+/// of `size` opens on `side`: in it, the Name field, « Inner » (sets
+/// `$$rec`) and « Low » (sets `$$low`) 30 pt above its bottom. Saved and
+/// opened again. The popover is stored far from its button.
+fn placed_app(b: (f64, f64), side: u64, size: (f64, f64), bottom: f64) -> (App, u64) {
+    use fmp12::layouts::{anchor, part};
+    let (mut app, _) = menu_app();
+    let db = &mut app.doc.as_mut().unwrap().db;
+    let c = db.tables.iter().find(|t| t.name == "Clients").unwrap();
+    let (c, name) = (c.id, c.field_by_name("Name").unwrap().id);
+    for n in ["Bea", "Cal", "Dan"] {
+        let r = db.new_record(c).unwrap();
+        db.set_values(c, r, &[(name, n.into())]);
+    }
+    let to = db.occurrences.iter().find(|o| o.name == "Clients").unwrap();
+    let field = Some((to.id as u64, name as u64, 1));
+    let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+    let mut body = l.parts.iter().find(|p| p.kind == 4).unwrap().clone();
+    let mut nav = body.clone();
+    (nav.id, nav.kind, nav.top, nav.height) = (0, part::TOP_NAVIGATION, 0.0, 109.0);
+    (body.top, body.height) = (109.0, bottom - 109.0);
+    l.parts = vec![nav, body];
+    l.objects.clear();
+    l.width = 1022.0;
+    let pop = add(
+        &mut app,
+        LayoutObject {
+            kind: kind::POPOVER,
+            bounds: at(200.0, -192.0, size.1, size.0),
+            popover_side: side,
+            ..Default::default()
+        },
+    );
+    let pb = add(
+        &mut app,
+        LayoutObject {
+            kind: kind::POPOVER_BUTTON,
+            bounds: at(b.0, b.1, 30.0, 20.0),
+            text: Some("Open".into()),
+            options: anchor::LEFT | anchor::TOP,
+            popover: Some(pop),
+            ..Default::default()
+        },
+    );
+    let (rec, low) = (
+        set_var(&app, "$$rec", "Clients::Name"),
+        set_var(&app, "$$low", "\"yes\""),
+    );
+    add(
+        &mut app,
+        button("Inner", at(30.0, 10.0, 24.0, 90.0), Some(pop), rec),
+    );
+    add(
+        &mut app,
+        button("Low", at(size.1 - 30.0, 10.0, 24.0, 90.0), Some(pop), low),
+    );
+    let name = LayoutObject {
+        kind: kind::FIELD,
+        bounds: at(30.0, 110.0, 24.0, 90.0),
+        parent: Some(pop),
+        field,
+        field_flags: fmp12::layouts::field_flags::FO_DEFAULT,
+        ..Default::default()
+    };
+    add(&mut app, name);
+    let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+    l.objects.iter_mut().find(|o| o.id == pop).unwrap().popover = Some(pb);
+    sync_layout(&mut app);
+    let id = app.doc.as_ref().unwrap().layouts[app.layout].id;
+    let saved = crate::saved_bytes(app.doc.as_ref().unwrap(), None).unwrap();
+    let mut app = App::default();
+    app.open("Menu".into(), saved);
+    let ls = &app.doc.as_ref().unwrap().layouts;
+    app.layout = ls.iter().position(|l| l.id == id).unwrap();
+    let pop = ls[app.layout]
+        .objects
+        .iter()
+        .find(|o| o.kind == kind::POPOVER);
+    let pop = pop.unwrap();
+    assert_eq!(pop.popover_side, side, "the side stored");
+    let pop = pop.id;
+    (app, pop)
+}
+
+fn origin(h: &Harness<'_, App>) -> egui::Pos2 {
+    h.ctx
+        .data(|d| d.get_temp(egui::Id::NULL.with("bc_browse_origin")))
+        .unwrap()
+}
+
+/// The open popover's box, in layout coordinates.
+fn popover_box(h: &Harness<'_, App>) -> egui::Rect {
+    let r = h.state().objs.popover_box.expect("no popover drawn");
+    r.translate(-origin(h).to_vec2())
+}
+
+/// The bottom of the content area, in layout coordinates.
+fn room_bottom(h: &Harness<'_, App>) -> f32 {
+    h.state().seen.content.unwrap().1 as f32
+}
+
+fn wheel(h: &mut Harness<'_, App>, at: egui::Pos2, by: f32) {
+    h.event(egui::Event::PointerMoved(at));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, by),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(8);
+}
+
+/// APP-09 v1.3 §2.7 in Form view: a popover opens beside its button, not
+/// where it is stored; its button and its field work there; a click in it
+/// keeps it open, one outside closes it, in Find mode too.
+#[test]
+fn popover_opens_beside_its_button() {
+    let (app, pop) = placed_app((279.0, 377.0), 0, (290.0, 400.0), 767.0);
+    let mut h = browse(app);
+    let open = buttons(&h, "Open")[0];
+    click_at(&mut h, open);
+    assert_eq!(h.state().objs.popover, Some(pop));
+    let want = egui::Rect::from_min_size(egui::pos2(408.0, 114.0), egui::vec2(290.0, 400.0));
+    assert_eq!(popover_box(&h), want, "B16");
+    let inner = buttons(&h, "Inner")[0];
+    let o = origin(&h);
+    assert_eq!(inner - o, egui::vec2(408.0 + 55.0, 114.0 + 42.0));
+    click_at(&mut h, inner);
+    assert_eq!(global(&h, "$$rec"), "Ada");
+    // The field in it: entered, typed in, left.
+    click_at(&mut h, o + egui::vec2(408.0 + 155.0, 114.0 + 42.0));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("Zoe".into()));
+    h.run_steps(2);
+    click_at(&mut h, inner);
+    assert_eq!(global(&h, "$$rec"), "Zoe");
+    click_at(&mut h, o + want.center().to_vec2());
+    assert_eq!(h.state().objs.popover, Some(pop), "closed from inside");
+    click_at(&mut h, o + egui::vec2(100.0, 600.0));
+    assert_eq!(h.state().objs.popover, None, "a click outside");
+    // Its button again: open, then closed.
+    click_at(&mut h, open);
+    assert_eq!(h.state().objs.popover, Some(pop));
+    click_at(&mut h, open);
+    assert_eq!(h.state().objs.popover, None);
+    h.state_mut().start_find();
+    h.run_steps(3);
+    let open = buttons(&h, "Open")[0];
+    click_at(&mut h, open);
+    assert_eq!(popover_box(&h), want, "Find mode");
+    click_at(&mut h, o + egui::vec2(100.0, 600.0));
+    assert_eq!(h.state().objs.popover, None, "Find mode, outside");
+}
+
+/// §2.7 at the window's bottom: a popover below flips above, one past the
+/// body and the layout's width is drawn whole.
+#[test]
+fn popover_flips_at_the_window_bottom() {
+    let (app, _) = placed_app((560.0, 1000.0), 1, (290.0, 300.0), 600.0);
+    let mut h = browse(app);
+    let room = room_bottom(&h);
+    assert!((605.0..895.0).contains(&room), "{room}");
+    let open = buttons(&h, "Open")[0];
+    click_at(&mut h, open);
+    let r = popover_box(&h);
+    assert_eq!((r.top(), r.bottom()), (248.0, 548.0), "flipped above");
+    let low = buttons(&h, "Low")[0];
+    click_at(&mut h, low);
+    assert_eq!(global(&h, "$$low"), "yes");
+}
+
+/// §2.7: a popover taller than the room shrinks to it (B21); the wheel
+/// over it brings its lower objects in sight, the layout staying; nothing
+/// is clicked under its edge.
+#[test]
+fn shrunk_popover_scrolls() {
+    let (app, _) = placed_app((150.0, 300.0), 0, (290.0, 1300.0), 767.0);
+    let mut h = browse(app);
+    let open = buttons(&h, "Open")[0];
+    click_at(&mut h, open);
+    let (r, o) = (popover_box(&h), origin(&h));
+    assert_eq!(r.min, egui::pos2(331.0, 114.0));
+    assert_eq!(r.width(), 290.0);
+    assert!((r.bottom() - (room_bottom(&h) - 5.0)).abs() < 0.5, "{r}");
+    wheel(&mut h, o + r.center().to_vec2(), -2000.0);
+    assert_eq!(origin(&h), o, "the layout scrolled");
+    let low = buttons(&h, "Low")[0];
+    assert!((low.y - (o.y + r.bottom() - 18.0)).abs() < 0.5, "{low}");
+    click_at(&mut h, low);
+    assert_eq!(global(&h, "$$low"), "yes");
+}
+
+/// §2.7 in List view (B24): one popover, beside the clicked record's
+/// button and in its record, over the other records; clicking in it does
+/// not go to the record under it; another record's button moves it there.
+/// Table view has no popover button (B25).
+#[test]
+fn list_view_popover() {
+    let (app, _) = placed_app((120.0, 400.0), 0, (290.0, 300.0), 209.0);
+    let mut h = browse(app);
+    h.state_mut().set_view(View::List);
+    h.run_steps(3);
+    let all = buttons(&h, "Open");
+    assert_eq!(all.len(), 4);
+    let row = |h: &mut Harness<'_, App>| {
+        let a = h.state_mut();
+        let t = a.on(a.table().unwrap());
+        a.current.get(&t).copied().unwrap_or(0)
+    };
+    click_at(&mut h, all[2]);
+    let r = popover_box(&h);
+    let mid = (all[2] - origin(&h)).y;
+    assert_eq!((r.top(), r.left()), (mid - 150.0, 431.0));
+    let inner = buttons(&h, "Inner");
+    assert_eq!(inner.len(), 1);
+    assert!(inner[0].y < all[1].y + 50.0, "not over another record");
+    click_at(&mut h, inner[0]);
+    assert_eq!((global(&h, "$$rec").as_str(), row(&mut h)), ("Cal", 2));
+    // The last record's: slid up, or whole, never past the window.
+    click_at(&mut h, all[3]);
+    let r = popover_box(&h);
+    let mid = (all[3] - origin(&h)).y;
+    let want = (mid - 150.0).min(room_bottom(&h) - 305.0);
+    assert!((r.top() - want).abs() < 0.5, "{r} {want}");
+    let inner = buttons(&h, "Inner")[0];
+    click_at(&mut h, inner);
+    assert_eq!((global(&h, "$$rec").as_str(), row(&mut h)), ("Dan", 3));
+    h.state_mut().set_view(View::Table);
+    h.run_steps(3);
+    assert!(buttons(&h, "Open").is_empty());
+}
+
+/// §2.7 (B22, B26): a navigation part's button opens its popover over the
+/// part; one beyond the layout's width is not shown.
+#[test]
+fn popover_in_the_navigation_part_and_beyond_the_width() {
+    let (app, _) = placed_app((0.0, 600.0), 3, (290.0, 400.0), 767.0);
+    let mut h = browse(app);
+    let open = buttons(&h, "Open")[0];
+    click_at(&mut h, open);
+    let r = popover_box(&h);
+    assert_eq!((r.top(), r.bottom()), (40.0, 440.0));
+    // A header in its place: the body's button stays under it too.
+    let (mut app, _) = placed_app((150.0, 600.0), 0, (290.0, 400.0), 767.0);
+    let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+    l.parts[0].kind = 1;
+    let mut h = browse(app);
+    let open = buttons(&h, "Open")[0];
+    click_at(&mut h, open);
+    assert_eq!(popover_box(&h).top(), 114.0);
+    let (app, _) = placed_app((150.0, 1200.0), 0, (290.0, 400.0), 767.0);
+    assert!(buttons(&browse(app), "Open").is_empty());
+}
+
+/// The layout zoomed (a narrow window): the popover's place, its button's
+/// click and the click outside follow the zoom.
+#[test]
+fn popover_on_a_zoomed_layout() {
+    let (app, pop) = placed_app((300.0, 100.0), 1, (290.0, 200.0), 767.0);
+    let mut h = browse(app);
+    h.set_size(egui::vec2(500.0, 800.0));
+    h.run_steps(4);
+    assert!(h.state().phone && h.state().win.zoom < 60);
+    // The accessibility bounds are the zoomed layer's own (egui's).
+    let layers: Vec<egui::LayerId> = h.ctx.memory(|m| m.layer_ids().collect());
+    let zoom = layers.into_iter().find_map(|l| {
+        let t = h.ctx.layer_transform_to_global(l)?;
+        (t.scaling != 1.0).then_some(t)
+    });
+    let zoom = zoom.expect("no zoomed layer");
+    let open = zoom * buttons(&h, "Open")[0];
+    click_at(&mut h, open);
+    let r = popover_box(&h);
+    assert_eq!(r.min, egui::pos2(5.0, 340.0), "slid in from the left");
+    let inner = zoom * buttons(&h, "Inner")[0];
+    click_at(&mut h, inner);
+    assert_eq!(global(&h, "$$rec"), "Ada");
+    assert_eq!(h.state().objs.popover, Some(pop));
+    click_at(&mut h, inner + egui::vec2(200.0, 0.0));
+    assert_eq!(h.state().objs.popover, None);
+}

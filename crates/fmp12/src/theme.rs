@@ -5,6 +5,7 @@
 //! entries. The same rule list is stored on each layout object as its local
 //! style, so one decoder serves both.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::pb::{Field, MsgBuf};
@@ -40,8 +41,12 @@ pub mod prop {
     pub const FONT_FAMILY: u32 = 64;
     /// `Enum`: 1 normal, 2 bold.
     pub const FONT_WEIGHT: u32 = 65;
+    /// `font-stretch`, `Enum`: 2 wider, 3 narrower.
+    pub const FONT_STRETCH: u32 = 66;
     /// `Enum`: 1 normal, 2 italic.
     pub const FONT_STYLE: u32 = 67;
+    /// `font-variant`, `Enum`: 2 small-caps.
+    pub const FONT_VARIANT: u32 = 68;
     pub const FONT_SIZE: u32 = 69;
     pub const COLOR: u32 = 70;
     pub const LINE_HEIGHT: u32 = 72;
@@ -367,6 +372,33 @@ pub struct Theme {
     /// The file's font catalog ([`fonts`]), which the font-family
     /// property and styled-text runs refer to.
     pub fonts: std::sync::Arc<BTreeMap<u32, String>>,
+    /// The named styles' displayed names, by style key (LAY-04 v1.6
+    /// §2.11: the name shown is the theme's, 5.4 of an object a copy).
+    pub names: BTreeMap<String, String>,
+}
+
+/// Layout `l`'s theme with the style changes and names the layout holds
+/// until *Enreg. modif. dans thème* (LAY-04 v1.6 §2.11), each property
+/// over the theme's.
+// ponytail: clones the theme on each call while changes are pending; keep
+// the merged theme with the layout if it shows in a profile.
+pub fn of_layout<'a>(themes: &'a [Theme], l: &Layout) -> Option<Cow<'a, Theme>> {
+    let t = themes.iter().find(|t| t.number == l.theme)?;
+    if l.styles_raw.is_empty() && l.names_raw.is_empty() {
+        return Some(Cow::Borrowed(t));
+    }
+    let mut t = t.clone();
+    for (key, rules) in Theme::parse_styles(&l.styles_raw) {
+        merge(t.styles.entry(key).or_default(), rules);
+    }
+    t.names.extend(fmstore::themes::style_names(&l.names_raw));
+    Some(Cow::Owned(t))
+}
+
+fn merge(to: &mut Rules, over: Rules) {
+    for (k, props) in over {
+        to.entry(k).or_default().extend(props);
+    }
 }
 
 impl Theme {
@@ -460,9 +492,11 @@ impl PropsExt for Props {
 }
 
 /// Themes of the file: `[6].[5].[n]` key 10 = name, 16 = id, 22 (or long
-/// value `[22]`) = compiled styles.
+/// value `[22]`) = compiled styles, 23 (or `[23]`) = the styles' names.
 pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
-    let mut raw: BTreeMap<u32, (Theme, BTreeMap<u32, Vec<u8>>)> = BTreeMap::new();
+    // Per theme, the parts of keys 22 and 23, by (key, part).
+    type Parts = BTreeMap<(u32, u32), Vec<u8>>;
+    let mut raw: BTreeMap<u32, (Theme, Parts)> = BTreeMap::new();
     let mut fonts = BTreeMap::new();
     file.walk_where(
         |a, _| a == 25 || a == 6,
@@ -479,14 +513,15 @@ pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
                     match key {
                         10 => t.name = text(data),
                         16 => t.id = text(data),
-                        22 => {
-                            parts.insert(1, data.to_vec());
+                        22 | 23 => {
+                            parts.insert((*key, 1), data.to_vec());
                         }
                         _ => {}
                     }
                 }
-                [6, 5, n, 22] if *key >= 1 => {
-                    raw.entry(*n).or_default().1.insert(*key, data.to_vec());
+                [6, 5, n, k @ (22 | 23)] if *key >= 1 => {
+                    let parts = &mut raw.entry(*n).or_default().1;
+                    parts.insert((*k, *key), data.to_vec());
                 }
                 _ => {}
             }
@@ -496,13 +531,27 @@ pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
     Ok(raw
         .into_iter()
         .map(|(number, (t, parts))| {
-            let blob: Vec<u8> = parts.into_values().flatten().collect();
+            let blob = |k: u32| -> Vec<u8> {
+                let own = parts.iter().filter(|p| p.0.0 == k);
+                own.flat_map(|p| p.1.iter().copied()).collect()
+            };
+            // BaseCraft's own themes through `fmstore::themes`; the
+            // compiled CSS of FileMaker's themes here.
+            let css = blob(22);
+            let (styles, names) = match fmstore::themes::decode_styles(&css) {
+                Some(s) => {
+                    let name = |s: &fmstore::themes::Style| s.custom.clone().zip(s.name.clone());
+                    (store_styles(&s), s.iter().filter_map(name).collect())
+                }
+                None => (
+                    Theme::parse_styles(&css),
+                    fmstore::themes::style_names(&blob(23)),
+                ),
+            };
             Theme {
                 number,
-                // BaseCraft's own themes through `fmstore::themes`; the
-                // compiled CSS of FileMaker's themes here.
-                styles: fmstore::themes::decode_styles(&blob)
-                    .map_or_else(|| Theme::parse_styles(&blob), |s| store_styles(&s)),
+                styles,
+                names,
                 fonts: fonts.clone(),
                 ..t
             }
@@ -511,7 +560,8 @@ pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
 }
 
 /// Styles of a theme `fmstore::themes` reads (LAY-04, our grammar): each
-/// style one `.self:normal` rule, keyed by (class, `FM-` id or empty).
+/// style one `.self:normal` rule, then what was saved into it (its
+/// `rules`), keyed by (class, `FM-` id or empty).
 /// Field 3 is a whole-point length on lengths, a pair on radii.
 fn store_styles(styles: &[fmstore::themes::Style]) -> BTreeMap<(u32, String), Rules> {
     use fmstore::layouts::Prop;
@@ -541,7 +591,9 @@ fn store_styles(styles: &[fmstore::themes::Style]) -> BTreeMap<(u32, String), Ru
         .map(|s| {
             let props = s.props.iter().map(|(&n, &p)| (n as u32, value(n, p)));
             let key = (s.class as u32, s.custom.clone().unwrap_or_default());
-            (key, Rules::from([((SELF, NORMAL), props.collect())]))
+            let mut r = Rules::from([((SELF, NORMAL), props.collect())]);
+            merge(&mut r, rules(&s.rules));
+            (key, r)
         })
         .collect()
 }

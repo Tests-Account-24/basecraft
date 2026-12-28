@@ -932,7 +932,7 @@ fn xml_copy_and_design_report_name_another_files_fields() {
     open(&mut j, &main);
     let app = j.h.state_mut();
     let d = app.doc.as_ref().unwrap();
-    let xml = script::xmlcopy::save_as_xml(&d.file, "main.fmp12", false, false).unwrap();
+    let xml = script::xmlcopy::save_as_xml(&d.file, "main.fmp12", false, false, &[]).unwrap();
     assert!(xml.contains("Sum ( Orders::Amount )"), "{xml}");
     let mut step = fmp12::scripts::Step::new(fmp12::scripts::id::SET_VARIABLE);
     let names = script::text::Names {
@@ -955,7 +955,7 @@ fn xml_copy_and_design_report_name_another_files_fields() {
             ..Default::default()
         });
     let dlg = crate::ddr::Dialog {
-        files: vec![("main.fmp12".into(), true)],
+        files: app.listed_files(),
         include: [true; 7],
         xml: true,
         auto_open: false,

@@ -306,7 +306,8 @@ pub fn export_spec(p: &RawParams) -> Option<ExportSpec> {
 }
 
 /// The file type stored in root key 134 (key `86`, IO-01 v1.1 §2.6):
-/// `TABS` tab, `COMS` CSV, `MRGE` merge; `None` for any other (the path's
+/// `TABS` tab, `COMS` CSV, `MRGE` merge, `XLXE` Excel (IO-02 §2.1);
+/// `None` for any other (the path's
 /// extension decides then).
 fn stored_format(p: &RawParams) -> Option<Format> {
     use fmstore::textio::Format as F;
@@ -314,6 +315,7 @@ fn stored_format(p: &RawParams) -> Option<Format> {
         F::Tab => Some(Format::Tab),
         F::Csv => Some(Format::Csv),
         F::Merge => Some(Format::Merge),
+        F::Excel => Some(Format::Xlsx),
         _ => None,
     }
 }
@@ -635,12 +637,38 @@ impl Engine {
         Ok(Flow::Next)
     }
 
+    /// The *Options Excel* of an export step (IO-02 §2.1): parameter 0's
+    /// byte (`01`: no name row), and the calculations of `parts` (sheet,
+    /// title, subject, author).
+    pub(crate) fn excel_options(
+        &mut self,
+        host: &mut dyn Host,
+        frame: &mut Frame,
+        p: &RawParams,
+        parts: [u32; 4],
+    ) -> Result<engine::export::Excel, u32> {
+        let mut text = |i: usize| -> Result<String, u32> {
+            match p.calc(parts[i]) {
+                Some(c) => Ok(self.eval(host, frame, &c)?.to_text()),
+                None => Ok(String::new()),
+            }
+        };
+        Ok(engine::export::Excel {
+            names_row: p.byte(0) != Some(1),
+            sheet: text(0)?,
+            title: text(1)?,
+            subject: text(2)?,
+            author: text(3)?,
+            first_related: false,
+        })
+    }
+
     /// Export Records with no dialog and a stored file, in the order
     /// stored; the format from the file's extension.
     pub(crate) fn export_stored(
         &mut self,
         host: &mut dyn Host,
-        frame: &Frame,
+        frame: &mut Frame,
         s: &Step,
     ) -> Option<Result<Flow, u32>> {
         if s.options & NO_DIALOG == 0 {
@@ -653,6 +681,15 @@ impl Engine {
             if !host.db().can_export() {
                 return Err(9);
             }
+            // IO-01 v1.1 §2.6: the stored type, else the extension's;
+            // tab-separated text otherwise.
+            let format = stored_format(&s.raw_params)
+                .or_else(|| Format::from_name(&path))
+                .unwrap_or(Format::Tab);
+            let excel = match format {
+                Format::Xlsx => self.excel_options(host, frame, &s.raw_params, [0, 1, 2, 3])?,
+                _ => Default::default(),
+            };
             let (_, to, _) = Self::context(host);
             let found = host.window().found.clone();
             let file = host.window().host.file_name.clone();
@@ -684,11 +721,6 @@ impl Engine {
                 return Err(fmstore::runtime::UNKNOWN_FILE_TYPE.into());
             }
             let group: Vec<u32> = spec.group_by.iter().filter(|g| g.2).map(|g| g.1).collect();
-            // IO-01 v1.1 §2.6: the stored type, else the extension's;
-            // tab-separated text otherwise.
-            let format = stored_format(&s.raw_params)
-                .or_else(|| Format::from_name(&path))
-                .unwrap_or(Format::Tab);
             let file_name = format!("{file}.fmp12");
             let out = engine::export::Export {
                 db,
@@ -700,9 +732,11 @@ impl Engine {
                 group_by: &group,
                 charset: step_charset(spec.charset),
                 layout,
-            }
-            .write(format)
-            .map_err(|_| error::UNAVAILABLE)?;
+            };
+            let out = match format {
+                Format::Xlsx => out.xlsx(&excel),
+                f => out.write(f).map_err(|_| error::UNAVAILABLE)?,
+            };
             let folders = s.options & CREATE_FOLDERS != 0;
             output_result(host.file_write(&path, &out, folders), &path)
         })())

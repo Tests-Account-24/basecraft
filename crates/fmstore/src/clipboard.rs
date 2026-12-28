@@ -59,7 +59,9 @@
 //!   (the union of the objects' bounds); one element per line, tabs; no
 //!   trailing line break. Pasted: texts, fields (by occurrence and field
 //!   name), rectangles and lines, at their bounds, in the part holding
-//!   their top; other objects are skipped. `Object`'s `flags` attribute
+//!   their top, popover buttons with their popover (its size and side,
+//!   APP-09 v1.3 §2.7; 🔸 not its title nor its contents); other objects
+//!   are skipped. `Object`'s `flags` attribute
 //!   maps to the stored flags through [`layouts::flags_from_xml`] (LAY-06
 //!   v1.3 §2.5), both ways; `findMode` is not applied (LAY-05 v1.4 🔸).
 //!   An `Object` carries `type`, `key`, `LabelKey`, `name`, `flags`,
@@ -1160,6 +1162,30 @@ fn num<T: std::str::FromStr>(e: &Element, attr: &str) -> Option<T> {
     e.attr(attr)?.trim().parse().ok()
 }
 
+/// An `Object`'s `Bounds`.
+fn bounds(o: &Element) -> Bounds {
+    let b = kid(o, "Bounds");
+    let side = |n| b.and_then(|b| num(b, n)).unwrap_or(0.0);
+    Bounds {
+        top: side("top"),
+        left: side("left"),
+        bottom: side("bottom"),
+        right: side("right"),
+    }
+}
+
+/// The popover inside popover button `e`: the `Object` with a
+/// `PopoverObj` (APP-09 v1.3 §2.7), at any depth (🔸 its exact place).
+fn popover_in(e: &Element) -> Option<&Element> {
+    e.children.iter().find_map(|c| match c {
+        crate::xmlimport::Node::El(c) if c.name == "Object" && kid(c, "PopoverObj").is_some() => {
+            Some(c)
+        }
+        crate::xmlimport::Node::El(c) => popover_in(c),
+        crate::xmlimport::Node::Text(_) => None,
+    })
+}
+
 fn is_true(e: Option<&Element>, attr: &str) -> bool {
     e.and_then(|e| e.attr(attr)) == Some("True")
 }
@@ -1974,29 +2000,18 @@ impl Paster<'_> {
         scripts::replace_steps(self.file, script, &steps, self.who, self.storage).map_err(file_err)
     }
 
-    /// Pastes `o`; returns its XML `key`, its new id and a field's
+    /// Pastes `o`; returns its XML `key`, its new id and its
     /// non-zero `LabelKey` ([`PastedObject`]).
     fn object(&mut self, layout: u32, o: &Element) -> Result<Option<PastedObject>, ClipError> {
-        let b = kid(o, "Bounds").map_or(
-            Bounds {
-                top: 0.0,
-                left: 0.0,
-                bottom: 0.0,
-                right: 0.0,
-            },
-            |b| Bounds {
-                top: num(b, "top").unwrap_or(0.0),
-                left: num(b, "left").unwrap_or(0.0),
-                bottom: num(b, "bottom").unwrap_or(0.0),
-                right: num(b, "right").unwrap_or(0.0),
-            },
-        );
+        let b = bounds(o);
+        let mut popover = None;
         let t = o.attr("type").unwrap_or_default();
         let kind: u64 = num(o, "kind").unwrap_or(match t {
             "Text" => layouts::OBJ_TEXT,
             "Line" => layouts::OBJ_LINE,
             "Rectangle" => layouts::OBJ_RECTANGLE,
             "Button" => layouts::OBJ_BUTTON,
+            "Popover Button" | "PopoverButton" => layouts::OBJ_POPOVER_BUTTON,
             _ if kid(o, "Field").is_some() || kid(o, "FieldObj").is_some() => layouts::OBJ_FIELD,
             _ => 0,
         });
@@ -2024,6 +2039,25 @@ impl Paster<'_> {
             }
             layouts::OBJ_LINE | layouts::OBJ_RECTANGLE => layouts::shape_record(b, kind).into(),
             layouts::OBJ_BUTTON => self.button(o, b)?,
+            layouts::OBJ_POPOVER_BUTTON => {
+                let Some(p) = popover_in(o) else {
+                    self.out
+                        .skipped
+                        .push(format!("layout object {t}: no popover"));
+                    return Ok(None);
+                };
+                let side = kid(p, "PopoverObj").and_then(|x| num::<u64>(x, "position"));
+                let side = side.filter(|s| *s <= 3).unwrap_or(0);
+                let title = layouts::text_calc("Popover").map_err(file_err)?;
+                let p = NewObject {
+                    label: Some(title),
+                    ..layouts::popover_record(bounds(p), side).into()
+                };
+                let p = add_object(self.file, layout, p, Place::Auto, self.who, self.storage)
+                    .map_err(file_err)?;
+                popover = Some(p);
+                layouts::popover_button_record(b, p).into()
+            }
             layouts::OBJ_FIELD => {
                 let fe = kid(o, "Field");
                 let r = fe.and_then(|f| kid(f, "FieldReference"));
@@ -2084,6 +2118,13 @@ impl Paster<'_> {
         if kind == layouts::OBJ_FIELD {
             self.field_options(o, &mut obj);
         }
+        // APP-13 v1.3 §2.6: the accessibility title and help.
+        let mut acc = |name: &str| {
+            let t = kid(o, name).and_then(|e| kid(e, "Calculation"))?.text();
+            (!t.is_empty()).then(|| self.compile(&t, CalcSite::Step, name))?
+        };
+        obj.acc_title = acc("AccTitle");
+        obj.acc_help = acc("AccHelp");
         // LAY-06 v1.3 §2.5: the XML `flags` give field 3; v1.5: written
         // as a signed 32-bit decimal (an unsigned one is read too).
         // v1.7: the « selected at saving » bit is dropped either way.
@@ -2094,8 +2135,9 @@ impl Paster<'_> {
         obj.record
             .set(3, layouts::Value::Int(f & !layouts::SELECTED_AT_SAVE));
         // LAY-06 v1.6 §2.5: `rotation` goes to the style's entry 613; v1.7
-        // (V23): a field's `LabelKey` is resolved after the whole paste.
-        let label = num::<u64>(o, "LabelKey").filter(|&k| k != 0 && kind == layouts::OBJ_FIELD);
+        // (V23): a `LabelKey` (a field's, or a text's: APP-13 v1.3.1
+        // §2.6.1) is resolved after the whole paste.
+        let label = num::<u64>(o, "LabelKey").filter(|&k| k != 0);
         if let Some(r) = num::<u64>(o, "rotation").filter(|&r| r != 0)
             && let Some(mut s) = ObjectStyle::of(&obj.record)
         {
@@ -2119,6 +2161,11 @@ impl Paster<'_> {
         }
         let id = add_object(self.file, layout, obj, Place::Auto, self.who, self.storage)
             .map_err(file_err)?;
+        if let Some(p) = popover {
+            layouts::set_popover_button(self.file, layout, (id, p), self.who, self.storage)
+                .map_err(file_err)?;
+            self.out.created.push(("Object".into(), p, String::new()));
+        }
         let given = o.attr("name").unwrap_or_default();
         if !given.is_empty() {
             let mut taken: Vec<String> = layouts::read_objects(self.file, layout)

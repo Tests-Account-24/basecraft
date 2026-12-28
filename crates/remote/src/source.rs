@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use engine::{Database, Field, Table};
-use fmp12::layouts::{Bounds, Layout, LayoutObject, Part};
+use fmp12::layouts::{Bounds, Layout, LayoutObject, Part, anchor};
 
 use crate::{Client, Error, LayoutMeta, Query, RemoteRecord, Result};
 
@@ -445,6 +445,7 @@ impl Remote {
             closed: Vec::new(),
             origin: None,
             joins: Default::default(),
+            visited: None,
         };
         let mut layouts = Vec::new();
         for name in names {
@@ -465,6 +466,10 @@ impl Remote {
             attach_value_lists(&meta, &rl, &mut layout, &mut db);
             add_portals(&meta, &mut rl, &mut layout, &mut db);
             rl.truncated = load(&client, &mut rl, &mut db, loaded)?;
+            // FileMaker's default anchors (LAY-06 §2.1).
+            for o in &mut layout.objects {
+                o.options |= anchor::LEFT | anchor::TOP;
+            }
             db.layouts.push(layout);
             layouts.push(rl);
         }

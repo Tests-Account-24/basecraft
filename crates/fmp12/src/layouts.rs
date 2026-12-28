@@ -457,6 +457,11 @@ pub struct LayoutObject {
     pub arrow_cursor: bool,
     /// Tooltip calculation (node `.[3]`).
     pub tooltip: Option<Vec<u8>>,
+    /// APP-13 v1.3.1 §2.6.1: the Accessibility Inspector's *Titre* (node
+    /// `.[4]`, clipboard `AccTitle`) and *Aide* (`.[5]`, `AccHelp`), of
+    /// any object.
+    pub acc_title: Option<Vec<u8>>,
+    pub acc_help: Option<Vec<u8>>,
     /// Placeholder text calculation of a field (node `.[6]`).
     pub placeholder: Option<Vec<u8>>,
     /// LAY-02 v1.19 §2.11: *Défini par calcul*, the calculation deciding
@@ -474,9 +479,8 @@ pub struct LayoutObject {
     pub external: Option<(u64, u64)>,
     /// Popover button: its popover (field 17.3); popover: its button (18.4).
     pub popover: Option<u64>,
-    /// Popover: the side of its button it opens on (18.3), as FileMaker
-    /// 26 draws it: 0 right (left without room there), 1 below, 2 left,
-    /// 3 above.
+    /// Popover: the side of its button it opens on (18.3, APP-09 v1.3
+    /// §2.7): 0 right, 1 below, 2 left, 3 above.
     pub popover_side: u64,
     /// Options of popovers (18.1), slide controls (19.1, see [`slide`]),
     /// slide panels (20.1) and button bars (21.1).
@@ -491,8 +495,8 @@ pub struct LayoutObject {
     pub icon: Option<Icon>,
     /// Object script triggers (node `.[48]`, [`crate::triggers`]).
     pub triggers: Vec<crate::triggers::Trigger>,
-    /// Field objects: the id of their label text object (field 51, LAY-06
-    /// v1.6–1.7 §2.5).
+    /// The id of the object's label text object (field 51, LAY-06
+    /// v1.6–1.7 §2.5; of any object, APP-13 v1.3.1 §2.6.1).
     pub label_key: Option<u64>,
 }
 
@@ -715,10 +719,12 @@ pub struct Layout {
     /// see [`crate::theme::ObjectStyle::of_layout`].
     pub style_raw: Vec<u8>,
     pub css_raw: Vec<u8>,
-    /// The layout's own named styles (key 33, styles saved with the
-    /// layout rather than the theme), in the theme's compiled form:
-    /// [`crate::theme::Theme::parse_styles`].
+    /// The style changes the layout holds until its theme is saved (key
+    /// 33, LAY-04 v1.6 §2.11), in the theme's compiled form:
+    /// [`crate::theme::of_layout`].
     pub styles_raw: Vec<u8>,
+    /// The style names it holds so (key 23): `fmstore::themes::style_names`.
+    pub names_raw: Vec<u8>,
     pub parts: Vec<Part>,
     pub objects: Vec<LayoutObject>,
     /// Tab order (`[L].[21]`): object ids, first to last.
@@ -873,6 +879,81 @@ impl Layout {
             p = parent.parent;
         }
         b
+    }
+
+    /// LAY-06 §2.1, §2.4–2.5: `o`'s bounds in a display area of `area`
+    /// (width, height), by its anchors. The shifts are whole points (a half
+    /// up, as measured). An object in a container keeps its place in it
+    /// (🔸 its own anchors there are not specified); a popover goes by its
+    /// button; a navigation part follows the window itself, so its objects
+    /// only move sideways (🔸).
+    fn anchored(&self, o: &LayoutObject, area: (f64, f64)) -> Bounds {
+        let was = &o.bounds;
+        if o.parent.is_some() || o.kind == 15 {
+            return was.clone();
+        }
+        let height = (self.parts.iter()).map(|p| p.top + p.height);
+        let height = height.fold(0.0, f64::max);
+        let pinned = self.parts.iter().any(|p| {
+            matches!(p.kind, part::TOP_NAVIGATION | part::BOTTOM_NAVIGATION)
+                && (p.top..p.top + p.height).contains(&was.top)
+        });
+        let area = (area.0, if pinned { height } else { area.1 });
+        let b = fmstore::layouts::Bounds {
+            top: was.top,
+            left: was.left,
+            bottom: was.bottom,
+            right: was.right,
+        };
+        let mut c = fmstore::layouts::Object::new(o.kind, o.id as u32, b);
+        c.flags = o.options;
+        let Some(b) = c.bounds_in((self.width, height), area) else {
+            return was.clone();
+        };
+        let to = |was: f64, now: f64| was + (now - was).round();
+        Bounds {
+            top: to(was.top, b.top),
+            left: to(was.left, b.left),
+            bottom: to(was.bottom, b.bottom),
+            right: to(was.right, b.right),
+        }
+    }
+
+    /// Autosizing (LAY-06): moves and stretches the objects for a display
+    /// area of `area`; the parts keep their sizes. Returns how far down each
+    /// object of `objects` went (0 for one in a container).
+    pub fn resize(&mut self, area: (f64, f64)) -> Vec<f64> {
+        let now: Vec<Bounds> = (self.objects.iter())
+            .map(|o| self.anchored(o, area))
+            .collect();
+        (self.objects.iter_mut().zip(now))
+            .map(|(o, b)| {
+                let down = b.top - o.bounds.top;
+                o.bounds = b;
+                down
+            })
+            .collect()
+    }
+
+    /// [`Self::absolute`] once the layout is resized to `area`
+    /// ([`Self::resize`]).
+    pub fn absolute_in(&self, o: &LayoutObject, area: (f64, f64)) -> Bounds {
+        let mut top = o;
+        while let Some(p) = (top.parent).and_then(|p| self.objects.iter().find(|x| x.id == p)) {
+            top = p;
+        }
+        let now = self.anchored(top, area);
+        if top.id == o.id {
+            return now;
+        }
+        let (dx, dy) = (now.left - top.bounds.left, now.top - top.bounds.top);
+        let b = self.absolute(o);
+        Bounds {
+            top: b.top + dy,
+            left: b.left + dx,
+            bottom: b.bottom + dy,
+            right: b.right + dx,
+        }
     }
 }
 
@@ -1115,20 +1196,19 @@ pub fn paragraph_aligns(text: &str, runs: &[(usize, u8)]) -> Vec<u8> {
 
 /// What a layout holds beyond LAY-01 / LAY-02 (🔸 not in either spec),
 /// still read here: styled text, tooltips, placeholders, a button's step
-/// parameters and the layout's own named styles.
+/// parameters and the style changes the layout holds.
 #[derive(Default)]
 struct Extra {
-    /// Key 33.
-    styles: Vec<u8>,
-    /// The long value `[33]` (key 33 too long to be inline): parts by key.
-    style_parts: BTreeMap<u32, Vec<u8>>,
+    /// Keys 33 and 23, inline (part 0) or as a long value `[33]`, `[23]`
+    /// (parts 1…), by (key, part).
+    held: BTreeMap<(u32, u32), Vec<u8>>,
     /// Text with style runs: `.[1]` key 1, whose header (key 0) has flags
     /// beyond STO-04's text form (4 + 1 character runs + 2 paragraph runs).
     texts: BTreeMap<u32, String>,
     /// Style runs of a text object: `.[1].[255]` key → bytes.
     runs: BTreeMap<u32, Vec<(u32, Vec<u8>)>>,
-    /// Tooltip (`.[3]`), placeholder (`.[6]`) and entry calculation
-    /// (`.[146]`) token streams: (object, sub-node) → key 5.
+    /// Tooltip (`.[3]`), accessibility title and help (`.[4]`, `.[5]`),
+    /// placeholder (`.[6]`) and entry calculation (`.[146]`) token streams: (object, sub-node) → key 5.
     calcs: BTreeMap<(u32, u32), Vec<u8>>,
     /// Button step parameters: `[4].[5].[L].[5].[obj].[17]`.
     actions: BTreeMap<u32, crate::scripts::RawParams>,
@@ -1149,14 +1229,15 @@ fn extras(file: &File) -> Result<BTreeMap<u32, Extra>, Error> {
             }
             let Chunk::Kv { key, data } = c else { return };
             match p.as_slice() {
-                [4, 5, l] if *key == 33 => raw.entry(*l).or_default().styles = data.to_vec(),
+                [4, 5, l] if matches!(key, 23 | 33) => {
+                    let held = &mut raw.entry(*l).or_default().held;
+                    held.insert((*key, 0), data.to_vec());
+                }
                 // Too long to be inline: `[L].[33]`, key 0 its length,
                 // keys 1… its parts in order (as the theme's `[22]`).
-                [4, 5, l, 33] if *key >= 1 => {
-                    raw.entry(*l)
-                        .or_default()
-                        .style_parts
-                        .insert(*key, data.to_vec());
+                [4, 5, l, k @ (23 | 33)] if *key >= 1 => {
+                    let held = &mut raw.entry(*l).or_default().held;
+                    held.insert((*k, *key), data.to_vec());
                 }
                 [4, 5, l] if *key == 0x16 => {
                     raw.entry(*l).or_default().guides = decode_guides(data).unwrap_or_default();
@@ -1167,7 +1248,7 @@ fn extras(file: &File) -> Result<BTreeMap<u32, Extra>, Error> {
                         .texts
                         .insert(*obj, crate::text(data));
                 }
-                [4, 5, l, 5, obj, sub @ (3 | 6 | 146)] if *key == 5 => {
+                [4, 5, l, 5, obj, sub @ (3..=6 | 146)] if *key == 5 => {
                     raw.entry(*l)
                         .or_default()
                         .calcs
@@ -1325,6 +1406,8 @@ fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
             .and_then(|b| crate::scripts::button_action(b, params()))
             .or_else(|| crate::scripts::legacy_button_action(r.bytes(12)?, params())),
         tooltip: calc(3),
+        acc_title: calc(4),
+        acc_help: calc(5),
         placeholder: calc(6),
         entry_calc: calc(146),
         hide: src(&o.hide),
@@ -1441,6 +1524,10 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
             objects.sort_by_key(|o| std::cmp::Reverse(at.get(&o.id).map_or(0, |i| i + 1)));
         }
         let objects = front_to_back(objects, &stacking);
+        let held = |k: u32| -> Vec<u8> {
+            let parts = x.iter().flat_map(|x| &x.held).filter(|p| p.0.0 == k);
+            parts.flat_map(|p| p.1.iter().copied()).collect()
+        };
         out.push(Layout {
             id,
             name: e.name.clone(),
@@ -1450,13 +1537,8 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
             style_raw: header.bytes(5).unwrap_or_default().to_vec(),
             css_raw: header.bytes(7).unwrap_or_default().to_vec(),
             guides: x.as_ref().map(|x| x.guides.clone()).unwrap_or_default(),
-            styles_raw: x.map_or_else(Vec::new, |x| {
-                if x.style_parts.is_empty() {
-                    x.styles
-                } else {
-                    x.style_parts.into_values().flatten().collect()
-                }
-            }),
+            styles_raw: held(33),
+            names_raw: held(23),
             parts: e
                 .parts
                 .iter()
@@ -1715,12 +1797,14 @@ pub fn patch_object(
     if (
         new.external,
         new.popover,
+        new.popover_side,
         new.flags,
         new.selected,
         new.picture,
     ) != (
         old.external,
         old.popover,
+        old.popover_side,
         old.flags,
         old.selected,
         old.picture,
@@ -1876,12 +1960,8 @@ fn kind_fields(m: &mut MsgBuf, o: &LayoutObject) {
             m.set_msg(17, &x);
         }
         kind::POPOVER => {
-            let x = m.msg(18);
-            let pos = match x.get(3) {
-                Some(Field::Varint(v)) => *v,
-                _ => 0,
-            };
-            set1(m, 18, &[(3, pos), (4, o.popover.unwrap_or(0))]);
+            let link = [(3, o.popover_side), (4, o.popover.unwrap_or(0))];
+            set1(m, 18, &link);
         }
         kind::SLIDE_CONTROL => set1(m, 19, &[]),
         kind::SLIDE_PANEL => set1(m, 20, &[]),

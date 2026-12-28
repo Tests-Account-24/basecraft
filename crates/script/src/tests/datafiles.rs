@@ -1035,6 +1035,45 @@ fn insert_by_reference() {
     let _ = std::fs::remove_dir_all(&src);
 }
 
+/// IO-02 §2.1: Export Records with the stored type `XLXE` and the four
+/// *Options Excel* calculations; key `03` = `01`: no name row.
+#[test]
+fn stored_excel_options() {
+    let mut h = host("xlxe");
+    let mut e = Engine::new(Vec::new());
+    let dir = h.disk.folder.clone().unwrap();
+    let calcs = ["\"Fe\" & 1", "\"Ti1\"", "\"Ob1\"", "\"Au1\""];
+    for names in [0u8, 1] {
+        let mut exp = st(36, 0x80, 0, Some("file:o.txt"), None, &calcs);
+        let mut b = vec![0, 1, 4, 3, 0xD0, 0, (T - 128) as u8];
+        b.extend([2, 1, NAME as u8, 0, 1, 2, 1, 0, 2, 1, 0, 0, 1]);
+        b.extend([0, 0, 0, 4, 1]);
+        exp.raw_params.kv.insert((vec![], 133), b);
+        exp.raw_params
+            .kv
+            .insert((vec![], 134), b"XLXE\x00\x01".to_vec());
+        exp.raw_params.kv.insert((vec![128], 3), vec![names]);
+        assert_eq!(run(&mut e, &mut h, exp), 0);
+        let z = std::fs::read(dir.join("o.txt")).unwrap();
+        let rows = engine::import::read_rows(engine::export::Format::Xlsx, &z).unwrap();
+        assert_eq!(rows[0][0] == "Name", names == 0, "{rows:?}");
+        let parts = fmstore::xlsx::unzip(&z).unwrap();
+        let has = |s: &str| {
+            parts
+                .iter()
+                .any(|p| String::from_utf8_lossy(&p.1).contains(s))
+        };
+        for s in [
+            "<sheet name=\"Fe1\"",
+            "<dc:title>Ti1<",
+            "<dc:subject>Ob1<",
+            "<dc:creator>Au1<",
+        ] {
+            assert!(has(s), "{s}");
+        }
+    }
+}
+
 /// IO-01 v1.1 §2.6: the file type stored in key `86` (`TABS`, `COMS`,
 /// `MRGE`) decides over the path's extension; the character set byte of
 /// key `85` gives Windows (ANSI) 0, ASCII (DOS) 1 and Macintosh 2.
