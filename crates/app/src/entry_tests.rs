@@ -134,6 +134,10 @@ fn bills(n: usize, lines: usize, rows: u32) -> App {
         field(111, lto, item, 4.0, 4.0, Some(110)),
         field(112, lto, qty, 4.0, 140.0, Some(110)),
     ];
+    // FileMaker's default anchors (LAY-06 §2.1).
+    for o in &mut lay.objects {
+        o.options = fmp12::layouts::anchor::LEFT | fmp12::layouts::anchor::TOP;
+    }
     lay.tab_order = vec![100, 101, 102, 103, 111, 112];
     app
 }
@@ -2092,4 +2096,283 @@ fn controls_of_a_field_not_modifiable() {
     told(&mut h, 1);
     assert_eq!(values(&h, "Bills", "Day"), ["", ""]);
     assert_eq!(h.state().editing, None);
+}
+
+/// The left and top edges of the painted text `s`.
+fn painted_at(h: &Harness<'_, App>, s: &str) -> Option<egui::Pos2> {
+    h.output().shapes.iter().find_map(|c| match &c.shape {
+        egui::Shape::Text(t) if t.galley.text() == s => Some(t.pos),
+        _ => None,
+    })
+}
+
+/// LAY-06: in a window larger than the layout, the objects go by their
+/// anchors in Browse and Find mode: drawn, clicked and told by
+/// GetLayoutObjectAttribute at the same place, a portal's rows with it;
+/// not in List view, nor in Preview.
+#[test]
+fn objects_follow_their_anchors() {
+    use fmp12::layouts::anchor::{BOTTOM, LEFT, RIGHT, TOP};
+    let mut app = bills(1, 2, 2);
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let l = &mut d.layouts[i];
+    let anchors = [
+        (100, LEFT | TOP),
+        (101, RIGHT | TOP),
+        (102, LEFT | RIGHT | TOP),
+        (103, TOP),
+        (110, RIGHT | BOTTOM),
+    ];
+    for (id, a) in anchors {
+        let o = l.objects.iter_mut().find(|o| o.id == id).unwrap();
+        (o.options, o.name) = (a, format!("o{id}"));
+    }
+    l.width = 540.0;
+    let height = (l.parts.iter())
+        .map(|p| p.top + p.height)
+        .fold(0.0, f64::max);
+    let same = l.clone();
+    let id = same.id;
+    *d.db.layouts.iter_mut().find(|x| x.id == id).unwrap() = same;
+    let mut h = run(app);
+    // An odd width: a centred object goes a half point further.
+    h.set_size(egui::vec2(1101.0, 1000.0));
+    h.run_steps(3);
+    let (w, high) = h.state().seen.content.unwrap();
+    let (dx, dy) = ((w - 17.0 - 540.0) as f32, (high - height) as f32);
+    assert!(dx > 100.0 && dy > 100.0, "{dx} {dy}");
+    let half = (dx / 2.0).round();
+    let apart =
+        |h: &Harness<'_, App>, s: &str| painted_at(h, s).unwrap() - painted_at(h, "B1").unwrap();
+    let portal = |h: &Harness<'_, App>| apart(h, "L1");
+    let moved = portal(&h);
+    assert_eq!(apart(&h, "V1").x, 130.0 + dx);
+    let told = |h: &Harness<'_, App>, id: u64, what: &str| -> f32 {
+        let a = h.state();
+        let src = format!("GetLayoutObjectAttribute ( \"o{id}\" ; \"{what}\" )");
+        let v = a
+            .doc
+            .as_ref()
+            .unwrap()
+            .db
+            .eval_source(&src, a.table().unwrap(), 0, None);
+        v.to_text().parse().unwrap()
+    };
+    let gap = |h: &Harness<'_, App>, id| told(h, id, "left") - told(h, 100, "left");
+    assert_eq!(gap(&h, 101), 130.0 + dx);
+    assert_eq!((gap(&h, 102), told(&h, 102, "width")), (260.0, 120.0 + dx));
+    assert_eq!(
+        (gap(&h, 103), told(&h, 103, "width")),
+        (390.0 + half, 120.0)
+    );
+    assert_eq!(told(&h, 110, "top") - told(&h, 100, "top"), 40.0 + dy);
+    // A click where the field now is enters it; the portal's too.
+    let body = layout(&h).parts.iter().find(|p| p.kind == 4).unwrap().top as f32;
+    let origin = |h: &Harness<'_, App>| -> egui::Pos2 {
+        let id = egui::Id::NULL.with("bc_browse_origin");
+        h.ctx.data(|d| d.get_temp(id)).unwrap()
+    };
+    let at = origin(&h) + egui::vec2(170.0 + dx, body + 21.0);
+    press(&mut h, at);
+    h.run_steps(2);
+    retype(&mut h, "Moved");
+    key(&mut h, Key::Tab);
+    assert_eq!(values(&h, "Bills", "Ville"), ["Moved"]);
+    let at = origin(&h) + egui::vec2(44.0 + dx, body + dy + 65.0);
+    press(&mut h, at);
+    h.run_steps(2);
+    retype(&mut h, "Row");
+    key(&mut h, Key::Tab);
+    assert_eq!(values(&h, "Lines", "Item"), ["Row", "L2"]);
+    // Preview and List view: as designed.
+    retype(&mut h, "1");
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    assert_eq!(apart(&h, "Moved").x, 130.0);
+    assert_eq!(gap(&h, 101), 130.0);
+    let still = painted_at(&h, "L2").unwrap() - painted_at(&h, "B1").unwrap();
+    assert!(
+        moved.x - still.x > dx - 5.0 && moved.y < still.y + dy,
+        "{moved} {still}"
+    );
+    h.state_mut().mode = Some(Mode::Browse);
+    h.state_mut().set_view(View::List);
+    h.run_steps(3);
+    assert_eq!(apart(&h, "Moved").x, 130.0);
+    assert_eq!(gap(&h, 101), 130.0);
+    // A window smaller than the layout: nothing moves.
+    h.state_mut().set_view(View::Form);
+    h.set_size(egui::vec2(500.0, 300.0));
+    h.run_steps(3);
+    assert_eq!(gap(&h, 101), 130.0);
+}
+
+/// Preview draws a portal's rows, those the PDF prints: as many as it
+/// has rows, by its sort, each object at its place in the row.
+#[test]
+fn preview_draws_portal_rows() {
+    let mut app = bills(1, 3, 2);
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let qty = d.db.tables.iter().find(|t| t.name == "Lines").unwrap();
+    let qty = qty.field_by_name("Qty").unwrap().id;
+    let portal = d.layouts[i].objects.iter_mut().find(|o| o.id == 110);
+    let portal = portal.unwrap();
+    let to = (portal.portal.unwrap().0 & 0xFFF) as u32;
+    let key = fmp12::graph::SortKey {
+        to,
+        field: qty,
+        descending: true,
+    };
+    portal.portal_sort = vec![key];
+    let mut h = run(app);
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    let at = |s| painted_at(&h, s);
+    let (three, two) = (at("L3").expect("row 1"), at("L2").expect("row 2"));
+    assert_eq!(at("L1"), None, "two rows only");
+    assert_eq!(two - three, egui::vec2(0.0, 30.0));
+    assert!(at("3").expect("Qty").x > three.x + 100.0);
+}
+
+/// In a portal row, Preview and the PDF show another table's field through
+/// its relationship from the row's record (not that table's record of the
+/// same rank), and replace a text's merge fields and a button's label
+/// calculation for the row.
+#[test]
+fn portal_rows_print_their_own_records_values() {
+    let mut app = bills(3, 3, 3);
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let nom = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+    let nom = nom.field_by_name("Nom").unwrap().id;
+    let names = script::text::Names {
+        db: &d.db,
+        scripts: &[],
+    };
+    let label = names.compile_typed("\"b\" & Lines::Item").unwrap().0;
+    let l = &mut d.layouts[i];
+    let bto = l.objects[0].field.unwrap().0;
+    let parent = l.objects.iter_mut().find(|o| o.id == 112).unwrap();
+    parent.field = Some((bto, u64::from(nom), 1));
+    let own = |id, kind, left| LayoutObject {
+        id,
+        kind,
+        bounds: Bounds {
+            top: 4.0,
+            left,
+            bottom: 26.0,
+            right: left + 60.0,
+        },
+        parent: Some(110),
+        ..Default::default()
+    };
+    l.objects.push(LayoutObject {
+        text: Some("m<<Item>>".into()),
+        ..own(113, K::TEXT, 180.0)
+    });
+    l.objects.push(LayoutObject {
+        label: Some(label),
+        ..own(114, K::BUTTON, 240.0)
+    });
+    let (id, objects) = (l.id, l.objects.clone());
+    let kept = d.db.layouts.iter_mut().find(|x| x.id == id).unwrap();
+    kept.objects = objects;
+    let kept = kept.clone();
+    let portal = kept.objects.iter().find(|o| o.id == 110).unwrap();
+    let texts: Vec<_> = print::portal_cells(&d.db, &kept, portal, &[0, 1, 2])
+        .into_iter()
+        .filter_map(|c| c.text)
+        .collect();
+    let count = |s: &str| texts.iter().filter(|t| *t == s).count();
+    assert_eq!([count("B1"), count("B2"), count("B3")], [3, 0, 0]);
+    assert_eq!([count("bL1"), count("bL3")], [1, 1]);
+    let mut h = run(app);
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    let y = |s: &str| painted_at(&h, s).unwrap_or_else(|| panic!("no {s}")).y;
+    let painted = |s: &str| {
+        let shapes = h.output().shapes.iter();
+        let same = shapes.filter(|c| match &c.shape {
+            egui::Shape::Text(t) => t.galley.text() == s,
+            _ => false,
+        });
+        same.count()
+    };
+    // Each bill's own field, and bill 1's three rows.
+    assert_eq!([painted("B1"), painted("B2")], [4, 1]);
+    for s in ["m", "b"] {
+        assert_eq!(y(&format!("{s}L3")) - y(&format!("{s}L1")), 60.0);
+    }
+}
+
+/// An open popover is drawn in one piece beside its button, also where its
+/// button's anchors take it level with the place the bottom navigation part
+/// has in the layout.
+#[test]
+fn anchored_popover_stays_in_one_piece() {
+    use fmp12::layouts::{Part, anchor, part};
+    let mut app = bills(1, 0, 1);
+    let i = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[i];
+    let p = |kind, top, height| Part {
+        kind,
+        top,
+        height,
+        ..Default::default()
+    };
+    l.parts = vec![
+        p(part::BODY, 0.0, 400.0),
+        p(part::BOTTOM_NAVIGATION, 400.0, 40.0),
+    ];
+    let o = |id, kind, top, height, text: Option<&str>| LayoutObject {
+        id,
+        kind,
+        bounds: Bounds {
+            top,
+            left: 10.0,
+            bottom: top + height,
+            right: 110.0,
+        },
+        text: text.map(Into::into),
+        options: anchor::LEFT | anchor::TOP,
+        ..Default::default()
+    };
+    let inside = |o| LayoutObject {
+        parent: Some(121),
+        ..o
+    };
+    l.objects = vec![
+        LayoutObject {
+            popover: Some(121),
+            options: anchor::LEFT | anchor::BOTTOM,
+            ..o(120, K::POPOVER_BUTTON, 20.0, 22.0, Some("More"))
+        },
+        LayoutObject {
+            popover: Some(120),
+            popover_side: 1,
+            flags: fmp12::layouts::popover::NO_TITLE_BAR,
+            ..o(121, K::POPOVER, 60.0, 150.0, None)
+        },
+        inside(o(122, K::TEXT, 1.0, 20.0, Some("upper"))),
+        inside(o(123, K::TEXT, 61.0, 20.0, Some("lower"))),
+    ];
+    l.tab_order.clear();
+    let mut h = run(app);
+    // The content area 820 pt high: the button at 400.
+    h.set_size(egui::vec2(1000.0, 1000.0));
+    h.run_steps(3);
+    let high = h.state().seen.content.unwrap().1 as f32;
+    h.set_size(egui::vec2(1000.0, 1820.0 - high));
+    h.run_steps(3);
+    let button = h.get_by_label("More").rect();
+    press(&mut h, button.center());
+    h.run_steps(3);
+    assert_eq!(h.state().objs.popover, Some(121));
+    let at = |s| painted_at(&h, s).unwrap_or_else(|| panic!("no {s}"));
+    let (upper, lower) = (at("upper"), at("lower"));
+    assert_eq!(lower - upper, egui::vec2(0.0, 60.0), "{upper} {lower}");
+    let gap = upper.y - button.bottom();
+    assert!((0.0..40.0).contains(&gap), "{gap}: beside its button");
 }

@@ -153,7 +153,7 @@ pub fn draw(
         tr("Page"),
     );
     // Objects past the printable area are cut, as on paper.
-    // ponytail: FileMaker prints them on extra pages across; not done yet.
+    // ponytail: pages across are not specified (nor printed in the PDF).
     let painter = painter.with_clip_rect(area);
     // Front panel of each tab control: field 6, else its first panel.
     let front = |tc: u64| {
@@ -173,8 +173,8 @@ pub fn draw(
             let Some(a) = layout.objects.iter().find(|x| x.id == id) else {
                 break;
             };
-            // ponytail: portal rows are not printed yet.
-            // Popovers do not print; tab and slide panels only the front one.
+            // A portal draws its own rows. Popovers do not print; tab and
+            // slide panels only the front one.
             if matches!(a.kind, 9 | 15)
                 || (matches!(a.kind, 12 | 17) && a.parent.and_then(front) != Some(a.id))
             {
@@ -282,6 +282,43 @@ pub fn draw(
             lk.paint_box(&painter, r);
             if o.kind == fmp12::layouts::kind::PORTAL {
                 chrome::region(ui, r.intersect(ui.clip_rect()), tr("Portal"));
+                let (Some((pto, ..)), Some(rec)) = (o.portal, band.record) else {
+                    continue;
+                };
+                let related =
+                    crate::portal_rows(doc, o, layout_to, rec, (pto & 0xFFF) as u32, found);
+                for cell in print::portal_cells(&doc.db, layout, o, &related) {
+                    let (c, lk) = (&layout.objects[cell.object], &looks[cell.object]);
+                    let (x, y, w, h) = cell.rect;
+                    let cr = Rect::from_min_size(
+                        r.min + Vec2::new(x as f32, y as f32),
+                        Vec2::new(w as f32, h as f32),
+                    );
+                    lk.paint_box(&painter, cr);
+                    if let Some(s) = cell.text.as_deref() {
+                        let unseen = s == engine::NO_ACCESS_TEXT;
+                        let s = if unseen {
+                            tr(engine::NO_ACCESS_TEXT)
+                        } else {
+                            s
+                        };
+                        let ink = lk.paint_text_ink(&painter, cr, s);
+                        ink_node(ui, ink, s, lk);
+                    } else if let Some(s) = &c.text {
+                        let (to, rec, names) = (cell.to, Some(cell.record), c.merges_names());
+                        let shown = |s: &str| {
+                            if !c.live_text() {
+                                return s.to_string();
+                            }
+                            let s = print::placeholders(&doc.db, c, s, to, rec, None);
+                            let vars = Default::default();
+                            merge_fields(doc, &vars, &s, names, to, rec, found_set)
+                        };
+                        let ink = lk.paint_styled_ink(&painter, cr, c, shown);
+                        ink_node(ui, ink, &shown(s), lk);
+                    }
+                }
+                continue;
             }
             if let Some(p) = o.picture.and_then(|id| doc.db.pictures.get(&id)) {
                 crate::container::picture(ui.ctx(), &painter, r, p.data());

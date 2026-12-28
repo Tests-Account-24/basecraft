@@ -1935,6 +1935,40 @@ fn pdf_leaves_unseen_values_out() {
     }
 }
 
+/// PRN-01 §2.9: a portal prints its rows as in Browse mode, by its sort
+/// and no further than its rows, without what hides when printing.
+#[test]
+fn portal_prints_sorted_rows() {
+    let mut db = db(&PEOPLE);
+    let l = &mut db.layouts[0];
+    l.parts = vec![part(part::BODY, 0.0, 100.0)];
+    let mut portal = obj(1, 10.0, 0.0, None, None);
+    portal.kind = 9;
+    portal.bounds.bottom = 50.0;
+    portal.portal = Some((T as u64, 2, 1));
+    portal.portal_sort = vec![fmp12::graph::SortKey {
+        to: T,
+        field: NAME,
+        descending: true,
+    }];
+    let mut name = obj(2, 0.0, 0.0, Some(NAME), None);
+    name.parent = Some(1);
+    let mut unprinted = obj(3, 0.0, 130.0, None, Some("Delete"));
+    unprinted.parent = Some(1);
+    unprinted.options = fmstore::layouts::OBJ_HIDE_WHEN_PRINTING;
+    let mut merged = obj(4, 0.0, 260.0, None, Some("of <<City>>"));
+    merged.parent = Some(1);
+    l.objects = vec![portal, name, unprinted, merged];
+    let found: Vec<usize> = (0..5).collect();
+    let paper = Paper::letter();
+    let (bytes, _) = pdf(&db, &Charts::new(), 1, &found, &[], &paper, None).unwrap();
+    assert!(has(&bytes, "(Ed) Tj") && has(&bytes, "(Di) Tj"));
+    assert!(!has(&bytes, "(Ada) Tj") && !has(&bytes, "(Cy) Tj"));
+    assert!(!has(&bytes, "(Delete) Tj"));
+    // A row's merge fields: that record's values.
+    assert!(has(&bytes, "(of Rome) Tj") && has(&bytes, "(of Oslo) Tj"));
+}
+
 /// An object style's faces other than bold and italic, and its line
 /// spacing, are printed.
 #[test]

@@ -2714,9 +2714,19 @@ impl App {
         doc.db.windows.globals = globals.clone();
         doc.db.access.layout = doc.layouts.get(self.layout).map(|l| l.id);
         doc.related_cache.refresh(&doc.db);
-        let Some(layout) = doc.layouts.get(self.layout).cloned() else {
+        let Some(mut layout) = doc.layouts.get(self.layout).cloned() else {
             return;
         };
+        // LAY-06: autosizing, in Browse and Find mode's form view. What is
+        // drawn, clicked and edited below follows the moved objects.
+        // ponytail: not in List view, where the specs measured nothing.
+        let down = if view == View::Form && mode != Mode::Preview {
+            let area = ui.clip_rect().size();
+            layout.resize((f64::from(area.x), f64::from(area.y)))
+        } else {
+            Vec::new()
+        };
+        let layout = layout;
         if mode == Mode::Preview {
             self.pages = preview::draw(ui, doc, &layout, &found, &sort, self.page);
             self.page = self.page.min(self.pages.saturating_sub(1));
@@ -2855,7 +2865,7 @@ impl App {
                 free.max.y = free.max.y.min(origin.y + shift(a) as f32 + dy);
             }
         }
-        let full = painter.clone();
+        let full = painter.with_clip_rect(window);
         let painter = painter.with_clip_rect(free);
         for (pi, p) in layout.parts.iter().enumerate() {
             if flowed.contains(&pi) {
@@ -3090,7 +3100,14 @@ impl App {
                 continue;
             }
             let ab = layout.absolute(o);
-            let pinned = pin(ab.top);
+            // The part it is in: the one it was drawn in, before autosizing.
+            let outer = anc
+                .last()
+                .and_then(|a| by_id.get(&a.id))
+                .copied()
+                .unwrap_or(i);
+            let home = ab.top - down.get(outer).unwrap_or(&0.0);
+            let pinned = pin(home);
             // APP-09 v1.3 §2.7: the open popover and its contents, over
             // everything, once, beside the button that opened it. `inner`:
             // a row's object of a portal in the popover, placed by it.
@@ -3126,7 +3143,7 @@ impl App {
                 // A pinned part's objects are not cut by its own edges.
                 ui.set_clip_rect(if pinned.is_some() { window } else { free });
             }
-            let in_body = ab.top >= btop && ab.top < btop + bh;
+            let in_body = home >= btop && home < btop + bh;
             // In List view an object of the body or of a flowed
             // sub-summary is drawn in each of its part's rows.
             let in_flow = flowed.iter().copied().find(|&i| {
@@ -3153,7 +3170,7 @@ impl App {
                 vec![(0.0, record)]
             } else {
                 let dy = pinned.unwrap_or(0.0) as f64;
-                vec![(shift(ab.top) - ab.top + dy, record)]
+                vec![(shift(home) - home + dy, record)]
             };
             // A portal row's object: its calculations in the row's record.
             let (ct, cto) = prow.map_or((t, layout_to), |w| (w.table, w.to));
