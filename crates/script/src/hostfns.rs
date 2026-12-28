@@ -73,8 +73,22 @@ impl Seen<'_> {
         else {
             return Value::empty();
         };
-        let b = l.absolute(o);
         let w = self.window;
+        // LAY-06: Browse and Find mode's form view places the objects by
+        // their anchors, in the content less Windows' 17 pt scroll bars
+        // (the horizontal one when the layout is too wide).
+        let live = matches!(w.mode, crate::Mode::Browse | crate::Mode::Find);
+        let b = match w
+            .host
+            .content
+            .filter(|_| live && w.view == crate::View::Form)
+        {
+            Some((cw, ch)) => {
+                let below = if l.width + 17.0 > cw { 17.0 } else { 0.0 };
+                l.absolute_in(o, (cw - 17.0, ch - below))
+            }
+            None => l.absolute(o),
+        };
         let (dx, dy) = match w.host.content {
             Some((_, ch)) => (w.left, w.top + (w.height - ch).max(0.0)),
             None => (w.left, w.top),
@@ -214,6 +228,23 @@ impl Seen<'_> {
     /// button's text with its merge fields filled in.
     fn content(&self, l: &Layout, o: &LayoutObject, rep: usize, row: usize) -> Value {
         if let Some((to, f, _)) = o.field {
+            // In a portal: seen from the row's record.
+            let up = |x: &&LayoutObject| l.objects.iter().find(|p| Some(p.id) == x.parent);
+            let portal = std::iter::successors(Some(o), up)
+                .find_map(|x| x.portal)
+                .map(|p| (p.0 & 0xFFF) as u32)
+                .filter(|p| *p != self.to && *p != (to & 0xFFF) as u32);
+            if let (Some(pto), Some(r)) = (portal, self.record) {
+                let to = (to & 0xFFF) as u32;
+                let rows = self.db.related(self.to, r, pto);
+                let at = rows.get(row.max(1) - 1);
+                let at = at.and_then(|&r| self.db.row_record(pto, r, to));
+                let v = self.db.table_of(to).zip(at).map(|(t, r)| {
+                    let v = self.db.value_rep(t.id, r, f as u32, rep.max(1) as u32);
+                    Value::Text(v.to_text())
+                });
+                return v.unwrap_or_else(Value::empty);
+            }
             return self
                 .value(to, f, rep.max(1), row)
                 .map_or_else(Value::empty, |v| Value::Text(v.to_text()));

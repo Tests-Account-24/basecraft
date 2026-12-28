@@ -26,7 +26,7 @@ impl App {
     /// The current layout's trigger for `ev` in the current mode (none in
     /// Layout mode).
     pub(crate) fn layout_trigger(&self, ev: u16) -> Option<Trigger> {
-        let d = self.doc.as_ref()?;
+        let d = self.doc.as_ref().filter(|_| !self.triggers_off())?;
         let l = d.layouts.get(self.layout)?;
         d.triggers.layout(l.id, ev, self.mode_bit()?).cloned()
     }
@@ -44,18 +44,24 @@ impl App {
 
     /// The trigger of `object` for `ev` in the current mode.
     pub(crate) fn object_trigger(&self, object: u64, ev: u16) -> Option<Trigger> {
-        let d = self.doc.as_ref()?;
+        let d = self.doc.as_ref().filter(|_| !self.triggers_off())?;
         let l = d.layouts.get(self.layout)?;
         d.triggers
             .object(l.id, object, ev, self.mode_bit()?)
             .cloned()
     }
 
-    /// Queues the file's trigger for `ev` (File Options).
+    /// The file's trigger for `ev` (File Options).
+    fn file_trigger(&self, ev: u16) -> Option<Trigger> {
+        let d = self.doc.as_ref().filter(|_| !self.triggers_off())?;
+        d.triggers.file(ev).cloned()
+    }
+
+    /// Queues the file's trigger for `ev`.
     pub(crate) fn fire_file(&mut self, ev: u16) {
-        if let Some(t) = self.doc.as_ref().and_then(|d| d.triggers.file(ev)) {
+        if let Some(t) = self.file_trigger(ev) {
             self.trigger_queue
-                .push_back((t.script, t.parameter.clone(), (ev, None)));
+                .push_back((t.script, t.parameter, (ev, None)));
         }
     }
 
@@ -215,11 +221,10 @@ impl App {
     ) -> bool {
         let front = name == self.front_name();
         let last = front && self.window_names().len() == 1;
-        let file = |ev| self.doc.as_ref().and_then(|d| d.triggers.file(ev).cloned());
         let list = [
             self.layout_trigger(event::LAYOUT_EXIT).filter(|_| front),
-            file(event::WINDOW_CLOSE),
-            file(event::LAST_WINDOW_CLOSE).filter(|_| last),
+            self.file_trigger(event::WINDOW_CLOSE),
+            self.file_trigger(event::LAST_WINDOW_CLOSE).filter(|_| last),
         ];
         let ok = self.run_pres(list.map(|t| (t, None)), &Default::default());
         self.or_later(ok, again)
@@ -539,10 +544,10 @@ impl App {
     /// is "New" in FileMaker); a field's JSON goes as text; the trigger's
     /// Field Name option is not decoded.
     pub(crate) fn window_transaction(&mut self, op: &str, t: u32, records: &[usize]) {
-        let Some(d) = self.doc.as_ref() else { return };
-        let Some(trig) = d.triggers.file(event::WINDOW_TRANSACTION) else {
+        let Some(trig) = self.file_trigger(event::WINDOW_TRANSACTION) else {
             return;
         };
+        let Some(d) = self.doc.as_ref() else { return };
         let Some(tbl) = d.db.table(t) else { return };
         let field = tbl.field_by_name("OnWindowTransaction").map(|f| f.id);
         let rows: Vec<String> = records

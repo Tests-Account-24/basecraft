@@ -83,11 +83,8 @@ decompiled.
    framing (`X-Frame-Options`, CSP `frame-ancestors`) stay blank, and pages have no cookies
    or storage of their own (opaque origin). Set Web Viewer's action codes and Perform JavaScript's parameter layout are confirmed in FileMaker;
    PerformScriptWithOption ignores its option (every call waits for the running script).
-6. **Steps FileMaker runs on Windows that BaseCraft refuses**: the dialogs BaseCraft does
-   not have: Open Manage Database, Manage Value
-   Lists, Manage Layouts, Manage Data Sources, Manage Containers, Manage Themes, File
-   Options, Sharing (error 9 without full access, else 3), Open Help, Edit Saved Finds,
-   Hosts, Upload to Host, Favorites, Starter Solution (3). Open Script Workspace, Open
+6. **Steps FileMaker runs on Windows that BaseCraft refuses**: Open Help,
+   Hosts, Upload to Host, Favorites, Starter Solution (3); Sharing 9 without full access, else 3. The Manage steps, File Options, Open Script Workspace, Open
    Settings and Open Find/Replace open BaseCraft's own. Insert from URL, Save a Copy
    as XML, Save Records as JSONL and Execute FileMaker Data API run on the desktop build
    (partial, below) and still return 3 in the web build.
@@ -268,7 +265,7 @@ dates `MM/DD/YYYY`; not done: `portalData` written to a portal, a `modId` mismat
 `prohibitmode`; the request read as parameter 0); 225 Save Records as JSONL (both
 formats; nothing to save from: 10; the plain format's predefined system prompt is not
 documented, so no system message is written; the Table option, bit `0x100`, uses the
-occurrence at [128] key 17); 3 Save a Copy as XML (`fmstore::xmlcopy`, IO-07 v1.2: the 17 structure catalogues and the metadata, calculation texts decompiled; security content left out).
+occurrence at [128] key 17); 3 Save a Copy as XML (`fmstore::xmlcopy`, IO-07 v1.2: the 17 structure catalogues and the metadata, calculation texts decompiled; the app's dialog leaves catalogues out and writes several files with a summary; security content left out). 36 Export Records and 143 Save Records as Excel: Excel options (name row, worksheet, title, subject, author; 143: current record too; 🔸 title, subject and author of 143 in parameters 2–4). 35 Import Records: a stored .fmp12 source (IO-04 §2.3). 37 Save a Copy as: variables, absolute paths, errors. 160 Insert from URL: `--form` `@$var` / `<$var` with `;type=` `;filename=`; windows-1252, ISO-8859-15 and UTF-16 replies.
 
 FileMaker's desktop error by design (45): `script::UNSUPPORTED` and the steps of D8 / D9 in
 [GAPS.md](GAPS.md); the list printed by `cargo test -p script step_coverage -- --nocapture`.
@@ -294,10 +291,10 @@ triggers after it, before the next step. Limits: PROGRESS.md, "More triggers".
 ## Layout objects and control styles
 
 Partial objects (4): Graphic (PNG, JPEG, BMP pictures drawn in Browse, Preview and PDF; not
-GIF, SVG or PDF pictures; no Insert › Picture in Layout mode), Rounded Rectangle
-(drawn as read; no tool makes one), Web Viewer (its page in a native webview on Windows,
+GIF, SVG or PDF pictures), Rounded Rectangle, Web Viewer (its page in a native webview on Windows,
 macOS and Linux under X11, a sandboxed iframe in the web version, a placeholder box with its address elsewhere; Layout mode edits its address and options), Chart (drawn; Chart Setup edits existing charts,
 series added and removed; the Chart tool and Insert › Chart… make new ones).
+Shadows, gradients, borders per side and portal row looks are drawn from the theme's properties; `GetLayoutObjectAttribute` gives the bounds moved by the anchors in Browse and Find mode's form view.
 Buttons, button bar segments and popover buttons show their SVG icons in Browse, Layout and
 Preview mode and in PDF (`print::svg`: filled and stroked shapes, transforms, `<g>` and
 `style` declarations; no gradients, `<use>`, clip paths or dashes), in the icon colour.
@@ -317,7 +314,7 @@ Partial control styles (2): Checkbox Set, Radio Button Set (one checkbox or radi
 value-list value, in columns, in Browse and Find modes; "Other…" comes last in Browse mode
 when "Allow entry of other values" is set and opens a dialog for the values outside the
 list; the same `0x1` on both, set in FileMaker 26's Inspector). Pop-up menus and drop-down
-lists offer "Other…" and, for a custom value list with "Allow editing", "Edit…". Drop-down Calendar (a month popup, the picked day written in the file's date
+lists offer "Other…" and, for a custom value list with "Allow editing", "Edit…". A drop-down list is a text field with its list under it, opened on entry, or by its arrow with "Include arrow to show and hide list". Drop-down Calendar (a month popup, the picked day written in the file's date
 format) and Concealed Edit Box (bullets) are implemented.
 
 ## Error codes

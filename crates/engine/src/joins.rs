@@ -6,11 +6,11 @@
 //! the answer is the same.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use calc::Value;
-use fmp12::graph::JoinOp;
+use fmp12::graph::{JoinOp, Predicate};
 use fmp12::schema::FieldKind;
 
 use crate::{Database, Table};
@@ -21,12 +21,34 @@ pub struct JoinIndexes {
     equal: Slots<Index>,
     /// For the nearest value below or above ([`Database::nearest`]).
     ordered: Slots<Ordered>,
+    /// The last large related sets ([`Database::hop`]), newest first.
+    sets: Mutex<Vec<RelatedSet>>,
     pub(crate) sums: crate::summary::KeptSums,
 }
 
+/// Related sets kept, and the fewest records of one: a smaller one is
+/// found again as fast. 8 bytes a record each: 4 MB in all for tables of
+/// 100 000 records.
+const SETS: usize = 4;
+const LARGE: usize = 1000;
+
+struct RelatedSet {
+    /// The other side's table and its records' stamp.
+    table: u32,
+    stamp: u64,
+    /// Seen from the relationship's left side, its criteria, and this
+    /// side's match values.
+    from_left: bool,
+    predicates: Vec<Predicate>,
+    keys: Vec<Value>,
+    records: Vec<usize>,
+}
+
 /// Per (table, field), its index and the records' stamp
-/// ([`crate::Tracked`]) it was built for; no index yet after a first
-/// lookup (records written between lookups would have it built each time).
+/// ([`crate::Tracked`]) it is right for; no index yet after a first
+/// lookup. Records written one by one since are put in it
+/// ([`Kept::follow`]); other changes have it built again.
+/// Memory: a key and a number per record, about 5 MB for 60 000 records.
 type Slots<T> = Mutex<BTreeMap<(u32, u32), Slot<T>>>;
 type Slot<T> = (u64, Option<Option<Arc<T>>>);
 
@@ -41,8 +63,16 @@ impl std::fmt::Debug for JoinIndexes {
     }
 }
 
-/// The records holding each key of a match field.
-#[derive(Default)]
+/// An index that follows the writes of single records.
+trait Kept: Clone {
+    /// Record `r`, whose value is now `v`, was written; whether the index
+    /// is right again.
+    fn follow(&mut self, r: usize, v: &Value, records: usize) -> bool;
+}
+
+/// The records holding each key of a match field, and maybe some that no
+/// longer hold it.
+#[derive(Default, Clone)]
 struct Index {
     /// By compared text: every key.
     text: HashMap<String, Vec<usize>>,
@@ -50,6 +80,8 @@ struct Index {
     number: HashMap<String, Vec<usize>>,
     /// Records with a key of another kind: proposed for any value.
     other: Vec<usize>,
+    /// Records put in again since it was built.
+    followed: usize,
 }
 
 /// The keys of a match value: one per line (a multi-key).
@@ -98,25 +130,29 @@ fn key(v: &Value) -> Key {
 impl Index {
     fn build(db: &Database, t: &Table, field: u32) -> Index {
         let mut x = Index::default();
+        for r in 0..t.records.len() {
+            x.put(r, &db.open_value(t.id, r, field, 1, None));
+        }
+        x
+    }
+
+    fn put(&mut self, r: usize, v: &Value) {
         // A record once per key, whatever its lines repeat.
-        let put = |l: &mut Vec<usize>, r| {
+        let put = |l: &mut Vec<usize>| {
             if l.last() != Some(&r) {
                 l.push(r);
             }
         };
-        for r in 0..t.records.len() {
-            for line in key_lines(&db.open_value(t.id, r, field, 1, None)) {
-                match key(&line) {
-                    Key::Text(t) => put(x.text.entry(t).or_default(), r),
-                    Key::Number(t, n) => {
-                        put(x.text.entry(t).or_default(), r);
-                        put(x.number.entry(n).or_default(), r);
-                    }
-                    Key::Other => put(&mut x.other, r),
+        for line in key_lines(v) {
+            match key(&line) {
+                Key::Text(t) => put(self.text.entry(t).or_default()),
+                Key::Number(t, n) => {
+                    put(self.text.entry(t).or_default());
+                    put(self.number.entry(n).or_default());
                 }
+                Key::Other => put(&mut self.other),
             }
         }
-        x
     }
 
     /// Adds the records that may equal `v`; `None` when only reading them
@@ -137,8 +173,19 @@ impl Index {
     }
 }
 
+impl Kept for Index {
+    /// The record stays under its old key too: what is proposed is
+    /// checked. Built again before those take much room.
+    fn follow(&mut self, r: usize, v: &Value, records: usize) -> bool {
+        self.put(r, v);
+        self.followed += 1;
+        self.followed <= LARGE.max(records / 4)
+    }
+}
+
 /// The non-empty values of a match field in the order of
 /// [`calc::eval::compare`], equal ones in record order.
+#[derive(Clone)]
 enum Ordered {
     /// By compared text.
     Text(Vec<(String, usize)>),
@@ -185,6 +232,36 @@ impl Ordered {
                 like(key, &v.first()?.0).then(|| closest(v, |a| cmp(a, key), cmp, lower, seen))
             }
         }
+    }
+}
+
+impl Kept for Ordered {
+    fn follow(&mut self, r: usize, v: &Value, _: usize) -> bool {
+        fn put<K>(l: &mut Vec<(K, usize)>, r: usize, k: Option<K>, cmp: fn(&K, &K) -> Ordering) {
+            if let Some(at) = l.iter().position(|x| x.1 == r) {
+                l.remove(at);
+            }
+            if let Some(k) = k {
+                let before = |x: &(K, usize)| cmp(&x.0, &k).then(x.1.cmp(&r)).is_lt();
+                l.insert(l.partition_point(before), (k, r));
+            }
+        }
+        let v = Some(v).filter(|v| !v.is_empty());
+        match self {
+            Ordered::Text(l) => {
+                if v.is_some_and(|v| !crate::textual(v)) {
+                    return false;
+                }
+                put(l, r, v.map(compared), Ord::cmp);
+            }
+            Ordered::Typed(l) => {
+                if v.is_some_and(|v| l.first().is_none_or(|x| !like(v, &x.0))) {
+                    return false;
+                }
+                put(l, r, v.cloned(), calc::eval::compare);
+            }
+        }
+        true
     }
 }
 
@@ -251,22 +328,26 @@ impl Database {
 
     /// The record of `tb` whose value of `field` is the closest below
     /// (above) `key`, as reading them all gives it ([`Database::nearest`]);
-    /// the outer `None`: read them all.
+    /// of the records `among` (in record order) when given. The outer
+    /// `None`: read them all.
     pub(crate) fn nearest_kept(
         &self,
         tb: &Table,
         field: u32,
         key: &Value,
         lower: bool,
+        among: Option<&[usize]>,
     ) -> Option<Option<usize>> {
         let build = |db: &Database| Ordered::build(db, tb, field);
         let index = self.index(&self.joins.ordered, tb, field, false, build)?;
-        index.nearest(key, lower, |r| !self.hides(tb.id, r, field))
+        index.nearest(key, lower, |r| {
+            among.is_none_or(|a| a.binary_search(&r).is_ok()) && !self.hides(tb.id, r, field)
+        })
     }
 
     /// The index of `field` in `slots`, built at the second lookup (`many`:
     /// at the first).
-    fn index<T>(
+    fn index<T: Kept>(
         &self,
         slots: &Slots<T>,
         tb: &Table,
@@ -276,7 +357,15 @@ impl Database {
     ) -> Option<Arc<T>> {
         let slots = || slots.lock().unwrap_or_else(PoisonError::into_inner);
         let (at, stamp) = ((tb.id, field), tb.records.stamp());
-        let known = slots().get(&at).filter(|s| s.0 == stamp).cloned();
+        let mut known = slots().get(&at).filter(|s| s.0 == stamp).cloned();
+        if known.is_none() {
+            // Taken out: changed in place when no one else reads it.
+            let slot = slots().remove(&at);
+            known = slot.and_then(|s| self.followed(s, tb, field));
+            if let Some(k) = &known {
+                slots().insert(at, k.clone());
+            }
+        }
         match known {
             Some((_, Some(x))) => return x,
             None if !many => {
@@ -290,6 +379,103 @@ impl Database {
         let x = (self.held(tb, field).then(|| build(self)).flatten()).map(Arc::new);
         slots().insert(at, (stamp, Some(x.clone())));
         x
+    }
+
+    /// An index made for older records brought to those of `tb`, when only
+    /// some of them were written since.
+    fn followed<T: Kept>(&self, (was, x): Slot<T>, tb: &Table, field: u32) -> Option<Slot<T>> {
+        let written: BTreeSet<usize> = tb.records.since(was)?.collect();
+        let mut x = x;
+        // (With none, reading every record stays right.)
+        if let Some(Some(x)) = &mut x {
+            let x = Arc::make_mut(x);
+            for r in written {
+                if !self.held_in(tb, field, r)
+                    || !x.follow(
+                        r,
+                        &self.open_value(tb.id, r, field, 1, None),
+                        tb.records.len(),
+                    )
+                {
+                    return None;
+                }
+            }
+        }
+        Some((tb.records.stamp(), x))
+    }
+
+    /// The records of `tb` that `fits` keeps among those `proposed`, for
+    /// one record on this side of the relationship, whose match values are
+    /// `keys`: a large set is kept, and only the records written since are
+    /// asked about again. (The criteria that look at `tb`'s records are on
+    /// the fields `read`.)
+    pub(crate) fn kept_set(
+        &self,
+        tb: &Table,
+        (from_left, predicates, read): (bool, &[Predicate], &[u32]),
+        keys: &[Value],
+        proposed: impl FnOnce() -> Vec<usize>,
+        fits: impl Fn(usize) -> bool,
+    ) -> Vec<usize> {
+        let slots = || (self.joins.sets.lock()).unwrap_or_else(PoisonError::into_inner);
+        let known = {
+            let mut all = slots();
+            let same = |s: &RelatedSet| {
+                (
+                    s.table,
+                    s.from_left,
+                    s.predicates.as_slice(),
+                    s.keys.as_slice(),
+                ) == (tb.id, from_left, predicates, keys)
+                    && tb.records.since(s.stamp).is_some()
+            };
+            all.iter().position(same).map(|i| all.remove(i))
+        };
+        let stamp = tb.records.stamp();
+        let set = match known {
+            Some(mut s) => {
+                let written: BTreeSet<usize> =
+                    tb.records.since(s.stamp).into_iter().flatten().collect();
+                if !(written.iter()).all(|&r| read.iter().all(|f| self.held_in(tb, *f, r))) {
+                    return proposed().into_iter().filter(|&r| fits(r)).collect();
+                }
+                for r in written {
+                    match (s.records.binary_search(&r), fits(r)) {
+                        (Ok(at), false) => drop(s.records.remove(at)),
+                        (Err(at), true) => s.records.insert(at, r),
+                        _ => {}
+                    }
+                }
+                s.stamp = stamp;
+                s
+            }
+            None => {
+                let records: Vec<usize> = proposed().into_iter().filter(|&r| fits(r)).collect();
+                if records.len() < LARGE || !read.iter().all(|f| self.held(tb, *f)) {
+                    return records;
+                }
+                RelatedSet {
+                    table: tb.id,
+                    stamp,
+                    from_left,
+                    predicates: predicates.to_vec(),
+                    keys: keys.to_vec(),
+                    records,
+                }
+            }
+        };
+        let records = set.records.clone();
+        let mut all = slots();
+        all.insert(0, set);
+        all.truncate(SETS);
+        records
+    }
+
+    /// [`Self::held`] for record `r` alone, once it was so for all.
+    pub(crate) fn held_in(&self, tb: &Table, field: u32, r: usize) -> bool {
+        let owner = self.foreign(tb.id).unwrap_or(self);
+        tb.field(field)
+            .is_some_and(|f| f.kind != FieldKind::Calculated || owner.holds(tb.id, r, field))
     }
 
     /// Whether the values of `field` change only when `tb`'s records do: a

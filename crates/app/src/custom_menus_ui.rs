@@ -20,9 +20,12 @@
 //! *Dupliquer* and *Supprimer*: the dialog has no Cancel, so this is what
 //! §2.9's « on *OK* » gives.
 //!
-//! Not here (no rule in SCH-08): *Modifier…* in the set editor, moving
-//! items, the chosen action step (🔸: only the flag is stored; the step is
-//! shown until the editor closes).
+//! Items, and the menus of a set, are moved by their ⬍ handle or Ctrl+↑ /
+//! Ctrl+↓ (🔸 as BaseCraft's other lists; the order is the item table's,
+//! §2.3). Every *Définir…* of a calculation opens « Calcul » (§2.10).
+//!
+//! Not here (no rule in SCH-08): the chosen action step (🔸: only the flag
+//! is stored; the step is shown until the editor closes).
 
 use eframe::egui::{self, Stroke, StrokeKind::Inside};
 use fmstore::menus::{self as mn, StdKind, opt};
@@ -274,6 +277,15 @@ fn unquote(s: &str) -> String {
     }
 }
 
+/// Which calculation box a « Calcul » dialog fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CalcBox {
+    Title,
+    Install,
+    ItemName,
+    ItemInstall,
+}
+
 /// *Modifier le menu personnalisé* on menu `id`.
 #[derive(Clone, Debug)]
 struct Edit {
@@ -299,9 +311,41 @@ struct Edit {
     keys: Option<Option<(u8, u8)>>,
     /// « Définir une action de script » while open: the step picked.
     step: Option<Option<u16>>,
+    /// « Calcul » while open: its box, then the text, occurrence and
+    /// search of the calculation editor.
+    calc: Option<(CalcBox, (String, u32, String))>,
+    /// The occurrence it opens on: the current layout's.
+    to: u32,
 }
 
 impl Edit {
+    /// *Définir…* beside `which`: « Calcul » on its text.
+    fn define(&mut self, which: CalcBox) {
+        if let Some(s) = self.calc_text(which) {
+            let s = s.clone();
+            self.calc = Some((which, (s, self.to, String::new())));
+        }
+    }
+
+    fn calc_text(&mut self, which: CalcBox) -> Option<&mut String> {
+        let row = self.sel.and_then(|i| self.rows.get_mut(i));
+        match which {
+            CalcBox::Title => Some(&mut self.title),
+            CalcBox::Install => Some(&mut self.install),
+            CalcBox::ItemName => row?.name.as_mut(),
+            CalcBox::ItemInstall => Some(&mut row?.install),
+        }
+    }
+
+    /// No dialog of the editor's is open over it.
+    fn in_front(&self) -> bool {
+        self.specify.is_none()
+            && self.pick.is_none()
+            && self.keys.is_none()
+            && self.step.is_none()
+            && self.calc.is_none()
+    }
+
     /// The items as the list shows them.
     fn labels(&self) -> Vec<String> {
         self.rows.iter().map(Row::label).collect()
@@ -327,6 +371,8 @@ struct Dialog {
     tab: usize,
     /// (id, name, title shown).
     menus: Vec<(u32, String, String)>,
+    /// The comments of `menus`.
+    menu_comments: Vec<String>,
     /// Every menu, standard ones as `[Name]` (« Sélectionner un menu »).
     names: Vec<(u32, String)>,
     /// (id, name, comment), the standard set first.
@@ -340,8 +386,8 @@ struct Dialog {
     edit: Option<Edit>,
     set_edit: Option<SetEdit>,
     error: Option<String>,
-    /// §2.9: the second column shows the comments (header clicked).
-    comments: bool,
+    /// §2.9: each tab's last column shows the comments (header clicked).
+    comments: [bool; 2],
 }
 
 impl Dialog {
@@ -373,7 +419,7 @@ impl Dialog {
     /// §2.9: the second column of set `id`: its menus, comma-separated,
     /// or its comment; nothing for the standard set.
     fn set_column(&self, id: u32, comment: &str) -> String {
-        if self.comments {
+        if self.comments[0] {
             return comment.to_string();
         }
         self.set_menus
@@ -418,6 +464,11 @@ impl App {
             .values()
             .filter(|m| !m.standard)
             .map(|m| (m.id, m.name.clone(), self.menu_title_text(m)))
+            .collect();
+        dlg.menu_comments = menus
+            .values()
+            .filter(|m| !m.standard)
+            .map(|m| m.comment.clone())
             .collect();
         dlg.names = menus
             .values()
@@ -515,11 +566,12 @@ impl App {
         if dlg.create.is_some() {
             self.create_dialog(ctx, &mut dlg);
         }
-        if dlg.edit.is_some() {
-            self.edit_dialog(ctx, &mut dlg);
-        }
         if dlg.set_edit.is_some() {
             self.set_dialog(ctx, &mut dlg);
+        }
+        // After the set editor, whose *Modifier…* opens it.
+        if dlg.edit.is_some() {
+            self.edit_dialog(ctx, &mut dlg);
         }
         ctx.data_mut(|m| {
             if done {
@@ -760,6 +812,11 @@ for a custom menu, or create an empty menu.",
             pick: None,
             keys: None,
             step: None,
+            calc: None,
+            to: d
+                .layouts
+                .get(self.layout)
+                .map_or(0, |l| (l.table_occurrence & 0xFFF) as u32),
         })
     }
 
@@ -770,12 +827,21 @@ for a custom menu, or create an empty menu.",
         };
         let used = dlg.set_menus.iter().filter(|s| s.1.contains(&e.id)).count();
         let mut ok = None;
+        let front = e.in_front();
         let shut = wpf::dialog(
             ctx,
             "edit_custom_menu",
             t("Edit Custom Menu"),
             [757.0, 520.0],
             |ui| {
+                // On the desktop it is an OS window of its own, which its
+                // dialogs do not cover: what they fill in is for the item
+                // they were opened on.
+                if !front {
+                    ui.disable();
+                    // (Not dimmed.)
+                    ui.set_opacity(1.0);
+                }
                 // VIS-87: capture pixels.
                 let o = wpf::origin(ui);
                 let intro = t(
@@ -822,27 +888,20 @@ for a custom menu, or create an empty menu.",
                     "cm_title",
                     on,
                 );
-                // 🔸 no calculation dialog here yet: the boxes take the text.
-                wpf::button(
-                    ui,
-                    at(o, [666.0, 118.0, 75.0, 22.0]),
-                    t("Define…(h)"),
-                    false,
-                    false,
-                );
+                let r = at(o, [666.0, 118.0, 75.0, 22.0]);
+                if wpf::button(ui, r, t("Define…(h)"), on, false).clicked() {
+                    e.define(CalcBox::Title);
+                }
                 wpf::group(ui, o, [125.0, 141.0, 622.0, 68.0], "", wpf::BG);
                 // v1.6 §2.10: the menu's own *Installer si*.
                 let install = t("Install when:");
                 wpf::ink(ui, o, 161.0, 163.0, install, INK);
                 let r = at(o, [301.0, 159.0, 300.0, 22.0]);
                 wpf::text_box(ui, r, &mut e.install, install, true);
-                wpf::button(
-                    ui,
-                    at(o, [611.0, 159.0, 75.0, 22.0]),
-                    t("Define…(w)"),
-                    false,
-                    false,
-                );
+                let r = at(o, [611.0, 159.0, 75.0, 22.0]);
+                if wpf::button(ui, r, t("Define…(w)"), true, false).clicked() {
+                    e.define(CalcBox::Install);
+                }
                 let modes = t("Include in mode:");
                 crate::chrome::region(ui, at(o, [161.0, 186.0, 119.0, 15.0]), modes);
                 wpf::text(ui, o, 161.0, 186.0, modes, INK);
@@ -866,11 +925,13 @@ for a custom menu, or create an empty menu.",
                 let mut rows_ui = ui.new_child(egui::UiBuilder::new().max_rect(rows_r));
                 rows_ui.set_clip_rect(rows_r.intersect(ui.clip_rect()));
                 let labels = e.labels();
+                let mut to = moved_by_key(ui, e.in_front(), e.sel, labels.len());
                 egui::ScrollArea::vertical()
                     .id_salt("cm_items")
                     .auto_shrink(false)
                     .show(&mut rows_ui, |ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        let top = ui.cursor().top();
                         for (i, s) in labels.iter().enumerate() {
                             let size = egui::vec2(258.0, 20.0);
                             let (rr, _) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -886,7 +947,8 @@ for a custom menu, or create an empty menu.",
                             let name = format!("{} {s}", t("Reorder"));
                             let mut hit = wpf::named_row(ui, rr, &name).clicked();
                             let ro = rr.min;
-                            wpf::handle(ui, at(ro, [4.0, 2.0, 16.0, 16.0]), INK);
+                            let r = at(ro, [4.0, 2.0, 16.0, 16.0]);
+                            to = to.or(drag_handle(ui, r, i, labels.len(), top));
                             let r = at(ro, [22.0, 2.0, 132.0, 15.0]);
                             hit |= wpf::cell(ui, r, 132.0, s, ROW_INK).clicked();
                             if hit {
@@ -894,6 +956,11 @@ for a custom menu, or create an empty menu.",
                             }
                         }
                     });
+                if let Some((from, to)) = to {
+                    let row = e.rows.remove(from);
+                    e.rows.insert(to, row);
+                    e.sel = Some(to);
+                }
                 let b = |x: f32, s: &str, on: bool| {
                     wpf::button(ui, at(o, [x, 518.0, 75.0, 22.0]), s, on, false)
                 };
@@ -932,8 +999,27 @@ for a custom menu, or create an empty menu.",
         if e.step.is_some() {
             action_dialog(ctx, &mut e);
         }
+        if let (Some((which, c)), Some(d)) = (e.calc.take(), self.doc.as_ref()) {
+            let title = if i18n::french() {
+                "Calcul"
+            } else {
+                "Specify Calculation"
+            };
+            let mut open = Some(c);
+            let done = crate::design::controls_ui::calc_dialog_titled(
+                ctx, d, &mut open, title, None, None,
+            );
+            e.calc = open.map(|c| (which, c));
+            if let (Some(text), Some(s)) = (done, e.calc_text(which)) {
+                *s = text;
+                let item = matches!(which, CalcBox::ItemName | CalcBox::ItemInstall);
+                if let Some(r) = e.sel.and_then(|i| e.rows.get_mut(i)).filter(|_| item) {
+                    r.changed = true;
+                }
+            }
+        }
         dlg.edit = Some(e.clone());
-        match ok.or(shut.then_some(false)) {
+        match ok.or((shut && front).then_some(false)) {
             Some(true) => match self.apply_menu_edit(&e) {
                 Ok(()) => {
                     dlg.edit = None;
@@ -948,10 +1034,13 @@ for a custom menu, or create an empty menu.",
 
     /// Writes the edit: key `02` = the base, the §2.6 bits (0x06 as an
     /// empty menu has it), the title calculation when overridden; then
-    /// the items: those deleted, those changed, those created (appended).
+    /// the items: those deleted, those changed, those created (appended),
+    /// and the order the list shows.
     fn apply_menu_edit(&mut self, e: &Edit) -> Result<(), String> {
         let d = self.doc.as_mut().ok_or("no file")?;
-        let compile = |s: &str| crate::design::objects::compile(&*d, s).map(calc);
+        // (The calculation editor writes French function names.)
+        let compile =
+            |s: &str| crate::design::objects::compile(&*d, &crate::fr_names::english(s)).map(calc);
         let title = if e.override_title {
             Some(compile(&e.title)?)
         } else {
@@ -1012,23 +1101,31 @@ for a custom menu, or create an empty menu.",
         for &p in removed.iter().rev() {
             mn::remove_menu_item(&mut b, e.id, p, who, st).map_err(err)?;
         }
+        let mut order = Vec::new();
         for (r, (item, install)) in e.rows.iter().zip(items) {
-            let pos = match r.orig {
-                Some(p) if r.changed => {
-                    let pos = p - removed.iter().filter(|&&x| x < p).count();
+            let kept = r
+                .orig
+                .map(|p| p - removed.iter().filter(|&&x| x < p).count());
+            let pos = match kept {
+                Some(pos) if !r.changed => {
+                    order.push(pos);
+                    continue;
+                }
+                Some(pos) => {
                     mn::update_menu_item(&mut b, e.id, pos, &item, install, who, st)
                         .map_err(err)?;
                     pos
                 }
-                Some(_) => continue,
                 None => mn::add_menu_item(&mut b, e.id, &item, install, who, st).map_err(err)?,
             };
+            order.push(pos);
             // §2.10: a separator or a sub-menu has neither.
             let command = r.kind == Kind::Command;
             let keys = r.shortcut.filter(|_| command);
             mn::set_item_overrides(&mut b, e.id, pos, keys, r.action && command, who, st)
                 .map_err(err)?;
         }
+        mn::order_menu_items(&mut b, e.id, &order, who, st).map_err(err)?;
         d.db.reload_schema(&mut d.file, b)
             .map_err(|x| x.to_string())?;
         self.refresh_menus();
@@ -1042,6 +1139,13 @@ for a custom menu, or create an empty menu.",
             return;
         };
         let mut ok = None;
+        let mut edit = false;
+        let front = s.pick.is_none() && dlg.edit.is_none();
+        // §2.1: a standard menu cannot be edited.
+        let custom = |s: &SetEdit| {
+            let id = s.sel.and_then(|i| s.menus.get(i)).copied()?;
+            dlg.menus.iter().any(|m| m.0 == id).then_some(id)
+        };
         let shut = wpf::dialog(
             ctx,
             "edit_custom_menu_set",
@@ -1069,26 +1173,28 @@ for a custom menu, or create an empty menu.",
                 let head = format!("{} \"{}\"", t("Menus in"), s.name);
                 wpf::text(ui, o, 12.0, 74.0, &head, INK);
                 wpf::list_box(ui, at(o, [12.0, 92.0, 436.0, 190.0]), rgb(0xB7D9ED));
-                for (i, id) in s.menus.iter().enumerate() {
-                    let y = 94.0 + 20.0 * i as f32;
-                    if y > 262.0 {
-                        break;
-                    }
-                    let rr = at(o, [14.0, y, 432.0, 20.0]);
+                let n = s.menus.len();
+                let mut to = moved_by_key(ui, front, s.sel, n);
+                let r = at(o, [14.0, 94.0, 432.0, 186.0]);
+                scroll_rows(ui, "cms_menus", r, n, |ui, i, rr| {
                     if s.sel == Some(i) {
                         fill_selected(ui, rr);
                     }
-                    let name = dlg.menu_name(*id);
-                    let hit = wpf::cell(
-                        ui,
-                        at(o, [18.0, y + 2.0, 420.0, 15.0]),
-                        420.0,
-                        &name,
-                        ROW_INK,
-                    );
-                    if hit.clicked() || wpf::row(ui, rr, ("set_menu", i)).clicked() {
+                    let name = dlg.menu_name(s.menus[i]);
+                    let row = wpf::row(ui, rr, ("set_menu", i));
+                    let grip = at(rr.min, [4.0, 2.0, 16.0, 16.0]);
+                    let top = rr.top() - 20.0 * i as f32;
+                    to = to.or(drag_handle(ui, grip, i, n, top));
+                    let r = at(rr.min, [22.0, 2.0, 402.0, 15.0]);
+                    let hit = wpf::cell(ui, r, 402.0, &name, ROW_INK);
+                    if hit.clicked() || row.clicked() {
                         s.sel = Some(i);
                     }
+                });
+                if let Some((from, to)) = to {
+                    let id = s.menus.remove(from);
+                    s.menus.insert(to, id);
+                    s.sel = Some(to);
                 }
                 let b = |x: f32, l: &str, on: bool| {
                     wpf::button(ui, at(o, [x, 290.0, 90.0, 22.0]), l, on, false)
@@ -1096,7 +1202,7 @@ for a custom menu, or create an empty menu.",
                 if b(12.0, t("Add…"), true).clicked() {
                     s.pick = Some(None);
                 }
-                b(110.0, t("Edit…"), false);
+                edit = b(110.0, t("Edit…"), custom(&s).is_some()).clicked();
                 if b(208.0, t("Delete"), s.sel.is_some()).clicked()
                     && let Some(i) = s.sel.take()
                 {
@@ -1118,6 +1224,9 @@ for a custom menu, or create an empty menu.",
                 s.menus.push(id);
                 s.sel = Some(s.menus.len() - 1);
             }
+        }
+        if edit && let Some(id) = custom(&s) {
+            dlg.edit = self.begin_edit(id);
         }
         dlg.set_edit = Some(s.clone());
         match ok.or(shut.then_some(false)) {
@@ -1151,8 +1260,66 @@ for a custom menu, or create an empty menu.",
     }
 }
 
-/// The item part of *Modifier le menu personnalisé* (§2.1) for the
-/// selected row.
+/// Rows of 20 px in `r`, scrolled: `row` draws the `i`-th in its place.
+fn scroll_rows(
+    ui: &mut egui::Ui,
+    salt: &str,
+    r: egui::Rect,
+    n: usize,
+    mut row: impl FnMut(&mut egui::Ui, usize, egui::Rect),
+) {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+    child.set_clip_rect(r.intersect(ui.clip_rect()));
+    egui::ScrollArea::vertical()
+        .id_salt(salt)
+        .auto_shrink(false)
+        .show(&mut child, |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            for i in 0..n {
+                let size = egui::vec2(r.width(), 20.0);
+                let (rr, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                row(ui, i, rr);
+            }
+        });
+}
+
+/// The ⬍ handle of row `i` of `n` (20 px each from `top`): when it is
+/// dropped on another row, `i` and that row's place.
+fn drag_handle(
+    ui: &egui::Ui,
+    r: egui::Rect,
+    i: usize,
+    n: usize,
+    top: f32,
+) -> Option<(usize, usize)> {
+    wpf::handle(ui, r, INK);
+    let id = ui.scope_id().with(("cm_drag", i));
+    if !ui.interact(r, id, egui::Sense::drag()).drag_stopped() {
+        return None;
+    }
+    let y = ui.ctx().pointer_interact_pos()?.y;
+    let to = (((y - top) / 20.0).floor().max(0.0) as usize).min(n - 1);
+    (to != i).then_some((i, to))
+}
+
+/// Ctrl+↑ / Ctrl+↓ on row `sel` of `n`: its place and the new one.
+fn moved_by_key(
+    ui: &egui::Ui,
+    front: bool,
+    sel: Option<usize>,
+    n: usize,
+) -> Option<(usize, usize)> {
+    let i = sel.filter(|_| front)?;
+    let key = |k| ui.input_mut(|x| x.consume_key(egui::Modifiers::COMMAND, k));
+    if key(egui::Key::ArrowUp) {
+        i.checked_sub(1).map(|to| (i, to))
+    } else if key(egui::Key::ArrowDown) {
+        Some((i, i + 1)).filter(|m| m.1 < n)
+    } else {
+        None
+    }
+}
+
 /// A check box over `r`, widened to its caption when that is longer
 /// (the English interface; the sheets' widths are French).
 fn check_fit(ui: &egui::Ui, r: egui::Rect, label: &str, on: &mut bool, enabled: bool) {
@@ -1160,6 +1327,8 @@ fn check_fit(ui: &egui::Ui, r: egui::Rect, label: &str, on: &mut bool, enabled: 
     wpf::check_in(ui, r.with_max_x(r.min.x + w), label, true, on, enabled);
 }
 
+/// The item part of *Modifier le menu personnalisé* (§2.1) for the
+/// selected row.
 fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit) {
     let kind_label = t("Menu Item Type:");
     crate::chrome::region(ui, at(o, [299.0, 256.0, 145.0, 22.0]), kind_label);
@@ -1268,13 +1437,10 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit) {
     if over {
         r.name = Some(name);
     }
-    wpf::button(
-        ui,
-        at(o, [662.0, 369.0, 75.0, 22.0]),
-        t("Define…"),
-        false,
-        false,
-    );
+    let nr = at(o, [662.0, 369.0, 75.0, 22.0]);
+    let mut define = wpf::button(ui, nr, t("Define…"), over, false)
+        .clicked()
+        .then_some(CalcBox::ItemName);
     // v1.6 §2.10: *Raccourci clavier* with « Définir un Raccourci ».
     let mut keys_on = r.shortcut.is_some();
     let kr = at(o, [299.0, 401.0, 115.0, 15.0]);
@@ -1338,20 +1504,20 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit) {
     wpf::ink(ui, o, 299.0, 480.0, install, INK);
     let ir = at(o, [386.0, 476.0, 271.0, 22.0]);
     wpf::text_box(ui, ir, &mut r.install, install, true);
-    wpf::button(
-        ui,
-        at(o, [662.0, 476.0, 75.0, 22.0]),
-        t("Define…"),
-        false,
-        false,
-    );
+    let ir = at(o, [662.0, 476.0, 75.0, 22.0]);
+    if wpf::button(ui, ir, t("Define…"), true, false).clicked() {
+        define = Some(CalcBox::ItemInstall);
+    }
     if before != state(r) {
         r.changed = true;
     }
+    if let Some(which) = define {
+        e.define(which);
+    }
 }
 
-/// « Définir un Raccourci » (§2.10): the keys are pressed (a letter or a
-/// digit with its modifiers), then OK.
+/// « Définir un Raccourci » (§2.10): the keys are pressed (Ctrl, as the
+/// dialog asks, and a letter or a digit), then OK.
 fn shortcut_dialog(ctx: &egui::Context, e: &mut Edit) {
     let Some(mut keys) = e.keys else { return };
     let pressed = ctx.input(|i| {
@@ -1361,7 +1527,7 @@ fn shortcut_dialog(ctx: &egui::Context, e: &mut Edit) {
                 pressed: true,
                 modifiers,
                 ..
-            } => {
+            } if modifiers.command => {
                 let c = key
                     .name()
                     .chars()
@@ -1811,10 +1977,13 @@ fn list_top(
     wpf::header(ui, o, [28.0, 138.0, 565.0, 20.0], columns);
 }
 
-/// A list row from y `y`: its ⬍ handle, then its cells `(x, w, text)`;
-/// named « Réorganiser <first cell> » as WPF names it. Clicked?
-fn list_row(ui: &egui::Ui, o: egui::Pos2, y: f32, on: bool, cells: &[(f32, f32, &str)]) -> bool {
-    let rr = at(o, [26.0, y, 569.0, 20.0]);
+/// The list's rows (VIS-85, VIS-86), scrolled.
+const LIST_ROWS: [f32; 4] = [26.0, 158.0, 569.0, 251.0];
+
+/// List row `rr`: its ⬍ handle, then its cells `(x, w, text)`; named
+/// « Réorganiser <first cell> » as WPF names it. Clicked?
+fn list_row(ui: &egui::Ui, rr: egui::Rect, on: bool, cells: &[(f32, f32, &str)]) -> bool {
+    let (o, y) = (rr.min - egui::vec2(26.0, 0.0), 0.0);
     if on {
         fill_selected(ui, rr);
     }
@@ -1827,6 +1996,12 @@ fn list_row(ui: &egui::Ui, o: egui::Pos2, y: f32, on: bool, cells: &[(f32, f32, 
     hit
 }
 
+/// A click on the header cell `r` that switches to the comments (§2.9).
+fn toggled(ui: &egui::Ui, r: egui::Rect) -> bool {
+    let id = ui.scope_id().with("cm_toggle");
+    ui.interact(r, id, egui::Sense::click()).clicked()
+}
+
 /// The *Jeux de menus personnalisés* tab (§2.1, §2.9).
 fn sets_tab(ui: &mut egui::Ui, o: egui::Pos2, dlg: &mut Dialog) -> Option<Click> {
     let intro = t(
@@ -1836,31 +2011,26 @@ fn sets_tab(ui: &mut egui::Ui, o: egui::Pos2, dlg: &mut Dialog) -> Option<Click>
     let head = t("Menus/Comments (Click to toggle)");
     let columns = [(28.0, 180.0, t("Menu Set Name")), (208.0, 383.0, head)];
     list_top(ui, o, t("Menu sets"), dlg.sets.len(), 450.0, &columns);
-    let toggle = at(o, [208.0, 138.0, 383.0, 20.0]);
-    if ui
-        .interact(
-            toggle,
-            ui.scope_id().with("cm_toggle"),
-            egui::Sense::click(),
-        )
-        .clicked()
-    {
-        dlg.comments ^= true;
-    }
-    for (i, (id, name, comment)) in dlg.sets.iter().enumerate() {
-        let y = 158.0 + 20.0 * i as f32;
-        if y > 390.0 {
-            break;
-        }
-        let second = dlg.set_column(*id, comment);
-        let cells = [
-            (48.0, 147.0, name.as_str()),
-            (216.0, 369.0, second.as_str()),
-        ];
-        if list_row(ui, o, y, dlg.set_selected == Some(*id), &cells) {
-            dlg.set_selected = Some(*id);
-        }
-    }
+    dlg.comments[0] ^= toggled(ui, at(o, [208.0, 138.0, 383.0, 20.0]));
+    let mut hit = None;
+    scroll_rows(
+        ui,
+        "cm_sets",
+        at(o, LIST_ROWS),
+        dlg.sets.len(),
+        |ui, i, rr| {
+            let (id, name, comment) = &dlg.sets[i];
+            let second = dlg.set_column(*id, comment);
+            let cells = [
+                (48.0, 147.0, name.as_str()),
+                (216.0, 369.0, second.as_str()),
+            ];
+            if list_row(ui, rr, dlg.set_selected == Some(*id), &cells) {
+                hit = Some(*id);
+            }
+        },
+    );
+    dlg.set_selected = hit.or(dlg.set_selected);
     let b = |x: f32, s: &str, on: bool, default: bool| {
         wpf::button(ui, at(o, [x, 422.0, 72.0, 22.0]), s, on, default)
     };
@@ -1918,28 +2088,37 @@ of a standard FileMaker menu.",
         ),
     ];
     list_top(ui, o, t("Custom Menus"), dlg.menus.len(), 453.0, &columns);
-    for (i, (id, name, title)) in dlg.menus.iter().enumerate() {
-        let y = 158.0 + 20.0 * i as f32;
-        if y > 390.0 {
-            break;
-        }
-        let sets: Vec<&str> = dlg
-            .set_menus
-            .iter()
-            .filter(|s| s.1.contains(id))
-            .filter_map(|s| dlg.sets.iter().find(|x| x.0 == s.0))
-            .map(|s| s.1.as_str())
-            .collect();
-        let sets = sets.join(", ");
-        let cells = [
-            (48.0, 119.0, name.as_str()),
-            (175.0, 139.0, title.as_str()),
-            (320.0, 267.0, sets.as_str()),
-        ];
-        if list_row(ui, o, y, dlg.selected == Some(*id), &cells) {
-            dlg.selected = Some(*id);
-        }
-    }
+    dlg.comments[1] ^= toggled(ui, at(o, [318.0, 138.0, 273.0, 20.0]));
+    let mut hit = None;
+    scroll_rows(
+        ui,
+        "cm_menus",
+        at(o, LIST_ROWS),
+        dlg.menus.len(),
+        |ui, i, rr| {
+            let (id, name, title) = &dlg.menus[i];
+            let sets: Vec<&str> = dlg
+                .set_menus
+                .iter()
+                .filter(|s| s.1.contains(id))
+                .filter_map(|s| dlg.sets.iter().find(|x| x.0 == s.0))
+                .map(|s| s.1.as_str())
+                .collect();
+            let last = match dlg.menu_comments.get(i) {
+                Some(c) if dlg.comments[1] => c.clone(),
+                _ => sets.join(", "),
+            };
+            let cells = [
+                (48.0, 119.0, name.as_str()),
+                (175.0, 139.0, title.as_str()),
+                (320.0, 267.0, last.as_str()),
+            ];
+            if list_row(ui, rr, dlg.selected == Some(*id), &cells) {
+                hit = Some(*id);
+            }
+        },
+    );
+    dlg.selected = hit.or(dlg.selected);
     let b = |x: f32, s: &str, on: bool, default: bool| {
         wpf::button(ui, at(o, [x, 422.0, 72.0, 22.0]), s, on, default)
     };
@@ -2252,6 +2431,151 @@ mod tests {
         let bytes = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
         assert_eq!(mn::read_default_set(&bytes).unwrap(), 1, "CM22 0101");
         assert_eq!(h.state().engine.as_ref().unwrap().default_menu_set, 1);
+    }
+
+    /// Items moved by the ⬍ handle and Ctrl+↓, then a set's menus, saved
+    /// and read back: each item keeps its own name and *Installer si*.
+    #[test]
+    fn items_and_menus_moved() {
+        let mut h = opened();
+        assert_eq!(h.state_mut().create_custom_menu(None), Ok(25));
+        let mut e = h.state().begin_edit(25).unwrap();
+        for (n, i) in [("A", "1"), ("B", "2"), ("C", "3")] {
+            e.rows.push(Row {
+                name: Some(format!("\"{n}\"")),
+                install: i.into(),
+                ..Row::new()
+            });
+        }
+        h.state_mut().apply_menu_edit(&e).unwrap();
+        let mut d = dlg(&h);
+        h.state().read_custom_menus(&mut d);
+        d.edit = h.state().begin_edit(25);
+        put(&mut h, d);
+        // C's handle dropped on A.
+        let row = |h: &Harness<'_, App>, n: &str| {
+            let label = format!("{} {n}", t("Reorder"));
+            h.get_by_label(&label).rect().left_center() + egui::vec2(12.0, 0.0)
+        };
+        let (from, to) = (row(&h, "C"), row(&h, "A"));
+        h.drag_at(from);
+        h.run_steps(2);
+        h.hover_at(to);
+        h.run_steps(2);
+        h.drop_at(to);
+        h.run_steps(2);
+        let e = dlg(&h).edit.unwrap();
+        assert_eq!(
+            (e.labels(), e.sel),
+            (vec!["C".into(), "A".into(), "B".into()], Some(0))
+        );
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::ArrowDown);
+        h.run_steps(2);
+        assert_eq!(dlg(&h).edit.unwrap().labels(), ["A", "C", "B"]);
+        click_last(&mut h, "OK");
+        assert!(dlg(&h).edit.is_none(), "{:?}", dlg(&h).error);
+        let e = h.state().begin_edit(25).unwrap();
+        let got: Vec<_> = e
+            .rows
+            .iter()
+            .map(|r| (r.label(), r.install.clone()))
+            .collect();
+        let want =
+            [("A", "1"), ("C", "3"), ("B", "2")].map(|(a, b)| (a.to_string(), b.to_string()));
+        assert_eq!(got, want);
+
+        // The set editor: *Modifier…* on a custom menu opens its editor;
+        // the menus are moved too.
+        let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+        h.state_mut()
+            .write_file(|b| mn::create_menu_set(b, "S1", "", &[3, 25], who, st).map(|_| ()))
+            .unwrap();
+        let mut d = dlg(&h);
+        h.state().read_custom_menus(&mut d);
+        d.tab = 0;
+        d.set_edit = d.doc_set(2);
+        d.set_edit.as_mut().unwrap().sel = Some(1);
+        put(&mut h, d);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::ArrowUp);
+        h.run_steps(2);
+        assert_eq!(dlg(&h).set_edit.unwrap().menus, [25, 3]);
+        click_last(&mut h, t("Edit…"));
+        assert_eq!(dlg(&h).edit.as_ref().map(|e| e.id), Some(25));
+        click_last(&mut h, "OK");
+        assert!(dlg(&h).edit.is_none() && dlg(&h).set_edit.is_some());
+        click_last(&mut h, "OK");
+        let bytes = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        assert_eq!(mn::read_menu_sets(&bytes).unwrap()[&2].menus, [25, 3]);
+    }
+
+    /// v1.6 §2.10: *Définir…* beside the menu's *Installer si* opens
+    /// « Calcul »; OK puts its text in the box. A key without Ctrl is no
+    /// shortcut (the dialog's own words).
+    #[test]
+    fn define_calculation_and_ctrl() {
+        let mut h = opened();
+        assert_eq!(h.state_mut().create_custom_menu(None), Ok(25));
+        let mut d = dlg(&h);
+        h.state().read_custom_menus(&mut d);
+        let mut e = h.state().begin_edit(25).unwrap();
+        e.install = "7 > 3".into();
+        e.rows.push(Row::new());
+        e.sel = Some(0);
+        d.edit = Some(e);
+        put(&mut h, d);
+        h.get_by_label(t("Define…(w)")).click();
+        h.run_steps(2);
+        // On the desktop the editor is a window of its own, which
+        // « Calcul » does not cover: it takes no click meanwhile.
+        let off = |h: &Harness<'_, App>| {
+            let n = h.get_by_label(t("Define…(w)"));
+            n.accesskit_node().is_disabled()
+        };
+        assert!(off(&h));
+        let mut d = dlg(&h);
+        let c = d.edit.as_mut().unwrap().calc.as_mut().expect("« Calcul »");
+        assert_eq!((c.0, c.1.0.as_str()), (CalcBox::Install, "7 > 3"));
+        c.1.0 = "1 > 3".into();
+        put(&mut h, d);
+        click_last(&mut h, "OK");
+        let e = dlg(&h).edit.unwrap();
+        assert!(e.calc.is_none());
+        assert_eq!(e.install, "1 > 3");
+        h.run_steps(1);
+        assert!(!off(&h));
+        let mut d = dlg(&h);
+        d.edit.as_mut().unwrap().keys = Some(None);
+        put(&mut h, d);
+        h.key_press(egui::Key::K);
+        h.run_steps(2);
+        assert_eq!(dlg(&h).edit.unwrap().keys, Some(None));
+    }
+
+    /// §2.1: the *Menus personnalisés* tab's last column switches between
+    /// the sets and the comments; the thirteenth menu can be reached.
+    #[test]
+    fn menus_tab_comments_and_scroll() {
+        let mut h = opened();
+        for id in 25..45 {
+            assert_eq!(h.state_mut().create_custom_menu(None), Ok(id));
+        }
+        let mut e = h.state().begin_edit(25).unwrap();
+        e.comment = "c1".into();
+        h.state_mut().apply_menu_edit(&e).unwrap();
+        let mut d = dlg(&h);
+        h.state().read_custom_menus(&mut d);
+        put(&mut h, d);
+        assert!(h.query_by_label("c1").is_none());
+        h.get_by_label(t("Used in Menu Sets/Comments (Click to toggle)"))
+            .click();
+        h.run_steps(2);
+        assert!(h.query_by_label("c1").is_some());
+        let last = format!("{} Sans titre 20", t("Reorder"));
+        h.get_by_label(&last).scroll_to_me();
+        h.run_steps(20);
+        h.get_by_label(&last).click();
+        h.run_steps(2);
+        assert_eq!(dlg(&h).selected, Some(44));
     }
 
     /// SCH-08 v1.7 §2.12: two new empty menus are `Sans titre` and

@@ -236,6 +236,36 @@ fn text(j: &Json) -> String {
     }
 }
 
+/// A request's date, time or number (SCR-25 §2.1: US formats) in the file's
+/// own, as records store it, or as criteria are typed (`find`); another
+/// text as sent, for the validation or the find to judge. 🔸 A number with
+/// a comma too: 1,5 is no 15.
+fn us_text(db: &Database, to: u32, field: u32, s: String, find: bool) -> String {
+    use fmp12::schema::DataType as D;
+    let Some(f) = db.table_of(to).and_then(|t| t.field(field)) else {
+        return s;
+    };
+    let decimal = match find {
+        true => db.active_locale().decimal_sep,
+        false => db.locale.decimal,
+    };
+    match f.data_type {
+        D::Number if s.contains(',') => s,
+        // Only the decimal point changes: digits as sent.
+        D::Number => match engine::typed(&s, D::Number) {
+            Value::Number(_) => s.replace('.', &decimal.to_string()),
+            _ => s,
+        },
+        dt @ (D::Date | D::Time | D::Timestamp) => match engine::typed(&s, dt) {
+            Value::Text(_) => s,
+            v if s.is_empty() || v.is_empty() => s,
+            v if find => db.typed_text(&v),
+            v => engine::stored_text(&v, &db.locale),
+        },
+        _ => s,
+    }
+}
+
 /// A field name of a request: `Field` of the layout's table or
 /// `Occurrence::Field`; (occurrence, field).
 fn field_ref(db: &Database, home: u32, name: &str) -> Result<(u32, u32), u32> {
@@ -350,7 +380,7 @@ fn run(
                 if to != home {
                     return Err(error::FIELD_MISSING.into()); // ponytail: related fields not written
                 }
-                values.push((engine::rep_key(f, 1), text(v)));
+                values.push((engine::rep_key(f, 1), us_text(db, home, f, text(v), false)));
             }
             let (r, created) = if *action == "create" {
                 match db.new_record(table) {
@@ -549,7 +579,14 @@ fn read(
                 } else {
                     engine::related_key(to, f)
                 };
-                r.criteria.push((key, text(v)));
+                // `<`, `>=`, `a...b` around the values.
+                let part = |p: &str| {
+                    let v = p.trim_start_matches(['<', '>', '=', '≤', '≥']);
+                    let us = us_text(db, to, f, v.to_string(), true);
+                    format!("{}{us}", &p[..p.len() - v.len()])
+                };
+                let c: Vec<String> = text(v).split("...").map(part).collect();
+                r.criteria.push((key, c.join("...")));
             }
             reqs.push(r);
         }
@@ -620,8 +657,13 @@ fn read(
                 .take(pl)
                 .map(|x| {
                     let mut row = vec![("recordId".to_string(), q(&record_id(db, pt, x)))];
-                    for (n, _, f) in fields {
-                        row.push((n.clone(), json_value(db, pt, x, *f).to_string()));
+                    for (n, of, f) in fields {
+                        // The row's record, or the one its field shows.
+                        let at = db.table_of(*of).zip(db.row_record(*to, x, *of));
+                        let v = at.map_or(Json::String(String::new()), |(t, r)| {
+                            json_value(db, t.id, r, *f)
+                        });
+                        row.push((n.clone(), v.to_string()));
                     }
                     row.push(("modId".into(), q(&mod_id(db, pt, x))));
                     obj(row)

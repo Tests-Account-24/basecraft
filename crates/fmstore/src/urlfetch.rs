@@ -321,12 +321,14 @@ pub struct Request {
 }
 
 /// The source of `url` with options `o`, or the error with nothing sent.
-/// `read` gives a `$variable`'s bytes (`--data @$var`).
+/// `read` gives a `$variable`'s bytes (`--data @$var`), `named` its file
+/// name (a container's, else empty).
 pub fn request(
     url: &str,
     dont_encode: bool,
     o: &CurlOptions,
     read: &dyn Fn(&str) -> Vec<u8>,
+    named: &dyn Fn(&str) -> String,
 ) -> Result<Source, u16> {
     let Some((scheme, rest)) = url.split_once(':') else {
         return Err(BAD_URL);
@@ -405,12 +407,15 @@ pub fn request(
         let mut b = Vec::new();
         for f in &o.form {
             let (n, v) = f.split_once('=').unwrap_or((f, ""));
+            let (more, value) = form_part(v, read, named);
             b.extend(
                 format!(
-                    "--{boundary}\r\nContent-Disposition: form-data; name=\"{n}\"\r\n\r\n{v}\r\n"
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"{n}\"{more}\r\n\r\n"
                 )
                 .into_bytes(),
             );
+            b.extend(value);
+            b.extend(b"\r\n");
         }
         b.extend(format!("--{boundary}--\r\n").into_bytes());
         body = Some(b);
@@ -434,6 +439,46 @@ pub fn request(
         headers,
         body,
     }))
+}
+
+/// The value of a `--form` part, and what its headers add: `@$var` sends the
+/// variable as a file and `<$var` as text, with curl's `;type=` and
+/// `;filename=`. 🔸 A file without them: the container's name, or the
+/// variable's, and `application/octet-stream`.
+fn form_part(
+    v: &str,
+    read: &dyn Fn(&str) -> Vec<u8>,
+    named: &dyn Fn(&str) -> String,
+) -> (String, Vec<u8>) {
+    let file = v.starts_with('@');
+    let Some(rest) = v.strip_prefix(['@', '<']).filter(|r| r.starts_with('$')) else {
+        return (String::new(), v.as_bytes().to_vec());
+    };
+    let mut words = rest.split(';');
+    let var = words.next().unwrap_or_default().trim();
+    let (mut kind, mut name) = (None, None);
+    for w in words {
+        // No line break or quote: they would end the header.
+        let clean = |s: &str| s.replace(['"', '\r', '\n'], "");
+        match w.trim().split_once('=') {
+            Some(("type", t)) => kind = Some(clean(t)),
+            Some(("filename", f)) => name = Some(clean(f)),
+            _ => {}
+        }
+    }
+    let mut more = String::new();
+    if file {
+        let own = || named(var).replace(['"', '\r', '\n'], "");
+        let name = name
+            .or_else(|| Some(own()).filter(|n| !n.is_empty()))
+            .unwrap_or_else(|| var.trim_start_matches('$').to_string());
+        more = format!("; filename=\"{name}\"");
+        kind.get_or_insert_with(|| "application/octet-stream".into());
+    }
+    if let Some(k) = kind {
+        more.push_str(&format!("\r\nContent-Type: {k}"));
+    }
+    (more, read(var))
 }
 
 /// `--data-urlencode`: `name=content`, `=content`, `content`,
@@ -584,8 +629,10 @@ pub fn text_of(content_type: Option<&str>, body: &[u8]) -> Result<String, u16> {
         || m.contains("xml")
         || m.contains("javascript")
     {
-        let latin1 = is_latin1(content_type);
-        if nul && !latin1 && std::str::from_utf8(body).is_err() {
+        if nul
+            && matches!(charset(content_type, body), Charset::Utf8)
+            && std::str::from_utf8(body).is_err()
+        {
             return Err(NOT_DECODABLE);
         }
         Ok(decode_text(content_type, body))
@@ -596,7 +643,40 @@ pub fn text_of(content_type: Option<&str>, body: &[u8]) -> Result<String, u16> {
     }
 }
 
-fn is_latin1(content_type: Option<&str>) -> bool {
+enum Charset {
+    Utf8,
+    /// A character per byte, from this table.
+    Byte(fn(u8) -> char),
+    Utf16 {
+        big: bool,
+    },
+}
+
+/// The body's character set: a UTF-16 byte order mark, else the type's
+/// `charset`; UTF-8 for none and (🔸) for one not listed.
+fn charset(content_type: Option<&str>, body: &[u8]) -> Charset {
+    fn cp1252(b: u8) -> char {
+        match b {
+            0x80..=0x9F => {
+                char::from_u32(crate::textio::CP1252[usize::from(b - 0x80)].into()).unwrap_or('?')
+            }
+            b => b.into(),
+        }
+    }
+    // ISO-8859-1 but for eight characters.
+    fn latin9(b: u8) -> char {
+        match b {
+            0xA4 => '€',
+            0xA6 => 'Š',
+            0xA8 => 'š',
+            0xB4 => 'Ž',
+            0xB8 => 'ž',
+            0xBC => 'Œ',
+            0xBD => 'œ',
+            0xBE => 'Ÿ',
+            b => b.into(),
+        }
+    }
     let cs = content_type
         .into_iter()
         .flat_map(|c| c.split(';'))
@@ -607,19 +687,40 @@ fn is_latin1(content_type: Option<&str>) -> bool {
                 .then(|| v.trim().trim_matches('"').to_ascii_lowercase())
         })
         .unwrap_or_default();
-    matches!(
-        cs.as_str(),
-        "iso-8859-1" | "iso8859-1" | "latin1" | "us-ascii"
-    )
+    match cs.as_str() {
+        "iso-8859-1" | "iso8859-1" | "latin1" | "us-ascii" => Charset::Byte(char::from),
+        "windows-1252" | "cp1252" | "x-cp1252" => Charset::Byte(cp1252),
+        "iso-8859-15" | "iso8859-15" | "latin9" | "latin-9" => Charset::Byte(latin9),
+        "utf-16" | "utf-16le" | "utf-16be" => Charset::Utf16 {
+            big: match body {
+                [0xFE, 0xFF, ..] => true,
+                [0xFF, 0xFE, ..] => false,
+                // RFC 2781: big-endian without a mark.
+                _ => cs != "utf-16le",
+            },
+        },
+        _ => Charset::Utf8,
+    }
 }
 
-/// The body in the type's `charset` (ISO-8859-1), else UTF-8 with an
-/// invalid byte as U+FFFD. 🔸 other charsets are read as UTF-8.
+/// The body in the type's [`charset`], an invalid byte as U+FFFD.
 pub fn decode_text(content_type: Option<&str>, body: &[u8]) -> String {
-    if is_latin1(content_type) {
-        body.iter().map(|&b| char::from(b)).collect()
-    } else {
-        String::from_utf8_lossy(body).into_owned()
+    match charset(content_type, body) {
+        Charset::Byte(of) => body.iter().map(|&b| of(b)).collect(),
+        Charset::Utf16 { big } => {
+            let units: Vec<u16> = body
+                .as_chunks()
+                .0
+                .iter()
+                .map(|&c| match big {
+                    true => u16::from_be_bytes(c),
+                    false => u16::from_le_bytes(c),
+                })
+                .collect();
+            let t = String::from_utf16_lossy(&units);
+            t.strip_prefix('\u{FEFF}').unwrap_or(&t).to_string()
+        }
+        Charset::Utf8 => String::from_utf8_lossy(body).into_owned(),
     }
 }
 
@@ -660,9 +761,13 @@ pub fn last_segment(url: &str) -> String {
 mod tests {
     use super::*;
 
+    fn unnamed(_: &str) -> String {
+        String::new()
+    }
+
     fn req(url: &str, opts: &str) -> Request {
         let read = |n: &str| format!("<{n}>").into_bytes();
-        match request(url, false, &parse(words(opts)), &read) {
+        match request(url, false, &parse(words(opts)), &read, &unnamed) {
             Ok(Source::Http(r)) => r,
             r => panic!("{r:?}"),
         }
@@ -709,10 +814,16 @@ mod tests {
         assert_eq!(header(&r, "Accept-Encoding"), ["deflate, gzip"]);
         let o = CurlOptions::default();
         let none = |_: &str| Vec::new();
-        assert_eq!(request("http://h/a b", true, &o, &none), Err(BAD_URL));
-        assert_eq!(request("htp://h/x", false, &o, &none), Err(COMMAND_INVALID));
         assert_eq!(
-            request("filewin:/C:/x", false, &o, &none),
+            request("http://h/a b", true, &o, &none, &unnamed),
+            Err(BAD_URL)
+        );
+        assert_eq!(
+            request("htp://h/x", false, &o, &none, &unnamed),
+            Err(COMMAND_INVALID)
+        );
+        assert_eq!(
+            request("filewin:/C:/x", false, &o, &none, &unnamed),
             Err(COMMAND_INVALID)
         );
         for u in [
@@ -721,12 +832,12 @@ mod tests {
             "file:///C:/d/f.txt",
         ] {
             assert_eq!(
-                request(u, false, &o, &none),
+                request(u, false, &o, &none, &unnamed),
                 Ok(Source::File("C:/d/f.txt".into()))
             );
         }
         assert_eq!(
-            request("file:///tmp/a%20b.txt", false, &o, &none),
+            request("file:///tmp/a%20b.txt", false, &o, &none, &unnamed),
             Ok(Source::File("/tmp/a b.txt".into()))
         );
     }
@@ -744,10 +855,11 @@ mod tests {
         // v1.1 N27: `--data @$d` drops CR and LF, `--data-binary` keeps
         // them, `--data-raw` sends the text.
         let crlf = |_: &str| b"a\r\nb\rc\nd".to_vec();
-        let body = |opts: &str| match request("http://h/", false, &parse(words(opts)), &crlf) {
-            Ok(Source::Http(r)) => r.body.unwrap(),
-            r => panic!("{r:?}"),
-        };
+        let body =
+            |opts: &str| match request("http://h/", false, &parse(words(opts)), &crlf, &unnamed) {
+                Ok(Source::Http(r)) => r.body.unwrap(),
+                r => panic!("{r:?}"),
+            };
         assert_eq!(body("--data @$d"), b"abcd");
         assert_eq!(body("--data-binary @$d"), b"a\r\nb\rc\nd");
         assert_eq!(body("--data-raw $d"), b"$d");
@@ -855,7 +967,7 @@ mod tests {
             ("foo", COMMAND_INVALID),
         ] {
             let u = format!("{scheme}://127.0.0.1:1/x");
-            assert_eq!(request(&u, false, &o, &none), Err(code), "{u}");
+            assert_eq!(request(&u, false, &o, &none, &unnamed), Err(code), "{u}");
         }
         let t = |ct, b: &[u8]| store("http://h/x", ct, None, b, false);
         assert_eq!(

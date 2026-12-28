@@ -394,8 +394,13 @@ impl App {
         self.insert_target(ctx).filter(|f| !self.prohibited(*f))
     }
 
-    /// Inserts `text` at the cursor of the field last edited.
+    /// Inserts `text` at the cursor of the field last edited (in Find
+    /// mode, the request field).
     pub(crate) fn insert_text(&mut self, ctx: &egui::Context, f: Focus, text: &str) {
+        if let Some(field) = f.find {
+            let s = self.request.entry(field).or_default();
+            return insert_at_cursor(ctx, f.id, s, text);
+        }
         let Some((t, rec, key)) = f.record else {
             return;
         };
@@ -438,14 +443,13 @@ impl App {
         };
         if self.mode() == Mode::Find {
             let Some(f) = last_focus(ctx) else { return };
-            let (Some(field), Some(d)) = (f.find, self.doc.as_ref()) else {
+            let (Some(_), Some(d)) = (f.find, self.doc.as_ref()) else {
                 return;
             };
             let t = self.table().unwrap_or(0);
             let v = d.db.eval_source(&format!("Get ( {flag} )"), t, 0, None);
             let text = engine::stored_text(&v, &d.db.locale);
-            let s = self.request.entry(field).or_default();
-            return insert_at_cursor(ctx, f.id, s, &text);
+            return self.insert_text(ctx, f, &text);
         }
         let Some(f) = self.insert_writable(ctx) else {
             return;
@@ -465,28 +469,33 @@ impl App {
             .filter(|f| self.mode() == Mode::Find && f.find.is_some() && Some(f.id) == focused)
     }
 
-    /// Whether the insert target is a global field (REC-02 v1.2 J10).
-    pub(crate) fn in_global(&mut self, ctx: &egui::Context) -> bool {
-        let (Some(f), Some(d)) = (self.insert_target(ctx), self.doc.as_ref()) else {
-            return false;
+    /// The table and field whose index Insert › From Index… lists for
+    /// `f`, a field entered or a request field; `None` for a global field
+    /// (REC-02 v1.2 J10).
+    pub(crate) fn index_field(&self, f: Focus) -> Option<(u32, u32)> {
+        let db = &self.doc.as_ref()?.db;
+        let (t, key) = match (f.find, f.record) {
+            // A related field ([`engine::related_key`]).
+            (Some(k), _) if k >> 16 != 0 => (db.table_of(k >> 16)?.id, k & 0xFFFF),
+            (Some(k), _) => (self.table()?, k),
+            (None, r) => r.map(|(t, _, key)| (t, key))?,
         };
-        f.record
-            .is_some_and(|(t, _, key)| d.db.table(t).is_some_and(|x| x.is_global(key)))
+        (!db.table(t)?.is_global(key)).then(|| (t, engine::split_rep_key(key).0))
     }
 
-    /// Insert › From Index…: the field's values in all records, sorted;
-    /// nothing in a global field (J10).
+    /// Insert › From Index…: the field's values in all records, sorted.
+    // ponytail: 🔸 the same dialog and values in Find mode, where
+    // FileMaker's were not observed.
     pub(crate) fn open_index(&mut self, ctx: &egui::Context) {
-        if self.in_global(ctx) {
-            return;
-        }
-        let Some(f) = self.insert_target(ctx) else {
+        let f = match self.mode() {
+            Mode::Find => last_focus(ctx).filter(|f| f.find.is_some()),
+            _ => self.insert_target(ctx),
+        };
+        let Some((f, (t, field))) = f.and_then(|f| Some((f, self.index_field(f)?))) else {
             return;
         };
-        let (Some((t, _, key)), Some(d)) = (f.record, self.doc.as_ref()) else {
-            return;
-        };
-        let values = d.db.index_values(t, engine::split_rep_key(key).0);
+        let Some(d) = self.doc.as_ref() else { return };
+        let values = d.db.index_values(t, field);
         self.edits.index = Some((f, values, None, false));
     }
 
@@ -647,7 +656,16 @@ impl App {
                 self.insert_now(ctx, "Current Time");
             } else if key(M::COMMAND | M::SHIFT, Key::N) {
                 self.insert_now(ctx, "Current User Name");
+            } else if key(M::COMMAND, Key::I) {
+                self.open_index(ctx);
             }
+        }
+        // APP-11 §2.1: Format's shortcuts on the layout objects selected.
+        if self.active.is_none()
+            && self.layout_text_style().is_some()
+            && let Some(c) = format_key(ctx)
+        {
+            self.format_any(ctx, &c);
         }
         crate::fmclip::flush_rtf(ctx);
         if self.mode() != Mode::Browse || self.active.is_some() {
@@ -697,23 +715,11 @@ impl App {
         }
         // APP-11 §2.1: Format's shortcuts in the field entered (before
         // Ctrl+I, which they would match too).
-        if let Some(f) = last_focus(ctx).filter(|f| f.record.is_some() && Some(f.id) == focus) {
-            use crate::textstyle::Fmt;
-            use fmstore::styled::{align, attr};
-            let cs = M::COMMAND | M::SHIFT;
-            let cmd = [
-                (Key::P, Fmt::Plain),
-                (Key::B, Fmt::Face(attr::BOLD)),
-                (Key::I, Fmt::Face(attr::ITALIC)),
-                (Key::U, Fmt::Face(attr::UNDERLINE)),
-                (Key::L, Fmt::Align(align::LEFT)),
-            ]
-            .into_iter()
-            .find(|(k, _)| key(cs, *k));
-            if let Some((_, c)) = cmd {
-                self.format_text(ctx, f, &c);
-                return;
-            }
+        if let Some(f) = last_focus(ctx).filter(|f| f.record.is_some() && Some(f.id) == focus)
+            && let Some(c) = format_key(ctx)
+        {
+            self.format_text(ctx, f, &c);
+            return;
         }
         if self.insert_target(ctx).is_none() {
             return;
@@ -730,6 +736,23 @@ impl App {
             self.insert_last_visited(ctx);
         }
     }
+}
+
+/// The Format command whose shortcut is pressed this frame (taken).
+fn format_key(ctx: &egui::Context) -> Option<crate::textstyle::Fmt> {
+    use crate::textstyle::Fmt;
+    use egui::{Key, Modifiers as M};
+    use fmstore::styled::{align, attr};
+    [
+        (Key::P, Fmt::Plain),
+        (Key::B, Fmt::Face(attr::BOLD)),
+        (Key::I, Fmt::Face(attr::ITALIC)),
+        (Key::U, Fmt::Face(attr::UNDERLINE)),
+        (Key::L, Fmt::Align(align::LEFT)),
+    ]
+    .into_iter()
+    .find(|(k, _)| ctx.input_mut(|i| i.consume_key(M::COMMAND | M::SHIFT, *k)))
+    .map(|x| x.1)
 }
 
 /// Text of the value at `key` (field and repetition) of a record.

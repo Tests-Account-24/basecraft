@@ -172,7 +172,7 @@ fn action_of(o: &LayoutObject) -> ActionKind {
 }
 
 /// A calculation dialog over a text box: (text, occurrence, search).
-pub(super) type CalcEdit = (String, u32, String);
+pub(crate) type CalcEdit = (String, u32, String);
 
 /// *Définir le script* for button `id`.
 #[derive(Clone, Debug, Default)]
@@ -1093,23 +1093,34 @@ impl Designer {
         }
     }
 
-    /// Joined choices from `lefts` at `y`, `on` selected, all greyed: what
-    /// APP-09 v1.1 §2.5 shows, with no stored form in LAY-02 (🔸).
-    fn fixed_choices(
+    /// Joined choices from `lefts` at `y`, `on` selected; the one clicked.
+    /// Greyed unless `enabled` (the bar's orientation has no stored form
+    /// in LAY-02 🔸).
+    fn joined_choices(
         ui: &egui::Ui,
         org: egui::Pos2,
         names: &[&'static str],
         lefts: &[f32],
         y: f32,
-        on: usize,
-    ) {
+        (on, enabled): (usize, bool),
+    ) -> Option<usize> {
         use crate::chrome::rgb;
+        let sense = if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        };
+        let mut picked = None;
         for (i, n) in names.iter().enumerate() {
             let b = crate::wpf::at(org, [lefts[i], y, lefts[i + 1] - lefts[i], 26.0]);
-            let resp = ui.interact(b, ui.scope_id().with(("fixed", *n)), egui::Sense::hover());
+            let resp = ui.interact(b, ui.scope_id().with(("fixed", *n)), sense);
             resp.widget_info(|| {
-                egui::WidgetInfo::selected(egui::accesskit::Role::RadioButton, false, i == on, t(n))
+                let role = egui::accesskit::Role::RadioButton;
+                egui::WidgetInfo::selected(role, enabled, i == on, t(n))
             });
+            if resp.clicked() {
+                picked = Some(i);
+            }
             let p = ui.painter();
             p.rect_stroke(
                 b,
@@ -1119,6 +1130,8 @@ impl Designer {
             );
             let ink = if i == on {
                 rgb(0x70ADFC)
+            } else if enabled {
+                rgb(0x7B7B7B)
             } else {
                 rgb(0x9A9A9A)
             };
@@ -1139,6 +1152,7 @@ impl Designer {
                 }
             }
         }
+        picked
     }
 
     /// A calculation box of `id`'s label over `r` with its pencil
@@ -1224,17 +1238,26 @@ impl Designer {
                     true,
                 );
                 d.set_button_label(id, &label);
-                // §2.5: left (selected in the test), right, top, bottom.
-                let sides = ["Left", "Right", "Top", "Bottom"];
-                Self::fixed_choices(
-                    ui,
-                    org,
-                    &sides,
-                    &[17.0, 79.0, 141.0, 203.0, 266.0],
-                    133.0,
-                    0,
-                );
                 if let Some(pop) = pop {
+                    // VIS-97's order; v1.3 §2.7: the value each stores.
+                    let sides = ["Left", "Right", "Top", "Bottom"];
+                    let stored = [2, 0, 3, 1];
+                    let side = d.object(pop).map_or(0, |p| p.popover_side);
+                    let on = stored.iter().position(|s| *s == side);
+                    let picked = Self::joined_choices(
+                        ui,
+                        org,
+                        &sides,
+                        &[17.0, 79.0, 141.0, 203.0, 266.0],
+                        133.0,
+                        (on.unwrap_or(sides.len()), true),
+                    );
+                    if let Some(i) = picked.filter(|i| Some(*i) != on) {
+                        d.checkpoint_as(fmstore::undo::Action::Format);
+                        if let Some(p) = d.object_mut(pop) {
+                            p.popover_side = stored[i];
+                        }
+                    }
                     let mut shown = d.object(pop).is_some_and(super::title_bar_shown);
                     if shown {
                         d.label_calc_box(ui, doc, pop, at(org, [17.0, 171.0, 223.0, 26.0]));
@@ -1286,7 +1309,8 @@ impl Designer {
         }
         let shown = at_.min(n - 1);
         let mut to = shown;
-        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let theme = theme.as_deref();
         let open = self.panel(
             ctx,
             sc,
@@ -1488,13 +1512,13 @@ impl Designer {
                 use crate::chrome::rgb;
                 use crate::wpf;
                 let at_ = |r: [f32; 4]| wpf::at(org, r);
-                Self::fixed_choices(
+                Self::joined_choices(
                     ui,
                     org,
                     &["Horizontal", "Vertical"],
                     &[21.0, 51.0, 82.0],
                     41.0,
-                    0,
+                    (0, false),
                 );
                 let lefts = [90.0, 120.0, 150.0, 180.0, 210.0, 240.0, 271.0];
                 d.style_row(ui, doc, seg, org, &lefts, 41.0);
@@ -2182,7 +2206,7 @@ pub(crate) const RESULT_TYPES: [(&str, &str); 5] = [
 /// [`calc_dialog`] under `title`, with `note` above the formula (LAY-09
 /// v1.11 §2.1.4's « Calcul »), and with `result` its « Le résultat du
 /// calcul est » list ([`RESULT_TYPES`], v1.12 §2.1.5).
-pub(super) fn calc_dialog_titled(
+pub(crate) fn calc_dialog_titled(
     ctx: &egui::Context,
     doc: &Doc,
     c: &mut Option<CalcEdit>,
@@ -2871,6 +2895,54 @@ mod tests {
         ds(&mut h).set_slide_panels(sc, 2);
         assert_eq!(ds_ref(&h).slide_panels(sc).len(), 2);
         i18n::set_french(None);
+    }
+
+    /// APP-09 v1.3 §2.7: the setup panel's four sides show and set the
+    /// popover's 18.3, one undo step each; a copy of the button takes its
+    /// own popover along, on the same side, and deleting it does too.
+    #[test]
+    fn popover_side_choice() {
+        let mut h = layout_mode();
+        i18n::set_french(Some(true));
+        let d = ds(&mut h);
+        d.place = Some(egui::pos2(30.0, 50.0));
+        d.insert_now(Tool::PopoverButton);
+        d.show_inspector = false;
+        let pb = *d.sel.iter().next().unwrap();
+        let pop = d.object(pb).unwrap().popover.unwrap();
+        let side = |h: &mut Harness<'_, App>| ds(h).object(pop).unwrap().popover_side;
+        h.run_steps(3);
+        for (name, v) in [
+            ("En bas", 1),
+            ("A gauche", 2),
+            ("En haut", 3),
+            ("A droite", 0),
+        ] {
+            h.get_by_role_and_label(egui::accesskit::Role::RadioButton, name)
+                .click();
+            h.run_steps(3);
+            assert_eq!(side(&mut h), v, "{name}");
+        }
+        i18n::set_french(None);
+        ds(&mut h).undo();
+        assert_eq!(side(&mut h), 3);
+        ds(&mut h).undo();
+        assert_eq!(side(&mut h), 2);
+        let _one = crate::fmclip::tests::ONE.lock();
+        let d = ds(&mut h);
+        d.select([pb]);
+        d.copy();
+        let n = d.layout.objects.len();
+        d.paste();
+        assert_eq!(d.layout.objects.len(), n + 2);
+        let copy = *d.sel.iter().next().unwrap();
+        assert_eq!(d.sel.len(), 1);
+        let p = d.object(copy).unwrap().popover.unwrap();
+        assert!(copy != pb && p != pop);
+        let p = d.object(p).unwrap();
+        assert_eq!((p.popover, p.popover_side), (Some(copy), 2));
+        d.delete_selection();
+        assert_eq!(d.layout.objects.len(), n);
     }
 
     /// APP-09 v1.1 §2.5, B10–B15: Insert › Popover Button and Button Bar

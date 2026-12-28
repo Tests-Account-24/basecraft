@@ -438,7 +438,7 @@ fn revert(j: &mut J) {
 }
 
 /// A layout on the other file's table: New, Duplicate, Delete and Revert
-/// Record write the other file alone; Delete All Records is refused.
+/// Record write the other file alone, and so does Delete All Records.
 #[test]
 fn menu_commands_write_another_files_table() {
     let (mut j, main, other) = start("ext_menu", Some(orders(None)));
@@ -477,13 +477,6 @@ fn menu_commands_write_another_files_table() {
     assert_eq!(found(&mut j), 4);
     assert!(j.app().messages.is_empty());
 
-    assert!(j.menu(&["Records", "Delete All Records…"]));
-    assert!(j.click("Delete All"), "the confirmation");
-    j.run(2);
-    assert_eq!(j.app().messages.len(), 1, "no alert");
-    assert_eq!((found(&mut j), amounts(&other).len()), (4, 4));
-    j.h.state_mut().messages.clear();
-
     // Print…'s blank record: one page, no record added to either file.
     let c = script_ui::PrintChoice {
         records: script_ui::PrintRecords::Blank,
@@ -499,8 +492,483 @@ fn menu_commands_write_another_files_table() {
     let n = |k: &[u8]| pdf.windows(k.len()).filter(|w| *w == k).count();
     assert_eq!(n(b"/Type /Page") - n(b"/Type /Pages"), 1);
     assert_eq!((found(&mut j), amounts(&other).len()), (4, 4));
+
+    // The found set only.
+    assert!(j.menu(&["Records", "Omit Record"]));
+    assert_eq!(found(&mut j), 3);
+    assert!(j.menu(&["Records", "Delete All Records…"]));
+    assert!(j.click("Delete All"), "the confirmation");
+    j.run(3);
+    assert!(j.app().messages.is_empty(), "{:?}", j.app().messages);
+    assert_eq!((found(&mut j), amounts(&other).len()), (0, 1));
     assert_eq!(std::fs::read(&main).unwrap(), own, "Main was written");
     assert_eq!(j.db().tables.len(), 1);
+    j.finish();
+}
+
+/// orders.fmp12 with a table Prices the field Rate looks up by Cust (1:
+/// 11), Code of at most 3 characters and a container Doc.
+fn orders_with_options() -> Vec<u8> {
+    use fmp12::schema::{Lookup, NoMatch};
+    let mut f = fmp12::File::from_bytes(orders(None)).unwrap();
+    let mut db = Database::load(&f).unwrap();
+    let t = db.tables[0].id;
+    let cust = db.tables[0].field_by_name("Cust").unwrap().id;
+    let prices = db.add_table(&mut f, "Prices").unwrap();
+    let n = |n: &str| FieldSpec::new(n, DataType::Number);
+    let id = db.add_field(&mut f, prices, &n("Id")).unwrap();
+    let price = db.add_field(&mut f, prices, &n("Price")).unwrap();
+    let to = |db: &Database, t| {
+        let mut o = db.occurrences.iter();
+        o.find(|o| o.base_table == t).unwrap().id
+    };
+    let (here, from) = (to(&db, t), to(&db, prices));
+    db.add_relationship(&mut f, &RelationshipSpec::equal(here, cust, from, id))
+        .unwrap();
+    let mut rate = n("Rate");
+    rate.auto_enter.lookup = Some(Lookup {
+        context: here,
+        from,
+        field: price,
+        no_match: NoMatch::DontCopy,
+        copy_empty: false,
+    });
+    db.add_field(&mut f, t, &rate).unwrap();
+    let mut code = FieldSpec::new("Code", DataType::Text);
+    code.validation.max_chars = Some(3);
+    db.add_field(&mut f, t, &code).unwrap();
+    db.add_field(&mut f, t, &FieldSpec::new("Doc", DataType::Container))
+        .unwrap();
+    let r = db.new_record(prices).unwrap();
+    db.set_values(prices, r, &[(id, "1".into()), (price, "11".into())]);
+    db.save(&f).unwrap()
+}
+
+/// Field `name` put on Main's layout, at `y`.
+fn put_field(j: &mut J, name: &str, y: f32) {
+    assert!(j.menu(&["View", "Layout Mode"]));
+    assert!(j.click(tr("Field/Control tool")), "the Field tool");
+    j.draw_at(300.0, y);
+    assert!(j.click(name), "{name} in Specify Field");
+    assert!(j.click("OK"), "Specify Field's OK");
+    assert!(j.menu(&["View", "Browse Mode"]));
+    j.click("Save");
+    j.run(3);
+}
+
+/// The values of `field` in the first table of the file at `path`.
+fn stored(path: &Path, field: &str) -> Vec<String> {
+    let db = Database::load(&fmp12::File::open(path).unwrap()).unwrap();
+    let t = &db.tables[0];
+    let f = t.field_by_name(field).unwrap().id;
+    let v = |r: &engine::Record| r.values.get(&f).cloned().unwrap_or_default();
+    t.records.iter().map(v).collect()
+}
+
+/// Replace, Relookup and Import from the menus change the other file and
+/// its window together; a file that cannot be written, or a record open or
+/// invalid, changes nothing.
+#[test]
+fn bulk_commands_write_another_files_table() {
+    let (mut j, main, other) = start("ext_bulk", Some(orders_with_options()));
+    let table = on_orders(&mut j, &main);
+    put_field(&mut j, "Cust", 120.0);
+    put_field(&mut j, "Code", 180.0);
+    j.h.state_mut().flush();
+    let own = std::fs::read(&main).unwrap();
+    let replace = |j: &mut J, text: &str| {
+        let at = box_of(j, text);
+        press(&mut j.h, at);
+        j.run(2);
+        assert!(j.menu(&["Records", "Replace Field Contents…"]));
+        assert!(j.click("Replace"), "Replace");
+        j.run(3);
+    };
+    let before = std::fs::read(&other).unwrap();
+    // The temporary file cannot be written.
+    let tmp = other.with_file_name("orders.fmp12.basecraft-tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    replace(&mut j, "301");
+    let text = j.app().messages.first().expect("no message").1.clone();
+    assert!(text.contains("orders"), "{text}");
+    j.h.state_mut().messages.clear();
+    std::fs::remove_dir(&tmp).unwrap();
+    assert_eq!(std::fs::read(&other).unwrap(), before);
+    assert!(!j.app().foreign_pending());
+    j.run(3);
+    replace(&mut j, "301");
+    assert!(j.app().messages.is_empty(), "{:?}", j.app().messages);
+    assert_eq!(amounts(&other), ["301", "301", "301"]);
+
+    assert_eq!(stored(&other, "Rate"), ["", "", ""]);
+    // Cust, the first box below Amount; the toolbar has a « 1 » too.
+    let amount = box_of(&j, "301");
+    let below = j.content_inputs().into_iter();
+    let mut below = below.filter(|p| p.y > amount.y + 5.0 && (p.x - amount.x).abs() < 60.0);
+    let at = below.next().expect("Cust");
+    press(&mut j.h, at);
+    j.run(2);
+    assert!(j.menu(&["Records", "Relookup Field Contents"]));
+    assert!(j.click("OK"), "Relookup's confirmation");
+    j.run(3);
+    assert_eq!(stored(&other, "Rate"), ["11", "", "11"]);
+
+    // Import: the target is that file's table; its window, drawn over this
+    // one from here on, has the records too.
+    assert!(j.menu(&["Window", "Show Window", "1 orders"]));
+    j.run(6);
+    assert_eq!(in_window(&mut j).0, ["301", "301", "301"]);
+    let csv = b"Cust,Amount\r\n5,900\r\n6,901\r\n".to_vec();
+    j.h.state_mut().start_import("in.csv".into(), csv);
+    j.run(3);
+    assert!(j.click("Data list"), "the Data list's menu");
+    assert!(j.click("Use as field names"));
+    assert!(j.click("Arrange by list"));
+    assert!(j.click("Matching names"));
+    let all = j.h.query_all_by_label("Import").map(|n| n.rect());
+    let b = all.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+    press(&mut j.h, b.center());
+    j.run(4);
+    assert!(j.app().error.is_none(), "{:?}", j.app().error);
+    let all = ["301", "301", "301", "900", "901"];
+    assert_eq!(amounts(&other), all);
+    assert_eq!(in_window(&mut j).0, all);
+    let a = j.h.state_mut();
+    assert_eq!(a.found(a.on(table)).len(), 2, "the records added");
+    assert!(!a.dirty && !a.foreign_pending());
+
+    assert_eq!(std::fs::read(&main).unwrap(), own, "Main was written");
+    j.finish();
+}
+
+/// Records that fail the other file's validation, or one open in that
+/// file's window: the replacement is refused whole.
+#[test]
+fn a_bulk_replacement_is_validated_by_the_other_file() {
+    let (mut j, main, other) = start("ext_bulk_valid", Some(orders_with_options()));
+    let table = on_orders(&mut j, &main);
+    let code = {
+        let t = j.db().table(table).unwrap();
+        t.field_by_name("Code").unwrap().id
+    };
+    let before = std::fs::read(&other).unwrap();
+    for (text, ok) in [("long", false), ("abc", true)] {
+        let with = engine::replace::ReplaceWith::Value(text.into());
+        let done = j.h.state_mut().bulk_foreign(table, &[0, 1], true, |db| {
+            let _ = engine::replace::replace_field_contents(db, table, &[0, 1], code, &with, true);
+        });
+        assert_eq!(done, ok, "{text}");
+        assert_eq!(j.app().messages.is_empty(), ok, "{text}");
+        assert_eq!(std::fs::read(&other).unwrap() == before, !ok, "{text}");
+        assert!(!j.app().foreign_pending());
+        j.h.state_mut().messages.clear();
+    }
+    assert_eq!(stored(&other, "Code"), ["abc", "abc", ""]);
+
+    assert!(j.menu(&["Window", "Show Window", "1 orders"]));
+    j.run(6);
+    let a = window(&mut j, "orders");
+    let d = a.doc.as_mut().unwrap();
+    let t = d.db.tables[0].id;
+    d.db.set_values(t, 1, &[(code, "own".into())]);
+    (a.dirty, a.editing) = (true, Some((t, 1)));
+    j.run(3);
+    let before = std::fs::read(&other).unwrap();
+    let app = j.h.state_mut();
+    let done = app.bulk_foreign(table, &[0, 1], true, |_| panic!("the record is open"));
+    assert!(!done);
+    let alert = "already being modified in a different window";
+    assert!(j.app().messages[0].1.contains(alert));
+    assert_eq!(std::fs::read(&other).unwrap(), before);
+    assert!(window(&mut j, "orders").commit(), "that edit goes on");
+    j.run(4);
+    assert_eq!(stored(&other, "Code"), ["abc", "own", ""]);
+    j.finish();
+}
+
+/// Insert › File… into a container of the other file: pending until the
+/// commit, dropped by Revert Record, written to that file alone.
+#[test]
+fn a_file_goes_into_another_files_container() {
+    let (mut j, main, other) = start("ext_container", Some(orders_with_options()));
+    let table = on_orders(&mut j, &main);
+    put_field(&mut j, "Doc", 120.0);
+    j.h.state_mut().flush();
+    let (own, before) = (
+        std::fs::read(&main).unwrap(),
+        std::fs::read(&other).unwrap(),
+    );
+    let drop_file = |j: &mut J, data: &[u8]| {
+        let shown = container::shown(&j.h.ctx);
+        let (r, _) = shown.first().copied().expect("the container is drawn");
+        j.h.hover_at(r.center());
+        j.h.run_steps(1);
+        let f = crate::ui_tests::Dropped("note.txt".into(), data.to_vec());
+        j.h.input_mut().dropped_files.push(std::sync::Arc::new(f));
+        j.h.run_steps(3);
+        assert!(j.app().foreign_pending(), "{:?}", j.app().messages);
+        assert_eq!(j.app().editing, Some((table, 0)));
+        assert!(!j.app().dirty);
+    };
+    let holds = |j: &J| {
+        let doc = j.db().table(table).unwrap().field_by_name("Doc").unwrap();
+        !j.db().value(table, 0, doc.id).is_empty()
+    };
+    drop_file(&mut j, b"one");
+    assert!(holds(&j));
+    assert_eq!(std::fs::read(&other).unwrap(), before);
+    j.h.state_mut().revert_record();
+    j.run(3);
+    assert!(!j.app().foreign_pending());
+    assert!(!holds(&j), "the file stays after the revert");
+    drop_file(&mut j, b"two");
+    assert!(j.h.state_mut().commit(), "{:?}", j.app().alert);
+    j.run(2);
+    let db = Database::load(&fmp12::File::open(&other).unwrap()).unwrap();
+    let doc = db.tables[0].field_by_name("Doc").unwrap().id;
+    match db.value(db.tables[0].id, 0, doc) {
+        calc::Value::Container(c) => assert_eq!((&*c.name, &*c.data), ("note.txt", &b"two"[..])),
+        v => panic!("{v:?}"),
+    }
+    assert_eq!(std::fs::read(&main).unwrap(), own, "Main was written");
+    j.finish();
+}
+
+/// orders.fmp12 whose container Doc stores its files outside, in open or
+/// (`secure`) encrypted storage.
+fn orders_outside(secure: bool) -> Vec<u8> {
+    use fmp12::save::{kv_raw, path_elem};
+    let f = fmp12::File::from_bytes(orders_with_options()).unwrap();
+    let db = Database::load(&f).unwrap();
+    let t = &db.tables[0];
+    let doc = t.field_by_name("Doc").unwrap();
+    let mut o = doc.def.options.clone();
+    let was = kv_raw(&[2], &o);
+    o[10] |= if secure { 0x10 } else { 0x30 };
+    let at = [path_elem(t.id), vec![3], vec![5], path_elem(doc.id)];
+    let mut entries = fmp12::write::entries_to_rewrite(&f).unwrap();
+    let mut mine = entries.iter_mut().filter(|e| e.path == at && e.item == was);
+    mine.next().expect("Doc's options").item = kv_raw(&[2], &o);
+    fmp12::write::build(&f.bytes()[..fmp12::SECTOR], &entries).unwrap()
+}
+
+/// Every file and folder under `dir`, with the files' bytes.
+fn tree(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        out.push((p.clone(), std::fs::read(&p).unwrap_or_default()));
+        if p.is_dir() {
+            out.extend(tree(&p));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// What the containers Doc of the file at `path` hold, read from disk.
+fn docs(path: &Path) -> Vec<String> {
+    let mut db = Database::load(&fmp12::File::open(path).unwrap()).unwrap();
+    db.read_external_containers(path.parent().unwrap());
+    let t = &db.tables[0];
+    let doc = t.field_by_name("Doc").unwrap().id;
+    let text = |r| match db.value(t.id, r, doc) {
+        calc::Value::Container(c) => String::from_utf8(c.data).unwrap(),
+        _ => String::new(),
+    };
+    (0..t.records.len()).map(text).collect()
+}
+
+/// Files of the other file's containers kept outside it: written with it,
+/// or, when it or one of them cannot be, the folder is as it was. A file
+/// inserted after another of its name was deleted is not lost.
+#[test]
+fn containers_outside_another_file_are_written_with_it() {
+    for secure in [false, true] {
+        let name = format!("ext_outside_{secure}");
+        let (mut j, main, other) = start(&name, Some(orders_outside(secure)));
+        let table = on_orders(&mut j, &main);
+        j.h.state_mut().flush();
+        let dir = other.parent().unwrap().to_path_buf();
+        let doc = {
+            let t = j.db().table(table).unwrap();
+            t.field_by_name("Doc").unwrap().id
+        };
+        let insert = |j: &mut J, files: &[(usize, &str, &str)]| {
+            let done = j.h.state_mut().bulk_foreign(table, &[], true, |db| {
+                for (r, name, data) in files {
+                    db.insert_file(table, *r, doc, 1, name, data.as_bytes().to_vec());
+                }
+            });
+            j.run(3);
+            done
+        };
+        let two = [(0, "a.txt", "one"), (1, "b.txt", "two")];
+        let before = tree(&dir);
+        let tmp = other.with_file_name("orders.fmp12.basecraft-tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        assert!(!insert(&mut j, &two));
+        std::fs::remove_dir(&tmp).unwrap();
+        assert_eq!(j.app().messages.len(), 1);
+        j.h.state_mut().messages.clear();
+        assert!(tree(&dir) == before, "{:?}", tree(&dir));
+        assert!(!j.app().foreign_pending());
+
+        assert!(insert(&mut j, &two), "{:?}", j.app().messages);
+        assert_eq!(docs(&other), ["one", "two", ""]);
+        let written = tree(&dir);
+        // The second of two files cannot be written.
+        if !secure {
+            let b = written.iter().find(|x| x.0.ends_with("b.txt")).unwrap();
+            let tmp = b.0.with_file_name("d.txt.basecraft-tmp");
+            std::fs::create_dir(&tmp).unwrap();
+            assert!(!insert(&mut j, &[(0, "c.txt", "3"), (2, "d.txt", "4")]));
+            std::fs::remove_dir(&tmp).unwrap();
+            j.h.state_mut().messages.clear();
+            assert!(tree(&dir) == written, "{:?}", tree(&dir));
+        }
+
+        // The first record goes, its file stays on disk; both files are
+        // opened again, and the same names and contents come back.
+        assert!(j.h.state_mut().bulk_foreign(table, &[0], true, |db| {
+            db.delete_records(table, &[0]);
+        }));
+        open(&mut j, &main);
+        assert!(insert(&mut j, &[(1, "a.txt", "other")]));
+        assert_eq!(docs(&other), ["two", "other"], "secure: {secure}");
+        assert!(insert(&mut j, &[(0, "a.txt", "one")]));
+        assert_eq!(docs(&other), ["one", "other"], "secure: {secure}");
+        open(&mut j, &main);
+        assert_eq!(docs(&other), ["one", "other"]);
+        assert!(j.app().messages.is_empty(), "{:?}", j.app().messages);
+        j.finish();
+    }
+}
+
+/// Delete All refused by the disk: the found sets of every window of this
+/// file, their current records too, are as before.
+#[test]
+fn a_refused_delete_all_keeps_every_windows_found_set() {
+    let (mut j, main, other) = start("ext_bulk_windows", Some(orders(None)));
+    on_orders(&mut j, &main);
+    assert!(j.menu(&["Records", "Omit Record"]));
+    assert!(j.menu(&["Window", "New Window"]));
+    j.run(4);
+    let state = |j: &mut J| {
+        let a = j.h.state_mut();
+        let o = a.occ().unwrap();
+        let back = a.engine.as_ref().unwrap().windows.iter();
+        let back: Vec<_> = back.map(|w| (w.found.to_vec(), w.current)).collect();
+        (a.found(o).clone(), a.current.get(&o).copied(), back)
+    };
+    let was = state(&mut j);
+    assert_eq!(was.0.len(), 2);
+    assert!(was.2.iter().any(|w| w.0.len() == 2), "{was:?}");
+    let before = std::fs::read(&other).unwrap();
+    let tmp = other.with_file_name("orders.fmp12.basecraft-tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    j.h.state_mut().delete_found_foreign();
+    std::fs::remove_dir(&tmp).unwrap();
+    assert_eq!(j.app().messages.len(), 1);
+    assert_eq!(state(&mut j), was);
+    assert_eq!(std::fs::read(&other).unwrap(), before);
+    j.h.state_mut().messages.clear();
+    j.h.state_mut().delete_found_foreign();
+    j.run(3);
+    assert_eq!(amounts(&other).len(), 1);
+    assert!(state(&mut j).2.iter().all(|w| w.0.is_empty()));
+    j.finish();
+}
+
+/// While a paused script has a transaction open, the user's bulk change
+/// waits for its end, and goes when it is reverted.
+#[test]
+fn a_bulk_change_during_a_paused_transaction_waits_for_it() {
+    const REVERT_TRANSACTION: u16 = 207;
+    for revert in [false, true] {
+        let name = format!("ext_bulk_paused_{revert}");
+        let (mut j, main, other) = start(&name, Some(orders(None)));
+        let table = on_orders(&mut j, &main);
+        let before = std::fs::read(&other).unwrap();
+        let mut pause = Step::new(id::PAUSE_RESUME);
+        pause.params = StepParams::Pause(None);
+        let mut steps = vec![
+            Step::new(id::OPEN_TRANSACTION),
+            add_one(&j, "Orders"),
+            commit_step(),
+            pause,
+        ];
+        if revert {
+            steps.push(Step::new(REVERT_TRANSACTION));
+        }
+        steps.push(Step::new(id::COMMIT_TRANSACTION));
+        perform(&mut j, steps);
+        assert!(j.app().active.is_some(), "not paused");
+        assert!(j.h.state_mut().bulk_foreign(table, &[2], true, |db| {
+            db.delete_records(table, &[2]);
+        }));
+        assert!(j.h.state_mut().commit());
+        assert!(std::fs::read(&other).unwrap() == before, "written too soon");
+        j.h.state_mut().answer(script::Answer::Continue, 0.0);
+        j.run(3);
+        if revert {
+            assert!(std::fs::read(&other).unwrap() == before);
+            assert_eq!(total(&j), "404");
+        } else {
+            assert_eq!(amounts(&other), ["302", "502"]);
+        }
+        assert!(!j.app().foreign_pending());
+        j.finish();
+    }
+}
+
+/// Import « replace » from the menu, a record being edited: it is
+/// committed first, and the found set is the one its script leaves.
+#[test]
+fn an_import_replaces_the_records_found_in_another_file() {
+    let (mut j, main, other) = start("ext_import_replace", Some(orders(None)));
+    let table = on_orders(&mut j, &main);
+    let mut delete = Step::new(id::DELETE_RECORD);
+    delete.params = StepParams::Records {
+        dialog: false,
+        count: None,
+    };
+    script_of(&mut j, vec![delete]);
+    let app = j.h.state_mut();
+    let layout = app.doc.as_ref().unwrap().layouts[app.layout].id;
+    let on_commit = fmp12::triggers::Trigger {
+        event: event::RECORD_COMMIT,
+        script: 1,
+        modes: fmp12::triggers::mode::BROWSE,
+        parameter: None,
+    };
+    let d = app.doc.as_mut().unwrap();
+    d.triggers.layouts.insert(layout, vec![on_commit]);
+    // The second record is not in the found set.
+    let app = j.h.state_mut();
+    let o = app.on(table);
+    app.found.insert(o, vec![0, 2]);
+    edit(&mut j, "301", "999");
+    let csv = b"Amount\r\n900\r\n901\r\n902\r\n".to_vec();
+    j.h.state_mut().start_import("in.csv".into(), csv);
+    j.run(3);
+    assert!(j.click("Data list"), "the Data list's menu");
+    assert!(j.click("Use as field names"));
+    assert!(j.click("Arrange by list"));
+    assert!(j.click("Matching names"));
+    assert!(j.click("Add"), "the action");
+    assert!(j.click("Replace"));
+    let all = j.h.query_all_by_label("Import").map(|n| n.rect());
+    let b = all.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+    press(&mut j.h, b.center());
+    j.run(4);
+    // The script deleted the first record: the third one alone is replaced.
+    assert_eq!(rows(&other), pairs(&[("2", "502"), ("1", "900")]));
+    let a = j.h.state_mut();
+    assert_eq!(*a.found(a.on(table)), [1]);
+    assert!(!a.dirty && !a.foreign_pending());
+    let said = &a.messages.last().expect("no summary").1;
+    assert!(said.contains(" 1\n") && said.ends_with(" 2"), "{said}");
     j.finish();
 }
 
@@ -648,6 +1116,79 @@ fn perform(j: &mut J, steps: Vec<Step>) {
     script_of(j, steps);
     j.h.state_mut().start_run(move |e, h| e.start(h, 1, None));
     j.run(3);
+}
+
+/// SCR-23 P14: an output file that can't be created is the step's error
+/// 800, here for the steps the application writes; Cancel in the save
+/// dialog (the tests' has no answer) is 1.
+#[test]
+fn an_output_file_not_written_is_the_steps_error() {
+    const SAVE_COPY: u16 = 37;
+    const SAVE_EXCEL: u16 = 143;
+    const SAVE_PDF: u16 = 144;
+    let mut j = J::new();
+    let dir = J::dir("ext_output");
+    j.tmp.push(dir.clone());
+    let main = dir.join("Main.fmp12");
+    j.blank(&main);
+    let step = |id, path: &str| {
+        let mut s = Step::new(id);
+        s.options = 0x80;
+        let list = script::files::encode_path_list(&[path]);
+        s.raw_params.kv.insert((vec![128], 130), list);
+        s
+    };
+    for (id, ext) in [
+        (SAVE_EXCEL, "xlsx"),
+        (SAVE_PDF, "pdf"),
+        (SAVE_COPY, "fmp12"),
+    ] {
+        let out = main.with_file_name(format!("out.{ext}"));
+        for (path, code) in [("file:none/out", 800), ("file:out", 0)] {
+            perform(&mut j, vec![step(id, &format!("{path}.{ext}"))]);
+            let last = j.app().engine.as_ref().unwrap().last_error();
+            assert_eq!(last, code, "{id} {path}");
+            assert_eq!(out.exists(), code == 0, "{id} {path}");
+            j.h.state_mut().error = None;
+        }
+    }
+    perform(&mut j, vec![Step::new(SAVE_EXCEL)]);
+    assert_eq!(j.app().engine.as_ref().unwrap().last_error(), 1);
+}
+
+/// Print without the print privilege: error 9 and the privilege message,
+/// none with error capture on.
+#[test]
+fn print_without_the_privilege_says_so() {
+    use fmp12::security::flag;
+    let mut j = J::new();
+    let dir = J::dir("ext_print");
+    j.tmp.push(dir.clone());
+    j.blank(&dir.join("Main.fmp12"));
+    let b = fmp12::schema_edit::new_file("x").unwrap();
+    let mut sec = Security::load(&fmp12::File::from_bytes(b).unwrap()).unwrap();
+    let mut set = sec.sets[2].clone();
+    set.set_flag(flag::PRINT, false);
+    let set = sec.add_set(set);
+    sec.add_account(Account::new("v", "test123", set));
+    j.h.state_mut().doc.as_mut().unwrap().db.access = engine::Access {
+        session: Some(sec.login("v", "test123").unwrap()),
+        ..Default::default()
+    };
+    let mut capture = Step::new(id::SET_ERROR_CAPTURE);
+    capture.params = StepParams::Switch(true);
+    let print = Step::new(script_ui::PRINT);
+    for (steps, shown) in [(vec![capture, print.clone()], false), (vec![print], true)] {
+        perform(&mut j, steps);
+        let alert = j.h.query_by_label(engine::DENIED_MESSAGE).is_some();
+        assert_eq!(alert, shown);
+        assert!(j.app().steps_ui.printed.is_none());
+    }
+    j.h.get_all_by_label("OK").last().unwrap().click();
+    j.run(3);
+    assert!(j.app().active.is_none());
+    assert_eq!(j.app().engine.as_ref().unwrap().last_error(), 9);
+    j.finish();
 }
 
 /// A script's Set Field on the other file's record, left uncommitted, is
@@ -893,7 +1434,7 @@ fn xml_copy_and_design_report_name_another_files_fields() {
     open(&mut j, &main);
     let app = j.h.state_mut();
     let d = app.doc.as_ref().unwrap();
-    let xml = script::xmlcopy::save_as_xml(&d.file, "main.fmp12", false, false).unwrap();
+    let xml = script::xmlcopy::save_as_xml(&d.file, "main.fmp12", false, false, &[]).unwrap();
     assert!(xml.contains("Sum ( Orders::Amount )"), "{xml}");
     let mut step = fmp12::scripts::Step::new(fmp12::scripts::id::SET_VARIABLE);
     let names = script::text::Names {
@@ -916,7 +1457,7 @@ fn xml_copy_and_design_report_name_another_files_fields() {
             ..Default::default()
         });
     let dlg = crate::ddr::Dialog {
-        files: vec![("main.fmp12".into(), true)],
+        files: app.listed_files(),
         include: [true; 7],
         xml: true,
         auto_open: false,

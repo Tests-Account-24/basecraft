@@ -477,11 +477,13 @@ pub mod flag {
     pub const ACTION: u8 = 0x08;
 }
 
-/// v1.6 §2.10 (🔸 expected bits): the modifiers of byte 11.
+/// The modifiers of byte 11: Ctrl is 4 (IO-07 §2.5.5: `modifier="4"` for
+/// Ctrl+C), so Shift is 1 (v1.6 §2.10: Ctrl+Maj = `05`); 🔸 Alt, the bit
+/// left between them.
 pub mod modifier {
-    pub const CTRL: u8 = 0x01;
+    pub const CTRL: u8 = 0x04;
     pub const ALT: u8 = 0x02;
-    pub const SHIFT: u8 = 0x04;
+    pub const SHIFT: u8 = 0x01;
 }
 
 /// The shortcut of bytes 9 and 11 as the dialogs show it, « Ctrl+Maj+K »;
@@ -656,7 +658,7 @@ fn menus_of(m: &Items) -> Result<BTreeMap<u32, Menu>, ScriptError> {
 
 /// Every menu, the standard ones (1–24) included, by id.
 pub fn read_menus(file: &[u8]) -> Result<BTreeMap<u32, Menu>, ScriptError> {
-    menus_of(&items(file)?)
+    menus_of(&crate::tables::items_under(file, &base(MENUS))?)
 }
 
 fn sets_of(m: &Items) -> Result<BTreeMap<u32, MenuSet>, ScriptError> {
@@ -697,7 +699,7 @@ fn sets_of(m: &Items) -> Result<BTreeMap<u32, MenuSet>, ScriptError> {
 
 /// Every set, the standard set 1 included, by id.
 pub fn read_menu_sets(file: &[u8]) -> Result<BTreeMap<u32, MenuSet>, ScriptError> {
-    sets_of(&items(file)?)
+    sets_of(&crate::tables::items_under(file, &base(MENU_SETS))?)
 }
 
 /// `07` of a set: 2-byte count, then each id as `02 01 <id>`.
@@ -1097,6 +1099,36 @@ pub fn set_menu_install(
     Ok(())
 }
 
+/// Puts the items of custom menu `menu` in `order`: their positions
+/// (0-based), each once. Only the item table `07` changes: each 37-byte
+/// record keeps its link to its own sub-node (§2.3).
+pub fn order_menu_items(
+    file: &mut Vec<u8>,
+    menu: u32,
+    order: &[usize],
+    who: Author<'_>,
+    storage: Layout,
+) -> Result<(), ScriptError> {
+    let (before, mn, e) = menu_items(file, menu)?;
+    if order.iter().copied().eq(0..mn.items.len()) {
+        return Ok(());
+    }
+    let mut sorted = order.to_vec();
+    sorted.sort_unstable();
+    if !sorted.into_iter().eq(0..mn.items.len()) {
+        return Err(malformed("item order"));
+    }
+    let items: Vec<Item> = order
+        .iter()
+        .filter_map(|&p| mn.items.get(p).cloned())
+        .collect();
+    let mut m = before.clone();
+    write_table(&mut m, &e, &items)?;
+    touch(&mut m, &e, who).map_err(TableError::from)?;
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok(())
+}
+
 /// Removes the item at `pos` (0-based) of custom menu `menu`, with its
 /// sub-node.
 pub fn remove_menu_item(
@@ -1239,9 +1271,12 @@ fn default_set_key() -> FullKey {
 /// The file's default set; the standard set when the key is absent or
 /// unreadable (a new file has `01 01`).
 pub fn read_default_set(file: &[u8]) -> Result<u32, ScriptError> {
-    Ok(get(&items(file)?, default_set_key())
-        .and_then(|v| crate::tables::parse_id_value(v))
-        .unwrap_or(STANDARD_SET))
+    Ok(get(
+        &crate::tables::items_under(file, &base(MENU_SETS))?,
+        default_set_key(),
+    )
+    .and_then(|v| crate::tables::parse_id_value(v))
+    .unwrap_or(STANDARD_SET))
 }
 
 /// Sets the file's default set (the bottom pop-up of *Gérer les menus
@@ -1582,6 +1617,13 @@ mod tests {
             (COPY, Some(3), false)
         );
         assert!(Item::build(true, 0, false, 128).is_none());
+    }
+
+    /// IO-07 §2.5.5: Ctrl is 4; SCH-08 §2.10: Ctrl+Maj+K is `05`.
+    #[test]
+    fn modifiers() {
+        assert_eq!(shortcut_text(67, 4).as_deref(), Some("Ctrl+C"));
+        assert_eq!(shortcut_text(0x4B, 5).as_deref(), Some("Ctrl+Maj+K"));
     }
 
     /// Menus that hold each other sixty times: 60^8 items if each opened.

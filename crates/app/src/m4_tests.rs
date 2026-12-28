@@ -296,15 +296,17 @@ fn edit_box_auto_complete() {
     let d = app.doc.as_mut().unwrap();
     let t = d.db.tables.iter().find(|t| t.name == "Contacts").unwrap();
     let job = t.field_by_name("Job Title").unwrap().id;
-    let o = d.layouts[li]
-        .objects
-        .iter_mut()
-        .find(|o| o.display == 0 && o.field.is_some_and(|f| f.1 == job as u64))
-        .unwrap();
-    o.field_flags |= fmp12::layouts::field_flags::AUTO_COMPLETE;
+    // (The one in sight is a drop-down list in the template.)
+    let all = d.layouts[li].objects.iter_mut();
+    for o in all.filter(|o| o.field.is_some_and(|f| f.1 == job as u64)) {
+        o.display = 0;
+        o.field_flags |= fmp12::layouts::field_flags::AUTO_COMPLETE;
+    }
     let mut h = harness_for(app);
     h.run_steps(3);
-    let at = h.get_by_value("Mathematician").rect().center();
+    let mut seen = h.query_all_by_value("Mathematician");
+    let at = seen.next().unwrap().rect().center();
+    drop(seen);
     press(&mut h, at, egui::PointerButton::Primary);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Text("r".into()));

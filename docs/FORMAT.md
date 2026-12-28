@@ -84,6 +84,9 @@ marker of its own is a bad block for the consistency check (error 805).
 BaseCraft's writers add the missing ones (`tree::declare_nodes`,
 `update::commit`); 0.1.0 and 0.1.1 left one out for a first value list
 (`[21].[5]`) and for a table without fields (`[T].[3]`).
+`tree::undeclared_nodes` lists the missing ones: the consistency check reports
+them (8440, our wording), and `Database::save` declares them
+(`update::declare`), once per opened file.
 
 **Sort order.** Store order is byte order on the sequence of path elements
 followed by the chunk's key bytes. A key is just one more element:
@@ -989,7 +992,7 @@ id).
 
 Layout data is **Protocol Buffers** (schema-less reader in `pb.rs`):
 
-* `[4].[5].[L]` key 2 = header (2 TO in XML form, 3 menu set, 5 style, 7 local CSS, 8 width, 11 print columns, 12 margins; see "Layout Setup" below), key 11 = theme (`01 n`), keys 240/241 = flags and options, key 33 (or, when longer, the long value `[L].[33]`: key 0 the length, keys 1… the parts) = the layout's own named styles (the XML's `<LayoutCustomStyle>`, styles saved with the layout instead of the theme) in the theme's compiled form: repeated field 2 = `{1 name, 2 rules, 3 object type}` (§12); an object names one in its style field 2 like a theme style;
+* `[4].[5].[L]` key 2 = header (2 TO in XML form, 3 menu set, 5 style, 7 local CSS, 8 width, 11 print columns, 12 margins; see "Layout Setup" below), key 11 = theme (`01 n`), keys 240/241 = flags and options, key 33 (or, when longer, the long value `[L].[33]`: key 0 the length, keys 1… the parts) = the style changes the layout holds until its theme is saved (the XML's `<LayoutCustomStyle>`) in the theme's compiled form (§12): repeated field 1 = `{1 object type, 2 rules}` (a change of the type's default style), repeated field 2 = `{1 name, 2 rules, 3 object type}` (a named style; an object names one in its style field 2 like a theme style), repeated field 3 = `{1 name, 3 object type}` (a deleted style); key 23 (likewise `[L].[23]`) = the style names it holds so: `{1: {1: "namedstyles", 2: {1 name, 2 displayed name}}}`; both are emptied (length 0) by Save Changes to Theme and Revert Theme Changes;
 * `[4].[5].[L].[3]` key 0 = number of parts (length-prefixed); `[4].[5].[L].[3].[P]`
   (P = 1…n, top to bottom) key 2 = part (1 kind, 2 = 0, 3 = 0, 4 top,
   5 height, 6 break field, 10 style, 11 alternate-row style), key 7 =
@@ -1134,7 +1137,8 @@ such a file (`<<TO::Field>>` there) and FileMaker's display.
   Calculations are sub-nodes `{4: 01 00, 5: tokens, 6: compiled form}`
   (a text literal is `13 len text 00`, §11): `.[2]` button, popover
   button or segment label (a popover's title; a tab panel's label),
-  `.[3]` tooltip (of any object), `.[6]` placeholder text of a field,
+  `.[3]` tooltip, `.[4]` accessibility title, `.[5]` accessibility help
+  (each of any object), `.[6]` placeholder text of a field,
   `.[141]` "Hide object when", `.[128].[5]` a web viewer's address (a
   chart's title, see Charts); `.[138]` conditional formats (below);
   `.[17]` button step parameters. A static button label is node key 1.
@@ -1639,7 +1643,9 @@ CSS (local reference only, never copied here).
   13 = group, 16 = id (`com.filemaker.theme.universal_touch`),
   22 (or long value `[22]`, §6) = compiled styles (protobuf),
   `[23]` = manifest metadata as protobuf of string pairs (chart palette,
-  layout-builder constants, named-style display names).
+  layout-builder constants, named-style display names):
+  repeated 1 = `{1: group, repeated 2: {1: key, 2: value}}`, the display
+  names in the group `namedstyles`.
 * `[4].[5].[L]` key 11 = `01 n`: the layout uses theme *n*.
 * `[25].[5].[id]`: font catalog, ids from 128. Key 16 = family
   ("arial,sans-serif", "Helvetica Neue"), key 3 = face name ("HelveticaNeue-Bold").

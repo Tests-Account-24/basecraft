@@ -273,7 +273,7 @@ pub(crate) fn occs_of(m: &Items) -> BTreeMap<u32, Occurrence> {
 
 /// Every occurrence of the file, by id.
 pub fn read_occurrences(file: &[u8]) -> Result<BTreeMap<u32, Occurrence>, FileError> {
-    Ok(occs_of(&items(file)?))
+    Ok(occs_of(&crate::tables::items_under(file, &occ_base())?))
 }
 
 /// Rewrites the order index of catalog header `h`: `ids[0]` at position 1.
@@ -592,12 +592,15 @@ fn sources_of(m: &Items) -> BTreeMap<u32, DataSource> {
 /// The external data sources (catalog `20`), by id; the header is
 /// [`read_source_catalog`].
 pub fn read_sources(file: &[u8]) -> Result<BTreeMap<u32, DataSource>, FileError> {
-    Ok(sources_of(&items(file)?))
+    Ok(sources_of(&crate::tables::items_under(file, &src_base())?))
 }
 
 /// The header of the catalog `20` (and its entries, untyped).
 pub fn read_source_catalog(file: &[u8]) -> Result<crate::tables::Catalog, FileError> {
-    Ok(read_cat(&items(file)?, &src_base()))
+    Ok(read_cat(
+        &crate::tables::items_under(file, &src_base())?,
+        &src_base(),
+    ))
 }
 
 /// Adds data source `name` with `paths` (§2.5): the catalog `20` header

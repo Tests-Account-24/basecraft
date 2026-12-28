@@ -49,14 +49,24 @@ pub struct Ref {
 /// their bodies (each function once, so recursion ends). Names inside
 /// texts (`Evaluate ( "a" )`, `GetField ( "a" )`) are not references.
 pub fn references(expr: &Expr, loc: &'static LocaleElements, ctx: &dyn Context) -> Vec<Ref> {
+    walk(expr, loc, ctx).out
+}
+
+/// Whether `expr`, or a custom function it calls, uses `Self`.
+pub fn reads_self(expr: &Expr, loc: &'static LocaleElements, ctx: &dyn Context) -> bool {
+    walk(expr, loc, ctx).reads_self
+}
+
+fn walk<'a>(expr: &Expr, loc: &'static LocaleElements, ctx: &'a dyn Context) -> Walk<'a> {
     let mut w = Walk {
         loc,
         ctx,
         seen: Vec::new(),
         out: Vec::new(),
+        reads_self: false,
     };
     w.expr(expr);
-    w.out
+    w
 }
 
 struct Walk<'a> {
@@ -64,6 +74,7 @@ struct Walk<'a> {
     ctx: &'a dyn Context,
     seen: Vec<String>,
     out: Vec<Ref>,
+    reads_self: bool,
 }
 
 impl Walk<'_> {
@@ -85,7 +96,10 @@ impl Walk<'_> {
                 self.expr(a);
                 self.expr(b);
             }
-            Expr::Call(_, args) => args.iter().for_each(|a| self.expr(a)),
+            Expr::Call(name, args) => {
+                self.reads_self |= *name == "Self";
+                args.iter().for_each(|a| self.expr(a));
+            }
             Expr::Custom { name, args } => {
                 args.iter().for_each(|a| self.expr(a));
                 let key = name.to_lowercase();

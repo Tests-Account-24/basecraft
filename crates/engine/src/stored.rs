@@ -43,6 +43,18 @@ impl Recalc {
     }
 }
 
+/// An auto-enter calculation or a lookup.
+pub(crate) struct Auto {
+    pub id: u32,
+    /// The fields the calculation reads, and the record's own among them.
+    pub refs: Vec<Ref>,
+    pub reads: Vec<u32>,
+    /// Whether the calculation uses `Self`.
+    pub reads_self: bool,
+    /// The lookup's match fields.
+    pub keys: Vec<u32>,
+}
+
 /// One table's model.
 pub(crate) struct Plan {
     /// Table 0: the table's fields, in the engine's order; then one table
@@ -56,8 +68,13 @@ pub(crate) struct Plan {
     all: Vec<usize>,
     /// Position of each calculation in the evaluation order.
     rank: HashMap<usize, usize>,
+    /// The fields with an auto-enter calculation or a lookup, each after
+    /// those it reads.
+    pub(crate) auto: Vec<Auto>,
     /// The stored calculations depending on a field, by field.
     deps: Mutex<HashMap<usize, Vec<usize>>>,
+    /// [`Database::steady`], by field.
+    steady: Mutex<HashMap<u32, bool>>,
 }
 
 /// [`crate::Record::calc_basis`] of a record read from a file: FileMaker
@@ -79,6 +96,38 @@ impl Plan {
             let f = db.custom_functions.by_name.get(&n.to_lowercase())?;
             Some((f.params.clone(), f.formula.clone()))
         };
+        // The calculation's own occurrence is its record.
+        let own = |o: &str, f: &crate::Field| {
+            db.to_named(o)
+                .is_some_and(|x| x.id == f.context || (f.context == 0 && x.base_table == table))
+        };
+        let mut auto: Vec<Auto> = Vec::new();
+        for f in t.fields.iter().filter(|f| f.kind == FieldKind::Normal) {
+            let lookup = f.def.lookup().and_then(|l| db.lookup_keys(&l));
+            if f.auto_calc.is_none() && lookup.is_none() {
+                continue;
+            }
+            let refs = f
+                .auto_calc
+                .as_ref()
+                .map(|s| calc::parser::references(s, &custom));
+            let refs: Vec<Ref> = (refs.into_iter().flatten())
+                .map(|(table, name)| Ref { table, name })
+                .collect();
+            let mine = refs
+                .iter()
+                .filter(|r| r.table.as_deref().is_none_or(|o| own(o, f)));
+            auto.push(Auto {
+                id: f.id,
+                reads: (mine.filter_map(|r| t.field_by_name(&r.name)))
+                    .map(|f| f.id)
+                    .collect(),
+                reads_self: (f.auto_calc.as_ref())
+                    .is_some_and(|s| calc::parser::reads_self(s, &custom)),
+                refs,
+                keys: lookup.unwrap_or_default(),
+            });
+        }
         // Related references: occurrence → field names.
         let mut related: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for f in &t.fields {
@@ -87,12 +136,7 @@ impl Plan {
                 let refs = calc::parser::references(src, &custom)
                     .into_iter()
                     .map(|(to, name)| {
-                        // The calculation's own occurrence is its record.
-                        let to = to.filter(|o| {
-                            db.to_named(o).is_none_or(|x| {
-                                !(x.id == f.context || (f.context == 0 && x.base_table == table))
-                            })
-                        });
+                        let to = to.filter(|o| !own(o, f));
                         if let Some(o) = &to {
                             related.entry(o.clone()).or_default().push(name.clone());
                         }
@@ -131,7 +175,11 @@ impl Plan {
                 });
             }
         }
-        Plan::from(m, t.fields.iter().map(|f| f.id).collect())
+        let plan = Plan::from(m, t.fields.iter().map(|f| f.id).collect());
+        Plan {
+            auto: in_order(auto),
+            ..plan
+        }
     }
 
     fn from(m: recalc::Db, ids: Vec<u32>) -> Plan {
@@ -156,7 +204,9 @@ impl Plan {
             stored,
             all,
             rank,
+            auto: Vec::new(),
             deps: Mutex::new(HashMap::new()),
+            steady: Mutex::new(HashMap::new()),
         }
     }
 
@@ -185,6 +235,27 @@ impl Plan {
     }
 }
 
+/// `all` with each after those that fill a field it reads (in a circle,
+/// wherever it is entered first).
+fn in_order(all: Vec<Auto>) -> Vec<Auto> {
+    fn visit(i: usize, all: &[Auto], out: &mut Vec<usize>, seen: &mut HashSet<usize>) {
+        if seen.insert(i) {
+            for k in all[i].reads.iter().chain(&all[i].keys) {
+                if let Some(j) = all.iter().position(|a| a.id == *k) {
+                    visit(j, all, out, seen);
+                }
+            }
+            out.push(i);
+        }
+    }
+    let (mut order, mut seen) = (Vec::new(), HashSet::new());
+    for i in 0..all.len() {
+        visit(i, &all, &mut order, &mut seen);
+    }
+    let mut all: Vec<Option<Auto>> = all.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| all[i].take()).collect()
+}
+
 /// A record of the engine, as the model's rules see it.
 struct Rec<'a> {
     db: &'a mut Database,
@@ -199,6 +270,7 @@ impl Rec<'_> {
         let mut ctx = RecordContext::new(self.db, self.table, to, Some(self.record), &scope, None);
         ctx.rep = rep as u32;
         ctx.pending = pending.iter().map(|i| self.ids[*i]).collect();
+        ctx.of_field = true;
         ctx
     }
 
@@ -213,20 +285,20 @@ impl Slots for Rec<'_> {
     fn field(&self, r: &Ref, rep: usize, pending: &[usize]) -> Option<Value> {
         use calc::Context;
         self.ctx(0, rep, pending)
-            .field(r.table.as_deref(), &r.name, 1)
+            .field(r.table.as_deref(), &r.name, 0)
             .ok()
     }
 
     fn eval(&self, f: usize, rep: usize, pending: &[usize]) -> Value {
-        let Some((src, to)) = self
+        let Some((src, to, dt)) = self
             .field(f)
-            .and_then(|x| Some((x.calc.as_ref()?, x.context)))
+            .and_then(|x| Some((x.calc.as_ref()?, x.context, x.data_type)))
         else {
             return Value::empty();
         };
         // CAL-04 §2.5: a failed formula holds `?`.
         calc::evaluate(src, &mut self.ctx(to, rep, pending))
-            .map(Value::plain)
+            .map(|v| crate::calc_result(v, dt, &self.db.locale))
             .unwrap_or_else(|_| Value::text("?"))
     }
 
@@ -269,7 +341,7 @@ impl Slots for Rec<'_> {
 
 impl Database {
     /// The model of `table`, built on first use.
-    fn plan(&self, table: u32) -> Arc<Plan> {
+    pub(crate) fn plan(&self, table: u32) -> Arc<Plan> {
         let mut plans = self.recalc.lock();
         plans
             .entry(table)
@@ -283,7 +355,6 @@ impl Database {
     /// context (REC-02 v1.3 §2.4, K01–K06; the stored ones are
     /// `cal01::recalc`'s).
     pub(crate) fn refs_all_empty(&self, table: u32, record: usize, field: u32, rep: u32) -> bool {
-        use calc::Context;
         let plan = self.plan(table);
         let Some(i) = plan.ids.iter().position(|x| *x == field) else {
             return false;
@@ -302,11 +373,25 @@ impl Database {
             .table(table)
             .and_then(|t| t.field(field))
             .map_or(0, |f| f.context);
+        self.all_empty(table, record, to, rep, &refs)
+    }
+
+    /// Whether every field `refs`, read from occurrence `to` in
+    /// repetition `rep`, is empty in `record`.
+    pub(crate) fn all_empty(
+        &self,
+        table: u32,
+        record: usize,
+        to: u32,
+        rep: u32,
+        refs: &[Ref],
+    ) -> bool {
+        use calc::Context;
         let scope = Scope::default();
         let mut ctx = RecordContext::new(self, table, to, Some(record), &scope, None);
         ctx.rep = rep;
         refs.iter().all(|r| {
-            ctx.field(r.table.as_deref(), &r.name, 1)
+            ctx.field(r.table.as_deref(), &r.name, 0)
                 .is_ok_and(|v| v.is_empty())
         })
     }
@@ -328,6 +413,84 @@ impl Database {
     /// Whether records keep the results of calculation `field`.
     pub(crate) fn is_stored(&self, table: u32, field: u32) -> bool {
         self.plan(table).stored.contains(&field)
+    }
+
+    /// Whether the values of `field` change only when a record or a global
+    /// of this file does ([`Database::data_stamp`]), or the active portal
+    /// row: neither with the clock, a variable or a window, nor with who
+    /// reads (an account that sees everything).
+    pub(crate) fn steady(&self, table: u32, field: u32) -> bool {
+        if !self.full_access() {
+            return false;
+        }
+        let plan = self.plan(table);
+        let lock = || plan.steady.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = lock().get(&field).copied();
+        known.unwrap_or_else(|| {
+            let v = self.only_data(table, field, &mut HashSet::new());
+            lock().insert(field, v);
+            v
+        })
+    }
+
+    fn only_data(&self, table: u32, field: u32, seen: &mut HashSet<(u32, u32)>) -> bool {
+        if fmp12::graph::external_source(table).is_some() {
+            return false;
+        }
+        let Some(f) = self.table(table).and_then(|t| t.field(field)) else {
+            return false;
+        };
+        if !seen.insert((table, field)) {
+            return true;
+        }
+        if let Some(s) = f.def.summary() {
+            let of = [Some(s.field), f.def.summary_second()];
+            return (of.into_iter().flatten()).all(|f| self.only_data(table, f, seen));
+        }
+        let Some(src) = &f.calc else {
+            return f.kind == FieldKind::Normal;
+        };
+        let Some(refs) = calc::parser::steady_references(src) else {
+            return false;
+        };
+        refs.iter().all(|(to, name)| {
+            let to = match to {
+                None => f.context,
+                Some(o) => match self.to_named(o) {
+                    Some(o) => o.id,
+                    None => return false,
+                },
+            };
+            let of = match to == f.context {
+                true => self.table(table),
+                false => self.table_of(to),
+            };
+            let Some(of) = of.and_then(|t| Some((t.id, t.field_by_name(name)?.id))) else {
+                return false;
+            };
+            // The relationships followed: their criteria and sorts.
+            let hops = match to == f.context {
+                true => Vec::new(),
+                false => match self.path(f.context, to) {
+                    Some(hops) => hops,
+                    None => return false,
+                },
+            };
+            hops.iter().all(|h| {
+                let r = &self.relationships[h.2];
+                let side = |to: u32, fields: Vec<u32>, seen: &mut HashSet<(u32, u32)>| {
+                    self.table_of(to)
+                        .is_some_and(|t| fields.iter().all(|f| self.only_data(t.id, *f, seen)))
+                };
+                let keys =
+                    (r.predicates.iter()).filter(|p| p.op != fmp12::graph::JoinOp::Cartesian);
+                let left = keys.clone().map(|p| p.left_field);
+                let left = left.chain(r.left_sort.iter().map(|k| k.field)).collect();
+                let right = keys.map(|p| p.right_field);
+                let right = right.chain(r.right_sort.iter().map(|k| k.field)).collect();
+                side(r.left, left, seen) && side(r.right, right, seen)
+            }) && self.only_data(of.0, of.1, seen)
+        })
     }
 
     /// Evaluates the stored calculations `order` of a record, which from

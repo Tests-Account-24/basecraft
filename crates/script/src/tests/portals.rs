@@ -404,3 +404,51 @@ fn open_records_are_all_counted() {
     let (_, o) = super::steps::go(&mut h, steps);
     assert_eq!(o.result.to_text(), "1/2 0/0 0/2 0/0");
 }
+
+/// With a portal row active, a field of an occurrence reached through the
+/// portal's is that of the row's record, for Set Field and calculations;
+/// on the creation row there is none. Copy Record and
+/// GetLayoutObjectAttribute read each row's.
+#[test]
+fn fields_beyond_the_portals_occurrence() {
+    let (mut h, mut e, [tto, _], _, tasks) = host();
+    let [n, _] = add_notes(&mut h, tto, tasks);
+    let who = h.db.table(n).unwrap().field_by_name("Who").unwrap().id;
+    for (r, v) in ["10", "11", "12"].iter().enumerate() {
+        h.db.set_values(n, r, &[(who, v.to_string())]);
+    }
+    let layout = h.win.layout;
+    let l = h.db.layouts.iter_mut().find(|l| l.id == layout).unwrap();
+    l.objects[0].kind = 9;
+    l.objects.push(fmp12::layouts::LayoutObject {
+        id: 4,
+        kind: 1,
+        name: "nw".into(),
+        parent: Some(1),
+        field: Some((u64::from(n), u64::from(who), 1)),
+        ..Default::default()
+    });
+    let content = "GetLayoutObjectAttribute ( \"nw\" ; \"content\" ; 1 ; 2 )";
+    let content = calc(&h, content);
+    assert_eq!(e.evaluate(&mut h, &content).unwrap().to_text(), "12");
+    let copy = super::steps::rawp(id::COPY_RECORD, &[], 0, 0);
+    assert_eq!(e.run_step(&mut h, &copy).last_error, 0);
+    let copied = e.clipboard.clone().unwrap();
+    assert!(copied.contains("10") && copied.contains("12"), "{copied:?}");
+    assert!(!copied.contains("11"), "{copied:?}");
+    let s = at_row(&h, "2");
+    assert_eq!(e.run_step(&mut h, &s).last_error, 0);
+    let mut set = set_to(n, who, "1");
+    if let StepParams::SetField { value, .. } = &mut set.params {
+        *value = Some(calc(&h, "Notes::Who + 1"));
+    }
+    assert_eq!(e.run_step(&mut h, &set).last_error, 0);
+    assert_eq!(column(&h, [n, who]), ["10", "11", "13"]);
+    // Task c has no note, the creation row no task.
+    for row in ["3", "4"] {
+        let s = at_row(&h, row);
+        assert_eq!(e.run_step(&mut h, &s).last_error, 0);
+        assert_eq!(e.run_step(&mut h, &set).last_error, 101, "row {row}");
+    }
+    assert_eq!(column(&h, [n, who]), ["10", "11", "13"]);
+}

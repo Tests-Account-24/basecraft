@@ -116,6 +116,17 @@ pub(crate) fn write_result(r: Result<(), u32>, path: &str) -> Result<Flow, u32> 
     }
 }
 
+/// [`write_result`] of a step's output file: a missing folder is 800, « unable
+/// to create the file on this disk » (SCR-23 P14, SCR-24 E02; 🔸 the
+/// steps other than Close PDF and Export Field Contents).
+pub(crate) fn output_result(r: Result<(), u32>, path: &str) -> Result<Flow, u32> {
+    let r = r.map_err(|e| match e {
+        FILE_MISSING => crate::files::FILE_WRITE,
+        e => e,
+    });
+    write_result(r, path)
+}
+
 /// Text in Write format `charset` (UTF-8 for 2, else UTF-16), a LF after
 /// it when `lf` ([`datasteps::encode_data`]).
 fn encode(text: &str, charset: u16, lf: bool) -> Vec<u8> {
@@ -210,7 +221,7 @@ impl Engine {
                 let lf = o & APPEND_LINE_FEED != 0;
                 let bytes = match (&v, s.arg) {
                     (Value::Container(c), 0 | 3) => [&c.data[..], &encode("", s.arg, lf)].concat(),
-                    _ => encode(&v.to_text(), s.arg, lf),
+                    _ => encode(&engine::stored_text(&v, &host.db().locale), s.arg, lf),
                 };
                 let f = self.more.files.get(&id).ok_or(FILE_MISSING)?.clone();
                 // 🔸 a position moved past the end: zeros up to it.
@@ -375,7 +386,7 @@ impl Engine {
                 if r.is_ok() {
                     self.more.pdf = None;
                 }
-                write_result(r, &path)
+                output_result(r, &path)
             }
             CANCEL_PDF => {
                 self.more.pdf = None;
@@ -413,6 +424,40 @@ impl Engine {
                     .collect::<Vec<_>>()
             })
             .collect()
+    }
+
+    /// A step whose file the host writes itself: its request with the first
+    /// path of the step (none: the host asks) as the local path, once the
+    /// user agreed to one outside the file's folder. It asks too when the
+    /// path leads nowhere: the web build, or a relative path in a file never
+    /// saved. A host with no file system gets the path as stored.
+    pub(crate) fn output(
+        &mut self,
+        host: &mut dyn Host,
+        frame: &Frame,
+        s: &Step,
+        request: impl FnOnce(Option<String>) -> UiRequest,
+    ) -> Result<Flow, u32> {
+        let path = self.paths(frame, s).into_iter().next();
+        let path = match path.filter(|_| !cfg!(target_arch = "wasm32")) {
+            None => None,
+            Some(p) => match host.file_target(&p, s.options & 0x200 != 0) {
+                Ok(t) => Some(t.to_string_lossy().into_owned()),
+                Err(CONFIRM) => return Ok(ask(&p)),
+                Err(crate::error::UNAVAILABLE) => Some(p),
+                Err(FILE_MISSING)
+                    if host.database_folder().is_none()
+                        && crate::files::resolve(&p, None).is_none() =>
+                {
+                    None
+                }
+                Err(e) => return output_result(Err(e), &p),
+            },
+        };
+        Ok(Flow::Suspend(
+            Suspend::Ui(request(path)),
+            Pending::Ui(UiPending::Done),
+        ))
     }
 
     /// The file id at parameter 0 (an unknown id: 100).
@@ -474,7 +519,8 @@ impl Engine {
             };
             return match v {
                 Value::Container(c) if !c.data.is_empty() => Ok(c.data),
-                _ => Err(err::COMMAND_INVALID),
+                // SCR-23 P15: an empty variable.
+                _ => Err(fmstore::pdfsteps::EMPTY_SOURCE.into()),
             };
         }
         let mut last = FILE_MISSING;

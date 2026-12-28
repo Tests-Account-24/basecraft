@@ -20,9 +20,12 @@ pub(crate) struct FieldTarget {
     /// Its editor, and where its text lives.
     pub focus: toolbar::Focus,
     pub field: u32,
+    /// Its table occurrence.
+    pub to: u32,
     pub name: String,
     pub global: bool,
-    /// An unstored calculation: no *Insertion* › (v1.1 §2.7 item 7).
+    /// An unstored calculation: no *Insertion* › (v1.1 §2.7 item 7), and
+    /// nothing pasted into it.
     pub unstored_calc: bool,
     /// Its font size, in points.
     pub size: f32,
@@ -67,31 +70,38 @@ pub(crate) fn offer(resp: &egui::Response, target: impl FnOnce() -> Option<Targe
         .data_mut(|d| d.insert_temp(offer_id(), resp.clone()));
 }
 
-/// Field `field` of table `t`: its name, whether it is global, and
-/// whether it is an unstored calculation.
-pub(crate) fn field_info(
-    db: &engine::Database,
-    t: u32,
-    field: u32,
-) -> Option<(String, bool, bool)> {
-    let table = db.table(t)?;
+/// A field for its menu: its name, whether it is global, whether it is
+/// an unstored calculation, its table occurrence.
+pub(crate) type Info = (String, bool, bool, u32);
+
+/// The [`Info`] of field `field` of occurrence `to`.
+pub(crate) fn field_info(db: &engine::Database, to: u32, field: u32) -> Option<Info> {
+    let table = db.table_of(to)?;
     let f = table.field(field)?;
     let unstored = f.kind == fmp12::schema::FieldKind::Calculated && !f.def.stored();
-    Some((f.name.clone(), table.is_global(field), unstored))
+    Some((f.name.clone(), table.is_global(field), unstored, to))
 }
 
-/// [`offer`] for the editor of field `field` ([`field_info`]): the
-/// field's menu, none for a global field in Find mode (APP-10 §2.3). The
+/// [`field_info`] of the field that object `o` shows.
+pub(crate) fn object_field(
+    db: &engine::Database,
+    o: &fmp12::layouts::LayoutObject,
+    field: u32,
+) -> Option<Info> {
+    field_info(db, (o.field?.0 & 0xFFF) as u32, field)
+}
+
+/// [`offer`] for the editor of field `field` ([`field_info`]): the field's menu, none for a global field in Find mode (APP-10 §2.3). The
 /// field right-clicked becomes the one the Insert commands act on.
 pub(crate) fn offer_field(
     resp: &egui::Response,
     focus: toolbar::Focus,
     field: u32,
-    info: Option<&(String, bool, bool)>,
+    info: Option<&Info>,
     size: f32,
 ) {
     offer(resp, || {
-        let (name, global, unstored_calc) = info?.clone();
+        let (name, global, unstored_calc, to) = info?.clone();
         if global && focus.find.is_some() {
             return None;
         }
@@ -99,12 +109,64 @@ pub(crate) fn offer_field(
         Some(Target::Field(FieldTarget {
             focus,
             field,
+            to,
             name,
             global,
             unstored_calc,
             size,
         }))
     });
+}
+
+/// A calculation is only painted, over the record's empty area: a
+/// right-click on it at `r` gives that menu the field for its target.
+/// 🔸 A stored calculation (not tried in FileMaker) as an unstored one.
+pub(crate) fn over_calculation(
+    ui: &egui::Ui,
+    r: egui::Rect,
+    focus: toolbar::Focus,
+    field: u32,
+    info: Option<Info>,
+    size: f32,
+) {
+    let clicked = ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary));
+    if clicked
+        && ui.rect_contains_pointer(r)
+        && let Some(info) = info
+    {
+        let t = calculation(focus, field, info, size);
+        ui.ctx().data_mut(|d| d.insert_temp(target_id(), t));
+    }
+}
+
+/// [`offer`] for a calculation with a widget of its own (Table view).
+pub(crate) fn offer_calculation(
+    resp: &egui::Response,
+    focus: toolbar::Focus,
+    field: u32,
+    info: Option<&Info>,
+    size: f32,
+) {
+    offer(resp, || {
+        Some(calculation(focus, field, info?.clone(), size))
+    });
+}
+
+fn calculation(
+    focus: toolbar::Focus,
+    field: u32,
+    (name, global, _, to): Info,
+    size: f32,
+) -> Target {
+    Target::Field(FieldTarget {
+        focus,
+        field,
+        to,
+        name,
+        global,
+        unstored_calc: true,
+        size,
+    })
 }
 
 /// A field editor's state before a right press: egui's editors take any
@@ -193,6 +255,22 @@ fn fr(mut n: Node, label: &str) -> Node {
         }
     }
     n
+}
+
+/// Find Matching Records' step code.
+const FIND_MATCHING: u16 = 155;
+
+/// The items of submenu `label` of `nodes`; none without it.
+fn items_of(nodes: Vec<Node>, label: &str) -> Vec<Node> {
+    nodes
+        .into_iter()
+        .find_map(|n| match n {
+            Node::Sub {
+                label: x, items, ..
+            } if x == label => Some(items),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 /// Whether *Coller* is enabled: the clipboard holds something; where it
@@ -301,8 +379,9 @@ impl App {
             draw(ui, &nodes, &mut act);
         });
         if let Some(a) = act {
-            // *Coller* on a field not entered pastes into it.
-            if let (Act::Paste, Target::Field(f)) = (&a, &t) {
+            // *Coller* and *Exporter le contenu* on a field not entered
+            // act on it.
+            if let (Act::Paste | Act::ExportField, Target::Field(f)) = (&a, &t) {
                 self.menu_state.field = Some(f.focus);
             }
             self.run_menu(ctx, a);
@@ -325,7 +404,7 @@ impl App {
             Target::Request => {
                 let mut r = self.requests_menu();
                 vec![
-                    grey("Copier requête", "Copy Request", ""),
+                    it("Copier requête", "Copy Request", "", true, Act::CopyRequest),
                     Sep,
                     cmd!(r, Act::NewRequest),
                     cmd!(r, Act::DuplicateRequest),
@@ -375,7 +454,8 @@ impl App {
         let entered = self.menu_state.field.is_some_and(|x| x.id == f.focus.id);
         let selected = entered && self.menu_state.selection.is_some_and(|s| !s.is_empty());
         let mut e = self.edit_menu(ctx);
-        let paste = it("Coller", "Paste", "", can_paste(entered), Act::Paste);
+        let on = !f.unstored_calc && can_paste(entered);
+        let paste = it("Coller", "Paste", "", on, Act::Paste);
         [
             on_if(cmd!(e, Act::Cut), selected),
             on_if(cmd!(e, Act::Copy), selected),
@@ -408,8 +488,25 @@ impl App {
             v.push(sub("Orthographes suggérées", "Spelling Suggestions", s));
         }
         v.extend(self.clipboard_items(ctx, f));
-        let mut size = size_items();
-        size.push(item(format!("{} pt", f.size), "", false, Act::None));
+        // The Format menu's commands (APP-11 §2.1: greyed with the field
+        // not entered); no size is checked, the current one listed last
+        // (v1.1 §2.7 item 6).
+        let fmt = |fr: &str, en: &str| {
+            let mut v = items_of(self.format_menu(ctx), &l(fr, en));
+            for n in &mut v {
+                if let Node::Item(i) = n {
+                    i.on &= entered;
+                    i.checked &= entered && en != "Size";
+                }
+            }
+            v
+        };
+        let mut size = fmt("Taille", "Size");
+        let style = fmt("Style", "Style");
+        let color = fmt("Couleur de texte", "Text Color");
+        if !matches!(size.last(), Some(Node::Item(i)) if i.label.ends_with(" pt")) {
+            size.push(item(format!("{} pt", f.size), "", false, Act::None));
+        }
         let mut ins = self.insert_menu(ctx);
         let insert = vec![
             cmd!(ins, Act::InsertNow(_)),
@@ -420,12 +517,24 @@ impl App {
         if !f.global {
             insert.extend([Sep, cmd!(ins, Act::FromIndex)]);
         }
-        // ponytail: no sort by a value list in BaseCraft yet: greyed.
+        // A field of another occurrence sorts by its related key, and is
+        // not searched from (🔸: greyed; the step takes the layout's own).
+        let here = self.occ().is_some_and(|o| o.0 == f.to);
+        let key = if here {
+            f.field
+        } else {
+            engine::related_key(f.to, f.field)
+        };
+        let browse = self.mode() == Mode::Browse;
         let mut lists: Vec<Node> = self
             .doc
             .iter()
-            .flat_map(|d| &d.db.value_lists)
-            .map(|vl| item(vl.name.clone(), "", false, Act::None))
+            .flat_map(|d| d.db.value_lists.iter().map(move |vl| (d, vl)))
+            .map(|(d, vl)| {
+                let on = d.db.value_list_access(vl.id) != fmp12::security::NO_ACCESS;
+                let act = Act::SortByList(key, vl.id);
+                item(vl.name.clone(), "", browse && on, act)
+            })
             .collect();
         if lists.is_empty() {
             lists.push(grey(
@@ -434,14 +543,13 @@ impl App {
                 "",
             ));
         }
-        let browse = self.mode() == Mode::Browse;
-        let sort = |fr, en, desc| it(fr, en, "", browse, Act::SortBy(f.field, desc));
+        let sort = |fr, en, desc| it(fr, en, "", browse, Act::SortBy(key, desc));
         v.extend([
             Sep,
             Sep,
             sub("Corps", "Size", size),
-            sub("Style", "Style", style_items()),
-            colors("Couleur", "Color"),
+            sub("Style", "Style", style),
+            sub("Couleur", "Color", color),
             Sep,
         ]);
         // v1.1 §2.7 item 7: no *Insertion* › on an unstored calculation.
@@ -456,25 +564,80 @@ impl App {
             sub("Graphique", "Chart", self.chart_items(&f.name)),
             Sep,
         ]);
-        // ponytail: no find from a field's value in Browse mode yet: greyed.
         if !f.global {
+            let from = fmp12::scripts::FieldRef {
+                to: f.to,
+                field: f.field,
+                repetition: (f.focus.record)
+                    .map_or(1, |r| fmp12::schema::split_rep_key(r.2).1 as u16),
+            };
+            let find = |fr, en, how| it(fr, en, "", here, Act::MatchField(from, how));
             v.extend([
-                grey(
+                find(
                     "Rechercher les enregistrements correspondants",
                     "Find Matching Records",
-                    "",
+                    0,
                 ),
-                grey("Restreindre ensemble trouvé", "Constrain Found Set", ""),
-                grey("Développer Ensemble trouvé", "Extend Found Set", ""),
+                find("Restreindre ensemble trouvé", "Constrain Found Set", 2),
+                find("Développer Ensemble trouvé", "Extend Found Set", 3),
                 Sep,
             ]);
         }
-        let mut e = self.edit_menu(ctx);
-        v.push(fr(
-            cmd!(e, Act::ExportField),
+        v.push(it(
             "Exporter le contenu de rubrique…",
+            "Export Field Contents…",
+            "",
+            browse,
+            Act::ExportField,
         ));
         v
+    }
+
+    /// *Rechercher les enregistrements correspondants* and the two after
+    /// it: the Find Matching Records step on field `f` of the current
+    /// record, `how` its choice (0 replace, 2 constrain, 3 extend).
+    pub(crate) fn find_matching(&mut self, f: fmp12::scripts::FieldRef, how: u16) {
+        use fmstore::scripts::{ObjRef, encode_ref};
+        let Ok(r) = encode_ref(Some(ObjRef::Field(f.into())), 0) else {
+            return;
+        };
+        let mut step = fmp12::scripts::Step::new(FIND_MATCHING);
+        step.arg = how;
+        step.raw = vec![0; 28];
+        step.raw[6..16].copy_from_slice(&r);
+        step.raw[18..20].copy_from_slice(&f.repetition.to_be_bytes());
+        self.start_run(move |e, h| e.start_step(h, &step));
+    }
+
+    /// *Copier requête* (§2.3): the request's criteria as Copy Record
+    /// copies a record's values (SCR-12 §2.8). 🔸 what FileMaker copies.
+    pub(crate) fn copy_request(&mut self) {
+        let table = self.table();
+        let Some(d) = self.doc.as_ref() else { return };
+        let Some(lay) = d.layouts.get(self.layout) else {
+            return;
+        };
+        let columns = lay
+            .objects
+            .iter()
+            .filter(|o| o.kind == fmp12::layouts::kind::FIELD)
+            .filter_map(|o| {
+                let (to, f, _) = o.field?;
+                let to = (to & 0xFFF) as u32;
+                let own = d.db.table_of(to).map(|t| t.id) == table;
+                let key = match own {
+                    true => f as u32,
+                    false => engine::related_key(to, f as u32),
+                };
+                let text = self.request.get(&key).cloned().unwrap_or_default();
+                Some(((lay.absolute(o).top, 0.0), vec![text]))
+            })
+            .collect();
+        let text = fmstore::runtime::editsteps::record_copy(columns);
+        self.m5.clip = None;
+        if let Some(e) = self.engine.as_mut() {
+            e.clipboard = Some(text);
+        }
     }
 
     /// *Graphique* ›: the field alone, then by the layout's last field
@@ -529,6 +692,10 @@ impl App {
     /// §2.2: the empty area of a record.
     fn record_items(&mut self) -> Vec<Node> {
         let (mut r, mut file) = (self.records_menu(), self.file_menu());
+        let mut mail = cmd!(file, Act::Mail);
+        if let Node::Item(i) = &mut mail {
+            i.label = l("Envoyer courrier…", "Send Mail…");
+        }
         vec![
             it(
                 "Copier enregistrement",
@@ -550,11 +717,11 @@ impl App {
                 vec![
                     cmd!(file, Act::SaveAs { excel: true }),
                     cmd!(file, Act::SaveAs { excel: false }),
-                    grey("Lien snapshot…", "Snapshot Link…", ""),
+                    cmd!(file, Act::Snapshot),
                 ],
             ),
             Sep,
-            grey("Envoyer courrier…", "Send Mail…", ""),
+            mail,
         ]
     }
 
@@ -681,6 +848,10 @@ mod tests {
             text: Some("gT".into()),
             ..Default::default()
         });
+        // FileMaker's default anchors (LAY-06 §2.1).
+        for o in &mut lay.objects {
+            o.options = fmp12::layouts::anchor::LEFT | fmp12::layouts::anchor::TOP;
+        }
         let bytes = fmp12::save::save_layouts(&file, &layouts).unwrap();
         let mut app = App::default();
         app.open("CP".into(), bytes);
@@ -797,11 +968,11 @@ mod tests {
         "—",
         "Graphique ›",
         "—",
-        "Rechercher les enregistrements correspondants (gris)",
-        "Restreindre ensemble trouvé (gris)",
-        "Développer Ensemble trouvé (gris)",
+        "Rechercher les enregistrements correspondants",
+        "Restreindre ensemble trouvé",
+        "Développer Ensemble trouvé",
         "—",
-        "Exporter le contenu de rubrique… (gris)",
+        "Exporter le contenu de rubrique…",
     ];
 
     /// C01, and Trier par ordre croissant sorts the found set by sE.
@@ -918,6 +1089,129 @@ mod tests {
         }
     }
 
+    /// sE's values in the found set, in order.
+    fn found(h: &Harness<'_, App>, t: u32, se: u32) -> Vec<String> {
+        let app = h.state();
+        let d = app.doc.as_ref().unwrap();
+        app.found[&app.on(t)]
+            .iter()
+            .map(|&r| d.db.value_rep(t, r, se, 1).to_text())
+            .collect()
+    }
+
+    /// Items 12–14 from the menu: the record's value finds its like, then
+    /// extends and constrains the found set.
+    #[test]
+    fn find_from_a_field() {
+        let (mut h, t, se) = harness();
+        // Find: from « b » and « a » to « b ».
+        let p = at(&h, "CP::sE");
+        right_click(&mut h, p);
+        click_item(&mut h, "Rechercher les enregistrements correspondants");
+        assert_eq!(found(&h, t, se), ["b"]);
+        // On « a » alone, once « b » was typed over it: extended.
+        h.state_mut().show_all();
+        let o = h.state().on(t);
+        h.state_mut().found.insert(o, vec![1]);
+        h.state_mut()
+            .doc
+            .as_mut()
+            .unwrap()
+            .db
+            .set_values(t, 1, &[(se, "b".into())]);
+        h.run_steps(2);
+        let p = at(&h, "CP::sE");
+        right_click(&mut h, p);
+        click_item(&mut h, "Développer Ensemble trouvé");
+        assert_eq!(found(&h, t, se), ["b", "b"]);
+        // Constrained to the current record's value.
+        h.state_mut()
+            .doc
+            .as_mut()
+            .unwrap()
+            .db
+            .set_values(t, 1, &[(se, "a".into())]);
+        h.run_steps(2);
+        let p = at(&h, "CP::sE");
+        right_click(&mut h, p);
+        click_item(&mut h, "Restreindre ensemble trouvé");
+        assert_eq!(found(&h, t, se), ["b"]);
+        assert_eq!(h.state().error, None);
+    }
+
+    /// Item 10: a value list's order, z before a before b.
+    #[test]
+    fn sort_by_a_value_list() {
+        let (mut h, t, se) = harness();
+        let app = h.state_mut();
+        let d = app.doc.as_mut().unwrap();
+        let list = fmp12::valuelists::Source::Custom("z\ra\rb".into());
+        d.db.add_value_list(&mut d.file, "VL", &list).unwrap();
+        h.run_steps(2);
+        assert_eq!(found(&h, t, se), ["b", "a"]);
+        let p = at(&h, "CP::sE");
+        right_click(&mut h, p);
+        let m = menu(&mut h);
+        assert_eq!(sub_rows(&m, "Trier par liste de valeurs"), ["VL"]);
+        h.get_by_label("Trier par liste de valeurs").click();
+        h.run_steps(2);
+        h.get_by_label("VL").click();
+        h.run_steps(2);
+        assert_eq!(found(&h, t, se), ["a", "b"]);
+    }
+
+    /// Item 15 on a field not entered, and Edit › Export Field Contents
+    /// with it entered (APP-15 §2.5): its text in the file chosen, as the
+    /// step writes it.
+    #[test]
+    fn export_a_text_field() {
+        let (mut h, ..) = harness();
+        let dir = tempdir("text");
+        let to = dir.join("sE.txt");
+        crate::launch::SAVE_AS.with(|p| *p.borrow_mut() = Some(to.clone()));
+        let p = at(&h, "CP::sE");
+        right_click(&mut h, p);
+        click_item(&mut h, "Exporter le contenu de rubrique…");
+        assert_eq!(std::fs::read(&to).unwrap(), [0xFF, 0xFE, b'b', 0]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        h.get_by_label("CP::sE").click();
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        let mut e = h.state_mut().edit_menu(&ctx);
+        let n = cmd!(e, Act::ExportField);
+        assert!(matches!(n, Node::Item(i) if i.on));
+    }
+
+    fn tempdir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("bc_ctx_export_{name}_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Items 4–6 on the field entered are the Format menu's commands.
+    #[test]
+    fn text_commands_on_the_field_entered() {
+        let (mut h, t, se) = harness();
+        let p = at(&h, "CP::sE");
+        h.get_by_label("CP::sE").click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(2);
+        right_click(&mut h, p);
+        let m = menu(&mut h);
+        let style = sub_rows(&m, "Style");
+        assert_eq!(style[1], "Gras");
+        assert!(style.iter().all(|r| !r.ends_with("(gris)")), "{style:?}");
+        assert!(sub_rows(&m, "Corps").contains(&"18".to_string()));
+        assert_eq!(sub_rows(&m, "Couleur").last().unwrap(), "Autre couleur…");
+        h.get_by_label("Style").click();
+        h.run_steps(2);
+        h.get_by_label("Gras").click();
+        h.run_steps(2);
+        let d = h.state().doc.as_ref().unwrap();
+        assert!(d.db.styled_rep(t, 0, se, 1).is_some(), "bold stored");
+    }
+
     /// The record's empty area, below the fields.
     fn empty(h: &Harness<'_, App>) -> egui::Pos2 {
         h.get_by_label("CP::gN").rect().center() + egui::vec2(0.0, 120.0)
@@ -943,12 +1237,12 @@ mod tests {
                 "—",
                 "Enregistrer/Envoyer en ›",
                 "—",
-                "Envoyer courrier… (gris)",
+                "Envoyer courrier…",
             ])
         );
         assert_eq!(
             sub_rows(&m, "Enregistrer/Envoyer en"),
-            strs(&["Excel…", "PDF…", "Lien snapshot… (gris)"])
+            strs(&["Excel…", "PDF…", "Lien snapshot…"])
         );
         click_item(&mut h, "Nouvel enregistrement");
         let d = h.state().doc.as_ref().unwrap();
@@ -1030,13 +1324,21 @@ mod tests {
         assert_eq!(
             rows(&m),
             strs(&[
-                "Copier requête (gris)",
+                "Copier requête",
                 "—",
                 "Nouvelle requête",
                 "Dupliquer la requête",
                 "Supprimer la requête (gris)",
             ])
         );
+        // Copier requête: the criteria, as Copy Record's values.
+        let se = h.state().doc.as_ref().unwrap().db.tables[0].fields.iter();
+        let se = se.clone().find(|f| f.name == "sE").unwrap().id;
+        h.state_mut().request.insert(se, "=x".into());
+        click_item(&mut h, "Copier requête");
+        let clip = h.state().engine.as_ref().unwrap().clipboard.clone();
+        assert_eq!(clip.as_deref(), Some("=x\t\t"));
+        right_click(&mut h, p);
         click_item(&mut h, "Nouvelle requête");
         assert_eq!(h.state().req, 1);
     }
@@ -1256,9 +1558,10 @@ mod tests {
                 &FieldSpec::calculated("kS", DataType::Text, "1"),
             )
             .unwrap();
-        let info = field_info(&db, t, kg).unwrap();
-        assert_eq!(info, ("kG".to_string(), false, true));
-        assert!(!field_info(&db, t, stored).unwrap().2);
+        let to = db.occurrences[0].id;
+        let info = field_info(&db, to, kg).unwrap();
+        assert_eq!(info, ("kG".to_string(), false, true, to));
+        assert!(!field_info(&db, to, stored).unwrap().2);
         let (mut h, ..) = harness();
         let target = |unstored_calc| {
             Target::Field(FieldTarget {
@@ -1268,6 +1571,7 @@ mod tests {
                     find: None,
                 },
                 field: kg,
+                to: 0,
                 name: "kG".into(),
                 global: false,
                 unstored_calc,
@@ -1280,6 +1584,163 @@ mod tests {
         assert!(with.contains(&"Insertion ›".to_string()));
         assert!(!without.iter().any(|r| r.starts_with("Insertion")));
         assert_eq!(without.len(), with.len() - 2);
+    }
+
+    /// C15 through the window: a calculation shown on the layout has the
+    /// field's menu, not the record's; nothing is inserted or pasted.
+    #[test]
+    fn c15_right_click_on_a_calculation() {
+        use fmp12::schema::DataType;
+        use fmp12::schema_edit::FieldSpec;
+        let (mut app, t, se) = cp();
+        let d = app.doc.as_mut().unwrap();
+        let spec = FieldSpec::calculated("kG", DataType::Text, "sE & \"!\"");
+        let kg = d.db.add_field(&mut d.file, t, &spec).unwrap();
+        let lay = &mut d.layouts[app.layout];
+        let mut o = lay.objects[0].clone();
+        o.id = 300;
+        o.bounds.top += 200.0;
+        o.bounds.bottom += 200.0;
+        o.field = o.field.map(|f| (f.0, u64::from(kg), 1));
+        lay.objects.push(o);
+        let mut h = harness_for(app);
+        i18n::set_french(Some(true));
+        h.run_steps(3);
+        let p = at(&h, "CP::sE") + egui::vec2(0.0, 200.0);
+        right_click(&mut h, p);
+        let r = rows(&menu(&mut h));
+        assert_eq!(
+            r[..3],
+            strs(&["Couper (gris)", "Copier (gris)", "Coller (gris)"])
+        );
+        assert!(!r.iter().any(|x| x.starts_with("Insertion")), "{r:?}");
+        click_item(&mut h, "Trier par ordre croissant");
+        assert_eq!(found(&h, t, se), ["a", "b"]);
+        let p = at(&h, "CP::sE") + egui::vec2(0.0, 200.0);
+        right_click(&mut h, p);
+        click_item(&mut h, "Rechercher les enregistrements correspondants");
+        // (« a » stays the current record of the sorted set.)
+        assert_eq!(found(&h, t, se).len(), 1);
+    }
+
+    /// Table view: a cell has the field's menu, for the row clicked.
+    #[test]
+    fn table_view_cell() {
+        let (mut h, t, se) = harness();
+        h.state_mut().set_view(View::Table);
+        h.run_steps(3);
+        // The second row's cell under the header sE.
+        let p = at(&h, "sE") + egui::vec2(0.0, 12.0 + 22.0 + 11.0);
+        right_click(&mut h, p);
+        assert_eq!(rows(&menu(&mut h)), strs(&C01));
+        click_item(&mut h, "Rechercher les enregistrements correspondants");
+        assert_eq!(found(&h, t, se), ["a"]);
+    }
+
+    /// Table view: the cell entered, its text selected, has the entered
+    /// field's menu on the first right-click; Ctrl+Z still undoes there.
+    #[test]
+    fn table_view_cell_entered() {
+        let (mut h, t, se) = harness();
+        h.state_mut().set_view(View::Table);
+        h.run_steps(3);
+        let p = at(&h, "sE") + egui::vec2(0.0, 12.0 + 11.0);
+        h.hover_at(p);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.run_steps(2);
+        let value = |h: &Harness<'_, App>| {
+            let d = h.state().doc.as_ref().unwrap();
+            d.db.value(t, 0, se).to_text()
+        };
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text("bac".into()));
+        h.run_steps(2);
+        assert_eq!(value(&h), "bac");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run_steps(3);
+        assert_eq!(value(&h), "b", "undone");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        let mut e = h.state_mut().edit_menu(&ctx);
+        assert!(matches!(cmd!(e, Act::ExportField), Node::Item(i) if i.on));
+        right_click(&mut h, p);
+        let m = menu(&mut h);
+        let r = rows(&m);
+        assert!(r.contains(&"Couper".to_string()), "{r:?}");
+        assert!(r.contains(&"Copier".to_string()), "{r:?}");
+        assert_eq!(sub_rows(&m, "Style")[1], "Gras");
+    }
+
+    /// `harness` in Table view, with field `spec` on the layout too.
+    fn with_field(spec: &fmp12::schema_edit::FieldSpec) -> (Harness<'static, App>, u32, u32, u32) {
+        let (mut app, t, se) = cp();
+        let d = app.doc.as_mut().unwrap();
+        let f = d.db.add_field(&mut d.file, t, spec).unwrap();
+        let lay = &mut d.layouts[app.layout];
+        let mut o = lay.objects[0].clone();
+        o.id = 300;
+        o.bounds.top += 200.0;
+        o.bounds.bottom += 200.0;
+        o.field = o.field.map(|x| (x.0, u64::from(f), 1));
+        lay.objects.push(o);
+        let mut h = harness_for(app);
+        i18n::set_french(Some(true));
+        h.state_mut().set_view(View::Table);
+        h.run_steps(3);
+        (h, t, se, f)
+    }
+
+    /// Table view, C15: a calculation's cell has the field's menu.
+    #[test]
+    fn table_view_calculation() {
+        use fmp12::schema::DataType;
+        use fmp12::schema_edit::FieldSpec;
+        let (mut h, t, se, _) =
+            with_field(&FieldSpec::calculated("kG", DataType::Text, "sE & \"!\""));
+        let p = at(&h, "kG") + egui::vec2(0.0, 12.0 + 22.0 + 11.0);
+        right_click(&mut h, p);
+        let r = rows(&menu(&mut h));
+        assert!(!r.iter().any(|x| x.starts_with("Insertion")), "{r:?}");
+        click_item(&mut h, "Rechercher les enregistrements correspondants");
+        assert_eq!(found(&h, t, se), ["a"]);
+    }
+
+    /// Table view: a container's cell has no text menu, and exporting a
+    /// container writes its own bytes, never its name.
+    #[test]
+    fn container_exported_as_its_file() {
+        use fmp12::schema::DataType;
+        use fmp12::schema_edit::FieldSpec;
+        let (mut h, t, _, pic) = with_field(&FieldSpec::new("pic", DataType::Container));
+        let p = at(&h, "pic") + egui::vec2(0.0, 12.0 + 11.0);
+        right_click(&mut h, p);
+        assert!(
+            !egui::Popup::is_any_open(&h.ctx),
+            "text menu on a container"
+        );
+        let dir = tempdir("pic");
+        let to = dir.join("out.png");
+        crate::launch::SAVE_AS.with(|p| *p.borrow_mut() = Some(to.clone()));
+        let app = h.state_mut();
+        let db = &mut app.doc.as_mut().unwrap().db;
+        db.insert_file(t, 0, pic, 1, "photo.png", b"PNGDATA".to_vec());
+        app.menu_state.field = Some(toolbar::Focus {
+            id: egui::Id::NULL.with("pic"),
+            record: Some((t, 0, pic)),
+            find: None,
+        });
+        let ctx = egui::Context::default();
+        app.run_menu(&ctx, Act::ExportField);
+        assert_eq!(std::fs::read(&to).unwrap(), b"PNGDATA");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// C16: sE being edited, a right-click on gT leaves sE and enters gT;

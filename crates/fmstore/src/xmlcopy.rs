@@ -89,7 +89,7 @@ use std::path::{Path, PathBuf};
 use crate::customfunctions::{CfHeader, CustomFunction};
 use crate::fields::{DataType, Field, FieldCatalog, Kind as FieldKind};
 use crate::layouts::{self, LayoutEntry, LayoutHeader, LayoutObjects, Object};
-use crate::menus::{Menu, MenuSet};
+use crate::menus::{Menu, MenuSet, opt};
 use crate::occurrences::{DataSource, OccDef};
 use crate::options::IndexLang;
 use crate::relations::{CREATE_1, CREATE_2, DELETE_1, DELETE_2, Op, RelCatalog};
@@ -121,9 +121,39 @@ pub struct Options<'a> {
     pub binary_under_lo: bool,
     /// One file per catalogue (`split_catalogs`; 🔸 one file is written).
     pub split_catalogs: bool,
+    /// The catalogues left out (§2.1 *Catalogues à inclure*), by the
+    /// names of [`CATALOGS`]; `FieldCatalog` is `FieldsForTables`, and
+    /// `ScriptCatalog` the steps too (🔸).
+    pub without: &'a [&'a str],
     /// Renders a CAL-42a source form as text.
     pub calc_text: Option<CalcText<'a>>,
 }
+
+/// §2.1: the step's `catalogs_included`, in its order.
+/// `PersistentStoreCatalog` and `LibraryCatalog` are never written (🔸
+/// their contents).
+pub const CATALOGS: [&str; 20] = [
+    "PersistentStoreCatalog",
+    "BaseDirectoryCatalog",
+    "FileAccessCatalog",
+    "ExternalDataSourceCatalog",
+    "BaseTableCatalog",
+    "TableOccurrenceCatalog",
+    "CustomFunctionsCatalog",
+    "ValueListCatalog",
+    "FieldCatalog",
+    "RelationshipCatalog",
+    "CustomMenuCatalog",
+    "CustomMenuSetCatalog",
+    "ScriptCatalog",
+    "ThemeCatalog",
+    "LayoutCatalog",
+    "LibraryCatalog",
+    "PrivilegeSetsCatalog",
+    "ExtendedPrivilegesCatalog",
+    "AccountsCatalog",
+    "Metadata",
+];
 
 /// 🔸 The `hash` of a LayoutObject or Step: FileMaker's computation is
 /// unknown (IO-07 §5); ours is the upper-case MD5 of the element's text
@@ -593,6 +623,8 @@ struct Ctx<'a> {
     objects: BTreeMap<u32, LayoutObjects>,
     menus: BTreeMap<u32, Menu>,
     sets: BTreeMap<u32, MenuSet>,
+    /// `40/01` key `18`.
+    default_set: u32,
     fonts: BTreeMap<u16, crate::themes::Font>,
     /// The clipboard's grammar (IO-08, [`layout_objects`]), else IO-07's.
     clipboard: bool,
@@ -688,38 +720,37 @@ impl Ctx<'_> {
     // ---------------------------------------------------------- Structure
 
     fn structure(&self, x: &mut X) {
-        let mut cats: Vec<fn(&Self, &mut X)> = vec![
-            Self::base_directories,
-            Self::file_access,
-            Self::data_sources,
-            Self::base_tables,
-            Self::occurrences,
+        type Cat<'c> = (&'static str, fn(&Ctx<'c>, &mut X));
+        let mut cats: Vec<Cat<'_>> = vec![
+            ("BaseDirectoryCatalog", Self::base_directories),
+            ("FileAccessCatalog", Self::file_access),
+            ("ExternalDataSourceCatalog", Self::data_sources),
+            ("BaseTableCatalog", Self::base_tables),
+            ("TableOccurrenceCatalog", Self::occurrences),
+            ("CustomFunctionsCatalog", Self::custom_functions),
+            ("ValueListCatalog", Self::value_lists),
+            ("FieldCatalog", Self::fields_for_tables),
+            ("RelationshipCatalog", Self::relationships),
+            ("CustomMenuCatalog", Self::custom_menus),
+            ("CustomMenuSetCatalog", Self::menu_sets),
+            ("PasteIndexList", Self::paste_index),
+            ("ScriptCatalog", Self::scripts),
+            ("ThemeCatalog", Self::themes),
+            ("LayoutCatalog", Self::layouts),
+            ("PrivilegeSetsCatalog", Self::privilege_sets),
+            ("ExtendedPrivilegesCatalog", Self::extended_privileges),
+            ("AccountsCatalog", Self::accounts),
+            ("ScriptCatalog", Self::steps_for_scripts),
         ];
-        if !self.cfs.is_empty() {
-            cats.push(Self::custom_functions);
-        }
-        cats.extend([
-            Self::value_lists as fn(&Self, &mut X),
-            Self::fields_for_tables,
-            Self::relationships,
-            Self::custom_menus,
-        ]);
-        if self.sets.keys().any(|&id| id != crate::menus::STANDARD_SET) {
-            cats.push(Self::menu_sets);
-        }
-        cats.extend([
-            Self::paste_index as fn(&Self, &mut X),
-            Self::scripts,
-            Self::themes,
-            Self::layouts,
-            Self::privilege_sets,
-            Self::extended_privileges,
-            Self::accounts,
-            Self::steps_for_scripts,
-        ]);
+        let sets = self.sets.keys().any(|&id| id != crate::menus::STANDARD_SET);
+        cats.retain(|(name, _)| match *name {
+            "CustomFunctionsCatalog" if self.cfs.is_empty() => false,
+            "CustomMenuSetCatalog" if !sets => false,
+            n => !self.o.without.contains(&n),
+        });
         x.el("Structure", at!["membercount" => 1], |x| {
             x.el("AddAction", at!["membercount" => cats.len()], |x| {
-                for c in cats {
+                for (_, c) in cats {
                     c(self, x);
                 }
             });
@@ -1240,18 +1271,15 @@ impl Ctx<'_> {
                         }
                     });
                     x.el("Conditions", &[], |x| {
-                        x.el("Install", &[], |x| self.calculation(x, &[]))
+                        let c = m.install.as_ref().map_or(&[][..], |c| &c.source);
+                        x.el("Install", &[], |x| self.calculation(x, c))
                     });
                     x.text("Comment", &[], &m.comment);
                     if m.standard {
                         x.empty("Base", at!["name" => "", "value" => ""]);
                     }
-                    // SCH-08 🔸: only the observed `…1F` and an absent key.
-                    let modes = match m.options.as_deref() {
-                        None => [true; 3].map(tf),
-                        Some([0, 0, 0, 0, 0, 0, 0, 0x1F]) => [true, true, false].map(tf),
-                        Some(_) => [""; 3],
-                    };
+                    // SCH-08 v1.4 §2.6.
+                    let modes = [opt::BROWSE, opt::FIND, opt::PREVIEW].map(|b| tf(m.in_mode(b)));
                     x.el(
                         "Options",
                         at!["browseMode" => modes[0], "findMode" => modes[1], "previewMode" => modes[2]],
@@ -1357,6 +1385,13 @@ impl Ctx<'_> {
             |x| {
                 x.uuid(uid.as_deref(), &meta);
                 x.tags();
+                // §2.5.5: the file's default set (🔸 its place here).
+                let id = self.default_set;
+                let uuid = self.sets.get(&id).and_then(|s| s.uid.as_deref());
+                x.empty(
+                    "CustomMenuSetReference",
+                    at!["id" => id, "name" => self.set_name(id), "UUID" => uuid_text(uuid)],
+                );
                 for s in sets {
                     x.el(
                         "CustomMenuSet",
@@ -1564,6 +1599,10 @@ impl Ctx<'_> {
         let (uid, _) = self.node(&path);
         x.text("UUID", &[], &uuid_text(uid.as_deref()));
         bounds(x, o);
+        // 🔸 Not known for IO-07's export: the clipboard's only.
+        if self.clipboard {
+            self.accessibility(x, o);
+        }
         x.text("Options", &[], &o.flags.to_string());
         self.object_kind(x, layout, objs, o);
         if let Some(css) = crate::themes::object_style(o)
@@ -1575,6 +1614,18 @@ impl Ctx<'_> {
                 at!["type" => "ObjectCustomStyle", "name" => "", "displayName" => ""],
                 &css,
             );
+        }
+    }
+
+    /// APP-13 v1.3 §2.6: `AccTitle` and `AccHelp`, right after `Bounds`,
+    /// each only with a value.
+    fn accessibility(&self, x: &mut X, o: &Object) {
+        for (name, c) in [("AccTitle", &o.acc_title), ("AccHelp", &o.acc_help)] {
+            if let Some(c) = c {
+                x.el(name, &[], |x| {
+                    x.cdata("Calculation", &[], &self.calc(&c.source))
+                });
+            }
         }
     }
 
@@ -1591,6 +1642,7 @@ impl Ctx<'_> {
     fn field_object(&self, x: &mut X, o: &Object) {
         let Some(f) = &o.field else { return };
         bounds(x, o);
+        self.accessibility(x, o);
         let flags = f.flags.unwrap_or(layouts::FO_DEFAULT);
         let (occ, id) = (f.field.occurrence, f.field.field);
         let (name, _) = self.field(occ, id);
@@ -1709,6 +1761,11 @@ impl Ctx<'_> {
             if self.clipboard {
                 x.empty("TextObj", at!["flags" => flags]);
             }
+        }
+        // APP-09 v1.3 §2.7: the side a popover opens on (18.3).
+        if self.clipboard && o.kind == layouts::OBJ_POPOVER {
+            let side = o.record.block(18).and_then(|b| b.int(3));
+            x.empty("PopoverObj", at!["position" => side.unwrap_or(0)]);
         }
         if let Some(f) = &o.field {
             x.el("Field", &[], |x| {
@@ -2518,6 +2575,7 @@ pub fn save_as_xml(file: &[u8], o: &Options<'_>) -> Result<String, ScriptError> 
         objects,
         menus: crate::menus::read_menus(file)?,
         sets: crate::menus::read_menu_sets(file)?,
+        default_set: crate::menus::read_default_set(file)?,
         fonts: crate::themes::read_fonts(file)?,
         clipboard: false,
         m,
@@ -2545,7 +2603,9 @@ pub fn save_as_xml(file: &[u8], o: &Options<'_>) -> Result<String, ScriptError> 
         ],
         |x| {
             ctx.structure(x);
-            ctx.metadata(x);
+            if !o.without.contains(&"Metadata") {
+                ctx.metadata(x);
+            }
         },
     );
     Ok(x.s)
@@ -2634,6 +2694,7 @@ fn addon_ctx<'a>(
         objects,
         menus: crate::menus::read_menus(file)?,
         sets: crate::menus::read_menu_sets(file)?,
+        default_set: crate::menus::read_default_set(file)?,
         fonts: crate::themes::read_fonts(file)?,
         clipboard: false,
         m,
@@ -2955,43 +3016,56 @@ pub fn layout_objects(
     };
     // LAY-14 v1.2 §2.8: a container's members are written inside it
     // (a group's with bounds relative to it), not again at the top.
-    let inner = |id: &u32| objs.parent(*id).is_some_and(|p| ids.contains(&p));
+    // A popover is written inside its button (LAY-02 v1.4 §2.9 lists it
+    // there; 🔸 the place in FileMaker's XML).
+    let inner = |id: &u32| {
+        let holder = objs.parent(*id).or_else(|| objs.button_of(*id));
+        holder.is_some_and(|p| ids.contains(&p))
+    };
     for o in ids
         .iter()
         .filter(|id| !inner(id))
         .filter_map(|id| objs.get(*id))
     {
-        // LAY-06 v1.5 §2.5 (V20): `type`, `key` (the stored id),
-        // `LabelKey`, `name` (named objects only), `flags` (signed 32-bit,
-        // the XML form), `rotation` (tenths of a degree). v1.6: `LabelKey`
-        // is field 51 (0 without), `rotation` the style's entry 613.
-        let ty = match o.kind {
-            layouts::OBJ_FIELD => "Field".to_string(),
-            // LAY-14 v1.2 §2.8: a group on the clipboard.
-            layouts::OBJ_GROUP => "GroupButton".to_string(),
-            _ => object_type(o),
-        };
-        let flags = layouts::flags_from_xml(o.flags) as u32 as i32;
-        let mut attrs = vec![
-            ("type", ty),
-            ("key", o.id.to_string()),
-            ("LabelKey", o.label_key().unwrap_or(0).to_string()),
-        ];
-        if let Some(n) = o.name.as_deref().filter(|n| !n.is_empty()) {
-            attrs.push(("name", n.to_string()));
-        }
-        attrs.push(("flags", flags.to_string()));
-        attrs.push(("rotation", o.rotation().to_string()));
-        x.el("Object", &attrs, |x| {
-            if o.field.is_some() {
-                ctx.field_object(x, o);
-            } else {
-                ctx.object_content(x, layout, objs, o);
-            }
-            current_script(x, o);
-        });
+        clip_object(&ctx, &mut x, layout, objs, o);
     }
     Ok(x.s)
+}
+
+/// One clipboard `Object`.
+fn clip_object(ctx: &Ctx<'_>, x: &mut X, layout: u32, objs: &LayoutObjects, o: &Object) {
+    // LAY-06 v1.5 §2.5 (V20): `type`, `key` (the stored id),
+    // `LabelKey`, `name` (named objects only), `flags` (signed 32-bit,
+    // the XML form), `rotation` (tenths of a degree). v1.6: `LabelKey`
+    // is field 51 (0 without), `rotation` the style's entry 613.
+    let ty = match o.kind {
+        layouts::OBJ_FIELD => "Field".to_string(),
+        // LAY-14 v1.2 §2.8: a group on the clipboard.
+        layouts::OBJ_GROUP => "GroupButton".to_string(),
+        _ => object_type(o),
+    };
+    let flags = layouts::flags_from_xml(o.flags) as u32 as i32;
+    let mut attrs = vec![
+        ("type", ty),
+        ("key", o.id.to_string()),
+        ("LabelKey", o.label_key().unwrap_or(0).to_string()),
+    ];
+    if let Some(n) = o.name.as_deref().filter(|n| !n.is_empty()) {
+        attrs.push(("name", n.to_string()));
+    }
+    attrs.push(("flags", flags.to_string()));
+    attrs.push(("rotation", o.rotation().to_string()));
+    x.el("Object", &attrs, |x| {
+        if o.field.is_some() {
+            ctx.field_object(x, o);
+        } else {
+            ctx.object_content(x, layout, objs, o);
+        }
+        if let Some(p) = objs.popover_of(o.id).and_then(|p| objs.get(p)) {
+            clip_object(ctx, x, layout, objs, p);
+        }
+        current_script(x, o);
+    });
 }
 
 fn bounds(x: &mut X, o: &Object) {

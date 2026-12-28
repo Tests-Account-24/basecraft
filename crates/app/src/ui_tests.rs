@@ -742,6 +742,32 @@ pub(crate) fn shop_app() -> App {
     app
 }
 
+/// IO-02 §2.5.1: Save Records as Excel orders the columns by place on the
+/// page; the bounds of a field in a group are the group's.
+#[test]
+fn excel_columns_of_grouped_fields() {
+    let mut app = shop_app();
+    let i = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[i];
+    let group = fmp12::layouts::LayoutObject {
+        id: 200,
+        kind: 8,
+        bounds: fmp12::layouts::Bounds {
+            top: 900.0,
+            left: 0.0,
+            bottom: 940.0,
+            right: 140.0,
+        },
+        ..Default::default()
+    };
+    l.objects.push(group);
+    let o = l.objects.iter_mut().find(|o| o.id == 100).unwrap();
+    (o.parent, o.bounds.top, o.bounds.bottom) = (Some(200), 5.0, 27.0);
+    let bytes = app.excel_bytes(false, Default::default()).unwrap();
+    let rows = engine::import::read_rows(engine::export::Format::Xlsx, &bytes).unwrap();
+    assert_eq!(rows[0], ["ClientName", "Size", "ClientId"]);
+}
+
 /// A new English file (M-D-Y, 12-hour) whose table Dates holds D (date),
 /// TS (timestamp) and T (time), shown by objects 100–102 with the default
 /// formats (« as entered »); one record `1/2/2003` (2 January),
@@ -2415,19 +2441,28 @@ fn stored_page_setup_steps() {
     let media = b"/MediaBox [ 0 0 792 612 ]";
     assert!(b.windows(media.len()).any(|w| w == media));
     assert_eq!(setup(&h), print::PageSetup::default());
-    // Print Setup, no dialog: A5 for the file. An unknown paper: no change.
+    // Print Setup, no dialog: A5 for the file. A paper of no known name
+    // is kept as it is; no paper at all: no change.
     let a5 = print::PageSetup {
         size: 4,
-        landscape: false,
+        ..Default::default()
     };
     run(&mut h, step(42, 0x80, 420.0, 595.0));
     assert_eq!(setup(&h), a5);
-    run(&mut h, step(42, 0x80, 300.0, 300.0));
+    run(&mut h, step(42, 0x80, 0.0, 300.0));
     assert_eq!(setup(&h), a5);
+    run(&mut h, step(42, 0, 400.0, 300.0));
+    assert!(h.query_all_by_value("300 × 400 pt").next().is_some());
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let paper = setup(&h).paper([12.0; 4]);
+    assert_eq!((paper.width, paper.height), (400.0, 300.0));
+    run(&mut h, step(42, 0x80, 420.0, 595.0));
     // With dialog: it opens on the stored setup.
     let a3 = print::PageSetup {
         size: 3,
         landscape: true,
+        ..Default::default()
     };
     for (button, after) in [(crate::script_ui::t("Cancel"), a5), ("OK", a3)] {
         run(&mut h, step(42, 0, 1191.0, 842.0));
@@ -4465,6 +4500,97 @@ fn saved_find_request_editor() {
     h.get_by_label("People::Name: [ a* ]");
 }
 
+/// FND-08 §2.3: the manager's *Dupliquer* and *Nouveau…*; *Annuler*
+/// removes what they made, *OK* keeps it.
+#[test]
+fn saved_finds_new_and_duplicate() {
+    let mut h = harness_for(people_app());
+    h.run_steps(3);
+    let name = people_field(&h, "Name");
+    {
+        let app = h.state_mut();
+        app.enter_find();
+        app.request = [(name, "a".to_string())].into_iter().collect();
+        app.perform_find();
+    }
+    h.run_steps(2);
+    let menu = |h: &mut Harness<'_, App>, fr, en| {
+        saved_finds_menu(h);
+        h.get_by_label(fr_en(fr, en)).click();
+        h.run_steps(3);
+    };
+    menu(
+        &mut h,
+        "Enregistrer la recherche active…",
+        "Save Current Find…",
+    );
+    h.get_by_label(browse::t("Save")).click();
+    h.run_steps(2);
+    let saved = |h: &Harness<'_, App>| -> Vec<(String, String)> {
+        let d = h.state().doc.as_ref().unwrap();
+        let f = fmstore::savedfinds::read_finds(d.file.bytes()).unwrap();
+        f.saved()
+            .map(|s| {
+                let c = s.requests[0].criteria[0].1.clone();
+                (s.name.clone().unwrap(), c)
+            })
+            .collect()
+    };
+    assert_eq!(saved(&h).len(), 1);
+    let copy = fr_en("a Copie", "a Copy");
+    for keep in [false, true] {
+        menu(
+            &mut h,
+            "Modifier les recherches enregistrées…",
+            "Edit Saved Finds…",
+        );
+        let id = {
+            let d = h.state().doc.as_ref().unwrap();
+            let f = fmstore::savedfinds::read_finds(d.file.bytes()).unwrap();
+            f.saved().next().unwrap().id
+        };
+        h.state_mut().m5.finds_manager.as_mut().unwrap().sel = Some(id);
+        h.run_steps(2);
+        h.get_by_label(browse::t("Duplicate")).click();
+        h.run_steps(3);
+        h.get_by_label(copy);
+        // New…: no request yet, so nothing to save.
+        h.get_by_label(browse::t("New…")).click();
+        h.run_steps(3);
+        assert_eq!(
+            h.state().m5.save_name.as_deref(),
+            Some(browse::t("New Saved Find"))
+        );
+        h.get_by_label(browse::t("Save")).click();
+        h.run_steps(2);
+        assert_eq!(saved(&h).len(), 2);
+        h.state_mut().m5.save_reqs = vec![fmstore::scripts::StoredRequest {
+            criteria: vec![(
+                fmstore::scripts::FieldRef {
+                    occurrence: h.state().layout_occurrence() & 0xFFF,
+                    field: name,
+                },
+                "z".into(),
+            )],
+            ..Default::default()
+        }];
+        h.run_steps(2);
+        h.get_by_label(browse::t("Save")).click();
+        h.run_steps(3);
+        assert_eq!(saved(&h).len(), 3);
+        let end = if keep { "OK" } else { "Cancel" };
+        h.get_all_by_label(browse::t(end)).last().unwrap().click();
+        h.run_steps(3);
+        assert!(h.state().m5.finds_manager.is_none());
+        let mut want = vec![("a".to_string(), "a".to_string())];
+        if keep {
+            want.push((copy.into(), "a".into()));
+            want.push((browse::t("New Saved Find").into(), "z".into()));
+        }
+        assert_eq!(saved(&h), want);
+    }
+}
+
 /// FND-08 v1.1 F23: Quick Find `a` then `b`; the magnifier's menu reads
 /// *Recherches récentes* (greyed), `b`, `a`, a separator, *Effacer les
 /// recherches récentes*. The quick finds are not recent finds (§2.2) and
@@ -4766,11 +4892,11 @@ fn open_files_are_not_replaced() {
         assert!(std::fs::read(&second).unwrap() == bytes);
     }
     // Nor do exported records, which FileMaker's format is offered for.
-    app.open_export();
-    let mut ex = app.m8.export.take().unwrap();
     for t in [&p, &second] {
+        app.open_export();
+        let ex = app.m8.export.take().unwrap();
         launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(t.clone()));
-        app.write_export(&ctx, &mut ex);
+        app.write_export(&ctx, ex);
         assert!(app.error.take().is_some(), "{}", t.display());
         assert!(std::fs::read(t).unwrap() == bytes);
     }
@@ -4786,6 +4912,99 @@ fn open_files_are_not_replaced() {
     assert!(app.create_blank_at(&copy).is_err());
     assert!(std::fs::read(&copy).unwrap() == enc);
     drop(app);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A `$$` variable a calculation field sets while the window shows it is
+/// there for the next script.
+#[test]
+fn a_calculation_shown_sets_a_global() {
+    use fmp12::schema_edit::FieldSpec;
+    let mut app = shop_app();
+    let d = app.doc.as_mut().unwrap();
+    let t = d.db.tables[0].id;
+    let formula = "Let ( $$seen = 7 ; $$seen )";
+    let mut spec = FieldSpec::calculated("Seen", fmp12::schema::DataType::Number, formula);
+    if let fmp12::schema_edit::FieldType::Calculated {
+        stored, skip_empty, ..
+    } = &mut spec.field_type
+    {
+        (*stored, *skip_empty) = (false, false);
+    }
+    let f = d.db.add_field(&mut d.file, t, &spec).unwrap();
+    if d.db.tables[0].records.is_empty() {
+        d.db.new_record(t).unwrap();
+    }
+    assert_eq!(d.db.value(t, 0, f).to_text(), "7");
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    assert_eq!(global(&h, "$$seen").as_deref(), Some("7"));
+}
+
+/// Save a Copy as in a script: a variable's path is written with no
+/// dialog; an open file or a folder that is not there gives an error, and
+/// so does a cancelled dialog (1).
+#[test]
+fn save_a_copy_step_reports_what_it_did() {
+    let (dir, p, bytes) = shop_on_disk("copy_step");
+    let mut app = App::default();
+    app.open_path(&p);
+    let d = app.doc.as_ref().unwrap();
+    let names = script::text::Names {
+        db: &d.db,
+        scripts: &[],
+    };
+    let set = |name: &str, src: &str| {
+        let mut s = Step::new(id::SET_VARIABLE);
+        s.params = StepParams::SetVariable {
+            name: name.into(),
+            value: Some(names.compile(src).unwrap()),
+            repetition: None,
+        };
+        s
+    };
+    let copy = |list: Option<&str>| {
+        let mut s = Step::new(fmstore::scripts::SAVE_A_COPY_AS);
+        s.arg = 1;
+        if let Some(l) = list {
+            let list = script::files::encode_path_list(&[l]);
+            s.raw_params.kv.insert((vec![128], 130), list);
+        }
+        s
+    };
+    let steps = vec![
+        set("$p", "\"file:Copied.fmp12\""),
+        copy(Some("$p")),
+        set("$$ok", "Get ( LastError )"),
+        copy(Some("file:Shop.fmp12")),
+        set("$$open", "Get ( LastError )"),
+        copy(Some("file:none/x.fmp12")),
+        set("$$folder", "Get ( LastError )"),
+        copy(None),
+        set("$$cancel", "Get ( LastError )"),
+    ];
+    let mut capture = Step::new(id::SET_ERROR_CAPTURE);
+    capture.params = StepParams::Switch(true);
+    let steps = [vec![capture], steps].concat();
+    app.engine
+        .as_mut()
+        .unwrap()
+        .scripts
+        .push(fmp12::scripts::Script {
+            id: 903,
+            name: "copies".into(),
+            options: 0,
+            steps,
+        });
+    app.pending_script = Some(903);
+    let mut h = harness_for(app);
+    h.run_steps(20);
+    let got = ["$$ok", "$$open", "$$folder", "$$cancel"].map(|n| global(&h, n).unwrap_or_default());
+    assert_eq!(got, ["0", "800", "800", "1"]);
+    let copied = std::fs::read(dir.join("Copied.fmp12")).unwrap();
+    assert!(fmp12::File::from_bytes(copied).is_ok());
+    assert_eq!(std::fs::read(&p).unwrap().len(), bytes.len());
+    drop(h);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -4991,7 +5210,7 @@ fn globals_and_serials_in_the_app() {
     let mut s = FieldSpec::new("sN", DataType::Number);
     s.auto_enter.serial = Some("1".into());
     let sn = db.add_field(&mut file, t, &s).unwrap();
-    // `sC`: on commit, A7 by 2 (no Manage Database option for it yet).
+    // `sC`: on commit, A7 by 2.
     let mut bytes = file.bytes().to_vec();
     let mut spec = fmstore::fields::NewField::standard(fmstore::fields::DataType::Text);
     spec.options = fmstore::options::Options::PLAIN
@@ -5498,7 +5717,7 @@ fn a_layout_without_access_shows_nothing() {
         assert!(n.accesskit_node().is_disabled(), "{off}");
     }
     let a = h.state_mut();
-    assert!(a.excel_bytes().is_none() && a.snapshot(&[]).is_none());
+    assert!(a.excel_bytes(false, Default::default()).is_none() && a.snapshot(&[]).is_none());
     a.quick_find("Ada");
     a.new_record();
     let n = a.doc.as_ref().unwrap().db.tables[0].records.len();
@@ -6093,4 +6312,155 @@ fn report_with_a_script_needs_script_access() {
         assert_eq!(app.dirty, made);
         assert!(!doc.db.full_access());
     }
+}
+
+/// Tools › Debugging Controls on a stopped script: Set Breakpoint on the
+/// current step or the step selected (again: cleared), Remove
+/// Breakpoints, Set Next Step, Edit Script…. All greyed while idle.
+#[test]
+fn debugging_controls_menu() {
+    i18n::set_french(Some(false));
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    let step = |v| (id::SET_VARIABLE, v, "1");
+    let steps = [step("$$a"), step("$$b"), step("$$c"), step("$$d")];
+    add_script(&mut h, 905, "Other", &steps);
+    add_script(&mut h, 906, "Controls", &steps);
+    h.state_mut().debugger.open = true;
+    let ctx = h.ctx.clone();
+    let run = |h: &mut Harness<'_, App>, item: &str| {
+        let path = ["Tools", "Debugging Controls", item];
+        h.state_mut().run_item(&ctx, &path);
+        h.run_steps(3);
+    };
+    let at = |h: &Harness<'_, App>| h.state().active.as_ref().and_then(|a| a.run.current());
+    let points = |h: &Harness<'_, App>| {
+        let own = h.state().workspace.breakpoints.clone();
+        assert_eq!(h.state().active.as_ref().unwrap().run.breakpoints, own);
+        own.into_iter().collect::<Vec<_>>()
+    };
+    h.state_mut().pending_script = Some(906);
+    h.run_steps(3);
+    assert_eq!(at(&h), Some((906, 0)));
+    run(&mut h, "Set Breakpoint");
+    assert_eq!(points(&h), [(906, 0)]);
+    run(&mut h, "Set Breakpoint");
+    assert_eq!(points(&h), []);
+    h.state_mut().debugger.selected = Some(2);
+    run(&mut h, "Set Breakpoint");
+    assert_eq!(points(&h), [(906, 2)]);
+    run(&mut h, "Continue");
+    assert_eq!(at(&h), Some((906, 2)), "stops at the breakpoint");
+    run(&mut h, "Remove Breakpoints");
+    assert_eq!(points(&h), []);
+    h.state_mut().debugger.selected = Some(3);
+    run(&mut h, "Set Next Step");
+    assert_eq!(at(&h), Some((906, 3)));
+    run(&mut h, "Edit Script…");
+    assert!(h.state().workspace.open);
+    assert_eq!(h.state().workspace.shown_script(), Some(906));
+    run(&mut h, "Continue");
+    assert_eq!(global(&h, "$$b").as_deref(), Some("1"));
+    assert_eq!(global(&h, "$$c"), None, "skipped by Set Next Step");
+    i18n::set_french(None);
+}
+
+/// Insert › From Index… (Ctrl+I) in Find mode: greyed without a request
+/// field and in a global one; the value picked goes in the request.
+#[test]
+fn find_mode_from_index() {
+    i18n::set_french(Some(false));
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    h.state_mut().enter_find();
+    h.run_steps(3);
+    let size = {
+        let db = &h.state().doc.as_ref().unwrap().db;
+        let t = db.tables.iter().find(|t| t.name == "Invoices").unwrap();
+        t.field_by_name("Size").unwrap().id
+    };
+    click_input(&mut h, 2);
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    let path = ["Insert", "From Index…"];
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::I);
+    h.run_steps(3);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().request.get(&size).is_none_or(String::is_empty));
+    click_input(&mut h, 2);
+    h.run_steps(2);
+    h.state_mut().run_item(&ctx, &path);
+    h.run_steps(3);
+    h.get_by_label("M").click();
+    h.run_steps(2);
+    h.get_by_label("Paste").click();
+    h.run_steps(3);
+    assert_eq!(h.state().request.get(&size).map(String::as_str), Some("M"));
+    // A global field has no index (REC-02 v1.2 J10).
+    let app = h.state_mut();
+    let f = crate::toolbar::Focus {
+        id: egui::Id::NULL,
+        record: None,
+        find: Some(size),
+    };
+    assert!(app.index_field(f).is_some());
+    let t = app.table().unwrap();
+    let d = app.doc.as_mut().unwrap();
+    let tb = d.db.tables.iter_mut().find(|x| x.id == t).unwrap();
+    let fd = tb.fields.iter_mut().find(|x| x.id == size).unwrap();
+    let global = fd.def.store_options().with_global(true);
+    fd.def.options.splice(2.., global.bytes().iter().copied());
+    assert_eq!(app.index_field(f), None);
+    i18n::set_french(None);
+}
+
+/// Disable Script Triggers: a layout, an object and a file trigger do not
+/// fire while it is checked, nor those a script's step fires; an account
+/// that may not edit the scripts cannot use it, and triggers fire for it.
+#[test]
+fn disable_script_triggers() {
+    use crate::trigger_tests::{on_object, trigger};
+    use fmp12::triggers::event;
+    i18n::set_french(Some(false));
+    let mut app = shop_app();
+    on_object(&mut app, 100, trigger(event::OBJECT_ENTER, 90));
+    let l = app.doc.as_ref().unwrap().layouts[app.layout].id;
+    let d = app.doc.as_mut().unwrap();
+    let lay = d.triggers.layouts.entry(l).or_default();
+    lay.push(trigger(event::RECORD_LOAD, 90));
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    add_script(&mut h, 90, "Fired", &[(id::SET_VARIABLE, "$$n", "$$n + 1")]);
+    h.state_mut()
+        .engine
+        .as_mut()
+        .unwrap()
+        .session
+        .globals
+        .clear();
+    let ctx = h.ctx.clone();
+    let path = ["Tools", "Debugging Controls", "Disable Script Triggers"];
+    h.state_mut().run_item(&ctx, &path);
+    assert!(h.state().triggers_off());
+    click_input(&mut h, 0);
+    h.run_steps(3);
+    h.state_mut().fire(event::RECORD_LOAD);
+    h.run_steps(3);
+    let from_script = |h: &mut Harness<'_, App>| {
+        let r = h
+            .state_mut()
+            .with_host(|_, host| script::Host::trigger(host, event::RECORD_LOAD, None).is_some());
+        r.unwrap()
+    };
+    assert!(!from_script(&mut h));
+    assert_eq!(global(&h, "$$n"), None);
+    // Off for the session, on again for an account without the right.
+    restrict(h.state_mut(), |_| {});
+    assert!(!h.state().triggers_off());
+    assert!(from_script(&mut h));
+    h.state_mut().fire(event::RECORD_LOAD);
+    h.run_steps(3);
+    assert_eq!(global(&h, "$$n").as_deref(), Some("1"));
+    i18n::set_french(None);
 }
