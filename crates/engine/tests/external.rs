@@ -744,7 +744,7 @@ fn a_cascade_delete_reaches_the_other_file() {
     x.db.revert_foreign_record(ext, was[1]);
     assert!(!x.db.foreign_pending());
 
-    assert_eq!(x.db.delete_records(own, &[0]).len(), 1);
+    assert_eq!(x.db.delete_records(own, &[0]).len(), 4);
     assert_eq!(ids(&x), [was[1]]);
     assert_eq!(x.db.open_foreign().len(), 3, "deleted, not saved");
     x.db.revert_foreign();
@@ -1256,23 +1256,39 @@ fn an_import_matches_in_the_other_files_formats() {
     }
 }
 
-/// The other file deletes related records of a third one, not opened
-/// here: its record stays, they would be left with no parent.
-#[test]
-fn a_cascade_into_a_third_file_keeps_the_record() {
-    let third = orders();
-    let mut second = related(&third);
-    let file = second
-        .f
-        .replaced(second.db.save(&second.f).unwrap())
-        .unwrap();
-    let mut x = two(&file, Err(212));
-    let view = Database::load(&file).unwrap();
+/// A (customers, two own records) → B (customers) → C (orders), each
+/// deleting the related records of the next; C opened by [`reach`].
+fn three(c: &fmp12::File) -> (Two, fmp12::File) {
+    let second = related(c);
+    let b = second.db.save(&second.f).unwrap();
+    let b = second.f.replaced(b).unwrap();
+    let mut x = two(&b, Err(212));
+    let view = Database::load(&b).unwrap();
     let view = Arc::new(view.into_writable_external(x.other, &x.db.locale));
     x.db.attach_external(&mut x.f, [(x.other, Ok(view))].into())
         .unwrap();
-    assert!(x.db.delete_records(x.ext, &[0, 1]).is_empty());
-    assert_eq!(x.db.last_denied(), Some(engine::RECORD_DENIED));
+    let mut spec =
+        RelationshipSpec::equal(x.here, field(&x, x.own, "Id"), x.to, field(&x, x.ext, "Id"));
+    spec.right_options.delete = true;
+    x.db.edit_schema(&mut x.f, |ed| ed.add_relationship(&spec))
+        .unwrap();
+    (x, b)
+}
+
+/// The other file deletes related records of a third one: with that one
+/// not at hand (the command line) nothing goes, they would be left with no
+/// parent.
+#[test]
+fn a_cascade_into_a_missing_third_file_keeps_the_record() {
+    let (mut x, _) = three(&orders());
+    for (t, asked) in [(x.ext, 0), (x.own, 0), (x.own, 1)] {
+        assert!(x.db.delete_records(t, &[asked]).is_empty());
+        assert_eq!(x.db.last_denied(), Some(engine::TABLES_MISSING));
+    }
+    // Looked for, and missing.
+    x.db.reach(x.own, &[0], &mut |_, _, _| None);
+    assert!(x.db.delete_records(x.own, &[0]).is_empty());
+    assert_eq!(x.db.last_denied(), Some(engine::TABLES_MISSING));
     assert!(!x.db.foreign_pending());
     // The rest can still be changed.
     let name = field(&x, x.ext, "Name");
@@ -1281,11 +1297,79 @@ fn a_cascade_into_a_third_file_keeps_the_record() {
         replace_field_contents(&mut x.db, x.ext, &[0, 1], name, &with, true),
         Ok(2)
     );
-    second.db.last_denied();
+}
+
+/// A file named in A by no occurrence is opened for the deletion, once;
+/// a record an account refuses, or may not even see, keeps all those asked
+/// for in every file (X48), but a chain with nothing to delete there goes
+/// (X49); the furthest file is written first, and a failure or a revert
+/// gives all back.
+#[test]
+fn a_cascade_goes_through_three_files() {
+    let count = |x: &Two| -> Vec<usize> {
+        let own = x.db.tables[0].records.len();
+        let other = x.db.external.values().flatten();
+        std::iter::once(own)
+            .chain(other.map(|d| d.tables[0].records.len()))
+            .collect()
+    };
+    let c = orders();
+    let (mut x, _) = three(&c);
+    let mut opened = Vec::new();
+    x.db.reach(x.own, &[0, 1], &mut |file, source, key| {
+        opened.push((file, source));
+        Some((key, Some(Database::load(&c).unwrap())))
+    });
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].0, x.other);
+    assert_eq!(count(&x), [2, 2, 4]);
+    // Customer 1 in A, in B, and its three orders in C.
+    assert_eq!(x.db.delete_records(x.own, &[0]).len(), 5);
+    assert_eq!(count(&x), [1, 1, 1]);
+    let mut tries = 0;
+    let r = x.db.save_foreign(|_, _| {
+        tries += 1;
+        if tries == 2 { Err(()) } else { Ok(()) }
+    });
+    assert_eq!((r, x.db.pending_sources().len()), (Err(()), 2));
+    let mut written = Vec::new();
+    x.db.save_foreign(|_, db| {
+        written.push(db.tables[0].name.clone() + &db.tables[0].records.len().to_string());
+        Ok::<_, ()>(())
+    })
+    .unwrap();
+    assert_eq!(written, ["orders1", "customers1"], "the furthest first");
+    assert_eq!(x.db.forget_reached().len(), 1);
+    assert_eq!(count(&x), [1, 1]);
+
+    for by in [Action::Delete, Action::View] {
+        let limited = with_limited(&c, by, "Cust = 1");
+        let (mut x, _) = three(&c);
+        x.db.reach(x.own, &[0, 1], &mut |_, _, key| {
+            let db = Database::load_as(&limited, "some", "test123").unwrap();
+            Some((key, Some(db)))
+        });
+        // Full access here gives no right there.
+        x.db.access.elevated = true;
+        for asked in [&[0, 1][..], &[1, 0], &[1]] {
+            assert!(x.db.delete_records(x.own, asked).is_empty());
+            assert_eq!(x.db.last_denied(), Some(engine::RECORD_DENIED));
+            assert_eq!(count(&x), [2, 2, 4], "{by:?} {asked:?}");
+        }
+        assert!(!x.db.foreign_pending());
+        let gone = x.db.delete_records(x.own, &[0]);
+        assert_eq!((gone.len(), x.db.last_denied()), (5, None), "{by:?}");
+        x.db.revert_foreign();
+        assert_eq!(count(&x), [1, 2, 4], "{by:?}");
+    }
 }
 
 /// `o` with an account « some » that views the records `src` holds for.
 fn with_limited_view(o: &fmp12::File, src: &str) -> fmp12::File {
+    with_limited(o, Action::View, src)
+}
+
+fn with_limited(o: &fmp12::File, action: Action, src: &str) -> fmp12::File {
     let db = Database::load(o).unwrap();
     let names = fmp12::calc::FileNames {
         tables: db.tables.iter().map(engine::Table::schema).collect(),
@@ -1300,8 +1384,11 @@ fn with_limited_view(o: &fmp12::File, src: &str) -> fmp12::File {
         access: security::RecordAccess::ALL,
         ..Default::default()
     };
-    ta.access.view = security::Level::Limited;
-    ta.limits[Action::View as usize] = Some(limit);
+    match action {
+        Action::Delete => ta.access.delete = security::Level::Limited,
+        _ => ta.access.view = security::Level::Limited,
+    }
+    ta.limits[action as usize] = Some(limit);
     let mut set = new.sets[1].clone();
     set.name = "some".into();
     set.tables.insert(db.tables[0].id, ta);

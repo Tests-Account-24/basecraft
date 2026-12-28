@@ -293,7 +293,9 @@ fn journey_portal_on_another_files_table() {
 
 /// The records of the file at `path` as (Cust, Amount), read from disk.
 fn rows(path: &Path) -> Vec<(String, String)> {
-    let db = Database::load(&fmp12::File::open(path).unwrap()).unwrap();
+    let f = fmp12::File::open(path).unwrap();
+    let db = Database::load(&f).or_else(|_| Database::load_as(&f, "clerk", "test123"));
+    let db = db.unwrap();
     let t = &db.tables[0];
     let id = |n: &str| t.field_by_name(n).unwrap().id;
     let (c, a) = (id("Cust"), id("Amount"));
@@ -1533,7 +1535,7 @@ fn a_file_read_again_keeps_the_commits_in_another() {
 
 /// Commit Transaction with two other files: neither is written when the
 /// second is seen not to be writable; when its write itself fails, the
-/// error detail names the first, already saved.
+/// first is put back.
 #[test]
 fn a_transaction_checks_every_other_file_first() {
     let (mut j, main, first, more) = start_two("ext_both");
@@ -1585,13 +1587,14 @@ fn a_transaction_checks_every_other_file_first() {
     std::fs::create_dir(&tmp).unwrap();
     perform(&mut j, told);
     std::fs::remove_dir(&tmp).unwrap();
-    assert!(said(&j).contains("Already saved: orders."), "{}", said(&j));
-    assert_eq!(amounts(&first), ["302", "502", "103"]);
+    assert!(said(&j).contains("“more”"), "{}", said(&j));
+    assert!(!said(&j).contains("Already saved"), "{}", said(&j));
+    assert_eq!(amounts(&first), was);
     assert_eq!(amounts(&more), was);
-    assert_eq!(total(&j), "405", "as on disk");
+    assert_eq!(total(&j), "404", "as on disk");
 
     perform(&mut j, steps);
-    assert_eq!(amounts(&first), ["303", "502", "103"]);
+    assert_eq!(amounts(&first), ["302", "502", "103"]);
     assert_eq!(amounts(&more), ["302", "502", "103"]);
     j.finish();
 }
@@ -2794,4 +2797,488 @@ fn specify_table_asks_about_a_protected_file() {
     j.run(3);
     assert!(j.click("orders"), "the other file's table");
     j.finish();
+}
+
+/// `b` with a data source on `name`.fmp12 and an occurrence « Next » of its
+/// table (`other` is that file): its records whose `to` is the `key` of a
+/// deleted record are deleted with it.
+fn leading(mut b: Vec<u8>, key: &str, name: &str, other: &[u8], to: &str) -> Vec<u8> {
+    let who = fmstore::tables::Author {
+        user: "u",
+        account: "Admin",
+    };
+    let lines = [fmstore::occurrences::SourcePath::parse(&format!(
+        "file:{name}"
+    ))];
+    let src =
+        fmstore::occurrences::add_source(&mut b, name, &lines, who, Default::default()).unwrap();
+    let mut f = fmp12::File::from_bytes(b).unwrap();
+    let mut db = Database::load(&f).unwrap();
+    let other = Database::load(&fmp12::File::from_bytes(other.to_vec()).unwrap()).unwrap();
+    let field = |db: &Database, n: &str| db.tables[0].field_by_name(n).unwrap().id;
+    let (here, key, to) = (db.occurrences[0].id, field(&db, key), field(&other, to));
+    let ext = fmp12::graph::external_id(src, other.tables[0].id);
+    let next = db.add_occurrence(&mut f, ext, "Next").unwrap();
+    let locale = db.locale.clone();
+    let view = Ok(other.into_external(src, &locale).into());
+    db.attach_external(&mut f, [(src, view)].into()).unwrap();
+    let mut rel = RelationshipSpec::equal(here, key, next, to);
+    rel.right_options.delete = true;
+    db.add_relationship(&mut f, &rel).unwrap();
+    db.save(&f).unwrap()
+}
+
+/// `b` with one more record.
+fn with_row(b: &[u8], values: &[(&str, &str)]) -> Vec<u8> {
+    let f = fmp12::File::from_bytes(b.to_vec()).unwrap();
+    let mut db = Database::load(&f).unwrap();
+    let t = db.tables[0].id;
+    let r = db.new_record(t).unwrap();
+    let id = |n: &str| db.tables[0].field_by_name(n).unwrap().id;
+    let values: Vec<_> = values.iter().map(|(n, v)| (id(n), v.to_string())).collect();
+    db.set_values(t, r, &values);
+    db.save(&f).unwrap()
+}
+
+/// SCH-05 §2.10: main (clients 1 and 3) deletes its orders in orders
+/// (1, 2, 1 and 3), which deletes its lines in lines (1, 2 and 1).
+struct Three {
+    j: J,
+    main: std::path::PathBuf,
+    orders: std::path::PathBuf,
+    lines: std::path::PathBuf,
+}
+
+const LEFT: [(&str, &str); 2] = [("2", "502"), ("3", "7")];
+
+impl Three {
+    fn new(name: &str) -> Three {
+        let b = with_row(&orders(None), &[("Cust", "3"), ("Amount", "7")]);
+        let b = leading(b, "Cust", "lines", &orders(None), "Cust");
+        let (j, main, orders_path) = start(name, Some(b));
+        with_client_3(&main);
+        let b = set_protection(std::fs::read(&main).unwrap(), false);
+        std::fs::write(&main, b).unwrap();
+        let lines = main.with_file_name("lines.fmp12");
+        std::fs::write(&lines, orders(None)).unwrap();
+        Three {
+            j,
+            main,
+            orders: orders_path,
+            lines,
+        }
+    }
+
+    fn disk(&self) -> [Option<Vec<u8>>; 3] {
+        [&self.main, &self.orders, &self.lines].map(|p| std::fs::read(p).ok())
+    }
+
+    fn put(&self, disk: &[Option<Vec<u8>>; 3]) {
+        for (p, b) in [&self.main, &self.orders, &self.lines].iter().zip(disk) {
+            std::fs::write(p, b.as_ref().unwrap()).unwrap();
+        }
+    }
+
+    /// The deletion's error, by a script.
+    fn step(&mut self, id: u16) -> String {
+        let last = var(&self.j, "$$gone", "Get ( LastError )");
+        perform(&mut self.j, vec![records(id), last]);
+        self.j.global("$$gone").unwrap()
+    }
+
+    /// By the menu; what the alert says.
+    fn menu(&mut self, item: &str, button: &str) -> Option<String> {
+        assert!(self.j.menu(&["Records", item]));
+        assert!(self.j.click(button), "the confirmation");
+        self.j.run(3);
+        assert!(self.j.app().alert.is_none(), "{:?}", self.j.app().alert);
+        let all = std::mem::take(&mut self.j.h.state_mut().messages);
+        assert!(all.len() < 2, "{all:?}");
+        all.into_iter().next().map(|m| m.1)
+    }
+
+    fn delete(&mut self) -> Option<String> {
+        self.menu("Delete Record…", "Delete")
+    }
+
+    /// Client 1 and all that goes with it is gone, on disk.
+    fn gone(&mut self, case: &str) {
+        self.j.h.state_mut().flush();
+        assert_eq!(rows(&self.orders), pairs(&LEFT), "{case}");
+        assert_eq!(rows(&self.lines), pairs(&LEFT[..1]), "{case}");
+        assert_eq!(clients(&self.main), ["3"], "{case}");
+        assert!(!self.j.app().foreign_pending(), "{case}");
+        self.j.run(2);
+        // The file opened for the deletion is not kept.
+        assert_eq!(self.j.db().external.len(), 1, "{case}");
+        assert!(self.j.app().messages.is_empty(), "{case}");
+    }
+
+    /// Nothing went anywhere, in memory either.
+    fn kept(&mut self, disk: &[Option<Vec<u8>>; 3], case: &str) {
+        self.j.h.state_mut().flush();
+        self.j.run(2);
+        assert!(self.disk() == *disk, "{case}: written");
+        assert_eq!(self.j.db().tables[0].records.len(), 2, "{case}");
+        assert_eq!(total(&self.j), "404", "{case}");
+        assert!(!self.j.app().foreign_pending(), "{case}");
+    }
+
+    /// The file lines opened in a window of its own.
+    fn window(&mut self) {
+        let lines = self.lines.clone();
+        self.j.h.state_mut().open_path(&lines);
+        self.j.run(6);
+    }
+}
+
+fn clients(main: &Path) -> Vec<String> {
+    let db = Database::load(&fmp12::File::open(main).unwrap()).unwrap();
+    let id = db.tables[0].field_by_name("Id").unwrap().id;
+    let rows = db.tables[0].records.iter();
+    rows.map(|r| r.values[&id].clone()).collect()
+}
+
+/// An account with a new file's « [Read-Only Access] » privilege set.
+fn reader() -> Account {
+    Account::new("clerk", "test123", 3)
+}
+
+const MISSING: &str = "This operation could not be completed because one or more required related tables are missing.";
+const REFUSED: &str = "This operation could not be completed because you do not have the access privileges required for one or more records.";
+
+/// SCH-05 X44, X45: the third file, closed, is opened for the deletion;
+/// missing, 110 and nothing goes anywhere.
+#[test]
+fn x44_x45_a_deletion_goes_on_into_a_third_file() {
+    let mut x = Three::new("ext_x44");
+    let was = x.disk();
+    for menu in [false, true] {
+        x.put(&was);
+        let main = x.main.clone();
+        open(&mut x.j, &main);
+        let away = x.lines.with_file_name("away.fmp12");
+        std::fs::rename(&x.lines, &away).unwrap();
+        if menu {
+            assert_eq!(x.delete().as_deref(), Some(MISSING), "X45");
+        } else {
+            assert_eq!(x.step(id::DELETE_RECORD), "110", "X45");
+        }
+        std::fs::rename(&away, &x.lines).unwrap();
+        x.kept(&was, "X45");
+        // Back, it is found again.
+        if menu {
+            assert_eq!(x.delete(), None, "X44");
+        } else {
+            assert_eq!(x.step(id::DELETE_RECORD), "0", "X44");
+        }
+        x.gone("X44");
+        x.j.h.state_mut().close_now();
+        x.j.run(2);
+    }
+    // The orders' file missing: they are not left with no client.
+    x.put(&was);
+    std::fs::remove_file(&x.orders).unwrap();
+    let main = x.main.clone();
+    open(&mut x.j, &main);
+    assert_eq!(x.step(id::DELETE_RECORD), "110");
+    assert_eq!(clients(&x.main).len(), 2);
+    x.j.finish();
+}
+
+/// SCH-05 X46, X48, X49: the third file open in a window under a read-only
+/// account: that account decides, not its file's automatic login.
+#[test]
+fn x46_x48_x49_the_third_files_own_account_decides() {
+    let mut x = Three::new("ext_x46");
+    // Admin is its automatic login; clerk may only read.
+    let f = fmp12::File::open(&x.lines).unwrap();
+    let s = Security::load(&f).unwrap();
+    let admin = s.login("Admin", "").unwrap();
+    let mut new = s.clone();
+    new.add_account(reader());
+    let b = fmp12::security::save(&f, &admin, &new).unwrap();
+    std::fs::write(&x.lines, b).unwrap();
+    let was = x.disk();
+    let main = x.main.clone();
+    open(&mut x.j, &main);
+    x.window();
+    let f = fmp12::File::open(&x.lines).unwrap();
+    let a = window(&mut x.j, "lines");
+    a.doc.as_mut().unwrap().db = Database::load_as(&f, "clerk", "test123").unwrap();
+    x.j.run(3);
+
+    assert_eq!(x.step(id::DELETE_RECORD), "200", "X46");
+    x.kept(&was, "X46");
+    let app = x.j.h.state_mut();
+    app.confirm_delete();
+    x.j.run(2);
+    assert!(x.j.click("Delete"));
+    x.j.run(3);
+    let told = std::mem::take(&mut x.j.h.state_mut().messages);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].1, REFUSED);
+    x.kept(&was, "X46, menu");
+    // Client 3 alone could go; not with client 1, in either order.
+    for turned in [false, true] {
+        let app = x.j.h.state_mut();
+        let o = app.occ().unwrap();
+        if turned {
+            app.found.get_mut(&o).unwrap().reverse();
+        }
+        assert_eq!(x.step(id::DELETE_ALL_RECORDS), "200", "X48");
+        x.kept(&was, "X48");
+    }
+    let app = x.j.h.state_mut();
+    let all = app.found(app.occ().unwrap()).clone();
+    app.delete_records(&all);
+    assert_eq!(app.messages.pop().unwrap().1, REFUSED);
+    x.kept(&was, "X48, menu");
+    // X49. The found set is turned: client 3 is first.
+    let first = go(fmp12::scripts::RecordDest::First);
+    perform(&mut x.j, vec![first]);
+    assert_eq!(x.step(id::DELETE_RECORD), "0", "X49");
+    x.j.h.state_mut().flush();
+    assert_eq!(clients(&x.main), ["1"], "X49");
+    assert_eq!(rows(&x.orders).len(), 3, "X49");
+    assert!(x.disk()[2] == was[2], "X49");
+    x.j.finish();
+}
+
+/// SCH-05 X47: the second file refuses.
+#[test]
+fn x47_a_refusal_in_the_middle_file() {
+    let mut x = Three::new("ext_x47");
+    let f = fmp12::File::open(&x.orders).unwrap();
+    let f = f.replaced(protect(&f, "boss", false)).unwrap();
+    let s = Security::load(&f).unwrap();
+    let boss = s.login("boss", "test123").unwrap();
+    let mut new = s.clone();
+    new.add_account(reader());
+    let b = fmp12::security::save(&f, &boss, &new).unwrap();
+    std::fs::write(&x.orders, b).unwrap();
+    let was = x.disk();
+    let main = x.main.clone();
+    open(&mut x.j, &main);
+    log_in_as(&mut x.j, "clerk");
+    assert_eq!(total(&x.j), "404");
+    assert_eq!(x.step(id::DELETE_RECORD), "200");
+    x.kept(&was, "script");
+    assert_eq!(x.delete().as_deref(), Some(REFUSED));
+    x.kept(&was, "menu");
+    x.j.finish();
+}
+
+/// The third file's own window follows; with a record open there, or that
+/// file read-only, nothing goes.
+#[test]
+fn a_third_file_open_in_its_window_or_read_only() {
+    let mut x = Three::new("ext_third_window");
+    let was = x.disk();
+    let main = x.main.clone();
+    open(&mut x.j, &main);
+    x.window();
+    let open_record = |j: &mut J| {
+        let a = window(j, "lines");
+        let d = a.doc.as_mut().unwrap();
+        let t = d.db.tables[0].id;
+        let f = d.db.tables[0].field_by_name("Amount").unwrap().id;
+        d.db.set_values(t, 0, &[(f, "9".into())]);
+        (a.dirty, a.editing) = (true, Some((t, 0)));
+        j.run(3);
+    };
+    open_record(&mut x.j);
+    assert_eq!(x.step(id::DELETE_RECORD), "301");
+    x.kept(&was, "open there");
+    let app = x.j.h.state_mut();
+    app.delete_records(&[0]);
+    let told = app.messages.pop().unwrap().1;
+    assert!(told.contains("a different window"), "{told}");
+    x.kept(&was, "open there");
+    let a = window(&mut x.j, "lines");
+    let f = fmp12::File::open(&x.lines).unwrap();
+    a.doc.as_mut().unwrap().db = Database::load(&f).unwrap();
+    (a.dirty, a.editing) = (false, None);
+    x.j.run(3);
+
+    for path in [x.lines.clone(), x.main.clone()] {
+        let mut p = std::fs::metadata(&path).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&path, p.clone()).unwrap();
+        let code = x.step(id::DELETE_RECORD);
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(false);
+        std::fs::set_permissions(&path, p).unwrap();
+        assert_eq!(code, "300", "{}", path.display());
+        x.kept(&was, "read-only");
+    }
+
+    assert_eq!(x.step(id::DELETE_RECORD), "0");
+    x.gone("window");
+    let a = window(&mut x.j, "lines");
+    let o = a.occ().unwrap();
+    assert_eq!(a.doc.as_ref().unwrap().db.tables[0].records.len(), 1);
+    assert_eq!(a.found(o).len(), 1, "its found set");
+    x.j.finish();
+}
+
+/// The third file leads back to the first, and round again: each record
+/// goes once, and only those led to.
+#[test]
+fn a_deletion_that_comes_back_ends() {
+    for from_row in [false, true] {
+        let mut x = Three::new(&format!("ext_cycle_{from_row}"));
+        // Line (1, 3) deletes client 3, whose order deletes line (3, 1),
+        // which deletes client 1, deleted already.
+        let main = std::fs::read(&x.main).unwrap();
+        let main = with_row(&main, &[("Id", "4")]);
+        std::fs::write(&x.main, &main).unwrap();
+        let b = with_row(&orders(None), &[("Cust", "1"), ("Amount", "3")]);
+        let b = with_row(&b, &[("Cust", "3"), ("Amount", "1")]);
+        let b = leading(b, "Amount", "main", &main, "Id");
+        std::fs::write(&x.lines, b).unwrap();
+        let path = x.main.clone();
+        open(&mut x.j, &path);
+        if from_row {
+            // From a record of the second file.
+            let t = x.j.db().table_of(orders_to(&x.j)).unwrap().id;
+            x.j.h.state_mut().delete_foreign(t, 0);
+            x.j.run(3);
+            assert!(x.j.app().messages.is_empty(), "{:?}", x.j.app().messages);
+        } else {
+            assert_eq!(x.step(id::DELETE_RECORD), "0");
+        }
+        x.j.h.state_mut().flush();
+        assert_eq!(clients(&x.main), ["4"]);
+        assert_eq!(rows(&x.orders), pairs(&LEFT[..1]));
+        assert_eq!(rows(&x.lines), pairs(&LEFT[..1]));
+        let app = x.j.h.state_mut();
+        assert_eq!(app.found(app.occ().unwrap()).len(), 1, "the found set");
+        x.j.finish();
+    }
+}
+
+/// A transaction reverted and a portal row's Revert Record give the records
+/// of every file back; the row's commit writes them.
+#[test]
+fn a_deletion_through_three_files_reverts() {
+    let mut x = Three::new("ext_three_revert");
+    let was = x.disk();
+    let main = x.main.clone();
+    open(&mut x.j, &main);
+    let steps = vec![
+        Step::new(id::OPEN_TRANSACTION),
+        records(id::DELETE_RECORD),
+        var(&x.j, "$$in", STATE),
+        Step::new(207),
+        Step::new(id::COMMIT_TRANSACTION),
+    ];
+    perform(&mut x.j, steps);
+    assert_eq!(x.j.global("$$in").as_deref(), Some("0/2/1/0"));
+    x.kept(&was, "transaction");
+    assert_eq!(x.j.db().external.len(), 1);
+
+    orders_portal(&mut x.j, &main);
+    let app = x.j.h.state_mut();
+    let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+    let portal = l.objects.iter_mut().find(|o| o.portal.is_some()).unwrap();
+    portal.portal_flags |= fmp12::layouts::portal_flags::ALLOW_DELETE;
+    x.j.run(3);
+    x.j.h.state_mut().flush();
+    let was = x.disk();
+    let delete = |x: &mut Three| {
+        let at = box_of(&x.j, "301");
+        press(&mut x.j.h, at);
+        x.j.run(2);
+        assert_eq!(x.delete(), None);
+        assert_eq!(total(&x.j), "103");
+        assert_eq!(
+            x.j.app().doc.as_ref().unwrap().db.pending_sources().len(),
+            2
+        );
+        assert!(x.disk() == was, "written before the commit");
+    };
+    delete(&mut x);
+    assert!(x.j.menu(&["Records", "Revert Record…"]));
+    assert!(x.j.click("Revert"), "the question's Revert");
+    x.j.run(3);
+    x.kept(&was, "portal row");
+    delete(&mut x);
+    assert!(x.j.h.state_mut().commit(), "{:?}", x.j.app().alert);
+    x.j.run(3);
+    assert_eq!(amounts(&x.orders), ["502", "103", "7"]);
+    assert_eq!(rows(&x.lines), pairs(&LEFT[..1]));
+    assert_eq!(clients(&x.main), ["1", "3"]);
+    x.j.finish();
+}
+
+/// A write that fails once another file was written puts that one back.
+#[test]
+fn a_write_that_fails_puts_the_files_before_it_back() {
+    let mut x = Three::new("ext_put_back");
+    let was = x.disk();
+    let main = x.main.clone();
+    open(&mut x.j, &main);
+    // The lines go first; the orders cannot be written.
+    let tmp = x.orders.with_file_name("orders.fmp12.basecraft-tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    let before = std::fs::metadata(&x.lines).unwrap().modified().unwrap();
+    assert_eq!(x.step(id::DELETE_RECORD), "800");
+    std::fs::remove_dir(&tmp).unwrap();
+    let after = std::fs::metadata(&x.lines).unwrap().modified().unwrap();
+    assert_ne!(before, after, "the lines were not written first");
+    x.kept(&was, "failed");
+    assert_eq!(x.step(id::DELETE_RECORD), "0");
+    x.gone("then");
+    x.j.finish();
+}
+
+/// A third file that needs a password, or is protected: the user is asked
+/// as at any opening; Cancel or No, nothing goes. A script asks nothing.
+#[test]
+fn a_third_file_asks_for_its_login() {
+    for protected in [false, true] {
+        let mut x = Three::new(&format!("ext_third_login_{protected}"));
+        let b = match protected {
+            true => require_full_access(orders(None)),
+            false => orders(Some(("clerk", false))),
+        };
+        std::fs::write(&x.lines, b).unwrap();
+        let was = x.disk();
+        let main = x.main.clone();
+        open(&mut x.j, &main);
+        assert_eq!(x.step(id::DELETE_RECORD), "110");
+        assert!(!asked(&x.j) && x.j.app().security.login.is_none());
+        x.kept(&was, "script");
+        assert_eq!(x.delete(), None);
+        x.kept(&was, "before the answer");
+        if protected {
+            let text = "“orders.fmp12” is not authorized to open the protected file “lines.fmp12”.";
+            let all = painted(&x.j);
+            assert!(all.iter().any(|s| s.starts_with(text)), "{all:?}");
+            assert!(x.j.click("No"));
+        } else {
+            assert!(x.j.app().security.login.is_some(), "no login dialog");
+            assert!(x.j.click("Cancel"));
+        }
+        x.j.run(3);
+        let told = std::mem::take(&mut x.j.h.state_mut().messages);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].1, MISSING);
+        x.kept(&was, "no");
+        x.j.run(2);
+        assert_eq!(x.delete(), None);
+        match protected {
+            true => assert!(x.j.click("Yes")),
+            false => log_in(&mut x.j, "wrong"),
+        }
+        if !protected {
+            x.j.run(2);
+            x.kept(&was, "wrong password");
+            log_in_as(&mut x.j, "clerk");
+        }
+        x.j.run(3);
+        x.gone("answered");
+        x.j.finish();
+    }
 }

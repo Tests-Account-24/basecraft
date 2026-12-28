@@ -436,10 +436,10 @@ fn limited(
 #[test]
 fn a_cascade_needs_every_records_privilege() {
     for one in [false, true] {
-        for (s, left) in [
-            (records(id::DELETE_RECORD, false), 2),
-            // 🔸 Bob, with no invoice, goes.
-            (records(id::DELETE_ALL_RECORDS, false), 1),
+        // Bob, with no invoice, stays too (SCH-05 X48).
+        for s in [
+            records(id::DELETE_RECORD, false),
+            records(id::DELETE_ALL_RECORDS, false),
         ] {
             let (mut h, [clients, _, _, inv]) = cascade_host();
             let name = h.db.table(inv).unwrap().field_by_name("ClientName");
@@ -458,7 +458,7 @@ fn a_cascade_needs_every_records_privilege() {
             let n = |h: &TestHost, t| h.db.table(t).unwrap().records.len();
             let (_, o) = go(&mut h, vec![s.clone()]);
             assert_eq!(o.last_error, 200, "{} {one}", s.id);
-            assert_eq!((n(&h, clients), n(&h, inv)), (left, 2), "{} {one}", s.id);
+            assert_eq!((n(&h, clients), n(&h, inv)), (2, 2), "{} {one}", s.id);
             // The engine's own deletion too, where every caller passes.
             assert!(h.db.remove_records(clients, &[0], true).is_empty());
             // With the right on all of them they go.

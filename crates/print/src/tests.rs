@@ -138,6 +138,7 @@ fn db(rows: &[(&str, &str, &str)]) -> Database {
         external: Default::default(),
         closed: Vec::new(),
         origin: None,
+        reached: Default::default(),
         joins: Default::default(),
         visited: Default::default(),
         auto_off: Default::default(),

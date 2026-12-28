@@ -383,6 +383,10 @@ fn take_login(args: &mut Vec<String>) -> Res<Option<Login>> {
 /// An action the account's privileges refused (FileMaker's error code).
 fn denied(d: &mut Doc) -> Res<()> {
     match d.db.last_denied() {
+        // Other files are not opened here.
+        Some(code @ engine::TABLES_MISSING) => Err(format!(
+            "nothing was deleted: related records to delete are in another file, which this command does not open (error {code})"
+        )),
         Some(code) => Err(format!("{} (error {code})", engine::DENIED_MESSAGE)),
         None => Ok(()),
     }
@@ -1141,5 +1145,46 @@ mod tests {
         }
         assert!(std::fs::read(&p).unwrap() == before);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// SCH-05 §2.10: the related records are in another file, which is not
+    /// opened: the record stays.
+    #[test]
+    fn a_deletion_that_leads_to_another_file_is_refused() {
+        use fmp12::schema::DataType;
+        use fmp12::schema_edit::{FieldSpec, RelationshipSpec, new_file};
+        let mut b = new_file("Shop").unwrap();
+        let who = fmstore::tables::Author {
+            user: "u",
+            account: "Admin",
+        };
+        let lines = [fmstore::occurrences::SourcePath::parse("file:orders")];
+        let src =
+            fmstore::occurrences::add_source(&mut b, "orders", &lines, who, Default::default())
+                .unwrap();
+        let mut f = fmp12::File::from_bytes(b).unwrap();
+        let mut db = Database::load(&f).unwrap();
+        let mut other = db.clone();
+        let mut of = fmp12::File::from_bytes(new_file("orders").unwrap()).unwrap();
+        let (t, here) = (db.tables[0].id, db.occurrences[0].id);
+        let id = FieldSpec::new("Id", DataType::Number);
+        let theirs = other.add_field(&mut of, t, &id).unwrap();
+        let id = db.add_field(&mut f, t, &id).unwrap();
+        let ext = fmp12::graph::external_id(src, t);
+        let to = db.add_occurrence(&mut f, ext, "Orders").unwrap();
+        let view = Ok(other.into_external(src, &db.locale.clone()).into());
+        db.attach_external(&mut f, [(src, view)].into()).unwrap();
+        let mut rel = RelationshipSpec::equal(here, id, to, theirs);
+        rel.right_options.delete = true;
+        db.add_relationship(&mut f, &rel).unwrap();
+        db.new_record(t).unwrap();
+        let (_, p) = temp("elsewhere");
+        std::fs::write(&p, db.save(&f).unwrap()).unwrap();
+        let mut d = Doc::open(&p, None).unwrap();
+        let table = d.db.tables[0].name.clone();
+        let e = delete(&mut d, &table, 1).unwrap_err();
+        assert!(e.contains("another file") && e.contains("110"), "{e}");
+        assert_eq!(d.db.tables[0].records.len(), 1);
+        let _ = std::fs::remove_dir_all(std::path::Path::new(&p).parent().unwrap());
     }
 }

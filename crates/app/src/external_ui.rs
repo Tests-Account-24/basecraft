@@ -31,9 +31,14 @@
 //! trusted, and nothing is written in either. [`State::reference`] is the
 //! one way to another file's data by reference.
 //!
+//! SCH-05 §2.10: a deletion may lead on to files this one shows nothing
+//! of ([`State::further`]). Each is opened for that deletion alone, as the
+//! account its own window has, and dropped once written or reverted
+//! ([`App::external_tables`]).
+//!
 //! 🔸 A file encrypted at rest is not asked for its password (802).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -57,6 +62,11 @@ thread_local! {
     /// The records open, uncommitted, in the windows of each open file: a
     /// record they share can be edited in one of them only (SCH-05 X33).
     static OPEN: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
+    /// The accounts logged in to the files open in a window.
+    static SESSIONS: RefCell<Vec<(PathBuf, Option<Session>)>> = const { RefCell::new(Vec::new()) };
+    /// A file shown deletes records of files further on, which may be any
+    /// of those open.
+    static FURTHER: Cell<bool> = const { Cell::new(false) };
 }
 
 /// A record of [`OPEN`]: where it is open ([`crate::windows::State::file`]),
@@ -68,7 +78,10 @@ pub(crate) fn share(main: &mut App, open: &[PathBuf]) {
     let apps = || std::iter::once(&*main).chain(&main.others);
     let shown = apps().flat_map(|a| a.external.sources.values().map(|s| full(&s.path)));
     SHOWN.set(shown.collect());
+    let leads = |a: &App| a.external.sources.values().any(|s| s.leads);
+    FURTHER.set(apps().any(leads));
     IDLE.with_borrow_mut(Vec::clear);
+    SESSIONS.with_borrow_mut(Vec::clear);
     OPEN.with_borrow_mut(Vec::clear);
     // No file shows another one: the usual case.
     if SHOWN.with_borrow(Vec::is_empty) {
@@ -104,7 +117,43 @@ pub(crate) struct State {
     /// The account name and password typed to open the current file, in
     /// memory only, to try on the other files.
     pub login: Option<(String, String)>,
+    /// The current file, as [`Self::further`] needs it.
+    pub own: Own,
+    /// The files the user let another file lead to ([`Self::further`]), as
+    /// (that file, the file), and the account given for it.
+    allowed: BTreeMap<(PathBuf, PathBuf), Option<Session>>,
+    /// What [`Self::further`] could not open without asking.
+    wanted: Option<Wanted>,
+    /// The file the user is being asked about for [`Self::again`].
+    asked: Option<(PathBuf, PathBuf)>,
+    /// The deletion that waits for that answer.
+    again: Option<Again>,
 }
+
+type Again = Box<dyn FnOnce(&mut App)>;
+
+/// The current file and its session's account.
+#[derive(Default)]
+pub(crate) struct Own {
+    path: Option<PathBuf>,
+    login: Option<(String, String)>,
+    /// [`crate::windows::State::file`].
+    window: u64,
+}
+
+/// A file a deletion leads to, to be asked about first.
+struct Wanted {
+    from: PathBuf,
+    path: PathBuf,
+    file: fmp12::File,
+    /// Protected: the name of the file that leads to it, and whether its
+    /// account has full access.
+    protected: Option<(String, bool)>,
+}
+
+/// The « source » of the dialogs about a [`Wanted`] file: no data source
+/// has this id.
+const WANTED: u32 = 0;
 
 #[derive(Clone)]
 enum Access {
@@ -122,6 +171,9 @@ pub(crate) struct Question {
     /// The protected file's name.
     pub name: String,
     file: fmp12::File,
+    /// For [`WANTED`]: the file that refers to it, when not the current
+    /// one, and whether its account has full access.
+    opener: Option<(String, bool)>,
 }
 
 /// Another file that may be read.
@@ -146,6 +198,10 @@ struct Source {
     file: fmp12::File,
     /// The file's date and size on disk then; `None`: to read again.
     stamp: Option<Stamp>,
+    /// Its relationships delete records of further files.
+    leads: bool,
+    /// Its account has full access.
+    full_access: bool,
 }
 
 type Stamp = (std::time::SystemTime, u64);
@@ -180,11 +236,7 @@ impl State {
     /// file's data by reference comes through here (but
     /// [`App::reread_external`], for a file in use already).
     fn reference(&mut self, source: u32, path: &Path) -> Result<Reference, Closed> {
-        let file = fmstore::session::read_path(path)
-            .ok()
-            .filter(|b| !fmp12::ear::is_encrypted(b))
-            .and_then(|b| fmp12::File::from_bytes(b).ok())
-            .ok_or(Closed::Unreadable)?;
+        let file = readable(path).ok_or(Closed::Unreadable)?;
         let path = full(path);
         let known = self.access.get(&source).filter(|(p, _)| *p == path);
         let (full, session) = match known.map(|(_, a)| a.clone()) {
@@ -234,17 +286,29 @@ impl State {
     /// Writes the files of the changed records ([`Database::save_foreign`])
     /// unless they are among `busy` ([`App::busy_paths`]). None is
     /// written while one of them is seen not to be writable.
-    // ponytail: a write that fails after those checks (disk full, a file
-    // opened meanwhile) leaves the files before it written, and the
-    // message names them; undoing them would need a journal.
+    /// A write that fails after those checks (disk full, a file opened
+    /// meanwhile) has the files before it put back; the message names one
+    /// that could not be.
+    // ponytail: BaseCraft killed between two files leaves the first ones
+    // written, each whole; undoing them would need a journal on disk.
     pub(crate) fn save(&mut self, db: &mut Database, busy: &[PathBuf]) -> Result<(), Refusal> {
+        let mut paths = BTreeSet::new();
         for source in db.pending_sources() {
             if let Some(s) = self.sources.get_mut(&source) {
                 s.check(busy)?;
+                // The second would be written over the first.
+                if !paths.insert(full(&s.path)) {
+                    return Err(refusal(
+                        300,
+                        &s.name(),
+                        "est modifié par deux sources de données à la fois.",
+                        "is changed through two data sources at once.",
+                    ));
+                }
             }
         }
-        let mut saved: Vec<String> = Vec::new();
-        db.save_foreign(|source, other| {
+        let mut saved: Vec<(u32, Before)> = Vec::new();
+        let r = db.save_foreign(|source, other| {
             let r = match self.sources.get_mut(&source) {
                 Some(s) => s.save(other),
                 None => Err(refusal(
@@ -254,20 +318,145 @@ impl State {
                     "read-only.",
                 )),
             };
-            match (r, self.sources.get(&source)) {
-                (Ok(()), Some(s)) => saved.push(s.name()),
-                (r, _) => r?,
-            }
+            saved.push((source, r?));
             Ok(())
-        })
-        .map_err(|mut e: Refusal| {
-            if !saved.is_empty() {
+        });
+        r.map_err(|mut e: Refusal| {
+            let mut left = Vec::new();
+            for (source, before) in saved.into_iter().rev() {
+                if let Some(s) = self.sources.get_mut(&source)
+                    && s.put_back(before).is_err()
+                {
+                    left.push(s.name());
+                }
+            }
+            if !left.is_empty() {
                 let done = l("Déjà enregistré :", "Already saved:");
-                e.text = format!("{} {done} {}.", e.text, saved.join(", "));
+                e.text = format!("{} {done} {}.", e.text, left.join(", "));
             }
             e
         })
     }
+
+    /// The file data source `source` of `file`, one of the other files,
+    /// leads a deletion to ([`Database::reach`]): the one in use already,
+    /// else opened as `key`, for the account logged in to it in its window;
+    /// closed, for its automatic login's or the current session's. Nothing
+    /// is asked here: [`Self::wanted`] says what the user could answer.
+    // 🔸 SCH-05 §2.10: a protected file is asked about whatever its list of
+    // authorized files says, as for the current file's own sources.
+    fn further(&mut self, file: u32, source: u32, key: u32) -> engine::Further {
+        let s = self.sources.get(&file)?;
+        let from = full(&s.path);
+        let path = source_path(s.file.bytes(), s.path.parent(), source).ok()?;
+        let at = full(&path);
+        if at == from {
+            return Some((file, None));
+        }
+        let own = self.own.path.as_deref().map(full);
+        let known = match own.as_ref() == Some(&at) {
+            true => Some(0),
+            false => (self.sources.iter())
+                .find(|(_, s)| full(&s.path) == at)
+                .map(|(k, _)| *k),
+        };
+        let file = readable(&path)?;
+        let allowed = self.allowed.get(&(from.clone(), at.clone())).cloned();
+        let protected = fmstore::fileaccess::is_protected(file.bytes());
+        if protected && allowed.is_none() {
+            self.wanted = Some(Wanted {
+                from,
+                path,
+                file,
+                protected: Some((s.name(), s.full_access)),
+            });
+            return None;
+        }
+        if known.is_some() {
+            return known.map(|k| (k, None));
+        }
+        let enough = |db: &Database| !protected || db.own_full_access();
+        let window =
+            SESSIONS.with_borrow(|all| all.iter().find(|x| x.0 == at).map(|x| x.1.clone()));
+        let db = match window {
+            // One file, one session: no other account is tried.
+            Some(Some(s)) => Database::load_resumed(&file, &s).ok().filter(enough)?,
+            _ => {
+                let given = allowed.flatten();
+                let given = given.and_then(|s| Database::load_resumed(&file, &s).ok());
+                let login = self.own.login.as_ref();
+                let db = given
+                    .or_else(|| Database::load(&file).ok().filter(enough))
+                    .or_else(|| Database::load_as(&file, &login?.0, &login?.1).ok())
+                    .filter(enough);
+                let Some(db) = db else {
+                    self.wanted = Some(Wanted {
+                        from,
+                        path,
+                        file,
+                        protected: None,
+                    });
+                    return None;
+                };
+                db
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let db = {
+            let mut db = db;
+            if let Some(dir) = path.parent() {
+                db.read_external_containers(dir);
+            }
+            db
+        };
+        self.sources.insert(key, Source::new(path, file, &db));
+        Some((key, Some(db)))
+    }
+
+    /// The records of the other files open in another open file's windows,
+    /// by the table ids they have here.
+    pub(crate) fn open_there(&self, me: u64) -> Vec<(u32, u32)> {
+        let mut all = OPEN.with_borrow(Clone::clone);
+        all.retain(|o| o.0 != me);
+        if all.is_empty() {
+            return Vec::new();
+        }
+        let sources = self.sources.iter().map(|(s, x)| (*s, full(&x.path)));
+        let of = |(s, path): (u32, PathBuf)| {
+            let here = all.iter().filter(move |o| o.1 == path);
+            here.map(move |o| (fmp12::graph::external_id(s, o.2), o.3))
+                .collect::<Vec<_>>()
+        };
+        sources.flat_map(of).collect()
+    }
+
+    /// [`Self::further`] for a script's deletion, which asks nothing.
+    pub(crate) fn reach(&mut self, db: &mut Database, table: u32, records: &[usize]) {
+        db.reach(table, records, &mut |f, s, key| self.further(f, s, key));
+        self.wanted = None;
+    }
+
+    /// [`Self::open_there`] for the current file.
+    pub(crate) fn open_records(&self) -> Vec<(u32, u32)> {
+        self.open_there(self.own.window)
+    }
+
+    /// Whether the current file cannot be written: why.
+    pub(crate) fn own_read_only(&self) -> Option<String> {
+        let path = self.own.path.as_ref()?;
+        let meta = std::fs::metadata(path).ok()?;
+        let name = path.file_stem()?.to_string_lossy();
+        let why = || refusal(300, &name, "est en lecture seule.", "is read-only.");
+        meta.permissions().readonly().then(|| why().text)
+    }
+}
+
+/// The file at `path`, when it can be read without a password of its own.
+fn readable(path: &Path) -> Option<fmp12::File> {
+    fmstore::session::read_path(path)
+        .ok()
+        .filter(|b| !fmp12::ear::is_encrypted(b))
+        .and_then(|b| fmp12::File::from_bytes(b).ok())
 }
 
 /// SEC-06 §2.4; 🔸 our English words.
@@ -278,18 +467,57 @@ fn refused_text(opener: &str, protected: &str) -> String {
     format!("“{opener}.fmp12” is not authorized to open the protected file “{protected}.fmp12”.")
 }
 
+/// SCH-05 §2.10, the alerts of a deletion that leads to a missing file,
+/// and to a record its file refuses to delete; 🔸 our English words.
+pub(crate) fn missing_tables() -> &'static str {
+    l(
+        "Impossible d'effectuer cette opération car une ou plusieurs tables liées requises sont manquantes.",
+        "This operation could not be completed because one or more required related tables are missing.",
+    )
+}
+
+pub(crate) fn chain_denied() -> &'static str {
+    l(
+        "Cette opération n'a pu être effectuée car vous ne disposez pas des autorisations d'accès requises pour un ou plusieurs enregistrements.",
+        "This operation could not be completed because you do not have the access privileges required for one or more records.",
+    )
+}
+
 fn full(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
+/// A file before it was written, and the files placed beside it.
+struct Before {
+    file: fmp12::File,
+    placed: engine::Placed,
+}
+
 impl Source {
+    /// The file at `path`, just read as `db`.
+    fn new(path: PathBuf, file: fmp12::File, db: &Database) -> Source {
+        Source {
+            stamp: stamp(&path),
+            leads: db.deletes_further(),
+            full_access: db.own_full_access(),
+            path,
+            file,
+        }
+    }
+
     fn name(&self) -> String {
         let name = self.path.file_stem();
         name.map_or(String::new(), |s| s.to_string_lossy().into_owned())
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn save(&mut self, _: &Database) -> Result<(), Refusal> {
+    fn save(&mut self, _: &Database) -> Result<Before, Refusal> {
+        self.check(&[])?;
+        Err(self.failed(""))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn put_back(&mut self, _: Before) -> Result<(), Refusal> {
         self.check(&[])
     }
 
@@ -303,7 +531,6 @@ impl Source {
         ))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn failed(&self, e: impl ToString) -> Refusal {
         let e = e.to_string();
         refusal(800, &self.name(), &e, &e)
@@ -377,20 +604,46 @@ impl Source {
     /// swap whatever the in-place saves preference says: a failure leaves
     /// the file as it was.
     #[cfg(not(target_arch = "wasm32"))]
-    fn save(&mut self, db: &Database) -> Result<(), Refusal> {
+    fn save(&mut self, db: &Database) -> Result<Before, Refusal> {
         let bytes = db.save(&self.file).map_err(|e| self.failed(e))?;
         let file = self.file.replaced(bytes).map_err(|e| self.failed(e))?;
+        // The files of its containers first: the records refer to them.
+        let path = full(&self.path);
+        let (dir, mut placed) = (path.parent().unwrap_or(&path), Vec::new());
+        if let Err(e) = db.place_external_containers(dir, &mut placed) {
+            engine::remove_placed(dir, placed);
+            return Err(self.failed(e));
+        }
+        match self.write(file) {
+            Ok(file) => Ok(Before { file, placed }),
+            Err(e) => {
+                engine::remove_placed(dir, placed);
+                Err(e)
+            }
+        }
+    }
+
+    /// Undoes [`Self::save`], unless the file changed since.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn put_back(&mut self, before: Before) -> Result<(), Refusal> {
+        if let Err(e) = self.write(before.file) {
+            // What it has now is read again.
+            self.stamp = None;
+            return Err(e);
+        }
+        let path = full(&self.path);
+        engine::remove_placed(path.parent().unwrap_or(&path), before.placed);
+        Ok(())
+    }
+
+    /// Puts `file` in the place of this one, which is returned.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write(&mut self, file: fmp12::File) -> Result<fmp12::File, Refusal> {
         // ponytail: a program that opens or writes the file between this
         // check and the rename just after it is not seen (std has no
         // conditional rename), nor is one that read it and keeps no handle
         // on it.
         let (path, mut why) = (full(&self.path), None);
-        // The files of its containers first: the records refer to them.
-        let (dir, mut kept) = (path.parent().unwrap_or(&path), Vec::new());
-        if let Err(e) = db.place_external_containers(dir, &mut kept) {
-            engine::remove_placed(dir, kept);
-            return Err(self.failed(e));
-        }
         let written = fmstore::session::write_atomic_if(&path, file.bytes(), || {
             self.unchanged().map_err(|e| {
                 why = Some(e);
@@ -398,10 +651,9 @@ impl Source {
             })
         });
         if let Err(e) = written {
-            engine::remove_placed(dir, kept);
             return Err(why.unwrap_or_else(|| self.failed(e)));
         }
-        self.file = file;
+        let before = std::mem::replace(&mut self.file, file);
         self.stamp = stamp(&self.path);
         // Open in a window, which reads it before anything else.
         let idle = IDLE.with_borrow(|i| i.contains(&path));
@@ -411,7 +663,7 @@ impl Source {
                 w.push((path, self.file.bytes().to_vec()));
             });
         }
-        Ok(())
+        Ok(before)
     }
 }
 
@@ -420,6 +672,11 @@ impl App {
     /// occurrence of the open file or of Manage Database, one login dialog
     /// at a time, and gives them to both.
     pub(crate) fn external_tables(&mut self, ctx: &egui::Context) {
+        if let Some(d) = self.doc.as_mut() {
+            for key in d.db.forget_reached() {
+                self.external.sources.remove(&key);
+            }
+        }
         self.reread_external(ctx);
         self.locate_external();
         self.external_question(ctx);
@@ -500,9 +757,10 @@ impl App {
             return;
         };
         // FileMaker's words but the last: it asks once and for all.
+        let opener = q.opener.as_ref().map_or(&d.name, |o| &o.0);
         let text = format!(
             "{} {}",
-            refused_text(&d.name, &q.name),
+            refused_text(opener, &q.name),
             l(
                 "Voulez-vous l'autoriser pour cette session ? (Les privilèges d'accès intégral sont requis pour les deux fichiers)",
                 "Do you want to authorize it for this session? (Full access privileges are required for both files)",
@@ -518,10 +776,10 @@ impl App {
                 no |= ui.button(l("Non", "No")).clicked();
             });
         });
-        if no {
+        if no || yes && q.opener.as_ref().is_some_and(|o| !o.1) {
             let (source, name) = (q.source, q.name.clone());
             self.external_failed(source, u32::from(NOT_AUTHORIZED), &name);
-        } else if yes && d.db.own_full_access() {
+        } else if yes && (q.opener.is_some() || d.db.own_full_access()) {
             self.reference_allowed();
         } else if yes {
             // An account of the current file, only to verify it.
@@ -610,7 +868,13 @@ impl App {
             return;
         };
         self.publish_open(&path);
-        let idle = self.idle() && SHOWN.with_borrow(|s| s.contains(&path));
+        let session = d.and_then(|d| d.db.session().cloned());
+        SESSIONS.with_borrow_mut(|s| {
+            s.retain(|x| x.0 != path);
+            s.push((path.clone(), session));
+        });
+        let shown = FURTHER.get() || SHOWN.with_borrow(|s| s.contains(&path));
+        let idle = self.idle() && shown;
         #[cfg(not(target_arch = "wasm32"))]
         if idle {
             self.disk.close();
@@ -642,22 +906,16 @@ impl App {
     /// The records open in the windows of the other open files, by the
     /// table ids they have here.
     pub(crate) fn open_in_other_files(&self) -> Vec<(u32, u32)> {
-        let mut all = OPEN.with_borrow(Clone::clone);
-        all.retain(|o| o.0 != self.wins.file);
-        if all.is_empty() {
-            return Vec::new();
-        }
-        let own = self.doc.as_ref().and_then(|d| d.path.as_deref()).map(full);
-        let sources = self.external.sources.iter();
-        let sources: Vec<(u32, PathBuf)> = sources.map(|(s, x)| (*s, full(&x.path))).collect();
-        let mut out = Vec::new();
-        for (_, path, t, id) in all {
-            if own.as_ref() == Some(&path) {
-                out.push((t, id));
+        let mut out = self.external.open_there(self.wins.file);
+        let own = self.doc.as_ref().and_then(|d| d.path.as_deref());
+        OPEN.with_borrow(|all| {
+            let mut all = all.iter().filter(|o| o.0 != self.wins.file).peekable();
+            if all.peek().is_some()
+                && let Some(own) = own.map(full)
+            {
+                out.extend(all.filter(|o| o.1 == own).map(|o| (o.2, o.3)));
             }
-            let here = sources.iter().filter(|s| s.1 == path);
-            out.extend(here.map(|s| (fmp12::graph::external_id(s.0, t), id)));
-        }
+        });
         out
     }
 
@@ -846,6 +1104,7 @@ impl App {
                     }
                     #[cfg(target_arch = "wasm32")]
                     let _ = &mut db;
+                    (s.leads, s.full_access) = (db.deletes_further(), db.own_full_access());
                     let db = db.into_writable_external(source, &d.db.locale);
                     s.file = file;
                     self.external.files.insert(source, Ok(Arc::new(db)));
@@ -920,7 +1179,11 @@ impl App {
 
     /// The other files' records were `was` ([`script::foreign_ids`]), and
     /// the open ones `open` ([`Self::open_ids`]).
-    fn foreign_moved(&mut self, was: Vec<(u32, Vec<u32>)>, open: [Option<(u32, u32)>; 3]) {
+    pub(crate) fn foreign_moved(
+        &mut self,
+        was: Vec<(u32, Vec<u32>)>,
+        open: [Option<(u32, u32)>; 3],
+    ) {
         let Some(d) = self.doc.as_ref() else { return };
         let now = script::foreign_ids(&d.db);
         for ((t, was), (_, now)) in was.into_iter().zip(now).filter(|(a, b)| a != b) {
@@ -978,22 +1241,9 @@ impl App {
         if !self.or_later(ok, Self::delete_found_foreign) {
             return;
         }
-        let (Some(t), Some(o)) = (self.table(), self.occ()) else {
-            return;
-        };
-        let all = self.found(o).clone();
-        let Some(d) = self.doc.as_ref() else { return };
-        let may = d.db.deletable(t, &all);
-        // Queued while the records can be read.
-        let queued = self.trigger_queue.len();
-        if !may.is_empty() {
-            self.window_transaction("Deleted", t, &may);
-        }
-        let done = self.bulk_foreign(t, &all, true, |db| {
-            db.delete_records(t, &all);
-        });
-        if !done {
-            self.trigger_queue.truncate(queued);
+        if let (Some(t), Some(o)) = (self.table(), self.occ()) {
+            let all = self.found(o).clone();
+            self.delete_from(t, &all);
         }
     }
 
@@ -1001,21 +1251,10 @@ impl App {
     /// part of the edit of the layout's record, as [`Self::delete_row`]'s.
     /// It is pending in that file, which the commit writes.
     pub(crate) fn delete_foreign_row(&mut self, t: u32, r: usize) {
-        let at = self.layout_record();
         // A master-detail row's record may be the layout's own.
-        if at.is_none_or(|at| at == (t, r)) {
-            return self.delete_foreign(t, r);
-        }
-        let was = self.editing;
-        self.editing = was.or(at);
-        self.change_foreign(|db| {
-            db.delete_record(t, r);
-        });
-        if (self.doc.as_ref()).is_some_and(|d| d.db.access.denied.is_some()) {
-            self.editing = was;
-        } else if self.editing.is_none() {
-            // That file's cascades took the layout's record too.
-            self.commit_foreign();
+        match self.layout_record().is_none_or(|at| at == (t, r)) {
+            true => self.delete_foreign(t, r),
+            false => self.delete_row(t, r),
         }
     }
 
@@ -1023,41 +1262,114 @@ impl App {
     /// the record stays when it cannot be. What is being edited is
     /// committed first: the two go to the same file.
     pub(crate) fn delete_foreign(&mut self, t: u32, r: usize) {
-        let records = move |a: &Self| -> Vec<u32> {
-            let t = a.doc.as_ref().and_then(|d| d.db.table(t));
-            t.map_or(Vec::new(), |t| t.records.iter().map(|r| r.id).collect())
-        };
-        let id = records(self).get(r).copied();
+        let ids = self.record_ids(t, &[r]);
         let ok = self.commit_record();
-        let again = move |a: &mut Self| {
-            if let Some(r) = records(a).iter().position(|x| Some(*x) == id) {
-                a.delete_foreign(t, r);
+        let again = {
+            let ids = ids.clone();
+            move |a: &mut Self| {
+                if let [r] = a.records_with(t, &ids)[..] {
+                    a.delete_foreign(t, r);
+                }
             }
         };
         if !self.or_later(ok, again) {
             return;
         }
         // OnRecordCommit's script may have deleted records, this one too.
-        let Some(r) = records(self).iter().position(|x| Some(*x) == id) else {
-            return;
-        };
-        let (ids, current) = (self.found_ids(), self.current.clone());
-        // Queued while the record can be read; refused, nothing went.
-        let queued = self.trigger_queue.len();
-        self.window_transaction("Deleted", t, &[r]);
-        self.change_foreign(|db| {
-            db.delete_record(t, r);
-        });
-        if (self.doc.as_ref()).is_some_and(|d| d.db.access.denied.is_some()) {
-            self.trigger_queue.truncate(queued);
-            return;
+        let r = self.records_with(t, &ids);
+        if !r.is_empty() {
+            self.delete_from(t, &r);
         }
-        if let Err(e) = self.write_foreign() {
-            self.trigger_queue.truncate(queued);
-            self.revert_foreign();
-            self.messages.push((String::new(), e.text));
-            self.current = current;
-            self.restore_found(ids);
+    }
+
+    /// The ids of `records` of table `t`, and back.
+    pub(crate) fn record_ids(&self, t: u32, records: &[usize]) -> Vec<u32> {
+        let rows = self.doc.as_ref().and_then(|d| d.db.table(t));
+        let rows = rows.map_or(&[][..], |t| &t.records);
+        let id = |r: &usize| rows.get(*r).map(|r| r.id);
+        records.iter().filter_map(id).collect()
+    }
+
+    pub(crate) fn records_with(&self, t: u32, ids: &[u32]) -> Vec<usize> {
+        let rows = self.doc.as_ref().and_then(|d| d.db.table(t));
+        let rows = rows.map_or(&[][..], |t| &t.records);
+        let at: std::collections::HashMap<u32, usize> =
+            rows.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
+        ids.iter().filter_map(|id| at.get(id).copied()).collect()
+    }
+
+    /// The current file as [`State::further`] needs it.
+    pub(crate) fn own_file(&self) -> Own {
+        Own {
+            path: self.doc.as_ref().and_then(|d| d.path.clone()),
+            login: self.session_login(),
+            window: self.wins.file,
+        }
+    }
+
+    /// SCH-05 §2.10: before a deletion of `records` of `t`, opens the
+    /// further files it leads to. False when the user is asked about one
+    /// first (its login, a protected file): `again` is done once it is
+    /// opened, and nothing when it is not.
+    pub(crate) fn reach(
+        &mut self,
+        t: u32,
+        records: &[usize],
+        again: impl FnOnce(&mut App) + 'static,
+    ) -> bool {
+        self.external.own = self.own_file();
+        let Some(d) = self.doc.as_mut() else {
+            return true;
+        };
+        let external = &mut self.external;
+        external.wanted = None;
+        d.db.reach(t, records, &mut |f, s, key| external.further(f, s, key));
+        let Some(w) = external.wanted.take() else {
+            return true;
+        };
+        // Tried again once answered, not refused.
+        d.db.forget_reached()
+            .iter()
+            .for_each(|k| drop(external.sources.remove(k)));
+        external.asked = Some((w.from, full(&w.path)));
+        external.again = Some(Box::new(again));
+        let name = w.path.file_stem().unwrap_or_default();
+        let name = name.to_string_lossy().into_owned();
+        match w.protected {
+            Some(opener) => {
+                external.question = Some(Question {
+                    source: WANTED,
+                    path: w.path,
+                    name,
+                    file: w.file,
+                    opener: Some(opener),
+                });
+            }
+            None => {
+                self.ask_login(name, w.file);
+                if let Some(l) = self.security.login.as_mut() {
+                    l.path = Some(w.path);
+                    l.source = Some(WANTED);
+                }
+            }
+        }
+        false
+    }
+
+    /// The user answered for a [`Wanted`] file: its account, or `None` when
+    /// it stays closed, and then nothing is deleted.
+    fn wanted_answered(&mut self, db: Option<&Database>) {
+        self.external.question = None;
+        let (asked, again) = (self.external.asked.take(), self.external.again.take());
+        match (db, asked, again) {
+            (Some(db), Some(asked), Some(again)) => {
+                self.external.allowed.insert(asked, db.session().cloned());
+                again(self);
+            }
+            _ => {
+                let text = missing_tables().to_string();
+                self.messages.push((String::new(), text));
+            }
         }
     }
 
@@ -1093,6 +1405,7 @@ impl App {
                     path: path.to_path_buf(),
                     name,
                     file: *file,
+                    opener: None,
                 });
             }
         }
@@ -1150,6 +1463,9 @@ impl App {
         mut db: Database,
         file: fmp12::File,
     ) {
+        if source == WANTED {
+            return self.wanted_answered(Some(&db));
+        }
         // Refused until now: the user has just allowed it.
         if let Some((_, a @ Access::Refused)) = self.external.access.get_mut(&source) {
             *a = Access::Allowed(db.session().cloned());
@@ -1168,18 +1484,18 @@ impl App {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = &mut db;
-        let db = db.into_writable_external(source, &d.db.locale);
+        let made = |path, file| Source::new(path, file, &db);
         if let Some(path) = path {
-            let (path, stamp) = (path.to_path_buf(), stamp(path));
+            let path = path.to_path_buf();
             // SCH-05 §2.7 (X20): listed as Open File « masqué » does.
             if let Some(e) = self.engine.as_mut()
                 && !e.more.open_sources.iter().any(|(_, p)| *p == path)
             {
                 e.more.open_sources.push((source, path.clone()));
             }
-            let s = Source { path, file, stamp };
-            self.external.sources.insert(source, s);
+            self.external.sources.insert(source, made(path, file));
         }
+        let db = db.into_writable_external(source, &d.db.locale);
         self.external.files.insert(source, Ok(Arc::new(db)));
         self.external.fresh.insert(source);
         self.external.changed = true;
@@ -1189,6 +1505,9 @@ impl App {
     /// readable, 212 login refused (no alert after the login dialog), 825
     /// protected and not allowed (SEC-06 §2.4).
     pub(crate) fn external_failed(&mut self, source: u32, code: u32, name: &str) {
+        if source == WANTED {
+            return self.wanted_answered(None);
+        }
         if code != 212 {
             // SCH-05 §2.7 (X26); 🔸 our English words.
             let opener = self.doc.as_ref().map_or("", |d| &d.name);

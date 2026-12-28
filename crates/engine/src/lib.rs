@@ -484,6 +484,9 @@ pub struct Database {
     /// The other files whose tables this file's occurrences show, set by
     /// the application ([`Database::attach_external`]).
     pub external: ExternalFiles,
+    /// The further files a cascading delete reached, kept in
+    /// [`Self::external`] too ([`Database::reach`]).
+    pub reached: Reached,
     /// SCH-05 §2.7: for each occurrence of a file that could not be opened,
     /// a table with no field and no record, so that its layouts show 0 / 0.
     pub closed: Vec<Table>,
@@ -796,7 +799,7 @@ impl CustomFunctions {
     }
 }
 
-pub use external::{ExternalFiles, Origin};
+pub use external::{ExternalFiles, Further, Origin, Reached, TABLES_MISSING};
 
 pub use access::{
     ADMIN_ACCOUNT, Action, DENIED_MESSAGE, FIELD_DENIED, NO_ACCESS_TEXT, NO_ACCOUNT, PRIVILEGES,
@@ -1029,6 +1032,7 @@ impl Database {
             windows: Windows::default(),
             external_lists: Default::default(),
             external: Default::default(),
+            reached: Default::default(),
             closed: Vec::new(),
             origin: None,
             joins: Default::default(),
@@ -1238,6 +1242,7 @@ impl Database {
         fresh.visited = std::mem::take(&mut self.visited);
         fresh.external_lists = std::mem::take(&mut self.external_lists);
         fresh.external = std::mem::take(&mut self.external);
+        fresh.reached = std::mem::take(&mut self.reached);
         fresh.scripts = std::mem::take(&mut self.scripts);
         fresh.closed = std::mem::take(&mut self.closed);
         // A full-access script's step or a layout command may reload twice.
@@ -3124,44 +3129,47 @@ impl Database {
     }
 
     /// Deletes `records` of `table` and, as FileMaker does, the records
-    /// related through relationships set to delete them (and so on). One
-    /// the account may not delete stays. Returns the deleted records as
-    /// (table, record id).
+    /// related through relationships set to delete them (and so on), in
+    /// other files too (pending there). One the account may not delete, or
+    /// whose related records may not all go, stays. Returns the deleted
+    /// records as (table, record id).
     pub fn delete_records(&mut self, table: u32, records: &[usize]) -> Vec<(u32, u32)> {
-        if self.foreign(table).is_some() {
-            return self.delete_foreign(table, records);
-        }
         let n = self.table(table).map_or(0, |t| t.records.len());
         let records: Vec<usize> = records.iter().copied().filter(|&r| r < n).collect();
-        self.remove_records(table, &records, true)
-            .into_iter()
-            .map(|(t, _, id)| (t, id))
-            .collect()
+        let doomed = self.doomed_records(table, &records, true);
+        if self.delete_doomed_foreign(&doomed).is_none() {
+            return Vec::new();
+        }
+        self.take_doomed(&doomed);
+        doomed.into_iter().map(|(t, _, id)| (t, id)).collect()
     }
 
-    /// Those of `records` (indexes) of `table` the account may delete, with
-    /// every record their relationships delete too: one it may not delete
-    /// keeps its parent (FileMaker 26: 200, nothing deleted).
+    /// Those of `records` (indexes) of `table` the account may delete: none
+    /// of them when their relationships delete a record, in this file or
+    /// another, that its file's account may not (SCH-05 §2.10, X46–X48:
+    /// nothing goes, whatever the others lead to), or lead to a missing
+    /// file. Why: [`Self::delete_error`].
+    // 🔸 The records it may not delete themselves stay and the others go:
+    // the specs do not say.
     pub fn deletable(&self, table: u32, records: &[usize]) -> Vec<usize> {
         let may = |t: u32, r: usize| self.can(Action::Delete, t, Some(r));
         let mut out: Vec<usize> = records.iter().copied().filter(|&r| may(table, r)).collect();
         // Another file has its own account.
         let full = self.full_access();
-        if self.foreign(table).is_some() {
-            return self.deletable_foreign(table, &out);
-        }
-        if full && self.external.is_empty() {
+        if full && self.alone() {
             return out;
         }
-        let free = |rs: &[usize]| {
-            let doomed = self.doomed(table, rs, true);
-            // The first ones are `rs`.
-            doomed.iter().skip(rs.len()).all(|&(t, r, _)| {
-                full && self.foreign(t).is_none() || self.may(Action::Delete, t, Some(r))
+        let asked: BTreeSet<usize> = out.iter().copied().collect();
+        let chain = external::Chains::new(self).follow(table, &out);
+        let free = chain.is_ok_and(|all| {
+            all.iter().all(|&(t, r, _)| {
+                t == table && asked.contains(&r)
+                    || full && fmp12::graph::external_source(t).is_none()
+                    || self.may(Action::Delete, t, Some(r))
             })
-        };
-        if !free(&out) {
-            out.retain(|&r| free(&[r]));
+        });
+        if !free {
+            out.clear();
         }
         out
     }
@@ -3208,16 +3216,23 @@ impl Database {
         cascade: bool,
     ) -> Vec<(u32, usize, u32)> {
         let may;
-        let records = if cascade && !(self.full_access() && self.external.is_empty()) {
+        let records = if cascade && !(self.full_access() && self.alone()) {
             may = self.deletable(table, records);
             if may.len() < records.len() {
-                self.access.denied = Some(RECORD_DENIED);
+                self.access.denied = Some(self.delete_error(table, records));
             }
             &may
         } else {
             records
         };
-        self.doomed(table, records, cascade)
+        if cascade {
+            let chains = external::Chains::new(self).follow(table, records);
+            return chains.unwrap_or_default();
+        }
+        let own = self.tables.iter().find(|t| t.id == table);
+        let rows = own.map_or(&[][..], |t| &t.records);
+        let row = |&r: &usize| Some((table, r, rows.get(r)?.id));
+        records.iter().filter_map(row).collect()
     }
 
     /// Takes this file's records of `gone`.
@@ -3244,54 +3259,6 @@ impl Database {
         gone.iter()
             .filter_map(|&(t, r, _)| Some((t, r, taken.remove(&(t, r))?)))
             .collect()
-    }
-
-    /// What [`Self::remove_records`] removes: `records`, then the others.
-    fn doomed(&self, table: u32, records: &[usize], cascade: bool) -> Vec<(u32, usize, u32)> {
-        let mut gone: Vec<(u32, usize, u32)> = Vec::new();
-        let mut at: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
-        let mut add = |gone: &mut Vec<(u32, usize, u32)>, t: &Table, r: usize| {
-            if let Some(rec) = t.records.get(r)
-                && at.entry(t.id).or_default().insert(r)
-            {
-                gone.push((t.id, r, rec.id));
-            }
-        };
-        if let Some(t) = self.tables.iter().find(|t| t.id == table) {
-            for &r in records {
-                add(&mut gone, t, r);
-            }
-        }
-        // Nothing moves until the end: indexes stay good while following.
-        // The records found last are followed together, one pass over a
-        // related table for all of them.
-        let _file = access::ForFile::enter();
-        let mut done = 0;
-        while cascade && done < gone.len() {
-            let mut last: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
-            for &(t, r, _) in &gone[done..] {
-                last.entry(t).or_default().push(r);
-            }
-            done = gone.len();
-            for rel in &self.relationships {
-                for (a, b, delete) in [
-                    (rel.left, rel.right, rel.right_cascade_delete()),
-                    (rel.right, rel.left, rel.left_cascade_delete()),
-                ] {
-                    let from = self.table_of(a).and_then(|x| last.get(&x.id));
-                    let Some(from) = from.filter(|_| delete) else {
-                        continue;
-                    };
-                    let Some(tb) = self.table_of(b) else {
-                        continue;
-                    };
-                    for j in self.hop(a, from, b, rel) {
-                        add(&mut gone, tb, j);
-                    }
-                }
-            }
-        }
-        gone
     }
 
     /// Puts records [`Self::take_records`] gave back into `table`, at their
@@ -5395,6 +5362,7 @@ pub(crate) mod tests {
             windows: Default::default(),
             external_lists: Default::default(),
             external: Default::default(),
+            reached: Default::default(),
             closed: Vec::new(),
             origin: None,
             joins: Default::default(),

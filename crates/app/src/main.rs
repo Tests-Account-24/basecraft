@@ -1576,6 +1576,7 @@ impl App {
         let other_windows = self.other_windows();
         let open_files = self.busy_paths();
         let open_records = self.open_in_other_files();
+        self.external.own = self.own_file();
         let open = self.open_ids();
         let triggers_off = self.triggers_off();
         let d = self.doc.as_mut()?;
@@ -4382,6 +4383,13 @@ impl script::Host for AppHost<'_> {
     fn save_external(&mut self) -> Result<(), (u32, String)> {
         let r = self.external.save(self.db, &self.open_files);
         r.map_err(|e| (e.code, e.text))
+    }
+    fn reach(&mut self, table: u32, records: &[usize]) {
+        self.external.reach(self.db, table, records);
+        self.open_records.extend(self.external.open_records());
+    }
+    fn read_only(&mut self) -> bool {
+        self.external.own_read_only().is_some()
     }
     /// The user's new record fails its validation: the run stops, and the
     /// alert shows as for any other way of leaving it
