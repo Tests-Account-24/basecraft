@@ -328,7 +328,9 @@ fn find_mode_operators_constrain_extend() {
     let mut h = harness_for(app);
     h.run_steps(3);
     // Last Name: where Browse mode shows it.
-    let last = h.get_by_label("Last Name").rect();
+    let last = h
+        .get_by_role_and_label(egui::accesskit::Role::TextInput, "Last Name")
+        .rect();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
     h.run_steps(3);
     assert_eq!(h.state().mode(), Mode::Find);
@@ -514,7 +516,9 @@ fn undo_redo_and_insert_menu() {
     };
     let _ = fields;
     // First Name: retype it, leave it.
-    let job = h.get_by_label("First Name").rect();
+    let job = h
+        .get_by_role_and_label(egui::accesskit::Role::TextInput, "First Name")
+        .rect();
     press(&mut h, job.center(), egui::PointerButton::Primary);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Text("Countess".into()));

@@ -1,7 +1,7 @@
-//! The Accessibility Inspector's values (APP-13 v1.3.1 §2.6) given to
-//! screen readers in Browse and Find mode: an object's title, else its
-//! label's text, as its name; its help as its description. Nothing is
-//! drawn, and no area takes the pointer.
+//! The Accessibility Inspector's values (APP-13 v1.4 §2.6.2) given to
+//! screen readers in Browse and Find mode: an object's label's text, else
+//! its title, as its name (never its field's name); its help as its
+//! description. Nothing is drawn, and no area takes the pointer.
 
 use eframe::egui::{self, Id, Rect, accesskit};
 use fmp12::layouts::{Layout, LayoutObject, kind};
@@ -126,9 +126,7 @@ pub fn speak(
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         Some(text).filter(|s| !s.is_empty())
     };
-    // 🔸 Which of the title and the label FileMaker tells first is not
-    // known.
-    let name = eval(&o.acc_title).or_else(label);
+    let name = label().or_else(|| eval(&o.acc_title));
     let help = eval(&o.acc_help);
     if name.is_none() && help.is_none() {
         return;
@@ -137,14 +135,23 @@ pub fn speak(
     let mut ids = widgets(ui, doc, s);
     ids.retain(|id| ctx.has_accesskit_node(*id));
     let own = chrome::object_id(ui, o, s.rect);
-    let made = ids.is_empty() && !ctx.has_accesskit_node(own);
-    if ids.is_empty() {
+    // Without a widget, its own node ([`chrome::object_node`]'s): a group,
+    // as AccessKit leaves a generic container out of what is told.
+    let alone = ids.is_empty();
+    let made = alone && !ctx.has_accesskit_node(own);
+    if alone {
         ids.push(own);
     }
     for id in ids {
         ctx.accesskit_node_builder(id, |n| {
-            if made {
+            // (A text without a name of its own stays a text.)
+            if alone && (made || name.is_some() || o.kind != kind::TEXT) {
                 n.set_role(accesskit::Role::Group);
+            }
+            if alone && o.kind == kind::FIELD {
+                n.clear_label();
+            }
+            if made {
                 n.set_bounds(accesskit::Rect {
                     x0: s.rect.min.x.into(),
                     y0: s.rect.min.y.into(),

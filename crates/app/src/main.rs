@@ -3866,12 +3866,20 @@ impl App {
                             || !o.text_runs.is_empty()
                         {
                             let live = o.live_text();
-                            draw_text(&painter, o, lk, r, |s| {
+                            let words = |s: &str| {
                                 if !live {
                                     return s.to_string();
                                 }
                                 live_words(doc, &globals, o, s, cto, rec, found_set)
-                            });
+                            };
+                            draw_text(&painter, o, lk, r, words);
+                            if let Some(s) = o
+                                .text
+                                .as_deref()
+                                .filter(|_| o.kind == fmp12::layouts::kind::TEXT)
+                            {
+                                chrome::text_node(ui, o, lk, r, || words(s));
+                            }
                             continue;
                         }
                         let owner = owner(doc);
@@ -4659,7 +4667,14 @@ fn draw_object(
     dirty: &mut bool,
     events: &mut Vec<(u64, u16)>,
 ) {
-    chrome::object_node(ui, doc, o, lk, r);
+    match o
+        .text
+        .as_deref()
+        .filter(|_| o.kind == fmp12::layouts::kind::TEXT)
+    {
+        Some(s) => chrome::text_node(ui, o, lk, r, || s.to_string()),
+        None => chrome::object_node(ui, doc, o, lk, r),
+    }
     // LAY-08: fields, text, rectangles, lines, ovals and pictures from
     // the display list.
     if o.kind != 1 {

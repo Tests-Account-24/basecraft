@@ -484,7 +484,7 @@ fn accessibility_inspector() {
     ds(&mut h).duplicate();
     assert_eq!(linked(&mut h, &before), both, "duplicated");
 
-    // Saved and reopened; the label deleted, its link goes.
+    // Saved and reopened.
     let save = |h: &mut H| {
         let app = h.state_mut();
         let d = app.doc.as_mut().unwrap();
@@ -505,17 +505,55 @@ fn accessibility_inspector() {
     assert_eq!(o.acc_help.as_deref(), Some(&[0x13, 2, 0x12, 0x18, 0][..]));
     let calcs = (source(&mut h, o.acc_title), source(&mut h, o.acc_help));
     assert_eq!((calcs, o.label_key), (both.clone(), Some(103)), "saved");
+    // v1.4 §2.6.2 (I22): the label deleted, the field shows and copies
+    // none, its link left as it is; an object made after does not become
+    // its label, even one that would get the id.
     ds(&mut h).select([103]);
     ds(&mut h).delete_selection();
+    ds(&mut h).select([100]);
+    h.run_steps(2);
+    assert!(button(&h, "Cliquer pour sélectionner..."));
+    let copied = |h: &mut H| {
+        let app = h.state_mut();
+        let (ds, d) = (app.designer.as_ref().unwrap(), app.doc.as_ref().unwrap());
+        crate::fmclip::copy_layout(ds, d, None);
+        crate::fmclip::snippet(None).unwrap()
+    };
+    let xml = copied(&mut h);
+    assert!(xml.contains(" LabelKey=\"0\""), "{xml}");
     let o = save(&mut h);
     let calcs = (source(&mut h, o.acc_title), source(&mut h, o.acc_help));
-    assert_eq!((calcs, o.label_key), (both, None), "label deleted");
+    assert_eq!((calcs, o.label_key), (both, Some(103)), "label deleted");
+    let xml = {
+        let d = h.state().doc.as_ref().unwrap();
+        let b = crate::saved_bytes(d, None).unwrap();
+        let f = fmp12::File::from_bytes(b).unwrap();
+        script::xmlcopy::save_as_xml(&f, "f.fmp12", false, false, &[]).unwrap()
+    };
+    assert!(xml.contains("<Label>103</Label>"));
+    // Undone after the save too, the text is back, and labels it.
+    ds(&mut h).undo();
+    ds(&mut h).select([100]);
+    h.run_steps(2);
+    assert!(button(&h, "pc"));
+    let xml = copied(&mut h);
+    let key = object(&mut h, 100).label_key.unwrap();
+    let text = object(&mut h, key).text;
+    assert_eq!(text.as_deref(), Some("pc"));
+    assert!(!xml.contains(" LabelKey=\"0\""), "{xml}");
+    let dead = ids(&mut h).into_iter().max().unwrap() + 1;
+    let all = &mut ds(&mut h).layout.objects;
+    all.iter_mut().find(|o| o.id == 100).unwrap().label_key = Some(dead);
+    ds(&mut h).select([101]);
+    ds(&mut h).duplicate();
+    assert!(!ids(&mut h).contains(&dead));
+    assert_eq!(save(&mut h).label_key, Some(dead));
     crate::prefs::set_flag(crate::prefs::A11Y_INSPECTOR, false);
     crate::i18n::set_french(None);
 }
 
-/// §2.6's values in Browse and Find mode: the title, else the label's
-/// text, names the object for screen readers, the help describes it; a
+/// §2.6.2 (I20, I21) in Browse and Find mode: the label's text, else the
+/// title, names the object for screen readers, the help describes it; a
 /// concealed field's content is not told, by itself or by a formula.
 #[test]
 fn accessibility_values_told() {
@@ -539,6 +577,8 @@ fn accessibility_values_told() {
     let l = &mut app.doc.as_mut().unwrap().layouts[i];
     for o in &mut l.objects {
         match o.id {
+            // The label wins.
+            100 => o.acc_title = plain.clone(),
             101 => (o.acc_title, o.acc_help) = (plain.clone(), help.clone()),
             102 => {
                 o.field_flags |= CONCEALED;
@@ -576,4 +616,42 @@ fn accessibility_values_told() {
     h.run_steps(4);
     assert_eq!(h.state().mode(), Mode::Find);
     told(&h, true);
+}
+
+/// §2.6.2: a field nobody can type in is told by its label too, and one
+/// whose label was deleted has no name; the texts are elements of their
+/// own, with or without character styles; no field's name is told.
+#[test]
+fn accessibility_of_fields_without_an_editor() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut app = labelled();
+    let i = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[i];
+    let mut styled = l.objects.iter().find(|o| o.id == 103).unwrap().clone();
+    styled.id = 104;
+    styled.text = Some("Page {{1015}}".into());
+    (styled.bounds.top, styled.bounds.bottom) = (300.0, 320.0);
+    l.objects.push(styled);
+    for o in &mut l.objects {
+        match o.id {
+            100 => o.field_flags |= fmstore::layouts::FO_BROWSE_VIEW,
+            101 => o.label_key = Some(999),
+            _ => {}
+        }
+    }
+    let mut h = crate::ui_tests::harness_for(app);
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Group, "pc");
+    h.get_by_role_and_label(Role::Label, "pc");
+    h.get_by_role_and_label(Role::Label, "Page ?");
+    // As AccessKit's own filter leaves out what is not told.
+    for n in h.query_all(egui_kittest::kittest::by()) {
+        let a = n.accesskit_node();
+        let name = a.data().label().unwrap_or_default();
+        assert!(
+            a.role() == Role::GenericContainer || !name.contains("::"),
+            "{name}"
+        );
+    }
 }

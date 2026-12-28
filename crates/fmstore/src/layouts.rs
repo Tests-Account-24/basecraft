@@ -3725,7 +3725,14 @@ fn add_in(
     let new = obj
         .id
         .filter(|&i| i > floor && !used(i))
-        .unwrap_or(last + 1);
+        .unwrap_or_else(|| {
+            // APP-13 v1.4 §2.6.2: not the id of a deleted label.
+            let mut i = last + 1;
+            while objs.objects.iter().any(|o| o.label_key() == Some(i)) {
+                i += 1;
+            }
+            i
+        });
     record.set(2, Value::Int(u64::from(new)));
     if portal.is_some() {
         let f = record.int(3).unwrap_or(OBJ_FLAGS) | IN_PORTAL;
