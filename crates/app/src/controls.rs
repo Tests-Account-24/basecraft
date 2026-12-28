@@ -33,6 +33,8 @@ pub(crate) enum Pick {
     Ask(Ask),
 }
 
+type Sorted = Vec<(Vec<u8>, usize)>;
+
 /// An open list's row at hand and what was typed to reach it.
 #[derive(Clone, Default)]
 struct AtHand {
@@ -46,7 +48,7 @@ struct AtHand {
     typed_at: f64,
     /// The values' collation keys in order, with their rows: made at the
     /// first key typed.
-    sorted: Option<std::sync::Arc<Vec<(Vec<u8>, usize)>>>,
+    sorted: Option<std::sync::Arc<Sorted>>,
     /// What had the keyboard before, given back after a choice by keyboard.
     before: Option<egui::Id>,
 }
@@ -177,7 +179,7 @@ pub(crate) fn list_rows(
                 if let Some((_, lang)) = typing {
                     let sorted = at.sorted.get_or_insert_with(|| {
                         let key = |(i, v)| (primary(lang, &label(v)), i);
-                        let mut all: Vec<_> = values.iter().enumerate().map(key).collect();
+                        let mut all: Sorted = values.iter().enumerate().map(key).collect();
                         all.sort();
                         all.into()
                     });
