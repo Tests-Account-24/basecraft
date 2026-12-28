@@ -3678,7 +3678,12 @@ pub fn typed_in(raw: &str, dt: DataType, loc: &fmp12::schema::Locale) -> Value {
     if dt == DataType::Date && loc.no_dates && !raw.trim().is_empty() {
         return unread();
     }
-    typed(&to_us(raw, dt, loc), dt)
+    match typed(&to_us(raw, dt, loc), dt) {
+        // A date field's text that is no date (CAL-04 §2.5, FE07): `?`,
+        // its text as text.
+        Value::Text(_) if dt == DataType::Date && !raw.trim().is_empty() => unread(),
+        v => v,
+    }
 }
 
 /// Rewrites a stored value from the file's formats into the US formats
