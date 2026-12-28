@@ -462,16 +462,10 @@ fn an_open_list_draws_the_rows_in_sight() {
         all.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap()
     }
     let open = |h: &mut Harness<'_, App>| {
-        // Entering the field opens it; in the field, Escape.
-        if h.ctx.memory(|m| m.focused()).is_some() {
-            h.key_press(egui::Key::Escape);
-        } else {
-            let at = combo(h).center();
-            crate::journey_tests::press(h, at);
-        }
+        // A click in the field opens it.
+        let at = combo(h).center();
+        crate::journey_tests::press(h, at);
         h.run_steps(3);
-        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-        h.run_steps(1);
     };
     // The rows in the tree, and those in sight.
     let rows = |h: &Harness<'_, App>| -> Vec<(String, egui::Rect)> {

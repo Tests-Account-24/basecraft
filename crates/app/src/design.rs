@@ -104,8 +104,8 @@ pub(crate) const CONTROLS: [(u64, u32, &str); 7] = [
 /// LAY-13 §2.1: what *Insertion › Rubrique/Contrôle* gives each item of
 /// [`CONTROLS`] (8.1, height; all 253 wide). 8.1 without `0x100000`,
 /// which FileMaker sets on the edit box and the pop-up menu but whose
-/// meaning is 🔸; `0x80000` with [`field_flags::ARROW`] is the arrow or
-/// calendar icon option (🔸 which of the two bits).
+/// meaning is 🔸; [`field_flags::ARROW`] is the arrow or calendar icon
+/// option (LAY-15 §2.1), `0x80000` a bit set with it (🔸 its meaning).
 const INSERTED: [(u64, f64); 7] = [
     (field_flags::FO_DEFAULT, 32.0),
     (
@@ -4531,6 +4531,10 @@ impl Designer {
                 };
                 x.style_raw = theme::with_object_type(&x.style_raw, ty);
                 x.field_flags &= !field_flags::CONCEALED;
+                if display == 6 {
+                    // LAY-15 §2.1.
+                    x.field_flags &= !(field_flags::AUTO_COMPLETE | field_flags::EDIT_VALUES);
+                }
                 if i == last {
                     x.field_flags |= field_flags::CONCEALED;
                 }
@@ -4572,6 +4576,35 @@ impl Designer {
                 {
                     x.value_list = vl;
                 }
+            }
+        }
+        // LAY-15 §2.1: the options of a list control and of a calendar.
+        let arrow = "Include arrow to show and hide list";
+        let edit = ("Allow editing of value list", field_flags::EDIT_VALUES);
+        let options: &[(&str, u64)] = match o.display {
+            1 => &[
+                (arrow, field_flags::ARROW),
+                ("Auto-complete using value list", field_flags::AUTO_COMPLETE),
+                edit,
+            ],
+            2 => &[
+                (arrow, field_flags::ARROW),
+                ("Allow entry of other values", field_flags::OTHER),
+                edit,
+            ],
+            6 => &[("Include icon to show and hide calendar", field_flags::ARROW)],
+            _ => &[],
+        };
+        for &(name, bit) in options {
+            let mut on = o.field_flags & bit != 0;
+            if ui.checkbox(&mut on, panes::t(name)).changed() {
+                self.each_field(ids, "list_option", |x| {
+                    x.field_flags = if on {
+                        x.field_flags | bit
+                    } else {
+                        x.field_flags & !bit
+                    };
+                });
             }
         }
         // FND-07 §2.1: Behavior › « Inclure la rubrique dans la recherche
@@ -6343,8 +6376,9 @@ fn paint_object(
             // checkboxes, a circle for radio buttons, a calendar mark.
             let c = lk.content_rect(r);
             let mark = Stroke::new(1.0, Color32::from_gray(90));
+            let arrow = o.field_flags & field_flags::ARROW != 0;
             match o.display {
-                1 | 2 => {
+                1 | 2 if arrow => {
                     let x = c.right() - 6.0;
                     let y = c.center().y;
                     painter.add(egui::Shape::convex_polygon(
@@ -6367,7 +6401,7 @@ fn paint_object(
                 4 => {
                     painter.circle_stroke(c.left_center() + Vec2::new(5.0, 0.0), 5.0, mark);
                 }
-                6 => {
+                6 if arrow => {
                     let b = Rect::from_center_size(
                         egui::pos2(c.right() - 7.0, c.center().y),
                         Vec2::splat(10.0),

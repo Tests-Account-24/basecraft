@@ -750,11 +750,15 @@ pub fn segment_highlight(painter: &egui::Painter, l: &Layout, o: &LayoutObject, 
 /// *Retour* moves on with Return too, while it has the keyboard focus.
 /// egui has one Enter key: the keypad's *Entrée* (`FO_NEXT_ENTER`) is not
 /// told apart, so that option has no effect here.
+/// LAY-15 §2.4: a value picked in the drop-down list of the editor `leave`
+/// goes on as Tab does, whatever these options; out of the field when there
+/// is no other one.
 /// Whether a field was given the focus.
 pub fn tab_navigation(
     ui: &egui::Ui,
     l: &Layout,
     st: &mut State,
+    leave: Option<egui::Id>,
     hidden: impl Fn(&LayoutObject) -> bool,
 ) -> bool {
     use fmp12::layouts::field_flags as ff;
@@ -765,19 +769,27 @@ pub fn tab_navigation(
             i.modifiers.shift,
         )
     });
+    let out = || {
+        if let Some(e) = leave {
+            ui.memory_mut(|m| m.surrender_focus(e));
+        }
+        false
+    };
+    let (tab, back) = (tab || leave.is_some(), back && leave.is_none());
     let flags = |id| by_id(l, id).map_or(ff::FO_DEFAULT, |o| o.field_flags);
     let editing = || {
         let ctx = ui.ctx();
         crate::toolbar::last_focus(ctx).is_some_and(|f| ctx.memory(|m| m.has_focus(f.id)))
     };
     let Some(cur) = st.focus.filter(|&c| {
-        tab && flags(c) & ff::FO_NEXT_TAB != 0
+        leave.is_some()
+            || tab && flags(c) & ff::FO_NEXT_TAB != 0
             || ret
                 && flags(c) & ff::FO_NEXT_RETURN != 0
                 && editing()
-                && !crate::controls::drop_takes_return(ui.ctx())
+                && !crate::controls::drop_shown(ui.ctx())
     }) else {
-        return false;
+        return out();
     };
     // The editors drawn after this would take Return as their own.
     if ret {
@@ -793,7 +805,7 @@ pub fn tab_navigation(
         })
         .collect();
     let Some(i) = order.iter().position(|x| *x == cur) else {
-        return false;
+        return out();
     };
     let n = order.len();
     let next = if back {
@@ -801,6 +813,9 @@ pub fn tab_navigation(
     } else {
         order[(i + 1) % n]
     };
+    if leave.is_some() && next == cur {
+        return out();
+    }
     // The next field of the same portal: in the same row.
     let portal = |id| {
         let mut o = by_id(l, id)?;
