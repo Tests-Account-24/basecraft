@@ -4840,9 +4840,8 @@ fn draw_field(
                     record: None,
                     find: Some(field),
                 };
-                let info = menus::context::field_info(&doc.db, t, plain);
-                let at = (o.field.map_or(0, |f| (f.0 & 0xFFF) as u32), plain);
-                menus::context::offer_field(&e, focus, at, info.as_ref(), lk.font().size);
+                let info = menus::context::object_field(&doc.db, o, plain);
+                menus::context::offer_field(&e, focus, plain, info.as_ref(), lk.font().size);
                 if take_find_focus(ui.ctx(), o.id) {
                     e.request_focus();
                 }
@@ -4911,9 +4910,8 @@ fn draw_field(
                     record: Some((t, rec, key)),
                     find: None,
                 };
-                let at = (o.field.map_or(0, |f| (f.0 & 0xFFF) as u32), field);
-                let info = menus::context::field_info(&doc.db, t, field);
-                menus::context::over_calculation(ui, r, focus, at, info, lk.font().size);
+                let info = menus::context::object_field(&doc.db, o, field);
+                menus::context::over_calculation(ui, r, focus, field, info, lk.font().size);
             }
             let value = drawn_value(doc, c, o, (t, rec, field, rep));
             if controls::concealed(o) {
@@ -5062,7 +5060,7 @@ fn draw_field(
             let refusing = refusing(ui, edit_id);
             let mut edit_before = None;
             let mut start = None;
-            let info = menus::context::field_info(&doc.db, t, field);
+            let info = menus::context::object_field(&doc.db, o, field);
             // APP-11: the value's style runs, drawn, and kept while typing.
             let styled = doc.db.styled_rep(t, rec, field, rep);
             // Nothing counts as changed unless the text is, below.
@@ -5331,8 +5329,7 @@ fn draw_field(
                             find: None,
                         };
                         let size = lk.font().size;
-                        let at = (o.field.map_or(0, |f| (f.0 & 0xFFF) as u32), field);
-                        menus::context::offer_field(&r, focus, at, info.as_ref(), size);
+                        menus::context::offer_field(&r, focus, field, info.as_ref(), size);
                         // Drop-down calendar: the icon (Inspector "Include
                         // icon…", bit 0x400) and the month below the field
                         // while it is active.

@@ -367,7 +367,7 @@ impl App {
             .map(|f| f.id)
             .collect();
         let infos: Vec<_> = (cols.iter())
-            .map(|f| context::field_info(&d.db, t, *f))
+            .map(|f| context::field_info(&d.db, layout_to, *f))
             .collect();
         let mut clicked_row = None;
         let mut dirty = false;
@@ -531,7 +531,7 @@ impl App {
                     find: None,
                 };
                 let info = infos.get(k).and_then(Option::as_ref);
-                context::offer_field(&r, focus, (layout_to, f), info, size);
+                context::offer_field(&r, focus, f, info, size);
                 crate::fonts::note(ui.ctx(), r.id, &family, size);
                 // (egui says so of a read-only text too.)
                 let mut changed = r.changed() && !prohibited;

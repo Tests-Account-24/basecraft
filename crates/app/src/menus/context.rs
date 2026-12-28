@@ -70,31 +70,38 @@ pub(crate) fn offer(resp: &egui::Response, target: impl FnOnce() -> Option<Targe
         .data_mut(|d| d.insert_temp(offer_id(), resp.clone()));
 }
 
-/// Field `field` of table `t`: its name, whether it is global, and
-/// whether it is an unstored calculation.
-pub(crate) fn field_info(
-    db: &engine::Database,
-    t: u32,
-    field: u32,
-) -> Option<(String, bool, bool)> {
-    let table = db.table(t)?;
+/// A field for its menu: its name, whether it is global, whether it is
+/// an unstored calculation, its table occurrence.
+pub(crate) type Info = (String, bool, bool, u32);
+
+/// The [`Info`] of field `field` of occurrence `to`.
+pub(crate) fn field_info(db: &engine::Database, to: u32, field: u32) -> Option<Info> {
+    let table = db.table_of(to)?;
     let f = table.field(field)?;
     let unstored = f.kind == fmp12::schema::FieldKind::Calculated && !f.def.stored();
-    Some((f.name.clone(), table.is_global(field), unstored))
+    Some((f.name.clone(), table.is_global(field), unstored, to))
 }
 
-/// [`offer`] for the editor of field `field` of occurrence `to`
-/// ([`field_info`]): the field's menu, none for a global field in Find mode (APP-10 §2.3). The
+/// [`field_info`] of the field that object `o` shows.
+pub(crate) fn object_field(
+    db: &engine::Database,
+    o: &fmp12::layouts::LayoutObject,
+    field: u32,
+) -> Option<Info> {
+    field_info(db, (o.field?.0 & 0xFFF) as u32, field)
+}
+
+/// [`offer`] for the editor of field `field` ([`field_info`]): the field's menu, none for a global field in Find mode (APP-10 §2.3). The
 /// field right-clicked becomes the one the Insert commands act on.
 pub(crate) fn offer_field(
     resp: &egui::Response,
     focus: toolbar::Focus,
-    (to, field): (u32, u32),
-    info: Option<&(String, bool, bool)>,
+    field: u32,
+    info: Option<&Info>,
     size: f32,
 ) {
     offer(resp, || {
-        let (name, global, unstored_calc) = info?.clone();
+        let (name, global, unstored_calc, to) = info?.clone();
         if global && focus.find.is_some() {
             return None;
         }
@@ -118,14 +125,14 @@ pub(crate) fn over_calculation(
     ui: &egui::Ui,
     r: egui::Rect,
     focus: toolbar::Focus,
-    (to, field): (u32, u32),
-    info: Option<(String, bool, bool)>,
+    field: u32,
+    info: Option<Info>,
     size: f32,
 ) {
     let clicked = ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary));
     if clicked
         && ui.rect_contains_pointer(r)
-        && let Some((name, global, _)) = info
+        && let Some((name, global, _, to)) = info
     {
         let t = Target::Field(FieldTarget {
             focus,
@@ -1525,9 +1532,10 @@ mod tests {
                 &FieldSpec::calculated("kS", DataType::Text, "1"),
             )
             .unwrap();
-        let info = field_info(&db, t, kg).unwrap();
-        assert_eq!(info, ("kG".to_string(), false, true));
-        assert!(!field_info(&db, t, stored).unwrap().2);
+        let to = db.occurrences[0].id;
+        let info = field_info(&db, to, kg).unwrap();
+        assert_eq!(info, ("kG".to_string(), false, true, to));
+        assert!(!field_info(&db, to, stored).unwrap().2);
         let (mut h, ..) = harness();
         let target = |unstored_calc| {
             Target::Field(FieldTarget {
