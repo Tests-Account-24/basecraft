@@ -184,6 +184,34 @@ pub fn draw(
         ui.ctx().data_mut(|d| d.insert_temp(active_id(), target));
         resp.request_focus();
     }
+    content(painter, lk, r, v, folder);
+    if active(ui.ctx()) == Some(target) {
+        let blue = Stroke::new(1.5, Color32::from_rgb(80, 130, 220));
+        painter.rect_stroke(r, 0.0, blue, StrokeKind::Inside);
+    }
+    let mut action = None;
+    resp.context_menu(|ui| {
+        if ui.button(tr("Insert Picture or File…")).clicked() {
+            action = Some(Action::Insert);
+            ui.close();
+        }
+        let export = egui::Button::new(tr("Export Field Contents…"));
+        if ui.add_enabled(!v.is_empty(), export).clicked() {
+            action = Some(Action::Export);
+            ui.close();
+        }
+    });
+    action
+}
+
+/// What a container holds, drawn only (its picture, else its file's name).
+pub(crate) fn content(
+    painter: &egui::Painter,
+    lk: &Look,
+    r: Rect,
+    v: &Value,
+    folder: Option<&Path>,
+) {
     if let Value::Container(c) = v {
         let name = if c.path.is_empty() {
             c.name.as_str()
@@ -191,8 +219,8 @@ pub fn draw(
             fmp12::containers::ref_name(&c.path)
         };
         let tex = match c.data.is_empty() && !c.path.is_empty() {
-            true => reference_texture(ui.ctx(), &c.path, folder),
-            false => texture(ui.ctx(), &c.data),
+            true => reference_texture(painter.ctx(), &c.path, folder),
+            false => texture(painter.ctx(), &c.data),
         };
         match tex {
             Some(tex) => {
@@ -220,23 +248,6 @@ pub fn draw(
             None => {}
         }
     }
-    if active(ui.ctx()) == Some(target) {
-        let blue = Stroke::new(1.5, Color32::from_rgb(80, 130, 220));
-        painter.rect_stroke(r, 0.0, blue, StrokeKind::Inside);
-    }
-    let mut action = None;
-    resp.context_menu(|ui| {
-        if ui.button(tr("Insert Picture or File…")).clicked() {
-            action = Some(Action::Insert);
-            ui.close();
-        }
-        let export = egui::Button::new(tr("Export Field Contents…"));
-        if ui.add_enabled(!v.is_empty(), export).clicked() {
-            action = Some(Action::Export);
-            ui.close();
-        }
-    });
-    action
 }
 
 /// A graphic layout object's picture, scaled to the object's bounds.

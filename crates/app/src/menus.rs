@@ -41,6 +41,8 @@ pub struct State {
     pub(crate) selection: Option<egui::text::CCursorRange>,
     /// APP-11 §2.2: View › Formatting Bar shown.
     pub(crate) formatting_bar: bool,
+    /// Layout mode's View › Show, for the session.
+    pub(crate) show: crate::design::show::Show,
     /// SCH-08 v1.6 §2.10: the overriding shortcuts (key, modifiers) of
     /// the custom bar last built, with their commands.
     custom_keys: Vec<(u8, u8, Act)>,
@@ -165,6 +167,8 @@ enum Act {
     GoLayout(usize),
     SetView(View),
     Toolbar,
+    /// View › Show: the switch at this index of [`crate::design::show::Show`].
+    Show(usize),
     Customize,
     /// `None`: actual size; `Some(true)`: zoom in.
     Zoom(Option<bool>),
@@ -1536,9 +1540,8 @@ impl App {
                     ),
                     ds.dynamic_guides,
                 ),
-                // APP-01 v1.2: FileMaker's View › Show submenu sits between
-                // these (no such options in BaseCraft).
                 Sep,
+                self.show_menu(),
                 Sep,
             ]);
             v.extend(toolbar);
@@ -2799,6 +2802,39 @@ impl App {
         ]
     }
 
+    /// Layout mode's View › Show (APP-13 v1.5 §2.7). The items whose effect
+    /// was not observed are greyed, in FileMaker's default state.
+    fn show_menu(&self) -> Node {
+        use crate::design::show;
+        let on = self.menu_state.show.0;
+        let item = |fr, en, i: usize| checked(it(fr, en, "", true, Act::Show(i)), on[i]);
+        let off = |fr, en, c| checked(grey(fr, en, ""), c);
+        sub(
+            "Afficher",
+            "Show",
+            vec![
+                off("Boutons", "Buttons", false),
+                item("Echantillons", "Sample Data", show::SAMPLE),
+                item("Cadres de texte", "Text Boundaries", show::TEXT),
+                item("Cadres de rubrique", "Field Boundaries", show::FIELDS),
+                off("Objets recadrés", "Sliding Objects", false),
+                off("Objets non imprimés", "Non-Printing Objects", false),
+                off("Boutons popover", "Popover Buttons", false),
+                Sep,
+                off("Texte de l'espace réservé", "Placeholder Text", true),
+                off("Masquer condition", "Hide Condition", true),
+                off(
+                    "Mise en forme conditionnelle",
+                    "Conditional Formatting",
+                    true,
+                ),
+                off("Déclencheurs de script", "Script Triggers", true),
+                item("Recherche rapide", "Quick Find", show::QUICK),
+                off("Infobulles", "Tooltips", true),
+            ],
+        )
+    }
+
     /// Tools › Debugging Controls (APP-01 v1.2): the debugger's commands
     /// while a script is stopped in it.
     fn debug_commands(&self) -> Node {
@@ -2850,7 +2886,7 @@ impl App {
                     "Supprimer les points d'arrêt",
                     "Remove Breakpoints",
                     "Ctrl+Shift+F9",
-                    on && !self.workspace.breakpoints.is_empty(),
+                    self.paused_breakpoints(),
                     Act::Debug(DebugCmd::ClearBreakpoints),
                 ),
                 Sep,
@@ -3344,6 +3380,7 @@ impl App {
             Act::SetView(v) => self.set_view(v),
             Act::Toolbar => self.win.toolbar = !self.win.toolbar,
             Act::FormattingBar => self.menu_state.formatting_bar ^= true,
+            Act::Show(i) => self.menu_state.show.0[i] ^= true,
             Act::Ruler => {
                 self.app15.ruler ^= true;
                 prefs::set_flag(prefs::BROWSE_RULER, self.app15.ruler);

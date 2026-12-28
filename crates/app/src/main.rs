@@ -988,7 +988,7 @@ impl App {
         {
             e.scripts = self.workspace.scripts.clone();
             d.db.set_scripts(&e.scripts);
-            self.workspace.dirty = false;
+            self.workspace.saved();
         }
         let _ = ctx;
         self.error = None;
@@ -6669,6 +6669,7 @@ impl App {
         }
         self.run_triggers();
         self.script_wait_ui(&ctx);
+        self.workspace.debugging = self.debugger.open;
         if let Some(d) = self.doc.as_ref() {
             self.workspace.ui(&ctx, d);
         }
@@ -6693,7 +6694,8 @@ impl App {
             if let Some(d) = self.doc.as_mut() {
                 d.db.set_scripts(&e.scripts);
             }
-            self.workspace.dirty = false;
+            self.workspace.saved();
+            self.give_breakpoints();
             self.dirty = true;
         }
         if let Some(id) = self.workspace.run.take() {
@@ -6983,6 +6985,7 @@ impl App {
                 .exact_size(16.0)
                 .show(ui, app15::ruler);
         }
+        let view = self.layout_view();
         if let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_mut()) {
             // View › Inspectors › Inspector.
             // The Objects pane and the Inspector at FileMaker's widths.
@@ -7021,7 +7024,7 @@ impl App {
                 egui::ScrollArea::both()
                     .auto_shrink(false)
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-                    .show(ui, |ui| ds.canvas(ui, d));
+                    .show(ui, |ui| ds.canvas(ui, d, &view));
             });
             if keys {
                 fmclip::layout_keys(ds, d, &ctx, &mut self.error);

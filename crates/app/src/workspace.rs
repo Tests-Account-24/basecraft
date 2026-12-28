@@ -297,9 +297,16 @@ pub struct Workspace {
     collapsed: BTreeSet<u32>,
     /// The selected step's options editor.
     ed: StepEditor,
-    /// Breakpoints (script id, step index), kept for the session: the
-    /// Script Debugger stops before these steps.
+    /// Breakpoints (script id, step index) of the saved scripts: the
+    /// Script Debugger stops before these steps. Kept for the session:
+    /// SCR-02 v1.2 §2.6.1 does not give where the file stores them.
     pub breakpoints: BTreeSet<(u32, usize)>,
+    /// Those of the working copy, which a save makes [`Self::breakpoints`].
+    marks: BTreeSet<(u32, usize)>,
+    /// The Script Debugger is open: a click in the margin sets one (D20).
+    pub(crate) debugging: bool,
+    /// Scripts edited since the last save: ★ after their names.
+    edited: BTreeSet<u32>,
     /// Run in the Script Debugger (the toolbar's Debug).
     pub debug: bool,
     hide_list: bool,
@@ -357,6 +364,82 @@ impl Workspace {
 
     fn changed(&mut self) {
         self.dirty = true;
+        self.edited.extend(self.selected);
+    }
+
+    /// The working copy was saved, its breakpoints with it.
+    pub(crate) fn saved(&mut self) {
+        self.dirty = false;
+        self.edited.clear();
+        self.breakpoints.clone_from(&self.marks);
+    }
+
+    /// The working copy's changes are dropped, those of breakpoints too.
+    fn dropped(&mut self) {
+        self.dirty = false;
+        self.edited.clear();
+        self.marks.clone_from(&self.breakpoints);
+    }
+
+    /// Sets or clears a breakpoint of the saved script, from the debugger.
+    pub(crate) fn toggle_saved_breakpoint(&mut self, k: (u32, usize)) {
+        if self.breakpoints.remove(&k) {
+            self.marks.remove(&k);
+        } else {
+            self.breakpoints.insert(k);
+            self.marks.insert(k);
+        }
+    }
+
+    /// Remove Breakpoints on `script`: nothing is left to save (D22).
+    pub(crate) fn clear_breakpoints(&mut self, script: u32) {
+        self.breakpoints.retain(|b| b.0 != script);
+        self.marks.retain(|b| b.0 != script);
+    }
+
+    /// The selected script's steps moved: `to` gives each one's new index
+    /// (`None`: deleted), its breakpoint goes with it.
+    fn move_marks(&mut self, to: impl Fn(usize) -> Option<usize>) {
+        let Some(id) = self.selected else { return };
+        self.marks = std::mem::take(&mut self.marks)
+            .into_iter()
+            .filter_map(|(s, i)| Some((s, if s == id { to(i)? } else { i })))
+            .collect();
+    }
+
+    /// `n` steps were inserted at `at`.
+    fn inserted(&mut self, at: usize, n: usize) {
+        self.move_marks(|i| Some(if i >= at { i + n } else { i }));
+    }
+
+    fn step_count(&self) -> usize {
+        let s = self.scripts.iter().find(|s| Some(s.id) == self.selected);
+        s.map_or(0, |s| s.steps.len())
+    }
+
+    /// ★ after the name of `script`, `x` its right end and `y` its middle,
+    /// while its changes are not saved. Drawn: the fonts have no ★.
+    fn star(&self, ui: &egui::Ui, script: &Script, x: f32, y: f32) {
+        if !self.edited.contains(&script.id) {
+            return;
+        }
+        let c = egui::pos2(x + 9.0, y);
+        let tip = |k: i32, r: f32| {
+            let a = std::f32::consts::PI * (k as f32 / 5.0 - 0.5);
+            c + r * vec2(a.cos(), a.sin())
+        };
+        for k in [0, 2, 4, 6, 8] {
+            let kite = vec![c, tip(k - 1, 2.2), tip(k, 5.0), tip(k + 1, 2.2)];
+            ui.painter()
+                .add(egui::Shape::convex_polygon(kite, STAR, Stroke::NONE));
+        }
+        let r = ui.interact(
+            Rect::from_center_size(c, vec2(10.0, 10.0)),
+            ui.scope_id().with(("ws_star", script.id)),
+            Sense::hover(),
+        );
+        let label = format!("{} ★", script.name);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, &label));
     }
 
     /// IO-08: Ctrl+C copies the selected step (`Mac-XMSS`) or, with no
@@ -399,7 +482,10 @@ impl Workspace {
             && let Ok(scripts) =
                 fmp12::File::from_bytes(bytes).and_then(|f| fmp12::scripts::scripts(&f))
         {
+            let was = self.step_count();
             self.scripts = scripts;
+            let n = self.step_count().saturating_sub(was);
+            self.inserted(self.step.map_or(was, |i| i + 1), n);
             self.changed();
         }
     }
@@ -432,7 +518,7 @@ impl Workspace {
         if save {
             self.save = true;
         } else {
-            self.dirty = false;
+            self.dropped();
         }
     }
 
@@ -528,6 +614,9 @@ impl Workspace {
         };
         let end = self.block_end(i);
         self.scripts.drain(i..=end);
+        // Their ids may be given again.
+        self.marks
+            .retain(|b| self.scripts.iter().any(|s| s.id == b.0));
         self.selected = None;
         self.select_step(None);
         self.changed();
@@ -565,6 +654,14 @@ impl Workspace {
         }
         let st = s.steps.remove(from);
         s.steps.insert(to, st);
+        self.move_marks(|i| {
+            Some(match i {
+                i if i == from => to,
+                i if from < i && i <= to => i - 1,
+                i if to <= i && i < from => i + 1,
+                i => i,
+            })
+        });
         self.step = Some(to);
         self.changed();
     }
@@ -574,6 +671,7 @@ impl Workspace {
         if i < s.steps.len() {
             s.steps.remove(i);
             let n = s.steps.len();
+            self.move_marks(|x| (x != i).then_some(if x > i { x - 1 } else { x }));
             self.select_step(if n == 0 { None } else { Some(i.min(n - 1)) });
             self.changed();
         }
@@ -618,6 +716,7 @@ impl Workspace {
         if let Some(c) = close {
             s.steps.insert(at + 1, Step::new(c));
         }
+        self.inserted(at, 1 + usize::from(close.is_some()));
         self.select_step(Some(at));
         self.changed();
     }
@@ -711,6 +810,10 @@ const LINE_H: f32 = 17.0;
 const ADV: f32 = 7.0;
 /// The editor's line-number gutter.
 const GUTTER: f32 = 48.0;
+/// A breakpoint's marker.
+const MARK: Color32 = rgb(0x2F7FD1);
+/// The ★ of a script to save.
+const STAR: Color32 = rgb(0x333333);
 /// The Description area under the Actions list.
 const DESC_H: f32 = 97.0;
 /// Toolbar captions and pane titles. 🔸 VIS-07 deduces Segoe UI 11 px,
@@ -1475,6 +1578,8 @@ impl Workspace {
                         None,
                         egui::accesskit::Role::Button,
                     );
+                    let end = name_r.left() + text_width(ui, &s.name, &f);
+                    self.star(ui, s, end.min(name_r.right() - 14.0), name_r.center().y);
                     if r.clicked() || whole.clicked() {
                         pick = Some(s.id);
                     }
@@ -1523,6 +1628,7 @@ impl Workspace {
             {
                 s.name = name;
                 self.dirty = true;
+                self.edited.insert(id);
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Delete))
@@ -1608,17 +1714,18 @@ impl Workspace {
             ));
             p.circle_filled(c, 2.0, rgb(0xD4D4D4));
         });
-        let name = format!("{}{}", script.name, if self.dirty { "*" } else { "" });
         let folder = script.is_folder();
         run(
             ui,
             at([25.0, 4.0, w - 42.0, 15.0]),
-            &name,
+            &script.name,
             &segoe(12.0),
             Color32::BLACK,
             None,
             egui::accesskit::Role::Label,
         );
+        let end = 25.0 + text_width(ui, &script.name, &segoe(12.0));
+        self.star(ui, script, o.x + end.min(w - 30.0), o.y + 11.5);
         let params = self.step.is_some_and(|i| i < texts.len());
         let params_h = if params { 230.0 } else { 0.0 };
         let lines = body.with_max_y(body.bottom() - params_h);
@@ -1690,7 +1797,9 @@ impl Workspace {
                         ui.painter()
                             .rect_filled(line.with_min_x(line.left() + GUTTER), 0.0, PICK);
                     }
-                    // The gutter: a click sets or clears a breakpoint.
+                    // The gutter: a click sets or clears a breakpoint, while
+                    // the Script Debugger is open (SCR-02 v1.2 §2.6.1).
+                    let marked = self.marks.contains(&(sel, i));
                     let gut = Rect::from_min_size(
                         egui::pos2(line.left() - 2.0, y + 1.0),
                         vec2(28.0, 13.0),
@@ -1701,39 +1810,46 @@ impl Workspace {
                         Sense::click(),
                     );
                     g.widget_info(|| {
-                        egui::WidgetInfo::labeled(
+                        egui::WidgetInfo::selected(
                             egui::accesskit::Role::Button,
-                            true,
+                            self.debugging,
+                            marked,
                             tw("Line number gutter"),
                         )
                     });
-                    if self.breakpoints.contains(&(sel, i)) {
-                        ui.painter().rect_filled(
-                            Rect::from_min_max(
-                                egui::pos2(line.left() + 4.0, y + 1.0),
-                                egui::pos2(line.left() + GUTTER - 4.0, y + 15.0),
-                            ),
-                            2.0,
-                            rgb(0xD83B3B),
-                        );
-                    }
-                    if g.clicked() {
+                    if g.clicked() && self.debugging {
                         bp = Some(i);
                     }
-                    let num = (i + 1).to_string();
-                    let nw = num.chars().count() as f32 * 6.0;
-                    run(
-                        ui,
-                        Rect::from_min_size(
-                            egui::pos2(line.left() + 26.0 - nw, y + 1.0),
-                            vec2(nw, 13.0),
-                        ),
-                        &num,
-                        &num_font,
-                        rgb(0x666666),
-                        Some(6.0),
-                        egui::accesskit::Role::Label,
-                    );
+                    if marked {
+                        // A tab in the number's place, its point to the step.
+                        let (l, r) = (line.left() + 6.0, line.left() + 32.0);
+                        ui.painter().add(egui::Shape::convex_polygon(
+                            vec![
+                                egui::pos2(l, y + 2.0),
+                                egui::pos2(r - 6.0, y + 2.0),
+                                egui::pos2(r, y + 8.5),
+                                egui::pos2(r - 6.0, y + 15.0),
+                                egui::pos2(l, y + 15.0),
+                            ],
+                            MARK,
+                            Stroke::NONE,
+                        ));
+                    } else {
+                        let num = (i + 1).to_string();
+                        let nw = num.chars().count() as f32 * 6.0;
+                        run(
+                            ui,
+                            Rect::from_min_size(
+                                egui::pos2(line.left() + 26.0 - nw, y + 1.0),
+                                vec2(nw, 13.0),
+                            ),
+                            &num,
+                            &num_font,
+                            rgb(0x666666),
+                            Some(6.0),
+                            egui::accesskit::Role::Label,
+                        );
+                    }
                     let ink = if !enabled {
                         rgb(0xA0A0A0)
                     } else if *comment {
@@ -1822,10 +1938,11 @@ impl Workspace {
                     );
                 }
             });
-        if let Some(i) = bp
-            && !self.breakpoints.remove(&(sel, i))
-        {
-            self.breakpoints.insert((sel, i));
+        if let Some(i) = bp {
+            if !self.marks.remove(&(sel, i)) {
+                self.marks.insert((sel, i));
+            }
+            self.changed();
         }
         if let Some(i) = clicked {
             self.select_step(Some(i));
@@ -1877,6 +1994,7 @@ impl Workspace {
             {
                 let st = s.steps[i].clone();
                 s.steps.insert(i + 1, st);
+                self.inserted(i + 1, 1);
                 self.select_step(Some(i + 1));
                 self.changed();
             }
@@ -5072,6 +5190,31 @@ mod kittests {
         let back = save_and_read(&mut h, "basecraft_ws_in_menu.fmp12");
         let s = back.iter().find(|s| s.id == id).unwrap();
         assert_eq!(s.in_menu(), on);
+    }
+
+    /// A breakpoint stays on its step while steps are added, moved and
+    /// deleted around it, and goes with its script.
+    #[test]
+    fn breakpoint_follows_its_step() {
+        let steps = vec![Step::new(id::COMMENT), Step::new(id::BEEP)];
+        let mut ws = Workspace {
+            scripts: vec![fresh_script(&[], 1, steps)],
+            selected: Some(1),
+            marks: [(1, 1), (2, 0)].into(),
+            ..Default::default()
+        };
+        let at = |ws: &Workspace| ws.marks.iter().map(|m| m.1).collect::<Vec<_>>();
+        ws.step = Some(0);
+        ws.add_step(id::IF);
+        assert_eq!(at(&ws), [3, 0], "If and End If above");
+        ws.move_step(3, 0);
+        assert_eq!(at(&ws), [0, 0]);
+        ws.move_step(1, 0);
+        assert_eq!(at(&ws), [1, 0]);
+        ws.delete_step(0);
+        assert_eq!(at(&ws), [0, 0]);
+        ws.delete_step(0);
+        assert_eq!(at(&ws), [0], "script 2's");
     }
 
     /// REC-07 §2.1 (X14): a block without Commit Transaction is not saved;

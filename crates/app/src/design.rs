@@ -42,6 +42,7 @@ pub(crate) mod objects;
 pub(crate) mod panes;
 pub(crate) mod parts_ui;
 pub(crate) mod report;
+pub(crate) mod show;
 #[cfg(test)]
 mod sweep_tests;
 pub(crate) mod themes;
@@ -3266,7 +3267,7 @@ impl Designer {
     }
 
     /// The layout canvas.
-    pub fn canvas(&mut self, ui: &mut egui::Ui, doc: &Doc) {
+    pub(crate) fn canvas(&mut self, ui: &mut egui::Ui, doc: &Doc, view: &show::View) {
         // LAY-14 v1.1 §2.7: typing at the insertion point of Insert ›
         // Text (no other widget has the keyboard).
         if self.text_point.is_some() && ui.memory(|m| m.focused().is_none()) {
@@ -3369,7 +3370,8 @@ impl Designer {
             let painter = clip.map_or(painter.clone(), |c| painter.with_clip_rect(c));
             // LAY-06 v1.7: a rotated object is drawn turned, text included.
             let (r, _turn) = crate::display::Turn::start(&painter, o, r);
-            paint_object(&painter, doc, &pics, &l, o, &lk, r, table, layout_to);
+            paint_object(&painter, doc, &pics, &l, o, &lk, r, table, layout_to, view);
+            show::marks(&painter, doc, view.show, layout_to, o, r);
             crate::chrome::object_node(ui, doc, o, &lk, r);
             if o.kind == fmp12::layouts::kind::POPOVER {
                 objects::popover_cross(ui, &painter, o.id, r);
@@ -6443,6 +6445,7 @@ fn paint_object(
     r: Rect,
     table: u32,
     layout_to: u32,
+    view: &show::View,
 ) {
     if objects::paint(painter, doc, pictures, l, o, lk, r, table, layout_to) {
         return;
@@ -6470,15 +6473,24 @@ fn paint_object(
     let boxed = lk.background.is_some() || lk.borders.iter().any(|b| b.0 > 0.0);
     match o.kind {
         kind::FIELD => {
-            if !boxed {
+            // APP-13 v1.5 §2.7: without its boundaries, as in Browse mode.
+            let bounds = view.show.0[show::FIELDS];
+            if !boxed && bounds {
                 painter.rect_stroke(r, 0.0, thin, StrokeKind::Inside);
             }
+            let sample = view.sample(doc, l, o);
             // LAY-08 v1.2 §2.7: a checkbox or radio set shows its value
             // list's items in Layout mode too.
-            if let (3 | 4, Some(vl)) = (o.display, o.value_list) {
+            if let (3 | 4, Some(vl)) = (o.display, o.value_list)
+                && !matches!(sample, Some(show::Sample::NoAccess))
+            {
                 let values = doc.db.value_list_values(vl);
                 if !values.is_empty() {
-                    crate::controls::paint_set(painter, lk, r, o.display, &values, "");
+                    let on = match &sample {
+                        Some(show::Sample::Text(s, _)) => s,
+                        _ => "",
+                    };
+                    crate::controls::paint_set(painter, lk, r, o.display, &values, on);
                     return;
                 }
             }
@@ -6490,16 +6502,21 @@ fn paint_object(
                     Some(if to == layout_to { n } else { format!("::{n}") })
                 })
                 .unwrap_or_else(|| "<?>".into());
-            lk.paint_text(painter, r, &name);
+            match &sample {
+                Some(s) => s.paint(painter, doc, o, lk, r),
+                None => lk.paint_text(painter, r, &name),
+            }
             // The field's baseline, dotted (FileMaker's Layout mode).
-            let c = lk.content_rect(r);
-            let y = (c.center().y + lk.font_size * 0.42).round() + 0.5;
-            painter.extend(egui::Shape::dotted_line(
-                &[egui::pos2(c.left(), y), egui::pos2(c.right(), y)],
-                crate::chrome::rgb(0x282828),
-                2.0,
-                0.5,
-            ));
+            if bounds {
+                let c = lk.content_rect(r);
+                let y = (c.center().y + lk.font_size * 0.42).round() + 0.5;
+                painter.extend(egui::Shape::dotted_line(
+                    &[egui::pos2(c.left(), y), egui::pos2(c.right(), y)],
+                    crate::chrome::rgb(0x282828),
+                    2.0,
+                    0.5,
+                ));
+            }
             // Control styles: an arrow for lists and menus, a box for
             // checkboxes, a circle for radio buttons, a calendar mark.
             let c = lk.content_rect(r);
