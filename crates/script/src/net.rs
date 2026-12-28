@@ -115,7 +115,7 @@ mod native {
                 SAVE_AS_XML if !host.db().full_access() => Err(engine::PRIVILEGES),
                 SAVE_AS_JSONL => {
                     let data = self.jsonl(host, frame, s)?;
-                    self.save(host, s, "Records.jsonl", &data)
+                    self.save(host, frame, s, "Records.jsonl", &data)
                 }
                 _ => {
                     let w = host.window().host.file_name.clone();
@@ -132,7 +132,7 @@ mod native {
                         &[],
                     )
                     .map_err(|_| invalid)?;
-                    self.save(host, s, &format!("{w}.xml"), xml.as_bytes())
+                    self.save(host, frame, s, &format!("{w}.xml"), xml.as_bytes())
                 }
             }
         }
@@ -142,11 +142,12 @@ mod native {
         fn save(
             &mut self,
             host: &mut dyn Host,
+            frame: &Frame,
             s: &Step,
             name: &str,
             data: &[u8],
         ) -> Result<Flow, u32> {
-            match crate::stored_path(&s.raw_params) {
+            match self.paths(frame, s).into_iter().next() {
                 Some(path) => {
                     let folders = s.id == SAVE_AS_JSONL && s.options & CREATE_FOLDERS != 0;
                     output_result(host.file_write(&path, data, folders), &path)
@@ -177,14 +178,21 @@ mod native {
                     let v = match (&v, &old) {
                         (Value::Container(_), _) | (_, Value::Container(_)) => v,
                         _ if select => v,
-                        _ => Value::text(format!("{}{}", old.to_text(), v.to_text())),
+                        _ => {
+                            let loc = &host.db().locale;
+                            let text = |v| engine::stored_text(v, loc);
+                            Value::text(text(&old) + &text(&v))
+                        }
                     };
                     self.put_var(frame, &name, 1, v);
                     Ok(())
                 }
                 Target::Field(f) => match v {
                     Value::Container(_) => self.set_field(host, f, v),
-                    v => self.insert(host, f, &v.to_text(), select),
+                    v => {
+                        let text = engine::stored_text(&v, &host.db().locale);
+                        self.insert(host, f, &text, select)
+                    }
                 },
                 Target::None => Err(error::FIELD_MISSING),
             }
@@ -222,12 +230,17 @@ mod native {
             let (o, x) = curl::parse(&opts);
             // `$var` values of the options (`--data @$var`, `-T $var`…).
             let globals = &self.session.globals;
+            let locale = host.db().locale.clone();
             let read = |name: &str| match variable(globals, frame, name) {
                 Value::Container(c) => c.data,
-                v => v.to_text().into_bytes(),
+                v => engine::stored_text(&v, &locale).into_bytes(),
+            };
+            let named = |name: &str| match variable(globals, frame, name) {
+                Value::Container(c) => c.name,
+                _ => String::new(),
             };
             let dont_encode = s.options & uf::DONT_ENCODE_URL != 0;
-            let (resp, code, keep) = match uf::request(&url, dont_encode, &o, &read)? {
+            let (resp, code, keep) = match uf::request(&url, dont_encode, &o, &read, &named)? {
                 Source::File(path) => {
                     let body = std::fs::read(&path).map_err(|_| curl::CONNECTION_FAILED)?;
                     let (code, keep) = uf::status_error(200, &Default::default(), body.is_empty());

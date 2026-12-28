@@ -18,6 +18,10 @@ pub const TEXT: u32 = 3;
 pub const ICON: u32 = 4;
 /// `.dot`: a slide control's navigation dots.
 pub const DOT: u32 = 26;
+/// `.row`, `.row_alt` and `.row_active`: a portal's rows.
+pub const ROW: u32 = 12;
+pub const ROW_ALT: u32 = 13;
+pub const ROW_ACTIVE: u32 = 28;
 
 /// State `:normal`.
 pub const NORMAL: u32 = 1;
@@ -67,6 +71,9 @@ pub mod prop {
     pub const UNDERLINE: u32 = 505;
     /// `-fm-icon-color` (a button's icon colour, on the `.icon` element).
     pub const ICON_COLOR: u32 = 514;
+    /// `box-shadow` ([`super::Value::Shadow`]): the outer one on `.self`,
+    /// the inner one (inset) on `.inner_border`.
+    pub const BOX_SHADOW: u32 = 122;
     /// `width` and `height` (a slide control's dot size, on `.dot`).
     pub const WIDTH: u32 = 109;
     pub const HEIGHT: u32 = 110;
@@ -309,6 +316,15 @@ impl Value {
     }
 }
 
+/// The value of a property message `{1: id, <wire field>: value}`.
+fn prop_value(p: &Msg<'_>) -> Option<Value> {
+    p.0.iter().find(|(f, _)| *f != 1).map(|(f, v)| match v {
+        crate::pb::Value::Varint(x) => Value::Enum(*x as i64),
+        crate::pb::Value::Bytes(b) => value(*f, b),
+        _ => Value::Raw(*f, Vec::new()),
+    })
+}
+
 /// Decodes a rule list: repeated `1: {1: element, 2: state, 3: {repeated 1: property}}`.
 pub fn rules(b: &[u8]) -> Rules {
     let mut out = Rules::new();
@@ -317,12 +333,7 @@ pub fn rules(b: &[u8]) -> Rules {
         let props = out.entry(key).or_default();
         for p in r.msg(3).unwrap_or_default().msgs(1) {
             let Some(id) = p.uint(1) else { continue };
-            let v = p.0.iter().find(|(f, _)| *f != 1).map(|(f, v)| match v {
-                crate::pb::Value::Varint(x) => Value::Enum(*x as i64),
-                crate::pb::Value::Bytes(b) => value(*f, b),
-                _ => Value::Raw(*f, Vec::new()),
-            });
-            if let Some(v) = v {
+            if let Some(v) = prop_value(&p) {
                 props.insert(id as u32, v);
             }
         }
@@ -463,6 +474,26 @@ impl Theme {
     }
 }
 
+/// The element row `n` of a portal in `style` is drawn with, `n` counted
+/// from 0 at the first related record whatever the portal's initial row
+/// (LAY-08 §2.5's portal, from row 2, tints its 1st, 3rd and 5th; VIS-01's,
+/// from row 1, its 2nd), over
+/// the portal's own box (LAY-02 §2.6's row states): [`ROW_ACTIVE`] for the
+/// active one unless its state is off (`620`), [`ROW_ALT`] for every second
+/// row with the alternate state on (`610`; VIS-01 §5: row 2 of 3), else
+/// [`ROW`]. `None`: the theme has no look for it.
+pub fn portal_row(theme: &Theme, style: &ObjectStyle, n: usize, active: bool) -> Option<u32> {
+    let p = theme.resolve(style, SELF, NORMAL);
+    let e = if active && p.enum_value(620) != Some(0) {
+        ROW_ACTIVE
+    } else if n % 2 == 1 && p.enum_value(610) == Some(1) {
+        ROW_ALT
+    } else {
+        ROW
+    };
+    (!theme.resolve(style, e, NORMAL).is_empty()).then_some(e)
+}
+
 /// Typed lookups on resolved properties.
 pub trait PropsExt {
     fn color(&self, id: u32) -> Option<Rgba>;
@@ -565,7 +596,11 @@ pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
 /// Field 3 is a whole-point length on lengths, a pair on radii.
 fn store_styles(styles: &[fmstore::themes::Style]) -> BTreeMap<(u32, String), Rules> {
     use fmstore::layouts::Prop;
-    let value = |id: u64, p: Prop| match p {
+    let value = |id: u64, p: &Prop| match *p {
+        Prop::Other(ref b) => Msg::parse(b)
+            .as_ref()
+            .and_then(prop_value)
+            .unwrap_or(Value::None),
         Prop::Color([r, g, b, a]) => Value::Color(Rgba {
             r: r as f32,
             g: g as f32,
@@ -589,7 +624,7 @@ fn store_styles(styles: &[fmstore::themes::Style]) -> BTreeMap<(u32, String), Ru
     styles
         .iter()
         .map(|s| {
-            let props = s.props.iter().map(|(&n, &p)| (n as u32, value(n, p)));
+            let props = s.props.iter().map(|(&n, p)| (n as u32, value(n, p)));
             let key = (s.class as u32, s.custom.clone().unwrap_or_default());
             let mut r = Rules::from([((SELF, NORMAL), props.collect())]);
             merge(&mut r, rules(&s.rules));
@@ -642,7 +677,7 @@ fn length_msg(l: &Length) -> MsgBuf {
 }
 
 /// Property entry `{1: id, value field}`; `None` for values this writer
-/// does not encode (shadows, raw).
+/// does not encode (raw, `none` other than a shadow's).
 fn prop_msg(id: u32, v: &Value) -> Option<MsgBuf> {
     let mut m = MsgBuf(vec![(1, Field::Varint(id as u64))]);
     match v {
@@ -654,6 +689,27 @@ fn prop_msg(id: u32, v: &Value) -> Option<MsgBuf> {
             p.set_msg(1, &length_msg(a));
             p.set_msg(2, &length_msg(b));
             m.set_msg(13, &p);
+        }
+        Value::Shadow {
+            inset,
+            color,
+            x,
+            y,
+            blur,
+            spread,
+        } => {
+            let mut s = MsgBuf(vec![
+                (1, Field::Varint(1)),
+                (2, Field::Varint(u64::from(*inset))),
+            ]);
+            s.set_msg(3, &color_msg(color));
+            for (i, l) in (4..).zip([x, y, blur, spread]) {
+                s.set_msg(i, &length_msg(l));
+            }
+            m.set_msg(19, &s);
+        }
+        Value::None if id == prop::BOX_SHADOW => {
+            m.set_msg(19, &MsgBuf(vec![(1, Field::Varint(0))]));
         }
         _ => return None,
     }

@@ -38,6 +38,17 @@ fn endless_path() {
     let page = [[0x20, 1].repeat(1000), [0x00, 1].repeat(1000)].concat();
     let e = decode(&page).map(|i| i.len());
     assert!(matches!(e, Err(e) if e.kind == StreamErrorKind::TooDeep && e.offset == 128));
-    let page = [[0x20, 1].repeat(64), [0x00, 1].repeat(1000)].concat();
-    assert_eq!(decode(&page).map(|i| i.len()), Ok(1064));
+    let page = [[0x20, 1].repeat(64), [0x00, 1].repeat(400)].concat();
+    assert_eq!(decode(&page).map(|i| i.len()), Ok(464));
+    // Deep and full: the paths alone would take megabytes.
+    for item in [&[0x00, 1][..], &[0x80], &[0x00, 1, 0x40, 0x20, 1]] {
+        let page = [[0x20, 1].repeat(64), item.repeat(3900 / item.len())].concat();
+        let e = decode(&page).map(|i| i.len()).unwrap_err();
+        assert_eq!(e.kind, StreamErrorKind::TooLarge, "{item:02X?}");
+        assert!(e.to_string().contains("far more data"), "{e}");
+    }
+    // The densest page at about twice the depth seen in files.
+    let page = [[0x20, 1].repeat(16), [0x00, 1].repeat(2022)].concat();
+    assert_eq!(page.len(), fmstore::pages::DATA_LEN);
+    assert_eq!(decode(&page).map(|i| i.len()), Ok(2038));
 }

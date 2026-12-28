@@ -320,7 +320,7 @@ pub(crate) fn rels_of(m: &Items) -> RelCatalog {
 
 /// The relationship catalog of `file`.
 pub fn read_relationships(file: &[u8]) -> Result<RelCatalog, FileError> {
-    Ok(rels_of(&items(file)?))
+    Ok(rels_of(&crate::tables::items_under(file, &rel_base())?))
 }
 
 /// Checks `def` against the occurrences and the other relationships

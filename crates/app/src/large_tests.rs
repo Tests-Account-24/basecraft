@@ -149,6 +149,60 @@ fn idle(h: &mut Harness<'_, App>) -> u64 {
     reads(|| h.run_steps(1)).0
 }
 
+/// Preview of a merge field on a summary: in a sub-summary part it shows
+/// its group's total, as the printed page does; in the body, the found
+/// set's.
+#[test]
+fn a_merged_summary_in_preview_is_its_groups() {
+    let (mut app, i, group, _) = grouped(300, 0);
+    sub_summary(&mut app, &i, group);
+    let mut h = shown_as(app, View::List);
+    let mut seen = BTreeSet::new();
+    for page in 0..12 {
+        h.state_mut().page = page;
+        h.run_steps(2);
+        let texts = drawn(&h).into_iter().map(|t| t.0);
+        seen.extend(texts.filter(|t| t.starts_with("T ")));
+    }
+    let want = ["T 120", "T 300", "T 60"].map(String::from);
+    assert_eq!(seen, want.into());
+}
+
+/// Summaries in Preview, merged in text or in a field object, are not for
+/// an account that sees no record through the layout, nor the table.
+#[test]
+fn a_summary_in_preview_needs_the_right_to_the_records() {
+    use fmp12::security::{LAYOUTS, Level, NO_ACCESS, RecordAccess, TableAccess, VIEW_ONLY};
+    for (through, view, seen) in [
+        (VIEW_ONLY, Level::Yes, true),
+        (NO_ACCESS, Level::Yes, false),
+        (VIEW_ONLY, Level::No, false),
+    ] {
+        let (mut app, i, group, _) = grouped(300, 0);
+        sub_summary(&mut app, &i, group);
+        place(&mut app, (i.big.1, i.total), 130.0);
+        let id = app.doc.as_ref().unwrap().layouts[app.layout].id;
+        crate::ui_tests::restrict(&mut app, |s| {
+            let mut access = RecordAccess::ALL;
+            access.view = view;
+            let a = TableAccess {
+                access,
+                ..Default::default()
+            };
+            s.tables.insert(i.big.0, a);
+            s.set_item(LAYOUTS, Some(id), VIEW_ONLY, through);
+        });
+        let mut h = shown_as(app, View::List);
+        h.run_steps(2);
+        let texts: BTreeSet<_> = drawn(&h).into_iter().map(|t| t.0).collect();
+        let no = tr(engine::NO_ACCESS_TEXT);
+        for (value, refused) in [("300", no.to_string()), ("T 300", format!("T {no}"))] {
+            let has = (texts.contains(value), texts.contains(&refused));
+            assert_eq!(has, (seen, !seen), "{through} {view:?} {value}: {texts:?}");
+        }
+    }
+}
+
 /// List view and Table view draw the rows in sight only; the row being
 /// typed in stays in use when scrolled away.
 #[test]
@@ -579,6 +633,26 @@ fn frames(what: &str, h: &mut Harness<'_, App>) {
     time(&format!("{what}, a still frame"), 5, || h.run_steps(5));
 }
 const N: usize = 60_000;
+/// Preview of the body and a sub-summary part under each group, both with
+/// the text `T <<Sum>>`.
+fn sub_summary(app: &mut App, i: &Ids, group: u32) {
+    let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+    l.parts.push(Part {
+        kind: part::TRAILING_SUB_SUMMARY,
+        top: 24.0,
+        height: 24.0,
+        break_field: Some((i.big.1, group)),
+        ..Default::default()
+    });
+    for top in [2.0, 26.0] {
+        let o = place(app, (i.big.1, i.total), 10.0);
+        (o.kind, o.field) = (fmp12::layouts::kind::TEXT, None);
+        o.text = Some("T <<Sum>>".into());
+        (o.bounds.top, o.bounds.bottom) = (top, top + 20.0);
+    }
+    app.mode = Some(Mode::Preview);
+}
+
 /// `n` records in groups of 120, sorted by group; `Part` is the
 /// group's total.
 fn grouped(n: usize, m: usize) -> (App, Ids, u32, u32) {
@@ -772,6 +846,359 @@ fn big_timings_of_related_data() {
             }
         });
     }
+}
+
+/// What a user meets on a file of 60 000 records kept on disk: opening,
+/// scrolling, finds, sorts, typing, committing (the file is saved in
+/// place), exporting; then scripts that write record after record.
+/// `cargo test -p basecraft --release everyday_timings -- --ignored --nocapture`
+#[test]
+#[ignore = "timing; run with --release --ignored --nocapture"]
+#[allow(clippy::print_stdout)]
+fn everyday_timings() {
+    let (mut app, i, group, _) = grouped(N, 500);
+    let d = app.doc.as_mut().unwrap();
+    let twice = FieldSpec::calculated("Twice", DataType::Number, "Amount * 2");
+    d.db.add_field(&mut d.file, i.big.0, &twice).unwrap();
+    let when = FieldSpec::new("When", DataType::Date);
+    let when = d.db.add_field(&mut d.file, i.big.0, &when).unwrap();
+    let city = FieldSpec::new("City", DataType::Text);
+    let city = d.db.add_field(&mut d.file, i.small.0, &city).unwrap();
+    let groups =
+        d.db.add_occurrence(&mut d.file, i.small.0, "Groups")
+            .unwrap();
+    let rel = RelationshipSpec::equal(i.big.1, group, groups, i.owner);
+    d.db.add_relationship(&mut d.file, &rel).unwrap();
+    let t = d.db.tables.iter_mut().find(|x| x.id == i.big.0).unwrap();
+    for (k, r) in t.records.iter_mut().enumerate() {
+        let v = format!("{}/{}/2024", 1 + k % 12, 1 + k % 28);
+        r.values.insert(when, v);
+        r.values.insert(i.amount, format!("{}", k * 7 % 1000));
+    }
+    let t = d.db.tables.iter_mut().find(|x| x.id == i.small.0).unwrap();
+    for (k, r) in t.records.iter_mut().enumerate() {
+        let v = [
+            (i.owner, format!("g{k:03}")),
+            (city, format!("c{}", k * 7 % 97)),
+        ];
+        r.values = v.into();
+    }
+    let dir = std::env::temp_dir().join("basecraft_everyday");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Big.fmp12");
+    std::fs::write(&path, d.db.save(&d.file).unwrap()).unwrap();
+    println!("file: {} MB", std::fs::metadata(&path).unwrap().len() >> 20);
+
+    let open = |view: View| {
+        let mut app = App::default();
+        app.load_path(&path);
+        let d = app.doc.as_ref().unwrap();
+        app.layout = d.layouts.iter().position(|l| l.name == "Test").unwrap();
+        for (k, f) in [i.name, i.amount, group, when].into_iter().enumerate() {
+            place(&mut app, (i.big.1, f), 10.0 + 110.0 * k as f64);
+        }
+        place(&mut app, (groups, city), 460.0);
+        let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+        let views = fmstore::layouts::Views {
+            allowed: [true; 3],
+            default: view as u8,
+        };
+        l.options = views.encode(l.options);
+        app.mode = Some(Mode::Browse);
+        let mut h = harness_for(app);
+        h.run_steps(1);
+        h
+    };
+    drop(time("open the file, first frame", 1, || open(View::Form)));
+    for view in [View::Form, View::List, View::Table] {
+        let mut h = open(view);
+        frames(&format!("{view:?}"), &mut h);
+        assert_eq!(h.state().view, view);
+        if view != View::Form {
+            h.event(egui::Event::PointerMoved(egui::pos2(300.0, 400.0)));
+            let steps = 20;
+            time(&format!("{view:?}, a frame while scrolling"), steps, || {
+                for _ in 0..steps {
+                    h.event(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -400.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: Default::default(),
+                    });
+                    h.run_steps(1);
+                }
+            });
+        }
+        let mut at = drawn(&h);
+        at.retain(|t| t.0.starts_with('r') && t.0.ends_with(|c: char| c.is_ascii_digit()));
+        let at = at[at.len() / 2].1;
+        crate::journey_tests::press(&mut h, at + egui::vec2(3.0, 5.0));
+        time(&format!("{view:?}, a character typed"), 5, || {
+            for c in ["a", "b", "c", "d", "e"] {
+                h.event(egui::Event::Text(c.into()));
+                h.run_steps(1);
+            }
+        });
+        assert!(h.state().dirty, "typed nothing");
+        time(&format!("{view:?}, commit"), 1, || {
+            assert!(h.state_mut().commit_record())
+        });
+        time(
+            &format!("{view:?}, frame after it (saves in place)"),
+            1,
+            || h.run_steps(1),
+        );
+        assert!(!h.state().dirty, "{:?}", h.state().error);
+        h.state_mut().new_record();
+        h.run_steps(1);
+        time(&format!("{view:?}, commit a new record, saved"), 1, || {
+            assert!(h.state_mut().commit_record());
+            h.run_steps(1);
+        });
+        time(&format!("{view:?}, delete a record, saved"), 1, || {
+            h.state_mut().delete_records(&[N]);
+            h.run_steps(1);
+        });
+        assert!(!h.state().dirty, "{:?}", h.state().error);
+    }
+
+    let mut app = App::default();
+    app.load_path(&path);
+    let d = app.doc.as_mut().unwrap();
+    let db = &d.db;
+    let find = |f: u32, c: &str| {
+        let criteria = vec![(f, c.to_string())];
+        let omit = false;
+        engine::find_from(db, i.big.1, &[engine::Request { criteria, omit }]).unwrap()
+    };
+    time("find a text", 1, || find(i.name, "r777"));
+    time("find a number", 1, || find(i.amount, "7"));
+    time("find a range of numbers", 1, || find(i.amount, "10...20"));
+    time("find a date", 1, || find(when, "1/1/2024"));
+    let related = engine::related_key(groups, city);
+    time("find in a related field", 1, || find(related, "c7"));
+    use engine::fmfind::sort::Order as By;
+    for (what, f) in [
+        ("text", i.name),
+        ("number", i.amount),
+        ("date", when),
+        ("related field", related),
+    ] {
+        let mut all: Vec<usize> = (0..N).collect();
+        time(&format!("sort by a {what}"), 1, || {
+            engine::sort_from(db, i.big.1, &mut all, &[(f, By::Ascending)], false)
+        });
+    }
+    let all: Vec<usize> = (0..N).collect();
+    for format in [engine::export::Format::Csv, engine::export::Format::Xlsx] {
+        let fields = ["Name", "Amount", "Group", "When", "Twice", "Groups::City"];
+        let opts = engine::export::Options {
+            format,
+            fields: fields.map(String::from).to_vec(),
+            ..Default::default()
+        };
+        time(&format!("export, {format:?}"), 1, || {
+            engine::export::export(db, i.big.1, &all, None, "", &opts).unwrap()
+        });
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What a file defines is read from its own pages, not through the pages
+/// of 60 000 records (the formatting bar asks for the fonts each frame).
+#[test]
+fn a_files_definitions_are_read_without_its_records() {
+    let (mut app, i, ..) = grouped(3000, 0);
+    let d = app.doc.as_mut().unwrap();
+    let good = d.db.save(&d.file).unwrap();
+    let file = fmp12::File::from_bytes(good.clone()).unwrap();
+    // A page in the middle of the records, no longer readable.
+    let of_records = file.leaves_where(|a, b| a == i.big.0 && b == Some(5));
+    let of_records = of_records.unwrap();
+    let page = of_records[of_records.len() / 2] as usize * fmp12::SECTOR;
+    let mut bad = good.clone();
+    bad[page + 20..page + fmp12::SECTOR].fill(0xFF);
+    assert!(fmstore::tree::scan_items(&bad).is_err());
+    macro_rules! same {
+        ($($read:path),*) => {$(
+            assert_eq!($read(&bad).unwrap(), $read(&good).unwrap());
+        )*};
+    }
+    use fmstore::{layouts, menus, occurrences, scripts, themes};
+    same!(
+        themes::read_fonts,
+        themes::read_theme_catalogue,
+        layouts::read_themes,
+        layouts::read_layouts,
+        layouts::read_layout_header,
+        layouts::read_layout_list,
+        layouts::read_layout_tree,
+        scripts::read_scripts,
+        scripts::read_script_header,
+        scripts::read_script_tree,
+        menus::read_menus,
+        menus::read_menu_sets,
+        menus::read_default_set,
+        occurrences::read_occurrences,
+        occurrences::read_sources,
+        occurrences::read_source_catalog,
+        fmstore::relations::read_relationships,
+        fmstore::customfunctions::read_custom_functions,
+        fmstore::customfunctions::read_custom_function_header,
+        fmstore::valuelists::read_value_list_header,
+        fmstore::savedfinds::read_finds,
+        fmstore::icons::read_icons
+    );
+}
+
+/// A script's work on one record after the other, each written:
+/// `cargo test -p basecraft --release written_timings -- --ignored --nocapture`
+#[test]
+#[ignore = "timing; run with --release --ignored --nocapture"]
+#[allow(clippy::print_stdout)]
+fn written_timings() {
+    use fmp12::graph::{JoinOp, Predicate};
+    use fmp12::schema::{Lookup, NoMatch};
+    let each = 40;
+    for (what, by_group) in [("one criterion", false), ("two criteria", true)] {
+        let (mut app, i, group, _) = grouped(N, 0);
+        let d = app.doc.as_mut().unwrap();
+        let other = d.db.add_occurrence(&mut d.file, i.big.0, "Same").unwrap();
+        let mut rel = RelationshipSpec::equal(i.big.1, i.name, other, i.name);
+        if by_group {
+            let first = Predicate {
+                op: JoinOp::Equal,
+                left_field: group,
+                right_field: group,
+            };
+            rel.predicates.insert(0, first);
+        }
+        d.db.add_relationship(&mut d.file, &rel).unwrap();
+        let mut l = FieldSpec::new("Found", DataType::Text);
+        l.auto_enter.lookup = Some(Lookup {
+            context: i.big.1,
+            from: other,
+            field: i.amount,
+            no_match: NoMatch::Lower,
+            copy_empty: false,
+        });
+        d.db.add_field(&mut d.file, i.big.0, &l).unwrap();
+        time(
+            &format!("lookup lower in its own table, {what}"),
+            each,
+            || {
+                for r in 0..each as usize {
+                    let v = format!("r{}zz", r * 1001);
+                    d.db.set_values(i.big.0, r * 1000, &[(i.name, v)]);
+                }
+            },
+        );
+    }
+    // GetSummary between two writes of the table summarised.
+    let (mut app, i, group, _) = grouped(N, 0);
+    let d = app.doc.as_mut().unwrap();
+    let mut cost = FieldSpec::calculated("Cost", DataType::Number, "Amount + 1");
+    if let fmp12::schema_edit::FieldType::Calculated { stored, .. } = &mut cost.field_type {
+        *stored = false;
+    }
+    let cost = d.db.add_field(&mut d.file, i.big.0, &cost).unwrap();
+    let costs = FieldSpec::summary("Costs", SummaryOp::Total, cost);
+    d.db.add_field(&mut d.file, i.big.0, &costs).unwrap();
+    let all: Vec<usize> = (0..N).collect();
+    for (what, src, write) in [
+        (
+            "GetSummary by group, written",
+            "GetSummary ( Sum ; Group )",
+            true,
+        ),
+        ("the found set's total, written", "Sum", true),
+        (
+            "GetSummary of an unstored calculation",
+            "GetSummary ( Costs ; Group )",
+            false,
+        ),
+        ("the total of an unstored calculation", "Costs", false),
+    ] {
+        time(what, each, || {
+            for r in 0..each as usize {
+                let scope = engine::Scope {
+                    found: Some(engine::FoundSet {
+                        table: i.big.0,
+                        records: &all,
+                        sort: &[group],
+                    }),
+                    self_value: None,
+                };
+                let v =
+                    d.db.eval_source_in(src, i.big.0, i.big.1, Some(r * 1000), &scope);
+                let v = v.unwrap().to_text();
+                if write {
+                    d.db.set_values(i.big.0, r * 1000, &[(i.amount, v)]);
+                }
+            }
+        });
+    }
+    // Preview of a sub-summary part with a merge field on a summary.
+    let (mut app, i, group, _) = grouped(N, 0);
+    sub_summary(&mut app, &i, group);
+    let mut h = shown_as(app, View::List);
+    frames("Preview, merged summary by group", &mut h);
+    time("Preview, turning to the last page", 1, || {
+        h.state_mut().page = usize::MAX;
+        h.run_steps(1);
+    });
+    // The same through a script: Set Field, Commit Records, next record.
+    let (mut app, i, ..) = grouped(N, 0);
+    let d = app.doc.as_ref().unwrap();
+    let names = script::text::Names {
+        db: &d.db,
+        scripts: &[],
+    };
+    use fmp12::scripts::{FieldRef, RecordDest, Step, StepParams, id};
+    let mut steps = Vec::new();
+    for _ in 0..each {
+        let mut set = Step::new(id::SET_FIELD);
+        set.params = StepParams::SetField {
+            field: Some(FieldRef {
+                to: i.big.1,
+                field: i.amount,
+                repetition: 1,
+            }),
+            value: Some(
+                names
+                    .compile("GetSummary ( Big::Sum ; Big::Group )")
+                    .unwrap(),
+            ),
+            repetition: None,
+        };
+        let mut go = Step::new(id::GO_TO_RECORD);
+        go.params = StepParams::GoToRecord {
+            dest: RecordDest::Next,
+            exit_after_last: false,
+            dialog: false,
+        };
+        steps.extend([set, Step::new(id::COMMIT), go]);
+    }
+    app.engine
+        .as_mut()
+        .unwrap()
+        .scripts
+        .push(fmp12::scripts::Script {
+            id: 901,
+            name: "Totals".into(),
+            options: 0,
+            steps,
+        });
+    let mut h = shown_as(app, View::Form);
+    h.run_steps(3);
+    h.state_mut().pending_script = Some(901);
+    time("script: Set Field [GetSummary], commit, next", each, || {
+        h.run_steps(1);
+        while h.state().active.is_some() {
+            h.run_steps(1);
+        }
+    });
 }
 
 /// A formula condition that paints the text bold.

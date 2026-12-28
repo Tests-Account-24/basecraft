@@ -1083,8 +1083,7 @@ pub(crate) mod tests {
         };
         let bytes = export(&db, T, &[0, 2], None, "People.fmp12", &o).unwrap();
         let tables = crate::import::fmp12_source(&bytes, &db.locale).unwrap();
-        let (name, rows) = tables.iter().find(|t| t.0 == "People").unwrap();
-        assert_eq!(name, "People");
+        let rows = &tables.iter().find(|t| t.name == "People").unwrap().rows;
         let col = |n: &str| rows[0].iter().position(|x| x == n).unwrap();
         let (n, a, note, pet) = (col("Name"), col("Amount"), col("Note"), col("Pets_Pet"));
         assert_eq!(rows.len(), 3);

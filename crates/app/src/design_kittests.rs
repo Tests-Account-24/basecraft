@@ -2350,6 +2350,308 @@ fn layout_mode_controls_have_names() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// Every shape of the last frame, groups opened.
+fn all_shapes(h: &Harness<'_, App>) -> Vec<egui::Shape> {
+    fn open(s: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| open(s, out)),
+            s => out.push(s.clone()),
+        }
+    }
+    let mut out = vec![];
+    h.output()
+        .shapes
+        .iter()
+        .for_each(|c| open(&c.shape, &mut out));
+    out
+}
+
+/// The Inspector's *Outer shadow* and *Inner shadow* boxes store
+/// `box-shadow` on `.self` and `.inner_border`; the pencil opens the
+/// values; Browse mode draws them around and in the field; unticked,
+/// `none` is stored.
+#[test]
+fn shadows_set_in_the_inspector_and_drawn() {
+    use fmp12::theme::{INNER_BORDER, NORMAL, SELF, Value, prop};
+    let mut h = layout_mode_fast();
+    h.state_mut().designer.as_mut().unwrap().select([100]);
+    h.run_steps(2);
+    h.get_by_label(tr("Appearance")).click();
+    h.run_steps(3);
+    let t = design::panes::t;
+    let stored = |h: &Harness<'_, App>, element| {
+        let ds = designer(h);
+        let o = ds.layout.objects.iter().find(|o| o.id == 100).unwrap();
+        let s = fmp12::theme::ObjectStyle::parse(&o.style_raw);
+        s.local
+            .get(&(element, NORMAL))?
+            .get(&prop::BOX_SHADOW)
+            .cloned()
+    };
+    // A rotated object stays so with a shadow, and turns on from there.
+    let turned = |h: &Harness<'_, App>| {
+        let o = designer(h).layout.objects.iter().find(|o| o.id == 100);
+        fmstore::themes::style_rotation(&o.unwrap().style_raw)
+    };
+    let quarter = |h: &mut Harness<'_, App>| h.state_mut().designer.as_mut().unwrap().rotate();
+    quarter(&mut h);
+    assert_eq!(turned(&h), 2700);
+    h.get_by_label(t("Outer shadow")).click();
+    h.run_steps(2);
+    assert_eq!(turned(&h), 2700);
+    for left in [1800, 900, 0] {
+        quarter(&mut h);
+        assert_eq!(turned(&h), left);
+    }
+    h.run_steps(2);
+    h.get_by_label(t("Inner shadow")).click();
+    h.run_steps(2);
+    let inset = |v| matches!(v, Some(Value::Shadow { inset: true, .. }));
+    assert!(matches!(
+        stored(&h, SELF),
+        Some(Value::Shadow { inset: false, .. })
+    ));
+    assert!(inset(stored(&h, INNER_BORDER)));
+    // The first pencil: the outer shadow's values.
+    let pencil = h.get_all_by_label(t("Pencil")).next().unwrap();
+    pencil.click();
+    h.run_steps(3);
+    assert!(h.query_by_label(t("Shadow color")).is_some() || h.query_by_label(t("Blur")).is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    save_layout(&mut h);
+    h.state_mut().browse_mode();
+    h.run_steps(3);
+    // Two textures: one past the field's box, one in it.
+    let pictures: Vec<egui::Rect> = all_shapes(&h)
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
+            egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                Some(m.calc_bounds())
+            }
+            _ => None,
+        })
+        .filter(|r| r.height() < 100.0)
+        .collect();
+    assert_eq!(pictures.len(), 2, "{pictures:?}");
+    assert!(pictures[0].contains_rect(pictures[1]), "{pictures:?}");
+    assert!(pictures[0].height() > pictures[1].height());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(3);
+    h.state_mut().designer.as_mut().unwrap().select([100]);
+    h.run_steps(2);
+    h.get_by_label(tr("Appearance")).click();
+    h.run_steps(3);
+    h.get_by_label(t("Outer shadow")).click();
+    h.run_steps(2);
+    assert_eq!(stored(&h, SELF), Some(Value::None));
+    assert!(inset(stored(&h, INNER_BORDER)));
+}
+
+/// Claris themes' fields: a line under the box only (no line on the other
+/// sides), another border colour with the focus by the theme's own rule.
+#[test]
+fn one_sided_border_and_theme_focus_drawn() {
+    use fmp12::theme::{Length, Rgba, SELF, Unit, Value, prop};
+    let color = |r, b| {
+        Value::Color(Rgba {
+            r,
+            g: 0.0,
+            b,
+            a: 1.0,
+        })
+    };
+    let (mut app, _, ids) = styled_app(&[(
+        fmstore::themes::ObjectStyle::default_for(fmstore::themes::CLASS_FIELD),
+        None,
+    )]);
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let l = &d.layouts[i];
+    let o = l
+        .objects
+        .iter()
+        .find(|o| o.id == u64::from(ids[0]))
+        .unwrap();
+    let ty = fmp12::theme::ObjectStyle::parse(&o.style_raw).object_type;
+    let number = l.theme;
+    let th = d.db.themes.iter_mut().find(|t| t.number == number).unwrap();
+    let rules = th.styles.entry((ty, String::new())).or_default();
+    let own = rules.entry((SELF, fmp12::theme::NORMAL)).or_default();
+    for side in 0..4 {
+        let w = Value::Length(Length {
+            value: 1.0,
+            unit: Unit::Pt,
+        });
+        own.insert(prop::BORDER_WIDTH + side, w);
+        own.insert(prop::BORDER_COLOR + side, color(1.0, 0.0));
+        let style = if side == 2 { 5 } else { 1 };
+        own.insert(prop::BORDER_STYLE + side, Value::Enum(style));
+    }
+    let focus = rules.entry((SELF, look::FOCUS)).or_default();
+    focus.insert(prop::BORDER_COLOR + 2, color(0.0, 1.0));
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let input = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .find(crate::ui_tests::below_toolbar)
+        .unwrap()
+        .rect();
+    // The lines in `c`: whether each is level, and where.
+    let lines = |h: &Harness<'_, App>, c: egui::Color32| -> Vec<(bool, f32)> {
+        all_shapes(h)
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::LineSegment { points, stroke } if stroke.color == c => {
+                    Some((points[0].y == points[1].y, points[0].y))
+                }
+                egui::Shape::Path(p) if p.stroke.color == egui::epaint::ColorMode::Solid(c) => {
+                    // Up the rounded corners at its ends.
+                    let b = egui::Rect::from_points(&p.points);
+                    Some((b.width() > 20.0 * b.height(), b.bottom()))
+                }
+                egui::Shape::Rect(r) if r.stroke.color == c && r.stroke.width > 0.0 => {
+                    Some((false, r.rect.top()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let red = lines(&h, egui::Color32::RED);
+    assert_eq!(red.len(), 1, "{red:?}");
+    assert!(red[0].0 && red[0].1 > input.center().y, "{red:?}");
+    assert!(lines(&h, egui::Color32::BLUE).is_empty());
+    click_at(&mut h, input.center());
+    h.run_steps(2);
+    let blue = lines(&h, egui::Color32::BLUE);
+    assert_eq!(blue, red);
+}
+
+/// A portal's rows in its row looks: `.row_alt` for the second and fourth
+/// with the alternate state on, `.row_active` for the row clicked.
+#[test]
+fn portal_row_looks_in_browse() {
+    use fmp12::theme::{NORMAL, ROW, ROW_ACTIVE, ROW_ALT, Rgba, SELF, Value, prop};
+    let (app, lto, item, qty) = lines_app(false);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let (portal, _) = with_portal(&mut h, lto, &[item, qty]);
+    h.state_mut().browse_mode();
+    let i = h.state().layout;
+    let d = h.state_mut().doc.as_mut().unwrap();
+    let objects = &mut d.layouts[i].objects;
+    let o = objects.iter_mut().find(|o| o.id == portal).unwrap();
+    let grey = |n: u8| {
+        let v = f32::from(n) / 255.0;
+        Value::Color(Rgba {
+            r: v,
+            g: v,
+            b: v,
+            a: 1.0,
+        })
+    };
+    for (e, id, v) in [
+        (ROW, prop::BACKGROUND_COLOR, grey(11)),
+        (ROW_ALT, prop::BACKGROUND_COLOR, grey(22)),
+        (ROW_ACTIVE, prop::BACKGROUND_COLOR, grey(33)),
+        (SELF, 610, Value::Enum(1)),
+        (SELF, 620, Value::Enum(1)),
+    ] {
+        o.style_raw = fmp12::theme::with_local_prop(&o.style_raw, e, NORMAL, id, Some(&v));
+    }
+    h.run_steps(3);
+    let rows = |h: &Harness<'_, App>| -> Vec<(u8, egui::Rect)> {
+        let mut v: Vec<_> = all_shapes(h)
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r) if [11, 22, 33].contains(&r.fill.r()) => {
+                    Some((r.fill.r(), r.rect))
+                }
+                _ => None,
+            })
+            .collect();
+        v.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+        v
+    };
+    let v = rows(&h);
+    let shades = |v: &[(u8, egui::Rect)]| v.iter().map(|r| r.0).collect::<Vec<_>>();
+    assert_eq!(shades(&v), [11, 22, 11, 22]);
+    let beside = v[0].1.left_center() + egui::vec2(260.0, 0.0);
+    click_at(&mut h, beside);
+    h.run_steps(2);
+    assert_eq!(shades(&rows(&h)), [33, 22, 11, 22]);
+    // From the second related record on, the alternate look comes first:
+    // in Browse, Preview and Layout mode alike.
+    let d = h.state_mut().doc.as_mut().unwrap();
+    let o = d.layouts[i].objects.iter_mut().find(|o| o.id == portal);
+    let p = o.unwrap().portal.as_mut().unwrap();
+    *p = (p.0, p.1, 2);
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    assert_eq!(shades(&rows(&h)), [22, 11, 22, 11]);
+    h.state_mut().mode = Some(Mode::Browse);
+    h.run_steps(3);
+    let v = rows(&h);
+    assert_eq!(v[0].0, 22);
+    assert_eq!(v[3].0, 11);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(3);
+    assert_eq!(shades(&rows(&h)), [22]);
+}
+
+/// Text in a style's capitals, underlined and struck out.
+#[test]
+fn text_case_and_lines_drawn() {
+    use fmp12::theme::{NORMAL, TEXT, Value, prop};
+    let mut app = shop_app();
+    let i = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[i];
+    let top = l.parts.iter().find(|p| p.kind == 4).unwrap().top + 200.0;
+    let mut o = fmp12::layouts::LayoutObject {
+        id: 900,
+        kind: fmp12::layouts::kind::TEXT,
+        bounds: fmp12::layouts::Bounds {
+            top,
+            left: 20.0,
+            bottom: top + 20.0,
+            right: 200.0,
+        },
+        text: Some("Straße".into()),
+        ..Default::default()
+    };
+    for (id, v) in [
+        (prop::TEXT_TRANSFORM, 3),
+        (prop::UNDERLINE, 1),
+        (prop::STRIKETHROUGH, 1),
+    ] {
+        let v = Value::Enum(v);
+        o.style_raw = fmp12::theme::with_local_prop(&o.style_raw, TEXT, NORMAL, id, Some(&v));
+    }
+    l.objects.push(o);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let shapes = all_shapes(&h);
+    let at = shapes.iter().find_map(|s| match s {
+        egui::Shape::Text(t) if t.galley.text() == "STRASSE" => Some(s.visual_bounding_rect()),
+        _ => None,
+    });
+    let at = at.expect("the text in capitals");
+    let across = |s: &&egui::Shape| {
+        matches!(s, egui::Shape::LineSegment { points, .. }
+            if points[0].y == points[1].y
+                && points[0].x >= at.left() - 1.0
+                && points[1].x <= at.right() + 2.0
+                && at.expand(3.0).y_range().contains(points[0].y))
+    };
+    let galley = shapes.iter().any(|s| {
+        matches!(s, egui::Shape::Text(t) if t.galley.text() == "STRASSE"
+            && t.galley.job.sections.iter().all(|s| s.format.underline.width > 0.0
+                && s.format.strikethrough.width > 0.0))
+    });
+    assert!(galley || shapes.iter().filter(across).count() == 2);
+}
+
 /// The fills of `color` drawn over a field's width (each place once).
 fn filled(h: &Harness<'_, App>, color: egui::Color32) -> usize {
     let mut tops: Vec<i32> = (h.output().shapes.iter())

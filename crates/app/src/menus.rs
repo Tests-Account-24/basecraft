@@ -3182,7 +3182,7 @@ impl App {
                 if let (Some(tg), Some(d)) = (container::active(ctx), self.doc.as_mut())
                     && container::perform(ctx, &mut d.db, what, tg)
                 {
-                    self.dirty = true;
+                    crate::typed(ctx, tg.0, &mut self.dirty);
                 }
             }
             Act::Preferences => self.prefs = Some(prefs::get()),

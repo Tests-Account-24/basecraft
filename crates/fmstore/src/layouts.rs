@@ -987,12 +987,12 @@ fn layouts_of(m: &Items) -> Result<BTreeMap<u32, LayoutEntry>, ScriptError> {
 
 /// The header of the catalog `04`.
 pub fn read_layout_header(file: &[u8]) -> Result<LayoutHeader, ScriptError> {
-    Ok(header_of(&items(file)?))
+    Ok(header_of(&crate::tables::items_under(file, &base())?))
 }
 
 /// Every entry of `04` (layouts, folders, folder ends, separators), by id.
 pub fn read_layouts(file: &[u8]) -> Result<BTreeMap<u32, LayoutEntry>, ScriptError> {
-    layouts_of(&items(file)?)
+    layouts_of(&crate::tables::items_under(file, &base())?)
 }
 
 /// The whole catalog `04` from one reading: its header, every entry, each
@@ -1026,7 +1026,7 @@ pub fn read_layout_catalog(file: &[u8]) -> Result<LayoutCatalog, ScriptError> {
 /// The display tree: `04/01/03` in position order, folders opened by
 /// `F0` & 1 and closed by `F0` & 2.
 pub fn read_layout_tree(file: &[u8]) -> Result<Vec<TreeNode>, ScriptError> {
-    let m = items(file)?;
+    let m = crate::tables::items_under(file, &base())?;
     let all = layouts_of(&m)?;
     let mut stack: Vec<(u32, Vec<TreeNode>)> = vec![(0, vec![])];
     let close = |stack: &mut Vec<(u32, Vec<TreeNode>)>, end| {
@@ -1077,7 +1077,7 @@ fn list_of(m: &Items) -> Result<Vec<(u32, String)>, ScriptError> {
 /// `Get ( LayoutCount )`; the names `LayoutNames` (`-` included), the ids
 /// `LayoutIDs`.
 pub fn read_layout_list(file: &[u8]) -> Result<Vec<(u32, String)>, ScriptError> {
-    list_of(&items(file)?)
+    list_of(&crate::tables::items_under(file, &base())?)
 }
 
 /// `Get ( LayoutNumber )` of layout `id`.
@@ -1090,7 +1090,8 @@ pub fn layout_number(file: &[u8], id: u32) -> Result<Option<u32>, ScriptError> {
 
 /// The themes `06/05/<id>` by id: their internal names (v1.1 §5).
 pub fn read_themes(file: &[u8]) -> Result<BTreeMap<u32, String>, ScriptError> {
-    let c = read_cat(&items(file)?, &[vec![THEMES]]);
+    let at = [vec![THEMES]];
+    let c = read_cat(&crate::tables::items_under(file, &at)?, &at);
     Ok(c.entries.into_iter().map(|(id, e)| (id, e.name)).collect())
 }
 
@@ -2379,12 +2380,15 @@ pub struct Condition {
 }
 
 /// A property value of an effects block.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Prop {
     /// Field 3.
     Int(u64),
     /// Field 5: red, green, blue, alpha, 0 to 1 (four 32-bit floats).
     Color([f64; 4]),
+    /// In an object's style only: a property of another form (a length, a
+    /// shadow), its whole block kept as stored.
+    Other(Vec<u8>),
 }
 
 /// Property numbers (§2.4).
@@ -2464,6 +2468,7 @@ pub(crate) fn prop_of(b: &Block) -> Option<(u64, Prop)> {
 pub(crate) fn prop_block(n: u64, p: Prop) -> Value {
     let mut b = ints(&[(1, n)]);
     match p {
+        Prop::Other(v) => return Value::Bytes(v),
         Prop::Int(v) => b.0.push((3, Value::Int(v))),
         Prop::Color(c) => {
             let c = Block(
@@ -2540,7 +2545,7 @@ impl Effects {
                 self.props
                     .iter()
                     .filter(|p| (p.0 == PROP_ICON_COLOR) == icon)
-                    .map(|&(n, p)| (1, prop_block(n, p)))
+                    .map(|(n, p)| (1, prop_block(*n, p.clone())))
                     .collect(),
             );
             let mut g = ints(&[(1, kind), (2, 1)]);
@@ -2561,7 +2566,7 @@ impl Effects {
     }
 
     pub fn prop(&self, n: u64) -> Option<Prop> {
-        self.props.iter().find(|p| p.0 == n).map(|p| p.1)
+        self.props.iter().find(|p| p.0 == n).map(|p| p.1.clone())
     }
 
     /// v1.2 §2.5: the condition's checkbox is ticked (mask bit 1). A

@@ -126,11 +126,62 @@ pub struct Table {
     next_record_id: u32,
 }
 
+/// Why auto-entered values are filled ([`Database::auto_enter`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Enter {
+    /// A new record: every calculation and lookup.
+    New,
+    /// Fields were given a value: what reads them follows, a calculation
+    /// into an empty field or when it replaces the existing value.
+    Set,
+    /// A lookup was asked for again on a match field.
+    Relookup,
+    /// An import gave a new record its values: what was calculated on
+    /// the empty record is calculated again.
+    Imported,
+    /// A duplicated record: the fields that are the copy's own.
+    Copied,
+}
+
+/// Tells whether two texts of a field are one value, as its value index
+/// does (REC-03a, REC-04): `1,50` and `1,5`, `É` and `é`.
+pub(crate) struct Same {
+    dt: DataType,
+    language: Option<calc::collate::Language>,
+    locale: fmp12::schema::Locale,
+}
+
+impl Same {
+    /// The same for equal values.
+    pub(crate) fn key(&self, text: &str) -> Vec<u8> {
+        let lower = |s: &str| s.to_lowercase().into_bytes();
+        // Characters without a weight only (`-`): told by themselves.
+        let weighed = |l, s: &str| match calc::collate::primary(l, s) {
+            k if k.is_empty() => [&[0], lower(s).as_slice()].concat(),
+            k => k,
+        };
+        match self.language {
+            // 🔸 Line breaks and tabs have no weight either, but `a¶b` is
+            // not `ab`: the key goes from one to the next.
+            Some(l) => (text.split_inclusive(char::is_control))
+                .flat_map(|s| {
+                    let k = weighed(l, s.trim_end_matches(char::is_control));
+                    let end = s.chars().next_back().filter(|c| c.is_control());
+                    let end = end.map_or(0, |c| c as u8);
+                    [(k.len() as u32).to_be_bytes().as_slice(), &k, &[end]].concat()
+                })
+                .collect(),
+            None => lower(&typed_in(text.trim(), self.dt, &self.locale).to_text()),
+        }
+    }
+}
+
 /// [`Database::known`]: by unique or existing-value field, how many records
-/// hold each value; by value list, its items. In lower case (ASCII).
+/// hold each value ([`Same::key`]); by value list, its items, in lower case
+/// (ASCII).
 #[derive(Default)]
 pub(crate) struct Known {
-    values: HashMap<u32, HashMap<String, usize>>,
+    values: HashMap<u32, (Same, HashMap<Vec<u8>, usize>)>,
     lists: HashMap<u32, HashSet<String>>,
 }
 
@@ -141,15 +192,17 @@ impl Known {
         old: Option<&BTreeMap<u32, String>>,
         new: Option<&BTreeMap<u32, String>>,
     ) {
-        for (f, n) in &mut self.values {
-            if let Some(c) = old
-                .and_then(|v| v.get(f))
-                .and_then(|s| n.get_mut(&s.to_ascii_lowercase()))
-            {
+        for (f, (same, n)) in &mut self.values {
+            let old = old.and_then(|v| v.get(f));
+            let new = new.and_then(|v| v.get(f));
+            if old == new {
+                continue;
+            }
+            if let Some(c) = old.and_then(|s| n.get_mut(&same.key(s))) {
                 *c = c.saturating_sub(1);
             }
-            if let Some(s) = new.and_then(|v| v.get(f)) {
-                *n.entry(s.to_ascii_lowercase()).or_default() += 1;
+            if let Some(s) = new {
+                *n.entry(same.key(s)).or_default() += 1;
             }
         }
     }
@@ -292,6 +345,16 @@ impl Table {
         self.globals.changed();
     }
 
+    /// Gives a new stamp after value `key` of `record` was edited in place
+    /// ([`Self::raw_edit`]).
+    pub fn changed_at(&mut self, record: usize, key: u32) {
+        if self.is_global(key) {
+            self.globals.changed();
+        } else {
+            self.records.changed_at(record);
+        }
+    }
+
     /// The stored text to edit in place (created empty).
     pub fn raw_mut(&mut self, record: usize, key: u32) -> Option<&mut String> {
         if self.is_global(key) {
@@ -367,6 +430,10 @@ pub struct Database {
     /// database's folder (REC-08 v1.3 §2.1,
     /// [`fmstore::containers::base_folder`]).
     pub base_folder: String,
+    /// Where external storage lies on disk, once read from there
+    /// ([`Database::read_external_containers`]): a new file takes no name
+    /// in use there.
+    pub container_dir: Option<std::path::PathBuf>,
     /// The file is protected with encryption at rest (FORMAT.md §17): new
     /// secure-storage containers then take AES-256 keys (`REMO` flag 2).
     pub encrypted_at_rest: bool,
@@ -416,10 +483,43 @@ pub struct Windows {
     /// The session's `$$` variables as last drawn, for the same
     /// calculations (hide conditions, labels, portal filters).
     pub globals: fmstore::runtime::callstack::Vars<Value>,
+    /// The `$$` variables set since: see [`SetGlobals`].
+    pub set: SetGlobals,
     /// The active portal row as (occurrence, record): a related field of
     /// that occurrence reads that record, not the first related one. On
     /// [`CREATION_ROW`] it reads none.
     pub portal_row: Option<(u32, usize)>,
+}
+
+/// The `$$` variables calculation fields set as they are evaluated (CAL-03
+/// §1, §2), over [`Windows::globals`]; whoever keeps the session's takes
+/// them ([`SetGlobals::take`]).
+#[derive(Debug, Default)]
+pub struct SetGlobals(std::sync::Mutex<fmstore::runtime::callstack::Vars<Value>>);
+
+impl Clone for SetGlobals {
+    fn clone(&self) -> Self {
+        SetGlobals(std::sync::Mutex::new(self.lock().clone()))
+    }
+}
+
+impl SetGlobals {
+    fn lock(&self) -> std::sync::MutexGuard<'_, fmstore::runtime::callstack::Vars<Value>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    pub fn get(&self, name: &str, rep: usize) -> Option<Value> {
+        let key = fmstore::runtime::callstack::key(name, rep as i64);
+        self.lock().get(&key).cloned()
+    }
+    pub fn set(&self, name: &str, rep: usize, v: Value) {
+        let key = fmstore::runtime::callstack::key(name, rep as i64);
+        self.lock().insert(key, v);
+    }
+    pub fn take(&self) -> fmstore::runtime::callstack::Vars<Value> {
+        std::mem::take(&mut self.lock())
+    }
 }
 
 /// [`Windows::portal_row`]'s record on the portal's empty last row, where
@@ -506,35 +606,38 @@ impl Windows {
 /// Fingerprints of the records of the last file images loaded or saved
 /// ([`Database::save`]): per image (keyed by the fingerprint of its
 /// bytes), per table, record id → fingerprint of its stored values. A
-/// save from an image not listed reads every record. Shared by clones;
+/// save from an image not listed reads every record. The flag: written by
+/// a save, so every node is declared ([`fmstore::update::declare`]), and
+/// the next save does not walk the whole file again. Shared by clones;
 /// the last two images are kept (a clone saved apart does not evict the
 /// image the original goes on from).
 #[derive(Debug, Clone, Default)]
-pub struct SavedRecords(std::sync::Arc<std::sync::Mutex<Vec<(u64, Prints)>>>);
+pub struct SavedRecords(std::sync::Arc<std::sync::Mutex<Vec<(u64, Prints, bool)>>>);
 
 /// Per table, record id → fingerprint of its stored values.
 type Prints = BTreeMap<u32, std::collections::HashMap<u32, u64>>;
 
 impl SavedRecords {
-    /// The fingerprints of image `file` (a fingerprint of its bytes).
-    fn get(&self, file: u64) -> Prints {
+    /// The fingerprints of image `file` (a fingerprint of its bytes), and
+    /// whether its nodes are known to be declared.
+    fn get(&self, file: u64) -> (Prints, bool) {
         let l = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         l.iter()
-            .find(|(f, _)| *f == file)
-            .map(|(_, p)| p.clone())
+            .find(|(f, ..)| *f == file)
+            .map(|(_, p, declared)| (p.clone(), *declared))
             .unwrap_or_default()
     }
 
-    fn put(&self, file: u64, prints: Prints) {
+    fn put(&self, file: u64, prints: Prints, declared: bool) {
         let mut l = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        l.retain(|(f, _)| *f != file);
-        l.push((file, prints));
+        l.retain(|(f, ..)| *f != file);
+        l.push((file, prints, declared));
         if l.len() > 2 {
             l.remove(0);
         }
@@ -843,7 +946,7 @@ impl Database {
                 (t.id, p.collect())
             })
             .collect();
-        saved.put(fingerprint(&file.bytes()), prints);
+        saved.put(fingerprint(&file.bytes()), prints, false);
         Ok(Database {
             saved,
             recalc: Recalc::default(),
@@ -874,6 +977,7 @@ impl Database {
             occurrences,
             custom_functions,
             base_folder: fmstore::containers::base_folder(file.bytes()).unwrap_or_default(),
+            container_dir: None,
             encrypted_at_rest: file.is_encrypted(),
             pictures: fmp12::containers::layout_pictures(file)?,
             access: Access {
@@ -1094,6 +1198,7 @@ impl Database {
     pub fn read_external_containers(&mut self, dir: &std::path::Path) {
         use fmstore::containers::{DirDisk, Disk, md5};
         let base = self.external_base(dir);
+        self.container_dir = Some(base.clone());
         let disk = DirDisk(base);
         for t in self.tables.iter_mut() {
             for s in t.containers.values_mut() {
@@ -1123,10 +1228,26 @@ impl Database {
         &self,
         dir: &std::path::Path,
     ) -> std::io::Result<Vec<std::path::PathBuf>> {
+        let mut out = Vec::new();
+        self.place_external_containers(dir, &mut out)?;
+        Ok(out.into_iter().map(|x| x.0).collect())
+    }
+
+    /// [`Self::write_external_containers`]; the files written go to `out`,
+    /// with the bytes they replaced, also when one fails
+    /// ([`remove_placed`] undoes them). `Err` too, once the others are
+    /// written, when a new file finds another one under its name: neither
+    /// is lost without a word.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn place_external_containers(
+        &self,
+        dir: &std::path::Path,
+        out: &mut Placed,
+    ) -> std::io::Result<()> {
         use fmstore::containers::{DirDisk, Disk};
         let base = self.external_base(dir);
         let mut disk = DirDisk(base.clone());
-        let mut out = Vec::new();
+        let mut taken = None;
         for t in &self.tables {
             for s in t.containers.values() {
                 let (Some(p), Some(data)) = (
@@ -1142,14 +1263,46 @@ impl Database {
                     continue;
                 };
                 let path = base.join(&p);
+                let mut old = None;
                 if path.exists() {
-                    continue;
+                    // Read from there, or seen there since.
+                    if s.uid.is_some() {
+                        continue;
+                    }
+                    let there = disk.read(&p)?;
+                    if s.streams.contains_key(b"ENCR") {
+                        // The same content, left by a deleted record under
+                        // a key nothing holds any more.
+                        if s.decrypt_secure(&there) == s.external_data {
+                            continue;
+                        }
+                        old = Some(there);
+                    } else {
+                        if there != data {
+                            let e = std::io::ErrorKind::AlreadyExists;
+                            let why = format!("another file is there: {}", path.display());
+                            taken = Some(std::io::Error::new(e, why));
+                        }
+                        continue;
+                    }
                 }
                 disk.write(&p, &data)?;
-                out.push(path);
+                out.push((path, old));
             }
         }
-        Ok(out)
+        taken.map_or(Ok(()), Err)
+    }
+
+    /// The files of the external containers were written with the database
+    /// ([`Self::place_external_containers`]): not looked at again.
+    pub fn containers_placed(&mut self) {
+        for t in self.tables.iter_mut() {
+            let new = |s: &Stored| s.uid.is_none() && s.external_data.is_some();
+            if t.containers.values().any(new) {
+                let all = t.containers.values_mut();
+                all.filter(|s| new(s)).for_each(|s| s.uid = Some(s.hash()));
+            }
+        }
     }
 
     /// Carries the containers kept outside over to a copy with
@@ -1348,7 +1501,7 @@ impl Database {
         let schema = fmp12::schema::tables(original)?;
         // The records the file holds, as fingerprints: those of the last
         // load or save when `original` is that image, else read here.
-        let saved = self.saved.get(fingerprint(&original.bytes()));
+        let (saved, declared) = self.saved.get(fingerprint(&original.bytes()));
         let mut data = BTreeMap::new();
         let mut counts = BTreeMap::new();
         let mut prints = BTreeMap::new();
@@ -1362,14 +1515,16 @@ impl Database {
             let same = |r: &Record| {
                 known.is_some_and(|k| k.get(&r.id) == Some(&record_print(&r.values, &r.styles)))
             };
+            let same: Vec<bool> = t.records.iter().map(same).collect();
             // The file's values of the other records.
             let old = match known {
                 Some(_) => {
                     let ids: Vec<u32> = t
                         .records
                         .iter()
-                        .filter(|r| !same(r))
-                        .map(|r| r.id)
+                        .zip(&same)
+                        .filter(|(_, same)| !**same)
+                        .map(|(r, _)| r.id)
                         .collect();
                     fmp12::schema::records_of(original, s, &ids)?
                 }
@@ -1396,7 +1551,7 @@ impl Database {
             };
             let mut changed = BTreeMap::new();
             for (i, r) in t.records.iter().enumerate() {
-                if same(r) {
+                if same[i] {
                     continue;
                 }
                 let mut values = r.values.clone();
@@ -1510,9 +1665,14 @@ impl Database {
             fmstore::records::set_next_serial_value(&mut out, t, f, &next, Default::default())
                 .map_err(fmp12::Error::Record)?;
         }
-        let out = self.save_security(out)?;
+        let mut out = self.save_security(out)?;
+        // Nodes BaseCraft 0.1.0 and 0.1.1 left undeclared. A damaged file
+        // where that cannot be done is saved as it is.
+        if !declared {
+            let _ = fmstore::update::declare(&mut out, Default::default());
+        }
         // The records of `out`.
-        self.saved.put(fingerprint(&out.as_slice()), prints);
+        self.saved.put(fingerprint(&out.as_slice()), prints, true);
         Ok(out)
     }
 
@@ -1714,11 +1874,37 @@ impl Database {
             };
             let mut ctx = RecordContext::new(self, table, f.context, Some(record), &scope, None);
             ctx.rep = rep;
-            return calc::evaluate(src, &mut ctx)
-                .map(Value::plain)
-                .unwrap_or_else(|_| Value::text("?"));
+            ctx.of_field = true;
+            let v = calc::evaluate(src, &mut ctx).unwrap_or_else(|_| Value::text("?"));
+            return match calc_result(v, f.data_type, &self.locale) {
+                Value::Text(s) => typed_in(&s, f.data_type, &self.locale),
+                v => v.plain(),
+            };
         }
         self.raw_value(table, record, field, rep)
+    }
+
+    /// [`Database::value_in`] for a calculation: a number field's value
+    /// also has the text it holds (`01234`, `A8`; REC-06 §2.4).
+    pub(crate) fn text_kept(
+        &self,
+        table: u32,
+        record: usize,
+        f: &Field,
+        rep: u32,
+        found: Option<FoundSet>,
+    ) -> Value {
+        let v = self.value_in(table, record, f.id, rep, found);
+        if f.data_type != DataType::Number
+            || !(f.kind == FieldKind::Normal || self.holds(table, record, f.id))
+        {
+            return v;
+        }
+        let raw = (self.table(table)).and_then(|t| t.raw(record, rep_key(f.id, rep)));
+        match raw {
+            Some(raw) => number_with_text(v, raw, &self.locale),
+            None => v,
+        }
     }
 
     /// The typed value of the text a record holds for a field.
@@ -1738,15 +1924,21 @@ impl Database {
     /// The text to store for `v` in repetition `rep` of a field: for a
     /// container field given a file, the file joins the table's container
     /// store (once per distinct content, as FileMaker keeps it) and the
-    /// text refers to it; anything else as [`stored_text`].
+    /// text refers to it; anything else in the field's type ([`as_type`])
+    /// as [`stored_text`].
     pub fn store_value(&mut self, table: u32, field: u32, v: &Value) -> String {
+        if let (Value::Container(_), Some(_)) = (v, self.origin_of(table)) {
+            return self.store_foreign(table, field, v);
+        }
         let loc = self.locale.clone();
+        let base = self.container_dir.clone();
+        let dt = (self.table(table).and_then(|t| t.field(field)))
+            .map_or(DataType::Text, |f| f.data_type);
         let Some(t) = self.tables.iter_mut().find(|t| t.id == table) else {
-            return stored_text(v, &loc);
+            // Another file's: its formats are for when it is set there.
+            return stored_text(&as_type(v.clone(), dt, &loc), &loc);
         };
-        let container = t
-            .field(field)
-            .is_some_and(|f| f.data_type == DataType::Container);
+        let container = dt == DataType::Container;
         match v {
             Value::Container(c) if container && c.path.is_empty() && !c.data.is_empty() => {
                 use fmp12::containers::Storage;
@@ -1765,13 +1957,21 @@ impl Database {
                     // a folder calculation of the field is not evaluated.
                     let fname = t.field(field).map(|f| f.name.clone()).unwrap_or_default();
                     let dir = format!("{}/{}/", t.name, fname);
-                    let file = external_name(t, &dir, &c.name, &c.data);
+                    let file = external_name(t, base.as_deref(), &dir, &c.name, &c.data);
                     Stored::new_open(&c.name, &file, &dir, c.data.clone())
                 } else {
                     Stored::new(&c.name, c.data.clone())
                 };
-                let hash = s.hash();
-                let id = match t.containers.iter().find(|(_, o)| o.hash() == hash) {
+                // Hashing them all for each new file took minutes: only one
+                // of the same name and bytes can be the same.
+                // ponytail: still looks at each entry's name and size; an
+                // index by hash if tables of 100,000 files get slow.
+                let same = |o: &Stored| {
+                    o.streams.get(b"FNAM") == s.streams.get(b"FNAM")
+                        && o.data() == s.data()
+                        && o.hash() == s.hash()
+                };
+                let id = match t.containers.iter().find(|(_, o)| same(o)) {
                     Some((id, _)) => *id,
                     None => {
                         // ponytail: a store id freed by FileMaker above the
@@ -1784,7 +1984,7 @@ impl Database {
                 fmstore::containers::Value::Entry(id).text()
             }
             Value::Container(c) if container => c.path.clone(),
-            _ => stored_text(v, &loc),
+            _ => stored_text(&as_type(v.clone(), dt, &loc), &loc),
         }
     }
 
@@ -1900,6 +2100,52 @@ impl Database {
         t.raw(record, rep_key(field, rep)).map(String::as_str)
     }
 
+    /// The text of repetition `rep` of a field in the file's formats: the
+    /// record's own text, a calculation's as [`stored_text`]. Written back
+    /// as it is, it is the same value. Empty where the account may not see
+    /// the value, as [`Database::value_in`].
+    pub fn field_text(&self, table: u32, record: usize, field: u32, rep: u32) -> String {
+        let v = self.value_rep(table, record, field, rep);
+        match self.stored_rep(table, record, field, rep) {
+            Some(s) if !v.is_empty() && !matches!(v, Value::Container(_)) => s.to_string(),
+            _ => stored_text(&v, &self.locale),
+        }
+    }
+
+    /// `v` as the user would type it: in the active locale's formats
+    /// (LOC-01 §2.4.1), those find criteria are read in.
+    pub fn typed_text(&self, v: &Value) -> String {
+        let el = self.active_locale();
+        match v.plain_ref() {
+            Value::Date(_) | Value::Time(_) | Value::Timestamp(_) => {
+                calc::value::to_cal(v).to_text(el)
+            }
+            Value::Number(_) => {
+                // A number field's own text is in the file's formats.
+                let own = match v {
+                    Value::Shown { .. } => self.locale.decimal,
+                    _ => '.',
+                };
+                let to = el.decimal_sep;
+                let text = v.to_text();
+                let kept = text.chars().filter(|c| *c == own || *c != to);
+                kept.map(|c| if c == own { to } else { c }).collect()
+            }
+            _ => v.to_text(),
+        }
+    }
+
+    /// Whether `typed` is in field `f`'s « in range » bounds: typed values
+    /// compare by type, text fields as text. 🔸 An empty bound is none.
+    pub fn in_range(&self, f: &Field, typed: &Value) -> bool {
+        let bound =
+            |s: &str| (!s.trim().is_empty()).then(|| typed_in(s, f.data_type, &self.locale));
+        f.range.as_ref().is_none_or(|(lo, hi)| {
+            bound(lo).is_none_or(|b| calc::eval::compare(typed, &b).is_ge())
+                && bound(hi).is_none_or(|b| calc::eval::compare(typed, &b).is_le())
+        })
+    }
+
     /// Insert Picture / Insert File: stores `data` named `name` in a
     /// container field's repetition.
     pub fn insert_file(
@@ -1930,8 +2176,8 @@ impl Database {
         let p = prefix.to_lowercase();
         let n = self.table(table).map_or(0, |t| t.records.len());
         let mut v: Vec<String> = (0..n)
-            .filter_map(|r| self.shown_value(table, r, field, 1, None))
-            .map(|v| v.to_text())
+            .filter(|&r| self.shown_value(table, r, field, 1, None).is_some())
+            .map(|r| self.field_text(table, r, field, 1))
             .filter(|s| {
                 let l = s.to_lowercase();
                 !p.is_empty() && l.starts_with(&p) && l != p
@@ -1950,10 +2196,9 @@ impl Database {
         let n = self.table(table).map_or(0, |t| t.records.len());
         let lang = find::text_language(self, table, field);
         let mut v: Vec<(Value, String)> = (0..n)
-            .filter_map(|r| self.shown_value(table, r, field, 1, None))
-            .map(|v| {
-                let t = v.to_text();
-                (v, t)
+            .filter_map(|r| {
+                let v = self.shown_value(table, r, field, 1, None)?;
+                Some((v, self.field_text(table, r, field, 1)))
             })
             .filter(|(_, t)| !t.is_empty())
             .collect();
@@ -2064,7 +2309,21 @@ impl Database {
         record: Option<usize>,
         scope: &Scope,
     ) -> Result<Value, calc::EvalError> {
-        let mut ctx = RecordContext::new(self, table, to, record, scope, None);
+        self.eval_source_scoped(src, table, to, record, scope, None)
+    }
+
+    /// [`Database::eval_tokens_scoped`] of a source already read
+    /// ([`Database::calc_source`], which is slow in a file of many tables).
+    pub fn eval_source_scoped(
+        &self,
+        src: &str,
+        table: u32,
+        to: u32,
+        record: Option<usize>,
+        scope: &Scope,
+        env: Option<&mut dyn Env>,
+    ) -> Result<Value, calc::EvalError> {
+        let mut ctx = RecordContext::new(self, table, to, record, scope, env);
         calc::evaluate(src, &mut ctx)
     }
 
@@ -2120,8 +2379,7 @@ impl Database {
         env: Option<&mut dyn Env>,
     ) -> Result<Value, calc::EvalError> {
         let src = self.calc_source(tokens, to)?;
-        let mut ctx = RecordContext::new(self, table, to, record, scope, env);
-        calc::evaluate(&src, &mut ctx)
+        self.eval_source_scoped(&src, table, to, record, scope, env)
     }
 
     /// The source of a calculation stored as a token stream, in context
@@ -2185,11 +2443,13 @@ impl Database {
                 self.copy_visited(ti, from, r);
             }
             for f in &fields {
-                if let Some(v) = self.auto_value(table, r, f, true) {
-                    self.tables[ti].records[r].values.insert(f.id, v);
+                if let Some(v) = self.auto_value(table, r, f, true)
+                    && let Some(x) = self.tables[ti].records.get_mut(r)
+                {
+                    x.values.insert(f.id, v);
                 }
             }
-            self.apply_lookups(table, r, None);
+            self.auto_enter(table, r, &[], Enter::New);
             self.touch(table, r);
         }
         self.settle(table, r);
@@ -2215,16 +2475,22 @@ impl Database {
             .filter(|(k, _)| ids.contains(&split_rep_key(**k).0))
             .map(|(k, v)| (*k, v.clone()))
             .collect();
+        let Some(new) = self.tables[ti].records.get_mut(r) else {
+            return;
+        };
         for (k, v) in values {
-            self.tables[ti].records[r].values.entry(k).or_insert(v);
+            new.values.entry(k).or_insert(v);
         }
     }
 
     /// Duplicate Record: a new record (auto-enter applied) with the values
     /// of `record`, except the auto-entered ones (serials on creation,
-    /// stamps, auto-enter calculations), which stay those of the new
-    /// record. A serial on commit keeps the copied value until the commit
-    /// replaces it (REC-06 §2.1, N07–N08). Returns its index.
+    /// stamps, auto-enter calculations that read no field), which stay
+    /// those of the new record. 🔸 Other auto-enter calculations are
+    /// evaluated on the copy when they replace a value or read one that
+    /// is the new record's; otherwise the copy keeps the value. A serial
+    /// on commit keeps the copied value until the commit replaces it
+    /// (REC-06 §2.1, N07–N08). Returns its index.
     pub fn duplicate_record(&mut self, table: u32, record: usize) -> Option<usize> {
         // The copy could be one the account may view.
         if !self.can(Action::View, table, Some(record)) {
@@ -2238,21 +2504,28 @@ impl Database {
         // REC-01 v1.1: the copy keeps the modification count (`FC`).
         let (src, mods) = (from.values.clone(), from.modifications);
         let r = self.new_record(table)?;
+        let plan = self.plan(table);
         let t = self.tables.iter_mut().find(|t| t.id == table)?;
+        // (`Self` is no reference: a formula on it needs the copied value.)
+        let alone = |f: &Field| {
+            let mut autos = plan.auto.iter();
+            f.auto_calc.is_some()
+                && autos.any(|a| a.id == f.id && a.refs.is_empty() && !a.reads_self)
+        };
         let auto: Vec<u32> = t
             .fields
             .iter()
             .filter(|f| {
-                f.def.store_options().serial_on_create()
-                    || f.def.auto_stamp().is_some()
-                    || f.def.auto_calculation()
+                f.def.store_options().serial_on_create() || f.def.auto_stamp().is_some() || alone(f)
             })
             .map(|f| f.id)
             .collect();
-        let values = &mut t.records[r].values;
-        values.retain(|f, _| auto.contains(f));
-        values.extend(src.into_iter().filter(|(f, _)| !auto.contains(f)));
-        t.records[r].modifications = mods;
+        let new = t.records.get_mut(r)?;
+        new.values.retain(|f, _| auto.contains(f));
+        new.values
+            .extend(src.into_iter().filter(|(f, _)| !auto.contains(f)));
+        new.modifications = mods;
+        self.auto_enter(table, r, &auto, Enter::Copied);
         // Its stored calculations follow its own values.
         self.settle(table, r);
         Some(r)
@@ -2305,8 +2578,7 @@ impl Database {
         if auto {
             // What lookups, auto-enter and stamps change too.
             let before = rec.calc_basis.map(|_| rec.values.clone());
-            self.apply_lookups(table, record, Some(&changed));
-            self.reevaluate_auto(table, record, &changed);
+            self.auto_enter(table, record, &changed, Enter::Set);
             self.touch(table, record);
             if let Some(before) = before
                 && let Some(after) = self.table(table).and_then(|t| t.records.get(record))
@@ -2317,52 +2589,70 @@ impl Database {
         self.recalc(table, record, &changed);
     }
 
-    /// Auto-enter calculations that use a changed field evaluate again, as
-    /// in FileMaker: into an empty field, or over its value when "Do not
-    /// replace existing value" is unticked.
-    // A field is "used" when the formula references it (CAL-03
-    // `references`, custom function bodies included).
-    // ponytail: matched by name, so a same-named related field counts too;
-    // one pass, no cascade.
-    fn reevaluate_auto(&mut self, table: u32, record: usize, changed: &[u32]) {
-        let Some(t) = self.table(table) else {
-            return;
-        };
-        let names: Vec<String> = changed
-            .iter()
-            .filter_map(|c| t.field(split_rep_key(*c).0))
-            .map(|f| f.name.to_lowercase())
-            .collect();
-        let custom = |n: &str| {
-            let f = self.custom_functions.by_name.get(&n.to_lowercase())?;
-            Some((f.params.clone(), f.formula.clone()))
-        };
-        let empty = |f: &Field| {
-            t.records
-                .get(record)
-                .is_none_or(|r| r.values.get(&f.id).is_none_or(|v| v.is_empty()))
-        };
-        let updates: Vec<(u32, String)> = t
-            .fields
-            .iter()
-            .filter(|f| !changed.contains(&f.id))
-            .filter(|f| {
-                f.auto_calc.as_ref().is_some_and(|s| {
-                    calc::parser::references(s, &custom)
-                        .iter()
-                        .any(|(_, n)| names.contains(&n.to_lowercase()))
-                })
-            })
-            .filter(|f| f.def.auto_overwrite() || empty(f))
-            .filter_map(|f| Some((f.id, self.auto_calc_value(table, record, f)?)))
-            .collect();
-        if let Some(r) = self
-            .tables
-            .iter_mut()
-            .find(|t| t.id == table)
-            .and_then(|t| t.records.get_mut(record))
+    /// Fills the auto-enter calculations and the lookups `how` calls for,
+    /// `set` being the fields just given a value: one follows a field
+    /// another has just filled, so they go in the order they read each
+    /// other, each at most once.
+    fn auto_enter(&mut self, table: u32, record: usize, set: &[u32], how: Enter) {
+        let set: Vec<u32> = set.iter().map(|k| split_rep_key(*k).0).collect();
+        let mut dirty = set.clone();
+        let plan = self.plan(table);
+        for a in &plan.auto {
+            let Some(f) = self.table(table).and_then(|t| t.field(a.id)).cloned() else {
+                continue;
+            };
+            let held = |db: &Self| {
+                let t = db.table(table)?;
+                t.raw(record, f.id).cloned().filter(|v| !v.is_empty())
+            };
+            let was = held(self);
+            // What a Relookup is asked for has not changed itself.
+            let hit = |ids: &[u32]| {
+                let mut ids = ids.iter();
+                ids.any(|i| dirty.contains(i) && !(how == Enter::Relookup && set.contains(i)))
+            };
+            let calc = f.auto_calc.is_some()
+                && !set.contains(&f.id)
+                && match how {
+                    Enter::New => f.def.auto_stamp().is_none(),
+                    Enter::Set | Enter::Relookup => {
+                        hit(&a.reads) && (f.def.auto_overwrite() || was.is_none())
+                    }
+                    Enter::Imported => hit(&a.reads),
+                    Enter::Copied => hit(&a.reads) || f.def.auto_overwrite(),
+                };
+            if calc && let Some(v) = self.auto_calc_value(table, record, &f, &a.refs) {
+                self.put(table, record, &f, &v);
+            }
+            // A value given with the match field is looked up again too.
+            let keys: &[u32] = if set.contains(&f.id) { &set } else { &dirty };
+            if let Some(l) = f.def.lookup()
+                && (how == Enter::New || a.keys.iter().any(|k| keys.contains(k)))
+                && let Some(v) = self.looked_up(record, &l, f.data_type)
+                && (!v.is_empty() || l.copy_empty)
+            {
+                self.put(table, record, &f, &v);
+            }
+            if held(self) != was {
+                dirty.push(f.id);
+            }
+        }
+    }
+
+    /// Stores `v` in field `f` of a record, as [`Self::store_value`] does.
+    /// A container whose file was not read ([`Self::read_external_containers`])
+    /// has nothing to store: the field stays as it is.
+    fn put(&mut self, table: u32, record: usize, f: &Field, v: &Value) {
+        if f.data_type == DataType::Container
+            && matches!(v, Value::Container(c) if c.data.is_empty() && c.path.is_empty() && !c.name.is_empty())
         {
-            r.values.extend(updates);
+            return;
+        }
+        let text = self.store_value(table, f.id, v);
+        if let Some(r) =
+            (self.tables.iter_mut().find(|t| t.id == table)).and_then(|t| t.records.get_mut(record))
+        {
+            r.values.insert(f.id, text);
         }
     }
 
@@ -2370,6 +2660,9 @@ impl Database {
     /// value again in each of `records`; records that change get their
     /// modification stamps.
     pub fn relookup(&mut self, table: u32, records: &[usize], field: u32) {
+        if self.foreign(table).is_some() {
+            return self.relookup_foreign(table, records, field);
+        }
         for &r in records {
             if !self.can(Action::Edit, table, Some(r)) {
                 self.access.denied = Some(RECORD_DENIED);
@@ -2381,7 +2674,7 @@ impl Database {
                     .map(|x| x.values.clone())
             };
             let before = values(self);
-            self.apply_lookups(table, r, Some(&[field]));
+            self.auto_enter(table, r, &[field], Enter::Relookup);
             if before != values(self) {
                 self.touch(table, r);
                 let after = values(self).unwrap_or_default();
@@ -2391,68 +2684,50 @@ impl Database {
         }
     }
 
-    /// Copies the looked-up values of a record: every lookup (`changed` =
-    /// `None`, a new record) or those whose first relationship matches on
-    /// a field of `changed`, as FileMaker does when a match field changes.
-    pub fn apply_lookups(&mut self, table: u32, record: usize, changed: Option<&[u32]>) {
-        use fmp12::schema::NoMatch;
-        let Some(ti) = self.tables.iter().position(|t| t.id == table) else {
-            return;
+    /// The match fields of lookup `l`: this record's side of the first
+    /// relationship. `None` when its table is not related.
+    pub(crate) fn lookup_keys(&self, l: &fmp12::schema::Lookup) -> Option<Vec<u32>> {
+        let &(a, _, i) = self.path(l.context, l.from)?.first()?;
+        let rel = &self.relationships[i];
+        let mine = |p: &fmp12::graph::Predicate| match rel.left == a {
+            true => p.left_field,
+            false => p.right_field,
         };
-        let fields = self.tables[ti].fields.clone();
-        for f in &fields {
-            let Some(l) = f.def.lookup() else {
-                continue;
-            };
-            let Some(hops) = self.path(l.context, l.from) else {
-                continue;
-            };
-            let Some(&(a, _, i)) = hops.first() else {
-                continue;
-            };
-            let rel = &self.relationships[i];
-            // Match fields on this record's side of the first relationship.
-            let keys: Vec<u32> = rel
-                .predicates
-                .iter()
-                .map(|p| {
-                    if rel.left == a {
-                        p.left_field
-                    } else {
-                        p.right_field
-                    }
-                })
-                .collect();
-            if changed.is_some_and(|c| !keys.iter().any(|k| c.contains(k))) {
-                continue;
+        Some(rel.predicates.iter().map(mine).collect())
+    }
+
+    /// What lookup `l` gives a field of type `dt` of `record`; `None`:
+    /// nothing is copied.
+    fn looked_up(&self, record: usize, l: &fmp12::schema::Lookup, dt: DataType) -> Option<Value> {
+        use fmp12::schema::NoMatch;
+        let hops = self.path(l.context, l.from).filter(|h| !h.is_empty())?;
+        let src = self.table_of(l.from)?.id;
+        // No lookup through or from a field the account may not view;
+        // records it may not view are skipped (Claris help, « Editing
+        // record access privileges »).
+        if self.field_access(src, l.field) == fmp12::security::NO_ACCESS
+            || !hops.iter().all(|h| self.follows(&self.relationships[h.2]))
+        {
+            return None;
+        }
+        // The text as stored, unless the types differ: a container is in
+        // its own table's store.
+        let from = self.table(src)?.field(l.field).map(|f| f.data_type);
+        let read = |r: usize| match from {
+            Some(x) if x != DataType::Container && (x == dt || dt == DataType::Text) => {
+                Value::Text(self.stored(src, r, l.field))
             }
-            let Some(src) = self.table_of(l.from).map(|t| t.id) else {
-                continue;
-            };
-            // No lookup through or from a field the account may not view;
-            // records it may not view are skipped (Claris help, « Editing
-            // record access privileges »).
-            if self.field_access(src, l.field) == fmp12::security::NO_ACCESS
-                || !hops.iter().all(|h| self.follows(&self.relationships[h.2]))
-            {
-                continue;
-            }
-            let found = self.related(l.context, record, l.from);
-            let value = match found.first() {
-                Some(&r) => Some(self.stored(src, r, l.field)),
-                None => match &l.no_match {
-                    NoMatch::DontCopy => None,
-                    NoMatch::Constant(c) => Some(c.clone()),
-                    NoMatch::Lower | NoMatch::Higher => self
-                        .nearest(&hops, record, l.no_match == NoMatch::Lower)
-                        .map(|r| self.stored(src, r, l.field)),
-                },
-            };
-            if let Some(v) = value.filter(|v| !v.is_empty() || l.copy_empty)
-                && let Some(rec) = self.tables[ti].records.get_mut(record)
-            {
-                rec.values.insert(f.id, v);
-            }
+            _ => self.value(src, r, l.field),
+        };
+        match self.related(l.context, record, l.from).first() {
+            Some(&r) => Some(read(r)),
+            None => match &l.no_match {
+                NoMatch::DontCopy => None,
+                NoMatch::Constant(c) => Some(Value::text(c.clone())),
+                NoMatch::Lower | NoMatch::Higher => self
+                    .nearest(&hops, record, l.no_match == NoMatch::Lower)
+                    .map(read),
+            },
         }
     }
 
@@ -2516,9 +2791,9 @@ impl Database {
         }
         let (fa, fb) = fields(rel.predicates.get(k).filter(keyed)?);
         let key = self.value(ta, record, fa);
-        // (The kept order is of the whole table.)
-        if held.is_none()
-            && let Some(kept) = self.nearest_kept(tb, fb, &key, lower)
+        // A few records are read faster than the order of the whole table.
+        if held.as_ref().is_none_or(|h| h.len() > 1000)
+            && let Some(kept) = self.nearest_kept(tb, fb, &key, lower, held.as_deref())
         {
             return kept;
         }
@@ -2564,19 +2839,7 @@ impl Database {
     /// (table, record id).
     pub fn delete_records(&mut self, table: u32, records: &[usize]) -> Vec<(u32, u32)> {
         if self.foreign(table).is_some() {
-            // One at a time: that file's cascades move, or take, the others.
-            let ids: Vec<u32> = self.table(table).map_or_else(Vec::new, |t| {
-                let of = records.iter().filter_map(|&r| t.records.get(r));
-                of.map(|r| r.id).collect()
-            });
-            let mut gone = Vec::new();
-            for id in ids {
-                let at = |t: &Table| t.records.iter().position(|r| r.id == id);
-                if let Some(r) = self.table(table).and_then(at) {
-                    gone.extend(self.delete_one_foreign(table, r));
-                }
-            }
-            return gone;
+            return self.delete_foreign(table, records);
         }
         let n = self.table(table).map_or(0, |t| t.records.len());
         let records: Vec<usize> = records.iter().copied().filter(|&r| r < n).collect();
@@ -2584,34 +2847,6 @@ impl Database {
             .into_iter()
             .map(|(t, _, id)| (t, id))
             .collect()
-    }
-
-    /// [`Self::delete_records`] for one record of another file's table.
-    fn delete_one_foreign(&mut self, table: u32, record: usize) -> Vec<(u32, u32)> {
-        if !self.can(Action::Delete, table, Some(record)) {
-            self.access.denied = Some(RECORD_DENIED);
-            return Vec::new();
-        }
-        // Refused where a relationship of this file would delete its
-        // records too: the two files could not be saved as one.
-        let _file = access::ForFile::enter();
-        let cascades = self.relationships.iter().any(|rel| {
-            [
-                (rel.left, rel.right, rel.right_cascade_delete()),
-                (rel.right, rel.left, rel.left_cascade_delete()),
-            ]
-            .into_iter()
-            .any(|(a, b, delete)| {
-                delete
-                    && self.table_of(a).is_some_and(|x| x.id == table)
-                    && !self.hop(a, &[record], b, rel).is_empty()
-            })
-        });
-        if cascades {
-            self.access.denied = Some(RECORD_DENIED);
-            return Vec::new();
-        }
-        self.delete_foreign(table, record)
     }
 
     /// Those of `records` (indexes) of `table` the account may delete, with
@@ -2622,7 +2857,10 @@ impl Database {
         let mut out: Vec<usize> = records.iter().copied().filter(|&r| may(table, r)).collect();
         // Another file has its own account.
         let full = self.full_access();
-        if full && self.external.is_empty() || self.foreign(table).is_some() {
+        if self.foreign(table).is_some() {
+            return self.deletable_foreign(table, &out);
+        }
+        if full && self.external.is_empty() {
             return out;
         }
         let free = |rs: &[usize]| {
@@ -2830,6 +3068,18 @@ impl Database {
         }
     }
 
+    /// Sets the next serial number of `field`, if it has them.
+    pub fn set_next_serial(&mut self, table: u32, field: u32, next: String) {
+        if self.foreign(table).is_some() {
+            self.change_serial_foreign(table, field, next);
+        } else if let Some(f) = (self.tables.iter_mut().find(|t| t.id == table))
+            .and_then(|t| t.fields.iter_mut().find(|f| f.id == field))
+            .filter(|f| f.def.auto_serial())
+        {
+            f.def.serial_next = next;
+        }
+    }
+
     /// Changes to an existing record were committed: its modification
     /// count goes up (the commit that creates a record does not count;
     /// callers skip it).
@@ -2856,8 +3106,10 @@ impl Database {
                 .auto_stamp()
                 .is_some_and(|s| (s as u8) >= fmp12::schema::AutoStamp::ModificationDate as u8)
         }) {
-            if let Some(v) = self.auto_value(table, record, f, false) {
-                self.tables[ti].records[record].values.insert(f.id, v);
+            if let Some(v) = self.auto_value(table, record, f, false)
+                && let Some(x) = self.tables[ti].records.get_mut(record)
+            {
+                x.values.insert(f.id, v);
             }
         }
     }
@@ -2877,38 +3129,45 @@ impl Database {
                 CreationDate | ModificationDate => now("CurrentDate"),
                 CreationTime | ModificationTime => now("CurrentTime"),
                 CreationTimestamp | ModificationTimestamp => now("CurrentTimestamp"),
-                CreationName | ModificationName | CreationAccountName | ModificationAccountName => {
-                    self.session()
-                        .map_or("Admin", |s| s.account_name())
-                        .to_string()
-                }
+                CreationName | ModificationName => now("UserName"),
+                CreationAccountName | ModificationAccountName => self
+                    .session()
+                    .map_or("Admin", |s| s.account_name())
+                    .to_string(),
             });
         }
         if !creating {
             return None;
         }
         // « Data »: a value given as is, unless a serial number is there.
-        let data = || {
-            let on = f.def.auto_constant() && !f.def.global() && !f.def.auto_data.is_empty();
-            (on && self.value(table, record, f.id).is_empty()).then(|| f.def.auto_data.clone())
-        };
-        self.auto_calc_value(table, record, f).or_else(data)
+        let on = f.def.auto_constant() && !f.def.global() && !f.def.auto_data.is_empty();
+        (on && self.value(table, record, f.id).is_empty()).then(|| f.def.auto_data.clone())
     }
 
     /// The auto-enter calculation of `f` for `record`; `Self` is the
-    /// field's current value.
-    fn auto_calc_value(&self, table: u32, record: usize, f: &Field) -> Option<String> {
+    /// field's current value. `None` while every field it reads (`refs`)
+    /// is empty, unless it is always evaluated (FORMAT.md, byte 11 bit 5).
+    fn auto_calc_value(
+        &self,
+        table: u32,
+        record: usize,
+        f: &Field,
+        refs: &[cal01::recalc::Ref],
+    ) -> Option<Value> {
         let src = f.auto_calc.as_ref()?;
         let _file = access::ForFile::enter();
+        if !f.def.auto_always_evaluate()
+            && !refs.is_empty()
+            && self.all_empty(table, record, f.context, 1, refs)
+        {
+            return None;
+        }
         let scope = Scope {
             found: None,
-            self_value: Some(self.value(table, record, f.id)),
+            self_value: Some(self.text_kept(table, record, f, 1, None)),
         };
-        let v = self
-            .eval_source_in(src, table, f.context, Some(record), &scope)
-            .unwrap_or_else(|_| Value::text("?"));
-        // In the file's form, as a script sets it (LAY-03 v1.11 §2.11.1).
-        Some(stored_text(&v, &self.locale))
+        let v = self.eval_source_in(src, table, f.context, Some(record), &scope);
+        Some(v.unwrap_or_else(|_| Value::text("?")))
     }
 
     /// Checks a record against its fields' validation options, as FileMaker
@@ -2931,6 +3190,14 @@ impl Database {
         self.validate_with(table, record, true, Some(k))
     }
 
+    pub(crate) fn same_values(&self, table: u32, f: &Field) -> Same {
+        Same {
+            dt: f.data_type,
+            language: find::text_language(self, table, f.id),
+            locale: self.locale.clone(),
+        }
+    }
+
     /// What validating many records of `table` one after the other needs,
     /// read once.
     pub(crate) fn known(&self, table: u32) -> Known {
@@ -2942,10 +3209,12 @@ impl Database {
         for f in t.fields.iter().filter(|f| f.kind == FieldKind::Normal) {
             let v = f.def.validation();
             if v.unique || v.existing {
-                let n = k.values.entry(f.id).or_default();
+                let same = self.same_values(table, f);
+                let mut n: HashMap<Vec<u8>, usize> = HashMap::new();
                 for s in t.records.iter().filter_map(|r| r.values.get(&f.id)) {
-                    *n.entry(s.to_ascii_lowercase()).or_default() += 1;
+                    *n.entry(same.key(s)).or_default() += 1;
                 }
+                k.values.insert(f.id, (same, n));
             }
             // ponytail: a list of this very table's values follows the
             // records written, so it is read again for each.
@@ -3019,27 +3288,24 @@ impl Database {
         let v = f.def.validation();
         let typed = typed_in(text, f.data_type, &self.locale);
         let set = !text.trim().is_empty();
-        let same = |o: &Record| {
-            o.values
-                .get(&f.id)
-                .is_some_and(|x| x.eq_ignore_ascii_case(text))
-        };
         // Whether another record holds the value (this one does).
+        // ponytail: every record's key is made each time; look in the
+        // field's index if committing into large tables gets slow.
         let elsewhere = || match known.and_then(|k| k.values.get(&f.id)) {
-            Some(n) => n.get(&text.to_ascii_lowercase()).is_some_and(|n| *n > 1),
+            Some((same, n)) => n.get(&same.key(text)).is_some_and(|n| *n > 1),
             None => {
+                let by = self.same_values(t.id, f);
+                let key = by.key(text);
+                let same = |o: &Record| {
+                    let x = o.values.get(&f.id);
+                    x.is_some_and(|x| x == text || by.key(x) == key)
+                };
                 let mut others = t.records.iter().enumerate().filter(|(i, _)| *i != record);
                 others.any(|(_, o)| {
                     work::read();
                     same(o)
                 })
             }
-        };
-        let in_range = |(lo, hi): &(String, String)| {
-            // Typed values compare by type, text fields as text.
-            let bound = |s: &str| typed_in(s, f.data_type, &self.locale);
-            calc::eval::compare(&typed, &bound(lo)).is_ge()
-                && calc::eval::compare(&typed, &bound(hi)).is_le()
         };
         // In turn: a rule reading the whole table is not looked at when an
         // earlier one fails, nor on an empty value (FileMaker 26).
@@ -3066,11 +3332,11 @@ impl Database {
                         .any(|x| x.eq_ignore_ascii_case(text)),
                 }
             }),
-            Rule::Range => f.range.as_ref().is_some_and(|r| !in_range(r)),
+            Rule::Range => !self.in_range(f, &typed),
             Rule::Calculation => f.validation_calc.as_ref().is_some_and(|src| {
                 let scope = Scope {
                     found: None,
-                    self_value: Some(typed.clone()),
+                    self_value: Some(number_with_text(typed.clone(), text, &self.locale)),
                 };
                 !self
                     .eval_source_in(src, t.id, f.context, Some(record), &scope)
@@ -3163,12 +3429,46 @@ impl Database {
     /// 🔸 An occurrence of the same table without a relationship stands for
     /// `record` itself.
     pub fn field_record(&self, from: u32, record: usize, to: u32) -> Option<usize> {
-        let table = |o| self.table_of(o).map(|t| t.id);
-        if from == to || (table(from) == table(to) && !self.is_related(from, to)) {
+        if self.same_record(from, to) {
             return Some(record);
         }
         let v = self.related(from, record, to);
-        self.windows.portal_row_in(to, &v)
+        self.active_record(from, record, to, &v)
+    }
+
+    /// 🔸 An occurrence of the same table without a relationship stands for
+    /// the record itself.
+    fn same_record(&self, from: u32, to: u32) -> bool {
+        let table = |o| self.table_of(o).map(|t| t.id);
+        from == to || table(from) == table(to) && !self.is_related(from, to)
+    }
+
+    /// [`Self::field_record`] without the active portal row: what a field
+    /// of occurrence `to` shows on a layout's or a portal row's `record`.
+    pub fn row_record(&self, from: u32, record: usize, to: u32) -> Option<usize> {
+        if self.same_record(from, to) {
+            return Some(record);
+        }
+        self.related(from, record, to).first().copied()
+    }
+
+    /// Of `records`, those of `to` related to `record` of `from`: the
+    /// active portal row's; 🔸 for an occurrence reached through the
+    /// portal's, the first one related to that row's record (as the row
+    /// shows it); else the first.
+    fn active_record(&self, from: u32, record: usize, to: u32, records: &[usize]) -> Option<usize> {
+        if let Some((pto, row)) = self.windows.portal_row.filter(|p| p.0 != from && p.0 != to)
+            && let Some(hops) = self.path(from, to)
+            && hops.iter().any(|h| h.1 == pto)
+        {
+            if row == CREATION_ROW {
+                return None;
+            }
+            if self.related(from, record, pto).contains(&row) {
+                return self.row_record(pto, row, to);
+            }
+        }
+        self.windows.portal_row_in(to, records)
     }
 
     /// Keeps the related records `rows` a portal shows, in its order: its
@@ -3396,61 +3696,73 @@ impl Database {
             keys.sort_by(|a, b| calc::eval::compare(&a.0, &b.0));
             Some((k, text, keys))
         });
-        // A first `=` match field picks the candidates through its index.
-        let proposed = rel
-            .predicates
-            .iter()
-            .position(|p| p.op == fmp12::graph::JoinOp::Equal && !always(p))
-            .and_then(|k| {
-                let f = fields(&rel.predicates[k]).1;
-                self.proposed(tb, f, sources.iter().map(|v| &v[k]))
-            });
+        // A first `=` match field picks the candidates through its index;
+        // when they are many, the next ones may pick fewer.
+        let proposed = || {
+            let mut best: Option<Vec<usize>> = None;
+            for (k, p) in rel.predicates.iter().enumerate() {
+                if !equal(p) || best.as_ref().is_some_and(|b| b.len() < 1000) {
+                    continue;
+                }
+                let f = fields(p).1;
+                let p = self.proposed(tb, f, sources.iter().map(|v| &v[k]));
+                if let Some(p) = p.filter(|p| best.as_ref().is_none_or(|b| p.len() < b.len())) {
+                    best = Some(p);
+                }
+            }
+            best.unwrap_or_else(|| (0..tb.records.len()).collect())
+        };
         // The match fields can be viewed ([`Self::follows`]); records that
         // cannot are taken out at the end.
         let value = |j: usize, f: u32| self.open_value(tb.id, j, f, 1, None);
-        let mut out: Vec<usize> = proposed
-            .unwrap_or_else(|| (0..tb.records.len()).collect())
-            .into_iter()
-            .filter(|&j| {
-                // The other side's values once per candidate.
-                let mut theirs: Vec<Option<Value>> = vec![None; rel.predicates.len()];
-                let mut some: Option<Vec<usize>> = None;
-                if let Some((k, text, keys)) = &index {
-                    let v = value(j, fields(&rel.predicates[*k]).1);
-                    let mut ls = key_lines(&v);
-                    ls.retain(|l| !l.is_empty());
-                    if *text || ls.iter().all(numeric) {
-                        let of = |l: &Value| {
-                            let at = keys.partition_point(|s| calc::eval::compare(&s.0, l).is_lt());
-                            let n = keys[at..]
-                                .partition_point(|s| calc::eval::compare(&s.0, l).is_eq());
-                            &keys[at..at + n]
-                        };
-                        some = Some(ls.iter().flat_map(of).map(|s| s.1).collect());
+        let fits = |j: usize| {
+            // The other side's values once per candidate.
+            let mut theirs: Vec<Option<Value>> = vec![None; rel.predicates.len()];
+            let mut some: Option<Vec<usize>> = None;
+            if let Some((k, text, keys)) = &index {
+                let v = value(j, fields(&rel.predicates[*k]).1);
+                let mut ls = key_lines(&v);
+                ls.retain(|l| !l.is_empty());
+                if *text || ls.iter().all(numeric) {
+                    let of = |l: &Value| {
+                        let at = keys.partition_point(|s| calc::eval::compare(&s.0, l).is_lt());
+                        let n =
+                            keys[at..].partition_point(|s| calc::eval::compare(&s.0, l).is_eq());
+                        &keys[at..at + n]
+                    };
+                    some = Some(ls.iter().flat_map(of).map(|s| s.1).collect());
+                }
+                theirs[*k] = Some(v);
+            }
+            let mut holds = |vals: &Vec<Value>| {
+                rel.predicates.iter().enumerate().all(|(k, p)| {
+                    if always(p) {
+                        return true;
                     }
-                    theirs[*k] = Some(v);
-                }
-                let mut holds = |vals: &Vec<Value>| {
-                    rel.predicates.iter().enumerate().all(|(k, p)| {
-                        if always(p) {
-                            return true;
-                        }
-                        let vb = theirs[k].get_or_insert_with(|| value(j, fields(p).1));
-                        // The predicate reads left op right.
-                        let (l, r) = if forward {
-                            (&vals[k], &*vb)
-                        } else {
-                            (&*vb, &vals[k])
-                        };
-                        joins(p.op, l, r)
-                    })
-                };
-                match some {
-                    Some(s) => s.into_iter().any(|i| holds(&sources[i])),
-                    None => sources.iter().any(holds),
-                }
-            })
-            .collect();
+                    let vb = theirs[k].get_or_insert_with(|| value(j, fields(p).1));
+                    // The predicate reads left op right.
+                    let (l, r) = if forward {
+                        (&vals[k], &*vb)
+                    } else {
+                        (&*vb, &vals[k])
+                    };
+                    joins(p.op, l, r)
+                })
+            };
+            match some {
+                Some(s) => s.into_iter().any(|i| holds(&sources[i])),
+                None => sources.iter().any(holds),
+            }
+        };
+        let mut out = match sources.as_slice() {
+            [keys] if self.foreign(tb.id).is_none() => {
+                let theirs = rel.predicates.iter().filter(|p| !always(p));
+                let read: Vec<u32> = theirs.map(|p| fields(p).1).collect();
+                let by = (forward, rel.predicates.as_slice(), read.as_slice());
+                self.kept_set(tb, by, keys, proposed, fits)
+            }
+            _ => proposed().into_iter().filter(|&j| fits(j)).collect(),
+        };
         self.retain_viewable(tb.id, &mut out);
         out
     }
@@ -3500,18 +3812,53 @@ pub fn stored_text(v: &Value, loc: &fmp12::schema::Locale) -> String {
 /// File name for `data` in folder `dir` of open external storage: its own
 /// name, or `name_1.ext`, `name_2.ext`… when another file has it (as
 /// FileMaker Pro 26 names a second red.png red_1.png).
-fn external_name(t: &Table, dir: &str, name: &str, data: &[u8]) -> String {
+/// One left on disk under `base` by a deleted record keeps its name too.
+fn external_name(
+    t: &Table,
+    base: Option<&std::path::Path>,
+    dir: &str,
+    name: &str,
+    data: &[u8],
+) -> String {
+    let on_disk = |f: &str| {
+        let p = base.map(|b| b.join(dir).join(f)).filter(|p| p.exists());
+        p.is_some_and(|p| std::fs::read(p).ok().as_deref() != Some(data))
+    };
     let taken = |f: &str| {
-        t.containers.values().any(|s| {
-            s.external().is_some_and(|x| {
-                x.dir == dir
-                    && x.file.eq_ignore_ascii_case(f)
-                    && s.external_data.as_deref() != Some(data)
+        on_disk(f)
+            || t.containers.values().any(|s| {
+                s.external().is_some_and(|x| {
+                    x.dir == dir
+                        && x.file.eq_ignore_ascii_case(f)
+                        && s.external_data.as_deref() != Some(data)
+                })
             })
-        })
     };
     // REC-08 v1.3 §2.5 (H06): `p_1.png`.
     fmstore::containers::free_name(name, taken)
+}
+
+/// Files written outside the database, each with the bytes it replaced.
+pub type Placed = Vec<(std::path::PathBuf, Option<Vec<u8>>)>;
+
+/// Undoes [`Database::place_external_containers`] in folder `dir`, the
+/// folders left empty included.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn remove_placed(dir: &std::path::Path, files: Placed) {
+    for (p, old) in files {
+        if let Some(old) = old {
+            let _ = fmstore::session::write_atomic(&p, &old);
+            continue;
+        }
+        let _ = std::fs::remove_file(&p);
+        let mut up = p.parent();
+        while let Some(x) = up.filter(|x| *x != dir && x.starts_with(dir)) {
+            if std::fs::remove_dir(x).is_err() {
+                break;
+            }
+            up = x.parent();
+        }
+    }
 }
 
 /// Number of repetitions of a field (1 for a non-repeating one).
@@ -3571,6 +3918,58 @@ fn remote_text(s: &Stored) -> String {
     format!("remote:{}\r{size}{tag}:{}{}", s.name, x.dir, x.file)
 }
 
+/// `v` as a field of type `dt` holds it (CAL-02 §2.10, CAL-15 §2.3): a
+/// date, time or timestamp as a number is its day number or its seconds,
+/// a number as a date, time or timestamp the reverse. Text stays as
+/// given (a number field keeps it, REC-06 §2.4), and so does a value
+/// that has no such form.
+fn as_type(v: Value, dt: DataType, loc: &fmp12::schema::Locale) -> Value {
+    let get = match (dt, v.plain_ref()) {
+        (DataType::Number, Value::Date(_) | Value::Time(_) | Value::Timestamp(_)) => {
+            return v.to_num().map_or(v, Value::Number);
+        }
+        (DataType::Date, Value::Number(_) | Value::Time(_) | Value::Timestamp(_)) => "GetAsDate",
+        (DataType::Time, Value::Number(_) | Value::Date(_) | Value::Timestamp(_)) => "GetAsTime",
+        (DataType::Timestamp, Value::Number(_) | Value::Date(_) | Value::Time(_)) => {
+            "GetAsTimestamp"
+        }
+        _ => return v,
+    };
+    let el = format::elements(loc);
+    let got = cal15::call(
+        get,
+        &[calc::value::to_cal(v.plain_ref())],
+        &calc::value::cal_ctx(el),
+    );
+    calc::value::from_cal(got, el).map_or(v, Value::plain)
+}
+
+/// The result `v` of a calculation of type `dt`: [`as_type`], a text
+/// result as text, and `?` where a date, time or timestamp cannot be had
+/// (CAL-04 §2.5).
+fn calc_result(v: Value, dt: DataType, loc: &fmp12::schema::Locale) -> Value {
+    let v = match as_type(v, dt, loc) {
+        Value::Shown { value, .. } if !matches!(*value, Value::Number(_)) => *value,
+        v => v,
+    };
+    match (dt, v.plain_ref()) {
+        (
+            DataType::Text,
+            Value::Number(_) | Value::Date(_) | Value::Time(_) | Value::Timestamp(_),
+        ) => Value::text(stored_text(&v, loc)),
+        (DataType::Date, Value::Date(_))
+        | (DataType::Time, Value::Time(_))
+        | (DataType::Timestamp, Value::Timestamp(_)) => v,
+        (DataType::Date | DataType::Time | DataType::Timestamp, _) if !v.is_empty() => {
+            match typed_in(&stored_text(&v, loc), dt, loc) {
+                Value::Date(_) | Value::Time(_) | Value::Timestamp(_) => v,
+                _ => Value::text("?"),
+            }
+        }
+        _ => v,
+    }
+}
+
 pub fn typed_in(raw: &str, dt: DataType, loc: &fmp12::schema::Locale) -> Value {
     // Date-order byte 6–255 (LAY-03 v1.12 V68): a timestamp stored as its
     // time alone (` 1:45 PM`) reads as that time on 1/1/0001; one stored
@@ -3588,7 +3987,31 @@ pub fn typed_in(raw: &str, dt: DataType, loc: &fmp12::schema::Locale) -> Value {
     if dt == DataType::Date && loc.no_dates && !raw.trim().is_empty() {
         return unread();
     }
-    typed(&to_us(raw, dt, loc), dt)
+    match typed(&to_us(raw, dt, loc), dt) {
+        // A date field's text that is no date (CAL-04 §2.5, FE07): `?`,
+        // its text as text.
+        Value::Text(_) if dt == DataType::Date && !raw.trim().is_empty() => unread(),
+        v => v,
+    }
+}
+
+/// A number `v` read from the text `raw`, showing that text when it is not
+/// the number's own.
+fn number_with_text(v: Value, raw: &str, loc: &fmp12::schema::Locale) -> Value {
+    let Value::Number(n) = &v else {
+        return v;
+    };
+    let plain = |b: &[u8]| b.len() < 16 && b[0] != b'0' && b.iter().all(u8::is_ascii_digit);
+    if raw.is_empty()
+        || plain(raw.as_bytes())
+        || n.to_text(&calc::value::cal02_locale(format::elements(loc))) == raw
+    {
+        return v;
+    }
+    Value::Shown {
+        value: Box::new(v),
+        text: raw.to_string(),
+    }
 }
 
 /// Rewrites a stored value from the file's formats into the US formats
@@ -3707,6 +4130,8 @@ struct RecordContext<'a, 'e> {
     /// Stored calculations of this record still to evaluate in a
     /// recalculation: they read as empty (CAL-03 §2.5).
     pending: Vec<u32>,
+    /// A calculation field's: the `$$` variables it sets stay set.
+    of_field: bool,
 }
 
 impl<'a, 'e> RecordContext<'a, 'e> {
@@ -3729,6 +4154,7 @@ impl<'a, 'e> RecordContext<'a, 'e> {
             found: scope.found.filter(|f| f.table == table),
             self_value: scope.self_value.clone(),
             pending: Vec::new(),
+            of_field: false,
         }
     }
 
@@ -3815,17 +4241,16 @@ impl RecordContext<'_, '_> {
         Ok((t, records, f, own))
     }
 
-    /// Repetition `repetition` of a field; in repetition n of a repeating
-    /// calculation, a plain reference (`repetition` 1) means repetition n
-    /// of a repeating field, and nothing for a non-repeating one unless
-    /// `extended`.
-    // ponytail: an explicit `Field[1]` inside repetition n reads as plain.
     /// The calculation's table, occurrence and record, for [`FrontWindow`].
     fn at(&self) -> (u32, u32, Option<usize>) {
         let r = (self.record != usize::MAX).then_some(self.record);
         (self.table, self.to, r)
     }
 
+    /// Repetition `repetition` of a field; in repetition n of a repeating
+    /// calculation, a plain reference (`repetition` 0) means repetition n
+    /// of a repeating field, and nothing for a non-repeating one unless
+    /// `extended`.
     fn rep_value(
         &self,
         table: Option<&str>,
@@ -3844,9 +4269,9 @@ impl RecordContext<'_, '_> {
             return Ok(Value::empty());
         }
         let rep = match (repetition, self.rep) {
-            (1, n) if n > 1 && repetitions(f) > 1 => n,
-            (1, n) if n > 1 && !extended => return Ok(Value::empty()),
-            (r, _) => r as u32,
+            (0, n) if repetitions(f) > 1 => n,
+            (0, n) if n > 1 && !extended => return Ok(Value::empty()),
+            (r, _) => r.max(1) as u32,
         };
         // A related summary field summarizes the related records.
         let found = if own {
@@ -3860,7 +4285,7 @@ impl RecordContext<'_, '_> {
         };
         let to = table.filter(|_| !own).and_then(|n| self.db.to_named(n));
         let pick = match to {
-            Some(to) => self.db.windows.portal_row_in(to.id, &records),
+            Some(to) => (self.db).active_record(self.to, self.record, to.id, &records),
             None => records.first().copied(),
         };
         let Some(r) = pick.as_ref() else {
@@ -3879,7 +4304,7 @@ impl RecordContext<'_, '_> {
                 return Ok(self.db.styled_value(&s));
             }
         }
-        Ok(self.db.open_value(t, *r, f.id, rep, found))
+        Ok(self.db.text_kept(t, *r, f, rep, found))
     }
 }
 
@@ -3908,7 +4333,7 @@ impl calc::Context for RecordContext<'_, '_> {
     }
 
     fn extended(&mut self, table: Option<&str>, name: &str) -> Result<Value, calc::EvalError> {
-        self.rep_value(table, name, 1, true)
+        self.rep_value(table, name, 0, true)
     }
 
     /// The related records' values, or a repeating field's repetitions.
@@ -3923,12 +4348,12 @@ impl calc::Context for RecordContext<'_, '_> {
         }
         if own && repetitions(f) > 1 {
             return Ok((1..=repetitions(f))
-                .map(|n| self.db.value_rep(t, self.record, f.id, n))
+                .map(|n| self.db.text_kept(t, self.record, f, n, None))
                 .collect());
         }
         Ok(records
             .into_iter()
-            .map(|r| self.db.value(t, r, f.id))
+            .map(|r| self.db.text_kept(t, r, f, 1, None))
             .collect())
     }
 
@@ -3991,15 +4416,13 @@ impl calc::Context for RecordContext<'_, '_> {
         {
             return Ok(records
                 .get(n.wrapping_sub(1))
-                .map_or_else(Value::empty, |r| self.db.value(t, *r, f.id)));
+                .map_or_else(Value::empty, |r| self.db.text_kept(t, *r, f, 1, None)));
         }
         let (t, _, f, _) = self.resolve(table, name)?;
         Ok(self
             .found_records()
             .get(n.wrapping_sub(1))
-            .map_or_else(Value::empty, |r| {
-                self.db.value_in(t, *r, f.id, 1, self.found)
-            }))
+            .map_or_else(Value::empty, |r| self.db.text_kept(t, *r, f, 1, self.found)))
     }
 
     fn denied(&mut self, table: Option<&str>, name: &str, n: Option<usize>) -> bool {
@@ -4034,7 +4457,7 @@ impl calc::Context for RecordContext<'_, '_> {
         }
         let (t, _, f, _) = self.resolve(table, name)?;
         match db.nearest(&hops, self.record, !higher) {
-            Some(r) => Ok(db.value(t, r, f.id)),
+            Some(r) => Ok(db.text_kept(t, r, f, 1, None)),
             None => Err(calc::EvalError::new(401, "no lower or higher key")),
         }
     }
@@ -4143,19 +4566,24 @@ impl calc::Context for RecordContext<'_, '_> {
         if let Some(e) = self.env.as_mut() {
             return e.variable(name, repetition);
         }
-        self.vars
-            .get(&(name.to_string(), repetition))
+        let w = &self.db.windows;
+        let global =
+            || fmstore::runtime::callstack::variable(&w.globals, None, name, repetition as i64);
+        (self.vars.get(&(name.to_string(), repetition)).cloned())
             .or_else(|| {
-                let w = &self.db.windows.globals;
-                fmstore::runtime::callstack::variable(w, None, name, repetition as i64)
+                name.starts_with("$$")
+                    .then(|| w.set.get(name, repetition))?
             })
-            .cloned()
+            .or_else(|| global().cloned())
             .unwrap_or_else(Value::empty)
     }
 
     fn set_variable(&mut self, name: &str, repetition: usize, value: Value) {
         if let Some(e) = self.env.as_mut() {
             return e.set_variable(name, repetition, value);
+        }
+        if self.of_field && name.starts_with("$$") {
+            return self.db.windows.set.set(name, repetition, value);
         }
         self.vars.insert((name.to_string(), repetition), value);
     }
@@ -4480,6 +4908,7 @@ pub(crate) mod tests {
             data_entry: Default::default(),
             custom_functions: Default::default(),
             base_folder: String::new(),
+            container_dir: None,
             encrypted_at_rest: false,
             pictures: BTreeMap::new(),
             saved: Default::default(),

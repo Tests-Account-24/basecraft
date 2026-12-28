@@ -3,17 +3,114 @@
 //! the egui types.
 
 use fmp12::theme::{
-    INNER_BORDER, NORMAL, ObjectStyle, Props, PropsExt, SELF, TEXT, Theme, Unit, prop,
+    INNER_BORDER, NORMAL, ObjectStyle, Props, PropsExt, SELF, TEXT, Theme, Unit, Value, prop,
 };
 
 /// RGBA, 0–1.
 pub type Color = [f32; 4];
 
+/// `box-shadow` (FORMAT.md §12, wire field 19), lengths in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow {
+    pub inset: bool,
+    pub color: Color,
+    pub x: f32,
+    pub y: f32,
+    pub blur: f32,
+    pub spread: f32,
+}
+
+/// A linear gradient: start and end as fractions of the box, and the
+/// colour stops.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Gradient {
+    pub start: (f32, f32),
+    pub end: (f32, f32),
+    pub stops: Vec<(f32, Color)>,
+}
+
+/// `border-style`: the keywords drawn differently from a solid line.
+pub const DOTTED: i64 = 3;
+pub const DASHED: i64 = 4;
+pub const DOUBLE: i64 = 6;
+
+/// The style values this crate and the app's `look.rs` read alike.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Effects {
+    pub gradient: Option<Gradient>,
+    /// The Inspector's outer shadow (on `.self`) and inner one (inset, on
+    /// `.inner_border`).
+    pub shadows: [Option<Shadow>; 2],
+    /// Border style per side: top, right, bottom, left.
+    pub lines: [i64; 4],
+}
+
+impl Default for Effects {
+    fn default() -> Self {
+        Effects {
+            gradient: None,
+            shadows: [None; 2],
+            lines: [5; 4],
+        }
+    }
+}
+
+impl Effects {
+    /// From the resolved `.self` and `.inner_border` properties.
+    pub fn of(own: &Props, inner: &Props, font_size: f64) -> Self {
+        let shadow = |p: &Props, want: bool| match p.get(&prop::BOX_SHADOW) {
+            Some(Value::Shadow {
+                inset,
+                color: c,
+                x,
+                y,
+                blur,
+                spread,
+            }) if *inset == want && c.a > 0.0 => {
+                let pt = |l: &fmp12::theme::Length| (l.pt(font_size, 0.0) as f32).clamp(-1e3, 1e3);
+                Some(Shadow {
+                    inset: want,
+                    color: color(*c),
+                    x: pt(x),
+                    y: pt(y),
+                    blur: pt(blur).max(0.0),
+                    spread: pt(spread),
+                })
+            }
+            _ => None,
+        };
+        // `none` on `.inner_border` (the Inspector's) goes over one on
+        // `.self`.
+        let inside = match inner.contains_key(&prop::BOX_SHADOW) {
+            true => shadow(inner, true),
+            false => shadow(own, true),
+        };
+        let point = |(x, y): (fmp12::theme::Length, fmp12::theme::Length)| {
+            (x.pt(0.0, 1.0) as f32, y.pt(0.0, 1.0) as f32)
+        };
+        Effects {
+            gradient: own
+                .get(&prop::BACKGROUND_IMAGE)
+                .and_then(Value::gradient)
+                .map(|g| Gradient {
+                    start: point(g.start),
+                    end: point(g.end),
+                    stops: g.stops.iter().map(|(p, c)| (*p, color(*c))).collect(),
+                }),
+            shadows: [shadow(own, false), inside],
+            lines: [0, 1, 2, 3].map(|i| own.enum_value(prop::BORDER_STYLE + i).unwrap_or(5)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Look {
     pub background: Option<Color>,
+    pub fx: Effects,
     /// Border width and colour per side: top, right, bottom, left.
     pub borders: [(f32, Color); 4],
+    /// `.inner_border`'s, drawn inside those.
+    pub inner_borders: [(f32, Color); 4],
     pub color: Color,
     pub font_size: f32,
     pub bold: bool,
@@ -46,7 +143,9 @@ impl Default for Look {
     fn default() -> Self {
         Look {
             background: None,
+            fx: Effects::default(),
             borders: [(0.0, [0.0; 4]); 4],
+            inner_borders: [(0.0, [0.0; 4]); 4],
             color: [0.0, 0.0, 0.0, 1.0],
             font_size: 12.0,
             bold: false,
@@ -64,6 +163,30 @@ impl Default for Look {
     }
 }
 
+/// Whether a border side shows.
+pub fn drawn(s: &(f32, Color)) -> bool {
+    s.0 > 0.0 && s.1[3] > 0.0
+}
+
+impl Look {
+    /// The borders' widths: top, right, bottom, left (LAY-08 §2.6: drawn
+    /// inside the bounds, the content inside them).
+    pub fn insets(&self) -> [f32; 4] {
+        let w = |s: &(f32, Color)| if drawn(s) { s.0 } else { 0.0 };
+        [0, 1, 2, 3].map(|i| w(&self.borders[i]) + w(&self.inner_borders[i]))
+    }
+
+    /// The one border drawn alike on the four sides, in a solid line.
+    pub fn even_border(&self) -> Option<(f32, Color)> {
+        let one = self.borders[0];
+        (drawn(&one)
+            && self.borders.iter().all(|s| *s == one)
+            && !(self.fx.lines.iter()).any(|l| matches!(*l, DASHED | DOTTED | DOUBLE))
+            && !self.inner_borders.iter().any(drawn))
+        .then_some(one)
+    }
+}
+
 fn color(c: fmp12::theme::Rgba) -> Color {
     [c.r, c.g, c.b, c.a]
 }
@@ -73,9 +196,25 @@ pub fn resolve(theme: Option<&Theme>, style: &ObjectStyle) -> Look {
     let Some(th) = theme else {
         return Look::default();
     };
-    let p = th.resolve(style, SELF, NORMAL);
-    let inner = th.resolve(style, INNER_BORDER, NORMAL);
-    let text = th.resolve(style, TEXT, NORMAL);
+    resolve_box(th, style, SELF)
+}
+
+/// The look of row `n` of a portal ([`fmp12::theme::portal_row`]), its box
+/// only; no row is active on paper.
+pub fn portal_row(theme: Option<&Theme>, style: &ObjectStyle, n: usize) -> Option<Look> {
+    let e = fmp12::theme::portal_row(theme?, style, n, false)?;
+    Some(resolve_box(theme?, style, e))
+}
+
+/// [`resolve`] with `element` as the box; another than `.self` has no
+/// `.inner_border` nor `.text` of its own.
+fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
+    let p = th.resolve(style, element, NORMAL);
+    let part = |e| match element {
+        SELF => th.resolve(style, e, NORMAL),
+        _ => Props::new(),
+    };
+    let (inner, text) = (part(INNER_BORDER), part(TEXT));
     let mut l = Look {
         icon_color: th
             .resolve(style, fmp12::theme::ICON, NORMAL)
@@ -90,22 +229,25 @@ pub fn resolve(theme: Option<&Theme>, style: &ObjectStyle) -> Look {
         .map(color)
         .filter(|c| c[3] > 0.0);
     for i in 0..4u32 {
-        // Border style 1 = none.
-        let none = p.enum_value(prop::BORDER_STYLE + i) == Some(1);
-        let w = p
-            .length(prop::BORDER_WIDTH + i)
-            .map_or(0.0, |x| x.pt(font_size, 0.0) as f32);
-        let c = p.color(prop::BORDER_COLOR + i).map_or([0.0; 4], color);
-        l.borders[i as usize] = if none { (0.0, c) } else { (w, c) };
+        let side = |p: &Props| {
+            // Border style 1 = none.
+            let none = p.enum_value(prop::BORDER_STYLE + i) == Some(1);
+            let w = p
+                .length(prop::BORDER_WIDTH + i)
+                .map_or(0.0, |x| x.pt(font_size, 0.0) as f32);
+            let c = p.color(prop::BORDER_COLOR + i).map_or([0.0; 4], color);
+            if none { (0.0, c) } else { (w, c) }
+        };
+        l.borders[i as usize] = side(&p);
+        l.inner_borders[i as usize] = side(&inner);
         l.padding[i as usize] = inner
             .length(prop::PADDING + i)
             .map_or(2.0, |x| x.pt(font_size, 0.0) as f32);
     }
+    l.fx = Effects::of(&p, &inner, font_size);
     // A corner without its own takes the first's.
     let corner = |i| match p.get(&(prop::BORDER_RADIUS + i)) {
-        Some(fmp12::theme::Value::Pair(x, _) | fmp12::theme::Value::Length(x)) => {
-            Some(x.pt(font_size, 0.0) as f32)
-        }
+        Some(Value::Pair(x, _) | Value::Length(x)) => Some(x.pt(font_size, 0.0) as f32),
         _ => None,
     };
     let first = corner(0).unwrap_or(0.0);
@@ -126,8 +268,8 @@ pub fn resolve(theme: Option<&Theme>, style: &ObjectStyle) -> Look {
         .enum_value(prop::FONT_STYLE)
         .or_else(|| p.enum_value(prop::FONT_STYLE))
         == Some(2);
-    l.faces = text_faces(&p);
-    l.spacing = line_spacing(&p);
+    l.faces = text_faces(&p, &text);
+    l.spacing = line_spacing(&p, &text);
     l.family = text
         .enum_value(prop::FONT_FAMILY)
         .or_else(|| p.enum_value(prop::FONT_FAMILY))
@@ -144,26 +286,84 @@ pub fn resolve(theme: Option<&Theme>, style: &ObjectStyle) -> Look {
     l
 }
 
-/// The faces other than bold and italic an object's style sets, as
-/// [`fmp12::layouts::face`] bits.
-pub fn text_faces(p: &Props) -> u16 {
+/// The centre line of side `i` (top, right, bottom, left) of the box
+/// (x, y, w, h), `inset` inside its edge: from the middle of one corner to
+/// the middle of the next, `radii` in [`Look::radii`]' order; two points
+/// between square corners.
+pub fn side_path(
+    (x, y, w, h): (f64, f64, f64, f64),
+    radii: [f64; 4],
+    i: usize,
+    inset: f64,
+) -> Vec<(f64, f64)> {
+    // Corner k (top-right first) turns from the angle −90° + 90° k.
+    let most = (w.min(h) / 2.0).max(0.0);
+    let arc = |k: usize, from: f64, to: f64| {
+        let out = radii[k].clamp(0.0, most);
+        let r = (out - inset).max(0.0);
+        let (cx, cy) = (
+            if k < 2 {
+                x + w - out.max(inset)
+            } else {
+                x + out.max(inset)
+            },
+            if k == 1 || k == 2 {
+                y + h - out.max(inset)
+            } else {
+                y + out.max(inset)
+            },
+        );
+        let n = if r > 0.0 { 6 } else { 0 };
+        (0..=n).map(move |j| {
+            let t = from + (to - from) * f64::from(j) / f64::from(n.max(1));
+            let a = (90.0 * (k as f64 - 1.0 + t)).to_radians();
+            (cx + r * a.cos(), cy + r * a.sin())
+        })
+    };
+    let from = (i + 3) % 4;
+    let mut pts: Vec<_> = arc(from, 0.5, 1.0).chain(arc(i, 0.0, 0.5)).collect();
+    // Square corners: the line runs to the box's edge.
+    let (dx, dy) = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][i];
+    if radii[from] <= inset
+        && let Some(p) = pts.first_mut()
+    {
+        *p = (p.0 - dx * inset, p.1 - dy * inset);
+    }
+    if radii[i] <= inset
+        && let Some(p) = pts.last_mut()
+    {
+        *p = (p.0 + dx * inset, p.1 + dy * inset);
+    }
+    pts
+}
+
+/// The faces other than bold and italic an object's style sets on `.self`
+/// or `.text`, as [`fmp12::layouts::face`] bits.
+pub fn text_faces(own: &Props, text: &Props) -> u16 {
     use fmp12::layouts::face;
-    let is = |id, v, bit| if p.enum_value(id) == Some(v) { bit } else { 0 };
-    let strike = p.enum_value(prop::STRIKETHROUGH).is_some_and(|v| v != 0);
-    is(prop::UNDERLINE, 1, face::UNDERLINE)
-        | is(prop::UNDERLINE, 2, face::WORD_UNDERLINE)
-        | is(prop::UNDERLINE, 3, face::DOUBLE_UNDERLINE)
-        | is(prop::FONT_STRETCH, 2, face::EXTEND)
-        | is(prop::FONT_STRETCH, 3, face::CONDENSE)
-        | is(prop::FONT_VARIANT, 2, face::SMALL_CAPS)
-        | is(prop::TEXT_TRANSFORM, 3, face::UPPERCASE)
-        | if strike { face::STRIKETHROUGH } else { 0 }
+    let of = |p: &Props| {
+        let is = |id, v, bit| if p.enum_value(id) == Some(v) { bit } else { 0 };
+        let strike = p.enum_value(prop::STRIKETHROUGH).is_some_and(|v| v != 0);
+        is(prop::UNDERLINE, 1, face::UNDERLINE)
+            | is(prop::UNDERLINE, 2, face::WORD_UNDERLINE)
+            | is(prop::UNDERLINE, 3, face::DOUBLE_UNDERLINE)
+            | is(prop::FONT_STRETCH, 2, face::EXTEND)
+            | is(prop::FONT_STRETCH, 3, face::CONDENSE)
+            | is(prop::FONT_VARIANT, 2, face::SMALL_CAPS)
+            | is(prop::TEXT_TRANSFORM, 3, face::UPPERCASE)
+            | if strike { face::STRIKETHROUGH } else { 0 }
+    };
+    of(own) | of(text)
 }
 
 /// An object's line spacing, in lines: 1 when its style sets none.
-pub fn line_spacing(p: &Props) -> f32 {
-    match p.length(prop::LINE_HEIGHT) {
-        Some(l) if l.unit == Unit::Line && l.value > 0.0 => l.value as f32,
+pub fn line_spacing(own: &Props, text: &Props) -> f32 {
+    let l = (own.length(prop::LINE_HEIGHT)).or_else(|| text.length(prop::LINE_HEIGHT));
+    match l {
+        Some(l) if l.unit == Unit::Line && l.value > 0.0 => l.value.clamp(0.1, 100.0) as f32,
+        Some(l) if l.unit == Unit::Percent && l.value > 0.0 => {
+            (l.value / 100.0).clamp(0.1, 100.0) as f32
+        }
         _ => 1.0,
     }
 }
@@ -220,7 +420,6 @@ pub fn rgb(c: [u8; 3]) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fmp12::theme::Value;
 
     /// font-family 64 = catalog id − 128, font-style 67 = 2 italic.
     #[test]

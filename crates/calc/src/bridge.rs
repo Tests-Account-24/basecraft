@@ -80,6 +80,10 @@ impl<'a> Bridge<'a> {
             }
             cal01::Value::Number(Some(n)) => Value::Number(n),
             cal01::Value::Number(None) => Value::empty(),
+            cal01::Value::Typed { number, text } => Value::Shown {
+                value: Box::new(Value::Number(number)),
+                text,
+            },
             cal01::Value::Temporal(t) => {
                 from_cal(t, self.loc).unwrap_or_else(|e| Value::Text(e.message))
             }
@@ -187,7 +191,7 @@ impl cal01::Context for Bridge<'_> {
     }
 
     fn field(&self, table: Option<&str>, name: &str) -> Result<cal01::Value, u32> {
-        self.field_rep(table, name, 1)
+        self.field_rep(table, name, 0)
     }
 
     fn field_rep(&self, table: Option<&str>, name: &str, rep: i64) -> Result<cal01::Value, u32> {

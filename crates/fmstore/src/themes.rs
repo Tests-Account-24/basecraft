@@ -197,12 +197,13 @@ pub fn style_class(kind: u64) -> Option<u64> {
 
 // ---------------------------------------------------------------- props
 
-/// A property list: repeated field 1 = `{1: n, 3: int}` / `{1: n, 5: colour}`.
+/// A property list: repeated field 1 = `{1: n, 3: int}` / `{1: n, 5: colour}`,
+/// other forms as [`Prop::Other`].
 fn encode_props(props: &BTreeMap<u64, Prop>) -> Block {
     Block(
         props
             .iter()
-            .map(|(&n, &p)| (1, layouts::prop_block(n, p)))
+            .map(|(&n, p)| (1, layouts::prop_block(n, p.clone())))
             .collect(),
     )
 }
@@ -210,7 +211,10 @@ fn encode_props(props: &BTreeMap<u64, Prop>) -> Block {
 fn decode_props(b: &Block) -> Option<BTreeMap<u64, Prop>> {
     b.all(1)
         .map(|v| match v {
-            Value::Bytes(p) => Block::decode(p).as_ref().and_then(layouts::prop_of),
+            Value::Bytes(p) => {
+                let b = Block::decode(p)?;
+                layouts::prop_of(&b).or_else(|| Some((b.int(1)?, Prop::Other(p.clone()))))
+            }
             _ => None,
         })
         .collect()
@@ -249,8 +253,7 @@ impl ObjectStyle {
         }
     }
 
-    /// Field 5 of `record`; `None` without one, or when a property is not
-    /// in the LAY-05 form.
+    /// Field 5 of `record`; `None` without one, or when it does not decode.
     pub fn of(record: &Block) -> Option<Self> {
         let f = record.block(5)?;
         let text = |n| f.bytes(n).map(|b| String::from_utf8_lossy(b).into_owned());
@@ -723,7 +726,7 @@ fn themes_of(m: &Items) -> Result<BTreeMap<u32, Theme>, ScriptError> {
 
 /// Every theme of `06`, by id.
 pub fn read_theme_catalogue(file: &[u8]) -> Result<BTreeMap<u32, Theme>, ScriptError> {
-    themes_of(&items(file)?)
+    themes_of(&crate::tables::items_under(file, &theme_base())?)
 }
 
 /// Writes `t` at `06/05/<t.id>` (its old keys replaced; `D8` kept or
@@ -1059,7 +1062,7 @@ fn fonts_of(m: &Items) -> BTreeMap<u16, Font> {
 
 /// The font catalogue `19`, by id.
 pub fn read_fonts(file: &[u8]) -> Result<BTreeMap<u16, Font>, ScriptError> {
-    Ok(fonts_of(&items(file)?))
+    Ok(fonts_of(&crate::tables::items_under(file, &[vec![FONTS]])?))
 }
 
 pub(crate) fn ensure_font_in(

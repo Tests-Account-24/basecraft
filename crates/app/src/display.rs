@@ -81,22 +81,31 @@ fn color(c: [f64; 3]) -> Color32 {
 }
 
 /// The style closure's value for an object of `kind` drawn with `lk`.
-/// ponytail: one border for all sides (the first drawn side, outer
-/// before inner); per-side widths need a per-side stroke in `pdf::Shape`.
+/// Sides that differ, dashed ones and `.inner_border`'s are drawn by
+/// [`Look::paint_borders`] in [`draw`]: here their widths are padding.
 pub fn style(lk: &Look, kind: u64) -> RenderStyle {
-    let side = lk
-        .borders
-        .iter()
-        .chain(&lk.inner_borders)
-        .find(|(w, c)| *w > 0.0 && c.a() > 0)
-        .map(|(w, c)| pdf::Stroke {
-            width: f64::from(*w),
-            rgb: rgb(*c),
-        });
-    let [top, right, bottom, left] = lk.padding.map(f64::from);
+    let stroke = |(w, c): (f32, Color32)| pdf::Stroke {
+        width: f64::from(w),
+        rgb: rgb(c),
+    };
+    let drawn = |s: &&(f32, Color32)| s.0 > 0.0 && s.1.a() > 0;
+    let side = match kind {
+        LINE | OVAL => lk.borders.iter().find(drawn).copied(),
+        _ => lk.even_border(),
+    }
+    .map(stroke);
+    let more = if side.is_some() {
+        [0.0; 4]
+    } else {
+        lk.insets()
+    };
+    let [top, right, bottom, left] = [0, 1, 2, 3].map(|i| f64::from(lk.padding[i] + more[i]));
     RenderStyle {
-        // A gradient is painted under the box instead ([`draw`]).
-        fill: lk.background.filter(|_| lk.gradient.is_none()).map(rgb),
+        // A gradient or a translucent fill is painted under the box
+        // instead ([`draw`]).
+        fill: (lk.background)
+            .filter(|c| lk.fx.gradient.is_none() && c.a() == 255)
+            .map(rgb),
         border: side.or((kind == LINE).then_some(pdf::Stroke {
             width: 1.0,
             rgb: rgb(lk.color),
@@ -111,7 +120,7 @@ pub fn style(lk: &Look, kind: u64) -> RenderStyle {
         pad_top: top,
         pad_right: right,
         pad_bottom: bottom,
-        leading: pdf::LEADING,
+        leading: pdf::LEADING * f64::from(lk.spacing),
         // ponytail: the theme's alternate row state is not decoded: not
         // drawn. The portal's scroll bar is set by [`render`].
         alt_fill: None,
@@ -187,7 +196,7 @@ pub fn render(
     }
     let mut items = render_layout(
         &[obj],
-        &|_, _| text.map(str::to_string),
+        &|_, _| text.map(|t| print::look::cased(t, lk.faces)),
         0,
         &|_| vec![],
         &fonts,
@@ -196,6 +205,25 @@ pub fn render(
     // The display list draws boxes; an oval is its box's ellipse; LAY-14
     // §2.2: corners of their own.
     let round = lk.radii.iter().any(|r| *r != lk.radius);
+    let dash = match lk.fx.lines[0] {
+        print::look::DASHED if o.kind == LINE => Dash::Dashed,
+        print::look::DOTTED if o.kind == LINE => Dash::Dotted,
+        _ => Dash::Solid,
+    };
+    if lk.faces != 0 {
+        for it in &mut items {
+            if let Shape::Block(b) = &mut it.shape {
+                b.runs.iter_mut().for_each(|r| r.face |= lk.faces);
+            }
+        }
+    }
+    if dash != Dash::Solid {
+        for it in &mut items {
+            if let Shape::Path { dash: d, .. } = &mut it.shape {
+                *d = dash;
+            }
+        }
+    }
     if o.kind == OVAL || round {
         for it in &mut items {
             if let Shape::Path { geometry, .. } = &mut it.shape {
@@ -220,14 +248,30 @@ pub fn draw(
     text: Option<&str>,
     boxed: bool,
 ) {
-    if boxed && let Some(g) = &lk.gradient {
-        g.fill(painter, r, lk.radius);
-    }
     let (items, f) = render(o, lk, r, text);
-    for it in items
+    let (texts, boxes): (Vec<_>, Vec<_>) = items
         .iter()
-        .filter(|it| boxed || matches!(it.shape, Shape::Block(_)))
-    {
+        .partition(|it| matches!(it.shape, Shape::Block(_)));
+    if boxed {
+        let oval = o.kind == OVAL;
+        lk.paint_under(painter, r, oval);
+        let clear = |c: &Color32| lk.fx.gradient.is_none() && c.a() < 255;
+        if let Some(bg) = lk.background.filter(clear) {
+            if oval {
+                painter.add(egui::Shape::ellipse_filled(r.center(), r.size() / 2.0, bg));
+            } else if o.kind != LINE {
+                painter.rect_filled(r, lk.corners(), bg);
+            }
+        }
+        for it in boxes {
+            paint(painter, it, &[]);
+        }
+        lk.paint_inner_shadow(painter, r, oval);
+        if !matches!(o.kind, LINE | OVAL) && lk.even_border().is_none() {
+            lk.paint_borders(painter, r);
+        }
+    }
+    for it in texts {
         paint(painter, it, std::slice::from_ref(&f));
     }
 }
@@ -427,6 +471,16 @@ pub fn paint(painter: &egui::Painter, it: &DisplayItem, fonts: &[Arc<Font>]) {
                 }
             }
         }
+        Shape::Faded { alpha, shape } => {
+            let mut p = painter.clone();
+            p.multiply_opacity(*alpha as f32);
+            let it = DisplayItem {
+                object: it.object,
+                clip: it.clip,
+                shape: (**shape).clone(),
+            };
+            paint(&p, &it, fonts);
+        }
         Shape::Rotated {
             bounds,
             tenths,
@@ -553,7 +607,7 @@ fn path(
     let dashed = |pts: &[Pos2]| {
         let (on, off) = match dash {
             Dash::Dashed => (3.027_374 * w, 3.027_374 * w),
-            _ => (w, 2.0 * w),
+            _ => (w, w),
         };
         p.extend(egui::Shape::dashed_line(pts, st, on, off));
     };
@@ -704,6 +758,34 @@ fn block(p: &egui::Painter, b: &pdf::TextBlock, fonts: &[Arc<Font>]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 2 % black fill stays see-through on a rectangle.
+    #[test]
+    fn translucent_fill_drawn() {
+        let bg = Color32::from_black_alpha(5);
+        let lk = Look {
+            background: Some(bg),
+            ..Look::default()
+        };
+        let o = LayoutObject {
+            kind: fmstore::layouts::OBJ_RECTANGLE,
+            ..Default::default()
+        };
+        let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(50.0, 20.0));
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            draw(ui.painter(), &o, &lk, r, None, true);
+        });
+        out.textures_delta.clear();
+        let fills: Vec<Color32> = (out.shapes.iter())
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(x) if x.rect == r => Some(x.fill),
+                _ => None,
+            })
+            .filter(|c| c.a() > 0)
+            .collect();
+        assert_eq!(fills, [bg]);
+    }
 
     /// §2.6: the text box is the bounds less the border and the padding;
     /// the box is one rectangle with the border inside the bounds.

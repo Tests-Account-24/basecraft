@@ -127,6 +127,7 @@ fn db(rows: &[(&str, &str, &str)]) -> Database {
         relationships: vec![],
         custom_functions: Default::default(),
         base_folder: String::new(),
+        container_dir: None,
         encrypted_at_rest: false,
         pictures: Default::default(),
         saved: Default::default(),
@@ -737,7 +738,8 @@ fn cut_box_open_at_the_cut() {
             .iter()
             .filter(ours)
             .any(|s| matches!(s, Shape::Path { fill: Some(_), .. }));
-        let mut rules: Vec<f64> = g
+        // The border is one path: its top and bottom edges.
+        let rules: Vec<f64> = g
             .shapes
             .iter()
             .filter(ours)
@@ -745,15 +747,13 @@ fn cut_box_open_at_the_cut() {
                 matches!(
                     s,
                     Shape::Path {
-                        geometry: Geometry::Line,
+                        stroke: Some(_),
                         ..
                     }
                 )
             })
-            .filter(|s| s.bounds().top == s.bounds().bottom)
-            .map(|s| s.bounds().top)
+            .flat_map(|s| [s.bounds().top, s.bounds().bottom])
             .collect();
-        rules.sort_by(f64::total_cmp);
         (g.bounds.bottom - g.bounds.top, fill, rules)
     };
     let (h1, fill1, r1) = piece(0);
@@ -1392,7 +1392,8 @@ fn blank_record_appearances() {
         let (out, _, n) = drawn(&db, &Charts::new(), 1, &[r], &[], &paper, &o).unwrap();
         assert_eq!(n, 1, "{a:?}");
         let shapes: Vec<&Shape> = out.pages[0].groups.iter().flat_map(|g| &g.shapes).collect();
-        let wide = |s: &Shape| (s.bounds().right - s.bounds().left - 120.0).abs() < 1e-6;
+        // A line's path stops half its width before each end.
+        let wide = |s: &Shape| (s.bounds().right - s.bounds().left - 120.0).abs() < 0.6;
         let boxes = shapes
             .iter()
             .filter(|s| wide(s))
@@ -1936,6 +1937,143 @@ fn pdf_leaves_unseen_values_out() {
     }
 }
 
+/// A style's drawn values reach the PDF: a bottom border alone, dashed;
+/// capitals and underline; an outer shadow as a picture;
+/// a portal's rows, the second in the alternate fill.
+#[test]
+fn style_effects_in_pdf() {
+    use fmp12::theme::{
+        self as th, Length, NORMAL, ROW, ROW_ALT, Rgba, SELF, TEXT, Unit, Value, prop,
+    };
+    let pt = |value| Length {
+        value,
+        unit: Unit::Pt,
+    };
+    let black = Rgba {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
+    };
+    let red = Rgba { r: 1.0, ..black };
+    let set = |s: &[u8], e, id, v: Value| th::with_local_prop(s, e, NORMAL, id, Some(&v));
+    let mut db = db(&PEOPLE[..1]);
+    let r = db.tables[0].id;
+    let mut theme = th::Theme::default();
+    theme.number = db.layouts[0].theme;
+    db.themes = vec![theme];
+    let o = &mut db.layouts[0].objects;
+    let mut s = set(&[], SELF, prop::BORDER_WIDTH + 2, Value::Length(pt(2.0)));
+    s = set(&s, SELF, prop::BORDER_STYLE + 2, Value::Enum(look::DASHED));
+    s = set(&s, SELF, prop::BORDER_COLOR + 2, Value::Color(red));
+    s = set(&s, TEXT, prop::TEXT_TRANSFORM, Value::Enum(3));
+    s = set(&s, TEXT, prop::UNDERLINE, Value::Enum(1));
+    o[3].style_raw = s;
+    let shadow = Value::Shadow {
+        inset: false,
+        color: black,
+        x: pt(3.0),
+        y: pt(3.0),
+        blur: pt(2.0),
+        spread: pt(0.0),
+    };
+    o[0].style_raw = set(&[], SELF, prop::BOX_SHADOW, shadow);
+    let mut portal = obj(20, 61.0, 340.0, None, None);
+    portal.kind = 9;
+    portal.portal = Some((0x104000 | u64::from(r), 2, 1));
+    let s = set(&[], ROW, prop::BACKGROUND_COLOR, Value::Color(black));
+    let s = set(&s, ROW_ALT, prop::BACKGROUND_COLOR, Value::Color(red));
+    portal.style_raw = set(&s, SELF, 610, Value::Enum(1));
+    o.push(portal);
+    let (out, _, _) = drawn(
+        &db,
+        &Charts::new(),
+        1,
+        &[0],
+        &[],
+        &Paper::letter(),
+        &PrintOptions::default(),
+    )
+    .unwrap();
+    let shapes: Vec<&Shape> = out.pages[0].groups.iter().flat_map(|g| &g.shapes).collect();
+    let strokes: Vec<_> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Path {
+                bounds,
+                geometry: Geometry::Line,
+                stroke: Some(k),
+                dash,
+                ..
+            } => Some((bounds.bottom - bounds.top, k.width, k.rgb, *dash)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(strokes, [(0.0, 2.0, [1.0, 0.0, 0.0], Dash::Dashed)]);
+    assert!(blocks(&out).iter().any(|b| b.0 == "ADA"));
+    let underlined = shapes.iter().any(
+        |s| matches!(s, Shape::Block(b) if b.runs.iter().any(|r| r.face & fp::FACE_UNDERLINE != 0)),
+    );
+    assert!(underlined);
+    let pictures = shapes
+        .iter()
+        .filter(|s| matches!(s, Shape::Image { .. }))
+        .count();
+    assert_eq!(pictures, 1);
+    let fills: Vec<_> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Path {
+                bounds,
+                fill: Some(c),
+                ..
+            } if bounds.right - bounds.left == 120.0 => Some((bounds.bottom - bounds.top, *c)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills, [(9.0, [0.0; 3]), (9.0, [1.0, 0.0, 0.0])]);
+}
+
+/// A portal from its second record in Claris's Apex Blue look: the first
+/// row shown is the alternate one, black at 2 %, blended and not opaque.
+#[test]
+fn translucent_alternate_row_in_pdf() {
+    use fmp12::theme::{self as th, NORMAL, ROW, ROW_ALT, Rgba, SELF, Value, prop};
+    let set = |s: &[u8], e, id, v: Value| th::with_local_prop(s, e, NORMAL, id, Some(&v));
+    let mut db = db(&PEOPLE[..1]);
+    let r = db.tables[0].id;
+    let mut theme = th::Theme::default();
+    theme.number = db.layouts[0].theme;
+    db.themes = vec![theme];
+    let color = |r, a| {
+        Value::Color(Rgba {
+            r,
+            g: 0.0,
+            b: 0.0,
+            a,
+        })
+    };
+    let mut portal = obj(20, 61.0, 340.0, None, None);
+    portal.kind = 9;
+    portal.portal = Some((0x104000 | u64::from(r), 2, 2));
+    let s = set(&[], ROW, prop::BACKGROUND_COLOR, color(1.0, 1.0));
+    let s = set(&s, ROW_ALT, prop::BACKGROUND_COLOR, color(0.0, 0.02));
+    portal.style_raw = set(&s, SELF, 610, Value::Enum(1));
+    db.layouts[0].objects.push(portal);
+    let (paper, o) = (Paper::letter(), PrintOptions::default());
+    let (out, _, _) = drawn(&db, &Charts::new(), 1, &[0], &[], &paper, &o).unwrap();
+    let rows: Vec<(bool, f64)> = (out.pages[0].groups.iter().flat_map(|g| &g.shapes))
+        .filter(|s| (s.bounds().right - s.bounds().left - 120.0).abs() < 1e-6)
+        .filter(|s| format!("{s:?}").contains("fill: Some"))
+        .map(|s| (format!("{s:?}").starts_with("Faded"), s.bounds().top))
+        .collect();
+    assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), [true, false]);
+    assert!(rows[0].1 < rows[1].1);
+    let (bytes, _) = pdf_from(&db, &Charts::new(), 1, &[0], &[], &paper, None, &o).unwrap();
+
+    assert!(has(&bytes, "/ExtGState << /GS1 << /ca 0.02 /CA 0.02 >> >>"));
+}
+
 /// PRN-01 §2.9: a portal prints its rows as in Browse mode, by its sort
 /// and no further than its rows, without what hides when printing.
 #[test]
@@ -1960,6 +2098,15 @@ fn portal_prints_sorted_rows() {
     let mut merged = obj(4, 0.0, 260.0, None, Some("of <<City>>"));
     merged.parent = Some(1);
     l.objects = vec![portal, name, unprinted, merged];
+    // Inside a border: equal rows in what it leaves.
+    let l = &db.layouts[0];
+    let cells = portal_cells(&db, l, &l.objects[0], [4.0, 1.0, 6.0, 3.0], &[0, 1]);
+    let names = cells.iter().filter(|c| c.object == 1);
+    let at: Vec<_> = names.map(|c| (c.rect.0, c.rect.1)).collect();
+    let row = (l.objects[0].bounds.bottom - l.objects[0].bounds.top - 10.0) / 2.0;
+    let own = &l.objects[1].bounds;
+    let (x, y) = (3.0 + own.left, 4.0 + own.top);
+    assert_eq!(at, [(x, y), (x, y + row)]);
     let found: Vec<usize> = (0..5).collect();
     let paper = Paper::letter();
     let (bytes, _) = pdf(&db, &Charts::new(), 1, &found, &[], &paper, None).unwrap();
@@ -1980,6 +2127,7 @@ fn object_faces_and_line_spacing() {
             pages: Vec::new(),
             fonts: Vec::new(),
             keys: Default::default(),
+            rasters: Default::default(),
         };
         out.page(&Paper::letter());
         out.text(lk, (0.0, 0.0, 200.0, 100.0), "ab\rcd");

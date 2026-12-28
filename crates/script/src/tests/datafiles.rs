@@ -13,6 +13,8 @@ pub(super) struct FileHost {
     pub(super) ui: Vec<UiRequest>,
     /// [`Host::file_bytes`].
     pub(super) file: Option<Vec<u8>>,
+    /// Save a Copy as cannot write.
+    pub(super) fail_copies: bool,
 }
 
 impl Host for FileHost {
@@ -21,6 +23,9 @@ impl Host for FileHost {
     }
     fn window(&mut self) -> &mut Window {
         &mut self.h.win
+    }
+    fn save_external(&mut self) -> Result<(), (u32, String)> {
+        self.h.save_external()
     }
     fn file_stat(&mut self, path: &str) -> Result<Option<crate::FileStat>, u32> {
         self.disk.stat(path)
@@ -37,6 +42,9 @@ impl Host for FileHost {
         o: fmstore::textio::FolderOptions,
     ) -> Result<engine::import::FolderSource, u32> {
         self.disk.folder(path, o)
+    }
+    fn file_target(&mut self, path: &str, folders: bool) -> Result<std::path::PathBuf, u32> {
+        self.disk.target(path, folders)
     }
     fn file_write(&mut self, path: &str, data: &[u8], folders: bool) -> Result<(), u32> {
         self.disk.write(path, data, folders)
@@ -60,6 +68,7 @@ impl Host for FileHost {
     fn ui(&mut self, r: &UiRequest) -> Answer {
         self.ui.push(r.clone());
         match r {
+            UiRequest::SaveCopy { .. } if self.fail_copies => Answer::Error(800),
             UiRequest::Index { .. } | UiRequest::FolderPath { .. } => Answer::Cancel,
             _ => Answer::Continue,
         }
@@ -84,6 +93,7 @@ pub(super) fn host(name: &str) -> FileHost {
         asked: Vec::new(),
         ui: Vec::new(),
         file: None,
+        fail_copies: false,
     }
 }
 
@@ -817,6 +827,29 @@ Dog
     let pets: Vec<&str> = pets.iter().map(|r| r.values[&1].as_str()).collect();
     assert_eq!(pets, ["Cat", "Dog"]);
     assert_eq!(h.h.names(), people);
+}
+
+/// Import Records into another file's table: written once with every row,
+/// the found set those added; when that file cannot be written, none.
+#[test]
+fn import_stored_into_another_file() {
+    let mut h = host("otherfile");
+    (h.h, _) = writable();
+    let dir = h.disk.folder.clone().unwrap();
+    std::fs::write(dir.join("in.csv"), "Eve,50\r\nFay,60\r\n").unwrap();
+    let mut imp = st(35, 0x80, 1, Some("file:in.csv"), None, &[]);
+    let mut b = vec![4, 3, 0xD0, 0, (T - 128) as u8];
+    b.extend([0, 2, 5, 0, 2, 2, 1, NAME as u8, 0, 2, 1, AGE as u8, 0]);
+    imp.raw_params.kv.insert((vec![], 132), b);
+    let mut e = Engine::new(Vec::new());
+    h.h.saves = Err(300);
+    assert_eq!(run(&mut e, &mut h, imp.clone()), 300);
+    assert_eq!((shown(&h.h).len(), h.h.win.found.len()), (4, 4));
+    assert!(!h.h.db.foreign_pending());
+    h.h.saves = Ok(());
+    assert_eq!(run(&mut e, &mut h, imp), 0);
+    assert_eq!(h.h.saved, [["Ann", "Bob", "Cid", "Dee", "Eve", "Fay"]]);
+    assert_eq!(*h.h.win.found, [4, 5]);
 }
 
 /// Import Records [No dialog; XML data source "people.xml" through the

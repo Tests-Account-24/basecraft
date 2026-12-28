@@ -200,6 +200,17 @@ pub fn draw(
         } else {
             painter.clone()
         };
+        // The part's fill, as printed.
+        let style = fmp12::theme::ObjectStyle::parse(&part.style_raw);
+        let pl = look::resolve(theme, &style);
+        let r = Rect::from_min_size(
+            egui::pos2(area.left(), page_rect.min.y + (mt + band.y) as f32),
+            Vec2::new(layout.width as f32, band.height as f32),
+        );
+        if let Some(bg) = pl.background {
+            painter.rect_filled(r, 0.0, bg);
+        }
+        pl.paint_under(&painter, r, false);
         // PRN-01 §2.5: hide when printing, slide left.
         let at = print::printed(
             layout,
@@ -250,12 +261,7 @@ pub fn draw(
                 if kind == fmp12::schema::FieldKind::Summary {
                     return None;
                 }
-                let rec = if to == layout_to || tbl == table {
-                    band.record
-                } else {
-                    band.record
-                        .and_then(|r| doc.db.related(layout_to, r, to).first().copied())
-                }?;
+                let rec = doc.db.row_record(layout_to, band.record?, to)?;
                 Some((tbl, rec, field as u32))
             });
             // Calculations see the found set (GetSummary).
@@ -279,7 +285,28 @@ pub fn draw(
                     crate::objects::conditional_look(doc, theme, o, &v, oc, fmp12::theme::NORMAL);
                 &cond_look
             };
+            // A line or an oval, not their box.
+            if matches!(o.kind, 4 | 7) {
+                crate::display::draw(&painter, o, lk, r, None, true);
+                continue;
+            }
             lk.paint_box(&painter, r);
+            if let Some((_, rows, first)) = o.portal {
+                let [t, ri, b, le] = lk.insets();
+                let inner = Rect::from_min_max(r.min + Vec2::new(le, t), r.max - Vec2::new(ri, b));
+                let style = fmp12::theme::ObjectStyle::parse(&o.style_raw);
+                let h = inner.height() / rows.max(1) as f32;
+                let skip = first.saturating_sub(1) as usize;
+                for n in 0..rows.max(1) as usize {
+                    if let Some(row) = look::portal_row(theme, &style, skip + n, false) {
+                        let top = inner.top() + n as f32 * h;
+                        row.paint_box(
+                            &painter,
+                            Rect::from_x_y_ranges(inner.x_range(), top..=top + h),
+                        );
+                    }
+                }
+            }
             if o.kind == fmp12::layouts::kind::PORTAL {
                 chrome::region(ui, r.intersect(ui.clip_rect()), tr("Portal"));
                 let (Some((pto, ..)), Some(rec)) = (o.portal, band.record) else {
@@ -287,7 +314,7 @@ pub fn draw(
                 };
                 let related =
                     crate::portal_rows(doc, o, layout_to, rec, (pto & 0xFFF) as u32, found);
-                for cell in print::portal_cells(&doc.db, layout, o, &related) {
+                for cell in print::portal_cells(&doc.db, layout, o, lk.insets(), &related) {
                     let (c, lk) = (&layout.objects[cell.object], &looks[cell.object]);
                     let (x, y, w, h) = cell.rect;
                     let cr = Rect::from_min_size(
@@ -312,7 +339,7 @@ pub fn draw(
                             }
                             let s = print::placeholders(&doc.db, c, s, to, rec, None);
                             let vars = Default::default();
-                            merge_fields(doc, &vars, &s, names, to, rec, found_set)
+                            merge_fields(doc, &vars, &s, names, to, rec, found_set, None)
                         };
                         let ink = lk.paint_styled_ink(&painter, cr, c, shown);
                         ink_node(ui, ink, &shown(s), lk);
@@ -400,11 +427,7 @@ pub fn draw(
                 let to = (to & 0xFFF) as u32;
                 let rec = band.record;
                 let tbl = doc.db.table_of(to).map(|x| x.id);
-                let r = if to == layout_to || tbl == Some(table) {
-                    rec
-                } else {
-                    rec.and_then(|r| doc.db.related(layout_to, r, to).first().copied())
-                };
+                let r = rec.and_then(|r| doc.db.row_record(layout_to, r, to));
                 let summary = tbl
                     .and_then(|t| doc.db.table(t)?.field(field as u32))
                     .is_some_and(|f| f.kind == fmp12::schema::FieldKind::Summary);
@@ -429,6 +452,7 @@ pub fn draw(
                 // LAY-09 v1.5 §2.5: without the placeholder bit, drawn
                 // as stored.
                 let live = o.live_text();
+                let shown_sums = &shown.sums;
                 let shown = |s: &str| {
                     if !live {
                         return s.to_string();
@@ -443,6 +467,12 @@ pub fn draw(
                         layout_to,
                         band.record,
                         found_set,
+                        Some(&|f| {
+                            if print::no_access(&doc.db, layout_to, f, band.record) {
+                                return tr(engine::NO_ACCESS_TEXT).into();
+                            }
+                            print::field_text(&doc.db, layout, found, sort, band, f, shown_sums)
+                        }),
                     )
                 };
                 let ink = lk.paint_styled_ink(&painter, r, o, shown);

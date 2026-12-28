@@ -148,6 +148,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Total records skipped due to errors:" => {
             "Total des enregistrements ignorés en raison d'erreurs :"
         }
+        UNREAD_FILES => "Fichiers conteneurs non importés car conservés hors du fichier source :",
         "Export Records…" => "Exporter des enregistrements…",
         // IO-02 §2.1, §2.5 (🔸 the English).
         "Excel Options" => "Options Excel",
@@ -370,6 +371,10 @@ const SOURCE_CHARSETS: [Result<Charset, &str>; 10] = [
     Err("Korean (EUC-KR)"),
 ];
 
+/// The import summary's line for container files the source only refers to.
+const UNREAD_FILES: &str =
+    "Container files not imported because they are kept outside the source file:";
+
 const NO_MATCH_FIELD: &str = "You must specify at least two matching fields for the Update option.";
 const NO_XLS: &str =
     "BaseCraft cannot read Excel 95-2004 workbooks (.xls). Save the workbook as .xlsx.";
@@ -395,6 +400,7 @@ const IMPORT_TYPES: [(&str, &str, &[&str]); 7] = [
     ("dBase", "dBase", &["dbf"]),
 ];
 
+#[derive(Clone)]
 struct Import {
     name: String,
     format: Format,
@@ -451,7 +457,7 @@ impl Import {
     /// file's name without its extension, a folder, a data source).
     fn table_name(&self) -> &str {
         if let Some(t) = self.tables.get(self.src_table) {
-            return &t.0;
+            return &t.name;
         }
         let n = self.name.rsplit(['/', '\\']).next().unwrap_or("");
         match n.rsplit_once('.') {
@@ -464,7 +470,7 @@ impl Import {
     /// Column `i` of the new table: text (🔸 the type), with the
     /// repetitions the source holds (empty ones at the end left out; more
     /// than a file can store: `engine::import` refuses the import); a
-    /// folder's pictures are containers.
+    /// folder's pictures and a FileMaker source's files are containers.
     fn new_field(&self, i: usize, name: &str) -> fmp12::schema_edit::FieldSpec {
         use fmp12::schema::DataType;
         let pictures = self.bytes.is_empty()
@@ -474,6 +480,11 @@ impl Import {
             });
         let ty = match i {
             0 | 3 if pictures => DataType::Container,
+            _ if (self.tables.get(self.src_table))
+                .is_some_and(|t| t.containers.keys().any(|k| k.1 == i)) =>
+            {
+                DataType::Container
+            }
             _ => DataType::Text,
         };
         let mut f = fmp12::schema_edit::FieldSpec::new(name, ty);
@@ -872,6 +883,17 @@ impl App {
         self.focused_field_ref().map(|(_, f)| f)
     }
 
+    /// The active field when it is one of the layout's own records; `None`
+    /// for a related one, whose id means another field there.
+    fn focused_own_field(&self) -> Option<u32> {
+        let (to, f) = self.focused_field_ref()?;
+        let lto = self.occ()?.0;
+        let db = &self.doc.as_ref()?.db;
+        let table = |to| db.table_of(to).map(|t| t.id);
+        let own = to == lto || table(to) == table(lto) && !db.is_related(lto, to);
+        own.then_some(f)
+    }
+
     /// The active field object's occurrence and field.
     fn focused_field_ref(&self) -> Option<(u32, u32)> {
         let d = self.doc.as_ref()?;
@@ -898,13 +920,14 @@ impl App {
     /// ponytail: a related field (portal) does nothing, as the step
     /// refuses it; FileMaker's behaviour there is not checked.
     fn relookup(&mut self) {
-        let (Some(table), Some((to, f))) = (self.table(), self.focused_field_ref()) else {
+        let (Some(table), Some(f)) = (self.table(), self.focused_own_field()) else {
             return;
         };
         let Some(o) = self.occ() else { return };
         let found = self.found(o).clone();
         let Some(d) = self.doc.as_mut() else { return };
-        if d.db.table_of(to).map(|t| t.id) != Some(table) {
+        if d.db.foreign(table).is_some() {
+            self.bulk_foreign(table, &found, true, |db| db.relookup(table, &found, f));
             return;
         }
         d.db.relookup(table, &found, f);
@@ -1443,9 +1466,13 @@ impl App {
         if !self.commit_then(Self::open_replace_contents) {
             return;
         }
-        let field = self
-            .focused_field()
-            .or_else(|| self.layout_fields().first().copied());
+        // ponytail: with a related field active the dialog has no field and
+        // replaces nothing; FileMaker's behaviour there is not checked.
+        let field = if self.focused_field().is_some() {
+            self.focused_own_field()
+        } else {
+            self.layout_fields().first().copied()
+        };
         let value = match (self.table(), self.current_record(), field, &self.doc) {
             (Some(t), Some(r), Some(f), Some(d)) => {
                 d.db.table(t)
@@ -1553,7 +1580,7 @@ impl App {
         let (format, tables, rows) = if fmp {
             match engine::import::fmp12_source(&bytes, &d.db.locale) {
                 Ok(tables) => {
-                    let rows = tables.first().map(|x| x.1.clone()).unwrap_or_default();
+                    let rows = tables.first().map(|x| x.rows.clone()).unwrap_or_default();
                     (Format::Tab, tables, rows)
                 }
                 Err(e) => {
@@ -2105,9 +2132,8 @@ impl App {
         let mut all: Vec<_> = (d.db.occurrences.iter())
             .filter(|x| Some(Occ(x.id)) != o)
             .map(|x| {
-                // Another file's table: engine::import refuses it.
-                let own = fmp12::graph::external_source(x.base_table).is_none();
-                (Occ(x.id), x.name.clone(), own && sent(x.base_table))
+                let written = d.db.write_error(x.id).is_none();
+                (Occ(x.id), x.name.clone(), written && sent(x.base_table))
             })
             .collect();
         all.sort_by_key(|x| x.1.to_lowercase());
@@ -2250,6 +2276,14 @@ impl App {
                 add_remaining: imp.add_remaining,
             },
         };
+        let source = imp.tables.get(imp.src_table);
+        // Files kept outside the source: not imported, so they are named.
+        let unread: Vec<&str> = (source.iter())
+            .flat_map(|t| t.rows.first().into_iter().flatten().zip(&names))
+            .filter(|(n, to)| !to.is_empty() && source.is_some_and(|t| t.unread.contains(*n)))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        let unread = unread.join(", ");
         let opts = engine::import::Options {
             format: imp.format,
             // Its names are not used: the mapping is by order.
@@ -2261,6 +2295,7 @@ impl App {
             delimiter: imp.delimiter,
             split_repetitions: imp.split,
             pictures: imp.pictures.clone(),
+            containers: source.map_or_else(Default::default, |t| t.containers.clone()),
             stylesheet: None,
             odbc: imp.odbc,
         };
@@ -2268,21 +2303,48 @@ impl App {
             let Some((o, tb)) = imp.to.and_then(|o| Some((o, self.table_in(o)?))) else {
                 return;
             };
+            // What is being edited goes to the same file; its commit's
+            // script may move the records found.
+            if fmp12::graph::external_source(tb).is_some() {
+                let (ok, again) = (self.commit_record(), imp.clone());
+                if !self.or_later(ok, move |a| a.run_import(&again)) {
+                    return;
+                }
+            }
             let found = self.found(o).clone();
-            let Some(d) = self.doc.as_mut() else { return };
-            let ids = |d: &engine::Database| -> Vec<u32> {
-                let t = d.table(tb).map(|t| t.records.iter().map(|r| r.id));
-                t.into_iter().flatten().collect()
+            let import = |db: &mut engine::Database| {
+                // Not for a new table, which needs the account's own full
+                // access.
+                db.access.elevated = imp.elevated;
+                let rep = engine::import::import(db, tb, &found, imp.rows.clone(), &opts);
+                db.access.elevated = false;
+                rep
             };
-            let was = ids(&d.db);
-            // Not for a new table, which needs the account's own full access.
-            d.db.access.elevated = imp.elevated;
-            let rep = engine::import::import(&mut d.db, tb, &found, imp.rows.clone(), &opts);
-            d.db.access.elevated = false;
-            // The table's other found sets, as for a record made.
-            let m = script::Moved::new(&was, &ids(&d.db));
-            self.back_windows_moved(tb, &m);
-            self.found_moved(tb, &m);
+            let foreign = fmp12::graph::external_source(tb).is_some();
+            let rep = if foreign {
+                let touched = match imp.action {
+                    Action::Add => &[][..],
+                    _ => &found,
+                };
+                let mut rep = Err(String::new());
+                if !self.bulk_foreign(tb, touched, false, |db| rep = import(db)) {
+                    return;
+                }
+                rep
+            } else {
+                let Some(d) = self.doc.as_mut() else { return };
+                let ids = |d: &engine::Database| -> Vec<u32> {
+                    let t = d.table(tb).map(|t| t.records.iter().map(|r| r.id));
+                    t.into_iter().flatten().collect()
+                };
+                let was = ids(&d.db);
+                let rep = import(&mut d.db);
+                // The table's other found sets, as for a record made.
+                let m = script::Moved::new(&was, &ids(&d.db));
+                self.back_windows_moved(tb, &m);
+                self.found_moved(tb, &m);
+                rep
+            };
             rep.map(|rep| Some((Some(o), rep)))
         } else if made.is_empty() {
             Err(t("There is no column to import: the table is not created.").to_string())
@@ -2297,6 +2359,10 @@ impl App {
             Ok(None) => {}
             Ok(Some((o, rep))) => {
                 let n = rep.added.len() + rep.updated.len();
+                match o.and_then(|o| self.table_in(o)) {
+                    Some(tb) => self.changed(tb),
+                    None => self.dirty = true,
+                }
                 // IO-04 §2.2, 🔸 for a target that is not the layout's.
                 if let Some(o) = o {
                     let map = imp.targets.iter().copied().zip(imp.arrows.iter().copied());
@@ -2305,16 +2371,17 @@ impl App {
                     self.sorted.remove(&o);
                     self.current.insert(o, 0);
                 }
-                self.dirty = true;
-                self.messages.push((
-                    t("Import Summary").to_string(),
-                    format!(
-                        "{} {n}\n{} {}",
-                        t("Total records added / updated:"),
-                        t("Total records skipped due to errors:"),
-                        rep.skipped
-                    ),
-                ));
+                let mut summary = format!(
+                    "{} {n}\n{} {}",
+                    t("Total records added / updated:"),
+                    t("Total records skipped due to errors:"),
+                    rep.skipped
+                );
+                if !unread.is_empty() {
+                    summary += &format!("\n{} {unread}", t(UNREAD_FILES));
+                }
+                self.messages
+                    .push((t("Import Summary").to_string(), summary));
                 if imp.skipped_files > 0 {
                     let (n, folder) = (imp.skipped_files, &imp.name);
                     let msg = if i18n::french() {
@@ -2737,7 +2804,7 @@ impl App {
             Confirm::DeleteAll => self.occ().map_or(Vec::new(), |o| self.found(o).clone()),
             _ => self.current_record().into_iter().collect(),
         };
-        if going.into_iter().any(|r| self.open_elsewhere(tb, r)) {
+        if self.any_elsewhere(tb, &going) {
             return;
         }
         match c {
@@ -2749,12 +2816,7 @@ impl App {
                     }
                 }
             }
-            // Not done on another file's table (docs/GAPS.md).
-            Confirm::DeleteAll if foreign(tb) => {
-                if let Some(d) = self.doc.as_mut() {
-                    d.db.access.denied = Some(engine::RECORD_DENIED);
-                }
-            }
+            Confirm::DeleteAll if foreign(tb) => self.delete_found_foreign(),
             Confirm::DeleteAll => {
                 let Some(o) = self.occ() else { return };
                 let all = self.found(o).clone();
@@ -3027,7 +3089,7 @@ impl App {
         };
         let mut fields = self.layout_fields();
         if st.current_field {
-            fields = self.focused_field().into_iter().collect();
+            fields = self.focused_own_field().into_iter().collect();
         }
         let pos = self.current.get(&o).copied().unwrap_or(0);
         let found = self.found(o).clone();
@@ -3308,18 +3370,23 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 };
                 let Some(o) = self.occ() else { return };
                 let found = self.found(o).clone();
-                if let Some(d) = self.doc.as_mut() {
-                    match engine::replace::replace_field_contents(
-                        &mut d.db,
-                        tb,
-                        &found,
-                        field,
-                        &with,
-                        st.auto_enter,
-                    ) {
-                        Ok(_) => self.dirty = true,
-                        Err(e) => self.messages.push((String::new(), e)),
-                    }
+                let auto = st.auto_enter;
+                let replace = |db: &mut engine::Database| {
+                    engine::replace::replace_field_contents(db, tb, &found, field, &with, auto)
+                };
+                let mut done = Ok(0);
+                if fmp12::graph::external_source(tb).is_some() {
+                    self.bulk_foreign(tb, &found, true, |db| done = replace(db));
+                } else if let Some(d) = self.doc.as_mut() {
+                    done = replace(&mut d.db);
+                    self.dirty |= done.is_ok();
+                }
+                // The refused action's own alert says it.
+                if let Err(e) = done.map(|_| ()).or_else(|e| match e.as_str() {
+                    engine::DENIED_MESSAGE => Ok(()),
+                    _ => Err(e),
+                }) {
+                    self.messages.push((String::new(), e));
                 }
             }
         }
@@ -3457,13 +3524,16 @@ définitivement le contenu de la rubrique \"{name}\"?"
                     .tables
                     .iter()
                     .enumerate()
-                    .map(|(i, x)| (i, x.0.as_str(), i == imp.src_table))
+                    .map(|(i, x)| (i, x.name.as_str(), i == imp.src_table))
                     .collect();
-                let cur = imp.tables.get(imp.src_table).map_or("", |x| x.0.as_str());
+                let cur = imp
+                    .tables
+                    .get(imp.src_table)
+                    .map_or("", |x| x.name.as_str());
                 let r = at(o, [300.0, 124.0, 136.0, 22.0]);
                 if let Some(i) = wpf::combo_look(ui, r, "imp_src", cur, true, &items, true) {
                     imp.src_table = i;
-                    imp.rows = imp.tables[i].1.clone();
+                    imp.rows = imp.tables[i].rows.clone();
                     arrange = Some(Arrange::Matching);
                 }
             }
@@ -4584,6 +4654,7 @@ impl Export {
 }
 
 /// Saves `bytes`: a save dialog on desktop, a download in the browser.
+/// False: cancelled, or not written (`error`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn save_bytes(
     _ctx: &egui::Context,
@@ -4591,19 +4662,20 @@ pub(crate) fn save_bytes(
     ext: &str,
     bytes: Vec<u8>,
     error: &mut Option<String>,
-) -> script::Answer {
+) -> bool {
     let Some(p) = crate::launch::save_file(
         rfd::FileDialog::new()
             .add_filter(ext, &[ext])
             .set_file_name(&name),
     ) else {
-        return script::Answer::Cancel;
+        return false;
     };
-    if let Err(e) = std::fs::write(p, bytes) {
+    let r = std::fs::write(p, bytes);
+    let ok = r.is_ok();
+    if let Err(e) = r {
         *error = Some(e.to_string());
-        return script::Answer::Failed(script::files::FILE_WRITE);
     }
-    script::Answer::Continue
+    ok
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -4613,7 +4685,7 @@ pub(crate) fn save_bytes(
     _ext: &str,
     bytes: Vec<u8>,
     _error: &mut Option<String>,
-) {
+) -> bool {
     wasm_bindgen_futures::spawn_local(async move {
         if let Some(h) = rfd::AsyncFileDialog::new()
             .set_file_name(&name)
@@ -4623,7 +4695,7 @@ pub(crate) fn save_bytes(
             let _ = h.write(&bytes).await;
         }
     });
-    script::Answer::Continue
+    true
 }
 
 /// APP-12 v1.1 §2.5: the Replace All question, its options line repeating
@@ -5274,6 +5346,42 @@ mod tests {
                 .unwrap()
                 .starts_with("Erreur d'analyse XML")
         );
+    }
+
+    /// Another FileMaker file's container fields come with their files; the
+    /// summary names those whose files are kept outside the source.
+    #[test]
+    fn fmp12_import_brings_containers() {
+        use fmp12::schema::DataType;
+        use fmp12::schema_edit::{FieldSpec, new_file};
+        let mut app = crate::ui_tests::shop_app();
+        i18n::set_french(Some(true));
+        let mut file = fmp12::File::from_bytes(new_file("Old").unwrap()).unwrap();
+        let mut db = engine::Database::load(&file).unwrap();
+        let t = db.tables[0].id;
+        let photo = FieldSpec::new("Photo", DataType::Container);
+        let photo = db.add_field(&mut file, t, &photo).unwrap();
+        let r = db.new_record(t).unwrap();
+        db.insert_file(t, r, photo, 1, "a.txt", b"first".to_vec());
+        let old = db.save(&file).unwrap();
+        let sec = include_bytes!("../../fmp12/tests/fixtures/secure/plain/sec.fmp12").to_vec();
+        for (name, bytes, outside) in [("old.fmp12", old, false), ("sec.fmp12", sec, true)] {
+            app.start_import(name.into(), bytes);
+            let mut imp = app.m8.import.take().expect("mapping dialog");
+            imp.new_table = true;
+            app.arrange(&mut imp, Arrange::Creation);
+            app.run_import(&imp);
+            let (_, msg) = app.messages.pop().expect("the summary");
+            assert_eq!(msg.contains("Fichiers conteneurs"), outside, "{msg}");
+        }
+        let db = &app.doc.as_ref().unwrap().db;
+        let t = db.tables.iter().find(|t| t.name == "Old").unwrap();
+        match db.value(t.id, 0, t.field_by_name("Photo").unwrap().id) {
+            calc::Value::Container(c) => {
+                assert_eq!((c.name, c.data), ("a.txt".into(), b"first".to_vec()))
+            }
+            v => panic!("{v:?}"),
+        }
     }
 
     /// IO-06 through the app: a folder (in memory) of two pictures and a

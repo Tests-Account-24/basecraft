@@ -2268,19 +2268,19 @@ fn scripts_of(m: &Items) -> Result<BTreeMap<u32, ScriptEntry>, ScriptError> {
 
 /// The header of the catalog `11`.
 pub fn read_script_header(file: &[u8]) -> Result<ScriptHeader, FileError> {
-    Ok(header_of(&items(file)?))
+    Ok(header_of(&crate::tables::items_under(file, &base())?))
 }
 
 /// Every entry of `11` (scripts, folders, folder ends, separators), by id,
 /// with decoded steps and their parts.
 pub fn read_scripts(file: &[u8]) -> Result<BTreeMap<u32, ScriptEntry>, ScriptError> {
-    scripts_of(&items(file)?)
+    scripts_of(&crate::tables::items_under(file, &base())?)
 }
 
 /// The display tree (§4): `11/01/03` in position order, folders opened by
 /// `F0` & 1 and closed by `F0` & 2.
 pub fn read_script_tree(file: &[u8]) -> Result<Vec<TreeNode>, ScriptError> {
-    let m = items(file)?;
+    let m = crate::tables::items_under(file, &base())?;
     let all = scripts_of(&m)?;
     let mut stack: Vec<(u32, Vec<TreeNode>)> = vec![(0, vec![])];
     let close = |stack: &mut Vec<(u32, Vec<TreeNode>)>, end| {

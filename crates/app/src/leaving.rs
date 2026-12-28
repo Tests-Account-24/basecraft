@@ -137,9 +137,15 @@ impl App {
             let o = self.m8.focus.filter(here);
             if let Some(o) = o.or_else(|| Some(objects.iter().find(|o| on(o))?.id)) {
                 let r = d.and_then(|d| records::index_of(&d.db, t, id));
-                let row = r.filter(|r| Some((t, *r)) != record);
-                back = Some((o, exit(o).filter(|e| e.1 == row).or(None)));
-                if back.is_some_and(|b| b.1.is_none()) {
+                let at = r.map(|r| (t, r));
+                // The row left when it shows that record, else the first
+                // one that does.
+                let own = record.map(|x| x.1);
+                let shows = |row| self.field_owner(own, o, row) == at;
+                let left = exit(o).filter(|e| shows(e.1));
+                let row = r.filter(|_| !shows(None) && shows(r));
+                back = Some((o, left));
+                if left.is_none() {
                     self.leaving.back = Some((o, row, None));
                     return;
                 }
@@ -295,6 +301,23 @@ impl App {
         self.go_on(ok);
     }
 
+    /// Table and record field object `o` shows with the layout on record
+    /// `own`, in its portal's row on record `row` (`None`: on `own` too).
+    fn field_owner(&self, own: Option<usize>, o: u64, row: Option<usize>) -> Option<(u32, usize)> {
+        let d = self.doc.as_ref()?;
+        let l = d.layouts.get(self.layout)?;
+        let of = |id: u64| l.objects.iter().find(|x| x.id == id);
+        let o = of(o)?;
+        let portal = std::iter::successors(Some(o), |x| of(x.parent?)).find_map(|x| x.portal);
+        let lto = (l.table_occurrence & 0xFFF) as u32;
+        let to = portal.map_or(lto, |p| (p.0 & 0xFFF) as u32);
+        let table = d.db.table_of(to)?.id;
+        let own = own.filter(|_| d.db.table_of(lto).is_some_and(|x| x.id == table));
+        let rec = if portal.is_some() { row.or(own) } else { own };
+        let (t, r) = crate::owner_of(d, o, table, to, rec)?;
+        Some((t, r?))
+    }
+
     /// Field object `o`, changed, was left by Tab: its value is validated
     /// at once (FileMaker 26). False with the alert, the field active.
     // ponytail: a validation calculation waits for the commit, since it can
@@ -306,15 +329,14 @@ impl App {
         type Left = (egui::Id, egui::Id, Option<usize>);
         let v = egui::Id::NULL.with(("bc_validate", o));
         let row = ctx.data(|d| d.get_temp::<Left>(v)).and_then(|l| l.2);
-        let own = self.layout_record();
+        let own = self.current_record();
+        let at = self.field_owner(own, o, row);
         let Some(d) = self.doc.as_ref() else {
             return true;
         };
         let l = d.layouts.get(self.layout);
         let field = l.and_then(|l| l.objects.iter().find(|x| x.id == o)?.field);
-        let Some((to, f, _)) = field else { return true };
-        let t = d.db.table_of((to & 0xFFF) as u32).map(|t| t.id);
-        let (Some(t), Some(r)) = (t, row.or(own.map(|x| x.1))) else {
+        let (Some((_, f, _)), Some((t, r))) = (field, at) else {
             return true;
         };
         let mut errs = d.db.validate(t, r);
@@ -551,8 +573,14 @@ impl App {
     /// Record `r` of table `t` is open in another window: the user is told
     /// it cannot be modified here.
     pub(crate) fn open_elsewhere(&mut self, t: u32, r: usize) -> bool {
-        let id = record_of(self, t, r).map(|x| x.id);
-        let hit = id.is_some_and(|id| self.taken().contains(&(t, id)));
+        self.any_elsewhere(t, &[r])
+    }
+
+    /// [`Self::open_elsewhere`] for one of `records`.
+    pub(crate) fn any_elsewhere(&mut self, t: u32, records: &[usize]) -> bool {
+        let taken = self.taken();
+        let open = |r: &usize| record_of(self, t, *r).is_some_and(|x| taken.contains(&(t, x.id)));
+        let hit = !taken.is_empty() && records.iter().any(open);
         if hit {
             self.messages.push((String::new(), tr(ELSEWHERE).into()));
         }

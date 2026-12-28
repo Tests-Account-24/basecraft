@@ -41,13 +41,17 @@ fn widgets(ui: &mut egui::Ui, doc: &Doc, s: &Spoken) -> Vec<Id> {
     ids.push(scope.with(("find", o.id, field)));
     ids.push(scope.with(("find", o.id, engine::related_key(to, field))));
     let def = doc.db.table(t).and_then(|x| x.field(field));
+    let row = crate::row_key(s.outer.2, s.outer.1, s.calc);
     for rep in 1..=def.map_or(1, engine::repetitions) {
         let Some(rec) = rec else { break };
-        let edit = scope.with(("field", o.id, rec, rep));
+        let edit = crate::field_id(scope, o.id, row, rep);
         ids.extend([edit, edit.with("formatted")]);
         ids.extend(ui.data(|d| d.get_temp::<Id>(edit.with("list_button"))));
-        // As in `ui.push_id(o.id, …)`.
-        ids.push(container::id_in(scope.with(o.id), (t, rec, field, rep)));
+        // As in `ui.push_id((o.id, row), …)`.
+        ids.push(container::id_in(
+            scope.with((o.id, row)),
+            (t, rec, field, rep),
+        ));
     }
     ids
 }

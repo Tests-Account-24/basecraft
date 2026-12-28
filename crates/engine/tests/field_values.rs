@@ -1,0 +1,728 @@
+//! What a field keeps and what follows it: results in the field's type
+//! (CAL-02 §2.10), number fields' typed text (REC-06 §2.4), auto-enter
+//! calculations and lookups in chain, import between FileMaker files.
+//! Every case runs in an English and, where values are written, in a
+//! French file (D/M/Y, decimal comma).
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use engine::import::{Mapping, Mode, Options, fmp12_source, import};
+use engine::replace::{ReplaceWith, replace_field_contents};
+use engine::{Database, rep_key};
+use fmp12::schema::{DataType, DateOrder, Locale, Lookup, NoMatch};
+use fmp12::schema_edit::{FieldSpec, FieldType, RelationshipSpec};
+
+fn french() -> Locale {
+    Locale {
+        language: 24,
+        date_order: DateOrder::Dmy,
+        decimal: ',',
+        list_separator: ';',
+        thousands: '\u{A0}',
+        am: String::new(),
+        pm: String::new(),
+        ..Locale::default()
+    }
+}
+
+fn new_file() -> (fmp12::File, Database, u32) {
+    let file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Values").unwrap()).unwrap();
+    let db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    (file, db, t)
+}
+
+fn add(db: &mut Database, file: &mut fmp12::File, t: u32, specs: &[FieldSpec]) -> Vec<u32> {
+    let mut add = |s| db.add_field(file, t, s).unwrap();
+    specs.iter().map(&mut add).collect()
+}
+
+fn raw(db: &Database, t: u32, r: usize, f: u32) -> String {
+    let t = db.table(t).unwrap();
+    t.raw(r, f).cloned().unwrap_or_default()
+}
+
+fn auto(name: &str, dt: DataType, calc: &str, replace: bool) -> FieldSpec {
+    let mut s = FieldSpec::new(name, dt);
+    s.auto_enter.calculation = Some(calc.into());
+    s.auto_enter.replace_existing = replace;
+    s
+}
+
+fn reps(name: &str, dt: DataType, n: u16) -> FieldSpec {
+    let mut s = FieldSpec::new(name, dt);
+    s.storage.repetitions = n;
+    s
+}
+
+fn unstored(name: &str, dt: DataType, calc: &str) -> FieldSpec {
+    let mut s = FieldSpec::calculated(name, dt, calc);
+    if let FieldType::Calculated { stored, .. } = &mut s.field_type {
+        *stored = false;
+    }
+    s
+}
+
+/// A result takes the type of its field: stored and unstored
+/// calculations, auto-enter, Set Field's `store_value`, Replace.
+#[test]
+fn results_take_the_type_of_their_field() {
+    for (loc, day, pay) in [
+        (Locale::default(), "12/28/2026", "8:00:00"),
+        (french(), "28/12/2026", "08:00:00"),
+    ] {
+        let fr = loc.decimal == ',';
+        let (mut file, mut db, t) = new_file();
+        let mut specs = vec![
+            FieldSpec::new("Start", DataType::Time),
+            FieldSpec::new("End", DataType::Time),
+            FieldSpec::new("Day", DataType::Date),
+            FieldSpec::new("Hours", DataType::Number),
+        ];
+        let calcs = [
+            ("Duration", DataType::Number, "End - Start"),
+            ("Pay", DataType::Time, "Hours * 3600"),
+            ("DayNo", DataType::Number, "Day"),
+            ("Next", DataType::Date, "GetAsNumber ( Day )"),
+            ("Half", DataType::Text, "Hours + 1 / 2"),
+            ("Bad", DataType::Date, "\"abc\""),
+        ];
+        specs.extend(calcs.map(|(n, d, c)| FieldSpec::calculated(n, d, c)));
+        specs.extend(calcs.map(|(n, d, c)| unstored(&format!("u{n}"), d, c)));
+        specs.push(auto("aDay", DataType::Number, "Day", true));
+        specs.push(FieldSpec::new("Free", DataType::Number));
+        let f = add(&mut db, &mut file, t, &specs);
+        db.locale = loc;
+        let r = db.new_record(t).unwrap();
+        let set = [
+            (f[0], "9:00:00".to_string()),
+            (f[1], "10:00:00".into()),
+            (f[2], day.into()),
+            (f[3], "8".into()),
+        ];
+        db.set_values(t, r, &set);
+        let n = calc::value::day_number(2026, 12, 28).to_string();
+        for at in [4, 10] {
+            let v = |i: usize| db.value(t, r, f[at + i]).to_text();
+            assert_eq!(v(0), "3600", "{at}");
+            assert_eq!(v(1), "8:00:00", "{at}");
+            assert_eq!(v(2), n, "{at}");
+            assert_eq!(v(3), "12/28/2026", "{at}");
+            assert_eq!(v(4), if fr { "8,5" } else { "8.5" }, "{at}");
+            assert_eq!(v(5), "?", "{at}");
+        }
+        assert_eq!(raw(&db, t, r, f[4]), "3600");
+        assert_eq!(raw(&db, t, r, f[5]), pay);
+        assert_eq!(raw(&db, t, r, f[7]), day);
+        assert_eq!(raw(&db, t, r, f[16]), n);
+        // Set Field and Replace Field Contents.
+        let date = db.value(t, r, f[2]);
+        assert_eq!(db.store_value(t, f[17], &date), n);
+        assert_eq!(db.store_value(t, f[2], &calc::Value::text(day)), day);
+        assert_eq!(
+            db.store_value(t, f[17], &calc::Value::text("001.50 kg")),
+            "001.50 kg"
+        );
+        let with = ReplaceWith::Calc {
+            source: "Day".into(),
+            to: 0,
+        };
+        replace_field_contents(&mut db, t, &[r], f[17], &with, true).unwrap();
+        assert_eq!(raw(&db, t, r, f[17]), n);
+    }
+}
+
+/// A default auto-enter calculation waits for a field it reads to have a
+/// value; one that reads none is evaluated at once.
+#[test]
+fn auto_enter_waits_for_its_fields() {
+    for (loc, given, due) in [
+        (Locale::default(), "12/1/2026", "12/31/2026"),
+        (french(), "01/12/2026", "31/12/2026"),
+    ] {
+        let (mut file, mut db, t) = new_file();
+        let mut always = auto("Always", DataType::Text, "\"<\" & Day & \">\"", false);
+        always.auto_enter.always_evaluate = true;
+        let f = add(
+            &mut db,
+            &mut file,
+            t,
+            &[
+                FieldSpec::new("Day", DataType::Date),
+                auto("Due", DataType::Date, "Day + 30", false),
+                auto("Uid", DataType::Text, "\"u\" & 1", false),
+                always,
+            ],
+        );
+        db.locale = loc;
+        let r = db.new_record(t).unwrap();
+        assert_eq!(raw(&db, t, r, f[1]), "");
+        assert_eq!(raw(&db, t, r, f[2]), "u1");
+        assert_eq!(raw(&db, t, r, f[3]), "<>");
+        db.set_values(t, r, &[(f[0], given.into())]);
+        assert_eq!(raw(&db, t, r, f[1]), due);
+    }
+}
+
+/// Duplicate Record: the copy keeps what it does not evaluate again, and
+/// what it evaluates sees its own values.
+#[test]
+fn duplicate_keeps_auto_entered_values() {
+    let (mut file, mut db, t) = new_file();
+    let mut id = FieldSpec::new("Id", DataType::Number);
+    id.auto_enter.serial = Some("1".into());
+    let f = add(
+        &mut db,
+        &mut file,
+        t,
+        &[
+            id,
+            FieldSpec::new("First", DataType::Text),
+            FieldSpec::new("Last", DataType::Text),
+            auto("Full", DataType::Text, "First & \" \" & Last", true),
+            auto("Once", DataType::Text, "First & \"!\"", false),
+            auto("Uuid", DataType::Text, "Get ( UUID )", false),
+            auto("Code", DataType::Text, "\"C\" & Id", false),
+            auto("Trimmed", DataType::Text, "Trim ( Self )", true),
+            auto("Key", DataType::Text, "Get ( UUID ) /* itself */", false),
+            auto("Myself", DataType::Text, "Get ( UUID ) & \"-self\"", true),
+        ],
+    );
+    let r = db.new_record(t).unwrap();
+    db.set_values(t, r, &[(f[1], "Ada".into()), (f[2], "Lovelace".into())]);
+    db.set_values(t, r, &[(f[4], "by hand".into())]);
+    db.set_values(t, r, &[(f[7], "typed".into())]);
+    assert_eq!(raw(&db, t, r, f[6]), "C1");
+    let c = db.duplicate_record(t, r).unwrap();
+    assert_eq!(raw(&db, t, c, f[0]), "2");
+    assert_eq!(raw(&db, t, c, f[3]), "Ada Lovelace");
+    assert_eq!(raw(&db, t, c, f[4]), "by hand");
+    assert_eq!(raw(&db, t, c, f[6]), "C2");
+    assert_eq!(raw(&db, t, c, f[7]), "typed");
+    // `Self` in a comment or a text is not the field's value.
+    for i in [5, 8, 9] {
+        let uuid = raw(&db, t, c, f[i]);
+        assert!(!uuid.is_empty() && uuid != raw(&db, t, r, f[i]), "{i}");
+    }
+}
+
+/// Products (Id, Price, Region, Photo) and Regions (Id, Rate), looked up
+/// from Lines.
+struct Lines {
+    file: fmp12::File,
+    db: Database,
+    products: u32,
+    lines: u32,
+    /// Products: Id, Price, Region, Photo.
+    p: Vec<u32>,
+    /// Lines: Product, Qty, Total, Price, Region, Rate, Photo, Id.
+    l: Vec<u32>,
+}
+
+fn lines(loc: Locale) -> Lines {
+    let (mut file, mut db, products) = new_file();
+    let num = |n: &str| FieldSpec::new(n, DataType::Number);
+    let p = add(
+        &mut db,
+        &mut file,
+        products,
+        &[
+            num("Id"),
+            num("Price"),
+            num("Region"),
+            FieldSpec::new("Photo", DataType::Container),
+        ],
+    );
+    let regions = db.add_table(&mut file, "Regions").unwrap();
+    let g = add(&mut db, &mut file, regions, &[num("Id"), num("Rate")]);
+    let lines = db.add_table(&mut file, "Lines").unwrap();
+    // Total comes before what it reads, Rate before its key.
+    let mut l = add(
+        &mut db,
+        &mut file,
+        lines,
+        &[num("Product"), num("Qty"), num("Total")],
+    );
+    let to = |db: &Database, t: u32| {
+        let o = db.occurrences.iter().find(|o| o.base_table == t);
+        o.unwrap().id
+    };
+    let (pto, gto, lto) = (to(&db, products), to(&db, regions), to(&db, lines));
+    let look = |n: &str, dt, from, field| {
+        let mut s = FieldSpec::new(n, dt);
+        s.auto_enter.lookup = Some(Lookup {
+            context: lto,
+            from,
+            field,
+            no_match: NoMatch::DontCopy,
+            copy_empty: false,
+        });
+        s
+    };
+    let rel = RelationshipSpec::equal(lto, l[0], pto, p[0]);
+    db.add_relationship(&mut file, &rel).unwrap();
+    let price = look("Price", DataType::Number, pto, p[1]);
+    let region = look("Region", DataType::Number, pto, p[2]);
+    l.extend(add(&mut db, &mut file, lines, &[price, region]));
+    let total = auto("Total", DataType::Number, "Qty * Price", true);
+    db.set_field(&mut file, lines, l[2], &total).unwrap();
+    let rel = RelationshipSpec::equal(lto, l[4], gto, g[0]);
+    db.add_relationship(&mut file, &rel).unwrap();
+    let rate = look("Rate", DataType::Number, gto, g[1]);
+    let photo = look("Photo", DataType::Container, pto, p[3]);
+    l.extend(add(
+        &mut db,
+        &mut file,
+        lines,
+        &[rate, photo, FieldSpec::new("Id", DataType::Number)],
+    ));
+    db.locale = loc;
+    let dec = db.locale.decimal;
+    let n = |s: &str| s.replace('.', &dec.to_string());
+    for (id, price, region) in [("1", "10", "1"), ("2", "50.5", "2")] {
+        let r = db.new_record(products).unwrap();
+        let v = [(p[0], id.into()), (p[1], n(price)), (p[2], region.into())];
+        db.set_values(products, r, &v);
+    }
+    for (id, rate) in [("1", "0.1"), ("2", "0.2")] {
+        let r = db.new_record(regions).unwrap();
+        db.set_values(regions, r, &[(g[0], id.into()), (g[1], n(rate))]);
+    }
+    Lines {
+        file,
+        db,
+        products,
+        lines,
+        p,
+        l,
+    }
+}
+
+/// A lookup or an auto-enter calculation follows a field another one has
+/// just filled: on entry, by Relookup, on import.
+#[test]
+fn auto_enter_follows_in_chain() {
+    for loc in [Locale::default(), french()] {
+        let mut s = lines(loc);
+        let (t, l, dec) = (s.lines, s.l.clone(), s.db.locale.decimal);
+        let n = |s: &str| s.replace('.', &dec.to_string());
+        let r = s.db.new_record(t).unwrap();
+        s.db.set_values(t, r, &[(l[1], "2".into()), (l[0], "1".into())]);
+        assert_eq!(raw(&s.db, t, r, l[2]), "20");
+        assert_eq!(raw(&s.db, t, r, l[5]), n("0.1"));
+        s.db.set_values(t, r, &[(l[0], "2".into())]);
+        assert_eq!(raw(&s.db, t, r, l[2]), "101");
+        assert_eq!(raw(&s.db, t, r, l[5]), n("0.2"));
+        // Relookup after the price changed.
+        s.db.set_values(s.products, 1, &[(s.p[1], n("7.5"))]);
+        s.db.relookup(t, &[r], l[0]);
+        assert_eq!(raw(&s.db, t, r, l[2]), "15");
+        // Import: the calculation sees the imported and looked-up values.
+        let rows = vec![
+            vec!["Product".to_string(), "Qty".into()],
+            vec!["2".into(), "4".into()],
+        ];
+        let o = Options {
+            first_row_names: true,
+            auto_enter: true,
+            ..Default::default()
+        };
+        import(&mut s.db, t, &[], rows, &o).unwrap();
+        assert_eq!(raw(&s.db, t, 1, l[2]), "30");
+        assert_eq!(raw(&s.db, t, 1, l[5]), n("0.2"));
+    }
+}
+
+/// A looked-up container is the picture, not the other table's store id.
+#[test]
+fn lookup_copies_a_container() {
+    let mut s = lines(Locale::default());
+    let (t, l) = (s.lines, s.l.clone());
+    let photo = |db: &Database, r| match db.value(t, r, l[6]) {
+        calc::Value::Container(c) => (c.name, c.data),
+        v => panic!("{v:?}"),
+    };
+    let r = s.db.new_record(t).unwrap();
+    // The destination already has an entry 1.
+    s.db.insert_file(t, r, l[6], 1, "own.txt", b"own".to_vec());
+    s.db.insert_file(s.products, 0, s.p[3], 1, "one.txt", b"one".to_vec());
+    s.db.insert_file(s.products, 1, s.p[3], 1, "two.txt", b"two".to_vec());
+    s.db.set_values(t, r, &[(l[0], "1".into())]);
+    assert_eq!(photo(&s.db, r), ("one.txt".into(), b"one".to_vec()));
+    s.db.set_values(t, r, &[(l[0], "2".into())]);
+    let db =
+        Database::load(&fmp12::File::from_bytes(s.db.save(&s.file).unwrap()).unwrap()).unwrap();
+    assert_eq!(photo(&db, r), ("two.txt".into(), b"two".to_vec()));
+}
+
+/// A container whose file was not read (kept outside the file, missing) is
+/// not looked up: the field keeps its own.
+#[test]
+fn lookup_of_an_unread_container_erases_nothing() {
+    let mut s = lines(Locale::default());
+    let (t, l) = (s.lines, s.l.clone());
+    let r = s.db.new_record(t).unwrap();
+    s.db.insert_file(t, r, l[6], 1, "own.txt", b"own".to_vec());
+    s.db.insert_file(s.products, 0, s.p[3], 1, "one.txt", b"one".to_vec());
+    let products = s.db.tables.iter_mut().find(|x| x.id == s.products);
+    for c in products.unwrap().containers.values_mut() {
+        let one = b"one".to_vec();
+        *c = fmp12::containers::Stored::new_open("one.txt", "one.txt", "P/Photo/", one);
+        c.external_data = None;
+    }
+    s.db.set_values(t, r, &[(l[0], "1".into())]);
+    assert_eq!(raw(&s.db, t, r, l[3]), "10");
+    match s.db.value(t, r, l[6]) {
+        calc::Value::Container(c) => {
+            assert_eq!((c.name, c.data), ("own.txt".into(), b"own".to_vec()))
+        }
+        v => panic!("{v:?}"),
+    }
+}
+
+/// Files join the container store without all those before being hashed
+/// again (75 s for these before), each distinct one once.
+#[test]
+fn many_containers_import_quickly() {
+    let (mut file, mut db, t) = new_file();
+    let photo = FieldSpec::new("Photo", DataType::Container);
+    add(&mut db, &mut file, t, &[photo]);
+    let mut rows = vec![vec!["Photo".to_string()]];
+    let mut o = Options {
+        first_row_names: true,
+        ..Default::default()
+    };
+    // The last one is the first again.
+    for i in 0..=200usize {
+        let name = format!("{}.bin", i % 200);
+        let mut data = vec![7; 100_000];
+        data[99_999] = (i % 200) as u8;
+        rows.push(vec![name.clone()]);
+        o.containers.insert((i + 2, 0, 1), (name, data));
+    }
+    let start = std::time::Instant::now();
+    import(&mut db, t, &[], rows, &o).unwrap();
+    let took = start.elapsed();
+    let table = db.table(t).unwrap();
+    assert_eq!((table.records.len(), table.containers.len()), (201, 200));
+    assert!(took.as_secs() < 20, "{took:?}");
+}
+
+/// A text is not the same as one without its line breaks or tabs.
+#[test]
+fn unique_tells_line_breaks_apart() {
+    let (mut file, mut db, t) = new_file();
+    let mut u = FieldSpec::new("U", DataType::Text);
+    u.validation.unique = true;
+    u.validation.always = true;
+    let f = add(&mut db, &mut file, t, &[u]);
+    for _ in 0..2 {
+        db.new_record(t).unwrap();
+    }
+    for (one, other, same) in [
+        ("a\rb", "ab", false),
+        ("a\rb", "a\r\rb", false),
+        ("a\rb", "\rab", false),
+        ("a\tb", "ab", false),
+        ("a\tb", "a\rb", false),
+        ("a\r-", "a\r", false),
+        ("Éa\rb", "éA\rB", true),
+    ] {
+        db.set_values(t, 0, &[(f[0], one.into())]);
+        db.set_values(t, 1, &[(f[0], other.into())]);
+        assert_eq!(!db.validate(t, 1).is_empty(), same, "{one:?} {other:?}");
+    }
+}
+
+/// Unique and existing values are told by the field's value, not by the
+/// text typed.
+#[test]
+fn unique_compares_values() {
+    use engine::Rule;
+    for (loc, cases) in [
+        (
+            Locale::default(),
+            [
+                (DataType::Number, "12", "012", "13"),
+                (DataType::Number, "1.5", "1.50", "15"),
+                (DataType::Date, "1/3/2026", "01/03/2026", "3/1/2026"),
+                (DataType::Time, "8:30", "08:30:00", "8:31"),
+                (DataType::Text, "\u{c9}lodie", "\u{e9}lodie", "Elsa"),
+            ],
+        ),
+        (
+            french(),
+            [
+                (DataType::Number, "12", "012", "13"),
+                (DataType::Number, "1,5", "1,50", "15"),
+                (DataType::Date, "1/3/2026", "01/03/2026", "3/1/2026"),
+                (DataType::Time, "8:30", "08:30:00", "8:31"),
+                (DataType::Text, "\u{c9}lodie", "\u{e9}lodie", "Elsa"),
+            ],
+        ),
+    ] {
+        for (dt, one, equal, other) in cases {
+            let (mut file, mut db, t) = new_file();
+            let mut u = FieldSpec::new("U", dt);
+            u.validation.unique = true;
+            u.validation.always = true;
+            u.validation.allow_override = false;
+            let mut e = FieldSpec::new("E", dt);
+            e.validation.existing = true;
+            let f = add(&mut db, &mut file, t, &[u, e]);
+            db.locale = loc.clone();
+            for _ in 0..2 {
+                db.new_record(t).unwrap();
+            }
+            db.set_values(t, 0, &[(f[0], one.into()), (f[1], one.into())]);
+            let rules = |db: &mut Database, v: &str| -> Vec<Rule> {
+                db.set_values(t, 1, &[(f[0], v.into()), (f[1], v.into())]);
+                db.validate(t, 1).iter().map(|e| e.rule).collect()
+            };
+            assert_eq!(rules(&mut db, equal), [Rule::Unique], "{equal}");
+            assert_eq!(rules(&mut db, other), [Rule::Existing], "{other}");
+            // The same during an import (counts kept over the rows).
+            db.set_values(t, 1, &[(f[0], String::new()), (f[1], String::new())]);
+            let rows = [["U"], [equal], [other], [other]];
+            let rows = rows.map(|r| r.map(String::from).to_vec()).to_vec();
+            let o = Options {
+                first_row_names: true,
+                ..Default::default()
+            };
+            let rep = import(&mut db, t, &[], rows, &o).unwrap();
+            let bad: Vec<usize> = rep.errors.iter().map(|e| e.row).collect();
+            assert_eq!(bad, [2, 4], "{equal}");
+        }
+    }
+}
+
+/// Import from a FileMaker file: number and date texts kept, containers
+/// with their files, Update matching by value. (A new file's formats are
+/// French.)
+#[test]
+fn import_from_a_file_keeps_values() {
+    let (mut file, mut db, t) = new_file();
+    let f = add(
+        &mut db,
+        &mut file,
+        t,
+        &[
+            FieldSpec::new("Code", DataType::Number),
+            FieldSpec::new("Day", DataType::Date),
+            reps("Photo", DataType::Container, 3),
+            FieldSpec::new("Note", DataType::Text),
+        ],
+    );
+    let r = db.new_record(t).unwrap();
+    let note = "12 rue X".to_string();
+    db.set_values(
+        t,
+        r,
+        &[(f[0], "01,50 kg".into()), (f[1], "1/2/2020".into())],
+    );
+    db.set_values(t, r, &[(f[3], note.clone())]);
+    db.insert_file(t, r, f[2], 1, "a.txt", b"first".to_vec());
+    db.insert_file(t, r, f[2], 3, "c.txt", b"third".to_vec());
+    let bytes = db.save(&file).unwrap();
+    for (loc, code, day, other) in [
+        (None, "01,50 kg", "1/2/2020", "1,5"),
+        (Some(Locale::default()), "01.50 kg", "2/1/2020", "1.5"),
+    ] {
+        let mut dst = Database::load(&fmp12::File::from_bytes(bytes.clone()).unwrap()).unwrap();
+        dst.locale = loc.unwrap_or(dst.locale);
+        dst.tables
+            .iter_mut()
+            .find(|x| x.id == t)
+            .unwrap()
+            .records
+            .clear();
+        let src = fmp12_source(&bytes, &dst.locale).unwrap();
+        let table = src.into_iter().find(|x| x.rows[0][0] == "Code").unwrap();
+        assert_eq!(table.rows[0], ["Code", "Day", "Photo", "Note"]);
+        let mut o = Options {
+            first_row_names: true,
+            mapping: Mapping::ByName,
+            containers: table.containers,
+            ..Default::default()
+        };
+        import(&mut dst, t, &[], table.rows.clone(), &o).unwrap();
+        assert_eq!(raw(&dst, t, 0, f[0]), code);
+        assert_eq!(raw(&dst, t, 0, f[1]), day);
+        assert_eq!(raw(&dst, t, 0, f[3]), note);
+        let file = |rep| match dst.value_rep(t, 0, f[2], rep) {
+            calc::Value::Container(c) => (c.name, c.data),
+            v => (v.to_text(), Vec::new()),
+        };
+        assert_eq!(file(1), ("a.txt".into(), b"first".to_vec()));
+        assert_eq!(file(2), (String::new(), Vec::new()));
+        assert_eq!(file(3), ("c.txt".into(), b"third".to_vec()));
+        // The same value written otherwise is the same record.
+        dst.set_values(t, 0, &[(f[0], other.into()), (f[3], String::new())]);
+        o.mode = Mode::Update {
+            match_fields: vec!["Code".into(), "Day".into()],
+            add_remaining: true,
+        };
+        // Files kept outside the source are not there: the field stays.
+        o.containers.values_mut().for_each(|c| c.1.clear());
+        let rep = import(&mut dst, t, &[0], table.rows, &o).unwrap();
+        assert_eq!((rep.updated.len(), rep.added.len()), (1, 0));
+        assert_eq!(raw(&dst, t, 0, f[3]), note);
+        assert!(!raw(&dst, t, 0, f[2]).is_empty());
+    }
+}
+
+/// REC-06 V11–V18: as text, a number field is what was typed; as a
+/// number, its number.
+#[test]
+fn a_number_field_keeps_its_text_in_calculations() {
+    for (loc, typed, sum, cast) in [
+        (Locale::default(), "01234", "1235", "01234"),
+        (Locale::default(), "A8", "9", "A8"),
+        (Locale::default(), "1.50", "2.5", "1.50"),
+        (french(), "1.50", "151", "1.50"),
+        (french(), "001,50", "2,5", "001.50"),
+    ] {
+        let (mut file, mut db, t) = new_file();
+        let f = add(
+            &mut db,
+            &mut file,
+            t,
+            &[
+                FieldSpec::new("Zip", DataType::Number),
+                FieldSpec::calculated("Label", DataType::Text, "Zip & \" x\""),
+                FieldSpec::calculated("Same", DataType::Number, "Zip"),
+            ],
+        );
+        db.locale = loc;
+        let to = db.occurrences.iter().find(|o| o.base_table == t).unwrap();
+        let (to, name) = (to.id, to.name.clone());
+        let r = db.new_record(t).unwrap();
+        db.set_values(t, r, &[(f[0], typed.into())]);
+        let eval = |src: &str| db.eval_source(src, t, to, Some(r)).to_text();
+        assert_eq!(eval("Zip & \"\""), typed);
+        assert_eq!(eval("Length ( Zip )"), typed.len().to_string());
+        assert_eq!(eval("GetAsText ( Zip )"), typed);
+        assert_eq!(eval(&format!("Left ( {name}::Zip ; 9 )")), typed);
+        assert_eq!(eval("Zip + 1"), sum);
+        assert_eq!(eval("Zip = GetAsNumber ( Zip )"), "1");
+        assert_eq!(eval("List ( Zip )"), typed);
+        assert_eq!(eval("Max ( Zip ; 0 ) + 1"), sum);
+        assert_eq!(raw(&db, t, r, f[1]), format!("{typed} x"));
+        assert_eq!(raw(&db, t, r, f[2]), typed);
+        // As a find criterion too (the file's formats are the active ones).
+        calc::functions::set_use_system_formats(false);
+        let zip = db.eval_source("Zip", t, to, Some(r));
+        assert_eq!(db.typed_text(&zip), typed);
+        let sql = |what: &str| {
+            let q = format!("SELECT {what} FROM \\\"{name}\\\"");
+            eval(&format!("ExecuteSQL ( \"{q}\" ; \"\" ; \"\" )"))
+        };
+        assert_eq!(sql("CAST ( Zip AS VARCHAR )"), cast, "{typed}");
+        assert_eq!(sql("Zip + 1"), sum.replace(',', "."), "{typed}");
+    }
+}
+
+/// Inside repetition n of a calculation only a plain reference reads
+/// repetition n (CAL-03 §2.7, CAL-16 §2.1).
+#[test]
+fn an_explicit_repetition_is_that_one() {
+    let (mut file, mut db, t) = new_file();
+    let calc = |n: &str, src: &str| {
+        let mut s = FieldSpec::calculated(n, DataType::Number, src);
+        s.storage.repetitions = 3;
+        s
+    };
+    let f = add(
+        &mut db,
+        &mut file,
+        t,
+        &[
+            reps("r", DataType::Number, 3),
+            FieldSpec::new("single", DataType::Number),
+            calc("Plain", "r"),
+            calc("First", "r[1]"),
+            calc("Total", "Sum ( r )"),
+            calc(
+                "Step",
+                "r - GetRepetition ( r ; Get ( CalculationRepetitionNumber ) - 1 )",
+            ),
+            calc("One", "single[1]"),
+            calc("Bare", "single"),
+            calc("Ext", "Extend ( single )"),
+        ],
+    );
+    let r = db.new_record(t).unwrap();
+    db.set_values(
+        t,
+        r,
+        &[
+            (f[0], "2".into()),
+            (rep_key(f[0], 2), "5".into()),
+            (rep_key(f[0], 3), "6".into()),
+            (f[1], "7".into()),
+        ],
+    );
+    let all = |i: usize| [1, 2, 3].map(|n| db.value_rep(t, r, f[i], n).to_text());
+    assert_eq!(all(2), ["2", "5", "6"]);
+    assert_eq!(all(3), ["2", "2", "2"]);
+    assert_eq!(all(4), ["13", "13", "13"]);
+    assert_eq!(all(5)[1..], ["3", "1"]);
+    assert_eq!(all(6), ["7", "7", "7"]);
+    assert_eq!(all(7), ["7", "", ""]);
+    assert_eq!(all(8), ["7", "7", "7"]);
+}
+
+/// CAL-04 §2.5 (FE07, FE08): a Date calculation that failed is `?` as
+/// text, 0 as a number, and not valid.
+#[test]
+fn a_failed_date_is_not_valid() {
+    for loc in [Locale::default(), french()] {
+        let (mut file, mut db, t) = new_file();
+        let bad = "Date ( 1 ; 1 ; 0 )";
+        let f = add(
+            &mut db,
+            &mut file,
+            t,
+            &[
+                FieldSpec::calculated("cE2", DataType::Date, bad),
+                unstored("uE2", DataType::Date, bad),
+                FieldSpec::new("Day", DataType::Date),
+            ],
+        );
+        db.locale = loc;
+        let r = db.new_record(t).unwrap();
+        db.set_values(t, r, &[(f[2], "soon enough".into())]);
+        let eval = |src: &str| db.eval_source(src, t, 0, Some(r)).to_text();
+        for (n, text) in [("cE2", "?"), ("uE2", "?"), ("Day", "soon enough")] {
+            assert_eq!(eval(&format!("IsValid ( {n} )")), "0", "{n}");
+            assert_eq!(eval(&format!("{n} + 0")), "0", "{n}");
+            assert_eq!(eval(&format!("{n} & \"\"")), text, "{n}");
+        }
+        assert_eq!(db.value(t, r, f[0]).to_text(), "?");
+        assert_eq!(db.value(t, r, f[2]).to_text(), "soon enough");
+    }
+}
+
+/// Auto-enter « Name » is the user's name, « Account Name » the account.
+#[test]
+fn name_stamp_is_the_user_name() {
+    use fmp12::schema::AutoStamp::*;
+    let (mut file, mut db, t) = new_file();
+    let stamps = [
+        CreationName,
+        ModificationName,
+        CreationAccountName,
+        ModificationAccountName,
+    ];
+    let specs = stamps.map(|s| {
+        let mut f = FieldSpec::new(&format!("{s:?}"), DataType::Text);
+        f.auto_enter.stamp = Some(s);
+        f
+    });
+    let f = add(&mut db, &mut file, t, &specs);
+    let r = db.new_record(t).unwrap();
+    let user = db.eval_source("Get ( UserName )", t, 0, None).to_text();
+    assert_ne!(user, "Admin");
+    let got: Vec<String> = f.iter().map(|f| raw(&db, t, r, *f)).collect();
+    assert_eq!(got, [user.as_str(), &user, "Admin", "Admin"]);
+}

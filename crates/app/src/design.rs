@@ -3040,6 +3040,13 @@ impl Designer {
                 );
                 painter.rect_filled(to_screen(r), 0.0, c);
             }
+            if lk.fx.gradient.is_some() {
+                let r = Rect::from_min_max(
+                    egui::pos2(0.0, p.top as f32),
+                    egui::pos2(l.width as f32, (p.top + p.height) as f32),
+                );
+                lk.paint_under(&painter, to_screen(r), false);
+            }
         }
         // Grid.
         if self.show_grid {
@@ -6102,25 +6109,20 @@ fn paint_object(
     }
     let thin = Stroke::new(0.5, Color32::from_gray(150));
     match o.kind {
+        kind::LINE | kind::OVAL if lk.borders.iter().any(|b| b.0 > 0.0) => {
+            crate::display::draw(painter, o, lk, r, None, true);
+            return;
+        }
         // Line: from the top-left to the bottom-right corner.
         kind::LINE => {
-            let (w, c) = lk.borders[0];
-            let s = if w > 0.0 {
-                Stroke::new(w, c)
-            } else {
-                Stroke::new(1.0, Color32::from_gray(60))
-            };
+            let s = Stroke::new(1.0, Color32::from_gray(60));
             painter.line_segment([r.left_top(), r.right_bottom()], s);
             return;
         }
         kind::OVAL => {
+            crate::display::draw(painter, o, lk, r, None, true);
             let (c, rad) = (r.center(), r.size() / 2.0);
-            if let Some(bg) = lk.background {
-                painter.add(egui::Shape::ellipse_filled(c, rad, bg));
-            }
-            let (w, col) = lk.borders[0];
-            let s = if w > 0.0 { Stroke::new(w, col) } else { thin };
-            painter.add(egui::Shape::ellipse_stroke(c, rad, s));
+            painter.add(egui::Shape::ellipse_stroke(c, rad, thin));
             return;
         }
         _ => lk.paint_box(painter, r),
@@ -6229,13 +6231,21 @@ fn paint_object(
         kind::PORTAL => {
             let (to, rows, first) = o.portal.unwrap_or((0, 1, 1));
             let rows = rows.max(1);
-            let bw = lk.borders[0].0;
-            let right = crate::chrome::portal_bar(painter, o, r, bw);
-            let h = (r.height() - 2.0 * bw) / rows as f32;
+            let [bt, br, bb, bw] = lk.insets();
+            let right = crate::chrome::portal_bar(painter, o, r, br);
+            let h = (r.height() - bt - bb) / rows as f32;
+            let theme = fmp12::theme::of_layout(&doc.db.themes, l);
+            let style = ObjectStyle::parse(&o.style_raw);
+            let skip = first.saturating_sub(1) as usize;
+            if let Some(row) = look::portal_row(theme.as_deref(), &style, skip, false) {
+                let top = r.top() + bt;
+                let row_box = Rect::from_x_y_ranges((r.left() + bw)..=right, top..=top + h);
+                row.paint_box(painter, row_box);
+            }
             if rows > 1 {
                 let grey = Rect::from_x_y_ranges(
                     (r.left() + bw)..=right,
-                    (r.top() + bw + h)..=(r.bottom() - bw),
+                    (r.top() + bt + h)..=(r.bottom() - bb),
                 );
                 painter.rect_filled(grey, 0.0, crate::chrome::rgb(0xDCDCDC));
             }
@@ -6246,7 +6256,7 @@ fn paint_object(
                 .find(|x| x.id == (to & 0xFFF) as u32)
                 .map_or("", |x| x.name.as_str());
             painter.text(
-                egui::pos2(r.left() + bw + 4.0, r.bottom() - bw - 3.0),
+                egui::pos2(r.left() + bw + 4.0, r.bottom() - bb - 3.0),
                 egui::Align2::LEFT_BOTTOM,
                 format!("{name} [{first}..{rows}+]"),
                 egui::FontId::proportional(11.0),

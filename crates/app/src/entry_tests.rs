@@ -2270,7 +2270,7 @@ fn portal_rows_print_their_own_records_values() {
     kept.objects = objects;
     let kept = kept.clone();
     let portal = kept.objects.iter().find(|o| o.id == 110).unwrap();
-    let texts: Vec<_> = print::portal_cells(&d.db, &kept, portal, &[0, 1, 2])
+    let texts: Vec<_> = print::portal_cells(&d.db, &kept, portal, [0.0; 4], &[0, 1, 2])
         .into_iter()
         .filter_map(|c| c.text)
         .collect();
@@ -2580,6 +2580,296 @@ fn drop_down_lists_in_find_mode_and_portals() {
     typed(&mut h, "r");
     key(&mut h, Key::Enter);
     assert_eq!(editor(&h).as_deref(), Some("Red"));
+    h.state_mut().perform_find();
+    h.run_steps(3);
+    assert_eq!(shown(&mut h).0, ["B1"]);
+}
+
+/// Bill 1's four lines in a portal showing, before each line's Item
+/// (113), fields of other tables: Bills::Nom (111) and, through Lines::Qty,
+/// Products::Name (112). Lines 1 and 3 are of product P1, line 2 of P2,
+/// line 4 of none. Every field has the same id as one of Lines.
+fn far_fields() -> App {
+    let mut app = bills(2, 4, 4);
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let p = d.db.add_table(&mut d.file, "Products").unwrap();
+    let mut add = |n: &str, ty| {
+        let f = FieldSpec::new(n, ty);
+        d.db.add_field(&mut d.file, p, &f).unwrap()
+    };
+    let id = add("Id", DataType::Number);
+    let name = add("Name", DataType::Text);
+    let to = |n: &str| d.db.occurrences.iter().find(|o| o.name == n).unwrap().id;
+    let (lto, pto) = (to("Lines"), to("Products"));
+    let lines = d.db.table_of(lto).unwrap();
+    let field = |n: &str| lines.field_by_name(n).unwrap().id;
+    let (l, qty, item) = (lines.id, field("Qty"), field("Item"));
+    assert!(lines.field(name).is_some(), "a field of that id in Lines");
+    let rel = RelationshipSpec::equal(lto, qty, pto, id);
+    d.db.add_relationship(&mut d.file, &rel).unwrap();
+    for n in 1..=2 {
+        let r = d.db.new_record(p).unwrap();
+        let v = [(id, n.to_string()), (name, format!("P{n}"))];
+        d.db.set_values(p, r, &v);
+    }
+    for (r, n) in ["1", "2", "1", "9"].iter().enumerate() {
+        d.db.set_values(l, r, &[(qty, n.to_string())]);
+    }
+    let lay = &mut d.layouts[i];
+    let nom = lay.objects[0].field;
+    for o in &mut lay.objects {
+        match o.id {
+            110 => o.bounds.right = 450.0,
+            111 => o.field = nom,
+            112 => o.field = Some((u64::from(pto), u64::from(name), 1)),
+            _ => {}
+        }
+    }
+    let mut last = lay.objects.last().unwrap().clone();
+    (last.id, last.bounds.left, last.bounds.right) = (113, 280.0, 400.0);
+    last.field = Some((u64::from(lto), u64::from(item), 1));
+    lay.objects.push(last);
+    lay.tab_order.push(113);
+    app
+}
+
+/// How many times text `s` is painted.
+fn painted(h: &Harness<'_, App>, s: &str) -> usize {
+    let same = |c: &&egui::epaint::ClippedShape| match &c.shape {
+        egui::Shape::Text(t) => t.galley.text() == s,
+        _ => false,
+    };
+    h.output().shapes.iter().filter(same).count()
+}
+
+/// Every value of Lines.
+fn all_lines(h: &Harness<'_, App>) -> Vec<Vec<String>> {
+    let fields = ["BillId", "Item", "Qty", "Quand"];
+    fields.iter().map(|f| values(h, "Lines", f)).collect()
+}
+
+/// A portal row's field of another table shows that table's record related
+/// to the row's.
+#[test]
+fn portal_rows_read_other_tables_through_their_relationship() {
+    let h = run(far_fields());
+    let n = ["B1", "P1", "P2", "L1", "L2", "L3", "L4"].map(|s| painted(&h, s));
+    // Each text twice, drawn and, unseen, in its editor. B1: the bill's
+    // own field and the four rows.
+    assert_eq!(n, [10, 4, 2, 2, 2, 2, 2]);
+}
+
+/// Typing in it goes to that record, never to the row's; with no related
+/// record it takes nothing. The rows of a same product stay apart.
+#[test]
+fn portal_rows_write_other_tables_through_their_relationship() {
+    let mut h = run(far_fields());
+    let before = all_lines(&h);
+    // A field of the layout's own occurrence.
+    enter(&mut h, 111, 1);
+    retype(&mut h, "Top");
+    assert_eq!(all_lines(&h), before);
+    assert_eq!(values(&h, "Bills", "Nom"), ["Top", "B2"]);
+    // One of a third occurrence, in the second of its product's rows.
+    enter(&mut h, 112, 2);
+    retype(&mut h, "Pen");
+    assert_eq!(all_lines(&h), before);
+    assert_eq!(values(&h, "Products", "Name"), ["Pen", "P2"]);
+    let row = h.state().portal_row().map(|r| r.1);
+    assert_eq!(row, Some(2), "the row typed in is the active one");
+    // Tab stays in that row, there and back.
+    key(&mut h, Key::Tab);
+    retype(&mut h, "x3");
+    assert_eq!(values(&h, "Lines", "Item"), ["L1", "L2", "x3", "L4"]);
+    h.key_press_modifiers(M::SHIFT, Key::Tab);
+    h.run_steps(4);
+    retype(&mut h, "Ink");
+    assert_eq!(values(&h, "Products", "Name"), ["Ink", "P2"]);
+    assert_eq!(h.state().portal_row().map(|r| r.1), Some(2));
+    // No product: nothing to type in.
+    let before = all_lines(&h);
+    enter(&mut h, 112, 3);
+    typed(&mut h, "zz");
+    assert_eq!(all_lines(&h), before);
+    assert_eq!(values(&h, "Products", "Name"), ["Ink", "P2"]);
+    // They are part of the bill's edit.
+    h.state_mut().revert_record();
+    h.run_steps(3);
+    assert_eq!(values(&h, "Products", "Name"), ["P1", "P2"]);
+    assert_eq!(values(&h, "Bills", "Nom"), ["B1", "B2"]);
+    assert_eq!(values(&h, "Lines", "Item"), ["L1", "L2", "L3", "L4"]);
+}
+
+/// The field's calculations and its name for screen readers are the row's.
+#[test]
+fn portal_rows_tell_their_own_fields() {
+    let mut app = far_fields();
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let c = |s: &str| Some(design::objects::compile(d, s).unwrap());
+    let (title, hide) = (c("\"of \" & Lines::Item"), c("Lines::Item = \"L2\""));
+    let o = d.layouts[i].objects.iter_mut().find(|o| o.id == 112);
+    let o = o.unwrap();
+    (o.acc_title, o.hide) = (title, hide);
+    let mut h = run(app);
+    h.run_steps(2);
+    let told = |n: &str| h.query_all_by_role_and_label(Role::TextInput, n).count();
+    assert_eq!(["of L1", "of L2", "of L3"].map(told), [1, 0, 1]);
+    assert_eq!([painted(&h, "P1"), painted(&h, "P2")], [4, 0]);
+}
+
+/// A radio button set and a container there: the related record's too.
+#[test]
+fn portal_rows_radio_buttons_and_containers_of_other_tables() {
+    use fmp12::valuelists::Source;
+    let mut app = far_fields();
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let names = Source::Custom("Pen\rP1\rP2".into());
+    let list = d.db.add_value_list(&mut d.file, "Names", &names).unwrap();
+    let p =
+        d.db.tables
+            .iter()
+            .find(|t| t.name == "Products")
+            .unwrap()
+            .id;
+    let pic = FieldSpec::new("Pic", DataType::Container);
+    let pic = d.db.add_field(&mut d.file, p, &pic).unwrap();
+    let l = &mut d.layouts[i];
+    let o = l.objects.iter_mut().find(|o| o.id == 112).unwrap();
+    (o.display, o.value_list) = (4, Some(list));
+    let to = o.field.unwrap().0;
+    let o = l.objects.iter_mut().find(|o| o.id == 113).unwrap();
+    o.field = Some((to, u64::from(pic), 1));
+    let mut h = run(app);
+    let targets = container::shown(&h.ctx).into_iter().map(|x| (x.1.0, x.1.1));
+    let mut targets: Vec<_> = targets.collect();
+    targets.sort_unstable();
+    assert_eq!(targets, [(p, 0), (p, 0), (p, 1)]);
+    let before = all_lines(&h);
+    // The lowest « Pen »: the third row's.
+    let at = h.query_all_by_label("Pen").map(|n| n.rect().center());
+    let at = at.max_by(|a, b| a.y.total_cmp(&b.y)).expect("Pen");
+    press(&mut h, at);
+    h.run_steps(3);
+    assert_eq!(values(&h, "Products", "Name"), ["Pen", "P2"]);
+    assert_eq!(all_lines(&h), before);
+}
+
+/// In Find mode a portal's field of another table is a criterion on that
+/// table's.
+#[test]
+fn portal_criteria_on_other_tables() {
+    for (id, text, found) in [(111, "B2", "B2"), (112, "P2", "B1")] {
+        let mut h = run(far_fields());
+        ctrl(&mut h, Key::F);
+        enter(&mut h, id, 0);
+        typed(&mut h, text);
+        h.state_mut().perform_find();
+        h.run_steps(3);
+        assert_eq!(shown(&mut h).0, [found], "{id}");
+    }
+}
+
+/// List view's rows showing one related record: the typing and Tab stay in
+/// the row entered.
+#[test]
+fn list_view_rows_sharing_a_related_record() {
+    let mut app = no_portal(far_fields());
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let at = |n: &str, f: &str| {
+        let to = d.db.occurrences.iter().find(|o| o.name == n).unwrap().id;
+        let f = d.db.table_of(to).unwrap().field_by_name(f).unwrap().id;
+        Some((u64::from(to), u64::from(f), 1))
+    };
+    let (name, item) = (at("Products", "Name"), at("Lines", "Item"));
+    let l = &mut d.layouts[i];
+    l.table_occurrence = item.unwrap().0 as _;
+    l.objects.retain(|o| o.id < 102);
+    (l.objects[0].field, l.objects[1].field) = (name, item);
+    l.tab_order = vec![100, 101];
+    let mut h = run(app);
+    h.state_mut().set_view(View::List);
+    h.run_steps(3);
+    enter(&mut h, 100, 2);
+    retype(&mut h, "Pen");
+    assert_eq!(values(&h, "Products", "Name"), ["Pen", "P2"]);
+    key(&mut h, Key::Tab);
+    retype(&mut h, "x3");
+    assert_eq!(values(&h, "Lines", "Item"), ["L1", "L2", "x3", "L4"]);
+}
+
+/// Replace Field Contents with a related field active: no field of the
+/// layout's table that has its id is offered.
+#[test]
+fn replace_offers_no_field_for_a_related_one() {
+    let mut h = run(far_fields());
+    enter(&mut h, 113, 0);
+    h.state_mut().open_replace_contents();
+    h.run_steps(3);
+    assert!(sees(&h, "contents of the field \"\""));
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    enter(&mut h, 101, 0);
+    h.state_mut().open_replace_contents();
+    h.run_steps(3);
+    assert!(sees(&h, "contents of the field \"Ville\""));
+}
+
+/// Tab out of a portal's field of another table validates that table's
+/// record, and OK goes back to the row left.
+#[test]
+fn portal_rows_validate_other_tables_on_tab() {
+    let mut app = far_fields();
+    let d = app.doc.as_mut().unwrap();
+    let p = d.db.tables.iter().find(|t| t.name == "Products").unwrap();
+    let (p, name) = (p.id, p.field_by_name("Name").unwrap().id);
+    let ed = fmp12::schema_edit::Editor::open(&d.file).unwrap();
+    let mut spec = ed.field_spec(p, name).unwrap();
+    spec.validation.max_chars = Some(3);
+    spec.validation.allow_override = false;
+    d.db.set_field(&mut d.file, p, name, &spec).unwrap();
+    let mut h = run(app);
+    enter(&mut h, 112, 2);
+    retype(&mut h, "Penny");
+    key(&mut h, Key::Tab);
+    assert!(h.state().alert.is_some(), "at once");
+    click(&mut h, "OK");
+    retype(&mut h, "Ink");
+    assert_eq!(values(&h, "Products", "Name"), ["Ink", "P2"]);
+    assert_eq!(h.state().portal_row().map(|r| r.1), Some(2));
+}
+
+/// A field of a related occurrence of the layout's own table: Preview
+/// shows the related record's, a criterion in it is on the related record.
+#[test]
+fn a_self_joins_field_in_preview_and_find_mode() {
+    let app = || {
+        let mut app = no_portal(bills(2, 0, 1));
+        let i = app.layout;
+        let d = app.doc.as_mut().unwrap();
+        let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+        let id = |n: &str| b.field_by_name(n).unwrap().id;
+        let (t, nom, ville) = (b.id, id("Nom"), id("Ville"));
+        let bto = d.db.occurrences.iter().find(|o| o.name == "Bills");
+        let bto = bto.unwrap().id;
+        let next = d.db.add_occurrence(&mut d.file, t, "Next").unwrap();
+        let rel = RelationshipSpec::equal(bto, ville, next, nom);
+        d.db.add_relationship(&mut d.file, &rel).unwrap();
+        d.db.set_values(t, 0, &[(ville, "B2".into())]);
+        d.layouts[i].objects[1].field = Some((u64::from(next), u64::from(nom), 1));
+        app
+    };
+    let mut h = run(app());
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    assert_eq!([painted(&h, "B1"), painted(&h, "B2")], [1, 2]);
+    let mut h = run(app());
+    ctrl(&mut h, Key::F);
+    enter(&mut h, 101, 0);
+    typed(&mut h, "B2");
     h.state_mut().perform_find();
     h.run_steps(3);
     assert_eq!(shown(&mut h).0, ["B1"]);

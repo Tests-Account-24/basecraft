@@ -241,7 +241,7 @@ pub fn insert(
         return false;
     };
     db.insert_file(t, rec, field, rep, &name, data);
-    true
+    db.access.denied.is_none()
 }
 
 /// A file chosen by the user, as (name, bytes).

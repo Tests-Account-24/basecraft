@@ -215,6 +215,7 @@ fn db(people: &[(&str, &str, &str)]) -> Database {
         relationships: vec![],
         custom_functions: Default::default(),
         base_folder: String::new(),
+        container_dir: None,
         encrypted_at_rest: false,
         pictures: Default::default(),
         saved: Default::default(),
@@ -251,6 +252,8 @@ struct TestHost {
     /// What writing another file gives, and the names it was written with.
     saves: Result<(), u32>,
     saved: Vec<Vec<String>>,
+    /// The id of a record open in another file's window.
+    elsewhere: Option<u32>,
 }
 
 impl TestHost {
@@ -265,6 +268,7 @@ impl TestHost {
             errors: Vec::new(),
             saves: Ok(()),
             saved: Vec::new(),
+            elsewhere: None,
         }
     }
 
@@ -295,6 +299,9 @@ impl Host for TestHost {
     fn error(&mut self, _: &Step, code: u32) -> bool {
         self.errors.push(code);
         true
+    }
+    fn open_elsewhere(&mut self, _: u32, id: u32) -> bool {
+        self.elsewhere == Some(id)
     }
     fn save_external(&mut self) -> Result<(), (u32, String)> {
         let (r, saved) = (self.saves, &mut self.saved);
@@ -1319,8 +1326,47 @@ fn lookup_host() -> (TestHost, [u32; 5]) {
         errors: Vec::new(),
         saves: Ok(()),
         saved: vec![],
+        elsewhere: None,
     };
     (h, [i, ito, cid, cname, name])
+}
+
+/// A script writes a value in the field's type (a date into a number field
+/// is its day number), and « current contents » as it is stored. (A new
+/// file's formats are French.)
+#[test]
+fn script_steps_write_the_fields_type() {
+    let (mut h, [inv, ito, cid, ..]) = lookup_host();
+    let raw = |h: &TestHost, r| h.db.stored_rep(inv, r, cid, 1).unwrap().to_string();
+    let day = calc::value::day_number(2026, 12, 28).to_string();
+    let date = steps::calc(&h, "Date ( 12 ; 28 ; 2026 )");
+    let set = |value| {
+        step(
+            id::SET_FIELD,
+            StepParams::SetField {
+                field: Some(FieldRef {
+                    to: ito,
+                    field: cid,
+                    repetition: 1,
+                }),
+                value: Some(value),
+                repetition: None,
+            },
+        )
+    };
+    let mut e = Engine::new(vec![]);
+    assert_eq!(e.run_step(&mut h, &set(date.clone())).last_error, 0);
+    assert_eq!(raw(&h, 0), day);
+    // The text given stays, for the other records too.
+    assert_eq!(e.run_step(&mut h, &set(c("\"001,50\""))).last_error, 0);
+    assert_eq!(raw(&h, 0), "001,50");
+    let same = raw_step(id::REPLACE_FIELD_CONTENTS, ito, cid, &[], 0);
+    assert_eq!(e.run_step(&mut h, &same).last_error, 0);
+    assert_eq!(raw(&h, 1), "001,50");
+    let mut replace = raw_step(id::REPLACE_FIELD_CONTENTS, ito, cid, &[date], 0);
+    set_byte(&mut replace, 1, 3);
+    assert_eq!(e.run_step(&mut h, &replace).last_error, 0);
+    assert_eq!([raw(&h, 0), raw(&h, 1)], [day.clone(), day]);
 }
 
 #[test]
@@ -1559,6 +1605,7 @@ mod datafiles;
 mod errors;
 mod foundsets;
 mod front;
+mod kept;
 mod large;
 #[cfg(not(target_arch = "wasm32"))]
 mod net;
@@ -1736,6 +1783,7 @@ fn go_to_portal_row_master_detail() {
         errors: Vec::new(),
         saves: Ok(()),
         saved: vec![],
+        elsewhere: None,
     };
     let mut e = Engine::new(vec![]);
     let last = Step {
@@ -1847,6 +1895,7 @@ fn v14_layout_cases() {
         errors: Vec::new(),
         saves: Ok(()),
         saved: vec![],
+        elsewhere: None,
     };
     let mut e = Engine::new(vec![]);
     let gtf = |rep: u16| {
@@ -2105,6 +2154,133 @@ fn record_steps_write_another_file() {
     assert!(h.db.tables.is_empty());
 }
 
+/// Replace Field Contents on Name of another file's table: a calculation,
+/// or serial numbers 7, 9…
+fn replace_name(calc: Option<&str>) -> Step {
+    let calcs: Vec<Calc> = calc.into_iter().map(c).collect();
+    let mut s = raw_step(id::REPLACE_FIELD_CONTENTS, T, NAME, &calcs, 0);
+    set_byte(&mut s, 1, if calc.is_some() { 3 } else { 2 });
+    set_byte(&mut s, 2, 2);
+    let initial = "7".bytes().map(|b| b ^ fmp12::XOR).collect();
+    s.raw_params.kv.insert((vec![131], 1), initial);
+    s
+}
+
+fn delete_all() -> Step {
+    let p = StepParams::Records {
+        dialog: false,
+        count: None,
+    };
+    step(id::DELETE_ALL_RECORDS, p)
+}
+
+/// Steps on the whole found set of another file's table write that file
+/// once, with all of it or, when a record is open elsewhere, fails its
+/// validation or the file cannot be written, nothing.
+#[test]
+fn bulk_steps_write_another_file() {
+    let was = ["Ann", "Bob", "Cid", "Dee"];
+    let run = |h: &mut TestHost, e: &mut Engine, s: Step| e.run_step(h, &s).last_error;
+    let (mut h, mut e) = writable();
+    let double = "People::Name & \"!\"";
+    assert_eq!(run(&mut h, &mut e, replace_name(Some(double))), 0);
+    assert_eq!(h.saved, [["Ann!", "Bob!", "Cid!", "Dee!"]]);
+    // The current record's value on all.
+    let mut same = raw_step(id::REPLACE_FIELD_CONTENTS, T, NAME, &[], 0);
+    set_byte(&mut same, 1, 1);
+    h.win.current = 1;
+    h.win.found = vec![0, 1].into();
+    assert_eq!(run(&mut h, &mut e, same), 0);
+    assert_eq!(h.saved[1], ["Bob!", "Bob!", "Cid!", "Dee!"]);
+    h.win.found = vec![0, 1, 3].into();
+    assert_eq!(run(&mut h, &mut e, replace_name(None)), 0);
+    assert_eq!(h.saved[2], ["7", "9", "Cid!", "11"]);
+    let relookup = raw_step(id::RELOOKUP, T, NAME, &[], 0);
+    assert_eq!(run(&mut h, &mut e, relookup), 0);
+    assert_eq!(h.saved.len(), 3, "no lookup, nothing to write");
+    assert_eq!(run(&mut h, &mut e, delete_all()), 0);
+    assert_eq!(h.saved[3], ["Cid!"]);
+    assert_eq!((h.win.found.len(), shown(&h).len()), (0, 1));
+    assert!(!h.db.foreign_pending());
+
+    for s in [replace_name(Some(double)), replace_name(None), delete_all()] {
+        let (mut h, mut e) = writable();
+        let t = h.db.table(fmp12::graph::external_id(5, T)).unwrap();
+        h.elsewhere = Some(t.records[2].id);
+        h.win.current = 1;
+        assert_eq!(run(&mut h, &mut e, s.clone()), 301);
+        h.elsewhere = None;
+        h.saves = Err(300);
+        assert_eq!(run(&mut h, &mut e, s.clone()), 300);
+        assert_eq!(
+            (shown(&h), h.saved.len()),
+            (was.map(String::from).to_vec(), 0)
+        );
+        assert_eq!((h.win.found.len(), h.win.current), (4, 1));
+        assert!(!h.db.foreign_pending());
+        // Not even the next commit.
+        h.saves = Ok(());
+        assert_eq!(run(&mut h, &mut e, plain(id::COMMIT)), 0);
+        assert!(h.saved.is_empty());
+    }
+}
+
+/// A replacement that leaves one record invalid changes none of another
+/// file's.
+#[test]
+fn a_bulk_change_of_another_file_is_validated_whole() {
+    let mut h = TestHost::new(PEOPLE);
+    let ext = fmp12::graph::external_id(5, T);
+    let mut other = db(PEOPLE);
+    let name = other.tables[0].fields.iter_mut().find(|f| f.id == NAME);
+    let options = &mut name.unwrap().def.options;
+    options.resize(26, 0);
+    options[15] |= 1 << 3; // not empty
+    let other = other.into_writable_external(5, &h.db.locale);
+    h.db.tables.clear();
+    h.db.occurrences[0].base_table = ext;
+    h.db.external = [(5, Ok(std::sync::Arc::new(other)))].into();
+    h.win = Window::new(&h.db, 1);
+    let mut e = Engine::new(vec![]);
+    let calc = datafiles::compile("If ( People::Name = \"Cid\" ; \"\" ; \"x\" )");
+    let mut but_cid = replace_name(Some("\"x\""));
+    let kv = &mut but_cid.raw_params.kv;
+    kv.insert((vec![128, 5], 5), calc.0);
+    assert_eq!(e.run_step(&mut h, &but_cid).last_error, 509);
+    assert_eq!(shown(&h), ["Ann", "Bob", "Cid", "Dee"]);
+    assert!(h.saved.is_empty() && !h.db.foreign_pending());
+}
+
+/// In a transaction the bulk steps wait for its end; reverted, they are
+/// undone.
+#[test]
+fn a_transaction_holds_bulk_steps_on_another_file() {
+    use crate::steps::sid;
+    let run = |end: u16| {
+        let (mut h, _) = writable();
+        h.win.found = vec![0, 1].into();
+        let mut steps = vec![
+            plain(sid::OPEN_TRANSACTION),
+            replace_name(Some("\"x\"")),
+            plain(id::REVERT_RECORD),
+            plain(id::SHOW_ALL),
+            delete_step(),
+            plain(end),
+        ];
+        if end == sid::REVERT_TRANSACTION {
+            steps.push(plain(sid::COMMIT_TRANSACTION));
+        }
+        let o = Engine::new(vec![script(1, steps)]).perform(&mut h, 1, None);
+        (h, o.last_error)
+    };
+    let (h, err) = run(sid::COMMIT_TRANSACTION);
+    assert_eq!(err, 0);
+    assert_eq!(h.saved, [["x", "Cid", "Dee"]]);
+    let (h, _) = run(sid::REVERT_TRANSACTION);
+    assert!(h.saved.is_empty() && !h.db.foreign_pending());
+    assert_eq!(shown(&h), ["Ann", "Bob", "Cid", "Dee"]);
+}
+
 /// A transaction writes the other file at its end only; reverted, or when
 /// that file cannot be written, nothing of it is.
 #[test]
@@ -2221,6 +2397,7 @@ fn staff_host() -> (TestHost, u32, u32, [u32; 3], [u32; 2]) {
         errors: Vec::new(),
         saves: Ok(()),
         saved: Vec::new(),
+        elsewhere: None,
     };
     (h, mto, tto, [s, sto, name], [t, title])
 }
