@@ -56,6 +56,18 @@ All notable changes to BaseCraft are listed here. The format follows
   `check_file`) reports the fault of version 0.1.0 and 0.1.1 that Claris's tool
   reports as error 805, and BaseCraft puts such a file right the next time it
   saves it.
+- `GetTextFromPDF` returns the text of a PDF in a container field (empty for an
+  encrypted or damaged file).
+- Print Setup: A6, B5 (JIS), Executive and Tabloid; a paper size stored by a
+  Print or Print Setup step that is not in the list is used as it is.
+- Manage Custom Menus: items, and the menus of a set, can be moved (by their
+  handle or with Ctrl+Up / Ctrl+Down); Edit… works in the set editor; the
+  Define… buttons open the calculation dialog.
+- A field's context menu: find matching records, constrain, extend, sort by
+  value list, size, style, colour and export work, also on calculation fields
+  and in Table view. Copy Request, Snapshot Link and Send Mail work in the
+  record's menu.
+- Export Field Contents writes a text field to a file.
 
 ### Changed
 
@@ -74,6 +86,15 @@ All notable changes to BaseCraft are listed here. The format follows
   included (not those in portals). Excel exports give one row per related record.
 - Fields and buttons take the theme's look for hover, pressed and in focus, not
   only their own overrides.
+- Scripts give more of FileMaker's error codes: sorting by a field without
+  access 204, inserting by reference a picture that is not one 735, exporting to
+  an unknown file type or into a missing folder 800, replacing the contents of a
+  calculation field 201, printing without the privilege 9, pasting an empty
+  clipboard 3.
+- **Custom menu shortcuts need Ctrl, and those saved by BaseCraft 0.1.2 or
+  before must be set again**: their Ctrl, Shift and Alt keys were
+  stored with other values.
+- Send Mail asks before creating several emails.
 - Inspector › Styles: styles are in alphabetical order; Rename Style and Delete
   Style are greyed on the Default style.
 - The XML copy names the file's default menu set and the menus' own conditions
@@ -140,6 +161,13 @@ All notable changes to BaseCraft are listed here. The format follows
 - Pasted layout objects and other pasted formulas with French function names
   are read as formulas.
 - The Database Design Report lists every open file from any file's window.
+- Send Mail: several recipients are separate addresses again, line breaks reach
+  the message, and a mail too long to hand over is reported instead of lost.
+- Sorting from the context menu on a related field sorts by that field.
+- Table view: Edit and Format commands act on the cell being edited, and Ctrl+Z
+  undoes typing in it.
+- Set Variable with a calculation that cannot be evaluated stores « ? » and
+  gives error 0.
 - Damaged or crafted files whose contents expand beyond a limit when read are
   refused, with a message that says so; Recover keeps what fits.
 
