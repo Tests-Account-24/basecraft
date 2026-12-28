@@ -2776,12 +2776,20 @@ impl App {
         let Some(mut layout) = doc.layouts.get(self.layout).cloned() else {
             return;
         };
-        // LAY-06: autosizing, in Browse and Find mode's form view. What is
-        // drawn, clicked and edited below follows the moved objects.
-        // ponytail: not in List view, where the specs measured nothing.
-        let down = if view == View::Form && mode != Mode::Preview {
+        // List view: a 3 pt margin on the left for the active record's
+        // indicator (VIS-32).
+        let margin = if view == View::List && mode == Mode::Browse {
+            3.0
+        } else {
+            0.0
+        };
+        // LAY-06: autosizing, in Browse and Find mode; in List view across
+        // only (v1.11 §2.6). What is drawn, clicked and edited below
+        // follows the moved objects.
+        let down = if view != View::Table && mode != Mode::Preview {
             let area = ui.clip_rect().size();
-            layout.resize((f64::from(area.x), f64::from(area.y)))
+            let high = if view == View::Form { area.y } else { 0.0 };
+            layout.resize((f64::from(area.x - margin), f64::from(high)))
         } else {
             Vec::new()
         };
@@ -2850,17 +2858,12 @@ impl App {
             .map(|p| p.top + p.height)
             .fold(0.0, f64::max)
             + extra;
-        // List view: a 3 pt margin on the left for the active record's
-        // indicator (VIS-32).
-        let margin = if view == View::List && mode == Mode::Browse {
-            3.0
-        } else {
-            0.0
-        };
-        let (resp, painter) = ui.allocate_painter(
+        let resp = ui.allocate_response(
             Vec2::new(layout.width as f32 + margin, height as f32),
             egui::Sense::hover(),
         );
+        // Not cut at the layout's edges: its objects move beyond them.
+        let painter = ui.painter().clone();
         let origin = resp.rect.min + Vec2::new(margin, 0.0);
         // The journeys find the fields' boxes from it.
         #[cfg(test)]
@@ -3023,7 +3026,14 @@ impl App {
                 ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed()))
                 && ui.ctx().layer_id_at(g) == Some(ui.layer_id())
                 && let p = phone::to_global(ui).inverse() * g
-                && resp.rect.contains(p)
+                && (resp.rect.contains(p)
+                    // The row's objects moved by their anchors go beyond it.
+                    || layout.objects.iter().any(|o| {
+                        let b = layout.absolute(o);
+                        let x = f64::from(p.x - origin.x);
+                        let in_body = (btop..btop + bh).contains(&b.top);
+                        in_body && x >= layout.width && (b.left..b.right).contains(&x)
+                    }))
                 && free.contains(p)
                 // Not through the open popover, over other rows.
                 && !(self.objs.popover.and(self.objs.popover_box)).is_some_and(|r| r.contains(p))
@@ -3270,7 +3280,21 @@ impl App {
                 (None, Some(_)) => &full,
                 (None, None) => &painter,
             };
-            let clip = prow.filter(|_| over.is_none() || inner).map(|w| w.clip);
+            // LAY-06: cut at the layout's edges, as far as its anchors move
+            // the object; a portal row's object, by its portal.
+            let mut cut = resp.rect;
+            cut.max.y += pinned.unwrap_or(0.0).max(0.0);
+            if (ab.right > layout.width || ab.bottom > height - extra)
+                && let Some(l) = doc.layouts.get(self.layout)
+                && let Some(was) = l.objects.get(i).map(|o| l.absolute(o))
+            {
+                cut.max.x += (ab.right - was.right) as f32;
+                cut.max.y += (ab.bottom - was.bottom) as f32;
+            }
+            let clip = match prow {
+                Some(w) => (over.is_none() || inner).then_some(w.clip),
+                None => over.is_none().then_some(cut),
+            };
             let painter = clip.map_or_else(|| painter.clone(), |c| painter.with_clip_rect(c));
             // §2.7 (B26): a popover button beyond the layout's width, as
             // designed, is not shown.
@@ -3490,7 +3514,20 @@ impl App {
                             }
                             _ => Vec::new(),
                         };
-                        let nrows = nrows.max(1) as usize;
+                        let mut nrows = nrows.max(1) as usize;
+                        // Equal rows inside the border, as high as designed:
+                        // a portal grown by its anchors shows more whole
+                        // rows (LAY-06 v1.11 §2.6).
+                        let [bt, br, bb, bl] = lk.insets().map(f64::from);
+                        let inner = |o: &fmp12::layouts::LayoutObject| {
+                            o.bounds.bottom - o.bounds.top - bt - bb
+                        };
+                        let designed = doc.layouts.get(self.layout);
+                        let designed = designed.and_then(|l| l.objects.get(i)).unwrap_or(o);
+                        let row_h = inner(designed) / nrows as f64;
+                        if inner(o) > inner(designed) && row_h > 0.0 {
+                            nrows = (inner(o) / row_h + 1e-6) as usize;
+                        }
                         let mut skip = first.saturating_sub(1) as usize;
                         let creates = rec
                             .filter(|_| mode == Mode::Browse)
@@ -3522,9 +3559,6 @@ impl App {
                         let new_row = creates
                             .map(|_| related.len().saturating_sub(skip))
                             .filter(|n| *n < nshown);
-                        // Equal rows inside the border.
-                        let [bt, br, bb, bl] = lk.insets().map(f64::from);
-                        let row_h = (o.bounds.bottom - o.bounds.top - bt - bb) / nrows as f64;
                         // Windows' scroll column; the rows' fields are cut
                         // at its edge (VIS-01 §6).
                         let rows_right = chrome::portal_bar(&painter, o, r, br as f32);

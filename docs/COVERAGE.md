@@ -294,7 +294,7 @@ Partial objects (4): Graphic (PNG, JPEG, BMP pictures drawn in Browse, Preview a
 GIF, SVG or PDF pictures), Rounded Rectangle, Web Viewer (its page in a native webview on Windows,
 macOS and Linux under X11, a sandboxed iframe in the web version, a placeholder box with its address elsewhere; Layout mode edits its address and options), Chart (drawn; Chart Setup edits existing charts,
 series added and removed; the Chart tool and Insert › Chart… make new ones).
-Shadows, gradients, borders per side and portal row looks are drawn from the theme's properties; `GetLayoutObjectAttribute` gives the bounds moved by the anchors in Browse and Find mode's form view.
+Shadows, gradients, borders per side and portal row looks are drawn from the theme's properties; `GetLayoutObjectAttribute` gives the bounds moved by the anchors in Browse and Find mode (List view: across only).
 Buttons, button bar segments and popover buttons show their SVG icons in Browse, Layout and
 Preview mode and in PDF (`print::svg`: filled and stroked shapes, transforms, `<g>` and
 `style` declarations; no gradients, `<use>`, clip paths or dashes), in the icon colour.

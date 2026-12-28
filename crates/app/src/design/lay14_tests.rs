@@ -174,6 +174,38 @@ fn g04_g06_corner_radius() {
     assert_eq!(lk.radius, 5.0);
 }
 
+/// LAY-06 v1.11 §2.6 (A23): a group has its members' anchors, each keeps
+/// its own; one set on the group in the Inspector is set on them.
+#[test]
+fn a_group_has_its_members_anchors() {
+    use fmp12::layouts::anchor::{ALL, BOTTOM, LEFT, RIGHT, TOP};
+    let d = doc();
+    let mut ds = designer(&d);
+    let mut ids = vec![];
+    for x in [517.0, 687.0, 857.0] {
+        ds.place = Some(egui::pos2(x, 315.0));
+        ds.insert_shape(5);
+        ids.push(*ds.sel.first().unwrap());
+    }
+    let [a, b, c] = ids[..] else { panic!() };
+    ds.object_mut(a).unwrap().options |= RIGHT;
+    ds.object_mut(c).unwrap().options |= BOTTOM;
+    let anchors = |ds: &Designer, id| ds.object(id).unwrap().options & ALL;
+    ds.sel = BTreeSet::from([a, b]);
+    ds.group();
+    let g = *ds.sel.first().unwrap();
+    assert_eq!(anchors(&ds, g), LEFT | TOP | RIGHT);
+    assert_eq!(anchors(&ds, a), LEFT | TOP | RIGHT);
+    assert_eq!(anchors(&ds, b), LEFT | TOP);
+    ds.sel.insert(c);
+    ds.add_to_group();
+    assert_eq!(anchors(&ds, g), ALL);
+    ds.set_anchor(&[g], RIGHT, false);
+    assert_eq!([g, a, b].map(|i| anchors(&ds, i) & RIGHT), [0; 3]);
+    ds.set_anchor(&[g], RIGHT, true);
+    assert_eq!([g, a, b].map(|i| anchors(&ds, i) & RIGHT), [RIGHT; 3]);
+}
+
 /// G07–G09: Group (kind 8, style 87, field 6 = members, bounds relative,
 /// only the group in the stacking order), Add to Group, a second click
 /// on a member, Remove from Group (back before the group, absolute).

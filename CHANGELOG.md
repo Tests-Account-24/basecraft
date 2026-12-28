@@ -27,7 +27,11 @@ All notable changes to BaseCraft are listed here. The format follows
   Setup, which is now saved. Near the window's edges they slide, go to the
   other side or shrink; the mouse wheel scrolls the contents of a shrunk one.
 - Objects follow their anchors (autosizing) when the window is larger than the
-  layout, in Browse and Find mode's form view.
+  layout, in Browse and Find mode; in List view across only. A portal anchored
+  top and bottom shows more rows, its objects and a group's members go by their
+  own anchors, and a button bar's segments share its width. Grouping objects
+  gives the group its members' anchors; an anchor set on a group is set on its
+  members.
 - Shadows, gradients of any number of colours, borders with their own width,
   colour and line style on each side, and a portal's row, alternate row and
   active row looks are drawn on screen and in PDFs. Shadows are set in the

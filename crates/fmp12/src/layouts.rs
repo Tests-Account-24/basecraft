@@ -882,24 +882,49 @@ impl Layout {
         b
     }
 
-    /// LAY-06 §2.1, §2.4–2.5: `o`'s bounds in a display area of `area`
-    /// (width, height), by its anchors. The shifts are whole points (a half
-    /// up, as measured). An object in a container keeps its place in it
-    /// (🔸 its own anchors there are not specified); a popover goes by its
-    /// button; a navigation part follows the window itself, so its objects
-    /// only move sideways (🔸).
-    fn anchored(&self, o: &LayoutObject, area: (f64, f64)) -> Bounds {
-        let was = &o.bounds;
-        if o.parent.is_some() || o.kind == 15 {
-            return was.clone();
+    /// The container of `o`.
+    fn container(&self, o: &LayoutObject) -> Option<&LayoutObject> {
+        o.parent
+            .and_then(|p| self.objects.iter().find(|x| x.id == p))
+    }
+
+    /// How much wider and higher than designed the space `o`'s anchors go
+    /// by is, in a display area of `area`: the area's growth over the
+    /// layout; in a group, what the group's own space has; in a portal's
+    /// row, the portal's growth in width (v1.11 §2.6). 🔸 Not specified,
+    /// none: across in panels and popovers, down in any container. A
+    /// navigation part follows the window itself, so its objects only move
+    /// sideways (🔸).
+    fn growth(&self, o: &LayoutObject, area: (f64, f64)) -> (f64, f64) {
+        if o.parent.is_some() {
+            let dx = match self.container(o) {
+                Some(p) if p.kind == fmstore::layouts::OBJ_GROUP => self.growth(p, area).0,
+                Some(p) if p.kind == kind::PORTAL => {
+                    let now = self.moved(p, area);
+                    (now.right - now.left) - (p.bounds.right - p.bounds.left)
+                }
+                _ => 0.0,
+            };
+            return (dx, 0.0);
         }
         let height = (self.parts.iter()).map(|p| p.top + p.height);
         let height = height.fold(0.0, f64::max);
         let pinned = self.parts.iter().any(|p| {
             matches!(p.kind, part::TOP_NAVIGATION | part::BOTTOM_NAVIGATION)
-                && (p.top..p.top + p.height).contains(&was.top)
+                && (p.top..p.top + p.height).contains(&o.bounds.top)
         });
-        let area = (area.0, if pinned { height } else { area.1 });
+        let dy = if pinned { 0.0 } else { area.1 - height };
+        ((area.0 - self.width).max(0.0), dy.max(0.0))
+    }
+
+    /// `o`'s bounds by its own anchors (LAY-06 §2.1, §2.4–2.5), in whole
+    /// points further (a half up, as measured). A popover goes by its
+    /// button.
+    fn moved(&self, o: &LayoutObject, area: (f64, f64)) -> Bounds {
+        let was = &o.bounds;
+        if o.kind == kind::POPOVER {
+            return was.clone();
+        }
         let b = fmstore::layouts::Bounds {
             top: was.top,
             left: was.left,
@@ -908,7 +933,7 @@ impl Layout {
         };
         let mut c = fmstore::layouts::Object::new(o.kind, o.id as u32, b);
         c.flags = o.options;
-        let Some(b) = c.bounds_in((self.width, height), area) else {
+        let Some(b) = c.bounds_in((0.0, 0.0), self.growth(o, area)) else {
             return was.clone();
         };
         let to = |was: f64, now: f64| was + (now - was).round();
@@ -920,8 +945,37 @@ impl Layout {
         }
     }
 
+    /// `o`'s bounds in a display area of `area`, relative to its container
+    /// as it is there. v1.11 §2.6: the segments of a (horizontal) button bar
+    /// share its width whatever their anchors; a group's members go by
+    /// theirs, not with the group.
+    fn anchored(&self, o: &LayoutObject, area: (f64, f64)) -> Bounds {
+        let mut b = self.moved(o, area);
+        let Some(p) = self.container(o) else {
+            return b;
+        };
+        let now = self.moved(p, area);
+        if p.kind == fmstore::layouts::OBJ_GROUP {
+            b.left -= now.left - p.bounds.left;
+            b.right -= now.left - p.bounds.left;
+        }
+        let width = now.right - now.left;
+        if p.kind == kind::BUTTON_BAR
+            && p.flags & fmstore::layouts::BAR_VERTICAL == 0
+            && width != p.bounds.right - p.bounds.left
+        {
+            let segments = || self.objects.iter().filter(|x| x.parent == Some(p.id));
+            let before = |x: &&LayoutObject| (x.bounds.left, x.id) < (o.bounds.left, o.id);
+            let edges = fmstore::layouts::segment_edges(width, segments().count());
+            let i = segments().filter(before).count();
+            (b.left, b.right) = (edges[i], edges[i + 1]);
+        }
+        b
+    }
+
     /// Autosizing (LAY-06): moves and stretches the objects for a display
-    /// area of `area`; the parts keep their sizes. Returns how far down each
+    /// area of `area` (a height of 0, List view's: across only, v1.11
+    /// §2.6); the parts keep their sizes, a portal its designed row count. Returns how far down each
     /// object of `objects` went (0 for one in a container).
     pub fn resize(&mut self, area: (f64, f64)) -> Vec<f64> {
         let now: Vec<Bounds> = (self.objects.iter())
@@ -939,22 +993,16 @@ impl Layout {
     /// [`Self::absolute`] once the layout is resized to `area`
     /// ([`Self::resize`]).
     pub fn absolute_in(&self, o: &LayoutObject, area: (f64, f64)) -> Bounds {
-        let mut top = o;
-        while let Some(p) = (top.parent).and_then(|p| self.objects.iter().find(|x| x.id == p)) {
-            top = p;
+        let mut b = self.anchored(o, area);
+        let up = |x: &&LayoutObject| self.container(x);
+        for p in std::iter::successors(self.container(o), up) {
+            let at = self.anchored(p, area);
+            b.top += at.top;
+            b.bottom += at.top;
+            b.left += at.left;
+            b.right += at.left;
         }
-        let now = self.anchored(top, area);
-        if top.id == o.id {
-            return now;
-        }
-        let (dx, dy) = (now.left - top.bounds.left, now.top - top.bounds.top);
-        let b = self.absolute(o);
-        Bounds {
-            top: b.top + dy,
-            left: b.left + dx,
-            bottom: b.bottom + dy,
-            right: b.right + dx,
-        }
+        b
     }
 }
 
@@ -2350,5 +2398,101 @@ mod guide_tests {
         assert_eq!(decode_guides(&[0, 0]).unwrap(), []);
         assert_eq!(encode_guides(&[]), [0, 0]);
         assert_eq!(decode_guides(&[0, 1, 3]), None);
+    }
+}
+
+#[cfg(test)]
+mod autosizing {
+    use super::{Bounds, Layout, LayoutObject, Part, anchor, kind, part};
+
+    /// LAY-06 v1.11 §2.6, A20–A24: the measured left and right edges (8 pt
+    /// of window frame less) in four content areas, List view's (the third
+    /// area less its 3 pt margin) across only.
+    #[test]
+    fn containers_as_measured() {
+        let group = fmstore::layouts::OBJ_GROUP;
+        let o = |id, kind, parent, right, [left, to]: [f64; 2]| LayoutObject {
+            id,
+            kind,
+            parent,
+            options: anchor::LEFT | anchor::TOP | if right { anchor::RIGHT } else { 0 },
+            bounds: Bounds {
+                top: 1.0,
+                left,
+                bottom: 21.0,
+                right: to,
+            },
+            ..Default::default()
+        };
+        let mut l = Layout {
+            width: 1024.0,
+            parts: vec![Part {
+                kind: part::BODY,
+                height: 768.0,
+                ..Default::default()
+            }],
+            objects: vec![
+                o(1, kind::PORTAL, None, true, [560.0, 1000.0]),
+                o(2, kind::FIELD, Some(1), true, [2.0, 202.0]),
+                o(3, kind::FIELD, Some(1), false, [206.0, 301.0]),
+                o(4, kind::BUTTON_BAR, None, true, [560.0, 1000.0]),
+                o(5, kind::BUTTON, Some(4), false, [1.0, 147.0]),
+                o(6, kind::BUTTON, Some(4), false, [147.0, 293.0]),
+                o(7, kind::BUTTON, Some(4), false, [293.0, 439.0]),
+                o(8, group, None, true, [560.0, 860.0]),
+                o(9, kind::TEXT, Some(8), true, [0.0, 140.0]),
+                o(10, kind::TEXT, Some(8), false, [160.0, 300.0]),
+            ],
+            ..Default::default()
+        };
+        l.objects[0].options |= anchor::BOTTOM;
+        (l.objects[0].bounds.top, l.objects[0].bounds.bottom) = (506.0, 758.0);
+        let shown = |l: &Layout, area| -> Vec<[i64; 2]> {
+            let at = |o| l.absolute_in(o, area);
+            let at = l.objects.iter().map(at);
+            at.map(|b| [b.left as i64 + 8, b.right as i64 + 8])
+                .collect()
+        };
+        let portal = |l: &Layout, area| {
+            let b = l.absolute_in(&l.objects[0], area);
+            [b.top as i64 + 8, b.bottom as i64 + 8]
+        };
+        for (area, right, segments, bottom) in [
+            ((1367.0, 757.0), 1351, [569, 829, 1090, 1350], 766),
+            ((1967.0, 757.0), 1951, [569, 1029, 1490, 1950], 766),
+            ((1984.0, 1157.0), 1968, [569, 1035, 1501, 1967], 1155),
+            ((1981.0, 0.0), 1965, [569, 1034, 1499, 1964], 766),
+        ] {
+            let [a, b, c, d] = segments;
+            let dx = right - 1008;
+            let want = [
+                [568, right],
+                [570, 770 + dx],
+                [774, 869],
+                [568, right],
+                [a, b],
+                [b, c],
+                [c, d],
+                [568, 868 + dx],
+                [568, 708 + dx],
+                [728, 868],
+            ];
+            assert_eq!(shown(&l, area), want, "{area:?}");
+            assert_eq!(portal(&l, area), [514, bottom]);
+            // The layout resized: the same, its objects still relative.
+            let mut now = l.clone();
+            now.resize(area);
+            let at = now.objects.iter().map(|o| now.absolute(o));
+            let at: Vec<_> = at
+                .map(|b| [b.left as i64 + 8, b.right as i64 + 8])
+                .collect();
+            assert_eq!(at, want, "{area:?}");
+        }
+        // Members anchored right only move, the group with them or not.
+        for o in &mut l.objects[7..9] {
+            o.options &= !anchor::LEFT;
+        }
+        let at = shown(&l, (1367.0, 757.0));
+        assert_eq!(at[7..], [[911, 1211], [911, 1051], [728, 868]]);
     }
 }
