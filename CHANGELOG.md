@@ -232,6 +232,19 @@ All notable changes to BaseCraft are listed here. The format follows
 - Custom menus: closing a menu's editor with OK without a change no longer
   modifies the file; an account with limited menus can no longer run a greyed
   custom item by its shortcut.
+- Layout mode: changing a layout text keeps the styles of its characters and
+  paragraphs; they were lost at the first letter typed.
+- Layout mode: objects copied from one file and pasted into another go to the
+  fields, scripts, value lists, layouts, fonts and pictures of the same name
+  there; they kept the first file's numbers and could point to something else.
+  What the other file does not have is listed.
+- A duplicated layout's script triggers work at once.
+- Remote files: a container that fails to upload no longer creates its record again
+  at each synchronisation; the file is sent again with the next change.
+- Import Records from Excel reads the sheet stored in the script step, and the
+  dialog has a menu of the sheets when there are several.
+- Containers stored as a reference show their picture and can be exported; Export
+  Field Contents without a stored file saves the container's file, not its name.
 - Send Mail: several recipients are separate addresses again, line breaks reach
   the message, and a mail too long to hand over is reported instead of lost.
 - Sorting from the context menu on a related field sorts by that field.

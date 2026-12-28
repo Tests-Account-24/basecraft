@@ -215,7 +215,7 @@ self-contained copy are `fmstore::copies::save_copy`'s; a self-contained copy st
 external container data next to it; "Automatically open" and "Create email" are ignored);
 42 Print Setup (BaseCraft's Print Setup dialog unless "no dialog"; its stored paper and orientation are restored, not a scale); 43 Print (no print dialog of
 its own; of its stored options the page numbering, range, paper and orientation, see "Printing" below); 56 Insert Picture, 131 Insert File (a stored file is read with no
-picker; "store only a reference" keeps the path and the data; Insert File's storage and
+picker; "store only a reference" keeps the paths only, the file is read when shown or exported; Insert File's storage and
 compression dialog options are not applied; Insert Picture goes to the active container,
 3 otherwise, SCR-24 §2.4); 132 Export Field Contents (a stored file is written with no
 dialog: a container's file byte for byte, or the text as UTF-16LE with a BOM and ¶ as CR,
