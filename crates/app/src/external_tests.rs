@@ -3325,6 +3325,27 @@ fn the_open_file_not_written_puts_the_others_back() {
     }
 }
 
+/// A transaction that changes the other file alone does not need this one:
+/// here another program changed it.
+#[test]
+fn a_transaction_in_the_other_file_alone_is_written() {
+    let mut x = Three::new("ext_other_alone");
+    let main = x.main.clone();
+    open(&mut x.j, &main);
+    let b = std::fs::read(&main).unwrap();
+    std::fs::write(&main, with_row(&b, &[("Id", "4")])).unwrap();
+    let steps = vec![
+        Step::new(id::OPEN_TRANSACTION),
+        add_one(&x.j, "Orders"),
+        Step::new(id::COMMIT_TRANSACTION),
+        var(&x.j, "$$last", "Get ( LastError )"),
+    ];
+    perform(&mut x.j, steps);
+    assert_eq!(x.j.global("$$last").as_deref(), Some("0"));
+    assert_eq!(amounts(&x.orders)[0], "302");
+    x.j.finish();
+}
+
 /// The commit of a portal row's deletion that led back to a record of the
 /// open file: when that file cannot be written, nothing goes either.
 #[test]
