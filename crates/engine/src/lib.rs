@@ -412,10 +412,43 @@ pub struct Windows {
     /// The session's `$$` variables as last drawn, for the same
     /// calculations (hide conditions, labels, portal filters).
     pub globals: fmstore::runtime::callstack::Vars<Value>,
+    /// The `$$` variables set since: see [`SetGlobals`].
+    pub set: SetGlobals,
     /// The active portal row as (occurrence, record): a related field of
     /// that occurrence reads that record, not the first related one. On
     /// [`CREATION_ROW`] it reads none.
     pub portal_row: Option<(u32, usize)>,
+}
+
+/// The `$$` variables calculation fields set as they are evaluated (CAL-03
+/// §1, §2), over [`Windows::globals`]; whoever keeps the session's takes
+/// them ([`SetGlobals::take`]).
+#[derive(Debug, Default)]
+pub struct SetGlobals(std::sync::Mutex<fmstore::runtime::callstack::Vars<Value>>);
+
+impl Clone for SetGlobals {
+    fn clone(&self) -> Self {
+        SetGlobals(std::sync::Mutex::new(self.lock().clone()))
+    }
+}
+
+impl SetGlobals {
+    fn lock(&self) -> std::sync::MutexGuard<'_, fmstore::runtime::callstack::Vars<Value>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    pub fn get(&self, name: &str, rep: usize) -> Option<Value> {
+        let key = fmstore::runtime::callstack::key(name, rep as i64);
+        self.lock().get(&key).cloned()
+    }
+    pub fn set(&self, name: &str, rep: usize, v: Value) {
+        let key = fmstore::runtime::callstack::key(name, rep as i64);
+        self.lock().insert(key, v);
+    }
+    pub fn take(&self) -> fmstore::runtime::callstack::Vars<Value> {
+        std::mem::take(&mut self.lock())
+    }
 }
 
 /// [`Windows::portal_row`]'s record on the portal's empty last row, where
@@ -1709,6 +1742,7 @@ impl Database {
             };
             let mut ctx = RecordContext::new(self, table, f.context, Some(record), &scope, None);
             ctx.rep = rep;
+            ctx.of_field = true;
             return calc::evaluate(src, &mut ctx)
                 .map(Value::plain)
                 .unwrap_or_else(|_| Value::text("?"));
@@ -1895,6 +1929,44 @@ impl Database {
         t.raw(record, rep_key(field, rep)).map(String::as_str)
     }
 
+    /// The text of repetition `rep` of a field in the file's formats: the
+    /// record's own text, a calculation's as [`stored_text`]. Written back
+    /// as it is, it is the same value. Empty where the account may not see
+    /// the value, as [`Database::value_in`].
+    pub fn field_text(&self, table: u32, record: usize, field: u32, rep: u32) -> String {
+        let v = self.value_rep(table, record, field, rep);
+        match self.stored_rep(table, record, field, rep) {
+            Some(s) if !v.is_empty() && !matches!(v, Value::Container(_)) => s.to_string(),
+            _ => stored_text(&v, &self.locale),
+        }
+    }
+
+    /// `v` as the user would type it: in the active locale's formats
+    /// (LOC-01 §2.4.1), those find criteria are read in.
+    pub fn typed_text(&self, v: &Value) -> String {
+        let el = self.active_locale();
+        match v.plain_ref() {
+            Value::Date(_) | Value::Time(_) | Value::Timestamp(_) => {
+                calc::value::to_cal(v).to_text(el)
+            }
+            Value::Number(_) if el.decimal_sep != '.' => {
+                v.to_text().replace('.', &el.decimal_sep.to_string())
+            }
+            _ => v.to_text(),
+        }
+    }
+
+    /// Whether `typed` is in field `f`'s « in range » bounds: typed values
+    /// compare by type, text fields as text. 🔸 An empty bound is none.
+    pub fn in_range(&self, f: &Field, typed: &Value) -> bool {
+        let bound =
+            |s: &str| (!s.trim().is_empty()).then(|| typed_in(s, f.data_type, &self.locale));
+        f.range.as_ref().is_none_or(|(lo, hi)| {
+            bound(lo).is_none_or(|b| calc::eval::compare(typed, &b).is_ge())
+                && bound(hi).is_none_or(|b| calc::eval::compare(typed, &b).is_le())
+        })
+    }
+
     /// Insert Picture / Insert File: stores `data` named `name` in a
     /// container field's repetition.
     pub fn insert_file(
@@ -1925,8 +1997,8 @@ impl Database {
         let p = prefix.to_lowercase();
         let n = self.table(table).map_or(0, |t| t.records.len());
         let mut v: Vec<String> = (0..n)
-            .filter_map(|r| self.shown_value(table, r, field, 1, None))
-            .map(|v| v.to_text())
+            .filter(|&r| self.shown_value(table, r, field, 1, None).is_some())
+            .map(|r| self.field_text(table, r, field, 1))
             .filter(|s| {
                 let l = s.to_lowercase();
                 !p.is_empty() && l.starts_with(&p) && l != p
@@ -1945,10 +2017,9 @@ impl Database {
         let n = self.table(table).map_or(0, |t| t.records.len());
         let lang = find::text_language(self, table, field);
         let mut v: Vec<(Value, String)> = (0..n)
-            .filter_map(|r| self.shown_value(table, r, field, 1, None))
-            .map(|v| {
-                let t = v.to_text();
-                (v, t)
+            .filter_map(|r| {
+                let v = self.shown_value(table, r, field, 1, None)?;
+                Some((v, self.field_text(table, r, field, 1)))
             })
             .filter(|(_, t)| !t.is_empty())
             .collect();
@@ -3002,12 +3073,6 @@ impl Database {
                 })
             }
         };
-        let in_range = |(lo, hi): &(String, String)| {
-            // Typed values compare by type, text fields as text.
-            let bound = |s: &str| typed_in(s, f.data_type, &self.locale);
-            calc::eval::compare(&typed, &bound(lo)).is_ge()
-                && calc::eval::compare(&typed, &bound(hi)).is_le()
-        };
         // In turn: a rule reading the whole table is not looked at when an
         // earlier one fails, nor on an empty value (FileMaker 26).
         let fails = |rule: Rule| match rule {
@@ -3033,7 +3098,7 @@ impl Database {
                         .any(|x| x.eq_ignore_ascii_case(text)),
                 }
             }),
-            Rule::Range => f.range.as_ref().is_some_and(|r| !in_range(r)),
+            Rule::Range => !self.in_range(f, &typed),
             Rule::Calculation => f.validation_calc.as_ref().is_some_and(|src| {
                 let scope = Scope {
                     found: None,
@@ -3674,6 +3739,8 @@ struct RecordContext<'a, 'e> {
     /// Stored calculations of this record still to evaluate in a
     /// recalculation: they read as empty (CAL-03 §2.5).
     pending: Vec<u32>,
+    /// A calculation field's: the `$$` variables it sets stay set.
+    of_field: bool,
 }
 
 impl<'a, 'e> RecordContext<'a, 'e> {
@@ -3696,6 +3763,7 @@ impl<'a, 'e> RecordContext<'a, 'e> {
             found: scope.found.filter(|f| f.table == table),
             self_value: scope.self_value.clone(),
             pending: Vec::new(),
+            of_field: false,
         }
     }
 
@@ -4110,19 +4178,24 @@ impl calc::Context for RecordContext<'_, '_> {
         if let Some(e) = self.env.as_mut() {
             return e.variable(name, repetition);
         }
-        self.vars
-            .get(&(name.to_string(), repetition))
+        let w = &self.db.windows;
+        let global =
+            || fmstore::runtime::callstack::variable(&w.globals, None, name, repetition as i64);
+        (self.vars.get(&(name.to_string(), repetition)).cloned())
             .or_else(|| {
-                let w = &self.db.windows.globals;
-                fmstore::runtime::callstack::variable(w, None, name, repetition as i64)
+                name.starts_with("$$")
+                    .then(|| w.set.get(name, repetition))?
             })
-            .cloned()
+            .or_else(|| global().cloned())
             .unwrap_or_else(Value::empty)
     }
 
     fn set_variable(&mut self, name: &str, repetition: usize, value: Value) {
         if let Some(e) = self.env.as_mut() {
             return e.set_variable(name, repetition, value);
+        }
+        if self.of_field && name.starts_with("$$") {
+            return self.db.windows.set.set(name, repetition, value);
         }
         self.vars.insert((name.to_string(), repetition), value);
     }

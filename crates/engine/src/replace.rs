@@ -346,7 +346,8 @@ pub fn serial_add(initial: &str, n: i64) -> String {
     )
 }
 
-/// Replace Field Contents over `records` (indexes into `table`). With
+/// Replace Field Contents over `records` (indexes into `table`), in value
+/// key `field` ([`crate::rep_key`]: a field, or one repetition). With
 /// `auto_enter` ("Perform auto-enter options while replacing"), lookups
 /// and modification stamps follow the change, as in data entry. Returns
 /// the number of records changed, or why nothing was done.
@@ -360,7 +361,7 @@ pub fn replace_field_contents(
 ) -> Result<usize, String> {
     let f = db
         .table(table)
-        .and_then(|t| t.field(field))
+        .and_then(|t| t.field(crate::split_rep_key(field).0))
         .ok_or("no such field")?;
     if f.kind != FieldKind::Normal {
         return Err(format!("{:?} is not a field you can replace", f.name));
@@ -389,17 +390,7 @@ pub fn replace_field_contents(
                 stored_text(&v, &db.locale)
             }
         };
-        if auto_enter {
-            db.set_values(table, r, &[(field, v)]);
-        } else if let Some(rec) = db
-            .tables
-            .iter_mut()
-            .find(|t| t.id == table)
-            .and_then(|t| t.records.get_mut(r))
-        {
-            rec.values.insert(field, v);
-            db.recalc(table, r, &[field]);
-        }
+        db.set_values_with(table, r, &[(field, v)], auto_enter);
         // CAL-33 v1.2 §2.4: each record replaced counts one modification,
         // even when its value is unchanged; a global field counts none.
         if !global {
@@ -412,11 +403,11 @@ pub fn replace_field_contents(
         update_entry: true,
     } = with
         && n > 0
-        && let Some(f) = db
-            .tables
-            .iter_mut()
-            .find(|t| t.id == table)
-            .and_then(|t| t.fields.iter_mut().find(|f| f.id == field))
+        && let Some(f) = db.tables.iter_mut().find(|t| t.id == table).and_then(|t| {
+            t.fields
+                .iter_mut()
+                .find(|f| f.id == crate::split_rep_key(field).0)
+        })
         && f.def.auto_serial()
     {
         f.def.serial_next = serial_add(initial, increment * records.len() as i64);
