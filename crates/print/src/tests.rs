@@ -1994,3 +1994,43 @@ fn style_effects_in_pdf() {
         .collect();
     assert_eq!(fills, [(9.0, [0.0; 3]), (9.0, [1.0, 0.0, 0.0])]);
 }
+
+/// A portal from its second record in Claris's Apex Blue look: the first
+/// row shown is the alternate one, black at 2 %, blended and not opaque.
+#[test]
+fn translucent_alternate_row_in_pdf() {
+    use fmp12::theme::{self as th, NORMAL, ROW, ROW_ALT, Rgba, SELF, Value, prop};
+    let set = |s: &[u8], e, id, v: Value| th::with_local_prop(s, e, NORMAL, id, Some(&v));
+    let mut db = db(&PEOPLE[..1]);
+    let r = db.tables[0].id;
+    let mut theme = th::Theme::default();
+    theme.number = db.layouts[0].theme;
+    db.themes = vec![theme];
+    let color = |r, a| {
+        Value::Color(Rgba {
+            r,
+            g: 0.0,
+            b: 0.0,
+            a,
+        })
+    };
+    let mut portal = obj(20, 61.0, 340.0, None, None);
+    portal.kind = 9;
+    portal.portal = Some((0x104000 | u64::from(r), 2, 2));
+    let s = set(&[], ROW, prop::BACKGROUND_COLOR, color(1.0, 1.0));
+    let s = set(&s, ROW_ALT, prop::BACKGROUND_COLOR, color(0.0, 0.02));
+    portal.style_raw = set(&s, SELF, 610, Value::Enum(1));
+    db.layouts[0].objects.push(portal);
+    let (paper, o) = (Paper::letter(), PrintOptions::default());
+    let (out, _, _) = drawn(&db, &Charts::new(), 1, &[0], &[], &paper, &o).unwrap();
+    let rows: Vec<(bool, f64)> = (out.pages[0].groups.iter().flat_map(|g| &g.shapes))
+        .filter(|s| (s.bounds().right - s.bounds().left - 120.0).abs() < 1e-6)
+        .filter(|s| format!("{s:?}").contains("fill: Some"))
+        .map(|s| (format!("{s:?}").starts_with("Faded"), s.bounds().top))
+        .collect();
+    assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), [true, false]);
+    assert!(rows[0].1 < rows[1].1);
+    let (bytes, _) = pdf_from(&db, &Charts::new(), 1, &[0], &[], &paper, None, &o).unwrap();
+
+    assert!(has(&bytes, "/ExtGState << /GS1 << /ca 0.02 /CA 0.02 >> >>"));
+}

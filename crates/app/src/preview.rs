@@ -295,13 +295,14 @@ pub fn draw(
                 continue;
             }
             lk.paint_box(&painter, r);
-            if let Some((_, rows, _)) = o.portal {
+            if let Some((_, rows, first)) = o.portal {
                 let [t, ri, b, le] = lk.insets();
                 let inner = Rect::from_min_max(r.min + Vec2::new(le, t), r.max - Vec2::new(ri, b));
                 let style = fmp12::theme::ObjectStyle::parse(&o.style_raw);
                 let h = inner.height() / rows.max(1) as f32;
+                let skip = first.saturating_sub(1) as usize;
                 for n in 0..rows.max(1) as usize {
-                    if let Some(row) = look::portal_row(theme, &style, n, false) {
+                    if let Some(row) = look::portal_row(theme, &style, skip + n, false) {
                         let top = inner.top() + n as f32 * h;
                         row.paint_box(
                             &painter,

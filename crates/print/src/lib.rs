@@ -871,6 +871,21 @@ impl Out {
         }
     }
 
+    /// What `draw` adds, at `c`'s opacity ([`rgb`] keeps its colour only).
+    fn faded(&mut self, c: look::Color, draw: impl FnOnce(&mut Self)) {
+        let from = self.shape_count();
+        draw(self);
+        if c[3] < 1.0
+            && let Some(g) = self.pages.last_mut().and_then(|p| p.groups.last_mut())
+        {
+            let shapes = g.shapes.split_off(from.min(g.shapes.len()));
+            g.shapes.extend(shapes.into_iter().map(|s| Shape::Faded {
+                alpha: f64::from(c[3]),
+                shape: Box::new(s),
+            }));
+        }
+    }
+
     fn shape(&mut self, s: Shape) {
         if let Some(g) = self.pages.last_mut().and_then(|p| p.groups.last_mut()) {
             g.shapes.push(s);
@@ -878,13 +893,14 @@ impl Out {
     }
 
     fn fill_rect(&mut self, r: Rect, c: look::Color) {
-        self.shape(Shape::Path {
+        let fill = Shape::Path {
             bounds: bounds(r),
             geometry: Geometry::Rect { radius: 0.0 },
             fill: Some(rgb(c)),
             stroke: None,
             dash: Dash::Solid,
-        });
+        };
+        self.faded(c, |out| out.shape(fill));
     }
 
     fn line(&mut self, a: (f64, f64), b: (f64, f64), width: f64, c: look::Color) {
@@ -1382,11 +1398,19 @@ fn paint_shape(out: &mut Out, lk: &Look, r: Rect, oval: bool) {
     } else {
         lk.even_border()
     };
-    // The border over what the fill's plain shape cannot draw.
-    let apart = fx.gradient.is_some() || fx.shadows[1].is_some();
+    // The border over what the fill's plain shape cannot draw, or not
+    // with the same opacity.
+    let clear = |c: look::Color| c[3] < 1.0;
+    let apart = fx.gradient.is_some()
+        || fx.shadows[1].is_some()
+        || lk.background.is_some_and(clear)
+        || even.is_some_and(|s| clear(s.1));
     let first = even.filter(|_| !apart);
     if lk.background.is_some() || first.is_some() {
-        out.shape(path(lk.background, first));
+        let opaque = [0.0, 0.0, 0.0, 1.0];
+        out.faded(lk.background.unwrap_or(opaque), |out| {
+            out.shape(path(lk.background, first));
+        });
     }
     if let Some(g) = &fx.gradient {
         let b = shape(r, 0.0);
@@ -1398,9 +1422,9 @@ fn paint_shape(out: &mut Out, lk: &Look, r: Rect, oval: bool) {
         let b = shape(inner, t.min(ri).min(b).min(le) as f32);
         out.raster(inner, &(s, b), |k| raster::shadow(s, &b, k));
     }
-    if even.is_some() {
+    if let Some(s) = even {
         if apart {
-            out.shape(path(None, even));
+            out.faded(s.1, |out| out.shape(path(None, even)));
         }
     } else if !oval {
         paint_sides(out, r, lk.radii, lk.borders, fx.lines);
@@ -1442,7 +1466,7 @@ fn paint_sides(
         };
         for (pts, w) in paths {
             let &[(x0, y0), (x1, y1)] = pts.as_slice() else {
-                out.poly(&pts, false, None, Some(stroke(w)));
+                out.faded(s.1, |out| out.poly(&pts, false, None, Some(stroke(w))));
                 continue;
             };
             // A line is drawn half its width longer at each end (PRN-02
@@ -1451,13 +1475,14 @@ fn paint_sides(
             let (dx, dy) = ((x1 - x0).abs(), (y1 - y0).abs());
             let less = |d: f64| if d > w { w / 2.0 } else { 0.0 };
             let (lx, ly) = (less(dx), less(dy));
-            out.shape(Shape::Path {
+            let line = Shape::Path {
                 bounds: bounds((x + lx, y + ly, dx - 2.0 * lx, dy - 2.0 * ly)),
                 geometry: Geometry::Line,
                 fill: None,
                 stroke: Some(stroke(w)),
                 dash: dash_of(lines[i]),
-            });
+            };
+            out.faded(s.1, |out| out.shape(line));
         }
     }
 }
@@ -2216,14 +2241,15 @@ fn portal(
     let own = resolve(ctx.theme, &style);
     let [bt, br, bb, bl] = own.insets().map(f64::from);
     let row_h = (r.3 - bt - bb) / rows as f64;
+    let skip = first.saturating_sub(1) as usize;
     for row in 0..rows {
-        if let Some(lk) = look::portal_row(ctx.theme, &style, row) {
+        if let Some(lk) = look::portal_row(ctx.theme, &style, skip + row) {
             let y = r.1 + bt + row as f64 * row_h;
             paint_box(out, &lk, (r.0 + bl, y, r.2 - bl - br, row_h));
         }
     }
     for row in 0..rows {
-        let Some(&rr) = related.get(first.saturating_sub(1) as usize + row) else {
+        let Some(&rr) = related.get(skip + row) else {
             break;
         };
         for (c, lk) in ctx.layout.objects.iter().zip(looks).rev() {

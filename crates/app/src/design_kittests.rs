@@ -2381,7 +2381,21 @@ fn shadows_set_in_the_inspector_and_drawn() {
             .get(&prop::BOX_SHADOW)
             .cloned()
     };
+    // A rotated object stays so with a shadow, and turns on from there.
+    let turned = |h: &Harness<'_, App>| {
+        let o = designer(h).layout.objects.iter().find(|o| o.id == 100);
+        fmstore::themes::style_rotation(&o.unwrap().style_raw)
+    };
+    let quarter = |h: &mut Harness<'_, App>| h.state_mut().designer.as_mut().unwrap().rotate();
+    quarter(&mut h);
+    assert_eq!(turned(&h), 2700);
     h.get_by_label(t("Outer shadow")).click();
+    h.run_steps(2);
+    assert_eq!(turned(&h), 2700);
+    for left in [1800, 900, 0] {
+        quarter(&mut h);
+        assert_eq!(turned(&h), left);
+    }
     h.run_steps(2);
     h.get_by_label(t("Inner shadow")).click();
     h.run_steps(2);
@@ -2560,6 +2574,23 @@ fn portal_row_looks_in_browse() {
     click_at(&mut h, beside);
     h.run_steps(2);
     assert_eq!(shades(&rows(&h)), [33, 22, 11, 22]);
+    // From the second related record on, the alternate look comes first:
+    // in Browse, Preview and Layout mode alike.
+    let d = h.state_mut().doc.as_mut().unwrap();
+    let o = d.layouts[i].objects.iter_mut().find(|o| o.id == portal);
+    let p = o.unwrap().portal.as_mut().unwrap();
+    *p = (p.0, p.1, 2);
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    assert_eq!(shades(&rows(&h)), [22, 11, 22, 11]);
+    h.state_mut().mode = Some(Mode::Browse);
+    h.run_steps(3);
+    let v = rows(&h);
+    assert_eq!(v[0].0, 22);
+    assert_eq!(v[3].0, 11);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(3);
+    assert_eq!(shades(&rows(&h)), [22]);
 }
 
 /// Text in a style's capitals, underlined and struck out.

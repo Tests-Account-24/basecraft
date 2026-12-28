@@ -91,6 +91,12 @@ impl Effects {
             }
             _ => None,
         };
+        // `none` on `.inner_border` (the Inspector's) goes over one on
+        // `.self`.
+        let inside = match inner.contains_key(&prop::BOX_SHADOW) {
+            true => shadow(inner, true),
+            false => shadow(own, true),
+        };
         let point = |(x, y): (fmp12::theme::Length, fmp12::theme::Length)| {
             (x.pt(0.0, 1.0) as f32, y.pt(0.0, 1.0) as f32)
         };
@@ -103,10 +109,7 @@ impl Effects {
                     end: point(g.end),
                     stops: g.stops.iter().map(|(p, c)| (*p, color(*c))).collect(),
                 }),
-            shadows: [
-                shadow(own, false),
-                shadow(inner, true).or_else(|| shadow(own, true)),
-            ],
+            shadows: [shadow(own, false), inside],
             lines: [0, 1, 2, 3].map(|i| own.enum_value(prop::BORDER_STYLE + i).unwrap_or(5)),
             face: match either(prop::UNDERLINE) {
                 Some(1) => face::UNDERLINE,

@@ -233,14 +233,7 @@ fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: 
 impl Look {
     /// [`Look::radii`] as egui's corners.
     pub fn corners(&self) -> CornerRadius {
-        let c = |v: f32| v.clamp(0.0, 255.0) as u8;
-        let [tr, br, bl, tl] = self.radii;
-        CornerRadius {
-            nw: c(tl),
-            ne: c(tr),
-            sw: c(bl),
-            se: c(br),
-        }
+        corner_radius(self.radii)
     }
 
     pub fn font(&self) -> egui::FontId {
@@ -696,6 +689,12 @@ fn fitting(clip: Rect, rows: impl IntoIterator<Item = f32>, bottom: f32) -> Rect
     Rect::from_min_max(clip.min, egui::pos2(clip.max.x, clip.max.y.min(end)))
 }
 
+/// [`Look::radii`] for egui.
+fn corner_radius(radii: [f32; 4]) -> CornerRadius {
+    let [ne, se, sw, nw] = radii.map(|v| v.clamp(0.0, 255.0) as u8);
+    CornerRadius { nw, ne, sw, se }
+}
+
 /// Border styles not drawn as one solid line.
 fn special(style: i64) -> bool {
     use print::look::{DASHED, DOTTED, DOUBLE};
@@ -715,14 +714,12 @@ fn stroke_sides(
     let t = sides[0];
     if sides.iter().all(|s| s == &t) && !lines.iter().any(|l| special(*l)) {
         if t.0 > 0.0 {
-            let [tr, br, bl, tl] = radii.map(|v| v.clamp(0.0, 255.0) as u8);
-            let rad = CornerRadius {
-                nw: tl,
-                ne: tr,
-                sw: bl,
-                se: br,
-            };
-            painter.rect_stroke(r, rad, Stroke::new(t.0, t.1), StrokeKind::Inside);
+            painter.rect_stroke(
+                r,
+                corner_radius(radii),
+                Stroke::new(t.0, t.1),
+                StrokeKind::Inside,
+            );
         }
         return;
     }
@@ -768,15 +765,35 @@ type Rasters = std::collections::HashMap<egui::Id, (f64, Placed)>;
 /// Where a raster goes and its texture; `None`: nothing shows.
 type Placed = Option<(Rect, egui::TextureHandle)>;
 
+/// The most pixels kept in [`Rasters`] (64 MB) beside those of the frame.
+const RASTER_PIXELS: usize = 16 << 20;
+/// Pixels along a gradient's texture.
+const GRADIENT_SIDE: f32 = 512.0;
+
 /// Draws a shadow or gradient of the box `r`, as a texture kept while it
-/// is in use.
+/// is in use. A box's gradient is one texture stretched over it whatever
+/// its size; the others are made at the box's size.
 fn raster(painter: &egui::Painter, r: Rect, radii: [f32; 4], oval: bool, p: Paint<'_>) {
     let ctx = painter.ctx();
-    let scale = ctx.pixels_per_point();
-    let b = print::raster::Shape {
-        size: (r.width(), r.height()),
-        radii,
-        oval,
+    let stretched = !oval && matches!(p, Paint::Gradient(_));
+    let (scale, b) = match &p {
+        Paint::Gradient(g) if stretched => {
+            let side = |a: f32, b: f32| if a == b { 1.0 } else { GRADIENT_SIDE };
+            let b = print::raster::Shape {
+                size: (side(g.start.0, g.end.0), side(g.start.1, g.end.1)),
+                radii: [0.0; 4],
+                oval,
+            };
+            (1.0, b)
+        }
+        _ => {
+            let b = print::raster::Shape {
+                size: (r.width(), r.height()),
+                radii,
+                oval,
+            };
+            (ctx.pixels_per_point(), b)
+        }
     };
     let what = match &p {
         Paint::Shadow(s) => format!("{s:?}"),
@@ -807,13 +824,27 @@ fn raster(painter: &egui::Painter, r: Rect, radii: [f32; 4], oval: bool, p: Pain
             let m = d.get_temp_mut_or_default::<Rasters>(store);
             m.retain(|_, e| now - e.0 < 5.0);
             m.insert(key, (now, placed.clone()));
+            let px = |e: &(f64, Placed)| e.1.as_ref().map_or(0, |t| t.1.size().iter().product());
+            let mut total: usize = m.values().map(px).sum();
+            while total > RASTER_PIXELS {
+                let past = m.iter().filter(|e| e.1.0 < now);
+                let Some(k) = past.min_by(|a, b| a.1.0.total_cmp(&b.1.0)).map(|e| *e.0) else {
+                    break;
+                };
+                total -= m.remove(&k).as_ref().map_or(0, px);
+            }
         });
         placed
     });
     if let Some((at, tex)) = placed {
         let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-        let at = at.translate(r.min.to_vec2());
-        painter.image(tex.id(), at, uv, Color32::WHITE);
+        if stretched {
+            let s = egui::epaint::RectShape::filled(r, corner_radius(radii), Color32::WHITE);
+            painter.add(s.with_texture(tex.id(), uv));
+        } else {
+            let at = at.translate(r.min.to_vec2());
+            painter.image(tex.id(), at, uv, Color32::WHITE);
+        }
     }
 }
 
@@ -891,12 +922,113 @@ mod tests {
         assert!(has_state(&style, HOVER) && !has_state(&style, FOCUS));
     }
 
-    /// LAY-04: a field's local fill saved as style « St1 » into
-    /// BaseCraft's theme (`save_style_to_theme`) colours another field
-    /// given that style; a third field keeps the theme's white.
+    fn a_shadow(inset: bool) -> Value {
+        let pt = |value| Length {
+            value,
+            unit: Unit::Pt,
+        };
+        Value::Shadow {
+            inset,
+            color: Rgba {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.5,
+            },
+            x: pt(0.0),
+            y: pt(2.0),
+            blur: pt(4.0),
+            spread: pt(0.0),
+        }
+    }
+
+    /// A theme's inset shadow on `.self` goes with the Inspector's « none »
+    /// on `.inner_border`.
     #[test]
-    fn saved_style_reaches_other_objects() {
-        use fmstore::layouts::{self as fl, Bounds, Prop};
+    fn theme_inner_shadow_switched_off() {
+        let mut theme = Theme::default();
+        let own = std::collections::BTreeMap::from([(prop::BOX_SHADOW, a_shadow(true))]);
+        let rules = fmp12::theme::Rules::from([((SELF, NORMAL), own)]);
+        theme.styles.insert((0, String::new()), rules);
+        let mut style = ObjectStyle::default();
+        assert!(resolve(Some(&theme), &style).fx.shadows[1].is_some());
+        let inner = style.local.entry((INNER_BORDER, NORMAL)).or_default();
+        inner.insert(prop::BOX_SHADOW, Value::None);
+        assert_eq!(resolve(Some(&theme), &style).fx.shadows, [None; 2]);
+    }
+
+    /// A box growing a point a frame: its gradient is one texture, its
+    /// shadows' textures stay within the limit.
+    #[test]
+    fn growing_box_keeps_few_textures() {
+        let ctx = egui::Context::default();
+        let stop = |g: f32| (g, [g, g, g, 1.0]);
+        let mut lk = Look::default();
+        lk.fx.gradient = Some(print::look::Gradient {
+            start: (0.0, 0.0),
+            end: (0.0, 1.0),
+            stops: vec![stop(0.0), stop(1.0)],
+        });
+        let grow = |lk: &Look, from: u32, frames: u32| -> Vec<usize> {
+            for i in from..from + frames {
+                let input = egui::RawInput {
+                    time: Some(f64::from(i) / 60.0),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let r =
+                        Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 1400.0 + i as f32));
+                    lk.paint_under(ui.painter(), r, false);
+                });
+                out.textures_delta.clear();
+            }
+            let tex = ctx.tex_manager();
+            let tex = tex.read();
+            tex.allocated()
+                .filter(|(_, m)| m.name == "raster")
+                .map(|(_, m)| m.size[0] * m.size[1])
+                .collect()
+        };
+        assert_eq!(grow(&lk, 0, 20).len(), 1);
+        lk.fx.shadows[0] = Some(print::look::Shadow {
+            inset: false,
+            color: [0.0, 0.0, 0.0, 0.5],
+            x: 0.0,
+            y: 2.0,
+            blur: 4.0,
+            spread: 0.0,
+        });
+        let kept = grow(&lk, 20, 14);
+        assert!(kept.len() > 2, "{kept:?}");
+        assert!(kept.iter().sum::<usize>() <= 16 << 20, "{kept:?}");
+    }
+
+    /// A shadow set on a field goes into a style saved from it.
+    #[test]
+    fn shadow_saved_in_a_style() {
+        use fmstore::layouts::{Block, Value as V};
+        let raw = fmstore::themes::ObjectStyle::default_for(fmstore::themes::CLASS_FIELD)
+            .encode()
+            .encode();
+        let raw = fmp12::theme::with_local_prop(
+            &raw,
+            SELF,
+            NORMAL,
+            prop::BOX_SHADOW,
+            Some(&a_shadow(false)),
+        );
+        let red = fmstore::themes::ObjectStyle::of(&Block(vec![(5, V::Bytes(raw))])).unwrap();
+        let looks = saved_style(&red);
+        let shadow = |l: &Look| l.fx.shadows[0].map(|s| (s.y, s.blur));
+        assert_eq!(shadow(&looks[0]), Some((2.0, 4.0)));
+        assert_eq!(shadow(&looks[1]), Some((2.0, 4.0)));
+        assert_eq!(shadow(&looks[2]), None);
+    }
+
+    /// The looks of three fields: one with `red`, saved as style « St1 »;
+    /// one given that style; one as the theme has it.
+    fn saved_style(red: &fmstore::themes::ObjectStyle) -> [Look; 3] {
+        use fmstore::layouts::{self as fl, Bounds};
         use fmstore::themes::{self as th, ObjectStyle as Store};
         let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
         let mut f = fmp12::schema_edit::new_file("T").unwrap();
@@ -923,10 +1055,7 @@ mod tests {
                 fl::add_object(&mut f, l, rec, fl::Place::Auto, who, st).unwrap()
             })
             .collect();
-        let mut red = Store::default_for(th::CLASS_FIELD);
-        red.local
-            .insert(fl::PROP_FILL, Prop::Color([1.0, 0.0, 0.0, 1.0]));
-        th::set_object_style(&mut f, l, ids[0], &red, who, st).unwrap();
+        th::set_object_style(&mut f, l, ids[0], red, who, st).unwrap();
         let sid = th::save_style_to_theme(&mut f, l, ids[0], "St1", who, st).unwrap();
         let other = Store {
             custom: Some(sid),
@@ -944,9 +1073,22 @@ mod tests {
             let o = lay.objects.iter().find(|o| o.id == u64::from(id)).unwrap();
             resolve(theme, &ObjectStyle::parse(&o.style_raw))
         };
-        assert_eq!(look(ids[0]).background, Some(Color32::RED));
-        assert_eq!(look(ids[1]).background, Some(Color32::RED));
-        assert_eq!(look(ids[2]).background, Some(Color32::WHITE));
-        assert_eq!(look(ids[2]).borders, [(1.0, Color32::from_gray(153)); 4]);
+        [look(ids[0]), look(ids[1]), look(ids[2])]
+    }
+    /// LAY-04: a field's local fill saved as style « St1 » into
+    /// BaseCraft's theme (`save_style_to_theme`) colours another field
+    /// given that style; a third field keeps the theme's white.
+    #[test]
+    fn saved_style_reaches_other_objects() {
+        use fmstore::layouts::{PROP_FILL, Prop};
+        use fmstore::themes as th;
+        let mut red = th::ObjectStyle::default_for(th::CLASS_FIELD);
+        red.local
+            .insert(PROP_FILL, Prop::Color([1.0, 0.0, 0.0, 1.0]));
+        let looks = saved_style(&red);
+        assert_eq!(looks[0].background, Some(Color32::RED));
+        assert_eq!(looks[1].background, Some(Color32::RED));
+        assert_eq!(looks[2].background, Some(Color32::WHITE));
+        assert_eq!(looks[2].borders, [(1.0, Color32::from_gray(153)); 4]);
     }
 }

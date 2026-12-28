@@ -192,12 +192,13 @@ pub fn style_class(kind: u64) -> Option<u64> {
 
 // ---------------------------------------------------------------- props
 
-/// A property list: repeated field 1 = `{1: n, 3: int}` / `{1: n, 5: colour}`.
+/// A property list: repeated field 1 = `{1: n, 3: int}` / `{1: n, 5: colour}`,
+/// other forms as [`Prop::Other`].
 fn encode_props(props: &BTreeMap<u64, Prop>) -> Block {
     Block(
         props
             .iter()
-            .map(|(&n, &p)| (1, layouts::prop_block(n, p)))
+            .map(|(&n, p)| (1, layouts::prop_block(n, p.clone())))
             .collect(),
     )
 }
@@ -205,7 +206,10 @@ fn encode_props(props: &BTreeMap<u64, Prop>) -> Block {
 fn decode_props(b: &Block) -> Option<BTreeMap<u64, Prop>> {
     b.all(1)
         .map(|v| match v {
-            Value::Bytes(p) => Block::decode(p).as_ref().and_then(layouts::prop_of),
+            Value::Bytes(p) => {
+                let b = Block::decode(p)?;
+                layouts::prop_of(&b).or_else(|| Some((b.int(1)?, Prop::Other(p.clone()))))
+            }
             _ => None,
         })
         .collect()
@@ -244,8 +248,7 @@ impl ObjectStyle {
         }
     }
 
-    /// Field 5 of `record`; `None` without one, or when a property is not
-    /// in the LAY-05 form.
+    /// Field 5 of `record`; `None` without one, or when it does not decode.
     pub fn of(record: &Block) -> Option<Self> {
         let f = record.block(5)?;
         let text = |n| f.bytes(n).map(|b| String::from_utf8_lossy(b).into_owned());

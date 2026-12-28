@@ -942,7 +942,7 @@ pub(crate) mod tests {
         st.states
             .entry((3, 2))
             .or_default()
-            .insert(PROP_TEXT_COLOR, red);
+            .insert(PROP_TEXT_COLOR, red.clone());
         st.states.entry((2, 15)).or_default().insert(PROP_FILL, red);
         let o = ds.layout.objects.iter_mut().find(|o| o.id == 100).unwrap();
         o.style_raw = st.encode().encode();
@@ -968,6 +968,51 @@ pub(crate) mod tests {
             .find(|o| !before.contains(&o.id))
             .unwrap();
         assert_eq!(fmp12::theme::ObjectStyle::parse(&n.style_raw).local, want);
+    }
+
+    /// A shadow (not in the XML) does not take the other overrides nor the
+    /// rotation out of the copy.
+    #[test]
+    fn overrides_copied_beside_a_shadow() {
+        use fmp12::theme::{Length, NORMAL, Rgba, SELF, Unit, Value, prop, with_local_prop};
+        let _one = ONE.lock();
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        let pt = |value| Length {
+            value,
+            unit: Unit::Pt,
+        };
+        let red = Rgba {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
+        let shadow = Value::Shadow {
+            inset: false,
+            color: red,
+            x: pt(0.0),
+            y: pt(2.0),
+            blur: pt(4.0),
+            spread: pt(0.0),
+        };
+        let o = ds.layout.objects.iter_mut().find(|o| o.id == 100).unwrap();
+        for (id, v) in [
+            (prop::BACKGROUND_COLOR, Value::Color(red)),
+            (prop::BOX_SHADOW, shadow),
+            (613, Value::Enum(2700)),
+        ] {
+            o.style_raw = with_local_prop(&o.style_raw, SELF, NORMAL, id, Some(&v));
+        }
+        ds.select([100]);
+        copy_layout(&ds, d, None);
+        let xml = snippet(None).unwrap();
+        assert!(
+            xml.contains("background-color: rgba(100%,0%,0%,1);"),
+            "{xml}"
+        );
+        assert!(xml.contains("rotation=\"2700\""), "{xml}");
     }
 
     /// LAY-04 v1.2 §2.6 with LAY-02 v1.15 §2.11.1: a field with a normal

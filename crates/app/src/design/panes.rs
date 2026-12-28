@@ -1756,8 +1756,8 @@ impl Designer {
         }
         header(ui, at(o, [1.0, 444.0, 256.0, 17.0]), t("Advanced Graphic"));
         group(ui, at(o, [11.0, 473.0, 240.0, 72.0]), t("Effects"));
-        // FORMAT.md §12: the outer shadow on `.self`, the inner one on
-        // `.inner_border`.
+        // The outer shadow on `.self`; the inner one on `.inner_border`,
+        // 🔸 as Claris's templates have inset ones there (in other states).
         for (i, y, name) in [(0, 496.0, t("Outer shadow")), (1, 518.0, t("Inner shadow"))] {
             let now = lk.fx.shadows[i];
             // 🔸 FileMaker's first values are not known.

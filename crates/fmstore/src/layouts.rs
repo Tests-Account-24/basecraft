@@ -2367,12 +2367,15 @@ pub struct Condition {
 }
 
 /// A property value of an effects block.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Prop {
     /// Field 3.
     Int(u64),
     /// Field 5: red, green, blue, alpha, 0 to 1 (four 32-bit floats).
     Color([f64; 4]),
+    /// In an object's style only: a property of another form (a length, a
+    /// shadow), its whole block kept as stored.
+    Other(Vec<u8>),
 }
 
 /// Property numbers (§2.4).
@@ -2452,6 +2455,7 @@ pub(crate) fn prop_of(b: &Block) -> Option<(u64, Prop)> {
 pub(crate) fn prop_block(n: u64, p: Prop) -> Value {
     let mut b = ints(&[(1, n)]);
     match p {
+        Prop::Other(v) => return Value::Bytes(v),
         Prop::Int(v) => b.0.push((3, Value::Int(v))),
         Prop::Color(c) => {
             let c = Block(
@@ -2528,7 +2532,7 @@ impl Effects {
                 self.props
                     .iter()
                     .filter(|p| (p.0 == PROP_ICON_COLOR) == icon)
-                    .map(|&(n, p)| (1, prop_block(n, p)))
+                    .map(|(n, p)| (1, prop_block(*n, p.clone())))
                     .collect(),
             );
             let mut g = ints(&[(1, kind), (2, 1)]);
@@ -2549,7 +2553,7 @@ impl Effects {
     }
 
     pub fn prop(&self, n: u64) -> Option<Prop> {
-        self.props.iter().find(|p| p.0 == n).map(|p| p.1)
+        self.props.iter().find(|p| p.0 == n).map(|p| p.1.clone())
     }
 
     /// v1.2 §2.5: the condition's checkbox is ticked (mask bit 1). A

@@ -5933,7 +5933,8 @@ fn paint_object(
             let h = (r.height() - bt - bb) / rows as f32;
             let theme = doc.db.themes.iter().find(|t| t.number == l.theme);
             let style = ObjectStyle::parse(&o.style_raw);
-            if let Some(row) = look::portal_row(theme, &style, 0, false) {
+            let skip = first.saturating_sub(1) as usize;
+            if let Some(row) = look::portal_row(theme, &style, skip, false) {
                 let top = r.top() + bt;
                 let row_box = Rect::from_x_y_ranges((r.left() + bw)..=right, top..=top + h);
                 row.paint_box(painter, row_box);

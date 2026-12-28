@@ -101,8 +101,11 @@ pub fn style(lk: &Look, kind: u64) -> RenderStyle {
     };
     let [top, right, bottom, left] = [0, 1, 2, 3].map(|i| f64::from(lk.padding[i] + more[i]));
     RenderStyle {
-        // A gradient is painted under the box instead ([`draw`]).
-        fill: lk.background.filter(|_| lk.fx.gradient.is_none()).map(rgb),
+        // A gradient or a translucent fill is painted under the box
+        // instead ([`draw`]).
+        fill: (lk.background)
+            .filter(|c| lk.fx.gradient.is_none() && c.a() == 255)
+            .map(rgb),
         border: side.or((kind == LINE).then_some(pdf::Stroke {
             width: 1.0,
             rgb: rgb(lk.color),
@@ -252,6 +255,14 @@ pub fn draw(
     if boxed {
         let oval = o.kind == OVAL;
         lk.paint_under(painter, r, oval);
+        let clear = |c: &Color32| lk.fx.gradient.is_none() && c.a() < 255;
+        if let Some(bg) = lk.background.filter(clear) {
+            if oval {
+                painter.add(egui::Shape::ellipse_filled(r.center(), r.size() / 2.0, bg));
+            } else if o.kind != LINE {
+                painter.rect_filled(r, lk.corners(), bg);
+            }
+        }
         for it in boxes {
             paint(painter, it, &[]);
         }
@@ -459,6 +470,16 @@ pub fn paint(painter: &egui::Painter, it: &DisplayItem, fonts: &[Arc<Font>]) {
                     }
                 }
             }
+        }
+        Shape::Faded { alpha, shape } => {
+            let mut p = painter.clone();
+            p.multiply_opacity(*alpha as f32);
+            let it = DisplayItem {
+                object: it.object,
+                clip: it.clip,
+                shape: (**shape).clone(),
+            };
+            paint(&p, &it, fonts);
         }
         Shape::Rotated {
             bounds,
@@ -737,6 +758,34 @@ fn block(p: &egui::Painter, b: &pdf::TextBlock, fonts: &[Arc<Font>]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 2 % black fill stays see-through on a rectangle.
+    #[test]
+    fn translucent_fill_drawn() {
+        let bg = Color32::from_black_alpha(5);
+        let lk = Look {
+            background: Some(bg),
+            ..Look::default()
+        };
+        let o = LayoutObject {
+            kind: fmstore::layouts::OBJ_RECTANGLE,
+            ..Default::default()
+        };
+        let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(50.0, 20.0));
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            draw(ui.painter(), &o, &lk, r, None, true);
+        });
+        out.textures_delta.clear();
+        let fills: Vec<Color32> = (out.shapes.iter())
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(x) if x.rect == r => Some(x.fill),
+                _ => None,
+            })
+            .filter(|c| c.a() > 0)
+            .collect();
+        assert_eq!(fills, [bg]);
+    }
 
     /// §2.6: the text box is the bounds less the border and the padding;
     /// the box is one rectangle with the border inside the bounds.

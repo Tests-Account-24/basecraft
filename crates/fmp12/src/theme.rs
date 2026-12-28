@@ -311,6 +311,15 @@ impl Value {
     }
 }
 
+/// The value of a property message `{1: id, <wire field>: value}`.
+fn prop_value(p: &Msg<'_>) -> Option<Value> {
+    p.0.iter().find(|(f, _)| *f != 1).map(|(f, v)| match v {
+        crate::pb::Value::Varint(x) => Value::Enum(*x as i64),
+        crate::pb::Value::Bytes(b) => value(*f, b),
+        _ => Value::Raw(*f, Vec::new()),
+    })
+}
+
 /// Decodes a rule list: repeated `1: {1: element, 2: state, 3: {repeated 1: property}}`.
 pub fn rules(b: &[u8]) -> Rules {
     let mut out = Rules::new();
@@ -319,12 +328,7 @@ pub fn rules(b: &[u8]) -> Rules {
         let props = out.entry(key).or_default();
         for p in r.msg(3).unwrap_or_default().msgs(1) {
             let Some(id) = p.uint(1) else { continue };
-            let v = p.0.iter().find(|(f, _)| *f != 1).map(|(f, v)| match v {
-                crate::pb::Value::Varint(x) => Value::Enum(*x as i64),
-                crate::pb::Value::Bytes(b) => value(*f, b),
-                _ => Value::Raw(*f, Vec::new()),
-            });
-            if let Some(v) = v {
+            if let Some(v) = prop_value(&p) {
                 props.insert(id as u32, v);
             }
         }
@@ -438,7 +442,10 @@ impl Theme {
     }
 }
 
-/// The element row `n` (from 0) of a portal in `style` is drawn with, over
+/// The element row `n` of a portal in `style` is drawn with, `n` counted
+/// from 0 at the first related record whatever the portal's initial row
+/// (LAY-08 §2.5's portal, from row 2, tints its 1st, 3rd and 5th; VIS-01's,
+/// from row 1, its 2nd), over
 /// the portal's own box (LAY-02 §2.6's row states): [`ROW_ACTIVE`] for the
 /// active one unless its state is off (`620`), [`ROW_ALT`] for every second
 /// row with the alternate state on (`610`; VIS-01 §5: row 2 of 3), else
@@ -539,7 +546,11 @@ pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
 /// Field 3 is a whole-point length on lengths, a pair on radii.
 fn store_styles(styles: &[fmstore::themes::Style]) -> BTreeMap<(u32, String), Rules> {
     use fmstore::layouts::Prop;
-    let value = |id: u64, p: Prop| match p {
+    let value = |id: u64, p: &Prop| match *p {
+        Prop::Other(ref b) => Msg::parse(b)
+            .as_ref()
+            .and_then(prop_value)
+            .unwrap_or(Value::None),
         Prop::Color([r, g, b, a]) => Value::Color(Rgba {
             r: r as f32,
             g: g as f32,
@@ -563,7 +574,7 @@ fn store_styles(styles: &[fmstore::themes::Style]) -> BTreeMap<(u32, String), Ru
     styles
         .iter()
         .map(|s| {
-            let props = s.props.iter().map(|(&n, &p)| (n as u32, value(n, p)));
+            let props = s.props.iter().map(|(&n, p)| (n as u32, value(n, p)));
             let key = (s.class as u32, s.custom.clone().unwrap_or_default());
             (key, Rules::from([((SELF, NORMAL), props.collect())]))
         })
