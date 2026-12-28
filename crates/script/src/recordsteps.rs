@@ -60,7 +60,10 @@ impl Records for Recs<'_> {
         let db = self.host.db();
         let may = match (op, rec) {
             // With the related records that go with it.
-            (RecordOp::Delete, Some(r)) => !db.deletable(table, &[r]).is_empty(),
+            (RecordOp::Delete, Some(r)) if db.deletable(table, &[r]).is_empty() => {
+                return Err(db.delete_error(table, &[r]) as u16);
+            }
+            (RecordOp::Delete, Some(_)) => true,
             _ => db.can(a, table, rec),
         };
         if may {
@@ -224,7 +227,7 @@ impl Recs<'_> {
         // another record by now.
         if !cascade || r >= t.records.len() {
             self.drop_missing();
-        } else if let Err(code) = self.e.delete_foreign(self.host, table, &[r]) {
+        } else if let Err(code) = self.e.delete_records(self.host, table, &[r], true) {
             self.host.db().access.denied = Some(code);
         }
         Ok(())

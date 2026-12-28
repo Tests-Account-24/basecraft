@@ -662,6 +662,23 @@ impl App {
         hit
     }
 
+    /// [`Self::open_elsewhere`] for the records a deletion takes here and
+    /// in other files.
+    // ponytail: this file's own records open in its other windows go, as
+    // when a relationship of this file alone deletes them.
+    pub(crate) fn chain_elsewhere(&mut self, doomed: &[(u32, usize, u32)]) -> bool {
+        let (taken, files) = (self.taken(), self.open_in_other_files());
+        let other = |t: u32| fmp12::graph::external_source(t).is_some();
+        let open = |&(t, _, id): &(u32, usize, u32)| {
+            files.contains(&(t, id)) || other(t) && taken.contains(&(t, id))
+        };
+        let hit = !taken.is_empty() && doomed.iter().any(open);
+        if hit {
+            self.messages.push((String::new(), tr(ELSEWHERE).into()));
+        }
+        hit
+    }
+
     /// Typing changed record `at` of the layout or one of its related
     /// records while another window has it open: the values come back.
     /// True when nothing typed is left.

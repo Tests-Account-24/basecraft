@@ -141,9 +141,15 @@ All notable changes to BaseCraft are listed here. The format follows
 - Large tables: typing in a field, typing next to a large portal and lookups
   are much faster. Opening a file and saving after each commit take about a
   third of the time (measured with 60,000 records).
-- Deleting a record of another file is refused (200) when its table's cascades
-  reach a further file, whose related records would have been left behind. Open
-  that file to delete there.
+- Deleting a record also deletes the related records of further files, however
+  many files the relationships go through, each file under its own account. All or
+  nothing: a missing file gives 110, a refused record 200, and nothing is deleted.
+  A file that needs a login, or is protected, is asked about first (a script gets
+  110).
+- Delete All and Delete Found Records delete nothing (200) when a related record
+  may not be deleted; before, the other records went.
+- When writing one of several files fails, those already written are put back.
+- `basecraft-cli` refuses (110) a deletion that leads to another file.
 - Replace Field Contents, Relookup Field Contents and Revert Record ask first
   when the step is « With dialog: On »; Cancel gives error 1.
 - Save a Copy as, Save Records as PDF and Save Records as Excel accept

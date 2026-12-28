@@ -886,6 +886,13 @@ fn extension(f: Format) -> &'static str {
     }
 }
 
+/// Whether some of `doomed` ([`engine::Database::doomed_records`]) are
+/// other files' records.
+fn in_other_files(doomed: &[(u32, usize, u32)]) -> bool {
+    let other = |d: &(u32, usize, u32)| fmp12::graph::external_source(d.0).is_some();
+    doomed.iter().any(other)
+}
+
 impl App {
     /// Fields of the current layout's table on the layout, in the layout's
     /// tab order (APP-12 §2.3), then the others in layout order (top to
@@ -1140,12 +1147,26 @@ impl App {
     /// Delete Record on a portal row's record `r` of table `t`: part of the
     /// edit of the layout's record, which Revert Record undoes (FileMaker
     /// 26).
-    fn delete_row(&mut self, t: u32, r: usize) {
+    pub(crate) fn delete_row(&mut self, t: u32, r: usize) {
+        let ids = self.record_ids(t, &[r]);
+        let again = move |a: &mut App| {
+            if let [r] = a.records_with(t, &ids)[..] {
+                a.delete_row(t, r);
+            }
+        };
+        if !self.reach(t, &[r], again) {
+            return;
+        }
+        let was = self.editing;
         if self.editing.is_none() {
             self.editing = self.layout_record();
         }
         let lines = self.m8.lines.clone();
-        for (t, rec) in self.remove_records(t, &[r]) {
+        let gone = self.remove_records(t, &[r]);
+        if gone.is_none() {
+            self.editing = was;
+        }
+        for (t, rec) in gone.unwrap_or_default() {
             match lines.iter().find(|l| (l.0, l.1) == (t, rec.id)) {
                 // Added in this edit: gone for good.
                 Some((.., None)) => {}
@@ -1162,14 +1183,28 @@ impl App {
     /// Deletes records (indexes into the current table) and the related
     /// records their relationships delete; found sets keep the rest.
     pub(crate) fn delete_records(&mut self, records: &[usize]) {
-        let Some(t) = self.table() else { return };
+        if let Some(t) = self.table() {
+            self.delete_from(t, records);
+        }
+    }
+
+    /// [`Self::delete_records`] of table `t`.
+    pub(crate) fn delete_from(&mut self, t: u32, records: &[usize]) {
+        let ids = self.record_ids(t, records);
+        let again = move |a: &mut App| {
+            let records = a.records_with(t, &ids);
+            a.delete_from(t, &records);
+        };
+        if !self.reach(t, records, again) {
+            return;
+        }
         // OnWindowTransaction reads the records before they go.
         let may = self.deletable(t, records);
         let queued = self.trigger_queue.len();
         if !may.is_empty() {
             self.window_transaction("Deleted", t, &may);
         }
-        if self.remove_records(t, records).is_empty() {
+        if self.remove_records(t, records).is_none() {
             self.trigger_queue.truncate(queued);
         }
     }
@@ -1214,47 +1249,78 @@ impl App {
         self.revert_lines(None);
     }
 
-    /// Removes the records of `t` the account may delete; every window's
-    /// found sets keep the rest. The records gone, by table.
+    /// Not all of `records` of `t` can be deleted: the alert.
+    fn delete_refused(&mut self, t: u32, records: &[usize]) {
+        let Some(d) = self.doc.as_mut() else { return };
+        let code = d.db.delete_error(t, records);
+        let own = |r: &usize| d.db.can(engine::Action::Delete, t, Some(*r));
+        let chain = d.db.chain(t, records).unwrap_or_default();
+        let text = if code == engine::TABLES_MISSING {
+            crate::external_ui::missing_tables()
+        } else if records.iter().all(own) && in_other_files(&chain) {
+            crate::external_ui::chain_denied()
+        } else {
+            d.db.access.denied = Some(code);
+            return;
+        };
+        self.messages.push((String::new(), text.into()));
+    }
+
+    /// Why `doomed`, some of them in other files, cannot all go now: a
+    /// record open in another window, or this file is read-only.
+    fn chain_busy(&mut self, doomed: &[(u32, usize, u32)]) -> bool {
+        if self.chain_elsewhere(doomed) {
+            return true;
+        }
+        let own = |d: &(u32, usize, u32)| fmp12::graph::external_source(d.0).is_none();
+        let why = (self.external.own_read_only()).filter(|_| doomed.iter().any(own));
+        let busy = why.is_some();
+        self.messages.extend(why.map(|text| (String::new(), text)));
+        busy
+    }
+
+    /// Removes the records of `t` the account may delete, with what their
+    /// relationships delete; every window's found sets keep the rest. This
+    /// file's records gone, by table; `None` when none went anywhere.
     pub(crate) fn remove_records(
         &mut self,
         t: u32,
         records: &[usize],
-    ) -> Vec<(u32, engine::Record)> {
-        let ids = self.found_ids();
-        let open = self.open_ids();
+    ) -> Option<Vec<(u32, engine::Record)>> {
         let may = self.deletable(t, records);
-        let Some(d) = self.doc.as_mut() else {
-            return Vec::new();
-        };
         if may.len() < records.len() {
-            d.db.access.denied = Some(engine::RECORD_DENIED);
+            self.delete_refused(t, records);
         }
-        let doomed = d.db.doomed_records(t, &may, true);
-        if doomed
-            .iter()
-            .any(|d| fmp12::graph::external_source(d.0).is_some())
-        {
+        let doomed = self.doc.as_mut()?.db.doomed_records(t, &may, true);
+        if doomed.is_empty() {
+            return None;
+        }
+        if in_other_files(&doomed) {
+            if self.chain_busy(&doomed) {
+                return None;
+            }
             // The other files' go first: refused, nothing goes. They wait
             // for the commit when the record being edited stays.
-            let was = d.db.external.clone();
-            let mut ok = false;
-            self.change_foreign(|db| ok = db.delete_doomed_foreign(&doomed).is_some());
+            let open = self.open_ids();
             let stays = (self.editing).is_some_and(|e| !doomed.iter().any(|d| (d.0, d.1) == e));
-            if ok && !stays && !self.commit_foreign() {
-                self.change_foreign(|db| db.external = was);
-                ok = false;
+            let db = &mut self.doc.as_mut()?.db;
+            let (was, at) = (db.external.clone(), script::foreign_ids(db));
+            let ok = db.delete_doomed_foreign(&doomed).is_some();
+            if !ok || !stays && !self.commit_foreign() {
+                self.doc.as_mut()?.db.external = was;
+                // Nothing of a record of another file is left to revert.
+                if fmp12::graph::external_source(t).is_some()
+                    && let Some((text, _)) = self.alert.take()
+                {
+                    self.messages.push((String::new(), text));
+                }
+                return None;
             }
-            if !ok {
-                self.find_open(open);
-                self.restore_found(ids);
-                return Vec::new();
-            }
+            // No window's found set follows before that.
+            self.foreign_moved(at, open);
         }
-        let Some(d) = self.doc.as_mut() else {
-            return Vec::new();
-        };
-        let gone = d.db.take_doomed(&doomed);
+        let (ids, open) = (self.found_ids(), self.open_ids());
+        let gone = self.doc.as_mut()?.db.take_doomed(&doomed);
         let at: Vec<_> = gone.iter().map(|(t, r, x)| (*t, *r, x.id)).collect();
         for (t, del) in script::by_table(&at) {
             self.back_windows_forget(t, &del);
@@ -1263,7 +1329,7 @@ impl App {
         self.restore_found(ids);
         self.settle_lines();
         self.dirty |= !gone.is_empty();
-        gone.into_iter().map(|(t, _, x)| (t, x)).collect()
+        Some(gone.into_iter().map(|(t, _, x)| (t, x)).collect())
     }
 
     /// Records › Delete Record…: asks first, as FileMaker does. With a

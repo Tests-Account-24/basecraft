@@ -642,6 +642,16 @@ pub trait Host {
             false => Ok(()),
         }
     }
+    /// Before a deletion of `records` of `table`: opens the further files
+    /// its cascades lead to ([`Database::reach`]), asking the user nothing.
+    /// A host that opens none (the default) has the deletion refused.
+    fn reach(&mut self, table: u32, records: &[usize]) {
+        let _ = (table, records);
+    }
+    /// Whether the open file itself cannot be written now.
+    fn read_only(&mut self) -> bool {
+        false
+    }
     /// Perform Find found `found` records with `requests` on occurrence
     /// `to`: FND-08 records it in the recent finds (the host's file).
     fn find_performed(&mut self, to: u32, requests: &[Request], found: usize) {
@@ -2476,7 +2486,18 @@ impl Engine {
         let foreign = |t: u32| fmp12::graph::external_source(t).is_some();
         let mut out = Vec::new();
         if doomed.iter().any(|d| foreign(d.0)) {
-            if now && let Err(code) = self.commit_open_foreign(host) {
+            // All of it is checked first, in every file.
+            let free = match doomed.iter().any(|d| !foreign(d.0)) && host.read_only() {
+                true => Err(fmstore::recover::FILE_LOCKED.into()),
+                false => by_table(doomed)
+                    .into_iter()
+                    .try_for_each(|(t, rows)| self.free(host, t, &rows)),
+            };
+            let ready = free.and_then(|()| match now {
+                true => self.commit_open_foreign(host),
+                false => Ok(()),
+            });
+            if let Err(code) = ready {
                 host.db().access.denied = Some(code);
                 return out;
             }
@@ -2508,27 +2529,18 @@ impl Engine {
     /// Another file's stay in that file until the commit; `removed` has
     /// their ids alone, [`Database::undo_foreign`] brings them back.
     fn delete_row(&mut self, host: &mut dyn Host, table: u32, r: usize) -> Result<(), u32> {
-        let foreign = host.db().foreign(table).is_some();
-        if !foreign && host.db().deletable(table, &[r]).is_empty() {
-            return self.delete_records(host, table, &[r], true);
-        }
+        host.reach(table, &[r]);
         let me = host.window().id;
+        host.db().access.denied = None;
         let db = host.db();
         let before: Vec<_> = (self.opened(me).into_iter())
             .filter_map(|(t, r, was)| Some(((t, db.table(t)?.records.get(r)?.id), was)))
             .collect();
-        let gone = if foreign {
-            let ids = foreign_ids(db);
-            let gone = db.delete_record(table, r);
-            if let Some(code) = db.last_denied() {
-                return Err(code);
-            }
-            self.moved_foreign(host, &ids);
-            gone.into_iter().map(id_alone).collect()
-        } else {
-            let doomed = db.doomed_records(table, &[r], true);
-            self.remove_doomed(host, &doomed, false)
-        };
+        let doomed = db.doomed_records(table, &[r], true);
+        let gone = self.remove_doomed(host, &doomed, false);
+        if let Some(code) = host.db().last_denied() {
+            return Err(code);
+        }
         for (t, rec) in gone {
             match before.iter().find(|o| o.0 == (t, rec.id)) {
                 // Created in this edit: gone for good.
@@ -2548,6 +2560,9 @@ impl Engine {
             x.0 == me && fmp12::graph::external_source(x.1).is_some()
         };
         let (table, _, r) = Self::context(host);
+        if let Some(r) = r {
+            host.reach(table, &[r]);
+        }
         if self.removed.iter().any(row) && host.db().can(engine::Action::Delete, table, r) {
             self.commit_foreign(host, false)?;
             let done: Vec<_> = self.removed.extract_if(.., |x| row(x)).collect();
@@ -2578,15 +2593,13 @@ impl Engine {
         records: &[usize],
         cascade: bool,
     ) -> Result<(), u32> {
-        let db = host.db();
-        if db.foreign(table).is_some() {
+        if cascade {
+            host.reach(table, records);
+        } else if host.db().foreign(table).is_some() {
             // Truncate Table names a table of its own file.
-            return match cascade {
-                true => self.delete_foreign(host, table, records),
-                false => Err(engine::RECORD_DENIED),
-            };
+            return Err(engine::RECORD_DENIED);
         }
-        db.access.denied = None;
+        host.db().access.denied = None;
         let gone = self.remove_records(host, table, records, cascade);
         let me = host.window().id;
         self.touched(me, gone.iter().map(|(t, x)| (*t, x.id)), false);
@@ -3273,23 +3286,6 @@ impl Engine {
         self.moved_foreign(host, &ids);
         host.db().access.denied = denied;
         Ok(())
-    }
-
-    /// [`Self::delete_records`] in another file's table.
-    fn delete_foreign(
-        &mut self,
-        host: &mut dyn Host,
-        table: u32,
-        records: &[usize],
-    ) -> Result<(), u32> {
-        let mut gone = Vec::new();
-        self.bulk_foreign(host, table, records, true, |_, host| {
-            gone = host.db().delete_records(table, records);
-            Ok(())
-        })?;
-        let me = host.window().id;
-        self.touched(me, gone, false);
-        host.db().last_denied().map_or(Ok(()), Err)
     }
 
     /// Replace Field Contents on field `f` of `records`

@@ -12,6 +12,7 @@
 //! [`Database::revert_foreign`] drops them. Without an origin
 //! ([`Database::into_external`] alone) the tables are read-only.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -32,6 +33,176 @@ use crate::{
 /// error that keeps one closed: 100 file missing, 212 login refused…
 pub type ExternalFiles = BTreeMap<u32, Result<Arc<Database>, u32>>;
 
+/// FileMaker's error for a deletion whose related records are in a file
+/// that is missing (SCH-05 §2.10, X45).
+pub const TABLES_MISSING: u32 = 110;
+
+/// The further files a cascading delete reached (SCH-05 §2.10): this file
+/// shows none of their tables, another file's relationships lead to them.
+/// Each is in [`Database::external`] under a key no data source here has,
+/// so its changes are written, reverted and rolled back with the others'.
+#[derive(Debug, Clone, Default)]
+pub struct Reached {
+    files: BTreeSet<u32>,
+    /// The file a data source leads to, by (file it is defined in, source);
+    /// `None` when it cannot be used. A file is 0 for this one, else its
+    /// key in [`Database::external`].
+    routes: BTreeMap<(u32, u32), Option<u32>>,
+}
+
+/// A file for a data source of another one ([`Database::reach`]): its key,
+/// and its database when it was not open yet.
+pub type Further = Option<(u32, Option<Database>)>;
+
+/// Why the records a deletion takes are not known.
+pub(crate) enum Stop {
+    /// The data source (file, source) was not looked for yet.
+    Unopened(u32, u32),
+    Missing,
+}
+
+/// The table id here of table `table` of file `file` (0: this one).
+fn table_in(file: u32, table: u32) -> u32 {
+    match file {
+        0 => native_id(table),
+        _ => external_id(file, native_id(table)),
+    }
+}
+
+/// Follows the relationships that delete related records, each file by its
+/// own graph (SCH-05 §2.10). What the accounts may not view is followed
+/// too: their file refuses its deletion, no record is left with no parent.
+// ponytail: a file whose relationships leave it is copied once per
+// deletion; follow them in place if large files make that slow.
+pub(crate) struct Chains<'a> {
+    db: &'a Database,
+    /// The files copied with the real records of those they lead to, and
+    /// which of their data sources have them.
+    graphs: BTreeMap<u32, Database>,
+    shown: BTreeSet<(u32, u32)>,
+}
+
+impl<'a> Chains<'a> {
+    pub(crate) fn new(db: &'a Database) -> Self {
+        Chains {
+            db,
+            graphs: BTreeMap::new(),
+            shown: BTreeSet::new(),
+        }
+    }
+
+    fn file(&self, file: u32) -> Option<&'a Database> {
+        match file {
+            0 => Some(self.db),
+            _ => Some(&self.db.view(file)?.1.now),
+        }
+    }
+
+    /// The file data source `source` of `file` leads to.
+    fn route(&self, file: u32, source: u32) -> Result<u32, Stop> {
+        let to = match (file, source) {
+            (_, 0) => Some(file),
+            (0, _) => matches!(self.db.external.get(&source), Some(Ok(_))).then_some(source),
+            _ => *(self.db.reached.routes.get(&(file, source)))
+                .ok_or(Stop::Unopened(file, source))?,
+        };
+        to.ok_or(Stop::Missing)
+    }
+
+    /// `records` of `table`, then every record that goes with them, once
+    /// each: (table, index, record id).
+    pub(crate) fn follow(
+        &mut self,
+        table: u32,
+        records: &[usize],
+    ) -> Result<Vec<(u32, usize, u32)>, Stop> {
+        let mut gone: Vec<(u32, usize, u32)> = Vec::new();
+        let mut at: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
+        let db = self.db;
+        let mut add = |gone: &mut Vec<(u32, usize, u32)>, t: u32, r: usize| {
+            if let Some(rec) = db.table(t).and_then(|t| t.records.get(r))
+                && at.entry(t).or_default().insert(r)
+            {
+                gone.push((t, r, rec.id));
+            }
+        };
+        records.iter().for_each(|&r| add(&mut gone, table, r));
+        // Nothing moves until the end: indexes stay good while following.
+        // The records found last are followed together, one pass over a
+        // related table for all of them.
+        let _file = ForFile::enter();
+        let mut done = 0;
+        while done < gone.len() {
+            let mut last: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+            for &(t, r, _) in &gone[done..] {
+                last.entry(t).or_default().push(r);
+            }
+            done = gone.len();
+            let mut files: BTreeSet<u32> = last
+                .keys()
+                .map(|t| external_source(*t).unwrap_or(0))
+                .collect();
+            // This file's relationships hold for the other files' records it
+            // shows; another file's for its own.
+            files.insert(0);
+            for file in files {
+                let Some(own) = self.file(file) else { continue };
+                for rel in &own.relationships {
+                    for (a, b, delete) in [
+                        (rel.left, rel.right, rel.right_cascade_delete()),
+                        (rel.right, rel.left, rel.left_cascade_delete()),
+                    ] {
+                        let to = |id: u32| own.occurrences.iter().find(|o| o.id == id);
+                        let (Some(oa), Some(ob), true) = (to(a), to(b), delete) else {
+                            continue;
+                        };
+                        if file != 0 && oa.source() != 0 {
+                            continue;
+                        }
+                        let Ok(from) = self.route(file, oa.source()) else {
+                            continue;
+                        };
+                        let Some(from) = last.get(&table_in(from, oa.base_table)) else {
+                            continue;
+                        };
+                        let into = self.route(file, ob.source())?;
+                        let ends = [oa.source(), ob.source()];
+                        let graph = self.graph(file, own, ends);
+                        for j in graph.hop(a, from, b, rel) {
+                            add(&mut gone, table_in(into, ob.base_table), j);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(gone)
+    }
+
+    /// `file` (`own`) with the real records of the files its data sources
+    /// `ends` lead to, by the ids `own` has for them.
+    fn graph(&mut self, file: u32, own: &'a Database, ends: [u32; 2]) -> Cow<'_, Database> {
+        for source in ends.into_iter().filter(|s| *s != 0) {
+            let Ok(to) = self.route(file, source) else {
+                continue;
+            };
+            let whole = file == 0 && !self.db.view(source).is_some_and(|(v, o)| o.conceals(v));
+            let Some(other) = self.file(to).filter(|_| !whole) else {
+                continue;
+            };
+            if self.shown.insert((file, source)) {
+                let mut other = other.clone();
+                other.external.clear();
+                let g = self.graphs.entry(file).or_insert_with(|| own.clone());
+                let other = other.shown_to(source, &g.locale, true);
+                g.external.insert(source, Ok(Arc::new(other)));
+                g.joins = Default::default();
+                g.recalc = Default::default();
+            }
+        }
+        Cow::Borrowed(self.graphs.get(&file).unwrap_or(own))
+    }
+}
+
 /// The other file as it is written.
 #[derive(Debug, Clone)]
 pub struct Origin {
@@ -51,6 +222,9 @@ pub struct Origin {
     drafts: BTreeSet<(u32, usize)>,
     /// Many records are being changed ([`Database::foreign_batch`]).
     batch: bool,
+    /// How far down a cascading delete it is: written before the files that
+    /// led to it.
+    depth: usize,
 }
 
 type Opened = BTreeMap<(u32, u32), Open>;
@@ -115,37 +289,23 @@ impl Origin {
             })
     }
 
-    /// Whether deleting records of `table` may delete some of a further
-    /// file, which is not opened: they would stay with no parent.
-    // ponytail: refused for the whole table, whatever its records; open
-    // that file to delete there.
-    fn cascades_beyond(&self, table: u32) -> bool {
-        let db = &self.now;
-        let to = |id: u32| db.occurrences.iter().find(|o| o.id == id);
-        if db.occurrences.iter().all(|o| o.source() == 0) {
-            return false;
-        }
-        let (mut seen, mut next) = (BTreeSet::from([table]), vec![table]);
-        while let Some(t) = next.pop() {
-            for rel in &db.relationships {
-                for (a, b, delete) in [
-                    (rel.left, rel.right, rel.right_cascade_delete()),
-                    (rel.right, rel.left, rel.left_cascade_delete()),
-                ] {
-                    let from = to(a).is_some_and(|o| o.source() == 0 && o.base_table == t);
-                    let Some(o) = to(b).filter(|_| delete && from) else {
-                        continue;
-                    };
-                    if o.source() != 0 {
-                        return true;
-                    }
-                    if seen.insert(o.base_table) {
-                        next.push(o.base_table);
-                    }
-                }
-            }
-        }
-        false
+    /// Whether records of `table` can be deleted: not when the privilege
+    /// that decides may read a further file, which its calculation is not
+    /// given.
+    fn deletes(&self, table: u32) -> bool {
+        let limit = |s: &security::Session| {
+            let set = s.privileges();
+            set.limit(table, Action::Delete as usize).is_some()
+        };
+        self.now.alone() || !self.now.session().is_some_and(limit)
+    }
+
+    /// Whether `view`, this file as shown, lacks some of its records or
+    /// values.
+    fn conceals(&self, view: &Database) -> bool {
+        let no = |t: u32, f: u32| self.now.field_access(t, f) == security::NO_ACCESS;
+        !view.access.hidden.is_empty()
+            || (self.now.tables.iter()).any(|t| t.fields.iter().any(|f| no(t.id, f.id)))
     }
 
     /// [`Database::validation_message`] of the view's `table`.
@@ -297,6 +457,7 @@ impl Database {
             opens: 0,
             drafts: BTreeSet::new(),
             batch: false,
+            depth: 0,
         };
         let mut view = self.into_external(source, locale);
         view.origin = Some(Box::new(origin));
@@ -365,16 +526,22 @@ impl Database {
     /// The origin of `table`, another file's, when its records can be
     /// changed.
     pub(crate) fn origin_of(&self, table: u32) -> Option<&Origin> {
-        external_source(table)?;
-        let o = self.foreign(table).unwrap_or(self).origin.as_deref()?;
+        let o = self.any_origin(table)?;
         o.writes(native_id(table)).then_some(o)
+    }
+
+    fn any_origin(&self, table: u32) -> Option<&Origin> {
+        external_source(table)?;
+        self.foreign(table).unwrap_or(self).origin.as_deref()
     }
 
     pub(crate) fn origin_can(&self, action: Action, table: u32, record: Option<usize>) -> bool {
         let t = native_id(table);
-        self.origin_of(table).is_some_and(|o| {
-            o.now.can(action, t, record) && !(action == Action::Delete && o.cascades_beyond(t))
-        })
+        let o = match action {
+            Action::Delete => self.any_origin(table).filter(|o| o.deletes(t)),
+            _ => self.origin_of(table),
+        };
+        o.is_some_and(|o| o.now.can(action, t, record))
     }
 
     /// The access of a field that can be changed; `None` where it is only
@@ -542,58 +709,87 @@ impl Database {
         });
     }
 
-    /// Those of `records` of another file's table, which its account may
-    /// delete, that can go: with their cascades there. One whose deletion
-    /// a relationship of this file would follow stays.
-    pub(crate) fn deletable_foreign(&self, table: u32, records: &[usize]) -> Vec<usize> {
-        let Some(o) = self.origin_of(table) else {
-            return Vec::new();
-        };
-        let mut out = o.now.deletable(native_id(table), records);
-        let _file = ForFile::enter();
-        let cascades = |rs: &[usize]| {
-            self.relationships.iter().any(|rel| {
-                [
-                    (rel.left, rel.right, rel.right_cascade_delete()),
-                    (rel.right, rel.left, rel.left_cascade_delete()),
-                ]
-                .into_iter()
-                .any(|(a, b, delete)| {
-                    delete
-                        && self.table_of(a).is_some_and(|x| x.id == table)
-                        && !self.hop(a, rs, b, rel).is_empty()
-                })
-            })
-        };
-        if cascades(&out) {
-            out.retain(|&r| !cascades(&[r]));
-        }
-        out
+    /// Whether no occurrence shows another file's table.
+    pub(crate) fn alone(&self) -> bool {
+        self.occurrences.iter().all(|o| o.source() == 0)
     }
 
-    /// [`Database::delete_records`] in another file's table, with the
-    /// cascades of that file's own relationships: pending there.
-    pub(crate) fn delete_foreign(&mut self, table: u32, records: &[usize]) -> Vec<(u32, u32)> {
-        let n = self.table(table).map_or(0, |t| t.records.len());
-        let asked: Vec<usize> = records.iter().copied().filter(|&r| r < n).collect();
-        let may = self.deletable(table, &asked);
-        if may.len() < asked.len() {
-            self.access.denied = Some(RECORD_DENIED);
+    /// Whether a relationship deletes records of another file's table.
+    pub fn deletes_further(&self) -> bool {
+        let other = |id: u32| (self.occurrences.iter()).any(|o| o.id == id && o.source() != 0);
+        self.relationships.iter().any(|r| {
+            r.right_cascade_delete() && other(r.right) || r.left_cascade_delete() && other(r.left)
+        })
+    }
+
+    /// Before a deletion of `records` of `table`: `open` is asked for each
+    /// further file its cascades lead to (SCH-05 §2.10), given the file
+    /// that has the data source, the source, and the key the file takes if
+    /// it was not open. It answers with the key of the file (0: this one).
+    /// Nothing is deleted.
+    pub fn reach(
+        &mut self,
+        table: u32,
+        records: &[usize],
+        open: &mut dyn FnMut(u32, u32, u32) -> Further,
+    ) {
+        if self.alone() {
+            return;
         }
-        if may.is_empty() {
+        for s in self.pending_sources() {
+            self.absorb(s, None);
+        }
+        let can = |r: &usize| self.can(Action::Delete, table, Some(*r));
+        let records: Vec<usize> = records.iter().copied().filter(can).collect();
+        while let Err(Stop::Unopened(file, source)) = Chains::new(self).follow(table, &records) {
+            let taken = |k: &u32| {
+                self.external.contains_key(k) || self.occurrences.iter().any(|o| o.source() == *k)
+            };
+            let key = (1..=0x7FFF).rev().find(|k| !taken(k));
+            let to = key.and_then(|key| open(file, source, key));
+            let to = to.map(|(key, db)| {
+                if let Some(db) = db {
+                    let view = db.into_writable_external(key, &self.locale);
+                    self.external.insert(key, Ok(Arc::new(view)));
+                    self.reached.files.insert(key);
+                }
+                key
+            });
+            self.reached.routes.insert((file, source), to);
+        }
+    }
+
+    /// Lets the files of [`Self::reach`] with nothing pending go, so that
+    /// the next deletion opens them again as they are by then: their keys.
+    pub fn forget_reached(&mut self) -> Vec<u32> {
+        if self.reached.files.is_empty() && self.reached.routes.is_empty() {
             return Vec::new();
         }
-        let source = external_source(table).unwrap_or(0);
-        let gone = self.change(table, |o, t| {
-            let gone = o.now.delete_records(t, &may);
-            (gone, o.now.access.denied.take())
-        });
-        let (gone, denied) = gone.unwrap_or_default();
-        if denied.is_some() {
-            self.access.denied = denied;
+        let pending = self.pending_sources();
+        let Reached { files, routes } = &mut self.reached;
+        let gone: Vec<u32> = files.extract_if(.., |k| !pending.contains(k)).collect();
+        routes.retain(|_, to| to.is_some_and(|k| files.contains(&k)));
+        for k in &gone {
+            self.external.remove(k);
         }
-        let gone = gone.into_iter();
-        gone.map(|(t, id)| (external_id(source, t), id)).collect()
+        gone
+    }
+
+    /// Every record deleting `records` of `table` takes, as (table, index,
+    /// record id), whoever may delete them; `None` when a file is missing.
+    pub fn chain(&self, table: u32, records: &[usize]) -> Option<Vec<(u32, usize, u32)>> {
+        Chains::new(self).follow(table, records).ok()
+    }
+
+    /// The error of a deletion of `records` that are not all
+    /// [`Self::deletable`]: [`TABLES_MISSING`] when a file their cascades
+    /// lead to is.
+    pub fn delete_error(&self, table: u32, records: &[usize]) -> u32 {
+        let can = |r: &usize| self.can(Action::Delete, table, Some(*r));
+        match records.iter().all(can) && self.chain(table, records).is_none() {
+            true => TABLES_MISSING,
+            false => RECORD_DENIED,
+        }
     }
 
     /// [`Database::relookup`] in another file's table.
@@ -688,44 +884,50 @@ impl Database {
     }
 
     /// Deletes the records of other files among `doomed`
-    /// ([`Database::doomed_records`]), with the cascades of those files'
-    /// own relationships: pending there. Those gone, as (table, record id);
-    /// `None` when a file refuses one, and then none goes.
-    // ponytail: this file's relationships from a record that only the other
-    // file's own cascade deletes are not followed.
+    /// ([`Database::doomed_records`], which followed every cascade):
+    /// pending there. Those gone, as (table, record id); `None` when a file
+    /// refuses one, and then none goes.
     pub fn delete_doomed_foreign(
         &mut self,
         doomed: &[(u32, usize, u32)],
     ) -> Option<Vec<(u32, u32)>> {
-        let mut ids: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
-        for (t, _, id) in doomed.iter().filter(|d| external_source(d.0).is_some()) {
-            ids.entry(*t).or_default().insert(*id);
+        // By table, how far down it is and the records.
+        let mut ids: BTreeMap<u32, (usize, BTreeSet<u32>)> = BTreeMap::new();
+        for (i, (t, _, id)) in doomed.iter().enumerate() {
+            if external_source(*t).is_some() {
+                ids.entry(*t)
+                    .or_insert_with(|| (i + 1, BTreeSet::new()))
+                    .1
+                    .insert(*id);
+            }
         }
         if ids.is_empty() {
             return Some(Vec::new());
         }
         let (was, denied) = (self.external.clone(), self.access.denied.take());
-        let mut gone = Vec::new();
-        for (table, ids) in ids {
-            let source = external_source(table).unwrap_or(0);
+        for (table, (depth, ids)) in ids {
             let del = self.change(table, |o, t| {
                 let rows = o.now.table(t).map_or(&[][..], |t| &t.records);
                 let at = rows.iter().enumerate().filter(|(_, r)| ids.contains(&r.id));
                 let at: Vec<usize> = at.map(|(i, _)| i).collect();
-                o.now.delete_records(t, &at)
+                if !(at.iter()).all(|&r| o.now.can(Action::Delete, t, Some(r))) {
+                    o.now.access.denied = Some(RECORD_DENIED);
+                    return;
+                }
+                o.now.remove_records(t, &at, false);
+                o.depth = o.depth.max(depth);
             });
             if del.is_none() {
-                self.access.denied = Some(crate::RECORD_DENIED);
+                self.access.denied = Some(RECORD_DENIED);
             }
             if self.access.denied.is_some() {
                 self.external = was;
                 return None;
             }
-            let del = del.into_iter().flatten();
-            gone.extend(del.map(|(t, id)| (external_id(source, t), id)));
         }
         self.access.denied = denied;
-        Some(gone)
+        let gone = doomed.iter().filter(|d| external_source(d.0).is_some());
+        Some(gone.map(|&(t, _, id)| (t, id)).collect())
     }
 
     /// The records other files have on disk that are open here, changed or
@@ -966,13 +1168,19 @@ impl Database {
 
     /// Commits the pending changes of the other files: their records'
     /// serials on commit and modification counts, then `save` writes each
-    /// file (its data source, its database). A file `save` refuses keeps
-    /// its changes pending, as do the files after it.
+    /// file (its data source, its database), those furthest down a
+    /// cascading delete first: were BaseCraft to stop in between, the same
+    /// deletion made again finds what is left. When `save` refuses one, all
+    /// stay pending: it is to put back those it wrote.
     pub fn save_foreign<E>(
         &mut self,
         mut save: impl FnMut(u32, &Database) -> Result<(), E>,
     ) -> Result<(), E> {
-        for s in self.pending_sources() {
+        let mut sources = self.pending_sources();
+        let depth = |s: &u32| self.view(*s).map_or(0, |(_, o)| o.depth);
+        sources.sort_by_key(|s| std::cmp::Reverse(depth(s)));
+        let was = (sources.len() > 1).then(|| self.external.clone());
+        for s in sources {
             self.absorb(s, None);
             let Some(view) = self.foreign_mut(s) else {
                 continue;
@@ -993,6 +1201,9 @@ impl Database {
             next.visited = o.visited();
             if let Err(e) = save(s, &next) {
                 view.origin = Some(o);
+                if let Some(was) = was {
+                    self.external = was;
+                }
                 return Err(e);
             }
             next.containers_placed();
@@ -1000,6 +1211,7 @@ impl Database {
             o.before = None;
             o.settled = None;
             o.open.clear();
+            o.depth = 0;
             view.show(o);
         }
         self.forget_foreign_typed();
@@ -1083,16 +1295,25 @@ impl Database {
     /// what the account logged in may not view is dropped.
     // ponytail: its own data sources are not followed (their occurrences
     // have no table), so two files that refer to each other cannot loop.
-    pub fn into_external(mut self, source: u32, locale: &Locale) -> Database {
+    pub fn into_external(self, source: u32, locale: &Locale) -> Database {
+        self.shown_to(source, locale, false)
+    }
+
+    /// [`Self::into_external`]; `all`: with what the account may not view.
+    fn shown_to(mut self, source: u32, locale: &Locale, all: bool) -> Database {
         let hidden: BTreeSet<(u32, usize)> = self
             .tables
             .iter()
+            .filter(|_| !all)
             .flat_map(|t| (0..t.records.len()).map(|r| (t.id, r)))
             .filter(|(t, r)| !self.can(Action::View, *t, Some(*r)))
             .collect();
-        let shown: Vec<Outside> = (self.tables.iter())
+        let mut shown: Vec<Outside> = (self.tables.iter())
             .map(|t| Outside::new(&self, t, locale))
             .collect();
+        if all {
+            shown.iter_mut().for_each(|x| x.denied.clear());
+        }
         for (t, shown) in self.tables.iter_mut().zip(shown) {
             let id = t.id;
             for (i, r) in t.records.iter_mut().enumerate() {
@@ -1204,7 +1425,11 @@ impl Database {
         file: &mut fmp12::File,
         external: ExternalFiles,
     ) -> Result<(), fmp12::schema_edit::EditError> {
-        self.external = external;
+        let own = std::mem::replace(&mut self.external, external);
+        let reached = own
+            .into_iter()
+            .filter(|(k, _)| self.reached.files.contains(k));
+        self.external.extend(reached);
         let closed = |o: &&fmp12::graph::TableOccurrence| {
             matches!(self.external.get(&o.source()), Some(Err(_)))
         };
@@ -1239,8 +1464,9 @@ impl Database {
     /// The other files' tables, for names.
     pub fn external_schema(&self) -> Vec<fmp12::schema::Table> {
         self.external
-            .values()
-            .flatten()
+            .iter()
+            .filter(|(k, _)| !self.reached.files.contains(k))
+            .filter_map(|(_, d)| d.as_ref().ok())
             .flat_map(|d| &d.tables)
             .map(crate::Table::schema)
             .collect()
