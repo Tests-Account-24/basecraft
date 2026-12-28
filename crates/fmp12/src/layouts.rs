@@ -874,6 +874,81 @@ impl Layout {
         }
         b
     }
+
+    /// LAY-06 §2.1, §2.4–2.5: `o`'s bounds in a display area of `area`
+    /// (width, height), by its anchors. The shifts are whole points (a half
+    /// up, as measured). An object in a container keeps its place in it
+    /// (🔸 its own anchors there are not specified); a popover goes by its
+    /// button; a navigation part follows the window itself, so its objects
+    /// only move sideways (🔸).
+    fn anchored(&self, o: &LayoutObject, area: (f64, f64)) -> Bounds {
+        let was = &o.bounds;
+        if o.parent.is_some() || o.kind == 15 {
+            return was.clone();
+        }
+        let height = (self.parts.iter()).map(|p| p.top + p.height);
+        let height = height.fold(0.0, f64::max);
+        let pinned = self.parts.iter().any(|p| {
+            matches!(p.kind, part::TOP_NAVIGATION | part::BOTTOM_NAVIGATION)
+                && (p.top..p.top + p.height).contains(&was.top)
+        });
+        let area = (area.0, if pinned { height } else { area.1 });
+        let b = fmstore::layouts::Bounds {
+            top: was.top,
+            left: was.left,
+            bottom: was.bottom,
+            right: was.right,
+        };
+        let mut c = fmstore::layouts::Object::new(o.kind, o.id as u32, b);
+        c.flags = o.options;
+        let Some(b) = c.bounds_in((self.width, height), area) else {
+            return was.clone();
+        };
+        let to = |was: f64, now: f64| was + (now - was).round();
+        Bounds {
+            top: to(was.top, b.top),
+            left: to(was.left, b.left),
+            bottom: to(was.bottom, b.bottom),
+            right: to(was.right, b.right),
+        }
+    }
+
+    /// Autosizing (LAY-06): moves and stretches the objects for a display
+    /// area of `area`; the parts keep their sizes. Returns how far down each
+    /// object of `objects` went (0 for one in a container).
+    pub fn resize(&mut self, area: (f64, f64)) -> Vec<f64> {
+        let now: Vec<Bounds> = (self.objects.iter())
+            .map(|o| self.anchored(o, area))
+            .collect();
+        (self.objects.iter_mut().zip(now))
+            .map(|(o, b)| {
+                let down = b.top - o.bounds.top;
+                o.bounds = b;
+                down
+            })
+            .collect()
+    }
+
+    /// [`Self::absolute`] once the layout is resized to `area`
+    /// ([`Self::resize`]).
+    pub fn absolute_in(&self, o: &LayoutObject, area: (f64, f64)) -> Bounds {
+        let mut top = o;
+        while let Some(p) = (top.parent).and_then(|p| self.objects.iter().find(|x| x.id == p)) {
+            top = p;
+        }
+        let now = self.anchored(top, area);
+        if top.id == o.id {
+            return now;
+        }
+        let (dx, dy) = (now.left - top.bounds.left, now.top - top.bounds.top);
+        let b = self.absolute(o);
+        Bounds {
+            top: b.top + dy,
+            left: b.left + dx,
+            bottom: b.bottom + dy,
+            right: b.right + dx,
+        }
+    }
 }
 
 /// Occurrence and field id of a merge field stored by reference in a text

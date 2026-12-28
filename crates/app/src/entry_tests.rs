@@ -134,6 +134,10 @@ fn bills(n: usize, lines: usize, rows: u32) -> App {
         field(111, lto, item, 4.0, 4.0, Some(110)),
         field(112, lto, qty, 4.0, 140.0, Some(110)),
     ];
+    // FileMaker's default anchors (LAY-06 §2.1).
+    for o in &mut lay.objects {
+        o.options = fmp12::layouts::anchor::LEFT | fmp12::layouts::anchor::TOP;
+    }
     lay.tab_order = vec![100, 101, 102, 103, 111, 112];
     app
 }
@@ -2100,6 +2104,108 @@ fn painted_at(h: &Harness<'_, App>, s: &str) -> Option<egui::Pos2> {
         egui::Shape::Text(t) if t.galley.text() == s => Some(t.pos),
         _ => None,
     })
+}
+
+/// LAY-06: in a window larger than the layout, the objects go by their
+/// anchors in Browse and Find mode: drawn, clicked and told by
+/// GetLayoutObjectAttribute at the same place, a portal's rows with it;
+/// not in List view, nor in Preview.
+#[test]
+fn objects_follow_their_anchors() {
+    use fmp12::layouts::anchor::{BOTTOM, LEFT, RIGHT, TOP};
+    let mut app = bills(1, 2, 2);
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let l = &mut d.layouts[i];
+    let anchors = [
+        (100, LEFT | TOP),
+        (101, RIGHT | TOP),
+        (102, LEFT | RIGHT | TOP),
+        (103, TOP),
+        (110, RIGHT | BOTTOM),
+    ];
+    for (id, a) in anchors {
+        let o = l.objects.iter_mut().find(|o| o.id == id).unwrap();
+        (o.options, o.name) = (a, format!("o{id}"));
+    }
+    l.width = 540.0;
+    let height = (l.parts.iter())
+        .map(|p| p.top + p.height)
+        .fold(0.0, f64::max);
+    let same = l.clone();
+    let id = same.id;
+    *d.db.layouts.iter_mut().find(|x| x.id == id).unwrap() = same;
+    let mut h = run(app);
+    // An odd width: a centred object goes a half point further.
+    h.set_size(egui::vec2(1101.0, 1000.0));
+    h.run_steps(3);
+    let (w, high) = h.state().seen.content.unwrap();
+    let (dx, dy) = ((w - 17.0 - 540.0) as f32, (high - height) as f32);
+    assert!(dx > 100.0 && dy > 100.0, "{dx} {dy}");
+    let half = (dx / 2.0).round();
+    let apart =
+        |h: &Harness<'_, App>, s: &str| painted_at(h, s).unwrap() - painted_at(h, "B1").unwrap();
+    let portal = |h: &Harness<'_, App>| apart(h, "L1");
+    let moved = portal(&h);
+    assert_eq!(apart(&h, "V1").x, 130.0 + dx);
+    let told = |h: &Harness<'_, App>, id: u64, what: &str| -> f32 {
+        let a = h.state();
+        let src = format!("GetLayoutObjectAttribute ( \"o{id}\" ; \"{what}\" )");
+        let v = a
+            .doc
+            .as_ref()
+            .unwrap()
+            .db
+            .eval_source(&src, a.table().unwrap(), 0, None);
+        v.to_text().parse().unwrap()
+    };
+    let gap = |h: &Harness<'_, App>, id| told(h, id, "left") - told(h, 100, "left");
+    assert_eq!(gap(&h, 101), 130.0 + dx);
+    assert_eq!((gap(&h, 102), told(&h, 102, "width")), (260.0, 120.0 + dx));
+    assert_eq!(
+        (gap(&h, 103), told(&h, 103, "width")),
+        (390.0 + half, 120.0)
+    );
+    assert_eq!(told(&h, 110, "top") - told(&h, 100, "top"), 40.0 + dy);
+    // A click where the field now is enters it; the portal's too.
+    let body = layout(&h).parts.iter().find(|p| p.kind == 4).unwrap().top as f32;
+    let origin = |h: &Harness<'_, App>| -> egui::Pos2 {
+        let id = egui::Id::NULL.with("bc_browse_origin");
+        h.ctx.data(|d| d.get_temp(id)).unwrap()
+    };
+    let at = origin(&h) + egui::vec2(170.0 + dx, body + 21.0);
+    press(&mut h, at);
+    h.run_steps(2);
+    retype(&mut h, "Moved");
+    key(&mut h, Key::Tab);
+    assert_eq!(values(&h, "Bills", "Ville"), ["Moved"]);
+    let at = origin(&h) + egui::vec2(44.0 + dx, body + dy + 65.0);
+    press(&mut h, at);
+    h.run_steps(2);
+    retype(&mut h, "Row");
+    key(&mut h, Key::Tab);
+    assert_eq!(values(&h, "Lines", "Item"), ["Row", "L2"]);
+    // Preview and List view: as designed.
+    retype(&mut h, "1");
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    assert_eq!(apart(&h, "Moved").x, 130.0);
+    assert_eq!(gap(&h, 101), 130.0);
+    let still = painted_at(&h, "L2").unwrap() - painted_at(&h, "B1").unwrap();
+    assert!(
+        moved.x - still.x > dx - 5.0 && moved.y < still.y + dy,
+        "{moved} {still}"
+    );
+    h.state_mut().mode = Some(Mode::Browse);
+    h.state_mut().set_view(View::List);
+    h.run_steps(3);
+    assert_eq!(apart(&h, "Moved").x, 130.0);
+    assert_eq!(gap(&h, 101), 130.0);
+    // A window smaller than the layout: nothing moves.
+    h.state_mut().set_view(View::Form);
+    h.set_size(egui::vec2(500.0, 300.0));
+    h.run_steps(3);
+    assert_eq!(gap(&h, 101), 130.0);
 }
 
 /// Preview draws a portal's rows, those the PDF prints: as many as it
