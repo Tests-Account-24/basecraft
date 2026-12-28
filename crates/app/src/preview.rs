@@ -199,6 +199,17 @@ pub fn draw(
         } else {
             painter.clone()
         };
+        // The part's fill, as printed.
+        let style = fmp12::theme::ObjectStyle::parse(&part.style_raw);
+        let pl = look::resolve(theme, &style);
+        let r = Rect::from_min_size(
+            egui::pos2(area.left(), page_rect.min.y + (mt + band.y) as f32),
+            Vec2::new(layout.width as f32, band.height as f32),
+        );
+        if let Some(bg) = pl.background {
+            painter.rect_filled(r, 0.0, bg);
+        }
+        pl.paint_under(&painter, r, false);
         // PRN-01 §2.5: hide when printing, slide left.
         let at = print::printed(
             layout,
@@ -278,7 +289,27 @@ pub fn draw(
                     crate::objects::conditional_look(doc, theme, o, &v, oc, fmp12::theme::NORMAL);
                 &cond_look
             };
+            // A line or an oval, not their box.
+            if matches!(o.kind, 4 | 7) {
+                crate::display::draw(&painter, o, lk, r, None, true);
+                continue;
+            }
             lk.paint_box(&painter, r);
+            if let Some((_, rows, _)) = o.portal {
+                let [t, ri, b, le] = lk.insets();
+                let inner = Rect::from_min_max(r.min + Vec2::new(le, t), r.max - Vec2::new(ri, b));
+                let style = fmp12::theme::ObjectStyle::parse(&o.style_raw);
+                let h = inner.height() / rows.max(1) as f32;
+                for n in 0..rows.max(1) as usize {
+                    if let Some(row) = look::portal_row(theme, &style, n, false) {
+                        let top = inner.top() + n as f32 * h;
+                        row.paint_box(
+                            &painter,
+                            Rect::from_x_y_ranges(inner.x_range(), top..=top + h),
+                        );
+                    }
+                }
+            }
             if o.kind == fmp12::layouts::kind::PORTAL {
                 chrome::region(ui, r.intersect(ui.clip_rect()), tr("Portal"));
             }

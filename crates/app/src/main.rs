@@ -2879,7 +2879,8 @@ impl App {
                     &fmp12::theme::ObjectStyle::parse(&p.style_raw),
                 );
                 // A pinned part hides what scrolls under it.
-                if let Some(c) = pl.background.or(pinned.map(|_| bg)) {
+                let gradient = pl.fx.gradient.is_some().then_some(Color32::TRANSPARENT);
+                if let Some(c) = pl.background.or(pinned.map(|_| bg)).or(gradient) {
                     let (top, bottom) = if p.kind == 4 {
                         (p.top.min(flow_top), p.top + p.height + extra)
                     } else {
@@ -2890,6 +2891,7 @@ impl App {
                         origin + Vec2::new(layout.width as f32, bottom as f32 + dy),
                     );
                     painter.rect_filled(r, 0.0, c);
+                    pl.paint_under(painter, r, false);
                     if pinned.is_some() && pl.background.is_some() {
                         let r = Rect::from_x_y_ranges(beyond.clone(), r.y_range());
                         ui.painter().rect_filled(r, 0.0, c);
@@ -2931,6 +2933,7 @@ impl App {
                 Vec2::new(layout.width as f32, p.height as f32),
             );
             painter.rect_filled(r, 0.0, pl.background.unwrap_or(bg));
+            pl.paint_under(&painter, r, false);
         }
         // List view: the current record's band highlighted, with
         // FileMaker's dark bar on its left; a click selects a record.
@@ -3348,11 +3351,11 @@ impl App {
                             .map(|_| related.len().saturating_sub(skip))
                             .filter(|n| *n < nshown);
                         // Equal rows inside the border.
-                        let bw = display::style(lk, o.kind).border.map_or(0.0, |s| s.width);
-                        let row_h = (o.bounds.bottom - o.bounds.top - 2.0 * bw) / nrows as f64;
+                        let [bt, br, bb, bl] = lk.insets().map(f64::from);
+                        let row_h = (o.bounds.bottom - o.bounds.top - bt - bb) / nrows as f64;
                         // Windows' scroll column; the rows' fields are cut
                         // at its edge (VIS-01 §6).
-                        let rows_right = chrome::portal_bar(&painter, o, r, bw as f32);
+                        let rows_right = chrome::portal_bar(&painter, o, r, br as f32);
                         // Without the scroll bar option the wheel scrolls
                         // the layout (FileMaker 26).
                         if mode == Mode::Browse && o.portal_flags & pf::SCROLL_BAR != 0 {
@@ -3390,16 +3393,39 @@ impl App {
                             .copied()
                             .filter(|&j| ancestors(&layout.objects[j]).iter().any(|a| a.id == o.id))
                             .collect();
+                        let style = fmp12::theme::ObjectStyle::parse(&o.style_raw);
                         let mut jobs = Vec::new();
                         for row in 0..nshown {
-                            let from_top = bw + (row as f64 - cut) * row_h;
+                            let from_top = bt + (row as f64 - cut) * row_h;
                             let related_rec = related.get(skip + row).copied();
+                            let rid = related_rec
+                                .and_then(|x| Some(doc.db.table(ptable)?.records.get(x)?.id));
+                            let active = mode == Mode::Browse
+                                && rid.is_some_and(|id| {
+                                    self.m8.portal_row == Some((pto, ptable, id, o.id))
+                                });
+                            let row_look =
+                                look::portal_row(theme.as_ref(), &style, skip + row, active);
+                            if let Some(l) = &row_look {
+                                let y = r.top() + from_top as f32;
+                                let band = Rect::from_x_y_ranges(
+                                    r.left() + bl as f32..=rows_right,
+                                    y..=y + row_h as f32,
+                                );
+                                let inside = Rect::from_x_y_ranges(
+                                    band.x_range(),
+                                    r.top() + bt as f32..=r.bottom() - bb as f32,
+                                );
+                                let p =
+                                    painter.with_clip_rect(painter.clip_rect().intersect(inside));
+                                l.paint_box(&p, band);
+                            }
                             // Rows start inside the border, their objects too.
                             let y0 = r.top() + from_top as f32;
                             let child_rect = |c: &fmp12::layouts::LayoutObject| {
                                 Rect::from_min_size(
                                     egui::pos2(
-                                        r.left() + (bw + c.bounds.left) as f32,
+                                        r.left() + (bl + c.bounds.left) as f32,
                                         y0 + c.bounds.top as f32,
                                     ),
                                     Vec2::new(
@@ -3442,15 +3468,14 @@ impl App {
                                 (None, _) => continue,
                             };
                             // APP-07 §2.2: a click outside the row's fields selects it.
-                            let rid =
-                                rr.and_then(|x| Some(doc.db.table(ptable)?.records.get(x)?.id));
                             if let Some(id) = rid.filter(|_| mode == Mode::Browse) {
                                 let band = Rect::from_min_size(
                                     egui::pos2(r.left(), y0),
                                     Vec2::new(r.width(), row_h as f32),
                                 )
                                 .intersect(r);
-                                if self.m8.portal_row == Some((pto, ptable, id, o.id)) {
+                                // A theme without row looks: BaseCraft's tint.
+                                if active && row_look.is_none() {
                                     let tint = Color32::from_rgba_unmultiplied(0, 90, 180, 40);
                                     painter.rect_filled(band, 0.0, tint);
                                 }
@@ -3473,7 +3498,7 @@ impl App {
                             // record, after the row bands (a button wins
                             // over the band's click).
                             let w = PortalRow {
-                                dx: bw as f32,
+                                dx: bl as f32,
                                 dy: dy + from_top,
                                 table: ptable,
                                 to: pto,
@@ -4319,11 +4344,10 @@ fn draw_object(
 }
 
 /// LAY-04 v1.2 §2.6: the state Browse mode draws object `o` in (shown
-/// at `r` for record `rec`), with its style, when its own overrides have
-/// a rule for it (a button: when `theme`'s or its named style's rules
-/// change its look in it too): focus (one of its editors, as
-/// [`draw_field`] names them, has the focus), pressed (the mouse button
-/// down over it), hover (the pointer over it).
+/// at `r` for record `rec`), with its style, when a rule of `theme`, its
+/// named style or its own overrides changes its look in it: focus (one of
+/// its editors, as [`draw_field`] names them, has the focus), pressed (the
+/// mouse button down over it), hover (the pointer over it).
 fn object_state(
     ui: &egui::Ui,
     doc: &Doc,
@@ -4332,16 +4356,12 @@ fn object_state(
     (t, layout_to, rec): (u32, u32, Option<usize>),
     r: Rect,
 ) -> Option<(u32, fmp12::theme::ObjectStyle)> {
-    use fmp12::layouts::kind;
-    let style = fmp12::theme::ObjectStyle::parse(&o.style_raw);
-    let button = matches!(o.kind, kind::BUTTON | kind::POPOVER_BUTTON);
-    let has = |s| look::has_state(&style, s) || button && look::state_differs(theme, &style, s);
-    if ![look::FOCUS, look::PRESSED, look::HOVER]
-        .into_iter()
-        .any(has)
-    {
+    let over = ui.rect_contains_pointer(r);
+    if !over && o.kind != 1 {
         return None;
     }
+    let style = fmp12::theme::ObjectStyle::parse(&o.style_raw);
+    let has = |s| look::state_differs(theme, &style, s);
     let focus = || {
         let (_, field, _) = o.field?;
         let (ft, Some(record)) = owner_of(doc, o, t, layout_to, rec)? else {
@@ -4355,12 +4375,11 @@ fn object_state(
             .any(|rep| ui.memory(|m| m.has_focus(id(rep))))
             .then_some(())
     };
-    let over = ui.rect_contains_pointer(r);
-    let state = if has(look::FOCUS) && o.kind == 1 && focus().is_some() {
+    let state = if o.kind == 1 && focus().is_some() && has(look::FOCUS) {
         look::FOCUS
-    } else if has(look::PRESSED) && over && ui.input(|i| i.pointer.primary_down()) {
+    } else if over && ui.input(|i| i.pointer.primary_down()) && has(look::PRESSED) {
         look::PRESSED
-    } else if has(look::HOVER) && over {
+    } else if over && has(look::HOVER) {
         look::HOVER
     } else {
         return None;

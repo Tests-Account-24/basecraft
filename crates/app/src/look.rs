@@ -12,9 +12,9 @@ pub const PADDING: [f32; 4] = [3.0, 6.0, 2.0, 6.0];
 #[derive(Debug, Clone)]
 pub struct Look {
     pub background: Option<Color32>,
-    /// Linear gradient over the background: start and end as fractions of
-    /// the box, and the colour stops.
-    pub gradient: Option<Gradient>,
+    /// The gradient, shadows, border styles, underline, case and line
+    /// pitch, as print draws them too.
+    pub fx: print::look::Effects,
     /// Border width and colour per side: top, right, bottom, left.
     pub borders: [(f32, Color32); 4],
     /// Borders of the `.inner_border` element, drawn inside those (fields
@@ -53,84 +53,11 @@ pub struct Look {
     pub placeholder: Option<Color32>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Gradient {
-    pub start: Vec2,
-    pub end: Vec2,
-    pub stops: Vec<(f32, Color32)>,
-}
-
-impl Gradient {
-    fn from_theme(g: &fmp12::theme::Gradient) -> Self {
-        // Points are percentages of the box (lengths in points kept as is).
-        let f = |(x, y): (fmp12::theme::Length, fmp12::theme::Length)| {
-            Vec2::new(x.pt(0.0, 1.0) as f32, y.pt(0.0, 1.0) as f32)
-        };
-        Gradient {
-            start: f(g.start),
-            end: f(g.end),
-            stops: g.stops.iter().map(|(p, c)| (*p, color(*c))).collect(),
-        }
-    }
-
-    /// Colour at `p` (fractions of the box).
-    fn at(&self, p: Vec2) -> Color32 {
-        let d = self.end - self.start;
-        let t = if d.length_sq() > 0.0 {
-            ((p - self.start).dot(d) / d.length_sq()).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let mut prev = self.stops[0];
-        for &s in &self.stops {
-            if t <= s.0 {
-                let span = s.0 - prev.0;
-                let k = if span > 0.0 { (t - prev.0) / span } else { 1.0 };
-                return prev.1.lerp_to_gamma(s.1, k);
-            }
-            prev = s;
-        }
-        prev.1
-    }
-
-    /// Fills `r` (corners rounded by `radius`) as a triangle fan whose
-    /// vertex colours follow the gradient. ponytail: colours interpolate
-    /// linearly between vertices, exact for two stops only.
-    pub(crate) fn fill(&self, painter: &egui::Painter, r: Rect, radius: f32) {
-        let rad = radius.min(r.width() / 2.0).min(r.height() / 2.0);
-        let mut pts = Vec::new();
-        let corners = [
-            (r.right_top() + Vec2::new(-rad, rad), -90.0f32),
-            (r.right_bottom() + Vec2::new(-rad, -rad), 0.0),
-            (r.left_bottom() + Vec2::new(rad, -rad), 90.0),
-            (r.left_top() + Vec2::new(rad, rad), 180.0),
-        ];
-        for (c, a0) in corners {
-            for i in 0..=8 {
-                let a = (a0 + i as f32 * 11.25).to_radians();
-                pts.push(c + rad * Vec2::new(a.cos(), a.sin()));
-            }
-        }
-        let frac =
-            |p: egui::Pos2| Vec2::new((p.x - r.left()) / r.width(), (p.y - r.top()) / r.height());
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(r.center(), self.at(frac(r.center())));
-        for p in &pts {
-            mesh.colored_vertex(*p, self.at(frac(*p)));
-        }
-        let n = pts.len() as u32;
-        for i in 0..n {
-            mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
-        }
-        painter.add(egui::Shape::mesh(mesh));
-    }
-}
-
 impl Default for Look {
     fn default() -> Self {
         Look {
             background: None,
-            gradient: None,
+            fx: Default::default(),
             borders: [(0.0, Color32::TRANSPARENT); 4],
             inner_borders: [(0.0, Color32::TRANSPARENT); 4],
             radius: 0.0,
@@ -170,8 +97,7 @@ pub const FOCUS: u32 = fmstore::themes::STATE_FOCUS as u32;
 pub const PLACEHOLDER: u32 = fmstore::themes::STATE_PLACEHOLDER as u32;
 
 /// Whether `state` changes how `style` looks under `theme`, by a rule of
-/// any layer (the theme's default, the named style, the object's own):
-/// buttons' hover and pressed looks ([`has_state`] for other objects).
+/// any layer (the theme's default, the named style, the object's own).
 pub fn state_differs(theme: Option<&Theme>, style: &ObjectStyle, state: u32) -> bool {
     theme.is_some_and(|th| {
         [SELF, TEXT, INNER_BORDER, fmp12::theme::ICON]
@@ -181,9 +107,6 @@ pub fn state_differs(theme: Option<&Theme>, style: &ObjectStyle, state: u32) -> 
 }
 
 /// Whether the object's own overrides have a rule for `state`.
-// ponytail: other than buttons ([`state_differs`]), only an object's own
-// state rules switch its look, so Claris themes' field hover rules stay
-// undrawn; widen when they are wanted.
 pub fn has_state(style: &ObjectStyle, state: u32) -> bool {
     style
         .local
@@ -194,11 +117,33 @@ pub fn has_state(style: &ObjectStyle, state: u32) -> bool {
 /// [`resolve`] in `state` (each layer's normal rule, then its `state`
 /// rule).
 pub fn resolve_in(theme: Option<&Theme>, style: &ObjectStyle, state: u32) -> Look {
+    resolve_box(theme, style, SELF, state)
+}
+
+/// The look of row `n` of a portal ([`fmp12::theme::portal_row`]), its box
+/// only.
+pub fn portal_row(
+    theme: Option<&Theme>,
+    style: &ObjectStyle,
+    n: usize,
+    active: bool,
+) -> Option<Look> {
+    let e = fmp12::theme::portal_row(theme?, style, n, active)?;
+    Some(resolve_box(theme, style, e, NORMAL))
+}
+
+/// [`resolve_in`] with `element` as the box; another than `.self` has no
+/// `.inner_border` nor `.text` of its own.
+fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: u32) -> Look {
     let Some(th) = theme else {
         return Look::default();
     };
-    let p = th.resolve(style, SELF, state);
-    let inner = th.resolve(style, INNER_BORDER, state);
+    let p = th.resolve(style, element, state);
+    let part = |e| match element {
+        SELF => th.resolve(style, e, state),
+        _ => fmp12::theme::Props::new(),
+    };
+    let inner = part(INNER_BORDER);
     let mut l = Look {
         icon_color: th
             .resolve(style, fmp12::theme::ICON, state)
@@ -218,10 +163,6 @@ pub fn resolve_in(theme: Option<&Theme>, style: &ObjectStyle, state: u32) -> Loo
         .color(prop::BACKGROUND_COLOR)
         .map(color)
         .filter(|c| c.a() > 0);
-    l.gradient = p
-        .get(&prop::BACKGROUND_IMAGE)
-        .and_then(Value::gradient)
-        .map(|g| Gradient::from_theme(&g));
     for i in 0..4u32 {
         let side = |p: &fmp12::theme::Props| {
             // Border style 1 = none.
@@ -250,7 +191,8 @@ pub fn resolve_in(theme: Option<&Theme>, style: &ObjectStyle, state: u32) -> Loo
     l.radii = [0, 1, 2, 3].map(|i| corner(i).unwrap_or(l.radius));
     // Text colour may live on the `.text` element or on `.self`; the
     // object's own (local) colour wins over the theme's.
-    let text = th.resolve(style, TEXT, state);
+    let text = part(TEXT);
+    l.fx = print::look::Effects::of(&p, &inner, &text, font_size);
     let local = |e| {
         let get = |s| style.local.get(&(e, s)).and_then(|p| p.color(prop::COLOR));
         get(state).or_else(|| get(NORMAL))
@@ -311,19 +253,70 @@ impl Look {
         crate::fonts::family(self.family.as_deref(), self.bold, self.italic)
     }
 
-    /// Paints background and borders.
+    /// Paints shadows, background and borders.
     pub fn paint_box(&self, painter: &egui::Painter, r: Rect) {
-        let rad = self.corners();
-        if let Some(bg) = self.background {
-            painter.rect_filled(r, rad, bg);
+        self.paint_under(painter, r, false);
+        if let Some(bg) = self.background.filter(|_| self.fx.gradient.is_none()) {
+            painter.rect_filled(r, self.corners(), bg);
         }
-        if let Some(g) = &self.gradient {
-            g.fill(painter, r, self.radius);
+        self.paint_inner_shadow(painter, r, false);
+        self.paint_borders(painter, r);
+    }
+
+    /// What is under the box's fill: its outer shadow, its gradient (the
+    /// fill is then not drawn).
+    pub fn paint_under(&self, painter: &egui::Painter, r: Rect, oval: bool) {
+        if let Some(s) = &self.fx.shadows[0] {
+            raster(painter, r, self.radii, oval, Paint::Shadow(s));
         }
-        stroke_sides(painter, r, rad, self.borders);
+        if let Some(g) = &self.fx.gradient {
+            if let Some(bg) = self.background {
+                // Seen through a gradient's clear stops.
+                if oval {
+                    painter.add(egui::Shape::ellipse_filled(r.center(), r.size() / 2.0, bg));
+                } else {
+                    painter.rect_filled(r, self.corners(), bg);
+                }
+            }
+            raster(painter, r, self.radii, oval, Paint::Gradient(g));
+        }
+    }
+
+    /// The inner shadow, inside the borders.
+    pub fn paint_inner_shadow(&self, painter: &egui::Painter, r: Rect, oval: bool) {
+        if let Some(s) = &self.fx.shadows[1] {
+            let [t, ri, b, le] = self.borders.map(|s| s.0);
+            let inner = Rect::from_min_max(r.min + Vec2::new(le, t), r.max - Vec2::new(ri, b));
+            let less = t.min(ri).min(b).min(le);
+            let radii = self.radii.map(|v| (v - less).max(0.0));
+            raster(painter, inner, radii, oval, Paint::Shadow(s));
+        }
+    }
+
+    /// The borders of `.self`, then `.inner_border`'s inside them.
+    pub fn paint_borders(&self, painter: &egui::Painter, r: Rect) {
+        stroke_sides(painter, r, self.radii, self.borders, self.fx.lines);
         let [t, ri, b, le] = self.borders.map(|s| s.0);
         let inner = Rect::from_min_max(r.min + Vec2::new(le, t), r.max - Vec2::new(ri, b));
-        stroke_sides(painter, inner, rad, self.inner_borders);
+        stroke_sides(painter, inner, self.radii, self.inner_borders, [5; 4]);
+    }
+
+    /// The borders' widths: top, right, bottom, left (LAY-08 §2.6: drawn
+    /// inside the bounds, the content inside them).
+    pub fn insets(&self) -> [f32; 4] {
+        let drawn = |s: (f32, Color32)| if s.1.a() > 0 { s.0 } else { 0.0 };
+        [0, 1, 2, 3].map(|i| drawn(self.borders[i]) + drawn(self.inner_borders[i]))
+    }
+
+    /// The one border drawn alike on the four sides, in a solid line.
+    pub fn even_border(&self) -> Option<(f32, Color32)> {
+        let one = self.borders[0];
+        let drawn = |s: &(f32, Color32)| s.0 > 0.0 && s.1.a() > 0;
+        (drawn(&one)
+            && self.borders.iter().all(|s| *s == one)
+            && !self.fx.lines.iter().any(|l| special(*l))
+            && !self.inner_borders.iter().any(drawn))
+        .then_some(one)
     }
 
     /// Frameless single-line editor styled like the field.
@@ -374,13 +367,29 @@ impl Look {
         ]);
         let (_, fake_bold, fake_italic) = self.face();
         let mut job = egui::text::LayoutJob::simple(
-            text.replace('\r', "\n"),
+            self.fx.cased(&text.replace('\r', "\n")).into_owned(),
             self.font(),
             self.color,
             if wrap { c.width() } else { f32::INFINITY },
         );
         if let Some(s) = job.sections.first_mut() {
             s.format.italics = fake_italic;
+            use fmp12::layouts::face;
+            let line = Stroke::new((self.font_size / 14.0).max(1.0), self.color);
+            let on = |bits: u16| {
+                if self.fx.face & bits != 0 {
+                    line
+                } else {
+                    Stroke::NONE
+                }
+            };
+            s.format.underline =
+                on(face::UNDERLINE | face::WORD_UNDERLINE | face::DOUBLE_UNDERLINE);
+            s.format.strikethrough = on(face::STRIKETHROUGH);
+            if self.fx.pitch != 1.0 {
+                let h = painter.ctx().fonts_mut(|f| f.row_height(&self.font()));
+                s.format.line_height = Some(h * self.fx.pitch);
+            }
         }
         job.halign = anchor.x();
         let galley = painter.layout_job(job);
@@ -599,7 +608,9 @@ impl Look {
         let mut bold = LayoutJob::default();
         for (s, st) in pieces {
             let f = st.face.unwrap_or(
-                if self.bold { face::BOLD } else { 0 } | if self.italic { face::ITALIC } else { 0 },
+                if self.bold { face::BOLD } else { 0 }
+                    | if self.italic { face::ITALIC } else { 0 }
+                    | self.fx.face,
             );
             let on = |bit: u16| f & bit != 0;
             let family = st
@@ -633,7 +644,7 @@ impl Look {
                 } else {
                     Color32::TRANSPARENT
                 },
-                line_height: Some(size * 1.2),
+                line_height: Some(size * 1.2 * self.fx.pitch),
                 ..Default::default()
             };
             // Small text on the row's top reads as superscript (egui
@@ -655,7 +666,7 @@ impl Look {
             } else if on(face::LOWERCASE) {
                 s.to_lowercase()
             } else {
-                s.clone()
+                self.fx.cased(s).into_owned()
             };
             job.append(&s, 0.0, fmt.clone());
             if !fake_bold {
@@ -685,22 +696,125 @@ fn fitting(clip: Rect, rows: impl IntoIterator<Item = f32>, bottom: f32) -> Rect
     Rect::from_min_max(clip.min, egui::pos2(clip.max.x, clip.max.y.min(end)))
 }
 
-/// Strokes the sides of `r` inside it: top, right, bottom, left.
-fn stroke_sides(painter: &egui::Painter, r: Rect, rad: CornerRadius, sides: [(f32, Color32); 4]) {
-    let [t, ri, b, le] = sides;
-    if sides.iter().all(|s| s == &t) && t.0 > 0.0 {
-        painter.rect_stroke(r, rad, Stroke::new(t.0, t.1), StrokeKind::Inside);
+/// Border styles not drawn as one solid line.
+fn special(style: i64) -> bool {
+    use print::look::{DASHED, DOTTED, DOUBLE};
+    matches!(style, DASHED | DOTTED | DOUBLE)
+}
+
+/// Strokes the sides of `r` inside it: top, right, bottom, left, each in
+/// its `lines` style.
+fn stroke_sides(
+    painter: &egui::Painter,
+    r: Rect,
+    radii: [f32; 4],
+    sides: [(f32, Color32); 4],
+    lines: [i64; 4],
+) {
+    use print::look::{DASHED, DOTTED, DOUBLE, side_path};
+    let t = sides[0];
+    if sides.iter().all(|s| s == &t) && !lines.iter().any(|l| special(*l)) {
+        if t.0 > 0.0 {
+            let [tr, br, bl, tl] = radii.map(|v| v.clamp(0.0, 255.0) as u8);
+            let rad = CornerRadius {
+                nw: tl,
+                ne: tr,
+                sw: bl,
+                se: br,
+            };
+            painter.rect_stroke(r, rad, Stroke::new(t.0, t.1), StrokeKind::Inside);
+        }
         return;
     }
-    let side = |w: (f32, Color32), a: egui::Pos2, z: egui::Pos2| {
-        if w.0 > 0.0 {
-            painter.line_segment([a, z], Stroke::new(w.0, w.1));
+    let f = f64::from;
+    let at = (f(r.left()), f(r.top()), f(r.width()), f(r.height()));
+    for (i, (w, c)) in sides.into_iter().enumerate() {
+        if w <= 0.0 || c.a() == 0 {
+            continue;
         }
+        let path = |inset: f32| -> Vec<egui::Pos2> {
+            side_path(at, radii.map(f64::from), i, f(inset))
+                .into_iter()
+                .map(|(x, y)| egui::pos2(x as f32, y as f32))
+                .collect()
+        };
+        match lines[i] {
+            // PRN-02 §2.8.3: dashes about 3 × the width, dots the width.
+            DASHED | DOTTED => {
+                let on = if lines[i] == DASHED { 3.027_374 * w } else { w };
+                let s = Stroke::new(w, c);
+                painter.extend(egui::Shape::dashed_line(&path(w / 2.0), s, on, on));
+            }
+            DOUBLE if w >= 3.0 => {
+                let s = Stroke::new(w / 3.0, c);
+                painter.line(path(w / 6.0), s);
+                painter.line(path(w * 5.0 / 6.0), s);
+            }
+            _ => {
+                painter.line(path(w / 2.0), Stroke::new(w, c));
+            }
+        }
+    }
+}
+
+/// What [`raster`] draws.
+enum Paint<'a> {
+    Shadow(&'a print::look::Shadow),
+    Gradient(&'a print::look::Gradient),
+}
+
+/// Rasters drawn lately, by content: when each was last used (seconds).
+type Rasters = std::collections::HashMap<egui::Id, (f64, Placed)>;
+/// Where a raster goes and its texture; `None`: nothing shows.
+type Placed = Option<(Rect, egui::TextureHandle)>;
+
+/// Draws a shadow or gradient of the box `r`, as a texture kept while it
+/// is in use.
+fn raster(painter: &egui::Painter, r: Rect, radii: [f32; 4], oval: bool, p: Paint<'_>) {
+    let ctx = painter.ctx();
+    let scale = ctx.pixels_per_point();
+    let b = print::raster::Shape {
+        size: (r.width(), r.height()),
+        radii,
+        oval,
     };
-    side(t, r.left_top(), r.right_top());
-    side(ri, r.right_top(), r.right_bottom());
-    side(b, r.left_bottom(), r.right_bottom());
-    side(le, r.left_top(), r.left_bottom());
+    let what = match &p {
+        Paint::Shadow(s) => format!("{s:?}"),
+        Paint::Gradient(g) => format!("{g:?}"),
+    };
+    let key = egui::Id::NULL.with((format!("{b:?}"), what, scale.to_bits()));
+    let store = egui::Id::NULL.with("basecraft-rasters");
+    let now = ctx.input(|i| i.time);
+    let kept: Option<Placed> = ctx.data_mut(|d| {
+        let m = d.get_temp_mut_or_default::<Rasters>(store);
+        m.get_mut(&key).map(|e| {
+            e.0 = now;
+            e.1.clone()
+        })
+    });
+    let placed = kept.unwrap_or_else(|| {
+        let made = match p {
+            Paint::Shadow(s) => print::raster::shadow(s, &b, scale),
+            Paint::Gradient(g) => print::raster::gradient(g, &b, scale),
+        };
+        let placed = made.map(|m| {
+            let (x, y, w, h) = m.rect;
+            let img = egui::ColorImage::from_rgba_unmultiplied(m.size, &m.rgba);
+            let tex = ctx.load_texture("raster", img, egui::TextureOptions::LINEAR);
+            (Rect::from_min_size(egui::pos2(x, y), Vec2::new(w, h)), tex)
+        });
+        ctx.data_mut(|d| {
+            let m = d.get_temp_mut_or_default::<Rasters>(store);
+            m.retain(|_, e| now - e.0 < 5.0);
+            m.insert(key, (now, placed.clone()));
+        });
+        placed
+    });
+    if let Some((at, tex)) = placed {
+        let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        let at = at.translate(r.min.to_vec2());
+        painter.image(tex.id(), at, uv, Color32::WHITE);
+    }
 }
 
 /// *Nom propre*: each word's first letter upper case, the rest lower.
