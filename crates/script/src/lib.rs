@@ -126,6 +126,10 @@ pub struct Window {
     /// A sort key of a record was changed and the found set not sorted
     /// again since: `Get ( SortState )` is 2 (FND-04 §2.8, M07).
     pub sort_stale: bool,
+    /// The user's sort, « Keep records in sorted order » on: the host sorts
+    /// the set again once the script is done, and the state stays 1 (§2.8,
+    /// M03).
+    pub sort_kept: bool,
     /// Fields of the layout's table the found set is sorted by, in order
     /// (GetSummary needs its break field among them); empty when unsorted.
     pub sort: Vec<u32>,
@@ -199,6 +203,8 @@ pub struct FoundState {
     pub sorted: bool,
     /// [`Window::sort_stale`].
     pub sort_stale: bool,
+    /// [`Window::sort_kept`].
+    pub sort_kept: bool,
     pub sort: Vec<u32>,
     /// [`Window::sorted_now`].
     pub sorted_now: bool,
@@ -274,7 +280,7 @@ impl Window {
 
     /// `Get ( SortState )`: 0 unsorted, 1 sorted, 2 partly sorted.
     pub(crate) fn sort_state(&self) -> usize {
-        match (self.sorted, self.sort_stale) {
+        match (self.sorted, self.sort_stale && !self.sort_kept) {
             (false, _) => 0,
             (true, false) => 1,
             (true, true) => 2,
@@ -289,6 +295,7 @@ impl Window {
             current: self.current,
             sorted: self.sorted,
             sort_stale: self.sort_stale,
+            sort_kept: self.sort_kept,
             sort: self.sort.clone(),
             sorted_now: self.sorted_now,
         }
@@ -318,6 +325,7 @@ impl Window {
         self.current = s.current;
         self.sorted = s.sorted;
         self.sort_stale = s.sort_stale;
+        self.sort_kept = s.sort_kept;
         self.sort = s.sort;
         self.sorted_now = s.sorted_now;
     }
@@ -455,6 +463,7 @@ impl Default for Window {
             current: 0,
             sorted: false,
             sort_stale: false,
+            sort_kept: false,
             sort: Vec::new(),
             sorted_now: false,
             requests: Vec::new(),
@@ -3265,7 +3274,8 @@ impl Engine {
             // Looked for only while the order holds.
             if let Some(old) = old
                 && shown == *table
-                && w.sort_state() == 1
+                && w.sorted
+                && !w.sort_stale
             {
                 let sort = w.sort.clone();
                 if sort_key_changed(host.db(), *table, *r, old, &sort) {
@@ -4156,6 +4166,7 @@ impl Engine {
                     w.reorder(found);
                     w.sorted = true;
                     w.sort_stale = false;
+                    w.sort_kept = false;
                     w.sorted_now = true;
                     w.sort = fields;
                 }

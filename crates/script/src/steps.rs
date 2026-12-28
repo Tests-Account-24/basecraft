@@ -1072,6 +1072,7 @@ impl Engine {
                 w.reorder(found);
                 w.sorted = true;
                 w.sort_stale = false;
+                w.sort_kept = false;
                 w.sorted_now = true;
                 w.sort = fields;
                 Ok(Flow::Next)

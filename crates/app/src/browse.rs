@@ -955,7 +955,7 @@ impl App {
     /// Sorts by `keys`, which the kept sort and the dialog then use.
     pub(crate) fn sort_records(&mut self, keys: Vec<Key>, blank_last: bool, keep: bool) {
         let Some(o) = self.occ() else { return };
-        self.apply_sort(&keys, blank_last);
+        self.apply_sort(o, &keys, blank_last);
         let kept = Kept {
             keys,
             blank_last,
@@ -984,22 +984,33 @@ impl App {
     /// set is sorted again, while it still is the one that was sorted (not
     /// after a find, Show All or a script's sort).
     pub(crate) fn keep_sort(&mut self) {
-        let kept = self.occ().and_then(|o| self.kept_sorts.get(&o));
-        let Some(k) = kept.filter(|k| k.keep && !k.keys.is_empty()).cloned() else {
-            return;
-        };
-        let now = self.current_sort().iter().map(|k| k.0);
-        if now.eq(k.keys.iter().map(|k| k.0)) {
-            self.apply_sort(&k.keys, k.blank_last);
+        let kept = self.occ().and_then(|o| self.kept_sort(o));
+        if let (Some(k), Some(o)) = (kept.cloned(), self.occ()) {
+            self.apply_sort(o, &k.keys, k.blank_last);
         }
     }
 
-    /// Sorts the found set by `keys` (fields of the current table); the
+    /// The same after a script, for every found set it changed a key of.
+    pub(crate) fn keep_sorts(&mut self) {
+        for o in self.stale_sorts.clone() {
+            if let Some(k) = self.kept_sort(o).cloned() {
+                self.apply_sort(o, &k.keys, k.blank_last);
+            }
+        }
+    }
+
+    /// The user's sort of occurrence `o`, when its order is kept and still
+    /// the found set's.
+    pub(crate) fn kept_sort(&self, o: crate::Occ) -> Option<&Kept> {
+        let k = self.kept_sorts.get(&o)?;
+        let now = self.sort_of(o).iter().map(|k| k.0);
+        (k.keep && !k.keys.is_empty() && now.eq(k.keys.iter().map(|k| k.0))).then_some(k)
+    }
+
+    /// Sorts the found set of `o` by `keys` (fields of its table); its
     /// current record stays current (FND-04 §2.1).
-    fn apply_sort(&mut self, keys: &[Key], blank_last: bool) {
-        let Some(o @ crate::Occ(to)) = self.occ() else {
-            return;
-        };
+    fn apply_sort(&mut self, o: crate::Occ, keys: &[Key], blank_last: bool) {
+        let crate::Occ(to) = o;
         let refs: Vec<SortKey> = keys
             .iter()
             .map(|(f, order)| {
@@ -1008,8 +1019,9 @@ impl App {
                 SortKey::new(of, f & 0xFFFF, *order)
             })
             .collect();
-        let current = self.current_record();
         let mut found = self.found(o).clone();
+        let pos = self.current.get(&o).copied().unwrap_or(0);
+        let current = found.get(pos).copied();
         if let Some(d) = &self.doc {
             engine::sort_stored(&d.db, to, &mut found, &refs, blank_last);
         }

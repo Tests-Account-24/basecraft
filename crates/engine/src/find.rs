@@ -417,7 +417,7 @@ pub fn sort_stored(
     use fmp12::scripts::SortOrder;
     let Some(t) = db.table_of(from) else { return };
     let list = |v: u32| match Resolving::enter(db, (0, v)) {
-        Some(_here) => db.value_list_typed(v),
+        Some(_here) => db.kept_list(v, || db.value_list_typed(v)).to_vec(),
         None => Vec::new(),
     };
     let keys = keys

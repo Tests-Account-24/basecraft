@@ -444,21 +444,116 @@ fn a_kept_sort_ends_with_its_found_set() {
     assert_eq!(f, values(&h, "Bills", "Nom"), "a find's order");
 }
 
+fn sort_state(h: &mut Harness<'_, App>) -> String {
+    let a = h.state_mut();
+    let names = script::text::Names {
+        db: &a.doc.as_ref().unwrap().db,
+        scripts: &[],
+    };
+    let c = names.compile("Get ( SortState )").unwrap();
+    let v = a.with_host(|e, x| e.evaluate(x, &c));
+    v.unwrap().unwrap().to_text()
+}
+
+/// A record created or duplicated in a sorted set leaves the state at 1,
+/// whatever is typed in its key before its commit; changed later, 2.
+#[test]
+fn a_new_record_of_a_sort_not_kept_leaves_the_sort_state() {
+    for k in [Key::N, Key::D] {
+        let mut h = run(bills(4, 0, 1));
+        sort_with(&mut h, "Ville", Some("Keep records in sorted order"));
+        ctrl(&mut h, k);
+        assert_eq!(values(&h, "Bills", "Nom").len(), 5);
+        enter(&mut h, 101, 0);
+        retype(&mut h, "V9");
+        ctrl(&mut h, Key::ArrowUp);
+        assert_eq!(values(&h, "Bills", "Ville")[4], "V9", "{k:?}");
+        assert_eq!(sort_state(&mut h), "1", "{k:?}");
+        ctrl(&mut h, Key::ArrowDown);
+        enter(&mut h, 101, 0);
+        retype(&mut h, "A0");
+        ctrl(&mut h, Key::ArrowUp);
+        assert_eq!(sort_state(&mut h), "2", "{k:?}");
+    }
+}
+
+/// FND-04 §2.8 (M03): inside a script too, `Get ( SortState )` stays 1
+/// once it changed a key of the user's sort, kept in order (sorted again
+/// when the script is done, its layout left or not); not kept, it is 2.
+#[test]
+fn a_script_sees_whether_the_sort_is_kept() {
+    use fmp12::scripts::{FieldRef, LayoutDest, Script, Step, StepParams, id};
+    for (keep, away) in [(true, false), (true, true), (false, false)] {
+        let mut app = bills(4, 0, 1);
+        let d = app.doc.as_ref().unwrap();
+        let b = d.db.occurrences.iter().find(|o| o.name == "Bills").unwrap();
+        let of = |n: &str| FieldRef {
+            to: b.id,
+            field: (d.db.table(b.base_table).unwrap())
+                .field_by_name(n)
+                .unwrap()
+                .id,
+            repetition: 1,
+        };
+        let names = script::text::Names {
+            db: &d.db,
+            scripts: &[],
+        };
+        let set = |n: &str, v: &str| {
+            let mut s = Step::new(id::SET_FIELD);
+            s.params = StepParams::SetField {
+                field: Some(of(n)),
+                value: Some(names.compile(v).unwrap()),
+                repetition: None,
+            };
+            s
+        };
+        let mut steps = vec![
+            set("Ville", "\"A0\""),
+            Step::new(id::COMMIT),
+            set("Nom", "\"S\" & Get ( SortState )"),
+        ];
+        if away {
+            let lines = d.layouts.iter().find(|x| x.name == "Lines").unwrap();
+            let mut go = Step::new(id::GO_TO_LAYOUT);
+            go.params = StepParams::GoToLayout {
+                dest: LayoutDest::Layout(lines.id),
+                animation: Default::default(),
+            };
+            steps.push(go);
+        }
+        app.engine.as_mut().unwrap().scripts = vec![Script {
+            id: 1,
+            name: "S".into(),
+            steps,
+            ..Default::default()
+        }];
+        let o = crate::Occ(b.id);
+        let mut h = run(app);
+        let off = (!keep).then_some("Keep records in sorted order");
+        sort_with(&mut h, "Ville", off);
+        let r = h.state_mut().found(o)[3];
+        assert_eq!(h.state_mut().current_record(), Some(r));
+        h.state_mut()
+            .start_run(false, move |e, x| e.start(x, 1, None));
+        h.run_steps(3);
+        let want = if keep { "S1" } else { "S2" };
+        assert_eq!(values(&h, "Bills", "Nom")[r], want);
+        let now = h.state_mut().found(o).clone();
+        let at = if keep { 0 } else { 3 };
+        assert_eq!(now[at], r, "{keep} {away}");
+        if !away {
+            assert_eq!(sort_state(&mut h), if keep { "1" } else { "2" });
+        }
+    }
+}
+
 /// FND-04 §2.8 (M07): with « Conserver l'ordre de tri » off, a changed key
 /// leaves the order and `Get ( SortState )` is 2 until the next sort; on,
 /// the set is sorted again and it stays 1.
 #[test]
 fn a_changed_key_of_a_sort_not_kept_shows_in_sort_state() {
-    let state = |h: &mut Harness<'_, App>| {
-        let a = h.state_mut();
-        let names = script::text::Names {
-            db: &a.doc.as_ref().unwrap().db,
-            scripts: &[],
-        };
-        let c = names.compile("Get ( SortState )").unwrap();
-        let v = a.with_host(|e, x| e.evaluate(x, &c));
-        v.unwrap().unwrap().to_text()
-    };
+    let state = sort_state;
     let mut h = run(bills(4, 0, 1));
     sort(&mut h, "Ville");
     assert_eq!(state(&mut h), "1");

@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use calc::Value;
 use fmp12::graph::{JoinOp, Predicate};
 use fmp12::schema::FieldKind;
+use fmp12::valuelists::Source;
 
 use crate::{Database, Table};
 
@@ -24,7 +25,16 @@ pub struct JoinIndexes {
     /// The last large related sets ([`Database::hop`]), newest first.
     sets: Mutex<Vec<RelatedSet>>,
     pub(crate) sums: crate::summary::KeptSums,
+    /// The items sorts by a value list read from a field, by list
+    /// ([`Database::value_list_typed`]).
+    pub(crate) lists: Mutex<BTreeMap<u32, KeptList>>,
 }
+
+/// A value list's typed items, and what they were made from: the records'
+/// stamp, the field's table, the definition, the file's and the active
+/// formats.
+type ListOf = (u64, u32, Source, calc::Locale, calc::Locale);
+pub(crate) type KeptList = (ListOf, Arc<Vec<String>>);
 
 /// Related sets kept, and the fewest records of one: a smaller one is
 /// found again as fast. 8 bytes a record each: 4 MB in all for tables of
@@ -469,6 +479,47 @@ impl Database {
         all.insert(0, set);
         all.truncate(SETS);
         records
+    }
+
+    /// The typed items of value list `id`, `make`n once for the records as
+    /// they are when its fields are held in them: a relationship sorted by
+    /// the list asks for each record it is followed from.
+    pub(crate) fn kept_list(
+        &self,
+        id: u32,
+        make: impl FnOnce() -> Vec<String>,
+    ) -> Arc<Vec<String>> {
+        let list = self.value_lists.iter().find(|v| v.id == id);
+        let Some(Source::Field {
+            to, field, second, ..
+        }) = list.map(|v| &v.source)
+        else {
+            return Arc::new(make());
+        };
+        let (Some(v), Some(tb)) = (list, self.table_of(*to)) else {
+            return Arc::new(make());
+        };
+        let formats = (self.file_locale(), self.active_locale());
+        let of = (
+            tb.records.stamp(),
+            tb.id,
+            v.source.clone(),
+            formats.0,
+            formats.1,
+        );
+        let slots = || (self.joins.lists.lock()).unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, items)) = slots().get(&id).filter(|k| k.0 == of) {
+            return items.clone();
+        }
+        // The lock is not held meanwhile.
+        let items = Arc::new(make());
+        let held = second.is_none_or(|(o, f)| {
+            self.table_of(o).is_some_and(|t| t.id == tb.id) && self.held(tb, f)
+        });
+        if held && self.held(tb, *field) {
+            slots().insert(id, (of, items.clone()));
+        }
+        items
     }
 
     /// [`Self::held`] for record `r` alone, once it was so for all.

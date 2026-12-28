@@ -1346,7 +1346,8 @@ impl App {
             return false;
         }
         let mut all = self.open_lines();
-        all.push((t, r, self.created.take() == Some((t, r))));
+        let new = self.created.take() == Some((t, r));
+        all.push((t, r, new));
         self.m8.lines.clear();
         self.m8.removed.clear();
         for &(at, i, new) in &all {
@@ -1367,7 +1368,10 @@ impl App {
         // APP-04 §2.2: a commit empties the field's history.
         self.edits.undo.clear();
         self.window_transaction("Modified", t, &[r]);
-        self.note_sort_key(t, r);
+        // A record just made leaves the sort state as it was.
+        if !new {
+            self.note_sort_key(t, r);
+        }
         self.keep_sort();
         true
     }
@@ -1394,6 +1398,7 @@ impl App {
         window.current = *self.current.get(&o).unwrap_or(&0);
         window.sorted = self.sorted.get(&o).copied().unwrap_or(false);
         window.sort_stale = self.stale_sorts.contains(&o);
+        window.sort_kept = self.kept_sort(o).is_some();
         window.sort = self.sort_of(o).iter().map(|(f, _)| *f).collect();
         window.host = script::HostInfo {
             file_name: d.name.clone(),
@@ -1462,6 +1467,7 @@ impl App {
                 current: self.current.get(&o).copied().unwrap_or(0),
                 sorted: self.sorted.get(&o) == Some(&true),
                 sort_stale: self.stale_sorts.contains(&o),
+                sort_kept: self.kept_sort(o).is_some(),
                 sort: self.sort_of(o).iter().map(|k| k.0).collect(),
                 sorted_now: false,
             };
@@ -1635,9 +1641,7 @@ impl App {
         self.find_open(open);
         // « Conserver l'ordre de tri »: a script changed a key of the
         // user's sort.
-        if self.occ().is_some_and(|o| self.stale_sorts.contains(&o)) {
-            self.keep_sort();
-        }
+        self.keep_sorts();
         self.settle_parked();
         self.settle_lines();
         // FND-08: the script's Perform Finds join the recent finds (🔸
