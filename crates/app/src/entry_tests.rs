@@ -2804,6 +2804,23 @@ fn a_pop_up_menu_with_other_values() {
     assert_eq!((r, field(&h).1), (true, true), "L27");
 }
 
+/// The list gets shorter while its menu is open (a script, another
+/// window): Return on a row no longer there picks nothing.
+#[test]
+fn a_list_shortened_while_open() {
+    let mut h = run(liste(2, ff::ARROW, "Six"));
+    enter(&mut h, 101, 0);
+    key(&mut h, Key::End);
+    assert_eq!(at_hand(&h), "Quarante");
+    let d = h.state_mut().doc.as_mut().unwrap();
+    let vl = d.db.value_lists.iter().find(|v| v.name == "Liste").unwrap();
+    let (id, short) = (vl.id, fmp12::valuelists::Source::Custom("Un\rDeux".into()));
+    (d.db.set_value_list(&mut d.file, id, "Liste", &short)).unwrap();
+    d.related_cache.refresh(&d.db);
+    key(&mut h, Key::Enter);
+    assert_eq!(ville(&h), "Six");
+}
+
 /// LAY-15 L29, L31, L32: the options in the Inspector.
 #[test]
 fn list_options_in_the_inspector() {
@@ -2976,6 +2993,40 @@ fn drop_down_lists_in_portals() {
     enter(&mut h, 100, 0);
     enter(&mut h, 112, 0);
     assert_eq!(h.state().m8.focus, Some(112));
+}
+
+/// A field that shows a formatted value (Qty), or its list's second one
+/// (Id), is left as another: its triggers run each time, and Tab goes on
+/// from it when it is entered again.
+#[test]
+fn a_formatted_field_is_left_each_time() {
+    use crate::trigger_tests::{on_object, script, trigger};
+    for (object, typed, want) in [(112, Some("5"), "EVX"), (102, None, "EX")] {
+        let mut app = drop_downs(ff::ARROW);
+        let li = app.layout;
+        let mut os = app.doc.as_mut().unwrap().layouts[li].objects.iter_mut();
+        os.find(|o| o.id == 112).unwrap().format = Some(fmp12::formats::Format::new_default());
+        for (id, ev, letter) in [
+            (91, event::OBJECT_ENTER, "E"),
+            (92, event::OBJECT_VALIDATE, "V"),
+            (93, event::OBJECT_EXIT, "X"),
+        ] {
+            script(&mut app, id, "log", &format!("$$log & \"{letter}\""), None);
+            on_object(&mut app, object, trigger(ev, id));
+        }
+        let mut h = run(app);
+        for n in 1..3 {
+            enter(&mut h, object, 0);
+            assert_eq!(h.state().objs.focus, Some(object));
+            if let Some(s) = typed {
+                retype(&mut h, s);
+            }
+            enter(&mut h, 101, 0);
+            let g = &h.state().engine.as_ref().unwrap().session.globals;
+            let log = g.get(&("$$log".into(), 1)).map(|v| v.to_text());
+            assert_eq!(log, Some(want.repeat(n)), "object {object}");
+        }
+    }
 }
 
 /// The creation row, its list closed: the first key is completed.
