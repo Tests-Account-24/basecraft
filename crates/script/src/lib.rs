@@ -3308,7 +3308,7 @@ impl Engine {
                             }
                         };
                         let db = host.db();
-                        let text = engine::stored_text(&v, &db.locale);
+                        let text = db.store_value(table, f.field, &v);
                         let with = ReplaceWith::Value(text);
                         let one = [w.found[i]];
                         let _ = replace_field_contents(db, table, &one, f.field, &with, auto_enter);

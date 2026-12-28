@@ -1709,9 +1709,11 @@ impl Database {
             };
             let mut ctx = RecordContext::new(self, table, f.context, Some(record), &scope, None);
             ctx.rep = rep;
-            return calc::evaluate(src, &mut ctx)
-                .map(Value::plain)
-                .unwrap_or_else(|_| Value::text("?"));
+            let v = calc::evaluate(src, &mut ctx).unwrap_or_else(|_| Value::text("?"));
+            return match calc_result(v, f.data_type, &self.locale) {
+                Value::Text(s) => typed_in(&s, f.data_type, &self.locale),
+                v => v.plain(),
+            };
         }
         self.raw_value(table, record, field, rep)
     }
@@ -1733,7 +1735,8 @@ impl Database {
     /// The text to store for `v` in repetition `rep` of a field: for a
     /// container field given a file, the file joins the table's container
     /// store (once per distinct content, as FileMaker keeps it) and the
-    /// text refers to it; anything else as [`stored_text`].
+    /// text refers to it; anything else in the field's type ([`as_type`])
+    /// as [`stored_text`].
     pub fn store_value(&mut self, table: u32, field: u32, v: &Value) -> String {
         let loc = self.locale.clone();
         let Some(t) = self.tables.iter_mut().find(|t| t.id == table) else {
@@ -1779,7 +1782,10 @@ impl Database {
                 fmstore::containers::Value::Entry(id).text()
             }
             Value::Container(c) if container => c.path.clone(),
-            _ => stored_text(v, &loc),
+            _ => {
+                let dt = t.field(field).map_or(DataType::Text, |f| f.data_type);
+                stored_text(&as_type(v.clone(), dt, &loc), &loc)
+            }
         }
     }
 
@@ -2875,7 +2881,7 @@ impl Database {
             .eval_source_in(src, table, f.context, Some(record), &scope)
             .unwrap_or_else(|_| Value::text("?"));
         // In the file's form, as a script sets it (LAY-03 v1.11 §2.11.1).
-        Some(stored_text(&v, &self.locale))
+        Some(stored_text(&as_type(v, f.data_type, &self.locale), &self.locale))
     }
 
     /// Checks a record against its fields' validation options, as FileMaker
@@ -3536,6 +3542,58 @@ fn remote_text(s: &Stored) -> String {
     };
     let tag = String::from_utf8_lossy(&swap_case(tag)).into_owned();
     format!("remote:{}\r{size}{tag}:{}{}", s.name, x.dir, x.file)
+}
+
+/// `v` as a field of type `dt` holds it (CAL-02 §2.10, CAL-15 §2.3): a
+/// date, time or timestamp as a number is its day number or its seconds,
+/// a number as a date, time or timestamp the reverse. Text stays as
+/// given (a number field keeps it, REC-06 §2.4), and so does a value
+/// that has no such form.
+fn as_type(v: Value, dt: DataType, loc: &fmp12::schema::Locale) -> Value {
+    let get = match (dt, v.plain_ref()) {
+        (DataType::Number, Value::Date(_) | Value::Time(_) | Value::Timestamp(_)) => {
+            return v.to_num().map_or(v, Value::Number);
+        }
+        (DataType::Date, Value::Number(_) | Value::Time(_) | Value::Timestamp(_)) => "GetAsDate",
+        (DataType::Time, Value::Number(_) | Value::Date(_) | Value::Timestamp(_)) => "GetAsTime",
+        (DataType::Timestamp, Value::Number(_) | Value::Date(_) | Value::Time(_)) => {
+            "GetAsTimestamp"
+        }
+        _ => return v,
+    };
+    let el = format::elements(loc);
+    let got = cal15::call(
+        get,
+        &[calc::value::to_cal(v.plain_ref())],
+        &calc::value::cal_ctx(el),
+    );
+    calc::value::from_cal(got, el).map_or(v, Value::plain)
+}
+
+/// The result `v` of a calculation of type `dt`: [`as_type`], a text
+/// result as text, and `?` where a date, time or timestamp cannot be had
+/// (CAL-04 §2.5).
+fn calc_result(v: Value, dt: DataType, loc: &fmp12::schema::Locale) -> Value {
+    let v = match as_type(v, dt, loc) {
+        Value::Shown { value, .. } if !matches!(*value, Value::Number(_)) => *value,
+        v => v,
+    };
+    match (dt, v.plain_ref()) {
+        (
+            DataType::Text,
+            Value::Number(_) | Value::Date(_) | Value::Time(_) | Value::Timestamp(_),
+        ) => Value::text(stored_text(&v, loc)),
+        (DataType::Date, Value::Date(_))
+        | (DataType::Time, Value::Time(_))
+        | (DataType::Timestamp, Value::Timestamp(_)) => v,
+        (DataType::Date | DataType::Time | DataType::Timestamp, _) if !v.is_empty() => {
+            match typed_in(&stored_text(&v, loc), dt, loc) {
+                Value::Date(_) | Value::Time(_) | Value::Timestamp(_) => v,
+                _ => Value::text("?"),
+            }
+        }
+        _ => v,
+    }
 }
 
 pub fn typed_in(raw: &str, dt: DataType, loc: &fmp12::schema::Locale) -> Value {

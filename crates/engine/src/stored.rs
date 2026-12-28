@@ -218,15 +218,15 @@ impl Slots for Rec<'_> {
     }
 
     fn eval(&self, f: usize, rep: usize, pending: &[usize]) -> Value {
-        let Some((src, to)) = self
+        let Some((src, to, dt)) = self
             .field(f)
-            .and_then(|x| Some((x.calc.as_ref()?, x.context)))
+            .and_then(|x| Some((x.calc.as_ref()?, x.context, x.data_type)))
         else {
             return Value::empty();
         };
         // CAL-04 §2.5: a failed formula holds `?`.
         calc::evaluate(src, &mut self.ctx(to, rep, pending))
-            .map(Value::plain)
+            .map(|v| crate::calc_result(v, dt, &self.db.locale))
             .unwrap_or_else(|_| Value::text("?"))
     }
 
