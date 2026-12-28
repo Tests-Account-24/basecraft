@@ -3,12 +3,11 @@
 //! [`text`] reads classic and compressed cross-reference tables, object
 //! streams, `FlateDecode` (with predictors) and `ASCII85Decode`,
 //! `ToUnicode` maps and the standard encodings. An encrypted, damaged or
-//! foreign file gives an empty text.
+//! foreign file gives « ? ».
 //!
-//! 🔸 CAL-19 says nothing of the text's layout. BaseCraft's: the pages in
-//! order, each in the order of its content stream, one line per line of
-//! text (a move of the baseline), a space for a gap on the same line,
-//! lines separated by a return.
+//! CAL-19 v1.5 §2.11: the pages in order, each in the order of its content
+//! stream, one line per line of text (a move of the baseline), lines and
+//! pages separated by one return. 🔸 A space for a gap on the same line.
 //!
 //! ponytail: no table rebuilt when the cross-reference is wrong, no LZW,
 //! RunLength or encrypted streams, no predefined CJK character maps other
@@ -28,11 +27,16 @@ const MAX_WORK: usize = 64 << 20;
 /// Form XObjects nested deeper than this are not drawn.
 const MAX_FORMS: u8 = 8;
 
-/// The text of the PDF `data`; empty when it cannot be read.
+/// The text of the PDF `data`: `?` when it is encrypted, damaged or not a
+/// PDF, empty when it only holds pictures (CAL-19 v1.5 §2.11).
 pub fn text(data: &[u8]) -> String {
     let mut out = Out::default();
-    if let Some(mut doc) = Doc::open(data) {
-        let _ = doc.pages(&mut out);
+    let Some(mut doc) = Doc::open(data) else {
+        return "?".into();
+    };
+    // (Past the work limit, what was read stands.)
+    if doc.pages(&mut out).is_none() && doc.left > 0 && out.text.is_empty() {
+        return "?".into();
     }
     out.text.truncate(out.text.trim_end().len());
     out.text

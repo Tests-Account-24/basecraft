@@ -4859,7 +4859,8 @@ impl calc::Context for RecordContext<'_, '_> {
         if name == "GetTextFromPDF" {
             return Some(Ok(match args.first() {
                 Some(Value::Container(c)) => Value::text(fmstore::pdf::text::text(&c.data)),
-                _ => Value::empty(),
+                // (🔸 An empty container field too.)
+                _ => Value::text("?"),
             }));
         }
         // SCH-05 v1.4: every open file's windows, a calculation field too.

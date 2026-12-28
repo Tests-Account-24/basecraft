@@ -171,7 +171,7 @@ fn rec08_vectors_round_trip() {
     std::fs::remove_dir_all(&out).unwrap();
 }
 
-/// GetTextFromPDF on an embedded PDF, whose name does not count; empty
+/// GetTextFromPDF on an embedded PDF, whose name does not count; « ? »
 /// for another file, a text and an empty field.
 #[test]
 fn text_from_pdf() {
@@ -211,7 +211,7 @@ fn text_from_pdf() {
     let empty = db.new_record(t).unwrap();
     let ask = |r: usize, f: &str| db.eval_source(f, t, to, Some(r)).to_text();
     assert_eq!(ask(records[0], "GetTextFromPDF ( Doc )"), "Hello\rété");
-    assert_eq!(ask(records[1], "GetTextFromPDF ( Doc )"), "");
-    assert_eq!(ask(empty, "GetTextFromPDF ( Doc )"), "");
-    assert_eq!(ask(empty, "GetTextFromPDF ( \"%PDF-1.4\" )"), "");
+    assert_eq!(ask(records[1], "GetTextFromPDF ( Doc )"), "?");
+    assert_eq!(ask(empty, "GetTextFromPDF ( Doc )"), "?");
+    assert_eq!(ask(empty, "GetTextFromPDF ( \"%PDF-1.4\" )"), "?");
 }

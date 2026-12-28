@@ -151,7 +151,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-33 / CAL-36 Get functions | ✅ v1.0 | ✅ `cal01` | ✅ `calc`: result types and outside-a-script values from `cal01`, the record, window and script values from `engine` and `script` |
 | CAL-16 Aggregate functions | ✅ v1.0 | ✅ `cal01` | 🟡 all on cal01, Min and Max included |
 | CAL-18 JSON functions | ✅ v1.3 | ✅ `cal01` | ✅ `calc` |
-| SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0 | ✅ `fmstore` | 🟡 Omit Multiple's count, stored sort orders and find requests, Modify Last Find (`foundsteps`); Replace Field Contents' serials (`fieldsteps`); where insert steps write (`editsteps`) |
+| SCR-13 / SCR-15 Fields and found-set steps | ✅ v1.0, v1.5 | ✅ `fmstore` | 🟡 Omit Multiple's count, stored sort orders and find requests, Modify Last Find (`foundsteps`); Replace Field Contents' serials (`fieldsteps`); where insert steps write (`editsteps`) |
 | LAY-01 Layouts and parts | ✅ v1.5 | ✅ `fmstore` | 🟡 reading (catalogue order, entries, property block, theme, parts) through `fmstore`; parts, part lists, width and the layout trigger count written by `fmstore` (catalogue edits, menu set and print settings still `fmp12`) |
 | SCR-11 Navigation steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Go to Record's destination (`foundsteps`); Go to Layout, Portal Row, Object and Related Record rules (`navsteps`) |
 | REC-04 Number and date index keys | ✅ v1.0 | ✅ `fmstore` | 🟡 record saves (fr-FR keys) |
@@ -165,7 +165,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | CAL-20 Design functions | ✅ v1.0 | ✅ `cal01` | 🟡 `calc` (names and IDs, value list items, field functions, layout objects, RelationInfo; no file name for another file's occurrence, repetitions always vertical) |
 | CAL-11 Text formatting | ✅ v1.1 | ✅ `cal01` | ✅ `calc` |
 | CAL-13 / 14 Trigonometry and finance | ✅ v1.1 | ✅ `cal01` | ✅ `calc` |
-| CAL-19 Containers and encodings | ✅ v1.3 | ✅ `cal01` | 🟡 `calc` (encodings, digests and ReadQRCode) |
+| CAL-19 Containers and encodings | ✅ v1.5 | ✅ `cal01` | 🟡 `calc` (encodings, digests, ReadQRCode and GetTextFromPDF) |
 | CAL-21 Miscellaneous functions | ✅ v1.1 | ✅ `cal01` | 🟡 `calc` (path conversion) |
 | CAL-41a ExecuteSQL (part 1) | ✅ v1.1 | ✅ `cal01` | ✅ `calc` |
 | LAY-03 Field data formats | ✅ v1.2 | ✅ `cal01` + `fmstore` | ✅ yes: key 13 read and written by `fmstore`, every format shown by `cal01::display` (dates of non-French files kept) |
@@ -229,7 +229,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | REC-05 On-disk indexes | ✅ v1.2 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key; multi-line texts keyed once per line by fmstore) |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | 🟡 read and written by `fmstore`; modes checked for object triggers, OnLayoutExit before leaving (cancellable); the firing itself is still the app's and the script engine's |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
-| IO-01 Text import and export | ✅ v1.2.1 | ✅ `fmstore` | 🟡 partial: `engine` tab, CSV and merge export and import (character sets chosen or guessed; not step options) |
+| IO-01 Text import and export | ✅ v1.3 | ✅ `fmstore` | 🟡 partial: `engine` tab, CSV and merge export and import (character sets chosen or guessed; not step options) |
 | SCR-12 / 19 Editing and spelling steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Set Selection's range, Cut, Copy, Clear and Paste on the selection (`editsteps`), Undo/Redo's action |
 | CAL-40 Custom function evaluation | ✅ v1.0 | ✅ `cal01` | ✅ custom functions on cal01's evaluator through `calc`; parse cache |
 | CAL-30 Session and account Get functions | ✅ v1.1 | ✅ `cal01`: G01–G07, G10–G12, G14, G15, G19, G20 | ✅ `engine`, `script`, `calc` through `cal01`'s rules: the name as typed, `[Guest]`, account types, English standard set names, sorted keywords, [Full Access] inside full-access scripts but not their sub-scripts, days left by 24-hour periods (-1 without expiry), empty session id and group, PersistentID from the machine's SMBIOS UUID; 212 for the guest by name |

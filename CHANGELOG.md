@@ -74,8 +74,8 @@ All notable changes to BaseCraft are listed here. The format follows
   `check_file`) reports the fault of version 0.1.0 and 0.1.1 that Claris's tool
   reports as error 805, and BaseCraft puts such a file right the next time it
   saves it.
-- `GetTextFromPDF` returns the text of a PDF in a container field (empty for an
-  encrypted or damaged file).
+- `GetTextFromPDF` returns the text of a PDF in a container field (« ? » for an
+  encrypted or damaged file, empty for one that holds only pictures).
 - Print Setup: the paper and orientation are saved in the file, where FileMaker
   keeps them, and are there again when it is reopened; the Print Setup step saves
   its own too. The printer settings FileMaker stored are left as they are. A
@@ -216,6 +216,14 @@ All notable changes to BaseCraft are listed here. The format follows
   find a value and calculations that replace the existing value win over the
   value imported, also in records updated by *Update matching*; such a
   calculation whose fields are all empty empties the field.
+- *Update matching*: a text match field is compared as its index does (accents as
+  well as case ignored in French); a record matched by several rows is listed
+  once in the found set. In an Excel source, empty cells at the end of a row
+  empty their fields.
+- `ExecuteSQL`: a « ? » stored in a number field reads `?`, and so does its `SUM`.
+- Insert › Current Date, Current Time, Current User Name, From Index and From Last
+  Visited Record: auto-enter calculations follow the inserted value; under the
+  system's formats a date is inserted in the system's form.
 - *Update matching*: a record that fails validation stays as it was, with error
   729; the other rows are imported.
 - A pasted ODBC import step with the method *Update matching* is no longer kept as

@@ -196,9 +196,9 @@ fn unreadable_files() {
     let o = page(b"BT /F1 12 Tf (secret) Tj ET", &[HELVETICA], vec![]);
     let good = classic(&o, "");
     assert_eq!(text(&good), "secret");
-    assert_eq!(text(&classic(&o, "/Encrypt << /Filter /Standard >>")), "");
+    assert_eq!(text(&classic(&o, "/Encrypt << /Filter /Standard >>")), "?");
     for bad in [&b""[..], b"hello", b"%PDF-1.4", b"%PDF-1.4 startxref 9"] {
-        assert_eq!(text(bad), "");
+        assert_eq!(text(bad), "?");
     }
     for i in 0..good.len() {
         text(&good[..i]);
@@ -335,5 +335,6 @@ startxref
         text(&out)
     };
     assert_eq!(table(1000), "x");
-    assert_eq!(table(5_000_000), "");
+    // (Its cross-reference is past the work limit: not read.)
+    assert_eq!(table(5_000_000), "?");
 }
