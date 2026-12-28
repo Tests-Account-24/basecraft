@@ -261,7 +261,7 @@ pub struct Dialogs {
     /// The Sort dialog a script opened was closed: OK or not.
     pub script_sort: Option<bool>,
     /// Last text the engine copied, given to the OS clipboard.
-    clip: Option<String>,
+    pub(crate) clip: Option<String>,
     zoom: u32,
     /// Install OnTimer Script: when the timer last fired (egui time).
     timer_at: Option<f64>,

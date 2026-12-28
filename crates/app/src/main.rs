@@ -5054,7 +5054,7 @@ fn draw_field(
                     record: None,
                     find: Some(field),
                 };
-                let info = menus::context::field_info(&doc.db, t, plain);
+                let info = menus::context::object_field(&doc.db, o, plain);
                 menus::context::offer_field(&e, focus, plain, info.as_ref(), lk.font().size);
                 if take_find_focus(ui.ctx(), o.id) {
                     e.request_focus();
@@ -5117,6 +5117,16 @@ fn draw_field(
                 || entry == FieldEntry::ViewOnly
                 || !doc.db.can_edit_field(t, rec, field) =>
         {
+            // APP-10 C15: a calculation has the field's menu.
+            if is_calc && !summary && entry != FieldEntry::ViewOnly {
+                let focus = toolbar::Focus {
+                    id: ui.scope_id().with(("field", o.id, rec, rep)),
+                    record: Some((t, rec, key)),
+                    find: None,
+                };
+                let info = menus::context::object_field(&doc.db, o, field);
+                menus::context::over_calculation(ui, r, focus, field, info, lk.font().size);
+            }
             let value = drawn_value(doc, c, o, (t, rec, field, rep));
             if controls::concealed(o) {
                 let n = value.to_text().chars().count();
@@ -5271,7 +5281,7 @@ fn draw_field(
             let refusing = refusing(ui, edit_id);
             let mut edit_before = None;
             let mut start = None;
-            let info = menus::context::field_info(&doc.db, t, field);
+            let info = menus::context::object_field(&doc.db, o, field);
             // APP-11: the value's style runs, drawn, and kept while typing.
             let styled = doc.db.styled_rep(t, rec, field, rep);
             // Nothing counts as changed unless the text is, below.

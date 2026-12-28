@@ -382,35 +382,54 @@ impl Mail {
 // ------------------------------------------------------------ the App
 
 impl App {
-    /// Find mode's active request field (§2.5: Export Field Contents).
-    pub(crate) fn request_field(&self) -> Option<u32> {
-        (self.mode() == Mode::Find)
-            .then_some(self.menu_state.field)
-            .flatten()
-            .and_then(|f| f.find)
+    /// What Export Field Contents writes of the active field (§2.5), as
+    /// the step does (SCR-24 §2.5): a container's file with its name, else
+    /// the text (in Find mode the request's). `None`: nothing to write.
+    pub(crate) fn export_data(&self) -> Option<(Option<String>, Vec<u8>)> {
+        let f = self.menu_state.field?;
+        let text = match (self.mode(), f.record, f.find) {
+            (Mode::Find, _, Some(k)) => self.request.get(&k).cloned().unwrap_or_default(),
+            (Mode::Browse, Some((t, r, key)), _) => {
+                let db = &self.doc.as_ref()?.db;
+                let (field, rep) = fmp12::schema::split_rep_key(key);
+                match db.shown_value(t, r, field, rep, None)? {
+                    calc::Value::Container(c) => {
+                        return (!c.data.is_empty()).then_some((Some(c.name), c.data));
+                    }
+                    v => v.to_text(),
+                }
+            }
+            _ => return None,
+        };
+        Some((None, script::io::utf16_text(&text)))
     }
 
-    /// Edit › Export Field Contents… in Find mode (§2.5, G03): the save
-    /// dialog « Exporter des rubriques », the request field's text.
+    /// Edit › Export Field Contents… (§2.5, G03; APP-10 §2.1): the save
+    /// dialog « Exporter des rubriques », then [`Self::export_data`].
     /// ponytail: its two check boxes (open the file, mail it) are not
     /// drawn: the system dialog has no room for them.
-    pub(crate) fn export_request_field(&mut self) {
-        let Some(f) = self.request_field() else {
+    pub(crate) fn export_active_field(&mut self) {
+        let Some((name, data)) = self.export_data() else {
             return;
         };
-        let text = self.request.get(&f).cloned().unwrap_or_default();
+        if self.doc.as_ref().is_some_and(|d| !d.db.can_export()) {
+            return self.deny();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(p) = crate::launch::save_file(
             rfd::FileDialog::new()
                 .set_title(l("Exporter des rubriques", "Export Field Contents"))
                 .add_filter(l("Tout format", "All formats"), &["*"])
-                .set_file_name(l("Sans titre.txt", "Untitled.txt")),
-        ) && let Err(e) = std::fs::write(p, text)
+                .set_file_name(
+                    name.as_deref()
+                        .unwrap_or(l("Sans titre.txt", "Untitled.txt")),
+                ),
+        ) && let Err(e) = std::fs::write(p, data)
         {
             self.error = Some(e.to_string());
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = text;
+        let _ = (name, data);
     }
 
     /// Format › Text Color › Other Color… (§2.7): the dialog opens on the
