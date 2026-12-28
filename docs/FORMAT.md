@@ -1425,7 +1425,7 @@ fixture `crates/fmp12/tests/fixtures/charts.fmp12`, 14 charts).
 | 0–3 | 2 (version?) |
 | 4–7 | show data points on chart (values on the marks) |
 | 8–11 | type: 0 Column, 1 Bar, 2 Line, 3 Area, 4 Pie, 5 Positive/negative, 6 Stacked column, 7 Stacked bar, 8 Bubble, 9 Scatter (XML `Column`, `Bar`, `Line`, `Area`, `Pie`, …, `Stacked Column`, `Stacked Bar`, `Bubble`, `Scatter`) |
-| 20–23 | colour scheme: 3 Earth (default, XML `Earth`), 0 Bright; FileMaker 26 lists Earth, Jewel Tones, Pastel, Desert Spring, Gray, Brown, Red, Orange, Purple, Blue… (other codes not mapped) |
+| 20–23 | colour theme, by its position in FileMaker's list from 0 (*FileMaker Colors*) to 19: names and colours in `print::chart_themes`. How *Solid color*, listed first, is stored is not known |
 | 56–59 | show legend (XML `Legend style="Normal"` / `"None"`) |
 | 120 | data source: 2 current found set, 1 current record (delimited data), 3 related records |
 | 121… | length-prefixed: `02 01 00`, or for related records the table occurrence `04 03 D0 hi lo` |

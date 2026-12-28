@@ -8,6 +8,9 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Added
 
+- Charts: Chart Setup › Styles offers FileMaker's 20 colour themes, and charts
+  are drawn in the colours of their theme on screen, in Preview and in PDF.
+  *Solid color* is not offered yet.
 - Layout mode: the Format menu and the formatting bar act on the selected
   objects and on the text selected inside a text object (font, size, style,
   alignment, line spacing, colour).
