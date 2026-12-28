@@ -2368,8 +2368,9 @@ fn all_shapes(h: &Harness<'_, App>) -> Vec<egui::Shape> {
 
 /// The Inspector's *Outer shadow* and *Inner shadow* boxes store
 /// `box-shadow` on `.self` and `.inner_border`; the pencil opens the
-/// values; Browse mode draws them around and in the field; unticked,
-/// `none` is stored.
+/// values (LAY-08 v1.3 §2.8: all 0, black, opacity 100 at first); Browse
+/// mode draws them around and in the field; unticked, `none` is stored,
+/// and ticked again the last values are back.
 #[test]
 fn shadows_set_in_the_inspector_and_drawn() {
     use fmp12::theme::{INNER_BORDER, NORMAL, SELF, Value, prop};
@@ -2412,13 +2413,59 @@ fn shadows_set_in_the_inspector_and_drawn() {
         Some(Value::Shadow { inset: false, .. })
     ));
     assert!(inset(stored(&h, INNER_BORDER)));
-    // The first pencil: the outer shadow's values.
-    let pencil = h.get_all_by_label(t("Pencil")).next().unwrap();
-    pencil.click();
-    h.run_steps(3);
-    assert!(h.query_by_label(t("Shadow color")).is_some() || h.query_by_label(t("Blur")).is_some());
-    h.key_press(egui::Key::Escape);
-    h.run_steps(2);
+    // R40, R42: the first values.
+    let values = |v: Option<Value>| match v {
+        Some(Value::Shadow {
+            color: c,
+            x,
+            y,
+            blur,
+            spread,
+            ..
+        }) => (
+            [c.r, c.g, c.b, c.a],
+            [x, y, blur, spread].map(|l| (l.value, l.unit)),
+        ),
+        v => panic!("{v:?}"),
+    };
+    let pt = |v: [f64; 4]| v.map(|v| (v, fmp12::theme::Unit::Pt));
+    for e in [SELF, INNER_BORDER] {
+        let first = ([0.0, 0.0, 0.0, 1.0], pt([0.0; 4]));
+        assert_eq!(values(stored(&h, e)), first);
+    }
+    // R41, R44: each pencil's panel.
+    let enter = |h: &mut Harness<'_, App>, nth, list: &[(&'static str, f64)]| {
+        h.get_all_by_label(t("Pencil")).nth(nth).unwrap().click();
+        h.run_steps(3);
+        for (name, v) in list {
+            h.get_by_role_and_label(egui::accesskit::Role::SpinButton, t(name))
+                .set_value_accesskit(*v);
+            h.run_steps(2);
+        }
+        // Escape closes the panel, and deselects the field.
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        h.state_mut().designer.as_mut().unwrap().select([100]);
+        h.run_steps(2);
+    };
+    // Opacity 0 leaves the shadow ticked, and more than 100 is 100.
+    enter(&mut h, 0, &[("Opacity", 0.0)]);
+    assert_eq!(values(stored(&h, SELF)).0[3], 0.0);
+    enter(&mut h, 0, &[("Opacity", 300.0)]);
+    assert_eq!(values(stored(&h, SELF)).0[3], 1.0);
+    let (across, down) = ("Horizontal offset", "Vertical offset");
+    let list = [
+        (across, 5.0),
+        (down, 5.0),
+        ("Blur", 10.0),
+        ("Opacity", 50.0),
+    ];
+    enter(&mut h, 0, &list);
+    enter(&mut h, 1, &[(across, 3.0), (down, 3.0), ("Blur", 6.0)]);
+    let outer = ([0.0, 0.0, 0.0, 0.5], pt([5.0, 5.0, 10.0, 0.0]));
+    assert_eq!(values(stored(&h, SELF)), outer);
+    let inner = ([0.0, 0.0, 0.0, 1.0], pt([3.0, 3.0, 6.0, 0.0]));
+    assert_eq!(values(stored(&h, INNER_BORDER)), inner);
     save_layout(&mut h);
     h.state_mut().browse_mode();
     h.run_steps(3);
@@ -2447,6 +2494,10 @@ fn shadows_set_in_the_inspector_and_drawn() {
     h.run_steps(2);
     assert_eq!(stored(&h, SELF), Some(Value::None));
     assert!(inset(stored(&h, INNER_BORDER)));
+    // R43: ticked again, the values are back.
+    h.get_by_label(t("Outer shadow")).click();
+    h.run_steps(2);
+    assert_eq!(values(stored(&h, SELF)), outer);
 }
 
 /// Claris themes' fields: a line under the box only (no line on the other

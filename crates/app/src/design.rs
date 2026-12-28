@@ -588,6 +588,10 @@ pub struct Designer {
     pub open_addons: bool,
     /// Inspector property last edited: consecutive edits make one undo step.
     touched: Option<&'static str>,
+    /// LAY-08 §2.8: an object's outer (0) or inner (1) shadow when it was
+    /// unticked, given back when ticked again. FileMaker keeps them in the
+    /// file (`-fm-box-shadow-persist`), under a number no spec gives.
+    shadows_kept: BTreeMap<(u64, usize), print::look::Shadow>,
     /// Display names of the named styles seen in the file (CSS name → name).
     displays: BTreeMap<String, String>,
     /// Fonts of the file's font catalog: (index = id − 128, family).
@@ -869,6 +873,7 @@ impl Designer {
             pending: None,
             open_addons: false,
             touched: None,
+            shadows_kept: BTreeMap::new(),
             displays,
             fonts,
             next_id,

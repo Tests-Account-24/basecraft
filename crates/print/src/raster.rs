@@ -1,9 +1,9 @@
 //! Shadows and gradients of object styles as pictures with an alpha
 //! channel, one drawing for the app (textures) and the PDF (images).
 //! The geometry is CSS's, whose names the stored values have: a shadow is
-//! the box moved by x, y, grown by `spread` and blurred over `blur`; the
-//! outer one is not drawn under the box, the inner one only in it.
-//! 🔸 The exact fall-off of FileMaker's blur is not measured.
+//! the box moved by x, y, grown by `spread` and blurred by a Gaussian of
+//! σ = `blur` / 2 (LAY-08 v1.3 §2.8); the outer one is not drawn under
+//! the box, the inner one only in it.
 
 use crate::look::{Color, Gradient, Shadow};
 
@@ -68,38 +68,111 @@ impl Shape {
         let (qx, qy) = (x.abs() - a + r, y.abs() - b + r);
         qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
     }
-}
 
-/// How much of the pixel at `d` from an edge is inside it, the edge
-/// blurred over `blur` on each side.
-fn inside(d: f32, blur: f32, scale: f32) -> f32 {
-    let half = blur.max(0.5 / scale);
-    let t = (0.5 - d / (2.0 * half)).clamp(0.0, 1.0);
-    if blur > 0.0 {
-        t * t * (3.0 - 2.0 * t)
-    } else {
-        t
+    /// Where the row at `y`, from the box's centre, starts and ends.
+    fn chord(&self, y: f32) -> (f32, f32) {
+        let (a, b) = (self.size.0 / 2.0, self.size.1 / 2.0);
+        if self.oval {
+            let half = a * (1.0 - (y / b).powi(2)).max(0.0).sqrt();
+            return (-half, half);
+        }
+        let [tr, br, bl, tl] = self.radii;
+        let (left, right) = if y < 0.0 { (tl, tr) } else { (bl, br) };
+        let cut = |r: f32| {
+            let r = r.min(a.min(b));
+            let up = (y.abs() - (b - r)).max(0.0);
+            r - (r * r - up * up).max(0.0).sqrt()
+        };
+        (cut(left) - a, a - cut(right))
+    }
+
+    /// The box blurred by a Gaussian of `sigma`, at each of the points
+    /// `xs` × `ys` from its centre, row after row. Across, the blur is
+    /// exact; down, the box is cut into bands of one width each: a single
+    /// one where the sides are straight, `sigma` / 2 (at least `least`)
+    /// high where they are round.
+    fn blurred(&self, sigma: f32, least: f32, xs: &[f32], ys: &[f32]) -> Vec<f32> {
+        let mut out = vec![0.0; xs.len() * ys.len()];
+        let (a, b) = (self.size.0 / 2.0, self.size.1 / 2.0);
+        if a <= 0.0 || b <= 0.0 {
+            return out;
+        }
+        let round = |l: f32, r: f32| if self.oval { b } else { l.max(r).min(a.min(b)) };
+        let [tr, br, bl, tl] = self.radii;
+        let (top, bottom) = (round(tl, tr) - b, b - round(bl, br));
+        let part = |from: f32, to: f32, step: f32| {
+            let n = ((to - from) / step).ceil().max(0.0) as usize;
+            let high = (to - from) / n.max(1) as f32;
+            (0..n).map(move |k| (from + k as f32 * high, high))
+        };
+        let step = (sigma / 2.0).max(least);
+        let bands = part(-b, top, step)
+            .chain(part(top, bottom, 2.0 * b))
+            .chain(part(bottom, b, step));
+        let within =
+            |v: f32, from: f32, to: f32| below((v - from) / sigma) - below((v - to) / sigma);
+        for (y0, high) in bands {
+            let (from, to) = self.chord(y0 + high / 2.0);
+            let across: Vec<f32> = xs.iter().map(|x| within(*x, from, to)).collect();
+            for (row, y) in out.chunks_exact_mut(xs.len()).zip(ys) {
+                let k = within(*y, y0, y0 + high);
+                if k > 1e-5 {
+                    row.iter_mut().zip(&across).for_each(|(o, v)| *o += k * v);
+                }
+            }
+        }
+        out
     }
 }
 
-/// `at` (point from the box's top-left corner → colour) over `rect`, at
-/// `scale` pixels per point; nothing when no pixel shows.
+/// The normal distribution Φ (Abramowitz and Stegun 26.2.17).
+fn below(x: f32) -> f32 {
+    let t = 1.0 / (1.0 + 0.231_641_9 * x.abs());
+    let p = [
+        1.330_274_4,
+        -1.821_256,
+        1.781_477_9,
+        -0.356_563_78,
+        0.319_381_54,
+    ];
+    let tail = p.iter().fold(0.0, |s, c| s * t + c) * t * 0.398_942_3 * (-x * x / 2.0).exp();
+    if x < 0.0 { tail } else { 1.0 - tail }
+}
+
+/// How much of the pixel at `d` from a sharp edge is inside it.
+fn inside(d: f32, scale: f32) -> f32 {
+    (0.5 - d * scale).clamp(0.0, 1.0)
+}
+
+/// Pixels along `len` points.
+fn pixels(len: f32, scale: f32) -> usize {
+    (len * scale).ceil().clamp(1.0, MAX_SIDE) as usize
+}
+
+/// The middles of the `n` pixels of `len` points from `from`.
+fn middles(from: f32, len: f32, n: usize) -> Vec<f32> {
+    (0..n)
+        .map(|i| from + (i as f32 + 0.5) * len / n as f32)
+        .collect()
+}
+
+/// `at` (pixel number, point from the box's top-left corner → colour)
+/// over `rect`, at `scale` pixels per point; nothing when no pixel shows.
 fn draw(
     (x, y, w, h): (f32, f32, f32, f32),
     scale: f32,
-    at: impl Fn(f32, f32) -> Color,
+    at: impl Fn(usize, f32, f32) -> Color,
 ) -> Option<Raster> {
     if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
         return None;
     }
-    let n = |v: f32| (v * scale).ceil().clamp(1.0, MAX_SIDE) as usize;
-    let size = [n(w), n(h)];
+    let size = [pixels(w, scale), pixels(h, scale)];
+    let xs = middles(x, w, size[0]);
     let mut rgba = Vec::with_capacity(size[0] * size[1] * 4);
-    for j in 0..size[1] {
-        let py = y + (j as f32 + 0.5) * h / size[1] as f32;
-        for i in 0..size[0] {
-            let px = x + (i as f32 + 0.5) * w / size[0] as f32;
-            rgba.extend(at(px, py).map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8));
+    for (j, py) in middles(y, h, size[1]).into_iter().enumerate() {
+        for (i, px) in xs.iter().enumerate() {
+            let c = at(j * size[0] + i, *px, py);
+            rgba.extend(c.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8));
         }
     }
     let shown = rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 0);
@@ -112,12 +185,18 @@ fn draw(
 
 /// Shadow `s` of box `b`.
 pub fn shadow(s: &Shadow, b: &Shape, scale: f32) -> Option<Raster> {
+    // Just ticked (all 0), or clear: nothing shows.
+    let still = s.x == 0.0 && s.y == 0.0 && s.blur <= 0.0 && s.spread <= 0.0;
+    if still || s.color[3] <= 0.0 {
+        return None;
+    }
     let (cx, cy) = (b.size.0 / 2.0, b.size.1 / 2.0);
     let cast = b.grown(if s.inset { -s.spread } else { s.spread });
     let rect = if s.inset {
         (0.0, 0.0, b.size.0, b.size.1)
     } else {
-        let out = s.spread + s.blur + 1.0;
+        // 3 σ: less than 1/255 is left past it.
+        let out = s.spread + 1.5 * s.blur + 1.0;
         (
             s.x - out,
             s.y - out,
@@ -125,9 +204,19 @@ pub fn shadow(s: &Shadow, b: &Shape, scale: f32) -> Option<Raster> {
             b.size.1 + 2.0 * out,
         )
     };
-    draw(rect, scale, |x, y| {
-        let own = inside(b.distance(x - cx, y - cy), 0.0, scale);
-        let shade = inside(cast.distance(x - cx - s.x, y - cy - s.y), s.blur, scale);
+    let blurred = (s.blur > 0.0 && rect.2 > 0.0 && rect.3 > 0.0).then(|| {
+        let xs = middles(rect.0 - cx - s.x, rect.2, pixels(rect.2, scale));
+        let ys = middles(rect.1 - cy - s.y, rect.3, pixels(rect.3, scale));
+        // A pixel's height, larger than 1 / scale past MAX_SIDE.
+        let pixel = rect.3 / ys.len() as f32;
+        cast.blurred((s.blur / 2.0).max(0.3 * pixel), pixel, &xs, &ys)
+    });
+    draw(rect, scale, |i, x, y| {
+        let own = inside(b.distance(x - cx, y - cy), scale);
+        let shade = match &blurred {
+            Some(v) => v[i],
+            None => inside(cast.distance(x - cx - s.x, y - cy - s.y), scale),
+        };
         let k = if s.inset {
             own * (1.0 - shade)
         } else {
@@ -143,14 +232,14 @@ pub fn gradient(g: &Gradient, b: &Shape, scale: f32) -> Option<Raster> {
     let (w, h) = b.size;
     let (dx, dy) = (g.end.0 - g.start.0, g.end.1 - g.start.1);
     let long = dx * dx + dy * dy;
-    draw((0.0, 0.0, w, h), scale, |x, y| {
+    draw((0.0, 0.0, w, h), scale, |_, x, y| {
         let t = if long > 0.0 {
             ((x / w - g.start.0) * dx + (y / h - g.start.1) * dy) / long
         } else {
             0.0
         };
         let [r, gr, bl, a] = stop_colour(&g.stops, t);
-        let own = inside(b.distance(x - w / 2.0, y - h / 2.0), 0.0, scale);
+        let own = inside(b.distance(x - w / 2.0, y - h / 2.0), scale);
         [r, gr, bl, a * own]
     })
 }
@@ -187,6 +276,92 @@ mod tests {
         [r.rgba[p], r.rgba[p + 1], r.rgba[p + 2], r.rgba[p + 3]]
     }
 
+    /// LAY-08 v1.3 §2.8, R41 and R44: the darkness measured beside and
+    /// under a field with an outer shadow, and in one with an inner shadow.
+    #[test]
+    fn measured_shadow_profiles() {
+        let b = Shape {
+            size: (200.0, 60.0),
+            radii: [0.0; 4],
+            oval: false,
+        };
+        let mut s = Shadow {
+            inset: false,
+            color: [0.0, 0.0, 0.0, 0.5],
+            x: 5.0,
+            y: 5.0,
+            blur: 10.0,
+            spread: 0.0,
+        };
+        let near = |got: Vec<u8>, want: &[u8], by: u8| {
+            let ok = got.iter().zip(want).all(|(g, w)| g.abs_diff(*w) <= by);
+            assert!(ok, "{got:?} for {want:?}");
+        };
+        let measured = [104, 96, 88, 78, 68, 58, 48, 38, 30, 22, 16, 11, 7];
+        let r = shadow(&s, &b, 1.0).unwrap();
+        let right = |d: usize| at(&r, 200.5 + d as f32, 30.0)[3];
+        let under = |d: usize| at(&r, 100.0, 60.5 + d as f32)[3];
+        near((0..13).map(right).collect(), &measured, 2);
+        near((0..13).map(under).collect(), &measured, 2);
+        assert!(right(16) <= 1 && at(&r, 199.5, 30.0)[3] == 0);
+        // The Gaussian itself, its tail too.
+        let model = [104, 97, 88, 79, 69, 59, 49, 39, 31, 23, 17, 12, 9, 6, 4];
+        near((0..15).map(right).collect(), &model, 1);
+        // At the moved corner both edges blur: a quarter of the colour.
+        let corner = at(&r, 204.5, 64.5)[3];
+        assert!(corner.abs_diff(37) <= 2, "{corner}");
+
+        (s.inset, s.color[3], s.x, s.y, s.blur) = (true, 1.0, 3.0, 3.0, 6.0);
+        let r = shadow(&s, &b, 1.0).unwrap();
+        let dark = |d: usize| {
+            let a = at(&r, 100.0, 0.5 + d as f32)[3];
+            (249.0 * f32::from(a) / 255.0).round() as u8
+        };
+        let measured = [201, 175, 143, 108, 76, 50, 30, 15, 7, 2];
+        near((0..10).map(dark).collect(), &measured, 3);
+        assert_eq!(r.rect, (0.0, 0.0, 200.0, 60.0));
+    }
+
+    /// Round corners and ovals blur like the shape summed cell by cell.
+    #[test]
+    fn round_shapes_blurred() {
+        let oval = Shape {
+            size: (60.0, 40.0),
+            radii: [0.0; 4],
+            oval: true,
+        };
+        let round = Shape {
+            radii: [15.0, 0.0, 8.0, 20.0],
+            oval: false,
+            ..oval
+        };
+        let sigma = 4.0f32;
+        let points = [
+            (0.0, 0.0),
+            (29.0, 0.0),
+            (22.0, -14.0),
+            (-26.0, 17.0),
+            (-24.0, -16.0),
+        ];
+        for shape in [oval, round] {
+            for (x, y) in points {
+                let mut want = 0.0;
+                for i in -120..120 {
+                    for j in -80..80 {
+                        let (u, v) = (i as f32 / 4.0 + 0.125, j as f32 / 4.0 + 0.125);
+                        if shape.distance(u, v) < 0.0 {
+                            let d = (u - x).powi(2) + (v - y).powi(2);
+                            want += f64::from((-d / (2.0 * sigma * sigma)).exp());
+                        }
+                    }
+                }
+                want /= 16.0 * std::f64::consts::TAU * f64::from(sigma * sigma);
+                let got = f64::from(shape.blurred(sigma, 1.0, &[x], &[y])[0]);
+                assert!((got - want).abs() < 0.01, "{shape:?} {x} {y}: {got} {want}");
+            }
+        }
+    }
+
     #[test]
     fn shadows_and_gradients() {
         let b = Shape {
@@ -221,6 +396,9 @@ mod tests {
         // Nothing shows: no picture.
         (s.x, s.y, s.blur) = (0.0, 0.0, 0.0);
         assert_eq!(shadow(&s, &b, 1.0), None);
+        // Nor round a box that ends between two pixels.
+        let size = (40.3, 20.6);
+        assert_eq!(shadow(&s, &Shape { size, ..b }, 1.0), None);
 
         let g = Gradient {
             start: (0.0, 0.0),

@@ -2284,7 +2284,8 @@ impl Paster<'_> {
     }
 
     /// LAY-04 v1.2 §2.6: `LocalCSS` rules into `s`'s override blocks:
-    /// the [`xmlcopy::CSS_COLORS`], `font-weight: bold` (65 = 2) and
+    /// the [`xmlcopy::CSS_COLORS`], `font-weight: bold` (65 = 2),
+    /// `box-shadow` (122, LAY-08 v1.3 §2.8) and
     /// `-fm-font-family(name,face)` (64, the face added to `19`); other
     /// declarations are left out. (1, 1) keeps 613.
     fn local_css(&mut self, css: &str, s: &mut ObjectStyle) -> Result<(), ClipError> {
@@ -2298,6 +2299,10 @@ impl Paster<'_> {
                     }
                 } else if k == "font-weight" && v == "bold" {
                     props.insert(layouts::PROP_BOLD, Prop::Int(2));
+                } else if k == "box-shadow" {
+                    if let Some(p) = xmlcopy::parse_css_shadow(&v) {
+                        props.insert(xmlcopy::PROP_BOX_SHADOW, p);
+                    }
                 } else if k == "font-family"
                     && let Some(f) = v
                         .strip_prefix("-fm-font-family(")

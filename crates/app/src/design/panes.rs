@@ -154,8 +154,9 @@ pub(crate) fn t(key: &'static str) -> &'static str {
         "Horizontal offset" => "Décalage horizontal",
         "Vertical offset" => "Décalage vertical",
         "Blur" => "Flou",
-        "Spread" => "Étendue",
-        "Shadow color" => "Couleur de l'ombre",
+        "Spread" => "Diffusion",
+        "Shadow color" => "Couleur",
+        "Opacity" => "Opacité",
         "Padding" => "Espacement",
         "Top" => "Haut",
         "Left" => "Gauche",
@@ -1788,21 +1789,23 @@ impl Designer {
         }
         header(ui, at(o, [1.0, 444.0, 256.0, 17.0]), t("Advanced Graphic"));
         group(ui, at(o, [11.0, 473.0, 240.0, 72.0]), t("Effects"));
-        // The outer shadow on `.self`; the inner one on `.inner_border`,
-        // 🔸 as Claris's templates have inset ones there (in other states).
+        // LAY-08 v1.3 §2.8: the outer shadow on `.self`, the inner one on
+        // `.inner_border`.
         for (i, y, name) in [(0, 496.0, t("Outer shadow")), (1, 518.0, t("Inner shadow"))] {
             let now = lk.fx.shadows[i];
-            // 🔸 FileMaker's first values are not known.
-            let mut sh = now.unwrap_or(print::look::Shadow {
+            // Ticked for the first time: all 0, black, opacity 100.
+            let first = print::look::Shadow {
                 inset: i == 1,
-                color: [0.0, 0.0, 0.0, 0.5],
+                color: [0.0, 0.0, 0.0, 1.0],
                 x: 0.0,
-                y: 2.0,
-                blur: 4.0,
+                y: 0.0,
+                blur: 0.0,
                 spread: 0.0,
-            });
+            };
+            let mut sh = now.unwrap_or(first);
             let mut on = now.is_some();
-            let mut changed = check(ui, at(o, [25.0, y, 78.0, 15.0]), name, &mut on);
+            let ticked = check(ui, at(o, [25.0, y, 78.0, 15.0]), name, &mut on);
+            let mut changed = false;
             let pencil = chrome::Look {
                 fill: chrome::PANE,
                 border: rgb(0xA0A0A0),
@@ -1825,28 +1828,31 @@ impl Designer {
                         .show(|ui| changed |= shadow_values(ui, &mut sh));
                 }
             });
-            if changed {
-                let pt = |v: f32| th::Length {
-                    value: f64::from(v),
-                    unit: th::Unit::Pt,
-                };
-                let [r, g, b, a] = sh.color;
-                let v = if on {
-                    th::Value::Shadow {
-                        inset: sh.inset,
-                        color: th::Rgba { r, g, b, a },
-                        x: pt(sh.x),
-                        y: pt(sh.y),
-                        blur: pt(sh.blur),
-                        spread: pt(sh.spread),
-                    }
-                } else {
-                    th::Value::None
-                };
-                let element = [SELF, INNER_BORDER][i];
-                self.set_styles(ids, "shadow", |s| {
-                    th::with_local_prop(s, element, NORMAL, prop::BOX_SHADOW, Some(&v))
-                });
+            let element = [SELF, INNER_BORDER][i];
+            let store = |s: &[u8], v: &th::Value| {
+                th::with_local_prop(s, element, NORMAL, prop::BOX_SHADOW, Some(v))
+            };
+            if ticked {
+                // Each object's own values: kept when unticked, back when
+                // ticked again.
+                for &id in ids {
+                    let Some(obj) = self.object(id) else { continue };
+                    let own = th::ObjectStyle::parse(&obj.style_raw);
+                    let own = crate::look::resolve(theme, &own).fx.shadows[i];
+                    let v = if on {
+                        let kept = self.shadows_kept.get(&(id, i)).copied();
+                        shadow_value(&own.or(kept).unwrap_or(first))
+                    } else {
+                        if let Some(s) = own {
+                            self.shadows_kept.insert((id, i), s);
+                        }
+                        th::Value::None
+                    };
+                    self.set_styles(&[id], "shadow", |s| store(s, &v));
+                }
+            } else if changed {
+                let v = shadow_value(&sh);
+                self.set_styles(ids, "shadow", |s| store(s, &v));
             }
         }
         // Espacement: the padding, top, left, right and bottom.
@@ -2503,32 +2509,74 @@ fn group(ui: &egui::Ui, r: Rect, title: &str) {
     p.galley(at, g, Color32::BLACK);
 }
 
-/// A shadow's values (🔸 the panel's look is BaseCraft's); whether one
-/// changed.
+/// Shadow `s` as an object's style stores it.
+fn shadow_value(s: &print::look::Shadow) -> fmp12::theme::Value {
+    use fmp12::theme::{Length, Rgba, Unit, Value};
+    // The decimals typed, not the 32-bit float's.
+    let pt = |v: f32| Length {
+        value: (f64::from(v) * 1e4).round() / 1e4,
+        unit: Unit::Pt,
+    };
+    let [r, g, b, a] = s.color;
+    Value::Shadow {
+        inset: s.inset,
+        color: Rgba { r, g, b, a },
+        x: pt(s.x),
+        y: pt(s.y),
+        blur: pt(s.blur),
+        spread: pt(s.spread),
+    }
+}
+
+/// A shadow's values, in LAY-08 §2.8's order (🔸 the panel's look and the
+/// lengths' limits are BaseCraft's); whether one changed.
 fn shadow_values(ui: &mut egui::Ui, s: &mut print::look::Shadow) -> bool {
     let mut changed = false;
+    let [r, g, b, a] = s.color;
+    let byte = |c: f32| (c * 255.0).round() as u8;
+    let mut c = Color32::from_rgb(byte(r), byte(g), byte(b));
+    let open_key = ui.scope_id().with("bc_shadow_color");
+    let mut open: bool = ui.data(|d| d.get_temp(open_key)).unwrap_or(false);
+    let mut opacity = (a * 100.0).round();
     egui::Grid::new("bc_shadow").num_columns(2).show(ui, |ui| {
-        for (name, v, least) in [
-            ("Horizontal offset", &mut s.x, -100.0),
-            ("Vertical offset", &mut s.y, -100.0),
-            ("Blur", &mut s.blur, 0.0),
-            ("Spread", &mut s.spread, -100.0),
+        ui.label(t("Shadow color"));
+        let button = egui::Button::new("")
+            .fill(c)
+            .min_size(egui::vec2(40.0, 16.0));
+        if chrome::named(ui.add(button), t("Shadow color")).clicked() {
+            open = !open;
+            ui.data_mut(|d| d.insert_temp(open_key, open));
+        }
+        ui.end_row();
+        for (name, v, range, unit) in [
+            ("Opacity", &mut opacity, 0.0..=100.0, " %"),
+            ("Horizontal offset", &mut s.x, -100.0..=100.0, " pt"),
+            ("Vertical offset", &mut s.y, -100.0..=100.0, " pt"),
+            ("Blur", &mut s.blur, 0.0..=100.0, " pt"),
+            ("Spread", &mut s.spread, -100.0..=100.0, " pt"),
         ] {
             ui.label(t(name));
-            let d = egui::DragValue::new(v)
-                .range(least..=100.0)
+            // A value stored past the limits stays while another is edited.
+            let d = egui::DragValue::new(&mut *v)
+                .range(range.clone())
+                .clamp_existing_to_range(false)
                 .speed(0.2)
-                .suffix(" pt");
-            changed |= chrome::named(ui.add(d), t(name)).changed();
+                .suffix(unit);
+            if chrome::named(ui.add(d), t(name)).changed() {
+                // egui leaves out a value set through accessibility.
+                *v = v.clamp(*range.start(), *range.end());
+                changed = true;
+            }
             ui.end_row();
         }
     });
-    ui.label(t("Shadow color"));
-    let [r, g, b, a] = s.color.map(|c| (c * 255.0).round() as u8);
-    let mut c = Color32::from_rgba_unmultiplied(r, g, b, a);
-    let alpha = egui::color_picker::Alpha::OnlyBlend;
-    if egui::color_picker::color_picker_color32(ui, &mut c, alpha) {
-        s.color = c.to_srgba_unmultiplied().map(|c| f32::from(c) / 255.0);
+    if opacity != (a * 100.0).round() {
+        s.color[3] = opacity / 100.0;
+    }
+    let opaque = egui::color_picker::Alpha::Opaque;
+    if open && egui::color_picker::color_picker_color32(ui, &mut c, opaque) {
+        let [r, g, b, _] = c.to_array().map(|c| f32::from(c) / 255.0);
+        s.color = [r, g, b, s.color[3]];
         changed = true;
     }
     changed

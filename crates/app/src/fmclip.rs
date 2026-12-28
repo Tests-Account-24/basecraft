@@ -1255,11 +1255,14 @@ pub(crate) mod tests {
         assert_eq!(fmp12::theme::ObjectStyle::parse(&n.style_raw).local, want);
     }
 
-    /// A shadow (not in the XML) does not take the other overrides nor the
-    /// rotation out of the copy.
+    /// LAY-08 v1.3 §2.8 (R40–R42): shadows are copied as `box-shadow`, the
+    /// outer one on `.self`, the inner one on `.inner_border`, beside the
+    /// other overrides and the rotation, and pasted back the same.
     #[test]
     fn overrides_copied_beside_a_shadow() {
-        use fmp12::theme::{Length, NORMAL, Rgba, SELF, Unit, Value, prop, with_local_prop};
+        use crate::look::HOVER;
+        use fmp12::theme::{INNER_BORDER, Length, NORMAL, ObjectStyle, Rgba};
+        use fmp12::theme::{SELF, Unit, Value, prop, with_local_prop};
         let _one = ONE.lock();
         let app = crate::ui_tests::shop_app();
         let d = app.doc.as_ref().unwrap();
@@ -1274,30 +1277,49 @@ pub(crate) mod tests {
             b: 0.0,
             a: 1.0,
         };
-        let shadow = Value::Shadow {
-            inset: false,
-            color: red,
-            x: pt(0.0),
-            y: pt(2.0),
-            blur: pt(4.0),
+        let shadow = |inset, by, blur, a| Value::Shadow {
+            inset,
+            color: Rgba { r: 0.0, a, ..red },
+            x: pt(by),
+            y: pt(by),
+            blur: pt(blur),
             spread: pt(0.0),
         };
         let o = ds.layout.objects.iter_mut().find(|o| o.id == 100).unwrap();
         for (id, v) in [
             (prop::BACKGROUND_COLOR, Value::Color(red)),
-            (prop::BOX_SHADOW, shadow),
+            (prop::BOX_SHADOW, shadow(false, 5.0, 10.0, 0.5)),
             (613, Value::Enum(2700)),
         ] {
             o.style_raw = with_local_prop(&o.style_raw, SELF, NORMAL, id, Some(&v));
         }
+        for (part, state, v) in [
+            (INNER_BORDER, NORMAL, shadow(true, 0.0, 0.0, 1.0)),
+            (SELF, HOVER, Value::None),
+        ] {
+            o.style_raw = with_local_prop(&o.style_raw, part, state, prop::BOX_SHADOW, Some(&v));
+        }
+        let want = ObjectStyle::parse(&o.style_raw).local;
         ds.select([100]);
         copy_layout(&ds, d, None);
         let xml = snippet(None).unwrap();
+        for css in [
+            "\tbox-shadow: 5pt 5pt 10pt 0pt rgba(0%,0%,0%,0.5);\n",
+            "self:normal .inner_border\n{\n\tbox-shadow: inset 0pt 0pt 0pt 0pt rgba(0%,0%,0%,1);\n}",
+            "self:hover .self\n{\n\tbox-shadow: none;\n}",
+        ] {
+            assert!(xml.contains(css), "{css}: {xml}");
+        }
         assert!(
             xml.contains("background-color: rgba(100%,0%,0%,1);"),
             "{xml}"
         );
         assert!(xml.contains("rotation=\"2700\""), "{xml}");
+        let before: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+        assert_eq!(paste_layout(&mut ds, d, &xml), 1);
+        let mut objects = ds.layout.objects.iter();
+        let n = objects.find(|o| !before.contains(&o.id)).unwrap();
+        assert_eq!(ObjectStyle::parse(&n.style_raw).local, want);
     }
 
     /// LAY-04 v1.2 §2.6 with LAY-02 v1.15 §2.11.1: a field with a normal

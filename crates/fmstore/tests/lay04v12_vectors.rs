@@ -363,3 +363,38 @@ fn lay04v12_summary() {
     t.skip("T15 the style key: a theme's own identifier (Claris content), ours here");
     t.report("LAY-04 v1.2");
 }
+
+/// LAY-08 v1.3 R40–R43: the shadows' text pasted and copied back the
+/// same; of an unticked shadow, `none` without the values it keeps; two
+/// shadows or a broken one are left out.
+#[test]
+fn lay08_shadows() -> R {
+    for (part, decl) in [
+        ("self", "0pt 0pt 0pt 0pt rgba(0%,0%,0%,1)"),
+        ("self", "5pt -5.5pt 10pt 0pt rgba(0%,0%,0%,0.5)"),
+        ("inner_border", "inset 3pt 3pt 6pt 0pt rgba(0%,0%,0%,1)"),
+        ("self", "none"),
+    ] {
+        let css = rule("normal", part, &format!("box-shadow: {decl}"));
+        let (mut f, [l, ..]) = file()?;
+        let o = pasted(&mut f, l, &css)?;
+        let back = copied_css(&f, l, o)?;
+        check(back == css, || format!("copied {back:?}, pasted {css:?}"))?;
+    }
+    let kept = "5pt 5pt 10pt 0pt rgba(0%,0%,0%,0.5)";
+    let none = rule("normal", "self", "box-shadow: none");
+    for (decls, want) in [
+        (
+            format!("box-shadow: none; -fm-box-shadow-persist: {kept};"),
+            none.as_str(),
+        ),
+        (format!("box-shadow: {kept}, {kept};"), ""),
+        ("box-shadow: 1pt NaNpt 0pt 0pt rgba(0%,0%,0%,1);".into(), ""),
+    ] {
+        let (mut f, [l, ..]) = file()?;
+        let o = pasted(&mut f, l, &format!("self:normal .self {{ {decls} }}"))?;
+        let back = copied_css(&f, l, o)?;
+        check(back == want, || format!("{decls}: {back:?}"))?;
+    }
+    Ok(())
+}
