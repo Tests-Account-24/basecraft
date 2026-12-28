@@ -2807,16 +2807,16 @@ impl App {
     fn show_menu(&self) -> Node {
         use crate::design::show;
         let on = self.menu_state.show.0;
-        let item = |fr, en, i: usize| checked(it(fr, en, "", true, Act::Show(i)), on[i]);
+        let switch = |fr, en, i: usize| checked(it(fr, en, "", true, Act::Show(i)), on[i]);
         let off = |fr, en, c| checked(grey(fr, en, ""), c);
         sub(
             "Afficher",
             "Show",
             vec![
                 off("Boutons", "Buttons", false),
-                item("Echantillons", "Sample Data", show::SAMPLE),
-                item("Cadres de texte", "Text Boundaries", show::TEXT),
-                item("Cadres de rubrique", "Field Boundaries", show::FIELDS),
+                switch("Echantillons", "Sample Data", show::SAMPLE),
+                switch("Cadres de texte", "Text Boundaries", show::TEXT),
+                switch("Cadres de rubrique", "Field Boundaries", show::FIELDS),
                 off("Objets recadrés", "Sliding Objects", false),
                 off("Objets non imprimés", "Non-Printing Objects", false),
                 off("Boutons popover", "Popover Buttons", false),
@@ -2829,7 +2829,7 @@ impl App {
                     true,
                 ),
                 off("Déclencheurs de script", "Script Triggers", true),
-                item("Recherche rapide", "Quick Find", show::QUICK),
+                switch("Recherche rapide", "Quick Find", show::QUICK),
                 off("Infobulles", "Tooltips", true),
             ],
         )
