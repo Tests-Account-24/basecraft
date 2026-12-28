@@ -11,6 +11,10 @@ All notable changes to BaseCraft are listed here. The format follows
 - Layout mode: the Format menu and the formatting bar act on the selected
   objects and on the text selected inside a text object (font, size, style,
   alignment, line spacing, colour).
+- Layout mode: Dynamic Guides. While an object is moved or resized, blue lines
+  show the edges and centres it lines up with, arrows show equal gaps, and it
+  snaps to them within 6 points; a tooltip gives its position or size. View ›
+  Dynamic Guides turns the lines and the snapping off.
 - Inspector › Styles: Save Changes to Current Style moves an object's local
   formatting into its style, and Rename Style… renames a style. The layout
   shows both at once and keeps them when saved; Save Changes to Theme gives
@@ -95,6 +99,8 @@ All notable changes to BaseCraft are listed here. The format follows
   before must be set again**: their Ctrl, Shift and Alt keys were
   stored with other values.
 - Send Mail asks before creating several emails.
+- Layout mode: moving or resizing an object starts after 9 pixels, so a click no
+  longer shifts it.
 - Inspector › Styles: styles are in alphabetical order; Rename Style and Delete
   Style are greyed on the Default style.
 - The XML copy names the file's default menu set and the menus' own conditions
