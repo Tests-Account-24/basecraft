@@ -474,9 +474,8 @@ pub struct LayoutObject {
     pub external: Option<(u64, u64)>,
     /// Popover button: its popover (field 17.3); popover: its button (18.4).
     pub popover: Option<u64>,
-    /// Popover: the side of its button it opens on (18.3), as FileMaker
-    /// 26 draws it: 0 right (left without room there), 1 below, 2 left,
-    /// 3 above.
+    /// Popover: the side of its button it opens on (18.3, APP-09 v1.3
+    /// §2.7): 0 right, 1 below, 2 left, 3 above.
     pub popover_side: u64,
     /// Options of popovers (18.1), slide controls (19.1, see [`slide`]),
     /// slide panels (20.1) and button bars (21.1).
@@ -1715,12 +1714,14 @@ pub fn patch_object(
     if (
         new.external,
         new.popover,
+        new.popover_side,
         new.flags,
         new.selected,
         new.picture,
     ) != (
         old.external,
         old.popover,
+        old.popover_side,
         old.flags,
         old.selected,
         old.picture,
@@ -1876,12 +1877,8 @@ fn kind_fields(m: &mut MsgBuf, o: &LayoutObject) {
             m.set_msg(17, &x);
         }
         kind::POPOVER => {
-            let x = m.msg(18);
-            let pos = match x.get(3) {
-                Some(Field::Varint(v)) => *v,
-                _ => 0,
-            };
-            set1(m, 18, &[(3, pos), (4, o.popover.unwrap_or(0))]);
+            let link = [(3, o.popover_side), (4, o.popover.unwrap_or(0))];
+            set1(m, 18, &link);
         }
         kind::SLIDE_CONTROL => set1(m, 19, &[]),
         kind::SLIDE_PANEL => set1(m, 20, &[]),

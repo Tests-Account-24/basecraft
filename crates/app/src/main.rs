@@ -2713,16 +2713,9 @@ impl App {
         doc.db.windows.globals = globals.clone();
         doc.db.access.layout = doc.layouts.get(self.layout).map(|l| l.id);
         doc.related_cache.refresh(&doc.db);
-        let Some(mut layout) = doc.layouts.get(self.layout).cloned() else {
+        let Some(layout) = doc.layouts.get(self.layout).cloned() else {
             return;
         };
-        // ponytail: in List and Table view a popover stays where the layout
-        // has it; its button is in each row.
-        if let Some(p) = self.objs.popover.filter(|_| view == View::Form) {
-            let origin = ui.next_widget_position().to_vec2();
-            objects::place_popover(&mut layout, p, ui.clip_rect().translate(-origin));
-        }
-        let layout = layout;
         if mode == Mode::Preview {
             self.pages = preview::draw(ui, doc, &layout, &found, &sort, self.page);
             self.page = self.page.min(self.pages.saturating_sub(1));
@@ -2969,6 +2962,8 @@ impl App {
                 && let p = phone::to_global(ui).inverse() * g
                 && resp.rect.contains(p)
                 && free.contains(p)
+                // Not through the open popover, over other rows.
+                && !(self.objs.popover.and(self.objs.popover_box)).is_some_and(|r| r.contains(p))
             {
                 let y = (p.y - origin.y) as f64;
                 clicked_row = body_y.iter().position(|t| y >= *t && y < t + bh);
@@ -3104,8 +3099,41 @@ impl App {
             }
             let ab = layout.absolute(o);
             let pinned = pin(ab.top);
-            // A pinned part's objects are not cut by its own edges.
-            ui.set_clip_rect(if pinned.is_some() { window } else { free });
+            // APP-09 v1.3 §2.7: the open popover and its contents, over
+            // everything, once, beside the button that opened it. `inner`:
+            // a row's object of a portal in the popover, placed by it.
+            let over = (self.objs.popover)
+                .filter(|p| objects::popover_of(&layout, o) == Some(*p))
+                .and_then(|p| by_id.get(&p))
+                .map(|&i| &layout.objects[i]);
+            let holder = anc.iter().find(|a| matches!(a.kind, 9 | 15));
+            let inner = prow.is_some() && o.kind != 15 && holder.is_some_and(|a| a.kind == 9);
+            let mut at = Vec2::ZERO;
+            let mut placed = None;
+            if let Some(p) = over {
+                let Some(b) = self.objs.opener else {
+                    continue;
+                };
+                // Its own portal's rows: the opener's only.
+                if !inner && prow.is_some_and(|w| (w.outer, w.rec) != b.at) {
+                    continue;
+                }
+                ui.set_clip_rect(window);
+                if o.id == p.id {
+                    placed = self.objs.place_popover(ui, o, window);
+                }
+                let Some((to, clip)) = self.objs.popover_inside(p, window) else {
+                    continue;
+                };
+                let pb = layout.absolute(p);
+                at = to - origin.to_vec2() - Vec2::new(pb.left as f32, pb.top as f32);
+                if placed.is_none() {
+                    ui.set_clip_rect(clip);
+                }
+            } else {
+                // A pinned part's objects are not cut by its own edges.
+                ui.set_clip_rect(if pinned.is_some() { window } else { free });
+            }
             let in_body = ab.top >= btop && ab.top < btop + bh;
             // In List view an object of the body or of a flowed
             // sub-summary is drawn in each of its part's rows.
@@ -3113,7 +3141,11 @@ impl App {
                 let p = &layout.parts[i];
                 ab.top >= p.top && ab.top < p.top + p.height
             });
-            let instances: Vec<(f64, Option<usize>)> = if let Some(w) = prow {
+            let instances: Vec<(f64, Option<usize>)> = if over.is_some() && !inner {
+                let b = self.objs.opener.map(|b| b.at);
+                let rec = prow.map_or(b.and_then(|b| b.0), |w| w.rec);
+                vec![(f64::from(at.y), rec)]
+            } else if let Some(w) = prow {
                 vec![(w.dy, w.rec)]
             } else if list && (in_body || in_flow.is_some()) {
                 let (part, top) = match in_flow {
@@ -3133,14 +3165,31 @@ impl App {
             };
             // A portal row's object: its calculations in the row's record.
             let (ct, cto) = prow.map_or((t, layout_to), |w| (w.table, w.to));
-            let dx = prow.map_or(0.0, |w| w.dx);
-            let painter = if pinned.is_some() { &full } else { &painter };
-            let painter = prow.map_or_else(|| painter.clone(), |w| painter.with_clip_rect(w.clip));
+            let dx = match prow {
+                Some(w) if over.is_none() || inner => w.dx,
+                _ => at.x,
+            };
+            let painter = match (over, pinned) {
+                (Some(_), _) => ui.painter(),
+                (None, Some(_)) => &full,
+                (None, None) => &painter,
+            };
+            let clip = prow.filter(|_| over.is_none() || inner).map(|w| w.clip);
+            let painter = clip.map_or_else(|| painter.clone(), |c| painter.with_clip_rect(c));
+            // §2.7 (B26): a popover button beyond the layout's width, as
+            // designed, is not shown.
+            if o.kind == 14
+                && let Some(l) = doc.layouts.get(self.layout)
+                && (l.objects.get(i)).is_some_and(|o| l.absolute(o).left >= l.width)
+            {
+                continue;
+            }
             for (dy, rec) in instances {
                 let r = Rect::from_min_max(
                     origin + Vec2::new(ab.left as f32 + dx, (ab.top + dy) as f32),
                     origin + Vec2::new(ab.right as f32 + dx, (ab.bottom + dy) as f32),
                 );
+                let r = placed.unwrap_or(r);
                 // The layout's record (a portal row's record is `rec`).
                 let lrec = prow.map_or(rec, |w| w.outer);
                 let owner = |doc: &Doc| match prow {
@@ -3227,10 +3276,17 @@ impl App {
                     // Popovers, slide controls, web viewers, charts and
                     // buttons: the app's own painting (not in LAY-08's
                     // display list yet).
-                    14 => objects::popover_button(ui, &painter, doc, o, lk, r, &mut self.objs, oc),
-                    15 => {
-                        objects::popover(ui, &painter, doc, &layout, o, lk, r, &mut self.objs, oc)
+                    14 => {
+                        // Under the navigation part, and the body's top for
+                        // a button in the body.
+                        let mut top = if pinned.is_some() { window } else { free }.top();
+                        if in_body || in_flow.is_some() {
+                            top = top.max(origin.y + btop.min(flow_top) as f32);
+                        }
+                        let at = ((lrec, rec), lrec == record, top);
+                        objects::popover_button(ui, &painter, doc, o, lk, r, &mut self.objs, oc, at)
                     }
+                    15 => objects::popover(ui, &painter, doc, o, lk, r, &self.objs, oc),
                     16 => objects::slide_control(ui, &painter, &layout, o, lk, r, &mut self.tabs),
                     13 if objects::web_viewer(
                         ui,
@@ -3245,7 +3301,7 @@ impl App {
                             || mode == Mode::Find
                                 && o.external
                                     .is_some_and(|e| e.1 & fmp12::layouts::web::FIND_MODE != 0))
-                        .then_some((layout.id, o.id, dy as i64)),
+                        .then_some((layout.id, o.id, if over.is_some() { 0 } else { dy as i64 })),
                     ) => {}
                     // Tab control: one clickable tab per panel. The app's own
                     // painting: tab panels are not in LAY-08's display list.
@@ -3482,7 +3538,7 @@ impl App {
                             // record, after the row bands (a button wins
                             // over the band's click).
                             let w = PortalRow {
-                                dx: bw as f32,
+                                dx: dx + bw as f32,
                                 dy: dy + from_top,
                                 table: ptable,
                                 to: pto,
@@ -3527,6 +3583,12 @@ impl App {
                                 rows_shown.push((pto, ptable, id, o.id));
                             }
                         }
+                        // An open popover of the rows: over everything.
+                        let (last, jobs): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|j| {
+                            let p = objects::popover_of(&layout, &layout.objects[j.0]);
+                            over.is_none() && p.is_some() && p == self.objs.popover
+                        });
+                        queue.extend(last);
                         for j in jobs.into_iter().rev() {
                             queue.push_front(j);
                         }
@@ -3668,16 +3730,8 @@ impl App {
         if tabbed {
             objects::focus_taken(ui.ctx());
         }
+        objects::close_popover_on_click(ui, &mut self.objs);
         if browse {
-            objects::close_popover_on_click(ui, &mut self.objs);
-            // Going to another layout (a button in the popover) closes it.
-            if self
-                .objs
-                .popover
-                .is_some_and(|p| !layout.objects.iter().any(|o| o.id == p))
-            {
-                self.objs.popover = None;
-            }
             for (id, ev) in &self.obj_events {
                 if *ev == event::OBJECT_ENTER {
                     self.objs.focus = Some(*id);
