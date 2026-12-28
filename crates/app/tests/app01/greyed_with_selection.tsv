@@ -111,3 +111,12 @@ portal	Format > Alignment > Bottom	state: a portal shows no text of its own
 *	Tools > Debugging Controls > Set Breakpoint	state: no script stopped in the debugger
 *	Tools > Debugging Controls > Remove Breakpoints	state: no script stopped in the debugger
 *	Tools > Debugging Controls > Edit Script...	state: no script stopped in the debugger
+*	View > Show > Buttons	BaseCraft lacks it: no effect of this option was observed (APP-13 §2.7)
+*	View > Show > Sliding Objects	BaseCraft lacks it: no effect of this option was observed (APP-13 §2.7)
+*	View > Show > Non-Printing Objects	BaseCraft lacks it: no effect of this option was observed (APP-13 §2.7)
+*	View > Show > Popover Buttons	BaseCraft lacks it: no effect of this option was observed (APP-13 §2.7)
+*	View > Show > Placeholder Text	BaseCraft lacks it: no effect of this option was observed (APP-13 §2.7)
+*	View > Show > Hide Condition	BaseCraft lacks it: no effect of this option was observed (APP-13 §2.7)
+*	View > Show > Conditional Formatting	BaseCraft lacks it: no effect of this option was observed (APP-13 §2.7)
+*	View > Show > Script Triggers	BaseCraft lacks it: no effect of this option was observed (APP-13 §2.7)
+*	View > Show > Tooltips	BaseCraft lacks it: no effect of this option was observed (APP-13 §2.7)

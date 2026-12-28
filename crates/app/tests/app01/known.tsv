@@ -27,7 +27,15 @@ find	Edition > Effacer	enabled	annex B's active find field is empty, nothing sel
 find	Format > Taille > 12	unchecked	check marks of the active text in the annex; no text formatting in find requests
 find	Format > Style > Texte brut	unchecked	check marks of the active text in the annex; no text formatting in find requests
 find	Format > Interligne > Simple	unchecked	check marks of the active text in the annex; no text formatting in find requests
-layout	Affichage > Afficher	missing	BaseCraft lacks it: no View › Show options (buttons, sample data, text and field boundaries…) in Layout mode: no spec describes what they draw
+layout	Affichage > Afficher > Boutons	grey	BaseCraft lacks it: no effect of this option was observed (APP-13 §2.7)
+layout	Affichage > Afficher > Objets recadrés	grey	BaseCraft lacks it: no effect of this option was observed (APP-13 §2.7)
+layout	Affichage > Afficher > Objets non imprimés	grey	BaseCraft lacks it: no effect of this option was observed (APP-13 §2.7)
+layout	Affichage > Afficher > Boutons popover	grey	BaseCraft lacks it: no effect of this option was observed (APP-13 §2.7)
+layout	Affichage > Afficher > Texte de l'espace réservé	grey	BaseCraft lacks it: no effect of this option was observed (APP-13 §2.7)
+layout	Affichage > Afficher > Masquer condition	grey	BaseCraft lacks it: no effect of this option was observed (APP-13 §2.7)
+layout	Affichage > Afficher > Mise en forme conditionnelle	grey	BaseCraft lacks it: no effect of this option was observed (APP-13 §2.7)
+layout	Affichage > Afficher > Déclencheurs de script	grey	BaseCraft lacks it: no effect of this option was observed (APP-13 §2.7)
+layout	Affichage > Afficher > Infobulles	grey	BaseCraft lacks it: no effect of this option was observed (APP-13 §2.7)
 layout	Affichage > Objets > Onglet Rubriques	checked	BaseCraft opens Layout mode with the Objects pane shown on its Fields tab
 layout	Modèles > Supprimer le modèle...	grey	the test file has one layout
 layout	Modèles > Activer le Modèle > Suivant	grey	the test file has one layout
