@@ -891,7 +891,8 @@ mod tests {
             radius: 100.0,
             radii: [100.0; 4],
             background: Some(Color32::RED),
-            family: Some("arial".into()),
+            // (Spelled apart: [`font`] may have cached it without the provider.)
+            family: Some("Arial , sans-serif".into()),
             ..Look::default()
         };
         assert_eq!(lk.corners(r), egui::CornerRadius::same(10));
@@ -904,6 +905,7 @@ mod tests {
             ..Default::default()
         };
         let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
         let mut out = ctx.run_ui(Default::default(), |ui| {
             draw(ui.painter(), &o, &lk, r, None, true);
             image(ui.painter(), &o, r, png.get_ref());
