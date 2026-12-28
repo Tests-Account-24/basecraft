@@ -818,7 +818,7 @@ impl Engine {
 
 /// Export Field Contents' text (SCR-24 §2.5, E01): UTF-16LE after a byte
 /// order mark, `¶` (CR, or a CR LF pair) written as one CR.
-fn utf16_text(t: &str) -> Vec<u8> {
+pub fn utf16_text(t: &str) -> Vec<u8> {
     let t = t.replace("\r\n", "\r").replace('\n', "\r");
     let mut out = vec![0xFF, 0xFE];
     out.extend(t.encode_utf16().flat_map(u16::to_le_bytes));

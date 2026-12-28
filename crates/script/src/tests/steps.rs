@@ -862,6 +862,32 @@ fn found_set_steps() {
     assert_eq!(o.last_error, 401);
 }
 
+/// Find Matching Records on a text holding find operators finds the
+/// record itself: they are taken literally (FND-01's `\\`).
+#[test]
+fn find_matching_takes_operators_literally() {
+    for v in [
+        "C#",
+        "a@b.fr",
+        "5*",
+        "say \"hi\"",
+        "<x",
+        "a...b",
+        "!",
+        "what?",
+        "\\",
+        "=",
+        "//",
+        "l'été",
+    ] {
+        let mut h = TestHost::new(PEOPLE);
+        with_fields(&mut h);
+        h.db.set_values(T, 0, &[(NAME, v.into())]);
+        let (_, o) = go(&mut h, vec![rawf(sid::FIND_MATCHING, NAME, &[], 0)]);
+        assert_eq!((o.last_error, h.win.found.to_vec()), (0, vec![0]), "{v}");
+    }
+}
+
 #[test]
 fn constrain_with_omit_only() {
     let mut h = TestHost::new(PEOPLE);
