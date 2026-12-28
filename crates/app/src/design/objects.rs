@@ -70,6 +70,8 @@ pub(super) struct Extra {
     pub(super) layout_calc_result: usize,
     /// LAY-09 v1.11 §2.1.3: *Autre symbole…* open, the row selected.
     pub(super) symbol: Option<usize>,
+    /// The Accessibility Inspector.
+    pub(super) a11y: super::accessibility::State,
     /// Scripts of the file (id, name), for the script trigger pickers.
     pub(super) scripts: Vec<(u32, String)>,
     /// Script trigger parameters being typed per (object, event).
@@ -988,7 +990,7 @@ const OPS: [(u64, &str); 21] = [
     (op::LESS_DAYS_BEFORE, "Value is less than x days before"),
 ];
 
-fn names(doc: &Doc) -> script::text::Names<'_> {
+pub(super) fn names(doc: &Doc) -> script::text::Names<'_> {
     script::text::Names {
         db: &doc.db,
         scripts: &[],
@@ -3102,6 +3104,7 @@ impl Designer {
         self.entry_calc_dialog(ctx, doc);
         self.layout_calc_dialog(ctx, doc);
         self.symbol_dialog(ctx, doc);
+        self.accessibility_dialogs(ctx, doc);
     }
 
     /// LAY-09 v1.11 §2.1.4: *Insertion › Calcul du modèle…* (and the text

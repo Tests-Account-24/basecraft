@@ -678,7 +678,7 @@ fn delocalize(s: &mut Option<String>, loc: calc::Locale) {
 }
 
 /// `text` as a calculation's string literal.
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 

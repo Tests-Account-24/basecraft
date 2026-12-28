@@ -2000,7 +2000,7 @@ impl Paster<'_> {
         scripts::replace_steps(self.file, script, &steps, self.who, self.storage).map_err(file_err)
     }
 
-    /// Pastes `o`; returns its XML `key`, its new id and a field's
+    /// Pastes `o`; returns its XML `key`, its new id and its
     /// non-zero `LabelKey` ([`PastedObject`]).
     fn object(&mut self, layout: u32, o: &Element) -> Result<Option<PastedObject>, ClipError> {
         let b = bounds(o);
@@ -2118,6 +2118,13 @@ impl Paster<'_> {
         if kind == layouts::OBJ_FIELD {
             self.field_options(o, &mut obj);
         }
+        // APP-13 v1.3 §2.6: the accessibility title and help.
+        let mut acc = |name: &str| {
+            let t = kid(o, name).and_then(|e| kid(e, "Calculation"))?.text();
+            (!t.is_empty()).then(|| self.compile(&t, CalcSite::Step, name))?
+        };
+        obj.acc_title = acc("AccTitle");
+        obj.acc_help = acc("AccHelp");
         // LAY-06 v1.3 §2.5: the XML `flags` give field 3; v1.5: written
         // as a signed 32-bit decimal (an unsigned one is read too).
         // v1.7: the « selected at saving » bit is dropped either way.
@@ -2128,8 +2135,9 @@ impl Paster<'_> {
         obj.record
             .set(3, layouts::Value::Int(f & !layouts::SELECTED_AT_SAVE));
         // LAY-06 v1.6 §2.5: `rotation` goes to the style's entry 613; v1.7
-        // (V23): a field's `LabelKey` is resolved after the whole paste.
-        let label = num::<u64>(o, "LabelKey").filter(|&k| k != 0 && kind == layouts::OBJ_FIELD);
+        // (V23): a `LabelKey` (a field's, or a text's: APP-13 v1.3.1
+        // §2.6.1) is resolved after the whole paste.
+        let label = num::<u64>(o, "LabelKey").filter(|&k| k != 0);
         if let Some(r) = num::<u64>(o, "rotation").filter(|&r| r != 0)
             && let Some(mut s) = ObjectStyle::of(&obj.record)
         {

@@ -23,6 +23,7 @@ use crate::layout_setup::t as setup_t;
 use crate::look::{self, Look};
 use fmstore::undo::Action;
 
+mod accessibility;
 pub(crate) mod controls_ui;
 #[cfg(test)]
 mod fms_corpus;
@@ -841,7 +842,7 @@ impl Designer {
 
     /// Whether the layout differs from its saved state.
     pub fn changed(&self) -> bool {
-        self.finish_text_preview() != self.saved
+        self.accessibility_typed() || self.finish_text_preview() != self.saved
     }
 
     fn finish_text_preview(&self) -> Layout {
@@ -894,6 +895,10 @@ impl Designer {
     /// Copies the edited layout into the document (FileMaker's "Save").
     pub fn apply(&mut self, doc: &mut Doc) {
         self.end_text_edit();
+        self.store_accessibility(doc, None);
+        if self.layout.objects != self.saved.objects {
+            self.drop_dead_labels();
+        }
         // LAY-06 v1.7 (V24): saved from layout mode, bit 00400000 marks
         // the selected objects, and only them.
         let sel = fmstore::layouts::SELECTED_AT_SAVE;
@@ -1633,6 +1638,9 @@ impl Designer {
         }
         if self.tool != Tool::Select {
             self.drag = Some(Drag::Create { start: p, now: p });
+            return;
+        }
+        if self.pick_label(p) {
             return;
         }
         if let Some((id, handle)) = self.handle_at(p) {
