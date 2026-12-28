@@ -2082,3 +2082,207 @@ fn controls_of_a_field_not_modifiable() {
     assert_eq!(values(&h, "Bills", "Day"), ["", ""]);
     assert_eq!(h.state().editing, None);
 }
+
+/// Bills with `Ville` (101) and Lines::Item (111) as drop-down lists on
+/// `Colours` (Red, Blue, Black) and `Id` (102) on `Bills`, the bills' Id
+/// shown by their Nom; `Ville` a member of `Colours`, with field flags
+/// `flags` added.
+fn drop_downs(flags: u64) -> App {
+    use fmp12::valuelists::Source;
+    let mut app = bills(2, 1, 2);
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+    let f = |n: &str| b.field_by_name(n).unwrap().id;
+    let (t, id, nom, ville) = (b.id, f("Id"), f("Nom"), f("Ville"));
+    let to = d.db.occurrences.iter().find(|o| o.name == "Bills").unwrap();
+    let names = Source::Field {
+        to: to.id,
+        field: id,
+        second: Some((to.id, nom)),
+        second_only: true,
+        sort_by_second: true,
+        related_from: None,
+        resort: None,
+    };
+    let colours = Source::Custom("Red\rBlue\rBlack".into());
+    let colours = (d.db.add_value_list(&mut d.file, "Colours", &colours)).unwrap();
+    let names = d.db.add_value_list(&mut d.file, "Bills", &names).unwrap();
+    let ed = fmp12::schema_edit::Editor::open(&d.file).unwrap();
+    let mut spec = ed.field_spec(t, ville).unwrap();
+    spec.validation.value_list = Some(colours);
+    d.db.set_field(&mut d.file, t, ville, &spec).unwrap();
+    d.db.set_values(t, 0, &[(ville, "Red".into())]);
+    let l = &mut d.layouts[li];
+    for (o, list) in [(101, colours), (102, names), (111, colours)] {
+        let o = l.objects.iter_mut().find(|x| x.id == o).unwrap();
+        o.display = 1;
+        o.value_list = Some(list);
+        o.field_flags |= flags;
+        if o.id == 102 {
+            o.field.as_mut().unwrap().1 = u64::from(id);
+        }
+    }
+    app
+}
+
+/// The rows of the open list.
+fn listed(h: &Harness<'_, App>) -> Vec<&'static str> {
+    let all = ["Red", "Blue", "Black"].into_iter();
+    all.filter(|v| {
+        h.query_all_by_role_and_label(Role::Button, v)
+            .next()
+            .is_some()
+    })
+    .collect()
+}
+
+/// A drop-down list is a text field with its list: it opens on entry; the
+/// arrows and Return pick, typing goes to its value, Escape closes and
+/// opens it, a click closes it; Tab leaves with what was typed.
+#[test]
+fn a_drop_down_list_is_typed_in() {
+    let mut h = run(drop_downs(0));
+    let ville = |h: &Harness<'_, App>| values(h, "Bills", "Ville")[0].clone();
+    assert!(listed(&h).is_empty());
+    enter(&mut h, 101, 0);
+    assert_eq!(editor(&h).as_deref(), Some("Red"));
+    assert_eq!(listed(&h).len(), 3, "open on entry");
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Enter);
+    assert_eq!(editor(&h).as_deref(), Some("Blue"), "still in the field");
+    assert_eq!(ville(&h), "Blue");
+    assert!(listed(&h).is_empty(), "closed by the choice");
+    // Closed, the keys are the text's.
+    key(&mut h, Key::ArrowUp);
+    retype(&mut h, "bl");
+    assert!(listed(&h).is_empty());
+    assert_eq!(ville(&h), "bl");
+    key(&mut h, Key::Escape);
+    assert_eq!(listed(&h).len(), 3, "Escape opens it");
+    typed(&mut h, "a");
+    key(&mut h, Key::Enter);
+    assert_eq!(ville(&h), "Black", "the value typed to");
+    key(&mut h, Key::Escape);
+    assert_eq!(listed(&h).len(), 3);
+    key(&mut h, Key::Escape);
+    assert!(listed(&h).is_empty(), "and closes it");
+    assert_eq!(editor(&h).as_deref(), Some("Black"), "still entered");
+    key(&mut h, Key::Escape);
+    enter(&mut h, 101, 0);
+    assert!(listed(&h).is_empty(), "a click closes it too");
+    // The mouse.
+    key(&mut h, Key::Escape);
+    h.get_by_role_and_label(Role::Button, "Red").click();
+    h.run_steps(4);
+    assert_eq!((ville(&h).as_str(), listed(&h).len()), ("Red", 0));
+    assert_eq!(editor(&h).as_deref(), Some("Red"));
+    // Return with nothing at hand only closes the list.
+    key(&mut h, Key::Escape);
+    retype(&mut h, "Bla ck");
+    key(&mut h, Key::Enter);
+    assert_eq!((ville(&h).as_str(), listed(&h).len()), ("Bla ck", 0));
+    // Not a member of the value list: refused as it is left.
+    assert!(h.state().alert.is_none());
+    key(&mut h, Key::Tab);
+    assert!(h.state().alert.is_some(), "member of the value list");
+}
+
+/// Tab keeps a member typed in full and goes on; with *Retour*, Return
+/// picks the row at hand, then goes to the next field.
+#[test]
+fn leaving_a_drop_down_list() {
+    let mut h = run(drop_downs(ff::FO_NEXT_RETURN));
+    enter(&mut h, 101, 0);
+    retype(&mut h, "Black");
+    key(&mut h, Key::Tab);
+    assert!(h.state().alert.is_none());
+    assert_eq!(h.state().m8.focus, Some(102));
+    assert_eq!(values(&h, "Bills", "Ville")[0], "Black");
+    assert!(listed(&h).is_empty(), "left, it closes");
+    enter(&mut h, 101, 0);
+    key(&mut h, Key::ArrowUp);
+    key(&mut h, Key::Enter);
+    assert_eq!(values(&h, "Bills", "Ville")[0], "Blue");
+    assert_eq!(h.state().m8.focus, Some(101));
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state().m8.focus, Some(102));
+}
+
+/// « Include arrow to show and hide list »: the arrow opens and closes the
+/// list, entering the field does not.
+#[test]
+fn a_drop_down_list_with_its_arrow() {
+    let mut h = run(drop_downs(ff::ARROW));
+    enter(&mut h, 101, 0);
+    assert_eq!(editor(&h).as_deref(), Some("Red"));
+    assert!(listed(&h).is_empty());
+    let arrow = |h: &mut Harness<'_, App>| {
+        let all = h.get_all_by_label(controls::t("Show List"));
+        let at = all.map(|n| n.rect().center());
+        let at = at.min_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
+        press(h, at.unwrap());
+        h.run_steps(3);
+    };
+    arrow(&mut h);
+    assert_eq!(listed(&h).len(), 3);
+    arrow(&mut h);
+    assert!(listed(&h).is_empty());
+    key(&mut h, Key::Tab);
+    // From out of the field.
+    arrow(&mut h);
+    assert_eq!(listed(&h).len(), 3);
+    key(&mut h, Key::End);
+    key(&mut h, Key::Enter);
+    assert_eq!(values(&h, "Bills", "Ville")[0], "Black");
+}
+
+/// A list showing only its second field: the field shows that one's value
+/// until it is entered, and gets the first one's.
+#[test]
+fn a_drop_down_list_of_second_values() {
+    let mut h = run(drop_downs(0));
+    let named = |h: &Harness<'_, App>, v: &str| {
+        h.query_all_by_role_and_label(Role::Button, v)
+            .next()
+            .is_some()
+    };
+    enter(&mut h, 102, 0);
+    assert_eq!(editor(&h).as_deref(), Some("1"));
+    assert!(named(&h, "B1") && named(&h, "B2"));
+    retype(&mut h, "b2");
+    key(&mut h, Key::Enter);
+    assert_eq!(values(&h, "Bills", "Id")[0], "2");
+    assert_eq!(editor(&h).as_deref(), Some("2"));
+}
+
+/// The same field in Find mode and in a portal, its empty last row too.
+#[test]
+fn drop_down_lists_in_find_mode_and_portals() {
+    let mut h = run(drop_downs(0));
+    enter(&mut h, 111, 0);
+    assert_eq!(listed(&h).len(), 3);
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Enter);
+    assert_eq!(values(&h, "Lines", "Item"), ["Blue"]);
+    enter(&mut h, 111, 1);
+    assert_eq!(listed(&h).len(), 3, "the creation row");
+    h.get_by_role_and_label(Role::Button, "Red").click();
+    h.run_steps(4);
+    assert_eq!(values(&h, "Lines", "Item"), ["Blue", "Red"]);
+    assert_eq!(editor(&h).as_deref(), Some("Red"));
+    assert!(listed(&h).is_empty());
+
+    let mut h = run(drop_downs(0));
+    ctrl(&mut h, Key::F);
+    assert_eq!(h.state().mode(), Mode::Find);
+    enter(&mut h, 101, 0);
+    assert_eq!(listed(&h).len(), 3);
+    typed(&mut h, "r");
+    key(&mut h, Key::Enter);
+    assert_eq!(editor(&h).as_deref(), Some("Red"));
+    h.state_mut().perform_find();
+    h.run_steps(3);
+    assert_eq!(shown(&mut h).0, ["B1"]);
+}

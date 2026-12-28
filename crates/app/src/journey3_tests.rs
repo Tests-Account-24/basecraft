@@ -2566,7 +2566,10 @@ fn journey_controls_in_browse() {
     assert!(j.menu(&["View", "Browse Mode"]));
     j.click("Save");
     // The drop-down: a click in Taille, then M.
-    assert!(j.pick("", "M"), "M in the drop-down list: {}", j.dump());
+    let at = j.content_inputs()[0];
+    press(&mut j.h, at);
+    j.run(3);
+    assert!(j.click("M"), "M in the drop-down list: {}", j.dump());
     j.commit();
     assert_eq!(
         j.values("Ctl", "Taille"),

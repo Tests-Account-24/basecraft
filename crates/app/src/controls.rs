@@ -21,6 +21,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Other" => "Autre",
         "Edit Value List" => "Modifier la liste de valeurs",
         "Cancel" => "Annuler",
+        "Show List" => "Afficher la liste",
         k => k,
     }
 }
@@ -45,19 +46,23 @@ struct AtHand {
 /// The field's value `current` is at hand when the list opens; typing goes
 /// to the first value starting with what is typed (from the start again
 /// after a second), the arrow, page, Home and End keys move, Enter picks.
+/// `typing`: under a text field that keeps the keyboard, the keys it left
+/// to the list and its text when it was just typed in, whose first match is
+/// then at hand. Also whether a row is at hand.
 pub(crate) fn list_rows(
     ui: &mut egui::Ui,
     list: &crate::memo::Items,
     current: &str,
+    typing: Option<(&[egui::Key], Option<&str>)>,
     label: impl Fn(&String) -> String,
-) -> Option<String> {
+) -> (Option<String>, bool) {
     let (values, _, longest) = &**list;
     let id = ui.scope_id().with("at_hand");
     let (pass, now) = (ui.ctx().cumulative_pass_nr(), ui.input(|i| i.time));
     let mut at: AtHand = ui.data(|d| d.get_temp(id)).unwrap_or_default();
     let opened = at.pass + 1 < pass;
     if opened {
-        let before = ui.memory(|m| m.focused());
+        let before = ui.memory(|m| m.focused()).filter(|_| typing.is_none());
         at = AtHand {
             row: values.iter().position(|v| v == current),
             scroll_at: Some(pass),
@@ -83,7 +88,7 @@ pub(crate) fn list_rows(
 
     let (mut picked, was) = (None, at.row);
     // Not while a widget of the list has the keyboard (Tab).
-    if ui.memory(|m| m.focused()).is_none() {
+    if typing.is_some() || ui.memory(|m| m.focused()).is_none() {
         use egui::Key;
         // (egui gives a widget nearby the keyboard on an arrow.)
         let arrows = [
@@ -92,10 +97,13 @@ pub(crate) fn list_rows(
             Key::ArrowLeft,
             Key::ArrowRight,
         ];
-        if ui.input(|i| arrows.iter().any(|k| i.key_pressed(*k))) {
+        if typing.is_none() && ui.input(|i| arrows.iter().any(|k| i.key_pressed(*k))) {
             ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         }
-        let key = |k| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
+        let key = |k| match typing {
+            Some((keys, _)) => keys.contains(&k),
+            None => ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k)),
+        };
         let last = values.len().saturating_sub(1);
         let page = (clip.height() / step).max(1.0) as usize;
         let row = at.row.unwrap_or(0);
@@ -114,10 +122,19 @@ pub(crate) fn list_rows(
         if key(Key::Enter) {
             picked = at.row.and_then(|r| values.get(r)).cloned();
         }
+        if let Some((_, Some(s))) = typing {
+            let s = s.to_lowercase();
+            let is = |v: &String| label(v).to_lowercase() == s;
+            let starts = |v: &String| label(v).to_lowercase().starts_with(&s);
+            let row = values.iter().position(is);
+            at.row = row
+                .or_else(|| values.iter().position(starts))
+                .filter(|_| !s.is_empty());
+        }
         let mut text = String::new();
         ui.input_mut(|i| {
             i.events.retain(|e| match e {
-                egui::Event::Text(t) => {
+                egui::Event::Text(t) if typing.is_none() => {
                     text.push_str(t);
                     false
                 }
@@ -175,14 +192,238 @@ pub(crate) fn list_rows(
             }
         }
     });
-    if picked.is_some() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if typing.is_none() && (picked.is_some() || ui.input(|i| i.key_pressed(egui::Key::Escape))) {
         if let Some(f) = at.before {
             ui.memory_mut(|m| m.request_focus(f));
         }
         ui.close();
     }
+    let on_row = at.row.is_some();
     ui.data_mut(|d| d.insert_temp(id, at));
+    (picked, on_row)
+}
+
+/// The drop-down list open on the screen: its field's editor, and whether
+/// a row is at hand.
+type DropOpen = Option<(egui::Id, bool)>;
+
+fn drop_key() -> egui::Id {
+    egui::Id::NULL.with("bc_drop_list")
+}
+
+fn drop_now(ctx: &egui::Context) -> DropOpen {
+    ctx.data(|d| d.get_temp::<DropOpen>(drop_key())).flatten()
+}
+
+fn set_drop(ctx: &egui::Context, open: DropOpen) {
+    ctx.data_mut(|d| d.insert_temp(drop_key(), open));
+}
+
+/// The list of the drop-down list field edited by `edit` is open.
+pub(crate) fn drop_open(ctx: &egui::Context, edit: egui::Id) -> bool {
+    drop_now(ctx).is_some_and(|d| d.0 == edit)
+}
+
+/// Return picks the open list's row at hand: it does not leave the field.
+pub(crate) fn drop_takes_return(ctx: &egui::Context) -> bool {
+    drop_now(ctx).is_some_and(|d| d.1 && ctx.memory(|m| m.has_focus(d.0)))
+}
+
+/// `edit` has the keyboard without its list having to open.
+pub(crate) fn drop_entered(ctx: &egui::Context, edit: egui::Id) {
+    ctx.data_mut(|d| d.insert_temp(edit.with("drop_in"), true));
+}
+
+/// Before the editor `edit` of a drop-down list: the keys its list takes
+/// from the text, only Escape while it is closed.
+pub(crate) fn drop_keys(ui: &egui::Ui, edit: egui::Id) -> Vec<egui::Key> {
+    use egui::{Key, Modifiers as M};
+    if !ui.memory(|m| m.has_focus(edit)) || ui.input(|i| i.modifiers.any()) {
+        return Vec::new();
+    }
+    let open = drop_open(ui.ctx(), edit);
+    let keys = [
+        Key::Escape,
+        Key::ArrowDown,
+        Key::ArrowUp,
+        Key::PageDown,
+        Key::PageUp,
+        Key::Home,
+        Key::End,
+        Key::Enter,
+    ];
+    ui.input_mut(|i| {
+        keys.into_iter()
+            .filter(|k| (open || *k == Key::Escape) && i.consume_key(M::NONE, *k))
+            .collect()
+    })
+}
+
+/// After the editor `edit` of a drop-down list (its answer `r`, in `field`,
+/// field flags `flags`): its list below, opened by entering the field, or
+/// by the arrow of « Include arrow to show and hide list » (Escape does
+/// both); a click in the entered field closes it. `list` is read only
+/// while it is open. The field keeps the keyboard: `keys` ([`drop_keys`])
+/// move in the list, and `typed` text puts its first match at hand. The
+/// value picked. `more`: the items after the values, whether one was
+/// chosen.
+// 🔸 Whether FileMaker narrows the list or follows the typing in it was not
+// observed: it follows.
+pub(crate) fn drop_list(
+    ui: &mut egui::Ui,
+    r: &egui::Response,
+    (edit, field, flags): (egui::Id, Rect, u64),
+    (list, s): (&crate::memo::Items, &str),
+    (keys, typed): (&[egui::Key], bool),
+    more: impl FnOnce(&mut egui::Ui) -> bool,
+) -> Option<String> {
+    use fmp12::layouts::field_flags as ff;
+    let ctx = ui.ctx().clone();
+    let get = |k: &str| ctx.data(|d| d.get_temp::<bool>(edit.with(k)));
+    let put = |k: &str, v: bool| {
+        ctx.data_mut(|d| {
+            d.insert_temp(edit.with(k), v);
+        })
+    };
+    let has = || ctx.memory(|m| m.has_focus(edit));
+    let (pressed, released) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_released()));
+    let was = get("drop_in") == Some(true);
+    let icon = (flags & ff::ARROW != 0).then(|| arrow_icon(ui.painter(), field));
+    let on_icon = icon.is_some_and(|b| ctx.pointer_latest_pos().is_some_and(|p| b.contains(p)));
+    // A press in the list or on the arrow leaves the field no more than its
+    // keys do.
+    if was && !has() && (pressed || released) && (on_icon || get("drop_over") == Some(true)) {
+        ctx.memory_mut(|m| m.request_focus(edit));
+    }
+    let read = drop_open(&ctx, edit);
+    let mut open = read;
+    if has() {
+        // Escape is the list's.
+        let filter = egui::EventFilter {
+            tab: flags & ff::FO_NEXT_TAB == 0,
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            escape: true,
+        };
+        ctx.memory_mut(|m| m.set_focus_lock_filter(edit, filter));
+        // (Back after an alert: as it was.)
+        open |= !was && icon.is_none() && get("refocus").is_none();
+        // Auto-complete: the suggestions are the list's, one without arrow
+        // nor second field.
+        let auto = flags & ff::AUTO_COMPLETE != 0 && icon.is_none() && list.1.is_empty();
+        open |= typed && auto;
+        if keys.contains(&egui::Key::Escape) {
+            open = !open;
+        }
+        if r.clicked() && get("drop_pressed_in") == Some(true) {
+            open = false;
+        }
+    }
+    if pressed && r.contains_pointer() {
+        put("drop_pressed_in", was);
+    }
+    if let Some(b) = icon {
+        let i = ui.interact(b, edit.with("drop_arrow"), egui::Sense::click());
+        i.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("Show List")));
+        if i.clicked() {
+            open = !open;
+            ctx.memory_mut(|m| m.request_focus(edit));
+        }
+    }
+    put("drop_in", has());
+    if !(open && has()) {
+        if read {
+            set_drop(&ctx, None);
+        }
+        put("drop_over", false);
+        return None;
+    }
+    if !read {
+        // Its values are read, and it is shown, from the next frame on.
+        set_drop(&ctx, Some((edit, false)));
+        put("drop_typed", typed);
+        ctx.request_repaint();
+        return None;
+    }
+    let typed = typed || get("drop_typed") == Some(true);
+    put("drop_typed", false);
+    let at = crate::phone::to_global(ui) * field;
+    let below = ctx.content_rect().bottom() - at.bottom();
+    let (pivot, pos) = if below < 210.0 && at.top() > below {
+        (egui::Align2::LEFT_BOTTOM, at.left_top())
+    } else {
+        (egui::Align2::LEFT_TOP, at.left_bottom())
+    };
+    let shown = egui::Area::new(edit.with("drop"))
+        .order(egui::Order::Foreground)
+        .pivot(pivot)
+        .fixed_pos(pos)
+        .show(&ctx, |ui| {
+            let frame = egui::Frame::popup(ui.style());
+            let width = field.width() - frame.total_margin().sum().x;
+            frame
+                .show(ui, |ui| {
+                    ui.set_width(width.max(20.0));
+                    // (An area keeps the height it had.)
+                    ui.set_max_height(260.0);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                        let rows = egui::ScrollArea::vertical()
+                            .max_height(200.0)
+                            .show(ui, |ui| {
+                                let label = |v: &String| list.1.get(v).unwrap_or(v).clone();
+                                list_rows(ui, list, s, Some((keys, typed.then_some(s))), label)
+                            });
+                        (rows.inner, more(ui))
+                    })
+                    .inner
+                })
+                .inner
+        });
+    let ((picked, on_row), other) = shown.inner;
+    put("drop_over", shown.response.contains_pointer());
+    let done = other || picked.is_some() || keys.contains(&egui::Key::Enter);
+    set_drop(&ctx, (!done).then_some((edit, on_row)));
+    if done {
+        put("drop_over", false);
+        ctx.request_repaint();
+    }
     picked
+}
+
+/// The arrow of « Include arrow to show and hide list », at the right of
+/// field `r`; its place.
+fn arrow_icon(painter: &egui::Painter, r: Rect) -> Rect {
+    let b = Rect::from_center_size(r.right_center() - Vec2::new(8.0, 0.0), Vec2::new(8.0, 4.0));
+    let s = egui::Stroke::new(1.5, egui::Color32::from_gray(100));
+    painter.line_segment([b.left_top(), b.center_bottom()], s);
+    painter.line_segment([b.center_bottom(), b.right_top()], s);
+    b.expand(5.0)
+}
+
+/// The items « Other… » and « Edit… » after the `values` of the open list
+/// of control `id` on value `s`; whether one was chosen (its dialog opens).
+pub(crate) fn more_items(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    (other, edit): (bool, bool),
+    (values, s): (&[String], &str),
+) -> bool {
+    if other || edit {
+        ui.separator();
+    }
+    let mut chosen = false;
+    if other && ui.selectable_label(false, item(Ask::Other)).clicked() {
+        let known = values.iter().any(|v| v == s);
+        let cur = if known { String::new() } else { s.to_string() };
+        open(ui.ctx(), id, Ask::Other, cur);
+        chosen = true;
+    }
+    if edit && ui.selectable_label(false, item(Ask::EditValues)).clicked() {
+        open(ui.ctx(), id, Ask::EditValues, values.join("\n"));
+        chosen = true;
+    }
+    chosen
 }
 
 /// The two dialogs of "Other…" and "Edit…", keyed by the control's id.
