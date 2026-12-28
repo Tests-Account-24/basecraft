@@ -762,6 +762,9 @@ fn cut_box_open_at_the_cut() {
     )
     .unwrap();
     let ml = paper.margins[3];
+    // Nothing past the printable width (PR40).
+    let mut groups = out.pages.iter().flat_map(|p| &p.groups);
+    assert!(groups.all(|g| g.bounds.right == paper.width - paper.margins[1]));
     // The cut band's group on page `i`: its height, the text's fill and
     // its horizontal borders' y, in the group's coordinates.
     let piece = |i: usize| {

@@ -208,6 +208,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - The import dialog's auto-enter check box answers a click on its caption.
 - Preview shows portal rows. Preview and PDF use the portal's filter and sort,
   show the right related record, and replace merge fields for each row.
+- PDF: objects past the printable width are cut at the right margin, as in Preview.
 - Preview: a merge field on a summary in a sub-summary part shows the group's
   value, as print does.
 - Preview and print: a summary field shows <No Access> when the account may not

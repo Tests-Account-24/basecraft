@@ -54,6 +54,12 @@ impl Paper {
             margins: [36.0; 4],
         }
     }
+    /// Where the printable width ends: nothing is printed past it (PRN-01
+    /// v1.13 §2.8.2).
+    fn right(&self) -> f64 {
+        self.width - self.margins[1]
+    }
+
     pub fn landscape(self) -> Paper {
         Paper {
             width: self.height,
@@ -876,7 +882,7 @@ struct Out {
 impl Out {
     fn page(&mut self, paper: &Paper) {
         self.pages.push(PdfPage::default());
-        self.group(bounds((0.0, 0.0, paper.width, paper.height)));
+        self.group(bounds((0.0, 0.0, paper.right(), paper.height)));
     }
 
     /// Starts a group on the current page: shapes after it are drawn
@@ -1915,7 +1921,7 @@ fn draw_band(
     let cut = band.cut(p);
     let oy = if cut { mt + band.y } else { 0.0 };
     if cut {
-        out.group(bounds((0.0, oy, paper.width, band.clip)));
+        out.group(bounds((0.0, oy, paper.right(), band.clip)));
         if band.clip > band.height
             && let Some(g) = out.pages.last_mut().and_then(|p| p.groups.last_mut())
         {
@@ -1991,7 +1997,7 @@ fn draw_band(
         }
     }
     if cut {
-        out.group(bounds((0.0, 0.0, paper.width, paper.height)));
+        out.group(bounds((0.0, 0.0, paper.right(), paper.height)));
     }
 }
 
