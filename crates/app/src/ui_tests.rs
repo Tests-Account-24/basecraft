@@ -957,6 +957,37 @@ fn a_reference_shows_the_picture_of_its_file() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Drawing a record opens no file of another computer, however its path
+/// is written.
+#[cfg(windows)]
+#[test]
+fn a_reference_on_the_network_is_not_drawn() {
+    let dir = std::env::temp_dir();
+    let local = |r: &str| {
+        let l = script::files::reference_files(r).next().unwrap();
+        let (p, _) = script::files::resolve(&l, Some(&dir)).unwrap();
+        container::on_this_computer(&p)
+    };
+    for r in [
+        "image://host/share/x.png",
+        r"image:\/host/share/x.png",
+        r"image:/\/host/share/x.png",
+        r"image:/\\host\share\x.png",
+        r"image:\\?\UNC\host\share\x.png",
+        r"image://?/UNC/host/share/x.png",
+        r"image:\\.\UNC\host\share\x.png",
+        r"image:\\?\GLOBALROOT\Device\Mup\host\share\x.png",
+    ] {
+        assert_eq!(local(r), None, "{r}");
+    }
+    // The system's own prefix: at most a name on the drive.
+    let nt = local(r"image:/\??\UNC\host\share\x.png");
+    assert!(nt.is_none_or(|p| p.to_string_lossy().as_bytes()[1] == b':'));
+    for r in ["image:x.png", "image:/C:/a/x.png", "imagewin:/C:/a/x.png"] {
+        assert!(local(r).is_some(), "{r}");
+    }
+}
+
 /// LAY-03 v1.12 §2.11.2 V64, V66: under the system's settings (French,
 /// D-M-Y) in an M-D-Y file the edit box shows the system's form; left
 /// unchanged the stored text stays; typed text is read in the system's

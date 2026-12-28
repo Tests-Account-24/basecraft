@@ -3437,6 +3437,8 @@ définitivement le contenu de la rubrique \"{name}\"?"
         let mut done = None;
         let mut arrange = None;
         let mut reread = false;
+        // The sheet the rows are of.
+        let read = imp.sheet;
         let rgb = crate::chrome::rgb;
         let fr = i18n::french();
         let name = |fr_s: &'static str, en: &'static str| if fr { fr_s } else { en };
@@ -3932,7 +3934,10 @@ définitivement le contenu de la rubrique \"{name}\"?"
                     imp.sample = 0;
                     arrange = Some(imp.order);
                 }
-                Err(e) => self.error = Some(e),
+                Err(e) => {
+                    self.error = Some(e);
+                    imp.sheet = read;
+                }
             }
         }
         if imp.action != Action::Update {
@@ -5292,6 +5297,7 @@ mod tests {
             format!(r#"<worksheet><row r="1"><c t="str"><v>{a}</v></c></row></worksheet>"#)
         };
         let (a, b) = (sheet("1"), sheet("2,5"));
+        // The third sheet's part is not there.
         let parts = [
             (
                 "[Content_Types].xml",
@@ -5299,7 +5305,7 @@ mod tests {
             ),
             (
                 "xl/workbook.xml",
-                r#"<workbook><sheets><sheet name="Janvier" r:id="r1"/><sheet name="Mars" r:id="r2"/></sheets></workbook>"#,
+                r#"<workbook><sheets><sheet name="Janvier" r:id="r1"/><sheet name="Mars" r:id="r2"/><sheet name="Avril" r:id="r3"/></sheets></workbook>"#,
             ),
             (
                 "xl/_rels/workbook.xml.rels",
@@ -5314,6 +5320,14 @@ mod tests {
         assert_eq!(j.app().m8.import.as_ref().unwrap().rows, [["1"]]);
         assert!(j.pick("Janvier", "Mars"));
         assert_eq!(j.app().m8.import.as_ref().unwrap().rows, [["2,5"]]);
+        // One that cannot be read: told, and the menu names the sheet whose
+        // rows are there.
+        assert!(j.pick("Mars", "Avril"));
+        assert!(j.h.state_mut().error.take().is_some());
+        let imp = j.app().m8.import.as_ref().unwrap();
+        assert_eq!(imp.sheets[imp.sheet], "Mars");
+        assert_eq!(imp.rows, [["2,5"]]);
+        j.run(2);
         j.import_button();
         assert!(j.click("OK"), "the summary");
         // Two and a half: read in the file's (French) formats.

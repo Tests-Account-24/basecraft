@@ -102,6 +102,19 @@ pub fn leave(ctx: &egui::Context) {
 /// The largest file read only to draw it.
 const MAX_DRAWN: u64 = 100 << 20;
 
+/// `p` in full when it is on a drive. Nothing is read from another computer
+/// just because a record is shown: that sends it the user's Windows
+/// credentials.
+pub(crate) fn on_this_computer(p: &Path) -> Option<std::path::PathBuf> {
+    use std::path::{Component, Prefix};
+    let p = std::path::absolute(p).ok()?;
+    let drive = match p.components().next()? {
+        Component::Prefix(x) => matches!(x.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)),
+        _ => !cfg!(windows),
+    };
+    drive.then_some(p)
+}
+
 /// The picture a container stored by reference shows: that of the first of
 /// its files there is, read again when the file changes. A file inserted
 /// with Insert File (`file:`, not `image:`) has no picture (🔸).
@@ -115,12 +128,7 @@ fn reference_texture(
         return None;
     }
     let (path, meta) = script::files::reference_files(reference).find_map(|l| {
-        let (p, _) = script::files::resolve(&l, folder)?;
-        // Not from another computer just because a record is shown: that
-        // sends it the user's Windows credentials.
-        if p.to_string_lossy().starts_with("\\\\") {
-            return None;
-        }
+        let p = on_this_computer(&script::files::resolve(&l, folder)?.0)?;
         let m = std::fs::metadata(&p).ok()?;
         (m.is_file() && m.len() <= MAX_DRAWN).then_some((p, m))
     })?;

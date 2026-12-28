@@ -356,3 +356,46 @@ fn objects_pasted_into_another_file_follow_the_names() {
         &mut ds, &mut src, None, &mut error
     ));
 }
+
+/// A formula naming a field the other file has not is kept as a comment
+/// there, whatever it is made of; never with the first file's numbers.
+#[test]
+fn a_formula_with_comments_pasted_into_another_file() {
+    let _one = crate::fmclip::tests::ONE.lock();
+    let src = crate::ui_tests::shop_app().doc.take().unwrap();
+    let on = |d: &Doc| d.layouts.iter().position(|l| l.name == "Invoices").unwrap();
+    let names = |d: &Doc| fmp12::calc::FileNames::load(&d.file).unwrap();
+    let long = format!("Invoices::Size & \"{}\"", "*/".repeat(16_000));
+    for (formula, want) in [
+        (
+            "/* note */ Invoices::Size",
+            "/*/ * note * / Invoices::Size*/",
+        ),
+        (
+            "Invoices::Size /* note */",
+            "/*Invoices::Size / * note * / */",
+        ),
+        ("Invoices::Size & \"/*\"", "/*Invoices::Size & \"/ *\"*/"),
+        ("Invoices::Size // a/", "/*Invoices::Size // a/ */"),
+        (&long, "/*?*/"),
+    ] {
+        let mut ds = Designer::new(&src, on(&src));
+        let tokens = fmp12::calc::compile(formula, 0, &names(&src)).unwrap();
+        let o = ds.layout.objects.iter_mut().find(|o| o.id == 100).unwrap();
+        o.tooltip = Some(tokens.tokens);
+        ds.sel = BTreeSet::from([100]);
+        crate::fmclip::copy_layout(&ds, &src, None);
+        ds.copy();
+        let mut d = other_file();
+        let mut to = Designer::new(&d, on(&d));
+        let mut error = None;
+        assert!(crate::fmclip::paste_foreign(
+            &mut to, &mut d, None, &mut error
+        ));
+        assert!(error.unwrap().contains("Invoices::Size"));
+        let tip = to.layout.objects.last().unwrap().tooltip.as_ref().unwrap();
+        assert_eq!(script::xmlcopy::calc_text(tip, &names(&d)), want);
+        // A chart's formula is compiled again from it.
+        assert!(fmp12::calc::compiled(tip).is_ok());
+    }
+}

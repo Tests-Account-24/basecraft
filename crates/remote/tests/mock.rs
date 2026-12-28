@@ -701,6 +701,8 @@ fn failed_upload_does_not_create_the_record_again() {
     db.set_values(t, r, &[(name, "Ada".into())]);
     db.insert_file(t, r, photo, 1, "a.pdf", b"abc".to_vec());
     assert_eq!(remote.sync(&db).len(), 1);
+    // Showing the record downloads nothing: the file still has to go.
+    assert_eq!(remote.fetch_containers(&mut db, t, r).unwrap(), 0);
     assert_eq!(remote.sync(&db).len(), 1);
     db.set_values(t, r, &[(name, "Ada L".into())]);
     assert_eq!(remote.sync(&db).len(), 1);

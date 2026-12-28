@@ -625,19 +625,25 @@ impl Remote {
                 v.starts_with("http").then(|| (f.id, v.clone()))
             })
             .collect();
+        let values = |db: &Database| -> Option<(u32, BTreeMap<u32, String>)> {
+            let r = db.table(table)?.records.get(record)?;
+            Some((r.id, r.values.clone()))
+        };
         for (f, url) in &urls {
             let data = self.client.container(url)?;
             let path = url.split('?').next().unwrap_or(url);
             let name = path.rsplit('/').next().unwrap_or("file").to_string();
+            let before = values(db);
             db.insert_file(table, record, *f, 1, &name, data);
-        }
-        // What the server has now: nothing to upload back.
-        if let (Some(l), Some(r)) = (
-            self.layouts.iter_mut().find(|l| l.table == table),
-            db.table(table).and_then(|t| t.records.get(record)),
-        ) && let Some(k) = l.known.get_mut(&r.id)
-        {
-            k.values = r.values.clone();
+            // What came is not sent back; anything else that waits to be
+            // sent (a file whose upload failed) still is.
+            if let (Some((_, before)), Some((id, now))) = (before, values(db))
+                && let Some(l) = self.layouts.iter_mut().find(|l| l.table == table)
+                && let Some(k) = l.known.get_mut(&id)
+            {
+                let new = now.into_iter().filter(|(f, v)| before.get(f) != Some(v));
+                k.values.extend(new);
+            }
         }
         Ok(urls.len())
     }

@@ -131,9 +131,17 @@ impl Carry<'_> {
         if let Some(t) = fmp12::calc::renumber(t, &|o, f| self.field_of(o, f), &function) {
             return t;
         }
-        let text = script::xmlcopy::calc_text(t, &self.from.fields).replace("*/", "* /");
-        fmp12::calc::compile(&format!("/*{text}*/"), 0, &self.to.fields)
-            .map_or_else(|_| t.to_vec(), |c| c.tokens)
+        let mut text = script::xmlcopy::calc_text(t, &self.from.fields)
+            .replace("*/", "* /")
+            .replace("/*", "/ *");
+        // Not to open a comment with the `*/` that follows.
+        if text.ends_with('/') {
+            text.push(' ');
+        }
+        let comment = |s: &str| fmp12::calc::compile(&format!("/*{s}*/"), 0, &self.to.fields);
+        // Too long for a comment (32,767 units): `?`, never `t` itself,
+        // whose numbers are the other file's.
+        (comment(&text).or_else(|_| comment("?"))).map_or_else(|_| Vec::new(), |c| c.tokens)
     }
 
     /// `o`'s merge fields; its style runs follow the text.
