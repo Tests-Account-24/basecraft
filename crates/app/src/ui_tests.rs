@@ -284,7 +284,7 @@ fn add_script(h: &mut Harness<'_, App>, id: u32, name: &str, steps: &[(u16, &str
         });
 }
 
-fn global(h: &Harness<'_, App>, name: &str) -> Option<String> {
+pub(crate) fn global(h: &Harness<'_, App>, name: &str) -> Option<String> {
     let g = &h.state().engine.as_ref()?.session.globals;
     g.get(&(name.into(), 1)).map(|v| v.to_text())
 }

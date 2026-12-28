@@ -627,6 +627,40 @@ impl Step {
     }
 }
 
+/// `step` as `fmstore::menus::set_item_action` takes it (SCH-08 v1.8
+/// §2.13): its 28-byte record and its options, keys relative to its node.
+/// `None` when a menu item cannot keep it: it names a field, a layout or
+/// another object whose place in the item is not known.
+pub fn menu_action_items(step: &Step) -> Option<([u8; STEP_LEN], Vec<fmstore::tree::Item>)> {
+    use fmstore::{stream::Event, tree::ItemKey};
+    let mut s = step.clone();
+    s.sync();
+    let record = s.raw.get(..STEP_LEN)?.try_into().ok()?;
+    if !fmstore::menus::step_fits(&record) {
+        return None;
+    }
+    let mut out = Vec::new();
+    // (The step's own node is the item's, already there.)
+    let entries = s.raw_params.entries(&[]);
+    for e in entries
+        .into_iter()
+        .filter(|e| !e.path.is_empty() || e.item != [0x80])
+    {
+        for i in fmstore::stream::decode(&e.item).ok()? {
+            let mut full = e.path.clone();
+            match i.event {
+                Event::Marker => out.push((ItemKey::marker(full), Vec::new())),
+                Event::Value { key, value, .. } => {
+                    full.push(key);
+                    out.push((ItemKey::value(full), value));
+                }
+                _ => return None,
+            }
+        }
+    }
+    Some((record, out))
+}
+
 /// The jump targets of the block steps (SCR-10 §2.2), by
 /// [`fmstore::scripts::link_branches`]: If and Else If → the next branch
 /// or End If, Else → End If, End If 0, Loop and Exit Loop If → End Loop,

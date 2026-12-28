@@ -24,10 +24,13 @@
 //! Ctrl+↓ (🔸 as BaseCraft's other lists; the order is the item table's,
 //! §2.3). Every *Définir…* of a calculation opens « Calcul » (§2.10).
 //!
-//! Not here (no rule in SCH-08): the chosen action step (🔸: only the flag
-//! is stored; the step is shown until the editor closes).
+//! An action's step (v1.8 §2.13) is a script's, read and written by
+//! `fmp12`. A step whose storage in an item is not known is not taken
+//! (one that names a field, a layout…, 🔸); one read but not understood
+//! shows as « <étape inconnue> » and stays as it is until replaced.
 
 use eframe::egui::{self, Stroke, StrokeKind::Inside};
+use fmp12::scripts::Step;
 use fmstore::menus::{self as mn, StdKind, opt};
 
 use crate::chrome::rgb;
@@ -156,6 +159,11 @@ d'un menu standard de FileMaker."
         "Specify Script Step Action" => "Définir une action de script",
         "Select" => "Sélectionner",
         "(Submenu)" => "(sous-menu)",
+        "<unknown step>" => "<étape inconnue>",
+        "Search steps" => "Rechercher une action",
+        "BaseCraft cannot keep a step that names a field, a layout or another object in a menu item yet." => {
+            "BaseCraft ne sait pas encore conserver dans un élément de menu une action qui désigne une rubrique, un modèle ou un autre objet."
+        }
         "Menu sets are collections of custom menus. A custom menu set can be used in place of FileMaker's standard menu set in your database solution." => {
             "Les jeux de menus sont des ensembles de menus personnalisés. Un jeu de menus personnalisé peut être utilisé à la place du jeu de menus standard de FileMaker dans votre solution de base de données."
         }
@@ -163,8 +171,10 @@ d'un menu standard de FileMaker."
     }
 }
 
-/// §2.1: a new item's *Action*, as the editor shows it (🔸 not editable).
+/// §2.1: a new item's *Action*, as the editor shows it.
 const DEFAULT_ACTION: &str = "Perform Script [ “<unknown>” ; Specified: From list ]";
+/// An action whose stored step BaseCraft does not understand.
+const UNKNOWN_STEP: &str = "<unknown step>";
 
 /// *Créer…*'s choice: empty, or the standard menu at this place of
 /// [`mn::CREATE_LIST`].
@@ -202,10 +212,11 @@ struct Row {
     link: Option<(u32, String)>,
     /// v1.6 §2.10: the overriding shortcut (key, modifiers).
     shortcut: Option<(u8, u8)>,
-    /// v1.6 §2.10: the action is overridden; the step picked this time
-    /// (🔸 not stored).
+    /// v1.6 §2.10: the action is overridden; its step (v1.8 §2.13;
+    /// `None`: stored, not understood), and whether it is to be written.
     action: bool,
-    step: Option<u16>,
+    step: Option<Step>,
+    step_set: bool,
     changed: bool,
 }
 
@@ -222,7 +233,8 @@ impl Row {
             link: None,
             shortcut: None,
             action: false,
-            step: None,
+            step: Some(Step::new(fmp12::scripts::id::PERFORM_SCRIPT)),
+            step_set: false,
             changed: true,
         }
     }
@@ -286,6 +298,28 @@ enum CalcBox {
     ItemInstall,
 }
 
+/// « Définir une action de script » while open.
+#[derive(Clone, Debug)]
+struct StepDlg {
+    /// The one step; `None`: the stored one is not understood.
+    st: Option<Step>,
+    ed: crate::workspace::StepEditor,
+    /// The row picked in *Actions*, and its search.
+    pick: Option<u16>,
+    search: String,
+}
+
+impl StepDlg {
+    fn new(st: Option<Step>) -> Self {
+        Self {
+            st,
+            ed: Default::default(),
+            pick: None,
+            search: String::new(),
+        }
+    }
+}
+
 /// *Modifier le menu personnalisé* on menu `id`.
 #[derive(Clone, Debug)]
 struct Edit {
@@ -309,8 +343,8 @@ struct Edit {
     pick: Option<Option<u32>>,
     /// « Définir un Raccourci » while open: the keys pressed.
     keys: Option<Option<(u8, u8)>>,
-    /// « Définir une action de script » while open: the step picked.
-    step: Option<Option<u16>>,
+    /// « Définir une action de script » while open.
+    step: Option<StepDlg>,
     /// « Calcul » while open: its box, then the text, occurrence and
     /// search of the calculation editor.
     calc: Option<(CalcBox, (String, u32, String))>,
@@ -784,7 +818,12 @@ for a custom menu, or create an empty menu.",
                     }),
                     shortcut: i.shortcut(),
                     action: i.action(),
-                    step: None,
+                    // (A sub-menu's reference is its menu, not a script.)
+                    step: match link {
+                        Some(_) => Row::new().step,
+                        None => fmp12::scripts::menu_action(i),
+                    },
+                    step_set: false,
                     changed: false,
                 }
             })
@@ -828,6 +867,7 @@ for a custom menu, or create an empty menu.",
         let used = dlg.set_menus.iter().filter(|s| s.1.contains(&e.id)).count();
         let mut ok = None;
         let front = e.in_front();
+        let scripts = self.engine.as_ref().map_or(&[][..], |x| &x.scripts);
         let shut = wpf::dialog(
             ctx,
             "edit_custom_menu",
@@ -977,7 +1017,11 @@ for a custom menu, or create an empty menu.",
                     e.removed.extend(r.orig);
                 }
                 wpf::group(ui, o, [289.0, 235.0, 458.0, 273.0], "", wpf::BG);
-                item_panel(ui, o, &mut e);
+                let action = match (e.sel.and_then(|i| e.rows.get(i)), self.doc.as_ref()) {
+                    (Some(r), Some(d)) => action_text(r, d, scripts),
+                    _ => String::new(),
+                };
+                item_panel(ui, o, &mut e, &action);
                 ok = ok_cancel(ui, o, 591.0, 518.0);
             },
         );
@@ -996,8 +1040,8 @@ for a custom menu, or create an empty menu.",
         if e.keys.is_some() {
             shortcut_dialog(ctx, &mut e);
         }
-        if e.step.is_some() {
-            action_dialog(ctx, &mut e);
+        if let Some(d) = self.doc.as_ref().filter(|_| e.step.is_some()) {
+            action_dialog(ctx, d, scripts, &mut e);
         }
         if let (Some((which, c)), Some(d)) = (e.calc.take(), self.doc.as_ref()) {
             let title = if i18n::french() {
@@ -1032,16 +1076,24 @@ for a custom menu, or create an empty menu.",
         }
     }
 
-    /// Writes the edit: key `02` = the base, the §2.6 bits (0x06 as an
-    /// empty menu has it), the title calculation when overridden; then
-    /// the items: those deleted, those changed, those created (appended),
-    /// and the order the list shows.
+    /// Writes the edit: key `02` = the base, the §2.6 bits (the others as
+    /// they are), the title calculation when overridden; then the items:
+    /// those deleted, those changed, those created (appended), and the
+    /// order the list shows. What was not changed is not written: a menu
+    /// closed with OK as it was leaves the file as it was.
     fn apply_menu_edit(&mut self, e: &Edit) -> Result<(), String> {
+        let was = self.begin_edit(e.id).ok_or("no menu")?;
         let d = self.doc.as_mut().ok_or("no file")?;
+        let stored = mn::read_menus(d.file.bytes())
+            .map_err(|x| format!("{x:?}"))?
+            .remove(&e.id)
+            .ok_or("no menu")?;
         // (The calculation editor writes French function names.)
         let compile =
             |s: &str| crate::design::objects::compile(&*d, &crate::fr_names::english(s)).map(calc);
-        let title = if e.override_title {
+        let title = if e.override_title && was.override_title && e.title == was.title {
+            stored.title.clone()
+        } else if e.override_title {
             Some(compile(&e.title)?)
         } else {
             None
@@ -1050,10 +1102,9 @@ for a custom menu, or create an empty menu.",
             .iter()
             .zip(e.modes)
             .filter(|(_, on)| *on)
-            .fold(0, |a, (b, _)| a | b);
-        if e.base == 0 {
-            bits |= opt::STARTED_EMPTY;
-        }
+            .fold(stored.bits() & !(opt::MODES | opt::TITLE), |a, (b, _)| {
+                a | b
+            });
         if title.is_some() {
             bits |= opt::TITLE;
         }
@@ -1072,18 +1123,28 @@ for a custom menu, or create an empty menu.",
         };
         let mut items = Vec::new();
         for r in &e.rows {
+            // (A calculation not retyped is given back as it is stored.)
+            let old = r
+                .orig
+                .and_then(|p| was.rows.get(p).zip(stored.items.get(p)));
             let item = match (r.kind, r.link.as_ref()) {
                 (Kind::Separator, _) => mn::NewItem::Separator,
                 (Kind::Submenu, Some((id, _))) => mn::NewItem::Submenu(*id),
                 _ => mn::NewItem::Command {
                     command: r.command,
                     name: match r.name.as_deref().map(str::trim) {
+                        _ if old.is_some_and(|(w, _)| w.name == r.name) => {
+                            old.and_then(|(_, i)| i.name.clone())
+                        }
                         Some(n) if !n.is_empty() => Some(compile(n)?),
                         _ => None,
                     },
                 },
             };
             let install = match r.install.trim() {
+                _ if old.is_some_and(|(w, _)| w.install == r.install) => {
+                    old.and_then(|(_, i)| i.install.clone())
+                }
                 "1" | "" => None,
                 s => Some(compile(s)?),
             };
@@ -1092,7 +1153,18 @@ for a custom menu, or create an empty menu.",
         let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
         let mut b = d.file.bytes().to_vec();
         let err = |x: fmstore::scripts::ScriptError| format!("{x:?}");
-        mn::update_menu(&mut b, e.id, &new, who, st).map_err(err)?;
+        let head = |x: &Edit| {
+            (
+                x.name.clone(),
+                x.comment.clone(),
+                x.override_title,
+                x.title.clone(),
+                x.modes,
+            )
+        };
+        if head(e) != head(&was) {
+            mn::update_menu(&mut b, e.id, &new, who, st).map_err(err)?;
+        }
         if let Some(c) = install {
             mn::set_menu_install(&mut b, e.id, c.as_ref(), who, st).map_err(err)?;
         }
@@ -1122,10 +1194,18 @@ for a custom menu, or create an empty menu.",
             // §2.10: a separator or a sub-menu has neither.
             let command = r.kind == Kind::Command;
             let keys = r.shortcut.filter(|_| command);
+            if let Some(step) = r.step.as_ref().filter(|_| r.step_set && command) {
+                let (record, params) =
+                    fmp12::scripts_save::menu_action_items(step).ok_or("menu item step")?;
+                mn::set_item_action(&mut b, e.id, pos, &record, &params, who, st).map_err(err)?;
+            }
             mn::set_item_overrides(&mut b, e.id, pos, keys, r.action && command, who, st)
                 .map_err(err)?;
         }
         mn::order_menu_items(&mut b, e.id, &order, who, st).map_err(err)?;
+        if b == d.file.bytes() {
+            return Ok(());
+        }
         d.db.reload_schema(&mut d.file, b)
             .map_err(|x| x.to_string())?;
         self.refresh_menus();
@@ -1328,8 +1408,8 @@ fn check_fit(ui: &egui::Ui, r: egui::Rect, label: &str, on: &mut bool, enabled: 
 }
 
 /// The item part of *Modifier le menu personnalisé* (§2.1) for the
-/// selected row.
-fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit) {
+/// selected row; `action`: its [`action_text`].
+fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit, action: &str) {
     let kind_label = t("Menu Item Type:");
     crate::chrome::region(ui, at(o, [299.0, 256.0, 145.0, 22.0]), kind_label);
     let Some(r) = e.sel.and_then(|i| e.rows.get_mut(i)) else {
@@ -1476,9 +1556,8 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit) {
     check_fit(ui, ar, t("Action:"), &mut act_on, cmd);
     if act_on != r.action {
         r.action = act_on;
-        r.step = None;
         if act_on {
-            e.step = Some(None);
+            e.step = Some(StepDlg::new(r.step.clone()));
         }
     }
     let act = wpf::button(
@@ -1489,17 +1568,14 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit) {
         false,
     );
     if act.clicked() {
-        e.step = Some(r.step);
+        e.step = Some(StepDlg::new(r.step.clone()));
     }
-    let action = match r.step.and_then(crate::workspace::step_label) {
-        Some(n) if r.action => n,
-        _ if cmd && (r.action || r.command == 0) => t(DEFAULT_ACTION),
-        _ => "",
-    };
     let ink = if r.action { INK } else { rgb(0x6D6D6D) };
     let ar = at(o, [373.0, 431.0, 280.0, 40.0]);
     crate::chrome::region(ui, ar, action);
-    wpf::ink(ui, o, 373.0, 431.0, action, ink);
+    let mut cut = ui.new_child(egui::UiBuilder::new().max_rect(ar));
+    cut.set_clip_rect(ar.intersect(ui.clip_rect()));
+    wpf::ink(&cut, o, 373.0, 431.0, action, ink);
     let install = t("Install when (b):");
     wpf::ink(ui, o, 299.0, 480.0, install, INK);
     let ir = at(o, [386.0, 476.0, 271.0, 22.0]);
@@ -1620,50 +1696,134 @@ You can also include Shift and Alt.",
     }
 }
 
-/// « Définir une action de script » (§2.10): the script steps; OK keeps
-/// the action checked (🔸 the step itself is not stored).
-fn action_dialog(ctx: &egui::Context, e: &mut Edit) {
-    let Some(mut pick) = e.step else { return };
+/// « Définir une action de script » (v1.8 §2.13): the Script Workspace's
+/// editor with one step: its text and options, and the *Actions* list
+/// with its search box, where a double click (or Enter) replaces the step.
+/// OK waits while the step names an object a menu item cannot keep.
+fn action_dialog(
+    ctx: &egui::Context,
+    doc: &crate::Doc,
+    scripts: &[fmp12::scripts::Script],
+    e: &mut Edit,
+) {
+    let Some(mut d) = e.step.take() else { return };
+    let list: Vec<(u32, String)> = scripts
+        .iter()
+        .filter(|s| !s.is_folder() && !s.is_separator())
+        .map(|s| (s.id, s.name.clone()))
+        .collect();
     let mut ok = None;
     let shut = wpf::dialog(
         ctx,
         "cm_define_action",
         t("Specify Script Step Action"),
-        [360.0, 420.0],
+        [760.0, 480.0],
         |ui| {
             // Client coordinates (the title bar is above them).
             let o = ui.max_rect().min;
-            wpf::list_box(ui, at(o, [12.0, 12.0, 336.0, 356.0]), rgb(0xB7D9ED));
-            let r = at(o, [14.0, 14.0, 332.0, 352.0]);
+            let shown = d.st.as_ref().map_or(t(UNKNOWN_STEP).to_string(), |st| {
+                step_text(st, doc, scripts)
+            });
+            wpf::list_box(ui, at(o, [12.0, 12.0, 440.0, 416.0]), rgb(0xB7D9ED));
+            wpf::para(ui, at(o, [20.0, 20.0, 424.0, 46.0]), &shown);
+            let fits =
+                d.st.as_ref()
+                    .is_some_and(|s| fmp12::scripts_save::menu_action_items(s).is_some());
+            if d.st.is_some() && !fits {
+                let no = t(
+                    "BaseCraft cannot keep a step that names a field, a layout or another object in a menu item yet.",
+                );
+                wpf::para(ui, at(o, [20.0, 384.0, 424.0, 36.0]), no);
+            }
+            let r = at(o, [20.0, 74.0, 424.0, 300.0]);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+            child.set_clip_rect(r.intersect(ui.clip_rect()));
+            egui::ScrollArea::vertical()
+                .id_salt("cm_step_options")
+                .auto_shrink(false)
+                .show(&mut child, |ui| {
+                    if let Some(st) = d.st.as_mut() {
+                        d.ed.ui(ui, st, doc, &list);
+                    }
+                });
+            let search = t("Search steps");
+            let r = at(o, [464.0, 12.0, 284.0, 22.0]);
+            wpf::text_box(ui, r, &mut d.search, search, true);
+            let frame = at(o, [464.0, 40.0, 284.0, 388.0]);
+            wpf::list_box(ui, frame, rgb(0xB7D9ED));
+            let r = frame.shrink(2.0);
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+            child.set_clip_rect(r.intersect(ui.clip_rect()));
+            let find = d.search.trim().to_lowercase();
             egui::ScrollArea::vertical()
                 .id_salt("cm_steps")
                 .auto_shrink(false)
                 .show(&mut child, |ui| {
                     for id in crate::workspace::palette_steps() {
-                        let Some(name) = crate::workspace::step_label(id) else {
+                        let Some(name) = crate::workspace::step_label(id)
+                            .filter(|n| n.to_lowercase().contains(&find))
+                        else {
                             continue;
                         };
                         let text = egui::RichText::new(name).color(ROW_INK);
-                        if ui.selectable_label(pick == Some(id), text).clicked() {
-                            pick = Some(id);
+                        let r = ui.selectable_label(d.pick == Some(id), text);
+                        if r.clicked() {
+                            d.pick = Some(id);
+                        }
+                        let key = r.clicked() && !ui.input(|i| i.pointer.any_click());
+                        if r.double_clicked() || key {
+                            d.st = Some(crate::workspace::fresh_step(id));
+                            d.ed.reset();
                         }
                     }
                 });
-            ok = ok_cancel(ui, o, 176.0, 384.0);
+            ok = pick_cancel(ui, o, [592.0, 444.0], "OK", fits, true);
+            // The step's own dialogs, over this one.
+            if let Some(st) = d.st.as_mut() {
+                d.ed.calc_dialog(ui.ctx(), doc, st);
+            }
         },
     );
-    e.step = Some(pick);
-    let row = e.sel.and_then(|i| e.rows.get_mut(i));
-    match (ok.or(shut.then_some(false)), row) {
+    let shut = shut && !d.ed.dialog_open();
+    match (
+        ok.or(shut.then_some(false)),
+        e.sel.and_then(|i| e.rows.get_mut(i)),
+    ) {
         (Some(true), Some(r)) => {
             r.action = true;
-            r.step = pick;
+            r.step_set |= r.step != d.st;
+            r.step = d.st;
             r.changed = true;
-            e.step = None;
         }
-        (Some(_), _) => e.step = None,
-        (None, _) => {}
+        (Some(_), _) => {}
+        (None, _) => e.step = Some(d),
+    }
+}
+
+/// The step as the Script Workspace writes it.
+fn step_text(st: &Step, doc: &crate::Doc, scripts: &[fmp12::scripts::Script]) -> String {
+    let names = script::text::Names {
+        db: &doc.db,
+        scripts,
+    };
+    crate::fr_names::display(&script::text::step_text_in(st, &names, i18n::french()))
+}
+
+/// The item editor's text beside *Action* (v1.8 §2.13).
+fn action_text(r: &Row, doc: &crate::Doc, scripts: &[fmp12::scripts::Script]) -> String {
+    use fmp12::scripts::StepParams::PerformScript;
+    if r.kind != Kind::Command || !(r.action || r.command == 0) {
+        return String::new();
+    }
+    match &r.step {
+        None => t(UNKNOWN_STEP).to_string(),
+        Some(st) => match st.params {
+            PerformScript {
+                script: None,
+                parameter: None,
+            } if st.enabled => t(DEFAULT_ACTION).to_string(),
+            _ => step_text(st, doc, scripts),
+        },
     }
 }
 
@@ -2186,7 +2346,8 @@ mod tests {
     fn opened() -> Harness<'static, App> {
         let mut app = App::default();
         app.open("cm".into(), fmp12::schema_edit::new_file("cm").unwrap());
-        let mut h = crate::ui_tests::harness_for(app);
+        // Short frames: a double click is within 0.3 s.
+        let mut h = crate::ui_tests::harness_dt(app, 0.02);
         h.run_steps(2);
         let ctx = h.ctx.clone();
         h.state_mut().open_custom_menus(&ctx);
@@ -2639,7 +2800,7 @@ mod tests {
         h.get_by_role_and_label(egui::accesskit::Role::CheckBox, t("Action:"))
             .click();
         h.run_steps(2);
-        assert_eq!(dlg(&h).edit.unwrap().step, Some(None));
+        assert!(dlg(&h).edit.unwrap().step.is_some());
         click_last(&mut h, "OK");
         assert!(dlg(&h).edit.unwrap().rows[1].action);
         // Item 3: a sub-menu showing menu 25.
@@ -2676,10 +2837,260 @@ mod tests {
             got,
             [
                 (0, 0x42, 0x4B, 5, 0, 0),
-                (0, 0x48, 0, 0, 4, 0),
+                (0, 0x48, 0, 0, 0, 0),
                 (0x40, 0x40, 0, 0, 0, 0x19)
             ],
             "CM26"
         );
+    }
+
+    /// The file of `h` opened again, its menu 25 in its default set.
+    fn reopened(h: &Harness<'_, App>) -> Harness<'static, App> {
+        let mut b = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+        let name = format!("S{}", mn::read_menu_sets(&b).unwrap().len());
+        let set = mn::create_menu_set(&mut b, &name, "", &[25, 1], who, st).unwrap();
+        mn::write_default_set(&mut b, set, st).unwrap();
+        let mut app = App::default();
+        app.open("cm".into(), b);
+        let mut h = crate::ui_tests::harness_for(app);
+        h.run_steps(2);
+        h
+    }
+
+    /// `rows` appended to a new custom menu, its editor open on the first.
+    fn editor_with(rows: Vec<Row>) -> Harness<'static, App> {
+        let mut h = opened();
+        assert_eq!(h.state_mut().create_custom_menu(None), Ok(25));
+        let mut e = h.state().begin_edit(25).unwrap();
+        e.name = "MA".into();
+        e.rows = rows;
+        h.state_mut().apply_menu_edit(&e).unwrap();
+        edit_25(&mut h);
+        h
+    }
+
+    fn edit_25(h: &mut Harness<'_, App>) {
+        let mut d = dlg(h);
+        h.state().read_custom_menus(&mut d);
+        d.edit = h.state().begin_edit(25);
+        d.edit.as_mut().unwrap().sel = Some(0);
+        put(h, d);
+    }
+
+    fn named(n: &str) -> Row {
+        Row {
+            name: Some(format!("\"{n}\"")),
+            ..Row::new()
+        }
+    }
+
+    /// v1.8 §2.13 (M40): the action chosen in « Définir une action de
+    /// script » is written, read in a file opened again, and runs from the
+    /// menu bar as a button's step, by its shortcut too, and in Find mode.
+    #[test]
+    fn an_action_is_set_saved_and_run() {
+        use fmp12::scripts::{StepParams, id};
+        let mut h = editor_with(vec![Row {
+            shortcut: Some((0x4B, 5)),
+            ..named("N")
+        }]);
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, t("Action:"))
+            .click();
+        h.run_steps(2);
+        // The one step is replaced by a double click in the list.
+        let name = crate::workspace::step_label(id::NEW_RECORD).unwrap();
+        let mut d = dlg(&h);
+        d.edit.as_mut().unwrap().step.as_mut().unwrap().search = name.to_uppercase();
+        put(&mut h, d);
+        // (Past 0.3 s, or the box's click would make it a triple click.)
+        h.run_steps(20);
+        for _ in 0..2 {
+            h.get_by_label(name).click();
+        }
+        h.run_steps(5);
+        let st = dlg(&h).edit.unwrap().step.unwrap().st.unwrap();
+        assert_eq!(st.id, id::NEW_RECORD);
+        click_last(&mut h, "OK");
+        let e = dlg(&h).edit.unwrap();
+        assert!(e.step.is_none() && e.rows[0].action);
+        assert!(h.query_all_by_label(name).count() > 0, "beside Action");
+        click_last(&mut h, "OK");
+        assert!(dlg(&h).edit.is_none(), "{:?}", dlg(&h).error);
+        let b = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        let it = mn::read_menus(&b).unwrap().remove(&25).unwrap().items;
+        assert_eq!(it[0].bytes[3], 0x4B);
+        assert_eq!(
+            it[0].bytes[12..26],
+            [0, 7, 0, 0, 0, 0, 0, 0, 2, 1, 1, 0, 0, 0]
+        );
+
+        let mut h = reopened(&h);
+        let ctx = h.ctx.clone();
+        let count = |h: &Harness<'_, App>| {
+            let db = &h.state().doc.as_ref().unwrap().db;
+            db.tables.iter().map(|t| t.records.len()).sum::<usize>()
+        };
+        let n = count(&h);
+        h.state_mut().run_item(&ctx, &["Sans titre", "N"]);
+        h.run_steps(3);
+        assert_eq!(count(&h), n + 1, "from the menu bar");
+        h.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::K,
+        );
+        h.run_steps(3);
+        assert_eq!(count(&h), n + 2, "by its shortcut");
+
+        // Another step with options, run in Find mode.
+        h.state_mut().open_custom_menus(&ctx);
+        edit_25(&mut h);
+        let mut set = Step::new(id::SET_VARIABLE);
+        let doc = h.state().doc.as_ref().unwrap();
+        let names = script::text::Names {
+            db: &doc.db,
+            scripts: &[],
+        };
+        set.params = StepParams::SetVariable {
+            name: "$$x".into(),
+            value: Some(names.compile("\"Bonjour\"").unwrap()),
+            repetition: None,
+        };
+        let mut e = h.state().begin_edit(25).unwrap();
+        e.rows[0].step = Some(set.clone());
+        (e.rows[0].step_set, e.rows[0].changed) = (true, true);
+        h.state_mut().apply_menu_edit(&e).unwrap();
+        let back = h.state().begin_edit(25).unwrap().rows.remove(0);
+        assert_eq!(back.step.unwrap().params, set.params);
+        let mut d = dlg(&h);
+        d.edit = None;
+        put(&mut h, d);
+        let mut h = reopened(&h);
+        let ctx = h.ctx.clone();
+        h.state_mut().enter_find();
+        h.run_steps(2);
+        h.state_mut().run_item(&ctx, &["Sans titre", "N"]);
+        h.run_steps(3);
+        assert_eq!(h.state().mode(), crate::Mode::Find);
+        let x = crate::ui_tests::global(&h, "$$x");
+        assert_eq!(x.as_deref(), Some("Bonjour"));
+    }
+
+    /// An action BaseCraft does not understand: greyed in the bar, shown
+    /// as unknown, and its bytes stay through OK, a new name and a move.
+    /// A menu closed with OK as it was leaves the file as it was.
+    #[test]
+    fn an_unknown_action_is_kept() {
+        let mut h = editor_with(vec![named("A"), named("B")]);
+        let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+        // An unknown step code with a part of its own.
+        let mut r = [0; fmstore::scripts::STEP_LEN];
+        r[20..].copy_from_slice(&[0x7F, 1, 9, 9, 9, 9, 1, 2]);
+        let part = vec![vec![0, 3], vec![0x44]];
+        let part = (fmstore::tree::ItemKey::value(part), vec![1, 2, 3]);
+        h.state_mut()
+            .write_file(|b| mn::set_item_action(b, 25, 0, &r, std::slice::from_ref(&part), who, st))
+            .unwrap();
+        let stored = |h: &Harness<'_, App>| {
+            let b = h.state().doc.as_ref().unwrap().file.bytes();
+            mn::read_menus(b).unwrap().remove(&25).unwrap().items
+        };
+        let was = stored(&h);
+        assert_eq!(was[0].params.last(), Some(&part), "after its node's marker");
+        edit_25(&mut h);
+        let file = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        h.state_mut().dirty = false;
+        h.get_by_label(t(UNKNOWN_STEP));
+        click_last(&mut h, "OK");
+        assert!(dlg(&h).edit.is_none(), "{:?}", dlg(&h).error);
+        assert_eq!(h.state().doc.as_ref().unwrap().file.bytes(), file);
+        assert!(!h.state().dirty, "nothing to save");
+
+        let mut e = h.state().begin_edit(25).unwrap();
+        e.rows[0].name = Some("\"Z\"".into());
+        e.rows[0].changed = true;
+        e.rows.swap(0, 1);
+        h.state_mut().apply_menu_edit(&e).unwrap();
+        let now = stored(&h);
+        assert_eq!(
+            (now[1].bytes, &now[1].params),
+            (was[0].bytes, &was[0].params)
+        );
+        assert_ne!(now[1].name, was[0].name);
+
+        let mut h = reopened(&h);
+        let ctx = h.ctx.clone();
+        let bar = h.state_mut().menu_bar_model(&ctx);
+        let ma = bar.iter().find(|m| m.label == "Sans titre").unwrap();
+        assert!(matches!(
+            &ma.items[1],
+            crate::menus::Node::Item(i) if !i.on
+        ));
+    }
+
+    /// v1.8 §2.13, M43: Ctrl+Bas and Ctrl+Haut in the list; the records
+    /// keep their steps and their links.
+    #[test]
+    fn m43_a_move_keeps_the_steps() {
+        let mut h = editor_with(vec![named("A"), named("B"), named("C")]);
+        let mut e = h.state().begin_edit(25).unwrap();
+        for (i, id) in [
+            (1, fmp12::scripts::id::BEEP),
+            (2, fmp12::scripts::id::NEW_RECORD),
+        ] {
+            e.rows[i].step = Some(Step::new(id));
+            (e.rows[i].action, e.rows[i].step_set, e.rows[i].changed) = (true, true, true);
+        }
+        h.state_mut().apply_menu_edit(&e).unwrap();
+        edit_25(&mut h);
+        let items = |h: &Harness<'_, App>| {
+            let b = h.state().doc.as_ref().unwrap().file.bytes();
+            mn::read_menus(b).unwrap().remove(&25).unwrap().items
+        };
+        let was = items(&h);
+        let mut key = |sel: usize, k, want: [&str; 3]| {
+            let mut d = dlg(&h);
+            d.edit.as_mut().unwrap().sel = Some(sel);
+            put(&mut h, d);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, k);
+            h.run_steps(2);
+            assert_eq!(dlg(&h).edit.unwrap().labels(), want);
+        };
+        key(0, egui::Key::ArrowDown, ["B", "A", "C"]);
+        key(1, egui::Key::ArrowUp, ["A", "B", "C"]);
+        key(2, egui::Key::ArrowUp, ["A", "C", "B"]);
+        click_last(&mut h, "OK");
+        assert_eq!(items(&h), [was[0].clone(), was[2].clone(), was[1].clone()]);
+    }
+
+    /// The command's own shortcut runs the action set over it; an account
+    /// whose menus are limited has the item greyed and the key idle.
+    #[test]
+    fn an_action_takes_the_commands_shortcut() {
+        let mut h = opened();
+        let id = h.state_mut().create_custom_menu(Some(3));
+        assert_eq!(id, Ok(25));
+        let mut e = h.state().begin_edit(25).unwrap();
+        let r = &mut e.rows[0];
+        assert_eq!(r.keys(), "Ctrl+Z");
+        r.step = Some(Step::new(fmp12::scripts::id::NEW_RECORD));
+        (r.action, r.step_set, r.changed) = (true, true, true);
+        h.state_mut().apply_menu_edit(&e).unwrap();
+        let mut h = reopened(&h);
+        let count = |h: &Harness<'_, App>| {
+            let db = &h.state().doc.as_ref().unwrap().db;
+            db.tables.iter().map(|t| t.records.len()).sum::<usize>()
+        };
+        let n = count(&h);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run_steps(3);
+        assert_eq!(count(&h), n + 1);
+        crate::ui_tests::restrict(h.state_mut(), |s| {
+            s.records = Some(fmp12::security::RecordAccess::ALL);
+            s.set_menus(fmp12::security::Menus::EditingOnly);
+        });
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run_steps(3);
+        assert_eq!(count(&h), n + 1, "limited menus");
     }
 }
