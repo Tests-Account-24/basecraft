@@ -73,7 +73,7 @@ fn tools() -> Vec<(&'static str, &'static str, Json)> {
         ),
         (
             "export_records",
-            "Export the found set (find/omit/sort as in find_records) as csv, tab, mer (Merge), xml (FMPXMLRESULT), xlsx or json, with FileMaker's conventions (returns in fields as vertical tab, repetitions and related records joined with GS). `fields`: names or Occurrence::Field (default: every field). Without `path` the text is returned (xlsx needs a path).",
+            "Export the found set (find/omit/sort as in find_records) as csv, tab, mer (Merge), xml (FMPXMLRESULT), xlsx or json, with FileMaker's conventions (returns in fields as vertical tab, repetitions joined with GS; csv, tab and xlsx have a line per related record, mer joins them with GS). `fields`: names or Occurrence::Field (default: every field). Without `path` the text is returned (xlsx needs a path).",
             s(
                 json!({ "table": table, "path": { "type": "string" },
                    "format": { "type": "string", "enum": ["csv", "tab", "mer", "xml", "xlsx", "json"] },

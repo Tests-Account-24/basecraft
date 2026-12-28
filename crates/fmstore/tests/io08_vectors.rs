@@ -2002,3 +2002,97 @@ fn scr24_scr25_step_trees_xml() {
     );
     assert_eq!(attr(&c, "SelectAll", "state").as_deref(), Some("True"));
 }
+
+/// IO-02 v1.5 §2.5.2: Save Records as Excel, FileMaker's XML pasted,
+/// stored and copied back in its element order; `UseFieldNames` is
+/// inverted (`False` = the names row = `00`). A step an older BaseCraft
+/// copied (`<Options>`, `<Calculation part=>`) keeps its meaning.
+#[test]
+fn io02v15_save_as_excel_xml() {
+    use fmstore::textio::{ExcelOptions, save_excel_of};
+    let fx = fixture();
+    let st = |tag: &str, on: &str| format!(r#"<{tag} state="{on}"></{tag}>"#);
+    let text =
+        |tag: &str, v: &str| format!("<{tag}><Calculation><![CDATA[{v}]]></Calculation></{tag}>");
+    let step = |restore, options: &str, save: &str, names| {
+        [
+            st("NoInteract", "True"),
+            st("CreateDirectories", "True"),
+            st("DisableStepCollapsed", "False"),
+            st("Restore", restore),
+            st("AutoOpen", "False"),
+            st("CreateEmail", "False"),
+            options.into(),
+            format!(r#"<SaveType value="{save}"></SaveType>"#),
+            st("UseFieldNames", names),
+        ]
+        .concat()
+    };
+    let paste_copy = |inner: &str| {
+        let head = r#"<Step enable="True" id="143" name="Sauvegarder en Excel">"#;
+        let xml =
+            format!("<fmxmlsnippet type=\"FMObjectList\">{head}{inner}</Step></fmxmlsnippet>");
+        let mut f = fx.file.clone();
+        let target = Target::Script {
+            id: fx.s1,
+            after: None,
+        };
+        let l = Layout::default();
+        ok(paste(&mut f, &xml, target, Some(&compiler), WHO, l));
+        let s = ok(read_scripts(&f))[&fx.s1].steps[2].clone();
+        let positions = &[2];
+        let (_, c) = copied(
+            &f,
+            Selection::Steps {
+                script: fx.s1,
+                positions,
+            },
+        );
+        // After BaseCraft's own `<Options>`.
+        let c = c.split_once("</Options>").map(|c| c.1.to_string());
+        (s, c.unwrap_or_default())
+    };
+    let options = [
+        r#"<Profile FieldDelimiter="&#09;" IsPredefined="-1" FieldNameRow="-1" DataType="XLXE"></Profile><UniversalPathList>file:xl.xlsx</UniversalPathList>"#.to_string(),
+        text("WorkSheet", "\"FeuilW\""),
+        text("Title", "\"TitreT\""),
+        text("Subject", "\"ObjetS\""),
+        text("Author", "\"AuteurA\""),
+    ]
+    .concat();
+    let x23 = |names_row| ExcelOptions {
+        names_row,
+        sheet: Some(calc("\"FeuilW\"")),
+        title: Some(calc("\"TitreT\"")),
+        subject: Some(calc("\"ObjetS\"")),
+        author: Some(calc("\"AuteurA\"")),
+    };
+    for (names, byte) in [("False", 0), ("True", 1)] {
+        for (save, current) in [("BrowsedRecords", 1), ("CurrentRecord", 2)] {
+            let xml = step("True", &options, save, names);
+            let (s, back) = paste_copy(&xml);
+            assert_eq!(save_excel_of(&s), (current == 2, x23(byte == 0)));
+            assert_eq!(s.parts[&0].k03, Some(vec![byte]), "X22, X24");
+            assert_eq!(s.parts[&1].k03, Some(vec![0, current]));
+            assert_eq!((s.flags, s.param2), (0x42A0, 0x0200));
+            assert!(back.starts_with(&format!("{xml}</Step>")), "{back}");
+        }
+    }
+    // A new step: only the switches; an empty text writes no element.
+    let new = step("False", "", "BrowsedRecords", "False");
+    let (s, back) = paste_copy(&new);
+    assert_eq!(save_excel_of(&s), (false, ExcelOptions::default()));
+    assert!(back.starts_with(&format!("{new}</Step>")), "{back}");
+    // An older BaseCraft's copy.
+    let old = |n: u8, v: &str| format!("<Calculation part=\"{n}\"><![CDATA[{v}]]></Calculation>");
+    let four = [
+        old(0, "\"FeuilW\""),
+        old(2, "\"TitreT\""),
+        old(3, "\"ObjetS\""),
+        old(4, "\"AuteurA\""),
+    ];
+    let head = r#"<Options param="0" param2="512" repetition="0">16544</Options>"#;
+    let (s, _) = paste_copy(&(head.to_string() + &four.concat()));
+    assert_eq!(save_excel_of(&s), (false, x23(true)));
+    assert_eq!((s.flags, s.param2), (16544, 512));
+}

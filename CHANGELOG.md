@@ -168,6 +168,12 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- **Save Records as Excel left out the fields placed in portals.** They are now
+  columns, with a row per related record; two portals go side by side. The step
+  is copied to and pasted from FileMaker with its file, options and
+  calculations.
+- CSV and tab exports write a line per related record, as FileMaker does, instead
+  of joining the values in one cell.
 - A styled part of a layout text no longer loses the object's other styles, and
   its bold, italic and underline are read as FileMaker writes them.
 - A refused commit or import row uses up only the serial number that was refused;

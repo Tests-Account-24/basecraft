@@ -582,17 +582,20 @@ pub fn use_field_names_of_names_row(names_row: bool) -> bool {
 /// record order. Row 0 is `own` with each column's first related value;
 /// each further related record adds a row holding only the related
 /// columns. 🔸 several related occurrences: row *i* holds the *i*-th
-/// related record of each.
-pub fn related_rows(own: Vec<String>, related: &[(usize, Vec<String>)]) -> Vec<Vec<String>> {
-    let width = own.len();
-    let mut rows = vec![own];
+/// related record of each. `None`: a related column with no record on
+/// that row (IO-01 v1.4 §2.2.1, [`write_text`]).
+pub fn related_rows(
+    own: Vec<String>,
+    related: Vec<(usize, Vec<String>)>,
+) -> Vec<Vec<Option<String>>> {
+    let count = related.iter().map(|r| r.1.len()).max().unwrap_or(0).max(1);
+    let mut rows = vec![vec![Some(String::new()); own.len()]; count];
+    rows[0] = own.into_iter().map(Some).collect();
     for (k, values) in related {
-        for (i, v) in values.iter().enumerate() {
-            if rows.len() <= i {
-                rows.push(vec![String::new(); width]);
-            }
-            if let Some(c) = rows[i].get_mut(*k) {
-                c.clone_from(v);
+        let mut values = values.into_iter();
+        for row in &mut rows {
+            if let Some(c) = row.get_mut(k) {
+                *c = values.next();
             }
         }
     }
@@ -990,8 +993,11 @@ pub fn export_xml(
 
 /// The tab, CSV or merge text of rows already written as text (module
 /// notes), for a caller with its own record model: `names` is merge's
-/// header, each row one value per field. Not encoded ([`encode`]).
-pub fn write_text(names: &[String], rows: &[Vec<String>], format: Format) -> String {
+/// header, each row one value per field. `None` is a related field with no
+/// record on the line ([`related_rows`]): in CSV nothing between the
+/// commas, where any other value is quoted, empty too (IO-01 v1.4
+/// §2.2.1). Not encoded ([`encode`]).
+pub fn write_text(names: &[String], rows: &[Vec<Option<String>>], format: Format) -> String {
     let sep = match format {
         Format::Csv => ",",
         Format::Merge => ";",
@@ -1003,7 +1009,11 @@ pub fn write_text(names: &[String], rows: &[Vec<String>], format: Format) -> Str
         out += "\r\n";
     }
     for row in rows {
-        let line: Vec<String> = row.iter().map(|v| quote(v, format)).collect();
+        let value = |v: &Option<String>| match v {
+            None if format == Format::Csv => String::new(),
+            v => quote(v.as_deref().unwrap_or_default(), format),
+        };
+        let line: Vec<String> = row.iter().map(value).collect();
         out += &line.join(sep);
         out += "\r\n";
     }

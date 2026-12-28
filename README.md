@@ -175,7 +175,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | IO-04 Import between FileMaker files | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: `script` Import Records reads a stored .fmp12 source (key `86`), containers with their files, option bits and map codes; per-field auto-enter options left |
 | PRN-01 Pagination and preview | ✅ v1.13 | ✅ `fmstore` | ✅ `print` (Print Setup saved in the file; preview and PDF pages through `fmstore::paginate`: fit rule, footers, summaries, page breaks, hide when printing, slide left; A4 PDF; Print dialog: found set, current record or blank record, first page number) |
 | LAY-07 Views and preview mode | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: stored views through `fmstore::layouts::Views`, View As cycling, preview pages in scripts (not `Get ( PageNumber )` after leaving Preview) |
-| IO-02 Excel export and import | ✅ v1.3 | ✅ `fmstore` | 🟡 partial: `engine` .xlsx export and import (sheet, title, subject and author options, layout columns; not fields in portals) |
+| IO-02 Excel export and import | ✅ v1.5.1 | ✅ `fmstore` | 🟡 partial: `engine` .xlsx export and import (sheet, title, subject and author options, layout columns; fields in portals included) |
 | CAL-32 Layout and window Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | 🟡 partial: `script` window geometry, content size and window states through `cal01` (not PrinterName; CustomMenuSetName in scripts only) |
 | SCH-08 Custom menus | ✅ v1.8 | ✅ `fmstore` | 🟡 a custom set's menu bar in Browse, Find and Preview modes (menus filtered by *Inclure dans le mode*), the file default set (new files have it), `Get ( CustomMenuSetName )`, Install Menu Set (runs, clipboard XML, stored record), the standard command ids of the *Edition* / *Affichage* copies (items run by id), Manage Custom Menus' menus tab (*Créer…* empty or from *Edition* / *Affichage*, *Modifier…*: name, title, modes), set names in Layout Setup and Manage Layouts; the menu sets tab and the item editor (command, sub-menu, separator, name, shortcut, Install If); items and menus are moved; an item's action step is kept and runs (not yet one that names a field or a layout) |
 | STO-07 Save a Copy As | ✅ v1.1 | ✅ `fmstore` | 🟡 partial: the app's File › Save a Copy As (each type), the script step and `basecraft-cli save-copy` write `fmstore::copies::save_copy`'s copy, compacted copy, clone and self-contained copy (external container data stays outside); the step returns an error when the copy is not written |
@@ -229,7 +229,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | REC-05 On-disk indexes | ✅ v1.2 | ✅ `fmstore` | ✅ yes: every save of the app, CLI and MCP rebuilds the indexes of edited tables with `fmstore::index::rebuild_indexes` (REC-05 §2.4 full rebuild; dropped with W4 cleared when a value has no key; multi-line texts keyed once per line by fmstore) |
 | SCR-04 Layout and object triggers | ✅ v1.1 | ✅ `fmstore` | 🟡 read and written by `fmstore`; modes checked for object triggers, OnLayoutExit before leaving (cancellable); the firing itself is still the app's and the script engine's |
 | CAL-41b ExecuteSQL (part 2) | ✅ v1.2 | ✅ `cal01` | ✅ `calc` |
-| IO-01 Text import and export | ✅ v1.3 | ✅ `fmstore` | 🟡 partial: `engine` tab, CSV and merge export and import (character sets chosen or guessed; not step options) |
+| IO-01 Text import and export | ✅ v1.4 | ✅ `fmstore` | 🟡 partial: `engine` tab, CSV and merge export and import (character sets chosen or guessed; not step options) |
 | SCR-12 / 19 Editing and spelling steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Set Selection's range, Cut, Copy, Clear and Paste on the selection (`editsteps`), Undo/Redo's action |
 | CAL-40 Custom function evaluation | ✅ v1.0 | ✅ `cal01` | ✅ custom functions on cal01's evaluator through `calc`; parse cache |
 | CAL-30 Session and account Get functions | ✅ v1.1 | ✅ `cal01`: G01–G07, G10–G12, G14, G15, G19, G20 | ✅ `engine`, `script`, `calc` through `cal01`'s rules: the name as typed, `[Guest]`, account types, English standard set names, sorted keywords, [Full Access] inside full-access scripts but not their sub-scripts, days left by 24-hour periods (-1 without expiry), empty session id and group, PersistentID from the machine's SMBIOS UUID; 212 for the guest by name |
@@ -442,8 +442,9 @@ basecraft-cli print-pdf Contacts.fmp12 "Contact List" -o list.pdf --paper a4 --l
   extension. Without `-o`, text formats are returned in `content`. `--field` picks
   fields (`Occurrence::Field` for related fields; default: every field). `--formatted`
   exports values in the file's display formats instead of as stored. As in FileMaker,
-  returns inside fields become vertical tabs, and repetitions and related records are
-  joined with the group separator (ASCII 29).
+  returns inside fields become vertical tabs, and repetitions are joined with
+  the group separator (ASCII 29). In `csv`, `tab` and `xlsx` each related record
+  after the first adds a line; `mer` joins them with the group separator.
 * `import` reads `csv`, `tab`, `mer` or `xlsx`. `--names` takes field names from the
   first row (columns map by name); `--map Field` (repeated) maps columns in order.
   `--mode add` (default), `update` (records of the found set whose `--match` fields

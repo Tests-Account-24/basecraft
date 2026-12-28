@@ -3822,6 +3822,32 @@ impl Database {
             .map_or((from, record), |d| d.layout)
     }
 
+    /// What field `field` of occurrence `to` shows in a portal row on
+    /// `record` of occurrence `from`: the row's own value, or the first
+    /// related one from that record (as [`Self::field_record`], without
+    /// the active row); the layout's record's for a field of its own
+    /// occurrence ([`Self::drawn_from`]). Empty: no such record; `None`:
+    /// the account may not see it.
+    pub fn row_value(&self, from: u32, record: usize, to: u32, field: u32) -> Option<Value> {
+        let Some(table) = self.table_of(to).map(|t| t.id) else {
+            return Some(Value::empty());
+        };
+        let (from, record) = self.drawn_from(from, record, to);
+        if self.same_record(from, to) {
+            return self.shown_value(table, record, field, 1, None);
+        }
+        let related = self.related(from, record, to);
+        let Some(&first) = related.first() else {
+            return Some(Value::empty());
+        };
+        let set = FoundSet {
+            table,
+            records: &related,
+            sort: &[],
+        };
+        self.shown_value(table, first, field, 1, Some(set))
+    }
+
     /// Of `records`, those of `to` related to `record` of `from`: the
     /// active portal row's; for an occurrence reached through the
     /// portal's, the first one related to that row's record (as the row

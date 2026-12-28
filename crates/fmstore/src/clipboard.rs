@@ -48,6 +48,12 @@
 //! - Save Records as PDF and Print carry PRN-02 v1.5 §2.1b's `<Restore>`,
 //!   `<UniversalPathList>` and `<PDFOptions><Document><Pages>` (parts),
 //!   and `<PrintSettings>` (value `88`; `<PlatformData>` only as read);
+//! - Save Records as Excel carries IO-02 v1.5 §2.5.2's tree, both ways:
+//!   `<UseFieldNames state="False">` is the names row (key `03` = `00`);
+//!   without that element nothing is stored, which is the names row too.
+//!   Its texts are read from an older BaseCraft's `<Calculation part=>`
+//!   as well. 🔸 Record bits as Save Records as Snapshot Link's, bytes
+//!   24–25 `02 00` « Définir options »;
 //! - Import Records with an ODBC source (IO-05 v1.1) is the exception:
 //!   its whole §2.6 tree, both ways ([`crate::odbcimport::OdbcStep`]);
 //!   pasted, the table and target fields are found by name (a missing
@@ -583,6 +589,9 @@ impl Src<'_> {
                     print_settings(w, s);
                 }
                 self.tree(w, s);
+                if s.code == scripts::SAVE_RECORDS_AS_EXCEL {
+                    return;
+                }
                 if dialog {
                     self.custom_dialog(w, s);
                     return;
@@ -667,6 +676,30 @@ impl Src<'_> {
             // SCR-13 v1.6, SCR-14 v1.1.
             scripts::RELOOKUP | scripts::REVERT_RECORD | scripts::REPLACE_FIELD_CONTENTS => {
                 st(w, "NoInteract", flag(scripts::NO_DIALOG));
+            }
+            scripts::SAVE_RECORDS_AS_EXCEL => {
+                let (current, x) = crate::textio::save_excel_of(s);
+                st(w, "NoInteract", flag(scripts::NO_DIALOG));
+                st(w, "CreateDirectories", flag(CREATE_FOLDERS));
+                st(w, "DisableStepCollapsed", false);
+                st(w, "Restore", s.param2 & scripts::RESTORE_PARAM != 0);
+                st(w, "AutoOpen", s.param2 & AUTO_OPEN != 0);
+                st(w, "CreateEmail", s.param2 & CREATE_EMAIL != 0);
+                if s.parts.get(&0).is_some_and(|p| p.paths.is_some()) {
+                    w.0.push_str(EXCEL_PROFILE);
+                    paths(w, &[]);
+                }
+                for (tag, n) in EXCEL_TEXTS {
+                    calc(w, tag, n);
+                }
+                let t = if current {
+                    "CurrentRecord"
+                } else {
+                    "BrowsedRecords"
+                };
+                w.empty("SaveType", at!["value" => t]);
+                let state = crate::textio::use_field_names_of_names_row(x.names_row);
+                st(w, "UseFieldNames", state);
             }
             RECOVER => {
                 st(w, "NoInteract", flag(scripts::NO_DIALOG));
@@ -1154,6 +1187,15 @@ mod scr24 {
     pub const CREATE_EMAIL: u16 = 0x4000;
     /// Save Records as JSONL's system prompt (part `0002`).
     pub const JSONL_SYSTEM: u16 = 2;
+    /// IO-02 v1.5 §2.5.2: Save Records as Excel's output type, and its
+    /// four texts with their parts.
+    pub const EXCEL_PROFILE: &str = "<Profile FieldDelimiter=\"&#09;\" IsPredefined=\"-1\" FieldNameRow=\"-1\" DataType=\"XLXE\"></Profile>";
+    pub const EXCEL_TEXTS: [(&str, u16); 4] = [
+        ("WorkSheet", 0),
+        ("Title", 2),
+        ("Subject", 3),
+        ("Author", 4),
+    ];
     /// Perform JavaScript's first parameter (part `000A`; the count is
     /// part `0000` key `03`).
     pub const JS_PARAMETERS: u16 = 10;
@@ -1765,7 +1807,12 @@ impl Paster<'_> {
         let mut p2 = 0u16;
         if matches!(
             code,
-            INSERT_PICTURE | EXPORT_FIELD | SAVE_AS_JSONL | SAVE_AS_SNAPSHOT | RECOVER
+            INSERT_PICTURE
+                | EXPORT_FIELD
+                | SAVE_AS_JSONL
+                | SAVE_AS_SNAPSHOT
+                | RECOVER
+                | scripts::SAVE_RECORDS_AS_EXCEL
         ) && let Some(l) = kid(e, "UniversalPathList")
         {
             let paths: Vec<_> = l
@@ -1823,6 +1870,38 @@ impl Paster<'_> {
                 if on("NoInteract") =>
             {
                 f |= scripts::NO_DIALOG;
+            }
+            scripts::SAVE_RECORDS_AS_EXCEL => {
+                for (tag, bit) in [
+                    ("NoInteract", scripts::NO_DIALOG),
+                    ("CreateDirectories", CREATE_FOLDERS),
+                ] {
+                    f |= if on(tag) { bit } else { 0 };
+                }
+                for (tag, bit) in [
+                    ("Restore", scripts::RESTORE_PARAM),
+                    ("AutoOpen", AUTO_OPEN),
+                    ("CreateEmail", CREATE_EMAIL),
+                ] {
+                    p2 |= if on(tag) { bit } else { 0 };
+                }
+                for (tag, n) in EXCEL_TEXTS {
+                    let c = kid(e, tag).and_then(|x| kid(x, "Calculation"));
+                    if let Some(c) = c.and_then(|c| self.compile(&c.text(), CalcSite::Step, what)) {
+                        s.parts.entry(n).or_default().calc = Some(c);
+                    }
+                }
+                if s.parts.values().any(|p| p.calc.is_some()) {
+                    f |= scripts::HAS_CALC;
+                }
+                if let Some(t) = kid(e, "SaveType") {
+                    let v = 1 + u8::from(t.attr("value") == Some("CurrentRecord"));
+                    s.parts.entry(1).or_default().k03 = Some(vec![0, v]);
+                }
+                if let Some(u) = kid(e, "UseFieldNames") {
+                    let on = crate::textio::names_row_of_use_field_names(is_true(Some(u), "state"));
+                    s.parts.entry(0).or_default().k03 = Some(vec![u8::from(!on)]);
+                }
             }
             scripts::PERFORM_JAVASCRIPT => {
                 for (tag, n) in [("ObjectName", 0u16), ("FunctionName", 1)] {

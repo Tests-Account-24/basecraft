@@ -485,6 +485,8 @@ pub const DISPLAY_RADIO: u64 = 4;
 pub const DISPLAY_CALENDAR: u64 = 6;
 /// 15.3: « Filtrer les enregistrements de la table externe » is on.
 pub const PORTAL_FILTER_ON: u64 = 0x80;
+/// 15.3: « Barre de défilement vertical » (v1.6).
+pub const PORTAL_SCROLL_BAR: u64 = 0x01;
 /// Layout width of a new layout (v1.2, property field 8).
 pub const DEFAULT_WIDTH: f64 = 1024.0;
 

@@ -499,10 +499,9 @@ fn io02v11_vectors() {
     let wb_cur = read_xlsx(&z_cur).unwrap_or_default();
 
     // v1.3 §2.5.1 on this fixture's positions: n 120, C::t 150, t at
-    // 180–330 and 500 by top; the portal's C::t (362, inside the frame
-    // 360–470) after them. FileMaker's own `P` (other positions) put the
-    // portal column before the last `t` (🔸, not reproduced).
-    let head = ["n", "C::t", "t", "t", "t", "t", "t", "t", "t", "t", "C::t"];
+    // 180–330, the portal's C::t at 362, the last t at 500, all by top
+    // (v1.5 §2.5.2).
+    let head = ["n", "C::t", "t", "t", "t", "t", "t", "t", "t", "C::t", "t"];
     t.check(
         "X13 current record: 6 rows; header n, C::t, t…, error 0",
         e2 == 0 && wb_cur.rows.len() == 6 && row_texts(&wb_cur, 0) == head,
@@ -511,7 +510,7 @@ fn io02v11_vectors() {
     let r2 = row_texts(&wb_cur, 1);
     let mut want = vec!["1".to_string(), "c2_1".into()];
     want.extend(std::iter::repeat_n("Jean Dupont".to_string(), 8));
-    want.push("c2_1".to_string());
+    want.insert(9, "c2_1".to_string());
     t.check(
         "§2.5 related field outside the portal = first related value; duplicates repeat",
         r2 == want,
@@ -521,10 +520,10 @@ fn io02v11_vectors() {
     let portal_only = extra.iter().enumerate().all(|(i, r)| {
         let cells: Vec<(usize, &String)> =
             r.iter().enumerate().filter(|c| !c.1.is_empty()).collect();
-        cells == [(10, &format!("c2_{}", i + 2))]
+        cells == [(9, &format!("c2_{}", i + 2))]
     });
     t.check(
-        "§2.5 portal rows 2–5 on extra rows, only the portal column (K) has cells; 5 shown of 10",
+        "§2.5 portal rows 2–5 on extra rows, only the portal column (J) has cells; 5 shown of 10",
         portal_only,
         || format!("{extra:?}"),
     );
@@ -563,12 +562,12 @@ fn io02v11_vectors() {
     );
     let sheet = part(&z_cur, "xl/worksheets/sheet1.xml");
     t.check(
-        "§2.5 extra portal row: <row r=\"3\"> holds only K3 (style 16)",
-        sheet.contains("<row r=\"3\"><c r=\"K3\" t=\"s\" s=\"16\">"),
+        "§2.5 extra portal row: <row r=\"3\"> holds only J3 (style 15)",
+        sheet.contains("<row r=\"3\"><c r=\"J3\" t=\"s\" s=\"15\">"),
         || sheet.clone(),
     );
     t.check(
-        "§2.5.1 column order by position (n, C::t, t ×8), 🔸 in-frame portal C::t last",
+        "§2.5.1 column order by position (n, C::t, t ×7, the portal's C::t, t)",
         row_texts(&wb_all, 0) == head,
         || format!("{:?}", row_texts(&wb_all, 0)),
     );
@@ -936,23 +935,20 @@ fn io02v13_column_order() {
         bottom: top + 137.0,
         right: 300.0,
     };
-    let mut in_frame = s(&["n", "C::t"]);
-    in_frame.extend(s(&["t"; 8]));
-    in_frame.push("C::t".into());
+    let mut moved = s(&["n", "C::t", "C::t"]);
+    moved.extend(s(&["t"; 8]));
     let (h, rows) = order_of(&p, Some((frame(619.0), 623.0)));
     t.check(
-        "v1.3 portal field in its frame: 🔸 after the out-of-portal columns (P: before the last t)",
-        h == in_frame && rows == 5,
+        "v1.5 portal field in its frame: by its own top (🔸 v1.3's P: before the last t)",
+        h == moved && rows == 5,
         || format!("{h:?} {rows}"),
     );
     let (h, rows) = order_of(&p, Some((frame(619.0), 700.0)));
     t.check(
         "v1.3 field moved inside the frame (623 → 700): unchanged",
-        h == in_frame && rows == 5,
+        h == moved && rows == 5,
         || format!("{h:?} {rows}"),
     );
-    let mut moved = s(&["n", "C::t", "C::t"]);
-    moved.extend(s(&["t"; 8]));
     let (h, rows) = order_of(&p, Some((frame(120.0), 623.0)));
     t.check(
         "v1.3 portal alone moved to 120, field left at 623: 3rd by its own top, still 5 portal rows",
@@ -960,6 +956,109 @@ fn io02v13_column_order() {
         || format!("{h:?} {rows}"),
     );
     t.report("IO-02 v1.3 §2.5.1");
+}
+
+/// IO-02 v1.5 X25: two portals on one relationship with a scroll bar give
+/// every related record (10, showing 1 and 7), side by side; a field of
+/// the layout's own table in the first is repeated on every row; columns
+/// by top, then left. Without the scroll bar, v1.1's rows shown (5).
+#[test]
+fn io02v15_two_portals() {
+    let l = Layout::default();
+    let (f, x, c, _) = db();
+    for (flags, count) in [(1, 10), (0, 5)] {
+        let mut f = f.clone();
+        let q = ok(create_layout(
+            &mut f,
+            "Q",
+            x,
+            NewKind::Form,
+            true,
+            None,
+            WHO,
+            l,
+        ));
+        let mut add = |rec, place| ok(add_object(&mut f, q, rec, place, WHO, l));
+        let fld = |top, left, occurrence, field| {
+            field_record(
+                b(top, left),
+                FieldRef { occurrence, field },
+                DISPLAY_EDIT,
+                None,
+            )
+        };
+        let portal = |top: f64, rows: f64| {
+            let frame = Bounds {
+                top,
+                left: 10.0,
+                bottom: top + 25.0 * rows,
+                right: 400.0,
+            };
+            portal_record(frame, c, 1, rows, flags)
+        };
+        let two = add(portal(250.0, 5.0), Place::Auto);
+        add(fld(255.0, 20.0, c, 7), Place::Portal(two));
+        add(fld(100.0, 10.0, x, 11), Place::Auto);
+        let one = add(portal(150.0, 1.0), Place::Auto);
+        add(fld(155.0, 130.0, x, 6), Place::Portal(one));
+        add(fld(155.0, 20.0, c, 7), Place::Portal(one));
+        add(fld(400.0, 10.0, x, 7), Place::Auto);
+        let (mut rt, _) = runtime(&f, vec![]);
+        ok(rt.enter_layout(q));
+        let ids = ok(record_ids(&f, T));
+        let (heads, rows) = ok(rt.layout_rows(&ids[..2]));
+        let heads: Vec<_> = heads.iter().map(|h| h.0.as_str()).collect();
+        assert_eq!(heads, ["id", "C::t", "t", "C::t", "n"]);
+        assert_eq!(rows[0], ["1", "", "", "", ""], "no related record");
+        assert_eq!(rows[1], ["2", "c2_1", "Jean Dupont", "c2_1", "1"]);
+        assert_eq!(rows.len(), 1 + count);
+        for (i, r) in rows.iter().enumerate().skip(2) {
+            let v = format!("c2_{i}");
+            // The first portal shows one row.
+            let own = [("", ""), (v.as_str(), "Jean Dupont")][flags as usize];
+            assert_eq!(r[..], ["", own.0, own.1, &v, ""], "{i}");
+        }
+    }
+}
+
+/// A portal holding only a field of the layout's own table still gives its
+/// rows, and one on the layout's own occurrence the record's.
+#[test]
+fn io02v15_own_field_alone_in_a_portal() {
+    let l = Layout::default();
+    let (f, x, c, _) = db();
+    for (on, count) in [(c, 10), (x, 1)] {
+        let mut f = f.clone();
+        let q = ok(create_layout(
+            &mut f,
+            "Q",
+            x,
+            NewKind::Form,
+            true,
+            None,
+            WHO,
+            l,
+        ));
+        let frame = Bounds {
+            top: 150.0,
+            left: 10.0,
+            bottom: 175.0,
+            right: 400.0,
+        };
+        let portal = portal_record(frame, on, 1, 1.0, 1);
+        let portal = ok(add_object(&mut f, q, portal, Place::Auto, WHO, l));
+        let own = FieldRef {
+            occurrence: x,
+            field: 6,
+        };
+        let rec = field_record(b(155.0, 20.0), own, DISPLAY_EDIT, None);
+        ok(add_object(&mut f, q, rec, Place::Portal(portal), WHO, l));
+        let (mut rt, _) = runtime(&f, vec![]);
+        ok(rt.enter_layout(q));
+        let ids = ok(record_ids(&f, T));
+        let (_, rows) = ok(rt.layout_rows(&ids[1..2]));
+        assert_eq!(rows, vec![vec!["Jean Dupont".to_string()]; count]);
+    }
 }
 
 /// SCR-12 v1.5 F15–F17 through the runtime on layout `P`: `C::t` placed

@@ -5,12 +5,15 @@
 //!
 //! Output conventions follow FileMaker's: in CSV, tab and Merge files a
 //! return inside a field becomes a vertical tab (0x0B), and the values of
-//! a repeating field, or of the records of a related field, are joined with
-//! the group separator (0x1D). Records end with CR LF. Text is in the
+//! a repeating field are joined with the group separator (0x1D). In CSV,
+//! tab and Excel each related record after the first adds a line
+//! ([`Export::lines`]); Merge joins them with the group separator (🔸).
+//! Records end with CR LF. Text is in the
 //! chosen character set (UTF-8 by default). A container exports as its file
 //! name (embedded) or its path (stored by reference).
 
 use calc::Value;
+use fmp12::layouts::LayoutObject;
 use fmp12::schema::{DataType, FieldKind};
 
 use crate::charset::{self, Charset};
@@ -199,10 +202,6 @@ pub struct Excel {
     pub title: String,
     pub subject: String,
     pub author: String,
-    /// Save Records as Excel (§2.5): a related field outside a portal
-    /// gives its first value only; Export Records writes a row per related
-    /// record (§2.3.1).
-    pub first_related: bool,
 }
 
 impl Default for Excel {
@@ -213,7 +212,6 @@ impl Default for Excel {
             title: String::new(),
             subject: String::new(),
             author: String::new(),
-            first_related: false,
         }
     }
 }
@@ -598,21 +596,48 @@ impl Export<'_> {
 
     /// Tab, CSV or merge text through fmstore's writer (IO-01): values
     /// unformatted, as the spec writes them whatever the layout option;
-    /// a cell's values (repetitions, related records) joined with the
-    /// group separator, beyond the spec's repetition 1.
+    /// repetitions joined with the group separator, beyond the spec's
+    /// repetition 1. Merge joins related records too: IO-01 v1.4 gives
+    /// their lines for tab and CSV only (🔸).
     fn text(&self, format: fmstore::textio::Format) -> String {
         let names: Vec<String> = self.columns.iter().map(|c| c.name.clone()).collect();
-        let plain = Export {
+        let gs = GROUP_SEPARATOR.to_string();
+        let join = |v: Vec<String>| v.join(&gs);
+        let rows = match format {
+            fmstore::textio::Format::Merge => (self.plain().cells().into_iter())
+                .map(|r| r.into_iter().map(|v| Some(join(v))).collect())
+                .collect(),
+            _ => self.lines(join),
+        };
+        fmstore::textio::write_text(&names, &rows, format)
+    }
+
+    /// The same export, values as stored.
+    fn plain(&self) -> Self {
+        Export {
             formatted: false,
             ..self.clone()
+        }
+    }
+
+    /// The lines of an Excel, tab or CSV export (IO-02 v1.4 §2.3.1, IO-01
+    /// v1.4 §2.2.1): each record's, `own` making one text of a field's
+    /// repetitions, then one more per related record after the first.
+    fn lines(&self, own: impl Fn(Vec<String>) -> String) -> Vec<Vec<Option<String>>> {
+        let line = |r: Vec<Vec<String>>| {
+            let mut related = Vec::new();
+            let cells = self.columns.iter().zip(r).enumerate();
+            let cells = cells.map(|(i, (c, v))| match c.to == self.to {
+                true => own(v),
+                false => {
+                    related.push((i, v));
+                    String::new()
+                }
+            });
+            let cells = cells.collect();
+            fmstore::textio::related_rows(cells, related)
         };
-        let gs = GROUP_SEPARATOR.to_string();
-        let rows: Vec<Vec<String>> = plain
-            .cells()
-            .into_iter()
-            .map(|r| r.into_iter().map(|v| v.join(&gs)).collect())
-            .collect();
-        fmstore::textio::write_text(&names, &rows, format)
+        self.plain().cells().into_iter().flat_map(line).collect()
     }
 
     /// FMPXMLRESULT through fmstore's writer (IO-03): values unformatted,
@@ -703,34 +728,87 @@ impl Export<'_> {
 
     /// Excel through fmstore's writer (IO-02): a row of field names, then
     /// each record's row (repetition 1), with a further row per related
-    /// record after the first (§2.3.1), unformatted, typed by the field in
-    /// the file's locale preset.
+    /// record after the first ([`Self::lines`]), unformatted, typed by the
+    /// field in the file's locale preset.
     pub fn xlsx(&self, x: &Excel) -> Vec<u8> {
+        self.sheet(x, self.lines(first))
+    }
+
+    /// Save Records as Excel (IO-02 §2.5): one column per field object,
+    /// `portals` the portal each is in. A related field outside a portal
+    /// gives its first value. A portal gives a row per row of its own
+    /// ([`Self::portal_rows`]), two portals side by side, and each field in
+    /// it what that row shows ([`Database::row_value`]): a field of the
+    /// layout's own table is repeated on every one (v1.5 §2.5.2). `listed`:
+    /// the records a portal on the layout's own occurrence lists.
+    pub fn layout_xlsx(
+        &self,
+        x: &Excel,
+        portals: &[Option<&LayoutObject>],
+        listed: &[usize],
+    ) -> Vec<u8> {
+        let (db, plain) = (self.db, self.plain());
+        let sums = crate::Summaries::default();
+        let mut each: Vec<&LayoutObject> = Vec::new();
+        for p in portals.iter().flatten() {
+            if each.iter().all(|e| e.id != p.id) {
+                each.push(p);
+            }
+        }
+        let row = |&record: &usize| {
+            let rows: Vec<(u32, Vec<usize>)> = (each.iter())
+                .map(|p| self.portal_rows(p, record, listed))
+                .collect();
+            let mut related = Vec::new();
+            let mut own = vec![String::new(); self.columns.len()];
+            for (i, (c, p)) in self.columns.iter().zip(portals).enumerate() {
+                let Some(n) = p.and_then(|p| each.iter().position(|e| e.id == p.id)) else {
+                    own[i] = first(plain.texts(record, c, false, &sums));
+                    continue;
+                };
+                let (to, rows) = &rows[n];
+                let value = |&r: &usize| {
+                    let drawn = &db.windows.drawn;
+                    drawn.set((self.to, Some(record)), (*to, Some(r)));
+                    let v = db.row_value(*to, r, c.to, c.field);
+                    drawn.clear();
+                    v.map_or(String::new(), |v| stored_text(&v, &db.locale))
+                };
+                related.push((i, rows.iter().map(value).collect()));
+            }
+            fmstore::textio::related_rows(own, related)
+        };
+        self.sheet(x, self.found.iter().flat_map(row).collect())
+    }
+
+    /// The occurrence of portal `o` and its records exported with `record`,
+    /// by its filter and sort: every one, whatever rows it shows. 🔸 A
+    /// deliberate difference: without a scroll bar FileMaker sometimes
+    /// leaves some out, by a rule not known (IO-02 v1.5.1 §2.5.2, X26: 3,
+    /// 20 or 21 of 21); a row too many is seen, a missing one is not.
+    /// 🔸 A portal on the layout's own occurrence lists the found set:
+    /// with several records exported each gives itself there, not the
+    /// whole set again.
+    fn portal_rows(&self, o: &LayoutObject, record: usize, listed: &[usize]) -> (u32, Vec<usize>) {
+        let to = o.portal.map_or(self.to, |p| (p.0 & 0xFFF) as u32);
+        let mut rows = match to == self.to {
+            true if self.found.len() > 1 => vec![record],
+            true => listed.to_vec(),
+            false => self.db.related(self.to, record, to),
+        };
+        self.db.filter_portal(o, to, &mut rows);
+        (to, rows)
+    }
+
+    /// The workbook of `rows`, under the columns' names.
+    fn sheet(&self, x: &Excel, rows: Vec<Vec<Option<String>>>) -> Vec<u8> {
         let fields: Vec<(String, fmstore::fields::DataType)> = self
             .columns
             .iter()
             .map(|c| (c.name.clone(), store_type(c.data_type)))
             .collect();
-        let plain = Export {
-            formatted: false,
-            ..self.clone()
-        };
-        let rows: Vec<Vec<String>> = plain
-            .cells()
-            .into_iter()
-            .flat_map(|r| {
-                let mut own = Vec::new();
-                let mut related = Vec::new();
-                for (i, (c, v)) in self.columns.iter().zip(r).enumerate() {
-                    if c.to == self.to || x.first_related {
-                        own.push(v.into_iter().next().unwrap_or_default());
-                    } else {
-                        own.push(String::new());
-                        related.push((i, v));
-                    }
-                }
-                fmstore::textio::related_rows(own, &related)
-            })
+        let rows: Vec<Vec<String>> = (rows.into_iter())
+            .map(|r| r.into_iter().map(Option::unwrap_or_default).collect())
             .collect();
         let meta = fmstore::xlsx::XlsxMeta {
             names_row: x.names_row,
@@ -743,6 +821,11 @@ impl Export<'_> {
         let loc = crate::format::elements(&self.db.locale);
         fmstore::xlsx::xlsx_file(&fields, &rows, loc, &meta)
     }
+}
+
+/// The first of a field's values: an Excel cell holds one.
+fn first(values: Vec<String>) -> String {
+    values.into_iter().next().unwrap_or_default()
 }
 
 /// The export time for the `.xlsx` parts: the system clock in UTC.
@@ -822,7 +905,7 @@ pub(crate) mod tests {
 
     #[test]
     fn text_formats() {
-        let cases: [(Format, &[&str], &str); 5] = [
+        let cases: [(Format, &[&str], &str); 6] = [
             (
                 Format::Csv,
                 &["Name", "Amount"],
@@ -836,7 +919,14 @@ pub(crate) mod tests {
             (
                 Format::Csv,
                 &["Name", "Pets::Pet"],
-                "\"Ada\",\"Cat\u{1d}Dog\"\r\n\"Bob \"\"B\"\"\",\"\"\r\n\"Cy\",\"Fish\"\r\n",
+                // IO-01 v1.4 T12, T13: a line per related record, the own
+                // field quoted on each; no related record, nothing.
+                "\"Ada\",\"Cat\"\r\n\"\",\"Dog\"\r\n\"Bob \"\"B\"\"\",\r\n\"Cy\",\"Fish\"\r\n",
+            ),
+            (
+                Format::Tab,
+                &["Name", "Pets::Pet", "Amount"],
+                "Ada\tCat\t10\r\n\tDog\t\r\nBob \"B\"\t\t20\r\nCy\tFish\t30\r\n",
             ),
             (
                 Format::Tab,
@@ -1123,10 +1213,8 @@ pub(crate) mod tests {
             title: "Ti1".into(),
             subject: "Ob1".into(),
             author: "Au1".into(),
-            first_related: true,
         };
-        let one = rows(&x);
-        assert_eq!((one.len(), &one[0]), (3, &all[1]));
+        assert_eq!(rows(&x), all[1..]);
         let parts = fmstore::xlsx::unzip(&e.xlsx(&x)).unwrap();
         let part = |n: &str| {
             let p = parts.iter().find(|p| p.0 == n).unwrap();
@@ -1136,6 +1224,44 @@ pub(crate) mod tests {
         assert!(part("docProps/core.xml").contains(
             "<dc:creator>Au1</dc:creator><dc:title>Ti1</dc:title><dc:subject>Ob1</dc:subject>"
         ));
+    }
+
+    /// IO-01 v1.4 §2.2.1, IO-02 v1.4 §2.3.1: CSV, tab and Excel have the
+    /// same lines, which our import reads as they were. A related record
+    /// whose field is empty is `\"\"` in CSV (🔸 as any empty value).
+    #[test]
+    fn related_lines_read_back() {
+        let mut db = sample();
+        for r in &mut db.tables[1].records {
+            r.values.retain(|_, v| v != "Fish");
+        }
+        let names = ["Pets::Pet", "Name", "Amount"];
+        let run = |format| {
+            let o = Options {
+                format,
+                fields: names.map(String::from).to_vec(),
+                ..Default::default()
+            };
+            export(&db, T, &[0, 1, 2], None, "", &o).unwrap()
+        };
+        let csv = String::from_utf8(run(Format::Csv)).unwrap();
+        assert!(csv.contains("\r\n,\"Bob"), "{csv}");
+        assert!(csv.ends_with("\r\n\"\",\"Cy\",\"30\"\r\n"), "{csv}");
+        let want = [
+            ["Cat", "Ada", "10"],
+            ["Dog", "", ""],
+            ["", "Bob \"B\"", "20"],
+            ["", "Cy", "30"],
+        ];
+        for format in [Format::Csv, Format::Tab, Format::Xlsx] {
+            let rows = crate::import::read_rows(format, &run(format)).unwrap();
+            let rows = &rows[usize::from(format == Format::Xlsx)..];
+            assert_eq!(rows.len(), want.len(), "{format:?}");
+            for (row, want) in rows.iter().zip(&want) {
+                let cell = |i: usize| row.get(i).map_or("", String::as_str);
+                assert_eq!([cell(0), cell(1), cell(2)], *want, "{format:?}");
+            }
+        }
     }
 
     #[test]
