@@ -15,7 +15,7 @@ use engine::Database;
 use fmp12::graph::{JoinOp, Predicate};
 use fmp12::schema::{AutoStamp, DataType, FieldKind, Indexing, SummaryOp};
 use fmp12::schema_edit::{
-    EditError, Editor, FieldSpec, FieldType, Lookup, NoMatch, RelSide, RelationshipSpec,
+    EditError, Editor, FieldSpec, FieldType, Lookup, NoMatch, RelSide, RelationshipSpec, StrictType,
 };
 use fmp12::scripts::SortOrder;
 
@@ -3898,6 +3898,7 @@ fn describe(f: &engine::Field, fields: &[&engine::Field], db: &Database) -> Stri
                     d.auto_stamp().is_some(),
                     l("Création/Modification", "Creation/Modification"),
                 ),
+                (d.auto_last_visited(), l("Dernier enr.", "Last visited")),
                 (d.auto_calculation(), l("Calcul auto", "Auto-calc")),
                 (d.auto_lookup(), l("Référence", "Lookup")),
             ]
@@ -4717,25 +4718,15 @@ fn auto_enter_page(
         a.serial = on.then(|| "1".into());
     }
     wpf::text(ui, o, 44.0, 193.0, l("Générer :", "Generate:"), INK);
-    wpf::radio(
-        ui,
-        o,
-        104.0,
-        195.0,
-        l("Lors de la création", "On creation"),
-        true,
-        true,
-    );
-    // ponytail: serials are only generated on creation (no « on commit »).
-    wpf::radio(
-        ui,
-        o,
-        227.0,
-        195.0,
-        l("Lors de la validation", "On commit"),
-        false,
-        true,
-    );
+    let commit = &mut a.serial_on_commit;
+    let s = l("Lors de la création", "On creation");
+    if wpf::radio(ui, o, 104.0, 195.0, s, !*commit, true) {
+        *commit = false;
+    }
+    let s = l("Lors de la validation", "On commit");
+    if wpf::radio(ui, o, 227.0, 195.0, s, *commit, true) {
+        *commit = true;
+    }
     wpf::text(ui, o, 44.0, 222.0, l("No de départ", "next value"), INK);
     let serial = a.serial.is_some();
     let mut none = String::new();
@@ -4754,13 +4745,11 @@ fn auto_enter_page(
     if let Ok(n) = step.trim().parse::<u32>() {
         a.serial_increment = n.max(1);
     }
-    // ponytail: not in the field definition BaseCraft writes; inert.
-    let mut last = false;
     let s = l(
         "Valeur du dernier enregistrement consulté",
         "Value from last visited record",
     );
-    check(ui, o, 26.0, 250.0, s, &mut last, true);
+    check(ui, o, 26.0, 250.0, s, &mut a.last_visited, true);
     let mut on = a.constant.is_some();
     if check(ui, o, 26.0, 282.0, l("Données :", "Data:"), &mut on, true).clicked() {
         a.constant = on.then(String::new);
@@ -4936,32 +4925,37 @@ fn validation_page(
     let sep = chrome::rgb(0xA0A0A0);
     chrome::line(ui, at(o, [35.0, 149.0, 386.0, 1.0]), sep);
     wpf::text(ui, o, 35.0, 156.0, l("Requérir :", "Require:"), INK);
-    // ponytail: the strict data type is not in the field definition
-    // BaseCraft writes; inert.
-    let mut strict = false;
+    let mut strict = v.strict.is_some();
     let s = l("De type :", "Strict data type:");
-    check_in(
+    if check_in(
         ui,
         at(o, [47.0, 170.0, 66.0, 22.0]),
         s,
         true,
         &mut strict,
         true,
-    );
-    let numeric = l("Numérique uniquement", "Numeric Only");
-    let items = [
-        (0, numeric, true),
-        (1, l("Année à 4 chiffres", "4-Digit Year Date"), false),
-        (2, l("Heure", "Time of Day"), false),
+    )
+    .clicked()
+    {
+        v.strict = strict.then_some(StrictType::Numeric);
+    }
+    let kinds = [
+        (
+            StrictType::Numeric,
+            l("Numérique uniquement", "Numeric Only"),
+        ),
+        (
+            StrictType::FourDigitYear,
+            l("Année à 4 chiffres", "4-Digit Year Date"),
+        ),
+        (StrictType::TimeOfDay, l("Heure", "Time of Day")),
     ];
-    wpf::combo(
-        ui,
-        at(o, [158.0, 170.0, 180.0, 21.0]),
-        "md_strict",
-        numeric,
-        true,
-        &items,
-    );
+    let cur = kinds.iter().position(|k| Some(k.0) == v.strict);
+    let items = [0, 1, 2].map(|i| (i, kinds[i].1, Some(i) == cur));
+    let r = at(o, [158.0, 170.0, 180.0, 21.0]);
+    if let Some(i) = wpf::combo(ui, r, "md_strict", kinds[cur.unwrap_or(0)].1, true, &items) {
+        v.strict = Some(kinds[i].0);
+    }
     check(
         ui,
         o,
@@ -5064,7 +5058,8 @@ fn validation_page(
     }
     chrome::line(ui, at(o, [35.0, 367.0, 386.0, 1.0]), sep);
     // The message goes with a requirement.
-    let any = v.not_empty
+    let any = v.strict.is_some()
+        || v.not_empty
         || v.unique
         || v.existing
         || v.value_list.is_some()
@@ -6811,6 +6806,79 @@ mod tests {
         assert_eq!(d.db.value(tid, r, id).to_text(), "1");
         assert_eq!(d.db.value(tid, r, double).to_text(), "42");
         assert_eq!(d.db.value(tid, r, key).to_text().len(), 36, "UUID key");
+    }
+
+    /// « On commit », « Value from last visited record » and « Strict data
+    /// type » in the Options dialog are kept, shown again and applied: a
+    /// new record copies the one the user is on, its serial comes at the
+    /// commit, and a wrong type is refused.
+    #[test]
+    fn commit_serial_last_visited_and_strict_type() {
+        let mut h = harness();
+        let t = dlg(&mut h).table;
+        create(&mut h, "Town", Ty::Text);
+        let town = dlg(&mut h).field_sel.unwrap();
+        click(&mut h, l("Options...", "Options…"));
+        click(
+            &mut h,
+            l(
+                "Valeur du dernier enregistrement consulté",
+                "Value from last visited record",
+            ),
+        );
+        click(&mut h, "OK");
+        create(&mut h, "No", Ty::Number);
+        let no = dlg(&mut h).field_sel.unwrap();
+        click(&mut h, l("Options...", "Options…"));
+        click(&mut h, l("Numéro de série", "Serial number"));
+        click(&mut h, l("Lors de la validation", "On commit"));
+        click(&mut h, l("Validation", "Validation"));
+        click(&mut h, l("De type :", "Strict data type:"));
+        open_combo(&mut h, l("Numérique uniquement", "Numeric Only"));
+        click(&mut h, l("Heure", "Time of Day"));
+        click(&mut h, l("De type :", "Strict data type:"));
+        click(&mut h, l("De type :", "Strict data type:"));
+        click(&mut h, "OK");
+        create(&mut h, "At", Ty::Text);
+        let time = dlg(&mut h).field_sel.unwrap();
+        click(&mut h, l("Options...", "Options…"));
+        click(&mut h, l("Validation", "Validation"));
+        click(&mut h, l("De type :", "Strict data type:"));
+        open_combo(&mut h, l("Numérique uniquement", "Numeric Only"));
+        click(&mut h, l("Heure", "Time of Day"));
+        click(&mut h, "OK");
+        // Opened again: what was chosen.
+        dlg(&mut h).select_field(no);
+        h.run_steps(1);
+        click(&mut h, l("Options...", "Options…"));
+        {
+            let s = &dlg(&mut h).options.as_ref().unwrap().spec;
+            assert!(s.auto_enter.serial_on_commit);
+            assert_eq!(s.validation.strict, Some(StrictType::Numeric));
+        }
+        click(&mut h, "OK");
+        click(&mut h, "OK");
+        assert!(h.state().manage_db.is_none());
+
+        let value = |h: &Harness<'_, App>, r: usize, f: u32| {
+            h.state().doc.as_ref().unwrap().db.value(t, r, f).to_text()
+        };
+        h.state_mut().new_record();
+        h.run_steps(2);
+        let db = &mut h.state_mut().doc.as_mut().unwrap().db;
+        db.set_values(t, 0, &[(town, "Oslo".into())]);
+        assert_eq!(value(&h, 0, no), "", "not on creation");
+        h.state_mut().new_record();
+        h.run_steps(2);
+        assert_eq!(value(&h, 0, no), "1", "on commit");
+        assert_eq!(value(&h, 1, town), "Oslo", "last visited");
+        let db = &mut h.state_mut().doc.as_mut().unwrap().db;
+        db.set_values(t, 1, &[(time, "25:00:00".into())]);
+        let bad: Vec<_> = db.validate(t, 1).iter().map(|e| e.rule).collect();
+        assert_eq!(bad, [engine::Rule::Time]);
+        db.set_values(t, 1, &[(time, "23:00:00".into()), (no, "x".into())]);
+        let bad: Vec<_> = db.validate(t, 1).iter().map(|e| e.rule).collect();
+        assert_eq!(bad, [engine::Rule::Numeric]);
     }
 
     /// Opens the combo box showing `value`.

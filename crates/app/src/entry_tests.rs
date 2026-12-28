@@ -21,7 +21,6 @@ use crate::ui_tests::harness_for;
 /// L1… of quantity 1…; the Bills layout with its fields (objects 100 to
 /// 102) over a portal (110) of `rows` rows on Item and Qty (111, 112).
 fn bills(n: usize, lines: usize, rows: u32) -> App {
-    use fmstore::{fields as sf, options::Options, update};
     let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Bills").unwrap()).unwrap();
     let mut db = Database::load(&file).unwrap();
     let b = db.tables[0].id;
@@ -46,20 +45,10 @@ fn bills(n: usize, lines: usize, rows: u32) -> App {
     let qty = db.add_field(&mut file, l, &qty).unwrap();
     let quand = FieldSpec::new("Quand", DataType::Timestamp);
     db.add_field(&mut file, l, &quand).unwrap();
-    // A serial given on commit has no Manage Database option yet.
-    let mut spec = sf::NewField::standard(sf::DataType::Number);
-    spec.options = Options::PLAIN
-        .with_serial_on_commit(true)
-        .with_serial_increment(1);
-    spec.side.next_serial = Some("7".into());
-    let who = fmstore::tables::Author {
-        user: "u",
-        account: "Admin",
-    };
-    let mut bytes = db.save(&file).unwrap();
-    sf::create_field(&mut bytes, l, "Ser", &spec, who, update::Layout::default()).unwrap();
-    let mut file = fmp12::File::from_bytes(bytes).unwrap();
-    let mut db = Database::load(&file).unwrap();
+    let mut ser = FieldSpec::new("Ser", DataType::Number);
+    ser.auto_enter.serial = Some("7".into());
+    ser.auto_enter.serial_on_commit = true;
+    db.add_field(&mut file, l, &ser).unwrap();
     let to = |db: &Database, n: &str| db.occurrences.iter().find(|o| o.name == n).unwrap().id;
     let (bto, lto) = (to(&db, "Bills"), to(&db, "Lines"));
     let mut rel = RelationshipSpec::equal(bto, id, lto, bid);

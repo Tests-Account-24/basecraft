@@ -122,12 +122,16 @@ pub enum FieldType {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AutoEnter {
     pub stamp: Option<AutoStamp>,
-    /// Serial number generated on creation: next value.
+    /// Serial number: next value.
     pub serial: Option<String>,
+    /// The serial number is generated on commit, not on creation.
+    pub serial_on_commit: bool,
     /// Increment of the serial number (0 is written as 1).
     pub serial_increment: u32,
     /// Looked-up value.
     pub lookup: Option<Lookup>,
+    /// Value from the last visited record.
+    pub last_visited: bool,
     pub constant: Option<String>,
     pub calculation: Option<String>,
     /// Auto-enter calculation replaces an existing value.
@@ -142,8 +146,10 @@ impl Default for AutoEnter {
         AutoEnter {
             stamp: None,
             serial: None,
+            serial_on_commit: false,
             serial_increment: 1,
             lookup: None,
+            last_visited: false,
             constant: None,
             calculation: None,
             replace_existing: false,
@@ -153,8 +159,17 @@ impl Default for AutoEnter {
     }
 }
 
+/// *Strict data type* (W7 `1000`, `2000`, `4000`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrictType {
+    Numeric,
+    FourDigitYear,
+    TimeOfDay,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValidationSpec {
+    pub strict: Option<StrictType>,
     /// Validate always, not only during data entry.
     pub always: bool,
     pub allow_override: bool,
@@ -176,6 +191,7 @@ pub struct ValidationSpec {
 impl Default for ValidationSpec {
     fn default() -> Self {
         ValidationSpec {
+            strict: None,
             always: false,
             allow_override: true,
             not_empty: false,
@@ -448,7 +464,9 @@ fn option_block(spec: &FieldSpec, language: u32) -> Vec<u8> {
         o = o
             .with_prohibit_modification(a.prohibit_modification)
             .with_auto_value(a.stamp.map(|st| AutoValue::ALL[stamp_code(st) as usize]))
-            .with_serial_on_create(a.serial.is_some())
+            .with_serial_on_create(a.serial.is_some() && !a.serial_on_commit)
+            .with_serial_on_commit(a.serial.is_some() && a.serial_on_commit)
+            .with_last_visited(a.last_visited)
             .with_auto_data(a.constant.is_some())
             .with_auto_calc(a.calculation.is_some())
             .with_calc_replaces(a.calculation.is_some() && a.replace_existing)
@@ -460,6 +478,12 @@ fn option_block(spec: &FieldSpec, language: u32) -> Vec<u8> {
             .with_existing(v.existing)
             .with_in_range(v.range.is_some())
             .with_max_length(v.max_chars.unwrap_or(0) as u16);
+        o.0[6] |= match v.strict {
+            Some(StrictType::Numeric) => 0x1000,
+            Some(StrictType::FourDigitYear) => 0x2000,
+            Some(StrictType::TimeOfDay) => 0x4000,
+            None => 0,
+        };
         o.0[9] = (v.max_chars.unwrap_or(0) >> 16) as u16;
         if a.lookup.is_some() {
             o.0[4] |= 0x0400;
@@ -2703,8 +2727,10 @@ impl Editor {
                         .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| "1".into())
                 }),
+                serial_on_commit: x.store_options().serial_on_commit(),
                 serial_increment: x.serial_increment(),
                 lookup: x.lookup(),
+                last_visited: x.auto_last_visited(),
                 constant: x.auto_constant().then(|| x.auto_data.clone()),
                 calculation: if normal && x.auto_calculation() {
                     calc_at(5)
@@ -2716,6 +2742,13 @@ impl Editor {
                 prohibit_modification: x.prohibit_modification(),
             },
             validation: ValidationSpec {
+                strict: if v.strict_numeric {
+                    Some(StrictType::Numeric)
+                } else if v.strict_four_digit_year {
+                    Some(StrictType::FourDigitYear)
+                } else {
+                    v.strict_time.then_some(StrictType::TimeOfDay)
+                },
                 always: v.always,
                 allow_override: v.allow_override,
                 not_empty: v.not_empty,
@@ -2787,21 +2820,14 @@ impl Editor {
         let records = self.has_records(t);
         let mut options = option_block(spec, self.language);
         // An existing field keeps its index language and the options
-        // BaseCraft does not model (lookups, value-list and size
-        // validation, strict data types, messages, furigana…).
+        // BaseCraft does not model (furigana…).
         if let Some(old) = self.get(&node, 2).filter(|o| o.len() == 26) {
             const MANAGED: [u8; 26] = [
-                0xFF, 0xFF, 0, 0xFF, 0, 0, 0, 0, 0xE8, 0x03, 0x05, 0xAF, 0, 0, 0x87, 0xFD, 0xFF,
+                0xFF, 0xFF, 0, 0xFF, 0, 0, 0, 0, 0xE8, 0x03, 0x07, 0xBF, 0, 0, 0xF7, 0xFD, 0xFF,
                 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
             ];
             for i in 0..26 {
                 options[i] = old[i] & !MANAGED[i] | options[i] & MANAGED[i];
-            }
-            // A serial generated on commit stays so.
-            if spec.auto_enter.serial.is_some() && old[10] & 0x02 != 0 {
-                options[11] &= !0x02;
-            } else if spec.auto_enter.serial.is_none() {
-                options[10] &= !0x02;
             }
         }
         // REC-02 §2.4: a calculation that uses a global of its table is
