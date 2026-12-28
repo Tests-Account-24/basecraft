@@ -1729,10 +1729,10 @@ impl Engine {
         type At = (usize, Option<(u32, usize)>);
         let value = |at: At, occ: u32, f: u32, rep: u32, r: Option<usize>| {
             if let Some(v) = db.summary_shown((to, at.0), at.1, (occ, f), set) {
-                let own = rep <= 1;
-                return own
-                    .then(|| engine::stored_text(&v, &db.locale))
-                    .unwrap_or_default();
+                return match rep {
+                    0 | 1 => engine::stored_text(&v, &db.locale),
+                    _ => String::new(),
+                };
             }
             let (Some(t), Some(r)) = (db.table_of(occ), r) else {
                 return String::new();
