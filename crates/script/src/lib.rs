@@ -4986,8 +4986,11 @@ fn replace_choice(s: &Step, field: Option<&engine::Field>) -> ReplaceChoice {
         Some(fd) if p.byte(5) == Some(1) => (fd.def.serial_next.clone(), fd.def.serial_increment()),
         _ => (
             p.text(3).unwrap_or_else(|| "1".into()),
-            // Four bytes (SCR-13 §2.1, V05); 0 without custom values.
-            p.number(2).filter(|n| *n != 0).unwrap_or(1),
+            // Four bytes (SCR-13 §2.1, V05); 0 in the other modes, whose
+            // dialog proposes 1.
+            p.number(2)
+                .filter(|n| *n != 0 || p.byte(1) == Some(2))
+                .unwrap_or(1),
         ),
     };
     ReplaceChoice {

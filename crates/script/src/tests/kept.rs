@@ -418,6 +418,27 @@ fn a_formula_typed_in_the_dialog_reads_as_the_user() {
     }
 }
 
+/// The dialog's increment is the step's, 0 too; 1 where the step has none.
+#[test]
+fn a_step_offers_its_own_increment() {
+    use crate::{Answer, Ask, Status, Suspend};
+    for (mode, increment) in [(1, 1), (2, 0), (3, 1)] {
+        let mut k = keep();
+        let mut s = replace(&k, k.nom, 1, mode, &["1"], 0);
+        s.raw_params.put(&[130], 3, vec![0; 4]);
+        let mut e = Engine::new(vec![script(1, vec![s])]);
+        let mut run = e.start(&mut k.h, 1, None);
+        let st = run.resume(&mut e, &mut k.h, Answer::Start);
+        let Status::Suspended(Suspend::Dialog(d)) = st else {
+            panic!("no dialog")
+        };
+        let Some(Ask::Replace { choice, .. }) = d.ask else {
+            panic!("no choice")
+        };
+        assert_eq!(choice.increment, increment, "mode {mode}");
+    }
+}
+
 /// SCR-13 v1.6: how the Script Workspace lists the two steps.
 #[test]
 fn replace_and_relookup_are_listed_as_filemaker() {
