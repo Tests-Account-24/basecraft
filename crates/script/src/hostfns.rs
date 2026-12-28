@@ -74,23 +74,31 @@ impl Seen<'_> {
             return Value::empty();
         };
         let w = self.window;
-        // LAY-06: Browse and Find mode's form view places the objects by
-        // their anchors, in the content less Windows' 17 pt scroll bars
-        // (the horizontal one when the layout is too wide).
+        // LAY-06: Browse and Find mode place the objects by their anchors,
+        // in the content less Windows' 17 pt scroll bars (the horizontal
+        // one when the layout is too wide). v1.11 §2.6: in List view across
+        // only, right of Browse mode's 3 pt margin.
         let live = matches!(w.mode, crate::Mode::Browse | crate::Mode::Find);
+        let list = w.view == crate::View::List;
+        let margin = if list && matches!(w.mode, crate::Mode::Browse) && w.host.content.is_some() {
+            3.0
+        } else {
+            0.0
+        };
         let b = match w
             .host
             .content
-            .filter(|_| live && w.view == crate::View::Form)
+            .filter(|_| live && w.view != crate::View::Table)
         {
             Some((cw, ch)) => {
                 let below = if l.width + 17.0 > cw { 17.0 } else { 0.0 };
-                l.absolute_in(o, (cw - 17.0, ch - below))
+                let high = if list { 0.0 } else { ch - below };
+                l.absolute_in(o, (cw - 17.0 - margin, high))
             }
             None => l.absolute(o),
         };
         let (dx, dy) = match w.host.content {
-            Some((_, ch)) => (w.left, w.top + (w.height - ch).max(0.0)),
+            Some((_, ch)) => (w.left + margin, w.top + (w.height - ch).max(0.0)),
             None => (w.left, w.top),
         };
         let pt = |x: f64| {

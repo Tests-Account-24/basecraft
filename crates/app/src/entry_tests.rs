@@ -2259,7 +2259,7 @@ fn painted_at(h: &Harness<'_, App>, s: &str) -> Option<egui::Pos2> {
 /// LAY-06: in a window larger than the layout, the objects go by their
 /// anchors in Browse and Find mode: drawn, clicked and told by
 /// GetLayoutObjectAttribute at the same place, a portal's rows with it;
-/// not in List view, nor in Preview.
+/// across only in List view (v1.11 §2.6), not in Preview.
 #[test]
 fn objects_follow_their_anchors() {
     use fmp12::layouts::anchor::{BOTTOM, LEFT, RIGHT, TOP};
@@ -2347,15 +2347,176 @@ fn objects_follow_their_anchors() {
         "{moved} {still}"
     );
     h.state_mut().mode = Some(Mode::Browse);
+    let left = told(&h, 100, "left");
     h.state_mut().set_view(View::List);
     h.run_steps(3);
-    assert_eq!(apart(&h, "Moved").x, 130.0);
-    assert_eq!(gap(&h, 101), 130.0);
+    // The left edges 3 pt further, the right ones where they were.
+    assert_eq!(apart(&h, "Moved").x, 127.0 + dx);
+    assert_eq!(gap(&h, 101), 127.0 + dx);
+    assert_eq!(told(&h, 100, "left"), left + 3.0);
+    assert_eq!(told(&h, 110, "top") - told(&h, 100, "top"), 40.0);
     // A window smaller than the layout: nothing moves.
     h.state_mut().set_view(View::Form);
     h.set_size(egui::vec2(500.0, 300.0));
     h.run_steps(3);
     assert_eq!(gap(&h, 101), 130.0);
+}
+
+/// What `GetLayoutObjectAttribute` tells of object `name`.
+fn told_of(h: &Harness<'_, App>, name: &str, what: &str) -> f32 {
+    let a = h.state();
+    let src = format!("GetLayoutObjectAttribute ( \"{name}\" ; \"{what}\" )");
+    let db = &a.doc.as_ref().unwrap().db;
+    let v = db.eval_source(&src, a.table().unwrap(), 0, None);
+    v.to_text().parse().unwrap()
+}
+
+/// LAY-06 v1.11 §2.6 (A20–A23): a portal anchored top and bottom shows more
+/// rows of the same height, clicked and typed in where they are drawn, the
+/// creation row after them; its objects go by their own anchors, as a
+/// group's members; a button bar's segments share its width. The layout
+/// itself keeps its bounds.
+#[test]
+fn containers_follow_the_window() {
+    use fmp12::layouts::anchor::{ALL, LEFT, RIGHT, TOP};
+    let mut app = bills(1, 4, 2);
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let l = &mut d.layouts[i];
+    l.width = 540.0;
+    for (id, a) in [(110, ALL), (111, LEFT | TOP), (112, LEFT | RIGHT | TOP)] {
+        let o = l.objects.iter_mut().find(|o| o.id == id).unwrap();
+        (o.options, o.name) = (a, format!("o{id}"));
+    }
+    let top = l.parts.iter().find(|p| p.kind == 4).unwrap().top;
+    let o = |id, kind, parent, options, [t, l, b, r]: [f64; 4]| LayoutObject {
+        id,
+        kind,
+        parent,
+        options,
+        name: format!("o{id}"),
+        text: Some(format!("t{id}")),
+        bounds: Bounds {
+            top: t,
+            left: l,
+            bottom: b,
+            right: r,
+        },
+        ..Default::default()
+    };
+    let lt = LEFT | TOP;
+    let (bar, group) = (K::BUTTON_BAR, fmstore::layouts::OBJ_GROUP);
+    // In front of the portal, which grows under them.
+    l.objects.splice(
+        0..0,
+        [
+            o(120, bar, None, lt | RIGHT, [top, 320.0, top + 8.0, 440.0]),
+            o(121, K::BUTTON, Some(120), lt, [1.0, 1.0, 7.0, 40.0]),
+            o(122, K::BUTTON, Some(120), lt, [1.0, 40.0, 7.0, 80.0]),
+            o(123, K::BUTTON, Some(120), lt, [1.0, 80.0, 7.0, 119.0]),
+            o(
+                130,
+                group,
+                None,
+                lt | RIGHT,
+                [top + 60.0, 330.0, top + 80.0, 530.0],
+            ),
+            o(131, K::TEXT, Some(130), lt | RIGHT, [0.0, 0.0, 20.0, 60.0]),
+            o(132, K::TEXT, Some(130), lt, [0.0, 100.0, 20.0, 200.0]),
+        ],
+    );
+    let same = l.clone();
+    let id = same.id;
+    *d.db.layouts.iter_mut().find(|x| x.id == id).unwrap() = same.clone();
+    let mut h = run(app);
+    h.set_size(egui::vec2(1100.0, 1000.0));
+    h.run_steps(3);
+    let (w, high) = h.state().seen.content.unwrap();
+    let height = (same.parts.iter())
+        .map(|p| p.top + p.height)
+        .fold(0.0, f64::max);
+    let (dx, dy) = ((w - 17.0 - 540.0) as f32, (high - height) as f32);
+    assert!(dx > 100.0 && dy > 150.0, "{dx} {dy}");
+    let told = |name: &str, what: &str| told_of(&h, name, what);
+    assert_eq!(told("o110", "height"), 60.0 + dy);
+    assert_eq!(told("o110", "width"), 300.0 + dx);
+    let gap = |a: &str, b: &str| told(a, "left") - told(b, "left");
+    assert_eq!((gap("o111", "o110"), told("o111", "width")), (4.0, 120.0));
+    assert_eq!(
+        (gap("o112", "o110"), told("o112", "width")),
+        (140.0, 120.0 + dx)
+    );
+    assert_eq!(told("o131", "width"), 60.0 + dx);
+    assert_eq!((gap("o132", "o131"), told("o132", "width")), (100.0, 100.0));
+    let edges = fmstore::layouts::segment_edges(f64::from(120.0 + dx), 3);
+    for (n, name) in ["o121", "o122", "o123"].into_iter().enumerate() {
+        assert_eq!(gap(name, "o120"), edges[n] as f32);
+        assert_eq!(told(name, "width"), (edges[n + 1] - edges[n]) as f32);
+    }
+    // Four rows where two were designed, and the one creating a record.
+    let at = |h: &Harness<'_, App>, s: &str| painted_at(h, s).unwrap_or_else(|| panic!("no {s}"));
+    let (one, four) = (at(&h, "L1"), at(&h, "L4"));
+    assert_eq!(four - one, egui::vec2(0.0, 90.0));
+    assert_eq!(at(&h, "t132").x - at(&h, "t131").x, 100.0);
+    // Its right end, beyond the designed one, is the field's.
+    press(&mut h, four + egui::vec2(4.0, 4.0));
+    h.run_steps(2);
+    retype(&mut h, "Four");
+    key(&mut h, Key::Tab);
+    assert_eq!(values(&h, "Lines", "Item"), ["L1", "L2", "L3", "Four"]);
+    press(&mut h, one + egui::vec2(136.0 + 100.0 + dx, 124.0));
+    h.run_steps(2);
+    typed(&mut h, "9");
+    key(&mut h, Key::Tab);
+    assert_eq!(values(&h, "Lines", "Item").len(), 5);
+    assert_eq!(values(&h, "Lines", "Qty")[4], "9");
+    let kept = &h.state().doc.as_ref().unwrap().layouts[h.state().layout];
+    let bounds = |l: &Layout| -> Vec<_> { l.objects.iter().map(|o| o.bounds.clone()).collect() };
+    assert_eq!(bounds(kept), bounds(&same));
+    assert_eq!(
+        kept.objects
+            .iter()
+            .find(|o| o.id == 110)
+            .unwrap()
+            .portal
+            .unwrap()
+            .1,
+        2
+    );
+}
+
+/// LAY-06 v1.11 §2.6: List view's objects stretch with the window; a click
+/// on one beyond the layout's width makes its row's record the current one.
+#[test]
+fn list_view_rows_follow_the_window() {
+    use fmp12::layouts::anchor::{LEFT, RIGHT, TOP};
+    let mut app = no_portal(bills(3, 1, 1));
+    let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+    l.width = 540.0;
+    let text = LayoutObject {
+        id: 140,
+        kind: K::TEXT,
+        options: RIGHT | TOP,
+        text: Some("far".into()),
+        ..l.objects[0].clone()
+    };
+    let text = LayoutObject {
+        field: None,
+        ..text
+    };
+    l.objects.push(text);
+    l.objects[1].options = LEFT | RIGHT | TOP;
+    let mut h = run(app);
+    h.state_mut().set_view(View::List);
+    h.set_size(egui::vec2(1300.0, 700.0));
+    h.run_steps(3);
+    assert_eq!(h.state_mut().current_record(), Some(0));
+    let far = painted_at(&h, "far").unwrap();
+    let row = painted_at(&h, "B2").unwrap() - painted_at(&h, "B1").unwrap();
+    assert!(far.x - painted_at(&h, "B1").unwrap().x > 540.0);
+    press(&mut h, far + row + egui::vec2(2.0, 2.0));
+    h.run_steps(3);
+    assert_eq!(h.state_mut().current_record(), Some(1));
 }
 
 /// Preview draws a portal's rows, those the PDF prints: as many as it

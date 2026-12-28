@@ -2660,6 +2660,9 @@ impl Designer {
             return;
         };
         self.checkpoint_as(Action::Group);
+        // LAY-06 v1.11 §2.6: each keeps its anchors, the group has them all.
+        let anchors = (ids.iter().filter_map(|i| self.object(*i)))
+            .fold(0, |a, o| a | o.options & anchor::ALL);
         let front = self
             .layout
             .objects
@@ -2681,7 +2684,7 @@ impl Designer {
             LayoutObject {
                 id: gid,
                 kind: kind::GROUP,
-                options: anchor::LEFT | anchor::TOP,
+                options: anchors,
                 bounds: bb,
                 // LAY-14 §2.3: style 87, only the rotation.
                 style_raw: new_style(87),
@@ -2690,6 +2693,35 @@ impl Designer {
             },
         );
         self.sel = BTreeSet::from([gid]);
+    }
+
+    /// The Inspector's anchor `bit` of `ids`, a group's members included:
+    /// they go by their own anchors (LAY-06 v1.11 §2.6).
+    fn set_anchor(&mut self, ids: &[u64], bit: u64, on: bool) {
+        self.touch("anchors");
+        let mut all: BTreeSet<u64> = ids.iter().copied().collect();
+        loop {
+            let inside = |o: &&LayoutObject| {
+                (o.parent.filter(|p| all.contains(p)))
+                    .and_then(|p| self.object(p))
+                    .is_some_and(|p| p.kind == kind::GROUP)
+            };
+            let more: Vec<u64> = (self.layout.objects.iter().filter(inside))
+                .map(|o| o.id)
+                .filter(|i| !all.contains(i))
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            all.extend(more);
+        }
+        for x in (self.layout.objects.iter_mut()).filter(|x| all.contains(&x.id)) {
+            x.options = if on {
+                x.options | bit
+            } else {
+                x.options & !bit
+            };
+        }
     }
 
     /// Arrange › Ungroup.
@@ -2794,6 +2826,10 @@ impl Designer {
         self.checkpoint_as(Action::Group);
         for id in self.movable().into_iter().filter(|i| *i != g) {
             self.set_parent(id, Some(g));
+            let anchors = self.object(id).map_or(0, |o| o.options & anchor::ALL);
+            if let Some(o) = self.object_mut(g) {
+                o.options |= anchors;
+            }
         }
         self.refit_group(g);
         self.sel = BTreeSet::from([g]);
@@ -3900,19 +3936,7 @@ impl Designer {
             ] {
                 let mut on = o.options & bit != 0;
                 if ui.checkbox(&mut on, tr(name)).changed() {
-                    self.touch("anchors");
-                    for x in self
-                        .layout
-                        .objects
-                        .iter_mut()
-                        .filter(|x| ids.contains(&x.id))
-                    {
-                        if on {
-                            x.options |= bit;
-                        } else {
-                            x.options &= !bit;
-                        }
-                    }
+                    self.set_anchor(ids, bit, on);
                 }
             }
         });

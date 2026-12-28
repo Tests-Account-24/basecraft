@@ -2000,15 +2000,7 @@ impl Designer {
                 lock(p, c, false, rgb(0xC0C0C0));
             }
             if resp.clicked() {
-                self.touch("anchors");
-                for x in self
-                    .layout
-                    .objects
-                    .iter_mut()
-                    .filter(|x| ids.contains(&x.id))
-                {
-                    x.options ^= bit;
-                }
+                self.set_anchor(ids, bit, !on);
             }
         }
     }
