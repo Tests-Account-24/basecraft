@@ -2056,7 +2056,72 @@ fn draw(
     out.text(lk, r, &text);
 }
 
-/// Portal rows: the related records of `record`, one row each.
+/// An object of a portal row as it prints.
+pub struct PortalCell {
+    /// Its index in the layout's objects.
+    pub object: usize,
+    /// Left, top, width and height from the portal's top-left corner.
+    pub rect: (f64, f64, f64, f64),
+    /// A field's text; `None`: the object's own text, if any.
+    pub text: Option<String>,
+}
+
+/// What portal `o` prints for its related records `related`, in paint
+/// order: the PDF's and Preview's rows.
+pub fn portal_cells(
+    db: &Database,
+    layout: &Layout,
+    o: &LayoutObject,
+    related: &[usize],
+) -> Vec<PortalCell> {
+    let Some((pto, rows, first)) = o.portal else {
+        return Vec::new();
+    };
+    let to = (pto & 0xFFF) as u32;
+    let table = db.table_of(to).map_or(0, |t| t.id);
+    let rows = rows.max(1) as usize;
+    let row_h = (o.bounds.bottom - o.bounds.top) / rows as f64;
+    let shown = related.iter().skip(first.saturating_sub(1) as usize);
+    let mut cells = Vec::new();
+    for (row, &rr) in shown.take(rows).enumerate() {
+        for (object, c) in layout.objects.iter().enumerate().rev() {
+            // PRN-01 §2.5, LAY-05: hidden when printing, or in this row.
+            let cx = objects::Context {
+                table,
+                to,
+                record: Some(rr),
+                found: None,
+            };
+            if c.parent != Some(o.id)
+                || c.options & fmstore::layouts::OBJ_HIDE_WHEN_PRINTING != 0
+                || objects::hidden(db, c, cx)
+            {
+                continue;
+            }
+            let text = c.field.and_then(|(to, f, _)| {
+                let t = db.table_of((to & 0xFFF) as u32)?;
+                let v = db.shown_value(t.id, rr, f as u32, 1, None);
+                Some(v.map_or(engine::NO_ACCESS_TEXT.into(), |v| {
+                    engine::stored_text(&v, &db.locale)
+                }))
+            });
+            cells.push(PortalCell {
+                object,
+                rect: (
+                    c.bounds.left,
+                    row as f64 * row_h + c.bounds.top,
+                    c.bounds.right - c.bounds.left,
+                    c.bounds.bottom - c.bounds.top,
+                ),
+                text,
+            });
+        }
+    }
+    cells
+}
+
+/// Portal rows: the related records of `record`, one row each, by the
+/// portal's filter and sort as in Browse mode (PRN-01 §2.9).
 fn portal(
     out: &mut Out,
     ctx: &Ctx,
@@ -2065,38 +2130,25 @@ fn portal(
     r: Rect,
     record: Option<usize>,
 ) {
-    let (Some((pto, rows, first)), Some(rec)) = (o.portal, record) else {
+    let (Some((pto, ..)), Some(rec)) = (o.portal, record) else {
         return;
     };
-    let pto = (pto & 0xFFF) as u32;
-    let related = ctx.db.related(layout_to(ctx.layout), rec, pto);
-    let rows = rows.max(1) as usize;
-    let row_h = r.3 / rows as f64;
-    for row in 0..rows {
-        let Some(&rr) = related.get(first.saturating_sub(1) as usize + row) else {
-            break;
-        };
-        for (c, lk) in ctx.layout.objects.iter().zip(looks).rev() {
-            if c.parent != Some(o.id) {
-                continue;
-            }
-            let cr = (
-                r.0 + c.bounds.left,
-                r.1 + row as f64 * row_h + c.bounds.top,
-                c.bounds.right - c.bounds.left,
-                c.bounds.bottom - c.bounds.top,
-            );
-            paint_box(out, lk, cr);
-            if let Some((to, fid, _)) = c.field {
-                let to = (to & 0xFFF) as u32;
-                if let Some(t) = ctx.db.table_of(to) {
-                    let v = ctx.db.shown_value(t.id, rr, fid as u32, 1, None);
-                    let s = v.map_or(engine::NO_ACCESS_TEXT.into(), |v| ctx.text(&v));
-                    out.text(lk, cr, &s);
-                }
-            } else if c.text.is_some() {
-                paint_styled(out, lk, cr, c, str::to_string);
-            }
+    let (from, pto) = (layout_to(ctx.layout), (pto & 0xFFF) as u32);
+    let mut related = if pto == from {
+        ctx.found.to_vec()
+    } else {
+        ctx.db.related(from, rec, pto)
+    };
+    ctx.db.filter_portal(o, pto, &mut related);
+    for cell in portal_cells(ctx.db, ctx.layout, o, &related) {
+        let (c, lk) = (&ctx.layout.objects[cell.object], &looks[cell.object]);
+        let (x, y, w, h) = cell.rect;
+        let cr = (r.0 + x, r.1 + y, w, h);
+        paint_box(out, lk, cr);
+        match cell.text {
+            Some(s) => out.text(lk, cr, &s),
+            None if c.text.is_some() => paint_styled(out, lk, cr, c, str::to_string),
+            None => {}
         }
     }
 }

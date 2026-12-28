@@ -2093,3 +2093,39 @@ fn controls_of_a_field_not_modifiable() {
     assert_eq!(values(&h, "Bills", "Day"), ["", ""]);
     assert_eq!(h.state().editing, None);
 }
+
+/// The left and top edges of the painted text `s`.
+fn painted_at(h: &Harness<'_, App>, s: &str) -> Option<egui::Pos2> {
+    h.output().shapes.iter().find_map(|c| match &c.shape {
+        egui::Shape::Text(t) if t.galley.text() == s => Some(t.pos),
+        _ => None,
+    })
+}
+
+/// Preview draws a portal's rows, those the PDF prints: as many as it
+/// has rows, by its sort, each object at its place in the row.
+#[test]
+fn preview_draws_portal_rows() {
+    let mut app = bills(1, 3, 2);
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let qty = d.db.tables.iter().find(|t| t.name == "Lines").unwrap();
+    let qty = qty.field_by_name("Qty").unwrap().id;
+    let portal = d.layouts[i].objects.iter_mut().find(|o| o.id == 110);
+    let portal = portal.unwrap();
+    let to = (portal.portal.unwrap().0 & 0xFFF) as u32;
+    let key = fmp12::graph::SortKey {
+        to,
+        field: qty,
+        descending: true,
+    };
+    portal.portal_sort = vec![key];
+    let mut h = run(app);
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    let at = |s| painted_at(&h, s);
+    let (three, two) = (at("L3").expect("row 1"), at("L2").expect("row 2"));
+    assert_eq!(at("L1"), None, "two rows only");
+    assert_eq!(two - three, egui::vec2(0.0, 30.0));
+    assert!(at("3").expect("Qty").x > three.x + 100.0);
+}
