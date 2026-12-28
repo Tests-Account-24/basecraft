@@ -957,10 +957,10 @@ fn object_blob(entries: &[Entry], l: u32) -> Vec<u8> {
     parts.into_values().flatten().collect()
 }
 
-/// Sub-nodes of an object node holding calculations (label, tooltip, hide
-/// condition, placeholder, LAY-02 v1.19's entry calculation, portal
+/// Sub-nodes of an object node holding calculations (label, tooltip,
+/// APP-13 v1.3.1's accessibility title and help, hide condition, placeholder, LAY-02 v1.19's entry calculation, portal
 /// filter, web address) or conditional formats (138).
-const NODE_CALCS: [u32; 8] = [2, 3, 6, 37, 128, 138, 141, 146];
+const NODE_CALCS: [u32; 10] = [2, 3, 4, 5, 6, 37, 128, 138, 141, 146];
 
 #[derive(PartialEq)]
 enum NodeCalc<'a> {
@@ -975,6 +975,8 @@ fn node_calc(o: &crate::layouts::LayoutObject, sub: u32) -> Option<NodeCalc<'_>>
     Some(match sub {
         2 if o.kind != kind::TAB_PANEL => NodeCalc::Calc(o.label.as_ref()),
         3 => NodeCalc::Calc(o.tooltip.as_ref()),
+        4 => NodeCalc::Calc(o.acc_title.as_ref()),
+        5 => NodeCalc::Calc(o.acc_help.as_ref()),
         141 => NodeCalc::Calc(o.hide.as_ref()),
         6 => NodeCalc::Calc(o.placeholder.as_ref()),
         146 => NodeCalc::Calc(o.entry_calc.as_ref()),
@@ -1624,20 +1626,25 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             part_sets.push((l, parts));
         }
 
-        // LAY-04 v1.4 §2.9: key `21` (33), the theme changes held by the
-        // layout (its own named styles, a deleted style), inline or as a
-        // long value `[L].[33]` (as key 7); emptied to length 0.
-        if old.styles_raw != new.styles_raw {
+        // LAY-04 v1.4 §2.9, v1.6 §2.11: keys `21` (33) and `17` (23), the
+        // theme changes and style names held by the layout, inline or as
+        // a long value `[L].[33]` (as key 7); emptied to length 0.
+        for (k, was, out) in [
+            (33, &old.styles_raw, &new.styles_raw),
+            (23, &old.names_raw, &new.names_raw),
+        ] {
+            if was == out {
+                continue;
+            }
             entries.retain(|e| match (ipath(e).as_deref(), entry_kv(e)) {
-                (Some([4, 5, x]), Some((33, _))) => *x != l,
-                (Some([4, 5, x, 33, ..]), _) => *x != l,
+                (Some([4, 5, x]), Some((key, _))) => (*x, key) != (l, k),
+                (Some([4, 5, x, key, ..]), _) => (*x, *key) != (l, k),
                 _ => true,
             });
-            let out = &new.styles_raw;
             if out.len() <= INLINE_MAX {
-                add.push(kv_entry(&lp, 33, out.clone()));
+                add.push(kv_entry(&lp, k, out.clone()));
             } else {
-                let p = [4, 5, l, 33];
+                let p = [4, 5, l, k];
                 add.push(marker(&p));
                 add.push(kv_entry(&p, 0, (out.len() as u32).to_be_bytes().to_vec()));
                 for (i, c) in out.chunks(INLINE_MAX).enumerate() {

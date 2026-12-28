@@ -181,6 +181,22 @@ fn tree(
 /// `cal01::recalc::references`). `custom` gives a custom function's
 /// parameters and formula. Empty when the formula does not parse.
 pub fn references(src: &str, custom: Bodies) -> Vec<(Option<String>, String)> {
+    let refs = walked(src, custom, cal01::recalc::references).unwrap_or_default();
+    refs.into_iter().map(|r| (r.table, r.name)).collect()
+}
+
+/// Whether a stored formula, or a custom function it calls, uses `Self`
+/// (not in a comment or a text).
+pub fn reads_self(src: &str, custom: Bodies) -> bool {
+    walked(src, custom, cal01::recalc::reads_self).unwrap_or(false)
+}
+
+/// What `walk` finds in a stored formula; `None` when it does not parse.
+fn walked<T>(
+    src: &str,
+    custom: Bodies,
+    walk: fn(&Expr, Locale, &dyn cal01::Context) -> T,
+) -> Option<T> {
     let cf = |n: &str| {
         let (params, body) = custom(n)?;
         Some(cal01::CustomFunction {
@@ -194,15 +210,86 @@ pub fn references(src: &str, custom: Bodies) -> Vec<(Option<String>, String)> {
         deferred: true,
     };
     let loc = fmlocale::en_us();
-    cal01::parse(src, loc, &names).map_or_else(
-        |_| Vec::new(),
-        |e| {
-            cal01::recalc::references(&e, loc, &names)
-                .into_iter()
-                .map(|r| (r.table, r.name))
-                .collect()
-        },
-    )
+    let e = cal01::parse(src, loc, &names).ok()?;
+    Some(walk(&e, loc, &names))
+}
+
+/// [`references`] of a formula whose result depends on nothing else: only
+/// operators, and functions that read neither the clock, a variable, a
+/// window nor other records of the found set. `None` for any other, and
+/// for one that calls a custom function or does not parse.
+pub fn steady_references(src: &str) -> Option<Vec<(Option<String>, String)>> {
+    use cal01::{Expr, Target};
+    const STEADY: [&str; 46] = [
+        "Abs",
+        "Average",
+        "Case",
+        "Ceiling",
+        "Choose",
+        "Count",
+        "Date",
+        "Day",
+        "DayOfWeek",
+        "DayOfYear",
+        "Exact",
+        "Filter",
+        "FilterValues",
+        "Floor",
+        "GetAsNumber",
+        "GetAsText",
+        "GetAsTime",
+        "GetValue",
+        "Hour",
+        "If",
+        "Int",
+        "IsEmpty",
+        "Left",
+        "LeftWords",
+        "Length",
+        "List",
+        "Lower",
+        "Max",
+        "Middle",
+        "MiddleWords",
+        "Min",
+        "Minute",
+        "Mod",
+        "Month",
+        "PatternCount",
+        "Position",
+        "Proper",
+        "Right",
+        "RightWords",
+        "Round",
+        "Substitute",
+        "Sum",
+        "Trim",
+        "Truncate",
+        "Upper",
+        "Year",
+    ];
+    fn defs(d: &[(Target, Expr)]) -> bool {
+        d.iter()
+            .all(|(t, e)| matches!(t, Target::Local(_)) && steady(e))
+    }
+    fn steady(e: &Expr) -> bool {
+        match e {
+            Expr::Lit(_) | Expr::LetRef(_) | Expr::Field { .. } => true,
+            Expr::Unary(_, a) => steady(a),
+            Expr::Binary(_, a, b) => steady(a) && steady(b),
+            Expr::Call(name, args) => STEADY.contains(name) && args.iter().all(steady),
+            Expr::Let(d, body) => defs(d) && steady(body),
+            _ => false,
+        }
+    }
+    let names = Names {
+        cf: &|_| None,
+        deferred: true,
+    };
+    let loc = fmlocale::en_us();
+    let e = cal01::parse(src, loc, &names).ok().filter(steady)?;
+    let refs = cal01::recalc::references(&e, loc, &names).into_iter();
+    Some(refs.map(|r| (r.table, r.name)).collect())
 }
 
 /// What the parser asks of a file: every field exists (checked when

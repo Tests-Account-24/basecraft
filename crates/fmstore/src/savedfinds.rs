@@ -37,8 +37,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::scripts::{FieldRef, StoredRequest};
 use crate::stream::{FileError, FullKey, Key};
 use crate::tables::{
-    Items, collation_key, commit, get, id_value, items, join, key_number, marker, parse_id_value,
-    parse_key_number,
+    Items, collation_key, commit, get, id_value, items_under, join, key_number, marker,
+    parse_id_value, parse_key_number,
 };
 use crate::text::{decode_text, encode_text};
 use crate::tree::{ItemKey, ItemKind};
@@ -129,7 +129,7 @@ pub fn parse_criterion_key(k: &[u8]) -> Option<FieldRef> {
 
 /// Reads node `02/5d/10` of `file`.
 pub fn read_finds(file: &[u8]) -> Result<Finds, FileError> {
-    Ok(finds_of(&items(file)?))
+    Ok(finds_of(&items_under(file, &base())?))
 }
 
 /// The values exactly `depth` keys below `p`.
@@ -319,7 +319,7 @@ fn edit<T>(
     layout: Layout,
     f: impl FnOnce(&mut Items) -> T,
 ) -> Result<T, UpdateError> {
-    let before = items(file)?;
+    let before = items_under(file, &base())?;
     let mut m = before.clone();
     let out = f(&mut m);
     commit(file, &before, &m, layout)?;

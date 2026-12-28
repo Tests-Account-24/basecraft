@@ -14,8 +14,6 @@ use fmfind::sort::{FoundSet, SortKey, SortSpec};
 use fmfind::{FieldType, FindError, Language, RecordId};
 use fmp12::schema::DataType;
 
-use calc::Value;
-
 use crate::{Database, Order};
 
 #[derive(Debug, Clone, Default)]
@@ -85,16 +83,7 @@ impl fmfind::Table for Tbl<'_> {
         }
         // In the locale criteria are typed in.
         let v = self.db.value(self.table, record as usize, f);
-        let el = self.locale();
-        match v {
-            Value::Date(_) | Value::Time(_) | Value::Timestamp(_) => {
-                calc::value::to_cal(&v).to_text(el)
-            }
-            Value::Number(_) if el.decimal_sep != '.' => {
-                v.to_text().replace('.', &el.decimal_sep.to_string())
-            }
-            _ => v.to_text(),
-        }
+        self.db.typed_text(&v)
     }
     /// The active locale (LOC-01 §2.4.1): criteria are typed in its
     /// formats, as everything the user types.

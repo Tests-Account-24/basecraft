@@ -193,6 +193,10 @@ const LABEL: u8 = 0x02;
 const FORMAT: u8 = 0x0D;
 /// LAY-05 §2.4: « Masquer objet quand » and conditional formatting.
 const HIDE: u8 = 0x8D;
+/// APP-13 v1.3.1 §2.6.1: any object's accessibility title and help, same
+/// keys as [`PLACEHOLDER`].
+const ACC_TITLE: u8 = 0x04;
+const ACC_HELP: u8 = 0x05;
 /// v1.13 §2.11: a field's placeholder text.
 const PLACEHOLDER: u8 = 0x06;
 /// v1.19 §2.11: a field's *Défini par calcul* entry calculation (Browse
@@ -983,12 +987,12 @@ fn layouts_of(m: &Items) -> Result<BTreeMap<u32, LayoutEntry>, ScriptError> {
 
 /// The header of the catalog `04`.
 pub fn read_layout_header(file: &[u8]) -> Result<LayoutHeader, ScriptError> {
-    Ok(header_of(&items(file)?))
+    Ok(header_of(&crate::tables::items_under(file, &base())?))
 }
 
 /// Every entry of `04` (layouts, folders, folder ends, separators), by id.
 pub fn read_layouts(file: &[u8]) -> Result<BTreeMap<u32, LayoutEntry>, ScriptError> {
-    layouts_of(&items(file)?)
+    layouts_of(&crate::tables::items_under(file, &base())?)
 }
 
 /// The whole catalog `04` from one reading: its header, every entry, each
@@ -1022,7 +1026,7 @@ pub fn read_layout_catalog(file: &[u8]) -> Result<LayoutCatalog, ScriptError> {
 /// The display tree: `04/01/03` in position order, folders opened by
 /// `F0` & 1 and closed by `F0` & 2.
 pub fn read_layout_tree(file: &[u8]) -> Result<Vec<TreeNode>, ScriptError> {
-    let m = items(file)?;
+    let m = crate::tables::items_under(file, &base())?;
     let all = layouts_of(&m)?;
     let mut stack: Vec<(u32, Vec<TreeNode>)> = vec![(0, vec![])];
     let close = |stack: &mut Vec<(u32, Vec<TreeNode>)>, end| {
@@ -1073,7 +1077,7 @@ fn list_of(m: &Items) -> Result<Vec<(u32, String)>, ScriptError> {
 /// `Get ( LayoutCount )`; the names `LayoutNames` (`-` included), the ids
 /// `LayoutIDs`.
 pub fn read_layout_list(file: &[u8]) -> Result<Vec<(u32, String)>, ScriptError> {
-    list_of(&items(file)?)
+    list_of(&crate::tables::items_under(file, &base())?)
 }
 
 /// `Get ( LayoutNumber )` of layout `id`.
@@ -1086,7 +1090,8 @@ pub fn layout_number(file: &[u8], id: u32) -> Result<Option<u32>, ScriptError> {
 
 /// The themes `06/05/<id>` by id: their internal names (v1.1 §5).
 pub fn read_themes(file: &[u8]) -> Result<BTreeMap<u32, String>, ScriptError> {
-    let c = read_cat(&items(file)?, &[vec![THEMES]]);
+    let at = [vec![THEMES]];
+    let c = read_cat(&crate::tables::items_under(file, &at)?, &at);
     Ok(c.entries.into_iter().map(|(id, e)| (id, e.name)).collect())
 }
 
@@ -1620,6 +1625,10 @@ pub struct Object {
     pub format: Option<Vec<u8>>,
     /// LAY-05 `05/<id>/8D`: « Masquer objet quand ».
     pub hide: Option<Calc>,
+    /// APP-13 v1.3.1 §2.6.1 `05/<id>/04`, `/05`: the accessibility title
+    /// and help.
+    pub acc_title: Option<Calc>,
+    pub acc_help: Option<Calc>,
     /// v1.13 §2.11 `05/<id>/06` of a field: its placeholder text.
     pub placeholder: Option<Calc>,
     /// v1.19 §2.11 `05/<id>/92` of a field: its *Défini par calcul*
@@ -1680,6 +1689,8 @@ impl Object {
             shape: None,
             format: None,
             hide: None,
+            acc_title: None,
+            acc_help: None,
             placeholder: None,
             entry_calc: None,
             text_calcs: vec![],
@@ -1710,7 +1721,7 @@ impl Object {
         self.flags & OBJ_SLIDE_LEFT != 0
     }
 
-    /// LAY-06 v1.6 §2.5 (V21): field 51 of a field object, the id of its
+    /// LAY-06 v1.6 §2.5 (V21): field 51, the id of the object's
     /// label text object (clipboard `LabelKey`); `None` without a label.
     pub fn label_key(&self) -> Option<u32> {
         self.record
@@ -1957,6 +1968,8 @@ fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
         shape: r.block(9).and_then(|s| s.int(1)),
         format: get(m, join(&on, &[&[FORMAT]])).cloned(),
         hide: calc_at(m, &join(&on, &[&[HIDE]])),
+        acc_title: calc_at(m, &join(&on, &[&[ACC_TITLE]])),
+        acc_help: calc_at(m, &join(&on, &[&[ACC_HELP]])),
         placeholder: calc_at(m, &join(&on, &[&[PLACEHOLDER]]))
             .filter(|_| r.int(1) == Some(OBJ_FIELD)),
         entry_calc: calc_at(m, &join(&on, &[&[ENTRY_CALC]]))
@@ -2367,12 +2380,15 @@ pub struct Condition {
 }
 
 /// A property value of an effects block.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Prop {
     /// Field 3.
     Int(u64),
     /// Field 5: red, green, blue, alpha, 0 to 1 (four 32-bit floats).
     Color([f64; 4]),
+    /// In an object's style only: a property of another form (a length, a
+    /// shadow), its whole block kept as stored.
+    Other(Vec<u8>),
 }
 
 /// Property numbers (§2.4).
@@ -2452,6 +2468,7 @@ pub(crate) fn prop_of(b: &Block) -> Option<(u64, Prop)> {
 pub(crate) fn prop_block(n: u64, p: Prop) -> Value {
     let mut b = ints(&[(1, n)]);
     match p {
+        Prop::Other(v) => return Value::Bytes(v),
         Prop::Int(v) => b.0.push((3, Value::Int(v))),
         Prop::Color(c) => {
             let c = Block(
@@ -2528,7 +2545,7 @@ impl Effects {
                 self.props
                     .iter()
                     .filter(|p| (p.0 == PROP_ICON_COLOR) == icon)
-                    .map(|&(n, p)| (1, prop_block(n, p)))
+                    .map(|(n, p)| (1, prop_block(*n, p.clone())))
                     .collect(),
             );
             let mut g = ints(&[(1, kind), (2, 1)]);
@@ -2549,7 +2566,7 @@ impl Effects {
     }
 
     pub fn prop(&self, n: u64) -> Option<Prop> {
-        self.props.iter().find(|p| p.0 == n).map(|p| p.1)
+        self.props.iter().find(|p| p.0 == n).map(|p| p.1.clone())
     }
 
     /// v1.2 §2.5: the condition's checkbox is ticked (mask bit 1). A
@@ -2764,8 +2781,7 @@ fn set_flag_bits(
     write_object_bytes(m, e, &objs.block.encode())
 }
 
-/// LAY-06 v1.7 §2.5: field 51 of field object `field` = `label`, the
-/// id of its label text object.
+/// LAY-06 v1.7 §2.5: field 51 of object `field` = `label`, the id of its label text object.
 pub(crate) fn set_label_key(
     file: &mut Vec<u8>,
     layout: u32,
@@ -2774,11 +2790,25 @@ pub(crate) fn set_label_key(
     who: Author<'_>,
     storage: Storage,
 ) -> Result<(), ScriptError> {
+    edit_record(file, layout, field, who, storage, |r| {
+        r.set(OBJ_LABEL_KEY, Value::Int(u64::from(label)));
+    })
+}
+
+/// Changes the record of object `id` of layout `layout` with `f`.
+fn edit_record(
+    file: &mut Vec<u8>,
+    layout: u32,
+    id: u32,
+    who: Author<'_>,
+    storage: Storage,
+    f: impl FnOnce(&mut Block),
+) -> Result<(), ScriptError> {
     edit_layout(file, layout, who, storage, |m, e| {
         let mut objs = objects_of(m, e)?;
-        let slot = record_slot(&mut objs.block, field).ok_or(TableError::NotFound(field))?;
+        let slot = record_slot(&mut objs.block, id).ok_or(TableError::NotFound(id))?;
         let mut r = Block::decode(slot).ok_or(malformed("object record"))?;
-        r.set(OBJ_LABEL_KEY, Value::Int(u64::from(label)));
+        f(&mut r);
         *slot = r.encode();
         write_object_bytes(m, e, &objs.block.encode())
     })
@@ -3145,9 +3175,27 @@ pub fn popover_button_record(b: Bounds, popover: u32) -> Block {
     r
 }
 
-/// A popover: 18 = `{1: 0, 3: 0, 4: 10}` (🔸).
-pub fn popover_record(b: Bounds) -> Block {
-    kind_record(OBJ_POPOVER, b, 18, &[(1, 0), (3, 0), (4, 10)])
+/// A popover: 18 = `{1: 0, 3: side, 4: button}` (APP-09 v1.3 §2.7: the
+/// side of its button it opens on, 0 right, 1 below, 2 left, 3 above; its
+/// button's id, written by [`set_popover_button`] once there is one).
+pub fn popover_record(b: Bounds, side: u64) -> Block {
+    kind_record(OBJ_POPOVER, b, 18, &[(1, 0), (3, side), (4, 0)])
+}
+
+/// APP-09 v1.3 §2.7: 18.4 of `popover` = its button's id.
+pub(crate) fn set_popover_button(
+    file: &mut Vec<u8>,
+    layout: u32,
+    (button, popover): (u32, u32),
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    edit_record(file, layout, popover, who, storage, |r| {
+        if let Some(mut x) = r.block(18) {
+            x.set(4, Value::Int(u64::from(button)));
+            r.set(18, Value::Bytes(x.encode()));
+        }
+    })
 }
 
 /// A button bar: 21 = `{1: 0}`.
@@ -3267,11 +3315,13 @@ pub fn add_popover(
 ) -> Result<(u32, u32), ScriptError> {
     let p = NewObject {
         label: Some(title.map_or_else(|| text_calc("Popover"), Ok)?),
-        ..NewObject::from(popover_record(popover))
+        ..NewObject::from(popover_record(popover, 0))
     };
     let p = add_object(file, layout, p, place, who, storage)?;
     let r = popover_button_record(b, p);
-    Ok((add_object(file, layout, r, place, who, storage)?, p))
+    let b = add_object(file, layout, r, place, who, storage)?;
+    set_popover_button(file, layout, (b, p), who, storage)?;
+    Ok((b, p))
 }
 
 /// §2.8: a button bar at `b` with one unlabelled segment per step
@@ -3385,6 +3435,9 @@ pub struct NewObject {
     pub sort: Option<Vec<SortEntry>>,
     /// `25`: a portal's filter.
     pub filter: Option<Calc>,
+    /// APP-13 v1.3.1 §2.6.1 `04`, `05`: the accessibility title and help.
+    pub acc_title: Option<Calc>,
+    pub acc_help: Option<Calc>,
     /// v1.13 §2.11 `06`: a field's placeholder text.
     pub placeholder: Option<Calc>,
     /// v1.19 §2.11 `92`: a field's *Défini par calcul* calculation.
@@ -3729,6 +3782,12 @@ fn add_in(
     }
     if let Some(c) = &obj.filter {
         put_calc(m, &join(&on, &[&[FILTER]]), c);
+    }
+    if let Some(c) = &obj.acc_title {
+        put_calc(m, &join(&on, &[&[ACC_TITLE]]), c);
+    }
+    if let Some(c) = &obj.acc_help {
+        put_calc(m, &join(&on, &[&[ACC_HELP]]), c);
     }
     if let Some(c) = &obj.placeholder {
         put_calc(m, &join(&on, &[&[PLACEHOLDER]]), c);

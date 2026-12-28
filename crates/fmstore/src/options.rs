@@ -143,7 +143,8 @@ flags! {
     auto_calc / with_auto_calc: 5 & 0x0008;
     /// W5 `0080`: the calculated value replaces an existing value.
     calc_replaces / with_calc_replaces: 5 & 0x0080;
-    /// W5 `0010`: value from the last visited record (not applied).
+    /// W5 `0010`: value from the last visited record (applied by
+    /// the callers that know which record that is).
     last_visited / with_last_visited: 5 & 0x0010;
     /// W5 `0100`: *Entrées auto. non modifiables lors de la saisie*.
     prohibit_modification / with_prohibit_modification: 5 & 0x0100;
@@ -282,8 +283,8 @@ impl Options {
 /// §2.2, CAL-10a §2.13). The last run of digits grows, keeping its width,
 /// the text around it kept: `INV-0099` → `INV-0100`, `-3` + 2 → `-5` (the
 /// `-` is text), `abc` → `abc1`. A number field keeps the text as typed.
-pub fn next_serial(s: &str, by: u16) -> String {
-    cal01::serial_increment(s, &cal02::Decimal::from_i64(i64::from(by.max(1))))
+pub fn next_serial(s: &str, by: impl Into<i64>) -> String {
+    cal01::serial_increment(s, &cal02::Decimal::from_i64(by.into().max(1)))
 }
 
 /// The alert of the options dialog for an increment out of range (REC-06

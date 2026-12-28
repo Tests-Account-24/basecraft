@@ -20,6 +20,7 @@ use fmstore::runtime::navsteps;
 #[cfg(not(target_arch = "wasm32"))]
 use fmstore::session::{content_mark, same_file, write_atomic};
 
+mod accessibility;
 mod addons_ui;
 #[cfg(test)]
 mod app13_tests;
@@ -108,6 +109,7 @@ mod webview;
 mod windows;
 mod workspace;
 mod wpf;
+mod xml_ui;
 use fmp12::triggers::event;
 use i18n::tr;
 use look::Look;
@@ -683,8 +685,9 @@ impl App {
                 Ok(data) => {
                     if let Some(d) = self.doc.as_mut() {
                         let target = (t, rec, field, rep);
-                        self.dirty |=
-                            container::insert(ctx, &mut d.db, target, || Some((name, data)));
+                        if container::insert(ctx, &mut d.db, target, || Some((name, data))) {
+                            typed(ctx, t, &mut self.dirty);
+                        }
                     }
                 }
                 Err(e) => self.error = Some(e),
@@ -957,6 +960,8 @@ impl App {
         keep_open: bool,
     ) {
         if self.remote_save() {
+            // Nothing is copied from a hosted file.
+            self.steps_ui.saved = as_copy.then_some(script::error::UNAVAILABLE);
             return;
         }
         let (c, to) = (ctx.clone(), target.clone());
@@ -977,7 +982,13 @@ impl App {
             self.workspace.dirty = false;
         }
         let _ = ctx;
-        self.write(as_copy, target, kind, keep_open);
+        self.error = None;
+        let done = self.write(as_copy, target, kind, keep_open);
+        self.steps_ui.saved = Some(match (done, &self.error) {
+            (true, _) => 0,
+            (false, None) => script::error::USER_CANCELED,
+            (false, Some(_)) => script::files::FILE_WRITE,
+        });
         // A saved file is in Recent (a new one was not); not at each flush.
         #[cfg(not(target_arch = "wasm32"))]
         if !as_copy
@@ -1025,23 +1036,26 @@ impl App {
     }
 
     /// Writes the file as it is (or a copy), atomically: a temporary file
-    /// next to the target, then renamed over it.
+    /// next to the target, then renamed over it. False: not written, `error`
+    /// says why (`None`: the dialog was cancelled).
     fn write(
         &mut self,
         as_copy: bool,
         target: Option<std::path::PathBuf>,
         kind: CopyKind,
         keep_open: bool,
-    ) {
+    ) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         let open = self.open_paths();
-        let Some(d) = self.doc.as_mut() else { return };
+        let Some(d) = self.doc.as_mut() else {
+            return false;
+        };
         let scripts = self.engine.as_ref().map(|e| e.scripts.clone());
         let bytes = match saved_bytes(d, scripts.as_deref()) {
             Ok(b) => b,
             Err(e) => {
                 self.error = Some(e.to_string());
-                return;
+                return false;
             }
         };
         // A clone (Save a Copy as) has the schema and no records. A copy
@@ -1053,7 +1067,7 @@ impl App {
                 Ok(c) => c,
                 Err(e) => {
                     self.error = Some(e);
-                    return;
+                    return false;
                 }
             }
         } else {
@@ -1083,7 +1097,7 @@ impl App {
             }
             Err(e) => {
                 self.error = Some(e.to_string());
-                return;
+                return false;
             }
         }
 
@@ -1091,7 +1105,7 @@ impl App {
             Ok(b) => b,
             Err(e) => {
                 self.error = Some(e.to_string());
-                return;
+                return false;
             }
         };
         let file_name = format!("{}.fmp12", d.name);
@@ -1114,13 +1128,13 @@ impl App {
                     t
                 }
             };
-            let Some(t) = target else { return };
+            let Some(t) = target else { return false };
             // A copy over an open file (this one or another window's), or
             // this file over another open one, would lose that file.
             let own = d.path.as_deref();
             if windows::is_open(&open, &t) && (as_copy || own.is_none_or(|p| !same_file(p, &t))) {
                 self.error = Some(windows::open_already(&t));
-                return;
+                return false;
             }
             // The file's own pages in place (STO-05, the default); a whole
             // new file swapped in with in-place saves off. Copies, new and
@@ -1141,7 +1155,7 @@ impl App {
             };
             if let Err(e) = r {
                 self.error = Some(e.to_string());
-                return;
+                return false;
             }
             if let Some(dir) = t.parent()
                 && let Err(e) = copy_db
@@ -1150,9 +1164,10 @@ impl App {
                     .write_external_containers(dir)
             {
                 self.error = Some(e.to_string());
-                return;
+                return false;
             }
             if !as_copy {
+                d.db.containers_placed();
                 d.path = Some(t);
                 self.write_failed = false;
             }
@@ -1174,63 +1189,7 @@ impl App {
         // A copy leaves the file's own changes to write.
         self.dirty &= as_copy;
         self.error = None;
-    }
-
-    /// Tools › Save a Copy as XML (IO-07): the file as it would be saved,
-    /// as `fmstore::xmlcopy` writes it; the open file is not written.
-    /// ponytail: FileMaker's dialog options (details for analysis tools,
-    /// binary data) are left off; add a dialog when they are wanted.
-    fn save_xml(&mut self) {
-        // IO-07 §2: files open with full access only.
-        if self.doc.as_ref().is_some_and(|d| !d.db.full_access()) {
-            return self.deny();
-        }
-        let ok = self.commit_record();
-        if !self.or_later(ok, App::save_xml) {
-            return;
-        }
-        let Some(d) = self.doc.as_mut() else { return };
-        if let Some(ds) = self.designer.as_mut() {
-            ds.apply(d);
-        }
-        let scripts = match (&self.engine, self.workspace.dirty) {
-            (_, true) => Some(self.workspace.scripts.clone()),
-            (Some(e), false) => Some(e.scripts.clone()),
-            (None, false) => None,
-        };
-        let xml = saved_bytes(d, scripts.as_deref())
-            .and_then(|b| d.file.replaced(b))
-            .map_err(|e| e.to_string())
-            .and_then(|f| {
-                script::xmlcopy::save_as_xml(&f, &format!("{}.fmp12", d.name), false, false)
-            });
-        let xml = match xml {
-            Ok(x) => x.into_bytes(),
-            Err(e) => {
-                self.error = Some(e);
-                return;
-            }
-        };
-        let name = format!("{}.xml", d.name);
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(t) = rfd::FileDialog::new()
-            .add_filter("XML", &["xml"])
-            .set_file_name(&name)
-            .save_file()
-            && let Err(e) = std::fs::write(&t, &xml)
-        {
-            self.error = Some(e.to_string());
-        }
-        #[cfg(target_arch = "wasm32")]
-        wasm_bindgen_futures::spawn_local(async move {
-            if let Some(h) = rfd::AsyncFileDialog::new()
-                .set_file_name(&name)
-                .save_file()
-                .await
-            {
-                let _ = h.write(&xml).await;
-            }
-        });
+        true
     }
 
     /// Leaves the record being edited: commits it, or with Layout Setup's
@@ -1308,7 +1267,15 @@ impl App {
     /// The alert for fields (table, record) that fail validation.
     fn invalid(&mut self, errs: &[(u32, usize, engine::Invalid)]) {
         self.note_faults(errs);
-        let Some(d) = self.doc.as_ref() else { return };
+        let msg = self.faults_text(errs);
+        self.alert = Some((msg, errs.iter().all(|e| e.2.can_override)));
+    }
+
+    /// Why the fields (table, record) fail validation, a line for each.
+    fn faults_text(&self, errs: &[(u32, usize, engine::Invalid)]) -> String {
+        let Some(d) = self.doc.as_ref() else {
+            return String::new();
+        };
         let msg: Vec<String> = errs
             .iter()
             .map(|(t, r, e)| {
@@ -1354,7 +1321,7 @@ impl App {
                 format!("\u{201C}{name}\u{201D} {rule}")
             })
             .collect();
-        self.alert = Some((msg.join("\n"), errs.iter().all(|e| e.2.can_override)));
+        msg.join("\n")
     }
 
     /// Records of other files have changes not saved.
@@ -1578,6 +1545,7 @@ impl App {
         let open_files = self.busy_paths();
         let open_records = self.open_in_other_files();
         let open = self.open_ids();
+        let triggers_off = self.triggers_off();
         let d = self.doc.as_mut()?;
         let mut engine = self.engine.take()?;
         let before = d.related_cache.fingerprint(&d.db);
@@ -1594,7 +1562,7 @@ impl App {
             window,
             disk,
             finds: Vec::new(),
-            triggers: (!self.from_trigger).then_some(&d.triggers),
+            triggers: (!self.from_trigger && !triggers_off).then_some(&d.triggers),
             page_setup: d.page_setup,
             other_windows,
             raised: Vec::new(),
@@ -2416,7 +2384,9 @@ impl App {
         };
         // Before the record is made: a set not read yet would list it.
         let n = self.found(o).len();
+        let from = self.current_record();
         let Some(d) = self.doc.as_mut() else { return };
+        d.db.visited = from.map(|r| (t, r));
         let Some(r) = d.db.new_record(t) else {
             return;
         };
@@ -2661,6 +2631,14 @@ impl App {
         }
     }
 
+    /// The Script Workspace on script `id` (the debugger's Edit Script).
+    fn open_workspace_on(&mut self, id: u32) {
+        self.open_workspace();
+        if self.may_edit_scripts() {
+            self.workspace.show_script(id);
+        }
+    }
+
     /// The first field of the current layout's tab order, 0 without one.
     fn first_field(&self) -> Option<u64> {
         let l = self.doc.as_ref()?.layouts.get(self.layout)?;
@@ -2693,6 +2671,10 @@ impl App {
         let pos = self.current.get(&o).copied().unwrap_or(0);
         let mode = self.mode();
         let view = self.view;
+        // `$$` the last frame's calculations set are the file's.
+        if let (Some(e), Some(d)) = (self.engine.as_mut(), self.doc.as_mut()) {
+            e.take_globals(&mut d.db);
+        }
         let globals = self
             .engine
             .as_ref()
@@ -2707,30 +2689,23 @@ impl App {
         let Some(mut layout) = doc.layouts.get(self.layout).cloned() else {
             return;
         };
-        // ponytail: in List and Table view a popover stays where the layout
-        // has it; its button is in each row.
-        if let Some(p) = self.objs.popover.filter(|_| view == View::Form) {
-            let origin = ui.next_widget_position().to_vec2();
-            objects::place_popover(&mut layout, p, ui.clip_rect().translate(-origin));
-        }
+        // LAY-06: autosizing, in Browse and Find mode's form view. What is
+        // drawn, clicked and edited below follows the moved objects.
+        // ponytail: not in List view, where the specs measured nothing.
+        let down = if view == View::Form && mode != Mode::Preview {
+            let area = ui.clip_rect().size();
+            layout.resize((f64::from(area.x), f64::from(area.y)))
+        } else {
+            Vec::new()
+        };
         let layout = layout;
         if mode == Mode::Preview {
             self.pages = preview::draw(ui, doc, &layout, &found, &sort, self.page);
             self.page = self.page.min(self.pages.saturating_sub(1));
             return;
         }
-        let theme = doc
-            .db
-            .themes
-            .iter()
-            .find(|x| x.number == layout.theme)
-            .cloned()
-            // With the styles saved in the layout itself.
-            .map(|mut t| {
-                let own = fmp12::theme::Theme::parse_styles(&layout.styles_raw);
-                t.styles.extend(own);
-                t
-            });
+        // With the style changes the layout holds.
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &layout).map(|t| t.into_owned());
         let looks: Vec<Look> = layout
             .objects
             .iter()
@@ -2862,7 +2837,7 @@ impl App {
                 free.max.y = free.max.y.min(origin.y + shift(a) as f32 + dy);
             }
         }
-        let full = painter.clone();
+        let full = painter.with_clip_rect(window);
         let painter = painter.with_clip_rect(free);
         for (pi, p) in layout.parts.iter().enumerate() {
             if flowed.contains(&pi) {
@@ -2879,7 +2854,8 @@ impl App {
                     &fmp12::theme::ObjectStyle::parse(&p.style_raw),
                 );
                 // A pinned part hides what scrolls under it.
-                if let Some(c) = pl.background.or(pinned.map(|_| bg)) {
+                let gradient = pl.fx.gradient.is_some().then_some(Color32::TRANSPARENT);
+                if let Some(c) = pl.background.or(pinned.map(|_| bg)).or(gradient) {
                     let (top, bottom) = if p.kind == 4 {
                         (p.top.min(flow_top), p.top + p.height + extra)
                     } else {
@@ -2890,6 +2866,7 @@ impl App {
                         origin + Vec2::new(layout.width as f32, bottom as f32 + dy),
                     );
                     painter.rect_filled(r, 0.0, c);
+                    pl.paint_under(painter, r, false);
                     if pinned.is_some() && pl.background.is_some() {
                         let r = Rect::from_x_y_ranges(beyond.clone(), r.y_range());
                         ui.painter().rect_filled(r, 0.0, c);
@@ -2931,6 +2908,7 @@ impl App {
                 Vec2::new(layout.width as f32, p.height as f32),
             );
             painter.rect_filled(r, 0.0, pl.background.unwrap_or(bg));
+            pl.paint_under(&painter, r, false);
         }
         // List view: the current record's band highlighted, with
         // FileMaker's dark bar on its left; a click selects a record.
@@ -2960,6 +2938,8 @@ impl App {
                 && let p = phone::to_global(ui).inverse() * g
                 && resp.rect.contains(p)
                 && free.contains(p)
+                // Not through the open popover, over other rows.
+                && !(self.objs.popover.and(self.objs.popover_box)).is_some_and(|r| r.contains(p))
             {
                 let y = (p.y - origin.y) as f64;
                 clicked_row = body_y.iter().position(|t| y >= *t && y < t + bh);
@@ -3009,6 +2989,7 @@ impl App {
                 frames,
                 plain,
                 record: rec,
+                at: (t, layout_to, rec),
                 current: rec == record,
                 globals: &globals,
                 layout_to,
@@ -3052,6 +3033,7 @@ impl App {
             })
         };
         let mut clicked_tab = None;
+        let mut spoken: Vec<accessibility::Spoken> = Vec::new();
         // Portal rows drawn: (occurrence, table, record id).
         let mut rows_shown: Vec<(u32, u32, u32, u64)> = Vec::new();
         // A field of the layout's own record entered: no portal row is active.
@@ -3094,17 +3076,61 @@ impl App {
                 continue;
             }
             let ab = layout.absolute(o);
-            let pinned = pin(ab.top);
-            // A pinned part's objects are not cut by its own edges.
-            ui.set_clip_rect(if pinned.is_some() { window } else { free });
-            let in_body = ab.top >= btop && ab.top < btop + bh;
+            // The part it is in: the one it was drawn in, before autosizing.
+            let outer = anc
+                .last()
+                .and_then(|a| by_id.get(&a.id))
+                .copied()
+                .unwrap_or(i);
+            let home = ab.top - down.get(outer).unwrap_or(&0.0);
+            let pinned = pin(home);
+            // APP-09 v1.3 §2.7: the open popover and its contents, over
+            // everything, once, beside the button that opened it. `inner`:
+            // a row's object of a portal in the popover, placed by it.
+            let over = (self.objs.popover)
+                .filter(|p| objects::popover_of(&layout, o) == Some(*p))
+                .and_then(|p| by_id.get(&p))
+                .map(|&i| &layout.objects[i]);
+            let holder = anc.iter().find(|a| matches!(a.kind, 9 | 15));
+            let inner = prow.is_some() && o.kind != 15 && holder.is_some_and(|a| a.kind == 9);
+            let mut at = Vec2::ZERO;
+            let mut placed = None;
+            if let Some(p) = over {
+                let Some(b) = self.objs.opener else {
+                    continue;
+                };
+                // Its own portal's rows: the opener's only.
+                if !inner && prow.is_some_and(|w| (w.outer, w.rec) != b.at) {
+                    continue;
+                }
+                ui.set_clip_rect(window);
+                if o.id == p.id {
+                    placed = self.objs.place_popover(ui, o, window);
+                }
+                let Some((to, clip)) = self.objs.popover_inside(p, window) else {
+                    continue;
+                };
+                let pb = layout.absolute(p);
+                at = to - origin.to_vec2() - Vec2::new(pb.left as f32, pb.top as f32);
+                if placed.is_none() {
+                    ui.set_clip_rect(clip);
+                }
+            } else {
+                // A pinned part's objects are not cut by its own edges.
+                ui.set_clip_rect(if pinned.is_some() { window } else { free });
+            }
+            let in_body = home >= btop && home < btop + bh;
             // In List view an object of the body or of a flowed
             // sub-summary is drawn in each of its part's rows.
             let in_flow = flowed.iter().copied().find(|&i| {
                 let p = &layout.parts[i];
                 ab.top >= p.top && ab.top < p.top + p.height
             });
-            let instances: Vec<(f64, Option<usize>)> = if let Some(w) = prow {
+            let instances: Vec<(f64, Option<usize>)> = if over.is_some() && !inner {
+                let b = self.objs.opener.map(|b| b.at);
+                let rec = prow.map_or(b.and_then(|b| b.0), |w| w.rec);
+                vec![(f64::from(at.y), rec)]
+            } else if let Some(w) = prow {
                 vec![(w.dy, w.rec)]
             } else if list && (in_body || in_flow.is_some()) {
                 let (part, top) = match in_flow {
@@ -3120,24 +3146,42 @@ impl App {
                 vec![(0.0, record)]
             } else {
                 let dy = pinned.unwrap_or(0.0) as f64;
-                vec![(shift(ab.top) - ab.top + dy, record)]
+                vec![(shift(home) - home + dy, record)]
             };
             // A portal row's object: its calculations in the row's record.
             let (ct, cto) = prow.map_or((t, layout_to), |w| (w.table, w.to));
-            let dx = prow.map_or(0.0, |w| w.dx);
-            let painter = if pinned.is_some() { &full } else { &painter };
-            let painter = prow.map_or_else(|| painter.clone(), |w| painter.with_clip_rect(w.clip));
+            let dx = match prow {
+                Some(w) if over.is_none() || inner => w.dx,
+                _ => at.x,
+            };
+            let painter = match (over, pinned) {
+                (Some(_), _) => ui.painter(),
+                (None, Some(_)) => &full,
+                (None, None) => &painter,
+            };
+            let clip = prow.filter(|_| over.is_none() || inner).map(|w| w.clip);
+            let painter = clip.map_or_else(|| painter.clone(), |c| painter.with_clip_rect(c));
+            // §2.7 (B26): a popover button beyond the layout's width, as
+            // designed, is not shown.
+            if o.kind == 14
+                && let Some(l) = doc.layouts.get(self.layout)
+                && (l.objects.get(i)).is_some_and(|o| l.absolute(o).left >= l.width)
+            {
+                continue;
+            }
             for (dy, rec) in instances {
                 let r = Rect::from_min_max(
                     origin + Vec2::new(ab.left as f32 + dx, (ab.top + dy) as f32),
                     origin + Vec2::new(ab.right as f32 + dx, (ab.bottom + dy) as f32),
                 );
+                let r = placed.unwrap_or(r);
                 // The layout's record (a portal row's record is `rec`).
                 let lrec = prow.map_or(rec, |w| w.outer);
-                let owner = |doc: &Doc| match prow {
-                    Some(w) => Some((w.table, w.rec)),
-                    None => owner_of(doc, o, t, layout_to, rec),
+                let row_ctx = |rec| DrawCtx {
+                    at: (ct, cto, prow.map_or(rec, |w| w.rec)),
+                    ..row_ctx(rec)
                 };
+                let owner = |doc: &Doc| owner_of(doc, o, ct, cto, prow.map_or(rec, |w| w.rec));
                 let seen = (cto == layout_to).then_some(found_set);
                 let oc = objects::context(ct, cto, rec, seen);
                 let find = mode == Mode::Find;
@@ -3165,7 +3209,7 @@ impl App {
                 // rectangle outlined in dots.
                 let rotated = r;
                 let turned = (browse && prow.is_none())
-                    .then(|| turned_field(ui, doc, o, (t, layout_to, rec), r))
+                    .then(|| turned_field(ui, doc, &row_ctx(rec), o, r))
                     .flatten();
                 let editing = turned
                     .as_ref()
@@ -3192,7 +3236,7 @@ impl App {
                 // LAY-04 v1.2 §2.6: the object's own hover, pressed and
                 // focus rules (a button's from its theme and style too).
                 let state = browse
-                    .then(|| object_state(ui, doc, theme.as_ref(), o, (ct, cto, rec), r))
+                    .then(|| object_state(ui, doc, theme.as_ref(), &row_ctx(lrec), o, r))
                     .flatten();
                 // LAY-05 v1.2 §2.5: conditional formatting applies in
                 // Find mode too, `Self` being the typed request; it stays
@@ -3201,7 +3245,7 @@ impl App {
                 let cond_look;
                 let lk = if (browse || find) && !o.conditions.is_empty() {
                     let v = if find {
-                        objects::request_value(&doc.db, o, t, &self.request)
+                        objects::request_value(&doc.db, o, layout_to, &self.request)
                     } else {
                         objects::object_value(doc, o, owner(doc), &row_ctx(lrec))
                     };
@@ -3214,14 +3258,31 @@ impl App {
                 } else {
                     lk
                 };
+                if (browse || find) && accessibility::speaks(o) {
+                    spoken.push(accessibility::Spoken {
+                        o,
+                        rect: r,
+                        calc: (ct, cto, rec),
+                        outer: (t, layout_to, lrec),
+                        owner: owner(doc),
+                        widget: None,
+                    });
+                }
                 match o.kind {
                     // Popovers, slide controls, web viewers, charts and
                     // buttons: the app's own painting (not in LAY-08's
                     // display list yet).
-                    14 => objects::popover_button(ui, &painter, doc, o, lk, r, &mut self.objs, oc),
-                    15 => {
-                        objects::popover(ui, &painter, doc, &layout, o, lk, r, &mut self.objs, oc)
+                    14 => {
+                        // Under the navigation part, and the body's top for
+                        // a button in the body.
+                        let mut top = if pinned.is_some() { window } else { free }.top();
+                        if in_body || in_flow.is_some() {
+                            top = top.max(origin.y + btop.min(flow_top) as f32);
+                        }
+                        let at = ((lrec, rec), lrec == record, top);
+                        objects::popover_button(ui, &painter, doc, o, lk, r, &mut self.objs, oc, at)
                     }
+                    15 => objects::popover(ui, &painter, doc, o, lk, r, &self.objs, oc),
                     16 => objects::slide_control(ui, &painter, &layout, o, lk, r, &mut self.tabs),
                     13 if objects::web_viewer(
                         ui,
@@ -3236,7 +3297,7 @@ impl App {
                             || mode == Mode::Find
                                 && o.external
                                     .is_some_and(|e| e.1 & fmp12::layouts::web::FIND_MODE != 0))
-                        .then_some((layout.id, o.id, dy as i64)),
+                        .then_some((layout.id, o.id, if over.is_some() { 0 } else { dy as i64 })),
                     ) => {}
                     // Tab control: one clickable tab per panel. The app's own
                     // painting: tab panels are not in LAY-08's display list.
@@ -3348,11 +3409,11 @@ impl App {
                             .map(|_| related.len().saturating_sub(skip))
                             .filter(|n| *n < nshown);
                         // Equal rows inside the border.
-                        let bw = display::style(lk, o.kind).border.map_or(0.0, |s| s.width);
-                        let row_h = (o.bounds.bottom - o.bounds.top - 2.0 * bw) / nrows as f64;
+                        let [bt, br, bb, bl] = lk.insets().map(f64::from);
+                        let row_h = (o.bounds.bottom - o.bounds.top - bt - bb) / nrows as f64;
                         // Windows' scroll column; the rows' fields are cut
                         // at its edge (VIS-01 §6).
-                        let rows_right = chrome::portal_bar(&painter, o, r, bw as f32);
+                        let rows_right = chrome::portal_bar(&painter, o, r, br as f32);
                         // Without the scroll bar option the wheel scrolls
                         // the layout (FileMaker 26).
                         if mode == Mode::Browse && o.portal_flags & pf::SCROLL_BAR != 0 {
@@ -3362,8 +3423,10 @@ impl App {
                                 // The field being edited in it is left first,
                                 // this frame; its row goes on the next.
                                 if let Some(f) = toolbar::last_focus(ui.ctx())
-                                    && f.record.is_some_and(|x| x.0 == ptable)
                                     && ui.memory(|m| m.has_focus(f.id))
+                                    && focused_object(ui.ctx())
+                                        .and_then(|id| layout.objects.get(*by_id.get(&id)?))
+                                        .is_some_and(|x| ancestors(x).iter().any(|a| a.id == o.id))
                                 {
                                     ui.memory_mut(|m| m.surrender_focus(f.id));
                                     wanted = Some(to);
@@ -3390,16 +3453,39 @@ impl App {
                             .copied()
                             .filter(|&j| ancestors(&layout.objects[j]).iter().any(|a| a.id == o.id))
                             .collect();
+                        let style = fmp12::theme::ObjectStyle::parse(&o.style_raw);
                         let mut jobs = Vec::new();
                         for row in 0..nshown {
-                            let from_top = bw + (row as f64 - cut) * row_h;
+                            let from_top = bt + (row as f64 - cut) * row_h;
                             let related_rec = related.get(skip + row).copied();
+                            let rid = related_rec
+                                .and_then(|x| Some(doc.db.table(ptable)?.records.get(x)?.id));
+                            let active = mode == Mode::Browse
+                                && rid.is_some_and(|id| {
+                                    self.m8.portal_row == Some((pto, ptable, id, o.id))
+                                });
+                            let row_look =
+                                look::portal_row(theme.as_ref(), &style, skip + row, active);
+                            if let Some(l) = &row_look {
+                                let y = r.top() + from_top as f32;
+                                let band = Rect::from_x_y_ranges(
+                                    r.left() + bl as f32..=rows_right,
+                                    y..=y + row_h as f32,
+                                );
+                                let inside = Rect::from_x_y_ranges(
+                                    band.x_range(),
+                                    r.top() + bt as f32..=r.bottom() - bb as f32,
+                                );
+                                let p =
+                                    painter.with_clip_rect(painter.clip_rect().intersect(inside));
+                                l.paint_box(&p, band);
+                            }
                             // Rows start inside the border, their objects too.
                             let y0 = r.top() + from_top as f32;
                             let child_rect = |c: &fmp12::layouts::LayoutObject| {
                                 Rect::from_min_size(
                                     egui::pos2(
-                                        r.left() + (bw + c.bounds.left) as f32,
+                                        r.left() + (bl + c.bounds.left) as f32,
                                         y0 + c.bounds.top as f32,
                                     ),
                                     Vec2::new(
@@ -3417,6 +3503,17 @@ impl App {
                                     ui.set_clip_rect(clip.intersect(painter.clip_rect()));
                                     for &ci in &children {
                                         let c = &layout.objects[ci];
+                                        if accessibility::speaks(c) {
+                                            let id = ("portal_new", o.id, c.id);
+                                            spoken.push(accessibility::Spoken {
+                                                o: c,
+                                                rect: child_rect(c),
+                                                calc: (ptable, pto, None),
+                                                outer: (t, layout_to, rec),
+                                                owner: Some((ptable, None)),
+                                                widget: Some(ui.scope_id().with(id)),
+                                            });
+                                        }
                                         let made = new_portal_row(
                                             ui,
                                             doc,
@@ -3427,7 +3524,7 @@ impl App {
                                             related.is_empty(),
                                         );
                                         match made {
-                                            Some(true) => typed(ui, ptable, &mut self.dirty),
+                                            Some(true) => typed(ui.ctx(), ptable, &mut self.dirty),
                                             Some(false) => self.messages.push((
                                                 String::new(),
                                                 tr("This operation could not be completed because the target field is not modifiable.")
@@ -3442,15 +3539,14 @@ impl App {
                                 (None, _) => continue,
                             };
                             // APP-07 §2.2: a click outside the row's fields selects it.
-                            let rid =
-                                rr.and_then(|x| Some(doc.db.table(ptable)?.records.get(x)?.id));
                             if let Some(id) = rid.filter(|_| mode == Mode::Browse) {
                                 let band = Rect::from_min_size(
                                     egui::pos2(r.left(), y0),
                                     Vec2::new(r.width(), row_h as f32),
                                 )
                                 .intersect(r);
-                                if self.m8.portal_row == Some((pto, ptable, id, o.id)) {
+                                // A theme without row looks: BaseCraft's tint.
+                                if active && row_look.is_none() {
                                     let tint = Color32::from_rgba_unmultiplied(0, 90, 180, 40);
                                     painter.rect_filled(band, 0.0, tint);
                                 }
@@ -3473,7 +3569,7 @@ impl App {
                             // record, after the row bands (a button wins
                             // over the band's click).
                             let w = PortalRow {
-                                dx: bw as f32,
+                                dx: dx + bl as f32,
                                 dy: dy + from_top,
                                 table: ptable,
                                 to: pto,
@@ -3490,16 +3586,15 @@ impl App {
                             let focus = toolbar::last_focus(ui.ctx())
                                 .filter(|f| ui.memory(|m| m.has_focus(f.id)))
                                 .filter(|f| {
-                                    let Some((ft, r, key)) = f.record else {
+                                    let Some((_, _, key)) = f.record else {
                                         return false;
                                     };
                                     let rep = engine::split_rep_key(key).1;
-                                    let id = |j: usize| {
-                                        let o = layout.objects[j].id;
-                                        ui.scope_id().with(("field", o, r, rep))
-                                    };
-                                    (ft, Some(r)) == (ptable, rr)
-                                        && inside.iter().any(|&j| id(j) == f.id)
+                                    let row = row_key(rec, layout_to, (ptable, pto, rr));
+                                    inside.iter().any(|&j| {
+                                        field_id(ui.scope_id(), layout.objects[j].id, row, rep)
+                                            == f.id
+                                    })
                                 });
                             if let Some(id) = id {
                                 if let Some(f) = focus {
@@ -3518,6 +3613,12 @@ impl App {
                                 rows_shown.push((pto, ptable, id, o.id));
                             }
                         }
+                        // An open popover of the rows: over everything.
+                        let (last, jobs): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|j| {
+                            let p = objects::popover_of(&layout, &layout.objects[j.0]);
+                            over.is_none() && p.is_some() && p == self.objs.popover
+                        });
+                        queue.extend(last);
                         for j in jobs.into_iter().rev() {
                             queue.push_front(j);
                         }
@@ -3587,14 +3688,7 @@ impl App {
                                 if !live {
                                     return s.to_string();
                                 }
-                                // LAY-09 §2.2 (M02, M03), v1.11 §2.1.3–
-                                // §2.1.4: symbols (the page number `?`)
-                                // and layout calculations.
-                                let s = s.replace("{{1015}}", "?");
-                                let s =
-                                    print::placeholders(&doc.db, o, &s, cto, rec, Some(found_set));
-                                let by_name = o.merges_names();
-                                merge_fields(doc, &globals, &s, by_name, cto, rec, found_set)
+                                live_words(doc, &globals, o, s, cto, rec, found_set)
                             });
                             continue;
                         }
@@ -3637,6 +3731,20 @@ impl App {
             }
         }
         ui.set_clip_rect(window);
+        // APP-13 §2.6: the objects' titles, helps and labels, once every
+        // widget is drawn.
+        let words = |o: &fmp12::layouts::LayoutObject, cto: u32, rec: Option<usize>| {
+            let s = o.text.as_deref().unwrap_or_default();
+            if o.live_text() {
+                live_words(doc, &globals, o, s, cto, rec, found_set)
+            } else {
+                s.to_string()
+            }
+        };
+        for s in &spoken {
+            let find = mode == Mode::Find;
+            accessibility::speak(ui, doc, &layout, s, find, &globals, found_set, &words);
+        }
         if let Some(i) = clicked_row.filter(|i| *i != pos) {
             self.go_to(i);
         }
@@ -3659,16 +3767,8 @@ impl App {
         if tabbed {
             objects::focus_taken(ui.ctx());
         }
+        objects::close_popover_on_click(ui, &mut self.objs);
         if browse {
-            objects::close_popover_on_click(ui, &mut self.objs);
-            // Going to another layout (a button in the popover) closes it.
-            if self
-                .objs
-                .popover
-                .is_some_and(|p| !layout.objects.iter().any(|o| o.id == p))
-            {
-                self.objs.popover = None;
-            }
             for (id, ev) in &self.obj_events {
                 if *ev == event::OBJECT_ENTER {
                     self.objs.focus = Some(*id);
@@ -3737,7 +3837,7 @@ impl App {
         let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_mut()) else {
             return;
         };
-        ds.theme_actions(d);
+        self.dirty |= ds.theme_actions(d);
         if std::mem::take(&mut ds.open_addons) {
             self.open_addons();
             return;
@@ -3863,11 +3963,31 @@ fn draw_text(
     }
 }
 
+/// Text object `o`'s text `s` as Browse and Find mode show it. LAY-09
+/// §2.2 (M02, M03), v1.11 §2.1.3–§2.1.4: symbols (the page number `?`)
+/// and layout calculations, then merge fields.
+fn live_words(
+    doc: &Doc,
+    globals: &Globals,
+    o: &fmp12::layouts::LayoutObject,
+    s: &str,
+    cto: u32,
+    rec: Option<usize>,
+    found_set: engine::FoundSet,
+) -> String {
+    let s = s.replace("{{1015}}", "?");
+    let s = print::placeholders(&doc.db, o, &s, cto, rec, Some(found_set));
+    let by_name = o.merges_names();
+    merge_fields(doc, globals, &s, by_name, cto, rec, found_set, None)
+}
+
 /// Replaces `<<Field>>` and `<<TO::Field>>` merge fields in layout text.
 /// LAY-09 v1.6 §2.5 (P07): only the stored identifier form is merged
 /// unless `by_name` ([`fmp12::layouts::LayoutObject::merges_names`]); a
 /// name form is then drawn as text. `found_set`: the window's found set, what
-/// a summary field summarises.
+/// a summary field summarises, unless `summary` gives its text (Preview:
+/// over the records of the part's group).
+#[allow(clippy::too_many_arguments)]
 fn merge_fields(
     doc: &Doc,
     globals: &Globals,
@@ -3876,6 +3996,7 @@ fn merge_fields(
     layout_to: u32,
     rec: Option<usize>,
     found_set: engine::FoundSet,
+    summary: Option<&dyn Fn((u64, u64, u64)) -> String>,
 ) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -3906,6 +4027,11 @@ fn merge_fields(
         };
         let value = found.and_then(|(to, f)| {
             let tbl = doc.db.table_of(to)?;
+            if let Some(text) = summary
+                && tbl.field(f)?.kind == fmp12::schema::FieldKind::Summary
+            {
+                return Some(text((to.into(), f.into(), 1)));
+            }
             // A related summary field: over the related records.
             let related;
             let (r, set) = if to == layout_to {
@@ -3932,8 +4058,10 @@ fn merge_fields(
 /// `$$` variables of the script engine, by (lower-case name, repetition).
 pub(crate) type Globals = std::collections::HashMap<(String, i64), calc::Value>;
 
-/// Table and record whose value a field object shows: the layout's own
-/// record, or the first related record for a field of another occurrence.
+/// Table and record whose value a field object shows, seen from record
+/// `rec` of occurrence `layout_to` (table `t`), the layout's or the portal
+/// row's: that record, or the first related one for a field of another
+/// occurrence.
 fn owner_of(
     doc: &Doc,
     o: &fmp12::layouts::LayoutObject,
@@ -4146,6 +4274,9 @@ impl script::Host for AppHost<'_> {
     ) -> Result<engine::import::FolderSource, u32> {
         self.disk.folder(path, o)
     }
+    fn file_target(&mut self, path: &str, folders: bool) -> Result<std::path::PathBuf, u32> {
+        self.disk.target(path, folders)
+    }
     fn file_write(&mut self, path: &str, data: &[u8], folders: bool) -> Result<(), u32> {
         self.disk.write(path, data, folders)
     }
@@ -4191,6 +4322,9 @@ struct DrawCtx<'a> {
     plain: bool,
     /// The layout's record behind this instance (a list row's).
     record: Option<usize>,
+    /// Where the object's fields and calculations are seen from: the
+    /// portal row's record, else the layout's.
+    at: At,
     /// This instance is in the current record's row: a field given the
     /// focus by its object takes it here.
     current: bool,
@@ -4203,8 +4337,39 @@ struct DrawCtx<'a> {
     sort: &'a [(u32, Order)],
 }
 
-/// The script globals as a calculation's variables (read only).
-struct GlobalsEnv<'a>(&'a Globals);
+/// Table, occurrence and record.
+type At = (u32, u32, Option<usize>);
+
+/// What tells apart the instances of an object drawn on `at`, the layout
+/// (on occurrence `layout_to`) being on record `outer`: the row's record,
+/// not its field's (two rows can show one related record). Not `outer` in
+/// a master-detail portal: entering its row changes it.
+type RowKey = (Option<usize>, Option<usize>);
+
+fn row_key(outer: Option<usize>, layout_to: u32, (_, to, rec): At) -> RowKey {
+    (outer.filter(|_| to != layout_to), rec)
+}
+
+/// The editor of repetition `rep` of field object `o` in row `row`.
+fn field_id(scope: egui::Id, o: u64, row: RowKey, rep: u32) -> egui::Id {
+    scope.with(("field", o, row, rep))
+}
+
+impl DrawCtx<'_> {
+    fn row(&self) -> RowKey {
+        row_key(self.record, self.layout_to, self.at)
+    }
+
+    /// The portal row's record, to go back to its field (`keep_field`).
+    fn left_row(&self) -> Option<usize> {
+        let (t, _, rec) = self.at;
+        rec.filter(|_| (t, rec) != (self.table, self.record))
+    }
+}
+
+/// The script globals as a calculation's variables (read only), and
+/// `Get ( LayoutName )` when it is known.
+struct GlobalsEnv<'a>(&'a Globals, Option<&'a str>);
 
 impl engine::Env for GlobalsEnv<'_> {
     fn variable(&mut self, name: &str, repetition: usize) -> calc::Value {
@@ -4213,30 +4378,26 @@ impl engine::Env for GlobalsEnv<'_> {
             .unwrap_or_else(calc::Value::empty)
     }
     fn set_variable(&mut self, _: &str, _: usize, _: calc::Value) {}
-    fn get(&mut self, _: &str) -> Option<calc::Value> {
-        None
+    fn get(&mut self, flag: &str) -> Option<calc::Value> {
+        self.1
+            .filter(|_| flag.eq_ignore_ascii_case("LayoutName"))
+            .map(calc::Value::text)
     }
 }
 
 /// LAY-02 v1.19 §2.11: *Défini par calcul* in Browse mode: the field is
-/// entered while its calculation is true for record `rec`. Evaluated as
+/// entered while its calculation is true for its row's record. Evaluated as
 /// the user tries to enter it: an entered field (`editing`) stays
 /// entered; without a calculation the field is editable. v1.21: the same
 /// in Find mode (no record), an entry condition only.
-fn entry_allowed(
-    doc: &Doc,
-    c: &DrawCtx,
-    o: &fmp12::layouts::LayoutObject,
-    t: u32,
-    rec: Option<usize>,
-    editing: bool,
-) -> bool {
+fn entry_allowed(doc: &Doc, c: &DrawCtx, o: &fmp12::layouts::LayoutObject, editing: bool) -> bool {
     let Some(calc) = o.entry_calc.as_ref().filter(|_| !editing) else {
         return true;
     };
-    let mut env = GlobalsEnv(c.globals);
+    let mut env = GlobalsEnv(c.globals, None);
+    let (t, to, rec) = c.at;
     doc.db
-        .eval_tokens_in(calc, t, 0, rec, Some(&mut env))
+        .eval_tokens_in(calc, t, to, rec, Some(&mut env))
         .is_ok_and(|v| v.truth())
 }
 
@@ -4319,48 +4480,43 @@ fn draw_object(
 }
 
 /// LAY-04 v1.2 §2.6: the state Browse mode draws object `o` in (shown
-/// at `r` for record `rec`), with its style, when its own overrides have
-/// a rule for it (a button: when `theme`'s or its named style's rules
-/// change its look in it too): focus (one of its editors, as
-/// [`draw_field`] names them, has the focus), pressed (the mouse button
-/// down over it), hover (the pointer over it).
+/// at `r` in `c`'s row), with its style, when a rule of `theme`, its
+/// named style or its own overrides changes its look in it: focus (one of
+/// its editors, as [`draw_field`] names them, has the focus), pressed (the
+/// mouse button down over it), hover (the pointer over it).
 fn object_state(
     ui: &egui::Ui,
     doc: &Doc,
     theme: Option<&fmp12::theme::Theme>,
+    c: &DrawCtx,
     o: &fmp12::layouts::LayoutObject,
-    (t, layout_to, rec): (u32, u32, Option<usize>),
     r: Rect,
 ) -> Option<(u32, fmp12::theme::ObjectStyle)> {
-    use fmp12::layouts::kind;
-    let style = fmp12::theme::ObjectStyle::parse(&o.style_raw);
-    let button = matches!(o.kind, kind::BUTTON | kind::POPOVER_BUTTON);
-    let has = |s| look::has_state(&style, s) || button && look::state_differs(theme, &style, s);
-    if ![look::FOCUS, look::PRESSED, look::HOVER]
-        .into_iter()
-        .any(has)
-    {
+    let over = ui.rect_contains_pointer(r);
+    if !over && o.kind != 1 {
         return None;
     }
+    let style = fmp12::theme::ObjectStyle::parse(&o.style_raw);
+    let has = |s| look::state_differs(theme, &style, s);
     let focus = || {
         let (_, field, _) = o.field?;
-        let (ft, Some(record)) = owner_of(doc, o, t, layout_to, rec)? else {
+        let (t, to, rec) = c.at;
+        let (ft, Some(_)) = owner_of(doc, o, t, to, rec)? else {
             return None;
         };
         let reps = (doc.db.table(ft))
             .and_then(|x| x.field(field as u32))
             .map_or(1, engine::repetitions);
-        let id = |rep: u32| ui.scope_id().with(("field", o.id, record, rep));
+        let id = |rep: u32| field_id(ui.scope_id(), o.id, c.row(), rep);
         (1..=reps)
             .any(|rep| ui.memory(|m| m.has_focus(id(rep))))
             .then_some(())
     };
-    let over = ui.rect_contains_pointer(r);
-    let state = if has(look::FOCUS) && o.kind == 1 && focus().is_some() {
+    let state = if o.kind == 1 && focus().is_some() && has(look::FOCUS) {
         look::FOCUS
-    } else if has(look::PRESSED) && over && ui.input(|i| i.pointer.primary_down()) {
+    } else if over && ui.input(|i| i.pointer.primary_down()) && has(look::PRESSED) {
         look::PRESSED
-    } else if has(look::HOVER) && over {
+    } else if over && has(look::HOVER) {
         look::HOVER
     } else {
         return None;
@@ -4369,14 +4525,14 @@ fn object_state(
 }
 
 /// LAY-06 v1.8 (V30): for field object `o` turned by quarters, shown at
-/// `r` (its rotated rectangle) for record `rec`: the ids of its
+/// `r` (its rotated rectangle) in `c`'s row: the ids of its
 /// repetitions' editors (as [`draw_field`] names them), the one a click
 /// enters (its first shown repetition), and its unrotated size.
 fn turned_field(
     ui: &egui::Ui,
     doc: &Doc,
+    c: &DrawCtx,
     o: &fmp12::layouts::LayoutObject,
-    (t, layout_to, rec): (u32, u32, Option<usize>),
     r: Rect,
 ) -> Option<(Vec<egui::Id>, egui::Id, Vec2)> {
     if o.kind != 1 {
@@ -4385,7 +4541,8 @@ fn turned_field(
     let tenths = fmstore::themes::style_rotation(&o.style_raw);
     let q = fmstore::layouts::clockwise_quarters(tenths).filter(|q| *q != 0)?;
     let (_, field, first) = o.field?;
-    let (ft, Some(record)) = owner_of(doc, o, t, layout_to, rec)? else {
+    let (t, to, rec) = c.at;
+    let (ft, Some(_)) = owner_of(doc, o, t, to, rec)? else {
         return None;
     };
     let reps = doc
@@ -4393,7 +4550,7 @@ fn turned_field(
         .table(ft)
         .and_then(|x| x.field(field as u32))
         .map_or(1, engine::repetitions);
-    let id = |rep: u32| ui.scope_id().with(("field", o.id, record, rep));
+    let id = |rep: u32| field_id(ui.scope_id(), o.id, c.row(), rep);
     let ids = (1..=reps).map(id).collect();
     let size = if q % 2 == 1 {
         Vec2::new(r.height(), r.width())
@@ -4500,7 +4657,8 @@ fn portal_scrolled(ui: &egui::Ui, id: u64, r: Rect, rows_right: f32, row_h: f32,
 
 /// Whether Tab can give field `o` (its ancestors `anc`) the insertion
 /// point: [`draw_field`] draws an editor for it. A portal's field is
-/// judged on the first row, or is in the row that creates a record.
+/// judged on the first row showing a record of its table, or is in the row
+/// that creates a record.
 fn tab_stop(
     doc: &Doc,
     o: &fmp12::layouts::LayoutObject,
@@ -4526,7 +4684,10 @@ fn tab_stop(
                     && doc.db.creates_related(layout_to, pto).is_some()
                     && doc.db.table_of(pto).is_some_and(modifiable);
             }
-            doc.db.table_of(pto).map(|x| (x.id, rows.first().copied()))
+            doc.db.table_of(pto).and_then(|x| {
+                let owner = |&r| owner_of(doc, o, x.id, pto, Some(r));
+                rows.iter().filter_map(owner).find(|w| w.1.is_some())
+            })
         }
         _ => None,
     };
@@ -4578,7 +4739,18 @@ fn new_portal_row(
         display::put_editor(ui, at, lk.edit(&mut "").id(id));
         return None;
     }
-    display::put_editor(ui, at, lk.edit(&mut s).id(id));
+    let list = c.value_list.filter(|_| c.display == 1);
+    let keys = list.map(|_| controls::drop_keys(ui, id));
+    let e = display::put_editor(ui, at, lk.edit(&mut s).id(id));
+    let mut picked = false;
+    if let (Some(vl), Some(keys)) = (list, keys) {
+        let open = controls::drop_open(ui.ctx(), id);
+        let items = doc.drop_items(id, vl, open);
+        let field = (id, display::text_box(lk, c.kind, r), c.field_flags);
+        let v = controls::drop_list(ui, &e, field, (&items, ""), (&keys, false), |_| false);
+        picked = v.is_some() && s.is_empty();
+        s = v.filter(|_| picked).unwrap_or(s);
+    }
     if s.is_empty() {
         return None;
     }
@@ -4590,31 +4762,30 @@ fn new_portal_row(
     doc.db.set_values(t, nr, &[(field, s.clone())]);
     records::note_line(ui.ctx(), &doc.db, (t, nr), None);
     // The new row's field (as `draw_field` names it), the cursor after the text.
-    let to_id = ui.scope_id().with(("field", c.id, nr, (rep as u32).max(1)));
+    let row = row_key(Some(record), from, (t, to, Some(nr)));
+    let to_id = field_id(ui.scope_id(), c.id, row, (rep as u32).max(1));
     let mut st = egui::TextEdit::load_state(ui.ctx(), to_id).unwrap_or_default();
     let end = egui::text::CCursor::new(s.chars().count());
     st.cursor
         .set_char_range(Some(egui::text::CCursorRange::one(end)));
     st.store(ui.ctx(), to_id);
     ui.memory_mut(|m| m.request_focus(to_id));
+    if picked {
+        controls::drop_entered(ui.ctx(), to_id);
+    }
     Some(true)
 }
 
-/// Field object `o` of record `rec` is the one to focus
+/// Field object `o` in `c`'s row is the one to focus
 /// ([`objects::focus_id`]): asked for once.
-fn focus_wanted(
-    ctx: &egui::Context,
-    c: &DrawCtx,
-    o: &fmp12::layouts::LayoutObject,
-    rec: usize,
-) -> bool {
+fn focus_wanted(ctx: &egui::Context, c: &DrawCtx, o: &fmp12::layouts::LayoutObject) -> bool {
     let (wanted, row) = ctx.data(|d| {
         (
             d.get_temp::<u64>(objects::focus_id()),
             d.get_temp::<usize>(objects::focus_row_id()),
         )
     });
-    let mine = c.current && wanted == Some(o.id) && row.is_none_or(|r| r == rec);
+    let mine = c.current && wanted == Some(o.id) && row.is_none_or(|r| Some(r) == c.at.2);
     if mine {
         objects::focus_taken(ctx);
     }
@@ -4623,16 +4794,39 @@ fn focus_wanted(
 
 /// One repetition of a field object.
 /// The field object being edited, as scripts see it (CAL-34): its text
-/// edit, the field with its occurrence and repetition, the object's name.
+/// edit, the field with its occurrence and repetition, the object's name;
+/// the object and its row's record.
 #[derive(Clone)]
-struct FocusedField(egui::Id, fmp12::scripts::FieldRef, String);
+struct FocusedField(
+    egui::Id,
+    fmp12::scripts::FieldRef,
+    String,
+    (u64, Option<usize>),
+);
 
 fn focused_key() -> egui::Id {
     egui::Id::NULL.with("bc_focused_field")
 }
 
-/// Remembers field object `o` (repetition `rep`) as the one being edited.
-fn note_focus(ctx: &egui::Context, id: egui::Id, o: &fmp12::layouts::LayoutObject, rep: u32) {
+/// The field object last edited, and the record of the row it was in.
+fn focused_object(ctx: &egui::Context) -> Option<u64> {
+    ctx.data(|d| d.get_temp::<FocusedField>(focused_key()))
+        .map(|f| f.3.0)
+}
+
+fn focused_row(ctx: &egui::Context) -> Option<usize> {
+    ctx.data(|d| d.get_temp::<FocusedField>(focused_key()))?.3.1
+}
+
+/// Remembers field object `o` (repetition `rep`) as the one being edited,
+/// in the row on record `row`.
+fn note_focus(
+    ctx: &egui::Context,
+    id: egui::Id,
+    o: &fmp12::layouts::LayoutObject,
+    rep: u32,
+    row: Option<usize>,
+) {
     let Some((to, field, _)) = o.field else {
         return;
     };
@@ -4641,7 +4835,8 @@ fn note_focus(ctx: &egui::Context, id: egui::Id, o: &fmp12::layouts::LayoutObjec
         field: field as u32,
         repetition: u16::try_from(rep).unwrap_or(1),
     };
-    ctx.data_mut(|d| d.insert_temp(focused_key(), FocusedField(id, f, o.name.clone())));
+    let f = FocusedField(id, f, o.name.clone(), (o.id, row));
+    ctx.data_mut(|d| d.insert_temp(focused_key(), f));
 }
 
 /// CAL-34: the field the user is in (it still has the keyboard), with its
@@ -4654,7 +4849,9 @@ fn app_focus(ctx: &egui::Context) -> Option<(fmp12::scripts::FieldRef, String, (
 
 /// What summary field `field` shows: the found set's value (FND-06 §2.3;
 /// a running one up to the record), or for a field of another occurrence,
-/// that of the records related to the layout's.
+/// that of the records related to the layout's. In a portal row, a field
+/// of the row's table: that of all the related records; of another one:
+/// that of the records related to the row's.
 fn summary_value(
     doc: &Doc,
     c: &DrawCtx,
@@ -4662,14 +4859,19 @@ fn summary_value(
     (t, rec, field): (u32, usize, u32),
 ) -> calc::Value {
     let to = o.field.map_or(0, |f| (f.0 & 0xFFF) as u32);
-    if t == c.table && (to == c.layout_to || !doc.db.is_related(c.layout_to, to)) {
+    let (at_t, at_to, at_rec) = c.at;
+    let own = to == at_to || t == at_t && !doc.db.is_related(at_to, to);
+    if own && at_to == c.layout_to {
         let (found, sort) = (c.found.records, c.found.sort);
         let shown = doc.shown(t, found, c.sort);
         return shown.sums.at(&doc.db, (t, field), rec, found, sort);
     }
-    let set = c
-        .record
-        .map_or_else(Vec::new, |r| doc.related(c.layout_to, r, to));
+    let (from, rec, to) = if own {
+        (c.layout_to, c.record, at_to)
+    } else {
+        (at_to, at_rec, to)
+    };
+    let set = rec.map_or_else(Vec::new, |r| doc.related(from, r, to));
     engine::summarize(&doc.db, t, field, &set, &set)
 }
 
@@ -4687,7 +4889,7 @@ fn drawn_value(
         return summary_value(doc, c, o, (t, rec, field));
     }
     let own = o.field.is_some_and(|f| (f.0 & 0xFFF) as u32 == c.layout_to);
-    let found = own.then_some(c.found);
+    let found = (own && c.at.1 == c.layout_to).then_some(c.found);
     doc.db.value_in(t, rec, field, rep, found)
 }
 
@@ -4726,10 +4928,10 @@ fn draw_field(
     ) {
         // A field set up as a button runs its action instead (`content`).
         (_, Mode::Browse, _) if o.button.is_some() => FieldEntry::ViewOnly,
-        (FieldEntry::Calculated, Mode::Browse, Some(rec)) => {
-            let id = ui.scope_id().with(("field", o.id, rec, rep));
+        (FieldEntry::Calculated, Mode::Browse, Some(_)) => {
+            let id = field_id(ui.scope_id(), o.id, c.row(), rep);
             let editing = ui.memory(|m| m.has_focus(id));
-            if entry_allowed(doc, c, o, t, Some(rec), editing) {
+            if entry_allowed(doc, c, o, editing) {
                 FieldEntry::Editable
             } else {
                 FieldEntry::ViewOnly
@@ -4751,11 +4953,8 @@ fn draw_field(
         (Mode::Find, _) if rep == 1 => {
             let plain = field;
             // Related fields: criteria keyed by their occurrence.
-            let field = o
-                .field
-                .map(|(to, _, _)| (to & 0xFFF) as u32)
-                .filter(|_| t != c.table)
-                .map_or(field, |to| engine::related_key(to, field));
+            let to = o.field.map_or(c.layout_to, |f| (f.0 & 0xFFF) as u32);
+            let field = script::criterion_key(&doc.db, c.layout_to, to, field);
             let s = request.entry(field).or_default();
             let id = ui.scope_id().with(("find", o.id, field));
             // LAY-02 v1.15 §2.11.1 (X46): a placeholder shown in Find mode
@@ -4771,7 +4970,7 @@ fn draw_field(
                 .placeholder
                 .as_ref()
                 .filter(|_| o.placeholder_in_find() && s.is_empty())
-                .map(|l| doc.db.eval_tokens(l, t, 0, None).to_text());
+                .map(|l| doc.db.eval_tokens(l, c.at.0, c.at.1, None).to_text());
             if let Some(ph) = &placeholder {
                 let mut l2 = lk.clone();
                 l2.color = lk.placeholder.unwrap_or(Color32::from_gray(170));
@@ -4782,9 +4981,7 @@ fn draw_field(
                 display::draw(painter, o, &l2, at, Some(ph), false);
             }
             // *Visualisable uniquement*: no entry.
-            if entry == FieldEntry::ViewOnly
-                || by_calc && !entry_allowed(doc, c, o, t, record, entered)
-            {
+            if entry == FieldEntry::ViewOnly || by_calc && !entry_allowed(doc, c, o, entered) {
                 text(painter, s, lk);
                 return;
             }
@@ -4816,6 +5013,13 @@ fn draw_field(
                     *s = v;
                 }
             } else {
+                // A drop-down list: typed in, or picked from its list.
+                let list = o.value_list.filter(|_| o.display == 1);
+                let list = list.map(|vl| {
+                    let open = controls::drop_open(ui.ctx(), id);
+                    doc.drop_items(id, vl, open)
+                });
+                let keys = list.as_ref().map(|_| controls::drop_keys(ui, id));
                 let before = menus::context::before_editor(ui, id);
                 let at = display::edit_rect(o, lk, r, s);
                 // *Sélectionnable uniquement*: selected, not typed in.
@@ -4835,6 +5039,16 @@ fn draw_field(
                     select_all_text(ui.ctx(), id, shown.chars().count());
                 }
                 menus::context::after_editor(ui, &e, before);
+                if let (Some(list), Some(keys)) = (&list, keys) {
+                    let at = (id, inner, o.field_flags);
+                    let typed = (&keys[..], e.changed() && entry != FieldEntry::Selectable);
+                    let pick =
+                        controls::drop_list(ui, &e, at, (list, s.as_str()), typed, |_| false);
+                    if let Some(v) = pick.filter(|_| entry != FieldEntry::Selectable) {
+                        set_cursor(ui.ctx(), id, v.chars().count());
+                        *s = v;
+                    }
+                }
                 let focus = toolbar::Focus {
                     id,
                     record: None,
@@ -4854,7 +5068,7 @@ fn draw_field(
                             find: Some(field),
                         },
                     );
-                    note_focus(ui.ctx(), id, o, rep);
+                    note_focus(ui.ctx(), id, o, rep, None);
                 }
             }
         }
@@ -4865,15 +5079,15 @@ fn draw_field(
         }
         (Mode::Browse, Some(rec)) if is_container => {
             let v = doc.db.value_rep(t, rec, field, rep);
-            // Scoped by object: a field shown twice is two widgets.
-            let drawn = ui.push_id(o.id, |ui| {
+            // Scoped by object and row: a field shown twice is two widgets.
+            let drawn = ui.push_id((o.id, c.row()), |ui| {
                 let target = (t, rec, field, rep);
                 if entry != FieldEntry::ViewOnly && !is_calc {
                     let id = container::id(ui, target);
-                    if focus_wanted(ui.ctx(), c, o, rec) {
+                    if focus_wanted(ui.ctx(), c, o) {
                         ui.memory_mut(|m| m.request_focus(id));
                     }
-                    let row = ((t, record) != (c.table, c.record)).then_some(rec);
+                    let row = c.left_row();
                     container::enter(ui, target, |ev| {
                         let x = egui::Id::NULL.with(("bc_exit", o.id));
                         if ev == event::OBJECT_EXIT {
@@ -4882,7 +5096,7 @@ fn draw_field(
                         events.push((o.id, ev));
                     });
                     if ui.memory(|m| m.has_focus(id)) {
-                        note_focus(ui.ctx(), id, o, rep);
+                        note_focus(ui.ctx(), id, o, rep, c.at.2);
                     }
                 }
                 container::draw(ui, painter, lk, r, &v, target)
@@ -4894,7 +5108,7 @@ fn draw_field(
                 if (t, Some(rec)) != (c.table, c.record) {
                     records::note_line(ui.ctx(), &doc.db, (t, rec), was);
                 }
-                *dirty = true;
+                typed(ui.ctx(), t, dirty);
             }
         }
         // Calculations, and fields the privileges make read-only.
@@ -4923,20 +5137,20 @@ fn draw_field(
             let placeholder = o
                 .placeholder
                 .as_ref()
-                .map(|l| doc.db.eval_tokens(l, t, 0, Some(rec)).to_text());
+                .map(|l| doc.db.eval_tokens(l, c.at.0, c.at.1, c.at.2).to_text());
             let tip = o
                 .tooltip
                 .as_ref()
-                .map(|l| doc.db.eval_tokens(l, t, 0, Some(rec)).to_text());
+                .map(|l| doc.db.eval_tokens(l, c.at.0, c.at.1, c.at.2).to_text());
             // Data formats show while the field is not being edited.
-            let edit_id = ui.scope_id().with(("field", o.id, rec, rep));
+            let edit_id = field_id(ui.scope_id(), o.id, c.row(), rep);
             let shown = if ui.memory(|m| m.has_focus(edit_id)) || controls::concealed(o) {
                 None
             } else {
                 let stored = doc.db.stored_rep(t, rec, field, rep);
                 objects::formatted(doc, o, &doc.db.value_rep(t, rec, field, rep), stored)
             };
-            if focus_wanted(ui.ctx(), c, o, rec) {
+            if focus_wanted(ui.ctx(), c, o) {
                 ui.memory_mut(|m| m.request_focus(edit_id));
             }
             // APP-12 §2.3: a Find/Replace match, selected in the field.
@@ -4959,16 +5173,18 @@ fn draw_field(
             // A closed list needs them only when it shows other texts than the
             // values: they are read again after each change of the data.
             let button = edit_id.with("list_button");
-            let open = ui
-                .data(|d| d.get_temp::<egui::Id>(button))
-                .is_some_and(|id| {
-                    let click = ui.ctx().read_response(id);
-                    egui::ComboBox::is_open(ui.ctx(), id) || click.is_some_and(|r| r.clicked())
-                });
+            // A drop-down list is typed in, its list under it.
+            let drops = o.display == 1 && o.value_list.is_some();
+            let open = controls::drop_open(ui.ctx(), edit_id)
+                || ui
+                    .data(|d| d.get_temp::<egui::Id>(button))
+                    .is_some_and(|id| {
+                        let click = ui.ctx().read_response(id);
+                        egui::ComboBox::is_open(ui.ctx(), id) || click.is_some_and(|r| r.clicked())
+                    });
             let choices = match (o.display, o.value_list) {
-                (1 | 2, Some(vl)) if !open && !doc.db.shows_second_only(vl) => {
-                    Some(Default::default())
-                }
+                (1, Some(vl)) => Some(doc.drop_items(edit_id, vl, open)),
+                (2, Some(vl)) if !open && !doc.db.shows_second_only(vl) => Some(Default::default()),
                 (1..=4, Some(vl)) => Some(doc.list_items(vl)),
                 _ => None,
             };
@@ -4991,7 +5207,7 @@ fn draw_field(
                 && (ui.memory(|m| m.has_focus(edit_id))
                     || ui.data(|d| d.get_temp::<bool>(list_id)).unwrap_or(false))
             {
-                let typed = doc.db.value_rep(t, rec, field, rep).to_text();
+                let typed = doc.db.field_text(t, rec, field, rep);
                 doc.completions(t, field, &typed)
             } else {
                 Vec::new()
@@ -5027,9 +5243,14 @@ fn draw_field(
                 doc.related_cache.refresh(&doc.db);
             }
             let choices = choices.map(|c| match (&editable, o.value_list) {
-                (Some(_), Some(vl)) if open || o.display > 2 => doc.list_items(vl),
+                (Some(_), Some(vl)) if !drops && (open || o.display > 2) => doc.list_items(vl),
                 _ => c,
             });
+            let (choices, dropped) = if drops {
+                (None, choices)
+            } else {
+                (choices, None)
+            };
             let mut changed = false;
             let mut left = false;
             // LAY-03 v1.12 V66: under the system's settings a date, time
@@ -5075,7 +5296,7 @@ fn draw_field(
                             {
                                 picked = Some(v);
                             }
-                        } else if o.display == 2 && entry == FieldEntry::Selectable && !prohibited {
+                        } else if entry == FieldEntry::Selectable && !prohibited {
                             // LAY-02 v1.17 §2.11.2: a selectable-only pop-up
                             // menu is entered by a click (focus ring), no
                             // menu opens.
@@ -5089,7 +5310,7 @@ fn draw_field(
                                 events.push((o.id, event::OBJECT_ENTER));
                             }
                             if r.has_focus() {
-                                note_focus(ui.ctx(), edit_id, o, rep);
+                                note_focus(ui.ctx(), edit_id, o, rep, c.at.2);
                                 painter.rect_stroke(
                                     r.rect,
                                     lk.radius,
@@ -5098,33 +5319,8 @@ fn draw_field(
                                 );
                             }
                         } else {
-                            // A drop-down list without "Include arrow icon"
-                            // looks like an edit box (the field's own look).
-                            let plain = o.display == 1
-                                && o.field_flags & fmp12::layouts::field_flags::ARROW == 0;
-                            // v1.17 §2.11.2: a selectable-only drop-down list
-                            // is entered by the click that opens it.
                             let r = ui.put(inner, |ui: &mut egui::Ui| {
-                                if plain {
-                                    let w = &mut ui.visuals_mut().widgets;
-                                    for v in [
-                                        &mut w.inactive,
-                                        &mut w.hovered,
-                                        &mut w.active,
-                                        &mut w.open,
-                                    ] {
-                                        v.weak_bg_fill = Color32::TRANSPARENT;
-                                        v.bg_stroke = Stroke::NONE;
-                                        v.fg_stroke.color = lk.color;
-                                    }
-                                }
-                                let combo = egui::ComboBox::from_id_salt(("vl", o.id, rec, rep));
-                                let combo = if plain {
-                                    combo.icon(|_, _, _, _| {})
-                                } else {
-                                    combo
-                                };
-                                let shown = combo
+                                let shown = egui::ComboBox::from_id_salt(("vl", edit_id))
                                     .selected_text(egui::RichText::new(label(s)).font(lk.font()))
                                     .width(inner.width())
                                     .show_ui(ui, |ui| {
@@ -5132,38 +5328,15 @@ fn draw_field(
                                         if !open {
                                             ui.ctx().request_discard("the list's values");
                                         }
-                                        let pick = controls::list_rows(ui, list, s, label);
+                                        let pick = controls::list_rows(ui, list, s, None, label).0;
                                         picked = pick.or(picked.take());
-                                        if allow_other || editable.is_some() {
-                                            ui.separator();
-                                        }
-                                        let other = controls::item(controls::Ask::Other);
-                                        if allow_other
-                                            && ui.selectable_label(false, other).clicked()
-                                        {
-                                            let cur = if values.contains(s) {
-                                                String::new()
-                                            } else {
-                                                s.clone()
-                                            };
-                                            controls::open(
-                                                ui.ctx(),
-                                                ask_id,
-                                                controls::Ask::Other,
-                                                cur,
-                                            );
-                                        }
-                                        let edit = controls::item(controls::Ask::EditValues);
-                                        if editable.is_some()
-                                            && ui.selectable_label(false, edit).clicked()
-                                        {
-                                            controls::open(
-                                                ui.ctx(),
-                                                ask_id,
-                                                controls::Ask::EditValues,
-                                                values.join("\n"),
-                                            );
-                                        }
+                                        let more = (allow_other, editable.is_some());
+                                        controls::more_items(
+                                            ui,
+                                            ask_id,
+                                            more,
+                                            (values, s.as_str()),
+                                        );
                                     });
                                 ui.data_mut(|d| d.insert_temp(button, shown.response.id));
                                 shown.response
@@ -5187,6 +5360,12 @@ fn draw_field(
                     }
                     None => {
                         let focused = ui.memory(|m| m.has_focus(edit_id));
+                        let keys = dropped.as_ref().map(|_| controls::drop_keys(ui, edit_id));
+                        // Showing only its second field, a list names the
+                        // value there while the field is not entered.
+                        let named = (dropped.as_ref().filter(|_| !focused))
+                            .and_then(|l| Some((l.1.get(&*s)?.clone(), None)));
+                        let shown = named.or(shown);
                         let held = system_edit(ui, edit_id, s, sys_loc.as_ref());
                         if let Some(ph) = placeholder.as_ref().filter(|_| s.is_empty()) {
                             let mut l2 = lk.clone();
@@ -5320,6 +5499,43 @@ fn draw_field(
                         };
                         let size = lk.font().size;
                         menus::context::offer_field(&r, focus, field, info.as_ref(), size);
+                        if let (Some(list), Some(keys)) = (&dropped, keys) {
+                            let more = (allow_other, editable.is_some());
+                            let pick = controls::drop_list(
+                                ui,
+                                &r,
+                                (edit_id, inner, o.field_flags),
+                                (list, s.as_str()),
+                                (&keys, r.changed() && entry != FieldEntry::Selectable),
+                                |ui| controls::more_items(ui, ask_id, more, (&list.0, s.as_str())),
+                            );
+                            let other = typed.as_deref();
+                            let other = other.map(|v| controls::with_other(1, s, &list.0, v));
+                            let mut pick = pick.or(other);
+                            // The edit box holds the system's form.
+                            if let (Some(v), Some((d, loc)), true) =
+                                (&mut pick, &sys_loc, held.is_some())
+                            {
+                                *v = system_form(v, *d, loc);
+                            }
+                            let pick = pick.filter(|v| v != s);
+                            if pick.is_some() && prohibited {
+                                ui.data_mut(|d| d.insert_temp(edit_id.with("refocus"), true));
+                                editing::refuse(ui.ctx(), Some(edit_id));
+                            } else if entry != FieldEntry::Selectable
+                                && let Some(v) = pick
+                            {
+                                *s = v;
+                                changed = true;
+                                events.push((o.id, event::OBJECT_MODIFY));
+                                set_cursor(ui.ctx(), edit_id, s.chars().count());
+                                let after = (s.clone(), editing::selection(ui.ctx(), edit_id));
+                                let was = (before.clone(), sel);
+                                editing::record(ui.ctx(), (t, rec, key), was, after);
+                                // « Other… » is answered out of the field.
+                                left |= !ui.memory(|m| m.has_focus(edit_id));
+                            }
+                        }
                         // Drop-down calendar: the icon (Inspector "Include
                         // icon…", bit 0x400) and the month below the field
                         // while it is active.
@@ -5385,7 +5601,7 @@ fn draw_field(
                                     find: None,
                                 },
                             );
-                            note_focus(ui.ctx(), edit_id, o, rep);
+                            note_focus(ui.ctx(), edit_id, o, rep, c.at.2);
                             // APP-11: the field's own style, the runs' context.
                             textstyle::remember(ui.ctx(), edit_id, lk);
                         }
@@ -5439,7 +5655,7 @@ fn draw_field(
                         }
                         if leaving.is_some() {
                             // A portal's row, to go back to (`keep_field`).
-                            let row = ((t, record) != (c.table, c.record)).then_some(rec);
+                            let row = c.left_row();
                             // A modified field: OnObjectValidate (which can
                             // keep the focus in it), then OnObjectSave.
                             let m = egui::Id::NULL.with(("modified", t, rec, key));
@@ -5459,10 +5675,10 @@ fn draw_field(
                 wrote = *s != before;
             }
             if wrote && let Some(tb) = doc.db.table_mut(t, rec) {
-                tb.changed();
+                tb.changed_at(rec, key);
             }
             if changed {
-                self::typed(ui, t, dirty);
+                self::typed(ui.ctx(), t, dirty);
                 let global = doc.db.table(t).is_some_and(|x| x.is_global(key));
                 // A related record: open with the layout's, as it was.
                 if (t, Some(rec)) != (c.table, c.record) && !global {
@@ -5506,9 +5722,9 @@ fn draw_field(
 
 /// A record of table `t` was typed into: this file is to be written, or,
 /// for another file's record, its commit writes that file.
-pub(crate) fn typed(ui: &egui::Ui, t: u32, dirty: &mut bool) {
+pub(crate) fn typed(ctx: &egui::Context, t: u32, dirty: &mut bool) {
     if fmp12::graph::external_source(t).is_some() {
-        ui.data_mut(|d| d.insert_temp(foreign_typed_id(), true));
+        ctx.data_mut(|d| d.insert_temp(foreign_typed_id(), true));
     } else {
         *dirty = true;
     }
@@ -5835,6 +6051,7 @@ impl eframe::App for App {
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.file_frame(ui);
+        self.run_with_open_files(ui.ctx());
         // Quitting, an alert came first: what is left is asked about.
         let answered = |a: &mut App| std::mem::take(&mut a.leaving.quit);
         if answered(self) | self.others.iter_mut().any(answered) {
@@ -6275,11 +6492,7 @@ impl App {
             });
         }
         // APP-11 §2.2: View › Formatting Bar, under the layout bar.
-        if self.doc.is_some()
-            && !card
-            && self.mode() == Mode::Browse
-            && self.menu_state.formatting_bar
-            && self.formatting_bar_allowed()
+        if self.doc.is_some() && !card && self.menu_state.formatting_bar && self.formatting_bar_on()
         {
             egui::Panel::top("format_bar")
                 .frame(

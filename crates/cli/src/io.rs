@@ -155,6 +155,7 @@ pub fn import_file(d: &mut Doc, table: &str, source: Option<&str>, o: &Opts) -> 
     // A folder (IO-06): its pictures and the files of the other kind.
     let mut pictures = Default::default();
     let mut skipped_files = 0;
+    let (mut containers, mut unread) = Default::default();
     let rows = if let Some(rows) = rows {
         rows
     } else if folder {
@@ -182,10 +183,11 @@ pub fn import_file(d: &mut Doc, table: &str, source: Option<&str>, o: &Opts) -> 
             let pick = tables.into_iter().find(|t| {
                 o.source_table
                     .as_deref()
-                    .is_none_or(|n| t.0.eq_ignore_ascii_case(n))
+                    .is_none_or(|n| t.name.eq_ignore_ascii_case(n))
             });
-            pick.ok_or_else(|| format!("{source}: no such source table"))?
-                .1
+            let t = pick.ok_or_else(|| format!("{source}: no such source table"))?;
+            (containers, unread) = (t.containers, t.unread);
+            t.rows
         } else {
             let read = Options {
                 format,
@@ -227,6 +229,7 @@ pub fn import_file(d: &mut Doc, table: &str, source: Option<&str>, o: &Opts) -> 
         delimiter: o.delimiter,
         split_repetitions: o.split_repetitions,
         pictures,
+        containers,
         stylesheet: None,
         odbc,
     };
@@ -244,6 +247,8 @@ pub fn import_file(d: &mut Doc, table: &str, source: Option<&str>, o: &Opts) -> 
         "updated": r.updated.len(),
         "skipped": r.skipped,
         "skipped_files": skipped_files,
+        // Container fields whose files the source keeps outside.
+        "container_files_not_read": unread,
         "added_ids": r.added,
         "updated_ids": r.updated,
         "validation_errors": r.errors.iter().map(|e| json!({

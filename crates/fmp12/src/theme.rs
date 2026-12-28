@@ -5,6 +5,7 @@
 //! entries. The same rule list is stored on each layout object as its local
 //! style, so one decoder serves both.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::pb::{Field, MsgBuf};
@@ -17,6 +18,10 @@ pub const TEXT: u32 = 3;
 pub const ICON: u32 = 4;
 /// `.dot`: a slide control's navigation dots.
 pub const DOT: u32 = 26;
+/// `.row`, `.row_alt` and `.row_active`: a portal's rows.
+pub const ROW: u32 = 12;
+pub const ROW_ALT: u32 = 13;
+pub const ROW_ACTIVE: u32 = 28;
 
 /// State `:normal`.
 pub const NORMAL: u32 = 1;
@@ -40,8 +45,12 @@ pub mod prop {
     pub const FONT_FAMILY: u32 = 64;
     /// `Enum`: 1 normal, 2 bold.
     pub const FONT_WEIGHT: u32 = 65;
+    /// `font-stretch`, `Enum`: 2 wider, 3 narrower.
+    pub const FONT_STRETCH: u32 = 66;
     /// `Enum`: 1 normal, 2 italic.
     pub const FONT_STYLE: u32 = 67;
+    /// `font-variant`, `Enum`: 2 small-caps.
+    pub const FONT_VARIANT: u32 = 68;
     pub const FONT_SIZE: u32 = 69;
     pub const COLOR: u32 = 70;
     pub const LINE_HEIGHT: u32 = 72;
@@ -62,6 +71,9 @@ pub mod prop {
     pub const UNDERLINE: u32 = 505;
     /// `-fm-icon-color` (a button's icon colour, on the `.icon` element).
     pub const ICON_COLOR: u32 = 514;
+    /// `box-shadow` ([`super::Value::Shadow`]): the outer one on `.self`,
+    /// the inner one (inset) on `.inner_border`.
+    pub const BOX_SHADOW: u32 = 122;
     /// `width` and `height` (a slide control's dot size, on `.dot`).
     pub const WIDTH: u32 = 109;
     pub const HEIGHT: u32 = 110;
@@ -304,6 +316,15 @@ impl Value {
     }
 }
 
+/// The value of a property message `{1: id, <wire field>: value}`.
+fn prop_value(p: &Msg<'_>) -> Option<Value> {
+    p.0.iter().find(|(f, _)| *f != 1).map(|(f, v)| match v {
+        crate::pb::Value::Varint(x) => Value::Enum(*x as i64),
+        crate::pb::Value::Bytes(b) => value(*f, b),
+        _ => Value::Raw(*f, Vec::new()),
+    })
+}
+
 /// Decodes a rule list: repeated `1: {1: element, 2: state, 3: {repeated 1: property}}`.
 pub fn rules(b: &[u8]) -> Rules {
     let mut out = Rules::new();
@@ -312,12 +333,7 @@ pub fn rules(b: &[u8]) -> Rules {
         let props = out.entry(key).or_default();
         for p in r.msg(3).unwrap_or_default().msgs(1) {
             let Some(id) = p.uint(1) else { continue };
-            let v = p.0.iter().find(|(f, _)| *f != 1).map(|(f, v)| match v {
-                crate::pb::Value::Varint(x) => Value::Enum(*x as i64),
-                crate::pb::Value::Bytes(b) => value(*f, b),
-                _ => Value::Raw(*f, Vec::new()),
-            });
-            if let Some(v) = v {
+            if let Some(v) = prop_value(&p) {
                 props.insert(id as u32, v);
             }
         }
@@ -367,6 +383,33 @@ pub struct Theme {
     /// The file's font catalog ([`fonts`]), which the font-family
     /// property and styled-text runs refer to.
     pub fonts: std::sync::Arc<BTreeMap<u32, String>>,
+    /// The named styles' displayed names, by style key (LAY-04 v1.6
+    /// §2.11: the name shown is the theme's, 5.4 of an object a copy).
+    pub names: BTreeMap<String, String>,
+}
+
+/// Layout `l`'s theme with the style changes and names the layout holds
+/// until *Enreg. modif. dans thème* (LAY-04 v1.6 §2.11), each property
+/// over the theme's.
+// ponytail: clones the theme on each call while changes are pending; keep
+// the merged theme with the layout if it shows in a profile.
+pub fn of_layout<'a>(themes: &'a [Theme], l: &Layout) -> Option<Cow<'a, Theme>> {
+    let t = themes.iter().find(|t| t.number == l.theme)?;
+    if l.styles_raw.is_empty() && l.names_raw.is_empty() {
+        return Some(Cow::Borrowed(t));
+    }
+    let mut t = t.clone();
+    for (key, rules) in Theme::parse_styles(&l.styles_raw) {
+        merge(t.styles.entry(key).or_default(), rules);
+    }
+    t.names.extend(fmstore::themes::style_names(&l.names_raw));
+    Some(Cow::Owned(t))
+}
+
+fn merge(to: &mut Rules, over: Rules) {
+    for (k, props) in over {
+        to.entry(k).or_default().extend(props);
+    }
 }
 
 impl Theme {
@@ -431,6 +474,26 @@ impl Theme {
     }
 }
 
+/// The element row `n` of a portal in `style` is drawn with, `n` counted
+/// from 0 at the first related record whatever the portal's initial row
+/// (LAY-08 §2.5's portal, from row 2, tints its 1st, 3rd and 5th; VIS-01's,
+/// from row 1, its 2nd), over
+/// the portal's own box (LAY-02 §2.6's row states): [`ROW_ACTIVE`] for the
+/// active one unless its state is off (`620`), [`ROW_ALT`] for every second
+/// row with the alternate state on (`610`; VIS-01 §5: row 2 of 3), else
+/// [`ROW`]. `None`: the theme has no look for it.
+pub fn portal_row(theme: &Theme, style: &ObjectStyle, n: usize, active: bool) -> Option<u32> {
+    let p = theme.resolve(style, SELF, NORMAL);
+    let e = if active && p.enum_value(620) != Some(0) {
+        ROW_ACTIVE
+    } else if n % 2 == 1 && p.enum_value(610) == Some(1) {
+        ROW_ALT
+    } else {
+        ROW
+    };
+    (!theme.resolve(style, e, NORMAL).is_empty()).then_some(e)
+}
+
 /// Typed lookups on resolved properties.
 pub trait PropsExt {
     fn color(&self, id: u32) -> Option<Rgba>;
@@ -460,9 +523,11 @@ impl PropsExt for Props {
 }
 
 /// Themes of the file: `[6].[5].[n]` key 10 = name, 16 = id, 22 (or long
-/// value `[22]`) = compiled styles.
+/// value `[22]`) = compiled styles, 23 (or `[23]`) = the styles' names.
 pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
-    let mut raw: BTreeMap<u32, (Theme, BTreeMap<u32, Vec<u8>>)> = BTreeMap::new();
+    // Per theme, the parts of keys 22 and 23, by (key, part).
+    type Parts = BTreeMap<(u32, u32), Vec<u8>>;
+    let mut raw: BTreeMap<u32, (Theme, Parts)> = BTreeMap::new();
     let mut fonts = BTreeMap::new();
     file.walk_where(
         |a, _| a == 25 || a == 6,
@@ -479,14 +544,15 @@ pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
                     match key {
                         10 => t.name = text(data),
                         16 => t.id = text(data),
-                        22 => {
-                            parts.insert(1, data.to_vec());
+                        22 | 23 => {
+                            parts.insert((*key, 1), data.to_vec());
                         }
                         _ => {}
                     }
                 }
-                [6, 5, n, 22] if *key >= 1 => {
-                    raw.entry(*n).or_default().1.insert(*key, data.to_vec());
+                [6, 5, n, k @ (22 | 23)] if *key >= 1 => {
+                    let parts = &mut raw.entry(*n).or_default().1;
+                    parts.insert((*k, *key), data.to_vec());
                 }
                 _ => {}
             }
@@ -496,13 +562,27 @@ pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
     Ok(raw
         .into_iter()
         .map(|(number, (t, parts))| {
-            let blob: Vec<u8> = parts.into_values().flatten().collect();
+            let blob = |k: u32| -> Vec<u8> {
+                let own = parts.iter().filter(|p| p.0.0 == k);
+                own.flat_map(|p| p.1.iter().copied()).collect()
+            };
+            // BaseCraft's own themes through `fmstore::themes`; the
+            // compiled CSS of FileMaker's themes here.
+            let css = blob(22);
+            let (styles, names) = match fmstore::themes::decode_styles(&css) {
+                Some(s) => {
+                    let name = |s: &fmstore::themes::Style| s.custom.clone().zip(s.name.clone());
+                    (store_styles(&s), s.iter().filter_map(name).collect())
+                }
+                None => (
+                    Theme::parse_styles(&css),
+                    fmstore::themes::style_names(&blob(23)),
+                ),
+            };
             Theme {
                 number,
-                // BaseCraft's own themes through `fmstore::themes`; the
-                // compiled CSS of FileMaker's themes here.
-                styles: fmstore::themes::decode_styles(&blob)
-                    .map_or_else(|| Theme::parse_styles(&blob), |s| store_styles(&s)),
+                styles,
+                names,
                 fonts: fonts.clone(),
                 ..t
             }
@@ -511,11 +591,16 @@ pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
 }
 
 /// Styles of a theme `fmstore::themes` reads (LAY-04, our grammar): each
-/// style one `.self:normal` rule, keyed by (class, `FM-` id or empty).
+/// style one `.self:normal` rule, then what was saved into it (its
+/// `rules`), keyed by (class, `FM-` id or empty).
 /// Field 3 is a whole-point length on lengths, a pair on radii.
 fn store_styles(styles: &[fmstore::themes::Style]) -> BTreeMap<(u32, String), Rules> {
     use fmstore::layouts::Prop;
-    let value = |id: u64, p: Prop| match p {
+    let value = |id: u64, p: &Prop| match *p {
+        Prop::Other(ref b) => Msg::parse(b)
+            .as_ref()
+            .and_then(prop_value)
+            .unwrap_or(Value::None),
         Prop::Color([r, g, b, a]) => Value::Color(Rgba {
             r: r as f32,
             g: g as f32,
@@ -539,9 +624,11 @@ fn store_styles(styles: &[fmstore::themes::Style]) -> BTreeMap<(u32, String), Ru
     styles
         .iter()
         .map(|s| {
-            let props = s.props.iter().map(|(&n, &p)| (n as u32, value(n, p)));
+            let props = s.props.iter().map(|(&n, p)| (n as u32, value(n, p)));
             let key = (s.class as u32, s.custom.clone().unwrap_or_default());
-            (key, Rules::from([((SELF, NORMAL), props.collect())]))
+            let mut r = Rules::from([((SELF, NORMAL), props.collect())]);
+            merge(&mut r, rules(&s.rules));
+            (key, r)
         })
         .collect()
 }
@@ -590,7 +677,7 @@ fn length_msg(l: &Length) -> MsgBuf {
 }
 
 /// Property entry `{1: id, value field}`; `None` for values this writer
-/// does not encode (shadows, raw).
+/// does not encode (raw, `none` other than a shadow's).
 fn prop_msg(id: u32, v: &Value) -> Option<MsgBuf> {
     let mut m = MsgBuf(vec![(1, Field::Varint(id as u64))]);
     match v {
@@ -602,6 +689,27 @@ fn prop_msg(id: u32, v: &Value) -> Option<MsgBuf> {
             p.set_msg(1, &length_msg(a));
             p.set_msg(2, &length_msg(b));
             m.set_msg(13, &p);
+        }
+        Value::Shadow {
+            inset,
+            color,
+            x,
+            y,
+            blur,
+            spread,
+        } => {
+            let mut s = MsgBuf(vec![
+                (1, Field::Varint(1)),
+                (2, Field::Varint(u64::from(*inset))),
+            ]);
+            s.set_msg(3, &color_msg(color));
+            for (i, l) in (4..).zip([x, y, blur, spread]) {
+                s.set_msg(i, &length_msg(l));
+            }
+            m.set_msg(19, &s);
+        }
+        Value::None if id == prop::BOX_SHADOW => {
+            m.set_msg(19, &MsgBuf(vec![(1, Field::Varint(0))]));
         }
         _ => return None,
     }

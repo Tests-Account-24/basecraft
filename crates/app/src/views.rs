@@ -520,13 +520,13 @@ impl App {
                 if *s != was
                     && let Some(tb) = d.db.table_mut(t, rec)
                 {
-                    tb.changed();
+                    tb.changed_at(rec, f);
                 }
                 if r.has_focus() {
                     ui.data_mut(|x| x.insert_temp(crate::editing::cell_id(), edit_id));
                 }
                 if changed {
-                    crate::typed(ui, t, &mut dirty);
+                    crate::typed(ui.ctx(), t, &mut dirty);
                     d.db.touch(t, rec);
                 }
                 let read = !system || edit_before.is_some();

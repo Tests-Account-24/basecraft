@@ -19,8 +19,13 @@
 //! `themes::with_deleted_style`) and hides the row; *Restaurer
 //! modifications thème* empties key `21`; *Enreg. modif. dans thème*
 //! asks, then rewrites the theme in place (`themes::save_theme_changes`).
-//! 🔸 *Enregistrer modif. dans style actuel* stays greyed and *Renommer
-//! style…* does nothing (where the name goes is not specified).
+//!
+//! LAY-04 v1.6 §2.11: *Enregistrer modif. dans style actuel* moves the
+//! object's overrides into its style, *Renommer style…* names the row's
+//! style; the layout holds both (keys `21` and `17`,
+//! [`fmp12::theme::of_layout`] applies them to what is drawn) until the
+//! theme is saved or reverted. 🔸 Two layouts with changes of the same
+//! theme each keep theirs: the one saved last wins, property by property.
 
 use eframe::egui::{self, Color32};
 use fmstore::themes::{self as th, ThemeDialog};
@@ -32,6 +37,8 @@ use crate::i18n::tr;
 
 /// The preference *Ne plus afficher* of §2.9's alert sets.
 const NO_ASK: &str = "theme_save_no_alert";
+/// A layout whose key `21` or `17` does not decode: it is left as it is.
+const UNREADABLE: &str = "The theme changes this layout holds cannot be read.";
 
 fn storage() -> fmstore::update::Layout {
     fmstore::update::Layout::default()
@@ -53,6 +60,9 @@ pub(crate) struct Themes {
     style: Option<(u64, String, Option<String>)>,
     /// Set Theme Name: Rename Theme (else Save as New Theme), name, error.
     theme_name: Option<(bool, String, Option<String>)>,
+    /// Rename Style (§2.11): the style's key, the other styles' names in
+    /// its list, its name, the name typed.
+    rename: Option<(String, Vec<String>, String, String)>,
     /// Themes with unsaved changes (§2.5: the Inspector shows `Name*`).
     pub(crate) dirty: std::collections::BTreeSet<u32>,
     /// What needs the document: OK in Change Theme, a style to save.
@@ -77,13 +87,15 @@ enum Todo {
 }
 
 /// A name dialog (§2.7): `title`, `label`, the name box, an error, then
-/// Cancel and OK (greyed while the name is empty). `Some(ok)` once closed.
+/// Cancel and OK (greyed while the name is empty, unless `empty`).
+/// `Some(ok)` once closed.
 pub(crate) fn name_window(
     ctx: &egui::Context,
     title: &'static str,
     label: &'static str,
     name: &mut String,
     error: Option<&String>,
+    empty: bool,
 ) -> Option<bool> {
     let mut done = None;
     // Foreground: over Manage Themes' measured window (VIS-84).
@@ -100,7 +112,7 @@ pub(crate) fn name_window(
                 if ui.button(tr("Cancel")).clicked() {
                     done = Some(false);
                 }
-                let ok = !name.trim().is_empty();
+                let ok = empty || !name.trim().is_empty();
                 if ui.add_enabled(ok, egui::Button::new(tr("OK"))).clicked() {
                     done = Some(true);
                 }
@@ -410,7 +422,7 @@ impl Designer {
     fn style_dialog(&mut self, ctx: &egui::Context) {
         if let Some((id, mut name, error)) = self.themes.style.take() {
             let (title, label) = ("Set Style Name", "Enter a name for the style:");
-            match name_window(ctx, title, label, &mut name, error.as_ref()) {
+            match name_window(ctx, title, label, &mut name, error.as_ref(), false) {
                 Some(true) => self.themes.todo = Some(Todo::Style(id, name.trim().to_string())),
                 Some(false) => {}
                 None => self.themes.style = Some((id, name, error)),
@@ -418,7 +430,7 @@ impl Designer {
         }
         if let Some((rename, mut name, error)) = self.themes.theme_name.take() {
             let (title, label) = ("Set Theme Name", "Enter a name for the theme:");
-            match name_window(ctx, title, label, &mut name, error.as_ref()) {
+            match name_window(ctx, title, label, &mut name, error.as_ref(), false) {
                 Some(true) => {
                     self.themes.todo = Some(Todo::Theme(rename, name.trim().to_string()));
                 }
@@ -426,41 +438,115 @@ impl Designer {
                 None => self.themes.theme_name = Some((rename, name, error)),
             }
         }
+        if let Some((key, others, was, mut name)) = self.themes.rename.take() {
+            let (title, label) = ("Set Style Name", "Enter a name for the style:");
+            match name_window(ctx, title, label, &mut name, None, true) {
+                Some(true) if name.trim() != was => self.rename_style(&key, &others, name.trim()),
+                Some(_) => {}
+                None => self.themes.rename = Some((key, others, was, name)),
+            }
+        }
+    }
+
+    /// §2.11 *Renommer style…*: the layout holds `name` for the style
+    /// `key` (key `17`). A refused name shows its alert, the dialog closed
+    /// and nothing changed; the case of `others` is ignored.
+    fn rename_style(&mut self, key: &str, others: &[String], name: &str) {
+        let same = |o: &String| o.to_lowercase() == name.to_lowercase();
+        self.themes.failed = if name.is_empty() || name.chars().count() > 100 {
+            Some(tr("You must specify a name of no more than 100 characters for this item.").into())
+        } else if others.iter().any(same) {
+            Some(tr("This name is already in use. Please specify a unique name.").into())
+        } else if let Some(names) = th::with_style_renamed(&self.layout.names_raw, key, name) {
+            self.checkpoint_as(Action::Format);
+            self.layout.names_raw = names;
+            self.settle();
+            None
+        } else {
+            Some(tr(UNREADABLE).into())
+        };
+    }
+
+    /// §2.11 *Enregistrer modif. dans style actuel*: asks nothing; object
+    /// `id`'s overrides (but its rotation) go into the style `key` of
+    /// `class`, which the layout holds (key `21`).
+    fn save_current_style(&mut self, id: u64, key: &str, class: u32) {
+        let Some(style) = self.object(id).map(|o| o.style_raw.clone()) else {
+            return;
+        };
+        let held = &self.layout.styles_raw;
+        let Some(raw) = th::with_style_change(held, key, u64::from(class), &style) else {
+            self.themes.failed = Some(tr(UNREADABLE).into());
+            return;
+        };
+        self.checkpoint_as(Action::Format);
+        self.layout.styles_raw = raw;
+        if let Some(o) = self.object_mut(id) {
+            o.style_raw = th::without_local(&style);
+        }
+        self.settle();
+    }
+
+    /// The name shown for the style `key`: the theme's (with the names
+    /// the layout holds), else the copy an object has, else the key.
+    pub(super) fn style_shown(&self, theme: Option<&fmp12::theme::Theme>, key: &str) -> String {
+        theme
+            .and_then(|t| t.names.get(key))
+            .or_else(|| self.displays.get(key))
+            .cloned()
+            .unwrap_or_else(|| key.to_string())
     }
 
     /// §2.7 / §2.9 the style menu of the row `row` (its style key and
-    /// class; an empty key is *Default*) for the selected objects `ids`;
-    /// `mine` when the row is their style. `own` when the (1, 1) block
+    /// class; an empty key is *Default*) among `names` (displayed name,
+    /// key, class) for the selected objects `ids`; `mine` when the row is
+    /// their style. `own` when the (1, 1) block
     /// has local properties (Save as New Style, §2.5), `local` with any
-    /// override (Revert Changes to Style).
+    /// override (Save Changes to Current Style, Revert Changes to Style).
     ///
     /// Conflict kept: §2.9 T24 greys *Enreg. sous Nv style…* on a shape
     /// with a local radius; BaseCraft keeps it enabled there, as it is
-    /// how a style is made (§2.5).
+    /// how a style is made (§2.5). 🔸 T24 greys *Enregistrer modif. dans
+    /// style actuel* there too, T29 enables it on a field made bold;
+    /// BaseCraft enables it for any override.
     pub(super) fn style_menu(
         &mut self,
         ui: &mut egui::Ui,
         ids: &[u64],
         row: (&str, u32),
+        names: &[(String, String, u32)],
         mine: bool,
         (local, own): (bool, bool),
     ) {
         let item = |ui: &mut egui::Ui, on: bool, label| {
             ui.add_enabled(on, egui::Button::new(tr(label))).clicked()
         };
-        item(ui, false, "Save Changes to Current Style");
+        if item(
+            ui,
+            mine && local && ids.len() == 1,
+            "Save Changes to Current Style",
+        ) {
+            self.save_current_style(ids[0], row.0, row.1);
+        }
         if item(ui, mine && own && ids.len() == 1, "Save as New Style…") {
             self.open_save_style(ids[0]);
         }
-        // §2.9 greys these for the layout background's *Par défaut* only
-        // (BaseCraft's Inspector lists styles for one object); a class's
-        // *Default* row keeps them as v1.2 saw, and is never deleted.
-        item(ui, true, "Rename Style…");
+        // §2.11: always greyed for *Par défaut*, as Delete Style.
+        let named = !row.0.is_empty();
+        if item(ui, named, "Rename Style…") {
+            // Par défaut's own name is accepted (T39).
+            let (own, others): (Vec<_>, Vec<_>) = (names.iter())
+                .filter(|n| !n.1.is_empty())
+                .partition(|n| n.1 == row.0);
+            let was = own.first().map_or_else(String::new, |n| n.0.clone());
+            let others = others.into_iter().map(|n| n.0.clone()).collect();
+            self.themes.rename = Some((row.0.to_string(), others, was.clone(), was));
+        }
         ui.separator();
         if item(ui, mine && local, "Revert Changes to Style") {
             self.set_styles(ids, "revert", th::without_local);
         }
-        if item(ui, true, "Delete Style") && !row.0.is_empty() {
+        if item(ui, named, "Delete Style") {
             self.delete_style(row.0, row.1);
         }
     }
@@ -483,18 +569,33 @@ impl Designer {
     }
 
     /// Whether the layout's theme has unsaved changes: a style saved
-    /// into it (§2.5) or a style deleted (§2.9).
+    /// into it (§2.5) or what the layout holds (§2.9, §2.11).
     pub(crate) fn theme_dirty(&self) -> bool {
-        self.themes.dirty.contains(&self.layout.theme) || !self.deleted_styles().is_empty()
+        let l = &self.layout;
+        let held = !l.styles_raw.is_empty() || !l.names_raw.is_empty();
+        self.themes.dirty.contains(&l.theme) || held
     }
 
-    /// §2.9 *Restaurer modifications thème*: key `21` emptied.
+    /// §2.9 *Restaurer modifications thème*: keys `21` and `17` emptied.
     pub(crate) fn revert_theme_changes(&mut self) {
-        if !self.layout.styles_raw.is_empty() {
-            self.checkpoint_as(Action::Format);
-            self.layout.styles_raw.clear();
-            self.settle();
+        self.checkpoint_as(Action::Format);
+        self.layout.styles_raw.clear();
+        self.layout.names_raw.clear();
+        self.settle();
+    }
+
+    /// The theme has what the layout held: the keys are emptied and the
+    /// renamed styles' objects take the new name (5.4, T42).
+    fn theme_took_changes(&mut self) {
+        for (key, name) in th::style_names(&self.layout.names_raw) {
+            for o in &mut self.layout.objects {
+                if fmp12::theme::ObjectStyle::parse(&o.style_raw).name == key {
+                    o.style_raw = fmp12::theme::with_style_name(&o.style_raw, &key, &name);
+                }
+            }
         }
+        let l = &mut self.layout;
+        (l.styles_raw, l.names_raw) = th::unknown_changes(&l.styles_raw, &l.names_raw);
     }
 
     /// §2.7 the theme menu of the layout's theme `name`.
@@ -515,7 +616,7 @@ impl Designer {
         }
         ui.separator();
         // 🔸 A style saved into the theme (§2.5) is already stored there
-        // and stays; only the layout's key `21` is dropped.
+        // and stays; only the layout's keys `21` and `17` are dropped.
         if item(ui, dirty, "Revert Theme Changes") {
             self.revert_theme_changes();
         }
@@ -533,7 +634,14 @@ impl Designer {
     /// What the theme dialogs left for the document: the Change Theme
     /// commit (the imports, then the selected theme on the layout, one
     /// « Formatage » step), or a style saved to the layout's theme.
-    pub fn theme_actions(&mut self, d: &mut Doc) {
+    /// Whether there was something to do: the file may have changed.
+    pub fn theme_actions(&mut self, d: &mut Doc) -> bool {
+        let any = self.themes.todo.is_some();
+        self.theme_action(d);
+        any
+    }
+
+    fn theme_action(&mut self, d: &mut Doc) {
         match self.themes.todo.take() {
             Some(Todo::Commit(dlg)) => {
                 let selected = dlg.selected;
@@ -589,6 +697,9 @@ impl Designer {
         } else {
             let id = th::save_as_new_theme(&mut bytes, from, name, who, storage())
                 .map_err(|e| err(&e))?;
+            let l = &self.layout;
+            th::save_theme_changes(&mut bytes, id, &l.styles_raw, &l.names_raw, who, storage())
+                .map_err(|e| err(&e))?;
             Some(id)
         };
         d.file = d.file.replaced(bytes).map_err(|e| err(&e))?;
@@ -597,25 +708,33 @@ impl Designer {
             self.themes.dirty.remove(&from);
             self.checkpoint_as(Action::Format);
             self.layout.theme = id;
+            self.theme_took_changes();
             self.settle();
         }
         Ok(())
     }
 
-    /// §2.9 *Enregistrer*: the layout is saved into the file, then
-    /// `fmstore::themes::save_theme_changes` (one « Formatage » step).
+    /// §2.9 *Enregistrer*: `fmstore::themes::save_theme_changes` with
+    /// what the layout holds, which is then changed (T33: leaving it
+    /// asks) by one « Formatage » step.
     pub(crate) fn save_theme(&mut self, d: &mut Doc) -> Result<(), String> {
-        let (before, theme) = (self.layout.clone(), self.layout.theme);
-        let mut bytes = self.saved_file(d)?;
-        let l = self.layout.id;
-        th::save_theme_changes(&mut bytes, l, fmp12::save::AUTHOR, storage())
-            .map_err(|e| err(&e))?;
-        reload(d, bytes)?;
-        if let Some(fresh) = d.db.layouts.iter().find(|x| x.id == l).cloned() {
-            self.layout = fresh;
-            self.saved = self.layout.clone();
-            self.record(before, Some(Action::Format));
-        }
+        let (l, who) = (&self.layout, fmp12::save::AUTHOR);
+        let theme = l.theme;
+        let mut bytes = d.file.bytes().to_vec();
+        th::save_theme_changes(
+            &mut bytes,
+            theme,
+            &l.styles_raw,
+            &l.names_raw,
+            who,
+            storage(),
+        )
+        .map_err(|e| err(&e))?;
+        d.file = d.file.replaced(bytes).map_err(|e| err(&e))?;
+        d.db.themes = fmp12::theme::themes(&d.file).map_err(|e| err(&e))?;
+        self.checkpoint_as(Action::Format);
+        self.theme_took_changes();
+        self.settle();
         self.themes.dirty.remove(&theme);
         Ok(())
     }

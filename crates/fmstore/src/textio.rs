@@ -441,6 +441,11 @@ fn fm_source_code(s: &FmSource) -> Option<Vec<u8>> {
     Some(v)
 }
 
+/// The FileMaker source of an Import Records step's key `86`, if it is one.
+pub fn fm_source(key: &[u8]) -> Option<FmSource> {
+    key.starts_with(b"FMPR").then(|| fm_source_of(key))?
+}
+
 fn fm_source_of(mut r: &[u8]) -> Option<FmSource> {
     take(&mut r, 6)?;
     let occurrence = take_lp(&mut r)?;

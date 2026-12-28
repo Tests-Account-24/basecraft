@@ -19,7 +19,15 @@ pub const INSPECTOR_W: f32 = 273.0;
 
 pub(crate) fn t(key: &'static str) -> &'static str {
     if !french() {
-        return tr(key);
+        return match key {
+            "A11y label" => "Label",
+            "A11y title" => "Title",
+            "A11y help" => "Help",
+            "A11y calculation note" => {
+                "This calculation will be evaluated in the context determined at runtime.\nCalculation result must be Text"
+            }
+            _ => tr(key),
+        };
     }
     match key {
         "Accessibility Inspector" => "Inspecteur d'accessibilité",
@@ -27,6 +35,15 @@ pub(crate) fn t(key: &'static str) -> &'static str {
         "A11y title" => "Titre",
         "A11y help" => "Aide",
         "Click to select..." => "Cliquer pour sélectionner...",
+        "Multiple selections" => "Sélections multiples",
+        "Select a label object" => "Sélectionner un objet étiquette",
+        "Remove label link" => "Supprimer le lien avec l'étiquette",
+        "Edit title" => "Modifier le titre",
+        "Edit help" => "Modifier l'aide",
+        "Specify Calculation" => "Calcul",
+        "A11y calculation note" => {
+            "Ce calcul sera évalué en fonction du contexte déterminé lors de l'exécution.\nLe résultat du calcul doit être Texte"
+        }
         "Fields" => "Rubriques",
         "Objects" => "Objets",
         "Add-ons" => "Extensions",
@@ -129,6 +146,11 @@ pub(crate) fn t(key: &'static str) -> &'static str {
         "Outer shadow" => "Ombre externe",
         "Inner shadow" => "Ombre interne",
         "Pencil" => "Crayon",
+        "Horizontal offset" => "Décalage horizontal",
+        "Vertical offset" => "Décalage vertical",
+        "Blur" => "Flou",
+        "Spread" => "Étendue",
+        "Shadow color" => "Couleur de l'ombre",
         "Padding" => "Espacement",
         "Top" => "Haut",
         "Left" => "Gauche",
@@ -674,9 +696,7 @@ impl Designer {
     /// in Layout mode only (the caller's), open as the preferences say
     /// (kept by the application, not in the file). *Nouvel Inspecteur*:
     /// a second Inspector, its own tab, following the selection.
-    /// *Inspecteur d'accessibilité*: *Etiquette*, *Titre*, *Aide*, greyed
-    /// with nothing selected. 🔸 What its buttons open and where its
-    /// values are stored are not specified: the boxes are read-only.
+    /// *Inspecteur d'accessibilité*: [`Designer::accessibility_rows`].
     /// ponytail: one New Inspector at most (several are 🔸).
     pub fn extra_inspectors(&mut self, ctx: &egui::Context, doc: &Doc) {
         use crate::prefs::{self, A11Y_INSPECTOR, NEW_INSPECTOR};
@@ -700,10 +720,12 @@ impl Designer {
                 prefs::set_flag(NEW_INSPECTOR, false);
             }
         }
-        if p.flag(A11Y_INSPECTOR) {
+        let shown = p.flag(A11Y_INSPECTOR);
+        let keep = self.sel.first().copied();
+        self.store_accessibility(doc, keep.filter(|_| shown && self.sel.len() == 1));
+        if shown {
             let mut open = true;
             let title = t("Accessibility Inspector");
-            let on = !self.sel.is_empty();
             crate::wpf::tool_window(
                 ctx,
                 "bc_a11y_inspector",
@@ -711,7 +733,7 @@ impl Designer {
                 [243.0, 120.0],
                 &mut open,
                 |ui| {
-                    accessibility_body(ui, on);
+                    self.accessibility_rows(ui, doc);
                 },
             );
             if !open {
@@ -1030,7 +1052,8 @@ impl Designer {
         let Some(obj) = self.object(ids[0]).cloned() else {
             return;
         };
-        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let theme = theme.as_deref();
         let style = fmp12::theme::ObjectStyle::parse(&obj.style_raw);
         let ty = style.object_type;
         // Named styles of the object's type (shapes share type 54), by
@@ -1045,14 +1068,12 @@ impl Designer {
                             && !deleted.contains(n)
                             && (*t2 == ty || matches!(ty, 50..=53) && *t2 == 54)
                     })
-                    .map(|(t2, n)| {
-                        let d = self.displays.get(n).cloned().unwrap_or_else(|| n.clone());
-                        (d, n.clone(), *t2)
-                    })
+                    .map(|(t2, n)| (self.style_shown(theme, n), n.clone(), *t2))
                     .collect()
             })
             .unwrap_or_default();
-        names.sort();
+        // §2.11: in alphabetical order, *Default* first.
+        names.sort_by_cached_key(|n| (fmstore::tables::collation_key(&n.0).0, n.clone()));
         names.dedup_by(|a, b| (&a.0, &a.1) == (&b.0, &b.1));
         names.insert(0, (tr("Default").to_string(), String::new(), ty));
         let rows = names.len() as f32;
@@ -1182,13 +1203,13 @@ impl Designer {
                 });
             }
             egui::Popup::menu(&badge)
-                .show(|ui| self.style_menu(ui, ids, (name, *class), on, (local, own)));
+                .show(|ui| self.style_menu(ui, ids, (name, *class), &names, on, (local, own)));
             if resp.clicked() && !badge.clicked() {
                 pick = Some(name.clone());
             }
         }
         if let Some(n) = pick {
-            let d = self.displays.get(&n).cloned().unwrap_or_else(|| n.clone());
+            let d = self.style_shown(theme, &n);
             // LAY-04 v1.2 §2.7: 5.2 and 5.4, the overrides removed.
             self.set_styles(ids, "style", |s| {
                 fmstore::themes::without_local(&fmp12::theme::with_style_name(s, &n, &d))
@@ -1202,12 +1223,13 @@ impl Designer {
         let Some(obj) = self.object(ids[0]).cloned() else {
             return;
         };
-        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let theme = theme.as_deref();
         let style = fmp12::theme::ObjectStyle::parse(&obj.style_raw);
         let shown = if style.name.is_empty() {
             tr("Default").to_string()
         } else {
-            (self.displays.get(&style.name).cloned()).unwrap_or_else(|| style.name.clone())
+            self.style_shown(theme, &style.name)
         };
         for (y, cw, cap, name, menu) in [
             (
@@ -1583,7 +1605,8 @@ impl Designer {
         let Some(obj) = self.object(ids[0]).cloned() else {
             return;
         };
-        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let theme = theme.as_deref();
         let style = th::ObjectStyle::parse(&obj.style_raw);
         let lk = crate::look::resolve(theme, &style);
         let props = theme
@@ -1751,9 +1774,21 @@ impl Designer {
         }
         header(ui, at(o, [1.0, 444.0, 256.0, 17.0]), t("Advanced Graphic"));
         group(ui, at(o, [11.0, 473.0, 240.0, 72.0]), t("Effects"));
-        // ponytail: BaseCraft draws no shadows; the boxes stay unticked.
-        for (y, name) in [(496.0, t("Outer shadow")), (518.0, t("Inner shadow"))] {
-            check(ui, at(o, [25.0, y, 78.0, 15.0]), name, &mut false);
+        // The outer shadow on `.self`; the inner one on `.inner_border`,
+        // 🔸 as Claris's templates have inset ones there (in other states).
+        for (i, y, name) in [(0, 496.0, t("Outer shadow")), (1, 518.0, t("Inner shadow"))] {
+            let now = lk.fx.shadows[i];
+            // 🔸 FileMaker's first values are not known.
+            let mut sh = now.unwrap_or(print::look::Shadow {
+                inset: i == 1,
+                color: [0.0, 0.0, 0.0, 0.5],
+                x: 0.0,
+                y: 2.0,
+                blur: 4.0,
+                spread: 0.0,
+            });
+            let mut on = now.is_some();
+            let mut changed = check(ui, at(o, [25.0, y, 78.0, 15.0]), name, &mut on);
             let pencil = chrome::Look {
                 fill: chrome::PANE,
                 border: rgb(0xA0A0A0),
@@ -1761,7 +1796,7 @@ impl Designer {
             };
             let r = at(o, [112.0, y - 5.0, 23.0, 21.0]);
             ui.push_id(y as i32, |ui| {
-                chrome::button(ui, r, t("Pencil"), false, pencil, |p, r, c| {
+                let b = chrome::button(ui, r, t("Pencil"), now.is_some(), pencil, |p, r, c| {
                     p.line_segment(
                         [
                             r.center() + egui::vec2(-4.0, 5.0),
@@ -1770,7 +1805,35 @@ impl Designer {
                         Stroke::new(1.5, c),
                     );
                 });
+                if now.is_some() {
+                    egui::Popup::menu(&b)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| changed |= shadow_values(ui, &mut sh));
+                }
             });
+            if changed {
+                let pt = |v: f32| th::Length {
+                    value: f64::from(v),
+                    unit: th::Unit::Pt,
+                };
+                let [r, g, b, a] = sh.color;
+                let v = if on {
+                    th::Value::Shadow {
+                        inset: sh.inset,
+                        color: th::Rgba { r, g, b, a },
+                        x: pt(sh.x),
+                        y: pt(sh.y),
+                        blur: pt(sh.blur),
+                        spread: pt(sh.spread),
+                    }
+                } else {
+                    th::Value::None
+                };
+                let element = [SELF, INNER_BORDER][i];
+                self.set_styles(ids, "shadow", |s| {
+                    th::with_local_prop(s, element, NORMAL, prop::BOX_SHADOW, Some(&v))
+                });
+            }
         }
         // Espacement: the padding, top, left, right and bottom.
         group(ui, at(o, [11.0, 551.0, 240.0, 147.0]), t("Padding"));
@@ -2422,6 +2485,37 @@ fn group(ui: &egui::Ui, r: Rect, title: &str) {
     p.galley(at, g, Color32::BLACK);
 }
 
+/// A shadow's values (🔸 the panel's look is BaseCraft's); whether one
+/// changed.
+fn shadow_values(ui: &mut egui::Ui, s: &mut print::look::Shadow) -> bool {
+    let mut changed = false;
+    egui::Grid::new("bc_shadow").num_columns(2).show(ui, |ui| {
+        for (name, v, least) in [
+            ("Horizontal offset", &mut s.x, -100.0),
+            ("Vertical offset", &mut s.y, -100.0),
+            ("Blur", &mut s.blur, 0.0),
+            ("Spread", &mut s.spread, -100.0),
+        ] {
+            ui.label(t(name));
+            let d = egui::DragValue::new(v)
+                .range(least..=100.0)
+                .speed(0.2)
+                .suffix(" pt");
+            changed |= chrome::named(ui.add(d), t(name)).changed();
+            ui.end_row();
+        }
+    });
+    ui.label(t("Shadow color"));
+    let [r, g, b, a] = s.color.map(|c| (c * 255.0).round() as u8);
+    let mut c = Color32::from_rgba_unmultiplied(r, g, b, a);
+    let alpha = egui::color_picker::Alpha::OnlyBlend;
+    if egui::color_picker::color_picker_color32(ui, &mut c, alpha) {
+        s.color = c.to_srgba_unmultiplied().map(|c| f32::from(c) / 255.0);
+        changed = true;
+    }
+    changed
+}
+
 /// A colour swatch with a ▼ over `r` named `name`: egui's colour picker
 /// on a click. Whether `c` changed.
 fn swatch(ui: &mut egui::Ui, r: Rect, name: &str, c: &mut Color32) -> bool {
@@ -2730,37 +2824,4 @@ fn tab_icon(p: &egui::Painter, c: Pos2, i: usize, color: Color32) {
             p.vline(c.x + w, (c.y - 6.0)..=(c.y + 6.0), s);
         }
     }
-}
-
-/// The Accessibility Inspector's three rows (APP-13 v1.1 §2.4), enabled
-/// with an object selected.
-fn accessibility_body(ui: &mut egui::Ui, on: bool) {
-    use crate::wpf::{self, INK, at};
-    // VIS-99: 243 × 120 px, Segoe UI 9 px as the Inspector.
-    wpf::set_face(ui.ctx(), "Segoe UI", "Segoe UI", 9.0);
-    let o = wpf::origin(ui);
-    let label = |ui: &egui::Ui, r: [f32; 4], s: &str| {
-        wpf::text_in(ui, at(o, r), s, s, INK);
-    };
-    label(ui, [6.0, 45.0, 38.0, 12.0], t("A11y label"));
-    let r = at(o, [49.0, 42.0, 150.0, 18.0]);
-    wpf::icon_button(ui, r, t("Click to select..."), on, [2.0, 0.0], |p, sq| {
-        let (c, s) = (sq.center(), egui::Stroke::new(1.0, INK));
-        p.line_segment([c - egui::vec2(4.0, 0.0), c + egui::vec2(4.0, 0.0)], s);
-        p.line_segment([c - egui::vec2(0.0, 4.0), c + egui::vec2(0.0, 4.0)], s);
-    });
-    for (i, (name, y, h)) in [("A11y title", 67.0, 18.0), ("A11y help", 90.0, 39.0)]
-        .into_iter()
-        .enumerate()
-    {
-        label(ui, [24.0, y, 29.0, 12.0], t(name));
-        // 🔸 read-only: where the values are stored is not specified.
-        let mut empty = String::new();
-        wpf::text_box(ui, at(o, [49.0, y, 150.0, h]), &mut empty, t(name), on);
-        let r = at(o, [204.0, y, 23.0, 18.0]);
-        let _ = ui.push_id(i, |ui| wpf::button(ui, r, "...", on, false));
-    }
-    let r = at(o, [204.0, 42.0, 23.0, 18.0]);
-    wpf::button(ui, r, "...", on, false);
-    wpf::plain_face(ui.ctx());
 }

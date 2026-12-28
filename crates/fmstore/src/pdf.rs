@@ -57,10 +57,11 @@ pub const SUBSET_TAG: &str = "AAAAAB+";
 /// `/Creator`: BaseCraft's own name and version.
 pub const CREATOR: &str = concat!("BaseCraft ", env!("CARGO_PKG_VERSION"));
 /// §2.3 + §2.8: the only operators in a content stream (`f*` is used by
-/// §2.8's fills though §2.3's list leaves it out).
-pub const OPERATORS: [&str; 25] = [
+/// §2.8's fills though §2.3's list leaves it out), and `gs` for
+/// [`Shape::Faded`] (🔸 how FileMaker writes one is not known).
+pub const OPERATORS: [&str; 26] = [
     "q", "Q", "cm", "m", "l", "h", "W", "n", "f", "re", "rg", "w", "BT", "ET", "Tf", "Tm", "Tz",
-    "Tj", "c", "RG", "S", "d", "B", "Do", "f*",
+    "Tj", "c", "RG", "S", "d", "B", "Do", "f*", "gs",
 ];
 
 /// §2.8.4: the `n`-th subset tag of a file (0 → `AAAAAB+`, 1 →
@@ -306,6 +307,11 @@ pub enum Shape {
         tenths: u64,
         shapes: Vec<Shape>,
     },
+    /// `shape` drawn at opacity `alpha`, 0 to 1.
+    Faded {
+        alpha: f64,
+        shape: Box<Shape>,
+    },
 }
 
 impl Shape {
@@ -319,6 +325,7 @@ impl Shape {
             | Shape::Icon { bounds, .. }
             | Shape::Rotated { bounds, .. } => bounds,
             Shape::Block(b) => &b.bounds,
+            Shape::Faded { shape, .. } => shape.bounds(),
         }
     }
 }
@@ -780,6 +787,8 @@ struct Out {
     fonts: Vec<usize>,
     /// Images in `/Fm` order.
     pics: Vec<Pic>,
+    /// Opacities in `/GS` order, as written.
+    alphas: Vec<String>,
     text: bool,
 }
 
@@ -838,6 +847,17 @@ fn content(page: &PdfPage, setup: &PageSetup, fonts: &mut [FontUse]) -> Out {
 /// shapes inside its turn.
 fn put_shape(o: &mut Out, shape: &Shape, g: &Group, fonts: &mut [FontUse]) {
     let b = &g.bounds;
+    if let Shape::Faded { alpha, shape } = shape {
+        let a = num(*alpha);
+        let k = o.alphas.iter().position(|x| *x == a).unwrap_or_else(|| {
+            o.alphas.push(a);
+            o.alphas.len() - 1
+        });
+        let _ = write!(o.s, "q\r\n/GS{} gs\r\n", k + 1);
+        put_shape(o, shape, g, fonts);
+        o.s += "Q\r\n";
+        return;
+    }
     if let Shape::Rotated {
         bounds,
         tenths,
@@ -936,7 +956,7 @@ fn put_shape(o: &mut Out, shape: &Shape, g: &Group, fonts: &mut [FontUse]) {
             o.pic(Pic::Raster(rgba.clone(), *width, *height), &m);
         }
         Shape::Icon { size, paths, .. } => o.s += &icon(w, h, *size, paths),
-        Shape::Rotated { .. } => {}
+        Shape::Rotated { .. } | Shape::Faded { .. } => {}
     }
     o.s += "Q\r\n";
 }
@@ -1618,6 +1638,13 @@ fn emit_pages(
             res += " /XObject <<";
             for (i, n) in fm.iter().enumerate() {
                 let _ = write!(res, " /Fm{} {}", i + 1, r(*n));
+            }
+            res += " >>";
+        }
+        if !out.alphas.is_empty() {
+            res += " /ExtGState <<";
+            for (i, a) in out.alphas.iter().enumerate() {
+                let _ = write!(res, " /GS{} << /ca {a} /CA {a} >>", i + 1);
             }
             res += " >>";
         }

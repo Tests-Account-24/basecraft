@@ -73,6 +73,22 @@ pub struct Debugger {
     pub pause_on_error: bool,
     /// The step selected in the list, for Set Next Step.
     pub selected: Option<usize>,
+    /// Disable Script Triggers, for the session ([`App::triggers_off`]).
+    pub no_triggers: bool,
+}
+
+/// Tools › Debugging Controls: the commands that do not make a stopped
+/// script go on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DebugCmd {
+    NextStep,
+    /// 🔸 Set or cleared on the step selected, else on the current one.
+    Breakpoint,
+    /// 🔸 Every script's.
+    ClearBreakpoints,
+    EditScript,
+    /// Script triggers off, or on again.
+    Triggers,
 }
 
 /// « [code] message » of « Dernière erreur : » (SCR-02 v1.1 §2.6).
@@ -94,6 +110,52 @@ impl App {
             self.active.as_ref().map(|a| &a.wait),
             Some(Suspend::Breakpoint)
         )
+    }
+
+    /// Script triggers are turned off: only for an account that may edit
+    /// the scripts, whoever turned them off (a trigger can protect a file).
+    pub(crate) fn triggers_off(&self) -> bool {
+        self.debugger.no_triggers && self.may_edit_scripts()
+    }
+
+    /// A command of the debugger's toolbar or of Debugging Controls.
+    pub(crate) fn debug_command(&mut self, c: DebugCmd) {
+        let level = (self.active.as_ref())
+            .filter(|_| self.at_break())
+            .and_then(|a| a.run.stack().pop());
+        match (c, level) {
+            (DebugCmd::Triggers, _) => {
+                self.debugger.no_triggers = !self.debugger.no_triggers && self.may_edit_scripts();
+            }
+            (_, None) => {}
+            (DebugCmd::NextStep, Some(_)) => {
+                if let (Some(a), Some(i)) = (self.active.as_mut(), self.debugger.selected.take()) {
+                    a.run.set_next_step(i);
+                }
+            }
+            (DebugCmd::Breakpoint, Some(l)) => {
+                self.toggle_breakpoint((l.script, self.debugger.selected.unwrap_or(l.step)));
+            }
+            (DebugCmd::ClearBreakpoints, Some(_)) => {
+                self.workspace.breakpoints.clear();
+                self.give_breakpoints();
+            }
+            (DebugCmd::EditScript, Some(l)) => self.open_workspace_on(l.script),
+        }
+    }
+
+    fn toggle_breakpoint(&mut self, k: (u32, usize)) {
+        if !self.workspace.breakpoints.remove(&k) {
+            self.workspace.breakpoints.insert(k);
+        }
+        self.give_breakpoints();
+    }
+
+    /// The running script stops at the workspace's breakpoints.
+    fn give_breakpoints(&mut self) {
+        if let Some(a) = self.active.as_mut() {
+            a.run.breakpoints = self.workspace.breakpoints.clone();
+        }
     }
 
     /// Goes on from a breakpoint: `None` halts the script.
@@ -160,6 +222,7 @@ impl App {
             self.debugger.selected = None;
         }
         let selected = self.debugger.selected;
+        let (triggers_off, may_edit) = (self.triggers_off(), self.may_edit_scripts());
         let mut select = None;
         let mut go: Option<Option<Stepping>> = None;
         let mut toggle = None;
@@ -201,12 +264,13 @@ impl App {
                 for (i, (x, key, how)) in tools.into_iter().enumerate() {
                     let w = if i == 8 { 28.0 } else { 26.0 };
                     // Idle, only the triggers toggle and the Data Viewer
-                    // (SCR-02 v1.1 §2.6). ponytail: the toggle does nothing,
-                    // its effect is not specified (🔸).
-                    let on = matches!(i, 7 | 8) || paused;
+                    // (SCR-02 v1.1 §2.6). 🔸 The toggle is taken as
+                    // Disable Script Triggers, blue while triggers fire.
+                    let on = i == 8 || i == 7 && may_edit || i < 7 && paused;
                     let r = at(o, [x, 38.0, w, 26.0]);
                     let icon = |p: &egui::Painter, r: egui::Rect, ink: Color32| {
-                        let ink = if i == 7 { rgb(0x378EF7) } else { ink };
+                        let blue = i == 7 && !triggers_off;
+                        let ink = if blue { rgb(0x378EF7) } else { ink };
                         tool_icon(p, r.center(), i, ink);
                     };
                     if wpf::tool_button(ui, r, t(key), on, flat, icon).clicked() {
@@ -423,22 +487,14 @@ impl App {
             self.debugger.selected = select;
         }
         match extra {
-            Some(0) => self.open_workspace(),
-            Some(6) => {
-                if let (Some(a), Some(i)) = (self.active.as_mut(), self.debugger.selected.take()) {
-                    a.run.set_next_step(i);
-                }
-            }
+            Some(0) => self.debug_command(DebugCmd::EditScript),
+            Some(6) => self.debug_command(DebugCmd::NextStep),
+            Some(7) => self.debug_command(DebugCmd::Triggers),
             Some(8) => self.data_viewer = true,
             _ => {}
         }
         if let Some(k) = toggle {
-            if !self.workspace.breakpoints.remove(&k) {
-                self.workspace.breakpoints.insert(k);
-            }
-            if let Some(a) = self.active.as_mut() {
-                a.run.breakpoints = self.workspace.breakpoints.clone();
-            }
+            self.toggle_breakpoint(k);
         }
         self.debugger.open = open;
         // Closing the debugger lets a stopped script run on.

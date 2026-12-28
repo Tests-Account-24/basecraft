@@ -297,6 +297,19 @@ impl Workspace {
         }
     }
 
+    /// Shows script `id`, unless changes to a script are not saved yet.
+    pub(crate) fn show_script(&mut self, id: u32) {
+        if !self.dirty && self.scripts.iter().any(|s| s.id == id) {
+            self.selected = Some(id);
+            self.select_step(None);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shown_script(&self) -> Option<u32> {
+        self.selected
+    }
+
     fn script_mut(&mut self) -> Option<&mut Script> {
         let id = self.selected?;
         self.scripts.iter_mut().find(|s| s.id == id)
@@ -3326,6 +3339,8 @@ pub(crate) fn tw(key: &'static str) -> &'static str {
         "CC:" => "Cc :",
         "BCC:" => "Cci :",
         "Subject:" => "Objet :",
+        "Worksheet:" => "Feuille de calcul :",
+        "Author:" => "Auteur :",
         "File ID:" => "ID de fichier :",
         "Related table:" => "Table liée :",
         "Show only related records" => "Afficher uniquement les enregistrements liés",
@@ -3465,6 +3480,8 @@ struct Shape {
     script: bool,
     /// The path list (`[128]` key 130) and the option bit it sets.
     path: Option<u32>,
+    /// The *Options Excel* (IO-02 §2.1, §2.5).
+    excel: bool,
     /// Stored find requests (`[6].[6]`, as Perform Find).
     find: bool,
     /// The related occurrence (`[128]` key 17, Go to Related Record).
@@ -3788,7 +3805,20 @@ fn shape(step: u16) -> Option<Shape> {
             path: Some(0),
             ..s
         },
-        143 | 144 => Shape {
+        // 🔸 IO-02 §2.5: title, subject and author expected in 2–4.
+        143 => Shape {
+            flags: &[DIALOG, FOLDERS],
+            calcs: &[
+                (0, "Worksheet:"),
+                (2, "Title:"),
+                (3, "Subject:"),
+                (4, "Author:"),
+            ],
+            path: Some(0),
+            excel: true,
+            ..s
+        },
+        144 => Shape {
             flags: &[DIALOG, FOLDERS],
             path: Some(0),
             note: Some("Other options are kept as stored."),
@@ -3817,7 +3847,14 @@ fn shape(step: u16) -> Option<Shape> {
                 FOLDERS,
                 AUTO_OPEN,
             ],
+            calcs: &[
+                (0, "Worksheet:"),
+                (1, "Title:"),
+                (2, "Subject:"),
+                (3, "Author:"),
+            ],
             path: Some(0),
+            excel: true,
             note: Some("The export order is kept as stored."),
             ..s
         },
@@ -3949,6 +3986,9 @@ fn raw_edit(
     if let Some(bit) = sh.path {
         path_ui(ui, st, bit, bufs);
     }
+    if sh.excel && !excel_ui(ui, st) {
+        return Vec::new();
+    }
     for (p, label) in sh.texts {
         let mut t = st.raw_params.text(*p).unwrap_or_default();
         ui.horizontal(|ui| {
@@ -4059,6 +4099,49 @@ fn target_ui(ui: &mut egui::Ui, st: &mut Step, doc: &Doc, var: bool) {
     set_bit(&mut st.options, 0x4, !v.is_empty());
 }
 
+/// The *Options Excel* kept in bytes (IO-02 §2.1, §2.5): the name row,
+/// `[128]` key 3 (`00` on, `01` off), and Save Records as Excel's records,
+/// `[129]` key 3 (`0001` browsed, `0002` the current one). `false`: an
+/// Export Records step of another type, without these options.
+fn excel_ui(ui: &mut egui::Ui, st: &mut Step) -> bool {
+    if st.id == 143 {
+        ui.horizontal(|ui| {
+            ui.label(crate::records::t("Save:"));
+            let current = st.raw_params.byte(1) == Some(2);
+            for (v, s) in [(1, "Records being browsed"), (2, "Current record")] {
+                let on = current == (v == 2);
+                if ui.radio(on, crate::records::t(s)).clicked() {
+                    st.raw_params.put(&[129], 3, vec![0, v]);
+                }
+            }
+        });
+    } else if !excel_type(st) {
+        return false;
+    }
+    let mut names = st.raw_params.byte(0) != Some(1);
+    let label = crate::records::t(crate::records::EXCEL_NAMES);
+    if ui.checkbox(&mut names, label).changed() {
+        st.raw_params.put(&[128], 3, vec![u8::from(!names)]);
+    }
+    true
+}
+
+/// Export Records' type code for Excel (key `86`, IO-02 §2.1).
+const XLXE: &[u8] = b"XLXE";
+
+/// An Export Records step writes Excel: its stored type, else the file's
+/// extension.
+fn excel_type(st: &Step) -> bool {
+    match st.raw_params.get(&[], 134) {
+        Some(b) => b.starts_with(XLXE),
+        None => st
+            .raw_params
+            .get(&[128], 130)
+            .and_then(|b| script::files::decode_path_list(&b).into_iter().next())
+            .is_some_and(|p| p.to_lowercase().ends_with(".xlsx")),
+    }
+}
+
 /// The path list (`[128]` key 130), one path per line; `bit` is the
 /// option the step sets when it has one.
 fn path_ui(ui: &mut egui::Ui, st: &mut Step, bit: u32, bufs: &mut BTreeMap<Slot, String>) {
@@ -4080,6 +4163,22 @@ fn path_ui(ui: &mut egui::Ui, st: &mut Step, bit: u32, bufs: &mut BTreeMap<Slot,
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .collect();
+    // Export Records stores the type: Excel's for an `.xlsx`; a type that
+    // no longer goes with the extension is dropped (the extension decides).
+    if st.id == 36 {
+        let excel = paths
+            .first()
+            .is_some_and(|p| p.to_lowercase().ends_with(".xlsx"));
+        let was = st
+            .raw_params
+            .get(&[], 134)
+            .is_some_and(|b| b.starts_with(XLXE));
+        if excel && !was {
+            st.raw_params.put(&[], 134, [XLXE, &[0, 1]].concat());
+        } else if was && !excel && paths.first().is_some_and(|p| !p.starts_with('$')) {
+            st.raw_params.kv.remove(&(vec![], 134));
+        }
+    }
     // ponytail: an emptied list leaves an empty `[128]` node behind.
     if paths.is_empty() {
         st.raw_params.kv.remove(&(vec![128], 130));
@@ -4747,6 +4846,50 @@ mod kittests {
         let back = save_and_read(&mut h, "basecraft_ws_raw_steps.fmp12");
         let s = back.iter().find(|s| s.name == name).unwrap();
         check(&h, &s.steps);
+    }
+
+    /// IO-02 §2.1, §2.5: the *Options Excel* of Export Records (once its
+    /// file is Excel's) and of Save Records as Excel, read back from the
+    /// saved file.
+    #[test]
+    fn excel_options_edited_and_saved() {
+        let Some(mut h) = workspace() else {
+            return;
+        };
+        h.get_by_label(tr("New Script")).click();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        let name = tr("New Script");
+        let names = crate::records::t(crate::records::EXCEL_NAMES);
+        add(&mut h, 36);
+        assert!(h.query_by_label(names).is_none(), "no file, no option");
+        for code in [36, 143] {
+            if code == 143 {
+                add(&mut h, code);
+                h.get_by_label(crate::records::t("Current record")).click();
+                h.run_steps(2);
+            }
+            h.get_by_label(tw("File (one path per line):")).focus();
+            h.run_steps(1);
+            h.get_by_label(tw("File (one path per line):"))
+                .type_text("file:o.xlsx");
+            h.run_steps(2);
+            h.get_by_label(names).click();
+            h.run_steps(2);
+            retype(&mut h, tw("Worksheet:"), "\"Fe\"");
+            retype(&mut h, tw("Author:"), "\"Au\"");
+        }
+        let back = save_and_read(&mut h, "basecraft_ws_excel.fmp12");
+        let st = &back.iter().find(|s| s.name == name).unwrap().steps;
+        let (e, s) = (&st[0].raw_params, &st[1].raw_params);
+        assert_eq!(e.get(&[], 134).as_deref(), Some(&b"XLXE\x00\x01"[..]));
+        for (p, author) in [(e, 3), (s, 4)] {
+            assert_eq!(p.byte(0), Some(1), "no name row");
+            assert_eq!(calc_text(&h, p.calc(0).as_ref()), "\"Fe\"");
+            assert_eq!(calc_text(&h, p.calc(author).as_ref()), "\"Au\"");
+        }
+        assert_eq!(s.get(&[129], 3).as_deref(), Some(&[0, 2][..]));
     }
 
     /// Book A8: Go to Related Record and the data file steps are edited

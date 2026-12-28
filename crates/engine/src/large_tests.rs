@@ -396,6 +396,148 @@ fn nearest_lookups_read_the_table_a_few_times() {
     assert!(reads < 5 * n as u64, "{reads} values read");
 }
 
+/// A table related to itself, written record after record: what each
+/// lookup and each related set gives is what reading every record gives,
+/// with one criterion and with several.
+#[test]
+fn indexes_follow_the_records_written() {
+    let mut dice = Dice(3);
+    let n = 2500;
+    let mut db = sample();
+    let mut other = db.occurrences[0].clone();
+    (other.id, other.name) = (T + 100, "Same".into());
+    let to = other.id;
+    db.occurrences.push(other);
+    let mut rel = db.relationships[0].clone();
+    (rel.left, rel.right) = (T, to);
+    let equal = |f| Predicate {
+        op: fmp12::graph::JoinOp::Equal,
+        left_field: f,
+        right_field: f,
+    };
+    db.relationships = vec![rel];
+    let t = &mut db.tables[0];
+    t.records.clear();
+    for i in 0..n {
+        let r = t.new_record();
+        t.records[r].values = [
+            (NAME, format!("p{:04}", dice.roll(9000))),
+            (AMOUNT, format!("{}", dice.roll(9000))),
+            (CITY, format!("c{}", i % 2)),
+        ]
+        .into();
+    }
+    for keys in [
+        vec![NAME],
+        vec![AMOUNT],
+        vec![CITY, NAME],
+        vec![CITY, AMOUNT],
+    ] {
+        db.relationships[0].predicates = keys.iter().map(|k| equal(*k)).collect();
+        db.joins = Default::default();
+        let hops = db.path(T, to).unwrap();
+        let mut read = 0;
+        for step in 0..60 {
+            let r = dice.roll(db.tables[0].records.len());
+            let value = match keys.last() {
+                Some(&NAME) => format!("p{:04}", dice.roll(9000)),
+                _ => format!("{}", dice.roll(9000)),
+            };
+            match step % 20 {
+                7 => drop(db.delete_record(T, r)),
+                9 => {
+                    let r = db.new_record(T).unwrap();
+                    db.set_values(T, r, &[(CITY, "c1".into())]);
+                }
+                11 => db.set_values(T, r, &[(CITY, "".into())]),
+                13 => db.set_values(T, r, &[(CITY, "C0".into()), (NAME, "".into())]),
+                _ => db.set_values(T, r, &[(*keys.last().unwrap(), value)]),
+            }
+            let r = r.min(db.tables[0].records.len() - 1);
+            let lower = step % 2 == 0;
+            // A copy has no index: its first lookup reads every record.
+            let scan = db.clone();
+            let (reads, got) = work::reads(|| (db.nearest(&hops, r, lower), db.related(T, r, to)));
+            assert_eq!(got.0, scan.nearest(&hops, r, lower), "{keys:?} {step}");
+            assert_eq!(got.1, scan.related(T, r, to), "{keys:?} {step}");
+            read += u64::from(reads < 40);
+        }
+        // All but the first, and those after a record is deleted.
+        assert!(
+            read > 45,
+            "{keys:?}: {read} lookups without reading them all"
+        );
+    }
+}
+
+/// A large related set is kept: only the records written since are read.
+#[test]
+fn a_large_related_set_follows_the_records_written() {
+    let mut dice = Dice(5);
+    let mut db = large(3, 0);
+    for i in 0..2400 {
+        let r = db.tables[1].new_record();
+        db.tables[1].records[r].values = [(1, format!("P{}", i % 2))].into();
+    }
+    let mut kept = 0;
+    for step in 0..60 {
+        let r = dice.roll(db.tables[1].records.len());
+        match step % 12 {
+            5 => drop(db.delete_record(PETS, r)),
+            6 => {
+                let r = db.new_record(PETS).unwrap();
+                db.set_values(PETS, r, &[(1, "p0".into())]);
+            }
+            // This side's match value.
+            8 => db.set_values(T, 1, &[(NAME, dice.pick(&["p1", "p0", "x"]).into())]),
+            _ => db.set_values(PETS, r, &[(1, dice.pick(&["p0", "P1", "q", ""]).into())]),
+        }
+        for r in 0..3 {
+            let scan = db.clone().related(T, r, PETS);
+            let (reads, set) = work::reads(|| db.related(T, r, PETS));
+            assert_eq!(set, scan, "{step}: {r}");
+            kept += usize::from(reads < 20 && set.len() > 1000);
+        }
+    }
+    assert!(kept > 60, "{kept} sets kept");
+}
+
+/// GetSummary while the table summarised is written, and of a calculation
+/// evaluated when read: a group or a field's values are read, not the
+/// whole table for each record.
+#[test]
+fn summaries_follow_the_records_written() {
+    let n = 5000;
+    let mut db = large(n, 1);
+    let total = summary_field(&mut db, fmp12::schema::SummaryOp::Total, AMOUNT);
+    let mut f = field(71, "Thrice", 2, 2);
+    f.calc = Some("${Amount} * 3".into());
+    db.tables[0].fields.push(f);
+    let thrice = summary_field(&mut db, fmp12::schema::SummaryOp::Total, 71);
+    for (i, r) in db.tables[0].records.iter_mut().enumerate() {
+        r.values.insert(CITY, format!("c{:03}", i / 20));
+    }
+    let found: Vec<usize> = (0..n).collect();
+    let group = |db: &Database, f, r| {
+        crate::summary::kept_group(db, (T, f), 0, r, &found, &[CITY]).to_text()
+    };
+    group(&db, total, 0);
+    let (reads, ()) = work::reads(|| {
+        for r in 0..200 {
+            db.set_values(T, r * 20, &[(AMOUNT, "1000".into())]);
+            let sum: usize = (r * 20 + 1..r * 20 + 20).map(|i| i % 7).sum();
+            assert_eq!(group(&db, total, r * 20), (1000 + sum).to_string());
+        }
+    });
+    assert!(reads < 200 * 60, "{reads} values read");
+    let (reads, ()) = work::reads(|| {
+        for r in 0..200 {
+            group(&db, thrice, r);
+        }
+    });
+    assert!(reads < 5 * n as u64, "{reads} values read");
+}
+
 /// What a calculation reads of summary field `f` on record `r`: the field
 /// itself, and GetSummary by each field.
 fn asked(db: &Database, f: u32, r: usize, found: &[usize], sort: &[u32]) -> Vec<Value> {
@@ -447,6 +589,13 @@ fn kept_summaries_are_the_records_summaries() {
     let mut f = field(twice, "Twice", 2, 2);
     f.calc = Some("${Amount} * 2 + $$add".into());
     db.tables[0].fields.push(f);
+    // One that is evaluated when read too, from this record and others.
+    let thrice = 71;
+    let mut f = field(thrice, "Thrice", 2, 2);
+    f.calc = Some("${Amount} * 3 + Count ( ${Pets}::${Owner} )".into());
+    f.context = T;
+    db.tables[0].fields.push(f);
+    assert!(db.steady(T, thrice) && !db.steady(T, twice));
     // Amount and Born hold two repetitions.
     for f in &mut db.tables[0].fields {
         if [AMOUNT, BORN].contains(&f.id) {
@@ -458,7 +607,7 @@ fn kept_summaries_are_the_records_summaries() {
     // (FORMAT.md §5) every operation, with and without their options.
     for op in [1, 2, 3, 4, 5, 6, 7, 9] {
         for flags in [0, 1, 2, 3] {
-            let of = [AMOUNT, BORN, NAME, twice][sums.len() % 4];
+            let of = [AMOUNT, BORN, NAME, twice, thrice][sums.len() % 5];
             let name = format!("S{op}x{flags}");
             sums.push(option_summary(&mut db, &name, op, of, flags, CITY));
         }
@@ -499,6 +648,8 @@ fn kept_summaries_are_the_records_summaries() {
             // A revert.
             7 => db.tables[0].records = before.clone(),
             _ => {
+                let owner = dice.pick(&["Ada", "b", "zz"]).to_string();
+                db.set_values(PETS, dice.roll(3), &[(1, owner)]);
                 let v = Value::int(step);
                 db.windows.globals.insert(("$$add".into(), 1), v);
             }

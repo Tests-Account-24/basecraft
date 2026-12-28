@@ -223,6 +223,7 @@ fn get_coverage() {
         errors: Vec::new(),
         saves: Ok(()),
         saved: vec![],
+        elsewhere: None,
     };
     let flags: Vec<&str> = calc::functions::GET_REFERENCE
         .lines()
