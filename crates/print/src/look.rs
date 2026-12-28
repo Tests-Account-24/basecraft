@@ -43,13 +43,6 @@ pub struct Effects {
     pub shadows: [Option<Shadow>; 2],
     /// Border style per side: top, right, bottom, left.
     pub lines: [i64; 4],
-    /// `-fm-underline` and `-fm-strikethrough`, as `fmp12::layouts::face`
-    /// bits.
-    pub face: u16,
-    /// `text-transform: uppercase`.
-    pub upper: bool,
-    /// Line pitch, times the font's (`line-height: 1line` = 1).
-    pub pitch: f32,
 }
 
 impl Default for Effects {
@@ -58,18 +51,13 @@ impl Default for Effects {
             gradient: None,
             shadows: [None; 2],
             lines: [5; 4],
-            face: 0,
-            upper: false,
-            pitch: 1.0,
         }
     }
 }
 
 impl Effects {
-    /// From the resolved `.self`, `.inner_border` and `.text` properties.
-    pub fn of(own: &Props, inner: &Props, text: &Props, font_size: f64) -> Self {
-        use fmp12::layouts::face;
-        let either = |id| text.enum_value(id).or_else(|| own.enum_value(id));
+    /// From the resolved `.self` and `.inner_border` properties.
+    pub fn of(own: &Props, inner: &Props, font_size: f64) -> Self {
         let shadow = |p: &Props, want: bool| match p.get(&prop::BOX_SHADOW) {
             Some(Value::Shadow {
                 inset,
@@ -111,33 +99,6 @@ impl Effects {
                 }),
             shadows: [shadow(own, false), inside],
             lines: [0, 1, 2, 3].map(|i| own.enum_value(prop::BORDER_STYLE + i).unwrap_or(5)),
-            face: match either(prop::UNDERLINE) {
-                Some(1) => face::UNDERLINE,
-                Some(2) => face::WORD_UNDERLINE,
-                Some(3) => face::DOUBLE_UNDERLINE,
-                _ => 0,
-            } | match either(prop::STRIKETHROUGH) {
-                None | Some(0) => 0,
-                _ => face::STRIKETHROUGH,
-            },
-            upper: either(prop::TEXT_TRANSFORM) == Some(3),
-            pitch: match own
-                .length(prop::LINE_HEIGHT)
-                .or_else(|| text.length(prop::LINE_HEIGHT))
-            {
-                Some(l) if l.unit == Unit::Line => l.value.clamp(0.1, 100.0) as f32,
-                Some(l) if l.unit == Unit::Percent => (l.value / 100.0).clamp(0.1, 100.0) as f32,
-                _ => 1.0,
-            },
-        }
-    }
-
-    /// `text` in the style's case.
-    pub fn cased<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
-        if self.upper {
-            text.to_uppercase().into()
-        } else {
-            text.into()
         }
     }
 }
@@ -155,6 +116,10 @@ pub struct Look {
     pub bold: bool,
     /// `font-style: italic`.
     pub italic: bool,
+    /// The style's other faces ([`text_faces`]).
+    pub faces: u16,
+    /// Line spacing, in lines ([`line_spacing`]).
+    pub spacing: f32,
     /// Font family list from the font catalog, e.g. "arial,sans-serif"
     /// (`None`: Helvetica).
     pub family: Option<String>,
@@ -185,6 +150,8 @@ impl Default for Look {
             font_size: 12.0,
             bold: false,
             italic: false,
+            faces: 0,
+            spacing: 1.0,
             family: None,
             fonts: Default::default(),
             align: 0,
@@ -277,7 +244,7 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
             .length(prop::PADDING + i)
             .map_or(2.0, |x| x.pt(font_size, 0.0) as f32);
     }
-    l.fx = Effects::of(&p, &inner, &text, font_size);
+    l.fx = Effects::of(&p, &inner, font_size);
     // A corner without its own takes the first's.
     let corner = |i| match p.get(&(prop::BORDER_RADIUS + i)) {
         Some(Value::Pair(x, _) | Value::Length(x)) => Some(x.pt(font_size, 0.0) as f32),
@@ -301,6 +268,8 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
         .enum_value(prop::FONT_STYLE)
         .or_else(|| p.enum_value(prop::FONT_STYLE))
         == Some(2);
+    l.faces = text_faces(&p, &text);
+    l.spacing = line_spacing(&p, &text);
     l.family = text
         .enum_value(prop::FONT_FAMILY)
         .or_else(|| p.enum_value(prop::FONT_FAMILY))
@@ -366,6 +335,68 @@ pub fn side_path(
         *p = (p.0 + dx * inset, p.1 + dy * inset);
     }
     pts
+}
+
+/// The faces other than bold and italic an object's style sets on `.self`
+/// or `.text`, as [`fmp12::layouts::face`] bits.
+pub fn text_faces(own: &Props, text: &Props) -> u16 {
+    use fmp12::layouts::face;
+    let of = |p: &Props| {
+        let is = |id, v, bit| if p.enum_value(id) == Some(v) { bit } else { 0 };
+        let strike = p.enum_value(prop::STRIKETHROUGH).is_some_and(|v| v != 0);
+        is(prop::UNDERLINE, 1, face::UNDERLINE)
+            | is(prop::UNDERLINE, 2, face::WORD_UNDERLINE)
+            | is(prop::UNDERLINE, 3, face::DOUBLE_UNDERLINE)
+            | is(prop::FONT_STRETCH, 2, face::EXTEND)
+            | is(prop::FONT_STRETCH, 3, face::CONDENSE)
+            | is(prop::FONT_VARIANT, 2, face::SMALL_CAPS)
+            | is(prop::TEXT_TRANSFORM, 3, face::UPPERCASE)
+            | if strike { face::STRIKETHROUGH } else { 0 }
+    };
+    of(own) | of(text)
+}
+
+/// An object's line spacing, in lines: 1 when its style sets none.
+pub fn line_spacing(own: &Props, text: &Props) -> f32 {
+    let l = (own.length(prop::LINE_HEIGHT)).or_else(|| text.length(prop::LINE_HEIGHT));
+    match l {
+        Some(l) if l.unit == Unit::Line && l.value > 0.0 => l.value.clamp(0.1, 100.0) as f32,
+        Some(l) if l.unit == Unit::Percent && l.value > 0.0 => {
+            (l.value / 100.0).clamp(0.1, 100.0) as f32
+        }
+        _ => 1.0,
+    }
+}
+
+/// `s` in the case its [`fmp12::layouts::face`] bits draw.
+// ponytail: small capitals are drawn as capitals.
+pub fn cased(s: &str, f: u16) -> String {
+    use fmp12::layouts::face;
+    let title = face::UPPERCASE | face::LOWERCASE;
+    if f & title == title {
+        title_case(s)
+    } else if f & (face::UPPERCASE | face::SMALL_CAPS) != 0 {
+        s.to_uppercase()
+    } else if f & face::LOWERCASE != 0 {
+        s.to_lowercase()
+    } else {
+        s.to_string()
+    }
+}
+
+/// *Nom propre*: each word's first letter upper case, the rest lower.
+fn title_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut start = true;
+    for c in s.chars() {
+        if start {
+            out.extend(c.to_uppercase());
+        } else {
+            out.extend(c.to_lowercase());
+        }
+        start = !c.is_alphanumeric();
+    }
+    out
 }
 
 /// The family list of font catalog id `id`.

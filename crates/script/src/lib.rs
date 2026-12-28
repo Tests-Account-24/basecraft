@@ -46,7 +46,7 @@ pub mod xmlcopy;
 pub use hostfns::FrontWindow;
 pub use triggers::CANCELED;
 
-pub use steps::{UNSUPPORTED, stored_path};
+pub use steps::UNSUPPORTED;
 
 /// A field being edited (APP-04): table, record index, value key (field
 /// and repetition, `engine::rep_key`).
@@ -646,6 +646,12 @@ pub trait Host {
         let _ = (path, o);
         Err(error::UNAVAILABLE)
     }
+    /// The local path a step's file is written to by the host itself (Save
+    /// a Copy as, Save Records as PDF): refusals as [`Host::file_write`].
+    fn file_target(&mut self, path: &str, folders: bool) -> Result<std::path::PathBuf, u32> {
+        let _ = (path, folders);
+        Err(error::UNAVAILABLE)
+    }
     /// Writes (replaces) a whole file; `folders` creates missing folders.
     /// [`files::CONFIRM`] when the path leaves the file's folder and the
     /// user has not agreed yet ([`Host::file_confirm`]).
@@ -798,17 +804,20 @@ pub enum UiRequest {
     SaveExcel {
         path: Option<String>,
         dialog: bool,
+        /// *Enregistrement actif* (IO-02 §2.5), else the found set.
+        current: bool,
+        /// The options, their calculations evaluated.
+        excel: engine::export::Excel,
     },
     ExportField {
         path: Option<String>,
         text: String,
     },
     /// Save a Copy as: `kind` 1 copy, 2 compacted, 3 clone (no records),
-    /// 4 self-contained; `folders` = create folders.
+    /// 4 self-contained.
     SaveCopy {
         path: Option<String>,
         kind: u16,
-        folders: bool,
     },
     Import {
         dialog: bool,
@@ -990,6 +999,8 @@ pub enum Answer {
     Cancel,
     /// A value for a [`UiRequest`] (index value, folder path).
     Text(String),
+    /// A [`UiRequest`] that failed: the step's error.
+    Error(u32),
 }
 
 /// What a suspended step does with the answer.
@@ -1002,6 +1013,8 @@ enum Pending {
     },
     /// Delete Record's confirmation (button 1 deletes).
     DeleteRecord,
+    /// [`Engine::confirm`]'s: button 1 runs the step again.
+    Confirm,
     /// Change Password's dialog (button 1 changes it, SEC-01 v1.4 L27):
     /// the step's passwords, used when the answer has no inputs.
     ChangePassword {
@@ -1175,6 +1188,8 @@ impl Run {
         let through = host.db().access.layout.take();
         // The app may have moved to another record while the run waited.
         e.leave_open(host);
+        e.take_globals(host.db());
+        e.publish_globals(host);
         if let Some(p) = self.pending.take() {
             e.answer(self, host, p, answer);
         }
@@ -1401,6 +1416,11 @@ pub struct Engine {
     /// Insert Text is running in a block that skips data entry validation:
     /// « always » ranges wait for the commit (REC-07 v1.3 §2.10, X45).
     entry_skip: bool,
+    /// The user agreed to the step about to run ([`Self::confirm`]).
+    confirmed: bool,
+    /// The `$$` variables steps set, not yet in `Database::windows` where
+    /// calculation fields read them.
+    unpublished: Vec<(String, i64)>,
     /// `Get ( LastErrorDetail )` a step sets for itself (Insert from URL,
     /// Execute FileMaker Data API); taken when the step ends.
     step_detail: String,
@@ -1540,11 +1560,22 @@ struct ScriptEnv<'a> {
 
 impl engine::Env for ScriptEnv<'_> {
     fn variable(&mut self, name: &str, repetition: usize) -> Value {
-        callstack::variable(self.globals, Some(self.locals), name, repetition as i64)
-            .cloned()
-            .unwrap_or_else(Value::empty)
+        // One a calculation field set in this very evaluation.
+        let set = &self.seen.db.windows.set;
+        (name
+            .starts_with("$$")
+            .then(|| set.get(name, repetition))
+            .flatten())
+        .or_else(|| {
+            callstack::variable(self.globals, Some(self.locals), name, repetition as i64).cloned()
+        })
+        .unwrap_or_else(Value::empty)
     }
     fn set_variable(&mut self, name: &str, repetition: usize, value: Value) {
+        if name.starts_with("$$") {
+            // The calculation fields read after it see it.
+            (self.seen.db.windows.set).set(name, repetition, value.clone());
+        }
         let (g, l) = (&mut *self.globals, Some(&mut *self.locals));
         callstack::set_variable(g, l, name, repetition as i64, value);
     }
@@ -1685,6 +1716,8 @@ impl Engine {
             revert_on_error: true,
             error_detail: String::new(),
             entry_skip: false,
+            confirmed: false,
+            unpublished: Vec::new(),
             step_detail: String::new(),
             full_access: Default::default(),
             more: Default::default(),
@@ -1777,6 +1810,9 @@ impl Engine {
 
     /// Sets variable `name` (`$` in `frame`, `$$` in the session).
     fn put_var(&mut self, frame: &mut Frame, name: &str, rep: i64, v: Value) {
+        if name.starts_with("$$") {
+            self.unpublished.push(callstack::key(name, rep));
+        }
         callstack::set_variable(
             &mut self.session.globals,
             Some(&mut frame.locals),
@@ -1884,6 +1920,8 @@ impl Engine {
     /// engine's globals.
     pub fn evaluate(&mut self, host: &mut dyn Host, c: &Calc) -> Result<Value, u32> {
         let mut frame = bare_frame(host.window().layout);
+        self.take_globals(host.db());
+        self.publish_globals(host);
         self.eval(host, &mut frame, c)
     }
 
@@ -1971,6 +2009,11 @@ impl Engine {
             };
             let pc = top.pc;
             let code = Rc::clone(&top.body.code);
+            for k in self.unpublished.drain(..) {
+                if let Some(v) = self.session.globals.get(&k) {
+                    host.db().windows.globals.insert(k, v.clone());
+                }
+            }
             let r = self.exec(host, &code, pc, top);
             if let Some(t) = self.transaction.as_mut().filter(|t| t.level == 0) {
                 t.level = run.stack.depth();
@@ -1999,6 +2042,9 @@ impl Engine {
             return;
         };
         top.body.pres = None;
+        self.confirmed = false;
+        // Those of the calculations the step's changes evaluated.
+        self.take_globals(host.db());
         let code = Rc::clone(&top.body.code);
         let Some(s) = code.steps.get(top.pc) else {
             return;
@@ -2394,10 +2440,10 @@ impl Engine {
     ) -> Result<(), u32> {
         let db = host.db();
         if db.foreign(table).is_some() {
-            // Several are not done on another file's table (docs/GAPS.md).
-            return match records {
-                [r] if cascade => self.delete_foreign(host, table, *r),
-                _ => Err(engine::RECORD_DENIED),
+            // Truncate Table names a table of its own file.
+            return match cascade {
+                true => self.delete_foreign(host, table, records),
+                false => Err(engine::RECORD_DENIED),
             };
         }
         db.access.denied = None;
@@ -2536,6 +2582,7 @@ impl Engine {
                 self.fetch = Default::default();
                 self.complete(run, host, Flow::Next, error::USER_CANCELED)
             }
+            (Pending::Ui(_), Answer::Error(e)) => self.complete(run, host, Flow::Next, e),
             (Pending::Ui(UiPending::Halt), _) => Self::halt(run),
             (Pending::Ui(UiPending::Rerun), _) => run.resumed = true,
             (Pending::Ui(UiPending::Retry(path)), _) => {
@@ -2543,9 +2590,9 @@ impl Engine {
                 run.resumed = true;
             }
             (Pending::Ui(UiPending::Variable(name)), Answer::Text(t)) => {
-                let g = &mut self.session.globals;
-                let l = run.stack.top_mut().map(|f| &mut f.locals);
-                callstack::set_variable(g, l, &name, 1, Value::text(t));
+                if let Some(f) = run.stack.top_mut() {
+                    self.put_var(f, &name, 1, Value::text(t));
+                }
                 self.complete(run, host, Flow::Next, 0);
             }
             (Pending::Ui(UiPending::Insert(f, select)), Answer::Text(t)) => {
@@ -2585,9 +2632,9 @@ impl Engine {
                             // SCR-21 v1.2 §2.3.2: set on a « valider »
                             // button like a field, the password text in clear.
                             Target::Variable(name) => {
-                                let g = &mut self.session.globals;
-                                let l = run.stack.top_mut().map(|f| &mut f.locals);
-                                callstack::set_variable(g, l, name, 1, Value::text(v));
+                                if let Some(f) = run.stack.top_mut() {
+                                    self.put_var(f, name, 1, Value::text(v));
+                                }
                             }
                             Target::None => {}
                         }
@@ -2605,6 +2652,13 @@ impl Engine {
                 run.alerts.clear();
                 Self::halt(run);
             }
+            (Pending::Confirm, Answer::Cancel) => {
+                self.complete(run, host, Flow::Next, error::USER_CANCELED);
+            }
+            (Pending::Confirm, Answer::Dialog(d)) if d.button != 1 => {
+                self.complete(run, host, Flow::Next, error::USER_CANCELED);
+            }
+            (Pending::Confirm, _) => (self.confirmed, run.resumed) = (true, true),
             (Pending::Relogin, a) => {
                 let err = Self::answer_relogin(host, &a);
                 self.complete(run, host, Flow::Next, err);
@@ -2639,6 +2693,21 @@ impl Engine {
                 self.complete(run, host, Flow::Next, err);
             }
         }
+    }
+
+    /// « With dialog » of a step that runs with one question: the question,
+    /// `button` running it, Cancel being error 1; `None` without dialog or
+    /// once the user agreed.
+    fn confirm(&mut self, dialog: bool, message: &str, button: &str) -> Option<Flow> {
+        if std::mem::take(&mut self.confirmed) || !dialog {
+            return None;
+        }
+        let d = Dialog {
+            message: message.into(),
+            buttons: vec![button.into(), "Cancel".into()],
+            ..Default::default()
+        };
+        Some(Flow::Suspend(Suspend::Dialog(d), Pending::Confirm))
     }
 
     /// Context of the current window: (table, occurrence, record).
@@ -2861,8 +2930,22 @@ impl Engine {
             }),
             self_value: None,
         };
-        db.eval_tokens_scoped(&c.0, table, to, record, &scope, Some(&mut env))
-            .map_err(|e| e.code)
+        // A formula that cannot be read fails the step; one that gives an
+        // error is « ? », and the step goes on with it (SCR-03 v1.2 §2.5,
+        // H03: Set Variable, 0).
+        let src = db.calc_source(&c.0, to).map_err(|e| e.code)?;
+        let v = db.eval_source_scoped(&src, table, to, record, &scope, Some(&mut env));
+        self.take_globals(host.db());
+        Ok(v.unwrap_or_else(|_| Value::text("?")))
+    }
+
+    /// The `$$` variables calculation fields set since (CAL-03 §1), into
+    /// the session's.
+    pub fn take_globals(&mut self, db: &mut Database) {
+        for (k, v) in db.windows.set.take() {
+            db.windows.globals.insert(k.clone(), v.clone());
+            self.session.globals.insert(k, v);
+        }
     }
 
     fn eval_opt(
@@ -2875,6 +2958,18 @@ impl Engine {
             Some(c) => self.eval(host, frame, c).map(Some),
             None => Ok(None),
         }
+    }
+
+    /// [`Self::eval_opt`] as text in the file's formats, empty without a
+    /// calculation.
+    fn eval_shown(
+        &mut self,
+        host: &mut dyn Host,
+        frame: &mut Frame,
+        c: &Option<Calc>,
+    ) -> Result<String, u32> {
+        let v = self.eval_opt(host, frame, c)?;
+        Ok(v.map_or_else(String::new, |v| engine::stored_text(&v, &host.db().locale)))
     }
 
     /// Commits the record being edited (FileMaker does on navigation),
@@ -2938,6 +3033,11 @@ impl Engine {
             .join("\r")
     }
 
+    /// Whether a script's transaction is open.
+    pub fn in_transaction(&self) -> bool {
+        self.transaction.is_some()
+    }
+
     /// Auto-enter applies, unless Open Transaction skips it.
     fn auto_enter(&self) -> bool {
         !self.transaction.as_ref().is_some_and(|t| t.skip_auto)
@@ -2980,26 +3080,143 @@ impl Engine {
         Ok(())
     }
 
-    /// Deletes record `r` of another file's table and writes that file
-    /// (inside a transaction, its commit does); the record stays when it
-    /// cannot be written.
-    fn delete_foreign(&mut self, host: &mut dyn Host, table: u32, r: usize) -> Result<(), u32> {
-        self.commit_open_foreign(host)?;
+    /// 301 when another window has one of `records` of `table` open.
+    fn free(&self, host: &mut dyn Host, table: u32, records: &[usize]) -> Result<(), u32> {
         let me = host.window().id;
-        // That file's cascades delete too.
-        let before = foreign_ids(host.db());
-        let gone = host.db().delete_record(table, r);
-        if let Some(code) = host.db().last_denied() {
+        for &r in records {
+            let id = host.db().table(table).and_then(|t| t.records.get(r));
+            let id = id.map(|r| r.id);
+            let held = self.locks.holder(table, r as u32);
+            if held.is_some_and(|w| w != me && self.windows.iter().any(|x| x.id == w))
+                || id.is_some_and(|id| host.open_elsewhere(table, id))
+            {
+                return Err(fmstore::transactions::RECORD_LOCKED.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs `f`, which changes many of the `records` of another file's
+    /// `table`, then writes that file (inside a transaction, its commit
+    /// does): with all of it, or nothing changes, when a record is open in
+    /// another window, fails its validation (`skip` as in
+    /// [`Self::commit_foreign`]) or the file cannot be written. Those the
+    /// account may not change stay, as in this file
+    /// ([`Database::last_denied`]).
+    fn bulk_foreign(
+        &mut self,
+        host: &mut dyn Host,
+        table: u32,
+        records: &[usize],
+        skip: bool,
+        f: impl FnOnce(&mut Self, &mut dyn Host) -> Result<(), u32>,
+    ) -> Result<(), u32> {
+        self.free(host, table, records)?;
+        self.commit_open_foreign(host)?;
+        let (ids, was) = (foreign_ids(host.db()), host.db().external.clone());
+        host.db().access.denied = None;
+        host.db().foreign_batch(table, true);
+        let r = f(self, host);
+        host.db().foreign_batch(table, false);
+        let denied = host.db().last_denied();
+        let r = r.map_err(|e| denied.unwrap_or(e));
+        if let Err(code) = r.and_then(|()| self.commit_foreign(host, skip)) {
+            host.db().external = was;
             return Err(code);
         }
-        if self.transaction.is_some() {
-            host.db().settle_foreign();
-        } else if let Err((code, _)) = host.save_external() {
-            host.db().revert_foreign();
-            return Err(code);
-        }
+        self.moved_foreign(host, &ids);
+        host.db().access.denied = denied;
+        Ok(())
+    }
+
+    /// [`Self::delete_records`] in another file's table.
+    fn delete_foreign(
+        &mut self,
+        host: &mut dyn Host,
+        table: u32,
+        records: &[usize],
+    ) -> Result<(), u32> {
+        let mut gone = Vec::new();
+        self.bulk_foreign(host, table, records, true, |_, host| {
+            gone = host.db().delete_records(table, records);
+            Ok(())
+        })?;
+        let me = host.window().id;
         self.touched(me, gone, false);
-        self.moved_foreign(host, &before);
+        host.db().last_denied().map_or(Ok(()), Err)
+    }
+
+    /// Replace Field Contents on field `f` of the found set.
+    fn replace_contents(
+        &mut self,
+        host: &mut dyn Host,
+        frame: &mut Frame,
+        s: &Step,
+        f: FieldRef,
+    ) -> Result<(), u32> {
+        let (table, _, rec) = Self::context(host);
+        let p = &s.raw_params;
+        let auto_enter = p.byte(6).is_none_or(|b| b != 0);
+        let w = host.window().clone();
+        let db = host.db();
+        let rep = f.repetition.max(1).into();
+        let key = engine::rep_key(f.field, rep);
+        let field = db.table(table).and_then(|t| t.field(f.field)).cloned();
+        if p.byte(1) == Some(3) {
+            // Evaluated per record, with the script's variables.
+            let c = calcs(s).into_iter().next().ok_or(error::UNAVAILABLE)?;
+            for i in 0..w.found.len() {
+                host.window().current = i;
+                let v = match self.eval(host, frame, &c) {
+                    Ok(v) => v,
+                    // An unreadable formula: on the first record.
+                    Err(e) => {
+                        host.window().current = w.current;
+                        return Err(e);
+                    }
+                };
+                let db = host.db();
+                let text = engine::stored_text(&v, &db.locale);
+                let with = ReplaceWith::Value(text);
+                let one = [w.found[i]];
+                let _ = replace_field_contents(db, table, &one, key, &with, auto_enter);
+            }
+            host.window().current = w.current;
+            return Ok(());
+        }
+        if p.byte(1) == Some(2) {
+            let (initial, increment) = match &field {
+                // "Use Entry Options": the field's next serial and increment.
+                Some(fd) if p.byte(5) == Some(1) => {
+                    (fd.def.serial_next.clone(), fd.def.serial_increment())
+                }
+                _ => (
+                    p.text(3).unwrap_or_else(|| "1".into()),
+                    // Four bytes (SCR-13 §2.1, V05).
+                    p.number(2).unwrap_or(1),
+                ),
+            };
+            // SCR-13 §2.2 through fmstore::runtime::fieldsteps.
+            let (values, next) = fieldsteps::serials(&initial, increment, w.found.len());
+            let mut n = 0;
+            for (&r, v) in w.found.iter().zip(values) {
+                let with = ReplaceWith::Value(v);
+                let db = host.db();
+                n += replace_field_contents(db, table, &[r], key, &with, auto_enter)
+                    .map_err(|_| error::FIELD_MISSING)?;
+            }
+            let db = host.db();
+            if p.byte(4) == Some(1) && n > 0 {
+                db.set_next_serial(table, f.field, next);
+            }
+            return Ok(());
+        }
+        let with = {
+            let r = rec.ok_or(error::RECORD_MISSING)?;
+            ReplaceWith::Value(db.field_text(table, r, f.field, rep))
+        };
+        replace_field_contents(host.db(), table, &w.found, key, &with, auto_enter)
+            .map_err(|_| error::FIELD_MISSING)?;
         Ok(())
     }
 
@@ -3238,7 +3455,8 @@ impl Engine {
                     (Some(name), _) => self.put_var(frame, &name, 1, v),
                     // SCR-12 §2.3: Paste at the selection.
                     (None, Some(f)) if s.id == id::PASTE => {
-                        self.clip_edit(host, f, s, editsteps::Edit::Paste(&v.to_text()))?;
+                        let text = engine::stored_text(&v, &host.db().locale);
+                        self.clip_edit(host, f, s, editsteps::Edit::Paste(&text))?;
                         self.data_entry(host, f);
                     }
                     (None, Some(f)) => {
@@ -3279,85 +3497,34 @@ impl Engine {
                 // [134] perform auto-enter.
                 self.commit(host)?;
                 let f = s.inline_field().ok_or(error::FIELD_MISSING)?;
-                let (table, _, rec) = Self::context(host);
-                let p = &s.raw_params;
-                let auto_enter = p.byte(6).is_none_or(|b| b != 0);
-                let w = host.window().clone();
+                let table = Self::context(host).0;
                 // 🔸 Find mode shows no record to replace in.
-                if w.mode == Mode::Find {
+                if host.window().mode == Mode::Find {
                     return Err(error::RECORD_MISSING);
                 }
                 let db = host.db();
-                if let Some(code) = db.external_error(f.to) {
+                if let Some(code) = db.write_error(f.to) {
                     return Err(code);
                 }
                 if db.table_of(f.to).map(|t| t.id) != Some(table) {
                     return Err(error::FIELD_MISSING);
                 }
-                let field = db.table(table).and_then(|t| t.field(f.field)).cloned();
-                if p.byte(1) == Some(3) {
-                    // Evaluated per record, with the script's variables.
-                    let c = calcs(s).into_iter().next().ok_or(error::UNAVAILABLE)?;
-                    for i in 0..w.found.len() {
-                        host.window().current = i;
-                        let v = match self.eval(host, frame, &c) {
-                            Ok(v) => v,
-                            Err(e) => {
-                                host.window().current = w.current;
-                                return Err(e);
-                            }
-                        };
-                        let db = host.db();
-                        let text = engine::stored_text(&v, &db.locale);
-                        let with = ReplaceWith::Value(text);
-                        let one = [w.found[i]];
-                        let _ = replace_field_contents(db, table, &one, f.field, &with, auto_enter);
-                    }
-                    host.window().current = w.current;
+                // 🔸 FileMaker's wording, and what it shows here (its
+                // whole Replace dialog, or a question).
+                let found = host.window().found.clone();
+                let n = found.len();
+                let ask =
+                    format!("Replace the field's contents in the {n} record(s) of the found set?");
+                if let Some(q) = self.confirm(s.options & io::NO_DIALOG == 0, &ask, "Replace") {
+                    return Ok(q);
+                }
+                if host.db().foreign(table).is_none() {
+                    self.replace_contents(host, frame, s, f)?;
                     return Ok(Flow::Next);
                 }
-                if p.byte(1) == Some(2) {
-                    let (initial, increment) = match &field {
-                        // "Use Entry Options": the field's next serial and increment.
-                        Some(fd) if p.byte(5) == Some(1) => (
-                            fd.def.serial_next.clone(),
-                            u16::try_from(fd.def.serial_increment()).unwrap_or(u16::MAX),
-                        ),
-                        _ => (
-                            p.text(3).unwrap_or_else(|| "1".into()),
-                            p.byte(2).map_or(1, u16::from),
-                        ),
-                    };
-                    // SCR-13 §2.2 through fmstore::runtime::fieldsteps.
-                    let (values, next) = fieldsteps::serials(&initial, increment, w.found.len());
-                    let mut n = 0;
-                    for (&r, v) in w.found.iter().zip(values) {
-                        let with = ReplaceWith::Value(v);
-                        let db = host.db();
-                        n += replace_field_contents(db, table, &[r], f.field, &with, auto_enter)
-                            .map_err(|_| error::FIELD_MISSING)?;
-                    }
-                    let db = host.db();
-                    if p.byte(4) == Some(1)
-                        && n > 0
-                        && let Some(fd) = db
-                            .tables
-                            .iter_mut()
-                            .find(|t| t.id == table)
-                            .and_then(|t| t.fields.iter_mut().find(|x| x.id == f.field))
-                            .filter(|fd| fd.def.auto_serial())
-                    {
-                        fd.def.serial_next = next;
-                    }
-                    return Ok(Flow::Next);
-                }
-                let with = {
-                    let r = rec.ok_or(error::RECORD_MISSING)?;
-                    let v = db.value(table, r, f.field);
-                    ReplaceWith::Value(engine::stored_text(&v, &db.locale))
-                };
-                replace_field_contents(host.db(), table, &w.found, f.field, &with, auto_enter)
-                    .map_err(|_| error::FIELD_MISSING)?;
+                self.bulk_foreign(host, table, &found, false, |e, host| {
+                    e.replace_contents(host, frame, s, f)
+                })?;
             }
             (StepParams::Other, id::PERFORM_FIND_REPLACE) => {
                 // SCR-12 §2.7: [128] k3 = operation (0 Find Next, 1
@@ -3460,13 +3627,26 @@ impl Engine {
                 let (table, _, _) = Self::context(host);
                 let found = host.window().found.clone();
                 let db = host.db();
-                if let Some(code) = db.external_error(f.to) {
+                if let Some(code) = db.write_error(f.to) {
                     return Err(code);
                 }
                 if db.table_of(f.to).map(|t| t.id) != Some(table) {
                     return Err(error::FIELD_MISSING);
                 }
-                db.relookup(table, &found, f.field);
+                // The menu command's question.
+                let n = found.len();
+                let ask = format!("Relookup field contents in the {n} record(s) of the found set?");
+                if let Some(q) = self.confirm(s.options & io::NO_DIALOG == 0, &ask, "OK") {
+                    return Ok(q);
+                }
+                if host.db().foreign(table).is_none() {
+                    host.db().relookup(table, &found, f.field);
+                    return Ok(Flow::Next);
+                }
+                self.bulk_foreign(host, table, &found, false, |_, host| {
+                    host.db().relookup(table, &found, f.field);
+                    Ok(())
+                })?;
             }
             (StepParams::GoToLayout { dest, .. }, _) => {
                 let target = match dest {
@@ -3653,24 +3833,16 @@ impl Engine {
                 _,
             ) => {
                 let mut d = Dialog {
-                    title: self
-                        .eval_opt(host, frame, title)?
-                        .map(|v| v.to_text())
-                        .unwrap_or_default(),
-                    message: self
-                        .eval_opt(host, frame, message)?
-                        .map(|v| v.to_text())
-                        .unwrap_or_default(),
+                    title: self.eval_shown(host, frame, title)?,
+                    message: self.eval_shown(host, frame, message)?,
                     ..Default::default()
                 };
                 let mut commits = Vec::new();
                 for b in buttons {
-                    if let Some(v) = self.eval_opt(host, frame, &b.label)? {
-                        let t = v.to_text();
-                        if !t.is_empty() {
-                            d.buttons.push(t);
-                            commits.push(b.commit);
-                        }
+                    let t = self.eval_shown(host, frame, &b.label)?;
+                    if !t.is_empty() {
+                        d.buttons.push(t);
+                        commits.push(b.commit);
                     }
                 }
                 if d.buttons.is_empty() {
@@ -3682,18 +3854,16 @@ impl Engine {
                 // variable shows empty).
                 let mut targets = Vec::new();
                 for i in inputs.iter().filter(|i| i.target != Target::None) {
-                    let label = self
-                        .eval_opt(host, frame, &i.label)?
-                        .map(|v| v.to_text())
-                        .unwrap_or_default();
+                    let label = self.eval_shown(host, frame, &i.label)?;
                     let (f, value) = match &i.target {
                         Target::Field(f) => {
                             (*f, self.shown_field_value(host, *f).unwrap_or_default())
                         }
-                        Target::Variable(n) => (
-                            FieldRef::default(),
-                            datafiles::variable(&self.session.globals, frame, n).to_text(),
-                        ),
+                        Target::Variable(n) => {
+                            let v = datafiles::variable(&self.session.globals, frame, n);
+                            let text = engine::stored_text(&v, &host.db().locale);
+                            (FieldRef::default(), text)
+                        }
                         Target::None => continue,
                     };
                     d.inputs.push((f, label, value));
@@ -3782,8 +3952,15 @@ impl Engine {
                 }
                 self.delete_records(host, table, &found, true)?;
             }
-            (_, id::REVERT_RECORD) => {
+            (p, id::REVERT_RECORD) => {
                 let me = host.window().id;
+                // 🔸 Nothing to lose, nothing asked.
+                let dirty = !self.opened(me).is_empty() || self.removed.iter().any(|x| x.0 == me);
+                let dialog = matches!(p, StepParams::Records { dialog: true, .. });
+                let ask = "Revert record to last saved version?";
+                if let Some(q) = self.confirm(dialog && dirty, ask, "Revert") {
+                    return Ok(q);
+                }
                 let own = |t: u32| fmp12::graph::external_source(t).is_none();
                 let back = self.removed.iter().filter(|x| x.0 == me && own(x.1));
                 let back = back.cloned().collect();
@@ -3839,7 +4016,7 @@ impl Engine {
             ) => {
                 self.commit(host)?;
                 let (_, to, _) = Self::context(host);
-                let stored = self.requests(host, to, requests);
+                let stored = self.requests(host, frame, to, requests);
                 let w = host.window();
                 // 🔸 Not seen with stored finds, Modify Last Find,
                 // Constrain, Extend or Quick Find: they do not count.
@@ -3866,7 +4043,7 @@ impl Engine {
                 self.commit(host)?;
                 let (_, to, _) = Self::context(host);
                 let reqs = if *restore {
-                    self.requests(host, to, requests)
+                    self.requests(host, frame, to, requests)
                 } else {
                     host.window().requests.clone()
                 };
@@ -4010,6 +4187,8 @@ impl Engine {
         c: &Option<Calc>,
     ) -> Result<usize, u32> {
         Ok(match self.eval_opt(host, frame, c)? {
+            // 🔸 The code; never another repetition's value replaced.
+            Some(Value::Text(t)) if t == "?" => return Err(error::FIELD_MISSING),
             Some(v) => v.to_text().trim().parse::<usize>().unwrap_or(1).max(1),
             None => 1,
         })
@@ -4067,6 +4246,7 @@ impl Engine {
     fn requests(
         &self,
         host: &mut dyn Host,
+        frame: &Frame,
         to: u32,
         stored: &[fmp12::scripts::FindRequest],
     ) -> Vec<Request> {
@@ -4081,8 +4261,17 @@ impl Engine {
             Ok(Ok(r)) => r,
             _ => Vec::new(),
         };
+        // FND-08 §2.3.1: criteria may include variables.
+        let value = |name: &str, rep: i64| {
+            callstack::variable(&self.session.globals, Some(&frame.locals), name, rep)
+                .map_or_else(String::new, |v| db.typed_text(v))
+        };
+        let fill = |(k, c): (u32, String)| (k, with_variables(&c, &value));
         reqs.into_iter()
-            .map(|(omit, criteria)| Request { omit, criteria })
+            .map(|(omit, criteria)| Request {
+                omit,
+                criteria: criteria.into_iter().map(fill).collect(),
+            })
             .collect()
     }
 
@@ -4138,10 +4327,13 @@ impl Engine {
         }
     }
 
-    /// Current text of a field on the current record ([`Self::field_record`]).
+    /// Current text of a field's repetition on the current record
+    /// ([`Self::field_record`]), in the file's formats: what a step may
+    /// write back ([`Database::field_text`]).
     fn field_value(&mut self, host: &mut dyn Host, f: FieldRef) -> Option<String> {
         let (t, r) = Self::field_record(host, f).ok()?;
-        Some(host.db().value(t, r, f.field).to_text())
+        let rep = f.repetition.max(1).into();
+        Some(host.db().field_text(t, r, f.field, rep))
     }
 
     /// Whether the account may see field `f` of the current record (or
@@ -4217,20 +4409,17 @@ impl Engine {
     /// without override: 503 from a Set Field step itself, nothing written
     /// (REC-07 v1.1 X17, X18; fmstore's runtime does the same).
     fn out_of_range(host: &mut dyn Host, f: FieldRef, v: &Value) -> bool {
-        let Some(fd) = host.db().table_of(f.to).and_then(|t| t.field(f.field)) else {
+        let db = host.db();
+        let Some(fd) = db.table_of(f.to).and_then(|t| t.field(f.field)) else {
             return false;
         };
         let o = fd.def.store_options();
-        let n = |s: &str| s.trim().parse::<f64>().ok();
+        let text = engine::stored_text(v, &db.locale);
         o.in_range()
             && o.validate_always()
             && o.no_override()
-            && fd.range.as_ref().is_some_and(|(lo, hi)| {
-                let text = v.to_text();
-                !text.is_empty()
-                    && !(n(lo).is_none_or(|b| n(&text).is_some_and(|x| x >= b))
-                        && n(hi).is_none_or(|b| n(&text).is_some_and(|x| x <= b)))
-            })
+            && !text.trim().is_empty()
+            && !db.in_range(fd, &engine::typed_in(&text, fd.data_type, &db.locale))
     }
 
     fn set_field(&mut self, host: &mut dyn Host, f: FieldRef, v: Value) -> Result<(), u32> {
@@ -4261,14 +4450,14 @@ impl Engine {
             return Err(engine::Rule::Range.code());
         }
         if mode == Mode::Find {
-            let key = criterion_key(db, to, f);
+            let (key, text) = (criterion_key(db, to, f), db.typed_text(&v));
             let w = host.window();
             let q = w
                 .requests
                 .get_mut(w.current_request)
                 .ok_or(error::RECORD_MISSING)?;
             q.criteria.retain(|(x, _)| *x != key);
-            q.criteria.push((key, v.to_text()));
+            q.criteria.push((key, text));
             return Ok(());
         }
         let key = engine::rep_key(f.field, f.repetition.max(1) as u32);
@@ -4469,6 +4658,44 @@ fn id_alone((table, id): (u32, u32)) -> (u32, engine::Record) {
         ..Default::default()
     };
     (table, r)
+}
+
+/// Criterion `c` with its variables (`$name`, `$$name`, `$name[2]`)
+/// replaced by `value`. A `$` with no name after it stays (`$12`); `\$`
+/// is a plain `$`. 🔸 An unset variable is empty; a value is put as it is, its operators
+/// working as typed ones.
+fn with_variables(c: &str, value: &dyn Fn(&str, i64) -> String) -> String {
+    let mut out = String::new();
+    let mut rest = c;
+    while let Some(i) = rest.find('$') {
+        let (before, at) = rest.split_at(i);
+        out.push_str(before);
+        let sigil = 1 + usize::from(at[1..].starts_with('$'));
+        let mut name = at[sigil..].char_indices();
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        // A dot is in a name only between two of its characters: `$a...$b`.
+        let next = |i: usize| at[sigil + i + 1..].chars().next().is_some_and(word);
+        let end = name.find(|&(i, c)| !(word(c) || c == '.' && next(i)));
+        let end = sigil + end.map_or(at.len() - sigil, |(i, _)| i);
+        let first = at[sigil..].chars().next();
+        let escaped = before.chars().rev().take_while(|c| *c == '\\').count() % 2 == 1;
+        if escaped || !first.is_some_and(|c| c.is_alphabetic() || c == '_') {
+            out.push_str(&at[..sigil]);
+            rest = &at[sigil..];
+            continue;
+        }
+        rest = &at[end..];
+        let index = rest.strip_prefix('[').and_then(|r| r.split_once(']'));
+        let rep = match index.and_then(|(n, r)| Some((n.trim().parse::<i64>().ok()?, r))) {
+            Some((n, r)) => {
+                rest = r;
+                n
+            }
+            None => 1,
+        };
+        out.push_str(&value(&at[..end], rep));
+    }
+    out + rest
 }
 
 /// The key of a criterion on `f` in a request of a layout on occurrence

@@ -367,6 +367,10 @@ pub struct Database {
     /// database's folder (REC-08 v1.3 §2.1,
     /// [`fmstore::containers::base_folder`]).
     pub base_folder: String,
+    /// Where external storage lies on disk, once read from there
+    /// ([`Database::read_external_containers`]): a new file takes no name
+    /// in use there.
+    pub container_dir: Option<std::path::PathBuf>,
     /// The file is protected with encryption at rest (FORMAT.md §17): new
     /// secure-storage containers then take AES-256 keys (`REMO` flag 2).
     pub encrypted_at_rest: bool,
@@ -397,6 +401,10 @@ pub struct Database {
     pub origin: Option<Box<Origin>>,
     /// Match field indexes, built as relationships are followed.
     pub joins: JoinIndexes,
+    /// The (table, record) the user or script is on when it asks for a new
+    /// record: the next one made copies its « last visited » fields (SCH-03
+    /// `last_visited`). Taken by that creation, whatever its table.
+    pub visited: Option<(u32, usize)>,
 }
 
 /// SCH-05 v1.4 (X13): this file's name and every open file's windows as
@@ -412,10 +420,43 @@ pub struct Windows {
     /// The session's `$$` variables as last drawn, for the same
     /// calculations (hide conditions, labels, portal filters).
     pub globals: fmstore::runtime::callstack::Vars<Value>,
+    /// The `$$` variables set since: see [`SetGlobals`].
+    pub set: SetGlobals,
     /// The active portal row as (occurrence, record): a related field of
     /// that occurrence reads that record, not the first related one. On
     /// [`CREATION_ROW`] it reads none.
     pub portal_row: Option<(u32, usize)>,
+}
+
+/// The `$$` variables calculation fields set as they are evaluated (CAL-03
+/// §1, §2), over [`Windows::globals`]; whoever keeps the session's takes
+/// them ([`SetGlobals::take`]).
+#[derive(Debug, Default)]
+pub struct SetGlobals(std::sync::Mutex<fmstore::runtime::callstack::Vars<Value>>);
+
+impl Clone for SetGlobals {
+    fn clone(&self) -> Self {
+        SetGlobals(std::sync::Mutex::new(self.lock().clone()))
+    }
+}
+
+impl SetGlobals {
+    fn lock(&self) -> std::sync::MutexGuard<'_, fmstore::runtime::callstack::Vars<Value>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    pub fn get(&self, name: &str, rep: usize) -> Option<Value> {
+        let key = fmstore::runtime::callstack::key(name, rep as i64);
+        self.lock().get(&key).cloned()
+    }
+    pub fn set(&self, name: &str, rep: usize, v: Value) {
+        let key = fmstore::runtime::callstack::key(name, rep as i64);
+        self.lock().insert(key, v);
+    }
+    pub fn take(&self) -> fmstore::runtime::callstack::Vars<Value> {
+        std::mem::take(&mut self.lock())
+    }
 }
 
 /// [`Windows::portal_row`]'s record on the portal's empty last row, where
@@ -502,35 +543,38 @@ impl Windows {
 /// Fingerprints of the records of the last file images loaded or saved
 /// ([`Database::save`]): per image (keyed by the fingerprint of its
 /// bytes), per table, record id → fingerprint of its stored values. A
-/// save from an image not listed reads every record. Shared by clones;
+/// save from an image not listed reads every record. The flag: written by
+/// a save, so every node is declared ([`fmstore::update::declare`]), and
+/// the next save does not walk the whole file again. Shared by clones;
 /// the last two images are kept (a clone saved apart does not evict the
 /// image the original goes on from).
 #[derive(Debug, Clone, Default)]
-pub struct SavedRecords(std::sync::Arc<std::sync::Mutex<Vec<(u64, Prints)>>>);
+pub struct SavedRecords(std::sync::Arc<std::sync::Mutex<Vec<(u64, Prints, bool)>>>);
 
 /// Per table, record id → fingerprint of its stored values.
 type Prints = BTreeMap<u32, std::collections::HashMap<u32, u64>>;
 
 impl SavedRecords {
-    /// The fingerprints of image `file` (a fingerprint of its bytes).
-    fn get(&self, file: u64) -> Prints {
+    /// The fingerprints of image `file` (a fingerprint of its bytes), and
+    /// whether its nodes are known to be declared.
+    fn get(&self, file: u64) -> (Prints, bool) {
         let l = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         l.iter()
-            .find(|(f, _)| *f == file)
-            .map(|(_, p)| p.clone())
+            .find(|(f, ..)| *f == file)
+            .map(|(_, p, declared)| (p.clone(), *declared))
             .unwrap_or_default()
     }
 
-    fn put(&self, file: u64, prints: Prints) {
+    fn put(&self, file: u64, prints: Prints, declared: bool) {
         let mut l = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        l.retain(|(f, _)| *f != file);
-        l.push((file, prints));
+        l.retain(|(f, ..)| *f != file);
+        l.push((file, prints, declared));
         if l.len() > 2 {
             l.remove(0);
         }
@@ -839,7 +883,7 @@ impl Database {
                 (t.id, p.collect())
             })
             .collect();
-        saved.put(fingerprint(&file.bytes()), prints);
+        saved.put(fingerprint(&file.bytes()), prints, false);
         Ok(Database {
             saved,
             recalc: Recalc::default(),
@@ -849,6 +893,7 @@ impl Database {
             closed: Vec::new(),
             origin: None,
             joins: Default::default(),
+            visited: None,
             tables,
             relationships: fmp12::graph::relationships(file)?,
             layouts: fmp12::layouts::layouts(file)?,
@@ -869,6 +914,7 @@ impl Database {
             occurrences,
             custom_functions,
             base_folder: fmstore::containers::base_folder(file.bytes()).unwrap_or_default(),
+            container_dir: None,
             encrypted_at_rest: file.is_encrypted(),
             pictures: fmp12::containers::layout_pictures(file)?,
             access: Access {
@@ -1089,6 +1135,7 @@ impl Database {
     pub fn read_external_containers(&mut self, dir: &std::path::Path) {
         use fmstore::containers::{DirDisk, Disk, md5};
         let base = self.external_base(dir);
+        self.container_dir = Some(base.clone());
         let disk = DirDisk(base);
         for t in self.tables.iter_mut() {
             for s in t.containers.values_mut() {
@@ -1118,10 +1165,26 @@ impl Database {
         &self,
         dir: &std::path::Path,
     ) -> std::io::Result<Vec<std::path::PathBuf>> {
+        let mut out = Vec::new();
+        self.place_external_containers(dir, &mut out)?;
+        Ok(out.into_iter().map(|x| x.0).collect())
+    }
+
+    /// [`Self::write_external_containers`]; the files written go to `out`,
+    /// with the bytes they replaced, also when one fails
+    /// ([`remove_placed`] undoes them). `Err` too, once the others are
+    /// written, when a new file finds another one under its name: neither
+    /// is lost without a word.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn place_external_containers(
+        &self,
+        dir: &std::path::Path,
+        out: &mut Placed,
+    ) -> std::io::Result<()> {
         use fmstore::containers::{DirDisk, Disk};
         let base = self.external_base(dir);
         let mut disk = DirDisk(base.clone());
-        let mut out = Vec::new();
+        let mut taken = None;
         for t in &self.tables {
             for s in t.containers.values() {
                 let (Some(p), Some(data)) = (
@@ -1137,14 +1200,46 @@ impl Database {
                     continue;
                 };
                 let path = base.join(&p);
+                let mut old = None;
                 if path.exists() {
-                    continue;
+                    // Read from there, or seen there since.
+                    if s.uid.is_some() {
+                        continue;
+                    }
+                    let there = disk.read(&p)?;
+                    if s.streams.contains_key(b"ENCR") {
+                        // The same content, left by a deleted record under
+                        // a key nothing holds any more.
+                        if s.decrypt_secure(&there) == s.external_data {
+                            continue;
+                        }
+                        old = Some(there);
+                    } else {
+                        if there != data {
+                            let e = std::io::ErrorKind::AlreadyExists;
+                            let why = format!("another file is there: {}", path.display());
+                            taken = Some(std::io::Error::new(e, why));
+                        }
+                        continue;
+                    }
                 }
                 disk.write(&p, &data)?;
-                out.push(path);
+                out.push((path, old));
             }
         }
-        Ok(out)
+        taken.map_or(Ok(()), Err)
+    }
+
+    /// The files of the external containers were written with the database
+    /// ([`Self::place_external_containers`]): not looked at again.
+    pub fn containers_placed(&mut self) {
+        for t in self.tables.iter_mut() {
+            let new = |s: &Stored| s.uid.is_none() && s.external_data.is_some();
+            if t.containers.values().any(new) {
+                let all = t.containers.values_mut();
+                all.filter(|s| new(s)).for_each(|s| s.uid = Some(s.hash()));
+            }
+        }
     }
 
     /// Carries the containers kept outside over to a copy with
@@ -1343,7 +1438,7 @@ impl Database {
         let schema = fmp12::schema::tables(original)?;
         // The records the file holds, as fingerprints: those of the last
         // load or save when `original` is that image, else read here.
-        let saved = self.saved.get(fingerprint(&original.bytes()));
+        let (saved, declared) = self.saved.get(fingerprint(&original.bytes()));
         let mut data = BTreeMap::new();
         let mut counts = BTreeMap::new();
         let mut prints = BTreeMap::new();
@@ -1505,9 +1600,14 @@ impl Database {
             fmstore::records::set_next_serial_value(&mut out, t, f, &next, Default::default())
                 .map_err(fmp12::Error::Record)?;
         }
-        let out = self.save_security(out)?;
+        let mut out = self.save_security(out)?;
+        // Nodes BaseCraft 0.1.0 and 0.1.1 left undeclared. A damaged file
+        // where that cannot be done is saved as it is.
+        if !declared {
+            let _ = fmstore::update::declare(&mut out, Default::default());
+        }
         // The records of `out`.
-        self.saved.put(fingerprint(&out.as_slice()), prints);
+        self.saved.put(fingerprint(&out.as_slice()), prints, true);
         Ok(out)
     }
 
@@ -1709,6 +1809,7 @@ impl Database {
             };
             let mut ctx = RecordContext::new(self, table, f.context, Some(record), &scope, None);
             ctx.rep = rep;
+            ctx.of_field = true;
             return calc::evaluate(src, &mut ctx)
                 .map(Value::plain)
                 .unwrap_or_else(|_| Value::text("?"));
@@ -1735,7 +1836,11 @@ impl Database {
     /// store (once per distinct content, as FileMaker keeps it) and the
     /// text refers to it; anything else as [`stored_text`].
     pub fn store_value(&mut self, table: u32, field: u32, v: &Value) -> String {
+        if let (Value::Container(_), Some(_)) = (v, self.origin_of(table)) {
+            return self.store_foreign(table, field, v);
+        }
         let loc = self.locale.clone();
+        let base = self.container_dir.clone();
         let Some(t) = self.tables.iter_mut().find(|t| t.id == table) else {
             return stored_text(v, &loc);
         };
@@ -1760,7 +1865,7 @@ impl Database {
                     // a folder calculation of the field is not evaluated.
                     let fname = t.field(field).map(|f| f.name.clone()).unwrap_or_default();
                     let dir = format!("{}/{}/", t.name, fname);
-                    let file = external_name(t, &dir, &c.name, &c.data);
+                    let file = external_name(t, base.as_deref(), &dir, &c.name, &c.data);
                     Stored::new_open(&c.name, &file, &dir, c.data.clone())
                 } else {
                     Stored::new(&c.name, c.data.clone())
@@ -1895,6 +2000,44 @@ impl Database {
         t.raw(record, rep_key(field, rep)).map(String::as_str)
     }
 
+    /// The text of repetition `rep` of a field in the file's formats: the
+    /// record's own text, a calculation's as [`stored_text`]. Written back
+    /// as it is, it is the same value. Empty where the account may not see
+    /// the value, as [`Database::value_in`].
+    pub fn field_text(&self, table: u32, record: usize, field: u32, rep: u32) -> String {
+        let v = self.value_rep(table, record, field, rep);
+        match self.stored_rep(table, record, field, rep) {
+            Some(s) if !v.is_empty() && !matches!(v, Value::Container(_)) => s.to_string(),
+            _ => stored_text(&v, &self.locale),
+        }
+    }
+
+    /// `v` as the user would type it: in the active locale's formats
+    /// (LOC-01 §2.4.1), those find criteria are read in.
+    pub fn typed_text(&self, v: &Value) -> String {
+        let el = self.active_locale();
+        match v.plain_ref() {
+            Value::Date(_) | Value::Time(_) | Value::Timestamp(_) => {
+                calc::value::to_cal(v).to_text(el)
+            }
+            Value::Number(_) if el.decimal_sep != '.' => {
+                v.to_text().replace('.', &el.decimal_sep.to_string())
+            }
+            _ => v.to_text(),
+        }
+    }
+
+    /// Whether `typed` is in field `f`'s « in range » bounds: typed values
+    /// compare by type, text fields as text. 🔸 An empty bound is none.
+    pub fn in_range(&self, f: &Field, typed: &Value) -> bool {
+        let bound =
+            |s: &str| (!s.trim().is_empty()).then(|| typed_in(s, f.data_type, &self.locale));
+        f.range.as_ref().is_none_or(|(lo, hi)| {
+            bound(lo).is_none_or(|b| calc::eval::compare(typed, &b).is_ge())
+                && bound(hi).is_none_or(|b| calc::eval::compare(typed, &b).is_le())
+        })
+    }
+
     /// Insert Picture / Insert File: stores `data` named `name` in a
     /// container field's repetition.
     pub fn insert_file(
@@ -1925,8 +2068,8 @@ impl Database {
         let p = prefix.to_lowercase();
         let n = self.table(table).map_or(0, |t| t.records.len());
         let mut v: Vec<String> = (0..n)
-            .filter_map(|r| self.shown_value(table, r, field, 1, None))
-            .map(|v| v.to_text())
+            .filter(|&r| self.shown_value(table, r, field, 1, None).is_some())
+            .map(|r| self.field_text(table, r, field, 1))
             .filter(|s| {
                 let l = s.to_lowercase();
                 !p.is_empty() && l.starts_with(&p) && l != p
@@ -1945,10 +2088,9 @@ impl Database {
         let n = self.table(table).map_or(0, |t| t.records.len());
         let lang = find::text_language(self, table, field);
         let mut v: Vec<(Value, String)> = (0..n)
-            .filter_map(|r| self.shown_value(table, r, field, 1, None))
-            .map(|v| {
-                let t = v.to_text();
-                (v, t)
+            .filter_map(|r| {
+                let v = self.shown_value(table, r, field, 1, None)?;
+                Some((v, self.field_text(table, r, field, 1)))
             })
             .filter(|(_, t)| !t.is_empty())
             .collect();
@@ -2059,7 +2201,21 @@ impl Database {
         record: Option<usize>,
         scope: &Scope,
     ) -> Result<Value, calc::EvalError> {
-        let mut ctx = RecordContext::new(self, table, to, record, scope, None);
+        self.eval_source_scoped(src, table, to, record, scope, None)
+    }
+
+    /// [`Database::eval_tokens_scoped`] of a source already read
+    /// ([`Database::calc_source`], which is slow in a file of many tables).
+    pub fn eval_source_scoped(
+        &self,
+        src: &str,
+        table: u32,
+        to: u32,
+        record: Option<usize>,
+        scope: &Scope,
+        env: Option<&mut dyn Env>,
+    ) -> Result<Value, calc::EvalError> {
+        let mut ctx = RecordContext::new(self, table, to, record, scope, env);
         calc::evaluate(src, &mut ctx)
     }
 
@@ -2115,8 +2271,7 @@ impl Database {
         env: Option<&mut dyn Env>,
     ) -> Result<Value, calc::EvalError> {
         let src = self.calc_source(tokens, to)?;
-        let mut ctx = RecordContext::new(self, table, to, record, scope, env);
-        calc::evaluate(&src, &mut ctx)
+        self.eval_source_scoped(&src, table, to, record, scope, env)
     }
 
     /// The source of a calculation stored as a token stream, in context
@@ -2162,12 +2317,13 @@ impl Database {
     /// New record; `auto` = false skips auto-enter, lookups and stamps
     /// (Open Transaction [Skip auto-enter options]). Privileges still apply.
     pub fn new_record_with(&mut self, table: u32, auto: bool) -> Option<usize> {
+        let visited = self.visited.take().filter(|v| v.0 == table);
         if !self.can(Action::Create, table, None) {
             self.access.denied = Some(RECORD_DENIED);
             return None;
         }
         if self.foreign(table).is_some() {
-            return self.new_foreign(table, None, auto);
+            return self.new_foreign(table, None, auto, visited);
         }
         let ti = self.tables.iter().position(|t| t.id == table)?;
         let r = self.tables[ti].new_record();
@@ -2175,6 +2331,9 @@ impl Database {
         if auto {
             self.assign_serials(table, r, When::Create);
             let fields = self.tables[ti].fields.clone();
+            if let Some((_, from)) = visited {
+                self.copy_visited(ti, from, r);
+            }
             for f in &fields {
                 if let Some(v) = self.auto_value(table, r, f, true) {
                     self.tables[ti].records[r].values.insert(f.id, v);
@@ -2185,6 +2344,30 @@ impl Database {
         }
         self.settle(table, r);
         Some(r)
+    }
+
+    /// « Value from last visited record »: new record `r` of table `ti`
+    /// takes the values of `from` the account may see, unless a serial
+    /// number is there. A stamp or a calculation then replaces them, and
+    /// « Data » does not (the order of several options is not observed).
+    fn copy_visited(&mut self, ti: usize, from: usize, r: usize) {
+        let t = &self.tables[ti];
+        let Some(src) = t.records.get(from) else {
+            return;
+        };
+        let on = |f: &&Field| {
+            f.kind == FieldKind::Normal && f.def.auto_last_visited() && !f.def.global()
+        };
+        let ids: Vec<u32> = (t.fields.iter().filter(on).map(|f| f.id))
+            .filter(|&f| self.can_see(t.id, from, f))
+            .collect();
+        let values: Vec<_> = (src.values.iter())
+            .filter(|(k, _)| ids.contains(&split_rep_key(**k).0))
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        for (k, v) in values {
+            self.tables[ti].records[r].values.entry(k).or_insert(v);
+        }
     }
 
     /// Duplicate Record: a new record (auto-enter applied) with the values
@@ -2200,7 +2383,7 @@ impl Database {
         }
         let from = self.table(table)?.records.get(record)?;
         if self.origin_of(table).is_some() {
-            return self.new_foreign(table, Some(record), true);
+            return self.new_foreign(table, Some(record), true, None);
         }
         // REC-01 v1.1: the copy keeps the modification count (`FC`).
         let (src, mods) = (from.values.clone(), from.modifications);
@@ -2337,6 +2520,9 @@ impl Database {
     /// value again in each of `records`; records that change get their
     /// modification stamps.
     pub fn relookup(&mut self, table: u32, records: &[usize], field: u32) {
+        if self.foreign(table).is_some() {
+            return self.relookup_foreign(table, records, field);
+        }
         for &r in records {
             if !self.can(Action::Edit, table, Some(r)) {
                 self.access.denied = Some(RECORD_DENIED);
@@ -2531,19 +2717,7 @@ impl Database {
     /// (table, record id).
     pub fn delete_records(&mut self, table: u32, records: &[usize]) -> Vec<(u32, u32)> {
         if self.foreign(table).is_some() {
-            // One at a time: that file's cascades move, or take, the others.
-            let ids: Vec<u32> = self.table(table).map_or_else(Vec::new, |t| {
-                let of = records.iter().filter_map(|&r| t.records.get(r));
-                of.map(|r| r.id).collect()
-            });
-            let mut gone = Vec::new();
-            for id in ids {
-                let at = |t: &Table| t.records.iter().position(|r| r.id == id);
-                if let Some(r) = self.table(table).and_then(at) {
-                    gone.extend(self.delete_one_foreign(table, r));
-                }
-            }
-            return gone;
+            return self.delete_foreign(table, records);
         }
         let n = self.table(table).map_or(0, |t| t.records.len());
         let records: Vec<usize> = records.iter().copied().filter(|&r| r < n).collect();
@@ -2551,34 +2725,6 @@ impl Database {
             .into_iter()
             .map(|(t, _, id)| (t, id))
             .collect()
-    }
-
-    /// [`Self::delete_records`] for one record of another file's table.
-    fn delete_one_foreign(&mut self, table: u32, record: usize) -> Vec<(u32, u32)> {
-        if !self.can(Action::Delete, table, Some(record)) {
-            self.access.denied = Some(RECORD_DENIED);
-            return Vec::new();
-        }
-        // Refused where a relationship of this file would delete its
-        // records too: the two files could not be saved as one.
-        let _file = access::ForFile::enter();
-        let cascades = self.relationships.iter().any(|rel| {
-            [
-                (rel.left, rel.right, rel.right_cascade_delete()),
-                (rel.right, rel.left, rel.left_cascade_delete()),
-            ]
-            .into_iter()
-            .any(|(a, b, delete)| {
-                delete
-                    && self.table_of(a).is_some_and(|x| x.id == table)
-                    && !self.hop(a, &[record], b, rel).is_empty()
-            })
-        });
-        if cascades {
-            self.access.denied = Some(RECORD_DENIED);
-            return Vec::new();
-        }
-        self.delete_foreign(table, record)
     }
 
     /// Those of `records` (indexes) of `table` the account may delete, with
@@ -2589,7 +2735,10 @@ impl Database {
         let mut out: Vec<usize> = records.iter().copied().filter(|&r| may(table, r)).collect();
         // Another file has its own account.
         let full = self.full_access();
-        if full && self.external.is_empty() || self.foreign(table).is_some() {
+        if self.foreign(table).is_some() {
+            return self.deletable_foreign(table, &out);
+        }
+        if full && self.external.is_empty() {
             return out;
         }
         let free = |rs: &[usize]| {
@@ -2794,6 +2943,18 @@ impl Database {
             for (r, v) in reps {
                 rec.values.insert(rep_key(u32::from(f), u32::from(r)), v);
             }
+        }
+    }
+
+    /// Sets the next serial number of `field`, if it has them.
+    pub fn set_next_serial(&mut self, table: u32, field: u32, next: String) {
+        if self.foreign(table).is_some() {
+            self.change_serial_foreign(table, field, next);
+        } else if let Some(f) = (self.tables.iter_mut().find(|t| t.id == table))
+            .and_then(|t| t.fields.iter_mut().find(|f| f.id == field))
+            .filter(|f| f.def.auto_serial())
+        {
+            f.def.serial_next = next;
         }
     }
 
@@ -3002,12 +3163,6 @@ impl Database {
                 })
             }
         };
-        let in_range = |(lo, hi): &(String, String)| {
-            // Typed values compare by type, text fields as text.
-            let bound = |s: &str| typed_in(s, f.data_type, &self.locale);
-            calc::eval::compare(&typed, &bound(lo)).is_ge()
-                && calc::eval::compare(&typed, &bound(hi)).is_le()
-        };
         // In turn: a rule reading the whole table is not looked at when an
         // earlier one fails, nor on an empty value (FileMaker 26).
         let fails = |rule: Rule| match rule {
@@ -3033,7 +3188,7 @@ impl Database {
                         .any(|x| x.eq_ignore_ascii_case(text)),
                 }
             }),
-            Rule::Range => f.range.as_ref().is_some_and(|r| !in_range(r)),
+            Rule::Range => !self.in_range(f, &typed),
             Rule::Calculation => f.validation_calc.as_ref().is_some_and(|src| {
                 let scope = Scope {
                     found: None,
@@ -3467,18 +3622,53 @@ pub fn stored_text(v: &Value, loc: &fmp12::schema::Locale) -> String {
 /// File name for `data` in folder `dir` of open external storage: its own
 /// name, or `name_1.ext`, `name_2.ext`… when another file has it (as
 /// FileMaker Pro 26 names a second red.png red_1.png).
-fn external_name(t: &Table, dir: &str, name: &str, data: &[u8]) -> String {
+/// One left on disk under `base` by a deleted record keeps its name too.
+fn external_name(
+    t: &Table,
+    base: Option<&std::path::Path>,
+    dir: &str,
+    name: &str,
+    data: &[u8],
+) -> String {
+    let on_disk = |f: &str| {
+        let p = base.map(|b| b.join(dir).join(f)).filter(|p| p.exists());
+        p.is_some_and(|p| std::fs::read(p).ok().as_deref() != Some(data))
+    };
     let taken = |f: &str| {
-        t.containers.values().any(|s| {
-            s.external().is_some_and(|x| {
-                x.dir == dir
-                    && x.file.eq_ignore_ascii_case(f)
-                    && s.external_data.as_deref() != Some(data)
+        on_disk(f)
+            || t.containers.values().any(|s| {
+                s.external().is_some_and(|x| {
+                    x.dir == dir
+                        && x.file.eq_ignore_ascii_case(f)
+                        && s.external_data.as_deref() != Some(data)
+                })
             })
-        })
     };
     // REC-08 v1.3 §2.5 (H06): `p_1.png`.
     fmstore::containers::free_name(name, taken)
+}
+
+/// Files written outside the database, each with the bytes it replaced.
+pub type Placed = Vec<(std::path::PathBuf, Option<Vec<u8>>)>;
+
+/// Undoes [`Database::place_external_containers`] in folder `dir`, the
+/// folders left empty included.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn remove_placed(dir: &std::path::Path, files: Placed) {
+    for (p, old) in files {
+        if let Some(old) = old {
+            let _ = fmstore::session::write_atomic(&p, &old);
+            continue;
+        }
+        let _ = std::fs::remove_file(&p);
+        let mut up = p.parent();
+        while let Some(x) = up.filter(|x| *x != dir && x.starts_with(dir)) {
+            if std::fs::remove_dir(x).is_err() {
+                break;
+            }
+            up = x.parent();
+        }
+    }
 }
 
 /// Number of repetitions of a field (1 for a non-repeating one).
@@ -3674,6 +3864,8 @@ struct RecordContext<'a, 'e> {
     /// Stored calculations of this record still to evaluate in a
     /// recalculation: they read as empty (CAL-03 §2.5).
     pending: Vec<u32>,
+    /// A calculation field's: the `$$` variables it sets stay set.
+    of_field: bool,
 }
 
 impl<'a, 'e> RecordContext<'a, 'e> {
@@ -3696,6 +3888,7 @@ impl<'a, 'e> RecordContext<'a, 'e> {
             found: scope.found.filter(|f| f.table == table),
             self_value: scope.self_value.clone(),
             pending: Vec::new(),
+            of_field: false,
         }
     }
 
@@ -4110,19 +4303,24 @@ impl calc::Context for RecordContext<'_, '_> {
         if let Some(e) = self.env.as_mut() {
             return e.variable(name, repetition);
         }
-        self.vars
-            .get(&(name.to_string(), repetition))
+        let w = &self.db.windows;
+        let global =
+            || fmstore::runtime::callstack::variable(&w.globals, None, name, repetition as i64);
+        (self.vars.get(&(name.to_string(), repetition)).cloned())
             .or_else(|| {
-                let w = &self.db.windows.globals;
-                fmstore::runtime::callstack::variable(w, None, name, repetition as i64)
+                name.starts_with("$$")
+                    .then(|| w.set.get(name, repetition))?
             })
-            .cloned()
+            .or_else(|| global().cloned())
             .unwrap_or_else(Value::empty)
     }
 
     fn set_variable(&mut self, name: &str, repetition: usize, value: Value) {
         if let Some(e) = self.env.as_mut() {
             return e.set_variable(name, repetition, value);
+        }
+        if self.of_field && name.starts_with("$$") {
+            return self.db.windows.set.set(name, repetition, value);
         }
         self.vars.insert((name.to_string(), repetition), value);
     }
@@ -4447,6 +4645,7 @@ pub(crate) mod tests {
             data_entry: Default::default(),
             custom_functions: Default::default(),
             base_folder: String::new(),
+            container_dir: None,
             encrypted_at_rest: false,
             pictures: BTreeMap::new(),
             saved: Default::default(),
@@ -4457,6 +4656,7 @@ pub(crate) mod tests {
             closed: Vec::new(),
             origin: None,
             joins: Default::default(),
+            visited: None,
         }
     }
 

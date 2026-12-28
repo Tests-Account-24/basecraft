@@ -622,30 +622,45 @@ impl Ctx<'_> {
         };
         let text = layout_calcs(self.db, calcs, text, to, record, Some(found));
         let text = symbols(self.db, &text, to, record, Some(found));
-        let mut out = String::new();
-        let mut rest = text.as_str();
-        while let Some(a) = rest.find("<<") {
-            out.push_str(&rest[..a]);
-            let Some(b) = rest[a..].find(">>") else {
-                break;
-            };
-            let name = &rest[a + 2..a + b];
-            let found = match fmp12::layouts::merge_ref(name) {
-                None if !by_name && !name.starts_with("$$") => {
-                    out.push_str(&rest[a..a + b + 2]);
-                    None
-                }
-                None => self.db.merge_field(name, layout_to(self.layout)),
-                r => r,
-            };
-            if let Some((to, f)) = found {
-                out.push_str(&self.field_text((to as u64, f as u64, 1), record, group, body));
-            }
-            rest = &rest[a + b + 2..];
-        }
-        out.push_str(rest);
-        out
+        merge_refs(self.db, &text, to, by_name, |to, f| {
+            self.field_text((to as u64, f as u64, 1), record, group, body)
+        })
     }
+}
+
+/// `text` with each merge field replaced by `show(occurrence, field)`, a
+/// name (`by_name`) being looked up from occurrence `from`.
+fn merge_refs(
+    db: &Database,
+    text: &str,
+    from: u32,
+    by_name: bool,
+    show: impl Fn(u32, u32) -> String,
+) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(a) = rest.find("<<") {
+        out.push_str(&rest[..a]);
+        rest = &rest[a..];
+        let Some(b) = rest.find(">>") else {
+            break;
+        };
+        let name = &rest[2..b];
+        let found = match fmp12::layouts::merge_ref(name) {
+            None if !by_name && !name.starts_with("$$") => {
+                out.push_str(&rest[..b + 2]);
+                None
+            }
+            None => db.merge_field(name, from),
+            r => r,
+        };
+        if let Some((to, f)) = found {
+            out.push_str(&show(to, f));
+        }
+        rest = &rest[b + 2..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// LAY-08 v1.2 §2.7: a checkbox or radio set item's box with the space
@@ -1065,10 +1080,8 @@ impl Out {
         } else {
             lines
         };
-        let heights: Vec<f64> = lines
-            .iter()
-            .map(|l| l.2 * fp::LEADING * f64::from(lk.fx.pitch))
-            .collect();
+        let pitch = fp::LEADING * f64::from(lk.spacing);
+        let heights: Vec<f64> = lines.iter().map(|l| l.2 * pitch).collect();
         let block: f64 = heights.iter().sum();
         // PRN-02 v1.8 §2.1a (F33–F34): centre and bottom place one line in
         // a line box of the font's ascent and descent, each rounded up
@@ -1182,10 +1195,11 @@ impl Out {
         if text.is_empty() {
             return;
         }
+        if lk.faces != 0 {
+            return paint_runs(self, lk, r, text, (&[], &[]), wrap, str::to_string);
+        }
         let size = f64::from(lk.font_size.max(4.0));
-        let lines = lk
-            .fx
-            .cased(text)
+        let lines = text
             .split(['\r', '\n'])
             .map(|line| {
                 let run = self.run(
@@ -1195,7 +1209,7 @@ impl Out {
                     line,
                     size,
                     lk.color,
-                    lk.fx.face,
+                    0,
                 );
                 (run.into_iter().collect(), align(lk.align), size)
             })
@@ -1598,7 +1612,7 @@ fn paint_runs(
     f: impl Fn(&str) -> String,
 ) {
     use fmp12::layouts::{CharStyle, face};
-    if runs.is_empty() && aligns.iter().all(|a| *a == 0) {
+    if runs.is_empty() && aligns.iter().all(|a| *a == 0) && lk.faces == 0 {
         return out.text_wrapped(lk, r, &f(text), wrap);
     }
     let mut lines: Vec<Vec<(String, CharStyle)>> = vec![Vec::new()];
@@ -1615,9 +1629,9 @@ fn paint_runs(
     let size_of = |s: &CharStyle| f64::from(s.size.map_or(lk.font_size, f32::from).max(4.0));
     let face_of = |s: &CharStyle| {
         s.face.unwrap_or(
-            if lk.bold { face::BOLD } else { 0 }
-                | if lk.italic { face::ITALIC } else { 0 }
-                | lk.fx.face,
+            lk.faces
+                | if lk.bold { face::BOLD } else { 0 }
+                | if lk.italic { face::ITALIC } else { 0 },
         )
     };
     let family_of = |s: &CharStyle| {
@@ -1651,7 +1665,7 @@ fn paint_runs(
                         family_of(st).as_deref(),
                         fc & face::BOLD != 0,
                         fc & face::ITALIC != 0,
-                        &lk.fx.cased(s),
+                        &look::cased(s, fc),
                         size_of(st),
                         color,
                         fc,
@@ -1801,10 +1815,11 @@ fn drawn(
     }
     let sort_fields: Vec<u32> = sort.iter().map(|(f, _)| *f).collect();
     let sums = engine::Summaries::default();
+    let theme = fmp12::theme::of_layout(&db.themes, layout);
     let ctx = Ctx {
         db,
         layout,
-        theme: db.themes.iter().find(|t| t.number == layout.theme),
+        theme: theme.as_deref(),
         found,
         sort: &sort_fields,
         sums: &sums,
@@ -1970,10 +1985,11 @@ fn text_lines(
     let Some(p) = layout.parts.get(part) else {
         return Vec::new();
     };
+    let theme = fmp12::theme::of_layout(&db.themes, layout);
     let ctx = Ctx {
         db,
         layout,
-        theme: db.themes.iter().find(|t| t.number == layout.theme),
+        theme: theme.as_deref(),
         found,
         sort,
         sums,
@@ -2220,7 +2236,111 @@ fn draw(
     out.text(lk, r, &text);
 }
 
-/// Portal rows: the related records of `record`, one row each.
+/// An object of a portal row as it prints.
+pub struct PortalCell {
+    /// Its index in the layout's objects.
+    pub object: usize,
+    /// Left, top, width and height from the portal's top-left corner.
+    pub rect: (f64, f64, f64, f64),
+    /// The row's record and its occurrence.
+    pub record: usize,
+    pub to: u32,
+    /// A field's text or a button's label calculation; `None`: the
+    /// object's own text, if any.
+    pub text: Option<String>,
+}
+
+/// What field `field` of occurrence `to` shows in a portal row on `record`
+/// of occurrence `from`: the row's own value, or the first related one
+/// from that record (as [`Database::field_record`], without the active
+/// row).
+/// 🔸 A field of the layout's own occurrence goes through the relationship
+/// too, not by the layout's record.
+fn row_value(db: &Database, from: u32, record: usize, to: u32, field: u32) -> String {
+    let Some(t) = db.table_of(to).map(|t| t.id) else {
+        return String::new();
+    };
+    let same = db.table_of(from).map(|t| t.id) == Some(t);
+    let v = if to == from || same && !db.is_related(from, to) {
+        db.shown_value(t, record, field, 1, None)
+    } else {
+        let related = db.related(from, record, to);
+        let Some(&first) = related.first() else {
+            return String::new();
+        };
+        let set = engine::FoundSet {
+            table: t,
+            records: &related,
+            sort: &[],
+        };
+        db.shown_value(t, first, field, 1, Some(set))
+    };
+    v.map_or(engine::NO_ACCESS_TEXT.into(), |v| {
+        engine::stored_text(&v, &db.locale)
+    })
+}
+
+/// What portal `o` prints for its related records `related`, in paint
+/// order, inside its borders `inset` ([`Look::insets`]): the PDF's and
+/// Preview's rows.
+pub fn portal_cells(
+    db: &Database,
+    layout: &Layout,
+    o: &LayoutObject,
+    inset: [f32; 4],
+    related: &[usize],
+) -> Vec<PortalCell> {
+    let Some((pto, rows, first)) = o.portal else {
+        return Vec::new();
+    };
+    let to = (pto & 0xFFF) as u32;
+    let table = db.table_of(to).map_or(0, |t| t.id);
+    let rows = rows.max(1) as usize;
+    let [bt, _, bb, bl] = inset.map(f64::from);
+    let row_h = (o.bounds.bottom - o.bounds.top - bt - bb) / rows as f64;
+    let shown = related.iter().skip(first.saturating_sub(1) as usize);
+    let mut cells = Vec::new();
+    for (row, &rr) in shown.take(rows).enumerate() {
+        for (object, c) in layout.objects.iter().enumerate().rev() {
+            // PRN-01 §2.5, LAY-05: hidden when printing, or in this row.
+            let cx = objects::Context {
+                table,
+                to,
+                record: Some(rr),
+                found: None,
+            };
+            if c.parent != Some(o.id)
+                || c.options & fmstore::layouts::OBJ_HIDE_WHEN_PRINTING != 0
+                || objects::hidden(db, c, cx)
+            {
+                continue;
+            }
+            let text = match (c.field, &c.label) {
+                (Some((ft, f, _)), _) => Some(row_value(db, to, rr, (ft & 0xFFF) as u32, f as u32)),
+                (None, Some(l)) if matches!(c.kind, 10 | 14 | 18) => {
+                    Some(db.eval_tokens(l, table, to, Some(rr)).to_text())
+                }
+                _ => None,
+            };
+            cells.push(PortalCell {
+                object,
+                rect: (
+                    bl + c.bounds.left,
+                    bt + row as f64 * row_h + c.bounds.top,
+                    c.bounds.right - c.bounds.left,
+                    c.bounds.bottom - c.bounds.top,
+                ),
+                record: rr,
+                to,
+                text,
+            });
+        }
+    }
+    cells
+}
+
+/// Portal rows: the related records of `record`, one row each, by the
+/// portal's filter and sort as in Browse mode (PRN-01 §2.9).
 fn portal(
     out: &mut Out,
     ctx: &Ctx,
@@ -2232,14 +2352,12 @@ fn portal(
     let (Some((pto, rows, first)), Some(rec)) = (o.portal, record) else {
         return;
     };
-    let pto = (pto & 0xFFF) as u32;
-    let related = ctx.db.related(layout_to(ctx.layout), rec, pto);
-    let rows = rows.max(1) as usize;
     // LAY-08 §2.5: equal rows inside the border, each drawn, with a
     // related record or not.
     let style = ObjectStyle::parse(&o.style_raw);
-    let own = resolve(ctx.theme, &style);
-    let [bt, br, bb, bl] = own.insets().map(f64::from);
+    let inset = resolve(ctx.theme, &style).insets();
+    let [bt, br, bb, bl] = inset.map(f64::from);
+    let rows = rows.max(1) as usize;
     let row_h = (r.3 - bt - bb) / rows as f64;
     let skip = first.saturating_sub(1) as usize;
     for row in 0..rows {
@@ -2248,31 +2366,31 @@ fn portal(
             paint_box(out, &lk, (r.0 + bl, y, r.2 - bl - br, row_h));
         }
     }
-    for row in 0..rows {
-        let Some(&rr) = related.get(skip + row) else {
-            break;
-        };
-        for (c, lk) in ctx.layout.objects.iter().zip(looks).rev() {
-            if c.parent != Some(o.id) {
-                continue;
-            }
-            let cr = (
-                r.0 + bl + c.bounds.left,
-                r.1 + bt + row as f64 * row_h + c.bounds.top,
-                c.bounds.right - c.bounds.left,
-                c.bounds.bottom - c.bounds.top,
-            );
-            paint_box(out, lk, cr);
-            if let Some((to, fid, _)) = c.field {
-                let to = (to & 0xFFF) as u32;
-                if let Some(t) = ctx.db.table_of(to) {
-                    let v = ctx.db.shown_value(t.id, rr, fid as u32, 1, None);
-                    let s = v.map_or(engine::NO_ACCESS_TEXT.into(), |v| ctx.text(&v));
-                    out.text(lk, cr, &s);
+    let (from, pto) = (layout_to(ctx.layout), (pto & 0xFFF) as u32);
+    let mut related = if pto == from {
+        ctx.found.to_vec()
+    } else {
+        ctx.db.related(from, rec, pto)
+    };
+    ctx.db.filter_portal(o, pto, &mut related);
+    for cell in portal_cells(ctx.db, ctx.layout, o, inset, &related) {
+        let (c, lk) = (&ctx.layout.objects[cell.object], &looks[cell.object]);
+        let (x, y, w, h) = cell.rect;
+        let cr = (r.0 + x, r.1 + y, w, h);
+        paint_box(out, lk, cr);
+        match cell.text {
+            Some(s) => out.text(lk, cr, &s),
+            None if c.text.is_some() => paint_styled(out, lk, cr, c, |s| {
+                if !c.live_text() {
+                    return s.to_string();
                 }
-            } else if c.text.is_some() {
-                paint_styled(out, lk, cr, c, str::to_string);
-            }
+                let (db, to, rec) = (ctx.db, cell.to, cell.record);
+                let s = placeholders(db, c, s, to, Some(rec), None);
+                merge_refs(db, &s, to, c.merges_names(), |t, f| {
+                    row_value(db, to, rec, t, f)
+                })
+            }),
+            None => {}
         }
     }
 }

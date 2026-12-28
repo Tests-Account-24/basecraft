@@ -681,6 +681,10 @@ mod tests {
             text: Some("gT".into()),
             ..Default::default()
         });
+        // FileMaker's default anchors (LAY-06 §2.1).
+        for o in &mut lay.objects {
+            o.options = fmp12::layouts::anchor::LEFT | fmp12::layouts::anchor::TOP;
+        }
         let bytes = fmp12::save::save_layouts(&file, &layouts).unwrap();
         let mut app = App::default();
         app.open("CP".into(), bytes);

@@ -1613,19 +1613,26 @@ fn locked_tools_stay() {
     assert_eq!(tool, design::Tool::Rect, "Always lock layout tools");
 }
 
-/// LAY-04 v1.2: [`shop_app`] with a new layout « Fresh » (BaseCraft's
-/// theme) holding field objects whose field 5 are `styles` in turn (each
+/// LAY-04 v1.2: [`styled_layout`] « Fresh » in [`shop_app`].
+fn styled_app(styles: &[(fmstore::themes::ObjectStyle, Option<&str>)]) -> (App, u32, Vec<u32>) {
+    styled_layout(shop_app(), "Fresh", styles)
+}
+
+/// `app` with a new layout `name` (BaseCraft's theme) holding field objects whose field 5 are `styles` in turn (each
 /// may name a style to save into the theme, which the object then
 /// has); opened on that layout. Returns the app, the layout and
 /// the objects' ids.
-fn styled_app(styles: &[(fmstore::themes::ObjectStyle, Option<&str>)]) -> (App, u32, Vec<u32>) {
+fn styled_layout(
+    mut app: App,
+    name: &str,
+    styles: &[(fmstore::themes::ObjectStyle, Option<&str>)],
+) -> (App, u32, Vec<u32>) {
     use fmstore::layouts as fl;
     use fmstore::themes as th;
-    let mut app = shop_app();
     let d = app.doc.as_mut().unwrap();
     let occ = d.layouts[app.layout].table_occurrence as u32;
     let op = design::LayoutOp::New {
-        name: "Fresh".into(),
+        name: name.into(),
         to: occ & 0xFFF,
     };
     let i = design::run_layout_op(d, app.layout, &op).unwrap();
@@ -1768,16 +1775,16 @@ fn lay04_style_and_theme_menus() {
         ]
         .map(|i| item_enabled(h, i))
     };
-    assert_eq!(states(&h), [false, false, true, true, true]);
+    assert_eq!(states(&h), [true, false, false, true, false]);
     // T14: Restaurer modif. dans Style.
     assert!(rules(&h, ids[0]).local.contains_key(&(3, 2)));
     h.get_by_label(tr("Revert Changes to Style")).click();
     h.run_steps(2);
     let keys: Vec<_> = rules(&h, ids[0]).local.into_keys().collect();
     assert_eq!(keys, [(1, 1)]);
-    // No local change left: Rename and Delete only.
+    // No local change left, on *Default* (v1.6: never renamed, deleted).
     menu(&mut h, "Style menu");
-    assert_eq!(states(&h), [false, false, true, false, true]);
+    assert_eq!(states(&h), [false; 5]);
     close(&mut h);
     // The theme menu with no unsaved change: Rename only.
     let theme_states = |h: &Harness<'_, App>| {
@@ -1795,7 +1802,7 @@ fn lay04_style_and_theme_menus() {
     // Save as New Style on a filled field: the theme now has changes.
     select(&mut h, ids[1]);
     menu(&mut h, "Style menu");
-    assert_eq!(states(&h), [false, true, true, true, true]);
+    assert_eq!(states(&h), [true, true, false, true, false]);
     h.get_by_label(tr("Save as New Style…")).click();
     h.run_steps(2);
     name_dialog(&mut h, "Set Style Name", "St2");
@@ -2643,4 +2650,342 @@ fn text_case_and_lines_drawn() {
                 && s.format.strikethrough.width > 0.0))
     });
     assert!(galley || shapes.iter().filter(across).count() == 2);
+}
+
+/// The fills of `color` drawn over a field's width (each place once).
+fn filled(h: &Harness<'_, App>, color: egui::Color32) -> usize {
+    let mut tops: Vec<i32> = (h.output().shapes.iter())
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Rect(r) if r.fill == color && (100.0..250.0).contains(&r.rect.width()) => {
+                Some(r.rect.center().y.round() as i32)
+            }
+            _ => None,
+        })
+        .collect();
+    tops.sort_unstable();
+    tops.dedup_by(|a, b| *a - *b < 5);
+    tops.len()
+}
+
+/// Selects object `id` and opens the Inspector's Styles.
+fn styles_of(h: &mut Harness<'_, App>, id: u32) {
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.select([u64::from(id)]);
+    h.run_steps(2);
+    h.get_by_label(crate::design::panes::t("Styles")).click();
+    h.run_steps(2);
+}
+
+/// Opens the Inspector's menu `which`, then clicks `item`.
+fn styles_menu(h: &mut Harness<'_, App>, which: &'static str, item: &'static str) {
+    h.get_by_label(crate::design::panes::t(which)).click();
+    h.run_steps(2);
+    h.get_by_label(tr(item)).click();
+    h.run_steps(3);
+}
+
+/// Save Changes to Theme, its question answered Save.
+fn save_theme_ui(h: &mut Harness<'_, App>) {
+    styles_menu(h, "Theme menu", "Save Changes to Theme");
+    h.get_all_by_label(tr("Save")).last().unwrap().click();
+    h.run_steps(3);
+    assert!(!designer(h).theme_dirty());
+}
+
+/// Layout `id` shown in Layout mode, from Layout mode, `answer`ing the
+/// save question when there is one.
+fn show_in_layout_mode(h: &mut Harness<'_, App>, id: u32, answer: Option<&'static str>) {
+    let d = h.state().doc.as_ref().unwrap();
+    let i = d.layouts.iter().position(|l| l.id == id).unwrap();
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    assert_eq!(ds.changed(), answer.is_some());
+    ds.pending = Some(design::Then::Switch(i));
+    h.run_steps(3);
+    if let Some(a) = answer {
+        h.get_by_label(tr(a)).click();
+        h.run_steps(3);
+    }
+    assert_eq!(designer(h).layout.id, id);
+}
+
+fn stored_layout(bytes: &[u8], id: u32) -> fmp12::layouts::Layout {
+    let file = fmp12::File::from_bytes(bytes.to_vec()).unwrap();
+    let all = fmp12::layouts::layouts(&file).unwrap();
+    all.into_iter().find(|l| l.id == id).unwrap()
+}
+
+/// [`crate::saved_bytes`] of the app.
+fn file_of(h: &Harness<'_, App>) -> Vec<u8> {
+    crate::saved_bytes(h.state().doc.as_ref().unwrap(), None).unwrap()
+}
+
+/// LAY-04 v1.6 §2.11 (T29–T35, with a fill for the bold): *Enregistrer
+/// modif. dans style actuel* moves a field's fill into *Par défaut*:
+/// every field of the layout shows it, in every mode, but those with
+/// their own fill; the layout holds it (key `21`) through save and
+/// reopening, the other layout has it once the theme is saved.
+#[test]
+fn lay04_save_to_current_style() {
+    use egui::Color32 as C;
+    use fmstore::themes as th;
+    let fill = |c| override_style((1, 1), fmstore::layouts::PROP_FILL, c);
+    let (red, blue) = (fill([1.0, 0.0, 0.0, 1.0]), fill([0.0, 0.0, 1.0, 1.0]));
+    let plain = || th::ObjectStyle::default_for(th::CLASS_FIELD);
+    let (app, other, _) = styled_layout(
+        shop_app(),
+        "Other",
+        &[(plain(), None), (blue.clone(), None)],
+    );
+    let (app, lid, ids) = styled_layout(
+        app,
+        "Fresh",
+        &[(red.clone(), None), (plain(), None), (blue, None)],
+    );
+    let mut h = layout_mode_in(harness_for(app));
+    styles_of(&mut h, ids[0]);
+    h.get_by_label(crate::design::panes::t("Style menu"))
+        .click();
+    h.run_steps(2);
+    // T29.
+    let states = [
+        "Save Changes to Current Style",
+        "Save as New Style…",
+        "Rename Style…",
+        "Revert Changes to Style",
+        "Delete Style",
+    ]
+    .map(|i| item_enabled(&h, i));
+    assert_eq!(states, [true, true, false, true, false]);
+    assert_eq!((filled(&h, C::RED), filled(&h, C::BLUE)), (1, 1));
+    let theme = designer(&h).layout.theme;
+    let cat = |b: &[u8]| th::read_theme_catalogue(b).unwrap().remove(&theme).unwrap();
+    let before = cat(&file_of(&h));
+    // T30: no question, drawn on both plain fields, pending.
+    h.get_by_label(tr("Save Changes to Current Style")).click();
+    h.run_steps(3);
+    assert!(designer(&h).theme_dirty());
+    assert_eq!((filled(&h, C::RED), filled(&h, C::BLUE)), (2, 1));
+    // One undo step.
+    h.state_mut().designer.as_mut().unwrap().undo();
+    h.run_steps(2);
+    assert!(!designer(&h).theme_dirty());
+    assert_eq!(filled(&h, C::RED), 1);
+    h.state_mut().designer.as_mut().unwrap().redo();
+    h.run_steps(2);
+    // T31: held by the layout, the theme as it was.
+    save_layout(&mut h);
+    let out = file_of(&h);
+    let l = stored_layout(&out, lid);
+    let want = th::with_style_change(&[], "", th::CLASS_FIELD, &red.encode().encode());
+    assert_eq!(Some(&l.styles_raw), want.as_ref());
+    let first = l.objects.iter().find(|o| o.id == u64::from(ids[0]));
+    let own = plain().encode().encode();
+    assert_eq!(first.unwrap().style_raw, own, "only 613 left");
+    assert_eq!(cat(&out), before);
+    assert!(stored_layout(&out, other).styles_raw.is_empty());
+    // T32: reopened, in Browse and Preview mode, then Layout mode.
+    let mut app = App::default();
+    app.open("Shop".into(), out);
+    let d = app.doc.as_ref().unwrap();
+    app.layout = d.layouts.iter().position(|l| l.id == lid).unwrap();
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    // Browse needs a record; the shop has some.
+    assert_eq!((filled(&h, C::RED), filled(&h, C::BLUE)), (2, 1), "Browse");
+    h.state_mut().mode = Some(crate::Mode::Preview);
+    h.run_steps(3);
+    let pages = filled(&h, C::BLUE);
+    assert!(pages > 0);
+    assert_eq!(filled(&h, C::RED), 2 * pages, "Preview");
+    h.state_mut().browse_mode();
+    h.run_steps(2);
+    let mut h = layout_mode_in(h);
+    assert_eq!(filled(&h, C::RED), 2);
+    assert!(designer(&h).theme_dirty());
+    show_in_layout_mode(&mut h, other, None);
+    assert!(!designer(&h).theme_dirty());
+    assert_eq!((filled(&h, C::RED), filled(&h, C::BLUE)), (0, 1));
+    // T33, T35: saved to the theme; leaving the layout asks; the other
+    // layout has it, but on the field with its own fill.
+    show_in_layout_mode(&mut h, lid, None);
+    styles_of(&mut h, ids[1]);
+    save_theme_ui(&mut h);
+    assert_eq!((filled(&h, C::RED), filled(&h, C::BLUE)), (2, 1));
+    show_in_layout_mode(&mut h, other, Some("Save"));
+    assert_eq!((filled(&h, C::RED), filled(&h, C::BLUE)), (1, 1));
+    let out = file_of(&h);
+    assert!(stored_layout(&out, lid).styles_raw.is_empty());
+    assert_ne!(cat(&out).style, before.style);
+    // T34: a later change alone is pending.
+    let d = h.state().doc.as_ref().unwrap();
+    assert!(d.layouts.iter().all(|l| l.styles_raw.is_empty()));
+}
+
+/// LAY-04 v1.6 §2.11 (T36–T42): *Renommer style…*: the refused names'
+/// alerts, `Par défaut` accepted, the name held by the layout (key `17`)
+/// alone and in alphabetical place; Revert Layout and Revert Theme
+/// Changes drop it; Save Changes to Theme names the style everywhere,
+/// 5.4 rewritten on this layout only.
+#[test]
+fn lay04_rename_style() {
+    use egui::accesskit::Role::ListItem;
+    use fmstore::themes as th;
+    let plain = || th::ObjectStyle::default_for(th::CLASS_FIELD);
+    // Both made before the theme becomes the file's own: one theme.
+    let (app, other, there) = styled_layout(shop_app(), "Other", &[(plain(), None)]);
+    let (mut app, lid, ids) = styled_layout(
+        app,
+        "Fresh",
+        &[(plain(), Some("Alpha")), (plain(), Some("Centré"))],
+    );
+    let mut bytes = app.doc.as_ref().unwrap().file.bytes().to_vec();
+    let objs = fmstore::layouts::read_objects(&bytes, lid).unwrap();
+    let alpha = th::object_style(objs.get(ids[0]).unwrap()).unwrap();
+    let key = alpha.custom.clone().unwrap();
+    let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+    th::set_object_style(&mut bytes, other, there[0], &alpha, who, st).unwrap();
+    app.open("Shop".into(), bytes);
+    let d = app.doc.as_ref().unwrap();
+    app.layout = d.layouts.iter().position(|l| l.id == lid).unwrap();
+    let mut h = layout_mode_in(harness_for(app));
+    let rows = |h: &Harness<'_, App>| -> Vec<String> {
+        let mut v: Vec<(i32, String)> = (h.query_all_by_role(ListItem))
+            .filter_map(|n| Some((n.rect().top() as i32, n.accesskit_node().label()?)))
+            .collect();
+        v.sort();
+        v.into_iter().map(|r| r.1).collect()
+    };
+    let default = tr("Default");
+    styles_of(&mut h, ids[0]);
+    let list = rows(&h);
+    let at = list.iter().position(|r| r == default).unwrap();
+    assert!(list.len() >= at + 3, "{list:?}");
+    let names = |h: &Harness<'_, App>| rows(h)[at..at + 3].to_vec();
+    assert_eq!(names(&h), [default, "Alpha", "Centré"]);
+    // T36: prefilled.
+    styles_menu(&mut h, "Style menu", "Rename Style…");
+    let value = window(&h, tr("Set Style Name"))
+        .unwrap()
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .accesskit_node()
+        .value();
+    assert_eq!(value.as_deref(), Some("Alpha"));
+    window(&h, tr("Set Style Name"))
+        .unwrap()
+        .get_by_label(tr("Cancel"))
+        .click();
+    h.run_steps(2);
+    // T37, T38: refused, the dialog closed, nothing changed.
+    let (long, used) = (
+        "You must specify a name of no more than 100 characters for this item.",
+        "This name is already in use. Please specify a unique name.",
+    );
+    let x101 = "x".repeat(101);
+    for (name, why) in [
+        (" ", long),
+        ("   ", long),
+        (x101.as_str(), long),
+        ("CENTRÉ", used),
+    ] {
+        styles_menu(&mut h, "Style menu", "Rename Style…");
+        name_dialog(&mut h, "Set Style Name", name);
+        h.get_by_label(tr(why));
+        h.get_by_label(tr("OK")).click();
+        h.run_steps(2);
+        assert!(h.query_by_label(tr(why)).is_none());
+        assert!(!designer(&h).changed());
+        assert_eq!(names(&h), [default, "Alpha", "Centré"]);
+    }
+    // T39: the default style's name.
+    let rename = |h: &mut Harness<'_, App>, name: &str| {
+        styles_menu(h, "Style menu", "Rename Style…");
+        name_dialog(h, "Set Style Name", name);
+    };
+    rename(&mut h, default);
+    let two = names(&h).iter().filter(|n| *n == default).count();
+    assert_eq!(two, 2);
+    // T41: Layouts › Revert Layout….
+    let undone = |h: &Harness<'_, App>| {
+        assert!(!designer(h).theme_dirty());
+        assert!(!designer(h).changed());
+    };
+    assert!(designer(&h).theme_dirty());
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    let i = ds.index;
+    ds.ask = Some(design::Then::Switch(i));
+    h.run_steps(3);
+    h.get_by_label(tr("No")).click();
+    h.run_steps(3);
+    undone(&h);
+    styles_of(&mut h, ids[0]);
+    assert_eq!(names(&h), [default, "Alpha", "Centré"]);
+    // Revert Theme Changes.
+    rename(&mut h, "Zed");
+    assert_eq!(names(&h), [default, "Centré", "Zed"]);
+    styles_menu(&mut h, "Theme menu", "Revert Theme Changes");
+    undone(&h);
+    assert_eq!(names(&h), [default, "Alpha", "Centré"]);
+    // T40: `StR`, saved with the layout and reopened.
+    rename(&mut h, "StR");
+    assert_eq!(names(&h), [default, "Centré", "StR"]);
+    save_layout(&mut h);
+    let out = file_of(&h);
+    let l = stored_layout(&out, lid);
+    assert_eq!(
+        l.names_raw,
+        th::with_style_renamed(&[], &key, "StR").unwrap()
+    );
+    assert!(l.styles_raw.is_empty());
+    let name4 = |b: &[u8], l: u32, o: u32| {
+        let objs = fmstore::layouts::read_objects(b, l).unwrap();
+        th::object_style(objs.get(o).unwrap())
+            .unwrap()
+            .name
+            .unwrap()
+    };
+    assert_eq!(name4(&out, lid, ids[0]), "Alpha");
+    let mut app = App::default();
+    app.open("Shop".into(), out);
+    let d = app.doc.as_ref().unwrap();
+    app.layout = d.layouts.iter().position(|l| l.id == other).unwrap();
+    let mut h = layout_mode_in(harness_for(app));
+    styles_of(&mut h, there[0]);
+    assert_eq!(names(&h), [default, "Alpha", "Centré"]);
+    show_in_layout_mode(&mut h, lid, None);
+    styles_of(&mut h, ids[0]);
+    assert_eq!(names(&h), [default, "Centré", "StR"]);
+    // T42.
+    save_theme_ui(&mut h);
+    assert_eq!(names(&h), [default, "Centré", "StR"]);
+    show_in_layout_mode(&mut h, other, Some("Save"));
+    styles_of(&mut h, there[0]);
+    assert_eq!(names(&h), [default, "Centré", "StR"]);
+    let out = file_of(&h);
+    assert!(stored_layout(&out, lid).names_raw.is_empty());
+    assert_eq!(name4(&out, lid, ids[0]), "StR");
+    assert_eq!(name4(&out, other, there[0]), "Alpha");
+}
+
+/// *Enreg. sous nv thème…* gives the new theme what the layout holds; the
+/// theme it is made from stays as it was.
+#[test]
+fn lay04_new_theme_takes_pending_changes() {
+    use fmstore::themes as th;
+    let red = override_style((1, 1), fmstore::layouts::PROP_FILL, [1.0, 0.0, 0.0, 1.0]);
+    let plain = th::ObjectStyle::default_for(th::CLASS_FIELD);
+    let (app, lid, ids) = styled_app(&[(red, None), (plain, None)]);
+    let mut h = layout_mode_in(harness_for(app));
+    styles_of(&mut h, ids[0]);
+    let from = designer(&h).layout.theme;
+    let before = th::read_theme_catalogue(&file_of(&h)).unwrap()[&from].clone();
+    styles_menu(&mut h, "Style menu", "Save Changes to Current Style");
+    styles_menu(&mut h, "Theme menu", "Save as New Theme…");
+    name_dialog(&mut h, "Set Theme Name", "ThX");
+    assert!(!designer(&h).theme_dirty());
+    assert_eq!(filled(&h, egui::Color32::RED), 2);
+    save_layout(&mut h);
+    let out = file_of(&h);
+    let l = stored_layout(&out, lid);
+    assert!(l.theme != from && l.styles_raw.is_empty());
+    assert_eq!(th::read_theme_catalogue(&out).unwrap()[&from], before);
 }

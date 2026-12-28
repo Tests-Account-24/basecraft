@@ -29,7 +29,11 @@
 //!   **8440**: free count above 4 076, non-zero bytes after the data, a
 //!   kind not below page 1's, or a stream that does not decode. A page
 //!   marked free ([`KIND_FREE`]) is sound: FileMaker notes it (8432) and
-//!   ends without a problem.
+//!   ends without a problem. A node used without its marker 🔸 is logged
+//!   as 8440 of the page of its first item, with the node's path (our
+//!   wording: Claris's check gives 805 on such a file, its line was not
+//!   seen), when nothing else is wrong. Only this check looks for them: the one at an unclean opening
+//!   ([`crate::session::Recovery`]) refuses a file, and these open.
 //! - **Bad blocks** (🔸 §5): the distinct pages charged: 8444, 8440 the
 //!   data page, 8437 / 8438 the page named, 8430 / 8441 / 8433 page 1.
 //!   This gives the spec's counts for K01–K13.
@@ -223,6 +227,10 @@ const KIND_FREE: u16 = 0xFFFF;
 pub(crate) fn page_sound(file: &[u8], p: u32) -> bool {
     Page::at(file, p)
         .is_none_or(|page| (p != ROOT_PAGE && zero_header(&page)) || structure_ok(file, &page))
+}
+
+fn hex(key: &[u8]) -> String {
+    key.iter().map(|b| format!("{b:02X}")).collect()
 }
 
 fn zero_header(p: &Page<'_>) -> bool {
@@ -455,6 +463,24 @@ pub fn check(file: &[u8]) -> CheckReport {
                 ),
             );
         }
+    }
+    // A node used without its marker, in a file sound otherwise: pages lost
+    // or out of order would show others.
+    let nodes = match errors.is_empty() {
+        true => crate::tree::undeclared_nodes(file).unwrap_or_default(),
+        false => Vec::new(),
+    };
+    for (p, node) in nodes {
+        let path: Vec<String> = node.full.iter().map(|k| hex(k)).collect();
+        charge(
+            &mut errors,
+            p,
+            STRUCTURE,
+            format!(
+                "page {p}, structure incorrecte (nœud {} non déclaré)",
+                path.join(".")
+            ),
+        );
     }
     let stamp = max_page_stamp(file);
     let counter = Header::parse(file).map_or(u128::MAX, |h| h.counter());
@@ -740,6 +766,7 @@ fn data_type(full: &[Key]) -> String {
 /// A data page kept by the block analysis.
 struct Kept {
     number: u32,
+    /// Its items; the first alone once [`recover`] has taken them.
     items: Vec<(ItemKey, Vec<u8>)>,
 }
 
@@ -757,6 +784,7 @@ fn analyse_blocks(file: &[u8], lines: &mut Vec<LogLine>, skipped: &mut Skipped) 
     }
     let root_kind = Page::at(file, ROOT_PAGE).map_or(1, |r| r.kind());
     let mut leaves = Vec::new();
+    let mut budget = crate::tree::Budget::new(file.len());
     let skip = |lines: &mut Vec<LogLine>, page: &Page<'_>, code: u16, what: &str| {
         let p = page.number();
         error(lines, code, format!("page {p}, {what}, élément ignoré"));
@@ -797,6 +825,12 @@ fn analyse_blocks(file: &[u8], lines: &mut Vec<LogLine>, skipped: &mut Skipped) 
             skipped.structure += 1;
             skip(lines, &page, STRUCTURE_SKIPPED, "structure incorrecte");
         } else if let Ok(items) = crate::tree::leaf_items(&page) {
+            let paths = items.iter().map(|(k, _)| &k.full[..]);
+            if budget.take(p, paths).is_err() {
+                skipped.structure += 1;
+                skip(lines, &page, STRUCTURE_SKIPPED, "structure incorrecte");
+                continue;
+            }
             leaves.push((page, items));
         }
     }
@@ -1170,11 +1204,15 @@ pub fn recover(source: &str, file: &[u8], opts: &Options) -> Result<(Vec<u8>, Re
             } else {
                 &mut lines
             };
-            let kept = analyse_blocks(file, log, &mut skipped);
+            let mut kept = analyse_blocks(file, log, &mut skipped);
             if opts.mode == Mode::AsIs && skipped.total() > 0 {
                 return fail(lines, AS_IS_FAILED, not_fm, true);
             }
-            let m: Items = kept.iter().flat_map(|k| k.items.iter().cloned()).collect();
+            let mut m = Items::new();
+            for k in &mut kept {
+                let first = k.items[0].clone();
+                m.extend(std::mem::replace(&mut k.items, vec![first]));
+            }
             let p = kept.len();
             (m, kept, p)
         }

@@ -1028,6 +1028,36 @@ impl App {
         self.others.append(&mut more);
     }
 
+    /// Does `f` at the end of the frame, with every other open file in
+    /// [`App::others`]: while the windows are drawn, only the first file
+    /// has them.
+    pub(crate) fn with_open_files(&mut self, f: impl FnOnce(&mut App) + 'static) {
+        self.app15.with_files = Some(Box::new(f));
+    }
+
+    /// Does what the open files asked for in [`Self::with_open_files`];
+    /// `self` is the first file. `f` must leave `others` as they are.
+    pub(crate) fn run_with_open_files(&mut self, ctx: &egui::Context) {
+        if let Some(f) = self.app15.with_files.take() {
+            f(self);
+            ctx.request_repaint();
+        }
+        for i in 0..self.others.len() {
+            let Some(f) = self.others[i].app15.with_files.take() else {
+                continue;
+            };
+            // The file changes places with the first one, and back.
+            let mut others = std::mem::take(&mut self.others);
+            std::mem::swap(self, &mut others[i]);
+            self.others = others;
+            f(self);
+            let mut others = std::mem::take(&mut self.others);
+            std::mem::swap(self, &mut others[i]);
+            self.others = others;
+            ctx.request_repaint();
+        }
+    }
+
     /// "Save changes?" for [`App::close_file`]: Save (the first Save's
     /// file dialog for a new file), Don't Save, Cancel. After an answer the
     /// app goes on closing if it was quitting ([`App::quit`]).

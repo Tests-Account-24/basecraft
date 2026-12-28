@@ -120,7 +120,7 @@ pub fn style(lk: &Look, kind: u64) -> RenderStyle {
         pad_top: top,
         pad_right: right,
         pad_bottom: bottom,
-        leading: pdf::LEADING * f64::from(lk.fx.pitch),
+        leading: pdf::LEADING * f64::from(lk.spacing),
         // ponytail: the theme's alternate row state is not decoded: not
         // drawn. The portal's scroll bar is set by [`render`].
         alt_fill: None,
@@ -196,7 +196,7 @@ pub fn render(
     }
     let mut items = render_layout(
         &[obj],
-        &|_, _| text.map(|t| lk.fx.cased(t).into_owned()),
+        &|_, _| text.map(|t| print::look::cased(t, lk.faces)),
         0,
         &|_| vec![],
         &fonts,
@@ -210,10 +210,10 @@ pub fn render(
         print::look::DOTTED if o.kind == LINE => Dash::Dotted,
         _ => Dash::Solid,
     };
-    if lk.fx.face != 0 {
+    if lk.faces != 0 {
         for it in &mut items {
             if let Shape::Block(b) = &mut it.shape {
-                b.runs.iter_mut().for_each(|r| r.face |= lk.fx.face);
+                b.runs.iter_mut().for_each(|r| r.face |= lk.faces);
             }
         }
     }

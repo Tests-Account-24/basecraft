@@ -183,7 +183,9 @@ impl Disk {
         engine::import::read_folder(&fmstore::runtime::RealFs, &p, o).map_err(u32::from)
     }
 
-    pub fn write(&self, fm: &str, data: &[u8], folders: bool) -> Result<(), u32> {
+    /// The path a script may write ([`Self::writable`]), its folder there
+    /// (made when `folders`).
+    pub fn target(&self, fm: &str, folders: bool) -> Result<PathBuf, u32> {
         let p = self.writable(fm)?;
         if folders && let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir).map_err(|_| FILE_WRITE)?;
@@ -192,6 +194,11 @@ impl Disk {
         if p.parent().is_some_and(|d| !d.is_dir()) {
             return Err(FILE_MISSING);
         }
+        Ok(p)
+    }
+
+    pub fn write(&self, fm: &str, data: &[u8], folders: bool) -> Result<(), u32> {
+        let p = self.target(fm, folders)?;
         // A full disk leaves the file that was there.
         fmstore::session::write_atomic(&p, data).map_err(|_| FILE_WRITE)
     }

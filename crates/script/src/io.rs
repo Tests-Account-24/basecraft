@@ -224,6 +224,20 @@ pub fn import_source(p: &RawParams) -> Option<StoredSource> {
     }
 }
 
+/// The first path of `paths` that can be read, with its bytes, or the last
+/// error. `None`: no path, or no file system.
+fn read_first(host: &mut dyn Host, paths: Vec<String>) -> Option<Result<(String, Vec<u8>), u32>> {
+    let mut last = None;
+    for p in paths {
+        match host.file_read(&p) {
+            Ok(b) => return Some(Ok((p, b))),
+            Err(error::UNAVAILABLE) => return None,
+            Err(e) => last = Some(Err(e)),
+        }
+    }
+    last
+}
+
 /// The bytes of a FileMaker path list's first readable file, or of an
 /// HTTP URL (GET).
 fn read_source(host: &mut dyn Host, src: &str, verify: bool) -> Result<Vec<u8>, u32> {
@@ -306,7 +320,8 @@ pub fn export_spec(p: &RawParams) -> Option<ExportSpec> {
 }
 
 /// The file type stored in root key 134 (key `86`, IO-01 v1.1 §2.6):
-/// `TABS` tab, `COMS` CSV, `MRGE` merge; `None` for any other (the path's
+/// `TABS` tab, `COMS` CSV, `MRGE` merge, `XLXE` Excel (IO-02 §2.1);
+/// `None` for any other (the path's
 /// extension decides then).
 fn stored_format(p: &RawParams) -> Option<Format> {
     use fmstore::textio::Format as F;
@@ -314,6 +329,7 @@ fn stored_format(p: &RawParams) -> Option<Format> {
         F::Tab => Some(Format::Tab),
         F::Csv => Some(Format::Csv),
         F::Merge => Some(Format::Merge),
+        F::Excel => Some(Format::Xlsx),
         _ => None,
     }
 }
@@ -354,18 +370,34 @@ impl Engine {
         if s.arg != 1 {
             return None;
         }
-        let spec = import_spec(&s.raw_params)?;
-        let path = self.paths(frame, s).into_iter().next()?;
-        let bytes = match host.file_read(&path) {
-            // No file system (the web build): the dialog.
-            Err(error::UNAVAILABLE) => return None,
-            r => r,
-        };
+        let mut spec = import_spec(&s.raw_params)?;
+        // No file system (the web build): the dialog.
+        let read = read_first(host, self.paths(frame, s))?;
         Some((|| {
+            let (path, bytes) = read?;
+            // IO-04 §2.3: source field `i` goes to entry `i` of the mapping.
+            let key = s.raw_params.get(&[], 134).unwrap_or_default();
+            if let Some(src) = fmstore::textio::fm_source(&key) {
+                let locale = &host.db().locale;
+                let rows = engine::import::fmp12_rows(&bytes, &src, locale)
+                    .map_err(|_| crate::files::FILE_MISSING)?;
+                // What the source cannot give is not written; a match field
+                // among them would match other records (🔸 its code).
+                for (m, name) in spec.map.iter_mut().zip(&rows[0]) {
+                    if name.is_empty() {
+                        if spec.action == 2 && m.1 == Map::Match as u8 {
+                            return Err(error::FIELD_MISSING);
+                        }
+                        m.1 = Map::Skip as u8;
+                    }
+                }
+                let tab = (Format::Tab, false);
+                return self.import_rows(host, Some(&spec), rows, tab, true, Default::default());
+            }
             let format = Format::from_name(&path).unwrap_or(Format::Tab);
             let format = stored_format(&s.raw_params).unwrap_or(format);
             if format == Format::Xml {
-                let rows = engine::import::xml_rows(&bytes?).map_err(|e| u32::from(e.code()))?;
+                let rows = engine::import::xml_rows(&bytes).map_err(|e| u32::from(e.code()))?;
                 let src = (format, false);
                 return self.import_rows(host, Some(&spec), rows, src, true, Default::default());
             }
@@ -374,7 +406,7 @@ impl Engine {
                 charset: step_charset(spec.charset),
                 ..Default::default()
             };
-            let mut rows = engine::import::read_source(&o, &bytes?).map_err(|_| 100u32)?;
+            let mut rows = engine::import::read_source(&o, &bytes).map_err(|_| 100u32)?;
             // Rows before the field names row are excluded too.
             let before = spec.field_name_row.unwrap_or(0) as usize;
             rows.drain(..before.min(rows.len()));
@@ -620,11 +652,24 @@ impl Engine {
         } else {
             Vec::new()
         };
-        if host.db().foreign(tid).is_some() {
-            return Err(engine::RECORD_DENIED);
+        let foreign = host.db().foreign(tid).is_some();
+        let mut rep = engine::import::Report::default();
+        let import = |host: &mut dyn Host, found: &[usize]| -> Result<(), u32> {
+            rep = engine::import::import(host.db(), tid, found, rows, &opts)
+                .map_err(|_| error::UNAVAILABLE)?;
+            Ok(())
+        };
+        if foreign {
+            // The rows that fail a field validated « always » are left out
+            // by the import; the other rules refuse none, as in this file.
+            let touched = match opts.mode {
+                engine::import::Mode::Add => &[][..],
+                _ => &found,
+            };
+            self.bulk_foreign(host, tid, touched, true, |_, host| import(host, &found))?;
+        } else {
+            import(host, &found)?;
         }
-        let rep = engine::import::import(host.db(), tid, &found, rows, &opts)
-            .map_err(|_| error::UNAVAILABLE)?;
         if tid == table {
             let w = host.window();
             w.found = rep.found.into();
@@ -635,12 +680,38 @@ impl Engine {
         Ok(Flow::Next)
     }
 
+    /// The *Options Excel* of an export step (IO-02 §2.1): parameter 0's
+    /// byte (`01`: no name row), and the calculations of `parts` (sheet,
+    /// title, subject, author).
+    pub(crate) fn excel_options(
+        &mut self,
+        host: &mut dyn Host,
+        frame: &mut Frame,
+        p: &RawParams,
+        parts: [u32; 4],
+    ) -> Result<engine::export::Excel, u32> {
+        let mut text = |i: usize| -> Result<String, u32> {
+            match p.calc(parts[i]) {
+                Some(c) => Ok(self.eval(host, frame, &c)?.to_text()),
+                None => Ok(String::new()),
+            }
+        };
+        Ok(engine::export::Excel {
+            names_row: p.byte(0) != Some(1),
+            sheet: text(0)?,
+            title: text(1)?,
+            subject: text(2)?,
+            author: text(3)?,
+            first_related: false,
+        })
+    }
+
     /// Export Records with no dialog and a stored file, in the order
     /// stored; the format from the file's extension.
     pub(crate) fn export_stored(
         &mut self,
         host: &mut dyn Host,
-        frame: &Frame,
+        frame: &mut Frame,
         s: &Step,
     ) -> Option<Result<Flow, u32>> {
         if s.options & NO_DIALOG == 0 {
@@ -653,6 +724,15 @@ impl Engine {
             if !host.db().can_export() {
                 return Err(9);
             }
+            // IO-01 v1.1 §2.6: the stored type, else the extension's;
+            // tab-separated text otherwise.
+            let format = stored_format(&s.raw_params)
+                .or_else(|| Format::from_name(&path))
+                .unwrap_or(Format::Tab);
+            let excel = match format {
+                Format::Xlsx => self.excel_options(host, frame, &s.raw_params, [0, 1, 2, 3])?,
+                _ => Default::default(),
+            };
             let (_, to, _) = Self::context(host);
             let found = host.window().found.clone();
             let file = host.window().host.file_name.clone();
@@ -675,11 +755,6 @@ impl Engine {
                 });
             }
             let group: Vec<u32> = spec.group_by.iter().filter(|g| g.2).map(|g| g.1).collect();
-            // IO-01 v1.1 §2.6: the stored type, else the extension's;
-            // tab-separated text otherwise.
-            let format = stored_format(&s.raw_params)
-                .or_else(|| Format::from_name(&path))
-                .unwrap_or(Format::Tab);
             let file_name = format!("{file}.fmp12");
             let out = engine::export::Export {
                 db,
@@ -691,9 +766,11 @@ impl Engine {
                 group_by: &group,
                 charset: step_charset(spec.charset),
                 layout,
-            }
-            .write(format)
-            .map_err(|_| error::UNAVAILABLE)?;
+            };
+            let out = match format {
+                Format::Xlsx => out.xlsx(&excel),
+                f => out.write(f).map_err(|_| error::UNAVAILABLE)?,
+            };
             let folders = s.options & CREATE_FOLDERS != 0;
             write_result(host.file_write(&path, &out, folders), &path)
         })())
@@ -716,6 +793,7 @@ impl Engine {
         let db = host.db();
         let rep = f.repetition.max(1) as u32;
         let v = db.shown_value(t, r, f.field, rep, None);
+        let text = db.field_text(t, r, f.field, rep);
         let data = match v.unwrap_or_else(Value::empty) {
             Value::Container(c) if c.data.is_empty() && !c.path.is_empty() => {
                 // A reference: the first of its paths that reads.
@@ -737,7 +815,7 @@ impl Engine {
                 }
             }
             Value::Container(c) => c.data,
-            v => utf16_text(&v.to_text()),
+            _ => utf16_text(&text),
         };
         let folders = s.options & CREATE_FOLDERS != 0;
         match host.file_write(&path, &data, folders) {
@@ -755,24 +833,25 @@ impl Engine {
         frame: &Frame,
         s: &Step,
     ) -> Option<Result<calc::value::Container, u32>> {
-        let path = self.paths(frame, s).into_iter().next()?;
+        let mut paths = self.paths(frame, s);
+        if paths.is_empty() {
+            return None;
+        }
         let reference = s.options & REFERENCE != 0;
         // REC-08 v1.3 R06: Insert Picture by reference refuses a file path;
         // SCR-24 §2.4 (I04): embedded too.
         let picture = s.id == crate::INSERT_PICTURE;
-        if picture && path.starts_with("file") {
+        paths.retain(|p| !(picture && p.starts_with("file")));
+        if paths.is_empty() {
             return Some(Err(crate::files::FILE_MISSING));
         }
-        let path = match path.strip_prefix("image") {
-            Some(rest) => format!("file{rest}"),
-            None => path,
-        };
-        let data = match host.file_read(&path) {
-            Err(error::UNAVAILABLE) => return None,
-            r => r,
-        };
-        let data = match data {
-            Ok(d) => d,
+        for p in &mut paths {
+            if let Some(rest) = p.strip_prefix("image") {
+                *p = format!("file{rest}");
+            }
+        }
+        let (path, data) = match read_first(host, paths)? {
+            Ok(r) => r,
             Err(e) => return Some(Err(e)),
         };
         let name = path_name(&path).to_string();

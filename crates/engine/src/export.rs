@@ -189,6 +189,35 @@ pub struct Options {
     pub group_by: Vec<String>,
 }
 
+/// The *Options Excel* (IO-02 §2.1), their calculations evaluated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Excel {
+    /// « Utiliser noms de rub. en noms de col. pour 1re ligne ».
+    pub names_row: bool,
+    /// Empty: `Sheet1`.
+    pub sheet: String,
+    pub title: String,
+    pub subject: String,
+    pub author: String,
+    /// Save Records as Excel (§2.5): a related field outside a portal
+    /// gives its first value only; Export Records writes a row per related
+    /// record (§2.3.1).
+    pub first_related: bool,
+}
+
+impl Default for Excel {
+    fn default() -> Self {
+        Excel {
+            names_row: true,
+            sheet: String::new(),
+            title: String::new(),
+            subject: String::new(),
+            author: String::new(),
+            first_related: false,
+        }
+    }
+}
+
 /// Exports `found` (in sort order) of occurrence `to` with `opts`; `layout`
 /// is the current layout's id (its field formats, when `opts.formatted`).
 pub fn export(
@@ -418,7 +447,7 @@ impl Export<'_> {
             Format::Tab => enc(self.text(fmstore::textio::Format::Tab)),
             Format::Xml => self.xml().into_bytes(),
             Format::Json => self.json().into_bytes(),
-            Format::Xlsx => self.xlsx(),
+            Format::Xlsx => self.xlsx(&Excel::default()),
             Format::Html => self.html(),
             Format::Dbf => self.dbf()?,
             Format::Fmp12 => self.fmp12()?,
@@ -673,9 +702,10 @@ impl Export<'_> {
     }
 
     /// Excel through fmstore's writer (IO-02): a row of field names, then
-    /// each cell's first value (repetition 1, first related record),
-    /// unformatted, typed by the field in the file's locale preset.
-    fn xlsx(&self) -> Vec<u8> {
+    /// each record's row (repetition 1), with a further row per related
+    /// record after the first (§2.3.1), unformatted, typed by the field in
+    /// the file's locale preset.
+    pub fn xlsx(&self, x: &Excel) -> Vec<u8> {
         let fields: Vec<(String, fmstore::fields::DataType)> = self
             .columns
             .iter()
@@ -688,18 +718,26 @@ impl Export<'_> {
         let rows: Vec<Vec<String>> = plain
             .cells()
             .into_iter()
-            .map(|r| {
-                r.into_iter()
-                    .map(|v| v.into_iter().next().unwrap_or_default())
-                    .collect()
+            .flat_map(|r| {
+                let mut own = Vec::new();
+                let mut related = Vec::new();
+                for (i, (c, v)) in self.columns.iter().zip(r).enumerate() {
+                    if c.to == self.to || x.first_related {
+                        own.push(v.into_iter().next().unwrap_or_default());
+                    } else {
+                        own.push(String::new());
+                        related.push((i, v));
+                    }
+                }
+                fmstore::textio::related_rows(own, &related)
             })
             .collect();
         let meta = fmstore::xlsx::XlsxMeta {
-            names_row: true,
-            sheet: String::new(),
-            title: String::new(),
-            subject: String::new(),
-            author: String::new(),
+            names_row: x.names_row,
+            sheet: x.sheet.clone(),
+            title: x.title.clone(),
+            subject: x.subject.clone(),
+            author: x.author.clone(),
             utc: now_utc(),
         };
         let loc = crate::format::elements(&self.db.locale);
@@ -1055,6 +1093,50 @@ pub(crate) mod tests {
             ["Ada", "10", "line 1\rline 2\u{1d}\u{1d}third", "Cat"]
         );
         assert_eq!([&rows[2][n], &rows[2][note]], ["Cy", "a,b"]);
+    }
+
+    /// IO-02: the *Options Excel* and §2.3.1's row per related record.
+    #[test]
+    fn excel_options_and_related_rows() {
+        let db = sample();
+        let cols = columns(&db, T, &["Name".into(), "Pets::Pet".into()]).unwrap();
+        let e = Export {
+            db: &db,
+            to: T,
+            found: &[0, 1, 2],
+            columns: &cols,
+            formatted: false,
+            file_name: "",
+            group_by: &[],
+            charset: Default::default(),
+            layout: None,
+        };
+        let rows = |x: &Excel| crate::import::read_rows(Format::Xlsx, &e.xlsx(x)).unwrap();
+        let all = rows(&Excel::default());
+        assert_eq!(all[0], ["Name", "Pets::Pet"]);
+        assert_eq!(all[1], ["Ada", "Cat"]);
+        assert_eq!(all[2], ["", "Dog"]);
+        assert_eq!(all[3][0], "Bob \"B\"");
+        assert_eq!(all[4], ["Cy", "Fish"]);
+        let x = Excel {
+            names_row: false,
+            sheet: "Fe1".into(),
+            title: "Ti1".into(),
+            subject: "Ob1".into(),
+            author: "Au1".into(),
+            first_related: true,
+        };
+        let one = rows(&x);
+        assert_eq!((one.len(), &one[0]), (3, &all[1]));
+        let parts = fmstore::xlsx::unzip(&e.xlsx(&x)).unwrap();
+        let part = |n: &str| {
+            let p = parts.iter().find(|p| p.0 == n).unwrap();
+            String::from_utf8_lossy(&p.1).into_owned()
+        };
+        assert!(part("xl/workbook.xml").contains("<sheet name=\"Fe1\""));
+        assert!(part("docProps/core.xml").contains(
+            "<dc:creator>Au1</dc:creator><dc:title>Ti1</dc:title><dc:subject>Ob1</dc:subject>"
+        ));
     }
 
     #[test]
