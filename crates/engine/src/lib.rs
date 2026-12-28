@@ -1761,6 +1761,26 @@ impl Database {
         self.raw_value(table, record, field, rep)
     }
 
+    /// [`Database::value_in`] for a calculation: a number field's value
+    /// also has the text it holds (`01234`, `A8`; REC-06 §2.4).
+    pub(crate) fn text_kept(
+        &self,
+        table: u32,
+        record: usize,
+        f: &Field,
+        rep: u32,
+        found: Option<FoundSet>,
+    ) -> Value {
+        let v = self.value_in(table, record, f.id, rep, found);
+        if f.data_type != DataType::Number
+            || !(f.kind == FieldKind::Normal || self.holds(table, record, f.id))
+        {
+            return v;
+        }
+        let raw = (self.table(table)).and_then(|t| t.raw(record, rep_key(f.id, rep)));
+        raw.map_or(v.clone(), |raw| number_with_text(v, raw, &self.locale))
+    }
+
     /// The typed value of the text a record holds for a field.
     fn raw_value(&self, table: u32, record: usize, field: u32, rep: u32) -> Value {
         let Some((t, f)) = self.table(table).and_then(|t| Some((t, t.field(field)?))) else {
@@ -2930,7 +2950,7 @@ impl Database {
         }
         let scope = Scope {
             found: None,
-            self_value: Some(self.value(table, record, f.id)),
+            self_value: Some(self.text_kept(table, record, f, 1, None)),
         };
         let v = self.eval_source_in(src, table, f.context, Some(record), &scope);
         Some(v.unwrap_or_else(|_| Value::text("?")))
@@ -3108,7 +3128,7 @@ impl Database {
             Rule::Calculation => f.validation_calc.as_ref().is_some_and(|src| {
                 let scope = Scope {
                     found: None,
-                    self_value: Some(typed.clone()),
+                    self_value: Some(number_with_text(typed.clone(), text, &self.locale)),
                 };
                 !self
                     .eval_source_in(src, t.id, f.context, Some(record), &scope)
@@ -3686,6 +3706,25 @@ pub fn typed_in(raw: &str, dt: DataType, loc: &fmp12::schema::Locale) -> Value {
     }
 }
 
+/// A number `v` read from the text `raw`, showing that text when it is not
+/// the number's own.
+fn number_with_text(v: Value, raw: &str, loc: &fmp12::schema::Locale) -> Value {
+    let Value::Number(n) = &v else {
+        return v;
+    };
+    let plain = |b: &[u8]| b.len() < 16 && b[0] != b'0' && b.iter().all(u8::is_ascii_digit);
+    if raw.is_empty()
+        || plain(raw.as_bytes())
+        || n.to_text(&calc::value::cal02_locale(format::elements(loc))) == raw
+    {
+        return v;
+    }
+    Value::Shown {
+        value: Box::new(v),
+        text: raw.to_string(),
+    }
+}
+
 /// Rewrites a stored value from the file's formats into the US formats
 /// `typed` reads (M/D/Y dates, `.` decimal point, AM/PM).
 fn to_us(raw: &str, dt: DataType, loc: &fmp12::schema::Locale) -> String {
@@ -3973,7 +4012,7 @@ impl RecordContext<'_, '_> {
                 return Ok(self.db.styled_value(&s));
             }
         }
-        Ok(self.db.open_value(t, *r, f.id, rep, found))
+        Ok(self.db.text_kept(t, *r, f, rep, found))
     }
 }
 
@@ -4017,12 +4056,12 @@ impl calc::Context for RecordContext<'_, '_> {
         }
         if own && repetitions(f) > 1 {
             return Ok((1..=repetitions(f))
-                .map(|n| self.db.value_rep(t, self.record, f.id, n))
+                .map(|n| self.db.text_kept(t, self.record, f, n, None))
                 .collect());
         }
         Ok(records
             .into_iter()
-            .map(|r| self.db.value(t, r, f.id))
+            .map(|r| self.db.text_kept(t, r, f, 1, None))
             .collect())
     }
 
@@ -4085,14 +4124,14 @@ impl calc::Context for RecordContext<'_, '_> {
         {
             return Ok(records
                 .get(n.wrapping_sub(1))
-                .map_or_else(Value::empty, |r| self.db.value(t, *r, f.id)));
+                .map_or_else(Value::empty, |r| self.db.text_kept(t, *r, f, 1, None)));
         }
         let (t, _, f, _) = self.resolve(table, name)?;
         Ok(self
             .found_records()
             .get(n.wrapping_sub(1))
             .map_or_else(Value::empty, |r| {
-                self.db.value_in(t, *r, f.id, 1, self.found)
+                self.db.text_kept(t, *r, f, 1, self.found)
             }))
     }
 
@@ -4128,7 +4167,7 @@ impl calc::Context for RecordContext<'_, '_> {
         }
         let (t, _, f, _) = self.resolve(table, name)?;
         match db.nearest(&hops, self.record, !higher) {
-            Some(r) => Ok(db.value(t, r, f.id)),
+            Some(r) => Ok(db.text_kept(t, r, f, 1, None)),
             None => Err(calc::EvalError::new(401, "no lower or higher key")),
         }
     }

@@ -67,6 +67,12 @@ pub enum Value {
     /// `None` is the empty result of a numeric operation.
     Number(Option<cal02::Number>),
     Temporal(cal15::Value),
+    /// A number field's value: its number, and as text what was typed
+    /// (`01234`, `A8`, `1.50` in a French file; REC-06 §2.4, V11–V18).
+    Typed {
+        number: cal02::Number,
+        text: String,
+    },
     /// The `?` a stored calculation field holds when its formula failed
     /// (CAL-04 §2.5): text `?`, no error code. As a number it is `?`
     /// (error 0), or 0 for a date, time or timestamp result (`temporal`).
@@ -118,6 +124,7 @@ impl Value {
             Value::Temporal(v) => v.to_text(loc),
             Value::Invalid { text, .. } => text.clone().unwrap_or_else(|| "?".into()),
             Value::Container { name, .. } => name.clone(),
+            Value::Typed { text, .. } => text.clone(),
             v => v.to_c02().to_text(&eval::c02_locale(loc)),
         }
     }

@@ -172,7 +172,7 @@ impl Database {
             columns: fields.iter().map(|f| f.name.clone()).collect(),
             rows: records
                 .into_iter()
-                .map(|r| fields.iter().map(|f| self.value(t.id, r, f.id)).collect())
+                .map(|r| fields.iter().map(|f| self.text_kept(t.id, r, f, 1, None)).collect())
                 .collect(),
         })
     }

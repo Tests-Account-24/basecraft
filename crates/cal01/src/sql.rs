@@ -99,6 +99,9 @@ const DAY_MICROS: i128 = 86_400_000_000;
 enum V {
     Null,
     Num(Decimal),
+    /// A number field's number and its text, which only `CAST ( … AS
+    /// VARCHAR )` reads (REC-06 V15, V17): elsewhere [`V::plain`].
+    Typed(Decimal, String),
     Text(String),
     /// Text in a number field (module notes).
     NumText(String),
@@ -129,6 +132,11 @@ impl V {
         match v {
             Value::Number(None) => V::Null,
             Value::Number(Some(n)) => V::Num(n.visible()),
+            // The decimal comma as a point (V17).
+            Value::Typed { number, text } => {
+                let text = text.replace(loc.decimal_sep, ".");
+                V::Typed(number.visible(), text)
+            }
             Value::Temporal(cal15::Value::Date { serial, .. }) => V::Date(*serial),
             Value::Temporal(cal15::Value::Time { micros, .. }) => V::Time(*micros),
             Value::Temporal(cal15::Value::Timestamp(us, _)) => V::Ts(*us),
@@ -144,7 +152,7 @@ impl V {
     fn out(&self) -> String {
         match self {
             V::Null | V::NumText(_) => String::new(),
-            V::Num(x) => cal02::decimal_to_text(x, '.'),
+            V::Num(x) | V::Typed(x, _) => cal02::decimal_to_text(x, '.'),
             V::Text(t) => t.clone(),
             V::Date(s) => ymd(*s),
             V::Time(us) => hms(*us),
@@ -156,14 +164,21 @@ impl V {
     /// The text of a value, a number field's text included.
     fn text(&self) -> String {
         match self {
-            V::NumText(t) => t.clone(),
+            V::NumText(t) | V::Typed(_, t) => t.clone(),
             v => v.out(),
+        }
+    }
+
+    fn plain(self) -> V {
+        match self {
+            V::Typed(x, _) => V::Num(x),
+            v => v,
         }
     }
 
     fn num(&self) -> Option<Decimal> {
         match self {
-            V::Num(x) => Some(x.clone()),
+            V::Num(x) | V::Typed(x, _) => Some(x.clone()),
             V::Text(t) => parse_num(t.trim()),
             _ => None,
         }
@@ -242,7 +257,7 @@ fn sort_cmp(a: &V, b: &V) -> Ordering {
     let rank = |v: &V| match v {
         V::Null => 0,
         V::Text(t) if t.is_empty() => 0,
-        V::Bool(_) | V::Num(_) => 1,
+        V::Bool(_) | V::Num(_) | V::Typed(..) => 1,
         V::Date(_) | V::Ts(_) => 2,
         V::Time(_) => 3,
         V::Text(_) | V::NumText(_) => 4,
@@ -1805,6 +1820,13 @@ impl Run<'_> {
         };
         let bool_or_null = |b: Option<bool>| b.map_or(V::Null, V::Bool);
         let ev = |e: &E| self.eval(e, rows, set, outer);
+        let column = |depth: usize, i: usize| {
+            let row = match depth {
+                0 => set.first().map(|&r| &rows[r][..]),
+                d => outer.len().checked_sub(d).map(|o| outer[o]),
+            };
+            row.and_then(|r| r.get(i)).cloned().unwrap_or(V::Null)
+        };
         // A subquery sees the current row.
         let sub = |q: &Query| {
             let mut env = outer.to_vec();
@@ -1815,15 +1837,7 @@ impl Run<'_> {
             E::Lit(v) => v.clone(),
             E::Param(i) => self.params.get(*i).cloned().unwrap_or(V::Null),
             E::Col { .. } | E::Out(_) => V::Null,
-            E::Ref(0, i) => set
-                .first()
-                .map_or(V::Null, |&r| rows[r].get(*i).cloned().unwrap_or(V::Null)),
-            E::Ref(d, i) => outer
-                .len()
-                .checked_sub(*d)
-                .and_then(|o| outer[o].get(*i))
-                .cloned()
-                .unwrap_or(V::Null),
+            E::Ref(d, i) => column(*d, *i).plain(),
             E::Agg(f, distinct, arg) => {
                 self.aggregate(*f, *distinct, arg.as_deref(), rows, set, outer)
             }
@@ -1911,7 +1925,13 @@ impl Run<'_> {
                 let args: Vec<V> = args.iter().map(ev).collect();
                 function(up, &args)
             }
-            E::Cast(a, ty) => cast(&ev(a), ty).unwrap_or(V::Null),
+            E::Cast(a, ty) => {
+                let v = match &**a {
+                    E::Ref(d, i) => column(*d, *i),
+                    a => ev(a),
+                };
+                cast(&v, ty).unwrap_or(V::Null)
+            }
             E::Case(operand, whens, other) => {
                 let op = operand.as_deref().map(ev);
                 for (w, t) in whens {

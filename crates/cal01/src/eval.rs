@@ -74,6 +74,7 @@ impl Value {
             Value::Invalid { .. } => cal02::Value::Text("?".into()),
             Value::Container { name, .. } => cal02::Value::Text(name.clone()),
             Value::Number(n) => cal02::Value::Number(n.clone()),
+            Value::Typed { number, .. } => cal02::Value::Number(Some(number.clone())),
             Value::Temporal(v) => {
                 let num = match v {
                     cal15::Value::Date { serial, .. } => cal15::Num::from_int(i128::from(*serial)),
@@ -94,7 +95,9 @@ impl Value {
             Value::Invalid { .. } => cal15::Value::Text("?".into()),
             Value::Container { name, .. } => cal15::Value::Text(name.clone()),
             Value::Number(None) => cal15::Value::empty(),
-            Value::Number(Some(n)) => cal15::Value::Number(n02_to_15(n)),
+            Value::Number(Some(n)) | Value::Typed { number: n, .. } => {
+                cal15::Value::Number(n02_to_15(n))
+            }
             Value::Temporal(v) => v.clone(),
         }
     }
@@ -346,10 +349,11 @@ impl<'c> Eval<'c> {
         }
     }
 
-    /// A stored `?` as its number; other values as they are.
+    /// A stored `?` or a number field's value as its number; other values
+    /// as they are.
     fn plain(&self, v: &Value) -> R {
         match v {
-            Value::Invalid { .. } => Ok(Value::Number(self.number(v)?)),
+            Value::Invalid { .. } | Value::Typed { .. } => Ok(Value::Number(self.number(v)?)),
             v => Ok(v.clone()),
         }
     }
@@ -1540,7 +1544,7 @@ impl<'c> Eval<'c> {
     /// A JSON path argument: a number is an index (v1.2: `JSONGetElement (
     /// "[1,2,3]" ; 1 )` = 2), anything else the text of a path.
     fn json_path(&self, v: &Value) -> Result<Vec<json::Seg>, String> {
-        if let Value::Number(Some(_)) = v
+        if let Value::Number(Some(_)) | Value::Typed { .. } = v
             && let Ok(i) = usize::try_from(self.int(v).unwrap_or(-1))
         {
             return Ok(vec![json::Seg::Index(i)]);
@@ -1615,7 +1619,9 @@ impl<'c> Eval<'c> {
         let want: Vec<String> = match f {
             "JSONValueExists" | "JSONValueCount" => vec![
                 match &v[2] {
-                    Value::Number(Some(n)) => decimal_to_text(&n.visible(), '.'),
+                    Value::Number(Some(n)) | Value::Typed { number: n, .. } => {
+                        decimal_to_text(&n.visible(), '.')
+                    }
                     x => x.to_text(self.loc),
                 }
                 .to_lowercase(),
@@ -2092,7 +2098,7 @@ impl<'c> Eval<'c> {
             "GetRecordIDsFromFoundSet" => {
                 let ids = match v.get(1) {
                     None => self.ctx.found_ids(),
-                    Some(Value::Number(_)) => return Err(10),
+                    Some(Value::Number(_) | Value::Typed { .. }) => return Err(10),
                     Some(t) => self.ctx.occurrence_ids(&t.to_text(self.loc)).ok_or(10u32)?,
                 };
                 match self.int(&v[0])? {

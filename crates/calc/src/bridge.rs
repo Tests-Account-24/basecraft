@@ -80,6 +80,10 @@ impl<'a> Bridge<'a> {
             }
             cal01::Value::Number(Some(n)) => Value::Number(n),
             cal01::Value::Number(None) => Value::empty(),
+            cal01::Value::Typed { number, text } => Value::Shown {
+                value: Box::new(Value::Number(number)),
+                text,
+            },
             cal01::Value::Temporal(t) => {
                 from_cal(t, self.loc).unwrap_or_else(|e| Value::Text(e.message))
             }

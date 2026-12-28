@@ -10,7 +10,7 @@ use crate::ast::Expr;
 use crate::error::{EvalError, code};
 use crate::eval::{Evaluator, R};
 use crate::num;
-use crate::value::{Value, current_locale, to_cal};
+use crate::value::{Value, cal02_locale, current_locale, to_cal};
 use serde_json::{Map, Number, Value as J};
 use std::str::FromStr;
 
@@ -58,6 +58,13 @@ pub fn to_cal01(v: &Value) -> cal01::Value {
                 temporal: !text.trim().split(' ').skip(1).any(|w| w.contains(':')),
                 text: Some(text.clone()),
             },
+            // A number field's text (REC-06 §2.4).
+            Value::Number(n) if n.to_text(&cal02_locale(current_locale())) != *text => {
+                cal01::Value::Typed {
+                    number: n.clone(),
+                    text: text.clone(),
+                }
+            }
             _ => to_cal01(value),
         },
         // A reference keeps its path as its text, with no bytes.
