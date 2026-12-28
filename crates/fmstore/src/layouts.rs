@@ -2774,11 +2774,25 @@ pub(crate) fn set_label_key(
     who: Author<'_>,
     storage: Storage,
 ) -> Result<(), ScriptError> {
+    edit_record(file, layout, field, who, storage, |r| {
+        r.set(OBJ_LABEL_KEY, Value::Int(u64::from(label)));
+    })
+}
+
+/// Changes the record of object `id` of layout `layout` with `f`.
+fn edit_record(
+    file: &mut Vec<u8>,
+    layout: u32,
+    id: u32,
+    who: Author<'_>,
+    storage: Storage,
+    f: impl FnOnce(&mut Block),
+) -> Result<(), ScriptError> {
     edit_layout(file, layout, who, storage, |m, e| {
         let mut objs = objects_of(m, e)?;
-        let slot = record_slot(&mut objs.block, field).ok_or(TableError::NotFound(field))?;
+        let slot = record_slot(&mut objs.block, id).ok_or(TableError::NotFound(id))?;
         let mut r = Block::decode(slot).ok_or(malformed("object record"))?;
-        r.set(OBJ_LABEL_KEY, Value::Int(u64::from(label)));
+        f(&mut r);
         *slot = r.encode();
         write_object_bytes(m, e, &objs.block.encode())
     })
@@ -3145,9 +3159,27 @@ pub fn popover_button_record(b: Bounds, popover: u32) -> Block {
     r
 }
 
-/// A popover: 18 = `{1: 0, 3: 0, 4: 10}` (🔸).
-pub fn popover_record(b: Bounds) -> Block {
-    kind_record(OBJ_POPOVER, b, 18, &[(1, 0), (3, 0), (4, 10)])
+/// A popover: 18 = `{1: 0, 3: side, 4: button}` (APP-09 v1.3 §2.7: the
+/// side of its button it opens on, 0 right, 1 below, 2 left, 3 above; its
+/// button's id, written by [`set_popover_button`] once there is one).
+pub fn popover_record(b: Bounds, side: u64) -> Block {
+    kind_record(OBJ_POPOVER, b, 18, &[(1, 0), (3, side), (4, 0)])
+}
+
+/// APP-09 v1.3 §2.7: 18.4 of `popover` = its button's id.
+pub(crate) fn set_popover_button(
+    file: &mut Vec<u8>,
+    layout: u32,
+    (button, popover): (u32, u32),
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    edit_record(file, layout, popover, who, storage, |r| {
+        if let Some(mut x) = r.block(18) {
+            x.set(4, Value::Int(u64::from(button)));
+            r.set(18, Value::Bytes(x.encode()));
+        }
+    })
 }
 
 /// A button bar: 21 = `{1: 0}`.
@@ -3267,11 +3299,13 @@ pub fn add_popover(
 ) -> Result<(u32, u32), ScriptError> {
     let p = NewObject {
         label: Some(title.map_or_else(|| text_calc("Popover"), Ok)?),
-        ..NewObject::from(popover_record(popover))
+        ..NewObject::from(popover_record(popover, 0))
     };
     let p = add_object(file, layout, p, place, who, storage)?;
     let r = popover_button_record(b, p);
-    Ok((add_object(file, layout, r, place, who, storage)?, p))
+    let b = add_object(file, layout, r, place, who, storage)?;
+    set_popover_button(file, layout, (b, p), who, storage)?;
+    Ok((b, p))
 }
 
 /// §2.8: a button bar at `b` with one unlabelled segment per step

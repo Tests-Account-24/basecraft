@@ -536,6 +536,45 @@ pub(crate) mod tests {
         assert_eq!(fields(&ds), 2 * before);
     }
 
+    /// APP-09 v1.3 §2.7: a popover button copied as layout XML holds its
+    /// popover, the side in `<PopoverObj position>`; pasted from it, both
+    /// are made again, linked, on that side; an unknown side is 0.
+    #[test]
+    fn popover_side_in_the_xml() {
+        let _one = ONE.lock();
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        ds.insert_now(crate::design::Tool::PopoverButton);
+        // The newest button's popover (new objects come first).
+        let popover = |ds: &crate::design::Designer| {
+            let os = &ds.layout.objects;
+            let b = os.iter().find(|o| o.kind == 14).unwrap();
+            let pop = os.iter().find(|o| Some(o.id) == b.popover).unwrap();
+            assert_eq!(pop.popover, Some(b.id));
+            pop.clone()
+        };
+        let pop = popover(&ds);
+        let os = ds.layout.objects.iter_mut();
+        os.filter(|o| o.id == pop.id)
+            .for_each(|o| o.popover_side = 3);
+        copy_layout(&ds, d, None);
+        let xml = snippet(None).unwrap();
+        assert_eq!(
+            xml.matches("<PopoverObj position=\"3\">").count(),
+            1,
+            "{xml}"
+        );
+        assert_eq!(paste_layout(&mut ds, d, &xml), 2);
+        let new = popover(&ds);
+        assert!(new.id != pop.id);
+        assert_eq!(new.popover_side, 3);
+        assert_eq!(new.bounds.bottom - new.bounds.top, 400.0);
+        let bad = xml.replace("position=\"3\"", "position=\"9\"");
+        assert_eq!(paste_layout(&mut ds, d, &bad), 2);
+        assert_eq!(popover(&ds).popover_side, 0);
+    }
+
     /// LAY-09 v1.4 §2.4, v1.5 §2.5 (P06): a text object pasted as layout
     /// XML without `<TextObj flags="8">` is stored as given, bit 08 clear,
     /// and is drawn literally; with it, `{{NuméroPage}}` is stored as

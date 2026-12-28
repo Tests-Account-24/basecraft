@@ -642,6 +642,19 @@ fn subtree(l: &Layout, id: u64) -> BTreeSet<u64> {
         .collect()
 }
 
+/// `ids` with their contents, a popover button's popover included.
+fn with_contents(l: &Layout, ids: impl IntoIterator<Item = u64>) -> BTreeSet<u64> {
+    let mut all: BTreeSet<u64> = ids.into_iter().flat_map(|id| subtree(l, id)).collect();
+    let popovers = l
+        .objects
+        .iter()
+        .filter(|o| o.kind == fmp12::layouts::kind::POPOVER_BUTTON && all.contains(&o.id))
+        .filter_map(|o| o.popover);
+    let popovers: BTreeSet<u64> = popovers.flat_map(|p| subtree(l, p)).collect();
+    all.extend(popovers);
+    all
+}
+
 /// Front panel of a tab control: field 6, else its first panel.
 fn front_panel(l: &Layout, tc: &LayoutObject) -> Option<u64> {
     tc.active_child.or_else(|| {
@@ -1197,7 +1210,7 @@ impl Designer {
         if picked.is_empty() {
             return;
         }
-        let gone: BTreeSet<u64> = picked.iter().flat_map(|id| subtree(l, *id)).collect();
+        let gone = with_contents(l, picked);
         self.checkpoint();
         self.layout.objects.retain(|o| !gone.contains(&o.id));
         self.sel.retain(|i| !gone.contains(i));
@@ -2775,7 +2788,7 @@ impl Designer {
     fn copies(&self) -> Vec<LayoutObject> {
         let l = &self.layout;
         let top = self.movable_or_locked();
-        let ids: BTreeSet<u64> = top.iter().flat_map(|id| subtree(l, *id)).collect();
+        let ids = with_contents(l, top.iter().copied());
         l.objects
             .iter()
             .filter(|o| ids.contains(&o.id))
@@ -2821,12 +2834,8 @@ impl Designer {
         }
         let l = &self.layout;
         let top = self.movable_or_locked();
-        Some(
-            top.iter()
-                .flat_map(|id| subtree(l, *id))
-                .map(|id| id as u32)
-                .collect(),
-        )
+        let ids = with_contents(l, top);
+        Some(ids.into_iter().map(|id| id as u32).collect())
     }
 
     pub(crate) fn paste_objects(&mut self, objs: Vec<LayoutObject>, offset: f64) {
@@ -2857,6 +2866,8 @@ impl Designer {
                 o.id = map[&o.id];
                 o.parent = o.parent.and_then(|p| map.get(&p).copied());
                 o.active_child = o.active_child.and_then(|p| map.get(&p).copied());
+                // A popover and its button, pasted together.
+                o.popover = o.popover.and_then(|p| map.get(&p).copied());
                 // LAY-06 v1.7 (V23): a label pasted with its field gets
                 // its new id; any other link is dropped.
                 o.label_key = o.label_key.and_then(|k| map.get(&k).copied());
@@ -2870,6 +2881,8 @@ impl Designer {
         self.sel = new
             .iter()
             .filter(|o| o.parent.is_none())
+            // A popover goes by its button.
+            .filter(|o| o.kind != fmp12::layouts::kind::POPOVER || o.popover.is_none())
             .map(|o| o.id)
             .collect();
         new.append(&mut self.layout.objects);
