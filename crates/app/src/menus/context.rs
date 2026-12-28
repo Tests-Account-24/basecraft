@@ -314,6 +314,7 @@ impl App {
     pub(crate) fn context_items(&mut self, ctx: &egui::Context, t: &Target) -> Vec<Node> {
         let mut v = self.context_nodes(ctx, t);
         strip_keys(&mut v);
+        limit(self.menus_allowed(), &mut v);
         v
     }
 

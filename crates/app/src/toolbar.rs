@@ -1028,6 +1028,8 @@ impl App {
     ) {
         let missing = self.file_missing();
         let access = !self.no_access() && !missing;
+        // The menu commands' buttons (« Available menu commands »).
+        let all = self.all_menus();
         for x in [395.0, 686.0, 825.0] {
             chrome::line(ui, chrome::at(o, [x, 9.0, 1.0, 46.0]), chrome::SEPARATOR);
         }
@@ -1083,6 +1085,7 @@ impl App {
             ),
         ];
         for (key, icon, ib, cx, cw, on) in tools {
+            let on = on && all;
             let ir = chrome::at(o, ib);
             let left = ir.left().min(o.x + cx) - 3.0;
             let right = ir.right().max(o.x + cx + cw) + 3.0;
@@ -1123,7 +1126,7 @@ impl App {
             ui,
             rect,
             tx("Find options"),
-            true,
+            all,
             chrome::FLAT,
             |p, r, _| {
                 chrome::arrow(p, r.center(), 7.0, chrome::rgb(0x282828));
@@ -1207,12 +1210,15 @@ impl App {
         ui.spacing_mut().item_spacing.x = 6.0;
         let shown = |k: &str| !hidden.contains(&k);
         let access = !self.no_access();
+        let all = self.all_menus();
         match mode {
             Mode::Browse => {
-                if shown("Show All") && tool(ui, Icon::ShowAll, "Show All", found < total, labels) {
+                if shown("Show All")
+                    && tool(ui, Icon::ShowAll, "Show All", all && found < total, labels)
+                {
                     self.show_all();
                 }
-                if shown("New Record") && tool(ui, Icon::New, "New Record", access, labels) {
+                if shown("New Record") && tool(ui, Icon::New, "New Record", all && access, labels) {
                     self.new_record();
                 }
                 if shown("Delete Record")
@@ -1220,7 +1226,7 @@ impl App {
                         ui,
                         Icon::Delete,
                         "Delete Record",
-                        access && found > 0,
+                        all && access && found > 0,
                         labels,
                     )
                 {
@@ -1228,12 +1234,14 @@ impl App {
                 }
                 ui.separator();
                 if shown("Find") {
-                    if tool(ui, Icon::Find, "Find", true, labels) {
+                    if tool(ui, Icon::Find, "Find", all, labels) {
                         self.enter_find();
                     }
-                    ui.menu_button("▾", |ui| self.saved_finds_menu(ui));
+                    ui.add_enabled_ui(all, |ui| {
+                        ui.menu_button("▾", |ui| self.saved_finds_menu(ui));
+                    });
                 }
-                if shown("Sort") && tool(ui, Icon::Sort, "Sort", found > 0, labels) {
+                if shown("Sort") && tool(ui, Icon::Sort, "Sort", all && found > 0, labels) {
                     self.open_sort(false);
                 }
                 ui.separator();
@@ -1281,17 +1289,17 @@ impl App {
             // Save as Excel / PDF, Print, Print Setup (APP-01 §2.2).
             Mode::Preview => {
                 let ctx = ui.ctx().clone();
-                if tool(ui, Icon::Page, "Save as Excel", true, labels) {
+                if tool(ui, Icon::Page, "Save as Excel", all, labels) {
                     self.save_records_as(&ctx, true);
                 }
-                if tool(ui, Icon::Page, "Save as PDF", true, labels) {
+                if tool(ui, Icon::Page, "Save as PDF", all, labels) {
                     self.save_records_as(&ctx, false);
                 }
-                let print = self.doc.as_ref().is_some_and(|d| d.db.can_print());
+                let print = self.doc.as_ref().is_some_and(|d| all && d.db.can_print());
                 if tool(ui, Icon::Print, "Print", print, labels) {
                     self.print(&ctx, true);
                 }
-                if tool(ui, Icon::Print, "Print Setup", true, labels) {
+                if tool(ui, Icon::Print, "Print Setup", all, labels) {
                     self.open_page_setup();
                 }
             }
@@ -1607,7 +1615,7 @@ impl App {
                 &ui,
                 at([397.0, 4.0, 98.0, 18.0]),
                 tr("Preview"),
-                true,
+                self.all_menus(),
                 chrome::BUTTON,
             )
             .clicked()
@@ -1640,7 +1648,7 @@ impl App {
                 } else {
                     tr("Edit Layout")
                 },
-                true,
+                self.all_menus(),
                 chrome::BUTTON,
             )
             .clicked()
