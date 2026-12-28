@@ -5056,7 +5056,7 @@ mod tests {
             let row = j.text_rect("ClientName").expect("its row");
             let near = |r: &egui::Rect| (r.center().y - row.center().y).abs() < 8.0;
             let arrows = j.h.query_all_by_label("Import").map(|n| n.rect());
-            let at = arrows.filter(near).last().expect("its arrow").center();
+            let at = arrows.filter(near).next_back().expect("its arrow").center();
             crate::journey_tests::press(&mut j.h, at);
             j.run(2);
             assert!(j.click("Don't import this field"));
