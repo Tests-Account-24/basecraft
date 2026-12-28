@@ -815,7 +815,11 @@ pub fn parse_locale(b: &[u8]) -> Option<Locale> {
         i += 1 + n;
         Some(s)
     };
-    let (am, pm) = (pascal()?, pascal()?);
+    // Their lengths count characters (LAY-03 v1.6): ` 午前` takes more bytes.
+    let (am, pm) = match fmstore::locale_data::LocaleData::decode(b) {
+        Some(d) => (d.am, d.pm),
+        None => (pascal()?, pascal()?),
+    };
     Some(Locale {
         language: u32::from_be_bytes(b.get(..4)?.try_into().ok()?),
         list_separator: *b.get(10)? as char,

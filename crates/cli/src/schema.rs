@@ -848,9 +848,17 @@ pub fn run(d: &mut Doc, args: &[String]) -> Res<Json> {
     }
 }
 
+/// The formats of the files made here (LOC-01 §2.1): the computer's, read
+/// by the program at its start.
+pub static FORMATS: std::sync::OnceLock<calc::Locale> = std::sync::OnceLock::new();
+
 /// `new-file <out> [--table Name]`: a new, empty database.
 pub fn new_file(out: &str, table: &str) -> Res<Json> {
-    let bytes = fmp12::schema_edit::new_file(table).map_err(|e| e.to_string())?;
+    let bytes = match FORMATS.get() {
+        Some(el) => fmp12::schema_edit::new_file_in(table, el),
+        None => fmp12::schema_edit::new_file(table),
+    }
+    .map_err(|e| e.to_string())?;
     fmstore::session::write_atomic(std::path::Path::new(out), &bytes)
         .map_err(|e| format!("{out}: {e}"))?;
     Ok(json!({ "created": out, "table": table }))

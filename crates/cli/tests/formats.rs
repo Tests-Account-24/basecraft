@@ -52,3 +52,28 @@ fn criteria_are_in_the_files_formats() {
     }
     std::fs::remove_file(&path).unwrap();
 }
+
+/// LOC-01 §2.1: `new-file` gives the file the computer's formats, on Linux
+/// those the locale variables name.
+#[test]
+fn a_new_file_has_the_computers_formats() {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("new-formats.fmp12");
+    let _ = std::fs::remove_file(&path);
+    let out = Command::new(env!("CARGO_BIN_EXE_basecraft-cli"))
+        .arg("new-file")
+        .arg(&path)
+        .env("LC_ALL", "pt_BR.UTF-8")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let db = engine::Database::load(&fmp12::File::open(&path).unwrap()).unwrap();
+    let got = db.file_locale();
+    if cfg!(target_os = "linux") {
+        assert_eq!((got.decimal_sep, got.currency_symbol.as_str()), (',', "R$"));
+    }
+    if cfg!(windows) {
+        let own = Box::leak(Box::new(calc::functions::computer_formats().unwrap()));
+        let of = |l: calc::Locale| (l.date_order, l.date_sep, l.decimal_sep, l.id_num);
+        assert_eq!(of(got), of(own));
+    }
+}

@@ -7,8 +7,7 @@ use crate::value::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, OnceLock};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// `Get ( ApplicationVersion )`: FileMaker's "Pro 26.0.1" format. BaseCraft
@@ -69,85 +68,54 @@ pub fn use_system_formats() -> fmlocale::UseSystemFormats {
     fmlocale::UseSystemFormats(USE_SYSTEM_FORMATS.with(|s| s.get()))
 }
 
-/// Whether the computer's formats are unknown ([`read_system_locale`]).
-static NO_SYSTEM_LOCALE: AtomicBool = AtomicBool::new(false);
-
-/// What an en-US file tells of a computer whose formats are unknown:
-/// day/month/year, the rest its own. Its numbers above all: with a decimal
-/// comma nobody chose, a typed 1.5 would be read as 15.
-static DAY_FIRST: LazyLock<fmlocale::LocaleElements> = LazyLock::new(|| fmlocale::LocaleElements {
-    date_order: fmlocale::DateOrder::Dmy,
-    pad_day: true,
-    pad_month: true,
-    twelve_hour: false,
-    pad_hour: true,
-    am: String::new(),
-    pm: String::new(),
-    metric: true,
-    ..fmlocale::en_us().clone()
-});
-
 /// Reads the computer's regional formats, once at startup (LOC-01 §2.9),
-/// as [`fmlocale::system_locale`]: Windows' settings of the user; elsewhere
-/// only the locales LOC-01 describes (see [`known_locale`]). When they are
-/// not known, each file opened gives its own ([`follow_file_locale`]).
+/// as [`fmlocale::system_locale`] and those of the files made here (§2.1).
+/// When they are not known, each file opened gives its own
+/// ([`follow_file_locale`]) and a new one has [`fmlocale::iso`]'s.
 pub fn read_system_locale() {
-    let known = if cfg!(windows) {
+    fmlocale::set_computer_locale(computer_formats().map(|l| &*Box::leak(Box::new(l))));
+}
+
+/// The computer's regional formats: Windows' settings of the user;
+/// elsewhere the usual ones of its region ([`fmlocale::from_tag`]).
+pub fn computer_formats() -> Option<fmlocale::LocaleElements> {
+    if cfg!(windows) {
         command("reg", &["query", r"HKCU\Control Panel\International"])
             .and_then(|out| fmlocale::from_windows(&windows_settings(&out)?))
-            .map(|l| &*Box::leak(Box::new(l)))
     } else if cfg!(target_os = "macos") {
         // ponytail: the first preferred language with the region, not the
         // formats set by hand in System Settings.
-        os_locale().and_then(|t| known_locale(&t))
+        fmlocale::from_tag(&os_locale()?)
     } else {
-        ["LC_ALL", "LC_TIME", "LANG"]
-            .iter()
-            .find_map(|v| env(v))
-            .and_then(|t| known_locale(&t))
-    };
-    set_computer_locale(known);
+        posix_formats(env)
+    }
 }
 
-/// The computer's formats; `None` when they are not known.
-pub fn set_computer_locale(known: Option<&'static fmlocale::LocaleElements>) {
-    NO_SYSTEM_LOCALE.store(known.is_none(), Ordering::Relaxed);
-    if let Some(l) = known {
-        fmlocale::set_system_locale(l);
-    }
+/// The formats the locale variables name: `LC_TIME`'s, numbers as
+/// `LC_NUMERIC` (often another region's than `LANG`).
+fn posix_formats(var: impl Fn(&str) -> Option<String>) -> Option<fmlocale::LocaleElements> {
+    let of = |name: &str| {
+        let tag = ["LC_ALL", name, "LANG"].iter().find_map(|v| var(v))?;
+        fmlocale::from_tag(&tag)
+    };
+    let numbers = of("LC_NUMERIC")?;
+    Some(fmlocale::LocaleElements {
+        decimal_sep: numbers.decimal_sep,
+        thousands_sep: numbers.thousands_sep,
+        list_sep: numbers.list_sep,
+        ..of("LC_TIME")?
+    })
 }
 
 /// On opening a file of locale `file`: the system's when the computer's
 /// formats are not known, most files being used where they were made. Not
-/// en-US: a computer set to it is known; [`DAY_FIRST`] then.
-/// 🔸 A file made in BaseCraft has its blank file's French formats, so a
-/// decimal comma, wherever it was made.
+/// en-US: a computer set to it is known; [`fmlocale::iso`] then.
 // ponytail: one for the process, the last file opened's.
 pub fn follow_file_locale(file: &'static fmlocale::LocaleElements) {
-    if NO_SYSTEM_LOCALE.load(Ordering::Relaxed) {
+    if fmlocale::computer_locale().is_none() {
         let us = file.date_order == fmlocale::DateOrder::Mdy;
-        fmlocale::set_system_locale(if us { &DAY_FIRST } else { file });
+        fmlocale::set_system_locale(if us { fmlocale::iso() } else { file });
     }
-}
-
-/// The LOC-01 locale of a language tag (`de-DE`, `de_DE.UTF-8`,
-/// `de-Latn-AT`): the four whose formats the spec gives, and the regions
-/// that write dates and the decimal separator exactly so. Not the others
-/// of the same languages (en-GB, fr-CA, fr-CH; de-CH and de-LI have a
-/// decimal point), nor `en` or `fr` alone, which do not say which.
-fn known_locale(tag: &str) -> Option<&'static fmlocale::LocaleElements> {
-    let tag = tag.split(['.', '@']).next()?.to_ascii_lowercase();
-    let mut parts = tag.split(['-', '_']);
-    let language = parts.next()?;
-    // A script (`Latn`) has four letters.
-    let region = parts.find(|p| p.len() != 4).unwrap_or("");
-    Some(match (language, region) {
-        ("fr", "fr") => fmlocale::fr_fr(),
-        ("en", "us") => fmlocale::en_us(),
-        ("de", "" | "de" | "at" | "lu") => fmlocale::de_de(),
-        ("ja", "" | "jp") => fmlocale::ja_jp(),
-        _ => return None,
-    })
 }
 
 /// The settings of LOC-01 §2.9 in `reg query`'s output (`    sShortDate
@@ -164,6 +132,8 @@ fn windows_settings(out: &str) -> Option<fmlocale::WindowsSettings> {
     };
     let name = raw("LocaleName")?;
     let lang = fmlocale::language_data(name.split('-').next()?).unwrap_or(fmlocale::en_us());
+    // Its region's usual symbols, for what the console loses (`£`).
+    let usual = fmlocale::from_tag(&name).unwrap_or_else(|| lang.clone());
     let get = |name: &str, default: &str| {
         raw(name)
             .filter(|v| v.is_ascii() && !v.contains('?'))
@@ -172,7 +142,7 @@ fn windows_settings(out: &str) -> Option<fmlocale::WindowsSettings> {
     let decimal = get("sDecimal", &lang.decimal_sep.to_string());
     // A no-break space or `’` is lost: the language's separator may then be
     // this computer's decimal one (sv-SE, de-CH).
-    let thousand = match get("sThousand", &lang.thousands_sep) {
+    let thousand = match get("sThousand", &usual.thousands_sep) {
         t if t == decimal => "\u{A0}".to_string(),
         t => t,
     };
@@ -184,7 +154,7 @@ fn windows_settings(out: &str) -> Option<fmlocale::WindowsSettings> {
         decimal,
         thousand,
         list: get("sList", &lang.list_sep.to_string()),
-        currency: get("sCurrency", &lang.currency_symbol),
+        currency: get("sCurrency", &usual.currency_symbol),
         currency_leading: raw("iCurrency")
             .map_or(lang.currency_leading, |v| matches!(v.as_str(), "0" | "2")),
         measure: u32::from(raw("iMeasure").map_or(!lang.metric, |v| v != "0")),
@@ -848,38 +818,36 @@ mod tests {
         let sv = "    sDecimal    REG_SZ    ,\r\n    sThousand    REG_SZ    \u{FFFD}";
         let sv = of("sv-SE", "yyyy-MM-dd", "HH:mm:ss", sv).unwrap();
         assert_eq!((sv.decimal_sep, sv.thousands_sep.as_str()), (',', "\u{A0}"));
-        // Tags of the other systems.
-        assert_eq!(known_locale("de_DE.UTF-8"), Some(fmlocale::de_de()));
-        for de in [
-            "de",
-            "de-AT",
-            "de_AT.UTF-8",
-            "de_AT@euro",
-            "de-Latn-AT",
-            "de-LU",
-        ] {
-            assert_eq!(known_locale(de), Some(fmlocale::de_de()), "{de}");
-        }
-        assert_eq!(known_locale("ja"), Some(fmlocale::ja_jp()));
-        assert_eq!(known_locale("en-Latn-US"), Some(fmlocale::en_us()));
-        for other in [
-            "en",
-            "en-GB",
-            "fr",
-            "fr-BE",
-            "fr-CA",
-            "fr-CH",
+        // What the console loses of a British and a Swiss computer.
+        let lost = "    sCurrency    REG_SZ    \u{FFFD}\r\n    sThousand    REG_SZ    \u{FFFD}";
+        let gb = of("en-GB", "dd/MM/yyyy", "HH:mm:ss", lost).unwrap();
+        assert_eq!(gb.currency_symbol, "£");
+        let ch = of(
             "de-CH",
-            "de-LI",
-            "de-Latn-CH",
-            "den",
-            "C",
-            "C.UTF-8",
-            "POSIX",
-            "",
-        ] {
-            assert_eq!(known_locale(other), None, "{other}");
-        }
+            "dd.MM.yyyy",
+            "HH:mm:ss",
+            &format!("    sDecimal    REG_SZ    .\r\n{lost}"),
+        );
+        let ch = ch.unwrap();
+        assert_eq!((ch.decimal_sep, ch.thousands_sep.as_str()), ('.', "’"));
+    }
+
+    /// Dates and numbers may follow two regions; one that is not known
+    /// leaves the computer's formats unknown.
+    #[test]
+    fn locale_variables() {
+        let of = |vars: &[(&str, &str)]| {
+            let get = |n: &str| Some(vars.iter().find(|v| v.0 == n)?.1.to_string());
+            posix_formats(get).map(|l| (l.date_order, l.decimal_sep))
+        };
+        use fmlocale::DateOrder::{Dmy, Mdy};
+        assert_eq!(of(&[("LANG", "en_GB.UTF-8")]), Some((Dmy, '.')));
+        let mixed = [("LANG", "en_US.UTF-8"), ("LC_NUMERIC", "de_DE.UTF-8")];
+        assert_eq!(of(&mixed), Some((Mdy, ',')));
+        let all = [mixed[0], mixed[1], ("LC_ALL", "sv_SE")];
+        assert_eq!(of(&all), Some((fmlocale::DateOrder::Ymd, ',')));
+        assert_eq!(of(&[mixed[0], ("LC_NUMERIC", "C")]), None);
+        assert_eq!(of(&[]), None);
     }
 
     #[test]

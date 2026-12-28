@@ -6344,7 +6344,8 @@ pub(crate) use engine::format::edit_text as system_form;
 
 /// The type of `field` of `table` when its values are typed and shown in
 /// another form than they are stored in: under the system's settings a date,
-/// a time or a timestamp, and a number whose decimal separator differs.
+/// a time or a timestamp, and a number whose decimal separator differs or,
+/// the computer's formats not being known, may be either.
 pub(crate) fn system_type(
     db: &Database,
     table: u32,
@@ -6352,7 +6353,10 @@ pub(crate) fn system_type(
 ) -> Option<fmp12::schema::DataType> {
     use fmp12::schema::DataType as Dt;
     let ty = db.table(table)?.field(field)?.data_type;
-    let decimal = || calc::functions::system_locale().decimal_sep != db.locale.decimal;
+    let decimal = || {
+        calc::functions::system_locale().decimal_sep != db.locale.decimal
+            || calc::functions::computer_locale().is_none()
+    };
     let other = match ty {
         Dt::Date | Dt::Time | Dt::Timestamp => true,
         Dt::Number => decimal(),

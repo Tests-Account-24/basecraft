@@ -39,9 +39,9 @@ fn a_german_file_shows_german_timestamps() {
     set_computer_locale(None);
     follow_file_locale(file);
     assert_eq!(shown(), "28.12.2026 09:05:07");
-    // An en-US file, as BaseCraft's new ones, tells nothing.
+    // An en-US file tells nothing.
     follow_file_locale(fmlocale::en_us());
-    assert_eq!(shown(), "28/12/2026 09:05:07");
+    assert_eq!(shown(), "2026-12-28 09:05:07");
     set_computer_locale(Some(fmlocale::en_us()));
     follow_file_locale(file);
     assert_eq!(shown(), "12/28/2026 9:05:07 AM");

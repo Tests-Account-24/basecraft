@@ -1125,10 +1125,15 @@ impl Database {
         .0
     }
 
-    /// Whether the file's formats differ from the system's: Format › Use
-    /// System Formats is shown only then (LOC-01 v1.4 §2.10).
+    /// Whether the file's formats differ from the system's, in what a file
+    /// holds of them: Format › Use System Formats is shown only then
+    /// (LOC-01 v1.4 §2.10).
     pub fn formats_differ(&self) -> bool {
-        self.file_locale() != fmlocale::system_locale()
+        let held = |el: calc::Locale| {
+            let language = u32::try_from(el.id_num).unwrap_or(21);
+            fmstore::locale_data::LocaleData::of(el).apply(calc::value::preset(language))
+        };
+        held(self.file_locale()) != held(fmlocale::system_locale())
     }
 
     /// The active locale (LOC-01 §2.4.1): the system's in Use System
@@ -2133,6 +2138,10 @@ impl Database {
         // number is kept.
         if dt == Some(DataType::Number) && system && typed.chars().any(|c| c.is_ascii_digit()) {
             let from = fmlocale::system_locale().decimal_sep;
+            if fmlocale::computer_locale().is_none() {
+                let read = external::number_anywhere(typed, from);
+                return Ok(external::with_decimal(&read, from, loc.decimal));
+            }
             return Ok(external::with_decimal(typed, from, loc.decimal));
         }
         let Some(dt @ (DataType::Date | DataType::Time | DataType::Timestamp)) = dt else {

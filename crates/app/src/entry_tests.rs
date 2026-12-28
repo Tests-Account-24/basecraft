@@ -4596,6 +4596,29 @@ fn a_decimal_comma_is_stored_as_the_files() {
     calc::functions::set_use_system_formats(false);
 }
 
+/// On a computer whose formats are not known `1.5` and `1,5` are both one
+/// and a half, in a US file as in a new one, and show as they are read.
+#[test]
+#[ignore = "run alone: the computer's formats are one for the process"]
+fn either_decimal_separator_on_an_unknown_computer() {
+    let mut h = french_typing(1);
+    calc::functions::set_computer_locale(None);
+    h.run_steps(2);
+    for typed in ["1,5", "2.5", "1.5", "3,5"] {
+        enter(&mut h, 112, 0);
+        retype(&mut h, typed);
+        key(&mut h, Key::Tab);
+        assert_eq!(values(&h, "Lines", "Qty"), [typed.replace(',', ".")]);
+    }
+    let new = fmp12::schema_edit::new_file("New").unwrap();
+    let new = Database::load(&fmp12::File::from_bytes(new).unwrap()).unwrap();
+    assert_eq!(
+        new.file_locale().date_order,
+        calc::functions::system_locale().date_order
+    );
+    calc::functions::set_use_system_formats(false);
+}
+
 /// LAY-03 V66: what is typed in a drop-down calendar's edit box is read as
 /// in any other, and a day picked from it too.
 #[test]

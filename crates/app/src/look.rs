@@ -1,7 +1,7 @@
 //! Resolves FileMaker theme styles into what egui needs to paint an object.
 
 use eframe::egui::text::LayoutJob;
-use eframe::egui::{self, Color32, CornerRadius, Rect, Stroke, StrokeKind, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use fmp12::layouts::CharStyle;
 use fmp12::theme::{INNER_BORDER, NORMAL, ObjectStyle, PropsExt, SELF, TEXT, Theme, Value, prop};
 
@@ -357,6 +357,25 @@ impl Look {
     /// Paints text aligned inside the content area.
     pub fn paint_text(&self, painter: &egui::Painter, r: Rect, text: &str) {
         self.paint_text_in(painter, r, r, text, false);
+    }
+
+    /// A field's name in Layout mode, clipped to `clip`, its text box, as
+    /// its value in Browse mode (PRN-02 F31, F32).
+    pub fn paint_name(&self, painter: &egui::Painter, r: Rect, clip: Rect, name: &str) {
+        let clip = painter.clip_rect().intersect(clip);
+        self.paint_text_in(painter, r, clip, name, false);
+    }
+
+    /// Where the dotted line under a field's name `name` starts (APP-13
+    /// v1.5 §2.7).
+    pub fn name_line(&self, painter: &egui::Painter, r: Rect, name: &str) -> Pos2 {
+        let c = self.content_rect(r);
+        let g = painter.layout_no_wrap(name.to_string(), self.font(), self.color);
+        let (w, half) = (g.size().x, g.size().y / 2.0);
+        let x = [c.left(), c.center().x - w / 2.0, c.right() - w][self.align as usize];
+        let middle = [c.top() + half, c.center().y, c.bottom() - half][self.valign as usize];
+        let y = (middle + self.font_size * 0.42).round() + 0.5;
+        egui::pos2(x.max(c.left()), y)
     }
 
     /// No face but bold and italic, single line spacing.

@@ -13,13 +13,13 @@ mod system;
 mod text;
 
 pub use datetime::{builtin_get, set_user_name, user_name};
-pub use fmlocale::{set_system_locale, system_locale};
+pub use fmlocale::{computer_locale, set_computer_locale, set_system_locale, system_locale};
 pub use json::to_cal01;
 pub(crate) use number::random_u64;
 pub use system::{
-    APPLICATION_VERSION, fm_folder, fm_path, follow_file_locale, ip_addresses, next_cache_number,
-    nic_addresses, read_system_locale, set_application_language, set_cache_number,
-    set_computer_locale, set_encryption_state, set_page, set_use_system_formats, storage_available,
+    APPLICATION_VERSION, computer_formats, fm_folder, fm_path, follow_file_locale, ip_addresses,
+    next_cache_number, nic_addresses, read_system_locale, set_application_language,
+    set_cache_number, set_encryption_state, set_page, set_use_system_formats, storage_available,
     use_system_formats, utc_offset_secs,
 };
 

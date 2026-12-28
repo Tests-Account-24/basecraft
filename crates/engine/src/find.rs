@@ -255,6 +255,21 @@ fn run(db: &Database, table: u32, from: u32, requests: &[Request], scope: Scope<
         occurrences: HashMap::new(),
         found: Vec::new(),
     };
+    // On a computer whose formats are not known a number is read as in a
+    // field ([`Database::entered_text`]).
+    let guess = calc::functions::use_system_formats().0 && fmlocale::computer_locale().is_none();
+    let typed = |to: u32, f: u32, crit: &str| {
+        let t = match to {
+            0 => db.table(table),
+            _ => db.table_of(to),
+        };
+        let number = |f: &crate::Field| f.data_type == fmp12::schema::DataType::Number;
+        if guess && t.and_then(|t| t.field(f)).is_some_and(number) {
+            let active = fmlocale::system_locale().decimal_sep;
+            return crate::external::criterion_anywhere(crit, active);
+        }
+        crit.to_string()
+    };
     // Requests without criteria are skipped (all of them empty is
     // FileMaker's error 400, for the caller).
     let reqs: Vec<fmfind::Request> = requests
@@ -267,14 +282,15 @@ fn run(db: &Database, table: u32, from: u32, requests: &[Request], scope: Scope<
                 .iter()
                 .map(|(k, crit)| {
                     let (to, f) = (k >> 16, k & 0xFFFF);
+                    let crit = typed(to, f, crit);
                     if to == 0 {
-                        return (f.to_string(), crit.clone());
+                        return (f.to_string(), crit);
                     }
                     if let Some(t) = db.table_of(to) {
                         let t = Tbl { db, table: t.id };
                         ctx.occurrences.insert(to.to_string(), t);
                     }
-                    (format!("{to}::{f}"), crit.clone())
+                    (format!("{to}::{f}"), crit)
                 })
                 .collect(),
         })

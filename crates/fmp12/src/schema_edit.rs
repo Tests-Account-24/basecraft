@@ -3269,9 +3269,18 @@ impl Editor {
 
 /// A new, empty database: one table `table` (with its occurrence and an
 /// empty layout) and no fields. Built from a blank file made with FileMaker
-/// Pro 26 (`assets/blank.fmp12`, see ATTRIBUTION.md).
+/// Pro 26 (`assets/blank.fmp12`, see ATTRIBUTION.md), it holds this
+/// computer's formats (LOC-01 §2.1).
 pub fn new_file(table: &str) -> Result<Vec<u8>, EditError> {
-    let file = File::from_bytes(BLANK.to_vec())?;
+    let known = fmlocale::computer_locale();
+    new_file_in(table, known.unwrap_or(fmlocale::iso()))
+}
+
+/// [`new_file`] as made on a computer of formats `el`.
+pub fn new_file_in(table: &str, el: &fmlocale::LocaleElements) -> Result<Vec<u8>, EditError> {
+    let mut bytes = BLANK.to_vec();
+    set_formats(&mut bytes, el)?;
+    let file = File::from_bytes(bytes)?;
     let mut ed = Editor::open(&file)?;
     let t = ed
         .table_id("Blank")
@@ -3283,3 +3292,44 @@ pub fn new_file(table: &str) -> Result<Vec<u8>, EditError> {
 }
 
 static BLANK: &[u8] = include_bytes!("../assets/blank.fmp12");
+
+/// Writes the formats `el` in new file `bytes`: its locale (`[2]` key 13)
+/// and, in the data formats new field objects take (key 134, FORMAT.md §9),
+/// the separators, the currency symbol and the leading zeros of dates. The
+/// Boolean texts stay the blank file's.
+fn set_formats(bytes: &mut Vec<u8>, el: &fmlocale::LocaleElements) -> Result<(), EditError> {
+    use fmstore::locale_data::{KEY, LocaleData, NODE};
+    let bad = |e: &dyn std::fmt::Debug| EditError::Invalid(format!("regional formats: {e:?}"));
+    let read = |bytes: &[u8], key: u8| {
+        let v = fmstore::tree::lookup(bytes, &[vec![NODE]], &[key]).map_err(|e| bad(&e))?;
+        v.ok_or_else(|| bad(&key))
+    };
+    let language = u32::try_from(el.id_num).unwrap_or(21);
+    let locale = LocaleData::of(el).encode(language, &read(bytes, KEY)?);
+    let mut formats = read(bytes, 134)?;
+    let mut put = |at: usize, len: usize, text: &str| {
+        let units = text.encode_utf16().chain(std::iter::repeat(0));
+        let units = units.take(len / 2).flat_map(u16::to_be_bytes);
+        if let Some(to) = formats.get_mut(at..at + len) {
+            to.iter_mut().zip(units).for_each(|(b, u)| *b = u);
+        }
+    };
+    put(6, 12, &el.currency_symbol);
+    if !el.thousands_sep.is_empty() {
+        put(18, 2, &el.thousands_sep);
+    }
+    put(20, 2, &el.decimal_sep.to_string());
+    put(64, 2, &el.date_sep.to_string());
+    put(156, 2, &el.time_sep.to_string());
+    if let Some(b) = formats.get_mut(62..64) {
+        b.copy_from_slice(&[u8::from(el.pad_month), u8::from(el.pad_day)]);
+    }
+    for (key, v) in [
+        (KEY, locale.ok_or_else(|| bad(&el.id_str))?),
+        (134, formats),
+    ] {
+        let key = fmstore::tree::ItemKey::value(vec![vec![NODE], vec![key]]);
+        fmstore::update::put(bytes, key, v, storage()).map_err(|e| bad(&e))?;
+    }
+    Ok(())
+}

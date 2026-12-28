@@ -722,6 +722,136 @@ pub fn language_data(iso: &str) -> Option<&'static LocaleElements> {
     })
 }
 
+/// The usual short formats of the common regions, for the systems that give
+/// only a language and a region (macOS, Linux): tag, date, time, decimal and
+/// thousands separators, currency symbol, and whether it precedes the amount.
+/// Public knowledge of those systems, not FileMaker's. Left out, their
+/// sources disagreeing on the decimal separator: fr-CH, it-CH, en-ZA. Where
+/// the AM/PM text precedes the time (ko-KR, zh-TW), 24 hours.
+type Region = (
+    &'static str,
+    &'static str,
+    &'static str,
+    [&'static str; 2],
+    (&'static str, bool),
+);
+const REGIONS: [Region; 28] = [
+    ("en-gb", "dd/MM/yyyy", "HH:mm", [".", ","], ("£", true)),
+    ("en-ie", "dd/MM/yyyy", "HH:mm", [".", ","], ("€", true)),
+    ("en-au", "d/MM/yyyy", "h:mm tt", [".", ","], ("$", true)),
+    ("en-nz", "d/MM/yyyy", "h:mm tt", [".", ","], ("$", true)),
+    ("en-ca", "yyyy-MM-dd", "h:mm tt", [".", ","], ("$", true)),
+    ("en-in", "dd/MM/yyyy", "h:mm tt", [".", ","], ("₹", true)),
+    (
+        "fr-be",
+        "dd/MM/yyyy",
+        "HH:mm",
+        [",", "\u{202F}"],
+        ("€", false),
+    ),
+    (
+        "fr-ca",
+        "yyyy-MM-dd",
+        "HH:mm",
+        [",", "\u{A0}"],
+        ("$", false),
+    ),
+    ("de-ch", "dd.MM.yyyy", "HH:mm", [".", "’"], ("CHF", true)),
+    ("de-li", "dd.MM.yyyy", "HH:mm", [".", "’"], ("CHF", true)),
+    ("es-es", "dd/MM/yyyy", "H:mm", [",", "."], ("€", false)),
+    ("es-mx", "dd/MM/yyyy", "HH:mm", [".", ","], ("$", true)),
+    ("es-ar", "d/M/yyyy", "HH:mm", [",", "."], ("$", true)),
+    ("es-cl", "dd-MM-yyyy", "HH:mm", [",", "."], ("$", true)),
+    ("it-it", "dd/MM/yyyy", "HH:mm", [",", "."], ("€", false)),
+    ("nl-nl", "dd-MM-yyyy", "HH:mm", [",", "."], ("€", true)),
+    ("nl-be", "d/MM/yyyy", "HH:mm", [",", "."], ("€", true)),
+    ("pt-br", "dd/MM/yyyy", "HH:mm", [",", "."], ("R$", true)),
+    (
+        "pt-pt",
+        "dd/MM/yyyy",
+        "HH:mm",
+        [",", "\u{A0}"],
+        ("€", false),
+    ),
+    (
+        "sv-se",
+        "yyyy-MM-dd",
+        "HH:mm",
+        [",", "\u{A0}"],
+        ("kr", false),
+    ),
+    ("da-dk", "dd-MM-yyyy", "HH:mm", [",", "."], ("kr.", false)),
+    (
+        "nb-no",
+        "dd.MM.yyyy",
+        "HH:mm",
+        [",", "\u{A0}"],
+        ("kr", false),
+    ),
+    ("fi-fi", "d.M.yyyy", "H.mm", [",", "\u{A0}"], ("€", false)),
+    (
+        "pl-pl",
+        "dd.MM.yyyy",
+        "HH:mm",
+        [",", "\u{A0}"],
+        ("zł", false),
+    ),
+    (
+        "cs-cz",
+        "dd.MM.yyyy",
+        "H:mm",
+        [",", "\u{A0}"],
+        ("Kč", false),
+    ),
+    ("zh-cn", "yyyy/M/d", "HH:mm", [".", ","], ("¥", true)),
+    ("zh-tw", "yyyy/M/d", "HH:mm", [".", ","], ("NT$", true)),
+    ("ko-kr", "yyyy-MM-dd", "HH:mm", [".", ","], ("₩", true)),
+];
+
+/// The formats of a language tag (`de-DE`, `de_DE.UTF-8`, `de-Latn-AT`):
+/// LOC-01's four, the regions that write dates and the decimal separator
+/// exactly so, and [`REGIONS`]. `None` when they are not known, as for a
+/// language alone whose big regions differ (`en`, `es`, `pt`, `zh`…). A
+/// language LOC-01 does not describe has English names.
+pub fn from_tag(tag: &str) -> Option<LocaleElements> {
+    let tag = tag.split(['.', '@']).next()?.to_ascii_lowercase();
+    let mut parts = tag.split(['-', '_']);
+    let language = parts.next()?;
+    // A script (`Latn`) has four letters.
+    let region = parts.find(|p| p.len() != 4).unwrap_or("");
+    let (language, region) = match (language, region) {
+        ("fr", "fr") => return Some(fr_fr().clone()),
+        ("en", "us") => return Some(en_us().clone()),
+        ("de", "" | "de" | "at" | "lu") => return Some(de_de().clone()),
+        ("ja", "" | "jp") => return Some(ja_jp().clone()),
+        ("nb" | "nn" | "no", "" | "no") => ("nb", "no"),
+        ("it", "") => ("it", "it"),
+        ("da", "") => ("da", "dk"),
+        ("fi", "") => ("fi", "fi"),
+        ("pl", "") => ("pl", "pl"),
+        ("cs", "") => ("cs", "cz"),
+        ("ko", "" | "kr") => ("ko", "kr"),
+        other => other,
+    };
+    let name = format!("{language}-{region}");
+    let row = REGIONS.iter().find(|r| r.0 == name)?;
+    let (_, date, time, [decimal, thousand], (currency, leading)) = *row;
+    let marker = |s: &str| if time.contains("tt") { s } else { "" }.to_string();
+    from_windows(&WindowsSettings {
+        locale_name: language_data(language).map_or("en", |_| language).into(),
+        short_date: date.into(),
+        time_format: time.into(),
+        am_symbol: marker("AM"),
+        pm_symbol: marker("PM"),
+        decimal: decimal.into(),
+        thousand: thousand.into(),
+        list: if decimal == "," { ";" } else { "," }.into(),
+        currency: currency.into(),
+        currency_leading: leading,
+        measure: 0,
+    })
+}
+
 /// Runs of one pattern letter, outside quoted text: `(letter, count, start,
 /// end)` in chars.
 fn runs(pattern: &str, letters: &[char]) -> Vec<(char, usize, usize, usize)> {
@@ -926,6 +1056,43 @@ pub fn set_system_locale(l: &'static LocaleElements) {
     if let Ok(mut g) = SYSTEM.write() {
         *g = l;
     }
+}
+
+static COMPUTER: LazyLock<RwLock<Option<&'static LocaleElements>>> =
+    LazyLock::new(|| RwLock::new(Some(fr_fr())));
+
+/// The computer's own formats; `None` when they are not known. [`fr_fr`]
+/// until read.
+pub fn computer_locale() -> Option<&'static LocaleElements> {
+    COMPUTER.read().map_or_else(|_| Some(fr_fr()), |l| *l)
+}
+
+/// The computer's formats, which are the system locale's too: [`iso`] when
+/// they are not known, until a file gives its own.
+pub fn set_computer_locale(known: Option<&'static LocaleElements>) {
+    if let Ok(mut g) = COMPUTER.write() {
+        *g = known;
+    }
+    set_system_locale(known.unwrap_or(iso()));
+}
+
+/// The formats of a computer whose own are not known: year-month-day, 24
+/// hours, a decimal point. The one date nobody reads as another day.
+/// BaseCraft's choice.
+pub fn iso() -> &'static LocaleElements {
+    static ISO: LazyLock<LocaleElements> = LazyLock::new(|| LocaleElements {
+        date_order: DateOrder::Ymd,
+        date_sep: '-',
+        pad_day: true,
+        pad_month: true,
+        twelve_hour: false,
+        pad_hour: true,
+        am: String::new(),
+        pm: String::new(),
+        metric: true,
+        ..build_en_us()
+    });
+    &ISO
 }
 
 /// The active locale under the file's *Data entry* choice (§2.3,

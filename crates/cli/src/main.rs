@@ -929,6 +929,11 @@ fn main_inner() -> Res<Json> {
         let (cmd, rest) = args.split_first().ok_or("usage: basecraft-cli <command> --remote https://host/Database --account A --password-env VAR …")?;
         return hosted::run(&c, cmd, rest);
     }
+    if matches!(args.first().map(String::as_str), Some("mcp" | "new-file")) {
+        // `open` replaces the computer's formats by the file's.
+        calc::functions::read_system_locale();
+        let _ = schema::FORMATS.set(calc::functions::system_locale());
+    }
     if args.first().map(String::as_str) == Some("mcp") {
         mcp::serve(args.get(1).map(String::as_str), login.as_ref())?;
         std::process::exit(0);

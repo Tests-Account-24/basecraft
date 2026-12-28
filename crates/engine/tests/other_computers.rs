@@ -141,10 +141,10 @@ fn values_are_the_same_on_every_computer() {
     db.locale = Locale::default();
     calc::functions::set_computer_locale(None);
     calc::functions::follow_file_locale(elements(&db.locale));
-    assert_eq!(fmlocale::system_locale().date_order, O::Dmy);
+    assert_eq!(fmlocale::system_locale().date_order, O::Ymd);
     assert_eq!(db.entered_text(t, f[3], "1.5").as_deref(), Ok("1.5"));
-    assert_eq!(
-        db.entered_text(t, f[0], "3/4/2026").as_deref(),
-        Ok("4/3/2026")
-    );
+    // Year first, or the file's own order: both show as 2026-03-04.
+    for typed in ["2026-03-04", "3/4/2026"] {
+        assert_eq!(db.entered_text(t, f[0], typed).as_deref(), Ok("3/4/2026"));
+    }
 }

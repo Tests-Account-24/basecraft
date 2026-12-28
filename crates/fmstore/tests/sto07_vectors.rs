@@ -371,7 +371,7 @@ fn sto07_save_a_copy() {
             .iter()
             .any(|&x| has(&ci, |p| p.len() > 1 && p[0] == s.occ && p[1] == [x]))
         && !has(&ci, |p| p.len() > 1 && p[0] == [2] && p[1] == [0x5D])
-        && !has(&ci, |p| p == [vec![2], vec![0x0D]]);
+        && has(&ci, |p| p == [vec![2], vec![0x0D]]);
     let present_before = under(&items(&orig), 0x05)
         && under(&items(&orig), 0x01)
         && under(&items(&orig), 0x0D)
@@ -389,12 +389,12 @@ fn sto07_save_a_copy() {
                 .find(|(k, _)| k.full == full)
                 .and_then(|(_, v)| v.get(7).copied())
         };
-        b7(&items(&orig)) == Some(0x18) && b7(&ci) == Some(0)
+        b7(&items(&orig)) == Some(0x18) && b7(&ci) == Some(0x18)
     });
     let mut expect: BTreeMap<_, _> = items(&orig).into_iter().collect();
     clone_items(&mut expect);
     t.check(
-        "C05 clone: no t/05, t/01, t/0D, t key 00, occ 07/84/85, 02/5D, 02 key 0D; byte 7 18 → 00",
+        "C05 clone: no t/05, t/01, t/0D, t key 00, occ 07/84/85, 02/5D; its formats kept (BaseCraft)",
         present_before
             && removed
             && defs_ok

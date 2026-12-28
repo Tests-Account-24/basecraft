@@ -51,7 +51,7 @@ use crate::stream::Key;
 use crate::tables::{
     OCCURRENCES, TABLES, base, items, key_number, read_cat, read_catalog, remove_under,
 };
-use crate::tree::{ItemKey, ItemKind, build_items};
+use crate::tree::{ItemKey, build_items};
 use crate::update::{Layout, UpdateError};
 
 /// The kind of copy, the step's parameter (§2.1).
@@ -240,8 +240,11 @@ fn compact(file: &[u8], m: BTreeMap<ItemKey, Vec<u8>>) -> Result<Vec<u8>, Update
 
 /// §2.5: removes the data from the items `m`: per table the records
 /// (`t/05`), indexes (`t/01`), record set (`t/0D`) and record counter
-/// (`t` key `00`); per occurrence keys `07`, `84`, `85`; `02/5D` and
-/// `02` key `0D`; and clears byte 7 of every field definition.
+/// (`t` key `00`); per occurrence keys `07`, `84`, `85`; `02/5D`.
+/// FileMaker also removes the file's formats (`02` key `0D`) and clears the
+/// index language (byte 7) of every field definition. BaseCraft keeps both:
+/// without them the clone's values would be written in formats that another
+/// computer does not read them in, `1.5` becoming 15.
 pub fn clone_items(m: &mut BTreeMap<ItemKey, Vec<u8>>) {
     let keys = |cat: &[u8; 2]| -> Vec<Key> {
         read_cat(m, &base(cat))
@@ -263,17 +266,4 @@ pub fn clone_items(m: &mut BTreeMap<ItemKey, Vec<u8>>) {
         }
     }
     remove_under(m, &[k(0x02), k(0x5D)]);
-    remove_under(m, &[k(0x02), k(0x0D)]);
-    for (key, v) in m.iter_mut() {
-        let f = &key.full;
-        let def = key.kind == ItemKind::Value
-            && f.len() == 5
-            && tables.contains(&f[0])
-            && f[1] == k(0x03)
-            && f[2] == k(0x05)
-            && f[4] == k(0x02);
-        if def && let Some(b) = v.get_mut(7) {
-            *b = 0;
-        }
-    }
 }

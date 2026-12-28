@@ -2085,6 +2085,14 @@ thousands separator, decimal separator, date separator, time separator; then
 the AM and PM strings (length byte + XOR-ed text; `" AM"`/`" PM"` in
 English, empty in French). Verified on the 11 languages of Meetings.
 
+BaseCraft writes a new file's from the computer's formats: the language, bits
+`08` (12 hours), `20` and `40` (leading zeros of the month and the day) of
+byte 5, the separators, the date order and the texts; and in `[2]` key 134
+the currency symbol, separators and leading zeros. It keeps the blank file's
+bytes for what is not known: byte 4, the other bits of byte 5, bytes 6–8, 23
+and 25–28, the third text and the two signs; in key 134 the rest. A clone
+keeps its source's (FileMaker's clone has no key 13, STO-07 §2.5).
+
 ### Record ids and counters
 
 * Record ids start at 1 and are **never reused**: `[T]` key 0 is the last id
