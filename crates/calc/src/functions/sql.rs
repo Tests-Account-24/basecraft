@@ -218,7 +218,9 @@ struct SqlHost<'a> {
 /// every column is asked for (`SELECT *`, `t.*`; not `COUNT ( * )`, not a
 /// product).
 fn reads(query: &str, name: &str) -> bool {
-    let (query, name) = (query.to_lowercase(), name.to_lowercase());
+    // (A quote in a quoted name is written twice.)
+    let name = name.to_lowercase().replace('"', "\"\"");
+    let query = query.to_lowercase();
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let named = query
         .match_indices(&name)

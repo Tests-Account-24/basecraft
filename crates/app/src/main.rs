@@ -6854,6 +6854,8 @@ impl App {
                 if !title.is_empty() {
                     ui.heading(title);
                 }
+                // ponytail: a validation message of another file that is
+                // word for word one of FileMaker's is translated too.
                 ui.label(i18n::shown(&msg));
                 // Enter and Escape close it, as an alert's OK.
                 let key = |k| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));

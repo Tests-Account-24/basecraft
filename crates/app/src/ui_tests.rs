@@ -742,6 +742,19 @@ pub(crate) fn shop_app() -> App {
     app
 }
 
+/// A validation message is the file's own text: an English interface shows
+/// it as it is, though FileMaker has the same words.
+#[test]
+fn a_validation_message_is_not_translated() {
+    let mut h = harness_for(shop_app());
+    h.run_steps(2);
+    let own = fmstore::recover::CONFIRM_NO_ANALYSIS;
+    assert_ne!(fmstore::english::english(own), own);
+    h.state_mut().alert = Some((own.into(), false));
+    h.run_steps(2);
+    h.get_by_label(own);
+}
+
 /// A layout showing a calculation that reads a field through the very
 /// relationship it is the match field of (0.1.2 ended on it: its stack was
 /// full). 🔸 It shows empty; FileMaker's own value is not measured.

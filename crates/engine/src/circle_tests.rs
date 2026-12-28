@@ -370,6 +370,10 @@ fn a_query_of_the_calculation_s_own_table() {
             resort: None,
         };
         m.ed.add_value_list("Sums", &list).unwrap();
+        // A quote in a name is written twice in the query.
+        m.add(&unstored("a\"b", "x * 2", false));
+        let f = "ExecuteSQL ( \"SELECT SUM ( \\\"a\\\"\\\"b\\\" ) FROM A\" ; \"\" ; \"\" )";
+        let quote = m.add(&unstored("quote", f, false));
         let names = m.add(&FieldSpec {
             data_type: DataType::Text,
             ..unstored("names", "ValueListNames ( \"\" )", false)
@@ -383,11 +387,12 @@ fn a_query_of_the_calculation_s_own_table() {
         let got = (
             db.value(a, 3, all).to_text(),
             db.value(a, 3, names).to_text(),
+            db.value(a, 3, quote).to_text(),
         );
         read_all(&db);
         got
     });
-    assert_eq!(got, ("210/20".into(), "Sums".into()));
+    assert_eq!(got, ("210/20".into(), "Sums".into(), "420".into()));
 }
 
 /// Lookups and auto-enter calculations that fill each other's fields, and a
