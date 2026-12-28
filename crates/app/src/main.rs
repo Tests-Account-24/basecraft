@@ -2855,10 +2855,12 @@ impl App {
             .map(|p| p.top + p.height)
             .fold(0.0, f64::max)
             + extra;
-        let (resp, painter) = ui.allocate_painter(
+        let resp = ui.allocate_response(
             Vec2::new(layout.width as f32 + margin, height as f32),
             egui::Sense::hover(),
         );
+        // Not cut at the layout's edges: its objects move beyond them.
+        let painter = ui.painter().clone();
         let origin = resp.rect.min + Vec2::new(margin, 0.0);
         // The journeys find the fields' boxes from it.
         #[cfg(test)]
@@ -3273,7 +3275,21 @@ impl App {
                 (None, Some(_)) => &full,
                 (None, None) => &painter,
             };
-            let clip = prow.filter(|_| over.is_none() || inner).map(|w| w.clip);
+            // LAY-06: cut at the layout's edges, as far as its anchors move
+            // the object; a portal row's object, by its portal.
+            let mut cut = resp.rect;
+            cut.max.y += pinned.unwrap_or(0.0).max(0.0);
+            if (ab.right > layout.width || ab.bottom > height - extra)
+                && let Some(l) = doc.layouts.get(self.layout)
+                && let Some(was) = l.objects.get(i).map(|o| l.absolute(o))
+            {
+                cut.max.x += (ab.right - was.right) as f32;
+                cut.max.y += (ab.bottom - was.bottom) as f32;
+            }
+            let clip = match prow {
+                Some(w) => (over.is_none() || inner).then_some(w.clip),
+                None => over.is_none().then_some(cut),
+            };
             let painter = clip.map_or_else(|| painter.clone(), |c| painter.with_clip_rect(c));
             // §2.7 (B26): a popover button beyond the layout's width, as
             // designed, is not shown.

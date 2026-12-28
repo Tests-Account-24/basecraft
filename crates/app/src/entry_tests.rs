@@ -2248,10 +2248,14 @@ fn controls_of_a_field_not_modifiable() {
     assert_eq!(h.state().editing, None);
 }
 
-/// The left and top edges of the painted text `s`.
+/// The left and top edges of the painted text `s`, not cut away.
 fn painted_at(h: &Harness<'_, App>, s: &str) -> Option<egui::Pos2> {
     h.output().shapes.iter().find_map(|c| match &c.shape {
-        egui::Shape::Text(t) if t.galley.text() == s => Some(t.pos),
+        egui::Shape::Text(t)
+            if t.galley.text() == s && c.clip_rect.contains(t.visual_bounding_rect().center()) =>
+        {
+            Some(t.pos)
+        }
         _ => None,
     })
 }
@@ -2506,6 +2510,11 @@ fn list_view_rows_follow_the_window() {
     };
     l.objects.push(text);
     l.objects[1].options = LEFT | RIGHT | TOP;
+    // Placed beyond the layout: not shown, however wide the window.
+    let mut off = l.objects.last().unwrap().clone();
+    (off.id, off.options, off.text) = (141, LEFT | TOP, Some("off".into()));
+    (off.bounds.left, off.bounds.right) = (600.0, 700.0);
+    l.objects.push(off);
     let mut h = run(app);
     h.state_mut().set_view(View::List);
     h.set_size(egui::vec2(1300.0, 700.0));
@@ -2514,6 +2523,7 @@ fn list_view_rows_follow_the_window() {
     let far = painted_at(&h, "far").unwrap();
     let row = painted_at(&h, "B2").unwrap() - painted_at(&h, "B1").unwrap();
     assert!(far.x - painted_at(&h, "B1").unwrap().x > 540.0);
+    assert_eq!(painted_at(&h, "off"), None);
     press(&mut h, far + row + egui::vec2(2.0, 2.0));
     h.run_steps(3);
     assert_eq!(h.state_mut().current_record(), Some(1));
