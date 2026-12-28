@@ -171,7 +171,10 @@ fn icons_of(m: &Items) -> BTreeMap<u32, Icon> {
 
 /// The icon library, by number.
 pub fn read_icons(file: &[u8]) -> Result<BTreeMap<u32, Icon>, TableError> {
-    Ok(icons_of(&items(file)?))
+    Ok(icons_of(&crate::tables::items_under(
+        file,
+        &[vec![LIBRARY]],
+    )?))
 }
 
 /// Adds the SVG `svg` named `file_name` to the library (after
