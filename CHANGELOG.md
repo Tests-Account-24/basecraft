@@ -35,7 +35,10 @@ All notable changes to BaseCraft are listed here. The format follows
 - Shadows, gradients of any number of colours, borders with their own width,
   colour and line style on each side, and a portal's row, alternate row and
   active row looks are drawn on screen and in PDFs. Shadows are set in the
-  Inspector (Appearance › Advanced Graphic).
+  Inspector (Appearance › Advanced Graphic): color, opacity, offsets, blur and
+  spread. They blur as measured in FileMaker, start at 0, black and 100 %
+  opacity, and take their last values back when ticked again before leaving
+  Layout mode. Objects copied and pasted as XML keep their shadows.
 - Drop-down lists work as in FileMaker, in Browse and Find mode and in portals:
   in the open list, typing moves the highlight; Return or a click takes the
   value and goes to the next field; Tab and Escape leave the value alone. With
