@@ -239,9 +239,13 @@ pub fn draw(
     action
 }
 
-/// A graphic layout object's picture, scaled to the object's bounds.
+/// A graphic layout object's picture, as large as the object's bounds allow
+/// in its proportions, centred, as the PDF's (`fmstore::pdf::Shape::Picture`).
 pub fn picture(ctx: &egui::Context, painter: &egui::Painter, r: Rect, data: &[u8]) {
     if let Some(tex) = texture(ctx, data) {
+        let size = tex.size_vec2();
+        let k = (r.width() / size.x).min(r.height() / size.y);
+        let r = Rect::from_center_size(r.center(), size * k);
         let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         painter.image(tex.id(), r, uv, Color32::WHITE);
     }

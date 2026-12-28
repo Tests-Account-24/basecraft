@@ -240,9 +240,9 @@ fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: 
 }
 
 impl Look {
-    /// [`Look::radii`] as egui's corners.
-    pub fn corners(&self) -> CornerRadius {
-        corner_radius(self.radii)
+    /// [`Look::radii`] as egui's corners of the box `r`.
+    pub fn corners(&self, r: Rect) -> CornerRadius {
+        corner_radius(r, self.radii)
     }
 
     pub fn font(&self) -> egui::FontId {
@@ -259,7 +259,7 @@ impl Look {
     pub fn paint_box(&self, painter: &egui::Painter, r: Rect) {
         self.paint_under(painter, r, false);
         if let Some(bg) = self.background.filter(|_| self.fx.gradient.is_none()) {
-            painter.rect_filled(r, self.corners(), bg);
+            painter.rect_filled(r, self.corners(r), bg);
         }
         self.paint_inner_shadow(painter, r, false);
         self.paint_borders(painter, r);
@@ -277,7 +277,7 @@ impl Look {
                 if oval {
                     painter.add(egui::Shape::ellipse_filled(r.center(), r.size() / 2.0, bg));
                 } else {
-                    painter.rect_filled(r, self.corners(), bg);
+                    painter.rect_filled(r, self.corners(r), bg);
                 }
             }
             raster(painter, r, self.radii, oval, Paint::Gradient(g));
@@ -389,8 +389,9 @@ impl Look {
         job.halign = anchor.x();
         let galley = painter.layout_job(job);
         let mut at = anchor.anchor_size(egui::pos2(x, y), galley.size());
-        // Wrapped text that does not fit starts at the top (P09).
-        if wrap && galley.size().y > c.height() {
+        // Text of several lines that does not fit starts at the top (P09;
+        // LAY-08 §2.3: the first line of a field shows).
+        if (wrap || galley.rows.len() > 1) && galley.size().y > c.height() {
             at = at.translate(Vec2::new(0.0, c.top() - at.top()));
         }
         let pos = at.min - galley.rect.min.to_vec2();
@@ -562,9 +563,10 @@ impl Look {
             .map(|(j, b, a)| (painter.layout_job(j), painter.layout_job(b), a))
             .collect();
         let height: f32 = galleys.iter().map(|g| g.0.size().y).sum();
+        let rows: usize = galleys.iter().map(|g| g.0.rows.len()).sum();
         let mut y = match self.valign {
             0 => c.top(),
-            _ if wrap && height > c.height() => c.top(),
+            _ if (wrap || rows > 1) && height > c.height() => c.top(),
             1 => c.center().y - height / 2.0,
             _ => c.bottom() - height,
         };
@@ -693,9 +695,11 @@ fn fitting(clip: Rect, rows: impl IntoIterator<Item = f32>, bottom: f32) -> Rect
     Rect::from_min_max(clip.min, egui::pos2(clip.max.x, clip.max.y.min(end)))
 }
 
-/// [`Look::radii`] for egui.
-fn corner_radius(radii: [f32; 4]) -> CornerRadius {
-    let [ne, se, sw, nw] = radii.map(|v| v.clamp(0.0, 255.0) as u8);
+/// [`Look::radii`] for egui, reduced to what the box `r` holds.
+fn corner_radius(r: Rect, radii: [f32; 4]) -> CornerRadius {
+    let (w, h) = (f64::from(r.width()), f64::from(r.height()));
+    let [ne, se, sw, nw] =
+        fmstore::pdf::reduced_radii(w, h, radii.map(f64::from)).map(|v| v.min(255.0) as u8);
     CornerRadius { nw, ne, sw, se }
 }
 
@@ -720,7 +724,7 @@ fn stroke_sides(
         if t.0 > 0.0 {
             painter.rect_stroke(
                 r,
-                corner_radius(radii),
+                corner_radius(r, radii),
                 Stroke::new(t.0, t.1),
                 StrokeKind::Inside,
             );
@@ -843,7 +847,7 @@ fn raster(painter: &egui::Painter, r: Rect, radii: [f32; 4], oval: bool, p: Pain
     if let Some((at, tex)) = placed {
         let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         if stretched {
-            let s = egui::epaint::RectShape::filled(r, corner_radius(radii), Color32::WHITE);
+            let s = egui::epaint::RectShape::filled(r, corner_radius(r, radii), Color32::WHITE);
             painter.add(s.with_texture(tex.id(), uv));
         } else {
             let at = at.translate(r.min.to_vec2());
@@ -924,6 +928,32 @@ mod tests {
         // Rows are placed on whole pixels (14.4 and 28.8 pt here).
         let pitch = |r: &[(f32, String, bool)]| r[1].0 - r[0].0;
         assert!((pitch(&two) - 2.0 * pitch(&one)).abs() <= 1.0);
+    }
+
+    /// LAY-08 §2.3: a field too low for its lines shows the first of
+    /// them, plain or styled, centred or aligned at the bottom too.
+    #[test]
+    fn lines_that_do_not_fit_start_at_the_top() {
+        let ctx = egui::Context::default();
+        for (valign, spacing) in [(1, 1.0), (2, 1.0), (1, 1.5), (2, 1.5)] {
+            let lk = Look {
+                valign,
+                spacing,
+                ..Look::default()
+            };
+            let r = Rect::from_min_size(egui::pos2(0.0, 100.0), Vec2::new(200.0, 20.0));
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                lk.paint_text(ui.painter(), r, "one\rtwo\rthree\rfour");
+            });
+            out.textures_delta.clear();
+            let top = (out.shapes.iter())
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.pos.y),
+                    _ => None,
+                })
+                .fold(f32::MAX, f32::min);
+            assert!(top >= r.top() - 1.0, "{valign} {spacing}: {top}");
+        }
     }
 
     /// LAY-04 v1.2 §2.6: the object's hover fill and text colour apply

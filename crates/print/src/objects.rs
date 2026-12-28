@@ -168,6 +168,12 @@ pub fn conditional_style(db: &Database, o: &LayoutObject, value: &Value, c: Cont
         (prop::STRIKETHROUGH, on(style.strike, 1)),
         (prop::UNDERLINE, on(style.underline, 1)),
         (prop::BACKGROUND_COLOR, style.fill.map(rgba)),
+        // The fill shows: it takes the place of the style's gradient, which
+        // is drawn over a colour.
+        (
+            prop::BACKGROUND_IMAGE,
+            style.fill.map(|_| theme::Value::None),
+        ),
     ];
     let mut out = o.style_raw.clone();
     for (id, v) in set {
@@ -189,5 +195,51 @@ mod tests {
         assert_eq!(literal("a\"b"), "\"a\\\"b\"");
         assert_eq!(value_test(op::EQUAL, "0", "").unwrap(), "Self = ( 0 )");
         assert!(value_test(op::EMPTY, "", "").is_none());
+    }
+
+    /// LAY-05 §2.5: a condition's fill shows on an object whose style has
+    /// a gradient; without one the gradient stays.
+    #[test]
+    fn conditional_fill_replaces_the_gradient() {
+        use fmp12::layouts::Condition;
+        let blue = theme::Value::Color(theme::Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 1.0,
+            a: 1.0,
+        });
+        let fill = theme::with_local_prop(
+            &[],
+            theme::SELF,
+            theme::NORMAL,
+            prop::BACKGROUND_COLOR,
+            Some(&blue),
+        );
+        let file = include_bytes!("../../fmp12/assets/blank.fmp12").to_vec();
+        let file = fmp12::File::from_bytes(file).unwrap();
+        let db = Database::load(&file).unwrap();
+        let one = fmp12::calc::compile("1", 0, &crate::tests::NoNames).unwrap();
+        let k = Condition {
+            op: op::FORMULA,
+            calc: Some(one.tokens),
+            ..Default::default()
+        };
+        let o = LayoutObject {
+            conditions: vec![Condition {
+                format: k.with_style(&fill, 5),
+                ..k
+            }],
+            ..Default::default()
+        };
+        let c = Context {
+            table: 0,
+            to: 0,
+            record: None,
+            found: None,
+        };
+        let style = theme::ObjectStyle::parse(&conditional_style(&db, &o, &Value::empty(), c));
+        let own = &style.local[&(theme::SELF, theme::NORMAL)];
+        assert_eq!(own[&prop::BACKGROUND_COLOR], blue);
+        assert_eq!(own[&prop::BACKGROUND_IMAGE], theme::Value::None);
     }
 }

@@ -29,6 +29,16 @@ pub struct Raster {
 const MAX_SIDE: f32 = 2048.0;
 
 impl Shape {
+    /// With its corners as drawn ([`fmstore::pdf::reduced_radii`]).
+    fn reduced(self) -> Shape {
+        let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
+        let radii = fmstore::pdf::reduced_radii(w, h, self.radii.map(f64::from));
+        Shape {
+            radii: radii.map(|r| r as f32),
+            ..self
+        }
+    }
+
     /// Grown by `by` on every side; a square corner stays square.
     fn grown(self, by: f32) -> Shape {
         let side = |v: f32| (v + 2.0 * by).max(0.0);
@@ -39,6 +49,7 @@ impl Shape {
                 .map(|r| if r > 0.0 { (r + by).max(0.0) } else { 0.0 }),
             ..self
         }
+        .reduced()
     }
 
     /// Distance from (x, y), from the box's centre, to its edge, negative
@@ -57,15 +68,14 @@ impl Shape {
                 -a.min(b)
             };
         }
+        // The corner whose square holds the point (none: a square one),
+        // which may reach past the middle.
         let [tr, br, bl, tl] = self.radii;
-        let r = match (x >= 0.0, y >= 0.0) {
-            (true, false) => tr,
-            (true, true) => br,
-            (false, true) => bl,
-            (false, false) => tl,
-        }
-        .min(a.min(b));
-        let (qx, qy) = (x.abs() - a + r, y.abs() - b + r);
+        let corners = [(x, -y, tr), (x, y, br), (-x, y, bl), (-x, -y, tl)];
+        let (x, y, r) = (corners.into_iter())
+            .find(|(x, y, r)| *x > a - r && *y > b - r)
+            .unwrap_or((x.abs(), y.abs(), 0.0));
+        let (qx, qy) = (x - a + r, y - b + r);
         qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
     }
 
@@ -77,13 +87,12 @@ impl Shape {
             return (-half, half);
         }
         let [tr, br, bl, tl] = self.radii;
-        let (left, right) = if y < 0.0 { (tl, tr) } else { (bl, br) };
-        let cut = |r: f32| {
-            let r = r.min(a.min(b));
-            let up = (y.abs() - (b - r)).max(0.0);
+        let cut = |r: f32, y: f32| {
+            let up = (y - (b - r)).max(0.0);
             r - (r * r - up * up).max(0.0).sqrt()
         };
-        (cut(left) - a, a - cut(right))
+        let side = |top, bottom| cut(top, -y).max(cut(bottom, y));
+        (side(tl, bl) - a, a - side(tr, br))
     }
 
     /// The box blurred by a Gaussian of `sigma`, at each of the points
@@ -97,9 +106,10 @@ impl Shape {
         if a <= 0.0 || b <= 0.0 {
             return out;
         }
-        let round = |l: f32, r: f32| if self.oval { b } else { l.max(r).min(a.min(b)) };
+        let round = |l: f32, r: f32| if self.oval { b } else { l.max(r) };
         let [tr, br, bl, tl] = self.radii;
-        let (top, bottom) = (round(tl, tr) - b, b - round(bl, br));
+        let top = round(tl, tr) - b;
+        let bottom = (b - round(bl, br)).max(top);
         let part = |from: f32, to: f32, step: f32| {
             let n = ((to - from) / step).ceil().max(0.0) as usize;
             let high = (to - from) / n.max(1) as f32;
@@ -190,6 +200,7 @@ pub fn shadow(s: &Shadow, b: &Shape, scale: f32) -> Option<Raster> {
     if still || s.color[3] <= 0.0 {
         return None;
     }
+    let b = b.reduced();
     let (cx, cy) = (b.size.0 / 2.0, b.size.1 / 2.0);
     let cast = b.grown(if s.inset { -s.spread } else { s.spread });
     let rect = if s.inset {
@@ -229,6 +240,7 @@ pub fn shadow(s: &Shadow, b: &Shape, scale: f32) -> Option<Raster> {
 
 /// Gradient `g` filling box `b`.
 pub fn gradient(g: &Gradient, b: &Shape, scale: f32) -> Option<Raster> {
+    let b = b.reduced();
     let (w, h) = b.size;
     let (dx, dy) = (g.end.0 - g.start.0, g.end.1 - g.start.1);
     let long = dx * dx + dy * dy;
@@ -415,5 +427,28 @@ mod tests {
         assert!(mid[1] > 230 && mid[3] == 255, "{mid:?}");
         assert!(at(&r, 20.0, 1.0)[0] > 200);
         assert_eq!(at(&r, 0.0, 0.0)[3], 0);
+    }
+
+    /// Radii longer than the box draw its largest round, not a clamped
+    /// shape; one corner's may reach past the middle.
+    #[test]
+    fn radii_longer_than_the_box() {
+        let g = Gradient {
+            start: (0.0, 0.0),
+            end: (0.0, 1.0),
+            stops: vec![(0.0, [0.0, 0.0, 0.0, 1.0])],
+        };
+        let mut b = Shape {
+            size: (40.0, 40.0),
+            radii: [100.0; 4],
+            oval: false,
+        };
+        let r = gradient(&g, &b, 1.0).unwrap();
+        assert_eq!((at(&r, 4.0, 4.0)[3], at(&r, 20.0, 1.0)[3]), (0, 255));
+        b.radii = [0.0, 0.0, 0.0, 100.0];
+        let r = gradient(&g, &b, 1.0).unwrap();
+        // Quarter disc about the bottom-right corner.
+        assert_eq!((at(&r, 22.0, 2.0)[3], at(&r, 26.0, 6.0)[3]), (0, 255));
+        assert_eq!(at(&r, 38.0, 38.0)[3], 255);
     }
 }

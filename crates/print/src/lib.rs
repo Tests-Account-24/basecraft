@@ -864,6 +864,8 @@ struct FontFile {
     ascent: f64,
     /// Descent per point of size, positive.
     descent: f64,
+    /// Only for characters the texts' own fonts lack ([`fonts::covering`]).
+    stand_in: bool,
 }
 
 /// The pages drawn as `fmstore::pdf` shapes (a group per page in page
@@ -1060,6 +1062,7 @@ impl Out {
                             data,
                             ascent,
                             descent,
+                            stand_in: true,
                         });
                         self.fonts.len() - 1
                     })
@@ -1068,7 +1071,8 @@ impl Out {
         i
     }
 
-    /// A style run, `None` without a font to draw it.
+    /// A style run, cut where its font lacks a character that another
+    /// installed one has ([`fonts::pieces`]); none without a font.
     #[allow(clippy::too_many_arguments)]
     fn run(
         &mut self,
@@ -1079,12 +1083,35 @@ impl Out {
         size: f64,
         c: look::Color,
         face: u16,
-    ) -> Option<Run> {
-        Some(Run {
+    ) -> Vec<Run> {
+        let Some(own) = self.font(family, bold, italic) else {
+            return Vec::new();
+        };
+        self.fonts[own].stand_in = false;
+        let run = |text: &str, font| Run {
             rgb: rgb(c),
             face: face & RUN_FACES,
-            ..Run::new(text, self.font(family, bold, italic)?, size)
-        })
+            ..Run::new(text, font, size)
+        };
+        #[cfg(test)]
+        if tests::NO_SYSTEM_FONTS.with(std::cell::Cell::get) {
+            return vec![run(text, own)];
+        }
+        let pieces = {
+            let tt = fp::TrueType::parse(&self.fonts[own].data);
+            let has = |c| tt.as_ref().is_none_or(|t| t.glyph(c) != 0);
+            fonts::pieces(text, has, bold, italic)
+        };
+        if pieces.is_empty() {
+            return vec![run(text, own)];
+        }
+        let font = |out: &mut Self, f: Option<String>| match f {
+            Some(f) => out.font(Some(&f), bold, italic).unwrap_or(own),
+            None => own,
+        };
+        (pieces.into_iter())
+            .map(|(f, s)| run(&s, font(self, f)))
+            .collect()
     }
 
     /// Lines of runs (each with its alignment and size) in `r` less the
@@ -1132,8 +1159,9 @@ impl Out {
         };
         let mut top = match lk.valign {
             0 => cy,
-            // Wrapped text that does not fit starts at the top (P09).
-            _ if wrap && block > ch => cy,
+            // Text of several lines that does not fit starts at the top
+            // (P09; LAY-08 §2.3: the first line of a field shows).
+            _ if (wrap || lines.len() > 1) && block > ch => cy,
             2 => cy + ch - lbox + shift,
             _ => cy + (ch - lbox) / 2.0 + shift,
         };
@@ -1143,6 +1171,10 @@ impl Out {
                 break;
             }
             if !runs.is_empty() {
+                // Another font's characters sit on the line's own baseline.
+                let ascent = |r: &Run| self.fonts[r.font].ascent * r.size;
+                let highest = runs.iter().map(ascent).fold(0.0, f64::max);
+                let top = top + self.metrics(&(runs.clone(), align, 0.0)).0 - highest;
                 self.shape(Shape::Block(fp::TextBlock {
                     bounds: bounds((cx, top, cw, (bottom - top).max(0.0))),
                     runs,
@@ -1155,13 +1187,17 @@ impl Out {
     }
 
     /// The ascent and descent (points) of a line of runs: the largest of
-    /// its runs', as the PDF block places its baseline; of its size when
+    /// its runs', as the PDF block places its baseline, those of a
+    /// [`FontFile::stand_in`] only when it has no other; of its size when
     /// it has none.
     fn metrics(&self, (runs, _, size): &(Vec<Run>, Align, f64)) -> (f64, f64) {
         if runs.is_empty() {
             return (0.8 * size, 0.2 * size);
         }
+        let own = |r: &&Run| self.fonts.get(r.font).is_some_and(|f| !f.stand_in);
+        let all = !runs.iter().any(|r| own(&r));
         runs.iter()
+            .filter(|r| all || own(r))
             .filter_map(|r| {
                 self.fonts
                     .get(r.font)
@@ -1234,7 +1270,7 @@ impl Out {
         let lines = text
             .split(['\r', '\n'])
             .map(|line| {
-                let run = self.run(
+                let runs = self.run(
                     lk.family.as_deref(),
                     lk.bold,
                     lk.italic,
@@ -1243,7 +1279,7 @@ impl Out {
                     lk.color,
                     0,
                 );
-                (run.into_iter().collect(), align(lk.align), size)
+                (runs, align(lk.align), size)
             })
             .collect();
         self.lines(lk, r, lines, wrap);
@@ -1252,22 +1288,24 @@ impl Out {
     /// One line of chart text, its baseline at `y`, in the default font.
     fn chart_text(&mut self, x: f64, y: f64, size: f32, bold: bool, c: look::Color, text: &str) {
         let size = f64::from(size);
-        let Some(run) = self.run(None, bold, false, text, size, c, 0) else {
+        let runs = self.run(None, bold, false, text, size, c, 0);
+        if runs.is_empty() {
             return;
-        };
-        let top = y - self.fonts[run.font].ascent * size;
+        }
+        let ascent = |r: &Run| self.fonts[r.font].ascent * size;
+        let top = y - runs.iter().map(ascent).fold(0.0, f64::max);
         // Laid out with Helvetica's widths: room for a wider font.
         let w = 2.0 * f64::from(chart::text_width(text, size as f32, false)) + size;
         self.shape(Shape::Block(fp::TextBlock {
             bounds: bounds((x, top, w, 2.0 * size)),
-            runs: vec![run],
+            runs,
             align: Align::Left,
             wrap: false,
         }));
     }
 
-    /// A picture file, as JPEG or PNG (others converted to PNG), at 1 pt
-    /// per pixel centred in `r` (§2.8.2).
+    /// A layout's picture file, as JPEG or PNG (others converted to PNG),
+    /// as large as `r` allows ([`Shape::Picture`]).
     fn image(&mut self, data: &[u8], r: Rect) {
         let png = |data: &[u8]| {
             let img = picture::decode(data)?;
@@ -1284,7 +1322,7 @@ impl Out {
         let Some(data) = (if kept { Some(data.to_vec()) } else { png(data) }) else {
             return;
         };
-        self.shape(Shape::Image {
+        self.shape(Shape::Picture {
             bounds: bounds(r),
             data,
         });
@@ -1688,7 +1726,7 @@ fn paint_runs(
             let runs = line
                 .iter()
                 .filter(|p| !p.0.is_empty())
-                .filter_map(|(s, st)| {
+                .flat_map(|(s, st)| {
                     let fc = face_of(st);
                     let color = st
                         .color

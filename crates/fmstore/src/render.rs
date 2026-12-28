@@ -197,7 +197,8 @@ impl RoundRect {
         if x < b.left || x > b.right || y < b.top || y > b.bottom {
             return false;
         }
-        let r = self.radius.max(0.0);
+        let (w, h) = (b.right - b.left, b.bottom - b.top);
+        let [r, ..] = pdf::reduced_radii(w, h, [self.radius; 4]);
         let cx = x.clamp(b.left + r, b.right - r);
         let cy = y.clamp(b.top + r, b.bottom - r);
         (x - cx).powi(2) + (y - cy).powi(2) <= r * r + 1e-9
@@ -208,6 +209,8 @@ impl RoundRect {
 /// (inset by the border width, radius reduced by it), as PRN-02 §2.8.3.
 /// The fill covers the inner outline.
 pub fn ring(bounds: Bounds, radius: f64, width: f64) -> (RoundRect, RoundRect) {
+    let (w, h) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+    let [radius, ..] = pdf::reduced_radii(w, h, [radius; 4]);
     let inner = Bounds {
         top: bounds.top + width,
         left: bounds.left + width,
@@ -252,13 +255,38 @@ pub fn text_ink(tt: &TrueType, run: &Run, x: f64, baseline: f64) -> Option<Bound
     ink
 }
 
-/// A line block's baseline (its top + the first run's ascent).
+/// A line block's baseline (its top + the largest ascent of its runs).
 pub fn baseline(b: &TextBlock, fonts: &[TrueType]) -> f64 {
-    let asc = b.runs.first().and_then(|r| {
-        let f = fonts.get(r.font)?;
-        Some(f64::from(f.ascent) * r.size / f64::from(f.units))
-    });
-    b.bounds.top + asc.unwrap_or(0.0)
+    let asc = |r: &Run| {
+        fonts
+            .get(r.font)
+            .map_or(0.0, |f| f64::from(f.ascent) * r.size / f64::from(f.units))
+    };
+    b.bounds.top + b.runs.iter().map(asc).fold(0.0, f64::max)
+}
+
+/// `run` cut where its font lacks a character and another of `fonts` has
+/// it: one run per font, in order.
+fn by_font(run: &Run, text: impl Iterator<Item = char>, fonts: &[TrueType]) -> Vec<Run> {
+    let mut out: Vec<Run> = vec![];
+    for c in text {
+        let has = |i: &usize| fonts.get(*i).is_some_and(|f| f.glyph(c) != 0);
+        let last = out.last().map(|r| r.font);
+        let font = match last {
+            Some(f) if pdf::ignorable(c) => f,
+            _ if has(&run.font) => run.font,
+            _ => (0..fonts.len()).find(has).unwrap_or(run.font),
+        };
+        match out.last_mut() {
+            Some(r) if r.font == font => r.text.push(c),
+            _ => out.push(Run {
+                text: c.into(),
+                font,
+                ..run.clone()
+            }),
+        }
+    }
+    out
 }
 
 /// §2: the display list of one record.
@@ -419,7 +447,7 @@ fn draw_object(
     run.rgb = st.text_rgb;
     let block = TextBlock {
         bounds: area,
-        runs: vec![run.clone()],
+        runs: by_font(&run, text.chars(), fonts),
         align: st.align,
         wrap: !st.one_line,
     };
@@ -429,7 +457,8 @@ fn draw_object(
         f64::from(tt.descent) * em / units,
     );
     let pitch = st.leading * em;
-    let lines = pdf::wrap_runs_split(&block, |r, c| run_advance(tt, r, c), !st.one_line);
+    let adv = |r: &Run, c: char| fonts.get(r.font).map_or(0.0, |f| run_advance(f, r, c));
+    let lines = pdf::wrap_runs_split(&block, adv, !st.one_line);
     // Vertical alignment; 🔸 overflowing text shows from the top.
     let free = area.bottom - area.top - lines.len() as f64 * pitch;
     let top = area.top
@@ -470,22 +499,26 @@ fn draw_object(
             break;
         }
         let base = first + fi * pitch;
+        let mut b = TextBlock {
+            bounds: Bounds { top: 0.0, ..area },
+            runs: by_font(&run, line.iter().map(|x| x.1), fonts),
+            align: st.align,
+            wrap: false,
+        };
+        if b.runs.is_empty() {
+            // An empty line keeps its place.
+            b.runs.push(Run {
+                text: String::new(),
+                ..run.clone()
+            });
+        }
+        // The other fonts' characters sit on the object's own baseline.
+        b.bounds.top = base - baseline(&b, fonts);
+        b.bounds.bottom = b.bounds.top + pitch;
         out.push(DisplayItem {
             object: o.id,
             clip,
-            shape: Shape::Block(TextBlock {
-                bounds: Bounds {
-                    top: base - asc,
-                    bottom: base - asc + pitch,
-                    ..area
-                },
-                runs: vec![Run {
-                    text: line.iter().map(|&(_, c)| c).collect(),
-                    ..run.clone()
-                }],
-                align: st.align,
-                wrap: false,
-            }),
+            shape: Shape::Block(b),
         });
     }
 }

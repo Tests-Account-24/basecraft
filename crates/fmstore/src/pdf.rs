@@ -281,6 +281,12 @@ pub enum Shape {
         bounds: Bounds,
         data: Vec<u8>,
     },
+    /// A layout's own picture (JPEG or PNG), as large as `bounds` allows in
+    /// its proportions, centred. 🔸 LAY-13 §2.2: what 10.2 (3 or 7) says.
+    Picture {
+        bounds: Bounds,
+        data: Vec<u8>,
+    },
     /// §2.8.6: a chart's raster (`rgba`, 4 bytes per pixel, rendered by
     /// the caller at [`CHART_PX_PER_PT`]) from the top-left corner. The
     /// frame is drawn by the caller as [`Shape::Path`]s.
@@ -321,6 +327,7 @@ impl Shape {
             | Shape::Text { bounds, .. }
             | Shape::Path { bounds, .. }
             | Shape::Image { bounds, .. }
+            | Shape::Picture { bounds, .. }
             | Shape::ChartImage { bounds, .. }
             | Shape::Icon { bounds, .. }
             | Shape::Rotated { bounds, .. } => bounds,
@@ -930,13 +937,19 @@ fn put_shape(o: &mut Out, shape: &Shape, g: &Group, fonts: &mut [FontUse]) {
             ..
         } => o.s += &path(*geometry, w, h, *fill, *stroke, *dash),
         Shape::Block(blk) => block(o, blk, fonts, &vis),
-        Shape::Image { data, .. } => {
+        Shape::Image { data, .. } | Shape::Picture { data, .. } => {
             let size = jpeg_info(data)
                 .map(|(a, b, _)| (a, b))
                 .or_else(|| decode_png(data).map(|p| (p.width, p.height)));
             if let Some((pw, ph)) = size {
                 let (pw, ph) = (f64::from(pw), f64::from(ph));
-                let m = format!("1 0 0 -1 {}", pt((w - pw) / 2.0, (h - ph) / 2.0 + ph));
+                let k = match shape {
+                    Shape::Picture { .. } => (w / pw).min(h / ph),
+                    _ => 1.0,
+                };
+                let (pw, ph) = (pw * k, ph * k);
+                let at = pt((w - pw) / 2.0, (h - ph) / 2.0 + ph);
+                let m = format!("{} 0 0 {} {at}", num(k), num(-k));
                 o.pic(Pic::File(data.clone()), &m);
             }
         }
@@ -1020,6 +1033,22 @@ fn box_path(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
         pt(x0, y1),
         pt(x0, y0)
     )
+}
+
+/// The corner radii (top-right, bottom-right, bottom-left, top-left) of a
+/// box `w` × `h` as drawn: all reduced alike when two of one side are
+/// longer than it together (CSS Backgrounds 3 §5.5).
+pub fn reduced_radii(w: f64, h: f64, radii: [f64; 4]) -> [f64; 4] {
+    let r = radii.map(|r| r.max(0.0));
+    let k = (0..4).fold(1.0, |k: f64, i| {
+        let (side, both) = (if i % 2 == 0 { h } else { w }, r[i] + r[(i + 1) % 4]);
+        if both > side {
+            k.min(side.max(0.0) / both)
+        } else {
+            k
+        }
+    });
+    r.map(|r| r * k)
 }
 
 /// A rounded rectangle, from the top edge clockwise, one `c` per corner.
@@ -1133,12 +1162,15 @@ fn path(
             }
         }
         _ => {
-            let shape = |i: f64| match g {
-                Geometry::Rect { radius } => {
-                    round_path(i, i, w - i, h - i, [(radius - i).max(0.0); 4])
-                }
-                Geometry::Round(rs) => round_path(i, i, w - i, h - i, rs.map(|r| (r - i).max(0.0))),
-                _ => ellipse_path(i, i, w - i, h - i),
+            let rs = match g {
+                Geometry::Rect { radius } => Some([radius; 4]),
+                Geometry::Round(rs) => Some(rs),
+                _ => None,
+            }
+            .map(|rs| reduced_radii(w, h, rs));
+            let shape = |i: f64| match rs {
+                Some(rs) => round_path(i, i, w - i, h - i, rs.map(|r| (r - i).max(0.0))),
+                None => ellipse_path(i, i, w - i, h - i),
             };
             if let Some(c) = fill {
                 s += &rgb(&c);
@@ -1196,6 +1228,34 @@ fn icon(w: f64, h: f64, size: f64, paths: &[IconPath]) -> String {
     s + "Q\r\n"
 }
 
+/// A character with nothing to draw where the font has no glyph for it:
+/// joiners, direction marks, variation selectors (an emoji's).
+pub fn ignorable(c: char) -> bool {
+    matches!(c, '\u{AD}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}')
+}
+
+/// Chinese, Japanese and Korean characters, full-width forms and emoji:
+/// one em wide.
+pub fn wide(c: char) -> bool {
+    matches!(u32::from(c), 0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6
+        | 0x1F300..=0x1FAFF | 0x20000..=0x3FFFD)
+}
+
+/// Whether a line may break between `a` and `b`: after a space, beside an
+/// ideograph or kana, but not before closing punctuation or a small kana,
+/// nor after an opening bracket.
+/// ponytail: the common characters of JIS X 4051, not the UAX 14 table.
+fn breaks(a: char, b: char) -> bool {
+    a == ' '
+        || (wide(a) || wide(b))
+            && b != ' '
+            && !ignorable(b)
+            && !"、。，．・：；！？）］｝」』】〉》〕ー々ぁぃぅぇぉっゃゅょァィゥェォッャュョ゛゜%,.:;!?)]}".contains(b)
+            && !"（［｛「『【〈《〔([{".contains(a)
+}
+
 /// A run's drawn size and horizontal scale.
 fn run_metrics(r: &Run) -> (f64, f64) {
     let size = if r.face & (FACE_SUPERSCRIPT | FACE_SUBSCRIPT) != 0 {
@@ -1222,7 +1282,11 @@ fn advance(fonts: &[FontUse], r: &Run, c: char) -> f64 {
 /// subscript and condensed / extended applied).
 pub fn run_advance(tt: &TrueType, r: &Run, c: char) -> f64 {
     let (size, tz) = run_metrics(r);
-    f64::from(tt.advance(tt.glyph(c))) * size / f64::from(tt.units) * tz / 100.0
+    let g = tt.glyph(c);
+    if g == 0 && ignorable(c) {
+        return 0.0;
+    }
+    f64::from(tt.advance(g)) * size / f64::from(tt.units) * tz / 100.0
 }
 
 fn lines_of(b: &TextBlock, fonts: &[FontUse]) -> Vec<Vec<(usize, char)>> {
@@ -1230,8 +1294,9 @@ fn lines_of(b: &TextBlock, fonts: &[FontUse]) -> Vec<Vec<(usize, char)>> {
 }
 
 /// §2.8.5: the lines of `b`, as (run, character), broken at `\r` / `\n`
-/// and, when wrapping, after the last space that keeps the line within
-/// the width (a word longer than the line is not split). `adv` gives a
+/// and, when wrapping, after the last space (or between two ideographs)
+/// that keeps the line within the width (a word longer than the line is
+/// not split). `adv` gives a
 /// character's advance in a run ([`run_advance`]).
 pub fn wrap_runs(b: &TextBlock, adv: impl Fn(&Run, char) -> f64) -> Vec<Vec<(usize, char)>> {
     wrap_runs_split(b, adv, false)
@@ -1259,9 +1324,15 @@ pub fn wrap_runs_split(
                 continue;
             }
             let cw = adv(r, c);
-            if b.wrap && c != ' ' && w + cw > width + 1e-9 {
+            // ponytail: half a point of play before an ideograph, or a label
+            // in a box made to its width loses its last character to the
+            // rounding of another version of the font.
+            let play = if wide(c) { 0.5 } else { 1e-9 };
+            if b.wrap && c != ' ' && w + cw > width + play {
                 if let Some(line) = lines.last_mut()
-                    && let Some(p) = line.iter().rposition(|&(_, ch)| ch == ' ')
+                    && let Some(p) = (0..line.len())
+                        .rev()
+                        .find(|&p| breaks(line[p].1, line.get(p + 1).map_or(c, |n| n.1)))
                 {
                     let rest = line.split_off(p + 1);
                     w = rest.iter().map(|&(i, ch)| adv(&b.runs[i], ch)).sum();
@@ -1374,6 +1445,9 @@ fn run(
     let mut gids = String::new();
     for ch in s.chars() {
         let g = f.tt.glyph(ch);
+        if g == 0 && ignorable(ch) {
+            continue;
+        }
         f.glyphs.entry(g).or_insert(ch);
         let _ = write!(gids, "{g:04X}");
     }
@@ -2413,7 +2487,7 @@ fn be32(d: &[u8], o: usize) -> Option<u32> {
     Some(u32::from_be_bytes(d.get(o..o + 4)?.try_into().ok()?))
 }
 
-/// A minimal TrueType reader: cmap format 4, glyf / loca, hmtx, head,
+/// A minimal TrueType reader: cmap formats 4 and 12, glyf / loca, hmtx, head,
 /// hhea, maxp, OS/2 heights.
 #[derive(Debug, Clone)]
 pub struct TrueType<'a> {
@@ -2436,8 +2510,10 @@ pub struct TrueType<'a> {
     pub fixed_pitch: bool,
     metrics: u16,
     long_loca: bool,
-    /// The format 4 subtable.
+    /// The format 4 subtable, else a symbol font's (platform 3, encoding 0).
     cmap: Option<&'a [u8]>,
+    /// The format 12 subtable: characters past U+FFFF.
+    cmap12: Option<&'a [u8]>,
 }
 
 impl<'a> TrueType<'a> {
@@ -2455,13 +2531,17 @@ impl<'a> TrueType<'a> {
         let hhea = *tables.get(b"hhea")?;
         let i16at = |d: &[u8], o| be16(d, o).map(|v| v as i16);
         let ascent = i16at(hhea, 4)?;
-        let cmap = tables.get(b"cmap").and_then(|t| {
+        let subtable = |format: u16, of: fn(u16, u16) -> bool| {
+            let t = *tables.get(b"cmap")?;
             (0..usize::from(be16(t, 2)?)).find_map(|i| {
                 let (p, e) = (be16(t, 4 + 8 * i)?, be16(t, 6 + 8 * i)?);
                 let sub = t.get(be32(t, 8 + 8 * i)? as usize..)?;
-                ((p == 3 && e == 1 || p == 0) && be16(sub, 0)? == 4).then_some(sub)
+                (of(p, e) && be16(sub, 0)? == format).then_some(sub)
             })
-        });
+        };
+        let cmap = subtable(4, |p, e| p == 3 && e == 1 || p == 0)
+            .or_else(|| subtable(4, |p, e| p == 3 && e == 0));
+        let cmap12 = subtable(12, |p, e| p == 3 && e == 10 || p == 0);
         let weight = tables.get(b"OS/2").and_then(|t| be16(t, 4)).unwrap_or(400);
         let post = tables.get(b"post");
         let italic_angle = post
@@ -2492,6 +2572,7 @@ impl<'a> TrueType<'a> {
             cap_height: os2.and_then(|t| i16at(t, 88)).unwrap_or(ascent),
             x_height: os2.and_then(|t| i16at(t, 86)).unwrap_or(ascent / 2),
             cmap,
+            cmap12,
             tables,
         })
     }
@@ -2501,14 +2582,29 @@ impl<'a> TrueType<'a> {
         self.data
     }
 
-    /// `c`'s glyph (cmap format 4), 0 (.notdef) when unmapped.
+    /// `c`'s glyph (cmap formats 4 and 12), 0 (.notdef) when unmapped.
     pub fn glyph(&self, c: char) -> u16 {
-        self.lookup(c).unwrap_or(0)
+        let c = u32::from(c);
+        let short = |c: u32| u16::try_from(c).ok().and_then(|c| self.lookup(c));
+        short(c)
+            // A symbol font has its characters at U+F000.
+            .or_else(|| short(0xF000 + c).filter(|_| c < 0x100))
+            .or_else(|| self.lookup12(c))
+            .unwrap_or(0)
     }
 
-    fn lookup(&self, c: char) -> Option<u16> {
+    fn lookup12(&self, c: u32) -> Option<u16> {
+        let t = self.cmap12?;
+        let groups = t.get(16..)?.as_chunks::<12>().0;
+        let n = groups.len().min(be32(t, 12)? as usize);
+        let g = &groups[groups[..n].partition_point(|g| be32(g, 4).is_some_and(|end| end < c))..n];
+        let g = g.first()?;
+        let first = be32(g, 0).filter(|first| *first <= c)?;
+        u16::try_from(be32(g, 8)?.checked_add(c - first)?).ok()
+    }
+
+    fn lookup(&self, c: u16) -> Option<u16> {
         let t = self.cmap?;
-        let c = u16::try_from(u32::from(c)).ok()?;
         let seg = usize::from(be16(t, 6)? / 2);
         for i in 0..seg {
             if c > be16(t, 14 + 2 * i)? {
@@ -2755,5 +2851,78 @@ mod tests {
             offset_minutes: 60,
         };
         assert_eq!(d.pdf(), "D:20261201094924+01'00'");
+    }
+
+    /// Radii longer than the box are all reduced alike, as CSS does.
+    #[test]
+    fn radii_longer_than_the_box() {
+        assert_eq!(reduced_radii(40.0, 40.0, [100.0; 4]), [20.0; 4]);
+        assert_eq!(reduced_radii(40.0, 20.0, [5.0; 4]), [5.0; 4]);
+        let one = reduced_radii(40.0, 20.0, [30.0, 0.0, 10.0, 0.0]);
+        assert_eq!(one, [20.0, 0.0, 10.0 * (20.0 / 30.0), 0.0]);
+        let disc = |g| path(g, 40.0, 40.0, Some([0.0; 3]), None, Dash::Solid);
+        assert_eq!(
+            disc(Geometry::Rect { radius: 100.0 }),
+            disc(Geometry::Round([20.0; 4]))
+        );
+    }
+
+    /// Text without spaces breaks between ideographs, closing punctuation
+    /// staying on its line; a Latin word stays whole.
+    #[test]
+    fn ideographs_wrap_between_characters() {
+        let lines = |text: &str| -> Vec<String> {
+            let b = TextBlock {
+                bounds: Bounds {
+                    top: 0.0,
+                    left: 0.0,
+                    bottom: 10.0,
+                    right: 40.0,
+                },
+                runs: vec![Run::new(text, 0, 10.0)],
+                align: Align::Left,
+                wrap: true,
+            };
+            let lines = wrap_runs(&b, |_, c| if wide(c) { 10.0 } else { 5.0 });
+            let text = |l: Vec<(usize, char)>| l.into_iter().map(|x| x.1).collect();
+            lines.into_iter().map(text).collect()
+        };
+        assert_eq!(lines("日本語文字列"), ["日本語文", "字列"]);
+        assert_eq!(lines("日本語文。字"), ["日本語", "文。字"]);
+        assert_eq!(lines("日本abcdef"), ["日本", "abcdef"]);
+        assert_eq!(lines("日本ab.字"), ["日本ab.", "字"]);
+        assert_eq!(lines("ab cdefgh"), ["ab ", "cdefgh"]);
+    }
+
+    /// A character past U+FFFF is found in the format 12 table.
+    #[test]
+    fn characters_of_the_other_planes() {
+        let mut t = vec![0u8; 12];
+        for v in [2u32, 0x1F600, 0x1F602, 7, 0x20000, 0x20001, 40] {
+            t.extend(v.to_be_bytes());
+        }
+        let mut data = vec![0, 1, 0, 0, 0, 5];
+        data.resize(12 + 16 * 5, 0);
+        let mut cmap = vec![0, 0, 0, 1, 0, 3, 0, 10, 0, 0, 0, 12, 0, 12];
+        cmap.extend(&t[2..]);
+        for (i, (tag, body)) in [
+            (b"head", vec![0; 54]),
+            (b"hhea", vec![0; 36]),
+            (b"maxp", vec![0; 6]),
+            (b"hmtx", vec![0; 4]),
+            (b"cmap", cmap),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (at, off) = (12 + 16 * i, data.len() as u32);
+            data[at..at + 4].copy_from_slice(tag);
+            data[at + 8..at + 12].copy_from_slice(&off.to_be_bytes());
+            data[at + 12..at + 16].copy_from_slice(&(body.len() as u32).to_be_bytes());
+            data.extend(body);
+        }
+        let tt = TrueType::parse(&data).unwrap();
+        let glyphs = ['\u{1F5FF}', '\u{1F601}', '\u{1F603}', '\u{20001}', 'a'];
+        assert_eq!(glyphs.map(|c| tt.glyph(c)), [0, 8, 0, 41, 0]);
     }
 }

@@ -88,9 +88,14 @@ pub fn definition(source: &Source) -> Vec<u8> {
 
 /// The [`Source`] of a definition `02` decoded by [`VlDef::parse`], with
 /// the custom values (`03`, one per line). The options are read in byte 2
-/// only (SCH-06 v1.3).
+/// only (SCH-06 v1.3). A list of older files may have values and no
+/// definition: a custom one (its type is 0).
 fn source(raw: &[u8], custom: impl FnOnce() -> String) -> Source {
     let Some(d) = VlDef::parse(raw) else {
+        let values = raw.is_empty().then(custom);
+        if let Some(v) = values.filter(|v| !v.is_empty()) {
+            return Source::Custom(v);
+        }
         return Source::Unknown(raw.first().copied().unwrap_or(0));
     };
     let pair = |r: FieldRef| {
@@ -267,5 +272,15 @@ mod tests {
             };
             assert_eq!((second_only, sort_by_second), (only, sort), "{head}");
         }
+    }
+
+    /// Values and no definition (a file of an earlier version): a custom
+    /// list.
+    #[test]
+    fn custom_values_without_a_definition() {
+        let text = crate::save::encode_text;
+        let l = from_keys(1, &[(3, text("ON\rOFF")), (16, text("Switch"))].into());
+        assert_eq!(l.source, Source::Custom("ON\rOFF".into()));
+        assert_eq!(from_keys(1, &BTreeMap::new()).source, Source::Unknown(0));
     }
 }

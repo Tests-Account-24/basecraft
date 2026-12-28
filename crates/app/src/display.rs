@@ -146,14 +146,29 @@ fn rect(b: &Bounds) -> Rect {
 }
 
 /// LAY-08's display list of object `o` at `r` (screen points) showing
-/// `text`, and the font its text items use (index 0).
+/// `text`, and the fonts its text items use: its own first, then those of
+/// the characters it lacks.
 pub fn render(
     o: &LayoutObject,
     lk: &Look,
     r: Rect,
     text: Option<&str>,
-) -> (Vec<DisplayItem>, Arc<Font>) {
-    let f = font(lk);
+) -> (Vec<DisplayItem>, Vec<Arc<Font>>) {
+    let own = font(lk);
+    let text = text.map(|t| print::look::cased(t, lk.faces));
+    let mut used = vec![own.clone()];
+    if let (Some(t), Some(tt)) = (&text, TrueType::parse(&own.data)) {
+        for (family, _) in print::fonts::pieces(t, |c| tt.glyph(c) != 0, lk.bold, lk.italic) {
+            let Some(family) = family else { continue };
+            let f = font(&Look {
+                family: Some(family),
+                ..lk.clone()
+            });
+            if !used.iter().any(|u| Arc::ptr_eq(u, &f)) {
+                used.push(f);
+            }
+        }
+    }
     let mut obj = Object::new(o.kind, o.id as u32, bounds(r));
     if o.kind == PORTAL {
         obj.portal = o.portal.map(|(_, rows, _)| Portal {
@@ -164,7 +179,10 @@ pub fn render(
             first_object: None,
         });
     }
-    let fonts: Vec<TrueType> = TrueType::parse(&f.data).into_iter().collect();
+    // (`font` keeps only files that parse.)
+    let fonts: Vec<TrueType> = (used.iter())
+        .filter_map(|f| TrueType::parse(&f.data))
+        .collect();
     let mut st = style(lk, o.kind);
     // LAY-09 v1.7 §2.5 (P09): without bit 02 a text read from a file
     // stays on one line; BaseCraft's own (no 7.1) wraps as before.
@@ -172,7 +190,7 @@ pub fn render(
     // A button's one-word label too wide for its text box runs into the
     // padding, centred on it (CSS: a word is not broken), as long as it
     // fits inside the border; LAY-08 would cut it ("Id" drawn "I").
-    if let (BUTTON, Some(t), Some(tt)) = (o.kind, text, fonts.first())
+    if let (BUTTON, Some(t), Some(tt)) = (o.kind, &text, fonts.first())
         && !t.is_empty()
         && !t.contains(char::is_whitespace)
     {
@@ -196,7 +214,7 @@ pub fn render(
     }
     let mut items = render_layout(
         &[obj],
-        &|_, _| text.map(|t| print::look::cased(t, lk.faces)),
+        &|_, _| text.clone(),
         0,
         &|_| vec![],
         &fonts,
@@ -235,7 +253,7 @@ pub fn render(
             }
         }
     }
-    (items, f)
+    (items, used)
 }
 
 /// Draws `o` at `r` with `text`: its box (unless `boxed` is false) and
@@ -248,7 +266,7 @@ pub fn draw(
     text: Option<&str>,
     boxed: bool,
 ) {
-    let (items, f) = render(o, lk, r, text);
+    let (items, fonts) = render(o, lk, r, text);
     let (texts, boxes): (Vec<_>, Vec<_>) = items
         .iter()
         .partition(|it| matches!(it.shape, Shape::Block(_)));
@@ -260,7 +278,7 @@ pub fn draw(
             if oval {
                 painter.add(egui::Shape::ellipse_filled(r.center(), r.size() / 2.0, bg));
             } else if o.kind != LINE {
-                painter.rect_filled(r, lk.corners(), bg);
+                painter.rect_filled(r, lk.corners(r), bg);
             }
         }
         for it in boxes {
@@ -272,7 +290,7 @@ pub fn draw(
         }
     }
     for it in texts {
-        paint(painter, it, std::slice::from_ref(&f));
+        paint(painter, it, &fonts);
     }
 }
 
@@ -281,7 +299,7 @@ pub fn image(painter: &egui::Painter, o: &LayoutObject, r: Rect, data: &[u8]) {
     let it = DisplayItem {
         object: o.id as u32,
         clip: bounds(r),
-        shape: Shape::Image {
+        shape: Shape::Picture {
             bounds: bounds(r),
             data: data.to_vec(),
         },
@@ -305,7 +323,7 @@ pub fn text_box(lk: &Look, kind: u64, r: Rect) -> Rect {
 pub fn edit_rect(o: &LayoutObject, lk: &Look, r: Rect, text: &str) -> Rect {
     let tb = text_box(lk, o.kind, r);
     let shown = if text.is_empty() { "X" } else { text };
-    let (items, f) = render(o, lk, r, Some(shown));
+    let (items, fonts) = render(o, lk, r, Some(shown));
     let Some(b) = items.iter().find_map(|it| match &it.shape {
         Shape::Block(b) => Some(b),
         _ => None,
@@ -315,7 +333,7 @@ pub fn edit_rect(o: &LayoutObject, lk: &Look, r: Rect, text: &str) -> Rect {
     // The block's top is the line box's top + its half-leading.
     let size = f64::from(lk.font_size.max(4.0));
     let pitch = pdf::LEADING * size;
-    let (asc, desc) = TrueType::parse(&f.data).map_or((0.8 * size, -0.2 * size), |t| {
+    let (asc, desc) = TrueType::parse(&fonts[0].data).map_or((0.8 * size, -0.2 * size), |t| {
         let k = size / f64::from(t.units);
         (f64::from(t.ascent) * k, f64::from(t.descent) * k)
     });
@@ -379,7 +397,7 @@ pub fn paint(painter: &egui::Painter, it: &DisplayItem, fonts: &[Arc<Font>]) {
             dash,
         } => path(&p, rect(bounds), *geometry, *fill, *stroke, *dash),
         Shape::Block(b) => block(&p, b, fonts),
-        Shape::Image { bounds, data } => {
+        Shape::Image { bounds, data } | Shape::Picture { bounds, data } => {
             crate::container::picture(p.ctx(), &p, rect(bounds), data);
         }
         Shape::ChartImage {
@@ -638,6 +656,7 @@ fn path(
                 Geometry::Rect { radius } => [radius; 4],
                 _ => [0.0; 4],
             };
+            let rs = pdf::reduced_radii(f64::from(r.width()), f64::from(r.height()), rs);
             // Top-right, bottom-right, bottom-left, top-left.
             let corners = |less: f32| {
                 let c = |v: f64| (v as f32 - less).clamp(0.0, 255.0) as u8;
@@ -677,7 +696,7 @@ fn path(
 }
 
 /// §2.8.4–2.8.5: the runs from the block's top-left corner, the first
-/// run's baseline at the top + its ascent, aligned across the block.
+/// line's baseline at the top + their largest ascent, aligned across the block.
 fn block(p: &egui::Painter, b: &pdf::TextBlock, fonts: &[Arc<Font>]) {
     use egui::text::{LayoutJob, TextFormat};
     let mut job = LayoutJob::default();
@@ -740,9 +759,8 @@ fn block(p: &egui::Painter, b: &pdf::TextBlock, fonts: &[Arc<Font>]) {
         .first()
         .and_then(|row| row.row.glyphs.first().map(|g| row.pos.y + g.pos.y))
         .unwrap_or(0.0);
-    let asc = b.runs.first().map_or(0.0, |run| {
-        fonts.get(run.font).map_or(0.8, |f| f.ascent) * run.size
-    });
+    let ascent = |run: &pdf::Run| fonts.get(run.font).map_or(0.8, |f| f.ascent) * run.size;
+    let asc = b.runs.iter().map(ascent).fold(0.0, f64::max);
     let x = match halign {
         egui::Align::Min => r.left() - galley.rect.min.x,
         egui::Align::Center => r.center().x - galley.rect.center().x,
@@ -841,8 +859,8 @@ mod tests {
                 color,
                 ..Look::default()
             };
-            let (items, f) = render(&o, &lk, r, Some(s));
-            let tt = TrueType::parse(&f.data).unwrap();
+            let (items, fonts) = render(&o, &lk, r, Some(s));
+            let tt = TrueType::parse(&fonts[0].data).unwrap();
             let b = items
                 .iter()
                 .find_map(|it| match &it.shape {
@@ -860,6 +878,69 @@ mod tests {
             assert!((value - want).abs() < 1.0, "F35 valign {valign}: {value}");
             assert_eq!(value, ph, "F35: placeholder on the value's rows");
             assert!((9.5..=11.5).contains(&ink), "F35 ink left {ink}");
+        }
+    }
+
+    /// A box's radii longer than half of it, a picture of other proportions
+    /// than its object, and characters the font lacks, as the PDF draws
+    /// them.
+    #[test]
+    fn round_boxes_pictures_and_other_fonts() {
+        let r = Rect::from_min_size(egui::pos2(10.0, 10.0), Vec2::new(40.0, 20.0));
+        let lk = Look {
+            radius: 100.0,
+            radii: [100.0; 4],
+            background: Some(Color32::RED),
+            family: Some("arial".into()),
+            ..Look::default()
+        };
+        assert_eq!(lk.corners(r), egui::CornerRadius::same(10));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([9, 9, 9, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let o = LayoutObject {
+            kind: 2,
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            draw(ui.painter(), &o, &lk, r, None, true);
+            image(ui.painter(), &o, r, png.get_ref());
+        });
+        out.textures_delta.clear();
+        let boxes: Vec<_> = (out.shapes.iter())
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(x) => Some(x.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            boxes
+                .iter()
+                .any(|x| x.rect == r && x.corner_radius == egui::CornerRadius::same(10))
+        );
+        let square = Rect::from_center_size(r.center(), Vec2::splat(20.0));
+        let picture = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Mesh(m) => Some(m.calc_bounds()),
+            _ => None,
+        });
+        assert_eq!(picture, Some(square));
+
+        let kana = '\u{3042}';
+        if print::fonts::covering(kana, false, false).is_none() {
+            return;
+        }
+        let wide = Rect::from_min_size(r.min, Vec2::new(300.0, 30.0));
+        let (items, fonts) = render(&o, &lk, wide, Some(&format!("a{kana}b")));
+        let Some(Shape::Block(b)) = items.last().map(|i| &i.shape) else {
+            panic!("no text")
+        };
+        let texts: Vec<&str> = b.runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, ["a", "\u{3042}", "b"]);
+        for run in &b.runs {
+            let tt = TrueType::parse(&fonts[run.font].data).unwrap();
+            assert!(run.text.chars().all(|c| tt.glyph(c) != 0));
         }
     }
 }
