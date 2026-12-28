@@ -1247,7 +1247,7 @@ fn an_import_leaves_out_the_records_the_source_hides() {
     for r in 0..4 {
         let c = calc::value::Container {
             name: format!("p{r}.txt"),
-            data: vec![b'0' + r as u8; 3].into(),
+            data: vec![b'0' + r as u8; 3],
             ..Default::default()
         };
         let v = db.store_value(t, pic, &calc::Value::Container(c));
