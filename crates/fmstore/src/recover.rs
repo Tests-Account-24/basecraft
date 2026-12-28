@@ -766,6 +766,7 @@ fn data_type(full: &[Key]) -> String {
 /// A data page kept by the block analysis.
 struct Kept {
     number: u32,
+    /// Its items; the first alone once [`recover`] has taken them.
     items: Vec<(ItemKey, Vec<u8>)>,
 }
 
@@ -783,6 +784,7 @@ fn analyse_blocks(file: &[u8], lines: &mut Vec<LogLine>, skipped: &mut Skipped) 
     }
     let root_kind = Page::at(file, ROOT_PAGE).map_or(1, |r| r.kind());
     let mut leaves = Vec::new();
+    let mut budget = crate::tree::Budget::new(file.len());
     let skip = |lines: &mut Vec<LogLine>, page: &Page<'_>, code: u16, what: &str| {
         let p = page.number();
         error(lines, code, format!("page {p}, {what}, élément ignoré"));
@@ -823,6 +825,12 @@ fn analyse_blocks(file: &[u8], lines: &mut Vec<LogLine>, skipped: &mut Skipped) 
             skipped.structure += 1;
             skip(lines, &page, STRUCTURE_SKIPPED, "structure incorrecte");
         } else if let Ok(items) = crate::tree::leaf_items(&page) {
+            let paths = items.iter().map(|(k, _)| &k.full[..]);
+            if budget.take(p, paths).is_err() {
+                skipped.structure += 1;
+                skip(lines, &page, STRUCTURE_SKIPPED, "structure incorrecte");
+                continue;
+            }
             leaves.push((page, items));
         }
     }
@@ -1196,11 +1204,15 @@ pub fn recover(source: &str, file: &[u8], opts: &Options) -> Result<(Vec<u8>, Re
             } else {
                 &mut lines
             };
-            let kept = analyse_blocks(file, log, &mut skipped);
+            let mut kept = analyse_blocks(file, log, &mut skipped);
             if opts.mode == Mode::AsIs && skipped.total() > 0 {
                 return fail(lines, AS_IS_FAILED, not_fm, true);
             }
-            let m: Items = kept.iter().flat_map(|k| k.items.iter().cloned()).collect();
+            let mut m = Items::new();
+            for k in &mut kept {
+                let first = k.items[0].clone();
+                m.extend(std::mem::replace(&mut k.items, vec![first]));
+            }
             let p = kept.len();
             (m, kept, p)
         }

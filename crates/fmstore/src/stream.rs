@@ -111,8 +111,8 @@ pub const MAX_DEPTH: usize = 64;
 /// *d* give *d* / 2 a byte: a real page would need a depth of 16 from its
 /// first byte to its last. The deepest path seen is 9, and the fullest page
 /// of FileMaker's 66 templates and of a table of 200,000 indexed records
-/// has 5,310 keys, a sixth of the limit. A file so decodes to a bounded
-/// multiple of its size, whatever it was made for.
+/// has 5,310 keys, a sixth of the limit. [`crate::tree::Budget`] limits
+/// the whole file, more tightly.
 pub const MAX_KEYS: usize = 8 * crate::pages::DATA_LEN;
 
 /// *Damaged, needs recovery* (§2.7 step 5, STO-02 §2.5).
@@ -601,6 +601,11 @@ pub enum FileError {
     Shared {
         page: u32,
     },
+    /// The items read up to this page are past what
+    /// [`crate::tree::Budget`] allows for the whole file.
+    Expands {
+        page: u32,
+    },
 }
 
 impl fmt::Display for FileError {
@@ -620,6 +625,10 @@ impl fmt::Display for FileError {
                 write!(f, "index page {page}: pop `40` at byte {offset}")
             }
             Self::Shared { page } => write!(f, "page {page} is named twice by the index"),
+            Self::Expands { page } => write!(
+                f,
+                "page {page}: the file expands to far more data than a FileMaker file can hold"
+            ),
         }
     }
 }

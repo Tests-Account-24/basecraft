@@ -39,12 +39,19 @@ pub struct Entry {
 /// The logical content of a file, in leaf order. A node pushed and popped
 /// with nothing inside becomes an entry with an empty item.
 pub fn entries(file: &File) -> Result<Vec<Entry>, Error> {
+    entries_of(file, file.leaves().iter().map(|s| s.id))
+}
+
+fn entries_of(file: &File, leaves: impl IntoIterator<Item = u32>) -> Result<Vec<Entry>, Error> {
     let mut out = Vec::new();
-    for s in file.leaves() {
-        out.extend(leaf_entries(s.payload).map_err(|e| Error::Sector {
-            id: s.id,
+    let mut budget = fmstore::tree::Budget::new(file.bytes().len());
+    for id in leaves {
+        let es = leaf_entries(file.sector(id).payload).map_err(|e| Error::Sector {
+            id,
             source: Box::new(e),
-        })?);
+        })?;
+        budget.take(id, es.iter().map(|e| &e.path[..]))?;
+        out.extend(es);
     }
     Ok(out)
 }
@@ -55,16 +62,7 @@ pub fn entries_where(
     file: &File,
     under: impl Fn(u32, Option<u32>) -> bool,
 ) -> Result<Vec<Entry>, Error> {
-    let mut out = Vec::new();
-    for id in file.leaves_where(under)? {
-        out.extend(
-            leaf_entries(file.sector(id).payload).map_err(|e| Error::Sector {
-                id,
-                source: Box::new(e),
-            })?,
-        );
-    }
-    Ok(out)
+    entries_of(file, file.leaves_where(under)?)
 }
 
 /// [`entries`] for a rewrite of `file` (every writer of this crate starts
