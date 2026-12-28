@@ -84,6 +84,9 @@ marker of its own is a bad block for the consistency check (error 805).
 BaseCraft's writers add the missing ones (`tree::declare_nodes`,
 `update::commit`); 0.1.0 and 0.1.1 left one out for a first value list
 (`[21].[5]`) and for a table without fields (`[T].[3]`).
+`tree::undeclared_nodes` lists the missing ones: the consistency check reports
+them (8440, our wording), and `Database::save` declares them
+(`update::declare`), once per opened file.
 
 **Sort order.** Store order is byte order on the sequence of path elements
 followed by the chunk's key bytes. A key is just one more element:

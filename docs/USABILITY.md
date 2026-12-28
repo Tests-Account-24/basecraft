@@ -1,6 +1,6 @@
 # Usability: what a user can do today
 
-**Usable: 65 of 86 capabilities** (✅ only; 20 🟡 partial and 1 ❌ missing count as not usable) · recounted 2026-12-15, after QA round 2 (ranked work list: [GAPS.md](GAPS.md))
+**Usable: 65 of 86 capabilities** (✅ only; 20 🟡 partial and 1 ❌ missing count as not usable) · recounted 2026-12-28 against the code: three rows completed (Themes, Insert date / time / user name, Page breaks), and three that were ✅ despite a real limit moved to 🟡 (Preview, Popovers and button bars, Web viewers and charts) (ranked work list: [GAPS.md](GAPS.md))
 
 Progress was tracked per specification, and no test walked a user's path: a user once
 could not create fields because the Manage Database dialog did not exist, and nothing
@@ -68,7 +68,7 @@ Bugs the journey found, fixed with it:
 | Save a copy (copy, compacted, clone, self-contained, encrypted) | ✅ | File › Save a Copy As… | |
 | Tables: create, rename, delete | ✅ | File › Manage › Database… › Tables | |
 | Fields: create, change, duplicate, delete, every type | ✅ | Manage Database › Fields | |
-| Field options: auto-enter, validation, storage | ✅ | Manage Database › Fields › Options… | |
+| Field options: auto-enter, validation, storage | ✅ | Manage Database › Fields › Options… | the index language is shown but not applied |
 | Calculation fields | ✅ | Manage Database › Fields (Calculation) › Specify Calculation | |
 | Summary fields | ✅ | Manage Database › Fields (Summary) | |
 | Relationships: pairs, create / delete / sort options | ✅ | Manage Database › Relationships › Add Relationship / Edit Relationship… | |
@@ -77,8 +77,8 @@ Bugs the journey found, fixed with it:
 | Accounts and privilege sets | ✅ | File › Manage › Security… | enforced in the app, script steps and `basecraft-cli`, finds and calculations included; « Records via this layout » for all layouts or one (GAPS.md) |
 | Change the account password | ✅ | File › Change Password… | |
 | Custom functions | ✅ | File › Manage › Custom Functions… | |
-| External data sources | 🟡 | File › Manage › External Data Sources… | FileMaker sources are added, edited and deleted; Specify Table offers their files' tables, whose fields and records show in relationships, layouts, portals, calculations (copied and pasted ones, the XML copy and the design report included), finds and sorts (the other file's own login and privileges apply; not in the web version); its records are edited, created, duplicated, reverted and deleted one at a time, and each commit writes that file, several files only when all can be written (Import, Replace, Relookup, Delete All / Delete Found, Truncate, containers and globals of its tables stay refused); the files open hidden with the current one (`DatabaseNames`, Window › Show Window), and the two windows follow each other's commits, but a change not yet committed shows only in the window where it is made; a missing file gives the alert, then the dialog to find it, and `<File Missing>` with 0 / 0; ODBC: the panel and DSN chooser only, an ODBC source is not saved |
-| Container storage settings | 🟡 | File › Manage › Containers… | base folder and thumbnails work; Transfer Data… stays greyed (REC-08 v1.7) |
+| External data sources | 🟡 | File › Manage › External Data Sources… | FileMaker sources are added, edited and deleted; Specify Table offers their files' tables, whose fields and records show in relationships, layouts, portals, calculations (copied and pasted ones, the XML copy and the design report included), finds and sorts (the other file's own login and privileges apply; not in the web version); its records are edited (containers too), created, duplicated, reverted and deleted, and each commit writes that file, several files only when all can be written; Replace Field Contents, Relookup, Delete All / Delete Found Records and Import Records change that file whole or not at all (Find/Replace's replace, Set Next Serial Value, Replace on a container and global fields of its tables stay refused, and so does a deletion whose cascades reach a further file); the files open hidden with the current one (`DatabaseNames`, Window › Show Window), and the two windows follow each other's commits, but a change not yet committed shows only in the window where it is made; a missing file gives the alert, then the dialog to find it, and `<File Missing>` with 0 / 0; ODBC: the panel and DSN chooser only, an ODBC source is not saved |
+| Container storage settings | 🟡 | File › Manage › Containers… | one base folder only; Transfer Data… is greyed on a local file, as in FileMaker |
 | File options (open layout, triggers, spelling, text) | ✅ | File › File Options… | |
 | Encryption at rest | ✅ | File › Save a Copy As… (encrypted), password at open | |
 | Recover a damaged file | ✅ | File › Recover… (desktop) | |
@@ -89,28 +89,29 @@ Bugs the journey found, fixed with it:
 | Capability | Status | Where in the UI | Gap |
 |------------|:------:|-----------------|-----|
 | Layout mode, place fields | ✅ | View › Layout Mode; Field tool › Specify Field | |
-| Text, lines, rectangles, rounded rectangles, ovals | 🟡 | tool palette; Insert › Graphic Object; Inspector › Appearance › Corner radius | Insert › Graphic Object › Line / Rectangle / Rounded Rectangle / Oval make the object at once, Text arms the text tool with an insertion point (LAY-14 v1.1); the shape tool's menu offers Rectangle, Rounded Rectangle, Oval, the text tool's Text, Merge Field, Layout Calculation; corner radius per corner, drawn in every mode; Insert › Picture… takes PNG, JPEG and GIF, embedded only |
+| Text, lines, rectangles, rounded rectangles, ovals, pictures | 🟡 | tool palette; Insert › Graphic Object; Inspector › Appearance › Corner radius | Insert › Graphic Object › Line / Rectangle / Rounded Rectangle / Oval make the object at once, Text arms the text tool with an insertion point (LAY-14 v1.1); the shape tool's menu offers Rectangle, Rounded Rectangle, Oval, the text tool's Text, Merge Field, Layout Calculation; corner radius per corner, drawn in every mode; Insert › Picture… takes PNG, JPEG and GIF, embedded only, and a GIF is placed but not drawn; no BMP, TIFF, SVG or PDF |
 | Portals | ✅ | Portal tool › Portal Setup; Format › Portal Setup… | the Portal tool's setup asks only the table and rows; sort, filter and the other options through Format › Portal Setup… afterwards |
 | Tab controls | ✅ | Tab control tool › Tab Control Setup | |
-| Slide controls, popovers, button bars | ✅ | their tools and setup dialogs; Insert › Popover Button / Button Bar / Slide Control make the object at once with its floating setup panel, which Format › Popover Button Setup / Button Bar Setup / Slide Control Setup reopen | inserted at APP-09 v1.2's sizes, right of the layout with no click yet; Show Popover is enabled but does nothing (its effect is 🔸); the popover's side and the bar's orientation are shown but not stored (no storage in the spec) |
+| Slide controls, popovers, button bars | 🟡 | their tools and setup dialogs; Insert › Popover Button / Button Bar / Slide Control make the object at once with its floating setup panel, which Format › Popover Button Setup / Button Bar Setup / Slide Control Setup reopen | a button bar's orientation is shown but not stored (no storage in the spec); Show Popover is enabled but does nothing (its effect is 🔸); inserted at APP-09 v1.2's sizes, right of the layout with no click yet; the popover's side is chosen in its setup panel, saved, and followed in Browse and Find mode (APP-09 v1.3 §2.7) |
 | Buttons that perform a script with a parameter | ✅ | Button tool › Button Setup › Perform Script › Specify Script | |
-| Web viewers, charts | ✅ | their tools and setup dialogs; Chart Setup › Styles: style, colour theme, background, legend, grid; label angle in Axis Options; Data Source: each bubble series' X, radius and label data | charts drawn in Layout mode with sample data; most colour themes draw as Earth, no gradients, fonts or number formats, half-transparent colours print opaque (GAPS B13) |
-| Field control styles (pop-up, drop-down, checkboxes, radio buttons, calendar) | ✅ | Insert › Field/Control › …; Inspector › Data › Control style; checkbox and radio sets laid out down the columns, as wide as their widest item, cut at the right edge, in every mode and in print | box size and column gap not measured |
+| Web viewers, charts | 🟡 | their tools and setup dialogs; Chart Setup › Styles: style, colour theme, background, legend, grid; label angle in Axis Options; Data Source: each bubble series' X, radius and label data | charts: only two colour themes have their colours, the others draw as Earth; the font, number formats and logarithmic Y axis are kept but not drawn; half-transparent colours print opaque; sample data in Layout mode (GAPS B13). Web viewers: a placeholder under Wayland, and in secondary windows on macOS and Linux |
+| Field control styles (pop-up, drop-down, checkboxes, radio buttons, calendar) | ✅ | Insert › Field/Control › …; Inspector › Data › Control style; checkbox and radio sets laid out down the columns, as wide as their widest item, cut at the right edge, in every mode and in print | a drop-down list is typed in, its list open under it; box size and column gap not measured |
 | Manage layouts: new, duplicate, delete, reorder, folders | ✅ | File › Manage › Layouts…; Layouts › New Layout/Report… | |
 | Go to a layout by number in Layout mode | ✅ | Layouts › Go to Layout › Go to… | |
 | Layout setup (views, layout script triggers) | ✅ | Layouts › Layout Setup… | |
 | Parts | ✅ | Layouts › Part Setup…; Insert › Part… | |
-| Themes | 🟡 | Layouts › Change Theme…; Inspector › Styles; File › Manage › Themes… | Change Theme, Import Themes, Save as New Style / Theme, Rename Theme, Manage Themes (import, rename, duplicate, delete, set as default) work; Delete Style, Revert Theme Changes and Save Changes to Theme work (LAY-04 v1.4); Save Changes to Current Style greyed, Rename Style does nothing |
-| Text formatting (font, size, style) | 🟡 | Inspector › Appearance (layout text); Format › Font / Size / Style / Alignment / Line Spacing / Text Color and View › Formatting Bar (field text in Browse mode, APP-11) | styled field values are stored, drawn and printed; every style acts, also at the insertion point for the next typing, and copies as RTF; every style and justify survives save and reopen (APP-11 v1.2); a record holding both members of a pair and Decrease Size are 🔸; the Format menu's text items stay greyed in Layout mode; the *Other…* dialogs are greyed |
+| Themes | ✅ | Layouts › Change Theme…; Inspector › Styles; File › Manage › Themes… | Change Theme, Import Themes, Save as New Style / Theme, Rename Theme, Manage Themes (import, rename, duplicate, delete, set as default) work; Delete Style, Revert Theme Changes and Save Changes to Theme work (LAY-04 v1.4); Save Changes to Current Style and Rename Style work, held by the layout until the theme is saved (LAY-04 v1.6); not checked in FileMaker; the theme preview is not redrawn |
+| Text formatting (font, size, style) | 🟡 | Inspector › Appearance; Format › Font / Size / Style / Alignment / Line Spacing / Text Color and View › Formatting Bar, on field text in Browse mode and on objects or the text selected inside a text object in Layout mode (APP-11) | styled field values are stored, drawn and printed; every style acts, also at the insertion point for the next typing, and copies as RTF; every style and justify survives save and reopen (APP-11 v1.2); in Layout mode the object's faces, line spacing and alignments are drawn, printed and kept on save; lowercase, title case, superscript, subscript and highlight are greyed on layout objects, and every face on part of a layout text (🔸 how they are stored); a record holding both members of a pair, Decrease Size and the contents of the *Other…* dialogs are 🔸 |
 | Arrange: group, align, distribute, resize, order, lock, rotate | ✅ | Arrange menu | Group, Ungroup, Add to Group, Remove from Group (a second click selects a member, LAY-14); nested groups untested |
 | Conditional formatting | ✅ | Format › Conditional Formatting… | |
 | Tab order | ✅ | Layouts › Set Tab Order… | as FileMaker: a floating panel and an arrow on each field, popover button and slide control; click the arrows in turn or type a number in one; Add remaining / Remove / Clear All; Browse mode's Tab follows it, looping and skipping hidden fields (LAY-06 §2.2) |
+| Shadows, borders per side, gradients, focus and hover looks | — | Inspector › Appearance; shadow values behind the pencil | drawn in every mode and in PDFs; the Fill choices are None and Solid Color only; not compared with FileMaker's rendering; not counted among the 86 |
 | Object script triggers | ✅ | Format › Set Script Triggers… (and the field context menu), Inspector › Data › Script Triggers | both edit the same triggers: per event a script, parameter and modes; one object selected |
 | Merge fields, symbols, layout calculations | 🟡 | Insert menu; typing `<<Field>>` | every symbol (Other Symbol… lists the `Get` names), Merge Field…, Merge Variable and Layout Calculation… work, at the insertion point or in a new text object; merge fields typed by name work; Layout mode shows symbols by number; « Calcul »'s result type is not stored (🔸) |
 | Guides, Objects pane, format painter, object style copy | 🟡 | View › Objects, Rulers, Guides; Edit, Format menus | Objects pane works; guides dragged from the rulers are saved with the layout, View › Guides › Show Guides; Copy / Paste Object Style, Revert Style Changes and Format Painter (LAY-14); Snap to Guides and Dynamic Guides are on by default (LAY-14 v1.2); Dynamic Guides draws nothing (🔸) |
 | Undo and redo in Layout mode | ✅ | Edit › Undo / Redo | |
-| Page margins and page breaks in Layout mode | 🟡 | View › Page Breaks; Layouts › Layout Setup… › Printing | the printable width of the Print Setup page as a dotted line; no horizontal page lines (🔸 LAY-14); Page Margins greyed as in FileMaker (LAY-14) |
-| Several Inspectors, Accessibility Inspector | 🟡 | View › Inspectors › New Inspector, Accessibility Inspector | floating, in Layout mode, kept across restarts; one extra Inspector; the Accessibility Inspector's values are not stored |
+| Page margins and page breaks in Layout mode | ✅ | View › Page Breaks; Layouts › Layout Setup… › Printing | dotted lines at the printable width and at each printable height of the Print Setup page; Page Margins greyed as in FileMaker |
+| Several Inspectors, Accessibility Inspector | 🟡 | View › Inspectors › New Inspector, Accessibility Inspector | floating, in Layout mode, kept across restarts; one extra Inspector; the Accessibility Inspector's label, title and help are edited, saved and given to screen readers; its "?" button does nothing |
 | Go to another mode from Layout mode | ✅ | View menu; Ctrl+B, Ctrl+F, Ctrl+U | Browse, Find and Preview, after the save question (APP-01 §2.3) |
 
 ### Records
@@ -120,15 +121,15 @@ Bugs the journey found, fixed with it:
 | New, duplicate, delete records | ✅ | Records menu, status toolbar | |
 | Type, commit, revert, undo | ✅ | fields; Records › Commit / Revert; Edit › Undo | |
 | Related records in a portal (creation row, delete a row) | ✅ | portal rows; Records › Delete (Ctrl+E) | Tab stays in the row; lines are validated, committed and reverted with their record |
-| Pick from a value list (pop-up, drop-down, checkboxes…) | ✅ | the field's control | |
+| Pick from a value list (pop-up, drop-down, checkboxes…) | ✅ | the field's control; a drop-down list is also typed in, its list open under it (arrows, Return, Escape, Tab) | Table view's cells have no list; « also display second field » shows the first field only |
 | Form, list and table views | ✅ | View › View as …; status toolbar | Table view's column widths are kept for the session, not in the file |
-| Replace Field Contents, Find/Replace | ✅ | Records › Replace Field Contents…; Edit › Find/Replace (Browse, Find, Layout) | texts and options kept for the session; Layout mode finds text objects, replaces nothing, « Search across / within » greyed; in Find mode the dialog opens but searches nothing (not observed) |
-| Import records (file, folder, XML, ODBC) | 🟡 | File › Import Records (Browse) | add, update matching (each field's menu) and replace into the current table or any other table of the file, or add into « New Table » (named after the source, a field per column, its occurrence and layout; full access only); refused with a message when a value has more than 32 000 repetitions; another file's tables are greyed |
+| Replace Field Contents, Find/Replace | ✅ | Records › Replace Field Contents…; Edit › Find/Replace (Browse, Find, Layout) | the script step asks first when « With dialog » is on; texts and options kept for the session; Layout mode finds text objects, replaces nothing, « Search across / within » greyed; in Find mode the dialog opens but searches nothing (not observed) |
+| Import records (file, folder, XML, ODBC) | 🟡 | File › Import Records (not in Find mode) | add, update matching (each field's menu) and replace into the current table, any other table of the file or a table of another file that can be written, or add into « New Table » (named after the source, a field per column, its occurrence and layout; full access only); another FileMaker file's containers come with their files (not those kept outside it); another file's tables are greyed when that file is closed or read-only; `.xls` is refused, only `.xlsx` is read |
 | Export records | ✅ | File › Export Records… (Browse) | |
-| Insert date, time, user name | 🟡 | Insert menu | Browse, Find and Layout mode (Layout: at the insertion point or in a new text object): all three |
+| Insert date, time, user name | ✅ | Insert menu | Browse, Find and Layout mode (Layout: at the insertion point or in a new text object) |
 | Copy a whole record | ✅ | Edit › Copy with no field active; record context menu › Copy Record | the field objects' values, tab-separated, top to bottom (SCR-12 §2.8) |
 | Find Again, Replace & Find Again, Find Selected | ✅ | Edit › Find/Replace; Ctrl+G, Ctrl+Alt+G, Ctrl+Alt+H | from the selection, tab order then next records, wrapping; calculations searched, replacing in them refused with FileMaker's alert; a match in a calculation is not selected (APP-12) |
-| Spelling | 🟡 | Edit › Spelling | Check Selection / Record / All and Correct Word… (Ctrl+Shift+Y, the word at the insertion point) work in Browse mode; Check Layout… checks the layout's text objects (Replace does not change them, labels are not re-measured) |
+| Spelling | 🟡 | Edit › Spelling | Check Selection / Record / All and Correct Word… (Ctrl+Shift+Y, the word at the insertion point) work in Browse mode; Check Layout… checks the layout's text objects (Replace does not change them, labels are not re-measured); no dictionary is shipped: pick a word list in Select Dictionaries |
 
 ### Find and sort
 
@@ -158,13 +159,13 @@ Bugs the journey found, fixed with it:
 
 | Capability | Status | Where in the UI | Gap |
 |------------|:------:|-----------------|-----|
-| Preview mode | ✅ | View › Preview Mode | |
-| Print | 🟡 | File › Print… (Browse, Preview) | BaseCraft's PDF handed to the OS viewer; its Print dialog picks records being browsed / current / blank and the first page number; printer and copies are the OS viewer's; a Print step's stored paper and orientation are used; greyed in Find and Layout mode (what FileMaker prints there is not specified) |
+| Preview mode | 🟡 | View › Preview Mode | portal rows shown as in the PDF (boxes, field values, merge text and button labels, without data formatting or pictures); layouts wider than the page are cut at the printable width |
+| Print | 🟡 | File › Print… (every mode) | BaseCraft's PDF handed to the OS viewer; its Print dialog picks records being browsed / current / blank and the first page number; printer and copies are the OS viewer's; a Print step's stored paper and orientation are used |
 | Page setup (paper size, orientation) | 🟡 | File › Print Setup…, Preview toolbar | paper (A4, Letter, Legal, A3, A5) and orientation for Preview, Print and PDF; also set by the Print Setup step's stored setup; kept while the file is open, not saved in it; no printer choice or scale |
-| Save records as PDF or Excel | ✅ | File › Save/Send Records As | |
-| Save a copy as XML | ✅ | Tools › Save a Copy as XML… | |
+| Save records as PDF or Excel | ✅ | File › Save/Send Records As | Excel: found set or current record, name row, worksheet, title, subject, author; fields in portals are left out |
+| Save a copy as XML | ✅ | Tools › Save a Copy as XML… | files and catalogues are chosen; analysis details, binary data and one file per catalogue are greyed (not specified) |
 | Snapshot links, send mail or link | 🟡 | File › Save/Send Records As › Snapshot Link…, File › Send › Mail…, File › Open… | a `.fmpsl` of the found set (Browse, Layout, Preview mode) and opening one in a new window with that found set, layout, view, sort and toolbar; Mail… builds `mailto:` URLs for the mail client (typed text or a field's values, one mail or one per record); no SMTP, no attachments, no current-record-only snapshot; Send › Link… greyed (not observed) |
-| Database Design Report | 🟡 | Tools › Database Design Report… | HTML (overview, frameset, navigation, detail page with FileMaker's anchors) or XML (UTF-16 summary and `<file>_fmp12.xml`) for the open full-access files; the report leaves out the options the spec does not detail (field option attributes, privilege set options, layout options, theme styles) |
+| Database Design Report | 🟡 | Tools › Database Design Report… | HTML (overview, frameset, navigation, detail page with FileMaker's anchors) or XML (UTF-16 summary and `<file>_fmp12.xml`) for the open full-access files; the report leaves out the options the spec does not detail (field option attributes, privilege set options, theme styles, occurrence colours) |
 
 ### Other
 
@@ -263,8 +264,6 @@ Left (not bugs, or not fixed here):
 * Under system formats an impossible date (`30/2/1992`) is kept as typed, no alert
   (as observed, V64–V69).
 * A pattern criterion matches whole words (`*e` finds words ending in e, FND-02).
-* A drop-down list is a pick list without typing (FileMaker lets the user type).
-* Strict data type and « On commit » serials are inert in Field Options (not written).
 * Table view column widths are not kept in the file.
 * Sort / Export's source menu reads `Current Layout (“  Name ”)` with FileMaker
   French's spaces in English too; Export's « Output file character set: » is cut.
@@ -300,13 +299,13 @@ What a user now meets, from the analyst's sweep answers:
 
 ## Top gaps
 
-1. ~~No text formatting from the menus~~: done in Browse mode (APP-11), with the formatting bar; Layout mode still uses the Inspector.
+1. ~~No text formatting from the menus~~: done in Browse and Layout mode (APP-11), with the formatting bar.
 2. ~~No Print Setup~~: done (paper and orientation; not saved in the file).
 3. ~~No whole-record copy~~: done (Edit › Copy with no field active).
 4. ~~No Find Again / Replace & Find Again~~: done (APP-12).
 5. ~~Merge Field…, Insert › Picture… and Insert › Field/Control greyed in Layout mode~~:
    done, with Format › Set Script Triggers….
-6. **Partial Manage dialogs**: External Data Sources (ODBC sources not saved, no Import, Replace, Relookup or Delete All on another file's table), Containers
+6. **Partial Manage dialogs**: External Data Sources (ODBC sources not saved, no global fields on another file's table), Containers
    (Transfer Data greyed), Custom Menus (no item moves, an item's action step not kept); Manage Themes done (LAY-04 v1.3).
 
 The full ranked list is [GAPS.md](GAPS.md).
