@@ -3162,7 +3162,9 @@ impl App {
                 st.toggle();
                 calc::functions::set_use_system_formats(st.0);
             }
-            Act::Help(url) => crate::script_ui::open_url(url),
+            Act::Help(url) => {
+                crate::script_ui::open_url(url);
+            }
             Act::About => self.app15.about = true,
             Act::Snapshot => self.save_snapshot(),
             Act::Mail => self.open_mail(),

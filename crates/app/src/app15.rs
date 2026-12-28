@@ -40,6 +40,8 @@ pub struct State {
     /// The colour dialog's *Couleurs personnalisées*, kept for the session.
     pub custom: [Option<[u8; 3]>; 16],
     pub mail: Option<Mail>,
+    /// The dialog's mails, more than one: asked before they open.
+    pub mails: Option<(Mail, Vec<String>)>,
     pub ddr: Option<crate::ddr::Dialog>,
 }
 
@@ -315,32 +317,6 @@ pub struct Mail {
     pub parts: [Part; 5],
 }
 
-/// Percent-encodes a `mailto:` part.
-fn url_escape(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'@' => {
-                (b as char).to_string()
-            }
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
-}
-
-/// A `mailto:` URL of `[to, cc, bcc, subject, body]`.
-pub fn mailto(p: &[String; 5]) -> String {
-    let q: Vec<String> = [("cc", 1), ("bcc", 2), ("subject", 3), ("body", 4)]
-        .into_iter()
-        .filter(|(_, i)| !p[*i].is_empty())
-        .map(|(k, i)| format!("{k}={}", url_escape(&p[i])))
-        .collect();
-    let mut url = format!("mailto:{}", url_escape(&p[0]));
-    if !q.is_empty() {
-        url = format!("{url}?{}", q.join("&"));
-    }
-    url
-}
-
 impl Mail {
     /// The URLs Send hands to the OS: one for the current record, or one
     /// per record found. `value(field, record)` reads a field.
@@ -365,7 +341,7 @@ impl Mail {
             Some(f) => r.map(|r| value(f, r)).unwrap_or_default(),
             None => p.text.clone(),
         };
-        let one = |r: Option<usize>| mailto(&self.parts.clone().map(|p| text(&p, r)));
+        let one = |r: Option<usize>| script::mailto(&self.parts.clone().map(|p| text(&p, r)));
         if records.is_empty() {
             return vec![one(None)];
         }
@@ -621,6 +597,7 @@ impl App {
         self.about_ui(ctx);
         self.color_ui(ctx);
         self.mail_ui(ctx);
+        self.mails_ui(ctx);
         self.ddr_ui(ctx);
     }
 
@@ -1036,13 +1013,65 @@ impl App {
         }
         match done {
             Some(true) => {
-                for u in self.mail_urls(&m) {
-                    crate::script_ui::open_url(&u);
+                let urls = self.mail_urls(&m);
+                if urls.len() > 1 {
+                    self.app15.mails = Some((m, urls));
+                } else {
+                    self.open_mails(m, &urls);
                 }
             }
             Some(false) => {}
             None => self.app15.mail = Some(m),
         }
+    }
+
+    /// Several mails: each opens a window of the mail client, so ask
+    /// first (🔸 BaseCraft's own); Cancel goes back to the dialog.
+    fn mails_ui(&mut self, ctx: &egui::Context) {
+        let Some((_, urls)) = &self.app15.mails else {
+            return;
+        };
+        let n = urls.len();
+        let msg = if crate::i18n::french() {
+            format!(
+                "Créer {n} courriers électroniques ? Chacun ouvre une fenêtre du client de messagerie."
+            )
+        } else {
+            format!("Create {n} emails? Each one opens a window of the e-mail client.")
+        };
+        let hit = crate::wpf::alert(
+            ctx,
+            "app15_mails",
+            [367.0, 172.0],
+            (&msg, [61.0, 41.0]),
+            None,
+            &[
+                (l("Créer", "Create"), [218.0, 139.0, 70.0, 22.0]),
+                (l("Annuler", "Cancel"), [296.0, 139.0, 60.0, 22.0]),
+            ],
+        );
+        let Some(i) = hit else { return };
+        let Some((m, urls)) = self.app15.mails.take() else {
+            return;
+        };
+        if i == 0 {
+            self.open_mails(m, &urls);
+        } else {
+            self.app15.mail = Some(m);
+        }
+    }
+
+    /// Hands `urls`, the mails of `m`, to the mail client. When one is
+    /// too long none is, and the dialog comes back with its text.
+    fn open_mails(&mut self, m: Mail, urls: &[String]) {
+        use crate::script_ui::{MAX_URL, open_url, url_refused};
+        let fit = urls.iter().all(|u| u.len() <= MAX_URL);
+        if !fit || !urls.iter().all(|u| open_url(u)) {
+            self.error = Some(url_refused());
+            self.app15.mail = Some(m);
+            return;
+        }
+        self.steps_ui.opened = urls.last().cloned();
     }
 
     /// The `mailto:` URLs of dialog `m` on this window's records.
@@ -1151,6 +1180,52 @@ mod tests {
         assert!(h.query_by_label("BaseCraft").is_some());
     }
 
+    /// One mail per record: nothing opens before « Create »; Cancel goes
+    /// back to the dialog as it was. One mail opens at once.
+    #[test]
+    fn several_mails_ask_first() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = crate::ui_tests::harness_for(crate::ui_tests::shop_app());
+        h.run_steps(3);
+        let t = h.state().table().unwrap();
+        let o = h.state().occ().unwrap();
+        let d = h.state_mut().doc.as_mut().unwrap();
+        while d.db.table(t).unwrap().records.len() < 3 {
+            d.db.new_record(t).unwrap();
+        }
+        h.state_mut().found.insert(o, vec![0, 1, 2]);
+        let mut m = Mail {
+            multiple: true,
+            ..Mail::default()
+        };
+        m.parts[0].text = "a@b.c".into();
+        h.state_mut().app15.mail = Some(m);
+        for button in [l("Annuler", "Cancel"), l("Créer", "Create")] {
+            h.run_steps(2);
+            h.get_by_label(l("Envoyer", "Send")).click();
+            h.run_steps(3);
+            assert!(h.state().app15.mail.is_none());
+            assert_eq!(h.state().app15.mails.as_ref().unwrap().1.len(), 3);
+            assert!(h.state().steps_ui.opened.is_none());
+            h.get_by_label(button).click();
+            h.run_steps(3);
+            assert!(h.state().app15.mails.is_none());
+        }
+        assert!(h.state().app15.mail.is_none());
+        assert_eq!(h.state().steps_ui.opened.as_deref(), Some("mailto:a@b.c"));
+        // Too long for a command line: said, and the text not lost.
+        let mut m = Mail::default();
+        m.parts[4].text = "é".repeat(6000);
+        h.state_mut().app15.mail = Some(m);
+        h.run_steps(2);
+        h.get_by_label(l("Envoyer", "Send")).click();
+        h.run_steps(3);
+        assert!(h.state().error.is_some());
+        let m = h.state().app15.mail.as_ref().unwrap();
+        assert_eq!(m.parts[4].text.chars().count(), 6000);
+        assert_eq!(h.state().steps_ui.opened.as_deref(), Some("mailto:a@b.c"));
+    }
+
     #[test]
     fn mail_urls() {
         let mut m = Mail::default();
@@ -1178,7 +1253,7 @@ mod tests {
         m.multiple = false;
         assert_eq!(
             m.urls(&[0, 1], Some(1), &v),
-            ["mailto:u0@x.y7%2Cu1@x.y7?subject=Hi%20there"]
+            ["mailto:u0@x.y7,u1@x.y7?subject=Hi%20there"]
         );
     }
 }

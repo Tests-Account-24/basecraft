@@ -895,19 +895,7 @@ impl Engine {
                         None => String::new(),
                     })
                 };
-                let to = part(0)?;
-                let q: Vec<String> = [("cc", 1), ("bcc", 2), ("subject", 3), ("body", 4)]
-                    .into_iter()
-                    .filter_map(|(k, i)| match part(i) {
-                        Ok(v) if !v.is_empty() => Some(Ok(format!("{k}={}", url_escape(&v)))),
-                        Ok(_) => None,
-                        Err(e) => Some(Err(e)),
-                    })
-                    .collect::<Result<_, u32>>()?;
-                let mut url = format!("mailto:{}", url_escape(&to));
-                if !q.is_empty() {
-                    url = format!("{url}?{}", q.join("&"));
-                }
+                let url = mailto(&[part(0)?, part(1)?, part(2)?, part(3)?, part(4)?]);
                 ui(UiRequest::OpenUrl { url, dialog })
             })(),
             GET_FOLDER_PATH => (|| {
@@ -1970,6 +1958,44 @@ fn layout_fields(host: &mut dyn Host) -> Vec<FieldRef> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The `mailto:` URL (RFC 6068) of `[to, cc, bcc, subject, body]`.
+/// Addresses are separated by commas; 🔸 semicolons and returns between
+/// them are read as such too. The message's returns are CR LF, the
+/// subject has none.
+pub fn mailto(p: &[String; 5]) -> String {
+    let addresses = |s: &str| {
+        let mut quoted = false;
+        s.split(|c: char| {
+            quoted ^= c == '"';
+            !quoted && matches!(c, ',' | ';' | '\r' | '\n')
+        })
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(url_escape)
+        .collect::<Vec<_>>()
+        .join(",")
+    };
+    let lines = |s: &str, end: &str| {
+        let s = s.replace("\r\n", "\r").replace('\n', "\r");
+        url_escape(&s.replace('\r', end))
+    };
+    let q: Vec<String> = [
+        ("cc", addresses(&p[1])),
+        ("bcc", addresses(&p[2])),
+        ("subject", lines(&p[3], " ")),
+        ("body", lines(&p[4], "\r\n")),
+    ]
+    .into_iter()
+    .filter(|(_, v)| !v.is_empty())
+    .map(|(k, v)| format!("{k}={v}"))
+    .collect();
+    let to = addresses(&p[0]);
+    if q.is_empty() {
+        return format!("mailto:{to}");
+    }
+    format!("mailto:{to}?{}", q.join("&"))
 }
 
 /// Percent-encodes a `mailto:` part.

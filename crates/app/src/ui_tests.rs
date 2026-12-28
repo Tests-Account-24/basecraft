@@ -2415,19 +2415,28 @@ fn stored_page_setup_steps() {
     let media = b"/MediaBox [ 0 0 792 612 ]";
     assert!(b.windows(media.len()).any(|w| w == media));
     assert_eq!(setup(&h), print::PageSetup::default());
-    // Print Setup, no dialog: A5 for the file. An unknown paper: no change.
+    // Print Setup, no dialog: A5 for the file. A paper of no known name
+    // is kept as it is; no paper at all: no change.
     let a5 = print::PageSetup {
         size: 4,
-        landscape: false,
+        ..Default::default()
     };
     run(&mut h, step(42, 0x80, 420.0, 595.0));
     assert_eq!(setup(&h), a5);
-    run(&mut h, step(42, 0x80, 300.0, 300.0));
+    run(&mut h, step(42, 0x80, 0.0, 300.0));
     assert_eq!(setup(&h), a5);
+    run(&mut h, step(42, 0, 400.0, 300.0));
+    assert!(h.query_all_by_value("300 × 400 pt").next().is_some());
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let paper = setup(&h).paper([12.0; 4]);
+    assert_eq!((paper.width, paper.height), (400.0, 300.0));
+    run(&mut h, step(42, 0x80, 420.0, 595.0));
     // With dialog: it opens on the stored setup.
     let a3 = print::PageSetup {
         size: 3,
         landscape: true,
+        ..Default::default()
     };
     for (button, after) in [(crate::script_ui::t("Cancel"), a5), ("OK", a3)] {
         run(&mut h, step(42, 0, 1191.0, 842.0));

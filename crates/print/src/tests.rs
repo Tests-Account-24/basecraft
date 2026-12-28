@@ -826,14 +826,24 @@ fn page_setup_paper() {
     let letter = PageSetup {
         size: 1,
         landscape: true,
+        ..PageSetup::default()
     };
     for (setup, media) in [
         (PageSetup::default(), "[ 0 0 595 842 ]"),
         (letter, "[ 0 0 792 612 ]"),
+        (PageSetup::of_size(300.0, 200.0).unwrap(), "[ 0 0 300 200 ]"),
     ] {
         let paper = setup.paper([12.0; 4]);
         let (bytes, _) = pdf(&db, &Charts::new(), 1, &[0], &[], &paper, None).unwrap();
         assert!(has(&bytes, media), "{media}");
+    }
+    for (w, h) in [
+        (10.0, 500.0),
+        (500.0, 20_000.0),
+        (f64::NAN, 500.0),
+        (500.0, f64::NAN),
+    ] {
+        assert_eq!(PageSetup::of_size(w, h), None, "{w} {h}");
     }
 }
 

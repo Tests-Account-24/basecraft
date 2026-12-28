@@ -72,12 +72,16 @@ impl Paper {
 /// height in points, portrait). A4 first: the default (PRN-01 §2.3,
 /// VIS-34). ponytail: the system dialog lists what the printer offers;
 /// BaseCraft names no printer, so this list is fixed.
-pub const PAPER_SIZES: [(&str, &str, f64, f64); 5] = [
+pub const PAPER_SIZES: [(&str, &str, f64, f64); 9] = [
     ("A4", "A4", 595.0, 842.0),
     ("Lettre", "Letter", 612.0, 792.0),
     ("Légal", "Legal", 612.0, 1008.0),
     ("A3", "A3", 842.0, 1191.0),
     ("A5", "A5", 420.0, 595.0),
+    ("A6", "A6", 298.0, 420.0),
+    ("B5 (JIS)", "B5 (JIS)", 516.0, 729.0),
+    ("Exécutive", "Executive", 522.0, 756.0),
+    ("Tabloïd", "Tabloid", 792.0, 1224.0),
 ];
 
 /// File › Print Setup… (PRN-01 v1.9 §2.8): *Papier › Taille* and
@@ -87,13 +91,17 @@ pub const PAPER_SIZES: [(&str, &str, f64, f64); 5] = [
 pub struct PageSetup {
     /// Index into [`PAPER_SIZES`].
     pub size: usize,
+    /// Another paper, stored by a step: its short and long sides in
+    /// points, in place of `size`.
+    pub custom: Option<(u16, u16)>,
     /// *Paysage*.
     pub landscape: bool,
 }
 
 impl PageSetup {
     /// The setup of a paper `width` × `height` points, wider than tall
-    /// being landscape; `None` when no [`PAPER_SIZES`] is within 2 points.
+    /// being landscape: the [`PAPER_SIZES`] within 2 points, or a custom
+    /// paper. `None` for one under an inch or over a PDF page (200 inches).
     pub fn of_size(width: f64, height: f64) -> Option<Self> {
         let landscape = width > height;
         let (w, h) = if landscape {
@@ -103,14 +111,32 @@ impl PageSetup {
         };
         let size = PAPER_SIZES
             .iter()
-            .position(|p| (p.2 - w).abs() <= 2.0 && (p.3 - h).abs() <= 2.0)?;
-        Some(Self { size, landscape })
+            .position(|p| (p.2 - w).abs() <= 2.0 && (p.3 - h).abs() <= 2.0);
+        if size.is_none() && !(w >= 72.0 && h <= 14_400.0) {
+            return None;
+        }
+        Some(Self {
+            size: size.unwrap_or(0),
+            custom: size.is_none().then(|| (w.round() as u16, h.round() as u16)),
+            landscape,
+        })
+    }
+
+    /// The paper's name in the dialog.
+    pub fn name(self, french: bool) -> String {
+        let p = PAPER_SIZES[self.size.min(PAPER_SIZES.len() - 1)];
+        match self.custom {
+            Some((w, h)) => format!("{w} × {h} pt"),
+            None if french => p.0.into(),
+            None => p.1.into(),
+        }
     }
 
     /// The page, with `margins` (top, right, bottom, left) for its
     /// printable area.
     pub fn paper(self, margins: [f64; 4]) -> Paper {
-        let (_, _, width, height) = PAPER_SIZES[self.size.min(PAPER_SIZES.len() - 1)];
+        let (_, _, w, h) = PAPER_SIZES[self.size.min(PAPER_SIZES.len() - 1)];
+        let (width, height) = self.custom.map_or((w, h), |c| (c.0.into(), c.1.into()));
         let p = Paper {
             width,
             height,
