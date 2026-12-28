@@ -1101,8 +1101,11 @@ impl App {
                     d.db.layouts = ls;
                     design::reload_layouts(d);
                     // Unsaved Layout mode edits (a flush) stay.
-                    if let Some(ds) = self.designer.as_mut().filter(|ds| !ds.changed()) {
-                        ds.reloaded(d);
+                    if let Some(ds) = self.designer.as_mut() {
+                        ds.note_file_ids(d);
+                        if !ds.changed() {
+                            ds.reloaded(d);
+                        }
                     }
                 }
             }

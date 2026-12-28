@@ -120,7 +120,9 @@ pub fn speak(
         let hidden = if find {
             objects::hidden_in_find(&doc.db, layout, l, c)
         } else {
-            print::objects::hidden(&doc.db, l, c)
+            // Or with what holds it.
+            let up = |x: &&LayoutObject| layout.objects.iter().find(|p| Some(p.id) == x.parent);
+            std::iter::successors(Some(l), up).any(|x| print::objects::hidden(&doc.db, x, c))
         };
         let text = (!hidden).then(|| words(l, to, rec))?;
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");

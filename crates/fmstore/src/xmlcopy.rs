@@ -1860,9 +1860,15 @@ impl Ctx<'_> {
                 let t: String = chars[(*from as usize).min(to)..to].iter().collect();
                 x.el("Style", &[], |x| {
                     x.cdata("Data", &[], &self.shown(o, &t));
-                    // A run alone that sets nothing has the object's face.
+                    // A run alone that sets nothing, but a font, has the
+                    // object's face.
+                    let mut one = own;
+                    if c.has(mask::FONT) {
+                        one.set_mask(mask::FONT);
+                        one.set_font(c.font());
+                    }
                     let alone = runs.len() == 1 && c.mask() & !mask::FONT == 0;
-                    write(x, if alone { &own } else { c });
+                    write(x, if alone { &one } else { c });
                 });
             }
         });

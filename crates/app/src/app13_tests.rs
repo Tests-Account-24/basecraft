@@ -655,3 +655,36 @@ fn accessibility_of_fields_without_an_editor() {
         );
     }
 }
+
+/// A label hidden with the group it is in is not told either: the title
+/// names the field.
+#[test]
+fn a_label_in_a_hidden_group_is_not_told() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    for (hide, name, other) in [("0", "pc", "Title"), ("1", "Title", "pc")] {
+        let mut app = labelled();
+        let d = app.doc.as_ref().unwrap();
+        let c = |s: &str| Some(design::objects::compile(d, s).unwrap());
+        let (hide, title) = (c(hide), c("\"Title\""));
+        let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+        let label = l.objects.iter_mut().find(|o| o.id == 103).unwrap();
+        let mut group = label.clone();
+        label.parent = Some(104);
+        let b = &mut label.bounds;
+        (b.right, b.bottom) = (b.right - b.left, b.bottom - b.top);
+        (b.left, b.top) = (0.0, 0.0);
+        (group.id, group.kind, group.text) = (104, fmstore::layouts::OBJ_GROUP, None);
+        group.hide = hide;
+        l.objects.push(group);
+        l.objects
+            .iter_mut()
+            .find(|o| o.id == 100)
+            .unwrap()
+            .acc_title = title;
+        let mut h = crate::ui_tests::harness_for(app);
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::TextInput, name);
+        assert!(h.query_by_label(other).is_none(), "{other}");
+    }
+}
