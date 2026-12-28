@@ -745,6 +745,37 @@ pub(crate) mod tests {
         }
     }
 
+    /// Hand-made snippets: popover buttons in one another as deep as the XML
+    /// reader goes, numbers past what a layout holds, an empty bar.
+    #[test]
+    fn odd_popovers_and_bars() {
+        let _one = ONE.lock();
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        let wrap = |s: &str| {
+            format!(r#"<fmxmlsnippet type="LayoutObjectList"><Layout>{s}</Layout></fmxmlsnippet>"#)
+        };
+        for kind in ["PopoverButton", "Popover"] {
+            let open = format!(r#"<Object type="{kind}" key="1"><PopoverObj>"#);
+            let deep = open.repeat(490) + &"</PopoverObj></Object>".repeat(490);
+            let xml = format!(r#"<Object type="PopoverButton" key="1">{deep}</Object>"#);
+            // The button and its popover; what is in the popover is not one.
+            assert_eq!(paste_layout(&mut ds, d, &wrap(&xml)), 2, "{kind}");
+        }
+        let b = r#"<Bounds top="1e300" left="-1e300" bottom="NaN" right="inf"/>"#;
+        let max = u64::MAX;
+        let xml = format!(
+            r#"<Object type="ButtonBar" key="4">{b}<ButtonBarObj flags="{max}"/></Object><Object type="PopoverButton" key="1">{b}<PopoverButtonObj><Object type="Popover" key="2">{b}<PopoverObj flags="{max}" position="{max}" key="1"/></Object></PopoverButtonObj></Object>"#
+        );
+        assert_eq!(paste_layout(&mut ds, d, &wrap(&xml)), 3);
+        for o in &ds.layout.objects {
+            let b = &o.bounds;
+            let sides = [b.top, b.left, b.bottom, b.right];
+            assert!(sides.iter().all(|v| v.abs() <= 32_767.0), "{b:?}");
+        }
+    }
+
     /// LAY-09 v1.4 §2.4, v1.5 §2.5 (P06): a text object pasted as layout
     /// XML without `<TextObj flags="8">` is stored as given, bit 08 clear,
     /// and is drawn literally; with it, `{{NuméroPage}}` is stored as
