@@ -251,6 +251,126 @@ fn menu(h: &mut Harness<'_, App>, top: &str, item: &str) {
     h.run_steps(4);
 }
 
+/// `bills` with auto-enter calculations on Nom, `nR` replacing the
+/// existing value and `nK` not, and on nothing: `uR` and `uK`; on Lines,
+/// `lR` on Item.
+fn with_autos(mut app: App) -> App {
+    let d = app.doc.as_mut().unwrap();
+    let id = |d: &Doc, n: &str| d.db.tables.iter().find(|t| t.name == n).unwrap().id;
+    let (b, l) = (id(d, "Bills"), id(d, "Lines"));
+    for (t, n, c, replace) in [
+        (b, "nR", "Nom & \"|x\"", true),
+        (b, "nK", "Nom & \"|x\"", false),
+        (b, "uR", "Get ( UUID )", true),
+        (b, "uK", "Get ( UUID )", false),
+        (l, "lR", "Item & Get ( RecordID )", true),
+    ] {
+        let mut f = FieldSpec::new(n, DataType::Text);
+        f.auto_enter.calculation = Some(c.into());
+        f.auto_enter.replace_existing = replace;
+        let f = d.db.add_field(&mut d.file, t, &f).unwrap();
+        for r in 0..d.db.table(t).unwrap().records.len() {
+            d.db.set_values(t, r, &[(f, "old".into())]);
+        }
+    }
+    app
+}
+
+/// SCH-03 v1.5 §2.9, O58, O59 typed in Form and Table view: a field
+/// emptied empties the calculation that replaces, one only typed into and
+/// emptied again does not.
+#[test]
+fn typing_a_field_empty_empties_what_follows_it() {
+    for view in [View::Form, View::Table] {
+        let mut h = run(with_autos(no_portal(bills(1, 0, 1))));
+        h.state_mut().set_view(view);
+        h.run_steps(3);
+        if view == View::Form {
+            enter(&mut h, 100, 0);
+        } else {
+            press_input(&mut h, "B1");
+        }
+        let now =
+            |h: &Harness<'_, App>| ["Nom", "nR", "nK"].map(|f| values(h, "Bills", f).remove(0));
+        let clear = |h: &mut Harness<'_, App>| {
+            h.key_press_modifiers(M::COMMAND, Key::A);
+            h.run_steps(1);
+            key(h, Key::Delete);
+        };
+        let back = |h: &mut Harness<'_, App>| {
+            h.key_press_modifiers(M::SHIFT, Key::Tab);
+            h.run_steps(4);
+        };
+        retype(&mut h, "C");
+        key(&mut h, Key::Tab);
+        assert_eq!(now(&h), ["C", "C|x", "old"], "{view:?}");
+        back(&mut h);
+        clear(&mut h);
+        key(&mut h, Key::Tab);
+        assert_eq!(now(&h), ["", "", "old"], "{view:?}");
+        // Emptied, left for the Edit menu, undone there: it comes back.
+        if view == View::Form {
+            back(&mut h);
+            typed(&mut h, "C");
+            key(&mut h, Key::Tab);
+            back(&mut h);
+            clear(&mut h);
+            menu(&mut h, tr("Edit"), "Undo");
+            assert_eq!(now(&h), ["C", "C|x", "old"]);
+            enter(&mut h, 100, 0);
+            clear(&mut h);
+            key(&mut h, Key::Tab);
+            assert_eq!(now(&h), ["", "", "old"]);
+        }
+        // A value of its own, then Nom typed and emptied in one go.
+        let d = h.state_mut().doc.as_mut().unwrap();
+        let t = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+        let (t, f) = (t.id, t.field_by_name("nR").unwrap().id);
+        d.db.set_values(t, 0, &[(f, "mine".into())]);
+        back(&mut h);
+        typed(&mut h, "a");
+        clear(&mut h);
+        key(&mut h, Key::Tab);
+        assert_eq!(now(&h), ["", "mine", "old"], "{view:?}");
+        back(&mut h);
+        typed(&mut h, "D");
+        key(&mut h, Key::Tab);
+        assert_eq!(now(&h), ["D", "D|x", "old"], "{view:?}");
+    }
+}
+
+/// Clicks the text input holding `s`.
+fn press_input(h: &mut Harness<'_, App>, s: &str) {
+    let at = h
+        .query_all_by_role(Role::TextInput)
+        .find(|n| n.accesskit_node().value().as_deref() == Some(s))
+        .map(|n| n.rect().center());
+    press(h, at.expect("an input with the text"));
+    h.run_steps(3);
+}
+
+/// SCH-03 v1.5 §2.9, O56 with Ctrl+D, on the record and on a portal row;
+/// Revert Record takes the copy out and leaves the original.
+#[test]
+fn ctrl_d_evaluates_what_replaces() {
+    let mut h = run(with_autos(bills(1, 2, 4)));
+    let all = |h: &Harness<'_, App>| ["nR", "nK", "uR", "uK"].map(|f| values(h, "Bills", f));
+    let was = all(&h);
+    ctrl(&mut h, Key::D);
+    let is = all(&h).map(|v| v[1].clone());
+    assert_eq!([&is[0], &is[1], &is[3]], ["B1|x", "old", "old"]);
+    assert!(is[2].len() == 36, "{is:?}");
+    h.state_mut().revert_record();
+    h.run_steps(3);
+    assert_eq!(all(&h), was);
+    enter(&mut h, 111, 1);
+    ctrl(&mut h, Key::D);
+    let ids = &h.state().doc.as_ref().unwrap().db;
+    let lines = ids.tables.iter().find(|t| t.name == "Lines").unwrap();
+    let copy = format!("L2{}", lines.records[2].id);
+    assert_eq!(values(&h, "Lines", "lR"), ["old", "old", &copy]);
+}
+
 /// Tab in List view's third row goes to that row's next field.
 #[test]
 fn list_view_tab_stays_in_its_record() {

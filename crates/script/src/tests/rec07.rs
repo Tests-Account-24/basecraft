@@ -545,6 +545,66 @@ fn rec06_duplicate_open_record() {
     );
 }
 
+/// SCH-03 v1.5 §2.9 by script steps: a name emptied in a transaction
+/// empties the calculation that replaces, the revert gives both back;
+/// Duplicate Record evaluates it on the copy, whose revert leaves the
+/// original as it was.
+#[test]
+fn sch03_auto_enter_on_duplicate_and_emptied() {
+    const NR: u32 = 20;
+    const NK: u32 = 21;
+    const GR: u32 = 22;
+    const GK: u32 = 23;
+    let mut h = TestHost::new(PEOPLE);
+    let o = Options::PLAIN.with_auto_calc(true);
+    let calc = |id, name, src: &str, replace| {
+        let mut f = field_def(id, name, 1, 1, o.with_calc_replaces(replace));
+        f.auto_calc = Some(src.into());
+        f
+    };
+    h.db.tables[0].fields.extend([
+        calc(NR, "nR", "Name & \"|x\"", true),
+        calc(NK, "nK", "Name & \"|x\"", false),
+        calc(GR, "gR", "Get ( RecordID )", true),
+        calc(GK, "gK", "Get ( RecordID )", false),
+    ]);
+    let of = |h: &TestHost, r: usize| {
+        let v = &h.db.tables[0].records[r].values;
+        [NAME, NR, NK, GR, GK].map(|f| v.get(&f).cloned().unwrap_or_default())
+    };
+    let first = h.db.tables[0].records[0].id.to_string();
+    let v = [(GR, first.clone()), (GK, first.clone())];
+    h.db.tables[0].records[0].values.extend(v);
+    let s = vec![goto(&h, "1"), set_field(NAME, "\"C\""), plain(id::COMMIT)];
+    go(&mut h, s);
+    let was = of(&h, 0);
+    assert_eq!(was, ["C", "C|x", "C|x", &first, &first]);
+    let empty = || set_field(NAME, "\"\"");
+    go(&mut h, vec![goto_1(), open(), empty(), revert()]);
+    assert_eq!(of(&h, 0), was);
+    // The copy, then its revert.
+    let dup = || plain(id::DUPLICATE_RECORD);
+    let n = h.db.tables[0].records.len();
+    go(&mut h, vec![goto_1(), dup(), plain(id::REVERT_RECORD)]);
+    assert_eq!((h.db.tables[0].records.len(), of(&h, 0)), (n, was));
+    go(&mut h, vec![goto_1(), dup(), plain(id::COMMIT)]);
+    let copy = h.db.tables[0].records[n].id.to_string();
+    assert_eq!(of(&h, n), ["C", "C|x", "C|x", &copy, &first]);
+    go(&mut h, vec![goto_1(), open(), empty(), commit()]);
+    assert_eq!(of(&h, 0), ["", "", "C|x", &first, &first]);
+}
+
+fn goto_1() -> Step {
+    step(
+        id::GO_TO_RECORD,
+        StepParams::GoToRecord {
+            dest: RecordDest::First,
+            exit_after_last: false,
+            dialog: false,
+        },
+    )
+}
+
 /// `vD`: a number validated « only during data entry » to 1–10, without
 /// override (REC-07 v1.3 §2.10).
 const VD: u32 = 14;

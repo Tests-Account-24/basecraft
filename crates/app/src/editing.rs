@@ -377,7 +377,14 @@ impl App {
         let Some(s) = d.db.table_mut(t, rec).and_then(|x| x.raw_mut(rec, key)) else {
             return;
         };
-        *s = text;
+        if field_here(ctx) == Some((t, rec, key)) {
+            // Set when the field is left, as what is typed.
+            crate::note_modified(ctx, (t, rec, key), s.clone());
+            *s = text;
+        } else {
+            // Opening the Edit menu had left it.
+            d.db.set_values(t, rec, &[(key, text)]);
+        }
         d.db.touch(t, rec);
         self.changed(t);
         self.editing = self.layout_record().or(Some((t, rec)));

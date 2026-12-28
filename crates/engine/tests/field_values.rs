@@ -164,46 +164,209 @@ fn auto_enter_waits_for_its_fields() {
     }
 }
 
-/// Duplicate Record: the copy keeps what it does not evaluate again, and
-/// what it evaluates sees its own values.
-#[test]
-fn duplicate_keeps_auto_entered_values() {
+/// SCH-03 v1.5 §2.9: `Nom`, then `uR` `uK` `iR` `iK` `tR` `tK` `nR` `nK`
+/// `gR` `gK` (R replaces the existing value, K does not) and `nA` (R,
+/// always evaluated), then `more`.
+fn du(more: &[FieldSpec]) -> (Database, u32, Vec<u32>) {
     let (mut file, mut db, t) = new_file();
-    let mut id = FieldSpec::new("Id", DataType::Number);
-    id.auto_enter.serial = Some("1".into());
-    let f = add(
-        &mut db,
-        &mut file,
-        t,
-        &[
-            id,
-            FieldSpec::new("First", DataType::Text),
-            FieldSpec::new("Last", DataType::Text),
-            auto("Full", DataType::Text, "First & \" \" & Last", true),
-            auto("Once", DataType::Text, "First & \"!\"", false),
-            auto("Uuid", DataType::Text, "Get ( UUID )", false),
-            auto("Code", DataType::Text, "\"C\" & Id", false),
-            auto("Trimmed", DataType::Text, "Trim ( Self )", true),
-            auto("Key", DataType::Text, "Get ( UUID ) /* itself */", false),
-            auto("Myself", DataType::Text, "Get ( UUID ) & \"-self\"", true),
-        ],
-    );
-    let r = db.new_record(t).unwrap();
-    db.set_values(t, r, &[(f[1], "Ada".into()), (f[2], "Lovelace".into())]);
-    db.set_values(t, r, &[(f[4], "by hand".into())]);
-    db.set_values(t, r, &[(f[7], "typed".into())]);
-    assert_eq!(raw(&db, t, r, f[6]), "C1");
-    let c = db.duplicate_record(t, r).unwrap();
-    assert_eq!(raw(&db, t, c, f[0]), "2");
-    assert_eq!(raw(&db, t, c, f[3]), "Ada Lovelace");
-    assert_eq!(raw(&db, t, c, f[4]), "by hand");
-    assert_eq!(raw(&db, t, c, f[6]), "C2");
-    assert_eq!(raw(&db, t, c, f[7]), "typed");
-    // `Self` in a comment or a text is not the field's value.
-    for i in [5, 8, 9] {
-        let uuid = raw(&db, t, c, f[i]);
-        assert!(!uuid.is_empty() && uuid != raw(&db, t, r, f[i]), "{i}");
+    let mut specs = vec![FieldSpec::new("Nom", DataType::Text)];
+    for (n, c) in [
+        ("u", "Get ( UUID )"),
+        ("i", "If ( IsEmpty ( Self ) ; Get ( UUID ) ; Self )"),
+        ("t", "Trim ( Self )"),
+        ("n", "Nom & \"|x\""),
+        ("g", "Get ( RecordID )"),
+    ] {
+        for (k, replace) in [("R", true), ("K", false)] {
+            specs.push(auto(&format!("{n}{k}"), DataType::Text, c, replace));
+        }
     }
+    let mut na = auto("nA", DataType::Text, "Nom & \"|x\"", true);
+    na.auto_enter.always_evaluate = true;
+    specs.push(na);
+    specs.extend_from_slice(more);
+    let f = add(&mut db, &mut file, t, &specs);
+    (db, t, f)
+}
+
+/// O56, O57: on a duplicate, what replaces the existing value is evaluated
+/// on the copied values, the rest is the original's.
+#[test]
+fn o56_o57_auto_enter_calculations_on_a_duplicate() {
+    let (mut db, t, f) = du(&[]);
+    let r = db.new_record(t).unwrap();
+    let id = |db: &Database, r: usize| db.table(t).unwrap().records[r].id.to_string();
+    db.set_values(t, r, &[(f[0], "A".into())]);
+    for (i, v) in [(3, "keep"), (4, "keep"), (5, "  ab  "), (6, "  ab  ")] {
+        db.set_values(t, r, &[(f[i], v.into())]);
+    }
+    let c = db.duplicate_record(t, r).unwrap();
+    let of = |db: &Database, r: usize| f.iter().map(|f| raw(db, t, r, *f)).collect::<Vec<_>>();
+    let (was, is) = (of(&db, r), of(&db, c));
+    assert!(!is[1].is_empty() && is[1] != was[1]);
+    assert_eq!(is[2], was[2]);
+    let own = id(&db, c);
+    let want = [
+        "keep",
+        "keep",
+        "ab",
+        "  ab  ",
+        "A|x",
+        "A|x",
+        &own,
+        &id(&db, r),
+        "A|x",
+    ];
+    assert_eq!(is[3..], want);
+    // O57: the UUIDs of the creation.
+    let r = db.new_record(t).unwrap();
+    db.set_values(t, r, &[(f[0], "B".into())]);
+    let c = db.duplicate_record(t, r).unwrap();
+    let (was, is) = (of(&db, r), of(&db, c));
+    assert!(!was[3].is_empty() && !was[4].is_empty());
+    assert_eq!(is[2..5], was[2..5]);
+    assert!(is[1] != was[1]);
+    assert_eq!(is[9..11], [id(&db, c), id(&db, r)]);
+}
+
+/// O58 to O60: `Nom` emptied, set again, and the duplicate in between.
+#[test]
+fn o58_o60_the_referenced_field_becomes_empty() {
+    let (mut db, t, f) = du(&[]);
+    let r = db.new_record(t).unwrap();
+    let n = |db: &Database, r| [7, 8, 11].map(|i| raw(db, t, r, f[i]));
+    db.set_values(t, r, &[(f[0], "C".into())]);
+    db.set_values(t, r, &[(f[0], String::new())]);
+    assert_eq!(n(&db, r), ["", "C|x", "|x"], "O58");
+    let c = db.duplicate_record(t, r).unwrap();
+    assert_eq!(n(&db, c), ["", "C|x", "|x"], "O60");
+    db.set_values(t, r, &[(f[0], "D".into())]);
+    assert_eq!(n(&db, r), ["D|x", "C|x", "D|x"], "O59");
+}
+
+/// Nothing but a field that becomes empty empties another: not one that
+/// was empty, nor a later repetition, nor a value given with it, nor (🔸)
+/// a calculation on `Self`.
+#[test]
+fn a_typed_value_is_not_emptied() {
+    let (mut db, t, f) = du(&[
+        auto(
+            "Kept",
+            DataType::Text,
+            "If ( IsEmpty ( Nom ) ; Self ; Nom )",
+            true,
+        ),
+        FieldSpec::new("Suite", DataType::Text),
+        auto("Two", DataType::Text, "Nom & Suite", true),
+    ]);
+    let r = db.new_record(t).unwrap();
+    let set = |db: &mut Database, v: &[(u32, &str)]| {
+        let v: Vec<_> = v.iter().map(|(k, v)| (*k, v.to_string())).collect();
+        db.set_values(t, r, &v);
+    };
+    set(&mut db, &[(f[7], "typed")]);
+    set(&mut db, &[(f[0], "")]);
+    set(&mut db, &[(rep_key(f[0], 2), "x")]);
+    set(&mut db, &[(rep_key(f[0], 2), "")]);
+    assert_eq!(raw(&db, t, r, f[7]), "typed");
+    // The copy keeps it too.
+    let c = db.duplicate_record(t, r).unwrap();
+    assert_eq!(raw(&db, t, c, f[7]), "typed");
+    set(&mut db, &[(f[0], "C"), (f[13], "o")]);
+    assert_eq!(raw(&db, t, r, f[14]), "Co");
+    set(&mut db, &[(f[0], ""), (f[7], "given")]);
+    assert_eq!(raw(&db, t, r, f[7]), "given");
+    assert_eq!(raw(&db, t, r, f[12]), "C");
+    // Not all of them are empty, then they are.
+    assert_eq!(raw(&db, t, r, f[14]), "o");
+    set(&mut db, &[(f[13], "")]);
+    assert_eq!(raw(&db, t, r, f[14]), "");
+}
+
+/// An import that empties a field follows the rule; one that maps a field
+/// already empty, or the calculated field itself, empties nothing.
+#[test]
+fn import_empties_only_what_follows_an_emptied_field() {
+    let (mut db, t, f) = du(&[FieldSpec::new("No", DataType::Text)]);
+    for (no, nom, n) in [("1", "C", None), ("2", "", Some("typed")), ("3", "C", None)] {
+        let r = db.new_record(t).unwrap();
+        db.set_values(t, r, &[(f[12], no.into()), (f[0], nom.into())]);
+        if let Some(n) = n {
+            db.set_values(t, r, &[(f[7], n.into())]);
+        }
+    }
+    let row = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let mut go = |found: &[usize], rows| {
+        let o = Options {
+            first_row_names: true,
+            auto_enter: true,
+            mode: Mode::Update {
+                match_fields: vec!["No".into()],
+                add_remaining: true,
+            },
+            ..Default::default()
+        };
+        import(&mut db, t, found, rows, &o).unwrap();
+    };
+    let rows = vec![
+        row(&["No", "Nom"]),
+        row(&["1", ""]),
+        row(&["2", ""]),
+        row(&["4", ""]),
+    ];
+    go(&[0, 1], rows);
+    go(
+        &[2],
+        vec![row(&["No", "Nom", "nR"]), row(&["3", "", "mapped"])],
+    );
+    let got: Vec<_> = (0..4)
+        .map(|r| [7, 8].map(|i| raw(&db, t, r, f[i])))
+        .collect();
+    assert_eq!(
+        got,
+        [["", "C|x"], ["typed", ""], ["mapped", "C|x"], ["", ""]]
+    );
+}
+
+/// The copy's own serial number, the kept lookup and « Data » values, and
+/// what reads the new number: with « replace » only.
+#[test]
+fn a_duplicate_has_its_own_serial() {
+    let serial = |n: &str| {
+        let mut s = FieldSpec::new(n, DataType::Text);
+        s.auto_enter.serial = Some("1".into());
+        s
+    };
+    let mut code = serial("Code");
+    code.auto_enter.calculation = Some("\"INV-\" & Self".into());
+    code.auto_enter.replace_existing = true;
+    let mut once = serial("Once");
+    once.auto_enter.calculation = Some("\"K-\" & Self".into());
+    let (mut file, mut db, t) = new_file();
+    let mut specs = vec![serial("Id"), code, once];
+    specs.push(auto("cR", DataType::Text, "\"C\" & Id", true));
+    specs.push(auto("cK", DataType::Text, "\"C\" & Id", false));
+    let f = add(&mut db, &mut file, t, &specs);
+    let r = db.new_record(t).unwrap();
+    let of = |db: &Database, r: usize| f.iter().map(|f| raw(db, t, r, *f)).collect::<Vec<_>>();
+    assert_eq!(of(&db, r), ["1", "INV-1", "K-1", "C1", "C1"]);
+    let c = db.duplicate_record(t, r).unwrap();
+    assert_eq!(of(&db, c), ["2", "INV-2", "K-2", "C2", "C1"]);
+    // Lines: the copied price stays when the product's has changed.
+    let mut s = lines(Locale::default());
+    let (t, l) = (s.lines, s.l.clone());
+    let r = s.db.new_record(t).unwrap();
+    s.db.set_values(t, r, &[(l[1], "2".into()), (l[0], "1".into())]);
+    s.db.set_values(s.products, 0, &[(s.p[1], "99".into())]);
+    let c = s.db.duplicate_record(t, r).unwrap();
+    assert_eq!([l[3], l[2]].map(|f| raw(&s.db, t, c, f)), ["10", "20"]);
+    // A price emptied empties what reads only it.
+    let only = auto("Double", DataType::Number, "Price * 2", true);
+    let only = s.db.add_field(&mut s.file, t, &only).unwrap();
+    s.db.set_values(t, r, &[(l[3], "10".into())]);
+    assert_eq!(raw(&s.db, t, r, only), "20");
+    s.db.set_values(t, r, &[(l[3], String::new())]);
+    assert_eq!(raw(&s.db, t, r, only), "");
 }
 
 /// Products (Id, Price, Region, Photo) and Regions (Id, Rate), looked up

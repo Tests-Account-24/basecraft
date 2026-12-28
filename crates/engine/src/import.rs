@@ -762,7 +762,11 @@ pub(crate) fn import_from(
                 // What reads the imported fields follows, as FileMaker does.
                 let changed: Vec<u32> = values.iter().map(|(f, _, _)| *f).collect();
                 let how = if new { Enter::Imported } else { Enter::Set };
-                db.auto_enter(table, r, &changed, how);
+                let empty = |v: Option<&String>| v.is_none_or(|v| v.is_empty());
+                let now = &db.tables[ti].records[r].values;
+                let emptied = |f: &&u32| !empty(before.get(f)) && empty(now.get(f));
+                let emptied: Vec<u32> = changed.iter().filter(emptied).copied().collect();
+                db.auto_enter(table, r, &changed, &emptied, how);
                 if !new {
                     db.touch(table, r);
                 }

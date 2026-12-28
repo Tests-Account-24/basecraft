@@ -5978,7 +5978,7 @@ fn draw_field(
                     // value from before the typing (or paste) until the
                     // field is exited.
                     if let (Some(tb), Some(v)) =
-                        (doc.db.tables.iter_mut().find(|x| x.id == t), start)
+                        (doc.db.tables.iter_mut().find(|x| x.id == t), start.clone())
                     {
                         tb.held_globals.entry(key).or_insert(v);
                     }
@@ -5990,7 +5990,7 @@ fn draw_field(
                 tb.held_globals.remove(&key);
             }
             let state = (changed, left, read, refusing);
-            let edit = (edit_id, edit_before, sys_loc.as_ref());
+            let edit = (edit_id, edit_before, start, sys_loc.as_ref());
             commit_entry(ui, &mut doc.db, (t, rec, key), state, edit);
         }
     }
@@ -6078,22 +6078,24 @@ pub(crate) fn system_edit_end(
 
 /// [`commit_field`] for an editor `edit_id` (form or Table view):
 /// `state` is (changed, left, read, refusing), `edit_before` the
-/// record's text before the edit when known. A refused entry (LAY-03
-/// v1.12 §2.11.2, V64, V69, V72) keeps the typed text in the active
-/// field, the insertion point after it, nothing stored; the alert asks.
+/// record's text before the edit when known, `start` at the start of this
+/// frame. A refused entry (LAY-03 v1.12 §2.11.2, V64, V69, V72) keeps the
+/// typed text in the active field, the insertion point after it, nothing
+/// stored; the alert asks.
 pub(crate) fn commit_entry(
     ui: &egui::Ui,
     db: &mut Database,
     (t, rec, key): (u32, usize, u32),
     (changed, left, read, refusing): (bool, bool, bool, bool),
-    (edit_id, edit_before, sys_loc): (
+    (edit_id, edit_before, start, sys_loc): (
         egui::Id,
+        Option<String>,
         Option<String>,
         Option<&(fmp12::schema::DataType, fmp12::schema::Locale)>,
     ),
 ) {
     let first = edit_id.with("refused_was");
-    let Some(msg) = commit_field(ui, db, (t, rec, key), changed, left, read) else {
+    let Some(msg) = commit_field(ui, db, (t, rec, key), (changed, start), left, read) else {
         if left && !refusing {
             ui.data_mut(|d| d.remove_temp::<String>(first));
         }
@@ -6139,6 +6141,20 @@ pub(crate) fn refusing(ui: &egui::Ui, edit_id: egui::Id) -> bool {
         .is_some_and(|x| x.edit == edit_id)
         || editing::refused_in(ui) == Some(edit_id)
 }
+
+/// The value `at` (table, record, key) is changed in place, to be set when
+/// its field is left ([`commit_field`]); `was`: its text before, kept from
+/// the first change on.
+pub(crate) fn note_modified(ctx: &egui::Context, at: (u32, usize, u32), was: String) {
+    let key = egui::Id::NULL.with(("modified", at.0, at.1, at.2));
+    ctx.data_mut(|d| {
+        if d.get_temp::<bool>(key).is_none() {
+            d.insert_temp(key.with("was"), was);
+        }
+        d.insert_temp(key, true);
+    });
+}
+
 /// Once a field changed and is left (or a value is picked), lookups
 /// matching on it copy again, as in FileMaker. `read`: the text is the
 /// typed one, read by [`Database::entered_text`] (LAY-03 v1.11–v1.12:
@@ -6149,13 +6165,14 @@ fn commit_field(
     ui: &egui::Ui,
     db: &mut Database,
     (t, rec, field): (u32, usize, u32),
-    changed: bool,
+    (changed, start): (bool, Option<String>),
     left: bool,
     read: bool,
 ) -> Option<String> {
     let key = egui::Id::NULL.with(("modified", t, rec, field));
+    let was = key.with("was");
     if changed {
-        ui.data_mut(|d| d.insert_temp(key, true));
+        note_modified(ui.ctx(), (t, rec, field), start.unwrap_or_default());
         // The field could be modified before; a global opens no record.
         if db.table(t).is_some_and(|x| !x.is_global(field)) {
             db.hold(t, rec);
@@ -6180,6 +6197,19 @@ fn commit_field(
     } else {
         v
     };
+    // Typing wrote in the record: a field emptied is seen as such by the
+    // calculations that read it only from its former value.
+    let was = ui.data_mut(|d| {
+        let old = d.get_temp::<String>(was);
+        d.insert_temp(was, v.clone());
+        old.filter(|o| v.is_empty() && !o.is_empty())
+    });
+    if let (Some(w), Some(s)) = (
+        was,
+        db.table_mut(t, rec).and_then(|x| x.raw_mut(rec, field)),
+    ) {
+        *s = w;
+    }
     db.set_values(t, rec, &[(field, v)]);
     None
 }
