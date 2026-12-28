@@ -566,7 +566,7 @@ fn import_from_fmp12_file() {
     }
     let bytes = db.save(&file).unwrap();
     let tables = engine::import::fmp12_source(&bytes, &db.locale).unwrap();
-    let (_, rows) = tables.iter().find(|(n, _)| n == "People").unwrap();
+    let rows = &tables.iter().find(|t| t.name == "People").unwrap().rows;
     assert_eq!(rows[0], ["Name", "Born"]);
     assert_eq!(rows[1], ["Ada", "12/10/1815"]);
     // Into a copy without records.

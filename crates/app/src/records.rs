@@ -148,6 +148,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Total records skipped due to errors:" => {
             "Total des enregistrements ignorés en raison d'erreurs :"
         }
+        UNREAD_FILES => "Fichiers conteneurs non importés car conservés hors du fichier source :",
         "Export Records…" => "Exporter des enregistrements…",
         "Specify Field Order for Export" => "Ordre d'exportation des rubriques",
         "Select and move fields to export. To group data, select the fields to group by before moving other fields." => {
@@ -359,6 +360,10 @@ const SOURCE_CHARSETS: [Result<Charset, &str>; 10] = [
     Err("Korean (EUC-KR)"),
 ];
 
+/// The import summary's line for container files the source only refers to.
+const UNREAD_FILES: &str =
+    "Container files not imported because they are kept outside the source file:";
+
 const NO_MATCH_FIELD: &str = "You must specify at least two matching fields for the Update option.";
 const NO_XLS: &str =
     "BaseCraft cannot read Excel 95-2004 workbooks (.xls). Save the workbook as .xlsx.";
@@ -440,7 +445,7 @@ impl Import {
     /// file's name without its extension, a folder, a data source).
     fn table_name(&self) -> &str {
         if let Some(t) = self.tables.get(self.src_table) {
-            return &t.0;
+            return &t.name;
         }
         let n = self.name.rsplit(['/', '\\']).next().unwrap_or("");
         match n.rsplit_once('.') {
@@ -453,7 +458,7 @@ impl Import {
     /// Column `i` of the new table: text (🔸 the type), with the
     /// repetitions the source holds (empty ones at the end left out; more
     /// than a file can store: `engine::import` refuses the import); a
-    /// folder's pictures are containers.
+    /// folder's pictures and a FileMaker source's files are containers.
     fn new_field(&self, i: usize, name: &str) -> fmp12::schema_edit::FieldSpec {
         use fmp12::schema::DataType;
         let pictures = self.bytes.is_empty()
@@ -463,6 +468,11 @@ impl Import {
             });
         let ty = match i {
             0 | 3 if pictures => DataType::Container,
+            _ if (self.tables.get(self.src_table))
+                .is_some_and(|t| t.containers.keys().any(|k| k.1 == i)) =>
+            {
+                DataType::Container
+            }
             _ => DataType::Text,
         };
         let mut f = fmp12::schema_edit::FieldSpec::new(name, ty);
@@ -1522,7 +1532,7 @@ impl App {
         let (format, tables, rows) = if fmp {
             match engine::import::fmp12_source(&bytes, &d.db.locale) {
                 Ok(tables) => {
-                    let rows = tables.first().map(|x| x.1.clone()).unwrap_or_default();
+                    let rows = tables.first().map(|x| x.rows.clone()).unwrap_or_default();
                     (Format::Tab, tables, rows)
                 }
                 Err(e) => {
@@ -2219,6 +2229,14 @@ impl App {
                 add_remaining: imp.add_remaining,
             },
         };
+        let source = imp.tables.get(imp.src_table);
+        // Files kept outside the source: not imported, so they are named.
+        let unread: Vec<&str> = (source.iter())
+            .flat_map(|t| t.rows.first().into_iter().flatten().zip(&names))
+            .filter(|(n, to)| !to.is_empty() && source.is_some_and(|t| t.unread.contains(*n)))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        let unread = unread.join(", ");
         let opts = engine::import::Options {
             format: imp.format,
             // Its names are not used: the mapping is by order.
@@ -2230,6 +2248,7 @@ impl App {
             delimiter: imp.delimiter,
             split_repetitions: imp.split,
             pictures: imp.pictures.clone(),
+            containers: source.map_or_else(Default::default, |t| t.containers.clone()),
             stylesheet: None,
             odbc: imp.odbc,
         };
@@ -2275,15 +2294,17 @@ impl App {
                     self.current.insert(o, 0);
                 }
                 self.dirty = true;
-                self.messages.push((
-                    t("Import Summary").to_string(),
-                    format!(
-                        "{} {n}\n{} {}",
-                        t("Total records added / updated:"),
-                        t("Total records skipped due to errors:"),
-                        rep.skipped
-                    ),
-                ));
+                let mut summary = format!(
+                    "{} {n}\n{} {}",
+                    t("Total records added / updated:"),
+                    t("Total records skipped due to errors:"),
+                    rep.skipped
+                );
+                if !unread.is_empty() {
+                    summary += &format!("\n{} {unread}", t(UNREAD_FILES));
+                }
+                self.messages
+                    .push((t("Import Summary").to_string(), summary));
                 if imp.skipped_files > 0 {
                     let (n, folder) = (imp.skipped_files, &imp.name);
                     let msg = if i18n::french() {
@@ -3272,13 +3293,16 @@ définitivement le contenu de la rubrique \"{name}\"?"
                     .tables
                     .iter()
                     .enumerate()
-                    .map(|(i, x)| (i, x.0.as_str(), i == imp.src_table))
+                    .map(|(i, x)| (i, x.name.as_str(), i == imp.src_table))
                     .collect();
-                let cur = imp.tables.get(imp.src_table).map_or("", |x| x.0.as_str());
+                let cur = imp
+                    .tables
+                    .get(imp.src_table)
+                    .map_or("", |x| x.name.as_str());
                 let r = at(o, [300.0, 124.0, 136.0, 22.0]);
                 if let Some(i) = wpf::combo_look(ui, r, "imp_src", cur, true, &items, true) {
                     imp.src_table = i;
-                    imp.rows = imp.tables[i].1.clone();
+                    imp.rows = imp.tables[i].rows.clone();
                     arrange = Some(Arrange::Matching);
                 }
             }
@@ -5085,6 +5109,42 @@ mod tests {
                 .unwrap()
                 .starts_with("Erreur d'analyse XML")
         );
+    }
+
+    /// Another FileMaker file's container fields come with their files; the
+    /// summary names those whose files are kept outside the source.
+    #[test]
+    fn fmp12_import_brings_containers() {
+        use fmp12::schema::DataType;
+        use fmp12::schema_edit::{FieldSpec, new_file};
+        let mut app = crate::ui_tests::shop_app();
+        i18n::set_french(Some(true));
+        let mut file = fmp12::File::from_bytes(new_file("Old").unwrap()).unwrap();
+        let mut db = engine::Database::load(&file).unwrap();
+        let t = db.tables[0].id;
+        let photo = FieldSpec::new("Photo", DataType::Container);
+        let photo = db.add_field(&mut file, t, &photo).unwrap();
+        let r = db.new_record(t).unwrap();
+        db.insert_file(t, r, photo, 1, "a.txt", b"first".to_vec());
+        let old = db.save(&file).unwrap();
+        let sec = include_bytes!("../../fmp12/tests/fixtures/secure/plain/sec.fmp12").to_vec();
+        for (name, bytes, outside) in [("old.fmp12", old, false), ("sec.fmp12", sec, true)] {
+            app.start_import(name.into(), bytes);
+            let mut imp = app.m8.import.take().expect("mapping dialog");
+            imp.new_table = true;
+            app.arrange(&mut imp, Arrange::Creation);
+            app.run_import(&imp);
+            let (_, msg) = app.messages.pop().expect("the summary");
+            assert_eq!(msg.contains("Fichiers conteneurs"), outside, "{msg}");
+        }
+        let db = &app.doc.as_ref().unwrap().db;
+        let t = db.tables.iter().find(|t| t.name == "Old").unwrap();
+        match db.value(t.id, 0, t.field_by_name("Photo").unwrap().id) {
+            calc::Value::Container(c) => {
+                assert_eq!((c.name, c.data), ("a.txt".into(), b"first".to_vec()))
+            }
+            v => panic!("{v:?}"),
+        }
     }
 
     /// IO-06 through the app: a folder (in memory) of two pictures and a

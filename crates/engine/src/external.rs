@@ -129,28 +129,20 @@ impl Origin {
     }
 }
 
-/// A value of a file whose formats are `own`, in the formats `to`.
-fn converted(v: &str, ty: DataType, own: &Locale, to: &Locale) -> String {
+/// A value of a file whose formats are `own`, in the formats `to`; a number
+/// keeps its other characters (`0120`, `12 kg`).
+pub(crate) fn converted(v: &str, ty: DataType, own: &Locale, to: &Locale) -> String {
     match ty {
         DataType::Text | DataType::Container => v.to_string(),
         _ if own == to => v.to_string(),
+        DataType::Number if own.decimal == to.decimal => v.to_string(),
+        DataType::Number => v
+            .chars()
+            .filter(|c| *c != to.decimal)
+            .map(|c| if c == own.decimal { to.decimal } else { c })
+            .collect(),
         _ => stored_text(&typed_in(v, ty, own), to),
     }
-}
-
-/// [`converted`] for a value typed here: a number keeps its other
-/// characters (`12 kg`).
-fn typed_for(v: &str, ty: DataType, here: &Locale, own: &Locale) -> String {
-    if ty != DataType::Number {
-        return converted(v, ty, here, own);
-    }
-    if here.decimal == own.decimal {
-        return v.to_string();
-    }
-    v.chars()
-        .filter(|c| *c != own.decimal)
-        .map(|c| if c == here.decimal { own.decimal } else { c })
-        .collect()
 }
 
 impl Database {
@@ -249,7 +241,7 @@ impl Database {
                 .iter()
                 .filter_map(|(k, v)| {
                     let ty = o.type_of(t, *k)?;
-                    Some((*k, typed_for(v, ty, &here, &o.now.locale)))
+                    Some((*k, converted(v, ty, &here, &o.now.locale)))
                 })
                 .collect();
             o.now.set_values_with(t, record, &own, auto);
