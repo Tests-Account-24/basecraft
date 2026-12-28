@@ -2960,22 +2960,26 @@ impl App {
                 );
                 // A pinned part hides what scrolls under it.
                 let gradient = pl.fx.gradient.is_some().then_some(Color32::TRANSPARENT);
+                let (top, bottom) = if p.kind == 4 {
+                    (p.top.min(flow_top), p.top + p.height + extra)
+                } else {
+                    (shift(p.top), shift(p.top + p.height))
+                };
+                let r = Rect::from_min_max(
+                    origin + Vec2::new(0.0, top as f32 + dy),
+                    origin + Vec2::new(layout.width as f32, bottom as f32 + dy),
+                );
                 if let Some(c) = pl.background.or(pinned.map(|_| bg)).or(gradient) {
-                    let (top, bottom) = if p.kind == 4 {
-                        (p.top.min(flow_top), p.top + p.height + extra)
-                    } else {
-                        (shift(p.top), shift(p.top + p.height))
-                    };
-                    let r = Rect::from_min_max(
-                        origin + Vec2::new(0.0, top as f32 + dy),
-                        origin + Vec2::new(layout.width as f32, bottom as f32 + dy),
-                    );
                     painter.rect_filled(r, 0.0, c);
                     pl.paint_under(painter, r, false);
                     if pinned.is_some() && pl.background.is_some() {
                         let r = Rect::from_x_y_ranges(beyond.clone(), r.y_range());
                         ui.painter().rect_filled(r, 0.0, c);
                     }
+                }
+                // (List view: around each body, below.)
+                if p.kind != 4 || !list {
+                    pl.paint_part_borders(painter, r);
                 }
             }
             let y = origin.y + shift(p.top + p.height) as f32 + dy;
@@ -3056,6 +3060,16 @@ impl App {
                 let y = (p.y - origin.y) as f64;
                 clicked_row = body_y.iter().position(|t| y >= *t && y < t + bh);
             }
+        }
+        // The bodies' and the bands' borders, over the highlight.
+        for &(pi, _, y) in &flow[near.clone()] {
+            let p = &layout.parts[pi];
+            let style = fmp12::theme::ObjectStyle::parse(&p.style_raw);
+            let r = Rect::from_min_size(
+                origin + Vec2::new(0.0, y as f32),
+                Vec2::new(layout.width as f32, p.height as f32),
+            );
+            look::resolve(theme.as_ref(), &style).paint_part_borders(&painter, r);
         }
         let layout_to = (layout.table_occurrence & 0xFFF) as u32;
         // The active record: the one being edited or with a field entered.
@@ -3853,7 +3867,6 @@ impl App {
                             let w = (o.bounds.right - o.bounds.left) as f32;
                             let scale = if w > 0.0 { r.width() / w } else { 1.0 };
                             svg::paint_button(
-                                ui.ctx(),
                                 &painter,
                                 lk,
                                 o,
@@ -4190,16 +4203,14 @@ fn live_words(
     let s = s.replace("{{1015}}", "?");
     let s = print::placeholders(&doc.db, o, &s, cto, rec, Some(found_set));
     let by_name = o.merges_names();
-    merge_fields(doc, globals, &s, by_name, cto, rec, found_set, None)
+    merge_fields(doc, globals, &s, by_name, cto, rec, found_set)
 }
 
 /// Replaces `<<Field>>` and `<<TO::Field>>` merge fields in layout text.
 /// LAY-09 v1.6 §2.5 (P07): only the stored identifier form is merged
 /// unless `by_name` ([`fmp12::layouts::LayoutObject::merges_names`]); a
 /// name form is then drawn as text. `found_set`: the window's found set, what
-/// a summary field summarises, unless `summary` gives its text (Preview:
-/// over the records of the part's group).
-#[allow(clippy::too_many_arguments)]
+/// a summary field summarises.
 fn merge_fields(
     doc: &Doc,
     globals: &Globals,
@@ -4208,7 +4219,6 @@ fn merge_fields(
     layout_to: u32,
     rec: Option<usize>,
     found_set: engine::FoundSet,
-    summary: Option<&dyn Fn((u64, u64, u64)) -> String>,
 ) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -4239,11 +4249,6 @@ fn merge_fields(
         };
         let value = found.and_then(|(to, f)| {
             let tbl = doc.db.table_of(to)?;
-            if let Some(text) = summary
-                && tbl.field(f)?.kind == fmp12::schema::FieldKind::Summary
-            {
-                return Some(text((to.into(), f.into(), 1)));
-            }
             // A related summary field: over the related records, those of
             // the layout's record for the table of a portal's row.
             let r = rec?;
@@ -4718,7 +4723,7 @@ fn draw_object(
         display::draw(painter, o, lk, r, None, true);
     }
     if let Some(p) = o.picture.and_then(|id| doc.db.pictures.get(&id)) {
-        display::image(painter, o, r, p.data());
+        container::picture(painter, r, p.data(), true);
     }
     if o.kind != 1 {
         return;

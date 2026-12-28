@@ -7016,7 +7016,7 @@ fn paint_object(
                 .picture
                 .and_then(|id| pictures.iter().find_map(|m| m.get(&id)))
             {
-                crate::display::image(painter, o, r, p.data());
+                crate::container::picture(painter, r, p.data(), true);
             }
         }
         kind::RECT if !boxed => {
@@ -7028,8 +7028,7 @@ fn paint_object(
                 (None, Some(t)) => t.clone(),
                 _ => String::new(),
             };
-            let ctx = painter.ctx().clone();
-            crate::svg::paint_button(&ctx, painter, lk, o, pictures, r, 1.0, &text);
+            crate::svg::paint_button(painter, lk, o, pictures, r, 1.0, &text);
             if !boxed {
                 painter.rect_stroke(r, 4.0, thin, StrokeKind::Inside);
             }

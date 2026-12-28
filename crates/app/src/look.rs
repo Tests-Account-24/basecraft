@@ -309,6 +309,15 @@ impl Look {
         stroke_sides(painter, inner, self.radii, self.inner_borders, [5; 4]);
     }
 
+    /// A layout part's borders, as printed: not those that would cover all
+    /// of it.
+    pub fn paint_part_borders(&self, painter: &egui::Painter, r: Rect) {
+        let [t, _, b, _] = self.insets();
+        if t + b < r.height() {
+            self.paint_borders(painter, r);
+        }
+    }
+
     /// The borders' widths: top, right, bottom, left (LAY-08 §2.6: drawn
     /// inside the bounds, the content inside them).
     pub fn insets(&self) -> [f32; 4] {
@@ -347,12 +356,7 @@ impl Look {
 
     /// Paints text aligned inside the content area.
     pub fn paint_text(&self, painter: &egui::Painter, r: Rect, text: &str) {
-        self.paint_text_ink(painter, r, text);
-    }
-
-    /// [`Self::paint_text`], returning where its glyphs' ink is (in `r`).
-    pub fn paint_text_ink(&self, painter: &egui::Painter, r: Rect, text: &str) -> Rect {
-        self.paint_text_in(painter, r, r, text, false)
+        self.paint_text_in(painter, r, r, text, false);
     }
 
     /// No face but bold and italic, single line spacing.
@@ -360,17 +364,10 @@ impl Look {
         self.faces == 0 && self.spacing == 1.0
     }
 
-    /// [`Self::paint_text_ink`] clipped to `clip`; with `wrap` (LAY-09
+    /// [`Self::paint_text`] clipped to `clip`; with `wrap` (LAY-09
     /// v1.7 §2.5, P09) broken between words to the content width, the
     /// lines after the first that pass the content's bottom not drawn.
-    fn paint_text_in(
-        &self,
-        painter: &egui::Painter,
-        r: Rect,
-        clip: Rect,
-        text: &str,
-        wrap: bool,
-    ) -> Rect {
+    fn paint_text_in(&self, painter: &egui::Painter, r: Rect, clip: Rect, text: &str, wrap: bool) {
         if !self.simple() {
             let none = (&[][..], &[][..]);
             return self.paint_runs_in(painter, (r, clip), text, none, wrap, str::to_string);
@@ -412,9 +409,7 @@ impl Look {
         if fake_bold {
             p.galley(pos + Vec2::new(0.6, 0.0), galley.clone(), self.color);
         }
-        let ink = ink(&galley, pos);
         p.galley(pos, galley, self.color);
-        ink.intersect(clip)
     }
 
     /// Paints a text object's text with its style runs and paragraph
@@ -434,35 +429,12 @@ impl Look {
         } else {
             r
         };
-        self.paint_styled_in(painter, r, clip, o, f);
-    }
-
-    /// [`Self::paint_styled`], returning its ink.
-    pub fn paint_styled_ink(
-        &self,
-        painter: &egui::Painter,
-        r: Rect,
-        o: &fmp12::layouts::LayoutObject,
-        f: impl Fn(&str) -> String,
-    ) -> Rect {
-        self.paint_styled_in(painter, r, r, o, f)
-    }
-
-    /// [`Self::paint_styled_ink`] clipped to `clip`. LAY-09 v1.7 §2.5
-    /// (P09): a text read with bit `02` wraps inside the content width;
-    /// without a stored 7.1, one line per paragraph as before.
-    fn paint_styled_in(
-        &self,
-        painter: &egui::Painter,
-        r: Rect,
-        clip: Rect,
-        o: &fmp12::layouts::LayoutObject,
-        f: impl Fn(&str) -> String,
-    ) -> Rect {
+        // A text read with bit `02` wraps inside the content width; without
+        // a stored 7.1, one line per paragraph as before.
         let text = o.text.as_deref().unwrap_or("");
         let runs = (o.char_runs(), o.paragraph_aligns());
         let wrap = o.wraps() == Some(true);
-        self.paint_runs_in(painter, (r, clip), text, (&runs.0, &runs.1), wrap, f)
+        self.paint_runs_in(painter, (r, clip), text, (&runs.0, &runs.1), wrap, f);
     }
 
     /// APP-11: a styled field value drawn with its runs (only the
@@ -516,7 +488,7 @@ impl Look {
         }
     }
 
-    /// [`Self::paint_styled_in`] for `text` with character runs and
+    /// [`Self::paint_styled`] for `text` with character runs and
     /// paragraph alignments (a text object's or a field value's).
     fn paint_runs_in(
         &self,
@@ -526,7 +498,7 @@ impl Look {
         (runs, aligns): (&[(usize, CharStyle)], &[u8]),
         wrap: bool,
         f: impl Fn(&str) -> String,
-    ) -> Rect {
+    ) {
         if runs.is_empty() && aligns.iter().all(|a| *a == 0) && self.simple() {
             return self.paint_text_in(painter, r, clip, &f(text), wrap);
         }
@@ -589,7 +561,6 @@ impl Look {
             clip = fitting(clip, bottoms, c.bottom());
         }
         let p = painter.with_clip_rect(clip);
-        let mut inked = Rect::NOTHING;
         for (g, bold, align) in galleys {
             let w = g.size().x;
             let x = [c.left(), c.center().x - w / 2.0, c.right() - w][align as usize];
@@ -597,10 +568,8 @@ impl Look {
             // Fonts without a bold face: bold pieces are drawn twice.
             p.galley(pos + Vec2::new(0.6, 0.0), bold, self.color);
             y += g.size().y;
-            inked = inked.union(ink(&g, pos));
             p.galley(pos, g, self.color);
         }
-        inked.intersect(clip)
     }
 
     /// The layout job of one paragraph, and a copy where only its pieces
@@ -679,18 +648,6 @@ impl Look {
         bold.wrap.max_width = f32::INFINITY;
         (job, bold)
     }
-}
-
-/// Where the glyphs of `galley` drawn at `pos` have their ink.
-fn ink(galley: &egui::Galley, pos: egui::Pos2) -> Rect {
-    let mut ink = Rect::NOTHING;
-    for row in &galley.rows {
-        for gl in row.row.glyphs.iter().filter(|g| !g.uv_rect.is_nothing()) {
-            let m = pos + row.pos.to_vec2() + gl.pos.to_vec2() + gl.uv_rect.offset;
-            ink = ink.union(Rect::from_min_size(m.round(), gl.uv_rect.size));
-        }
-    }
-    ink
 }
 
 /// `clip` cut below the last row (row bottoms in order) that ends above
@@ -911,8 +868,7 @@ mod tests {
         let rows = |lk: &Look| {
             let mut out = ctx.run_ui(Default::default(), |ui| {
                 let r = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(200.0, 200.0));
-                let ink = lk.paint_text_ink(ui.painter(), r, "ab\rcd");
-                assert!(ink.is_positive() && r.contains_rect(ink), "{ink:?}");
+                lk.paint_text(ui.painter(), r, "ab\rcd");
             });
             out.textures_delta.clear();
             let mut rows = Vec::new();

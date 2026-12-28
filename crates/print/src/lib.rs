@@ -401,7 +401,7 @@ pub fn paginate(
 /// hidden when printing is left out; one that slides left shrinks to the
 /// width of `text` (`width` measures it in the object's font) and moves
 /// with its left neighbour.
-pub fn printed<'a>(
+fn printed<'a>(
     layout: &Layout,
     objects: impl IntoIterator<Item = &'a LayoutObject>,
     text: impl Fn(&LayoutObject) -> Option<String>,
@@ -450,42 +450,10 @@ pub fn printed<'a>(
     .collect()
 }
 
-/// Text field object `field` (occurrence, field, repetition) shows on
-/// `band` of the pages of `found` sorted by `sort` (summary fields over
-/// the band's records, kept in `sums`).
-pub fn field_text(
-    db: &Database,
-    layout: &Layout,
-    found: &[usize],
-    sort: &[(u32, Order)],
-    band: &Band,
-    field: (u64, u64, u64),
-    sums: &engine::Summaries,
-) -> String {
-    let sort: Vec<u32> = sort.iter().map(|(f, _)| *f).collect();
-    let ctx = Ctx {
-        db,
-        layout,
-        theme: None,
-        found,
-        sort: &sort,
-        sums,
-        placeholders: false,
-        row: None,
-        references: None,
-    };
-    let group = found.get(band.group.clone()).unwrap_or_default();
-    let body = layout
-        .parts
-        .get(band.part)
-        .is_some_and(|p| p.kind == part::BODY);
-    ctx.field_text(field, band.record, group, body)
-}
-
 /// Whether the account may not see field object `field`'s value for
 /// `record` of occurrence `from` (its first related record's, for a field
 /// of another occurrence).
-pub fn no_access(db: &Database, from: u32, field: (u64, u64, u64), record: Option<usize>) -> bool {
+fn no_access(db: &Database, from: u32, field: (u64, u64, u64), record: Option<usize>) -> bool {
     let (to, f) = ((field.0 & 0xFFF) as u32, field.1 as u32);
     let Some(t) = db.table_of(to) else {
         return false;
@@ -512,12 +480,9 @@ struct Ctx<'a> {
     /// Sort fields of the found set, in order.
     sort: &'a [u32],
     sums: &'a engine::Summaries,
-    /// PRN-02 v1.6 §2.1a: empty fields draw their placeholder text.
-    placeholders: bool,
     /// In a portal row: its occurrence and record.
     row: Option<(u32, usize)>,
-    /// See [`PrintOptions::references`].
-    references: Option<&'a References>,
+    print: &'a PrintOptions<'a>,
 }
 
 impl Ctx<'_> {
@@ -525,6 +490,50 @@ impl Ctx<'_> {
     /// portal row's.
     fn to(&self) -> u32 {
         self.row.map_or(layout_to(self.layout), |r| r.0)
+    }
+
+    /// Where its objects' calculations are evaluated, on `record`.
+    fn at(&self, record: Option<usize>) -> objects::Context<'_> {
+        let to = self.to();
+        let table = self.db.table_of(to).map_or(0, |t| t.id);
+        objects::Context {
+            table,
+            to,
+            record,
+            found: self.row.is_none().then_some(engine::FoundSet {
+                table,
+                records: self.found,
+                sort: self.sort,
+            }),
+        }
+    }
+
+    /// The objects' looks (PRN-02 v1.2 §2.1a: a field object's box or
+    /// underline).
+    fn looks(&self) -> Vec<Look> {
+        let look = |o: &LayoutObject| {
+            let mut lk = resolve(self.theme, &ObjectStyle::parse(&o.style_raw));
+            if o.field.is_some() && o.kind != 9 {
+                match self.print.appearance {
+                    Appearance::Boxes => {
+                        lk.background = Some([1.0; 4]);
+                        lk.borders = [BLANK_LINE; 4];
+                    }
+                    Appearance::Underlines => {
+                        lk.background = None;
+                        lk.borders = [(0.0, [0.0; 4]); 4];
+                        lk.borders[2] = BLANK_LINE;
+                    }
+                    Appearance::AsFormatted | Appearance::Placeholder => return lk,
+                }
+                lk.inner_borders = [(0.0, [0.0; 4]); 4];
+                lk.fx.lines = [5; 4];
+                lk.fx.gradient = None;
+                lk.fx.shadows = [None; 2];
+            }
+            lk
+        };
+        self.layout.objects.iter().map(look).collect()
     }
 
     fn find(&self, id: u64) -> Option<&LayoutObject> {
@@ -603,12 +612,29 @@ impl Ctx<'_> {
             };
             let (ft, f) = ((field.0 & 0xFFF) as u32, field.1 as u32);
             let v = self.db.row_value(to, row, ft, f, found);
-            return v.map(Some).ok_or(engine::NO_ACCESS_TEXT);
+            return v.map(Some).ok_or((self.print.tr)(engine::NO_ACCESS_TEXT));
         }
         if no_access(self.db, from, field, record) {
-            return Err(engine::NO_ACCESS_TEXT);
+            return Err((self.print.tr)(engine::NO_ACCESS_TEXT));
         }
         Ok(self.field_value(field, record, group, body))
+    }
+
+    /// [`Self::shown`] of field object `o`, `None` for another; `Err` too
+    /// where the file its field is in cannot be opened.
+    fn object(
+        &self,
+        o: &LayoutObject,
+        record: Option<usize>,
+        group: &[usize],
+        body: bool,
+    ) -> Option<Result<Option<calc::Value>, &'static str>> {
+        let field = o.field?;
+        Some(if self.db.file_missing((field.0 & 0xFFF) as u32) {
+            Err((self.print.tr)("<File Missing>"))
+        } else {
+            self.shown(field, record, group, body)
+        })
     }
 
     /// Value a field object shows for `record`, summary fields over `group`.
@@ -870,7 +896,7 @@ pub fn placeholders(
 }
 
 /// (x, y, width, height) on the page.
-type Rect = (f64, f64, f64, f64);
+pub type Rect = (f64, f64, f64, f64);
 
 fn bounds((x, y, w, h): Rect) -> PdfBounds {
     PdfBounds {
@@ -899,12 +925,15 @@ const RUN_FACES: u16 = fp::FACE_STRIKE
     | fp::FACE_EXTENDED;
 
 /// An installed font embedded by `fmstore::pdf`.
-struct FontFile {
+pub struct FontFile {
     name: String,
-    family: String,
+    pub family: String,
     data: Vec<u8>,
+    /// What [`fonts::find`] finds it by: family list, bold, italic; `None`:
+    /// [`fonts::fallback`]'s.
+    pub list: Option<(String, bool, bool)>,
     /// Ascent per point of size.
-    ascent: f64,
+    pub ascent: f64,
     /// Descent per point of size, positive.
     descent: f64,
     /// Only for characters the texts' own fonts lack ([`fonts::covering`]).
@@ -918,9 +947,14 @@ type File = Arc<[u8]>;
 /// coordinates, and one per cut band, clipped to it), and the installed
 /// fonts they use.
 #[derive(Default)]
-struct Out {
-    pages: Vec<PdfPage>,
-    fonts: Vec<FontFile>,
+pub struct Out {
+    pub pages: Vec<PdfPage>,
+    pub fonts: Vec<FontFile>,
+    /// Where the portals are (left, top, width, height), all pages together.
+    pub portals: Vec<Rect>,
+    /// Pixels per point of the shadows and gradients (0: 1), where the
+    /// drawing is looked at on a screen.
+    pub dots: f32,
     /// (family list, bold, italic) → index into `fonts`.
     keys: std::collections::HashMap<(String, bool, bool), Option<usize>>,
     /// Shadows and gradients drawn so far, by what they are: where each
@@ -1093,13 +1127,17 @@ impl Out {
             }
             let face = fonts::find(list, bold, italic)?;
             let (name, data) = fonts::pdf_font(&face, bold, italic)?;
-            Some((name, face.family, data))
+            Some((name, face.family, data, Some((list.into(), bold, italic))))
+        };
+        let fallback = || {
+            let (name, family, data) = fonts::fallback(family);
+            (name, family, data, None)
         };
         // A CFF face: the default sans-serif font instead.
         let i = ttf(family)
             .or_else(|| ttf("sans-serif"))
-            .or_else(|| Some(fonts::fallback(family)))
-            .map(|(name, family, data)| {
+            .or_else(|| Some(fallback()))
+            .map(|(name, family, data, list)| {
                 self.fonts
                     .iter()
                     .position(|f| f.name == name)
@@ -1113,6 +1151,7 @@ impl Out {
                             name,
                             family,
                             data,
+                            list,
                             ascent,
                             descent,
                             stand_in: true,
@@ -1408,7 +1447,7 @@ impl Out {
             match self.references.get(&c.path) {
                 Some(f) => f.clone(),
                 None => {
-                    let read = ctx.references.and_then(|read| read(&c.path));
+                    let read = ctx.print.references.and_then(|read| read(&c.path));
                     let f = read.and_then(|b| self.file(&b));
                     self.references.insert(c.path.clone(), f.clone());
                     f
@@ -1465,16 +1504,19 @@ impl Out {
     }
 
     /// A shadow or gradient of the box `r`, made once per look and size.
-    /// ponytail: one pixel per point, a sharp shadow's corners are coarse.
+    /// ponytail: one pixel per point in PDFs, a sharp shadow's corners are
+    /// coarse.
     fn raster(
         &mut self,
         r: Rect,
         what: &dyn std::fmt::Debug,
         make: impl FnOnce(f32) -> Option<raster::Raster>,
     ) {
-        let key = format!("{what:?} {:?}", (r.2, r.3));
+        // (A raster has 2048 pixels a side at most.)
+        let dots = self.dots.min(1800.0 / r.2.max(r.3) as f32).max(1.0);
+        let key = format!("{what:?} {:?}", (r.2, r.3, dots));
         let made = self.rasters.entry(key).or_insert_with(|| {
-            let m = make(1.0)?;
+            let m = make(dots)?;
             let (x, y, w, h) = m.rect;
             let img = image::RgbaImage::from_raw(m.size[0] as u32, m.size[1] as u32, m.rgba)?;
             let mut png = std::io::Cursor::new(Vec::new());
@@ -1483,11 +1525,13 @@ impl Out {
             Some((at, png.into_inner().into()))
         });
         if let Some(((x, y, w, h), data)) = made {
-            let s = Shape::Image {
-                bounds: bounds((r.0 + *x, r.1 + *y, *w, *h)),
-                data: data.clone(),
-            };
-            self.shape(s);
+            let bounds = bounds((r.0 + *x, r.1 + *y, *w, *h));
+            let data = data.clone();
+            self.shape(if dots > 1.0 {
+                Shape::Picture { bounds, data }
+            } else {
+                Shape::Image { bounds, data }
+            });
         }
     }
 
@@ -1955,6 +1999,8 @@ pub struct PrintOptions<'a> {
     pub pages: Option<(usize, usize)>,
     /// Without it, those containers show an icon and a name.
     pub references: Option<&'a References>,
+    /// The program's own words (`<No Access>`) in its language.
+    pub tr: fn(&'static str) -> &'static str,
 }
 
 impl Default for PrintOptions<'_> {
@@ -1964,6 +2010,7 @@ impl Default for PrintOptions<'_> {
             appearance: Appearance::AsFormatted,
             pages: None,
             references: None,
+            tr: |s| s,
         }
     }
 }
@@ -2045,53 +2092,97 @@ fn drawn(
         found,
         sort: &sort_fields,
         sums: &sums,
-        placeholders: print.appearance == Appearance::Placeholder,
         row: None,
-        references: print.references,
+        print,
     };
-    let looks: Vec<Look> = layout
-        .objects
-        .iter()
-        .map(|o| {
-            let mut lk = resolve(ctx.theme, &ObjectStyle::parse(&o.style_raw));
-            // PRN-02 v1.2 §2.1a: a field object's box or underline.
-            if o.field.is_some() && o.kind != 9 {
-                match print.appearance {
-                    Appearance::Boxes => {
-                        lk.background = Some([1.0; 4]);
-                        lk.borders = [BLANK_LINE; 4];
-                    }
-                    Appearance::Underlines => {
-                        lk.background = None;
-                        lk.borders = [(0.0, [0.0; 4]); 4];
-                        lk.borders[2] = BLANK_LINE;
-                    }
-                    Appearance::AsFormatted | Appearance::Placeholder => return lk,
-                }
-                lk.inner_borders = [(0.0, [0.0; 4]); 4];
-                lk.fx.lines = [5; 4];
-                lk.fx.gradient = None;
-                lk.fx.shadows = [None; 2];
-            }
-            lk
-        })
-        .collect();
+    let looks = ctx.looks();
     let mut out = Out::default();
     for page in &pages {
-        // `{{NuméroPage}}`: the number printed on the page.
-        calc::functions::set_page(page.number, Some(pages.len()));
-        out.page(paper);
-        for band in &page.bands {
-            draw_band(&mut out, &ctx, &looks, Some(charts), band, paper);
-        }
+        draw_page(
+            &mut out,
+            &ctx,
+            &looks,
+            charts,
+            page,
+            Some(pages.len()),
+            paper,
+        );
     }
-    calc::functions::set_page(0, None);
     let t = db.table_of(layout_to(layout)).map_or(0, |t| t.id);
     let opts = fp::PdfOptions {
         date: pdf_date_in(db, t, layout_to(layout)),
         ..Default::default()
     };
     Ok((out, opts, pages.len()))
+}
+
+/// Preview's page: `page` of [`paginate`]'s, drawn in `out` as [`pdf_from`]
+/// prints it, but for its page count, known only while printing. The text
+/// lines the PDF leaves out are gone. `out` keeps its fonts, shadows and
+/// gradients from page to page, and `sums` the summaries; `db` says already
+/// through which layout its records are seen.
+#[allow(clippy::too_many_arguments)]
+pub fn preview(
+    out: &mut Out,
+    db: &Database,
+    layout: &Layout,
+    (found, sort): (&[usize], &[(u32, Order)]),
+    sums: &engine::Summaries,
+    page: &Page,
+    paper: &Paper,
+    print: &PrintOptions,
+) {
+    *out = Out {
+        fonts: std::mem::take(&mut out.fonts),
+        keys: std::mem::take(&mut out.keys),
+        rasters: std::mem::take(&mut out.rasters),
+        dots: out.dots,
+        ..Out::default()
+    };
+    let sort: Vec<u32> = sort.iter().map(|(f, _)| *f).collect();
+    let theme = fmp12::theme::of_layout(&db.themes, layout);
+    let ctx = Ctx {
+        db,
+        layout,
+        theme: theme.as_deref(),
+        found,
+        sort: &sort,
+        sums,
+        row: None,
+        print,
+    };
+    draw_page(out, &ctx, &ctx.looks(), &Charts::new(), page, None, paper);
+    fn prune(shapes: &mut Vec<Shape>, lines: &Range<f64>) {
+        shapes.retain_mut(|s| {
+            if let Shape::Rotated { shapes, .. } = s {
+                prune(shapes, lines);
+            }
+            !matches!(s, Shape::Block(b) if !fp::shown(b.bounds.top, lines))
+        });
+    }
+    for g in out.pages.iter_mut().flat_map(|p| &mut p.groups) {
+        let lines = g.lines();
+        prune(&mut g.shapes, &lines);
+    }
+}
+
+/// Draws `page` as `out`'s next one; `count`: the pages printed with it.
+fn draw_page(
+    out: &mut Out,
+    ctx: &Ctx,
+    looks: &[Look],
+    charts: &Charts,
+    page: &Page,
+    count: Option<usize>,
+    paper: &Paper,
+) {
+    // `{{NuméroPage}}`: the number printed on the page.
+    calc::functions::set_page(page.number, count);
+    out.page(paper);
+    for band in &page.bands {
+        draw_band(out, ctx, looks, Some(charts), band, paper);
+    }
+    calc::functions::set_page(0, None);
 }
 
 /// Draws `band` on `out`'s current page. `charts` `None`: charts left out.
@@ -2138,8 +2229,7 @@ fn draw_band(
             band.meets(p, b.top, b.bottom) && !ctx.skipped(o)
         }),
         |o| {
-            let v = ctx.shown(o.field?, band.record, group, body);
-            let s = match v {
+            let s = match ctx.object(o, band.record, group, body)? {
                 Ok(Some(calc::Value::Container(_))) => return None,
                 Ok(v) => v.map(|v| ctx.text(&v)).unwrap_or_default(),
                 Err(no) => return Some(no.into()),
@@ -2165,20 +2255,8 @@ fn draw_band(
         let Some(ab) = at.get(&o.id) else {
             continue;
         };
-        let to = ctx.to();
-        let table = db.table_of(to).map_or(0, |t| t.id);
-        let oc = objects::Context {
-            table,
-            to,
-            record: band.record,
-            found: Some(engine::FoundSet {
-                table,
-                records: found,
-                sort: ctx.sort,
-            }),
-        };
         // With its chart or rows.
-        if objects::hidden_within(db, &layout.objects, o, oc) {
+        if objects::hidden_within(db, &layout.objects, o, ctx.at(band.record)) {
             continue;
         }
         let r = (
@@ -2200,6 +2278,7 @@ fn draw_band(
         turned(out, o, r, |out, r| {
             draw(out, ctx, o, lk, r, band.record, group, body);
             if o.kind == 9 {
+                out.portals.push(r);
                 portal(out, ctx, o, looks, r, band.record);
             }
         });
@@ -2249,15 +2328,10 @@ fn text_lines(
         found,
         sort,
         sums,
-        placeholders: false,
         row: None,
-        references: None,
+        print: &PrintOptions::default(),
     };
-    let looks: Vec<Look> = layout
-        .objects
-        .iter()
-        .map(|o| resolve(ctx.theme, &ObjectStyle::parse(&o.style_raw)))
-        .collect();
+    let looks = ctx.looks();
     let band = Band {
         part,
         y: 0.0,
@@ -2339,24 +2413,14 @@ fn draw(
     group: &[usize],
     body: bool,
 ) {
-    let to = ctx.to();
-    let t = ctx.db.table_of(to).map_or(0, |t| t.id);
-    let oc = objects::Context {
-        table: t,
-        to,
-        record,
-        found: ctx.row.is_none().then_some(engine::FoundSet {
-            table: t,
-            records: ctx.found,
-            sort: ctx.sort,
-        }),
-    };
+    let oc = ctx.at(record);
+    let (t, to) = (oc.table, oc.to);
     // One slid left is as narrow as its value on one line (PRN-01 §2.5),
     // which that width only estimates.
     let own = &o.bounds;
     let slid = r.2 + r.3 + 1e-6 < own.right - own.left + own.bottom - own.top;
     let wrap = if slid { Wrap::No } else { Wrap::Field };
-    let value = match o.field.map(|f| ctx.shown(f, record, group, body)) {
+    let value = match ctx.object(o, record, group, body) {
         Some(Err(no)) => {
             paint_box(out, lk, r);
             return out.text_wrapped(lk, r, no, wrap);
@@ -2480,7 +2544,7 @@ fn draw(
     // its placeholder, evaluated now, in the field's font and size, light
     // grey, whatever its Find-mode setting.
     if text.is_empty()
-        && ctx.placeholders
+        && ctx.print.appearance == Appearance::Placeholder
         && let Some(ph) = &o.placeholder
     {
         let s = ctx.db.eval_tokens(ph, t, to, record).to_text();
@@ -2504,58 +2568,20 @@ fn draw(
 }
 
 /// An object of a portal row as it prints.
-pub struct PortalCell {
+struct PortalCell {
     /// Its index in the layout's objects.
-    pub object: usize,
+    object: usize,
     /// Left, top, width and height from the portal's top-left corner.
-    pub rect: (f64, f64, f64, f64),
+    rect: Rect,
     /// The row's record and its occurrence.
-    pub record: usize,
-    pub to: u32,
-    /// A field's text or a button's label calculation; `None`: the
-    /// object's own text, if any.
-    pub text: Option<String>,
+    record: usize,
+    to: u32,
 }
 
 /// What portal `o` prints for its related records `related` of the
-/// layout's `record` in the found set `found`, in paint order, inside its
-/// borders `inset` ([`Look::insets`]): Preview's rows, with their texts.
-pub fn portal_cells(
-    db: &Database,
-    layout: &Layout,
-    o: &LayoutObject,
-    inset: [f32; 4],
-    record: usize,
-    related: &[usize],
-    found: engine::FoundSet,
-) -> Vec<PortalCell> {
-    let drawn = &db.windows.drawn;
-    let mut cells = row_cells(db, layout, o, inset, record, related);
-    for cell in &mut cells {
-        let (c, to, rec) = (&layout.objects[cell.object], cell.to, cell.record);
-        drawn.set((layout_to(layout), Some(record)), (to, Some(rec)));
-        cell.text = match (c.field, &c.label) {
-            (Some((ft, f, _)), _) => {
-                let v = db.row_value(to, rec, (ft & 0xFFF) as u32, f as u32, found);
-                Some(match v.map(|v| engine::stored_text(&v, &db.locale)) {
-                    Some(s) if objects::concealed(c) => objects::bullets(&s),
-                    Some(s) => s,
-                    None => engine::NO_ACCESS_TEXT.into(),
-                })
-            }
-            (None, Some(l)) if matches!(c.kind, 10 | 14 | 18) => {
-                let table = db.table_of(to).map_or(0, |t| t.id);
-                Some(db.eval_tokens(l, table, to, Some(rec)).to_text())
-            }
-            _ => None,
-        };
-    }
-    drawn.clear();
-    cells
-}
-
-/// [`portal_cells`] without their texts: the PDF's rows.
-fn row_cells(
+/// layout's `record`, in paint order, inside its borders `inset`
+/// ([`Look::insets`]).
+fn portal_cells(
     db: &Database,
     layout: &Layout,
     o: &LayoutObject,
@@ -2600,7 +2626,6 @@ fn row_cells(
                 ),
                 record: rr,
                 to,
-                text: None,
             });
         }
     }
@@ -2644,7 +2669,7 @@ fn portal(
     };
     ctx.db
         .filter_portal(o, pto, (from, Some(rec)), &mut related);
-    for cell in row_cells(ctx.db, ctx.layout, o, inset, rec, &related) {
+    for cell in portal_cells(ctx.db, ctx.layout, o, inset, rec, &related) {
         let at = (cell.to, Some(cell.record));
         ctx.db.windows.drawn.set((from, Some(rec)), at);
         let (c, lk) = (&ctx.layout.objects[cell.object], &looks[cell.object]);

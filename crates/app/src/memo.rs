@@ -83,6 +83,8 @@ pub(crate) struct Shown {
     pub(crate) totals: RefCell<BTreeMap<u32, String>>,
     flow: RefCell<Option<(u64, Vec<Part>, Flow)>>,
     pages: RefCell<Option<(Drawn, Rc<Vec<print::Page>>)>>,
+    /// The page Preview shows.
+    pub(crate) sheet: RefCell<crate::preview::Sheet>,
 }
 
 /// What pages are laid out from: the layout, its theme, the paper.
@@ -139,6 +141,7 @@ impl Memo {
             if k.lists.0 != db.value_lists || k.lists.1 != db.external_lists {
                 k.lists = (db.value_lists.clone(), db.external_lists.clone());
                 k.items.clear();
+                k.shown = None;
             }
         });
     }

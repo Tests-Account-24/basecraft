@@ -3029,13 +3029,7 @@ impl Designer {
                     ui.painter()
                         .rect_filled(r, 3.0, ui.visuals().selection.bg_fill);
                 }
-                crate::svg::paint(
-                    ui.ctx(),
-                    ui.painter(),
-                    r.shrink(4.0),
-                    &c.2,
-                    ui.visuals().text_color(),
-                );
+                crate::svg::paint(ui.painter(), r.shrink(4.0), &c.2, ui.visuals().text_color());
                 if resp.on_hover_text(&c.1).clicked() {
                     picked = Some(Some(c.clone()));
                 }
@@ -4367,8 +4361,7 @@ pub(super) fn paint(
         kind::POPOVER_BUTTON => {
             lk.paint_box(painter, r);
             painter.rect_stroke(r, 4.0, thin, StrokeKind::Inside);
-            let ctx = painter.ctx().clone();
-            crate::svg::paint_button(&ctx, painter, lk, o, pictures, r, 1.0, &label(o));
+            crate::svg::paint_button(painter, lk, o, pictures, r, 1.0, &label(o));
         }
         kind::POPOVER => {
             lk.paint_box(painter, r);

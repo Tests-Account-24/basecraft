@@ -196,6 +196,10 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- Preview shows what the PDF prints: pictures in container fields, portal rows with
+  pictures, checkbox sets and conditional formats. It no longer shows what a
+  hidden group, portal or chart holds. Browse mode draws the borders of layout
+  parts; PDFs print `<No Access>` and `<File Missing>` in the program's language.
 - A hidden portal's rows, a hidden group's objects and a hidden chart no longer
   print or go into PDFs.
 - Deleting every object of a layout no longer drops the unused object records

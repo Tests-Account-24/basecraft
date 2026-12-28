@@ -3,6 +3,35 @@ use fmp12::layouts::{Bounds, Part};
 use fmp12::schema::{Summary, SummaryOp};
 
 const T: u32 = 130;
+
+/// What field `f` shows on `band` of the pages of `found` sorted by `sort`.
+fn field_text(
+    db: &Database,
+    layout: &Layout,
+    found: &[usize],
+    sort: &[(u32, Order)],
+    band: &Band,
+    f: u32,
+) -> String {
+    let ctx = Ctx {
+        db,
+        layout,
+        theme: None,
+        found,
+        sort: &sort.iter().map(|s| s.0).collect::<Vec<_>>(),
+        sums: &Default::default(),
+        row: None,
+        print: &Default::default(),
+    };
+    let body = layout.parts[band.part].kind == part::BODY;
+    let group = &found[band.group.clone()];
+    ctx.field_text(
+        (0x104000 | u64::from(T), f.into(), 1),
+        band.record,
+        group,
+        body,
+    )
+}
 const NAME: u32 = 1;
 const CITY: u32 = 2;
 const AMOUNT: u32 = 3;
@@ -596,10 +625,7 @@ fn running_totals_in_bodies_and_sub_summaries() {
             .bands
             .iter()
             .filter(|b| layout.parts[b.part].kind == kind)
-            .map(|b| {
-                let f = (0x104000 | T as u64, TOTAL as u64, 1);
-                field_text(&db, layout, &found, &sort, b, f, &Default::default())
-            })
+            .map(|b| field_text(&db, layout, &found, &sort, b, TOTAL))
             .collect()
     };
     // Oslo: Di 40; Paris: Bob 20; Rome: Ada 10, Cy 30, Ed (empty).
@@ -612,17 +638,7 @@ fn running_totals_in_bodies_and_sub_summaries() {
         .bands
         .iter()
         .filter(|b| layout.parts[b.part].kind == part::BODY)
-        .map(|b| {
-            field_text(
-                &db,
-                layout,
-                &all,
-                &[],
-                b,
-                (0x104000 | T as u64, TOTAL as u64, 1),
-                &Default::default(),
-            )
-        })
+        .map(|b| field_text(&db, layout, &all, &[], b, TOTAL))
         .collect();
     assert_eq!(body, ["40", "60", "70", "100", "100"]);
 }
@@ -2045,6 +2061,15 @@ fn pdf_leaves_unseen_values_out() {
     ] {
         assert_eq!(has(&bytes, s), there, "{s}");
     }
+    // In the program's language.
+    let french = PrintOptions {
+        tr: |s| if s == "<No Access>" { "<Non>" } else { s },
+        ..Default::default()
+    };
+    let paper = Paper::letter();
+    let made = pdf_from(&db, &Charts::new(), 1, &found, &sort, &paper, None, &french);
+    let (bytes, _) = made.unwrap();
+    assert!(has(&bytes, "(<Non>) Tj") && has(&bytes, "(City: <Non>) Tj"));
 }
 
 /// A style's drawn values reach the PDF: a bottom border alone, dashed;
@@ -2207,19 +2232,7 @@ fn portal_prints_sorted_rows() {
     l.objects = vec![portal, name, unprinted, merged];
     // Inside a border: equal rows in what it leaves.
     let l = &db.layouts[0];
-    let cells = portal_cells(
-        &db,
-        l,
-        &l.objects[0],
-        [4.0, 1.0, 6.0, 3.0],
-        0,
-        &[0, 1],
-        engine::FoundSet {
-            table: 0,
-            records: &[],
-            sort: &[],
-        },
-    );
+    let cells = portal_cells(&db, l, &l.objects[0], [4.0, 1.0, 6.0, 3.0], 0, &[0, 1]);
     let names = cells.iter().filter(|c| c.object == 1);
     let at: Vec<_> = names.map(|c| (c.rect.0, c.rect.1)).collect();
     let row = (l.objects[0].bounds.bottom - l.objects[0].bounds.top - 10.0) / 2.0;

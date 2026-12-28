@@ -21,13 +21,32 @@ const BUTTON: u64 = 10;
 
 /// A font as both egui and the display list see it: the same face.
 pub struct Font {
-    /// The standalone TrueType file ([`render_layout`]'s metrics).
+    /// The standalone TrueType file ([`render_layout`]'s metrics; none in
+    /// [`printed`]'s).
     data: Vec<u8>,
     family: FontFamily,
     fake_bold: bool,
     fake_italic: bool,
     /// Ascent, em.
     ascent: f64,
+}
+
+/// The fonts of print's pages, as egui draws them. Bold and italic the font
+/// has no face for are not faked, as in the PDF.
+pub fn printed(fonts: &[print::FontFile]) -> Vec<Arc<Font>> {
+    let family = |f: &print::FontFile| match &f.list {
+        Some((list, bold, italic)) => crate::fonts::family(Some(list), *bold, *italic).0,
+        None if f.family == "Hack" => FontFamily::Monospace,
+        None => FontFamily::Proportional,
+    };
+    let font = |f| Font {
+        data: Vec::new(),
+        family: family(f),
+        fake_bold: false,
+        fake_italic: false,
+        ascent: f.ascent,
+    };
+    fonts.iter().map(|f| Arc::new(font(f))).collect()
 }
 
 /// The face of `lk`'s font (family list, bold, italic), loaded once: the
@@ -138,7 +157,7 @@ fn bounds(r: Rect) -> Bounds {
     }
 }
 
-fn rect(b: &Bounds) -> Rect {
+pub fn rect(b: &Bounds) -> Rect {
     Rect::from_min_max(
         egui::pos2(b.left as f32, b.top as f32),
         egui::pos2(b.right as f32, b.bottom as f32),
@@ -286,7 +305,7 @@ pub fn draw(
             }
         }
         for it in boxes {
-            paint(painter, it, &[]);
+            paint(painter, &it.clip, &it.shape, &[]);
         }
         lk.paint_inner_shadow(painter, r, oval);
         if !matches!(o.kind, LINE | OVAL) && lk.even_border().is_none() {
@@ -294,21 +313,8 @@ pub fn draw(
         }
     }
     for it in texts {
-        paint(painter, it, &fonts);
+        paint(painter, &it.clip, &it.shape, &fonts);
     }
-}
-
-/// A graphic object's picture, as a display list image.
-pub fn image(painter: &egui::Painter, o: &LayoutObject, r: Rect, data: &[u8]) {
-    let it = DisplayItem {
-        object: o.id as u32,
-        clip: bounds(r),
-        shape: Shape::Picture {
-            bounds: bounds(r),
-            data: data.into(),
-        },
-    };
-    paint(painter, &it, &[]);
 }
 
 /// §2.6: the text box, bounds − border − padding.
@@ -384,20 +390,21 @@ pub fn put_editor(
     resp.union(hit)
 }
 
-/// Paints one display item, clipped to its clip.
-pub fn paint(painter: &egui::Painter, it: &DisplayItem, fonts: &[Arc<Font>]) {
-    let mut clip = rect(&it.clip);
+/// Paints one shape of a display list or of a printed page, clipped to
+/// `clip`.
+pub fn paint(painter: &egui::Painter, clip: &Bounds, shape: &Shape, fonts: &[Arc<Font>]) {
+    let mut clip = rect(clip);
     // A horizontal or vertical line's clip has no area: its stroke's.
     if let Shape::Path {
         geometry: Geometry::Line,
         stroke: Some(s),
         ..
-    } = &it.shape
+    } = shape
     {
         clip = clip.expand(s.width as f32);
     }
     let p = painter.with_clip_rect(clip.intersect(painter.clip_rect()));
-    match &it.shape {
+    match shape {
         Shape::Fill { bounds, rgb } => {
             p.rect_filled(rect(bounds), 0.0, color(*rgb));
         }
@@ -427,8 +434,11 @@ pub fn paint(painter: &egui::Painter, it: &DisplayItem, fonts: &[Arc<Font>]) {
             dash,
         } => path(&p, rect(bounds), *geometry, *fill, *stroke, *dash),
         Shape::Block(b) => block(&p, b, fonts),
-        Shape::Image { bounds, data } | Shape::Picture { bounds, data } => {
-            crate::container::picture(p.ctx(), &p, rect(bounds), data);
+        Shape::Image { bounds, data } => {
+            crate::container::picture(&p, rect(bounds), data, false);
+        }
+        Shape::Picture { bounds, data } => {
+            crate::container::picture(&p, rect(bounds), data, true);
         }
         Shape::ChartImage {
             bounds,
@@ -467,40 +477,18 @@ pub fn paint(painter: &egui::Painter, it: &DisplayItem, fonts: &[Arc<Font>]) {
             let k = (*size / pdf::ICON_VIEW) as f32;
             let at = rect(bounds).center() - Vec2::splat(*size as f32 / 2.0);
             let pt = |x: f64, y: f64| at + Vec2::new(x as f32, y as f32) * k;
-            for ip in paths {
-                // Subpaths, curves flattened.
-                let mut subs: Vec<(Vec<Pos2>, bool)> = vec![];
-                for s in &ip.segs {
-                    match *s {
-                        Seg::Move(x, y) => subs.push((vec![pt(x, y)], false)),
-                        Seg::Line(x, y) => {
-                            if let Some(s) = subs.last_mut() {
-                                s.0.push(pt(x, y));
-                            }
-                        }
-                        Seg::Curve(x1, y1, x2, y2, x, y) => {
-                            if let Some(s) = subs.last_mut()
-                                && let Some(&from) = s.0.last()
-                            {
-                                let c = egui::epaint::CubicBezierShape::from_points_stroke(
-                                    [from, pt(x1, y1), pt(x2, y2), pt(x, y)],
-                                    false,
-                                    Color32::TRANSPARENT,
-                                    Stroke::NONE,
-                                );
-                                s.0.extend(c.flatten(Some(0.1)).into_iter().skip(1));
-                            }
-                        }
-                        Seg::Close => {
-                            if let Some(s) = subs.last_mut() {
-                                s.1 = true;
-                            }
-                        }
-                    }
-                }
+            let paths: Vec<_> = (paths.iter()).map(|ip| (ip, subpaths(ip, pt))).collect();
+            // What egui cannot fill, as pixels.
+            let fan = |(ip, subs): &(&pdf::IconPath, Vec<(Vec<Pos2>, bool)>)| {
+                ip.fill.is_none() || matches!(&subs[..], [(pts, _)] if is_fan(pts))
+            };
+            if !paths.iter().all(fan) {
+                let r = Rect::from_min_size(at, Vec2::splat(*size as f32));
+                let paths: Vec<_> = paths.into_iter().map(|p| p.0.clone()).collect();
+                return crate::svg::paint_paths(&p, r, &paths);
+            }
+            for (ip, subs) in paths {
                 for (pts, closed) in subs {
-                    // ponytail: fills are convex polygons; a concave
-                    // icon shape fills approximately.
                     if let Some(f) = ip.fill {
                         p.add(egui::Shape::convex_polygon(
                             pts.clone(),
@@ -522,90 +510,148 @@ pub fn paint(painter: &egui::Painter, it: &DisplayItem, fonts: &[Arc<Font>]) {
         Shape::Faded { alpha, shape } => {
             let mut p = painter.clone();
             p.multiply_opacity(*alpha as f32);
-            let it = DisplayItem {
-                object: it.object,
-                clip: it.clip,
-                shape: (**shape).clone(),
-            };
-            paint(&p, &it, fonts);
+            paint(&p, shape.bounds(), shape, fonts);
         }
         Shape::Rotated {
             bounds,
             tenths,
             shapes,
         } => {
-            let (_, _turn) = Turn::by(painter, *tenths, rect(bounds));
+            // What shows is known once turned.
+            let _turn = Turn::by(painter, *tenths, rect(bounds));
+            let mut p = painter.clone();
+            p.set_clip_rect(Rect::EVERYTHING);
             for sh in shapes {
-                let it = DisplayItem {
-                    object: it.object,
-                    clip: *sh.bounds(),
-                    shape: sh.clone(),
-                };
-                paint(painter, &it, fonts);
+                paint(&p, sh.bounds(), sh, fonts);
             }
         }
     }
 }
 
+/// A path's subpaths, each point through `pt`, curves flattened, and
+/// whether each is closed.
+fn subpaths(ip: &pdf::IconPath, pt: impl Fn(f64, f64) -> Pos2) -> Vec<(Vec<Pos2>, bool)> {
+    let mut subs: Vec<(Vec<Pos2>, bool)> = vec![];
+    for s in &ip.segs {
+        if let Seg::Move(x, y) = *s {
+            subs.push((vec![pt(x, y)], false));
+            continue;
+        }
+        let Some((pts, closed)) = subs.last_mut() else {
+            continue;
+        };
+        match *s {
+            Seg::Line(x, y) => pts.push(pt(x, y)),
+            Seg::Curve(x1, y1, x2, y2, x, y) => {
+                let from = pts[pts.len() - 1];
+                let c = egui::epaint::CubicBezierShape::from_points_stroke(
+                    [from, pt(x1, y1), pt(x2, y2), pt(x, y)],
+                    false,
+                    Color32::TRANSPARENT,
+                    Stroke::NONE,
+                );
+                pts.extend(c.flatten(Some(0.1)).into_iter().skip(1));
+            }
+            Seg::Move(..) | Seg::Close => *closed = true,
+        }
+    }
+    subs
+}
+
+/// Whether triangles from the first point fill the polygon `pts`, as egui
+/// fills one: a convex one, or one of a chart (a slice from its centre).
+fn is_fan(pts: &[Pos2]) -> bool {
+    let sides = pts.windows(2).skip(1).map(|w| {
+        let (a, b) = (w[0] - pts[0], w[1] - pts[0]);
+        a.x * b.y - a.y * b.x
+    });
+    let (low, high) = sides.fold((0.0, 0.0), |(l, h), s| (f32::min(l, s), f32::max(h, s)));
+    low > -1e-2 || high < 1e-2
+}
+
+/// Where `painter`'s layer is at, for [`since`].
+pub fn mark(painter: &egui::Painter) -> usize {
+    (painter.ctx()).graphics(|g| g.get(painter.layer_id()).map_or(0, |l| l.next_idx().0))
+}
+
+/// `f` on every shape added to `painter`'s layer since `from` ([`mark`]).
+pub fn since(
+    painter: &egui::Painter,
+    from: usize,
+    mut f: impl FnMut(&mut egui::epaint::ClippedShape),
+) {
+    painter.ctx().graphics_mut(|g| {
+        let list = g.entry(painter.layer_id());
+        for i in from..list.next_idx().0 {
+            list.mutate_shape(egui::layers::ShapeIdx(i), &mut f);
+        }
+    });
+}
+
 /// LAY-06 v1.7 §2.5: an object drawn rotated. While the guard lives, the
 /// object is painted in its unrotated rectangle; when it is dropped,
-/// every shape painted since (text included) is turned about the centre,
-/// by quarter turns (🔸 other angles are drawn unrotated).
+/// every shape painted since (text included) is turned about the centre.
 pub struct Turn {
     painter: egui::Painter,
     from: usize,
-    frame: Rect,
-    quarters: u8,
+    centre: Pos2,
+    /// What the object shows of itself, before the turn.
+    clip: Rect,
+    tenths: u64,
 }
 
 impl Turn {
     /// For object `o` whose stored (rotated) rectangle is at `r`: the
-    /// rectangle to paint it in, and the guard (`None` when unrotated).
+    /// rectangle to paint it in, and the guard (`None` when unrotated,
+    /// 🔸 or turned by another angle than a quarter's).
     pub fn start(painter: &egui::Painter, o: &LayoutObject, r: Rect) -> (Rect, Option<Turn>) {
-        Self::by(painter, fmstore::themes::style_rotation(&o.style_raw), r)
-    }
-
-    /// [`Turn::start`] for a rotation of `tenths` of a degree.
-    pub fn by(painter: &egui::Painter, tenths: u64, r: Rect) -> (Rect, Option<Turn>) {
-        let quarters = fmstore::layouts::clockwise_quarters(tenths).unwrap_or(0);
-        if quarters == 0 {
+        let tenths = fmstore::themes::style_rotation(&o.style_raw);
+        if fmstore::layouts::clockwise_quarters(tenths).unwrap_or(0) == 0 {
             return (r, None);
         }
         let frame = rect(&bounds(r).unrotated(tenths));
-        let layer = painter.layer_id();
-        let from = painter
-            .ctx()
-            .graphics(|g| g.get(layer).map_or(0, |l| l.next_idx().0));
-        let t = Turn {
+        let clip = frame.expand(1.0);
+        let mut turn = Self::by(painter, tenths, r);
+        turn.clip = clip;
+        (frame, Some(turn))
+    }
+
+    /// The guard of a turn of `tenths` of a degree about `r`'s centre. Texts
+    /// turn by any angle, the rest by quarters.
+    fn by(painter: &egui::Painter, tenths: u64, r: Rect) -> Turn {
+        Turn {
             painter: painter.clone(),
-            from,
-            frame,
-            quarters,
-        };
-        (frame, Some(t))
+            from: mark(painter),
+            centre: r.center(),
+            clip: Rect::EVERYTHING,
+            tenths,
+        }
     }
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
         use egui::epaint::Shape as S;
-        let (c, q) = (self.frame.center(), self.quarters);
-        // y is down: a clockwise quarter turn takes (dx, dy) to (−dy, dx).
+        let (cos, sin) = pdf::turn(self.tenths);
+        let (cos, sin) = (cos as f32, sin as f32);
+        let c = self.centre;
         let pt = |p: Pos2| {
-            let mut d = p - c;
-            for _ in 0..q {
-                d = Vec2::new(-d.y, d.x);
-            }
-            c + d
+            let d = p - c;
+            c + Vec2::new(d.x * cos - d.y * sin, d.x * sin + d.y * cos)
         };
-        let rc = |r: Rect| Rect::from_two_pos(pt(r.min), pt(r.max));
-        fn turn(s: &mut S, pt: &dyn Fn(Pos2) -> Pos2, rc: &dyn Fn(Rect) -> Rect, q: u8) {
+        let rc = |r: Rect| {
+            let corners = [r.min, r.right_top(), r.max, r.left_bottom()];
+            Rect::from_points(&corners.map(pt))
+        };
+        // Clockwise, as egui's angles: y is down.
+        let angle = sin.atan2(cos);
+        fn turn(s: &mut S, pt: &dyn Fn(Pos2) -> Pos2, rc: &dyn Fn(Rect) -> Rect, angle: f32) {
             match s {
-                S::Vec(v) => v.iter_mut().for_each(|s| turn(s, pt, rc, q)),
+                S::Vec(v) => v.iter_mut().for_each(|s| turn(s, pt, rc, angle)),
                 S::Circle(c) => c.center = pt(c.center),
                 S::Ellipse(e) => {
                     e.center = pt(e.center);
-                    if q % 2 == 1 {
+                    if angle.sin().abs() > 0.5 {
                         e.radius = Vec2::new(e.radius.y, e.radius.x);
                     }
                 }
@@ -614,7 +660,7 @@ impl Drop for Turn {
                 S::Rect(r) => r.rect = rc(r.rect),
                 S::Text(t) => {
                     t.pos = pt(t.pos);
-                    t.angle += f32::from(q) * std::f32::consts::FRAC_PI_2;
+                    t.angle += angle;
                 }
                 S::Mesh(m) => std::sync::Arc::make_mut(m)
                     .vertices
@@ -626,17 +672,11 @@ impl Drop for Turn {
                 _ => {}
             }
         }
-        let (layer, outer) = (self.painter.layer_id(), self.painter.clip_rect());
         // A clip inside the object turns with it; the panel's stays.
-        let frame = self.frame.expand(1.0);
-        self.painter.ctx().graphics_mut(|g| {
-            let list = g.entry(layer);
-            for i in self.from..list.next_idx().0 {
-                list.mutate_shape(egui::layers::ShapeIdx(i), |cs| {
-                    cs.clip_rect = rc(cs.clip_rect.intersect(frame)).intersect(outer);
-                    turn(&mut cs.shape, &pt, &rc, q);
-                });
-            }
+        let outer = self.painter.clip_rect();
+        since(&self.painter, self.from, |cs| {
+            cs.clip_rect = rc(cs.clip_rect.intersect(self.clip)).intersect(outer);
+            turn(&mut cs.shape, &pt, &rc, angle);
         });
     }
 }
@@ -726,20 +766,23 @@ fn path(
 }
 
 /// §2.8.4–2.8.5: the runs from the block's top-left corner, the first
-/// line's baseline at the top + their largest ascent, aligned across the block.
+/// line's baseline at the top + their largest ascent, aligned across the
+/// block (less a line's last spaces). Laid out at the size it has on the
+/// screen, sharp whatever the zoom.
 fn block(p: &egui::Painter, b: &pdf::TextBlock, fonts: &[Arc<Font>]) {
     use egui::text::{LayoutJob, TextFormat};
+    let z = crate::phone::zoom(p);
     let mut job = LayoutJob::default();
     let mut fake_bold = false;
-    for run in &b.runs {
+    for (i, run) in b.runs.iter().enumerate() {
         let f = fonts.get(run.font);
         fake_bold |= f.is_some_and(|f| f.fake_bold);
         let on = |bit: u16| run.face & bit != 0;
         let c = color(run.rgb);
-        let size = run.size as f32;
-        let line = Stroke::new((size / 14.0).max(1.0), c);
+        let size = run.size as f32 * z;
+        let line = Stroke::new((size / 14.0).max(z), c);
         let script = on(pdf::FACE_SUPERSCRIPT | pdf::FACE_SUBSCRIPT);
-        let fmt = TextFormat {
+        let mut fmt = TextFormat {
             font_id: egui::FontId::new(
                 if script { size * 0.6 } else { size },
                 f.map_or(FontFamily::Proportional, |f| f.family.clone()),
@@ -771,7 +814,24 @@ fn block(p: &egui::Painter, b: &pdf::TextBlock, fonts: &[Arc<Font>]) {
             },
             ..Default::default()
         };
-        job.append(&run.text.replace('\r', "\n"), 0.0, fmt);
+        let mut text = run.text.replace('\r', "\n");
+        if i + 1 == b.runs.len() && !b.wrap && b.align != Align::Left {
+            text.truncate(text.trim_end_matches(' ').len());
+        }
+        // 90 % and 110 % of the width, by the space between the letters.
+        let wider = if on(pdf::FACE_CONDENSED) {
+            -0.1
+        } else if on(pdf::FACE_EXTENDED) {
+            0.1
+        } else {
+            0.0
+        };
+        if wider != 0.0 {
+            let w = |c| p.ctx().fonts_mut(|f| f.glyph_width(&fmt.font_id, c));
+            let all: f32 = text.chars().map(w).sum();
+            fmt.extra_letter_spacing = wider * all / text.chars().count().max(1) as f32;
+        }
+        job.append(&text, 0.0, fmt);
     }
     let r = rect(&b.bounds);
     let halign = match b.align {
@@ -780,10 +840,15 @@ fn block(p: &egui::Painter, b: &pdf::TextBlock, fonts: &[Arc<Font>]) {
         Align::Right => egui::Align::RIGHT,
     };
     if b.wrap {
-        job.wrap.max_width = r.width();
+        job.wrap.max_width = r.width() * z;
         job.halign = halign;
     }
-    let galley = p.layout_job(job);
+    let mut text = egui::epaint::TextShape::new(Pos2::ZERO, p.layout_job(job), Color32::BLACK);
+    let galley = text.galley.clone();
+    if z != 1.0 {
+        text.transform(egui::emath::TSTransform::from_scaling(1.0 / z));
+    }
+    let across = text.galley.rect;
     let first_base = galley
         .rows
         .first()
@@ -792,15 +857,17 @@ fn block(p: &egui::Painter, b: &pdf::TextBlock, fonts: &[Arc<Font>]) {
     let ascent = |run: &pdf::Run| fonts.get(run.font).map_or(0.8, |f| f.ascent) * run.size;
     let asc = b.runs.iter().map(ascent).fold(0.0, f64::max);
     let x = match halign {
-        egui::Align::Min => r.left() - galley.rect.min.x,
-        egui::Align::Center => r.center().x - galley.rect.center().x,
-        egui::Align::Max => r.right() - galley.rect.max.x,
+        egui::Align::Min => r.left() - across.min.x,
+        egui::Align::Center => r.center().x - across.center().x,
+        egui::Align::Max => r.right() - across.max.x,
     };
-    let pos = egui::pos2(x, r.top() + asc as f32 - first_base);
+    text.pos = egui::pos2(x, r.top() + asc as f32 - first_base / z);
     if fake_bold {
-        p.galley(pos + Vec2::new(0.6, 0.0), galley.clone(), Color32::BLACK);
+        let mut again = text.clone();
+        again.pos.x += 0.6;
+        p.add(again);
     }
-    p.galley(pos, galley, Color32::BLACK);
+    p.add(text);
 }
 
 #[cfg(test)]
@@ -935,7 +1002,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(Default::default(), |ui| {
             draw(ui.painter(), &o, &lk, r, None, true);
-            image(ui.painter(), &o, r, png.get_ref());
+            crate::container::picture(ui.painter(), r, png.get_ref(), true);
         });
         out.textures_delta.clear();
         let boxes: Vec<_> = (out.shapes.iter())
