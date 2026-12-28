@@ -789,6 +789,28 @@ fn save_records_as_jsonl() {
          {\"messages\":[{\"content\":\"Name=Cid, Age=41\",\"role\":\"user\"},{\"content\":\"Rome\",\"role\":\"assistant\"}]}\n\
          {\"messages\":[{\"content\":\"Name=Dee, Age=27\",\"role\":\"user\"},{\"content\":\"Paris\",\"role\":\"assistant\"}]}\n"
     );
+    // A French file's dates: its own form, not the American one.
+    let db = &mut h.h.db;
+    db.locale.date_order = fmp12::schema::DateOrder::Dmy;
+    db.locale.language = 24;
+    let was = db.tables[0].fields.clone();
+    let name = db.tables[0].fields.iter_mut().find(|f| f.id == NAME);
+    name.unwrap().data_type = fmp12::schema::DataType::Date;
+    db.tables[0].records[0]
+        .values
+        .insert(NAME, "04/03/2026".into());
+    let mut s = st(SAVE_AS_JSONL, 0, 0, Some("file:day.jsonl"), None, &[]);
+    s.raw[6..11].copy_from_slice(&[4, 3, 0xD0, 0, (T - 128) as u8]);
+    s.raw[12..15].copy_from_slice(&[2, 1, CITY as u8]);
+    s.raw[18..20].copy_from_slice(&[0, 1]);
+    s.options |= 1;
+    assert_eq!(run(&mut e, &mut h, s), 0);
+    let out = std::fs::read_to_string(dir.join("day.jsonl")).unwrap();
+    assert!(out.contains("Name=04/03/2026, Age"), "{out}");
+    h.h.db.tables[0].fields = was;
+    h.h.db.tables[0].records[0]
+        .values
+        .insert(NAME, "Ann".into());
     // On: system, user and assistant prompts ([130], [131], [132], as
     // FileMaker 26 writes them) evaluated on each record; [129] is not one.
     let s = st(

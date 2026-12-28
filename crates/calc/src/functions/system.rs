@@ -4,9 +4,12 @@
 //! in the browser (wasm32) there is no file system and they are empty.
 
 use crate::value::Value;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, OnceLock};
+use std::time::Duration;
 
 /// `Get ( ApplicationVersion )`: FileMaker's "Pro 26.0.1" format. BaseCraft
 /// reports the FileMaker Pro release it is checked against (the oracle's
@@ -116,8 +119,9 @@ pub fn set_computer_locale(known: Option<&'static fmlocale::LocaleElements>) {
 
 /// On opening a file of locale `file`: the system's when the computer's
 /// formats are not known, most files being used where they were made. Not
-/// en-US: every file made in BaseCraft says so (its blank file's), and a
-/// computer set to it is known; [`DAY_FIRST`] then.
+/// en-US: a computer set to it is known; [`DAY_FIRST`] then.
+/// 🔸 A file made in BaseCraft has its blank file's French formats, so a
+/// decimal comma, wherever it was made.
 // ponytail: one for the process, the last file opened's.
 pub fn follow_file_locale(file: &'static fmlocale::LocaleElements) {
     if NO_SYSTEM_LOCALE.load(Ordering::Relaxed) {
@@ -126,16 +130,22 @@ pub fn follow_file_locale(file: &'static fmlocale::LocaleElements) {
     }
 }
 
-/// The LOC-01 locale of a language tag (`de-DE`, `de_DE.UTF-8`): the four
-/// whose formats the spec gives. Another region of the same language can
-/// write its dates otherwise (en-GB, fr-CA), so it is not one of them.
+/// The LOC-01 locale of a language tag (`de-DE`, `de_DE.UTF-8`,
+/// `de-Latn-AT`): the four whose formats the spec gives, and the regions
+/// that write dates and the decimal separator exactly so. Not the others
+/// of the same languages (en-GB, fr-CA, fr-CH; de-CH and de-LI have a
+/// decimal point), nor `en` or `fr` alone, which do not say which.
 fn known_locale(tag: &str) -> Option<&'static fmlocale::LocaleElements> {
-    let tag = tag.split(['.', '@']).next()?.replace('_', "-");
-    Some(match tag.as_str() {
-        "fr-FR" => fmlocale::fr_fr(),
-        "en-US" => fmlocale::en_us(),
-        "de-DE" => fmlocale::de_de(),
-        "ja-JP" => fmlocale::ja_jp(),
+    let tag = tag.split(['.', '@']).next()?.to_ascii_lowercase();
+    let mut parts = tag.split(['-', '_']);
+    let language = parts.next()?;
+    // A script (`Latn`) has four letters.
+    let region = parts.find(|p| p.len() != 4).unwrap_or("");
+    Some(match (language, region) {
+        ("fr", "fr") => fmlocale::fr_fr(),
+        ("en", "us") => fmlocale::en_us(),
+        ("de", "" | "de" | "at" | "lu") => fmlocale::de_de(),
+        ("ja", "" | "jp") => fmlocale::ja_jp(),
         _ => return None,
     })
 }
@@ -382,16 +392,39 @@ pub fn storage_available(file_path: &str) -> Value {
     fs4::available_space(dir).map_or_else(|_| Value::empty(), |n| Value::int(n as i64))
 }
 
-/// Output of a command, run once per process.
+/// How long a [`command`] may take: starting waits for one.
+const COMMAND_LIMIT: Duration = Duration::from_secs(5);
+
+/// Output of a command, run once per process; `None` when it does not end
+/// within [`COMMAND_LIMIT`].
 fn command(program: &str, args: &[&str]) -> Option<String> {
+    command_within(program, args, COMMAND_LIMIT)
+}
+
+fn command_within(program: &str, args: &[&str], limit: Duration) -> Option<String> {
     if cfg!(target_arch = "wasm32") {
         return None;
     }
-    let out = std::process::Command::new(program)
+    let mut child = std::process::Command::new(program)
         .args(args)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .ok()?;
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
+    let mut stdout = child.stdout.take()?;
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.read_to_end(&mut out);
+        let _ = done.send(out);
+    });
+    let out = wait.recv_timeout(limit);
+    if out.is_err() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    Some(String::from_utf8_lossy(&out.ok()?).trim().to_string()).filter(|s| !s.is_empty())
 }
 
 /// `Get ( SystemNICAddress )` (CAL-37 §2.2): the hardware address of each
@@ -683,6 +716,18 @@ fn language_name(code: &str) -> &'static str {
 mod tests {
     use super::*;
 
+    /// A command that does not end holds nothing back.
+    #[test]
+    fn a_command_is_not_waited_for_without_end() {
+        let start = std::time::Instant::now();
+        let (slow, args): (_, &[&str]) = match cfg!(windows) {
+            true => ("ping", &["-n", "30", "127.0.0.1"]),
+            false => ("sleep", &["30"]),
+        };
+        assert_eq!(command_within(slow, args, Duration::from_millis(200)), None);
+        assert!(start.elapsed() < Duration::from_secs(15));
+    }
+
     #[test]
     fn mac_lines() {
         let getmac = r#""00-15-5D-0A-1B-2C","\Device\Tcpip_{X}"
@@ -805,8 +850,36 @@ mod tests {
         assert_eq!((sv.decimal_sep, sv.thousands_sep.as_str()), (',', "\u{A0}"));
         // Tags of the other systems.
         assert_eq!(known_locale("de_DE.UTF-8"), Some(fmlocale::de_de()));
-        assert_eq!(known_locale("en-GB"), None);
-        assert_eq!(known_locale("C"), None);
+        for de in [
+            "de",
+            "de-AT",
+            "de_AT.UTF-8",
+            "de_AT@euro",
+            "de-Latn-AT",
+            "de-LU",
+        ] {
+            assert_eq!(known_locale(de), Some(fmlocale::de_de()), "{de}");
+        }
+        assert_eq!(known_locale("ja"), Some(fmlocale::ja_jp()));
+        assert_eq!(known_locale("en-Latn-US"), Some(fmlocale::en_us()));
+        for other in [
+            "en",
+            "en-GB",
+            "fr",
+            "fr-BE",
+            "fr-CA",
+            "fr-CH",
+            "de-CH",
+            "de-LI",
+            "de-Latn-CH",
+            "den",
+            "C",
+            "C.UTF-8",
+            "POSIX",
+            "",
+        ] {
+            assert_eq!(known_locale(other), None, "{other}");
+        }
     }
 
     #[test]

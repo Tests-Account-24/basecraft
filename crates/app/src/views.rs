@@ -477,7 +477,7 @@ impl App {
                     } else {
                         d.db.value_in(t, rec, f, 1, Some(fs))
                     };
-                    let v = v.to_text();
+                    let v = d.db.plain_text(&v);
                     let r = cell_text(ui, cell, &v, &name, f);
                     // APP-10 C15, as in the other views: a calculation has
                     // the field's menu, a summary none.
@@ -609,7 +609,8 @@ impl App {
                     .first()
                     .and_then(|r| {
                         let v = d.db.shown_value(d.db.table_of(*to)?.id, *r, *f, 1, None);
-                        Some(v.map_or(tr(engine::NO_ACCESS_TEXT).into(), |v| v.to_text()))
+                        let text = |v| d.db.plain_text(&v);
+                        Some(v.map_or(tr(engine::NO_ACCESS_TEXT).into(), text))
                     })
                     .unwrap_or_default();
                 cell_text(ui, cell, &v, name, *f);

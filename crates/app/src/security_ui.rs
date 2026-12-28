@@ -899,7 +899,7 @@ impl App {
                     .map(|s| s.account_name().to_string())
                     .unwrap_or_default(),
             ),
-            ask: None,
+            ..Default::default()
         };
         match change_password_step_ui(ctx, &dialog, inputs) {
             None => {}

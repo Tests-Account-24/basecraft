@@ -1978,3 +1978,87 @@ fn insert_steps_and_a_field_not_modifiable() {
     assert_eq!(e.run_step(&mut h, &insert(free)).last_error, 0);
     assert_eq!(h.db.value(t, 0, free).to_text(), "zz");
 }
+
+/// LOC-01 §2.4, §3.4 on a French computer, in an English file: a field
+/// copied, pasted or typed in a dialog goes by its edit box's form, and is
+/// the same value in the file.
+#[test]
+fn a_french_computer_and_an_english_file() {
+    use fmp12::schema::DataType;
+    let mut h = TestHost::new(PEOPLE);
+    with_fields(&mut h);
+    let ty = |h: &mut TestHost, f, t| {
+        let all = &mut h.db.tables[0].fields;
+        all.iter_mut().find(|x| x.id == f).unwrap().data_type = t;
+    };
+    ty(&mut h, NAME, DataType::Number);
+    ty(&mut h, AGE, DataType::Number);
+    ty(&mut h, CITY, DataType::Date);
+    let set = |h: &mut TestHost| {
+        let v = [(NAME, "0"), (AGE, "1.5"), (CITY, "3/4/2026")];
+        h.db.set_values(T, 0, &v.map(|(f, v)| (f, v.to_string())));
+    };
+    let values = |h: &TestHost| [NAME, AGE, CITY].map(|f| h.db.field_text(T, 0, f, 1));
+    // Copied as shown, pasted back as the same number and day.
+    for (f, to, shown, stored) in [
+        (AGE, NAME, "1,5", "1.5"),
+        (CITY, CITY, "04/03/2026", "3/4/2026"),
+    ] {
+        set(&mut h);
+        let copy = rawf(sid::COPY, f, &[], 0x1000);
+        let clear = rawf(sid::CLEAR, to, &[], 0x1000);
+        let (e, o) = go(&mut h, vec![copy, clear, rawf(id::PASTE, to, &[], 0x1000)]);
+        assert_eq!((e.clipboard.as_deref(), o.last_error), (Some(shown), 0));
+        assert_eq!(h.db.field_text(T, 0, to, 1), stored);
+    }
+    set(&mut h);
+    let (e, _) = go(&mut h, vec![rawp(sid::COPY_RECORD, &[], 0, 0)]);
+    assert_eq!(e.clipboard.as_deref(), Some("0\t1,5\t04/03/2026"));
+
+    // Show Custom Dialog's inputs.
+    let input = |f| fmp12::scripts::DialogInput {
+        target: fmp12::scripts::Target::Field(field(f)),
+        label: Some(calc(&TestHost::new(PEOPLE), "\"x\"")),
+        password: false,
+    };
+    let dialog = step(
+        id::SHOW_CUSTOM_DIALOG,
+        StepParams::ShowCustomDialog {
+            title: None,
+            message: None,
+            buttons: vec![fmp12::scripts::DialogButton {
+                label: Some(calc(&h, "\"OK\"")),
+                commit: true,
+            }],
+            inputs: [input(NAME), input(AGE), input(CITY)],
+        },
+    );
+    for (typed, want, code) in [
+        (None, ["0", "1.5", "3/4/2026"], 0),
+        (
+            Some(["7,25", "1,5", "05/04/2026"]),
+            ["7.25", "1.5", "4/5/2026"],
+            0,
+        ),
+        // Read by the file alone, whole: that day. Else refused.
+        (Some(["7", "2", "12/25/2026"]), ["7", "2", "12/25/2026"], 0),
+        (
+            Some(["8", "2", "12/25/26"]),
+            ["8", "2", "3/4/2026"],
+            error::NOT_A_DATE,
+        ),
+    ] {
+        set(&mut h);
+        if let Some(t) = typed {
+            h.answers.push_back(DialogAnswer {
+                button: 1,
+                inputs: t.map(String::from).to_vec(),
+            });
+        }
+        let (_, o) = go(&mut h, vec![dialog.clone()]);
+        let shown = &h.dialogs.last().unwrap().inputs;
+        assert_eq!(shown[1].2, "1,5");
+        assert_eq!(shown[2].2, "04/03/2026");
+        assert_eq!((values(&h), o.last_error), (want.map(String::from), code));
+    }
+}

@@ -113,7 +113,7 @@ pub fn run(
         Some(t.records.get(i)?.id)
     });
     Ok(json!({
-        "result": value_json(&outcome.result),
+        "result": value_json(&d.db, &outcome.result),
         "last_error": outcome.last_error,
         "halted": outcome.halted,
         "dialogs": dialogs,

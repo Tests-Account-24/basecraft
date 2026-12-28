@@ -133,6 +133,9 @@ impl Doc {
         if let Some(dir) = std::path::Path::new(path).parent() {
             db.read_external_containers(dir);
         }
+        // Criteria are read, and scripts run, in the file's formats.
+        // ponytail: one for the process, the last file opened's.
+        calc::functions::set_computer_locale(Some(db.file_locale()));
         Ok(Doc {
             path: path.to_string(),
             file,
@@ -197,7 +200,7 @@ impl Doc {
                 .db
                 .shown_value(t.id, i, f.id, 1, fs)
                 .unwrap_or_else(calc::Value::empty);
-            fields.insert(f.name.clone(), value_json(&v));
+            fields.insert(f.name.clone(), value_json(&self.db, &v));
         }
         json!({ "id": t.records[i].id, "fields": fields })
     }
@@ -392,7 +395,8 @@ fn denied(d: &mut Doc) -> Res<()> {
     }
 }
 
-fn value_json(v: &calc::Value) -> Json {
+/// A number, else the text in the file's formats: as `set` reads it.
+fn value_json(db: &Database, v: &calc::Value) -> Json {
     match v {
         calc::Value::Number(n) => {
             let t = v.to_text();
@@ -401,7 +405,7 @@ fn value_json(v: &calc::Value) -> Json {
                 .filter(Json::is_number)
                 .unwrap_or_else(|| json!(calc::num::plain(n.value())))
         }
-        _ => json!(v.to_text()),
+        _ => json!(engine::stored_text(v, &db.locale)),
     }
 }
 
@@ -556,7 +560,7 @@ fn eval(d: &Doc, src: &str, table: Option<&str>, record: Option<u32>, q: &Query)
     let v =
         d.db.eval_source_in(src, t.id, to, rec, &scope)
             .unwrap_or_else(|_| calc::Value::text("?"));
-    Ok(json!({ "result": value_json(&v) }))
+    Ok(json!({ "result": value_json(&d.db, &v) }))
 }
 
 fn set_fields(d: &mut Doc, table: u32, idx: usize, values: &[(String, String)]) -> Res<()> {
@@ -1001,6 +1005,17 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `records` gives is what `set` reads: a French file's dates.
+    #[test]
+    fn dates_are_in_the_files_formats() {
+        let bytes = fmp12::schema_edit::new_file("T").unwrap();
+        let mut db = Database::load(&fmp12::File::from_bytes(bytes).unwrap()).unwrap();
+        db.locale.date_order = fmp12::schema::DateOrder::Dmy;
+        db.locale.language = 24;
+        let day = calc::Value::Date(calc::value::day_number(2026, 3, 4));
+        assert_eq!(value_json(&db, &day), json!("04/03/2026"));
+    }
 
     #[test]
     fn parses_options() {

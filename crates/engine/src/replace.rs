@@ -1,7 +1,7 @@
 //! Edit › Find/Replace and Records › Replace Field Contents.
 //!
-//! Find/Replace looks for text in the stored values of a record's fields
-//! (the fields of the layout, in their order), across the current record
+//! Find/Replace looks for text in the values of a record's fields, as their
+//! edit boxes show them (the fields of the layout, in their order), across the current record
 //! or every record of the found set, with FileMaker's options: match case,
 //! whole words only, and the direction (forward, backward, all = wrap
 //! around). Replace Field Contents sets one field of every record of the
@@ -137,18 +137,18 @@ pub fn hits(
     )
 }
 
-/// The text searched in a field: stored for a normal field; with `shown`,
-/// the value of a calculation or summary (APP-12 §2.3: fields that cannot
-/// be modified are searched too).
-fn text_of(db: &Database, table: u32, record: usize, field: u32, shown: bool) -> String {
+/// The text searched in a field, as its edit box shows it; with `shown`, the
+/// value of a calculation or summary (APP-12 §2.3: fields that cannot be
+/// modified are searched too).
+pub fn text_of(db: &Database, table: u32, record: usize, field: u32, shown: bool) -> String {
     let normal = db
         .table(table)
         .and_then(|t| t.field(field))
         .is_none_or(|f| f.kind == FieldKind::Normal);
     if normal || !shown {
-        stored(db, table, record, field).to_string()
+        db.edit_text(table, field, stored(db, table, record, field))
     } else {
-        db.value(table, record, field).to_text()
+        db.plain_text(&db.value(table, record, field))
     }
 }
 
@@ -247,16 +247,22 @@ pub fn replace_hit(
     if db.refuse_edit(table, r, &[hit.field]) {
         return false;
     }
-    let text = stored(db, table, r, hit.field).to_string();
+    let was = stored(db, table, r, hit.field).to_string();
+    let text = db.edit_text(table, hit.field, &was);
     if !fr.matches(&text).contains(&hit.range) {
         return false;
     }
     let mut new = text[..hit.range.start].to_string();
     new.push_str(&fr.replace);
     new.push_str(&text[hit.range.end..]);
+    // What the system's form does not read as a date replaces nothing.
+    let Ok(new) = db.retyped(table, hit.field, &was, &new) else {
+        return false;
+    };
     // APP-12: the replacement takes the run style of the text it replaces
     // (APP-11 runs, spliced here so that `set_values` finds them fitted).
-    if let Some(t) = db.tables.iter_mut().find(|t| t.id == table)
+    if was == text
+        && let Some(t) = db.tables.iter_mut().find(|t| t.id == table)
         && let Some(mut s) = t.styled(r, hit.field)
     {
         let a = text[..hit.range.start].chars().count();
@@ -290,8 +296,15 @@ pub fn replace_all(
             if !db.can_see(table, r, f) {
                 continue;
             }
-            let (new, k) = fr.replace_in(stored(db, table, r, f));
-            if k > 0 && !db.refuse_edit(table, r, &[f]) {
+            let was = stored(db, table, r, f);
+            let (new, k) = fr.replace_in(&db.edit_text(table, f, was));
+            if k == 0 {
+                continue;
+            }
+            let Ok(new) = db.retyped(table, f, was, &new) else {
+                continue;
+            };
+            if !db.refuse_edit(table, r, &[f]) {
                 n += k;
                 changes.push((f, new));
             }

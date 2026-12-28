@@ -579,7 +579,8 @@ impl Ctx<'_> {
         engine::stored_text(v, &self.db.locale)
     }
 
-    /// Text a field object shows for `record`, summary fields over `group`.
+    /// Text a merge field shows for `record`, summary fields over `group`: in
+    /// the active locale's form (LOC-01 §2.4).
     fn field_text(
         &self,
         field: (u64, u64, u64),
@@ -588,7 +589,7 @@ impl Ctx<'_> {
         body: bool,
     ) -> String {
         match self.shown(field, record, group, body) {
-            Ok(v) => v.map(|v| self.text(&v)).unwrap_or_default(),
+            Ok(v) => v.map(|v| self.db.plain_text(&v)).unwrap_or_default(),
             Err(no) => no.into(),
         }
     }
@@ -2524,7 +2525,7 @@ fn draw(
                     None => ctx.text(v),
                 }
             }
-            (Some(v), None) => ctx.text(v),
+            (Some(v), None) => ctx.db.plain_text(v),
             (None, _) => String::new(),
         }
     } else if let Some(l) = o.label.as_ref().filter(|_| matches!(o.kind, 10 | 14 | 18)) {

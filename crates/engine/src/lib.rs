@@ -2175,13 +2175,40 @@ impl Database {
             return Err(Refusal::Timestamp(example));
         }
         if system {
-            return Ok(match parsed {
-                Some(v) if loc.no_dates && dt == DataType::Timestamp => {
-                    format!(" {}", stored_text(&v, loc))
+            // `12/25/2026` on a day-first computer: with its year's four
+            // digits a date of the file's order can only be that one.
+            let whole = date
+                .split(|c: char| !c.is_ascii_digit())
+                .any(|g| g.len() == 4);
+            let own = calc::value::cal_ctx(self.file_locale());
+            let day = ct::parse_date(date, &own).filter(|_| parsed.is_none() && whole);
+            let parsed = parsed.or_else(|| {
+                let day = Value::Date(day?.0);
+                if dt == DataType::Date {
+                    return Some(day);
                 }
-                Some(v) => stored_text(&v, loc),
-                None => typed.to_string(),
+                let text = calc::value::to_cal(&day).to_text(ctx.locale);
+                let rest = typed.trim().get(date.len()..)?;
+                ct::parse_timestamp(&format!("{text}{rest}"), &ctx)
+                    .map(|us| Value::Timestamp(calc::value::seconds(us)))
             });
+            return match parsed {
+                Some(v) if loc.no_dates && dt == DataType::Timestamp => {
+                    Ok(format!(" {}", stored_text(&v, loc)))
+                }
+                Some(v) => Ok(stored_text(&v, loc)),
+                // 🔸 Not observed: kept, the file would read another day
+                // (`31/4/12`, year first).
+                None if dt != DataType::Time && ct::parse_date(date, &own).is_some() => {
+                    let day = Value::Date(calc::value::day_number(2013, 12, 25));
+                    let example = self.plain_text(&day);
+                    Err(match dt {
+                        DataType::Date => Refusal::Date(example),
+                        _ => Refusal::Timestamp(example),
+                    })
+                }
+                None => kept,
+            };
         }
         // A time is kept as typed, out of the clock too (`25:00`, `8:75`:
         // durations, v1.12 §2.11.2 V65), and never written again.
@@ -2262,6 +2289,36 @@ impl Database {
             }
             _ => v.to_text(),
         }
+    }
+
+    /// The stored text `raw` of value key `key` of `table` as its edit box
+    /// shows it ([`format::edit_text`]): what [`Database::entered_text`]
+    /// reads.
+    pub fn edit_text(&self, table: u32, key: u32, raw: &str) -> String {
+        let f = self
+            .table(table)
+            .and_then(|t| t.field(split_rep_key(key).0));
+        f.map_or_else(
+            || raw.to_string(),
+            |f| format::edit_text(raw, f.data_type, &self.locale),
+        )
+    }
+
+    /// [`Database::entered_text`] of an edit box that showed the stored text
+    /// `was`: left as it was, that text stays.
+    pub fn retyped(&self, table: u32, key: u32, was: &str, typed: &str) -> Result<String, Refusal> {
+        if typed == self.edit_text(table, key, was) {
+            return Ok(was.to_string());
+        }
+        self.entered_text(table, key, typed)
+    }
+
+    /// `v` as a layout shows it where no format applies: in the active
+    /// locale's form (LOC-01 §2.4).
+    pub fn plain_text(&self, v: &Value) -> String {
+        let raw = stored_text(v, &self.locale);
+        let f = fmp12::formats::Format::new_default();
+        format::apply_stored(&f, v.plain_ref(), Some(&raw), &self.locale).map_or(raw, |x| x.0)
     }
 
     /// Whether `typed` is in field `f`'s « in range » bounds: typed values

@@ -4781,3 +4781,165 @@ fn a_click_low_in_a_tall_field_enters_it() {
     typed(&mut h, "no");
     assert_eq!(values(&h, "Bills", "Ville"), ["V3", "V2", "V1"]);
 }
+
+/// LOC-01 §2.4: a merge field shows a date as the field beside it, in an
+/// English and in a French file.
+#[test]
+fn a_merged_date_is_in_the_active_form() {
+    let mut app = no_portal(bills(1, 0, 1));
+    let to = app.occ().unwrap().0;
+    let mut merged = |french: bool, stored: &str| {
+        let d = app.doc.as_mut().unwrap();
+        d.db.locale = if french {
+            french_file()
+        } else {
+            Default::default()
+        };
+        let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+        let (b, ne) = (b.id, b.field_by_name("Ne").unwrap().id);
+        d.db.set_values(b, 0, &[(ne, stored.into())]);
+        let found = engine::FoundSet {
+            table: b,
+            records: &[0],
+            sort: &[],
+        };
+        merge_fields(d, &Globals::new(), "on <<Ne>>", true, to, Some(0), found)
+    };
+    calc::functions::set_use_system_formats(true);
+    assert_eq!(merged(false, "4/3/2026"), "on 03/04/2026");
+    assert_eq!(merged(true, "03/04/2026"), "on 03/04/2026");
+    calc::functions::set_use_system_formats(false);
+    assert_eq!(merged(false, "4/3/2026"), "on 4/3/2026");
+    assert_eq!(merged(true, "03/04/2026"), "on 03/04/2026");
+}
+
+/// A French file's formats.
+fn french_file() -> fmp12::schema::Locale {
+    fmp12::schema::Locale {
+        language: 24,
+        date_order: fmp12::schema::DateOrder::Dmy,
+        decimal: ',',
+        am: String::new(),
+        pm: String::new(),
+        ..Default::default()
+    }
+}
+
+/// APP-04 in a date edited in the system's form: undone and redone, by the
+/// keys and by the Edit menu, it is one of the two days typed.
+#[test]
+fn a_typed_date_is_undone_as_that_date() {
+    let (was, new) = ("4/3/2026", "4/5/2026");
+    for (menus, redo, want) in [(false, false, was), (false, true, new), (true, false, was)] {
+        let mut app = no_portal(bills(1, 0, 1));
+        let d = app.doc.as_mut().unwrap();
+        let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+        let (b, ne) = (b.id, b.field_by_name("Ne").unwrap().id);
+        d.db.set_values(b, 0, &[(ne, was.into())]);
+        let mut h = run(app);
+        calc::functions::set_use_system_formats(true);
+        enter(&mut h, 102, 0);
+        retype(&mut h, "05/04/2026");
+        for (step, k) in [("Undo", Key::Z), ("Redo", Key::Y)] {
+            if step == "Undo" || redo {
+                match menus {
+                    true => menu(&mut h, tr("Edit"), step),
+                    false => ctrl(&mut h, k),
+                }
+            }
+        }
+        key(&mut h, Key::Tab);
+        assert_eq!(values(&h, "Bills", "Ne"), [want], "{menus} {redo}");
+        calc::functions::set_use_system_formats(false);
+    }
+}
+
+/// Insert › From Last Visited Record in a French file: the same day.
+#[test]
+fn the_last_visited_date_is_the_same_in_a_french_file() {
+    let mut app = no_portal(bills(2, 0, 1));
+    let d = app.doc.as_mut().unwrap();
+    d.db.locale = french_file();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+    let (b, ne) = (b.id, b.field_by_name("Ne").unwrap().id);
+    d.db.set_values(b, 1, &[(ne, "04/03/2026".into())]);
+    let mut h = run(app);
+    calc::functions::set_use_system_formats(true);
+    ctrl(&mut h, Key::ArrowDown);
+    ctrl(&mut h, Key::ArrowUp);
+    enter(&mut h, 102, 0);
+    ctrl(&mut h, Key::Quote);
+    key(&mut h, Key::Tab);
+    assert_eq!(values(&h, "Bills", "Ne"), ["04/03/2026"; 2]);
+    calc::functions::set_use_system_formats(false);
+}
+
+/// APP-12 §2.3: Find Selected takes the text selected in the edit box, and
+/// Find/Replace works on that text.
+#[test]
+fn a_number_is_replaced_as_it_is_shown() {
+    let mut h = french_typing(1);
+    enter(&mut h, 112, 0);
+    h.key_press_modifiers(M::COMMAND, Key::A);
+    h.run_steps(3);
+    let a = h.state_mut();
+    a.find_selected();
+    assert_eq!(a.find_texts().unwrap().0, "2,5");
+    calc::functions::set_use_system_formats(false);
+}
+
+/// SCR-21 §2.3.2: a dialog's input is read as its field's edit box. A date
+/// that is none for the computer and another day for the file is asked for
+/// again, nothing stored.
+#[test]
+fn a_date_in_a_custom_dialog_is_the_systems() {
+    use fmp12::scripts::{Calc, DialogButton, DialogInput, FieldRef, Step, StepParams, Target};
+    let mut app = no_portal(bills(1, 0, 1));
+    let d = app.doc.as_mut().unwrap();
+    let to = d.db.occurrences.iter().find(|o| o.name == "Bills");
+    let to = to.unwrap().id;
+    let field = d.db.table_of(to).unwrap().field_by_name("Ne").unwrap().id;
+    let lit = |s: &str| Some(Calc(fmp12::save::text_literal_tokens(s)));
+    let button = |s, commit| DialogButton {
+        label: lit(s),
+        commit,
+    };
+    let mut ask = Step::new(fmp12::scripts::id::SHOW_CUSTOM_DIALOG);
+    ask.params = StepParams::ShowCustomDialog {
+        title: lit("Ask"),
+        message: lit("When?"),
+        buttons: vec![button("Set it", true), button("No", false)],
+        inputs: [
+            DialogInput {
+                target: Target::Field(FieldRef {
+                    to,
+                    field,
+                    repetition: 1,
+                }),
+                label: lit("Day"),
+                password: false,
+            },
+            Default::default(),
+            Default::default(),
+        ],
+    };
+    let mut h = run(app);
+    calc::functions::set_use_system_formats(true);
+    h.state_mut().start_run(move |e, h| e.start_step(h, &ask));
+    h.run_steps(3);
+    let answer = |h: &mut Harness<'_, App>, text: &str| {
+        h.state_mut().active.as_mut().unwrap().inputs[0] = text.into();
+        h.run_steps(2);
+        h.get_by_label("Set it").click();
+        h.run_steps(4);
+    };
+    answer(&mut h, "12/25/26");
+    assert!(h.state().active.is_some(), "the dialog stays");
+    assert_eq!(h.state().messages.len(), 1);
+    assert_eq!(values(&h, "Bills", "Ne"), [""]);
+    h.state_mut().messages.clear();
+    answer(&mut h, "03/04/2026");
+    assert!(h.state().active.is_none());
+    assert_eq!(values(&h, "Bills", "Ne"), ["4/3/2026"]);
+    calc::functions::set_use_system_formats(false);
+}

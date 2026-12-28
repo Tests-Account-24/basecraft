@@ -2800,3 +2800,29 @@ fn a_transparent_colour_prints_transparent() {
     let px = fp::image::decode_png(&file).unwrap();
     assert_eq!(px.alpha.map(|a| a[0]), Some(0));
 }
+
+/// LOC-01 §2.4: a merge field, and a calculated field without a format,
+/// show a value in the system's form, as the field beside them.
+#[test]
+fn values_print_in_the_active_form() {
+    const DAY: u32 = 5;
+    let mut db = db(&[("Ada", "Rome", "1.5")]);
+    db.tables[0].fields.push(field(DAY, "Day", 1, 3));
+    db.set_values(T, 0, &[(DAY, "3/4/2026".into())]);
+    db.layouts[0].objects = vec![
+        obj(1, 80.0, 0.0, None, Some("on <<Day>> at <<Amount>>")),
+        obj(2, 80.0, 200.0, Some(DAY), None),
+    ];
+    let paper = Paper::letter();
+    let printed = || {
+        pdf(&db, &Charts::new(), 1, &[0], &[], &paper, None)
+            .unwrap()
+            .0
+    };
+    let bytes = printed();
+    assert!(has(&bytes, "(on 04/03/2026 at 1,5) Tj"));
+    assert!(has(&bytes, "(04/03/2026) Tj"));
+    calc::functions::set_use_system_formats(false);
+    assert!(has(&printed(), "(on 3/4/2026 at 1.5) Tj"));
+    calc::functions::set_use_system_formats(true);
+}

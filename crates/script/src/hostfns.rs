@@ -324,7 +324,8 @@ impl Seen<'_> {
             match self.db.merge_field(inner, layout_to) {
                 Some((to, f)) => {
                     let v = self.value(to as u64, f as u64, 1, 1);
-                    out.push_str(&v.map(|v| v.to_text()).unwrap_or_default());
+                    let text = |v| engine::stored_text(&v, &self.db.locale);
+                    out.push_str(&v.map(text).unwrap_or_default());
                 }
                 None => out.push_str(&rest[a..a + b + 2]),
             }
