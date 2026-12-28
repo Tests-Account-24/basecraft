@@ -1294,6 +1294,44 @@ fn lookup_host() -> (TestHost, [u32; 5]) {
     (h, [i, ito, cid, cname, name])
 }
 
+/// A script writes a value in the field's type (a date into a number field
+/// is its day number), and « current contents » as it is stored. (A new
+/// file's formats are French.)
+#[test]
+fn script_steps_write_the_fields_type() {
+    let (mut h, [inv, ito, cid, ..]) = lookup_host();
+    let raw = |h: &TestHost, r| h.db.stored_rep(inv, r, cid, 1).unwrap().to_string();
+    let day = calc::value::day_number(2026, 12, 28).to_string();
+    let date = steps::calc(&h, "Date ( 12 ; 28 ; 2026 )");
+    let set = |value| {
+        step(
+            id::SET_FIELD,
+            StepParams::SetField {
+                field: Some(FieldRef {
+                    to: ito,
+                    field: cid,
+                    repetition: 1,
+                }),
+                value: Some(value),
+                repetition: None,
+            },
+        )
+    };
+    let mut e = Engine::new(vec![]);
+    assert_eq!(e.run_step(&mut h, &set(date.clone())).last_error, 0);
+    assert_eq!(raw(&h, 0), day);
+    // The text given stays, for the other records too.
+    assert_eq!(e.run_step(&mut h, &set(c("\"001,50\""))).last_error, 0);
+    assert_eq!(raw(&h, 0), "001,50");
+    let same = raw_step(id::REPLACE_FIELD_CONTENTS, ito, cid, &[], 0);
+    assert_eq!(e.run_step(&mut h, &same).last_error, 0);
+    assert_eq!(raw(&h, 1), "001,50");
+    let mut replace = raw_step(id::REPLACE_FIELD_CONTENTS, ito, cid, &[date], 0);
+    set_byte(&mut replace, 1, 3);
+    assert_eq!(e.run_step(&mut h, &replace).last_error, 0);
+    assert_eq!([raw(&h, 0), raw(&h, 1)], [day.clone(), day]);
+}
+
 #[test]
 fn script_steps_run_lookups() {
     let (mut h, [inv, ito, cid, cname, name]) = lookup_host();

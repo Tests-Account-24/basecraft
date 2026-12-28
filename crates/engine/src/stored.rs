@@ -99,11 +99,14 @@ impl Plan {
         };
         let mut auto: Vec<Auto> = Vec::new();
         for f in t.fields.iter().filter(|f| f.kind == FieldKind::Normal) {
-            let lookup = f.def.lookup().and_then(|l| db.lookup_path(&l));
+            let lookup = f.def.lookup().and_then(|l| db.lookup_keys(&l));
             if f.auto_calc.is_none() && lookup.is_none() {
                 continue;
             }
-            let refs = f.auto_calc.as_ref().map(|s| calc::parser::references(s, &custom));
+            let refs = f
+                .auto_calc
+                .as_ref()
+                .map(|s| calc::parser::references(s, &custom));
             let refs: Vec<Ref> = (refs.into_iter().flatten())
                 .map(|(table, name)| Ref { table, name })
                 .collect();
@@ -116,7 +119,7 @@ impl Plan {
                     .map(|f| f.id)
                     .collect(),
                 refs,
-                keys: lookup.map_or_else(Vec::new, |l| l.1),
+                keys: lookup.unwrap_or_default(),
             });
         }
         // Related references: occurrence → field names.

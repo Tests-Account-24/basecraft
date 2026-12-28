@@ -1778,7 +1778,10 @@ impl Database {
             return v;
         }
         let raw = (self.table(table)).and_then(|t| t.raw(record, rep_key(f.id, rep)));
-        raw.map_or(v.clone(), |raw| number_with_text(v, raw, &self.locale))
+        match raw {
+            Some(raw) => number_with_text(v, raw, &self.locale),
+            None => v,
+        }
     }
 
     /// The typed value of the text a record holds for a field.
@@ -2261,8 +2264,9 @@ impl Database {
     /// stamps, auto-enter calculations that read no field), which stay
     /// those of the new record. 🔸 Other auto-enter calculations are
     /// evaluated on the copy when they replace a value or read one that
-    /// is the new record's; otherwise the copy keeps the value. A serial on commit keeps the copied value until the commit
-    /// replaces it (REC-06 §2.1, N07–N08). Returns its index.
+    /// is the new record's; otherwise the copy keeps the value. A serial
+    /// on commit keeps the copied value until the commit replaces it
+    /// (REC-06 §2.1, N07–N08). Returns its index.
     pub fn duplicate_record(&mut self, table: u32, record: usize) -> Option<usize> {
         // The copy could be one the account may view.
         if !self.can(Action::View, table, Some(record)) {
@@ -2278,14 +2282,17 @@ impl Database {
         let r = self.new_record(table)?;
         let plan = self.plan(table);
         let t = self.tables.iter_mut().find(|t| t.id == table)?;
-        let alone = |id| (plan.auto.iter()).any(|a| a.id == id && a.refs.is_empty());
+        // (`Self` is no reference: a formula on it needs the copied value.)
+        let alone = |f: &Field| {
+            let of_self = |s: &String| s.to_lowercase().contains("self");
+            !f.auto_calc.as_ref().is_none_or(of_self)
+                && (plan.auto.iter()).any(|a| a.id == f.id && a.refs.is_empty())
+        };
         let auto: Vec<u32> = t
             .fields
             .iter()
             .filter(|f| {
-                f.def.store_options().serial_on_create()
-                    || f.def.auto_stamp().is_some()
-                    || f.auto_calc.is_some() && alone(f.id)
+                f.def.store_options().serial_on_create() || f.def.auto_stamp().is_some() || alone(f)
             })
             .map(|f| f.id)
             .collect();
@@ -2410,8 +2417,8 @@ impl Database {
     /// Stores `v` in field `f` of a record, as [`Self::store_value`] does.
     fn put(&mut self, table: u32, record: usize, f: &Field, v: &Value) {
         let text = self.store_value(table, f.id, v);
-        if let Some(r) = (self.tables.iter_mut().find(|t| t.id == table))
-            .and_then(|t| t.records.get_mut(record))
+        if let Some(r) =
+            (self.tables.iter_mut().find(|t| t.id == table)).and_then(|t| t.records.get_mut(record))
         {
             r.values.insert(f.id, text);
         }
@@ -2442,28 +2449,23 @@ impl Database {
         }
     }
 
-    /// The hops of lookup `l` and its match fields: this record's side of
-    /// the first relationship.
-    pub(crate) fn lookup_path(
-        &self,
-        l: &fmp12::schema::Lookup,
-    ) -> Option<(Vec<(u32, u32, usize)>, Vec<u32>)> {
-        let hops = self.path(l.context, l.from)?;
-        let &(a, _, i) = hops.first()?;
+    /// The match fields of lookup `l`: this record's side of the first
+    /// relationship. `None` when its table is not related.
+    pub(crate) fn lookup_keys(&self, l: &fmp12::schema::Lookup) -> Option<Vec<u32>> {
+        let &(a, _, i) = self.path(l.context, l.from)?.first()?;
         let rel = &self.relationships[i];
         let mine = |p: &fmp12::graph::Predicate| match rel.left == a {
             true => p.left_field,
             false => p.right_field,
         };
-        let keys = rel.predicates.iter().map(mine).collect();
-        Some((hops, keys))
+        Some(rel.predicates.iter().map(mine).collect())
     }
 
     /// What lookup `l` gives a field of type `dt` of `record`; `None`:
     /// nothing is copied.
     fn looked_up(&self, record: usize, l: &fmp12::schema::Lookup, dt: DataType) -> Option<Value> {
         use fmp12::schema::NoMatch;
-        let (hops, _) = self.lookup_path(l)?;
+        let hops = self.path(l.context, l.from).filter(|h| !h.is_empty())?;
         let src = self.table_of(l.from)?.id;
         // No lookup through or from a field the account may not view;
         // records it may not view are skipped (Claris help, « Editing
@@ -4130,9 +4132,7 @@ impl calc::Context for RecordContext<'_, '_> {
         Ok(self
             .found_records()
             .get(n.wrapping_sub(1))
-            .map_or_else(Value::empty, |r| {
-                self.db.text_kept(t, *r, f, 1, self.found)
-            }))
+            .map_or_else(Value::empty, |r| self.db.text_kept(t, *r, f, 1, self.found)))
     }
 
     fn denied(&mut self, table: Option<&str>, name: &str, n: Option<usize>) -> bool {

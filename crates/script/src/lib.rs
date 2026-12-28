@@ -3353,8 +3353,8 @@ impl Engine {
                 }
                 let with = {
                     let r = rec.ok_or(error::RECORD_MISSING)?;
-                    let v = db.value(table, r, f.field);
-                    ReplaceWith::Value(engine::stored_text(&v, &db.locale))
+                    let text = db.stored_rep(table, r, f.field, 1);
+                    ReplaceWith::Value(text.unwrap_or_default().to_string())
                 };
                 replace_field_contents(host.db(), table, &w.found, f.field, &with, auto_enter)
                     .map_err(|_| error::FIELD_MISSING)?;
