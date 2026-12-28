@@ -146,6 +146,7 @@ pub(super) fn st(
     Step {
         id,
         enabled: true,
+        breakpoint: false,
         options,
         arg,
         raw,
