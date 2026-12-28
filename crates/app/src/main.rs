@@ -5079,6 +5079,7 @@ fn draw_field(
         }
         (Mode::Browse, Some(rec)) if is_container => {
             let v = doc.db.value_rep(t, rec, field, rep);
+            let folder = doc.path.as_deref().and_then(std::path::Path::parent);
             // Scoped by object and row: a field shown twice is two widgets.
             let drawn = ui.push_id((o.id, c.row()), |ui| {
                 let target = (t, rec, field, rep);
@@ -5099,11 +5100,11 @@ fn draw_field(
                         note_focus(ui.ctx(), id, o, rep, c.at.2);
                     }
                 }
-                container::draw(ui, painter, lk, r, &v, target)
+                container::draw(ui, painter, lk, r, &v, target, folder)
             });
             if let Some(a) = drawn.inner
                 && let was = doc.db.table(t).and_then(|x| x.records.get(rec).cloned())
-                && container::perform(ui.ctx(), &mut doc.db, a, (t, rec, field, rep))
+                && container::perform(ui.ctx(), &mut doc.db, a, (t, rec, field, rep), folder)
             {
                 if (t, Some(rec)) != (c.table, c.record) {
                     records::note_line(ui.ctx(), &doc.db, (t, rec), was);

@@ -114,6 +114,16 @@ pub fn candidates(list: &str) -> impl Iterator<Item = &str> {
         .filter(|l| !l.is_empty())
 }
 
+/// The files a container stored by reference may be, as `file:` paths, in
+/// the order to try (REC-08 §2.2: the path relative to the database's
+/// folder, then the absolute one).
+pub fn reference_files(reference: &str) -> impl Iterator<Item = String> {
+    candidates(reference).filter_map(|l| match l.strip_prefix("image") {
+        Some(rest) => Some(format!("file{rest}")),
+        None => l.starts_with("file").then(|| l.to_string()),
+    })
+}
+
 /// Removes `.` and `..` without touching the disk.
 fn normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();

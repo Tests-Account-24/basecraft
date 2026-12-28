@@ -60,30 +60,27 @@ pub fn read_rows_in(
             &text(),
             fmstore::textio::Format::Tab,
         )),
-        // IO-02 §2.6: the first sheet; a cell as written (a number's
-        // digits), typed per field in `convert`. A missing cell is empty.
-        (Format::Xlsx, _) => {
-            use fmstore::xlsx::{CONVERT_ALERT, XCell, read_xlsx};
-            let wb = read_xlsx(bytes).ok_or(CONVERT_ALERT)?;
-            Ok(wb
-                .rows
-                .into_iter()
-                .map(|r| {
-                    r.into_iter()
-                        .map(|c| match c {
-                            Some(XCell::Text(s) | XCell::Num(s)) => s,
-                            None => String::new(),
-                        })
-                        .collect()
-                })
-                .collect())
-        }
+        (Format::Xlsx, _) => xlsx_rows(bytes, None),
         (Format::Xml, _) => xml_rows(bytes).map_err(|e| e.alert()),
         (Format::Dbf, _) => crate::dbf::read(bytes, cs),
         (Format::Json | Format::Html | Format::Fmp12, _) => Err(format!(
             "importing {format:?} is not supported here (FileMaker files: fmp12_source)"
         )),
     }
+}
+
+/// Rows of an Excel file's sheet `name`, or of its first one (IO-02 §2.6):
+/// a cell as written (a number's digits), typed per field in `convert`. A
+/// missing cell is empty.
+pub fn xlsx_rows(bytes: &[u8], name: Option<&str>) -> Result<Vec<Vec<String>>, String> {
+    use fmstore::xlsx::{CONVERT_ALERT, XCell, read_sheet};
+    let wb = read_sheet(bytes, name).ok_or(CONVERT_ALERT)?;
+    let text = |c| match c {
+        Some(XCell::Text(s) | XCell::Num(s)) => s,
+        None => String::new(),
+    };
+    let rows = wb.rows.into_iter();
+    Ok(rows.map(|r| r.into_iter().map(text).collect()).collect())
 }
 
 /// Rows of an FMPXMLRESULT document (IO-03 v1.2 §2.4, read by
@@ -358,6 +355,8 @@ pub struct Options {
     pub pictures: BTreeMap<usize, (String, Vec<u8>)>,
     /// A FileMaker source's container files ([`SourceTable::containers`]).
     pub containers: Files,
+    /// Excel source: the sheet read (the first one when not given).
+    pub sheet: Option<String>,
     /// XML source: the XSL style sheet applied before reading (its text).
     pub stylesheet: Option<String>,
     /// An ODBC source (IO-05 §2.5): text into a date, time or timestamp
@@ -371,6 +370,9 @@ pub fn read_source(opts: &Options, bytes: &[u8]) -> Result<Vec<Vec<String>>, Str
     if let (Format::Xml, Some(xsl)) = (opts.format, &opts.stylesheet) {
         let out = xslt(&charset::decode(bytes, opts.charset), xsl)?;
         return xml_rows(out.as_bytes()).map_err(|e| e.alert());
+    }
+    if opts.format == Format::Xlsx {
+        return xlsx_rows(bytes, opts.sheet.as_deref());
     }
     read_rows_in(opts.format, bytes, opts.charset, opts.delimiter)
 }

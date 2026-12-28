@@ -64,6 +64,9 @@ pub fn tr(key: &'static str) -> &'static str {
         "Not implemented yet" => "Pas encore implémenté",
         "Picture or File…" => "Image ou fichier…",
         "Pictures" => "Images",
+        "The file this field refers to cannot be found:" => {
+            "Le fichier auquel cette rubrique fait référence est introuvable :"
+        }
         "Insert Picture" => "Insérer image",
         "All Pictures" => "Toutes les images",
         "Insert Picture or File…" => "Insérer une image ou un fichier…",

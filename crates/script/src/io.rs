@@ -326,6 +326,14 @@ pub fn export_spec(p: &RawParams) -> Option<ExportSpec> {
     Some(s)
 }
 
+/// The file a container stored by reference refers to: the first of its
+/// paths that reads.
+pub(crate) fn read_reference(host: &mut dyn Host, reference: &str) -> Result<Vec<u8>, u32> {
+    crate::files::reference_files(reference)
+        .find_map(|l| host.file_read(&l).ok())
+        .ok_or(crate::files::FILE_MISSING)
+}
+
 /// The file type stored in root key 134 (key `86`, IO-01 v1.1 §2.6):
 /// `TABS` tab, `COMS` CSV, `MRGE` merge, `XLXE` Excel (IO-02 §2.1);
 /// `None` for any other (the path's
@@ -424,6 +432,9 @@ impl Engine {
             let o = engine::import::Options {
                 format,
                 charset: step_charset(spec.charset),
+                // 🔸 A sheet the file no longer has: error 100, like a
+                // missing file, rather than another sheet's rows.
+                sheet: fmstore::textio::xlsx_sheet(&key),
                 ..Default::default()
             };
             let mut rows = engine::import::read_source(&o, &bytes).map_err(|_| 100u32)?;
@@ -821,22 +832,9 @@ impl Engine {
         let text = db.field_text(t, r, f.field, rep);
         let data = match v.unwrap_or_else(Value::empty) {
             Value::Container(c) if c.data.is_empty() && !c.path.is_empty() => {
-                // A reference: the first of its paths that reads.
-                let file = c.path.lines().find_map(|l| {
-                    let l = l.trim();
-                    let l = match l.strip_prefix("image") {
-                        Some(rest) => format!("file{rest}"),
-                        None => l.to_string(),
-                    };
-                    if l.starts_with("file") {
-                        host.file_read(&l).ok()
-                    } else {
-                        None
-                    }
-                });
-                match file {
-                    Some(d) => d,
-                    None => return Some(Err(crate::files::FILE_MISSING)),
+                match read_reference(host, &c.path) {
+                    Ok(d) => d,
+                    Err(e) => return Some(Err(e)),
                 }
             }
             Value::Container(c) => c.data,

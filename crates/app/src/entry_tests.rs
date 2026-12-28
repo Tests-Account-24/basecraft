@@ -2019,7 +2019,8 @@ fn a_container_not_modifiable_takes_no_file() {
         &ctx,
         db,
         container::Action::Insert,
-        target
+        target,
+        None
     ));
     h.run_steps(3);
     told(&mut h, 1);

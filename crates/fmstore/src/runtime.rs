@@ -459,7 +459,7 @@ use crate::triggers::{
 };
 use crate::undo::Action;
 use crate::update::Layout;
-use crate::xlsx::{XlsxMeta, export_xlsx, import_text, read_xlsx, source_names, xlsx_file};
+use crate::xlsx::{XlsxMeta, export_xlsx, import_text, read_sheet, source_names, xlsx_file};
 
 /// *Exécuter script* with an unknown script (SCR-05 E01).
 pub const SCRIPT_MISSING: u16 = 104;
@@ -3427,7 +3427,8 @@ impl Runtime {
         let Some(data) = self.fs.read(path) else {
             return Ok(FILE_MISSING);
         };
-        let Some(wb) = read_xlsx(&data) else {
+        let sheet = o.xlsx.as_ref().map(|x| x.sheet.as_str());
+        let Some(wb) = read_sheet(&data, sheet.filter(|s| !s.is_empty())) else {
             return Ok(UNKNOWN_FILE_TYPE);
         };
         let c = self.commit_records()?;

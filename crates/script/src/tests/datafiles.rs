@@ -15,6 +15,8 @@ pub(super) struct FileHost {
     pub(super) file: Option<Vec<u8>>,
     /// Save a Copy as cannot write.
     pub(super) fail_copies: bool,
+    /// [`Host::save_file`].
+    pub(super) saved: Vec<(String, Vec<u8>)>,
 }
 
 impl Host for FileHost {
@@ -62,6 +64,10 @@ impl Host for FileHost {
         self.asked.push(path.to_string());
         self.disk.confirm(path);
     }
+    fn save_file(&mut self, name: &str, data: &[u8]) -> bool {
+        self.saved.push((name.into(), data.into()));
+        true
+    }
     fn file_bytes(&mut self) -> Option<Vec<u8>> {
         self.file.clone()
     }
@@ -94,6 +100,7 @@ pub(super) fn host(name: &str) -> FileHost {
         ui: Vec::new(),
         file: None,
         fail_copies: false,
+        saved: Vec::new(),
     }
 }
 
@@ -746,6 +753,71 @@ fn stored_import_and_export() {
     assert_eq!(h.h.db.tables[0].records.len(), 7);
 }
 
+fn french() -> fmp12::schema::Locale {
+    fmp12::schema::Locale {
+        date_order: fmp12::schema::DateOrder::Dmy,
+        decimal: ',',
+        ..Default::default()
+    }
+}
+
+/// Import Records [No dialog; an Excel file] reads the sheet its key `86`
+/// names (IO-02 §2.6 X17), whose dates and numbers are taken in the
+/// file's formats; a sheet the file has no more is error 100, nothing
+/// imported.
+#[test]
+fn import_stored_excel_sheet() {
+    let mut h = host("sheet");
+    h.h.db.locale = french();
+    let dir = h.disk.folder.clone().unwrap();
+    let part = |n: &str, x: &str| (n.to_string(), x.as_bytes().to_vec());
+    let sheet = |a: &str, b: &str| {
+        format!(
+            r#"<worksheet><row r="1"><c t="str"><v>{a}</v></c><c t="str"><v>{b}</v></c></row></worksheet>"#
+        )
+    };
+    let parts = [
+        part(
+            "[Content_Types].xml",
+            r#"<Types><Override PartName="/xl/workbook.xml" ContentType="a.sheet.main+xml"/></Types>"#,
+        ),
+        part(
+            "xl/workbook.xml",
+            r#"<workbook><sheets><sheet name="Résumé" r:id="r1"/><sheet name="R&amp;D" r:id="r2"/></sheets></workbook>"#,
+        ),
+        part(
+            "xl/_rels/workbook.xml.rels",
+            r#"<R><Relationship Id="r1" Target="a.xml"/><Relationship Id="r2" Target="b.xml"/></R>"#,
+        ),
+        part("xl/a.xml", &sheet("Wrong", "1")),
+        part("xl/b.xml", &sheet("31/01/2024", "2,5")),
+    ];
+    let parts: Vec<_> = parts.iter().map(|(n, x)| (n.as_str(), x.clone())).collect();
+    std::fs::write(dir.join("in.xlsx"), fmstore::xlsx::zip(&parts, (0, 0))).unwrap();
+    let import = |name: &str| {
+        let mut imp = st(35, 0x80, 1, Some("file:in.xlsx"), None, &[]);
+        let mut b = vec![4, 3, 0xD0, 0, (T - 128) as u8];
+        b.extend([0, 0, 5, 0, 2, 2, 1, NAME as u8, 0, 2, 1, AGE as u8, 0]);
+        imp.raw_params.kv.insert((vec![], 132), b);
+        let mut k = b"XLSX\x01\0\0\0\0\0".to_vec();
+        for s in [name, "in.xlsx"] {
+            let s = fmstore::text::encode_text(s);
+            k.push(s.len() as u8);
+            k.extend(s);
+        }
+        imp.raw_params.kv.insert((vec![], 134), k);
+        imp
+    };
+    let mut e = Engine::new(Vec::new());
+    let total = h.h.db.tables[0].records.len();
+    assert_eq!(run(&mut e, &mut h, import("Gone")), 100);
+    assert_eq!(h.h.db.tables[0].records.len(), total);
+    assert_eq!(run(&mut e, &mut h, import("R&D")), 0);
+    assert_eq!(h.h.names(), ["31/01/2024"]);
+    let t = &h.h.db.tables[0];
+    assert_eq!(t.records[total].values[&AGE], "2,5");
+}
+
 /// Import Records [No dialog; folder "file:imp/"; pictures by reference,
 /// no subfolders] (IO-06, `fmstore::folderimport`): one record per
 /// picture by name, the first two source fields on the fields marked
@@ -1046,6 +1118,14 @@ fn insert_by_reference() {
         (100, String::new()),
         "R06"
     );
+    // Export Field Contents, no file stored: the host's dialog gets the
+    // file referred to; that file gone, error 100.
+    insert(&mut h, 56, &format!("image:{rel}"));
+    let export = raw_step(132, T, C, &[], 0);
+    assert_eq!(e.run_step(&mut h, &export).last_error, 0);
+    assert_eq!(h.saved, [("pn.png".to_string(), png)]);
+    std::fs::remove_file(src.join("pn.png")).unwrap();
+    assert_eq!(e.run_step(&mut h, &export).last_error, 100);
     let _ = std::fs::remove_dir_all(&src);
 }
 

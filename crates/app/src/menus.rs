@@ -3180,7 +3180,8 @@ impl App {
                     container::Action::Insert
                 };
                 if let (Some(tg), Some(d)) = (container::active(ctx), self.doc.as_mut())
-                    && container::perform(ctx, &mut d.db, what, tg)
+                    && let folder = d.path.as_deref().and_then(std::path::Path::parent)
+                    && container::perform(ctx, &mut d.db, what, tg, folder)
                 {
                     crate::typed(ctx, tg.0, &mut self.dirty);
                 }

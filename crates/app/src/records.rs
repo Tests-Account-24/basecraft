@@ -408,6 +408,9 @@ struct Import {
     tables: Vec<engine::import::SourceTable>,
     src_table: usize,
     rows: Vec<Vec<String>>,
+    /// Excel source: the names of its sheets, and the one read.
+    sheets: Vec<String>,
+    sheet: usize,
     first: FirstRecord,
     order: Arrange,
     /// The occurrence imported into: the layout's until another is picked.
@@ -1629,6 +1632,11 @@ impl App {
             tables,
             src_table: 0,
             rows,
+            sheets: match format {
+                Format::Xlsx => fmstore::xlsx::sheet_names(&bytes),
+                _ => Vec::new(),
+            },
+            sheet: 0,
             first: match header {
                 true => FirstRecord::Names,
                 false => FirstRecord::Data,
@@ -2297,6 +2305,8 @@ impl App {
             pictures: imp.pictures.clone(),
             containers: source.map_or_else(Default::default, |t| t.containers.clone()),
             stylesheet: None,
+            // The rows are read already.
+            sheet: None,
             odbc: imp.odbc,
         };
         let result = if !imp.new_table {
@@ -3537,6 +3547,18 @@ définitivement le contenu de la rubrique \"{name}\"?"
                     arrange = Some(Arrange::Matching);
                 }
             }
+            // 🔸 FileMaker's own prompt for a file of several sheets.
+            if imp.sheets.len() > 1 {
+                let items: Vec<_> = (imp.sheets.iter().enumerate())
+                    .map(|(i, x)| (i, x.as_str(), i == imp.sheet))
+                    .collect();
+                let cur = imp.sheets.get(imp.sheet).map_or("", |x| x.as_str());
+                let r = at(o, [300.0, 124.0, 136.0, 22.0]);
+                if let Some(i) = wpf::combo_look(ui, r, "imp_sheet", cur, true, &items, true) {
+                    imp.sheet = i;
+                    reread = true;
+                }
+            }
             let action = match imp.action {
                 Action::Add => t("Add"),
                 Action::Update => t("Update"),
@@ -3809,7 +3831,7 @@ définitivement le contenu de la rubrique \"{name}\"?"
             ));
             wpf::text(ui, o, 36.0, 380.0, s, INK);
             crate::chrome::line(ui, at(o, [472.0, 398.0, 1.0, 130.0]), rgb(0xD5DFE5));
-            reread = source_options(ui, o, &mut imp);
+            reread |= source_options(ui, o, &mut imp);
             let s = t("Perform auto-enter options while importing");
             wpf::check_bare(
                 ui,
@@ -3898,7 +3920,13 @@ définitivement le contenu de la rubrique \"{name}\"?"
             self.messages.push((String::new(), msg));
         }
         if reread {
-            match engine::import::read_rows_in(imp.format, &imp.bytes, imp.charset, imp.delimiter) {
+            let rows = match imp.sheets.get(imp.sheet) {
+                Some(s) => engine::import::xlsx_rows(&imp.bytes, Some(s)),
+                None => {
+                    engine::import::read_rows_in(imp.format, &imp.bytes, imp.charset, imp.delimiter)
+                }
+            };
+            match rows {
                 Ok(rows) => {
                     imp.rows = rows;
                     imp.sample = 0;
@@ -5253,6 +5281,43 @@ mod tests {
         assert!(j.click("OK"), "the summary");
         assert_eq!(rows_of(j.app(), "Clients", "Extra")[2], "x");
         assert_eq!(rows_of(j.app(), "Clients", "Id")[2], "");
+        j.finish();
+    }
+
+    /// An Excel file of several sheets: the first one's rows, and a menu
+    /// of the others under the file's name.
+    #[test]
+    fn another_sheet_of_an_excel_file() {
+        let sheet = |a: &str| {
+            format!(r#"<worksheet><row r="1"><c t="str"><v>{a}</v></c></row></worksheet>"#)
+        };
+        let (a, b) = (sheet("1"), sheet("2,5"));
+        let parts = [
+            (
+                "[Content_Types].xml",
+                r#"<Types><Override PartName="/xl/workbook.xml" ContentType="a.sheet.main+xml"/></Types>"#,
+            ),
+            (
+                "xl/workbook.xml",
+                r#"<workbook><sheets><sheet name="Janvier" r:id="r1"/><sheet name="Mars" r:id="r2"/></sheets></workbook>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                r#"<R><Relationship Id="r1" Target="a.xml"/><Relationship Id="r2" Target="b.xml"/></R>"#,
+            ),
+            ("xl/a.xml", &a),
+            ("xl/b.xml", &b),
+        ];
+        let parts = parts.map(|(n, x)| (n, x.as_bytes().to_vec()));
+        let mut j = stock();
+        j.source("Ventes.xlsx", &fmstore::xlsx::zip(&parts, (0, 0)));
+        assert_eq!(j.app().m8.import.as_ref().unwrap().rows, [["1"]]);
+        assert!(j.pick("Janvier", "Mars"));
+        assert_eq!(j.app().m8.import.as_ref().unwrap().rows, [["2,5"]]);
+        j.import_button();
+        assert!(j.click("OK"), "the summary");
+        // Two and a half: read in the file's (French) formats.
+        assert_eq!(rows_of(j.app(), "Clients", "Id")[2], "2.5");
         j.finish();
     }
 

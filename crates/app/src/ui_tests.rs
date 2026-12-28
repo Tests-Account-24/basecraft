@@ -843,10 +843,9 @@ impl egui::DroppedFile for Dropped {
     }
 }
 
-/// Book p.237: a file dropped onto a container field in Browse mode goes
-/// into it; dropped elsewhere it is opened, as before.
-#[test]
-fn drop_file_on_container_inserts_it() {
+/// A file Docs, one record, its container C on the layout; (the app, the
+/// table, the field).
+fn docs_app() -> (App, u32, u32) {
     use fmp12::schema::DataType;
     use fmp12::schema_edit::FieldSpec;
     let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Docs").unwrap()).unwrap();
@@ -877,6 +876,14 @@ fn drop_file_on_container_inserts_it() {
     app.open("Docs".into(), bytes);
     let d = app.doc.as_ref().unwrap();
     app.layout = d.layouts.iter().position(|l| l.name == "Docs").unwrap();
+    (app, t, c)
+}
+
+/// Book p.237: a file dropped onto a container field in Browse mode goes
+/// into it; dropped elsewhere it is opened, as before.
+#[test]
+fn drop_file_on_container_inserts_it() {
+    let (app, t, c) = docs_app();
     let mut h = harness_for(app);
     h.run_steps(3);
     let shown = container::shown(&h.ctx);
@@ -906,6 +913,48 @@ fn drop_file_on_container_inserts_it() {
     }
     assert!(h.state().dirty);
     assert!(h.state().others.is_empty());
+}
+
+/// A container stored by reference (REC-08 §2.2) shows the picture of the
+/// file it names beside the database; that file gone, its name and, on
+/// Export, an alert.
+#[test]
+fn a_reference_shows_the_picture_of_its_file() {
+    let (mut app, t, c) = docs_app();
+    let dir = std::env::temp_dir().join(format!("basecraft-ref-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // A 1 × 1 BMP.
+    let mut bmp = vec![
+        b'B', b'M', 58, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0,
+    ];
+    bmp.extend([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0]);
+    bmp.resize(54, 0);
+    bmp.extend([0, 0, 255, 0]);
+    let file = dir.join("p.bmp");
+    std::fs::write(&file, &bmp).unwrap();
+    let d = app.doc.as_mut().unwrap();
+    d.path = Some(dir.join("Docs.fmp12"));
+    let text = "size:1,1\rimage:p.bmp\rimagewin:/Z:/nowhere/p.bmp";
+    d.db.set_values(t, 0, &[(c, text.into())]);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let icon = |h: &Harness<'_, App>| {
+        let drawn = |s: &egui::epaint::ClippedShape| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "📄");
+        h.output().shapes.iter().any(drawn)
+    };
+    assert!(!container::shown(&h.ctx).is_empty());
+    assert!(!icon(&h), "its picture");
+    std::fs::remove_file(&file).unwrap();
+    h.run_steps(2);
+    assert!(icon(&h), "no file: an icon and its name");
+    let ctx = h.ctx.clone();
+    let db = &mut h.state_mut().doc.as_mut().unwrap().db;
+    let target = (t, 0, c, 1);
+    container::perform(&ctx, db, container::Action::Export, target, Some(&dir));
+    h.run_steps(2);
+    let told = &h.state().messages;
+    assert!(told.iter().any(|m| m.1.contains("p.bmp")), "{told:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// LAY-03 v1.12 §2.11.2 V64, V66: under the system's settings (French,

@@ -4320,7 +4320,11 @@ impl Engine {
         let (t, r) = Self::field_record(host, f)?;
         let db = host.db();
         match db.value_rep(t, r, f.field, f.repetition.max(1) as u32) {
-            Value::Container(c) if !c.data.is_empty() => {
+            Value::Container(mut c) if !c.data.is_empty() || !c.path.is_empty() => {
+                if c.data.is_empty() {
+                    c.data = io::read_reference(host, &c.path)?;
+                    c.name = fmp12::containers::ref_name(&c.path).to_string();
+                }
                 if host.save_file(&c.name, &c.data) {
                     Ok(())
                 } else {

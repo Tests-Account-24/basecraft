@@ -3869,7 +3869,8 @@ pub fn repetitions(f: &Field) -> u32 {
 /// A container field's stored text as a value (REC-08 §2.2): the file it
 /// refers to in the table's store, or the path of a file stored by
 /// reference.
-// ponytail: referenced files are not read (no bytes, picture or MD5).
+// ponytail: referenced files are not read here (no bytes or MD5): their
+// readers do (`script::files::reference_files`).
 fn container_value(t: &Table, raw: &str) -> Value {
     use fmstore::containers::Value as Rec;
     if raw.is_empty() {

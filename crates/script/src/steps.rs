@@ -437,6 +437,15 @@ impl Engine {
                     return r;
                 }
                 let f = s.inline_field().ok_or(error::FIELD_MISSING)?;
+                // A container: its file, where the user says.
+                let (t, r) = Self::field_record(host, f).map_err(|_| error::RECORD_MISSING)?;
+                let rep = f.repetition.max(1).into();
+                if Self::sees(host, f)
+                    && let Value::Container(_) = host.db().value_rep(t, r, f.field, rep)
+                {
+                    self.container_step(host, frame, s)?;
+                    return Ok(Flow::Next);
+                }
                 let text = self
                     .shown_field_value(host, f)
                     .ok_or(error::RECORD_MISSING)?;
