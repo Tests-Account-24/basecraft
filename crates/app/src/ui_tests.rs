@@ -4465,6 +4465,97 @@ fn saved_find_request_editor() {
     h.get_by_label("People::Name: [ a* ]");
 }
 
+/// FND-08 §2.3: the manager's *Dupliquer* and *Nouveau…*; *Annuler*
+/// removes what they made, *OK* keeps it.
+#[test]
+fn saved_finds_new_and_duplicate() {
+    let mut h = harness_for(people_app());
+    h.run_steps(3);
+    let name = people_field(&h, "Name");
+    {
+        let app = h.state_mut();
+        app.enter_find();
+        app.request = [(name, "a".to_string())].into_iter().collect();
+        app.perform_find();
+    }
+    h.run_steps(2);
+    let menu = |h: &mut Harness<'_, App>, fr, en| {
+        saved_finds_menu(h);
+        h.get_by_label(fr_en(fr, en)).click();
+        h.run_steps(3);
+    };
+    menu(
+        &mut h,
+        "Enregistrer la recherche active…",
+        "Save Current Find…",
+    );
+    h.get_by_label(browse::t("Save")).click();
+    h.run_steps(2);
+    let saved = |h: &Harness<'_, App>| -> Vec<(String, String)> {
+        let d = h.state().doc.as_ref().unwrap();
+        let f = fmstore::savedfinds::read_finds(d.file.bytes()).unwrap();
+        f.saved()
+            .map(|s| {
+                let c = s.requests[0].criteria[0].1.clone();
+                (s.name.clone().unwrap(), c)
+            })
+            .collect()
+    };
+    assert_eq!(saved(&h).len(), 1);
+    let copy = fr_en("a Copie", "a Copy");
+    for keep in [false, true] {
+        menu(
+            &mut h,
+            "Modifier les recherches enregistrées…",
+            "Edit Saved Finds…",
+        );
+        let id = {
+            let d = h.state().doc.as_ref().unwrap();
+            let f = fmstore::savedfinds::read_finds(d.file.bytes()).unwrap();
+            f.saved().next().unwrap().id
+        };
+        h.state_mut().m5.finds_manager.as_mut().unwrap().sel = Some(id);
+        h.run_steps(2);
+        h.get_by_label(browse::t("Duplicate")).click();
+        h.run_steps(3);
+        h.get_by_label(copy);
+        // New…: no request yet, so nothing to save.
+        h.get_by_label(browse::t("New…")).click();
+        h.run_steps(3);
+        assert_eq!(
+            h.state().m5.save_name.as_deref(),
+            Some(browse::t("New Saved Find"))
+        );
+        h.get_by_label(browse::t("Save")).click();
+        h.run_steps(2);
+        assert_eq!(saved(&h).len(), 2);
+        h.state_mut().m5.save_reqs = vec![fmstore::scripts::StoredRequest {
+            criteria: vec![(
+                fmstore::scripts::FieldRef {
+                    occurrence: h.state().layout_occurrence() & 0xFFF,
+                    field: name,
+                },
+                "z".into(),
+            )],
+            ..Default::default()
+        }];
+        h.run_steps(2);
+        h.get_by_label(browse::t("Save")).click();
+        h.run_steps(3);
+        assert_eq!(saved(&h).len(), 3);
+        let end = if keep { "OK" } else { "Cancel" };
+        h.get_all_by_label(browse::t(end)).last().unwrap().click();
+        h.run_steps(3);
+        assert!(h.state().m5.finds_manager.is_none());
+        let mut want = vec![("a".to_string(), "a".to_string())];
+        if keep {
+            want.push((copy.into(), "a".into()));
+            want.push((browse::t("New Saved Find").into(), "z".into()));
+        }
+        assert_eq!(saved(&h), want);
+    }
+}
+
 /// FND-08 v1.1 F23: Quick Find `a` then `b`; the magnifier's menu reads
 /// *Recherches récentes* (greyed), `b`, `a`, a separator, *Effacer les
 /// recherches récentes*. The quick finds are not recent finds (§2.2) and
