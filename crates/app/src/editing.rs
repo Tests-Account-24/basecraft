@@ -560,8 +560,8 @@ impl App {
     }
 
     /// Insert › From Index…: the field's values in all records, sorted.
-    // ponytail: 🔸 the same dialog and values in Find mode, where
-    // FileMaker's were not observed.
+    /// In a find request the value goes in as it is: an operator in it
+    /// acts as one (FND-01 v1.6, J20).
     pub(crate) fn open_index(&mut self, ctx: &egui::Context) {
         let f = match self.mode() {
             Mode::Find => last_focus(ctx).filter(|f| f.find.is_some()),

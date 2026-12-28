@@ -1,17 +1,19 @@
 //! Tools › Script Debugger, as in FileMaker: while it is open a script
 //! stops before its first step, and before every breakpoint set in the
-//! Script Workspace (kept for the session, not in the file: SCR-02 v1.2
-//! §2.6.1 does not give where FileMaker stores them). Step, Step Into, Step Out, Run
-//! and Halt go on from there; the window shows the current script with
-//! the next step highlighted, the call stack and the last error. The
-//! Data Viewer's "Current" tab lists the local variables of the stopped
-//! script.
+//! Script Workspace, which the file keeps (SCR-02 v1.3.1 §2.6.1,
+//! [`Step::breakpoint`]). Step, Step Into, Step Out, Run and Halt go on
+//! from there; the window shows the current script with the next step
+//! highlighted, the call stack and the last error. The Data Viewer's
+//! "Current" tab lists the local variables of the stopped script.
 //!
 //! Built on the resumable run (`script::Run`): the run suspends with
 //! `Suspend::Breakpoint` and resumes after `Run::set_stepping`. Its own OS
 //! window on desktop, an in-page window in the browser and the UI tests.
 
+use std::collections::BTreeSet;
+
 use eframe::egui::{self, Align2, Color32, Stroke};
+use fmp12::scripts::Step;
 use script::text::{self, Names};
 use script::{Answer, Stepping, Suspend};
 
@@ -74,7 +76,8 @@ pub struct Debugger {
     pub pause_on_error: bool,
     /// The step selected in the list, for Set Next Step.
     pub selected: Option<usize>,
-    /// Disable Script Triggers, for the session ([`App::triggers_off`]).
+    /// Disable Script Triggers, until the debugger closes
+    /// ([`App::triggers_off`]).
     pub no_triggers: bool,
 }
 
@@ -114,10 +117,11 @@ impl App {
         )
     }
 
-    /// Script triggers are turned off: only for an account that may edit
+    /// Script triggers are turned off: only while the debugger is open
+    /// (SCR-02 v1.3 §2.6.2) and for an account that may edit
     /// the scripts, whoever turned them off (a trigger can protect a file).
     pub(crate) fn triggers_off(&self) -> bool {
-        self.debugger.no_triggers && self.may_edit_scripts()
+        self.debugger.open && self.debugger.no_triggers && self.may_edit_scripts()
     }
 
     /// A command of the debugger's toolbar or of Debugging Controls.
@@ -127,7 +131,8 @@ impl App {
             .and_then(|a| a.run.stack().pop());
         match (c, level) {
             (DebugCmd::Triggers, _) => {
-                self.debugger.no_triggers = !self.debugger.no_triggers && self.may_edit_scripts();
+                self.debugger.no_triggers =
+                    self.debugger.open && !self.triggers_off() && self.may_edit_scripts();
             }
             (_, None) => {}
             (DebugCmd::NextStep, Some(_)) => {
@@ -139,29 +144,82 @@ impl App {
                 self.toggle_breakpoint((l.script, self.debugger.selected.unwrap_or(l.step)));
             }
             (DebugCmd::ClearBreakpoints, Some(l)) => {
-                self.workspace.clear_breakpoints(l.script);
-                self.give_breakpoints();
+                self.set_breakpoints(l.script, None);
             }
             (DebugCmd::EditScript, Some(l)) => self.open_workspace_on(l.script),
         }
     }
 
-    fn toggle_breakpoint(&mut self, k: (u32, usize)) {
-        self.workspace.toggle_saved_breakpoint(k);
+    fn toggle_breakpoint(&mut self, (script, step): (u32, usize)) {
+        self.set_breakpoints(script, Some(step));
+    }
+
+    /// Flips the breakpoint of step `step` of the saved script `script`,
+    /// or removes all of them (`None`): the script changes in the file, no
+    /// question is asked (D22). Only for an account that may edit scripts.
+    fn set_breakpoints(&mut self, script: u32, step: Option<usize>) {
+        if !self.may_edit_scripts() {
+            return;
+        }
+        let Some(e) = self.engine.as_mut() else {
+            return;
+        };
+        let Some(s) = e.scripts.iter_mut().find(|s| s.id == script) else {
+            return;
+        };
+        let ws = &mut self.workspace;
+        let work = ws.scripts.iter_mut().find(|w| w.id == script);
+        match step {
+            Some(i) => {
+                let Some(st) = s.steps.get_mut(i) else { return };
+                // The working copy may have steps added or moved.
+                let same = |w: &Step| (w.id, &w.raw, &w.params) == (st.id, &st.raw, &st.params);
+                let work = work.and_then(|w| {
+                    let at = if w.steps.get(i).is_some_and(same) {
+                        i
+                    } else {
+                        w.steps.iter().position(same)?
+                    };
+                    w.steps.get_mut(at)
+                });
+                st.breakpoint = !st.breakpoint;
+                if let Some(w) = work {
+                    w.breakpoint = st.breakpoint;
+                }
+            }
+            None => {
+                let work = work.into_iter().flat_map(|w| &mut w.steps);
+                for st in s.steps.iter_mut().chain(work) {
+                    st.breakpoint = false;
+                }
+            }
+        }
+        self.dirty = true;
         self.give_breakpoints();
+    }
+
+    /// The saved scripts' breakpoints: (script id, step index).
+    pub(crate) fn breakpoints(&self) -> BTreeSet<(u32, usize)> {
+        let scripts = self.engine.iter().flat_map(|e| &e.scripts);
+        scripts
+            .flat_map(|s| (0..).zip(&s.steps).map(move |(i, st)| (s.id, i, st)))
+            .filter(|(.., st)| st.breakpoint)
+            .map(|(s, i, _)| (s, i))
+            .collect()
     }
 
     /// Whether the paused script has a breakpoint to remove.
     pub(crate) fn paused_breakpoints(&self) -> bool {
         let a = self.active.as_ref().filter(|_| self.at_break());
         let l = a.and_then(|a| a.run.stack().pop());
-        l.is_some_and(|l| (self.workspace.breakpoints.iter()).any(|b| b.0 == l.script))
+        l.is_some_and(|l| self.breakpoints().iter().any(|b| b.0 == l.script))
     }
 
     /// The running script stops at the saved scripts' breakpoints.
     pub(crate) fn give_breakpoints(&mut self) {
+        let b = self.breakpoints();
         if let Some(a) = self.active.as_mut() {
-            a.run.breakpoints = self.workspace.breakpoints.clone();
+            a.run.breakpoints = b;
         }
     }
 
@@ -183,10 +241,20 @@ impl App {
 
     /// The debugger window (Tools › Script Debugger).
     pub fn debugger_window(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
         if !self.debugger.open {
+            // Closed, by its window or the menu: triggers fire again, also
+            // when it is reopened, and a stopped script runs on, past its
+            // breakpoints.
+            self.debugger.no_triggers = false;
+            if let Some(a) = self.active.as_mut() {
+                a.run.set_debug(false);
+            }
+            if self.at_break() {
+                self.answer(Answer::Continue, now);
+            }
             return;
         }
-        let now = ctx.input(|i| i.time);
         let paused = self.at_break();
         let stack = self
             .active
@@ -230,6 +298,7 @@ impl App {
         }
         let selected = self.debugger.selected;
         let (triggers_off, may_edit) = (self.triggers_off(), self.may_edit_scripts());
+        let breakpoints = self.breakpoints();
         let mut select = None;
         let mut go: Option<Option<Stepping>> = None;
         let mut toggle = None;
@@ -356,7 +425,7 @@ impl App {
                         if ui.interact(gutter, id, egui::Sense::click()).clicked() {
                             toggle = Some((l.script, i));
                         }
-                        if self.workspace.breakpoints.contains(&(l.script, i)) {
+                        if breakpoints.contains(&(l.script, i)) {
                             p.circle_filled(
                                 at(o, [34.0, y + 8.5, 0.0, 0.0]).min,
                                 4.0,
@@ -504,12 +573,8 @@ impl App {
             self.toggle_breakpoint(k);
         }
         self.debugger.open = open;
-        // Closing the debugger lets a stopped script run on.
         if !open {
-            if let Some(a) = self.active.as_mut() {
-                a.run.set_debug(false);
-            }
-            go = Some(Some(Stepping::Run));
+            return self.debugger_window(ctx);
         }
         if let Some(how) = go {
             self.debug_go(how, now);

@@ -1715,11 +1715,8 @@ impl App {
             return;
         }
         // Tools › Script Debugger open: stop at the first step and at
-        // the workspace's breakpoints.
-        let debug = self
-            .debugger
-            .open
-            .then(|| self.workspace.breakpoints.clone());
+        // the scripts' breakpoints.
+        let debug = self.debugger.open.then(|| self.breakpoints());
         let r = self.with_host(|e, h| {
             let mut run = start(e, h);
             if let Some(bps) = debug {

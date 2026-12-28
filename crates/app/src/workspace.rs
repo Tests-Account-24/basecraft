@@ -297,12 +297,6 @@ pub struct Workspace {
     collapsed: BTreeSet<u32>,
     /// The selected step's options editor.
     ed: StepEditor,
-    /// Breakpoints (script id, step index) of the saved scripts: the
-    /// Script Debugger stops before these steps. Kept for the session:
-    /// SCR-02 v1.2 §2.6.1 does not give where the file stores them.
-    pub breakpoints: BTreeSet<(u32, usize)>,
-    /// Those of the working copy, which a save makes [`Self::breakpoints`].
-    marks: BTreeSet<(u32, usize)>,
     /// The Script Debugger is open: a click in the margin sets one (D20).
     pub(crate) debugging: bool,
     /// Scripts edited since the last save: ★ after their names.
@@ -367,54 +361,22 @@ impl Workspace {
         self.edited.extend(self.selected);
     }
 
-    /// The working copy was saved, its breakpoints with it.
+    /// The working copy was saved.
     pub(crate) fn saved(&mut self) {
         self.dirty = false;
         self.edited.clear();
-        self.breakpoints.clone_from(&self.marks);
     }
 
-    /// The working copy's changes are dropped, those of breakpoints too.
+    /// The working copy's changes are dropped.
     fn dropped(&mut self) {
         self.dirty = false;
         self.edited.clear();
-        self.marks.clone_from(&self.breakpoints);
     }
 
-    /// Sets or clears a breakpoint of the saved script, from the debugger.
-    pub(crate) fn toggle_saved_breakpoint(&mut self, k: (u32, usize)) {
-        if self.breakpoints.remove(&k) {
-            self.marks.remove(&k);
-        } else {
-            self.breakpoints.insert(k);
-            self.marks.insert(k);
-        }
-    }
-
-    /// Remove Breakpoints on `script`: nothing is left to save (D22).
-    pub(crate) fn clear_breakpoints(&mut self, script: u32) {
-        self.breakpoints.retain(|b| b.0 != script);
-        self.marks.retain(|b| b.0 != script);
-    }
-
-    /// The selected script's steps moved: `to` gives each one's new index
-    /// (`None`: deleted), its breakpoint goes with it.
-    fn move_marks(&mut self, to: impl Fn(usize) -> Option<usize>) {
-        let Some(id) = self.selected else { return };
-        self.marks = std::mem::take(&mut self.marks)
-            .into_iter()
-            .filter_map(|(s, i)| Some((s, if s == id { to(i)? } else { i })))
-            .collect();
-    }
-
-    /// `n` steps were inserted at `at`.
-    fn inserted(&mut self, at: usize, n: usize) {
-        self.move_marks(|i| Some(if i >= at { i + n } else { i }));
-    }
-
-    fn step_count(&self) -> usize {
-        let s = self.scripts.iter().find(|s| Some(s.id) == self.selected);
-        s.map_or(0, |s| s.steps.len())
+    /// Whether step `i` of the working copy's `script` has a breakpoint.
+    fn breakpoint_at(&self, script: u32, i: usize) -> bool {
+        let s = self.scripts.iter().find(|s| s.id == script);
+        s.and_then(|s| s.steps.get(i)).is_some_and(|s| s.breakpoint)
     }
 
     /// ★ after the name of `script`, `x` its right end and `y` its middle,
@@ -482,10 +444,7 @@ impl Workspace {
             && let Ok(scripts) =
                 fmp12::File::from_bytes(bytes).and_then(|f| fmp12::scripts::scripts(&f))
         {
-            let was = self.step_count();
             self.scripts = scripts;
-            let n = self.step_count().saturating_sub(was);
-            self.inserted(self.step.map_or(was, |i| i + 1), n);
             self.changed();
         }
     }
@@ -614,9 +573,6 @@ impl Workspace {
         };
         let end = self.block_end(i);
         self.scripts.drain(i..=end);
-        // Their ids may be given again.
-        self.marks
-            .retain(|b| self.scripts.iter().any(|s| s.id == b.0));
         self.selected = None;
         self.select_step(None);
         self.changed();
@@ -654,14 +610,6 @@ impl Workspace {
         }
         let st = s.steps.remove(from);
         s.steps.insert(to, st);
-        self.move_marks(|i| {
-            Some(match i {
-                i if i == from => to,
-                i if from < i && i <= to => i - 1,
-                i if to <= i && i < from => i + 1,
-                i => i,
-            })
-        });
         self.step = Some(to);
         self.changed();
     }
@@ -671,7 +619,6 @@ impl Workspace {
         if i < s.steps.len() {
             s.steps.remove(i);
             let n = s.steps.len();
-            self.move_marks(|x| (x != i).then_some(if x > i { x - 1 } else { x }));
             self.select_step(if n == 0 { None } else { Some(i.min(n - 1)) });
             self.changed();
         }
@@ -716,7 +663,6 @@ impl Workspace {
         if let Some(c) = close {
             s.steps.insert(at + 1, Step::new(c));
         }
-        self.inserted(at, 1 + usize::from(close.is_some()));
         self.select_step(Some(at));
         self.changed();
     }
@@ -1799,7 +1745,7 @@ impl Workspace {
                     }
                     // The gutter: a click sets or clears a breakpoint, while
                     // the Script Debugger is open (SCR-02 v1.2 §2.6.1).
-                    let marked = self.marks.contains(&(sel, i));
+                    let marked = self.breakpoint_at(sel, i);
                     let gut = Rect::from_min_size(
                         egui::pos2(line.left() - 2.0, y + 1.0),
                         vec2(28.0, 13.0),
@@ -1938,10 +1884,10 @@ impl Workspace {
                     );
                 }
             });
-        if let Some(i) = bp {
-            if !self.marks.remove(&(sel, i)) {
-                self.marks.insert((sel, i));
-            }
+        if let Some(i) = bp
+            && let Some(st) = self.script_mut().and_then(|s| s.steps.get_mut(i))
+        {
+            st.breakpoint = !st.breakpoint;
             self.changed();
         }
         if let Some(i) = clicked {
@@ -1992,9 +1938,10 @@ impl Workspace {
             if ui.button(tr("Duplicate")).clicked()
                 && let Some(s) = self.script_mut()
             {
-                let st = s.steps[i].clone();
+                let mut st = s.steps[i].clone();
+                // 🔸 The breakpoint stays on the first.
+                st.breakpoint = false;
                 s.steps.insert(i + 1, st);
-                self.inserted(i + 1, 1);
                 self.select_step(Some(i + 1));
                 self.changed();
             }
@@ -5193,28 +5140,33 @@ mod kittests {
     }
 
     /// A breakpoint stays on its step while steps are added, moved and
-    /// deleted around it, and goes with its script.
+    /// deleted around it.
     #[test]
     fn breakpoint_follows_its_step() {
-        let steps = vec![Step::new(id::COMMENT), Step::new(id::BEEP)];
+        let mut steps = vec![Step::new(id::COMMENT), Step::new(id::BEEP)];
+        steps[1].breakpoint = true;
         let mut ws = Workspace {
             scripts: vec![fresh_script(&[], 1, steps)],
             selected: Some(1),
-            marks: [(1, 1), (2, 0)].into(),
             ..Default::default()
         };
-        let at = |ws: &Workspace| ws.marks.iter().map(|m| m.1).collect::<Vec<_>>();
+        let at = |ws: &Workspace| {
+            let s = ws.scripts[0].steps.iter().enumerate();
+            s.filter(|s| s.1.breakpoint)
+                .map(|s| s.0)
+                .collect::<Vec<_>>()
+        };
         ws.step = Some(0);
         ws.add_step(id::IF);
-        assert_eq!(at(&ws), [3, 0], "If and End If above");
+        assert_eq!(at(&ws), [3], "If and End If above");
         ws.move_step(3, 0);
-        assert_eq!(at(&ws), [0, 0]);
+        assert_eq!(at(&ws), [0]);
         ws.move_step(1, 0);
-        assert_eq!(at(&ws), [1, 0]);
+        assert_eq!(at(&ws), [1]);
         ws.delete_step(0);
-        assert_eq!(at(&ws), [0, 0]);
+        assert_eq!(at(&ws), [0]);
         ws.delete_step(0);
-        assert_eq!(at(&ws), [0], "script 2's");
+        assert_eq!(at(&ws), [0usize; 0]);
     }
 
     /// REC-07 §2.1 (X14): a block without Commit Transaction is not saved;

@@ -2879,14 +2879,14 @@ impl App {
                     "Définir le point d'arrêt",
                     "Set Breakpoint",
                     "Ctrl+F9",
-                    on,
+                    on && self.may_edit_scripts(),
                     Act::Debug(DebugCmd::Breakpoint),
                 ),
                 it(
                     "Supprimer les points d'arrêt",
                     "Remove Breakpoints",
                     "Ctrl+Shift+F9",
-                    self.paused_breakpoints(),
+                    self.paused_breakpoints() && self.may_edit_scripts(),
                     Act::Debug(DebugCmd::ClearBreakpoints),
                 ),
                 Sep,
@@ -2897,15 +2897,13 @@ impl App {
                     on && self.may_edit_scripts(),
                     Act::Debug(DebugCmd::EditScript),
                 ),
-                checked(
-                    it(
-                        "Désactiver les déclencheurs de script",
-                        "Disable Script Triggers",
-                        "",
-                        self.may_edit_scripts(),
-                        Act::Debug(DebugCmd::Triggers),
-                    ),
-                    self.triggers_off(),
+                // No check mark, on or off (SCR-02 v1.3 §2.6.2).
+                it(
+                    "Désactiver les déclencheurs de script",
+                    "Disable Script Triggers",
+                    "",
+                    self.debugger.open && self.may_edit_scripts(),
+                    Act::Debug(DebugCmd::Triggers),
                 ),
                 Sep,
                 checked(

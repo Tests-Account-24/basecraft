@@ -2938,7 +2938,10 @@ fn script_debugger_flow() {
     assert_eq!(global(&h, "$$done").as_deref(), Some("2"));
 
     // A breakpoint on the last step, Run to it, then Halt.
-    h.state_mut().workspace.toggle_saved_breakpoint((902, 2));
+    let e = h.state_mut().engine.as_mut().unwrap();
+    let sc = e.scripts.iter_mut().find(|s| s.id == 902).unwrap();
+    sc.steps[2].breakpoint = true;
+    h.state_mut().give_breakpoints();
     h.state_mut()
         .engine
         .as_mut()
@@ -6745,7 +6748,7 @@ fn debugging_controls_menu() {
     };
     let at = |h: &Harness<'_, App>| h.state().active.as_ref().and_then(|a| a.run.current());
     let points = |h: &Harness<'_, App>| {
-        let own = h.state().workspace.breakpoints.clone();
+        let own = h.state().breakpoints();
         assert_eq!(h.state().active.as_ref().unwrap().run.breakpoints, own);
         own.into_iter().collect::<Vec<_>>()
     };
@@ -6804,8 +6807,8 @@ fn breakpoints_of_the_workspace() {
             .collect::<Vec<_>>()
     };
     let saved = |h: &Harness<'_, App>| {
-        let b = &h.state().workspace.breakpoints;
-        b.iter().copied().collect::<Vec<_>>()
+        let b = h.state().breakpoints();
+        b.into_iter().collect::<Vec<_>>()
     };
     let star = |h: &Harness<'_, App>, s: &str| {
         let s = format!("{s} \u{2605}");
@@ -6856,6 +6859,41 @@ fn breakpoints_of_the_workspace() {
     h.state_mut().workspace.save = true;
     h.run_steps(3);
     assert_eq!(saved(&h), [(911, 1), (912, 0)]);
+    // SCR-02 v1.3.1: the file keeps them. With the debugger closed the
+    // script runs through.
+    let reopened = |h: &Harness<'_, App>| {
+        let app = h.state();
+        let scripts = app.engine.as_ref().map(|e| e.scripts.clone());
+        let b = crate::saved_bytes(app.doc.as_ref().unwrap(), scripts.as_deref()).unwrap();
+        let mut back = App::default();
+        back.open("Shop".into(), b);
+        let mut h = harness_for(back);
+        h.run_steps(3);
+        h
+    };
+    let mut back = reopened(&h);
+    assert_eq!(saved(&back), [(911, 1), (912, 0)]);
+    back.state_mut().pending_script = Some(911);
+    back.run_steps(3);
+    assert!(back.state().active.is_none());
+    assert_eq!(global(&back, "$$b").as_deref(), Some("1"));
+    back.state_mut().debugger.open = true;
+    back.state_mut().pending_script = Some(911);
+    back.run_steps(3);
+    let ctx = back.ctx.clone();
+    let go = ["Tools", "Debugging Controls", "Continue"];
+    back.state_mut().run_item(&ctx, &go);
+    back.run_steps(3);
+    let at = back.state().active.as_ref().and_then(|a| a.run.current());
+    assert_eq!(at, Some((911, 1)));
+    // Closed from the menu, a stopped script runs on, past the breakpoint.
+    let step_back = ["Tools", "Debugging Controls", "Set Next Step"];
+    back.state_mut().debugger.selected = Some(0);
+    back.state_mut().run_item(&ctx, &step_back);
+    back.state_mut()
+        .run_item(&ctx, &["Tools", "Script Debugger"]);
+    back.run_steps(3);
+    assert!(back.state().active.is_none());
     // D22: B1 paused.
     let ctx = h.ctx.clone();
     let path = ["Tools", "Debugging Controls", "Remove Breakpoints"];
@@ -6869,6 +6907,25 @@ fn breakpoints_of_the_workspace() {
     assert_eq!(marked(&h), [true, false], "B2's");
     assert!(!h.state().paused_breakpoints(), "greyed again");
     assert!(!h.state().workspace.dirty);
+    assert!(h.state().dirty, "the file changed");
+    assert_eq!(saved(&reopened(&h)), [(912, 0)]);
+    // Set from the debugger while the working copy has a step more: it
+    // goes on the same step there. Not for an account without the right.
+    let ws = &mut h.state_mut().workspace;
+    let b1 = ws.scripts.iter_mut().find(|s| s.id == 911).unwrap();
+    b1.steps.insert(0, Step::new(id::BEEP));
+    ws.dirty = true;
+    let path = ["Tools", "Debugging Controls", "Set Breakpoint"];
+    h.state_mut().run_item(&ctx, &path);
+    assert_eq!(saved(&h), [(911, 0), (912, 0)]);
+    let ws = &h.state().workspace;
+    let b1 = ws.scripts.iter().find(|s| s.id == 911).unwrap();
+    let on: Vec<bool> = b1.steps.iter().map(|s| s.breakpoint).collect();
+    assert_eq!(on, [false, true, false]);
+    restrict(h.state_mut(), |_| {});
+    h.state_mut()
+        .debug_command(crate::debugger::DebugCmd::Breakpoint);
+    assert_eq!(saved(&h), [(911, 0), (912, 0)]);
     i18n::set_french(None);
 }
 
@@ -6904,6 +6961,51 @@ fn find_mode_from_index() {
     h.get_by_label("Paste").click();
     h.run_steps(3);
     assert_eq!(h.state().request.get(&size).map(String::as_str), Some("M"));
+    // FND-01 v1.6, J20: pasted as it is, so `@` acts as an operator. The
+    // values of all records, whatever the found set; the words alone.
+    let t = h.state().table().unwrap();
+    {
+        let d = h.state_mut().doc.as_mut().unwrap();
+        d.db.set_values(t, 0, &[(size, "@euf".into())]);
+        for v in ["Martin Bleu", "Neuf"] {
+            let r = d.db.new_record(t).unwrap();
+            d.db.set_values(t, r, &[(size, v.into())]);
+        }
+    }
+    h.state_mut().request.clear();
+    h.run_steps(2);
+    let pick = |h: &mut Harness<'_, App>, words: bool, v: &str| {
+        click_input(h, 2);
+        h.run_steps(2);
+        h.state_mut().run_item(&ctx, &path);
+        h.run_steps(3);
+        if words {
+            h.get_by_label("Show individual words").click();
+            h.run_steps(2);
+        }
+        h.get_by_label(v).click();
+        h.run_steps(2);
+        h.get_by_label("Paste").click();
+        h.run_steps(3);
+        h.state_mut().request.remove(&size)
+    };
+    assert_eq!(pick(&mut h, true, "Bleu").as_deref(), Some("Bleu"));
+    assert_eq!(pick(&mut h, false, "Neuf").as_deref(), Some("Neuf"));
+    let v = pick(&mut h, false, "@euf").unwrap();
+    assert_eq!(v, "@euf");
+    h.state_mut().request.insert(size, v);
+    h.state_mut().perform_find();
+    h.run_steps(3);
+    let app = h.state_mut();
+    let o = app.occ().unwrap();
+    let rows = app.found(o).clone();
+    let db = &app.doc.as_ref().unwrap().db;
+    let found: Vec<String> = (rows.iter())
+        .map(|&r| db.value(t, r, size).to_text())
+        .collect();
+    assert_eq!(found, ["Neuf"]);
+    h.state_mut().enter_find();
+    h.run_steps(3);
     // A global field has no index (REC-02 v1.2 J10).
     let app = h.state_mut();
     let f = crate::toolbar::Focus {
@@ -6948,6 +7050,36 @@ fn disable_script_triggers() {
         .clear();
     let ctx = h.ctx.clone();
     let path = ["Tools", "Debugging Controls", "Disable Script Triggers"];
+    // On, checked.
+    let item = |h: &mut Harness<'_, App>| {
+        fn find(nodes: &[crate::menus::Node], l: &str) -> Option<(bool, bool)> {
+            use crate::menus::Node;
+            nodes.iter().find_map(|n| match n {
+                Node::Item(i) if i.label == l => Some((i.on, i.checked)),
+                Node::Sub { items, .. } | Node::Dyn(items) => find(items, l),
+                _ => None,
+            })
+        }
+        let bar = h.state_mut().menu_bar_model(&ctx);
+        let m = bar.iter().find(|m| m.label == path[0]).unwrap();
+        find(&m.items, path[2]).unwrap()
+    };
+    // SCR-02 v1.3 §2.6.2: greyed with the debugger closed; no check mark;
+    // off again once it closes, and after it reopens (D24, D25).
+    assert_eq!(item(&mut h), (false, false));
+    h.state_mut()
+        .debug_command(crate::debugger::DebugCmd::Triggers);
+    assert!(!h.state().debugger.no_triggers);
+    h.state_mut().debugger.open = true;
+    h.run_steps(2);
+    h.state_mut().run_item(&ctx, &path);
+    assert!(h.state().triggers_off());
+    assert_eq!(item(&mut h), (true, false));
+    for _ in 0..2 {
+        h.state_mut().run_item(&ctx, &["Tools", "Script Debugger"]);
+        h.run_steps(2);
+        assert!(!h.state().triggers_off());
+    }
     h.state_mut().run_item(&ctx, &path);
     assert!(h.state().triggers_off());
     click_input(&mut h, 0);
@@ -6966,6 +7098,8 @@ fn disable_script_triggers() {
     restrict(h.state_mut(), |_| {});
     assert!(!h.state().triggers_off());
     assert!(from_script(&mut h));
+    // The debugger closed, the trigger's script does not stop.
+    h.state_mut().run_item(&ctx, &["Tools", "Script Debugger"]);
     h.state_mut().fire(event::RECORD_LOAD);
     h.run_steps(3);
     assert_eq!(global(&h, "$$n").as_deref(), Some("1"));
