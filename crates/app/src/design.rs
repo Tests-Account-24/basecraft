@@ -25,6 +25,7 @@ use fmstore::undo::Action;
 
 mod accessibility;
 pub(crate) mod controls_ui;
+mod dynamic;
 #[cfg(test)]
 mod fms_corpus;
 #[cfg(test)]
@@ -243,6 +244,8 @@ enum Drag {
         /// LAY-14 §2.3: the group member under a press on the group
         /// already selected alone; a click (no move) selects it alone.
         member: Option<u64>,
+        /// The selection before an Alt-drag's copies took its place.
+        sel: BTreeSet<u64>,
     },
     Resize {
         id: u64,
@@ -557,6 +560,8 @@ pub struct Designer {
     /// Dynamic Guides, both on by default.
     pub snap_guides: bool,
     pub dynamic_guides: bool,
+    /// LAY-14 v1.4 §2.10: the press has moved far enough to be a drag.
+    dragging: bool,
     /// LAY-14 §2.6: View › Page Breaks (off by default).
     pub show_page_breaks: bool,
     /// LAY-14 v1.3 §2.9: page breaks, rulers and grid as last written to
@@ -815,6 +820,7 @@ impl Designer {
             show_guides: true,
             snap_guides: true,
             dynamic_guides: true,
+            dragging: false,
             show_page_breaks: view[0],
             kept_view: view,
             style_clip: None,
@@ -1630,6 +1636,7 @@ impl Designer {
         self.caret = None;
         self.text_point = None;
         self.touched = None;
+        self.dragging = false;
         if let Some(vertical) = ruler {
             let at = if vertical { p.x } else { p.y } as f64;
             self.layout.guides.push(Guide { vertical, at });
@@ -1713,6 +1720,7 @@ impl Designer {
                     self.sel = BTreeSet::from([id]);
                 }
                 let before = self.layout.clone();
+                let sel = self.sel.clone();
                 if dup {
                     // The copies, in place and selected: the drag moves them,
                     // one « Nouveau » step (the originals stay).
@@ -1724,6 +1732,7 @@ impl Designer {
                     orig: self.layout.clone(),
                     before: Box::new(before),
                     member,
+                    sel,
                 });
             }
             None => {
@@ -1764,8 +1773,9 @@ impl Designer {
     }
 
     /// The move (dx, dy) adjusted so that the moved box snaps: its
-    /// left/top corner to the grid, its edges to the guides.
-    fn snapped(&self, b: &Bounds, dx: f64, dy: f64) -> (f64, f64) {
+    /// left/top corner to the grid, its edges to the guides, then to the
+    /// `others` around it (Dynamic Guides).
+    fn snapped(&self, b: &Bounds, others: &[Bounds], dx: f64, dy: f64) -> (f64, f64) {
         let (mut dx, mut dy) = (dx, dy);
         let g = GRID as f64;
         if self.snap_grid {
@@ -1781,7 +1791,11 @@ impl Designer {
             .iter()
             .filter_map(|v| snap_to(*v, &ys))
             .min_by(|a, b| a.abs().total_cmp(&b.abs()));
-        (dx + sx.unwrap_or(0.0), dy + sy.unwrap_or(0.0))
+        let (dx, dy) = (dx + sx.unwrap_or(0.0), dy + sy.unwrap_or(0.0));
+        let mut b = b.clone();
+        shift(&mut b, dx, dy);
+        let (gx, gy) = self.dynamic_snap(&b, others, dynamic::WHOLE);
+        (dx + gx, dy + gy)
     }
 
     /// A point snapped to the grid and the guides (creation, resizing).
@@ -1800,6 +1814,7 @@ impl Designer {
     }
 
     fn drag_to(&mut self, p: Pos2) {
+        self.dragging = true;
         let movable = self.movable();
         match &self.drag {
             Some(Drag::Move { start, orig, .. }) => {
@@ -1813,7 +1828,10 @@ impl Designer {
                         .map(|o| l.absolute(o)),
                 );
                 let (dx, dy) = match bb {
-                    Some(b) => self.snapped(&b, d.x as f64, d.y as f64),
+                    Some(b) => {
+                        let others = dynamic::targets(&l, &movable);
+                        self.snapped(&b, &others, d.x as f64, d.y as f64)
+                    }
                     None => (d.x as f64, d.y as f64),
                 };
                 for o in l.objects.iter_mut().filter(|o| movable.contains(&o.id)) {
@@ -1836,28 +1854,31 @@ impl Designer {
                 let abs = l.absolute(o);
                 let (ox, oy) = (abs.left - o.bounds.left, abs.top - o.bounds.top);
                 let mut b = abs;
+                let moved = dynamic::handle_moves(handle);
+                let [[left, _, right], [top, _, bottom]] = moved;
                 let (x, y) = self.snap_point(
-                    if matches!(handle, 0 | 6 | 7) {
-                        b.left
-                    } else {
-                        b.right
-                    } + d.x as f64,
-                    if matches!(handle, 0..=2) {
-                        b.top
-                    } else {
-                        b.bottom
-                    } + d.y as f64,
+                    if left { b.left } else { b.right } + d.x as f64,
+                    if top { b.top } else { b.bottom } + d.y as f64,
                 );
-                if matches!(handle, 0 | 6 | 7) {
+                let set = |b: &Bounds, x: f64, y: f64| Bounds {
+                    left: if left { x } else { b.left },
+                    right: if right { x } else { b.right },
+                    top: if top { y } else { b.top },
+                    bottom: if bottom { y } else { b.bottom },
+                };
+                let others = dynamic::targets(&l, &BTreeSet::from([id]));
+                let (gx, gy) = self.dynamic_snap(&set(&b, x, y), &others, moved);
+                let (x, y) = (x + gx, y + gy);
+                if left {
                     b.left = x.min(b.right - 1.0);
                 }
-                if matches!(handle, 2..=4) {
+                if right {
                     b.right = x.max(b.left + 1.0);
                 }
-                if matches!(handle, 0..=2) {
+                if top {
                     b.top = y.min(b.bottom);
                 }
-                if matches!(handle, 4..=6) {
+                if bottom {
                     b.bottom = y.max(b.top);
                 }
                 if let Some(o) = l.objects.iter_mut().find(|o| o.id == id) {
@@ -1890,6 +1911,11 @@ impl Designer {
 
     fn release(&mut self) {
         match self.drag.take() {
+            // Not moved far enough: a click, an Alt-drag's copies go.
+            Some(Drag::Move { before, sel, .. }) if !self.dragging && *before != self.layout => {
+                self.layout = *before;
+                self.sel = sel;
+            }
             Some(Drag::Move { before, member, .. }) => {
                 if let Some(m) = member.filter(|_| *before == self.layout) {
                     self.sel = BTreeSet::from([m]);
@@ -3160,8 +3186,11 @@ impl Designer {
             let paper = crate::preview::paper(doc.page_setup, &l);
             let x = page.left() + (paper.width - paper.margins[1] - paper.margins[3]) as f32;
             let line = |from: egui::Pos2, to: egui::Pos2| {
-                let ink = Stroke::new(2.0, Color32::from_gray(60));
-                painter.extend(egui::Shape::dashed_line(&[from, to], ink, 2.0, 2.0));
+                // v1.4 §2.10: 2 px on, 2 px off at any zoom. 🔸 The
+                // vertical line is taken to look like the horizontal ones.
+                let ink = Stroke::new(2.0, Color32::from_gray(102));
+                let dash = 2.0 / ui.ctx().zoom_factor();
+                painter.extend(egui::Shape::dashed_line(&[from, to], ink, dash, dash));
             };
             line(egui::pos2(x, page.top()), egui::pos2(x, page.bottom()));
             for y in page_breaks(&l, doc.page_setup) {
@@ -3198,7 +3227,11 @@ impl Designer {
             // Corners white, middles light blue (VIS-02 §5).
             for (i, h) in handles(r).into_iter().enumerate() {
                 let hr = Rect::from_center_size(h, Vec2::splat(HANDLE));
-                let fill = if i % 2 == 0 {
+                let held = matches!(&self.drag, Some(Drag::Resize { id: d, handle, .. })
+                    if self.dragging && d == id && *handle == i);
+                let fill = if held {
+                    Color32::from_rgb(0, 255, 255)
+                } else if i % 2 == 0 {
                     Color32::WHITE
                 } else {
                     crate::chrome::rgb(0xD4E6FB)
@@ -3207,6 +3240,7 @@ impl Designer {
                 painter.rect_stroke(hr, 0.0, Stroke::new(1.0, c), StrokeKind::Inside);
             }
         }
+        self.paint_drag(ui, &painter, &l);
         match &self.drag {
             Some(Drag::Marquee { start, now, .. }) => {
                 let r = to_screen(Rect::from_two_pos(*start, *now));
@@ -3263,7 +3297,15 @@ impl Designer {
         if resp.dragged()
             && let Some(p) = resp.interact_pointer_pos()
         {
-            self.drag_to(to_layout(p));
+            // LAY-14 v1.4 §2.10: a move or a resize needs a few pixels to
+            // start (🔸 the other drags are as they were).
+            let from = ui.input(|i| i.pointer.press_origin());
+            let far =
+                from.is_none_or(|o| o.distance(p) * ui.ctx().zoom_factor() > dynamic::DRAG_START);
+            let waits = matches!(self.drag, Some(Drag::Move { .. } | Drag::Resize { .. }));
+            if self.dragging || far || !waits {
+                self.drag_to(to_layout(p));
+            }
         }
         if resp.drag_stopped() || resp.clicked() {
             self.release();
@@ -6595,6 +6637,8 @@ pub(crate) mod tests {
     fn edit_with_the_mouse_and_save() {
         let Some(mut d) = doc() else { return };
         let mut ds = designer(&d, "Contact List");
+        // The plain mouse moves; LAY-14 §2.10's snapping has its own tests.
+        ds.dynamic_guides = false;
         // Field 9 (Last Name) spans (112, 366)–(156, 632): click and drag it.
         let p = egui::pos2(400.0, 130.0);
         ds.press(p, false, false, false, None);

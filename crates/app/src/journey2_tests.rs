@@ -270,7 +270,7 @@ fn unused(_: Role) {
 /// Copy / Paste Object Style and the Format Painter. Saved, reopened.
 #[test]
 fn journey_layout_inserts_guides_styles() {
-    let (mut j, path) = start("Lay");
+    let (mut j, path) = start("Lgs");
     assert!(j.menu(&["View", "Layout Mode"]));
     let texts = |j: &J| {
         objects(j)

@@ -137,6 +137,11 @@ pub(crate) fn t(key: &'static str) -> &'static str {
         "Inside borders" => "Bordures intérieures",
         "Corner radius:" => "Rayon d'angle :",
         "Corner radius" => "Rayon d'angle",
+        // The tooltip of a drag (LAY-14 §2.10).
+        "x:" => "x :",
+        "y:" => "y :",
+        "w:" => "l :",
+        "h:" => "h :",
         "Top left corner" => "Coin haut gauche",
         "Top right corner" => "Coin haut droit",
         "Bottom left corner" => "Coin bas gauche",
