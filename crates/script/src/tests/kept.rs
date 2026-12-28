@@ -312,6 +312,66 @@ fn an_error_result_replaces_the_old_value() {
     assert_eq!(o.result.to_text(), "??");
 }
 
+/// SCR-13 v1.5, F40–F42: Set Field of a calculation that gives « ? », and
+/// of a date, time or timestamp, into a Number field and a Text field.
+#[test]
+fn set_field_of_an_error_or_a_date_into_a_number() {
+    let mut k = keep();
+    let date = "Date ( 2 ; 1 ; 2025 )";
+    let stamp = format!("Timestamp ( {date} ; Time ( 1 ; 2 ; 3 ) )");
+    for (f, src, want) in [
+        (k.prix, date, "739283"),
+        (k.prix, "Time ( 1 ; 2 ; 3 )", "3723"),
+        (k.prix, &stamp, "63873968523"),
+        (k.prix, "Evaluate ( \"1+\" )", "?"),
+        (k.nom, "Evaluate ( \"1+\" )", "?"),
+        (k.nom, "1/0", "?"),
+        (k.prix, "1/0", "?"),
+    ] {
+        let steps = vec![k.set(f, src), plain(id::COMMIT)];
+        let (_, o) = go(&mut k.h, steps);
+        assert_eq!(o.last_error, 0, "{src}");
+        assert_eq!(k.text(0, f, 1), want, "{src}");
+    }
+    let sql = |q: &str| format!("ExecuteSQL ( \"SELECT {q}\" ; \"\" ; \"\" )");
+    for (src, want) in [
+        ("IsEmpty ( Keep::Prix )".into(), "0"),
+        ("Length ( Keep::Prix )".into(), "1"),
+        ("Code ( Keep::Prix )".into(), "63"),
+        ("GetAsNumber ( Keep::Prix )".into(), "?"),
+        (sql("Prix FROM Keep WHERE Nom = '?'"), "?"),
+        (sql("SUM ( Prix ) FROM Keep"), "?"),
+        (sql("COUNT ( * ) FROM Keep WHERE Prix IS NULL"), "0"),
+        (sql("SUM ( Prix ) FROM Keep WHERE Nom = 'b'"), "15"),
+    ] {
+        let out = exit_c(&k.h, &src);
+        let (_, o) = go(&mut k.h, vec![out]);
+        assert_eq!(o.result.to_text(), want, "{src}");
+    }
+    // Nothing fails on it: a sort, a find, an export.
+    let mut found = vec![0, 1, 2];
+    engine::sort(
+        &k.h.db,
+        k.t,
+        &mut found,
+        &[(k.prix, engine::Order::Ascending)],
+    );
+    let ask = |c: &str| engine::Request {
+        criteria: vec![(k.prix, c.into())],
+        omit: false,
+    };
+    assert_eq!(engine::find(&k.h.db, k.t, &[ask("15")]).unwrap(), [1]);
+    assert_eq!(engine::find(&k.h.db, k.t, &[ask("?")]).unwrap(), [0]);
+    let opts = engine::export::Options {
+        format: engine::export::Format::Csv,
+        fields: vec!["Prix".into()],
+        ..Default::default()
+    };
+    let csv = engine::export::export(&k.h.db, k.to, &[0, 1], None, "", &opts).unwrap();
+    let csv = String::from_utf8(csv).unwrap();
+    assert_eq!(csv, "\"?\"\r\n\"15\"\r\n");
+}
+
 /// Replace Field Contents: `with` as [`RawParams`] key 3 of `[129]`.
 fn replace(k: &Keep, f: u32, rep: u8, with: u8, calcs: &[&str], options: u32) -> Step {
     let mut s = k.on(id::REPLACE_FIELD_CONTENTS, f, rep, calcs, options);

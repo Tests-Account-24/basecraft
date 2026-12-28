@@ -2243,6 +2243,91 @@ fn insert_menu_in_a_field_not_modifiable() {
     assert_eq!(h.state().editing, None);
 }
 
+/// What the Insert menu puts in a field is set as what is typed: the
+/// auto-enter calculations follow when the field is left, with nothing
+/// typed after it; from the menu, a shortcut and the index.
+#[test]
+fn what_is_inserted_is_followed_as_what_is_typed() {
+    for way in 0..3 {
+        let mut h = run(with_autos(no_portal(bills(2, 0, 1))));
+        ctrl(&mut h, Key::ArrowDown);
+        ctrl(&mut h, Key::ArrowUp);
+        enter(&mut h, 100, 0);
+        h.key_press_modifiers(M::COMMAND, Key::A);
+        h.run_steps(2);
+        match way {
+            0 => menu(&mut h, tr("Insert"), "From Last Visited"),
+            1 => ctrl(&mut h, Key::Quote),
+            _ => {
+                ctrl(&mut h, Key::I);
+                h.get_all_by_label("B2").last().unwrap().click();
+                h.run_steps(2);
+                h.get_by_label(tr("Paste")).click();
+                h.run_steps(3);
+            }
+        }
+        let nom = values(&h, "Bills", "Nom").remove(0);
+        // (From the menu or the index, nothing stays selected.)
+        assert_eq!(nom, if way == 1 { "B2" } else { "B1B2" }, "{way}");
+        // In the field, once it is left; the menu and the index had left it.
+        let now = values(&h, "Bills", "nR").remove(0);
+        assert_eq!(now == "old", way == 1, "{way}: {now}");
+        key(&mut h, Key::Tab);
+        assert_eq!(values(&h, "Bills", "nR")[0], format!("{nom}|x"), "{way}");
+    }
+}
+
+/// Under the system's settings a date inserted goes into the text of the
+/// edit box, in the system's form, and is read as it is left.
+#[test]
+fn a_date_is_inserted_in_the_system_form() {
+    for by_menu in [true, false] {
+        let mut app = no_portal(bills(2, 0, 1));
+        let d = app.doc.as_mut().unwrap();
+        let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+        let (b, ne) = (b.id, b.field_by_name("Ne").unwrap().id);
+        let quand = |t: &engine::Table| t.field_by_name("Quand").unwrap().id;
+        let quand = d.db.table(b).map(quand).unwrap();
+        let stamp = "1/31/2024 10:00:05 AM";
+        let mut f = FieldSpec::new("After", DataType::Number);
+        f.auto_enter.calculation = Some("GetAsNumber ( Ne )".into());
+        f.auto_enter.replace_existing = true;
+        d.db.add_field(&mut d.file, b, &f).unwrap();
+        d.db.locale = fmp12::schema::Locale::default();
+        // (From the menu or the index, nothing stays selected.)
+        let was = if by_menu { "" } else { "1/2/2003" };
+        d.db.set_values(b, 0, &[(ne, was.into())]);
+        d.db.set_values(b, 1, &[(quand, stamp.into())]);
+        let mut h = run(app);
+        calc::functions::set_use_system_formats(true);
+        h.run_steps(2);
+        enter(&mut h, 102, 0);
+        h.key_press_modifiers(M::COMMAND, Key::A);
+        h.run_steps(2);
+        if by_menu {
+            menu(&mut h, tr("Insert"), "Current Date");
+        } else {
+            ctrl(&mut h, Key::Minus);
+        }
+        key(&mut h, Key::Tab);
+        let db = &h.state().doc.as_ref().unwrap().db;
+        let today = |x: &str| db.eval_source(x, b, 0, Some(0));
+        let want = engine::stored_text(&today("Get ( CurrentDate )"), &db.locale);
+        let day = today("GetAsNumber ( Get ( CurrentDate ) )").to_text();
+        assert_eq!(values(&h, "Bills", "Ne")[0], want, "{by_menu}");
+        assert_eq!(values(&h, "Bills", "After")[0], day, "{by_menu}");
+        // A timestamp keeps its time.
+        ctrl(&mut h, Key::ArrowDown);
+        ctrl(&mut h, Key::ArrowUp);
+        enter(&mut h, 103, 0);
+        ctrl(&mut h, Key::Quote);
+        key(&mut h, Key::Tab);
+        told(&mut h, 0);
+        assert_eq!(values(&h, "Bills", "Quand"), [stamp, stamp]);
+        calc::functions::set_use_system_formats(false);
+    }
+}
+
 /// SEC-02 §2.2: Ctrl+' and, with no field active, Ctrl+C do nothing where
 /// the account's menus leave out their commands.
 #[test]

@@ -57,12 +57,16 @@ use cal02::{Decimal, Number};
 use crate::design::{Design, Field};
 use crate::{Context, LocaleElements, Value};
 
+/// The type of a number calculation's column: its `?` reads empty (CAL-17
+/// v1.4 LK14), a number field's does not.
+pub const NUMBER_RESULT: &str = "NumberResult";
+
 /// What `ExecuteSQL` reads of a table occurrence: every record of its
 /// table (not the found set), in creation order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SqlTable {
     /// (field name, data type: `Text`, `Number`, `Date`, `Time`,
-    /// `Timestamp` or `Container`), in creation order.
+    /// `Timestamp`, `Container` or [`NUMBER_RESULT`]), in creation order.
     pub columns: Vec<(String, String)>,
     /// One value per column for each record; empty text is NULL.
     pub rows: Vec<Vec<Value>>,
@@ -105,6 +109,9 @@ enum V {
     Text(String),
     /// Text in a number field (module notes).
     NumText(String),
+    /// The `?` a number field holds after an error (SCR-13 v1.5): reads
+    /// `?`, as do its sum and (🔸) average; else [`V::NumText`].
+    NumError,
     /// Day serial (cal15).
     Date(i64),
     Time(i128),
@@ -142,7 +149,10 @@ impl V {
             Value::Temporal(cal15::Value::Timestamp(us, _)) => V::Ts(*us),
             v => match v.to_text(loc) {
                 t if t.is_empty() => V::Null,
-                t if ty == "Number" => parse_num(t.trim()).map_or(V::NumText(t), V::Num),
+                t if ty == "Number" && t == "?" => V::NumError,
+                t if ty == "Number" || ty == NUMBER_RESULT => {
+                    parse_num(t.trim()).map_or(V::NumText(t), V::Num)
+                }
                 t => V::Text(t),
             },
         }
@@ -152,6 +162,7 @@ impl V {
     fn out(&self) -> String {
         match self {
             V::Null | V::NumText(_) => String::new(),
+            V::NumError => "?".into(),
             V::Num(x) | V::Typed(x, _) => cal02::decimal_to_text(x, '.'),
             V::Text(t) => t.clone(),
             V::Date(s) => ymd(*s),
@@ -235,6 +246,8 @@ fn int_of(d: &Decimal) -> Option<i64> {
 /// the module notes.
 fn compare(a: &V, b: &V) -> Option<Ordering> {
     match (a, b) {
+        (V::NumError, b) => compare(&V::NumText("?".into()), b),
+        (a, V::NumError) => compare(a, &V::NumText("?".into())),
         (V::Num(x), V::Num(y)) => Some(x.cmp(y)),
         (V::NumText(_), V::Num(y)) => Some(if y.is_zero() {
             Ordering::Equal
@@ -260,7 +273,7 @@ fn sort_cmp(a: &V, b: &V) -> Ordering {
         V::Bool(_) | V::Num(_) | V::Typed(..) => 1,
         V::Date(_) | V::Ts(_) => 2,
         V::Time(_) => 3,
-        V::Text(_) | V::NumText(_) => 4,
+        V::Text(_) | V::NumText(_) | V::NumError => 4,
     };
     rank(a).cmp(&rank(b)).then_with(|| match (a, b) {
         (V::Text(x) | V::NumText(x), V::Text(y) | V::NumText(y)) => {
@@ -1981,11 +1994,12 @@ impl Run<'_> {
         let sum = || nums.iter().fold(Decimal::zero(), |a, b| a.add(b));
         match f {
             Agg::Count => V::Num(Decimal::from_i64(vals.len() as i64)),
+            Agg::Sum | Agg::Avg if vals.contains(&V::NumError) => V::NumError,
             _ if matches!(f, Agg::Sum | Agg::Avg) && nums.is_empty() => V::Null,
             Agg::Sum => V::Num(sum()),
             Agg::Avg => divide(&sum(), &Decimal::from_i64(nums.len() as i64)),
             Agg::Min | Agg::Max => {
-                vals.retain(|v| !matches!(v, V::NumText(_)));
+                vals.retain(|v| !matches!(v, V::NumText(_) | V::NumError));
                 if vals.iter().any(|v| matches!(v, V::Num(_))) {
                     vals.retain(|v| matches!(v, V::Num(_)));
                 }
@@ -2260,4 +2274,21 @@ pub fn execute(
         .map(|r| r.iter().map(V::out).collect::<Vec<_>>().join(fsep))
         .collect::<Vec<_>>()
         .join(rsep))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SCR-13 v1.5, CAL-17 v1.4 LK14: a number field's `?` and a
+    /// calculation's.
+    #[test]
+    fn an_error_reads_as_its_column_has_it() {
+        let read = |ty| V::from_value(&Value::Text("?".into()), ty, fmlocale::en_us());
+        assert_eq!(
+            (read("Number").out(), read(NUMBER_RESULT).out()),
+            ("?".into(), String::new())
+        );
+        assert!(!read("Number").is_null() && !read(NUMBER_RESULT).is_null());
+    }
 }

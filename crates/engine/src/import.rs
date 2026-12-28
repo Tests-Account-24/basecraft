@@ -9,7 +9,7 @@
 //! target field's repetitions, or into separate records with
 //! [`Options::split_repetitions`].
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use fmp12::schema::{DataType, FieldKind, Locale};
@@ -337,7 +337,7 @@ pub enum Mode {
     #[default]
     Add,
     /// Update the records of the found set whose match fields equal the
-    /// row's; rows without a match are added when `add_remaining`. A row
+    /// row's; rows without a match are added when `add_remaining`. 🔸 A row
     /// whose match fields are all empty matches no record.
     Update {
         match_fields: Vec<String>,
@@ -648,23 +648,19 @@ fn import_rows(
     let loc = from.unwrap_or(&own).clone();
     let mut report = Report::default();
     let mut known = db.known(table);
-    // 🔸 A typed match field is compared by value (`01200` and `1200`), a
-    // text without regard to case.
-    let by_value: Vec<Option<crate::Same>> = match_ids
+    // IO-01 v1.3 §2.6.1: a text match field is compared as its index has
+    // it, in the field's language (French: case and accents ignored; 🔸 the
+    // other languages). 🔸 A typed one by value (`01200` and `1200`).
+    let same: Vec<crate::Same> = match_ids
         .iter()
-        .map(|id| db.table(table)?.field(*id))
-        .map(|f| f.filter(|f| f.data_type != DataType::Text))
-        .map(|f| f.map(|f| db.same_values(table, f)))
+        .filter_map(|id| db.table(table)?.field(*id))
+        .map(|f| db.same_values(table, f))
         .collect();
-    let match_key = |i: usize, s: &str| match &by_value[i] {
-        Some(same) => same.key(s),
-        None => s.to_ascii_lowercase().into_bytes(),
-    };
     // Update mode: the found set's positions by match values, in order, so
     // that a row does not look at every record.
     let key_of = |vals: &BTreeMap<u32, String>| -> Vec<Vec<u8>> {
-        let ids = match_ids.iter().enumerate();
-        ids.map(|(i, f)| match_key(i, vals.get(f).map_or("", |s| s.as_str())))
+        let ids = match_ids.iter().zip(&same);
+        ids.map(|(f, same)| same.key(vals.get(f).map_or("", |s| s.as_str())))
             .collect()
     };
     let mut by_key: HashMap<Vec<Vec<u8>>, BTreeSet<usize>> = HashMap::new();
@@ -681,8 +677,18 @@ fn import_rows(
             place.entry(r).or_default().push(i);
         }
     }
+    // An Excel row ends at its last filled cell: the columns after it are
+    // empty, and empty their fields (🔸 a text line that is too short, and
+    // a row with no cell at all, leave them as they are).
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let columns = columns.max(header.as_ref().map_or(0, Vec::len));
+    let mut found_now = HashSet::new();
     for (k, row) in rows.iter().enumerate() {
         let line = lines[k];
+        let short = opts.format == Format::Xlsx && !row.is_empty();
+        let missing = if short { columns - row.len() } else { 0 };
+        let row = row.iter().map(String::as_str);
+        let row = row.chain(std::iter::repeat_n("", missing));
         // (field, repetitions, stored text per repetition)
         let mut values: Vec<(u32, u32, Vec<String>)> = Vec::new();
         for (col, (tg, v)) in targets.iter().zip(row).enumerate() {
@@ -743,8 +749,8 @@ fn import_rows(
             Mode::Add => Vec::new(),
             Mode::Update { .. } if no_match => Vec::new(),
             Mode::Update { .. } => {
-                let ids = match_ids.iter().enumerate();
-                let key: Vec<Vec<u8>> = ids.map(|(i, &f)| match_key(i, get(f))).collect();
+                let ids = match_ids.iter().zip(&same);
+                let key: Vec<Vec<u8>> = ids.map(|(&f, same)| same.key(get(f))).collect();
                 let hits = by_key.get(&key).into_iter().flatten();
                 hits.map(|&i| found[i]).collect()
             }
@@ -861,7 +867,10 @@ fn import_rows(
             } else {
                 report.updated.push(id);
             }
-            report.found.push(r);
+            // Several source rows may match it: found once.
+            if found_now.insert(r) {
+                report.found.push(r);
+            }
         }
         if skipped_row {
             report.skipped += 1;
@@ -897,6 +906,7 @@ mod tests {
     use super::*;
     use crate::export::{Export, columns};
     use crate::tests::{AMOUNT, CITY, NAME, NOTE, T, sample};
+    use fmfind::Language;
 
     fn opts(format: Format, mode: Mode) -> Options {
         Options {
@@ -1030,6 +1040,80 @@ mod tests {
         assert_eq!(r.updated, vec![4, 5]);
         assert_eq!(db.tables[0].records[3].values[&NAME], "ada");
         assert_eq!(db.tables[0].records[4].values[&CITY], "Nice");
+    }
+
+    /// IO-01 v1.3 §2.6.1: a text match field in a French index.
+    #[test]
+    fn update_matches_as_the_index_does() {
+        let mut db = sample();
+        let name = &mut db.tables[0].fields[0].def;
+        name.options.resize(26, 0);
+        let french = fmstore::options::IndexLang::Known(Language::French);
+        let set = name.store_options().with_index_lang(french);
+        name.options[2..24].copy_from_slice(&set.bytes());
+        let names = ["Dupont", "Martin*", "Élodie", "Neuf", ""];
+        for (r, n) in db.tables[0].records.iter_mut().zip(names) {
+            r.values = [(NAME, n.to_string()), (CITY, "keepme".into())].into();
+        }
+        let mode = Mode::Update {
+            match_fields: vec!["Name".into()],
+            add_remaining: true,
+        };
+        let csv = "Name,City\r\ndupont,m-case\r\nÉLODIE,first\r\nelodie,m-noacc\r\n\
+                   Zoé,new\r\nNeuf,\r\n,nobody\r\n";
+        let rows = read_rows(Format::Csv, csv.as_bytes()).unwrap();
+        let mut o = opts(Format::Csv, mode);
+        o.auto_enter = false;
+        let r = import(&mut db, T, &[0, 1, 2, 3, 4], rows, &o).unwrap();
+        let now = |db: &Database, r: usize| {
+            let v = &db.tables[0].records[r].values;
+            [NAME, CITY].map(|f| v.get(&f).cloned().unwrap_or_default())
+        };
+        let got: Vec<_> = (0..7).map(|r| now(&db, r)).collect();
+        let want = [
+            ["dupont", "m-case"],
+            ["Martin*", "keepme"],
+            ["elodie", "m-noacc"],
+            ["Neuf", ""],
+            // 🔸 An empty match value matches no record, not even this one.
+            ["", "keepme"],
+            ["Zoé", "new"],
+            ["", "nobody"],
+        ];
+        assert_eq!(got, want);
+        assert_eq!(r.found, [0, 2, 5, 3, 6], "each record once");
+        // An auto-enter calculation changes the match field: the next row
+        // sees the new value.
+        o.auto_enter = true;
+        o.mode = Mode::Update {
+            match_fields: vec!["City".into()],
+            add_remaining: false,
+        };
+        let city = &mut db.tables[0].fields[2];
+        city.auto_calc = Some("${Name}".into());
+        city.def.options.resize(26, 0);
+        let set = city.def.store_options().with_calc_replaces(true);
+        city.def.options[2..24].copy_from_slice(&set.bytes());
+        db.recalc = Default::default();
+        let rows = read_rows(Format::Csv, b"Name,City\r\nA,M-CASE\r\nB,m-case\r\nC,a\r\n");
+        let r = import(&mut db, T, &[0, 1, 2, 3, 4], rows.unwrap(), &o).unwrap();
+        assert_eq!((now(&db, 0), r.skipped), (["C".into(), "C".into()], 1));
+        db.tables[0].fields[2].auto_calc = None;
+        o.auto_enter = false;
+        o.first_row_names = false;
+        o.mapping = Mapping::ByOrder(vec!["Name".into(), "City".into()]);
+        // An Excel row ends at its last filled cell: the rest is empty.
+        for (format, city) in [(Format::Xlsx, ""), (Format::Csv, "C")] {
+            let mut db = db.clone();
+            o.format = format;
+            o.mode = Mode::Update {
+                match_fields: vec!["Name".into()],
+                add_remaining: false,
+            };
+            let rows = vec![vec!["c".into()], vec!["x".into(), "y".into()]];
+            import(&mut db, T, &[0], rows, &o).unwrap();
+            assert_eq!(now(&db, 0), ["c", city], "{format:?}");
+        }
     }
 
     #[test]

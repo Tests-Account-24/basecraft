@@ -244,7 +244,12 @@ impl cal01::Context for SqlHost<'_> {
         let ty = |c: &str| {
             table
                 .and_then(|t| t.field(c))
-                .map_or("Text", |f| type_name(f.data_type))
+                .map_or("Text", |f| match (f.data_type, &f.storage) {
+                    (DataType::Number, Storage::StoredCalc | Storage::UnstoredCalc) => {
+                        cal01::sql::NUMBER_RESULT
+                    }
+                    (ty, _) => type_name(ty),
+                })
         };
         Some(cal01::SqlTable {
             columns: rows

@@ -5,6 +5,7 @@
 //! at the cursor of the field last edited, and Edit › Preferences.
 
 use eframe::egui;
+use fmp12::schema::DataType;
 use fmstore::undo::Action;
 use script::{FieldKey, FieldState};
 
@@ -417,6 +418,12 @@ impl App {
     /// Inserts `text` at the cursor of the field last edited (in Find
     /// mode, the request field).
     pub(crate) fn insert_text(&mut self, ctx: &egui::Context, f: Focus, text: &str) {
+        self.insert_value(ctx, f, text, None);
+    }
+
+    /// [`Self::insert_text`] of a value of type `ty`, in the file's form
+    /// (`None`: the field's own type).
+    fn insert_value(&mut self, ctx: &egui::Context, f: Focus, text: &str, ty: Option<DataType>) {
         if let Some(field) = f.find {
             let s = self.request.entry(field).or_default();
             return insert_at_cursor(ctx, f.id, s, text);
@@ -437,15 +444,50 @@ impl App {
             return;
         }
         let Some(d) = self.doc.as_mut() else { return };
+        // The field could be modified before; a global opens no record.
+        if d.db.table(t).is_some_and(|x| !x.is_global(key)) {
+            d.db.hold(t, rec);
+        }
+        let here = field_here(ctx) == f.record;
+        let own = d.db.table(t).and_then(|x| x.field(field));
+        let ty = ty.or(own.map(|x| x.data_type));
+        let shown = ty.map_or_else(
+            || text.into(),
+            |x| crate::system_form(text, x, &d.db.locale),
+        );
         let Some(tbl) = d.db.table_mut(t, rec) else {
             return;
         };
         let Some(s) = tbl.raw_mut(rec, key) else {
             return;
         };
-        let before = (s.clone(), selection(ctx, f.id));
-        insert_at_cursor(ctx, f.id, s, text);
-        let after = (s.clone(), selection(ctx, f.id));
+        let sel = selection(ctx, f.id);
+        let form = f.id.with("system_form");
+        let edited = ctx.data(|x| x.get_temp::<(String, String)>(form));
+        let before = edited.as_ref().map_or(&*s, |e| &e.1).clone();
+        let mut after = before.clone();
+        insert_at_cursor(
+            ctx,
+            f.id,
+            &mut after,
+            edited.as_ref().map_or(text, |_| &shown),
+        );
+        if here || edited.is_some() {
+            // Set when the field is left, as what is typed.
+            crate::note_modified(ctx, (t, rec, key), s.clone());
+            match edited {
+                // A date or time edited in the system's form
+                // ([`crate::system_edit`]): in its edit box.
+                Some((init, _)) => {
+                    ctx.data_mut(|x| x.insert_temp(form, (init, after.clone())));
+                }
+                None => s.clone_from(&after),
+            }
+        } else {
+            // The menu or the index had left it, and it may not come back.
+            d.db.set_values(t, rec, &[(key, after.clone())]);
+        }
+        let (before, after) = ((before, sel), (after, selection(ctx, f.id)));
         d.db.touch(t, rec);
         self.changed(t);
         self.editing = Some((t, rec));
@@ -456,10 +498,10 @@ impl App {
     /// mode the text itself goes into the request field, never an
     /// operator such as `//` (FND-01 §2.9).
     pub(crate) fn insert_now(&mut self, ctx: &egui::Context, what: &str) {
-        let flag = match what {
-            "Current Date" => "CurrentDate",
-            "Current Time" => "CurrentTime",
-            _ => "UserName",
+        let (flag, ty) = match what {
+            "Current Date" => ("CurrentDate", DataType::Date),
+            "Current Time" => ("CurrentTime", DataType::Time),
+            _ => ("UserName", DataType::Text),
         };
         if self.mode() == Mode::Find {
             let Some(f) = last_focus(ctx) else { return };
@@ -479,7 +521,7 @@ impl App {
         let v =
             d.db.eval_source(&format!("Get ( {flag} )"), t, 0, Some(rec));
         let text = engine::stored_text(&v, &d.db.locale);
-        self.insert_text(ctx, f, &text);
+        self.insert_value(ctx, f, &text, Some(ty));
     }
 
     /// The find request field that has the insertion point (FND-01 §2.9).
