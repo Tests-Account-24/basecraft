@@ -535,7 +535,67 @@ pub struct Dialog {
     /// read-only; the inputs are the old, new and confirmation passwords,
     /// masked.
     pub account: Option<String>,
+    /// The question of a step « With dialog: On » that a menu command asks
+    /// too: the application shows that command's own dialog.
+    pub ask: Option<Ask>,
 }
+
+/// What [`Dialog::ask`] asks (SCR-13 v1.6, SCR-14 v1.1).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ask {
+    /// Revert Record/Request.
+    Revert,
+    /// Relookup Field Contents, on the match field of this name in this
+    /// many records.
+    Relookup { field: String, records: usize },
+    /// Replace Field Contents: the field (occurrence, id), what the
+    /// current record has in it, and the step's choice, which the user may
+    /// change ([`Answer::Replace`]).
+    Replace {
+        field: (u32, u32),
+        current: String,
+        choice: ReplaceChoice,
+    },
+}
+
+/// What Replace Field Contents puts in the field (SCR-13 v1.1 §2.1.1).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReplaceChoice {
+    pub how: ReplaceHow,
+    /// The serial numbers' first value and increment, and whether they
+    /// update the field's next one.
+    pub initial: String,
+    pub increment: i64,
+    pub update: bool,
+    pub calc: Option<Calc>,
+    /// `calc` is the user's own, typed in the dialog: it reads with his
+    /// privileges, also in a full-access script.
+    pub typed: bool,
+    pub auto_enter: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ReplaceHow {
+    #[default]
+    Current,
+    Serial,
+    Calc,
+}
+
+/// The questions of the commands and of their steps, in English.
+pub fn replace_question(field: &str, records: usize) -> String {
+    format!(
+        "Permanently replace the contents of the field \"{field}\" in the {records} records of the current found set?"
+    )
+}
+
+pub fn relookup_question(field: &str, records: usize) -> String {
+    format!(
+        "In the {records} records of the current found set, copy new values into every lookup field based on the field “{field}”?"
+    )
+}
+
+pub const REVERT_QUESTION: &str = "Revert record to last saved version?";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DialogAnswer {
@@ -1028,6 +1088,8 @@ pub enum Answer {
     Dialog(DialogAnswer),
     Continue,
     Cancel,
+    /// [`Ask::Replace`] agreed to, with what the user chose.
+    Replace(ReplaceChoice),
     /// A value for a [`UiRequest`] (index value, folder path).
     Text(String),
     /// A [`UiRequest`] that failed: the step's error.
@@ -1452,6 +1514,8 @@ pub struct Engine {
     entry_skip: bool,
     /// The user agreed to the step about to run ([`Self::confirm`]).
     confirmed: bool,
+    /// What the user chose in Replace Field Contents' dialog.
+    chosen: Option<ReplaceChoice>,
     /// The `$$` variables steps set, not yet in `Database::windows` where
     /// calculation fields read them.
     unpublished: Vec<(String, i64)>,
@@ -1768,6 +1832,7 @@ impl Engine {
             error_detail: String::new(),
             entry_skip: false,
             confirmed: false,
+            chosen: None,
             unpublished: Vec::new(),
             step_detail: String::new(),
             full_access: Default::default(),
@@ -2116,6 +2181,7 @@ impl Engine {
         };
         top.body.pres = None;
         self.confirmed = false;
+        self.chosen = None;
         // Those of the calculations the step's changes evaluated.
         self.take_globals(host.db());
         let code = Rc::clone(&top.body.code);
@@ -2732,7 +2798,12 @@ impl Engine {
             (Pending::Confirm, Answer::Dialog(d)) if d.button != 1 => {
                 self.complete(run, host, Flow::Next, error::USER_CANCELED);
             }
-            (Pending::Confirm, _) => (self.confirmed, run.resumed) = (true, true),
+            (Pending::Confirm, a) => {
+                if let Answer::Replace(c) = a {
+                    self.chosen = Some(c);
+                }
+                (self.confirmed, run.resumed) = (true, true);
+            }
             (Pending::Relogin, a) => {
                 let err = Self::answer_relogin(host, &a);
                 self.complete(run, host, Flow::Next, err);
@@ -2772,13 +2843,14 @@ impl Engine {
     /// « With dialog » of a step that runs with one question: the question,
     /// `button` running it, Cancel being error 1; `None` without dialog or
     /// once the user agreed.
-    fn confirm(&mut self, dialog: bool, message: &str, button: &str) -> Option<Flow> {
+    fn confirm(&mut self, dialog: bool, message: &str, button: &str, ask: Ask) -> Option<Flow> {
         if std::mem::take(&mut self.confirmed) || !dialog {
             return None;
         }
         let d = Dialog {
             message: message.into(),
             buttons: vec![button.into(), "Cancel".into()],
+            ask: Some(ask),
             ..Default::default()
         };
         Some(Flow::Suspend(Suspend::Dialog(d), Pending::Confirm))
@@ -3226,23 +3298,22 @@ impl Engine {
         &mut self,
         host: &mut dyn Host,
         frame: &mut Frame,
-        s: &Step,
+        choice: &ReplaceChoice,
         f: FieldRef,
         records: &[(usize, usize)],
     ) -> Result<(), u32> {
         let to = Self::context(host).1;
-        let p = &s.raw_params;
-        let auto_enter = p.byte(6).is_none_or(|b| b != 0);
+        let auto_enter = choice.auto_enter;
         let w = host.window().clone();
         let db = host.db();
         let table = db.table_of(f.to).ok_or(error::FIELD_MISSING)?.id;
         let own = db.same_record(to, f.to);
         let rep = f.repetition.max(1).into();
         let key = engine::rep_key(f.field, rep);
-        let field = db.table(table).and_then(|t| t.field(f.field)).cloned();
-        if p.byte(1) == Some(3) {
+        if choice.how == ReplaceHow::Calc {
             // Evaluated per record, with the script's variables.
-            let c = calcs(s).into_iter().next().ok_or(error::UNAVAILABLE)?;
+            let c = choice.calc.as_ref().ok_or(error::UNAVAILABLE)?;
+            let full = db.access.elevated;
             let (mut i, mut done) = (0, Ok(()));
             for &(parent, r) in records {
                 // In the found set's order.
@@ -3263,7 +3334,10 @@ impl Engine {
                         parent,
                     });
                 }
-                let v = match self.eval(host, frame, &c) {
+                host.db().access.elevated = full && !choice.typed;
+                let v = self.eval(host, frame, c);
+                host.db().access.elevated = full;
+                let v = match v {
                     Ok(v) => v,
                     // An unreadable formula: on the first record.
                     Err(e) => {
@@ -3281,20 +3355,10 @@ impl Engine {
             (now.portal_row, now.portal_record) = (w.portal_row, w.portal_record);
             return done;
         }
-        if p.byte(1) == Some(2) {
-            let (initial, increment) = match &field {
-                // "Use Entry Options": the field's next serial and increment.
-                Some(fd) if p.byte(5) == Some(1) => {
-                    (fd.def.serial_next.clone(), fd.def.serial_increment())
-                }
-                _ => (
-                    p.text(3).unwrap_or_else(|| "1".into()),
-                    // Four bytes (SCR-13 §2.1, V05).
-                    p.number(2).unwrap_or(1),
-                ),
-            };
+        if choice.how == ReplaceHow::Serial {
             // SCR-13 §2.2 through fmstore::runtime::fieldsteps.
-            let (values, next) = fieldsteps::serials(&initial, increment, records.len());
+            let (values, next) =
+                fieldsteps::serials(&choice.initial, choice.increment, records.len());
             let mut n = 0;
             for (&(_, r), v) in records.iter().zip(values) {
                 let with = ReplaceWith::Value(v);
@@ -3303,24 +3367,27 @@ impl Engine {
                     .map_err(|_| error::FIELD_MISSING)?;
             }
             let db = host.db();
-            if p.byte(4) == Some(1) && n > 0 {
+            if choice.update && n > 0 {
                 db.set_next_serial(table, f.field, next);
             }
             return Ok(());
         }
-        let with = {
-            // The active portal row's, else the first related one's.
-            let r = Self::field_record(host, f)?.1;
-            let db = host.db();
-            // As stored: a container's text is its file in the store.
-            let seen = db.can_see(table, r, f.field);
-            let text = db.stored_rep(table, r, f.field, rep).filter(|_| seen);
-            ReplaceWith::Value(text.unwrap_or_default().to_string())
-        };
+        let with = ReplaceWith::Value(Self::current_contents(host, f)?);
         let records: Vec<usize> = records.iter().map(|x| x.1).collect();
         replace_field_contents(host.db(), table, &records, key, &with, auto_enter)
             .map_err(|_| error::FIELD_MISSING)?;
         Ok(())
+    }
+
+    /// « Current contents » of field `f`: the active portal row's, else the
+    /// first related one's. As stored: a container's text is its file in
+    /// the store.
+    fn current_contents(host: &mut dyn Host, f: FieldRef) -> Result<String, u32> {
+        let (table, r) = Self::field_record(host, f)?;
+        let db = host.db();
+        let seen = db.can_see(table, r, f.field);
+        let text = db.stored_rep(table, r, f.field, f.repetition.max(1).into());
+        Ok(text.filter(|_| seen).unwrap_or_default().to_string())
     }
 
     /// Commit Records; `skip` = "Skip data entry validation" (fields
@@ -3637,27 +3704,36 @@ impl Engine {
                 }
                 let table = db.table_of(f.to).ok_or(error::FIELD_MISSING)?.id;
                 // 🔸 A calculation or summary field: as Set Field (SCR-05).
-                let field = db.table(table).and_then(|t| t.field(f.field));
-                if field.is_some_and(|x| x.kind != fmp12::schema::FieldKind::Normal) {
+                let field = db.table(table).and_then(|t| t.field(f.field)).cloned();
+                let kind = field.as_ref().map(|x| x.kind);
+                if kind.is_some_and(|k| k != fmp12::schema::FieldKind::Normal) {
                     return Err(fmstore::transactions::FIELD_NOT_MODIFIABLE.into());
                 }
-                // 🔸 FileMaker's wording, and what it shows here (its
-                // whole Replace dialog, or a question).
                 let found = host.window().found.clone();
-                let n = found.len();
-                let ask =
-                    format!("Replace the field's contents in the {n} record(s) of the found set?");
-                if let Some(q) = self.confirm(s.options & io::NO_DIALOG == 0, &ask, "Replace") {
-                    return Ok(q);
+                let choice = self.chosen.take();
+                let choice = choice.unwrap_or_else(|| replace_choice(s, field.as_ref()));
+                // SCR-13 v1.6: the menu command's dialog.
+                let dialog = s.options & io::NO_DIALOG == 0;
+                if dialog && !self.confirmed {
+                    let ask = Ask::Replace {
+                        field: (f.to, f.field),
+                        current: Self::current_contents(host, f).unwrap_or_default(),
+                        choice: choice.clone(),
+                    };
+                    let name = field.map_or(String::new(), |x| x.name);
+                    let q = replace_question(&name, found.len());
+                    if let Some(q) = self.confirm(dialog, &q, "Replace", ask) {
+                        return Ok(q);
+                    }
                 }
                 let records = engine::replace::replaced_records(host.db(), to, &found, f.to);
                 if host.db().foreign(table).is_none() {
-                    self.replace_contents(host, frame, s, f, &records)?;
+                    self.replace_contents(host, frame, &choice, f, &records)?;
                     return Ok(Flow::Next);
                 }
                 let changed: Vec<usize> = records.iter().map(|x| x.1).collect();
                 self.bulk_foreign(host, table, &changed, false, |e, host| {
-                    e.replace_contents(host, frame, s, f, &records)
+                    e.replace_contents(host, frame, &choice, f, &records)
                 })?;
             }
             (StepParams::Other, id::PERFORM_FIND_REPLACE) => {
@@ -3767,10 +3843,13 @@ impl Engine {
                 if db.table_of(f.to).map(|t| t.id) != Some(table) {
                     return Err(error::FIELD_MISSING);
                 }
-                // The menu command's question.
-                let n = found.len();
-                let ask = format!("Relookup field contents in the {n} record(s) of the found set?");
-                if let Some(q) = self.confirm(s.options & io::NO_DIALOG == 0, &ask, "OK") {
+                // SCR-13 v1.6: the menu command's question.
+                let records = found.len();
+                let field = db.table(table).and_then(|t| t.field(f.field));
+                let field = field.map_or(String::new(), |x| x.name.clone());
+                let q = relookup_question(&field, records);
+                let ask = Ask::Relookup { field, records };
+                if let Some(q) = self.confirm(s.options & io::NO_DIALOG == 0, &q, "OK", ask) {
                     return Ok(q);
                 }
                 if host.db().foreign(table).is_none() {
@@ -4068,8 +4147,8 @@ impl Engine {
                 // 🔸 Nothing to lose, nothing asked.
                 let dirty = !self.opened(me).is_empty() || self.removed.iter().any(|x| x.0 == me);
                 let dialog = matches!(p, StepParams::Records { dialog: true, .. });
-                let ask = "Revert record to last saved version?";
-                if let Some(q) = self.confirm(dialog && dirty, ask, "Revert") {
+                let ask = Ask::Revert;
+                if let Some(q) = self.confirm(dialog && dirty, REVERT_QUESTION, "Revert", ask) {
                     return Ok(q);
                 }
                 let own = |t: u32| fmp12::graph::external_source(t).is_none();
@@ -4897,6 +4976,33 @@ fn modification_stamp(f: &engine::Field) -> bool {
 
 fn calcs(s: &Step) -> Vec<Calc> {
     (0..16).filter_map(|p| s.raw_params.calc(p)).collect()
+}
+
+/// What Replace Field Contents step `s` on `field` stores.
+fn replace_choice(s: &Step, field: Option<&engine::Field>) -> ReplaceChoice {
+    let p = &s.raw_params;
+    let (initial, increment) = match field {
+        // "Use Entry Options": the field's next serial and increment.
+        Some(fd) if p.byte(5) == Some(1) => (fd.def.serial_next.clone(), fd.def.serial_increment()),
+        _ => (
+            p.text(3).unwrap_or_else(|| "1".into()),
+            // Four bytes (SCR-13 §2.1, V05); 0 without custom values.
+            p.number(2).filter(|n| *n != 0).unwrap_or(1),
+        ),
+    };
+    ReplaceChoice {
+        how: match p.byte(1) {
+            Some(3) => ReplaceHow::Calc,
+            Some(2) => ReplaceHow::Serial,
+            _ => ReplaceHow::Current,
+        },
+        initial,
+        increment: increment.into(),
+        update: p.byte(4) == Some(1),
+        calc: calcs(s).into_iter().next(),
+        typed: false,
+        auto_enter: p.byte(6).is_none_or(|b| b != 0),
+    }
 }
 
 /// `Get ( flag )` for the current record (Insert Current Date…).

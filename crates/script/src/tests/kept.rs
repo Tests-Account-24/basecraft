@@ -344,6 +344,11 @@ fn steps_with_dialog_ask_before_they_overwrite() {
             k.put(r, k.nom, 1, n);
         }
     }
+    // The questions name the field and count the records.
+    let ask = k.h.dialogs.last().unwrap();
+    assert_eq!(ask.message, crate::relookup_question("Nom", 3));
+    let (field, records) = ("Nom".into(), 3);
+    assert_eq!(ask.ask, Some(crate::Ask::Relookup { field, records }));
     // Agreed: done, one question.
     k.h.dialogs.clear();
     k.h.answers.clear();
@@ -361,7 +366,7 @@ fn steps_with_dialog_ask_before_they_overwrite() {
             },
         )
     };
-    for (button, want) in [(2, "new"), (1, "z")] {
+    for (button, want) in [(2, "new12"), (1, "z00")] {
         k.put(0, k.nom, 1, "z");
         k.h.dialogs.clear();
         k.h.answers = VecDeque::from([DialogAnswer {
@@ -371,12 +376,71 @@ fn steps_with_dialog_ask_before_they_overwrite() {
         let steps = vec![
             k.set(k.nom, "\"new\""),
             revert(true),
-            exit_c(&k.h, "Keep::Nom"),
+            exit_c(
+                &k.h,
+                "Keep::Nom & Get ( LastError ) & Get ( RecordOpenState )",
+            ),
         ];
         let (_, o) = go(&mut k.h, steps);
         assert_eq!(o.result.to_text(), want);
         assert_eq!(k.h.dialogs.len(), 1);
     }
+}
+
+/// A formula the user types in the dialog of a full-access script's Replace
+/// Field Contents reads with his own privileges; the step's own does not.
+#[test]
+fn a_formula_typed_in_the_dialog_reads_as_the_user() {
+    use crate::{Answer, Ask, Status, Suspend};
+    for typed in [false, true] {
+        let mut k = keep();
+        k.put(0, k.prix, 1, "77");
+        k.h.db.access = super::privileges::access(|s| {
+            s.records = Some(fmp12::security::RecordAccess {
+                view: fmp12::security::Level::No,
+                ..fmp12::security::RecordAccess::ALL
+            })
+        });
+        let s = replace(&k, k.nom, 1, 3, &["Keep::Prix"], 0);
+        let mut e = Engine::new(vec![script(1, vec![s])]);
+        e.full_access.insert(1);
+        let mut run = e.start(&mut k.h, 1, None);
+        let st = run.resume(&mut e, &mut k.h, Answer::Start);
+        let Status::Suspended(Suspend::Dialog(d)) = st else {
+            panic!("no dialog")
+        };
+        let Some(Ask::Replace { mut choice, .. }) = d.ask else {
+            panic!("no choice")
+        };
+        choice.typed = typed;
+        run.resume(&mut e, &mut k.h, Answer::Replace(choice));
+        assert_eq!(k.text(0, k.nom, 1) == "77", !typed);
+    }
+}
+
+/// SCR-13 v1.6: how the Script Workspace lists the two steps.
+#[test]
+fn replace_and_relookup_are_listed_as_filemaker() {
+    let k = keep();
+    let names = crate::text::Names {
+        db: &k.h.db,
+        scripts: &[],
+    };
+    let mut current = replace(&k, k.nom, 1, 1, &[], 0);
+    set_byte(&mut current, 6, 0);
+    let list = |s: &Step| crate::text::step_text_in(s, &names, true);
+    assert_eq!(
+        list(&current),
+        "Remplacer contenu rubrique [Avec boîte de dialogue:Oui; Keep::Nom; Contenu actuel; Ignorer les options de saisie automatique]"
+    );
+    assert_eq!(
+        list(&k.on(id::RELOOKUP, k.nom, 1, &[], 0)),
+        "Mettre à jour contenu rubrique [Avec boîte de dialogue:Oui; Keep::Nom]"
+    );
+    assert_eq!(
+        crate::text::step_text(&replace(&k, k.nom, 1, 3, &["1 + 1"], SILENT), &names),
+        "Replace Field Contents [ With dialog: Off ; Keep::Nom ; 1 + 1 ]"
+    );
 }
 
 /// Replace Field Contents on repetition 2: with a calculation, with the

@@ -663,6 +663,10 @@ impl Src<'_> {
                 w.empty("SaveType", at!["value" => t]);
                 paths(w, &[]);
             }
+            // SCR-13 v1.6, SCR-14 v1.1.
+            scripts::RELOOKUP | scripts::REVERT_RECORD | scripts::REPLACE_FIELD_CONTENTS => {
+                st(w, "NoInteract", flag(scripts::NO_DIALOG));
+            }
             RECOVER => {
                 st(w, "NoInteract", flag(scripts::NO_DIALOG));
                 paths(w, &[]);
@@ -1811,7 +1815,14 @@ impl Paster<'_> {
                     s.param = if t == Some("CurrentRecord") { 2 } else { 1 };
                 }
             }
-            RECOVER if on("NoInteract") => f |= scripts::NO_DIALOG,
+            RECOVER
+            | scripts::RELOOKUP
+            | scripts::REVERT_RECORD
+            | scripts::REPLACE_FIELD_CONTENTS
+                if on("NoInteract") =>
+            {
+                f |= scripts::NO_DIALOG;
+            }
             scripts::PERFORM_JAVASCRIPT => {
                 for (tag, n) in [("ObjectName", 0u16), ("FunctionName", 1)] {
                     let c = kid(e, tag).and_then(|x| kid(x, "Calculation"));

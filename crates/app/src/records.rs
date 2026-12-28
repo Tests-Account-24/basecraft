@@ -804,6 +804,41 @@ pub(crate) fn index_of(d: &engine::Database, t: u32, id: u32) -> Option<usize> {
     d.table(t)?.records.iter().position(|r| r.id == id)
 }
 
+/// The question of Relookup Field Contents, the menu command and the step
+/// (SCR-13 v1.6).
+fn relookup_text(field: &str, n: usize) -> String {
+    if i18n::french() {
+        format!(
+            "Dans les {n} enregistrements en cours d'utilisation, copier des nouvelles valeurs pour chaque rubrique comportant une référence externe basée sur la rubrique “{field}” ?"
+        )
+    } else {
+        script::relookup_question(field, n)
+    }
+}
+
+/// `msg` with the buttons `ok` and Cancel: whether the user agreed, once he
+/// answered.
+fn confirm_alert(
+    ctx: &egui::Context,
+    key: &'static str,
+    msg: &str,
+    ok: &'static str,
+) -> Option<bool> {
+    // VIS-55: 367 × 172 px, Supprimer 70 px and Annuler 60 px.
+    let done = crate::wpf::alert(
+        ctx,
+        key,
+        [367.0, 172.0],
+        (msg, [61.0, 41.0]),
+        None,
+        &[
+            (ok, [218.0, 139.0, 70.0, 22.0]),
+            (t("Cancel"), [296.0, 139.0, 60.0, 22.0]),
+        ],
+    );
+    done.map(|i| i == 0)
+}
+
 fn format_name(f: Format) -> &'static str {
     match f {
         Format::Csv => t("Comma-Separated Values"),
@@ -2781,33 +2816,19 @@ impl App {
                 },
                 t("Delete All"),
             ),
-            // 🔸 FileMaker's wording not checked.
-            Confirm::Relookup => (
-                if i18n::french() {
-                    format!(
-                        "Mettre à jour le contenu des rubriques dans les {n} enregistrement(s) de l'ensemble trouvé ?"
-                    )
-                } else {
-                    format!("Relookup field contents in the {n} record(s) of the found set?")
-                },
-                "OK",
-            ),
+            Confirm::Relookup => {
+                let field = self.focused_field_ref().and_then(|(to, f)| {
+                    let db = &self.doc.as_ref()?.db;
+                    Some(db.table_of(to)?.field(f)?.name.as_str())
+                });
+                (relookup_text(field.unwrap_or_default(), n), "OK")
+            }
         };
-        // VIS-55: 367 × 172 px, Supprimer 70 px and Annuler 60 px.
-        let done = crate::wpf::alert(
-            ctx,
-            "m8_confirm",
-            [367.0, 172.0],
-            (&msg, [61.0, 41.0]),
-            None,
-            &[
-                (ok, [218.0, 139.0, 70.0, 22.0]),
-                (t("Cancel"), [296.0, 139.0, 60.0, 22.0]),
-            ],
-        );
-        let Some(i) = done else { return };
+        let Some(yes) = confirm_alert(ctx, "m8_confirm", &msg, ok) else {
+            return;
+        };
         self.m8.confirm = None;
-        if i != 0 {
+        if !yes {
             return;
         }
         if c == Confirm::Relookup {
@@ -3228,14 +3249,111 @@ impl App {
         }
     }
 
-    /// « Remplacer le contenu de la rubrique » at VIS-51's rectangles: a
-    /// 380 × 298 px WPF dialog for the field last in use; *Définir…* opens
-    /// the calculation.
-    fn replace_contents_ui(&mut self, ctx: &egui::Context) {
-        use crate::wpf::{self, INK, INK_OFF, at};
-        let Some(mut st) = self.m8.replace.take() else {
-            return;
+    /// The question of a step « With dialog: On », as its menu command asks
+    /// it (SCR-13 v1.6, SCR-14 v1.1); the answer once given.
+    pub(crate) fn step_question(
+        &mut self,
+        ctx: &egui::Context,
+        ask: &script::Ask,
+    ) -> Option<script::Answer> {
+        use script::{Answer, Ask};
+        let yes = match ask {
+            Ask::Revert => crate::browse::revert_alert(ctx, "step_revert")?,
+            Ask::Relookup { field, records } => {
+                let msg = relookup_text(field, *records);
+                confirm_alert(ctx, "step_relookup", &msg, "OK")?
+            }
+            Ask::Replace {
+                field,
+                current,
+                choice,
+            } => return self.replace_step_ui(ctx, *field, current, choice),
         };
+        Some(if yes {
+            Answer::Continue
+        } else {
+            Answer::Cancel
+        })
+    }
+
+    /// Replace Field Contents' dialog for the step, its own choice
+    /// preselected.
+    fn replace_step_ui(
+        &mut self,
+        ctx: &egui::Context,
+        field: (u32, u32),
+        current: &str,
+        choice: &script::ReplaceChoice,
+    ) -> Option<script::Answer> {
+        use script::ReplaceHow as How;
+        fn names(db: &engine::Database) -> script::text::Names<'_> {
+            script::text::Names { db, scripts: &[] }
+        }
+        let own = choice.calc.as_ref().zip(self.doc.as_ref());
+        let source = own.map_or(String::new(), |(c, d)| {
+            crate::fr_names::display(&names(&d.db).calc(c))
+        });
+        let st = self.active.as_mut()?.replace.take();
+        let mut st = st.unwrap_or_else(|| ReplaceContents {
+            field: Some(field),
+            kind: match choice.how {
+                How::Current => 0,
+                How::Serial => 1,
+                How::Calc => 2,
+            },
+            value: current.to_string(),
+            initial: choice.initial.clone(),
+            increment: choice.increment.to_string(),
+            update: choice.update,
+            calc: source.clone(),
+            auto_enter: choice.auto_enter,
+            calc_edit: None,
+        });
+        let mut done = self.replace_dialog(ctx, "step_replace", &mut st);
+        let (mut calc, mut typed) = (choice.calc.clone(), choice.typed);
+        // The step's own formula stays as stored when the user left it.
+        if done == Some(true) && st.kind == 2 && st.calc != source {
+            let db = &self.doc.as_ref()?.db;
+            match names(db).compile_typed(&crate::fr_names::english(&st.calc)) {
+                Ok(c) => (calc, typed) = (Some(c), true),
+                Err(e) => {
+                    self.messages.push((String::new(), e.to_string()));
+                    done = None;
+                }
+            }
+        }
+        let Some(yes) = done else {
+            self.active.as_mut()?.replace = Some(st);
+            return None;
+        };
+        if !yes {
+            return Some(script::Answer::Cancel);
+        }
+        Some(script::Answer::Replace(script::ReplaceChoice {
+            how: match st.kind {
+                0 => How::Current,
+                1 => How::Serial,
+                _ => How::Calc,
+            },
+            increment: st.increment.trim().parse().unwrap_or(1),
+            initial: st.initial,
+            update: st.update,
+            calc,
+            typed,
+            auto_enter: st.auto_enter,
+        }))
+    }
+
+    /// « Remplacer le contenu de la rubrique » at VIS-51's rectangles: a
+    /// 380 × 298 px WPF dialog; *Définir…* opens the calculation. Whether
+    /// the user agreed, once he answered.
+    fn replace_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        key: &'static str,
+        st: &mut ReplaceContents,
+    ) -> Option<bool> {
+        use crate::wpf::{self, INK, INK_OFF, at};
         let fields = self.importable(st.field.map(|f| Occ(f.0)));
         let n = self.occ().map_or(0, |o| self.found(o).len());
         let mut done = None;
@@ -3245,7 +3363,7 @@ impl App {
             .map_or(String::new(), |f| f.1.clone());
         let db = self.doc.as_ref().map(|d| &d.db);
         let title = t("Replace Field Contents");
-        let shut = wpf::dialog(ctx, "m8_replace", title, [380.0, 298.0], |ui| {
+        let shut = wpf::dialog(ctx, key, title, [380.0, 298.0], |ui| {
             let o = wpf::origin(ui);
             let (q, shown) = if i18n::french() {
                 (
@@ -3258,9 +3376,7 @@ définitivement le contenu de la rubrique \"{name}\"?"
                     ),
                 )
             } else {
-                let q = format!(
-                    "Permanently replace the contents of the field \"{name}\" in the {n} records of the current found set?"
-                );
+                let q = script::replace_question(&name, n);
                 (q.clone(), q)
             };
             wpf::para_lines(ui, at(o, [11.0, 39.0, 360.0, 30.0]), &q, &shown);
@@ -3372,7 +3488,15 @@ définitivement le contenu de la rubrique \"{name}\"?"
         if shut {
             done = Some(false);
         }
-        match done {
+        done
+    }
+
+    /// Records › Replace Field Contents…, for the field last in use.
+    fn replace_contents_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut st) = self.m8.replace.take() else {
+            return;
+        };
+        match self.replace_dialog(ctx, "m8_replace", &mut st) {
             None => self.m8.replace = Some(st),
             Some(false) => {}
             Some(true) => {

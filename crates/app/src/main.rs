@@ -150,6 +150,8 @@ struct Active {
     wait: script::Suspend,
     /// Text typed in the dialog's input fields.
     inputs: Vec<String>,
+    /// The dialog of a Replace Field Contents step.
+    replace: Option<records::ReplaceContents>,
     /// When a timed pause started (seconds, `egui` input time).
     since: f64,
     /// The "pre" trigger whose event waits for the script's result.
@@ -1852,6 +1854,7 @@ impl App {
                     run,
                     wait,
                     inputs,
+                    replace: None,
                     since: now,
                     pre,
                 });
@@ -1961,6 +1964,14 @@ impl App {
             let full = (self.active.as_ref().zip(self.engine.as_ref()))
                 .is_some_and(|(a, e)| a.run.elevates(e, &r));
             if let Some(a) = self.elevated(full, |app| app.ui_request(ctx, &r)) {
+                self.answer(a, now);
+            }
+            return;
+        }
+        if let Some(script::Suspend::Dialog(d)) = self.active.as_ref().map(|a| &a.wait)
+            && let Some(ask) = d.ask.clone()
+        {
+            if let Some(a) = self.step_question(ctx, &ask) {
                 self.answer(a, now);
             }
             return;
