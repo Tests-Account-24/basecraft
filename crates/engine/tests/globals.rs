@@ -122,10 +122,10 @@ fn second_field_labels() {
         let r = db.new_record(t).unwrap();
         db.set_values(t, r, &[(id, i.into()), (title, n.into())]);
     }
-    let labels = db.value_list_labels(only).unwrap();
+    let labels = db.value_list_labels(only, None).unwrap();
     assert_eq!(labels["1"], "Rome");
     assert_eq!(labels["2"], "Oslo");
-    assert!(db.value_list_labels(both).is_none());
+    assert!(db.value_list_labels(both, None).is_none());
 }
 
 /// An unstored `Count ( Related::field )` with « do not evaluate if all

@@ -368,7 +368,7 @@ pub fn draw(
             }
             // LAY-08 v1.2 §2.7: a checkbox or radio set draws its items.
             if let (3 | 4, Some(vl), Some(v)) = (o.display, o.value_list, value.as_ref()) {
-                let values = doc.list_items(vl);
+                let values = doc.list_items(vl, band.record.map(|r| (layout_to, r)));
                 crate::controls::paint_set(&painter, lk, r, o.display, &values.0, &v.to_text());
                 continue;
             }

@@ -336,6 +336,95 @@ fn value_lists_through_the_engine() {
     assert_eq!(s.db.value_lists.len(), 2);
 }
 
+/// SCH-06 §2.3 « related values only »: ValueListItems, validation, a sort
+/// and the second field's texts take the record's own related values.
+#[test]
+fn a_list_of_related_values_is_the_records_own() {
+    use engine::Rule;
+    use fmp12::valuelists::Source;
+    let mut s = shop();
+    let to = |s: &Shop, n: &str| s.db.occurrences.iter().find(|o| o.name == n).unwrap().id;
+    let ito = to(&s, "Invoices");
+    let related = |field, second| Source::Field {
+        to: ito,
+        field,
+        second: Some((ito, second)).filter(|x| x.1 != 0),
+        second_only: second != 0,
+        sort_by_second: second != 0,
+        related_from: Some(s.cto),
+        resort: None,
+    };
+    let amounts = related(s.f["Amount"], 0);
+    let named = related(s.f["Amount"], s.f["InvoiceId"]);
+    let amounts =
+        s.db.add_value_list(&mut s.file, "Amounts", &amounts)
+            .unwrap();
+    let named = s.db.add_value_list(&mut s.file, "Named", &named).unwrap();
+    let mut best = FieldSpec::new("Best", DataType::Number);
+    best.validation.value_list = Some(amounts);
+    let of_client = s.db.add_field(&mut s.file, s.clients, &best).unwrap();
+    let of_invoice = s.db.add_field(&mut s.file, s.invoices, &best).unwrap();
+    // The list of a calculation that reads that very list.
+    let all = FieldSpec::calculated("All", DataType::Text, "ValueListItems ( \"\" ; \"Loop\" )");
+    let all = s.db.add_field(&mut s.file, s.invoices, &all).unwrap();
+    s.db.add_value_list(&mut s.file, "Loop", &related(all, 0))
+        .unwrap();
+    let (ada, bob) = (s.client("1", "Ada", "Paris"), s.client("2", "Bob", "Lyon"));
+    let (five, six) = (s.invoice("1", "5"), s.invoice("2", "6"));
+    let seven = s.invoice("1", "7");
+
+    let items = |s: &Shop, t, to, r| {
+        let src = "ValueListItems ( \"\" ; \"Amounts\" )";
+        s.db.eval_source(src, t, to, r).to_text()
+    };
+    assert_eq!(items(&s, s.clients, s.cto, Some(ada)), "5\r7");
+    assert_eq!(items(&s, s.clients, s.cto, Some(bob)), "6");
+    assert_eq!(items(&s, s.clients, s.cto, None), "");
+    assert_eq!(
+        items(&s, s.invoices, ito, Some(seven)),
+        "5\r7",
+        "its client's"
+    );
+
+    // Each record against its own list, an invoice against its client's.
+    let mut refused = |t, r, f, v: &str| {
+        s.db.set_values(t, r, &[(f, v.into())]);
+        let bad = s.db.validate(t, r);
+        bad.iter()
+            .any(|e| (e.field, e.rule) == (f, Rule::ValueList))
+    };
+    let (c, i) = (s.clients, s.invoices);
+    assert!(!refused(c, ada, of_client, "7") && refused(c, ada, of_client, "6"));
+    assert!(!refused(c, bob, of_client, "6") && refused(c, bob, of_client, "7"));
+    assert!(!refused(i, five, of_invoice, "7") && refused(i, five, of_invoice, "6"));
+
+    let at = s.db.value_list_record(named, Some((s.cto, ada)));
+    assert_eq!(at, Some((s.cto, ada)));
+    assert_eq!(s.db.value_list_shown(named, at), ["5", "7"]);
+    let labels = s.db.value_list_labels(named, at).unwrap();
+    assert_eq!(labels.keys().collect::<Vec<_>>(), ["5", "7"]);
+
+    // By the current record's list, what is not in it last.
+    let by = fmp12::scripts::SortOrder::Custom(amounts);
+    let by = [fmp12::graph::SortKey::new(ito, s.f["Amount"], by)];
+    for (current, want) in [(six, [six, five, seven]), (seven, [five, seven, six])] {
+        let mut found = vec![six, five, seven];
+        engine::sort_stored(&s.db, ito, &mut found, Some(current), &by, false);
+        assert_eq!(found, want);
+    }
+
+    // The relationship gone, then the occurrences: nothing, and no crash.
+    s.db.relationships.clear();
+    assert_eq!(items(&s, s.clients, s.cto, Some(ada)), "");
+    assert_eq!(items(&s, s.invoices, ito, Some(seven)), "");
+    s.db.occurrences.clear();
+    assert_eq!(s.db.value_list_record(amounts, Some((s.cto, ada))), None);
+    assert!(
+        s.db.value_list_shown(amounts, Some((s.cto, ada)))
+            .is_empty()
+    );
+}
+
 #[test]
 fn saving_moves_the_next_serial_value() {
     let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("T").unwrap()).unwrap();

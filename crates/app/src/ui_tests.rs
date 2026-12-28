@@ -6240,7 +6240,7 @@ fn kept_values_are_the_accounts_own() {
         raw: Vec::new(),
     };
     app.doc.as_mut().unwrap().db.value_lists.push(list);
-    let items = |app: &App| app.doc.as_ref().unwrap().list_items(77).0.len();
+    let items = |app: &App| app.doc.as_ref().unwrap().list_items(77, None).0.len();
     let mut h = harness_for(app);
     h.state_mut().mode = Some(Mode::Preview);
     h.run_steps(3);

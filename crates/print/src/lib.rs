@@ -2206,7 +2206,9 @@ fn draw(
         && let Some(vl) = o.value_list
     {
         let checked = value.as_ref().map(|v| ctx.text(v)).unwrap_or_default();
-        let values = ctx.db.value_list_values(vl);
+        let at = record.map(|r| (layout_to(ctx.layout), r));
+        let at = ctx.db.value_list_record(vl, at);
+        let values = ctx.db.value_list_shown(vl, at);
         return paint_set(out, lk, r, o.display == 4, &values, &checked);
     }
     let text = if o.field.is_some() {

@@ -155,6 +155,39 @@ fn a_sort_by_a_field_s_value_list_reads_the_list_once() {
     assert_eq!(all(&db), fresh(&db));
 }
 
+/// A list of related values only, asked for on each record (a List view
+/// scrolled through): the related records alone are read.
+#[test]
+fn a_list_of_related_values_reads_the_related_records() {
+    use fmp12::valuelists::{Source, ValueList};
+    let (n, m) = (2000, 2000);
+    let mut db = large(n, m);
+    db.value_lists.push(ValueList {
+        id: 1,
+        name: "Pets".into(),
+        source: Source::Field {
+            to: PETS,
+            field: 2,
+            second: Some((PETS, 1)),
+            second_only: true,
+            sort_by_second: false,
+            related_from: Some(T),
+            resort: None,
+        },
+        raw: Vec::new(),
+    });
+    let (reads, listed) = work::reads(|| {
+        let all = (0..n).map(|r| {
+            let at = db.value_list_record(1, Some((T, r)));
+            db.value_list_labels(1, at);
+            db.value_list_shown(1, at).len()
+        });
+        all.sum::<usize>()
+    });
+    assert!(listed > 0);
+    assert!(reads < 12 * (n + m) as u64, "{reads} values read");
+}
+
 /// Another predicate next to the `=`, and one without any.
 #[test]
 fn other_predicates_are_still_checked() {

@@ -4959,7 +4959,10 @@ fn new_portal_row(
     let mut completed = None;
     if let Some(vl) = list {
         let more = list_more(ui.ctx(), doc, c, id, dirty);
-        let (items, auto) = drop_items(ui, doc, c, id, vl);
+        // Its list may start from the layout's record.
+        let row = (to, engine::CREATION_ROW);
+        (doc.db.windows.drawn).set((from, Some(record)), (to, None));
+        let (items, auto) = drop_items(ui, doc, c, id, (vl, Some(row)));
         if auto && e.changed() {
             completed = controls::completion(ui, id, &items, &s, String::clone);
         }
@@ -5010,20 +5013,20 @@ fn file_language(doc: &Doc) -> calc::collate::Language {
     calc::collate::file_language(engine::format::elements(&doc.db.locale))
 }
 
-/// What the drop-down list `o` (editor `edit`, value list `vl`) needs of
-/// its values now ([`Doc::drop_items`]), and whether the typing in it is
-/// completed with them (*Auto-complete using value list*).
+/// What the drop-down list `o` (editor `edit`, value list and record
+/// `list`) needs of its values now ([`Doc::drop_items`]), and whether the
+/// typing in it is completed with them (*Auto-complete using value list*).
 fn drop_items(
     ui: &egui::Ui,
     doc: &Doc,
     o: &fmp12::layouts::LayoutObject,
     edit: egui::Id,
-    vl: u32,
+    list: (u32, Option<(u32, usize)>),
 ) -> (memo::Items, bool) {
     let auto = o.field_flags & fmp12::layouts::field_flags::AUTO_COMPLETE != 0
         && ui.memory(|m| m.has_focus(edit));
     let open = controls::drop_open(ui.ctx(), edit);
-    (doc.drop_items(edit, vl, open || auto), auto && !open)
+    (doc.drop_items(edit, list, open || auto), auto && !open)
 }
 
 fn edit_values_id(id: egui::Id) -> egui::Id {
@@ -5330,7 +5333,7 @@ fn draw_field(
             }
             // Checkbox and radio button sets stay sets in a find request.
             if let (3 | 4, Some(vl)) = (o.display, o.value_list) {
-                let values = doc.list_items(vl);
+                let values = doc.list_items(vl, None);
                 let values = &values.0;
                 if let Some(v) = ui
                     .push_id(id, |ui| {
@@ -5345,7 +5348,7 @@ fn draw_field(
                 let more = list_more(ui.ctx(), doc, o, id, dirty);
                 let open = controls::pop_open(ui.ctx(), id);
                 let list = match open || doc.db.shows_second_only(vl) {
-                    true => doc.list_items(vl),
+                    true => doc.list_items(vl, None),
                     false => Default::default(),
                 };
                 if entry == FieldEntry::Selectable {
@@ -5370,7 +5373,7 @@ fn draw_field(
                 // A drop-down list: typed in, or picked from its list.
                 let list = o.value_list.filter(|_| o.display == 1).map(|vl| {
                     let more = list_more(ui.ctx(), doc, o, id, dirty);
-                    (drop_items(ui, doc, o, id, vl), more)
+                    (drop_items(ui, doc, o, id, (vl, None)), more)
                 });
                 let keys = controls::drop_keys(ui, id);
                 let before = menus::context::before_editor(ui, id);
@@ -5601,14 +5604,16 @@ fn draw_field(
             let drops = o.display == 1 && o.value_list.is_some();
             let open = o.display == 2 && controls::pop_open(ui.ctx(), edit_id);
             let (mut auto, lang) = (false, file_language(doc));
+            // A list of related values only: those of this record or row.
+            let seen_from = c.at.2.map(|r| (c.at.1, r));
             let choices = match (o.display, o.value_list) {
                 (1, Some(vl)) => {
-                    let (list, on) = drop_items(ui, doc, o, edit_id, vl);
+                    let (list, on) = drop_items(ui, doc, o, edit_id, (vl, seen_from));
                     auto = on && entry != FieldEntry::Selectable;
                     Some(list)
                 }
                 (2, Some(vl)) if !open && !doc.db.shows_second_only(vl) => Some(Default::default()),
-                (1..=4, Some(vl)) => Some(doc.list_items(vl)),
+                (1..=4, Some(vl)) => Some(doc.list_items(vl, seen_from)),
                 _ => None,
             };
             // Lists showing only their second field's values show those.
