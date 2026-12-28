@@ -1364,6 +1364,89 @@ fn a_cascade_goes_through_three_files() {
     }
 }
 
+/// The second file's match field is a calculation that reads a further
+/// file, not at hand: what it matches is not known, so nothing goes, rather
+/// than the customer without its orders.
+#[test]
+fn a_match_field_that_reads_a_file_not_open_deletes_nothing() {
+    let c = orders();
+    // B: customers, with a second source « flags ».
+    let mut b = two(&c, Ok(Database::load(&c).unwrap()));
+    let (id, cust) = (field(&b, b.own, "Id"), field(&b, b.ext, "Cust"));
+    let who = fmstore::tables::Author {
+        user: "u",
+        account: "Admin",
+    };
+    let mut bytes = b.db.save(&b.f).unwrap();
+    let lines = [fmstore::occurrences::SourcePath::parse("file:flags")];
+    let src =
+        fmstore::occurrences::add_source(&mut bytes, "flags", &lines, who, Default::default())
+            .unwrap();
+    b.f = b.f.replaced(bytes).unwrap();
+    let locale = b.db.locale.clone();
+    let view = Database::load(&c).unwrap().into_external(src, &locale);
+    let mut open = b.db.external.clone();
+    open.insert(src, Ok(Arc::new(view)));
+    b.db.attach_external(&mut b.f, open).unwrap();
+    let ext = external_id(src, b.own);
+    let flags = b.db.add_occurrence(&mut b.f, ext, "Flags").unwrap();
+    let rel = RelationshipSpec::equal(b.here, id, flags, cust);
+    b.db.add_relationship(&mut b.f, &rel).unwrap();
+    let src = "If ( IsEmpty ( Flags::Cust ) ; \"\" ; Id )";
+    let key = FieldSpec::calculated("Key", DataType::Number, src);
+    let key = b.db.add_field(&mut b.f, b.own, &key).unwrap();
+    let mut rel = RelationshipSpec::equal(b.here, key, b.to, cust);
+    rel.right_options.delete = true;
+    b.db.add_relationship(&mut b.f, &rel).unwrap();
+    assert_eq!(b.db.value(b.own, 0, key).to_text(), "1");
+    let bytes = b.db.save(&b.f).unwrap();
+    let b = Database::load(&b.f.replaced(bytes).unwrap()).unwrap();
+
+    let (mut x, _) = three(&c);
+    x.db.external = [(
+        x.other,
+        Ok(Arc::new(b.into_writable_external(x.other, &locale))),
+    )]
+    .into();
+    x.db.reach(x.own, &[0], &mut |_, _, key| {
+        Some((key, Some(Database::load(&c).unwrap())))
+    });
+    assert_eq!(x.db.delete_records(x.own, &[0]), []);
+    assert_eq!(x.db.last_denied(), Some(engine::TABLES_MISSING));
+}
+
+/// The same for this file's own relationship, its other file closed (or, at
+/// the command line, not opened).
+#[test]
+fn a_match_field_that_reads_a_closed_file_deletes_nothing() {
+    let mut x = related(&orders());
+    let key = FieldSpec::calculated("Key", DataType::Number, "Orders::Cust + 1");
+    let key = x.db.add_field(&mut x.f, x.own, &key).unwrap();
+    let next = x.db.add_occurrence(&mut x.f, x.own, "Next").unwrap();
+    let mut rel = RelationshipSpec::equal(x.here, key, next, field(&x, x.own, "Id"));
+    rel.right_options.delete = true;
+    x.db.add_relationship(&mut x.f, &rel).unwrap();
+    let cut = x.db.relationships.iter().position(|r| r.right == x.to);
+    x.db.relationships[cut.unwrap()].raw = Vec::new();
+    let mut open = x.db.clone();
+    assert_eq!(open.delete_records(x.own, &[0]).len(), 2, "customer 2 too");
+    for closed in [None, Some((x.other, Err(100)))] {
+        x.db.attach_external(&mut x.f, closed.into_iter().collect())
+            .unwrap();
+        assert_eq!(x.db.delete_records(x.own, &[0]), []);
+        assert_eq!(x.db.last_denied(), Some(engine::TABLES_MISSING));
+    }
+}
+
+/// A file said to be open that is not there is a missing one.
+#[test]
+fn a_file_led_to_that_is_not_there_is_missing() {
+    let (mut x, _) = three(&orders());
+    x.db.reach(x.own, &[0], &mut |_, _, _| Some((99, None)));
+    assert!(x.db.delete_records(x.own, &[0]).is_empty());
+    assert_eq!(x.db.last_denied(), Some(engine::TABLES_MISSING));
+}
+
 /// `o` with an account « some » that views the records `src` holds for.
 fn with_limited_view(o: &fmp12::File, src: &str) -> fmp12::File {
     with_limited(o, Action::View, src)

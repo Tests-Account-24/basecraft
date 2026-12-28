@@ -16,7 +16,9 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use fmp12::graph::{external_id, external_source, native_id};
+use fmp12::graph::{
+    JoinOp, Predicate, Relationship, TableOccurrence, external_id, external_source, native_id,
+};
 use fmp12::schema::{DataType, Locale};
 use fmp12::security;
 
@@ -103,8 +105,9 @@ impl<'a> Chains<'a> {
         let to = match (file, source) {
             (_, 0) => Some(file),
             (0, _) => matches!(self.db.external.get(&source), Some(Ok(_))).then_some(source),
-            _ => *(self.db.reached.routes.get(&(file, source)))
-                .ok_or(Stop::Unopened(file, source))?,
+            _ => (*(self.db.reached.routes.get(&(file, source)))
+                .ok_or(Stop::Unopened(file, source))?)
+            .filter(|k| self.file(*k).is_some()),
         };
         to.ok_or(Stop::Missing)
     }
@@ -159,13 +162,16 @@ impl<'a> Chains<'a> {
                         if file != 0 && oa.source() != 0 {
                             continue;
                         }
-                        let Ok(from) = self.route(file, oa.source()) else {
+                        let Ok(at) = self.route(file, oa.source()) else {
                             continue;
                         };
-                        let Some(from) = last.get(&table_in(from, oa.base_table)) else {
+                        let Some(from) = last.get(&table_in(at, oa.base_table)) else {
                             continue;
                         };
                         let into = self.route(file, ob.source())?;
+                        if self.unsure(rel, [(oa, at), (ob, into)]) {
+                            return Err(Stop::Missing);
+                        }
                         let ends = [oa.source(), ob.source()];
                         let graph = self.graph(file, own, ends);
                         for j in graph.hop(a, from, b, rel) {
@@ -176,6 +182,25 @@ impl<'a> Chains<'a> {
             }
         }
         Ok(gone)
+    }
+
+    /// Whether a match field of `rel`, between the occurrences `ends` (each
+    /// with the file its table is in), may read a file its calculation is
+    /// not given: another file's a further one, this file's one not open.
+    fn unsure(&self, rel: &Relationship, ends: [(&TableOccurrence, u32); 2]) -> bool {
+        let open = |s| s == 0 || matches!(self.db.external.get(&s), Some(Ok(_)));
+        let all = self.db.occurrences.iter().all(|o| open(o.source()));
+        ends.into_iter().any(|(o, file)| {
+            let field = |p: &Predicate| match o.id == rel.left {
+                true => p.left_field,
+                false => p.right_field,
+            };
+            let keys = (rel.predicates.iter()).filter(|p| p.op != JoinOp::Cartesian);
+            let mut keys = keys.map(field);
+            self.file(file)
+                .filter(|_| file != 0 || !all)
+                .is_some_and(|db| keys.any(|f| db.reads_further(native_id(o.base_table), f)))
+        })
     }
 
     /// `file` (`own`) with the real records of the files its data sources

@@ -642,6 +642,13 @@ pub trait Host {
             false => Ok(()),
         }
     }
+    /// [`Self::save_external`], then the open file without its records
+    /// `gone` ([`Database::doomed_records`]): all the files, or none. (The
+    /// default leaves the open file to its next save.)
+    fn save_all(&mut self, gone: &[(u32, usize, u32)]) -> Result<(), (u32, String)> {
+        let _ = gone;
+        self.save_external()
+    }
     /// Before a deletion of `records` of `table`: opens the further files
     /// its cascades lead to ([`Database::reach`]), asking the user nothing.
     /// A host that opens none (the default) has the deletion refused.
@@ -2507,7 +2514,12 @@ impl Engine {
             };
             if now && self.transaction.is_some() {
                 host.db().settle_foreign();
-            } else if now && let Err((code, _)) = host.save_external() {
+            } else if now
+                && let Err((code, _)) = match doomed.iter().all(|d| foreign(d.0)) {
+                    true => host.save_external(),
+                    false => host.save_all(doomed),
+                }
+            {
                 host.db().external = was;
                 host.db().access.denied = Some(code);
                 return out;
@@ -3223,7 +3235,13 @@ impl Engine {
             host.db().settle_foreign();
             return Ok(());
         }
-        host.save_external().map_err(|e| e.0)
+        // Rows of this file deleted in this edit go with them.
+        let own = |x: &(u32, u32, engine::Record)| fmp12::graph::external_source(x.1).is_none();
+        match self.removed.iter().any(own) {
+            true => host.save_all(&[]),
+            false => host.save_external(),
+        }
+        .map_err(|e| e.0)
     }
 
     /// [`Self::commit_foreign`]: the front window's records of other files

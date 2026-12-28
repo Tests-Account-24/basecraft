@@ -3282,3 +3282,132 @@ fn a_third_file_asks_for_its_login() {
         x.j.finish();
     }
 }
+
+/// The open file is written with the others: when it alone cannot be (here
+/// another program changed it), they are put back and nothing goes.
+#[test]
+fn the_open_file_not_written_puts_the_others_back() {
+    for case in ["script", "transaction", "menu"] {
+        let mut x = Three::new(&format!("ext_own_last_{case}"));
+        let main = x.main.clone();
+        open(&mut x.j, &main);
+        let b = std::fs::read(&main).unwrap();
+        std::fs::write(&main, with_row(&b, &[("Id", "4")])).unwrap();
+        let was = x.disk();
+        match case {
+            "script" => assert_eq!(x.step(id::DELETE_RECORD), "800"),
+            "transaction" => {
+                let steps = vec![
+                    Step::new(id::OPEN_TRANSACTION),
+                    records(id::DELETE_RECORD),
+                    Step::new(id::COMMIT_TRANSACTION),
+                    var(&x.j, "$$gone", "Get ( LastError )"),
+                ];
+                perform(&mut x.j, steps);
+                assert_eq!(x.j.global("$$gone").as_deref(), Some("800"));
+            }
+            _ => {
+                x.j.h.state_mut().delete_records(&[0]);
+                let app = x.j.h.state_mut();
+                let told = app.alert.take().map(|a| a.0);
+                let told = told.or_else(|| app.messages.pop().map(|m| m.1));
+                assert!(told.unwrap().contains("“main”"));
+            }
+        }
+        x.kept(&was, case);
+        // Put back as it was, the deletion is made. (A reverted transaction
+        // leaves the window on client 3.)
+        std::fs::write(&main, b).unwrap();
+        perform(&mut x.j, vec![go(fmp12::scripts::RecordDest::First)]);
+        assert_eq!(x.step(id::DELETE_RECORD), "0", "{case}");
+        x.gone(case);
+        x.j.finish();
+    }
+}
+
+/// The commit of a portal row's deletion that led back to a record of the
+/// open file: when that file cannot be written, nothing goes either.
+#[test]
+fn a_portal_rows_deletion_needs_the_open_file() {
+    for script in [false, true] {
+        let mut x = Three::new(&format!("ext_row_own_{script}"));
+        // Order 1 deletes line (1, 3), which deletes client 3.
+        let b = with_row(&orders(None), &[("Cust", "1"), ("Amount", "3")]);
+        let b = leading(b, "Amount", "main", &std::fs::read(&x.main).unwrap(), "Id");
+        std::fs::write(&x.lines, b).unwrap();
+        let main = x.main.clone();
+        orders_portal(&mut x.j, &main);
+        x.j.h.state_mut().flush();
+        let another = |x: &Three| {
+            let b = std::fs::read(&main).unwrap();
+            std::fs::write(&main, with_row(&b, &[("Id", "4")])).unwrap();
+            x.disk()
+        };
+        let was = if script {
+            let was = another(&x);
+            let mut first = Step::new(id::GO_TO_PORTAL_ROW);
+            first.arg = 1;
+            let mut row = Step::new(104);
+            row.options = 0x80;
+            let steps = vec![
+                first,
+                row,
+                var(&x.j, "$$row", "Get ( LastError )"),
+                commit_step(),
+                var(&x.j, "$$gone", "Get ( LastError )"),
+                records(id::REVERT_RECORD),
+            ];
+            perform(&mut x.j, steps);
+            assert_eq!(x.j.global("$$row").as_deref(), Some("0"));
+            assert_eq!(x.j.global("$$gone").as_deref(), Some("800"));
+            was
+        } else {
+            let t = x.j.db().table_of(orders_to(&x.j)).unwrap().id;
+            x.j.h.state_mut().delete_foreign_row(t, 0);
+            x.j.run(2);
+            assert_eq!(x.j.db().tables[0].records.len(), 1, "client 3");
+            let was = another(&x);
+            assert!(!x.j.h.state_mut().commit());
+            assert!(x.j.h.state_mut().alert.take().unwrap().0.contains("“main”"));
+            assert!(x.disk() == was);
+            assert!(x.j.menu(&["Records", "Revert Record…"]));
+            assert!(x.j.click("Revert"), "the question's Revert");
+            x.j.run(3);
+            was
+        };
+        x.kept(&was, "portal row");
+        x.j.finish();
+    }
+}
+
+/// SCH-05 X47, the second file open in a window first: its session's
+/// account decides, not its file's automatic login.
+#[test]
+fn the_second_files_open_session_decides() {
+    let mut x = Three::new("ext_second_session");
+    let f = fmp12::File::open(&x.orders).unwrap();
+    let s = Security::load(&f).unwrap();
+    let admin = s.login("Admin", "").unwrap();
+    let mut new = s.clone();
+    new.add_account(reader());
+    let b = fmp12::security::save(&f, &admin, &new).unwrap();
+    std::fs::write(&x.orders, b).unwrap();
+    let was = x.disk();
+    let (main, orders) = (x.main.clone(), x.orders.clone());
+    open(&mut x.j, &orders);
+    let f = fmp12::File::open(&orders).unwrap();
+    let app = x.j.h.state_mut();
+    app.doc.as_mut().unwrap().db = Database::load_as(&f, "clerk", "test123").unwrap();
+    x.j.run(3);
+    x.j.h.state_mut().open_path(&main);
+    x.j.run(6);
+    let a = window(&mut x.j, "main");
+    a.delete_records(&[0]);
+    let told = std::mem::take(&mut a.messages);
+    a.flush();
+    x.j.run(2);
+    assert!(x.disk() == was, "{told:?}");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].1, REFUSED);
+    x.j.finish();
+}
