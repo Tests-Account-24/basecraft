@@ -14,7 +14,7 @@
 use fmlocale::{DateOrder, LocaleElements};
 
 use crate::stream::FileError;
-use crate::text::decode_text_chars;
+use crate::text::{decode_text_chars, encode_text};
 use crate::tree::lookup;
 
 /// The root node and key of the value.
@@ -91,9 +91,8 @@ fn take<const N: usize>(it: &mut impl Iterator<Item = String>) -> [String; N] {
 }
 
 impl LocaleData {
-    /// Decodes key `02 0D`; `None` when its 57 texts do not end it
-    /// exactly.
-    pub fn decode(v: &[u8]) -> Option<Self> {
+    /// The 57 texts of key `02 0D`; `None` when they do not end it exactly.
+    fn texts(v: &[u8]) -> Option<Vec<String>> {
         let mut at = HEADER;
         let mut all = Vec::with_capacity(TEXTS);
         for _ in 0..TEXTS {
@@ -105,9 +104,12 @@ impl LocaleData {
             all.push(s);
             at += 1 + len;
         }
-        if at != v.len() {
-            return None;
-        }
+        (at == v.len()).then_some(all)
+    }
+
+    /// Decodes key `02 0D`; `None` when its texts are not readable.
+    pub fn decode(v: &[u8]) -> Option<Self> {
+        let all = Self::texts(v)?;
         let ch = |i: usize| char::from_u32(u32::from(u16::from_be_bytes([v[i], v[i + 1]])));
         let it = &mut all.into_iter();
         let [am, pm, _, currency_symbol, _, _] = take(it);
@@ -132,6 +134,91 @@ impl LocaleData {
             time_sep: ch(21)?,
             date_order: DateOrderByte::decode(v[24]),
         })
+    }
+
+    /// What a file made on a computer of formats `el` holds of them.
+    pub fn of(el: &LocaleElements) -> Self {
+        let flag = |on: bool, bit: u8| if on { bit } else { 0 };
+        let ch = |s: &str| s.chars().next().unwrap_or('\0');
+        LocaleData {
+            am: el.am.clone(),
+            pm: el.pm.clone(),
+            currency_symbol: el.currency_symbol.clone(),
+            day_names: el.day_names.clone(),
+            day_abbrevs: el.day_abbrevs.clone(),
+            month_names: el.month_names.clone(),
+            month_abbrevs: el.month_abbrevs.clone(),
+            quarter_names: el.quarter_names.clone(),
+            quarter_abbrevs: el.quarter_abbrevs.clone(),
+            long_date_seps: el.format_seps.clone(),
+            time_flags: flag(el.twelve_hour, 0x08)
+                | flag(el.pad_month, 0x20)
+                | flag(el.pad_day, 0x40),
+            list_sep: el.list_sep,
+            quote_lead: ch(&el.smart_quote_lead),
+            quote_trail: ch(&el.smart_quote_trail),
+            thousands_sep: ch(&el.thousands_sep),
+            decimal_sep: el.decimal_sep,
+            date_sep: el.date_sep,
+            time_sep: el.time_sep,
+            date_order: if el.no_dates {
+                DateOrderByte::NoDates
+            } else {
+                DateOrderByte::Order(el.date_order)
+            },
+        }
+    }
+
+    /// Key `02 0D` of a file of language `language` (`LocaleID.IDNum`)
+    /// holding these formats. The bytes §2.11 leaves undecoded (4, 6–8, 23,
+    /// 25–28, the other bits of byte 5, the third text and the signs) are
+    /// those of `base`, a file's own value. `None` when `base` is not one.
+    pub fn encode(&self, language: u32, base: &[u8]) -> Option<Vec<u8>> {
+        const FORMS: u8 = 0x08 | 0x20 | 0x40;
+        let mut texts = Self::texts(base)?;
+        let mut v = base.get(..HEADER)?.to_vec();
+        v[..4].copy_from_slice(&language.to_be_bytes());
+        v[5] = v[5] & !FORMS | self.time_flags & FORMS;
+        let chars = [
+            self.list_sep,
+            self.quote_lead,
+            self.quote_trail,
+            self.thousands_sep,
+            self.decimal_sep,
+            self.date_sep,
+            self.time_sep,
+        ];
+        for (at, c) in (9..).step_by(2).zip(chars) {
+            // No thousands separator: how a file says so is not known, it
+            // keeps `base`'s.
+            if c == '\0' {
+                continue;
+            }
+            let unit = u16::try_from(u32::from(c)).ok()?;
+            v[at..at + 2].copy_from_slice(&unit.to_be_bytes());
+        }
+        v[24] = match self.date_order {
+            DateOrderByte::Order(DateOrder::Mdy) => 0,
+            DateOrderByte::Order(DateOrder::Dmy) => 1,
+            DateOrderByte::Order(DateOrder::Ymd) => 2,
+            _ => return None,
+        };
+        let names = (self.day_names.iter())
+            .chain(&self.day_abbrevs)
+            .chain(&self.month_names)
+            .chain(&self.month_abbrevs)
+            .chain(&self.quarter_names)
+            .chain(&self.quarter_abbrevs)
+            .chain(&self.long_date_seps);
+        let own = [(0, &self.am), (1, &self.pm), (3, &self.currency_symbol)];
+        for (i, t) in own.into_iter().chain((6..).zip(names)) {
+            texts[i].clone_from(t);
+        }
+        for t in &texts {
+            v.push(u8::try_from(t.chars().count()).ok()?);
+            v.extend(encode_text(t));
+        }
+        Some(v)
     }
 
     /// `base` with this file's AM/PM texts, currency symbol, names,

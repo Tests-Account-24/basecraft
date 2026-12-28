@@ -1371,6 +1371,21 @@ fn field_undo_and_redo() {
     h.get_by_label_contains(typing).click();
     h.run_steps(2);
     assert_eq!(invoices(&h, "ClientId"), ["1"]);
+    // Then Edit › Redo Typing and Undo again, still in the field.
+    let again = if fr {
+        "Rétablir Frappe"
+    } else {
+        "Redo Typing"
+    };
+    for (item, want) in [(again, "2"), (typing, "1"), (again, "2")] {
+        h.run_steps(3);
+        h.get_by_label(tr("Edit")).click();
+        h.run_steps(3);
+        h.get_by_label_contains(item).click();
+        h.run_steps(3);
+        assert_eq!(invoices(&h, "ClientId"), [want], "{item}");
+        assert!(h.ctx.memory(|m| m.focused().is_some()), "{item}: focus");
+    }
     // Tab leaves the field: nothing to undo or redo any more.
     h.key_press(egui::Key::Tab);
     h.run_steps(3);

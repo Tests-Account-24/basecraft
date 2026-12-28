@@ -462,6 +462,65 @@ pub(crate) fn typed_for(v: &str, ty: DataType, here: &Locale, own: &Locale) -> S
     with_decimal(v, here.decimal, own.decimal)
 }
 
+/// The number text `typed` on a computer whose formats are not known, read
+/// with the decimal separator `active`: a point and a comma are both decimal
+/// ones there, and the text comes back with none but the decimal one, so
+/// that what shows is what was read. `1.5` and `1,5` are one and a half;
+/// with both, the last one is the decimal one; one that comes twice groups,
+/// and so does one alone, not `active`, before three digits (`1.234`).
+/// BaseCraft's choice.
+pub(crate) fn number_anywhere(typed: &str, active: char) -> String {
+    let cs: Vec<char> = typed.chars().collect();
+    let digit = |i: usize| cs.get(i).is_some_and(char::is_ascii_digit);
+    let at = |sep: char| -> Vec<usize> {
+        (0..cs.len())
+            .filter(|&i| cs[i] == sep && digit(i + 1))
+            .collect()
+    };
+    // `1.234`, `-12.345 €`: a whole group of three after one to three.
+    let groups = |i: usize| {
+        let head: Vec<&char> = cs[..i].iter().skip_while(|c| !c.is_ascii_digit()).collect();
+        (1..=3).contains(&head.len())
+            && *head[0] != '0'
+            && head.iter().all(|c| c.is_ascii_digit())
+            && digit(i + 2)
+            && digit(i + 3)
+            && !digit(i + 4)
+    };
+    let decimal = match (at('.').as_slice(), at(',').as_slice()) {
+        ([.., p], [.., c]) => Some(*p.max(c)),
+        ([one], []) | ([], [one]) if cs[*one] == active || !groups(*one) => Some(*one),
+        _ => None,
+    };
+    let kept = |(i, c): (usize, &char)| match c {
+        _ if Some(i) == decimal => Some(active),
+        '.' | ',' => None,
+        c => Some(*c),
+    };
+    cs.iter().enumerate().filter_map(kept).collect()
+}
+
+/// [`number_anywhere`] for each number of a find criterion (`>1,5`,
+/// `1.5...3`).
+pub(crate) fn criterion_anywhere(typed: &str, active: char) -> String {
+    let part = |c: char| c.is_ascii_digit() || matches!(c, '.' | ',');
+    let mut out = String::new();
+    let mut rest = typed;
+    while !rest.is_empty() {
+        // An operator, `..` and `...` included; then a number.
+        let other = rest.find(|c| part(c) && c != '.').unwrap_or(rest.len());
+        let point = rest[..other].ends_with('.') && !rest[..other].ends_with("..");
+        let (op, from) = rest.split_at(other - usize::from(point));
+        out.push_str(op);
+        let end = from.find(|c| !part(c)).unwrap_or(from.len());
+        let end = from.find("..").map_or(end, |r| r.min(end));
+        let (number, after) = from.split_at(end);
+        out.push_str(&number_anywhere(number, active));
+        rest = after;
+    }
+    out
+}
+
 /// The number text `v` with the decimal separator `to` in place of `from`:
 /// what `to` stood for in it (a thousands separator, nothing) goes, it would
 /// be read as the decimal one.

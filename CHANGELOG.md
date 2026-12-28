@@ -196,6 +196,12 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- New files take the computer's regional formats (they were always French), and a
+  clone those of the computer where it is first saved (it was read as US English).
+  28 more regions are known on macOS and Linux; where the region is not known, a
+  decimal point and a comma are both accepted, so 1.5 is never read as 15.
+- Edit › Redo by menu after Edit › Undo; the dotted line and the name of fields in
+  Layout mode follow the vertical alignment.
 - Regional formats: dialogs, merge fields, printing, Find/Replace, copy and paste,
   undo, DBF import and the command line read and write numbers and dates correctly
   when the computer and the file differ; German formats for Austria and Luxembourg

@@ -52,3 +52,43 @@ fn criteria_are_in_the_files_formats() {
     }
     std::fs::remove_file(&path).unwrap();
 }
+
+/// LOC-01 §2.1: `new-file` gives the file the computer's formats, on Linux
+/// those the locale variables name; the first command that saves a clone,
+/// which holds none (STO-07 §2.5), gives it them too.
+#[test]
+fn new_files_and_clones_have_the_computers_formats() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let [new, clone] = ["new", "clone"].map(|n| dir.join(format!("{n}-formats.fmp12")));
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_basecraft-cli"))
+            .args(args)
+            .env("LC_ALL", "pt_BR.UTF-8")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let _ = std::fs::remove_file(&new);
+    run(&["new-file", new.to_str().unwrap(), "--table", "T"]);
+    let us = us_file();
+    let bytes = fmstore::copies::save_copy(us.bytes(), fmstore::copies::CopyKind::Clone).unwrap();
+    std::fs::write(&clone, &bytes).unwrap();
+    let path = clone.to_str().unwrap();
+    run(&["info", path]);
+    assert_eq!(std::fs::read(&clone).unwrap(), bytes, "opened, not saved");
+    run(&["schema", "add-field", path, "T", "A", "--in-place"]);
+    for path in [new, clone] {
+        let file = fmp12::File::open(&path).unwrap();
+        let block = fmstore::tree::lookup(file.bytes(), &[vec![2]], &[13]).unwrap();
+        let got = fmp12::schema::parse_locale(&block.unwrap()).unwrap();
+        if cfg!(target_os = "linux") {
+            assert_eq!((got.language, got.decimal), (21, ','));
+        }
+        if cfg!(windows) {
+            let own = calc::functions::computer_formats().unwrap();
+            let got = (got.date_separator, got.decimal, i64::from(got.language));
+            assert_eq!(got, (own.date_sep, own.decimal_sep, own.id_num));
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+}

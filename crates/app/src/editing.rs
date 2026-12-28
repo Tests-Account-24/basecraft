@@ -77,6 +77,9 @@ pub struct State {
     /// APP-04 §2.3: the layout history kept over a trip to Browse mode
     /// (layout id, history).
     pub layout: Option<(u32, crate::design::LayoutUndo)>,
+    /// The editor that Undo or Redo changed: the click on the menu item
+    /// takes the focus from it later in the same frame.
+    refocus: Option<egui::Id>,
     /// The field to go back to once the « not modifiable » alert is gone.
     refused: Option<egui::Id>,
     /// Where the menu bar was drawn last.
@@ -317,6 +320,9 @@ impl App {
     /// left (APP-04 §2.2: Tab, a click elsewhere, a mode change), not for
     /// the menus (the field gets the focus back after Undo).
     pub fn editing_end_frame(&mut self, ctx: &egui::Context) {
+        if let Some(id) = self.edits.refocus.take() {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
         let here = field_here(ctx).filter(|_| self.mode() == Mode::Browse);
         let menu = ctx.any_popup_open()
             || ctx
@@ -433,6 +439,7 @@ impl App {
             st.cursor.set_char_range(Some(range));
             st.store(ctx, f.id);
             ctx.memory_mut(|m| m.request_focus(f.id));
+            self.edits.refocus = Some(f.id);
         }
     }
 

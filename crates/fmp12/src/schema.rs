@@ -779,6 +779,9 @@ pub struct Locale {
     /// Date-order byte 6 to 255 (LAY-03 v1.11 §2.11.1, V61–V62): dates
     /// are written empty, a timestamp only its time.
     pub no_dates: bool,
+    /// The file holds none, as a clone (STO-07 §2.5): these are this
+    /// computer's, written at the first save.
+    pub adopted: bool,
 }
 
 impl Default for Locale {
@@ -797,6 +800,7 @@ impl Default for Locale {
             formats: Vec::new(),
             elements: None,
             no_dates: false,
+            adopted: false,
         }
     }
 }
@@ -815,7 +819,11 @@ pub fn parse_locale(b: &[u8]) -> Option<Locale> {
         i += 1 + n;
         Some(s)
     };
-    let (am, pm) = (pascal()?, pascal()?);
+    // Their lengths count characters (LAY-03 v1.6): ` 午前` takes more bytes.
+    let (am, pm) = match fmstore::locale_data::LocaleData::decode(b) {
+        Some(d) => (d.am, d.pm),
+        None => (pascal()?, pascal()?),
+    };
     Some(Locale {
         language: u32::from_be_bytes(b.get(..4)?.try_into().ok()?),
         list_separator: *b.get(10)? as char,
@@ -835,21 +843,27 @@ pub fn parse_locale(b: &[u8]) -> Option<Locale> {
         formats: Vec::new(),
         elements: None,
         no_dates: DateOrderByte::decode(*b.get(24)?) == DateOrderByte::NoDates,
+        adopted: false,
     })
 }
 
-/// The file's locale, or English (US) when the block is missing. A
-/// date-order byte 5 is refused as FileMaker refuses it, with the
-/// « version 1.0 » message (LAY-03 v1.10 V55).
+/// The file's locale. Without the block (a clone, STO-07 §2.5) it takes this
+/// computer's formats, as a new file does. English (US), as before, when the
+/// file already holds values another reading would change
+/// ([`holds_formatted`]) or when the block is not readable. A date-order
+/// byte 5 is refused as FileMaker refuses it, with the « version 1.0 »
+/// message (LAY-03 v1.10 V55).
 pub fn locale(file: &File) -> Result<Locale, Error> {
     use fmstore::locale_data::DateOrderByte;
     let mut out = None;
     let mut refused = false;
+    let mut missing = true;
     let mut formats = Vec::new();
     file.walk_where(
         |a, _| a == 2,
         |path, c| match (int_path(path).as_deref(), c) {
             (Some([2]), Chunk::Kv { key: 13, data }) => {
+                missing = false;
                 refused = data.get(24).copied().map(DateOrderByte::decode)
                     == Some(DateOrderByte::Refused);
                 out = parse_locale(data);
@@ -863,8 +877,47 @@ pub fn locale(file: &File) -> Result<Locale, Error> {
             fmstore::header::HeaderError::UnsupportedVersion,
         ));
     }
+    if missing && !holds_formatted(file)? {
+        let el = fmlocale::computer_locale().unwrap_or(fmlocale::iso());
+        out = crate::schema_edit::locale_block(el)
+            .and_then(|b| parse_locale(&b))
+            .map(|l| Locale {
+                elements: Some(el),
+                adopted: true,
+                ..l
+            });
+    }
     Ok(Locale {
         formats,
         ..out.unwrap_or_default()
     })
+}
+
+/// Whether `file` holds values that depend on its formats: a record, a
+/// global date, time or timestamp, a global number with a separator. Nothing
+/// in the file tells which formats they were written in: FileMaker's data
+/// formats (key 134) give the separators of the file it was cloned from, not
+/// those of what was typed since, and no order of day and month.
+fn holds_formatted(file: &File) -> Result<bool, Error> {
+    for t in tables(file)? {
+        // One that cannot be read counts as one.
+        let records = fmstore::records::record_ids(file.bytes(), t.id);
+        if records.map_or(true, |r| !r.is_empty()) {
+            return Ok(true);
+        }
+        let globals = fmstore::records::read_globals(file.bytes(), t.id);
+        let globals = globals.map_err(Error::Record)?;
+        let formatted = |(key, v): (&u32, &String)| {
+            let field = t.fields.get(&split_rep_key(*key).0);
+            match field.map(Field::data_type) {
+                Some(DataType::Number) => v.contains(['.', ',']),
+                Some(DataType::Date | DataType::Time | DataType::Timestamp) => !v.is_empty(),
+                _ => false,
+            }
+        };
+        if values_of(globals, &t).iter().any(formatted) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

@@ -6956,14 +6956,17 @@ fn paint_object(
                 .unwrap_or_else(|| "<?>".into());
             match &sample {
                 Some(s) => s.paint(painter, doc, o, lk, r),
-                None => lk.paint_text(painter, r, &name),
+                None => {
+                    let clip = crate::display::text_box(lk, o.kind, r);
+                    lk.paint_name(painter, r, clip, &name);
+                }
             }
-            // The field's baseline, dotted (FileMaker's Layout mode).
-            if bounds {
-                let c = lk.content_rect(r);
-                let y = (c.center().y + lk.font_size * 0.42).round() + 0.5;
+            let from = lk.name_line(painter, r, &name);
+            // The dotted line of the field's text, from the start of its name
+            // to the field's right edge.
+            if bounds && from.y < r.bottom() {
                 painter.extend(egui::Shape::dotted_line(
-                    &[egui::pos2(c.left(), y), egui::pos2(c.right(), y)],
+                    &[from, egui::pos2(r.right(), from.y)],
                     crate::chrome::rgb(0x282828),
                     2.0,
                     0.5,

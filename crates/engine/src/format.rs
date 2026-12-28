@@ -109,10 +109,17 @@ pub fn apply_stored(
             } else {
                 loc.decimal
             };
-            if to == loc.decimal {
+            // Where a point and a comma are both decimal separators, one the
+            // value does not have (`1,5` typed in a US file is 15) is not
+            // shown either.
+            let either = use_system && fmlocale::computer_locale().is_none();
+            if to == loc.decimal && !either {
                 return None;
             }
-            let own = stored.map_or_else(|| crate::stored_text(v, loc), str::to_string);
+            let mut own = stored.map_or_else(|| crate::stored_text(v, loc), str::to_string);
+            if either && own.contains(|c: char| c.is_ascii_digit()) {
+                own.retain(|c| c == loc.decimal || !matches!(c, '.' | ','));
+            }
             text(crate::external::with_decimal(&own, loc.decimal, to))
         }
         Value::Number(n) => {

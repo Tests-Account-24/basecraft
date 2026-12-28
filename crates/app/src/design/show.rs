@@ -551,4 +551,83 @@ mod tests {
         assert_eq!(h.state().menu_state.show, Show([false, true, false, true]));
         assert_eq!(App::default().menu_state.show, Show::default());
     }
+
+    /// §2.7: the dotted line goes with the field's name, at the top of a tall
+    /// field (as its value in Browse mode), in the middle or at the bottom,
+    /// from the start of the name to the field's right edge; the name is
+    /// clipped to the text box.
+    #[test]
+    fn the_dotted_line_follows_the_name() {
+        let r = Rect::from_min_size(egui::pos2(50.0, 40.0), egui::vec2(160.0, 90.0));
+        let line = |valign, align| {
+            let lk = Look {
+                valign,
+                align,
+                font_size: 16.0,
+                padding: [7.0, 6.0, 6.0, 9.0],
+                ..Look::default()
+            };
+            let mut from = egui::Pos2::ZERO;
+            let mut h = Harness::new_ui(|ui| {
+                let clip = crate::display::text_box(&lk, 1, r);
+                lk.paint_name(ui.painter(), r, clip, "Name");
+                from = lk.name_line(ui.painter(), r, "Name");
+            });
+            h.run_steps(2);
+            let shapes = &h.output().shapes;
+            let name = shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Name" => {
+                    Some((c.clip_rect, t.visual_bounding_rect()))
+                }
+                _ => None,
+            });
+            let (clip, name) = name.unwrap();
+            assert_eq!(clip, crate::display::text_box(&lk, 1, r));
+            drop(h);
+            assert!((from.x - name.left()).abs() < 3.0, "{from:?} {name:?}");
+            assert!(
+                (name.center().y..name.bottom() + 4.0).contains(&from.y),
+                "{from:?} {name:?}"
+            );
+            from
+        };
+        let (top, middle, bottom) = (line(0, 0), line(1, 1), line(2, 2));
+        assert!(top.y < 70.0 && top.y < middle.y && middle.y < bottom.y);
+        assert!(top.x < middle.x && middle.x < bottom.x);
+        // On the layout: a tall field whose text starts at the top.
+        let mut app = app();
+        let i = app.layout;
+        let o = app.doc.as_mut().unwrap().layouts[i]
+            .objects
+            .iter_mut()
+            .find(|o| o.id == 106)
+            .unwrap();
+        o.bounds.bottom = o.bounds.top + 90.0;
+        let h = layout_mode(app);
+        let ink = crate::chrome::rgb(0x282828);
+        let shapes = &h.output().shapes;
+        let name = shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Pin" => Some(t.visual_bounding_rect()),
+            _ => None,
+        });
+        let name = name.unwrap();
+        let mut dots: Vec<egui::Pos2> = shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Circle(c)
+                    if c.fill == ink && (c.center.y - name.center().y).abs() < 15.0 =>
+                {
+                    Some(c.center)
+                }
+                _ => None,
+            })
+            .collect();
+        dots.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert!(!dots.is_empty(), "a dotted line by the name {name:?}");
+        assert!((dots[0].x - name.left()).abs() < 3.0);
+        assert!(
+            dots.iter().any(|p| p.x > name.left() + 100.0),
+            "to the right edge"
+        );
+    }
 }
