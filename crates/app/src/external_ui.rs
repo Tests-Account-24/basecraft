@@ -385,6 +385,9 @@ impl Source {
         // conditional rename), nor is one that read it and keeps no handle
         // on it.
         let (path, mut why) = (full(&self.path), None);
+        // The files of its containers first: the records refer to them.
+        let kept = path.parent().map(|dir| db.write_external_containers(dir));
+        let kept = kept.transpose().map_err(|e| self.failed(e))?;
         let written = fmstore::session::write_atomic_if(&path, file.bytes(), || {
             self.unchanged().map_err(|e| {
                 why = Some(e);
@@ -392,6 +395,9 @@ impl Source {
             })
         });
         if let Err(e) = written {
+            for p in kept.iter().flatten() {
+                let _ = std::fs::remove_file(p);
+            }
             return Err(why.unwrap_or_else(|| self.failed(e)));
         }
         self.file = file;
@@ -907,6 +913,68 @@ impl App {
             self.found_moved(t, &m);
         }
         self.find_open(open);
+    }
+
+    /// Runs `f`, which changes many of the `records` of another file's
+    /// table `t`, then writes that file: with all of it, or nothing
+    /// changes and a message says why. `entry`: each record passes the
+    /// validation of data entry, no exception allowed. (Else only the
+    /// fields validated « always », as [`engine::import::import`] did.)
+    pub(crate) fn bulk_foreign(
+        &mut self,
+        t: u32,
+        records: &[usize],
+        entry: bool,
+        f: impl FnOnce(&mut Database),
+    ) -> bool {
+        if self.any_elsewhere(t, records) || self.foreign_pending() && !self.commit_record() {
+            return false;
+        }
+        let (ids, current) = (self.found_ids(), self.current.clone());
+        let Some(was) = self.doc.as_ref().map(|d| d.db.external.clone()) else {
+            return false;
+        };
+        self.change_foreign(f);
+        let Some(d) = self.doc.as_mut() else {
+            return false;
+        };
+        let mut errs = d.db.validate_foreign(true);
+        errs.retain(|e| entry || e.2.always);
+        let why = match errs.first() {
+            Some(e) => Some(self.faults_text(std::slice::from_ref(e))),
+            None => self.write_foreign().err().map(|e| e.text),
+        };
+        let Some(why) = why else { return true };
+        self.change_foreign(|db| db.external = was);
+        self.current = current;
+        self.restore_found(ids);
+        self.messages.push((String::new(), why));
+        false
+    }
+
+    /// Delete All Records on another file's table: its found set.
+    pub(crate) fn delete_found_foreign(&mut self) {
+        let ok = self.commit_record();
+        if !self.or_later(ok, Self::delete_found_foreign) {
+            return;
+        }
+        let (Some(t), Some(o)) = (self.table(), self.occ()) else {
+            return;
+        };
+        let all = self.found(o).clone();
+        let Some(d) = self.doc.as_ref() else { return };
+        let may = d.db.deletable(t, &all);
+        // Queued while the records can be read.
+        let queued = self.trigger_queue.len();
+        if !may.is_empty() {
+            self.window_transaction("Deleted", t, &may);
+        }
+        let done = self.bulk_foreign(t, &all, true, |db| {
+            db.delete_records(t, &all);
+        });
+        if !done {
+            self.trigger_queue.truncate(queued);
+        }
     }
 
     /// Delete Record on a portal row's record `r` of another file's table:

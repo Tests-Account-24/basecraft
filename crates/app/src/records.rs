@@ -877,6 +877,10 @@ impl App {
         if d.db.table_of(to).map(|t| t.id) != Some(table) {
             return;
         }
+        if d.db.foreign(table).is_some() {
+            self.bulk_foreign(table, &found, true, |db| db.relookup(table, &found, f));
+            return;
+        }
         d.db.relookup(table, &found, f);
         self.dirty = true;
     }
@@ -2074,9 +2078,8 @@ impl App {
         let mut all: Vec<_> = (d.db.occurrences.iter())
             .filter(|x| Some(Occ(x.id)) != o)
             .map(|x| {
-                // Another file's table: engine::import refuses it.
-                let own = fmp12::graph::external_source(x.base_table).is_none();
-                (Occ(x.id), x.name.clone(), own && sent(x.base_table))
+                let written = d.db.write_error(x.id).is_none();
+                (Occ(x.id), x.name.clone(), written && sent(x.base_table))
             })
             .collect();
         all.sort_by_key(|x| x.1.to_lowercase());
@@ -2238,20 +2241,39 @@ impl App {
                 return;
             };
             let found = self.found(o).clone();
-            let Some(d) = self.doc.as_mut() else { return };
-            let ids = |d: &engine::Database| -> Vec<u32> {
-                let t = d.table(tb).map(|t| t.records.iter().map(|r| r.id));
-                t.into_iter().flatten().collect()
+            let import = |db: &mut engine::Database| {
+                // Not for a new table, which needs the account's own full
+                // access.
+                db.access.elevated = imp.elevated;
+                let rep = engine::import::import(db, tb, &found, imp.rows.clone(), &opts);
+                db.access.elevated = false;
+                rep
             };
-            let was = ids(&d.db);
-            // Not for a new table, which needs the account's own full access.
-            d.db.access.elevated = imp.elevated;
-            let rep = engine::import::import(&mut d.db, tb, &found, imp.rows.clone(), &opts);
-            d.db.access.elevated = false;
-            // The table's other found sets, as for a record made.
-            let m = script::Moved::new(&was, &ids(&d.db));
-            self.back_windows_moved(tb, &m);
-            self.found_moved(tb, &m);
+            let foreign = fmp12::graph::external_source(tb).is_some();
+            let rep = if foreign {
+                let touched = match imp.action {
+                    Action::Add => &[][..],
+                    _ => &found,
+                };
+                let mut rep = Err(String::new());
+                if !self.bulk_foreign(tb, touched, false, |db| rep = import(db)) {
+                    return;
+                }
+                rep
+            } else {
+                let Some(d) = self.doc.as_mut() else { return };
+                let ids = |d: &engine::Database| -> Vec<u32> {
+                    let t = d.table(tb).map(|t| t.records.iter().map(|r| r.id));
+                    t.into_iter().flatten().collect()
+                };
+                let was = ids(&d.db);
+                let rep = import(&mut d.db);
+                // The table's other found sets, as for a record made.
+                let m = script::Moved::new(&was, &ids(&d.db));
+                self.back_windows_moved(tb, &m);
+                self.found_moved(tb, &m);
+                rep
+            };
             rep.map(|rep| Some((Some(o), rep)))
         } else if made.is_empty() {
             Err(t("There is no column to import: the table is not created.").to_string())
@@ -2266,6 +2288,10 @@ impl App {
             Ok(None) => {}
             Ok(Some((o, rep))) => {
                 let n = rep.added.len() + rep.updated.len();
+                match o.and_then(|o| self.table_in(o)) {
+                    Some(tb) => self.changed(tb),
+                    None => self.dirty = true,
+                }
                 // IO-04 §2.2, 🔸 for a target that is not the layout's.
                 if let Some(o) = o {
                     let map = imp.targets.iter().copied().zip(imp.arrows.iter().copied());
@@ -2274,7 +2300,6 @@ impl App {
                     self.sorted.remove(&o);
                     self.current.insert(o, 0);
                 }
-                self.dirty = true;
                 self.messages.push((
                     t("Import Summary").to_string(),
                     format!(
@@ -2552,7 +2577,7 @@ impl App {
             Confirm::DeleteAll => self.occ().map_or(Vec::new(), |o| self.found(o).clone()),
             _ => self.current_record().into_iter().collect(),
         };
-        if going.into_iter().any(|r| self.open_elsewhere(tb, r)) {
+        if self.any_elsewhere(tb, &going) {
             return;
         }
         match c {
@@ -2564,12 +2589,7 @@ impl App {
                     }
                 }
             }
-            // Not done on another file's table (docs/GAPS.md).
-            Confirm::DeleteAll if foreign(tb) => {
-                if let Some(d) = self.doc.as_mut() {
-                    d.db.access.denied = Some(engine::RECORD_DENIED);
-                }
-            }
+            Confirm::DeleteAll if foreign(tb) => self.delete_found_foreign(),
             Confirm::DeleteAll => {
                 let Some(o) = self.occ() else { return };
                 let all = self.found(o).clone();
@@ -3123,18 +3143,19 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 };
                 let Some(o) = self.occ() else { return };
                 let found = self.found(o).clone();
-                if let Some(d) = self.doc.as_mut() {
-                    match engine::replace::replace_field_contents(
-                        &mut d.db,
-                        tb,
-                        &found,
-                        field,
-                        &with,
-                        st.auto_enter,
-                    ) {
-                        Ok(_) => self.dirty = true,
-                        Err(e) => self.messages.push((String::new(), e)),
-                    }
+                let auto = st.auto_enter;
+                let replace = |db: &mut engine::Database| {
+                    engine::replace::replace_field_contents(db, tb, &found, field, &with, auto)
+                };
+                let mut done = Ok(0);
+                if fmp12::graph::external_source(tb).is_some() {
+                    self.bulk_foreign(tb, &found, true, |db| done = replace(db));
+                } else if let Some(d) = self.doc.as_mut() {
+                    done = replace(&mut d.db);
+                    self.dirty |= done.is_ok();
+                }
+                if let Err(e) = done {
+                    self.messages.push((String::new(), e));
                 }
             }
         }

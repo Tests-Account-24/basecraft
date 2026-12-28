@@ -365,7 +365,10 @@ pub fn replace_field_contents(
     if f.kind != FieldKind::Normal {
         return Err(format!("{:?} is not a field you can replace", f.name));
     }
-    if db.foreign(table).is_some() {
+    let foreign = db.foreign(table).is_some();
+    // ponytail: the text of a file is no file: containers one by one there.
+    let file = f.data_type == fmp12::schema::DataType::Container;
+    if foreign && (file || db.origin_of(table).is_none()) {
         return Err(crate::DENIED_MESSAGE.into());
     }
     let global = f.def.global();
@@ -389,8 +392,8 @@ pub fn replace_field_contents(
                 stored_text(&v, &db.locale)
             }
         };
-        if auto_enter {
-            db.set_values(table, r, &[(field, v)]);
+        if auto_enter || foreign {
+            db.set_values_with(table, r, &[(field, v)], auto_enter);
         } else if let Some(rec) = db
             .tables
             .iter_mut()
@@ -402,7 +405,8 @@ pub fn replace_field_contents(
         }
         // CAL-33 v1.2 §2.4: each record replaced counts one modification,
         // even when its value is unchanged; a global field counts none.
-        if !global {
+        // (Another file's, when that file is written.)
+        if !global && !foreign {
             db.commit_record(table, r);
         }
     }
@@ -412,14 +416,9 @@ pub fn replace_field_contents(
         update_entry: true,
     } = with
         && n > 0
-        && let Some(f) = db
-            .tables
-            .iter_mut()
-            .find(|t| t.id == table)
-            .and_then(|t| t.fields.iter_mut().find(|f| f.id == field))
-        && f.def.auto_serial()
     {
-        f.def.serial_next = serial_add(initial, increment * records.len() as i64);
+        let next = serial_add(initial, increment * records.len() as i64);
+        db.set_next_serial(table, field, next);
     }
     Ok(n)
 }

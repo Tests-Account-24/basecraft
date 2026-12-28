@@ -438,7 +438,7 @@ fn revert(j: &mut J) {
 }
 
 /// A layout on the other file's table: New, Duplicate, Delete and Revert
-/// Record write the other file alone; Delete All Records is refused.
+/// Record write the other file alone, and so does Delete All Records.
 #[test]
 fn menu_commands_write_another_files_table() {
     let (mut j, main, other) = start("ext_menu", Some(orders(None)));
@@ -477,13 +477,6 @@ fn menu_commands_write_another_files_table() {
     assert_eq!(found(&mut j), 4);
     assert!(j.app().messages.is_empty());
 
-    assert!(j.menu(&["Records", "Delete All Records…"]));
-    assert!(j.click("Delete All"), "the confirmation");
-    j.run(2);
-    assert_eq!(j.app().messages.len(), 1, "no alert");
-    assert_eq!((found(&mut j), amounts(&other).len()), (4, 4));
-    j.h.state_mut().messages.clear();
-
     // Print…'s blank record: one page, no record added to either file.
     let c = script_ui::PrintChoice {
         records: script_ui::PrintRecords::Blank,
@@ -499,8 +492,245 @@ fn menu_commands_write_another_files_table() {
     let n = |k: &[u8]| pdf.windows(k.len()).filter(|w| *w == k).count();
     assert_eq!(n(b"/Type /Page") - n(b"/Type /Pages"), 1);
     assert_eq!((found(&mut j), amounts(&other).len()), (4, 4));
+
+    // The found set only.
+    assert!(j.menu(&["Records", "Omit Record"]));
+    assert_eq!(found(&mut j), 3);
+    assert!(j.menu(&["Records", "Delete All Records…"]));
+    assert!(j.click("Delete All"), "the confirmation");
+    j.run(3);
+    assert!(j.app().messages.is_empty(), "{:?}", j.app().messages);
+    assert_eq!((found(&mut j), amounts(&other).len()), (0, 1));
     assert_eq!(std::fs::read(&main).unwrap(), own, "Main was written");
     assert_eq!(j.db().tables.len(), 1);
+    j.finish();
+}
+
+/// orders.fmp12 with a table Prices the field Rate looks up by Cust (1:
+/// 11), Code of at most 3 characters and a container Doc.
+fn orders_with_options() -> Vec<u8> {
+    use fmp12::schema::{Lookup, NoMatch};
+    let mut f = fmp12::File::from_bytes(orders(None)).unwrap();
+    let mut db = Database::load(&f).unwrap();
+    let t = db.tables[0].id;
+    let cust = db.tables[0].field_by_name("Cust").unwrap().id;
+    let prices = db.add_table(&mut f, "Prices").unwrap();
+    let n = |n: &str| FieldSpec::new(n, DataType::Number);
+    let id = db.add_field(&mut f, prices, &n("Id")).unwrap();
+    let price = db.add_field(&mut f, prices, &n("Price")).unwrap();
+    let to = |db: &Database, t| {
+        let mut o = db.occurrences.iter();
+        o.find(|o| o.base_table == t).unwrap().id
+    };
+    let (here, from) = (to(&db, t), to(&db, prices));
+    db.add_relationship(&mut f, &RelationshipSpec::equal(here, cust, from, id))
+        .unwrap();
+    let mut rate = n("Rate");
+    rate.auto_enter.lookup = Some(Lookup {
+        context: here,
+        from,
+        field: price,
+        no_match: NoMatch::DontCopy,
+        copy_empty: false,
+    });
+    db.add_field(&mut f, t, &rate).unwrap();
+    let mut code = FieldSpec::new("Code", DataType::Text);
+    code.validation.max_chars = Some(3);
+    db.add_field(&mut f, t, &code).unwrap();
+    db.add_field(&mut f, t, &FieldSpec::new("Doc", DataType::Container))
+        .unwrap();
+    let r = db.new_record(prices).unwrap();
+    db.set_values(prices, r, &[(id, "1".into()), (price, "11".into())]);
+    db.save(&f).unwrap()
+}
+
+/// Field `name` put on Main's layout, at `y`.
+fn put_field(j: &mut J, name: &str, y: f32) {
+    assert!(j.menu(&["View", "Layout Mode"]));
+    assert!(j.click(tr("Field/Control tool")), "the Field tool");
+    j.draw_at(300.0, y);
+    assert!(j.click(name), "{name} in Specify Field");
+    assert!(j.click("OK"), "Specify Field's OK");
+    assert!(j.menu(&["View", "Browse Mode"]));
+    j.click("Save");
+    j.run(3);
+}
+
+/// The values of `field` in the first table of the file at `path`.
+fn stored(path: &Path, field: &str) -> Vec<String> {
+    let db = Database::load(&fmp12::File::open(path).unwrap()).unwrap();
+    let t = &db.tables[0];
+    let f = t.field_by_name(field).unwrap().id;
+    let v = |r: &engine::Record| r.values.get(&f).cloned().unwrap_or_default();
+    t.records.iter().map(v).collect()
+}
+
+/// Replace, Relookup and Import from the menus change the other file and
+/// its window together; a file that cannot be written, or a record open or
+/// invalid, changes nothing.
+#[test]
+fn bulk_commands_write_another_files_table() {
+    let (mut j, main, other) = start("ext_bulk", Some(orders_with_options()));
+    let table = on_orders(&mut j, &main);
+    put_field(&mut j, "Cust", 120.0);
+    put_field(&mut j, "Code", 180.0);
+    j.h.state_mut().flush();
+    let own = std::fs::read(&main).unwrap();
+    let replace = |j: &mut J, text: &str| {
+        let at = box_of(j, text);
+        press(&mut j.h, at);
+        j.run(2);
+        assert!(j.menu(&["Records", "Replace Field Contents…"]));
+        assert!(j.click("Replace"), "Replace");
+        j.run(3);
+    };
+    let before = std::fs::read(&other).unwrap();
+    // The temporary file cannot be written.
+    let tmp = other.with_file_name("orders.fmp12.basecraft-tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    replace(&mut j, "301");
+    let text = j.app().messages.first().expect("no message").1.clone();
+    assert!(text.contains("orders"), "{text}");
+    j.h.state_mut().messages.clear();
+    std::fs::remove_dir(&tmp).unwrap();
+    assert_eq!(std::fs::read(&other).unwrap(), before);
+    assert!(!j.app().foreign_pending());
+    j.run(3);
+    replace(&mut j, "301");
+    assert!(j.app().messages.is_empty(), "{:?}", j.app().messages);
+    assert_eq!(amounts(&other), ["301", "301", "301"]);
+
+    assert_eq!(stored(&other, "Rate"), ["", "", ""]);
+    // Cust, the first box below Amount; the toolbar has a « 1 » too.
+    let amount = box_of(&j, "301");
+    let below = j.content_inputs().into_iter();
+    let mut below = below.filter(|p| p.y > amount.y + 5.0 && (p.x - amount.x).abs() < 60.0);
+    let at = below.next().expect("Cust");
+    press(&mut j.h, at);
+    j.run(2);
+    assert!(j.menu(&["Records", "Relookup Field Contents"]));
+    assert!(j.click("OK"), "Relookup's confirmation");
+    j.run(3);
+    assert_eq!(stored(&other, "Rate"), ["11", "", "11"]);
+
+    // Import: the target is that file's table; its window, drawn over this
+    // one from here on, has the records too.
+    assert!(j.menu(&["Window", "Show Window", "1 orders"]));
+    j.run(6);
+    assert_eq!(in_window(&mut j).0, ["301", "301", "301"]);
+    let csv = b"Cust,Amount\r\n5,900\r\n6,901\r\n".to_vec();
+    j.h.state_mut().start_import("in.csv".into(), csv);
+    j.run(3);
+    assert!(j.click("Data list"), "the Data list's menu");
+    assert!(j.click("Use as field names"));
+    assert!(j.click("Arrange by list"));
+    assert!(j.click("Matching names"));
+    let all = j.h.query_all_by_label("Import").map(|n| n.rect());
+    let b = all.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+    press(&mut j.h, b.center());
+    j.run(4);
+    assert!(j.app().error.is_none(), "{:?}", j.app().error);
+    let all = ["301", "301", "301", "900", "901"];
+    assert_eq!(amounts(&other), all);
+    assert_eq!(in_window(&mut j).0, all);
+    let a = j.h.state_mut();
+    assert_eq!(a.found(a.on(table)).len(), 2, "the records added");
+    assert!(!a.dirty && !a.foreign_pending());
+
+    assert_eq!(std::fs::read(&main).unwrap(), own, "Main was written");
+    j.finish();
+}
+
+/// Records that fail the other file's validation, or one open in that
+/// file's window: the replacement is refused whole.
+#[test]
+fn a_bulk_replacement_is_validated_by_the_other_file() {
+    let (mut j, main, other) = start("ext_bulk_valid", Some(orders_with_options()));
+    let table = on_orders(&mut j, &main);
+    let code = {
+        let t = j.db().table(table).unwrap();
+        t.field_by_name("Code").unwrap().id
+    };
+    let before = std::fs::read(&other).unwrap();
+    for (text, ok) in [("long", false), ("abc", true)] {
+        let with = engine::replace::ReplaceWith::Value(text.into());
+        let done = j.h.state_mut().bulk_foreign(table, &[0, 1], true, |db| {
+            let _ = engine::replace::replace_field_contents(db, table, &[0, 1], code, &with, true);
+        });
+        assert_eq!(done, ok, "{text}");
+        assert_eq!(j.app().messages.is_empty(), ok, "{text}");
+        assert_eq!(std::fs::read(&other).unwrap() == before, !ok, "{text}");
+        assert!(!j.app().foreign_pending());
+        j.h.state_mut().messages.clear();
+    }
+    assert_eq!(stored(&other, "Code"), ["abc", "abc", ""]);
+
+    assert!(j.menu(&["Window", "Show Window", "1 orders"]));
+    j.run(6);
+    let a = window(&mut j, "orders");
+    let d = a.doc.as_mut().unwrap();
+    let t = d.db.tables[0].id;
+    d.db.set_values(t, 1, &[(code, "own".into())]);
+    (a.dirty, a.editing) = (true, Some((t, 1)));
+    j.run(3);
+    let before = std::fs::read(&other).unwrap();
+    let app = j.h.state_mut();
+    let done = app.bulk_foreign(table, &[0, 1], true, |_| panic!("the record is open"));
+    assert!(!done);
+    let alert = "already being modified in a different window";
+    assert!(j.app().messages[0].1.contains(alert));
+    assert_eq!(std::fs::read(&other).unwrap(), before);
+    assert!(window(&mut j, "orders").commit(), "that edit goes on");
+    j.run(4);
+    assert_eq!(stored(&other, "Code"), ["abc", "own", ""]);
+    j.finish();
+}
+
+/// Insert › File… into a container of the other file: pending until the
+/// commit, dropped by Revert Record, written to that file alone.
+#[test]
+fn a_file_goes_into_another_files_container() {
+    let (mut j, main, other) = start("ext_container", Some(orders_with_options()));
+    let table = on_orders(&mut j, &main);
+    put_field(&mut j, "Doc", 120.0);
+    j.h.state_mut().flush();
+    let (own, before) = (
+        std::fs::read(&main).unwrap(),
+        std::fs::read(&other).unwrap(),
+    );
+    let drop_file = |j: &mut J, data: &[u8]| {
+        let shown = container::shown(&j.h.ctx);
+        let (r, _) = shown.first().copied().expect("the container is drawn");
+        j.h.hover_at(r.center());
+        j.h.run_steps(1);
+        let f = crate::ui_tests::Dropped("note.txt".into(), data.to_vec());
+        j.h.input_mut().dropped_files.push(std::sync::Arc::new(f));
+        j.h.run_steps(3);
+        assert!(j.app().foreign_pending(), "{:?}", j.app().messages);
+        assert_eq!(j.app().editing, Some((table, 0)));
+        assert!(!j.app().dirty);
+    };
+    let holds = |j: &J| {
+        let doc = j.db().table(table).unwrap().field_by_name("Doc").unwrap();
+        !j.db().value(table, 0, doc.id).is_empty()
+    };
+    drop_file(&mut j, b"one");
+    assert!(holds(&j));
+    assert_eq!(std::fs::read(&other).unwrap(), before);
+    j.h.state_mut().revert_record();
+    j.run(3);
+    assert!(!j.app().foreign_pending());
+    assert!(!holds(&j), "the file stays after the revert");
+    drop_file(&mut j, b"two");
+    assert!(j.h.state_mut().commit(), "{:?}", j.app().alert);
+    j.run(2);
+    let db = Database::load(&fmp12::File::open(&other).unwrap()).unwrap();
+    let doc = db.tables[0].field_by_name("Doc").unwrap().id;
+    match db.value(db.tables[0].id, 0, doc) {
+        calc::Value::Container(c) => assert_eq!((&*c.name, &*c.data), ("note.txt", &b"two"[..])),
+        v => panic!("{v:?}"),
+    }
+    assert_eq!(std::fs::read(&main).unwrap(), own, "Main was written");
     j.finish();
 }
 

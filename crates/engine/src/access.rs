@@ -393,7 +393,7 @@ impl Database {
     }
 
     /// « Records via this layout » of [`crate::Access::layout`].
-    fn through(&self) -> u8 {
+    pub(crate) fn through(&self) -> u8 {
         self.access
             .layout
             .map_or(security::MODIFIABLE, |l| self.layout_records(l))

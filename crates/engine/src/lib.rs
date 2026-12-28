@@ -1735,6 +1735,9 @@ impl Database {
     /// store (once per distinct content, as FileMaker keeps it) and the
     /// text refers to it; anything else as [`stored_text`].
     pub fn store_value(&mut self, table: u32, field: u32, v: &Value) -> String {
+        if let (Value::Container(_), Some(_)) = (v, self.origin_of(table)) {
+            return self.store_foreign(table, field, v);
+        }
         let loc = self.locale.clone();
         let Some(t) = self.tables.iter_mut().find(|t| t.id == table) else {
             return stored_text(v, &loc);
@@ -2337,6 +2340,9 @@ impl Database {
     /// value again in each of `records`; records that change get their
     /// modification stamps.
     pub fn relookup(&mut self, table: u32, records: &[usize], field: u32) {
+        if self.foreign(table).is_some() {
+            return self.relookup_foreign(table, records, field);
+        }
         for &r in records {
             if !self.can(Action::Edit, table, Some(r)) {
                 self.access.denied = Some(RECORD_DENIED);
@@ -2531,19 +2537,7 @@ impl Database {
     /// (table, record id).
     pub fn delete_records(&mut self, table: u32, records: &[usize]) -> Vec<(u32, u32)> {
         if self.foreign(table).is_some() {
-            // One at a time: that file's cascades move, or take, the others.
-            let ids: Vec<u32> = self.table(table).map_or_else(Vec::new, |t| {
-                let of = records.iter().filter_map(|&r| t.records.get(r));
-                of.map(|r| r.id).collect()
-            });
-            let mut gone = Vec::new();
-            for id in ids {
-                let at = |t: &Table| t.records.iter().position(|r| r.id == id);
-                if let Some(r) = self.table(table).and_then(at) {
-                    gone.extend(self.delete_one_foreign(table, r));
-                }
-            }
-            return gone;
+            return self.delete_foreign(table, records);
         }
         let n = self.table(table).map_or(0, |t| t.records.len());
         let records: Vec<usize> = records.iter().copied().filter(|&r| r < n).collect();
@@ -2551,34 +2545,6 @@ impl Database {
             .into_iter()
             .map(|(t, _, id)| (t, id))
             .collect()
-    }
-
-    /// [`Self::delete_records`] for one record of another file's table.
-    fn delete_one_foreign(&mut self, table: u32, record: usize) -> Vec<(u32, u32)> {
-        if !self.can(Action::Delete, table, Some(record)) {
-            self.access.denied = Some(RECORD_DENIED);
-            return Vec::new();
-        }
-        // Refused where a relationship of this file would delete its
-        // records too: the two files could not be saved as one.
-        let _file = access::ForFile::enter();
-        let cascades = self.relationships.iter().any(|rel| {
-            [
-                (rel.left, rel.right, rel.right_cascade_delete()),
-                (rel.right, rel.left, rel.left_cascade_delete()),
-            ]
-            .into_iter()
-            .any(|(a, b, delete)| {
-                delete
-                    && self.table_of(a).is_some_and(|x| x.id == table)
-                    && !self.hop(a, &[record], b, rel).is_empty()
-            })
-        });
-        if cascades {
-            self.access.denied = Some(RECORD_DENIED);
-            return Vec::new();
-        }
-        self.delete_foreign(table, record)
     }
 
     /// Those of `records` (indexes) of `table` the account may delete, with
@@ -2589,7 +2555,10 @@ impl Database {
         let mut out: Vec<usize> = records.iter().copied().filter(|&r| may(table, r)).collect();
         // Another file has its own account.
         let full = self.full_access();
-        if full && self.external.is_empty() || self.foreign(table).is_some() {
+        if self.foreign(table).is_some() {
+            return self.deletable_foreign(table, &out);
+        }
+        if full && self.external.is_empty() {
             return out;
         }
         let free = |rs: &[usize]| {
@@ -2794,6 +2763,18 @@ impl Database {
             for (r, v) in reps {
                 rec.values.insert(rep_key(u32::from(f), u32::from(r)), v);
             }
+        }
+    }
+
+    /// Sets the next serial number of `field`, if it has them.
+    pub fn set_next_serial(&mut self, table: u32, field: u32, next: String) {
+        if self.foreign(table).is_some() {
+            self.change_serial_foreign(table, field, next);
+        } else if let Some(f) = (self.tables.iter_mut().find(|t| t.id == table))
+            .and_then(|t| t.fields.iter_mut().find(|f| f.id == field))
+            .filter(|f| f.def.auto_serial())
+        {
+            f.def.serial_next = next;
         }
     }
 

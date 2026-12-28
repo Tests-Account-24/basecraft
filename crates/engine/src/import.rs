@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
-use fmp12::schema::{DataType, FieldKind};
+use fmp12::schema::{DataType, FieldKind, Locale};
 use fmstore::runtime::FileSystem;
 use fmstore::textio::FolderOptions;
 
@@ -385,8 +385,24 @@ pub fn import(
     db: &mut Database,
     table: u32,
     found: &[usize],
+    rows: Vec<Vec<String>>,
+    opts: &Options,
+) -> Result<Report, String> {
+    if db.foreign(table).is_some() {
+        return db.import_foreign(table, found, rows, opts);
+    }
+    import_from(db, table, found, rows, opts, None)
+}
+
+/// [`import`] into a table of `db` itself; `from`: the formats of the
+/// other file that imports into this one.
+pub(crate) fn import_from(
+    db: &mut Database,
+    table: u32,
+    found: &[usize],
     mut rows: Vec<Vec<String>>,
     opts: &Options,
+    from: Option<&Locale>,
 ) -> Result<Report, String> {
     let t = db.table(table).ok_or("no such table")?;
     let header = if opts.first_row_names && !rows.is_empty() {
@@ -454,14 +470,13 @@ pub fn import(
     // the rows that match would tell its values.
     let access = |f: u32| db.field_access(table, f);
     let fixed: BTreeSet<u32> = (targets.iter().flatten().map(|x| x.0))
-        .filter(|&f| access(f) != fmp12::security::MODIFIABLE)
+        .filter(|&f| access(f) != fmp12::security::MODIFIABLE || from.is_some() && t.is_global(f))
         .collect();
     let no_access = |&f: &u32| access(f) == fmp12::security::NO_ACCESS;
     let denied = if match_ids.iter().any(no_access) {
         Some(crate::FIELD_DENIED)
     } else {
-        (db.foreign(table).is_some() || adds && !db.can(crate::Action::Create, table, None))
-            .then_some(crate::RECORD_DENIED)
+        (adds && !db.can(crate::Action::Create, table, None)).then_some(crate::RECORD_DENIED)
     };
     if denied.is_some() {
         db.access.denied = denied;
@@ -510,7 +525,8 @@ pub fn import(
     if rows.iter().any(|r| targets.iter().zip(r).any(beyond)) {
         return Err(TOO_MANY_REPETITIONS.into());
     }
-    let loc = db.locale.clone();
+    let own = db.locale.clone();
+    let loc = from.unwrap_or(&own).clone();
     let mut report = Report::default();
     let mut known = db.known(table);
     // Update mode: the found set's positions by match values, in order, so
@@ -550,7 +566,7 @@ pub fn import(
                 .filter(|_| col == 0 && dt == DataType::Container);
             let mut texts = Vec::new();
             for p in v.split(GROUP_SEPARATOR).take(reps as usize) {
-                texts.push(match picture {
+                let text = match picture {
                     Some((name, data)) => {
                         let c = calc::value::Container {
                             name: name.clone(),
@@ -565,6 +581,10 @@ pub fn import(
                         crate::odbc::entry(p, dt, &loc)
                     }
                     None => convert(p, dt, opts.format, &loc),
+                };
+                texts.push(match picture {
+                    None if own != loc => crate::external::typed_for(&text, dt, &loc, &own),
+                    _ => text,
                 });
             }
             values.push((f, reps, texts));

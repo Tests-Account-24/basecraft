@@ -620,11 +620,24 @@ impl Engine {
         } else {
             Vec::new()
         };
-        if host.db().foreign(tid).is_some() {
-            return Err(engine::RECORD_DENIED);
+        let foreign = host.db().foreign(tid).is_some();
+        let mut rep = engine::import::Report::default();
+        let import = |host: &mut dyn Host, found: &[usize]| -> Result<(), u32> {
+            rep = engine::import::import(host.db(), tid, found, rows, &opts)
+                .map_err(|_| error::UNAVAILABLE)?;
+            Ok(())
+        };
+        if foreign {
+            // The rows that fail a field validated « always » are left out
+            // by the import; the other rules refuse none, as in this file.
+            let touched = match opts.mode {
+                engine::import::Mode::Add => &[][..],
+                _ => &found,
+            };
+            self.bulk_foreign(host, tid, touched, true, |_, host| import(host, &found))?;
+        } else {
+            import(host, &found)?;
         }
-        let rep = engine::import::import(host.db(), tid, &found, rows, &opts)
-            .map_err(|_| error::UNAVAILABLE)?;
         if tid == table {
             let w = host.window();
             w.found = rep.found.into();

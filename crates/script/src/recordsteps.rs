@@ -224,7 +224,7 @@ impl Recs<'_> {
         // another record by now.
         if !cascade || r >= t.records.len() {
             self.drop_missing();
-        } else if let Err(code) = self.e.delete_foreign(self.host, table, r) {
+        } else if let Err(code) = self.e.delete_foreign(self.host, table, &[r]) {
             self.host.db().access.denied = Some(code);
         }
         Ok(())
