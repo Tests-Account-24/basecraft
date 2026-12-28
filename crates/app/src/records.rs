@@ -5055,8 +5055,10 @@ mod tests {
         if skip {
             let row = j.text_rect("ClientName").expect("its row");
             let near = |r: &egui::Rect| (r.center().y - row.center().y).abs() < 8.0;
-            let mut arrows = j.h.query_all_by_label("Import").map(|n| n.rect());
-            let at = arrows.rfind(near).expect("its arrow").center();
+            let arrows: Vec<_> = (j.h.query_all_by_label("Import"))
+                .map(|n| n.rect())
+                .collect();
+            let at = arrows.into_iter().rfind(near).expect("its arrow").center();
             crate::journey_tests::press(&mut j.h, at);
             j.run(2);
             assert!(j.click("Don't import this field"));
