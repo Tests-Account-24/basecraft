@@ -1476,7 +1476,9 @@ fn merge_rules(base: &mut Block, over: &Block) {
 /// `{1: key, 2: rules, 3: class}`. Key `21` and a compiled `16` alike.
 fn merge_style(top: &mut Block, key: &str, class: u64, rules: &Block) {
     let (n, found, new) = if key.is_empty() {
-        let found = find_nested(top, 1, |b| b.int(1) == Some(class));
+        // Two classes: a text inside a part, not the part (v1.9 §2.13).
+        let own = |b: &Block| b.int(1) == Some(class) && b.all(1).count() == 1;
+        let found = find_nested(top, 1, own);
         (1, found, vec![(1, Value::Int(class))])
     } else {
         let is = |b: &Block| is_text(b, 1, key) && b.int(3) == Some(class);
@@ -1703,6 +1705,18 @@ mod tests {
         user: "user1ab",
         account: "Admin",
     };
+
+    /// LAY-04 v1.9 §2.13: a default changed is the class's own record, not
+    /// the one of a text inside that part (`[32, 70]`).
+    #[test]
+    fn a_parts_default_is_not_its_texts() {
+        let rules = Block(vec![(9, Value::Int(1))]);
+        let text = Block(vec![(1, Value::Int(32)), (1, Value::Int(70))]);
+        let mut top = Block(vec![(1, nested(&text))]);
+        merge_style(&mut top, "", 32, &rules);
+        assert_eq!(top.0.len(), 2);
+        assert!(top.0.contains(&(1, nested(&text))));
+    }
 
     /// LAY-04 v1.4 T26: key `21` = `1A 15 0A 11` + the 17-byte key +
     /// `18 36`, read back; a second deletion is appended.

@@ -417,10 +417,12 @@ fn merge(to: &mut Rules, over: Rules) {
 impl Theme {
     /// Decodes the compiled style message: repeated 1 = default style
     /// `{1: type, 2: rules}`, repeated 2 = named style `{1: name, 2: rules, 3: type}`.
+    /// A default with two types (`[32, 70]`, a text in a header; LAY-04 v1.9
+    /// §2.13) is not the first one's own: left out.
     pub fn parse_styles(b: &[u8]) -> BTreeMap<(u32, String), Rules> {
         let m = Msg::parse(b).unwrap_or_default();
         let mut out = BTreeMap::new();
-        for e in m.msgs(1) {
+        for e in m.msgs(1).filter(|e| e.all(1).count() < 2) {
             let r = e.bytes(2).map(rules).unwrap_or_default();
             out.insert((e.uint(1).unwrap_or(0) as u32, String::new()), r);
         }
@@ -853,6 +855,22 @@ pub fn with_object_type(style_raw: &[u8], ty: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LAY-04 v1.9 §2.13: the header's fill (32) is not lost to the record
+    /// of a text in a header (`[32, 70]`), before or after it.
+    #[test]
+    fn a_parts_fill_is_not_its_texts() {
+        let fill = rule(1, 1, &[prop(7, 5, &rgba([0.2, 0.2, 0.2, 1.0]))]);
+        let text = rule(1, 1, &[prop(70, 5, &rgba([1.0; 4]))]);
+        let own = ld(1, &[vi(1, 32), ld(2, &fill)].concat());
+        let inner = ld(1, &[vi(1, 32), vi(1, 70), ld(2, &text)].concat());
+        for b in [[own.clone(), inner.clone()], [inner, own]] {
+            let s = Theme::parse_styles(&b.concat());
+            let p = &s[&(32, String::new())][&(SELF, NORMAL)];
+            assert!(p.contains_key(&7) && !p.contains_key(&70));
+            assert_eq!(s.len(), 1);
+        }
+    }
 
     /// Protobuf length-delimited field.
     fn ld(field: u32, body: &[u8]) -> Vec<u8> {
