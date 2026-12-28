@@ -1070,7 +1070,7 @@ impl Database {
             privilege_sets: fmp12::security::privilege_sets(file)?,
             locale: {
                 let mut l = fmp12::schema::locale(file)?;
-                l.elements = format::read_elements(file.bytes(), l.language);
+                l.elements = format::read_elements(file.bytes(), l.language).or(l.elements);
                 l
             },
             data_entry: fmstore::file_options::read_data_entry(file.bytes())
@@ -1261,6 +1261,12 @@ impl Database {
             }
             t.next_record_id = t.next_record_id.max(old.next_record_id);
         }
+        // The values in memory were read in these.
+        let formats = std::mem::take(&mut fresh.locale.formats);
+        fresh.locale = fmp12::schema::Locale {
+            formats,
+            ..self.locale.clone()
+        };
         fresh.visited = std::mem::take(&mut self.visited);
         fresh.external_lists = std::mem::take(&mut self.external_lists);
         fresh.external = std::mem::take(&mut self.external);
@@ -1792,6 +1798,11 @@ impl Database {
                 .map_err(fmp12::Error::Record)?;
         }
         let mut out = self.save_security(out)?;
+        // The formats the values are in, for every other computer.
+        if self.locale.adopted {
+            fmp12::schema_edit::write_locale(&mut out, self.file_locale())
+                .map_err(|e| fmp12::Error::Record(e.into()))?;
+        }
         // Nodes BaseCraft 0.1.0 and 0.1.1 left undeclared. A damaged file
         // where that cannot be done is saved as it is.
         if !declared {

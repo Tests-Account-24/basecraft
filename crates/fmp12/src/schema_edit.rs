@@ -3293,19 +3293,42 @@ pub fn new_file_in(table: &str, el: &fmlocale::LocaleElements) -> Result<Vec<u8>
 
 static BLANK: &[u8] = include_bytes!("../assets/blank.fmp12");
 
+/// The `[2]` key 13 of a file of formats `el`; what is not known of it is
+/// the blank file's.
+pub fn locale_block(el: &fmlocale::LocaleElements) -> Option<Vec<u8>> {
+    use fmstore::locale_data::{KEY, LocaleData, NODE};
+    let blank = fmstore::tree::lookup(BLANK, &[vec![NODE]], &[KEY]).ok()??;
+    LocaleData::of(el).encode(u32::try_from(el.id_num).unwrap_or(21), &blank)
+}
+
+/// Gives a file that holds no formats those of `el` (`[2]` key 13). Its data
+/// formats (key 134) are left: 🔸 what FileMaker does with them is not known.
+pub fn write_locale(
+    bytes: &mut Vec<u8>,
+    el: &fmlocale::LocaleElements,
+) -> Result<(), fmstore::update::UpdateError> {
+    use fmstore::locale_data::{KEY, NODE};
+    if fmstore::tree::lookup(bytes, &[vec![NODE]], &[KEY])?.is_some() {
+        return Ok(());
+    }
+    if let Some(v) = locale_block(el) {
+        let key = fmstore::tree::ItemKey::value(vec![vec![NODE], vec![KEY]]);
+        fmstore::update::put(bytes, key, v, storage())?;
+    }
+    Ok(())
+}
+
 /// Writes the formats `el` in new file `bytes`: its locale (`[2]` key 13)
 /// and, in the data formats new field objects take (key 134, FORMAT.md §9),
 /// the separators, the currency symbol and the leading zeros of dates. The
 /// Boolean texts stay the blank file's.
 fn set_formats(bytes: &mut Vec<u8>, el: &fmlocale::LocaleElements) -> Result<(), EditError> {
-    use fmstore::locale_data::{KEY, LocaleData, NODE};
+    use fmstore::locale_data::{KEY, NODE};
     let bad = |e: &dyn std::fmt::Debug| EditError::Invalid(format!("regional formats: {e:?}"));
     let read = |bytes: &[u8], key: u8| {
         let v = fmstore::tree::lookup(bytes, &[vec![NODE]], &[key]).map_err(|e| bad(&e))?;
         v.ok_or_else(|| bad(&key))
     };
-    let language = u32::try_from(el.id_num).unwrap_or(21);
-    let locale = LocaleData::of(el).encode(language, &read(bytes, KEY)?);
     let mut formats = read(bytes, 134)?;
     let mut put = |at: usize, len: usize, text: &str| {
         let units = text.encode_utf16().chain(std::iter::repeat(0));
@@ -3325,7 +3348,7 @@ fn set_formats(bytes: &mut Vec<u8>, el: &fmlocale::LocaleElements) -> Result<(),
         b.copy_from_slice(&[u8::from(el.pad_month), u8::from(el.pad_day)]);
     }
     for (key, v) in [
-        (KEY, locale.ok_or_else(|| bad(&el.id_str))?),
+        (KEY, locale_block(el).ok_or_else(|| bad(&el.id_str))?),
         (134, formats),
     ] {
         let key = fmstore::tree::ItemKey::value(vec![vec![NODE], vec![key]]);

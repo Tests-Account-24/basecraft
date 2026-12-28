@@ -69,6 +69,12 @@ fn computers() -> Vec<(&'static str, Known)> {
     ]
 }
 
+/// The computer's formats are one for the process: one test at a time.
+fn turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// What `computer` is once it opens `db`'s file.
 fn sit_at(computer: Known, db: &Database) {
     set_computer_locale(computer);
@@ -83,6 +89,7 @@ fn load(bytes: Vec<u8>) -> (Database, fmp12::File) {
 
 #[test]
 fn a_new_file_has_the_computers_formats() {
+    let _turn = turn();
     for (who, computer) in computers() {
         set_computer_locale(computer);
         let bytes = new_file("T").unwrap();
@@ -131,14 +138,6 @@ fn a_new_file_has_the_computers_formats() {
                 "{who}"
             );
         }
-        // A clone keeps them (elsewhere too).
-        let clone = fmstore::copies::save_copy(&bytes, fmstore::copies::CopyKind::Clone).unwrap();
-        set_computer_locale(Some(fmlocale::fr_custom()));
-        assert_eq!(
-            held(load(clone).0.file_locale()),
-            held(want),
-            "{who}: clone"
-        );
     }
     // The French one is the blank file as FileMaker made it.
     let block = |el| {
@@ -156,6 +155,7 @@ fn a_new_file_has_the_computers_formats() {
 /// 11 others.
 #[test]
 fn what_is_typed_is_the_same_value_everywhere() {
+    let _turn = turn();
     let all = computers();
     assert_eq!(all.len(), 12);
     for (who, computer) in &all {
@@ -290,4 +290,119 @@ fn what_is_typed_is_the_same_value_everywhere() {
         assert_eq!(engine::find(&db, t, &[one]).unwrap(), hits, "{criterion}");
     }
     set_computer_locale(Some(fmlocale::fr_fr()));
+}
+
+fn clone_of(bytes: &[u8]) -> Vec<u8> {
+    let clone = fmstore::copies::save_copy(bytes, fmstore::copies::CopyKind::Clone).unwrap();
+    assert_eq!(locale_of(&clone), None);
+    clone
+}
+
+/// `[2]` key 13.
+fn locale_of(bytes: &[u8]) -> Option<Vec<u8>> {
+    fmstore::tree::lookup(bytes, &[vec![2]], &[13]).unwrap()
+}
+
+/// A file with a number, a date and a global number `G`, of French formats.
+fn number_and_date() -> (Vec<u8>, u32, u32, u32, u32) {
+    let (mut db, mut file) = load(new_file_in("T", fmlocale::fr_fr()).unwrap());
+    let t = db.tables[0].id;
+    let mut add = |spec: FieldSpec| db.add_field(&mut file, t, &spec).unwrap();
+    let n = add(FieldSpec::new("N", DataType::Number));
+    let d = add(FieldSpec::new("D", DataType::Date));
+    let mut global = FieldSpec::new("G", DataType::Number);
+    global.storage.global = true;
+    let g = add(global);
+    (db.save(&file).unwrap(), t, n, d, g)
+}
+
+/// STO-07 §2.5: a clone holds no formats. It takes those of the computer
+/// that opens it, written at the first save: what is typed there is the same
+/// on every other computer.
+#[test]
+fn a_clone_takes_the_formats_of_the_computer_that_opens_it() {
+    let _turn = turn();
+    let (source, t, n, d, g) = number_and_date();
+    let clone = clone_of(&source);
+    let all = computers();
+    for (who, computer) in &all {
+        set_computer_locale(*computer);
+        let (mut db, mut file) = load(clone.clone());
+        sit_at(*computer, &db);
+        let here = computer.unwrap_or(fmlocale::iso());
+        assert_eq!(db.file_locale(), here, "{who}");
+        assert!(!db.formats_differ(), "{who}");
+        // Opening it writes nothing.
+        assert_eq!(file.bytes(), clone, "{who}");
+        let (number, date) = match *who {
+            "Germany" => ("1,5".to_string(), "03.04.2026".to_string()),
+            _ => {
+                let mut day = ["03", "04"];
+                if here.date_order != O::Dmy {
+                    day.reverse();
+                }
+                let sep = here.date_sep.to_string();
+                let day = match here.date_order {
+                    O::Ymd => ["2026", day[0], day[1]].join(&sep),
+                    _ => [day[0], day[1], "2026"].join(&sep),
+                };
+                (format!("1{}5", here.decimal_sep), day)
+            }
+        };
+        let r = db.new_record(t).unwrap();
+        let typed = [(n, &number), (d, &date)];
+        let typed = typed.map(|(f, s)| (f, db.entered_text(t, f, s).unwrap()));
+        db.set_values(t, r, &typed);
+        // A field defined before the first save changes nothing of it.
+        db.add_field(&mut file, t, &FieldSpec::new("X", DataType::Text))
+            .unwrap();
+        let saved = db.save(&file).unwrap();
+        assert_eq!(fmstore::update::check_layout(&saved).unwrap(), [], "{who}");
+        assert!(locale_of(&saved).is_some(), "{who}");
+        let want = [
+            Value::Number(calc::num::parse("1.5").unwrap()),
+            Value::Date(calc::value::day_number(2026, 4, 3)),
+        ];
+        for (there, other) in &all {
+            set_computer_locale(*other);
+            let (db, file) = load(saved.clone());
+            sit_at(*other, &db);
+            for (f, want) in [n, d].iter().zip(&want) {
+                assert_eq!(db.value(t, r, *f).plain_ref(), want, "{who}, then {there}");
+            }
+            // Its formats are its own from now on.
+            let again = db.save(&file).unwrap();
+            assert_eq!(locale_of(&again), locale_of(&saved), "{who}, then {there}");
+        }
+    }
+
+    // With a record, or a global another reading would change, and no
+    // formats: as before, US English, whatever the computer, and saved so.
+    set_computer_locale(Some(fmlocale::fr_fr()));
+    let (mut db, file) = load(source.clone());
+    let r = db.new_record(t).unwrap();
+    db.set_values(t, r, &[(n, "1.5".into())]);
+    let mut old = db.save(&file).unwrap();
+    let key = fmstore::tree::ItemKey::value(vec![vec![2], vec![13]]);
+    fmstore::update::delete(&mut old, &key, Default::default()).unwrap();
+    let mut with_global = clone.clone();
+    let field = u16::try_from(g).unwrap();
+    fmstore::records::write_global(&mut with_global, t, field, "1.5", Default::default()).unwrap();
+    for bytes in [old, with_global] {
+        for (_, computer) in &all {
+            set_computer_locale(*computer);
+            let (mut db, file) = load(bytes.clone());
+            assert_eq!(db.locale.language, 21);
+            let r = db.new_record(t).unwrap();
+            db.set_values(t, r, &[(n, "2.5".into())]);
+            let saved = db.save(&file).unwrap();
+            assert_eq!(locale_of(&saved), None);
+            assert_eq!(load(saved).0.locale.language, 21);
+        }
+    }
+    // A whole global number reads the same everywhere.
+    let mut whole = clone;
+    fmstore::records::write_global(&mut whole, t, field, "12", Default::default()).unwrap();
+    set_computer_locale(Some(fmlocale::fr_fr()));
+    assert_eq!(load(whole).0.file_locale(), fmlocale::fr_fr());
 }

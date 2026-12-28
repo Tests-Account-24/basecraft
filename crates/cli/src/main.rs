@@ -135,7 +135,7 @@ impl Doc {
         }
         // Criteria are read, and scripts run, in the file's formats.
         // ponytail: one for the process, the last file opened's.
-        calc::functions::set_computer_locale(Some(db.file_locale()));
+        calc::functions::set_system_locale(db.file_locale());
         Ok(Doc {
             path: path.to_string(),
             file,
@@ -929,10 +929,11 @@ fn main_inner() -> Res<Json> {
         let (cmd, rest) = args.split_first().ok_or("usage: basecraft-cli <command> --remote https://host/Database --account A --password-env VAR …")?;
         return hosted::run(&c, cmd, rest);
     }
-    if matches!(args.first().map(String::as_str), Some("mcp" | "new-file")) {
-        // `open` replaces the computer's formats by the file's.
-        calc::functions::read_system_locale();
-        let _ = schema::FORMATS.set(calc::functions::system_locale());
+    // The formats of the files made here, and of those that hold none.
+    calc::functions::read_system_locale();
+    if calc::functions::computer_locale().is_none() {
+        // Values are read in the file's formats, not guessed ([`Doc::open`]).
+        calc::functions::set_computer_locale(Some(calc::functions::system_locale()));
     }
     if args.first().map(String::as_str) == Some("mcp") {
         mcp::serve(args.get(1).map(String::as_str), login.as_ref())?;
