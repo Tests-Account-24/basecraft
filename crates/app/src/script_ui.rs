@@ -267,18 +267,15 @@ impl App {
                     pages: *pages,
                     ..PrintChoice::of_pdf_source(*source)
                 };
-                self.save_pdf_as(ctx, path.as_deref(), *dialog, *append, &c);
-                Some(Answer::Continue)
+                Some(self.save_pdf_as(ctx, path.as_deref(), *dialog, *append, &c))
             }
             UiRequest::SaveExcel { path, dialog } => {
                 let bytes = self.excel_bytes()?;
-                self.write_output(ctx, path.as_deref(), *dialog, "xlsx", bytes);
-                Some(Answer::Continue)
+                Some(self.write_output(ctx, path.as_deref(), *dialog, "xlsx", bytes))
             }
             UiRequest::ExportField { path, text } => {
                 let bytes = text.replace('\r', "\r\n").into_bytes();
-                self.write_output(ctx, path.as_deref(), path.is_none(), "txt", bytes);
-                Some(Answer::Continue)
+                Some(self.write_output(ctx, path.as_deref(), path.is_none(), "txt", bytes))
             }
             // A stored path in the file's folder is used with no dialog.
             UiRequest::SaveCopy {
@@ -289,7 +286,12 @@ impl App {
                 let target = self.stored_target(path.as_deref(), *folders);
                 let kind = fmstore::copies::CopyKind::from_param(*kind)
                     .unwrap_or(fmstore::copies::CopyKind::Copy);
+                let before = self.error.take();
                 self.save_to(ctx, true, target, kind, true);
+                if self.error.is_some() {
+                    return Some(Answer::Failed(script::files::FILE_WRITE));
+                }
+                self.error = before;
                 Some(Answer::Continue)
             }
             // An XML or ODBC source: its dialog, filled with the step's
@@ -366,8 +368,7 @@ impl App {
             // Print PDF and Close PDF without a path: saved where the user
             // says (BaseCraft prints to PDF).
             UiRequest::PdfDocument { path, data, .. } => {
-                self.write_output(ctx, path.as_deref(), true, "pdf", data.clone());
-                Some(Answer::Continue)
+                Some(self.write_output(ctx, path.as_deref(), true, "pdf", data.clone()))
             }
             UiRequest::Arrange(how) => {
                 self.arrange_windows(ctx, *how);
@@ -676,7 +677,7 @@ impl App {
         dialog: bool,
         append: bool,
         c: &PrintChoice,
-    ) {
+    ) -> Answer {
         #[cfg(not(target_arch = "wasm32"))]
         let existing = append
             .then(|| {
@@ -690,8 +691,9 @@ impl App {
             let _ = append;
             None
         };
-        if let Some(b) = self.pdf_bytes_as(existing.as_deref(), c) {
-            self.write_output(ctx, path, dialog, "pdf", b);
+        match self.pdf_bytes_as(existing.as_deref(), c) {
+            Some(b) => self.write_output(ctx, path, dialog, "pdf", b),
+            None => Answer::Continue,
         }
     }
 
@@ -1039,7 +1041,9 @@ impl App {
 
     /// Writes a script's output file: next to the open file when the step
     /// names a plain relative `file:` path and has no dialog; otherwise a
-    /// save dialog (a download in the browser) asks where.
+    /// save dialog (a download in the browser) asks where. The answer is
+    /// the step's: Cancel is 1, a file that can't be written 800 (SCR-23
+    /// P14; 🔸 the other output steps).
     fn write_output(
         &mut self,
         ctx: &egui::Context,
@@ -1047,7 +1051,7 @@ impl App {
         dialog: bool,
         ext: &str,
         bytes: Vec<u8>,
-    ) {
+    ) -> Answer {
         let name = self
             .doc
             .as_ref()
@@ -1062,11 +1066,12 @@ impl App {
         {
             if let Err(e) = std::fs::write(dir.join(rel), &bytes) {
                 self.error = Some(e.to_string());
+                return Answer::Failed(script::files::FILE_WRITE);
             }
-            return;
+            return Answer::Continue;
         }
         let _ = (path, dialog);
-        crate::records::save_bytes(ctx, format!("{name}.{ext}"), ext, bytes, &mut self.error);
+        crate::records::save_bytes(ctx, format!("{name}.{ext}"), ext, bytes, &mut self.error)
     }
 }
 

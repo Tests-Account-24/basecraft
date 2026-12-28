@@ -4405,17 +4405,19 @@ pub(crate) fn save_bytes(
     ext: &str,
     bytes: Vec<u8>,
     error: &mut Option<String>,
-) {
+) -> script::Answer {
     let Some(p) = crate::launch::save_file(
         rfd::FileDialog::new()
             .add_filter(ext, &[ext])
             .set_file_name(&name),
     ) else {
-        return;
+        return script::Answer::Cancel;
     };
     if let Err(e) = std::fs::write(p, bytes) {
         *error = Some(e.to_string());
+        return script::Answer::Failed(script::files::FILE_WRITE);
     }
+    script::Answer::Continue
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -4435,6 +4437,7 @@ pub(crate) fn save_bytes(
             let _ = h.write(&bytes).await;
         }
     });
+    script::Answer::Continue
 }
 
 /// APP-12 v1.1 §2.5: the Replace All question, its options line repeating

@@ -116,6 +116,17 @@ pub(crate) fn write_result(r: Result<(), u32>, path: &str) -> Result<Flow, u32> 
     }
 }
 
+/// [`write_result`] of a step's output file: a missing folder is 800, « unable
+/// to create the file on this disk » (SCR-23 P14, SCR-24 E02; 🔸 the
+/// steps other than Close PDF and Export Field Contents).
+pub(crate) fn output_result(r: Result<(), u32>, path: &str) -> Result<Flow, u32> {
+    let r = r.map_err(|e| match e {
+        FILE_MISSING => crate::files::FILE_WRITE,
+        e => e,
+    });
+    write_result(r, path)
+}
+
 /// Text in Write format `charset` (UTF-8 for 2, else UTF-16), a LF after
 /// it when `lf` ([`datasteps::encode_data`]).
 fn encode(text: &str, charset: u16, lf: bool) -> Vec<u8> {
@@ -375,7 +386,7 @@ impl Engine {
                 if r.is_ok() {
                     self.more.pdf = None;
                 }
-                write_result(r, &path)
+                output_result(r, &path)
             }
             CANCEL_PDF => {
                 self.more.pdf = None;
@@ -474,7 +485,8 @@ impl Engine {
             };
             return match v {
                 Value::Container(c) if !c.data.is_empty() => Ok(c.data),
-                _ => Err(err::COMMAND_INVALID),
+                // SCR-23 P15: an empty variable.
+                _ => Err(fmstore::pdfsteps::EMPTY_SOURCE.into()),
             };
         }
         let mut last = FILE_MISSING;

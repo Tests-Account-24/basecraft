@@ -71,7 +71,7 @@ pub mod dataapi;
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::*;
-    use crate::datafiles::{target, variable, write_result};
+    use crate::datafiles::{output_result, target, variable};
 
     /// Option bits (record bytes 24–27).
     const SELECT: u32 = 0x1000;
@@ -148,7 +148,7 @@ mod native {
             match crate::stored_path(&s.raw_params) {
                 Some(path) => {
                     let folders = s.id == SAVE_AS_JSONL && s.options & CREATE_FOLDERS != 0;
-                    write_result(host.file_write(&path, data, folders), &path)
+                    output_result(host.file_write(&path, data, folders), &path)
                 }
                 None if host.save_file(name, data) => Ok(Flow::Next),
                 None => Err(error::USER_CANCELED),

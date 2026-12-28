@@ -576,6 +576,16 @@ fn pdf_documents_as_filemaker() {
         0
     );
     assert_eq!(std::fs::read(dir.join("out.pdf")).unwrap(), merged);
+    // P14: a missing folder is 800, the PDF stays open; P15: an empty
+    // variable is 3.
+    run(&mut e, &mut h, st(CREATE_PDF, 0, 0, None, None, &[]));
+    let close = st(CLOSE_PDF, 0, 0, Some("file:none/x.pdf"), None, &[]);
+    assert_eq!(run(&mut e, &mut h, close), 800);
+    let mut append = st(APPEND_PDF, 0, 0, None, Some("$none"), &[]);
+    let variable = 1u32.to_be_bytes().to_vec();
+    append.raw_params.kv.insert((vec![], 139), variable);
+    assert_eq!(run(&mut e, &mut h, append), 3);
+    run(&mut e, &mut h, st(CANCEL_PDF, 0, 0, None, None, &[]));
     // Print PDF of a missing file: 100.
     assert_eq!(
         run(
@@ -1013,6 +1023,15 @@ fn insert_by_reference() {
         (100, String::new()),
         "R06"
     );
+    // v1.5 R07-R11: no picture by its content: 735, stored as a file.
+    std::fs::write(src.join("no.png"), b"no picture").unwrap();
+    let rel = format!("../{src_name}/no.png");
+    let abs = fm(src.join("no.png"));
+    assert_eq!(
+        insert(&mut h, 56, &format!("image:{rel}")),
+        (735, format!("file:{rel}\rfile{plat}:{abs}")),
+        "R07"
+    );
     let _ = std::fs::remove_dir_all(&src);
 }
 
@@ -1052,6 +1071,15 @@ fn stored_file_type_and_character_sets() {
     assert_eq!(run(&mut e, &mut h, export("file:o3.csv", b"TABS", 1)), 0);
     let o3 = std::fs::read(dir.join("o3.csv")).unwrap();
     assert!(o3.starts_with(b"Ann?\r\nBob\r\n"), "{o3:?}");
+    // IO-02 X11: type codes FileMaker does not know: 800, no file.
+    for code in [b"XLSX", b"XLXS", b"XL97", b"EXCL"] {
+        let exp = export("file:o4.csv", code, 0);
+        assert_eq!(run(&mut e, &mut h, exp), 800);
+        assert!(!dir.join("o4.csv").exists());
+    }
+    // A missing folder: 800, as Close PDF and Export Field Contents.
+    let exp = export("file:none/o5.csv", b"COMS", 0);
+    assert_eq!(run(&mut e, &mut h, exp), 800);
     // Import: COMS from a .txt file splits at commas and drops quotes.
     std::fs::write(dir.join("in.txt"), "\"Eve\",50\r\n").unwrap();
     let mut imp = st(35, 0x80, 1, Some("file:in.txt"), None, &[]);

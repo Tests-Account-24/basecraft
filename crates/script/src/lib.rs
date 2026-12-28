@@ -80,6 +80,10 @@ pub mod error {
     pub const LAYOUT_MISSING: u32 = 105;
     /// Go to Object, Set Web Viewer: no object of that name (FileMaker 26).
     pub const OBJECT_MISSING: u32 = 116;
+    /// Sort Records by a field of no access (FileMaker 26).
+    pub const SORT_DENIED: u32 = 204;
+    /// Insert Picture by reference of a file that is no picture.
+    pub const NOT_A_PICTURE: u32 = 735;
     pub const NO_CRITERIA: u32 = 400;
     pub const NO_MATCH: u32 = 401;
 }
@@ -988,6 +992,8 @@ pub enum Answer {
     Dialog(DialogAnswer),
     Continue,
     Cancel,
+    /// The request failed: the step's error code.
+    Failed(u32),
     /// A value for a [`UiRequest`] (index value, folder path).
     Text(String),
 }
@@ -1632,6 +1638,21 @@ pub(crate) fn may_insert(host: &mut dyn Host, f: FieldRef) -> Result<(), u32> {
         return Err(error::FIELD_MISSING);
     }
     may_enter(host, f)
+}
+
+/// FileMaker 26: a sort by a field the account has no access to is 204 and
+/// changes nothing.
+fn may_sort(db: &Database, keys: impl IntoIterator<Item = FieldRef>) -> Result<(), u32> {
+    let denied = |f: FieldRef| {
+        db.table_of(f.to)
+            // Another file's table: that file's rights, not seen yet.
+            .filter(|t| fmp12::graph::external_source(t.id).is_none())
+            .is_some_and(|t| db.field_access(t.id, f.field) == fmp12::security::NO_ACCESS)
+    };
+    if keys.into_iter().any(denied) {
+        return Err(error::SORT_DENIED);
+    }
+    Ok(())
 }
 
 /// FileMaker's Get ( LastErrorLocation ), and Get ( LastErrorDetail ) of a
@@ -2536,6 +2557,7 @@ impl Engine {
                 self.fetch = Default::default();
                 self.complete(run, host, Flow::Next, error::USER_CANCELED)
             }
+            (Pending::Ui(_), Answer::Failed(code)) => self.complete(run, host, Flow::Next, code),
             (Pending::Ui(UiPending::Halt), _) => Self::halt(run),
             (Pending::Ui(UiPending::Rerun), _) => run.resumed = true,
             (Pending::Ui(UiPending::Retry(path)), _) => {
@@ -3164,9 +3186,12 @@ impl Engine {
                 },
                 _,
             ) => {
-                let v = self
-                    .eval_opt(host, frame, value)?
-                    .unwrap_or_else(Value::empty);
+                // SCR-03 §2.5 (H03): a value that fails to evaluate is `?`,
+                // with error 0.
+                let v = match self.eval_opt(host, frame, value) {
+                    Ok(v) => v.unwrap_or_else(Value::empty),
+                    Err(_) => Value::text("?"),
+                };
                 let rep = self.repetition(host, frame, repetition)?;
                 self.put_var(frame, name, rep as i64, v);
             }
@@ -3229,6 +3254,8 @@ impl Engine {
                     _ => Value::text(
                         host.clipboard()
                             .or_else(|| self.clipboard.clone())
+                            // SCR-12 v1.2 F03: an empty one pastes nothing.
+                            .filter(|c| !c.is_empty())
                             .ok_or(error::UNAVAILABLE)?,
                     ),
                 };
@@ -3295,6 +3322,10 @@ impl Engine {
                     return Err(error::FIELD_MISSING);
                 }
                 let field = db.table(table).and_then(|t| t.field(f.field)).cloned();
+                // 🔸 A calculation or summary field: as Set Field (SCR-05).
+                if (field.as_ref()).is_some_and(|x| x.kind != fmp12::schema::FieldKind::Normal) {
+                    return Err(fmstore::transactions::FIELD_NOT_MODIFIABLE.into());
+                }
                 if p.byte(1) == Some(3) {
                     // Evaluated per record, with the script's variables.
                     let c = calcs(s).into_iter().next().ok_or(error::UNAVAILABLE)?;
@@ -3934,6 +3965,7 @@ impl Engine {
             }
             (StepParams::Sort { keys, dialog, .. }, id::SORT) => {
                 self.commit(host)?;
+                may_sort(host.db(), keys.iter().map(|k| k.0))?;
                 if !keys.is_empty() {
                     let (table, to, _) = Self::context(host);
                     let mut found = host.window().found.clone();
@@ -4110,7 +4142,20 @@ impl Engine {
         if s.id != EXPORT_FIELD_CONTENTS {
             may_enter(host, f)?;
             let file = match self.insert_stored(host, frame, s) {
-                Some(r) => r?,
+                Some(r) => {
+                    let file = r?;
+                    // REC-08 v1.5 (R07-R11): by reference, a file that is no
+                    // picture is stored as a file, with error 735.
+                    let odd = s.id == INSERT_PICTURE
+                        && !file.path.is_empty()
+                        && !fmstore::folderimport::is_picture(&file.data);
+                    self.set_field(host, f, Value::Container(file))?;
+                    return if odd {
+                        Err(error::NOT_A_PICTURE)
+                    } else {
+                        Ok(())
+                    };
+                }
                 None => {
                     let (name, data) = host
                         .pick_file(s.id == INSERT_PICTURE)
