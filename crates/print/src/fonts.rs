@@ -44,85 +44,193 @@ pub fn find(_families: &str, _bold: bool, _italic: bool) -> Option<Face> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn find(families: &str, bold: bool, italic: bool) -> Option<Face> {
-    use fontique::{
-        Attributes, Collection, CollectionOptions, FontStyle, FontWeight, FontWidth, GenericFamily,
-        QueryFamily, QueryStatus, SourceCache,
-    };
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-
-    type Cache = (
-        Collection,
-        SourceCache,
-        HashMap<(String, bool, bool), Option<Face>>,
-    );
-    static FONTS: OnceLock<Mutex<Cache>> = OnceLock::new();
-    let fonts = FONTS.get_or_init(|| {
-        Mutex::new((
-            Collection::new(CollectionOptions {
-                shared: false,
-                system_fonts: true,
-            }),
-            SourceCache::default(),
-            HashMap::new(),
-        ))
-    });
-    let mut guard = fonts.lock().unwrap_or_else(|e| e.into_inner());
-    let (collection, source_cache, cache) = &mut *guard;
+    let mut fonts = system::fonts();
     let key = (families.to_string(), bold, italic);
-    if let Some(f) = cache.get(&key) {
+    if let Some(f) = fonts.found.get(&key) {
         return f.clone();
     }
-    let mut list: Vec<QueryFamily> = families
-        .split(',')
-        .map(|n| n.trim().trim_matches(['"', '\'']))
-        .filter(|n| !n.is_empty())
-        .map(|n| GenericFamily::parse(n).map_or(QueryFamily::Named(n), QueryFamily::Generic))
-        .collect();
-    list.push(QueryFamily::Generic(GenericFamily::SansSerif));
-    let mut query = collection.query(source_cache);
-    query.set_families(list);
-    query.set_attributes(Attributes {
-        width: FontWidth::NORMAL,
-        style: if italic {
-            FontStyle::Italic
-        } else {
-            FontStyle::Normal
-        },
-        weight: if bold {
-            FontWeight::BOLD
-        } else {
-            FontWeight::NORMAL
-        },
-    });
-    let mut found = None;
-    query.matches_with(|f| {
-        found = Some(f.clone());
-        QueryStatus::Stop
-    });
-    drop(query);
-    let face = found.map(|f| {
-        let s = f.synthesis;
-        // A variable font's default instance is its regular face.
-        let vars = !s.variation_settings().is_empty();
-        let (fake_bold, fake_italic) = (
-            bold && (s.embolden() || vars),
-            italic && (s.skew().is_some() || vars),
-        );
-        let (data, _) = f.blob.into_raw_parts();
-        Face {
-            family: collection
-                .family_name(f.family.0)
-                .unwrap_or("Font")
-                .to_string(),
-            data,
-            index: f.index,
-            fake_bold,
-            fake_italic,
-        }
-    });
-    cache.insert(key, face.clone());
+    let list = format!("{families},sans-serif");
+    let face = fonts.search(&list, None, bold, italic, None);
+    fonts.found.insert(key, face.clone());
     face
+}
+
+/// The installed family that draws `c` where a text's own font has no
+/// such character: a TrueType one ([`pdf_font`]), so that the screen and
+/// the PDF show the same. `None`: no installed font has it, the text's
+/// font draws its missing-character box. Results are cached.
+#[cfg(target_arch = "wasm32")]
+pub fn covering(_c: char, _bold: bool, _italic: bool) -> Option<String> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn covering(c: char, bold: bool, italic: bool) -> Option<String> {
+    let mut fonts = system::fonts();
+    if let Some(f) = fonts.covering.get(&(c, bold, italic)) {
+        return f.clone();
+    }
+    // The families of the system's own choice for East Asian text first
+    // (a symbol font may hold a few of its characters), last for the rest.
+    let general = [(system::GENERAL, None)];
+    let east = system::EAST_ASIAN.map(|s| ("", Some(fontique::Script::from_bytes(s))));
+    let other = system::scripts_of(c).map(|s| ("", Some(s)));
+    let tries: Vec<_> = if fmstore::pdf::wide(c) && u32::from(c) < 0x1_F000 {
+        east.into_iter().chain(general).chain(other).collect()
+    } else {
+        general.into_iter().chain(other).chain(east).collect()
+    };
+    let family = tries
+        .into_iter()
+        .find_map(|(list, script)| fonts.search(list, script, bold, italic, Some(c)))
+        .map(|f| f.family);
+    fonts.covering.insert((c, bold, italic), family.clone());
+    family
+}
+
+/// `text` cut by the font that draws it: `None` for its own, where `has`
+/// says which characters are, else a [`covering`] family's name.
+pub fn pieces(
+    text: &str,
+    has: impl Fn(char) -> bool,
+    bold: bool,
+    italic: bool,
+) -> Vec<(Option<String>, String)> {
+    let mut out: Vec<(Option<String>, String)> = vec![];
+    for c in text.chars() {
+        let last = out.last().map(|p| &p.0);
+        let family = match last {
+            Some(f) if fmstore::pdf::ignorable(c) => f.clone(),
+            _ if c.is_control() || fmstore::pdf::ignorable(c) || has(c) => None,
+            _ => covering(c, bold, italic),
+        };
+        match out.last_mut() {
+            Some(p) if p.0 == family => p.1.push(c),
+            _ => out.push((family, c.into())),
+        }
+    }
+    out
+}
+
+/// The system's fonts, through fontique.
+#[cfg(not(target_arch = "wasm32"))]
+mod system {
+    use super::Face;
+    use fontique::{
+        Attributes, Collection, CollectionOptions, FontStyle, FontWeight, FontWidth, GenericFamily,
+        QueryFamily, QueryStatus, Script, ScriptExt as _, SourceCache,
+    };
+    use std::collections::HashMap;
+    use std::sync::{Mutex, MutexGuard, OnceLock};
+
+    /// Families with symbols and many scripts.
+    pub const GENERAL: &str = "sans-serif,system-ui,Segoe UI Symbol,Apple Symbols,DejaVu Sans,\
+         Noto Sans Symbols,emoji,math,serif,monospace";
+    pub const EAST_ASIAN: [[u8; 4]; 3] = [*b"Hani", *b"Hira", *b"Hang"];
+
+    /// The scripts with letters near `c`, by fontique's samples of them.
+    pub fn scripts_of(c: char) -> impl Iterator<Item = Script> {
+        let near = move |x: char| u32::from(x) / 0x80 == u32::from(c) / 0x80;
+        (Script::all_samples().iter())
+            .filter(move |s| s.1.chars().any(near))
+            .map(|s| s.0)
+    }
+
+    pub struct Fonts {
+        collection: Collection,
+        sources: SourceCache,
+        pub found: HashMap<(String, bool, bool), Option<Face>>,
+        pub covering: HashMap<(char, bool, bool), Option<String>>,
+    }
+
+    pub fn fonts() -> MutexGuard<'static, Fonts> {
+        static FONTS: OnceLock<Mutex<Fonts>> = OnceLock::new();
+        let fonts = FONTS.get_or_init(|| {
+            Mutex::new(Fonts {
+                collection: Collection::new(CollectionOptions {
+                    shared: false,
+                    system_fonts: true,
+                }),
+                sources: SourceCache::default(),
+                found: HashMap::new(),
+                covering: HashMap::new(),
+            })
+        });
+        fonts.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    impl Fonts {
+        /// The first face of `families` (then of those the system draws
+        /// `script` with) in this weight and slant; with `c`, the first
+        /// TrueType one that has that character.
+        pub fn search(
+            &mut self,
+            families: &str,
+            script: Option<Script>,
+            bold: bool,
+            italic: bool,
+            c: Option<char>,
+        ) -> Option<Face> {
+            let mut query = self.collection.query(&mut self.sources);
+            query.set_families(
+                families
+                    .split(',')
+                    .map(|n| n.trim().trim_matches(['"', '\'']))
+                    .filter(|n| !n.is_empty())
+                    .map(|n| {
+                        GenericFamily::parse(n).map_or(QueryFamily::Named(n), QueryFamily::Generic)
+                    }),
+            );
+            if let Some(s) = script {
+                query.set_fallbacks(s);
+            }
+            query.set_attributes(Attributes {
+                width: FontWidth::NORMAL,
+                style: if italic {
+                    FontStyle::Italic
+                } else {
+                    FontStyle::Normal
+                },
+                weight: if bold {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::NORMAL
+                },
+            });
+            let mut found = None;
+            query.matches_with(|f| {
+                let serves = c.is_none_or(|c| {
+                    super::has_glyf(f.blob.as_ref(), f.index)
+                        && (f.charmap()).is_some_and(|m| m.map(c).is_some_and(|g| g != 0))
+                });
+                if !serves {
+                    return QueryStatus::Continue;
+                }
+                found = Some(f.clone());
+                QueryStatus::Stop
+            });
+            drop(query);
+            let f = found?;
+            let s = f.synthesis;
+            // A variable font's default instance is its regular face.
+            let vars = !s.variation_settings().is_empty();
+            let (fake_bold, fake_italic) = (
+                bold && (s.embolden() || vars),
+                italic && (s.skew().is_some() || vars),
+            );
+            let (data, _) = f.blob.into_raw_parts();
+            Some(Face {
+                family: (self.collection)
+                    .family_name(f.family.0)
+                    .unwrap_or("Font")
+                    .to_string(),
+                data,
+                index: f.index,
+                fake_bold,
+                fake_italic,
+            })
+        }
+    }
 }
 
 /// A face as a standalone TrueType (`glyf`) font file for
@@ -131,9 +239,7 @@ pub fn find(families: &str, bold: bool, italic: bool) -> Option<Face> {
 /// outlines (CFF), which `fmstore::pdf` cannot subset.
 pub fn pdf_font(face: &Face, bold: bool, italic: bool) -> Option<(String, Vec<u8>)> {
     let file = sfnt(face.data.as_ref().as_ref(), face.index)?;
-    let n = u16::from_be_bytes(file.get(4..6)?.try_into().ok()?) as usize;
-    let glyf = (0..n).any(|i| file.get(12 + 16 * i..16 + 16 * i) == Some(b"glyf"));
-    if !glyf || fmstore::pdf::TrueType::parse(&file).is_none() {
+    if !has_glyf(&file, 0) || fmstore::pdf::TrueType::parse(&file).is_none() {
         return None;
     }
     let style = match (bold && !face.fake_bold, italic && !face.fake_italic) {
@@ -163,6 +269,18 @@ pub fn fallback(families: &str) -> (String, String, Vec<u8>) {
         ("Ubuntu-Light", "Ubuntu", epaint_default_fonts::UBUNTU_LIGHT)
     };
     (name.to_string(), family.to_string(), data.to_vec())
+}
+
+/// Whether face `index` of `data` has TrueType outlines.
+fn has_glyf(data: &[u8], index: u32) -> bool {
+    let be32 = |i: usize| Some(u32::from_be_bytes(data.get(i..i + 4)?.try_into().ok()?) as usize);
+    let at = match data.starts_with(b"ttcf") {
+        true => be32(12 + 4 * index as usize),
+        false => Some(0),
+    };
+    let tag = |at: usize| data.get(at..at + 4) == Some(b"glyf");
+    at.and_then(|at| Some((at, be32(at + 4)? >> 16)))
+        .is_some_and(|(at, n)| (0..n).any(|i| tag(at + 12 + 16 * i)))
 }
 
 /// The font file of face `index` of `data`: the file itself, or the face

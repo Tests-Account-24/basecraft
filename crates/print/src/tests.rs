@@ -380,11 +380,11 @@ fn pdf_pictures_and_line_breaks() {
     let paper = Paper::letter();
     let (bytes, _) = pdf(&db, &Charts::new(), 1, &found, &[], &paper, None).unwrap();
     assert!(has(&bytes, "(Two) Tj") && has(&bytes, "(lines) Tj"));
-    // 120 × 18 at (36 + 300, 36 + 2) from the top-left corner; the
-    // 1 × 1 picture at 1 pt per pixel, centred (PRN-02 §2.8.2).
+    // 120 × 18 at (36 + 300, 36 + 2) from the top-left corner: the
+    // 1 × 1 picture as large as that allows, centred.
     assert!(has(
         &bytes,
-        "1 0 0 1 336 38 cm\nq\n1 0 0 -1 59.5 9.5 cm\n/Fm1 Do\nQ"
+        "1 0 0 1 336 38 cm\nq\n18 0 0 -18 51 18 cm\n/Fm1 Do\nQ"
     ));
     assert!(has(
         &bytes,
@@ -1470,7 +1470,7 @@ fn blank_record_appearances() {
     assert!(b == 0 && l > 0, "underlines {b} {l}");
 }
 
-struct NoNames;
+pub(crate) struct NoNames;
 impl fmp12::calc::Resolve for NoNames {
     fn occurrences(&self) -> Vec<(u32, String)> {
         Vec::new()
@@ -1643,18 +1643,16 @@ fn f31_f32_placeholder_placed_and_clipped_as_the_value() {
     let ch = 18.0 - t - bo;
     let size = f64::from(lk.font_size.max(4.0));
     let mut out = Out::default();
-    let run = out
-        .run(
-            lk.family.as_deref(),
-            lk.bold,
-            lk.italic,
-            "PHX",
-            size,
-            lk.color,
-            0,
-        )
-        .unwrap();
-    let (a, d) = out.metrics(&(vec![run], Align::Left, size));
+    let run = out.run(
+        lk.family.as_deref(),
+        lk.bold,
+        lk.italic,
+        "PHX",
+        size,
+        lk.color,
+        0,
+    );
+    let (a, d) = out.metrics(&(run, Align::Left, size));
     let down = match lk.valign {
         0 => 0.0,
         2 => ch - a.ceil() - d.ceil() + a.ceil() - a,
@@ -1713,6 +1711,32 @@ fn f33_f34_centre_and_bottom_baselines() {
     assert!((centre - 36.0).abs() < 1.0, "F33 centre: {centre}");
     let (bottom, _) = baseline(2);
     assert!((bottom - 50.0).abs() < 1.0, "F34 bottom: {bottom}");
+}
+
+/// LAY-08 §2.3: a field too low for its lines shows the first of them,
+/// centred or aligned at the bottom too, and draws nothing above its box.
+#[test]
+fn lines_that_do_not_fit_start_at_the_top() {
+    for valign in 0..3 {
+        let mut out = Out::default();
+        out.page(&Paper::letter());
+        let lk = look::Look {
+            valign,
+            ..Default::default()
+        };
+        let (y, h) = (100.0, 20.0);
+        out.text(&lk, (50.0, y, 160.0, h), "one\rtwo\rthree\rfour");
+        let shapes = out.pages[0].groups.iter().flat_map(|g| &g.shapes);
+        let first = shapes
+            .filter_map(|s| match s {
+                Shape::Block(b) => Some((b.runs[0].text.as_str(), b.bounds.top)),
+                _ => None,
+            })
+            .next()
+            .unwrap();
+        let top = y + f64::from(lk.padding[0] + lk.insets()[0]);
+        assert_eq!(first, ("one", top), "valign {valign}");
+    }
 }
 
 /// LAY-09 v1.7 §2.5, P09: a text with 7.1 = 2 wraps between words
@@ -2272,12 +2296,7 @@ fn runs_over_an_objects_faces() {
         text_runs: vec![(1, encode_runs(&[(0, run.0), (5, plain.0)]))],
         ..Default::default()
     };
-    let mut out = Out {
-        pages: Vec::new(),
-        fonts: Vec::new(),
-        keys: Default::default(),
-        rasters: Default::default(),
-    };
+    let mut out = Out::default();
     out.page(&Paper::letter());
     let rect = (0.0, 0.0, 300.0, 100.0);
     paint_styled(&mut out, &lk, rect, &o, str::to_string);
@@ -2297,4 +2316,50 @@ fn runs_over_an_objects_faces() {
     ];
     assert_eq!(runs, want);
     assert!((blocks[1].bounds.top - blocks[0].bounds.top - 30.0).abs() < 1e-3);
+}
+
+/// Characters the text's font lacks print in an installed font that has
+/// them, on the same baseline, and are measured in it; one no font has
+/// keeps the text's own. Skipped where the fonts are not installed.
+#[test]
+fn characters_the_font_lacks() {
+    let has_arial = std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists();
+    let (kana, star) = ('\u{3042}', '\u{2605}');
+    let there = |c| fonts::covering(c, false, false).is_some();
+    if !has_arial || !there(kana) || !there(star) {
+        return;
+    }
+    let lk = Look {
+        family: Some("arial".into()),
+        valign: 0,
+        ..Default::default()
+    };
+    let mut out = Out::default();
+    out.page(&Paper::letter());
+    // é, Greek and Cyrillic are Arial's; U+0378 is no character.
+    let text = format!("a\u{e9}\u{3b1}\u{436}{kana}{star}\u{378}b");
+    out.text(&lk, (0.0, 0.0, 400.0, 40.0), &format!("ab\r{text}"));
+    let blocks: Vec<_> = (out.pages[0].groups[0].shapes.iter())
+        .filter_map(|s| match s {
+            Shape::Block(b) => Some(b.clone()),
+            _ => None,
+        })
+        .collect();
+    let runs = &blocks[1].runs;
+    assert_eq!(
+        runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+        text
+    );
+    assert_eq!(runs[0].text, "a\u{e9}\u{3b1}\u{436}");
+    assert_eq!(runs.last().unwrap().text, "\u{378}b");
+    let tt = |r: &Run| fp::TrueType::parse(&out.fonts[r.font].data).unwrap();
+    for r in &runs[..runs.len() - 1] {
+        assert!(r.text.chars().all(|c| tt(r).glyph(c) != 0), "{}", r.text);
+    }
+    let base = |b: &fp::TextBlock| {
+        let up = |r: &Run| out.fonts[r.font].ascent * r.size;
+        b.bounds.top + b.runs.iter().map(up).fold(0.0, f64::max)
+    };
+    let pitch = base(&blocks[1]) - base(&blocks[0]);
+    assert!((pitch - fp::LEADING * 12.0).abs() < 1e-6, "{pitch}");
 }

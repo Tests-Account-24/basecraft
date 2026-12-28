@@ -639,6 +639,11 @@ pub fn front_to_back(objects: Vec<LayoutObject>, stacking: &[u64]) -> Vec<Layout
     order.into_iter().filter_map(|i| slots[i].take()).collect()
 }
 
+/// Field 3's bit of the records no part, container or stacking order
+/// lists (🔸 not in the specs: one file seen, with 65 of them on a layout,
+/// all marked, in the coordinates of a container that is gone).
+const LEFT_BEHIND: u64 = 0x0080_0000;
+
 /// The deepest nesting kept. Damaged lists can make a cycle, or a chain
 /// long enough to exhaust the stack.
 const MAX_NESTING: usize = 100;
@@ -1533,6 +1538,26 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
             .flat_map(|l| &l.stacking)
             .map(|i| u64::from(*i))
             .collect();
+        // Records left behind: in no container, not stacked, and marked so.
+        // They are on no part ([`encode_objects`] keeps them in the file).
+        if !stacking.is_empty() {
+            let left = |o: &&LayoutObject| {
+                o.parent.is_none() && o.options & LEFT_BEHIND != 0 && !stacking.contains(&o.id)
+            };
+            let mut gone: std::collections::BTreeSet<u64> =
+                objects.iter().filter(left).map(|o| o.id).collect();
+            // With what they contain.
+            loop {
+                let before = gone.len();
+                let inside = |o: &&LayoutObject| o.parent.is_some_and(|p| gone.contains(&p));
+                let more: Vec<u64> = objects.iter().filter(inside).map(|o| o.id).collect();
+                gone.extend(more);
+                if gone.len() == before {
+                    break;
+                }
+            }
+            objects.retain(|o| !gone.contains(&o.id));
+        }
         // A container's list (field 6) is its contents back to front, as
         // the stacking order is: siblings go front first.
         if !stacking.is_empty() {
@@ -2228,7 +2253,8 @@ pub fn encode_objects(blob: &[u8], old: &Layout, new: &Layout) -> Vec<u8> {
                 }
             }
             2 => {
-                let Some(id) = record_id(v) else {
+                // Not read as an object: kept.
+                let Some(id) = record_id(v).filter(|id| olds.contains_key(id)) else {
                     out.0.push((*f, v.clone()));
                     continue;
                 };

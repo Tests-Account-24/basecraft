@@ -297,9 +297,9 @@ pub fn side_path(
     inset: f64,
 ) -> Vec<(f64, f64)> {
     // Corner k (top-right first) turns from the angle −90° + 90° k.
-    let most = (w.min(h) / 2.0).max(0.0);
+    let radii = fmstore::pdf::reduced_radii(w, h, radii);
     let arc = |k: usize, from: f64, to: f64| {
-        let out = radii[k].clamp(0.0, most);
+        let out = radii[k];
         let r = (out - inset).max(0.0);
         let (cx, cy) = (
             if k < 2 {

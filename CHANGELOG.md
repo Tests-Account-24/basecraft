@@ -185,6 +185,15 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- Characters missing from a text's font are drawn in another installed font, on
+  screen and in PDFs, instead of empty boxes; Japanese and Chinese text wraps
+  between characters.
+- Corner radii larger than the box are reduced instead of drawing a broken shape.
+- Layout pictures are scaled to their object in their proportions (PDFs cropped
+  them, the app stretched them).
+- A conditional fill shows on objects whose style has a gradient; value lists
+  stored without a definition are read; leftover object records are no longer
+  drawn; several lines too tall for a field start at its top.
 - Text pasted from FileMaker keeps the styles of its own parts, and the fonts it
   names are added to the file; the font of a wholly restyled text is copied.
 - An object put back by Undo after a save is copied, undone and redone correctly.

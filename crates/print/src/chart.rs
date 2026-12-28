@@ -33,7 +33,8 @@ const HELVETICA: [u16; 95] = [
 
 /// Width of `s` in points at `size`, for laying charts out.
 /// ponytail: Helvetica's widths whatever font draws the text; bold uses
-/// the regular widths plus 5 %; non-ASCII letters use an average width.
+/// the regular widths plus 5 %; non-ASCII letters use an average width,
+/// East Asian ones and emoji a whole em.
 pub fn text_width(s: &str, size: f32, bold: bool) -> f32 {
     let w: u32 = s.chars().map(advance).sum();
     w as f32 * size / 1000.0 * if bold { 1.05 } else { 1.0 }
@@ -43,6 +44,7 @@ pub fn text_width(s: &str, size: f32, bold: bool) -> f32 {
 fn advance(c: char) -> u32 {
     match c as u32 {
         32..=126 => HELVETICA[c as usize - 32] as u32,
+        _ if fmstore::pdf::wide(c) => 1000,
         _ => 556,
     }
 }

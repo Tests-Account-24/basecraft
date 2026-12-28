@@ -679,7 +679,7 @@ fn length_msg(l: &Length) -> MsgBuf {
 }
 
 /// Property entry `{1: id, value field}`; `None` for values this writer
-/// does not encode (raw, `none` other than a shadow's).
+/// does not encode (raw, `none` other than a shadow's or a gradient's).
 fn prop_msg(id: u32, v: &Value) -> Option<MsgBuf> {
     let mut m = MsgBuf(vec![(1, Field::Varint(id as u64))]);
     match v {
@@ -712,6 +712,9 @@ fn prop_msg(id: u32, v: &Value) -> Option<MsgBuf> {
         }
         Value::None if id == prop::BOX_SHADOW => {
             m.set_msg(19, &MsgBuf(vec![(1, Field::Varint(0))]));
+        }
+        Value::None if id == prop::BACKGROUND_IMAGE => {
+            m.set_msg(18, &MsgBuf(vec![(1, Field::Varint(0))]));
         }
         _ => return None,
     }

@@ -2178,4 +2178,83 @@ mod tests {
             "{e:?}"
         );
     }
+
+    /// A marked object record that no stacking order, part or container
+    /// lists, and what it holds: not an object of the layout, but kept in
+    /// the file by an edit of the others.
+    #[test]
+    fn records_left_behind_are_no_objects() {
+        use crate::layouts::{Bounds, LayoutObject, layouts};
+        use crate::pb::{Field, MsgBuf};
+        let blank = include_bytes!("../assets/blank.fmp12").to_vec();
+        let file = File::from_bytes(blank).unwrap();
+        let mut ls = layouts(&file).unwrap();
+        let l = ls.iter_mut().find(|l| !l.parts.is_empty()).unwrap();
+        let (id, next) = (l.id, 1 + l.objects.iter().map(|o| o.id).max().unwrap_or(0));
+        for i in 0..3 {
+            let top = 10.0 + 30.0 * i as f64;
+            l.objects.push(LayoutObject {
+                id: next + i,
+                kind: 2,
+                bounds: Bounds {
+                    top,
+                    left: 10.0,
+                    bottom: top + 20.0,
+                    right: 90.0,
+                },
+                text: Some(format!("text {i}")),
+                ..Default::default()
+            });
+        }
+        let file = File::from_bytes(save_layouts(&file, &ls).unwrap()).unwrap();
+        // The second taken off the stacking order and marked, the third
+        // put in it.
+        let mut entries = write::entries(&file).unwrap();
+        let mut blob = MsgBuf::parse(&object_blob(&entries, id)).unwrap();
+        let (gone, kid) = (next + 1, next + 2);
+        blob.0
+            .retain(|(f, v)| !(*f == 1 && [gone, kid].iter().any(|i| *v == Field::Varint(*i))));
+        for (f, v) in &mut blob.0 {
+            let (2, Field::Bytes(b)) = (*f, &mut *v) else {
+                continue;
+            };
+            let mut m = MsgBuf::parse(b).unwrap();
+            if m.get(2) == Some(&Field::Varint(gone)) {
+                m.set(3, Field::Varint(0x3080_0000));
+                m.set(6, Field::Varint(kid));
+                *b = m.encode();
+            }
+        }
+        let lp = [4, 5, id];
+        entries.retain(|e| match (ipath(e).as_deref(), entry_kv(e)) {
+            (Some([4, 5, x]), Some((7, _))) => *x != id,
+            (Some([4, 5, x, 7, ..]), _) => *x != id,
+            _ => true,
+        });
+        entries.push(kv_entry(&lp, 7, blob.encode()));
+        write::sort(&mut entries);
+        let bytes = write::build(file.bytes(), &entries).unwrap();
+        let file = File::from_bytes(bytes).unwrap();
+        let ids = |f: &File| -> Vec<u64> {
+            let ls = layouts(f).unwrap();
+            let l = ls.iter().find(|l| l.id == id).unwrap();
+            l.objects.iter().map(|o| o.id).collect()
+        };
+        assert!(ids(&file).contains(&next));
+        assert!(!ids(&file).contains(&gone) && !ids(&file).contains(&kid));
+        let mut ls = layouts(&file).unwrap();
+        let l = ls.iter_mut().find(|l| l.id == id).unwrap();
+        let o = l.objects.iter_mut().find(|o| o.id == next).unwrap();
+        o.style_raw = crate::theme::with_local_prop(
+            &o.style_raw,
+            crate::theme::SELF,
+            crate::theme::NORMAL,
+            crate::theme::prop::FONT_WEIGHT,
+            Some(&crate::theme::Value::Enum(2)),
+        );
+        let file = File::from_bytes(save_layouts(&file, &ls).unwrap()).unwrap();
+        assert!(!ids(&file).contains(&gone));
+        let stored = fmstore::layouts::read_objects(file.bytes(), id).unwrap();
+        assert!([gone, kid].iter().all(|i| stored.get(*i as u32).is_some()));
+    }
 }
