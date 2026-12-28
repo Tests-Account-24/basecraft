@@ -417,8 +417,9 @@ impl Engine {
 
     /// A step whose file the host writes itself: its request with the first
     /// path of the step (none: the host asks) as the local path, once the
-    /// user agreed to one outside the file's folder. A host with no file
-    /// system gets the path as stored.
+    /// user agreed to one outside the file's folder. It asks too when the
+    /// path leads nowhere: the web build, or a relative path in a file never
+    /// saved. A host with no file system gets the path as stored.
     pub(crate) fn output(
         &mut self,
         host: &mut dyn Host,
@@ -426,12 +427,19 @@ impl Engine {
         s: &Step,
         request: impl FnOnce(Option<String>) -> UiRequest,
     ) -> Result<Flow, u32> {
-        let path = match self.paths(frame, s).into_iter().next() {
+        let path = self.paths(frame, s).into_iter().next();
+        let path = match path.filter(|_| !cfg!(target_arch = "wasm32")) {
             None => None,
             Some(p) => match host.file_target(&p, s.options & 0x200 != 0) {
                 Ok(t) => Some(t.to_string_lossy().into_owned()),
                 Err(CONFIRM) => return Ok(ask(&p)),
                 Err(crate::error::UNAVAILABLE) => Some(p),
+                Err(FILE_MISSING)
+                    if host.database_folder().is_none()
+                        && crate::files::resolve(&p, None).is_none() =>
+                {
+                    None
+                }
                 Err(e) => return Err(e),
             },
         };

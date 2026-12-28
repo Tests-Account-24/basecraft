@@ -207,7 +207,8 @@ fn cell(
 
 /// The rows ([`fmp12_source`]'s) of an Import Records step's stored source
 /// (IO-04 §2.3): the fields of its occurrence, in the mapping's order. A
-/// field that is gone, a summary or a container gives an empty column.
+/// field that is gone, a summary or a container cannot be read: its name
+/// is empty, and the caller must not write its column.
 pub fn fmp12_rows(
     bytes: &[u8],
     from: &fmstore::textio::FmSource,

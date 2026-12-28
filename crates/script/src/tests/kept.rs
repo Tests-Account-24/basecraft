@@ -573,6 +573,97 @@ fn paths(s: &mut Step, list: &[&str]) {
         .insert((vec![128], 130), encode_path_list(list));
 }
 
+/// Import Records of `src.fmp12`, no dialog: `action` and the map's codes
+/// as [`crate::io::ImportSpec`]'s, source field `i` to entry `i`.
+fn import_fmp12(to: u32, action: u8, map: &[(u32, u8)], src_to: u32, from: &[u32]) -> Step {
+    let mut s = st(35, SILENT, 1, Some("file:src.fmp12"), None, &[]);
+    let occ = |to: u32| [4, 3, 0xD0, 0, (to - 128) as u8];
+    let mut spec = occ(to).to_vec();
+    spec.extend([action, 2, 5, 0, map.len() as u8]);
+    for (f, code) in map {
+        spec.extend([2, 1, *f as u8, *code]);
+    }
+    s.raw_params.put(&[], 132, spec);
+    let mut key = b"FMPR\0\x01".to_vec();
+    key.extend(occ(src_to));
+    key.extend([0xF3, 0xDB, 0xDA, 0x7E, 0, 0, 0, 2, 3, 2, 0x80, 1, 0, 0, 0]);
+    key.push(from.len() as u8);
+    for f in from {
+        key.extend([2, 1, *f as u8]);
+    }
+    s.raw_params.put(&[], 134, key);
+    s
+}
+
+/// Import Records from a .fmp12 file, updating and replacing: a mapped
+/// field whose source is a container or is gone keeps its value, and a
+/// match field that is gone refuses the import.
+#[test]
+fn import_keeps_fields_the_source_cannot_give() {
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Src").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let mut add = |n: &str, dt| db.add_field(&mut file, t, &FieldSpec::new(n, dt)).unwrap();
+    let name = add("Name", DataType::Text);
+    let due = add("Due", DataType::Date);
+    let pic = add("Pic", DataType::Container);
+    let container = |name: &str, data: &[u8]| {
+        Value::Container(calc::value::Container {
+            name: name.into(),
+            data: data.to_vec(),
+            ..Default::default()
+        })
+    };
+    let r = db.new_record(t).unwrap();
+    let new = db.store_value(t, pic, &container("new.txt", b"new"));
+    db.set_values(
+        t,
+        r,
+        &[(name, "a".into()), (due, "01/02/2027".into()), (pic, new)],
+    );
+    let bytes = db.save(&file).unwrap();
+    let src_to = db.occurrences[0].id;
+
+    let gone = 99;
+    let photo = 90;
+    // (action, codes of Nom and Prix, error, Echu after)
+    for (i, (action, nom_code, prix_code, code, date)) in [
+        (2, 2, 0, 0, "01/02/2027"),
+        (1, 0, 0, 0, "01/02/2027"),
+        (2, 2, 2, 102, "05/12/2026"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut k = keep();
+        let (nom, echu, prix, tid, to) = (k.nom, k.echu, k.prix, k.t, k.to);
+        let fields = &mut k.h.db.tables[0].fields;
+        let mut f = fields.last().unwrap().clone();
+        (f.id, f.name, f.data_type) = (photo, "Photo".into(), DataType::Container);
+        fields.push(f);
+        let old =
+            k.h.db
+                .store_value(tid, photo, &container("old.txt", b"old"));
+        k.put(0, photo, 1, &old);
+        let mut h = on_disk(&format!("fmp-import-kept-{i}"), k);
+        let dir = h.disk.folder.clone().unwrap();
+        std::fs::write(dir.join("src.fmp12"), &bytes).unwrap();
+        let map = [(nom, nom_code), (echu, 0), (photo, 0), (prix, prix_code)];
+        let s = import_fmp12(to, action, &map, src_to, &[name, due, pic, gone]);
+        let mut e = Engine::new(Vec::new());
+        assert_eq!(run(&mut e, &mut h, s), code, "action {action}");
+        let values = &h.h.db.table(tid).unwrap().records[0].values;
+        assert_eq!(values.get(&echu).map(String::as_str), Some(date));
+        assert_eq!(values.get(&prix).map(String::as_str), Some("1,5"));
+        match h.h.db.value(tid, 0, photo) {
+            Value::Container(c) => {
+                assert_eq!((c.name.as_str(), &c.data[..]), ("old.txt", &b"old"[..]))
+            }
+            v => panic!("action {action}: {v:?}"),
+        }
+    }
+}
+
 /// Import Records from a stored .fmp12 file (IO-04 §2.3): the source
 /// fields in the mapping's order, a French file's dates and numbers in
 /// the English file's formats, the found set the records imported. The
@@ -604,23 +695,8 @@ fn import_from_a_stored_filemaker_file() {
     let mut h = on_disk("fmp-import", k);
     let dir = h.disk.folder.clone().unwrap();
     std::fs::write(dir.join("src.fmp12"), bytes).unwrap();
-    let mut s = st(35, SILENT, 1, Some("file:src.fmp12"), None, &[]);
-    let occ = |to: u32| [4, 3, 0xD0, 0, (to - 128) as u8];
-    let mut map = occ(to).to_vec();
-    map.extend([0, 2, 5, 0, 3]);
-    for f in [nom, echu, prix] {
-        map.extend([2, 1, f as u8, 0]);
-    }
-    s.raw_params.put(&[], 132, map);
-    let mut from = b"FMPR\0\x01".to_vec();
-    from.extend(occ(src_to));
-    from.extend([
-        0xF3, 0xDB, 0xDA, 0x7E, 0, 0, 0, 2, 3, 2, 0x80, 1, 0, 0, 0, 3,
-    ]);
-    for f in [name, due, price] {
-        from.extend([2, 1, f as u8]);
-    }
-    s.raw_params.put(&[], 134, from);
+    let map = [nom, echu, prix].map(|f| (f, 0));
+    let mut s = import_fmp12(to, 0, &map, src_to, &[name, due, price]);
     let mut e = Engine::new(Vec::new());
     let check = |h: &FileHost| {
         let t = h.h.db.table(tid).unwrap();
@@ -691,6 +767,38 @@ fn save_a_copy_follows_its_path() {
     assert_eq!(target(&h), Some(out));
     h.fail_copies = true;
     assert_eq!(run(&mut e, &mut h, copy("$$p")), 800);
+}
+
+/// A file with no folder (never saved): the host asks where a relative
+/// path goes; an absolute one is still written there.
+#[test]
+fn outputs_of_an_unsaved_file_ask_where() {
+    let mut h = host("unsaved");
+    let dir = h.disk.folder.take().unwrap();
+    let mut e = Engine::new(Vec::new());
+    let mut go = |h: &mut FileHost, id, p: &str| {
+        h.ui.clear();
+        assert_eq!(run(&mut e, h, st(id, SILENT, 1, Some(p), None, &[])), 0);
+        match h.ui.last() {
+            Some(
+                UiRequest::SaveCopy { path, .. }
+                | UiRequest::SavePdf { path, .. }
+                | UiRequest::SaveExcel { path, .. },
+            ) => path.clone(),
+            r => panic!("{id}: {r:?}"),
+        }
+    };
+    let ids = [sid::SAVE_A_COPY_AS, sid::SAVE_AS_PDF, sid::SAVE_AS_EXCEL];
+    for id in ids {
+        assert_eq!(go(&mut h, id, "file:out.x"), None, "{id}");
+    }
+    assert!(h.asked.is_empty());
+    let out = dir.join("out.x");
+    let fm = format!("/{}", out.to_string_lossy().replace('\\', "/")).replacen("//", "/", 1);
+    for id in ids {
+        let path = go(&mut h, id, &fm).map(std::path::PathBuf::from);
+        assert_eq!(path.as_ref(), Some(&out), "{id}");
+    }
 }
 
 /// Export Field Contents of a date and a decimal number, as the field

@@ -2130,7 +2130,21 @@ impl Database {
         record: Option<usize>,
         scope: &Scope,
     ) -> Result<Value, calc::EvalError> {
-        let mut ctx = RecordContext::new(self, table, to, record, scope, None);
+        self.eval_source_scoped(src, table, to, record, scope, None)
+    }
+
+    /// [`Database::eval_tokens_scoped`] of a source already read
+    /// ([`Database::calc_source`], which is slow in a file of many tables).
+    pub fn eval_source_scoped(
+        &self,
+        src: &str,
+        table: u32,
+        to: u32,
+        record: Option<usize>,
+        scope: &Scope,
+        env: Option<&mut dyn Env>,
+    ) -> Result<Value, calc::EvalError> {
+        let mut ctx = RecordContext::new(self, table, to, record, scope, env);
         calc::evaluate(src, &mut ctx)
     }
 
@@ -2186,8 +2200,7 @@ impl Database {
         env: Option<&mut dyn Env>,
     ) -> Result<Value, calc::EvalError> {
         let src = self.calc_source(tokens, to)?;
-        let mut ctx = RecordContext::new(self, table, to, record, scope, env);
-        calc::evaluate(&src, &mut ctx)
+        self.eval_source_scoped(&src, table, to, record, scope, env)
     }
 
     /// The source of a calculation stored as a token stream, in context

@@ -368,7 +368,7 @@ impl Engine {
         if s.arg != 1 {
             return None;
         }
-        let spec = import_spec(&s.raw_params)?;
+        let mut spec = import_spec(&s.raw_params)?;
         // No file system (the web build): the dialog.
         let read = read_first(host, self.paths(frame, s))?;
         Some((|| {
@@ -379,6 +379,16 @@ impl Engine {
                 let locale = &host.db().locale;
                 let rows = engine::import::fmp12_rows(&bytes, &src, locale)
                     .map_err(|_| crate::files::FILE_MISSING)?;
+                // What the source cannot give is not written; a match field
+                // among them would match other records (🔸 its code).
+                for (m, name) in spec.map.iter_mut().zip(&rows[0]) {
+                    if name.is_empty() {
+                        if spec.action == 2 && m.1 == Map::Match as u8 {
+                            return Err(error::FIELD_MISSING);
+                        }
+                        m.1 = Map::Skip as u8;
+                    }
+                }
                 let tab = (Format::Tab, false);
                 return self.import_rows(host, Some(&spec), rows, tab, true, Default::default());
             }

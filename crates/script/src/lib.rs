@@ -2929,8 +2929,8 @@ impl Engine {
         // A formula that cannot be read fails the step; one that gives an
         // error is « ? », and the step goes on with it (SCR-03 v1.2 §2.5,
         // H03: Set Variable, 0).
-        db.calc_source(&c.0, to).map_err(|e| e.code)?;
-        let v = db.eval_tokens_scoped(&c.0, table, to, record, &scope, Some(&mut env));
+        let src = db.calc_source(&c.0, to).map_err(|e| e.code)?;
+        let v = db.eval_source_scoped(&src, table, to, record, &scope, Some(&mut env));
         self.take_globals(host.db());
         Ok(v.unwrap_or_else(|_| Value::text("?")))
     }
