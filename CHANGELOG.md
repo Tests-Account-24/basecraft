@@ -206,6 +206,8 @@ All notable changes to BaseCraft are listed here. The format follows
 - A new or duplicated record left without typing is validated and runs
   OnRecordCommit like any other. A record left open in a window comes back when
   the window in front of it is closed.
+- Layout mode: dragging many objects of a tab panel no longer freezes, and a group
+  dragged and let go where it was stays selected.
 - Layout mode: changing the font, size or style of a text object fits it to its
   styled parts and the names of its merge fields; centred text stays centred.
 - Print and Print Setup steps with a landscape page stored by FileMaker are used in
