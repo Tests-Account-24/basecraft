@@ -49,6 +49,10 @@ pub(crate) struct Auto {
     /// The fields the calculation reads, and the record's own among them.
     pub refs: Vec<Ref>,
     pub reads: Vec<u32>,
+    /// Whether the field is emptied when all that its calculation reads
+    /// becomes empty (SCH-03 v1.5 §2.9). 🔸 Not observed, so not done, when
+    /// it reads a related or a summary field, or `Self`.
+    pub empties: bool,
     /// Whether the calculation uses `Self`.
     pub reads_self: bool,
     /// The lookup's match fields.
@@ -117,13 +121,16 @@ impl Plan {
             let mine = refs
                 .iter()
                 .filter(|r| r.table.as_deref().is_none_or(|o| own(o, f)));
+            let mine: Vec<_> = mine.filter_map(|r| t.field_by_name(&r.name)).collect();
+            let reads_self = |s: &String| calc::parser::reads_self(s, &custom);
+            let reads_self = f.auto_calc.as_ref().is_some_and(reads_self);
             auto.push(Auto {
                 id: f.id,
-                reads: (mine.filter_map(|r| t.field_by_name(&r.name)))
-                    .map(|f| f.id)
-                    .collect(),
-                reads_self: (f.auto_calc.as_ref())
-                    .is_some_and(|s| calc::parser::reads_self(s, &custom)),
+                reads_self,
+                empties: mine.len() == refs.len()
+                    && mine.iter().all(|f| f.kind != FieldKind::Summary)
+                    && !reads_self,
+                reads: mine.iter().map(|f| f.id).collect(),
                 refs,
                 keys: lookup.unwrap_or_default(),
             });

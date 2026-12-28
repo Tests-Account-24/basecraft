@@ -884,8 +884,8 @@ pub fn duplicate_record(
 /// commit with its serial numbers (REC-06 §2.1): the fields serialised on
 /// creation get new values, not the original's, and those serialised on
 /// commit replace their copied value with a new one; `0C` advances for
-/// each. 🔸 The other auto-enter options of a duplicate were not observed:
-/// left as copied. For a duplicate still being edited, see
+/// each. The other values are left as copied: the calculations that replace
+/// them (SCH-03 v1.5 §2.9) need the evaluator, as in `engine`. For a duplicate still being edited, see
 /// [`assign_serials`].
 pub fn duplicate_record_with(
     file: &mut Vec<u8>,

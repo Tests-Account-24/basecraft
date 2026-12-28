@@ -1118,7 +1118,6 @@ fn import_auto_enter_is_per_field() {
 
 /// §2.10's row with an empty ClientId: cR is emptied (`EC3` is lost).
 #[test]
-#[ignore = "needs SCH-03 v1.5 §2.9"]
 fn import_empties_a_calculation_with_empty_references() {
     let (rows, _) = import_factures(true, 0, Some(2));
     assert_eq!(rows[2], ",E3,,3");

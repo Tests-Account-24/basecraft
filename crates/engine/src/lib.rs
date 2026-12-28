@@ -143,7 +143,8 @@ pub(crate) enum Enter {
     /// An import updated a record: as [`Self::Set`], a replacing
     /// calculation over the value imported (SCH-03 v1.6.1).
     Updated,
-    /// A duplicated record: the fields that are the copy's own.
+    /// A duplicated record, `set` being the fields that are the copy's own:
+    /// the calculations that replace the existing value.
     Copied,
 }
 
@@ -2472,7 +2473,7 @@ impl Database {
                     x.values.insert(f.id, v);
                 }
             }
-            self.auto_enter(table, r, &[], Enter::New);
+            self.auto_enter(table, r, &[], &[], Enter::New);
             self.touch(table, r);
         }
         self.settle(table, r);
@@ -2509,14 +2510,14 @@ impl Database {
         }
     }
 
-    /// Duplicate Record: a new record (auto-enter applied) with the values
-    /// of `record`, except the auto-entered ones (serials on creation,
-    /// stamps, auto-enter calculations that read no field), which stay
-    /// those of the new record. 🔸 Other auto-enter calculations are
-    /// evaluated on the copy when they replace a value or read one that
-    /// is the new record's; otherwise the copy keeps the value. A serial
-    /// on commit keeps the copied value until the commit replaces it
-    /// (REC-06 §2.1, N07–N08). Returns its index.
+    /// Duplicate Record: a new record with the values of `record`, except
+    /// its own serial numbers on creation and stamps; then the auto-enter
+    /// calculations that replace an existing value are evaluated on it,
+    /// `Self` being the copied value, and the others keep theirs (SCH-03
+    /// v1.5 §2.9). 🔸 A copied value whose calculation is not evaluated
+    /// (every field it reads is empty) stays, and so does an empty one that
+    /// does not replace. A serial on commit keeps the copied value until
+    /// the commit replaces it (REC-06 §2.1, N07–N08). Returns its index.
     pub fn duplicate_record(&mut self, table: u32, record: usize) -> Option<usize> {
         // The copy could be one the account may view.
         if !self.can(Action::View, table, Some(record)) {
@@ -2529,29 +2530,26 @@ impl Database {
         }
         // REC-01 v1.1: the copy keeps the modification count (`FC`).
         let (src, mods) = (from.values.clone(), from.modifications);
-        let r = self.new_record(table)?;
-        let plan = self.plan(table);
+        let r = self.new_record_with(table, false)?;
         let t = self.tables.iter_mut().find(|t| t.id == table)?;
-        // (`Self` is no reference: a formula on it needs the copied value.)
-        let alone = |f: &Field| {
-            let mut autos = plan.auto.iter();
-            f.auto_calc.is_some()
-                && autos.any(|a| a.id == f.id && a.refs.is_empty() && !a.reads_self)
-        };
-        let auto: Vec<u32> = t
-            .fields
-            .iter()
-            .filter(|f| {
-                f.def.store_options().serial_on_create() || f.def.auto_stamp().is_some() || alone(f)
-            })
-            .map(|f| f.id)
-            .collect();
+        let own =
+            |f: &&Field| f.def.store_options().serial_on_create() || f.def.auto_stamp().is_some();
+        let own: Vec<Field> = t.fields.iter().filter(own).cloned().collect();
+        let ids: Vec<u32> = own.iter().map(|f| f.id).collect();
         let new = t.records.get_mut(r)?;
-        new.values.retain(|f, _| auto.contains(f));
-        new.values
-            .extend(src.into_iter().filter(|(f, _)| !auto.contains(f)));
+        new.values = src;
+        new.values.retain(|f, _| !ids.contains(f));
         new.modifications = mods;
-        self.auto_enter(table, r, &auto, Enter::Copied);
+        self.assign_serials(table, r, When::Create);
+        for f in &own {
+            if let Some(v) = self.auto_value(table, r, f, true)
+                && let Some(x) = self.table_mut(table, r).and_then(|t| t.records.get_mut(r))
+            {
+                x.values.insert(f.id, v);
+            }
+        }
+        self.touch(table, r);
+        self.auto_enter(table, r, &ids, &[], Enter::Copied);
         // Its stored calculations follow its own values.
         self.settle(table, r);
         Some(r)
@@ -2593,8 +2591,12 @@ impl Database {
         let Some(rec) = t.records.get_mut(record) else {
             return;
         };
+        let mut emptied = Vec::new();
         for (f, v) in &values {
-            rec.values.insert(*f, v.clone());
+            let was = rec.values.insert(*f, v.clone());
+            if v.is_empty() && was.is_some_and(|w| !w.is_empty()) {
+                emptied.push(*f);
+            }
             refit(&mut rec.styles, *f, v);
         }
         let mut changed: Vec<u32> = values.iter().map(|(f, _)| *f).collect();
@@ -2604,7 +2606,7 @@ impl Database {
         if auto {
             // What lookups, auto-enter and stamps change too.
             let before = rec.calc_basis.map(|_| rec.values.clone());
-            self.auto_enter(table, record, &changed, Enter::Set);
+            self.auto_enter(table, record, &changed, &emptied, Enter::Set);
             self.touch(table, record);
             if let Some(before) = before
                 && let Some(after) = self.table(table).and_then(|t| t.records.get(record))
@@ -2618,8 +2620,13 @@ impl Database {
     /// Fills the auto-enter calculations and the lookups `how` calls for,
     /// `set` being the fields just given a value: one follows a field
     /// another has just filled, so they go in the order they read each
-    /// other, each at most once.
-    fn auto_enter(&mut self, table: u32, record: usize, set: &[u32], how: Enter) {
+    /// other, each at most once. `emptied`: the keys of `set` that had a
+    /// value and have none now. A calculation that replaces the existing
+    /// value and is not evaluated because the last field it reads was
+    /// emptied is emptied too (SCH-03 v1.5 §2.9); fields that were already
+    /// empty empty nothing, but for a value imported with them.
+    fn auto_enter(&mut self, table: u32, record: usize, set: &[u32], emptied: &[u32], how: Enter) {
+        let mut emptied = emptied.to_vec();
         let set: Vec<u32> = set.iter().map(|k| split_rep_key(*k).0).collect();
         let mut dirty = set.clone();
         let plan = self.plan(table);
@@ -2645,7 +2652,7 @@ impl Database {
             // `Self` is the value imported.
             let hit_self = imported && a.reads_self;
             let calc = f.auto_calc.is_some()
-                && (!imported || over)
+                && (!imported || over || how == Enter::Copied)
                 && match how {
                     Enter::New => f.def.auto_stamp().is_none(),
                     Enter::Set | Enter::Relookup => {
@@ -2655,10 +2662,27 @@ impl Database {
                     Enter::Updated => {
                         (hit(&a.reads) || hit_self) && (f.def.auto_overwrite() || was.is_none())
                     }
-                    Enter::Copied => hit(&a.reads) || f.def.auto_overwrite(),
+                    // (One that makes the copy's own serial number into
+                    // another value, reading no field, does so again.)
+                    Enter::Copied => {
+                        f.def.auto_stamp().is_none()
+                            && (f.def.auto_overwrite() || set.contains(&f.id) && a.refs.is_empty())
+                    }
                 };
-            if calc && let Some(v) = self.auto_calc_value(table, record, &f, &a.refs) {
-                self.put(table, record, &f, &v);
+            if calc {
+                let v = self.auto_calc_value(table, record, &f, &a.refs);
+                let empties = || {
+                    how != Enter::New
+                        && f.def.auto_overwrite()
+                        && was.is_some()
+                        && a.empties
+                        // Over a value imported, fields that were empty
+                        // already or in a new record count too (§2.10).
+                        && (over && imported || a.reads.iter().any(|i| emptied.contains(i)))
+                };
+                if let Some(v) = v.or_else(|| empties().then(Value::empty)) {
+                    self.put(table, record, &f, &v);
+                }
             }
             // A value given with the match field is looked up again too.
             let keys: &[u32] = if set.contains(&f.id) { &set } else { &dirty };
@@ -2669,8 +2693,12 @@ impl Database {
             {
                 self.put(table, record, &f, &v);
             }
-            if held(self) != was {
+            let is = held(self);
+            if is != was {
                 dirty.push(f.id);
+                if is.is_none() {
+                    emptied.push(f.id);
+                }
             }
         }
     }
@@ -2710,7 +2738,7 @@ impl Database {
                     .map(|x| x.values.clone())
             };
             let before = values(self);
-            self.auto_enter(table, r, &[field], Enter::Relookup);
+            self.auto_enter(table, r, &[field], &[], Enter::Relookup);
             if before != values(self) {
                 self.touch(table, r);
                 let after = values(self).unwrap_or_default();

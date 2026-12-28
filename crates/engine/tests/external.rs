@@ -589,6 +589,59 @@ fn the_other_files_field_options_apply() {
     assert_eq!(own, "1,5");
 }
 
+/// SCH-03 v1.5 §2.9 in the other file: the copy's auto-enter calculations
+/// and the field emptied with the one it reads, set or typed.
+#[test]
+fn the_other_files_auto_enter_calculations_follow() {
+    let mut o = file("o", &[("Nom", DataType::Text)], &[&["A"]]);
+    let mut db = Database::load(&o).unwrap();
+    let t = db.tables[0].id;
+    let nom = db.tables[0].field_by_name("Nom").unwrap().id;
+    let mut add = |name: &str, calc: &str, replace| {
+        let mut f = FieldSpec::new(name, DataType::Text);
+        f.auto_enter.calculation = Some(calc.into());
+        f.auto_enter.replace_existing = replace;
+        db.add_field(&mut o, t, &f).unwrap()
+    };
+    let f = [
+        add("nR", "Nom & \"|x\"", true),
+        add("nK", "Nom & \"|x\"", false),
+        add("gR", "Get ( RecordID )", true),
+        add("gK", "Get ( RecordID )", false),
+    ];
+    let set = f.map(|f| (f, "old".to_string()));
+    db.set_values(t, 0, &set);
+    let mut x = writable_named(&o, db);
+    let ext = external_id(x.other, t);
+    let of = |x: &Two, r| f.map(|f| x.db.value(ext, r, f).to_text());
+    let c = x.db.duplicate_record(ext, 0).unwrap();
+    let id = x.db.table(ext).unwrap().records[c].id.to_string();
+    assert_eq!(of(&x, c), ["A|x", "old", &id, "old"]);
+    assert_eq!(of(&x, 0), ["old"; 4]);
+    x.db.set_values(ext, 0, &[(nom, String::new())]);
+    assert_eq!(of(&x, 0), ["", "old", "old", "old"]);
+    // Typed: absorbed when it is saved.
+    let s = x.db.table_mut(ext, c).unwrap().raw_mut(c, nom).unwrap();
+    s.clear();
+    let mut own = Vec::new();
+    x.db.save_foreign(|_, db| {
+        own = f.map(|f| db.value(t, c, f).to_text()).to_vec();
+        Ok::<_, u32>(())
+    })
+    .unwrap();
+    assert_eq!(own, ["", "old", &id, "old"]);
+}
+
+/// [`writable`] without the relationship of [`related`].
+fn writable_named(other: &fmp12::File, db: Database) -> Two {
+    let mut x = two(other, Err(212));
+    let locale = x.db.locale.clone();
+    let view = Arc::new(db.into_writable_external(x.other, &locale));
+    x.db.attach_external(&mut x.f, [(x.other, Ok(view))].into())
+        .unwrap();
+    x
+}
+
 /// SCH-05 X31: a cascade delete takes the other file's records, pending
 /// there. One record's changes are dropped alone.
 #[test]
