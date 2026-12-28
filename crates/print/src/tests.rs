@@ -736,7 +736,8 @@ fn cut_box_open_at_the_cut() {
             .iter()
             .filter(ours)
             .any(|s| matches!(s, Shape::Path { fill: Some(_), .. }));
-        let mut rules: Vec<f64> = g
+        // The border is one path: its top and bottom edges.
+        let rules: Vec<f64> = g
             .shapes
             .iter()
             .filter(ours)
@@ -744,15 +745,13 @@ fn cut_box_open_at_the_cut() {
                 matches!(
                     s,
                     Shape::Path {
-                        geometry: Geometry::Line,
+                        stroke: Some(_),
                         ..
                     }
                 )
             })
-            .filter(|s| s.bounds().top == s.bounds().bottom)
-            .map(|s| s.bounds().top)
+            .flat_map(|s| [s.bounds().top, s.bounds().bottom])
             .collect();
-        rules.sort_by(f64::total_cmp);
         (g.bounds.bottom - g.bounds.top, fill, rules)
     };
     let (h1, fill1, r1) = piece(0);
@@ -1354,7 +1353,8 @@ fn blank_record_appearances() {
         let (out, _, n) = drawn(&db, &Charts::new(), 1, &[r], &[], &paper, &o).unwrap();
         assert_eq!(n, 1, "{a:?}");
         let shapes: Vec<&Shape> = out.pages[0].groups.iter().flat_map(|g| &g.shapes).collect();
-        let wide = |s: &Shape| (s.bounds().right - s.bounds().left - 120.0).abs() < 1e-6;
+        // A line's path stops half its width before each end.
+        let wide = |s: &Shape| (s.bounds().right - s.bounds().left - 120.0).abs() < 0.6;
         let boxes = shapes
             .iter()
             .filter(|s| wide(s))
@@ -1896,4 +1896,101 @@ fn pdf_leaves_unseen_values_out() {
     ] {
         assert_eq!(has(&bytes, s), there, "{s}");
     }
+}
+
+/// A style's drawn values reach the PDF: a bottom border alone, dashed;
+/// capitals and underline; an outer shadow as a picture;
+/// a portal's rows, the second in the alternate fill.
+#[test]
+fn style_effects_in_pdf() {
+    use fmp12::theme::{
+        self as th, Length, NORMAL, ROW, ROW_ALT, Rgba, SELF, TEXT, Unit, Value, prop,
+    };
+    let pt = |value| Length {
+        value,
+        unit: Unit::Pt,
+    };
+    let black = Rgba {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
+    };
+    let red = Rgba { r: 1.0, ..black };
+    let set = |s: &[u8], e, id, v: Value| th::with_local_prop(s, e, NORMAL, id, Some(&v));
+    let mut db = db(&PEOPLE[..1]);
+    let r = db.tables[0].id;
+    let mut theme = th::Theme::default();
+    theme.number = db.layouts[0].theme;
+    db.themes = vec![theme];
+    let o = &mut db.layouts[0].objects;
+    let mut s = set(&[], SELF, prop::BORDER_WIDTH + 2, Value::Length(pt(2.0)));
+    s = set(&s, SELF, prop::BORDER_STYLE + 2, Value::Enum(look::DASHED));
+    s = set(&s, SELF, prop::BORDER_COLOR + 2, Value::Color(red));
+    s = set(&s, TEXT, prop::TEXT_TRANSFORM, Value::Enum(3));
+    s = set(&s, TEXT, prop::UNDERLINE, Value::Enum(1));
+    o[3].style_raw = s;
+    let shadow = Value::Shadow {
+        inset: false,
+        color: black,
+        x: pt(3.0),
+        y: pt(3.0),
+        blur: pt(2.0),
+        spread: pt(0.0),
+    };
+    o[0].style_raw = set(&[], SELF, prop::BOX_SHADOW, shadow);
+    let mut portal = obj(20, 61.0, 340.0, None, None);
+    portal.kind = 9;
+    portal.portal = Some((0x104000 | u64::from(r), 2, 1));
+    let s = set(&[], ROW, prop::BACKGROUND_COLOR, Value::Color(black));
+    let s = set(&s, ROW_ALT, prop::BACKGROUND_COLOR, Value::Color(red));
+    portal.style_raw = set(&s, SELF, 610, Value::Enum(1));
+    o.push(portal);
+    let (out, _, _) = drawn(
+        &db,
+        &Charts::new(),
+        1,
+        &[0],
+        &[],
+        &Paper::letter(),
+        &PrintOptions::default(),
+    )
+    .unwrap();
+    let shapes: Vec<&Shape> = out.pages[0].groups.iter().flat_map(|g| &g.shapes).collect();
+    let strokes: Vec<_> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Path {
+                bounds,
+                geometry: Geometry::Line,
+                stroke: Some(k),
+                dash,
+                ..
+            } => Some((bounds.bottom - bounds.top, k.width, k.rgb, *dash)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(strokes, [(0.0, 2.0, [1.0, 0.0, 0.0], Dash::Dashed)]);
+    assert!(blocks(&out).iter().any(|b| b.0 == "ADA"));
+    let underlined = shapes.iter().any(
+        |s| matches!(s, Shape::Block(b) if b.runs.iter().any(|r| r.face & fp::FACE_UNDERLINE != 0)),
+    );
+    assert!(underlined);
+    let pictures = shapes
+        .iter()
+        .filter(|s| matches!(s, Shape::Image { .. }))
+        .count();
+    assert_eq!(pictures, 1);
+    let fills: Vec<_> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Path {
+                bounds,
+                fill: Some(c),
+                ..
+            } if bounds.right - bounds.left == 120.0 => Some((bounds.bottom - bounds.top, *c)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills, [(9.0, [0.0; 3]), (9.0, [1.0, 0.0, 0.0])]);
 }

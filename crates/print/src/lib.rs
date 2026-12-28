@@ -13,6 +13,7 @@ pub use engine::format;
 pub mod look;
 pub mod objects;
 pub mod picture;
+pub mod raster;
 pub mod svg;
 
 use std::ops::Range;
@@ -827,6 +828,9 @@ struct Out {
     fonts: Vec<FontFile>,
     /// (family list, bold, italic) → index into `fonts`.
     keys: std::collections::HashMap<(String, bool, bool), Option<usize>>,
+    /// Shadows and gradients drawn so far, by what they are: where each
+    /// goes from its box's corner, and its PNG.
+    rasters: std::collections::HashMap<String, Option<(Rect, Vec<u8>)>>,
 }
 
 impl Out {
@@ -1029,7 +1033,8 @@ impl Out {
     /// pass the text box's bottom are not drawn.
     fn lines(&mut self, lk: &Look, r: Rect, lines: Vec<(Vec<Run>, Align, f64)>, wrap: bool) {
         let (x, y, w, h) = r;
-        let [pt, pr, pb, pl] = lk.padding.map(f64::from);
+        let inset = lk.insets();
+        let [pt, pr, pb, pl] = [0, 1, 2, 3].map(|i| f64::from(lk.padding[i] + inset[i]));
         let (cx, cy, cw, ch) = (
             x + pl,
             y + pt,
@@ -1044,7 +1049,10 @@ impl Out {
         } else {
             lines
         };
-        let heights: Vec<f64> = lines.iter().map(|l| l.2 * fp::LEADING).collect();
+        let heights: Vec<f64> = lines
+            .iter()
+            .map(|l| l.2 * fp::LEADING * f64::from(lk.fx.pitch))
+            .collect();
         let block: f64 = heights.iter().sum();
         // PRN-02 v1.8 §2.1a (F33–F34): centre and bottom place one line in
         // a line box of the font's ascent and descent, each rounded up
@@ -1159,7 +1167,9 @@ impl Out {
             return;
         }
         let size = f64::from(lk.font_size.max(4.0));
-        let lines = text
+        let lines = lk
+            .fx
+            .cased(text)
             .split(['\r', '\n'])
             .map(|line| {
                 let run = self.run(
@@ -1169,7 +1179,7 @@ impl Out {
                     line,
                     size,
                     lk.color,
-                    0,
+                    lk.fx.face,
                 );
                 (run.into_iter().collect(), align(lk.align), size)
             })
@@ -1216,6 +1226,33 @@ impl Out {
             bounds: bounds(r),
             data,
         });
+    }
+
+    /// A shadow or gradient of the box `r`, made once per look and size.
+    /// ponytail: one pixel per point, a sharp shadow's corners are coarse.
+    fn raster(
+        &mut self,
+        r: Rect,
+        what: &dyn std::fmt::Debug,
+        make: impl FnOnce(f32) -> Option<raster::Raster>,
+    ) {
+        let key = format!("{what:?} {:?}", (r.2, r.3));
+        let made = self.rasters.entry(key).or_insert_with(|| {
+            let m = make(1.0)?;
+            let (x, y, w, h) = m.rect;
+            let img = image::RgbaImage::from_raw(m.size[0] as u32, m.size[1] as u32, m.rgba)?;
+            let mut png = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut png, image::ImageFormat::Png).ok()?;
+            let at = (f64::from(x), f64::from(y), f64::from(w), f64::from(h));
+            Some((at, png.into_inner()))
+        });
+        if let Some(((x, y, w, h), data)) = made {
+            let s = Shape::Image {
+                bounds: bounds((r.0 + *x, r.1 + *y, *w, *h)),
+                data: data.clone(),
+            };
+            self.shape(s);
+        }
     }
 
     /// The chart's shapes (in page coordinates).
@@ -1309,27 +1346,120 @@ fn align(a: u8) -> Align {
     }
 }
 
-/// A rounded rectangle or an oval: its fill, its border (the first side
-/// drawn) all round.
+/// An object's box: outer shadow, fill or gradient, inner shadow, borders
+/// (inside the bounds, LAY-08 §2.6). An oval has one border, the first
+/// side drawn.
 fn paint_shape(out: &mut Out, lk: &Look, r: Rect, oval: bool) {
-    let side = lk.borders.iter().find(|s| s.0 > 0.0 && s.1[3] > 0.0);
-    if lk.background.is_none() && side.is_none() {
-        return;
-    }
-    out.shape(Shape::Path {
+    let fx = &lk.fx;
+    let shape = |(_, _, w, h): Rect, less: f32| raster::Shape {
+        size: (w as f32, h as f32),
+        radii: lk.radii.map(|v| (v - less).max(0.0)),
+        oval,
+    };
+    let geometry = if oval {
+        Geometry::Ellipse
+    } else if lk.radii.iter().any(|r| *r > 0.0) {
+        Geometry::Round(lk.radii.map(f64::from))
+    } else {
+        Geometry::Rect { radius: 0.0 }
+    };
+    let path = |fill: Option<look::Color>, stroke: Option<(f32, look::Color)>| Shape::Path {
         bounds: bounds(r),
-        geometry: if oval {
-            Geometry::Ellipse
-        } else {
-            Geometry::Round(lk.radii.map(f64::from))
-        },
-        fill: lk.background.map(rgb),
-        stroke: side.map(|s| Stroke {
+        geometry,
+        fill: fill.map(rgb),
+        stroke: stroke.map(|s| Stroke {
             width: f64::from(s.0),
             rgb: rgb(s.1),
         }),
         dash: Dash::Solid,
-    });
+    };
+    if let Some(s) = &fx.shadows[0] {
+        let b = shape(r, 0.0);
+        out.raster(r, &(s, b), |k| raster::shadow(s, &b, k));
+    }
+    let even = if oval {
+        lk.borders.iter().find(|s| look::drawn(s)).copied()
+    } else {
+        lk.even_border()
+    };
+    // The border over what the fill's plain shape cannot draw.
+    let apart = fx.gradient.is_some() || fx.shadows[1].is_some();
+    let first = even.filter(|_| !apart);
+    if lk.background.is_some() || first.is_some() {
+        out.shape(path(lk.background, first));
+    }
+    if let Some(g) = &fx.gradient {
+        let b = shape(r, 0.0);
+        out.raster(r, &(g, b), |k| raster::gradient(g, &b, k));
+    }
+    if let Some(s) = &fx.shadows[1] {
+        let [t, ri, b, le] = lk.borders.map(|s| f64::from(s.0));
+        let inner = (r.0 + le, r.1 + t, r.2 - le - ri, r.3 - t - b);
+        let b = shape(inner, t.min(ri).min(b).min(le) as f32);
+        out.raster(inner, &(s, b), |k| raster::shadow(s, &b, k));
+    }
+    if even.is_some() {
+        if apart {
+            out.shape(path(None, even));
+        }
+    } else if !oval {
+        paint_sides(out, r, lk.radii, lk.borders, fx.lines);
+        let [t, ri, b, le] = lk.borders.map(|s| f64::from(s.0));
+        let inner = (r.0 + le, r.1 + t, r.2 - le - ri, r.3 - t - b);
+        paint_sides(out, inner, lk.radii, lk.inner_borders, [5; 4]);
+    }
+}
+
+fn dash_of(style: i64) -> Dash {
+    match style {
+        look::DASHED => Dash::Dashed,
+        look::DOTTED => Dash::Dotted,
+        _ => Dash::Solid,
+    }
+}
+
+/// Each side of the box `r` drawn alone, in its border style.
+/// ponytail: a dashed side with rounded corners is drawn solid.
+fn paint_sides(
+    out: &mut Out,
+    r: Rect,
+    radii: [f32; 4],
+    sides: [(f32, look::Color); 4],
+    lines: [i64; 4],
+) {
+    for (i, s) in sides.iter().enumerate().filter(|(_, s)| look::drawn(s)) {
+        let w = f64::from(s.0);
+        let stroke = |width| Stroke {
+            width,
+            rgb: rgb(s.1),
+        };
+        let at = |inset| look::side_path(r, radii.map(f64::from), i, inset);
+        let double = lines[i] == look::DOUBLE && w >= 3.0;
+        let paths = if double {
+            vec![(at(w / 6.0), w / 3.0), (at(w * 5.0 / 6.0), w / 3.0)]
+        } else {
+            vec![(at(w / 2.0), w)]
+        };
+        for (pts, w) in paths {
+            let &[(x0, y0), (x1, y1)] = pts.as_slice() else {
+                out.poly(&pts, false, None, Some(stroke(w)));
+                continue;
+            };
+            // A line is drawn half its width longer at each end (PRN-02
+            // §2.8.3).
+            let (x, y) = (x0.min(x1), y0.min(y1));
+            let (dx, dy) = ((x1 - x0).abs(), (y1 - y0).abs());
+            let less = |d: f64| if d > w { w / 2.0 } else { 0.0 };
+            let (lx, ly) = (less(dx), less(dy));
+            out.shape(Shape::Path {
+                bounds: bounds((x + lx, y + ly, dx - 2.0 * lx, dy - 2.0 * ly)),
+                geometry: Geometry::Line,
+                fill: None,
+                stroke: Some(stroke(w)),
+                dash: dash_of(lines[i]),
+            });
+        }
+    }
 }
 
 /// LAY-08 v1.2 §2.7: a checkbox set (circles for a radio set) of
@@ -1408,20 +1538,7 @@ fn paint_set(out: &mut Out, lk: &Look, r: Rect, radio: bool, values: &[String], 
 }
 
 fn paint_box(out: &mut Out, lk: &Look, r: Rect) {
-    let (x, y, w, h) = r;
-    if let Some(bg) = lk.background {
-        out.fill_rect(r, bg);
-    }
-    let [t, ri, b, le] = lk.borders;
-    let mut side = |s: (f32, look::Color), a: (f64, f64), z: (f64, f64)| {
-        if s.0 > 0.0 && s.1[3] > 0.0 {
-            out.line(a, z, f64::from(s.0), s.1);
-        }
-    };
-    side(t, (x, y), (x + w, y));
-    side(ri, (x + w, y), (x + w, y + h));
-    side(b, (x, y + h), (x + w, y + h));
-    side(le, (x, y), (x, y + h));
+    paint_shape(out, lk, r, false);
 }
 
 /// Paints a text object's text with its style runs and paragraph
@@ -1473,7 +1590,9 @@ fn paint_runs(
     let size_of = |s: &CharStyle| f64::from(s.size.map_or(lk.font_size, f32::from).max(4.0));
     let face_of = |s: &CharStyle| {
         s.face.unwrap_or(
-            if lk.bold { face::BOLD } else { 0 } | if lk.italic { face::ITALIC } else { 0 },
+            if lk.bold { face::BOLD } else { 0 }
+                | if lk.italic { face::ITALIC } else { 0 }
+                | lk.fx.face,
         )
     };
     let family_of = |s: &CharStyle| {
@@ -1507,7 +1626,7 @@ fn paint_runs(
                         family_of(st).as_deref(),
                         fc & face::BOLD != 0,
                         fc & face::ITALIC != 0,
-                        s,
+                        &lk.fx.cased(s),
                         size_of(st),
                         color,
                         fc,
@@ -1683,8 +1802,12 @@ fn drawn(
                         lk.borders = [(0.0, [0.0; 4]); 4];
                         lk.borders[2] = BLANK_LINE;
                     }
-                    Appearance::AsFormatted | Appearance::Placeholder => {}
+                    Appearance::AsFormatted | Appearance::Placeholder => return lk,
                 }
+                lk.inner_borders = [(0.0, [0.0; 4]); 4];
+                lk.fx.lines = [5; 4];
+                lk.fx.gradient = None;
+                lk.fx.shadows = [None; 2];
             }
             lk
         })
@@ -1736,11 +1859,17 @@ fn draw_band(
     }
     let dy = mt + band.y - p.top - band.from - oy;
     let plook = resolve(ctx.theme, &ObjectStyle::parse(&p.style_raw));
+    let area = (ml, mt + band.y - oy, layout.width.max(1.0), band.height);
     if let Some(bg) = plook.background {
-        out.fill_rect(
-            (ml, mt + band.y - oy, layout.width.max(1.0), band.height),
-            bg,
-        );
+        out.fill_rect(area, bg);
+    }
+    if let Some(g) = &plook.fx.gradient {
+        let b = raster::Shape {
+            size: (area.2 as f32, area.3 as f32),
+            radii: [0.0; 4],
+            oval: false,
+        };
+        out.raster(area, &(g, b), |k| raster::gradient(g, &b, k));
     }
     let at = printed(
         layout,
@@ -1945,13 +2074,23 @@ fn draw(
         cond = resolve(ctx.theme, &ObjectStyle::parse(&style));
         &cond
     };
-    // LAY-14 §2.2: rectangles with rounded corners and ovals as paths.
-    // ponytail: other objects' corners stay square in print.
-    if o.kind == 7 || matches!(o.kind, 5 | 6) && lk.radii.iter().any(|r| *r > 0.0) {
-        paint_shape(out, lk, r, o.kind == 7);
-    } else {
-        paint_box(out, lk, r);
+    if o.kind == 4 {
+        // §2.8.3: from corner to corner, in its style.
+        if let Some(b) = lk.borders.iter().find(|s| look::drawn(s)) {
+            out.shape(Shape::Path {
+                bounds: bounds(r),
+                geometry: Geometry::Line,
+                fill: None,
+                stroke: Some(Stroke {
+                    width: f64::from(b.0),
+                    rgb: rgb(b.1),
+                }),
+                dash: dash_of(lk.fx.lines[0]),
+            });
+        }
+        return;
     }
+    paint_shape(out, lk, r, o.kind == 7);
     if let Some(id) = o.picture
         && let Some(p) = ctx.db.pictures.get(&id)
     {
@@ -2071,7 +2210,18 @@ fn portal(
     let pto = (pto & 0xFFF) as u32;
     let related = ctx.db.related(layout_to(ctx.layout), rec, pto);
     let rows = rows.max(1) as usize;
-    let row_h = r.3 / rows as f64;
+    // LAY-08 §2.5: equal rows inside the border, each drawn, with a
+    // related record or not.
+    let style = ObjectStyle::parse(&o.style_raw);
+    let own = resolve(ctx.theme, &style);
+    let [bt, br, bb, bl] = own.insets().map(f64::from);
+    let row_h = (r.3 - bt - bb) / rows as f64;
+    for row in 0..rows {
+        if let Some(lk) = look::portal_row(ctx.theme, &style, row) {
+            let y = r.1 + bt + row as f64 * row_h;
+            paint_box(out, &lk, (r.0 + bl, y, r.2 - bl - br, row_h));
+        }
+    }
     for row in 0..rows {
         let Some(&rr) = related.get(first.saturating_sub(1) as usize + row) else {
             break;
@@ -2081,8 +2231,8 @@ fn portal(
                 continue;
             }
             let cr = (
-                r.0 + c.bounds.left,
-                r.1 + row as f64 * row_h + c.bounds.top,
+                r.0 + bl + c.bounds.left,
+                r.1 + bt + row as f64 * row_h + c.bounds.top,
                 c.bounds.right - c.bounds.left,
                 c.bounds.bottom - c.bounds.top,
             );

@@ -17,6 +17,10 @@ pub const TEXT: u32 = 3;
 pub const ICON: u32 = 4;
 /// `.dot`: a slide control's navigation dots.
 pub const DOT: u32 = 26;
+/// `.row`, `.row_alt` and `.row_active`: a portal's rows.
+pub const ROW: u32 = 12;
+pub const ROW_ALT: u32 = 13;
+pub const ROW_ACTIVE: u32 = 28;
 
 /// State `:normal`.
 pub const NORMAL: u32 = 1;
@@ -62,6 +66,9 @@ pub mod prop {
     pub const UNDERLINE: u32 = 505;
     /// `-fm-icon-color` (a button's icon colour, on the `.icon` element).
     pub const ICON_COLOR: u32 = 514;
+    /// `box-shadow` ([`super::Value::Shadow`]): the outer one on `.self`,
+    /// the inner one (inset) on `.inner_border`.
+    pub const BOX_SHADOW: u32 = 122;
     /// `width` and `height` (a slide control's dot size, on `.dot`).
     pub const WIDTH: u32 = 109;
     pub const HEIGHT: u32 = 110;
@@ -431,6 +438,23 @@ impl Theme {
     }
 }
 
+/// The element row `n` (from 0) of a portal in `style` is drawn with, over
+/// the portal's own box (LAY-02 §2.6's row states): [`ROW_ACTIVE`] for the
+/// active one unless its state is off (`620`), [`ROW_ALT`] for every second
+/// row with the alternate state on (`610`; VIS-01 §5: row 2 of 3), else
+/// [`ROW`]. `None`: the theme has no look for it.
+pub fn portal_row(theme: &Theme, style: &ObjectStyle, n: usize, active: bool) -> Option<u32> {
+    let p = theme.resolve(style, SELF, NORMAL);
+    let e = if active && p.enum_value(620) != Some(0) {
+        ROW_ACTIVE
+    } else if n % 2 == 1 && p.enum_value(610) == Some(1) {
+        ROW_ALT
+    } else {
+        ROW
+    };
+    (!theme.resolve(style, e, NORMAL).is_empty()).then_some(e)
+}
+
 /// Typed lookups on resolved properties.
 pub trait PropsExt {
     fn color(&self, id: u32) -> Option<Rgba>;
@@ -590,7 +614,7 @@ fn length_msg(l: &Length) -> MsgBuf {
 }
 
 /// Property entry `{1: id, value field}`; `None` for values this writer
-/// does not encode (shadows, raw).
+/// does not encode (raw, `none` other than a shadow's).
 fn prop_msg(id: u32, v: &Value) -> Option<MsgBuf> {
     let mut m = MsgBuf(vec![(1, Field::Varint(id as u64))]);
     match v {
@@ -602,6 +626,27 @@ fn prop_msg(id: u32, v: &Value) -> Option<MsgBuf> {
             p.set_msg(1, &length_msg(a));
             p.set_msg(2, &length_msg(b));
             m.set_msg(13, &p);
+        }
+        Value::Shadow {
+            inset,
+            color,
+            x,
+            y,
+            blur,
+            spread,
+        } => {
+            let mut s = MsgBuf(vec![
+                (1, Field::Varint(1)),
+                (2, Field::Varint(u64::from(*inset))),
+            ]);
+            s.set_msg(3, &color_msg(color));
+            for (i, l) in (4..).zip([x, y, blur, spread]) {
+                s.set_msg(i, &length_msg(l));
+            }
+            m.set_msg(19, &s);
+        }
+        Value::None if id == prop::BOX_SHADOW => {
+            m.set_msg(19, &MsgBuf(vec![(1, Field::Varint(0))]));
         }
         _ => return None,
     }
