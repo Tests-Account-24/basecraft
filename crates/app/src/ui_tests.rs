@@ -4766,11 +4766,11 @@ fn open_files_are_not_replaced() {
         assert!(std::fs::read(&second).unwrap() == bytes);
     }
     // Nor do exported records, which FileMaker's format is offered for.
-    app.open_export();
-    let mut ex = app.m8.export.take().unwrap();
     for t in [&p, &second] {
+        app.open_export();
+        let ex = app.m8.export.take().unwrap();
         launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(t.clone()));
-        app.write_export(&ctx, &mut ex);
+        app.write_export(&ctx, ex);
         assert!(app.error.take().is_some(), "{}", t.display());
         assert!(std::fs::read(t).unwrap() == bytes);
     }
@@ -5499,7 +5499,7 @@ fn a_layout_without_access_shows_nothing() {
         assert!(n.accesskit_node().is_disabled(), "{off}");
     }
     let a = h.state_mut();
-    assert!(a.excel_bytes().is_none() && a.snapshot(&[]).is_none());
+    assert!(a.excel_bytes(false, Default::default()).is_none() && a.snapshot(&[]).is_none());
     a.quick_find("Ada");
     a.new_record();
     let n = a.doc.as_ref().unwrap().db.tables[0].records.len();
