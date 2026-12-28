@@ -191,6 +191,9 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- The background a theme gives a header, footer or other part is drawn; it was
+  lost when the theme also styles the texts inside that part (« Enlightened »:
+  white text on white).
 - Replace Field Contents from a portal's empty last row no longer empties the
   field in all related records.
 - Two new records committed together are each checked with their own next serial
