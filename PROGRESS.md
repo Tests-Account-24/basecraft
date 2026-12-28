@@ -1,6 +1,6 @@
 # Progress
 
-**Estimated progress to 1.0: ~87 %** (revised 2026-12-16; ~83 % on 2026-12-01), weighted by milestone and anchored on the coverage audit below; see the README table for the basis of each figure.
+**Estimated progress to 1.0: ~88 %** (revised 2026-12-28; ~87 % on 2026-12-16, ~83 % on 2026-12-01), weighted by milestone and anchored on the coverage audit below; see the README table for the basis of each figure.
 
 Legend: ✅ done and tested · 🚧 in progress · ⏳ not started
 
@@ -24,7 +24,7 @@ counts asserted by tests), implemented / partial / missing:
 
 | Functions | `Get()` flags | Script steps | Triggers | Layout objects | Control styles | Error codes raised |
 |----------:|--------------:|-------------:|---------:|---------------:|---------------:|-------------------:|
-| 197 / 37 / 0 of 234 | 97 / 8 / 34 of 139 | 130 / 28 / 0 (+64 desktop error) of 222 | 22 / 0 / 4 of 26 | 15 / 4 / 0 of 19 | 3 / 3 / 1 of 7 | 69 of 300 |
+| 221 / 15 / 0 of 236 | 135 / 3 / 0 of 138 | 162 / 15 / 0 (+45 desktop error) of 222 | 22 / 0 / 4 of 26 | 15 / 4 / 0 of 19 | 5 / 2 / 0 of 7 | 90 of 300 |
 
 ## M1 — Reading `.fmp12`
 
@@ -144,7 +144,7 @@ as known differences (see below), 7 of them platform-dependent. Before this roun
 | Design function formats (RelationInfo, GetTableDDL, FieldType, GetFieldsOnLayout; empty text for a missing file/field) | ✅ checked against FileMaker by hand (template schema not committed) |
 | Base64 (CRLF after every line), hex, URL encoding, CryptDigest, CryptAuthCode, TextEncode/Decode (UTF-8, ISO-8859-1, windows-1252) | ✅ oracle |
 | Aggregates over lists, repetitions and related records (through `Context`) | ✅ |
-| Styled text (TextColor, TextStyleAdd…): plain text passes through, styles dropped; GetAsCSS/GetAsSVG of plain text (✅ oracle). Style runs need a styled value in `calc::Value` that every text function, `&`, Set Field and the record store keep, and FileMaker's GetAsCSS output for styled runs is not yet captured from the oracle | 🚧 |
+| Styled text (TextColor, TextStyleAdd…): runs kept by calculations, Set Field and stored calculations; GetAsCSS/GetAsSVG of plain text (✅ oracle). See GAPS.md C2 | ✅ |
 | Design functions (FieldNames, FieldType, RelationInfo, GetTableDDL, LayoutObjectNames…) on `Context::schema` | ✅ |
 | Record functions (GetNthRecord, Lookup, LookupNext, GetSummary, Self, Status, GetRecordIDsFromFoundSet) through `Context` | ✅ |
 | Errors FileMaker absorbs (`Evaluator::sticky`, `calc::evaluate_with_code`): a value comes back and EvaluationError still reports the error. Aggregates skip a failed argument (`Sum ( 1 ; 1/0 )` = 1, error 15), List shows it as `?`, IsEmpty of an error is 0, IsValid is 0, Evaluate of text that does not parse is `?`, an unknown TextEncode/TextDecode encoding gives `?` with error 4 | ✅ oracle |
@@ -329,7 +329,7 @@ web build returns 3).
 | Summary fields (Total, Average, Count, Min, Max, StDev, Fraction of Total, List) over a found set or break groups (`engine::summary`) | ✅ |
 | Found sets in calculations (`engine::FoundSet`, `Scope`): summary fields over the window's found set in its sort order (`Database::value_in`), GetSummary over it (by the break field only when sorted by it, empty otherwise), GetNthRecord, GetRecordIDsFromFoundSet, `Get ( FoundCount / RecordNumber / SortState )`; a related summary field summarizes the related records; a Total of no values is empty. Scripts pass their window's found set and sort (`script::Window::sort`), the CLI's `eval` and `records` the one of `--find`/`--sort` | ✅ GetSummary sorted/unsorted, empty groups, GetNthRecord and RecordNumber checked in FileMaker 26 (`get_summary_matches_filemaker`) |
 | `Self` (`Scope::self_value`): validation calculations (the field's value), auto-enter calculations (the field's current value), layout objects through `Database::eval_with_self` | ✅ |
-| Auto-enter calculations evaluate again when a field they use changes (`set_values`): over the value with "Do not replace existing value" unticked, else only into an empty field | ✅ (one pass; a field is "used" when its name appears in the formula) |
+| Auto-enter calculations evaluate again when a field they use changes (`set_values`): over the value with "Do not replace existing value" unticked, else only into an empty field | ✅ (in dependency order together with lookups; not while all its fields are empty, unless always evaluated) |
 | Validation enforced on commit, in the app (dialog, "Accept anyway" when allowed) and in scripts (record stays open, `Get ( LastError )`; Commit Records' "skip data entry validation" and imports keep "always" fields, `Invalid::always`), first failing rule per field in the Field Options order: strict data type (502 numeric, 500 four-digit year date, 501 time of day), not empty (509), unique (504), existing (505), member of value list (506), in range (503, typed by the field: numbers, dates, times, text), validated by calculation (507, `Self` is the value, not run on an empty value), maximum characters (511); custom messages (a calculation) replace FileMaker's text | ✅ |
 | A script's commit (`Database::validate_script`) checks only not empty (also a field the script never set), unique, existing and calculations, and reports the first failing field by id: value lists, ranges and maximum characters are data-entry checks, even "validate always" | ✅ checked in FileMaker 26 (`tools/oracle/validation_check.ps1`); 500/501/502 and the app's data-entry path from FileMaker's documentation |
 | Storage formats of dates/times/numbers in records: text in the file's locale (`typed_in`) | ✅ |
@@ -385,15 +385,16 @@ Engine API for the app (not wired in `crates/app` yet):
 | Merge fields stored as references (`<<\u{1}\u{1}\u{e}0003D…>>` in `.[1]`, FORMAT.md §10) resolved in Browse, Preview and PDF | ✅ checked on the Meetings template against Save as XML |
 | Style runs of text objects (fonts, sizes, colours per run) | ⏳ no sample: none in the templates, FMUpgradeTool drops them (FORMAT.md §10) |
 | Part options (page break before/after, allow break across pages), sliding, layout number/date formats, GIF/SVG pictures, Unicode fonts (non-Latin scripts) | ⏳ |
-| GUI Preview mode | ⏳ |
+| GUI Preview mode | 🚧 portal rows without pictures or data formatting; wide layouts cut |
 | CLI `export`, `import`, `print-pdf`; MCP `export_records`, `import_records`, `print_pdf` | ✅ |
 | Builds for `wasm32-unknown-unknown` (`engine`, `print`) | ✅ |
 | Charts (`fmp12::charts`, FORMAT.md §10): object kind 13 (`CHRT`), title, axis titles, X data, Y series and names, bubble size, type (column, bar, line, area, pie, positive/negative, stacked column, stacked bar, bubble, scatter), data source (found set, current record delimited values, related records), legend, data points, colour scheme | ✅ 14 charts made in FileMaker 26 decoded (`tests/charts.rs`) |
 | Charts drawn in Browse, Preview (`app::chart`) and PDF (`print::chart`, one layout for both): all 10 types, title, legend, ticks, value labels, Earth and Bright palettes | ✅ compared with FileMaker screenshots |
-| Chart fonts, custom series colours, gridlines, legend position, axis ranges and formats, other colour schemes, "summary groups when sorted" | ⏳ |
+| Chart gridlines, legend position, axis limits | ✅ |
+| Chart fonts, custom series colours, axis formats, other colour schemes, "summary groups when sorted" | ⏳ |
 | Security (`fmp12::security`, `engine::access`): login with FileMaker's salted password hash (`--account`/`--password` in the CLI and MCP, a login dialog in the app, "Log in using" honoured, "must change password" asks for a new one); privileges enforced (records with limiting calculations, read-only and hidden fields, hidden layouts, scripts, print, export; errors 9, 200, 201); `Get ( AccountName )`, `Get ( AccountPrivilegeSetName )`, `Get ( AccountExtendedPrivileges )`; script steps Add Account, Delete Account, Reset Account Password, Enable Account, Change Password, Re-Login (`script::accounts`); writing accounts and privilege sets with full access (File › Manage › Security, `accounts`/`privileges` commands, MCP tools) | ✅ verified in FileMaker 26: files BaseCraft wrote open without warning and take its passwords (wrong password and inactive account refused with FileMaker's alert, a no-access layout shows « Accès refusé »); hashes FileMaker wrote for test passwords verify; the account steps store and fail as in FileMaker (`tools/oracle/security_check.ps1`) |
 | Extended privileges written as FileMaker reads them (key 02 `01 01` turns a privilege's set list on, FORMAT.md §15) | ✅ FMDeveloperTool's Save as XML lists the sets BaseCraft grants `fmrest`/`fmodata`; FileMaker Server writes the same bytes when it adds `fmapp`; the Data API logs in the account of such a set |
-| External-server and OAuth logins, "Run script with full access privileges", Re-Login/Change Password dialogs from scripts | ⏳ |
+| External-server and OAuth logins, Re-Login/Change Password dialogs from scripts | ⏳ |
 | Encryption at rest (FORMAT.md §17): open with the encryption password, save encrypted again (new salt, check value, IV and MAC per page, payloads 32 bytes shorter, hint and shared id kept), File › Save a Copy Without Encryption, File › Save an Encrypted Copy… (shared ID, password, hint, Keep Open Storage, as Developer Utilities' "Enable Database Encryption") | ✅ FMDeveloperTool `--checkConsistency -e` and `--removeEncryption` accept BaseCraft's encrypted files (re-encrypted, new, edited by the CLI); BaseCraft's decryption of FileMaker's files is byte for byte `--removeEncryption`. The encrypted copy: round-trip tested (`ui_tests::encrypted_copy`: same records, wrong password refused); its external containers are carried over as FMDeveloperTool `--enableEncryption` does (secure storage re-keyed to AES-256 and moved, open storage and its fields into secure storage unless Keep Open Storage; Save a Copy Without Encryption the reverse), the folders FMDeveloperTool chose for the same file held by `ui_tests::encrypted_copy_carries_external_storage`, and `FMS_EAR=test123 fms_check.sh` finds no problem in BaseCraft's copies (Save as XML: `Remote type="Secure"` / `"Open"`) and `--copySelfContained -e` embeds all their files with the original MD5s; AES-128: not done, see COVERAGE.md (no file, no tool writes it, page layout unknown) |
 
 ## M4 — GUI (`crates/app`)
@@ -415,7 +416,7 @@ Engine API for the app (not wired in `crates/app` yet):
 | Edit › Find/Replace (Ctrl+Shift+F, modeless): Find Next, Replace & Find, Replace, Replace All; direction forward / backward / all; match case, whole word; all records or current record; all fields or current field | ✅ compared with FileMaker 26's dialog |
 | Records menu (`app/src/browse.rs`): Sort Records… (field list; ascending, descending or custom order by value list; keep records in sorted order), Unsort Records, Go to Record…, Saved Finds (Save Current Find, kept for the session), Revert Record… | ✅ |
 | View menu: View as Form / List / Table, Zoom In / Out (ponytail: the whole window zooms), Status Toolbar | ✅ |
-| Relookup Field Contents in the Records menu | ⏳ |
+| Relookup Field Contents in the Records menu | ✅ |
 | Find mode with multiple requests and omit requests; Omit Record, Show Omitted Only; sort by one field | ✅ |
 | Calculated fields displayed live | ✅ |
 | Theme styles decoded (`fmp12::theme`: colours, borders, fonts, padding, alignment) | ✅ |
@@ -423,7 +424,7 @@ Engine API for the app (not wired in `crates/app` yet):
 | Button labels (calculations evaluated live), merge fields `<<Field>>` in text (by name, or by reference in older files; in portal rows too) | ✅ |
 | Global fields (one value per table, read from and saved to `[T].[8]`), multi-line relationship keys, value lists shown by their second field, layout-level custom styles, bold from styles, `.inner_border` borders, tab order and widths from the file, Adjust Window › Resize to Fit and Move/Resize Window sizing the OS window | ✅ |
 | Fonts: family (font catalog, theme, local and style-run fonts), weight and slant, drawn in the installed face (`print::fonts` over fontique, loaded into egui on demand; default sans-serif font for a missing family, faked bold/italic for a family without those faces); web build: egui's font | ✅ |
-| Icons, states (hover, focus, pressed) | ⏳ |
+| Icons, states (hover, focus, pressed) | ✅ |
 | Form, List (body repeated per record) and Table views | ✅ |
 | Tab controls (clickable tabs, front panel) and portals (rows of related records, editable) | ✅ |
 | Related fields outside portals (first related record) | ✅ |
@@ -435,7 +436,7 @@ Engine API for the app (not wired in `crates/app` yet):
 | Web viewers in Browse mode (`webview.rs`): a native child webview (wry: WebView2, WKWebView) over the object in the main window (on Windows in the other OS windows too: made in the main window, then moved into theirs, found by title — the project's only `unsafe`, two Win32 calls), following scrolling, resizing, layout and mode changes, hidden under menus and modal dialogs; address calculation (`about:blank`, `data:`, `http://` added, encode URL unless option `0x20`; 🔸 FileMaker's address rules), no interaction when not allowed, new windows refused; `window.FileMaker.PerformScript[WithOption]` when allowed; GetLayoutObjectAttribute source/content of the loaded page. Web version: a sandboxed `<iframe>` (scripts and forms, opaque origin) over the canvas following the object, the bridge written into `data:text/html` pages and its messages taken from that iframe's window only, Perform JavaScript posted to it (cross-origin pages: no bridge). Not in other OS windows on macOS and Linux | ✅ Windows (smoke test in the real window: page drawn in place, button → FileMaker.PerformScript → Set Field, hidden in Layout mode and under menus), macOS; web version compiled, not run in a browser; unit tests with a fake webview |
 | Tab and Shift+Tab follow the layout's tab order | ✅ |
 | Layout mode (see M6) | 🚧 |
-| Preview mode | ⏳ |
+| Preview mode | 🚧 see above |
 | Web version (WebAssembly, GitHub Pages): open or drop a file, everything runs locally | ✅ |
 | Save from the app: Ctrl+S / Save a Copy As (desktop), download (web) | ✅ |
 | File › Open Remote… (`remote_ui.rs`, `crates/remote`): a file hosted by FileMaker Server, through the Data API; its layouts' fields and records in Browse, Find, sort, List and Table views; committed edits, new and deleted records sent with their modId (conflicts reported); Perform Script on Server…, Refresh from Server; "Hosted on <host>"; self-signed certificates only by explicit opt-in. Desktop only | ✅ against FileMaker Server 26 (VM) |
@@ -533,5 +534,5 @@ two value lists, a renamed field) give the same results.
 | Release workflow (tag `vX.Y.Z`): Windows x64/ARM64 `.msi` + portable `.zip`, Linux x86_64/aarch64 `.AppImage` + `.deb` + `.tar.gz`, macOS universal `.dmg` (unsigned), `SHA256SUMS.txt` | ✅ dry run green on all 5 targets |
 | Original app icon, window and web favicon | ✅ |
 | Workspace lints (no `unsafe` but two Win32 calls in `webview.rs` `os_window`, no `unwrap`/`expect`/`panic` outside tests), `cargo deny` in CI | ✅ |
-| First public release | ⏳ waiting for the owner's go |
+| First public release | ✅ 0.1.0, 2026-12 |
 | ArtCraft launcher community listing | ⏳ draft request to be reviewed by the owner |

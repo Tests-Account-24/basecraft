@@ -1368,6 +1368,9 @@ impl J {
         assert!(self.menu(&["File", "Export Records…"]), "Export Records…");
         assert!(self.click(records::t("Move All")), "Move All");
         assert!(self.click(records::t("Export")), "Export: {}", self.dump());
+        if path.extension().is_some_and(|e| e == "xlsx") {
+            assert!(self.click("OK"), "Excel Options: {}", self.dump());
+        }
         assert!(
             path.exists(),
             "nothing exported to {path:?}: {:?}",
@@ -1435,6 +1438,12 @@ fn journey_import_export() {
             "Save/Send Records As › {item}"
         );
         j.click("Save");
+        if ext == "xlsx" {
+            // Options Excel (IO-02 §2.5): the current record, a title.
+            assert!(j.click(records::t("Current record")), "{}", j.dump());
+            let x = j.h.state_mut().m8.excel.as_mut().unwrap();
+            x.options.title = "Ti1".into();
+        }
         j.click("OK");
         let bytes = std::fs::read(&out).unwrap_or_else(|e| {
             panic!(
@@ -1444,6 +1453,14 @@ fn journey_import_export() {
             )
         });
         assert!(bytes.starts_with(magic), "{item}: not a {ext}");
+        if ext == "xlsx" {
+            let rows = engine::import::read_rows(engine::export::Format::Xlsx, &bytes).unwrap();
+            assert_eq!(rows.len(), 2, "names and one record: {rows:?}");
+            let parts = fmstore::xlsx::unzip(&bytes).unwrap();
+            let title =
+                |p: &(String, Vec<u8>)| String::from_utf8_lossy(&p.1).contains("<dc:title>Ti1<");
+            assert!(parts.iter().any(title), "the title");
+        }
     }
     j.reopen(&path);
     assert_eq!(j.values(&t, "Nom").len(), 7, "imports kept");
@@ -2580,7 +2597,10 @@ fn journey_controls_in_browse() {
     assert!(j.menu(&["View", "Browse Mode"]));
     j.click("Save");
     // The drop-down: a click in Taille, then M.
-    assert!(j.pick("", "M"), "M in the drop-down list: {}", j.dump());
+    let at = j.content_inputs()[0];
+    press(&mut j.h, at);
+    j.run(3);
+    assert!(j.click("M"), "M in the drop-down list: {}", j.dump());
     j.commit();
     assert_eq!(
         j.values("Ctl", "Taille"),

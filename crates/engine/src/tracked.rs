@@ -4,6 +4,7 @@
 //! sets, value lists, totals, "did the script change data?") is kept until
 //! they change instead of being computed again.
 
+use std::collections::VecDeque;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,7 +16,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub struct Tracked<T> {
     inner: Arc<T>,
     stamp: u64,
+    /// Of a list: its last writes that each changed one element, or added
+    /// one at the end: the stamp before, and the element. In a row, up to
+    /// now: any other write empties it.
+    writes: VecDeque<(u64, usize)>,
 }
+
+/// Writes remembered ([`Tracked::since`]): a record given values takes
+/// about ten (its calculations, its stamps).
+const WRITES: usize = 64;
 
 fn next() -> u64 {
     static LAST: AtomicU64 = AtomicU64::new(0);
@@ -29,6 +38,7 @@ impl<T> Tracked<T> {
     /// Gives a new stamp, after a change made through [`Self::quiet`].
     pub fn changed(&mut self) {
         self.stamp = next();
+        self.writes.clear();
     }
 }
 
@@ -44,11 +54,45 @@ impl<T: Clone> Tracked<T> {
     }
 }
 
+impl<E: Clone> Tracked<Vec<E>> {
+    /// [`Self::changed`], for element `i` alone.
+    pub fn changed_at(&mut self, i: usize) {
+        if self.writes.len() == WRITES {
+            self.writes.pop_front();
+        }
+        self.writes.push_back((self.stamp, i));
+        self.stamp = next();
+    }
+    /// The elements changed or added since the stamp was `stamp`, the
+    /// others being as they were; `None` when that is not known.
+    pub fn since(&self, stamp: u64) -> Option<impl Iterator<Item = usize> + '_> {
+        let at = match stamp == self.stamp {
+            true => self.writes.len(),
+            false => self.writes.iter().position(|w| w.0 == stamp)?,
+        };
+        Some(self.writes.range(at..).map(|w| w.1))
+    }
+    /// `Vec`'s, but only element `i` counts as written.
+    pub fn get_mut(&mut self, i: usize) -> Option<&mut E> {
+        if i >= self.len() {
+            return None;
+        }
+        self.changed_at(i);
+        self.quiet().get_mut(i)
+    }
+    /// `Vec`'s, but only the new element counts as written.
+    pub fn push(&mut self, e: E) {
+        self.changed_at(self.len());
+        self.quiet().push(e);
+    }
+}
+
 impl<T> Clone for Tracked<T> {
     fn clone(&self) -> Self {
         Tracked {
             inner: self.inner.clone(),
             stamp: self.stamp,
+            writes: self.writes.clone(),
         }
     }
 }
@@ -58,6 +102,7 @@ impl<T> From<T> for Tracked<T> {
         Tracked {
             inner: Arc::new(v),
             stamp: next(),
+            writes: VecDeque::new(),
         }
     }
 }
@@ -158,5 +203,38 @@ mod tests {
         // Put back as it was (a reverted transaction): the old stamp.
         a = kept.clone();
         assert_eq!(a.stamp(), kept.stamp());
+    }
+
+    #[test]
+    fn writes_of_one_element_are_told() {
+        let mut a: Tracked<Vec<i32>> = vec![1, 2, 3].into();
+        let since = |a: &Tracked<Vec<i32>>, s| a.since(s).map(Vec::from_iter);
+        let s = a.stamp();
+        assert_eq!(since(&a, s), Some(vec![]));
+        *a.get_mut(1).unwrap() = 7;
+        let kept = a.clone();
+        a.push(4);
+        assert_eq!(since(&a, s), Some(vec![1, 3]));
+        assert_eq!(since(&a, kept.stamp()), Some(vec![3]));
+        assert_eq!(
+            (a.to_vec(), kept.to_vec()),
+            (vec![1, 7, 3, 4], vec![1, 7, 3])
+        );
+        let last = a.stamp();
+        assert!(a.get_mut(9).is_none() && a.stamp() == last);
+        // A copy written apart knows nothing of the other's writes.
+        let mut b = kept.clone();
+        b.push(5);
+        assert_eq!(since(&b, last), None);
+        // Any other write, or too many: not known.
+        for _ in 0..super::WRITES {
+            a.get_mut(0);
+        }
+        assert_eq!(since(&a, last).map(|v| v.len()), Some(super::WRITES));
+        a.get_mut(0);
+        assert_eq!(since(&a, last), None);
+        let s = a.stamp();
+        a.retain(|x| *x != 7);
+        assert_eq!(since(&a, s), None);
     }
 }

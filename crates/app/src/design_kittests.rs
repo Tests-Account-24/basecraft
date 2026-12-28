@@ -1613,19 +1613,26 @@ fn locked_tools_stay() {
     assert_eq!(tool, design::Tool::Rect, "Always lock layout tools");
 }
 
-/// LAY-04 v1.2: [`shop_app`] with a new layout « Fresh » (BaseCraft's
-/// theme) holding field objects whose field 5 are `styles` in turn (each
+/// LAY-04 v1.2: [`styled_layout`] « Fresh » in [`shop_app`].
+fn styled_app(styles: &[(fmstore::themes::ObjectStyle, Option<&str>)]) -> (App, u32, Vec<u32>) {
+    styled_layout(shop_app(), "Fresh", styles)
+}
+
+/// `app` with a new layout `name` (BaseCraft's theme) holding field objects whose field 5 are `styles` in turn (each
 /// may name a style to save into the theme, which the object then
 /// has); opened on that layout. Returns the app, the layout and
 /// the objects' ids.
-fn styled_app(styles: &[(fmstore::themes::ObjectStyle, Option<&str>)]) -> (App, u32, Vec<u32>) {
+fn styled_layout(
+    mut app: App,
+    name: &str,
+    styles: &[(fmstore::themes::ObjectStyle, Option<&str>)],
+) -> (App, u32, Vec<u32>) {
     use fmstore::layouts as fl;
     use fmstore::themes as th;
-    let mut app = shop_app();
     let d = app.doc.as_mut().unwrap();
     let occ = d.layouts[app.layout].table_occurrence as u32;
     let op = design::LayoutOp::New {
-        name: "Fresh".into(),
+        name: name.into(),
         to: occ & 0xFFF,
     };
     let i = design::run_layout_op(d, app.layout, &op).unwrap();
@@ -1768,16 +1775,16 @@ fn lay04_style_and_theme_menus() {
         ]
         .map(|i| item_enabled(h, i))
     };
-    assert_eq!(states(&h), [false, false, true, true, true]);
+    assert_eq!(states(&h), [true, false, false, true, false]);
     // T14: Restaurer modif. dans Style.
     assert!(rules(&h, ids[0]).local.contains_key(&(3, 2)));
     h.get_by_label(tr("Revert Changes to Style")).click();
     h.run_steps(2);
     let keys: Vec<_> = rules(&h, ids[0]).local.into_keys().collect();
     assert_eq!(keys, [(1, 1)]);
-    // No local change left: Rename and Delete only.
+    // No local change left, on *Default* (v1.6: never renamed, deleted).
     menu(&mut h, "Style menu");
-    assert_eq!(states(&h), [false, false, true, false, true]);
+    assert_eq!(states(&h), [false; 5]);
     close(&mut h);
     // The theme menu with no unsaved change: Rename only.
     let theme_states = |h: &Harness<'_, App>| {
@@ -1795,7 +1802,7 @@ fn lay04_style_and_theme_menus() {
     // Save as New Style on a filled field: the theme now has changes.
     select(&mut h, ids[1]);
     menu(&mut h, "Style menu");
-    assert_eq!(states(&h), [false, true, true, true, true]);
+    assert_eq!(states(&h), [true, true, false, true, false]);
     h.get_by_label(tr("Save as New Style…")).click();
     h.run_steps(2);
     name_dialog(&mut h, "Set Style Name", "St2");
@@ -2341,4 +2348,789 @@ fn layout_mode_controls_have_names() {
         }
     }
     assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Every shape of the last frame, groups opened.
+fn all_shapes(h: &Harness<'_, App>) -> Vec<egui::Shape> {
+    fn open(s: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| open(s, out)),
+            s => out.push(s.clone()),
+        }
+    }
+    let mut out = vec![];
+    h.output()
+        .shapes
+        .iter()
+        .for_each(|c| open(&c.shape, &mut out));
+    out
+}
+
+/// The Inspector's *Outer shadow* and *Inner shadow* boxes store
+/// `box-shadow` on `.self` and `.inner_border`; the pencil opens the
+/// values; Browse mode draws them around and in the field; unticked,
+/// `none` is stored.
+#[test]
+fn shadows_set_in_the_inspector_and_drawn() {
+    use fmp12::theme::{INNER_BORDER, NORMAL, SELF, Value, prop};
+    let mut h = layout_mode_fast();
+    h.state_mut().designer.as_mut().unwrap().select([100]);
+    h.run_steps(2);
+    h.get_by_label(tr("Appearance")).click();
+    h.run_steps(3);
+    let t = design::panes::t;
+    let stored = |h: &Harness<'_, App>, element| {
+        let ds = designer(h);
+        let o = ds.layout.objects.iter().find(|o| o.id == 100).unwrap();
+        let s = fmp12::theme::ObjectStyle::parse(&o.style_raw);
+        s.local
+            .get(&(element, NORMAL))?
+            .get(&prop::BOX_SHADOW)
+            .cloned()
+    };
+    // A rotated object stays so with a shadow, and turns on from there.
+    let turned = |h: &Harness<'_, App>| {
+        let o = designer(h).layout.objects.iter().find(|o| o.id == 100);
+        fmstore::themes::style_rotation(&o.unwrap().style_raw)
+    };
+    let quarter = |h: &mut Harness<'_, App>| h.state_mut().designer.as_mut().unwrap().rotate();
+    quarter(&mut h);
+    assert_eq!(turned(&h), 2700);
+    h.get_by_label(t("Outer shadow")).click();
+    h.run_steps(2);
+    assert_eq!(turned(&h), 2700);
+    for left in [1800, 900, 0] {
+        quarter(&mut h);
+        assert_eq!(turned(&h), left);
+    }
+    h.run_steps(2);
+    h.get_by_label(t("Inner shadow")).click();
+    h.run_steps(2);
+    let inset = |v| matches!(v, Some(Value::Shadow { inset: true, .. }));
+    assert!(matches!(
+        stored(&h, SELF),
+        Some(Value::Shadow { inset: false, .. })
+    ));
+    assert!(inset(stored(&h, INNER_BORDER)));
+    // The first pencil: the outer shadow's values.
+    let pencil = h.get_all_by_label(t("Pencil")).next().unwrap();
+    pencil.click();
+    h.run_steps(3);
+    assert!(h.query_by_label(t("Shadow color")).is_some() || h.query_by_label(t("Blur")).is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    save_layout(&mut h);
+    h.state_mut().browse_mode();
+    h.run_steps(3);
+    // Two textures: one past the field's box, one in it.
+    let pictures: Vec<egui::Rect> = all_shapes(&h)
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
+            egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                Some(m.calc_bounds())
+            }
+            _ => None,
+        })
+        .filter(|r| r.height() < 100.0)
+        .collect();
+    assert_eq!(pictures.len(), 2, "{pictures:?}");
+    assert!(pictures[0].contains_rect(pictures[1]), "{pictures:?}");
+    assert!(pictures[0].height() > pictures[1].height());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(3);
+    h.state_mut().designer.as_mut().unwrap().select([100]);
+    h.run_steps(2);
+    h.get_by_label(tr("Appearance")).click();
+    h.run_steps(3);
+    h.get_by_label(t("Outer shadow")).click();
+    h.run_steps(2);
+    assert_eq!(stored(&h, SELF), Some(Value::None));
+    assert!(inset(stored(&h, INNER_BORDER)));
+}
+
+/// Claris themes' fields: a line under the box only (no line on the other
+/// sides), another border colour with the focus by the theme's own rule.
+#[test]
+fn one_sided_border_and_theme_focus_drawn() {
+    use fmp12::theme::{Length, Rgba, SELF, Unit, Value, prop};
+    let color = |r, b| {
+        Value::Color(Rgba {
+            r,
+            g: 0.0,
+            b,
+            a: 1.0,
+        })
+    };
+    let (mut app, _, ids) = styled_app(&[(
+        fmstore::themes::ObjectStyle::default_for(fmstore::themes::CLASS_FIELD),
+        None,
+    )]);
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let l = &d.layouts[i];
+    let o = l
+        .objects
+        .iter()
+        .find(|o| o.id == u64::from(ids[0]))
+        .unwrap();
+    let ty = fmp12::theme::ObjectStyle::parse(&o.style_raw).object_type;
+    let number = l.theme;
+    let th = d.db.themes.iter_mut().find(|t| t.number == number).unwrap();
+    let rules = th.styles.entry((ty, String::new())).or_default();
+    let own = rules.entry((SELF, fmp12::theme::NORMAL)).or_default();
+    for side in 0..4 {
+        let w = Value::Length(Length {
+            value: 1.0,
+            unit: Unit::Pt,
+        });
+        own.insert(prop::BORDER_WIDTH + side, w);
+        own.insert(prop::BORDER_COLOR + side, color(1.0, 0.0));
+        let style = if side == 2 { 5 } else { 1 };
+        own.insert(prop::BORDER_STYLE + side, Value::Enum(style));
+    }
+    let focus = rules.entry((SELF, look::FOCUS)).or_default();
+    focus.insert(prop::BORDER_COLOR + 2, color(0.0, 1.0));
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let input = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .find(crate::ui_tests::below_toolbar)
+        .unwrap()
+        .rect();
+    // The lines in `c`: whether each is level, and where.
+    let lines = |h: &Harness<'_, App>, c: egui::Color32| -> Vec<(bool, f32)> {
+        all_shapes(h)
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::LineSegment { points, stroke } if stroke.color == c => {
+                    Some((points[0].y == points[1].y, points[0].y))
+                }
+                egui::Shape::Path(p) if p.stroke.color == egui::epaint::ColorMode::Solid(c) => {
+                    // Up the rounded corners at its ends.
+                    let b = egui::Rect::from_points(&p.points);
+                    Some((b.width() > 20.0 * b.height(), b.bottom()))
+                }
+                egui::Shape::Rect(r) if r.stroke.color == c && r.stroke.width > 0.0 => {
+                    Some((false, r.rect.top()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let red = lines(&h, egui::Color32::RED);
+    assert_eq!(red.len(), 1, "{red:?}");
+    assert!(red[0].0 && red[0].1 > input.center().y, "{red:?}");
+    assert!(lines(&h, egui::Color32::BLUE).is_empty());
+    click_at(&mut h, input.center());
+    h.run_steps(2);
+    let blue = lines(&h, egui::Color32::BLUE);
+    assert_eq!(blue, red);
+}
+
+/// A portal's rows in its row looks: `.row_alt` for the second and fourth
+/// with the alternate state on, `.row_active` for the row clicked.
+#[test]
+fn portal_row_looks_in_browse() {
+    use fmp12::theme::{NORMAL, ROW, ROW_ACTIVE, ROW_ALT, Rgba, SELF, Value, prop};
+    let (app, lto, item, qty) = lines_app(false);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let (portal, _) = with_portal(&mut h, lto, &[item, qty]);
+    h.state_mut().browse_mode();
+    let i = h.state().layout;
+    let d = h.state_mut().doc.as_mut().unwrap();
+    let objects = &mut d.layouts[i].objects;
+    let o = objects.iter_mut().find(|o| o.id == portal).unwrap();
+    let grey = |n: u8| {
+        let v = f32::from(n) / 255.0;
+        Value::Color(Rgba {
+            r: v,
+            g: v,
+            b: v,
+            a: 1.0,
+        })
+    };
+    for (e, id, v) in [
+        (ROW, prop::BACKGROUND_COLOR, grey(11)),
+        (ROW_ALT, prop::BACKGROUND_COLOR, grey(22)),
+        (ROW_ACTIVE, prop::BACKGROUND_COLOR, grey(33)),
+        (SELF, 610, Value::Enum(1)),
+        (SELF, 620, Value::Enum(1)),
+    ] {
+        o.style_raw = fmp12::theme::with_local_prop(&o.style_raw, e, NORMAL, id, Some(&v));
+    }
+    h.run_steps(3);
+    let rows = |h: &Harness<'_, App>| -> Vec<(u8, egui::Rect)> {
+        let mut v: Vec<_> = all_shapes(h)
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r) if [11, 22, 33].contains(&r.fill.r()) => {
+                    Some((r.fill.r(), r.rect))
+                }
+                _ => None,
+            })
+            .collect();
+        v.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+        v
+    };
+    let v = rows(&h);
+    let shades = |v: &[(u8, egui::Rect)]| v.iter().map(|r| r.0).collect::<Vec<_>>();
+    assert_eq!(shades(&v), [11, 22, 11, 22]);
+    let beside = v[0].1.left_center() + egui::vec2(260.0, 0.0);
+    click_at(&mut h, beside);
+    h.run_steps(2);
+    assert_eq!(shades(&rows(&h)), [33, 22, 11, 22]);
+    // From the second related record on, the alternate look comes first:
+    // in Browse, Preview and Layout mode alike.
+    let d = h.state_mut().doc.as_mut().unwrap();
+    let o = d.layouts[i].objects.iter_mut().find(|o| o.id == portal);
+    let p = o.unwrap().portal.as_mut().unwrap();
+    *p = (p.0, p.1, 2);
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    assert_eq!(shades(&rows(&h)), [22, 11, 22, 11]);
+    h.state_mut().mode = Some(Mode::Browse);
+    h.run_steps(3);
+    let v = rows(&h);
+    assert_eq!(v[0].0, 22);
+    assert_eq!(v[3].0, 11);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(3);
+    assert_eq!(shades(&rows(&h)), [22]);
+}
+
+/// Text in a style's capitals, underlined and struck out.
+#[test]
+fn text_case_and_lines_drawn() {
+    use fmp12::theme::{NORMAL, TEXT, Value, prop};
+    let mut app = shop_app();
+    let i = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[i];
+    let top = l.parts.iter().find(|p| p.kind == 4).unwrap().top + 200.0;
+    let mut o = fmp12::layouts::LayoutObject {
+        id: 900,
+        kind: fmp12::layouts::kind::TEXT,
+        bounds: fmp12::layouts::Bounds {
+            top,
+            left: 20.0,
+            bottom: top + 20.0,
+            right: 200.0,
+        },
+        text: Some("Straße".into()),
+        ..Default::default()
+    };
+    for (id, v) in [
+        (prop::TEXT_TRANSFORM, 3),
+        (prop::UNDERLINE, 1),
+        (prop::STRIKETHROUGH, 1),
+    ] {
+        let v = Value::Enum(v);
+        o.style_raw = fmp12::theme::with_local_prop(&o.style_raw, TEXT, NORMAL, id, Some(&v));
+    }
+    l.objects.push(o);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let shapes = all_shapes(&h);
+    let at = shapes.iter().find_map(|s| match s {
+        egui::Shape::Text(t) if t.galley.text() == "STRASSE" => Some(s.visual_bounding_rect()),
+        _ => None,
+    });
+    let at = at.expect("the text in capitals");
+    let across = |s: &&egui::Shape| {
+        matches!(s, egui::Shape::LineSegment { points, .. }
+            if points[0].y == points[1].y
+                && points[0].x >= at.left() - 1.0
+                && points[1].x <= at.right() + 2.0
+                && at.expand(3.0).y_range().contains(points[0].y))
+    };
+    let galley = shapes.iter().any(|s| {
+        matches!(s, egui::Shape::Text(t) if t.galley.text() == "STRASSE"
+            && t.galley.job.sections.iter().all(|s| s.format.underline.width > 0.0
+                && s.format.strikethrough.width > 0.0))
+    });
+    assert!(galley || shapes.iter().filter(across).count() == 2);
+}
+
+/// The fills of `color` drawn over a field's width (each place once).
+fn filled(h: &Harness<'_, App>, color: egui::Color32) -> usize {
+    let mut tops: Vec<i32> = (h.output().shapes.iter())
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Rect(r) if r.fill == color && (100.0..250.0).contains(&r.rect.width()) => {
+                Some(r.rect.center().y.round() as i32)
+            }
+            _ => None,
+        })
+        .collect();
+    tops.sort_unstable();
+    tops.dedup_by(|a, b| *a - *b < 5);
+    tops.len()
+}
+
+/// Selects object `id` and opens the Inspector's Styles.
+fn styles_of(h: &mut Harness<'_, App>, id: u32) {
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.select([u64::from(id)]);
+    h.run_steps(2);
+    h.get_by_label(crate::design::panes::t("Styles")).click();
+    h.run_steps(2);
+}
+
+/// Opens the Inspector's menu `which`, then clicks `item`.
+fn styles_menu(h: &mut Harness<'_, App>, which: &'static str, item: &'static str) {
+    h.get_by_label(crate::design::panes::t(which)).click();
+    h.run_steps(2);
+    h.get_by_label(tr(item)).click();
+    h.run_steps(3);
+}
+
+/// Save Changes to Theme, its question answered Save.
+fn save_theme_ui(h: &mut Harness<'_, App>) {
+    styles_menu(h, "Theme menu", "Save Changes to Theme");
+    h.get_all_by_label(tr("Save")).last().unwrap().click();
+    h.run_steps(3);
+    assert!(!designer(h).theme_dirty());
+}
+
+/// Layout `id` shown in Layout mode, from Layout mode, `answer`ing the
+/// save question when there is one.
+fn show_in_layout_mode(h: &mut Harness<'_, App>, id: u32, answer: Option<&'static str>) {
+    let d = h.state().doc.as_ref().unwrap();
+    let i = d.layouts.iter().position(|l| l.id == id).unwrap();
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    assert_eq!(ds.changed(), answer.is_some());
+    ds.pending = Some(design::Then::Switch(i));
+    h.run_steps(3);
+    if let Some(a) = answer {
+        h.get_by_label(tr(a)).click();
+        h.run_steps(3);
+    }
+    assert_eq!(designer(h).layout.id, id);
+}
+
+fn stored_layout(bytes: &[u8], id: u32) -> fmp12::layouts::Layout {
+    let file = fmp12::File::from_bytes(bytes.to_vec()).unwrap();
+    let all = fmp12::layouts::layouts(&file).unwrap();
+    all.into_iter().find(|l| l.id == id).unwrap()
+}
+
+/// [`crate::saved_bytes`] of the app.
+fn file_of(h: &Harness<'_, App>) -> Vec<u8> {
+    crate::saved_bytes(h.state().doc.as_ref().unwrap(), None).unwrap()
+}
+
+/// LAY-04 v1.6 §2.11 (T29–T35, with a fill for the bold): *Enregistrer
+/// modif. dans style actuel* moves a field's fill into *Par défaut*:
+/// every field of the layout shows it, in every mode, but those with
+/// their own fill; the layout holds it (key `21`) through save and
+/// reopening, the other layout has it once the theme is saved.
+#[test]
+fn lay04_save_to_current_style() {
+    use egui::Color32 as C;
+    use fmstore::themes as th;
+    let fill = |c| override_style((1, 1), fmstore::layouts::PROP_FILL, c);
+    let (red, blue) = (fill([1.0, 0.0, 0.0, 1.0]), fill([0.0, 0.0, 1.0, 1.0]));
+    let plain = || th::ObjectStyle::default_for(th::CLASS_FIELD);
+    let (app, other, _) = styled_layout(
+        shop_app(),
+        "Other",
+        &[(plain(), None), (blue.clone(), None)],
+    );
+    let (app, lid, ids) = styled_layout(
+        app,
+        "Fresh",
+        &[(red.clone(), None), (plain(), None), (blue, None)],
+    );
+    let mut h = layout_mode_in(harness_for(app));
+    styles_of(&mut h, ids[0]);
+    h.get_by_label(crate::design::panes::t("Style menu"))
+        .click();
+    h.run_steps(2);
+    // T29.
+    let states = [
+        "Save Changes to Current Style",
+        "Save as New Style…",
+        "Rename Style…",
+        "Revert Changes to Style",
+        "Delete Style",
+    ]
+    .map(|i| item_enabled(&h, i));
+    assert_eq!(states, [true, true, false, true, false]);
+    assert_eq!((filled(&h, C::RED), filled(&h, C::BLUE)), (1, 1));
+    let theme = designer(&h).layout.theme;
+    let cat = |b: &[u8]| th::read_theme_catalogue(b).unwrap().remove(&theme).unwrap();
+    let before = cat(&file_of(&h));
+    // T30: no question, drawn on both plain fields, pending.
+    h.get_by_label(tr("Save Changes to Current Style")).click();
+    h.run_steps(3);
+    assert!(designer(&h).theme_dirty());
+    assert_eq!((filled(&h, C::RED), filled(&h, C::BLUE)), (2, 1));
+    // One undo step.
+    h.state_mut().designer.as_mut().unwrap().undo();
+    h.run_steps(2);
+    assert!(!designer(&h).theme_dirty());
+    assert_eq!(filled(&h, C::RED), 1);
+    h.state_mut().designer.as_mut().unwrap().redo();
+    h.run_steps(2);
+    // T31: held by the layout, the theme as it was.
+    save_layout(&mut h);
+    let out = file_of(&h);
+    let l = stored_layout(&out, lid);
+    let want = th::with_style_change(&[], "", th::CLASS_FIELD, &red.encode().encode());
+    assert_eq!(Some(&l.styles_raw), want.as_ref());
+    let first = l.objects.iter().find(|o| o.id == u64::from(ids[0]));
+    let own = plain().encode().encode();
+    assert_eq!(first.unwrap().style_raw, own, "only 613 left");
+    assert_eq!(cat(&out), before);
+    assert!(stored_layout(&out, other).styles_raw.is_empty());
+    // T32: reopened, in Browse and Preview mode, then Layout mode.
+    let mut app = App::default();
+    app.open("Shop".into(), out);
+    let d = app.doc.as_ref().unwrap();
+    app.layout = d.layouts.iter().position(|l| l.id == lid).unwrap();
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    // Browse needs a record; the shop has some.
+    assert_eq!((filled(&h, C::RED), filled(&h, C::BLUE)), (2, 1), "Browse");
+    h.state_mut().mode = Some(crate::Mode::Preview);
+    h.run_steps(3);
+    let pages = filled(&h, C::BLUE);
+    assert!(pages > 0);
+    assert_eq!(filled(&h, C::RED), 2 * pages, "Preview");
+    h.state_mut().browse_mode();
+    h.run_steps(2);
+    let mut h = layout_mode_in(h);
+    assert_eq!(filled(&h, C::RED), 2);
+    assert!(designer(&h).theme_dirty());
+    show_in_layout_mode(&mut h, other, None);
+    assert!(!designer(&h).theme_dirty());
+    assert_eq!((filled(&h, C::RED), filled(&h, C::BLUE)), (0, 1));
+    // T33, T35: saved to the theme; leaving the layout asks; the other
+    // layout has it, but on the field with its own fill.
+    show_in_layout_mode(&mut h, lid, None);
+    styles_of(&mut h, ids[1]);
+    save_theme_ui(&mut h);
+    assert_eq!((filled(&h, C::RED), filled(&h, C::BLUE)), (2, 1));
+    show_in_layout_mode(&mut h, other, Some("Save"));
+    assert_eq!((filled(&h, C::RED), filled(&h, C::BLUE)), (1, 1));
+    let out = file_of(&h);
+    assert!(stored_layout(&out, lid).styles_raw.is_empty());
+    assert_ne!(cat(&out).style, before.style);
+    // T34: a later change alone is pending.
+    let d = h.state().doc.as_ref().unwrap();
+    assert!(d.layouts.iter().all(|l| l.styles_raw.is_empty()));
+}
+
+/// LAY-04 v1.6 §2.11 (T36–T42): *Renommer style…*: the refused names'
+/// alerts, `Par défaut` accepted, the name held by the layout (key `17`)
+/// alone and in alphabetical place; Revert Layout and Revert Theme
+/// Changes drop it; Save Changes to Theme names the style everywhere,
+/// 5.4 rewritten on this layout only.
+#[test]
+fn lay04_rename_style() {
+    use egui::accesskit::Role::ListItem;
+    use fmstore::themes as th;
+    let plain = || th::ObjectStyle::default_for(th::CLASS_FIELD);
+    // Both made before the theme becomes the file's own: one theme.
+    let (app, other, there) = styled_layout(shop_app(), "Other", &[(plain(), None)]);
+    let (mut app, lid, ids) = styled_layout(
+        app,
+        "Fresh",
+        &[(plain(), Some("Alpha")), (plain(), Some("Centré"))],
+    );
+    let mut bytes = app.doc.as_ref().unwrap().file.bytes().to_vec();
+    let objs = fmstore::layouts::read_objects(&bytes, lid).unwrap();
+    let alpha = th::object_style(objs.get(ids[0]).unwrap()).unwrap();
+    let key = alpha.custom.clone().unwrap();
+    let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+    th::set_object_style(&mut bytes, other, there[0], &alpha, who, st).unwrap();
+    app.open("Shop".into(), bytes);
+    let d = app.doc.as_ref().unwrap();
+    app.layout = d.layouts.iter().position(|l| l.id == lid).unwrap();
+    let mut h = layout_mode_in(harness_for(app));
+    let rows = |h: &Harness<'_, App>| -> Vec<String> {
+        let mut v: Vec<(i32, String)> = (h.query_all_by_role(ListItem))
+            .filter_map(|n| Some((n.rect().top() as i32, n.accesskit_node().label()?)))
+            .collect();
+        v.sort();
+        v.into_iter().map(|r| r.1).collect()
+    };
+    let default = tr("Default");
+    styles_of(&mut h, ids[0]);
+    let list = rows(&h);
+    let at = list.iter().position(|r| r == default).unwrap();
+    assert!(list.len() >= at + 3, "{list:?}");
+    let names = |h: &Harness<'_, App>| rows(h)[at..at + 3].to_vec();
+    assert_eq!(names(&h), [default, "Alpha", "Centré"]);
+    // T36: prefilled.
+    styles_menu(&mut h, "Style menu", "Rename Style…");
+    let value = window(&h, tr("Set Style Name"))
+        .unwrap()
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .accesskit_node()
+        .value();
+    assert_eq!(value.as_deref(), Some("Alpha"));
+    window(&h, tr("Set Style Name"))
+        .unwrap()
+        .get_by_label(tr("Cancel"))
+        .click();
+    h.run_steps(2);
+    // T37, T38: refused, the dialog closed, nothing changed.
+    let (long, used) = (
+        "You must specify a name of no more than 100 characters for this item.",
+        "This name is already in use. Please specify a unique name.",
+    );
+    let x101 = "x".repeat(101);
+    for (name, why) in [
+        (" ", long),
+        ("   ", long),
+        (x101.as_str(), long),
+        ("CENTRÉ", used),
+    ] {
+        styles_menu(&mut h, "Style menu", "Rename Style…");
+        name_dialog(&mut h, "Set Style Name", name);
+        h.get_by_label(tr(why));
+        h.get_by_label(tr("OK")).click();
+        h.run_steps(2);
+        assert!(h.query_by_label(tr(why)).is_none());
+        assert!(!designer(&h).changed());
+        assert_eq!(names(&h), [default, "Alpha", "Centré"]);
+    }
+    // T39: the default style's name.
+    let rename = |h: &mut Harness<'_, App>, name: &str| {
+        styles_menu(h, "Style menu", "Rename Style…");
+        name_dialog(h, "Set Style Name", name);
+    };
+    rename(&mut h, default);
+    let two = names(&h).iter().filter(|n| *n == default).count();
+    assert_eq!(two, 2);
+    // T41: Layouts › Revert Layout….
+    let undone = |h: &Harness<'_, App>| {
+        assert!(!designer(h).theme_dirty());
+        assert!(!designer(h).changed());
+    };
+    assert!(designer(&h).theme_dirty());
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    let i = ds.index;
+    ds.ask = Some(design::Then::Switch(i));
+    h.run_steps(3);
+    h.get_by_label(tr("No")).click();
+    h.run_steps(3);
+    undone(&h);
+    styles_of(&mut h, ids[0]);
+    assert_eq!(names(&h), [default, "Alpha", "Centré"]);
+    // Revert Theme Changes.
+    rename(&mut h, "Zed");
+    assert_eq!(names(&h), [default, "Centré", "Zed"]);
+    styles_menu(&mut h, "Theme menu", "Revert Theme Changes");
+    undone(&h);
+    assert_eq!(names(&h), [default, "Alpha", "Centré"]);
+    // T40: `StR`, saved with the layout and reopened.
+    rename(&mut h, "StR");
+    assert_eq!(names(&h), [default, "Centré", "StR"]);
+    save_layout(&mut h);
+    let out = file_of(&h);
+    let l = stored_layout(&out, lid);
+    assert_eq!(
+        l.names_raw,
+        th::with_style_renamed(&[], &key, "StR").unwrap()
+    );
+    assert!(l.styles_raw.is_empty());
+    let name4 = |b: &[u8], l: u32, o: u32| {
+        let objs = fmstore::layouts::read_objects(b, l).unwrap();
+        th::object_style(objs.get(o).unwrap())
+            .unwrap()
+            .name
+            .unwrap()
+    };
+    assert_eq!(name4(&out, lid, ids[0]), "Alpha");
+    let mut app = App::default();
+    app.open("Shop".into(), out);
+    let d = app.doc.as_ref().unwrap();
+    app.layout = d.layouts.iter().position(|l| l.id == other).unwrap();
+    let mut h = layout_mode_in(harness_for(app));
+    styles_of(&mut h, there[0]);
+    assert_eq!(names(&h), [default, "Alpha", "Centré"]);
+    show_in_layout_mode(&mut h, lid, None);
+    styles_of(&mut h, ids[0]);
+    assert_eq!(names(&h), [default, "Centré", "StR"]);
+    // T42.
+    save_theme_ui(&mut h);
+    assert_eq!(names(&h), [default, "Centré", "StR"]);
+    show_in_layout_mode(&mut h, other, Some("Save"));
+    styles_of(&mut h, there[0]);
+    assert_eq!(names(&h), [default, "Centré", "StR"]);
+    let out = file_of(&h);
+    assert!(stored_layout(&out, lid).names_raw.is_empty());
+    assert_eq!(name4(&out, lid, ids[0]), "StR");
+    assert_eq!(name4(&out, other, there[0]), "Alpha");
+}
+
+/// *Enreg. sous nv thème…* gives the new theme what the layout holds; the
+/// theme it is made from stays as it was.
+#[test]
+fn lay04_new_theme_takes_pending_changes() {
+    use fmstore::themes as th;
+    let red = override_style((1, 1), fmstore::layouts::PROP_FILL, [1.0, 0.0, 0.0, 1.0]);
+    let plain = th::ObjectStyle::default_for(th::CLASS_FIELD);
+    let (app, lid, ids) = styled_app(&[(red, None), (plain, None)]);
+    let mut h = layout_mode_in(harness_for(app));
+    styles_of(&mut h, ids[0]);
+    let from = designer(&h).layout.theme;
+    let before = th::read_theme_catalogue(&file_of(&h)).unwrap()[&from].clone();
+    styles_menu(&mut h, "Style menu", "Save Changes to Current Style");
+    styles_menu(&mut h, "Theme menu", "Save as New Theme…");
+    name_dialog(&mut h, "Set Theme Name", "ThX");
+    assert!(!designer(&h).theme_dirty());
+    assert_eq!(filled(&h, egui::Color32::RED), 2);
+    save_layout(&mut h);
+    let out = file_of(&h);
+    let l = stored_layout(&out, lid);
+    assert!(l.theme != from && l.styles_raw.is_empty());
+    assert_eq!(th::read_theme_catalogue(&out).unwrap()[&from], before);
+}
+
+/// LAY-14 v1.4 §2.10 (G18, G21, G25): a drag held on the canvas shows the
+/// tooltip and a blue line, and drops the object on the alignment, one
+/// undo step; without Dynamic Guides it stays where it was let go; a few
+/// pixels are no drag, and leave no copy with Ctrl.
+#[test]
+fn lay14_dynamic_guides_drag() {
+    use fmp12::layouts::{Bounds, LayoutObject};
+    const BLUE: egui::Color32 = egui::Color32::from_rgb(30, 56, 246);
+    let mut app = shop_app();
+    let i = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[i];
+    l.objects.clear();
+    let top = l.parts.iter().find(|p| p.kind == 4).unwrap().top + 40.0;
+    for (id, top, left) in [(900, top, 60.0), (901, top + 60.0, 260.0)] {
+        l.objects.push(LayoutObject {
+            id,
+            kind: 5,
+            bounds: Bounds {
+                top,
+                left,
+                bottom: top + 40.0,
+                right: left + 100.0,
+            },
+            ..Default::default()
+        });
+    }
+    let mut h = layout_mode_in(harness_for(app));
+    let bounds = |h: &Harness<'_, App>, id: u64| {
+        let o = designer(h).layout.objects.iter().find(|o| o.id == id);
+        let b = &o.unwrap().bounds;
+        (b.top, b.left, b.bottom, b.right)
+    };
+    let blue = |h: &Harness<'_, App>| {
+        let on = |s: &egui::Shape| matches!(s, egui::Shape::LineSegment { stroke, .. } if stroke.color == BLUE);
+        all_shapes(h).iter().filter(|s| on(s)).count()
+    };
+    let button = |pos, pressed, modifiers| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers,
+    };
+    // Presses at a layout point, moves by `by` and holds; then lets go.
+    let hold = |h: &mut Harness<'_, App>, from: (f64, f64), by: (f32, f32)| {
+        let a = designer(h).canvas_origin + egui::vec2(from.0 as f32, from.1 as f32);
+        h.event(egui::Event::PointerMoved(a));
+        h.run_steps(1);
+        h.event(button(a, true, egui::Modifiers::NONE));
+        h.run_steps(1);
+        let b = a + egui::vec2(by.0, by.1);
+        h.event(egui::Event::PointerMoved(b));
+        h.run_steps(3);
+        b
+    };
+    let drop = |h: &mut Harness<'_, App>, at: egui::Pos2| {
+        h.event(button(at, false, egui::Modifiers::NONE));
+        h.run_steps(2);
+    };
+    let tip = |h: &Harness<'_, App>, s: String| h.query_all_by_label(&s).count();
+
+    // 57 pt up: 3 pt off, then on the line.
+    let p = hold(&mut h, (300.0, top + 80.0), (0.0, -57.0));
+    assert_eq!(blue(&h), 1);
+    assert_eq!(tip(&h, format!("x: 260 pt\ny: {top} pt")), 1);
+    drop(&mut h, p);
+    assert_eq!(bounds(&h, 901).0, top);
+    assert_eq!(blue(&h), 0);
+    h.state_mut().designer.as_mut().unwrap().undo();
+    h.run_steps(1);
+    assert_eq!(bounds(&h, 901).0, top + 60.0);
+
+    // Up to 9 px: a click.
+    let p = hold(&mut h, (300.0, top + 80.0), (9.0, 0.0));
+    assert_eq!(
+        (
+            blue(&h),
+            tip(&h, format!("x: 260 pt\ny: {} pt", top + 60.0))
+        ),
+        (0, 0)
+    );
+    drop(&mut h, p);
+    assert_eq!(bounds(&h, 901).1, 260.0);
+    let a = designer(&h).canvas_origin + egui::vec2(300.0, top as f32 + 80.0);
+    drag_with(
+        &mut h,
+        a,
+        a + egui::vec2(9.0, 0.0),
+        egui::Modifiers::COMMAND,
+    );
+    assert_eq!(designer(&h).layout.objects.len(), 2);
+    assert_eq!(designer(&h).selection(), [901]);
+
+    // The bottom handle (the object is selected), and Dynamic Guides off.
+    h.state_mut().designer.as_mut().unwrap().dynamic_guides = false;
+    let p = hold(&mut h, (310.0, top + 100.0), (0.0, 20.0));
+    assert_eq!(blue(&h), 0);
+    assert_eq!(tip(&h, "w: 100 pt\nh: 60 pt".into()), 1);
+    let cyan = egui::Color32::from_rgb(0, 255, 255);
+    let held = |s: &egui::Shape| matches!(s, egui::Shape::Rect(r) if r.fill == cyan);
+    assert_eq!(all_shapes(&h).iter().filter(|s| held(s)).count(), 1);
+    drop(&mut h, p);
+    assert_eq!(bounds(&h, 901).2, top + 120.0);
+    let p = hold(&mut h, (300.0, top + 80.0), (0.0, -57.0));
+    assert_eq!(blue(&h), 0);
+    assert_eq!(tip(&h, format!("x: 260 pt\ny: {} pt", top + 3.0)), 1);
+    drop(&mut h, p);
+    assert_eq!(bounds(&h, 901).0, top + 3.0);
+}
+
+/// LAY-14 G26, G28: page-break lines, mid grey; one vertical line however
+/// wide the layout is.
+#[test]
+fn lay14_page_break_lines() {
+    let mut app = shop_app();
+    let i = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[i];
+    l.width = 1576.0;
+    l.parts.last_mut().unwrap().height += 2400.0;
+    let mut h = layout_mode_in(harness_for(app));
+    h.state_mut().designer.as_mut().unwrap().show_page_breaks = true;
+    h.run_steps(2);
+    let o = designer(&h).canvas_origin;
+    let (mut xs, mut ys) = (
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+    );
+    for s in all_shapes(&h) {
+        if let egui::Shape::LineSegment {
+            points: [a, b],
+            stroke,
+        } = s
+            && stroke == egui::Stroke::new(2.0, egui::Color32::from_gray(102))
+        {
+            if a.x == b.x {
+                xs.insert((a.x - o.x).round() as i32);
+            } else {
+                ys.insert((a.y - o.y).round() as i32);
+            }
+        }
+    }
+    assert_eq!(xs.into_iter().collect::<Vec<_>>(), [572]);
+    let ys: Vec<i32> = ys.into_iter().collect();
+    assert!(ys.len() >= 2 && (ys[1] - ys[0] - 818).abs() <= 1, "{ys:?}");
 }

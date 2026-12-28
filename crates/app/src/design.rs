@@ -23,7 +23,9 @@ use crate::layout_setup::t as setup_t;
 use crate::look::{self, Look};
 use fmstore::undo::Action;
 
+mod accessibility;
 pub(crate) mod controls_ui;
+mod dynamic;
 #[cfg(test)]
 mod fms_corpus;
 #[cfg(test)]
@@ -242,6 +244,8 @@ enum Drag {
         /// LAY-14 §2.3: the group member under a press on the group
         /// already selected alone; a click (no move) selects it alone.
         member: Option<u64>,
+        /// The selection before an Alt-drag's copies took its place.
+        sel: BTreeSet<u64>,
     },
     Resize {
         id: u64,
@@ -363,18 +367,95 @@ impl Step {
     }
 }
 
+/// APP-11 v1.1 §2.6: the faces Format › Style sets on an object in
+/// Layout mode (FORMAT.md §12): the property, its value on and off
+/// (`None`: the property removed, its normal value not being known).
+// ponytail: lowercase, title case, superscript, subscript and highlight
+// have no known object property (🔸): greyed.
+const LAYOUT_FACES: [(fmstore::styled::Attr, u32, i64, Option<i64>); 10] = {
+    use fmstore::styled::attr;
+    [
+        (attr::BOLD, prop::FONT_WEIGHT, 2, Some(1)),
+        (attr::ITALIC, prop::FONT_STYLE, 2, Some(1)),
+        (attr::UNDERLINE, prop::UNDERLINE, 1, Some(0)),
+        (attr::WORD_UNDERLINE, prop::UNDERLINE, 2, Some(0)),
+        (attr::DOUBLE_UNDERLINE, prop::UNDERLINE, 3, Some(0)),
+        (attr::CONDENSE, prop::FONT_STRETCH, 3, None),
+        (attr::EXTEND, prop::FONT_STRETCH, 2, None),
+        (attr::STRIKE, prop::STRIKETHROUGH, 1, Some(0)),
+        (attr::SMALL_CAPS, prop::FONT_VARIANT, 2, None),
+        (attr::UPPER, prop::TEXT_TRANSFORM, 3, Some(1)),
+    ]
+};
+
+/// The characters of stored text `text` shown as `sel`, its merge fields
+/// spelled by `name`: one partly selected is taken whole.
+fn stored_range(
+    text: &str,
+    name: impl Fn(&str) -> String,
+    sel: std::ops::Range<usize>,
+) -> std::ops::Range<usize> {
+    let (mut shown, mut at) = (0, 0);
+    let mut out: Option<std::ops::Range<usize>> = None;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let end = match rest.find(">>") {
+            Some(b) if rest.starts_with("<<") => b + 2,
+            _ => c.len_utf8(),
+        };
+        let piece = &rest[..end];
+        let n = piece.chars().count();
+        let w = if n > 1 {
+            name(piece).chars().count()
+        } else {
+            1
+        };
+        if shown < sel.end && shown + w > sel.start {
+            out = Some(out.map_or(at, |r| r.start)..at + n);
+        }
+        (shown, at, rest) = (shown + w, at + n, &rest[end..]);
+    }
+    out.unwrap_or(0..0)
+}
+
+/// Text object `o`'s text with its style runs (LAY-02 v1.9 §2.4: the
+/// tables of a styled value); `None` when they are not read.
+fn styled_text(o: &LayoutObject) -> Option<fmstore::styled::Styled> {
+    use fmstore::styled::{CharStyle, ParaStyle, Styled, decode_runs};
+    let mut st = Styled::plain(o.text.as_deref().unwrap_or_default());
+    for (k, b) in &o.text_runs {
+        match k {
+            1 => {
+                let r = decode_runs(b)?.into_iter();
+                st.chars = r.map(|(c, s)| (c, CharStyle(s))).collect();
+            }
+            2 => {
+                let r = decode_runs(b)?.into_iter();
+                st.paras = r.map(|(c, s)| (c, ParaStyle(s))).collect();
+            }
+            _ => return None,
+        }
+    }
+    Some(st)
+}
+
+/// Stores the runs of `st` in `o`; a table with nothing set is left out.
+fn set_styled_text(o: &mut LayoutObject, st: fmstore::styled::Styled) {
+    use fmstore::styled::encode_runs;
+    o.text_runs.clear();
+    if st.chars.iter().any(|(_, s)| s.mask() != 0) {
+        let r: Vec<_> = st.chars.iter().map(|(c, s)| (*c, s.0)).collect();
+        o.text_runs.push((1, encode_runs(&r)));
+    }
+    if st.paras.iter().any(|(_, s)| s.mask() != 0) {
+        let r: Vec<_> = st.paras.iter().map(|(c, s)| (*c, s.0)).collect();
+        o.text_runs.push((2, encode_runs(&r)));
+    }
+}
+
 /// The width the Insert menu gives a one-line text (LAY-09 v1.10–v1.11).
 // ponytail: Helvetica widths at 12 points + 12 (43 and 47 pt for `<<t>>`,
 // `<<n>>` as in FileMaker; within a few points elsewhere).
-/// APP-11 v1.1 §2.6: the faces Format › Style sets on a text object in
-/// Layout mode (its style's, as the Inspector's B I U S).
-pub(crate) const LAYOUT_FACES: [fmstore::styled::Attr; 4] = [
-    fmstore::styled::attr::BOLD,
-    fmstore::styled::attr::ITALIC,
-    fmstore::styled::attr::UNDERLINE,
-    fmstore::styled::attr::STRIKE,
-];
-
 fn text_width(t: &str) -> f64 {
     f64::from(print::chart::text_width(t, 12.0, false).round()) + 12.0
 }
@@ -479,6 +560,8 @@ pub struct Designer {
     /// Dynamic Guides, both on by default.
     pub snap_guides: bool,
     pub dynamic_guides: bool,
+    /// LAY-14 v1.4 §2.10: the press has moved far enough to be a drag.
+    dragging: bool,
     /// LAY-14 §2.6: View › Page Breaks (off by default).
     pub show_page_breaks: bool,
     /// LAY-14 v1.3 §2.9: page breaks, rulers and grid as last written to
@@ -563,6 +646,19 @@ fn subtree(l: &Layout, id: u64) -> BTreeSet<u64> {
         .filter(|o| o.id == id || ancestors(l, o).contains(&id))
         .map(|o| o.id)
         .collect()
+}
+
+/// `ids` with their contents, a popover button's popover included.
+fn with_contents(l: &Layout, ids: impl IntoIterator<Item = u64>) -> BTreeSet<u64> {
+    let mut all: BTreeSet<u64> = ids.into_iter().flat_map(|id| subtree(l, id)).collect();
+    let popovers = l
+        .objects
+        .iter()
+        .filter(|o| o.kind == fmp12::layouts::kind::POPOVER_BUTTON && all.contains(&o.id))
+        .filter_map(|o| o.popover);
+    let popovers: BTreeSet<u64> = popovers.flat_map(|p| subtree(l, p)).collect();
+    all.extend(popovers);
+    all
 }
 
 /// Front panel of a tab control: field 6, else its first panel.
@@ -724,6 +820,7 @@ impl Designer {
             show_guides: true,
             snap_guides: true,
             dynamic_guides: true,
+            dragging: false,
             show_page_breaks: view[0],
             kept_view: view,
             style_clip: None,
@@ -751,7 +848,7 @@ impl Designer {
 
     /// Whether the layout differs from its saved state.
     pub fn changed(&self) -> bool {
-        self.finish_text_preview() != self.saved
+        self.accessibility_typed() || self.finish_text_preview() != self.saved
     }
 
     fn finish_text_preview(&self) -> Layout {
@@ -804,6 +901,10 @@ impl Designer {
     /// Copies the edited layout into the document (FileMaker's "Save").
     pub fn apply(&mut self, doc: &mut Doc) {
         self.end_text_edit();
+        self.store_accessibility(doc, None);
+        if self.layout.objects != self.saved.objects {
+            self.drop_dead_labels();
+        }
         // LAY-06 v1.7 (V24): saved from layout mode, bit 00400000 marks
         // the selected objects, and only them.
         let sel = fmstore::layouts::SELECTED_AT_SAVE;
@@ -1061,6 +1162,7 @@ impl Designer {
         self.sel_part = None;
     }
 
+    #[cfg(test)]
     pub fn selection(&self) -> Vec<u64> {
         self.sel.iter().copied().collect()
     }
@@ -1119,7 +1221,7 @@ impl Designer {
         if picked.is_empty() {
             return;
         }
-        let gone: BTreeSet<u64> = picked.iter().flat_map(|id| subtree(l, *id)).collect();
+        let gone = with_contents(l, picked);
         self.checkpoint();
         self.layout.objects.retain(|o| !gone.contains(&o.id));
         self.sel.retain(|i| !gone.contains(i));
@@ -1534,6 +1636,7 @@ impl Designer {
         self.caret = None;
         self.text_point = None;
         self.touched = None;
+        self.dragging = false;
         if let Some(vertical) = ruler {
             let at = if vertical { p.x } else { p.y } as f64;
             self.layout.guides.push(Guide { vertical, at });
@@ -1542,6 +1645,9 @@ impl Designer {
         }
         if self.tool != Tool::Select {
             self.drag = Some(Drag::Create { start: p, now: p });
+            return;
+        }
+        if self.pick_label(p) {
             return;
         }
         if let Some((id, handle)) = self.handle_at(p) {
@@ -1614,6 +1720,7 @@ impl Designer {
                     self.sel = BTreeSet::from([id]);
                 }
                 let before = self.layout.clone();
+                let sel = self.sel.clone();
                 if dup {
                     // The copies, in place and selected: the drag moves them,
                     // one « Nouveau » step (the originals stay).
@@ -1625,6 +1732,7 @@ impl Designer {
                     orig: self.layout.clone(),
                     before: Box::new(before),
                     member,
+                    sel,
                 });
             }
             None => {
@@ -1665,8 +1773,9 @@ impl Designer {
     }
 
     /// The move (dx, dy) adjusted so that the moved box snaps: its
-    /// left/top corner to the grid, its edges to the guides.
-    fn snapped(&self, b: &Bounds, dx: f64, dy: f64) -> (f64, f64) {
+    /// left/top corner to the grid, its edges to the guides, then to the
+    /// `others` around it (Dynamic Guides).
+    fn snapped(&self, b: &Bounds, others: &[Bounds], dx: f64, dy: f64) -> (f64, f64) {
         let (mut dx, mut dy) = (dx, dy);
         let g = GRID as f64;
         if self.snap_grid {
@@ -1682,7 +1791,11 @@ impl Designer {
             .iter()
             .filter_map(|v| snap_to(*v, &ys))
             .min_by(|a, b| a.abs().total_cmp(&b.abs()));
-        (dx + sx.unwrap_or(0.0), dy + sy.unwrap_or(0.0))
+        let (dx, dy) = (dx + sx.unwrap_or(0.0), dy + sy.unwrap_or(0.0));
+        let mut b = b.clone();
+        shift(&mut b, dx, dy);
+        let (gx, gy) = self.dynamic_snap(&b, others, dynamic::WHOLE);
+        (dx + gx, dy + gy)
     }
 
     /// A point snapped to the grid and the guides (creation, resizing).
@@ -1701,6 +1814,7 @@ impl Designer {
     }
 
     fn drag_to(&mut self, p: Pos2) {
+        self.dragging = true;
         let movable = self.movable();
         match &self.drag {
             Some(Drag::Move { start, orig, .. }) => {
@@ -1714,7 +1828,10 @@ impl Designer {
                         .map(|o| l.absolute(o)),
                 );
                 let (dx, dy) = match bb {
-                    Some(b) => self.snapped(&b, d.x as f64, d.y as f64),
+                    Some(b) => {
+                        let others = dynamic::targets(&l, &movable);
+                        self.snapped(&b, &others, d.x as f64, d.y as f64)
+                    }
                     None => (d.x as f64, d.y as f64),
                 };
                 for o in l.objects.iter_mut().filter(|o| movable.contains(&o.id)) {
@@ -1737,28 +1854,31 @@ impl Designer {
                 let abs = l.absolute(o);
                 let (ox, oy) = (abs.left - o.bounds.left, abs.top - o.bounds.top);
                 let mut b = abs;
+                let moved = dynamic::handle_moves(handle);
+                let [[left, _, right], [top, _, bottom]] = moved;
                 let (x, y) = self.snap_point(
-                    if matches!(handle, 0 | 6 | 7) {
-                        b.left
-                    } else {
-                        b.right
-                    } + d.x as f64,
-                    if matches!(handle, 0..=2) {
-                        b.top
-                    } else {
-                        b.bottom
-                    } + d.y as f64,
+                    if left { b.left } else { b.right } + d.x as f64,
+                    if top { b.top } else { b.bottom } + d.y as f64,
                 );
-                if matches!(handle, 0 | 6 | 7) {
+                let set = |b: &Bounds, x: f64, y: f64| Bounds {
+                    left: if left { x } else { b.left },
+                    right: if right { x } else { b.right },
+                    top: if top { y } else { b.top },
+                    bottom: if bottom { y } else { b.bottom },
+                };
+                let others = dynamic::targets(&l, &BTreeSet::from([id]));
+                let (gx, gy) = self.dynamic_snap(&set(&b, x, y), &others, moved);
+                let (x, y) = (x + gx, y + gy);
+                if left {
                     b.left = x.min(b.right - 1.0);
                 }
-                if matches!(handle, 2..=4) {
+                if right {
                     b.right = x.max(b.left + 1.0);
                 }
-                if matches!(handle, 0..=2) {
+                if top {
                     b.top = y.min(b.bottom);
                 }
-                if matches!(handle, 4..=6) {
+                if bottom {
                     b.bottom = y.max(b.top);
                 }
                 if let Some(o) = l.objects.iter_mut().find(|o| o.id == id) {
@@ -1791,6 +1911,11 @@ impl Designer {
 
     fn release(&mut self) {
         match self.drag.take() {
+            // Not moved far enough: a click, an Alt-drag's copies go.
+            Some(Drag::Move { before, sel, .. }) if !self.dragging && *before != self.layout => {
+                self.layout = *before;
+                self.sel = sel;
+            }
             Some(Drag::Move { before, member, .. }) => {
                 if let Some(m) = member.filter(|_| *before == self.layout) {
                     self.sel = BTreeSet::from([m]);
@@ -2697,7 +2822,7 @@ impl Designer {
     fn copies(&self) -> Vec<LayoutObject> {
         let l = &self.layout;
         let top = self.movable_or_locked();
-        let ids: BTreeSet<u64> = top.iter().flat_map(|id| subtree(l, *id)).collect();
+        let ids = with_contents(l, top.iter().copied());
         l.objects
             .iter()
             .filter(|o| ids.contains(&o.id))
@@ -2743,12 +2868,8 @@ impl Designer {
         }
         let l = &self.layout;
         let top = self.movable_or_locked();
-        Some(
-            top.iter()
-                .flat_map(|id| subtree(l, *id))
-                .map(|id| id as u32)
-                .collect(),
-        )
+        let ids = with_contents(l, top);
+        Some(ids.into_iter().map(|id| id as u32).collect())
     }
 
     pub(crate) fn paste_objects(&mut self, objs: Vec<LayoutObject>, offset: f64) {
@@ -2779,6 +2900,8 @@ impl Designer {
                 o.id = map[&o.id];
                 o.parent = o.parent.and_then(|p| map.get(&p).copied());
                 o.active_child = o.active_child.and_then(|p| map.get(&p).copied());
+                // A popover and its button, pasted together.
+                o.popover = o.popover.and_then(|p| map.get(&p).copied());
                 // LAY-06 v1.7 (V23): a label pasted with its field gets
                 // its new id; any other link is dropped.
                 o.label_key = o.label_key.and_then(|k| map.get(&k).copied());
@@ -2792,6 +2915,8 @@ impl Designer {
         self.sel = new
             .iter()
             .filter(|o| o.parent.is_none())
+            // A popover goes by its button.
+            .filter(|o| o.kind != fmp12::layouts::kind::POPOVER || o.popover.is_none())
             .map(|o| o.id)
             .collect();
         new.append(&mut self.layout.objects);
@@ -2924,7 +3049,8 @@ impl Designer {
         self.canvas_origin = o0;
         let to_screen = |r: Rect| r.translate(o0.to_vec2());
         let page = Rect::from_min_size(o0, Vec2::new(l.width as f32, total));
-        let theme = doc.db.themes.iter().find(|t| t.number == l.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &l);
+        let theme = theme.as_deref();
         // Outside the layout: grey, like FileMaker's pasteboard.
         painter.rect_filled(resp.rect, 0.0, crate::chrome::rgb(0xD8D8D8));
         let bg = look::resolve(theme, &ObjectStyle::of_layout(&l))
@@ -2939,6 +3065,13 @@ impl Designer {
                     egui::pos2(l.width as f32, (p.top + p.height) as f32),
                 );
                 painter.rect_filled(to_screen(r), 0.0, c);
+            }
+            if lk.fx.gradient.is_some() {
+                let r = Rect::from_min_max(
+                    egui::pos2(0.0, p.top as f32),
+                    egui::pos2(l.width as f32, (p.top + p.height) as f32),
+                );
+                lk.paint_under(&painter, to_screen(r), false);
             }
         }
         // Grid.
@@ -3053,8 +3186,11 @@ impl Designer {
             let paper = crate::preview::paper(doc.page_setup, &l);
             let x = page.left() + (paper.width - paper.margins[1] - paper.margins[3]) as f32;
             let line = |from: egui::Pos2, to: egui::Pos2| {
-                let ink = Stroke::new(2.0, Color32::from_gray(60));
-                painter.extend(egui::Shape::dashed_line(&[from, to], ink, 2.0, 2.0));
+                // v1.4 §2.10: 2 px on, 2 px off at any zoom. 🔸 The
+                // vertical line is taken to look like the horizontal ones.
+                let ink = Stroke::new(2.0, Color32::from_gray(102));
+                let dash = 2.0 / ui.ctx().zoom_factor();
+                painter.extend(egui::Shape::dashed_line(&[from, to], ink, dash, dash));
             };
             line(egui::pos2(x, page.top()), egui::pos2(x, page.bottom()));
             for y in page_breaks(&l, doc.page_setup) {
@@ -3091,7 +3227,11 @@ impl Designer {
             // Corners white, middles light blue (VIS-02 §5).
             for (i, h) in handles(r).into_iter().enumerate() {
                 let hr = Rect::from_center_size(h, Vec2::splat(HANDLE));
-                let fill = if i % 2 == 0 {
+                let held = matches!(&self.drag, Some(Drag::Resize { id: d, handle, .. })
+                    if self.dragging && d == id && *handle == i);
+                let fill = if held {
+                    Color32::from_rgb(0, 255, 255)
+                } else if i % 2 == 0 {
                     Color32::WHITE
                 } else {
                     crate::chrome::rgb(0xD4E6FB)
@@ -3100,6 +3240,7 @@ impl Designer {
                 painter.rect_stroke(hr, 0.0, Stroke::new(1.0, c), StrokeKind::Inside);
             }
         }
+        self.paint_drag(ui, &painter, &l);
         match &self.drag {
             Some(Drag::Marquee { start, now, .. }) => {
                 let r = to_screen(Rect::from_two_pos(*start, *now));
@@ -3156,7 +3297,15 @@ impl Designer {
         if resp.dragged()
             && let Some(p) = resp.interact_pointer_pos()
         {
-            self.drag_to(to_layout(p));
+            // LAY-14 v1.4 §2.10: a move or a resize needs a few pixels to
+            // start (🔸 the other drags are as they were).
+            let from = ui.input(|i| i.pointer.press_origin());
+            let far =
+                from.is_none_or(|o| o.distance(p) * ui.ctx().zoom_factor() > dynamic::DRAG_START);
+            let waits = matches!(self.drag, Some(Drag::Move { .. } | Drag::Resize { .. }));
+            if self.dragging || far || !waits {
+                self.drag_to(to_layout(p));
+            }
         }
         if resp.drag_stopped() || resp.clicked() {
             self.release();
@@ -3268,6 +3417,10 @@ impl Designer {
                 let (at, n) = crate::editing::selection(ui.ctx(), edit.id);
                 self.caret = Some((id, at, n));
                 if edit.lost_focus() {
+                    // Esc leaves the text: Format acts on the object again.
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        self.caret = Some((id, at, 0));
+                    }
                     self.end_text_edit();
                 }
             } else {
@@ -3626,7 +3779,8 @@ impl Designer {
         let Some(o) = self.object(ids[0]).cloned() else {
             return;
         };
-        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let theme = theme.as_deref();
         if let Some(t) = theme {
             ui.label(format!("{}: {}", tr("Theme"), t.name));
         }
@@ -3649,10 +3803,7 @@ impl Designer {
             if n.is_empty() {
                 tr("Default").to_string()
             } else {
-                self.displays
-                    .get(n)
-                    .cloned()
-                    .unwrap_or_else(|| n.to_string())
+                self.style_shown(theme, n)
             }
         };
         let mut pick = None;
@@ -3666,7 +3817,7 @@ impl Designer {
                 }
             });
         if let Some(n) = pick {
-            let d = self.displays.get(&n).cloned().unwrap_or_else(|| n.clone());
+            let d = self.style_shown(theme, &n);
             self.set_styles(ids, "style", |s| {
                 fmstore::themes::without_local(&theme::with_style_name(s, &n, &d))
             });
@@ -3691,7 +3842,8 @@ impl Designer {
         let Some(o) = self.object(ids[0]).cloned() else {
             return;
         };
-        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let theme = theme.as_deref();
         let style = ObjectStyle::parse(&o.style_raw);
         let lk = look::resolve(theme, &style);
         let props = theme
@@ -3802,50 +3954,128 @@ impl Designer {
             });
     }
 
-    /// APP-11 v1.1 §2.6: the text objects selected, which Format's text
-    /// commands act on in Layout mode.
+    /// APP-11 v1.1 §2.6: the objects selected that show text, which
+    /// Format's text commands act on in Layout mode.
     fn text_targets(&self) -> Vec<u64> {
+        use fmp12::layouts::kind;
+        let has_text = |k: u64| {
+            matches!(
+                k,
+                kind::TEXT
+                    | kind::FIELD
+                    | kind::BUTTON
+                    | kind::POPOVER_BUTTON
+                    | kind::BUTTON_BAR
+                    | kind::TAB_CONTROL
+            )
+        };
         self.layout
             .objects
             .iter()
-            .filter(|o| o.kind == kind::TEXT && self.sel.contains(&o.id))
+            .filter(|o| has_text(o.kind) && self.sel.contains(&o.id))
             .map(|o| o.id)
             .collect()
     }
 
-    /// APP-11 v1.1 §2.6: Format's state for the first text object
-    /// selected (its style's font, size, faces and colour), and the font
-    /// families it lists; `None` with no text object selected.
+    /// Whether a text object is selected.
+    pub(crate) fn text_selected(&self) -> bool {
+        let mut os = self.layout.objects.iter();
+        os.any(|o| o.kind == kind::TEXT && self.sel.contains(&o.id))
+    }
+
+    /// The characters selected inside the one text object selected, as
+    /// stored ([`Designer::caret`]).
+    fn text_part(&self, doc: &Doc) -> Option<(u64, std::ops::Range<usize>)> {
+        let (id, at, n) = self.caret.filter(|c| c.2 > 0)?;
+        if !self.sel.iter().eq([&id]) {
+            return None;
+        }
+        let o = self.object(id).filter(|o| o.kind == kind::TEXT)?;
+        let to = (self.layout.table_occurrence & 0xFFF) as u32;
+        let name = |s: &str| doc.db.merge_names(s, to);
+        let r = stored_range(o.text.as_deref()?, name, at..at + n);
+        (!r.is_empty()).then_some((id, r))
+    }
+
+    /// APP-11 v1.1 §2.6: Format's state for the first object selected
+    /// that shows text, or for the text selected inside it, and the font
+    /// families it lists; `None` without one.
+    // ponytail: several objects show the first one's style (🔸).
     pub(crate) fn text_style(&self, doc: &Doc) -> Option<(crate::textstyle::Current, Vec<String>)> {
-        use fmstore::styled::{CharStyle, ParaStyle, mask};
+        use fmstore::styled::{CharStyle, ParaStyle, attr, mask, para};
+        let part = self.text_part(doc);
         let o = self.object(*self.text_targets().first()?)?;
-        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let theme = theme.as_deref();
         let style = ObjectStyle::parse(&o.style_raw);
         let lk = look::resolve(theme, &style);
         let props = theme
             .map(|t| t.resolve(&style, SELF, NORMAL))
             .unwrap_or_default();
         let [r, g, b, a] = lk.color.to_array();
-        let size = lk.font_size.round().clamp(1.0, 999.0) as u16;
+        let mut size = lk.font_size.round().clamp(1.0, 999.0) as u16;
+        let mut rgb = [r, g, b];
         let mut chars = CharStyle::plain(size, [r, g, b, a]);
-        for (m, p, yes) in [
-            (mask::BOLD, prop::FONT_WEIGHT, 2),
-            (mask::ITALIC, prop::FONT_STYLE, 2),
-            (mask::UNDERLINE, prop::UNDERLINE, 1),
-            (mask::STRIKE, prop::STRIKETHROUGH, 1),
-        ] {
-            chars.set_face_attr(m, props.enum_value(p) == Some(yes));
+        for (a, p, yes, _) in LAYOUT_FACES {
+            // Strikethrough: any value but 0 (FORMAT.md §12).
+            let v = props.enum_value(p).unwrap_or(0);
+            if v == yes || p == prop::STRIKETHROUGH && v != 0 {
+                chars.set_attr(a, true);
+            }
+        }
+        let align = match props.enum_value(prop::TEXT_ALIGN) {
+            Some(4) => 4,
+            _ => lk.align + 1,
+        };
+        let mut par = ParaStyle::new(0, lk.spacing, align);
+        let mut list = lk.family.clone();
+        if let Some((_, sel)) = &part {
+            let st = styled_text(o)?;
+            let c = *st.per_char(chars).get(sel.start)?;
+            if c.has(mask::SIZE) {
+                size = c.size();
+            }
+            if c.has(mask::COLOR) {
+                let [r, g, b, _] = c.rgba();
+                rgb = [r, g, b];
+            }
+            if c.has(mask::FONT) {
+                let id = i64::from(c.font());
+                list = self.fonts.iter().find(|f| f.0 == id).map(|f| f.1.clone());
+            }
+            // The faces its runs draw, over the object's.
+            let runs = o.char_runs();
+            let at = runs.iter().rev().find(|x| x.0 <= sel.start);
+            if let Some(f) = at.and_then(|x| x.1.face) {
+                for a in attr::ALL {
+                    chars.set_attr(a, f & a.group == a.face);
+                }
+            }
+            chars.set_mask(chars.mask() | c.mask() & (mask::SIZE | mask::COLOR | mask::FONT));
+            let p = st.para_starts().iter().rposition(|p| *p <= sel.start);
+            if let Some(p) = p.and_then(|p| st.per_para(par).get(p).copied())
+                && p.mask() & para::ALIGN != 0
+            {
+                par.set_align(p.align());
+            }
         }
         let family = |f: &str| f.split(',').next().unwrap_or_default().trim().to_string();
         let cur = crate::textstyle::Current {
             chars,
-            para: ParaStyle::new(0, 1.0, lk.align + 1),
-            family: lk
-                .family
+            para: par,
+            family: list
                 .as_deref()
                 .map_or_else(|| tr("Default").to_string(), family),
             size,
-            rgb: [r, g, b],
+            rgb,
+            valign: Some(lk.valign),
+            // ponytail: the face bits of a text's runs are 🔸 (LAY-02
+            // v1.11 and APP-11 §2.3 differ): none on part of a text.
+            faces: match part {
+                Some(_) => Vec::new(),
+                None => LAYOUT_FACES.iter().map(|f| f.0).collect(),
+            },
+            part: part.is_some(),
         };
         let mut names: Vec<String> = self.fonts.iter().map(|f| family(&f.1)).collect();
         names.sort_by_key(|s| s.to_lowercase());
@@ -3853,63 +4083,183 @@ impl Designer {
         Some((cur, names))
     }
 
-    /// APP-11 v1.1 §2.6: a Format text command on the text objects
-    /// selected, as the Inspector's text settings; each then fits its
-    /// text (« 200 → 88 pt » after *Gras*). False with no text object.
+    /// APP-11 v1.1 §2.6: a Format text command, one undo step, on the
+    /// objects selected, as the Inspector's text settings (a text object
+    /// then fits its text, « 200 → 88 pt » after *Gras*), or on the text
+    /// selected inside one. False when nothing takes it.
     pub(crate) fn format_texts(&mut self, doc: &Doc, f: &crate::textstyle::Fmt) -> bool {
         use crate::textstyle::Fmt;
-        use fmstore::styled::{Attr, attr};
+        self.end_text_edit();
         let ids = self.text_targets();
+        let part = self.text_part(doc);
         let Some((cur, _)) = self.text_style(doc) else {
             return false;
         };
-        let face = |a: Attr| match a {
-            attr::BOLD => Some((prop::FONT_WEIGHT, 2, 1, "bold")),
-            attr::ITALIC => Some((prop::FONT_STYLE, 2, 1, "italic")),
-            attr::UNDERLINE => Some((prop::UNDERLINE, 1, 0, "underline")),
-            attr::STRIKE => Some((prop::STRIKETHROUGH, 1, 0, "strike")),
-            _ => None,
-        };
-        let size = |s: u16| Some(pt(f64::from(s)));
-        match f {
+        let font = match f {
             Fmt::Font(name) => {
-                let Some(i) = self.fonts.iter().find_map(|(i, n)| {
+                let found = self.fonts.iter().find_map(|(i, n)| {
                     let first = n.split(',').next().unwrap_or_default().trim();
                     first.eq_ignore_ascii_case(name).then_some(*i)
-                }) else {
+                });
+                if found.is_none() {
                     return false;
-                };
-                self.set_prop(&ids, "font", prop::FONT_FAMILY, Some(theme::Value::Enum(i)));
+                }
+                found
             }
-            Fmt::Size(s) => self.set_prop(&ids, "size", prop::FONT_SIZE, size(*s)),
-            Fmt::Grow(up) => {
-                let s = crate::textstyle::step(cur.size, *up);
-                self.set_prop(&ids, "size", prop::FONT_SIZE, size(s));
-            }
+            _ => None,
+        };
+        self.touched = None;
+        let done = match part {
+            Some((id, sel)) => self.format_part(id, sel, f, &cur, font),
+            None => self.format_whole(doc, &ids, f, &cur, font),
+        };
+        self.touched = None;
+        done
+    }
+
+    /// [`Designer::format_texts`] on objects `ids`, `cur` the first's
+    /// style, `font` the number of [`Fmt::Font`]'s.
+    fn format_whole(
+        &mut self,
+        doc: &Doc,
+        ids: &[u64],
+        f: &crate::textstyle::Fmt,
+        cur: &crate::textstyle::Current,
+        font: Option<i64>,
+    ) -> bool {
+        use crate::textstyle::{Fmt, step};
+        use fmstore::styled::{mask, para};
+        let size = |s: u16| Some(pt(f64::from(s)));
+        let en = |v: i64| Some(theme::Value::Enum(v));
+        match f {
+            Fmt::Font(_) => self.set_prop(ids, "font", prop::FONT_FAMILY, font.and_then(en)),
+            Fmt::Size(s) => self.set_prop(ids, "size", prop::FONT_SIZE, size(*s)),
+            Fmt::Grow(up) => self.set_prop(ids, "size", prop::FONT_SIZE, size(step(cur.size, *up))),
             Fmt::Face(m) => {
-                let Some((p, yes, no, what)) = face(*m) else {
+                let Some((_, p, yes, no)) = LAYOUT_FACES.into_iter().find(|x| x.0 == *m) else {
                     return false;
                 };
-                let v = if cur.has(*m) { no } else { yes };
-                self.set_prop(&ids, what, p, Some(theme::Value::Enum(v)));
+                let v = if cur.has(*m) { no } else { Some(yes) };
+                self.set_prop(ids, "face", p, v.and_then(en));
             }
             Fmt::Plain => {
-                for m in LAYOUT_FACES {
-                    if let Some((p, _, no, _)) = face(m) {
-                        self.set_prop(&ids, "plain", p, Some(theme::Value::Enum(no)));
-                    }
+                for (_, p, _, no) in LAYOUT_FACES {
+                    self.set_prop(ids, "plain", p, no.and_then(en));
                 }
             }
             Fmt::Color([r, g, b]) => {
                 let v = theme::Value::Color(rgba(Color32::from_rgb(*r, *g, *b)));
-                self.set_styles(&ids, "text", |s| {
+                self.set_styles(ids, "text", |s| {
                     let s = theme::with_local_prop(s, TEXT, NORMAL, prop::COLOR, None);
                     theme::with_local_prop(&s, SELF, NORMAL, prop::COLOR, Some(&v))
                 });
             }
-            Fmt::Align(_) | Fmt::Spacing(_) => return false,
+            Fmt::Align(a) => self.set_prop(ids, "align", prop::TEXT_ALIGN, en(i64::from(*a))),
+            Fmt::VAlign(a) => self.set_prop(ids, "valign", prop::VERTICAL_ALIGN, en(i64::from(*a))),
+            Fmt::Spacing(n) => {
+                let v = theme::Value::Length(Length {
+                    value: f64::from(*n),
+                    unit: Unit::Line,
+                });
+                self.set_prop(ids, "spacing", prop::LINE_HEIGHT, Some(v));
+            }
         }
-        self.fit_texts(doc, &ids);
+        // The runs of a text give way to what was set on all of it.
+        let (chars, paras) = match f {
+            Fmt::Font(_) => (mask::FONT, 0),
+            Fmt::Size(_) => (mask::SIZE, 0),
+            Fmt::Color(_) => (mask::COLOR, 0),
+            Fmt::Plain => (u16::MAX, 0),
+            Fmt::Align(_) => (0, para::ALIGN),
+            _ => (0, 0),
+        };
+        for id in ids {
+            let Some(o) = self.object_mut(*id).filter(|o| !o.text_runs.is_empty()) else {
+                continue;
+            };
+            let Some(mut st) = styled_text(o) else {
+                continue;
+            };
+            for (_, c) in &mut st.chars {
+                c.set_mask(c.mask() & !chars);
+                if let Fmt::Grow(up) = f
+                    && c.has(mask::SIZE)
+                {
+                    c.set_size(step(c.size(), *up));
+                }
+            }
+            for (_, p) in &mut st.paras {
+                p.set_mask(p.mask() & !paras);
+            }
+            set_styled_text(o, st);
+        }
+        if matches!(
+            f,
+            Fmt::Font(_) | Fmt::Size(_) | Fmt::Grow(_) | Fmt::Face(_) | Fmt::Plain
+        ) {
+            self.fit_texts(doc, ids);
+        }
+        true
+    }
+
+    /// [`Designer::format_texts`] on characters `sel` of text `id`: its
+    /// style runs (LAY-02 v1.9 §2.4), an alignment on the paragraphs they
+    /// touch. ponytail: the object keeps its size.
+    fn format_part(
+        &mut self,
+        id: u64,
+        sel: std::ops::Range<usize>,
+        f: &crate::textstyle::Fmt,
+        cur: &crate::textstyle::Current,
+        font: Option<i64>,
+    ) -> bool {
+        use crate::textstyle::{Fmt, step};
+        use fmstore::styled::mask;
+        let Some(mut st) = self.object(id).and_then(styled_text) else {
+            return false;
+        };
+        let mut base = cur.chars;
+        base.set_mask(0);
+        base.set_face(0);
+        let mut pbase = cur.para;
+        pbase.set_mask(0);
+        let own = base.size();
+        let font = font.and_then(|i| u16::try_from(i).ok());
+        match f {
+            Fmt::Align(a) => st.apply_paras(sel, pbase, |p| p.set_align(*a)),
+            Fmt::Plain => st.apply_chars(sel, base, |c| c.clear(base)),
+            Fmt::Color([r, g, b]) => st.apply_chars(sel, base, |c| {
+                c.set_mask(c.mask() | mask::COLOR);
+                c.set_rgba([*r, *g, *b, 0xFF]);
+            }),
+            Fmt::Size(_) | Fmt::Grow(_) => st.apply_chars(sel, base, |c| {
+                let now = if c.has(mask::SIZE) { c.size() } else { own };
+                c.set_mask(c.mask() | mask::SIZE);
+                c.set_size(match f {
+                    Fmt::Grow(up) => step(now, *up),
+                    Fmt::Size(n) => *n,
+                    _ => now,
+                });
+            }),
+            Fmt::Font(_) => {
+                let Some(i) = font else { return false };
+                st.apply_chars(sel, base, |c| {
+                    c.set_mask(c.mask() | mask::FONT);
+                    c.set_font(i);
+                });
+            }
+            Fmt::Face(_) | Fmt::Spacing(_) => return false,
+            // A box has one vertical alignment.
+            Fmt::VAlign(a) => {
+                let v = Some(theme::Value::Enum(i64::from(*a)));
+                self.set_prop(&[id], "valign", prop::VERTICAL_ALIGN, v);
+                return true;
+            }
+        }
+        self.touch("runs");
+        if let Some(o) = self.object_mut(id) {
+            set_styled_text(o, st);
+        }
         true
     }
 
@@ -3918,7 +4268,8 @@ impl Designer {
     /// wrapping text keeps a width its lines do not fill. ponytail: the
     /// width of Helvetica at the text's size and weight, as [`text_width`].
     fn fit_texts(&mut self, doc: &Doc, ids: &[u64]) {
-        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let theme = theme.as_deref();
         for o in self
             .layout
             .objects
@@ -5255,7 +5606,8 @@ impl Designer {
             .map(|t| t.1.clone())
             .unwrap_or_default();
         self.end_text_edit();
-        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let theme = theme.as_deref();
         if let Some(o) = self.object_mut(id) {
             let w = text_width(&full);
             let right = look::resolve(theme, &ObjectStyle::parse(&o.style_raw)).align == 2;
@@ -5799,25 +6151,20 @@ fn paint_object(
     }
     let thin = Stroke::new(0.5, Color32::from_gray(150));
     match o.kind {
+        kind::LINE | kind::OVAL if lk.borders.iter().any(|b| b.0 > 0.0) => {
+            crate::display::draw(painter, o, lk, r, None, true);
+            return;
+        }
         // Line: from the top-left to the bottom-right corner.
         kind::LINE => {
-            let (w, c) = lk.borders[0];
-            let s = if w > 0.0 {
-                Stroke::new(w, c)
-            } else {
-                Stroke::new(1.0, Color32::from_gray(60))
-            };
+            let s = Stroke::new(1.0, Color32::from_gray(60));
             painter.line_segment([r.left_top(), r.right_bottom()], s);
             return;
         }
         kind::OVAL => {
+            crate::display::draw(painter, o, lk, r, None, true);
             let (c, rad) = (r.center(), r.size() / 2.0);
-            if let Some(bg) = lk.background {
-                painter.add(egui::Shape::ellipse_filled(c, rad, bg));
-            }
-            let (w, col) = lk.borders[0];
-            let s = if w > 0.0 { Stroke::new(w, col) } else { thin };
-            painter.add(egui::Shape::ellipse_stroke(c, rad, s));
+            painter.add(egui::Shape::ellipse_stroke(c, rad, thin));
             return;
         }
         _ => lk.paint_box(painter, r),
@@ -5926,13 +6273,21 @@ fn paint_object(
         kind::PORTAL => {
             let (to, rows, first) = o.portal.unwrap_or((0, 1, 1));
             let rows = rows.max(1);
-            let bw = lk.borders[0].0;
-            let right = crate::chrome::portal_bar(painter, o, r, bw);
-            let h = (r.height() - 2.0 * bw) / rows as f32;
+            let [bt, br, bb, bw] = lk.insets();
+            let right = crate::chrome::portal_bar(painter, o, r, br);
+            let h = (r.height() - bt - bb) / rows as f32;
+            let theme = fmp12::theme::of_layout(&doc.db.themes, l);
+            let style = ObjectStyle::parse(&o.style_raw);
+            let skip = first.saturating_sub(1) as usize;
+            if let Some(row) = look::portal_row(theme.as_deref(), &style, skip, false) {
+                let top = r.top() + bt;
+                let row_box = Rect::from_x_y_ranges((r.left() + bw)..=right, top..=top + h);
+                row.paint_box(painter, row_box);
+            }
             if rows > 1 {
                 let grey = Rect::from_x_y_ranges(
                     (r.left() + bw)..=right,
-                    (r.top() + bw + h)..=(r.bottom() - bw),
+                    (r.top() + bt + h)..=(r.bottom() - bb),
                 );
                 painter.rect_filled(grey, 0.0, crate::chrome::rgb(0xDCDCDC));
             }
@@ -5943,7 +6298,7 @@ fn paint_object(
                 .find(|x| x.id == (to & 0xFFF) as u32)
                 .map_or("", |x| x.name.as_str());
             painter.text(
-                egui::pos2(r.left() + bw + 4.0, r.bottom() - bw - 3.0),
+                egui::pos2(r.left() + bw + 4.0, r.bottom() - bb - 3.0),
                 egui::Align2::LEFT_BOTTOM,
                 format!("{name} [{first}..{rows}+]"),
                 egui::FontId::proportional(11.0),
@@ -6282,6 +6637,8 @@ pub(crate) mod tests {
     fn edit_with_the_mouse_and_save() {
         let Some(mut d) = doc() else { return };
         let mut ds = designer(&d, "Contact List");
+        // The plain mouse moves; LAY-14 §2.10's snapping has its own tests.
+        ds.dynamic_guides = false;
         // Field 9 (Last Name) spans (112, 366)–(156, 632): click and drag it.
         let p = egui::pos2(400.0, 130.0);
         ds.press(p, false, false, false, None);

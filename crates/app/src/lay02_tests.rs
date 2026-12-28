@@ -452,10 +452,14 @@ fn control_at(display: u64) -> egui::Pos2 {
     if display >= 3 {
         h.get_by_label("S").rect().center()
     } else {
-        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+        // A drop-down list is a text field.
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::NodeT;
+        let size = |n: &egui_kittest::Node<'_>| n.accesskit_node().value().as_deref() == Some("M");
+        h.get_all_by_role([Role::TextInput, Role::ComboBox][display as usize - 1])
             .filter(below_toolbar)
+            .find(size)
             .map(|n| n.rect().center())
-            .next()
             .unwrap()
     }
 }
@@ -489,16 +493,11 @@ fn value_sets_change_only_when_editable() {
 #[test]
 fn drop_down_list_selectable_only() {
     let at = control_at(1);
-    for (entry, want, entered) in [
-        (FieldEntry::Editable, "S", false),
-        (FieldEntry::Selectable, "M", true),
-    ] {
+    for (entry, want) in [(FieldEntry::Editable, "S"), (FieldEntry::Selectable, "M")] {
         let mut h = harness_for(list_app(1, entry));
         h.run_steps(3);
         click_at(&mut h, at);
-        if entered {
-            assert_eq!(h.state().objs.focus, Some(102), "{entry:?}");
-        }
+        assert_eq!(h.state().objs.focus, Some(102), "{entry:?}");
         let s = h
             .get_all_by_label("S")
             .map(|n| n.rect().center())

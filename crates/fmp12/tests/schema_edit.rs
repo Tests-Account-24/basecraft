@@ -521,6 +521,45 @@ fn lookups_and_more_field_options_round_trip() {
 
 /// Names kept as long values in `[node].[16]` (FileMaker's Japanese,
 /// Korean and Chinese templates): the editor finds and renames them.
+/// SCH-03: serial on commit (W5 `0200`), last visited (`0010`) and the
+/// strict types (W7 `1000`, `2000`, `4000`) written, read back, changed.
+#[test]
+fn commit_serial_last_visited_and_strict_types_round_trip() {
+    use fmp12::schema_edit::StrictType::*;
+    let file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("s").unwrap()).unwrap();
+    let mut ed = Editor::open(&file).unwrap();
+    let (t, _, _) = ed.add_table("T").unwrap();
+    let mut s = FieldSpec::new("f", DataType::Text);
+    s.auto_enter.serial = Some("A7".into());
+    s.auto_enter.serial_on_commit = true;
+    s.auto_enter.last_visited = true;
+    let f = ed.add_field(t, &s).unwrap();
+    let mut words = Vec::new();
+    for strict in [Some(Numeric), Some(FourDigitYear), Some(TimeOfDay), None] {
+        s.validation.strict = strict;
+        if strict.is_none() {
+            // The other choice, and nothing left of the first.
+            s.auto_enter.serial_on_commit = false;
+            s.auto_enter.last_visited = false;
+        }
+        ed.set_field(t, f, &s).unwrap();
+        let g = reopen(ed.finish().unwrap());
+        ed = Editor::open(&g).unwrap();
+        assert_eq!(ed.field_spec(t, f).unwrap(), s);
+        let tables = fmp12::schema::tables(&g).unwrap();
+        let x = tables.iter().find(|x| x.id == t).unwrap();
+        let o = x.fields[&f].store_options();
+        words.push((o.word(5) & 0x0212, o.word(7) & 0x7000));
+    }
+    let want = [
+        (0x0210, 0x1000),
+        (0x0210, 0x2000),
+        (0x0210, 0x4000),
+        (0x0002, 0),
+    ];
+    assert_eq!(words, want);
+}
+
 #[test]
 fn long_form_names() {
     use fmp12::save::{encode_text, path_elem};

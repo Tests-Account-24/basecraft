@@ -229,6 +229,8 @@ pub fn paste(
             .map(|f| f.params.len())
     };
     let compile = |src: &str, site: CalcSite<'_>| -> Option<fmstore::scripts::Calc> {
+        // IO-08 §2.2: the French application writes French function names.
+        let src = &crate::fr_names::english(src);
         if !parses_in(src, loc, &custom) {
             return None;
         }
@@ -534,6 +536,45 @@ pub(crate) mod tests {
         assert!(before >= 3);
         assert!(paste_layout(&mut ds, d, &xml) >= 3);
         assert_eq!(fields(&ds), 2 * before);
+    }
+
+    /// APP-09 v1.3 §2.7: a popover button copied as layout XML holds its
+    /// popover, the side in `<PopoverObj position>`; pasted from it, both
+    /// are made again, linked, on that side; an unknown side is 0.
+    #[test]
+    fn popover_side_in_the_xml() {
+        let _one = ONE.lock();
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        ds.insert_now(crate::design::Tool::PopoverButton);
+        // The newest button's popover (new objects come first).
+        let popover = |ds: &crate::design::Designer| {
+            let os = &ds.layout.objects;
+            let b = os.iter().find(|o| o.kind == 14).unwrap();
+            let pop = os.iter().find(|o| Some(o.id) == b.popover).unwrap();
+            assert_eq!(pop.popover, Some(b.id));
+            pop.clone()
+        };
+        let pop = popover(&ds);
+        let os = ds.layout.objects.iter_mut();
+        os.filter(|o| o.id == pop.id)
+            .for_each(|o| o.popover_side = 3);
+        copy_layout(&ds, d, None);
+        let xml = snippet(None).unwrap();
+        assert_eq!(
+            xml.matches("<PopoverObj position=\"3\">").count(),
+            1,
+            "{xml}"
+        );
+        assert_eq!(paste_layout(&mut ds, d, &xml), 2);
+        let new = popover(&ds);
+        assert!(new.id != pop.id);
+        assert_eq!(new.popover_side, 3);
+        assert_eq!(new.bounds.bottom - new.bounds.top, 400.0);
+        let bad = xml.replace("position=\"3\"", "position=\"9\"");
+        assert_eq!(paste_layout(&mut ds, d, &bad), 2);
+        assert_eq!(popover(&ds).popover_side, 0);
     }
 
     /// LAY-09 v1.4 §2.4, v1.5 §2.5 (P06): a text object pasted as layout
@@ -942,7 +983,7 @@ pub(crate) mod tests {
         st.states
             .entry((3, 2))
             .or_default()
-            .insert(PROP_TEXT_COLOR, red);
+            .insert(PROP_TEXT_COLOR, red.clone());
         st.states.entry((2, 15)).or_default().insert(PROP_FILL, red);
         let o = ds.layout.objects.iter_mut().find(|o| o.id == 100).unwrap();
         o.style_raw = st.encode().encode();
@@ -968,6 +1009,51 @@ pub(crate) mod tests {
             .find(|o| !before.contains(&o.id))
             .unwrap();
         assert_eq!(fmp12::theme::ObjectStyle::parse(&n.style_raw).local, want);
+    }
+
+    /// A shadow (not in the XML) does not take the other overrides nor the
+    /// rotation out of the copy.
+    #[test]
+    fn overrides_copied_beside_a_shadow() {
+        use fmp12::theme::{Length, NORMAL, Rgba, SELF, Unit, Value, prop, with_local_prop};
+        let _one = ONE.lock();
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        let pt = |value| Length {
+            value,
+            unit: Unit::Pt,
+        };
+        let red = Rgba {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
+        let shadow = Value::Shadow {
+            inset: false,
+            color: red,
+            x: pt(0.0),
+            y: pt(2.0),
+            blur: pt(4.0),
+            spread: pt(0.0),
+        };
+        let o = ds.layout.objects.iter_mut().find(|o| o.id == 100).unwrap();
+        for (id, v) in [
+            (prop::BACKGROUND_COLOR, Value::Color(red)),
+            (prop::BOX_SHADOW, shadow),
+            (613, Value::Enum(2700)),
+        ] {
+            o.style_raw = with_local_prop(&o.style_raw, SELF, NORMAL, id, Some(&v));
+        }
+        ds.select([100]);
+        copy_layout(&ds, d, None);
+        let xml = snippet(None).unwrap();
+        assert!(
+            xml.contains("background-color: rgba(100%,0%,0%,1);"),
+            "{xml}"
+        );
+        assert!(xml.contains("rotation=\"2700\""), "{xml}");
     }
 
     /// LAY-04 v1.2 §2.6 with LAY-02 v1.15 §2.11.1: a field with a normal

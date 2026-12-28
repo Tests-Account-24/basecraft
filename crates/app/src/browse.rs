@@ -215,9 +215,11 @@ pub struct RequestEdit {
 #[derive(Default)]
 pub struct FindsManager {
     order: sf::ManagerOrder,
-    sel: Option<u32>,
+    pub(crate) sel: Option<u32>,
     /// Deleted with *Supprimer*, written on OK.
     deleted: Vec<u32>,
+    /// Made with *Nouveau…* and *Dupliquer*: *Annuler* removes them.
+    created: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -241,7 +243,7 @@ pub struct Dialogs {
     save_selected: bool,
     /// What *Enregistrer* saves: the current find's requests, or the
     /// saved find's opened with the manager's *Modifier…* (`save_id`).
-    save_reqs: Vec<StoredRequest>,
+    pub(crate) save_reqs: Vec<StoredRequest>,
     save_id: Option<u32>,
     /// *Avancées…*: « Requêtes de recherche » (§2.3.1).
     pub find_requests: Option<RequestsEditor>,
@@ -259,7 +261,7 @@ pub struct Dialogs {
     /// The Sort dialog a script opened was closed: OK or not.
     pub script_sort: Option<bool>,
     /// Last text the engine copied, given to the OS clipboard.
-    clip: Option<String>,
+    pub(crate) clip: Option<String>,
     zoom: u32,
     /// Install OnTimer Script: when the timer last fired (egui time).
     timer_at: Option<f64>,
@@ -674,7 +676,7 @@ impl App {
     }
 
     /// The current layout's occurrence, as the file stores it.
-    fn layout_occurrence(&self) -> u32 {
+    pub(crate) fn layout_occurrence(&self) -> u32 {
         self.doc
             .as_ref()
             .and_then(|d| d.layouts.get(self.layout))
@@ -1233,6 +1235,7 @@ impl App {
         let mut done = None;
         let mut advanced = false;
         let mut selected = self.m5.save_selected;
+        let has_reqs = !self.m5.save_reqs.is_empty();
         let title = t("Specify Options for the Saved Find");
         wpf::dialog_no_close(ctx, "save_find", title, [442.0, 183.0], |ui| {
             let o = wpf::origin(ui);
@@ -1271,7 +1274,8 @@ pouvez également modifier les critères qui seront enregistrés.",
             {
                 advanced = true;
             }
-            let ok = !name.trim().is_empty();
+            // The manager's *Nouveau…* starts with no request.
+            let ok = !name.trim().is_empty() && has_reqs;
             if wpf::button(ui, at(o, [278.0, 180.0, 75.0, 22.0]), t("Save"), ok, true).clicked() {
                 done = Some(true);
             }
@@ -1309,7 +1313,11 @@ pouvez également modifier les critères qui seront enregistrés.",
                         self.edit_finds(|b| sf::update_saved_find(b, id, &reqs, &name, lay));
                     }
                     None => {
-                        self.edit_finds(|b| sf::save_find(b, &reqs, found, &name, lay));
+                        let id = self.edit_finds(|b| sf::save_find(b, &reqs, found, &name, lay));
+                        if let Some(m) = &mut self.m5.finds_manager {
+                            m.created.extend(id);
+                            m.sel = id;
+                        }
                     }
                 }
             }
@@ -1677,10 +1685,11 @@ pouvez également modifier les critères qui seront enregistrés.",
 
     /// « Modifier les recherches enregistrées »: *Afficher par :*, the
     /// list (*Nom*, *Critères de requête de recherche (récapitulatif)*),
-    /// *Modifier…* (the save dialog on the selected find), *Supprimer*
-    /// (written on OK), *OK* and *Annuler*. ponytail: *Nouveau…* and
-    /// *Dupliquer* are greyed (not specified), and *tri personnalisé*
-    /// keeps creation order (no dragging).
+    /// *Nouveau…* and *Modifier…* (the save dialog, empty or on the
+    /// selected find), *Dupliquer*, *Supprimer* (written on OK), *OK* and
+    /// *Annuler*. 🔸 A copy is named « <name> Copie », as elsewhere
+    /// (SCH-08 §2.9). ponytail: *tri personnalisé* keeps creation order
+    /// (no dragging).
     fn finds_manager_ui(&mut self, ctx: &egui::Context) {
         use crate::chrome::rgb;
         use crate::wpf::{self, INK, at};
@@ -1694,6 +1703,7 @@ pouvez également modifier les critères qui seront enregistrés.",
             .unwrap_or_default();
         let mut done = None;
         let mut edit = None;
+        let (mut new, mut duplicate) = (false, None);
         let title = t("Edit Saved Finds");
         // VIS-54: a 666 × 347 px WPF dialog with no close box.
         wpf::dialog_no_close(ctx, "saved_finds_manager", title, [666.0, 347.0], |ui| {
@@ -1780,15 +1790,16 @@ recherche enregistrée ou en modifier les critères de recherche.",
                 y += 20.0;
             }
             let b = |x: f32, y: f32, w: f32| at(o, [x, y, w, 22.0]);
-            // ponytail: New and Duplicate greyed in BaseCraft (New is
-            // FileMaker's default button).
-            wpf::button(ui, b(11.0, 346.0, 105.0), t("New…"), false, false);
+            new = wpf::button(ui, b(11.0, 346.0, 105.0), t("New…"), true, true).clicked();
             let sel = m.sel.filter(|s| !m.deleted.contains(s));
             if wpf::button(ui, b(121.0, 346.0, 105.0), t("Edit…"), sel.is_some(), false).clicked()
             {
                 edit = sel;
             }
-            wpf::button(ui, b(231.0, 346.0, 105.0), t("Duplicate"), false, false);
+            let r = b(231.0, 346.0, 105.0);
+            if wpf::button(ui, r, t("Duplicate"), sel.is_some(), false).clicked() {
+                duplicate = sel;
+            }
             if wpf::button(
                 ui,
                 b(341.0, 346.0, 105.0),
@@ -1813,15 +1824,36 @@ recherche enregistrée ou en modifier les critères de recherche.",
             self.m5.save_reqs = f.requests;
             self.m5.save_id = Some(f.id);
         }
-        match done {
-            None => self.m5.finds_manager = Some(m),
-            Some(true) => {
-                let lay = fmstore::update::Layout::default();
-                for id in m.deleted {
-                    self.edit_finds(|b| sf::delete_saved_find(b, id, lay));
-                }
+        if new {
+            self.m5.save_name = Some(t("New Saved Find").to_string());
+            self.m5.save_selected = false;
+            self.m5.save_reqs = Vec::new();
+            self.m5.save_id = None;
+        }
+        let lay = fmstore::update::Layout::default();
+        if let Some(f) = duplicate.and_then(|id| self.finds().finds.remove(&id)) {
+            let suffix = if i18n::french() { "Copie" } else { "Copy" };
+            let base = format!("{} {suffix}", f.name.unwrap_or_default());
+            let taken = |n: &str| rows.iter().any(|r| r.name == n);
+            let name = std::iter::once(base.clone())
+                .chain((2..).map(|i| format!("{base} {i}")))
+                .find(|n| !taken(n))
+                .unwrap_or_default();
+            let found = f.found.unwrap_or(0);
+            let id = self.edit_finds(|b| sf::save_find(b, &f.requests, found, &name, lay));
+            m.created.extend(id);
+            m.sel = id.or(m.sel);
+        }
+        let gone = match done {
+            None => {
+                self.m5.finds_manager = Some(m);
+                return;
             }
-            Some(false) => {}
+            Some(true) => m.deleted,
+            Some(false) => m.created,
+        };
+        for id in gone {
+            self.edit_finds(|b| sf::delete_saved_find(b, id, lay));
         }
     }
 

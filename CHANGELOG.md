@@ -6,6 +6,177 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Layout mode: the Format menu and the formatting bar act on the selected
+  objects and on the text selected inside a text object (font, size, style,
+  alignment, line spacing, colour).
+- Layout mode: Dynamic Guides. While an object is moved or resized, blue lines
+  show the edges and centres it lines up with, arrows show equal gaps, and it
+  snaps to them within 6 points; a tooltip gives its position or size. View ›
+  Dynamic Guides turns the lines and the snapping off.
+- Inspector › Styles: Save Changes to Current Style moves an object's local
+  formatting into its style, and Rename Style… renames a style. The layout
+  shows both at once and keeps them when saved; Save Changes to Theme gives
+  them to every layout using the theme, Revert Theme Changes drops them.
+- Accessibility Inspector: an object's label, title and help can be set (typed
+  text or a formula), are saved in the file, and follow the object when it is
+  copied, pasted or duplicated. Screen readers get them in Browse and Find mode.
+- Popovers open where FileMaker Pro 26 opens them, in Browse and Find mode,
+  form and list view: beside their button, on the side chosen in Popover Button
+  Setup, which is now saved. Near the window's edges they slide, go to the
+  other side or shrink; the mouse wheel scrolls the contents of a shrunk one.
+- Objects follow their anchors (autosizing) when the window is larger than the
+  layout, in Browse and Find mode's form view.
+- Shadows, gradients of any number of colours, borders with their own width,
+  colour and line style on each side, and a portal's row, alternate row and
+  active row looks are drawn on screen and in PDFs. Shadows are set in the
+  Inspector (Appearance › Advanced Graphic).
+- Drop-down lists can be typed in: the list opens under the field and follows
+  the typing; arrow keys, Return, Escape and Tab work, in Browse and Find mode
+  and in portals. « Include arrow to show and hide list » is applied.
+- Field Options: serial numbers generated on commit, « Value from last visited
+  record » and « Strict data type » can be set; they were shown but did nothing.
+- Replace Field Contents, Relookup, Delete All / Delete Found Records, Import
+  Records and container fields work on a table of another file. That file is
+  written once with the whole change, or nothing changes.
+- Import Records brings the container files of another FileMaker file, also
+  into a new table; files that file keeps outside itself are not read, and the
+  summary names their fields. A script step's stored FileMaker source is read.
+- Excel export: field names in the first row, worksheet name, title, subject
+  and author; Save Records as Excel can save the current record only. The
+  script steps run, edit and store these options.
+- Edit Saved Finds: New… and Duplicate.
+- Save a Copy as XML: a dialog to choose the open files and the catalogues;
+  several files are saved beside each other with a summary.
+- Insert from URL: `--form name=@$variable` sends a file, `<$variable` its
+  text, with `;type=` and `;filename=`. Replies in windows-1252, ISO-8859-15
+  and UTF-16 are read.
+- Find requests stored in a script step can use variables.
+- Script Debugger: Set Next Step, Set Breakpoint, Remove Breakpoints, Edit
+  Script… and Disable Script Triggers.
+- Insert › From Index… works in a find request.
+- Check Consistency (File › Recover…, `basecraft-cli check` and the MCP tool
+  `check_file`) reports the fault of version 0.1.0 and 0.1.1 that Claris's tool
+  reports as error 805, and BaseCraft puts such a file right the next time it
+  saves it.
+- `GetTextFromPDF` returns the text of a PDF in a container field (empty for an
+  encrypted or damaged file).
+- Print Setup: A6, B5 (JIS), Executive and Tabloid; a paper size stored by a
+  Print or Print Setup step that is not in the list is used as it is.
+- Manage Custom Menus: items, and the menus of a set, can be moved (by their
+  handle or with Ctrl+Up / Ctrl+Down); Edit… works in the set editor; the
+  Define… buttons open the calculation dialog.
+- A field's context menu: find matching records, constrain, extend, sort by
+  value list, size, style, colour and export work, also on calculation fields
+  and in Table view. Copy Request, Snapshot Link and Send Mail work in the
+  record's menu.
+- Export Field Contents writes a text field to a file.
+
+### Changed
+
+- Large tables: typing in a field, typing next to a large portal and lookups
+  are much faster. Opening a file and saving after each commit take about a
+  third of the time (measured with 60,000 records).
+- Deleting a record of another file is refused (200) when its table's cascades
+  reach a further file, whose related records would have been left behind. Open
+  that file to delete there.
+- Replace Field Contents, Relookup Field Contents and Revert Record ask first
+  when the step is « With dialog: On »; Cancel gives error 1.
+- Save a Copy as, Save Records as PDF and Save Records as Excel accept
+  variables and full paths, ask before writing outside the file's folder, and
+  return an error when nothing was written.
+- Save Records as Excel writes the layout's fields by position, related fields
+  included (not those in portals). Excel exports give one row per related record.
+- Fields and buttons take the theme's look for hover, pressed and in focus, not
+  only their own overrides.
+- Scripts give more of FileMaker's error codes: sorting by a field without
+  access 204, inserting by reference a picture that is not one 735, exporting to
+  an unknown file type or into a missing folder 800, replacing the contents of a
+  calculation field 201, printing without the privilege 9, pasting an empty
+  clipboard 3.
+- **Custom menu shortcuts need Ctrl, and those saved by BaseCraft 0.1.2 or
+  before must be set again**: their Ctrl, Shift and Alt keys were
+  stored with other values.
+- Send Mail asks before creating several emails.
+- Layout mode: moving or resizing an object starts after 9 pixels, so a click no
+  longer shifts it.
+- Inspector › Styles: styles are in alphabetical order; Rename Style and Delete
+  Style are greyed on the Default style.
+- The XML copy names the file's default menu set and the menus' own conditions
+  and modes. The Database Design Report gives the scripts' full access, the
+  layouts' Quick Find and menu settings, and the default menu set and theme.
+
+### Fixed
+
+- **A field of another table placed in a portal row was read, and written, in
+  the wrong table**: typing in it silently changed the portal's own table's
+  field with the same internal number. It is now read and edited in the record
+  related to that row. Rows showing one related record no longer share an
+  editor. Set Field with a portal row active, Copy Record,
+  GetLayoutObjectAttribute and the Data API's `portalData` follow the row too.
+- Replace Field Contents and Find/Replace no longer take a related field for
+  one of the layout's table.
+- A file inserted in external container storage could be lost when a deleted
+  record had left a file with the same name.
+- A commit of another file's records during a script's open transaction waits for
+  its end, so that Revert Transaction undoes it.
+- Auto-enter calculations and lookups that depend on each other are evaluated
+  in order, on entry, duplication and import; a calculation waits until one of
+  its fields has a value. Lookups copy container fields.
+- Duplicating a record keeps its auto-entered values, except those whose
+  calculation reads no field (`Get ( UUID )`), which are new.
+- Creation and modification name stamps use the user name.
+- Values written by scripts, Replace, auto-enter and calculations take the type
+  of their field (a date in a number field is its day number).
+- In files with day/month dates or a decimal comma, script steps that read a
+  field and write it back (custom dialogs, copy and paste, insert steps, Export
+  Field Contents, Execute FileMaker Data API) no longer change dates and numbers.
+- Script steps on repetition 2 or more read and write that repetition, and
+  `Field[1]` in a repeating calculation is always the first one.
+- A calculation that gives « ? » is stored as « ? » instead of leaving the old
+  value; a `$$variable` set in a calculation field is kept.
+- Unique, existing-value and range validation compare values, in the file's
+  formats (`1200` and `01200` are the same number). So do the match fields of
+  Import Records.
+- Number fields keep their typed text in calculations and when imported from
+  another FileMaker file. A Date field that holds no date is not valid
+  (`IsValid`) and is 0 as a number.
+- Replace Field Contents with serial numbers uses increments above 255.
+- Find Matching Records finds the right records in non-US files, and text with
+  operator characters. Sort Records by Field stays on the current record.
+- Import Records with auto-enter gives new records their serial numbers
+  generated on commit, except in fields that the import fills. Import Records
+  and Insert File / Picture try every path of the list.
+- Preview shows portal rows. Preview and PDF use the portal's filter and sort,
+  show the right related record, and replace merge fields for each row.
+- Preview: a merge field on a summary in a sub-summary part shows the group's
+  value, as print does.
+- Preview and print: a summary field shows <No Access> when the account may not
+  see the layout's records or the table. Its total was shown before.
+- An object with a border on some sides only was drawn with a full box.
+  Semi-transparent fills and borders were drawn opaque in PDFs. A rotated object
+  with a shadow or a line width of its own was drawn unrotated.
+- Underline, strikethrough, capitals, condensed or extended text and line
+  spacing set on layout objects or in styles are drawn and printed.
+- Save Changes to Theme on a FileMaker theme lost the deleted styles; they are
+  now removed from the theme. Theme commands mark the file as changed.
+- Copying, duplicating, cutting or deleting a popover button takes its popover
+  along. In Find mode a click outside a popover closes it. A popover button
+  placed beyond the layout's width is not shown in Browse and Find mode.
+- Pasted layout objects and other pasted formulas with French function names
+  are read as formulas.
+- The Database Design Report lists every open file from any file's window.
+- Send Mail: several recipients are separate addresses again, line breaks reach
+  the message, and a mail too long to hand over is reported instead of lost.
+- Sorting from the context menu on a related field sorts by that field.
+- Table view: Edit and Format commands act on the cell being edited, and Ctrl+Z
+  undoes typing in it.
+- Set Variable with a calculation that cannot be evaluated stores « ? » and
+  gives error 0.
+- Damaged or crafted files whose contents expand beyond a limit when read are
+  refused, with a message that says so; Recover keeps what fits.
+
 ## [0.1.2] - 2026-12-27
 
 ### Added

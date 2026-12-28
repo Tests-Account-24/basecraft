@@ -107,6 +107,8 @@ fn base() -> Vec<u8> {
         b"crit".to_vec(),
         LOOSE,
     ));
+    // As in every file of FileMaker's.
+    ok(fmstore::update::declare(&mut f, LOOSE));
     f
 }
 

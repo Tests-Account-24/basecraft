@@ -51,6 +51,8 @@ pub enum Error {
         op: u8,
         at: usize,
     },
+    /// A page's stream past `fmstore`'s limits.
+    Stream(fmstore::stream::StreamError),
     Sector {
         id: u32,
         source: Box<Error>,
@@ -102,6 +104,7 @@ impl std::fmt::Display for Error {
             Error::UnknownOpcode { op, at } => {
                 write!(f, "unknown opcode 0x{op:02X} at offset {at}")
             }
+            Error::Stream(e) => e.fmt(f),
             Error::Sector { id, source } => write!(f, "sector {id}: {source}"),
             Error::LoginRequired => {
                 f.write_str("this file is protected: open it with an account name and password")

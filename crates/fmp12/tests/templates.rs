@@ -42,6 +42,9 @@ fn all_templates_parse() {
     for f in template_files(&dir) {
         {
             let file = fmp12::File::open(&f).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+            // FileMaker declares every node (docs/FORMAT.md).
+            let nodes = fmstore::tree::undeclared_nodes(file.bytes()).unwrap();
+            assert!(nodes.is_empty(), "{}: {nodes:?}", f.display());
             file.walk(|_, _| {})
                 .unwrap_or_else(|e| panic!("{}: {e}", f.display()));
             let tables = fmp12::schema::tables(&file).unwrap();

@@ -18,7 +18,7 @@
 use crate::header::{Damage, Header, HeaderError};
 use crate::pages::{KIND_LEAF, Page, ROOT_PAGE, ascending_from, page_count};
 use crate::stream::{
-    EncodeError, Event, FileError, FullKey, Instr, Key, decode, decode_index, encode_event,
+    EncodeError, Event, FileError, FullKey, Instr, Key, decode, decode_index, encode_event, walk,
 };
 use crate::update::Layout;
 
@@ -274,6 +274,34 @@ pub fn leaf_starts(file: &[u8]) -> Result<Vec<(Start, u32)>, FileError> {
     }
 }
 
+/// 🔸 Our own limit on the memory that the items read from one file and kept
+/// together may take, for the readers of a whole file (or of a node, which
+/// may be most of it). [`crate::stream::MAX_KEYS`] leaves room for a page far
+/// denser than any seen; a file made only of such pages is refused here.
+pub struct Budget(u64);
+
+impl Budget {
+    /// What a key of a path takes besides its bytes: its `Vec`, and the
+    /// allocator's share.
+    const KEY: usize = 48;
+
+    pub fn new(file_len: usize) -> Self {
+        Self((64 << 20) + 128 * file_len as u64)
+    }
+
+    /// Counts items kept from `page`, given by their paths.
+    pub fn take<'a>(
+        &mut self,
+        page: u32,
+        paths: impl IntoIterator<Item = &'a [Key]>,
+    ) -> Result<(), FileError> {
+        let keys = paths.into_iter().flatten();
+        let cost: usize = keys.map(|k| Self::KEY + k.len()).sum();
+        self.0 = (self.0.checked_sub(cost as u64)).ok_or(FileError::Expands { page })?;
+        Ok(())
+    }
+}
+
 /// The items under `prefix` (its marker, its values and every sub-node),
 /// in ascending order: the §2.6 descent to the leaf that would hold the
 /// marker at `prefix`, then the leaf chain upwards while items start with
@@ -295,9 +323,11 @@ pub fn scan_under(file: &[u8], prefix: &[Key]) -> Result<Vec<Item>, FileError> {
         page = child_page(file, &page, e.child)?;
     }
     let mut out = Vec::new();
+    let mut budget = Budget::new(file.len());
     for p in ascending_from(file, page.number(), KIND_LEAF) {
         for (k, v) in leaf_items(&Page::read(file, p.number())?)? {
             if k.full.starts_with(prefix) {
+                budget.take(p.number(), [&k.full[..]])?;
                 out.push((k, v));
             } else if k > first {
                 return Ok(out);
@@ -433,6 +463,34 @@ pub fn declare_nodes(items: &mut Vec<Item>) {
     *items = out;
 }
 
+/// The nodes [`declare_nodes`] would declare in `file`, each with the page
+/// of the first item below it. Copies nothing: the whole file is walked.
+pub fn undeclared_nodes(file: &[u8]) -> Result<Vec<(u32, ItemKey)>, FileError> {
+    let mut out = Vec::new();
+    let mut open: Vec<&[u8]> = Vec::new();
+    for page in ascending_from(file, lowest_leaf(file)?, KIND_LEAF) {
+        let n = page.number();
+        walk(Page::read(file, n)?.data(), false, |_, _, event, path| {
+            let value = match event {
+                Event::Value { .. } => true,
+                Event::Marker => false,
+                _ => return,
+            };
+            let same = open.iter().zip(path).take_while(|(a, b)| **a == b.0);
+            open.truncate(same.count());
+            while open.len() < path.len() {
+                open.push(path[open.len()].0);
+                if value || open.len() < path.len() {
+                    let node = open.iter().map(|k| k.to_vec()).collect();
+                    out.push((n, ItemKey::marker(node)));
+                }
+            }
+        })
+        .map_err(|error| FileError::Stream { page: n, error })?;
+    }
+    Ok(out)
+}
+
 /// The leaf with the lowest keys: from page 1, the first entry of each
 /// index page down to a leaf. Any page may be that leaf (STO-03c §2.3).
 pub fn lowest_leaf(file: &[u8]) -> Result<u32, FileError> {
@@ -461,8 +519,11 @@ pub fn scan(file: &[u8]) -> Result<Vec<(FullKey, Vec<u8>)>, FileError> {
 /// [`scan`] with the node markers (STO-03c §2.1).
 pub fn scan_items(file: &[u8]) -> Result<Vec<Item>, FileError> {
     let mut out = Vec::new();
+    let mut budget = Budget::new(file.len());
     for page in ascending_from(file, lowest_leaf(file)?, KIND_LEAF) {
-        out.extend(leaf_items(&Page::read(file, page.number())?)?);
+        let items = leaf_items(&Page::read(file, page.number())?)?;
+        budget.take(page.number(), items.iter().map(|(k, _)| &k.full[..]))?;
+        out.extend(items);
     }
     Ok(out)
 }

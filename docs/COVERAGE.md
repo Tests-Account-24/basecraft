@@ -13,13 +13,13 @@ test until this page and the test are updated together.
 
 | Category | Reference | Total | Implemented | Partial | Missing | Test |
 |----------|-----------|------:|------------:|--------:|--------:|------|
-| Calculation functions | [functions.txt](reference/functions.txt) | 236 | 220 | 16 | 0 | `cargo test -p calc registry_coverage -- --nocapture` |
+| Calculation functions | [functions.txt](reference/functions.txt) | 236 | 221 | 15 | 0 | `cargo test -p calc registry_coverage -- --nocapture` |
 | `Get()` flags | [get_functions.txt](reference/get_functions.txt) | 138 | 135 | 3 | 0 | `cargo test -p script get_coverage -- --nocapture` |
 | Script steps | [script_steps.txt](reference/script_steps.txt) | 222 | 162 | 15 | 0 (+45 desktop error) | `cargo test -p script step_coverage -- --nocapture` |
 | Script triggers | [script_triggers.txt](reference/script_triggers.txt) | 26 | 22 | 0 | 4 | `cargo test -p basecraft trigger_coverage -- --nocapture` |
 | Layout object kinds | [layout_objects.txt](reference/layout_objects.txt) | 19 | 15 | 4 | 0 | `cargo test -p basecraft layout_object_coverage -- --nocapture` |
 | Field control styles | [control_styles.txt](reference/control_styles.txt) | 7 | 5 | 2 | 0 | `cargo test -p basecraft control_style_coverage -- --nocapture` |
-| Error codes | [error_codes.txt](reference/error_codes.txt) | 300 | 63 raised | — | 237 never raised | `cargo test -p basecraft error_code_coverage -- --nocapture` |
+| Error codes | [error_codes.txt](reference/error_codes.txt) | 300 | 90 raised | — | 210 never raised | `cargo test -p basecraft error_code_coverage -- --nocapture` |
 
 Not inventoried: script step options (each step's parameters are covered step by step in
 FORMAT.md §8 and PROGRESS.md M5), and File Options / Preferences (FileMaker 26 draws those
@@ -83,20 +83,17 @@ decompiled.
    framing (`X-Frame-Options`, CSP `frame-ancestors`) stay blank, and pages have no cookies
    or storage of their own (opaque origin). Set Web Viewer's action codes and Perform JavaScript's parameter layout are confirmed in FileMaker;
    PerformScriptWithOption ignores its option (every call waits for the running script).
-6. **Steps FileMaker runs on Windows that BaseCraft refuses**: the dialogs BaseCraft does
-   not have: Open Manage Database, Manage Value
-   Lists, Manage Layouts, Manage Data Sources, Manage Containers, Manage Themes, File
-   Options, Sharing (error 9 without full access, else 3), Open Help, Edit Saved Finds,
-   Hosts, Upload to Host, Favorites, Starter Solution (3). Open Script Workspace, Open
+6. **Steps FileMaker runs on Windows that BaseCraft refuses**: Open Help,
+   Hosts, Upload to Host, Favorites, Starter Solution (3); Sharing 9 without full access, else 3. The Manage steps, File Options, Open Script Workspace, Open
    Settings and Open Find/Replace open BaseCraft's own. Insert from URL, Save a Copy
    as XML, Save Records as JSONL and Execute FileMaker Data API run on the desktop build
    (partial, below) and still return 3 in the web build.
 
-## Calculation functions: partial (16)
+## Calculation functions: partial (15)
 
 Left to `Context::host_function`, which no BaseCraft host answers (error 3, "not
 available", or empty text where FileMaker gives that on a desktop): GetLiveText,
-GetLiveTextAsJSON (iOS features); GetTextFromPDF (no PDF text extractor in the build); GetEmbedding,
+GetLiveTextAsJSON (iOS features); GetEmbedding,
 GetTokenCount, ComputeModel, PredictFromModel, GetModelAttributes, GetRAGSpaceInfo (AI
 models).
 
@@ -268,7 +265,7 @@ dates `MM/DD/YYYY`; not done: `portalData` written to a portal, a `modId` mismat
 `prohibitmode`; the request read as parameter 0); 225 Save Records as JSONL (both
 formats; nothing to save from: 10; the plain format's predefined system prompt is not
 documented, so no system message is written; the Table option, bit `0x100`, uses the
-occurrence at [128] key 17); 3 Save a Copy as XML (`fmstore::xmlcopy`, IO-07 v1.2: the 17 structure catalogues and the metadata, calculation texts decompiled; security content left out).
+occurrence at [128] key 17); 3 Save a Copy as XML (`fmstore::xmlcopy`, IO-07 v1.2: the 17 structure catalogues and the metadata, calculation texts decompiled; the app's dialog leaves catalogues out and writes several files with a summary; security content left out). 36 Export Records and 143 Save Records as Excel: Excel options (name row, worksheet, title, subject, author; 143: current record too; 🔸 title, subject and author of 143 in parameters 2–4). 35 Import Records: a stored .fmp12 source (IO-04 §2.3). 37 Save a Copy as: variables, absolute paths, errors. 160 Insert from URL: `--form` `@$var` / `<$var` with `;type=` `;filename=`; windows-1252, ISO-8859-15 and UTF-16 replies.
 
 FileMaker's desktop error by design (45): `script::UNSUPPORTED` and the steps of D8 / D9 in
 [GAPS.md](GAPS.md); the list printed by `cargo test -p script step_coverage -- --nocapture`.
@@ -294,10 +291,10 @@ triggers after it, before the next step. Limits: PROGRESS.md, "More triggers".
 ## Layout objects and control styles
 
 Partial objects (4): Graphic (PNG, JPEG, BMP pictures drawn in Browse, Preview and PDF; not
-GIF, SVG or PDF pictures; no Insert › Picture in Layout mode), Rounded Rectangle
-(drawn as read; no tool makes one), Web Viewer (its page in a native webview on Windows,
+GIF, SVG or PDF pictures), Rounded Rectangle, Web Viewer (its page in a native webview on Windows,
 macOS and Linux under X11, a sandboxed iframe in the web version, a placeholder box with its address elsewhere; Layout mode edits its address and options), Chart (drawn; Chart Setup edits existing charts,
 series added and removed; the Chart tool and Insert › Chart… make new ones).
+Shadows, gradients, borders per side and portal row looks are drawn from the theme's properties; `GetLayoutObjectAttribute` gives the bounds moved by the anchors in Browse and Find mode's form view.
 Buttons, button bar segments and popover buttons show their SVG icons in Browse, Layout and
 Preview mode and in PDF (`print::svg`: filled and stroked shapes, transforms, `<g>` and
 `style` declarations; no gradients, `<use>`, clip paths or dashes), in the icon colour.
@@ -317,21 +314,21 @@ Partial control styles (2): Checkbox Set, Radio Button Set (one checkbox or radi
 value-list value, in columns, in Browse and Find modes; "Other…" comes last in Browse mode
 when "Allow entry of other values" is set and opens a dialog for the values outside the
 list; the same `0x1` on both, set in FileMaker 26's Inspector). Pop-up menus and drop-down
-lists offer "Other…" and, for a custom value list with "Allow editing", "Edit…". Drop-down Calendar (a month popup, the picked day written in the file's date
+lists offer "Other…" and, for a custom value list with "Allow editing", "Edit…". A drop-down list is a text field with its list under it, opened on entry, or by its arrow with "Include arrow to show and hide list". Drop-down Calendar (a month popup, the picked day written in the file's date
 format) and Concealed Edit Box (bullets) are implemented.
 
 ## Error codes
 
-"Raised" means the number appears in an error position of the calc, engine, script or app
-source (a `u32` constant, `Err(n)`, `EvalError::new(n`, a validation rule's code). It is a
-heuristic: a `u32` constant that happens to equal a code counts too, and a code computed
-elsewhere would be missed.
+"Raised" means the number appears in an error position of any crate's source: `Err(n)`,
+`EvalError::new(n`, the code of an error's or a validation rule's arm, a `u16` constant named
+there, or any `u32` constant of the calc, engine, script and app crates. It is a heuristic: a
+`u32` constant that happens to equal a code counts too.
 
-Raised (62): 0, 1, 3–6, 9, 10, 12, 14, 15, 17, 20, 100–102, 104–106, 112, 116, 200, 201, 212, 217, 300, 400, 401, 500–507, 509, 511, 720, 800, 829, 833, 1200–1209, 1211, 1212, 1214, 1215, 1218, 1223–1225, 1708, 1710.
+Raised (90): 0, 1, 3–6, 9, 10, 12, 14, 15, 17, 20, 100–102, 104–106, 112, 116, 200, 201, 204, 206, 208–212, 217, 300, 301, 400, 401, 414, 500–507, 509, 511, 700, 708, 717, 718, 720, 735, 800, 802, 805, 807, 808, 825, 829, 830, 833, 1200–1209, 1211, 1212, 1214–1216, 1218, 1223–1225, 1400, 1408, 1550, 1551, 1627, 1629–1631, 1708, 1710.
 
-Never raised (237): -1, 2, 7, 11, 13, 16, 18, 19, 21, 103, 107–111, 113–115, 117–119, 130, 131, 202–211, 214–216, 218, 219, 301–308, 310, 402, 404–410, 412–418, 508, 510, 512, 513, 600–608, 700, 706–708, 711, 714–719, 721–727, 729–736, 738, 801–817, 819–827, 830–832, 850–853, 870–872, 875–879, 882, 883, 885–887, 892, 900, 901, 903, 905, 906, 920–923, 951–960, 1210, 1213, 1216, 1217, 1219–1222, 1300, 1301, 1400–1409, 1413–1415, 1450, 1451, 1501–1507, 1541–1543, 1550, 1552–1559, 1626–1635, 1638, 1700–1707, 1709, 1711–1715. Most belong to features
+Never raised (210): -1, 2, 7, 11, 13, 16, 18, 19, 21, 103, 107–111, 113–115, 117–119, 130, 131, 202, 203, 205, 207, 214–216, 218, 219, 302–308, 310, 402, 404–410, 412, 413, 415–418, 508, 510, 512, 513, 600–608, 706, 707, 711, 714–716, 719, 721–727, 729–734, 736, 738, 801, 803, 804, 806, 809–817, 819–824, 826, 827, 831, 832, 850–853, 870–872, 875–879, 882, 883, 885–887, 892, 900, 901, 903, 905, 906, 920–923, 951–960, 1210, 1213, 1217, 1219–1222, 1300, 1301, 1401–1407, 1409, 1413–1415, 1450, 1451, 1501–1507, 1541–1543, 1552–1559, 1626, 1628, 1632–1635, 1638, 1700–1707, 1709, 1711–1715. Most belong to features
 BaseCraft does not have (hosting, ODBC, plug-ins, email, web, AI, Data API); the ranges that
-matter most for local files are 103–119, 202–211, 301–310, 402–418 and 508–513.
+matter most for local files are 103–119, 202–207, 302–310, 402–418 and 508–513.
 
 ## Printing
 

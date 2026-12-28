@@ -8,7 +8,8 @@ use crate::options::next_serial;
 /// §2.2, §4): `start`, then each by `by` (REC-06, at least 1), in
 /// found-set order; and the value after the last, the field's next value
 /// with « update entry options ».
-pub fn serials(start: &str, by: u16, n: usize) -> (Vec<String>, String) {
+pub fn serials(start: &str, by: impl Into<i64>, n: usize) -> (Vec<String>, String) {
+    let by = by.into();
     let mut out = Vec::with_capacity(n);
     let mut next = start.to_string();
     for _ in 0..n {

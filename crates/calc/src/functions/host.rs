@@ -47,7 +47,6 @@ macro_rules! host_fns {
 host_fns! {
     get_live_text => "GetLiveText",
     get_live_text_as_json => "GetLiveTextAsJSON",
-    get_text_from_pdf => "GetTextFromPDF",
     get_embedding => "GetEmbedding",
     get_token_count => "GetTokenCount",
     compute_model => "ComputeModel",
@@ -58,6 +57,11 @@ host_fns! {
 
 // Answered by the script host (`script::Engine`, in scripts and the Data
 // Viewer); outside a script they keep the defaults above.
+
+/// The engine reads the PDF (`fmstore::pdf::text`).
+pub fn get_text_from_pdf(ev: &mut Evaluator, a: &[Value]) -> R {
+    host(ev, "GetTextFromPDF", a)
+}
 
 pub fn get_layout_object_owner_info(ev: &mut Evaluator, a: &[Value]) -> R {
     host(ev, "GetLayoutObjectOwnerInfo", a)

@@ -457,7 +457,7 @@ impl Database {
     }
 
     /// « Records via this layout » of [`crate::Access::layout`].
-    fn through(&self) -> u8 {
+    pub(crate) fn through(&self) -> u8 {
         self.access
             .layout
             .map_or(security::MODIFIABLE, |l| self.layout_records(l))
@@ -557,6 +557,14 @@ impl Database {
     /// layout that gives no access to records, nothing may be shown.
     pub fn can_see(&self, table: u32, record: usize, field: u32) -> bool {
         !self.blind() && self.may_read(table, record, field)
+    }
+
+    /// [`Database::can_see`] for summary field `field`, which is of no one
+    /// record.
+    pub fn can_see_summary(&self, table: u32, field: u32) -> bool {
+        !self.blind()
+            && !self.unseen_table(table)
+            && self.field_access(table, field) != security::NO_ACCESS
     }
 
     /// [`Database::can_see`] whatever the layout: what a calculation reads

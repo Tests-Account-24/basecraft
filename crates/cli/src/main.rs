@@ -257,7 +257,7 @@ impl Doc {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or_default();
-        let xml = script::xmlcopy::save_as_xml(&file, name, false, false)?;
+        let xml = script::xmlcopy::save_as_xml(&file, name, false, false, &[])?;
         self.not_itself(out)?;
         std::fs::write(out, xml).map_err(|e| format!("{out}: {e}"))?;
         Ok(json!({ "saved": out }))

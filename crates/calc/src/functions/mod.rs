@@ -552,6 +552,10 @@ fn cal01(ev: &mut Evaluator, name: &str, a: &[Value]) -> R {
 pub fn from_cal01(v: cal01::Value, loc: crate::Locale) -> Value {
     match v {
         cal01::Value::Number(Some(n)) => Value::Number(n),
+        cal01::Value::Typed { number, text } => Value::Shown {
+            value: Box::new(Value::Number(number)),
+            text,
+        },
         cal01::Value::Container { name, bytes } => Value::Container(Container {
             name,
             data: bytes,
