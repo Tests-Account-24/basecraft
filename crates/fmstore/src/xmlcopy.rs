@@ -1564,6 +1564,10 @@ impl Ctx<'_> {
         let (uid, _) = self.node(&path);
         x.text("UUID", &[], &uuid_text(uid.as_deref()));
         bounds(x, o);
+        // 🔸 Not known for IO-07's export: the clipboard's only.
+        if self.clipboard {
+            self.accessibility(x, o);
+        }
         x.text("Options", &[], &o.flags.to_string());
         self.object_kind(x, layout, objs, o);
         if let Some(css) = crate::themes::object_style(o)
@@ -1575,6 +1579,18 @@ impl Ctx<'_> {
                 at!["type" => "ObjectCustomStyle", "name" => "", "displayName" => ""],
                 &css,
             );
+        }
+    }
+
+    /// APP-13 v1.3 §2.6: `AccTitle` and `AccHelp`, right after `Bounds`,
+    /// each only with a value.
+    fn accessibility(&self, x: &mut X, o: &Object) {
+        for (name, c) in [("AccTitle", &o.acc_title), ("AccHelp", &o.acc_help)] {
+            if let Some(c) = c {
+                x.el(name, &[], |x| {
+                    x.cdata("Calculation", &[], &self.calc(&c.source))
+                });
+            }
         }
     }
 
@@ -1591,6 +1607,7 @@ impl Ctx<'_> {
     fn field_object(&self, x: &mut X, o: &Object) {
         let Some(f) = &o.field else { return };
         bounds(x, o);
+        self.accessibility(x, o);
         let flags = f.flags.unwrap_or(layouts::FO_DEFAULT);
         let (occ, id) = (f.field.occurrence, f.field.field);
         let (name, _) = self.field(occ, id);

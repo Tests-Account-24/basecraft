@@ -457,6 +457,11 @@ pub struct LayoutObject {
     pub arrow_cursor: bool,
     /// Tooltip calculation (node `.[3]`).
     pub tooltip: Option<Vec<u8>>,
+    /// APP-13 v1.3.1 §2.6.1: the Accessibility Inspector's *Titre* (node
+    /// `.[4]`, clipboard `AccTitle`) and *Aide* (`.[5]`, `AccHelp`), of
+    /// any object.
+    pub acc_title: Option<Vec<u8>>,
+    pub acc_help: Option<Vec<u8>>,
     /// Placeholder text calculation of a field (node `.[6]`).
     pub placeholder: Option<Vec<u8>>,
     /// LAY-02 v1.19 §2.11: *Défini par calcul*, the calculation deciding
@@ -491,8 +496,8 @@ pub struct LayoutObject {
     pub icon: Option<Icon>,
     /// Object script triggers (node `.[48]`, [`crate::triggers`]).
     pub triggers: Vec<crate::triggers::Trigger>,
-    /// Field objects: the id of their label text object (field 51, LAY-06
-    /// v1.6–1.7 §2.5).
+    /// The id of the object's label text object (field 51, LAY-06
+    /// v1.6–1.7 §2.5; of any object, APP-13 v1.3.1 §2.6.1).
     pub label_key: Option<u64>,
 }
 
@@ -1127,8 +1132,8 @@ struct Extra {
     texts: BTreeMap<u32, String>,
     /// Style runs of a text object: `.[1].[255]` key → bytes.
     runs: BTreeMap<u32, Vec<(u32, Vec<u8>)>>,
-    /// Tooltip (`.[3]`), placeholder (`.[6]`) and entry calculation
-    /// (`.[146]`) token streams: (object, sub-node) → key 5.
+    /// Tooltip (`.[3]`), accessibility title and help (`.[4]`, `.[5]`),
+    /// placeholder (`.[6]`) and entry calculation (`.[146]`) token streams: (object, sub-node) → key 5.
     calcs: BTreeMap<(u32, u32), Vec<u8>>,
     /// Button step parameters: `[4].[5].[L].[5].[obj].[17]`.
     actions: BTreeMap<u32, crate::scripts::RawParams>,
@@ -1167,7 +1172,7 @@ fn extras(file: &File) -> Result<BTreeMap<u32, Extra>, Error> {
                         .texts
                         .insert(*obj, crate::text(data));
                 }
-                [4, 5, l, 5, obj, sub @ (3 | 6 | 146)] if *key == 5 => {
+                [4, 5, l, 5, obj, sub @ (3..=6 | 146)] if *key == 5 => {
                     raw.entry(*l)
                         .or_default()
                         .calcs
@@ -1325,6 +1330,8 @@ fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
             .and_then(|b| crate::scripts::button_action(b, params()))
             .or_else(|| crate::scripts::legacy_button_action(r.bytes(12)?, params())),
         tooltip: calc(3),
+        acc_title: calc(4),
+        acc_help: calc(5),
         placeholder: calc(6),
         entry_calc: calc(146),
         hide: src(&o.hide),

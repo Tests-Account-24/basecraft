@@ -20,6 +20,7 @@ use fmstore::runtime::navsteps;
 #[cfg(not(target_arch = "wasm32"))]
 use fmstore::session::{content_mark, same_file, write_atomic};
 
+mod accessibility;
 mod addons_ui;
 #[cfg(test)]
 mod app13_tests;
@@ -3052,6 +3053,7 @@ impl App {
             })
         };
         let mut clicked_tab = None;
+        let mut spoken: Vec<accessibility::Spoken> = Vec::new();
         // Portal rows drawn: (occurrence, table, record id).
         let mut rows_shown: Vec<(u32, u32, u32, u64)> = Vec::new();
         // A field of the layout's own record entered: no portal row is active.
@@ -3214,6 +3216,16 @@ impl App {
                 } else {
                     lk
                 };
+                if (browse || find) && accessibility::speaks(o) {
+                    spoken.push(accessibility::Spoken {
+                        o,
+                        rect: r,
+                        calc: (ct, cto, rec),
+                        outer: (t, layout_to, lrec),
+                        owner: owner(doc),
+                        widget: None,
+                    });
+                }
                 match o.kind {
                     // Popovers, slide controls, web viewers, charts and
                     // buttons: the app's own painting (not in LAY-08's
@@ -3417,6 +3429,17 @@ impl App {
                                     ui.set_clip_rect(clip.intersect(painter.clip_rect()));
                                     for &ci in &children {
                                         let c = &layout.objects[ci];
+                                        if accessibility::speaks(c) {
+                                            let id = ("portal_new", o.id, c.id);
+                                            spoken.push(accessibility::Spoken {
+                                                o: c,
+                                                rect: child_rect(c),
+                                                calc: (ptable, pto, None),
+                                                outer: (t, layout_to, rec),
+                                                owner: Some((ptable, None)),
+                                                widget: Some(ui.scope_id().with(id)),
+                                            });
+                                        }
                                         let made = new_portal_row(
                                             ui,
                                             doc,
@@ -3587,14 +3610,7 @@ impl App {
                                 if !live {
                                     return s.to_string();
                                 }
-                                // LAY-09 §2.2 (M02, M03), v1.11 §2.1.3–
-                                // §2.1.4: symbols (the page number `?`)
-                                // and layout calculations.
-                                let s = s.replace("{{1015}}", "?");
-                                let s =
-                                    print::placeholders(&doc.db, o, &s, cto, rec, Some(found_set));
-                                let by_name = o.merges_names();
-                                merge_fields(doc, &globals, &s, by_name, cto, rec, found_set)
+                                live_words(doc, &globals, o, s, cto, rec, found_set)
                             });
                             continue;
                         }
@@ -3637,6 +3653,20 @@ impl App {
             }
         }
         ui.set_clip_rect(window);
+        // APP-13 §2.6: the objects' titles, helps and labels, once every
+        // widget is drawn.
+        let words = |o: &fmp12::layouts::LayoutObject, cto: u32, rec: Option<usize>| {
+            let s = o.text.as_deref().unwrap_or_default();
+            if o.live_text() {
+                live_words(doc, &globals, o, s, cto, rec, found_set)
+            } else {
+                s.to_string()
+            }
+        };
+        for s in &spoken {
+            let find = mode == Mode::Find;
+            accessibility::speak(ui, doc, &layout, s, find, &globals, found_set, &words);
+        }
         if let Some(i) = clicked_row.filter(|i| *i != pos) {
             self.go_to(i);
         }
@@ -3861,6 +3891,23 @@ fn draw_text(
         lk.paint_box(painter, r);
         lk.paint_styled(painter, r, o, f);
     }
+}
+
+/// Text object `o`'s text `s` as Browse and Find mode show it. LAY-09
+/// §2.2 (M02, M03), v1.11 §2.1.3–§2.1.4: symbols (the page number `?`)
+/// and layout calculations, then merge fields.
+fn live_words(
+    doc: &Doc,
+    globals: &Globals,
+    o: &fmp12::layouts::LayoutObject,
+    s: &str,
+    cto: u32,
+    rec: Option<usize>,
+    found_set: engine::FoundSet,
+) -> String {
+    let s = s.replace("{{1015}}", "?");
+    let s = print::placeholders(&doc.db, o, &s, cto, rec, Some(found_set));
+    merge_fields(doc, globals, &s, o.merges_names(), cto, rec, found_set)
 }
 
 /// Replaces `<<Field>>` and `<<TO::Field>>` merge fields in layout text.
@@ -4203,8 +4250,9 @@ struct DrawCtx<'a> {
     sort: &'a [(u32, Order)],
 }
 
-/// The script globals as a calculation's variables (read only).
-struct GlobalsEnv<'a>(&'a Globals);
+/// The script globals as a calculation's variables (read only), and
+/// `Get ( LayoutName )` when it is known.
+struct GlobalsEnv<'a>(&'a Globals, Option<&'a str>);
 
 impl engine::Env for GlobalsEnv<'_> {
     fn variable(&mut self, name: &str, repetition: usize) -> calc::Value {
@@ -4213,8 +4261,10 @@ impl engine::Env for GlobalsEnv<'_> {
             .unwrap_or_else(calc::Value::empty)
     }
     fn set_variable(&mut self, _: &str, _: usize, _: calc::Value) {}
-    fn get(&mut self, _: &str) -> Option<calc::Value> {
-        None
+    fn get(&mut self, flag: &str) -> Option<calc::Value> {
+        self.1
+            .filter(|_| flag.eq_ignore_ascii_case("LayoutName"))
+            .map(calc::Value::text)
     }
 }
 
@@ -4234,7 +4284,7 @@ fn entry_allowed(
     let Some(calc) = o.entry_calc.as_ref().filter(|_| !editing) else {
         return true;
     };
-    let mut env = GlobalsEnv(c.globals);
+    let mut env = GlobalsEnv(c.globals, None);
     doc.db
         .eval_tokens_in(calc, t, 0, rec, Some(&mut env))
         .is_ok_and(|v| v.truth())

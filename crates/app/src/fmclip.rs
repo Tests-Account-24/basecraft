@@ -229,6 +229,8 @@ pub fn paste(
             .map(|f| f.params.len())
     };
     let compile = |src: &str, site: CalcSite<'_>| -> Option<fmstore::scripts::Calc> {
+        // IO-08 §2.2: the French application writes French function names.
+        let src = &crate::fr_names::english(src);
         if !parses_in(src, loc, &custom) {
             return None;
         }

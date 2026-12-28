@@ -957,10 +957,10 @@ fn object_blob(entries: &[Entry], l: u32) -> Vec<u8> {
     parts.into_values().flatten().collect()
 }
 
-/// Sub-nodes of an object node holding calculations (label, tooltip, hide
-/// condition, placeholder, LAY-02 v1.19's entry calculation, portal
+/// Sub-nodes of an object node holding calculations (label, tooltip,
+/// APP-13 v1.3.1's accessibility title and help, hide condition, placeholder, LAY-02 v1.19's entry calculation, portal
 /// filter, web address) or conditional formats (138).
-const NODE_CALCS: [u32; 8] = [2, 3, 6, 37, 128, 138, 141, 146];
+const NODE_CALCS: [u32; 10] = [2, 3, 4, 5, 6, 37, 128, 138, 141, 146];
 
 #[derive(PartialEq)]
 enum NodeCalc<'a> {
@@ -975,6 +975,8 @@ fn node_calc(o: &crate::layouts::LayoutObject, sub: u32) -> Option<NodeCalc<'_>>
     Some(match sub {
         2 if o.kind != kind::TAB_PANEL => NodeCalc::Calc(o.label.as_ref()),
         3 => NodeCalc::Calc(o.tooltip.as_ref()),
+        4 => NodeCalc::Calc(o.acc_title.as_ref()),
+        5 => NodeCalc::Calc(o.acc_help.as_ref()),
         141 => NodeCalc::Calc(o.hide.as_ref()),
         6 => NodeCalc::Calc(o.placeholder.as_ref()),
         146 => NodeCalc::Calc(o.entry_calc.as_ref()),
