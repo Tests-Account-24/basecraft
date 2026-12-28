@@ -2427,7 +2427,7 @@ fn portal_rows_print_their_own_records_values() {
     kept.objects = objects;
     let kept = kept.clone();
     let portal = kept.objects.iter().find(|o| o.id == 110).unwrap();
-    let texts: Vec<_> = print::portal_cells(&d.db, &kept, portal, [0.0; 4], &[0, 1, 2])
+    let texts: Vec<_> = print::portal_cells(&d.db, &kept, portal, [0.0; 4], 0, &[0, 1, 2])
         .into_iter()
         .filter_map(|c| c.text)
         .collect();
@@ -3272,7 +3272,7 @@ fn portal_rows_write_other_tables_through_their_relationship() {
     retype(&mut h, "Ink");
     assert_eq!(values(&h, "Products", "Name"), ["Ink", "P2"]);
     assert_eq!(h.state().portal_row().map(|r| r.1), Some(2));
-    // No product: nothing to type in.
+    // No product: nowhere to type it.
     let before = all_lines(&h);
     enter(&mut h, 112, 3);
     typed(&mut h, "zz");
@@ -3386,21 +3386,221 @@ fn list_view_rows_sharing_a_related_record() {
     assert_eq!(values(&h, "Lines", "Item"), ["L1", "L2", "x3", "L4"]);
 }
 
-/// Replace Field Contents with a related field active: no field of the
-/// layout's table that has its id is offered.
+/// [`far_fields`] on bill 2, which has bill 1's Id: its rows are the same
+/// lines, whose first related bill is bill 1.
+fn twin_bills() -> App {
+    let mut app = far_fields();
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+    let (b, id) = (b.id, b.field_by_name("Id").unwrap().id);
+    d.db.set_values(b, 1, &[(id, "1".into())]);
+    app.go_to(1);
+    app
+}
+
+/// LAY-02 §2.12: a field of the layout's own occurrence in a portal row is
+/// the current record's, not the first one the row is related to: shown,
+/// in calculations, printed, and typed in.
 #[test]
-fn replace_offers_no_field_for_a_related_one() {
-    let mut h = run(far_fields());
+fn the_layouts_own_field_in_a_portal_row() {
+    let mut app = twin_bills();
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let c = |s: &str| Some(design::objects::compile(d, s).unwrap());
+    let (title, hide) = (
+        c("\"of \" & Bills::Nom & Lines::Item"),
+        c("Bills::Nom = \"B1\" or Lines::Item = \"L2\""),
+    );
+    let o = d.layouts[i].objects.iter_mut().find(|o| o.id == 113);
+    let o = o.unwrap();
+    (o.acc_title, o.hide) = (title, hide);
+    let l = d.layouts[i].clone();
+    let portal = l.objects.iter().find(|o| o.id == 110).unwrap();
+    let cells = print::portal_cells(&d.db, &l, portal, [0.0; 4], 1, &[0, 1]);
+    let own = cells.iter().filter(|c| l.objects[c.object].id == 111);
+    let own: Vec<_> = own.map(|c| c.text.as_deref().unwrap()).collect();
+    assert_eq!(own, ["B2", "B2"], "PDF and Preview");
+    let mut h = run(app);
+    assert_eq!(["B1", "B2"].map(|s| painted(&h, s)), [0, 10]);
+    let told = |n: &str| h.query_all_by_role_and_label(Role::TextInput, n).count();
+    assert_eq!(["of B2L1", "of B2L2", "of B2L3"].map(told), [1, 0, 1]);
+    let before = all_lines(&h);
+    enter(&mut h, 111, 1);
+    retype(&mut h, "Top");
+    assert_eq!(values(&h, "Bills", "Nom"), ["B1", "Top"]);
+    assert_eq!(h.state().portal_row().map(|r| r.1), Some(1), "row 2 active");
+    assert_eq!(all_lines(&h), before);
+    key(&mut h, Key::Tab);
+    assert_eq!([painted(&h, "Top"), painted(&h, "B1")], [10, 0]);
+}
+
+/// `Self` in a row's « hide object when »: what its field shows.
+#[test]
+fn self_in_a_portal_row_is_the_value_shown() {
+    let mut app = twin_bills();
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let hide = design::objects::compile(d, "Self = \"B1\" or Self = \"P2\"").unwrap();
+    for o in &mut d.layouts[i].objects {
+        if matches!(o.id, 111 | 112) {
+            o.hide = Some(hide.clone());
+        }
+    }
+    let h = run(app);
+    assert_eq!(["B2", "P1", "P2"].map(|s| painted(&h, s)), [10, 4, 0]);
+}
+
+/// Script 90, as chosen in the Scripts menu: what it sees goes to `$$r`.
+fn seen_by_a_script(h: &mut Harness<'_, App>) -> String {
+    h.state_mut().pending_script = Some(90);
+    h.run_steps(3);
+    let g = &h.state().engine.as_ref().unwrap().session.globals;
+    g.get(&("$$r".into(), 1)).unwrap().to_text()
+}
+
+const SEEN: &str = "Get ( ActivePortalRowNumber ) & \" \" & Bills::Nom & \" \" & \
+                    Lines::Item & \" \" & Products::Name";
+
+/// The empty last row shows the layout's own fields; typing in one edits
+/// the current record and creates nothing (P45), in a field of the
+/// portal's table creates a record (P44). The cursor there makes it the
+/// active row: a script does not write in the first one.
+#[test]
+fn the_creation_row() {
+    use crate::trigger_tests::script;
+    let mut app = far_fields();
+    script(&mut app, 90, "r", SEEN, None);
+    let mut h = run(app);
+    h.state_mut().go_to(1);
+    h.run_steps(3);
+    assert_eq!(painted(&h, "B2"), 4);
+    enter(&mut h, 111, 0);
+    assert_eq!(seen_by_a_script(&mut h), "1 B2  ");
+    retype(&mut h, "Neuf");
+    assert_eq!(values(&h, "Bills", "Nom"), ["B1", "Neuf"]);
+    assert_eq!(values(&h, "Lines", "Item").len(), 4, "none created");
     enter(&mut h, 113, 0);
+    typed(&mut h, "x");
+    assert_eq!(values(&h, "Lines", "BillId"), ["1", "1", "1", "1", "2"]);
+    assert_eq!(values(&h, "Lines", "Item")[4], "x");
+    assert_eq!(seen_by_a_script(&mut h), "1 Neuf x ");
+    // The new empty row, after the record's.
+    enter(&mut h, 113, 1);
+    assert_eq!(seen_by_a_script(&mut h), "2 Neuf  ");
+    assert_eq!(painted(&h, "Neuf"), 6);
+}
+
+/// P41, P42: a script sees the active row, whatever its field the cursor is
+/// in, or the row of its button; a trigger's parameter too. Without one,
+/// the first related record.
+#[test]
+fn a_script_sees_the_active_portal_row() {
+    use crate::trigger_tests::{on_object, script, trigger};
+    let mut app = twin_bills();
+    script(&mut app, 90, "r", SEEN, None);
+    script(&mut app, 91, "p", "Get ( ScriptParameter )", None);
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let mut t = trigger(event::OBJECT_ENTER, 91);
+    let param = design::objects::compile(d, "Lines::Item").unwrap();
+    t.parameter = Some(fmp12::scripts::Calc(param));
+    let mut b = d.layouts[i].objects.last().unwrap().clone();
+    (b.id, b.kind, b.field) = (114, K::BUTTON, None);
+    (b.bounds.left, b.bounds.right) = (405.0, 435.0);
+    let mut step = fmp12::scripts::Step::new(fmp12::scripts::id::SET_VARIABLE);
+    step.params = fmp12::scripts::StepParams::SetVariable {
+        name: "$$r".into(),
+        value: Some(fmp12::scripts::Calc(
+            design::objects::compile(d, SEEN).unwrap(),
+        )),
+        repetition: None,
+    };
+    b.button = Some(step);
+    d.layouts[i].objects.push(b);
+    on_object(&mut app, 113, t);
+    let mut h = run(app);
+    assert_eq!(seen_by_a_script(&mut h), "0 B2 L1 P1");
+    let global = |h: &Harness<'_, App>, n: &str| {
+        let g = &h.state().engine.as_ref().unwrap().session.globals;
+        g.get(&(n.to_string(), 1)).map(|v| v.to_text())
+    };
+    for id in [111, 112, 113] {
+        enter(&mut h, id, 1);
+        assert_eq!(seen_by_a_script(&mut h), "2 B2 L2 P2", "{id}");
+    }
+    assert_eq!(global(&h, "$$p").as_deref(), Some("L2"));
+    // The button of another row than the cursor's.
+    enter(&mut h, 114, 2);
+    assert_eq!(global(&h, "$$r").as_deref(), Some("3 B2 L3 P1"));
+}
+
+/// P43: a field whose related record does not exist, and is not created:
+/// the typing shows until the commit, which drops it without a message.
+#[test]
+fn typing_without_a_related_record_is_dropped() {
+    use crate::trigger_tests::script;
+    let mut app = far_fields();
+    script(&mut app, 90, "r", SEEN, None);
+    let mut h = run(app);
+    let before = all_lines(&h);
+    enter(&mut h, 112, 3);
+    typed(&mut h, "Neu");
+    assert!(painted(&h, "Neu") > 0);
+    assert_eq!(h.state().portal_row().map(|r| r.1), Some(3));
+    key(&mut h, Key::Tab);
+    assert!(painted(&h, "Neu") > 0, "until the commit");
+    assert!(h.state_mut().commit());
+    h.run_steps(3);
+    assert_eq!(painted(&h, "Neu"), 0);
+    assert!(h.state().messages.is_empty() && h.state().alert.is_none());
+    assert_eq!(all_lines(&h), before);
+    assert_eq!(values(&h, "Products", "Name"), ["P1", "P2"]);
+}
+
+/// P46: Replace Field Contents with the cursor in a portal row asks about
+/// the layout's found set and changes every record related to it.
+#[test]
+fn replace_from_a_portal_row() {
+    let mut app = far_fields();
+    let d = app.doc.as_mut().unwrap();
+    let l = d.db.tables.iter().find(|t| t.name == "Lines").unwrap();
+    let f = |n: &str| l.field_by_name(n).unwrap().id;
+    let (l, bill, item) = (l.id, f("BillId"), f("Item"));
+    // Line 4 is bill 2's, line 5 nobody's.
+    d.db.set_values(l, 3, &[(bill, "2".into())]);
+    let r = d.db.new_record(l).unwrap();
+    d.db.set_values(l, r, &[(bill, "7".into()), (item, "L5".into())]);
+    let mut h = run(app);
+    let nom = values(&h, "Bills", "Nom");
+    enter(&mut h, 113, 1);
+    retype(&mut h, "R2");
     h.state_mut().open_replace_contents();
     h.run_steps(3);
-    assert!(sees(&h, "contents of the field \"\""));
-    h.get_by_label("Cancel").click();
+    assert!(sees(&h, "contents of the field \"Item\" in the 2 records"));
+    assert!(sees(&h, "Replace with: \"R2\""));
+    h.get_by_label("Replace").click();
     h.run_steps(3);
-    enter(&mut h, 101, 0);
+    assert_eq!(values(&h, "Lines", "Item"), ["R2", "R2", "R2", "R2", "L5"]);
+    // Not the layout's field of the same id.
+    assert_eq!(values(&h, "Bills", "Nom"), nom);
+    // Two hops away, by a calculation: each product once.
+    enter(&mut h, 112, 1);
     h.state_mut().open_replace_contents();
     h.run_steps(3);
-    assert!(sees(&h, "contents of the field \"Ville\""));
+    let st = h.state_mut().m8.replace.as_mut().unwrap();
+    (st.kind, st.calc) = (2, "Products::Name & \"!\"".into());
+    h.run_steps(2);
+    h.get_by_label("Replace").click();
+    h.run_steps(3);
+    assert_eq!(values(&h, "Products", "Name"), ["P1!", "P2!"]);
+    // The layout's own field, from a row.
+    enter(&mut h, 111, 1);
+    h.state_mut().open_replace_contents();
+    h.run_steps(3);
+    assert!(sees(&h, "contents of the field \"Nom\""));
+    h.get_by_label("Replace").click();
+    h.run_steps(3);
+    assert_eq!(values(&h, "Bills", "Nom"), ["B1", "B1"]);
 }
 
 /// Tab out of a portal's field of another table validates that table's

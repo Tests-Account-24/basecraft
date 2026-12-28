@@ -332,10 +332,13 @@ impl App {
         let lto = (l.table_occurrence & 0xFFF) as u32;
         let to = portal.map_or(lto, |p| (p.0 & 0xFFF) as u32);
         let table = d.db.table_of(to)?.id;
+        let record = own;
         let own = own.filter(|_| d.db.table_of(lto).is_some_and(|x| x.id == table));
         let rec = if portal.is_some() { row.or(own) } else { own };
-        let (t, r) = crate::owner_of(d, o, table, to, rec)?;
-        Some((t, r?))
+        d.db.windows.drawn.set((lto, record), (to, rec));
+        let shown = crate::owner_of(d, o, table, to, rec);
+        d.db.windows.drawn.clear();
+        shown.and_then(|(t, r)| Some((t, r?)))
     }
 
     /// Field object `o`, changed, was left by Tab: its value is validated

@@ -2278,13 +2278,13 @@ pub struct PortalCell {
 /// What field `field` of occurrence `to` shows in a portal row on `record`
 /// of occurrence `from`: the row's own value, or the first related one
 /// from that record (as [`Database::field_record`], without the active
-/// row).
-/// 🔸 A field of the layout's own occurrence goes through the relationship
-/// too, not by the layout's record.
+/// row); the layout's record's for a field of its own occurrence
+/// ([`Database::drawn_from`]).
 fn row_value(db: &Database, from: u32, record: usize, to: u32, field: u32) -> String {
     let Some(t) = db.table_of(to).map(|t| t.id) else {
         return String::new();
     };
+    let (from, record) = db.drawn_from(from, record, to);
     let same = db.table_of(from).map(|t| t.id) == Some(t);
     let v = if to == from || same && !db.is_related(from, to) {
         db.shown_value(t, record, field, 1, None)
@@ -2305,14 +2305,15 @@ fn row_value(db: &Database, from: u32, record: usize, to: u32, field: u32) -> St
     })
 }
 
-/// What portal `o` prints for its related records `related`, in paint
-/// order, inside its borders `inset` ([`Look::insets`]): the PDF's and
-/// Preview's rows.
+/// What portal `o` prints for its related records `related` of the
+/// layout's `record`, in paint order, inside its borders `inset`
+/// ([`Look::insets`]): the PDF's and Preview's rows.
 pub fn portal_cells(
     db: &Database,
     layout: &Layout,
     o: &LayoutObject,
     inset: [f32; 4],
+    record: usize,
     related: &[usize],
 ) -> Vec<PortalCell> {
     let Some((pto, rows, first)) = o.portal else {
@@ -2326,6 +2327,8 @@ pub fn portal_cells(
     let shown = related.iter().skip(first.saturating_sub(1) as usize);
     let mut cells = Vec::new();
     for (row, &rr) in shown.take(rows).enumerate() {
+        let drawn = &db.windows.drawn;
+        drawn.set((layout_to(layout), Some(record)), (to, Some(rr)));
         for (object, c) in layout.objects.iter().enumerate().rev() {
             // PRN-01 §2.5, LAY-05: hidden when printing, or in this row.
             let cx = objects::Context {
@@ -2361,6 +2364,7 @@ pub fn portal_cells(
             });
         }
     }
+    db.windows.drawn.clear();
     cells
 }
 
@@ -2398,7 +2402,9 @@ fn portal(
         ctx.db.related(from, rec, pto)
     };
     ctx.db.filter_portal(o, pto, &mut related);
-    for cell in portal_cells(ctx.db, ctx.layout, o, inset, &related) {
+    for cell in portal_cells(ctx.db, ctx.layout, o, inset, rec, &related) {
+        let at = (cell.to, Some(cell.record));
+        ctx.db.windows.drawn.set((from, Some(rec)), at);
         let (c, lk) = (&ctx.layout.objects[cell.object], &looks[cell.object]);
         let (x, y, w, h) = cell.rect;
         let cr = (r.0 + x, r.1 + y, w, h);
@@ -2418,6 +2424,7 @@ fn portal(
             None => {}
         }
     }
+    ctx.db.windows.drawn.clear();
 }
 
 #[cfg(test)]

@@ -140,8 +140,9 @@ impl Memo {
 }
 
 impl Doc {
-    /// [`Database::related`] for drawing.
+    /// [`Database::related`] for drawing ([`Database::drawn_from`]).
     pub(crate) fn related(&self, from: u32, record: usize, to: u32) -> Vec<usize> {
+        let (from, record) = self.db.drawn_from(from, record, to);
         let (memo, key) = (&self.related_cache, (from, record, to));
         if let Some(v) = memo.now(&self.db, |k| k.related.get(&key).cloned()) {
             return v;

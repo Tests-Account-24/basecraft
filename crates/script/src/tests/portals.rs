@@ -452,3 +452,68 @@ fn fields_beyond_the_portals_occurrence() {
     }
     assert_eq!(column(&h, [n, who]), ["10", "11", "13"]);
 }
+
+/// LAY-02 §2.12: Replace Field Contents on a field of the portal changes
+/// every record related to the found set, with the active row's value, a
+/// calculation or serial numbers; the row stays active. With no related
+/// record there is no value: 101. An occurrence not related: 102.
+#[test]
+fn replace_every_related_record() {
+    let (mut h, mut e, [tto, title], [sto, name], tasks) = host();
+    let who = h.db.table(tasks[0]).unwrap().field_by_name("Who").unwrap();
+    let who = who.id;
+    // « d » is Bob's, « e » nobody's.
+    for (w, t) in [("2", "d"), ("7", "e")] {
+        let r = h.db.new_record(tasks[0]).unwrap();
+        let v = [(who, w.into()), (title, t.into())];
+        h.db.set_values(tasks[0], r, &v);
+    }
+    let silent = crate::io::NO_DIALOG;
+    let replace = |calcs: &[Calc], how: u8| {
+        let mut s = raw_step(id::REPLACE_FIELD_CONTENTS, tto, title, calcs, silent);
+        set_byte(&mut s, 1, how);
+        s
+    };
+    let s = at_row(&h, "2");
+    assert_eq!(e.run_step(&mut h, &s).last_error, 0);
+    let seen = calc(&h, "Staff::Name & Tasks::Title");
+    assert_eq!(e.run_step(&mut h, &replace(&[seen], 3)).last_error, 0);
+    assert_eq!(column(&h, tasks), ["Anna", "Annb", "Annc", "Bobd", "e"]);
+    assert_eq!((h.win.current, h.win.portal_row), (0, 2));
+    assert_eq!(e.run_step(&mut h, &replace(&[], 1)).last_error, 0);
+    assert_eq!(column(&h, tasks), ["Annb", "Annb", "Annb", "Annb", "e"]);
+    assert_eq!(e.run_step(&mut h, &replace(&[], 2)).last_error, 0);
+    assert_eq!(column(&h, tasks), ["1", "2", "3", "4", "e"]);
+    let staff = h.db.table_of(sto).unwrap().id;
+    assert_eq!(column(&h, [staff, name]), ["Ann", "Bob"]);
+    // Bob without a task.
+    h.db.set_values(tasks[0], 3, &[(who, "7".into())]);
+    e.run_step(&mut h, &to_record(2));
+    assert_eq!(e.run_step(&mut h, &replace(&[], 1)).last_error, 101);
+    assert_eq!(column(&h, tasks), ["1", "2", "3", "4", "e"]);
+}
+
+/// Two people with one Id: a field of the layout's occurrence in the
+/// portal is the current one's, for GetLayoutObjectAttribute.
+#[test]
+fn the_layouts_own_field_in_a_row() {
+    let (mut h, mut e, _, [sto, name], _) = host();
+    let staff = h.db.table_of(sto).unwrap();
+    let (s, id) = (staff.id, staff.field_by_name("Id").unwrap().id);
+    h.db.set_values(s, 1, &[(id, "1".into())]);
+    let layout = h.win.layout;
+    let l = h.db.layouts.iter_mut().find(|l| l.id == layout).unwrap();
+    l.objects[0].kind = 9;
+    l.objects.push(fmp12::layouts::LayoutObject {
+        id: 4,
+        kind: 1,
+        name: "own".into(),
+        parent: Some(1),
+        field: Some((u64::from(sto), u64::from(name), 1)),
+        ..Default::default()
+    });
+    e.run_step(&mut h, &to_record(2));
+    let content = "GetLayoutObjectAttribute ( \"own\" ; \"content\" ; 1 ; 2 )";
+    let content = calc(&h, content);
+    assert_eq!(e.evaluate(&mut h, &content).unwrap().to_text(), "Bob");
+}

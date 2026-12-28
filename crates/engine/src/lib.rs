@@ -492,6 +492,51 @@ pub struct Windows {
     /// that occurrence reads that record, not the first related one. On
     /// [`CREATION_ROW`] it reads none.
     pub portal_row: Option<(u32, usize)>,
+    /// The portal row being drawn, for its objects' fields and calculations.
+    pub drawn: DrawnRow,
+}
+
+/// A row of a portal on occurrence `to`, on `record` ([`CREATION_ROW`]: the
+/// empty last one), and the layout's occurrence and record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowOf {
+    pub to: u32,
+    pub record: usize,
+    pub layout: (u32, usize),
+}
+
+/// [`Windows::drawn`]: set by what draws a row, through `&Database` (print).
+#[derive(Debug, Default)]
+pub struct DrawnRow(std::sync::Mutex<Option<RowOf>>);
+
+impl Clone for DrawnRow {
+    fn clone(&self) -> Self {
+        DrawnRow(std::sync::Mutex::new(self.get()))
+    }
+}
+
+impl DrawnRow {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<RowOf>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    pub fn get(&self) -> Option<RowOf> {
+        *self.lock()
+    }
+    /// The row at `(occurrence, record)` of a layout on `layout`; none
+    /// without a layout record, or when `at` is the layout's own.
+    pub fn set(&self, layout: (u32, Option<usize>), at: (u32, Option<usize>)) {
+        let row = layout.1.filter(|_| at.0 != layout.0).map(|r| RowOf {
+            to: at.0,
+            record: at.1.unwrap_or(CREATION_ROW),
+            layout: (layout.0, r),
+        });
+        *self.lock() = row;
+    }
+    pub fn clear(&self) {
+        *self.lock() = None;
+    }
 }
 
 /// The `$$` variables calculation fields set as they are evaluated (CAL-03
@@ -2437,7 +2482,23 @@ impl Database {
         env: Option<&mut dyn Env>,
     ) -> Result<Value, calc::EvalError> {
         let src = self.calc_source(tokens, to)?;
-        self.eval_source_scoped(&src, table, to, record, scope, env)
+        self.eval_layout_source(&src, table, to, record, scope, env)
+    }
+
+    /// [`Database::eval_source_scoped`] of a layout object's calculation: in
+    /// a portal row, a field of the layout's occurrence is its record's.
+    pub fn eval_layout_source(
+        &self,
+        src: &str,
+        table: u32,
+        to: u32,
+        record: Option<usize>,
+        scope: &Scope,
+        env: Option<&mut dyn Env>,
+    ) -> Result<Value, calc::EvalError> {
+        let mut ctx = RecordContext::new(self, table, to, record, scope, env);
+        ctx.of_layout = true;
+        calc::evaluate(src, &mut ctx)
     }
 
     /// The source of a calculation stored as a token stream, in context
@@ -3487,7 +3548,7 @@ impl Database {
 
     /// 🔸 An occurrence of the same table without a relationship stands for
     /// the record itself.
-    fn same_record(&self, from: u32, to: u32) -> bool {
+    pub fn same_record(&self, from: u32, to: u32) -> bool {
         let table = |o| self.table_of(o).map(|t| t.id);
         from == to || table(from) == table(to) && !self.is_related(from, to)
     }
@@ -3501,8 +3562,40 @@ impl Database {
         self.related(from, record, to).first().copied()
     }
 
+    /// Whether a field of `to` in a row of a portal on `portal` is the
+    /// layout's record's, not the row's (LAY-02 §2.12): the layout's own
+    /// occurrence `layout`, or 🔸 one the row reaches only through it.
+    pub fn row_shows_layout(&self, layout: u32, portal: u32, to: u32) -> bool {
+        portal != layout
+            && portal != to
+            && (to == layout
+                || (self.path(portal, to)).is_some_and(|p| p.iter().any(|h| h.1 == layout)))
+    }
+
+    /// The record of `to` a field shows in the row on `row.1` of a portal on
+    /// `row.0`, the layout being on record `layout.1` of `layout.0`.
+    pub fn row_field_record(
+        &self,
+        layout: (u32, usize),
+        row: (u32, usize),
+        to: u32,
+    ) -> Option<usize> {
+        let through = self.row_shows_layout(layout.0, row.0, to);
+        let (from, record) = if through { layout } else { row };
+        self.row_record(from, record, to)
+    }
+
+    /// Where what is drawn on `record` of `from` looks for `to`: there, or on
+    /// the layout's record from the row [`Windows::drawn`].
+    pub fn drawn_from(&self, from: u32, record: usize, to: u32) -> (u32, usize) {
+        let row = self.windows.drawn.get();
+        row.filter(|d| (d.to, d.record) == (from, record))
+            .filter(|d| self.row_shows_layout(d.layout.0, from, to))
+            .map_or((from, record), |d| d.layout)
+    }
+
     /// Of `records`, those of `to` related to `record` of `from`: the
-    /// active portal row's; 🔸 for an occurrence reached through the
+    /// active portal row's; for an occurrence reached through the
     /// portal's, the first one related to that row's record (as the row
     /// shows it); else the first.
     fn active_record(&self, from: u32, record: usize, to: u32, records: &[usize]) -> Option<usize> {
@@ -4177,6 +4270,8 @@ struct RecordContext<'a, 'e> {
     pending: Vec<u32>,
     /// A calculation field's: the `$$` variables it sets stay set.
     of_field: bool,
+    /// A layout object's: it sees what the row [`Windows::drawn`] shows.
+    of_layout: bool,
 }
 
 impl<'a, 'e> RecordContext<'a, 'e> {
@@ -4200,6 +4295,7 @@ impl<'a, 'e> RecordContext<'a, 'e> {
             self_value: scope.self_value.clone(),
             pending: Vec::new(),
             of_field: false,
+            of_layout: false,
         }
     }
 
@@ -4261,6 +4357,15 @@ impl<'a, 'e> RecordContext<'a, 'e> {
 }
 
 impl RecordContext<'_, '_> {
+    /// The records of occurrence `to` this one is related to.
+    fn related(&self, to: u32) -> Vec<usize> {
+        let (from, record) = match self.of_layout {
+            true => self.db.drawn_from(self.to, self.record, to),
+            false => (self.to, self.record),
+        };
+        self.db.related(from, record, to)
+    }
+
     /// (table, records, field, own record) a field reference stands for:
     /// this record, or the related records.
     fn resolve(
@@ -4275,7 +4380,7 @@ impl RecordContext<'_, '_> {
                 if to.id == self.to || (self.to == 0 && to.base_table == self.table) {
                     (to.base_table, vec![self.record], true)
                 } else {
-                    let rel = self.db.related(self.to, self.record, to.id);
+                    let rel = self.related(to.id);
                     (to.base_table, rel, false)
                 }
             }
@@ -4423,7 +4528,7 @@ impl calc::Context for RecordContext<'_, '_> {
                     .db
                     .to_named(t)
                     .ok_or_else(|| calc::EvalError::new(106, format!("{t} missing")))?;
-                Ok(self.db.related(self.to, self.record, to.id).len())
+                Ok(self.related(to.id).len())
             }
             _ => Ok(self.found_records().len()),
         }
@@ -4563,7 +4668,7 @@ impl calc::Context for RecordContext<'_, '_> {
             .filter(|t| self.is_related(t))
             .and_then(|t| self.db.to_named(t));
         let (table, records) = match related {
-            Some(to) => (to.base_table, self.db.related(self.to, self.record, to.id)),
+            Some(to) => (to.base_table, self.related(to.id)),
             None => (self.table, self.found_records().to_vec()),
         };
         let Some(t) = self.db.table(table) else {

@@ -702,14 +702,15 @@ impl FindDialog {
     }
 }
 
-struct ReplaceContents {
-    field: Option<u32>,
-    kind: u8,
+pub(crate) struct ReplaceContents {
+    /// Occurrence and field.
+    field: Option<(u32, u32)>,
+    pub(crate) kind: u8,
     value: String,
     initial: String,
     increment: String,
     update: bool,
-    calc: String,
+    pub(crate) calc: String,
     auto_enter: bool,
     /// *Définir…*'s calculation dialog: its table occurrence and search.
     calc_edit: Option<(u32, String)>,
@@ -728,7 +729,7 @@ type Picked = Rc<RefCell<Option<(String, Vec<u8>)>>>;
 #[derive(Default)]
 pub struct Dialogs {
     find: Option<FindDialog>,
-    replace: Option<ReplaceContents>,
+    pub(crate) replace: Option<ReplaceContents>,
     import: Option<Import>,
     /// The last imports' mappings by target occurrence (« Last order »),
     /// until the file closes.
@@ -751,6 +752,9 @@ pub struct Dialogs {
     /// The portal row of the field entered this frame, active once the
     /// field left has run its OnObjectExit.
     pub entered_row: Option<(u32, u32, u32, u64)>,
+    /// What was typed in portal rows' fields that have no related record
+    /// (LAY-02 §2.12), by editor: gone with the commit.
+    pub drafts: std::collections::HashMap<egui::Id, String>,
     /// Related records changed or added since the layout's record was
     /// opened: they are committed and reverted with it.
     pub lines: Vec<Line>,
@@ -1469,22 +1473,23 @@ impl App {
         if !self.commit_then(Self::open_replace_contents) {
             return;
         }
-        // ponytail: with a related field active the dialog has no field and
-        // replaces nothing; FileMaker's behaviour there is not checked.
-        let field = if self.focused_field().is_some() {
-            self.focused_own_field()
-        } else {
-            self.layout_fields().first().copied()
+        let Some(lto) = self.occ().map(|o| o.0) else {
+            return;
         };
-        let value = match (self.table(), self.current_record(), field, &self.doc) {
-            (Some(t), Some(r), Some(f), Some(d)) => {
-                d.db.table(t)
-                    .filter(|_| d.db.can_see(t, r, f))
-                    .and_then(|x| x.records.get(r)?.values.get(&f).cloned())
-                    .unwrap_or_default()
-            }
-            _ => String::new(),
+        let field = (self.focused_field_ref())
+            .or_else(|| Some((lto, self.layout_fields().first().copied()?)));
+        // What the field shows: in a portal, the active row's.
+        let (record, row) = (self.current_record(), self.seen_row());
+        let shown = |(to, f): (u32, u32)| {
+            let db = &mut self.doc.as_mut()?.db;
+            db.windows.portal_row = row;
+            let r = db.field_record(lto, record?, to);
+            db.windows.portal_row = None;
+            let (t, r) = (db.table_of(to)?, r?);
+            let v = || t.records.get(r)?.values.get(&f).cloned();
+            db.can_see(t.id, r, f).then(v)?
         };
+        let value = field.and_then(shown).unwrap_or_default();
         self.m8.replace = Some(ReplaceContents {
             field,
             kind: 0,
@@ -2738,6 +2743,16 @@ impl App {
         Some((t, r))
     }
 
+    /// The active portal row as calculations see it
+    /// ([`engine::Windows::portal_row`]).
+    pub(crate) fn seen_row(&self) -> Option<(u32, usize)> {
+        let (to, _, id, _) = self.m8.portal_row?;
+        match id {
+            0 => Some((to, engine::CREATION_ROW)),
+            _ => Some((to, self.portal_row()?.1)),
+        }
+    }
+
     fn confirm_ui(&mut self, ctx: &egui::Context) {
         let Some(c) = self.m8.confirm else { return };
         let n = self.occ().map_or(0, |o| self.found(o).len());
@@ -3219,12 +3234,12 @@ impl App {
         let Some(mut st) = self.m8.replace.take() else {
             return;
         };
-        let fields = self.importable(self.occ());
+        let fields = self.importable(st.field.map(|f| Occ(f.0)));
         let n = self.occ().map_or(0, |o| self.found(o).len());
         let mut done = None;
         let name = fields
             .iter()
-            .find(|f| Some(f.0) == st.field)
+            .find(|f| Some(f.0) == st.field.map(|x| x.1))
             .map_or(String::new(), |f| f.1.clone());
         let db = self.doc.as_ref().map(|d| &d.db);
         let title = t("Replace Field Contents");
@@ -3359,14 +3374,14 @@ définitivement le contenu de la rubrique \"{name}\"?"
             None => self.m8.replace = Some(st),
             Some(false) => {}
             Some(true) => {
-                let (Some(tb), Some(field)) = (self.table(), st.field) else {
+                let (Some(o), Some((fto, field))) = (self.occ(), st.field) else {
                     return;
                 };
-                let to = self
-                    .doc
-                    .as_ref()
-                    .and_then(|d| d.layouts.get(self.layout))
-                    .map_or(0, |l| (l.table_occurrence & 0xFFF) as u32);
+                let (to, found) = (o.0, self.found(o).clone());
+                let Some(d) = self.doc.as_ref() else { return };
+                let Some(tb) = d.db.table_of(fto).map(|t| t.id) else {
+                    return;
+                };
                 let with = match st.kind {
                     0 => ReplaceWith::Value(st.value.clone()),
                     1 => ReplaceWith::Serial {
@@ -3379,15 +3394,17 @@ définitivement le contenu de la rubrique \"{name}\"?"
                         to,
                     },
                 };
-                let Some(o) = self.occ() else { return };
-                let found = self.found(o).clone();
+                // The found set's records, or all those related to them.
+                let records = engine::replace::replaced_records(&d.db, to, &found, fto);
                 let auto = st.auto_enter;
                 let replace = |db: &mut engine::Database| {
-                    engine::replace::replace_field_contents(db, tb, &found, field, &with, auto)
+                    let f = (fto, field);
+                    engine::replace::replace_from_layout(db, to, &records, f, &with, auto)
                 };
                 let mut done = Ok(0);
                 if fmp12::graph::external_source(tb).is_some() {
-                    self.bulk_foreign(tb, &found, true, |db| done = replace(db));
+                    let changed: Vec<usize> = records.iter().map(|x| x.1).collect();
+                    self.bulk_foreign(tb, &changed, true, |db| done = replace(db));
                 } else if let Some(d) = self.doc.as_mut() {
                     done = replace(&mut d.db);
                     self.dirty |= done.is_ok();
