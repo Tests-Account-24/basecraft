@@ -169,6 +169,29 @@ fn records_show_in_calculations_finds_and_sorts() {
     assert_eq!(db.save(&again).unwrap(), saved.bytes());
 }
 
+/// A calculation read through the relationship to another file it is the
+/// match field of (🔸 empty; FileMaker's value is not measured).
+#[test]
+fn a_calculation_that_needs_itself_through_another_file() {
+    let mut x = related(&orders());
+    let id = field(&x, x.own, "Id");
+    let calc = FieldSpec {
+        field_type: fmp12::schema_edit::FieldType::Calculated {
+            formula: "Orders::Cust".into(),
+            stored: false,
+            context: Some(x.here),
+            skip_empty: true,
+        },
+        ..FieldSpec::new("Id", DataType::Number)
+    };
+    let own = x.own;
+    (x.db
+        .edit_schema(&mut x.f, |ed| ed.set_field(own, id, &calc)))
+    .unwrap();
+    assert_eq!(x.db.value(own, 0, id).to_text(), "");
+    assert_eq!(x.db.related(x.to, 0, x.here), [0usize; 0]);
+}
+
 /// Opened to be read only, every write is refused: the other database keeps its records, this
 /// file gains none of them, and the saved bytes hold none.
 #[test]

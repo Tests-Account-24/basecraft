@@ -302,6 +302,16 @@ impl<'c> Eval<'c> {
         }
     }
 
+    /// `f` run by the host ([`Context::nested`]) when it asks to.
+    fn nested(&mut self, f: impl Fn(&mut Self) -> R) -> R {
+        let Some(run) = self.ctx.nested() else {
+            return f(self);
+        };
+        let mut r = Err(UNCATCHABLE);
+        run(&mut || r = f(self));
+        r
+    }
+
     fn uuid(&mut self) -> [u8; 16] {
         crate::uuid_bytes(&mut || self.ctx.random())
     }
@@ -480,7 +490,7 @@ impl<'c> Eval<'c> {
                 self.apply(*op, r, last)
             }
             Expr::Call(f, args) => self.call(f, args),
-            Expr::Custom { .. } => self.run(e),
+            Expr::Custom { .. } => self.nested(|ev| ev.run(e)),
             Expr::Let(defs, body) => {
                 let mark = self.lets.len();
                 let r = self.assign(defs, mark).and_then(|()| self.eval(body));
@@ -714,14 +724,7 @@ impl<'c> Eval<'c> {
                 let e = parse_in(&src, self.loc, &*self.ctx, true)
                     .map_err(|e| if e.code == MISSING_FIELD { 102 } else { e.code })?;
                 self.depth += 1;
-                let r = match self.ctx.nested() {
-                    Some(run) => {
-                        let mut r = Err(UNCATCHABLE);
-                        run(&mut || r = self.eval(&e));
-                        r
-                    }
-                    None => self.eval(&e),
-                };
+                let r = self.nested(|ev| ev.eval(&e));
                 self.depth -= 1;
                 r
             }

@@ -340,8 +340,9 @@ pub trait Context {
     fn host_get(&self, param: &str) -> Result<Value, u32> {
         Ok(self.get(param))
     }
-    /// Integration hook: a function that runs each nested `Evaluate`, so
-    /// the host can give it more stack.
+    /// Integration hook: a function that runs each nested `Evaluate`, and
+    /// each custom function called in the argument of another function
+    /// (`Max ( n ; f ( n - 1 ) )`), so the host can give it more stack.
     fn nested(&self) -> Option<fn(&mut dyn FnMut())> {
         None
     }

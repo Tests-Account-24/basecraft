@@ -34,7 +34,7 @@ use crate::{
     parse, parse_function,
 };
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A field reference as written: `name` or `table::name`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -584,28 +584,28 @@ impl Db {
     /// a related field, a global field or an unstored calculation (§2.2).
     /// A cycle does not make its members unstored.
     pub fn stored(&self, n: Node) -> bool {
-        self.stored_in(n, &mut Vec::new())
+        self.calc(n).is_some()
+            && self.all_reached(n, |m, c| {
+                let fd = &self.tables[m.0].fields[m.1];
+                m.0 == n.0 && !(fd.global && m != n) && c.is_none_or(|c| c.store)
+            })
     }
 
-    fn stored_in(&self, (t, f): Node, seen: &mut Vec<Node>) -> bool {
-        let Some(c) = self.calc((t, f)) else {
-            return false;
-        };
-        if !c.store {
-            return false;
-        }
-        if seen.contains(&(t, f)) {
-            return true;
-        }
-        seen.push((t, f));
-        c.refs.iter().all(|r| match self.resolve(t, r) {
-            None => true,
-            Some((x, _)) if x != t => false,
-            Some(n) => {
-                let fd = &self.tables[n.0].fields[n.1];
-                !fd.global && (fd.calc.is_none() || self.stored_in(n, seen))
+    /// Whether `ok` holds for `n` and all it references, directly or
+    /// through calculations of its table. (A loop: a chain of calculations
+    /// may be as long as the table has fields.)
+    fn all_reached(&self, n: Node, ok: impl Fn(Node, Option<&Calc>) -> bool) -> bool {
+        let (mut todo, mut seen) = (vec![n], HashSet::from([n]));
+        while let Some(m) = todo.pop() {
+            let c = self.calc(m);
+            if !ok(m, c) {
+                return false;
             }
-        })
+            let refs = c.filter(|_| m.0 == n.0).into_iter().flat_map(|c| &c.refs);
+            let refs = refs.filter_map(|r| self.resolve(m.0, r));
+            todo.extend(refs.filter(|r| seen.insert(*r)));
+        }
+        true
     }
 
     /// The SCH-03 W4 storage flags the rules give: `0001` global; for a
@@ -620,25 +620,11 @@ impl Db {
             if !self.stored(n) {
                 w |= 0x0002;
             }
-            if self.sourceless(n, &mut Vec::new()) {
+            if self.all_reached(n, |m, c| m.0 != n.0 || c.is_some()) {
                 w |= 0x0008;
             }
         }
         w
-    }
-
-    fn sourceless(&self, (t, f): Node, seen: &mut Vec<Node>) -> bool {
-        let Some(c) = self.calc((t, f)) else {
-            return false;
-        };
-        if seen.contains(&(t, f)) {
-            return true;
-        }
-        seen.push((t, f));
-        c.refs.iter().all(|r| match self.resolve(t, r) {
-            Some(n) if n.0 == t => self.sourceless(n, seen),
-            _ => true,
-        })
     }
 
     /// The field a reference names from table `t`.
@@ -707,6 +693,11 @@ impl Db {
     /// Every calculation, each after the ones it depends on. The members
     /// of a cycle come together, in definition order (§2.5).
     pub fn order(&self) -> Vec<Node> {
+        self.groups().concat()
+    }
+
+    /// [`Db::order`], the members of each cycle in a group of their own.
+    pub fn groups(&self) -> Vec<Vec<Node>> {
         let mut tj = Tarjan {
             db: self,
             index: HashMap::new(),
@@ -838,36 +829,48 @@ struct Tarjan<'d> {
     index: HashMap<Node, usize>,
     low: HashMap<Node, usize>,
     stack: Vec<Node>,
-    out: Vec<Node>,
+    out: Vec<Vec<Node>>,
 }
 
 impl Tarjan<'_> {
-    fn visit(&mut self, v: Node) {
+    fn enter(&mut self, v: Node) -> (Node, std::vec::IntoIter<Node>) {
         let i = self.index.len();
         self.index.insert(v, i);
         self.low.insert(v, i);
         self.stack.push(v);
-        for w in self.db.deps(v) {
-            if self.db.calc(w).is_none() {
-                continue;
-            }
-            let lw = if !self.index.contains_key(&w) {
-                self.visit(w);
-                self.low[&w]
-            } else if self.stack.contains(&w) {
-                self.index[&w]
-            } else {
-                continue;
+        (v, self.db.deps(v).into_iter())
+    }
+
+    /// `v` and all it reaches. (A loop, as [`Db::all_reached`].)
+    fn visit(&mut self, v: Node) {
+        let mut open = vec![self.enter(v)];
+        while let Some((v, deps)) = open.last_mut() {
+            let v = *v;
+            let low = match deps.next() {
+                Some(w) if self.db.calc(w).is_none() => continue,
+                Some(w) if !self.index.contains_key(&w) => {
+                    open.push(self.enter(w));
+                    continue;
+                }
+                Some(w) if self.stack.contains(&w) => (v, self.index[&w]),
+                Some(_) => continue,
+                None => {
+                    open.pop();
+                    if self.low[&v] == self.index[&v] {
+                        let pos = self.stack.iter().rposition(|x| *x == v).unwrap_or(0);
+                        let mut comp = self.stack.split_off(pos);
+                        comp.sort_unstable();
+                        self.out.push(comp);
+                    }
+                    match open.last() {
+                        Some((up, _)) => (*up, self.low[&v]),
+                        None => continue,
+                    }
+                }
             };
-            if let Some(l) = self.low.get_mut(&v) {
-                *l = (*l).min(lw);
+            if let Some(l) = self.low.get_mut(&low.0) {
+                *l = (*l).min(low.1);
             }
-        }
-        if self.low[&v] == self.index[&v] {
-            let pos = self.stack.iter().rposition(|x| *x == v).unwrap_or(0);
-            let mut comp = self.stack.split_off(pos);
-            comp.sort_unstable();
-            self.out.extend(comp);
         }
     }
 }

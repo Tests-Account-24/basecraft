@@ -90,7 +90,10 @@ impl Src<'_> {
 fn def(db: &Database, table: u32, field: u32) -> Option<(Summary, Src<'_>)> {
     let t = db.table(table)?;
     let f = t.field(field)?;
-    let s = f.def.summary().filter(|s| s.field != field)?;
+    // (A summary field of a summary field is a damaged file's: they could
+    // be each other's.)
+    let plain = |f| t.field(f).is_none_or(|f| f.kind != FieldKind::Summary);
+    let s = f.def.summary().filter(|s| plain(s.field))?;
     let options = f.def.summary_raw.get(1).copied().unwrap_or(0);
     let ty = t.field(s.field).map(|f| f.data_type);
     let serial = ty
@@ -120,7 +123,7 @@ fn def(db: &Database, table: u32, field: u32) -> Option<(Summary, Src<'_>)> {
             // are not summarised (FND-06 §2.3 `rp`); give `Tbl`
             // Table::repetitions when repeating summaries are needed.
             individual: false,
-            second: f.def.summary_second().map(|b| b.to_string()),
+            second: (f.def.summary_second().filter(|b| plain(*b))).map(|b| b.to_string()),
         },
         src,
     ))
@@ -522,7 +525,11 @@ impl Database {
             *k.held.entry(*f).or_insert_with(held)
         };
         let steady = fields.iter().all(&mut held);
-        let v = steady.then(|| f(&k.sums));
+        let (v, whole) = crate::once::whole(|| steady.then(|| f(&k.sums)));
+        // Not what a calculation reading the summary it is in gives it.
+        if !whole {
+            return v;
+        }
         let mut all = slots();
         all.insert(0, k);
         all.truncate(KEPT);

@@ -211,6 +211,26 @@ struct SqlHost<'a> {
     ctx: RefCell<&'a mut dyn Context>,
     design: Option<SchemaDesign>,
     now: cal01::Value,
+    query: String,
+}
+
+/// Whether `query` may read column `name`: it is written there as a word, or
+/// every column is asked for (`SELECT *`, `t.*`; not `COUNT ( * )`, not a
+/// product).
+fn reads(query: &str, name: &str) -> bool {
+    let (query, name) = (query.to_lowercase(), name.to_lowercase());
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let named = query
+        .match_indices(&name)
+        .any(|(i, _)| !query[..i].ends_with(word) && !query[i + name.len()..].starts_with(word));
+    let all = query.match_indices('*').any(|(i, _)| {
+        let before = query[..i].trim_end();
+        let last = before.rsplit(|c| !word(c)).next().unwrap_or_default();
+        before.ends_with('.')
+            || matches!(last, "select" | "distinct" | "all")
+            || before.ends_with(',')
+    });
+    all || named
 }
 
 impl cal01::Context for SqlHost<'_> {
@@ -236,7 +256,8 @@ impl cal01::Context for SqlHost<'_> {
     /// All records of the occurrence's table, each column typed by its
     /// field (text when the schema does not know it).
     fn sql_table(&self, name: &str) -> Option<cal01::SqlTable> {
-        let rows = self.ctx.borrow_mut().rows(name).ok()?;
+        let read = |c: &str| reads(&self.query, c);
+        let rows = self.ctx.borrow_mut().rows(name, &read).ok()?;
         let table = self.design.as_ref().and_then(|d| {
             let s = &d.schema;
             s.occurrence_table(name).or_else(|| s.base_table(name))
@@ -277,6 +298,7 @@ fn run(ev: &mut Evaluator, a: &[Value]) -> Result<String, cal01::SqlError> {
         ctx: RefCell::new(ctx),
         design,
         now,
+        query: a[0].to_text(),
     };
     let args: Vec<cal01::Value> = a[3..].iter().map(to_cal01).collect();
     let exec = || {
@@ -318,8 +340,17 @@ pub fn design(ev: &mut Evaluator, name: &str, a: &[Value]) -> R {
         name,
         "FieldNames" | "FieldIDs" | "FieldBounds" | "FieldRepetitions" | "FieldStyle"
     );
-    let d = schema_design(&mut *ev.ctx, objects);
+    let mut d = schema_design(&mut *ev.ctx, objects);
     let args: Vec<String> = a.iter().map(Value::to_text).collect();
+    if name == "ValueListItems"
+        && let Some(d) = &mut d
+        && let Some(want) = args.get(1).map(|n| n.to_lowercase())
+        && let Some(v) = (Arc::make_mut(&mut d.schema).value_lists.iter_mut())
+            .find(|v| v.name.to_lowercase() == want)
+        && let Some(items) = ev.ctx.value_list_items(v.id)
+    {
+        v.items = items;
+    }
     Ok(Value::Text(cal01::design::call(
         name,
         &args,

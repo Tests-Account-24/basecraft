@@ -133,33 +133,29 @@ pub(crate) fn run(e: &cal01::Expr, ctx: &mut dyn Context) -> Result<(Value, u32)
     let loc = ctx.locale();
     let _scope = LocaleScope::enter(loc);
     let mut b = Bridge::new(ctx);
-    let mut out = None;
-    grow(&mut || out = Some(cal01::eval(e, loc, &mut b)));
-    let out = out.unwrap_or(cal01::Outcome {
-        result: Err(cal01::UNCATCHABLE),
-        error: 0,
-    });
+    let out = with_stack(|| cal01::eval(e, loc, &mut b));
     let v = out.result.map_err(error)?;
     Ok((b.back(v).number_shown(loc), out.error))
 }
 
-/// Runs `f` with stack to spare: nested `Evaluate`s (283 levels, CAL-04
-/// §2.4) grow it instead of overflowing. Not on wasm, where stacker does
-/// not build.
-fn grow(f: &mut dyn FnMut()) {
+/// Runs `f` with stack to spare: what calls itself through here (nested
+/// `Evaluate`s, custom functions, calculations reading each other) grows it
+/// instead of overflowing. Not on wasm, where stacker does not build.
+pub fn with_stack<T>(f: impl FnOnce() -> T) -> T {
     #[cfg(not(target_arch = "wasm32"))]
-    stacker::maybe_grow(256 * 1024, 16 * 1024 * 1024, f);
+    return stacker::maybe_grow(256 * 1024, 16 * 1024 * 1024, f);
     #[cfg(target_arch = "wasm32")]
-    f();
+    f()
 }
 
-/// Runs one nested `Evaluate`. On wasm there is no stacker, so the
+/// Runs one nested `Evaluate`, or custom function called in the argument of
+/// another function. On wasm there is no stacker, so the
 /// nesting is capped: past [`WASM_EVALUATE_DEPTH`] the text is not
 /// evaluated, and cal01 gives the error of its own limit (the whole
 /// expression `?`, `UNCATCHABLE`) instead of overflowing the stack.
 fn nested(f: &mut dyn FnMut()) {
     #[cfg(not(target_arch = "wasm32"))]
-    grow(f);
+    with_stack(f);
     #[cfg(target_arch = "wasm32")]
     {
         thread_local! {
