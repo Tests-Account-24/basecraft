@@ -534,7 +534,10 @@ impl App {
                         let mut hits = vec![wpf::row(ui, rr, r.id)];
                         let mut menu = l.flags & setup::HIDDEN == 0;
                         let case = at(o, [21.0, 95.0, 16.0, 16.0]);
-                        let name = "Afficher dans les menus";
+                        let name = match i18n::french() {
+                            true => "Afficher dans les menus",
+                            false => "Show in menus",
+                        };
                         if wpf::check_in(ui, case, name, false, &mut menu, true).clicked() {
                             ops.push(Op::Hidden(r.id, !menu));
                         }

@@ -264,16 +264,28 @@ fn base_directory(ui: &mut egui::Ui, path: &mut String) -> Option<bool> {
     let lines = [
         (
             l("Chemin d'accès relatif", "Relative path"),
-            "nomRépertoire/",
+            l("nomRépertoire/", "folderName/"),
         ),
         (
             l("Chemin d'accès complet", "Full path"),
-            "/Volumes/nomVolume/nomRépertoire/",
+            l(
+                "/Volumes/nomVolume/nomRépertoire/",
+                "/Volumes/volumeName/folderName/",
+            ),
         ),
-        ("", "lettreLecteur:\\nomRépertoire\\"),
+        (
+            "",
+            l(
+                "lettreLecteur:\\nomRépertoire\\",
+                "driveLetter:\\folderName\\",
+            ),
+        ),
         (
             l("Chemin d'accès réseau", "Network path"),
-            "\\\\nomOrdinateur\\nomPartage\\nomRépertoire\\",
+            l(
+                "\\\\nomOrdinateur\\nomPartage\\nomRépertoire\\",
+                "\\\\computerName\\shareName\\folderName\\",
+            ),
         ),
     ];
     for (i, (kind, ex)) in lines.into_iter().enumerate() {

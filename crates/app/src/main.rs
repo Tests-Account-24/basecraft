@@ -6854,7 +6854,7 @@ impl App {
                 if !title.is_empty() {
                     ui.heading(title);
                 }
-                ui.label(msg);
+                ui.label(i18n::shown(&msg));
                 // Enter and Escape close it, as an alert's OK.
                 let key = |k| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
                 let mut ok = key(egui::Key::Enter) | key(egui::Key::Escape);

@@ -12,6 +12,24 @@ thread_local! {
 /// English, `None` the system's. For the UI thread (where egui draws).
 pub fn set_french(fr: Option<bool>) {
     LANGUAGE.with(|l| l.set(fr));
+    fmstore::english::set_english(!french());
+}
+
+/// A name between the language's quotation marks.
+pub fn quoted(name: &str) -> String {
+    match french() {
+        true => format!("« {name} »"),
+        false => format!("“{name}”"),
+    }
+}
+
+/// A text of the crates under the app, which are French as FileMaker's
+/// specs, in the interface's language.
+pub fn shown(text: &str) -> String {
+    match french() {
+        true => text.to_string(),
+        false => fmstore::english::english(text),
+    }
 }
 
 /// The system's language is French.
@@ -941,5 +959,210 @@ mod tests {
         let n = missing.len();
         let list: Vec<String> = missing.into_iter().collect();
         assert!(n == 0, "{n} untranslated:\n{}", list.join("\n"));
+    }
+
+    /// The string literals of `src` with their place, comments left out:
+    /// what each says, and `{}` for each of its arguments.
+    fn literals(src: &str) -> Vec<(std::ops::Range<usize>, String)> {
+        let b = src.as_bytes();
+        let (mut out, mut i) = (Vec::new(), 0);
+        let until = |i: usize, end: &str| src[i..].find(end).map_or(src.len(), |j| i + j);
+        while i < b.len() {
+            let rest = &src.as_bytes()[i..];
+            if rest.starts_with(b"//") {
+                i = until(i, "\n");
+            } else if rest.starts_with(b"r#\"") {
+                let end = until(i, "\"#");
+                out.push((i..end + 2, src[i + 3..end].to_string()));
+                i = end + 2;
+            } else if rest.starts_with(b"r\"") {
+                i = until(i + 2, "\"") + 1;
+            } else if rest.starts_with(b"'\\") {
+                i = until(i + 3, "'") + 1;
+            } else if rest.starts_with(b"'\"'") {
+                i += 3;
+            } else if b[i] == b'"' {
+                let start = i;
+                let mut text = String::new();
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    let c = src[i..].chars().next().unwrap();
+                    i += c.len_utf8();
+                    if c != '\\' {
+                        text.push(c);
+                        continue;
+                    }
+                    match b[i] {
+                        b'u' => {
+                            let end = until(i, "}");
+                            let code = u32::from_str_radix(&src[i + 2..end], 16).unwrap();
+                            text.push(char::from_u32(code).unwrap());
+                            i = end + 1;
+                        }
+                        b'\n' => i += src[i..].len() - src[i..].trim_start().len(),
+                        c => {
+                            text.push(match c {
+                                b'n' => '\n',
+                                b't' => '\t',
+                                c => char::from(c),
+                            });
+                            i += 1;
+                        }
+                    }
+                }
+                i += 1;
+                let mut parts = text.split('{');
+                let mut said = parts.next().unwrap_or_default().to_string();
+                for p in parts {
+                    said += "{}";
+                    said += p.split_once('}').map_or(p, |x| x.1);
+                }
+                out.push((start..i, said));
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    /// Whether `s` reads as French.
+    fn is_french(s: &str) -> bool {
+        const WORDS: &str = " le la les des une du aux est pas pour dans sur avec aucun aucune \
+            fichier fichiers rubrique rubriques fermer ouvrir annuler supprimer enregistrer \
+            inconnu rechercher remplacer envoyer imprimer quitter copie outils ";
+        s.contains(|c: char| "àâçèéêëîïôùûœÀÇÈÉÊÔ«".contains(c))
+            || s.to_lowercase()
+                .split(|c: char| !c.is_alphabetic())
+                .any(|w| !w.is_empty() && WORDS.contains(&format!(" {w} ")))
+    }
+
+    /// The source files of crate `name` with no test in them.
+    fn sources(name: &str) -> Vec<(String, String)> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut dirs = vec![root.join(name).join("src")];
+        let mut out = Vec::new();
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let p = e.path();
+                let shown = p.to_string_lossy().replace('\\', "/");
+                let shown = shown.rsplit_once("/../").unwrap().1.to_string();
+                if shown.contains("tests") {
+                    continue;
+                }
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let s = std::fs::read_to_string(&p).unwrap().replace("\r\n", "\n");
+                    let s = s.split("\n#[cfg(test)]\nmod ").next().unwrap();
+                    let s = s.split("\n#[cfg(test)]\npub(crate) mod ").next();
+                    let s = s.unwrap();
+                    out.push((shown, s.to_string()));
+                }
+            }
+        }
+        out
+    }
+
+    /// An English interface shows no French: in the app every French text
+    /// stands beside its English one or behind a test of the language, and
+    /// those of the crates under it are in [`fmstore::english`].
+    #[test]
+    fn every_french_text_has_english() {
+        // Not texts of the interface: names in formulas (`fr_names`), steps
+        // and options (the app asks for either language), what a file or an
+        // export holds, the names of dates (the file's), and the reference
+        // runtime, privileges and dialogs of `fmstore` no window shows.
+        const KEPT: [&str; 22] = [
+            "app/src/fr_names.rs",
+            "script/src/text.rs",
+            "script/src/net/dataapi.rs",
+            "calc/src/eval.rs",
+            "cal01/src/style.rs",
+            "fmstore/src/accountsteps.rs",
+            "fmstore/src/applang.rs",
+            "fmstore/src/english.rs",
+            "fmstore/src/fields.rs",
+            "fmstore/src/fmpurl.rs",
+            "fmstore/src/layouts.rs",
+            "fmstore/src/merge.rs",
+            "fmstore/src/occurrences.rs",
+            "fmstore/src/options.rs",
+            "fmstore/src/pdf/text.rs",
+            "fmstore/src/plugins.rs",
+            "fmstore/src/privileges.rs",
+            "fmstore/src/quickfind.rs",
+            "fmstore/src/runtime.rs",
+            "fmstore/src/savedfinds.rs",
+            "fmstore/src/undo.rs",
+            "fmstore/src/xmlcopy.rs",
+        ];
+        // Nor these, by their first words: letters, encodings and ciphers,
+        // XML, names as a file stores them, the English pair a few lines
+        // away, texts nothing shows, parts of a line the table has whole.
+        const PARTS: [&str; 27] = [
+            "Ctrl+",
+            "DES-",
+            "utf-16le",
+            "Français",
+            "<Step enable=",
+            "<!-- Cette grammaire",
+            "[Invité]",
+            "[Accès intégral]",
+            "[Saisie de données uniquement]",
+            "[Accès en lecture seule]",
+            "Un ou plusieurs comptes disposant",
+            "Vérification terminée",
+            "{} mot(s) vérifié(s)",
+            "L'activation ou la désactivation du stockage",
+            "Le nom sélectionné n'est pas aisément",
+            "{} Voulez-vous l'autoriser?",
+            "Créer un PDF",
+            "Ouvrir un PDF",
+            "Fermer le PDF",
+            "Annuler le PDF",
+            "Imprimer le PDF",
+            " sur un fichier incorrectement fermé",
+            "*** Contrôle de cohérence démarré{}",
+            "données de table(",
+            "inconnu(0)",
+            "La page ignorée commence",
+            "  blocs avec {}",
+        ];
+        let part = |s: &str| {
+            PARTS.iter().any(|p| s.starts_with(p)) || !s.contains(|c: char| c.is_ascii_alphabetic())
+        };
+        let mut missing = Vec::new();
+        for name in [
+            "app", "cal01", "calc", "cli", "engine", "find", "fmp12", "fmstore", "script",
+        ] {
+            for (file, src) in sources(name) {
+                if KEPT.contains(&file.as_str()) {
+                    continue;
+                }
+                for (at, text) in literals(&src) {
+                    if !is_french(&text) || part(&text) || fmstore::english::english(&text) != text
+                    {
+                        continue;
+                    }
+                    let mut from = at.start.saturating_sub(900);
+                    while !src.is_char_boundary(from) {
+                        from += 1;
+                    }
+                    let (near, after) = (src[from..at.start].trim_end(), &src[at.end..]);
+                    let paired = after.trim_start().strip_prefix(',');
+                    let paired = paired.is_some_and(|s| s.trim_start().starts_with('"'))
+                        || near.ends_with("=>")
+                        || near.ends_with("=> {");
+                    let asked = ["french()", "if fr ", "match fr ", "(fr, ", "(true, ", "lf("];
+                    if name == "app" && (paired || asked.iter().any(|a| near.contains(a))) {
+                        continue;
+                    }
+                    let line = src[..at.start].matches('\n').count() + 1;
+                    missing.push(format!("{file}:{line}: {text}"));
+                }
+            }
+        }
+        let n = missing.len();
+        assert!(n == 0, "{n} with no English:\n{}", missing.join("\n"));
     }
 }

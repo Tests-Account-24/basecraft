@@ -97,7 +97,7 @@ impl App {
                 Some(Step::Select(path)) => self.select(ui, path),
                 Some(Step::Name(src, name)) => name_step(ui, &mut opts, src, name),
                 Some(Step::Confirm(src, name)) => {
-                    ui.label(recover::CONFIRM_NO_ANALYSIS);
+                    ui.label(i18n::shown(recover::CONFIRM_NO_ANALYSIS));
                     ui.horizontal(|ui| {
                         if ui.button(t("OK")).clicked() {
                             self.run_recover(&src, &name, &opts);

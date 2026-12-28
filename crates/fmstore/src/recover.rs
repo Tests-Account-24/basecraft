@@ -68,6 +68,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::copies::{CopyKind, LOW_COUNTER, save_copy};
+use crate::english::shown;
 use crate::fields::{flagged_subs, read_fc};
 use crate::header::{Header, PAGE_SIZE, max_page_stamp};
 use crate::index::{
@@ -139,10 +140,11 @@ fn error(lines: &mut Vec<LogLine>, code: u16, message: impl fmt::Display) {
     });
 }
 
-/// The default name of the recovered file: `<name> Récupéré.fmp12`.
+/// The default name of the recovered file: `<name> Récupéré.fmp12`
+/// (`Recovered` in English, [`crate::english`]).
 pub fn output_name(source: &str) -> String {
     let stem = source.strip_suffix(".fmp12").unwrap_or(source);
-    format!("{stem} Récupéré.fmp12")
+    shown(&format!("{stem} Récupéré.fmp12"))
 }
 
 // ---------------------------------------------------------------- check --
@@ -1358,7 +1360,8 @@ impl fmt::Display for LogTime {
 }
 
 /// The log text after `existing` (the file as it stands, if any): the BOM
-/// and header line when it is new, then one line per event.
+/// and header line when it is new, then one line per event, in the
+/// interface's language ([`crate::english`]).
 pub fn log_text(
     existing: Option<&[u8]>,
     file_name: &str,
@@ -1368,12 +1371,12 @@ pub fn log_text(
     let mut out = existing.unwrap_or_default().to_vec();
     if out.is_empty() {
         out.extend_from_slice("\u{FEFF}".as_bytes());
-        out.extend_from_slice(LOG_HEADER.as_bytes());
+        out.extend_from_slice(shown(LOG_HEADER).as_bytes());
         out.extend_from_slice(b"\r\n");
     }
     for l in lines {
         out.extend_from_slice(
-            format!("{at}\t{file_name}\t{}\t{}\r\n", l.code, l.message).as_bytes(),
+            format!("{at}\t{file_name}\t{}\t{}\r\n", l.code, shown(&l.message)).as_bytes(),
         );
     }
     out

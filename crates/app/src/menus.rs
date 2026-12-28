@@ -356,17 +356,6 @@ enum Act {
     Ddr,
 }
 
-/// A menu's title in the bar: the app's own for the standard menus it
-/// has (§2.2: a standard menu shows under its own title), else `title`.
-fn menu_label(id: u32, title: String) -> String {
-    match id {
-        1 => l("Format", "Format"),
-        2 => l("Scripts", "Scripts"),
-        3 => l("Fenêtre", "Window"),
-        _ => title,
-    }
-}
-
 /// `fr` in French, `en` in English.
 fn l(fr: &str, en: &str) -> String {
     if i18n::french() { fr } else { en }.to_string()
@@ -707,7 +696,7 @@ impl App {
                     // A standard menu shows under its own title (§2.2).
                     let (label, items) = match b.id {
                         0 => (l("Outils", "Tools"), self.tools_menu()),
-                        id => (menu_label(id, b.title), self.menu_nodes(ctx, id, &b.items)),
+                        id => (b.title, self.menu_nodes(ctx, id, &b.items)),
                     };
                     Menu { label, items }
                 })
@@ -817,15 +806,17 @@ impl App {
         // SCH-08 v1.6 §2.10: a sub-menu item shows its menu.
         if x.link != 0 {
             return Node::Sub {
-                label: menu_label(x.link, x.name.clone()),
+                label: x.name.clone(),
                 on: true,
                 items: self.menu_nodes(ctx, x.link, &x.items),
             };
         }
         if x.submenu {
             let (fr, en) = match x.name.as_str() {
-                "Rechercher et remplacer" => ("Rechercher et remplacer", "Find/Replace"),
-                "Orthographe" => ("Orthographe", "Spelling"),
+                "Rechercher et remplacer" | "Find/Replace" => {
+                    ("Rechercher et remplacer", "Find/Replace")
+                }
+                "Orthographe" | "Spelling" => ("Orthographe", "Spelling"),
                 _ => ("Activer le Modèle", "Go to Layout"),
             };
             let want = l(fr, en);
@@ -866,13 +857,19 @@ impl App {
                 (Some("Ctrl+Alt+S"), _) => Act::Toolbar,
                 (Some("F3"), _) => Act::Zoom(Some(true)),
                 (Some("Maj+F3"), _) => Act::Zoom(Some(false)),
-                (_, "Effacer") => Act::Clear,
-                (_, "Exporter le contenu de la rubrique…") => Act::ExportField,
-                (_, "Réglages…") => Act::Preferences,
-                (_, "Afficher sous forme de formulaire") => Act::SetView(View::Form),
-                (_, "Afficher sous forme de liste") => Act::SetView(View::List),
-                (_, "Afficher sous forme de tableau") => Act::SetView(View::Table),
-                (_, "Taille réelle") => Act::Zoom(None),
+                (_, "Effacer" | "Clear") => Act::Clear,
+                (_, "Exporter le contenu de la rubrique…" | "Export Field Contents…") => {
+                    Act::ExportField
+                }
+                (_, "Réglages…" | "Preferences…") => Act::Preferences,
+                (_, "Afficher sous forme de formulaire" | "View as Form") => {
+                    Act::SetView(View::Form)
+                }
+                (_, "Afficher sous forme de liste" | "View as List") => Act::SetView(View::List),
+                (_, "Afficher sous forme de tableau" | "View as Table") => {
+                    Act::SetView(View::Table)
+                }
+                (_, "Taille réelle" | "Actual Size") => Act::Zoom(None),
                 _ => Act::None,
             })
         };
@@ -4657,8 +4654,8 @@ mod tests {
             [
                 "It1",
                 "-",
-                &format!("Copier {}", keys("Ctrl+C")),
-                &format!("Quitter {}", keys("Ctrl+Q"))
+                &format!("{} {}", l("Copier", "Copy"), keys("Ctrl+C")),
+                &format!("{} {}", l("Quitter", "Exit"), keys("Ctrl+Q"))
             ],
             "M02"
         );
@@ -4840,6 +4837,92 @@ mod tests {
         );
     }
 
+    /// The standard menus and commands of a custom set are in the
+    /// interface's language (LOC-02 §2.5), whatever the file's; what the
+    /// file names itself stays as it is stored.
+    #[test]
+    fn standard_menus_of_a_custom_set_in_english() {
+        use fmstore::menus::{self as mn, NewItem, NewMenu, OPTIONS_OBSERVED, cmd};
+        let shop = crate::ui_tests::shop_app();
+        let mut b = shop.doc.as_ref().unwrap().file.bytes().to_vec();
+        let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+        let new = NewMenu {
+            name: "Réglages",
+            comment: "",
+            title: None,
+            options: OPTIONS_OBSERVED,
+        };
+        let own = mn::create_menu(&mut b, &new, who, st).unwrap();
+        for id in 4..mn::FIRST_MENU {
+            mn::add_menu_item(&mut b, own, &NewItem::Submenu(id), None, who, st).unwrap();
+        }
+        let copy = NewItem::Command {
+            command: cmd::COPY,
+            name: None,
+        };
+        mn::add_menu_item(&mut b, own, &copy, None, who, st).unwrap();
+        let edit = mn::create_menu_from_standard(&mut b, 3, who, st).unwrap();
+        let view = mn::create_menu_from_standard(&mut b, 4, who, st).unwrap();
+        let all = [own, edit, view, 1, 3];
+        let set = mn::create_menu_set(&mut b, "S", "", &all, who, st).unwrap();
+        let mut app = App::default();
+        app.open("Shop".into(), b);
+        let ctx = egui::Context::default();
+        app.run_menu(&ctx, Act::InstallMenuSet(set));
+        fn names(nodes: &[Node], out: &mut Vec<String>) {
+            for n in nodes {
+                match n {
+                    Node::Item(i) => out.push(i.label.clone()),
+                    Node::Sub { label, items, .. } => {
+                        out.push(label.clone());
+                        names(items, out);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for french in [false, true] {
+            i18n::set_french(Some(french));
+            let bar = app.menu_bar_model(&ctx);
+            let titles: Vec<&str> = bar.iter().map(|m| m.label.as_str()).collect();
+            let want = match french {
+                false => ["Réglages", "Edit", "View", "Format", "Tools", "Window"],
+                true => [
+                    "Réglages",
+                    "Edition",
+                    "Affichage",
+                    "Format",
+                    "Outils",
+                    "Fenêtre",
+                ],
+            };
+            assert_eq!(titles, want);
+            let mut all = Vec::new();
+            for m in &bar[..3] {
+                names(&m.items, &mut all);
+            }
+            for (fr, en) in [
+                ("Ouvrir fichiers récents", "Open Recent"),
+                ("Rechercher et remplacer", "Find/Replace"),
+                ("Copier", "Copy"),
+                ("Taille réelle", "Actual Size"),
+                ("Quitter", "Exit"),
+            ] {
+                let has = |s: &str| all.iter().any(|x| x == s);
+                assert!(has(&l(fr, en)) && !has(&l(en, fr)), "{fr}: {all:?}");
+            }
+            // *Edition*'s standard sub-menu has the app's own items.
+            let find = bar[1].items.iter().find_map(|n| match n {
+                Node::Sub { label, items, .. } if *label == l("Orthographe", "Spelling") => {
+                    Some(items.len())
+                }
+                _ => None,
+            });
+            assert!(find > Some(0));
+        }
+        i18n::set_french(None);
+    }
+
     /// SCH-08 v1.6 §2.10 / §2.11 (CM25–CM27) through BaseCraft: *Outils ›
     /// Menus personnalisés* lists the sets; choosing `SB` changes the bar
     /// at once, nothing is written, a reopened file has its default
@@ -4926,12 +5009,13 @@ mod tests {
                 _ => "-".into(),
             })
             .collect();
+        let list = l("Afficher sous forme de liste", "View as List");
         assert_eq!(
             items[..3],
             [
-                format!("{} Ctrl+Shift+K", "Afficher sous forme de liste"),
+                format!("{list} Ctrl+Shift+K"),
                 "MS > 1".to_string(),
-                "Afficher sous forme de liste ".to_string(),
+                format!("{list} "),
             ]
         );
         // The action item's step; the shortcut runs its command.

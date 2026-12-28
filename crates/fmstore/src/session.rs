@@ -480,8 +480,7 @@ pub fn damaged_alert(file_name: &str) -> String {
 /// when it was closed cleanly. Otherwise every page but page 0 is checked
 /// and the lines are appended to `Recuperer.log` next to it at `at`, also
 /// for a read-only file; a folder where the log cannot be created gets
-/// none, silently. The database itself is not written. The text is
-/// French whatever the application's language: the spec gives no other.
+/// none, silently. The database itself is not written.
 pub fn recover_at_open(
     fs: &mut dyn FileSystem,
     path: &Path,

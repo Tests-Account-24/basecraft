@@ -241,16 +241,20 @@ impl Row {
 
     /// The shortcut shown: the overriding one, else the command's.
     fn keys(&self) -> String {
-        match self.shortcut {
+        let keys = match self.shortcut {
             Some((k, m)) => mn::shortcut_text(k, m).unwrap_or_default(),
             None => self.default_name().map(|d| d.1).unwrap_or_default(),
+        };
+        match i18n::french() {
+            true => keys,
+            false => keys.replace("Maj+", "Shift+").replace("Suppr", "Del"),
         }
     }
 
     /// The command's default name (`&` removed) and shortcut.
     fn default_name(&self) -> Option<(String, String)> {
         mn::command_info(self.command)
-            .map(|(n, k)| (n.replace('&', ""), k.to_string()))
+            .map(|(n, k)| (i18n::shown(&n.replace('&', "")), k.to_string()))
             .or_else(|| self.std.clone())
     }
 
@@ -269,7 +273,7 @@ impl Row {
             Some(n) => unquote(n).replace('&', ""),
             None => def
                 .as_ref()
-                .map_or("<inconnu>".to_string(), |d| d.0.clone()),
+                .map_or_else(|| i18n::shown("<inconnu>"), |d| d.0.clone()),
         };
         let keys = self.keys();
         match self.kind {
@@ -508,7 +512,7 @@ impl App {
             .values()
             .map(|m| {
                 let n = if m.standard {
-                    format!("[{}]", m.name)
+                    format!("[{}]", i18n::shown(&m.name))
                 } else {
                     m.name.clone()
                 };
@@ -536,9 +540,7 @@ impl App {
     fn menu_title_text(&self, m: &mn::Menu) -> String {
         match (&m.title, self.doc.as_ref()) {
             (Some(c), Some(d)) => crate::design::objects::calc_shown(d, &c.source),
-            _ => mn::standard_base(m.base())
-                .map_or("", |b| b.name)
-                .to_string(),
+            _ => mn::standard_base(m.base()).map_or(String::new(), |b| i18n::shown(b.name)),
         }
     }
 
@@ -548,7 +550,7 @@ impl App {
             return;
         };
         let title = self.doc.as_ref().map_or(String::new(), |d| {
-            format!("{} « {} »", t("Manage Custom Menus"), d.name)
+            format!("{} {}", t("Manage Custom Menus"), i18n::quoted(&d.name))
         });
         let mut click = None;
         let shut = wpf::dialog(ctx, "manage_custom_menus", &title, [620.0, 480.0], |ui| {
@@ -711,6 +713,7 @@ for a custom menu, or create an empty menu.",
                             } else {
                                 wpf::INK_OFF
                             };
+                            let name = &i18n::shown(name);
                             let row = wpf::named_row(ui, rr, name);
                             let hit =
                                 wpf::cell(ui, at(o, [41.0, 126.0, 340.0, 15.0]), 340.0, name, ink);
@@ -754,12 +757,15 @@ for a custom menu, or create an empty menu.",
         let id = match number {
             Some(n) => mn::create_menu_from_standard(&mut b, n, who, st),
             None => {
-                let title = crate::design::objects::compile(d, "\"Sans titre\"")?;
+                let title = crate::design::objects::compile(
+                    d,
+                    &format!("\"{}\"", i18n::shown("Sans titre")),
+                )?;
                 // v1.7 §2.12: `Sans titre`, then `Sans titre 2`.
                 let taken = mn::read_menus(&b).map_err(|e| format!("{e:?}"))?;
                 let taken = |n: &str| taken.values().any(|m| m.name.eq_ignore_ascii_case(n));
-                let name = std::iter::once("Sans titre".to_string())
-                    .chain((2..).map(|i| format!("Sans titre {i}")))
+                let name = std::iter::once(i18n::shown("Sans titre"))
+                    .chain((2..).map(|i| i18n::shown(&format!("Sans titre {i}"))))
                     .find(|n| !taken(n))
                     .unwrap_or_default();
                 let new = mn::NewMenu {
@@ -804,16 +810,19 @@ for a custom menu, or create an empty menu.",
                     command: i.command(),
                     name: i.name.as_ref().map(text),
                     install: i.install.as_ref().map_or("1".to_string(), text),
-                    std: std.map(|&(n, k, _, _)| (n.replace('&', ""), k.to_string())),
+                    std: std.map(|&(n, k, _, _)| (i18n::shown(&n.replace('&', "")), k.to_string())),
                     std_sub,
                     link: link.map(|l| {
-                        let t = all.get(&l).map_or("<inconnu>".to_string(), |x| {
-                            if x.standard {
-                                x.name.clone()
-                            } else {
-                                unquote(&self.menu_title_text(x))
-                            }
-                        });
+                        let t = all.get(&l).map_or_else(
+                            || i18n::shown("<inconnu>"),
+                            |x| {
+                                if x.standard {
+                                    i18n::shown(&x.name)
+                                } else {
+                                    unquote(&self.menu_title_text(x))
+                                }
+                            },
+                        );
                         (l, t)
                     }),
                     shortcut: i.shortcut(),
@@ -838,8 +847,8 @@ for a custom menu, or create an empty menu.",
             // §2.5: *Ignorer le titre* offers `"&Edition"`.
             title: match (&m.title, base) {
                 (Some(c), _) => text(c),
-                (None, Some(b)) => b.title.to_string(),
-                (None, None) => "\"Sans titre\"".to_string(),
+                (None, Some(b)) => i18n::shown(b.title),
+                (None, None) => format!("\"{}\"", i18n::shown("Sans titre")),
             },
             modes: MODE_BITS.map(|b| m.in_mode(b)),
             install_was: install.clone(),
@@ -909,7 +918,7 @@ for a custom menu, or create an empty menu.",
                 wpf::text(ui, o, 11.0, 122.0, title, INK);
                 // An empty menu has no default title (§2.1: « "<Aucun>" »).
                 let default = match mn::standard_base(e.base) {
-                    Some(b) => format!("{} \"{}\"", t("Default:"), b.name),
+                    Some(b) => format!("{} \"{}\"", t("Default:"), i18n::shown(b.name)),
                     None => format!("{} \"{}\"", t("Default:"), t("<None>")),
                 };
                 let r = at(o, [125.0, 118.0, 143.0, 22.0]);
@@ -1502,7 +1511,7 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit, action: &str) {
     match (over, r.name.is_some()) {
         // M08: a command's default name, `"Copi&er"`.
         (true, false) => {
-            let n = mn::command_info(r.command).map_or(String::new(), |(n, _)| n.to_string());
+            let n = mn::command_info(r.command).map_or(String::new(), |(n, _)| i18n::shown(n));
             r.name = Some(format!("\"{n}\""));
         }
         (false, true) => r.name = None,
@@ -1901,7 +1910,10 @@ fn specify_dialog(ctx: &egui::Context, e: &mut Edit) {
     let Some(mut pick) = e.specify else { return };
     let mut rows: Vec<(u32, String, String)> = mn::STANDARD_COMMANDS
         .iter()
-        .map(|&(id, name, _)| (id, name.replace('&', ""), appears_on(id).to_string()))
+        .map(|&(id, name, _)| {
+            let name = i18n::shown(&name.replace('&', ""));
+            (id, name, i18n::shown(appears_on(id)))
+        })
         .collect();
     rows.sort_by_key(|r| r.1.to_lowercase());
     let mut ok = None;
@@ -2343,12 +2355,14 @@ mod tests {
         h.run_steps(2);
     }
 
+    /// (In French, as the spec's vectors, once the preferences are read.)
     fn opened() -> Harness<'static, App> {
         let mut app = App::default();
         app.open("cm".into(), fmp12::schema_edit::new_file("cm").unwrap());
         // Short frames: a double click is within 0.3 s.
         let mut h = crate::ui_tests::harness_dt(app, 0.02);
         h.run_steps(2);
+        i18n::set_french(Some(true));
         let ctx = h.ctx.clone();
         h.state_mut().open_custom_menus(&ctx);
         h.run_steps(2);

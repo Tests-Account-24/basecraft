@@ -791,16 +791,15 @@ fn journey_custom_menus() {
     );
     assert!(j.click("Custom Menus"), "the Custom Menus tab");
     assert!(j.click("Create…"), "Create…");
-    // « Start with a standard FileMaker menu »: the Edit menu, named as
-    // FileMaker French names it (🔸 the English names were not observed).
-    let edit = "Edition";
+    // « Start with a standard FileMaker menu »: the Edit menu.
+    let edit = "Edit";
     assert!(j.press_label(edit), "the Edit menu row");
     assert!(j.click("OK"), "Create's OK");
     // The editor: the Copy item renamed « Copy It », Ctrl+Shift+K.
     let copy = j
         .labels()
         .into_iter()
-        .find(|l| l.starts_with("Copy") || l.starts_with("Copier"))
+        .find(|l| l.starts_with("Copy "))
         .expect("the Copy item");
     assert!(j.press_label(&copy), "the Copy item row");
     assert!(j.click("Item Name:"), "Item Name: check box");
@@ -822,7 +821,7 @@ fn journey_custom_menus() {
     let menu_name = j
         .labels()
         .into_iter()
-        .find(|l| l.starts_with(edit) && l.len() > edit.len() + 1)
+        .find(|l| l.starts_with("Edit Copy"))
         .expect("the new menu listed");
     // The set: the new menu and [Scripts].
     assert!(j.click("Custom Menu Sets"), "the sets tab");

@@ -341,7 +341,7 @@ impl App {
                     ui.set_min_width(320.0);
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(format!("{} « {} »…", t("Opening"), op.database));
+                        ui.label(format!("{} {}…", t("Opening"), i18n::quoted(&op.database)));
                     });
                     ui.label(format!("{n} {}", t("records loaded")));
                     if ui.button(t("Cancel")).clicked() {

@@ -906,7 +906,7 @@ fn session(d: &mut Doc) -> Res<Json> {
         })();
         let text = match &reply {
             Ok(v) => v.to_string(),
-            Err(e) => json!({ "error": e }).to_string(),
+            Err(e) => json!({ "error": fmstore::english::english(&e) }).to_string(),
         };
         writeln!(out, "{text}").map_err(|e| e.to_string())?;
         out.flush().map_err(|e| e.to_string())?;
@@ -993,10 +993,11 @@ fn main_inner() -> Res<Json> {
 }
 
 fn main() {
+    fmstore::english::set_english(true);
     match main_inner() {
         Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
         Err(e) => {
-            println!("{}", json!({ "error": e }));
+            println!("{}", json!({ "error": fmstore::english::english(&e) }));
             std::process::exit(1);
         }
     }

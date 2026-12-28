@@ -742,6 +742,36 @@ pub(crate) fn shop_app() -> App {
     app
 }
 
+/// A layout showing a calculation that reads a field through the very
+/// relationship it is the match field of (0.1.2 ended on it: its stack was
+/// full). 🔸 It shows empty; FileMaker's own value is not measured.
+#[test]
+fn a_layout_with_a_calculation_that_needs_itself() {
+    use fmp12::schema::DataType;
+    use fmp12::schema_edit::{Editor, FieldSpec, FieldType};
+    let app = shop_app();
+    let mut ed = Editor::open(&app.doc.as_ref().unwrap().file).unwrap();
+    let i = ed.table_id("Invoices").unwrap();
+    let id = ed.field_id(i, "ClientId").unwrap();
+    let spec = FieldSpec {
+        field_type: FieldType::Calculated {
+            formula: "Clients::Id".into(),
+            stored: false,
+            context: None,
+            skip_empty: true,
+        },
+        ..FieldSpec::new("ClientId", DataType::Number)
+    };
+    ed.set_field(i, id, &spec).unwrap();
+    let mut again = App::default();
+    again.open("Shop".into(), ed.finish().unwrap());
+    again.layout = app.layout;
+    let mut h = harness_for(again);
+    h.run_steps(3);
+    let db = &h.state().doc.as_ref().unwrap().db;
+    assert_eq!(db.value(i, 0, id).to_text(), "");
+}
+
 /// IO-02 §2.5.1: Save Records as Excel orders the columns by place on the
 /// page; the bounds of a field in a group are the group's.
 #[test]
