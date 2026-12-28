@@ -4,7 +4,8 @@
 //!   number of components; the file goes into the PDF unchanged.
 //! - PNG: a small decoder (chunks, zlib, unfiltering), 8 bits per
 //!   sample, colour types 0, 2, 3, 4, 6, not interlaced. 🔸 16-bit and
-//!   sub-byte depths and Adam7 are refused (`None`).
+//!   sub-byte depths, Adam7 and a transparent colour (`tRNS` of types 0
+//!   and 2) are refused (`None`).
 
 use crate::xlsx::{MAX_INFLATED, inflate_max};
 
@@ -20,7 +21,8 @@ pub struct Pixels {
     pub alpha: Option<Vec<u8>>,
 }
 
-/// A JPEG's width, height and components, from its first SOF marker.
+/// A JPEG's width, height and components, from its first SOF marker;
+/// `None` for one of no size.
 pub fn jpeg_info(d: &[u8]) -> Option<(u32, u32, u8)> {
     if d.get(..2)? != [0xFF, 0xD8] {
         return None;
@@ -45,19 +47,19 @@ pub fn jpeg_info(d: &[u8]) -> Option<(u32, u32, u8)> {
             let s = d.get(at + 4..at + 2 + len).filter(|s| s.len() >= 6)?;
             let h = u16::from_be_bytes([s[1], s[2]]);
             let w = u16::from_be_bytes([s[3], s[4]]);
-            return Some((u32::from(w), u32::from(h), *s.get(5)?));
+            return (w > 0 && h > 0).then_some((u32::from(w), u32::from(h), s[5]));
         }
         at += 2 + len;
     }
 }
 
-/// A PNG's width and height (IHDR).
+/// A PNG's width and height (IHDR); `None` for one of no size.
 pub fn png_size(d: &[u8]) -> Option<(u32, u32)> {
     if d.get(..8)? != b"\x89PNG\r\n\x1a\n" || d.get(12..16)? != b"IHDR" {
         return None;
     }
     let be = |o: usize| Some(u32::from_be_bytes(d.get(o..o + 4)?.try_into().ok()?));
-    Some((be(16)?, be(20)?))
+    Some((be(16)?, be(20)?)).filter(|(w, h)| *w > 0 && *h > 0)
 }
 
 /// The rows of `stride` bytes under PNG's filters (a byte before each
@@ -115,7 +117,7 @@ pub fn decode_png(d: &[u8]) -> Option<Pixels> {
     }
     let ihdr = ihdr?;
     let (depth, kind, interlace) = (*ihdr.get(8)?, *ihdr.get(9)?, *ihdr.get(12)?);
-    if depth != 8 || interlace != 0 {
+    if depth != 8 || interlace != 0 || matches!(kind, 0 | 2) && trns.is_some() {
         return None;
     }
     let bpp: usize = match kind {
@@ -126,8 +128,10 @@ pub fn decode_png(d: &[u8]) -> Option<Pixels> {
         _ => return None,
     };
     let (w, h) = (width as usize, height as usize);
-    let stride = w * bpp;
-    let need = h.checked_mul(stride + 1).filter(|n| *n <= MAX_INFLATED)?;
+    let stride = w.checked_mul(bpp)?;
+    let need = h
+        .checked_mul(stride.checked_add(1)?)
+        .filter(|n| *n <= MAX_INFLATED)?;
     // A little more than the pixels is ignored.
     let raw = inflate_max(idat.get(2..)?, need + 0x1_0000)?;
     if raw.len() < need {

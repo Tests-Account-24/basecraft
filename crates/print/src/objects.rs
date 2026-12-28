@@ -38,6 +38,17 @@ pub fn hidden(db: &Database, o: &LayoutObject, c: Context) -> bool {
     })
 }
 
+/// [`hidden`], or what holds `o` among its layout's `objects` is.
+pub fn hidden_within(
+    db: &Database,
+    objects: &[LayoutObject],
+    o: &LayoutObject,
+    c: Context,
+) -> bool {
+    let up = |x: &&LayoutObject| objects.iter().find(|p| Some(p.id) == x.parent);
+    std::iter::successors(Some(o), up).any(|x| hidden(db, x, c))
+}
+
 /// `Self` of an object: the value its field shows for the record (a field
 /// of another occurrence: the related record's), else its text.
 fn self_value(db: &Database, o: &LayoutObject, c: Context) -> Value {

@@ -929,3 +929,30 @@ fn one_shadow_value_edited() {
     let blue = shadow(Unit::Pt, [7.0, 8.0, 9.0, 1.0], 1.0, 0.25);
     assert_eq!(got, [None, Some(with_y(blue)), Some(with_y(em))]);
 }
+
+/// An inner shadow stored on `.self` (pasted CSS may put it there) stays
+/// when the outer one is ticked; a `none` that takes off the theme's shadow
+/// of another state stays too.
+#[test]
+fn shadows_of_the_other_kind_and_states() {
+    let set = |raw: &[u8], v: &theme::Value| {
+        theme::with_local_prop(raw, SELF, NORMAL, prop::BOX_SHADOW, Some(v))
+    };
+    let outer = shadow(Unit::Pt, [3.0; 4], 0.0, 1.0);
+    let mut inside = outer.clone();
+    if let theme::Value::Shadow { inset, .. } = &mut inside {
+        *inset = true;
+    }
+    let raw = with_shadow(None, &set(&[], &inside), 0, true);
+    assert_eq!(shadow_of(None, &raw, 1).0, Some(inside), "inner");
+    assert!(shadow_of(None, &raw, 0).0.is_some(), "outer");
+
+    const HOVER: u32 = 2;
+    let mut th = theme::Theme::default();
+    let rules = th.styles.entry((0, String::new())).or_default();
+    rules.entry((SELF, HOVER)).or_default().insert(122, outer);
+    let raw = set(&[], &theme::Value::None);
+    let kept = without_idle_none(Some(&th), &raw);
+    let look = th.resolve(&ObjectStyle::parse(&kept), SELF, HOVER);
+    assert_eq!(look.get(&122), Some(&theme::Value::None));
+}

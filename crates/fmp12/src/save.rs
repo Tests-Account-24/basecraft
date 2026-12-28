@@ -2179,11 +2179,10 @@ mod tests {
         );
     }
 
-    /// A marked object record that no stacking order, part or container
-    /// lists, and what it holds: not an object of the layout, but kept in
-    /// the file by an edit of the others.
-    #[test]
-    fn records_left_behind_are_no_objects() {
+    /// A file whose layout (the first number) has three texts, `n`, `n + 1`
+    /// and `n + 2` (`n` the second number): the second taken off the
+    /// stacking order and marked, the third put in it.
+    fn with_records_left_behind() -> (File, u32, u64) {
         use crate::layouts::{Bounds, LayoutObject, layouts};
         use crate::pb::{Field, MsgBuf};
         let blank = include_bytes!("../assets/blank.fmp12").to_vec();
@@ -2207,8 +2206,6 @@ mod tests {
             });
         }
         let file = File::from_bytes(save_layouts(&file, &ls).unwrap()).unwrap();
-        // The second taken off the stacking order and marked, the third
-        // put in it.
         let mut entries = write::entries(&file).unwrap();
         let mut blob = MsgBuf::parse(&object_blob(&entries, id)).unwrap();
         let (gone, kid) = (next + 1, next + 2);
@@ -2234,12 +2231,24 @@ mod tests {
         entries.push(kv_entry(&lp, 7, blob.encode()));
         write::sort(&mut entries);
         let bytes = write::build(file.bytes(), &entries).unwrap();
-        let file = File::from_bytes(bytes).unwrap();
-        let ids = |f: &File| -> Vec<u64> {
-            let ls = layouts(f).unwrap();
-            let l = ls.iter().find(|l| l.id == id).unwrap();
-            l.objects.iter().map(|o| o.id).collect()
-        };
+        (File::from_bytes(bytes).unwrap(), id, next)
+    }
+
+    fn object_ids(f: &File, layout: u32) -> Vec<u64> {
+        let ls = crate::layouts::layouts(f).unwrap();
+        let l = ls.iter().find(|l| l.id == layout).unwrap();
+        l.objects.iter().map(|o| o.id).collect()
+    }
+
+    /// A marked object record that no stacking order, part or container
+    /// lists, and what it holds: not an object of the layout, but kept in
+    /// the file by an edit of the others.
+    #[test]
+    fn records_left_behind_are_no_objects() {
+        use crate::layouts::layouts;
+        let (file, id, next) = with_records_left_behind();
+        let (gone, kid) = (next + 1, next + 2);
+        let ids = |f: &File| object_ids(f, id);
         assert!(ids(&file).contains(&next));
         assert!(!ids(&file).contains(&gone) && !ids(&file).contains(&kid));
         let mut ls = layouts(&file).unwrap();
@@ -2256,5 +2265,47 @@ mod tests {
         assert!(!ids(&file).contains(&gone));
         let stored = fmstore::layouts::read_objects(file.bytes(), id).unwrap();
         assert!([gone, kid].iter().all(|i| stored.get(*i as u32).is_some()));
+    }
+
+    /// They stay so, byte for byte, when the layout's objects are added
+    /// (even under their numbers), moved, sent back and all deleted.
+    #[test]
+    fn records_left_behind_survive_every_edit() {
+        use crate::layouts::{Layout, layouts};
+        let (mut file, id, next) = with_records_left_behind();
+        let left = [next + 1, next + 2].map(|i| i as u32);
+        let records = |f: &File| {
+            let all = fmstore::layouts::read_objects(f.bytes(), id).unwrap();
+            left.map(|i| all.get(i).unwrap().record.encode())
+        };
+        let was = records(&file);
+        type Edit = (&'static str, fn(&mut Layout, u64));
+        let edits: [Edit; 4] = [
+            ("add", |l, n| {
+                let mut o = l.objects.iter().find(|o| o.id == n).unwrap().clone();
+                o.id = n + 1;
+                o.text = Some("new".into());
+                l.objects.push(o);
+            }),
+            ("move", |l, _| {
+                for o in &mut l.objects {
+                    o.bounds.left += 5.0;
+                    o.bounds.right += 5.0;
+                }
+            }),
+            ("send back", |l, _| l.objects.rotate_left(1)),
+            ("delete all", |l, _| l.objects.clear()),
+        ];
+        for (name, edit) in edits {
+            let mut ls = layouts(&file).unwrap();
+            let l = ls.iter_mut().find(|l| l.id == id).unwrap();
+            edit(l, next);
+            let n = l.objects.len();
+            file = File::from_bytes(save_layouts(&file, &ls).unwrap()).unwrap();
+            assert_eq!(records(&file), was, "{name}");
+            let ids = object_ids(&file, id);
+            assert_eq!(ids.len(), n, "{name}: {ids:?}");
+            assert!(!left.iter().any(|i| ids.contains(&u64::from(*i))), "{name}");
+        }
     }
 }

@@ -1375,7 +1375,7 @@ impl Out {
         let own: File = data.into();
         // (A CMYK JPEG's inks may be stored inverted: as its RGB pixels.)
         let kept = match fp::image::jpeg_info(data) {
-            Some((_, _, parts)) => parts != 4,
+            Some((_, _, parts)) => matches!(parts, 1 | 3),
             None => fp::image::decode_png(data).is_some(),
         };
         let file = if kept {
@@ -2165,6 +2165,22 @@ fn draw_band(
         let Some(ab) = at.get(&o.id) else {
             continue;
         };
+        let to = ctx.to();
+        let table = db.table_of(to).map_or(0, |t| t.id);
+        let oc = objects::Context {
+            table,
+            to,
+            record: band.record,
+            found: Some(engine::FoundSet {
+                table,
+                records: found,
+                sort: ctx.sort,
+            }),
+        };
+        // With its chart or rows.
+        if objects::hidden_within(db, &layout.objects, o, oc) {
+            continue;
+        }
         let r = (
             ml + ab.left,
             ab.top + dy,
@@ -2335,9 +2351,6 @@ fn draw(
             sort: ctx.sort,
         }),
     };
-    if objects::hidden(ctx.db, o, oc) {
-        return;
-    }
     // One slid left is as narrow as its value on one line (PRN-01 §2.5),
     // which that width only estimates.
     let own = &o.bounds;
