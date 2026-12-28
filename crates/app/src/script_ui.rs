@@ -1043,37 +1043,35 @@ impl App {
     }
 
     /// Save Records as Excel (IO-02 §2.5): the layout's field objects by
-    /// position, top to bottom then left to right (§2.5.1), and the found
-    /// set in order, or the `current` record.
-    /// ponytail: portal fields are left out (their place among the columns
-    /// is not specified).
+    /// position, top to bottom then left to right (§2.5.1; 🔸 those in a
+    /// portal too, as v1.5 §2.5.2 found: v1.3's layout `P` had one placed
+    /// lower), and the found set in order, or the `current` record.
     pub(crate) fn excel_bytes(
         &mut self,
         current: bool,
-        mut x: engine::export::Excel,
+        x: engine::export::Excel,
     ) -> Option<Vec<u8>> {
-        x.first_related = true;
         let (o, t) = (self.occ()?, self.table()?);
+        let mut listed = self.found(o).to_vec();
         let mut found = match current {
             true => vec![self.current_record()?],
-            false => self.found(o).to_vec(),
+            false => listed.clone(),
         };
         let d = self.doc.as_ref()?;
         // FileMaker 26: hidden records are left out; a denied field keeps
         // its column, empty, under « <No Access> ».
         d.db.retain_viewable(t, &mut found);
+        d.db.retain_viewable(t, &mut listed);
         let l = d.layouts.get(self.layout)?;
         let to = (l.table_occurrence & 0xFFF) as u32;
         let mut columns: Vec<engine::export::Column> = Vec::new();
+        let mut portals = Vec::new();
         // On the page: a field in a group or a panel has bounds of its own.
         let fields = l.objects.iter().filter(|o| o.kind == 1);
         let mut objects: Vec<_> = fields.map(|o| (l.absolute(o), o)).collect();
         objects.sort_by(|(a, _), (b, _)| a.top.total_cmp(&b.top).then(a.left.total_cmp(&b.left)));
         for (_, o) in objects {
             let Some((fto, f, _)) = o.field else { continue };
-            if in_portal(l, o) {
-                continue;
-            }
             let fto = (fto & 0xFFF) as u32;
             let Some(tbl) = d.db.table_of(fto) else {
                 continue;
@@ -1081,6 +1079,7 @@ impl App {
             let Some(fd) = tbl.field(f as u32) else {
                 continue;
             };
+            portals.push(portal_of(l, o));
             columns.push(engine::export::Column {
                 to: fto,
                 table: tbl.id,
@@ -1109,7 +1108,7 @@ impl App {
             charset: Default::default(),
             layout: None,
         };
-        Some(out.xlsx(&x))
+        Some(out.layout_xlsx(&x, &portals, &listed))
     }
 
     /// Writes a script's output file: at `path` (`Host::file_target`'s)
@@ -1152,20 +1151,21 @@ impl App {
     }
 }
 
-/// `o` is in a portal of `l`, directly or in a group.
-fn in_portal(l: &fmp12::layouts::Layout, o: &fmp12::layouts::LayoutObject) -> bool {
+/// The portal of `l` that `o` is in, directly or in a group.
+fn portal_of<'a>(
+    l: &'a fmp12::layouts::Layout,
+    o: &fmp12::layouts::LayoutObject,
+) -> Option<&'a fmp12::layouts::LayoutObject> {
     let mut up = o.parent;
     // Bounded: a damaged file may loop.
     for _ in 0..l.objects.len() {
-        let Some(p) = up.and_then(|id| l.objects.iter().find(|x| x.id == id)) else {
-            return false;
-        };
+        let p = up.and_then(|id| l.objects.iter().find(|x| x.id == id))?;
         if p.portal.is_some() {
-            return true;
+            return Some(p);
         }
         up = p.parent;
     }
-    false
+    None
 }
 
 #[cfg(not(target_arch = "wasm32"))]

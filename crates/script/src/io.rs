@@ -785,7 +785,6 @@ impl Engine {
             title: text(1)?,
             subject: text(2)?,
             author: text(3)?,
-            first_related: false,
         })
     }
 

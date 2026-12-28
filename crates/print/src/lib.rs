@@ -2281,31 +2281,9 @@ pub struct PortalCell {
     pub text: Option<String>,
 }
 
-/// What field `field` of occurrence `to` shows in a portal row on `record`
-/// of occurrence `from`: the row's own value, or the first related one
-/// from that record (as [`Database::field_record`], without the active
-/// row); the layout's record's for a field of its own occurrence
-/// ([`Database::drawn_from`]).
+/// [`Database::row_value`] as the text printed.
 fn row_value(db: &Database, from: u32, record: usize, to: u32, field: u32) -> String {
-    let Some(t) = db.table_of(to).map(|t| t.id) else {
-        return String::new();
-    };
-    let (from, record) = db.drawn_from(from, record, to);
-    let same = db.table_of(from).map(|t| t.id) == Some(t);
-    let v = if to == from || same && !db.is_related(from, to) {
-        db.shown_value(t, record, field, 1, None)
-    } else {
-        let related = db.related(from, record, to);
-        let Some(&first) = related.first() else {
-            return String::new();
-        };
-        let set = engine::FoundSet {
-            table: t,
-            records: &related,
-            sort: &[],
-        };
-        db.shown_value(t, first, field, 1, Some(set))
-    };
+    let v = db.row_value(from, record, to, field);
     v.map_or(engine::NO_ACCESS_TEXT.into(), |v| {
         engine::stored_text(&v, &db.locale)
     })

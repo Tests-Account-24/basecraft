@@ -286,19 +286,21 @@
 //! `0000` and (🔸) `0002`–`0004`. The columns are the current layout's
 //! field objects (duplicates included) in the order of IO-02 v1.3
 //! §2.5.1: by top edge, then left edge; creation order, stacking order
-//! and `FieldNames` play no part, related fields included. A portal
-//! field whose top-left corner lies outside its portal's bounds is
-//! placed by its own position like any field. One inside the frame comes
-//! after all of those (🔸 the spec's advice; the observed layout `P` put
-//! its portal column one before the last `t`), by portal top, left, then
-//! its own top, left (🔸). Ties keep stored object order. The header is
+//! and `FieldNames` play no part, related and (v1.5 §2.5.2) portal fields
+//! included (🔸 v1.3's layout `P` put its portal column lower, one before
+//! the last `t`). Ties keep stored object order. The header is
 //! the field name for the layout's occurrence, `occurrence::field`
 //! otherwise. A related field outside a portal gives the first related
-//! record's value; a field in a portal on its own occurrence gives the
-//! portal's rows (its sort, from its first row, at most its row count;
+//! record's value; a field in a portal gives the portal's rows (its sort;
+//! every related record with a scroll bar, else, from its first row, at
+//! most its row count, 🔸 X13 and X26's first portal: v1.5.1 has others
+//! cut otherwise, and the application's own export cuts none;
 //! 🔸 its filter is not applied), the first on the record's row, the
 //! others on extra rows with only portal cells, also when the field lies
-//! outside the portal's frame. No layout: no columns. No path: 100 (as export).
+//! outside the portal's frame. On each of them a field of the layout's
+//! occurrence repeats the record's value and one of a further occurrence
+//! gives the first record related to the row's. No layout: no columns. No
+//! path: 100 (as export).
 //!
 //! `.xlsx` import (IO-02 v1.1 §2.6, [`Runtime::import_xlsx`]): the first
 //! sheet; row 1 is the field names (*Noms de rubrique*) or data (source
@@ -412,7 +414,7 @@ use crate::editing::{
 use crate::fields::{DataType, Field, Kind as FieldKind, read_fields};
 use crate::file_options::{FileOptions, read_file_options};
 use crate::found::StoreTable;
-use crate::layouts::{Bounds, LayoutObjects, Object, read_objects};
+use crate::layouts::{LayoutObjects, Object, PORTAL_SCROLL_BAR, read_objects};
 use crate::occurrences::{SourcePath, read_occurrences, read_sources};
 use crate::record::{Record, read_record};
 use crate::records::{
@@ -3327,7 +3329,7 @@ impl Runtime {
         // (occurrence, field, portal object) per column.
         let mut cols: Vec<(u32, u16, Option<&Object>)> = vec![];
         let mut heads = vec![];
-        let mut keys: Vec<(bool, [f64; 4])> = vec![];
+        let mut keys: Vec<(f64, f64)> = vec![];
         for o in &objs.objects {
             let Some(r) = o.field.map(|f| f.field) else {
                 continue;
@@ -3338,9 +3340,7 @@ impl Runtime {
             let Some((fid, name, ty)) = export_fields(&self.file, t, &[r.field])?.pop() else {
                 continue;
             };
-            let portal = Self::portal_of(&objs, o)
-                .and_then(|p| objs.get(p))
-                .filter(|p| p.portal.is_some_and(|p| p.occurrence == r.occurrence));
+            let portal = Self::portal_of(&objs, o).and_then(|p| objs.get(p));
             let head = match Some(r.occurrence) == ctx {
                 true => name,
                 false => {
@@ -3348,23 +3348,14 @@ impl Runtime {
                     format!("{occ}::{name}")
                 }
             };
-            // §2.5.1 v1.3: (inside its portal's frame, frame top, frame
-            // left, top, left); a field outside every frame is its own frame.
-            let at = |o: &Object| o.bounds.map_or((0.0, 0.0), |b| (b.top, b.left));
-            let (top, left) = at(o);
-            let inside =
-                |b: &Bounds| (b.top..b.bottom).contains(&top) && (b.left..b.right).contains(&left);
-            let frame = portal.and_then(|p| p.bounds).filter(inside);
-            let (ft, fl) = frame.map_or((top, left), |b| (b.top, b.left));
-            keys.push((frame.is_some(), [ft, fl, top, left]));
+            keys.push(o.bounds.map_or((0.0, 0.0), |b| (b.top, b.left)));
             cols.push((r.occurrence, fid, portal));
             heads.push((head, ty));
         }
         let mut order: Vec<usize> = (0..cols.len()).collect();
         order.sort_by(|&a, &b| {
-            let ((pa, ka), (pb, kb)) = (keys[a], keys[b]);
-            let by = ka.iter().zip(kb).map(|(x, y)| x.total_cmp(&y));
-            by.fold(pa.cmp(&pb), std::cmp::Ordering::then)
+            let ((ta, la), (tb, lb)) = (keys[a], keys[b]);
+            ta.total_cmp(&tb).then(la.total_cmp(&lb))
         });
         let cols: Vec<_> = order.iter().map(|&i| cols[i]).collect();
         let heads: Vec<_> = order.iter().map(|&i| heads[i].clone()).collect();
@@ -3372,47 +3363,64 @@ impl Runtime {
             let v = rec.fields.get(&fid).and_then(|r| r.get(&1));
             v.cloned().unwrap_or_default()
         };
-        // The route to each related occurrence, read once.
-        let mut routes: HashMap<u32, Option<Hops>> = HashMap::new();
-        for &(occ, _, _) in &cols {
-            if Some(occ) != ctx && !routes.contains_key(&occ) {
-                routes.insert(occ, self.hops(occ));
+        // The routes to each related occurrence, read once: a portal's from
+        // the layout's, a field's in a portal from the portal's (v1.5).
+        let mut routes: HashMap<(u32, u32), Option<Hops>> = HashMap::new();
+        for &(occ, _, portal) in &cols {
+            let to = portal.and_then(|p| p.portal).map_or(occ, |p| p.occurrence);
+            for (from, to) in ctx.map(|c| (c, to)).into_iter().chain([(to, occ)]) {
+                if from != occ && !routes.contains_key(&(from, to)) {
+                    routes.insert((from, to), self.hops_from(from, to));
+                }
             }
         }
+        let route = |from: u32, to: u32| routes.get(&(from, to)).and_then(Option::as_ref);
         let mut rows = vec![];
         for &id in ids {
             let path = record_path(table, id).ok_or(RecordError::NotFound(id))?;
             let rec = read_record(&self.file, &path)?;
             let mut lines = vec![vec![String::new(); cols.len()]];
+            // The value of `h`'s end for the first record related to `of`.
+            let first = |h: Option<&Hops>, of: u32, occ: u32, fid: u16| {
+                let h = h?;
+                let rid = *self.follow_hops(h, &[of])?.first()?;
+                let r = h.owned.get(&occ)?.records.iter().find(|r| r.0 == rid)?;
+                Some(value(&r.1, fid))
+            };
             for (k, &(occ, fid, portal)) in cols.iter().enumerate() {
-                if Some(occ) == ctx {
-                    lines[0][k] = value(&rec, fid);
-                    continue;
-                }
-                let Some(h) = routes.get(&occ).and_then(Option::as_ref) else {
+                let Some((p, to)) = portal.and_then(|p| Some((p, p.portal?.occurrence))) else {
+                    lines[0][k] = match Some(occ) == ctx {
+                        true => value(&rec, fid),
+                        false => ctx
+                            .and_then(|c| first(route(c, occ), id, occ, fid))
+                            .unwrap_or_default(),
+                    };
                     continue;
                 };
-                let (Some(all), Some(data)) = (self.follow_hops(h, &[id]), h.owned.get(&occ))
+                let Some((h, data)) = ctx
+                    .and_then(|c| route(c, to))
+                    .and_then(|h| Some((h, h.owned.get(&to)?)))
                 else {
                     continue;
                 };
-                let related: Vec<u32> = match portal {
-                    Some(p) => {
-                        let all = self.portal_sort(p, all, data);
-                        let (first, last) = Self::reachable(p, all.len());
-                        (first as usize - 1..last as usize)
-                            .filter_map(|i| all.get(i).copied())
-                            .collect()
-                    }
-                    None => all.into_iter().take(1).collect(),
-                };
-                for (i, rid) in related.into_iter().enumerate() {
+                let all = self.follow_hops(h, &[id]).unwrap_or_default();
+                let mut all = self.portal_sort(p, all, data);
+                if p.portal.is_some_and(|p| p.flags & PORTAL_SCROLL_BAR == 0) {
+                    let (first, last) = Self::reachable(p, all.len());
+                    all.truncate(last as usize);
+                    all.drain(..(first as usize - 1).min(all.len()));
+                }
+                for (i, rid) in all.into_iter().enumerate() {
                     if lines.len() <= i {
                         lines.push(vec![String::new(); cols.len()]);
                     }
-                    if let Some(r) = data.records.iter().find(|r| r.0 == rid) {
-                        lines[i][k] = value(&r.1, fid);
+                    let own = || data.records.iter().find(|r| r.0 == rid);
+                    lines[i][k] = match occ {
+                        o if o == to => own().map(|r| value(&r.1, fid)),
+                        o if Some(o) == ctx => Some(value(&rec, fid)),
+                        _ => first(route(to, occ), rid, occ, fid),
                     }
+                    .unwrap_or_default();
                 }
             }
             rows.extend(lines);
@@ -3542,7 +3550,7 @@ impl Runtime {
         &self,
         ids: &[u32],
         order: &[(u32, u32)],
-    ) -> Result<(Vec<(String, DataType)>, Vec<Vec<String>>), RecordError> {
+    ) -> Result<(Vec<(String, DataType)>, Vec<Vec<Option<String>>>), RecordError> {
         let table = self.window().record.table;
         let ctx = self.context_occurrence();
         let occs = read_occurrences(&self.file).unwrap_or_default();
@@ -3606,7 +3614,7 @@ impl Runtime {
                     .collect();
                 rel.push((k, values));
             }
-            rows.extend(related_rows(own, &rel));
+            rows.extend(related_rows(own, rel));
         }
         Ok((heads, rows))
     }
@@ -3631,15 +3639,20 @@ impl Runtime {
         let ids = self.found_ids();
         let (heads, rows) = self.order_rows(&ids, order)?;
         let data = match o.format {
-            Format::Excel => xlsx_file(&heads, &rows, self.locale, meta),
+            Format::Excel => {
+                let rows: Vec<Vec<String>> = (rows.into_iter())
+                    .map(|r| r.into_iter().map(Option::unwrap_or_default).collect())
+                    .collect();
+                xlsx_file(&heads, &rows, self.locale, meta)
+            }
             _ => {
                 let names: Vec<String> = heads.iter().map(|h| h.0.clone()).collect();
-                let shown: Vec<Vec<String>> = rows
+                let shown: Vec<Vec<Option<String>>> = rows
                     .iter()
                     .map(|r| {
                         r.iter()
                             .zip(&heads)
-                            .map(|(v, h)| display(v, h.1, self.locale))
+                            .map(|(v, h)| Some(display(v.as_deref()?, h.1, self.locale)))
                             .collect()
                     })
                     .collect();
@@ -4302,9 +4315,13 @@ impl Runtime {
         if !o.in_portal() {
             return None;
         }
+        // The last portal whose objects start at or before `o` (as IO-07's
+        // `ObjectList`), else the first one.
         let portals = || objs.objects.iter().filter(|p| p.portal.is_some());
+        let first = |p: &&Object| p.portal.and_then(|p| p.first_object);
         portals()
-            .find(|p| p.portal.and_then(|p| p.first_object) == Some(o.id))
+            .filter(|p| first(p).is_some_and(|f| f <= o.id))
+            .max_by_key(first)
             .or_else(|| portals().next())
             .map(|p| p.id)
     }
@@ -4402,7 +4419,11 @@ impl Runtime {
     /// The route from the window's occurrence to `to` (SCH-04 §2.4), with
     /// the data of every occurrence on it.
     fn hops(&self, to: u32) -> Option<Hops> {
-        let from = self.context_occurrence()?;
+        self.hops_from(self.context_occurrence()?, to)
+    }
+
+    /// The route from occurrence `from` to `to`, with the data on it.
+    fn hops_from(&self, from: u32, to: u32) -> Option<Hops> {
         let rels = read_relationships(&self.file).ok()?;
         let routes = routes(&rels);
         let mut path = vec![];

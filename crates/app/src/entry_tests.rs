@@ -3820,6 +3820,73 @@ fn the_layouts_own_field_in_a_portal_row() {
     assert_eq!([painted(&h, "Top"), painted(&h, "B1")], [10, 0]);
 }
 
+/// The rows Save Records as Excel writes, its names row first, an absent
+/// cell at the end of a row empty.
+fn excel_rows(app: &mut App, current: bool) -> Vec<Vec<String>> {
+    let bytes = app.excel_bytes(current, Default::default()).unwrap();
+    let mut rows = engine::import::read_rows(engine::export::Format::Xlsx, &bytes).unwrap();
+    let width = rows[0].len();
+    rows.iter_mut().for_each(|r| r.resize(width, String::new()));
+    rows
+}
+
+/// IO-02 v1.5 X25: fields in portals are columns too, by top then left.
+/// A portal gives every related record, with a scroll bar or (🔸 not as
+/// FileMaker, X26) without one, whatever its rows and initial row; two
+/// portals go side by side; in a row the layout's own field is repeated,
+/// another table's is the row's. A related field outside gives one value.
+#[test]
+fn excel_writes_the_rows_of_portals() {
+    let mut app = far_fields();
+    let i = app.layout;
+    let objects = &mut app.doc.as_mut().unwrap().layouts[i].objects;
+    objects.retain(|o| ![101, 102, 103].contains(&o.id));
+    let at = |id: u64| objects.iter().position(|o| o.id == id).unwrap();
+    let (portal, item) = (at(110), at(113));
+    objects[portal].portal_flags = portal_flags::SCROLL_BAR;
+    objects[portal].portal.as_mut().unwrap().1 = 1;
+    let (mut second, mut field) = (objects[portal].clone(), objects[item].clone());
+    (second.id, second.bounds.top, second.bounds.bottom) = (120, 400.0, 460.0);
+    second.portal_flags = portal_flags::NEW;
+    second.portal = second.portal.map(|p| (p.0, 2, 3));
+    (field.id, field.parent) = (121, Some(120));
+    // Outside a portal: the first related record's.
+    let mut out = field.clone();
+    (out.id, out.parent, out.bounds.top) = (122, None, 900.0);
+    // Stored first: the stacking order plays no part.
+    objects.splice(0..0, [out, second, field]);
+    let rows = excel_rows(&mut app, false);
+    let want = [
+        ["Nom", "Nom", "Products::Name", "Lines::Item", "Lines::Item", "Lines::Item"],
+        ["B1", "B1", "P1", "L1", "L1", "L1"],
+        ["", "B1", "P2", "L2", "L2", ""],
+        ["", "B1", "P1", "L3", "L3", ""],
+        ["", "B1", "", "L4", "L4", ""],
+        ["B2", "", "", "", "", ""],
+    ];
+    assert_eq!(rows, want);
+    assert_eq!(excel_rows(&mut app, true), want[..5], "the current record");
+}
+
+/// 🔸 A portal on the layout's own occurrence lists the found set: each
+/// record exported gives itself there, once; the current record alone, the
+/// list.
+#[test]
+fn excel_of_a_portal_on_the_found_set() {
+    let mut app = bills(3, 0, 1);
+    let i = app.layout;
+    let objects = &mut app.doc.as_mut().unwrap().layouts[i].objects;
+    let own = objects[0].field;
+    objects.retain(|o| [100, 110, 111].contains(&o.id));
+    objects[1].portal.as_mut().unwrap().0 = own.unwrap().0 & 0xFFF;
+    objects[1].portal_flags = portal_flags::SCROLL_BAR;
+    objects[2].field = own;
+    let all = [["Nom", "Nom"], ["B1", "B1"], ["B2", "B2"], ["B3", "B3"]];
+    assert_eq!(excel_rows(&mut app, false), all);
+    let one = [["Nom", "Nom"], ["B1", "B1"], ["", "B2"], ["", "B3"]];
+    assert_eq!(excel_rows(&mut app, true), one);
+}
+
 /// `Self` in a row's « hide object when »: what its field shows.
 #[test]
 fn self_in_a_portal_row_is_the_value_shown() {
