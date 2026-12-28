@@ -129,6 +129,11 @@ pub(crate) fn t(key: &'static str) -> &'static str {
         "Outer shadow" => "Ombre externe",
         "Inner shadow" => "Ombre interne",
         "Pencil" => "Crayon",
+        "Horizontal offset" => "Décalage horizontal",
+        "Vertical offset" => "Décalage vertical",
+        "Blur" => "Flou",
+        "Spread" => "Étendue",
+        "Shadow color" => "Couleur de l'ombre",
         "Padding" => "Espacement",
         "Top" => "Haut",
         "Left" => "Gauche",
@@ -1751,9 +1756,21 @@ impl Designer {
         }
         header(ui, at(o, [1.0, 444.0, 256.0, 17.0]), t("Advanced Graphic"));
         group(ui, at(o, [11.0, 473.0, 240.0, 72.0]), t("Effects"));
-        // ponytail: BaseCraft draws no shadows; the boxes stay unticked.
-        for (y, name) in [(496.0, t("Outer shadow")), (518.0, t("Inner shadow"))] {
-            check(ui, at(o, [25.0, y, 78.0, 15.0]), name, &mut false);
+        // FORMAT.md §12: the outer shadow on `.self`, the inner one on
+        // `.inner_border`.
+        for (i, y, name) in [(0, 496.0, t("Outer shadow")), (1, 518.0, t("Inner shadow"))] {
+            let now = lk.fx.shadows[i];
+            // 🔸 FileMaker's first values are not known.
+            let mut sh = now.unwrap_or(print::look::Shadow {
+                inset: i == 1,
+                color: [0.0, 0.0, 0.0, 0.5],
+                x: 0.0,
+                y: 2.0,
+                blur: 4.0,
+                spread: 0.0,
+            });
+            let mut on = now.is_some();
+            let mut changed = check(ui, at(o, [25.0, y, 78.0, 15.0]), name, &mut on);
             let pencil = chrome::Look {
                 fill: chrome::PANE,
                 border: rgb(0xA0A0A0),
@@ -1761,7 +1778,7 @@ impl Designer {
             };
             let r = at(o, [112.0, y - 5.0, 23.0, 21.0]);
             ui.push_id(y as i32, |ui| {
-                chrome::button(ui, r, t("Pencil"), false, pencil, |p, r, c| {
+                let b = chrome::button(ui, r, t("Pencil"), now.is_some(), pencil, |p, r, c| {
                     p.line_segment(
                         [
                             r.center() + egui::vec2(-4.0, 5.0),
@@ -1770,7 +1787,35 @@ impl Designer {
                         Stroke::new(1.5, c),
                     );
                 });
+                if now.is_some() {
+                    egui::Popup::menu(&b)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| changed |= shadow_values(ui, &mut sh));
+                }
             });
+            if changed {
+                let pt = |v: f32| th::Length {
+                    value: f64::from(v),
+                    unit: th::Unit::Pt,
+                };
+                let [r, g, b, a] = sh.color;
+                let v = if on {
+                    th::Value::Shadow {
+                        inset: sh.inset,
+                        color: th::Rgba { r, g, b, a },
+                        x: pt(sh.x),
+                        y: pt(sh.y),
+                        blur: pt(sh.blur),
+                        spread: pt(sh.spread),
+                    }
+                } else {
+                    th::Value::None
+                };
+                let element = [SELF, INNER_BORDER][i];
+                self.set_styles(ids, "shadow", |s| {
+                    th::with_local_prop(s, element, NORMAL, prop::BOX_SHADOW, Some(&v))
+                });
+            }
         }
         // Espacement: the padding, top, left, right and bottom.
         group(ui, at(o, [11.0, 551.0, 240.0, 147.0]), t("Padding"));
@@ -2420,6 +2465,37 @@ fn group(ui: &egui::Ui, r: Rect, title: &str) {
         chrome::PANE,
     );
     p.galley(at, g, Color32::BLACK);
+}
+
+/// A shadow's values (🔸 the panel's look is BaseCraft's); whether one
+/// changed.
+fn shadow_values(ui: &mut egui::Ui, s: &mut print::look::Shadow) -> bool {
+    let mut changed = false;
+    egui::Grid::new("bc_shadow").num_columns(2).show(ui, |ui| {
+        for (name, v, least) in [
+            ("Horizontal offset", &mut s.x, -100.0),
+            ("Vertical offset", &mut s.y, -100.0),
+            ("Blur", &mut s.blur, 0.0),
+            ("Spread", &mut s.spread, -100.0),
+        ] {
+            ui.label(t(name));
+            let d = egui::DragValue::new(v)
+                .range(least..=100.0)
+                .speed(0.2)
+                .suffix(" pt");
+            changed |= chrome::named(ui.add(d), t(name)).changed();
+            ui.end_row();
+        }
+    });
+    ui.label(t("Shadow color"));
+    let [r, g, b, a] = s.color.map(|c| (c * 255.0).round() as u8);
+    let mut c = Color32::from_rgba_unmultiplied(r, g, b, a);
+    let alpha = egui::color_picker::Alpha::OnlyBlend;
+    if egui::color_picker::color_picker_color32(ui, &mut c, alpha) {
+        s.color = c.to_srgba_unmultiplied().map(|c| f32::from(c) / 255.0);
+        changed = true;
+    }
+    changed
 }
 
 /// A colour swatch with a ▼ over `r` named `name`: egui's colour picker

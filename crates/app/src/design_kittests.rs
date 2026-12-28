@@ -2359,6 +2359,75 @@ fn all_shapes(h: &Harness<'_, App>) -> Vec<egui::Shape> {
     out
 }
 
+/// The Inspector's *Outer shadow* and *Inner shadow* boxes store
+/// `box-shadow` on `.self` and `.inner_border`; the pencil opens the
+/// values; Browse mode draws them around and in the field; unticked,
+/// `none` is stored.
+#[test]
+fn shadows_set_in_the_inspector_and_drawn() {
+    use fmp12::theme::{INNER_BORDER, NORMAL, SELF, Value, prop};
+    let mut h = layout_mode_fast();
+    h.state_mut().designer.as_mut().unwrap().select([100]);
+    h.run_steps(2);
+    h.get_by_label(tr("Appearance")).click();
+    h.run_steps(3);
+    let t = design::panes::t;
+    let stored = |h: &Harness<'_, App>, element| {
+        let ds = designer(h);
+        let o = ds.layout.objects.iter().find(|o| o.id == 100).unwrap();
+        let s = fmp12::theme::ObjectStyle::parse(&o.style_raw);
+        s.local
+            .get(&(element, NORMAL))?
+            .get(&prop::BOX_SHADOW)
+            .cloned()
+    };
+    h.get_by_label(t("Outer shadow")).click();
+    h.run_steps(2);
+    h.get_by_label(t("Inner shadow")).click();
+    h.run_steps(2);
+    let inset = |v| matches!(v, Some(Value::Shadow { inset: true, .. }));
+    assert!(matches!(
+        stored(&h, SELF),
+        Some(Value::Shadow { inset: false, .. })
+    ));
+    assert!(inset(stored(&h, INNER_BORDER)));
+    // The first pencil: the outer shadow's values.
+    let pencil = h.get_all_by_label(t("Pencil")).next().unwrap();
+    pencil.click();
+    h.run_steps(3);
+    assert!(h.query_by_label(t("Shadow color")).is_some() || h.query_by_label(t("Blur")).is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    save_layout(&mut h);
+    h.state_mut().browse_mode();
+    h.run_steps(3);
+    // Two textures: one past the field's box, one in it.
+    let pictures: Vec<egui::Rect> = all_shapes(&h)
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
+            egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                Some(m.calc_bounds())
+            }
+            _ => None,
+        })
+        .filter(|r| r.height() < 100.0)
+        .collect();
+    assert_eq!(pictures.len(), 2, "{pictures:?}");
+    assert!(pictures[0].contains_rect(pictures[1]), "{pictures:?}");
+    assert!(pictures[0].height() > pictures[1].height());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(3);
+    h.state_mut().designer.as_mut().unwrap().select([100]);
+    h.run_steps(2);
+    h.get_by_label(tr("Appearance")).click();
+    h.run_steps(3);
+    h.get_by_label(t("Outer shadow")).click();
+    h.run_steps(2);
+    assert_eq!(stored(&h, SELF), Some(Value::None));
+    assert!(inset(stored(&h, INNER_BORDER)));
+}
+
 /// Claris themes' fields: a line under the box only (no line on the other
 /// sides), another border colour with the focus by the theme's own rule.
 #[test]
