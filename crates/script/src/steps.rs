@@ -165,8 +165,7 @@ mod err {
 /// 🔸 The spec shows it on Print; Print Setup is read the same way.
 fn stored_page_setup(p: &fmp12::scripts::RawParams) -> Option<print::PageSetup> {
     let v = p.get(&[], u32::from(fmstore::scripts::PAGE_SETUP))?;
-    let (w, h) = fmstore::scripts::page_setup_size(&v)?;
-    print::PageSetup::of_size(w.into(), h.into())
+    fmstore::scripts::PageComm::of_value(&v).map(|c| print::PageSetup::stored(&c))
 }
 
 /// PRN-02 v1.5 §2.1b: Save Records as PDF's page numbering: the first

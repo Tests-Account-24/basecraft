@@ -2401,16 +2401,19 @@ fn print_setup_dialog() {
 /// or fills the dialog, where Annuler leaves the file's alone.
 #[test]
 fn stored_page_setup_steps() {
-    use fmstore::scripts::{PAGE_SETUP, PrintJob, encode_print_blocks};
+    use fmstore::scripts::{PAGE_SETUP, PageComm, PrintJob, encode_print_blocks};
     let mut h = harness_for(shop_app());
     h.run_steps(3);
     clients(&mut h);
-    // `Comm`: a byte, then 1.0, the paper, its printable size.
+    // The page as it lies: landscape when wider than tall (PRN-01 v1.12
+    // §2.8.1: the paper is stored upright, with the orientation).
     let step = |code: u16, options: u32, w: f32, he: f32| {
-        let mut c = vec![0];
-        for f in [1.0, -12.0, -12.0, w - 12.0, he - 12.0, w - 24.0, he - 24.0] {
-            c.extend(f32::to_be_bytes(f));
+        let c = PageComm {
+            landscape: w > he,
+            paper: [-12.0, -12.0, w.min(he) - 12.0, w.max(he) - 12.0],
+            printable: [w - 24.0, he - 24.0],
         }
+        .encode();
         let v = encode_print_blocks(&[(PrintJob::TAG, c), (*b"W_PM", vec![0; 3448])]);
         let mut s = Step::new(code);
         s.options = options;
@@ -2472,6 +2475,28 @@ fn stored_page_setup_steps() {
         assert_eq!(setup(&h), after);
         assert!(h.state().active.is_none());
     }
+    // PRN-01 v1.12: each is in the file; the same choice writes nothing.
+    let bytes = |h: &Harness<'_, App>| h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+    let written = bytes(&h);
+    let c = fmstore::file_options::read_page_setup(&written).unwrap();
+    assert_eq!(print::PageSetup::stored(&c), a3);
+    h.state_mut().dirty = false;
+    run(&mut h, step(42, 0x80, 1191.0, 842.0));
+    assert!(!h.state().dirty);
+    // A read-only file, then an account without full access: the choice
+    // is the session's, nothing is written and nothing is said.
+    let letter = print::PageSetup {
+        size: 1,
+        ..Default::default()
+    };
+    h.state_mut().doc.as_mut().unwrap().db.access.read_only = true;
+    run(&mut h, step(42, 0x80, 612.0, 792.0));
+    assert_eq!(setup(&h), letter);
+    restrict(h.state_mut(), |_| {});
+    run(&mut h, step(42, 0x80, 420.0, 595.0));
+    assert_eq!(setup(&h), a5);
+    assert!(!h.state().dirty && h.state().error.is_none());
+    assert!(bytes(&h) == written);
 }
 
 /// Tools › Script Debugger: the script stops at its first step; Step,
