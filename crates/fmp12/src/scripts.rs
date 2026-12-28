@@ -872,6 +872,37 @@ fn action_step(m: Msg, params: RawParams) -> Option<Step> {
     Some(step_from(r, params))
 }
 
+/// The step a custom menu item's action runs (SCH-08 v1.8 §2.13): its
+/// record and options as a script's. `None` when a part of it is not
+/// understood ([`fmstore::menus::Item::step_record`]) or its code names no
+/// known step: such an action is kept, never run.
+pub fn menu_action(item: &fmstore::menus::Item) -> Option<Step> {
+    use fmstore::tree::ItemKind;
+    let r = item.step_record()?;
+    let mut p = RawParams::default();
+    for (k, v) in &item.params {
+        let path: Vec<u32> = k
+            .path()
+            .iter()
+            .map(|e| path_int(e))
+            .collect::<Option<_>>()?;
+        for (n, e) in path.iter().zip(k.path()).filter(|(n, _)| **n > 127) {
+            p.spelling.entry(*n).or_insert_with(|| e.clone());
+        }
+        match (k.kind, k.full.last()) {
+            (ItemKind::Marker, _) => {
+                p.markers.insert(path);
+            }
+            // Keys of one or two bytes are numbers, as in [`Chunk::Kv`].
+            (ItemKind::Value, Some(key)) if key.len() < 3 => {
+                p.kv.insert((path, path_int(key)?), v.clone());
+            }
+            (ItemKind::Value, key) => p.long.push((path, key?.clone(), v.clone())),
+        }
+    }
+    Some(step_from(r.to_vec(), p)).filter(|s| s.name().is_some())
+}
+
 /// A new step aimed at a layout (Go to Layout [layout]) or a script
 /// (Perform Script [script]), as FileMaker writes them on buttons: the
 /// target is the inline slot `len n path-int` (n = 1, or 2 from id 128 on).

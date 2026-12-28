@@ -121,6 +121,8 @@ enum Act {
     CustomMenus,
     /// SCH-08 v1.6 §2.11: *Outils › Menus personnalisés › <set>*.
     InstallMenuSet(u32),
+    /// SCH-08 v1.8 §2.13: a custom menu item's action, one script step.
+    ItemStep(Box<fmp12::scripts::Step>),
     DataSources,
     Print,
     PrintSetup,
@@ -540,6 +542,9 @@ fn kept(menus: Menus, a: &Act) -> bool {
         | Act::Help(_)
         | Act::About
         | Act::Preferences => true,
+        // 🔸 A custom item that runs a script, as the Scripts menu's do;
+        // another step is a command of its own.
+        Act::ItemStep(s) => s.id == fmp12::scripts::id::PERFORM_SCRIPT,
         _ => false,
     }
 }
@@ -660,9 +665,9 @@ impl App {
     /// names and *Installer si* are evaluated on the current record. A
     /// standard menu of the set is the app's own menu of that title when
     /// it has one (Format, Scripts, Fenêtre), else empty; a command item
-    /// does the app's command of that shortcut or name, a standard
-    /// sub-menu is the app's own (v1.4 §2.5), others do nothing (🔸 item
-    /// actions). `None`: the standard set. The set Install Menu Set gave
+    /// does the app's command of that shortcut or name, or the step of its
+    /// action (v1.8 §2.13), a standard sub-menu is the app's own (v1.4
+    /// §2.5), others do nothing. `None`: the standard set. The set Install Menu Set gave
     /// wins (v1.4 §2.7); a layout on set 0 uses the file's default set
     /// (v1.1 §2.4).
     fn custom_bar(&mut self, ctx: &egui::Context) -> Option<Vec<Menu>> {
@@ -788,7 +793,10 @@ impl App {
                 at.map(|p| i.events.remove(p)).is_some()
             });
             if hit {
-                self.run_menu(ctx, act);
+                // What the account's menus grey, its key does not do.
+                if kept(self.menus_allowed(), &act) {
+                    self.run_menu(ctx, act);
+                }
                 return true;
             }
         }
@@ -832,10 +840,12 @@ impl App {
         }
         // SCH-08 v1.5 §2.8: by the item's command id; by its shortcut or
         // standard name (its place in the copied menu) for other ids.
-        // v1.6 §2.10: an overridden action runs its step (🔸 not stored:
-        // nothing runs).
-        let act = if x.action {
-            Act::None
+        // v1.8 §2.13: an overridden action runs its step; one BaseCraft
+        // cannot fully read is greyed.
+        let step = x.action.as_ref().map(fmp12::scripts::menu_action);
+        let on = !matches!(step, Some(None));
+        let act = if let Some(step) = step {
+            step.map_or(Act::None, |s| Act::ItemStep(Box::new(s)))
         } else {
             command_act(x.command).unwrap_or(match (x.shortcut, x.name.as_str()) {
                 (Some("Ctrl+Z"), _) => Act::Undo,
@@ -862,7 +872,16 @@ impl App {
                 _ => Act::None,
             })
         };
-        if let Some((k, m)) = x.keys {
+        // The command's own shortcut runs the step too, not the command.
+        // ponytail: Ctrl+X/C/V reach egui as Cut, Copy and Paste events and
+        // stay the app's; take those events here if one is overridden.
+        let own = || {
+            let s = x.shortcut.filter(|_| x.action.is_some())?;
+            let all = (1..8).flat_map(|m| (b'0'..=b'Z').map(move |k| (k, m)));
+            all.into_iter()
+                .find(|&(k, m)| fmstore::menus::shortcut_text(k, m).as_deref() == Some(s))
+        };
+        if let Some((k, m)) = x.keys.or_else(own) {
             self.menu_state.custom_keys.push((k, m, act.clone()));
         }
         // The app writes Shift as « Shift », FileMaker French as « Maj ».
@@ -873,7 +892,7 @@ impl App {
             .unwrap_or_default()
             .replace("Maj+", "Shift+")
             .replace("Suppr", "Del");
-        item(x.name.clone(), &keys, true, act)
+        item(x.name.clone(), &keys, on, act)
     }
 
     fn file_menu(&self) -> Vec<Node> {
@@ -3414,6 +3433,8 @@ impl App {
                 focus_tool_window(ctx, workspace::KEY);
             }
             Act::RunScript(id) => self.pending_script = Some(id),
+            // As a button's step.
+            Act::ItemStep(s) => self.pending_step = Some(*s),
             Act::Debugger => {
                 self.debugger.open = !self.debugger.open;
                 focus_tool_window(ctx, debugger::KEY);
@@ -4788,7 +4809,8 @@ mod tests {
     /// at once, nothing is written, a reopened file has its default
     /// (standard) bar. In the set's menu: an item with its own shortcut
     /// (Ctrl+Maj+K, run by the key), a sub-menu item showing its menu, an
-    /// item with an action (does nothing, 🔸); a menu whose *Installer si*
+    /// item whose action is ticked with no step chosen (*Exécuter script*
+    /// with no script, not its command); a menu whose *Installer si*
     /// is false is not shown.
     #[test]
     fn custom_menus_v16_run_time() {
@@ -4876,8 +4898,13 @@ mod tests {
                 "Afficher sous forme de liste ".to_string(),
             ]
         );
-        // The action item does nothing; the shortcut runs its command.
-        assert!(matches!(&bar[0].items[2], Node::Item(i) if matches!(i.act, Act::None)));
+        // The action item's step; the shortcut runs its command.
+        use fmp12::scripts::StepParams as P;
+        assert!(matches!(
+            &bar[0].items[2],
+            Node::Item(i) if matches!(&i.act, Act::ItemStep(s)
+                if matches!(s.params, P::PerformScript { script: None, .. }))
+        ));
         assert_ne!(app.view, View::List);
         ctx.begin_pass(egui::RawInput {
             events: vec![egui::Event::Key {

@@ -1047,7 +1047,7 @@ fn sch08_v16_vectors() {
         got == [
             (0, 0x41, 0, 0, 0, 0),
             (0, 0x42, 0x4B, 0x05, 0, 0),
-            (0, 0x48, 0, 0, 0x04, 0),
+            (0, 0x48, 0, 0, 0, 0),
             (0x40, 0x40, 0, 0, 0, 0x19),
             (0x80, 0x40, 0, 0, 0, 0),
         ],
@@ -1081,7 +1081,7 @@ fn sch08_v16_vectors() {
     let it: Vec<Row> = bar[0]
         .items
         .iter()
-        .map(|i| (i.name.clone(), i.keys, i.action, i.link))
+        .map(|i| (i.name.clone(), i.keys, i.action.is_some(), i.link))
         .collect();
     t.check(
         "bar items",
