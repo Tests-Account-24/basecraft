@@ -109,7 +109,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
 | CAL-15 Date and time | ✅ v1.3 | ✅ `cal15`: 1143 vectors | ✅ |
-| LOC-01 File locale | ✅ v1.3 | ✅ `locale`: all vectors | 🟡 partial: file locale for conversions and `Evaluate`; typed formulas read with the active locale from the file's Data entry choice (system locale fixed at fr-FR) |
+| LOC-01 File locale | ✅ v1.3 | ✅ `locale`: all vectors | 🟡 partial: file locale for conversions and `Evaluate`; typed formulas read with the active locale from the file's Data entry choice (system locale read from Windows; on macOS and Linux de-DE, en-US, fr-FR and ja-JP, else the file's; the CLI still fr-FR) |
 | CAL-02 Numbers and conversions | ✅ v1.4 | ✅ `cal02`: 923 cells | ✅ |
 | CAL-01 Formula syntax | ✅ v1.1 | ✅ `cal01`: 472 vectors (v1.0) | ✅ every formula read through `cal01::parse` |
 | CAL-04 Calculation errors | ✅ v1.1 | ✅ in `cal01`: 127 vectors (v1.0) | ✅ error values on cal01's evaluator; stored `?` |

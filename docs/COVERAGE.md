@@ -188,7 +188,7 @@ printing"; not checked against FileMaker). Both reach calculations (a footer fie
 
 FileLocaleElements and SystemLocaleElements give the LOC-01 elements of the preset nearest
 the file's language (French, German, Japanese, else en-US; the file's own elements are not
-read yet), the system locale being fr-FR (the OS regional settings are not read); the file's
+read yet), the system locale read from Windows; on macOS and Linux de-DE, en-US, fr-FR and ja-JP, else the file's; the CLI still fr-FR; the file's
 Data entry choice sets UseSystemFormatsState on opening, then Set Use System Formats changes it.
 
 The window geometry, content and screen sizes, modifier keys, network addresses and the

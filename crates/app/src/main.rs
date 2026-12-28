@@ -452,6 +452,16 @@ impl OnDisk {
         }
     }
 
+    /// Writes `bytes`, as they go to the disk, as the file at `path`: its
+    /// own pages in place (STO-05, the default), or `whole`, a new file
+    /// swapped in, as with in-place saves off.
+    fn write(&mut self, path: &std::path::Path, bytes: &[u8], whole: bool) -> std::io::Result<()> {
+        if prefs::in_place_saves() && !whole && self.commit(path, bytes)? {
+            return Ok(());
+        }
+        self.replace(path, bytes)
+    }
+
     /// Writes `bytes`, as they go to the disk, over the whole file at
     /// `path`; it is refused when it changed since [`Self::seen`].
     fn replace(&mut self, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -855,6 +865,7 @@ impl App {
 
     /// Shows a file once it is loaded (and its account logged in).
     fn opened(&mut self, name: String, db: Database, file: fmp12::File) {
+        calc::functions::follow_file_locale(db.file_locale());
         // LOC-01 §2.3: the file's Data entry choice sets Use System Formats.
         calc::functions::set_use_system_formats(db.system_formats_on_open());
         {
@@ -1150,22 +1161,11 @@ impl App {
                 self.error = Some(windows::open_already(&t));
                 return false;
             }
-            // The file's own pages in place (STO-05, the default); a whole
-            // new file swapped in with in-place saves off. Copies, new and
-            // encrypted files are always written whole.
-            let own = prefs::in_place_saves()
-                && !as_copy
-                && d.path.as_ref() == Some(&t)
-                && !d.file.is_encrypted();
-            let in_place = match own {
-                true => self.disk.commit(&t, &bytes),
-                false => Ok(false),
-            };
-            let r = match in_place {
-                Ok(true) => Ok(()),
-                Ok(false) if as_copy => write_atomic(&t, &bytes),
-                Ok(false) => self.disk.replace(&t, &bytes),
-                Err(e) => Err(e),
+            // Copies, new and encrypted files are always written whole.
+            let whole = d.path.as_ref() != Some(&t) || d.file.is_encrypted();
+            let r = match as_copy {
+                true => write_atomic(&t, &bytes),
+                false => self.disk.write(&t, &bytes, whole),
             };
             if let Err(e) = r {
                 self.error = Some(e.to_string());
@@ -1593,6 +1593,8 @@ impl App {
         let mut host = AppHost {
             db: &mut d.db,
             file: &d.file,
+            #[cfg(not(target_arch = "wasm32"))]
+            own_disk: &mut self.disk,
             window,
             disk,
             finds: Vec::new(),
@@ -2094,6 +2096,8 @@ impl App {
                 let mut host = AppHost {
                     db: &mut d.db,
                     file: &d.file,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    own_disk: &mut self.disk,
                     window,
                     disk: Default::default(),
                     finds: Vec::new(),
@@ -4351,6 +4355,9 @@ struct AppHost<'a> {
     db: &'a mut Database,
     /// The open file, for Save a Copy as XML ([`script::Host::file_bytes`]).
     file: &'a fmp12::File,
+    /// Where it is written with the other files.
+    #[cfg(not(target_arch = "wasm32"))]
+    own_disk: &'a mut OnDisk,
     window: script::Window,
     /// Data file steps: the file's folder and the writes the user agreed to.
     disk: script::files::Disk,
@@ -4385,7 +4392,17 @@ impl script::Host for AppHost<'_> {
         self.db
     }
     fn save_external(&mut self) -> Result<(), (u32, String)> {
-        let r = self.external.save(self.db, &self.open_files);
+        let r = self.external.save(self.db, &self.open_files, None);
+        r.map_err(|e| (e.code, e.text))
+    }
+    fn save_all(&mut self, gone: &[(u32, usize, u32)]) -> Result<(), (u32, String)> {
+        let own = external_ui::OwnFile {
+            #[cfg(not(target_arch = "wasm32"))]
+            disk: self.own_disk,
+            file: self.file,
+            gone,
+        };
+        let r = self.external.save(self.db, &self.open_files, Some(own));
         r.map_err(|e| (e.code, e.text))
     }
     fn reach(&mut self, table: u32, records: &[usize]) {
@@ -5028,12 +5045,12 @@ fn new_portal_row(
     let at = display::edit_rect(c, lk, r, &s);
     if doc.db.entry_prohibited(table, field) {
         editing::refuse_entry(ui, id, c.field_flags);
-        display::put_editor(ui, at, lk.edit(&mut "").id(id));
+        display::put_editor(ui, (id, r), at, lk.edit(&mut "").id(id));
         return None;
     }
     let list = c.value_list.filter(|_| c.display == 1);
     let keys = controls::drop_keys(ui, id);
-    let e = display::put_editor(ui, at, lk.edit(&mut s).id(id));
+    let e = display::put_editor(ui, (id, r), at, lk.edit(&mut s).id(id));
     let mut picked = false;
     let mut completed = None;
     if let Some(vl) = list {
@@ -5476,7 +5493,7 @@ fn draw_field(
                     .edit(buf)
                     .id(id)
                     .lock_focus(o.field_flags & ff::FO_NEXT_TAB == 0);
-                let e = display::put_editor(ui, at, ed);
+                let e = display::put_editor(ui, (id, inner), at, ed);
                 if e.gained_focus() && select_all {
                     select_all_text(ui.ctx(), id, shown.chars().count());
                 }
@@ -5551,7 +5568,7 @@ fn draw_field(
             }
             let mut s = c.drafts.borrow().get(&id).cloned().unwrap_or_default();
             let at = display::edit_rect(o, lk, r, &s);
-            let e = display::put_editor(ui, at, lk.edit(&mut s).id(id));
+            let e = display::put_editor(ui, (id, r), at, lk.edit(&mut s).id(id));
             if e.changed() {
                 c.drafts.borrow_mut().insert(id, s);
             }
@@ -5943,7 +5960,7 @@ fn draw_field(
                                     ed = ed.layouter(&mut spell);
                                 }
                                 let before = menus::context::before_editor(ui, edit_id);
-                                let resp = display::put_editor(ui, at, ed);
+                                let resp = display::put_editor(ui, (edit_id, inner), at, ed);
                                 menus::context::after_editor(ui, &resp, before);
                                 // New Record: the first field takes the focus.
                                 if (entry != FieldEntry::Selectable || prohibited)
@@ -7263,6 +7280,7 @@ fn creator(app: App) -> eframe::AppCreator<'static> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    calc::functions::read_system_locale();
     let mut app = App::default();
     let start = prefs::get();
     if let Some(p) = std::env::args_os().nth(1) {
@@ -7291,6 +7309,7 @@ fn main() -> eframe::Result {
 #[cfg(target_arch = "wasm32")]
 fn main() {
     use wasm_bindgen::JsCast;
+    calc::functions::read_system_locale();
     // index.html's "Loading BaseCraft…" line: removed once the app runs,
     // replaced by the reason when it cannot start.
     let loading = || {

@@ -421,3 +421,23 @@ fn lay08_shadows() -> R {
     })?;
     Ok(())
 }
+
+/// A style taken off an object whose theme or named style has it (65 = 1,
+/// 67 = 1, 505 = 0) is copied and pasted too, or it comes back.
+#[test]
+fn styles_taken_off() -> R {
+    for (n, v, decl) in [
+        (65, 1, "font-weight: normal"),
+        (67, 1, "font-style: normal"),
+        (505, 0, "-fm-underline: none"),
+    ] {
+        let css = rule("normal", "self", decl);
+        let (mut f, [l, ..]) = file()?;
+        let o = pasted(&mut f, l, &css)?;
+        let own = style_of(&f, l, o)?.local.get(&n).cloned();
+        check(own == Some(Prop::Int(v)), || format!("{decl}: {own:?}"))?;
+        let back = copied_css(&f, l, o)?;
+        check(back == css, || format!("{decl}: copied {back:?}"))?;
+    }
+    Ok(())
+}

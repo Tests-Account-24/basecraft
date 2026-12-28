@@ -83,6 +83,15 @@ pub(crate) fn share(main: &mut App, open: &[PathBuf]) {
     IDLE.with_borrow_mut(Vec::clear);
     SESSIONS.with_borrow_mut(Vec::clear);
     OPEN.with_borrow_mut(Vec::clear);
+    // A file opened next may show one of these.
+    if !main.others.is_empty() {
+        let apps = std::iter::once(&*main).chain(&main.others);
+        let sessions = apps.filter_map(|a| {
+            let d = a.doc.as_ref()?;
+            Some((full(d.path.as_deref()?), d.db.session().cloned()))
+        });
+        SESSIONS.set(sessions.collect());
+    }
     // No file shows another one: the usual case.
     if SHOWN.with_borrow(Vec::is_empty) {
         return WROTE.with_borrow_mut(Vec::clear);
@@ -231,6 +240,41 @@ fn refusal(code: u32, name: &str, fr: &str, en: &str) -> Refusal {
     Refusal { code, text }
 }
 
+/// The open file, to be written with the others ([`State::save`]).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) struct OwnFile<'a> {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub disk: &'a mut crate::OnDisk,
+    pub file: &'a fmp12::File,
+    /// Its records about to go ([`Database::doomed_records`]).
+    pub gone: &'a [(u32, usize, u32)],
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a> OwnFile<'a> {
+    /// The write of `db`, without the records that go, as the file at
+    /// `path`: all that can fail before it did not. The records alone; the
+    /// next save writes the rest (layouts, scripts).
+    fn ready(
+        self,
+        db: &Database,
+        path: PathBuf,
+    ) -> Result<impl FnOnce() -> Result<(), Refusal> + use<'a>, Refusal> {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let name = name.into_owned();
+        let failed = move |e: String| refusal(800, &name, &e, &e);
+        let OwnFile { disk, file, gone } = self;
+        let mut after = db.clone();
+        after.take_doomed(gone);
+        let bytes = after.save(file).and_then(|b| file.to_disk(b));
+        let bytes = bytes.map_err(|e| failed(e.to_string()))?;
+        Ok(move || {
+            let r = disk.write(&path, &bytes, file.is_encrypted());
+            r.map_err(|e| failed(e.to_string()))
+        })
+    }
+}
+
 impl State {
     /// The file at `path` for data source `source`. Every use of another
     /// file's data by reference comes through here (but
@@ -288,12 +332,27 @@ impl State {
     /// written while one of them is seen not to be writable.
     /// A write that fails after those checks (disk full, a file opened
     /// meanwhile) has the files before it put back; the message names one
-    /// that could not be.
+    /// that could not be. `own`, the open file, is written last, when
+    /// records of it go too: its failure undoes the others.
     // ponytail: BaseCraft killed between two files leaves the first ones
     // written, each whole; undoing them would need a journal on disk.
-    pub(crate) fn save(&mut self, db: &mut Database, busy: &[PathBuf]) -> Result<(), Refusal> {
+    pub(crate) fn save(
+        &mut self,
+        db: &mut Database,
+        busy: &[PathBuf],
+        own: Option<OwnFile>,
+    ) -> Result<(), Refusal> {
+        let pending = db.pending_sources();
+        if pending.is_empty() {
+            return Ok(());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let own = match own.zip(self.own.path.clone()) {
+            Some((own, path)) => Some(own.ready(db, path)?),
+            None => None,
+        };
         let mut paths = BTreeSet::new();
-        for source in db.pending_sources() {
+        for source in pending {
             if let Some(s) = self.sources.get_mut(&source) {
                 s.check(busy)?;
                 // The second would be written over the first.
@@ -307,6 +366,8 @@ impl State {
                 }
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let was = db.external.clone();
         let mut saved: Vec<(u32, Before)> = Vec::new();
         let r = db.save_foreign(|source, other| {
             let r = match self.sources.get_mut(&source) {
@@ -321,6 +382,14 @@ impl State {
             saved.push((source, r?));
             Ok(())
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        let r = r.and_then(|()| {
+            let written = own.map_or(Ok(()), |write| write());
+            // They stay pending, as when one of theirs fails.
+            written.inspect_err(|_| db.external = was)
+        });
+        #[cfg(target_arch = "wasm32")]
+        let _ = own;
         r.map_err(|mut e: Refusal| {
             let mut left = Vec::new();
             for (source, before) in saved.into_iter().rev() {
@@ -376,9 +445,7 @@ impl State {
             return known.map(|k| (k, None));
         }
         let enough = |db: &Database| !protected || db.own_full_access();
-        let window =
-            SESSIONS.with_borrow(|all| all.iter().find(|x| x.0 == at).map(|x| x.1.clone()));
-        let db = match window {
+        let db = match window_session(&at) {
             // One file, one session: no other account is tried.
             Some(Some(s)) => Database::load_resumed(&file, &s).ok().filter(enough)?,
             _ => {
@@ -449,6 +516,11 @@ impl State {
         let why = || refusal(300, &name, "est en lecture seule.", "is read-only.");
         meta.permissions().readonly().then(|| why().text)
     }
+}
+
+/// The account logged in to the file at `path` in its window, if any.
+fn window_session(path: &Path) -> Option<Option<Session>> {
+    SESSIONS.with_borrow(|all| all.iter().find(|x| x.0 == path).map(|x| x.1.clone()))
 }
 
 /// The file at `path`, when it can be read without a password of its own.
@@ -1122,6 +1194,12 @@ impl App {
     /// Commits the changed records of other files: their files' validation
     /// and the write. False, with an alert, when one is refused.
     pub(crate) fn commit_foreign(&mut self) -> bool {
+        self.commit_files(None)
+    }
+
+    /// [`Self::commit_foreign`], with this file when its records `gone` go
+    /// with those of the others.
+    pub(crate) fn commit_files(&mut self, gone: Option<&[(u32, usize, u32)]>) -> bool {
         let Some(d) = self.doc.as_mut() else {
             return true;
         };
@@ -1130,12 +1208,16 @@ impl App {
             self.invalid(&errs);
             return false;
         }
-        self.save_foreign()
+        self.save_files(gone)
     }
 
     /// [`Self::commit_foreign`], the validation overridden.
     pub(crate) fn save_foreign(&mut self) -> bool {
-        match self.write_foreign() {
+        self.save_files(None)
+    }
+
+    fn save_files(&mut self, gone: Option<&[(u32, usize, u32)]>) -> bool {
+        match self.write_foreign(gone) {
             Ok(()) => true,
             Err(e) => {
                 self.note_faults(&[]);
@@ -1147,7 +1229,7 @@ impl App {
 
     /// Writes the other files' pending changes; while a paused script has a
     /// transaction open they wait for its end, as this file's do.
-    fn write_foreign(&mut self) -> Result<(), Refusal> {
+    fn write_foreign(&mut self, gone: Option<&[(u32, usize, u32)]>) -> Result<(), Refusal> {
         if self.engine.as_ref().is_some_and(|e| e.in_transaction()) {
             if let Some(d) = self.doc.as_mut() {
                 d.db.settle_foreign();
@@ -1155,8 +1237,22 @@ impl App {
             return Ok(());
         }
         let busy = self.busy_paths();
+        // Rows of this file deleted in this edit go with it.
+        let rows = !self.m8.removed.is_empty();
+        let gone = gone.or(rows.then_some(&[]));
+        if gone.is_some() {
+            self.external.own = self.own_file();
+        }
         match self.doc.as_mut() {
-            Some(d) => self.external.save(&mut d.db, &busy),
+            Some(d) => {
+                let own = gone.map(|gone| OwnFile {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    disk: &mut self.disk,
+                    file: &d.file,
+                    gone,
+                });
+                self.external.save(&mut d.db, &busy, own)
+            }
             None => Ok(()),
         }
     }
@@ -1222,7 +1318,7 @@ impl App {
         errs.retain(|e| entry || e.2.always);
         let why = match errs.first() {
             Some(e) => Some(self.faults_text(std::slice::from_ref(e))),
-            None => self.write_foreign().err().map(|e| e.text),
+            None => self.write_foreign(None).err().map(|e| e.text),
         };
         // No window's found set follows before that.
         let Some(why) = why else {
@@ -1412,8 +1508,9 @@ impl App {
         }
     }
 
-    /// Opens a file that may be read: its automatic login, else the current
-    /// session's account, else the login dialog.
+    /// Opens a file that may be read: for the account logged in to it in its
+    /// window (one file, one session: SCH-05 X47); closed, its automatic
+    /// login, else the current session's account, else the login dialog.
     fn log_in_external(&mut self, source: u32, path: &Path, name: String, r: Reference) {
         let Reference {
             file,
@@ -1421,6 +1518,13 @@ impl App {
             session,
         } = r;
         let enough = |db: &Database| !full || db.own_full_access();
+        let window = window_session(&self::full(path)).flatten();
+        if let Some(db) = window.and_then(|s| Database::load_resumed(&file, &s).ok()) {
+            return match enough(&db) {
+                true => self.external_opened(source, Some(path), db, file),
+                false => self.ask_full_login(source, Some(path), name, file),
+            };
+        }
         let resumed = session.and_then(|s| Database::load_resumed(&file, &s).ok());
         let opened = match resumed.map_or_else(|| Database::load(&file), Ok) {
             Ok(db) if enough(&db) => Some(db),

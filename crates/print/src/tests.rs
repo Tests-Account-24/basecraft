@@ -2247,11 +2247,6 @@ fn portal_prints_sorted_rows() {
     assert!(!has(&bytes, "(Delete) Tj"));
     // A row's merge fields: that record's values.
     assert!(has(&bytes, "(of Rome) Tj") && has(&bytes, "(of Oslo) Tj"));
-    // A hidden portal prints no rows.
-    let one = fmp12::calc::compile("1", 0, &NoNames).unwrap();
-    db.layouts[0].objects[0].hide = Some(one.tokens);
-    let (bytes, _) = pdf(&db, &Charts::new(), 1, &found, &[], &paper, None).unwrap();
-    assert!(!has(&bytes, "(Ed) Tj") && !has(&bytes, "(of Rome) Tj"));
 }
 
 /// An object style's faces other than bold and italic, and its line
@@ -2709,4 +2704,99 @@ fn concealed_fields_print_bullets() {
     let (_, v) = print_records(&db, &[0]);
     assert!(!v.contains("Ada"));
     assert_eq!(v.matches("(\u{2022}\u{2022}\u{2022}) Tj").count(), 2);
+}
+
+/// What a hidden object holds does not print either: a portal's rows, a
+/// group's fields, a chart.
+#[test]
+fn what_a_hidden_object_holds_does_not_print() {
+    let mut db = db(&PEOPLE[..1]);
+    let hide = fmp12::calc::compile("1", 0, &NoNames).unwrap().tokens;
+    let mut portal = obj(1, 0.0, 0.0, None, None);
+    portal.kind = 9;
+    portal.portal = Some((T as u64, 1, 1));
+    let mut row = obj(2, 0.0, 0.0, Some(NAME), None);
+    row.parent = Some(1);
+    let mut group = obj(3, 30.0, 0.0, None, None);
+    group.kind = fmstore::layouts::OBJ_GROUP;
+    let mut inner = obj(4, 0.0, 0.0, Some(CITY), None);
+    inner.parent = Some(3);
+    let mut graph = obj(5, 30.0, 200.0, None, None);
+    let theme = fmstore::charts::ChartTheme::basecraft_default();
+    let settings = fmstore::charts::Settings::default_block(&theme);
+    let at = bounds((200.0, 30.0, 120.0, 18.0));
+    graph.chart = Some(Box::new(fmstore::charts::Chart::new(at, settings).unwrap()));
+    body_only(&mut db, 60.0, vec![portal, row, group, inner, graph]);
+    let texts = |db: &Database| print_records(db, &[0]).0;
+    let all = texts(&db);
+    let shown: Vec<_> = blocks(&all).into_iter().map(|b| b.0).collect();
+    assert!(shown.contains(&"Ada".into()) && shown.contains(&"Rome".into()));
+    let shapes = |o: &Out| {
+        o.pages[0]
+            .groups
+            .iter()
+            .map(|g| g.shapes.len())
+            .sum::<usize>()
+    };
+    assert!(shapes(&all) > 2, "the chart's too");
+    for i in [0, 2, 4] {
+        db.layouts[0].objects[i].hide = Some(hide.clone());
+    }
+    let out = texts(&db);
+    assert!(blocks(&out).is_empty(), "{:?}", blocks(&out));
+    assert_eq!(shapes(&out), 0, "a chart's frame");
+}
+
+/// A JPEG of no size, or of a number of colours a PDF does not have, is not
+/// put in the PDF.
+#[test]
+fn jpegs_no_reader_draws_are_left_out() {
+    // A JPEG up to its frame header: `w` × 7, `parts` components.
+    let jpeg = |w: u8, parts: u8| {
+        let mut d = vec![
+            0xFF,
+            0xD8,
+            0xFF,
+            0xC0,
+            0,
+            8 + 3 * parts,
+            8,
+            0,
+            7,
+            0,
+            w,
+            parts,
+        ];
+        d.extend(vec![0; 3 * usize::from(parts)]);
+        d
+    };
+    for data in [jpeg(0, 3), jpeg(7, 2), jpeg(7, 5)] {
+        let mut out = Out::default();
+        out.page(&Paper::letter());
+        out.image(&data, (10.0, 10.0, 50.0, 50.0));
+        assert_eq!(out.pages[0].groups[0].shapes.len(), 0, "{:?}", &data[7..12]);
+    }
+}
+
+/// A PNG whose transparent colour is given apart (`tRNS`), which the PDF
+/// writer's decoder draws opaque, prints transparent as on screen.
+#[test]
+fn a_transparent_colour_prints_transparent() {
+    let mut data = png(4, 4, false);
+    // `tRNS` 0, 0, 0 before the first `IDAT`; the crate checks its sum.
+    let at = data.windows(4).position(|w| w == b"IDAT").unwrap() - 4;
+    let mut chunk = b"tRNS\0\0\0\0\0\0".to_vec();
+    let crc = chunk.iter().fold(!0u32, |c, b| {
+        (0..8).fold(c ^ u32::from(*b), |c, _| {
+            (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg())
+        })
+    });
+    chunk.extend((!crc).to_be_bytes());
+    chunk.splice(0..0, 6u32.to_be_bytes());
+    data.splice(at..at, chunk);
+    let screen = picture::decode(&data).unwrap();
+    assert_eq!(screen.get_pixel(0, 0).0[3], 0);
+    let file = Out::default().file(&data).unwrap();
+    let px = fp::image::decode_png(&file).unwrap();
+    assert_eq!(px.alpha.map(|a| a[0]), Some(0));
 }

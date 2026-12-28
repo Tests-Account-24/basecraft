@@ -860,9 +860,21 @@ pub(crate) fn without_idle_none(theme: Option<&theme::Theme>, raw: &[u8]) -> Vec
             continue;
         }
         let less = theme::with_local_prop(&raw, e, NORMAL, prop::BOX_SHADOW, None);
+        // It takes off the theme's shadow of the other states too.
+        let none = theme::Theme::default();
+        let states = fmstore::themes::STATES.map(|s| s.0 as u32);
+        let drawn = |raw: &[u8], state: u32| {
+            let p = theme
+                .unwrap_or(&none)
+                .resolve(&ObjectStyle::parse(raw), e, state);
+            p.get(&prop::BOX_SHADOW)
+                .filter(|v| **v != theme::Value::None)
+                .cloned()
+        };
         if [0, 1]
             .iter()
             .all(|&i| shadow_of(theme, &less, i).0 == shadow_of(theme, &raw, i).0)
+            && states.iter().all(|&s| drawn(&less, s) == drawn(&raw, s))
         {
             raw = less;
         }
@@ -880,6 +892,13 @@ fn with_shadow(theme: Option<&theme::Theme>, raw: &[u8], i: usize, on: bool) -> 
     let set =
         |raw: &[u8], p, v| theme::with_local_prop(raw, [SELF, INNER_BORDER][i], NORMAL, p, Some(v));
     let Some(drawn) = drawn else {
+        // The outer one takes the place of an inner one on `.self`.
+        let raw = &match shadow_of(theme, raw, 1).0.filter(|_| i == 0) {
+            Some(inner) => {
+                theme::with_local_prop(raw, INNER_BORDER, NORMAL, prop::BOX_SHADOW, Some(&inner))
+            }
+            None => raw.to_vec(),
+        };
         // Ticked for the first time: all 0, black, opacity 100.
         let zero = Length {
             value: 0.0,
@@ -6499,17 +6518,27 @@ impl Designer {
         self.checkpoint();
         let (x, y) = self.snap_point(at.x.round() as f64, at.y.round() as f64);
         let mut sel = BTreeSet::new();
+        // Tall enough for a line of the theme's text (32 in FileMaker's
+        // default theme, LAY-13 §2.1).
+        let h = crate::display::one_line_height(&self.default_look(doc, 61)).max(22.0);
         for (i, f) in d.fields.iter().enumerate() {
-            let top = y + 30.0 * i as f64;
+            let top = y + (h + 8.0) * i as f64;
             let rect = Bounds {
                 top,
                 left: x,
-                bottom: top + 22.0,
+                bottom: top + h,
                 right: x + 200.0,
             };
             sel.extend(self.field_objects(doc, rect, d.to, *f, true));
         }
         self.sel = sel;
+    }
+
+    /// The look the layout's theme gives a new object of `object_type`.
+    fn default_look(&self, doc: &Doc, object_type: u8) -> Look {
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let style = ObjectStyle::parse(&new_style(object_type));
+        look::resolve(theme.as_deref(), &style)
     }
 
     /// The objects of [`Designer::insert_field`]; their ids.
@@ -6523,8 +6552,16 @@ impl Designer {
                 .and_then(|t| t.field(f))
                 .map_or(String::new(), |x| x.name.clone());
             let w = 110.0;
+            // Its line level with the field's (LAY-13 §2.1: 6 pt lower than
+            // the field's top in FileMaker's default theme).
+            let r = Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0));
+            let line = |k, ty| {
+                let lk = self.default_look(doc, ty);
+                f64::from(crate::display::text_box(&lk, k, r).top())
+            };
+            let down = (line(kind::FIELD, 61) - line(kind::TEXT, 70)).max(0.0);
             let lb = Bounds {
-                top: rect.top,
+                top: rect.top + down,
                 left: (rect.left - w - 6.0).max(0.0),
                 bottom: rect.bottom,
                 right: (rect.left - 6.0).max(w.min(rect.left)),

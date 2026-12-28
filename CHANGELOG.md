@@ -148,7 +148,12 @@ All notable changes to BaseCraft are listed here. The format follows
   110).
 - Delete All and Delete Found Records delete nothing (200) when a related record
   may not be deleted; before, the other records went.
-- When writing one of several files fails, those already written are put back.
+- When writing one of several files fails, the open file included, those already
+  written are put back and the deletion is refused.
+- A deletion is refused (110) instead of leaving related records behind when a
+  relationship depends on a file that is not open or not found.
+- A second file open in its own window uses the account logged in there, not its
+  automatic login.
 - `basecraft-cli` refuses (110) a deletion that leads to another file.
 - Replace Field Contents, Relookup Field Contents and Revert Record ask first
   when the step is « With dialog: On »; Cancel gives error 1.
@@ -191,6 +196,23 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- A hidden portal's rows, a hidden group's objects and a hidden chart no longer
+  print or go into PDFs.
+- Deleting every object of a layout no longer drops the unused object records
+  FileMaker left in the file.
+- JPEGs of no size or with an unsupported number of colours are left out of PDFs;
+  a PNG's transparent colour prints transparent. A very long word in a wrapping
+  text no longer stalls printing.
+- Bold, italic and underline taken off an object stay off when it is copied and
+  pasted as XML. Ticking the outer shadow keeps the inner one; a pasted
+  `box-shadow: none` keeps the theme's hover shadow off.
+- Dates, times and numbers follow the computer's regional format (they were always
+  shown the French way): Windows' settings, the language and region on macOS and
+  Linux, else the file's own format. It also decides how typed dates and decimals
+  are read.
+- Text starts at the top of a tall field, as in FileMaker; a click anywhere in a
+  field enters it. Fields dragged from the Fields tab are tall enough for the
+  theme's text.
 - Layout mode: subscript, lowercase, title case and highlight work on fields and
   buttons too, and are copied with the object's style. An unticked shadow keeps
   its values in the file; editing one shadow value no longer changes the others,

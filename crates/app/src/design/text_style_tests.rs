@@ -33,6 +33,73 @@ fn text(app: &mut App) -> u64 {
     id
 }
 
+/// FileMaker's default theme in what matters here (PRN-02 §2.1a: Arial
+/// 16 pt, insets 9 / 7 / 9 / 6), silent on the vertical alignment.
+fn big_theme(app: &mut App) {
+    let n = app.designer.as_ref().unwrap().layout.theme;
+    let d = app.doc.as_mut().unwrap();
+    let th = d.db.themes.iter_mut().find(|t| t.number == n).unwrap();
+    let rules = th.styles.get_mut(&(61, String::new())).unwrap();
+    let pt = |value| {
+        theme::Value::Length(Length {
+            value,
+            unit: Unit::Pt,
+        })
+    };
+    let own = rules.entry((SELF, NORMAL)).or_default();
+    own.insert(prop::FONT_SIZE, pt(16.0));
+    own.remove(&prop::VERTICAL_ALIGN);
+    let inner = rules.entry((theme::INNER_BORDER, NORMAL)).or_default();
+    for (i, v) in [6.0, 8.0, 5.0, 8.0].into_iter().enumerate() {
+        inner.insert(prop::PADDING + i as u32, pt(v));
+    }
+}
+
+/// Fields dropped from the Fields tab are tall enough for one line of the
+/// theme's text (LAY-13 §2.1: 32 points in FileMaker's default theme), at
+/// the top of a taller field (PRN-02 F31, F35) unless its style says so.
+#[test]
+fn new_fields_hold_a_line_at_the_top() {
+    let mut app = layout_app();
+    big_theme(&mut app);
+    let (ds, doc) = (app.designer.as_mut().unwrap(), app.doc.as_mut().unwrap());
+    let to = (ds.layout.table_occurrence & 0xFFF) as u32;
+    let fields: Vec<u32> = doc.db.table_of(to).unwrap().fields[..2]
+        .iter()
+        .map(|f| f.id)
+        .collect();
+    ds.drop_fields(doc, Pos2::new(300.0, 200.0), &FieldDrag { to, fields });
+    let mut made: Vec<LayoutObject> = (ds.sel.iter())
+        .map(|i| ds.object(*i).unwrap().clone())
+        .filter(|o| o.kind == kind::FIELD)
+        .collect();
+    made.sort_by(|a, b| a.bounds.top.total_cmp(&b.bounds.top));
+    let h = |o: &LayoutObject| o.bounds.bottom - o.bounds.top;
+    // Within a point: another font where Arial is missing.
+    assert!((h(&made[0]) - 32.0).abs() <= 1.0, "{}", h(&made[0]));
+    assert!(made[1].bounds.top >= made[0].bounds.bottom);
+
+    let id = made[0].id;
+    // The first line's middle, from the field's top, in a box `h` high.
+    let line = |lk: &look::Look, h: f32| {
+        let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, h));
+        crate::display::edit_rect(&made[0], lk, r, "PHX").center().y
+    };
+    let lk = look_of(&app, id);
+    let one = line(&lk, 32.0);
+    assert!((line(&lk, 60.0) - one).abs() <= 1.0, "at the top");
+    let center = look::Look { valign: 1, ..lk };
+    assert!((line(&center, 32.0) - one).abs() <= 1.0, "ordinary height");
+    // A centre given by the style is kept (F33), a button's default too.
+    let ds = app.designer.as_mut().unwrap();
+    let style = &ds.object(id).unwrap().style_raw;
+    let center = theme::Value::Enum(1);
+    let own = theme::with_local_prop(style, SELF, NORMAL, prop::VERTICAL_ALIGN, Some(&center));
+    ds.object_mut(id).unwrap().style_raw = own;
+    assert_eq!(look_of(&app, id).valign, 1);
+    assert_eq!(look::resolve(None, &ObjectStyle::default()).valign, 1);
+}
+
 fn object(app: &App, id: u64) -> &LayoutObject {
     app.designer.as_ref().unwrap().object(id).unwrap()
 }
@@ -928,4 +995,31 @@ fn one_shadow_value_edited() {
     let em = shadow(Unit::Em, [0.5, 0.25, 1.0, 0.0], 0.0, 0.5);
     let blue = shadow(Unit::Pt, [7.0, 8.0, 9.0, 1.0], 1.0, 0.25);
     assert_eq!(got, [None, Some(with_y(blue)), Some(with_y(em))]);
+}
+
+/// An inner shadow stored on `.self` (pasted CSS may put it there) stays
+/// when the outer one is ticked; a `none` that takes off the theme's shadow
+/// of another state stays too.
+#[test]
+fn shadows_of_the_other_kind_and_states() {
+    let set = |raw: &[u8], v: &theme::Value| {
+        theme::with_local_prop(raw, SELF, NORMAL, prop::BOX_SHADOW, Some(v))
+    };
+    let outer = shadow(Unit::Pt, [3.0; 4], 0.0, 1.0);
+    let mut inside = outer.clone();
+    if let theme::Value::Shadow { inset, .. } = &mut inside {
+        *inset = true;
+    }
+    let raw = with_shadow(None, &set(&[], &inside), 0, true);
+    assert_eq!(shadow_of(None, &raw, 1).0, Some(inside), "inner");
+    assert!(shadow_of(None, &raw, 0).0.is_some(), "outer");
+
+    const HOVER: u32 = 2;
+    let mut th = theme::Theme::default();
+    let rules = th.styles.entry((0, String::new())).or_default();
+    rules.entry((SELF, HOVER)).or_default().insert(122, outer);
+    let raw = set(&[], &theme::Value::None);
+    let kept = without_idle_none(Some(&th), &raw);
+    let look = th.resolve(&ObjectStyle::parse(&kept), SELF, HOVER);
+    assert_eq!(look.get(&122), Some(&theme::Value::None));
 }

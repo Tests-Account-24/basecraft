@@ -1335,11 +1335,15 @@ pub fn wrap_runs_split(
     let width = b.bounds.right - b.bounds.left;
     let mut lines: Vec<Vec<(usize, char)>> = vec![vec![]];
     let mut w = 0.0;
+    // The last place inside the current line where it may break, after this
+    // character: looked for once, however long a word is.
+    let mut cut: Option<usize> = None;
     for (ri, r) in b.runs.iter().enumerate() {
         for c in r.text.chars() {
             if c == '\r' || c == '\n' {
                 lines.push(vec![]);
                 w = 0.0;
+                cut = None;
                 continue;
             }
             if c.is_control() {
@@ -1350,11 +1354,13 @@ pub fn wrap_runs_split(
             // in a box made to its width loses its last character to the
             // rounding of another version of the font.
             let play = if wide(c) { 0.5 } else { 1e-9 };
+            let line = lines.last().map_or(&[][..], Vec::as_slice);
+            if line.last().is_some_and(|l| breaks(l.1, c)) {
+                cut = Some(line.len() - 1);
+            }
             if b.wrap && c != ' ' && w + cw > width + play {
                 if let Some(line) = lines.last_mut()
-                    && let Some(p) = (0..line.len())
-                        .rev()
-                        .find(|&p| breaks(line[p].1, line.get(p + 1).map_or(c, |n| n.1)))
+                    && let Some(p) = cut.take()
                 {
                     let rest = line.split_off(p + 1);
                     w = rest.iter().map(|&(i, ch)| adv(&b.runs[i], ch)).sum();
@@ -2948,5 +2954,30 @@ mod tests {
         let tt = TrueType::parse(&data).unwrap();
         let glyphs = ['\u{1F5FF}', '\u{1F601}', '\u{1F603}', '\u{20001}', 'a'];
         assert_eq!(glyphs.map(|c| tt.glyph(c)), [0, 8, 0, 41, 0]);
+    }
+
+    /// A word of 200 000 letters in a wrapping text takes no longer for
+    /// each letter than a short one.
+    #[test]
+    fn a_very_long_word_wraps_quickly() {
+        let b = TextBlock {
+            bounds: Bounds {
+                top: 0.0,
+                left: 0.0,
+                bottom: 10.0,
+                right: 40.0,
+            },
+            runs: vec![Run::new(
+                &("ab ".to_string() + &"x".repeat(200_000)),
+                0,
+                10.0,
+            )],
+            align: Align::Left,
+            wrap: true,
+        };
+        let at = std::time::Instant::now();
+        let lines = wrap_runs(&b, |_, _| 5.0);
+        assert_eq!([lines[0].len(), lines[1].len()], [3, 200_000]);
+        assert!(at.elapsed().as_secs() < 5, "{:?}", at.elapsed());
     }
 }

@@ -297,8 +297,19 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
     };
     l.valign = p
         .enum_value(prop::VERTICAL_ALIGN)
-        .map_or(1, |v| v.clamp(0, 2) as u8);
+        .map_or(default_valign(style.object_type), |v| v.clamp(0, 2) as u8);
     l
+}
+
+/// The vertical alignment of an object whose style and theme give none:
+/// at the top for an edit box (LAY-08 §2.3, §2.6; PRN-02 F31, F35: fields
+/// of 40 and 60 points in two themes) and a text object (LAY-09 v1.9 §2.5,
+/// P14). 🔸 The other kinds were not measured: centred.
+pub fn default_valign(object_type: u32) -> u8 {
+    match object_type {
+        61 | 70 => 0,
+        _ => 1,
+    }
 }
 
 /// The centre line of side `i` (top, right, bottom, left) of the box

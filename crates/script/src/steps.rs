@@ -1108,11 +1108,20 @@ impl Engine {
             // revert on error says; the detail names this step (§2.10, X42,
             // X46).
             COMMIT_TRANSACTION => (|| {
-                // Other files are written now, before this one: the block
-                // is reverted when one cannot be. 🔸 The detail then says why
-                // too: of several files, some may be written already.
+                // Other files are written now, then this one if the block
+                // changed it: the block is reverted when one cannot be. 🔸 The
+                // detail then says why too: a file that could not be put back.
                 let r = self.commit(host).map_err(|c| (c, String::new()));
-                if let Err((c, why)) = r.and_then(|()| host.save_external()) {
+                let was = self.transaction.as_ref().map(|t| &t.records);
+                let own = was.into_iter().flatten().any(|(id, was)| {
+                    let now = host.db().table(*id);
+                    now.is_some_and(|t| t.records.stamp() != was.stamp())
+                });
+                let save = |()| match own {
+                    true => host.save_all(&[]),
+                    false => host.save_external(),
+                };
+                if let Err((c, why)) = r.and_then(save) {
                     let Some(level) = self.revert_transaction(host) else {
                         return Err(c);
                     };

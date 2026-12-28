@@ -579,7 +579,8 @@ mod tests {
         };
         let ((size, width), (twice, wide)) = (name(100), name(200));
         assert_eq!(twice, 2.0 * size);
-        assert!((wide - 2.0 * width).abs() < 2.0, "{width} {wide}");
+        // (Each glyph is as wide as whole pixels.)
+        assert!((wide - 2.0 * width).abs() < 3.0, "{width} {wide}");
     }
 
     #[test]
@@ -587,6 +588,75 @@ mod tests {
         let texts = texts(&preview(2));
         let n = |s: &str| texts.iter().filter(|t| *t == s).count();
         assert_eq!((n("\u{2022}".repeat(7).as_str()), n("hunter2")), (6, 0));
+    }
+
+    /// A hidden group's field, a hidden portal's rows and a hidden chart
+    /// leave nothing, as if they were not on the layout.
+    #[test]
+    fn what_a_hidden_object_holds_does_not_show() {
+        use fmp12::layouts::{Bounds, LayoutObject, kind};
+        // The three hidden, shown, or taken off the layout.
+        let page = |hidden: bool, kept: bool| {
+            let mut app = people(2);
+            let d = app.doc.as_mut().unwrap();
+            let names = fmp12::calc::FileNames::load(&d.file).unwrap();
+            let one = fmp12::calc::compile("1", 0, &names).unwrap().tokens;
+            let objects = &mut d.layouts[app.layout].objects;
+            let at = |left: f64| Bounds {
+                top: 55.0,
+                left,
+                bottom: 95.0,
+                right: left + 100.0,
+            };
+            let group = LayoutObject {
+                id: 20,
+                kind: fmstore::layouts::OBJ_GROUP,
+                bounds: at(5.0),
+                ..Default::default()
+            };
+            // The city, not a set of boxes.
+            let mut inner = objects[0].clone();
+            inner.field = objects[5].field;
+            (inner.id, inner.parent) = (21, Some(20));
+            let theme = fmstore::charts::ChartTheme::basecraft_default();
+            let settings = fmstore::charts::Settings::default_block(&theme);
+            let frame = fmstore::layouts::Bounds {
+                left: 120.0,
+                top: 55.0,
+                right: 220.0,
+                bottom: 95.0,
+            };
+            let chart = fmstore::charts::Chart::new(frame, settings).unwrap();
+            let chart = LayoutObject {
+                id: 22,
+                bounds: at(120.0),
+                chart: Some(Box::new(chart)),
+                ..Default::default()
+            };
+            objects.extend([group, inner, chart]);
+            if hidden {
+                for o in objects.iter_mut() {
+                    if o.kind == kind::PORTAL || [20, 22].contains(&o.id) {
+                        o.hide = Some(one.clone());
+                    }
+                }
+            }
+            if !kept {
+                objects.retain(|o| o.id < 5);
+            }
+            app.mode = Some(crate::Mode::Preview);
+            let mut h = crate::ui_tests::harness_for(app);
+            h.run_steps(3);
+            h
+        };
+        let [shown, hidden, gone] =
+            [(false, true), (true, true), (true, false)].map(|(hidden, kept)| page(hidden, kept));
+        let shown_texts = texts(&shown);
+        let cities = shown_texts.iter().filter(|t| *t == "Oslo").count();
+        assert_eq!(cities, 2 + 4, "{shown_texts:?}");
+        assert!(seen(&shown).len() > seen(&gone).len());
+        assert_eq!(texts(&hidden), texts(&gone));
+        assert_eq!(seen(&hidden).len(), seen(&gone).len());
     }
 
     /// A part's borders show in Form view, and around each body in List view,

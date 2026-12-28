@@ -236,7 +236,9 @@ fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: 
     l.fonts = th.fonts.clone();
     l.valign = p
         .enum_value(prop::VERTICAL_ALIGN)
-        .map_or(1, |v| v.clamp(0, 2) as u8);
+        .map_or(print::look::default_valign(style.object_type), |v| {
+            v.clamp(0, 2) as u8
+        });
     if state == NORMAL && has_state(style, PLACEHOLDER) {
         l.placeholder = Some(resolve_in(theme, style, PLACEHOLDER).color);
     }
