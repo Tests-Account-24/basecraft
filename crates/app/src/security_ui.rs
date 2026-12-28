@@ -2760,7 +2760,8 @@ mod tests {
     #[test]
     fn a_script_of_one_account_step_is_saved() {
         let p = on_disk("steps", false);
-        let steps: [(_, fn(&Security) -> bool); 6] = [
+        type Done = fn(&Security) -> bool;
+        let steps: [(_, Done); 6] = [
             (step(134, "dave", "Été-€1", false), |s| {
                 s.account_named("dave")
                     .is_some_and(|a| a.check_password("Été-€1"))
