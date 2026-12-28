@@ -2219,7 +2219,7 @@ impl Paster<'_> {
                     .map(|s| (crate::merge::pasted(self.file, own, flags, &data(s)), *s))
                     .collect::<Vec<_>>();
                 NewObject {
-                    styled: self.pasted_runs(o, &text, &runs)?,
+                    styled: self.pasted_runs(&text, &runs)?,
                     text: Some(text),
                     ..record.into()
                 }
@@ -2406,11 +2406,9 @@ impl Paster<'_> {
     }
 
     /// LAY-04 v1.7 §2.12: the runs of a pasted text: its `Style`s (`runs`,
-    /// each with its text; not used when they are not all of `text`), then
-    /// the [`xmlcopy::CSS_RUNS`] of its `LocalCSS` where no run says else.
+    /// each with its text; not used when they are not all of `text`).
     fn pasted_runs(
         &mut self,
-        o: &Element,
         text: &str,
         runs: &[(String, &Element)],
     ) -> Result<Option<layouts::StyledText>, ClipError> {
@@ -2447,27 +2445,6 @@ impl Paster<'_> {
                 st.chars.push((start, c));
             }
         }
-        let css = kid(o, "LocalCSS").map(Element::text).unwrap_or_default();
-        for (_, decls) in xmlcopy::parse_local_css(&css)
-            .iter()
-            .filter(|r| r.0 == (1, 1))
-        {
-            for (a, k, v) in xmlcopy::CSS_RUNS {
-                // Any highlight is the one yellow, but for `none`.
-                let any =
-                    |v: &str| k.contains("highlight") && xmlcopy::parse_css_color(v).is_some();
-                let on = |d: &(String, String)| d.0 == k && (d.1 == v || any(&d.1));
-                if decls.iter().any(on) {
-                    let all = 0..text.chars().count();
-                    st.apply_chars(all, CharStyle::plain(12, [0, 0, 0, 255]), |c| {
-                        // What a run sets, it keeps.
-                        if !c.has(a.mask) {
-                            c.set_attr(a, true)
-                        }
-                    });
-                }
-            }
-        }
         Ok(layouts::StyledText::of(&st))
     }
 
@@ -2483,7 +2460,7 @@ impl Paster<'_> {
 
     /// LAY-04 v1.2 §2.6: `LocalCSS` rules into `s`'s override blocks:
     /// the [`xmlcopy::CSS_COLORS`], the [`xmlcopy::CSS_TEXT`], sizes,
-    /// `box-shadow` (122, LAY-08 v1.3 §2.8) and
+    /// the [`xmlcopy::CSS_SHADOWS`] and
     /// `-fm-font-family(name,face)` (64, the face added to `19`); other
     /// declarations are left out. (1, 1) keeps 613.
     fn local_css(&mut self, css: &str, s: &mut ObjectStyle) -> Result<(), ClipError> {
@@ -2499,10 +2476,8 @@ impl Paster<'_> {
                     props.insert(t.0, Prop::Int(t.1));
                 } else if let Some(&(n, _)) = xmlcopy::CSS_LENGTHS.iter().find(|c| c.1 == k) {
                     props.extend(xmlcopy::css_length(n, &v).map(|p| (n, p)));
-                } else if k == "box-shadow" {
-                    if let Some(p) = xmlcopy::parse_css_shadow(&v) {
-                        props.insert(xmlcopy::PROP_BOX_SHADOW, p);
-                    }
+                } else if let Some(&(n, _)) = xmlcopy::CSS_SHADOWS.iter().find(|c| c.1 == k) {
+                    props.extend(xmlcopy::parse_css_shadow(n, &v).map(|p| (n, p)));
                 } else if k == "font-family"
                     && let Some(f) = v
                         .strip_prefix("-fm-font-family(")

@@ -1884,12 +1884,11 @@ impl App {
                 true,
             ));
         }
-        // APP-11 v1.1 §2.6: every Style command acts in Browse mode,
-        // checked afterwards; Layout mode has those an object can store.
+        // APP-11 v1.1 §2.6, LAY-04 v1.8 §2.12.1: every Style command acts
+        // in Browse and Layout mode, checked afterwards.
         let face = |fr: &str, en: &str, k: &str, a| {
             let c = is(&|c| c.has(a));
-            let face_on = is(&|c| c.faces.contains(&a));
-            checked(it(fr, en, k, face_on, Act::Fmt(Fmt::Face(a))), c)
+            checked(it(fr, en, k, on, Act::Fmt(Fmt::Face(a))), c)
         };
         let style = vec![
             cmd(

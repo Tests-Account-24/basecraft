@@ -191,6 +191,10 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- Layout mode: subscript, lowercase, title case and highlight work on fields and
+  buttons too, and are copied with the object's style. An unticked shadow keeps
+  its values in the file; editing one shadow value no longer changes the others,
+  nor the other selected objects' whole shadow.
 - Concealed fields print as bullets in PDFs and in Preview; their value was shown
   in clear.
 - PDFs: long field values wrap; pictures in container fields print, other files

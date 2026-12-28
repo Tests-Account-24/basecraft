@@ -17,7 +17,9 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use fmp12::graph::SortKey;
 use fmp12::layouts::{Bounds, Layout, LayoutObject, Part, anchor, field_flags, part};
 use fmp12::scripts::SortOrder;
-use fmp12::theme::{self, Length, NORMAL, ObjectStyle, PropsExt, Rgba, SELF, TEXT, Unit, prop};
+use fmp12::theme::{
+    self, INNER_BORDER, Length, NORMAL, ObjectStyle, PropsExt, Rgba, SELF, TEXT, Unit, prop,
+};
 
 use crate::Doc;
 use crate::i18n::tr;
@@ -382,25 +384,37 @@ impl Step {
 }
 
 /// APP-11 v1.1 §2.6: the faces Format › Style sets on an object in
-/// Layout mode (FORMAT.md §12): the property, its value on and off
-/// (`None`: the property removed, its normal value not being known).
-// ponytail: lowercase, title case, subscript and highlight have no known
-// object property (🔸): a text object has them as runs over all its text
-// (LAY-04 v1.7 §2.12), the other kinds do not (greyed).
-const LAYOUT_FACES: [(fmstore::styled::Attr, u32, i64, Option<i64>); 11] = {
+/// Layout mode (FORMAT.md §12, LAY-04 v1.8 §2.12.1): the property, its
+/// value on and off (`None`: the property removed, its normal value not
+/// being known).
+// ponytail: without that value (🔸 condense, extend, small caps,
+// highlight) one inherited from the theme or the named style cannot be
+// taken off a field or a button; a text object's runs override it.
+static LAYOUT_FACES: [(fmstore::styled::Attr, u32, theme::Value, Option<i64>); 15] = {
     use fmstore::styled::attr;
+    use theme::Value::{Color, Enum};
+    const YELLOW: Rgba = Rgba {
+        r: 1.0,
+        g: 1.0,
+        b: 0.0,
+        a: 1.0,
+    };
     [
-        (attr::BOLD, prop::FONT_WEIGHT, 2, Some(1)),
-        (attr::ITALIC, prop::FONT_STYLE, 2, Some(1)),
-        (attr::UNDERLINE, prop::UNDERLINE, 1, Some(0)),
-        (attr::WORD_UNDERLINE, prop::UNDERLINE, 2, Some(0)),
-        (attr::DOUBLE_UNDERLINE, prop::UNDERLINE, 3, Some(0)),
-        (attr::CONDENSE, prop::FONT_STRETCH, 3, None),
-        (attr::EXTEND, prop::FONT_STRETCH, 2, None),
-        (attr::STRIKE, prop::STRIKETHROUGH, 1, Some(0)),
-        (attr::SMALL_CAPS, prop::FONT_VARIANT, 2, None),
-        (attr::UPPER, prop::TEXT_TRANSFORM, 3, Some(1)),
-        (attr::SUPER, prop::GLYPH_VARIANT, 2, None),
+        (attr::BOLD, prop::FONT_WEIGHT, Enum(2), Some(1)),
+        (attr::ITALIC, prop::FONT_STYLE, Enum(2), Some(1)),
+        (attr::UNDERLINE, prop::UNDERLINE, Enum(1), Some(0)),
+        (attr::WORD_UNDERLINE, prop::UNDERLINE, Enum(2), Some(0)),
+        (attr::DOUBLE_UNDERLINE, prop::UNDERLINE, Enum(3), Some(0)),
+        (attr::CONDENSE, prop::FONT_STRETCH, Enum(3), None),
+        (attr::EXTEND, prop::FONT_STRETCH, Enum(2), None),
+        (attr::STRIKE, prop::STRIKETHROUGH, Enum(1), Some(0)),
+        (attr::SMALL_CAPS, prop::FONT_VARIANT, Enum(2), None),
+        (attr::HIGHLIGHT, prop::HIGHLIGHT_COLOR, Color(YELLOW), None),
+        (attr::UPPER, prop::TEXT_TRANSFORM, Enum(3), Some(1)),
+        (attr::LOWER, prop::TEXT_TRANSFORM, Enum(4), Some(1)),
+        (attr::TITLE, prop::TEXT_TRANSFORM, Enum(2), Some(1)),
+        (attr::SUPER, prop::GLYPH_VARIANT, Enum(2), Some(1)),
+        (attr::SUB, prop::GLYPH_VARIANT, Enum(3), Some(1)),
     ]
 };
 
@@ -640,10 +654,6 @@ pub struct Designer {
     pub open_addons: bool,
     /// Inspector property last edited: consecutive edits make one undo step.
     touched: Option<&'static str>,
-    /// LAY-08 §2.8: an object's outer (0) or inner (1) shadow when it was
-    /// unticked, given back when ticked again. FileMaker keeps them in the
-    /// file (`-fm-box-shadow-persist`), under a number no spec gives.
-    shadows_kept: BTreeMap<(u64, usize), print::look::Shadow>,
     /// Display names of the named styles seen in the file (CSS name → name).
     displays: BTreeMap<String, String>,
     /// Fonts of the file's font catalog: (index = id − 128, family).
@@ -820,6 +830,127 @@ pub(crate) fn local_changes(style_raw: &[u8]) -> (bool, bool) {
     (own, any)
 }
 
+/// The property of the outer (`i` 0) or inner (1) shadow an object of style
+/// `raw` draws, and the values it keeps while unticked (LAY-08 v1.3.1
+/// §2.8.1).
+fn shadow_of(
+    theme: Option<&theme::Theme>,
+    raw: &[u8],
+    i: usize,
+) -> (Option<theme::Value>, Option<theme::Value>) {
+    let none = theme::Theme::default();
+    let (theme, style) = (theme.unwrap_or(&none), ObjectStyle::parse(raw));
+    let [own, inner] = [SELF, INNER_BORDER].map(|e| theme.resolve(&style, e, NORMAL));
+    let kept = [&own, &inner][i].get(&prop::BOX_SHADOW_PERSIST).cloned();
+    let kept =
+        kept.filter(|v| matches!(v, theme::Value::Shadow { inset, .. } if *inset == (i == 1)));
+    (print::look::shadow_prop(&own, &inner, i).cloned(), kept)
+}
+
+/// Style `raw` without a `box-shadow: none` that takes nothing off: it is
+/// not stored (LAY-08 v1.3.1 §2.8.1).
+pub(crate) fn without_idle_none(theme: Option<&theme::Theme>, raw: &[u8]) -> Vec<u8> {
+    let mut raw = raw.to_vec();
+    for e in [SELF, INNER_BORDER] {
+        let local = ObjectStyle::parse(&raw).local;
+        let own = local
+            .get(&(e, NORMAL))
+            .and_then(|p| p.get(&prop::BOX_SHADOW));
+        if own != Some(&theme::Value::None) {
+            continue;
+        }
+        let less = theme::with_local_prop(&raw, e, NORMAL, prop::BOX_SHADOW, None);
+        if [0, 1]
+            .iter()
+            .all(|&i| shadow_of(theme, &less, i).0 == shadow_of(theme, &raw, i).0)
+        {
+            raw = less;
+        }
+    }
+    raw
+}
+
+/// Style `raw` with its outer (`i` 0) or inner (1) shadow ticked, with the
+/// values it kept, or unticked, its values kept.
+fn with_shadow(theme: Option<&theme::Theme>, raw: &[u8], i: usize, on: bool) -> Vec<u8> {
+    let (drawn, kept) = shadow_of(theme, raw, i);
+    if drawn.is_some() == on {
+        return raw.to_vec();
+    }
+    let set =
+        |raw: &[u8], p, v| theme::with_local_prop(raw, [SELF, INNER_BORDER][i], NORMAL, p, Some(v));
+    let Some(drawn) = drawn else {
+        // Ticked for the first time: all 0, black, opacity 100.
+        let zero = Length {
+            value: 0.0,
+            unit: Unit::Pt,
+        };
+        let first = theme::Value::Shadow {
+            inset: i == 1,
+            color: rgba(Color32::BLACK),
+            x: zero,
+            y: zero,
+            blur: zero,
+            spread: zero,
+        };
+        return set(raw, prop::BOX_SHADOW, &kept.unwrap_or(first));
+    };
+    let raw = set(raw, prop::BOX_SHADOW_PERSIST, &drawn);
+    without_idle_none(theme, &set(&raw, prop::BOX_SHADOW, &theme::Value::None))
+}
+
+/// Style `raw` with, of its shadow `i`, only the values that differ between
+/// `was` and `now`; one that draws none stays so (🔸 several objects).
+fn with_shadow_edit(
+    theme: Option<&theme::Theme>,
+    raw: &[u8],
+    i: usize,
+    was: &print::look::Shadow,
+    now: &print::look::Shadow,
+) -> Vec<u8> {
+    let Some(mut v) = shadow_of(theme, raw, i).0 else {
+        return raw.to_vec();
+    };
+    if let theme::Value::Shadow {
+        color,
+        x,
+        y,
+        blur,
+        spread,
+        ..
+    } = &mut v
+    {
+        for (l, was, now) in [
+            (x, was.x, now.x),
+            (y, was.y, now.y),
+            (blur, was.blur, now.blur),
+            (spread, was.spread, now.spread),
+        ] {
+            if was != now {
+                // The decimals typed, not the 32-bit float's.
+                *l = Length {
+                    value: (f64::from(now) * 1e4).round() / 1e4,
+                    unit: Unit::Pt,
+                };
+            }
+        }
+        let [r, g, b, a] = now.color;
+        if was.color[..3] != now.color[..3] {
+            *color = Rgba { r, g, b, ..*color };
+        }
+        if was.color[3] != a {
+            color.a = a;
+        }
+    }
+    theme::with_local_prop(
+        raw,
+        [SELF, INNER_BORDER][i],
+        NORMAL,
+        prop::BOX_SHADOW,
+        Some(&v),
+    )
+}
+
 fn handles(r: Rect) -> [Pos2; 8] {
     let (c, m) = (r.center(), r.min);
     let x = r.max;
@@ -924,7 +1055,6 @@ impl Designer {
             pending: None,
             open_addons: false,
             touched: None,
-            shadows_kept: BTreeMap::new(),
             displays,
             fonts,
             next_id,
@@ -1105,10 +1235,6 @@ impl Designer {
                 }
             }
         }
-        self.shadows_kept = std::mem::take(&mut self.shadows_kept)
-            .into_iter()
-            .map(|((id, i), s)| ((map.get(&id).map_or(id, |n| u64::from(*n)), i), s))
-            .collect();
     }
 
     /// Before an edit: what it changes is recorded once it is done.
@@ -4395,9 +4521,6 @@ impl Designer {
             }
         }
         let family = |f: &str| f.split(',').next().unwrap_or_default().trim().to_string();
-        let texts = self.text_targets();
-        let texts = texts.iter().filter_map(|id| self.object(*id));
-        let all_texts = texts.into_iter().all(|o| o.kind == kind::TEXT);
         let height = props.length(prop::LINE_HEIGHT);
         let cur = crate::textstyle::Current {
             chars,
@@ -4415,10 +4538,6 @@ impl Designer {
             size,
             rgb,
             valign: Some(lk.valign),
-            faces: match all_texts {
-                true => attr::ALL.to_vec(),
-                false => LAYOUT_FACES.iter().map(|f| f.0).collect(),
-            },
             part: part.is_some(),
         };
         let mut names: Vec<String> = self.fonts.iter().map(|f| family(&f.1)).collect();
@@ -4489,7 +4608,6 @@ impl Designer {
             Fmt::Size(s) => self.set_prop(ids, "size", prop::FONT_SIZE, size(*s)),
             Fmt::Grow(up) => self.set_prop(ids, "size", prop::FONT_SIZE, size(step(cur.size, *up))),
             // Below, over the runs.
-            Fmt::Face(m) if !cur.faces.contains(m) => return false,
             Fmt::Face(_) | Fmt::Plain => self.touch("face"),
             Fmt::Color([r, g, b]) => {
                 let v = theme::Value::Color(rgba(Color32::from_rgb(*r, *g, *b)));
@@ -4571,8 +4689,8 @@ impl Designer {
 
     /// LAY-04 v1.7 §2.12: face `m` on or off on all of object `id`: its
     /// property, removed when off (or set to its normal value over a style
-    /// that has it); on a text, runs say what no known property can, the
-    /// others give way. Bold and italic also set the font's face.
+    /// that has it); on a text, the runs give way, or say what no known
+    /// value can. Bold and italic also set the font's face.
     fn set_face(
         &mut self,
         doc: &mut Doc,
@@ -4588,9 +4706,8 @@ impl Designer {
         let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
         let look =
             |o: &LayoutObject| look::resolve(theme.as_deref(), &ObjectStyle::parse(&o.style_raw));
-        let set = |o: &mut LayoutObject, p: u32, v: Option<i64>| {
-            let v = v.map(theme::Value::Enum);
-            o.style_raw = theme::with_local_prop(&o.style_raw, SELF, NORMAL, p, v.as_ref());
+        let set = |o: &mut LayoutObject, element, p, v: Option<&theme::Value>| {
+            o.style_raw = theme::with_local_prop(&o.style_raw, element, NORMAL, p, v);
         };
         let was = look(&o);
         let want = if on { m.face } else { 0 };
@@ -4598,11 +4715,15 @@ impl Designer {
         if let Some(p) = known().next().map(|f| f.1)
             && (on || own_faces(&was) & m.group != 0)
         {
-            let v = known().find(|f| on && f.0 == m).map(|f| f.2);
-            set(&mut o, p, v);
-            let normal = known().find_map(|f| f.3);
-            if v.is_none() && normal.is_some() && own_faces(&look(&o)) & m.group != 0 {
-                set(&mut o, p, normal);
+            let v = known().find(|f| on && f.0 == m).map(|f| &f.2);
+            set(&mut o, SELF, p, v);
+            // `.text`'s would show beside it, or instead of none.
+            set(&mut o, TEXT, p, None);
+            let normal = known().find_map(|f| f.3).map(theme::Value::Enum);
+            for element in [SELF, TEXT] {
+                if !on && normal.is_some() && own_faces(&look(&o)) & m.group != 0 {
+                    set(&mut o, element, p, normal.as_ref());
+                }
             }
         }
         let lk = look(&o);
@@ -4617,9 +4738,10 @@ impl Designer {
         {
             let (b, i) = (lk.bold, lk.italic);
             if !b && !i && plain.is_some_and(|p| same_family(&p, family)) {
-                set(&mut o, prop::FONT_FAMILY, None);
+                set(&mut o, SELF, prop::FONT_FAMILY, None);
             } else if let Some(n) = self.face_font(doc, family, b, i) {
-                set(&mut o, prop::FONT_FAMILY, Some(i64::from(n)));
+                let n = theme::Value::Enum(i64::from(n));
+                set(&mut o, SELF, prop::FONT_FAMILY, Some(&n));
             }
         }
         if o.kind == kind::TEXT

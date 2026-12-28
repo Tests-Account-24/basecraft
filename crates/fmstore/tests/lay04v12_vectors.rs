@@ -365,8 +365,9 @@ fn lay04v12_summary() {
 }
 
 /// LAY-08 v1.3 R40–R43: the shadows' text pasted and copied back the
-/// same; of an unticked shadow, `none` without the values it keeps; two
-/// shadows or a broken one are left out.
+/// same; an unticked shadow with the values it keeps, property 618 (v1.3.1
+/// §2.8.1: field 19 = 1, not inset, the colour, four lengths in points);
+/// two shadows or a broken one are left out.
 #[test]
 fn lay08_shadows() -> R {
     for (part, decl) in [
@@ -382,7 +383,11 @@ fn lay08_shadows() -> R {
         check(back == css, || format!("copied {back:?}, pasted {css:?}"))?;
     }
     let kept = "5pt 5pt 10pt 0pt rgba(0%,0%,0%,0.5)";
-    let none = rule("normal", "self", "box-shadow: none");
+    let none = rule(
+        "normal",
+        "self",
+        &format!("box-shadow: none;\n\t-fm-box-shadow-persist: {kept}"),
+    );
     for (decls, want) in [
         (
             format!("box-shadow: none; -fm-box-shadow-persist: {kept};"),
@@ -396,5 +401,23 @@ fn lay08_shadows() -> R {
         let back = copied_css(&f, l, o)?;
         check(back == want, || format!("{decls}: {back:?}"))?;
     }
+    let (mut f, [l, ..]) = file()?;
+    let css = rule("normal", "self", &format!("-fm-box-shadow-persist: {kept}"));
+    let o = pasted(&mut f, l, &css)?;
+    check(copied_css(&f, l, o)? == css, || "618 alone".into())?;
+    let Some(Prop::Other(p)) = style_of(&f, l, o)?.local.get(&618).cloned() else {
+        return Err("no 618".into());
+    };
+    let v = fmstore::layouts::Block::decode(&p)
+        .and_then(|b| b.block(19))
+        .ok_or("no field 19")?;
+    check((v.int(1), v.int(2)) == (Some(1), Some(0)), || {
+        format!("{v:?}")
+    })?;
+    let lengths = [4, 5, 6, 7].map(|n| v.block(n).map(|l| (l.float(1), l.int(2), l.int(3))));
+    let pt = |x| Some((Some(x), Some(6), Some(0)));
+    check(lengths == [pt(5.0), pt(5.0), pt(10.0), pt(0.0)], || {
+        format!("{lengths:?}")
+    })?;
     Ok(())
 }

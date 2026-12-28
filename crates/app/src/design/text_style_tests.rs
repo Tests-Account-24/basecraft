@@ -103,6 +103,8 @@ fn styles_on_a_whole_text_object() {
         ("minuscules", 32, "text-transform: lowercase;"),
         ("Nom propre", 48, "text-transform: capitalize;"),
         ("Gras", 256, "font-weight: bold;"),
+        ("Italique", 512, "font-style: italic;"),
+        ("Souligné", 1024, "-fm-underline: underline;"),
         (
             "Mettre en surbrillance",
             4096,
@@ -114,6 +116,7 @@ fn styles_on_a_whole_text_object() {
         assert!(menu_node(&mut app, &["Format", "Style", item]).1, "{item}");
         let o = object(&app, id).clone();
         assert_eq!(o.bounds.left, 200.0, "{item}");
+        assert!(o.text_runs.is_empty(), "{item}: the object's style only");
         let w = o.bounds.right - o.bounds.left;
         assert!(w > 50.0 && w < 150.0, "{item} fitted: {w}");
         let xml = copied(&app);
@@ -175,8 +178,7 @@ fn styles_on_a_whole_text_object() {
         assert!(faces(&xml).iter().all(|f| *f == (0, 0)), "{item}: {xml}");
         assert_eq!(xml.matches(": ").count(), 1, "{item}: {xml}");
     }
-    // A member of a group takes the place of another, stored one way or
-    // the other.
+    // A member of a group takes the place of another.
     for (item, bits) in [("MAJUSCULES", 16), ("minuscules", 32), ("MAJUSCULES", 16)] {
         app.run_item(&ctx, &["Format", "Style", item]);
         assert!(faces(&copied(&app)).iter().all(|f| f.1 == bits), "{item}");
@@ -604,4 +606,326 @@ fn everything_at_once_is_copied() {
     assert_eq!(local(n), local(&o), "{xml}");
     let runs = |o: &LayoutObject| styled_text(o).unwrap().chars;
     assert_eq!(runs(n), runs(&o), "{xml}");
+}
+
+/// LAY-04 v1.8 §2.12.1: the property and value of each style.
+const PROPERTIES: [(&str, u16, u32, i64); 9] = [
+    ("Gras", 256, 65, 2),
+    ("Italique", 512, 67, 2),
+    ("Souligné", 1024, 505, 1),
+    ("Petites Majuscules", 2, 68, 2),
+    ("Exposant", 4, 506, 2),
+    ("Indice", 8, 506, 3),
+    ("MAJUSCULES", 16, 75, 3),
+    ("minuscules", 32, 75, 4),
+    ("Nom propre", 48, 75, 2),
+];
+
+/// The local `.self` property `p` of object `id`.
+fn local(app: &App, id: u64, p: u32) -> Option<theme::Value> {
+    let local = ObjectStyle::parse(&object(app, id).style_raw).local;
+    local.get(&(SELF, NORMAL))?.get(&p).cloned()
+}
+
+/// A text, a field and a button, selected.
+fn three_kinds(app: &mut App) -> [u64; 3] {
+    let id = text(app);
+    let ds = app.designer.as_mut().unwrap();
+    let button = ds.add(LayoutObject {
+        kind: kind::BUTTON,
+        bounds: Bounds {
+            top: 300.0,
+            left: 20.0,
+            bottom: 330.0,
+            right: 120.0,
+        },
+        style_raw: new_style(80),
+        text: Some("Go".into()),
+        ..Default::default()
+    });
+    ds.select([id, 100, button]);
+    [id, 100, button]
+}
+
+/// LAY-04 v1.8 T41: every style is a property of a text, a field and a
+/// button; the file read again has it, with a property nothing here knows
+/// and the bytes of an object not touched; *Texte brut* takes it off.
+#[test]
+fn styles_are_properties_of_every_kind() {
+    crate::prefs::get();
+    crate::i18n::set_french(Some(true));
+    let ctx = egui::Context::default();
+    let mut app = layout_app();
+    let ids = three_kinds(&mut app);
+    // Property 999 of a form not decoded, field 14.
+    let odd = [0x0A, 0x07, 0x08, 0xE7, 0x07, 0x72, 0x02, 0x08, 0x05];
+    let mut raw = vec![0x0A, 0x11, 0x0A, 0x0F, 0x08, 1, 0x10, 1, 0x1A, 0x09];
+    raw.extend(odd);
+    raw.extend([0x18, 61]);
+    let ds = app.designer.as_mut().unwrap();
+    ds.object_mut(100).unwrap().style_raw = raw;
+    let whole = |app: &App| -> Vec<LayoutObject> {
+        let all = app.designer.as_ref().unwrap().layout.objects.iter();
+        all.filter(|o| !ids.contains(&o.id)).cloned().collect()
+    };
+    let others = whole(&reopened(&mut app));
+    assert!(!others.is_empty());
+    let yellow = theme::Value::Color(theme::Rgba {
+        r: 1.0,
+        g: 1.0,
+        b: 0.0,
+        a: 1.0,
+    });
+    let mut cases: Vec<_> = (PROPERTIES.iter())
+        .map(|c| (c.0, c.1, c.2, theme::Value::Enum(c.3)))
+        .collect();
+    cases.push(("Mettre en surbrillance", 4096, 609, yellow));
+    for (item, bits, p, v) in cases {
+        app.run_item(&ctx, &["Format", "Style", item]);
+        let back = reopened(&mut app);
+        for id in ids {
+            assert_eq!(local(&back, id, p).as_ref(), Some(&v), "{item} {id}");
+            assert_eq!(own_faces(&look_of(&back, id)), bits, "{item} {id}");
+        }
+        let raw = &object(&back, 100).style_raw;
+        assert!(raw.windows(odd.len()).any(|w| w == odd), "{item}");
+        assert_eq!(whole(&back), others, "{item}: the others' bytes");
+        app.run_item(&ctx, &["Format", "Style", "Texte brut"]);
+        for id in ids {
+            assert_eq!(local(&app, id, p), None, "{item} {id}");
+        }
+    }
+    crate::i18n::set_french(None);
+}
+
+/// A style of the theme (on `.self`, or on `.text`) is taken off a text, a
+/// field and a button by its command.
+#[test]
+fn an_inherited_style_is_taken_off() {
+    crate::prefs::get();
+    crate::i18n::set_french(Some(true));
+    let ctx = egui::Context::default();
+    for (item, bits, p, v) in PROPERTIES {
+        for element in [SELF, TEXT] {
+            let mut app = layout_app();
+            let ids = three_kinds(&mut app);
+            let tys = ids.map(|id| ObjectStyle::parse(&object(&app, id).style_raw).object_type);
+            let number = app.designer.as_ref().unwrap().layout.theme;
+            let themes = &mut app.doc.as_mut().unwrap().db.themes;
+            let th = themes.iter_mut().find(|t| t.number == number).unwrap();
+            for ty in tys {
+                let rules = th.styles.entry((ty, String::new())).or_default();
+                let own = rules.entry((element, NORMAL)).or_default();
+                own.insert(p, theme::Value::Enum(v));
+            }
+            for id in ids {
+                assert_eq!(own_faces(&look_of(&app, id)), bits, "{item} {id}");
+            }
+            app.run_item(&ctx, &["Format", "Style", item]);
+            // A text's runs say it.
+            let shown = |id: u64| {
+                let own = own_faces(&look_of(&app, id));
+                let runs = object(&app, id).char_runs();
+                runs.first().map_or(own, |r| r.1.faces(own))
+            };
+            assert_eq!(shown(ids[0]), 0, "{item} {element} text");
+            // 68's normal value is not known (🔸).
+            if p != 68 {
+                assert_eq!(ids.map(shown), [0; 3], "{item} {element}");
+            }
+        }
+    }
+    crate::i18n::set_french(None);
+}
+
+/// Files BaseCraft wrote before LAY-04 v1.8 have lowercase, title case,
+/// subscript and highlight as one run over the text, FileMaker's pasted
+/// ones mask `7FB7` with face 2 or 4: drawn, and taken off by the menu.
+#[test]
+fn styles_stored_as_whole_runs() {
+    use fmstore::styled::{CharStyle, Styled};
+    crate::prefs::get();
+    crate::i18n::set_french(Some(true));
+    let ctx = egui::Context::default();
+    for (item, m, bits) in [
+        ("minuscules", mask::UPPER, face::LOWER),
+        ("Nom propre", mask::UPPER, face::TITLE),
+        ("Indice", mask::SUPER, face::SUB),
+        ("Mettre en surbrillance", mask::HIGHLIGHT, face::HIGHLIGHT),
+        ("Petites Majuscules", 0x7FB6, 2),
+        ("Exposant", 0x7FB6, 4),
+    ] {
+        let mut app = layout_app();
+        let id = text(&mut app);
+        let mut st = Styled::plain("Alpha Beta Gamma");
+        st.chars = vec![(0, CharStyle::new(m, 0, bits, 16, [0, 0, 0, 255]))];
+        let o = app.designer.as_mut().unwrap().object_mut(id).unwrap();
+        set_styled_text(o, st);
+        let runs = object(&app, id).text_runs.clone();
+        let mut back = reopened(&mut app);
+        assert_eq!(object(&back, id).text_runs, runs, "{item}");
+        let shown = |app: &App| object(app, id).char_runs()[0].1.faces(0);
+        assert_eq!(shown(&back), bits, "{item}");
+        let [(_, size, up, yellow)] = &drawn(&back, id)[..] else {
+            panic!("{item}: one piece");
+        };
+        let script = [face::SUPER, face::SUB].contains(&bits);
+        assert_eq!(*size < 12.0, script, "{item}: {size}");
+        assert_eq!((*up, *yellow), (bits == 4, bits == 4096), "{item}");
+        back.designer.as_mut().unwrap().select([id]);
+        assert!(menu_node(&mut back, &["Format", "Style", item]).1, "{item}");
+        back.run_item(&ctx, &["Format", "Style", item]);
+        let o = object(&back, id);
+        let left = o.char_runs().first().map_or(0, |r| r.1.faces(0));
+        assert_eq!((left, own_faces(&look_of(&back, id))), (0, 0), "{item}");
+    }
+    crate::i18n::set_french(None);
+}
+
+/// Copy Object Style and Format Painter carry every face from a text to a
+/// field.
+#[test]
+fn the_painter_carries_every_face() {
+    let ctx = egui::Context::default();
+    let mut app = layout_app();
+    let id = text(&mut app);
+    for a in attr::ALL {
+        app.designer.as_mut().unwrap().select([id]);
+        app.format_any(&ctx, &crate::textstyle::Fmt::Plain);
+        app.format_any(&ctx, &crate::textstyle::Fmt::Face(a));
+        let ds = app.designer.as_mut().unwrap();
+        ds.copy_style();
+        ds.select([100]);
+        ds.paste_style();
+        assert_eq!(own_faces(&look_of(&app, 100)), a.face, "{a:?} pasted");
+        let ds = app.designer.as_mut().unwrap();
+        ds.revert_style();
+        ds.select([id]);
+        ds.toggle_painter();
+        let at = rect_of(&ds.layout.absolute(ds.object(100).unwrap())).center();
+        ds.press(at, false, false, false, None);
+        assert_eq!(own_faces(&look_of(&app, 100)), a.face, "{a:?} painted");
+    }
+}
+
+/// `x y blur spread` and the opacity of a shadow.
+fn shadow(unit: Unit, v: [f64; 4], blue: f32, a: f32) -> theme::Value {
+    let [x, y, blur, spread] = v.map(|value| Length { value, unit });
+    theme::Value::Shadow {
+        inset: false,
+        color: theme::Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: blue,
+            a,
+        },
+        x,
+        y,
+        blur,
+        spread,
+    }
+}
+
+/// LAY-08 v1.3.1 §2.8.1: unticked, a shadow leaves property 618 only, in
+/// the file too, and comes back from there; over the theme's it needs
+/// `none`; pasted, `none` stays only there.
+#[test]
+fn an_unticked_shadow_is_property_618() {
+    let _one = crate::fmclip::tests::ONE.lock();
+    let mut app = layout_app();
+    let id = text(&mut app);
+    let v = shadow(Unit::Em, [0.5, 0.5, 1.0, 0.0], 0.0, 0.5);
+    let ds = app.designer.as_mut().unwrap();
+    ds.set_prop(&[id], "shadow", prop::BOX_SHADOW, Some(v.clone()));
+    let tick = |app: &mut App, on: bool| {
+        let doc = app.doc.as_ref().unwrap();
+        let ds = app.designer.as_mut().unwrap();
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &ds.layout).map(|t| t.into_owned());
+        ds.set_styles(&[id], "shadow", |s| with_shadow(theme.as_ref(), s, 0, on));
+    };
+    let pair = |app: &App| (local(app, id, 122), local(app, id, 618));
+    tick(&mut app, false);
+    assert_eq!(pair(&app), (None, Some(v.clone())));
+    let mut back = reopened(&mut app);
+    assert_eq!(pair(&back), (None, Some(v.clone())), "from the file");
+    tick(&mut back, true);
+    assert_eq!(pair(&back), (Some(v.clone()), Some(v.clone())));
+    // Pasted as FileMaker copies it just unticked (R43).
+    let paste = |app: &mut App| -> u64 {
+        let xml = copied(app);
+        let kept = "-fm-box-shadow-persist:";
+        assert!(xml.contains(kept), "{xml}");
+        let xml = xml.replace(kept, &format!("box-shadow: none;\n\t{kept}"));
+        let (ds, d) = (app.designer.as_mut().unwrap(), app.doc.as_ref().unwrap());
+        assert_eq!(crate::fmclip::paste_layout(ds, d, &xml), 1);
+        *ds.sel.first().unwrap()
+    };
+    let new = paste(&mut app);
+    assert_eq!(local(&app, new, 122), None);
+    assert_eq!(local(&app, new, 618), Some(v.clone()));
+    // The theme has one.
+    app.designer.as_mut().unwrap().select([id]);
+    let number = app.designer.as_ref().unwrap().layout.theme;
+    let themes = &mut app.doc.as_mut().unwrap().db.themes;
+    let th = themes.iter_mut().find(|t| t.number == number).unwrap();
+    let rules = th.styles.entry((70, String::new())).or_default();
+    let own = rules.entry((SELF, NORMAL)).or_default();
+    own.insert(122, shadow(Unit::Pt, [1.0; 4], 0.0, 1.0));
+    assert!(look_of(&app, id).fx.shadows[0].is_some());
+    tick(&mut app, false);
+    assert_eq!(local(&app, id, 122), Some(theme::Value::None));
+    assert!(look_of(&app, id).fx.shadows[0].is_none());
+    let new = paste(&mut app);
+    assert_eq!(local(&app, new, 122), Some(theme::Value::None));
+}
+
+/// One value typed in the shadow's panel with three objects selected: the
+/// others' other values stay, em lengths in em; one without a shadow has
+/// none.
+#[test]
+fn one_shadow_value_edited() {
+    let mut app = layout_app();
+    let ids = three_kinds(&mut app);
+    let em = shadow(Unit::Em, [0.5, 0.25, 1.0, 0.0], 0.0, 0.5);
+    let blue = shadow(Unit::Pt, [7.0, 8.0, 9.0, 1.0], 1.0, 0.25);
+    let ds = app.designer.as_mut().unwrap();
+    ds.set_prop(&ids[2..], "a", prop::BOX_SHADOW, Some(em));
+    ds.set_prop(&ids[1..2], "b", prop::BOX_SHADOW, Some(blue));
+    let mut h = crate::ui_tests::harness_for(app);
+    h.run_steps(3);
+    // The panel shows the button, the last object added.
+    h.get_by_label(tr("Appearance")).click();
+    h.run_steps(3);
+    let t = panes::t;
+    h.get_all_by_label(t("Pencil")).next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, t("Vertical offset"))
+        .set_value_accesskit(4.0);
+    h.run_steps(3);
+    let got = ids.map(|id| local(h.state(), id, 122));
+    let y = Length {
+        value: 4.0,
+        unit: Unit::Pt,
+    };
+    let with_y = |v: theme::Value| match v {
+        theme::Value::Shadow {
+            inset,
+            color,
+            x,
+            blur,
+            spread,
+            ..
+        } => theme::Value::Shadow {
+            inset,
+            color,
+            x,
+            y,
+            blur,
+            spread,
+        },
+        v => v,
+    };
+    let em = shadow(Unit::Em, [0.5, 0.25, 1.0, 0.0], 0.0, 0.5);
+    let blue = shadow(Unit::Pt, [7.0, 8.0, 9.0, 1.0], 1.0, 0.25);
+    assert_eq!(got, [None, Some(with_y(blue)), Some(with_y(em))]);
 }

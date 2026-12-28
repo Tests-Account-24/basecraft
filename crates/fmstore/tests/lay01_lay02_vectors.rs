@@ -12,13 +12,13 @@ use std::collections::BTreeMap;
 use fmstore::header::Header;
 use fmstore::layouts::{
     Block, Bounds, CharStyle, DISPLAY_CALENDAR, DISPLAY_CHECKBOX, DISPLAY_DROPDOWN, DISPLAY_EDIT,
-    DISPLAY_POPUP, DISPLAY_RADIO, FACE_BOLD, FACE_ITALIC, FACE_UNDERLINE, IN_PORTAL, Kind, NewKind,
-    NewObject, OBJ_BUTTON, OBJ_FIELD, OBJ_FLAGS, OBJ_LINE, OBJ_PORTAL, OBJ_RECTANGLE, OBJ_TEXT,
-    ObjectEdit, PART_BODY, Part, Place, STYLE_ALL, StyledText, TreeNode, Value, add_object,
-    button_record, create_layout, create_layout_folder, create_layout_separator, delete_objects,
-    edit_objects, field_record, layout_number, portal_record, read_layout_header, read_layout_list,
-    read_layout_tree, read_layouts, read_objects, read_themes, set_layout_theme, set_layout_width,
-    set_object_bounds, set_parts, shape_record, text_record,
+    DISPLAY_POPUP, DISPLAY_RADIO, IN_PORTAL, Kind, NewKind, NewObject, OBJ_BUTTON, OBJ_FIELD,
+    OBJ_FLAGS, OBJ_LINE, OBJ_PORTAL, OBJ_RECTANGLE, OBJ_TEXT, ObjectEdit, PART_BODY, Part, Place,
+    STYLE_ALL, StyledText, TreeNode, Value, add_object, button_record, create_layout,
+    create_layout_folder, create_layout_separator, delete_objects, edit_objects, field_record,
+    layout_number, portal_record, read_layout_header, read_layout_list, read_layout_tree,
+    read_layouts, read_objects, read_themes, set_layout_theme, set_layout_width, set_object_bounds,
+    set_parts, shape_record, text_record,
 };
 use fmstore::scripts::{Calc, FieldRef, GoTo, ObjRef, SortEntry, go_to_record, perform_script};
 use fmstore::stream::FullKey;
@@ -1357,13 +1357,13 @@ const GREY: [u8; 4] = [0x28, 0x28, 0x28, 0xFF];
 
 /// X01–X03: styled texts.
 fn x01_x03() -> R {
-    // X01: `AB`, B bold.
+    // X01: `AB`, B with face 1 (pasted; not bold, LAY-04 v1.8 §2.12.1).
     let s = StyledText {
         text: "AB".into(),
         runs: vec![(0, 0), (1, 1)],
         styles: vec![
             CharStyle::new(0, 0, 0, 16, GREY),
-            CharStyle::new(STYLE_ALL, 0, FACE_BOLD, 16, GREY),
+            CharStyle::new(STYLE_ALL, 0, 1, 16, GREY),
         ],
     };
     let (f, id) = styled(&s)?;
@@ -1734,9 +1734,7 @@ fn x12() -> R {
 /// X13–X14: `AB`, B with face 2 / 4 / 3, then each bit from 8 to 16384:
 /// style 1's face is stored as given, mask `7FB7`, and read back.
 fn x13_x14() -> R {
-    let faces = [FACE_ITALIC, FACE_UNDERLINE, FACE_BOLD | FACE_ITALIC]
-        .into_iter()
-        .chain((3..15).map(|b| 1u16 << b));
+    let faces = [2, 4, 3].into_iter().chain((3..15).map(|b| 1u16 << b));
     for face in faces {
         let s = StyledText {
             text: "AB".into(),

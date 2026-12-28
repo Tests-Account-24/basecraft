@@ -227,6 +227,7 @@ fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: 
         .iter()
         .any(|x| x.enum_value(prop::FONT_STYLE) == Some(2));
     l.faces = print::look::text_faces(&p, &text);
+    l.fx.highlight = print::look::highlight(&p, &text).unwrap_or(print::look::YELLOW);
     l.spacing = print::look::line_spacing(&p, &text, font_size, LEADING);
     l.family = text
         .enum_value(prop::FONT_FAMILY)
@@ -485,10 +486,11 @@ impl Look {
         st: engine::Styled,
     ) -> impl FnMut(&egui::Ui, &dyn egui::TextBuffer, f32) -> std::sync::Arc<egui::Galley> + use<>
     {
-        use fmp12::layouts::face::{SMALL_CAPS, UPPERCASE};
+        use fmp12::layouts::face::{LOWERCASE, SMALL_CAPS, UPPERCASE};
+        const CASES: u16 = UPPERCASE | LOWERCASE | SMALL_CAPS;
         let h = [egui::Align::Min, egui::Align::Center, egui::Align::Max][self.align as usize];
         let lk = Look {
-            faces: self.faces & !(UPPERCASE | SMALL_CAPS),
+            faces: self.faces & !CASES,
             ..self.clone()
         };
         move |ui, buf, _| {
@@ -497,7 +499,7 @@ impl Look {
             let runs: Vec<(usize, CharStyle)> = fmp12::layouts::value_char_runs(&st)
                 .into_iter()
                 .map(|(p, mut c)| {
-                    c.face = c.face.map(|f| f & !UPPERCASE);
+                    c.face = c.face.map(|f| f & !CASES);
                     (p, c)
                 })
                 .collect();
@@ -639,7 +641,11 @@ impl Look {
                     Stroke::NONE
                 },
                 background: if on(face::HIGHLIGHT) {
-                    Color32::YELLOW
+                    let [r, g, b, a] = match st.over & face::HIGHLIGHT {
+                        0 => self.fx.highlight,
+                        _ => print::look::YELLOW,
+                    };
+                    self::color(fmp12::theme::Rgba { r, g, b, a })
                 } else {
                     Color32::TRANSPARENT
                 },

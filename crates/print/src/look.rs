@@ -43,7 +43,12 @@ pub struct Effects {
     pub shadows: [Option<Shadow>; 2],
     /// Border style per side: top, right, bottom, left.
     pub lines: [i64; 4],
+    /// The colour of the style's own highlight ([`highlight`]).
+    pub highlight: Color,
 }
+
+/// *Mettre en surbrillance*'s colour (LAY-04 v1.7 §2.12), a run's too.
+pub const YELLOW: Color = [1.0, 1.0, 0.0, 1.0];
 
 impl Default for Effects {
     fn default() -> Self {
@@ -51,6 +56,7 @@ impl Default for Effects {
             gradient: None,
             shadows: [None; 2],
             lines: [5; 4],
+            highlight: YELLOW,
         }
     }
 }
@@ -58,7 +64,7 @@ impl Default for Effects {
 impl Effects {
     /// From the resolved `.self` and `.inner_border` properties.
     pub fn of(own: &Props, inner: &Props, font_size: f64) -> Self {
-        let shadow = |p: &Props, want: bool| match p.get(&prop::BOX_SHADOW) {
+        let shadow = |i| match shadow_prop(own, inner, i) {
             Some(Value::Shadow {
                 inset,
                 color: c,
@@ -66,10 +72,10 @@ impl Effects {
                 y,
                 blur,
                 spread,
-            }) if *inset == want => {
+            }) => {
                 let pt = |l: &fmp12::theme::Length| (l.pt(font_size, 0.0) as f32).clamp(-1e3, 1e3);
                 Some(Shadow {
-                    inset: want,
+                    inset: *inset,
                     color: color(*c),
                     x: pt(x),
                     y: pt(y),
@@ -78,12 +84,6 @@ impl Effects {
                 })
             }
             _ => None,
-        };
-        // `none` on `.inner_border` (the Inspector's) goes over one on
-        // `.self`.
-        let inside = match inner.contains_key(&prop::BOX_SHADOW) {
-            true => shadow(inner, true),
-            false => shadow(own, true),
         };
         let point = |(x, y): (fmp12::theme::Length, fmp12::theme::Length)| {
             (x.pt(0.0, 1.0) as f32, y.pt(0.0, 1.0) as f32)
@@ -97,10 +97,24 @@ impl Effects {
                     end: point(g.end),
                     stops: g.stops.iter().map(|(p, c)| (*p, color(*c))).collect(),
                 }),
-            shadows: [shadow(own, false), inside],
+            shadows: [shadow(0), shadow(1)],
             lines: [0, 1, 2, 3].map(|i| own.enum_value(prop::BORDER_STYLE + i).unwrap_or(5)),
+            highlight: YELLOW,
         }
     }
+}
+
+/// The property that gives an object its outer (`i` 0) or inner (1)
+/// shadow, from the resolved `.self` and `.inner_border` properties.
+pub fn shadow_prop<'a>(own: &'a Props, inner: &'a Props, i: usize) -> Option<&'a Value> {
+    let own = own.get(&prop::BOX_SHADOW);
+    let v = match i {
+        0 => own,
+        // `none` on `.inner_border` (the Inspector's) goes over one on
+        // `.self`.
+        _ => inner.get(&prop::BOX_SHADOW).or(own),
+    };
+    v.filter(|v| matches!(v, Value::Shadow { inset, .. } if *inset == (i == 1)))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -269,6 +283,7 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
         .or_else(|| p.enum_value(prop::FONT_STYLE))
         == Some(2);
     l.faces = text_faces(&p, &text);
+    l.fx.highlight = highlight(&p, &text).unwrap_or(YELLOW);
     l.spacing = line_spacing(&p, &text, font_size, fmstore::pdf::LEADING);
     l.family = text
         .enum_value(prop::FONT_FAMILY)
@@ -350,11 +365,27 @@ pub fn text_faces(own: &Props, text: &Props) -> u16 {
             | is(prop::FONT_STRETCH, 2, face::EXTEND)
             | is(prop::FONT_STRETCH, 3, face::CONDENSE)
             | is(prop::FONT_VARIANT, 2, face::SMALL_CAPS)
+            | is(prop::TEXT_TRANSFORM, 2, face::UPPERCASE | face::LOWERCASE)
             | is(prop::TEXT_TRANSFORM, 3, face::UPPERCASE)
+            | is(prop::TEXT_TRANSFORM, 4, face::LOWERCASE)
             | is(prop::GLYPH_VARIANT, 2, face::SUPERSCRIPT)
+            | is(prop::GLYPH_VARIANT, 3, face::SUBSCRIPT)
             | if strike { face::STRIKETHROUGH } else { 0 }
     };
-    of(own) | of(text)
+    let (own_faces, text_faces) = (of(own), of(text));
+    // Of the choices that exclude each other, one: `.self`'s first, what
+    // Format › Style sets.
+    let groups = fmstore::styled::FACES.iter().map(|f| f.1);
+    let set = groups.filter(|g| own_faces & g != 0).fold(0, |m, g| m | g);
+    let mark = highlight(own, text).map_or(0, |_| face::HIGHLIGHT);
+    own_faces | text_faces & !set | mark
+}
+
+/// The highlight colour (property 609) an object's style sets on `.self`
+/// or `.text`.
+pub fn highlight(own: &Props, text: &Props) -> Option<Color> {
+    let of = |p: &Props| p.color(prop::HIGHLIGHT_COLOR).filter(|c| c.a > 0.0);
+    of(own).or_else(|| of(text)).map(color)
 }
 
 /// An object's line spacing, in lines: 1 when its style sets none. LAY-04

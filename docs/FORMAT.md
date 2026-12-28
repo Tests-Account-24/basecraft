@@ -1710,7 +1710,7 @@ written into a local style and read back from FileMaker's XML
 | 72 | line-height | length (`line` or `pt`) | ✅ |
 | 73 | block-progression | 2 rl, 3 lr | ✅ |
 | 74 | text-align | 1 left, 2 center, 3 right, 4 justify | ✅ |
-| 75 | text-transform | 1 none, 3 uppercase | 🔸 |
+| 75 | text-transform | 1 none 🔸, 2 capitalize, 3 uppercase, 4 lowercase | ✅ |
 | 100 | display | 2 block | ✅ |
 | 101–104 | padding-{top,right,bottom,left} | length | ✅ |
 | 105–108 | margin-{top,right,bottom,left} | length | ✅ |
@@ -1722,7 +1722,7 @@ written into a local style and read back from FileMaker's XML
 | 124 | vertical-align | 2 super | ✅ |
 | 504 | -fm-strikethrough | 0 off, other values on | ✅ |
 | 505 | -fm-underline | 0 none, 1 underline, 2 word-underline, 3 double-underline | ✅ |
-| 506 | -fm-glyph-variant | 2 superscript | ✅ |
+| 506 | -fm-glyph-variant | 1 normal 🔸, 2 superscript, 3 subscript | ✅ |
 | 509 | -fm-character-direction | 2 rtl | ✅ |
 | 512, 516, 612, 614, 615, 617 | -fm-use-default-appearance, -fm-override-with-classic, -fm-tategaki, -fm-borders-between-reps, -fm-borders-baseline, -fm-texty-field | bool | ✅ |
 | 602 | -fm-fill-effect | integer | ✅ |
@@ -1730,15 +1730,16 @@ written into a local style and read back from FileMaker's XML
 | 513 | -fm-icon | 2 down-arrow, 3 calendar, 5 radio, 6 modern-check | 🔸 |
 | 514 | -fm-icon-color | colour | ✅ |
 | 515 | -fm-tab-spacing | integer | 🔸 |
+| 609 | -fm-highlight-color | colour (the menu's: 1, 1, 0, 1) | ✅ |
 | 610 | -fm-portal-alt-background | bool | 🔸 |
 | 611 | -fm-text-vertical-align | 0 top, 1 center, 2 bottom | ✅ |
 | 616 | -fm-body-alt-background | bool | 🔸 |
+| 618 | -fm-box-shadow-persist | 19, the values an unticked shadow keeps | ✅ |
 | 619 | -fm-use-body-current-row-style | bool | 🔸 |
 | 620 | -fm-use-portal-current-row-style | bool | 🔸 |
 | 621 | -fm-icon-padding | length | ✅ |
 
-Unknown: 2 (field 14, icons), 510/511 (pairs), 613 (in every local style, 0),
-618 (a shadow on `.inner_border`).
+Unknown: 2 (field 14, icons), 510/511 (pairs), 613 (in every local style, 0).
 
 ### Object types
 

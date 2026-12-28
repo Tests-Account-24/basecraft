@@ -2447,8 +2447,8 @@ fn all_shapes(h: &Harness<'_, App>) -> Vec<egui::Shape> {
 /// The Inspector's *Outer shadow* and *Inner shadow* boxes store
 /// `box-shadow` on `.self` and `.inner_border`; the pencil opens the
 /// values (LAY-08 v1.3 §2.8: all 0, black, opacity 100 at first); Browse
-/// mode draws them around and in the field; unticked, `none` is stored,
-/// and ticked again the last values are back.
+/// mode draws them around and in the field; unticked, only the values kept
+/// are stored (v1.3.1 §2.8.1), and ticked again they are back.
 #[test]
 fn shadows_set_in_the_inspector_and_drawn() {
     use fmp12::theme::{INNER_BORDER, NORMAL, SELF, Value, prop};
@@ -2570,7 +2570,11 @@ fn shadows_set_in_the_inspector_and_drawn() {
     h.run_steps(3);
     h.get_by_label(t("Outer shadow")).click();
     h.run_steps(2);
-    assert_eq!(stored(&h, SELF), Some(Value::None));
+    assert_eq!(stored(&h, SELF), None);
+    let o = designer(&h).layout.objects.iter().find(|o| o.id == 100);
+    let own = fmp12::theme::ObjectStyle::parse(&o.unwrap().style_raw).local;
+    let kept = own[&(SELF, NORMAL)].get(&prop::BOX_SHADOW_PERSIST).cloned();
+    assert_eq!(values(kept), outer);
     assert!(inset(stored(&h, INNER_BORDER)));
     // R43: ticked again, the values are back.
     h.get_by_label(t("Outer shadow")).click();
