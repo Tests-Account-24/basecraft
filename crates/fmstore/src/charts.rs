@@ -1039,7 +1039,12 @@ impl Settings {
         self.byte(BYTE_THEME)
     }
 
+    /// The whole 32-bit word is written: a value not known may use the
+    /// other bytes.
     pub fn set_colour_theme(&mut self, i: u8) -> Result<(), ChartError> {
+        for at in BYTE_THEME - 3..BYTE_THEME {
+            self.put(at, 0)?;
+        }
         self.put(BYTE_THEME, i)
     }
 

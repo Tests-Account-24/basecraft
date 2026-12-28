@@ -814,8 +814,10 @@ fn chart_options(ui: &mut egui::Ui, s: &mut ch::Settings, kind: Kind) {
         let _ = s.set_shaded(shaded);
         let _ = s.set_three_d(three_d);
     }
-    // 🔸 The other positions of FileMaker's list are not known.
-    let themes = [(0, "FileMaker Colors"), (3, "Earth"), (5, "Pastel")];
+    // 🔸 *Couleur unie* is not offered: CHT-02 does not say how it is stored.
+    let themes: Vec<(u8, &str)> = (0..)
+        .zip(print::chart_themes::THEMES.map(|t| t.0))
+        .collect();
     if let Some(t) = chart_pick(ui, "Color scheme", s.colour_theme(), &themes) {
         let _ = s.set_colour_theme(t);
     }

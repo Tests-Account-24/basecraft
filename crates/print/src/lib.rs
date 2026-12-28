@@ -8,6 +8,7 @@
 //! groups in sort order, grand summaries once, the part options.
 
 pub mod chart;
+pub mod chart_themes;
 pub mod fonts;
 pub use engine::format;
 pub mod look;

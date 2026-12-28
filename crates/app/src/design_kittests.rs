@@ -552,6 +552,84 @@ fn chart_styles_are_set_and_drawn() {
     shot(&mut h, "cht_styles_layout");
 }
 
+/// CHT-02 v1.8 §2.9: Chart Setup lists the 20 colour themes by name; the
+/// one chosen is drawn, saved in byte 23 alone and shown again after the
+/// file is reopened. A byte not in the list shows as « — » and is kept.
+#[test]
+fn chart_colour_theme_chosen_saved_and_reopened() {
+    fn fills(s: &egui::Shape, out: &mut Vec<egui::Color32>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| fills(s, out)),
+            egui::Shape::Rect(r) => out.push(r.fill),
+            _ => {}
+        }
+    }
+    let drawn = |h: &Harness<'_, App>| {
+        let mut out = vec![];
+        let shapes = &h.output().shapes;
+        shapes.iter().for_each(|s| fills(&s.shape, &mut out));
+        // The first two colours of « Gray », one a series.
+        [0x19, 0x9B].map(|g| out.contains(&egui::Color32::from_gray(g)))
+    };
+    let shown = |h: &mut Harness<'_, App>| {
+        chart_setup(h, 1);
+        h.get_all_by_label("Styles").last().unwrap().click();
+        h.run_steps(2);
+        let list = h
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|n| n.accesskit_node().label().as_deref() == Some(tr("Color scheme")))
+            .unwrap();
+        (list.rect().center(), list.accesskit_node().value())
+    };
+    let mut h = charts_layout();
+    let before = chart_of(&h, 1).settings.unwrap().bytes;
+    assert_ne!(before[23], 7);
+    assert_ne!(drawn(&h), [true; 2]);
+    let (at, _) = shown(&mut h);
+    click_at(&mut h, at);
+    h.run_steps(2);
+    shot(&mut h, "cht_setup_themes");
+    h.get_all_by_role(egui::accesskit::Role::Button)
+        .rfind(|n| n.accesskit_node().label().as_deref() == Some(tr("Gray")))
+        .unwrap()
+        .click();
+    h.run_steps(2);
+    chart_done(&mut h);
+    assert_eq!(drawn(&h), [true; 2]);
+    save_layout(&mut h);
+    let out = crate::saved_bytes(h.state().doc.as_ref().unwrap(), None).unwrap();
+
+    let mut app = App::default();
+    app.open("charts".into(), out);
+    let mut h = layout_mode_in(harness_for(app));
+    let mut want = before;
+    want[23] = 7;
+    assert_eq!(chart_of(&h, 1).settings.unwrap().bytes, want);
+    assert_eq!(drawn(&h), [true; 2]);
+    assert_eq!(shown(&mut h).1.as_deref(), Some(tr("Gray")));
+    chart_done(&mut h);
+
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    let o = ds.layout.objects.iter_mut().find(|o| o.id == 1).unwrap();
+    o.chart.as_mut().unwrap().settings.as_mut().unwrap().bytes[20..24].fill(0xFF);
+    let before = chart_of(&h, 1);
+    let (at, value) = shown(&mut h);
+    assert_eq!(value.as_deref(), Some("—"));
+    chart_done(&mut h);
+    assert_eq!(chart_of(&h, 1), before);
+    // A theme chosen then replaces the whole word.
+    shown(&mut h);
+    click_at(&mut h, at);
+    h.run_steps(2);
+    h.get_all_by_role(egui::accesskit::Role::Button)
+        .rfind(|n| n.accesskit_node().label().as_deref() == Some(tr("Gray")))
+        .unwrap()
+        .click();
+    h.run_steps(2);
+    chart_done(&mut h);
+    assert_eq!(chart_of(&h, 1).settings.unwrap().bytes, want);
+}
+
 /// Chart Setup › Styles: a gradient, the legend on the left in a rounded
 /// frame and the minor grid write CHT-02 v1.4's bytes (C40, C41, C43, C44)
 /// and no other; on a block with a tick increment's record what cannot be

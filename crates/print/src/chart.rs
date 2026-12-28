@@ -18,6 +18,7 @@ use fmstore::charts::{
 };
 use fmstore::scripts::{Calc, SortEntry};
 
+use crate::chart_themes::THEMES;
 use crate::look::Color;
 
 /// Helvetica advance widths (1/1000 em) for ' ' to '~', from the standard
@@ -278,19 +279,12 @@ fn rgb(c: u32) -> Color {
     ]
 }
 
-/// The scheme's colours, sampled from FileMaker's Browse mode. Other
-/// schemes fall back to Earth (🔸 CHT-02 does not give their colours).
-pub fn palette(scheme: u32) -> Vec<Color> {
-    let earth: [u32; 12] = [
-        0x909A3F, 0xBD9D7D, 0x4E7E99, 0xCAA465, 0x8E8E8E, 0x7A7841, 0xDAC582, 0x4D7D98, 0x646567,
-        0x60ABB3, 0x6F7349, 0x847566,
-    ];
-    let bright: [u32; 12] = [
-        0x3E769B, 0xBBD0DF, 0xA5AC74, 0xD49147, 0x797BAA, 0xE4C881, 0xC35B25, 0x95B9C4, 0xC5B281,
-        0xF7D775, 0x496374, 0x838C93,
-    ];
-    let p: &[u32] = if scheme == 0 { &bright } else { &earth };
-    p.iter().map(|c| rgb(*c)).collect()
+/// The colours of the colour theme stored in byte 23 (CHT-02 v1.8 §2.9);
+/// a value not known draws as *Couleurs FileMaker*. 🔸 Beyond the 40
+/// measured, the callers start again.
+fn palette(theme: u8) -> Vec<Color> {
+    let (_, colours) = THEMES.get(usize::from(theme)).unwrap_or(&THEMES[0]);
+    colours.iter().map(|c| rgb(*c)).collect()
 }
 
 const TEXT: u32 = 0x333333;
@@ -733,7 +727,7 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
     let on = |f: fn(&Settings) -> Option<bool>| st.and_then(f).unwrap_or(false);
     let k = kind(c);
     let data_points = on(Settings::data_labels);
-    let colors = palette(st.and_then(Settings::colour_theme).map_or(3, u32::from));
+    let colors = palette(st.and_then(Settings::colour_theme).unwrap_or(3));
     let color = |i: usize| colors[i % colors.len()];
     let colours = [
         st.and_then(Settings::background_colour),
@@ -1320,6 +1314,47 @@ mod tests {
     fn columns_one_colour_per_category() {
         let s = shapes(&chart(|_| {}), &values(&[120.0, 90.0]), AT);
         assert_eq!(fills(&s), [palette(3)[0], palette(3)[1]]);
+    }
+
+    /// CHT-02 v1.8 §2.9, C60, C61 and C63: a pie's slices take the stored
+    /// theme's colours, past the base ones too; an unknown byte draws as
+    /// theme 0, and past 40 the colours start again.
+    #[test]
+    fn slices_take_the_theme_colours() {
+        let slices = |theme: u8| -> Vec<Color> {
+            let c = chart(|s| {
+                s.set_kind(Kind::Pie).unwrap();
+                s.set_colour_theme(theme).unwrap();
+            });
+            let mut seen: Vec<Color> = vec![];
+            for s in shapes(&c, &values(&[1.0; 41]), AT) {
+                if let Shape::Polygon { fill, .. } = s {
+                    seen.push(fill);
+                }
+            }
+            seen
+        };
+        for (theme, slice, colour) in [
+            (0, 1, 0x3E769B),
+            (0, 10, 0xF7D775),
+            (0, 11, 0x62849B),
+            (0, 41, 0x3E769B),
+            (3, 11, 0x949A62),
+            // Nine base colours.
+            (7, 9, 0x696969),
+            (7, 10, 0x2E2E2E),
+            (15, 10, 0x987242),
+            (19, 1, 0x006699),
+            (19, 11, 0x3C7A9A),
+            (19, 21, 0x59849A),
+            (19, 31, 0x768E9B),
+            (19, 40, 0xB4AD9A),
+        ] {
+            assert_eq!(slices(theme)[slice - 1], rgb(colour), "{theme} {slice}");
+        }
+        for unknown in [20, 255] {
+            assert_eq!(slices(unknown), slices(0));
+        }
     }
 
     /// CHT-02 §2.2: background, legend position, frame and colours, grid,
