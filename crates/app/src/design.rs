@@ -6499,17 +6499,27 @@ impl Designer {
         self.checkpoint();
         let (x, y) = self.snap_point(at.x.round() as f64, at.y.round() as f64);
         let mut sel = BTreeSet::new();
+        // Tall enough for a line of the theme's text (32 in FileMaker's
+        // default theme, LAY-13 §2.1).
+        let h = crate::display::one_line_height(&self.default_look(doc, 61)).max(22.0);
         for (i, f) in d.fields.iter().enumerate() {
-            let top = y + 30.0 * i as f64;
+            let top = y + (h + 8.0) * i as f64;
             let rect = Bounds {
                 top,
                 left: x,
-                bottom: top + 22.0,
+                bottom: top + h,
                 right: x + 200.0,
             };
             sel.extend(self.field_objects(doc, rect, d.to, *f, true));
         }
         self.sel = sel;
+    }
+
+    /// The look the layout's theme gives a new object of `object_type`.
+    fn default_look(&self, doc: &Doc, object_type: u8) -> Look {
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let style = ObjectStyle::parse(&new_style(object_type));
+        look::resolve(theme.as_deref(), &style)
     }
 
     /// The objects of [`Designer::insert_field`]; their ids.
@@ -6523,8 +6533,16 @@ impl Designer {
                 .and_then(|t| t.field(f))
                 .map_or(String::new(), |x| x.name.clone());
             let w = 110.0;
+            // Its line level with the field's (LAY-13 §2.1: 6 pt lower than
+            // the field's top in FileMaker's default theme).
+            let r = Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0));
+            let line = |k, ty| {
+                let lk = self.default_look(doc, ty);
+                f64::from(crate::display::text_box(&lk, k, r).top())
+            };
+            let down = (line(kind::FIELD, 61) - line(kind::TEXT, 70)).max(0.0);
             let lb = Bounds {
-                top: rect.top,
+                top: rect.top + down,
                 left: (rect.left - w - 6.0).max(0.0),
                 bottom: rect.bottom,
                 right: (rect.left - 6.0).max(w.min(rect.left)),

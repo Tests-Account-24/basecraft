@@ -855,6 +855,7 @@ impl App {
 
     /// Shows a file once it is loaded (and its account logged in).
     fn opened(&mut self, name: String, db: Database, file: fmp12::File) {
+        calc::functions::follow_file_locale(db.file_locale());
         // LOC-01 §2.3: the file's Data entry choice sets Use System Formats.
         calc::functions::set_use_system_formats(db.system_formats_on_open());
         {
@@ -5023,12 +5024,12 @@ fn new_portal_row(
     let at = display::edit_rect(c, lk, r, &s);
     if doc.db.entry_prohibited(table, field) {
         editing::refuse_entry(ui, id, c.field_flags);
-        display::put_editor(ui, at, lk.edit(&mut "").id(id));
+        display::put_editor(ui, (id, r), at, lk.edit(&mut "").id(id));
         return None;
     }
     let list = c.value_list.filter(|_| c.display == 1);
     let keys = controls::drop_keys(ui, id);
-    let e = display::put_editor(ui, at, lk.edit(&mut s).id(id));
+    let e = display::put_editor(ui, (id, r), at, lk.edit(&mut s).id(id));
     let mut picked = false;
     let mut completed = None;
     if let Some(vl) = list {
@@ -5471,7 +5472,7 @@ fn draw_field(
                     .edit(buf)
                     .id(id)
                     .lock_focus(o.field_flags & ff::FO_NEXT_TAB == 0);
-                let e = display::put_editor(ui, at, ed);
+                let e = display::put_editor(ui, (id, inner), at, ed);
                 if e.gained_focus() && select_all {
                     select_all_text(ui.ctx(), id, shown.chars().count());
                 }
@@ -5546,7 +5547,7 @@ fn draw_field(
             }
             let mut s = c.drafts.borrow().get(&id).cloned().unwrap_or_default();
             let at = display::edit_rect(o, lk, r, &s);
-            let e = display::put_editor(ui, at, lk.edit(&mut s).id(id));
+            let e = display::put_editor(ui, (id, r), at, lk.edit(&mut s).id(id));
             if e.changed() {
                 c.drafts.borrow_mut().insert(id, s);
             }
@@ -5938,7 +5939,7 @@ fn draw_field(
                                     ed = ed.layouter(&mut spell);
                                 }
                                 let before = menus::context::before_editor(ui, edit_id);
-                                let resp = display::put_editor(ui, at, ed);
+                                let resp = display::put_editor(ui, (edit_id, inner), at, ed);
                                 menus::context::after_editor(ui, &resp, before);
                                 // New Record: the first field takes the focus.
                                 if (entry != FieldEntry::Selectable || prohibited)
@@ -7258,6 +7259,7 @@ fn creator(app: App) -> eframe::AppCreator<'static> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    calc::functions::read_system_locale();
     let mut app = App::default();
     let start = prefs::get();
     if let Some(p) = std::env::args_os().nth(1) {
@@ -7286,6 +7288,7 @@ fn main() -> eframe::Result {
 #[cfg(target_arch = "wasm32")]
 fn main() {
     use wasm_bindgen::JsCast;
+    calc::functions::read_system_locale();
     // index.html's "Loading BaseCraft…" line: removed once the app runs,
     // replaced by the reason when it cannot start.
     let loading = || {

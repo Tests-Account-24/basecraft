@@ -191,6 +191,13 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- Dates, times and numbers follow the computer's regional format (they were always
+  shown the French way): Windows' settings, the language and region on macOS and
+  Linux, else the file's own format. It also decides how typed dates and decimals
+  are read.
+- Text starts at the top of a tall field, as in FileMaker; a click anywhere in a
+  field enters it. Fields dragged from the Fields tab are tall enough for the
+  theme's text.
 - Layout mode: subscript, lowercase, title case and highlight work on fields and
   buttons too, and are copied with the object's style. An unticked shadow keeps
   its values in the file; editing one shadow value no longer changes the others,
