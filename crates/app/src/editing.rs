@@ -204,6 +204,25 @@ fn field_here(ctx: &egui::Context) -> Option<FieldKey> {
         .and_then(|f| f.record)
 }
 
+/// `text` becomes the value `at`: in the field entered, to be set when it
+/// is left, as what is typed; else (opening a menu left it) set at once.
+fn put_text(
+    ctx: &egui::Context,
+    db: &mut engine::Database,
+    at: FieldKey,
+    text: String,
+) -> Option<()> {
+    let (t, rec, key) = at;
+    let s = db.table_mut(t, rec)?.raw_mut(rec, key)?;
+    if field_here(ctx) == Some(at) {
+        crate::note_modified(ctx, at, s.clone());
+        *s = text;
+    } else {
+        db.set_values(t, rec, &[(key, text)]);
+    }
+    Some(())
+}
+
 impl App {
     /// Each frame: changes typed while drawing join the field's history;
     /// the record shown is remembered (From Last Visited Record).
@@ -374,16 +393,8 @@ impl App {
         }
         let (text, (a, n)) = if redo { &e.after } else { &e.before }.clone();
         let Some(d) = self.doc.as_mut() else { return };
-        let Some(s) = d.db.table_mut(t, rec).and_then(|x| x.raw_mut(rec, key)) else {
+        if put_text(ctx, &mut d.db, (t, rec, key), text).is_none() {
             return;
-        };
-        if field_here(ctx) == Some((t, rec, key)) {
-            // Set when the field is left, as what is typed.
-            crate::note_modified(ctx, (t, rec, key), s.clone());
-            *s = text;
-        } else {
-            // Opening the Edit menu had left it.
-            d.db.set_values(t, rec, &[(key, text)]);
         }
         d.db.touch(t, rec);
         self.changed(t);
@@ -437,15 +448,18 @@ impl App {
             return;
         }
         let Some(d) = self.doc.as_mut() else { return };
-        let Some(tbl) = d.db.table_mut(t, rec) else {
-            return;
-        };
-        let Some(s) = tbl.raw_mut(rec, key) else {
+        let Some(mut s) =
+            d.db.table(t)
+                .map(|x| x.raw(rec, key).cloned().unwrap_or_default())
+        else {
             return;
         };
         let before = (s.clone(), selection(ctx, f.id));
-        insert_at_cursor(ctx, f.id, s, text);
+        insert_at_cursor(ctx, f.id, &mut s, text);
         let after = (s.clone(), selection(ctx, f.id));
+        if put_text(ctx, &mut d.db, (t, rec, key), s).is_none() {
+            return;
+        }
         d.db.touch(t, rec);
         self.changed(t);
         self.editing = Some((t, rec));

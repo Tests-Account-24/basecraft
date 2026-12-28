@@ -339,6 +339,28 @@ fn typing_a_field_empty_empties_what_follows_it() {
     }
 }
 
+/// Text inserted from the Insert menu, or by its shortcut, is followed as
+/// what is typed once the field is left.
+#[test]
+fn an_inserted_text_is_followed() {
+    for by_menu in [true, false] {
+        let mut h = run(with_autos(no_portal(bills(1, 0, 1))));
+        enter(&mut h, 100, 0);
+        match by_menu {
+            true => menu(&mut h, tr("Insert"), editing::tx("Current User Name")),
+            false => {
+                let ctx = h.ctx.clone();
+                h.state_mut().insert_now(&ctx, "Current User Name");
+                h.run_steps(2);
+            }
+        }
+        key(&mut h, Key::Tab);
+        let now = |f| values(&h, "Bills", f).remove(0);
+        assert!(now("Nom") != "B1");
+        assert_eq!(now("nR"), now("Nom") + "|x", "{by_menu}");
+    }
+}
+
 /// Clicks the text input holding `s`.
 fn press_input(h: &mut Harness<'_, App>, s: &str) {
     let at = h
@@ -1752,6 +1774,31 @@ fn tab_validates_the_field_left() {
         assert_eq!([v("Note"), v("Quand")], want, "{button}");
         assert_eq!(v("Ville"), "Nice");
     }
+}
+
+/// Tab in a new record uses up no serial number on commit, even one the
+/// validation refuses: the commit gives it.
+#[test]
+fn tab_uses_no_serial_on_commit() {
+    let mut app = no_portal(bills(1, 0, 1));
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap().id;
+    let mut no = FieldSpec::new("No", DataType::Number);
+    no.auto_enter.serial = Some("1".into());
+    no.auto_enter.serial_on_commit = true;
+    no.validation.unique = true;
+    let no = d.db.add_field(&mut d.file, b, &no).unwrap();
+    d.db.set_values(b, 0, &[(no, "1".into())]);
+    let mut h = run(app);
+    ctrl(&mut h, Key::N);
+    enter(&mut h, 100, 0);
+    for v in ["a", "b", "c"] {
+        typed(&mut h, v);
+        key(&mut h, Key::Tab);
+    }
+    assert!(h.state().created.is_some() && h.state().alert.is_none());
+    let t = h.state().doc.as_ref().unwrap().db.table(b).unwrap();
+    assert_eq!(t.field(no).unwrap().def.serial_next, "1");
 }
 
 /// Quitting asks about a record that is not saved by itself, writes
