@@ -82,6 +82,10 @@ All notable changes to BaseCraft are listed here. The format follows
 - Manage Custom Menus: items, and the menus of a set, can be moved (by their
   handle or with Ctrl+Up / Ctrl+Down); Edit… works in the set editor; the
   Define… buttons open the calculation dialog.
+- Custom menus: an item's action is a script step, chosen with its options, saved
+  in the file and run from the menu bar or by its shortcut in Browse, Find and
+  Preview mode. A step that names a field or a layout cannot be chosen yet; one
+  stored by FileMaker that BaseCraft does not understand is greyed and kept.
 - A field's context menu: find matching records, constrain, extend, sort by
   value list, size, style, colour and export work, also on calculation fields
   and in Table view. Copy Request, Snapshot Link and Send Mail work in the
@@ -225,6 +229,9 @@ All notable changes to BaseCraft are listed here. The format follows
 - A segment added to a button bar is its last; resizing a bar resizes its
   segments; a duplicated bar keeps its own active segment.
 - A popover too wide for either side of its button opens above it.
+- Custom menus: closing a menu's editor with OK without a change no longer
+  modifies the file; an account with limited menus can no longer run a greyed
+  custom item by its shortcut.
 - Send Mail: several recipients are separate addresses again, line breaks reach
   the message, and a mail too long to hand over is reported instead of lost.
 - Sorting from the context menu on a related field sorts by that field.

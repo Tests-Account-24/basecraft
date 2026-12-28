@@ -153,7 +153,7 @@ Bugs the journey found, fixed with it:
 | Debugger and Data Viewer | ✅ | Tools › Script Debugger / Data Viewer | |
 | Script steps | 🟡 | Script Workspace palette | 162 full + 15 partial of 222 steps; 45 return FileMaker's own desktop error (AI, server, plug-ins, iOS) — see COVERAGE.md |
 | Close the Script Workspace with unsaved changes | ✅ | its window's close box | asks Save / Don't Save / Cancel (🔸 wording); a saved script is at once in Specify Script |
-| Custom menus | 🟡 | File › Manage › Custom Menus…; Layout Setup › Menu Set | custom menus can be created and edited (name, title, Install If, modes, items: command, sub-menu, separator, name, shortcut, action flag, Install If), menu sets created, edited, duplicated and deleted on the Custom Menu Sets tab, the file's default set chosen, a file's menu sets show in Browse / Find / Preview, and Tools › Custom Menus switches the window's set | the chosen action step is not kept (🔸), items cannot be moved, shortcuts are letters and digits only; the standard menus, their items and the names made (« Edition Copie », « Nouveau jeu de menus », « Sans titre ») are FileMaker French's in the English interface too (🔸 the English names were not observed) |
+| Custom menus | 🟡 | File › Manage › Custom Menus…; Layout Setup › Menu Set | custom menus can be created and edited (name, title, Install If, modes, items: command, sub-menu, separator, name, shortcut, action step with its options, Install If, moved up and down), menu sets created, edited, duplicated and deleted on the Custom Menu Sets tab, the file's default set chosen, a file's menu sets show in Browse / Find / Preview, and Tools › Custom Menus switches the window's set | an action step that names a field or a layout cannot be chosen (🔸), shortcuts are letters and digits only; the standard menus, their items and the names made (« Edition Copie », « Nouveau jeu de menus », « Sans titre ») are FileMaker French's in the English interface too (🔸 the English names were not observed) |
 
 ### Output
 
@@ -306,6 +306,6 @@ What a user now meets, from the analyst's sweep answers:
 5. ~~Merge Field…, Insert › Picture… and Insert › Field/Control greyed in Layout mode~~:
    done, with Format › Set Script Triggers….
 6. **Partial Manage dialogs**: External Data Sources (ODBC sources not saved, no global fields on another file's table), Containers
-   (Transfer Data greyed), Custom Menus (no item moves, an item's action step not kept); Manage Themes done (LAY-04 v1.3).
+   (Transfer Data greyed), Custom Menus (no action step that names a field or a layout); Manage Themes done (LAY-04 v1.3).
 
 The full ranked list is [GAPS.md](GAPS.md).
