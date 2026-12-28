@@ -66,7 +66,7 @@ impl Effects {
                 y,
                 blur,
                 spread,
-            }) if *inset == want && c.a > 0.0 => {
+            }) if *inset == want => {
                 let pt = |l: &fmp12::theme::Length| (l.pt(font_size, 0.0) as f32).clamp(-1e3, 1e3);
                 Some(Shadow {
                     inset: want,

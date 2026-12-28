@@ -50,8 +50,9 @@
 //!   has `name` / `id` as the example; the file's default set is not
 //!   written (SCH-08 🔸);
 //! - `LocalCSS` is written for an object with a local property other
-//!   than 613; only 64 (font), 65 = 2 (bold) and the colours of
-//!   [`CSS_COLORS`] are mapped, the others are left out; a font without a
+//!   than 613; only 64 (font), 65 = 2 (bold), the colours of
+//!   [`CSS_COLORS`] and 122 (`box-shadow`, LAY-08 v1.3 §2.8) are mapped,
+//!   the others are left out; a font without a
 //!   face gives `-fm-font-family(<family>)`; LAY-04 v1.2 §2.6: one rule
 //!   `self:<state> .<part>` per override block, (1, 1) first, colours as
 //!   `rgba(r%,g%,b%,a)` ([`parse_local_css`] reads them back);
@@ -2489,11 +2490,77 @@ pub fn parse_css_color(v: &str) -> Option<[f64; 4]> {
     Some([chan(parts[0])?, chan(parts[1])?, chan(parts[2])?, alpha])
 }
 
+/// `box-shadow`'s property number; its value is field 19: `{1: 0}` none,
+/// else `{1: 1, 2: inset, 3: colour, 4: x, 5: y, 6: blur, 7: spread}`.
+pub const PROP_BOX_SHADOW: u64 = 122;
+
+/// LAY-08 v1.3 §2.8: a stored shadow property (its whole block) as
+/// `LocalCSS` writes it: `none` or `[inset ]<x> <y> <blur> <spread>
+/// rgba(…)`; `None` in a unit not written.
+fn css_shadow(prop: &[u8]) -> Option<String> {
+    let s = layouts::Block::decode(prop)?.block(19)?;
+    if s.int(1) == Some(0) {
+        return Some("none".into());
+    }
+    let mut out = String::from(if s.int(2) == Some(1) { "inset " } else { "" });
+    for n in 4..=7 {
+        let l = s.block(n).unwrap_or_default();
+        let unit = match l.int(2).unwrap_or(0) {
+            0 | 6 => "pt",
+            7 => "em",
+            _ => return None,
+        };
+        out += &format!("{}{unit} ", short(l.float(1).unwrap_or(0.0)));
+    }
+    let c = s.block(3).unwrap_or_default();
+    Some(out + &css_color([1, 2, 3, 4].map(|n| c.float(n).unwrap_or(0.0))))
+}
+
+/// The shadow property that `box-shadow: v` sets; `None` for a form
+/// [`css_shadow`] does not write (several shadows, other units).
+pub fn parse_css_shadow(v: &str) -> Option<layouts::Prop> {
+    use layouts::{Block, Value};
+    let nested = |f: Vec<(u8, Value)>| Value::Bytes(Block(f).encode());
+    let shadow = if v == "none" {
+        vec![(1, Value::Int(0))]
+    } else {
+        let (inset, v) = match v.strip_prefix("inset ") {
+            Some(v) => (1, v),
+            None => (0, v),
+        };
+        let (lengths, color) = v.split_at(v.find(['r', '#'])?);
+        let color = parse_css_color(color).filter(|c| c.iter().all(|x| x.is_finite()))?;
+        let color = (1..).zip(color).map(|(n, x)| (n, Value::F32(x as f32)));
+        let mut fields = vec![
+            (1, Value::Int(1)),
+            (2, Value::Int(inset)),
+            (3, nested(color.collect())),
+        ];
+        let lengths: Vec<&str> = lengths.split_whitespace().collect();
+        if lengths.len() != 4 {
+            return None;
+        }
+        for (n, l) in (4..).zip(lengths) {
+            let (x, unit) = match (l.strip_suffix("pt"), l.strip_suffix("em")) {
+                (Some(x), _) => (x, 6),
+                (_, Some(x)) => (x, 7),
+                _ => return None,
+            };
+            let x = x.parse::<f64>().ok().filter(|x| x.is_finite())?;
+            let l = [Value::Float(x), Value::Int(unit), Value::Int(0)];
+            fields.push((n, nested((1..).zip(l).collect())));
+        }
+        fields
+    };
+    let prop = vec![(1, Value::Int(PROP_BOX_SHADOW)), (19, nested(shadow))];
+    Some(layouts::Prop::Other(Block(prop).encode()))
+}
+
 /// `LocalCSS` text (§2.5.6) of an object's local properties: 64 (the
-/// font, by catalogue `19`), 65 = 2 (bold) and the [`CSS_COLORS`]; others
-/// left out (🔸). LAY-04 v1.2 §2.6: one rule per override block, (1, 1)
-/// first, then by part and state; a block with nothing mapped is left
-/// out, except (1, 1) with local properties.
+/// font, by catalogue `19`), 65 = 2 (bold), the [`CSS_COLORS`] and the
+/// shadow; others left out (🔸). LAY-04 v1.2 §2.6: one rule per override
+/// block, (1, 1) first, then by part and state; a block with nothing
+/// mapped is left out, except (1, 1) with local properties.
 pub fn local_css(
     style: &crate::themes::ObjectStyle,
     fonts: &BTreeMap<u16, crate::themes::Font>,
@@ -2537,6 +2604,11 @@ pub fn local_css(
                     css_color(*c)
                 ));
             }
+        }
+        if let Some(layouts::Prop::Other(p)) = local.get(&PROP_BOX_SHADOW)
+            && let Some(v) = css_shadow(p)
+        {
+            body.push_str(&format!("\tbox-shadow: {v};\n"));
         }
         let own = (part, state) == (1, 1) && local.keys().any(|&n| n != PROP_ROTATION);
         if body.is_empty() && !own {
