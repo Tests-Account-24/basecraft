@@ -369,7 +369,7 @@ impl<'a> Doc<'a> {
         }
         let index = ints("Index").unwrap_or_else(|| vec![0, usize::MAX]);
         let mut rows = data.chunks_exact(a + b + c);
-        for part in index.chunks_exact(2) {
+        for part in index.as_chunks::<2>().0 {
             for i in 0..part[1] {
                 let Some(row) = rows.next() else { break };
                 let n = u32::try_from(part[0].checked_add(i)?).ok()?;
@@ -753,7 +753,7 @@ impl<'a> Doc<'a> {
         };
         match op {
             "endcodespacerange" => {
-                for r in args.chunks_exact(2).take(100) {
+                for r in args.as_chunks::<2>().0.iter().take(100) {
                     if let (PdfObj::Str(a), PdfObj::Str(b)) = (&r[0], &r[1])
                         && (1..=4).contains(&a.len())
                     {
@@ -762,7 +762,7 @@ impl<'a> Doc<'a> {
                 }
             }
             "endbfchar" => {
-                for r in args.chunks_exact(2) {
+                for r in args.as_chunks::<2>().0 {
                     if let (Some(c), PdfObj::Str(t)) = (code(&r[0]), &r[1]) {
                         self.spend(32)?;
                         map.unicode.insert(c, utf16(t, 0));
@@ -770,7 +770,7 @@ impl<'a> Doc<'a> {
                 }
             }
             "endbfrange" => {
-                for r in args.chunks_exact(3) {
+                for r in args.as_chunks::<3>().0 {
                     for (c, i) in range(r) {
                         let t = match &r[2] {
                             PdfObj::Str(t) => utf16(t, i),
@@ -786,7 +786,7 @@ impl<'a> Doc<'a> {
                 }
             }
             "endcidchar" => {
-                for r in args.chunks_exact(2) {
+                for r in args.as_chunks::<2>().0 {
                     if let (Some(c), Some(cid)) = (code(&r[0]), r[1].int()) {
                         self.spend(32)?;
                         map.cids.insert(c, cid as u32);
@@ -794,7 +794,7 @@ impl<'a> Doc<'a> {
                 }
             }
             "endcidrange" => {
-                for r in args.chunks_exact(3) {
+                for r in args.as_chunks::<3>().0 {
                     let Some(cid) = r[2].int() else { continue };
                     for (c, i) in range(r) {
                         self.spend(32)?;
@@ -937,7 +937,9 @@ fn utf16(b: &[u8], add: u32) -> String {
         return char::from_u32(u32::from(*b) + add).map_or(String::new(), String::from);
     }
     let mut u: Vec<u16> = b
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .take(32)
         .map(|p| u16::from_be_bytes([p[0], p[1]]))
         .collect();
