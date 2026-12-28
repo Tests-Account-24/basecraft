@@ -787,6 +787,7 @@ impl App {
                     }
                     for (t, r, key, v) in &changes {
                         d.db.set_values(*t, *r, &[(*key, v.clone())]);
+                        d.db.visit(*t, *r);
                     }
                     if !changes.is_empty() {
                         self.dirty = true;

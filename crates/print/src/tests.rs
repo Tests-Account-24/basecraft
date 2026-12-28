@@ -138,7 +138,7 @@ fn db(rows: &[(&str, &str, &str)]) -> Database {
         closed: Vec::new(),
         origin: None,
         joins: Default::default(),
-        visited: None,
+        visited: Default::default(),
         layouts: vec![layout],
         themes: vec![],
         value_lists: vec![],

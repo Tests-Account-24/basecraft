@@ -266,6 +266,7 @@ pub fn replace_hit(
         t.set_styled(r, hit.field, Some(s));
     }
     db.set_values(table, r, &[(hit.field, new)]);
+    db.visit(table, r);
     true
 }
 
@@ -297,6 +298,7 @@ pub fn replace_all(
         }
         if !changes.is_empty() {
             db.set_values(table, r, &changes);
+            db.visit(table, r);
         }
     }
     n

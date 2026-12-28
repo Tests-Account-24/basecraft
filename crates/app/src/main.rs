@@ -2446,9 +2446,7 @@ impl App {
         };
         // Before the record is made: a set not read yet would list it.
         let n = self.found(o).len();
-        let from = self.current_record();
         let Some(d) = self.doc.as_mut() else { return };
-        d.db.visited = from.map(|r| (t, r));
         let Some(r) = d.db.new_record(t) else {
             return;
         };

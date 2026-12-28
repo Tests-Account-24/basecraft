@@ -45,6 +45,8 @@ pub struct Origin {
     settled: Option<(Database, Opened)>,
     /// The records those changes edited or made, by (table, record id).
     open: Opened,
+    /// How many times one was opened: the last [`Open::at`].
+    opens: usize,
     /// Records of the view (table, index) given out to be typed into.
     drafts: BTreeSet<(u32, usize)>,
     /// Many records are being changed ([`Database::foreign_batch`]).
@@ -58,6 +60,9 @@ struct Open {
     created: bool,
     /// Auto-enter applies (a new record's serials on commit).
     auto: bool,
+    /// When it was last opened for editing, from 1; 0: only imported, or
+    /// in [`Database::visited`] since [`Database::settle_foreign`].
+    at: usize,
 }
 
 /// Values about to be set: table, record, values by key.
@@ -173,8 +178,18 @@ impl Origin {
         if self.now.access.denied.is_none()
             && let Some(id) = self.id(table, record)
         {
-            self.open.entry((table, id)).or_insert(open);
+            self.opens += 1;
+            self.open.entry((table, id)).or_insert(open).at = self.opens;
         }
+    }
+
+    /// [`Database::visited`] once the open records are committed.
+    fn visited(&self) -> BTreeMap<u32, u32> {
+        let mut out = self.now.visited.clone();
+        let mut open: Vec<_> = self.open.iter().filter(|(_, o)| o.at > 0).collect();
+        open.sort_by_key(|(_, o)| o.at);
+        out.extend(open.into_iter().map(|(k, _)| *k));
+        out
     }
 
     fn type_of(&self, table: u32, key: u32) -> Option<DataType> {
@@ -276,6 +291,7 @@ impl Database {
             before: None,
             settled: None,
             open: BTreeMap::new(),
+            opens: 0,
             drafts: BTreeSet::new(),
             batch: false,
         };
@@ -427,8 +443,8 @@ impl Database {
                 })
                 .collect();
             o.now.set_values_with(t, record, &own, auto);
-            let created = false;
-            o.opened(t, record, Open { created, auto });
+            let (created, at) = (false, 0);
+            o.opened(t, record, Open { created, auto, at });
         });
     }
 
@@ -465,24 +481,30 @@ impl Database {
     }
 
     /// [`Database::new_record_with`], or the duplicate of record `of`, in
-    /// another file's table; `visited` as [`Database::visited`].
+    /// another file's table.
     pub(crate) fn new_foreign(
         &mut self,
         table: u32,
         of: Option<usize>,
         auto: bool,
-        visited: Option<(u32, usize)>,
     ) -> Option<usize> {
         self.change(table, |o, t| {
-            o.now.visited = visited.map(|v| (t, v.1));
             let r = match of {
                 Some(r) => o.now.duplicate_record(t, r),
                 None => o.now.new_record_with(t, auto),
             }?;
-            let created = true;
-            o.opened(t, r, Open { created, auto });
+            let (created, at) = (true, 0);
+            o.opened(t, r, Open { created, auto, at });
             Some(r)
         })?
+    }
+
+    /// [`Database::visit`] in another file's table: nothing is pending.
+    pub(crate) fn visit_foreign(&mut self, table: u32, record: usize) {
+        let view = external_source(table).and_then(|s| self.foreign_mut(s));
+        if let Some(o) = view.and_then(|v| v.origin.as_mut()) {
+            o.now.visit(native_id(table), record);
+        }
     }
 
     /// Whether record `record` of another file's table was made since that
@@ -578,8 +600,8 @@ impl Database {
                 denied |= o.now.access.denied.take().is_some();
                 if values(o) != was {
                     any = true;
-                    let (created, auto) = (false, true);
-                    o.opened(t, r, Open { created, auto });
+                    let (created, auto, at) = (false, true, 0);
+                    o.opened(t, r, Open { created, auto, at });
                 }
             }
             ((), any)
@@ -633,7 +655,8 @@ impl Database {
                 let auto = opts.auto_enter;
                 for (ids, created) in [(&rep.added, true), (&rep.updated, false)] {
                     for id in ids {
-                        o.open.entry((t, *id)).or_insert(Open { created, auto });
+                        let at = 0;
+                        (o.open.entry((t, *id))).or_insert(Open { created, auto, at });
                     }
                 }
             }
@@ -920,6 +943,7 @@ impl Database {
                     _ => {}
                 }
             }
+            next.visited = o.visited();
             if let Err(e) = save(s, &next) {
                 view.origin = Some(o);
                 return Err(e);
@@ -941,6 +965,9 @@ impl Database {
         for s in self.pending_sources() {
             self.absorb(s, None);
             if let Some(o) = self.foreign_mut(s).and_then(|v| v.origin.as_mut()) {
+                o.now.visited = o.visited();
+                // One only opened next comes after them.
+                o.open.values_mut().for_each(|x| x.at = 0);
                 o.settled = o.before.is_some().then(|| (o.now.clone(), o.open.clone()));
             }
         }
@@ -1090,10 +1117,14 @@ impl Database {
     /// This file as `file`, its new state on disk, has it, for the account
     /// logged in. [`fmp12::Error::LoginRequired`] when the account is gone.
     pub fn read_again(&self, file: &fmp12::File) -> Result<Database, fmp12::Error> {
-        match &self.access.session {
+        let mut db = match &self.access.session {
             Some(s) => Database::load_resumed(file, s),
             None => Database::load(file),
-        }
+        }?;
+        // The session goes on. (A view's tables have other ids.)
+        let own = self.origin.as_ref().map_or(self, |o| &o.now);
+        db.visited.clone_from(&own.visited);
+        Ok(db)
     }
 
     /// `file` for the account of `s`, logged in to it before.

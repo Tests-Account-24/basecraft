@@ -55,7 +55,7 @@ fn c(src: &str) -> Calc {
             };
             out.extend([0x9B, 0x04, 0x9C, f, 0x05]);
         } else if let Some(f) = tok.strip_prefix("People::") {
-            let id = [("Name", NAME), ("Age", AGE), ("City", CITY)]
+            let id = [("Name", NAME), ("Age", AGE), ("City", CITY), ("lvC", LVC)]
                 .iter()
                 .find(|(n, _)| *n == f)
                 .unwrap()
@@ -226,7 +226,7 @@ fn db(people: &[(&str, &str, &str)]) -> Database {
         closed: Vec::new(),
         origin: None,
         joins: Default::default(),
-        visited: None,
+        visited: Default::default(),
         layouts: vec![layout(1, "People"), layout(2, "People List")],
         themes: vec![],
         accounts: vec![],
@@ -526,32 +526,104 @@ fn halt_stops_every_level() {
     assert!(e.session.globals.is_empty());
 }
 
-/// « Value from last visited record »: New Record copies it from the
-/// record the script is on, once.
+/// SCH-03 v1.7 §2.11: `lv` (Name) with « Value from last visited record »,
+/// `lvK` (City) with « Data » `K` too, `lvC` with the replacing
+/// calculation `"C"` too.
+fn last_visited_host() -> TestHost {
+    let mut h = TestHost::new(PEOPLE);
+    let t = &mut h.db.tables[0];
+    t.records.pop();
+    let mut c = t.field(CITY).unwrap().clone();
+    (c.id, c.name, c.auto_calc) = (LVC, "lvC".into(), Some("\"C\"".into()));
+    c.def.name = "lvC".into();
+    t.fields.push(c);
+    for (id, more) in [(NAME, 0), (CITY, 0x04), (LVC, 0x88)] {
+        let f = t.fields.iter_mut().find(|f| f.id == id).unwrap();
+        f.def.options.resize(26, 0);
+        f.def.options[11] |= 0x10 | more;
+        f.def.auto_data = if more == 4 { "K".into() } else { String::new() };
+    }
+    h
+}
+
+const LVC: u32 = 20;
+
+fn record(n: &str) -> Step {
+    step(
+        id::GO_TO_RECORD,
+        StepParams::GoToRecord {
+            dest: RecordDest::ByCalc(c(n)),
+            exit_after_last: false,
+            dialog: false,
+        },
+    )
+}
+
+/// Runs `steps`, then New Record: its `lv/lvK/lvC`. It is reverted.
+fn after(h: &mut TestHost, mut steps: Vec<Step>) -> String {
+    let values = "People::Name & \"/\" & People::City & \"/\" & People::lvC";
+    steps.extend([
+        plain(id::NEW_RECORD),
+        var("$new", values),
+        plain(id::REVERT_RECORD),
+        exit("$new"),
+    ]);
+    let o = Engine::new(vec![script(1, steps)]).perform(h, 1, None);
+    o.result.to_text()
+}
+
+/// SCH-03 v1.7 §2.11, O68–O71: the last record opened for editing, not the
+/// one displayed.
 #[test]
 fn new_record_takes_last_visited_values() {
-    let steps = vec![
-        step(
-            id::GO_TO_RECORD,
-            StepParams::GoToRecord {
-                dest: RecordDest::Last,
-                exit_after_last: false,
-                dialog: false,
-            },
-        ),
-        var("$last", "People::Name"),
-        plain(id::NEW_RECORD),
-        exit("$last & \"/\" & People::Name & \"/\" & People::Age"),
+    let mut h = last_visited_host();
+    let open = || plain(crate::steps::sid::OPEN_RECORD);
+    let commit = || plain(id::COMMIT);
+    // O71: only displayed, in a new session.
+    assert_eq!(after(&mut h, vec![record("3")]), "/K/C");
+    // O68.
+    let mut s = Vec::new();
+    for (n, v) in [("1", "\"a1\""), ("2", "\"b2\""), ("3", "\"c3\"")] {
+        s.extend([record(n), set_field(NAME, v), set_field(LVC, v), commit()]);
+    }
+    s.extend([record("1"), record("2")]);
+    assert_eq!(after(&mut h, s), "c3/K/c3");
+    // O69.
+    let s = vec![record("3"), set_field(NAME, "\"c3x\""), record("2")];
+    assert_eq!(after(&mut h, s), "c3x/K/c3");
+    // O70.
+    let a = "\"a1x\"";
+    let s = vec![record("1"), set_field(NAME, a), set_field(LVC, a), commit()];
+    assert_eq!(after(&mut h, s), "a1x/K/a1x");
+    let s = vec![record("2"), open(), commit(), record("3")];
+    assert_eq!(after(&mut h, s), "b2/K/b2");
+    // 🔸 Opened, then reverted, alone or with its transaction.
+    let revert = plain(id::REVERT_RECORD);
+    let s = vec![record("1"), set_field(NAME, "\"no\""), revert];
+    assert_eq!(after(&mut h, s), "b2/K/b2");
+    let s = vec![
+        plain(crate::steps::sid::OPEN_TRANSACTION),
+        record("1"),
+        set_field(NAME, "\"no\""),
+        commit(),
+        plain(crate::steps::sid::REVERT_TRANSACTION),
+        plain(crate::steps::sid::COMMIT_TRANSACTION),
     ];
-    let mut h = TestHost::new(PEOPLE);
-    let fields = &mut h.db.tables[0].fields;
-    let name = fields.iter_mut().find(|f| f.id == NAME).unwrap();
-    name.def.options.resize(26, 0);
-    name.def.options[11] |= 0x10;
-    let last = h.db.value(h.db.tables[0].id, 3, NAME).to_text();
-    let o = Engine::new(vec![script(1, steps)]).perform(&mut h, 1, None);
-    assert_eq!(o.result.to_text(), format!("{last}/{last}/"));
-    assert!(h.db.visited.is_none());
+    assert_eq!(after(&mut h, s), "b2/K/b2");
+    // A new record committed counts, and a duplicate (whose replacing
+    // calculation ran, §2.9).
+    let s = vec![
+        plain(id::NEW_RECORD),
+        set_field(NAME, "\"d4\""),
+        commit(),
+        record("1"),
+    ];
+    assert_eq!(after(&mut h, s), "d4/K/b2");
+    let s = vec![record("1"), plain(id::DUPLICATE_RECORD), commit()];
+    assert_eq!(after(&mut h, s), "a1x/K/C");
+    // 🔸 Deleted since: there is none.
+    let del = foundsets::delete(id::DELETE_RECORD);
+    assert_eq!(after(&mut h, vec![record("2"), del]), "/K/C");
 }
 
 #[test]

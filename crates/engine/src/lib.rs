@@ -409,6 +409,11 @@ impl Table {
     }
 }
 
+/// Whether `f` is a field with « Value from last visited record ».
+fn copies_visited(f: &Field) -> bool {
+    f.kind == FieldKind::Normal && f.def.auto_last_visited() && !f.def.global()
+}
+
 #[derive(Debug, Clone)]
 pub struct Database {
     pub tables: Vec<Table>,
@@ -465,10 +470,10 @@ pub struct Database {
     pub origin: Option<Box<Origin>>,
     /// Match field indexes, built as relationships are followed.
     pub joins: JoinIndexes,
-    /// The (table, record) the user or script is on when it asks for a new
-    /// record: the next one made copies its « last visited » fields (SCH-03
-    /// `last_visited`). Taken by that creation, whatever its table.
-    pub visited: Option<(u32, usize)>,
+    /// By table, the id of the record last opened for editing and committed
+    /// in this session ([`Database::visit`]), changed or not: a new record
+    /// copies its « last visited » fields (SCH-03 v1.7 §2.11).
+    pub visited: BTreeMap<u32, u32>,
 }
 
 /// SCH-05 v1.4 (X13): this file's name and every open file's windows as
@@ -957,7 +962,7 @@ impl Database {
             closed: Vec::new(),
             origin: None,
             joins: Default::default(),
-            visited: None,
+            visited: Default::default(),
             tables,
             relationships: fmp12::graph::relationships(file)?,
             layouts: fmp12::layouts::layouts(file)?,
@@ -1148,6 +1153,7 @@ impl Database {
             }
             t.next_record_id = t.next_record_id.max(old.next_record_id);
         }
+        fresh.visited = std::mem::take(&mut self.visited);
         fresh.external_lists = std::mem::take(&mut self.external_lists);
         fresh.external = std::mem::take(&mut self.external);
         fresh.closed = std::mem::take(&mut self.closed);
@@ -2429,13 +2435,12 @@ impl Database {
     /// New record; `auto` = false skips auto-enter, lookups and stamps
     /// (Open Transaction [Skip auto-enter options]). Privileges still apply.
     pub fn new_record_with(&mut self, table: u32, auto: bool) -> Option<usize> {
-        let visited = self.visited.take().filter(|v| v.0 == table);
         if !self.can(Action::Create, table, None) {
             self.access.denied = Some(RECORD_DENIED);
             return None;
         }
         if self.foreign(table).is_some() {
-            return self.new_foreign(table, None, auto, visited);
+            return self.new_foreign(table, None, auto);
         }
         let ti = self.tables.iter().position(|t| t.id == table)?;
         let r = self.tables[ti].new_record();
@@ -2443,9 +2448,6 @@ impl Database {
         if auto {
             self.assign_serials(table, r, When::Create);
             let fields = self.tables[ti].fields.clone();
-            if let Some((_, from)) = visited {
-                self.copy_visited(ti, from, r);
-            }
             for f in &fields {
                 if let Some(v) = self.auto_value(table, r, f, true)
                     && let Some(x) = self.tables[ti].records.get_mut(r)
@@ -2453,6 +2455,7 @@ impl Database {
                     x.values.insert(f.id, v);
                 }
             }
+            self.copy_visited(ti, r);
             self.auto_enter(table, r, &[], &[], Enter::New);
             self.touch(table, r);
         }
@@ -2460,18 +2463,46 @@ impl Database {
         Some(r)
     }
 
+    /// Record `record` of `table` was opened for editing and is committed:
+    /// it is the table's last visited one. 🔸 One opened then reverted, or
+    /// made by an import, is not.
+    pub fn visit(&mut self, table: u32, record: usize) {
+        if self.foreign(table).is_some() {
+            return self.visit_foreign(table, record);
+        }
+        let t = self.tables.iter().find(|t| t.id == table);
+        if let Some(r) = t.and_then(|t| t.records.get(record)) {
+            self.visited.insert(table, r.id);
+        }
+    }
+
+    /// The record « Value from last visited record » reads in `t`. 🔸 None
+    /// once it is deleted.
+    fn visited_in(&self, t: &Table) -> Option<usize> {
+        let id = self.visited.get(&t.id)?;
+        // A table's records are in the order of their ids.
+        t.records.binary_search_by_key(id, |r| r.id).ok()
+    }
+
+    /// Whether field `f` of a new record of `table` takes its value from
+    /// the last visited one, not from its calculation (SCH-03 v1.7 §2.11).
+    fn takes_visited(&self, table: u32, f: &Field) -> bool {
+        copies_visited(f)
+            && self
+                .table(table)
+                .is_some_and(|t| self.visited_in(t).is_some())
+    }
+
     /// « Value from last visited record »: new record `r` of table `ti`
-    /// takes the values of `from` the account may see, unless a serial
-    /// number is there. A stamp or a calculation then replaces them, and
-    /// « Data » does not (the order of several options is not observed).
-    fn copy_visited(&mut self, ti: usize, from: usize, r: usize) {
+    /// takes the values of the last visited one the account may see, unless
+    /// « Data », a stamp or a serial number is there.
+    fn copy_visited(&mut self, ti: usize, r: usize) {
         let t = &self.tables[ti];
-        let Some(src) = t.records.get(from) else {
+        let Some(from) = self.visited_in(t) else {
             return;
         };
-        let on = |f: &&Field| {
-            f.kind == FieldKind::Normal && f.def.auto_last_visited() && !f.def.global()
-        };
+        let (src, new) = (&t.records[from], &t.records[r]);
+        let on = |f: &&Field| copies_visited(f) && !new.values.contains_key(&f.id);
         let ids: Vec<u32> = (t.fields.iter().filter(on).map(|f| f.id))
             .filter(|&f| self.can_see(t.id, from, f))
             .collect();
@@ -2479,11 +2510,8 @@ impl Database {
             .filter(|(k, _)| ids.contains(&split_rep_key(**k).0))
             .map(|(k, v)| (*k, v.clone()))
             .collect();
-        let Some(new) = self.tables[ti].records.get_mut(r) else {
-            return;
-        };
-        for (k, v) in values {
-            new.values.entry(k).or_insert(v);
+        if let Some(new) = self.tables[ti].records.get_mut(r) {
+            new.values.extend(values);
         }
     }
 
@@ -2503,7 +2531,7 @@ impl Database {
         }
         let from = self.table(table)?.records.get(record)?;
         if self.origin_of(table).is_some() {
-            return self.new_foreign(table, Some(record), true, None);
+            return self.new_foreign(table, Some(record), true);
         }
         // REC-01 v1.1: the copy keeps the modification count (`FC`).
         let (src, mods) = (from.values.clone(), from.modifications);
@@ -2624,11 +2652,11 @@ impl Database {
             let calc = f.auto_calc.is_some()
                 && (how == Enter::Copied || !set.contains(&f.id))
                 && match how {
-                    Enter::New => f.def.auto_stamp().is_none(),
+                    Enter::New => f.def.auto_stamp().is_none() && !self.takes_visited(table, &f),
                     Enter::Set | Enter::Relookup => {
                         hit(&a.reads) && (f.def.auto_overwrite() || was.is_none())
                     }
-                    Enter::Imported => hit(&a.reads),
+                    Enter::Imported => hit(&a.reads) && !self.takes_visited(table, &f),
                     // (One that makes the copy's own serial number into
                     // another value, reading no field, does so again.)
                     Enter::Copied => {
@@ -2709,6 +2737,7 @@ impl Database {
                 let after = values(self).unwrap_or_default();
                 let keys = stored::changed_keys(&before.unwrap_or_default(), &after);
                 self.recalc(table, r, &keys);
+                self.visit(table, r);
             }
         }
     }
@@ -3053,6 +3082,15 @@ impl Database {
     /// `SerialIncrement`. It never goes back: a revert or a delete gives
     /// no number back. The file gets it at the next save (`0C`).
     pub fn assign_serials(&mut self, table: u32, record: usize, when: When) {
+        if when == When::Commit {
+            self.visit(table, record);
+        }
+        self.take_serials(table, record, when);
+    }
+
+    /// [`Self::assign_serials`] for an imported record, which is not opened
+    /// for editing.
+    pub(crate) fn take_serials(&mut self, table: u32, record: usize, when: When) {
         let Some(t) = self.tables.iter_mut().find(|t| t.id == table) else {
             return;
         };
@@ -3114,6 +3152,7 @@ impl Database {
     /// callers skip it).
     pub fn commit_record(&mut self, table: u32, record: usize) {
         self.release(table, record);
+        self.visit(table, record);
         if let Some(r) = self
             .tables
             .iter_mut()
@@ -4959,7 +4998,7 @@ pub(crate) mod tests {
             closed: Vec::new(),
             origin: None,
             joins: Default::default(),
-            visited: None,
+            visited: Default::default(),
         }
     }
 

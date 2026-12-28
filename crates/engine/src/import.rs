@@ -802,7 +802,7 @@ pub(crate) fn import_from(
             // on creation: the number is used up, not written.
             if new && opts.auto_enter {
                 let was = db.tables[ti].records[r].values.clone();
-                db.assign_serials(table, r, crate::When::Commit);
+                db.take_serials(table, r, crate::When::Commit);
                 let vals = &mut db.tables[ti].records[r].values;
                 for (f, _, _) in &values {
                     match was.get(f) {
