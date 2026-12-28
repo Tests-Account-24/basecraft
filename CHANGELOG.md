@@ -32,9 +32,19 @@ All notable changes to BaseCraft are listed here. The format follows
   colour and line style on each side, and a portal's row, alternate row and
   active row looks are drawn on screen and in PDFs. Shadows are set in the
   Inspector (Appearance › Advanced Graphic).
-- Drop-down lists can be typed in: the list opens under the field and follows
-  the typing; arrow keys, Return, Escape and Tab work, in Browse and Find mode
-  and in portals. « Include arrow to show and hide list » is applied.
+- Drop-down lists work as in FileMaker, in Browse and Find mode and in portals:
+  in the open list, typing moves the highlight; Return or a click takes the
+  value and goes to the next field; Tab and Escape leave the value alone. With
+  the list closed the field is an edit box, and « Auto-complete using value
+  list » completes the typing. « Edit… » and a pop-up menu's « Other… » work in
+  Find mode too.
+- The Inspector sets the options of drop-down lists, pop-up menus and drop-down
+  calendars: arrow or icon, auto-complete, other values, editing of the value
+  list.
+- Button bars can be vertical (Button Bar Setup), in every mode and in PDFs.
+- A popover's title and contents are copied and pasted as FileMaker layout XML, as
+  are button bars. In Layout mode a popover's × hides it and Format › Show
+  Popover shows it again; text inserted after a click in a popover goes into it.
 - Field Options: serial numbers generated on commit, « Value from last visited
   record » and « Strict data type » can be set; they were shown but did nothing.
 - Replace Field Contents, Relookup, Delete All / Delete Found Records, Import
@@ -212,6 +222,9 @@ All notable changes to BaseCraft are listed here. The format follows
   styled parts and the names of its merge fields; centred text stays centred.
 - Print and Print Setup steps with a landscape page stored by FileMaker are used in
   landscape; they were read as portrait.
+- A segment added to a button bar is its last; resizing a bar resizes its
+  segments; a duplicated bar keeps its own active segment.
+- A popover too wide for either side of its button opens above it.
 - Send Mail: several recipients are separate addresses again, line breaks reach
   the message, and a mail too long to hand over is reported instead of lost.
 - Sorting from the context menu on a related field sorts by that field.

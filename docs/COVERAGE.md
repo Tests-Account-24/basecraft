@@ -313,8 +313,11 @@ as references resolve in Browse, Preview and PDF; Layout mode shows the raw refe
 Partial control styles (2): Checkbox Set, Radio Button Set (one checkbox or radio button per
 value-list value, in columns, in Browse and Find modes; "Other…" comes last in Browse mode
 when "Allow entry of other values" is set and opens a dialog for the values outside the
-list; the same `0x1` on both, set in FileMaker 26's Inspector). Pop-up menus and drop-down
-lists offer "Other…" and, for a custom value list with "Allow editing", "Edit…". A drop-down list is a text field with its list under it, opened on entry, or by its arrow with "Include arrow to show and hide list". Drop-down Calendar (a month popup, the picked day written in the file's date
+list; the same `0x1` on both, set in FileMaker 26's Inspector). Pop-up menus offer
+"Other…" and, as drop-down lists do for a custom value list with "Allow editing", "Edit…",
+in Browse and Find modes. A drop-down list is a text field with its list under it, opened on
+entry, or by its arrow with "Include arrow to show and hide list"; "Auto-complete using value
+list" completes the typing while the list is closed. Drop-down Calendar (a month popup, the picked day written in the file's date
 format) and Concealed Edit Box (bullets) are implemented.
 
 ## Error codes
