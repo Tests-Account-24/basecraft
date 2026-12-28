@@ -1309,7 +1309,8 @@ impl Designer {
         }
         let shown = at_.min(n - 1);
         let mut to = shown;
-        let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let theme = theme.as_deref();
         let open = self.panel(
             ctx,
             sc,

@@ -2645,7 +2645,8 @@ impl Designer {
                         x.flags = flags;
                     }
                 }
-                let theme = doc.db.themes.iter().find(|t| t.number == self.layout.theme);
+                let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+                let theme = theme.as_deref();
                 let mut size = crate::look::resolve(theme, &ObjectStyle::parse(&o.style_raw)).dot;
                 let before = size;
                 ui.add_enabled_ui(flags & ly::slide::NO_DOTS == 0, |ui| {

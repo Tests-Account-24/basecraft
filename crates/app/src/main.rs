@@ -2722,18 +2722,8 @@ impl App {
             self.page = self.page.min(self.pages.saturating_sub(1));
             return;
         }
-        let theme = doc
-            .db
-            .themes
-            .iter()
-            .find(|x| x.number == layout.theme)
-            .cloned()
-            // With the styles saved in the layout itself.
-            .map(|mut t| {
-                let own = fmp12::theme::Theme::parse_styles(&layout.styles_raw);
-                t.styles.extend(own);
-                t
-            });
+        // With the style changes the layout holds.
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &layout).map(|t| t.into_owned());
         let looks: Vec<Look> = layout
             .objects
             .iter()
@@ -3830,7 +3820,7 @@ impl App {
         let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_mut()) else {
             return;
         };
-        ds.theme_actions(d);
+        self.dirty |= ds.theme_actions(d);
         if std::mem::take(&mut ds.open_addons) {
             self.open_addons();
             return;

@@ -766,6 +766,43 @@ fn cut_box_open_at_the_cut() {
     assert!(r2[0] < 0.0 && r2[1] > 0.0 && r2[1] <= h2, "{h2} {r2:?}");
 }
 
+/// LAY-04 v1.6 §2.11: a style change the layout holds (key `21`) is
+/// printed over the theme's.
+#[test]
+fn pending_style_change_printed() {
+    use fmstore::themes as th;
+    let mut db = cut_db();
+    db.themes = vec![fmp12::theme::Theme::default()];
+    let reds = |db: &Database| {
+        let o = PrintOptions::default();
+        let paper = Paper::letter();
+        let (out, _, _) = drawn(db, &Charts::new(), 1, &[0, 1], &[], &paper, &o).unwrap();
+        let shapes = out
+            .pages
+            .iter()
+            .flat_map(|p| &p.groups)
+            .flat_map(|g| &g.shapes);
+        shapes
+            .filter(|s| {
+                matches!(
+                    s,
+                    Shape::Path {
+                        fill: Some([1.0, 0.0, 0.0]),
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    assert_eq!(reds(&db), 0);
+    let mut s = th::ObjectStyle::default_for(0);
+    let red = fmstore::layouts::Prop::Color([1.0, 0.0, 0.0, 1.0]);
+    s.local.insert(fmstore::layouts::PROP_FILL, red);
+    let held = th::with_style_change(&[], "", 0, &s.encode().encode()).unwrap();
+    db.layouts[0].styles_raw = held;
+    assert!(reds(&db) > 0);
+}
+
 #[test]
 fn page_breaks_at_paper_size() {
     let names: Vec<String> = (0..100).map(|i| format!("P{i}")).collect();
