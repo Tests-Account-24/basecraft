@@ -8,6 +8,10 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Added
 
+- Layout mode: View › Show. Sample Data shows the current record's values, or
+  made-up ones by type, instead of the field names; Text Boundaries, Field
+  Boundaries and Quick Find badges. The settings last for the session. The other
+  items are greyed for now.
 - Layout mode: superscript, subscript, lowercase, title case and highlight on
   text objects, and every Format › Style item on part of a text. Styles are
   copied and pasted as XML. Format › Size › Other… takes whole numbers from 1 to
@@ -116,6 +120,11 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Changed
 
+- Script breakpoints are set in the Script Workspace's margin only while the
+  Script Debugger is open, and belong to the script's unsaved changes until it is
+  saved. They stay on their step when steps are added, moved or deleted. Remove
+  Breakpoints clears those of the paused script only. Breakpoints last for the
+  session: they are not written to the file.
 - ODBC import steps pasted with `FieldOptions="0"` import without auto-enter, as
   in FileMaker; 0.1.0 to 0.1.2 followed the `AutoEnter` attribute.
 - Replace Field Contents, Relookup Field Contents and Revert Record/Request steps

@@ -191,6 +191,28 @@ fn guide_defaults() {
         menu_node(&mut app, &["View", "Page Breaks"]),
         (true, false, Vec::new())
     );
+    // APP-13 v1.5 §2.7: View › Show, in FileMaker's order and state.
+    let show = menu_node(&mut app, &["View", "Show"]).2;
+    let on = |n: &(String, bool, bool)| (n.0.clone(), n.2);
+    let want = [
+        ("Buttons", false),
+        ("Sample Data", false),
+        ("Text Boundaries", false),
+        ("Field Boundaries", true),
+        ("Sliding Objects", false),
+        ("Non-Printing Objects", false),
+        ("Popover Buttons", false),
+        ("Placeholder Text", true),
+        ("Hide Condition", true),
+        ("Conditional Formatting", true),
+        ("Script Triggers", true),
+        ("Quick Find", false),
+        ("Tooltips", true),
+    ];
+    assert_eq!(
+        show.iter().map(on).collect::<Vec<_>>(),
+        want.map(|(n, c)| (n.to_string(), c))
+    );
     let ds = app.designer.as_mut().unwrap();
     ds.layout.guides = vec![fmp12::layouts::Guide {
         vertical: true,

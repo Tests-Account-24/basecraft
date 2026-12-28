@@ -1,6 +1,7 @@
 //! Tools › Script Debugger, as in FileMaker: while it is open a script
 //! stops before its first step, and before every breakpoint set in the
-//! Script Workspace (kept for the session). Step, Step Into, Step Out, Run
+//! Script Workspace (kept for the session, not in the file: SCR-02 v1.2
+//! §2.6.1 does not give where FileMaker stores them). Step, Step Into, Step Out, Run
 //! and Halt go on from there; the window shows the current script with
 //! the next step highlighted, the call stack and the last error. The
 //! Data Viewer's "Current" tab lists the local variables of the stopped
@@ -84,7 +85,8 @@ pub enum DebugCmd {
     NextStep,
     /// 🔸 Set or cleared on the step selected, else on the current one.
     Breakpoint,
-    /// 🔸 Every script's.
+    /// The paused script's (SCR-02 v1.2 §2.6.1); 🔸 not those of the
+    /// scripts that called it.
     ClearBreakpoints,
     EditScript,
     /// Script triggers off, or on again.
@@ -136,8 +138,8 @@ impl App {
             (DebugCmd::Breakpoint, Some(l)) => {
                 self.toggle_breakpoint((l.script, self.debugger.selected.unwrap_or(l.step)));
             }
-            (DebugCmd::ClearBreakpoints, Some(_)) => {
-                self.workspace.breakpoints.clear();
+            (DebugCmd::ClearBreakpoints, Some(l)) => {
+                self.workspace.clear_breakpoints(l.script);
                 self.give_breakpoints();
             }
             (DebugCmd::EditScript, Some(l)) => self.open_workspace_on(l.script),
@@ -145,14 +147,19 @@ impl App {
     }
 
     fn toggle_breakpoint(&mut self, k: (u32, usize)) {
-        if !self.workspace.breakpoints.remove(&k) {
-            self.workspace.breakpoints.insert(k);
-        }
+        self.workspace.toggle_saved_breakpoint(k);
         self.give_breakpoints();
     }
 
-    /// The running script stops at the workspace's breakpoints.
-    fn give_breakpoints(&mut self) {
+    /// Whether the paused script has a breakpoint to remove.
+    pub(crate) fn paused_breakpoints(&self) -> bool {
+        let a = self.active.as_ref().filter(|_| self.at_break());
+        let l = a.and_then(|a| a.run.stack().pop());
+        l.is_some_and(|l| (self.workspace.breakpoints.iter()).any(|b| b.0 == l.script))
+    }
+
+    /// The running script stops at the saved scripts' breakpoints.
+    pub(crate) fn give_breakpoints(&mut self) {
         if let Some(a) = self.active.as_mut() {
             a.run.breakpoints = self.workspace.breakpoints.clone();
         }

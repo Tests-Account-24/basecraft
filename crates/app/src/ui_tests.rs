@@ -2938,7 +2938,7 @@ fn script_debugger_flow() {
     assert_eq!(global(&h, "$$done").as_deref(), Some("2"));
 
     // A breakpoint on the last step, Run to it, then Halt.
-    h.state_mut().workspace.breakpoints.insert((902, 2));
+    h.state_mut().workspace.toggle_saved_breakpoint((902, 2));
     h.state_mut()
         .engine
         .as_mut()
@@ -6772,6 +6772,103 @@ fn debugging_controls_menu() {
     run(&mut h, "Continue");
     assert_eq!(global(&h, "$$b").as_deref(), Some("1"));
     assert_eq!(global(&h, "$$c"), None, "skipped by Set Next Step");
+    i18n::set_french(None);
+}
+
+/// SCR-02 v1.2 §2.6.1, D20–D22: the margin sets a breakpoint only while
+/// the debugger is open; the script counts as modified (★) and Don't Save
+/// drops it; saved, it stops the script; the steps' clipboard XML does not
+/// change; Remove Breakpoints is for
+/// the paused script only, without a save.
+#[test]
+fn breakpoints_of_the_workspace() {
+    i18n::set_french(Some(false));
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    let step = |v| (id::SET_VARIABLE, v, "1");
+    add_script(&mut h, 911, "B1", &[step("$$a"), step("$$b")]);
+    add_script(&mut h, 912, "B2", &[step("$$c"), step("$$d")]);
+    h.state_mut().open_workspace_on(911);
+    h.run_steps(3);
+    let margin = |h: &mut Harness<'_, App>, n: usize| {
+        // The debugger's window may lie over it.
+        let mut g = h.get_all_by_label(workspace::tw("Line number gutter"));
+        g.nth(n).unwrap().click_accesskit();
+        drop(g);
+        h.run_steps(3);
+    };
+    let marked = |h: &Harness<'_, App>| {
+        let on = Some(egui::accesskit::Toggled::True);
+        h.get_all_by_label(workspace::tw("Line number gutter"))
+            .map(|x| x.accesskit_node().toggled() == on)
+            .collect::<Vec<_>>()
+    };
+    let saved = |h: &Harness<'_, App>| {
+        let b = &h.state().workspace.breakpoints;
+        b.iter().copied().collect::<Vec<_>>()
+    };
+    let star = |h: &Harness<'_, App>, s: &str| {
+        let s = format!("{s} \u{2605}");
+        h.query_all_by_label(&s).count()
+    };
+    let xml = |h: &Harness<'_, App>| {
+        let app = h.state();
+        let d = app.doc.as_ref().unwrap();
+        let bytes = fmp12::scripts_save::save_scripts(&d.file, &app.workspace.scripts).unwrap();
+        let sel = fmstore::clipboard::Selection::Steps {
+            script: 911,
+            positions: &[0, 1],
+        };
+        fmstore::clipboard::copy(&bytes, sel, None)
+            .unwrap()
+            .unwrap()
+    };
+    // D20: the debugger closed.
+    margin(&mut h, 1);
+    assert_eq!(marked(&h), [false, false]);
+    assert!(!h.state().workspace.dirty);
+    // D21.
+    let plain = xml(&h);
+    h.state_mut().debugger.open = true;
+    h.run_steps(2);
+    margin(&mut h, 1);
+    assert_eq!(marked(&h), [false, true]);
+    assert!(h.state().workspace.dirty);
+    assert_eq!((star(&h, "B1"), star(&h, "B2")), (2, 0), "tab and list");
+    assert_eq!(xml(&h), plain);
+    assert_eq!(saved(&h), [], "not saved yet");
+    // Don't Save.
+    h.state_mut().workspace.ask_close = true;
+    h.run_steps(2);
+    h.get_by_label("Don't Save").click();
+    h.run_steps(3);
+    h.state_mut().open_workspace_on(911);
+    h.run_steps(3);
+    assert_eq!(marked(&h), [false, false]);
+    // Saved, in both scripts.
+    margin(&mut h, 1);
+    h.state_mut().workspace.save = true;
+    h.run_steps(3);
+    assert_eq!((saved(&h), star(&h, "B1")), (vec![(911, 1)], 0));
+    h.state_mut().open_workspace_on(912);
+    h.run_steps(3);
+    margin(&mut h, 0);
+    h.state_mut().workspace.save = true;
+    h.run_steps(3);
+    assert_eq!(saved(&h), [(911, 1), (912, 0)]);
+    // D22: B1 paused.
+    let ctx = h.ctx.clone();
+    let path = ["Tools", "Debugging Controls", "Remove Breakpoints"];
+    assert!(!h.state().paused_breakpoints(), "no script is paused");
+    h.state_mut().pending_script = Some(911);
+    h.run_steps(3);
+    assert!(h.state().paused_breakpoints());
+    h.state_mut().run_item(&ctx, &path);
+    h.run_steps(3);
+    assert_eq!(saved(&h), [(912, 0)]);
+    assert_eq!(marked(&h), [true, false], "B2's");
+    assert!(!h.state().paused_breakpoints(), "greyed again");
+    assert!(!h.state().workspace.dirty);
     i18n::set_french(None);
 }
 
