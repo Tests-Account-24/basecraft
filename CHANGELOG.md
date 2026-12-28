@@ -159,9 +159,19 @@ All notable changes to BaseCraft are listed here. The format follows
   its end, so that Revert Transaction undoes it.
 - Auto-enter calculations and lookups that depend on each other are evaluated
   in order, on entry, duplication and import; a calculation waits until one of
-  its fields has a value. Lookups copy container fields.
-- Duplicating a record keeps its auto-entered values, except those whose
-  calculation reads no field (`Get ( UUID )`), which are new.
+  its fields has a value. When all the fields it reads become empty, a
+  calculation that replaces the existing value empties its field, as in
+  FileMaker (not with « always evaluate », nor when it does not replace).
+  Lookups copy container fields.
+- Duplicating a record evaluates on the copy the auto-enter calculations that
+  replace the existing value (`Get ( UUID )` gives a new one); those set not to
+  replace it keep the original's value, as in FileMaker.
+- « Value from last visited record » takes the value of the record last opened for
+  editing in this session (changed, or opened and committed), no longer the one
+  displayed. Data goes before it, and a calculation applies only when there is
+  no such record. The option is kept when a field is copied and pasted.
+- Edit › Undo of a field already left updates the lookups and calculations that
+  read it.
 - Creation and modification name stamps use the user name.
 - Values written by scripts, Replace, auto-enter and calculations take the type
   of their field (a date in a number field is its day number).
@@ -182,8 +192,20 @@ All notable changes to BaseCraft are listed here. The format follows
 - Find Matching Records finds the right records in non-US files, and text with
   operator characters. Sort Records by Field stays on the current record.
 - Import Records with auto-enter gives new records their serial numbers
-  generated on commit, except in fields that the import fills. Import Records
-  and Insert File / Picture try every path of the list.
+  generated on commit, over the value imported. Import Records and Insert File /
+  Picture try every path of the list.
+- Import Records: a field that is not imported uses up its column in folder and XML
+  imports too, and each field's own auto-enter option is followed. Lookups that
+  find a value and calculations that replace the existing value win over the
+  value imported, also in records updated by *Update matching*; such a
+  calculation whose fields are all empty empties the field.
+- *Update matching*: a record that fails validation stays as it was, with error
+  729; the other rows are imported.
+- A pasted ODBC import step with the method *Update matching* is no longer kept as
+  *Add*, nor copied back as *Replace*.
+- A serial number generated on commit is given before validation: « Not empty » no
+  longer refuses a new record.
+- The import dialog's auto-enter check box answers a click on its caption.
 - Preview shows portal rows. Preview and PDF use the portal's filter and sort,
   show the right related record, and replace merge fields for each row.
 - Preview: a merge field on a summary in a sub-summary part shows the group's
