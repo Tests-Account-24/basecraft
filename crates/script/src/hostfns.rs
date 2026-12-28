@@ -228,6 +228,23 @@ impl Seen<'_> {
     /// button's text with its merge fields filled in.
     fn content(&self, l: &Layout, o: &LayoutObject, rep: usize, row: usize) -> Value {
         if let Some((to, f, _)) = o.field {
+            // In a portal: seen from the row's record.
+            let up = |x: &&LayoutObject| l.objects.iter().find(|p| Some(p.id) == x.parent);
+            let portal = std::iter::successors(Some(o), up)
+                .find_map(|x| x.portal)
+                .map(|p| (p.0 & 0xFFF) as u32)
+                .filter(|p| *p != self.to && *p != (to & 0xFFF) as u32);
+            if let (Some(pto), Some(r)) = (portal, self.record) {
+                let to = (to & 0xFFF) as u32;
+                let rows = self.db.related(self.to, r, pto);
+                let at = rows.get(row.max(1) - 1);
+                let at = at.and_then(|&r| self.db.row_record(pto, r, to));
+                let v = self.db.table_of(to).zip(at).map(|(t, r)| {
+                    let v = self.db.value_rep(t.id, r, f as u32, rep.max(1) as u32);
+                    Value::Text(v.to_text())
+                });
+                return v.unwrap_or_else(Value::empty);
+            }
             return self
                 .value(to, f, rep.max(1), row)
                 .map_or_else(Value::empty, |v| Value::Text(v.to_text()));

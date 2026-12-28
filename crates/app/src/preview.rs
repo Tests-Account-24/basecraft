@@ -250,12 +250,7 @@ pub fn draw(
                 if kind == fmp12::schema::FieldKind::Summary {
                     return None;
                 }
-                let rec = if to == layout_to || tbl == table {
-                    band.record
-                } else {
-                    band.record
-                        .and_then(|r| doc.db.related(layout_to, r, to).first().copied())
-                }?;
+                let rec = doc.db.row_record(layout_to, band.record?, to)?;
                 Some((tbl, rec, field as u32))
             });
             // Calculations see the found set (GetSummary).
@@ -400,11 +395,7 @@ pub fn draw(
                 let to = (to & 0xFFF) as u32;
                 let rec = band.record;
                 let tbl = doc.db.table_of(to).map(|x| x.id);
-                let r = if to == layout_to || tbl == Some(table) {
-                    rec
-                } else {
-                    rec.and_then(|r| doc.db.related(layout_to, r, to).first().copied())
-                };
+                let r = rec.and_then(|r| doc.db.row_record(layout_to, r, to));
                 let summary = tbl
                     .and_then(|t| doc.db.table(t)?.field(field as u32))
                     .is_some_and(|f| f.kind == fmp12::schema::FieldKind::Summary);

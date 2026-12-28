@@ -1397,3 +1397,17 @@ fn open_record_follows_a_delete() {
     assert_eq!(cities, [("Bob", "Oslo"), ("Cid", "Rome"), ("Dee", "Paris")]);
     assert_eq!((&h.h.win.found[..], h.h.win.current), (&[0, 1, 2][..], 1));
 }
+
+/// A portal's field of another table: that of the record related to the
+/// row's.
+#[test]
+fn data_api_portal_fields_of_other_tables() {
+    let mut h = data_host("api_far");
+    let mut o = h.h.db.layouts[0].objects[1].clone();
+    (o.id, o.parent) = (5, Some(3));
+    h.h.db.layouts[0].objects.push(o);
+    let mut e = Engine::new(Vec::new());
+    let (_, j) = api(&mut e, &mut h, r#"{"layouts":"People","limit":1}"#);
+    let pets = &j["response"]["data"][0]["portalData"]["Pets"];
+    assert_eq!([&pets[0]["People::Age"], &pets[1]["People::Age"]], [34, 34]);
+}

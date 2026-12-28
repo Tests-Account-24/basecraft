@@ -620,8 +620,13 @@ fn read(
                 .take(pl)
                 .map(|x| {
                     let mut row = vec![("recordId".to_string(), q(&record_id(db, pt, x)))];
-                    for (n, _, f) in fields {
-                        row.push((n.clone(), json_value(db, pt, x, *f).to_string()));
+                    for (n, of, f) in fields {
+                        // The row's record, or the one its field shows.
+                        let at = db.table_of(*of).zip(db.row_record(*to, x, *of));
+                        let v = at.map_or(Json::String(String::new()), |(t, r)| {
+                            json_value(db, t.id, r, *f)
+                        });
+                        row.push((n.clone(), v.to_string()));
                     }
                     row.push(("modId".into(), q(&mod_id(db, pt, x))));
                     obj(row)
