@@ -317,7 +317,11 @@ fn idle_frames_read_nothing_again() {
     let d = h.state_mut().doc.as_mut().unwrap();
     d.db.set_values(i.small.0, 0, &[(i.owner, "R0".into())]);
     d.db.set_values(i.big.0, 7, &[(i.name, "new one".into())]);
-    assert!(d.list_items(i.list).0.contains(&"new one".to_string()));
+    assert!(
+        d.list_items(i.list, None)
+            .0
+            .contains(&"new one".to_string())
+    );
     assert_eq!(rows(&h), 1001);
     let d = h.state_mut().doc.as_mut().unwrap();
     d.db.delete_record(i.small.0, 0);

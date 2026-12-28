@@ -595,15 +595,12 @@ fn field_items(f: &dyn ValueListFile, d: &VlDef) -> Vec<String> {
     ) else {
         return Vec::new();
     };
-    let all = f.records(d.first.occurrence);
     let recs: Vec<RecordId> = if d.second_options & RELATED != 0 {
-        let rel: BTreeSet<RecordId> = f
-            .related(d.related_from, d.first.occurrence)
-            .into_iter()
-            .collect();
-        all.into_iter().filter(|r| rel.contains(r)).collect()
+        // In creation order, which their ids follow.
+        let rel = f.related(d.related_from, d.first.occurrence);
+        BTreeSet::from_iter(rel).into_iter().collect()
     } else {
-        all
+        f.records(d.first.occurrence)
     };
     // (sort key, first-field text) per record with a sort value, in
     // creation order; a stable sort keeps the first created first.

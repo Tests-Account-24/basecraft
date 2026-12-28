@@ -157,6 +157,11 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- **A value list that includes only related values was empty.** It now shows the
+  values of the record: in drop-down lists, pop-up menus, checkbox and radio
+  button sets, in List view, portal rows, Preview and PDF. It follows a match
+  field just typed, before the record is committed. `ValueListItems`, « Member of
+  value list » validation and sorts use it too; validation refused every value.
 - **A field of the layout's own table in a portal row could show, and change, another
   record**: with two parent records matching the row, the first one's. It is now
   always the current record's, on screen, in calculations, Preview and PDF, and

@@ -3556,6 +3556,138 @@ fn a_creation_row_completes() {
     assert_eq!(values(&h, "Lines", "Item"), ["L1", "Black"]);
 }
 
+/// Value list `name` of `Table::Field` `of`, only the values related from
+/// occurrence `from`, on object `on` with control style `display`.
+fn related_list(app: &mut App, name: &str, of: (&str, &str), from: &str, on: (u64, u64)) {
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let to = |n: &str| d.db.occurrences.iter().find(|o| o.name == n).unwrap().id;
+    let (at, from) = (to(of.0), to(from));
+    let field = d.db.table_of(at).unwrap().field_by_name(of.1).unwrap().id;
+    let source = fmp12::valuelists::Source::Field {
+        to: at,
+        field,
+        second: None,
+        second_only: false,
+        sort_by_second: false,
+        related_from: Some(from),
+        resort: None,
+    };
+    let list = d.db.add_value_list(&mut d.file, name, &source).unwrap();
+    let mut os = d.layouts[li].objects.iter_mut();
+    let o = os.find(|o| o.id == on.0).unwrap();
+    (o.display, o.value_list) = (on.1, Some(list));
+}
+
+/// The values of `known` that a list or a set offers, each as many times.
+fn offered(h: &Harness<'_, App>, known: &[&str]) -> Vec<usize> {
+    let n = |v: &&str| h.query_all_by_role_and_label(Role::Button, v).count();
+    known.iter().map(n).collect()
+}
+
+/// SCH-06 §2.3 on a field: a list of related values only is the current
+/// record's, what was just typed in the match field included; none on a
+/// new record, nor (🔸) in a find request.
+#[test]
+fn a_list_of_related_values_follows_the_record() {
+    const LINES: [&str; 2] = ["L1", "L2"];
+    let app = |display| {
+        let mut app = no_portal(bills(2, 2, 1));
+        let li = app.layout;
+        related_list(
+            &mut app,
+            "Items",
+            ("Lines", "Item"),
+            "Bills",
+            (101, display),
+        );
+        let d = app.doc.as_mut().unwrap();
+        let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+        let id = b.field_by_name("Id").unwrap().id;
+        let o = &mut d.layouts[li].objects;
+        o[2].field.as_mut().unwrap().1 = u64::from(id);
+        app
+    };
+    let mut h = run(app(1));
+    enter(&mut h, 101, 0);
+    assert_eq!(offered(&h, &LINES), [1, 1]);
+    h.state_mut().go_to(1);
+    h.run_steps(3);
+    enter(&mut h, 101, 0);
+    assert_eq!(offered(&h, &LINES), [0, 0], "bill 2 has no lines");
+    // Bill 2 takes bill 1's Id: its list follows before the commit.
+    enter(&mut h, 102, 0);
+    retype(&mut h, "1");
+    enter(&mut h, 101, 0);
+    assert_eq!(offered(&h, &LINES), [1, 1], "typed, not committed");
+    enter(&mut h, 102, 0);
+    retype(&mut h, "7");
+    enter(&mut h, 101, 0);
+    assert_eq!(offered(&h, &LINES), [0, 0]);
+    ctrl(&mut h, Key::N);
+    enter(&mut h, 101, 0);
+    assert_eq!(offered(&h, &LINES), [0, 0], "a new record");
+    enter(&mut h, 102, 0);
+    retype(&mut h, "1");
+    enter(&mut h, 101, 0);
+    assert_eq!(offered(&h, &LINES), [1, 1], "a new record's key");
+    // Checkbox sets in List view, each row its record's; as printed.
+    let mut h = run(app(3));
+    let drawn = |h: &Harness<'_, App>| painted(h, "L1") + painted(h, "L2");
+    assert_eq!(drawn(&h), 2);
+    h.state_mut().set_view(View::List);
+    h.run_steps(3);
+    assert_eq!(drawn(&h), 2, "bill 1's row only");
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    assert_eq!(drawn(&h), 2, "Preview");
+    let mut h = run(app(3));
+    ctrl(&mut h, Key::F);
+    assert_eq!(drawn(&h), 0, "no record behind a request");
+}
+
+/// In a portal row (LAY-02 §2.12): a list from the portal's occurrence is
+/// the row's, one from the layout's is the current record's, in every row
+/// and in the empty last one.
+#[test]
+fn a_list_of_related_values_in_a_portal_row() {
+    let mut app = far_fields();
+    related_list(
+        &mut app,
+        "Products",
+        ("Products", "Name"),
+        "Lines",
+        (113, 4),
+    );
+    let h = run(app);
+    // (112 shows each product too, twice.)
+    let n = ["P1", "P2"].map(|s| painted(&h, s));
+    assert_eq!(n, [4 + 2, 2 + 1], "lines 1 and 3, line 2");
+
+    let mut app = twin_bills();
+    related_list(&mut app, "Own", ("Lines", "Item"), "Bills", (113, 1));
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+    let (b, id) = (b.id, b.field_by_name("Id").unwrap().id);
+    // The current bill, 2, has line 4 alone; the rows are bill 1's no more.
+    d.db.set_values(b, 1, &[(id, "2".into())]);
+    let l = d.db.tables.iter().find(|t| t.name == "Lines").unwrap();
+    let (l, bill) = (l.id, l.field_by_name("BillId").unwrap().id);
+    d.db.set_values(l, 3, &[(bill, "2".into())]);
+    let mut h = run(app);
+    for row in 0..2 {
+        // (An open list would hang over the next row.)
+        key(&mut h, Key::Escape);
+        enter(&mut h, 113, row);
+        let n = offered(&h, &["L1", "L2", "L3", "L4"]);
+        assert_eq!(n, [0, 0, 0, 1], "row {row}");
+    }
+    // The cursor stays in the empty row on bill 1: not bill 2's list.
+    h.state_mut().go_to(0);
+    h.run_steps(3);
+    assert_eq!(offered(&h, &["L4"]), [0]);
+}
+
 /// Bill 1's four lines in a portal showing, before each line's Item
 /// (113), fields of other tables: Bills::Nom (111) and, through Lines::Qty,
 /// Products::Name (112). Lines 1 and 3 are of product P1, line 2 of P2,

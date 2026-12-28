@@ -1024,7 +1024,7 @@ impl App {
         let pos = self.current.get(&o).copied().unwrap_or(0);
         let current = found.get(pos).copied();
         if let Some(d) = &self.doc {
-            engine::sort_stored(&d.db, to, &mut found, &refs, blank_last);
+            engine::sort_stored(&d.db, to, &mut found, current, &refs, blank_last);
         }
         let at = found.iter().position(|r| Some(*r) == current);
         self.found.insert(o, found);

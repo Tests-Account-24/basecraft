@@ -4305,7 +4305,8 @@ impl Engine {
                 if !keys.is_empty() {
                     let (table, to, _) = Self::context(host);
                     let mut found = host.window().found.clone();
-                    engine::sort_stored(host.db(), to, &mut found, keys, false);
+                    let current = host.window().record();
+                    engine::sort_stored(host.db(), to, &mut found, current, keys, false);
                     let fields = sort_fields(host.db(), table, keys.iter().map(SortKey::at));
                     let w = host.window();
                     w.reorder(found);

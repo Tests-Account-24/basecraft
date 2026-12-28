@@ -2316,10 +2316,73 @@ impl Database {
     /// field). To show them: none of a list, field or record the account
     /// has no access to.
     pub fn value_list_values(&self, id: u32) -> Vec<String> {
+        self.value_list_shown(id, None)
+    }
+
+    /// [`Database::value_list_values`], those of a list of related values
+    /// only for `record` ([`Database::value_list_record`]).
+    pub fn value_list_shown(&self, id: u32, record: Option<(u32, usize)>) -> Vec<String> {
         if self.value_list_access(id) == fmp12::security::NO_ACCESS {
             return Vec::new();
         }
-        self.list_items(id, None, true)
+        self.list_items(id, record, true)
+    }
+
+    /// The occurrence value list `id` takes its related values from
+    /// (« Include only related values starting from »).
+    pub(crate) fn list_from(&self, id: u32) -> Option<u32> {
+        use fmp12::valuelists::Source;
+        match self.value_lists.iter().find(|v| v.id == id)?.source {
+            Source::Field { related_from, .. } => related_from,
+            _ => None,
+        }
+    }
+
+    /// The record value list `id` takes its related values from, on record
+    /// `at` (occurrence, record) of a layout or a portal row: what a field
+    /// of its starting occurrence shows there ([`Database::drawn_from`],
+    /// [`Database::row_record`]). `None` for a list that depends on no
+    /// record, and where there is none (a find request, a creation row).
+    /// 🔸 From another occurrence than the record's: the first related one.
+    pub fn value_list_record(&self, id: u32, at: Option<(u32, usize)>) -> Option<(u32, usize)> {
+        let start = self.list_from(id)?;
+        let (from, record) = at?;
+        let (from, record) = self.drawn_from(from, record, start);
+        self.start_record(start, (from, record), Self::row_record)
+    }
+
+    fn start_record(
+        &self,
+        start: u32,
+        (from, record): (u32, usize),
+        pick: fn(&Self, u32, usize, u32) -> Option<usize>,
+    ) -> Option<(u32, usize)> {
+        let exists = |to, r: usize| {
+            let t = self.table_of(to);
+            t.is_some_and(|t| r < t.records.len())
+        };
+        if !exists(from, record) {
+            return None;
+        }
+        let r = pick(self, from, record, start)?;
+        exists(start, r).then_some((start, r))
+    }
+
+    /// The values `record` of `table` is validated against (« member of
+    /// value list »). ponytail: a list starting from another table takes
+    /// the first occurrence of `table` related to it; the layout's if a
+    /// file needs two.
+    fn list_to_validate(&self, id: u32, table: u32, record: usize) -> Vec<String> {
+        let of = |to: u32| self.table_of(to).is_some_and(|t| t.id == table);
+        let at = self.list_from(id).and_then(|start| {
+            if of(start) {
+                return Some(start);
+            }
+            let mut own = self.occurrences.iter().map(|o| o.id).filter(|o| of(*o));
+            own.find(|o| self.path(*o, start).is_some())
+        });
+        let at = self.value_list_record(id, at.map(|to| (to, record)));
+        self.value_list_values_from(id, at)
     }
 
     /// Every value of value list `id`, whatever the account sees
@@ -2335,10 +2398,10 @@ impl Database {
     /// The values of value list `id` as the user types them, for a sort by
     /// the list: numbers and dates of a field in the active locale, where a
     /// sort reads values.
-    pub(crate) fn value_list_typed(&self, id: u32) -> Vec<String> {
+    pub(crate) fn value_list_typed(&self, id: u32, record: Option<(u32, usize)>) -> Vec<String> {
         let _file = access::ForFile::enter();
         let _plain = calc::value::LocaleScope::enter(fmlocale::en_us());
-        let items = self.items_in(id, None, false, true);
+        let items = self.items_in(id, record, false, true);
         let list = self.value_lists.iter().find(|v| v.id == id);
         let ty = list.and_then(|v| match &v.source {
             fmp12::valuelists::Source::Field { to, field, .. } => {
@@ -2389,14 +2452,20 @@ impl Database {
     /// What fields showing value list `id` display for their stored values
     /// when the list shows only its second field's values: stored value
     /// (first field) → second field's value, from the same record. `None`
-    /// for any other list.
-    pub fn value_list_labels(&self, id: u32) -> Option<BTreeMap<String, String>> {
+    /// for any other list. `record`: as [`Database::value_list_shown`]; 🔸 a
+    /// value that is not among the related ones is shown as it is stored.
+    pub fn value_list_labels(
+        &self,
+        id: u32,
+        record: Option<(u32, usize)>,
+    ) -> Option<BTreeMap<String, String>> {
         let vl = self.value_lists.iter().find(|v| v.id == id)?;
         let fmp12::valuelists::Source::Field {
             to,
             field,
             second: Some((_, second)),
             second_only: true,
+            related_from,
             ..
         } = &vl.source
         else {
@@ -2409,7 +2478,16 @@ impl Database {
         if self.value_list_access(id) == fmp12::security::NO_ACCESS {
             return None;
         }
-        for r in 0..t.records.len() {
+        let records: Vec<usize> = match (related_from, record) {
+            (None, _) => (0..t.records.len()).collect(),
+            (Some(from), Some((at, r))) if at == *from => {
+                let mut related = self.related(at, r, *to);
+                related.sort_unstable();
+                related
+            }
+            _ => Vec::new(),
+        };
+        for r in records {
             if !self.can_see(t.id, r, *field) || !self.can_see(t.id, r, *second) {
                 continue;
             }
@@ -3480,12 +3558,17 @@ impl Database {
                 k.values.insert(f.id, (same, n));
             }
             // ponytail: a list of this very table's values follows the
-            // records written, so it is read again for each.
+            // records written, one of related values the record: they are
+            // read again for each.
             let fixed = |id: &u32| {
                 let of = self.value_lists.iter().find(|l| l.id == *id);
                 of.is_some_and(|l| match &l.source {
                     Source::Custom(_) | Source::External { .. } => true,
-                    Source::Field { to, .. } => self.table_of(*to).is_some_and(|x| x.id != table),
+                    Source::Field {
+                        to,
+                        related_from: None,
+                        ..
+                    } => self.table_of(*to).is_some_and(|x| x.id != table),
                     _ => false,
                 })
             };
@@ -3592,7 +3675,7 @@ impl Database {
                 match known.and_then(|k| k.lists.get(&vl)) {
                     Some(items) => !items.contains(&text.to_ascii_lowercase()),
                     None => !self
-                        .value_list_values_from(vl, None)
+                        .list_to_validate(vl, t.id, record)
                         .iter()
                         .any(|x| x.eq_ignore_ascii_case(text)),
                 }
@@ -3670,7 +3753,7 @@ impl Database {
                 &r.left_sort
             };
             if !keys.is_empty() && set.len() > 1 {
-                sort_stored(self, to, &mut set, keys, false);
+                sort_stored(self, to, &mut set, None, keys, false);
             }
         }
         set
@@ -3773,7 +3856,7 @@ impl Database {
             }
         }
         if !o.portal_sort.is_empty() {
-            sort_stored(self, to, rows, &o.portal_sort, false);
+            sort_stored(self, to, rows, None, &o.portal_sort, false);
         }
     }
 
@@ -4510,6 +4593,29 @@ impl RecordContext<'_, '_> {
         self.db.related(from, record, to)
     }
 
+    /// The items of the lists of related values only (SCH-06 §2.3), seen
+    /// from this record as a field of their starting occurrence is.
+    fn related_lists(&self, s: &mut calc::schema::Schema) {
+        for v in &mut s.value_lists {
+            let id = v.id as u32;
+            let Some(start) = self.db.list_from(id) else {
+                continue;
+            };
+            // Its values may be calculated from this very list.
+            let Some(_here) = find::Resolving::enter(self.db, (0, id)) else {
+                continue;
+            };
+            let at = match self.of_layout {
+                true => self.db.drawn_from(self.to, self.record, start),
+                false if self.to == 0 => (start, self.record),
+                false => (self.to, self.record),
+            };
+            let own = self.to != 0 || self.db.table_of(start).is_some_and(|t| t.id == self.table);
+            let at = (self.db.start_record(start, at, Database::field_record)).filter(|_| own);
+            v.items = self.db.value_list_shown(id, at);
+        }
+    }
+
     /// (table, records, field, own record) a field reference stands for:
     /// this record, or the related records.
     fn resolve(
@@ -4685,12 +4791,17 @@ impl calc::Context for RecordContext<'_, '_> {
 
     fn schema(&mut self, file: &str) -> Option<std::sync::Arc<calc::schema::Schema>> {
         // ponytail: only the current file is known; rebuilt on each call.
-        (file.is_empty()).then(|| std::sync::Arc::new(self.db.calc_schema("")))
+        (file.is_empty()).then(|| {
+            let mut s = self.db.calc_schema("");
+            self.related_lists(&mut s);
+            std::sync::Arc::new(s)
+        })
     }
 
     fn schema_with_objects(&mut self) -> Option<std::sync::Arc<calc::schema::Schema>> {
         let mut s = self.db.calc_schema("");
         self.db.describe_objects(&mut s);
+        self.related_lists(&mut s);
         Some(std::sync::Arc::new(s))
     }
 

@@ -131,10 +131,10 @@ thread_local! {
 
 /// While held, `RESOLVING` has its key: a sort whose own list or summary
 /// goes through the same sort does without it instead of never ending.
-struct Resolving;
+pub(crate) struct Resolving;
 
 impl Resolving {
-    fn enter(db: &Database, key: (u32, u32)) -> Option<Self> {
+    pub(crate) fn enter(db: &Database, key: (u32, u32)) -> Option<Self> {
         let key = (std::ptr::from_ref(db) as usize, key);
         RESOLVING.with_borrow_mut(|v| {
             (!v.contains(&key)).then(|| {
@@ -405,11 +405,13 @@ pub fn sort_from(
 
 /// [`sort_from`] by stored keys (FND-04 §2.9): of a Sort Records step, a
 /// relationship or a portal, with their value list, language and summary
-/// field.
+/// field. `current`: the window's record, which a value list of related
+/// values only starts from (🔸; without one it has no value).
 pub fn sort_stored(
     db: &Database,
     from: u32,
     found: &mut [usize],
+    current: Option<usize>,
     keys: &[fmp12::graph::SortKey],
     blanks_last: bool,
 ) {
@@ -417,7 +419,11 @@ pub fn sort_stored(
     use fmp12::scripts::SortOrder;
     let Some(t) = db.table_of(from) else { return };
     let list = |v: u32| match Resolving::enter(db, (0, v)) {
-        Some(_here) => db.kept_list(v, || db.value_list_typed(v)).to_vec(),
+        Some(_here) if db.list_from(v).is_some() => {
+            let at = db.value_list_record(v, current.map(|r| (from, r)));
+            db.value_list_typed(v, at)
+        }
+        Some(_here) => db.kept_list(v, || db.value_list_typed(v, None)).to_vec(),
         None => Vec::new(),
     };
     let keys = keys

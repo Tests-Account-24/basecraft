@@ -24,13 +24,16 @@ type RelatedSets = BTreeMap<(u32, usize, u32), Vec<usize>>;
 /// only, and the longest text shown.
 pub(crate) type Items = Rc<(Vec<String>, BTreeMap<String, String>, String)>;
 
+/// [`Database::value_list_record`].
+type Start = Option<(u32, usize)>;
+
 #[derive(Default)]
 pub(crate) struct Memo {
     kept: RefCell<Kept>,
     /// The data's stamp and [`crate::data_fingerprint`].
     print: Cell<Option<(u64, u64)>>,
-    /// [`Doc::drop_items`]'s, by editor.
-    dropped: RefCell<Option<(eframe::egui::Id, Items)>>,
+    /// [`Doc::drop_items`]'s, by editor, and the record they start from.
+    dropped: RefCell<Option<(eframe::egui::Id, Start, Items)>>,
 }
 
 #[derive(Default)]
@@ -44,7 +47,9 @@ struct Kept {
     globals: Globals,
     lists: Lists,
     related: RelatedSets,
-    items: BTreeMap<u32, Items>,
+    /// By value list and, for one of related values only, the record it
+    /// starts from.
+    items: BTreeMap<(u32, Start), Items>,
     completions: Option<((u32, u32, String), Vec<String>)>,
     /// By portal object, from, record, to.
     portals: HashMap<(u64, u32, usize, u32), Portal>,
@@ -152,32 +157,44 @@ impl Doc {
         v
     }
 
-    /// Value list `id`'s values and labels, for drawing.
-    pub(crate) fn list_items(&self, id: u32) -> Items {
+    /// Value list `id`'s values and labels, for drawing on record `at`
+    /// (occurrence, record) of the layout or a portal row, none in a find
+    /// request ([`Database::value_list_record`]).
+    pub(crate) fn list_items(&self, id: u32, at: Option<(u32, usize)>) -> Items {
         let memo = &self.related_cache;
-        if let Some(v) = memo.now(&self.db, |k| k.items.get(&id).cloned()) {
+        let at = self.db.value_list_record(id, at);
+        if let Some(v) = memo.now(&self.db, |k| k.items.get(&(id, at)).cloned()) {
             return v;
         }
-        let values = self.db.value_list_values(id);
-        let labels = self.db.value_list_labels(id).unwrap_or_default();
+        let values = self.db.value_list_shown(id, at);
+        let labels = self.db.value_list_labels(id, at).unwrap_or_default();
         let shown = values.iter().map(|v| labels.get(v).unwrap_or(v));
         let longest = shown.max_by_key(|s| s.chars().count()).cloned();
         let v = Rc::new((values, labels, longest.unwrap_or_default()));
-        memo.now(&self.db, |k| k.items.insert(id, v.clone()));
+        memo.now(&self.db, |k| k.items.insert((id, at), v.clone()));
         v
     }
 
-    /// The items of the drop-down list `id` under editor `edit`: read when
-    /// it opens and kept while it is `open` (the text being typed is in
-    /// the record, not in its list). Closed, only what names its value.
-    pub(crate) fn drop_items(&self, edit: eframe::egui::Id, id: u32, open: bool) -> Items {
+    /// The items of the drop-down list `id` under editor `edit`, on record
+    /// `at` ([`Doc::list_items`]): read when it opens and kept while it is
+    /// `open` (the text being typed is in the record, not in its list).
+    /// Closed, only what names its value.
+    pub(crate) fn drop_items(
+        &self,
+        edit: eframe::egui::Id,
+        (id, at): (u32, Option<(u32, usize)>),
+        open: bool,
+    ) -> Items {
+        // (A creation row's editor is the same one on every record.)
+        let from = self.db.value_list_record(id, at);
         let mut kept = self.related_cache.dropped.borrow_mut();
-        let mine = kept.as_ref().filter(|k| k.0 == edit).map(|k| k.1.clone());
+        let mine = kept.as_ref().filter(|k| k.0 == edit);
+        let mine = mine.map(|k| (k.1, k.2.clone()));
         match (open, mine) {
-            (true, Some(items)) => items,
-            (true, None) => {
-                let items = self.list_items(id);
-                *kept = Some((edit, items.clone()));
+            (true, Some((f, items))) if f == from => items,
+            (true, _) => {
+                let items = self.list_items(id, at);
+                *kept = Some((edit, from, items.clone()));
                 items
             }
             (false, mine) => {
@@ -185,7 +202,7 @@ impl Doc {
                     *kept = None;
                 }
                 if self.db.shows_second_only(id) {
-                    self.list_items(id)
+                    self.list_items(id, at)
                 } else {
                     Items::default()
                 }

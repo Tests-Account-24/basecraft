@@ -1063,7 +1063,7 @@ impl Engine {
                 };
                 let (table, to, _) = Self::context(host);
                 let mut found = host.window().found.clone();
-                engine::sort_stored(host.db(), to, &mut found, &[(f, o).into()], false);
+                engine::sort_stored(host.db(), to, &mut found, None, &[(f, o).into()], false);
                 let fields = crate::sort_fields(host.db(), table, std::iter::once(f));
                 let w = host.window();
                 w.reorder(found);

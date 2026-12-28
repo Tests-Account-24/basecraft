@@ -1937,6 +1937,37 @@ fn pdf_checkbox_set_items() {
     assert!(!has(&bytes, "(Ada) Tj") && !has(&bytes, "(Cinq) Tj"));
 }
 
+/// SCH-06 §2.3 in print: the items of a list of related values only are the
+/// printed record's.
+#[test]
+fn pdf_checkbox_set_of_related_values() {
+    let mut db = db(&PEOPLE);
+    let to = db.layouts[0].table_occurrence as u32 & 0xFFF;
+    let o = db.layouts[0].objects.iter_mut().find(|o| o.id == 4);
+    let o = o.unwrap();
+    (o.display, o.value_list) = (3, Some(1));
+    let field = o.field.unwrap().1 as u32;
+    db.value_lists.push(fmp12::valuelists::ValueList {
+        id: 1,
+        name: "own".into(),
+        source: fmp12::valuelists::Source::Field {
+            to,
+            field,
+            second: None,
+            second_only: false,
+            sort_by_second: false,
+            related_from: Some(to),
+            resort: None,
+        },
+        raw: Vec::new(),
+    });
+    let found = sorted(&db);
+    let sort = [(CITY, Order::Ascending)];
+    let paper = Paper::letter();
+    let (bytes, _) = pdf(&db, &Charts::new(), 1, &found, &sort, &paper, None).unwrap();
+    assert!(has(&bytes, "(Ada) Tj"));
+}
+
 /// An account of a copy of [Read-Only Access] changed by `change`.
 fn access(change: impl FnOnce(&mut fmp12::security::PrivilegeSet)) -> engine::Access {
     use fmp12::security::{Account, Security};
