@@ -884,6 +884,7 @@ fn a_container_of_the_other_file_is_set() {
     // Text is no file: a bulk replacement would empty the container.
     let with = ReplaceWith::Value("z".into());
     assert!(replace_field_contents(&mut x.db, ext, &[1], doc, &with, true).is_err());
+    assert_eq!(x.db.last_denied(), Some(engine::FIELD_DENIED));
     assert!(!x.db.foreign_pending());
 }
 

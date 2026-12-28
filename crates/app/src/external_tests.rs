@@ -944,6 +944,10 @@ fn an_import_replaces_the_records_found_in_another_file() {
     };
     let d = app.doc.as_mut().unwrap();
     d.triggers.layouts.insert(layout, vec![on_commit]);
+    // The second record is not in the found set.
+    let app = j.h.state_mut();
+    let o = app.on(table);
+    app.found.insert(o, vec![0, 2]);
     edit(&mut j, "301", "999");
     let csv = b"Amount\r\n900\r\n901\r\n902\r\n".to_vec();
     j.h.state_mut().start_import("in.csv".into(), csv);
@@ -958,13 +962,13 @@ fn an_import_replaces_the_records_found_in_another_file() {
     let b = all.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
     press(&mut j.h, b.center());
     j.run(4);
-    // The script deleted the first record; the other two are replaced.
-    assert_eq!(rows(&other), pairs(&[("2", "900"), ("1", "901")]));
+    // The script deleted the first record: the third one alone is replaced.
+    assert_eq!(rows(&other), pairs(&[("2", "502"), ("1", "900")]));
     let a = j.h.state_mut();
-    assert_eq!(*a.found(a.on(table)), [0, 1]);
+    assert_eq!(*a.found(a.on(table)), [1]);
     assert!(!a.dirty && !a.foreign_pending());
     let said = &a.messages.last().expect("no summary").1;
-    assert!(said.contains(" 2\n") && said.ends_with(" 1"), "{said}");
+    assert!(said.contains(" 1\n") && said.ends_with(" 2"), "{said}");
     j.finish();
 }
 
