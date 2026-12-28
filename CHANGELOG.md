@@ -148,7 +148,12 @@ All notable changes to BaseCraft are listed here. The format follows
   110).
 - Delete All and Delete Found Records delete nothing (200) when a related record
   may not be deleted; before, the other records went.
-- When writing one of several files fails, those already written are put back.
+- When writing one of several files fails, the open file included, those already
+  written are put back and the deletion is refused.
+- A deletion is refused (110) instead of leaving related records behind when a
+  relationship depends on a file that is not open or not found.
+- A second file open in its own window uses the account logged in there, not its
+  automatic login.
 - `basecraft-cli` refuses (110) a deletion that leads to another file.
 - Replace Field Contents, Relookup Field Contents and Revert Record ask first
   when the step is « With dialog: On »; Cancel gives error 1.

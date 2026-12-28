@@ -452,6 +452,16 @@ impl OnDisk {
         }
     }
 
+    /// Writes `bytes`, as they go to the disk, as the file at `path`: its
+    /// own pages in place (STO-05, the default), or `whole`, a new file
+    /// swapped in, as with in-place saves off.
+    fn write(&mut self, path: &std::path::Path, bytes: &[u8], whole: bool) -> std::io::Result<()> {
+        if prefs::in_place_saves() && !whole && self.commit(path, bytes)? {
+            return Ok(());
+        }
+        self.replace(path, bytes)
+    }
+
     /// Writes `bytes`, as they go to the disk, over the whole file at
     /// `path`; it is refused when it changed since [`Self::seen`].
     fn replace(&mut self, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -1151,22 +1161,11 @@ impl App {
                 self.error = Some(windows::open_already(&t));
                 return false;
             }
-            // The file's own pages in place (STO-05, the default); a whole
-            // new file swapped in with in-place saves off. Copies, new and
-            // encrypted files are always written whole.
-            let own = prefs::in_place_saves()
-                && !as_copy
-                && d.path.as_ref() == Some(&t)
-                && !d.file.is_encrypted();
-            let in_place = match own {
-                true => self.disk.commit(&t, &bytes),
-                false => Ok(false),
-            };
-            let r = match in_place {
-                Ok(true) => Ok(()),
-                Ok(false) if as_copy => write_atomic(&t, &bytes),
-                Ok(false) => self.disk.replace(&t, &bytes),
-                Err(e) => Err(e),
+            // Copies, new and encrypted files are always written whole.
+            let whole = d.path.as_ref() != Some(&t) || d.file.is_encrypted();
+            let r = match as_copy {
+                true => write_atomic(&t, &bytes),
+                false => self.disk.write(&t, &bytes, whole),
             };
             if let Err(e) = r {
                 self.error = Some(e.to_string());
@@ -1594,6 +1593,8 @@ impl App {
         let mut host = AppHost {
             db: &mut d.db,
             file: &d.file,
+            #[cfg(not(target_arch = "wasm32"))]
+            own_disk: &mut self.disk,
             window,
             disk,
             finds: Vec::new(),
@@ -2095,6 +2096,8 @@ impl App {
                 let mut host = AppHost {
                     db: &mut d.db,
                     file: &d.file,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    own_disk: &mut self.disk,
                     window,
                     disk: Default::default(),
                     finds: Vec::new(),
@@ -4347,6 +4350,9 @@ struct AppHost<'a> {
     db: &'a mut Database,
     /// The open file, for Save a Copy as XML ([`script::Host::file_bytes`]).
     file: &'a fmp12::File,
+    /// Where it is written with the other files.
+    #[cfg(not(target_arch = "wasm32"))]
+    own_disk: &'a mut OnDisk,
     window: script::Window,
     /// Data file steps: the file's folder and the writes the user agreed to.
     disk: script::files::Disk,
@@ -4381,7 +4387,17 @@ impl script::Host for AppHost<'_> {
         self.db
     }
     fn save_external(&mut self) -> Result<(), (u32, String)> {
-        let r = self.external.save(self.db, &self.open_files);
+        let r = self.external.save(self.db, &self.open_files, None);
+        r.map_err(|e| (e.code, e.text))
+    }
+    fn save_all(&mut self, gone: &[(u32, usize, u32)]) -> Result<(), (u32, String)> {
+        let own = external_ui::OwnFile {
+            #[cfg(not(target_arch = "wasm32"))]
+            disk: self.own_disk,
+            file: self.file,
+            gone,
+        };
+        let r = self.external.save(self.db, &self.open_files, Some(own));
         r.map_err(|e| (e.code, e.text))
     }
     fn reach(&mut self, table: u32, records: &[usize]) {

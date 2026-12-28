@@ -440,6 +440,18 @@ impl Database {
         })
     }
 
+    /// Whether `field` is a calculation worked out when it is read, which
+    /// may read another file's table.
+    // ponytail: one that reads the clock or a variable in a file that shows
+    // others counts too; tell them apart if deletions are refused for it.
+    pub(crate) fn reads_further(&self, table: u32, field: u32) -> bool {
+        let f = self.table(table).and_then(|t| t.field(field));
+        f.is_some_and(|f| f.calc.is_some())
+            && !self.alone()
+            && !self.is_stored(table, field)
+            && !self.only_data(table, field, &mut HashSet::new())
+    }
+
     fn only_data(&self, table: u32, field: u32, seen: &mut HashSet<(u32, u32)>) -> bool {
         if fmp12::graph::external_source(table).is_some() {
             return false;

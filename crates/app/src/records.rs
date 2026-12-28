@@ -1306,7 +1306,10 @@ impl App {
             let db = &mut self.doc.as_mut()?.db;
             let (was, at) = (db.external.clone(), script::foreign_ids(db));
             let ok = db.delete_doomed_foreign(&doomed).is_some();
-            if !ok || !stays && !self.commit_foreign() {
+            // With this file, when records of its go too.
+            let own = |d: &(u32, usize, u32)| fmp12::graph::external_source(d.0).is_none();
+            let gone = doomed.iter().any(own).then_some(&doomed[..]);
+            if !ok || !stays && !self.commit_files(gone) {
                 self.doc.as_mut()?.db.external = was;
                 // Nothing of a record of another file is left to revert.
                 if fmp12::graph::external_source(t).is_some()
