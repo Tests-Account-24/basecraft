@@ -1923,7 +1923,10 @@ impl App {
                 self.duplicate_request();
             } else if key(M::COMMAND, Key::E) {
                 self.delete_request();
-            } else if !crate::controls::drop_takes_return(ctx) && key(M::NONE, Key::Enter) {
+            } else if !crate::controls::drop_shown(ctx)
+                && !egui::Popup::is_any_open(ctx)
+                && key(M::NONE, Key::Enter)
+            {
                 self.perform_find();
             }
         }

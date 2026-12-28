@@ -3108,10 +3108,11 @@ impl App {
         let tabs_before = self.tabs.clone();
         let browse = mode == Mode::Browse;
         let mut tabbed = false;
+        let leave = controls::leaving(ui.ctx());
         if browse {
             let oc = objects::context(t, layout_to, record, Some(found_set));
             let (tabs, open) = (&self.tabs, self.objs.popover);
-            tabbed = objects::tab_navigation(ui, &layout, &mut self.objs, |o| {
+            tabbed = objects::tab_navigation(ui, &layout, &mut self.objs, leave, |o| {
                 use fmstore::layouts::FieldEntry;
                 print::objects::hidden(&doc.db, o, oc)
                     || behind(o, tabs)
@@ -3120,6 +3121,27 @@ impl App {
                     || FieldEntry::of(o.field_flags, false) == FieldEntry::ViewOnly
                     || !tab_stop(doc, o, ancestors(o), (t, layout_to, record), &found)
             });
+        }
+        // LAY-15 §2.4: a value picked in a list goes to the next field of the
+        // request, in the tab order.
+        if mode == Mode::Find && leave.is_some() {
+            use fmstore::layouts::FieldEntry;
+            self.objs.focus = focused_object(ui.ctx());
+            let oc = objects::context(t, layout_to, None, None);
+            let (tabs, open) = (&self.tabs, self.objs.popover);
+            tabbed = objects::tab_navigation(ui, &layout, &mut self.objs, leave, |o| {
+                // ponytail: checkbox and radio button sets are passed, they
+                // take no focus asked for in Find mode.
+                let set = matches!(o.display, 3 | 4) && o.value_list.is_some();
+                set || behind(o, tabs)
+                    || objects::popover_of(&layout, o).is_some_and(|p| open != Some(p))
+                    || FieldEntry::of(o.field_flags, true) == FieldEntry::ViewOnly
+                    || objects::hidden_in_find(&doc.db, &layout, o, oc)
+            });
+            self.objs.left = None;
+            if let Some(o) = self.objs.focus.filter(|_| tabbed) {
+                ui.data_mut(|d| d.insert_temp(find_focus_id(), o));
+            }
         }
         // The object list runs front to back: paint it in reverse (the open
         // popover last). A portal queues its objects once per row, right
@@ -3583,6 +3605,7 @@ impl App {
                                             child_rect(c),
                                             (o.id, layout_to, from, pto),
                                             related.is_empty(),
+                                            &mut self.dirty,
                                         );
                                         match made {
                                             Some(true) => typed(ui.ctx(), ptable, &mut self.dirty),
@@ -3833,9 +3856,17 @@ impl App {
         // Tab's field did not take the focus: no later one has it.
         if tabbed {
             objects::focus_taken(ui.ctx());
+            if mode == Mode::Find {
+                ui.data_mut(|d| d.remove::<u64>(find_focus_id()));
+            }
         }
         objects::close_popover_on_click(ui, &mut self.objs);
         if browse {
+            // A pop-up menu with the keyboard: Tab goes on from it.
+            let pop_up = ui.data_mut(|d| d.remove_temp::<u64>(pop_up_in_id()));
+            if let Some(o) = pop_up.filter(|_| !tabbed) {
+                self.objs.focus = Some(o);
+            }
             for (id, ev) in &self.obj_events {
                 if *ev == event::OBJECT_ENTER {
                     self.objs.focus = Some(*id);
@@ -4810,6 +4841,7 @@ fn new_portal_row(
     r: Rect,
     (portal, from, record, to): (u64, u32, usize, u32),
     only: bool,
+    dirty: &mut bool,
 ) -> Option<bool> {
     let (_, field, rep) = c.field.filter(|f| (f.0 & 0xFFF) as u32 == to)?;
     let field = field as u32;
@@ -4830,16 +4862,27 @@ fn new_portal_row(
         return None;
     }
     let list = c.value_list.filter(|_| c.display == 1);
-    let keys = list.map(|_| controls::drop_keys(ui, id));
+    let keys = controls::drop_keys(ui, id);
     let e = display::put_editor(ui, at, lk.edit(&mut s).id(id));
     let mut picked = false;
-    if let (Some(vl), Some(keys)) = (list, keys) {
-        let open = controls::drop_open(ui.ctx(), id);
-        let items = doc.drop_items(id, vl, open);
+    let mut completed = None;
+    if let Some(vl) = list {
+        let more = list_more(ui.ctx(), doc, c, id, dirty);
+        let (items, auto) = drop_items(ui, doc, c, id, vl);
+        if auto && e.changed() {
+            completed = controls::completion(ui, id, &items, &s);
+        }
         let field = (id, display::text_box(lk, c.kind, r), c.field_flags);
-        let v = controls::drop_list(ui, &e, field, (&items, ""), (&keys, false), |_| false);
-        picked = v.is_some() && s.is_empty();
-        s = v.filter(|_| picked).unwrap_or(s);
+        let keys = (&keys[..], file_language(doc));
+        match controls::drop_list(ui, &e, field, (&items, ""), keys, &more) {
+            Some(controls::Pick::Ask(a)) => ask(ui.ctx(), id, a, ""),
+            Some(controls::Pick::Value(v)) if s.is_empty() => (s, picked) = (v, true),
+            _ => {}
+        }
+    }
+    let typed = s.chars().count();
+    if let Some((shown, _)) = &completed {
+        s.clone_from(shown);
     }
     if s.is_empty() {
         return None;
@@ -4860,10 +4903,102 @@ fn new_portal_row(
         .set_char_range(Some(egui::text::CCursorRange::one(end)));
     st.store(ui.ctx(), to_id);
     ui.memory_mut(|m| m.request_focus(to_id));
+    // Its text goes on: it is not selected.
+    ui.data_mut(|d| d.insert_temp(to_id.with("made"), true));
     if picked {
-        controls::drop_entered(ui.ctx(), to_id);
+        controls::drop_picked(ui.ctx(), to_id);
+    }
+    if let Some(done) = completed {
+        controls::completed(ui.ctx(), to_id, typed, done);
     }
     Some(true)
+}
+
+/// The language the drop-down lists' typing is compared in.
+fn file_language(doc: &Doc) -> calc::collate::Language {
+    calc::collate::file_language(engine::format::elements(&doc.db.locale))
+}
+
+/// What the drop-down list `o` (editor `edit`, value list `vl`) needs of
+/// its values now ([`Doc::drop_items`]), and whether the typing in it is
+/// completed with them (*Auto-complete using value list*).
+fn drop_items(
+    ui: &egui::Ui,
+    doc: &Doc,
+    o: &fmp12::layouts::LayoutObject,
+    edit: egui::Id,
+    vl: u32,
+) -> (memo::Items, bool) {
+    let auto = o.field_flags & fmp12::layouts::field_flags::AUTO_COMPLETE != 0
+        && ui.memory(|m| m.has_focus(edit));
+    let open = controls::drop_open(ui.ctx(), edit);
+    (doc.drop_items(edit, vl, open || auto), auto && !open)
+}
+
+fn edit_values_id(id: egui::Id) -> egui::Id {
+    id.with("edit_values")
+}
+
+/// Opens the dialog `a` of the list control `id` on text `s`: « Edit… »
+/// from [`list_more`], which has the list.
+fn ask(ctx: &egui::Context, id: egui::Id, a: controls::Ask, s: &str) {
+    match a {
+        controls::Ask::Other => controls::open(ctx, id, a, s),
+        controls::Ask::EditValues => ctx.data_mut(|d| {
+            d.insert_temp(edit_values_id(id), true);
+        }),
+    }
+    ctx.request_repaint();
+}
+
+/// LAY-15 §2.6–§2.7: the rows after the values of the drop-down list or
+/// pop-up menu `o`, control `id`: a pop-up menu's « Other… », and « Edit… »
+/// of a custom value list the account may modify (🔸 not offered on other
+/// lists), whose dialog is answered here.
+fn list_more(
+    ctx: &egui::Context,
+    doc: &mut Doc,
+    o: &fmp12::layouts::LayoutObject,
+    id: egui::Id,
+    dirty: &mut bool,
+) -> Vec<controls::Ask> {
+    use controls::Ask;
+    use fmp12::layouts::field_flags as ff;
+    use fmp12::valuelists::Source;
+    let mut more = Vec::new();
+    if o.display == 2 && o.field_flags & ff::OTHER != 0 {
+        more.push(Ask::Other);
+    }
+    if !matches!(o.display, 1 | 2) || o.field_flags & ff::EDIT_VALUES == 0 {
+        return more;
+    }
+    let list = doc
+        .db
+        .value_lists
+        .iter()
+        .find(|v| Some(v.id) == o.value_list);
+    let Some((v, Source::Custom(values))) = list.map(|v| (v, &v.source)) else {
+        return more;
+    };
+    if doc.db.value_list_access(v.id) != fmp12::security::MODIFIABLE {
+        return more;
+    }
+    more.push(Ask::EditValues);
+    if ctx
+        .data_mut(|d| d.remove_temp::<bool>(edit_values_id(id)))
+        .is_some()
+    {
+        controls::open(ctx, id, Ask::EditValues, values);
+    }
+    if let Some(text) = controls::dialog(ctx, id, Ask::EditValues, &v.name) {
+        let (vl, name) = (v.id, v.name.clone());
+        let source = Source::Custom(text);
+        if (doc.db.set_value_list(&mut doc.file, vl, &name, &source)).is_ok() {
+            *dirty = true;
+            doc.related_cache.refresh(&doc.db);
+        }
+    }
+    more
 }
 
 /// Field object `o` in `c`'s row is the one to focus
@@ -5102,14 +5237,39 @@ fn draw_field(
                 {
                     *s = v;
                 }
+            } else if let (2, Some(vl)) = (o.display, o.value_list) {
+                // LAY-15 §2.7: a pop-up menu stays one too.
+                let more = list_more(ui.ctx(), doc, o, id, dirty);
+                let open = controls::pop_open(ui.ctx(), id);
+                let list = match open || doc.db.shows_second_only(vl) {
+                    true => doc.list_items(vl),
+                    false => Default::default(),
+                };
+                if entry == FieldEntry::Selectable {
+                    text(painter, list.1.get(&*s).unwrap_or(s), lk);
+                    return;
+                }
+                if take_find_focus(ui.ctx(), o.id) {
+                    ui.memory_mut(|m| m.request_focus(controls::pop_button(id)));
+                }
+                let arrow = o.field_flags & ff::ARROW != 0;
+                let at = (id, inner, arrow, open);
+                let (_, pick) = controls::pop_up(ui, lk, at, (&list, s), &more);
+                match pick {
+                    Some(controls::Pick::Value(v)) => *s = v,
+                    Some(controls::Pick::Ask(a)) => ask(ui.ctx(), id, a, s),
+                    None => {}
+                }
+                if let Some(v) = controls::dialog(ui.ctx(), id, controls::Ask::Other, "") {
+                    *s = v;
+                }
             } else {
                 // A drop-down list: typed in, or picked from its list.
-                let list = o.value_list.filter(|_| o.display == 1);
-                let list = list.map(|vl| {
-                    let open = controls::drop_open(ui.ctx(), id);
-                    doc.drop_items(id, vl, open)
+                let list = o.value_list.filter(|_| o.display == 1).map(|vl| {
+                    let more = list_more(ui.ctx(), doc, o, id, dirty);
+                    (drop_items(ui, doc, o, id, vl), more)
                 });
-                let keys = list.as_ref().map(|_| controls::drop_keys(ui, id));
+                let keys = controls::drop_keys(ui, id);
                 let before = menus::context::before_editor(ui, id);
                 let at = display::edit_rect(o, lk, r, s);
                 // *Sélectionnable uniquement*: selected, not typed in.
@@ -5129,14 +5289,34 @@ fn draw_field(
                     select_all_text(ui.ctx(), id, shown.chars().count());
                 }
                 menus::context::after_editor(ui, &e, before);
-                if let (Some(list), Some(keys)) = (&list, keys) {
-                    let at = (id, inner, o.field_flags);
-                    let typed = (&keys[..], e.changed() && entry != FieldEntry::Selectable);
-                    let pick =
-                        controls::drop_list(ui, &e, at, (list, s.as_str()), typed, |_| false);
-                    if let Some(v) = pick.filter(|_| entry != FieldEntry::Selectable) {
-                        set_cursor(ui.ctx(), id, v.chars().count());
+                if let Some(((list, auto), more)) = &list {
+                    let editable = entry != FieldEntry::Selectable;
+                    if e.lost_focus()
+                        && let Some(v) = controls::take_completed(ui.ctx(), id, s)
+                    {
                         *s = v;
+                    }
+                    if *auto
+                        && editable
+                        && e.changed()
+                        && let Some(done) = controls::completion(ui, id, list, s)
+                    {
+                        let typed = s.chars().count();
+                        s.clone_from(&done.0);
+                        controls::completed(ui.ctx(), id, typed, done);
+                    }
+                    let at = (id, inner, o.field_flags);
+                    let keys = (&keys[..], file_language(doc));
+                    match controls::drop_list(ui, &e, at, (list, s.as_str()), keys, more) {
+                        Some(controls::Pick::Ask(a)) => ask(ui.ctx(), id, a, s),
+                        Some(controls::Pick::Value(v)) => {
+                            if editable {
+                                set_cursor(ui.ctx(), id, v.chars().count());
+                                *s = v;
+                            }
+                            controls::leave(ui.ctx(), id);
+                        }
+                        None => {}
                     }
                 }
                 let focus = toolbar::Focus {
@@ -5272,18 +5452,17 @@ fn draw_field(
             // So do checkbox sets and radio button sets.
             // A closed list needs them only when it shows other texts than the
             // values: they are read again after each change of the data.
-            let button = edit_id.with("list_button");
-            // A drop-down list is typed in, its list under it.
+            let button = controls::pop_button(edit_id);
+            // LAY-15: a drop-down list is typed in, its list under it.
             let drops = o.display == 1 && o.value_list.is_some();
-            let open = controls::drop_open(ui.ctx(), edit_id)
-                || ui
-                    .data(|d| d.get_temp::<egui::Id>(button))
-                    .is_some_and(|id| {
-                        let click = ui.ctx().read_response(id);
-                        egui::ComboBox::is_open(ui.ctx(), id) || click.is_some_and(|r| r.clicked())
-                    });
+            let open = o.display == 2 && controls::pop_open(ui.ctx(), edit_id);
+            let (mut auto, lang) = (false, file_language(doc));
             let choices = match (o.display, o.value_list) {
-                (1, Some(vl)) => Some(doc.drop_items(edit_id, vl, open)),
+                (1, Some(vl)) => {
+                    let (list, on) = drop_items(ui, doc, o, edit_id, vl);
+                    auto = on && entry != FieldEntry::Selectable;
+                    Some(list)
+                }
                 (2, Some(vl)) if !open && !doc.db.shows_second_only(vl) => Some(Default::default()),
                 (1..=4, Some(vl)) => Some(doc.list_items(vl)),
                 _ => None,
@@ -5312,40 +5491,15 @@ fn draw_field(
             } else {
                 Vec::new()
             };
-            // "Other…" (`field_flags::OTHER`) and, on pop-up menus and
-            // drop-down lists of a custom value list, "Edit…"
-            // (`field_flags::EDIT_VALUES`): their dialogs' answers.
+            // "Other…" (`field_flags::OTHER`), its dialog's answer, and
+            // "Edit…" (`field_flags::EDIT_VALUES`).
             use fmp12::layouts::field_flags as ff;
-            use fmp12::valuelists::Source;
-            let ask_id = edit_id.with("ask");
-            let allow_other = o.field_flags & ff::OTHER != 0 && choices.is_some();
+            let ask_id = edit_id;
+            let allow_other = o.field_flags & ff::OTHER != 0 && choices.is_some() && !drops;
             let typed = allow_other
-                .then(|| controls::dialog(ui.ctx(), ask_id, controls::Ask::Other))
+                .then(|| controls::dialog(ui.ctx(), ask_id, controls::Ask::Other, ""))
                 .flatten();
-            let editable = match (o.display, o.value_list) {
-                (1 | 2, Some(vl)) if o.field_flags & ff::EDIT_VALUES != 0 => doc
-                    .db
-                    .value_lists
-                    .iter()
-                    .find(|v| v.id == vl && matches!(v.source, Source::Custom(_)))
-                    .filter(|_| doc.db.value_list_access(vl) == fmp12::security::MODIFIABLE)
-                    .map(|v| (v.id, v.name.clone())),
-                _ => None,
-            };
-            if let Some((vl, name)) = &editable
-                && let Some(text) = controls::dialog(ui.ctx(), ask_id, controls::Ask::EditValues)
-                && doc
-                    .db
-                    .set_value_list(&mut doc.file, *vl, name, &Source::Custom(text))
-                    .is_ok()
-            {
-                *dirty = true;
-                doc.related_cache.refresh(&doc.db);
-            }
-            let choices = choices.map(|c| match (&editable, o.value_list) {
-                (Some(_), Some(vl)) if !drops && (open || o.display > 2) => doc.list_items(vl),
-                _ => c,
-            });
+            let more = list_more(ui.ctx(), doc, o, ask_id, dirty);
             let (choices, dropped) = if drops {
                 (None, choices)
             } else {
@@ -5419,28 +5573,17 @@ fn draw_field(
                                 );
                             }
                         } else {
-                            let r = ui.put(inner, |ui: &mut egui::Ui| {
-                                let shown = egui::ComboBox::from_id_salt(("vl", edit_id))
-                                    .selected_text(egui::RichText::new(label(s)).font(lk.font()))
-                                    .width(inner.width())
-                                    .show_ui(ui, |ui| {
-                                        // (Opened some other way.)
-                                        if !open {
-                                            ui.ctx().request_discard("the list's values");
-                                        }
-                                        let pick = controls::list_rows(ui, list, s, None, label).0;
-                                        picked = pick.or(picked.take());
-                                        let more = (allow_other, editable.is_some());
-                                        controls::more_items(
-                                            ui,
-                                            ask_id,
-                                            more,
-                                            (values, s.as_str()),
-                                        );
-                                    });
-                                ui.data_mut(|d| d.insert_temp(button, shown.response.id));
-                                shown.response
-                            });
+                            let arrow = o.field_flags & ff::ARROW != 0;
+                            let at = (edit_id, inner, arrow, open);
+                            let (r, pick) = controls::pop_up(ui, lk, at, (list, s), &more);
+                            match pick {
+                                Some(controls::Pick::Value(v)) => picked = Some(v),
+                                Some(controls::Pick::Ask(a)) => ask(ui.ctx(), ask_id, a, s),
+                                None => {}
+                            }
+                            if ui.memory(|m| m.has_focus(button)) {
+                                ui.data_mut(|d| d.insert_temp(pop_up_in_id(), o.id));
+                            }
                             if entry == FieldEntry::Selectable && r.clicked() {
                                 events.push((o.id, event::OBJECT_ENTER));
                             }
@@ -5460,7 +5603,7 @@ fn draw_field(
                     }
                     None => {
                         let focused = ui.memory(|m| m.has_focus(edit_id));
-                        let keys = dropped.as_ref().map(|_| controls::drop_keys(ui, edit_id));
+                        let keys = controls::drop_keys(ui, edit_id);
                         // Showing only its second field, a list names the
                         // value there while the field is not entered.
                         let named = (dropped.as_ref().filter(|_| !focused))
@@ -5522,6 +5665,15 @@ fn draw_field(
                                 );
                                 if prohibited {
                                     editing::refuse_entry(ui, edit_id, o.field_flags);
+                                }
+                                // LAY-15 §2.5: Return accepts a completion.
+                                if let Some(v) = controls::return_completes(ui, edit_id, s) {
+                                    if v != *s {
+                                        *s = v;
+                                        changed = true;
+                                        events.push((o.id, event::OBJECT_MODIFY));
+                                    }
+                                    set_cursor(ui.ctx(), edit_id, s.chars().count());
                                 }
                                 // LAY-02 v1.15 §2.11.1 (X44, X45).
                                 if entry != FieldEntry::Selectable
@@ -5599,41 +5751,55 @@ fn draw_field(
                         };
                         let size = lk.font().size;
                         menus::context::offer_field(&r, focus, field, info.as_ref(), size);
-                        if let (Some(list), Some(keys)) = (&dropped, keys) {
-                            let more = (allow_other, editable.is_some());
-                            let pick = controls::drop_list(
-                                ui,
-                                &r,
-                                (edit_id, inner, o.field_flags),
-                                (list, s.as_str()),
-                                (&keys, r.changed() && entry != FieldEntry::Selectable),
-                                |ui| controls::more_items(ui, ask_id, more, (&list.0, s.as_str())),
-                            );
-                            let other = typed.as_deref();
-                            let other = other.map(|v| controls::with_other(1, s, &list.0, v));
-                            let mut pick = pick.or(other);
+                        if let Some(list) = &dropped {
+                            // Left, it takes the completion too.
+                            if r.lost_focus()
+                                && let Some(v) = controls::take_completed(ui.ctx(), edit_id, s)
+                                && v != *s
+                            {
+                                *s = v;
+                                changed = true;
+                            }
+                            if auto
+                                && r.changed()
+                                && let Some(done) = controls::completion(ui, edit_id, list, s)
+                            {
+                                let typed = s.chars().count();
+                                s.clone_from(&done.0);
+                                controls::completed(ui.ctx(), edit_id, typed, done);
+                            }
+                            let at = (edit_id, inner, o.field_flags);
+                            let keys = (&keys[..], lang);
+                            let pick =
+                                controls::drop_list(ui, &r, at, (list, s.as_str()), keys, &more);
+                            let mut pick = match pick {
+                                Some(controls::Pick::Ask(a)) => {
+                                    ask(ui.ctx(), ask_id, a, s);
+                                    None
+                                }
+                                Some(controls::Pick::Value(v)) => Some(v),
+                                None => None,
+                            };
                             // The edit box holds the system's form.
                             if let (Some(v), Some((d, loc)), true) =
                                 (&mut pick, &sys_loc, held.is_some())
                             {
                                 *v = system_form(v, *d, loc);
                             }
-                            let pick = pick.filter(|v| v != s);
-                            if pick.is_some() && prohibited {
+                            if pick.as_ref().is_some_and(|v| v != s) && prohibited {
                                 ui.data_mut(|d| d.insert_temp(edit_id.with("refocus"), true));
                                 editing::refuse(ui.ctx(), Some(edit_id));
-                            } else if entry != FieldEntry::Selectable
-                                && let Some(v) = pick
-                            {
-                                *s = v;
-                                changed = true;
-                                events.push((o.id, event::OBJECT_MODIFY));
-                                set_cursor(ui.ctx(), edit_id, s.chars().count());
-                                let after = (s.clone(), editing::selection(ui.ctx(), edit_id));
-                                let was = (before.clone(), sel);
-                                editing::record(ui.ctx(), (t, rec, key), was, after);
-                                // « Other… » is answered out of the field.
-                                left |= !ui.memory(|m| m.has_focus(edit_id));
+                            } else if let Some(v) = pick {
+                                if v != *s && entry != FieldEntry::Selectable {
+                                    *s = v;
+                                    changed = true;
+                                    events.push((o.id, event::OBJECT_MODIFY));
+                                    set_cursor(ui.ctx(), edit_id, s.chars().count());
+                                    let after = (s.clone(), editing::selection(ui.ctx(), edit_id));
+                                    let was = (before.clone(), sel);
+                                    editing::record(ui.ctx(), (t, rec, key), was, after);
+                                }
+                                controls::leave(ui.ctx(), edit_id);
                             }
                         }
                         // Drop-down calendar: the icon (Inspector "Include
@@ -5682,12 +5848,20 @@ fn draw_field(
                         let was = edit_id.with("before");
                         // Back after a cancelled OnObjectValidate: no OnObjectEnter.
                         let back = edit_id.with("refocus");
-                        if r.gained_focus() {
+                        // (egui does not say so of a focus asked for in an
+                        // earlier frame: a formatted value clicked, a line
+                        // just made in a portal.)
+                        let entering = r.gained_focus()
+                            || r.has_focus() && ui.data(|d| d.get_temp::<String>(was)).is_none();
+                        if entering {
                             ui.data_mut(|d| d.insert_temp(edit_id.with("entered"), true));
-                            if select_all {
+                            let made = edit_id.with("made");
+                            let made = ui.data_mut(|d| d.remove_temp::<bool>(made)).is_some();
+                            let returning = ui.data_mut(|d| d.remove_temp::<bool>(back)).is_some();
+                            if select_all && (r.gained_focus() || !made && !returning) {
                                 select_all_text(ui.ctx(), edit_id, s.chars().count());
                             }
-                            if ui.data_mut(|d| d.remove_temp::<bool>(back)).is_none() {
+                            if !returning {
                                 events.push((o.id, event::OBJECT_ENTER));
                             }
                             ui.data_mut(|d| d.insert_temp(was, before.clone()));
@@ -5832,6 +6006,11 @@ pub(crate) fn typed(ctx: &egui::Context, t: u32, dirty: &mut bool) {
 
 fn foreign_typed_id() -> egui::Id {
     egui::Id::NULL.with("bc_foreign_typed")
+}
+
+/// Set by a pop-up menu drawn this frame that has the keyboard.
+fn pop_up_in_id() -> egui::Id {
+    egui::Id::NULL.with("bc_pop_up_in")
 }
 
 /// Set by a field drawn this frame when its typing went to a global.
@@ -6067,7 +6246,6 @@ const REFUSED_WRAP: f32 = 438.0;
 /// la rubrique » (23 + 117) and « OK » (75, 16 from the edge) 6 px apart.
 const REFUSED_MIN_WIDTH: f32 = 237.0;
 
-/// Puts the insertion point of editor `id` at character `at`.
 /// LAY-02 v1.13 §2.11 *Sélectionner tout le contenu à la saisie*: the
 /// `n` characters of editor `id` selected.
 fn select_all_text(ctx: &egui::Context, id: egui::Id, n: usize) {
@@ -6108,6 +6286,7 @@ fn typed_breaks(ui: &egui::Ui, id: egui::Id, flags: u64, s: &mut String) -> bool
     true
 }
 
+/// Puts the insertion point of editor `id` at character `at`.
 fn set_cursor(ctx: &egui::Context, id: egui::Id, at: usize) {
     let mut st = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
     let c = egui::text::CCursor::new(at);

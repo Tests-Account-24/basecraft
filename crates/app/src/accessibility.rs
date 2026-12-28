@@ -39,6 +39,7 @@ fn widgets(ui: &mut egui::Ui, doc: &Doc, s: &Spoken) -> Vec<Id> {
     };
     let (to, field) = ((to & 0xFFF) as u32, field as u32);
     ids.push(scope.with(("find", o.id, field)));
+    ids.push(crate::controls::pop_button(ids[ids.len() - 1]));
     ids.push(scope.with(("find", o.id, engine::related_key(to, field))));
     let def = doc.db.table(t).and_then(|x| x.field(field));
     let row = crate::row_key(s.outer.2, s.outer.1, s.calc);
@@ -46,7 +47,7 @@ fn widgets(ui: &mut egui::Ui, doc: &Doc, s: &Spoken) -> Vec<Id> {
         let Some(rec) = rec else { break };
         let edit = crate::field_id(scope, o.id, row, rep);
         ids.extend([edit, edit.with("formatted")]);
-        ids.extend(ui.data(|d| d.get_temp::<Id>(edit.with("list_button"))));
+        ids.push(crate::controls::pop_button(edit));
         // As in `ui.push_id((o.id, row), …)`.
         ids.push(container::id_in(
             scope.with((o.id, row)),
