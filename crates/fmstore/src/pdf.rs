@@ -47,6 +47,7 @@ use crate::paginate::{
 use crate::xlsx::{deflate, inflate};
 
 pub mod image;
+pub mod text;
 
 use image::{decode_png, jpeg_info};
 
@@ -2087,19 +2088,36 @@ fn write_dict(d: &[(String, PdfObj)]) -> String {
 struct Lex<'a> {
     d: &'a [u8],
     at: usize,
+    /// The furthest it looked for `n g R`, before going back to `at`.
+    far: usize,
     /// Arrays and dictionaries open around the value being read.
     depth: usize,
+    /// The values it may still read.
+    left: usize,
 }
 
 /// Values nested deeper than this do not read (a hostile file would
 /// exhaust the stack).
 const MAX_DEPTH: usize = 200;
 
+/// The most values of one object (each takes some 50 times its bytes).
+const MAX_VALUES: usize = 1 << 21;
+
 fn delim(c: u8) -> bool {
     c.is_ascii_whitespace() || c == 0 || b"()<>[]{}/%".contains(&c)
 }
 
-impl Lex<'_> {
+impl<'a> Lex<'a> {
+    fn new(d: &'a [u8], at: usize) -> Self {
+        Lex {
+            d,
+            at,
+            far: at,
+            depth: 0,
+            left: MAX_VALUES,
+        }
+    }
+
     fn ws(&mut self) {
         while let Some(&c) = self.d.get(self.at) {
             if c == b'%' {
@@ -2137,6 +2155,7 @@ impl Lex<'_> {
         if self.depth > MAX_DEPTH {
             return None;
         }
+        self.left = self.left.checked_sub(1)?;
         self.depth += 1;
         let v = self.value_in();
         self.depth -= 1;
@@ -2268,6 +2287,7 @@ impl Lex<'_> {
                 {
                     return Some(PdfObj::Ref(n, u16::try_from(g).ok()?));
                 }
+                self.far = self.far.max(self.at);
                 self.at = back;
                 Some(PdfObj::Num(v))
             }
@@ -2290,11 +2310,7 @@ pub struct PdfReader<'a> {
 impl<'a> PdfReader<'a> {
     pub fn parse(data: &'a [u8]) -> Option<Self> {
         let sx = find_last(data, b"startxref")?;
-        let mut lx = Lex {
-            d: data,
-            at: sx + 9,
-            depth: 0,
-        };
+        let mut lx = Lex::new(data, sx + 9);
         let startxref = usize::try_from(lx.uint()?).ok()?;
         let mut xref = BTreeMap::new();
         let mut trailer = None;
@@ -2304,11 +2320,7 @@ impl<'a> PdfReader<'a> {
             if !seen.insert(off) {
                 return None;
             }
-            let mut lx = Lex {
-                d: data,
-                at: off,
-                depth: 0,
-            };
+            let mut lx = Lex::new(data, off);
             if lx.word() != "xref" {
                 return None;
             }
@@ -2355,11 +2367,7 @@ impl<'a> PdfReader<'a> {
     }
 
     fn object_at(&self, n: u32, depth: u8) -> Option<PdfObj> {
-        let mut lx = Lex {
-            d: self.data,
-            at: *self.xref.get(&n)?,
-            depth: 0,
-        };
+        let mut lx = Lex::new(self.data, *self.xref.get(&n)?);
         if lx.uint()? != u64::from(n) {
             return None;
         }

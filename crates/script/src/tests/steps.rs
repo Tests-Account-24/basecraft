@@ -1670,6 +1670,29 @@ fn print_setup_asks_for_its_dialog() {
     }
 }
 
+/// Send Mail's `mailto:` URL: several recipients, accents, returns, a
+/// text longer than any limit of the URL itself.
+#[test]
+fn send_mail_url() {
+    let mail = |p: [&str; 5]| crate::mailto(&p.map(String::from));
+    assert_eq!(
+        mail([
+            "a@x.y, b@x.y;c@x.y\r\r\"Doe, J\" <d@x.y>",
+            "e@x.y\rf@x.y",
+            "g@x.y,",
+            "Été\rà 100 % & plus",
+            "Un\rdeux\r\ntrois\nœuf ?",
+        ]),
+        "mailto:a@x.y,b@x.y,c@x.y,%22Doe%2C%20J%22%20%3Cd@x.y%3E?cc=e@x.y,f@x.y&bcc=g@x.y\
+         &subject=%C3%89t%C3%A9%20%C3%A0%20100%20%25%20%26%20plus\
+         &body=Un%0D%0Adeux%0D%0Atrois%0D%0A%C5%93uf%20%3F"
+    );
+    assert_eq!(mail(["", "", "", "", ""]), "mailto:");
+    let long = "é".repeat(5000);
+    let url = mail(["a@x.y", "", "", "", &long]);
+    assert_eq!(url, format!("mailto:a@x.y?body={}", "%C3%A9".repeat(5000)));
+}
+
 /// The first status of a run of `s` alone.
 fn first_status(h: &mut TestHost, s: Step) -> Status {
     let mut e = Engine::new(vec![script(1, vec![s])]);

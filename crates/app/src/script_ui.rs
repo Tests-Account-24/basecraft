@@ -530,7 +530,10 @@ impl App {
         }
         let yes = answer?;
         if yes {
-            open_url(url.trim());
+            if !open_url(url.trim()) {
+                self.error = Some(url_refused());
+                return Some(Answer::Cancel);
+            }
             self.steps_ui.opened = Some(url.trim().to_string());
         }
         Some(if yes {
@@ -866,10 +869,6 @@ impl App {
             wpf::set_face(ui.ctx(), "MS Shell Dlg", "Microsoft Sans Serif", 11.0);
             let o = wpf::origin(ui);
             let fr = crate::i18n::french();
-            let name = |i: usize| {
-                let p = print::PAPER_SIZES[i];
-                if fr { p.0 } else { p.1 }
-            };
             let label = |ui: &egui::Ui, r: [f32; 4], s: &str| {
                 wpf::text_in(ui, at(o, r), s, s, INK);
             };
@@ -900,12 +899,18 @@ impl App {
             );
             group(ui, [13.0, 181.0, 246.0, 91.0], l("Papier", "Paper"));
             label(ui, [22.0, 207.0, 54.0, 13.0], l("Taille :", "Size:"));
-            let items: Vec<_> = (0..print::PAPER_SIZES.len())
-                .map(|i| (i, name(i), i == c.size))
+            // A step's own paper is shown, the list alone can be chosen.
+            let shown = c.name(fr);
+            let items: Vec<_> = (0..)
+                .zip(&print::PAPER_SIZES)
+                .map(|(i, p)| {
+                    let on = c.custom.is_none() && i == c.size;
+                    (i, if fr { p.0 } else { p.1 }, on)
+                })
                 .collect();
             let r = at(o, [79.0, 203.0, 168.0, 21.0]);
-            if let Some(v) = wpf::combo(ui, r, "page_size", name(c.size.min(4)), true, &items) {
-                c.size = v;
+            if let Some(v) = wpf::combo(ui, r, "page_size", &shown, true, &items) {
+                (c.size, c.custom) = (v, None);
             }
             label(ui, [22.0, 239.0, 54.0, 13.0], l("Source :", "Source:"));
             // ponytail: the sources are the printer's; one fixed entry.
@@ -1217,26 +1222,43 @@ pub(crate) fn open_file(path: &std::path::Path) {
     open_url(&format!("file:///{}", p.trim_start_matches('/')));
 }
 
-/// Hands a URL to the OS (no shell: the URL is one argument).
+/// The longest URL handed over: it is an argument of a command, and
+/// Windows' command lines end at 32,767 characters.
+pub(crate) const MAX_URL: usize = 32_000;
+
+/// What is said of a URL [`open_url`] could not hand over.
+pub(crate) fn url_refused() -> String {
+    l(
+        "Cette adresse ou ce courrier n'a pas pu être ouvert : il est peut-être trop long.",
+        "This address or email could not be opened: it may be too long.",
+    )
+    .into()
+}
+
+/// Hands a URL to the OS (no shell: the URL is one argument); whether it
+/// could be.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn open_url(url: &str) {
-    #[cfg(test)]
-    {
-        let _ = url;
+pub(crate) fn open_url(url: &str) -> bool {
+    if url.len() > MAX_URL {
+        return false;
     }
+    #[cfg(test)]
+    return true;
     #[cfg(all(not(test), target_os = "windows"))]
-    let _ = std::process::Command::new("rundll32")
+    return std::process::Command::new("rundll32")
         .args(["url.dll,FileProtocolHandler", url])
-        .spawn();
+        .spawn()
+        .is_ok();
     #[cfg(all(not(test), target_os = "macos"))]
-    let _ = std::process::Command::new("open").arg(url).spawn();
+    return std::process::Command::new("open").arg(url).spawn().is_ok();
     #[cfg(all(not(test), unix, not(target_os = "macos")))]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    return std::process::Command::new("xdg-open")
+        .arg(url)
+        .spawn()
+        .is_ok();
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn open_url(url: &str) {
-    if let Some(w) = web_sys::window() {
-        let _ = w.open_with_url_and_target(url, "_blank");
-    }
+pub(crate) fn open_url(url: &str) -> bool {
+    web_sys::window().is_some_and(|w| w.open_with_url_and_target(url, "_blank").is_ok())
 }

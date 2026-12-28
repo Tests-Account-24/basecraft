@@ -46,7 +46,7 @@ pub mod xmlcopy;
 pub use hostfns::FrontWindow;
 pub use triggers::CANCELED;
 
-pub use steps::UNSUPPORTED;
+pub use steps::{UNSUPPORTED, mailto};
 
 /// A field being edited (APP-04): table, record index, value key (field
 /// and repetition, `engine::rep_key`).
