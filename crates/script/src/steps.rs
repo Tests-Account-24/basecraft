@@ -1063,7 +1063,7 @@ impl Engine {
                 };
                 let (table, to, _) = Self::context(host);
                 let mut found = host.window().found.clone();
-                engine::sort_stored(host.db(), to, &mut found, None, &[(f, o).into()], false);
+                engine::sort_stored(host.db(), to, &mut found, &[(f, o).into()], false);
                 let fields = crate::sort_fields(host.db(), table, std::iter::once(f));
                 let w = host.window();
                 w.reorder(found);
@@ -1413,7 +1413,7 @@ impl Engine {
     }
 
     /// The rows of `portal` on record `rec` of the layout's occurrence `to`.
-    fn rows_of(
+    pub(crate) fn rows_of(
         db: &engine::Database,
         w: &crate::Window,
         to: u32,
@@ -1714,7 +1714,8 @@ impl Engine {
         } else {
             vec![rec.ok_or(error::RECORD_MISSING)?]
         };
-        let layout = host.window().layout;
+        let w = host.window().clone();
+        let layout = w.layout;
         let db = host.db();
         let l = crate::seen_layout(db, layout);
         // Repetition `rep` of field `f` of occurrence `occ` in record `r`
@@ -1757,7 +1758,7 @@ impl Engine {
                     .and_then(|p| l.objects.iter().find(|x| x.id == p))
                     .and_then(|p| Some((p, p.portal?)));
                 if let Some((p, (pto, rows, first))) = portal {
-                    let related = db.related(to, r, (pto & 0xFFF) as u32);
+                    let related = Self::rows_of(db, &w, to, Some(r), p).rows;
                     let (a, b) = navsteps::reachable(first, rows, related.len());
                     let n = o.repetitions.max(1) as u32;
                     let mut vals: Vec<String> = (a..=b)

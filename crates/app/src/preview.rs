@@ -314,7 +314,9 @@ pub fn draw(
                 };
                 let related =
                     crate::portal_rows(doc, o, layout_to, rec, (pto & 0xFFF) as u32, found);
-                for cell in print::portal_cells(&doc.db, layout, o, lk.insets(), rec, &related) {
+                for cell in
+                    print::portal_cells(&doc.db, layout, o, lk.insets(), rec, &related, found_set)
+                {
                     let row = (cell.to, Some(cell.record));
                     doc.db.windows.drawn.set((layout_to, Some(rec)), row);
                     let (c, lk) = (&layout.objects[cell.object], &looks[cell.object]);

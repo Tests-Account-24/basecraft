@@ -4240,18 +4240,25 @@ fn merge_fields(
             {
                 return Some(text((to.into(), f.into(), 1)));
             }
-            // A related summary field: over the related records.
-            let related;
-            let (r, set) = if to == layout_to {
-                (rec?, found_set)
-            } else {
-                related = doc.related(layout_to, rec?, to);
-                let set = engine::FoundSet {
-                    table: tbl.id,
-                    records: &related,
-                    sort: &[],
-                };
-                (*related.first()?, set)
+            // A related summary field: over the related records, those of
+            // the layout's record for the table of a portal's row.
+            let r = rec?;
+            let row = doc.db.windows.drawn.get();
+            let row = row.filter(|d| to == layout_to && (d.to, d.record) == (to, r));
+            let related = match row {
+                Some(d) => doc.related(d.layout.0, d.layout.1, to),
+                None if to == layout_to => Vec::new(),
+                None => doc.related(layout_to, r, to),
+            };
+            let set = engine::FoundSet {
+                table: tbl.id,
+                records: &related,
+                sort: &[],
+            };
+            let (r, set) = match (to == layout_to, row) {
+                (true, None) => (r, found_set),
+                (true, Some(_)) => (r, set),
+                (false, _) => (*related.first()?, set),
             };
             let v = doc.db.shown_value(tbl.id, r, f, 1, Some(set));
             Some(v.map_or(tr(engine::NO_ACCESS_TEXT).into(), |v| v.to_text()))
@@ -5191,6 +5198,13 @@ fn focused_key() -> egui::Id {
 fn focused_object(ctx: &egui::Context) -> Option<u64> {
     ctx.data(|d| d.get_temp::<FocusedField>(focused_key()))
         .map(|f| f.3.0)
+}
+
+/// The repetition of that field, when it is object `o`'s.
+fn focused_rep(ctx: &egui::Context, o: u64) -> u32 {
+    ctx.data(|d| d.get_temp::<FocusedField>(focused_key()))
+        .filter(|f| f.3.0 == o)
+        .map_or(1, |f| f.1.repetition.into())
 }
 
 fn focused_row(ctx: &egui::Context) -> Option<usize> {

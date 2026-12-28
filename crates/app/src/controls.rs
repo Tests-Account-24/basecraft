@@ -23,6 +23,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Edit Value List" => "Modifier la liste de valeurs",
         "Cancel" => "Annuler",
         "Show List" => "Afficher la liste",
+        "<no values defined>" => "<aucune valeur définie>",
         k => k,
     }
 }
@@ -666,6 +667,12 @@ pub(crate) fn pop_up(
                 .max_height(ui.spacing().combo_height)
                 .show(ui, |ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    // SCH-06 v1.4 R22, in Find mode: an entry that cannot be
+                    // chosen. 🔸 Any other empty list.
+                    if list.0.is_empty() && open {
+                        let none = egui::Button::new(t("<no values defined>"));
+                        ui.add_enabled(false, none);
+                    }
                     list_rows(ui, list, s, None, more, label)
                 })
                 .inner

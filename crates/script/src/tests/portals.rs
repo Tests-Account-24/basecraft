@@ -527,3 +527,34 @@ fn the_layouts_own_field_in_a_row() {
     let content = calc(&h, content);
     assert_eq!(e.evaluate(&mut h, &content).unwrap().to_text(), "Bob");
 }
+
+/// Copy Record and GetLayoutObjectAttribute read the rows the portal
+/// lists: not those its filter leaves out.
+#[test]
+fn a_filtered_portals_rows() {
+    use fmp12::layouts::{LayoutObject, portal_flags};
+    let (mut h, mut e, [tto, title], _, _) = host();
+    let layout = h.win.layout;
+    let filter = calc(&h, "Tasks::Title <> \"a\"").0;
+    let l = h.db.layouts.iter_mut().find(|l| l.id == layout).unwrap();
+    l.objects.truncate(1);
+    let portal = &mut l.objects[0];
+    portal.kind = 9;
+    portal.portal_flags |= portal_flags::FILTER;
+    portal.portal_filter = Some(filter);
+    let parent = Some(portal.id);
+    l.objects.push(LayoutObject {
+        id: 40,
+        kind: 1,
+        name: "row".into(),
+        parent,
+        field: Some((u64::from(tto), u64::from(title), 1)),
+        ..Default::default()
+    });
+    let first = "GetLayoutObjectAttribute ( \"row\" ; \"content\" ; 1 ; 1 )";
+    let first = calc(&h, first);
+    assert_eq!(e.evaluate(&mut h, &first).unwrap().to_text(), "b");
+    let copy = super::steps::rawp(id::COPY_RECORD, &[], 0, 0);
+    assert_eq!(e.run_step(&mut h, &copy).last_error, 0);
+    assert_eq!(e.clipboard.as_deref(), Some("b\rc"));
+}

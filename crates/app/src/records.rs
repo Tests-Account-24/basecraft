@@ -705,6 +705,8 @@ impl FindDialog {
 pub(crate) struct ReplaceContents {
     /// Occurrence and field.
     field: Option<(u32, u32)>,
+    /// The repetition the cursor is in.
+    rep: u32,
     pub(crate) kind: u8,
     value: String,
     initial: String,
@@ -752,6 +754,8 @@ pub struct Dialogs {
     /// The portal row of the field entered this frame, active once the
     /// field left has run its OnObjectExit.
     pub entered_row: Option<(u32, u32, u32, u64)>,
+    /// The repetition of the field in [`Self::focus`] last entered.
+    pub focus_rep: u32,
     /// What was typed in portal rows' fields that have no related record
     /// (LAY-02 §2.12), by editor: gone with the commit.
     pub drafts: std::collections::HashMap<egui::Id, String>,
@@ -1513,6 +1517,8 @@ impl App {
         };
         let field = (self.focused_field_ref())
             .or_else(|| Some((lto, self.layout_fields().first().copied()?)));
+        let rep = (self.m8.focus.filter(|_| self.focused_field_ref().is_some()))
+            .map_or(1, |_| self.m8.focus_rep.max(1));
         // What the field shows: in a portal, the active row's.
         let (record, row) = (self.current_record(), self.seen_row());
         let shown = |(to, f): (u32, u32)| {
@@ -1521,12 +1527,14 @@ impl App {
             let r = db.field_record(lto, record?, to);
             db.windows.portal_row = None;
             let (t, r) = (db.table_of(to)?, r?);
-            let v = || t.records.get(r)?.values.get(&f).cloned();
+            // (A global field's is the table's, not in the record.)
+            let v = || t.raw(r, engine::rep_key(f, rep)).cloned();
             db.can_see(t.id, r, f).then(v)?
         };
         let value = field.and_then(shown).unwrap_or_default();
         self.m8.replace = Some(ReplaceContents {
             field,
+            rep,
             kind: 0,
             value,
             initial: "1".into(),
@@ -3296,6 +3304,7 @@ impl App {
         let st = self.active.as_mut()?.replace.take();
         let mut st = st.unwrap_or_else(|| ReplaceContents {
             field: Some(field),
+            rep: 1,
             kind: match choice.how {
                 How::Current => 0,
                 How::Serial => 1,
@@ -3524,7 +3533,7 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 let records = engine::replace::replaced_records(&d.db, to, &found, fto);
                 let auto = st.auto_enter;
                 let replace = |db: &mut engine::Database| {
-                    let f = (fto, field);
+                    let f = (fto, engine::rep_key(field, st.rep));
                     engine::replace::replace_from_layout(db, to, &records, f, &with, auto)
                 };
                 let mut done = Ok(0);

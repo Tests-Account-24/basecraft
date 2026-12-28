@@ -2285,16 +2285,21 @@ pub struct PortalCell {
 }
 
 /// [`Database::row_value`] as the text printed.
-fn row_value(db: &Database, from: u32, record: usize, to: u32, field: u32) -> String {
-    let v = db.row_value(from, record, to, field);
+fn row_value(
+    db: &Database,
+    (from, record): (u32, usize),
+    (to, field): (u32, u32),
+    found: engine::FoundSet,
+) -> String {
+    let v = db.row_value(from, record, to, field, found);
     v.map_or(engine::NO_ACCESS_TEXT.into(), |v| {
         engine::stored_text(&v, &db.locale)
     })
 }
 
 /// What portal `o` prints for its related records `related` of the
-/// layout's `record`, in paint order, inside its borders `inset`
-/// ([`Look::insets`]): the PDF's and Preview's rows.
+/// layout's `record` in the found set `found`, in paint order, inside its
+/// borders `inset` ([`Look::insets`]): the PDF's and Preview's rows.
 pub fn portal_cells(
     db: &Database,
     layout: &Layout,
@@ -2302,6 +2307,7 @@ pub fn portal_cells(
     inset: [f32; 4],
     record: usize,
     related: &[usize],
+    found: engine::FoundSet,
 ) -> Vec<PortalCell> {
     let Some((pto, rows, first)) = o.portal else {
         return Vec::new();
@@ -2331,7 +2337,10 @@ pub fn portal_cells(
                 continue;
             }
             let text = match (c.field, &c.label) {
-                (Some((ft, f, _)), _) => Some(row_value(db, to, rr, (ft & 0xFFF) as u32, f as u32)),
+                (Some((ft, f, _)), _) => {
+                    let field = ((ft & 0xFFF) as u32, f as u32);
+                    Some(row_value(db, (to, rr), field, found))
+                }
                 (None, Some(l)) if matches!(c.kind, 10 | 14 | 18) => {
                     Some(db.eval_tokens(l, table, to, Some(rr)).to_text())
                 }
@@ -2389,7 +2398,12 @@ fn portal(
         ctx.db.related(from, rec, pto)
     };
     ctx.db.filter_portal(o, pto, &mut related);
-    for cell in portal_cells(ctx.db, ctx.layout, o, inset, rec, &related) {
+    let found = engine::FoundSet {
+        table: ctx.db.table_of(from).map_or(0, |t| t.id),
+        records: ctx.found,
+        sort: ctx.sort,
+    };
+    for cell in portal_cells(ctx.db, ctx.layout, o, inset, rec, &related, found) {
         let at = (cell.to, Some(cell.record));
         ctx.db.windows.drawn.set((from, Some(rec)), at);
         let (c, lk) = (&ctx.layout.objects[cell.object], &looks[cell.object]);
@@ -2405,7 +2419,7 @@ fn portal(
                 let (db, to, rec) = (ctx.db, cell.to, cell.record);
                 let s = placeholders(db, c, s, to, Some(rec), None);
                 merge_refs(db, &s, to, c.merges_names(), |t, f| {
-                    row_value(db, to, rec, t, f)
+                    row_value(db, (to, rec), (t, f), found)
                 })
             }),
             None => {}

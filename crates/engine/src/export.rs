@@ -143,7 +143,7 @@ pub fn columns(db: &Database, to: u32, names: &[String]) -> Result<Vec<Column>, 
 /// Values of `field` of occurrence `field_to` for record `record` seen from
 /// occurrence `from`: one value for the record's own field, one per related
 /// record otherwise. Summary fields summarize `found` (running ones up to
-/// the record). A value the account may not see is empty (🔸 FileMaker's
+/// the record), a related one the related records. A value the account may not see is empty (🔸 FileMaker's
 /// own output is not in the specs).
 pub fn values_through(
     db: &Database,
@@ -167,7 +167,15 @@ pub fn values_through(
             db.value(t.id, record, field)
         }];
     }
-    db.related(from, record, field_to)
+    let related = db.related(from, record, field_to);
+    if t.field(field).is_some_and(|f| f.kind == FieldKind::Summary) {
+        // That of the related records, not of the whole table.
+        let v = crate::summarize(db, t.id, field, &related, &related);
+        let seen = |&r: &usize| db.can_see(t.id, r, field);
+        let shown = |r| if seen(r) { v.clone() } else { Value::empty() };
+        return related.iter().map(shown).collect();
+    }
+    related
         .into_iter()
         .map(|r| {
             db.shown_value(t.id, r, field, 1, None)
@@ -749,6 +757,7 @@ impl Export<'_> {
     ) -> Vec<u8> {
         let (db, plain) = (self.db, self.plain());
         let sums = crate::Summaries::default();
+        let table = db.table_of(self.to).map_or(0, |t| t.id);
         let mut each: Vec<&LayoutObject> = Vec::new();
         for p in portals.iter().flatten() {
             if each.iter().all(|e| e.id != p.id) {
@@ -767,14 +776,29 @@ impl Export<'_> {
                     continue;
                 };
                 let (to, rows) = &rows[n];
+                let set = crate::FoundSet {
+                    table,
+                    records: if *to == self.to { listed } else { self.found },
+                    sort: &[],
+                };
                 let value = |&r: &usize| {
                     let drawn = &db.windows.drawn;
                     drawn.set((self.to, Some(record)), (*to, Some(r)));
-                    let v = db.row_value(*to, r, c.to, c.field);
+                    let v = db.row_value(*to, r, c.to, c.field, set);
                     drawn.clear();
                     v.map_or(String::new(), |v| stored_text(&v, &db.locale))
                 };
-                related.push((i, rows.iter().map(value).collect()));
+                // The same on every row: summed once, not once per row.
+                let same = *to != self.to
+                    && (c.to == *to || c.to == self.to)
+                    && (db.table(c.table).and_then(|t| t.field(c.field)))
+                        .is_some_and(|f| f.kind == FieldKind::Summary)
+                    && !db.limits_view(c.table);
+                let values = match rows.first().filter(|_| same) {
+                    Some(r) => vec![value(r); rows.len()],
+                    None => rows.iter().map(value).collect(),
+                };
+                related.push((i, values));
             }
             fmstore::textio::related_rows(own, related)
         };

@@ -2401,10 +2401,10 @@ impl Database {
     /// The values of value list `id` as the user types them, for a sort by
     /// the list: numbers and dates of a field in the active locale, where a
     /// sort reads values.
-    pub(crate) fn value_list_typed(&self, id: u32, record: Option<(u32, usize)>) -> Vec<String> {
+    pub(crate) fn value_list_typed(&self, id: u32) -> Vec<String> {
         let _file = access::ForFile::enter();
         let _plain = calc::value::LocaleScope::enter(fmlocale::en_us());
-        let items = self.items_in(id, record, false, true);
+        let items = self.items_in(id, None, false, true);
         let list = self.value_lists.iter().find(|v| v.id == id);
         let ty = list.and_then(|v| match &v.source {
             fmp12::valuelists::Source::Field { to, field, .. } => {
@@ -3754,7 +3754,7 @@ impl Database {
                 &r.left_sort
             };
             if !keys.is_empty() && set.len() > 1 {
-                sort_stored(self, to, &mut set, None, keys, false);
+                sort_stored(self, to, &mut set, keys, false);
             }
         }
         set
@@ -3827,19 +3827,44 @@ impl Database {
     /// related one from that record (as [`Self::field_record`], without
     /// the active row); the layout's record's for a field of its own
     /// occurrence ([`Self::drawn_from`]). Empty: no such record; `None`:
-    /// the account may not see it.
-    pub fn row_value(&self, from: u32, record: usize, to: u32, field: u32) -> Option<Value> {
-        let Some(table) = self.table_of(to).map(|t| t.id) else {
+    /// the account may not see it. A summary field is that of `found`, the
+    /// layout's found set, for the layout's own record, of every record the
+    /// portal is related to for the row's, else of those related to the row.
+    pub fn row_value(
+        &self,
+        from: u32,
+        record: usize,
+        to: u32,
+        field: u32,
+        found: FoundSet,
+    ) -> Option<Value> {
+        let Some(t) = self.table_of(to) else {
             return Some(Value::empty());
+        };
+        let (table, row) = (t.id, (from, record));
+        let summary = (t.field(field)).is_some_and(|f| f.kind == FieldKind::Summary);
+        let over = |record, set: &[usize]| {
+            let seen = self.can_see(table, record, field);
+            seen.then(|| summarize(self, table, field, set, set))
         };
         let (from, record) = self.drawn_from(from, record, to);
         if self.same_record(from, to) {
+            let drawn = self.windows.drawn.get();
+            let Some(d) = drawn.filter(|d| (d.to, d.record) == row && row == (from, record)) else {
+                return self.shown_value(table, record, field, 1, Some(found));
+            };
+            if summary {
+                return over(record, &self.related(d.layout.0, d.layout.1, from));
+            }
             return self.shown_value(table, record, field, 1, None);
         }
         let related = self.related(from, record, to);
         let Some(&first) = related.first() else {
             return Some(Value::empty());
         };
+        if summary {
+            return over(first, &related);
+        }
         let set = FoundSet {
             table,
             records: &related,
@@ -3883,7 +3908,7 @@ impl Database {
             }
         }
         if !o.portal_sort.is_empty() {
-            sort_stored(self, to, rows, None, &o.portal_sort, false);
+            sort_stored(self, to, rows, &o.portal_sort, false);
         }
     }
 

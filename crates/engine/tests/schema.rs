@@ -404,14 +404,13 @@ fn a_list_of_related_values_is_the_records_own() {
     let labels = s.db.value_list_labels(named, at).unwrap();
     assert_eq!(labels.keys().collect::<Vec<_>>(), ["5", "7"]);
 
-    // By the current record's list, what is not in it last.
+    // SCH-06 v1.4 R24: a sort ignores such a list: ascending, empty first.
+    let blank = s.invoice("1", "");
     let by = fmp12::scripts::SortOrder::Custom(amounts);
     let by = [fmp12::graph::SortKey::new(ito, s.f["Amount"], by)];
-    for (current, want) in [(six, [six, five, seven]), (seven, [five, seven, six])] {
-        let mut found = vec![six, five, seven];
-        engine::sort_stored(&s.db, ito, &mut found, Some(current), &by, false);
-        assert_eq!(found, want);
-    }
+    let mut found = vec![six, seven, blank, five];
+    engine::sort_stored(&s.db, ito, &mut found, &by, false);
+    assert_eq!(found, [blank, five, six, seven]);
 
     // The relationship gone, then the occurrences: nothing, and no crash.
     s.db.relationships.clear();

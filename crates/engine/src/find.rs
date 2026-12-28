@@ -405,13 +405,12 @@ pub fn sort_from(
 
 /// [`sort_from`] by stored keys (FND-04 §2.9): of a Sort Records step, a
 /// relationship or a portal, with their value list, language and summary
-/// field. `current`: the window's record, which a value list of related
-/// values only starts from (🔸; without one it has no value).
+/// field. A value list of related values only is ignored, whatever the
+/// current record (SCH-06 v1.4 §2.3.1).
 pub fn sort_stored(
     db: &Database,
     from: u32,
     found: &mut [usize],
-    current: Option<usize>,
     keys: &[fmp12::graph::SortKey],
     blanks_last: bool,
 ) {
@@ -419,11 +418,7 @@ pub fn sort_stored(
     use fmp12::scripts::SortOrder;
     let Some(t) = db.table_of(from) else { return };
     let list = |v: u32| match Resolving::enter(db, (0, v)) {
-        Some(_here) if db.list_from(v).is_some() => {
-            let at = db.value_list_record(v, current.map(|r| (from, r)));
-            db.value_list_typed(v, at)
-        }
-        Some(_here) => db.kept_list(v, || db.value_list_typed(v, None)).to_vec(),
+        Some(_here) => db.kept_list(v, || db.value_list_typed(v)).to_vec(),
         None => Vec::new(),
     };
     let keys = keys
@@ -432,6 +427,9 @@ pub fn sort_stored(
             let order = match k.order {
                 SortOrder::Ascending => By::Ascending,
                 SortOrder::Descending => By::Descending,
+                SortOrder::Custom(v) if db.list_from(v).is_some() => By::Ascending,
+                // 🔸 Not observed.
+                SortOrder::CustomReversed(v) if db.list_from(v).is_some() => By::Descending,
                 SortOrder::Custom(v) => By::ValueList(list(v)),
                 SortOrder::CustomReversed(v) => By::ReversedValueList(list(v)),
             };

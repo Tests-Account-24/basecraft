@@ -239,13 +239,13 @@ impl Seen<'_> {
             // In a portal: seen from the row's record.
             let up = |x: &&LayoutObject| l.objects.iter().find(|p| Some(p.id) == x.parent);
             let portal = std::iter::successors(Some(o), up)
-                .find_map(|x| x.portal)
-                .map(|p| (p.0 & 0xFFF) as u32)
-                .filter(|p| *p != self.to && *p != (to & 0xFFF) as u32);
-            if let (Some(pto), Some(outer)) = (portal, self.record) {
-                let to = (to & 0xFFF) as u32;
-                let rows = self.db.related(self.to, outer, pto);
-                let shown = rows.get(row.max(1) - 1);
+                .find(|x| x.portal.is_some())
+                .map(|p| crate::Engine::rows_of(self.db, self.window, self.to, self.record, p))
+                .filter(|p| p.to != self.to);
+            if let (Some(p), Some(outer)) = (portal, self.record) {
+                let (to, pto) = ((to & 0xFFF) as u32, p.to);
+                // As the portal lists them: its filter, its sort.
+                let shown = p.rows.get(row.max(1) - 1);
                 let at =
                     shown.and_then(|&r| self.db.row_field_record((self.to, outer), (pto, r), to));
                 let v = self.db.table_of(to).zip(at).map(|(t, r)| {

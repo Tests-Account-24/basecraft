@@ -139,7 +139,7 @@ impl Jobs {
     /// All the tasks sorted by `keys`.
     fn sorted(&self, keys: &[SortKey]) -> String {
         let mut rows: Vec<usize> = (0..TASKS.len()).collect();
-        engine::sort_stored(&self.db, self.tasks.id, &mut rows, None, keys, false);
+        engine::sort_stored(&self.db, self.tasks.id, &mut rows, keys, false);
         self.names(&rows)
     }
     /// The relationship to the tasks sorted by `keys`.
