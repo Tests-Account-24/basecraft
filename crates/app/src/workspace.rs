@@ -297,6 +297,19 @@ impl Workspace {
         }
     }
 
+    /// Shows script `id`, unless changes to a script are not saved yet.
+    pub(crate) fn show_script(&mut self, id: u32) {
+        if !self.dirty && self.scripts.iter().any(|s| s.id == id) {
+            self.selected = Some(id);
+            self.select_step(None);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shown_script(&self) -> Option<u32> {
+        self.selected
+    }
+
     fn script_mut(&mut self) -> Option<&mut Script> {
         let id = self.selected?;
         self.scripts.iter_mut().find(|s| s.id == id)

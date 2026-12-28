@@ -1578,6 +1578,7 @@ impl App {
         let open_files = self.busy_paths();
         let open_records = self.open_in_other_files();
         let open = self.open_ids();
+        let triggers_off = self.triggers_off();
         let d = self.doc.as_mut()?;
         let mut engine = self.engine.take()?;
         let before = d.related_cache.fingerprint(&d.db);
@@ -1594,7 +1595,7 @@ impl App {
             window,
             disk,
             finds: Vec::new(),
-            triggers: (!self.from_trigger).then_some(&d.triggers),
+            triggers: (!self.from_trigger && !triggers_off).then_some(&d.triggers),
             page_setup: d.page_setup,
             other_windows,
             raised: Vec::new(),
@@ -2658,6 +2659,14 @@ impl App {
         }
         if let Some(e) = self.engine.as_ref() {
             self.workspace.show_scripts(&e.scripts);
+        }
+    }
+
+    /// The Script Workspace on script `id` (the debugger's Edit Script).
+    fn open_workspace_on(&mut self, id: u32) {
+        self.open_workspace();
+        if self.may_edit_scripts() {
+            self.workspace.show_script(id);
         }
     }
 
@@ -6275,11 +6284,7 @@ impl App {
             });
         }
         // APP-11 §2.2: View › Formatting Bar, under the layout bar.
-        if self.doc.is_some()
-            && !card
-            && self.mode() == Mode::Browse
-            && self.menu_state.formatting_bar
-            && self.formatting_bar_allowed()
+        if self.doc.is_some() && !card && self.menu_state.formatting_bar && self.formatting_bar_on()
         {
             egui::Panel::top("format_bar")
                 .frame(
