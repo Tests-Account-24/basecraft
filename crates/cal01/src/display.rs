@@ -554,7 +554,9 @@ fn date_text(
         }
         Short2 => numeric(format!("{:02}", y.rem_euclid(100))),
         Short4 => numeric(format!("{y:04}")),
-        SystemShort => format!("{d:02}{}{m:02}{}{y:04}", system.date_sep, system.date_sep),
+        // The system's own short form (seen in French): in another order
+        // than its reader's, 03/04 is another day.
+        SystemShort => cal15::text::format_date(serial, None, system),
         AbbrevMonth => long(true, false),
         LongMonth => long(false, false),
         AbbrevWeekday => long(true, true),

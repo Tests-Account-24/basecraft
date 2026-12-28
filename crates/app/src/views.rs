@@ -495,19 +495,12 @@ impl App {
                 // LAY-03 v1.13 V72: dates, times and timestamps are edited
                 // and read as in a form (in the system's form under its
                 // settings), and a refused entry shows the same alert.
-                use fmp12::schema::DataType as Dt;
-                let system = calc::functions::use_system_formats().0;
-                let sys_loc =
-                    d.db.table(t)
-                        .and_then(|x| x.field(f))
-                        .map(|x| x.data_type)
-                        .filter(|x| system && matches!(x, Dt::Date | Dt::Time | Dt::Timestamp))
-                        .map(|x| (x, d.db.locale.clone()));
+                let sys_loc = crate::system_type(&d.db, t, f).map(|x| (x, d.db.locale.clone()));
                 let edit_id = ui.scope_id().with(("cell", rec, f));
                 let refusing = crate::refusing(ui, edit_id);
                 let prohibited = d.db.entry_prohibited(t, f);
                 let container = (d.db.table(t).and_then(|x| x.field(f)))
-                    .is_some_and(|x| x.data_type == Dt::Container);
+                    .is_some_and(|x| x.data_type == fmp12::schema::DataType::Container);
                 let Some(s) = d.db.table_mut(t, rec).and_then(|x| x.raw_edit(rec, f)) else {
                     continue;
                 };
@@ -526,9 +519,18 @@ impl App {
                 }
                 let before = context::before_editor(ui, edit_id);
                 let typed_from = (s.clone(), crate::editing::selection(ui.ctx(), edit_id));
-                let copy = s.clone();
+                // A cell not entered shows what it will hold once it is.
+                let mut form = (held.is_none() && !focused)
+                    .then_some(sys_loc.as_ref())
+                    .flatten()
+                    .map(|(ty, loc)| crate::system_form(s, *ty, loc));
+                let copy = form.clone().unwrap_or_else(|| s.clone());
                 let mut ro = copy.as_str();
-                let buf: &mut dyn egui::TextBuffer = if prohibited { &mut ro } else { s };
+                let buf: &mut dyn egui::TextBuffer = match &mut form {
+                    _ if prohibited => &mut ro,
+                    Some(x) => x,
+                    None => s,
+                };
                 let r = ui.put(
                     cell,
                     egui::TextEdit::singleline(buf)
@@ -588,7 +590,7 @@ impl App {
                     crate::typed(ui.ctx(), t, &mut dirty);
                     d.db.touch(t, rec);
                 }
-                let read = !system || edit_before.is_some();
+                let read = !calc::functions::use_system_formats().0 || edit_before.is_some();
                 let state = (changed, left, read, refusing);
                 let edit = (edit_id, edit_before, Some(was), sys_loc.as_ref());
                 crate::commit_entry(ui, &mut d.db, (t, rec, f), state, edit);

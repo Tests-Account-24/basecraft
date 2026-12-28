@@ -95,7 +95,7 @@ impl fmfind::Table for Tbl<'_> {
     /// The active locale (LOC-01 §2.4.1): criteria are typed in its
     /// formats, as everything the user types.
     fn locale(&self) -> &'static fmlocale::LocaleElements {
-        self.db.active_locale()
+        crate::format::readable(self.db.active_locale())
     }
     fn global(&self, name: &str) -> bool {
         self.def(name).is_some_and(|f| f.def.global())

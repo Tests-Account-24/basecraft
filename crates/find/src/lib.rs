@@ -1177,7 +1177,7 @@ impl Env {
     fn date_like(&self, s: &str) -> bool {
         let e = self.e();
         s.chars()
-            .any(|c| (matches!(c, '/' | '.' | '-') || c == e.date_sep) && c != e.time_sep)
+            .any(|c| c == e.date_sep || matches!(c, '/' | '.' | '-') && c != e.time_sep)
     }
 
     /// A timestamp criterion: a date period, or a date and a time. A time

@@ -699,6 +699,34 @@ mod tests {
         assert_eq!(lines(&h), 2, "list");
     }
 
+    /// The pages kept are drawn again after an edit, a new order, a found
+    /// set emptied.
+    #[test]
+    fn no_page_left_behind() {
+        let mut h = preview(2);
+        let names = |h: &egui_kittest::Harness<'_, crate::App>| -> Vec<String> {
+            let mut all = texts(h);
+            all.retain(|t| ["B0", "B1", "Zed"].contains(&t.as_str()));
+            all.dedup();
+            all
+        };
+        assert_eq!(names(&h).first().map(String::as_str), Some("B0"));
+        let a = h.state_mut();
+        let t = a.table().unwrap();
+        let on = a.on(t);
+        let d = a.doc.as_mut().unwrap();
+        let name = d.db.table(t).unwrap().field_by_name("Name").unwrap().id;
+        d.db.set_values(t, 0, &[(name, "Zed".into())]);
+        h.run_steps(3);
+        assert_eq!(names(&h).first().map(String::as_str), Some("Zed"));
+        h.state_mut().found.insert(on, vec![1, 0]);
+        h.run_steps(3);
+        assert_eq!(names(&h).first().map(String::as_str), Some("B1"));
+        h.state_mut().found.insert(on, vec![]);
+        h.run_steps(3);
+        assert_eq!(pictures(&h, 80.0 / 90.0 * 120.0), 0, "{:?}", texts(&h));
+    }
+
     /// Entering Preview and turning a page, on 2 000 people:
     /// `cargo test -p basecraft --release preview_timings -- --ignored --nocapture`
     #[test]

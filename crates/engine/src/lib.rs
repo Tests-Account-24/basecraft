@@ -2126,14 +2126,21 @@ impl Database {
             .table(table)
             .and_then(|t| t.field(fmp12::schema::split_rep_key(key).0))
             .map(|f| f.data_type);
+        let loc = &self.locale;
+        let system = calc::functions::use_system_formats().0;
+        // LOC-01 §3.4 (DE02): under the system's settings `1,5` typed on a
+        // French computer is 1.5 in an English file. A text without a
+        // number is kept.
+        if dt == Some(DataType::Number) && system && typed.chars().any(|c| c.is_ascii_digit()) {
+            let from = fmlocale::system_locale().decimal_sep;
+            return Ok(external::with_decimal(typed, from, loc.decimal));
+        }
         let Some(dt @ (DataType::Date | DataType::Time | DataType::Timestamp)) = dt else {
             return kept;
         };
         if typed.trim().is_empty() {
             return kept;
         }
-        let loc = &self.locale;
-        let system = calc::functions::use_system_formats().0;
         let ctx = calc::value::cal_ctx(if system {
             fmlocale::system_locale()
         } else {
@@ -2236,7 +2243,7 @@ impl Database {
     /// `v` as the user would type it: in the active locale's formats
     /// (LOC-01 §2.4.1), those find criteria are read in.
     pub fn typed_text(&self, v: &Value) -> String {
-        let el = self.active_locale();
+        let el = format::readable(self.active_locale());
         match v.plain_ref() {
             Value::Date(_) | Value::Time(_) | Value::Timestamp(_) => {
                 calc::value::to_cal(v).to_text(el)
@@ -4587,6 +4594,12 @@ pub fn typed_in(raw: &str, dt: DataType, loc: &fmp12::schema::Locale) -> Value {
     }
 }
 
+/// The day of a date typed in the system's form.
+pub fn system_day(typed: &str) -> Option<i64> {
+    let ctx = calc::value::cal_ctx(fmlocale::system_locale());
+    cal15::text::parse_date(typed, &ctx).map(|(day, _)| day)
+}
+
 /// A number `v` read from the text `raw`, showing that text when it is not
 /// the number's own.
 fn number_with_text(v: Value, raw: &str, loc: &fmp12::schema::Locale) -> Value {
@@ -4622,6 +4635,14 @@ fn to_us(raw: &str, dt: DataType, loc: &fmp12::schema::Locale) -> String {
         }
     };
     let time = |t: &str| {
+        // Written with the file's own separator. Where it is its decimal one
+        // too, `13.04.05` is still a time, `4.5` seconds.
+        let el = format::elements(loc);
+        let ts = el.time_sep;
+        let t = match ts == el.decimal_sep && t.matches(ts).count() < 2 {
+            true => t.to_string(),
+            false => t.replacen(ts, ":", 2),
+        };
         let t = t.trim();
         for (suffix, us) in [(&loc.am, "AM"), (&loc.pm, "PM")] {
             let s = suffix.trim();

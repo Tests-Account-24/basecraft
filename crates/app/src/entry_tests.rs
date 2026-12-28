@@ -4554,3 +4554,230 @@ fn replace_from_an_empty_portal_row_writes_nothing() {
     let told: Vec<_> = h.state().messages.iter().map(|m| m.1.as_str()).collect();
     assert_eq!(told, ["Record is missing"]);
 }
+
+/// `bills` with system formats on, the system's French (LOC-01 §2.4.1), in
+/// an English file; the line's Qty is `2.5`.
+fn french_typing(rows: u32) -> Harness<'static, App> {
+    let mut app = bills(2, 1, rows);
+    let d = app.doc.as_mut().unwrap();
+    let l = d.db.tables.iter().find(|t| t.name == "Lines").unwrap();
+    let (l, qty) = (l.id, l.field_by_name("Qty").unwrap().id);
+    d.db.set_values(l, 0, &[(qty, "2.5".into())]);
+    let h = run(app);
+    calc::functions::set_use_system_formats(true);
+    h
+}
+
+/// LOC-01 §3.4 (DE02): `1,5` typed or pasted on a French computer is 1.5 in
+/// an English file, not 15; its edit box shows `1,5` again, and leaving it
+/// changes nothing. So in a portal's creation row and in Table view.
+#[test]
+fn a_decimal_comma_is_stored_as_the_files() {
+    let mut h = french_typing(3);
+    h.run_steps(2);
+    enter(&mut h, 112, 0);
+    assert_eq!(editor(&h).as_deref(), Some("2,5"));
+    key(&mut h, Key::Tab);
+    assert_eq!(values(&h, "Lines", "Qty"), ["2.5"]);
+    enter(&mut h, 112, 0);
+    retype(&mut h, "1,5");
+    key(&mut h, Key::Tab);
+    assert_eq!(values(&h, "Lines", "Qty"), ["1.5"]);
+    // The creation row, typed then pasted at once.
+    enter(&mut h, 112, 1);
+    typed(&mut h, "3,5");
+    key(&mut h, Key::Tab);
+    assert_eq!(values(&h, "Lines", "Qty"), ["1.5", "3.5"]);
+    enter(&mut h, 112, 2);
+    h.event(egui::Event::Paste("4,5".into()));
+    h.run_steps(3);
+    key(&mut h, Key::Tab);
+    assert_eq!(values(&h, "Lines", "Qty"), ["1.5", "3.5", "4.5"]);
+    calc::functions::set_use_system_formats(false);
+}
+
+/// LAY-03 V66: what is typed in a drop-down calendar's edit box is read as
+/// in any other, and a day picked from it too.
+#[test]
+fn a_date_typed_in_a_calendar_field_is_the_systems() {
+    let mut app = bills(2, 0, 1);
+    let l = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[l];
+    let o = l.objects.iter_mut().find(|o| o.id == 102).unwrap();
+    o.display = 6;
+    o.field_flags |= ff::ARROW;
+    let mut h = run(app);
+    calc::functions::set_use_system_formats(true);
+    enter(&mut h, 102, 0);
+    retype(&mut h, "03/04/2026");
+    key(&mut h, Key::Tab);
+    assert_eq!(values(&h, "Bills", "Ne")[0], "4/3/2026");
+    enter(&mut h, 102, 0);
+    assert_eq!(editor(&h).as_deref(), Some("03/04/2026"));
+    h.get_by_label("April 2026");
+    h.get_by_label("5").click();
+    h.run_steps(3);
+    assert_eq!(values(&h, "Bills", "Ne")[0], "4/5/2026");
+    calc::functions::set_use_system_formats(false);
+}
+
+/// A request is read in the system's form (LOC-01 §2.4.1): today inserted
+/// in one finds today's record, not another day's or none.
+#[test]
+fn a_date_inserted_in_a_request_is_read_as_that_day() {
+    let mut app = no_portal(bills(2, 0, 1));
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+    let (b, ne) = (b.id, b.field_by_name("Ne").unwrap().id);
+    let today = d.db.eval_source("Get ( CurrentDate )", b, 0, Some(0));
+    let day = today.to_date().unwrap();
+    let mut h = run(app);
+    calc::functions::set_use_system_formats(true);
+    ctrl(&mut h, Key::F);
+    enter(&mut h, 102, 0);
+    ctrl(&mut h, Key::Minus);
+    let (y, m, d) = calc::value::civil(day);
+    let want = format!("{d:02}/{m:02}/{y}");
+    assert_eq!(
+        h.state().request.get(&ne).map(|s| s.trim()),
+        Some(want.as_str())
+    );
+    calc::functions::set_use_system_formats(false);
+}
+
+/// *Use System Formats* is a file's (LOC-01 §2.2): a second file opened
+/// under its own formats does not change how the first reads what is typed.
+#[test]
+fn a_second_file_keeps_its_formats_to_itself() {
+    use fmstore::file_options::{TextEntry, set_data_entry_choice};
+    let mut second = fmp12::schema_edit::new_file("Other").unwrap();
+    let own = set_data_entry_choice(&mut second, TextEntry::File, Default::default());
+    assert!(own.unwrap());
+    let mut h = french_typing(1);
+    h.state_mut().open_more("Other".into(), second);
+    h.run_steps(4);
+    assert_eq!(h.state().others.len(), 1);
+    // (The other's window is drawn over this one here: no click.)
+    h.ctx
+        .data_mut(|x| x.insert_temp(objects::focus_id(), 102u64));
+    h.run_steps(3);
+    retype(&mut h, "03/04/2026");
+    key(&mut h, Key::Tab);
+    assert_eq!(values(&h, "Bills", "Ne")[0], "4/3/2026");
+    calc::functions::set_use_system_formats(false);
+}
+
+/// A Table view shows a value as its cell will once entered.
+#[test]
+fn table_view_in_the_system_form() {
+    let mut h = french_typing(1);
+    let a = h.state_mut();
+    let d = a.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+    let (b, ne) = (b.id, b.field_by_name("Ne").unwrap().id);
+    d.db.set_values(b, 0, &[(ne, "4/3/2026".into())]);
+    a.set_view(View::Table);
+    h.run_steps(4);
+    let cells = |h: &Harness<'_, App>| -> Vec<String> {
+        let all = h.get_all_by_role(Role::TextInput);
+        all.filter_map(|n| n.accesskit_node().value()).collect()
+    };
+    assert!(
+        cells(&h).contains(&"03/04/2026".to_string()),
+        "{:?}",
+        cells(&h)
+    );
+    calc::functions::set_use_system_formats(false);
+    h.run_steps(4);
+    assert!(cells(&h).contains(&"4/3/2026".to_string()));
+}
+
+/// A date of a value list goes into a request in the form requests are
+/// read in, and finds its record.
+#[test]
+fn a_listed_date_picked_in_a_request() {
+    let mut app = no_portal(bills(2, 0, 1));
+    let n = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let dates = fmp12::valuelists::Source::Custom("4/3/2026".into());
+    let list = d.db.add_value_list(&mut d.file, "Dates", &dates).unwrap();
+    d.db.locale = fmp12::schema::Locale::default();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+    let (b, ne) = (b.id, b.field_by_name("Ne").unwrap().id);
+    d.db.set_values(b, 1, &[(ne, "4/3/2026".into())]);
+    let l = &mut d.layouts[n];
+    let o = l.objects.iter_mut().find(|o| o.id == 102).unwrap();
+    (o.display, o.value_list) = (1, Some(list));
+    let mut h = run(app);
+    calc::functions::set_use_system_formats(true);
+    ctrl(&mut h, Key::F);
+    enter(&mut h, 102, 0);
+    h.get_by_label("03/04/2026").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().request.get(&ne).map(String::as_str),
+        Some("03/04/2026")
+    );
+    key(&mut h, Key::Enter);
+    assert_eq!(shown(&mut h).0, ["B2"]);
+    calc::functions::set_use_system_formats(false);
+}
+
+/// Preview is drawn again when *Use System Formats* changes.
+#[test]
+fn preview_follows_use_system_formats() {
+    let mut app = no_portal(bills(1, 0, 1));
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+    let (b, ne) = (b.id, b.field_by_name("Ne").unwrap().id);
+    d.db.set_values(b, 0, &[(ne, "4/3/2026".into())]);
+    let l = &mut d.layouts[app.layout];
+    let o = l.objects.iter_mut().find(|o| o.id == 102).unwrap();
+    o.format = Some(fmp12::formats::Format::new_default());
+    app.mode = Some(Mode::Preview);
+    let mut h = run(app);
+    let drawn = |h: &Harness<'_, App>, s: &str| {
+        let is = |c: &egui::epaint::ClippedShape| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text() == s);
+        h.output().shapes.iter().any(is)
+    };
+    assert!(drawn(&h, "4/3/2026"));
+    calc::functions::set_use_system_formats(true);
+    h.run_steps(3);
+    assert!(drawn(&h, "03/04/2026"), "still the file's form");
+    calc::functions::set_use_system_formats(false);
+}
+
+/// A click under the one line of a tall field enters that field, in the
+/// row clicked; Tab goes on from it in the tab order; a field without
+/// entry stays closed.
+#[test]
+fn a_click_low_in_a_tall_field_enters_it() {
+    let mut app = no_portal(bills(3, 0, 1));
+    let l = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[l];
+    for o in &mut l.objects {
+        o.bounds.bottom += 50.0;
+    }
+    let closed = l.objects.iter_mut().find(|o| o.id == 101);
+    closed.unwrap().field_flags |= ff::FO_BROWSE_VIEW;
+    l.parts.iter_mut().find(|p| p.kind == 4).unwrap().height = 100.0;
+    let mut h = run(app);
+    h.state_mut().set_view(View::List);
+    h.run_steps(3);
+    let low = |h: &mut Harness<'_, App>, id: u64, row: f64| {
+        let l = layout(h);
+        let b = l.absolute(l.objects.iter().find(|o| o.id == id).unwrap());
+        let origin = egui::Id::NULL.with("bc_browse_origin");
+        let origin: egui::Pos2 = h.ctx.data(|d| d.get_temp(origin)).unwrap();
+        let at = egui::vec2(b.left as f32 + 30.0, (b.bottom - 5.0 + 100.0 * row) as f32);
+        press(h, origin + at);
+        h.run_steps(3);
+    };
+    low(&mut h, 100, 1.0);
+    retype(&mut h, "low");
+    key(&mut h, Key::Tab);
+    assert_eq!(values(&h, "Bills", "Nom"), ["B1", "low", "B3"]);
+    low(&mut h, 101, 1.0);
+    typed(&mut h, "no");
+    assert_eq!(values(&h, "Bills", "Ville"), ["V3", "V2", "V1"]);
+}

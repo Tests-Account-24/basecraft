@@ -172,9 +172,10 @@ fn split_date<'a>(text: &'a str, ctx: &Ctx<impl AsLocale>) -> Option<(i64, char,
         return None;
     }
     let sep = t.chars().find(|c| !c.is_ascii_digit())?;
-    // `/`, `-`, `.` and `Date.Sep`, but never `Time.Sep` (LOC-01 §2.6 🔸,
-    // fr-custom refuses `.`).
-    if !(matches!(sep, '/' | '.' | '-') || sep == e.date_sep) || sep == e.time_sep {
+    // `Date.Sep`, and `/`, `-`, `.` but not `Time.Sep` (LOC-01 §2.6 🔸,
+    // fr-custom refuses `.`). 🔸 Where they are the same (fi-FI: `4.3.2026
+    // 13.04.05`) a date is still read as it is written.
+    if sep != e.date_sep && (!matches!(sep, '/' | '.' | '-') || sep == e.time_sep) {
         return None;
     }
     let parts: Vec<&str> = t.split(sep).collect();

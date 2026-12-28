@@ -196,6 +196,17 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- **A number typed with the computer's decimal separator is stored as the file's:**
+  `1,5` typed on a French or German computer in an English file (every file
+  BaseCraft creates) is 1.5; it was read as 15. Numbers typed that way before keep
+  their stored text and are now shown as they are read (15): check them.
+- Dates typed in a drop-down calendar field, inserted or picked in a find request
+  are read in the form shown (`03/04/2026` could become 4 March instead of 3
+  April).
+- Two open files no longer share Use System Formats; Preview and Table view follow
+  the setting at once.
+- Windows formats set by hand (day names, quoted text, unusual separators) are
+  read safely; « System short date » follows the computer's order.
 - Preview shows what the PDF prints: pictures in container fields, portal rows with
   pictures, checkbox sets and conditional formats. It no longer shows what a
   hidden group, portal or chart holds. Browse mode draws the borders of layout

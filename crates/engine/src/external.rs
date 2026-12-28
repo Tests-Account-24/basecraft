@@ -459,12 +459,19 @@ pub(crate) fn typed_for(v: &str, ty: DataType, here: &Locale, own: &Locale) -> S
     if ty != DataType::Number {
         return converted(v, ty, here, own);
     }
-    if here.decimal == own.decimal {
+    with_decimal(v, here.decimal, own.decimal)
+}
+
+/// The number text `v` with the decimal separator `to` in place of `from`:
+/// what `to` stood for in it (a thousands separator, nothing) goes, it would
+/// be read as the decimal one.
+pub(crate) fn with_decimal(v: &str, from: char, to: char) -> String {
+    if from == to {
         return v.to_string();
     }
     v.chars()
-        .filter(|c| *c != own.decimal)
-        .map(|c| if c == here.decimal { own.decimal } else { c })
+        .filter(|c| *c != to)
+        .map(|c| if c == from { to } else { c })
         .collect()
 }
 

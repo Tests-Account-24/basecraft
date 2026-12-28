@@ -722,18 +722,21 @@ pub fn language_data(iso: &str) -> Option<&'static LocaleElements> {
     })
 }
 
-/// Runs of one pattern letter: `(letter, count, start, end)` in chars.
+/// Runs of one pattern letter, outside quoted text: `(letter, count, start,
+/// end)` in chars.
 fn runs(pattern: &str, letters: &[char]) -> Vec<(char, usize, usize, usize)> {
     let cs: Vec<char> = pattern.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
+    let mut quoted = false;
     while i < cs.len() {
         let c = cs[i];
         let start = i;
         while i < cs.len() && cs[i] == c {
             i += 1;
         }
-        if letters.contains(&c) {
+        quoted ^= c == '\'' && (i - start) % 2 == 1;
+        if letters.contains(&c) && !quoted {
             out.push((c, i - start, start, i));
         }
     }
@@ -744,13 +747,13 @@ fn first_char(s: &str, default: char) -> char {
     s.chars().next().unwrap_or(default)
 }
 
-/// The literal between two runs of `pattern`, first character.
+/// The literal between two runs of `pattern`: its first character that can
+/// separate two numbers. Not a quote, a space or a letter (`d 'de' M`), nor
+/// one that is not ASCII, which `reg` may have damaged: what is written with
+/// it would not read back.
 fn literal(pattern: &str, from: usize, to: usize) -> Option<char> {
-    pattern
-        .chars()
-        .skip(from)
-        .take(to.saturating_sub(from))
-        .next()
+    let mut between = pattern.chars().skip(from).take(to.saturating_sub(from));
+    between.find(|c| c.is_ascii_punctuation() && !matches!(c, '\'' | '?'))
 }
 
 /// Maps Windows regional settings to locale elements (§2.9). `None` when
@@ -760,7 +763,9 @@ pub fn from_windows(w: &WindowsSettings) -> Option<LocaleElements> {
     let mut e = language_data(lang)?.clone();
 
     // Short date: order of the d/M/y runs, separator between the first two.
-    let date = runs(&w.short_date, &['d', 'M', 'y']);
+    // `ddd` is a weekday.
+    let mut date = runs(&w.short_date, &['d', 'M', 'y']);
+    date.retain(|r| r.0 != 'd' || r.1 < 3);
     let order: String = date.iter().map(|r| r.0).collect();
     e.date_order = match order.as_str() {
         "Mdy" => DateOrder::Mdy,
@@ -801,6 +806,8 @@ pub fn from_windows(w: &WindowsSettings) -> Option<LocaleElements> {
     };
     e.am = marker(&w.am_symbol);
     e.pm = marker(&w.pm_symbol);
+    // Without two markers 1 and 13 hours would be written alike.
+    e.twelve_hour &= !e.am.is_empty() && !e.pm.is_empty() && e.am != e.pm;
 
     e.decimal_sep = first_char(&w.decimal, e.decimal_sep);
     e.thousands_sep = w.thousand.clone();

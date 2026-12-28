@@ -5,8 +5,8 @@
 
 use crate::value::Value;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, OnceLock};
 
 /// `Get ( ApplicationVersion )`: FileMaker's "Pro 26.0.1" format. BaseCraft
 /// reports the FileMaker Pro release it is checked against (the oracle's
@@ -69,6 +69,21 @@ pub fn use_system_formats() -> fmlocale::UseSystemFormats {
 /// Whether the computer's formats are unknown ([`read_system_locale`]).
 static NO_SYSTEM_LOCALE: AtomicBool = AtomicBool::new(false);
 
+/// What an en-US file tells of a computer whose formats are unknown:
+/// day/month/year, the rest its own. Its numbers above all: with a decimal
+/// comma nobody chose, a typed 1.5 would be read as 15.
+static DAY_FIRST: LazyLock<fmlocale::LocaleElements> = LazyLock::new(|| fmlocale::LocaleElements {
+    date_order: fmlocale::DateOrder::Dmy,
+    pad_day: true,
+    pad_month: true,
+    twelve_hour: false,
+    pad_hour: true,
+    am: String::new(),
+    pm: String::new(),
+    metric: true,
+    ..fmlocale::en_us().clone()
+});
+
 /// Reads the computer's regional formats, once at startup (LOC-01 §2.9),
 /// as [`fmlocale::system_locale`]: Windows' settings of the user; elsewhere
 /// only the locales LOC-01 describes (see [`known_locale`]). When they are
@@ -102,12 +117,12 @@ pub fn set_computer_locale(known: Option<&'static fmlocale::LocaleElements>) {
 /// On opening a file of locale `file`: the system's when the computer's
 /// formats are not known, most files being used where they were made. Not
 /// en-US: every file made in BaseCraft says so (its blank file's), and a
-/// computer set to it is known; day/month/year as before then.
+/// computer set to it is known; [`DAY_FIRST`] then.
 // ponytail: one for the process, the last file opened's.
 pub fn follow_file_locale(file: &'static fmlocale::LocaleElements) {
     if NO_SYSTEM_LOCALE.load(Ordering::Relaxed) {
         let us = file.date_order == fmlocale::DateOrder::Mdy;
-        fmlocale::set_system_locale(if us { fmlocale::fr_fr() } else { file });
+        fmlocale::set_system_locale(if us { &DAY_FIRST } else { file });
     }
 }
 
@@ -144,13 +159,20 @@ fn windows_settings(out: &str) -> Option<fmlocale::WindowsSettings> {
             .filter(|v| v.is_ascii() && !v.contains('?'))
             .unwrap_or_else(|| default.to_string())
     };
+    let decimal = get("sDecimal", &lang.decimal_sep.to_string());
+    // A no-break space or `’` is lost: the language's separator may then be
+    // this computer's decimal one (sv-SE, de-CH).
+    let thousand = match get("sThousand", &lang.thousands_sep) {
+        t if t == decimal => "\u{A0}".to_string(),
+        t => t,
+    };
     Some(fmlocale::WindowsSettings {
         short_date: raw("sShortDate")?,
         time_format: raw("sTimeFormat")?,
         am_symbol: get("s1159", lang.am.trim_start()),
         pm_symbol: get("s2359", lang.pm.trim_start()),
-        decimal: get("sDecimal", &lang.decimal_sep.to_string()),
-        thousand: get("sThousand", &lang.thousands_sep),
+        decimal,
+        thousand,
         list: get("sList", &lang.list_sep.to_string()),
         currency: get("sCurrency", &lang.currency_symbol),
         currency_leading: raw("iCurrency")
@@ -757,6 +779,30 @@ mod tests {
             (pl.date_order, pl.date_sep, pl.decimal_sep),
             (fmlocale::DateOrder::Dmy, '.', ',')
         );
+        // What a user can set by hand, and what the console loses: the
+        // forms always read back.
+        use fmlocale::DateOrder::{Dmy, Ymd};
+        let odd = |date: &str, time: &str, rest: &str| of("en-GB", date, time, rest).unwrap();
+        for (date, order) in [
+            ("ddd dd/MM/yyyy", Dmy),
+            ("d MMM yyyy", Dmy),
+            ("d' de 'MMMM' de 'yyyy", Dmy),
+            ("ddMMyyyy", Dmy),
+            ("yyyy\u{FFFD}NM\u{FFFD}\u{FFFD}d\u{FFFD}\u{FFFD}", Ymd),
+        ] {
+            let e = odd(date, "HH'h'mm", "");
+            assert_eq!(
+                (e.date_order, e.date_sep, e.time_sep),
+                (order, '/', ':'),
+                "{date}"
+            );
+        }
+        let none = "    s1159    REG_SZ    \r\n    s2359    REG_SZ    \r\n";
+        assert!(!odd("dd/MM/yyyy", "h:mm:ss tt", none).twelve_hour);
+        assert!(odd("dd/MM/yyyy", "h:mm:ss tt", "").twelve_hour);
+        let sv = "    sDecimal    REG_SZ    ,\r\n    sThousand    REG_SZ    \u{FFFD}";
+        let sv = of("sv-SE", "yyyy-MM-dd", "HH:mm:ss", sv).unwrap();
+        assert_eq!((sv.decimal_sep, sv.thousands_sep.as_str()), (',', "\u{A0}"));
         // Tags of the other systems.
         assert_eq!(known_locale("de_DE.UTF-8"), Some(fmlocale::de_de()));
         assert_eq!(known_locale("en-GB"), None);
