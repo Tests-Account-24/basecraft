@@ -304,6 +304,7 @@ impl App {
         // Entering another field, unless the one left kept the focus.
         for o in entered.into_iter().filter(|_| kept.is_none()) {
             self.m8.focus = Some(o);
+            self.m8.focus_rep = crate::focused_rep(ctx, o);
             self.m8.portal_row = self.m8.entered_row;
             self.fire_object(o, event::OBJECT_ENTER);
         }

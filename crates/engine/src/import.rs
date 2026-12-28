@@ -743,14 +743,15 @@ fn import_rows(
                 .and_then(|(_, _, v)| v.first())
                 .map_or("", |v| v.as_str())
         };
-        let no_match = match_ids.iter().all(|&f| get(f).is_empty());
+        let ids = match_ids.iter().zip(&same);
+        let key: Vec<Vec<u8>> = ids.map(|(&f, same)| same.key(get(f))).collect();
+        // Blank as the field reads it: a space in a number field too.
+        let no_match = key.iter().zip(&same).all(|(k, same)| *k == same.key(""));
         // Records this row goes to; None = add a new one.
         let dest: Vec<usize> = match &opts.mode {
             Mode::Add => Vec::new(),
             Mode::Update { .. } if no_match => Vec::new(),
             Mode::Update { .. } => {
-                let ids = match_ids.iter().zip(&same);
-                let key: Vec<Vec<u8>> = ids.map(|(&f, same)| same.key(get(f))).collect();
                 let hits = by_key.get(&key).into_iter().flatten();
                 hits.map(|&i| found[i]).collect()
             }
@@ -1116,6 +1117,29 @@ mod tests {
             import(&mut db, T, &[0], rows, &o).unwrap();
             assert_eq!(now(&db, 0), ["c", city], "{format:?}");
         }
+    }
+
+    /// A space in a number match field is no value: the row does not go to
+    /// the records whose field is empty.
+    #[test]
+    fn a_blank_number_matches_no_record() {
+        let mut db = sample();
+        db.tables[0].records[0].values.remove(&AMOUNT);
+        let city = |db: &Database| db.tables[0].records[0].values[&CITY].clone();
+        let before = city(&db);
+        let mode = Mode::Update {
+            match_fields: vec!["Amount".into()],
+            add_remaining: false,
+        };
+        let rows = read_rows(
+            Format::Csv,
+            b"Amount,City
+\" \",Wrong
+",
+        )
+        .unwrap();
+        let r = import(&mut db, T, &[0, 1, 2], rows, &opts(Format::Csv, mode)).unwrap();
+        assert_eq!((city(&db), r.updated.len(), r.skipped), (before, 0, 1));
     }
 
     #[test]

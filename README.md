@@ -138,7 +138,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | FND-04 Record sort | ✅ v1.0 | ✅ `fmfind`: 73 vectors | ✅ `engine` |
 | FND-03 Related finds | ✅ v1.0 | ✅ `fmfind`: 41 vectors | ✅ `engine` |
 | FND-05 Found sets | ✅ v1.0 | ✅ `fmfind`: 34 vectors | ✅ `engine` |
-| SCH-06 Value lists | ✅ v1.3 | ✅ `fmstore`: 35 vectors + V30–V33 | 🟡 reading, creating, `ValueListItems` through `fmstore`: all three options in byte 2, custom lists' empty lines kept (rename, change, delete kept in `fmp12`) |
+| SCH-06 Value lists | ✅ v1.4 | ✅ `fmstore`: 35 vectors + V30–V33 | 🟡 reading, creating, `ValueListItems` through `fmstore`: all three options in byte 2, custom lists' empty lines kept (rename, change, delete kept in `fmp12`) |
 | SCH-07 Custom functions | ✅ v1.0 | ✅ `fmstore` + `fmformula` + `cal01` | 🟡 `fmp12` reading |
 | REC-06 Serials and UUIDs | ✅ v1.5 | ✅ `fmstore` + `cal01` | ✅ `engine` (creation, commit, duplicate, `0C` on save), app, scripts, `Get ( UUID )`; v1.3 `Length` of a text serial in a number field; serials on commit given before validation |
 | REC-02 Global fields | ✅ v1.3 | ✅ `fmstore` + `fmfind` | ✅ `t/08` read and written by `fmstore`, no record opening, unstored calculations, relationships (a typed global on field exit), finds; « Ne pas évaluer… » honoured in every context |

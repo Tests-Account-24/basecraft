@@ -181,6 +181,13 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- **Records › Replace Field Contents**: with the cursor in a repetition, it
+  overwrote the first repetition of every record; on a global field, it proposed
+  an empty value.
+- A summary field of related records, in a portal row or an export, gives the
+  total of those records instead of the whole table's.
+- Copy Record and `GetLayoutObjectAttribute` follow a portal's filter and sort.
+- *Update matching*: a number match field that holds only a space matches nothing.
 - **Save Records as Excel left out the fields placed in portals.** They are now
   columns, with a row per related record; two portals go side by side. The step
   is copied to and pasted from FileMaker with its file, options and

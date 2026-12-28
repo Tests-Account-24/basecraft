@@ -2860,10 +2860,22 @@ fn portal_rows_print_their_own_records_values() {
     kept.objects = objects;
     let kept = kept.clone();
     let portal = kept.objects.iter().find(|o| o.id == 110).unwrap();
-    let texts: Vec<_> = print::portal_cells(&d.db, &kept, portal, [0.0; 4], 0, &[0, 1, 2])
-        .into_iter()
-        .filter_map(|c| c.text)
-        .collect();
+    let texts: Vec<_> = print::portal_cells(
+        &d.db,
+        &kept,
+        portal,
+        [0.0; 4],
+        0,
+        &[0, 1, 2],
+        engine::FoundSet {
+            table: 0,
+            records: &[],
+            sort: &[],
+        },
+    )
+    .into_iter()
+    .filter_map(|c| c.text)
+    .collect();
     let count = |s: &str| texts.iter().filter(|t| *t == s).count();
     assert_eq!([count("B1"), count("B2"), count("B3")], [3, 0, 0]);
     assert_eq!([count("bL1"), count("bL3")], [1, 1]);
@@ -3691,6 +3703,16 @@ fn a_list_of_related_values_follows_the_record() {
     let mut h = run(app(3));
     ctrl(&mut h, Key::F);
     assert_eq!(drawn(&h), 0, "no record behind a request");
+    // SCH-06 v1.4 R22: a pop-up menu says so, in an entry that is no value.
+    let mut h = run(app(2));
+    ctrl(&mut h, Key::F);
+    enter(&mut h, 101, 0);
+    let none = controls::t("<no values defined>");
+    assert!(h.get_by_label(none).accesskit_node().is_disabled());
+    h.get_by_label(none).click();
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Enter);
+    assert!(h.state().request.values().all(String::is_empty));
 }
 
 /// In a portal row (LAY-02 §2.12): a list from the portal's occurrence is
@@ -3989,7 +4011,19 @@ fn the_layouts_own_field_in_a_portal_row() {
     (o.acc_title, o.hide) = (title, hide);
     let l = d.layouts[i].clone();
     let portal = l.objects.iter().find(|o| o.id == 110).unwrap();
-    let cells = print::portal_cells(&d.db, &l, portal, [0.0; 4], 1, &[0, 1]);
+    let cells = print::portal_cells(
+        &d.db,
+        &l,
+        portal,
+        [0.0; 4],
+        1,
+        &[0, 1],
+        engine::FoundSet {
+            table: 0,
+            records: &[],
+            sort: &[],
+        },
+    );
     let own = cells.iter().filter(|c| l.objects[c.object].id == 111);
     let own: Vec<_> = own.map(|c| c.text.as_deref().unwrap()).collect();
     assert_eq!(own, ["B2", "B2"], "PDF and Preview");
@@ -4060,6 +4094,72 @@ fn excel_writes_the_rows_of_portals() {
     ];
     assert_eq!(rows, want);
     assert_eq!(excel_rows(&mut app, true), want[..5], "the current record");
+}
+
+/// A summary field in a portal's row, saved as Excel, printed and
+/// exported: as on screen, the lines' is that of the record's own lines and
+/// the layout's that of the found set, not of every record of the table.
+#[test]
+fn a_summary_in_a_portal_is_the_records_own() {
+    use fmp12::schema::SummaryOp;
+    let mut app = far_fields();
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let find = |n: &str| d.db.tables.iter().find(|t| t.name == n).unwrap();
+    let (l, b) = (find("Lines"), find("Bills"));
+    let f = |t: &engine::Table, n: &str| t.field_by_name(n).unwrap().id;
+    let (bill, qty, nom) = (f(l, "BillId"), f(l, "Qty"), f(b, "Nom"));
+    let (l, b) = (l.id, b.id);
+    // Bill 2's own line, of 9; bill 1's are 1, 2 and 1.
+    d.db.set_values(l, 3, &[(bill, "2".into())]);
+    let mut add = |t, n, op, of| {
+        let s = FieldSpec::summary(n, op, of);
+        u64::from(d.db.add_field(&mut d.file, t, &s).unwrap())
+    };
+    let total = add(l, "Tot", SummaryOp::Total, qty);
+    let count = add(b, "Nb", SummaryOp::Count, nom);
+    let objects = &mut d.layouts[i].objects;
+    objects.retain(|o| [100, 110, 111, 113].contains(&o.id));
+    for (id, f) in [(111, count), (113, total)] {
+        let o = objects.iter_mut().find(|o| o.id == id).unwrap();
+        o.field = o.field.map(|x| (x.0, f, 1));
+    }
+    let rows = excel_rows(&mut app, false);
+    let want = [
+        ["Nom", "Nb", "Lines::Tot"],
+        ["B1", "2", "4"],
+        ["", "2", "4"],
+        ["", "2", "4"],
+        ["B2", "2", "9"],
+    ];
+    assert_eq!(rows, want);
+    let d = app.doc.as_ref().unwrap();
+    let lay = &d.layouts[i];
+    let portal = lay.objects.iter().find(|o| o.id == 110).unwrap();
+    // Only bill 1 is in the found set.
+    let found = engine::FoundSet {
+        table: b,
+        records: &[0],
+        sort: &[],
+    };
+    let cells = print::portal_cells(&d.db, lay, portal, [0.0; 4], 0, &[0, 1, 2], found);
+    let mut texts: Vec<_> = cells.iter().filter_map(|c| c.text.as_deref()).collect();
+    texts.sort_unstable();
+    assert_eq!(texts, ["1", "1", "1", "4", "4", "4"]);
+    let to = (lay.table_occurrence & 0xFFF) as u32;
+    let o = engine::export::Options {
+        fields: vec!["Nom".into(), "Lines::Tot".into()],
+        ..Default::default()
+    };
+    let csv = engine::export::export(&d.db, to, &[1], None, "", &o).unwrap();
+    assert_eq!(String::from_utf8(csv).unwrap(), "\"B2\",\"9\"\r\n");
+    // A merge field in the row, in Browse mode.
+    let objects = &mut app.doc.as_mut().unwrap().layouts[i].objects;
+    let o = objects.iter_mut().find(|o| o.id == 113).unwrap();
+    (o.kind, o.field) = (K::TEXT, None);
+    o.text = Some("T<<Lines::Tot>>".into());
+    let h = run(app);
+    assert_eq!([painted(&h, "T4"), painted(&h, "T13")], [3, 0]);
 }
 
 /// 🔸 A portal on the layout's own occurrence lists the found set: each
@@ -4202,6 +4302,45 @@ fn typing_without_a_related_record_is_dropped() {
     assert!(h.state().messages.is_empty() && h.state().alert.is_none());
     assert_eq!(all_lines(&h), before);
     assert_eq!(values(&h, "Products", "Name"), ["P1", "P2"]);
+}
+
+/// Records › Replace Field Contents proposes a global field's value, and
+/// writes the repetition the cursor is in, not the first one.
+#[test]
+fn replace_a_global_field_or_a_repetition() {
+    let mut app = no_portal(bills(2, 0, 1));
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap().id;
+    let mut glob = FieldSpec::new("G", DataType::Text);
+    glob.storage.global = true;
+    let mut rep = FieldSpec::new("R", DataType::Text);
+    rep.storage.repetitions = 2;
+    let g = d.db.add_field(&mut d.file, b, &glob).unwrap();
+    let r = d.db.add_field(&mut d.file, b, &rep).unwrap();
+    let second = engine::rep_key(r, 2);
+    d.db.set_values(b, 0, &[(g, "keep".into()), (r, "a1".into())]);
+    d.db.set_values(b, 0, &[(second, "a2".into())]);
+    d.db.set_values(b, 1, &[(r, "b1".into()), (second, "b2".into())]);
+    let objects = &mut d.layouts[i].objects;
+    for (o, f, n) in [(100, g, 1), (101, r, 2)] {
+        let o = objects.iter_mut().find(|x| x.id == o).unwrap();
+        o.field = o.field.map(|x| (x.0, u64::from(f), n));
+    }
+    let mut h = run(app);
+    for (o, value) in [(100, "keep"), (101, "a2")] {
+        enter(&mut h, o, 0);
+        h.state_mut().open_replace_contents();
+        h.run_steps(3);
+        assert!(sees(&h, &format!("Replace with: \"{value}\"")), "{value}");
+        h.get_by_label("Replace").click();
+        h.run_steps(3);
+    }
+    let t = h.state().doc.as_ref().unwrap().db.table(b).unwrap();
+    let raw = |rec, key| t.raw(rec, key).cloned().unwrap_or_default();
+    assert_eq!(raw(0, g), "keep");
+    assert_eq!([raw(0, r), raw(1, r)], ["a1", "b1"]);
+    assert_eq!([raw(0, second), raw(1, second)], ["a2", "a2"]);
 }
 
 /// P46: Replace Field Contents with the cursor in a portal row asks about
