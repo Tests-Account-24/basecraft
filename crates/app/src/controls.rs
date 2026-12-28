@@ -955,12 +955,15 @@ pub(crate) fn calendar(
     use calc::value::{civil, day_number, day_of_week};
     let today = calc::functions::builtin_get("CurrentDate").and_then(|v| v.to_date());
     let shown = id.with("month");
-    let (mut y, mut m) = ui
-        .data(|d| d.get_temp::<(i64, i64)>(shown))
-        .unwrap_or_else(|| {
+    // The month turned to, as long as the field's day is the same.
+    let kept = ui.data(|d| d.get_temp::<(Option<i64>, i64, i64)>(shown));
+    let (mut y, mut m) = match kept {
+        Some((of, y, m)) if of == day => (y, m),
+        _ => {
             let (y, m, _) = civil(day.or(today).unwrap_or_else(|| day_number(2026, 1, 1)));
             (y, m)
-        });
+        }
+    };
     let mut picked = None;
     let area = egui::Area::new(id)
         .order(egui::Order::Foreground)
@@ -1018,9 +1021,9 @@ pub(crate) fn calendar(
                 }
             })
         });
-    ui.data_mut(|d| d.insert_temp(shown, (y, m)));
+    ui.data_mut(|d| d.insert_temp(shown, (day, y, m)));
     if picked.is_some() {
-        ui.data_mut(|d| d.remove_temp::<(i64, i64)>(shown));
+        ui.data_mut(|d| d.remove_temp::<(Option<i64>, i64, i64)>(shown));
     }
     (picked, area.response.contains_pointer())
 }

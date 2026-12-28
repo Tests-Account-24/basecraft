@@ -13,6 +13,7 @@ mod system;
 mod text;
 
 pub use datetime::{builtin_get, set_user_name, user_name};
+pub use fmlocale::{set_system_locale, system_locale};
 pub use json::to_cal01;
 pub(crate) use number::random_u64;
 pub use system::{

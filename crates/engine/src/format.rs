@@ -38,6 +38,18 @@ pub fn read_elements(file: &[u8], language: u32) -> Option<calc::Locale> {
     keep(el)
 }
 
+/// `el` with times that read back: one whose time separator is its decimal
+/// one reads none (LOC-01 §2.7), and a value written in it to be compared
+/// would be lost. Its times are then written with `:`.
+pub(crate) fn readable(el: calc::Locale) -> calc::Locale {
+    if el.time_sep != el.decimal_sep {
+        return el;
+    }
+    let mut e = el.clone();
+    e.time_sep = ':';
+    keep(e).unwrap_or(el)
+}
+
 /// `el` for the process's life, one copy per distinct locale.
 fn keep(el: fmlocale::LocaleElements) -> Option<calc::Locale> {
     use std::sync::Mutex;
@@ -90,7 +102,18 @@ pub fn apply_stored(
                 NumberStyle::AsEntered | NumberStyle::General
             ) =>
         {
-            None
+            // The stored text, its decimal separator the active locale's
+            // (LOC-01 §3.4, DS01–DS03).
+            let to = if use_system {
+                system.decimal_sep
+            } else {
+                loc.decimal
+            };
+            if to == loc.decimal {
+                return None;
+            }
+            let own = stored.map_or_else(|| crate::stored_text(v, loc), str::to_string);
+            text(crate::external::with_decimal(&own, loc.decimal, to))
         }
         Value::Number(n) => {
             let s = show(v, "Number");

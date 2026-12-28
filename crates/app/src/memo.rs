@@ -38,6 +38,9 @@ pub(crate) struct Memo {
 
 #[derive(Default)]
 struct Kept {
+    /// The formats values are shown in: the *Use System Formats* state and
+    /// the system's locale.
+    formats: Option<(bool, calc::Locale)>,
     /// The data's stamp, whether a full-access script's step ran: it
     /// sees more than the account ([`engine::Access::elevated`]), and the
     /// layout, which may show less ([`engine::Access::layout`]).
@@ -120,9 +123,14 @@ impl Memo {
     fn now<R>(&self, db: &Database, f: impl FnOnce(&mut Kept) -> R) -> R {
         let mut k = self.kept.borrow_mut();
         let stamp = (db.data_stamp(), db.access.elevated, db.access.layout);
+        let formats = Some((
+            calc::functions::use_system_formats().0,
+            calc::functions::system_locale(),
+        ));
         // A script may log in again between two frames.
-        if k.stamp != stamp || k.session != db.access.session {
+        if k.stamp != stamp || k.formats != formats || k.session != db.access.session {
             *k = Kept {
+                formats,
                 stamp,
                 session: db.access.session.clone(),
                 globals: std::mem::take(&mut k.globals),

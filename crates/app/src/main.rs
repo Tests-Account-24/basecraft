@@ -171,8 +171,31 @@ type FindRequest = (BTreeMap<u32, String>, bool);
 /// A file picked asynchronously (browser), waiting to be opened.
 type Incoming = Rc<RefCell<Option<(String, Vec<u8>)>>>;
 
+/// The formats values are typed and shown in: an open file's own (LOC-01
+/// §2.2), its *Use System Formats* state and the system's formats, which
+/// may be guessed from the file ([`calc::functions::follow_file_locale`]).
+/// The program has those of the file being drawn.
+#[derive(Clone, Copy)]
+struct Formats(bool, calc::Locale);
+
+impl Formats {
+    fn now() -> Self {
+        Formats(
+            calc::functions::use_system_formats().0,
+            calc::functions::system_locale(),
+        )
+    }
+
+    fn set(self) {
+        calc::functions::set_use_system_formats(self.0);
+        calc::functions::set_system_locale(self.1);
+    }
+}
+
 #[derive(Default)]
 struct App {
+    /// Of a file in [`App::others`], while another one is drawn.
+    formats: Option<Formats>,
     /// The open file's number in `Get ( CacheFileName )` (CAL-31 v1.2):
     /// taken when it opened, kept by its windows.
     cache_number: u32,
@@ -724,8 +747,17 @@ impl App {
         if !self.busy() {
             return self.open_any(name, bytes);
         }
+        self.open_other(|a| a.open_any(name, bytes));
+    }
+
+    /// Opens a file in a window of its own; the formats in use stay this
+    /// file's.
+    fn open_other(&mut self, open: impl FnOnce(&mut App)) {
+        let mine = Formats::now();
         let mut a = App::default();
-        a.open_any(name, bytes);
+        open(&mut a);
+        a.formats = Some(Formats::now());
+        mine.set();
         self.others.push(a);
     }
 
@@ -765,9 +797,7 @@ impl App {
             if self.others.iter().chain([&*self]).any(|a| a.is_file(p)) {
                 return;
             }
-            let mut a = App::default();
-            a.load_path(p);
-            self.others.push(a);
+            self.open_other(|a| a.load_path(p));
         } else {
             self.load_path(p);
         }
@@ -5093,6 +5123,12 @@ fn new_portal_row(
         .set_char_range(Some(egui::text::CCursorRange::one(end)));
     st.store(ui.ctx(), to_id);
     ui.memory_mut(|m| m.request_focus(to_id));
+    // What was typed (or pasted) is in the system's form: read when left.
+    if !picked && completed.is_none() && system_type(&doc.db, t, field).is_some() {
+        let form = to_id.with("system_form");
+        ui.data_mut(|d| d.insert_temp(form, (String::new(), s.clone())));
+        note_modified(ui.ctx(), &mut doc.db, (t, nr, field), String::new());
+    }
     // Its text goes on: it is not selected.
     ui.data_mut(|d| d.insert_temp(to_id.with("made"), true));
     if picked {
@@ -5436,7 +5472,7 @@ fn draw_field(
             }
             // Checkbox and radio button sets stay sets in a find request.
             if let (3 | 4, Some(vl)) = (o.display, o.value_list) {
-                let values = doc.list_items(vl, None);
+                let values = typed_items(&doc.db, (t, plain), doc.list_items(vl, None));
                 let values = &values.0;
                 if let Some(v) = ui
                     .push_id(id, |ui| {
@@ -5451,7 +5487,7 @@ fn draw_field(
                 let more = list_more(ui.ctx(), doc, o, id, dirty);
                 let open = controls::pop_open(ui.ctx(), id);
                 let list = match open || doc.db.shows_second_only(vl) {
-                    true => doc.list_items(vl, None),
+                    true => typed_items(&doc.db, (t, plain), doc.list_items(vl, None)),
                     false => Default::default(),
                 };
                 if entry == FieldEntry::Selectable {
@@ -5476,7 +5512,8 @@ fn draw_field(
                 // A drop-down list: typed in, or picked from its list.
                 let list = o.value_list.filter(|_| o.display == 1).map(|vl| {
                     let more = list_more(ui.ctx(), doc, o, id, dirty);
-                    (drop_items(ui, doc, o, id, (vl, None)), more)
+                    let (items, auto) = drop_items(ui, doc, o, id, (vl, None));
+                    ((typed_items(&doc.db, (t, plain), items), auto), more)
                 });
                 let keys = controls::drop_keys(ui, id);
                 let before = menus::context::before_editor(ui, id);
@@ -5761,18 +5798,12 @@ fn draw_field(
             let mut left = false;
             // LAY-03 v1.12 V66: under the system's settings a date, time
             // or timestamp is edited in the system's form; the text typed
-            // is read in it when the field is left. ponytail: the drop-down
-            // calendar writes the file's form, so it keeps the stored text.
-            use fmp12::schema::DataType as Dt;
-            let sys_loc = doc
-                .db
-                .table(t)
-                .and_then(|x| x.field(field))
-                .map(|f| f.data_type)
-                .filter(|d| matches!(d, Dt::Date | Dt::Time | Dt::Timestamp))
-                .filter(|_| calc::functions::use_system_formats().0 && calendar.is_none())
-                .map(|d| (d, doc.db.locale.clone()));
+            // is read in it when the field is left. So is a number, where
+            // the decimal separators differ (LOC-01 §3.4).
+            let sys_loc = system_type(&doc.db, t, field).map(|d| (d, doc.db.locale.clone()));
             let mut read = !calc::functions::use_system_formats().0;
+            // The day picked in the drop-down calendar, in the file's form.
+            let mut day_picked = None;
             // While its refusal alert is open the field is not left.
             let refusing = refusing(ui, edit_id);
             let mut edit_before = None;
@@ -6003,6 +6034,11 @@ fn draw_field(
                         };
                         let size = lk.font().size;
                         menus::context::offer_field(&r, focus, field, info.as_ref(), size);
+                        // The edit box holds the system's form.
+                        let form = |v: &String| match &sys_loc {
+                            Some((d, loc)) if held.is_some() => system_form(v, *d, loc),
+                            _ => v.clone(),
+                        };
                         if let Some(list) = &dropped {
                             // Left, it takes the completion too.
                             if r.lost_focus()
@@ -6012,11 +6048,6 @@ fn draw_field(
                                 *s = v;
                                 changed = true;
                             }
-                            // The edit box holds the system's form.
-                            let form = |v: &String| match &sys_loc {
-                                Some((d, loc)) if held.is_some() => system_form(v, *d, loc),
-                                _ => v.clone(),
-                            };
                             if auto
                                 && r.changed()
                                 && let Some(done) = controls::completion(ui, edit_id, list, s, form)
@@ -6076,8 +6107,12 @@ fn draw_field(
                             if r.has_focus()
                                 || ui.data(|d| d.get_temp::<bool>(cal_id)).unwrap_or(false)
                             {
-                                let day = engine::typed_in(s, fmp12::schema::DataType::Date, loc)
-                                    .to_date();
+                                let day = if held.is_some() {
+                                    engine::system_day(s)
+                                } else {
+                                    let ty = fmp12::schema::DataType::Date;
+                                    engine::typed_in(s, ty, loc).to_date()
+                                };
                                 let (pick, over) = controls::calendar(ui, cal_id, inner, day);
                                 cal_over = over;
                                 if pick.is_some() && prohibited {
@@ -6086,7 +6121,8 @@ fn draw_field(
                                     ui.memory_mut(|m| m.surrender_focus(edit_id));
                                 } else if let Some(d) = pick {
                                     let v = engine::stored_text(&calc::Value::Date(d), loc);
-                                    *s = v;
+                                    *s = form(&v);
+                                    day_picked = Some(v);
                                     changed = true;
                                     left = true;
                                     cal_over = false;
@@ -6166,7 +6202,7 @@ fn draw_field(
                                 });
                             over = shown.response.contains_pointer();
                             if let Some(v) = shown.inner.inner {
-                                *s = v;
+                                *s = form(&v);
                                 changed = true;
                                 left = true;
                                 over = false;
@@ -6184,6 +6220,10 @@ fn draw_field(
                         {
                             edit_before = Some(b);
                             read = true;
+                            if let Some(v) = day_picked {
+                                *s = v;
+                                read = false;
+                            }
                         }
                         if leaving.is_some() {
                             // A portal's row, to go back to (`keep_field`).
@@ -6274,6 +6314,36 @@ fn pop_up_in_id() -> egui::Id {
 /// Set by a field drawn this frame when its typing went to a global.
 fn global_typed_id() -> egui::Id {
     egui::Id::NULL.with("bc_global_typed")
+}
+
+/// The type of `field` of `table` when its values are typed and shown in
+/// another form than they are stored in: under the system's settings a date,
+/// a time or a timestamp, and a number whose decimal separator differs.
+pub(crate) fn system_type(
+    db: &Database,
+    table: u32,
+    field: u32,
+) -> Option<fmp12::schema::DataType> {
+    use fmp12::schema::DataType as Dt;
+    let ty = db.table(table)?.field(field)?.data_type;
+    let decimal = || calc::functions::system_locale().decimal_sep != db.locale.decimal;
+    let other = match ty {
+        Dt::Date | Dt::Time | Dt::Timestamp => true,
+        Dt::Number => decimal(),
+        _ => false,
+    };
+    (other && calc::functions::use_system_formats().0).then_some(ty)
+}
+
+/// The items of a value list as criteria on `field` of `table` are typed.
+fn typed_items(db: &Database, (table, field): (u32, u32), items: memo::Items) -> memo::Items {
+    let Some(ty) = system_type(db, table, field) else {
+        return items;
+    };
+    let form = |v: &String| system_form(v, ty, &db.locale);
+    let labels = items.1.iter().map(|(v, l)| (form(v), l.clone()));
+    let values = items.0.iter().map(form).collect();
+    Rc::new((values, labels.collect(), items.2.clone()))
 }
 
 /// The record's date, time or timestamp being edited in the system's form
@@ -6577,7 +6647,7 @@ fn set_cursor(ctx: &egui::Context, id: egui::Id, at: usize) {
     st.store(ctx, id);
 }
 
-/// The text the edit box of a date, time or timestamp shows under the
+/// The text the edit box of a date, time, timestamp or number shows under the
 /// system's settings: the display's « as entered » text (LAY-03 v1.12
 /// V66), else the stored text.
 fn system_form(raw: &str, dt: fmp12::schema::DataType, loc: &fmp12::schema::Locale) -> String {

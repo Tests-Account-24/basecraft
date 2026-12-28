@@ -439,8 +439,20 @@ impl App {
     /// (`None`: the field's own type).
     fn insert_value(&mut self, ctx: &egui::Context, f: Focus, text: &str, ty: Option<DataType>) {
         if let Some(field) = f.find {
+            // Read as typed there: a date in the file's form could be
+            // another day. A related field's key holds its occurrence.
+            let home = self.table().unwrap_or(0);
+            let Some(d) = self.doc.as_ref() else { return };
+            let table = match field >> 16 {
+                0 => home,
+                to => d.db.table_of(to).map_or(0, |t| t.id),
+            };
+            let own = (d.db.table(table)).and_then(|t| t.field(field & 0xFFFF));
+            let ty = ty.or(own.map(|x| x.data_type));
+            let loc = &d.db.locale;
+            let text = ty.map_or_else(|| text.into(), |x| crate::system_form(text, x, loc));
             let s = self.request.entry(field).or_default();
-            return insert_at_cursor(ctx, f.id, s, text);
+            return insert_at_cursor(ctx, f.id, s, &text);
         }
         let Some((t, rec, key)) = f.record else {
             return;
@@ -526,7 +538,7 @@ impl App {
             let t = self.table().unwrap_or(0);
             let v = d.db.eval_source(&format!("Get ( {flag} )"), t, 0, None);
             let text = engine::stored_text(&v, &d.db.locale);
-            return self.insert_text(ctx, f, &text);
+            return self.insert_value(ctx, f, &text, Some(ty));
         }
         let Some(f) = self.insert_writable(ctx) else {
             return;

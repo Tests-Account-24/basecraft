@@ -627,6 +627,9 @@ impl App {
         } else {
             others.remove(0)
         };
+        if let Some(f) = self.formats {
+            f.set();
+        }
         self.incoming = incoming;
         self.others.append(&mut others);
     }
@@ -1015,7 +1018,9 @@ impl App {
 
     /// The other open files, each in its own OS window.
     pub fn others_frame(&mut self, ctx: &egui::Context) {
+        let mine = crate::Formats::now();
         for a in &mut self.others {
+            a.formats.unwrap_or(mine).set();
             let vp = egui::ViewportId::from_hash_of(("bc_file", a.wins.file));
             let b = egui::ViewportBuilder::default()
                 .with_title(a.window_title())
@@ -1027,7 +1032,9 @@ impl App {
                 }
                 a.file_frame(ui);
             });
+            a.formats = Some(crate::Formats::now());
         }
+        mine.set();
         // Files closed in their window, and their own other files.
         let mut more = Vec::new();
         self.others.retain_mut(|a| {
