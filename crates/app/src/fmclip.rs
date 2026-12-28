@@ -563,7 +563,8 @@ pub(crate) mod tests {
         copy_layout(&ds, d, None);
         let xml = snippet(None).unwrap();
         assert_eq!(
-            xml.matches("<PopoverObj position=\"3\">").count(),
+            xml.matches("<PopoverObj flags=\"0\" position=\"3\"")
+                .count(),
             1,
             "{xml}"
         );
@@ -575,6 +576,173 @@ pub(crate) mod tests {
         let bad = xml.replace("position=\"3\"", "position=\"9\"");
         assert_eq!(paste_layout(&mut ds, d, &bad), 2);
         assert_eq!(popover(&ds).popover_side, 0);
+    }
+
+    /// APP-09 v1.4 §2.8–2.9 (B29, B31): a popover's title, options and
+    /// objects are copied inside `<PopoverObj>`, a bar's segments and
+    /// orientation in `<ButtonBarObj>`, and pasted back; an object of
+    /// another kind is left out alone. Duplicate and Delete take them all.
+    #[test]
+    fn popover_contents_and_bars_in_the_xml() {
+        use fmp12::layouts::{Bounds, LayoutObject, kind};
+        let _one = ONE.lock();
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        let had = ds.layout.objects.len();
+        ds.set_place(egui::pos2(100.0, 250.0));
+        ds.insert_now(crate::design::Tool::PopoverButton);
+        let pb = ds.selection()[0];
+        // In the popover (131, 65): a vertical bar, a merge field, a portal.
+        ds.set_place(egui::pos2(141.0, 105.0));
+        let pop = ds.layout.objects.iter().find(|o| o.id == pb).unwrap();
+        let pop = pop.popover.unwrap();
+        ds.layout
+            .objects
+            .iter_mut()
+            .filter(|o| o.id == pop)
+            .for_each(|o| (o.bounds.right, o.flags) = (o.bounds.right + 100.0, 2));
+        ds.insert_now(crate::design::Tool::ButtonBar);
+        let bar = ds.selection()[0];
+        let seg = ds.layout.objects.iter().find(|o| o.parent == Some(bar));
+        let seg = seg.unwrap().id;
+        for o in ds.layout.objects.iter_mut().filter(|o| o.id == bar) {
+            assert_eq!(o.parent, Some(pop));
+            (o.flags, o.selected) = (1, Some(seg));
+        }
+        let name = d.db.tables.iter().find(|t| t.name == "Clients");
+        let name = name.map_or("Name".into(), |t| t.fields[0].name.clone());
+        for (id, kind, top) in [(9001, kind::TEXT, 184.0), (9002, kind::PORTAL, 220.0)] {
+            let bounds = Bounds {
+                top,
+                left: 89.0,
+                bottom: top + 23.0,
+                right: 147.0,
+            };
+            ds.layout.objects.push(LayoutObject {
+                id,
+                kind,
+                bounds,
+                parent: Some(pop),
+                text: (kind == kind::TEXT).then(|| format!("<<{name}>>")),
+                text_flags: (kind == kind::TEXT).then_some(8),
+                portal: (kind == kind::PORTAL).then_some((1, 3, 1)),
+                ..Default::default()
+            });
+        }
+        ds.select([pb]);
+        // Button, popover, bar, 3 segments, text, portal.
+        let n = ds.layout.objects.len();
+        assert_eq!(n, had + 8);
+        copy_layout(&ds, d, None);
+        let xml = snippet(None).unwrap();
+        let at = |s: &str| xml.find(s).unwrap_or_else(|| panic!("no {s} in {xml}"));
+        let button = at("<PopoverButtonObj buttonFlags=\"0\" key=");
+        let popover = at("<PopoverObj flags=\"2\" position=\"0\" key=");
+        assert!(button < at("<TitleCalc>") && at("<TitleCalc>") < popover);
+        let bars = at("<ButtonBarObj flags=\"1\">");
+        assert!(popover < bars && bars < at("</PopoverObj>"));
+        assert!(popover < at("<Bounds top=\"184\" left=\"89\" bottom=\"207\" right=\"147\">"));
+        // As FileMaker titles it.
+        let xml = xml.replace("[\"Popover\"]", "[\"Titre\"]");
+        // The new objects of a paste: the portal is not pasted (🔸).
+        let made = |ds: &crate::design::Designer, new: usize, d: &crate::Doc| {
+            let os = &ds.layout.objects;
+            let pb = os.iter().find(|o| o.id == ds.selection()[0]).unwrap();
+            let pop = os.iter().find(|o| Some(o.id) == pb.popover).unwrap();
+            assert_eq!((pop.popover, pop.flags), (Some(pb.id), 2));
+            let inside: Vec<_> = os.iter().filter(|o| o.parent == Some(pop.id)).collect();
+            assert_eq!(inside.len(), new);
+            let text = inside.iter().find(|o| o.kind == kind::TEXT).unwrap();
+            assert_eq!((text.bounds.top, text.bounds.left), (184.0, 89.0));
+            assert_eq!(text.text_flags, Some(8));
+            let bar = inside.iter().find(|o| o.kind == kind::BUTTON_BAR).unwrap();
+            assert_eq!(bar.flags, 1);
+            let segs: Vec<_> = os.iter().filter(|o| o.parent == Some(bar.id)).collect();
+            assert_eq!(segs.len(), 3);
+            assert!(segs.iter().all(|s| s.text.is_some()));
+            let title = pop.label.as_ref().unwrap();
+            let title = d.db.eval_tokens(title, 1, 1, None).to_text();
+            let picked = bar.selected.map(|s| segs.iter().any(|o| o.id == s));
+            (title, picked)
+        };
+        assert_eq!(paste_layout(&mut ds, d, &xml), 7);
+        assert_eq!(made(&ds, 2, d), ("Titre".into(), None));
+        let ids: std::collections::BTreeSet<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+        assert_eq!(ids.len(), n + 7);
+        ds.undo();
+        assert_eq!(ds.layout.objects.len(), n);
+        // BaseCraft's own copies have everything, the active segment too.
+        ds.select([pb]);
+        ds.duplicate();
+        assert_eq!(ds.layout.objects.len(), n + 8);
+        assert_eq!(made(&ds, 3, d), ("Popover".into(), Some(true)));
+        ds.delete_selection();
+        assert_eq!(ds.layout.objects.len(), n);
+        ds.select([pb]);
+        ds.delete_selection();
+        assert_eq!(ds.layout.objects.len(), had);
+    }
+
+    /// APP-09 v1.4 §2.8–2.9: a snippet laid out as FileMaker's (no
+    /// `Options`, no BaseCraft element), with a popover button as a
+    /// segment; a popover with no button is left out.
+    #[test]
+    fn filemaker_popover_pasted() {
+        use fmp12::layouts::kind;
+        let _one = ONE.lock();
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        let had: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+        let b = |t: i32, l: i32, b: i32, r: i32| {
+            format!(r#"<Bounds top="{t}" left="{l}" bottom="{b}" right="{r}"></Bounds>"#)
+        };
+        let popover = |key: u32, button: u32, inside: &str| {
+            format!(
+                r#"<Object type="Popover" key="{key}">{}<Styles></Styles><TitleCalc><Calculation>"Titre"</Calculation></TitleCalc><PopoverObj flags="0" position="1" key="{button}">{inside}</PopoverObj></Object>"#,
+                b(308, 621, 708, 911)
+            )
+        };
+        let button = |key: u32, at: String, p: String| {
+            format!(
+                r#"<Object type="PopoverButton" key="{key}">{at}<TextObj flags="0"></TextObj><PopoverButtonObj buttonFlags="0" key="9" iconSize="16" displayType="0">{p}</PopoverButtonObj></Object>"#
+            )
+        };
+        let text = format!(
+            r#"<Object type="Text" key="3">{}</Object>"#,
+            b(184, 89, 207, 147)
+        );
+        let bar = format!(
+            r#"<Object type="ButtonBar" key="4">{}<ButtonBarObj flags="1">{}<Object type="Button" key="7">{}</Object></ButtonBarObj></Object>"#,
+            b(277, 450, 365, 550),
+            button(5, b(1, 1, 44, 99), popover(6, 5, "")),
+            b(44, 1, 87, 99),
+        );
+        let xml = format!(
+            r#"<fmxmlsnippet type="LayoutObjectList"><Layout>{}{bar}{}</Layout></fmxmlsnippet>"#,
+            button(1, b(493, 590, 523, 610), popover(2, 1, &text)),
+            popover(8, 1, ""),
+        );
+        // Two buttons with their popovers, the text, the bar, its button.
+        assert_eq!(paste_layout(&mut ds, d, &xml), 7);
+        let os = &ds.layout.objects;
+        let new = |k: u64| -> Vec<_> {
+            let new = os.iter().filter(|o| !had.contains(&o.id));
+            new.filter(|o| o.kind == k).collect()
+        };
+        let (pops, bars) = (new(kind::POPOVER), new(kind::BUTTON_BAR));
+        assert_eq!((pops.len(), bars.len(), bars[0].flags), (2, 1, 1));
+        let text = new(kind::TEXT)[0];
+        let holder = pops.iter().find(|p| text.parent == Some(p.id)).unwrap();
+        assert_eq!((text.bounds.top, text.bounds.left), (184.0, 89.0));
+        assert_eq!((holder.popover_side, holder.bounds.left), (1, 621.0));
+        for b in new(kind::POPOVER_BUTTON) {
+            let p = pops.iter().find(|p| Some(p.id) == b.popover).unwrap();
+            assert_eq!(p.popover, Some(b.id));
+            assert_eq!(b.parent.is_none(), p.id == holder.id);
+            assert!(b.parent.is_none() || b.parent == Some(bars[0].id));
+        }
     }
 
     /// LAY-09 v1.4 §2.4, v1.5 §2.5 (P06): a text object pasted as layout

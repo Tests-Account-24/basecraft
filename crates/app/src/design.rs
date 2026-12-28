@@ -659,14 +659,21 @@ fn with_contents(l: &Layout, ids: impl IntoIterator<Item = u64>) -> BTreeSet<u64
             .collect()
     };
     let mut all = within(ids.into_iter().collect());
-    let popovers = l
-        .objects
-        .iter()
-        .filter(|o| o.kind == fmp12::layouts::kind::POPOVER_BUTTON && all.contains(&o.id))
-        .filter_map(|o| o.popover);
-    let popovers = within(popovers.collect());
-    all.extend(popovers);
-    all
+    // Again for the popover buttons in a popover.
+    loop {
+        let popovers: BTreeSet<u64> = l
+            .objects
+            .iter()
+            .filter(|o| o.kind == fmp12::layouts::kind::POPOVER_BUTTON && all.contains(&o.id))
+            .filter_map(|o| o.popover.filter(|p| !all.contains(p)))
+            .collect();
+        // A popover that is not on the layout adds nothing.
+        let more = within(popovers);
+        if more.is_empty() {
+            return all;
+        }
+        all.extend(more);
+    }
 }
 
 /// Front panel of a tab control: field 6, else its first panel.
@@ -1655,7 +1662,7 @@ impl Designer {
             // slide panel dragged alone came out of its control).
             .filter(|o| {
                 !matches!(o.kind, kind::TAB_PANEL | kind::SLIDE_PANEL | kind::GROUP)
-                    && visible(l, o)
+                    && self.shown(l, o)
             })
             .filter(|o| rect_of(&l.absolute(o)).expand(3.0).contains(p))
             .max_by_key(|o| {
@@ -1697,7 +1704,7 @@ impl Designer {
     fn handle_at(&self, p: Pos2) -> Option<(u64, usize)> {
         for id in &self.sel {
             let Some(o) = self.object(*id) else { continue };
-            if Self::locked(o) {
+            if Self::locked(o) || self.in_hidden_popover(&self.layout, o) {
                 continue;
             }
             let r = rect_of(&self.layout.absolute(o));
@@ -1765,6 +1772,10 @@ impl Designer {
             });
             return;
         }
+        // APP-09 v1.4 §2.10 (B32): a popover's × hides it.
+        if self.hide_popover_at(p) {
+            return;
+        }
         if let Some(index) = self
             .boundary_at(p.y)
             .filter(|_| in_gutter || self.hit(p).is_none())
@@ -1818,6 +1829,14 @@ impl Designer {
             .filter(|i| self.object(*i).and_then(|o| o.parent) == hit);
         match hit {
             Some(id) => {
+                // APP-09 v1.4 §2.9 (B31): a click in an open popover places
+                // what Insert makes next.
+                if self
+                    .object(id)
+                    .is_some_and(|o| o.kind == fmp12::layouts::kind::POPOVER)
+                {
+                    self.place = Some(p);
+                }
                 if shift {
                     if !self.sel.remove(&id) {
                         self.sel.insert(id);
@@ -1935,7 +1954,7 @@ impl Designer {
                 );
                 let (dx, dy) = match bb {
                     Some(b) => {
-                        let others = dynamic::targets(&l, &movable);
+                        let others = dynamic::targets(&l, &(&movable | &self.controls.hidden));
                         self.snapped(&b, &others, d.x as f64, d.y as f64)
                     }
                     None => (d.x as f64, d.y as f64),
@@ -1972,7 +1991,7 @@ impl Designer {
                     top: if top { y } else { b.top },
                     bottom: if bottom { y } else { b.bottom },
                 };
-                let others = dynamic::targets(&l, &BTreeSet::from([id]));
+                let others = dynamic::targets(&l, &(&BTreeSet::from([id]) | &self.controls.hidden));
                 let (gx, gy) = self.dynamic_snap(&set(&b, x, y), &others, moved);
                 let (x, y) = (x + gx, y + gy);
                 if left {
@@ -1992,6 +2011,7 @@ impl Designer {
                     o.bounds = b;
                 }
                 self.layout = l;
+                self.relayout_bar(id);
             }
             Some(Drag::Part { index, start, orig }) => {
                 let p0 = &orig.parts[*index];
@@ -2057,7 +2077,7 @@ impl Designer {
                     .objects
                     .iter()
                     .filter(|o| {
-                        !matches!(o.kind, kind::TAB_PANEL | kind::SLIDE_PANEL) && visible(l, o)
+                        !matches!(o.kind, kind::TAB_PANEL | kind::SLIDE_PANEL) && self.shown(l, o)
                     })
                     .filter(|o| m.contains_rect(rect_of(&l.absolute(o))))
                     .map(|o| self.outer_group(o.id))
@@ -2092,7 +2112,7 @@ impl Designer {
                     kind::PORTAL | kind::TAB_PANEL | kind::SLIDE_PANEL | 15
                 )
             })
-            .filter(|c| !not.contains(&c.id) && visible(l, c))
+            .filter(|c| !not.contains(&c.id) && self.shown(l, c))
             .filter(|c| rect_of(&l.absolute(c)).expand(0.5).contains_rect(r))
             // The innermost, then the frontmost (first in the list).
             .max_by_key(|c| {
@@ -2531,6 +2551,7 @@ impl Designer {
                     o.bounds.bottom = o.bounds.top + h;
                 }
             }
+            self.relayout_bar(id);
         }
     }
 
@@ -3006,6 +3027,7 @@ impl Designer {
                 o.id = map[&o.id];
                 o.parent = o.parent.and_then(|p| map.get(&p).copied());
                 o.active_child = o.active_child.and_then(|p| map.get(&p).copied());
+                o.selected = o.selected.and_then(|p| map.get(&p).copied());
                 // A popover and its button, pasted together.
                 o.popover = o.popover.and_then(|p| map.get(&p).copied());
                 // LAY-06 v1.7 (V23): a label pasted with its field gets
@@ -3209,7 +3231,7 @@ impl Designer {
         let layout_to = (l.table_occurrence & 0xFFF) as u32;
         let table = doc.db.table_of(layout_to).map(|t| t.id).unwrap_or(0);
         for o in l.objects.iter().rev() {
-            if !visible(&l, o) || matches!(o.kind, kind::TAB_PANEL | kind::GROUP) {
+            if !self.shown(&l, o) || matches!(o.kind, kind::TAB_PANEL | kind::GROUP) {
                 continue;
             }
             let lk = look::resolve(theme, &ObjectStyle::parse(&o.style_raw));
@@ -3232,6 +3254,9 @@ impl Designer {
             let (r, _turn) = crate::display::Turn::start(&painter, o, r);
             paint_object(&painter, doc, &pics, &l, o, &lk, r, table, layout_to);
             crate::chrome::object_node(ui, doc, o, &lk, r);
+            if o.kind == fmp12::layouts::kind::POPOVER {
+                objects::popover_cross(ui, &painter, o.id, r);
+            }
         }
         // Part boundaries and labels: a 20 pt column, the name upright.
         let font = egui::FontId::proportional(9.0);
@@ -3323,6 +3348,9 @@ impl Designer {
             let Some(o) = l.objects.iter().find(|o| o.id == *id) else {
                 continue;
             };
+            if self.in_hidden_popover(&l, o) {
+                continue;
+            }
             let r = to_screen(rect_of(&l.absolute(o)));
             let (frame, c) = if Self::locked(o) {
                 (Color32::from_gray(140), Color32::from_gray(140))

@@ -243,6 +243,8 @@ pub(crate) struct Controls {
     /// APP-09 v1.1 §2.5: the popover button whose « Configuration du
     /// bouton popover » is open.
     pub(crate) popover: Option<u64>,
+    /// APP-09 v1.4 §2.10: the popovers hidden by their ×.
+    pub(crate) hidden: std::collections::BTreeSet<u64>,
     /// The button bar whose « Configuration de la barre de boutons » is
     /// open, and the segment edited (from 0).
     pub(crate) bar: Option<(u64, usize)>,
@@ -1512,14 +1514,19 @@ impl Designer {
                 use crate::chrome::rgb;
                 use crate::wpf;
                 let at_ = |r: [f32; 4]| wpf::at(org, r);
-                Self::joined_choices(
+                // v1.4 §2.8: turns the bar.
+                let on = usize::from(d.bar_vertical(bar));
+                let picked = Self::joined_choices(
                     ui,
                     org,
                     &["Horizontal", "Vertical"],
                     &[21.0, 51.0, 82.0],
                     41.0,
-                    (0, false),
+                    (on, true),
                 );
+                if let Some(i) = picked {
+                    d.set_bar_vertical(bar, i == 1);
+                }
                 let lefts = [90.0, 120.0, 150.0, 180.0, 210.0, 240.0, 271.0];
                 d.style_row(ui, doc, seg, org, &lefts, 41.0);
                 // *Segment actif :*, *Aucun* by default.
@@ -2943,6 +2950,117 @@ mod tests {
         assert_eq!((p.popover, p.popover_side), (Some(copy), 2));
         d.delete_selection();
         assert_eq!(d.layout.objects.len(), n);
+    }
+
+    /// APP-09 v1.4 §2.8, B29–B30: the panel's two orientation buttons turn
+    /// the bar, one undo step each; hand-made sizes and other numbers of
+    /// segments come back the same; a segment added to a vertical bar is
+    /// its last; the orientation is in the file (21.1), and a layout saved
+    /// untouched keeps its bytes.
+    #[test]
+    fn app09_bar_orientation() {
+        let mut h = layout_mode();
+        i18n::set_french(Some(true));
+        let d = ds(&mut h);
+        d.place = Some(egui::pos2(30.0, 50.0));
+        d.insert_now(Tool::ButtonBar);
+        d.show_inspector = false;
+        let bar = *d.sel.iter().next().unwrap();
+        h.run_steps(3);
+        let b4 = |d: &Designer, id: u64| {
+            let b = &d.object(id).unwrap().bounds;
+            [b.top, b.left, b.bottom, b.right]
+        };
+        let all = |h: &Harness<'_, App>| -> Vec<[f64; 4]> {
+            let d = ds_ref(h);
+            std::iter::once(bar)
+                .chain(d.segments(bar))
+                .map(|i| b4(d, i))
+                .collect()
+        };
+        let pick = |h: &mut Harness<'_, App>, name: &str| {
+            h.get_by_role_and_label(egui::accesskit::Role::RadioButton, name)
+                .click();
+            h.run_steps(3);
+        };
+        let flat = all(&h);
+        let order = ds_ref(&h).segments(bar);
+        pick(&mut h, "Verticale");
+        let stacked = [
+            [50.0, 30.0, 182.0, 130.0],
+            [1.0, 1.0, 44.0, 99.0],
+            [44.0, 1.0, 88.0, 99.0],
+            [88.0, 1.0, 131.0, 99.0],
+        ];
+        assert_eq!(all(&h), stacked, "B29");
+        assert_eq!(ds_ref(&h).segments(bar), order);
+        assert_eq!(ds_ref(&h).object(bar).unwrap().flags, 1);
+        ds(&mut h).undo();
+        assert_eq!(
+            (all(&h), ds_ref(&h).bar_vertical(bar)),
+            (flat.clone(), false)
+        );
+        ds(&mut h).redo();
+        assert_eq!(all(&h), stacked);
+        h.run_steps(2);
+        pick(&mut h, "Horizontale");
+        assert_eq!(all(&h), flat, "B30");
+        // 🔸 Resized by its corner, with 1 to 7 segments.
+        let d = ds(&mut h);
+        d.open_panel(None, None);
+        d.press(egui::pos2(330.0, 94.0), false, false, false, None);
+        d.drag_to(egui::pos2(337.0, 99.0));
+        d.release();
+        assert_eq!(b4(d, bar), [50.0, 30.0, 99.0, 337.0]);
+        assert_eq!(b4(d, d.segments(bar)[2]), [1.0, 204.0, 48.0, 306.0]);
+        while d.segments(bar).len() > 1 {
+            d.delete_segment(bar, d.segments(bar)[0]);
+        }
+        for _ in 0..7 {
+            let was = all(&h);
+            let d = ds(&mut h);
+            d.set_bar_vertical(bar, true);
+            d.set_bar_vertical(bar, false);
+            assert_eq!(all(&h), was);
+            ds(&mut h).add_segment(bar);
+        }
+        // A segment added to a vertical bar goes under the others.
+        let d = ds(&mut h);
+        d.set_bar_vertical(bar, true);
+        let had = d.segments(bar);
+        d.add_segment(bar);
+        assert_eq!(d.segments(bar)[..had.len()], had);
+        // The file: 21.1, and nothing rewritten for an untouched layout.
+        d.sel.clear();
+        let want = all(&h);
+        let app = h.state_mut();
+        let (d, doc) = (app.designer.as_mut().unwrap(), app.doc.as_mut().unwrap());
+        d.apply(doc);
+        let id = d.layout.id;
+        let bytes = crate::saved_bytes(doc, None).unwrap();
+        let os = fmstore::layouts::read_objects(&bytes, id).unwrap();
+        let kept = os.objects.iter().find(|o| u64::from(o.id) == bar).unwrap();
+        assert_eq!(kept.record.block(21).unwrap().int(1), Some(1));
+        let mut app = App::default();
+        app.open("Again".into(), bytes);
+        let doc = app.doc.as_mut().unwrap();
+        let i = doc.layouts.iter().position(|l| l.id == id).unwrap();
+        let mut d = Designer::new(doc, i);
+        let got: Vec<_> = std::iter::once(bar)
+            .chain(d.segments(bar))
+            .map(|i| b4(&d, i))
+            .collect();
+        assert_eq!(got, want);
+        d.apply(doc);
+        let again = crate::saved_bytes(doc, None).unwrap();
+        let block = |b: &[u8]| {
+            fmstore::layouts::read_objects(b, id)
+                .unwrap()
+                .block
+                .encode()
+        };
+        assert_eq!(block(&again), block(doc.file.bytes()));
+        i18n::set_french(None);
     }
 
     /// APP-09 v1.1 §2.5, B10–B15: Insert › Popover Button and Button Bar

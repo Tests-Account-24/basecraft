@@ -628,6 +628,9 @@ struct Ctx<'a> {
     fonts: BTreeMap<u16, crate::themes::Font>,
     /// The clipboard's grammar (IO-08, [`layout_objects`]), else IO-07's.
     clipboard: bool,
+    /// The clipboard `Object`s written, each once: a damaged file's popover
+    /// holding its own button would go on for ever.
+    written: std::cell::RefCell<std::collections::BTreeSet<u32>>,
 }
 
 /// `(name, UUID)` of a referenced object.
@@ -1589,6 +1592,9 @@ impl Ctx<'_> {
 
     /// The children of a `LayoutObject` (IO-07) or clipboard `Object`.
     fn object_content(&self, x: &mut X, layout: u32, objs: &LayoutObjects, o: &Object) {
+        if self.clipboard && o.kind == layouts::OBJ_POPOVER {
+            return self.popover(x, layout, objs, o);
+        }
         let path = [
             vec![layouts::LAYOUTS],
             vec![0x05],
@@ -1615,6 +1621,53 @@ impl Ctx<'_> {
                 &css,
             );
         }
+    }
+
+    /// APP-09 v1.4 §2.9, clipboard only: a popover's children: `Bounds`
+    /// (layout coordinates), `Styles`, `TitleCalc`, then `PopoverObj`, its
+    /// attributes 18.1, 18.3 (v1.3 §2.7) and its button's key, around its
+    /// objects (bounds relative to it).
+    fn popover(&self, x: &mut X, layout: u32, objs: &LayoutObjects, o: &Object) {
+        bounds(x, o);
+        self.accessibility(x, o);
+        self.styles(x, o);
+        if let Some(c) = &o.label {
+            x.el("TitleCalc", &[], |x| {
+                x.cdata("Calculation", &[], &self.calc(&c.source))
+            });
+        }
+        let n = |k| o.record.block(18).and_then(|b| b.int(k)).unwrap_or(0);
+        let button = objs.button_of(o.id).map_or(n(4), u64::from);
+        x.el(
+            "PopoverObj",
+            at!["flags" => n(1), "position" => n(3), "key" => button],
+            |x| self.clip_children(x, layout, objs, o),
+        );
+    }
+
+    /// The objects of container `o`, one clipboard `Object` each.
+    fn clip_children(&self, x: &mut X, layout: u32, objs: &LayoutObjects, o: &Object) {
+        for c in o.children.iter().filter_map(|id| objs.get(*id)) {
+            clip_object(self, x, layout, objs, c);
+        }
+    }
+
+    /// A clipboard object's `Styles`: `LocalCSS` when it has overrides.
+    fn styles(&self, x: &mut X, o: &Object) {
+        let css = crate::themes::object_style(o)
+            .filter(|s| s.has_local())
+            .map(|s| local_css(&s, &self.fonts));
+        x.el("Styles", &[], |x| {
+            if let Some(css) = &css {
+                x.cdata(
+                    "LocalCSS",
+                    at!["type" => "ObjectCustomStyle", "name" => "", "displayName" => ""],
+                    css,
+                );
+            }
+            x.cdata("FullCSS", &[], "");
+            x.text("ThemeName", &[], "");
+        });
     }
 
     /// APP-13 v1.3 §2.6: `AccTitle` and `AccHelp`, right after `Bounds`,
@@ -1682,20 +1735,7 @@ impl Ctx<'_> {
                 if let Some((_, n)) = &vl {
                     x.text("ValueList", &[], n);
                 }
-                let css = crate::themes::object_style(o)
-                    .filter(|s| s.has_local())
-                    .map(|s| local_css(&s, &self.fonts));
-                x.el("Styles", &[], |x| {
-                    if let Some(css) = &css {
-                        x.cdata(
-                            "LocalCSS",
-                            at!["type" => "ObjectCustomStyle", "name" => "", "displayName" => ""],
-                            css,
-                        );
-                    }
-                    x.cdata("FullCSS", &[], "");
-                    x.text("ThemeName", &[], "");
-                });
+                self.styles(x, o);
                 if let Some(c) = &o.placeholder {
                     let find = flags & layouts::FO_PLACEHOLDER_NO_FIND == 0;
                     x.el(
@@ -1762,10 +1802,48 @@ impl Ctx<'_> {
                 x.empty("TextObj", at!["flags" => flags]);
             }
         }
-        // APP-09 v1.3 §2.7: the side a popover opens on (18.3).
-        if self.clipboard && o.kind == layouts::OBJ_POPOVER {
-            let side = o.record.block(18).and_then(|b| b.int(3));
-            x.empty("PopoverObj", at!["position" => side.unwrap_or(0)]);
+        if self.clipboard {
+            // APP-09 v1.4 §2.9: a popover button's label is in `TextObj`
+            // (🔸 its children, written as a text object's `Text`; a bar's
+            // segment likewise).
+            let segment = || {
+                let bar = objs.parent(o.id).and_then(|p| objs.get(p));
+                o.kind == layouts::OBJ_BUTTON
+                    && bar.is_some_and(|p| p.kind == layouts::OBJ_BUTTON_BAR)
+            };
+            if let Some(t) = &o.text
+                && (o.kind == layouts::OBJ_POPOVER_BUTTON || segment())
+            {
+                x.el("TextObj", at!["flags" => 0], |x| {
+                    x.el("StyledText", &[], |x| x.cdata("Data", &[], t));
+                });
+            }
+            // §2.9: then its popover, in `PopoverButtonObj` (17.1, 17.5
+            // and 17.6; 🔸 the numbers as LAY-02 §2.8 lists them).
+            if let Some(p) = objs.popover_of(o.id).and_then(|p| objs.get(p)) {
+                let f = o.record.block(17);
+                let n = |k, or| f.as_ref().and_then(|b| b.int(k)).unwrap_or(or);
+                x.el(
+                    "PopoverButtonObj",
+                    at![
+                        "buttonFlags" => n(1, 0),
+                        "key" => p.id,
+                        "iconSize" => n(5, 16),
+                        "displayType" => n(6, 0),
+                    ],
+                    |x| clip_object(self, x, layout, objs, p),
+                );
+            }
+            // §2.8: a button bar's orientation, 21.1 (🔸 the segments
+            // inside it, as a popover's objects are in `PopoverObj`).
+            if o.kind == layouts::OBJ_BUTTON_BAR {
+                let flags = o.record.block(21).and_then(|b| b.int(1));
+                let flags = at!["flags" => flags.unwrap_or(0)];
+                x.el("ButtonBarObj", flags, |x| {
+                    self.clip_children(x, layout, objs, o)
+                });
+                return;
+            }
         }
         if let Some(f) = &o.field {
             x.el("Field", &[], |x| {
@@ -2578,6 +2656,7 @@ pub fn save_as_xml(file: &[u8], o: &Options<'_>) -> Result<String, ScriptError> 
         default_set: crate::menus::read_default_set(file)?,
         fonts: crate::themes::read_fonts(file)?,
         clipboard: false,
+        written: Default::default(),
         m,
     };
     // §2.5.2: key `10` of `17/04/01` (never `17/04/05`, the accounts).
@@ -2697,6 +2776,7 @@ fn addon_ctx<'a>(
         default_set: crate::menus::read_default_set(file)?,
         fonts: crate::themes::read_fonts(file)?,
         clipboard: false,
+        written: Default::default(),
         m,
     };
     // ADD-01 v1.1 §2.4.1: a text goes to the string table in name form,
@@ -3016,8 +3096,7 @@ pub fn layout_objects(
     };
     // LAY-14 v1.2 §2.8: a container's members are written inside it
     // (a group's with bounds relative to it), not again at the top.
-    // A popover is written inside its button (LAY-02 v1.4 §2.9 lists it
-    // there; 🔸 the place in FileMaker's XML).
+    // A popover is written inside its button (APP-09 v1.4 §2.9).
     let inner = |id: &u32| {
         let holder = objs.parent(*id).or_else(|| objs.button_of(*id));
         holder.is_some_and(|p| ids.contains(&p))
@@ -3034,6 +3113,9 @@ pub fn layout_objects(
 
 /// One clipboard `Object`.
 fn clip_object(ctx: &Ctx<'_>, x: &mut X, layout: u32, objs: &LayoutObjects, o: &Object) {
+    if !ctx.written.borrow_mut().insert(o.id) {
+        return;
+    }
     // LAY-06 v1.5 §2.5 (V20): `type`, `key` (the stored id),
     // `LabelKey`, `name` (named objects only), `flags` (signed 32-bit,
     // the XML form), `rotation` (tenths of a degree). v1.6: `LabelKey`
@@ -3042,6 +3124,9 @@ fn clip_object(ctx: &Ctx<'_>, x: &mut X, layout: u32, objs: &LayoutObjects, o: &
         layouts::OBJ_FIELD => "Field".to_string(),
         // LAY-14 v1.2 §2.8: a group on the clipboard.
         layouts::OBJ_GROUP => "GroupButton".to_string(),
+        // APP-09 v1.4 §2.9 (🔸 the bar's, written alike).
+        layouts::OBJ_POPOVER_BUTTON => "PopoverButton".to_string(),
+        layouts::OBJ_BUTTON_BAR => "ButtonBar".to_string(),
         _ => object_type(o),
     };
     let flags = layouts::flags_from_xml(o.flags) as u32 as i32;
@@ -3060,9 +3145,6 @@ fn clip_object(ctx: &Ctx<'_>, x: &mut X, layout: u32, objs: &LayoutObjects, o: &
             ctx.field_object(x, o);
         } else {
             ctx.object_content(x, layout, objs, o);
-        }
-        if let Some(p) = objs.popover_of(o.id).and_then(|p| objs.get(p)) {
-            clip_object(ctx, x, layout, objs, p);
         }
         current_script(x, o);
     });

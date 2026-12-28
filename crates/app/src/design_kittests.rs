@@ -3134,3 +3134,93 @@ fn lay14_page_break_lines() {
     let ys: Vec<i32> = ys.into_iter().collect();
     assert!(ys.len() >= 2 && (ys[1] - ys[0] - 818).abs() <= 1, "{ys:?}");
 }
+
+/// APP-09 v1.4 §2.9–2.10, B31–B33, with the mouse and the menus: a text
+/// typed after a click in an open popover goes into it, at bounds relative
+/// to it, in the file its field 6; the popover's × hides it and what it
+/// holds, Format › Show Popover shows it again, twice too.
+#[test]
+fn popover_contents_and_cross() {
+    let mut h = layout_mode();
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.show_inspector = false;
+    ds.set_place(egui::pos2(100.0, 250.0));
+    ds.insert_now(crate::design::Tool::PopoverButton);
+    ds.controls.popover = None;
+    let pb = ds.selection()[0];
+    let get = |h: &Harness<'_, App>, id: u64| {
+        let l = &designer(h).layout;
+        l.objects.iter().find(|o| o.id == id).unwrap().clone()
+    };
+    let pop = get(&h, pb).popover.unwrap();
+    h.run_steps(2);
+    let p = get(&h, pop).bounds;
+    let at = |h: &Harness<'_, App>, x: f64, y: f64| {
+        let b = &p;
+        designer(h).canvas_origin + egui::vec2((b.left + x) as f32, (b.top + y) as f32)
+    };
+    // B31: the insertion point is 50 pt left of the click and 7 above.
+    let inside = at(&h, 139.0, 191.0);
+    click_at(&mut h, inside);
+    h.state_mut().designer.as_mut().unwrap().insert_text_point();
+    h.run_steps(1);
+    h.event(egui::Event::Text("Dedans".into()));
+    h.run_steps(2);
+    let text = designer(&h)
+        .layout
+        .objects
+        .iter()
+        .find(|o| o.kind == fmp12::layouts::kind::TEXT && o.parent == Some(pop));
+    let text = text.expect("the text is in the popover").id;
+    let away = at(&h, 20.0, 380.0);
+    click_at(&mut h, away);
+    let b = get(&h, text).bounds;
+    assert_eq!((b.top, b.left, b.bottom), (184.0, 89.0, 207.0));
+    // B32: its ×.
+    let undo = |h: &mut Harness<'_, App>| h.state_mut().designer.as_mut().unwrap().undo_steps().0;
+    let before = undo(&mut h);
+    let on_text = at(&h, 95.0, 195.0);
+    click_at(&mut h, on_text);
+    assert_eq!(designer(&h).selection(), [text]);
+    let cross = at(&h, 12.0, 11.0);
+    click_at(&mut h, cross);
+    assert!(h.query_by_label(tr("Hide Popover")).is_none(), "not hidden");
+    assert!(designer(&h).selection().is_empty());
+    click_at(&mut h, on_text);
+    assert!(!designer(&h).selection().contains(&text), "still picked");
+    assert_eq!(undo(&mut h), before, "not an edit");
+    // B33: shown again, and still shown.
+    let o = designer(&h).canvas_origin;
+    for _ in 0..2 {
+        click_at(&mut h, o + egui::vec2(110.0, 265.0));
+        assert_eq!(designer(&h).selection(), [pb]);
+        h.get_by_label(tr("Format")).click();
+        h.run_steps(2);
+        h.get_by_label(tr("Show Popover")).click();
+        h.run_steps(3);
+        assert!(h.query_by_label(tr("Hide Popover")).is_some(), "not shown");
+    }
+    click_at(&mut h, on_text);
+    assert_eq!(designer(&h).selection(), [text]);
+    // The file: 6 = the text, 17.3 and 18.4 link the two.
+    let app = h.state_mut();
+    let (ds, doc) = (app.designer.as_mut().unwrap(), app.doc.as_mut().unwrap());
+    ds.apply(doc);
+    let id = ds.layout.id;
+    let bytes = crate::saved_bytes(doc, None).unwrap();
+    let os = fmstore::layouts::read_objects(&bytes, id).unwrap();
+    let text = os
+        .objects
+        .iter()
+        .find(|o| o.text.as_deref() == Some("Dedans"))
+        .unwrap();
+    let holder = os.get(os.parent(text.id).unwrap()).unwrap();
+    assert_eq!(holder.kind, fmstore::layouts::OBJ_POPOVER);
+    assert_eq!(holder.children, [text.id]);
+    let b = text.bounds.unwrap();
+    assert_eq!((b.top, b.left, b.bottom), (184.0, 89.0, 207.0));
+    assert_eq!(
+        holder.record.block(18).unwrap().int(4),
+        os.button_of(holder.id).map(u64::from)
+    );
+}
