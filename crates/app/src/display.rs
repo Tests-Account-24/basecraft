@@ -231,7 +231,11 @@ pub fn render(
     if lk.faces != 0 {
         for it in &mut items {
             if let Shape::Block(b) = &mut it.shape {
-                b.runs.iter_mut().for_each(|r| r.face |= lk.faces);
+                for r in &mut b.runs {
+                    r.face |= lk.faces;
+                    let [red, green, blue, _] = lk.fx.highlight;
+                    r.highlight = [red, green, blue].map(f64::from);
+                }
             }
         }
     }

@@ -52,7 +52,7 @@
 //! - `LocalCSS` is written for an object with a local property other
 //!   than 613; only 64 (font), the text styles of [`CSS_TEXT`], 69 and 72
 //!   (size, line height), the colours of [`CSS_COLORS`] and 122
-//!   (`box-shadow`, LAY-08 v1.3 §2.8) are mapped, the others are left out;
+//!   and 618 (the shadows, LAY-08 v1.3.1 §2.8.1) are mapped, the others are left out;
 //!   a font without a
 //!   face gives `-fm-font-family(<family>)`; LAY-04 v1.2 §2.6: one rule
 //!   `self:<state> .<part>` per override block, (1, 1) first, colours as
@@ -1615,7 +1615,7 @@ impl Ctx<'_> {
         let css = crate::themes::object_style(o)
             .filter(|s| s.has_local())
             .map(|s| local_css(&s, &self.fonts));
-        if let Some(css) = self.whole_css(o, css) {
+        if let Some(css) = css {
             x.cdata(
                 "LocalCSS",
                 at!["type" => "ObjectCustomStyle", "name" => "", "displayName" => ""],
@@ -1795,28 +1795,12 @@ impl Ctx<'_> {
         }
     }
 
-    /// `css`, `o`'s `LocalCSS`, with the [`CSS_RUNS`] styles all of its text
-    /// has.
-    fn whole_css(&self, o: &Object, css: Option<String>) -> Option<String> {
-        let more = whole_runs(o).filter(|_| self.clipboard);
-        let more: String = more.map(|c| format!("	{}: {};\n", c.1, c.2)).collect();
-        if more.is_empty() {
-            return css;
-        }
-        let css = css.unwrap_or_default();
-        let rule = "self:normal .self\n{\n";
-        Some(match css.contains(rule) {
-            true => css.replacen(rule, &format!("{rule}{more}"), 1),
-            false => format!("{rule}{more}}}\n{css}"),
-        })
-    }
-
     /// LAY-04 v1.7 §2.12, clipboard only: in `TextObj`, the object's own
     /// `CharacterStyle`, then the text's runs, one `Style` each, and its
     /// paragraphs as one run that sets nothing.
     // ponytail: the paragraph runs are not written (their XML 🔸).
     fn text_styles(&self, x: &mut X, o: &Object) {
-        use crate::styled::{CharStyle, mask};
+        use crate::styled::{CharStyle, face, mask};
         let text = o.text.as_deref().unwrap_or_default();
         let local = crate::themes::object_style(o).unwrap_or_default().local;
         let int = |n| match local.get(&n) {
@@ -1824,8 +1808,14 @@ impl Ctx<'_> {
             _ => 0,
         };
         let own = CSS_TEXT.iter().filter(|c| int(c.0) == c.1);
-        let own = own.fold(0, |f, c| f | c.4);
-        let own = whole_runs(o).fold(own, |f, c| f & !c.0.group | c.0.face);
+        let mut own = own.fold(0, |f, c| f | c.4);
+        // Strike-through's CSS value is not known (🔸), its bit is.
+        if int(layouts::PROP_STRIKE) != 0 {
+            own |= face::STRIKE;
+        }
+        if matches!(local.get(&PROP_HIGHLIGHT), Some(layouts::Prop::Color(c)) if c[3] > 0.0) {
+            own |= face::HIGHLIGHT;
+        }
         let size = local.get(&PROP_SIZE).and_then(length_of).map(|l| l.0);
         let color = match local.get(&layouts::PROP_TEXT_COLOR) {
             Some(layouts::Prop::Color(c)) => c.map(|v| (v * 255.0).round() as u8),
@@ -2546,57 +2536,63 @@ fn shortcut(s: &str) -> Option<(u32, u32)> {
 
 /// LAY-04 v1.2 §2.6: the colour properties `LocalCSS` maps (LAY-05
 /// numbering).
-pub const CSS_COLORS: [(u64, &str); 6] = [
+pub const CSS_COLORS: [(u64, &str); 7] = [
     (layouts::PROP_FILL, "background-color"),
     (20, "border-top-color"),
     (21, "border-right-color"),
     (22, "border-bottom-color"),
     (23, "border-left-color"),
     (layouts::PROP_TEXT_COLOR, "color"),
+    (PROP_HIGHLIGHT, "-fm-highlight-color"),
 ];
+
+/// LAY-04 v1.8 §2.12.1: *Mettre en surbrillance*, a colour.
+const PROP_HIGHLIGHT: u64 = 609;
 
 const PROP_SIZE: u64 = 69;
 /// The lengths `LocalCSS` maps.
 pub const CSS_LENGTHS: [(u64, &str); 2] = [(PROP_SIZE, "font-size"), (72, "line-height")];
 
-/// LAY-04 v1.7 §2.12: the text styles `LocalCSS` maps whose property is
-/// known: its number, its value, the CSS and the `Face` bit.
-pub const CSS_TEXT: [(u64, u64, &str, &str, u16); 4] = {
+/// LAY-04 v1.8 §2.12, §2.12.1: the text styles `LocalCSS` maps: the
+/// property's number and value, the CSS and the `Face` bits. The CSS of 66,
+/// 67 and 505 is docs/FORMAT.md §12's.
+pub const CSS_TEXT: [(u64, u64, &str, &str, u16); 13] = {
     use crate::styled::face;
+    const UL: u64 = layouts::PROP_UNDERLINE;
     [
         (layouts::PROP_BOLD, 2, "font-weight", "bold", face::BOLD),
-        (68, 2, "font-variant", "small-caps", face::SMALL_CAPS),
-        (75, 3, "text-transform", "uppercase", face::UPPER),
-        (506, 2, "-fm-glyph-variant", "superscript", face::SUPER),
-    ]
-};
-
-/// Those whose property's number or value no specification gives: an
-/// object has them as runs over all its text.
-pub const CSS_RUNS: [(crate::styled::Attr, &str, &str); 4] = {
-    use crate::styled::attr;
-    [
-        (attr::LOWER, "text-transform", "lowercase"),
-        (attr::TITLE, "text-transform", "capitalize"),
-        (attr::SUB, "-fm-glyph-variant", "subscript"),
+        (66, 2, "font-stretch", "wider", face::EXTEND),
+        (66, 3, "font-stretch", "narrower", face::CONDENSE),
         (
-            attr::HIGHLIGHT,
-            "-fm-highlight-color",
-            "rgba(100%,100%,0%,1)",
+            layouts::PROP_ITALIC,
+            2,
+            "font-style",
+            "italic",
+            face::ITALIC,
         ),
+        (68, 2, "font-variant", "small-caps", face::SMALL_CAPS),
+        (75, 2, "text-transform", "capitalize", face::TITLE),
+        (75, 3, "text-transform", "uppercase", face::UPPER),
+        (75, 4, "text-transform", "lowercase", face::LOWER),
+        (UL, 1, "-fm-underline", "underline", face::UNDERLINE),
+        (
+            UL,
+            2,
+            "-fm-underline",
+            "word-underline",
+            face::WORD_UNDERLINE,
+        ),
+        (
+            UL,
+            3,
+            "-fm-underline",
+            "double-underline",
+            face::DOUBLE_UNDERLINE,
+        ),
+        (506, 2, "-fm-glyph-variant", "superscript", face::SUPER),
+        (506, 3, "-fm-glyph-variant", "subscript", face::SUB),
     ]
 };
-
-/// The [`CSS_RUNS`] every character of text object `o` has.
-fn whole_runs(
-    o: &Object,
-) -> impl Iterator<Item = (crate::styled::Attr, &'static str, &'static str)> {
-    let runs = o.styled.as_ref().map(|s| s.to_styled().chars);
-    let runs = runs.unwrap_or_default();
-    CSS_RUNS.into_iter().filter(move |c| {
-        runs.first().is_some_and(|r| r.0 == 0) && runs.iter().all(|r| r.1.has_attr(c.0))
-    })
-}
 
 /// A stored length property: its value and unit (6 points, 9 lines).
 fn length_of(p: &layouts::Prop) -> Option<(f64, u64)> {
@@ -2684,6 +2680,12 @@ pub fn parse_css_color(v: &str) -> Option<[f64; 4]> {
 /// `box-shadow`'s property number; its value is field 19: `{1: 0}` none,
 /// else `{1: 1, 2: inset, 3: colour, 4: x, 5: y, 6: blur, 7: spread}`.
 pub const PROP_BOX_SHADOW: u64 = 122;
+/// LAY-08 v1.3.1 §2.8.1: the shadow properties `LocalCSS` maps, the same
+/// value in each; 618 holds what an unticked shadow keeps.
+pub const CSS_SHADOWS: [(u64, &str); 2] = [
+    (PROP_BOX_SHADOW, "box-shadow"),
+    (618, "-fm-box-shadow-persist"),
+];
 
 /// LAY-08 v1.3 §2.8: a stored shadow property (its whole block) as
 /// `LocalCSS` writes it: `none` or `[inset ]<x> <y> <blur> <spread>
@@ -2707,9 +2709,9 @@ fn css_shadow(prop: &[u8]) -> Option<String> {
     Some(out + &css_color([1, 2, 3, 4].map(|n| c.float(n).unwrap_or(0.0))))
 }
 
-/// The shadow property that `box-shadow: v` sets; `None` for a form
+/// The shadow `v` as property `n` of [`CSS_SHADOWS`]; `None` for a form
 /// [`css_shadow`] does not write (several shadows, other units).
-pub fn parse_css_shadow(v: &str) -> Option<layouts::Prop> {
+pub fn parse_css_shadow(n: u64, v: &str) -> Option<layouts::Prop> {
     use layouts::{Block, Value};
     let nested = |f: Vec<(u8, Value)>| Value::Bytes(Block(f).encode());
     let shadow = if v == "none" {
@@ -2731,7 +2733,7 @@ pub fn parse_css_shadow(v: &str) -> Option<layouts::Prop> {
         if lengths.len() != 4 {
             return None;
         }
-        for (n, l) in (4..).zip(lengths) {
+        for (at, l) in (4..).zip(lengths) {
             let (x, unit) = match (l.strip_suffix("pt"), l.strip_suffix("em")) {
                 (Some(x), _) => (x, 6),
                 (_, Some(x)) => (x, 7),
@@ -2739,17 +2741,17 @@ pub fn parse_css_shadow(v: &str) -> Option<layouts::Prop> {
             };
             let x = x.parse::<f64>().ok().filter(|x| x.is_finite())?;
             let l = [Value::Float(x), Value::Int(unit), Value::Int(0)];
-            fields.push((n, nested((1..).zip(l).collect())));
+            fields.push((at, nested((1..).zip(l).collect())));
         }
         fields
     };
-    let prop = vec![(1, Value::Int(PROP_BOX_SHADOW)), (19, nested(shadow))];
+    let prop = vec![(1, Value::Int(n)), (19, nested(shadow))];
     Some(layouts::Prop::Other(Block(prop).encode()))
 }
 
 /// `LocalCSS` text (§2.5.6) of an object's local properties: 64 (the
 /// font, by catalogue `19`), the [`CSS_TEXT`], 69, 72, the [`CSS_COLORS`]
-/// and the shadow; others left out (🔸). LAY-04 v1.2 §2.6: one rule per
+/// and the [`CSS_SHADOWS`]; others left out (🔸). LAY-04 v1.2 §2.6: one rule per
 /// override block, (1, 1) first, then by part and state; a block with
 /// nothing mapped is left out, except (1, 1) with local properties.
 pub fn local_css(
@@ -2801,10 +2803,12 @@ pub fn local_css(
                 ));
             }
         }
-        if let Some(layouts::Prop::Other(p)) = local.get(&PROP_BOX_SHADOW)
-            && let Some(v) = css_shadow(p)
-        {
-            body.push_str(&format!("\tbox-shadow: {v};\n"));
+        for (n, css) in CSS_SHADOWS {
+            if let Some(layouts::Prop::Other(p)) = local.get(&n)
+                && let Some(v) = css_shadow(p)
+            {
+                body.push_str(&format!("\t{css}: {v};\n"));
+            }
         }
         let own = (part, state) == (1, 1) && local.keys().any(|&n| n != PROP_ROTATION);
         if body.is_empty() && !own {

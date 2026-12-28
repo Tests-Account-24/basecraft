@@ -1793,19 +1793,9 @@ impl Designer {
         // `.inner_border`.
         for (i, y, name) in [(0, 496.0, t("Outer shadow")), (1, 518.0, t("Inner shadow"))] {
             let now = lk.fx.shadows[i];
-            // Ticked for the first time: all 0, black, opacity 100.
-            let first = print::look::Shadow {
-                inset: i == 1,
-                color: [0.0, 0.0, 0.0, 1.0],
-                x: 0.0,
-                y: 0.0,
-                blur: 0.0,
-                spread: 0.0,
-            };
-            let mut sh = now.unwrap_or(first);
+            let mut edited = now;
             let mut on = now.is_some();
             let ticked = check(ui, at(o, [25.0, y, 78.0, 15.0]), name, &mut on);
-            let mut changed = false;
             let pencil = chrome::Look {
                 fill: chrome::PANE,
                 border: rgb(0xA0A0A0),
@@ -1822,37 +1812,20 @@ impl Designer {
                         Stroke::new(1.5, c),
                     );
                 });
-                if now.is_some() {
+                if let Some(sh) = &mut edited {
                     egui::Popup::menu(&b)
                         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                        .show(|ui| changed |= shadow_values(ui, &mut sh));
+                        .show(|ui| shadow_values(ui, sh));
                 }
             });
-            let element = [SELF, INNER_BORDER][i];
-            let store = |s: &[u8], v: &th::Value| {
-                th::with_local_prop(s, element, NORMAL, prop::BOX_SHADOW, Some(v))
-            };
             if ticked {
-                // Each object's own values: kept when unticked, back when
-                // ticked again.
-                for &id in ids {
-                    let Some(obj) = self.object(id) else { continue };
-                    let own = th::ObjectStyle::parse(&obj.style_raw);
-                    let own = crate::look::resolve(theme, &own).fx.shadows[i];
-                    let v = if on {
-                        let kept = self.shadows_kept.get(&(id, i)).copied();
-                        shadow_value(&own.or(kept).unwrap_or(first))
-                    } else {
-                        if let Some(s) = own {
-                            self.shadows_kept.insert((id, i), s);
-                        }
-                        th::Value::None
-                    };
-                    self.set_styles(&[id], "shadow", |s| store(s, &v));
-                }
-            } else if changed {
-                let v = shadow_value(&sh);
-                self.set_styles(ids, "shadow", |s| store(s, &v));
+                self.set_styles(ids, "shadow", |s| super::with_shadow(theme, s, i, on));
+            } else if let (Some(was), Some(now)) = (now, edited)
+                && was != now
+            {
+                self.set_styles(ids, "shadow", |s| {
+                    super::with_shadow_edit(theme, s, i, &was, &now)
+                });
             }
         }
         // Espacement: the padding, top, left, right and bottom.
@@ -2501,29 +2474,9 @@ fn group(ui: &egui::Ui, r: Rect, title: &str) {
     p.galley(at, g, Color32::BLACK);
 }
 
-/// Shadow `s` as an object's style stores it.
-fn shadow_value(s: &print::look::Shadow) -> fmp12::theme::Value {
-    use fmp12::theme::{Length, Rgba, Unit, Value};
-    // The decimals typed, not the 32-bit float's.
-    let pt = |v: f32| Length {
-        value: (f64::from(v) * 1e4).round() / 1e4,
-        unit: Unit::Pt,
-    };
-    let [r, g, b, a] = s.color;
-    Value::Shadow {
-        inset: s.inset,
-        color: Rgba { r, g, b, a },
-        x: pt(s.x),
-        y: pt(s.y),
-        blur: pt(s.blur),
-        spread: pt(s.spread),
-    }
-}
-
 /// A shadow's values, in LAY-08 §2.8's order (🔸 the panel's look and the
-/// lengths' limits are BaseCraft's); whether one changed.
-fn shadow_values(ui: &mut egui::Ui, s: &mut print::look::Shadow) -> bool {
-    let mut changed = false;
+/// lengths' limits are BaseCraft's).
+fn shadow_values(ui: &mut egui::Ui, s: &mut print::look::Shadow) {
     let [r, g, b, a] = s.color;
     let byte = |c: f32| (c * 255.0).round() as u8;
     let mut c = Color32::from_rgb(byte(r), byte(g), byte(b));
@@ -2557,7 +2510,6 @@ fn shadow_values(ui: &mut egui::Ui, s: &mut print::look::Shadow) -> bool {
             if chrome::named(ui.add(d), t(name)).changed() {
                 // egui leaves out a value set through accessibility.
                 *v = v.clamp(*range.start(), *range.end());
-                changed = true;
             }
             ui.end_row();
         }
@@ -2569,9 +2521,7 @@ fn shadow_values(ui: &mut egui::Ui, s: &mut print::look::Shadow) -> bool {
     if open && egui::color_picker::color_picker_color32(ui, &mut c, opaque) {
         let [r, g, b, _] = c.to_array().map(|c| f32::from(c) / 255.0);
         s.color = [r, g, b, s.color[3]];
-        changed = true;
     }
-    changed
 }
 
 /// A colour swatch with a ▼ over `r` named `name`: egui's colour picker

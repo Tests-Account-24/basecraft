@@ -4163,15 +4163,6 @@ pub fn delete_objects(
 
 /// v1.9 §2.4: [`CharStyle::mask`] with every attribute set.
 pub const STYLE_ALL: u16 = 0x7FB7;
-/// v1.9 §2.4: face bit « bold », as pasted in X01. LAY-04 v1.7 §2.12: a
-/// text made bold in FileMaker has `0100` ([`crate::styled::face`], what
-/// is drawn and written).
-pub const FACE_BOLD: u16 = 0x0001;
-/// v1.11 §2.4 (X13): face bit « italic ».
-pub const FACE_ITALIC: u16 = 0x0002;
-/// v1.11 §2.4 (X13): face bit « underline ». Every other bit is stored
-/// as given (X14).
-pub const FACE_UNDERLINE: u16 = 0x0004;
 
 /// v1.9 §2.4: one 21-byte style record of a styled text: `00000001`,
 /// `0000000D` (🔸 both), mask, font, face, size, RGBA, `00`.
@@ -4200,7 +4191,7 @@ impl CharStyle {
     pub fn font(&self) -> u16 {
         self.word(10)
     }
-    /// The face bits ([`FACE_BOLD`]).
+    /// The face bits ([`crate::styled::face`]), stored as given (X13, X14).
     pub fn face(&self) -> u16 {
         self.word(12)
     }

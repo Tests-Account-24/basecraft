@@ -426,7 +426,7 @@ pub(super) fn look_of(app: &App, id: u64) -> look::Look {
 
 /// Format on a field and a button selected together: each command is one
 /// undo step on both, checked afterwards, and is there when the file is
-/// opened again. The faces no object property is known for are greyed.
+/// opened again.
 #[test]
 fn format_menu_on_layout_objects() {
     use fmp12::layouts::face;
@@ -455,7 +455,11 @@ fn format_menu_on_layout_objects() {
         ["Format", "Style", "UPPERCASE"],
         ["Format", "Style", "Condense"],
         ["Format", "Style", "Extend"],
+        ["Format", "Style", "lowercase"],
+        ["Format", "Style", "Title Case"],
+        ["Format", "Style", "Highlight"],
         ["Format", "Style", "Superscript"],
+        ["Format", "Style", "Subscript"],
         ["Format", "Style", "Double Underline"],
         ["Format", "Style", "Word Underline"],
         ["Format", "Style", "Plain Text"],
@@ -480,9 +484,6 @@ fn format_menu_on_layout_objects() {
         let (_, _, items) = menu_node(&mut app, &path[..2]);
         let i = items.iter().find(|i| i.0 == path[2]).unwrap();
         assert!(i.2, "{path:?} checked");
-    }
-    for greyed in ["lowercase", "Title Case", "Subscript", "Highlight"] {
-        assert!(!menu_node(&mut app, &["Format", "Style", greyed]).0);
     }
     app.format_any(&ctx, &crate::textstyle::Fmt::Color([1, 2, 3]));
     let back = reopened(&mut app);

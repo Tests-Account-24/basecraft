@@ -2319,6 +2319,61 @@ fn runs_over_an_objects_faces() {
     assert!((blocks[1].bounds.top - blocks[0].bounds.top - 30.0).abs() < 1e-3);
 }
 
+/// LAY-04 v1.8 §2.12.1: lowercase, subscript and a highlight of another
+/// colour set on the object are printed; one of the cases, `.self`'s, when
+/// `.text` sets another; a run's own highlight is yellow.
+#[test]
+fn an_objects_case_script_and_highlight() {
+    use fmp12::layouts::face;
+    use fmp12::theme::{NORMAL, Props, Rgba, SELF, Value, prop};
+    use fmstore::styled::{CharStyle, attr, encode_runs};
+    let (mut own, mut text) = (Props::new(), Props::new());
+    own.insert(prop::TEXT_TRANSFORM, Value::Enum(4));
+    text.insert(prop::TEXT_TRANSFORM, Value::Enum(3));
+    text.insert(prop::GLYPH_VARIANT, Value::Enum(3));
+    let green = Rgba {
+        r: 0.0,
+        g: 1.0,
+        b: 0.0,
+        a: 1.0,
+    };
+    own.insert(prop::HIGHLIGHT_COLOR, Value::Color(green));
+    let sub = face::SUBSCRIPT | face::HIGHLIGHT;
+    assert_eq!(look::text_faces(&own, &text), face::LOWERCASE | sub);
+    own.insert(prop::TEXT_TRANSFORM, Value::Enum(2));
+    let title = face::UPPERCASE | face::LOWERCASE;
+    assert_eq!(look::text_faces(&own, &text), title | sub);
+    let mut style = fmp12::theme::ObjectStyle::default();
+    style.local.insert((SELF, NORMAL), own);
+    let lk = look::resolve(Some(&fmp12::theme::Theme::default()), &style);
+    let mut run = CharStyle::plain(20, [0, 0, 0, 255]);
+    let plain = run;
+    run.set_attr(attr::HIGHLIGHT, true);
+    let o = LayoutObject {
+        text: Some("alpha BETA".into()),
+        text_runs: vec![(1, encode_runs(&[(0, plain.0), (5, run.0)]))],
+        ..Default::default()
+    };
+    let mut out = Out::default();
+    out.page(&Paper::letter());
+    paint_styled(&mut out, &lk, (0.0, 0.0, 300.0, 100.0), &o, str::to_string);
+    let shapes = out.pages.remove(0).groups.remove(0).shapes;
+    let blocks = shapes.into_iter().filter_map(|s| match s {
+        Shape::Block(b) => Some(b.runs),
+        _ => None,
+    });
+    let runs: Vec<_> = blocks.flatten().collect();
+    let got: Vec<_> = (runs.iter())
+        .map(|r| (r.text.as_str(), r.face, r.highlight))
+        .collect();
+    let hl = fp::FACE_HIGHLIGHT;
+    let want = [
+        ("Alpha", hl, [0.0, 1.0, 0.0]),
+        (" Beta", hl, [1.0, 1.0, 0.0]),
+    ];
+    assert_eq!(got, want);
+}
+
 /// Characters the text's font lacks print in an installed font that has
 /// them, on the same baseline, and are measured in it; one no font has
 /// keeps the text's own. Skipped where the fonts are not installed.

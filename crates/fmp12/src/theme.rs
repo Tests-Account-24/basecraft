@@ -56,7 +56,8 @@ pub mod prop {
     pub const LINE_HEIGHT: u32 = 72;
     /// `Enum`: 1 left, 2 center, 3 right, 4 justify.
     pub const TEXT_ALIGN: u32 = 74;
-    /// `Enum`: 1 none, 3 uppercase.
+    /// `Enum`: 1 none, 2 capitalize, 3 uppercase, 4 lowercase (LAY-04 v1.8
+    /// §2.12.1; 🔸 1).
     pub const TEXT_TRANSFORM: u32 = 75;
     /// Padding top; then right, bottom, left (102–104).
     pub const PADDING: u32 = 101;
@@ -69,13 +70,19 @@ pub mod prop {
     /// `-fm-underline`, `Enum`: 0 none, 1 underline, 2 word-underline,
     /// 3 double-underline.
     pub const UNDERLINE: u32 = 505;
-    /// `-fm-glyph-variant`, `Enum`: 2 superscript (🔸 subscript's value).
+    /// `-fm-glyph-variant`, `Enum`: 2 superscript, 3 subscript (LAY-04 v1.8
+    /// §2.12.1; 🔸 1 normal).
     pub const GLYPH_VARIANT: u32 = 506;
+    /// `-fm-highlight-color`.
+    pub const HIGHLIGHT_COLOR: u32 = 609;
     /// `-fm-icon-color` (a button's icon colour, on the `.icon` element).
     pub const ICON_COLOR: u32 = 514;
     /// `box-shadow` ([`super::Value::Shadow`]): the outer one on `.self`,
     /// the inner one (inset) on `.inner_border`.
     pub const BOX_SHADOW: u32 = 122;
+    /// `-fm-box-shadow-persist`: the values an unticked shadow keeps
+    /// (LAY-08 v1.3.1 §2.8.1).
+    pub const BOX_SHADOW_PERSIST: u32 = 618;
     /// `width` and `height` (a slide control's dot size, on `.dot`).
     pub const WIDTH: u32 = 109;
     pub const HEIGHT: u32 = 110;
@@ -145,6 +152,7 @@ pub fn css_name(id: u32) -> Option<&'static str> {
         515 => "-fm-tab-spacing",
         516 => "-fm-override-with-classic",
         602 => "-fm-fill-effect",
+        609 => "-fm-highlight-color",
         610 => "-fm-portal-alt-background",
         611 => "-fm-text-vertical-align",
         612 => "-fm-tategaki",
@@ -152,6 +160,7 @@ pub fn css_name(id: u32) -> Option<&'static str> {
         615 => "-fm-borders-baseline",
         616 => "-fm-body-alt-background",
         617 => "-fm-texty-field",
+        618 => "-fm-box-shadow-persist",
         619 => "-fm-use-body-current-row-style",
         620 => "-fm-use-portal-current-row-style",
         621 => "-fm-icon-padding",

@@ -344,11 +344,15 @@ fn paste_xml(
     else {
         return none("?");
     };
-    let new: Vec<_> = l
+    let mut new: Vec<_> = l
         .objects
         .into_iter()
         .filter(|o| !ds.layout.objects.iter().any(|x| x.id == o.id))
         .collect();
+    let theme = fmp12::theme::of_layout(&d.db.themes, &ds.layout);
+    for o in &mut new {
+        o.style_raw = crate::design::without_idle_none(theme.as_deref(), &o.style_raw);
+    }
     let ids = new.iter().map(|o| o.id).collect();
     ds.paste_objects(new, 0.0);
     (ids, fonts.into_values().collect(), skipped)

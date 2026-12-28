@@ -1731,7 +1731,11 @@ fn paint_runs(
                     let color = st
                         .color
                         .map_or(lk.color, |[r, g, b, _]| look::rgb([r, g, b]));
-                    out.run(
+                    let mark = match st.over & face::HIGHLIGHT {
+                        0 => lk.fx.highlight,
+                        _ => look::YELLOW,
+                    };
+                    let mut runs = out.run(
                         family_of(st).as_deref(),
                         fc & face::BOLD != 0,
                         fc & face::ITALIC != 0,
@@ -1739,7 +1743,9 @@ fn paint_runs(
                         size_of(st),
                         color,
                         fc,
-                    )
+                    );
+                    runs.iter_mut().for_each(|r| r.highlight = rgb(mark));
+                    runs
                 })
                 .collect();
             (runs, align(a), size)

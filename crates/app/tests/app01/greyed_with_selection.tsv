@@ -48,12 +48,12 @@ portal	Format > Style > Condense	state: a portal shows no text of its own
 portal	Format > Style > Extend	state: a portal shows no text of its own
 portal	Format > Style > Strikethrough	state: a portal shows no text of its own
 portal	Format > Style > Small Caps	state: a portal shows no text of its own
-*	Format > Style > Highlight	BaseCraft lacks it: no known object property for it, text objects only (LAY-04 v1.7)
+portal	Format > Style > Highlight	state: a portal shows no text of its own
 portal	Format > Style > UPPERCASE	state: a portal shows no text of its own
-*	Format > Style > lowercase	BaseCraft lacks it: no known object property for it, text objects only (LAY-04 v1.7)
-*	Format > Style > Title Case	BaseCraft lacks it: no known object property for it, text objects only (LAY-04 v1.7)
+portal	Format > Style > lowercase	state: a portal shows no text of its own
+portal	Format > Style > Title Case	state: a portal shows no text of its own
 portal	Format > Style > Superscript	state: a portal shows no text of its own
-*	Format > Style > Subscript	BaseCraft lacks it: no known object property for it, text objects only (LAY-04 v1.7)
+portal	Format > Style > Subscript	state: a portal shows no text of its own
 portal	Format > Line Spacing > Single	state: a portal shows no text of its own
 portal	Format > Line Spacing > Double	state: a portal shows no text of its own
 portal	Format > Line Spacing > Other...	state: a portal shows no text of its own

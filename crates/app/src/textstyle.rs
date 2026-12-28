@@ -183,8 +183,6 @@ pub struct Current {
     pub line: f32,
     /// The vertical alignment ([`Fmt::VAlign`]), in Layout mode.
     pub valign: Option<u8>,
-    /// The face attributes that can be set here.
-    pub faces: Vec<Attr>,
     /// Characters selected inside a text object (Layout mode).
     pub part: bool,
 }
@@ -479,7 +477,6 @@ impl App {
             points: None,
             line: fl.size,
             valign: None,
-            faces: attr::ALL.to_vec(),
             part: false,
         })
     }
@@ -824,11 +821,10 @@ impl App {
                     }
                 });
                 let on = |a: Attr| cur.as_ref().is_some_and(|c| c.has(a));
-                let can = |a: Attr| cur.as_ref().is_some_and(|c| c.faces.contains(&a));
                 let hl = egui::Button::new(egui::RichText::new("T").strong())
                     .fill(egui::Color32::YELLOW)
                     .selected(on(attr::HIGHLIGHT));
-                if ui.add_enabled(can(attr::HIGHLIGHT), hl).clicked() {
+                if ui.add(hl).clicked() {
                     cmd = Some(Fmt::Face(attr::HIGHLIGHT));
                 }
                 for (t, m) in [
@@ -843,7 +839,7 @@ impl App {
                         _ => txt.underline(),
                     };
                     let b = egui::Button::new(txt).selected(on(m));
-                    if ui.add_enabled(can(m), b).clicked() {
+                    if ui.add(b).clicked() {
                         cmd = Some(Fmt::Face(m));
                     }
                 }
