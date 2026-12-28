@@ -5000,7 +5000,7 @@ fn save_a_copy_step_reports_what_it_did() {
     let mut h = harness_for(app);
     h.run_steps(20);
     let got = ["$$ok", "$$open", "$$folder", "$$cancel"].map(|n| global(&h, n).unwrap_or_default());
-    assert_eq!(got, ["0", "800", "100", "1"]);
+    assert_eq!(got, ["0", "800", "800", "1"]);
     let copied = std::fs::read(dir.join("Copied.fmp12")).unwrap();
     assert!(fmp12::File::from_bytes(copied).is_ok());
     assert_eq!(std::fs::read(&p).unwrap().len(), bytes.len());

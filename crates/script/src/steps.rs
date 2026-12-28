@@ -431,7 +431,7 @@ impl Engine {
             })(),
             EXPORT_FIELD | SAVE_AS_EXCEL if !host.db().can_export() => Err(engine::PRIVILEGES),
             // 🔸 Which right governs it: printing, as `print-pdf`.
-            SAVE_AS_PDF if !host.db().can_print() => Err(engine::PRIVILEGES),
+            SAVE_AS_PDF | PRINT if !host.db().can_print() => Err(engine::PRIVILEGES),
             EXPORT_FIELD => (|| {
                 if let Some(r) = self.export_field_stored(host, frame, s) {
                     return r;
@@ -875,7 +875,7 @@ impl Engine {
                 match self.paths(frame, s).into_iter().next() {
                     Some(path) => {
                         let folders = o & 0x200 != 0;
-                        crate::datafiles::write_result(
+                        crate::datafiles::output_result(
                             host.file_write(&path, xml.as_bytes(), folders),
                             &path,
                         )
@@ -1044,6 +1044,7 @@ impl Engine {
                     .inline_field()
                     .or(host.window().field)
                     .ok_or(error::FIELD_MISSING)?;
+                crate::may_sort(host.db(), [f])?;
                 // ponytail: ascending; the stored order (bytes 22–23 read
                 // as 2 = descending) was not seen in a file.
                 let o = if s.arg == 2 {

@@ -151,32 +151,87 @@ fn control_style_coverage() {
 }
 
 /// An error code is raised when its number appears in an error position of
-/// the calc, engine, script or app source: a `u32` constant, `Err(n)`,
-/// `EvalError::new(n` or a validation rule's code. A heuristic: it can
-/// count a `u32` constant that is not an error.
+/// any crate's source: `Err(n)`, `EvalError::new(n`, the code of an
+/// error's or a validation rule's arm, or a constant given there by name;
+/// also any `u32` constant of the calc, engine, script and app crates. A
+/// heuristic: it can count a `u32` constant that is not an error.
 #[test]
 fn error_code_coverage() {
-    let src: String = ["calc", "engine", "script", "app"]
+    let own: String = ["calc", "engine", "script", "app"]
         .iter()
         .map(|k| source(k))
         .collect();
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let src: String = std::fs::read_dir(crates)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().join("src").is_dir())
+        .map(|e| source(&e.file_name().to_string_lossy()))
+        .collect();
     let mut raised = std::collections::BTreeSet::new();
     for pat in [": u32 = ", "Err(", "EvalError::new(", " => "] {
+        // Other crates' `u32` constants are masks and offsets too.
+        let src = if pat == ": u32 = " { &own } else { &src };
         for (i, _) in src.match_indices(pat) {
             let rest = &src[i + pat.len()..];
             let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
             let after = rest[digits.len()..].chars().next();
-            // `=> n` counts only inside `Rule::… => n` arms.
+            // `=> n` counts only inside `Rule::… => n` and `…Error::… => n`.
             let rule = pat != " => "
                 || src[..i]
                     .rsplit('\n')
                     .next()
-                    .is_some_and(|l| l.trim_start().starts_with("Rule::"));
+                    .and_then(|l| l.trim_start().split_once("::"))
+                    .is_some_and(|(ty, _)| ty == "Rule" || ty.ends_with("Error"));
             if !digits.is_empty() && rule && matches!(after, Some(';' | ')' | ',')) {
                 raised.insert(digits.parse::<i64>().unwrap());
             }
         }
     }
+    // The `u16` constants (`runtime::NAME`) in an error position: other
+    // constants of that type are step, trigger and object ids.
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut named = std::collections::BTreeSet::new();
+    for pat in [
+        "Err(",
+        "Err((",
+        "| (",
+        "(",
+        "Ok(",
+        "ok_or(",
+        "code(",
+        "fail(lines, ",
+        "None, ",
+        "code: ",
+        "=> ",
+    ] {
+        for (i, _) in src.match_indices(pat) {
+            let rest = &src[i + pat.len()..];
+            let end = rest.find(|c| !word(c) && c != ':').unwrap_or(rest.len());
+            let (path, after) = rest.split_at(end);
+            // `(NAME, true)`: a code and whether the reply is kept; an arm
+            // counts in an error's own `code`.
+            let line = src[..i].rsplit('\n').next().unwrap_or("");
+            if (pat == "(" && !after.starts_with(", true)"))
+                || (pat == "=> " && !line.trim_start().starts_with("Self::"))
+            {
+                continue;
+            }
+            named.insert(path.rsplit("::").next().unwrap_or(""));
+        }
+    }
+    for (i, _) in src.match_indices(": u16 = ") {
+        let name = src[..i].rsplit(|c| !word(c)).next().unwrap_or("");
+        let digits = src[i + 8..].split(';').next().unwrap_or("");
+        if named.contains(name)
+            && let Ok(n) = digits.parse()
+        {
+            raised.insert(n);
+        }
+    }
+    // Import's 727 is only in fmstore's own interpreter, which the
+    // application does not run.
+    raised.remove(&727);
     let codes: Vec<i64> = ERRORS
         .lines()
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
@@ -187,14 +242,5 @@ fn error_code_coverage() {
     println!("RAISED {}: {done:?}", done.len());
     println!("NEVER RAISED {}: {missing:?}", missing.len());
     assert_eq!(codes.len(), 300);
-    // 717, 718 (XML import) and 700, 708 (folder import) come from fmstore
-    // constants, which this count does not see, as is 414 (Go to Related
-    // Record, `fmstore::runtime::navsteps`); 719 is no longer raised.
-    // 6: account steps on a read-only file (SEC-01 v1.2 L20).
-    // NET-03: Insert from URL's 17, 1627, 1629, 1630 and 1631 are
-    // `fmstore::urlfetch` constants too (1626 is no longer raised).
-    // IO-05: ODBC's 1408 is `fmstore::odbcimport::QUERY_ERROR`, 1400
-    // `engine::odbc::NOT_IN_BUILD`.
-    // SCR-24 / SCR-25: Install Plug-In File's 1551.
-    assert_eq!((done.len(), missing.len()), (63, 237));
+    assert_eq!((done.len(), missing.len()), (90, 210));
 }

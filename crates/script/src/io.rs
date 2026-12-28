@@ -18,7 +18,7 @@
 //!   (compression), [130] key 3 (display), `0x200` when they are set.
 
 use super::*;
-use crate::datafiles::write_result;
+use crate::datafiles::output_result;
 use engine::export::Format;
 use fmp12::scripts::RawParams;
 use fmstore::textio::Map;
@@ -779,6 +779,15 @@ impl Engine {
                     data_type: fd.data_type,
                 });
             }
+            // IO-02 v1.0 §2.1 (X11): these type codes are unknown to
+            // FileMaker, whatever the path's extension. 🔸 Other codes may be
+            // types no spec names (HTML, DBF): the extension decides.
+            if let Some(b"XLSX" | b"XLXS" | b"XL97" | b"EXCL") = (s.raw_params.get(&[], 134))
+                .as_deref()
+                .and_then(|v| v.first_chunk::<4>())
+            {
+                return Err(fmstore::runtime::UNKNOWN_FILE_TYPE.into());
+            }
             let group: Vec<u32> = spec.group_by.iter().filter(|g| g.2).map(|g| g.1).collect();
             let file_name = format!("{file}.fmp12");
             let out = engine::export::Export {
@@ -797,7 +806,7 @@ impl Engine {
                 f => out.write(f).map_err(|_| error::UNAVAILABLE)?,
             };
             let folders = s.options & CREATE_FOLDERS != 0;
-            write_result(host.file_write(&path, &out, folders), &path)
+            output_result(host.file_write(&path, &out, folders), &path)
         })())
     }
 
@@ -845,8 +854,7 @@ impl Engine {
         let folders = s.options & CREATE_FOLDERS != 0;
         match host.file_write(&path, &data, folders) {
             Err(error::UNAVAILABLE) => None,
-            Err(crate::files::FILE_MISSING) if !folders => Some(Err(crate::files::FILE_WRITE)),
-            r => Some(write_result(r, &path)),
+            r => Some(output_result(r, &path)),
         }
     }
 
@@ -881,6 +889,7 @@ impl Engine {
         };
         let name = path_name(&path).to_string();
         let path = if reference {
+            let picture = picture && fmstore::folderimport::is_picture(&data);
             Self::reference(host, &path, picture.then(|| image_size(&data)))
         } else {
             String::new()

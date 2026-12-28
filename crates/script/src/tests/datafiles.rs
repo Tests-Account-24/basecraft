@@ -586,6 +586,16 @@ fn pdf_documents_as_filemaker() {
         0
     );
     assert_eq!(std::fs::read(dir.join("out.pdf")).unwrap(), merged);
+    // P14: a missing folder is 800, the PDF stays open; P15: an empty
+    // variable is 3.
+    run(&mut e, &mut h, st(CREATE_PDF, 0, 0, None, None, &[]));
+    let close = st(CLOSE_PDF, 0, 0, Some("file:none/x.pdf"), None, &[]);
+    assert_eq!(run(&mut e, &mut h, close), 800);
+    let mut append = st(APPEND_PDF, 0, 0, None, Some("$none"), &[]);
+    let variable = 1u32.to_be_bytes().to_vec();
+    append.raw_params.kv.insert((vec![], 139), variable);
+    assert_eq!(run(&mut e, &mut h, append), 3);
+    run(&mut e, &mut h, st(CANCEL_PDF, 0, 0, None, None, &[]));
     // Print PDF of a missing file: 100.
     assert_eq!(
         run(
@@ -1046,6 +1056,39 @@ fn insert_by_reference() {
         (100, String::new()),
         "R06"
     );
+    // v1.5 R07-R11: no picture by its content: 735, stored as a file.
+    std::fs::write(src.join("no.png"), b"no picture").unwrap();
+    let rel = format!("../{src_name}/no.png");
+    let abs = fm(src.join("no.png"));
+    assert_eq!(
+        insert(&mut h, 56, &format!("image:{rel}")),
+        (735, format!("file:{rel}\rfile{plat}:{abs}")),
+        "R07"
+    );
+    // The other image types of FileMaker's picture dialog are pictures
+    // (LAY-13); a text that starts with « BM » is not.
+    let mut emf = vec![1, 0, 0, 0];
+    emf.resize(40, 0);
+    emf.extend(b" EMF");
+    for (name, data, code) in [
+        ("a.emf", &emf[..], 0),
+        ("a.wmf", b"\xD7\xCD\xC6\x9A\0\0", 0),
+        ("b.wmf", b"\x01\0\x09\0\0\x03", 0),
+        ("a.eps", b"%!PS-Adobe-3.0 EPSF-3.0", 0),
+        ("b.eps", b"\xC5\xD0\xD3\xC6\x1E\0\0\0", 0),
+        ("a.bmp", b"BMF\0\0\0\0\0\0\0\x36\0\0\0(\0\0\0", 0),
+        ("no.bmp", b"BMW list, a plain text", 735),
+    ] {
+        std::fs::write(src.join(name), data).unwrap();
+        let (got, text) = insert(&mut h, 56, &format!("image:../{src_name}/{name}"));
+        assert_eq!(got, code, "{name}");
+        let start = if code == 0 {
+            "size:0,0\rimage:"
+        } else {
+            "file:"
+        };
+        assert!(name == "a.bmp" || text.starts_with(start), "{name} {text}");
+    }
     let _ = std::fs::remove_dir_all(&src);
 }
 
@@ -1124,6 +1167,15 @@ fn stored_file_type_and_character_sets() {
     assert_eq!(run(&mut e, &mut h, export("file:o3.csv", b"TABS", 1)), 0);
     let o3 = std::fs::read(dir.join("o3.csv")).unwrap();
     assert!(o3.starts_with(b"Ann?\r\nBob\r\n"), "{o3:?}");
+    // IO-02 X11: type codes FileMaker does not know: 800, no file.
+    for code in [b"XLSX", b"XLXS", b"XL97", b"EXCL"] {
+        let exp = export("file:o4.csv", code, 0);
+        assert_eq!(run(&mut e, &mut h, exp), 800);
+        assert!(!dir.join("o4.csv").exists());
+    }
+    // A missing folder: 800, as Close PDF and Export Field Contents.
+    let exp = export("file:none/o5.csv", b"COMS", 0);
+    assert_eq!(run(&mut e, &mut h, exp), 800);
     // Import: COMS from a .txt file splits at commas and drops quotes.
     std::fs::write(dir.join("in.txt"), "\"Eve\",50\r\n").unwrap();
     let mut imp = st(35, 0x80, 1, Some("file:in.txt"), None, &[]);

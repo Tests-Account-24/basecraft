@@ -1119,6 +1119,79 @@ fn perform(j: &mut J, steps: Vec<Step>) {
     j.run(3);
 }
 
+/// SCR-23 P14: an output file that can't be created is the step's error
+/// 800, here for the steps the application writes; Cancel in the save
+/// dialog (the tests' has no answer) is 1.
+#[test]
+fn an_output_file_not_written_is_the_steps_error() {
+    const SAVE_COPY: u16 = 37;
+    const SAVE_EXCEL: u16 = 143;
+    const SAVE_PDF: u16 = 144;
+    let mut j = J::new();
+    let dir = J::dir("ext_output");
+    j.tmp.push(dir.clone());
+    let main = dir.join("Main.fmp12");
+    j.blank(&main);
+    let step = |id, path: &str| {
+        let mut s = Step::new(id);
+        s.options = 0x80;
+        let list = script::files::encode_path_list(&[path]);
+        s.raw_params.kv.insert((vec![128], 130), list);
+        s
+    };
+    for (id, ext) in [
+        (SAVE_EXCEL, "xlsx"),
+        (SAVE_PDF, "pdf"),
+        (SAVE_COPY, "fmp12"),
+    ] {
+        let out = main.with_file_name(format!("out.{ext}"));
+        for (path, code) in [("file:none/out", 800), ("file:out", 0)] {
+            perform(&mut j, vec![step(id, &format!("{path}.{ext}"))]);
+            let last = j.app().engine.as_ref().unwrap().last_error();
+            assert_eq!(last, code, "{id} {path}");
+            assert_eq!(out.exists(), code == 0, "{id} {path}");
+            j.h.state_mut().error = None;
+        }
+    }
+    perform(&mut j, vec![Step::new(SAVE_EXCEL)]);
+    assert_eq!(j.app().engine.as_ref().unwrap().last_error(), 1);
+}
+
+/// Print without the print privilege: error 9 and the privilege message,
+/// none with error capture on.
+#[test]
+fn print_without_the_privilege_says_so() {
+    use fmp12::security::flag;
+    let mut j = J::new();
+    let dir = J::dir("ext_print");
+    j.tmp.push(dir.clone());
+    j.blank(&dir.join("Main.fmp12"));
+    let b = fmp12::schema_edit::new_file("x").unwrap();
+    let mut sec = Security::load(&fmp12::File::from_bytes(b).unwrap()).unwrap();
+    let mut set = sec.sets[2].clone();
+    set.set_flag(flag::PRINT, false);
+    let set = sec.add_set(set);
+    sec.add_account(Account::new("v", "test123", set));
+    j.h.state_mut().doc.as_mut().unwrap().db.access = engine::Access {
+        session: Some(sec.login("v", "test123").unwrap()),
+        ..Default::default()
+    };
+    let mut capture = Step::new(id::SET_ERROR_CAPTURE);
+    capture.params = StepParams::Switch(true);
+    let print = Step::new(script_ui::PRINT);
+    for (steps, shown) in [(vec![capture, print.clone()], false), (vec![print], true)] {
+        perform(&mut j, steps);
+        let alert = j.h.query_by_label(engine::DENIED_MESSAGE).is_some();
+        assert_eq!(alert, shown);
+        assert!(j.app().steps_ui.printed.is_none());
+    }
+    j.h.get_all_by_label("OK").last().unwrap().click();
+    j.run(3);
+    assert!(j.app().active.is_none());
+    assert_eq!(j.app().engine.as_ref().unwrap().last_error(), 9);
+    j.finish();
+}
+
 /// A script's Set Field on the other file's record, left uncommitted, is
 /// saved when it ends; one that cannot be written gives its error.
 #[test]

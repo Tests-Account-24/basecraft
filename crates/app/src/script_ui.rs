@@ -139,15 +139,22 @@ fn l(fr: &'static str, en: &'static str) -> &'static str {
     if i18n::french() { fr } else { en }
 }
 
-/// SCR-05 v1.1 §2.1: the alerts of a step's error with error capture
-/// off. 503 (and the codes the spec has not shown) give none.
-pub(crate) fn error_alerts(code: u32) -> Vec<script::Dialog> {
-    let alert = |message: &str, buttons: &[&str]| script::Dialog {
+/// The Print step.
+pub(crate) const PRINT: u16 = 43;
+
+/// A step's error message, with its buttons.
+pub(crate) fn alert(message: &str, buttons: &[&str]) -> script::Dialog {
+    script::Dialog {
         title: "BaseCraft".into(),
         message: message.into(),
         buttons: buttons.iter().map(|b| b.to_string()).collect(),
         ..Default::default()
-    };
+    }
+}
+
+/// SCR-05 v1.1 §2.1: the alerts of a step's error with error capture
+/// off. 503 (and the codes the spec has not shown) give none.
+pub(crate) fn error_alerts(code: u32) -> Vec<script::Dialog> {
     match code {
         104 => vec![
             alert(
