@@ -109,6 +109,7 @@ mod webview;
 mod windows;
 mod workspace;
 mod wpf;
+mod xml_ui;
 use fmp12::triggers::event;
 use i18n::tr;
 use look::Look;
@@ -1175,63 +1176,6 @@ impl App {
         // A copy leaves the file's own changes to write.
         self.dirty &= as_copy;
         self.error = None;
-    }
-
-    /// Tools › Save a Copy as XML (IO-07): the file as it would be saved,
-    /// as `fmstore::xmlcopy` writes it; the open file is not written.
-    /// ponytail: FileMaker's dialog options (details for analysis tools,
-    /// binary data) are left off; add a dialog when they are wanted.
-    fn save_xml(&mut self) {
-        // IO-07 §2: files open with full access only.
-        if self.doc.as_ref().is_some_and(|d| !d.db.full_access()) {
-            return self.deny();
-        }
-        let ok = self.commit_record();
-        if !self.or_later(ok, App::save_xml) {
-            return;
-        }
-        let Some(d) = self.doc.as_mut() else { return };
-        if let Some(ds) = self.designer.as_mut() {
-            ds.apply(d);
-        }
-        let scripts = match (&self.engine, self.workspace.dirty) {
-            (_, true) => Some(self.workspace.scripts.clone()),
-            (Some(e), false) => Some(e.scripts.clone()),
-            (None, false) => None,
-        };
-        let xml = saved_bytes(d, scripts.as_deref())
-            .and_then(|b| d.file.replaced(b))
-            .map_err(|e| e.to_string())
-            .and_then(|f| {
-                script::xmlcopy::save_as_xml(&f, &format!("{}.fmp12", d.name), false, false)
-            });
-        let xml = match xml {
-            Ok(x) => x.into_bytes(),
-            Err(e) => {
-                self.error = Some(e);
-                return;
-            }
-        };
-        let name = format!("{}.xml", d.name);
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(t) = rfd::FileDialog::new()
-            .add_filter("XML", &["xml"])
-            .set_file_name(&name)
-            .save_file()
-            && let Err(e) = std::fs::write(&t, &xml)
-        {
-            self.error = Some(e.to_string());
-        }
-        #[cfg(target_arch = "wasm32")]
-        wasm_bindgen_futures::spawn_local(async move {
-            if let Some(h) = rfd::AsyncFileDialog::new()
-                .set_file_name(&name)
-                .save_file()
-                .await
-            {
-                let _ = h.write(&xml).await;
-            }
-        });
     }
 
     /// Leaves the record being edited: commits it, or with Layout Setup's
@@ -5955,6 +5899,7 @@ impl eframe::App for App {
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.file_frame(ui);
+        self.run_with_open_files(ui.ctx());
         // Quitting, an alert came first: what is left is asked about.
         let answered = |a: &mut App| std::mem::take(&mut a.leaving.quit);
         if answered(self) | self.others.iter_mut().any(answered) {

@@ -742,6 +742,32 @@ pub(crate) fn shop_app() -> App {
     app
 }
 
+/// IO-02 §2.5.1: Save Records as Excel orders the columns by place on the
+/// page; the bounds of a field in a group are the group's.
+#[test]
+fn excel_columns_of_grouped_fields() {
+    let mut app = shop_app();
+    let i = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[i];
+    let group = fmp12::layouts::LayoutObject {
+        id: 200,
+        kind: 8,
+        bounds: fmp12::layouts::Bounds {
+            top: 900.0,
+            left: 0.0,
+            bottom: 940.0,
+            right: 140.0,
+        },
+        ..Default::default()
+    };
+    l.objects.push(group);
+    let o = l.objects.iter_mut().find(|o| o.id == 100).unwrap();
+    (o.parent, o.bounds.top, o.bounds.bottom) = (Some(200), 5.0, 27.0);
+    let bytes = app.excel_bytes(false, Default::default()).unwrap();
+    let rows = engine::import::read_rows(engine::export::Format::Xlsx, &bytes).unwrap();
+    assert_eq!(rows[0], ["ClientName", "Size", "ClientId"]);
+}
+
 /// A new English file (M-D-Y, 12-hour) whose table Dates holds D (date),
 /// TS (timestamp) and T (time), shown by objects 100–102 with the default
 /// formats (« as entered »); one record `1/2/2003` (2 January),
@@ -4465,6 +4491,97 @@ fn saved_find_request_editor() {
     h.get_by_label("People::Name: [ a* ]");
 }
 
+/// FND-08 §2.3: the manager's *Dupliquer* and *Nouveau…*; *Annuler*
+/// removes what they made, *OK* keeps it.
+#[test]
+fn saved_finds_new_and_duplicate() {
+    let mut h = harness_for(people_app());
+    h.run_steps(3);
+    let name = people_field(&h, "Name");
+    {
+        let app = h.state_mut();
+        app.enter_find();
+        app.request = [(name, "a".to_string())].into_iter().collect();
+        app.perform_find();
+    }
+    h.run_steps(2);
+    let menu = |h: &mut Harness<'_, App>, fr, en| {
+        saved_finds_menu(h);
+        h.get_by_label(fr_en(fr, en)).click();
+        h.run_steps(3);
+    };
+    menu(
+        &mut h,
+        "Enregistrer la recherche active…",
+        "Save Current Find…",
+    );
+    h.get_by_label(browse::t("Save")).click();
+    h.run_steps(2);
+    let saved = |h: &Harness<'_, App>| -> Vec<(String, String)> {
+        let d = h.state().doc.as_ref().unwrap();
+        let f = fmstore::savedfinds::read_finds(d.file.bytes()).unwrap();
+        f.saved()
+            .map(|s| {
+                let c = s.requests[0].criteria[0].1.clone();
+                (s.name.clone().unwrap(), c)
+            })
+            .collect()
+    };
+    assert_eq!(saved(&h).len(), 1);
+    let copy = fr_en("a Copie", "a Copy");
+    for keep in [false, true] {
+        menu(
+            &mut h,
+            "Modifier les recherches enregistrées…",
+            "Edit Saved Finds…",
+        );
+        let id = {
+            let d = h.state().doc.as_ref().unwrap();
+            let f = fmstore::savedfinds::read_finds(d.file.bytes()).unwrap();
+            f.saved().next().unwrap().id
+        };
+        h.state_mut().m5.finds_manager.as_mut().unwrap().sel = Some(id);
+        h.run_steps(2);
+        h.get_by_label(browse::t("Duplicate")).click();
+        h.run_steps(3);
+        h.get_by_label(copy);
+        // New…: no request yet, so nothing to save.
+        h.get_by_label(browse::t("New…")).click();
+        h.run_steps(3);
+        assert_eq!(
+            h.state().m5.save_name.as_deref(),
+            Some(browse::t("New Saved Find"))
+        );
+        h.get_by_label(browse::t("Save")).click();
+        h.run_steps(2);
+        assert_eq!(saved(&h).len(), 2);
+        h.state_mut().m5.save_reqs = vec![fmstore::scripts::StoredRequest {
+            criteria: vec![(
+                fmstore::scripts::FieldRef {
+                    occurrence: h.state().layout_occurrence() & 0xFFF,
+                    field: name,
+                },
+                "z".into(),
+            )],
+            ..Default::default()
+        }];
+        h.run_steps(2);
+        h.get_by_label(browse::t("Save")).click();
+        h.run_steps(3);
+        assert_eq!(saved(&h).len(), 3);
+        let end = if keep { "OK" } else { "Cancel" };
+        h.get_all_by_label(browse::t(end)).last().unwrap().click();
+        h.run_steps(3);
+        assert!(h.state().m5.finds_manager.is_none());
+        let mut want = vec![("a".to_string(), "a".to_string())];
+        if keep {
+            want.push((copy.into(), "a".into()));
+            want.push((browse::t("New Saved Find").into(), "z".into()));
+        }
+        assert_eq!(saved(&h), want);
+    }
+}
+
 /// FND-08 v1.1 F23: Quick Find `a` then `b`; the magnifier's menu reads
 /// *Recherches récentes* (greyed), `b`, `a`, a separator, *Effacer les
 /// recherches récentes*. The quick finds are not recent finds (§2.2) and
@@ -4766,11 +4883,11 @@ fn open_files_are_not_replaced() {
         assert!(std::fs::read(&second).unwrap() == bytes);
     }
     // Nor do exported records, which FileMaker's format is offered for.
-    app.open_export();
-    let mut ex = app.m8.export.take().unwrap();
     for t in [&p, &second] {
+        app.open_export();
+        let ex = app.m8.export.take().unwrap();
         launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(t.clone()));
-        app.write_export(&ctx, &mut ex);
+        app.write_export(&ctx, ex);
         assert!(app.error.take().is_some(), "{}", t.display());
         assert!(std::fs::read(t).unwrap() == bytes);
     }
@@ -5499,7 +5616,7 @@ fn a_layout_without_access_shows_nothing() {
         assert!(n.accesskit_node().is_disabled(), "{off}");
     }
     let a = h.state_mut();
-    assert!(a.excel_bytes().is_none() && a.snapshot(&[]).is_none());
+    assert!(a.excel_bytes(false, Default::default()).is_none() && a.snapshot(&[]).is_none());
     a.quick_find("Ada");
     a.new_record();
     let n = a.doc.as_ref().unwrap().db.tables[0].records.len();

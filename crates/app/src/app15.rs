@@ -42,6 +42,9 @@ pub struct State {
     pub custom: [Option<[u8; 3]>; 16],
     pub mail: Option<Mail>,
     pub ddr: Option<crate::ddr::Dialog>,
+    pub xml: Option<crate::xml_ui::Dialog>,
+    /// Waits for the end of the frame ([`App::with_open_files`]).
+    pub(crate) with_files: Option<crate::leaving::Again>,
 }
 
 // ------------------------------------------------------------ the ruler
@@ -728,6 +731,7 @@ impl App {
         self.number_ui(ctx);
         self.mail_ui(ctx);
         self.ddr_ui(ctx);
+        self.xml_copy_ui(ctx);
     }
 
     /// Help › About BaseCraft… (§2.2): a box with no title, BaseCraft's

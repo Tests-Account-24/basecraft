@@ -149,6 +149,17 @@ pub fn t(key: &'static str) -> &'static str {
             "Total des enregistrements ignorés en raison d'erreurs :"
         }
         "Export Records…" => "Exporter des enregistrements…",
+        // IO-02 §2.1, §2.5 (🔸 the English).
+        "Excel Options" => "Options Excel",
+        "\"Save Records as Excel\" Options" => {
+            "\"Sauvegarder les enregistrements sous forme de fichier Excel\" Options"
+        }
+        EXCEL_NAMES => "Utiliser noms de rub. en noms de col. pour 1re ligne",
+        "Worksheet:" => "Feuille de calcul :",
+        "Subject:" => "Objet :",
+        "Author:" => "Auteur :",
+        "Save:" => "Enregistrer :",
+        "Records being browsed" => "Enregistrements en cours d'utilisation",
         "Specify Field Order for Export" => "Ordre d'exportation des rubriques",
         "Select and move fields to export. To group data, select the fields to group by before moving other fields." => {
             "Sélectionnez et déplacez les rubriques à exporter. Si vous souhaitez regrouper des données, sélectionnez les rubriques d'après lesquelles le regroupement sera effectué avant de déplacer les autres rubriques."
@@ -599,8 +610,26 @@ struct FolderDialog {
     options: fmstore::textio::FolderOptions,
 }
 
+pub(crate) const EXCEL_NAMES: &str = "Use field names as column names in first row";
+
+/// The *Options Excel* (IO-02 §2.1, §2.5), asked once the file is named.
+pub(crate) struct ExcelDialog {
+    /// What Export Records writes; `None`: Save Records as Excel.
+    export: Option<Export>,
+    /// The file chosen (empty in the browser, which asks when it is made).
+    path: std::path::PathBuf,
+    pub(crate) options: engine::export::Excel,
+    /// *Enregistrement actif* (Save Records as Excel).
+    current: bool,
+    /// *Définir…*: the text it gives, its calculation, the editor's
+    /// occurrence and search.
+    calc: Option<(usize, String, u32, String)>,
+}
+
 pub(crate) struct Export {
     format: Format,
+    /// The *Options Excel*.
+    excel: engine::export::Excel,
     /// Export order: (table occurrence, field).
     fields: Vec<(u32, u32)>,
     /// Field selected in the left list.
@@ -694,6 +723,7 @@ pub struct Dialogs {
     xml: Option<XmlDialog>,
     odbc: Option<OdbcDialog>,
     pub(crate) export: Option<Export>,
+    pub(crate) excel: Option<ExcelDialog>,
     /// Omit Multiple's count; whether it was selected on opening.
     pub(crate) omit: Option<(String, bool)>,
     confirm: Option<Confirm>,
@@ -1455,6 +1485,7 @@ impl App {
         let group = vec![false; self.current_sort().len()];
         self.m8.export = Some(Export {
             format: Format::Csv,
+            excel: Default::default(),
             fields: Vec::new(),
             pick: None,
             to,
@@ -2311,15 +2342,13 @@ impl App {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn write_export(&mut self, ctx: &egui::Context, ex: &mut Export) {
-        if let Some((name, bytes)) = self.export_bytes(ex) {
-            save_bytes(ctx, name, extension(ex.format), bytes, &mut self.error);
-        }
+    fn write_export(&mut self, ctx: &egui::Context, ex: Export) {
+        self.export_to(ctx, ex, Default::default());
     }
 
     /// The save dialog offers every type; the file's extension picks it.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn write_export(&mut self, _ctx: &egui::Context, ex: &mut Export) {
+    pub(crate) fn write_export(&mut self, ctx: &egui::Context, mut ex: Export) {
         let name = self.doc.as_ref().map_or(String::new(), |d| d.name.clone());
         let mut dlg = rfd::FileDialog::new().set_file_name(format!("{name}.csv"));
         for f in EXPORT_FORMATS {
@@ -2339,10 +2368,162 @@ impl App {
             self.error = Some(crate::windows::open_already(&p));
             return;
         }
-        if let Some((_, bytes)) = self.export_bytes(ex)
-            && let Err(e) = fmstore::session::write_atomic(&p, &bytes)
+        self.export_to(ctx, ex, p);
+    }
+
+    /// Writes the export to `path`, an Excel file once its options are
+    /// given.
+    fn export_to(&mut self, ctx: &egui::Context, ex: Export, path: std::path::PathBuf) {
+        if ex.format == Format::Xlsx {
+            return self.ask_excel(Some(ex), path);
+        }
+        let file = self.export_bytes(&ex);
+        self.write_output_file(ctx, file, &path);
+    }
+
+    pub(crate) fn ask_excel(&mut self, export: Option<Export>, path: std::path::PathBuf) {
+        self.m8.excel = Some(ExcelDialog {
+            export,
+            path,
+            options: Default::default(),
+            current: false,
+            calc: None,
+        });
+    }
+
+    /// Writes `file` (its default name and contents) to `path`; in the
+    /// browser it is downloaded.
+    fn write_output_file(
+        &mut self,
+        ctx: &egui::Context,
+        file: Option<(String, Vec<u8>)>,
+        path: &std::path::Path,
+    ) {
+        let Some((name, bytes)) = file else { return };
+        #[cfg(not(target_arch = "wasm32"))]
         {
-            self.error = Some(e.to_string());
+            let _ = (ctx, name);
+            if let Err(e) = fmstore::session::write_atomic(path, &bytes) {
+                self.error = Some(e.to_string());
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = path;
+            let ext = name.rsplit('.').next().unwrap_or_default().to_string();
+            save_bytes(ctx, name, &ext, bytes, &mut self.error);
+        }
+    }
+
+    /// *Options Excel* (IO-02 §2.1; §2.5 with *Enregistrer :*). A text is
+    /// typed, or calculated for the current record with *Définir…*.
+    /// ponytail: no VIS sheet, the rectangles are BaseCraft's.
+    fn excel_ui(&mut self, ctx: &egui::Context) {
+        use crate::wpf::{self, INK, at};
+        let Some(mut x) = self.m8.excel.take() else {
+            return;
+        };
+        let record = self.current_record();
+        let (to, table) = (self.occ().map_or(0, |o| o.0), self.table().unwrap_or(0));
+        let db = self.doc.as_ref().map(|d| &d.db);
+        let layout = x.export.is_none();
+        let title = match layout {
+            true => t("\"Save Records as Excel\" Options"),
+            false => t("Excel Options"),
+        };
+        let top = if layout { 90.0 } else { 42.0 };
+        let mut done = None;
+        let size = [480.0, top + 146.0];
+        let shut = wpf::dialog(ctx, "m8_excel", title, size, |ui| {
+            let o = wpf::origin(ui);
+            if layout {
+                wpf::text(ui, o, 17.0, 42.0, t("Save:"), INK);
+                for (y, current, s) in [
+                    (42.0, false, t("Records being browsed")),
+                    (62.0, true, t("Current record")),
+                ] {
+                    if wpf::radio(ui, o, 130.0, y, s, x.current == current, true) {
+                        x.current = current;
+                    }
+                }
+            }
+            let names = &mut x.options.names_row;
+            wpf::check(ui, o, 17.0, top, t(EXCEL_NAMES), names, true);
+            let labels = ["Worksheet:", "Title:", "Subject:", "Author:"];
+            for (i, label) in labels.into_iter().enumerate() {
+                let y = top + 24.0 + 28.0 * i as f32;
+                wpf::text_right(ui, o, 124.0, y + 4.0, t(label));
+                let v = match i {
+                    0 => &mut x.options.sheet,
+                    1 => &mut x.options.title,
+                    2 => &mut x.options.subject,
+                    _ => &mut x.options.author,
+                };
+                wpf::text_box(ui, at(o, [130.0, y, 240.0, 22.0]), v, t(label), true);
+                let r = at(o, [380.0, y, 85.0, 22.0]);
+                ui.push_id(i, |ui| {
+                    if wpf::button(ui, r, t("Specify..."), true, false).clicked() {
+                        // What is typed, as a text of the calculation.
+                        let v = v.replace('\\', "\\\\").replace('"', "\\\"");
+                        let c = if v.is_empty() { v } else { format!("\"{v}\"") };
+                        x.calc = Some((i, c, to, String::new()));
+                    }
+                });
+            }
+            let y = top + 143.0;
+            if wpf::button(ui, at(o, [302.0, y, 78.0, 22.0]), "OK", true, true).clicked() {
+                done = Some(true);
+            }
+            let r = at(o, [387.0, y, 78.0, 22.0]);
+            if wpf::button(ui, r, t("Cancel"), true, false).clicked() {
+                done = Some(false);
+            }
+        });
+        // The calculation, over this dialog.
+        if let (Some((i, calc, occ, search)), Some(db)) = (x.calc.as_mut(), db) {
+            let mut ok = false;
+            let title = crate::tr("Specify Calculation");
+            let shut = wpf::dialog(ctx, "m8_excel_calc", title, [660.0, 420.0], |ui| {
+                egui::Frame::NONE.inner_margin(10).show(ui, |ui| {
+                    crate::workspace::calc_editor(ui, db, occ, search, calc);
+                    ok = ui.button("OK").clicked();
+                });
+            });
+            if ok {
+                let v = match calc.trim() {
+                    "" => String::new(),
+                    c => engine::stored_text(&db.eval_source(c, table, to, record), &db.locale),
+                };
+                match i {
+                    0 => x.options.sheet = v,
+                    1 => x.options.title = v,
+                    2 => x.options.subject = v,
+                    _ => x.options.author = v,
+                }
+            }
+            if ok || shut {
+                x.calc = None;
+            }
+            done = None;
+        } else if shut {
+            done = Some(false);
+        }
+        match done {
+            None => self.m8.excel = Some(x),
+            Some(false) => {}
+            Some(true) => {
+                let file = match x.export {
+                    Some(mut ex) => {
+                        ex.excel = x.options;
+                        self.export_bytes(&ex)
+                    }
+                    None => self.excel_bytes(x.current, x.options).map(|b| {
+                        let name = self.doc.as_ref().map_or("", |d| d.name.as_str());
+                        (format!("{name}.xlsx"), b)
+                    }),
+                };
+                self.write_output_file(ctx, file, &x.path);
+            }
         }
     }
 
@@ -2384,7 +2565,7 @@ impl App {
             .map(|((f, _), _)| *f)
             .collect();
         let file_name = format!("{}.fmp12", d.name);
-        let bytes = engine::export::Export {
+        let out = engine::export::Export {
             db: &d.db,
             to: ex.to,
             found: &found,
@@ -2394,8 +2575,11 @@ impl App {
             group_by: &group,
             charset: ex.charset,
             layout: Some(ex.layout),
-        }
-        .write(ex.format);
+        };
+        let bytes = match ex.format {
+            Format::Xlsx => Ok(out.xlsx(&ex.excel)),
+            f => out.write(f),
+        };
         match bytes {
             Ok(b) => Some((format!("{}.{}", d.name, extension(ex.format)), b)),
             Err(e) => {
@@ -2421,6 +2605,7 @@ impl App {
         self.xml_ui(ctx);
         self.odbc_ui(ctx);
         self.export_ui(ctx);
+        self.excel_ui(ctx);
     }
 
     /// Records menu shortcuts (Browse mode), in the window that has the keyboard.
@@ -3954,7 +4139,7 @@ définitivement le contenu de la rubrique \"{name}\"?"
         match done {
             None => self.m8.export = Some(ex),
             Some(false) => {}
-            Some(true) => self.write_export(ctx, &mut ex),
+            Some(true) => self.write_export(ctx, ex),
         }
     }
 }
@@ -4381,6 +4566,7 @@ impl App {
             || m.xml.is_some()
             || m.odbc.is_some()
             || m.export.is_some()
+            || m.excel.is_some()
             || m.omit.is_some()
             || m.confirm.is_some()
     }

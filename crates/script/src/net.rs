@@ -129,6 +129,7 @@ mod native {
                         &format!("{w}.fmp12"),
                         s.options & DETAILS != 0,
                         s.options & BINARY != 0,
+                        &[],
                     )
                     .map_err(|_| invalid)?;
                     self.save(host, s, &format!("{w}.xml"), xml.as_bytes())

@@ -872,10 +872,16 @@ impl Engine {
                     None => Err(error::USER_CANCELED),
                 }
             })(),
-            SAVE_AS_EXCEL => ui(UiRequest::SaveExcel {
-                path: stored_path(p),
-                dialog,
-            }),
+            // IO-02 §2.5: 🔸 title, subject and author in 2–4.
+            SAVE_AS_EXCEL => match self.excel_options(host, frame, p, [0, 2, 3, 4]) {
+                Ok(excel) => ui(UiRequest::SaveExcel {
+                    path: stored_path(p),
+                    dialog,
+                    current: p.byte(1) == Some(2),
+                    excel,
+                }),
+                Err(e) => Err(e),
+            },
             // Miscellaneous.
             OPEN_URL => (|| {
                 let url = match p.calc(0) {
