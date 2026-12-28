@@ -887,12 +887,25 @@ impl Database {
                 (*t, several.then(|| o.now.known(*t)))
             };
             let known: BTreeMap<u32, _> = at.keys().map(known).collect();
-            for (t, id) in o.open.keys() {
+            // A copy to try new records' serials on commit in.
+            // ponytail: a refused number is not used up there, so the next
+            // commit tries it again; give it in `now` if that is met.
+            let mut trial: Option<Database> = None;
+            for ((t, id), open) in &o.open {
                 let Some(&r) = at.get(t).and_then(|at| at.get(id)) else {
                     continue;
                 };
                 let known = known.get(t).and_then(Option::as_ref);
-                let errs = o.now.validate_with(*t, r, entry, known);
+                let serial = |f: &crate::Field| f.def.store_options().serial_on_commit();
+                let new = open.created
+                    && open.auto
+                    && (o.now.table(*t)).is_some_and(|t| t.fields.iter().any(serial));
+                let errs = match new {
+                    true => trial
+                        .get_or_insert_with(|| o.now.clone())
+                        .validate_commit(*t, r, true, entry),
+                    false => o.now.validate_with(*t, r, entry, known),
+                };
                 out.extend(errs.into_iter().map(|e| (external_id(s, *t), r, e)));
             }
         }

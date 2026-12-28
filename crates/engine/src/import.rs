@@ -463,10 +463,16 @@ pub struct Report {
     pub updated: Vec<u32>,
     /// Rows not imported (no match, no room, or failed validation).
     pub skipped: usize,
+    /// Records that failed validation and were not updated ([`NOT_UPDATED`]).
+    pub not_updated: usize,
     pub errors: Vec<RowError>,
     /// Indexes of the imported records: the found set FileMaker shows after an import.
     pub found: Vec<usize>,
 }
+
+/// `Get ( LastError )` after an import that left records as they were:
+/// they failed validation (SCH-03 v1.6.1 §2.10, O67; 🔸 the code's meaning).
+pub const NOT_UPDATED: u32 = 729;
 
 /// The refusal of a source value the file has no key for.
 pub const TOO_MANY_REPETITIONS: &str = "A source value has more than 32000 repetitions, more than a file can store: nothing is imported.";
@@ -779,26 +785,41 @@ fn import_rows(
             if opts.auto_enter {
                 // What reads the imported fields follows, as FileMaker does.
                 let changed: Vec<u32> = values.iter().map(|(f, _, _)| *f).collect();
-                let over = !matches!(opts.mode, Mode::Update { .. });
-                let how = if new {
-                    Enter::Imported { over }
-                } else {
-                    Enter::Set
-                };
+                let how = if new { Enter::Imported } else { Enter::Updated };
                 db.auto_enter(table, r, &changed, how);
                 if !new {
                     db.touch(table, r);
                 }
             }
+            // The row's serials on commit, over the value imported and
+            // before validation (REC-06 v1.5 §2.1b). 🔸 A refused row gives
+            // them back, unless the number itself is refused.
+            let next = (new && opts.auto_enter).then(|| {
+                let next = db.tables[ti].next_serials();
+                db.assign_serials(table, r, crate::When::Commit);
+                next
+            });
             // Stored calculations follow the values imported (CAL-03).
             let keys = crate::stored::changed_keys(&before, &db.tables[ti].records[r].values);
             db.recalc(table, r, &keys);
             let old = (!new).then_some(&before);
             known.moved(old, Some(&db.tables[ti].records[r].values));
             db.release(table, r);
-            let mut rejected = false;
+            let (mut rejected, mut used) = (false, false);
             for e in db.validate_known(table, r, &known) {
+                // §2.1b: a required serial field left empty, its auto-enter
+                // options off, does not refuse the row. 🔸 Not observed for
+                // other fields.
+                // ponytail: into another file's table the row is still left
+                // out, as that file's validation would refuse all of them.
+                let serial = db.tables[ti].field(e.field);
+                let serial = serial.is_some_and(|f| f.def.auto_serial());
+                let off = !opts.auto_enter || opts.auto_off.contains(&e.field);
+                if new && off && serial && e.rule == Rule::NotEmpty && from.is_none() {
+                    continue;
+                }
                 rejected |= e.always;
+                used |= e.always && serial && !off;
                 report.errors.push(RowError {
                     row: line,
                     field: e.field,
@@ -811,27 +832,14 @@ fn import_rows(
                 known.moved(Some(&db.tables[ti].records[r].values), old);
                 if new {
                     db.tables[ti].records.remove(r);
+                    if let Some(next) = next.filter(|_| !used) {
+                        db.tables[ti].restore_serials(next);
+                    }
                 } else {
+                    report.not_updated += 1;
                     db.tables[ti].records[r].values = before;
                 }
                 continue;
-            }
-            // The row is committed: its on-commit serials (REC-06 §2.1).
-            // 🔸 An imported field keeps its source value, as with a serial
-            // on creation: the number is used up, not written.
-            if new && opts.auto_enter {
-                let was = db.tables[ti].records[r].values.clone();
-                db.assign_serials(table, r, crate::When::Commit);
-                let vals = &mut db.tables[ti].records[r].values;
-                for (f, _, _) in &values {
-                    match was.get(f) {
-                        Some(v) => vals.insert(*f, v.clone()),
-                        None => vals.remove(f),
-                    };
-                }
-                let keys = crate::stored::changed_keys(&was, &db.tables[ti].records[r].values);
-                db.recalc(table, r, &keys);
-                known.moved(Some(&was), Some(&db.tables[ti].records[r].values));
             }
             // A lookup or an auto-enter calculation may write a match field.
             if let Some(at) = place.get(&r) {
@@ -1069,8 +1077,8 @@ B,Oslo
         import(&mut db, T, &[], rows, &opts(Format::Csv, Mode::Add)).unwrap();
         let got = |r: usize| db.tables[0].records[r].values[&AMOUNT].clone();
         assert_eq!((got(7), got(8)), ("43".into(), "44".into()));
-        // An imported value stays, in an added record and in a remaining
-        // one of an update.
+        // Over the value imported (REC-06 v1.5 §2.1b), in an added record
+        // and in a remaining one of an update.
         let rows = read_rows(
             Format::Csv,
             b"Name,Amount
@@ -1093,7 +1101,7 @@ E,503
         };
         import(&mut db, T, &[9, 10], rows, &opts(Format::Csv, update)).unwrap();
         let got = |r: usize| db.tables[0].records[r].values[&AMOUNT].as_str();
-        assert_eq!([got(9), got(10), got(11)], ["501", "502", "503"]);
+        assert_eq!([got(9), got(10), got(11)], ["45", "46", "47"]);
     }
 
     #[test]

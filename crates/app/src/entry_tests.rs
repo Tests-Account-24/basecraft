@@ -517,12 +517,22 @@ fn revert_removes_a_new_record() {
 #[test]
 fn portal_lines_commit_and_revert_with_their_parent() {
     let mut h = run(bills(2, 1, 3));
-    // A new line: its serial on commit.
+    // A new line: its serial on commit, given before the validation: « not
+    // empty » does not refuse it (REC-06 v1.5 §2.1b).
+    let not_empty = |h: &mut Harness<'static, App>, on: bool| {
+        let db = &mut h.state_mut().doc.as_mut().unwrap().db;
+        let t = db.tables.iter_mut().find(|t| t.name == "Lines").unwrap();
+        let f = t.fields.iter_mut().find(|f| f.name == "Ser").unwrap();
+        f.def.options[15] = f.def.options[15] & !8 | u8::from(on) << 3;
+        assert_eq!(f.def.validation().not_empty, on);
+    };
+    not_empty(&mut h, true);
     enter(&mut h, 111, 1);
     typed(&mut h, "New");
     assert_eq!(values(&h, "Lines", "Ser"), ["", ""]);
     ctrl(&mut h, Key::ArrowDown);
     assert_eq!(values(&h, "Lines", "Ser"), ["", "7"], "the new line only");
+    not_empty(&mut h, false);
     ctrl(&mut h, Key::ArrowUp);
     // An invalid value in a line keeps the record.
     enter(&mut h, 111, 0);

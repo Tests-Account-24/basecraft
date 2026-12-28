@@ -351,7 +351,7 @@ impl App {
         let row = ctx.data(|d| d.get_temp::<Left>(v)).and_then(|l| l.2);
         let own = self.current_record();
         let at = self.field_owner(own, o, row);
-        let Some(d) = self.doc.as_ref() else {
+        let Some(d) = self.doc.as_mut() else {
             return true;
         };
         let l = d.layouts.get(self.layout);
@@ -359,7 +359,8 @@ impl App {
         let (Some((_, f, _)), Some((t, r))) = (field, at) else {
             return true;
         };
-        let mut errs = d.db.validate(t, r);
+        let new = self.created == Some((t, r));
+        let mut errs = d.db.validate_commit(t, r, new, true);
         errs.retain(|e| e.field == f as u32 && e.rule != engine::Rule::Calculation);
         if errs.is_empty() {
             return true;
@@ -532,7 +533,7 @@ impl App {
             if let Some(x) = d.db.table_mut(t, r).and_then(|t| t.records.get_mut(r)) {
                 copy_values(x, &p.typed, &keys);
             }
-            if d.db.validate(t, r).is_empty() {
+            if d.db.validate_commit(t, r, p.new, true).is_empty() {
                 match p.new {
                     true => d.db.assign_serials(t, r, engine::When::Commit),
                     false => d.db.commit_record(t, r),

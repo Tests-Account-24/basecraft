@@ -1243,10 +1243,12 @@ impl App {
         let Some(d) = self.doc.as_mut() else {
             return true;
         };
-        let own = std::iter::once((t, r)).chain(lines.iter().map(|l| (l.0, l.1)));
+        let new = self.created == Some((t, r));
+        let own = std::iter::once((t, r, new)).chain(lines);
         let mut errs: Vec<(u32, usize, engine::Invalid)> = Vec::new();
-        for (t, r) in own {
-            errs.extend(d.db.validate(t, r).into_iter().map(|e| (t, r, e)));
+        for (t, r, new) in own {
+            let found = d.db.validate_commit(t, r, new, true);
+            errs.extend(found.into_iter().map(|e| (t, r, e)));
         }
         errs.extend(d.db.validate_foreign(true));
         if errs.is_empty() {

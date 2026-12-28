@@ -958,7 +958,8 @@ fn the_index_lists_the_files_formats() {
 /// SCH-03 v1.6 §2.10's tables on disk: Clients (1 Dupont, 2 Martin, 3 with
 /// no Nom) and Factures, on whose layout the window is: ClientId, Montant,
 /// Total, Lk (lookup of Nom), cR (`ClientId & "|x"`, replacing), No (a
-/// serial number). The host, the ids of Factures and its occurrence, and
+/// serial number), then REC-06 v1.5 §2.1b's serials on commit, not empty:
+/// sC from 100 and sA from 200, always validated, no override. The host, the ids of Factures and its occurrence, and
 /// its fields' ids in that order.
 fn factures(name: &str) -> (FileHost, u32, u32, Vec<u32>) {
     use fmp12::schema::{Lookup, NoMatch};
@@ -999,7 +1000,17 @@ fn factures(name: &str) -> (FileHost, u32, u32, Vec<u32>) {
     cr.auto_enter.replace_existing = true;
     let mut no = text("No");
     no.auto_enter.serial = Some("1".into());
-    for s in [lk, cr, no] {
+    let on_commit = |name: &str, next: &str, always: bool| {
+        let mut s = text(name);
+        s.auto_enter.serial = Some(next.into());
+        s.auto_enter.serial_on_commit = true;
+        s.validation.not_empty = true;
+        s.validation.always = always;
+        s.validation.allow_override = !always;
+        s
+    };
+    let (sc, sa) = (on_commit("sC", "100", false), on_commit("sA", "200", true));
+    for s in [lk, cr, no, sc, sa] {
         f.push(db.add_field(&mut file, t, &s).unwrap());
     }
     for (i, n) in [("1", "Dupont"), ("2", "Martin"), ("3", "")] {
@@ -1017,20 +1028,20 @@ fn factures(name: &str) -> (FileHost, u32, u32, Vec<u32>) {
     (h, t, to, f)
 }
 
-/// Import Records of `path`, no dialog, *Ajouter*: root key 134 `kind`,
-/// `options` ([`crate::io::import_opt`]), entries `(field, kind)` and, if
+/// Import Records of `path`, no dialog: root key 134 `kind`, the method
+/// (0 *Ajouter*, 2 *Mettre à jour*) and `options` ([`crate::io::import_opt`]), entries `(field, kind)` and, if
 /// given, each one's `FieldOptions`.
 fn import_order(
     path: &str,
     (arg, kind): (u16, &[u8]),
     to: u32,
-    options: u8,
+    (method, options): (u8, u8),
     map: &[(u32, u8)],
     field_options: Option<&[u8]>,
 ) -> Step {
     let mut s = st(35, SILENT, arg, Some(path), None, &[]);
     let mut b = vec![4, 3, 0xD0, 0, (to - 128) as u8];
-    b.extend([0, options, 5, 0, map.len() as u8]);
+    b.extend([method, options, 5, 0, map.len() as u8]);
     for &(f, k) in map {
         b.extend([2, 1, f as u8, k]);
     }
@@ -1074,7 +1085,7 @@ fn import_factures(mapped: bool, general: u8, auto: Option<u8>) -> (Vec<String>,
     let map = [(f[0], 0), (f[3], skip), (f[4], skip), (f[5], 1)];
     let auto = auto.map(|a| [0, a, a, a]);
     let auto = auto.as_ref().map(|a| &a[..]);
-    let s = import_order("file:in.csv", CSV, to, general, &map, auto);
+    let s = import_order("file:in.csv", CSV, to, (0, general), &map, auto);
     assert_eq!(run(&mut Engine::new(Vec::new()), &mut h, s), 0);
     let serial = h.h.db.table(t).unwrap().field(f[5]).unwrap();
     let next = serial.def.serial_next.clone();
@@ -1155,7 +1166,7 @@ fn import_mapping_is_by_position() {
             &format!("file:{file}"),
             kind,
             to,
-            options,
+            (0, options),
             &map,
             Some(&[0; 5]),
         );
@@ -1169,4 +1180,130 @@ fn import_mapping_is_by_position() {
     let by_name = crate::io::import_opt::MATCH_NAMES;
     let moved = ["cR", "Total", "Lk", "other", "ClientId"];
     assert_eq!(import(&moved, true, by_name), "vClientId,,,vLk,vcR");
+}
+
+/// The next serial number of each of `fields`.
+fn next_serials(h: &FileHost, t: u32, fields: &[u32]) -> String {
+    let t = h.h.db.table(t).unwrap();
+    let next = |f: &u32| t.field(*f).unwrap().def.serial_next.clone();
+    fields.iter().map(next).collect::<Vec<_>>().join(",")
+}
+
+/// REC-06 v1.5 §2.1b (S52, S53): with its auto-enter options on, a serial
+/// on commit replaces the value imported and one on creation does not, not
+/// even an empty one; off, the values stay and no number is used, and a
+/// required one left empty refuses nothing.
+#[test]
+fn import_with_serials() {
+    for auto in [2, 0] {
+        let (mut h, t, to, f) = factures(&format!("serials-{auto}"));
+        let dir = h.disk.folder.clone().unwrap();
+        std::fs::write(dir.join("in.csv"), "7001,7002,7003\r\n,,\r\n").unwrap();
+        let map = [(f[6], 0), (f[7], 0), (f[5], 0)];
+        let s = import_order("file:in.csv", CSV, to, (0, 0), &map, Some(&[auto; 3]));
+        assert_eq!(run(&mut Engine::new(Vec::new()), &mut h, s), 0);
+        let of = [f[6], f[7], f[5]];
+        let got = (found_rows(&h, t, &of), next_serials(&h, t, &of));
+        let (rows, next) = match auto {
+            2 => (["100,200,7003", "101,201,"], "102,202,3"),
+            _ => (["7001,7002,7003", ",,"], "100,200,1"),
+        };
+        assert_eq!(got, (rows.map(String::from).to_vec(), next.into()));
+    }
+}
+
+/// SCH-03 v1.6.1 §2.10 (O65–O67): *Update matching* performs the
+/// auto-enter options of the records it updates too, mapped or not, but
+/// gives them no serial number; a record that fails validation stays as it
+/// was, for error 729, and the other rows go on.
+#[test]
+fn import_update_matching_performs_auto_enter() {
+    use crate::io::import_opt::ADD_REMAINING;
+    let update = |mapped: bool, auto: u8, old: bool| {
+        let (mut h, t, to, f) = factures(&format!("update-{mapped}-{auto}-{old}"));
+        for (i, montant) in ["10", "20", "30"].into_iter().enumerate() {
+            let r = h.h.db.new_record(t).unwrap();
+            let v = [(f[0], "2".into()), (f[1], montant.into())];
+            h.h.db.set_values(t, r, &v);
+            // The last one is older than its required serial number.
+            if i < 2 {
+                h.h.db.assign_serials(t, r, engine::When::Commit);
+            }
+        }
+        h.h.win.found = vec![0, 1, 2].into();
+        let dir = h.disk.folder.clone().unwrap();
+        let mut csv = "1,10,W1,WC1\r\n".to_string();
+        if old {
+            csv += "1,30,W3,WC3\r\n";
+        }
+        csv += "2,99,W4,WC4\r\n";
+        std::fs::write(dir.join("in.csv"), csv).unwrap();
+        let skip = u8::from(!mapped);
+        let map = [
+            (f[0], 0),
+            (f[1], 2),
+            (f[3], skip),
+            (f[4], skip),
+            (f[5], 1),
+            (f[6], 1),
+            (f[7], 1),
+        ];
+        let on = [0, 0, auto, auto, auto, auto, auto];
+        let opt = (2, ADD_REMAINING);
+        let s = import_order("file:in.csv", CSV, to, opt, &map, Some(&on));
+        let code = run(&mut Engine::new(Vec::new()), &mut h, s);
+        let imported = h.h.win.found.to_vec();
+        h.h.win.found = vec![0, 1, 2, 3].into();
+        let all = [f[0], f[1], f[3], f[4], f[5], f[6], f[7]];
+        (code, imported, found_rows(&h, t, &all))
+    };
+    let kept = ["2,20,Martin,2|x,2,101,201", "2,30,Martin,2|x,3,,"];
+    for mapped in [true, false] {
+        for (old, code) in [(true, 729), (false, 0)] {
+            let (first, last) = ("1,10,Dupont,1|x,1,100,200", "2,99,Martin,2|x,4,102,202");
+            let rows = [first, kept[0], kept[1], last].map(String::from).to_vec();
+            assert_eq!(update(mapped, 2, old), (code, vec![0, 3], rows));
+        }
+    }
+    // Off: as imported.
+    let (first, last) = ("1,10,W1,WC1,1,100,200", "2,99,W4,WC4,,,");
+    let rows = [first, kept[0], kept[1], last].map(String::from).to_vec();
+    assert_eq!(update(true, 0, false), (0, vec![0, 3], rows));
+}
+
+/// REC-06 v1.5 §2.1b (S50): a serial on commit is given before validation,
+/// from a script or the Data API: « not empty » does not refuse it. 🔸 One
+/// that is taken is refused and used up, so that the next commit passes.
+#[test]
+fn commit_gives_serials_before_validation() {
+    let (mut h, t, _, f) = factures("commit");
+    let mut e = Engine::new(Vec::new());
+    let of = [f[6], f[7]];
+    assert_eq!(run(&mut e, &mut h, plain(id::NEW_RECORD)), 0);
+    assert_eq!(run(&mut e, &mut h, plain(id::COMMIT)), 0);
+    let row = |h: &FileHost, r: usize| {
+        let vals = &h.h.db.table(t).unwrap().records[r].values;
+        of.map(|f| vals.get(&f).cloned().unwrap_or_default())
+            .join(",")
+    };
+    assert_eq!(row(&h, 0), "100,200");
+    assert_eq!(next_serials(&h, t, &of), "101,201");
+    let req = r#"{"action":"create","layouts":"Factures","fieldData":{"Total":"x"}}"#;
+    let done = crate::net::dataapi::execute(&mut Engine::new(Vec::new()), &mut h, "Clients", req);
+    assert_eq!(done.0, 0, "{}", done.1);
+    assert_eq!(row(&h, 1), "101,201");
+    // sA is unique, and its next number taken.
+    let table = h.h.db.tables.iter_mut().find(|x| x.id == t).unwrap();
+    let sa = table.fields.iter_mut().find(|x| x.id == f[7]).unwrap();
+    sa.def.options[15] |= 0x10;
+    assert!(sa.def.validation().unique);
+    sa.def.serial_next = "201".into();
+    assert_eq!(run(&mut e, &mut h, plain(id::NEW_RECORD)), 0);
+    assert_eq!(run(&mut e, &mut h, plain(id::COMMIT)), 504);
+    assert_eq!(
+        (row(&h, 2), next_serials(&h, t, &of)),
+        (",".into(), "103,202".into())
+    );
+    assert_eq!(run(&mut e, &mut h, plain(id::COMMIT)), 0);
+    assert_eq!(row(&h, 2), "103,202");
 }

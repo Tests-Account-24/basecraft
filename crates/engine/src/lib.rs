@@ -137,10 +137,12 @@ pub(crate) enum Enter {
     /// A lookup was asked for again on a match field.
     Relookup,
     /// An import gave a new record its values: what was calculated on
-    /// the empty record is calculated again. `over`: a replacing
-    /// calculation wins over the value imported (SCH-03 §2.10; 🔸 not for
-    /// the rows *Update matching* adds, not observed).
-    Imported { over: bool },
+    /// the empty record is calculated again, a replacing calculation over
+    /// the value imported (SCH-03 §2.10).
+    Imported,
+    /// An import updated a record: as [`Self::Set`], a replacing
+    /// calculation over the value imported (SCH-03 v1.6.1).
+    Updated,
     /// A duplicated record: the fields that are the copy's own.
     Copied,
 }
@@ -282,6 +284,18 @@ fn write_globals(
 }
 
 impl Table {
+    /// Every field's next serial number, for [`Self::restore_serials`].
+    pub(crate) fn next_serials(&self) -> Vec<String> {
+        let next = |f: &Field| f.def.serial_next.clone();
+        self.fields.iter().map(next).collect()
+    }
+
+    pub(crate) fn restore_serials(&mut self, next: Vec<String>) {
+        for (f, n) in self.fields.iter_mut().zip(next) {
+            f.def.serial_next = n;
+        }
+    }
+
     /// Whether value key `key` is a global field's (REC-02).
     pub fn is_global(&self, key: u32) -> bool {
         let f = split_rep_key(key).0;
@@ -2627,7 +2641,9 @@ impl Database {
                 ids.any(|i| dirty.contains(i) && !(how == Enter::Relookup && set.contains(i)))
             };
             let imported = set.contains(&f.id);
-            let over = how == Enter::Imported { over: true } && f.def.auto_overwrite();
+            let over = matches!(how, Enter::Imported | Enter::Updated) && f.def.auto_overwrite();
+            // `Self` is the value imported.
+            let hit_self = imported && a.reads_self;
             let calc = f.auto_calc.is_some()
                 && (!imported || over)
                 && match how {
@@ -2635,7 +2651,10 @@ impl Database {
                     Enter::Set | Enter::Relookup => {
                         hit(&a.reads) && (f.def.auto_overwrite() || was.is_none())
                     }
-                    Enter::Imported { .. } => hit(&a.reads) || imported && a.reads_self,
+                    Enter::Imported => hit(&a.reads) || hit_self,
+                    Enter::Updated => {
+                        (hit(&a.reads) || hit_self) && (f.def.auto_overwrite() || was.is_none())
+                    }
                     Enter::Copied => hit(&a.reads) || f.def.auto_overwrite(),
                 };
             if calc && let Some(v) = self.auto_calc_value(table, record, &f, &a.refs) {
@@ -3204,6 +3223,45 @@ impl Database {
     /// The first failing field (by field id) is the error FileMaker reports.
     pub fn validate_script(&self, table: u32, record: usize) -> Vec<Invalid> {
         self.validate_with(table, record, false, None)
+    }
+
+    /// The validation the commit of a record makes: [`Database::validate`]
+    /// after data entry (`entry`), else [`Database::validate_script`]. A
+    /// `new` one is checked with the serial numbers on commit it is about to
+    /// take (REC-06 v1.5 §2.1b); they are given and used up by
+    /// [`Database::assign_serials`], once nothing fails. 🔸 A number that is
+    /// refused itself (it is taken) is used up: the next commit tries
+    /// another.
+    pub fn validate_commit(
+        &mut self,
+        table: u32,
+        record: usize,
+        new: bool,
+        entry: bool,
+    ) -> Vec<Invalid> {
+        let on_commit = |f: &Field| f.def.store_options().serial_on_commit();
+        let t = self.tables.iter().find(|t| t.id == table);
+        let kept = t
+            .filter(|t| new && t.fields.iter().any(on_commit))
+            .and_then(|t| Some((t.records.get(record)?.values.clone(), t.next_serials())));
+        let Some((values, next)) = kept else {
+            return self.validate_with(table, record, entry, None);
+        };
+        let open = self.access.open.clone();
+        self.assign_serials(table, record, When::Commit);
+        // What the account made it may still read.
+        self.access.open = open;
+        let out = self.validate_with(table, record, entry, None);
+        if let Some(t) = self.tables.iter_mut().find(|t| t.id == table) {
+            let refused = |e: &Invalid| t.field(e.field).is_some_and(on_commit);
+            if !out.iter().any(refused) {
+                t.restore_serials(next);
+            }
+            if let Some(r) = t.records.get_mut(record) {
+                r.values = values;
+            }
+        }
+        out
     }
 
     /// [`Database::validate`] with [`Database::known`] kept up to date.

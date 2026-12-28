@@ -1153,7 +1153,7 @@ impl App {
         }
         for (t, i, new) in self.open_lines() {
             let Some(d) = self.doc.as_mut() else { return };
-            if !d.db.validate(t, i).is_empty() {
+            if !d.db.validate_commit(t, i, new, true).is_empty() {
                 continue;
             }
             if new {
@@ -3838,6 +3838,13 @@ définitivement le contenu de la rubrique \"{name}\"?"
             crate::chrome::line(ui, at(o, [472.0, 398.0, 1.0, 130.0]), rgb(0xD5DFE5));
             reread |= source_options(ui, o, &mut imp);
             let s = t("Perform auto-enter options while importing");
+            // The caption runs under the gear button: cut at its edge.
+            // Drawn first: a click on it is the check box's.
+            let clip = ui.clip_rect().intersect(at(o, [0.0, 0.0, 913.0, 600.0]));
+            let mut cap =
+                ui.new_child(egui::UiBuilder::new().max_rect(at(o, [507.0, 402.0, 431.0, 15.0])));
+            cap.set_clip_rect(clip);
+            wpf::text_in(&cap, at(o, [507.0, 402.0, 431.0, 15.0]), s, s, INK);
             wpf::check_bare(
                 ui,
                 at(o, [487.0, 403.0, 422.0, 15.0]),
@@ -3848,12 +3855,6 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 &mut imp.auto_enter,
                 true,
             );
-            // The caption runs under the gear button: cut at its edge.
-            let clip = ui.clip_rect().intersect(at(o, [0.0, 0.0, 913.0, 600.0]));
-            let mut cap =
-                ui.new_child(egui::UiBuilder::new().max_rect(at(o, [507.0, 402.0, 431.0, 15.0])));
-            cap.set_clip_rect(clip);
-            wpf::text_in(&cap, at(o, [507.0, 402.0, 431.0, 15.0]), s, s, INK);
             for (y, on) in [(403.0, true), (476.0, false)] {
                 gear(ui, at(o, [914.0, y, 20.0, 20.0]), on);
             }
@@ -5053,9 +5054,9 @@ mod tests {
         assert_eq!(j.mapped(), ["ClientId", "ClientName", "Size", "Ref"]);
         if skip {
             let row = j.text_rect("ClientName").expect("its row");
+            let near = |r: &egui::Rect| (r.center().y - row.center().y).abs() < 8.0;
             let arrows = j.h.query_all_by_label("Import").map(|n| n.rect());
-            let mut arrows = arrows.filter(|r| (r.center().y - row.center().y).abs() < 8.0);
-            let at = arrows.next().expect("its arrow").center();
+            let at = arrows.filter(near).last().expect("its arrow").center();
             crate::journey_tests::press(&mut j.h, at);
             j.run(2);
             assert!(j.click("Don't import this field"));

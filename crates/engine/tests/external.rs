@@ -1022,9 +1022,31 @@ fn an_import_gives_serials_on_commit_once() {
     };
     let is = |a: &str, b: &str, next: &str| (vec![a.to_string(), b.to_string()], next.to_string());
     assert_eq!(run(&["Amount"], false), is("100", "101", "102"));
-    assert_eq!(run(&["No"], false), is("7", "8", "102"));
+    assert_eq!(run(&["No"], false), is("100", "101", "102"));
     assert_eq!(run(&["Amount"], true), is("", "", "100"));
     assert_eq!(run(&["No"], true), is("7", "8", "100"));
+}
+
+/// REC-06 v1.5 §2.1b: a serial number on commit is given before the other
+/// file's validation; none is used up by it.
+#[test]
+fn a_serial_on_commit_is_not_empty_in_the_other_file() {
+    let mut o = orders();
+    let mut db = Database::load(&o).unwrap();
+    let t = db.tables[0].id;
+    let mut no = FieldSpec::new("No", DataType::Number);
+    no.auto_enter.serial = Some("100".into());
+    no.auto_enter.serial_on_commit = true;
+    no.validation.not_empty = true;
+    no.validation.always = true;
+    db.add_field(&mut o, t, &no).unwrap();
+    let o = o.replaced(db.save(&o).unwrap()).unwrap();
+    let mut x = writable(&o, Database::load(&o).unwrap());
+    x.db.new_record(x.ext).unwrap();
+    assert!(x.db.validate_foreign(true).is_empty());
+    assert!(x.db.validate_foreign(false).is_empty());
+    let got = Database::load(&save(&mut x, &o)).unwrap();
+    assert_eq!(column(&got, "No").last().unwrap(), "100");
 }
 
 /// Dates and numbers of an import go from this file's formats to the

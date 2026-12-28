@@ -60,8 +60,8 @@ pub mod import_opt {
 pub struct ImportSpec {
     /// The occurrence the records go to.
     pub to: u32,
-    /// 0 add, 1 update existing records (XML "Replace"), 2 update
-    /// matching records (XML "Update").
+    /// 0 add, 1 replace the found set's records (XML `Update`), 2 update
+    /// matching records (XML `UpdateOnMatch`): IO-01 v1.2.1 §2.6.1.
     pub action: u8,
     /// [`import_opt`] bits.
     pub options: u8,
@@ -699,12 +699,8 @@ impl Engine {
                     },
                     _ => engine::import::Mode::Add,
                 };
-                // IO-01 v1.2 §2.6.1: each field's own switch decides. 🔸
-                // *Update matching* not observed: the general one.
-                let on = match &spec.auto_fields {
-                    Some(on) if spec.action != 2 => Some(on),
-                    _ => None,
-                };
+                // IO-01 v1.2 §2.6.1: each field's own switch decides.
+                let on = spec.auto_fields.as_ref();
                 let general = spec.options & import_opt::AUTO_ENTER != 0;
                 let auto_off = |on: &Vec<u32>| {
                     let ids = t.fields.iter().map(|f| f.id);
@@ -758,6 +754,11 @@ impl Engine {
             w.current = 0;
             w.sorted = false;
             w.sort.clear();
+        }
+        // 🔸 Observed for *Update matching* only.
+        let matching = matches!(opts.mode, engine::import::Mode::Update { .. });
+        if matching && rep.not_updated > 0 {
+            return Err(engine::import::NOT_UPDATED);
         }
         Ok(Flow::Next)
     }

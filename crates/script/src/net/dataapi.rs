@@ -415,7 +415,10 @@ fn run(
                 .and_then(Json::as_str)
                 .is_some_and(|m| m.eq_ignore_ascii_case("script"));
             if !script {
-                let bad = db.validate(table, r).first().map(|b| b.rule.code());
+                let bad = db
+                    .validate_commit(table, r, created, true)
+                    .first()
+                    .map(|b| b.rule.code());
                 if let Some(code) = bad {
                     if created {
                         engine.remove_records(host, table, &[r], false);

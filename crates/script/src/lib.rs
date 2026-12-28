@@ -3281,8 +3281,8 @@ impl Engine {
             }
             return Ok(());
         }
-        for (table, r, _) in &open {
-            self.check_commit(host, *table, *r, skip)?;
+        for o in &open {
+            self.check_commit(host, o, skip)?;
         }
         self.commit_foreign(host, skip)?;
         for o in &open {
@@ -3331,14 +3331,15 @@ impl Engine {
     fn check_commit(
         &self,
         host: &mut dyn Host,
-        table: u32,
-        r: usize,
+        &(table, r, ref old): &Opened,
         skip: bool,
     ) -> Result<(), u32> {
+        // It takes its serials on commit, as in [`Self::settle`].
+        let new = old.is_none() && self.auto_enter();
         let skip = skip || self.transaction.as_ref().is_some_and(|t| t.skip_validation);
         if let Some(e) = host
             .db()
-            .validate_script(table, r)
+            .validate_commit(table, r, new, false)
             .into_iter()
             .find(|e| rs::validates(skip, e.always))
         {
@@ -3356,7 +3357,7 @@ impl Engine {
             if !entered.is_empty()
                 && let Some(e) = host
                     .db()
-                    .validate(table, r)
+                    .validate_commit(table, r, new, true)
                     .into_iter()
                     .find(|e| entered.contains(&e.field) && rs::validates(skip, e.always))
             {

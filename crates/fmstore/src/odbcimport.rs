@@ -30,10 +30,11 @@
 //!   before the query are not checked, and a key that ends without a
 //!   query has none (`None`);
 //! - key `84`: after the character set, the field count as two bytes (as
-//!   IO-04's `84`); the option byte is [`BY_NAME`] / [`AUTO_ENTER`] (`06`
-//!   with both); a method byte `02` is read as `Update` (🔸 *Mettre à
-//!   jour*); a character-set byte other than those of [`CHARSETS`] reads
-//!   as `Windows`;
+//!   IO-04's `84`); the method `UpdateOnMatch` is `02` and `Update` `01`
+//!   (IO-01 v1.2.1: *Mettre à jour* and *Remplacer*); the option byte is
+//!   [`BY_NAME`] / [`AUTO_ENTER`] (`06` with both) and `08` for
+//!   `AddRemainingRecords`, written only when on; a character-set byte
+//!   other than those of [`CHARSETS`] reads as `Windows`;
 //! - `87` is IO-01's import step's ([`crate::textio::import_records_step`]);
 //!   *NoInteract* is [`crate::scripts::NO_DIALOG`] (cleared from
 //!   [`FLAGS`] when off); `Restore` is the presence of key `84`;
@@ -44,7 +45,8 @@
 use crate::scripts::{Calc, IMPORT_RECORDS, NO_DIALOG, Part, Step, length_prefixed};
 use crate::tables::parse_id_value;
 use crate::textio::{
-    AUTO_ENTER, BY_NAME, Charset, Format, ImportOptions, import_records_step, xml_escape,
+    ADD_REMAINING, AUTO_ENTER, BY_NAME, Charset, Format, ImportOptions, import_records_step,
+    xml_escape,
 };
 use crate::xmlimport::{Element, Node, parse};
 
@@ -63,6 +65,10 @@ pub const CHARSETS: [(&str, u8); 5] = [
 ];
 /// `map` values and their key-`84` bytes (I14).
 pub const MAP: [(&str, u8); 3] = [("DoNotImport", 0), ("Import", 1), ("Match", 2)];
+
+/// `method` values and their key-`84` bytes (IO-01 v1.2.1): *Ajouter*,
+/// *Remplacer*, *Mettre à jour*. Any other value is *Ajouter*.
+pub const METHODS: [(&str, u8); 3] = [("Add", 0), ("Update", 1), ("UpdateOnMatch", 2)];
 
 /// `Get ( LastError )` when the data source cannot be opened (I09).
 pub const DSN_ERROR: u16 = 802;
@@ -371,6 +377,7 @@ pub struct OdbcStep {
     pub match_names: bool,
     pub auto_enter: bool,
     pub split_repetitions: bool,
+    pub add_remaining: bool,
     /// `<Table id= name=>`.
     pub table: (u32, String),
     pub targets: Vec<Target>,
@@ -401,13 +408,18 @@ impl OdbcStep {
             e(&self.query)
         );
         x += &format!(
-            "<ImportOptions CharacterSet=\"{}\" KeepOriginalData=\"{}\" PreserveContainer=\"{}\" MatchFieldNames=\"{}\" AutoEnter=\"{}\" SplitRepetitions=\"{}\" method=\"{}\"/>",
+            "<ImportOptions CharacterSet=\"{}\" KeepOriginalData=\"{}\" PreserveContainer=\"{}\" MatchFieldNames=\"{}\" AutoEnter=\"{}\" SplitRepetitions=\"{}\"{} method=\"{}\"/>",
             e(&self.charset),
             tf(self.keep_original),
             tf(self.preserve_container),
             tf(self.match_names),
             tf(self.auto_enter),
             tf(self.split_repetitions),
+            if self.add_remaining {
+                " AddRemainingRecords=\"True\""
+            } else {
+                ""
+            },
             e(&self.method)
         );
         x += &format!(
@@ -461,6 +473,7 @@ impl OdbcStep {
             match_names: ob("MatchFieldNames"),
             auto_enter: ob("AutoEnter"),
             split_repetitions: ob("SplitRepetitions"),
+            add_remaining: ob("AddRemainingRecords"),
             table: table.map_or((0, String::new()), |t| {
                 (a(t, "id").parse().unwrap_or(0), a(t, "name"))
             }),
@@ -530,8 +543,9 @@ impl OdbcStep {
         let byte = |table: &[(&str, u8)], v: &str| table.iter().find(|e| e.0 == v).map(|e| e.1);
         let k84 = (
             occurrence,
-            u8::from(self.method == "Update"),
+            byte(&METHODS, &self.method).unwrap_or(0),
             if self.match_names { BY_NAME } else { 0 }
+                | if self.add_remaining { ADD_REMAINING } else { 0 }
                 | if self.auto_enter { AUTO_ENTER } else { 0 },
             byte(&CHARSETS, &self.charset).unwrap_or(0),
             targets
@@ -594,16 +608,13 @@ impl OdbcStep {
             password: p.password,
             query: p.query.unwrap_or_default(),
             charset: name(&CHARSETS, o.as_ref().map_or(0, |o| o.3), "Windows").into(),
-            method: match o.as_ref().map_or(0, |o| o.1) {
-                0 => "Add",
-                _ => "Update",
-            }
-            .into(),
+            method: name(&METHODS, o.as_ref().map_or(0, |o| o.1), "Add").into(),
             keep_original: false,
             preserve_container: false,
             match_names: bits & BY_NAME != 0,
             auto_enter: bits & AUTO_ENTER != 0,
             split_repetitions: false,
+            add_remaining: bits & ADD_REMAINING != 0,
             table: o.as_ref().map_or((0, String::new()), |o| (o.0, table(o.0))),
             targets: o.as_ref().map_or(Vec::new(), |o| {
                 o.4.iter()
@@ -825,13 +836,27 @@ mod tests {
             ("Unicode", 3, "Update"),
             ("UTF-8", 5, "Add"),
             ("Macintosh", 2, "Add"),
-            ("DOS", 1, "Add"),
+            ("DOS", 1, "UpdateOnMatch"),
         ] {
             let mut v = s.clone();
             v.charset = xml.into();
             v.method = m.into();
             let k = &v.to_step(1065089, id, None, None).unwrap().raw[&0x84];
-            assert_eq!((k[5], k[7]), (u8::from(m == "Update"), cs));
+            let method = ["Add", "Update", "UpdateOnMatch"]
+                .iter()
+                .position(|x| *x == m);
+            assert_eq!((usize::from(k[5]), k[7]), (method.unwrap(), cs));
+        }
+        // Copied back as it was pasted, never as *Remplacer* (`Update`).
+        for (m, rest) in [("Update", false), ("UpdateOnMatch", true)] {
+            let mut v = s.clone();
+            (v.method, v.add_remaining) = (m.into(), rest);
+            v = OdbcStep::from_xml(&v.to_xml()).unwrap();
+            let st = v.to_step(1065089, id, None, None).unwrap();
+            let names = |_, f: u32| ["t", "n"][f as usize - 6].into();
+            let back = OdbcStep::of_step(&st, |_| "fnd".into(), names).unwrap();
+            assert_eq!((&*back.method, back.add_remaining), (m, rest));
+            assert_eq!(back, v);
         }
         let mut v = s.clone();
         (v.charset, v.method) = ("UTF-16".into(), "Replace".into());
