@@ -2093,8 +2093,8 @@ bytes for what is not known: byte 4, the other bits of byte 5, bytes 6–8, 23
 and 25–28, the third text and the two signs; in key 134 the rest.
 
 A clone has no key 13 (STO-07 §2.5). BaseCraft reads such a file in the
-formats of the computer that opens it and writes them at the first save (🔸
-whether FileMaker writes the key again at the next open). When it already
+formats of the computer that opens it and writes them at the first save, as
+FileMaker does (a BaseCraft clone opened there has the key). When it already
 holds a record, a global date or time, or a global number with a separator,
 nothing in the file tells the formats of those values: it is read as en-US.
 
