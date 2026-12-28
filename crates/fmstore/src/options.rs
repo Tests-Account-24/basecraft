@@ -143,7 +143,8 @@ flags! {
     auto_calc / with_auto_calc: 5 & 0x0008;
     /// W5 `0080`: the calculated value replaces an existing value.
     calc_replaces / with_calc_replaces: 5 & 0x0080;
-    /// W5 `0010`: value from the last visited record (not applied).
+    /// W5 `0010`: value from the last visited record (applied by
+    /// the callers that know which record that is).
     last_visited / with_last_visited: 5 & 0x0010;
     /// W5 `0100`: *Entrées auto. non modifiables lors de la saisie*.
     prohibit_modification / with_prohibit_modification: 5 & 0x0100;

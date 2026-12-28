@@ -773,7 +773,10 @@ pub fn tab_navigation(
     };
     let Some(cur) = st.focus.filter(|&c| {
         tab && flags(c) & ff::FO_NEXT_TAB != 0
-            || ret && flags(c) & ff::FO_NEXT_RETURN != 0 && editing()
+            || ret
+                && flags(c) & ff::FO_NEXT_RETURN != 0
+                && editing()
+                && !crate::controls::drop_takes_return(ui.ctx())
     }) else {
         return false;
     };

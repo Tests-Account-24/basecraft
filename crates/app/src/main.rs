@@ -2362,7 +2362,9 @@ impl App {
         };
         // Before the record is made: a set not read yet would list it.
         let n = self.found(o).len();
+        let from = self.current_record();
         let Some(d) = self.doc.as_mut() else { return };
+        d.db.visited = from.map(|r| (t, r));
         let Some(r) = d.db.new_record(t) else {
             return;
         };
@@ -4642,7 +4644,18 @@ fn new_portal_row(
         display::put_editor(ui, at, lk.edit(&mut "").id(id));
         return None;
     }
-    display::put_editor(ui, at, lk.edit(&mut s).id(id));
+    let list = c.value_list.filter(|_| c.display == 1);
+    let keys = list.map(|_| controls::drop_keys(ui, id));
+    let e = display::put_editor(ui, at, lk.edit(&mut s).id(id));
+    let mut picked = false;
+    if let (Some(vl), Some(keys)) = (list, keys) {
+        let open = controls::drop_open(ui.ctx(), id);
+        let items = doc.drop_items(id, vl, open);
+        let field = (id, display::text_box(lk, c.kind, r), c.field_flags);
+        let v = controls::drop_list(ui, &e, field, (&items, ""), (&keys, false), |_| false);
+        picked = v.is_some() && s.is_empty();
+        s = v.filter(|_| picked).unwrap_or(s);
+    }
     if s.is_empty() {
         return None;
     }
@@ -4661,6 +4674,9 @@ fn new_portal_row(
         .set_char_range(Some(egui::text::CCursorRange::one(end)));
     st.store(ui.ctx(), to_id);
     ui.memory_mut(|m| m.request_focus(to_id));
+    if picked {
+        controls::drop_entered(ui.ctx(), to_id);
+    }
     Some(true)
 }
 
@@ -4880,6 +4896,13 @@ fn draw_field(
                     *s = v;
                 }
             } else {
+                // A drop-down list: typed in, or picked from its list.
+                let list = o.value_list.filter(|_| o.display == 1);
+                let list = list.map(|vl| {
+                    let open = controls::drop_open(ui.ctx(), id);
+                    doc.drop_items(id, vl, open)
+                });
+                let keys = list.as_ref().map(|_| controls::drop_keys(ui, id));
                 let before = menus::context::before_editor(ui, id);
                 let at = display::edit_rect(o, lk, r, s);
                 // *Sélectionnable uniquement*: selected, not typed in.
@@ -4899,6 +4922,16 @@ fn draw_field(
                     select_all_text(ui.ctx(), id, shown.chars().count());
                 }
                 menus::context::after_editor(ui, &e, before);
+                if let (Some(list), Some(keys)) = (&list, keys) {
+                    let at = (id, inner, o.field_flags);
+                    let typed = (&keys[..], e.changed() && entry != FieldEntry::Selectable);
+                    let pick =
+                        controls::drop_list(ui, &e, at, (list, s.as_str()), typed, |_| false);
+                    if let Some(v) = pick.filter(|_| entry != FieldEntry::Selectable) {
+                        set_cursor(ui.ctx(), id, v.chars().count());
+                        *s = v;
+                    }
+                }
                 let focus = toolbar::Focus {
                     id,
                     record: None,
@@ -5023,16 +5056,18 @@ fn draw_field(
             // A closed list needs them only when it shows other texts than the
             // values: they are read again after each change of the data.
             let button = edit_id.with("list_button");
-            let open = ui
-                .data(|d| d.get_temp::<egui::Id>(button))
-                .is_some_and(|id| {
-                    let click = ui.ctx().read_response(id);
-                    egui::ComboBox::is_open(ui.ctx(), id) || click.is_some_and(|r| r.clicked())
-                });
+            // A drop-down list is typed in, its list under it.
+            let drops = o.display == 1 && o.value_list.is_some();
+            let open = controls::drop_open(ui.ctx(), edit_id)
+                || ui
+                    .data(|d| d.get_temp::<egui::Id>(button))
+                    .is_some_and(|id| {
+                        let click = ui.ctx().read_response(id);
+                        egui::ComboBox::is_open(ui.ctx(), id) || click.is_some_and(|r| r.clicked())
+                    });
             let choices = match (o.display, o.value_list) {
-                (1 | 2, Some(vl)) if !open && !doc.db.shows_second_only(vl) => {
-                    Some(Default::default())
-                }
+                (1, Some(vl)) => Some(doc.drop_items(edit_id, vl, open)),
+                (2, Some(vl)) if !open && !doc.db.shows_second_only(vl) => Some(Default::default()),
                 (1..=4, Some(vl)) => Some(doc.list_items(vl)),
                 _ => None,
             };
@@ -5091,9 +5126,14 @@ fn draw_field(
                 doc.related_cache.refresh(&doc.db);
             }
             let choices = choices.map(|c| match (&editable, o.value_list) {
-                (Some(_), Some(vl)) if open || o.display > 2 => doc.list_items(vl),
+                (Some(_), Some(vl)) if !drops && (open || o.display > 2) => doc.list_items(vl),
                 _ => c,
             });
+            let (choices, dropped) = if drops {
+                (None, choices)
+            } else {
+                (choices, None)
+            };
             let mut changed = false;
             let mut left = false;
             // LAY-03 v1.12 V66: under the system's settings a date, time
@@ -5139,7 +5179,7 @@ fn draw_field(
                             {
                                 picked = Some(v);
                             }
-                        } else if o.display == 2 && entry == FieldEntry::Selectable && !prohibited {
+                        } else if entry == FieldEntry::Selectable && !prohibited {
                             // LAY-02 v1.17 §2.11.2: a selectable-only pop-up
                             // menu is entered by a click (focus ring), no
                             // menu opens.
@@ -5162,33 +5202,8 @@ fn draw_field(
                                 );
                             }
                         } else {
-                            // A drop-down list without "Include arrow icon"
-                            // looks like an edit box (the field's own look).
-                            let plain = o.display == 1
-                                && o.field_flags & fmp12::layouts::field_flags::ARROW == 0;
-                            // v1.17 §2.11.2: a selectable-only drop-down list
-                            // is entered by the click that opens it.
                             let r = ui.put(inner, |ui: &mut egui::Ui| {
-                                if plain {
-                                    let w = &mut ui.visuals_mut().widgets;
-                                    for v in [
-                                        &mut w.inactive,
-                                        &mut w.hovered,
-                                        &mut w.active,
-                                        &mut w.open,
-                                    ] {
-                                        v.weak_bg_fill = Color32::TRANSPARENT;
-                                        v.bg_stroke = Stroke::NONE;
-                                        v.fg_stroke.color = lk.color;
-                                    }
-                                }
-                                let combo = egui::ComboBox::from_id_salt(("vl", o.id, rec, rep));
-                                let combo = if plain {
-                                    combo.icon(|_, _, _, _| {})
-                                } else {
-                                    combo
-                                };
-                                let shown = combo
+                                let shown = egui::ComboBox::from_id_salt(("vl", o.id, rec, rep))
                                     .selected_text(egui::RichText::new(label(s)).font(lk.font()))
                                     .width(inner.width())
                                     .show_ui(ui, |ui| {
@@ -5196,38 +5211,15 @@ fn draw_field(
                                         if !open {
                                             ui.ctx().request_discard("the list's values");
                                         }
-                                        let pick = controls::list_rows(ui, list, s, label);
+                                        let pick = controls::list_rows(ui, list, s, None, label).0;
                                         picked = pick.or(picked.take());
-                                        if allow_other || editable.is_some() {
-                                            ui.separator();
-                                        }
-                                        let other = controls::item(controls::Ask::Other);
-                                        if allow_other
-                                            && ui.selectable_label(false, other).clicked()
-                                        {
-                                            let cur = if values.contains(s) {
-                                                String::new()
-                                            } else {
-                                                s.clone()
-                                            };
-                                            controls::open(
-                                                ui.ctx(),
-                                                ask_id,
-                                                controls::Ask::Other,
-                                                cur,
-                                            );
-                                        }
-                                        let edit = controls::item(controls::Ask::EditValues);
-                                        if editable.is_some()
-                                            && ui.selectable_label(false, edit).clicked()
-                                        {
-                                            controls::open(
-                                                ui.ctx(),
-                                                ask_id,
-                                                controls::Ask::EditValues,
-                                                values.join("\n"),
-                                            );
-                                        }
+                                        let more = (allow_other, editable.is_some());
+                                        controls::more_items(
+                                            ui,
+                                            ask_id,
+                                            more,
+                                            (values, s.as_str()),
+                                        );
                                     });
                                 ui.data_mut(|d| d.insert_temp(button, shown.response.id));
                                 shown.response
@@ -5251,6 +5243,12 @@ fn draw_field(
                     }
                     None => {
                         let focused = ui.memory(|m| m.has_focus(edit_id));
+                        let keys = dropped.as_ref().map(|_| controls::drop_keys(ui, edit_id));
+                        // Showing only its second field, a list names the
+                        // value there while the field is not entered.
+                        let named = (dropped.as_ref().filter(|_| !focused))
+                            .and_then(|l| Some((l.1.get(&*s)?.clone(), None)));
+                        let shown = named.or(shown);
                         let held = system_edit(ui, edit_id, s, sys_loc.as_ref());
                         if let Some(ph) = placeholder.as_ref().filter(|_| s.is_empty()) {
                             let mut l2 = lk.clone();
@@ -5384,6 +5382,43 @@ fn draw_field(
                         };
                         let size = lk.font().size;
                         menus::context::offer_field(&r, focus, field, info.as_ref(), size);
+                        if let (Some(list), Some(keys)) = (&dropped, keys) {
+                            let more = (allow_other, editable.is_some());
+                            let pick = controls::drop_list(
+                                ui,
+                                &r,
+                                (edit_id, inner, o.field_flags),
+                                (list, s.as_str()),
+                                (&keys, r.changed() && entry != FieldEntry::Selectable),
+                                |ui| controls::more_items(ui, ask_id, more, (&list.0, s.as_str())),
+                            );
+                            let other = typed.as_deref();
+                            let other = other.map(|v| controls::with_other(1, s, &list.0, v));
+                            let mut pick = pick.or(other);
+                            // The edit box holds the system's form.
+                            if let (Some(v), Some((d, loc)), true) =
+                                (&mut pick, &sys_loc, held.is_some())
+                            {
+                                *v = system_form(v, *d, loc);
+                            }
+                            let pick = pick.filter(|v| v != s);
+                            if pick.is_some() && prohibited {
+                                ui.data_mut(|d| d.insert_temp(edit_id.with("refocus"), true));
+                                editing::refuse(ui.ctx(), Some(edit_id));
+                            } else if entry != FieldEntry::Selectable
+                                && let Some(v) = pick
+                            {
+                                *s = v;
+                                changed = true;
+                                events.push((o.id, event::OBJECT_MODIFY));
+                                set_cursor(ui.ctx(), edit_id, s.chars().count());
+                                let after = (s.clone(), editing::selection(ui.ctx(), edit_id));
+                                let was = (before.clone(), sel);
+                                editing::record(ui.ctx(), (t, rec, key), was, after);
+                                // « Other… » is answered out of the field.
+                                left |= !ui.memory(|m| m.has_focus(edit_id));
+                            }
+                        }
                         // Drop-down calendar: the icon (Inspector "Include
                         // icon…", bit 0x400) and the month below the field
                         // while it is active.

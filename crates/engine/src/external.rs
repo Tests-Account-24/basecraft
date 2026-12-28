@@ -271,14 +271,16 @@ impl Database {
     }
 
     /// [`Database::new_record_with`], or the duplicate of record `of`, in
-    /// another file's table.
+    /// another file's table; `visited` as [`Database::visited`].
     pub(crate) fn new_foreign(
         &mut self,
         table: u32,
         of: Option<usize>,
         auto: bool,
+        visited: Option<(u32, usize)>,
     ) -> Option<usize> {
         self.change(table, |o, t| {
+            o.now.visited = visited.map(|v| (t, v.1));
             let r = match of {
                 Some(r) => o.now.duplicate_record(t, r),
                 None => o.now.new_record_with(t, auto),

@@ -5108,7 +5108,7 @@ fn globals_and_serials_in_the_app() {
     let mut s = FieldSpec::new("sN", DataType::Number);
     s.auto_enter.serial = Some("1".into());
     let sn = db.add_field(&mut file, t, &s).unwrap();
-    // `sC`: on commit, A7 by 2 (no Manage Database option for it yet).
+    // `sC`: on commit, A7 by 2.
     let mut bytes = file.bytes().to_vec();
     let mut spec = fmstore::fields::NewField::standard(fmstore::fields::DataType::Text);
     spec.options = fmstore::options::Options::PLAIN

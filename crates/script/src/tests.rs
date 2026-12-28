@@ -225,6 +225,7 @@ fn db(people: &[(&str, &str, &str)]) -> Database {
         closed: Vec::new(),
         origin: None,
         joins: Default::default(),
+        visited: None,
         layouts: vec![layout(1, "People"), layout(2, "People List")],
         themes: vec![],
         accounts: vec![],
@@ -516,6 +517,34 @@ fn halt_stops_every_level() {
     let o = e.perform(&mut h, 1, None);
     assert!(o.halted);
     assert!(e.session.globals.is_empty());
+}
+
+/// « Value from last visited record »: New Record copies it from the
+/// record the script is on, once.
+#[test]
+fn new_record_takes_last_visited_values() {
+    let steps = vec![
+        step(
+            id::GO_TO_RECORD,
+            StepParams::GoToRecord {
+                dest: RecordDest::Last,
+                exit_after_last: false,
+                dialog: false,
+            },
+        ),
+        var("$last", "People::Name"),
+        plain(id::NEW_RECORD),
+        exit("$last & \"/\" & People::Name & \"/\" & People::Age"),
+    ];
+    let mut h = TestHost::new(PEOPLE);
+    let fields = &mut h.db.tables[0].fields;
+    let name = fields.iter_mut().find(|f| f.id == NAME).unwrap();
+    name.def.options.resize(26, 0);
+    name.def.options[11] |= 0x10;
+    let last = h.db.value(h.db.tables[0].id, 3, NAME).to_text();
+    let o = Engine::new(vec![script(1, steps)]).perform(&mut h, 1, None);
+    assert_eq!(o.result.to_text(), format!("{last}/{last}/"));
+    assert!(h.db.visited.is_none());
 }
 
 #[test]

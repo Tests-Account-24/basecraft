@@ -397,6 +397,10 @@ pub struct Database {
     pub origin: Option<Box<Origin>>,
     /// Match field indexes, built as relationships are followed.
     pub joins: JoinIndexes,
+    /// The (table, record) the user or script is on when it asks for a new
+    /// record: the next one made copies its « last visited » fields (SCH-03
+    /// `last_visited`). Taken by that creation, whatever its table.
+    pub visited: Option<(u32, usize)>,
 }
 
 /// SCH-05 v1.4 (X13): this file's name and every open file's windows as
@@ -849,6 +853,7 @@ impl Database {
             closed: Vec::new(),
             origin: None,
             joins: Default::default(),
+            visited: None,
             tables,
             relationships: fmp12::graph::relationships(file)?,
             layouts: fmp12::layouts::layouts(file)?,
@@ -2162,12 +2167,13 @@ impl Database {
     /// New record; `auto` = false skips auto-enter, lookups and stamps
     /// (Open Transaction [Skip auto-enter options]). Privileges still apply.
     pub fn new_record_with(&mut self, table: u32, auto: bool) -> Option<usize> {
+        let visited = self.visited.take().filter(|v| v.0 == table);
         if !self.can(Action::Create, table, None) {
             self.access.denied = Some(RECORD_DENIED);
             return None;
         }
         if self.foreign(table).is_some() {
-            return self.new_foreign(table, None, auto);
+            return self.new_foreign(table, None, auto, visited);
         }
         let ti = self.tables.iter().position(|t| t.id == table)?;
         let r = self.tables[ti].new_record();
@@ -2175,6 +2181,9 @@ impl Database {
         if auto {
             self.assign_serials(table, r, When::Create);
             let fields = self.tables[ti].fields.clone();
+            if let Some((_, from)) = visited {
+                self.copy_visited(ti, from, r);
+            }
             for f in &fields {
                 if let Some(v) = self.auto_value(table, r, f, true) {
                     self.tables[ti].records[r].values.insert(f.id, v);
@@ -2185,6 +2194,30 @@ impl Database {
         }
         self.settle(table, r);
         Some(r)
+    }
+
+    /// « Value from last visited record »: new record `r` of table `ti`
+    /// takes the values of `from` the account may see, unless a serial
+    /// number is there. A stamp or a calculation then replaces them, and
+    /// « Data » does not (the order of several options is not observed).
+    fn copy_visited(&mut self, ti: usize, from: usize, r: usize) {
+        let t = &self.tables[ti];
+        let Some(src) = t.records.get(from) else {
+            return;
+        };
+        let on = |f: &&Field| {
+            f.kind == FieldKind::Normal && f.def.auto_last_visited() && !f.def.global()
+        };
+        let ids: Vec<u32> = (t.fields.iter().filter(on).map(|f| f.id))
+            .filter(|&f| self.can_see(t.id, from, f))
+            .collect();
+        let values: Vec<_> = (src.values.iter())
+            .filter(|(k, _)| ids.contains(&split_rep_key(**k).0))
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        for (k, v) in values {
+            self.tables[ti].records[r].values.entry(k).or_insert(v);
+        }
     }
 
     /// Duplicate Record: a new record (auto-enter applied) with the values
@@ -2200,7 +2233,7 @@ impl Database {
         }
         let from = self.table(table)?.records.get(record)?;
         if self.origin_of(table).is_some() {
-            return self.new_foreign(table, Some(record), true);
+            return self.new_foreign(table, Some(record), true, None);
         }
         // REC-01 v1.1: the copy keeps the modification count (`FC`).
         let (src, mods) = (from.values.clone(), from.modifications);
@@ -4457,6 +4490,7 @@ pub(crate) mod tests {
             closed: Vec::new(),
             origin: None,
             joins: Default::default(),
+            visited: None,
         }
     }
 
