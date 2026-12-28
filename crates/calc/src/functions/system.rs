@@ -6,6 +6,7 @@
 use crate::value::Value;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// `Get ( ApplicationVersion )`: FileMaker's "Pro 26.0.1" format. BaseCraft
 /// reports the FileMaker Pro release it is checked against (the oracle's
@@ -63,6 +64,100 @@ pub fn set_use_system_formats(on: bool) {
 /// The Use System Formats state.
 pub fn use_system_formats() -> fmlocale::UseSystemFormats {
     fmlocale::UseSystemFormats(USE_SYSTEM_FORMATS.with(|s| s.get()))
+}
+
+/// Whether the computer's formats are unknown ([`read_system_locale`]).
+static NO_SYSTEM_LOCALE: AtomicBool = AtomicBool::new(false);
+
+/// Reads the computer's regional formats, once at startup (LOC-01 §2.9),
+/// as [`fmlocale::system_locale`]: Windows' settings of the user; elsewhere
+/// only the locales LOC-01 describes (see [`known_locale`]). When they are
+/// not known, each file opened gives its own ([`follow_file_locale`]).
+pub fn read_system_locale() {
+    let known = if cfg!(windows) {
+        command("reg", &["query", r"HKCU\Control Panel\International"])
+            .and_then(|out| fmlocale::from_windows(&windows_settings(&out)?))
+            .map(|l| &*Box::leak(Box::new(l)))
+    } else if cfg!(target_os = "macos") {
+        // ponytail: the first preferred language with the region, not the
+        // formats set by hand in System Settings.
+        os_locale().and_then(|t| known_locale(&t))
+    } else {
+        ["LC_ALL", "LC_TIME", "LANG"]
+            .iter()
+            .find_map(|v| env(v))
+            .and_then(|t| known_locale(&t))
+    };
+    set_computer_locale(known);
+}
+
+/// The computer's formats; `None` when they are not known.
+pub fn set_computer_locale(known: Option<&'static fmlocale::LocaleElements>) {
+    NO_SYSTEM_LOCALE.store(known.is_none(), Ordering::Relaxed);
+    if let Some(l) = known {
+        fmlocale::set_system_locale(l);
+    }
+}
+
+/// On opening a file of locale `file`: the system's when the computer's
+/// formats are not known, most files being used where they were made. Not
+/// en-US: every file made in BaseCraft says so (its blank file's), and a
+/// computer set to it is known; day/month/year as before then.
+// ponytail: one for the process, the last file opened's.
+pub fn follow_file_locale(file: &'static fmlocale::LocaleElements) {
+    if NO_SYSTEM_LOCALE.load(Ordering::Relaxed) {
+        let us = file.date_order == fmlocale::DateOrder::Mdy;
+        fmlocale::set_system_locale(if us { fmlocale::fr_fr() } else { file });
+    }
+}
+
+/// The LOC-01 locale of a language tag (`de-DE`, `de_DE.UTF-8`): the four
+/// whose formats the spec gives. Another region of the same language can
+/// write its dates otherwise (en-GB, fr-CA), so it is not one of them.
+fn known_locale(tag: &str) -> Option<&'static fmlocale::LocaleElements> {
+    let tag = tag.split(['.', '@']).next()?.replace('_', "-");
+    Some(match tag.as_str() {
+        "fr-FR" => fmlocale::fr_fr(),
+        "en-US" => fmlocale::en_us(),
+        "de-DE" => fmlocale::de_de(),
+        "ja-JP" => fmlocale::ja_jp(),
+        _ => return None,
+    })
+}
+
+/// The settings of LOC-01 §2.9 in `reg query`'s output (`    sShortDate
+/// REG_SZ    dd.MM.yyyy`). `reg` writes them in the console's code page:
+/// one that is not ASCII is the language's. A language LOC-01 does not
+/// describe has English names, as a file of it ([`crate::value::preset`]).
+fn windows_settings(out: &str) -> Option<fmlocale::WindowsSettings> {
+    let raw = |name: &str| {
+        out.lines().find_map(|l| {
+            let v = l.trim_start().strip_prefix(name)?.trim_start();
+            let v = v.strip_prefix("REG_SZ")?;
+            Some(v.strip_prefix("    ").unwrap_or("").to_string())
+        })
+    };
+    let name = raw("LocaleName")?;
+    let lang = fmlocale::language_data(name.split('-').next()?).unwrap_or(fmlocale::en_us());
+    let get = |name: &str, default: &str| {
+        raw(name)
+            .filter(|v| v.is_ascii() && !v.contains('?'))
+            .unwrap_or_else(|| default.to_string())
+    };
+    Some(fmlocale::WindowsSettings {
+        short_date: raw("sShortDate")?,
+        time_format: raw("sTimeFormat")?,
+        am_symbol: get("s1159", lang.am.trim_start()),
+        pm_symbol: get("s2359", lang.pm.trim_start()),
+        decimal: get("sDecimal", &lang.decimal_sep.to_string()),
+        thousand: get("sThousand", &lang.thousands_sep),
+        list: get("sList", &lang.list_sep.to_string()),
+        currency: get("sCurrency", &lang.currency_symbol),
+        currency_leading: raw("iCurrency")
+            .map_or(lang.currency_leading, |v| matches!(v.as_str(), "0" | "2")),
+        measure: u32::from(raw("iMeasure").map_or(!lang.metric, |v| v != "0")),
+        locale_name: lang.iso_lang_code.clone(),
+    })
 }
 
 /// File openings of this instance (CAL-31 v1.2, F11): `_1` exists from
@@ -607,6 +702,65 @@ mod tests {
                 "/home/me/Desktop/"
             );
         }
+    }
+
+    /// LOC-01 §2.9's four locales as `reg query` prints them, with a
+    /// setting changed by the user and characters lost in the console's
+    /// code page.
+    #[test]
+    fn windows_regional_settings() {
+        let of = |name: &str, date: &str, time: &str, rest: &str| {
+            let out = format!(
+                "\r\nHKEY_CURRENT_USER\\Control Panel\\International\r\n    \
+                 LocaleName    REG_SZ    {name}\r\n    sShortDate    REG_SZ    {date}\r\n    \
+                 sTimeFormat    REG_SZ    {time}\r\n{rest}"
+            );
+            fmlocale::from_windows(&windows_settings(&out)?)
+        };
+        assert_eq!(
+            of("de-DE", "dd.MM.yyyy", "HH:mm:ss", "    s1159    REG_SZ    \r\n    sThousand    REG_SZ    .\r\n    iMeasure    REG_SZ    0").as_ref(),
+            Some(fmlocale::de_de())
+        );
+        assert_eq!(
+            of(
+                "fr-FR",
+                "dd/MM/yyyy",
+                "HH:mm:ss",
+                "    sThousand    REG_SZ    ?\r\n    sCurrency    REG_SZ    \u{FFFD}"
+            )
+            .as_ref(),
+            Some(fmlocale::fr_fr())
+        );
+        assert_eq!(
+            of(
+                "en-US",
+                "M/d/yyyy",
+                "h:mm:ss tt",
+                "    iCurrency    REG_SZ    0"
+            )
+            .as_ref(),
+            Some(fmlocale::en_us())
+        );
+        let gb = of("en-GB", "dd/MM/yyyy", "HH:mm:ss", "").unwrap();
+        assert_eq!(
+            (gb.date_order, gb.pad_day, gb.twelve_hour),
+            (fmlocale::DateOrder::Dmy, true, false)
+        );
+        let pl = of(
+            "pl-PL",
+            "dd.MM.yyyy",
+            "HH:mm:ss",
+            "    sDecimal    REG_SZ    ,",
+        )
+        .unwrap();
+        assert_eq!(
+            (pl.date_order, pl.date_sep, pl.decimal_sep),
+            (fmlocale::DateOrder::Dmy, '.', ',')
+        );
+        // Tags of the other systems.
+        assert_eq!(known_locale("de_DE.UTF-8"), Some(fmlocale::de_de()));
+        assert_eq!(known_locale("en-GB"), None);
+        assert_eq!(known_locale("C"), None);
     }
 
     #[test]

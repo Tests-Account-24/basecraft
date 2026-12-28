@@ -317,6 +317,21 @@ pub fn text_box(lk: &Look, kind: u64, r: Rect) -> Rect {
     )
 }
 
+/// The height an edit box drawn with `lk` needs for one whole line: its
+/// line box between the borders and the padding (32 points in FileMaker's
+/// default theme, Arial 16 in 7 / 6, LAY-13 §2.1).
+pub fn one_line_height(lk: &Look) -> f64 {
+    let size = f64::from(lk.font_size.max(4.0));
+    let f = font(lk);
+    let (asc, desc) = TrueType::parse(&f.data).map_or((0.8, 0.2), |t| {
+        let k = 1.0 / f64::from(t.units);
+        (f64::from(t.ascent) * k, -f64::from(t.descent) * k)
+    });
+    let r = Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0));
+    let inset = f64::from(100.0 - text_box(lk, 1, r).height());
+    (inset + pdf::line_box(asc * size, desc * size).0).ceil()
+}
+
 /// Where a one-line editor for `o` goes: across the text box, on the line
 /// box of the first line LAY-08 draws for `text` (an empty text as one
 /// line), so that the editor's text sits where the painted text was.
@@ -345,13 +360,24 @@ pub fn edit_rect(o: &LayoutObject, lk: &Look, r: Rect, text: &str) -> Rect {
 }
 
 /// Puts `ed` at exactly `at`: egui's theme otherwise makes a text edit at
-/// least `interact_size.y` (20 pt) high, taller than a 12 pt line box.
-pub fn put_editor(ui: &mut egui::Ui, at: Rect, ed: egui::TextEdit<'_>) -> egui::Response {
+/// least `interact_size.y` (20 pt) high, taller than a 12 pt line box. A
+/// click anywhere in the field's box `field` is one on the editor `id`.
+pub fn put_editor(
+    ui: &mut egui::Ui,
+    (id, field): (egui::Id, Rect),
+    at: Rect,
+    ed: egui::TextEdit<'_>,
+) -> egui::Response {
+    // Not a Tab stop, nor a control of its own to a screen reader.
+    let hit = ui.interact(field, id.with("box"), egui::Sense::CLICK);
     let h = ui.spacing().interact_size.y;
     ui.spacing_mut().interact_size.y = 0.0;
     let resp = ui.put(at, ed);
     ui.spacing_mut().interact_size.y = h;
-    resp
+    if hit.clicked() {
+        resp.request_focus();
+    }
+    resp.union(hit)
 }
 
 /// Paints one display item, clipped to its clip.
