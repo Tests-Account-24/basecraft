@@ -510,35 +510,38 @@ impl Windows {
 /// Fingerprints of the records of the last file images loaded or saved
 /// ([`Database::save`]): per image (keyed by the fingerprint of its
 /// bytes), per table, record id → fingerprint of its stored values. A
-/// save from an image not listed reads every record. Shared by clones;
+/// save from an image not listed reads every record. The flag: written by
+/// a save, so every node is declared ([`fmstore::update::declare`]), and
+/// the next save does not walk the whole file again. Shared by clones;
 /// the last two images are kept (a clone saved apart does not evict the
 /// image the original goes on from).
 #[derive(Debug, Clone, Default)]
-pub struct SavedRecords(std::sync::Arc<std::sync::Mutex<Vec<(u64, Prints)>>>);
+pub struct SavedRecords(std::sync::Arc<std::sync::Mutex<Vec<(u64, Prints, bool)>>>);
 
 /// Per table, record id → fingerprint of its stored values.
 type Prints = BTreeMap<u32, std::collections::HashMap<u32, u64>>;
 
 impl SavedRecords {
-    /// The fingerprints of image `file` (a fingerprint of its bytes).
-    fn get(&self, file: u64) -> Prints {
+    /// The fingerprints of image `file` (a fingerprint of its bytes), and
+    /// whether its nodes are known to be declared.
+    fn get(&self, file: u64) -> (Prints, bool) {
         let l = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         l.iter()
-            .find(|(f, _)| *f == file)
-            .map(|(_, p)| p.clone())
+            .find(|(f, ..)| *f == file)
+            .map(|(_, p, declared)| (p.clone(), *declared))
             .unwrap_or_default()
     }
 
-    fn put(&self, file: u64, prints: Prints) {
+    fn put(&self, file: u64, prints: Prints, declared: bool) {
         let mut l = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        l.retain(|(f, _)| *f != file);
-        l.push((file, prints));
+        l.retain(|(f, ..)| *f != file);
+        l.push((file, prints, declared));
         if l.len() > 2 {
             l.remove(0);
         }
@@ -847,7 +850,7 @@ impl Database {
                 (t.id, p.collect())
             })
             .collect();
-        saved.put(fingerprint(&file.bytes()), prints);
+        saved.put(fingerprint(&file.bytes()), prints, false);
         Ok(Database {
             saved,
             recalc: Recalc::default(),
@@ -1402,7 +1405,7 @@ impl Database {
         let schema = fmp12::schema::tables(original)?;
         // The records the file holds, as fingerprints: those of the last
         // load or save when `original` is that image, else read here.
-        let saved = self.saved.get(fingerprint(&original.bytes()));
+        let (saved, declared) = self.saved.get(fingerprint(&original.bytes()));
         let mut data = BTreeMap::new();
         let mut counts = BTreeMap::new();
         let mut prints = BTreeMap::new();
@@ -1564,9 +1567,14 @@ impl Database {
             fmstore::records::set_next_serial_value(&mut out, t, f, &next, Default::default())
                 .map_err(fmp12::Error::Record)?;
         }
-        let out = self.save_security(out)?;
+        let mut out = self.save_security(out)?;
+        // Nodes BaseCraft 0.1.0 and 0.1.1 left undeclared. A damaged file
+        // where that cannot be done is saved as it is.
+        if !declared {
+            let _ = fmstore::update::declare(&mut out, Default::default());
+        }
         // The records of `out`.
-        self.saved.put(fingerprint(&out.as_slice()), prints);
+        self.saved.put(fingerprint(&out.as_slice()), prints, true);
         Ok(out)
     }
 

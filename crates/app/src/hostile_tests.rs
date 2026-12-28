@@ -444,7 +444,8 @@ fn endless_pages() {
 static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// What the app does with an opened file, and the readers it calls later.
-/// `draw`: the first frames of each layout too.
+/// Then edits and saves it ([`edit_and_save`]). `draw`: the first frames of
+/// each layout too.
 fn use_file(bytes: Vec<u8>, draw: bool) {
     // `load_path`'s check, and File › Recover.
     fmstore::recover::check(&bytes);
@@ -490,10 +491,13 @@ fn use_file(bytes: Vec<u8>, draw: bool) {
     for l in &d.db.value_lists {
         d.db.value_list_values(l.id);
     }
+    if let Some(d) = app.doc.as_mut() {
+        edit_and_save(d);
+    }
     if !draw {
         return;
     }
-    let _ = d.db.save(&d.file).map(fmp12::File::from_bytes);
+    let Some(d) = app.doc.as_ref() else { return };
     let layouts = d.layouts.len().min(6);
     let mut h = window(app);
     h.run_steps(2);
@@ -505,6 +509,78 @@ fn use_file(bytes: Vec<u8>, draw: bool) {
             h.run_steps(1);
         }
     }
+}
+
+/// Records, layouts and scripts edited and saved, then the copies, then the
+/// schema: each is refused, or gives a file that opens. `d` ends as it was
+/// but for its records and first layout. How many files were written.
+fn edit_and_save(d: &mut Doc) -> usize {
+    let written = std::cell::Cell::new(0);
+    let opens = |what: &str, bytes: Vec<u8>| -> fmp12::File {
+        written.set(written.get() + 1);
+        fmp12::File::from_bytes(bytes).unwrap_or_else(|e| panic!("{what}: does not open: {e}"))
+    };
+    let _ = saved_bytes(d, None).map(|b| opens("unchanged", b));
+    let tables: Vec<(u32, Vec<u32>)> = (d.db.tables.iter().take(3))
+        .map(|t| (t.id, t.fields.iter().take(8).map(|f| f.id).collect()))
+        .collect();
+    for (t, fields) in &tables {
+        let values: Vec<(u32, String)> = fields.iter().map(|f| (*f, "12 été".into())).collect();
+        if d.db.table(*t).is_some_and(|t| !t.records.is_empty()) {
+            d.db.set_values(*t, 0, &values);
+            d.db.duplicate_record(*t, 0);
+        }
+        if let Some(r) = d.db.new_record(*t) {
+            d.db.set_values(*t, r, &values);
+        }
+        d.db.delete_records(*t, &[1]);
+    }
+    let scripts = fmp12::scripts::scripts(&d.file).ok();
+    let l = d.db.layouts.iter_mut().find(|l| l.is_layout());
+    if let Some(l) = l {
+        l.name.push_str(" bis");
+        l.width += 10.0;
+        if let Some(o) = l.objects.first_mut() {
+            o.bounds.left += 1.0;
+        }
+        l.objects.pop();
+    }
+    if let Ok(bytes) = saved_bytes(d, scripts.as_deref()) {
+        // In place, as File › Save writes it.
+        let disk = fmstore::session::MemIo::new(d.file.bytes().to_vec());
+        if let Ok(mut s) = fmstore::session::Session::open(disk) {
+            let write = |img: &mut Vec<u8>| {
+                img.clone_from(&bytes);
+                Ok::<_, std::convert::Infallible>(())
+            };
+            s.commit(write).unwrap();
+            opens("in place", s.image().to_vec());
+        }
+        for kind in [CopyKind::Copy, CopyKind::Compacted, CopyKind::Clone] {
+            let _ = copy_bytes(d, &bytes, kind, true).map(|c| opens("copy", c.0));
+        }
+        let _ = Database::load(&opens("saved", bytes));
+    }
+    // The schema, on a copy of the file.
+    let mut db = d.db.clone();
+    let mut file = opens("again", d.file.bytes().to_vec());
+    let _ = db.add_table(&mut file, "Another");
+    for (t, fields) in &tables {
+        let new = fmp12::schema_edit::FieldSpec::new("Another", fmp12::schema::DataType::Text);
+        let _ = db.add_field(&mut file, *t, &new);
+        if let Some(f) = fields.first() {
+            let _ = db.rename_field(&mut file, *t, *f, "Renamed");
+        }
+        if let Some(f) = fields.last() {
+            let _ = db.delete_field(&mut file, *t, *f);
+        }
+    }
+    let _ = db.edit_schema(&mut file, |ed| ed.new_layout(1, "Another"));
+    if let Some((t, _)) = tables.last() {
+        let _ = db.delete_table(&mut file, *t);
+    }
+    let _ = db.save(&file).map(|b| opens("schema", b));
+    written.get()
 }
 
 /// Runs `f` on a thread named `name`; what went wrong, if anything did.
@@ -547,6 +623,8 @@ fn damaged_files_open_or_fail() {
         let mut app = App::default();
         app.open("x".into(), b.bytes.clone());
         assert!(app.doc.is_some(), "{:?}", app.error);
+        // Unchanged, edited, in place, three copies, twice the schema's.
+        assert_eq!(edit_and_save(app.doc.as_mut().unwrap()), 8);
     }
     let next = std::sync::atomic::AtomicU64::new(from);
     let bad = std::sync::Mutex::new(Vec::new());

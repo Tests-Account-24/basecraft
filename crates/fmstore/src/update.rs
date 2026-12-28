@@ -172,6 +172,21 @@ pub fn commit(
     apply(file, &all, layout)
 }
 
+/// Declares the nodes `file` uses without a marker
+/// ([`crate::tree::undeclared_nodes`]: BaseCraft 0.1.0 and 0.1.1 left some
+/// out), in place. Returns their number.
+pub fn declare(file: &mut Vec<u8>, layout: Layout) -> Result<usize, UpdateError> {
+    let nodes = crate::tree::undeclared_nodes(file)?;
+    let changes: Changes = nodes
+        .into_iter()
+        .map(|(_, node)| (node, Some(Vec::new())))
+        .collect();
+    if !changes.is_empty() {
+        apply(file, &changes, layout)?;
+    }
+    Ok(changes.len())
+}
+
 /// One page of the tree being rewritten.
 #[derive(Debug, Clone, Default)]
 struct Node {

@@ -356,6 +356,93 @@ fn hand_made_damage() {
     );
 }
 
+/// Pages made to decode to megabytes each (deep paths, tiny items) are
+/// refused with a message that says so.
+#[test]
+fn pages_that_expand_without_measure() {
+    let mut f = sample();
+    let data = [[0x20, 1].repeat(64), vec![0x80; 3900]].concat();
+    // The opening checks read the lowest leaf: such a file is « damaged ».
+    let lowest = fmstore::tree::lowest_leaf(&f).unwrap() as usize;
+    for p in (2..f.len() / PAGE).filter(|p| *p != lowest) {
+        let page = &mut f[p * PAGE..(p + 1) * PAGE];
+        if page[12..14] == [0, 0] {
+            page[14..16].copy_from_slice(&((PAGE - 20 - data.len()) as u16).to_be_bytes());
+            page[20..].fill(0);
+            page[20..20 + data.len()].copy_from_slice(&data);
+        }
+    }
+    let e = File::from_bytes(f).and_then(|f| fmp12::write::entries(&f));
+    let e = e.unwrap_err().to_string();
+    assert!(e.contains("far more data than a FileMaker page"), "{e}");
+}
+
+/// A file of `leaves` leaves, each just under the limit of one page: 15
+/// nodes deep, 14 of them with long names, then values of two bytes.
+fn dense(leaves: u32) -> Vec<u8> {
+    let page = |next: u32, prev: u32, kind: u16, data: &[u8]| {
+        let mut p = [[0; 4], next.to_be_bytes(), prev.to_be_bytes()].concat();
+        p.extend(kind.to_be_bytes());
+        p.extend(((PAGE - 20 - data.len()) as u16).to_be_bytes());
+        p.extend(1u32.to_be_bytes());
+        p.extend(data);
+        p.resize(PAGE, 0);
+        p
+    };
+    // Children by their first key's rank; the first without a key.
+    let index = |children: &mut dyn Iterator<Item = (u32, u32)>| {
+        let (_, first) = children.next().unwrap();
+        let mut d = [&[0x1B, 0, 1][..], &first.to_be_bytes()].concat();
+        for (rank, p) in children {
+            d.extend([0x28, (rank >> 8) as u8, rank as u8, 0xC3, 1]);
+            d.extend(p.to_be_bytes());
+        }
+        d
+    };
+    let deep = [&[0x38, 125][..], &[7; 125]].concat().repeat(14);
+    let small: Vec<u8> = (0..1000).flat_map(|i| [0, (i / 4) as u8]).collect();
+    const EACH: u32 = 400;
+    let tops = leaves.div_ceil(EACH);
+    let mut f = sample()[..PAGE].to_vec();
+    let root = index(&mut (0..tops).map(|t| (t * EACH, 2 + leaves + t)));
+    f.extend(page(0, 1 + leaves + tops, 2, &root));
+    for r in 0..leaves {
+        let up = if r + 1 < leaves { r + 3 } else { 0 };
+        let down = if r > 0 { r + 1 } else { 0 };
+        let rank = [0x28, (r >> 8) as u8, r as u8];
+        f.extend(page(down, up, 0, &[&rank[..], &deep, &small].concat()));
+    }
+    for t in 0..tops {
+        let up = if t + 1 < tops { 3 + leaves + t } else { 0 };
+        let down = if t > 0 { 1 + leaves + t } else { 0 };
+        let ranks = t * EACH..leaves.min((t + 1) * EACH);
+        f.extend(page(down, up, 1, &index(&mut ranks.map(|r| (r, r + 2)))));
+    }
+    f
+}
+
+/// A file made only of the densest pages: each passes, the whole is
+/// refused before it takes a thousand times its size in memory.
+#[test]
+fn files_that_expand_without_measure() {
+    let expands = |e: String| assert!(e.contains("the file expands to far more data"), "{e}");
+    let small = dense(4);
+    assert_eq!(fmstore::tree::scan_items(&small).unwrap().len(), 4000);
+    let f = dense(200);
+    expands(fmstore::tree::scan_items(&f).unwrap_err().to_string());
+    expands(fmstore::tree::scan_under(&f, &[]).unwrap_err().to_string());
+    let file = File::from_bytes(f.clone()).unwrap();
+    expands(fmp12::write::entries(&file).unwrap_err().to_string());
+    let all = fmp12::write::entries_where(&file, |_, _| true);
+    expands(all.unwrap_err().to_string());
+    // Recover keeps the pages that fit, and says that it left some out.
+    let o = fmstore::recover::Options::default();
+    let (out, report) = fmstore::recover::recover("f.fmp12", &f, &o).unwrap();
+    assert!(report.pages > 0 && report.skipped.structure > 0);
+    assert_eq!(report.pages + report.skipped.total(), 200);
+    assert!(!fmstore::tree::scan_items(&out).unwrap().is_empty());
+}
+
 /// A chain of 15 000 terms, or nesting without end, is refused rather than
 /// overflow the stack; 1 900 terms still evaluate.
 #[test]
