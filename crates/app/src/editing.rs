@@ -204,17 +204,19 @@ fn field_here(ctx: &egui::Context) -> Option<FieldKey> {
         .and_then(|f| f.record)
 }
 
-/// `text` becomes the value `at`: in the field entered, to be set when it
-/// is left, as what is typed; else (opening a menu left it) set at once.
+/// `text` becomes the value `at`: `here`, in the field entered
+/// ([`field_here`]), to be set when it is left, as what is typed; else
+/// (opening a menu left it) set at once.
 fn put_text(
     ctx: &egui::Context,
     db: &mut engine::Database,
     at: FieldKey,
+    here: bool,
     text: String,
 ) -> Option<()> {
     let (t, rec, key) = at;
     let s = db.table_mut(t, rec)?.raw_mut(rec, key)?;
-    if field_here(ctx) == Some(at) {
+    if here {
         crate::note_modified(ctx, at, s.clone());
         *s = text;
     } else {
@@ -393,7 +395,8 @@ impl App {
         }
         let (text, (a, n)) = if redo { &e.after } else { &e.before }.clone();
         let Some(d) = self.doc.as_mut() else { return };
-        if put_text(ctx, &mut d.db, (t, rec, key), text).is_none() {
+        let here = field_here(ctx) == Some((t, rec, key));
+        if put_text(ctx, &mut d.db, (t, rec, key), here, text).is_none() {
             return;
         }
         d.db.touch(t, rec);
@@ -455,9 +458,11 @@ impl App {
             return;
         };
         let before = (s.clone(), selection(ctx, f.id));
+        // (Inserting enters the field again.)
+        let here = field_here(ctx) == Some((t, rec, key));
         insert_at_cursor(ctx, f.id, &mut s, text);
         let after = (s.clone(), selection(ctx, f.id));
-        if put_text(ctx, &mut d.db, (t, rec, key), s).is_none() {
+        if put_text(ctx, &mut d.db, (t, rec, key), here, s).is_none() {
             return;
         }
         d.db.touch(t, rec);
