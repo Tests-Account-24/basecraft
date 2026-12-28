@@ -292,6 +292,16 @@ impl Table {
         self.globals.changed();
     }
 
+    /// Gives a new stamp after value `key` of `record` was edited in place
+    /// ([`Self::raw_edit`]).
+    pub fn changed_at(&mut self, record: usize, key: u32) {
+        if self.is_global(key) {
+            self.globals.changed();
+        } else {
+            self.records.changed_at(record);
+        }
+    }
+
     /// The stored text to edit in place (created empty).
     pub fn raw_mut(&mut self, record: usize, key: u32) -> Option<&mut String> {
         if self.is_global(key) {
@@ -2176,8 +2186,10 @@ impl Database {
             self.assign_serials(table, r, When::Create);
             let fields = self.tables[ti].fields.clone();
             for f in &fields {
-                if let Some(v) = self.auto_value(table, r, f, true) {
-                    self.tables[ti].records[r].values.insert(f.id, v);
+                if let Some(v) = self.auto_value(table, r, f, true)
+                    && let Some(x) = self.tables[ti].records.get_mut(r)
+                {
+                    x.values.insert(f.id, v);
                 }
             }
             self.apply_lookups(table, r, None);
@@ -2216,10 +2228,11 @@ impl Database {
             })
             .map(|f| f.id)
             .collect();
-        let values = &mut t.records[r].values;
-        values.retain(|f, _| auto.contains(f));
-        values.extend(src.into_iter().filter(|(f, _)| !auto.contains(f)));
-        t.records[r].modifications = mods;
+        let new = t.records.get_mut(r)?;
+        new.values.retain(|f, _| auto.contains(f));
+        new.values
+            .extend(src.into_iter().filter(|(f, _)| !auto.contains(f)));
+        new.modifications = mods;
         // Its stored calculations follow its own values.
         self.settle(table, r);
         Some(r)
@@ -2483,9 +2496,9 @@ impl Database {
         }
         let (fa, fb) = fields(rel.predicates.get(k).filter(keyed)?);
         let key = self.value(ta, record, fa);
-        // (The kept order is of the whole table.)
-        if held.is_none()
-            && let Some(kept) = self.nearest_kept(tb, fb, &key, lower)
+        // A few records are read faster than the order of the whole table.
+        if held.as_ref().is_none_or(|h| h.len() > 1000)
+            && let Some(kept) = self.nearest_kept(tb, fb, &key, lower, held.as_deref())
         {
             return kept;
         }
@@ -2823,8 +2836,10 @@ impl Database {
                 .auto_stamp()
                 .is_some_and(|s| (s as u8) >= fmp12::schema::AutoStamp::ModificationDate as u8)
         }) {
-            if let Some(v) = self.auto_value(table, record, f, false) {
-                self.tables[ti].records[record].values.insert(f.id, v);
+            if let Some(v) = self.auto_value(table, record, f, false)
+                && let Some(x) = self.tables[ti].records.get_mut(record)
+            {
+                x.values.insert(f.id, v);
             }
         }
     }
@@ -3363,61 +3378,73 @@ impl Database {
             keys.sort_by(|a, b| calc::eval::compare(&a.0, &b.0));
             Some((k, text, keys))
         });
-        // A first `=` match field picks the candidates through its index.
-        let proposed = rel
-            .predicates
-            .iter()
-            .position(|p| p.op == fmp12::graph::JoinOp::Equal && !always(p))
-            .and_then(|k| {
-                let f = fields(&rel.predicates[k]).1;
-                self.proposed(tb, f, sources.iter().map(|v| &v[k]))
-            });
+        // A first `=` match field picks the candidates through its index;
+        // when they are many, the next ones may pick fewer.
+        let proposed = || {
+            let mut best: Option<Vec<usize>> = None;
+            for (k, p) in rel.predicates.iter().enumerate() {
+                if !equal(p) || best.as_ref().is_some_and(|b| b.len() < 1000) {
+                    continue;
+                }
+                let f = fields(p).1;
+                let p = self.proposed(tb, f, sources.iter().map(|v| &v[k]));
+                if let Some(p) = p.filter(|p| best.as_ref().is_none_or(|b| p.len() < b.len())) {
+                    best = Some(p);
+                }
+            }
+            best.unwrap_or_else(|| (0..tb.records.len()).collect())
+        };
         // The match fields can be viewed ([`Self::follows`]); records that
         // cannot are taken out at the end.
         let value = |j: usize, f: u32| self.open_value(tb.id, j, f, 1, None);
-        let mut out: Vec<usize> = proposed
-            .unwrap_or_else(|| (0..tb.records.len()).collect())
-            .into_iter()
-            .filter(|&j| {
-                // The other side's values once per candidate.
-                let mut theirs: Vec<Option<Value>> = vec![None; rel.predicates.len()];
-                let mut some: Option<Vec<usize>> = None;
-                if let Some((k, text, keys)) = &index {
-                    let v = value(j, fields(&rel.predicates[*k]).1);
-                    let mut ls = key_lines(&v);
-                    ls.retain(|l| !l.is_empty());
-                    if *text || ls.iter().all(numeric) {
-                        let of = |l: &Value| {
-                            let at = keys.partition_point(|s| calc::eval::compare(&s.0, l).is_lt());
-                            let n = keys[at..]
-                                .partition_point(|s| calc::eval::compare(&s.0, l).is_eq());
-                            &keys[at..at + n]
-                        };
-                        some = Some(ls.iter().flat_map(of).map(|s| s.1).collect());
+        let fits = |j: usize| {
+            // The other side's values once per candidate.
+            let mut theirs: Vec<Option<Value>> = vec![None; rel.predicates.len()];
+            let mut some: Option<Vec<usize>> = None;
+            if let Some((k, text, keys)) = &index {
+                let v = value(j, fields(&rel.predicates[*k]).1);
+                let mut ls = key_lines(&v);
+                ls.retain(|l| !l.is_empty());
+                if *text || ls.iter().all(numeric) {
+                    let of = |l: &Value| {
+                        let at = keys.partition_point(|s| calc::eval::compare(&s.0, l).is_lt());
+                        let n =
+                            keys[at..].partition_point(|s| calc::eval::compare(&s.0, l).is_eq());
+                        &keys[at..at + n]
+                    };
+                    some = Some(ls.iter().flat_map(of).map(|s| s.1).collect());
+                }
+                theirs[*k] = Some(v);
+            }
+            let mut holds = |vals: &Vec<Value>| {
+                rel.predicates.iter().enumerate().all(|(k, p)| {
+                    if always(p) {
+                        return true;
                     }
-                    theirs[*k] = Some(v);
-                }
-                let mut holds = |vals: &Vec<Value>| {
-                    rel.predicates.iter().enumerate().all(|(k, p)| {
-                        if always(p) {
-                            return true;
-                        }
-                        let vb = theirs[k].get_or_insert_with(|| value(j, fields(p).1));
-                        // The predicate reads left op right.
-                        let (l, r) = if forward {
-                            (&vals[k], &*vb)
-                        } else {
-                            (&*vb, &vals[k])
-                        };
-                        joins(p.op, l, r)
-                    })
-                };
-                match some {
-                    Some(s) => s.into_iter().any(|i| holds(&sources[i])),
-                    None => sources.iter().any(holds),
-                }
-            })
-            .collect();
+                    let vb = theirs[k].get_or_insert_with(|| value(j, fields(p).1));
+                    // The predicate reads left op right.
+                    let (l, r) = if forward {
+                        (&vals[k], &*vb)
+                    } else {
+                        (&*vb, &vals[k])
+                    };
+                    joins(p.op, l, r)
+                })
+            };
+            match some {
+                Some(s) => s.into_iter().any(|i| holds(&sources[i])),
+                None => sources.iter().any(holds),
+            }
+        };
+        let mut out = match sources.as_slice() {
+            [keys] if self.foreign(tb.id).is_none() => {
+                let theirs = rel.predicates.iter().filter(|p| !always(p));
+                let read: Vec<u32> = theirs.map(|p| fields(p).1).collect();
+                let by = (forward, rel.predicates.as_slice(), read.as_slice());
+                self.kept_set(tb, by, keys, proposed, fits)
+            }
+            _ => proposed().into_iter().filter(|&j| fits(j)).collect(),
+        };
         self.retain_viewable(tb.id, &mut out);
         out
     }

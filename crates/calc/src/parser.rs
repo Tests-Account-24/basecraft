@@ -205,6 +205,84 @@ pub fn references(src: &str, custom: Bodies) -> Vec<(Option<String>, String)> {
     )
 }
 
+/// [`references`] of a formula whose result depends on nothing else: only
+/// operators, and functions that read neither the clock, a variable, a
+/// window nor other records of the found set. `None` for any other, and
+/// for one that calls a custom function or does not parse.
+pub fn steady_references(src: &str) -> Option<Vec<(Option<String>, String)>> {
+    use cal01::{Expr, Target};
+    const STEADY: [&str; 46] = [
+        "Abs",
+        "Average",
+        "Case",
+        "Ceiling",
+        "Choose",
+        "Count",
+        "Date",
+        "Day",
+        "DayOfWeek",
+        "DayOfYear",
+        "Exact",
+        "Filter",
+        "FilterValues",
+        "Floor",
+        "GetAsNumber",
+        "GetAsText",
+        "GetAsTime",
+        "GetValue",
+        "Hour",
+        "If",
+        "Int",
+        "IsEmpty",
+        "Left",
+        "LeftWords",
+        "Length",
+        "List",
+        "Lower",
+        "Max",
+        "Middle",
+        "MiddleWords",
+        "Min",
+        "Minute",
+        "Mod",
+        "Month",
+        "PatternCount",
+        "Position",
+        "Proper",
+        "Right",
+        "RightWords",
+        "Round",
+        "Substitute",
+        "Sum",
+        "Trim",
+        "Truncate",
+        "Upper",
+        "Year",
+    ];
+    fn defs(d: &[(Target, Expr)]) -> bool {
+        d.iter()
+            .all(|(t, e)| matches!(t, Target::Local(_)) && steady(e))
+    }
+    fn steady(e: &Expr) -> bool {
+        match e {
+            Expr::Lit(_) | Expr::LetRef(_) | Expr::Field { .. } => true,
+            Expr::Unary(_, a) => steady(a),
+            Expr::Binary(_, a, b) => steady(a) && steady(b),
+            Expr::Call(name, args) => STEADY.contains(name) && args.iter().all(steady),
+            Expr::Let(d, body) => defs(d) && steady(body),
+            _ => false,
+        }
+    }
+    let names = Names {
+        cf: &|_| None,
+        deferred: true,
+    };
+    let loc = fmlocale::en_us();
+    let e = cal01::parse(src, loc, &names).ok().filter(steady)?;
+    let refs = cal01::recalc::references(&e, loc, &names).into_iter();
+    Some(refs.map(|r| (r.table, r.name)).collect())
+}
+
 /// What the parser asks of a file: every field exists (checked when
 /// evaluated) except a name starting with a digit (`1_000`, `0.5` where
 /// the decimal is `,`), error 102 as CAL-01 §2.1 gives it.

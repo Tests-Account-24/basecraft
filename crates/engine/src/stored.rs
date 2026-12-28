@@ -58,6 +58,8 @@ pub(crate) struct Plan {
     rank: HashMap<usize, usize>,
     /// The stored calculations depending on a field, by field.
     deps: Mutex<HashMap<usize, Vec<usize>>>,
+    /// [`Database::steady`], by field.
+    steady: Mutex<HashMap<u32, bool>>,
 }
 
 /// [`crate::Record::calc_basis`] of a record read from a file: FileMaker
@@ -157,6 +159,7 @@ impl Plan {
             all,
             rank,
             deps: Mutex::new(HashMap::new()),
+            steady: Mutex::new(HashMap::new()),
         }
     }
 
@@ -328,6 +331,84 @@ impl Database {
     /// Whether records keep the results of calculation `field`.
     pub(crate) fn is_stored(&self, table: u32, field: u32) -> bool {
         self.plan(table).stored.contains(&field)
+    }
+
+    /// Whether the values of `field` change only when a record or a global
+    /// of this file does ([`Database::data_stamp`]), or the active portal
+    /// row: neither with the clock, a variable or a window, nor with who
+    /// reads (an account that sees everything).
+    pub(crate) fn steady(&self, table: u32, field: u32) -> bool {
+        if !self.full_access() {
+            return false;
+        }
+        let plan = self.plan(table);
+        let lock = || plan.steady.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = lock().get(&field).copied();
+        known.unwrap_or_else(|| {
+            let v = self.only_data(table, field, &mut HashSet::new());
+            lock().insert(field, v);
+            v
+        })
+    }
+
+    fn only_data(&self, table: u32, field: u32, seen: &mut HashSet<(u32, u32)>) -> bool {
+        if fmp12::graph::external_source(table).is_some() {
+            return false;
+        }
+        let Some(f) = self.table(table).and_then(|t| t.field(field)) else {
+            return false;
+        };
+        if !seen.insert((table, field)) {
+            return true;
+        }
+        if let Some(s) = f.def.summary() {
+            let of = [Some(s.field), f.def.summary_second()];
+            return (of.into_iter().flatten()).all(|f| self.only_data(table, f, seen));
+        }
+        let Some(src) = &f.calc else {
+            return f.kind == FieldKind::Normal;
+        };
+        let Some(refs) = calc::parser::steady_references(src) else {
+            return false;
+        };
+        refs.iter().all(|(to, name)| {
+            let to = match to {
+                None => f.context,
+                Some(o) => match self.to_named(o) {
+                    Some(o) => o.id,
+                    None => return false,
+                },
+            };
+            let of = match to == f.context {
+                true => self.table(table),
+                false => self.table_of(to),
+            };
+            let Some(of) = of.and_then(|t| Some((t.id, t.field_by_name(name)?.id))) else {
+                return false;
+            };
+            // The relationships followed: their criteria and sorts.
+            let hops = match to == f.context {
+                true => Vec::new(),
+                false => match self.path(f.context, to) {
+                    Some(hops) => hops,
+                    None => return false,
+                },
+            };
+            hops.iter().all(|h| {
+                let r = &self.relationships[h.2];
+                let side = |to: u32, fields: Vec<u32>, seen: &mut HashSet<(u32, u32)>| {
+                    self.table_of(to)
+                        .is_some_and(|t| fields.iter().all(|f| self.only_data(t.id, *f, seen)))
+                };
+                let keys =
+                    (r.predicates.iter()).filter(|p| p.op != fmp12::graph::JoinOp::Cartesian);
+                let left = keys.clone().map(|p| p.left_field);
+                let left = left.chain(r.left_sort.iter().map(|k| k.field)).collect();
+                let right = keys.map(|p| p.right_field);
+                let right = right.chain(r.right_sort.iter().map(|k| k.field)).collect();
+                side(r.left, left, seen) && side(r.right, right, seen)
+            }) && self.only_data(of.0, of.1, seen)
+        })
     }
 
     /// Evaluates the stored calculations `order` of a record, which from
