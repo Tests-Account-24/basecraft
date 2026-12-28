@@ -3594,7 +3594,7 @@ impl App {
                                 let s =
                                     print::placeholders(&doc.db, o, &s, cto, rec, Some(found_set));
                                 let by_name = o.merges_names();
-                                merge_fields(doc, &globals, &s, by_name, cto, rec, found_set)
+                                merge_fields(doc, &globals, &s, by_name, cto, rec, found_set, None)
                             });
                             continue;
                         }
@@ -3867,7 +3867,9 @@ fn draw_text(
 /// LAY-09 v1.6 §2.5 (P07): only the stored identifier form is merged
 /// unless `by_name` ([`fmp12::layouts::LayoutObject::merges_names`]); a
 /// name form is then drawn as text. `found_set`: the window's found set, what
-/// a summary field summarises.
+/// a summary field summarises, unless `summary` gives its text (Preview:
+/// over the records of the part's group).
+#[allow(clippy::too_many_arguments)]
 fn merge_fields(
     doc: &Doc,
     globals: &Globals,
@@ -3876,6 +3878,7 @@ fn merge_fields(
     layout_to: u32,
     rec: Option<usize>,
     found_set: engine::FoundSet,
+    summary: Option<&dyn Fn((u64, u64, u64)) -> String>,
 ) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -3906,6 +3909,11 @@ fn merge_fields(
         };
         let value = found.and_then(|(to, f)| {
             let tbl = doc.db.table_of(to)?;
+            if let Some(text) = summary
+                && tbl.field(f)?.kind == fmp12::schema::FieldKind::Summary
+            {
+                return Some(text((to.into(), f.into(), 1)));
+            }
             // A related summary field: over the related records.
             let related;
             let (r, set) = if to == layout_to {
@@ -5459,7 +5467,7 @@ fn draw_field(
                 wrote = *s != before;
             }
             if wrote && let Some(tb) = doc.db.table_mut(t, rec) {
-                tb.changed();
+                tb.changed_at(rec, key);
             }
             if changed {
                 self::typed(ui, t, dirty);

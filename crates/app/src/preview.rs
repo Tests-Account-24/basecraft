@@ -391,6 +391,7 @@ pub fn draw(
                 // LAY-09 v1.5 §2.5: without the placeholder bit, drawn
                 // as stored.
                 let live = o.live_text();
+                let shown_sums = &shown.sums;
                 let shown = |s: &str| {
                     if !live {
                         return s.to_string();
@@ -405,6 +406,9 @@ pub fn draw(
                         layout_to,
                         band.record,
                         found_set,
+                        Some(&|f| {
+                            print::field_text(&doc.db, layout, found, sort, band, f, shown_sums)
+                        }),
                     )
                 };
                 let ink = lk.paint_styled_ink(&painter, r, o, shown);
