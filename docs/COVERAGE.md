@@ -284,9 +284,9 @@ OnLayoutSizeChange, OnFirstWindowOpen, OnLastWindowClose, OnWindowOpen, OnWindow
 OnWindowTransaction. The "pre" ones (OnObjectValidate, OnObjectKeystroke,
 OnLayoutKeystroke, OnRecordCommit, OnRecordRevert, OnModeExit, OnPanelSwitch,
 OnWindowClose, OnLastWindowClose, and OnObjectExit) run their script at once, and a False result (Exit
-Script) cancels the event; the others are queued. Script steps fire them too
+Script) cancels the event, and an event waits with a script that waits; the others are queued. Script steps fire them too
 (`crates/script/src/triggers.rs`): pre triggers before the step (False: error 20), post
-triggers after it, before the next step. Limits: PROGRESS.md, "More triggers".
+triggers after it, before the next step; triggered scripts' own steps fire triggers too, except the one they run for. Limits: PROGRESS.md, "More triggers".
 
 ## Layout objects and control styles
 

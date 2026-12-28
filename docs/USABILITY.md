@@ -74,7 +74,7 @@ Bugs the journey found, fixed with it:
 | Relationships: pairs, create / delete / sort options | ✅ | Manage Database › Relationships › Add Relationship / Edit Relationship… | |
 | Relationships graph | ✅ | Manage Database › Relationships | boxes to drag, resize and collapse, links drawn between fields, double-click to edit a link |
 | Value lists | ✅ | File › Manage › Value Lists…; a list of another file through « Add FileMaker Data Source… » in its file popup | a list from another file shows that file's values as they were when the file opened |
-| Accounts and privilege sets | ✅ | File › Manage › Security… | enforced in the app, script steps and `basecraft-cli`, finds and calculations included; « Records via this layout » for all layouts or one (GAPS.md) |
+| Accounts and privilege sets | ✅ | File › Manage › Security… | enforced in the app, script steps and `basecraft-cli`, finds and calculations included; « Records via this layout » for all layouts or one (GAPS.md); available menu commands apply to menus, shortcuts and toolbar buttons (exact lists 🔸); the rights to manage the database, custom menus or accounts open no dialog without full access |
 | Change the account password | ✅ | File › Change Password… | |
 | Custom functions | ✅ | File › Manage › Custom Functions… | |
 | External data sources | 🟡 | File › Manage › External Data Sources… | FileMaker sources are added, edited and deleted; Specify Table offers their files' tables, whose fields and records show in relationships, layouts, portals, calculations (copied and pasted ones, the XML copy and the design report included), finds and sorts (the other file's own login and privileges apply; not in the web version); its records are edited (containers too), created, duplicated, reverted and deleted, and each commit writes that file, several files only when all can be written; Replace Field Contents, Relookup, Delete All / Delete Found Records and Import Records change that file whole or not at all (Find/Replace's replace, Set Next Serial Value, Replace on a container and global fields of its tables stay refused, and so does a deletion whose cascades reach a further file); the files open hidden with the current one (`DatabaseNames`, Window › Show Window), and the two windows follow each other's commits, but a change not yet committed shows only in the window where it is made; a missing file gives the alert, then the dialog to find it, and `<File Missing>` with 0 / 0; ODBC: the panel and DSN chooser only, an ODBC source is not saved |
@@ -149,7 +149,7 @@ Bugs the journey found, fixed with it:
 |------------|:------:|-----------------|-----|
 | Create, edit, delete scripts; steps and their options | ✅ | Scripts › Script Workspace… | |
 | Script folders | ✅ | Script Workspace › New Folder, ▲ ▼ | |
-| Run scripts (menu, buttons, triggers) | ✅ | Scripts menu, buttons, Layout Setup / File Options triggers | |
+| Run scripts (menu, buttons, triggers) | ✅ | Scripts menu, buttons, Layout Setup / File Options triggers | a trigger's script may ask a question: its event waits for the answer |
 | Debugger and Data Viewer | ✅ | Tools › Script Debugger / Data Viewer | |
 | Script steps | 🟡 | Script Workspace palette | 162 full + 15 partial of 222 steps; 45 return FileMaker's own desktop error (AI, server, plug-ins, iOS) — see COVERAGE.md |
 | Close the Script Workspace with unsaved changes | ✅ | its window's close box | asks Save / Don't Save / Cancel (🔸 wording); a saved script is at once in Specify Script |

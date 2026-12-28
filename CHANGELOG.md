@@ -72,6 +72,8 @@ All notable changes to BaseCraft are listed here. The format follows
   and in Table view. Copy Request, Snapshot Link and Send Mail work in the
   record's menu.
 - Export Field Contents writes a text field to a file.
+- Privilege set editor: manage accounts, database and custom menus, Open Quickly,
+  idle disconnect, password expiry and access per value list.
 
 ### Changed
 
@@ -98,6 +100,19 @@ All notable changes to BaseCraft are listed here. The format follows
 - **Custom menu shortcuts need Ctrl, and those saved by BaseCraft 0.1.2 or
   before must be set again**: their Ctrl, Shift and Alt keys were
   stored with other values.
+- **« Available menu commands » (All, Editing only, Minimum) in privilege sets now
+  takes effect.** Sets left on Minimum, the default of a new set, have most menus
+  greyed: choose All under Other Privileges for the normal menus.
+- « Allow user to override data validation warnings » takes effect too.
+- Layout mode, Check Layout…: Replace corrects the word everywhere on the layout,
+  keeping text styles, and objects are resized to fit their text. Merge fields
+  and symbols are skipped, locked objects are left unchanged. A check can be
+  undone in one step (FileMaker cannot undo it).
+- Script steps that commit the record (New Record, Perform Find, Sort, Omit…) run
+  OnRecordCommit first; steps that change the mode or the layout run OnModeExit
+  and OnLayoutExit; the opening script, OnTimer scripts and triggered scripts run
+  the triggers their steps cause; New Window and closing a window run the
+  triggers of their layout.
 - Send Mail asks before creating several emails.
 - Layout mode: moving or resizing an object starts after 9 pixels, so a click no
   longer shifts it.
@@ -167,6 +182,27 @@ All notable changes to BaseCraft are listed here. The format follows
 - Pasted layout objects and other pasted formulas with French function names
   are read as formulas.
 - The Database Design Report lists every open file from any file's window.
+- A script that only adds, deletes, resets, enables or disables accounts, or
+  changes a password, was not saved without another edit, and its changes were
+  lost by a later change in Manage Database or Manage Security. The new password
+  given when a change is required at login was not written either.
+- Add Account refuses an account the file cannot hold (the guest account's name, a
+  name that is too long, no account number left); every later save failed.
+  A script can no longer deactivate the account that is logged in (217).
+- Importing from a FileMaker file reads only the records and fields that file's
+  account may see, and is refused when it may not export.
+- `basecraft-cli` and the MCP server show formulas, relationships, value list
+  definitions and script steps only to accounts with the matching rights.
+- A script trigger whose script shows a dialog or pauses holds its event until the
+  script ends: answering No to « Save this record? » in OnRecordCommit keeps the
+  record open, Yes saves it and goes on (next record, other layout, closing).
+- A click on the layout background runs OnObjectValidate, OnObjectSave and
+  OnObjectExit before the record is committed.
+- A new or duplicated record left without typing is validated and runs
+  OnRecordCommit like any other. A record left open in a window comes back when
+  the window in front of it is closed.
+- Layout mode: changing the font, size or style of a text object fits it to its
+  styled parts and the names of its merge fields; centred text stays centred.
 - Send Mail: several recipients are separate addresses again, line breaks reach
   the message, and a mail too long to hand over is reported instead of lost.
 - Sorting from the context menu on a related field sorts by that field.
