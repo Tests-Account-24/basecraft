@@ -6095,3 +6095,154 @@ fn report_with_a_script_needs_script_access() {
         assert!(!doc.db.full_access());
     }
 }
+
+/// Tools › Debugging Controls on a stopped script: Set Breakpoint on the
+/// current step or the step selected (again: cleared), Remove
+/// Breakpoints, Set Next Step, Edit Script…. All greyed while idle.
+#[test]
+fn debugging_controls_menu() {
+    i18n::set_french(Some(false));
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    let step = |v| (id::SET_VARIABLE, v, "1");
+    let steps = [step("$$a"), step("$$b"), step("$$c"), step("$$d")];
+    add_script(&mut h, 905, "Other", &steps);
+    add_script(&mut h, 906, "Controls", &steps);
+    h.state_mut().debugger.open = true;
+    let ctx = h.ctx.clone();
+    let run = |h: &mut Harness<'_, App>, item: &str| {
+        let path = ["Tools", "Debugging Controls", item];
+        h.state_mut().run_item(&ctx, &path);
+        h.run_steps(3);
+    };
+    let at = |h: &Harness<'_, App>| h.state().active.as_ref().and_then(|a| a.run.current());
+    let points = |h: &Harness<'_, App>| {
+        let own = h.state().workspace.breakpoints.clone();
+        assert_eq!(h.state().active.as_ref().unwrap().run.breakpoints, own);
+        own.into_iter().collect::<Vec<_>>()
+    };
+    h.state_mut().pending_script = Some(906);
+    h.run_steps(3);
+    assert_eq!(at(&h), Some((906, 0)));
+    run(&mut h, "Set Breakpoint");
+    assert_eq!(points(&h), [(906, 0)]);
+    run(&mut h, "Set Breakpoint");
+    assert_eq!(points(&h), []);
+    h.state_mut().debugger.selected = Some(2);
+    run(&mut h, "Set Breakpoint");
+    assert_eq!(points(&h), [(906, 2)]);
+    run(&mut h, "Continue");
+    assert_eq!(at(&h), Some((906, 2)), "stops at the breakpoint");
+    run(&mut h, "Remove Breakpoints");
+    assert_eq!(points(&h), []);
+    h.state_mut().debugger.selected = Some(3);
+    run(&mut h, "Set Next Step");
+    assert_eq!(at(&h), Some((906, 3)));
+    run(&mut h, "Edit Script…");
+    assert!(h.state().workspace.open);
+    assert_eq!(h.state().workspace.shown_script(), Some(906));
+    run(&mut h, "Continue");
+    assert_eq!(global(&h, "$$b").as_deref(), Some("1"));
+    assert_eq!(global(&h, "$$c"), None, "skipped by Set Next Step");
+    i18n::set_french(None);
+}
+
+/// Insert › From Index… (Ctrl+I) in Find mode: greyed without a request
+/// field and in a global one; the value picked goes in the request.
+#[test]
+fn find_mode_from_index() {
+    i18n::set_french(Some(false));
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    h.state_mut().enter_find();
+    h.run_steps(3);
+    let size = {
+        let db = &h.state().doc.as_ref().unwrap().db;
+        let t = db.tables.iter().find(|t| t.name == "Invoices").unwrap();
+        t.field_by_name("Size").unwrap().id
+    };
+    click_input(&mut h, 2);
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    let path = ["Insert", "From Index…"];
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::I);
+    h.run_steps(3);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().request.get(&size).is_none_or(String::is_empty));
+    click_input(&mut h, 2);
+    h.run_steps(2);
+    h.state_mut().run_item(&ctx, &path);
+    h.run_steps(3);
+    h.get_by_label("M").click();
+    h.run_steps(2);
+    h.get_by_label("Paste").click();
+    h.run_steps(3);
+    assert_eq!(h.state().request.get(&size).map(String::as_str), Some("M"));
+    // A global field has no index (REC-02 v1.2 J10).
+    let app = h.state_mut();
+    let f = crate::toolbar::Focus {
+        id: egui::Id::NULL,
+        record: None,
+        find: Some(size),
+    };
+    assert!(app.index_field(f).is_some());
+    let t = app.table().unwrap();
+    let d = app.doc.as_mut().unwrap();
+    let tb = d.db.tables.iter_mut().find(|x| x.id == t).unwrap();
+    let fd = tb.fields.iter_mut().find(|x| x.id == size).unwrap();
+    let global = fd.def.store_options().with_global(true);
+    fd.def.options.splice(2.., global.bytes().iter().copied());
+    assert_eq!(app.index_field(f), None);
+    i18n::set_french(None);
+}
+
+/// Disable Script Triggers: a layout, an object and a file trigger do not
+/// fire while it is checked, nor those a script's step fires; an account
+/// that may not edit the scripts cannot use it, and triggers fire for it.
+#[test]
+fn disable_script_triggers() {
+    use crate::trigger_tests::{on_object, trigger};
+    use fmp12::triggers::event;
+    i18n::set_french(Some(false));
+    let mut app = shop_app();
+    on_object(&mut app, 100, trigger(event::OBJECT_ENTER, 90));
+    let l = app.doc.as_ref().unwrap().layouts[app.layout].id;
+    let d = app.doc.as_mut().unwrap();
+    let lay = d.triggers.layouts.entry(l).or_default();
+    lay.push(trigger(event::RECORD_LOAD, 90));
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    add_script(&mut h, 90, "Fired", &[(id::SET_VARIABLE, "$$n", "$$n + 1")]);
+    h.state_mut()
+        .engine
+        .as_mut()
+        .unwrap()
+        .session
+        .globals
+        .clear();
+    let ctx = h.ctx.clone();
+    let path = ["Tools", "Debugging Controls", "Disable Script Triggers"];
+    h.state_mut().run_item(&ctx, &path);
+    assert!(h.state().triggers_off());
+    click_input(&mut h, 0);
+    h.run_steps(3);
+    h.state_mut().fire(event::RECORD_LOAD);
+    h.run_steps(3);
+    let from_script = |h: &mut Harness<'_, App>| {
+        let r = h
+            .state_mut()
+            .with_host(|_, host| script::Host::trigger(host, event::RECORD_LOAD, None).is_some());
+        r.unwrap()
+    };
+    assert!(!from_script(&mut h));
+    assert_eq!(global(&h, "$$n"), None);
+    // Off for the session, on again for an account without the right.
+    restrict(h.state_mut(), |_| {});
+    assert!(!h.state().triggers_off());
+    assert!(from_script(&mut h));
+    h.state_mut().fire(event::RECORD_LOAD);
+    h.run_steps(3);
+    assert_eq!(global(&h, "$$n").as_deref(), Some("1"));
+    i18n::set_french(None);
+}

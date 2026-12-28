@@ -19,15 +19,35 @@ use crate::look::{self, Look};
 pub struct State {
     /// The open popover.
     pub popover: Option<u64>,
-    /// Screen rectangle of the open popover and of its button (clicks
-    /// outside both close it).
-    popover_rects: Vec<Rect>,
+    /// The instance of its button that opened it.
+    popover_at: Option<Instance>,
+    /// That button as drawn in this frame.
+    pub(crate) opener: Option<Opener>,
+    /// Where the open popover was last drawn.
+    pub(crate) popover_box: Option<Rect>,
+    /// How far the contents of a shrunk popover are scrolled.
+    popover_scroll: f32,
     /// A web viewer address waiting for "open in the browser?".
     pub open_url: Option<String>,
     /// Field object holding the keyboard focus.
     pub focus: Option<u64>,
     /// The field Tab just left, until its events are done.
     pub(crate) left: Option<crate::leaving::Tabbed>,
+}
+
+/// The records an instance of an object is drawn for: the layout's, and
+/// the one of its own row (a portal row's, else the same).
+pub(crate) type Instance = (Option<usize>, Option<usize>);
+
+/// The open popover's button, as drawn: one of a list's or a portal's.
+#[derive(Clone, Copy)]
+pub(crate) struct Opener {
+    pub at: Instance,
+    pub rect: Rect,
+    /// The highest a popover may start beside it, without the margin.
+    top: f32,
+    /// How sure it is the one clicked: 2 it is, 1 the current record's.
+    rank: u8,
 }
 
 /// Field object to focus this frame (Tab order), read by the field editor.
@@ -265,6 +285,8 @@ const POPOVER_LINE: Stroke = Stroke {
 };
 
 /// A popover button: its label; a click opens (or closes) its popover.
+/// `place`: the instance drawn, whether its record is the current one, and
+/// the highest a popover of it may start.
 #[allow(clippy::too_many_arguments)]
 pub fn popover_button(
     ui: &mut egui::Ui,
@@ -275,6 +297,7 @@ pub fn popover_button(
     r: Rect,
     st: &mut State,
     c: print::objects::Context,
+    (at, current, top): (Instance, bool, f32),
 ) {
     lk.paint_box(painter, r);
     let ctx = ui.ctx().clone();
@@ -285,84 +308,139 @@ pub fn popover_button(
     let resp = ui
         .interact(
             r,
-            ui.scope_id().with(("popover_button", o.id)),
+            ui.scope_id().with(("popover_button", o.id, at)),
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     // Screen readers (and UI tests) see it by its label, as buttons.
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
     if resp.clicked() {
-        st.popover = if st.popover == o.popover {
-            None
-        } else {
-            o.popover
-        };
-        st.popover_rects.clear();
+        // In a list, another record's button opens it there.
+        let shut = st.popover == o.popover && st.popover_at.is_none_or(|b| b == at);
+        st.popover = o.popover.filter(|_| !shut);
+        (st.popover_at, st.opener) = (Some(at), None);
+        st.popover_scroll = 0.0;
     }
     if st.popover.is_some() && st.popover == o.popover {
-        st.popover_rects.push(r);
+        let rank = match st.popover_at == Some(at) {
+            true => 2,
+            false => u8::from(current),
+        };
+        if st.opener.is_none_or(|b| b.rank < rank) {
+            st.opener = Some(Opener {
+                at,
+                rect: r,
+                top,
+                rank,
+            });
+        }
     }
 }
 
-/// Where a popover of `size` opened by button `b` goes, on side `side`
-/// ([`LayoutObject::popover_side`]), its arrow between them: its middle at
-/// the button's, slid to stay 5 pt inside `room` (FileMaker 26). `room`'s
-/// bottom is not used: what FileMaker does near it is not clear.
+/// Where a popover of `size` opened by button `b` goes (APP-09 v1.3 §2.7),
+/// on side `side` ([`LayoutObject::popover_side`]): centred on the button,
+/// 5 pt or more inside `room`. Beside the button it slides to fit; without
+/// room above, below or beside, it goes to the other side; one taller than
+/// the room shrinks to it.
+/// 🔸 Not measured: a right or left popover with room on neither side, and
+/// one that fits neither above nor below: the roomier side, over the
+/// button if need be.
 fn popover_place(b: Rect, size: Vec2, side: u64, room: Rect) -> Rect {
-    const ARROW: f32 = 11.0;
-    const IN: f32 = 5.0;
-    let x = (b.center().x - size.x / 2.0)
-        .min(room.right() - IN - size.x)
-        .max(room.left() + IN);
-    let y = (b.center().y - size.y / 2.0).max(room.top() + IN);
-    let right = b.right() + ARROW;
+    let room = room.shrink(5.0);
+    let size = egui::vec2(size.x, size.y.min(room.height().max(40.0)));
+    // Room left over on a side; the wanted one, else the other if better.
+    let right = room.right() - b.right() - 11.0 - size.x;
+    let left = b.left() - 11.0 - size.x - room.left();
+    let below = room.bottom() - b.bottom() - 10.0 - size.y;
+    let above = b.top() - 12.0 - size.y - room.top();
+    let first = |a: f32, b: f32| a >= 0.0 || a >= b;
+    let mid = b.center() - size / 2.0;
     let at = match side {
-        1 => egui::pos2(x, b.bottom() + ARROW),
-        3 => egui::pos2(x, b.top() - ARROW - size.y),
-        0 if right + size.x + IN <= room.right() => egui::pos2(right, y),
-        _ => egui::pos2(b.left() - ARROW - size.x, y),
+        0 | 2 | 4.. => {
+            let on_right = match side {
+                0 => first(right, left),
+                _ => !first(left, right),
+            };
+            let x = match on_right {
+                true => b.right() + 11.0,
+                false => b.left() - 11.0 - size.x,
+            };
+            egui::pos2(x, mid.y)
+        }
+        _ => {
+            let under = match side {
+                1 => first(below, above),
+                _ => !first(above, below),
+            };
+            let y = match under {
+                true => b.bottom() + 10.0,
+                false => b.top() - 12.0 - size.y,
+            };
+            egui::pos2(mid.x, y)
+        }
     };
+    let slide = |at: f32, size: f32, from: f32, to: f32| at.min(to - size).max(from);
+    let at = egui::pos2(
+        slide(at.x, size.x, room.left(), room.right()),
+        slide(at.y, size.y, room.top(), room.bottom()),
+    );
     Rect::from_min_size(at, size)
 }
 
-/// Puts the open popover `id` of `l` where it shows ([`popover_place`]) in
-/// `window`, the part of the layout in sight; its objects go with it.
-/// A button in the body keeps it under the header.
-pub fn place_popover(l: &mut Layout, id: u64, window: Rect) {
-    let button = |b: &&LayoutObject| b.popover == Some(id) && b.id != id;
-    let (Some(i), Some(b)) = (
-        l.objects.iter().position(|o| o.id == id),
-        l.objects.iter().find(button),
-    ) else {
-        return;
-    };
-    let rect = |b: fmp12::layouts::Bounds| {
-        Rect::from_min_max(
-            egui::pos2(b.left as f32, b.top as f32),
-            egui::pos2(b.right as f32, b.bottom as f32),
-        )
-    };
-    let (now, b) = (rect(l.absolute(&l.objects[i])), rect(l.absolute(b)));
-    let body = l.parts.iter().find(|p| {
-        p.kind == fmp12::layouts::part::BODY
-            && f64::from(b.top()) >= p.top
-            && f64::from(b.top()) < p.top + p.height
-    });
-    let top = body.map_or(window.top(), |p| window.top().max(p.top as f32));
-    let o = &mut l.objects[i];
-    let by = popover_place(b, now.size(), o.popover_side, window.with_min_y(top)).min - now.min;
-    o.bounds.left += f64::from(by.x);
-    o.bounds.right += f64::from(by.x);
-    o.bounds.top += f64::from(by.y);
-    o.bounds.bottom += f64::from(by.y);
+impl State {
+    /// Places the open popover `o` beside its button in `window`; its box,
+    /// none when no button of it was drawn. The wheel over one that shrank
+    /// scrolls its contents.
+    pub(crate) fn place_popover(
+        &mut self,
+        ui: &egui::Ui,
+        o: &LayoutObject,
+        window: Rect,
+    ) -> Option<Rect> {
+        let b = self.opener?;
+        let size = Vec2::new(
+            (o.bounds.right - o.bounds.left) as f32,
+            (o.bounds.bottom - o.bounds.top) as f32,
+        );
+        let r = popover_place(b.rect, size, o.popover_side, window.with_min_y(b.top));
+        let hidden = (size.y - r.height()).max(0.0);
+        if hidden > 0.0 && ui.rect_contains_pointer(r) {
+            self.popover_scroll -= ui.input(|i| i.smooth_scroll_delta().y);
+            ui.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
+        }
+        self.popover_scroll = self.popover_scroll.clamp(0.0, hidden);
+        self.popover_box = Some(r);
+        Some(r)
+    }
+
+    /// Where the contents of the open popover `o` start, and what cuts
+    /// them: the window, or a shrunk popover's box under its title.
+    pub(crate) fn popover_inside(&self, o: &LayoutObject, window: Rect) -> Option<(Vec2, Rect)> {
+        let r = self.popover_box?;
+        let whole = (o.bounds.bottom - o.bounds.top) as f32 <= r.height();
+        let clip = match whole {
+            true => window,
+            false => window.intersect(r.with_min_y(r.top() + title_height(o))),
+        };
+        Some((r.min.to_vec2() - Vec2::Y * self.popover_scroll, clip))
+    }
+}
+
+/// The height of a popover's title bar, 0 without one ("Show title bar"
+/// cleared, [`fmp12::layouts::popover::NO_TITLE_BAR`]).
+fn title_height(o: &LayoutObject) -> f32 {
+    match o.flags & fmp12::layouts::popover::NO_TITLE_BAR {
+        0 => 26.0,
+        _ => 0.0,
+    }
 }
 
 /// The arrow of popover `r` toward its button `b`: base, tip, base. It is on
 /// the side the button is on, level with the button's middle, or as near as
 /// the side allows; none when nothing is between them.
 /// FileMaker 26's is 11 pt long and 22 pt wide.
-fn popover_arrow(r: Rect, b: Rect, scale: f32) -> Option<[egui::Pos2; 3]> {
-    let half = 11.0 * scale;
+fn popover_arrow(r: Rect, b: Rect) -> Option<[egui::Pos2; 3]> {
+    let half = 11.0;
     // The space on each side, and the way out of it.
     let (gap, out) = [
         (r.left() - b.right(), -Vec2::X),
@@ -374,7 +452,7 @@ fn popover_arrow(r: Rect, b: Rect, scale: f32) -> Option<[egui::Pos2; 3]> {
     .max_by(|x, y| x.0.total_cmp(&y.0))
     .filter(|s| s.0 > 0.0)?;
     // Clear of the corners.
-    let side = r.shrink((half + 4.0 * scale).min(r.width().min(r.height()) / 2.0));
+    let side = r.shrink((half + 4.0_f32).min(r.width().min(r.height()) / 2.0));
     let mid = side.clamp(b.center());
     let edge = r.center() + out * r.size() / 2.0;
     let base = match out.x == 0.0 {
@@ -386,18 +464,16 @@ fn popover_arrow(r: Rect, b: Rect, scale: f32) -> Option<[egui::Pos2; 3]> {
 }
 
 /// An open popover: its box with the arrow toward its button, and its title
-/// bar unless "Show title bar" is cleared
-/// ([`fmp12::layouts::popover::NO_TITLE_BAR`]).
+/// bar ([`title_height`]).
 #[allow(clippy::too_many_arguments)]
 pub fn popover(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
     doc: &Doc,
-    l: &Layout,
     o: &LayoutObject,
     lk: &Look,
     r: Rect,
-    st: &mut State,
+    st: &State,
     c: print::objects::Context,
 ) {
     painter.rect_filled(
@@ -414,9 +490,9 @@ pub fn popover(
     if line.is_none() {
         painter.rect_stroke(r, 4.0, POPOVER_LINE, egui::StrokeKind::Inside);
     }
-    if o.flags & fmp12::layouts::popover::NO_TITLE_BAR == 0 {
+    if title_height(o) > 0.0 {
         let title = label(doc, o, c);
-        let bar = Rect::from_min_size(r.min, Vec2::new(r.width(), 26.0));
+        let bar = r.with_max_y(r.top() + title_height(o));
         painter.rect_filled(bar, 4.0, Color32::from_gray(238));
         painter.text(
             bar.center(),
@@ -426,22 +502,7 @@ pub fn popover(
             lk.color,
         );
     }
-    // The button as drawn: in a list, the one of the popover's own row.
-    let ab = l.absolute(o);
-    let scale = r.width() / ((ab.right - ab.left) as f32).max(1.0);
-    let button = l
-        .objects
-        .iter()
-        .find(|b| b.popover == Some(o.id) && b.id != o.id);
-    let button = button.and_then(|b| {
-        let b = l.absolute(b);
-        let by = Vec2::new((b.left - ab.left) as f32, (b.top - ab.top) as f32);
-        let at = r.min + by * scale;
-        let far = |x: &Rect| x.min.distance_sq(at);
-        let drawn = st.popover_rects.iter().copied();
-        drawn.min_by(|x, y| far(x).total_cmp(&far(y)))
-    });
-    if let Some([a, tip, b]) = button.and_then(|b| popover_arrow(r, b, scale)) {
+    if let Some([a, tip, b]) = st.opener.and_then(|b| popover_arrow(r, b.rect)) {
         let line = line.unwrap_or(POPOVER_LINE);
         // Its base covers the box's border.
         let mid = a + (b - a) / 2.0;
@@ -456,25 +517,33 @@ pub fn popover(
     }
     // Clicks inside the popover do not reach what is under it.
     let _ = ui.interact(r, ui.scope_id().with(("popover", o.id)), Sense::click());
-    st.popover_rects.push(r);
 }
 
-/// After painting: a click outside the open popover and its button closes it.
+/// After painting: a click outside the open popover and its button closes
+/// it (not one in a list or dialog over the layout), and so does its button
+/// no longer being drawn (hidden, on another panel, of another layout).
 pub fn close_popover_on_click(ui: &egui::Ui, st: &mut State) {
-    let Some(pos) = ui.input(|i| {
-        i.pointer
-            .any_click()
-            .then(|| i.pointer.interact_pos())
-            .flatten()
-    }) else {
-        st.popover_rects.clear();
-        return;
-    };
-    let pos = crate::phone::to_global(ui).inverse() * pos;
-    if st.popover.is_some() && !st.popover_rects.iter().any(|r| r.contains(pos)) {
+    let button = st.opener.take();
+    let click = ui.input(|i| {
+        let click = i.pointer.any_click().then(|| i.pointer.interact_pos());
+        click.flatten()
+    });
+    let outside = click.is_some_and(|at| {
+        let over = ui.ctx().layer_id_at(at);
+        let pos = crate::phone::to_global(ui).inverse() * at;
+        over.is_none_or(|l| l.order == ui.layer_id().order)
+            && ![button.map(|b| b.rect), st.popover_box]
+                .into_iter()
+                .flatten()
+                .any(|r| r.contains(pos))
+    });
+    if button.is_none() || outside {
         st.popover = None;
     }
-    st.popover_rects.clear();
+    st.popover_at = button.map(|b| b.at);
+    if st.popover.is_none() {
+        (st.popover_at, st.popover_box, st.popover_scroll) = (None, None, 0.0);
+    }
 }
 
 /// A slide control: its box, the navigation dots (unless hidden) and
@@ -767,6 +836,115 @@ pub fn tab_navigation(
 mod tests {
     use super::*;
 
+    /// APP-09 v1.3 §2.7, vectors B16–B23: button, side, size, the content
+    /// area's limits (top, bottom), the popover's top–bottom and left–right.
+    #[test]
+    fn popover_places_of_the_vectors() {
+        let r =
+            |t: f32, b: f32, l: f32, r: f32| Rect::from_min_max(egui::pos2(l, t), egui::pos2(r, b));
+        let low = |l: f32| r(658.0, 688.0, l, l + 20.0);
+        for (name, b, side, h, (top, bottom), want) in [
+            (
+                "B16",
+                r(279.0, 309.0, 777.0, 797.0),
+                0,
+                400.0,
+                (109.0, 1264.0),
+                r(114.0, 514.0, 808.0, 1098.0),
+            ),
+            (
+                "B17",
+                low(0.0),
+                0,
+                400.0,
+                (109.0, 1264.0),
+                r(472.0, 872.0, 31.0, 321.0),
+            ),
+            (
+                "B18",
+                low(400.0),
+                1,
+                400.0,
+                (109.0, 1264.0),
+                r(698.0, 1098.0, 265.0, 555.0),
+            ),
+            (
+                "B19",
+                low(800.0),
+                2,
+                400.0,
+                (109.0, 1264.0),
+                r(472.0, 872.0, 499.0, 789.0),
+            ),
+            (
+                "B20 right",
+                low(0.0),
+                0,
+                400.0,
+                (109.0, 856.0),
+                r(451.0, 851.0, 31.0, 321.0),
+            ),
+            (
+                "B20 left",
+                low(800.0),
+                2,
+                400.0,
+                (109.0, 856.0),
+                r(451.0, 851.0, 499.0, 789.0),
+            ),
+            (
+                "B20 below",
+                low(400.0),
+                1,
+                400.0,
+                (109.0, 856.0),
+                r(246.0, 646.0, 265.0, 555.0),
+            ),
+            (
+                "B21",
+                r(150.0, 180.0, 600.0, 620.0),
+                0,
+                1300.0,
+                (109.0, 1264.0),
+                r(114.0, 1259.0, 631.0, 921.0),
+            ),
+            (
+                "B22",
+                r(0.0, 30.0, 800.0, 820.0),
+                3,
+                400.0,
+                (0.0, 1264.0),
+                r(40.0, 440.0, 665.0, 955.0),
+            ),
+            (
+                "B23",
+                r(150.0, 180.0, 950.0, 970.0),
+                3,
+                400.0,
+                (109.0, 1264.0),
+                r(190.0, 590.0, 815.0, 1105.0),
+            ),
+        ] {
+            let room = r(top, bottom, 0.0, 1900.0);
+            let got = popover_place(b, egui::vec2(290.0, h), side, room);
+            // Its middle is the button's; the spec's 472 of B17 and B19 is
+            // 1 pt off, within what it calls the measure's error.
+            let off = (got.min - want.min).abs() + (got.max - want.max).abs();
+            assert!(off.x == 0.0 && off.y <= 2.0, "{name}: {got}");
+            // The arrow, on the button's centre line.
+            let [_, tip, _] = popover_arrow(got, b).expect(name);
+            let on = match side {
+                0 | 2 => tip.y == b.center().y,
+                _ => tip.x == b.center().x,
+            };
+            assert!(on, "{name}: {tip}");
+        }
+        // No room at the right: at the left.
+        let b = r(300.0, 330.0, 900.0, 920.0);
+        let got = popover_place(b, egui::vec2(290.0, 100.0), 0, r(0.0, 800.0, 0.0, 1000.0));
+        assert_eq!(got.right(), 889.0);
+    }
+
     #[test]
     fn popover_objects_paint_last() {
         let o = |id, kind, parent| LayoutObject {
@@ -800,7 +978,7 @@ mod tests {
         let r = Rect::from_min_max(pos2(100.0, 100.0), pos2(300.0, 400.0));
         let at = |x: f32, y: f32| {
             let b = Rect::from_center_size(pos2(x, y), Vec2::splat(20.0));
-            popover_arrow(r, b, 1.0)
+            popover_arrow(r, b)
         };
         let v = |p: [(f32, f32); 3]| Some(p.map(|(x, y)| pos2(x, y)));
         let left = v([(100.0, 239.0), (89.0, 250.0), (100.0, 261.0)]);
@@ -818,7 +996,7 @@ mod tests {
 
     /// FileMaker 26's places, measured: a 400 pt wide popover centred on
     /// its 60 pt button, slid to stay 5 pt inside the window; beside the
-    /// button, right, else left; under the header of a button in the body.
+    /// button, right, else left.
     #[test]
     fn popover_places() {
         let room = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1000.0, 700.0));
@@ -828,50 +1006,14 @@ mod tests {
             assert_eq!(r.size(), Vec2::new(400.0, 200.0));
             (r.left(), r.top())
         };
-        assert_eq!(at(400.0, 300.0, 1), (230.0, 341.0), "below");
-        assert_eq!(at(400.0, 300.0, 3), (230.0, 89.0), "above");
-        assert_eq!(at(20.0, 300.0, 1), (5.0, 341.0), "near the left edge");
-        assert_eq!(at(930.0, 300.0, 1), (595.0, 341.0), "near the right one");
+        assert_eq!(at(400.0, 300.0, 1), (230.0, 340.0), "below");
+        assert_eq!(at(400.0, 300.0, 3), (230.0, 88.0), "above");
+        assert_eq!(at(20.0, 300.0, 1), (5.0, 340.0), "near the left edge");
+        assert_eq!(at(930.0, 300.0, 1), (595.0, 340.0), "near the right one");
         assert_eq!(at(400.0, 300.0, 0), (471.0, 215.0), "right");
         assert_eq!(at(600.0, 300.0, 0), (189.0, 215.0), "no room there");
         assert_eq!(at(600.0, 300.0, 2), (189.0, 215.0), "left");
         assert_eq!(at(400.0, 20.0, 0), (471.0, 5.0), "near the top");
-        // On a layout with a 44 pt header, the button in it or in the body.
-        for (kind, y, top) in [(1, 10.0, 5.0), (fmp12::layouts::part::BODY, 60.0, 49.0)] {
-            let object = |id, k, x: f64, y: f64, w: f64, h: f64| LayoutObject {
-                id,
-                kind: k,
-                popover: Some(1),
-                bounds: fmp12::layouts::Bounds {
-                    top: y,
-                    left: x,
-                    bottom: y + h,
-                    right: x + w,
-                },
-                ..Default::default()
-            };
-            let part = |kind, top, height| fmp12::layouts::Part {
-                kind,
-                top,
-                height,
-                ..Default::default()
-            };
-            let mut l = Layout {
-                objects: vec![
-                    object(1, kind::POPOVER, 700.0, 500.0, 400.0, 200.0),
-                    object(2, kind::POPOVER_BUTTON, 400.0, y, 60.0, 30.0),
-                ],
-                parts: vec![
-                    part(1, 0.0, 44.0),
-                    part(fmp12::layouts::part::BODY, 44.0, 600.0),
-                ],
-                ..Default::default()
-            };
-            l.objects[0].popover = Some(2);
-            place_popover(&mut l, 1, room);
-            let p = &l.objects[0].bounds;
-            assert_eq!((p.left, p.top), (471.0, top), "{kind}");
-        }
     }
 
     struct NoNames;

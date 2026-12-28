@@ -37,6 +37,7 @@ pub struct State {
     pub orientation: Option<bool>,
     pub about: bool,
     pub color: Option<ColorDialog>,
+    pub number: Option<NumberDialog>,
     /// The colour dialog's *Couleurs personnalisées*, kept for the session.
     pub custom: [Option<[u8; 3]>; 16],
     pub mail: Option<Mail>,
@@ -156,9 +157,10 @@ pub fn basic_colors() -> Vec<[u8; 3]> {
         .collect()
 }
 
-/// The « Couleurs » dialog (§2.7): the field it colours and the colour.
+/// The « Couleurs » dialog (§2.7): the field it colours (`None`: the
+/// layout objects selected) and the colour.
 pub struct ColorDialog {
-    pub field: Focus,
+    pub field: Option<Focus>,
     pub rgb: [u8; 3],
     hls: [u16; 3],
     /// The field's selection when the dialog opened (the field, no longer
@@ -167,12 +169,37 @@ pub struct ColorDialog {
 }
 
 impl ColorDialog {
-    pub fn new(field: Focus, rgb: [u8; 3]) -> Self {
+    pub fn new(field: Option<Focus>, rgb: [u8; 3]) -> Self {
         Self {
             field,
             rgb,
             hls: rgb_to_hls(rgb),
             sel: None,
+        }
+    }
+}
+
+/// Format › Size › Other… or Line Spacing › Other…: a number for the
+/// field entered or the layout objects selected (`None`).
+pub struct NumberDialog {
+    field: Option<Focus>,
+    sel: Option<egui::text::CCursorRange>,
+    spacing: bool,
+    pub text: String,
+    selected: bool,
+}
+
+impl NumberDialog {
+    /// The command for the number typed, `None` when it is not one: a
+    /// size of 1 to 500 points (the Inspector's largest), a spacing of
+    /// 0.1 to 100 lines.
+    fn command(&self) -> Option<Fmt> {
+        let n: f32 = self.text.trim().replace(',', ".").parse().ok()?;
+        if self.spacing {
+            (0.1..=100.0).contains(&n).then_some(Fmt::Spacing(n))
+        } else {
+            let n = n.round();
+            (1.0..=500.0).contains(&n).then_some(Fmt::Size(n as u16))
         }
     }
 }
@@ -410,13 +437,91 @@ impl App {
     /// Format › Text Color › Other Color… (§2.7): the dialog opens on the
     /// colour of the selection.
     pub(crate) fn open_other_color(&mut self, ctx: &egui::Context) {
-        let Some(f) = self.format_field() else {
+        let Some(cur) = self.format_state(ctx) else {
             return;
         };
-        let rgb = self.current_style(ctx, f).map_or([0; 3], |c| c.rgb);
-        let mut d = ColorDialog::new(f, rgb);
+        let mut d = ColorDialog::new(self.format_field(), cur.rgb);
         d.sel = self.menu_state.selection;
         self.app15.color = Some(d);
+    }
+
+    /// Format › Size › Other… or (`spacing`) Line Spacing › Other…: the
+    /// dialog opens on the current number.
+    pub(crate) fn open_other_number(&mut self, ctx: &egui::Context, spacing: bool) {
+        let Some(cur) = self.format_state(ctx) else {
+            return;
+        };
+        let text = match spacing {
+            true => cur.spacing().to_string(),
+            false => cur.size.to_string(),
+        };
+        self.app15.number = Some(NumberDialog {
+            field: self.format_field(),
+            sel: self.menu_state.selection,
+            spacing,
+            text: match i18n::french() {
+                true => text.replace('.', ","),
+                false => text,
+            },
+            selected: false,
+        });
+    }
+
+    // ponytail: 🔸 FileMaker's two dialogs were not observed (APP-11): one
+    // number, OK and Cancel; a number that cannot be set keeps it open.
+    fn number_ui(&mut self, ctx: &egui::Context) {
+        use crate::wpf::{self, INK, at};
+        let Some(mut d) = self.app15.number.take() else {
+            return;
+        };
+        let mut done = None;
+        let (title, label) = match d.spacing {
+            true => (l("Interligne", "Line Spacing"), l("Lignes :", "Lines:")),
+            false => (l("Taille", "Size"), l("Points :", "Points:")),
+        };
+        let shut = wpf::dialog(ctx, "app15_number", title, [253.0, 87.0], |ui| {
+            let o = wpf::origin(ui);
+            wpf::text(ui, o, 8.0, 45.0, label, INK);
+            if !d.selected {
+                wpf::select_all(ui, label);
+                d.selected = true;
+            }
+            let r = at(o, [70.0, 42.0, 73.0, 22.0]);
+            let r = wpf::text_box(ui, r, &mut d.text, label, true);
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                done = Some(true);
+            }
+            let ok = at(o, [119.0, 92.0, 60.0, 22.0]);
+            if wpf::button(ui, ok, "OK", d.command().is_some(), true).clicked() {
+                done = Some(true);
+            }
+            let no = at(o, [185.0, 92.0, 58.0, 22.0]);
+            if wpf::button(ui, no, l("Annuler", "Cancel"), true, false).clicked() {
+                done = Some(false);
+            }
+        });
+        if shut {
+            done = Some(false);
+        }
+        match (done, d.command()) {
+            (Some(false), _) => {}
+            (Some(true), Some(c)) => self.format_from_dialog(ctx, d.field, d.sel, &c),
+            _ => self.app15.number = Some(d),
+        }
+    }
+
+    /// A dialog's command, on the field and selection it was opened for
+    /// or on the layout objects selected.
+    fn format_from_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        field: Option<Focus>,
+        sel: Option<egui::text::CCursorRange>,
+        c: &Fmt,
+    ) {
+        self.menu_state.field = field;
+        self.menu_state.selection = sel;
+        self.format_any(ctx, c);
     }
 
     /// The snapshot of the window (§2.3.2), `None` without a file.
@@ -620,6 +725,7 @@ impl App {
     pub(crate) fn app15_ui(&mut self, ctx: &egui::Context) {
         self.about_ui(ctx);
         self.color_ui(ctx);
+        self.number_ui(ctx);
         self.mail_ui(ctx);
         self.ddr_ui(ctx);
     }
@@ -884,11 +990,7 @@ impl App {
         self.app15.custom = custom;
         match done {
             // 🔸 how FileMaker stores the colour: as the swatches' colours.
-            Some(true) => {
-                self.menu_state.field = Some(d.field);
-                self.menu_state.selection = d.sel;
-                self.format_text(ctx, d.field, &Fmt::Color(d.rgb));
-            }
+            Some(true) => self.format_from_dialog(ctx, d.field, d.sel, &Fmt::Color(d.rgb)),
             Some(false) => {}
             None => self.app15.color = Some(d),
         }

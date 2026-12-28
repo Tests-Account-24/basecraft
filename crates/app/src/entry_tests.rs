@@ -2306,3 +2306,73 @@ fn portal_rows_print_their_own_records_values() {
         assert_eq!(y(&format!("{s}L3")) - y(&format!("{s}L1")), 60.0);
     }
 }
+
+/// An open popover is drawn in one piece beside its button, also where its
+/// button's anchors take it level with the place the bottom navigation part
+/// has in the layout.
+#[test]
+fn anchored_popover_stays_in_one_piece() {
+    use fmp12::layouts::{Part, anchor, part};
+    let mut app = bills(1, 0, 1);
+    let i = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[i];
+    let p = |kind, top, height| Part {
+        kind,
+        top,
+        height,
+        ..Default::default()
+    };
+    l.parts = vec![
+        p(part::BODY, 0.0, 400.0),
+        p(part::BOTTOM_NAVIGATION, 400.0, 40.0),
+    ];
+    let o = |id, kind, top, height, text: Option<&str>| LayoutObject {
+        id,
+        kind,
+        bounds: Bounds {
+            top,
+            left: 10.0,
+            bottom: top + height,
+            right: 110.0,
+        },
+        text: text.map(Into::into),
+        options: anchor::LEFT | anchor::TOP,
+        ..Default::default()
+    };
+    let inside = |o| LayoutObject {
+        parent: Some(121),
+        ..o
+    };
+    l.objects = vec![
+        LayoutObject {
+            popover: Some(121),
+            options: anchor::LEFT | anchor::BOTTOM,
+            ..o(120, K::POPOVER_BUTTON, 20.0, 22.0, Some("More"))
+        },
+        LayoutObject {
+            popover: Some(120),
+            popover_side: 1,
+            flags: fmp12::layouts::popover::NO_TITLE_BAR,
+            ..o(121, K::POPOVER, 60.0, 150.0, None)
+        },
+        inside(o(122, K::TEXT, 1.0, 20.0, Some("upper"))),
+        inside(o(123, K::TEXT, 61.0, 20.0, Some("lower"))),
+    ];
+    l.tab_order.clear();
+    let mut h = run(app);
+    // The content area 820 pt high: the button at 400.
+    h.set_size(egui::vec2(1000.0, 1000.0));
+    h.run_steps(3);
+    let high = h.state().seen.content.unwrap().1 as f32;
+    h.set_size(egui::vec2(1000.0, 1820.0 - high));
+    h.run_steps(3);
+    let button = h.get_by_label("More").rect();
+    press(&mut h, button.center());
+    h.run_steps(3);
+    assert_eq!(h.state().objs.popover, Some(121));
+    let at = |s| painted_at(&h, s).unwrap_or_else(|| panic!("no {s}"));
+    let (upper, lower) = (at("upper"), at("lower"));
+    assert_eq!(lower - upper, egui::vec2(0.0, 60.0), "{upper} {lower}");
+    let gap = upper.y - button.bottom();
+    assert!((0.0..40.0).contains(&gap), "{gap}: beside its button");
+}

@@ -59,7 +59,12 @@ pub fn shown(ctx: &egui::Context) -> Vec<(Rect, Target)> {
 
 /// The container's widget.
 pub fn id(ui: &egui::Ui, target: Target) -> egui::Id {
-    ui.scope_id().with(("container", target))
+    id_in(ui.scope_id(), target)
+}
+
+/// [`id`] in the scope `scope`.
+pub fn id_in(scope: egui::Id, target: Target) -> egui::Id {
+    scope.with(("container", target))
 }
 
 /// Entering and leaving the container, by Tab or a click: `event` gets

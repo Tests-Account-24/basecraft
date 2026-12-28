@@ -38,6 +38,11 @@ pub struct Look {
     pub bold: bool,
     /// `font-style: italic`.
     pub italic: bool,
+    /// The style's other faces ([`print::look::text_faces`]).
+    // ponytail: not drawn in a field while it is typed in.
+    pub faces: u16,
+    /// Line spacing, in lines ([`print::look::line_spacing`]).
+    pub spacing: f32,
     /// Font family list from the font catalog, e.g. "arial,sans-serif"
     /// (`None`: egui's font).
     pub family: Option<String>,
@@ -143,6 +148,8 @@ impl Default for Look {
             padding: PADDING,
             bold: false,
             italic: false,
+            faces: 0,
+            spacing: 1.0,
             family: None,
             fonts: Default::default(),
             icon_color: None,
@@ -274,6 +281,8 @@ pub fn resolve_in(theme: Option<&Theme>, style: &ObjectStyle, state: u32) -> Loo
     l.italic = [&p, &text]
         .iter()
         .any(|x| x.enum_value(prop::FONT_STYLE) == Some(2));
+    l.faces = print::look::text_faces(&p);
+    l.spacing = print::look::line_spacing(&p);
     l.family = text
         .enum_value(prop::FONT_FAMILY)
         .or_else(|| p.enum_value(prop::FONT_FAMILY))
@@ -354,6 +363,11 @@ impl Look {
         self.paint_text_in(painter, r, r, text, false)
     }
 
+    /// No face but bold and italic, single line spacing.
+    fn simple(&self) -> bool {
+        self.faces == 0 && self.spacing == 1.0
+    }
+
     /// [`Self::paint_text_ink`] clipped to `clip`; with `wrap` (LAY-09
     /// v1.7 §2.5, P09) broken between words to the content width, the
     /// lines after the first that pass the content's bottom not drawn.
@@ -365,6 +379,10 @@ impl Look {
         text: &str,
         wrap: bool,
     ) -> Rect {
+        if !self.simple() {
+            let none = (&[][..], &[][..]);
+            return self.paint_runs_in(painter, (r, clip), text, none, wrap, str::to_string);
+        }
         let c = self.content_rect(r);
         let x = [c.left(), c.center().x, c.right()][self.align as usize];
         let y = [c.top(), c.center().y, c.bottom()][self.valign as usize];
@@ -483,16 +501,21 @@ impl Look {
     pub fn value_layouter(
         &self,
         st: engine::Styled,
-    ) -> impl FnMut(&egui::Ui, &dyn egui::TextBuffer, f32) -> std::sync::Arc<egui::Galley> + '_
+    ) -> impl FnMut(&egui::Ui, &dyn egui::TextBuffer, f32) -> std::sync::Arc<egui::Galley> + use<>
     {
+        use fmp12::layouts::face::{SMALL_CAPS, UPPERCASE};
         let h = [egui::Align::Min, egui::Align::Center, egui::Align::Max][self.align as usize];
+        let lk = Look {
+            faces: self.faces & !(UPPERCASE | SMALL_CAPS),
+            ..self.clone()
+        };
         move |ui, buf, _| {
             let text = buf.as_str();
             let st = st.fit(text).unwrap_or_else(|| engine::Styled::plain(text));
             let runs: Vec<(usize, CharStyle)> = fmp12::layouts::value_char_runs(&st)
                 .into_iter()
                 .map(|(p, mut c)| {
-                    c.face = c.face.map(|f| f & !fmp12::layouts::face::UPPERCASE);
+                    c.face = c.face.map(|f| f & !UPPERCASE);
                     (p, c)
                 })
                 .collect();
@@ -500,7 +523,7 @@ impl Look {
                 .into_iter()
                 .map(|(p, c)| (p.to_string(), c))
                 .collect();
-            let (mut job, _) = self.styled_job(&pieces);
+            let (mut job, _) = lk.styled_job(&pieces);
             job.halign = h;
             job.keep_trailing_whitespace = true;
             ui.fonts_mut(|f| f.layout_job(job))
@@ -518,7 +541,7 @@ impl Look {
         wrap: bool,
         f: impl Fn(&str) -> String,
     ) -> Rect {
-        if runs.is_empty() && aligns.iter().all(|a| *a == 0) {
+        if runs.is_empty() && aligns.iter().all(|a| *a == 0) && self.simple() {
             return self.paint_text_in(painter, r, clip, &f(text), wrap);
         }
         let c = self.content_rect(r);
@@ -599,7 +622,9 @@ impl Look {
         let mut bold = LayoutJob::default();
         for (s, st) in pieces {
             let f = st.face.unwrap_or(
-                if self.bold { face::BOLD } else { 0 } | if self.italic { face::ITALIC } else { 0 },
+                self.faces
+                    | if self.bold { face::BOLD } else { 0 }
+                    | if self.italic { face::ITALIC } else { 0 },
             );
             let on = |bit: u16| f & bit != 0;
             let family = st
@@ -633,7 +658,7 @@ impl Look {
                 } else {
                     Color32::TRANSPARENT
                 },
-                line_height: Some(size * 1.2),
+                line_height: Some(size * 1.2 * self.spacing),
                 ..Default::default()
             };
             // Small text on the row's top reads as superscript (egui
@@ -647,16 +672,7 @@ impl Look {
             } else if on(face::EXTEND) {
                 fmt.extra_letter_spacing = 2.0;
             }
-            let title = face::UPPERCASE | face::LOWERCASE;
-            let s = if f & title == title {
-                title_case(s)
-            } else if on(face::UPPERCASE) || on(face::SMALL_CAPS) {
-                s.to_uppercase()
-            } else if on(face::LOWERCASE) {
-                s.to_lowercase()
-            } else {
-                s.clone()
-            };
+            let s = print::look::cased(s, f);
             job.append(&s, 0.0, fmt.clone());
             if !fake_bold {
                 fmt.color = Color32::TRANSPARENT;
@@ -703,21 +719,6 @@ fn stroke_sides(painter: &egui::Painter, r: Rect, rad: CornerRadius, sides: [(f3
     side(le, r.left_top(), r.left_bottom());
 }
 
-/// *Nom propre*: each word's first letter upper case, the rest lower.
-fn title_case(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut start = true;
-    for c in s.chars() {
-        if start {
-            out.extend(c.to_uppercase());
-        } else {
-            out.extend(c.to_lowercase());
-        }
-        start = !c.is_alphanumeric();
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -751,6 +752,44 @@ mod tests {
         assert!(l.bold);
         assert_eq!(l.borders[0].0, 0.0);
         assert_eq!(l.inner_borders, [(1.0, Color32::BLACK); 4]);
+    }
+
+    /// An object style's underline, case and line spacing reach the drawn
+    /// text (one row per line, twice the pitch).
+    #[test]
+    fn object_faces_are_drawn() {
+        use fmp12::layouts::face;
+        let ctx = egui::Context::default();
+        let rows = |lk: &Look| {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let r = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(200.0, 200.0));
+                lk.paint_text(ui.painter(), r, "ab\rcd");
+            });
+            out.textures_delta.clear();
+            let mut rows = Vec::new();
+            for s in &out.shapes {
+                if let egui::Shape::Text(t) = &s.shape
+                    && t.galley.job.sections.iter().any(|x| x.format.color.a() > 0)
+                {
+                    let ul = t.galley.job.sections[0].format.underline != Stroke::NONE;
+                    for row in &t.galley.rows {
+                        rows.push((t.pos.y + row.pos.y, row.text(), ul));
+                    }
+                }
+            }
+            rows
+        };
+        let lk = Look {
+            faces: face::UNDERLINE | face::UPPERCASE,
+            ..Look::default()
+        };
+        let one = rows(&lk);
+        let text: Vec<_> = one.iter().map(|r| (r.1.as_str(), r.2)).collect();
+        assert_eq!(text, [("AB", true), ("CD", true)]);
+        let two = rows(&Look { spacing: 2.0, ..lk });
+        // Rows are placed on whole pixels (14.4 and 28.8 pt here).
+        let pitch = |r: &[(f32, String, bool)]| r[1].0 - r[0].0;
+        assert!((pitch(&two) - 2.0 * pitch(&one)).abs() <= 1.0);
     }
 
     /// LAY-04 v1.2 §2.6: the object's hover fill and text colour apply

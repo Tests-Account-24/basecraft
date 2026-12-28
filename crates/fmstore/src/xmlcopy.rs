@@ -1564,6 +1564,10 @@ impl Ctx<'_> {
         let (uid, _) = self.node(&path);
         x.text("UUID", &[], &uuid_text(uid.as_deref()));
         bounds(x, o);
+        // 🔸 Not known for IO-07's export: the clipboard's only.
+        if self.clipboard {
+            self.accessibility(x, o);
+        }
         x.text("Options", &[], &o.flags.to_string());
         self.object_kind(x, layout, objs, o);
         if let Some(css) = crate::themes::object_style(o)
@@ -1575,6 +1579,18 @@ impl Ctx<'_> {
                 at!["type" => "ObjectCustomStyle", "name" => "", "displayName" => ""],
                 &css,
             );
+        }
+    }
+
+    /// APP-13 v1.3 §2.6: `AccTitle` and `AccHelp`, right after `Bounds`,
+    /// each only with a value.
+    fn accessibility(&self, x: &mut X, o: &Object) {
+        for (name, c) in [("AccTitle", &o.acc_title), ("AccHelp", &o.acc_help)] {
+            if let Some(c) = c {
+                x.el(name, &[], |x| {
+                    x.cdata("Calculation", &[], &self.calc(&c.source))
+                });
+            }
         }
     }
 
@@ -1591,6 +1607,7 @@ impl Ctx<'_> {
     fn field_object(&self, x: &mut X, o: &Object) {
         let Some(f) = &o.field else { return };
         bounds(x, o);
+        self.accessibility(x, o);
         let flags = f.flags.unwrap_or(layouts::FO_DEFAULT);
         let (occ, id) = (f.field.occurrence, f.field.field);
         let (name, _) = self.field(occ, id);
@@ -1709,6 +1726,11 @@ impl Ctx<'_> {
             if self.clipboard {
                 x.empty("TextObj", at!["flags" => flags]);
             }
+        }
+        // APP-09 v1.3 §2.7: the side a popover opens on (18.3).
+        if self.clipboard && o.kind == layouts::OBJ_POPOVER {
+            let side = o.record.block(18).and_then(|b| b.int(3));
+            x.empty("PopoverObj", at!["position" => side.unwrap_or(0)]);
         }
         if let Some(f) = &o.field {
             x.el("Field", &[], |x| {
@@ -2955,43 +2977,56 @@ pub fn layout_objects(
     };
     // LAY-14 v1.2 §2.8: a container's members are written inside it
     // (a group's with bounds relative to it), not again at the top.
-    let inner = |id: &u32| objs.parent(*id).is_some_and(|p| ids.contains(&p));
+    // A popover is written inside its button (LAY-02 v1.4 §2.9 lists it
+    // there; 🔸 the place in FileMaker's XML).
+    let inner = |id: &u32| {
+        let holder = objs.parent(*id).or_else(|| objs.button_of(*id));
+        holder.is_some_and(|p| ids.contains(&p))
+    };
     for o in ids
         .iter()
         .filter(|id| !inner(id))
         .filter_map(|id| objs.get(*id))
     {
-        // LAY-06 v1.5 §2.5 (V20): `type`, `key` (the stored id),
-        // `LabelKey`, `name` (named objects only), `flags` (signed 32-bit,
-        // the XML form), `rotation` (tenths of a degree). v1.6: `LabelKey`
-        // is field 51 (0 without), `rotation` the style's entry 613.
-        let ty = match o.kind {
-            layouts::OBJ_FIELD => "Field".to_string(),
-            // LAY-14 v1.2 §2.8: a group on the clipboard.
-            layouts::OBJ_GROUP => "GroupButton".to_string(),
-            _ => object_type(o),
-        };
-        let flags = layouts::flags_from_xml(o.flags) as u32 as i32;
-        let mut attrs = vec![
-            ("type", ty),
-            ("key", o.id.to_string()),
-            ("LabelKey", o.label_key().unwrap_or(0).to_string()),
-        ];
-        if let Some(n) = o.name.as_deref().filter(|n| !n.is_empty()) {
-            attrs.push(("name", n.to_string()));
-        }
-        attrs.push(("flags", flags.to_string()));
-        attrs.push(("rotation", o.rotation().to_string()));
-        x.el("Object", &attrs, |x| {
-            if o.field.is_some() {
-                ctx.field_object(x, o);
-            } else {
-                ctx.object_content(x, layout, objs, o);
-            }
-            current_script(x, o);
-        });
+        clip_object(&ctx, &mut x, layout, objs, o);
     }
     Ok(x.s)
+}
+
+/// One clipboard `Object`.
+fn clip_object(ctx: &Ctx<'_>, x: &mut X, layout: u32, objs: &LayoutObjects, o: &Object) {
+    // LAY-06 v1.5 §2.5 (V20): `type`, `key` (the stored id),
+    // `LabelKey`, `name` (named objects only), `flags` (signed 32-bit,
+    // the XML form), `rotation` (tenths of a degree). v1.6: `LabelKey`
+    // is field 51 (0 without), `rotation` the style's entry 613.
+    let ty = match o.kind {
+        layouts::OBJ_FIELD => "Field".to_string(),
+        // LAY-14 v1.2 §2.8: a group on the clipboard.
+        layouts::OBJ_GROUP => "GroupButton".to_string(),
+        _ => object_type(o),
+    };
+    let flags = layouts::flags_from_xml(o.flags) as u32 as i32;
+    let mut attrs = vec![
+        ("type", ty),
+        ("key", o.id.to_string()),
+        ("LabelKey", o.label_key().unwrap_or(0).to_string()),
+    ];
+    if let Some(n) = o.name.as_deref().filter(|n| !n.is_empty()) {
+        attrs.push(("name", n.to_string()));
+    }
+    attrs.push(("flags", flags.to_string()));
+    attrs.push(("rotation", o.rotation().to_string()));
+    x.el("Object", &attrs, |x| {
+        if o.field.is_some() {
+            ctx.field_object(x, o);
+        } else {
+            ctx.object_content(x, layout, objs, o);
+        }
+        if let Some(p) = objs.popover_of(o.id).and_then(|p| objs.get(p)) {
+            clip_object(ctx, x, layout, objs, p);
+        }
+        current_script(x, o);
+    });
 }
 
 fn bounds(x: &mut X, o: &Object) {

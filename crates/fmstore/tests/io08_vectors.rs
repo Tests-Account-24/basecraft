@@ -798,6 +798,70 @@ fn io08_vectors() {
         back.contains(&want) && back.contains(" LabelKey=\"0\" flags=\"0\" rotation=\"0\">"),
         || back.clone(),
     );
+    // APP-13 v1.3.1 I14–I19: the title and the help in `05/<id>/04` and
+    // `/05`, only with a value, and back right after `Bounds`; a text's
+    // `LabelKey` as a field's.
+    let acc = |name: &str, s: &str| {
+        format!("<{name}><Calculation><![CDATA[\"{s}\"]]></Calculation></{name}>")
+    };
+    let titled = |k: u32, x: String| {
+        let f = field(k, 0, 0);
+        let at = f.find("<FieldObj").unwrap_or_default();
+        format!("{}{x}{}", &f[..at], &f[at..])
+    };
+    let mut a = f.clone();
+    let x = format!(
+        "<fmxmlsnippet type=\"LayoutObjectList\"><Layout>{}{}{}{label}{}</Layout></fmxmlsnippet>",
+        titled(960, acc("AccTitle", "TA")),
+        titled(961, acc("AccHelp", "HB")),
+        titled(962, String::new()),
+        label
+            .replace("950", "951")
+            .replace("LabelKey=\"0\"", "LabelKey=\"950\""),
+    );
+    let p = ok(paste(
+        &mut a,
+        &x,
+        Target::Layout(fx.layout),
+        Some(&compiler),
+        WHO,
+        lay,
+    ));
+    let objs = ok(read_objects(&a, fx.layout)).objects;
+    let new: Vec<_> = (p.created.iter())
+        .filter_map(|c| objs.iter().find(|o| o.id == c.1))
+        .collect();
+    let of = |c: &Option<fmstore::scripts::Calc>| c.as_ref().map(|c| c.source.clone());
+    let got: Vec<_> = (new.iter())
+        .map(|o| (of(&o.acc_title), of(&o.acc_help), o.label_key()))
+        .collect();
+    t.check(
+        "APP-13 v1.3.1 I14, I15, I18, I19 title, help and a text's label",
+        got == [
+            (Some(b"\"TA\"".to_vec()), None, None),
+            (None, Some(b"\"HB\"".to_vec()), None),
+            (None, None, None),
+            (None, None, None),
+            (None, None, new.get(3).map(|o| o.id)),
+        ],
+        || format!("{got:?}"),
+    );
+    let all: Vec<u32> = new.iter().map(|o| o.id).collect();
+    let sel = Selection::LayoutObjects {
+        layout: fx.layout,
+        ids: &all,
+    };
+    let back = copied(&a, sel).1;
+    let flat = back.split_whitespace().collect::<Vec<_>>().join(" ");
+    t.check(
+        "APP-13 v1.3 AccTitle and AccHelp after Bounds, only with a value",
+        ["AccTitle", "AccHelp"].iter().all(|n| {
+            let i = flat.find(&format!("<{n}>"));
+            flat.matches(&format!("<{n}>")).count() == 1
+                && i.is_some_and(|i| flat[..i].trim_end().ends_with("</Bounds>"))
+        }),
+        || back.clone(),
+    );
     // Writing the object's style back (Gras on, then off; a new style
     // from it) keeps 613.
     for face in [Some(("Arial", "Bold")), None] {

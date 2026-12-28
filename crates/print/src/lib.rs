@@ -1059,7 +1059,8 @@ impl Out {
         } else {
             lines
         };
-        let heights: Vec<f64> = lines.iter().map(|l| l.2 * fp::LEADING).collect();
+        let pitch = fp::LEADING * f64::from(lk.spacing);
+        let heights: Vec<f64> = lines.iter().map(|l| l.2 * pitch).collect();
         let block: f64 = heights.iter().sum();
         // PRN-02 v1.8 §2.1a (F33–F34): centre and bottom place one line in
         // a line box of the font's ascent and descent, each rounded up
@@ -1172,6 +1173,9 @@ impl Out {
     fn text_wrapped(&mut self, lk: &Look, r: Rect, text: &str, wrap: bool) {
         if text.is_empty() {
             return;
+        }
+        if lk.faces != 0 {
+            return paint_runs(self, lk, r, text, (&[], &[]), wrap, str::to_string);
         }
         let size = f64::from(lk.font_size.max(4.0));
         let lines = text
@@ -1471,7 +1475,7 @@ fn paint_runs(
     f: impl Fn(&str) -> String,
 ) {
     use fmp12::layouts::{CharStyle, face};
-    if runs.is_empty() && aligns.iter().all(|a| *a == 0) {
+    if runs.is_empty() && aligns.iter().all(|a| *a == 0) && lk.faces == 0 {
         return out.text_wrapped(lk, r, &f(text), wrap);
     }
     let mut lines: Vec<Vec<(String, CharStyle)>> = vec![Vec::new()];
@@ -1488,7 +1492,9 @@ fn paint_runs(
     let size_of = |s: &CharStyle| f64::from(s.size.map_or(lk.font_size, f32::from).max(4.0));
     let face_of = |s: &CharStyle| {
         s.face.unwrap_or(
-            if lk.bold { face::BOLD } else { 0 } | if lk.italic { face::ITALIC } else { 0 },
+            lk.faces
+                | if lk.bold { face::BOLD } else { 0 }
+                | if lk.italic { face::ITALIC } else { 0 },
         )
     };
     let family_of = |s: &CharStyle| {
@@ -1522,7 +1528,7 @@ fn paint_runs(
                         family_of(st).as_deref(),
                         fc & face::BOLD != 0,
                         fc & face::ITALIC != 0,
-                        s,
+                        &look::cased(s, fc),
                         size_of(st),
                         color,
                         fc,
@@ -1672,10 +1678,11 @@ fn drawn(
     }
     let sort_fields: Vec<u32> = sort.iter().map(|(f, _)| *f).collect();
     let sums = engine::Summaries::default();
+    let theme = fmp12::theme::of_layout(&db.themes, layout);
     let ctx = Ctx {
         db,
         layout,
-        theme: db.themes.iter().find(|t| t.number == layout.theme),
+        theme: theme.as_deref(),
         found,
         sort: &sort_fields,
         sums: &sums,
@@ -1831,10 +1838,11 @@ fn text_lines(
     let Some(p) = layout.parts.get(part) else {
         return Vec::new();
     };
+    let theme = fmp12::theme::of_layout(&db.themes, layout);
     let ctx = Ctx {
         db,
         layout,
-        theme: db.themes.iter().find(|t| t.number == layout.theme),
+        theme: theme.as_deref(),
         found,
         sort,
         sums,

@@ -766,6 +766,43 @@ fn cut_box_open_at_the_cut() {
     assert!(r2[0] < 0.0 && r2[1] > 0.0 && r2[1] <= h2, "{h2} {r2:?}");
 }
 
+/// LAY-04 v1.6 §2.11: a style change the layout holds (key `21`) is
+/// printed over the theme's.
+#[test]
+fn pending_style_change_printed() {
+    use fmstore::themes as th;
+    let mut db = cut_db();
+    db.themes = vec![fmp12::theme::Theme::default()];
+    let reds = |db: &Database| {
+        let o = PrintOptions::default();
+        let paper = Paper::letter();
+        let (out, _, _) = drawn(db, &Charts::new(), 1, &[0, 1], &[], &paper, &o).unwrap();
+        let shapes = out
+            .pages
+            .iter()
+            .flat_map(|p| &p.groups)
+            .flat_map(|g| &g.shapes);
+        shapes
+            .filter(|s| {
+                matches!(
+                    s,
+                    Shape::Path {
+                        fill: Some([1.0, 0.0, 0.0]),
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    assert_eq!(reds(&db), 0);
+    let mut s = th::ObjectStyle::default_for(0);
+    let red = fmstore::layouts::Prop::Color([1.0, 0.0, 0.0, 1.0]);
+    s.local.insert(fmstore::layouts::PROP_FILL, red);
+    let held = th::with_style_change(&[], "", 0, &s.encode().encode()).unwrap();
+    db.layouts[0].styles_raw = held;
+    assert!(reds(&db) > 0);
+}
+
 #[test]
 fn page_breaks_at_paper_size() {
     let names: Vec<String> = (0..100).map(|i| format!("P{i}")).collect();
@@ -1930,4 +1967,37 @@ fn portal_prints_sorted_rows() {
     assert!(!has(&bytes, "(Delete) Tj"));
     // A row's merge fields: that record's values.
     assert!(has(&bytes, "(of Rome) Tj") && has(&bytes, "(of Oslo) Tj"));
+}
+
+/// An object style's faces other than bold and italic, and its line
+/// spacing, are printed.
+#[test]
+fn object_faces_and_line_spacing() {
+    use fmp12::layouts::face;
+    let blocks = |lk: &Look| {
+        let mut out = Out {
+            pages: Vec::new(),
+            fonts: Vec::new(),
+            keys: Default::default(),
+        };
+        out.page(&Paper::letter());
+        out.text(lk, (0.0, 0.0, 200.0, 100.0), "ab\rcd");
+        let shapes = out.pages.remove(0).groups.remove(0).shapes;
+        let blocks = shapes.into_iter().filter_map(|s| match s {
+            Shape::Block(b) => Some((b.bounds.top, b.runs[0].text.clone(), b.runs[0].face)),
+            _ => None,
+        });
+        blocks.collect::<Vec<_>>()
+    };
+    let plain = blocks(&Look::default());
+    let lk = Look {
+        faces: face::UNDERLINE | face::UPPERCASE,
+        spacing: 2.0,
+        ..Default::default()
+    };
+    let b = blocks(&lk);
+    assert_eq!((b[0].1.as_str(), b[1].1.as_str()), ("AB", "CD"));
+    assert_eq!(b[0].2, fp::FACE_UNDERLINE);
+    let pitch = |b: &[(f64, String, u16)]| b[1].0 - b[0].0;
+    assert!((pitch(&b) - 2.0 * pitch(&plain)).abs() < 1e-6);
 }
