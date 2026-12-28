@@ -29,6 +29,8 @@ pub(crate) struct Memo {
     kept: RefCell<Kept>,
     /// The data's stamp and [`crate::data_fingerprint`].
     print: Cell<Option<(u64, u64)>>,
+    /// [`Doc::drop_items`]'s, by editor.
+    dropped: RefCell<Option<(eframe::egui::Id, Items)>>,
 }
 
 #[derive(Default)]
@@ -162,6 +164,32 @@ impl Doc {
         let v = Rc::new((values, labels, longest.unwrap_or_default()));
         memo.now(&self.db, |k| k.items.insert(id, v.clone()));
         v
+    }
+
+    /// The items of the drop-down list `id` under editor `edit`: read when
+    /// it opens and kept while it is `open` (the text being typed is in
+    /// the record, not in its list). Closed, only what names its value.
+    pub(crate) fn drop_items(&self, edit: eframe::egui::Id, id: u32, open: bool) -> Items {
+        let mut kept = self.related_cache.dropped.borrow_mut();
+        let mine = kept.as_ref().filter(|k| k.0 == edit).map(|k| k.1.clone());
+        match (open, mine) {
+            (true, Some(items)) => items,
+            (true, None) => {
+                let items = self.list_items(id);
+                *kept = Some((edit, items.clone()));
+                items
+            }
+            (false, mine) => {
+                if mine.is_some() {
+                    *kept = None;
+                }
+                if self.db.shows_second_only(id) {
+                    self.list_items(id)
+                } else {
+                    Items::default()
+                }
+            }
+        }
     }
 
     /// [`Database::completions`] for drawing.

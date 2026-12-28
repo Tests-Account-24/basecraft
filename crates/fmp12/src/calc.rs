@@ -290,8 +290,17 @@ fn compile_with(
         params,
     };
     let c = fmformula::compile(src, loc(), &typed).map_err(|e| compile_error(src, e))?;
-    let toks = fmformula::decode(&c.source, Form::Source).map_err(|e| compile_error(src, e))?;
-    let mut fields: Vec<(u32, u32)> = toks
+    let fields = fields(&c.source).map_err(|e| compile_error(src, e))?;
+    Ok(Compiled {
+        compiled: c.exec,
+        tokens: c.source,
+        fields,
+    })
+}
+
+/// The fields (occurrence, field) a source form names, sorted.
+pub fn fields(tokens: &[u8]) -> Result<Vec<(u32, u32)>, Error> {
+    let mut fields: Vec<(u32, u32)> = fmformula::decode(tokens, Form::Source)?
         .iter()
         .filter_map(|t| match t {
             Tok::Field { r, .. } => Some((to_of(r.occurrence), r.field)),
@@ -300,11 +309,7 @@ fn compile_with(
         .collect();
     fields.sort_unstable();
     fields.dedup();
-    Ok(Compiled {
-        compiled: c.exec,
-        tokens: c.source,
-        fields,
-    })
+    Ok(fields)
 }
 
 /// Key 6 of a stored source form (key 5). Scripts keep only key 5 in

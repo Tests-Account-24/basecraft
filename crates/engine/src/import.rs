@@ -657,6 +657,23 @@ pub fn import(
                 }
                 continue;
             }
+            // The row is committed: its on-commit serials (REC-06 §2.1).
+            // 🔸 An imported field keeps its source value, as with a serial
+            // on creation: the number is used up, not written.
+            if new && opts.auto_enter {
+                let was = db.tables[ti].records[r].values.clone();
+                db.assign_serials(table, r, crate::When::Commit);
+                let vals = &mut db.tables[ti].records[r].values;
+                for (f, _, _) in &values {
+                    match was.get(f) {
+                        Some(v) => vals.insert(*f, v.clone()),
+                        None => vals.remove(f),
+                    };
+                }
+                let keys = crate::stored::changed_keys(&was, &db.tables[ti].records[r].values);
+                db.recalc(table, r, &keys);
+                known.moved(Some(&was), Some(&db.tables[ti].records[r].values));
+            }
             // A lookup or an auto-enter calculation may write a match field.
             if let Some(at) = place.get(&r) {
                 let (was, is) = (key_of(&before), key_of(&db.tables[ti].records[r].values));
@@ -876,6 +893,48 @@ mod tests {
         o.auto_enter = false;
         import(&mut db, T, &[], rows, &o).unwrap();
         assert!(!db.tables[0].records[6].values.contains_key(&AMOUNT));
+        // On commit (REC-06 §2.1): the row's commit gives it, a refused
+        // row takes none.
+        let amount = &mut db.tables[0].fields[1].def.options;
+        amount[11] &= !(1 << 1);
+        amount[10] |= 1 << 1;
+        let rows = read_rows(
+            Format::Csv,
+            b"Name,City
+,No
+A,Oslo
+B,Oslo
+",
+        )
+        .unwrap();
+        import(&mut db, T, &[], rows, &opts(Format::Csv, Mode::Add)).unwrap();
+        let got = |r: usize| db.tables[0].records[r].values[&AMOUNT].clone();
+        assert_eq!((got(7), got(8)), ("43".into(), "44".into()));
+        // An imported value stays, in an added record and in a remaining
+        // one of an update.
+        let rows = read_rows(
+            Format::Csv,
+            b"Name,Amount
+C,501
+D,502
+",
+        )
+        .unwrap();
+        import(&mut db, T, &[], rows, &opts(Format::Csv, Mode::Add)).unwrap();
+        let rows = read_rows(
+            Format::Csv,
+            b"Name,Amount
+E,503
+",
+        )
+        .unwrap();
+        let update = Mode::Update {
+            match_fields: vec!["Amount".into()],
+            add_remaining: true,
+        };
+        import(&mut db, T, &[9, 10], rows, &opts(Format::Csv, update)).unwrap();
+        let got = |r: usize| db.tables[0].records[r].values[&AMOUNT].as_str();
+        assert_eq!([got(9), got(10), got(11)], ["501", "502", "503"]);
     }
 
     #[test]

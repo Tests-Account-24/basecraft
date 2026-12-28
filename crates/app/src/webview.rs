@@ -166,11 +166,18 @@ pub fn pages() -> BTreeMap<String, (String, String)> {
     STATE.with_borrow(|s| s.pages.clone())
 }
 
+/// Menus, drop-down lists and modal dialogs hide the webviews: a native one
+/// would cover them.
+pub(crate) fn covered(ctx: &egui::Context) -> bool {
+    egui::Popup::is_any_open(ctx)
+        || crate::controls::drop_shown(ctx)
+        || ctx.memory(|m| m.top_modal_layer().is_some())
+}
+
 /// Brings the webviews in line with the web viewers drawn this frame in
-/// their windows (`frame`'s, or found by `os_window`). Menus and modal
-/// dialogs hide them: a native webview would cover them.
+/// their windows (`frame`'s, or found by `os_window`).
 pub fn sync(ctx: &egui::Context, frame: &eframe::Frame) {
-    let hide = egui::Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some());
+    let hide = covered(ctx);
     STATE.with_borrow_mut(|s| {
         let inbox = s.inbox.clone();
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]

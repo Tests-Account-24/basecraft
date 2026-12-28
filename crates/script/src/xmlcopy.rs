@@ -8,12 +8,14 @@ use fmp12::calc::FileNames;
 
 /// The XML structure of `file` (as saved), its
 /// [`fmp12::File::external_tables`] naming the other files' fields;
-/// `file_name` is the root's `File`, with its extension.
+/// `file_name` is the root's `File`, with its extension; the catalogues
+/// `without` (`fmstore::xmlcopy::CATALOGS`) are left out.
 pub fn save_as_xml(
     file: &fmp12::File,
     file_name: &str,
     details: bool,
     binary: bool,
+    without: &[&str],
 ) -> Result<String, String> {
     let names = FileNames::load(file).map_err(|e| e.to_string())?;
     let text = |src: &[u8]| calc_text(src, &names);
@@ -21,6 +23,7 @@ pub fn save_as_xml(
         file_name,
         include_details: details,
         binary_under_lo: binary,
+        without,
         calc_text: Some(&text),
         ..Default::default()
     };

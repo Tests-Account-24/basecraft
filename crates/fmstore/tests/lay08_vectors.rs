@@ -138,6 +138,8 @@ fn obj(kind: u64, id: u32, bounds: Bounds) -> Object {
         shape: None,
         format: None,
         hide: None,
+        acc_title: None,
+        acc_help: None,
         placeholder: None,
         entry_calc: None,
         text_calcs: vec![],

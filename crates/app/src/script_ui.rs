@@ -270,8 +270,13 @@ impl App {
                 self.save_pdf_as(ctx, path.as_deref(), *dialog, *append, &c);
                 Some(Answer::Continue)
             }
-            UiRequest::SaveExcel { path, dialog } => {
-                let bytes = self.excel_bytes()?;
+            UiRequest::SaveExcel {
+                path,
+                dialog,
+                current,
+                excel,
+            } => {
+                let bytes = self.excel_bytes(*current, excel.clone())?;
                 self.write_output(ctx, path.as_deref(), *dialog, "xlsx", bytes);
                 Some(Answer::Continue)
             }
@@ -970,15 +975,43 @@ impl App {
         if !excel {
             return self.save_pdf(ctx, None, true, false);
         }
-        if let Some(b) = self.excel_bytes() {
-            self.write_output(ctx, None, true, "xlsx", b);
-        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let path = {
+            let name = self.doc.as_ref().map_or("Untitled", |d| d.name.as_str());
+            let title = l(
+                "Sauvegarder les enregistrements sous forme de fichier Excel",
+                "Save Records as Excel",
+            );
+            let d = rfd::FileDialog::new()
+                .set_title(title)
+                .add_filter("xlsx", &["xlsx"])
+                .set_file_name(format!("{name}.xlsx"));
+            let Some(p) = crate::launch::save_file(d) else {
+                return;
+            };
+            p
+        };
+        #[cfg(target_arch = "wasm32")]
+        let path = Default::default();
+        self.ask_excel(None, path);
     }
 
-    /// Save Records as Excel: the layout's fields, found set in order.
-    pub(crate) fn excel_bytes(&mut self) -> Option<Vec<u8>> {
+    /// Save Records as Excel (IO-02 §2.5): the layout's field objects by
+    /// position, top to bottom then left to right (§2.5.1), and the found
+    /// set in order, or the `current` record.
+    /// ponytail: portal fields are left out (their place among the columns
+    /// is not specified).
+    pub(crate) fn excel_bytes(
+        &mut self,
+        current: bool,
+        mut x: engine::export::Excel,
+    ) -> Option<Vec<u8>> {
+        x.first_related = true;
         let (o, t) = (self.occ()?, self.table()?);
-        let mut found = self.found(o).to_vec();
+        let mut found = match current {
+            true => vec![self.current_record()?],
+            false => self.found(o).to_vec(),
+        };
         let d = self.doc.as_ref()?;
         // FileMaker 26: hidden records are left out; a denied field keeps
         // its column, empty, under « <No Access> ».
@@ -986,8 +1019,15 @@ impl App {
         let l = d.layouts.get(self.layout)?;
         let to = (l.table_occurrence & 0xFFF) as u32;
         let mut columns: Vec<engine::export::Column> = Vec::new();
-        for o in l.objects.iter().filter(|o| o.kind == 1) {
+        // On the page: a field in a group or a panel has bounds of its own.
+        let fields = l.objects.iter().filter(|o| o.kind == 1);
+        let mut objects: Vec<_> = fields.map(|o| (l.absolute(o), o)).collect();
+        objects.sort_by(|(a, _), (b, _)| a.top.total_cmp(&b.top).then(a.left.total_cmp(&b.left)));
+        for (_, o) in objects {
             let Some((fto, f, _)) = o.field else { continue };
+            if in_portal(l, o) {
+                continue;
+            }
             let fto = (fto & 0xFFF) as u32;
             let Some(tbl) = d.db.table_of(fto) else {
                 continue;
@@ -995,23 +1035,24 @@ impl App {
             let Some(fd) = tbl.field(f as u32) else {
                 continue;
             };
-            if tbl.id != t || columns.iter().any(|c| c.field == fd.id) {
-                continue;
-            }
             columns.push(engine::export::Column {
                 to: fto,
                 table: tbl.id,
                 field: fd.id,
                 name: match d.db.field_access(tbl.id, fd.id) {
                     fmp12::security::NO_ACCESS => tr(engine::NO_ACCESS_TEXT).into(),
-                    _ => fd.name.clone(),
+                    _ if fto == to => fd.name.clone(),
+                    _ => {
+                        let o = d.db.occurrences.iter().find(|o| o.id == fto);
+                        format!("{}::{}", o.map_or("", |o| o.name.as_str()), fd.name)
+                    }
                 },
                 data_type: fd.data_type,
             });
         }
         let file_name = format!("{}.fmp12", d.name);
 
-        engine::export::Export {
+        let out = engine::export::Export {
             db: &d.db,
             to,
             found: &found,
@@ -1021,9 +1062,8 @@ impl App {
             group_by: &[],
             charset: Default::default(),
             layout: None,
-        }
-        .write(engine::export::Format::Xlsx)
-        .ok()
+        };
+        Some(out.xlsx(&x))
     }
 
     /// A stored `file:` path inside the open file's folder (its folders
@@ -1068,6 +1108,22 @@ impl App {
         let _ = (path, dialog);
         crate::records::save_bytes(ctx, format!("{name}.{ext}"), ext, bytes, &mut self.error);
     }
+}
+
+/// `o` is in a portal of `l`, directly or in a group.
+fn in_portal(l: &fmp12::layouts::Layout, o: &fmp12::layouts::LayoutObject) -> bool {
+    let mut up = o.parent;
+    // Bounded: a damaged file may loop.
+    for _ in 0..l.objects.len() {
+        let Some(p) = up.and_then(|id| l.objects.iter().find(|x| x.id == id)) else {
+            return false;
+        };
+        if p.portal.is_some() {
+            return true;
+        }
+        up = p.parent;
+    }
+    false
 }
 
 /// `file:out.pdf` → `out.pdf`; `None` for absolute paths, other kinds
@@ -1162,6 +1218,13 @@ fn print_file(path: &std::path::Path, dialog: bool) -> Result<(), String> {
         let r = Command::new("xdg-open").arg(&*s).spawn();
         r.map(|_| ()).map_err(|e| e.to_string())
     }
+}
+
+/// Opens a file with the OS, as a `file:` URL.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn open_file(path: &std::path::Path) {
+    let p = path.to_string_lossy().replace('\\', "/");
+    open_url(&format!("file:///{}", p.trim_start_matches('/')));
 }
 
 /// Hands a URL to the OS (no shell: the URL is one argument).

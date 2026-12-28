@@ -281,7 +281,8 @@ fn format_menu_on_a_text_object() {
     let bold = style.iter().find(|s| s.0 == "Bold").unwrap();
     assert!(bold.1 && !bold.2);
     let (_, _, aligns) = menu_node(&mut app, &["Format", "Alignment"]);
-    assert!(aligns.iter().all(|a| !a.1), "alignment stays greyed");
+    let on: Vec<bool> = aligns.iter().map(|a| a.1).collect();
+    assert_eq!(on, [true; 7], "alignment");
     let (_, _, colors) = menu_node(&mut app, &["Format", "Text Color"]);
     let swatches = colors.iter().filter(|c| c.0.is_empty()).count();
     assert_eq!(swatches, 168);
@@ -378,4 +379,190 @@ fn new_window_from_layout_mode_maximised() {
         &app.wins.adjust,
         Some((n, script::Adjust::Maximize)) if *n == name
     ));
+}
+
+/// The layout saved, the file reopened: its designer in the new app.
+fn reopened(app: &mut App) -> App {
+    let (ds, d) = (app.designer.as_mut().unwrap(), app.doc.as_mut().unwrap());
+    let index = ds.index;
+    ds.apply(d);
+    let bytes = crate::saved_bytes(app.doc.as_ref().unwrap(), None).unwrap();
+    let mut back = App::default();
+    back.open("Shop".into(), bytes);
+    back.layout = index;
+    back.enter_layout();
+    back
+}
+
+fn look_of(app: &App, id: u64) -> look::Look {
+    let ds = app.designer.as_ref().unwrap();
+    let themes = &app.doc.as_ref().unwrap().db.themes;
+    let theme = themes.iter().find(|t| t.number == ds.layout.theme);
+    let o = ds.object(id).unwrap();
+    look::resolve(theme, &ObjectStyle::parse(&o.style_raw))
+}
+
+/// Format on a field and a button selected together: each command is one
+/// undo step on both, checked afterwards, and is there when the file is
+/// opened again. The faces no object property is known for are greyed.
+#[test]
+fn format_menu_on_layout_objects() {
+    use fmp12::layouts::face;
+    crate::i18n::set_french(Some(false));
+    let ctx = egui::Context::default();
+    let mut app = layout_app();
+    let button = app.designer.as_mut().unwrap().add(LayoutObject {
+        kind: kind::BUTTON,
+        bounds: Bounds {
+            top: 300.0,
+            left: 20.0,
+            bottom: 330.0,
+            right: 120.0,
+        },
+        style_raw: new_style(70),
+        text: Some("Go".into()),
+        ..Default::default()
+    });
+    app.designer.as_mut().unwrap().select([100, button]);
+    let raws = |app: &App| {
+        let ds = app.designer.as_ref().unwrap();
+        [100, button].map(|id| ds.object(id).unwrap().style_raw.clone())
+    };
+    for path in [
+        ["Format", "Style", "Small Caps"],
+        ["Format", "Style", "UPPERCASE"],
+        ["Format", "Style", "Condense"],
+        ["Format", "Style", "Extend"],
+        ["Format", "Style", "Double Underline"],
+        ["Format", "Style", "Word Underline"],
+        ["Format", "Style", "Plain Text"],
+        ["Format", "Style", "Underline"],
+        ["Format", "Style", "Strikethrough"],
+        ["Format", "Style", "Bold"],
+        ["Format", "Style", "Italic"],
+        ["Format", "Size", "24"],
+        ["Format", "Alignment", "Align Right"],
+        ["Format", "Alignment", "Bottom"],
+        ["Format", "Line Spacing", "Double"],
+    ] {
+        let before = raws(&app);
+        app.run_item(&ctx, &path);
+        let after = raws(&app);
+        assert!(after[0] != before[0] && after[1] != before[1], "{path:?}");
+        let ds = app.designer.as_mut().unwrap();
+        ds.undo();
+        assert_eq!(raws(&app), before, "{path:?}: one undo step");
+        app.designer.as_mut().unwrap().redo();
+        assert_eq!(raws(&app), after, "{path:?}: redone");
+        let (_, _, items) = menu_node(&mut app, &path[..2]);
+        let i = items.iter().find(|i| i.0 == path[2]).unwrap();
+        assert!(i.2, "{path:?} checked");
+    }
+    for greyed in [
+        "lowercase",
+        "Title Case",
+        "Superscript",
+        "Subscript",
+        "Highlight",
+    ] {
+        assert!(!menu_node(&mut app, &["Format", "Style", greyed]).0);
+    }
+    app.format_any(&ctx, &crate::textstyle::Fmt::Color([1, 2, 3]));
+    let back = reopened(&mut app);
+    for id in [100, button] {
+        let lk = look_of(&back, id);
+        assert_eq!(lk.font_size, 24.0);
+        assert_eq!((lk.align, lk.valign, lk.spacing), (2, 2, 2.0));
+        assert!(lk.bold && lk.italic);
+        assert_eq!(lk.faces, face::UNDERLINE | face::STRIKETHROUGH);
+        assert_eq!(lk.color, Color32::from_rgb(1, 2, 3));
+    }
+    crate::i18n::set_french(None);
+}
+
+/// Characters selected inside a text object (after a merge field, whose
+/// name is longer than its stored form): size and colour on them only,
+/// the alignment on their paragraph; kept when the file is opened again;
+/// Plain Text removes them. Faces and line spacing are greyed there.
+#[test]
+fn format_menu_on_part_of_a_text() {
+    crate::i18n::set_french(Some(false));
+    let ctx = egui::Context::default();
+    let mut app = layout_app();
+    let id = with_text(&mut app);
+    let to = (app.designer.as_ref().unwrap().layout.table_occurrence & 0xFFF) as u32;
+    let db = &app.doc.as_ref().unwrap().db;
+    let size = db.table_of(to).unwrap().field_by_name("Size").unwrap().id;
+    let merge = format!("<<{}>>", fmp12::layouts::merge_ref_text(to, size, false));
+    let stored = format!("{merge} abcd\rxy");
+    let shown = app.doc.as_ref().unwrap().db.merge_names(&stored, to);
+    assert_ne!(shown.chars().count(), stored.chars().count());
+    let ds = app.designer.as_mut().unwrap();
+    ds.object_mut(id).unwrap().text = Some(stored.clone());
+    // `bc` selected.
+    let at = shown[..shown.find("bc").unwrap()].chars().count();
+    ds.caret = Some((id, at, 2));
+    let from = stored[..stored.find("bc").unwrap()].chars().count();
+    app.run_item(&ctx, &["Format", "Size", "24"]);
+    app.run_item(&ctx, &["Format", "Alignment", "Align Right"]);
+    app.format_any(&ctx, &crate::textstyle::Fmt::Color([1, 2, 3]));
+    assert!(menu_node(&mut app, &["Format", "Size", "24"]).1);
+    for (menu, item) in [("Style", "Bold"), ("Line Spacing", "Double")] {
+        assert!(!menu_node(&mut app, &["Format", menu, item]).0, "{item}");
+    }
+    assert_eq!(look_of(&app, id).font_size, 12.0, "the object's own size");
+    let mut back = reopened(&mut app);
+    let ds = back.designer.as_mut().unwrap();
+    let o = ds.object(id).unwrap().clone();
+    let runs = o.char_runs();
+    let set: Vec<_> = runs.iter().map(|(p, c)| (*p, c.size, c.color)).collect();
+    let styled = (from, Some(24), Some([1, 2, 3, 255]));
+    assert_eq!(set, [(0, None, None), styled, (from + 2, None, None)]);
+    assert_eq!(o.paragraph_aligns(), [3, 0]);
+    ds.select([id]);
+    ds.caret = Some((id, at, 2));
+    back.run_item(&ctx, &["Format", "Style", "Plain Text"]);
+    let o = back.designer.as_ref().unwrap().object(id).unwrap();
+    assert!(o.char_runs().is_empty());
+    crate::i18n::set_french(None);
+}
+
+/// Layout mode through the window: View › Formatting Bar's **B** makes the
+/// text selected bold; Format › Size › Other… sets the size typed; Ctrl +
+/// Shift + I makes it italic.
+#[test]
+fn formatting_bar_and_other_size_in_layout_mode() {
+    use egui_kittest::kittest::Queryable;
+    crate::i18n::set_french(Some(false));
+    let mut app = layout_app();
+    let id = with_text(&mut app);
+    let mut h = crate::ui_tests::harness_for(app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut().run_item(&ctx, &["View", "Formatting Bar"]);
+    h.run_steps(3);
+    let bar = h
+        .get_all_by_label("B")
+        .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .unwrap();
+    bar.click();
+    h.run_steps(3);
+    assert!(look_of(h.state(), id).bold, "B on the bar");
+    h.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::I,
+    );
+    h.run_steps(3);
+    assert!(look_of(h.state(), id).italic, "Ctrl+Shift+I");
+    let item = ["Format", "Size", "Other…"];
+    h.state_mut().run_item(&ctx, &item);
+    h.run_steps(3);
+    h.event(egui::Event::Text("33".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().app15.number.as_ref().unwrap().text, "33");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(h.state().app15.number.is_none());
+    assert_eq!(look_of(h.state(), id).font_size, 33.0);
+    crate::i18n::set_french(None);
 }

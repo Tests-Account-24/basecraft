@@ -2,7 +2,9 @@
 //! the app's `look.rs` (theme default, named style, local style), without
 //! the egui types.
 
-use fmp12::theme::{INNER_BORDER, NORMAL, ObjectStyle, PropsExt, SELF, TEXT, Theme, prop};
+use fmp12::theme::{
+    INNER_BORDER, NORMAL, ObjectStyle, Props, PropsExt, SELF, TEXT, Theme, Unit, prop,
+};
 
 /// RGBA, 0–1.
 pub type Color = [f32; 4];
@@ -17,6 +19,10 @@ pub struct Look {
     pub bold: bool,
     /// `font-style: italic`.
     pub italic: bool,
+    /// The style's other faces ([`text_faces`]).
+    pub faces: u16,
+    /// Line spacing, in lines ([`line_spacing`]).
+    pub spacing: f32,
     /// Font family list from the font catalog, e.g. "arial,sans-serif"
     /// (`None`: Helvetica).
     pub family: Option<String>,
@@ -45,6 +51,8 @@ impl Default for Look {
             font_size: 12.0,
             bold: false,
             italic: false,
+            faces: 0,
+            spacing: 1.0,
             family: None,
             fonts: Default::default(),
             align: 0,
@@ -118,6 +126,8 @@ pub fn resolve(theme: Option<&Theme>, style: &ObjectStyle) -> Look {
         .enum_value(prop::FONT_STYLE)
         .or_else(|| p.enum_value(prop::FONT_STYLE))
         == Some(2);
+    l.faces = text_faces(&p);
+    l.spacing = line_spacing(&p);
     l.family = text
         .enum_value(prop::FONT_FAMILY)
         .or_else(|| p.enum_value(prop::FONT_FAMILY))
@@ -132,6 +142,61 @@ pub fn resolve(theme: Option<&Theme>, style: &ObjectStyle) -> Look {
         .enum_value(prop::VERTICAL_ALIGN)
         .map_or(1, |v| v.clamp(0, 2) as u8);
     l
+}
+
+/// The faces other than bold and italic an object's style sets, as
+/// [`fmp12::layouts::face`] bits.
+pub fn text_faces(p: &Props) -> u16 {
+    use fmp12::layouts::face;
+    let is = |id, v, bit| if p.enum_value(id) == Some(v) { bit } else { 0 };
+    let strike = p.enum_value(prop::STRIKETHROUGH).is_some_and(|v| v != 0);
+    is(prop::UNDERLINE, 1, face::UNDERLINE)
+        | is(prop::UNDERLINE, 2, face::WORD_UNDERLINE)
+        | is(prop::UNDERLINE, 3, face::DOUBLE_UNDERLINE)
+        | is(prop::FONT_STRETCH, 2, face::EXTEND)
+        | is(prop::FONT_STRETCH, 3, face::CONDENSE)
+        | is(prop::FONT_VARIANT, 2, face::SMALL_CAPS)
+        | is(prop::TEXT_TRANSFORM, 3, face::UPPERCASE)
+        | if strike { face::STRIKETHROUGH } else { 0 }
+}
+
+/// An object's line spacing, in lines: 1 when its style sets none.
+pub fn line_spacing(p: &Props) -> f32 {
+    match p.length(prop::LINE_HEIGHT) {
+        Some(l) if l.unit == Unit::Line && l.value > 0.0 => l.value as f32,
+        _ => 1.0,
+    }
+}
+
+/// `s` in the case its [`fmp12::layouts::face`] bits draw.
+// ponytail: small capitals are drawn as capitals.
+pub fn cased(s: &str, f: u16) -> String {
+    use fmp12::layouts::face;
+    let title = face::UPPERCASE | face::LOWERCASE;
+    if f & title == title {
+        title_case(s)
+    } else if f & (face::UPPERCASE | face::SMALL_CAPS) != 0 {
+        s.to_uppercase()
+    } else if f & face::LOWERCASE != 0 {
+        s.to_lowercase()
+    } else {
+        s.to_string()
+    }
+}
+
+/// *Nom propre*: each word's first letter upper case, the rest lower.
+fn title_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut start = true;
+    for c in s.chars() {
+        if start {
+            out.extend(c.to_uppercase());
+        } else {
+            out.extend(c.to_lowercase());
+        }
+        start = !c.is_alphanumeric();
+    }
+    out
 }
 
 /// The family list of font catalog id `id`.

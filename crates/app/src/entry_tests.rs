@@ -21,7 +21,6 @@ use crate::ui_tests::harness_for;
 /// L1… of quantity 1…; the Bills layout with its fields (objects 100 to
 /// 102) over a portal (110) of `rows` rows on Item and Qty (111, 112).
 fn bills(n: usize, lines: usize, rows: u32) -> App {
-    use fmstore::{fields as sf, options::Options, update};
     let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Bills").unwrap()).unwrap();
     let mut db = Database::load(&file).unwrap();
     let b = db.tables[0].id;
@@ -46,20 +45,10 @@ fn bills(n: usize, lines: usize, rows: u32) -> App {
     let qty = db.add_field(&mut file, l, &qty).unwrap();
     let quand = FieldSpec::new("Quand", DataType::Timestamp);
     db.add_field(&mut file, l, &quand).unwrap();
-    // A serial given on commit has no Manage Database option yet.
-    let mut spec = sf::NewField::standard(sf::DataType::Number);
-    spec.options = Options::PLAIN
-        .with_serial_on_commit(true)
-        .with_serial_increment(1);
-    spec.side.next_serial = Some("7".into());
-    let who = fmstore::tables::Author {
-        user: "u",
-        account: "Admin",
-    };
-    let mut bytes = db.save(&file).unwrap();
-    sf::create_field(&mut bytes, l, "Ser", &spec, who, update::Layout::default()).unwrap();
-    let mut file = fmp12::File::from_bytes(bytes).unwrap();
-    let mut db = Database::load(&file).unwrap();
+    let mut ser = FieldSpec::new("Ser", DataType::Number);
+    ser.auto_enter.serial = Some("7".into());
+    ser.auto_enter.serial_on_commit = true;
+    db.add_field(&mut file, l, &ser).unwrap();
     let to = |db: &Database, n: &str| db.occurrences.iter().find(|o| o.name == n).unwrap().id;
     let (bto, lto) = (to(&db, "Bills"), to(&db, "Lines"));
     let mut rel = RelationshipSpec::equal(bto, id, lto, bid);
@@ -134,6 +123,10 @@ fn bills(n: usize, lines: usize, rows: u32) -> App {
         field(111, lto, item, 4.0, 4.0, Some(110)),
         field(112, lto, qty, 4.0, 140.0, Some(110)),
     ];
+    // FileMaker's default anchors (LAY-06 §2.1).
+    for o in &mut lay.objects {
+        o.options = fmp12::layouts::anchor::LEFT | fmp12::layouts::anchor::TOP;
+    }
     lay.tab_order = vec![100, 101, 102, 103, 111, 112];
     app
 }
@@ -2092,4 +2085,502 @@ fn controls_of_a_field_not_modifiable() {
     told(&mut h, 1);
     assert_eq!(values(&h, "Bills", "Day"), ["", ""]);
     assert_eq!(h.state().editing, None);
+}
+
+/// The left and top edges of the painted text `s`.
+fn painted_at(h: &Harness<'_, App>, s: &str) -> Option<egui::Pos2> {
+    h.output().shapes.iter().find_map(|c| match &c.shape {
+        egui::Shape::Text(t) if t.galley.text() == s => Some(t.pos),
+        _ => None,
+    })
+}
+
+/// LAY-06: in a window larger than the layout, the objects go by their
+/// anchors in Browse and Find mode: drawn, clicked and told by
+/// GetLayoutObjectAttribute at the same place, a portal's rows with it;
+/// not in List view, nor in Preview.
+#[test]
+fn objects_follow_their_anchors() {
+    use fmp12::layouts::anchor::{BOTTOM, LEFT, RIGHT, TOP};
+    let mut app = bills(1, 2, 2);
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let l = &mut d.layouts[i];
+    let anchors = [
+        (100, LEFT | TOP),
+        (101, RIGHT | TOP),
+        (102, LEFT | RIGHT | TOP),
+        (103, TOP),
+        (110, RIGHT | BOTTOM),
+    ];
+    for (id, a) in anchors {
+        let o = l.objects.iter_mut().find(|o| o.id == id).unwrap();
+        (o.options, o.name) = (a, format!("o{id}"));
+    }
+    l.width = 540.0;
+    let height = (l.parts.iter())
+        .map(|p| p.top + p.height)
+        .fold(0.0, f64::max);
+    let same = l.clone();
+    let id = same.id;
+    *d.db.layouts.iter_mut().find(|x| x.id == id).unwrap() = same;
+    let mut h = run(app);
+    // An odd width: a centred object goes a half point further.
+    h.set_size(egui::vec2(1101.0, 1000.0));
+    h.run_steps(3);
+    let (w, high) = h.state().seen.content.unwrap();
+    let (dx, dy) = ((w - 17.0 - 540.0) as f32, (high - height) as f32);
+    assert!(dx > 100.0 && dy > 100.0, "{dx} {dy}");
+    let half = (dx / 2.0).round();
+    let apart =
+        |h: &Harness<'_, App>, s: &str| painted_at(h, s).unwrap() - painted_at(h, "B1").unwrap();
+    let portal = |h: &Harness<'_, App>| apart(h, "L1");
+    let moved = portal(&h);
+    assert_eq!(apart(&h, "V1").x, 130.0 + dx);
+    let told = |h: &Harness<'_, App>, id: u64, what: &str| -> f32 {
+        let a = h.state();
+        let src = format!("GetLayoutObjectAttribute ( \"o{id}\" ; \"{what}\" )");
+        let v = a
+            .doc
+            .as_ref()
+            .unwrap()
+            .db
+            .eval_source(&src, a.table().unwrap(), 0, None);
+        v.to_text().parse().unwrap()
+    };
+    let gap = |h: &Harness<'_, App>, id| told(h, id, "left") - told(h, 100, "left");
+    assert_eq!(gap(&h, 101), 130.0 + dx);
+    assert_eq!((gap(&h, 102), told(&h, 102, "width")), (260.0, 120.0 + dx));
+    assert_eq!(
+        (gap(&h, 103), told(&h, 103, "width")),
+        (390.0 + half, 120.0)
+    );
+    assert_eq!(told(&h, 110, "top") - told(&h, 100, "top"), 40.0 + dy);
+    // A click where the field now is enters it; the portal's too.
+    let body = layout(&h).parts.iter().find(|p| p.kind == 4).unwrap().top as f32;
+    let origin = |h: &Harness<'_, App>| -> egui::Pos2 {
+        let id = egui::Id::NULL.with("bc_browse_origin");
+        h.ctx.data(|d| d.get_temp(id)).unwrap()
+    };
+    let at = origin(&h) + egui::vec2(170.0 + dx, body + 21.0);
+    press(&mut h, at);
+    h.run_steps(2);
+    retype(&mut h, "Moved");
+    key(&mut h, Key::Tab);
+    assert_eq!(values(&h, "Bills", "Ville"), ["Moved"]);
+    let at = origin(&h) + egui::vec2(44.0 + dx, body + dy + 65.0);
+    press(&mut h, at);
+    h.run_steps(2);
+    retype(&mut h, "Row");
+    key(&mut h, Key::Tab);
+    assert_eq!(values(&h, "Lines", "Item"), ["Row", "L2"]);
+    // Preview and List view: as designed.
+    retype(&mut h, "1");
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    assert_eq!(apart(&h, "Moved").x, 130.0);
+    assert_eq!(gap(&h, 101), 130.0);
+    let still = painted_at(&h, "L2").unwrap() - painted_at(&h, "B1").unwrap();
+    assert!(
+        moved.x - still.x > dx - 5.0 && moved.y < still.y + dy,
+        "{moved} {still}"
+    );
+    h.state_mut().mode = Some(Mode::Browse);
+    h.state_mut().set_view(View::List);
+    h.run_steps(3);
+    assert_eq!(apart(&h, "Moved").x, 130.0);
+    assert_eq!(gap(&h, 101), 130.0);
+    // A window smaller than the layout: nothing moves.
+    h.state_mut().set_view(View::Form);
+    h.set_size(egui::vec2(500.0, 300.0));
+    h.run_steps(3);
+    assert_eq!(gap(&h, 101), 130.0);
+}
+
+/// Preview draws a portal's rows, those the PDF prints: as many as it
+/// has rows, by its sort, each object at its place in the row.
+#[test]
+fn preview_draws_portal_rows() {
+    let mut app = bills(1, 3, 2);
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let qty = d.db.tables.iter().find(|t| t.name == "Lines").unwrap();
+    let qty = qty.field_by_name("Qty").unwrap().id;
+    let portal = d.layouts[i].objects.iter_mut().find(|o| o.id == 110);
+    let portal = portal.unwrap();
+    let to = (portal.portal.unwrap().0 & 0xFFF) as u32;
+    let key = fmp12::graph::SortKey {
+        to,
+        field: qty,
+        descending: true,
+    };
+    portal.portal_sort = vec![key];
+    let mut h = run(app);
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    let at = |s| painted_at(&h, s);
+    let (three, two) = (at("L3").expect("row 1"), at("L2").expect("row 2"));
+    assert_eq!(at("L1"), None, "two rows only");
+    assert_eq!(two - three, egui::vec2(0.0, 30.0));
+    assert!(at("3").expect("Qty").x > three.x + 100.0);
+}
+
+/// In a portal row, Preview and the PDF show another table's field through
+/// its relationship from the row's record (not that table's record of the
+/// same rank), and replace a text's merge fields and a button's label
+/// calculation for the row.
+#[test]
+fn portal_rows_print_their_own_records_values() {
+    let mut app = bills(3, 3, 3);
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let nom = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+    let nom = nom.field_by_name("Nom").unwrap().id;
+    let names = script::text::Names {
+        db: &d.db,
+        scripts: &[],
+    };
+    let label = names.compile_typed("\"b\" & Lines::Item").unwrap().0;
+    let l = &mut d.layouts[i];
+    let bto = l.objects[0].field.unwrap().0;
+    let parent = l.objects.iter_mut().find(|o| o.id == 112).unwrap();
+    parent.field = Some((bto, u64::from(nom), 1));
+    let own = |id, kind, left| LayoutObject {
+        id,
+        kind,
+        bounds: Bounds {
+            top: 4.0,
+            left,
+            bottom: 26.0,
+            right: left + 60.0,
+        },
+        parent: Some(110),
+        ..Default::default()
+    };
+    l.objects.push(LayoutObject {
+        text: Some("m<<Item>>".into()),
+        ..own(113, K::TEXT, 180.0)
+    });
+    l.objects.push(LayoutObject {
+        label: Some(label),
+        ..own(114, K::BUTTON, 240.0)
+    });
+    let (id, objects) = (l.id, l.objects.clone());
+    let kept = d.db.layouts.iter_mut().find(|x| x.id == id).unwrap();
+    kept.objects = objects;
+    let kept = kept.clone();
+    let portal = kept.objects.iter().find(|o| o.id == 110).unwrap();
+    let texts: Vec<_> = print::portal_cells(&d.db, &kept, portal, &[0, 1, 2])
+        .into_iter()
+        .filter_map(|c| c.text)
+        .collect();
+    let count = |s: &str| texts.iter().filter(|t| *t == s).count();
+    assert_eq!([count("B1"), count("B2"), count("B3")], [3, 0, 0]);
+    assert_eq!([count("bL1"), count("bL3")], [1, 1]);
+    let mut h = run(app);
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    let y = |s: &str| painted_at(&h, s).unwrap_or_else(|| panic!("no {s}")).y;
+    let painted = |s: &str| {
+        let shapes = h.output().shapes.iter();
+        let same = shapes.filter(|c| match &c.shape {
+            egui::Shape::Text(t) => t.galley.text() == s,
+            _ => false,
+        });
+        same.count()
+    };
+    // Each bill's own field, and bill 1's three rows.
+    assert_eq!([painted("B1"), painted("B2")], [4, 1]);
+    for s in ["m", "b"] {
+        assert_eq!(y(&format!("{s}L3")) - y(&format!("{s}L1")), 60.0);
+    }
+}
+
+/// An open popover is drawn in one piece beside its button, also where its
+/// button's anchors take it level with the place the bottom navigation part
+/// has in the layout.
+#[test]
+fn anchored_popover_stays_in_one_piece() {
+    use fmp12::layouts::{Part, anchor, part};
+    let mut app = bills(1, 0, 1);
+    let i = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[i];
+    let p = |kind, top, height| Part {
+        kind,
+        top,
+        height,
+        ..Default::default()
+    };
+    l.parts = vec![
+        p(part::BODY, 0.0, 400.0),
+        p(part::BOTTOM_NAVIGATION, 400.0, 40.0),
+    ];
+    let o = |id, kind, top, height, text: Option<&str>| LayoutObject {
+        id,
+        kind,
+        bounds: Bounds {
+            top,
+            left: 10.0,
+            bottom: top + height,
+            right: 110.0,
+        },
+        text: text.map(Into::into),
+        options: anchor::LEFT | anchor::TOP,
+        ..Default::default()
+    };
+    let inside = |o| LayoutObject {
+        parent: Some(121),
+        ..o
+    };
+    l.objects = vec![
+        LayoutObject {
+            popover: Some(121),
+            options: anchor::LEFT | anchor::BOTTOM,
+            ..o(120, K::POPOVER_BUTTON, 20.0, 22.0, Some("More"))
+        },
+        LayoutObject {
+            popover: Some(120),
+            popover_side: 1,
+            flags: fmp12::layouts::popover::NO_TITLE_BAR,
+            ..o(121, K::POPOVER, 60.0, 150.0, None)
+        },
+        inside(o(122, K::TEXT, 1.0, 20.0, Some("upper"))),
+        inside(o(123, K::TEXT, 61.0, 20.0, Some("lower"))),
+    ];
+    l.tab_order.clear();
+    let mut h = run(app);
+    // The content area 820 pt high: the button at 400.
+    h.set_size(egui::vec2(1000.0, 1000.0));
+    h.run_steps(3);
+    let high = h.state().seen.content.unwrap().1 as f32;
+    h.set_size(egui::vec2(1000.0, 1820.0 - high));
+    h.run_steps(3);
+    let button = h.get_by_label("More").rect();
+    press(&mut h, button.center());
+    h.run_steps(3);
+    assert_eq!(h.state().objs.popover, Some(121));
+    let at = |s| painted_at(&h, s).unwrap_or_else(|| panic!("no {s}"));
+    let (upper, lower) = (at("upper"), at("lower"));
+    assert_eq!(lower - upper, egui::vec2(0.0, 60.0), "{upper} {lower}");
+    let gap = upper.y - button.bottom();
+    assert!((0.0..40.0).contains(&gap), "{gap}: beside its button");
+}
+
+/// Bills with `Ville` (101) and Lines::Item (111) as drop-down lists on
+/// `Colours` (Red, Blue, Black) and `Id` (102) on `Bills`, the bills' Id
+/// shown by their Nom; `Ville` a member of `Colours`, with field flags
+/// `flags` added.
+fn drop_downs(flags: u64) -> App {
+    use fmp12::valuelists::Source;
+    let mut app = bills(2, 1, 2);
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+    let f = |n: &str| b.field_by_name(n).unwrap().id;
+    let (t, id, nom, ville) = (b.id, f("Id"), f("Nom"), f("Ville"));
+    let to = d.db.occurrences.iter().find(|o| o.name == "Bills").unwrap();
+    let names = Source::Field {
+        to: to.id,
+        field: id,
+        second: Some((to.id, nom)),
+        second_only: true,
+        sort_by_second: true,
+        related_from: None,
+        resort: None,
+    };
+    let colours = Source::Custom("Red\rBlue\rBlack".into());
+    let colours = (d.db.add_value_list(&mut d.file, "Colours", &colours)).unwrap();
+    let names = d.db.add_value_list(&mut d.file, "Bills", &names).unwrap();
+    let ed = fmp12::schema_edit::Editor::open(&d.file).unwrap();
+    let mut spec = ed.field_spec(t, ville).unwrap();
+    spec.validation.value_list = Some(colours);
+    d.db.set_field(&mut d.file, t, ville, &spec).unwrap();
+    d.db.set_values(t, 0, &[(ville, "Red".into())]);
+    let l = &mut d.layouts[li];
+    for (o, list) in [(101, colours), (102, names), (111, colours)] {
+        let o = l.objects.iter_mut().find(|x| x.id == o).unwrap();
+        o.display = 1;
+        o.value_list = Some(list);
+        o.field_flags |= flags;
+        if o.id == 102 {
+            o.field.as_mut().unwrap().1 = u64::from(id);
+        }
+    }
+    app
+}
+
+/// The rows of the open list.
+fn listed(h: &Harness<'_, App>) -> Vec<&'static str> {
+    let all = ["Red", "Blue", "Black"].into_iter();
+    all.filter(|v| {
+        h.query_all_by_role_and_label(Role::Button, v)
+            .next()
+            .is_some()
+    })
+    .collect()
+}
+
+/// A drop-down list is a text field with its list: it opens on entry; the
+/// arrows and Return pick, typing goes to its value, Escape closes and
+/// opens it, a click closes it; Tab leaves with what was typed.
+#[test]
+fn a_drop_down_list_is_typed_in() {
+    let mut h = run(drop_downs(0));
+    let ville = |h: &Harness<'_, App>| values(h, "Bills", "Ville")[0].clone();
+    assert!(listed(&h).is_empty());
+    enter(&mut h, 101, 0);
+    assert_eq!(editor(&h).as_deref(), Some("Red"));
+    assert_eq!(listed(&h).len(), 3, "open on entry");
+    assert!(crate::webview::covered(&h.ctx), "no web viewer over it");
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Enter);
+    assert_eq!(editor(&h).as_deref(), Some("Blue"), "still in the field");
+    assert_eq!(ville(&h), "Blue");
+    assert!(listed(&h).is_empty(), "closed by the choice");
+    assert!(!crate::webview::covered(&h.ctx));
+    // Closed, the keys are the text's.
+    key(&mut h, Key::ArrowUp);
+    retype(&mut h, "bl");
+    assert!(listed(&h).is_empty());
+    assert_eq!(ville(&h), "bl");
+    key(&mut h, Key::Escape);
+    assert_eq!(listed(&h).len(), 3, "Escape opens it");
+    typed(&mut h, "a");
+    key(&mut h, Key::Enter);
+    assert_eq!(ville(&h), "Black", "the value typed to");
+    key(&mut h, Key::Escape);
+    assert_eq!(listed(&h).len(), 3);
+    key(&mut h, Key::Escape);
+    assert!(listed(&h).is_empty(), "and closes it");
+    assert_eq!(editor(&h).as_deref(), Some("Black"), "still entered");
+    key(&mut h, Key::Escape);
+    enter(&mut h, 101, 0);
+    assert!(listed(&h).is_empty(), "a click closes it too");
+    // The mouse.
+    key(&mut h, Key::Escape);
+    h.get_by_role_and_label(Role::Button, "Red").click();
+    h.run_steps(4);
+    assert_eq!((ville(&h).as_str(), listed(&h).len()), ("Red", 0));
+    assert_eq!(editor(&h).as_deref(), Some("Red"));
+    // Return with nothing at hand only closes the list.
+    key(&mut h, Key::Escape);
+    retype(&mut h, "Bla ck");
+    key(&mut h, Key::Enter);
+    assert_eq!((ville(&h).as_str(), listed(&h).len()), ("Bla ck", 0));
+    // Not a member of the value list: refused as it is left.
+    assert!(h.state().alert.is_none());
+    key(&mut h, Key::Tab);
+    assert!(h.state().alert.is_some(), "member of the value list");
+}
+
+/// A layout left with its list open does not keep the web viewers hidden.
+#[test]
+fn a_drop_down_list_gone_with_its_layout() {
+    let mut h = run(drop_downs(0));
+    enter(&mut h, 101, 0);
+    assert_eq!(listed(&h).len(), 3);
+    let app = h.state_mut();
+    let l = app.layout;
+    app.doc.as_mut().unwrap().layouts[l].objects.clear();
+    h.run_steps(4);
+    assert!(!crate::webview::covered(&h.ctx));
+}
+
+/// Tab keeps a member typed in full and goes on; with *Retour*, Return
+/// picks the row at hand, then goes to the next field.
+#[test]
+fn leaving_a_drop_down_list() {
+    let mut h = run(drop_downs(ff::FO_NEXT_RETURN));
+    enter(&mut h, 101, 0);
+    retype(&mut h, "Black");
+    key(&mut h, Key::Tab);
+    assert!(h.state().alert.is_none());
+    assert_eq!(h.state().m8.focus, Some(102));
+    assert_eq!(values(&h, "Bills", "Ville")[0], "Black");
+    assert!(listed(&h).is_empty(), "left, it closes");
+    enter(&mut h, 101, 0);
+    key(&mut h, Key::ArrowUp);
+    key(&mut h, Key::Enter);
+    assert_eq!(values(&h, "Bills", "Ville")[0], "Blue");
+    assert_eq!(h.state().m8.focus, Some(101));
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state().m8.focus, Some(102));
+}
+
+/// « Include arrow to show and hide list »: the arrow opens and closes the
+/// list, entering the field does not.
+#[test]
+fn a_drop_down_list_with_its_arrow() {
+    let mut h = run(drop_downs(ff::ARROW));
+    enter(&mut h, 101, 0);
+    assert_eq!(editor(&h).as_deref(), Some("Red"));
+    assert!(listed(&h).is_empty());
+    let arrow = |h: &mut Harness<'_, App>| {
+        let all = h.get_all_by_label(controls::t("Show List"));
+        let at = all.map(|n| n.rect().center());
+        let at = at.min_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
+        press(h, at.unwrap());
+        h.run_steps(3);
+    };
+    arrow(&mut h);
+    assert_eq!(listed(&h).len(), 3);
+    arrow(&mut h);
+    assert!(listed(&h).is_empty());
+    key(&mut h, Key::Tab);
+    // From out of the field.
+    arrow(&mut h);
+    assert_eq!(listed(&h).len(), 3);
+    key(&mut h, Key::End);
+    key(&mut h, Key::Enter);
+    assert_eq!(values(&h, "Bills", "Ville")[0], "Black");
+}
+
+/// A list showing only its second field: the field shows that one's value
+/// until it is entered, and gets the first one's.
+#[test]
+fn a_drop_down_list_of_second_values() {
+    let mut h = run(drop_downs(0));
+    let named = |h: &Harness<'_, App>, v: &str| {
+        h.query_all_by_role_and_label(Role::Button, v)
+            .next()
+            .is_some()
+    };
+    enter(&mut h, 102, 0);
+    assert_eq!(editor(&h).as_deref(), Some("1"));
+    assert!(named(&h, "B1") && named(&h, "B2"));
+    retype(&mut h, "b2");
+    key(&mut h, Key::Enter);
+    assert_eq!(values(&h, "Bills", "Id")[0], "2");
+    assert_eq!(editor(&h).as_deref(), Some("2"));
+}
+
+/// The same field in Find mode and in a portal, its empty last row too.
+#[test]
+fn drop_down_lists_in_find_mode_and_portals() {
+    let mut h = run(drop_downs(0));
+    enter(&mut h, 111, 0);
+    assert_eq!(listed(&h).len(), 3);
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Enter);
+    assert_eq!(values(&h, "Lines", "Item"), ["Blue"]);
+    enter(&mut h, 111, 1);
+    assert_eq!(listed(&h).len(), 3, "the creation row");
+    h.get_by_role_and_label(Role::Button, "Red").click();
+    h.run_steps(4);
+    assert_eq!(values(&h, "Lines", "Item"), ["Blue", "Red"]);
+    assert_eq!(editor(&h).as_deref(), Some("Red"));
+    assert!(listed(&h).is_empty());
+
+    let mut h = run(drop_downs(0));
+    ctrl(&mut h, Key::F);
+    assert_eq!(h.state().mode(), Mode::Find);
+    enter(&mut h, 101, 0);
+    assert_eq!(listed(&h).len(), 3);
+    typed(&mut h, "r");
+    key(&mut h, Key::Enter);
+    assert_eq!(editor(&h).as_deref(), Some("Red"));
+    h.state_mut().perform_find();
+    h.run_steps(3);
+    assert_eq!(shown(&mut h).0, ["B1"]);
 }
