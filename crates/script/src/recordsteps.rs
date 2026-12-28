@@ -139,7 +139,6 @@ impl Records for Recs<'_> {
         let (table, _, rec) = Engine::context(self.host);
         let auto = self.e.auto_enter();
         let db = self.host.db();
-        db.visited = rec.map(|r| (table, r)).filter(|_| !copy);
         let made = match (copy, rec) {
             (true, Some(src)) => db.duplicate_record(table, src),
             (true, None) => None,

@@ -447,7 +447,7 @@ impl Remote {
             closed: Vec::new(),
             origin: None,
             joins: Default::default(),
-            visited: None,
+            visited: Default::default(),
             auto_off: Default::default(),
         };
         let mut layouts = Vec::new();

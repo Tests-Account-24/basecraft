@@ -7046,7 +7046,7 @@ mod tests {
 
     /// « On commit », « Value from last visited record » and « Strict data
     /// type » in the Options dialog are kept, shown again and applied: a
-    /// new record copies the one the user is on, its serial comes at the
+    /// new record copies the one last edited, its serial comes at the
     /// commit, and a wrong type is refused.
     #[test]
     fn commit_serial_last_visited_and_strict_type() {
@@ -7108,6 +7108,16 @@ mod tests {
         h.run_steps(2);
         assert_eq!(value(&h, 0, no), "1", "on commit");
         assert_eq!(value(&h, 1, town), "Oslo", "last visited");
+        // SCH-03 v1.7 O68: a record only displayed does not count.
+        let db = &mut h.state_mut().doc.as_mut().unwrap().db;
+        db.set_values(t, 1, &[(town, "Rome".into())]);
+        assert!(h.state_mut().commit());
+        h.state_mut().step_record(false);
+        h.run_steps(2);
+        assert_eq!(h.state_mut().current_record(), Some(0));
+        h.state_mut().new_record();
+        h.run_steps(2);
+        assert_eq!(value(&h, 2, town), "Rome", "last edited");
         let db = &mut h.state_mut().doc.as_mut().unwrap().db;
         db.set_values(t, 1, &[(time, "25:00:00".into())]);
         let bad: Vec<_> = db.validate(t, 1).iter().map(|e| e.rule).collect();

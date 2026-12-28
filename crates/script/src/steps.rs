@@ -1092,6 +1092,7 @@ impl Engine {
                     .collect();
                 self.transaction = Some(crate::Transaction {
                     records,
+                    visited: host.db().visited.clone(),
                     level: 0,
                     skip_auto: o & 0x1000 != 0,
                     skip_validation: o & 0x100 != 0,

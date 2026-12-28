@@ -632,6 +632,86 @@ fn the_other_files_auto_enter_calculations_follow() {
     assert_eq!(own, ["", "old", &id, "old"]);
 }
 
+/// SCH-03 v1.7 §2.11: « Value from last visited record » in the file itself
+/// and in another file, on a new record and an import (O71, O72).
+#[test]
+fn the_last_visited_record_gives_its_value() {
+    use engine::import::{Mapping, Options, import};
+    let rows: &[&[&str]] = &[&["F1"], &["F2"], &["F3"]];
+    let mut o = file("o", &[("Nr", DataType::Text)], rows);
+    let mut db = Database::load(&o).unwrap();
+    let t = db.tables[0].id;
+    let nr = db.tables[0].field_by_name("Nr").unwrap().id;
+    let mut add = |name: &str, calc: Option<&str>| {
+        let mut f = FieldSpec::new(name, DataType::Text);
+        f.auto_enter.last_visited = true;
+        f.auto_enter.calculation = calc.map(String::from);
+        f.auto_enter.replace_existing = calc.is_some();
+        db.add_field(&mut o, t, &f).unwrap()
+    };
+    let (flv, calc) = (add("flv", None), add("flvC", Some("Nr & \"|c\"")));
+    for r in 0..3 {
+        let v = format!("F{}", r + 1);
+        db.set_values(t, r, &[(flv, v.clone()), (calc, v)]);
+    }
+    let run = |db: &mut Database, t: u32, commit: &mut dyn FnMut(&mut Database, usize)| {
+        let of = |db: &Database, r| [nr, flv, calc].map(|f| db.value(t, r, f).to_text());
+        // A new session: none.
+        let r = db.new_record(t).unwrap();
+        assert_eq!(of(db, r), ["", "", ""]);
+        db.drop_new(t, r);
+        // The one opened last, whatever the order of the records.
+        db.set_values(t, 2, &[(nr, "x".into()), (calc, "F3".into())]);
+        commit(db, 2);
+        db.set_values(t, 1, &[(nr, "y".into()), (calc, "F2".into())]);
+        commit(db, 1);
+        let mut add = |names: &[&str], cells: &[&str]| {
+            let opts = Options {
+                mapping: Mapping::ByOrder(names.iter().map(|s| s.to_string()).collect()),
+                auto_enter: true,
+                ..Default::default()
+            };
+            let n = db.table(t).unwrap().records.len();
+            let rows = cells.iter().map(|c| vec!["n".into(), c.to_string()]);
+            import(db, t, &[], rows.collect(), &opts).unwrap();
+            commit(db, usize::MAX);
+            (n..n + cells.len()).map(|r| of(db, r)).collect::<Vec<_>>()
+        };
+        assert_eq!(add(&["Nr", ""], &["", ""]), [["n", "F2", "F2"]; 2]);
+        let mapped = add(&["Nr", "flv"], &["M1", ""]);
+        assert_eq!(mapped, [["n", "M1", "F2"], ["n", "", "F2"]]);
+        // The imported records were not opened.
+        let r = db.new_record(t).unwrap();
+        assert_eq!(of(db, r), ["", "F2", "F2"]);
+        db.drop_new(t, r);
+    };
+    let mut own = db.clone();
+    run(&mut own, t, &mut |db, r| db.commit_record(t, r));
+    // The schema changed, the file read again: the same session.
+    let spec = FieldSpec::new("More", DataType::Text);
+    let mut f = fmp12::File::from_bytes(o.bytes().to_vec()).unwrap();
+    own.add_field(&mut f, t, &spec).unwrap();
+    assert_eq!(own.visited.len(), 1);
+
+    let mut x = writable_named(&o, db);
+    let ext = external_id(x.other, t);
+    run(&mut x.db, ext, &mut |db, r| {
+        // Both edits are saved together.
+        if r != 2 {
+            db.save_foreign(|_, _| Ok::<_, u32>(())).unwrap();
+        }
+    });
+    let again = x.db.reload_foreign(x.other, &o).unwrap();
+    assert_eq!(again.visited, own.visited);
+    // In a transaction, one edited then another opened unchanged.
+    x.db.set_values(ext, 0, &[(nr, "z".into())]);
+    x.db.settle_foreign();
+    x.db.visit(ext, 2);
+    x.db.save_foreign(|_, _| Ok::<_, u32>(())).unwrap();
+    let r = x.db.new_record(ext).unwrap();
+    assert_eq!(x.db.value(ext, r, flv).to_text(), "F3");
+}
+
 /// [`writable`] without the relationship of [`related`].
 fn writable_named(other: &fmp12::File, db: Database) -> Two {
     let mut x = two(other, Err(212));

@@ -458,6 +458,10 @@ impl Src<'_> {
                     a.push(("overwriteExistingValue", tf(o.calc_replaces()).into()));
                     a.push(("alwaysEvaluate", tf(false).into()));
                 }
+                // SCH-03 v1.7 §2.11.
+                if o.last_visited() {
+                    a.push(("value", "PreviousRecord".into()));
+                }
                 w.el("AutoEnter", &a, |w| {
                     w.text("ConstantData", &[], f.side.data.as_deref().unwrap_or_default());
                     if auto_calc {
@@ -1413,6 +1417,8 @@ impl Paster<'_> {
         let auto = kid(e, "AutoEnter");
         o = o
             .with_prohibit_modification(auto.and_then(|a| a.attr("allowEditing")) == Some("False"));
+        // SCH-03 v1.7 §2.11.
+        o = o.with_last_visited(auto.and_then(|a| a.attr("value")) == Some("PreviousRecord"));
         if is_true(auto, "constant") {
             o = o.with_auto_data(true);
             spec.side.data = auto.and_then(|a| kid(a, "ConstantData")).map(Element::text);

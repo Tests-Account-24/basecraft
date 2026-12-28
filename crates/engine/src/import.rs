@@ -800,7 +800,7 @@ fn import_rows(
             // them back, unless the number itself is refused.
             let next = (new && opts.auto_enter).then(|| {
                 let next = db.tables[ti].next_serials();
-                db.assign_serials(table, r, crate::When::Commit);
+                db.take_serials(table, r, crate::When::Commit);
                 next
             });
             // Stored calculations follow the values imported (CAL-03).

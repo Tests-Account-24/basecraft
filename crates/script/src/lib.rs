@@ -1501,6 +1501,8 @@ pub struct Timer {
 // which copies that table once per transaction.
 struct Transaction {
     records: Vec<(u32, engine::Tracked<Vec<engine::Record>>)>,
+    /// [`Database::visited`] before it.
+    visited: BTreeMap<u32, u32>,
     level: usize,
     /// Open Transaction's "Skip auto-enter options" (`0x1000`) and "Skip
     /// data entry validation" (`0x100`).
@@ -2187,6 +2189,7 @@ impl Engine {
         let foreign = foreign_ids(host.db());
         host.db().revert_foreign();
         self.moved_foreign(host, &foreign);
+        host.db().visited = t.visited;
         for (id, records) in t.records {
             let Some(x) = host.db().tables.iter_mut().find(|x| x.id == id) else {
                 continue;
@@ -3364,6 +3367,7 @@ impl Engine {
             None => {}
         }
         db.release(table, r);
+        db.visit(table, r);
         self.last_visited = Some((table, r));
         let id = db.table(table).and_then(|t| t.records.get(r));
         self.touched(me, id.map(|x| (table, x.id)), old.is_none());

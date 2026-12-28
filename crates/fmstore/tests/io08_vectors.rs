@@ -1067,6 +1067,45 @@ fn field_ids(f: &[u8], table: u32, names: &[&str]) -> Vec<u32> {
         .collect()
 }
 
+/// SCH-03 v1.7 §2.11: « Value from last visited record » with « Data » is
+/// copied as `value="PreviousRecord"` and pasted back.
+#[test]
+fn last_visited_field_xml() {
+    let mut fx = fixture();
+    let mut spec = NewField::standard(DataType::Text);
+    spec.options = spec.options.with_last_visited(true).with_auto_data(true);
+    spec.side.data = Some("K".into());
+    let made = create_field(&mut fx.file, fx.table, "lvK", &spec, WHO, Layout::default());
+    let ids = [ok(made).0];
+    let table = fx.table;
+    let (k, xml) = copied(&fx.file, Selection::Fields { table, ids: &ids });
+    let bytes = encode(k, &xml);
+    let auto = |b: &[u8]| {
+        let e = root_of(b);
+        let a = find(&e, "AutoEnter").map(|a| {
+            let at = |n| a.attr(n).map(String::from);
+            (at("value"), at("constant"))
+        });
+        a.unwrap_or_default()
+    };
+    let want = (Some("PreviousRecord".into()), Some("True".into()));
+    assert_eq!(auto(&bytes), want);
+    pasted(&mut fx.file, &bytes, Target::Table(table));
+    let fields = ok(read_fields(&fx.file, table));
+    let back = fields.named("lvK 2").map(|f| f.options());
+    assert_eq!(back, fields.named("lvK").map(|f| f.options()));
+    assert!(back.is_some_and(|o| o.last_visited() && o.auto_data()));
+    // A plain field has no such attribute.
+    let (k, xml) = copied(
+        &fx.file,
+        Selection::Fields {
+            table,
+            ids: &[fx.t],
+        },
+    );
+    assert_eq!(auto(&encode(k, &xml)).0, None);
+}
+
 /// SCR-16 v1.2 §2.4 (W12–W16): New Window's style value through the
 /// clipboard. Each spec value pasted as `Styles` is stored in part
 /// `0000` key `03` (big-endian) and copied back with the same `Styles`
