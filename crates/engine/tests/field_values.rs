@@ -343,6 +343,81 @@ fn import_empties_only_what_follows_an_emptied_field() {
     );
 }
 
+/// A new record checked before its commit, then reverted, was not visited:
+/// the last one edited still gives its value (SCH-03 v1.7 §2.11). Of its
+/// serials on commit only the refused one is used up (REC-06 §2.1).
+#[test]
+fn a_refused_commit_visits_nothing() {
+    use engine::When::Commit;
+    let (mut file, mut db, t) = new_file();
+    let mut lv = FieldSpec::new("lv", DataType::Text);
+    lv.auto_enter.last_visited = true;
+    let serial = |n: &str, unique| {
+        let mut s = FieldSpec::new(n, DataType::Number);
+        s.auto_enter.serial = Some("1".into());
+        s.auto_enter.serial_on_commit = true;
+        s.validation.unique = unique;
+        s
+    };
+    let specs = [lv, serial("Free", false), serial("Taken", true)];
+    let f = add(&mut db, &mut file, t, &specs);
+    let r = db.new_record(t).unwrap();
+    db.set_values(t, r, &[(f[0], "a1".into()), (f[2], "1".into())]);
+    db.commit_record(t, r);
+    let r = db.new_record(t).unwrap();
+    assert_eq!(raw(&db, t, r, f[0]), "a1");
+    assert_eq!(db.validate_commit(t, r, true, true).len(), 1);
+    let next = |db: &Database| {
+        [1, 2].map(|i| {
+            db.table(t)
+                .unwrap()
+                .field(f[i])
+                .unwrap()
+                .def
+                .serial_next
+                .clone()
+        })
+    };
+    db.drop_new(t, r);
+    let r = db.new_record(t).unwrap();
+    assert_eq!(raw(&db, t, r, f[0]), "a1", "the last one edited");
+    assert_eq!(next(&db), ["1", "2"]);
+    assert!(db.validate_commit(t, r, true, true).is_empty());
+    db.assign_serials(t, r, Commit);
+    assert_eq!([1, 2].map(|i| raw(&db, t, r, f[i])), ["1", "2"]);
+}
+
+/// A refused import row gives back the numbers that were not refused.
+#[test]
+fn a_refused_row_uses_up_only_the_refused_number() {
+    let (mut file, mut db, t) = new_file();
+    let serial = |n: &str, unique| {
+        let mut s = FieldSpec::new(n, DataType::Number);
+        s.auto_enter.serial = Some("1".into());
+        s.auto_enter.serial_on_commit = true;
+        s.validation.unique = unique;
+        s.validation.always = unique;
+        s
+    };
+    let specs = [
+        FieldSpec::new("Nom", DataType::Text),
+        serial("Free", false),
+        serial("Taken", true),
+    ];
+    let f = add(&mut db, &mut file, t, &specs);
+    let r = db.new_record(t).unwrap();
+    db.set_values(t, r, &[(f[2], "1".into())]);
+    let o = Options {
+        mapping: Mapping::ByOrder(vec!["Nom".into()]),
+        auto_enter: true,
+        ..Default::default()
+    };
+    let rows = vec![vec!["a".to_string()], vec!["b".into()]];
+    let rep = import(&mut db, t, &[], rows, &o).unwrap();
+    assert_eq!((rep.added.len(), rep.skipped), (1, 1));
+    assert_eq!([0, 1, 2].map(|i| raw(&db, t, 1, f[i])), ["b", "1", "2"]);
+}
+
 /// The copy's own serial number, the kept lookup and « Data » values, and
 /// what reads the new number: with « replace » only.
 #[test]

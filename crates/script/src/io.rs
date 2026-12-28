@@ -69,10 +69,11 @@ pub struct ImportSpec {
     pub charset: u8,
     /// Per source column: the target field and 0 import, 1 skip, 2 match.
     pub map: Vec<(u32, u8)>,
-    /// Root key 240: the fields whose auto-enter options are performed.
+    /// Root key 240: each field, and whether its auto-enter options are
+    /// performed.
     /// `None`: no such key (FileMaker always writes it), so that
     /// [`import_opt::AUTO_ENTER`] stands for every field.
-    pub auto_fields: Option<Vec<u32>>,
+    pub auto_fields: Option<Vec<(u32, bool)>>,
     /// The source row (0-based) holding field names, root key 135 bytes
     /// 0–1 (clipboard `<Profile FieldNameRow>`, -1 or no key: none). It
     /// and the rows before it are not imported: row 0 is the old "Don't
@@ -315,12 +316,11 @@ pub fn import_spec(p: &RawParams) -> Option<ImportSpec> {
     Some(s)
 }
 
-/// The fields root key 240 marks 2 (`FieldOptions="2"`).
-fn auto_fields(b: &[u8]) -> Vec<u32> {
+/// Root key 240's fields, true for those marked 2 (`FieldOptions="2"`).
+fn auto_fields(b: &[u8]) -> Vec<(u32, bool)> {
     let mut r = Reader(b.get(3..).unwrap_or_default());
     std::iter::from_fn(|| Some((r.field()?, r.u8()?)))
-        .filter(|e| e.1 == 2)
-        .map(|e| e.0)
+        .map(|(f, o)| (f, o == 2))
         .collect()
 }
 
@@ -699,19 +699,19 @@ impl Engine {
                     },
                     _ => engine::import::Mode::Add,
                 };
-                // IO-01 v1.2 §2.6.1: each field's own switch decides.
+                // IO-01 v1.2 §2.6.1: each field's own switch decides. 🔸 A
+                // field the step does not list (made later) is on with the
+                // others.
                 let on = spec.auto_fields.as_ref();
                 let general = spec.options & import_opt::AUTO_ENTER != 0;
-                let auto_off = |on: &Vec<u32>| {
-                    let ids = t.fields.iter().map(|f| f.id);
-                    ids.filter(|f| !on.contains(f)).collect()
-                };
+                let auto_off =
+                    |on: &Vec<(u32, bool)>| on.iter().filter(|f| !f.1).map(|f| f.0).collect();
                 engine::import::Options {
                     format,
                     first_row_names,
                     mapping: engine::import::Mapping::ByOrder(names),
                     mode,
-                    auto_enter: auto_enter && on.map_or(general, |on| !on.is_empty()),
+                    auto_enter: auto_enter && on.map_or(general, |on| on.iter().any(|f| f.1)),
                     auto_off: on.map(auto_off).unwrap_or_default(),
                     charset: step_charset(spec.charset),
                     split_repetitions: spec.options & import_opt::SPLIT_REPETITIONS != 0,
@@ -1060,7 +1060,10 @@ mod tests {
         // Root key 240, as FileMaker writes it.
         assert_eq!(s.auto_fields, None);
         p.kv.insert((vec![], 240), vec![0, 0, 2, 2, 1, 6, 2, 2, 1, 7, 0]);
-        assert_eq!(import_spec(&p).unwrap().auto_fields, Some(vec![6]));
+        assert_eq!(
+            import_spec(&p).unwrap().auto_fields,
+            Some(vec![(6, true), (7, false)])
+        );
     }
 
     /// Export Records [file:o.htm; DOS; Task; grouped by Status, Category]

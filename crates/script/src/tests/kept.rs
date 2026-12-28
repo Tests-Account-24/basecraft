@@ -1116,6 +1116,21 @@ fn import_auto_enter_is_per_field() {
     }
 }
 
+/// 🔸 A field made after the step was set up is in none of its lists: it
+/// follows the others, a new record is not left without its number.
+#[test]
+fn import_auto_enter_of_a_field_the_step_does_not_know() {
+    for (auto, row) in [(2, "1,Dupont,1|x,1"), (0, "1,,,")] {
+        let (mut h, t, to, f) = factures(&format!("newer-{auto}"));
+        let dir = h.disk.folder.clone().unwrap();
+        std::fs::write(dir.join("in.csv"), "1\r\n").unwrap();
+        let map = [(f[0], 0), (f[3], 1)];
+        let s = import_order("file:in.csv", CSV, to, (0, 2), &map, Some(&[0, auto]));
+        assert_eq!(run(&mut Engine::new(Vec::new()), &mut h, s), 0);
+        assert_eq!(found_rows(&h, t, &[f[0], f[3], f[4], f[5]]), [row]);
+    }
+}
+
 /// §2.10's row with an empty ClientId: cR is emptied (`EC3` is lost).
 #[test]
 fn import_empties_a_calculation_with_empty_references() {
@@ -1301,8 +1316,9 @@ fn commit_gives_serials_before_validation() {
     assert_eq!(run(&mut e, &mut h, plain(id::COMMIT)), 504);
     assert_eq!(
         (row(&h, 2), next_serials(&h, t, &of)),
-        (",".into(), "103,202".into())
+        (",".into(), "102,202".into()),
+        "only the refused one"
     );
     assert_eq!(run(&mut e, &mut h, plain(id::COMMIT)), 0);
-    assert_eq!(row(&h, 2), "103,202");
+    assert_eq!(row(&h, 2), "102,202");
 }

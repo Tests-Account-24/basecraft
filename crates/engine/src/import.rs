@@ -797,7 +797,7 @@ fn import_rows(
             }
             // The row's serials on commit, over the value imported and
             // before validation (REC-06 v1.5 §2.1b). 🔸 A refused row gives
-            // them back, unless the number itself is refused.
+            // them back, but for a number refused itself.
             let next = (new && opts.auto_enter).then(|| {
                 let next = db.tables[ti].next_serials();
                 db.take_serials(table, r, crate::When::Commit);
@@ -809,7 +809,7 @@ fn import_rows(
             let old = (!new).then_some(&before);
             known.moved(old, Some(&db.tables[ti].records[r].values));
             db.release(table, r);
-            let (mut rejected, mut used) = (false, false);
+            let (mut rejected, mut used) = (false, Vec::new());
             for e in db.validate_known(table, r, &known) {
                 // §2.1b: a required serial field left empty, its auto-enter
                 // options off, does not refuse the row. 🔸 Not observed for
@@ -823,7 +823,9 @@ fn import_rows(
                     continue;
                 }
                 rejected |= e.always;
-                used |= e.always && serial && !off;
+                if e.always && !off {
+                    used.push(e.field);
+                }
                 report.errors.push(RowError {
                     row: line,
                     field: e.field,
@@ -836,8 +838,8 @@ fn import_rows(
                 known.moved(Some(&db.tables[ti].records[r].values), old);
                 if new {
                     db.tables[ti].records.remove(r);
-                    if let Some(next) = next.filter(|_| !used) {
-                        db.tables[ti].restore_serials(next);
+                    if let Some(next) = next {
+                        db.tables[ti].restore_serials(next, &used);
                     }
                 } else {
                     report.not_updated += 1;
