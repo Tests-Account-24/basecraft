@@ -22,6 +22,8 @@ pub(crate) struct Parked {
     table: u32,
     typed: engine::Record,
     was: engine::Record,
+    /// A new record nobody typed in: there as it is.
+    new: bool,
 }
 
 /// What an alert's answer goes back to, once no alert is open: a field
@@ -30,16 +32,30 @@ type Back = (u64, Option<usize>, Option<egui::Id>);
 
 #[derive(Default)]
 pub(crate) struct State {
-    again: Option<Again>,
+    pub again: Option<Again>,
     /// The fields the validation alert is about: table, record id, field.
     at_fault: Vec<(u32, u32, u32)>,
     /// The alert came from Tab: nothing is committed.
     tabbed: Option<Tabbed>,
-    back: Option<Back>,
+    pub back: Option<Back>,
     /// The field a shortcut left: active again where the shortcut goes.
     pub was_in: Option<u64>,
     /// An alert that stopped quitting was answered: quit again.
     pub quit: bool,
+    /// The "pre" triggers whose event may happen: not run again while the
+    /// action they held back is done again.
+    pub passed: Vec<triggers::Fired>,
+    /// What a held back event's False does.
+    pub refused: Option<Again>,
+    /// The button step, script and shortcut that made the user leave the
+    /// field whose trigger waits.
+    pub clicked: (Option<fmp12::scripts::Step>, Option<u32>),
+    pub shortcut: Option<(u32, Vec<egui::Event>)>,
+    /// Keystrokes a trigger held back, for the editor that had the focus.
+    pub replay: Option<(Option<egui::Id>, Vec<egui::Event>)>,
+    /// The window ([`script::Window::id`]) whose background was clicked: its
+    /// record is committed after the events of the field left.
+    pub background: Option<u32>,
     parked: Vec<Parked>,
 }
 
@@ -83,11 +99,12 @@ impl App {
         self.m5.ask_save || self.alert.is_some()
     }
 
-    /// `ok` is what a commit gave. When an alert says why not, `again` is
-    /// done once it is answered: the whole action from its start, whose
-    /// commit then has nothing left to do.
+    /// `ok` is what a commit or a "pre" trigger gave. When an alert says
+    /// why not, or the trigger's script waits, `again` is done once it is
+    /// answered: the whole action from its start, whose commit then has
+    /// nothing left to do.
     pub(crate) fn or_later(&mut self, ok: bool, again: impl FnOnce(&mut App) + 'static) -> bool {
-        if !ok && self.asking() && self.leaving.again.is_none() {
+        if !ok && (self.asking() || self.pre_runs()) && self.leaving.again.is_none() {
             self.leaving.again = Some(Box::new(again));
         }
         ok
@@ -102,12 +119,12 @@ impl App {
 
     /// The record was left (`ok`): the action kept is done. Refused, it
     /// waits for the next alert, or is dropped when none came.
-    fn go_on(&mut self, ok: bool) {
+    pub(crate) fn go_on(&mut self, ok: bool) {
         if ok {
             if let Some(f) = self.leaving.again.take() {
                 f(self);
             }
-        } else if !self.asking() {
+        } else if !self.asking() && !self.pre_runs() {
             self.leaving.again = None;
         }
     }
@@ -166,7 +183,7 @@ impl App {
     /// Gives the focus an answer asked for ([`Self::stay`]); egui gives a
     /// field none while an alert is the top layer.
     pub(crate) fn back_in_field(&mut self, ctx: &egui::Context) {
-        if self.asking() {
+        if self.asking() || self.pre_runs() {
             return;
         }
         // An alert taken away without an answer.
@@ -174,11 +191,14 @@ impl App {
         if ctx.memory(|m| m.top_modal_layer().is_some()) {
             return;
         }
+        if let Some(held) = self.leaving.shortcut.take() {
+            self.edits.held = Some(held);
+        }
         let Some((o, row, edit)) = self.leaving.back.take() else {
             return;
         };
         match edit {
-            Some(edit) if ctx.memory(|m| m.has_focus(edit)) => {}
+            Some(edit) if ctx.memory(|m| m.has_focus(edit)) => self.objs.focus = Some(o),
             Some(edit) => self.keep_field(ctx, o, edit, row),
             None => {
                 self.objs.focus = Some(o);
@@ -347,6 +367,7 @@ impl App {
         let errs: Vec<_> = errs.into_iter().map(|e| (t, r, e)).collect();
         self.invalid(&errs);
         self.leaving.tabbed = Some(tabbed);
+        self.leaving.back = None;
         // The next field was not entered: nothing leaves it.
         if let Some(f) = toolbar::last_focus(ctx) {
             ctx.data_mut(|d| d.remove_temp::<String>(f.id.with("before")));
@@ -397,6 +418,11 @@ impl App {
 
     /// The front window goes to the back: its open edit goes with it.
     pub(crate) fn park(&mut self) {
+        if let Some((t, r)) = self.created.filter(|_| self.editing.is_none())
+            && self.park_new(self.win.id, t, r)
+        {
+            self.created = None;
+        }
         if !self.can_park() {
             return;
         }
@@ -415,8 +441,27 @@ impl App {
                 table,
                 typed,
                 was,
+                new: false,
             });
         }
+    }
+
+    /// The new record `r` of `t`, which nobody typed in, stays open in
+    /// `window`, left behind: it is committed when that window's record is.
+    /// False for another file's, saved with that file's records.
+    pub(crate) fn park_new(&mut self, window: u32, t: u32, r: usize) -> bool {
+        let native = fmp12::graph::external_source(t).is_none();
+        if let Some(x) = record_of(self, t, r).filter(|_| native).cloned() {
+            self.leaving.parked.push(Parked {
+                window,
+                table: t,
+                typed: x.clone(),
+                was: x,
+                new: true,
+            });
+            return true;
+        }
+        false
     }
 
     /// The front window's own open edit comes back. What was committed
@@ -428,6 +473,10 @@ impl App {
         };
         let p = self.leaving.parked.remove(i);
         if let Some(at) = self.merge(&p) {
+            if p.new {
+                self.created = Some(at);
+                return;
+            }
             let now = record_of(self, at.0, at.1).cloned();
             self.m5.snapshot = now.map(|x| (at.0, at.1, x));
             if let Some(d) = self.doc.as_mut() {
@@ -484,8 +533,21 @@ impl App {
                 copy_values(x, &p.typed, &keys);
             }
             if d.db.validate(t, r).is_empty() {
-                d.db.commit_record(t, r);
+                match p.new {
+                    true => d.db.assign_serials(t, r, engine::When::Commit),
+                    false => d.db.commit_record(t, r),
+                }
                 self.changed(t);
+                continue;
+            }
+            if p.new {
+                // The front window's own related records stay as they are.
+                let lines = std::mem::take(&mut self.m8.lines);
+                let removed = std::mem::take(&mut self.m8.removed);
+                self.revert_lines(Some((t, r)));
+                (self.m8.lines, self.m8.removed) = (lines, removed);
+                self.changed(t);
+                self.messages.push((String::new(), tr(NOT_SAVED).into()));
                 continue;
             }
             if let (Some(x), Some(now)) =
@@ -553,7 +615,8 @@ impl App {
         let lines = self.m8.lines.iter().filter(|l| l.2.is_some());
         out.extend(lines.map(|l| (l.0, l.1)));
         out.extend(self.m8.removed.iter().map(|(t, x)| (*t, x.id)));
-        out.extend(self.leaving.parked.iter().map(|p| (p.table, p.typed.id)));
+        let parked = self.leaving.parked.iter().filter(|p| !p.new);
+        out.extend(parked.map(|p| (p.table, p.typed.id)));
         // What a script that ended left open is saved.
         if self.active.is_some() || !self.held.is_empty() {
             let open = self.engine.iter().flat_map(|e| e.open_records());

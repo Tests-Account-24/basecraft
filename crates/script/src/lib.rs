@@ -46,7 +46,7 @@ pub mod xmlcopy;
 pub use hostfns::FrontWindow;
 pub use triggers::CANCELED;
 
-pub use steps::UNSUPPORTED;
+pub use steps::{UNSUPPORTED, mailto};
 
 /// A field being edited (APP-04): table, record index, value key (field
 /// and repetition, `engine::rep_key`).
@@ -80,6 +80,10 @@ pub mod error {
     pub const LAYOUT_MISSING: u32 = 105;
     /// Go to Object, Set Web Viewer: no object of that name (FileMaker 26).
     pub const OBJECT_MISSING: u32 = 116;
+    /// Sort Records by a field of no access (FileMaker 26).
+    pub const SORT_DENIED: u32 = 204;
+    /// Insert Picture by reference of a file that is no picture.
+    pub const NOT_A_PICTURE: u32 = 735;
     pub const NO_CRITERIA: u32 = 400;
     pub const NO_MATCH: u32 = 401;
 }
@@ -1101,6 +1105,8 @@ struct Body {
     /// Pre triggers of the current step still to run (`None`: not
     /// looked at yet).
     pres: Option<Vec<(u16, Option<u64>)>>,
+    /// The trigger the script runs for.
+    fired: Option<triggers::Fired>,
     /// The layout when the call started (Go to Layout [original layout]).
     original_layout: u32,
     /// The caller's revert on error, back when this call returns (REC-07
@@ -1121,6 +1127,7 @@ fn bare_frame(layout: u32) -> Frame {
         code: Code::new(Vec::new()),
         kind: Default::default(),
         pres: None,
+        fired: None,
         original_layout: layout,
         caller_revert_on_error: true,
         saved: None,
@@ -1665,6 +1672,21 @@ pub(crate) fn may_insert(host: &mut dyn Host, f: FieldRef) -> Result<(), u32> {
     may_enter(host, f)
 }
 
+/// FileMaker 26: a sort by a field the account has no access to is 204 and
+/// changes nothing.
+fn may_sort(db: &Database, keys: impl IntoIterator<Item = FieldRef>) -> Result<(), u32> {
+    let denied = |f: FieldRef| {
+        db.table_of(f.to)
+            // Another file's table: that file's rights, not seen yet.
+            .filter(|t| fmp12::graph::external_source(t.id).is_none())
+            .is_some_and(|t| db.field_access(t.id, f.field) == fmp12::security::NO_ACCESS)
+    };
+    if keys.into_iter().any(denied) {
+        return Err(error::SORT_DENIED);
+    }
+    Ok(())
+}
+
 /// FileMaker's Get ( LastErrorLocation ), and Get ( LastErrorDetail ) of a
 /// transaction that fails or reverts: script ¶ step ¶ line (REC-07 v1.3).
 fn location(f: &Frame, s: &Step) -> String {
@@ -1763,6 +1785,27 @@ impl Engine {
         self.host_open = false;
         self.host_new = None;
         !open.is_empty()
+    }
+
+    /// Record `r` of `table`, which the app made and nobody typed in, is
+    /// open in the front window: the run's steps commit or revert it as
+    /// one New Record made (SCR-14 §2.2, state 1).
+    pub fn lend_new(&mut self, host: &mut dyn Host, table: u32, r: usize) {
+        self.leave_open(host);
+        self.open.push((table, r, None));
+        let _ = self.lock(host, table, r);
+        let at = Self::place(host);
+        self.left.insert(host.window().id, at);
+    }
+
+    /// The record of [`Self::lend_new`] goes back to the app; false when a
+    /// step committed it.
+    pub fn take_new(&mut self, table: u32, r: usize) -> bool {
+        let open = self.is_open(table, r);
+        if let Some(w) = self.locks.holder(table, r as u32) {
+            self.close_record(w, table, r);
+        }
+        open
     }
 
     /// The records this file's scripts have open, new ones aside: table,
@@ -1937,6 +1980,7 @@ impl Engine {
             code: Code::new(script.steps.clone()),
             kind: Default::default(),
             pres: None,
+            fired: None,
             original_layout: host.window().layout,
             caller_revert_on_error: std::mem::replace(&mut self.revert_on_error, true),
             saved: None,
@@ -2003,7 +2047,7 @@ impl Engine {
             if self.pre_trigger(run, host) {
                 continue;
             }
-            run.seen = self.watch(run, host);
+            run.seen = Some(self.watch(host));
             let Some(top) = run.stack.top_mut() else {
                 continue;
             };
@@ -3384,9 +3428,12 @@ impl Engine {
                 },
                 _,
             ) => {
-                let v = self
-                    .eval_opt(host, frame, value)?
-                    .unwrap_or_else(Value::empty);
+                // SCR-03 §2.5 (H03): a value that fails to evaluate is `?`,
+                // with error 0.
+                let v = match self.eval_opt(host, frame, value) {
+                    Ok(v) => v.unwrap_or_else(Value::empty),
+                    Err(_) => Value::text("?"),
+                };
                 let rep = self.repetition(host, frame, repetition)?;
                 self.put_var(frame, name, rep as i64, v);
             }
@@ -3449,6 +3496,8 @@ impl Engine {
                     _ => Value::text(
                         host.clipboard()
                             .or_else(|| self.clipboard.clone())
+                            // SCR-12 v1.2 F03: an empty one pastes nothing.
+                            .filter(|c| !c.is_empty())
                             .ok_or(error::UNAVAILABLE)?,
                     ),
                 };
@@ -3511,6 +3560,11 @@ impl Engine {
                 }
                 if db.table_of(f.to).map(|t| t.id) != Some(table) {
                     return Err(error::FIELD_MISSING);
+                }
+                // 🔸 A calculation or summary field: as Set Field (SCR-05).
+                let field = db.table(table).and_then(|t| t.field(f.field));
+                if field.is_some_and(|x| x.kind != fmp12::schema::FieldKind::Normal) {
+                    return Err(fmstore::transactions::FIELD_NOT_MODIFIABLE.into());
                 }
                 // 🔸 FileMaker's wording, and what it shows here (its
                 // whole Replace dialog, or a question).
@@ -3652,30 +3706,7 @@ impl Engine {
                 })?;
             }
             (StepParams::GoToLayout { dest, .. }, _) => {
-                let target = match dest {
-                    LayoutDest::Original => frame.body.original_layout,
-                    LayoutDest::Layout(id) => *id,
-                    LayoutDest::NameByCalc(c) => {
-                        let name = self.eval(host, frame, c)?.to_text();
-                        let db = host.db();
-                        // FileMaker 26: 105 for one with no access.
-                        let all = db
-                            .layouts
-                            .iter()
-                            .filter(|l| layout_seen(db, l.id))
-                            .map(|l| (l.id, &l.name, l.is_layout()));
-                        navsteps::layout_named(all, &name).unwrap_or(0)
-                    }
-                    LayoutDest::NumberByCalc(c) => {
-                        // SCR-11 §2.1: text is converted to a number.
-                        let n = self.eval(host, frame, c)?.to_num().map(|n| n.to_f64());
-                        let db = host.db();
-                        // FileMaker 26: those of no access do not count.
-                        let all = db.layouts.iter().filter(|l| layout_seen(db, l.id));
-                        let all = all.map(|l| (l.id, l.is_layout()));
-                        navsteps::layout_numbered(all, n).unwrap_or(0)
-                    }
-                };
+                let target = self.layout_dest(host, frame, dest)?;
                 // FileMaker 26: the one chosen in the list, or the original
                 // one, is entered without access too, and shows nothing.
                 self.enter_layout(host, target)?;
@@ -4114,6 +4145,7 @@ impl Engine {
             }
             (StepParams::Sort { keys, dialog, .. }, id::SORT) => {
                 self.commit(host)?;
+                may_sort(host.db(), keys.iter().map(|k| k.0))?;
                 if !keys.is_empty() {
                     let (table, to, _) = Self::context(host);
                     let mut found = host.window().found.clone();
@@ -4215,6 +4247,39 @@ impl Engine {
         })
     }
 
+    /// The layout Go to Layout goes to; 0 when none is meant.
+    fn layout_dest(
+        &mut self,
+        host: &mut dyn Host,
+        frame: &mut Frame,
+        dest: &LayoutDest,
+    ) -> Result<u32, u32> {
+        Ok(match dest {
+            LayoutDest::Original => frame.body.original_layout,
+            LayoutDest::Layout(id) => *id,
+            LayoutDest::NameByCalc(c) => {
+                let name = self.eval(host, frame, c)?.to_text();
+                let db = host.db();
+                // FileMaker 26: 105 for one with no access.
+                let all = db
+                    .layouts
+                    .iter()
+                    .filter(|l| layout_seen(db, l.id))
+                    .map(|l| (l.id, &l.name, l.is_layout()));
+                navsteps::layout_named(all, &name).unwrap_or(0)
+            }
+            LayoutDest::NumberByCalc(c) => {
+                // SCR-11 §2.1: text is converted to a number.
+                let n = self.eval(host, frame, c)?.to_num().map(|n| n.to_f64());
+                let db = host.db();
+                // FileMaker 26: those of no access do not count.
+                let all = db.layouts.iter().filter(|l| layout_seen(db, l.id));
+                let all = all.map(|l| (l.id, l.is_layout()));
+                navsteps::layout_numbered(all, n).unwrap_or(0)
+            }
+        })
+    }
+
     fn go_to_layout(&mut self, host: &mut dyn Host, layout: u32) -> Result<(), u32> {
         // 🔸 The code (SEC-02 §4): as a script with no access.
         if host.db().layout_access(layout) == fmp12::security::NO_ACCESS {
@@ -4303,7 +4368,20 @@ impl Engine {
         if s.id != EXPORT_FIELD_CONTENTS {
             may_enter(host, f)?;
             let file = match self.insert_stored(host, frame, s) {
-                Some(r) => r?,
+                Some(r) => {
+                    let file = r?;
+                    // REC-08 v1.5 (R07-R11): by reference, a file that is no
+                    // picture is stored as a file, with error 735.
+                    let odd = s.id == INSERT_PICTURE
+                        && !file.path.is_empty()
+                        && !fmstore::folderimport::is_picture(&file.data);
+                    self.set_field(host, f, Value::Container(file))?;
+                    return if odd {
+                        Err(error::NOT_A_PICTURE)
+                    } else {
+                        Ok(())
+                    };
+                }
                 None => {
                     let (name, data) = host
                         .pick_file(s.id == INSERT_PICTURE)

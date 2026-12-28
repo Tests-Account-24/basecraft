@@ -8,6 +8,7 @@
 //! is greyed, never removed, and so is an item BaseCraft cannot do yet.
 
 use eframe::egui;
+use fmp12::security::Menus;
 use fmstore::copies::CopyKind;
 
 use crate::design::{Align, Then, Tool};
@@ -109,6 +110,8 @@ enum Act {
     ButtonSetup,
     /// Format › Popover Button Setup (the Inspector's popover settings).
     PopoverSetup,
+    /// Format › Show Popover (APP-09 v1.4 §2.10).
+    ShowPopover,
     /// Format › Button Bar Setup (the Inspector's button bar settings).
     ButtonBarSetup,
     Security,
@@ -118,6 +121,8 @@ enum Act {
     CustomMenus,
     /// SCH-08 v1.6 §2.11: *Outils › Menus personnalisés › <set>*.
     InstallMenuSet(u32),
+    /// SCH-08 v1.8 §2.13: a custom menu item's action, one script step.
+    ItemStep(Box<fmp12::scripts::Step>),
     DataSources,
     Print,
     PrintSetup,
@@ -138,6 +143,8 @@ enum Act {
     Copy,
     /// APP-10 §2.2: *Copier enregistrement*, the record's context menu.
     CopyRecord,
+    /// APP-10 §2.3: *Copier requête*, the request's context menu.
+    CopyRequest,
     Paste,
     Clear,
     Duplicate,
@@ -310,6 +317,10 @@ enum Act {
     /// APP-10: the field right-clicked sorted (`true`: descending), as
     /// Table view's column header does.
     SortBy(u32, bool),
+    /// APP-10 §2.1: *Trier par liste de valeurs* › this list.
+    SortByList(u32, u32),
+    /// APP-10 §2.1: find, constrain or extend from the field's value.
+    MatchField(fmp12::scripts::FieldRef, u16),
     /// APP-10: Find mode's Insert › Operators.
     Operator(&'static str),
     /// APP-10: a spelling suggestion replaces the selection's word;
@@ -503,7 +514,99 @@ fn draw_in(
     }
 }
 
+/// Whether « Available menu commands » (SEC-02 §2.2) keeps `a`. Claris help,
+/// « Editing other privileges »: *Minimum* keeps opening, closing and
+/// creating files, switching windows, running scripts, Help and Settings;
+/// *Editing only* the basic editing commands too.
+/// 🔸 The exact lists were not observed. Save (BaseCraft's own) and Exit
+/// stay, or work would be lost.
+fn kept(menus: Menus, a: &Act) -> bool {
+    match a {
+        _ if menus == Menus::All => true,
+        Act::Undo | Act::Redo | Act::Cut | Act::Copy | Act::Paste | Act::Clear | Act::SelectAll => {
+            menus == Menus::EditingOnly
+        }
+        Act::None
+        | Act::Launch(_)
+        | Act::AddFavorite
+        | Act::Remote(RemoteCommand::Open)
+        | Act::Open
+        | Act::OpenPath(_)
+        | Act::ClearRecent
+        | Act::Close
+        | Act::Save
+        | Act::Exit
+        | Act::PickWindow(_)
+        | Act::ShowWindow(_)
+        | Act::RunScript(_)
+        | Act::Help(_)
+        | Act::About
+        | Act::Preferences => true,
+        // 🔸 A custom item that runs a script, as the Scripts menu's do;
+        // another step is a command of its own.
+        Act::ItemStep(s) => s.id == fmp12::scripts::id::PERFORM_SCRIPT,
+        _ => false,
+    }
+}
+
+/// Greys the items [`kept`] leaves out.
+fn limit(menus: Menus, nodes: &mut [Node]) {
+    for n in nodes {
+        match n {
+            Node::Item(i) => i.on &= kept(menus, &i.act),
+            Sep => {}
+            Node::Sub { items, .. } | Node::Dyn(items) => limit(menus, items),
+        }
+    }
+}
+
 impl App {
+    /// « Available menu commands » of the account logged in.
+    fn menus_allowed(&self) -> Menus {
+        self.doc.as_ref().map_or(Menus::All, |d| d.db.menus())
+    }
+
+    /// Whether every menu command is available: the toolbars' buttons for
+    /// the others are greyed too.
+    pub(crate) fn all_menus(&self) -> bool {
+        self.menus_allowed() == Menus::All
+    }
+
+    /// The shortcuts of commands the account's menus leave out do nothing.
+    /// What a text field does by itself with a key stays.
+    pub(crate) fn drop_refused_keys(&self, ctx: &egui::Context) {
+        use egui::Key;
+        if self.all_menus() {
+            return;
+        }
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers: m,
+                    ..
+                } = e
+                else {
+                    return true;
+                };
+                match key {
+                    Key::F3 => false,
+                    // Insert › Current Date…, From Last Visited Record;
+                    // Records › Replace Field Contents, Next, Previous.
+                    Key::Minus | Key::Semicolon | Key::Equals | Key::Quote => !m.command,
+                    Key::ArrowUp | Key::ArrowDown => !m.command || m.shift,
+                    // Open, Favorites, Hosts, Open Quickly, Close, Exit.
+                    Key::O | Key::K | Key::W | Key::Q => true,
+                    // The field's own; Spelling has Ctrl+Shift+Y.
+                    Key::A | Key::C | Key::V | Key::X | Key::Z => true,
+                    Key::Y => !m.shift || !m.command,
+                    k => !m.command || k.name().len() > 1,
+                }
+            });
+        });
+    }
+
     /// The menus, in the menu bar or in the ☰ button of phone mode.
     pub(crate) fn menus(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -519,6 +622,15 @@ impl App {
 
     /// The menu bar of the current mode (APP-01 §2.1).
     pub(crate) fn menu_bar_model(&mut self, ctx: &egui::Context) -> Vec<Menu> {
+        let mut bar = self.whole_menu_bar(ctx);
+        let menus = self.menus_allowed();
+        for m in &mut bar {
+            limit(menus, &mut m.items);
+        }
+        bar
+    }
+
+    fn whole_menu_bar(&mut self, ctx: &egui::Context) -> Vec<Menu> {
         self.menu_state.custom_keys.clear();
         if let Some(bar) = self.custom_bar(ctx) {
             return bar;
@@ -553,9 +665,9 @@ impl App {
     /// names and *Installer si* are evaluated on the current record. A
     /// standard menu of the set is the app's own menu of that title when
     /// it has one (Format, Scripts, Fenêtre), else empty; a command item
-    /// does the app's command of that shortcut or name, a standard
-    /// sub-menu is the app's own (v1.4 §2.5), others do nothing (🔸 item
-    /// actions). `None`: the standard set. The set Install Menu Set gave
+    /// does the app's command of that shortcut or name, or the step of its
+    /// action (v1.8 §2.13), a standard sub-menu is the app's own (v1.4
+    /// §2.5), others do nothing. `None`: the standard set. The set Install Menu Set gave
     /// wins (v1.4 §2.7); a layout on set 0 uses the file's default set
     /// (v1.1 §2.4).
     fn custom_bar(&mut self, ctx: &egui::Context) -> Option<Vec<Menu>> {
@@ -653,6 +765,10 @@ impl App {
         use egui::Modifiers as M;
         use fmstore::menus::modifier;
         for (k, m, act) in self.menu_state.custom_keys.clone() {
+            // Without Ctrl it would take what is typed.
+            if m & modifier::CTRL == 0 {
+                continue;
+            }
             let Some(key) = egui::Key::from_name(&char::from(k).to_string()) else {
                 continue;
             };
@@ -677,7 +793,10 @@ impl App {
                 at.map(|p| i.events.remove(p)).is_some()
             });
             if hit {
-                self.run_menu(ctx, act);
+                // What the account's menus grey, its key does not do.
+                if kept(self.menus_allowed(), &act) {
+                    self.run_menu(ctx, act);
+                }
                 return true;
             }
         }
@@ -721,10 +840,12 @@ impl App {
         }
         // SCH-08 v1.5 §2.8: by the item's command id; by its shortcut or
         // standard name (its place in the copied menu) for other ids.
-        // v1.6 §2.10: an overridden action runs its step (🔸 not stored:
-        // nothing runs).
-        let act = if x.action {
-            Act::None
+        // v1.8 §2.13: an overridden action runs its step; one BaseCraft
+        // cannot fully read is greyed.
+        let step = x.action.as_ref().map(fmp12::scripts::menu_action);
+        let on = !matches!(step, Some(None));
+        let act = if let Some(step) = step {
+            step.map_or(Act::None, |s| Act::ItemStep(Box::new(s)))
         } else {
             command_act(x.command).unwrap_or(match (x.shortcut, x.name.as_str()) {
                 (Some("Ctrl+Z"), _) => Act::Undo,
@@ -751,7 +872,16 @@ impl App {
                 _ => Act::None,
             })
         };
-        if let Some((k, m)) = x.keys {
+        // The command's own shortcut runs the step too, not the command.
+        // ponytail: Ctrl+X/C/V reach egui as Cut, Copy and Paste events and
+        // stay the app's; take those events here if one is overridden.
+        let own = || {
+            let s = x.shortcut.filter(|_| x.action.is_some())?;
+            let all = (1..8).flat_map(|m| (b'0'..=b'Z').map(move |k| (k, m)));
+            all.into_iter()
+                .find(|&(k, m)| fmstore::menus::shortcut_text(k, m).as_deref() == Some(s))
+        };
+        if let Some((k, m)) = x.keys.or_else(own) {
             self.menu_state.custom_keys.push((k, m, act.clone()));
         }
         // The app writes Shift as « Shift », FileMaker French as « Maj ».
@@ -762,7 +892,7 @@ impl App {
             .unwrap_or_default()
             .replace("Maj+", "Shift+")
             .replace("Suppr", "Del");
-        item(x.name.clone(), &keys, true, act)
+        item(x.name.clone(), &keys, on, act)
     }
 
     fn file_menu(&self) -> Vec<Node> {
@@ -1209,8 +1339,9 @@ impl App {
                 "Exporter le contenu de la rubrique…",
                 "Export Field Contents…",
                 "",
-                // APP-15 §2.5: in Find mode while a request field is active.
-                (browse && container::active(ctx).is_some()) || self.request_field().is_some(),
+                // APP-15 §2.5: with an active field, in Find mode a
+                // request's.
+                (browse && container::active(ctx).is_some()) || self.export_data().is_some(),
                 Act::ExportField,
             ),
             Sep,
@@ -1936,15 +2067,13 @@ impl App {
                 Act::PopoverSetup,
             ),
             // APP-09 v1.1 §2.5, v1.2 §2.6: enabled with a popover button
-            // selected, never checked; its effect is 🔸 (no change seen:
-            // the popover is always drawn in Layout mode), so it does
-            // nothing.
+            // selected, never checked; v1.4 §2.10: shows its popover again.
             it(
                 "Afficher popover",
                 "Show Popover",
                 "",
                 ds.can_popover_setup(),
-                Act::None,
+                Act::ShowPopover,
             ),
             it(
                 "Configuration de la barre de boutons",
@@ -2144,6 +2273,7 @@ impl App {
     /// mode, a current record (SCR-12 §2.5).
     pub(crate) fn copy_record_on(&self) -> bool {
         self.doc.is_some()
+            && kept(self.menus_allowed(), &Act::Copy)
             && self.menu_state.field.is_none()
             && matches!(self.mode(), Mode::Browse | Mode::Preview)
             && self.occ().is_some_and(|o| self.found_or_all(o).0 > 0)
@@ -2936,7 +3066,8 @@ impl App {
     pub(crate) fn go_to_layout(&mut self, i: usize) {
         if i != self.layout && self.commit_then(move |a| a.go_to_layout(i)) {
             let t = self.layout_trigger(fmp12::triggers::event::LAYOUT_EXIT);
-            if !self.run_pre(t, Default::default()) {
+            let ok = self.run_pre(t, None, Default::default());
+            if !self.or_later(ok, move |a| a.go_to_layout(i)) {
                 return;
             }
             self.show_layout(i);
@@ -2946,6 +3077,9 @@ impl App {
     }
 
     fn run_menu(&mut self, ctx: &egui::Context, a: Act) {
+        if !kept(self.menus_allowed(), &a) {
+            return;
+        }
         if !self.run_layout_command(&a) {
             self.run_app(ctx, a);
         }
@@ -3048,6 +3182,7 @@ impl App {
             Act::SlideSetup => ds.open_slide_setup(),
             Act::ButtonSetup => ds.open_button_setup_selected(),
             Act::PopoverSetup => ds.open_popover_setup(),
+            Act::ShowPopover => ds.show_popover(),
             Act::ButtonBarSetup => ds.open_button_bar_setup(),
             Act::WebSetup => ds.open_web_setup_selected(d),
             Act::PortalSetup => ds.open_portal_setup_selected(d),
@@ -3165,6 +3300,7 @@ impl App {
             Act::Redo => self.undo_redo(ctx, true),
             Act::Copy if self.copy_record_on() => self.copy_record(),
             Act::CopyRecord => self.copy_record(),
+            Act::CopyRequest => self.copy_request(),
             Act::Cut | Act::Copy | Act::Paste | Act::Clear | Act::SelectAll => {
                 self.edit_field(&a);
             }
@@ -3172,7 +3308,8 @@ impl App {
             Act::FindAgain => self.find_again(ctx, false),
             Act::ReplaceFindAgain => self.find_again(ctx, true),
             Act::FindSelected => self.find_selected(),
-            Act::ExportField if self.request_field().is_some() => self.export_request_field(),
+            // (Never the container last clicked while a field is active.)
+            Act::ExportField if self.menu_state.field.is_some() => self.export_active_field(),
             Act::ExportField | Act::InsertContainer => {
                 let what = if matches!(a, Act::ExportField) {
                     container::Action::Export
@@ -3219,7 +3356,9 @@ impl App {
                 st.toggle();
                 calc::functions::set_use_system_formats(st.0);
             }
-            Act::Help(url) => crate::script_ui::open_url(url),
+            Act::Help(url) => {
+                crate::script_ui::open_url(url);
+            }
             Act::About => self.app15.about = true,
             Act::Snapshot => self.save_snapshot(),
             Act::Mail => self.open_mail(),
@@ -3295,6 +3434,8 @@ impl App {
                 focus_tool_window(ctx, workspace::KEY);
             }
             Act::RunScript(id) => self.pending_script = Some(id),
+            // As a button's step.
+            Act::ItemStep(s) => self.pending_step = Some(*s),
             Act::Debugger => {
                 self.debugger.open = !self.debugger.open;
                 focus_tool_window(ctx, debugger::KEY);
@@ -3331,6 +3472,8 @@ impl App {
                 };
                 self.sort_by(f, o);
             }
+            Act::SortByList(f, list) => self.sort_by_list(f, list),
+            Act::MatchField(f, how) => self.find_matching(f, how),
             Act::Operator(op) => self.insert_operator(ctx, op),
             Act::SpellPick(w) => self.spell_pick(ctx, &w),
             Act::SpellIgnore(w) => spelling_ui::ignore_word(&w),
@@ -3498,51 +3641,6 @@ fn send_to_field(ctx: &egui::Context, f: toolbar::Focus, a: &Act) {
         _ => return ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
     };
     ctx.input_mut(|i| i.events.push(event));
-}
-
-/// Format › Size (the context menus' *Corps*).
-// ponytail: no text formatting of a field's text in Browse mode, nor from
-// this menu in Layout mode (the inspector does it): the text items stay
-// greyed.
-fn size_items() -> Vec<Node> {
-    let sizes = [6, 8, 9, 10, 11, 12, 13, 14, 18, 24, 36, 48, 72];
-    let mut size: Vec<Node> = sizes
-        .iter()
-        .map(|s| item(s.to_string(), "", false, Act::None))
-        .collect();
-    size.extend([
-        Sep,
-        grey("Agrandir la taille", "Increase Size", "Ctrl+Shift+."),
-        grey("Réduire la taille", "Decrease Size", "Ctrl+Shift+,"),
-        Sep,
-        grey("Autre…", "Other…", ""),
-    ]);
-    size
-}
-
-/// Format › Style.
-fn style_items() -> Vec<Node> {
-    vec![
-        grey("Texte brut", "Plain Text", "Ctrl+Shift+P"),
-        grey("Gras", "Bold", "Ctrl+Shift+B"),
-        grey("Italique", "Italic", "Ctrl+Shift+I"),
-        grey("Souligné", "Underline", "Ctrl+Shift+U"),
-        grey("Mots soulignés", "Word Underline", ""),
-        grey("Double souligné", "Double Underline", ""),
-        grey("Condensé", "Condense", ""),
-        grey("Etendu", "Extend", ""),
-        grey("Barré", "Strikethrough", ""),
-        grey("Petites Majuscules", "Small Caps", ""),
-        Sep,
-        grey("Mettre en surbrillance", "Highlight", ""),
-        Sep,
-        grey("MAJUSCULES", "UPPERCASE", ""),
-        grey("minuscules", "lowercase", ""),
-        grey("Nom propre", "Title Case", ""),
-        Sep,
-        grey("Exposant", "Superscript", ""),
-        grey("Indice", "Subscript", ""),
-    ]
 }
 
 /// Format › Orientation (Layout mode), APP-15 §2.7: enabled with a text
@@ -4712,7 +4810,8 @@ mod tests {
     /// at once, nothing is written, a reopened file has its default
     /// (standard) bar. In the set's menu: an item with its own shortcut
     /// (Ctrl+Maj+K, run by the key), a sub-menu item showing its menu, an
-    /// item with an action (does nothing, 🔸); a menu whose *Installer si*
+    /// item whose action is ticked with no step chosen (*Exécuter script*
+    /// with no script, not its command); a menu whose *Installer si*
     /// is false is not shown.
     #[test]
     fn custom_menus_v16_run_time() {
@@ -4800,8 +4899,13 @@ mod tests {
                 "Afficher sous forme de liste ".to_string(),
             ]
         );
-        // The action item does nothing; the shortcut runs its command.
-        assert!(matches!(&bar[0].items[2], Node::Item(i) if matches!(i.act, Act::None)));
+        // The action item's step; the shortcut runs its command.
+        use fmp12::scripts::StepParams as P;
+        assert!(matches!(
+            &bar[0].items[2],
+            Node::Item(i) if matches!(&i.act, Act::ItemStep(s)
+                if matches!(s.params, P::PerformScript { script: None, .. }))
+        ));
         assert_ne!(app.view, View::List);
         ctx.begin_pass(egui::RawInput {
             events: vec![egui::Event::Key {
@@ -4829,6 +4933,78 @@ mod tests {
             app.menu_bar_model(&ctx).len() > 3,
             "back to the standard set"
         );
+    }
+}
+
+/// SEC-02 §2.2, « Available menu commands ».
+#[cfg(test)]
+mod available_commands_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::ui_tests::{harness_for, restrict, shop_app};
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    /// The items of `nodes` that can be picked, the lists' included.
+    fn on(nodes: &[Node], out: &mut Vec<String>) {
+        for n in nodes {
+            match n {
+                Node::Item(i) if i.on => out.push(format!("{:?}", i.act)),
+                Node::Sub { items, .. } | Node::Dyn(items) => on(items, out),
+                _ => {}
+            }
+        }
+    }
+
+    /// Claris help: *Minimum* keeps opening, closing and creating files,
+    /// windows, scripts, Help and Settings; *Editing only* adds the basic
+    /// editing commands. The menus, their shortcuts and the toolbar's
+    /// buttons agree.
+    #[test]
+    fn menus_shortcuts_and_toolbar_follow_the_set() {
+        for menus in [Menus::All, Menus::EditingOnly, Menus::Minimum] {
+            let mut app = shop_app();
+            restrict(&mut app, |s| {
+                s.records = Some(fmp12::security::RecordAccess::ALL);
+                s.set_menus(menus);
+            });
+            let mut h = harness_for(app);
+            h.run_steps(3);
+            let ctx = h.ctx.clone();
+            let mut acts = Vec::new();
+            for m in h.state_mut().menu_bar_model(&ctx) {
+                on(&m.items, &mut acts);
+            }
+            let has = |a: &str| acts.iter().any(|x| x == a);
+            let all = menus == Menus::All;
+            for a in ["Open", "Close", "Exit", "Preferences", "About"] {
+                assert!(has(a), "{menus:?} {a}");
+            }
+            assert!(acts.iter().any(|a| a.starts_with("PickWindow")));
+            for a in ["NewRecord", "Sort", "ImportFile", "Export", "NewWindow"] {
+                assert_eq!(has(a), all, "{menus:?} {a}");
+            }
+            assert_eq!(kept(menus, &Act::Paste), menus != Menus::Minimum);
+
+            let rows = |h: &egui_kittest::Harness<'_, App>| {
+                let a = h.state();
+                let d = a.doc.as_ref().unwrap();
+                d.db.table(a.table().unwrap()).unwrap().records.len()
+            };
+            let had = rows(&h);
+            h.state_mut().run_menu(&ctx, Act::NewRecord);
+            assert_eq!(rows(&h), had + usize::from(all), "{menus:?} menu");
+            h.state_mut().commit_record();
+            h.run_steps(2);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+            h.run_steps(3);
+            assert_eq!(rows(&h), had + 2 * usize::from(all), "{menus:?} Ctrl+N");
+            let b = h.get_by_label(toolbar::tx("New Record"));
+            assert_eq!(b.accesskit_node().is_disabled(), !all, "{menus:?}");
+            // Opening a file keeps its shortcut (Open Quickly's here).
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+            h.run_steps(2);
+            assert!(h.state().launch.open, "{menus:?} Ctrl+K");
+        }
     }
 }
 

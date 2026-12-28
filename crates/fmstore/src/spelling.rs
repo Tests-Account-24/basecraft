@@ -100,6 +100,21 @@ pub fn words(text: &str) -> Vec<Range<usize>> {
     out
 }
 
+/// A layout text with its merge fields, variables and symbols (`<<…>>`,
+/// `{{…}}`) blanked, every other byte in its place: 🔸 (LOC-03 v1.4 §5)
+/// they are not checked, so a reference is never changed.
+pub fn without_placeholders(text: &str) -> String {
+    crate::merge::scan(text, |_, inner| Some(" ".repeat(inner.len() + 4)))
+}
+
+/// Where `word` stands as a whole word in a layout text, outside its
+/// placeholders. 🔸 The same case only, as *Ignorer tout*.
+pub fn occurrences(text: &str, word: &str) -> Vec<Range<usize>> {
+    let mut v = words(&without_placeholders(text));
+    v.retain(|r| &text[r.clone()] == word);
+    v
+}
+
 /// Edit › Spelling › Correct Word… (LOC-03 §2.1: it needs a word in the
 /// active field): the word of `text` at the byte range `sel`, the first
 /// one the selection overlaps, or for an insertion point the word it is
@@ -254,6 +269,14 @@ impl SpellCheck {
         let q = self.current()?.clone();
         self.at += 1;
         self.settle();
+        Some(q)
+    }
+
+    /// *Remplacer* in *Vérifier le modèle…* (v1.4 §2.1.3): every
+    /// occurrence at once, so the later ones are skipped.
+    pub fn replace_all(&mut self) -> Option<Questionable> {
+        let q = self.current()?.clone();
+        self.accept();
         Some(q)
     }
 

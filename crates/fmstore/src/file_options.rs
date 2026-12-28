@@ -1,5 +1,5 @@
 //! APP-02 v1.1: file options and file script triggers, key `18` of the
-//! file's own root node `02` (§2.1).
+//! file's own root node `02` (§2.1); PRN-01 v1.12: its page setup, key `87`.
 //!
 //! [`FileOptions::decode`] / [`FileOptions::encode`] round-trip the value
 //! byte for byte, except the 32-byte form (§2.6, O6): its missing
@@ -13,7 +13,12 @@
 //! empty (🔸 deduced); anything else is kept raw in
 //! [`FileOptions::transaction_field`].
 
-use crate::stream::FileError;
+use crate::scripts::{
+    PAGE_SETUP, PageComm, PrintJob, ScriptError, encode_print_blocks, print_blocks, read_cut,
+    write_cut,
+};
+use crate::stream::{FileError, Key};
+use crate::tables::{commit, items_under};
 use crate::tree::{ItemKey, lookup};
 use crate::update::{Layout, UpdateError, Written, put};
 
@@ -334,6 +339,53 @@ pub fn write_underline_questionable(
     }
     let key = ItemKey::value(vec![vec![NODE], vec![KEY]]);
     put(file, key, v, layout).map(Some)
+}
+
+/// PRN-01 v1.12 §2.8.1: `02/87`, the file's page setup.
+fn page_setup_node() -> [Key; 2] {
+    [vec![NODE], vec![PAGE_SETUP]]
+}
+
+/// The file's page setup, key `02 87`: `None` when absent or damaged.
+pub fn read_page_setup(file: &[u8]) -> Option<PageComm> {
+    let at = page_setup_node();
+    let v = read_cut(&items_under(file, &at).ok()?, &at).ok()??;
+    PageComm::of_value(&v)
+}
+
+/// Sets the file's paper (upright, `w` × `h` points) and orientation in
+/// key `02 87`: its `Comm` block alone changes; the others (`W_PM`, the
+/// printer's settings) are kept as they are, unread. A file without the
+/// key, or with a damaged one, gets `Comm` alone (🔸 not seen in a file
+/// of FileMaker's). A paper of no possible size is not written.
+pub fn write_page_setup(
+    file: &mut Vec<u8>,
+    (w, h): (f32, f32),
+    landscape: bool,
+    layout: Layout,
+) -> Result<(), ScriptError> {
+    let at = page_setup_node();
+    let before = items_under(file, &at)?;
+    let mut blocks = read_cut(&before, &at)
+        .ok()
+        .flatten()
+        .and_then(|v| print_blocks(&v))
+        .unwrap_or_default();
+    let old = blocks.iter().position(|(t, _)| *t == PrintJob::TAG);
+    let comm = old
+        .and_then(|i| PageComm::parse(&blocks[i].1))
+        .unwrap_or_default()
+        .with(w, h, landscape)
+        .ok_or(ScriptError::Malformed("paper size"))?
+        .encode();
+    match old {
+        Some(i) => blocks[i].1 = comm,
+        None => blocks.insert(0, (PrintJob::TAG, comm)),
+    }
+    let mut after = before.clone();
+    write_cut(&mut after, &at, &encode_print_blocks(&blocks))?;
+    commit(file, &before, &after, layout)?;
+    Ok(())
 }
 
 impl TextEntry {

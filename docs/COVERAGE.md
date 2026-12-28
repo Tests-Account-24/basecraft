@@ -13,13 +13,13 @@ test until this page and the test are updated together.
 
 | Category | Reference | Total | Implemented | Partial | Missing | Test |
 |----------|-----------|------:|------------:|--------:|--------:|------|
-| Calculation functions | [functions.txt](reference/functions.txt) | 236 | 220 | 16 | 0 | `cargo test -p calc registry_coverage -- --nocapture` |
+| Calculation functions | [functions.txt](reference/functions.txt) | 236 | 221 | 15 | 0 | `cargo test -p calc registry_coverage -- --nocapture` |
 | `Get()` flags | [get_functions.txt](reference/get_functions.txt) | 138 | 135 | 3 | 0 | `cargo test -p script get_coverage -- --nocapture` |
 | Script steps | [script_steps.txt](reference/script_steps.txt) | 222 | 162 | 15 | 0 (+45 desktop error) | `cargo test -p script step_coverage -- --nocapture` |
 | Script triggers | [script_triggers.txt](reference/script_triggers.txt) | 26 | 22 | 0 | 4 | `cargo test -p basecraft trigger_coverage -- --nocapture` |
 | Layout object kinds | [layout_objects.txt](reference/layout_objects.txt) | 19 | 15 | 4 | 0 | `cargo test -p basecraft layout_object_coverage -- --nocapture` |
 | Field control styles | [control_styles.txt](reference/control_styles.txt) | 7 | 5 | 2 | 0 | `cargo test -p basecraft control_style_coverage -- --nocapture` |
-| Error codes | [error_codes.txt](reference/error_codes.txt) | 300 | 63 raised | — | 237 never raised | `cargo test -p basecraft error_code_coverage -- --nocapture` |
+| Error codes | [error_codes.txt](reference/error_codes.txt) | 300 | 90 raised | — | 210 never raised | `cargo test -p basecraft error_code_coverage -- --nocapture` |
 
 Not inventoried: script step options (each step's parameters are covered step by step in
 FORMAT.md §8 and PROGRESS.md M5), and File Options / Preferences (FileMaker 26 draws those
@@ -89,11 +89,11 @@ decompiled.
    as XML, Save Records as JSONL and Execute FileMaker Data API run on the desktop build
    (partial, below) and still return 3 in the web build.
 
-## Calculation functions: partial (16)
+## Calculation functions: partial (15)
 
 Left to `Context::host_function`, which no BaseCraft host answers (error 3, "not
 available", or empty text where FileMaker gives that on a desktop): GetLiveText,
-GetLiveTextAsJSON (iOS features); GetTextFromPDF (no PDF text extractor in the build); GetEmbedding,
+GetLiveTextAsJSON (iOS features); GetEmbedding,
 GetTokenCount, ComputeModel, PredictFromModel, GetModelAttributes, GetRAGSpaceInfo (AI
 models).
 
@@ -284,9 +284,9 @@ OnLayoutSizeChange, OnFirstWindowOpen, OnLastWindowClose, OnWindowOpen, OnWindow
 OnWindowTransaction. The "pre" ones (OnObjectValidate, OnObjectKeystroke,
 OnLayoutKeystroke, OnRecordCommit, OnRecordRevert, OnModeExit, OnPanelSwitch,
 OnWindowClose, OnLastWindowClose, and OnObjectExit) run their script at once, and a False result (Exit
-Script) cancels the event; the others are queued. Script steps fire them too
+Script) cancels the event, and an event waits with a script that waits; the others are queued. Script steps fire them too
 (`crates/script/src/triggers.rs`): pre triggers before the step (False: error 20), post
-triggers after it, before the next step. Limits: PROGRESS.md, "More triggers".
+triggers after it, before the next step; triggered scripts' own steps fire triggers too, except the one they run for. Limits: PROGRESS.md, "More triggers".
 
 ## Layout objects and control styles
 
@@ -313,22 +313,25 @@ as references resolve in Browse, Preview and PDF; Layout mode shows the raw refe
 Partial control styles (2): Checkbox Set, Radio Button Set (one checkbox or radio button per
 value-list value, in columns, in Browse and Find modes; "Other…" comes last in Browse mode
 when "Allow entry of other values" is set and opens a dialog for the values outside the
-list; the same `0x1` on both, set in FileMaker 26's Inspector). Pop-up menus and drop-down
-lists offer "Other…" and, for a custom value list with "Allow editing", "Edit…". A drop-down list is a text field with its list under it, opened on entry, or by its arrow with "Include arrow to show and hide list". Drop-down Calendar (a month popup, the picked day written in the file's date
+list; the same `0x1` on both, set in FileMaker 26's Inspector). Pop-up menus offer
+"Other…" and, as drop-down lists do for a custom value list with "Allow editing", "Edit…",
+in Browse and Find modes. A drop-down list is a text field with its list under it, opened on
+entry, or by its arrow with "Include arrow to show and hide list"; "Auto-complete using value
+list" completes the typing while the list is closed. Drop-down Calendar (a month popup, the picked day written in the file's date
 format) and Concealed Edit Box (bullets) are implemented.
 
 ## Error codes
 
-"Raised" means the number appears in an error position of the calc, engine, script or app
-source (a `u32` constant, `Err(n)`, `EvalError::new(n`, a validation rule's code). It is a
-heuristic: a `u32` constant that happens to equal a code counts too, and a code computed
-elsewhere would be missed.
+"Raised" means the number appears in an error position of any crate's source: `Err(n)`,
+`EvalError::new(n`, the code of an error's or a validation rule's arm, a `u16` constant named
+there, or any `u32` constant of the calc, engine, script and app crates. It is a heuristic: a
+`u32` constant that happens to equal a code counts too.
 
-Raised (62): 0, 1, 3–6, 9, 10, 12, 14, 15, 17, 20, 100–102, 104–106, 112, 116, 200, 201, 212, 217, 300, 400, 401, 500–507, 509, 511, 720, 800, 829, 833, 1200–1209, 1211, 1212, 1214, 1215, 1218, 1223–1225, 1708, 1710.
+Raised (90): 0, 1, 3–6, 9, 10, 12, 14, 15, 17, 20, 100–102, 104–106, 112, 116, 200, 201, 204, 206, 208–212, 217, 300, 301, 400, 401, 414, 500–507, 509, 511, 700, 708, 717, 718, 720, 735, 800, 802, 805, 807, 808, 825, 829, 830, 833, 1200–1209, 1211, 1212, 1214–1216, 1218, 1223–1225, 1400, 1408, 1550, 1551, 1627, 1629–1631, 1708, 1710.
 
-Never raised (237): -1, 2, 7, 11, 13, 16, 18, 19, 21, 103, 107–111, 113–115, 117–119, 130, 131, 202–211, 214–216, 218, 219, 301–308, 310, 402, 404–410, 412–418, 508, 510, 512, 513, 600–608, 700, 706–708, 711, 714–719, 721–727, 729–736, 738, 801–817, 819–827, 830–832, 850–853, 870–872, 875–879, 882, 883, 885–887, 892, 900, 901, 903, 905, 906, 920–923, 951–960, 1210, 1213, 1216, 1217, 1219–1222, 1300, 1301, 1400–1409, 1413–1415, 1450, 1451, 1501–1507, 1541–1543, 1550, 1552–1559, 1626–1635, 1638, 1700–1707, 1709, 1711–1715. Most belong to features
+Never raised (210): -1, 2, 7, 11, 13, 16, 18, 19, 21, 103, 107–111, 113–115, 117–119, 130, 131, 202, 203, 205, 207, 214–216, 218, 219, 302–308, 310, 402, 404–410, 412, 413, 415–418, 508, 510, 512, 513, 600–608, 706, 707, 711, 714–716, 719, 721–727, 729–734, 736, 738, 801, 803, 804, 806, 809–817, 819–824, 826, 827, 831, 832, 850–853, 870–872, 875–879, 882, 883, 885–887, 892, 900, 901, 903, 905, 906, 920–923, 951–960, 1210, 1213, 1217, 1219–1222, 1300, 1301, 1401–1407, 1409, 1413–1415, 1450, 1451, 1501–1507, 1541–1543, 1552–1559, 1626, 1628, 1632–1635, 1638, 1700–1707, 1709, 1711–1715. Most belong to features
 BaseCraft does not have (hosting, ODBC, plug-ins, email, web, AI, Data API); the ranges that
-matter most for local files are 103–119, 202–211, 301–310, 402–418 and 508–513.
+matter most for local files are 103–119, 202–207, 302–310, 402–418 and 508–513.
 
 ## Printing
 
@@ -348,8 +351,8 @@ the user's; the file name is BaseCraft's):
 When the print verb or `lp` fails (no handler registers "print", no CUPS), the PDF opens in
 the viewer instead. Gaps: no print dialog of BaseCraft's own (FileMaker's shows printer,
 copies, records being browsed / current record / blank record). File › Print Setup… sets
-the open file's paper (A4, Letter, Legal, A3, A5) and orientation, A4 portrait by default,
-for Preview, Print and Save Records as PDF; it is not saved into the file. A Print
+the open file's paper (A4, Letter, Legal, A3, A5, A6, B5, Executive, Tabloid, or the step's own) and orientation, A4 portrait by default,
+for Preview, Print and Save Records as PDF; it is saved into the file (`02/87`). A Print
 step's stored paper and orientation are used for its job; its stored printer and copies are not. An
 account without the "Allow printing" privilege gets FileMaker's privilege message, and the
 File › Print… item is off. Tests never reach the OS.

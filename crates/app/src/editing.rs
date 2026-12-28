@@ -282,7 +282,8 @@ impl App {
             h.clear();
         }
         // The shortcut did not go to another record or Find mode.
-        if self.edits.held.is_none() && !self.asking() {
+        let waits = self.asking() || self.pre_runs() || self.leaving.shortcut.is_some();
+        if self.edits.held.is_none() && !waits {
             self.leaving.was_in = None;
         }
     }

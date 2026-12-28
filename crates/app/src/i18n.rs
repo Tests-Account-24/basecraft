@@ -60,6 +60,7 @@ pub fn tr(key: &'static str) -> &'static str {
         "Help" => "Aide",
         "Open…" => "Ouvrir…",
         "Close" => "Fermer",
+        "Hide Popover" => "Masquer popover",
         "Exit" => "Quitter",
         "Not implemented yet" => "Pas encore implémenté",
         "Picture or File…" => "Image ou fichier…",

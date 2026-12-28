@@ -428,7 +428,7 @@ impl App {
         }
         if self.designer.is_none() {
             let step = fmp12::scripts::Step::new(fmp12::scripts::id::NEW_WINDOW);
-            self.start_run(false, move |e, h| e.start_step(h, &step));
+            self.start_run(move |e, h| e.start_step(h, &step));
             return;
         }
         // A script run leaves Layout mode, so the window is made here as
@@ -550,7 +550,12 @@ impl App {
             self.leave_layout(design::Then::Exit);
             return;
         }
-        if !self.window_close(name) {
+        let n = name.to_string();
+        let again = move |a: &mut Self| a.close_named(&n);
+        if name == self.front_name() && !self.commit_then(again.clone()) {
+            return;
+        }
+        if !self.window_close(name, again) {
             return;
         }
         if name != self.front_name() {
@@ -565,8 +570,10 @@ impl App {
         self.close_front();
     }
 
-    /// The front window closes, OnWindowClose done.
+    /// The front window closes, its record committed and OnWindowClose
+    /// done.
     fn close_front(&mut self) {
+        // OnWindowClose's script may have opened a record.
         if !self.commit_then(Self::close_front) {
             return;
         }
@@ -576,6 +583,8 @@ impl App {
                 let mut x = self.wins.extras.remove(&w.name).unwrap_or_default();
                 self.swap_extras(&mut x);
                 self.apply_window(w);
+                // The record it has open comes back.
+                self.settle_parked();
                 if self.designer.is_some() {
                     self.mode = Some(Mode::Layout);
                 }

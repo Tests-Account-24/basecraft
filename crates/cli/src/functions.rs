@@ -14,8 +14,10 @@ use serde_json::{Value as Json, json};
 
 use crate::{Doc, Res};
 
-/// Every custom function, with the folder it is in.
+/// Every custom function, with the folder it is in. Formulas, and the
+/// functions for full access only, need full access.
 pub fn list(d: &Doc) -> Json {
+    let full = d.db.full_access();
     let cf = &d.db.custom_functions;
     let mut folder: Vec<&str> = Vec::new();
     let mut out = Vec::new();
@@ -25,11 +27,12 @@ pub fn list(d: &Doc) -> Json {
             Kind::FolderEnd => {
                 folder.pop();
             }
+            Kind::Function if f.full_access_only && !full => {}
             Kind::Function => out.push(json!({
                 "id": f.id,
                 "name": f.name,
                 "parameters": f.params,
-                "calculation": cf.formulas.get(&f.id),
+                "calculation": cf.formulas.get(&f.id).filter(|_| full),
                 "availability": if f.full_access_only { "full access only" } else { "all accounts" },
                 "folder": folder.last(),
             })),

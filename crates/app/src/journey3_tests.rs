@@ -2333,6 +2333,20 @@ fn journey_accounts() {
         j.pick_near(security_ui::t("All layouts"), security_ui::t("modifiable")),
         "modifiable layouts"
     );
+    // SEC-02 §2.2: a new set has the « Minimum » menu commands.
+    assert!(j.click(security_ui::t("Layouts")), "Layouts closed");
+    let other = security_ui::t("Other Privileges");
+    j.h.get_by_label(other).scroll_to_me();
+    j.run(3);
+    assert!(j.click(other), "the Other Privileges section");
+    j.h.get_by_label(security_ui::t("Available menu commands:"))
+        .scroll_to_me();
+    j.run(3);
+    assert!(
+        j.pick(security_ui::t("Minimum"), security_ui::t("All")),
+        "all menu commands: {}",
+        j.dump()
+    );
     assert!(j.click(security_ui::t("Close")), "the sets' Close");
     // A new account with that set.
     let new =

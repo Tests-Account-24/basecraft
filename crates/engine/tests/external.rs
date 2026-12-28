@@ -1172,3 +1172,123 @@ fn a_bulk_change_follows_a_limited_view() {
     })
     .unwrap();
 }
+
+/// An import from another FileMaker file reads what the account that file
+/// opens with may see and export, by both ways to read one.
+#[test]
+fn an_import_reads_as_the_source_s_account() {
+    let o = orders();
+    let t = fmp12::schema::tables(&o).unwrap()[0].id;
+    let db = Database::load(&o).unwrap();
+    let id = |n: &str| db.tables[0].field_by_name(n).unwrap().id;
+    let (secret, amount) = (id("Secret"), id("Amount"));
+    let occurrence = db
+        .occurrences
+        .iter()
+        .find(|x| x.base_table == t)
+        .unwrap()
+        .id;
+    let locale = db.locale.clone();
+    let read = |export: bool, view: security::Level| {
+        let old = Security::load(&o).unwrap();
+        let admin = old.login("Admin", "").unwrap();
+        let mut new = old.clone();
+        let mut set = new.sets[1].clone();
+        set.name = "Clerks".into();
+        set.set_flag(security::flag::EXPORT, export);
+        let mut ta = security::TableAccess {
+            access: security::RecordAccess::ALL,
+            ..Default::default()
+        };
+        ta.access.view = view;
+        ta.fields.insert(secret, security::NO_ACCESS);
+        set.tables.insert(t, ta);
+        let sid = new.add_set(set);
+        new.add_account(security::Account::new("boss", "test123", 1));
+        // The account the file logs in with by itself.
+        let a = new.accounts.iter_mut().find(|a| a.name == "Admin").unwrap();
+        a.privilege_set = sid;
+        let edited = security::save(&o, &admin, &new).unwrap();
+        let bytes = o.replaced(edited).unwrap().bytes().to_vec();
+        let from = fmstore::textio::FmSource {
+            occurrence,
+            tag: Default::default(),
+            fields: vec![amount, secret],
+        };
+        let all = engine::import::fmp12_source(&bytes, &locale).map(|mut s| s.swap_remove(0).rows);
+        (
+            all,
+            engine::import::fmp12_rows(&bytes, &from, &locale).map(|s| s.rows),
+        )
+    };
+    let (all, stored) = read(true, security::Level::Yes);
+    let (all, stored) = (all.unwrap(), stored.unwrap());
+    assert!(!all[0].contains(&"Secret".to_string()));
+    assert!(!format!("{all:?}{stored:?}").contains("s1"));
+    assert_eq!(stored[0], ["Amount", ""]);
+    assert_eq!(stored[1], ["30", ""]);
+    let (all, stored) = read(true, security::Level::No);
+    assert_eq!((all.unwrap().len(), stored.unwrap().len()), (1, 1));
+    let denied = || Err(engine::DENIED_MESSAGE.to_string());
+    assert_eq!(read(false, security::Level::Yes), (denied(), denied()));
+}
+
+/// The same with a view limited by a calculation: the hidden records give
+/// no row, and the files of the others stay with their own rows.
+#[test]
+fn an_import_leaves_out_the_records_the_source_hides() {
+    let mut o = orders_with_all();
+    let mut db = Database::load(&o).unwrap();
+    let t = db.tables[0].id;
+    let pic = FieldSpec::new("Pic", DataType::Container);
+    db.add_field(&mut o, t, &pic).unwrap();
+    let id = |db: &Database, n: &str| db.tables[0].field_by_name(n).unwrap().id;
+    let pic = id(&db, "Pic");
+    for r in 0..4 {
+        let c = calc::value::Container {
+            name: format!("p{r}.txt"),
+            data: vec![b'0' + r as u8; 3],
+            ..Default::default()
+        };
+        let v = db.store_value(t, pic, &calc::Value::Container(c));
+        db.set_values(t, r, &[(pic, v)]);
+    }
+    let o = o.replaced(db.save(&o).unwrap()).unwrap();
+    // The set of « some », for the account the file logs in with by itself.
+    let limited = Security::load(&with_limited_view(&o, "Amount < 25")).unwrap();
+    let set = limited.sets.iter().find(|s| s.name == "some").unwrap();
+    let mut new = Security::load(&o).unwrap();
+    let admin = new.login("Admin", "").unwrap();
+    let sid = new.add_set(set.clone());
+    new.add_account(security::Account::new("boss", "test123", 1));
+    let a = new.accounts.iter_mut().find(|a| a.name == "Admin").unwrap();
+    a.privilege_set = sid;
+    let limited = o
+        .replaced(security::save(&o, &admin, &new).unwrap())
+        .unwrap();
+    let from = fmstore::textio::FmSource {
+        occurrence: db.occurrences[0].id,
+        tag: Default::default(),
+        fields: vec![id(&db, "Secret"), id(&db, "Twice"), pic],
+    };
+    let s = engine::import::fmp12_rows(limited.bytes(), &from, &db.locale).unwrap();
+    let rows: Vec<Vec<&str>> = (s.rows.iter())
+        .map(|r| r.iter().map(String::as_str).collect())
+        .collect();
+    let want = [
+        ["Secret", "Twice", "Pic"],
+        ["s2", "10", "p1.txt"],
+        ["s3", "20", "p2.txt"],
+        ["s4", "40", "p3.txt"],
+    ];
+    assert_eq!(rows, want);
+    let files: Vec<_> = (s.containers.iter())
+        .map(|(k, v)| (*k, v.0.as_str(), v.1[0]))
+        .collect();
+    let want = [
+        ((2, 2, 1), "p1.txt", b'1'),
+        ((3, 2, 1), "p2.txt", b'2'),
+        ((4, 2, 1), "p3.txt", b'3'),
+    ];
+    assert_eq!(files, want);
+}

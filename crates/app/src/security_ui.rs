@@ -116,6 +116,7 @@ pub fn t(key: &'static str) -> &'static str {
         "All layouts" => "Tous les modèles",
         "Records via this layout" => "Enregistrements via ce modèle",
         "All scripts" => "Tous les scripts",
+        "All value lists" => "Toutes les listes de valeurs",
         "modifiable" => "modifiable",
         "view only" => "affichage seulement",
         "executable only" => "exécutable seulement",
@@ -131,6 +132,21 @@ pub fn t(key: &'static str) -> &'static str {
         "Allow user to modify their own password" => {
             "Autoriser l'utilisateur à modifier son propre mot de passe"
         }
+        // SEC-02 §2.1, §2.2.
+        "Manage accounts that don't have Full Access" => {
+            "Gérer les comptes qui ne disposent pas d'un accès intégral"
+        }
+        "Manage database, data sources, containers, and custom functions" => {
+            "Gérer la base de données, les sources de données, les conteneurs et les fonctions personnalisées"
+        }
+        "Manage custom menus" => "Gérer les menus personnalisés",
+        "Allow Open Quickly to access layouts and scripts" => {
+            "Autoriser Ouvrir rapidement à accéder aux modèles et aux scripts"
+        }
+        "Disconnect user from server when idle" => {
+            "Déconnecter les utilisateurs du serveur en cas d'inactivité"
+        }
+        "Password must be changed every (days):" => "Doit être changé tous les (jours) :",
         "Minimum password length:" => "Longueur minimale du mot de passe :",
         "Available menu commands:" => "Commandes de menu disponibles :",
         "All" => "Toutes",
@@ -643,6 +659,8 @@ impl App {
                 .and_then(|p| std::fs::metadata(p).ok())
                 .is_some_and(|m| m.permissions().readonly());
             d.path = l.path;
+            // A password changed at login is written with no other edit.
+            self.dirty |= d.db.accounts_unsaved();
         }
         self.read_beside();
     }
@@ -902,12 +920,14 @@ impl App {
         if self.remote_refuses(t("Manage Security")) {
             return;
         }
-        let Some(d) = self.doc.as_ref() else { return };
+        let Some(d) = self.doc.as_mut() else { return };
         if !d.db.full_access() {
             self.messages.push((String::new(), denied().to_string()));
             return;
         }
-        match Security::load(&d.file) {
+        // The accounts as script steps left them.
+        let settled = d.db.settle_accounts(&mut d.file);
+        match settled.and_then(|()| Security::load(&d.file)) {
             Ok(sec) => {
                 self.security.manage = Some(Manage {
                     account: None,
@@ -1520,10 +1540,14 @@ fn sets_tab(ui: &mut egui::Ui, m: &mut Manage, d: &crate::Doc) {
                 );
             });
             ui.collapsing(t("Value Lists"), |ui| {
-                let mut v = s.item_access(security::VALUE_LISTS, None);
-                if access_combo(ui, "vl_all", &mut v, false) {
-                    s.set_item_access(security::VALUE_LISTS, None, v);
-                }
+                items_grid(
+                    ui,
+                    s,
+                    security::VALUE_LISTS,
+                    t("All value lists"),
+                    false,
+                    d.db.value_lists.iter().map(|v| (v.id, v.name.clone())),
+                );
             });
             ui.collapsing(t("Extended Privileges"), |ui| {
                 for e in extended.iter_mut() {
@@ -1546,6 +1570,15 @@ fn sets_tab(ui: &mut egui::Ui, m: &mut Manage, d: &crate::Doc) {
                     (flag::EXPORT, "Allow exporting"),
                     (flag::MANAGE_EXTENDED, "Manage extended privileges"),
                     (
+                        flag::MANAGE_ACCOUNTS,
+                        "Manage accounts that don't have Full Access",
+                    ),
+                    (
+                        flag::MANAGE_DATABASE,
+                        "Manage database, data sources, containers, and custom functions",
+                    ),
+                    (flag::MANAGE_MENUS, "Manage custom menus"),
+                    (
                         flag::OVERRIDE_VALIDATION,
                         "Allow user to override data validation warnings",
                     ),
@@ -1553,12 +1586,34 @@ fn sets_tab(ui: &mut egui::Ui, m: &mut Manage, d: &crate::Doc) {
                         flag::CHANGE_PASSWORD,
                         "Allow user to modify their own password",
                     ),
+                    (
+                        flag::OPEN_QUICKLY,
+                        "Allow Open Quickly to access layouts and scripts",
+                    ),
+                    // Stored the other way round.
+                    (
+                        flag::NO_IDLE_DISCONNECT,
+                        "Disconnect user from server when idle",
+                    ),
                 ] {
-                    let mut on = s.flags & f != 0;
+                    let inverse = f == flag::NO_IDLE_DISCONNECT;
+                    let mut on = (s.flags & f != 0) != inverse;
                     if ui.checkbox(&mut on, t(label)).changed() {
-                        s.set_flag(f, on);
+                        s.set_flag(f, on != inverse);
                     }
                 }
+                // SEC-02 §2.2: *Doit être changé tous les [30] jours*.
+                ui.horizontal(|ui| {
+                    let mut on = s.expire_days != 0;
+                    let label = t("Password must be changed every (days):");
+                    if ui.checkbox(&mut on, label).changed() {
+                        s.expire_days = if on { 30 } else { 0 };
+                    }
+                    ui.add_enabled(
+                        on,
+                        egui::DragValue::new(&mut s.expire_days).range(u16::from(on)..=u16::MAX),
+                    );
+                });
                 ui.horizontal(|ui| {
                     ui.label(t("Minimum password length:"));
                     ui.add(egui::DragValue::new(&mut s.min_password).range(0..=255));
@@ -2642,6 +2697,209 @@ mod tests {
         let a = db.security().unwrap().account_named("Admin").unwrap();
         assert!(a.check_password("test123") && !a.check_password(""));
         let _ = CHANGE_LABELS;
+    }
+
+    /// The blank file on disk, in a folder of its own: `Admin` and `carol`
+    /// (« change required » with `must_change`), both with `test123`;
+    /// *Connexion via* `Admin` is off.
+    fn on_disk(name: &str, must_change: bool) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("bc_sec_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = fmp12::File::from_bytes(blank()).unwrap();
+        let mut sec = Security::load(&f).unwrap();
+        let admin = sec.login("Admin", "").unwrap();
+        let mut carol = Account::new("carol", "test123", 2);
+        carol.must_change = must_change;
+        sec.add_account(carol);
+        let a = sec.accounts.iter_mut().find(|a| a.name == "Admin");
+        a.unwrap().set_password("test123");
+        let p = dir.join("Sec.fmp12");
+        std::fs::write(&p, security::save(&f, &admin, &sec).unwrap()).unwrap();
+        p
+    }
+
+    /// Opens `p` and logs in as `account`, up to the forced change if any.
+    fn log_in(p: &std::path::Path, account: &str) -> Harness<'static, App> {
+        let mut app = App::default();
+        app.open_path(p);
+        let l = app.security.login.as_mut().unwrap();
+        (l.account, l.password) = (account.into(), "test123".into());
+        let mut h = harness_for(app);
+        h.run_steps(5);
+        h.get_by_label(t("Log In")).click();
+        h.run_steps(3);
+        h
+    }
+
+    /// What the file at `p` holds now.
+    fn read(p: &std::path::Path) -> Security {
+        let f = fmp12::File::from_bytes(std::fs::read(p).unwrap()).unwrap();
+        assert!(Security::check(&f).unwrap().is_empty());
+        Security::load(&f).unwrap()
+    }
+
+    /// An account step as FileMaker stores it: name and password, the set
+    /// inline, `flag` in bytes 22–23.
+    fn step(id: u16, name: &str, password: &str, flag: bool) -> fmp12::scripts::Step {
+        let mut s = fmp12::scripts::Step::new(id);
+        for (p, v) in [(128u32, name), (129, password)] {
+            let t = fmp12::save::text_literal_tokens(v);
+            s.raw_params.kv.insert((vec![p, 5], 5), t);
+        }
+        if id == 134 {
+            s.raw[6..9].copy_from_slice(&[2, 1, 3]);
+        }
+        s.raw[23] = u8::from(flag);
+        s.options |= 0x80; // without dialog
+        s
+    }
+
+    /// SEC-01 L22: a script whose only step changes the accounts is
+    /// written, with no other edit: each step, read back from the disk.
+    #[test]
+    fn a_script_of_one_account_step_is_saved() {
+        let p = on_disk("steps", false);
+        type Done = fn(&Security) -> bool;
+        let steps: [(_, Done); 6] = [
+            (step(134, "dave", "Été-€1", false), |s| {
+                s.account_named("dave")
+                    .is_some_and(|a| a.check_password("Été-€1"))
+            }),
+            (step(136, "carol", "test456", true), |s| {
+                let a = s.account_named("carol").unwrap();
+                a.check_password("test456") && a.must_change
+            }),
+            (step(137, "carol", "", true), |s| {
+                !s.account_named("carol").unwrap().active
+            }),
+            (step(137, "carol", "", false), |s| {
+                s.account_named("carol").unwrap().active
+            }),
+            (step(135, "carol", "", false), |s| {
+                s.account_named("carol").is_none()
+            }),
+            (step(83, "test123", "test789", false), |s| {
+                s.account_named("Admin").unwrap().check_password("test789")
+            }),
+        ];
+        let mut h = log_in(&p, "Admin");
+        for (s, done) in steps {
+            let id = s.id;
+            assert!(!done(&read(&p)), "{id}");
+            h.state_mut().engine = Some(script::Engine::new(vec![fmp12::scripts::Script {
+                id: 1,
+                name: "accounts".into(),
+                options: 8,
+                steps: vec![s],
+            }]));
+            h.state_mut().run_script(1);
+            h.run_steps(5);
+            assert!(!h.state().dirty, "{id}: {:?}", h.state().error);
+            assert!(done(&read(&p)), "{id}");
+        }
+        drop(h);
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    /// SEC-01 §2.4: the password given at a forced change is the file's at
+    /// once, the flag cleared, with no other edit in the session.
+    #[test]
+    fn a_forced_password_change_is_saved() {
+        let p = on_disk("forced", true);
+        let mut h = log_in(&p, "carol");
+        let l = h.state_mut().security.login.as_mut().unwrap();
+        *l.change.as_mut().unwrap() = Change {
+            old: "test123".into(),
+            new: "test456".into(),
+            confirm: "test456".into(),
+            error: None,
+        };
+        h.run_steps(5);
+        h.get_by_label("OK").click();
+        h.run_steps(5);
+        assert!(h.state().doc.is_some() && !h.state().dirty);
+        let s = read(&p);
+        let a = s.account_named("carol").unwrap();
+        assert!(a.check_password("test456") && !a.must_change);
+        drop(h);
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    /// Manage Security starts from the accounts as a script left them, in a
+    /// file not saved yet too.
+    #[test]
+    fn manage_security_sees_the_script_s_accounts() {
+        let mut app = App::default();
+        app.open("Sec".into(), blank());
+        let set = Security::load(&fmp12::File::from_bytes(blank()).unwrap());
+        let set = set.unwrap().set(3).unwrap().name.clone();
+        let d = app.doc.as_mut().unwrap();
+        d.db.add_account("dave", "test123", &set, false).unwrap();
+        app.open_security();
+        let m = app.security.manage.as_ref().unwrap();
+        assert!(m.sec.account_named("dave").is_some());
+    }
+
+    /// SEC-02 §2.2: the options the editor lacked: the boxes of *Autres
+    /// privilèges*, the password's expiry, and access per value list.
+    #[test]
+    fn sec02_every_other_privilege_can_be_set() {
+        let mut h = advanced();
+        {
+            let d = h.state_mut().doc.as_mut().unwrap();
+            let v = fmp12::valuelists::Source::Custom("a\nb".into());
+            d.db.add_value_list(&mut d.file, "Sizes", &v).unwrap();
+        }
+        let m = manage(&mut h);
+        let id = m.sec.new_set("PS1");
+        m.set = Some(id);
+        h.run_steps(2);
+        h.get_by_label(t("Other Privileges")).scroll_to_me();
+        h.run_steps(3);
+        h.get_by_label(t("Other Privileges")).click();
+        h.run_steps(8);
+        shot(&mut h, "sec02_other_privileges");
+        let flags = |h: &mut Harness<'static, App>| manage(h).sec.set(id).unwrap().flags;
+        for (label, f) in [
+            (
+                "Manage accounts that don't have Full Access",
+                flag::MANAGE_ACCOUNTS,
+            ),
+            (
+                "Manage database, data sources, containers, and custom functions",
+                flag::MANAGE_DATABASE,
+            ),
+            ("Manage custom menus", flag::MANAGE_MENUS),
+            (
+                "Allow Open Quickly to access layouts and scripts",
+                flag::OPEN_QUICKLY,
+            ),
+            // On in a new set: a click turns the disconnection off.
+            (
+                "Disconnect user from server when idle",
+                flag::NO_IDLE_DISCONNECT,
+            ),
+        ] {
+            assert_eq!(flags(&mut h) & f, 0, "{label}");
+            h.get_by_label(t(label)).scroll_to_me();
+            h.run_steps(3);
+            h.get_by_label(t(label)).click();
+            h.run_steps(3);
+            assert_eq!(flags(&mut h) & f, f, "{label}");
+        }
+        let every = t("Password must be changed every (days):");
+        h.get_by_label(every).scroll_to_me();
+        h.run_steps(3);
+        h.get_by_label(every).click();
+        h.run_steps(3);
+        assert_eq!(manage(&mut h).sec.set(id).unwrap().expire_days, 30);
+        h.get_by_label(t("Value Lists")).scroll_to_me();
+        h.run_steps(3);
+        h.get_by_label(t("Value Lists")).click();
+        h.run_steps(8);
+        h.get_by_label(t("All value lists"));
+        h.get_by_label("Sizes");
     }
 
     use super::quality;

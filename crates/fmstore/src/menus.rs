@@ -17,6 +17,8 @@
 //!   own *Installer si* `41/05/<id>/25` ([`set_menu_install`]), the item's
 //!   shortcut, action flag and sub-menu link ([`set_item_overrides`],
 //!   [`NewItem::Submenu`], §2.10).
+//! - v1.8 §2.13: the action's step ([`Item::step_record`],
+//!   [`Item::params`], [`set_item_action`]), moves ([`order_menu_items`]).
 //!
 //! Choices, each 🔸 or silent in the spec:
 //! - header: `01` name index, `03` keyed by the id (4 bytes), `04` = the
@@ -27,8 +29,8 @@
 //!   `0302`, then `00 00 00` as SCH-01's keys (the spec's `0000…`);
 //! - a calculation node is `04` = `01 00`, `05`, `06` (as SCR-01);
 //! - every item gets a sub-node with `25` (*Installer si*, given or `1`),
-//!   a separator too; `05/00` is the item count; item sub-node numbers
-//!   above 127 are refused (the 37-byte link has room for a 1-byte key);
+//!   a separator too; `05/00` is the highest sub-node number (v1.8);
+//!   numbers above 127 are refused (the 37-byte link has room for a 1-byte key);
 //! - an entry gets a new `D8` and its `FC` metadata, as other catalogues;
 //! - menu names are checked as table names (SCH-01 §2.3) among the
 //!   custom menus, set names among the custom sets;
@@ -40,20 +42,25 @@
 //!   (Ctrl `01`, Alt `02`, Maj `04`; only Ctrl+Maj = `05` was seen), and
 //!   byte 9 is read as a virtual-key code (`4B` = `K`): letters and
 //!   digits only;
-//! - the sub-menu id at byte 25 is one byte (as seen): ids above 255 are
-//!   refused;
+//! - a sub-menu's id from 128 on takes SCR-01 §2.3.1's longer form;
+//! - v1.8 §2.13: *Exécuter script*'s script from 128 on too; a step that
+//!   names a field, a layout or another object is neither written nor
+//!   given to run (its place in the item is not known), its bytes kept;
 //! - deleting a set removes its `01`, `03`, `07` header entries and keeps
 //!   `04` (the last id), so the id is not reused.
 
 use std::collections::BTreeMap;
 
 use crate::occurrences::{lp, take_lp};
-use crate::scripts::{Calc, ScriptError, read_cut, write_cut};
+use crate::scripts::{
+    Calc, ObjRef, PERFORM_SCRIPT, STEP_LEN, ScriptError, decode_ref, encode_ref, read_cut,
+    write_cut,
+};
 use crate::stream::{FullKey, Key};
 use crate::tables::{
     Author, ENTRIES, HEADER, Items, Meta, NAME, NAME_INDEX, ORDER_INDEX, TableError, check_name,
     collation_key, commit, get, get_text, id_value, items, join, key_number, marker,
-    parse_key_number, read_meta, remove_under, set_text, touch,
+    parse_id_value, parse_key_number, read_meta, remove_under, set_text, touch, under,
 };
 use crate::text::decode_text;
 use crate::tree::ItemKey;
@@ -359,6 +366,7 @@ const PRESENT: u8 = 0x07;
 const ITEM_NAME: u8 = 0x10;
 const INSTALL: u8 = 0x25;
 const UID: u8 = 0xD8;
+const FC: u8 = 0xFC;
 
 /// A standard command's default item name (`&` before the access key)
 /// and shortcut ([`STANDARD_COMMANDS`]).
@@ -385,6 +393,25 @@ pub struct Item {
     pub name: Option<Calc>,
     /// `05/<n>/25`: *Installer si*.
     pub install: Option<Calc>,
+    /// v1.8 §2.13: the rest of the sub-node `05/<n>`, keys relative to
+    /// it: the options of the action's step, as under a script's step
+    /// number (SCR-01 §2.5). The item's own `D8` and `FC…` are left out.
+    pub params: Vec<crate::tree::Item>,
+}
+
+/// Bytes 12–19 of an item with no action chosen (v1.8 §2.13): *Exécuter
+/// script*, no parameter, flags `0040`.
+const DEFAULT_STEP: [u8; 8] = [0, 1, 0, 0, 0, 0, 0, 0x40];
+
+/// Whether `k`, a key right under an item's sub-node, is a step's: a part
+/// (`0000`…), or what a script keeps under a step number (stored sort,
+/// requests, data source, [`crate::scripts::RAW_KEYS`]).
+fn step_key(k: &[u8]) -> bool {
+    match *k {
+        [a, _] => a & 0x7F == 0,
+        [k] => matches!(k, 0x06 | 0x0A | 0x20) || crate::scripts::RAW_KEYS.contains(&k),
+        _ => false,
+    }
 }
 
 impl Item {
@@ -394,8 +421,7 @@ impl Item {
         b[0] = if separator { 0x80 } else { 0 };
         b[3] = 0x40 | u8::from(overridden);
         b[4..8].copy_from_slice(&command.to_be_bytes());
-        b[13] = 1;
-        b[19] = 0x40;
+        b[12..20].copy_from_slice(&DEFAULT_STEP);
         let l = lp(sub).filter(|l| l.len() == 3)?;
         b[20..23].copy_from_slice(&l);
         b[23..25].copy_from_slice(&[2, 1]);
@@ -411,29 +437,91 @@ impl Item {
     pub fn command(&self) -> u32 {
         u32::from_be_bytes([self.bytes[4], self.bytes[5], self.bytes[6], self.bytes[7]])
     }
-    /// The sub-node of bytes 19–24.
+    /// The sub-node of bytes 20–22.
     pub fn sub_node(&self) -> Option<u32> {
         take_lp(&self.bytes[20..23]).map(|(n, _)| n)
     }
-    /// v1.6 §2.10: byte 0 `40`: a sub-menu, byte 25 its menu id.
+    /// v1.6 §2.10: byte 0 `40`: a sub-menu, the reference at bytes 23–25
+    /// (v1.8 §2.13) its menu id; byte 25 alone, as BaseCraft 0.1.2 wrote
+    /// the ids from 128 on.
     pub fn submenu(&self) -> Option<u32> {
-        (self.bytes[0] & 0xC0 == 0x40).then_some(u32::from(self.bytes[25]))
+        let id = take_lp(&self.bytes[23..]).map_or(u32::from(self.bytes[25]), |(id, _)| id);
+        (self.bytes[0] & 0xC0 == 0x40).then_some(id)
     }
     /// v1.6 §2.10: flag `02` of byte 3: the shortcut is overridden, byte 9
     /// the key, byte 11 the modifiers ([`shortcut_text`]).
     pub fn shortcut(&self) -> Option<(u8, u8)> {
         (self.bytes[3] & flag::SHORTCUT != 0).then_some((self.bytes[9], self.bytes[11]))
     }
-    /// v1.6 §2.10: flag `08` of byte 3: the action is overridden (🔸 the
-    /// step itself is not stored here).
+    /// v1.6 §2.10: flag `08` of byte 3: the action is overridden, by the
+    /// step of [`Self::step_record`].
     pub fn action(&self) -> bool {
         self.bytes[3] & flag::ACTION != 0
+    }
+    /// v1.8 §2.13: the action's step as a script's 28-byte record (SCR-01
+    /// §2.3) without its number; its options are [`Self::params`].
+    /// `None` when a part of it is not understood: a reference other than
+    /// *Exécuter script*'s (🔸 its place in the item), or an unknown key
+    /// in the sub-node.
+    pub fn step_record(&self) -> Option<[u8; STEP_LEN]> {
+        self.sub_node()?;
+        if !self
+            .params
+            .iter()
+            .all(|(k, _)| k.full.first().is_some_and(|k| step_key(k)))
+        {
+            return None;
+        }
+        let mut r = [0; STEP_LEN];
+        r[20..].copy_from_slice(&self.bytes[12..20]);
+        let reference = &self.bytes[23..];
+        if reference.iter().any(|&b| b != 0) {
+            if step_code(&r) != PERFORM_SCRIPT {
+                return None;
+            }
+            let (id, _) = take_lp(reference)?;
+            if id != 0 {
+                r[6..16].copy_from_slice(&encode_ref(Some(ObjRef::Object(id)), 0).ok()?);
+            }
+        }
+        Some(r)
     }
     /// Taken from a standard menu (byte 3 = [`FROM_STANDARD`], or `30`
     /// for a sub-menu, v1.5 §2.8).
     pub fn from_standard(&self) -> bool {
         self.bytes[3] & SUBMENU_FROM_STANDARD == SUBMENU_FROM_STANDARD
     }
+}
+
+/// The step code of a record, a disabled step's too (SCR-01 §2.3).
+fn step_code(r: &[u8; STEP_LEN]) -> u16 {
+    i16::from_be_bytes([r[20], r[21]]).unsigned_abs()
+}
+
+/// Bytes 23–36 of an item for the step record `r` (v1.8 §2.13): the
+/// script of *Exécuter script* (`02 01 00` = none), zeros for a step that
+/// names nothing. `None` for any other reference or fixed repetition: its
+/// place in the item is 🔸.
+fn step_reference(r: &[u8; STEP_LEN]) -> Option<[u8; ITEM_LEN - 23]> {
+    let mut out = [0; ITEM_LEN - 23];
+    let named = r[6..20].iter().any(|&b| b != 0);
+    if step_code(r) == PERFORM_SCRIPT {
+        let id = match decode_ref(r[6..16].try_into().ok()?).ok()?.0 {
+            None => 0,
+            Some(ObjRef::Object(id)) => id,
+            Some(_) => return None,
+        };
+        let l = lp(id)?;
+        out.get_mut(..l.len())?.copy_from_slice(&l);
+    } else if named {
+        return None;
+    }
+    Some(out)
+}
+
+/// Whether [`set_item_action`] can write the step record `r`.
+pub fn step_fits(r: &[u8; STEP_LEN]) -> bool {
+    step_reference(r).is_some()
 }
 
 impl Menu {
@@ -477,11 +565,13 @@ pub mod flag {
     pub const ACTION: u8 = 0x08;
 }
 
-/// v1.6 §2.10 (🔸 expected bits): the modifiers of byte 11.
+/// The modifiers of byte 11: Ctrl is 4 (IO-07 §2.5.5: `modifier="4"` for
+/// Ctrl+C), so Shift is 1 (v1.6 §2.10: Ctrl+Maj = `05`); 🔸 Alt, the bit
+/// left between them.
 pub mod modifier {
-    pub const CTRL: u8 = 0x01;
+    pub const CTRL: u8 = 0x04;
     pub const ALT: u8 = 0x02;
-    pub const SHIFT: u8 = 0x04;
+    pub const SHIFT: u8 = 0x01;
 }
 
 /// The shortcut of bytes 9 and 11 as the dialogs show it, « Ctrl+Maj+K »;
@@ -612,11 +702,23 @@ fn menu_at(m: &Items, id: u32, e: &[Key]) -> Result<Menu, ScriptError> {
                 bytes,
                 name: None,
                 install: None,
+                params: Vec::new(),
             };
             if let Some(k) = it.sub_node().and_then(key_number) {
                 let s = join(e, &[&[SUBNODES], &k]);
                 it.name = calc_at(m, &join(&s, &[&[ITEM_NAME]]));
                 it.install = calc_at(m, &join(&s, &[&[INSTALL]]));
+                it.params = under(m, &s)
+                    .filter(|(k, _)| {
+                        k.full.get(s.len()).is_some_and(|k| {
+                            !matches!(k[..], [ITEM_NAME | INSTALL | UID] | [FC, ..])
+                        })
+                    })
+                    .map(|(k, v)| {
+                        let full = k.full[s.len()..].to_vec();
+                        (ItemKey { full, kind: k.kind }, v.clone())
+                    })
+                    .collect();
             }
             it
         })
@@ -840,10 +942,31 @@ fn write_table(m: &mut Items, e: &[Key], items: &[Item]) -> Result<(), ScriptErr
     let mut b = n.to_be_bytes().to_vec();
     items.iter().for_each(|i| b.extend_from_slice(&i.bytes));
     write_cut(m, &join(e, &[&[TABLE]]), &b)?;
-    let count = id_value(u32::from(n)).ok_or(TableError::NoId)?;
+    // v1.8 §2.13: the highest sub-node number, not the count.
+    let last = items.iter().filter_map(Item::sub_node);
+    let last = last.fold(last_sub_node(m, e), u32::max);
+    let last = id_value(last).ok_or(TableError::NoId)?;
     marker(m, &join(e, &[&[SUBNODES]]));
-    m.insert(ItemKey::value(join(e, &[&[SUBNODES], &[0]])), count);
+    m.insert(ItemKey::value(join(e, &[&[SUBNODES], &[0]])), last);
     Ok(())
+}
+
+/// `05` key `00` of the menu at `e`: the highest sub-node number.
+fn last_sub_node(m: &Items, e: &[Key]) -> u32 {
+    get(m, join(e, &[&[SUBNODES], &[0]]))
+        .and_then(|v| parse_id_value(v))
+        .unwrap_or(0)
+}
+
+/// Removes the options of the action's step from the item sub-node `s`.
+fn clear_step(m: &mut Items, s: &[Key]) {
+    let gone: Vec<ItemKey> = under(m, s)
+        .filter(|(k, _)| k.full.get(s.len()).is_some_and(|k| step_key(k)))
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in &gone {
+        m.remove(k);
+    }
 }
 
 /// Appends an item to custom menu `menu`, with *Installer si* `install`
@@ -858,13 +981,17 @@ pub fn add_menu_item(
 ) -> Result<usize, ScriptError> {
     let (before, mn, e) = menu_items(file, menu)?;
     let mut m = before.clone();
-    let sub = mn
-        .items
-        .iter()
-        .filter_map(Item::sub_node)
-        .max()
-        .unwrap_or(0)
-        + 1;
+    // A number never used; past 127 (🔸 a longer link) one free again.
+    let linked: Vec<u32> = mn.items.iter().filter_map(Item::sub_node).collect();
+    let last = linked.iter().copied().fold(last_sub_node(&m, &e), u32::max);
+    let free = |n: &u32| {
+        let s = join(&e, &[&[SUBNODES], &[*n as u8]]);
+        !linked.contains(n) && under(&m, &s).next().is_none()
+    };
+    let sub = (last.saturating_add(1)..128)
+        .chain(1..128)
+        .find(free)
+        .ok_or(malformed("item number"))?;
     let (sep, command, name) = match item {
         NewItem::Separator => (true, 0, None),
         NewItem::Submenu(_) => (false, 0, None),
@@ -885,6 +1012,7 @@ pub fn add_menu_item(
         bytes,
         name,
         install: Some(install),
+        params: Vec::new(),
     });
     write_table(&mut m, &e, &all)?;
     touch(&mut m, &e, who).map_err(TableError::from)?;
@@ -928,6 +1056,7 @@ pub fn create_menu_from_standard(
             bytes,
             name: None,
             install: Some(install),
+            params: Vec::new(),
         });
     }
     write_table(&mut m, &e, &all)?;
@@ -966,6 +1095,7 @@ pub fn update_menu(
         menu.options.to_vec(),
     );
     match &menu.title {
+        t if *t == old.title => {}
         Some(t) => put_calc(&mut m, &join(&e, &[&[TITLE]]), t),
         None => remove_under(&mut m, &join(&e, &[&[TITLE]])),
     }
@@ -979,7 +1109,10 @@ pub fn update_menu(
 /// (name overridden; the other bits of byte 3 are kept, so an item copied
 /// from a standard menu keeps its `70`), bytes 4–7 (the command), the
 /// name calculation `05/<n>/10` (removed when `None`) and *Installer si*
-/// `05/<n>/25` (`None`: the constant `1`). The sub-node link stays.
+/// `05/<n>/25` (`None`: the constant `1`). The sub-node link stays, and
+/// so do the action's step, unless the item becomes a sub-menu (whose
+/// menu takes the place of the step's reference, v1.8 §2.13), and a
+/// calculation given as it is stored.
 pub fn update_menu_item(
     file: &mut Vec<u8>,
     menu: u32,
@@ -1000,45 +1133,53 @@ pub fn update_menu_item(
         NewItem::Submenu(_) => (false, 0, None),
         NewItem::Command { command, name } => (false, *command, name.clone()),
     };
+    let was_submenu = it.submenu().is_some();
     it.bytes[0] = if sep { 0x80 } else { 0 };
     it.bytes[3] = (it.bytes[3] & !1) | u8::from(name.is_some());
     it.bytes[4..8].copy_from_slice(&command.to_be_bytes());
-    set_submenu(&mut it.bytes, item)?;
     let mut m = before.clone();
     let s = join(&e, &[&[SUBNODES], &k]);
     marker(&mut m, &s);
+    if matches!(item, NewItem::Submenu(_)) && !was_submenu {
+        it.bytes[12..20].copy_from_slice(&DEFAULT_STEP);
+        clear_step(&mut m, &s);
+    } else if was_submenu {
+        it.bytes[23..27].copy_from_slice(&[2, 1, 0, 0]);
+    }
+    set_submenu(&mut it.bytes, item)?;
     match &name {
+        n if *n == it.name => {}
         Some(n) => put_calc(&mut m, &join(&s, &[&[ITEM_NAME]]), n),
         None => remove_under(&mut m, &join(&s, &[&[ITEM_NAME]])),
     }
-    let install = install.unwrap_or_else(calc_one);
-    put_calc(&mut m, &join(&s, &[&[INSTALL]]), &install);
+    let install = Some(install.unwrap_or_else(calc_one));
+    if let Some(c) = install.as_ref().filter(|_| install != it.install) {
+        put_calc(&mut m, &join(&s, &[&[INSTALL]]), c);
+    }
     it.name = name;
-    it.install = Some(install);
+    it.install = install;
     write_table(&mut m, &e, &mn.items)?;
     touch(&mut m, &e, who).map_err(TableError::from)?;
     commit(file, &before, &m, storage).map_err(TableError::from)?;
     Ok(())
 }
 
-/// Byte 0 `40` and byte 25 = the menu id for a sub-menu (v1.6 §2.10);
-/// byte 25 cleared otherwise when it held a link.
+/// Byte 0 `40` and the menu's reference from byte 23 for a sub-menu (v1.6
+/// §2.10: byte 25 the id; v1.8 §2.13: `02 01 <id>`, as SCR-01 §2.3.1).
 fn set_submenu(b: &mut [u8; ITEM_LEN], item: &NewItem) -> Result<(), ScriptError> {
-    match item {
-        NewItem::Submenu(id) => {
-            b[0] = 0x40;
-            b[25] = u8::try_from(*id).map_err(|_| malformed("sub-menu id"))?;
-        }
-        _ if b[25] != 0 => b[25] = 0,
-        _ => {}
+    if let NewItem::Submenu(id) = item {
+        let l = lp(*id).ok_or(malformed("sub-menu id"))?;
+        b[0] = 0x40;
+        b[23..].fill(0);
+        b[23..23 + l.len()].copy_from_slice(&l);
     }
     Ok(())
 }
 
 /// v1.6 §2.10: the item at `pos` of custom menu `menu` gets its
 /// shortcut (flag `02`, byte 9 the key, byte 11 the modifiers; cleared
-/// with `None`) and its action flag (`08`, byte 15 = `04`; cleared with
-/// `false`). Nothing is written when the bytes do not change.
+/// with `None`) and its action flag (`08`; the step stays as it is,
+/// [`set_item_action`]). Nothing is written when the bytes do not change.
 pub fn set_item_overrides(
     file: &mut Vec<u8>,
     menu: u32,
@@ -1062,11 +1203,53 @@ pub fn set_item_overrides(
     b[9] = key;
     b[11] = mods;
     b[3] = (b[3] & !flag::ACTION) | if action { flag::ACTION } else { 0 };
-    b[15] = if action { 4 } else { 0 };
     if *b == was {
         return Ok(());
     }
     let mut m = before.clone();
+    write_table(&mut m, &e, &mn.items)?;
+    touch(&mut m, &e, who).map_err(TableError::from)?;
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok(())
+}
+
+/// v1.8 §2.13: the step of the action of the item at `pos` of custom menu
+/// `menu`: `record`, a script step's 28 bytes (its code, parameter and
+/// flags go to bytes 12–19, *Exécuter script*'s script to bytes 23–25),
+/// and its options `params`, keys relative to the step's node, in the
+/// item's sub-node. The step stored before goes, whatever it was; the
+/// name, *Installer si* and link stay. Refused when the record has a
+/// reference whose place is not known ([`step_fits`]).
+pub fn set_item_action(
+    file: &mut Vec<u8>,
+    menu: u32,
+    pos: usize,
+    record: &[u8; STEP_LEN],
+    params: &[crate::tree::Item],
+    who: Author<'_>,
+    storage: Layout,
+) -> Result<(), ScriptError> {
+    let reference = step_reference(record).ok_or(malformed("menu step reference"))?;
+    let (before, mut mn, e) = menu_items(file, menu)?;
+    let it = mn.items.get_mut(pos).ok_or(malformed("item position"))?;
+    let k = it
+        .sub_node()
+        .and_then(key_number)
+        .ok_or(malformed("item number"))?;
+    let s = join(&e, &[&[SUBNODES], &k]);
+    let mut m = before.clone();
+    marker(&mut m, &s);
+    clear_step(&mut m, &s);
+    for (k, v) in params {
+        if !k.full.first().is_some_and(|k| step_key(k)) {
+            return Err(malformed("menu step option"));
+        }
+        let full = s.iter().chain(&k.full).cloned().collect();
+        m.insert(ItemKey { full, kind: k.kind }, v.clone());
+    }
+    it.bytes[3] |= flag::ACTION;
+    it.bytes[12..20].copy_from_slice(&record[20..]);
+    it.bytes[23..].copy_from_slice(&reference);
     write_table(&mut m, &e, &mn.items)?;
     touch(&mut m, &e, who).map_err(TableError::from)?;
     commit(file, &before, &m, storage).map_err(TableError::from)?;
@@ -1092,6 +1275,39 @@ pub fn set_menu_install(
         Some(c) => put_calc(&mut m, &at, c),
         None => remove_under(&mut m, &at),
     }
+    touch(&mut m, &e, who).map_err(TableError::from)?;
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok(())
+}
+
+/// Puts the items of custom menu `menu` in `order`: their positions
+/// (0-based), each once. Only the item table `07` changes (v1.8 §2.13,
+/// M42), with the change counters of `41/01` and of the menu: each
+/// 37-byte record keeps its content and its link to its own sub-node.
+pub fn order_menu_items(
+    file: &mut Vec<u8>,
+    menu: u32,
+    order: &[usize],
+    who: Author<'_>,
+    storage: Layout,
+) -> Result<(), ScriptError> {
+    let (before, mn, e) = menu_items(file, menu)?;
+    if order.iter().copied().eq(0..mn.items.len()) {
+        return Ok(());
+    }
+    let mut sorted = order.to_vec();
+    sorted.sort_unstable();
+    if !sorted.into_iter().eq(0..mn.items.len()) {
+        return Err(malformed("item order"));
+    }
+    let items: Vec<Item> = order
+        .iter()
+        .filter_map(|&p| mn.items.get(p).cloned())
+        .collect();
+    let mut m = before.clone();
+    write_table(&mut m, &e, &items)?;
+    let h = join(&base(MENUS), &[&[HEADER]]);
+    touch(&mut m, &h, who).map_err(TableError::from)?;
     touch(&mut m, &e, who).map_err(TableError::from)?;
     commit(file, &before, &m, storage).map_err(TableError::from)?;
     Ok(())
@@ -1293,8 +1509,9 @@ pub struct BarItem {
     pub shortcut: Option<&'static str>,
     /// v1.6 §2.10: the overriding shortcut (key, modifiers), which wins.
     pub keys: Option<(u8, u8)>,
-    /// v1.6 §2.10: the action is overridden (🔸 its step is not stored).
-    pub action: bool,
+    /// v1.6 §2.10: the action is overridden: the item, whose
+    /// [`Item::step_record`] runs instead of the command.
+    pub action: Option<Item>,
     /// The standard command id (v1.5 §2.8); 0 for none.
     pub command: u32,
     /// v1.6 §2.10: the menu a sub-menu item shows (0 for none).
@@ -1397,7 +1614,7 @@ fn bar_items(
                 submenu: std.is_some_and(|s| s.2 == StdKind::Submenu),
                 shortcut: info.map(|(_, s)| s).filter(|_| !i.separator()),
                 keys: i.shortcut().filter(|_| !i.separator()),
-                action: i.action(),
+                action: (i.action() && !i.separator()).then(|| i.clone()),
                 command: if i.separator() { 0 } else { i.command() },
                 link,
                 items,
@@ -1454,7 +1671,7 @@ pub fn menu_bar(
             submenu: false,
             shortcut: Some("Ctrl+Q"),
             keys: None,
-            action: false,
+            action: None,
             command: 0,
             link: 0,
             items: Vec::new(),
@@ -1578,6 +1795,7 @@ mod tests {
             bytes: b,
             name: None,
             install: None,
+            params: Vec::new(),
         };
         assert_eq!(&b[19..25], &[0x40, 2, 1, 3, 2, 1]);
         assert_eq!(
@@ -1585,6 +1803,13 @@ mod tests {
             (COPY, Some(3), false)
         );
         assert!(Item::build(true, 0, false, 128).is_none());
+    }
+
+    /// IO-07 §2.5.5: Ctrl is 4; SCH-08 §2.10: Ctrl+Maj+K is `05`.
+    #[test]
+    fn modifiers() {
+        assert_eq!(shortcut_text(67, 4).as_deref(), Some("Ctrl+C"));
+        assert_eq!(shortcut_text(0x4B, 5).as_deref(), Some("Ctrl+Maj+K"));
     }
 
     /// Menus that hold each other sixty times: 60^8 items if each opened.
@@ -1597,6 +1822,7 @@ mod tests {
                 bytes,
                 name: None,
                 install: None,
+                params: Vec::new(),
             }
         };
         let menu = |id: u8, other: u8| Menu {

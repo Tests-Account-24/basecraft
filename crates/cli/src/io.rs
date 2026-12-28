@@ -230,6 +230,7 @@ pub fn import_file(d: &mut Doc, table: &str, source: Option<&str>, o: &Opts) -> 
         split_repetitions: o.split_repetitions,
         pictures,
         containers,
+        sheet: None,
         stylesheet: None,
         odbc,
     };
@@ -401,6 +402,99 @@ mod tests {
         assert!(d.save_xml(&p("out.xml")).is_err());
         assert!(!dir.join("out.xml").exists());
         assert_eq!(*d.file.bytes(), before[..]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Script steps' account changes stay through `accounts`, `privileges`
+    /// and `schema`; an account without design rights is told no formula,
+    /// relationship, value list definition or script step.
+    #[test]
+    fn accounts_of_scripts_and_the_design() {
+        use serde_json::{Value as Json, json};
+        let dir = std::env::temp_dir().join(format!("basecraft-design-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("db.fmp12").to_str().unwrap().to_string();
+        let mut f =
+            fmp12::File::from_bytes(fmp12::schema_edit::new_file("Notes").unwrap()).unwrap();
+        let mut db = engine::Database::load(&f).unwrap();
+        let table = db.tables[0].id;
+        let secret = fmp12::schema_edit::FieldSpec::calculated(
+            "Rate",
+            fmp12::schema::DataType::Number,
+            "7 * 191",
+        );
+        db.add_field(&mut f, table, &secret).unwrap();
+        for (name, only) in [("Shown", false), ("Hidden", true)] {
+            let spec = fmp12::schema_edit::CustomFunctionSpec {
+                name: name.into(),
+                params: Vec::new(),
+                formula: "191 + 1".into(),
+                full_access_only: only,
+            };
+            db.add_custom_function(&mut f, &spec).unwrap();
+        }
+        let source = fmp12::valuelists::Source::Custom("a\nb".into());
+        db.add_value_list(&mut f, "Sizes", &source).unwrap();
+        let script = fmp12::scripts::Script {
+            id: 1,
+            name: "Go".into(),
+            options: 8,
+            steps: vec![fmp12::scripts::Step::new(75)],
+        };
+        std::fs::write(
+            &p,
+            fmp12::scripts_save::save_scripts(&f, &[script]).unwrap(),
+        )
+        .unwrap();
+
+        let mut d = Doc::open(&p, None).unwrap();
+        let ro = d.db.privilege_sets.iter().find(|s| s.id == 3);
+        let ro = ro.unwrap().name.clone();
+        // As a script's Add Account leaves it.
+        let tools: [(&str, &[&str]); 4] = [
+            ("accounts", &["add", "tool", "--new-password", "test123"]),
+            ("privileges", &["add", "Mine", "--records", "all"]),
+            ("schema", &["add-table", "Extra"]),
+            ("functions", &["add", "Late", "--calc", "1"]),
+        ];
+        for (i, (cmd, a)) in tools.iter().enumerate() {
+            let name = format!("script{i}");
+            d.db.add_account(&name, "test123", &ro, false).unwrap();
+            run(&mut d, cmd, &args(a)).unwrap();
+        }
+        let all = crate::info(&d).to_string();
+        assert!(all.contains("191") && all.contains("custom"), "{all}");
+        assert!(crate::functions::list(&d).to_string().contains("Hidden"));
+        d.save(&p, true).unwrap();
+        d.db.add_account("last", "test123", &ro, false).unwrap();
+        d.save(&p, true).unwrap();
+        drop(d);
+        for who in ["script0", "script1", "script2", "script3", "tool", "last"] {
+            let login = crate::Login {
+                account: who.into(),
+                password: "test123".into(),
+            };
+            let d = Doc::open(&p, Some(&login)).unwrap_or_else(|e| panic!("{who}: {e}"));
+            let info = crate::info(&d);
+            let text = info.to_string();
+            assert!(!text.contains("191"), "{text}");
+            assert_eq!(info["relationships"], json!([]));
+            let list = &info["value_lists"][0];
+            assert_eq!(
+                (&list["name"], &list["source"]),
+                (&json!("Sizes"), &Json::Null)
+            );
+            let f = crate::functions::list(&d).to_string();
+            assert!(
+                f.contains("Shown") && !f.contains("Hidden") && !f.contains("191"),
+                "{f}"
+            );
+            let s = crate::scripting::list(&d).unwrap();
+            assert_eq!(
+                (&s["scripts"][0]["name"], &s["scripts"][0]["steps"]),
+                (&json!("Go"), &json!([]))
+            );
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

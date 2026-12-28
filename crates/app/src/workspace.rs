@@ -111,6 +111,39 @@ pub(crate) fn fresh_script(scripts: &[Script], id: u32, steps: Vec<Step>) -> Scr
     }
 }
 
+/// Step `step` as the Actions list adds it: FileMaker's defaults and, for
+/// some, the first choice of its options.
+pub(crate) fn fresh_step(step: u16) -> Step {
+    let mut st = Step::new(step);
+    // A step kept raw starts on its first choice (bytes 22–23); Arrange
+    // All Windows and Scroll Window on none (SCR-16 v1.4 §2.5.1: 0,
+    // flags 0000).
+    if st.params == StepParams::Other
+        && !matches!(step, 120 | 81)
+        && let Some(a) = shape(step).and_then(|s| s.args.first().copied())
+    {
+        st.arg = a.0;
+    }
+    // SCR-16 v1.2 §2.4: New Window starts as the dialog's Document.
+    if step == id::NEW_WINDOW {
+        let v = fmstore::windows::DEFAULTS[0].to_be_bytes().to_vec();
+        st.raw_params.put(&[128], 3, v);
+    }
+    if let StepParams::ShowCustomDialog { buttons, .. } = &mut st.params {
+        *buttons = vec![
+            DialogButton {
+                label: Some(Calc(fmp12::save::text_literal_tokens("OK"))),
+                commit: true,
+            },
+            DialogButton {
+                label: Some(Calc(fmp12::save::text_literal_tokens(tr("Cancel")))),
+                commit: false,
+            },
+        ];
+    }
+    st
+}
+
 /// A calculation of the selected step that the editors can change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Slot {
@@ -566,33 +599,7 @@ impl Workspace {
 
     fn add_step(&mut self, step: u16) {
         let at = self.step.map(|i| i + 1);
-        let mut st = Step::new(step);
-        // A step kept raw starts on its first choice (bytes 22–23); Arrange
-        // All Windows and Scroll Window on none (SCR-16 v1.4 §2.5.1: 0,
-        // flags 0000).
-        if st.params == StepParams::Other
-            && !matches!(step, 120 | 81)
-            && let Some(a) = shape(step).and_then(|s| s.args.first().copied())
-        {
-            st.arg = a.0;
-        }
-        // SCR-16 v1.2 §2.4: New Window starts as the dialog's Document.
-        if step == id::NEW_WINDOW {
-            let v = fmstore::windows::DEFAULTS[0].to_be_bytes().to_vec();
-            st.raw_params.put(&[128], 3, v);
-        }
-        if let StepParams::ShowCustomDialog { buttons, .. } = &mut st.params {
-            *buttons = vec![
-                DialogButton {
-                    label: Some(Calc(fmp12::save::text_literal_tokens("OK"))),
-                    commit: true,
-                },
-                DialogButton {
-                    label: Some(Calc(fmp12::save::text_literal_tokens(tr("Cancel")))),
-                    commit: false,
-                },
-            ];
-        }
+        let st = fresh_step(step);
         // If, Loop and (REC-07 v1.5 §2.11) Open Transaction come with
         // their closing step, like FileMaker; the new step is selected, so
         // its options show at once (Open Transaction's three boxes off).

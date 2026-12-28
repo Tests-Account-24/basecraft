@@ -137,6 +137,11 @@ pub(crate) fn t(key: &'static str) -> &'static str {
         "Inside borders" => "Bordures intérieures",
         "Corner radius:" => "Rayon d'angle :",
         "Corner radius" => "Rayon d'angle",
+        // The tooltip of a drag (LAY-14 §2.10).
+        "x:" => "x :",
+        "y:" => "y :",
+        "w:" => "l :",
+        "h:" => "h :",
         "Top left corner" => "Coin haut gauche",
         "Top right corner" => "Coin haut droit",
         "Bottom left corner" => "Coin bas gauche",
@@ -178,6 +183,15 @@ pub(crate) fn t(key: &'static str) -> &'static str {
         "View only" => "Visualisable uniquement",
         "Defined by calculation" => "Défini par calcul",
         "Show vertical scroll bar" => "Afficher la barre de défilement vertical",
+        "Include arrow to show and hide list" => {
+            "Inclure une flèche pour afficher/masquer la liste"
+        }
+        "Include icon to show and hide calendar" => {
+            "Inclure icône pour afficher/masquer le calendrier"
+        }
+        "Auto-complete using value list" => "Compléter auto. avec la liste de valeurs",
+        "Allow editing of value list" => "Autoriser la modification de la liste de valeurs",
+        "Allow entry of other values" => "Autoriser la saisie d'autres valeurs",
         "Show placeholder in Find mode" => "Afficher l'espace réservé en mode recherche",
         "Set input method" => "Définir une méthode de saisie",
         "Automatic" => "Automatique",
@@ -1911,6 +1925,10 @@ impl Designer {
                 bottom: b.bottom - dy,
                 right: b.right - dx,
             };
+        }
+        // A bar resized: its segments with it.
+        if i > 1 {
+            self.relayout_bar(id);
         }
     }
 

@@ -284,7 +284,7 @@ fn add_script(h: &mut Harness<'_, App>, id: u32, name: &str, steps: &[(u16, &str
         });
 }
 
-fn global(h: &Harness<'_, App>, name: &str) -> Option<String> {
+pub(crate) fn global(h: &Harness<'_, App>, name: &str) -> Option<String> {
     let g = &h.state().engine.as_ref()?.session.globals;
     g.get(&(name.into(), 1)).map(|v| v.to_text())
 }
@@ -559,7 +559,7 @@ fn busy_script_locks_the_window_and_long_pre_triggers_finish() {
         parameter: None,
     };
     assert!(
-        !h.state_mut().run_pre(Some(t), Default::default()),
+        !h.state_mut().run_pre(Some(t), None, Default::default()),
         "a pre-trigger past BUSY_STEPS lets the event happen"
     );
     assert!(h.state().active.is_none());
@@ -2481,16 +2481,19 @@ fn print_setup_dialog() {
 /// or fills the dialog, where Annuler leaves the file's alone.
 #[test]
 fn stored_page_setup_steps() {
-    use fmstore::scripts::{PAGE_SETUP, PrintJob, encode_print_blocks};
+    use fmstore::scripts::{PAGE_SETUP, PageComm, PrintJob, encode_print_blocks};
     let mut h = harness_for(shop_app());
     h.run_steps(3);
     clients(&mut h);
-    // `Comm`: a byte, then 1.0, the paper, its printable size.
+    // The page as it lies: landscape when wider than tall (PRN-01 v1.12
+    // §2.8.1: the paper is stored upright, with the orientation).
     let step = |code: u16, options: u32, w: f32, he: f32| {
-        let mut c = vec![0];
-        for f in [1.0, -12.0, -12.0, w - 12.0, he - 12.0, w - 24.0, he - 24.0] {
-            c.extend(f32::to_be_bytes(f));
+        let c = PageComm {
+            landscape: w > he,
+            paper: [-12.0, -12.0, w.min(he) - 12.0, w.max(he) - 12.0],
+            printable: [w - 24.0, he - 24.0],
         }
+        .encode();
         let v = encode_print_blocks(&[(PrintJob::TAG, c), (*b"W_PM", vec![0; 3448])]);
         let mut s = Step::new(code);
         s.options = options;
@@ -2521,19 +2524,28 @@ fn stored_page_setup_steps() {
     let media = b"/MediaBox [ 0 0 792 612 ]";
     assert!(b.windows(media.len()).any(|w| w == media));
     assert_eq!(setup(&h), print::PageSetup::default());
-    // Print Setup, no dialog: A5 for the file. An unknown paper: no change.
+    // Print Setup, no dialog: A5 for the file. A paper of no known name
+    // is kept as it is; no paper at all: no change.
     let a5 = print::PageSetup {
         size: 4,
-        landscape: false,
+        ..Default::default()
     };
     run(&mut h, step(42, 0x80, 420.0, 595.0));
     assert_eq!(setup(&h), a5);
-    run(&mut h, step(42, 0x80, 300.0, 300.0));
+    run(&mut h, step(42, 0x80, 0.0, 300.0));
     assert_eq!(setup(&h), a5);
+    run(&mut h, step(42, 0, 400.0, 300.0));
+    assert!(h.query_all_by_value("300 × 400 pt").next().is_some());
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let paper = setup(&h).paper([12.0; 4]);
+    assert_eq!((paper.width, paper.height), (400.0, 300.0));
+    run(&mut h, step(42, 0x80, 420.0, 595.0));
     // With dialog: it opens on the stored setup.
     let a3 = print::PageSetup {
         size: 3,
         landscape: true,
+        ..Default::default()
     };
     for (button, after) in [(crate::script_ui::t("Cancel"), a5), ("OK", a3)] {
         run(&mut h, step(42, 0, 1191.0, 842.0));
@@ -2543,6 +2555,28 @@ fn stored_page_setup_steps() {
         assert_eq!(setup(&h), after);
         assert!(h.state().active.is_none());
     }
+    // PRN-01 v1.12: each is in the file; the same choice writes nothing.
+    let bytes = |h: &Harness<'_, App>| h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+    let written = bytes(&h);
+    let c = fmstore::file_options::read_page_setup(&written).unwrap();
+    assert_eq!(print::PageSetup::stored(&c), a3);
+    h.state_mut().dirty = false;
+    run(&mut h, step(42, 0x80, 1191.0, 842.0));
+    assert!(!h.state().dirty);
+    // A read-only file, then an account without full access: the choice
+    // is the session's, nothing is written and nothing is said.
+    let letter = print::PageSetup {
+        size: 1,
+        ..Default::default()
+    };
+    h.state_mut().doc.as_mut().unwrap().db.access.read_only = true;
+    run(&mut h, step(42, 0x80, 612.0, 792.0));
+    assert_eq!(setup(&h), letter);
+    restrict(h.state_mut(), |_| {});
+    run(&mut h, step(42, 0x80, 420.0, 595.0));
+    assert_eq!(setup(&h), a5);
+    assert!(!h.state().dirty && h.state().error.is_none());
+    assert!(bytes(&h) == written);
 }
 
 /// Tools › Script Debugger: the script stops at its first step; Step,
@@ -5071,7 +5105,7 @@ fn save_a_copy_step_reports_what_it_did() {
     let mut h = harness_for(app);
     h.run_steps(20);
     let got = ["$$ok", "$$open", "$$folder", "$$cancel"].map(|n| global(&h, n).unwrap_or_default());
-    assert_eq!(got, ["0", "800", "100", "1"]);
+    assert_eq!(got, ["0", "800", "800", "1"]);
     let copied = std::fs::read(dir.join("Copied.fmp12")).unwrap();
     assert!(fmp12::File::from_bytes(copied).is_ok());
     assert_eq!(std::fs::read(&p).unwrap().len(), bytes.len());
@@ -5547,7 +5581,7 @@ fn manage_steps_pause_and_error_104_alerts() {
         ],
     );
     h.state_mut()
-        .start_run(false, move |e, host| e.start(host, 900, None));
+        .start_run(move |e, host| e.start(host, 900, None));
     h.run_steps(3);
     assert!(h.state().manage_db.is_some());
     assert_eq!(global(&h, "$$db"), None, "paused on the dialog");
@@ -5761,8 +5795,7 @@ fn a_layout_without_access_shows_nothing() {
         dest: fmp12::scripts::LayoutDest::Layout(77),
         animation: Default::default(),
     };
-    h.state_mut()
-        .start_run(false, move |e, x| e.start_step(x, &go));
+    h.state_mut().start_run(move |e, x| e.start_step(x, &go));
     h.run_steps(3);
     assert_eq!(h.state().engine.as_ref().unwrap().session.last_error, 0);
     assert_eq!(h.state().win.layout, 77);
@@ -5940,14 +5973,14 @@ fn a_commit_in_the_app_closes_what_scripts_left_open() {
     }
     for next in [0, 1] {
         app.current.insert(app.on(ct), 0);
-        app.start_run(false, move |e, h| e.start(h, 963, None));
+        app.start_run(move |e, h| e.start(h, 963, None));
         // The user types over it and leaves the record.
         let db = &mut app.doc.as_mut().unwrap().db;
         db.set_values(ct, 0, &[(name, "User".into())]);
         app.editing = Some((ct, 0));
         assert!(app.commit_record());
         app.current.insert(app.on(ct), next);
-        app.start_run(false, move |e, h| e.start(h, 964, None));
+        app.start_run(move |e, h| e.start(h, 964, None));
         let db = &app.doc.as_ref().unwrap().db;
         let v = [0, 1].map(|r| db.value(ct, r, name).to_text());
         assert_eq!(v, ["User", "Bob"], "then on record {next}");
@@ -6321,7 +6354,7 @@ fn full_access_script_saves_every_value() {
             e.full_access.insert(900);
         }
         h.state_mut()
-            .start_run(false, move |e, host| e.start(host, 900, None));
+            .start_run(move |e, host| e.start(host, 900, None));
         h.run_steps(4);
         assert!(h.state().active.is_none());
         let out = dir.join("out.xlsx");

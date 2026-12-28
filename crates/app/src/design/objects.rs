@@ -1531,34 +1531,142 @@ impl Designer {
         id
     }
 
-    /// The segments of button bar `bar`, left to right.
+    /// APP-09 v1.4 §2.10: whether `o` is a popover hidden in Layout mode,
+    /// or in one. 🔸 Kept while the layout is edited, not saved: a layout
+    /// opened shows its popovers.
+    pub(super) fn in_hidden_popover(&self, l: &ly::Layout, o: &LayoutObject) -> bool {
+        let hidden = &self.controls.hidden;
+        !hidden.is_empty()
+            && (hidden.contains(&o.id) || super::ancestors(l, o).iter().any(|a| hidden.contains(a)))
+    }
+
+    /// Whether Layout mode shows `o`: on a front tab, in no hidden popover.
+    pub(super) fn shown(&self, l: &ly::Layout, o: &LayoutObject) -> bool {
+        super::visible(l, o) && !self.in_hidden_popover(l, o)
+    }
+
+    /// §2.10 (B32): a click at `p` on the × of the popover there hides it;
+    /// what was selected in it no longer is.
+    pub(super) fn hide_popover_at(&mut self, p: egui::Pos2) -> bool {
+        let l = &self.layout;
+        let Some(top) = self.hit_inner(p).and_then(|id| self.object(id)) else {
+            return false;
+        };
+        let around = super::ancestors(l, top).into_iter();
+        let pop = std::iter::once(top.id)
+            .chain(around)
+            .filter_map(|id| self.object(id))
+            .find(|o| o.kind == kind::POPOVER);
+        let Some(pop) = pop.filter(|o| cross_box(super::rect_of(&l.absolute(o))).contains(p))
+        else {
+            return false;
+        };
+        let (id, inside) = (pop.id, super::subtree(l, pop.id));
+        self.sel.retain(|i| !inside.contains(i));
+        self.controls.hidden.insert(id);
+        true
+    }
+
+    /// §2.10 (B33): Format › Show Popover shows the popover of the button
+    /// (or the popover) selected; shown already, it stays so.
+    pub fn show_popover(&mut self) {
+        let of = |id: &u64| self.object(*id).and_then(|o| o.popover);
+        let show: Vec<u64> = self
+            .sel
+            .iter()
+            .copied()
+            .chain(self.sel.iter().filter_map(of))
+            .collect();
+        self.controls.hidden.retain(|p| !show.contains(p));
+    }
+
+    /// APP-09 v1.4 §2.8: whether button bar `bar` is vertical.
+    pub(super) fn bar_vertical(&self, bar: u64) -> bool {
+        self.object(bar)
+            .is_some_and(|b| b.flags & fmstore::layouts::BAR_VERTICAL != 0)
+    }
+
+    /// §2.8 (B29, B30): turns `bar`, one undo step. It keeps its top-left
+    /// corner; vertical, it is as wide as one of its n segments was and n
+    /// times as high (300 × 44 → 100 × 132), horizontal, the reverse.
+    /// 🔸 The same rule for any size and number of segments, unrounded:
+    /// turning it back gives the same bounds.
+    pub(super) fn set_bar_vertical(&mut self, bar: u64, vertical: bool) {
+        // In their order before the turn.
+        let segs = self.segments(bar);
+        if segs.is_empty() || self.bar_vertical(bar) == vertical {
+            return;
+        }
+        self.checkpoint_as(fmstore::undo::Action::Format);
+        let n = segs.len() as f64;
+        // Free of the last bits lost by dividing, then multiplying.
+        let whole = |v: f64| (v * 1e9).round() / 1e9;
+        if let Some(o) = self.object_mut(bar) {
+            o.flags ^= fmstore::layouts::BAR_VERTICAL;
+            let b = &mut o.bounds;
+            let (w, h) = (b.right - b.left, b.bottom - b.top);
+            if vertical {
+                b.right = b.left + w / n;
+                b.bottom = whole(b.top + h * n);
+            } else {
+                b.right = whole(b.left + w * n);
+                b.bottom = b.top + h / n;
+            }
+        }
+        self.fit_segments(bar, segs);
+    }
+
+    /// The segments of button bar `bar`, left to right, or top to bottom.
     pub(super) fn segments(&self, bar: u64) -> Vec<u64> {
+        let vertical = self.bar_vertical(bar);
+        let at = |o: &LayoutObject| match vertical {
+            true => o.bounds.top,
+            false => o.bounds.left,
+        };
         let mut s: Vec<&LayoutObject> = self
             .layout
             .objects
             .iter()
             .filter(|o| o.parent == Some(bar))
             .collect();
-        s.sort_by(|a, b| a.bounds.left.total_cmp(&b.bounds.left));
+        s.sort_by(|a, b| at(a).total_cmp(&at(b)));
         s.iter().map(|o| o.id).collect()
     }
 
     /// Segments share the bar's width equally, inset by 1 pt (LAY-10
     /// §2.3, `fmstore::layouts::segment_edges`); APP-09 v1.2 §2.6: and
     /// by 1 pt at the top and bottom (99 × 42 at (1, 1) in a 300 × 44 bar).
-    fn relayout_bar(&mut self, bar: u64) {
+    /// Nothing for another object.
+    pub(super) fn relayout_bar(&mut self, bar: u64) {
+        if self.object(bar).is_some_and(|o| o.kind == kind::BUTTON_BAR) {
+            let segs = self.segments(bar);
+            self.fit_segments(bar, segs);
+        }
+    }
+
+    /// [`Self::relayout_bar`], `segs` in their order. v1.4 §2.8: a vertical
+    /// bar's share its height, 1–44, 44–88, 88–131 of 132, 1 pt inside it.
+    fn fit_segments(&mut self, bar: u64, segs: Vec<u64>) {
         let Some(b) = self.object(bar).map(|o| o.bounds.clone()) else {
             return;
         };
-        let segs = self.segments(bar);
-        let edges = fmstore::layouts::segment_edges(b.right - b.left, segs.len());
+        let vertical = self.bar_vertical(bar);
+        let (w, h) = (b.right - b.left, b.bottom - b.top);
+        let (long, across) = if vertical { (h, w) } else { (w, h) };
+        let far = (across - 1.0).max(1.0);
+        let edges = fmstore::layouts::segment_edges(long, segs.len());
         for (i, id) in segs.into_iter().enumerate() {
             if let Some(o) = self.object_mut(id) {
+                let (from, to) = (edges[i], edges[i + 1]);
+                let [top, left, bottom, right] = match vertical {
+                    true => [from, 1.0, to, far],
+                    false => [1.0, from, far, to],
+                };
                 o.bounds = Bounds {
-                    top: 1.0,
-                    left: edges[i],
-                    bottom: (b.bottom - b.top - 1.0).max(1.0),
-                    right: edges[i + 1],
+                    top,
+                    left,
+                    bottom,
+                    right,
                 };
             }
         }
@@ -1572,6 +1680,12 @@ impl Designer {
             bar,
             LayoutObject {
                 kind: kind::BUTTON,
+                // Past the others, until `relayout_bar`.
+                bounds: Bounds {
+                    top: f64::MAX,
+                    left: f64::MAX,
+                    ..Default::default()
+                },
                 options: ly::anchor::LEFT | ly::anchor::TOP | NEW_BUTTON_BIT,
                 style_raw: new_style(SEGMENT_TYPE),
                 label: Some(fmp12::save::text_literal_tokens(&label)),
@@ -2425,7 +2539,7 @@ impl Designer {
         for o in l
             .objects
             .iter()
-            .filter(|o| tab_kind(o.kind) && super::visible(l, o))
+            .filter(|o| tab_kind(o.kind) && self.shown(l, o))
         {
             let b = super::rect_of(&l.absolute(o)).translate(o0.to_vec2());
             let (outline, body) = arrow_shape(b, o.kind == kind::POPOVER_BUTTON);
@@ -4205,6 +4319,28 @@ fn format_editor(ui: &mut egui::Ui, doc: &Doc, f: &mut Format) {
             );
         });
     }
+}
+
+/// APP-09 v1.4 §2.10: the × of a popover `r` in Layout mode, at its
+/// top-left corner (🔸 its size), clear of the resize handle.
+fn cross_box(r: Rect) -> Rect {
+    Rect::from_min_size(r.min + Vec2::new(6.0, 5.0), Vec2::splat(13.0))
+}
+
+/// Draws the × of popover `id`; the canvas takes its click
+/// ([`Designer::hide_popover_at`]).
+pub(super) fn popover_cross(ui: &egui::Ui, painter: &egui::Painter, id: u64, r: Rect) {
+    let b = cross_box(r);
+    let c = b.shrink(3.0);
+    let ink = Stroke::new(1.5, Color32::from_gray(90));
+    painter.line_segment([c.left_top(), c.right_bottom()], ink);
+    painter.line_segment([c.right_top(), c.left_bottom()], ink);
+    let node = ui.interact(
+        b,
+        ui.scope_id().with(("popover_cross", id)),
+        egui::Sense::hover(),
+    );
+    node.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Hide Popover")));
 }
 
 /// Layout-mode drawing of the objects of this module; `false` for others.

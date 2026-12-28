@@ -389,6 +389,186 @@ fn pr34_horizontal_page_breaks() {
         at.len() == 3 && near(at[0], 928.0) && near(at[1], 1746.0),
         "{at:?}"
     );
+    // LAY-14 G27: the navigation part 80 pt taller.
+    (l.parts[0].height, l.parts[1].top) = (190.0, 190.0);
+    let at = page_breaks(&l, d.page_setup);
+    assert!(near(at[0], 1008.0) && near(at[1], 1826.0), "{at:?}");
     l.parts[1].height = 500.0;
     assert!(page_breaks(&l, d.page_setup).is_empty());
+}
+
+/// A box from its top, left, bottom, right.
+fn at(top: f64, left: f64, bottom: f64, right: f64) -> Bounds {
+    Bounds {
+        top,
+        left,
+        bottom,
+        right,
+    }
+}
+
+const NEAR: [f64; 2] = [dynamic::REACH; 2];
+
+fn line(vertical: bool, at: f64, from: f64, to: f64) -> dynamic::Mark {
+    dynamic::Mark {
+        vertical,
+        at,
+        from,
+        to,
+        feet: None,
+    }
+}
+
+/// G18–G20: the 6 pt reach, the line through both centres, the tooltip.
+#[test]
+fn g18_g20_dynamic_guides_snap() {
+    let a = [at(365.0, 537.0, 405.0, 637.0)];
+    let b = at(368.0, 837.0, 408.0, 937.0);
+    let (dx, dy, marks) = dynamic::dynamic_guides(&b, &a, dynamic::WHOLE, NEAR);
+    assert_eq!((dx, dy), (0.0, -3.0));
+    assert_eq!(marks, [line(false, 385.0, 528.0, 947.0)]);
+    let there = at(365.0, 837.0, 405.0, 937.0);
+    crate::i18n::set_french(Some(true));
+    assert_eq!(dynamic::tip(&there, false), "x : 837 pt\ny : 365 pt");
+    assert_eq!(
+        dynamic::tip(&at(365.0, 837.0, 420.0, 937.0), true),
+        "l : 100 pt\nh : 55 pt"
+    );
+    assert!(dynamic::tip(&at(357.5, 214.5, 1.0, 1.0), false) == "x : 215 pt\ny : 357 pt");
+    crate::i18n::set_french(Some(false));
+    for (d, left) in [3.0, 4.0, 5.0, 6.0, -3.0, -5.0, -6.0]
+        .map(|d| (d, 537.0))
+        .into_iter()
+        .chain([(7.0, 544.0), (8.0, 545.0), (10.0, 547.0), (-8.0, 529.0)])
+    {
+        let b = at(600.0, 537.0 + d, 640.0, 637.0 + d);
+        let (dx, ..) = dynamic::dynamic_guides(&b, &a, dynamic::WHOLE, NEAR);
+        assert_eq!(b.left + dx, left, "d = {d}");
+    }
+    // The nearest of two alignments (3 pt and 5 pt away).
+    let two = [at(0.0, 100.0, 10.0, 130.0), at(20.0, 108.0, 30.0, 190.0)];
+    let b = at(600.0, 103.0, 640.0, 303.0);
+    assert_eq!(
+        dynamic::dynamic_guides(&b, &two, dynamic::WHOLE, NEAR).0,
+        -3.0
+    );
+    // Centres: 55 pt high, 2.5 pt off a 40 pt high one.
+    let b = at(360.0, 837.0, 415.0, 937.0);
+    assert_eq!(
+        dynamic::dynamic_guides(&b, &a, dynamic::WHOLE, NEAR).1,
+        -2.5
+    );
+}
+
+/// G22, G23, G25: which line is drawn, and how far it runs.
+#[test]
+fn g22_g25_dynamic_guides_lines() {
+    let field = [at(527.0, 138.0, 549.0, 391.0)];
+    let b = at(509.0, 600.0, 549.0, 700.0);
+    let (.., marks) = dynamic::dynamic_guides(&b, &field, dynamic::WHOLE, NEAR);
+    assert_eq!(marks, [line(false, 549.0, 129.0, 710.0)]);
+    let fields = [0.0, 30.0, 60.0].map(|y| at(100.0 + y, 138.0, 122.0 + y, 391.0));
+    for (left, x) in [(291.0, 391.0), (214.5, 264.5)] {
+        let b = at(300.0, left, 340.0, left + 100.0);
+        let (dx, _, marks) = dynamic::dynamic_guides(&b, &fields, dynamic::WHOLE, NEAR);
+        assert_eq!((dx, marks), (0.0, vec![line(true, x, 91.0, 350.0)]));
+    }
+    // The bottom handle, 10 then 20 px down, near a bottom at 420.
+    let other = [at(380.0, 537.0, 420.0, 637.0)];
+    let moved = dynamic::handle_moves(5);
+    for d in [10.0, 20.0] {
+        let b = at(365.0, 837.0, 405.0 + d, 937.0);
+        let (dx, dy, marks) = dynamic::dynamic_guides(&b, &other, moved, NEAR);
+        assert_eq!((dx, b.bottom + dy), (0.0, 420.0));
+        assert_eq!(marks, [line(false, 420.0, 528.0, 947.0)]);
+    }
+}
+
+/// G24: a gap made equal to the one above it, two arrows.
+#[test]
+fn g24_equal_gaps() {
+    let above = [at(0.0, 0.0, 40.0, 100.0), at(190.0, 0.0, 230.0, 100.0)];
+    let b = at(379.0, 20.0, 400.0, 160.0);
+    let (dx, dy, marks) = dynamic::dynamic_guides(&b, &above, dynamic::WHOLE, NEAR);
+    assert_eq!((dx, dy), (0.0, 1.0));
+    let arrow = |from, to, at, feet| dynamic::Mark {
+        feet: Some(feet),
+        ..line(true, at, from, to)
+    };
+    assert_eq!(
+        marks,
+        [
+            arrow(40.0, 190.0, 110.0, [100.0, 100.0]),
+            arrow(230.0, 380.0, 170.0, [100.0, 160.0]),
+        ]
+    );
+    // Out of range: nothing.
+    let b = at(387.0, 20.0, 408.0, 160.0);
+    let none = dynamic::dynamic_guides(&b, &above, dynamic::WHOLE, NEAR);
+    assert_eq!(none, (0.0, 0.0, vec![]));
+}
+
+/// Each step of a drag of 1,000 objects in a tab panel stays quick: what
+/// they hold is looked up once for all of them.
+#[test]
+fn a_drag_of_many_objects_in_a_panel_stays_quick() {
+    let mut d = doc();
+    let o = |id: u64, kind, parent, bounds| LayoutObject {
+        id,
+        kind,
+        parent,
+        bounds,
+        ..Default::default()
+    };
+    let mut objects: Vec<_> = (0..1000u64)
+        .map(|i| {
+            let (y, x) = ((i / 40) as f64 * 32.0, (i % 40) as f64 * 32.0);
+            o(i + 10, 5, Some(2), at(y, x, y + 30.0, x + 30.0))
+        })
+        .collect();
+    objects.push(o(2, kind::TAB_PANEL, Some(1), at(20.0, 0.0, 900.0, 1300.0)));
+    objects.push(o(1, kind::TAB_CONTROL, None, at(0.0, 0.0, 920.0, 1300.0)));
+    d.layouts[0].objects = objects;
+    let mut ds = designer(&d);
+    ds.select(10..1010);
+    let start = std::time::Instant::now();
+    ds.press(egui::pos2(15.0, 35.0), false, false, false, None);
+    ds.drag_to(egui::pos2(65.0, 75.0));
+    let took = start.elapsed();
+    ds.release();
+    assert_eq!(ds.object(10).unwrap().bounds.left, 50.0);
+    assert!(took.as_secs() < 3, "{took:?}");
+}
+
+/// A group dragged and let go where it was stays selected: only a click
+/// picks its member.
+#[test]
+fn a_group_dragged_back_stays_selected() {
+    let mut d = doc();
+    let o = |id, kind, parent, bounds| LayoutObject {
+        id,
+        kind,
+        parent,
+        bounds,
+        ..Default::default()
+    };
+    d.layouts[0].objects = vec![
+        o(2, 5, Some(1), at(0.0, 0.0, 40.0, 100.0)),
+        o(3, 5, Some(1), at(0.0, 200.0, 40.0, 300.0)),
+        o(1, kind::GROUP, None, at(100.0, 100.0, 140.0, 400.0)),
+        // Its left edge brings the group back.
+        o(4, 5, None, at(300.0, 100.0, 340.0, 190.0)),
+    ];
+    let mut ds = designer(&d);
+    ds.select([1]);
+    let p = egui::pos2(150.0, 120.0);
+    ds.press(p, false, false, false, None);
+    ds.drag_to(egui::pos2(180.0, 120.0));
+    ds.drag_to(egui::pos2(154.0, 120.0));
+    ds.release();
+    assert_eq!(ds.object(1).unwrap().bounds.left, 100.0);
+    assert_eq!(ds.selection(), [1]);
+    ds.press(p, false, false, false, None);
+    ds.release();
+    assert_eq!(ds.selection(), [2]);
 }

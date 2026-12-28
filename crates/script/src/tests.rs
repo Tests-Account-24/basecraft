@@ -1602,6 +1602,7 @@ fn perf_script_loop() {
 }
 
 mod datafiles;
+mod errors;
 mod foundsets;
 mod front;
 mod kept;

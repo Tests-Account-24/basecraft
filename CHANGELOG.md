@@ -11,6 +11,10 @@ All notable changes to BaseCraft are listed here. The format follows
 - Layout mode: the Format menu and the formatting bar act on the selected
   objects and on the text selected inside a text object (font, size, style,
   alignment, line spacing, colour).
+- Layout mode: Dynamic Guides. While an object is moved or resized, blue lines
+  show the edges and centres it lines up with, arrows show equal gaps, and it
+  snaps to them within 6 points; a tooltip gives its position or size. View ›
+  Dynamic Guides turns the lines and the snapping off.
 - Inspector › Styles: Save Changes to Current Style moves an object's local
   formatting into its style, and Rename Style… renames a style. The layout
   shows both at once and keeps them when saved; Save Changes to Theme gives
@@ -28,9 +32,19 @@ All notable changes to BaseCraft are listed here. The format follows
   colour and line style on each side, and a portal's row, alternate row and
   active row looks are drawn on screen and in PDFs. Shadows are set in the
   Inspector (Appearance › Advanced Graphic).
-- Drop-down lists can be typed in: the list opens under the field and follows
-  the typing; arrow keys, Return, Escape and Tab work, in Browse and Find mode
-  and in portals. « Include arrow to show and hide list » is applied.
+- Drop-down lists work as in FileMaker, in Browse and Find mode and in portals:
+  in the open list, typing moves the highlight; Return or a click takes the
+  value and goes to the next field; Tab and Escape leave the value alone. With
+  the list closed the field is an edit box, and « Auto-complete using value
+  list » completes the typing. « Edit… » and a pop-up menu's « Other… » work in
+  Find mode too.
+- The Inspector sets the options of drop-down lists, pop-up menus and drop-down
+  calendars: arrow or icon, auto-complete, other values, editing of the value
+  list.
+- Button bars can be vertical (Button Bar Setup), in every mode and in PDFs.
+- A popover's title and contents are copied and pasted as FileMaker layout XML, as
+  are button bars. In Layout mode a popover's × hides it and Format › Show
+  Popover shows it again; text inserted after a click in a popover goes into it.
 - Field Options: serial numbers generated on commit, « Value from last visited
   record » and « Strict data type » can be set; they were shown but did nothing.
 - Replace Field Contents, Relookup, Delete All / Delete Found Records, Import
@@ -56,6 +70,29 @@ All notable changes to BaseCraft are listed here. The format follows
   `check_file`) reports the fault of version 0.1.0 and 0.1.1 that Claris's tool
   reports as error 805, and BaseCraft puts such a file right the next time it
   saves it.
+- `GetTextFromPDF` returns the text of a PDF in a container field (empty for an
+  encrypted or damaged file).
+- Print Setup: the paper and orientation are saved in the file, where FileMaker
+  keeps them, and are there again when it is reopened; the Print Setup step saves
+  its own too. The printer settings FileMaker stored are left as they are. A
+  read-only or hosted file, or an account without full access, keeps the choice
+  until the file is closed.
+- Print Setup: A6, B5 (JIS), Executive and Tabloid; a paper size stored by a
+  Print or Print Setup step that is not in the list is used as it is.
+- Manage Custom Menus: items, and the menus of a set, can be moved (by their
+  handle or with Ctrl+Up / Ctrl+Down); Edit… works in the set editor; the
+  Define… buttons open the calculation dialog.
+- Custom menus: an item's action is a script step, chosen with its options, saved
+  in the file and run from the menu bar or by its shortcut in Browse, Find and
+  Preview mode. A step that names a field or a layout cannot be chosen yet; one
+  stored by FileMaker that BaseCraft does not understand is greyed and kept.
+- A field's context menu: find matching records, constrain, extend, sort by
+  value list, size, style, colour and export work, also on calculation fields
+  and in Table view. Copy Request, Snapshot Link and Send Mail work in the
+  record's menu.
+- Export Field Contents writes a text field to a file.
+- Privilege set editor: manage accounts, database and custom menus, Open Quickly,
+  idle disconnect, password expiry and access per value list.
 
 ### Changed
 
@@ -74,6 +111,30 @@ All notable changes to BaseCraft are listed here. The format follows
   included (not those in portals). Excel exports give one row per related record.
 - Fields and buttons take the theme's look for hover, pressed and in focus, not
   only their own overrides.
+- Scripts give more of FileMaker's error codes: sorting by a field without
+  access 204, inserting by reference a picture that is not one 735, exporting to
+  an unknown file type or into a missing folder 800, replacing the contents of a
+  calculation field 201, printing without the privilege 9, pasting an empty
+  clipboard 3.
+- **Custom menu shortcuts need Ctrl, and those saved by BaseCraft 0.1.2 or
+  before must be set again**: their Ctrl, Shift and Alt keys were
+  stored with other values.
+- **« Available menu commands » (All, Editing only, Minimum) in privilege sets now
+  takes effect.** Sets left on Minimum, the default of a new set, have most menus
+  greyed: choose All under Other Privileges for the normal menus.
+- « Allow user to override data validation warnings » takes effect too.
+- Layout mode, Check Layout…: Replace corrects the word everywhere on the layout,
+  keeping text styles, and objects are resized to fit their text. Merge fields
+  and symbols are skipped, locked objects are left unchanged. A check can be
+  undone in one step (FileMaker cannot undo it).
+- Script steps that commit the record (New Record, Perform Find, Sort, Omit…) run
+  OnRecordCommit first; steps that change the mode or the layout run OnModeExit
+  and OnLayoutExit; the opening script, OnTimer scripts and triggered scripts run
+  the triggers their steps cause; New Window and closing a window run the
+  triggers of their layout.
+- Send Mail asks before creating several emails.
+- Layout mode: moving or resizing an object starts after 9 pixels, so a click no
+  longer shifts it.
 - Inspector › Styles: styles are in alphabetical order; Rename Style and Delete
   Style are greyed on the Default style.
 - The XML copy names the file's default menu set and the menus' own conditions
@@ -140,6 +201,44 @@ All notable changes to BaseCraft are listed here. The format follows
 - Pasted layout objects and other pasted formulas with French function names
   are read as formulas.
 - The Database Design Report lists every open file from any file's window.
+- A script that only adds, deletes, resets, enables or disables accounts, or
+  changes a password, was not saved without another edit, and its changes were
+  lost by a later change in Manage Database or Manage Security. The new password
+  given when a change is required at login was not written either.
+- Add Account refuses an account the file cannot hold (the guest account's name, a
+  name that is too long, no account number left); every later save failed.
+  A script can no longer deactivate the account that is logged in (217).
+- Importing from a FileMaker file reads only the records and fields that file's
+  account may see, and is refused when it may not export.
+- `basecraft-cli` and the MCP server show formulas, relationships, value list
+  definitions and script steps only to accounts with the matching rights.
+- A script trigger whose script shows a dialog or pauses holds its event until the
+  script ends: answering No to « Save this record? » in OnRecordCommit keeps the
+  record open, Yes saves it and goes on (next record, other layout, closing).
+- A click on the layout background runs OnObjectValidate, OnObjectSave and
+  OnObjectExit before the record is committed.
+- A new or duplicated record left without typing is validated and runs
+  OnRecordCommit like any other. A record left open in a window comes back when
+  the window in front of it is closed.
+- Layout mode: dragging many objects of a tab panel no longer freezes, and a group
+  dragged and let go where it was stays selected.
+- Layout mode: changing the font, size or style of a text object fits it to its
+  styled parts and the names of its merge fields; centred text stays centred.
+- Print and Print Setup steps with a landscape page stored by FileMaker are used in
+  landscape; they were read as portrait.
+- A segment added to a button bar is its last; resizing a bar resizes its
+  segments; a duplicated bar keeps its own active segment.
+- A popover too wide for either side of its button opens above it.
+- Custom menus: closing a menu's editor with OK without a change no longer
+  modifies the file; an account with limited menus can no longer run a greyed
+  custom item by its shortcut.
+- Send Mail: several recipients are separate addresses again, line breaks reach
+  the message, and a mail too long to hand over is reported instead of lost.
+- Sorting from the context menu on a related field sorts by that field.
+- Table view: Edit and Format commands act on the cell being edited, and Ctrl+Z
+  undoes typing in it.
+- Set Variable with a calculation that cannot be evaluated stores « ? » and
+  gives error 0.
 - Damaged or crafted files whose contents expand beyond a limit when read are
   refused, with a message that says so; Recover keeps what fits.
 

@@ -451,6 +451,42 @@ fn pdf_button_icons() {
     assert!(!has(&bytes, "(Hidden) Tj"));
 }
 
+/// APP-09 v1.4 §2.8: a vertical button bar's segments print one under the
+/// other, at their own bounds.
+#[test]
+fn pdf_vertical_button_bar() {
+    let mut db = db(&PEOPLE);
+    let l = &mut db.layouts[0];
+    l.parts = vec![part(part::BODY, 0.0, 140.0)];
+    l.objects.clear();
+    let mut bar = obj(20, 2.0, 300.0, None, None);
+    (bar.kind, bar.flags) = (18, 1);
+    (bar.bounds.bottom, bar.bounds.right) = (134.0, 400.0);
+    l.objects.push(bar);
+    for (id, top, text) in [(21, 1.0, "One"), (22, 44.0, "Two")] {
+        let mut s = obj(id, top, 1.0, None, Some(text));
+        (s.kind, s.parent) = (10, Some(20));
+        (s.bounds.bottom, s.bounds.right) = (top + 43.0, 99.0);
+        l.objects.push(s);
+    }
+    let (order, paper) = (sorted(&db), Paper::letter());
+    let (bytes, _) = pdf(&db, &Charts::new(), 1, &order, &[], &paper, None).unwrap();
+    let v = view(&bytes);
+    let y = |s: &str| -> f64 {
+        let to = v.find(s).unwrap_or_else(|| panic!("no {s} in {v}"));
+        let at = v[..to].lines().rfind(|l| l.ends_with(" cm"));
+        at.unwrap()
+            .split(' ')
+            .rev()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    // The page is flipped: down is more.
+    assert_eq!((y("(Two) Tj") - y("(One) Tj")).round(), 43.0);
+}
+
 /// Style runs of a text object (FORMAT.md §10): "Big" 24 pt bold red,
 /// " ital" italic; a centred second paragraph.
 #[test]
@@ -864,14 +900,26 @@ fn page_setup_paper() {
     let letter = PageSetup {
         size: 1,
         landscape: true,
+        ..PageSetup::default()
     };
+    let comm = fmstore::scripts::PageComm::default();
+    let custom = PageSetup::stored(&comm.with(200.0, 300.0, true).unwrap());
     for (setup, media) in [
         (PageSetup::default(), "[ 0 0 595 842 ]"),
         (letter, "[ 0 0 792 612 ]"),
+        (custom, "[ 0 0 300 200 ]"),
     ] {
         let paper = setup.paper([12.0; 4]);
         let (bytes, _) = pdf(&db, &Charts::new(), 1, &[0], &[], &paper, None).unwrap();
         assert!(has(&bytes, media), "{media}");
+    }
+    for (w, h) in [
+        (10.0, 500.0),
+        (500.0, 20_000.0),
+        (f32::NAN, 500.0),
+        (500.0, f32::INFINITY),
+    ] {
+        assert_eq!(comm.with(w, h, false), None, "{w} {h}");
     }
 }
 

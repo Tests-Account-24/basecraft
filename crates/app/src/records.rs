@@ -1320,7 +1320,7 @@ impl App {
             self.enter_find();
             return;
         }
-        if !self.commit_then(Self::modify_last_find) || !self.mode_exit() {
+        if !self.commit_then(Self::modify_last_find) || !self.mode_exit(Self::modify_last_find) {
             return;
         }
         self.mode = Some(Mode::Find);
@@ -1586,6 +1586,7 @@ impl App {
                     let rows = tables.first().map(|x| x.rows.clone()).unwrap_or_default();
                     (Format::Tab, tables, rows)
                 }
+                Err(e) if e == engine::DENIED_MESSAGE => return self.deny(),
                 Err(e) => {
                     self.error = Some(e);
                     return;
@@ -5333,6 +5334,37 @@ mod tests {
         // Two and a half: read in the file's (French) formats.
         assert_eq!(rows_of(j.app(), "Clients", "Id")[2], "2.5");
         j.finish();
+    }
+
+    /// Claris help: importing from a FileMaker file needs « Allow
+    /// exporting » in that file: refused, no dialog.
+    #[test]
+    fn import_from_a_file_that_forbids_exporting() {
+        use fmp12::security::{Account, Security, flag, save};
+        let blank = include_bytes!("../../fmp12/assets/blank.fmp12").to_vec();
+        let f = fmp12::File::from_bytes(blank).unwrap();
+        for export in [true, false] {
+            let mut sec = Security::load(&f).unwrap();
+            let admin = sec.login("Admin", "").unwrap();
+            let mut set = sec.sets[2].clone();
+            set.name = "Limited".into();
+            set.set_flag(flag::EXPORT, export);
+            let id = sec.add_set(set);
+            // The file logs in as Admin by itself: now a limited account.
+            for a in sec.accounts.iter_mut().filter(|a| a.name == "Admin") {
+                a.privilege_set = id;
+            }
+            sec.add_account(Account::new("Boss", "test123", 1));
+            let bytes = save(&f, &admin, &sec).unwrap();
+            let mut app = crate::ui_tests::shop_app();
+            app.start_import("src.fmp12".into(), bytes);
+            assert_eq!(app.m8.import.is_some(), export);
+            let said = app
+                .messages
+                .iter()
+                .any(|m| m.1 == crate::security_ui::denied());
+            assert_eq!(said, !export);
+        }
     }
 
     /// CAL-30 §2.3: the Export and Import dialogs a full-access script

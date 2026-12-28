@@ -293,6 +293,7 @@ fn output_steps_need_their_right() {
         sid::EXPORT_FIELD,
         sid::SAVE_AS_EXCEL,
         sid::SAVE_AS_PDF,
+        sid::PRINT,
         crate::net::SAVE_AS_JSONL,
         crate::net::SAVE_AS_XML,
     ] {
