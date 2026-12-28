@@ -8,6 +8,7 @@
 //! is greyed, never removed, and so is an item BaseCraft cannot do yet.
 
 use eframe::egui;
+use fmp12::security::Menus;
 use fmstore::copies::CopyKind;
 
 use crate::design::{Align, Then, Tool};
@@ -509,7 +510,96 @@ fn draw_in(
     }
 }
 
+/// Whether « Available menu commands » (SEC-02 §2.2) keeps `a`. Claris help,
+/// « Editing other privileges »: *Minimum* keeps opening, closing and
+/// creating files, switching windows, running scripts, Help and Settings;
+/// *Editing only* the basic editing commands too.
+/// 🔸 The exact lists were not observed. Save (BaseCraft's own) and Exit
+/// stay, or work would be lost.
+fn kept(menus: Menus, a: &Act) -> bool {
+    match a {
+        _ if menus == Menus::All => true,
+        Act::Undo | Act::Redo | Act::Cut | Act::Copy | Act::Paste | Act::Clear | Act::SelectAll => {
+            menus == Menus::EditingOnly
+        }
+        Act::None
+        | Act::Launch(_)
+        | Act::AddFavorite
+        | Act::Remote(RemoteCommand::Open)
+        | Act::Open
+        | Act::OpenPath(_)
+        | Act::ClearRecent
+        | Act::Close
+        | Act::Save
+        | Act::Exit
+        | Act::PickWindow(_)
+        | Act::ShowWindow(_)
+        | Act::RunScript(_)
+        | Act::Help(_)
+        | Act::About
+        | Act::Preferences => true,
+        _ => false,
+    }
+}
+
+/// Greys the items [`kept`] leaves out.
+fn limit(menus: Menus, nodes: &mut [Node]) {
+    for n in nodes {
+        match n {
+            Node::Item(i) => i.on &= kept(menus, &i.act),
+            Sep => {}
+            Node::Sub { items, .. } | Node::Dyn(items) => limit(menus, items),
+        }
+    }
+}
+
 impl App {
+    /// « Available menu commands » of the account logged in.
+    fn menus_allowed(&self) -> Menus {
+        self.doc.as_ref().map_or(Menus::All, |d| d.db.menus())
+    }
+
+    /// Whether every menu command is available: the toolbars' buttons for
+    /// the others are greyed too.
+    pub(crate) fn all_menus(&self) -> bool {
+        self.menus_allowed() == Menus::All
+    }
+
+    /// The shortcuts of commands the account's menus leave out do nothing.
+    /// What a text field does by itself with a key stays.
+    pub(crate) fn drop_refused_keys(&self, ctx: &egui::Context) {
+        use egui::Key;
+        if self.all_menus() {
+            return;
+        }
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers: m,
+                    ..
+                } = e
+                else {
+                    return true;
+                };
+                match key {
+                    Key::F3 => false,
+                    // Insert › Current Date…, From Last Visited Record;
+                    // Records › Replace Field Contents, Next, Previous.
+                    Key::Minus | Key::Semicolon | Key::Equals | Key::Quote => !m.command,
+                    Key::ArrowUp | Key::ArrowDown => !m.command || m.shift,
+                    // Open, Favorites, Hosts, Open Quickly, Close, Exit.
+                    Key::O | Key::K | Key::W | Key::Q => true,
+                    // The field's own; Spelling has Ctrl+Shift+Y.
+                    Key::A | Key::C | Key::V | Key::X | Key::Z => true,
+                    Key::Y => !m.shift || !m.command,
+                    k => !m.command || k.name().len() > 1,
+                }
+            });
+        });
+    }
+
     /// The menus, in the menu bar or in the ☰ button of phone mode.
     pub(crate) fn menus(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -525,6 +615,15 @@ impl App {
 
     /// The menu bar of the current mode (APP-01 §2.1).
     pub(crate) fn menu_bar_model(&mut self, ctx: &egui::Context) -> Vec<Menu> {
+        let mut bar = self.whole_menu_bar(ctx);
+        let menus = self.menus_allowed();
+        for m in &mut bar {
+            limit(menus, &mut m.items);
+        }
+        bar
+    }
+
+    fn whole_menu_bar(&mut self, ctx: &egui::Context) -> Vec<Menu> {
         self.menu_state.custom_keys.clear();
         if let Some(bar) = self.custom_bar(ctx) {
             return bar;
@@ -2155,6 +2254,7 @@ impl App {
     /// mode, a current record (SCR-12 §2.5).
     pub(crate) fn copy_record_on(&self) -> bool {
         self.doc.is_some()
+            && kept(self.menus_allowed(), &Act::Copy)
             && self.menu_state.field.is_none()
             && matches!(self.mode(), Mode::Browse | Mode::Preview)
             && self.occ().is_some_and(|o| self.found_or_all(o).0 > 0)
@@ -2957,6 +3057,9 @@ impl App {
     }
 
     fn run_menu(&mut self, ctx: &egui::Context, a: Act) {
+        if !kept(self.menus_allowed(), &a) {
+            return;
+        }
         if !self.run_layout_command(&a) {
             self.run_app(ctx, a);
         }
@@ -4800,6 +4903,78 @@ mod tests {
             app.menu_bar_model(&ctx).len() > 3,
             "back to the standard set"
         );
+    }
+}
+
+/// SEC-02 §2.2, « Available menu commands ».
+#[cfg(test)]
+mod available_commands_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::ui_tests::{harness_for, restrict, shop_app};
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    /// The items of `nodes` that can be picked, the lists' included.
+    fn on(nodes: &[Node], out: &mut Vec<String>) {
+        for n in nodes {
+            match n {
+                Node::Item(i) if i.on => out.push(format!("{:?}", i.act)),
+                Node::Sub { items, .. } | Node::Dyn(items) => on(items, out),
+                _ => {}
+            }
+        }
+    }
+
+    /// Claris help: *Minimum* keeps opening, closing and creating files,
+    /// windows, scripts, Help and Settings; *Editing only* adds the basic
+    /// editing commands. The menus, their shortcuts and the toolbar's
+    /// buttons agree.
+    #[test]
+    fn menus_shortcuts_and_toolbar_follow_the_set() {
+        for menus in [Menus::All, Menus::EditingOnly, Menus::Minimum] {
+            let mut app = shop_app();
+            restrict(&mut app, |s| {
+                s.records = Some(fmp12::security::RecordAccess::ALL);
+                s.set_menus(menus);
+            });
+            let mut h = harness_for(app);
+            h.run_steps(3);
+            let ctx = h.ctx.clone();
+            let mut acts = Vec::new();
+            for m in h.state_mut().menu_bar_model(&ctx) {
+                on(&m.items, &mut acts);
+            }
+            let has = |a: &str| acts.iter().any(|x| x == a);
+            let all = menus == Menus::All;
+            for a in ["Open", "Close", "Exit", "Preferences", "About"] {
+                assert!(has(a), "{menus:?} {a}");
+            }
+            assert!(acts.iter().any(|a| a.starts_with("PickWindow")));
+            for a in ["NewRecord", "Sort", "ImportFile", "Export", "NewWindow"] {
+                assert_eq!(has(a), all, "{menus:?} {a}");
+            }
+            assert_eq!(kept(menus, &Act::Paste), menus != Menus::Minimum);
+
+            let rows = |h: &egui_kittest::Harness<'_, App>| {
+                let a = h.state();
+                let d = a.doc.as_ref().unwrap();
+                d.db.table(a.table().unwrap()).unwrap().records.len()
+            };
+            let had = rows(&h);
+            h.state_mut().run_menu(&ctx, Act::NewRecord);
+            assert_eq!(rows(&h), had + usize::from(all), "{menus:?} menu");
+            h.state_mut().commit_record();
+            h.run_steps(2);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+            h.run_steps(3);
+            assert_eq!(rows(&h), had + 2 * usize::from(all), "{menus:?} Ctrl+N");
+            let b = h.get_by_label(toolbar::tx("New Record"));
+            assert_eq!(b.accesskit_node().is_disabled(), !all, "{menus:?}");
+            // Opening a file keeps its shortcut (Open Quickly's here).
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+            h.run_steps(2);
+            assert!(h.state().launch.open, "{menus:?} Ctrl+K");
+        }
     }
 }
 

@@ -386,8 +386,13 @@ impl Engine {
             let key = s.raw_params.get(&[], 134).unwrap_or_default();
             if let Some(src) = fmstore::textio::fm_source(&key) {
                 let db = host.db();
-                let src = engine::import::fmp12_rows(&bytes, &src, &db.locale)
-                    .map_err(|_| crate::files::FILE_MISSING)?;
+                let src = engine::import::fmp12_rows(&bytes, &src, &db.locale).map_err(|e| {
+                    match e.as_str() {
+                        // 🔸 The code.
+                        engine::DENIED_MESSAGE => engine::PRIVILEGES,
+                        _ => crate::files::FILE_MISSING,
+                    }
+                })?;
                 let to = db.table_of(spec.to);
                 let container = |f: u32| {
                     let f = to.and_then(|t| t.field(f));

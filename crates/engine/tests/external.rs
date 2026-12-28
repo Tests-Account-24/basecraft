@@ -1172,3 +1172,63 @@ fn a_bulk_change_follows_a_limited_view() {
     })
     .unwrap();
 }
+
+/// An import from another FileMaker file reads what the account that file
+/// opens with may see and export, by both ways to read one.
+#[test]
+fn an_import_reads_as_the_source_s_account() {
+    let o = orders();
+    let t = fmp12::schema::tables(&o).unwrap()[0].id;
+    let db = Database::load(&o).unwrap();
+    let id = |n: &str| db.tables[0].field_by_name(n).unwrap().id;
+    let (secret, amount) = (id("Secret"), id("Amount"));
+    let occurrence = db
+        .occurrences
+        .iter()
+        .find(|x| x.base_table == t)
+        .unwrap()
+        .id;
+    let locale = db.locale.clone();
+    let read = |export: bool, view: security::Level| {
+        let old = Security::load(&o).unwrap();
+        let admin = old.login("Admin", "").unwrap();
+        let mut new = old.clone();
+        let mut set = new.sets[1].clone();
+        set.name = "Clerks".into();
+        set.set_flag(security::flag::EXPORT, export);
+        let mut ta = security::TableAccess {
+            access: security::RecordAccess::ALL,
+            ..Default::default()
+        };
+        ta.access.view = view;
+        ta.fields.insert(secret, security::NO_ACCESS);
+        set.tables.insert(t, ta);
+        let sid = new.add_set(set);
+        new.add_account(security::Account::new("boss", "test123", 1));
+        // The account the file logs in with by itself.
+        let a = new.accounts.iter_mut().find(|a| a.name == "Admin").unwrap();
+        a.privilege_set = sid;
+        let edited = security::save(&o, &admin, &new).unwrap();
+        let bytes = o.replaced(edited).unwrap().bytes().to_vec();
+        let from = fmstore::textio::FmSource {
+            occurrence,
+            tag: Default::default(),
+            fields: vec![amount, secret],
+        };
+        let all = engine::import::fmp12_source(&bytes, &locale).map(|mut s| s.swap_remove(0).rows);
+        (
+            all,
+            engine::import::fmp12_rows(&bytes, &from, &locale).map(|s| s.rows),
+        )
+    };
+    let (all, stored) = read(true, security::Level::Yes);
+    let (all, stored) = (all.unwrap(), stored.unwrap());
+    assert!(!all[0].contains(&"Secret".to_string()));
+    assert!(!format!("{all:?}{stored:?}").contains("s1"));
+    assert_eq!(stored[0], ["Amount", ""]);
+    assert_eq!(stored[1], ["30", ""]);
+    let (all, stored) = read(true, security::Level::No);
+    assert_eq!((all.unwrap().len(), stored.unwrap().len()), (1, 1));
+    let denied = || Err(engine::DENIED_MESSAGE.to_string());
+    assert_eq!(read(false, security::Level::Yes), (denied(), denied()));
+}

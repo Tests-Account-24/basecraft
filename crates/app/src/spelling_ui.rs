@@ -1331,7 +1331,9 @@ impl App {
     fn untick_log_in_using(&mut self) {
         use fmp12::security::{self, Security};
         let Some(d) = self.doc.as_mut() else { return };
-        let r = Security::load(&d.file)
+        let settled = d.db.settle_accounts(&mut d.file);
+        let r = settled
+            .and_then(|()| Security::load(&d.file))
             .map_err(|e| e.to_string())
             .and_then(|mut sec| {
                 sec.auto_login = None;

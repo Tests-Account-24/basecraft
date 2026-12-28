@@ -1085,6 +1085,7 @@ impl App {
                     }
                 }
                 d.file = f;
+                d.db.accounts_saved();
                 // Layouts as written (new parts get their node keys).
                 if let Ok(ls) = fmp12::layouts::layouts(&d.file) {
                     d.db.layouts = ls;
@@ -1628,12 +1629,11 @@ impl App {
         for (reqs, n) in finds {
             self.remember_find(None, &reqs, n);
         }
-        // Only data changes need saving; a sort or a find does not.
-        if self
-            .doc
-            .as_ref()
-            .is_some_and(|d| d.related_cache.fingerprint(&d.db) != before)
-        {
+        // Only changes of data or accounts need saving; a sort or a find
+        // does not.
+        if self.doc.as_ref().is_some_and(|d| {
+            d.db.accounts_unsaved() || d.related_cache.fingerprint(&d.db) != before
+        }) {
             self.dirty = true;
         }
         self.other_files_changed(&raised, &closed);
@@ -6379,6 +6379,7 @@ impl App {
             return;
         }
         let key = |m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        self.drop_refused_keys(ctx);
         if self.engine.is_some() && key(M::COMMAND | M::SHIFT, Key::S) {
             self.open_workspace();
             focus_tool_window(ctx, workspace::KEY);

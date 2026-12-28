@@ -1984,6 +1984,37 @@ fn insert_menu_in_a_field_not_modifiable() {
     assert_eq!(h.state().editing, None);
 }
 
+/// SEC-02 §2.2: Ctrl+' and, with no field active, Ctrl+C do nothing where
+/// the account's menus leave out their commands.
+#[test]
+fn last_visited_and_copy_record_follow_the_menus() {
+    use fmp12::security::{Menus, RecordAccess};
+    for menus in [Menus::All, Menus::EditingOnly, Menus::Minimum] {
+        let mut app = bills(3, 0, 1);
+        ui_tests::restrict(&mut app, |s| {
+            s.records = Some(RecordAccess::ALL);
+            s.set_menus(menus);
+        });
+        let mut h = run(app);
+        h.state_mut().engine.as_mut().unwrap().clipboard = None;
+        h.event(egui::Event::Copy);
+        h.run_steps(3);
+        let copied = h.state().engine.as_ref().unwrap().clipboard.is_some();
+        assert_eq!(copied, menus != Menus::Minimum, "{menus:?} Ctrl+C");
+        h.state_mut().step_record(true);
+        h.run_steps(3);
+        h.state_mut().step_record(false);
+        h.run_steps(3);
+        let was = values(&h, "Bills", "Nom");
+        enter(&mut h, 100, 0);
+        ctrl(&mut h, Key::Quote);
+        h.state_mut().commit_record();
+        h.run_steps(3);
+        let same = values(&h, "Bills", "Nom") == was;
+        assert_eq!(same, menus != Menus::All, "{menus:?} Ctrl+'");
+    }
+}
+
 /// O50 and 🔸 a file dropped: nothing goes into a container not
 /// modifiable, by the Insert menu, its own menu or a drop.
 #[test]
