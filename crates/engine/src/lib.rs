@@ -4098,6 +4098,14 @@ impl calc::Context for RecordContext<'_, '_> {
         if let Some(v) = with_front(self.db, |w| w.function(self.db, self.at(), name, args)) {
             return Some(Ok(v));
         }
+        // 🔸 Anything but a readable PDF is empty; a file stored by
+        // reference is not opened.
+        if name == "GetTextFromPDF" {
+            return Some(Ok(match args.first() {
+                Some(Value::Container(c)) => Value::text(fmstore::pdf::text::text(&c.data)),
+                _ => Value::empty(),
+            }));
+        }
         // SCH-05 v1.4: every open file's windows, a calculation field too.
         let w = &self.db.windows;
         (name == "WindowNames" && !w.all.is_empty()).then(|| {

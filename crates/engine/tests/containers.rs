@@ -170,3 +170,48 @@ fn rec08_vectors_round_trip() {
     assert!(db.write_external_containers(&out).unwrap().is_empty());
     std::fs::remove_dir_all(&out).unwrap();
 }
+
+/// GetTextFromPDF on an embedded PDF, whose name does not count; empty
+/// for another file, a text and an empty field.
+#[test]
+fn text_from_pdf() {
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut table = String::from("xref\n0 6\n0000000000 65535 f \n");
+    for (i, o) in [
+        "<< /Pages 2 0 R >>",
+        "<< /Kids [3 0 R] >>",
+        "<< /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> >>",
+        "<< /Length 56 >>\nstream\nBT /F 9 Tf 9 50 Td (Hello) Tj 0 -11 Td (\\351t\\351) Tj ET\nendstream",
+        "<< /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ]
+    .iter()
+    .enumerate()
+    {
+        table += &format!("{:010} 00000 n \n", pdf.len());
+        pdf.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+    }
+    let at = pdf.len();
+    pdf.extend(format!("{table}trailer\n<< /Root 1 0 R >>\nstartxref\n{at}\n%%EOF").bytes());
+
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Pdf").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let doc = db
+        .add_field(&mut file, t, &FieldSpec::new("Doc", DataType::Container))
+        .unwrap();
+    let to = db.occurrences[0].id;
+    let records: Vec<usize> = [("a.dat", pdf), ("b.pdf", b"Hello".to_vec())]
+        .into_iter()
+        .map(|(name, data)| {
+            let r = db.new_record(t).unwrap();
+            db.insert_file(t, r, doc, 1, name, data);
+            r
+        })
+        .collect();
+    let empty = db.new_record(t).unwrap();
+    let ask = |r: usize, f: &str| db.eval_source(f, t, to, Some(r)).to_text();
+    assert_eq!(ask(records[0], "GetTextFromPDF ( Doc )"), "Hello\rété");
+    assert_eq!(ask(records[1], "GetTextFromPDF ( Doc )"), "");
+    assert_eq!(ask(empty, "GetTextFromPDF ( Doc )"), "");
+    assert_eq!(ask(empty, "GetTextFromPDF ( \"%PDF-1.4\" )"), "");
+}
