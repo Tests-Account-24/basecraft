@@ -32,12 +32,13 @@ pub type FullKey = Vec<Key>;
 /// Size of one slice of a large value (STO-03b §2.7 answer 4).
 pub const SLICE_LEN: usize = 1000;
 
-/// One instruction's effect (§2.2). `flags` is `op AND C0`.
+/// One instruction's effect (§2.2). `flags` is `op AND C0`. `B`: its keys'
+/// and values' bytes, borrowed from the page while it is only walked.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Event {
+pub enum Event<B = Vec<u8>> {
     /// Append `key` to the path. With flags, the key is the last child of
     /// its parent (STO-03b §2.3).
-    Push { key: Key, flags: u8 },
+    Push { key: B, flags: u8 },
     /// `40`: remove the last key; a no-op on an empty path (§2.5).
     Pop,
     /// `80`: node marker. Declares a node at the current path, even an
@@ -45,7 +46,7 @@ pub enum Event {
     Marker,
     /// Store `value` under `key` inside the current path. With flags, the
     /// path is then popped (STO-03b §2.3).
-    Value { key: Key, value: Vec<u8>, flags: u8 },
+    Value { key: B, value: B, flags: u8 },
     /// Index pages only: `1B 00 mode PPPPPPPP` (STO-03b §2.3), child page
     /// `page`; mode `01` = from the start of the current path, `FF` 🔸 =
     /// after its end. Flags pop as for a value.
@@ -95,12 +96,24 @@ pub enum StreamErrorKind {
     Truncated,
     /// A path deeper than [`MAX_DEPTH`].
     TooDeep,
+    /// More path keys than [`MAX_KEYS`].
+    TooLarge,
 }
 
 /// 🔸 Our own limit: the specs give no maximum, and the deepest path seen
 /// is 8 (STO-03b). Every item holds its whole path, so without a limit one
 /// damaged page would decode to about 100 MB.
 pub const MAX_DEPTH: usize = 64;
+
+/// 🔸 Our own limit on what one page decodes to: the keys of the paths of
+/// all its instructions but pops, 8 a byte. The densest contents a page can
+/// hold (values of two bytes, or nodes of four: push, marker, pop) at depth
+/// *d* give *d* / 2 a byte: a real page would need a depth of 16 from its
+/// first byte to its last. The deepest path seen is 9, and the fullest page
+/// of FileMaker's 66 templates and of a table of 200,000 indexed records
+/// has 5,310 keys, a sixth of the limit. A file so decodes to a bounded
+/// multiple of its size, whatever it was made for.
+pub const MAX_KEYS: usize = 8 * crate::pages::DATA_LEN;
 
 /// *Damaged, needs recovery* (§2.7 step 5, STO-02 §2.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,18 +125,32 @@ pub struct StreamError {
 
 impl fmt::Display for StreamError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "page stream at byte {}: {:?}", self.offset, self.kind)
+        write!(f, "page stream at byte {}: ", self.offset)?;
+        match self.kind {
+            StreamErrorKind::UnknownOp(op) => write!(f, "unknown instruction {op:02X}"),
+            StreamErrorKind::Truncated => f.write_str("cut short"),
+            StreamErrorKind::TooDeep => write!(f, "more than {MAX_DEPTH} nodes deep"),
+            StreamErrorKind::TooLarge => {
+                f.write_str("expands to far more data than a FileMaker page can hold")
+            }
+        }
     }
 }
 
 impl std::error::Error for StreamError {}
 
 /// The current path, with each key's push flag (STO-03b §2.3).
-#[derive(Debug, Clone, Default)]
-struct PathState(Vec<(Key, u8)>);
+#[derive(Debug, Clone)]
+struct PathState<B = Key>(Vec<(B, u8)>);
 
-impl PathState {
-    fn apply(&mut self, e: &Event) {
+impl<B> Default for PathState<B> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<B: Clone + AsRef<[u8]>> PathState<B> {
+    fn apply(&mut self, e: &Event<B>) {
         match e {
             Event::Push { key, flags } => self.0.push((key.clone(), *flags)),
             Event::Pop => {
@@ -142,14 +169,14 @@ impl PathState {
         }
     }
     fn keys(&self) -> Vec<Key> {
-        self.0.iter().map(|(k, _)| k.clone()).collect()
+        self.0.iter().map(|(k, _)| k.as_ref().to_vec()).collect()
     }
 }
 
 /// The path after the whole of `instrs`, replayed with §2.2 and the
 /// implicit pops of STO-03b §2.3.
 pub fn end_path(instrs: &[Instr]) -> Vec<Key> {
-    let mut path = PathState::default();
+    let mut path = PathState::<Key>::default();
     for i in instrs {
         path.apply(&i.event);
     }
@@ -172,8 +199,8 @@ struct Reader<'a> {
     pos: usize,
 }
 
-impl Reader<'_> {
-    fn take(&mut self, n: usize) -> Option<&[u8]> {
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
         let s = self.buf.get(self.pos..self.pos.checked_add(n)?)?;
         self.pos += n;
         Some(s)
@@ -181,22 +208,22 @@ impl Reader<'_> {
     fn byte(&mut self) -> Option<u8> {
         self.take(1).map(|s| s[0])
     }
-    fn key(&mut self, form: u8) -> Option<Key> {
+    fn key(&mut self, form: u8) -> Option<&'a [u8]> {
         let n = match form {
             0 => 1,
             1 => 2,
             2 => 3,
             _ => usize::from(self.byte()?),
         };
-        self.take(n).map(<[u8]>::to_vec)
+        self.take(n)
     }
-    fn value(&mut self, len: Len) -> Option<Vec<u8>> {
+    fn value(&mut self, len: Len) -> Option<&'a [u8]> {
         let n = match len {
             Fixed(n) => usize::from(n),
             L1 => usize::from(self.byte()?),
             L2 => usize::from(u16::from_be_bytes([self.byte()?, self.byte()?])),
         };
-        self.take(n).map(<[u8]>::to_vec)
+        self.take(n)
     }
 }
 
@@ -214,12 +241,45 @@ pub fn decode_index(stream: &[u8]) -> Result<Vec<Instr>, StreamError> {
 }
 
 fn decode_with(stream: &[u8], index: bool) -> Result<Vec<Instr>, StreamError> {
+    let mut out = Vec::new();
+    walk(stream, index, |offset, op, event, path| {
+        out.push(Instr {
+            offset,
+            op,
+            event: match *event {
+                Event::Push { key, flags } => Event::Push {
+                    key: key.to_vec(),
+                    flags,
+                },
+                Event::Pop => Event::Pop,
+                Event::Marker => Event::Marker,
+                Event::Value { key, value, flags } => Event::Value {
+                    key: key.to_vec(),
+                    value: value.to_vec(),
+                    flags,
+                },
+                Event::Sentinel { mode, page, flags } => Event::Sentinel { mode, page, flags },
+            },
+            path: path.iter().map(|(k, _)| k.to_vec()).collect(),
+        });
+    })?;
+    Ok(out)
+}
+
+/// Calls `f` for each instruction of `stream`, copying nothing: its offset,
+/// its op byte, its event, and its path as [`Instr::path`] (each key with
+/// its push flags).
+pub(crate) fn walk<'a>(
+    stream: &'a [u8],
+    index: bool,
+    mut f: impl FnMut(usize, u8, &Event<&'a [u8]>, &[(&'a [u8], u8)]),
+) -> Result<(), StreamError> {
     let mut r = Reader {
         buf: stream,
         pos: 0,
     };
-    let mut path = PathState::default();
-    let mut out = Vec::new();
+    let mut path = PathState::<&[u8]>::default();
+    let mut keys = 0;
     while r.pos < stream.len() {
         let offset = r.pos;
         let err = |kind| StreamError { offset, kind };
@@ -258,24 +318,21 @@ fn decode_with(stream: &[u8], index: bool) -> Result<Vec<Instr>, StreamError> {
         };
         let stored = matches!(event, Event::Value { .. } | Event::Sentinel { .. });
         if stored {
-            out.push(Instr {
-                offset,
-                op,
-                event: event.clone(),
-                path: path.keys(),
-            });
+            f(offset, op, &event, &path.0);
+        }
+        // Pops are left out: they give no item, and each costs a push.
+        if event != Event::Pop {
+            keys += path.0.len();
+            if keys > MAX_KEYS {
+                return Err(err(StreamErrorKind::TooLarge));
+            }
         }
         path.apply(&event);
         if !stored {
-            out.push(Instr {
-                offset,
-                op,
-                event,
-                path: path.keys(),
-            });
+            f(offset, op, &event, &path.0);
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Why an event cannot be encoded.
@@ -408,7 +465,7 @@ pub fn encode(events: &[Event]) -> Result<Vec<u8>, EncodeError> {
 /// at their end (STO-03b §2.7 answer 3).
 pub fn encode_pages(events: &[Event], capacity: usize) -> Result<Vec<Vec<u8>>, EncodeError> {
     let mut pages = vec![Vec::new()];
-    let mut path = PathState::default();
+    let mut path = PathState::<Key>::default();
     for e in events {
         let mut instr = Vec::new();
         encode_event(&mut instr, e)?;

@@ -356,6 +356,27 @@ fn hand_made_damage() {
     );
 }
 
+/// Pages made to decode to megabytes each (deep paths, tiny items) are
+/// refused with a message that says so.
+#[test]
+fn pages_that_expand_without_measure() {
+    let mut f = sample();
+    let data = [[0x20, 1].repeat(64), vec![0x80; 3900]].concat();
+    // The opening checks read the lowest leaf: such a file is « damaged ».
+    let lowest = fmstore::tree::lowest_leaf(&f).unwrap() as usize;
+    for p in (2..f.len() / PAGE).filter(|p| *p != lowest) {
+        let page = &mut f[p * PAGE..(p + 1) * PAGE];
+        if page[12..14] == [0, 0] {
+            page[14..16].copy_from_slice(&((PAGE - 20 - data.len()) as u16).to_be_bytes());
+            page[20..].fill(0);
+            page[20..20 + data.len()].copy_from_slice(&data);
+        }
+    }
+    let e = File::from_bytes(f).and_then(|f| fmp12::write::entries(&f));
+    let e = e.unwrap_err().to_string();
+    assert!(e.contains("far more data than a FileMaker page"), "{e}");
+}
+
 /// A chain of 15 000 terms, or nesting without end, is refused rather than
 /// overflow the stack; 1 900 terms still evaluate.
 #[test]
