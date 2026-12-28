@@ -1032,6 +1032,30 @@ fn insert_by_reference() {
         (735, format!("file:{rel}\rfile{plat}:{abs}")),
         "R07"
     );
+    // The other image types of FileMaker's picture dialog are pictures
+    // (LAY-13); a text that starts with « BM » is not.
+    let mut emf = vec![1, 0, 0, 0];
+    emf.resize(40, 0);
+    emf.extend(b" EMF");
+    for (name, data, code) in [
+        ("a.emf", &emf[..], 0),
+        ("a.wmf", b"\xD7\xCD\xC6\x9A\0\0", 0),
+        ("b.wmf", b"\x01\0\x09\0\0\x03", 0),
+        ("a.eps", b"%!PS-Adobe-3.0 EPSF-3.0", 0),
+        ("b.eps", b"\xC5\xD0\xD3\xC6\x1E\0\0\0", 0),
+        ("a.bmp", b"BMF\0\0\0\0\0\0\0\x36\0\0\0(\0\0\0", 0),
+        ("no.bmp", b"BMW list, a plain text", 735),
+    ] {
+        std::fs::write(src.join(name), data).unwrap();
+        let (got, text) = insert(&mut h, 56, &format!("image:../{src_name}/{name}"));
+        assert_eq!(got, code, "{name}");
+        let start = if code == 0 {
+            "size:0,0\rimage:"
+        } else {
+            "file:"
+        };
+        assert!(name == "a.bmp" || text.starts_with(start), "{name} {text}");
+    }
     let _ = std::fs::remove_dir_all(&src);
 }
 

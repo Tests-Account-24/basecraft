@@ -4094,7 +4094,11 @@ impl script::Host for AppHost<'_> {
         let r = self.external.save(self.db, &self.open_files);
         r.map_err(|e| (e.code, e.text))
     }
-    fn error_alerts(&mut self, _: &fmp12::scripts::Step, code: u32) -> Vec<script::Dialog> {
+    fn error_alerts(&mut self, s: &fmp12::scripts::Step, code: u32) -> Vec<script::Dialog> {
+        // 🔸 Print without its privilege.
+        if s.id == script_ui::PRINT && code == engine::PRIVILEGES {
+            return vec![script_ui::alert(security_ui::denied(), &["OK"])];
+        }
         script_ui::error_alerts(code)
     }
     fn other_windows(&mut self) -> Vec<(String, String, u64)> {

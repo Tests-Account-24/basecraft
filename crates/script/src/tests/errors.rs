@@ -49,6 +49,29 @@ fn sort_by_a_field_of_no_access() {
             assert_eq!(h.win.found[..] == [3, 0, 1, 2], code == 204, "{f}");
         }
     }
+    // REC-07 §2.4: only errors of steps that change data revert; a sort's
+    // keeps the transaction and its records.
+    let mut h = TestHost::new(PEOPLE);
+    let mut t = TableAccess {
+        access: RecordAccess::ALL,
+        ..Default::default()
+    };
+    t.fields.insert(CITY, NO_ACCESS);
+    h.db.access = super::privileges::access(|s| {
+        s.tables.insert(T, t);
+    });
+    let n = h.db.tables[0].records.len();
+    let steps = vec![
+        raw_step(sid::OPEN_TRANSACTION, T, 0, &[], 0),
+        plain(id::NEW_RECORD),
+        set_field(NAME, "\"Zed\""),
+        sort(CITY),
+        var_c(&h, "$$e", "Get ( LastError )"),
+        raw_step(sid::COMMIT_TRANSACTION, T, 0, &[], 0),
+    ];
+    let (e, _) = go(&mut h, steps);
+    assert_eq!(e.session.globals[&("$$e".into(), 1)].to_text(), "204");
+    assert_eq!(h.db.tables[0].records.len(), n + 1);
 }
 
 /// SCR-05: a calculation field can't be modified, 201; Replace Field

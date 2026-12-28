@@ -86,19 +86,27 @@ pub struct Scan {
     pub skipped: usize,
 }
 
-/// 🔸 A picture by its signature: PNG, JPEG, GIF, BMP, TIFF, or an ISO
-/// media `ftyp` box (HEIC, MOV, MP4); AVI's `RIFF`.
+/// 🔸 A picture by its signature: PNG, JPEG, GIF, BMP, TIFF, WMF, EMF, EPS,
+/// or an ISO media `ftyp` box (HEIC, MOV, MP4); AVI's `RIFF`.
 pub fn is_picture(b: &[u8]) -> bool {
     const SIGS: &[&[u8]] = &[
         b"\x89PNG\r\n\x1a\n",
         b"\xFF\xD8\xFF",
         b"GIF8",
-        b"BM",
         b"II*\0",
         b"MM\0*",
         b"RIFF",
+        // WMF: placeable, plain; EPS: text, with a preview.
+        b"\xD7\xCD\xC6\x9A",
+        b"\x01\0\x09\0",
+        b"%!PS",
+        b"\xC5\xD0\xD3\xC6",
     ];
-    SIGS.iter().any(|s| b.starts_with(s)) || b.get(4..8) == Some(b"ftyp")
+    SIGS.iter().any(|s| b.starts_with(s))
+        || b.get(4..8) == Some(b"ftyp")
+        // « BM » can start a text: the size of the header after it is small.
+        || (b.starts_with(b"BM") && b.get(15..18) == Some(&[0; 3]))
+        || (b.starts_with(&[1, 0, 0, 0]) && b.get(40..44) == Some(b" EMF"))
 }
 
 /// The path with `/` separators.
